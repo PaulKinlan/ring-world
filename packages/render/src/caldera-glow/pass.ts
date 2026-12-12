@@ -319,7 +319,7 @@ export class CalderaGlowPass implements RenderPass {
           },
         };
         const built = await createPipe(desc);
-        if (this.#initToken !== token || this.#destroyed) {
+        if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
           return null;
         }
         return built;
@@ -330,11 +330,11 @@ export class CalderaGlowPass implements RenderPass {
       try {
         pipeline = await buildPipeline(hasF16);
       } catch (err) {
-        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        if (this.#pipeline || !hasF16 || this.#initToken !== token || this.#destroyed) throw err;
         hasF16 = false;
         pipeline = await buildPipeline(false);
       }
-      if (!pipeline || this.#initToken !== token || this.#destroyed) {
+      if (!pipeline || this.#pipeline || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -348,7 +348,7 @@ export class CalderaGlowPass implements RenderPass {
         size: CALDERA_GLOW_STORAGE_BYTES,
         usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
         safeDestroy(uniformBuffer);
         safeDestroy(storageBuffer);
         return;
@@ -366,7 +366,7 @@ export class CalderaGlowPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#pipeline) {
         this.destroy();
       }
       throw err;

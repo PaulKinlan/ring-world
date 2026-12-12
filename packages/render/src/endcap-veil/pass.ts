@@ -232,7 +232,7 @@ export class EndcapVeilPass implements RenderPass {
           createPipeline(baseDesc),
           createPipeline(roDesc),
         ]);
-        if (this.#initToken !== token || this.#destroyed) {
+        if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
           return null;
         }
         return { depthless, readOnlyDepth };
@@ -244,7 +244,7 @@ export class EndcapVeilPass implements RenderPass {
         try {
           compiled = await compilePipelines(true);
         } catch {
-          if (this.#initToken !== token || this.#destroyed) {
+          if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
             return;
           }
           usedF16 = false;
@@ -254,7 +254,7 @@ export class EndcapVeilPass implements RenderPass {
         compiled = await compilePipelines(false);
       }
 
-      if (!compiled || this.#initToken !== token || this.#destroyed) {
+      if (!compiled || this.#pipeline || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -263,7 +263,7 @@ export class EndcapVeilPass implements RenderPass {
         size: ENDCAP_VEIL_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
         safeDestroy(paramsBuffer);
         return;
       }
@@ -277,7 +277,7 @@ export class EndcapVeilPass implements RenderPass {
       this.lastUsedF16 = usedF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#pipeline) {
         this.destroy();
       }
       throw err;

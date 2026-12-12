@@ -188,7 +188,8 @@ export class AxialBeamsPass implements RenderPass {
           alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
         },
       };
-      const abortCheck = () => this.#initToken !== token || this.#destroyed;
+      const abortCheck = () =>
+        this.#pipelineOptB !== null || this.#initToken !== token || this.#destroyed;
       const createPipe = (desc: GPURenderPipelineDescriptor) =>
         typeof device.createRenderPipelineAsync === 'function'
           ? device.createRenderPipelineAsync(desc)
@@ -287,7 +288,7 @@ export class AxialBeamsPass implements RenderPass {
       this.lastUsedF16 = usedF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#pipelineOptB) {
         this.destroy();
       }
       throw err;

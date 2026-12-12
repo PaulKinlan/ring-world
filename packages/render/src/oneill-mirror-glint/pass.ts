@@ -230,7 +230,7 @@ export class OneillMirrorGlintPass implements RenderPass {
         createPipe(depthlessDesc),
         createPipe(roDepthDesc),
       ]);
-      if (this.#initToken !== token || this.#destroyed) {
+      if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -250,7 +250,7 @@ export class OneillMirrorGlintPass implements RenderPass {
       this.#hasUploadedUniforms = false;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#pipeline) {
         this.destroy();
       }
       throw err;

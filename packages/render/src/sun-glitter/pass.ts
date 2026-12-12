@@ -270,7 +270,7 @@ export class SunGlitterPass implements RenderPass {
                 .createRenderPipelineAsync(desc)
                 .catch(() => device.createRenderPipeline(desc))
             : device.createRenderPipeline(desc);
-        if (this.#initToken !== token || this.#destroyed) return null;
+        if (this.#pipeline || this.#initToken !== token || this.#destroyed) return null;
         return pipe;
       };
 
@@ -284,12 +284,12 @@ export class SunGlitterPass implements RenderPass {
           useF16 = false;
         }
       }
-      if (!pipeline && this.#initToken === token && !this.#destroyed) {
+      if (!pipeline && !this.#pipeline && this.#initToken === token && !this.#destroyed) {
         useF16 = false;
         pipeline = await compileVariant(false);
       }
 
-      if (!pipeline || this.#initToken !== token || this.#destroyed) return;
+      if (!pipeline || this.#pipeline || this.#initToken !== token || this.#destroyed) return;
 
       uniformBuffer = device.createBuffer({
         label: 'sun-glitter-uniforms',
@@ -302,7 +302,7 @@ export class SunGlitterPass implements RenderPass {
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
-      if (this.#initToken !== token || this.#destroyed) {
+      if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
         safeDestroy(uniformBuffer);
         safeDestroy(storageBuffer);
         return;
@@ -319,7 +319,7 @@ export class SunGlitterPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#pipeline) {
         this.destroy();
       }
       throw err;

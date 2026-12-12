@@ -1364,5 +1364,163 @@ describe('BoundedCellCache', () => {
       pass.destroy();
       expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
     }
+
+    // 7. Regression (#5275): setRing() async compile racing with sync encode() fallback leaks 0 GPUBuffers
+    {
+      const makeDeferredGpu = () => {
+        const pending: Array<(p: GPURenderPipeline) => void> = [];
+        let buffersCreated = 0;
+        let buffersDestroyed = 0;
+        const noopRp = {
+          setPipeline() {},
+          setBindGroup() {},
+          setViewport() {},
+          setScissorRect() {},
+          draw() {},
+          end() {},
+        };
+        const device = {
+          features: new Set<string>(),
+          createShaderModule: () => ({}) as unknown as GPUShaderModule,
+          createBindGroupLayout: () => ({}) as unknown as GPUBindGroupLayout,
+          createPipelineLayout: () => ({}) as unknown as GPUPipelineLayout,
+          createRenderPipeline: () => ({}) as unknown as GPURenderPipeline,
+          createRenderPipelineAsync: () =>
+            new Promise<GPURenderPipeline>((res) => {
+              pending.push(res);
+            }),
+          createBuffer: () => {
+            buffersCreated++;
+            return {
+              destroy() {
+                buffersDestroyed++;
+              },
+            } as unknown as GPUBuffer;
+          },
+          createBindGroup: () => ({}) as unknown as GPUBindGroup,
+          queue: { writeBuffer() {} },
+        } as unknown as GPUDevice;
+        const makeCtx = (ring: RingSpec, yaw = 0.4): FrameContext =>
+          ({
+            device,
+            encoder: { beginRenderPass: () => noopRp } as unknown as GPUCommandEncoder,
+            colorView: {} as unknown as GPUTextureView,
+            depthView: {} as unknown as GPUTextureView,
+            frameUniforms: {} as unknown as GPUBuffer,
+            ring,
+            view: { ...emptyViewState(), ts0: 0, s: 500, u: 0, h: 60, pitch: 0.1, yaw },
+            width: 1280,
+            height: 720,
+            timeS: 43_200,
+            dtS: 0.016,
+            quality: 'high',
+            sharedColorPass: { encoder: noopRp, hasDepth: true, hasReadOnlyDepth: true },
+          }) as unknown as FrameContext;
+        const resolveAll = async () => {
+          for (const res of pending.splice(0)) res({} as unknown as GPURenderPipeline);
+          await Promise.resolve();
+          await Promise.resolve();
+        };
+        return {
+          device,
+          makeCtx,
+          resolveAll,
+          stats: () => ({ buffersCreated, buffersDestroyed, pendingCount: pending.length }),
+        };
+      };
+
+      const cases: Array<{
+        name: string;
+        run: (gpu: ReturnType<typeof makeDeferredGpu>) => Promise<{ destroy(): void }>;
+      }> = [
+        {
+          name: 'oneill-mirror-glint',
+          run: async (gpu) => {
+            const p = createOneillMirrorGlintPass();
+            await p.init(gpu.device, openArch);
+            p.setRing(oneill);
+            p.setDebugOverride({ sunElevRad: 0.45 });
+            p.encode(gpu.makeCtx(oneill));
+            expect(p.lastDrawCalls).toBe(1);
+            return p;
+          },
+        },
+        {
+          name: 'endcap-veil',
+          run: async (gpu) => {
+            const p = createEndcapVeilPass();
+            await p.init(gpu.device, openArch);
+            p.setRing(oneill);
+            p.setDebugOverride({ daylight: 0.9 });
+            p.encode(gpu.makeCtx(oneill, Math.PI / 2));
+            expect(p.lastDrawCalls).toBe(1);
+            return p;
+          },
+        },
+        {
+          name: 'axial-beams',
+          run: async (gpu) => {
+            const p = createAxialBeamsPass();
+            await p.init(gpu.device, openArch);
+            p.setRing(oneill);
+            p.setDebugOverride({ daylight: 0.9, strength: 1 });
+            p.encode(gpu.makeCtx(oneill));
+            expect(p.lastDrawCalls).toBe(1);
+            return p;
+          },
+        },
+        {
+          name: 'caldera-glow',
+          run: async (gpu) => {
+            const p = createCalderaGlowPass({
+              heightSampler: (_r, ts0, sOff, u) =>
+                220 + 60 * Math.sin((ts0 * TILE_BASE_M + sOff) * 0.02) * Math.cos(u * 0.02),
+            });
+            await p.init(gpu.device, openArch);
+            p.setRing(volcanic);
+            p.setDebugOverride({ sunElevRad: -0.05 });
+            p.encode(gpu.makeCtx(volcanic));
+            expect(p.lastDrawCalls).toBe(1);
+            return p;
+          },
+        },
+        {
+          name: 'canyon-shimmer',
+          run: async (gpu) => {
+            const p = createCanyonShimmerPass({ heightSampler: () => 40 });
+            await p.init(gpu.device, openArch);
+            p.setRing(dryDesert);
+            p.setDebugOverride({ sunElevRad: 0.65 });
+            p.encode(gpu.makeCtx(dryDesert));
+            expect(p.lastDrawCalls).toBe(1);
+            return p;
+          },
+        },
+        {
+          name: 'sun-glitter',
+          run: async (gpu) => {
+            const p = new SunGlitterPass({ heightSampler: () => -20 });
+            await p.init(gpu.device, dryDesert);
+            p.setRing(openArch);
+            p.setDebugOverride({ sunDir: [1, 0, 0.3], sunVisible: 1, strength: 1 });
+            p.encode(gpu.makeCtx(openArch, 0));
+            expect(p.lastDrawCalls).toBe(1);
+            return p;
+          },
+        },
+      ];
+
+      for (const tc of cases) {
+        const gpu = makeDeferredGpu();
+        const pass = await tc.run(gpu);
+        const createdBeforeResolve = gpu.stats().buffersCreated;
+        expect(createdBeforeResolve).toBeGreaterThan(0);
+        expect(gpu.stats().pendingCount).toBeGreaterThan(0);
+        await gpu.resolveAll();
+        expect(gpu.stats().buffersCreated).toBe(createdBeforeResolve);
+        pass.destroy();
+        expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
+      }
+    }
   });
 });

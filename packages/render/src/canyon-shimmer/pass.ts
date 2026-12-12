@@ -312,7 +312,7 @@ export class CanyonShimmerPass implements RenderPass {
                 .createRenderPipelineAsync(desc)
                 .catch(() => device.createRenderPipeline(desc))
             : device.createRenderPipeline(desc);
-        if (this.#initToken !== token || this.#destroyed) {
+        if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
           return null;
         }
         return p;
@@ -329,11 +329,11 @@ export class CanyonShimmerPass implements RenderPass {
           hasF16 = false;
         }
       }
-      if (!pipeline && this.#initToken === token && !this.#destroyed) {
+      if (!pipeline && !this.#pipeline && this.#initToken === token && !this.#destroyed) {
         hasF16 = false;
         pipeline = await compileVariant(false);
       }
-      if (!pipeline || this.#initToken !== token || this.#destroyed) {
+      if (!pipeline || this.#pipeline || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -347,7 +347,7 @@ export class CanyonShimmerPass implements RenderPass {
         size: CANYON_SHIMMER_STORAGE_BYTES,
         usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (this.#pipeline || this.#initToken !== token || this.#destroyed) {
         safeDestroy(uniformBuffer);
         safeDestroy(storageBuffer);
         return;
@@ -364,7 +364,7 @@ export class CanyonShimmerPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#pipeline) {
         this.destroy();
       }
       throw err;
