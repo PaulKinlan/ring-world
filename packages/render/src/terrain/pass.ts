@@ -97,6 +97,14 @@ import {
 } from './mesh.ts';
 import { computeRimSlabDepthM, RimEdgeRenderer } from './rim-edge.ts';
 import {
+  createSelectScratch,
+  MAX_TILE_LEVEL,
+  maxTerrainLevelForCircumference,
+  type SelectedTile,
+  type SelectParams,
+  selectTilesInto,
+} from './select.ts';
+import {
   buildM1SpecConstants,
   buildM1VertSpecConstants,
   buildPrepassFarSpecConstants,
@@ -108,14 +116,6 @@ import {
   buildSurfSpecConstants,
   buildSurfVertSpecConstants,
 } from './spec-constants.ts';
-import {
-  createSelectScratch,
-  MAX_TILE_LEVEL,
-  maxTerrainLevelForCircumference,
-  type SelectedTile,
-  type SelectParams,
-  selectTilesInto,
-} from './select.ts';
 import {
   type CraftTileBiasContext,
   type ResolvedDrawTile,

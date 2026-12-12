@@ -140,10 +140,7 @@ describe('rim-edge megastructure solidity (WebGPU)', () => {
     expect(std).toBeGreaterThan(4);
 
     // Move underneath the foundation keel looking upward to verify solid bottom closure (zero hollow gap).
-    view.set(
-      { ts0: 0, s: 0, u: halfW + 180, h: -slabDepthM - 160, yaw: -0.65, pitch: 0.42 },
-      true,
-    );
+    view.set({ ts0: 0, s: 0, u: halfW + 180, h: -slabDepthM - 160, yaw: -0.65, pitch: 0.42 }, true);
     r.frame();
     await device.queue.onSubmittedWorkDone();
     const frameUnder = await captureFrame(r);

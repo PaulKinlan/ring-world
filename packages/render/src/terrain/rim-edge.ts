@@ -91,15 +91,15 @@ const RIM_PROFILE: readonly ProfilePoint[] = [
   // 1: Outer parapet coping lip (beveled top-outward shoulder)
   { uFactor: 0.52, hFactor: 1.0, nU: 0.38, nH: 0.925, vCoord: 0.12, isUnderside: 0 },
   // 2: Upper 45-degree chamfered armor shoulder
-  { uFactor: 0.80, hFactor: -0.07, nU: 0.82, nH: 0.57, vCoord: 0.24, isUnderside: 0 },
+  { uFactor: 0.8, hFactor: -0.07, nU: 0.82, nH: 0.57, vCoord: 0.24, isUnderside: 0 },
   // 3: Upper vertical armored bulkhead (above service gantry shelf)
-  { uFactor: 0.80, hFactor: -0.35, nU: 0.98, nH: 0.18, vCoord: 0.44, isUnderside: 0 },
+  { uFactor: 0.8, hFactor: -0.35, nU: 0.98, nH: 0.18, vCoord: 0.44, isUnderside: 0 },
   // 4: Projecting stepped service gantry shelf outer edge
-  { uFactor: 1.0, hFactor: -0.40, nU: 0.96, nH: 0.28, vCoord: 0.54, isUnderside: 0 },
+  { uFactor: 1.0, hFactor: -0.4, nU: 0.96, nH: 0.28, vCoord: 0.54, isUnderside: 0 },
   // 5: Heavy lower armored foundation bulkhead
   { uFactor: 1.0, hFactor: -0.78, nU: 0.99, nH: -0.14, vCoord: 0.78, isUnderside: 0 },
   // 6: Heavy 45-degree chamfered lower keel chin
-  { uFactor: 0.58, hFactor: -1.0, nU: 0.65, nH: -0.76, vCoord: 0.90, isUnderside: 0 },
+  { uFactor: 0.58, hFactor: -1.0, nU: 0.65, nH: -0.76, vCoord: 0.9, isUnderside: 0 },
   // 7: Keel underside outer edge (below rim wall)
   { uFactor: 0.0, hFactor: -1.0, nU: 0.0, nH: -1.0, vCoord: 0.96, isUnderside: 1 },
   // 8: Solid ribbed underside hull deck return extending inward beneath the ring
@@ -424,7 +424,15 @@ export class RimEdgeRenderer {
     const layout = this.#layout;
     const northBuf = this.#northUniformBuf;
     const southBuf = this.#southUniformBuf;
-    if (!device || !layout || !northBuf || !southBuf || !ctx.ring || !ctx.view || !ctx.frameUniforms) {
+    if (
+      !device ||
+      !layout ||
+      !northBuf ||
+      !southBuf ||
+      !ctx.ring ||
+      !ctx.view ||
+      !ctx.frameUniforms
+    ) {
       return;
     }
     const halfW = ctx.ring.widthM * 0.5;
