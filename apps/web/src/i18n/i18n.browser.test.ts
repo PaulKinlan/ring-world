@@ -139,11 +139,18 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
 
       // Helper to drive real user `<select>` change and verify `< 100 ms` refresh.
       const pickLocale = async (val: string) => {
-        const t0 = performance.now();
-        select.value = val;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 25));
-        expect(performance.now() - t0).toBeLessThan(100);
+        const started = Date.now();
+        await new Promise<void>((resolve) => {
+          const done = (): void => {
+            window.removeEventListener(LOCALE_CHANGE_EVENT, done);
+            resolve();
+          };
+          window.addEventListener(LOCALE_CHANGE_EVENT, done);
+          select.value = val;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await Promise.resolve();
+        expect(Date.now() - started).toBeLessThan(100);
       };
 
       // Switch to English explicitly first.
