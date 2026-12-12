@@ -20,4 +20,4 @@
 
 - Targeted Node tests (`src/frame/renderer.test.ts` + `src/hull/hull.test.ts`): `2/2` files, `40/40` tests PASS.
 - Off-GPU `pnpm check --strict --browser=none` on `be5c5dd61` (rebased onto `origin/main` `ba819692d`): `pnpm check passed on be5c5dd61 in 40 s` (`19/19` repo checks; `@arcward/render` lint `1,208` files, typecheck, `315/315` files / `2,259/2,259` Node tests; `@arcward/web` lint, typecheck, `347/347` files / `2,075/2,075` Node tests, build PASS).
-- Full uncached `TURBO_FORCE=true pnpm check --strict` (including `@arcward/render:test:browser`): pending `[chromium-slot]` turn.
+- Full uncached `TURBO_FORCE=true pnpm check --strict` on `a6f4c33f6` (merged `origin/main` `be99f5897`, `0` cached): `pnpm check passed on a6f4c33f6 in 45 s` (`19/19` repo checks in `2.3 s`; `@arcward/render` lint, typecheck, `317/317` files / `2,291/2,291` Node tests, `190 passed | 1 skipped (191)` files / `562 passed | 1 skipped (563)` `chromium-isolated` Metal 3 WebGPU browser tests in `17.91 s`; `@arcward/web` lint, typecheck, `350/350` files / `2,129/2,129` Node tests, build PASS).
