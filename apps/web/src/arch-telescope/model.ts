@@ -26,31 +26,65 @@ export const QUICK_JUMP_FLAG = 'quick-jump';
 
 /** The same limits as the eyepiece pass in `@arcward/render`. */
 export const TELESCOPE_MIN_ZOOM = 4;
+/** The zoom always goes at least this deep; on a big ring it goes much deeper. */
 export const TELESCOPE_MAX_ZOOM = 200;
+/** It never goes deeper than this (the eyepiece pass allows up to a million). */
+export const TELESCOPE_DEEPEST_ZOOM = 1_000_000;
+/** At its deepest the eyepiece shows this much ground, metres: a lake, a village's worth. */
+export const TELESCOPE_DEEPEST_FIELD_M = 1_000;
 /** Eyepiece radius as a fraction of the screen height (the pass draws the same). */
 export const TELESCOPE_RADIUS_FRACTION = 0.3;
 /** One wheel notch or zoom button press multiplies the zoom by this. */
-export const TELESCOPE_ZOOM_STEP = 1.25;
+export const TELESCOPE_ZOOM_STEP = 1.5;
 /** The eyepiece never asks for a picture narrower than this, metres, or wider than the ring. */
 export const TELESCOPE_MIN_FIELD_M = 150;
 /** Looking for a notable feature this far round the aim at least, metres. */
 const FEATURE_MIN_RADIUS_M = 2_000;
 const FEATURE_MAX_RADIUS_M = 40_000;
 
-export function clampTelescopeZoom(zoom: number): number {
+/** `zoom` kept between 4 and `maxZoom` (default 200; see `telescopeMaxZoom`). */
+export function clampTelescopeZoom(zoom: number, maxZoom = TELESCOPE_MAX_ZOOM): number {
   if (!Number.isFinite(zoom)) return TELESCOPE_MIN_ZOOM;
-  return Math.min(TELESCOPE_MAX_ZOOM, Math.max(TELESCOPE_MIN_ZOOM, zoom));
+  const max = Number.isFinite(maxZoom)
+    ? Math.min(TELESCOPE_DEEPEST_ZOOM, Math.max(TELESCOPE_MIN_ZOOM, maxZoom))
+    : TELESCOPE_MAX_ZOOM;
+  return Math.min(max, Math.max(TELESCOPE_MIN_ZOOM, zoom));
 }
 
-/** Zoom after `notches` steps in (positive) or out (negative). */
-export function stepTelescopeZoom(zoom: number, notches: number): number {
+/** Zoom after `notches` steps in (positive) or out (negative); fractions are fine. */
+export function stepTelescopeZoom(
+  zoom: number,
+  notches: number,
+  maxZoom = TELESCOPE_MAX_ZOOM,
+): number {
   const n = Number.isFinite(notches) ? Math.max(-40, Math.min(40, notches)) : 0;
-  let z = clampTelescopeZoom(zoom);
-  const up = n >= 0;
-  for (let i = 0; i < Math.abs(Math.round(n)); i++) {
-    z = up ? z * TELESCOPE_ZOOM_STEP : z / TELESCOPE_ZOOM_STEP;
-  }
-  return clampTelescopeZoom(z);
+  const z = clampTelescopeZoom(zoom, maxZoom) * Math.exp(n * Math.log(TELESCOPE_ZOOM_STEP));
+  return clampTelescopeZoom(z, maxZoom);
+}
+
+/** The angle across the eyepiece at zoom 1, radians, for a vertical field of view. */
+function eyepieceAngleAtZoom1(fovRad: number): number {
+  const fov = Number.isFinite(fovRad) && fovRad > 0.05 && fovRad < 3 ? fovRad : 1.2;
+  return 2 * TELESCOPE_RADIUS_FRACTION * 2 * Math.tan(fov / 2);
+}
+
+/**
+ * How deep the zoom may go when looking at a place `distanceM` away: deep enough that the
+ * eyepiece spans `TELESCOPE_DEEPEST_FIELD_M` of ground there, and never less than 200.
+ * On a great ring the far side is hundreds of thousands of kilometres off, so this is in
+ * the tens of thousands.
+ */
+export function telescopeMaxZoom(
+  spec: Pick<RingSpec, 'radiusM'>,
+  distanceM: number,
+  fovRad: number,
+): number {
+  if (!Number.isFinite(distanceM) || !(distanceM > 0)) return TELESCOPE_MAX_ZOOM;
+  const R = spec.radiusM > 0 ? spec.radiusM : 1;
+  const cosIncidence = Math.min(1, Math.max(0.15, distanceM / (2 * R)));
+  const z = (eyepieceAngleAtZoom1(fovRad) * distanceM) / cosIncidence / TELESCOPE_DEEPEST_FIELD_M;
+  if (!Number.isFinite(z)) return TELESCOPE_MAX_ZOOM;
+  return Math.min(TELESCOPE_DEEPEST_ZOOM, Math.max(TELESCOPE_MAX_ZOOM, z));
 }
 
 /** The line of sight for a look, in the local frame (along, across, up). */
@@ -108,9 +142,7 @@ export function telescopeFieldWidthM(
   zoom: number,
   fovRad: number,
 ): number {
-  const fov = Number.isFinite(fovRad) && fovRad > 0.05 && fovRad < 3 ? fovRad : 1.2;
-  const fieldRad =
-    (2 * TELESCOPE_RADIUS_FRACTION * 2 * Math.tan(fov / 2)) / clampTelescopeZoom(zoom);
+  const fieldRad = eyepieceAngleAtZoom1(fovRad) / clampTelescopeZoom(zoom, TELESCOPE_DEEPEST_ZOOM);
   const R = spec.radiusM > 0 ? spec.radiusM : 1;
   // A chord of the ring meets the floor at an angle whose cosine is chord / diameter.
   const cosIncidence = Math.min(1, Math.max(0.15, distanceM / (2 * R)));

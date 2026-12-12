@@ -5,5 +5,5 @@ export {
   ensureGeneratorForSpec,
   needsWorldGeneratorLoad,
   ringContext,
-  telescopePatch,
+  telescopeView,
 } from '@arcward/worldgen';

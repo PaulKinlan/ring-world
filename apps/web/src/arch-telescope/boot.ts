@@ -7,12 +7,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { ringTimeS } from '@arcward/sim';
-import {
-  type RingContext,
-  type TelescopePatch,
-  telescopePatch,
-  telescopePatchLayout,
-} from '@arcward/worldgen';
+import { type RingContext, type TelescopeView, telescopeView } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
@@ -33,6 +28,7 @@ import {
   type TelescopeTravel,
   telescopeFieldWidthM,
   telescopeLookDir,
+  telescopeMaxZoom,
   telescopeReadoutLines,
   telescopeSighting,
   telescopeTravel,
@@ -43,6 +39,27 @@ import { type ArchTelescopeSender, createArchTelescopeSender } from './render-br
 import { mountTelescopeUi, type TelescopeUi } from './ui.ts';
 
 export const TELESCOPE_TOGGLE_CODE = 'Period';
+/**
+ * The picture asked for is this much wider than the eyepiece, so that it still fills the
+ * circle while the aim drifts before the next one arrives.
+ */
+export const TELESCOPE_VIEW_MARGIN = 1.3;
+/** A new picture is asked for when the aim has moved this fraction of the eyepiece. */
+const VIEW_DRIFT = 1 / 8;
+
+/**
+ * Which picture a view of `fieldM` at a sighting wants: the same key while the aim stays
+ * within an eighth of the eyepiece and the zoom within a fifth.
+ */
+export function telescopeViewKey(
+  ringKeyText: string,
+  sighting: Pick<TelescopeSighting, 'absS' | 'pos'>,
+  fieldM: number,
+): string {
+  const zoomBand = Math.round(Math.log(Math.max(1, fieldM)) / Math.log(1.2));
+  const cell = Math.max(1, fieldM * VIEW_DRIFT);
+  return `${ringKeyText}|${zoomBand}|${Math.round(sighting.absS / cell)}|${Math.round(sighting.pos.u / cell)}`;
+}
 /** The zoom the telescope opens at. */
 export const TELESCOPE_START_ZOOM = 12;
 /** The aim must rest this long before a new picture of the far ground is made. */
@@ -61,9 +78,9 @@ export interface AttachArchTelescopeOptions {
   readonly getContext?: (spec: RingSpec) => RingContext;
   readonly raf?: (cb: FrameRequestCallback) => number;
   readonly cancelRaf?: (id: number) => void;
-  /** Optional dedicated worker factory for off-main-thread `telescopePatch` (tests). */
+  /** Optional dedicated worker factory for off-main-thread `telescopeView` (tests). */
   readonly createPatchWorker?: () => Worker;
-  /** Set `false` to disable worker offload and run `telescopePatch` synchronously. */
+  /** Set `false` to disable worker offload and run `telescopeView` synchronously. */
   readonly usePatchWorker?: boolean;
 }
 
@@ -128,6 +145,8 @@ export function attachArchTelescope(
   let stopped = false;
   let raised = false;
   let zoom = TELESCOPE_START_ZOOM;
+  /** How deep the zoom may go at the place in view (see `telescopeMaxZoom`). */
+  let maxZoom = 200;
   let frame = 0;
   let sighting: TelescopeSighting | null = null;
   let readout: TelescopeReadout | null = null;
@@ -188,7 +207,7 @@ export function attachArchTelescope(
 
   const runSyncFallback = (target: NonNullable<typeof lastSyncCtx>): void => {
     try {
-      const patch: TelescopePatch = telescopePatch(
+      const patch: TelescopeView = telescopeView(
         target.ctx,
         target.centre,
         target.fieldM,
@@ -392,6 +411,9 @@ export function attachArchTelescope(
       draw();
       return;
     }
+    // How deep the zoom may go depends on how far away the place is.
+    maxZoom = telescopeMaxZoom(spec, sighting.distanceM, verticalFovRad());
+    if (zoom > maxZoom) zoom = maxZoom;
     const fieldM = telescopeFieldWidthM(spec, sighting.distanceM, zoom, verticalFovRad());
     if (settled || t - readoutAt >= READOUT_MS) {
       readoutAt = t;
@@ -401,10 +423,10 @@ export function attachArchTelescope(
       draw();
     }
 
-    // A new picture of the far ground only once the aim rests on a new block of it.
+    // A new picture of the far ground once the aim rests on a new piece of it, or the
+    // zoom has changed by a fifth. It is centred on the aim and fills the eyepiece.
     try {
-      const layout = telescopePatchLayout(ctx, sighting.pos, fieldM);
-      const patchKey = `${key}|${layout.level}|${layout.blockS}|${layout.blockU}`;
+      const patchKey = telescopeViewKey(key, sighting, fieldM);
       if (patchKey !== wantedPatchKey) {
         wantedPatchKey = patchKey;
         wantedSince = t;
@@ -416,9 +438,16 @@ export function attachArchTelescope(
       ) {
         const centre = { ts0: sighting.pos.ts0, s: sighting.pos.s, u: sighting.pos.u };
         if (canUsePatchWorker()) {
-          dispatchWorkerPatch(spec, ctx, key, patchKey, centre, fieldM);
+          dispatchWorkerPatch(spec, ctx, key, patchKey, centre, fieldM * TELESCOPE_VIEW_MARGIN);
         } else {
-          runSyncFallback({ spec, ctx, key, patchKey, centre, fieldM });
+          runSyncFallback({
+            spec,
+            ctx,
+            key,
+            patchKey,
+            centre,
+            fieldM: fieldM * TELESCOPE_VIEW_MARGIN,
+          });
         }
       }
     } catch (err) {
@@ -461,7 +490,7 @@ export function attachArchTelescope(
 
   const zoomBy = (notches: number): void => {
     if (stopped || !raised) return;
-    zoom = clampTelescopeZoom(stepTelescopeZoom(zoom, notches));
+    zoom = stepTelescopeZoom(zoom, notches, maxZoom);
     refresh();
     draw();
   };
@@ -541,7 +570,9 @@ export function attachArchTelescope(
     // While the telescope is up the wheel zooms it and does not change the fly speed.
     e.preventDefault();
     e.stopImmediatePropagation();
-    zoomBy(e.deltaY < 0 ? 1 : -1);
+    // A mouse notch (100 px) is one step; a trackpad's small deltas make smooth zoom.
+    const px = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    zoomBy(Math.max(-2, Math.min(2, -px / 100)));
   };
 
   // A pinch: the zoom follows the distance between two fingers.
@@ -564,7 +595,7 @@ export function attachArchTelescope(
     if (stopped || !raised || !touches.has(e.pointerId)) return;
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (touches.size !== 2 || !(pinchStartDist > 8)) return;
-    const next = clampTelescopeZoom(pinchStartZoom * (spread() / pinchStartDist));
+    const next = clampTelescopeZoom(pinchStartZoom * (spread() / pinchStartDist), maxZoom);
     if (Math.abs(next - zoom) / zoom > 0.01) {
       zoom = next;
       draw();
