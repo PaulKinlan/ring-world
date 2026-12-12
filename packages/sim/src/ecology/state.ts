@@ -503,6 +503,18 @@ export function getEcologyGrid(world: World): EcologyGrid | null {
   return activeRuntime(world)?.grid ?? null;
 }
 
+/**
+ * The ring time (game seconds) that the live grid's `stepIndex` stands for, or `null` when
+ * dormant. Scheduled steps advance `lastClockS` before they run, so the grid lags it by the steps
+ * still pending (#5053: the Upcoming panel's migration forecast reads the grid at this time).
+ */
+export function getEcologyGridTimeS(world: World): number | null {
+  const rt = activeRuntime(world);
+  if (!rt?.grid || !rt.hasClock) return null;
+  const t = rt.lastClockS - rt.pendingSteps * rt.grid.stepGameS;
+  return Number.isFinite(t) ? t : null;
+}
+
 /** Returns the live `TreeOfLife` attached to `world`, or `null` when dormant / ring changed. */
 export function getEcologyTreeOfLife(world: World): TreeOfLife | null {
   return activeRuntime(world)?.tree ?? null;
