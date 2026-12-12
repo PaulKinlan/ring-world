@@ -30,7 +30,14 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: DIGGING_FLAG,
+  defaults: { group: 'bare-root-lazy', order: 1 },
   task: 'm2-digging-mesh',
+  hub: {
+    label: 'Digging',
+    milestone: 'm2-craft-audio',
+    description:
+      'Smooth Surface Nets terrain excavation, core sampling & OPFS edit persistence (Q carve/apply, Shift+Q HUD).',
+  },
   turnsOn:
     'Live M2 interactive terrain digging, OPFS edit-log persistence, and DiggingPass mesh sync (Q carve/apply, Shift+Q HUD)',
   configure(boot) {

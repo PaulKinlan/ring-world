@@ -28,7 +28,13 @@ function isExplicitFlag(
 
 const flag: FeatureFlag = {
   name: CRAFT_FLAG,
+  defaults: { group: 'bare-root-lazy', order: 0 },
   task: 'ui-craft',
+  hub: {
+    label: 'Craft',
+    milestone: 'm2-craft-audio',
+    description: 'Flight & surface craft controls with airframe telemetry (KeyG).',
+  },
   defaultEnabled: true,
   turnsOn: 'Personal craft tiers (Suit boost, Flycycle, Personal ship) and rotating-frame HUD',
   apply(app) {

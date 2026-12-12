@@ -30,8 +30,6 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
   'scenery-high-only':
     'worker-only sentinel `startSkeleton` adds itself; a user never sets it (#5008)',
   'wb-trees-only': 'read only by the trees workbench worker, a developer tool with no page',
-  'no-internal-pixel-cap':
-    'an opt-out for an always-on pixel budget; the Flag Hub models opt-outs as `no-<listed flag>` and the cap is not a listed flag, tracked for the registry refactor',
   sidekick:
     'early wave-19 leaf component guard (`sidekick/voice/index.ts`, #5311); `apps/web/src/flags/sidekick.ts` lands in #4881 (web-sidekick-integration), when the stale-exemption check will remove this entry',
 };
@@ -70,6 +68,8 @@ describe('URL flags and the Flag Hub share one registry', () => {
     const hidden: string[] = [];
     for (const [name, files] of flagsReadInCode()) {
       if (registered.has(name) || Object.hasOwn(NOT_A_SETTING, name)) continue;
+      // `no-<flag>` is the standard opt-out of a registered flag, which the Flag Hub writes when it is switched off.
+      if (name.startsWith('no-') && registered.has(name.slice(3))) continue;
       hidden.push(`${name} (read in ${[...new Set(files)].join(', ')})`);
     }
     expect(

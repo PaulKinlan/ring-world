@@ -1,6 +1,7 @@
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { discoverPanels, mountUi } from '../../mount.ts';
+import { FIXTURE_FLAG_HUB_CATALOG } from './flag-hub.fixture.ts';
 import { mountFlagHubPanel } from './panel.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
@@ -48,7 +49,7 @@ describe('ui/panels/flag-hub Chromium', () => {
     host.className = 'aw-panel aw-p-flag-hub';
     uiRoot.appendChild(host);
     document.body.appendChild(uiRoot);
-    const handle = mountFlagHubPanel(host);
+    const handle = mountFlagHubPanel(host, { entries: FIXTURE_FLAG_HUB_CATALOG });
     cleanups.push(() => {
       handle.destroy();
       uiRoot.remove();
