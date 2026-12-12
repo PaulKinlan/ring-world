@@ -8,6 +8,8 @@ import {
   handleSwMessage,
   installSwListeners,
   isCoopCoepSafeResponse,
+  isCoopCoepSafeShellResponse,
+  isShellNavigationPathname,
   purgeOldCaches,
   SW_BUILD_CACHE_PREFIX,
   SW_IMMUTABLE_CACHE_NAME,
@@ -131,19 +133,71 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
       ),
     ).toBe('bypass');
 
-    // Tier 3 HTML navigations (mode === 'navigate' or destination === 'document')
-    expect(
-      classifySwRequest(
-        {
-          method: 'GET',
-          url: `${origin}/r/dawn-arc`,
-          headers: new Headers(),
-          mode: 'navigate',
-          destination: 'document',
-        },
-        origin,
-      ),
-    ).toBe('bypass');
+    // Tier 3 HTML navigations: eligible solo routes (/, /r/*) classify as 'navigation', while
+    // non-navigate document fetches and /w/, /day/, /api/, /_/, /admin/, /mcp, /r/*/fires|repairs bypass.
+    for (const navPath of [
+      '/',
+      '/?flags=oneill-cylinder',
+      '/r',
+      '/r/dawn-arc',
+      '/r/amber-hollow?t=0.38',
+      '/r/amber-hollow/ba-bil/10,20',
+    ]) {
+      expect(
+        classifySwRequest(
+          {
+            method: 'GET',
+            url: `${origin}${navPath}`,
+            headers: new Headers(),
+            mode: 'navigate',
+            destination: 'document',
+          },
+          origin,
+        ),
+        `navigate ${navPath}`,
+      ).toBe('navigation');
+    }
+
+    for (const bypassedNavPath of [
+      '/w/dawn-arc',
+      '/day/today',
+      '/day/2026-12-12',
+      '/api/v1/world',
+      '/_/',
+      '/_/obs',
+      '/admin',
+      '/admin/api/errors',
+      '/mcp',
+      '/health',
+      '/obs',
+      '/bench/phone/',
+      '/sw.js',
+      '/r/dawn-arc/fires',
+      '/r/dawn-arc/fires/fire-1/feed',
+      '/r/dawn-arc/repairs',
+      '/r/dawn-arc/repairs/events',
+      '/r/dawn-arc/repairs/span-1/work',
+      '/r/..%2fadmin',
+      '/assets/main-Ab12Cd34.js',
+    ]) {
+      expect(
+        classifySwRequest(
+          {
+            method: 'GET',
+            url: `${origin}${bypassedNavPath}`,
+            headers: new Headers(),
+            mode: 'navigate',
+            destination: 'document',
+          },
+          origin,
+        ),
+        `bypass navigate ${bypassedNavPath}`,
+      ).toBe('bypass');
+      expect(isShellNavigationPathname(bypassedNavPath.split('?')[0] ?? ''), bypassedNavPath).toBe(
+        false,
+      );
+    }
+
     expect(
       classifySwRequest(
         {
@@ -496,6 +550,8 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
     // message -> ARCWARD_SW_STATS & ARCWARD_SW_CLEAR
     const imm = await api.open(SW_IMMUTABLE_CACHE_NAME);
     await imm.put(`${origin}/assets/main-Ab12Cd34.js`, new Response('1'));
+    const buildShell = await api.open(buildCacheNameFor('abc12345'));
+    await buildShell.put(`${origin}/`, new Response('<html></html>'));
     const replies: unknown[] = [];
     const msgWaits: Promise<unknown>[] = [];
     handleSwMessage(
@@ -529,6 +585,281 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
     await Promise.all(msgWaits);
     expect(replies[1]).toEqual({ ok: true, cleared: true, buildId: 'abc12345' });
     expect(await api.has(SW_IMMUTABLE_CACHE_NAME)).toBe(false);
+    expect(await api.has(buildCacheNameFor('abc12345'))).toBe(false);
+  });
+
+  it('validates COOP, COEP, CORP, content-type, status, and redirect URL before caching the offline HTML shell', () => {
+    const validHeaders = {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cross-Origin-Opener-Policy': 'same-origin; report-to="default"',
+      'Cross-Origin-Embedder-Policy': 'require-corp; report-to="default"',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+      'Cache-Control': 'no-cache',
+    };
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('<!doctype html>', { status: 200, headers: validHeaders }),
+        origin,
+      ),
+    ).toBe(true);
+
+    // Credentialless COEP + plain same-origin COOP also accepted
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('<!doctype html>', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'credentialless',
+          },
+        }),
+        origin,
+      ),
+    ).toBe(true);
+
+    // Missing or weak COOP/COEP headers must fail gate
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('<!doctype html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html', 'Cross-Origin-Embedder-Policy': 'require-corp' },
+        }),
+        origin,
+      ),
+    ).toBe(false);
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('<!doctype html>', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html',
+            'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+          },
+        }),
+        origin,
+      ),
+    ).toBe(false);
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('<!doctype html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html', 'Cross-Origin-Opener-Policy': 'same-origin' },
+        }),
+        origin,
+      ),
+    ).toBe(false);
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('<!doctype html>', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'unsafe-none',
+          },
+        }),
+        origin,
+      ),
+    ).toBe(false);
+
+    // Reject non-200, non-HTML, no-store, Set-Cookie, and disallowed/cross-origin redirects
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('err', { status: 500, headers: validHeaders }),
+        origin,
+      ),
+    ).toBe(false);
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('nope', { status: 404, headers: validHeaders }),
+        origin,
+      ),
+    ).toBe(false);
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('{"ok":true}', {
+          status: 200,
+          headers: { ...validHeaders, 'Content-Type': 'application/json' },
+        }),
+        origin,
+      ),
+    ).toBe(false);
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('<!doctype html>', {
+          status: 200,
+          headers: { ...validHeaders, 'Cache-Control': 'no-store' },
+        }),
+        origin,
+      ),
+    ).toBe(false);
+    expect(
+      isCoopCoepSafeShellResponse(
+        new Response('<!doctype html>', {
+          status: 200,
+          headers: { ...validHeaders, 'Set-Cookie': 'session=1' },
+        }),
+        origin,
+      ),
+    ).toBe(false);
+
+    const crossOriginRedirect = new Response('<!doctype html>', {
+      status: 200,
+      headers: validHeaders,
+    });
+    Object.defineProperty(crossOriginRedirect, 'url', { value: 'https://evil.example/r/dawn-arc' });
+    expect(isCoopCoepSafeShellResponse(crossOriginRedirect, origin)).toBe(false);
+
+    const adminRedirect = new Response('<!doctype html>', { status: 200, headers: validHeaders });
+    Object.defineProperty(adminRedirect, 'url', { value: `${origin}/admin` });
+    expect(isCoopCoepSafeShellResponse(adminRedirect, origin)).toBe(false);
+  });
+
+  it('serves Tier 3 / and /r/* navigations network-first when online and falls back to the COOP/COEP-safe cached shell offline', async () => {
+    const { api, buckets } = createMemoryCaches();
+    const buildId = 'build9876';
+    const shellBucket = buildCacheNameFor(buildId);
+
+    const makeNavRequest = (path: string): Request =>
+      ({
+        method: 'GET',
+        url: `${origin}${path}`,
+        headers: new Headers({ 'Sec-GPC': '1' }),
+        mode: 'navigate',
+        destination: 'document',
+      }) as unknown as Request;
+
+    let serverMode: 'v1' | 'v2' | 'insecure-200' | 'status-500' | 'oversize' | 'offline' = 'v1';
+    const fetchFn = vi.fn(async (req: RequestInfo | URL) => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      if (serverMode === 'offline') {
+        throw new TypeError('Failed to fetch');
+      }
+      if (serverMode === 'status-500') {
+        return new Response('<h1>Server Error</h1>', {
+          status: 500,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+          },
+        });
+      }
+      if (serverMode === 'insecure-200') {
+        return new Response('<html>unisolated-proxy</html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (serverMode === 'oversize') {
+        return new Response('x'.repeat(2048), {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+          },
+        });
+      }
+      return new Response(
+        `<!doctype html><html><body>${serverMode}:${new URL(url).pathname}</body></html>`,
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin; report-to="default"',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+            'Cache-Control': 'no-cache',
+          },
+        },
+      );
+    }) as unknown as typeof fetch;
+
+    const onFetch = createSwFetchHandler({
+      origin,
+      caches: api,
+      fetchFn,
+      isolated: true,
+      buildId,
+      maxShellBytes: 1024,
+    });
+
+    // 1. Online always goes network-first and caches 1 bounded shell copy at `${origin}/`
+    const nav1 = makeFetchEvent(makeNavRequest('/'));
+    expect(onFetch(nav1.event)).toBe(true);
+    const res1 = await nav1.getResponse();
+    await nav1.drain();
+    expect(res1?.status).toBe(200);
+    expect(await res1?.text()).toBe('<!doctype html><html><body>v1:/</body></html>');
+    expect(buckets.get(shellBucket)?.size).toBe(1);
+
+    // 2. Subsequent online navigation to /r/* fetches fresh v2 (never stale shell!) and overwrites the single cached shell
+    serverMode = 'v2';
+    const nav2 = makeFetchEvent(makeNavRequest('/r/amber-hollow?t=0.38'));
+    expect(onFetch(nav2.event)).toBe(true);
+    const res2 = await nav2.getResponse();
+    await nav2.drain();
+    expect(await res2?.text()).toBe('<!doctype html><html><body>v2:/r/amber-hollow</body></html>');
+    expect(buckets.get(shellBucket)?.size).toBe(1);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+
+    // 3. Online response lacking COOP/COEP, non-200 error, or oversized HTML still passes online but NEVER clobbers the valid cached shell
+    serverMode = 'insecure-200';
+    const navInsecure = makeFetchEvent(makeNavRequest('/r/amber-hollow'));
+    onFetch(navInsecure.event);
+    expect(await (await navInsecure.getResponse())?.text()).toBe('<html>unisolated-proxy</html>');
+    await navInsecure.drain();
+
+    serverMode = 'status-500';
+    const nav500 = makeFetchEvent(makeNavRequest('/r/amber-hollow'));
+    onFetch(nav500.event);
+    expect((await nav500.getResponse())?.status).toBe(500);
+    await nav500.drain();
+
+    serverMode = 'oversize';
+    const navBig = makeFetchEvent(makeNavRequest('/'));
+    onFetch(navBig.event);
+    expect((await navBig.getResponse())?.status).toBe(200);
+    await navBig.drain();
+
+    // 4. Offline fallback serves the last valid COOP/COEP-safe shell on both / and /r/* routes!
+    serverMode = 'offline';
+    for (const offlinePath of ['/', '/r/new-ring?flags=oneill-cylinder']) {
+      const evOff = makeFetchEvent(makeNavRequest(offlinePath));
+      expect(onFetch(evOff.event)).toBe(true);
+      const offRes = await evOff.getResponse();
+      await evOff.drain();
+      expect(offRes?.status).toBe(200);
+      expect(offRes?.headers.get('Cross-Origin-Opener-Policy')).toContain('same-origin');
+      expect(offRes?.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+      expect(offRes?.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+      expect(offRes?.headers.get('Cache-Control')).toBe('no-cache');
+      expect(await offRes?.text()).toBe(
+        '<!doctype html><html><body>v2:/r/amber-hollow</body></html>',
+      );
+    }
+
+    // 5. Bypassed dynamic/admin/API routes are NEVER intercepted, even while offline
+    for (const bypassed of [
+      '/api/world',
+      '/_/obs',
+      '/admin',
+      '/mcp',
+      '/w/dawn-arc',
+      '/day/today',
+    ]) {
+      const evBypass = makeFetchEvent(makeNavRequest(bypassed));
+      expect(onFetch(evBypass.event), bypassed).toBe(false);
+    }
+
+    // 6. Empty cache + offline rejects cleanly rather than synthesizing a blank page
+    await api.delete(shellBucket);
+    const evColdOffline = makeFetchEvent(makeNavRequest('/'));
+    expect(onFetch(evColdOffline.event)).toBe(true);
+    await expect(evColdOffline.getResponse()).rejects.toThrow('Failed to fetch');
   });
 });
 
