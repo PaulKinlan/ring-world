@@ -36,6 +36,11 @@ import {
   type TelescopePatch,
   type TelescopePlace,
 } from './types.ts';
+import {
+  composeTelescopeWasm,
+  fillTelescopeBaseHeightsWasm,
+  fillTelescopeCloudWasm,
+} from './wasm/runtime.ts';
 
 const N = TELESCOPE_PATCH_SIZE;
 const HALF = N / 2;
@@ -95,8 +100,12 @@ const rawMaterial = new Uint8Array(COUNT);
 const border = new Float64Array((N + 2) * (N + 2));
 const colTs0 = new Float64Array(N + 2);
 const colS = new Float64Array(N + 2);
+const rowU = new Float64Array(N + 2);
+const rowValid = new Uint8Array(N + 2);
 const nodeWetness = new Float64Array(NODE_COUNT);
 const nodeCloud = new Float64Array(NODE_COUNT);
+const zeroCloud = new Float64Array(NODE_COUNT);
+const scratchCloudOut = new Uint8Array(COUNT);
 let nodeOffsets = new Float64Array(0);
 const climate = createClimateSample();
 const blend = createProvinceBlend();
@@ -144,13 +153,43 @@ function fillFromTiles(
   }
 }
 
-/** Far out: the uncarved terrain function at the octaves this texel size can show. */
-function fillFromFunction(
+function finishFunctionSamplesTs(
   ctx: RingContext,
   lay: TelescopeLayout,
   heights: Float32Array,
   water: Uint8Array,
 ): void {
+  const step = lay.stepM;
+  const u0 = (lay.blockU - 1) * HALF * step;
+  const W = N + 2;
+  const invTwoStep = 0.5 / step;
+  const waterId = ctx.materialIds.water;
+  for (let j = 0; j < N; j++) {
+    const u = u0 + j * step;
+    if (u > ctx.halfWidthM || u < -ctx.halfWidthM) continue;
+    const uAbs = Math.abs(u * ctx.invHalfWidthM);
+    const row = (j + 1) * W;
+    for (let i = 0; i < N; i++) {
+      const at = row + i + 1;
+      const h = border[at] as number;
+      const dS = ((border[at + 1] as number) - (border[at - 1] as number)) * invTwoStep;
+      const dU = ((border[at + W] as number) - (border[at - W] as number)) * invTwoStep;
+      const mat = classifyMaterial(ctx, h, Math.sqrt(dS * dS + dU * dU), uAbs);
+      const k = j * N + i;
+      heights[k] = h;
+      rawMaterial[k] = mat;
+      water[k] = mat === waterId ? WATER_KIND_IDS.sea : 0;
+    }
+  }
+}
+
+/** Far out: the uncarved terrain function at the octaves this texel size can show. Returns true when `border` only needs WASM composition. */
+function fillFromFunction(
+  ctx: RingContext,
+  lay: TelescopeLayout,
+  heights: Float32Array,
+  water: Uint8Array,
+): boolean {
   const step = lay.stepM;
   const blockM = HALF * step;
   const circM = ctx.tilesAround0 * TILE_BASE_M;
@@ -170,8 +209,24 @@ function fillFromFunction(
   const limit = ctx.halfWidthM + step;
   for (let r = 0; r < W; r++) {
     const u = u0 + (r - 1) * step;
-    const row = r * W;
     if (u > limit || u < -limit) {
+      rowValid[r] = 0;
+      rowU[r] = 0;
+    } else {
+      rowValid[r] = 1;
+      rowU[r] = u;
+    }
+  }
+  if (
+    !custom &&
+    fillTelescopeBaseHeightsWasm(ctx, W, colTs0, colS, rowU, rowValid, octaves, border)
+  ) {
+    return true;
+  }
+  for (let r = 0; r < W; r++) {
+    const u = rowU[r] as number;
+    const row = r * W;
+    if ((rowValid[r] as number) === 0) {
       border.fill(0, row, row + W);
       continue;
     }
@@ -183,30 +238,26 @@ function fillFromFunction(
         : evalBaseHeightNormalised(ctx, ts0, s, u, octaves);
     }
   }
-  const invTwoStep = 0.5 / step;
+  if (!custom) {
+    finishFunctionSamplesTs(ctx, lay, heights, water);
+    return false;
+  }
   const waterId = ctx.materialIds.water;
   for (let j = 0; j < N; j++) {
     const u = u0 + j * step;
     if (u > ctx.halfWidthM || u < -ctx.halfWidthM) continue;
-    const uAbs = Math.abs(u * ctx.invHalfWidthM);
     const row = (j + 1) * W;
     for (let i = 0; i < N; i++) {
       const at = row + i + 1;
       const h = border[at] as number;
-      let mat: number;
-      if (custom) {
-        mat = custom.materialAt(ctx, colTs0[i + 1] as number, colS[i + 1] as number, u, h);
-      } else {
-        const dS = ((border[at + 1] as number) - (border[at - 1] as number)) * invTwoStep;
-        const dU = ((border[at + W] as number) - (border[at - W] as number)) * invTwoStep;
-        mat = classifyMaterial(ctx, h, Math.sqrt(dS * dS + dU * dU), uAbs);
-      }
+      const mat = custom.materialAt(ctx, colTs0[i + 1] as number, colS[i + 1] as number, u, h);
       const k = j * N + i;
       heights[k] = h;
       rawMaterial[k] = mat;
       water[k] = mat === waterId ? WATER_KIND_IDS.sea : 0;
     }
   }
+  return false;
 }
 
 /** Calls `visit` with the place of each lattice node of the patch (9 by 9, row-major). */
@@ -238,8 +289,9 @@ function buildStatic(ctx: RingContext, lay: TelescopeLayout): StaticPart {
   const albedo = new Uint8Array(COUNT * 4);
   const carved = lay.level <= TELESCOPE_FINE_MAX_LEVEL && lay.level < TILE_LEVELS;
   rawMaterial.fill(0);
+  let borderOnly = false;
   if (carved) fillFromTiles(ctx, lay, heights, water);
-  else fillFromFunction(ctx, lay, heights, water);
+  else borderOnly = fillFromFunction(ctx, lay, heights, water);
 
   // Climate and province colour at the lattice nodes.
   const ids = ctx.materialIds;
@@ -270,6 +322,42 @@ function buildStatic(ctx: RingContext, lay: TelescopeLayout): StaticPart {
   });
 
   const u0 = (lay.blockU - 1) * HALF * lay.stepM;
+  const composed = composeTelescopeWasm({
+    ctx,
+    N,
+    u0,
+    stepM: lay.stepM,
+    borderH: borderOnly ? border : null,
+    flatHeights: borderOnly ? null : heights,
+    borderWater: null,
+    flatWater: borderOnly ? null : water,
+    rawMaterial: borderOnly ? null : rawMaterial,
+    nodeWetness,
+    nodeCloud: zeroCloud,
+    nodeOffsets,
+    useF32MinMax: true,
+    cloudTopBot: false,
+    outHeights: heights,
+    outCover: cover,
+    outWater: water,
+    outCloud: scratchCloudOut,
+    outAlbedo: albedo,
+  });
+  if (composed !== null) {
+    return {
+      heights,
+      cover,
+      water,
+      albedo,
+      minHeightM: composed.minHeightM,
+      maxHeightM: composed.maxHeightM,
+      carved,
+    };
+  }
+  if (borderOnly) {
+    finishFunctionSamplesTs(ctx, lay, heights, water);
+  }
+
   const materialsById = ctx.materialsById;
   let minH = Number.POSITIVE_INFINITY;
   let maxH = Number.NEGATIVE_INFINITY;
@@ -375,6 +463,9 @@ function fillCloud(
     const c = weatherInto(ctx, weatherPos, timeS, weather).cloudCover;
     nodeCloud[node] = Number.isFinite(c) ? clampUnit(c) : 0;
   });
+  if (fillTelescopeCloudWasm(N, cover, nodeCloud, cloud)) {
+    return cloud;
+  }
   for (let j = 0; j < N; j++) {
     const rowStart = j * N;
     if (cover[rowStart] === TELESCOPE_COVER.offRing) continue;
