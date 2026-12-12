@@ -42,7 +42,9 @@ Three tools, each for one job:
 
 Rules that keep this safe:
 
-- All of it sits behind one small `core/transport` interface. Game code sends and
+- All of it sits behind one small `@arcward/transport` interface (`packages/transport/src/port.ts`
+  for `PortLike`, with `channel.ts`, `snapshot.ts`, and `ws-port.ts` exported from
+  `@arcward/transport`; `@arcward/core` owns message/buffer schemas only). Game code sends and
   receives typed messages and reads snapshots; it does not know which tool carried
   them. This is the same seam that later carries the sim over a WebSocket to a
   Durable Object (05).
