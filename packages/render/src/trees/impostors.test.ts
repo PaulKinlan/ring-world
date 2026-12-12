@@ -220,8 +220,12 @@ describe('impostor atlas layout math', () => {
     expect(impostorBakeWgsl).toContain('bake.dims.x,');
     expect(impostorBakeWgsl).toContain('bake.dims.y,');
     expect(impostorBakeWgsl).toContain('in.modelPos.y < -0.05');
-    expect(impostorBakeWgsl).toContain('let soilContact = mix(0.48, 1.0, smoothstep(-0.18, 0.26, modelPos.y));');
-    expect(TREE_SURFACE_VARIATION_WGSL).toContain('let soilContact = mix(0.48, 1.0, smoothstep(-0.18, 0.26, modelPos.y));');
+    expect(impostorBakeWgsl).toContain(
+      'let soilContact = mix(0.48, 1.0, smoothstep(-0.18, 0.26, modelPos.y));',
+    );
+    expect(TREE_SURFACE_VARIATION_WGSL).toContain(
+      'let soilContact = mix(0.48, 1.0, smoothstep(-0.18, 0.26, modelPos.y));',
+    );
     expect(impostorBakeWgsl).not.toContain('shadeTreeVertexAlbedo(');
     // Per-instance impostor azimuth selection in cull.wgsl guards straight-down atan2(0,0),
     // impostor-draw.wgsl guards eager-select hLen division (#1704) and consumes precomputed visibleAux (#736).

@@ -81,7 +81,8 @@ function buildCurvedBranch(
   let frame = orthonormalFrame(dir);
   const slope = opts.length > 1e-4 ? (opts.r0 - opts.r1) / opts.length : 0;
   const flutePhase = opts.flareBase
-    ? (((opts.r0 * 97.13 + dir.x * 53.7 + dir.z * 31.1 + id * 2.3999632) % TWO_PI) + TWO_PI) % TWO_PI
+    ? (((opts.r0 * 97.13 + dir.x * 53.7 + dir.z * 31.1 + id * 2.3999632) % TWO_PI) + TWO_PI) %
+      TWO_PI
     : 0;
 
   if (opts.flareBase) {

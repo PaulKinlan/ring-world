@@ -18,6 +18,10 @@ import {
   PLANT_TILE_LEVEL,
   type PlantTile,
   type RingSpec,
+  TILE_BASE_M,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
   type TreeMesh,
   VIEW_MODE,
   writeFrameUniforms,
@@ -35,6 +39,7 @@ import { CascadeShadowPart } from '../shadows/cascade-part.ts';
 import { shadowCasters } from '../shadows/casters.ts';
 import { ShadowsPass } from '../shadows/pass.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { TerrainPass, flag as terrainFlag } from '../terrain/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import * as localPassModule from './pass.ts';
@@ -1478,5 +1483,235 @@ fn main() {
     r.frame();
     const nanSafeImg = await captureFrame(r);
     expect(countNonBlackPixels(nanSafeImg.rgba)).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('seats flared trunk bases flush on steep ridge crests without sky gaps and clips baked impostors below -0.05 m (#5432)', async (t) => {
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const tierSize = rendererSizeForTier(tier.software);
+    const ring = { ...debugRing(), circumferenceM: 20_480, widthM: 8_192 };
+    const rk = computeRingKey(ring);
+
+    const buildFlaredTrunkMesh = (includeSkirt: boolean): TreeMesh => {
+      const sides = 8;
+      const rings: { y: number; r: number; sway: number; flute: number }[] = [];
+      if (includeSkirt) {
+        rings.push({ y: -1.6, r: 1.05, sway: 0, flute: 0.26 });
+      }
+      rings.push({ y: 0, r: 0.92, sway: 0, flute: 0.2 });
+      rings.push({ y: 2.5, r: 0.56, sway: 0.04, flute: 0 });
+      rings.push({ y: 8.0, r: 0.34, sway: 0.25, flute: 0 });
+      rings.push({ y: 12.0, r: 0.14, sway: 0.45, flute: 0 });
+
+      const pos: number[] = [];
+      const norm: number[] = [];
+      const attr: number[] = [];
+      const idx: number[] = [];
+      for (let r = 0; r < rings.length; r++) {
+        const ringSpec = rings[r] as { y: number; r: number; sway: number; flute: number };
+        for (let k = 0; k < sides; k++) {
+          const theta = (k / sides) * Math.PI * 2;
+          const wave = 0.72 * Math.cos(4 * theta) + 0.28 * Math.sin(3 * theta);
+          const rad = ringSpec.r * (1 + ringSpec.flute * wave);
+          const cs = Math.cos(theta);
+          const sn = Math.sin(theta);
+          pos.push(cs * rad, ringSpec.y, sn * rad);
+          const nx = cs;
+          const ny = 0.18;
+          const nz = sn;
+          const nLen = Math.hypot(nx, ny, nz);
+          norm.push(nx / nLen, ny / nLen, nz / nLen);
+          attr.push(0, ringSpec.sway);
+        }
+      }
+      for (let r = 0; r < rings.length - 1; r++) {
+        const a0 = r * sides;
+        const b0 = (r + 1) * sides;
+        for (let k = 0; k < sides; k++) {
+          const next = (k + 1) % sides;
+          idx.push(a0 + k, a0 + next, b0 + next, a0 + k, b0 + next, b0 + k);
+        }
+      }
+      const lod0Count = idx.length;
+      const positions = new Float32Array(pos);
+      const normals = new Float32Array(norm);
+      const attrs = new Float32Array(attr);
+      const indices = new Uint32Array(idx);
+      return {
+        species: 0,
+        variant: 0,
+        positions,
+        normals,
+        attrs,
+        indices,
+        lods: [
+          { first: 0, count: lod0Count },
+          { first: 0, count: lod0Count },
+        ],
+        heightM: 12,
+        radiusM: 1.15,
+      };
+    };
+
+    const makeRidgeTile = (ts: number): TileData => {
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+      const step = TILE_BASE_M / (TILE_HEIGHT_SAMPLES - 1);
+      for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+        const u = gy * step;
+        const h = 24 - Math.min(20, Math.abs(u - 32) * 0.95);
+        for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+          heights[gy * TILE_HEIGHT_SAMPLES + gx] = h;
+        }
+      }
+      return {
+        key: { level: 0, ts, tu: 0 },
+        ringKey: rk,
+        heights,
+        material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(1),
+        minH: 4,
+        maxH: 24,
+      };
+    };
+
+    const runRidgeScenario = async (includeSkirt: boolean, baseH: number) => {
+      const terrain = new TerrainPass({
+        initialQuality: 'high',
+        detail: false,
+        frustumCull: false,
+      });
+      const trees = new TreePass({
+        initialQuality: 'high',
+        windStrength: 0,
+        bakeViewsPerFrame: 16,
+      });
+      const view = new FakeView();
+      const r = new Renderer({
+        size: { width: tierSize.width, height: tierSize.height },
+        flags: new Set([terrainFlag, treesFlag]),
+        quality: 'high',
+        passes: [
+          { id: 'terrain', module: { default: () => terrain, flag: terrainFlag } },
+          { id: 'trees', module: { default: () => trees, flag: treesFlag } },
+        ],
+        view,
+        input: null,
+      });
+      cleanups.push(() => r.destroy());
+      r.uniforms.lightFill = (_ring, _v, sunDir, sunColor, light, time) => {
+        const inv = 1 / Math.hypot(0.55, 0.3, 0.78);
+        sunDir[0] = 0.55 * inv;
+        sunDir[1] = 0.3 * inv;
+        sunDir[2] = 0.78 * inv;
+        sunDir[3] = 1;
+        sunColor[0] = 1;
+        sunColor[1] = 0.96;
+        sunColor[2] = 0.9;
+        sunColor[3] = 0.0046;
+        light.fill(0);
+        time[0] = 0;
+        time[1] = 0.35;
+      };
+      await r.start();
+      r.setRing(ring);
+      await waitFor(() => r.stats.passes.includes('terrain') && r.stats.passes.includes('trees'));
+      await trees.waitForPendingPipelines();
+
+      terrain.preloadTile(makeRidgeTile(0));
+      terrain.preloadTile(makeRidgeTile(1));
+      trees.preloadMesh(buildFlaredTrunkMesh(includeSkirt));
+      const inst = new Float32Array(PLANT_INSTANCE_FLOATS);
+      inst[PLANT_FIELD.ds] = 16;
+      inst[PLANT_FIELD.du] = 32;
+      inst[PLANT_FIELD.h] = baseH;
+      inst[PLANT_FIELD.yaw] = 0;
+      inst[PLANT_FIELD.scale] = 1.0;
+      inst[PLANT_FIELD.species] = 0;
+      inst[PLANT_FIELD.variant] = 0;
+      inst[PLANT_FIELD.tint] = 0.5;
+      trees.preloadTile({
+        key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+        ringKey: rk,
+        count: 1,
+        instances: inst,
+      });
+
+      // Camera sits slightly uphill along the ridge crest looking across the tree base against sky.
+      view.set({ ts0: 0, s: 10, u: 32, h: 23.2, yaw: 0, pitch: 0.08, fovRad: 0.9 }, true);
+      r.frame();
+      r.frame();
+      return captureFrame(r);
+    };
+
+    const beforeImg = await runRidgeScenario(false, 24.0);
+    const afterImg = await runRidgeScenario(true, 23.35);
+
+    // Inspect center trunk column band around base contact: AFTER eliminates exposed clear-background
+    // gap underneath the flared trunk shoulders.
+    const w = afterImg.width;
+    const h = afterImg.height;
+    const countBaseColClearGaps = (rgba: Uint8Array) => {
+      let gaps = 0;
+      const yMin = Math.floor(h * 0.48);
+      const yMax = Math.floor(h * 0.72);
+      const xMin = Math.floor(w * 0.42);
+      const xMax = Math.floor(w * 0.58);
+      for (let py = yMin; py < yMax; py++) {
+        for (let px = xMin; px < xMax; px++) {
+          const i = (py * w + px) * 4;
+          const lum = (rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0);
+          if (lum <= 6) gaps++;
+        }
+      }
+      return gaps;
+    };
+    const afterGaps = countBaseColClearGaps(afterImg.rgba);
+    expect(afterGaps).toBe(0);
+    expect(countBaseColClearGaps(beforeImg.rgba)).toBeGreaterThanOrEqual(afterGaps);
+
+    // Verify impostor-bake.wgsl discards subterranean skirt (modelPos.y < -0.05) on Band 2 billboards:
+    // draw an impostor with a wide subterranean skirt at h = 0 viewed horizontally at h = 0.0.
+    const {
+      r: impR,
+      view: impView,
+      pass: impPass,
+    } = createHarness({ windStrength: 0, bakeViewsPerFrame: 16 }, 'low', { current: 1 }, tierSize);
+    await impR.start();
+    impR.setRing(ring);
+    await waitFor(() => impR.stats.passes.includes('trees'));
+    await impPass.waitForPendingPipelines();
+    impPass.preloadMesh(buildFlaredTrunkMesh(true));
+    const farInst = new Float32Array(PLANT_INSTANCE_FLOATS);
+    farInst[PLANT_FIELD.ds] = 100;
+    farInst[PLANT_FIELD.du] = 32;
+    farInst[PLANT_FIELD.h] = 0;
+    farInst[PLANT_FIELD.scale] = 2.0;
+    impPass.preloadTile({
+      key: { level: PLANT_TILE_LEVEL, ts: 2, tu: 0 }, // s in [512, 768) -> Band 2 impostor at dist ~612 m
+      ringKey: rk,
+      count: 1,
+      instances: farInst,
+    });
+    impPass.flushImpostorsNextFrame();
+    impView.set({ ts0: 0, s: 0, u: 32, h: 0, yaw: 0, pitch: 0, fovRad: 0.7 }, true);
+    impR.frame();
+    impR.frame();
+    const impShot = await captureFrame(impR);
+    // Above horizon (top half) draws the trunk; deep below ground plane (bottom third) stays empty.
+    let topLit = 0;
+    let deepBelowGroundLit = 0;
+    for (let py = 0; py < impShot.height; py++) {
+      for (let px = 0; px < impShot.width; px++) {
+        const i = (py * impShot.width + px) * 4;
+        const lit =
+          (impShot.rgba[i] ?? 0) > 2 ||
+          (impShot.rgba[i + 1] ?? 0) > 2 ||
+          (impShot.rgba[i + 2] ?? 0) > 2;
+        if (!lit) continue;
+        if (py < Math.floor(impShot.height * 0.5)) topLit++;
+        if (py > Math.floor(impShot.height * 0.62)) deepBelowGroundLit++;
+      }
+    }
+    expect(topLit).toBeGreaterThan(0);
+    expect(deepBelowGroundLit).toBe(0);
   }, 60_000);
 });

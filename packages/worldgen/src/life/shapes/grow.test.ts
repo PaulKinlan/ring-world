@@ -713,9 +713,10 @@ describe('growTree (worldgen-tree-shapes)', () => {
         }
       }
       expect(skirtMinY, `${species.id} skirtMinY`).toBeLessThanOrEqual(-1.2);
-      expect(maxCollarR / Math.max(minCollarR, 1e-5), `${species.id} buttress flutes`).toBeGreaterThan(
-        1.1,
-      );
+      expect(
+        maxCollarR / Math.max(minCollarR, 1e-5),
+        `${species.id} buttress flutes`,
+      ).toBeGreaterThan(1.1);
     }
 
     // MeshBuilder.bounds() and finalize() must measure radiusM strictly from y >= 0.
