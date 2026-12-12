@@ -28,6 +28,7 @@ import {
   makeTelescopePin,
   readTelescopeSighting,
   stepTelescopeZoom,
+  type TelescopeFeatureReading,
   type TelescopeReadout,
   type TelescopeSighting,
   type TelescopeTravel,
@@ -139,6 +140,10 @@ export function attachArchTelescope(
   let wantedPatchKey = '';
   let wantedSince = 0;
   let inFlightPatchKey = '';
+  let resolvedFeature: {
+    readonly patchKey: string;
+    readonly feature: TelescopeFeatureReading | null;
+  } | null = null;
   let patchReqSeq = 0;
   let activePatchReqId = 0;
   let patchWorker: Worker | null = null;
@@ -233,6 +238,13 @@ export function attachArchTelescope(
         if (msg.patchKey !== wantedPatchKey) return;
         sentPatchKey = msg.patchKey;
         sender?.patch(msg.ringKey, msg.patch);
+        if (msg.feature !== undefined) {
+          resolvedFeature = { patchKey: msg.patchKey, feature: msg.feature };
+          if (readout) {
+            readout = { ...readout, feature: msg.feature };
+            draw();
+          }
+        }
       };
       const onError = (ev: Event) => {
         if (stopped) return;
@@ -387,24 +399,41 @@ export function attachArchTelescope(
     const t = now();
     if (!sighting) {
       readout = null;
+      resolvedFeature = null;
       travel = { offered: false, reason: 'no-place' };
       wantedPatchKey = '';
       draw();
       return;
     }
     const fieldM = telescopeFieldWidthM(spec, sighting.distanceM, zoom, verticalFovRad());
+    let patchKey = '';
+    try {
+      const layout = telescopePatchLayout(ctx, sighting.pos, fieldM);
+      patchKey = `${key}|${layout.level}|${layout.blockS}|${layout.blockU}`;
+    } catch (err) {
+      obs.error(err, { kind: 'arch-telescope.patch' });
+    }
     if (settled || t - readoutAt >= READOUT_MS) {
       readoutAt = t;
       const timeS = ringTime(spec);
-      readout = readTelescopeSighting(spec, ctx, at.pos, sighting, timeS, fieldM);
+      // When the off-thread patch worker is active, avoid synchronous cold sectorFeatures
+      // work on the UI thread (#5193): reuse the worker's resolved landmark for this block
+      // (or show null until the settled worker reply lands alongside the patch).
+      if (canUsePatchWorker()) {
+        const cachedFeature =
+          resolvedFeature && patchKey && resolvedFeature.patchKey === patchKey
+            ? resolvedFeature.feature
+            : null;
+        readout = readTelescopeSighting(spec, ctx, at.pos, sighting, timeS, fieldM, cachedFeature);
+      } else {
+        readout = readTelescopeSighting(spec, ctx, at.pos, sighting, timeS, fieldM);
+      }
       travel = telescopeTravel(spec, ctx, sighting, { flags: app.flags, yaw: at.look[0] });
       draw();
     }
 
     // A new picture of the far ground only once the aim rests on a new block of it.
-    try {
-      const layout = telescopePatchLayout(ctx, sighting.pos, fieldM);
-      const patchKey = `${key}|${layout.level}|${layout.blockS}|${layout.blockU}`;
+    if (patchKey) {
       if (patchKey !== wantedPatchKey) {
         wantedPatchKey = patchKey;
         wantedSince = t;
@@ -421,8 +450,6 @@ export function attachArchTelescope(
           runSyncFallback({ spec, ctx, key, patchKey, centre, fieldM });
         }
       }
-    } catch (err) {
-      obs.error(err, { kind: 'arch-telescope.patch' });
     }
   };
 
@@ -441,6 +468,7 @@ export function attachArchTelescope(
       lastSent = '';
       sentPatchKey = '';
       wantedPatchKey = '';
+      resolvedFeature = null;
       cancelInFlightPatch();
       readoutAt = Number.NEGATIVE_INFINITY;
       ui.say('');
@@ -449,6 +477,7 @@ export function attachArchTelescope(
     } else {
       if (frame) cancelRaf(frame);
       frame = 0;
+      resolvedFeature = null;
       cancelInFlightPatch();
       sender?.lower();
       sighting = null;
