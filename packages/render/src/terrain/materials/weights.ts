@@ -1,6 +1,8 @@
 // Pure deterministic TypeScript mirror of `packages/render/src/terrain/terrain-material.wgsl`
-// layer selection, height-based blending, triplanar weights, strata bands, and distance fade.
-import type { Rgb } from '@arcward/core';
+// layer selection, height-based blending, triplanar weights, strata bands, seasonal snow/dry grass,
+// and distance fade.
+import type { Rgb, SeasonLook } from '@arcward/core';
+import { seasonDryTintCpu, seasonSnowLineMCpu, seasonSnowOnFlatCpu } from './season-mirror.ts';
 
 export type Vec3 = readonly [number, number, number];
 export type Vec4 = readonly [number, number, number, number];
@@ -204,16 +206,79 @@ export function computeDetailFade(distM: number, startM = 28.0, endM = 240.0): n
   return 1 - smoothstep(startM, endM, Math.max(0, distM));
 }
 
-/** Smooth horizontal snow/frost factor derived from elevation, slope, and material id. */
+/** Altitude band (m) below the effective snow line where alpine snow begins to feather in. */
+export const TERRAIN_SNOW_BAND_BELOW_M = 90;
+
+/** Effective terrain snow line (m), shifted by `season.snowLineShiftM` (#5210). */
+export function computeEffectiveSnowLineM(
+  provinceSnowLineM: number,
+  season?: Readonly<SeasonLook> | null,
+): number {
+  const base = Number.isFinite(provinceSnowLineM) ? provinceSnowLineM : 420;
+  return season && Number.isFinite(season.snowLineShiftM) ? seasonSnowLineMCpu(season, base) : base;
+}
+
+/** Altitude (m) above which `surfaceSnowFactor` begins blending alpine snow (`effSnowLineM - 90`). */
+export function computeTerrainSnowAltitudeThresholdM(
+  provinceSnowLineM: number,
+  season?: Readonly<SeasonLook> | null,
+): number {
+  return computeEffectiveSnowLineM(provinceSnowLineM, season) - TERRAIN_SNOW_BAND_BELOW_M;
+}
+
+/** True when the active season look has lying snow on open flat ground (`season.snow > 0`). */
+export function hasSeasonLyingSnow(season?: Readonly<SeasonLook> | null): boolean {
+  return Boolean(season && Number.isFinite(season.snow) && season.snow > 0);
+}
+
+/**
+ * Smooth horizontal snow/frost factor derived from elevation, slope, material id, and optional
+ * seasonal look (`seasonSnowLineM` + `seasonSnowOnFlat`, #5210). Matches `surfaceSnowFactor`.
+ */
 export function computeSnowFactor(
   heightM: number,
   slope: number,
   materialId: number,
   snowLineM: number,
+  season?: Readonly<SeasonLook> | null,
 ): number {
-  const flatBias = 1 - smoothstep(0.28, 0.52, clamp(slope, 0, 1));
-  const altSnow = smoothstep(snowLineM - 90, snowLineM + 140, heightM) * flatBias;
-  return materialId === 4 ? Math.max(altSnow, 0.85 * flatBias + 0.15) : altSnow;
+  if (!Number.isFinite(heightM) || !Number.isFinite(slope) || !Number.isFinite(snowLineM)) {
+    return 0;
+  }
+  const s = clamp(slope, 0, 1);
+  const effSnowLineM = computeEffectiveSnowLineM(snowLineM, season);
+  const lyingSnow =
+    season && materialId !== 0 && Number.isFinite(season.snow) && season.snow > 0
+      ? seasonSnowOnFlatCpu(season, 1 - s, s)
+      : 0;
+  const flatBias = 1 - smoothstep(0.28, 0.52, s);
+  const altSnow =
+    smoothstep(effSnowLineM - TERRAIN_SNOW_BAND_BELOW_M, effSnowLineM + 140, heightM) * flatBias;
+  const baseSnow = materialId === 4 ? Math.max(altSnow, 0.85 * flatBias + 0.15) : altSnow;
+  return Math.max(baseSnow, lyingSnow);
+}
+
+/**
+ * Tints flat/rolling grass (`materialId === 2`) toward luma-matched straw by `season.dry` (#5210).
+ * Matches `surfaceApplyDryGrass` in `terrain-material.wgsl`. Neutral (`dry <= 0`) returns `albedo`.
+ */
+export function applySeasonDryGrass(
+  albedo: Rgb,
+  slope: number,
+  materialId: number,
+  season?: Readonly<SeasonLook> | null,
+): [number, number, number] {
+  const r = Number.isFinite(albedo[0]) ? albedo[0] : 0;
+  const g = Number.isFinite(albedo[1]) ? albedo[1] : 0;
+  const b = Number.isFinite(albedo[2]) ? albedo[2] : 0;
+  if (!season || materialId !== 2 || !Number.isFinite(season.dry) || season.dry <= 0) {
+    return [r, g, b];
+  }
+  const s = clamp(slope, 0, 1);
+  const grassMask = 1 - smoothstep(0.2, 0.42, s);
+  if (grassMask <= 0.001) return [r, g, b];
+  const dry = seasonDryTintCpu(season, [r, g, b]);
+  return [r + (dry[0] - r) * grassMask, g + (dry[1] - g) * grassMask, b + (dry[2] - b) * grassMask];
 }
 
 /** Evaluates dual-scale gently warped sedimentary strata band tint (`surfaceStrataTint`). */
