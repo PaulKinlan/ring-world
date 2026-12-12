@@ -484,12 +484,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     const detail: ToolDockDetail = {
       active: true,
       ...(open !== undefined ? { open } : {}),
-      items: buildToolDockItems(
-        resolvedFlags(),
-        catalog,
-        lazyIds,
-        collectLoadedIds(),
-      ),
+      items: buildToolDockItems(resolvedFlags(), catalog, lazyIds, collectLoadedIds()),
     };
     try {
       document.dispatchEvent(new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, { detail }));

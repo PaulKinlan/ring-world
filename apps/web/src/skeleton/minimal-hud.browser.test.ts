@@ -189,7 +189,9 @@ describe('minimal default HUD on bare / (#5224)', () => {
     ).toBe('false');
     expect(visibleRect(document.querySelector('[data-panel="time"]'))).not.toBeNull();
     expect(
-      document.querySelector('[data-panel="time"] button.aw-collapse')?.getAttribute('aria-expanded'),
+      document
+        .querySelector('[data-panel="time"] button.aw-collapse')
+        ?.getAttribute('aria-expanded'),
     ).toBe('false');
     // Survey remains hidden until a surface hit arrives, and starts collapsed once populated.
     expect(document.querySelector('[data-panel="survey-readout"]')).not.toBeNull();
