@@ -251,12 +251,21 @@ describe('watchCompat', () => {
     expect(h.observing()).toBe(true);
     await h.settle();
     expect(h.observing()).toBe(false);
-    // A later loss of the adapter still arrives as a message.
-    h.fatal('GPU device could not be recreated: no WebGPU adapter');
+    // A later adapter-missing fatal still arrives as a message.
+    h.fatal('no WebGPU adapter');
     await h.settle();
     expect(h.probes()).toBe(1);
     h.show({ category: 'no-adapter' });
     expect(h.notes.length).toBe(1);
+  });
+
+  it('does not count post-device-loss recreate failure as a compat probe (#5315)', async () => {
+    const h = harness(COMPAT_ONLY, undefined, Promise.resolve(1234));
+    await h.settle();
+    h.fatal('GPU device could not be recreated: no WebGPU adapter');
+    await h.settle();
+    expect(h.probes()).toBe(0);
+    expect(h.counts).toEqual([]);
   });
 
   it('stop: no more listening, and a probe still in flight reports nothing', async () => {
