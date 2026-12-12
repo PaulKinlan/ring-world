@@ -14,6 +14,14 @@ export {
   webgpuLaunchOptions,
 } from './browser.ts';
 export {
+  BROWSER_WORKERS_ENV,
+  type BrowserParallelism,
+  type BrowserParallelismOptions,
+  type BrowserParallelismReason,
+  detectLinuxHardwareRenderDevice,
+  resolveBrowserParallelism,
+} from './browser-parallelism.ts';
+export {
   type AcquireSlotOptions,
   acquireBrowserSlot,
   CI_BROWSER_SLOTS,

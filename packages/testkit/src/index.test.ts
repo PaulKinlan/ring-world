@@ -3,10 +3,12 @@ import {
   BROWSER_CONNECT_TIMEOUT_MS,
   BROWSER_LAUNCH_TIMEOUT_MS,
   BROWSER_MAX_WORKERS,
+  BROWSER_WORKERS_ENV,
   BROWSER_WS_ENDPOINT_ENV,
   browserTest,
   CI_BROWSER_MAX_WORKERS,
   defaultBrowserMaxWorkers,
+  resolveBrowserParallelism,
   resolveBrowserWsEndpoint,
   webgpuLaunchArgs,
   webgpuLaunchOptions,
@@ -18,6 +20,8 @@ describe('browserTest', () => {
   // covers the node-only switch itself.
   beforeEach(() => {
     vi.stubEnv('ARCWARD_NODE_ONLY', '');
+    vi.stubEnv(BROWSER_WORKERS_ENV, '');
+    vi.stubEnv('ARCWARD_WEBGPU_SOFTWARE', '');
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -74,6 +78,7 @@ describe('browserTest', () => {
     const browserProject = projects[1] as {
       test?: {
         maxWorkers?: number;
+        fileParallelism?: boolean;
         sequence?: { groupOrder?: number };
         browser?: {
           connectTimeout?: number;
@@ -86,7 +91,9 @@ describe('browserTest', () => {
       };
     };
 
-    expect(browserProject.test?.maxWorkers).toBe(defaultBrowserMaxWorkers());
+    const hostParallelism = resolveBrowserParallelism();
+    expect(browserProject.test?.maxWorkers).toBe(hostParallelism.maxWorkers);
+    expect(browserProject.test?.fileParallelism).toBe(hostParallelism.fileParallelism);
     expect(browserProject.test?.sequence?.groupOrder).toBe(1);
     expect(browserProject.test?.browser?.connectTimeout).toBe(BROWSER_CONNECT_TIMEOUT_MS);
     expect(browserProject.test?.browser?.provider?.name).toBe('playwright');
@@ -96,7 +103,7 @@ describe('browserTest', () => {
     );
   });
 
-  it('caps browser workers to 1 on CI while keeping desktop parallelism and explicit overrides', () => {
+  it('caps browser workers on CI and software-GPU hosts while keeping explicit overrides', () => {
     expect(defaultBrowserMaxWorkers({})).toBe(BROWSER_MAX_WORKERS);
     expect(defaultBrowserMaxWorkers({ CI: 'false' })).toBe(BROWSER_MAX_WORKERS);
     expect(defaultBrowserMaxWorkers({ CI: '0' })).toBe(BROWSER_MAX_WORKERS);
@@ -104,8 +111,29 @@ describe('browserTest', () => {
     expect(defaultBrowserMaxWorkers({ CI: '1' })).toBe(CI_BROWSER_MAX_WORKERS);
 
     const custom = browserTest({ maxWorkers: 2 });
-    const browserProject = (custom.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
+    const browserProject = (custom.test?.projects ?? [])[1] as {
+      test?: { maxWorkers?: number; fileParallelism?: boolean };
+    };
     expect(browserProject.test?.maxWorkers).toBe(2);
+    expect(browserProject.test?.fileParallelism).toBe(true);
+
+    vi.stubEnv('ARCWARD_WEBGPU_SOFTWARE', '1');
+    const soft = browserTest();
+    const softProject = (soft.test?.projects ?? [])[1] as {
+      test?: { maxWorkers?: number; fileParallelism?: boolean };
+    };
+    expect(softProject.test?.maxWorkers).toBe(1);
+    expect(softProject.test?.fileParallelism).toBe(false);
+
+    vi.stubEnv(BROWSER_WORKERS_ENV, '3');
+    const envOverride = browserTest();
+    const envProject = (envOverride.test?.projects ?? [])[1] as {
+      test?: { maxWorkers?: number; fileParallelism?: boolean };
+    };
+    expect(envProject.test?.maxWorkers).toBe(3);
+    expect(envProject.test?.fileParallelism).toBe(true);
+    vi.stubEnv(BROWSER_WORKERS_ENV, '');
+    vi.stubEnv('ARCWARD_WEBGPU_SOFTWARE', '');
 
     // Whitespace-only executablePath falls back to native channel, and invalid maxWorkers falls back to default.
     expect(webgpuLaunchOptions('   ', 'darwin')).toEqual({
@@ -113,8 +141,11 @@ describe('browserTest', () => {
       args: ['--enable-unsafe-webgpu'],
     });
     const badWorkers = browserTest({ maxWorkers: Number.NaN });
-    const badProject = (badWorkers.test?.projects ?? [])[1] as { test?: { maxWorkers?: number } };
-    expect(badProject.test?.maxWorkers).toBe(defaultBrowserMaxWorkers());
+    const badProject = (badWorkers.test?.projects ?? [])[1] as {
+      test?: { maxWorkers?: number; fileParallelism?: boolean };
+    };
+    expect(badProject.test?.maxWorkers).toBe(resolveBrowserParallelism().maxWorkers);
+    expect(badProject.test?.fileParallelism).toBe(resolveBrowserParallelism().fileParallelism);
     const arrayOpts = browserTest([] as unknown as import('./index.ts').BrowserTestOptions);
     expect(arrayOpts.server?.headers).toMatchObject({
       'Cross-Origin-Opener-Policy': 'same-origin',
