@@ -51,17 +51,17 @@ export function isAcousticCueKind(raw: unknown): raw is AcousticCueKind {
   return typeof raw === 'string' && CUE_KIND_SET.has(raw);
 }
 
-/** Default linear gain per category (`1.0` unity, clamped `[0, 2]`). */
+/** Default linear gain per category (subtle headroom-balanced defaults, clamped `[0, 2]`). */
 export const DEFAULT_CATEGORY_GAINS: Readonly<Record<AudioBusCategory, number>> = {
-  ambience: 1.0,
-  soundscape: 1.0,
-  weather: 1.0,
-  craft: 1.0,
-  fauna: 1.0,
-  footsteps: 1.0,
-  stings: 1.0,
-  echoStones: 1.0,
-  ui: 1.0,
+  ambience: 0.38,
+  soundscape: 0.38,
+  weather: 0.45,
+  craft: 0.7,
+  fauna: 0.45,
+  footsteps: 0.7,
+  stings: 0.55,
+  echoStones: 0.75,
+  ui: 0.75,
 };
 
 /** Gentle master limiter parameters preventing clipping across simultaneous audio engines. */
@@ -74,7 +74,7 @@ export interface AudioLimiterConfig {
 }
 
 export const DEFAULT_AUDIO_LIMITER_CONFIG: Readonly<AudioLimiterConfig> = {
-  thresholdDb: -3,
+  thresholdDb: -6,
   kneeDb: 6,
   ratio: 12,
   attackS: 0.003,
@@ -82,7 +82,7 @@ export const DEFAULT_AUDIO_LIMITER_CONFIG: Readonly<AudioLimiterConfig> = {
 };
 
 /** Default master volume (linear `[0, 2]`). */
-export const DEFAULT_MASTER_VOLUME = 0.85;
+export const DEFAULT_MASTER_VOLUME = 0.65;
 /** Maximum permitted linear gain on master or category buses. */
 export const MAX_BUS_GAIN = 2.0;
 /** Minimum permitted sidechain duck gain multiplier (prevents accidental hard-silence trap). */
@@ -171,7 +171,7 @@ export interface AudioDirectorOptions {
   readonly context?: BaseAudioContext | null;
   /** Custom factory for creating an `AudioContext` (useful in tests or custom sample rates). */
   readonly createContext?: () => BaseAudioContext;
-  /** Initial master volume (`0..2`). Default `0.85`. */
+  /** Initial master volume (`0..2`). Default `0.65`. */
   readonly masterVolume?: number;
   /** Initial mono fold-down state (`30-accessibility.md`). Default `false`. */
   readonly mono?: boolean;
