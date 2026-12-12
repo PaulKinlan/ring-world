@@ -1,5 +1,6 @@
 // The "Upcoming" panel: a short list of what is about to happen at the places you watch, and
 // the places you can watch. Plain DOM, text only (every name is set with textContent).
+import type { UpcomingKind } from '@arcward/sim';
 import type { UpcomingLine, WatchSource } from './model.ts';
 import { MAX_WATCHED_PLACES } from './store.ts';
 
@@ -25,6 +26,7 @@ const CSS = `
 .aw-upcoming .aw-upcoming-when{grid-column:1;color:#cbd5e1;font-variant-numeric:tabular-nums}
 .aw-upcoming li[data-now] .aw-upcoming-when{color:#fde68a}
 .aw-upcoming .aw-upcoming-line button{grid-column:2;grid-row:1 / span 2}
+.aw-upcoming .aw-upcoming-line button.aw-upcoming-notify{grid-column:1 / -1;grid-row:auto;justify-self:start}
 .aw-upcoming .aw-upcoming-hint{margin:6px 0 2px;color:#cbd5e1}
 .aw-upcoming [role=status]{margin:6px 0 0;min-height:1.4em;color:#fde68a}
 .aw-upcoming .aw-upcoming-places{margin-top:6px;padding-top:4px;border-top:1px solid rgb(148 163 184 / .2)}
@@ -55,6 +57,11 @@ export interface UpcomingPanelState {
   readonly watchedCount: number;
   /** False until the game clock has been read once. */
   readonly ready: boolean;
+  /**
+   * Notifications (task web-ring-alerts, #4907). Absent: no "Notify me" buttons at all.
+   * `kinds` are the kinds of event the player has asked to be told about.
+   */
+  readonly notify?: { readonly kinds: ReadonlySet<UpcomingKind> } | undefined;
 }
 
 export interface UpcomingPanelHandlers {
@@ -62,10 +69,14 @@ export interface UpcomingPanelHandlers {
   onToggleWatch(placeId: string): void;
   onWatchHere(): void;
   onOpen?(open: boolean): void;
+  /** "Notify me" pressed on a line. */
+  onNotify?(lineKey: string): void;
 }
 
 export interface UpcomingPanel {
   readonly root: HTMLElement;
+  /** Puts one more section (the notification settings) under the watched places. */
+  addSection(element: HTMLElement): void;
   update(state: UpcomingPanelState): void;
   say(text: string): void;
   remove(): void;
@@ -114,9 +125,13 @@ export function mountUpcomingPanel(doc: Document, handlers: UpcomingPanelHandler
   details.addEventListener('toggle', () => handlers.onOpen?.(details.open));
   here.addEventListener('click', () => handlers.onWatchHere());
   list.addEventListener('click', (e) => {
-    const key = (e.target as HTMLElement | null)
-      ?.closest?.('button[data-line]')
-      ?.getAttribute('data-line');
+    const target = e.target as HTMLElement | null;
+    const notifyKey = target?.closest?.('button[data-notify]')?.getAttribute('data-notify');
+    if (notifyKey) {
+      handlers.onNotify?.(notifyKey);
+      return;
+    }
+    const key = target?.closest?.('button[data-line]')?.getAttribute('data-line');
     if (key) handlers.onWaypoint(key);
   });
   placeList.addEventListener('click', (e) => {
@@ -139,8 +154,12 @@ export function mountUpcomingPanel(doc: Document, handlers: UpcomingPanelHandler
   let lastKey = '';
   return {
     root,
+    addSection(element) {
+      details.append(element);
+    },
     update(state) {
       const key = JSON.stringify([
+        state.notify ? [...state.notify.kinds].sort() : null,
         state.ready,
         state.watchedCount,
         state.lines.map((l) => [l.key, l.text, l.when]),
@@ -177,6 +196,20 @@ export function mountUpcomingPanel(doc: Document, handlers: UpcomingPanelHandler
           way.setAttribute('aria-label', `Set a waypoint on ${line.placeName}`);
           if (line.ringWide) li.append(text, when);
           else li.append(text, way, when);
+          if (state.notify) {
+            const on = state.notify.kinds.has(line.kind);
+            const bell = doc.createElement('button');
+            bell.type = 'button';
+            bell.className = 'aw-upcoming-notify';
+            bell.dataset.notify = line.key;
+            bell.setAttribute('aria-pressed', String(on));
+            bell.textContent = on ? 'Notifying' : 'Notify me';
+            bell.setAttribute(
+              'aria-label',
+              on ? `Stop notifications like: ${line.text}` : `Notify me: ${line.text}`,
+            );
+            li.append(bell);
+          }
           return li;
         }),
       );
