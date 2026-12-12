@@ -105,6 +105,10 @@ Within a group, ideas are taken in this order. Tasks inside an idea follow their
 
 Building W6 showed that the game clock restarts on every load (#5052). Paul chose "Real time, always" (`docs/decisions/2026-12-11-ring-time-is-real-time.md`, design 61). Two group 1 tasks, `sim-ring-real-time` and `web-ring-real-time`, come before W6's notification tasks (#4906, #4907).
 
+## Added 2026-12-12: the land through the year
+
+Building G9 showed that nothing on the ground changes with the season (#5103). Paul chose "Plan it now" (`docs/decisions/2026-12-12-plan-the-land-through-the-year.md`, design 62). Nine tasks (issues #5204 to #5212), flag `season-look`, in group 2 (wave 28) except `render-water-ice` (wave 30). Order: `contract-season-look` and `content-leaf-habit` first; then `worldgen-season-look` and `render-season-look`; then `render-trees-seasons`, `render-groundcover-seasons` and `render-terrain-seasons` side by side; then `web-season-look`. They count toward the six-at-a-time limit like any idea task.
+
 ## What Paul is asked
 
 - Answered 2026-12-11: a few at a time, M3 first (`docs/decisions/2026-12-11-ideas-a-few-at-a-time.md`).
