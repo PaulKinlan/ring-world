@@ -4,6 +4,7 @@
 // kept in this browser. Migrations need the ecology grid, which lives in the sim worker, so
 // those are asked of the worker (`forecastMigrations`, #5053) while this thread searches the rest.
 import {
+  type LightKind,
   MAX_FORECAST_PLACES,
   type MainToSim,
   type MigrationForecastResult,
@@ -64,6 +65,33 @@ export interface AttachUpcomingOptions {
   readonly forecastTimeoutMs?: number;
   readonly locale?: string;
   readonly timeZone?: string;
+  /** Notifications for the lines (task web-ring-alerts, #4907). Absent: the list only. */
+  readonly alerts?: UpcomingAlerts;
+}
+
+export interface UpcomingAlertsRing {
+  /** The ring's name as its address carries it. */
+  readonly name: string;
+  readonly lightKind: LightKind;
+  /** Does the ring keep real time (design 61)? Without it a real time means nothing. */
+  readonly realTime: boolean;
+}
+
+/** What the notifications feature plugs into the list. Lives in `../ring-alerts`. */
+export interface UpcomingAlerts {
+  /** The settings section shown under the watched places, if any. */
+  readonly element?: HTMLElement;
+  /** Kinds of event the player has asked to be told about. */
+  kinds(): ReadonlySet<UpcomingKind>;
+  /** "Notify me" pressed on a line. Resolves to a sentence for the status line. */
+  press(line: UpcomingLine): Promise<string>;
+  /** The list was searched again: schedule the next alerts, cancel stale ones. */
+  lines(lines: readonly UpcomingLine[], ring: UpcomingAlertsRing): void;
+  /** The player started watching a place. */
+  watched(place: WatchedPlace): void;
+  /** Calls `redraw` whenever `kinds()` changes. */
+  onChange(redraw: () => void): void;
+  stop(): void;
 }
 
 export interface UpcomingController {
@@ -120,6 +148,7 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
   >();
   let forecastSim: App['sim'];
   let offForecast: (() => void) | undefined;
+  const alerts = options.alerts;
 
   const candidates = (): PlaceRow[] => {
     const rows = new Map<string, PlaceRow>();
@@ -153,7 +182,13 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
 
   const draw = (): void => {
     if (stopped) return;
-    panel.update({ lines, places: candidates(), watchedCount: watched.length, ready });
+    panel.update({
+      notify: alerts ? { kinds: alerts.kinds() } : undefined,
+      lines,
+      places: candidates(),
+      watchedCount: watched.length,
+      ready,
+    });
   };
 
   const kindsFor = (): UpcomingKind[] => {
@@ -291,6 +326,19 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
     ready = true;
     lines = buildLines(found, ringSpec.light.kind, { ...clock, nowMs: now() }, fmt);
     draw();
+    if (alerts) {
+      // The list shows an event under way instead of the next one of its kind; a notification
+      // is about the next one, so notifications get the list with those left out.
+      const ahead = found.map(({ place, events }) => ({
+        place,
+        events: events.filter((e) => e.startS > clock.nowGameS),
+      }));
+      alerts.lines(buildLines(ahead, ringSpec.light.kind, { ...clock, nowMs: now() }, fmt), {
+        name: ringSpec.name,
+        lightKind: ringSpec.light.kind,
+        realTime,
+      });
+    }
   };
 
   const schedule = (): void => {
@@ -319,6 +367,7 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
     panel.say(`Watching ${place.name}.`);
     persist();
     obs.event('ring-alerts.watch', { source: place.source, count: watched.length });
+    alerts?.watched(place);
     draw();
     void refresh();
   };
@@ -365,7 +414,21 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
     onOpen(open) {
       if (open) void refresh();
     },
+    onNotify(lineKey) {
+      const line = lines.find((l) => l.key === lineKey);
+      if (!line || !alerts) return;
+      void alerts.press(line).then(
+        (text) => {
+          if (!stopped && text) panel.say(text);
+        },
+        () => {
+          if (!stopped) panel.say('Notifications could not be changed just now.');
+        },
+      );
+    },
   });
+  if (alerts?.element) panel.addSection(alerts.element);
+  alerts?.onChange(() => draw());
 
   // Cairns are announced on the document by the signal cairns feature when it is on.
   const onCairns = (e: Event): void => {
@@ -414,6 +477,7 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
       offForecast = undefined;
       doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairns);
       offRing?.();
+      alerts?.stop();
       panel.remove();
     },
   };

@@ -1,6 +1,6 @@
 # 46. The ring keeps time while you are away (idea W6)
 
-Status: **part one built behind `?flags=ring-alerts`** (the search and the Upcoming list); notifications not started. Idea W6 of
+Status: **built behind `?flags=ring-alerts`**: the search, the Upcoming list and notifications (which also need `ring-real-time`, and the signing key on Cloudflare). Idea W6 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -64,6 +64,43 @@ Not there yet:
   every load and can be paused, sped up and jumped, so a real time is only true while the page
   stays open. The list copes (it re-reads the clock each minute); notifications cannot. How a
   ring keeps time between visits has to be chosen before part two starts (issue #5052).
+
+## As built: notifications (`collector-push-schedule` #4906, `web-ring-alerts` #4907)
+
+The choices made while building are in decision
+`2026-12-11-ring-notifications-as-built` (proposed).
+
+**On the page.** Each line of the Upcoming list has a "Notify me" button. Pressing it is the
+only thing that makes the browser ask for permission. It turns that kind of event on (eclipses
+and nightfall, first light, season turns, storms, migrations), and the button reads
+"Notifying" on every line of that kind. Under the watched places a "Notifications" section has
+a checkbox per kind, quiet hours, "Turn all off" (one press: the server deletes the
+subscription and its alerts, the browser unsubscribes) and, once after a place is first
+watched, "Install Arcward". Every minute the page works out the next alerts for the ring it is
+on (ten minutes before each event, at most three for one day and six in all), schedules the
+ones the server does not have and cancels the ones that are no longer true. Opening the game
+clears the badge. Code: `apps/web/src/ring-alerts/`; the choices are kept in
+`arcward.ring-alerts.v1` in this browser.
+
+**On the server.** Routes under `/_/push/`, two tables in D1 (`push_subscriptions`,
+`push_alerts`) and a run once a minute that sends what is due through Web Push and deletes
+it. The message is encrypted for the one browser (RFC 8291) and signed with the Worker secret
+`PUSH_VAPID_PRIVATE_KEY` (RFC 8292), all with WebCrypto, no library. The server builds the
+sentence from a template id, the ring's name and a kind of place or a generated name: there is
+no field a sentence could arrive in. Code: `apps/collector/src/push/`.
+
+**In the service worker.** `push` shows the one line with the ring's name as its title and
+sets the badge; a tap opens (or focuses) that ring's page. A message that is not exactly the
+server's shape shows a plain "Something is about to happen on your ring" and opens `/`.
+
+Not there yet:
+
+- No notification has been received on a real device. It needs the signing key and a real
+  browser signed in to a push service; the cloud test browser has none.
+- Alerts are only for the ring the game is open on; another ring's alerts stay as they were
+  until that ring is opened again.
+- The settings sit in the Upcoming panel, not in Options (the options drawer is still behind
+  its own flag).
 
 ## What it builds on (checked on `main` at `4ae639e`)
 
