@@ -51,6 +51,24 @@ import {
 } from './cell.ts';
 import groundcoverWgsl from './groundcover.wgsl?raw';
 import {
+  buildGroundCoverRockPrepassShaderWgsl,
+  buildGroundCoverRockShaderWgsl,
+  buildGroundCoverScatterShaderWgsl,
+  createFallbackHiZTexture,
+  GROUNDCOVER_F16_ALIASES_WGSL,
+  GROUNDCOVER_F32_ALIASES_WGSL,
+  GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL,
+  GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_SHADER_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_F16_SUBGROUP_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_F16_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_SUBGROUP_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_WGSL,
+  packGroundCoverHiZConfig,
+  readGroundCoverInstanceCounts,
+} from './hiz-cull.ts';
+import {
   BLADE_VERTEX_STRIDE_BYTES,
   buildClumpMesh,
   buildRockMesh,
@@ -60,8 +78,6 @@ import {
   type RockMeshData,
   rockSliceForQuality,
 } from './mesh.ts';
-import rockWgsl from './rock.wgsl?raw';
-import scatterWgsl from './scatter.wgsl?raw';
 import {
   packMaterialClassifiers,
   packSpeciesUniforms,
@@ -94,20 +110,21 @@ const GPU_MAP_READ = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 1;
 /** Hue-preserving HDR radiance cap enforced on groundcover blades, blooms, pollen, and rocks. */
 export const GROUNDCOVER_HDR_CAP = 3.2;
 
-export const GROUNDCOVER_F32_ALIASES_WGSL = [
-  'alias gcf16 = f32;',
-  'alias gcvec2 = vec2<f32>;',
-  'alias gcvec3 = vec3<f32>;',
-  'alias gcvec4 = vec4<f32>;',
-].join('\n');
-
-export const GROUNDCOVER_F16_ALIASES_WGSL = [
-  'enable f16;',
-  'alias gcf16 = f16;',
-  'alias gcvec2 = vec2<f16>;',
-  'alias gcvec3 = vec3<f16>;',
-  'alias gcvec4 = vec4<f16>;',
-].join('\n');
+export {
+  buildGroundCoverRockPrepassShaderWgsl,
+  buildGroundCoverRockShaderWgsl,
+  buildGroundCoverScatterShaderWgsl,
+  GROUNDCOVER_F16_ALIASES_WGSL,
+  GROUNDCOVER_F32_ALIASES_WGSL,
+  GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL,
+  GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_SHADER_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_F16_SUBGROUP_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_F16_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_SUBGROUP_WGSL,
+  GROUNDCOVER_SCATTER_SHADER_WGSL,
+};
 
 /** Max surviving clump instances compacted per frame (`65,536 * 48 B = 3.0 MB`). */
 const MAX_CLUMP_INSTANCES = 65_536;
@@ -130,8 +147,9 @@ const PARAMS_OFF_WIND = PARAMS_OFF_SPECIES + SPECIES_BLOCK_FLOATS; // 316
 const PARAMS_OFF_PREV_WIND = PARAMS_OFF_WIND + 4; // 320 (xyz: prev origin wind phases, w: prev windStrength)
 const PARAMS_OFF_WIND_ORIGIN = PARAMS_OFF_PREV_WIND + 4; // 324 (xy: wrapped world wind origin mod 1024 m)
 const PARAMS_OFF_ONEILL_WINDOW = PARAMS_OFF_WIND_ORIGIN + 4; // 328 (O'Neill Option B window-strip params)
-const PARAMS_FLOATS = PARAMS_OFF_ONEILL_WINDOW + 4; // 332
-const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1328
+const PARAMS_OFF_HIZ_CONFIG = PARAMS_OFF_ONEILL_WINDOW + 4; // 332 (Hi-Z occlusion culling config)
+const PARAMS_FLOATS = PARAMS_OFF_HIZ_CONFIG + 4; // 336
+const PARAMS_BYTES = PARAMS_FLOATS * 4; // 1344
 
 const WATER_LEVEL_M = 0;
 
@@ -657,125 +675,10 @@ export function buildGroundCoverPrepassShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Composes rock.wgsl with optional shader-f16, FrameUniforms, octahedral normals, ambientAt, and shadowAt hooks (`vsRock` + `fsRock`). */
-export function buildGroundCoverRockShaderWgsl(useF16 = false): string {
-  const prepassIdx = rockWgsl.indexOf('fn vsRockPrepass');
-  const litRock =
-    prepassIdx >= 0
-      ? rockWgsl.slice(0, rockWgsl.lastIndexOf('@vertex', prepassIdx)).trimEnd()
-      : rockWgsl;
-  return composeWgsl(
-    useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL,
-    FRAME_UNIFORMS_WGSL,
-    OCTAHEDRAL_WGSL,
-    ambientSampleWgsl(AMBIENT_BIND_GROUP),
-    shadowAtWgsl(1, useF16),
-    litRock,
-  );
-}
-
-const SCATTER_WG_DECLS = [
-  'var<workgroup> wgClumpCount: atomic<u32>;',
-  'var<workgroup> wgClumpBase: u32;',
-].join('\n');
-
-const SCATTER_BARRIER_COMPACT = [
-  '  if (lid == 0u) {',
-  '    atomicStore(&wgClumpCount, 0u);',
-  '  }',
-  '  workgroupBarrier();',
-  '',
-  '  var localClump = 0u;',
-  '  if (hasClump) {',
-  '    localClump = atomicAdd(&wgClumpCount, 1u);',
-  '  }',
-  '  workgroupBarrier();',
-  '',
-  '  if (lid == 0u) {',
-  '    let cc = atomicLoad(&wgClumpCount);',
-  '    if (cc > 0u) {',
-  '      wgClumpBase = atomicAdd(&indirect.instanceCount, cc);',
-  '    }',
-  '  }',
-  '  workgroupBarrier();',
-  '',
-  '  if (hasClump) {',
-  '    let outIdx = wgClumpBase + localClump;',
-  '    if (outIdx < maxClumps) {',
-  '      outClumps[outIdx] = clumpInst;',
-  '    }',
-  '  }',
-].join('\n');
-
-const SCATTER_SUBGROUP_COMPACT = [
-  '  let hasVal = select(0u, 1u, hasClump);',
-  '  let sgCount = subgroupAdd(hasVal);',
-  '  let sgRank = subgroupExclusiveAdd(hasVal);',
-  '  var sgBase: u32 = 0u;',
-  '  if (subgroupElect() && sgCount > 0u) {',
-  '    sgBase = atomicAdd(&indirect.instanceCount, sgCount);',
-  '  }',
-  '  let outIdx = subgroupBroadcastFirst(sgBase) + sgRank;',
-  '  if (hasClump && outIdx < maxClumps) {',
-  '    outClumps[outIdx] = clumpInst;',
-  '  }',
-].join('\n');
-
-/**
- * Composes scatter.wgsl with optional `shader-f16` aliases, optional zero-barrier WebGPU
- * `subgroups` clump compaction (`#4798`), and FrameUniforms (`cs`).
- */
-export function buildGroundCoverScatterShaderWgsl(useF16 = false, useSubgroups = false): string {
-  let body = scatterWgsl;
-  if (useSubgroups) {
-    if (!body.includes(SCATTER_WG_DECLS) || !body.includes(SCATTER_BARRIER_COMPACT)) {
-      throw new Error('scatter.wgsl subgroup compaction anchor not found');
-    }
-    body = body
-      .replace(`${SCATTER_WG_DECLS}\n`, '')
-      .replace(SCATTER_BARRIER_COMPACT, SCATTER_SUBGROUP_COMPACT);
-  }
-  const aliases = useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL;
-  const header = useSubgroups ? `enable subgroups;\n${aliases}` : aliases;
-  return composeWgsl(header, FRAME_UNIFORMS_WGSL, SEASON_LOOK_WGSL, body);
-}
-
-export const GROUNDCOVER_SCATTER_SHADER_WGSL = buildGroundCoverScatterShaderWgsl(false, false);
-export const GROUNDCOVER_SCATTER_SHADER_F16_WGSL = buildGroundCoverScatterShaderWgsl(true, false);
-export const GROUNDCOVER_SCATTER_SHADER_SUBGROUP_WGSL = buildGroundCoverScatterShaderWgsl(
-  false,
-  true,
-);
-export const GROUNDCOVER_SCATTER_SHADER_F16_SUBGROUP_WGSL = buildGroundCoverScatterShaderWgsl(
-  true,
-  true,
-);
 export const GROUNDCOVER_SHADER_WGSL = buildGroundCoverShaderWgsl(false);
 export const GROUNDCOVER_SHADER_F16_WGSL = buildGroundCoverShaderWgsl(true);
 export const GROUNDCOVER_PREPASS_SHADER_WGSL = buildGroundCoverPrepassShaderWgsl(false);
 export const GROUNDCOVER_PREPASS_SHADER_F16_WGSL = buildGroundCoverPrepassShaderWgsl(true);
-export const GROUNDCOVER_ROCK_SHADER_WGSL = buildGroundCoverRockShaderWgsl(false);
-export const GROUNDCOVER_ROCK_SHADER_F16_WGSL = buildGroundCoverRockShaderWgsl(true);
-
-/** Slim prepass-only WGSL for procedural rocks (`vsRockPrepass` + `fsRockPrepass`). */
-export function buildGroundCoverRockPrepassShaderWgsl(useF16 = false): string {
-  const litStart = rockWgsl.indexOf('// @rock-lit-begin');
-  const litEnd = rockWgsl.indexOf('// @rock-lit-end');
-  if (litStart < 0 || litEnd < litStart) {
-    throw new Error('rock.wgsl @rock-lit markers not found');
-  }
-  const rockPrepassOnly =
-    rockWgsl.slice(0, litStart) + rockWgsl.slice(litEnd + '// @rock-lit-end'.length);
-  return composeWgsl(
-    useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL,
-    FRAME_UNIFORMS_WGSL,
-    OCTAHEDRAL_WGSL,
-    rockPrepassOnly,
-  );
-}
-
-export const GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL = buildGroundCoverRockPrepassShaderWgsl(false);
-export const GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL = buildGroundCoverRockPrepassShaderWgsl(true);
 
 export interface GroundCoverPassOptions {
   /** Shared terrain texture/lookup source (from TerrainPass via #309 once wired). */
@@ -798,6 +701,10 @@ export interface GroundCoverPassOptions {
   windStrength?: number;
   /** Freeze blade sway & floating sunlit pollen drift for `prefers-reduced-motion` (default false). */
   reducedMotion?: boolean;
+  /** Enable conservative reversed-Z Hi-Z occlusion culling during compute scatter (default false). */
+  hizCull?: boolean;
+  /** Project Hi-Z occlusion against `frame.prevViewProj` instead of `frame.viewProj` (default false). */
+  hizUsePrevViewProj?: boolean;
 }
 
 export interface GroundCoverPassStats {
@@ -892,6 +799,16 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
   #boundUniforms: GPUBuffer | null = null;
   #boundSource: GroundCoverTerrainSource | null = null;
   #boundGen = -1;
+  #boundHiZView: GPUTextureView | null = null;
+
+  #hizCull: boolean;
+  #hizUsePrevViewProj: boolean;
+  #hizView: GPUTextureView | null = null;
+  #hizMip0W = 0;
+  #hizMip0H = 0;
+  #hizMipCount = 0;
+  #fallbackHiZTex: GPUTexture | null = null;
+  #fallbackHiZView: GPUTextureView | null = null;
 
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -951,6 +868,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         ? Math.max(0, Math.min(3, opts.windStrength))
         : 1.0;
     this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#hizCull = Boolean(opts.hizCull);
+    this.#hizUsePrevViewProj = Boolean(opts.hizUsePrevViewProj);
     this.#materials = opts.materials ?? DEFAULT_TERRAIN_MATERIALS;
     this.#overrideSpecies = opts.species;
     this.#speciesList = resolveGroundCoverSpecies(opts.provinceStyleId, opts.species);
@@ -989,6 +908,39 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     if (Number.isFinite(windStrength)) {
       this.#windStrength = Math.max(0, Math.min(3, windStrength));
     }
+  }
+
+  get hizCullEnabled(): boolean {
+    return this.#hizCull;
+  }
+
+  setHiZCullEnabled(enabled: boolean): void {
+    this.#hizCull = Boolean(enabled);
+  }
+
+  /** Binds (or clears with `null`) the reversed-Z conservative min Hi-Z mip chain view. */
+  setHiZPyramid(
+    view: GPUTextureView | null,
+    mip0Width = 0,
+    mip0Height = 0,
+    mipCount = 0,
+    usePrevViewProj = false,
+  ): void {
+    this.#hizView = view;
+    this.#hizMip0W = view ? Math.max(0, Math.floor(mip0Width)) : 0;
+    this.#hizMip0H = view ? Math.max(0, Math.floor(mip0Height)) : 0;
+    this.#hizMipCount = view ? Math.max(0, Math.floor(mipCount)) : 0;
+    this.#hizUsePrevViewProj = Boolean(usePrevViewProj);
+  }
+
+  /** Reads back surviving GPU clump & rock instance counts from the indirect draw buffers. */
+  async readInstanceCounts(): Promise<{ clumps: number; rocks: number }> {
+    if (!this.#device || !this.#indirectBuffer) return { clumps: 0, rocks: 0 };
+    return readGroundCoverInstanceCounts(
+      this.#device,
+      this.#indirectBuffer,
+      this.#rockIndirectBuffer,
+    );
   }
 
   /** True when active grass and rock lit pipelines compiled with hardware `shader-f16`. */
@@ -1215,6 +1167,9 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         size: INDIRECT_ARGS_BYTES,
         usage: GPU_BUF_INDIRECT | GPU_BUF_STORAGE | GPU_BUF_COPY_DST | GPU_BUF_COPY_SRC,
       });
+      const fallbackHiZ = createFallbackHiZTexture(device);
+      this.#fallbackHiZTex = fallbackHiZ.texture;
+      this.#fallbackHiZView = fallbackHiZ.view;
 
       this.#computeLayout = device.createBindGroupLayout({
         label: 'groundcover cull',
@@ -1241,6 +1196,11 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
           { binding: 7, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
           { binding: 8, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
           { binding: 9, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          {
+            binding: 10,
+            visibility: GPU_STAGE_COMPUTE,
+            texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
+          },
         ],
       });
 
@@ -1940,6 +1900,33 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       ? floorMod(ringFraction(cam.ts0, cam.s, circM) * oneillBandPairs, 1)
       : 0;
     f32[PARAMS_OFF_ONEILL_WINDOW + 3] = 0;
+
+    const ctxHiZ = ctx.targets as
+      | {
+          hizMinView?: GPUTextureView;
+          hizMip0Width?: number;
+          hizMip0Height?: number;
+          hizMipCount?: number;
+        }
+      | undefined;
+    const hizView =
+      this.#hizCull && this.#hizView
+        ? this.#hizView
+        : this.#hizCull && ctxHiZ?.hizMinView
+          ? ctxHiZ.hizMinView
+          : null;
+    const hizMip0W = this.#hizView ? this.#hizMip0W : (ctxHiZ?.hizMip0Width ?? 0);
+    const hizMip0H = this.#hizView ? this.#hizMip0H : (ctxHiZ?.hizMip0Height ?? 0);
+    const hizMipCount = this.#hizView ? this.#hizMipCount : (ctxHiZ?.hizMipCount ?? 0);
+    packGroundCoverHiZConfig(
+      f32,
+      PARAMS_OFF_HIZ_CONFIG,
+      this.#hizCull && hizView !== null,
+      this.#hizUsePrevViewProj,
+      hizMip0W,
+      hizMip0H,
+      hizMipCount,
+    );
     this.#prevWindTimeS = timeS;
     this.#prevWindStrength = effectiveWindStr;
     this.#hasPrevWind = true;
@@ -1980,7 +1967,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       );
     }
 
-    this.#ensureBindGroups(device, ctx.frameUniforms, source);
+    this.#ensureBindGroups(device, ctx.frameUniforms, source, hizView ?? this.#fallbackHiZView);
     if (!this.#computeBindGroup || !this.#renderBindGroup) {
       this.#lastDrawnCells = 0;
       this.#preparedCells = 0;
@@ -2054,9 +2041,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     this.#ambient?.release();
     this.#ambient = null;
     this.#sampler = null;
+    this.#fallbackHiZTex?.destroy();
+    this.#fallbackHiZTex = null;
+    this.#fallbackHiZView = null;
     this.#boundUniforms = null;
     this.#boundSource = null;
     this.#boundGen = -1;
+    this.#boundHiZView = null;
     const none = undefined as unknown as GPUTextureView;
     this.#color.view = none;
     this.#depth.view = none;
@@ -2082,14 +2073,17 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     device: GPUDevice,
     frameUniforms: GPUBuffer,
     source: GroundCoverTerrainSource,
+    hizView: GPUTextureView | null,
   ): void {
+    const resolvedHiZView = hizView ?? this.#fallbackHiZView;
     if (
       !this.#computeLayout ||
       !this.#renderLayout ||
       !this.#rockRenderLayout ||
       !this.#paramsBuffer ||
       !this.#clumpBuffer ||
-      !this.#rockBuffer
+      !this.#rockBuffer ||
+      !resolvedHiZView
     ) {
       return;
     }
@@ -2120,7 +2114,8 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#computeBindGroup &&
       this.#boundUniforms === frameUniforms &&
       this.#boundSource === source &&
-      this.#boundGen === source.generation
+      this.#boundGen === source.generation &&
+      this.#boundHiZView === resolvedHiZView
     ) {
       return;
     }
@@ -2139,11 +2134,13 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         { binding: 7, resource: { buffer: this.#indirectBuffer } },
         { binding: 8, resource: { buffer: this.#rockBuffer } },
         { binding: 9, resource: { buffer: this.#rockIndirectBuffer } },
+        { binding: 10, resource: resolvedHiZView },
       ],
     });
     this.#boundUniforms = frameUniforms;
     this.#boundSource = source;
     this.#boundGen = source.generation;
+    this.#boundHiZView = resolvedHiZView;
   }
 
   #packStaticUniforms(): void {
