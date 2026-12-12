@@ -38,3 +38,8 @@
 - Deleted temporary `GROUNDCOVER_SEASON_LOOK_MIRROR_WGSL` and duplicated constants from `packages/render/src/groundcover/season.ts`.
 - Wired `packages/render/src/groundcover/pass.ts` directly to `import { SEASON_LOOK_WGSL } from '../season-look/index.ts'` and `packages/render/src/groundcover/season.ts` directly to `SEASON_LUMA`, `SEASON_STRAW`, `SEASON_DRY_MAX`, `SEASON_SNOW_UP_EDGES`, `SEASON_SNOW_SLOPE_EDGES`, `seasonDryTintCpu`, `seasonSnowOnFlatCpu`, and `smoothstepWgsl` from `../season-look/index.ts`.
 - Verified `src/groundcover/` Node tests (`5/5`, `37/37` PASS) and off-GPU `TURBO_FORCE=true pnpm check --strict --browser=none` before `[chromium-slot]` Metal 3 browser pass.
+
+## Real Apple Metal 3 Verification (`apple / metal-3`)
+
+- Switched `packages/render/src/groundcover/pass.browser.test.ts` to call canonical `Renderer.setSeasonLook()` directly (deleting temporary `attachUniformSeason` helper) and measure dry-summer warm straw `R/G` shift (`> +0.08`) over changed grass pixels.
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/groundcover/pass.browser.test.ts`: **12/12 PASS** in `6.88 s` on Apple Metal 3 (`gpu.groundcover` 1080p high: `p50 = 0.5503 ms`, `p95 = 1.2394 ms`, `0` errors; deep-winter flat clump count `0`, steep-slope winter survival PASS).

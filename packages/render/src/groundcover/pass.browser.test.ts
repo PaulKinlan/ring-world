@@ -1,9 +1,7 @@
 // WebGPU browser integration tests for GroundCoverPass (order 240, `?flags=render-ground-cover`).
 import {
-  FRAME_UNIFORM_OFFSETS,
   floorMod,
   type Quality,
-  type SeasonLook,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
   TILE_QUADS,
@@ -1220,13 +1218,10 @@ describe('GroundCoverPass (WebGPU)', () => {
     const ring = debugRing();
     const ringKey = computeRingKey(ring);
     const dayS = timeForDayFraction(ring, 1 * 64 + 32, 0.5);
-    const seasonRef: { current: Readonly<SeasonLook> } = {
-      current: GROUNDCOVER_SEASON_PRESETS.neutral,
-    };
 
     const h = createHarness('low', true, 'bloom-downs', size);
     h.groundCover.setWindStrength(0);
-    attachUniformSeason(h.r, seasonRef);
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.neutral);
     await h.r.start();
     h.r.setRing(ring);
     await waitFor(() => h.r.stats.passes.includes('groundcover'));
@@ -1250,36 +1245,42 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(neutralCount).toBeGreaterThan(100);
 
     // 2. Spring peak bloom: flower accents visibly lift tips while keeping meadow density
-    seasonRef.current = GROUNDCOVER_SEASON_PRESETS.spring;
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.spring);
     const springShot = (await captureFrame(h.r)).rgba;
     const springCount = await h.groundCover.readClumpCount();
     expect(springCount).toBeGreaterThanOrEqual(neutralCount);
     expect(diffPixels(neutralShot, springShot)).toBeGreaterThan(Math.round(40 * areaScale));
 
-    // 3. Dry summer: lush green shifts toward warm straw (higher R/G ratio)
-    seasonRef.current = GROUNDCOVER_SEASON_PRESETS.drySummer;
+    // 3. Dry summer: lush green shifts toward warm straw (higher R/G ratio on grass pixels)
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.drySummer);
     const dryShot = (await captureFrame(h.r)).rgba;
     expect(diffPixels(neutralShot, dryShot)).toBeGreaterThan(Math.round(100 * areaScale));
-    const rgRatio = (rgba: Uint8Array) => {
-      let rSum = 0;
-      let gSum = 0;
-      for (let i = 0; i < rgba.length; i += 4) {
-        rSum += rgba[i] ?? 0;
-        gSum += rgba[i + 1] ?? 0;
+    let nR = 0;
+    let nG = 0;
+    let dR = 0;
+    let dG = 0;
+    for (let i = 0; i < dryShot.length; i += 4) {
+      const dr = Math.abs((dryShot[i] ?? 0) - (neutralShot[i] ?? 0));
+      const dg = Math.abs((dryShot[i + 1] ?? 0) - (neutralShot[i + 1] ?? 0));
+      const db = Math.abs((dryShot[i + 2] ?? 0) - (neutralShot[i + 2] ?? 0));
+      if (dr + dg + db > 12) {
+        nR += neutralShot[i] ?? 0;
+        nG += neutralShot[i + 1] ?? 0;
+        dR += dryShot[i] ?? 0;
+        dG += dryShot[i + 1] ?? 0;
       }
-      return rSum / Math.max(1, gSum);
-    };
-    expect(rgRatio(dryShot)).toBeGreaterThan(rgRatio(neutralShot) + 0.03);
+    }
+    expect(dR / Math.max(1, dG)).toBeGreaterThan(nR / Math.max(1, nG) + 0.08);
 
     // 4. Shallow snow: shortens & thins meadow clumps without burying everything
-    seasonRef.current = GROUNDCOVER_SEASON_PRESETS.shallowSnow;
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.shallowSnow);
     await captureFrame(h.r);
     const shallowCount = await h.groundCover.readClumpCount();
     expect(shallowCount).toBeGreaterThan(0);
     expect(shallowCount).toBeLessThan(neutralCount);
 
     // 5. Deep winter on flat meadow: 100% of buried clumps culled in compute (winter costs less)
-    seasonRef.current = GROUNDCOVER_SEASON_PRESETS.deepWinter;
+    h.r.setSeasonLook(GROUNDCOVER_SEASON_PRESETS.deepWinter);
     await captureFrame(h.r);
     const winterFlatCount = await h.groundCover.readClumpCount();
     expect(winterFlatCount).toBe(0);
@@ -1329,21 +1330,4 @@ function attachUniformWind(
 ): void {
   const origWrite = r.uniforms.write.bind(r.uniforms);
   r.uniforms.write = (ui) => origWrite({ ...ui, wind: windRef.current });
-}
-
-function attachUniformSeason(r: Renderer, seasonRef: { current: Readonly<SeasonLook> }): void {
-  const origWrite = r.uniforms.write.bind(r.uniforms);
-  r.uniforms.write = (ui) => {
-    const out = origWrite(ui);
-    const s = seasonRef.current;
-    out[FRAME_UNIFORM_OFFSETS.season] = s.leaf;
-    out[FRAME_UNIFORM_OFFSETS.season + 1] = s.turn;
-    out[FRAME_UNIFORM_OFFSETS.season + 2] = s.snow;
-    out[FRAME_UNIFORM_OFFSETS.season + 3] = s.dry;
-    out[FRAME_UNIFORM_OFFSETS.seasonExtra] = s.bloom;
-    out[FRAME_UNIFORM_OFFSETS.seasonExtra + 1] = s.phaseSin;
-    out[FRAME_UNIFORM_OFFSETS.seasonExtra + 2] = s.phaseCos;
-    out[FRAME_UNIFORM_OFFSETS.seasonExtra + 3] = s.snowLineShiftM;
-    return out;
-  };
 }
