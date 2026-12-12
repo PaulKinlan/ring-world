@@ -36,6 +36,7 @@ export const INDEX_HTML =
   '<!doctype html><head><title>arcward test index</title><link rel="modulepreload" crossorigin href="/assets/main-Ab12Cd34.js"></head><body></body>';
 
 export interface TestWorker {
+  readonly url: URL;
   fetch(path: string, init?: RequestInit): Promise<Response>;
   /** Runs a read-only query against the local D1 file. */
   query<T = Record<string, unknown>>(sql: string, ...params: (string | number)[]): T[];
@@ -159,6 +160,7 @@ export async function startTestWorker(
     const activeWorker = worker;
 
     return {
+      url: base,
       fetch: (path, init) => fetch(new URL(path, base), { redirect: 'manual', ...init }),
       query: <T>(sql: string, ...params: (string | number)[]) =>
         db.prepare(sql).all(...params) as T[],

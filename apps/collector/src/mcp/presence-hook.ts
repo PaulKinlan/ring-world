@@ -31,10 +31,10 @@ export interface McpAgentPresenceEvent {
   readonly payload: McpAgentPresencePayload;
 }
 
-/** Structural Cloudflare DurableObjectNamespace interface (avoids editing `env.ts`/`wrangler.jsonc`). */
+/** Structural Cloudflare DurableObjectNamespace interface for unit-test stubs. */
 export interface RegionShardNamespaceLike {
-  idFromName(name: string): unknown;
-  get(id: unknown): { fetch(request: Request): Promise<Response> };
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): DurableObjectStub;
 }
 
 export type EnvWithOptionalShardDo = Env & {
