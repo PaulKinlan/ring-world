@@ -10,7 +10,7 @@ export function apply(app: App) {
   let teardown: (() => void) | undefined;
 
   mountLazyFlag(
-    () => import('../../ui/onboarding-boot.ts'),
+    () => import('../onboarding-boot.ts'),
     ({ mountOnboardingUi }) => {
       if (stopped) return;
       teardown = mountOnboardingUi(app, arrival, () => stopped);
