@@ -15,6 +15,7 @@
 // - WCAG-calm additive HDR cap (`<= 0.28`) & exact `0`-byte `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -129,6 +130,7 @@ export interface SummitAlpenglowScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly summits: CachedAlpenglowSummit[];
   readonly dist2: Float64Array;
+  readonly cellCache: BoundedCellCache<CachedAlpenglowSummit>;
   summitCount: number;
   cachedRing: Readonly<RingSpec> | null;
   cachedRingSeed: bigint;
@@ -250,6 +252,7 @@ export function createSummitAlpenglowScratch(): SummitAlpenglowScratch {
     light: createLightSample(),
     summits,
     dist2: new Float64Array(SUMMIT_ALPENGLOW_MAX_SUMMITS),
+    cellCache: new BoundedCellCache<CachedAlpenglowSummit>(),
     summitCount: 0,
     cachedRing: null,
     cachedRingSeed: 0n,
@@ -428,6 +431,24 @@ export function packSummitAlpenglowInto(
     const maxRange2 = SUMMIT_ALPENGLOW_MAX_RANGE_M * SUMMIT_ALPENGLOW_MAX_RANGE_M;
     const minRange2 = 85 * 85;
     const snapStep = 45;
+    const cellCache = scratch.cellCache;
+    const wrappedCenterS = floorMod(camCellS, cellsAround);
+    cellCache.ensureScope(
+      ring,
+      ring.seed,
+      circM,
+      ring.widthM,
+      ring.ends ?? '',
+      ringBands,
+      ring.generator ?? '',
+      heightFn,
+      SUMMIT_ALPENGLOW_CELL_M,
+      halfWidthLimit,
+      0,
+      wrappedCenterS,
+      camCellU,
+      cellsAround,
+    );
 
     let count = 0;
 
@@ -454,73 +475,90 @@ export function packSummitAlpenglowInto(
           const d20 = ds0 * ds0 + du0 * du0;
           if (d20 < minRange2 || d20 > maxRange2) continue;
 
-          const haloHalfW = 105 + hashUnit(mixHashU32(h0, 53)) * 115; // 105..220 m soft alpine halo width
+          const cacheKey = cellCache.keyFor(gS, gU, cellsAround);
+          let cellEntry = cacheKey !== null ? cellCache.get(cacheKey) : undefined;
 
-          // Strict O'Neill Option B glass window-strip exclusion BEFORE probing terrain.
-          if (isSummitAlpenglowInOneillWindow(ring, baseS, haloHalfW)) {
-            continue;
+          if (cellEntry === undefined) {
+            cellEntry = null;
+            const haloHalfW = 105 + hashUnit(mixHashU32(h0, 53)) * 115; // 105..220 m soft alpine halo width
+
+            // Strict O'Neill Option B glass window-strip exclusion BEFORE probing terrain.
+            if (!isSummitAlpenglowInOneillWindow(ring, baseS, haloHalfW)) {
+              // Quick center probe first to skip low valleys/oceans in 1 probe!
+              const hC = probeAt(heightFn, ring, baseS, baseU);
+              probes++;
+              if (hC >= SUMMIT_ALPENGLOW_MIN_ELEV_M - 35) {
+                // 4-neighbor cross check to snap cleanly onto high summit crest and measure prominence.
+                const hSp = probeAt(heightFn, ring, baseS + snapStep, baseU);
+                const hSm = probeAt(heightFn, ring, baseS - snapStep, baseU);
+                const hUp = probeAt(heightFn, ring, baseS, baseU + snapStep);
+                const hUm = probeAt(heightFn, ring, baseS, baseU - snapStep);
+                probes += 4;
+
+                let bestH = hC;
+                let bestS = baseS;
+                let bestU = baseU;
+                if (hSp > bestH) {
+                  bestH = hSp;
+                  bestS = floorMod(baseS + snapStep, circM);
+                  bestU = baseU;
+                }
+                if (hSm > bestH) {
+                  bestH = hSm;
+                  bestS = floorMod(baseS - snapStep, circM);
+                  bestU = baseU;
+                }
+                if (hUp > bestH) {
+                  bestH = hUp;
+                  bestS = baseS;
+                  bestU = baseU + snapStep;
+                }
+                if (hUm > bestH) {
+                  bestH = hUm;
+                  bestS = baseS;
+                  bestU = baseU - snapStep;
+                }
+
+                if (bestH >= SUMMIT_ALPENGLOW_MIN_ELEV_M) {
+                  const minN = Math.min(hC, hSp, hSm, hUp, hUm);
+                  const prominence = bestH - minN;
+                  if (
+                    prominence >= 10 &&
+                    !isSummitAlpenglowInOneillWindow(ring, bestS, haloHalfW)
+                  ) {
+                    const prominence01 = clamp01((prominence - 10) / 140 + (bestH - 340) / 900);
+                    const halfHeightM = clamp(
+                      65 + prominence * 0.45 + hashUnit(mixHashU32(h0, 79)) * 55,
+                      65,
+                      195,
+                    );
+                    const phase01 = hashUnit(mixHashU32(h0, 107));
+                    const crimsonBias = clamp01(0.25 + hashUnit(mixHashU32(h0, 139)) * 0.65);
+                    cellEntry = {
+                      worldS: bestS,
+                      worldU: bestU,
+                      summitH: bestH,
+                      halfWidthM: haloHalfW,
+                      halfHeightM,
+                      prominence01,
+                      phase01,
+                      crimsonBias,
+                    };
+                  }
+                }
+              }
+            }
+            if (cacheKey !== null) {
+              cellCache.set(cacheKey, cellEntry);
+            }
           }
 
-          // Quick center probe first to skip low valleys/oceans in 1 probe!
-          const hC = probeAt(heightFn, ring, baseS, baseU);
-          probes++;
-          if (hC < SUMMIT_ALPENGLOW_MIN_ELEV_M - 35) continue;
+          if (cellEntry === null) continue;
 
-          // 4-neighbor cross check to snap cleanly onto high summit crest and measure prominence.
-          const hSp = probeAt(heightFn, ring, baseS + snapStep, baseU);
-          const hSm = probeAt(heightFn, ring, baseS - snapStep, baseU);
-          const hUp = probeAt(heightFn, ring, baseS, baseU + snapStep);
-          const hUm = probeAt(heightFn, ring, baseS, baseU - snapStep);
-          probes += 4;
-
-          let bestH = hC;
-          let bestS = baseS;
-          let bestU = baseU;
-          if (hSp > bestH) {
-            bestH = hSp;
-            bestS = floorMod(baseS + snapStep, circM);
-            bestU = baseU;
-          }
-          if (hSm > bestH) {
-            bestH = hSm;
-            bestS = floorMod(baseS - snapStep, circM);
-            bestU = baseU;
-          }
-          if (hUp > bestH) {
-            bestH = hUp;
-            bestS = baseS;
-            bestU = baseU + snapStep;
-          }
-          if (hUm > bestH) {
-            bestH = hUm;
-            bestS = baseS;
-            bestU = baseU - snapStep;
-          }
-
-          if (bestH < SUMMIT_ALPENGLOW_MIN_ELEV_M) continue;
-
-          const minN = Math.min(hC, hSp, hSm, hUp, hUm);
-          const prominence = bestH - minN;
-          if (prominence < 10) continue;
-
-          // Re-verify snapped crest against O'Neill Option B glass window strip.
-          if (isSummitAlpenglowInOneillWindow(ring, bestS, haloHalfW)) {
-            continue;
-          }
-
-          const ds = wrapDeltaS(bestS, camS, circM);
-          const du = bestU - camU;
+          const ds = wrapDeltaS(cellEntry.worldS, camS, circM);
+          const du = cellEntry.worldU - camU;
           const dist2 = ds * ds + du * du;
           if (dist2 < minRange2 || dist2 > maxRange2) continue;
-
-          const prominence01 = clamp01((prominence - 10) / 140 + (bestH - 340) / 900);
-          const halfHeightM = clamp(
-            65 + prominence * 0.45 + hashUnit(mixHashU32(h0, 79)) * 55,
-            65,
-            195,
-          );
-          const phase01 = hashUnit(mixHashU32(h0, 107));
-          const crimsonBias = clamp01(0.25 + hashUnit(mixHashU32(h0, 139)) * 0.65);
 
           let slot = count;
           if (count < maxSummits) {
@@ -541,14 +579,14 @@ export function packSummitAlpenglowInto(
 
           const dst = scratch.summits[slot];
           if (!dst) continue;
-          dst.worldS = bestS;
-          dst.worldU = bestU;
-          dst.summitH = bestH;
-          dst.halfWidthM = haloHalfW;
-          dst.halfHeightM = halfHeightM;
-          dst.prominence01 = prominence01;
-          dst.phase01 = phase01;
-          dst.crimsonBias = crimsonBias;
+          dst.worldS = cellEntry.worldS;
+          dst.worldU = cellEntry.worldU;
+          dst.summitH = cellEntry.summitH;
+          dst.halfWidthM = cellEntry.halfWidthM;
+          dst.halfHeightM = cellEntry.halfHeightM;
+          dst.prominence01 = cellEntry.prominence01;
+          dst.phase01 = cellEntry.phase01;
+          dst.crimsonBias = cellEntry.crimsonBias;
           scratch.dist2[slot] = dist2;
         }
       }

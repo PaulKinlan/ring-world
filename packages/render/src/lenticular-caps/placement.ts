@@ -5,6 +5,7 @@
 // on closed cylinders, and fast-skips airless, wrecked, or flat/ocean frames with 0 GPU work.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -75,6 +76,7 @@ export interface LenticularCapsScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly peaks: CachedLenticularPeak[];
   readonly peakDist2: Float64Array;
+  readonly cellCache: BoundedCellCache<CachedLenticularPeak>;
   peakCount: number;
   cachedRing: Readonly<RingSpec> | null;
   cachedRingSeed: bigint | number;
@@ -116,6 +118,7 @@ export function createLenticularCapsScratch(): LenticularCapsScratch {
     light: createLightSample(),
     peaks,
     peakDist2: new Float64Array(LENTICULAR_CAPS_MAX_PEAKS),
+    cellCache: new BoundedCellCache<CachedLenticularPeak>(),
     peakCount: 0,
     cachedRing: null,
     cachedRingSeed: 0n,
@@ -250,6 +253,25 @@ function rebuildPeakCache(
   const seedLo = seedLow32(ring.seed);
   const totalCellsS = circ > 0 ? Math.max(1, Math.round(circ / LENTICULAR_CAPS_CELL_M)) : 0;
   const probeStepM = 220;
+  const bands = windowBandPairCount(ring);
+  const cellCache = scratch.cellCache;
+  const wrappedCenterS = totalCellsS > 0 ? floorMod(cellS, totalCellsS) : 0;
+  cellCache.ensureScope(
+    ring,
+    ring.seed,
+    circ,
+    ring.widthM,
+    ring.ends ?? '',
+    bands,
+    ring.generator ?? '',
+    sampler,
+    LENTICULAR_CAPS_CELL_M,
+    peakFloorM,
+    Number.isFinite(maxCeilingH) ? maxCeilingH : -1,
+    wrappedCenterS,
+    cellU,
+    totalCellsS,
+  );
 
   let count = 0;
   let probes = 0;
@@ -265,88 +287,121 @@ function rebuildPeakCache(
       const rawCs = cellS + ds;
       const cs = totalCellsS > 0 ? floorMod(rawCs, totalCellsS) : rawCs;
 
-      const jS = (cellHash(cs, cu, seedLo ^ 0x51a7c3d1) - 0.5) * (LENTICULAR_CAPS_CELL_M * 0.45);
-      const jU = (cellHash(cs, cu, seedLo ^ 0x72b9e4f3) - 0.5) * (LENTICULAR_CAPS_CELL_M * 0.45);
-      const baseS =
-        circ > 0
-          ? floorMod((cs + 0.5) * LENTICULAR_CAPS_CELL_M + jS, circ)
-          : (cs + 0.5) * LENTICULAR_CAPS_CELL_M + jS;
-      const baseUClamped = clamp(baseU + jU, -maxU, maxU);
+      const cacheKey = totalCellsS > 0 ? cellCache.keyFor(cs, cu, totalCellsS) : null;
+      let cellEntry = cacheKey !== null ? cellCache.get(cacheKey) : undefined;
 
-      if (isLenticularInOneillWindow(ring, baseS, 320)) {
-        continue;
+      if (cellEntry === undefined) {
+        const jS = (cellHash(cs, cu, seedLo ^ 0x51a7c3d1) - 0.5) * (LENTICULAR_CAPS_CELL_M * 0.45);
+        const jU = (cellHash(cs, cu, seedLo ^ 0x72b9e4f3) - 0.5) * (LENTICULAR_CAPS_CELL_M * 0.45);
+        const baseS =
+          circ > 0
+            ? floorMod((cs + 0.5) * LENTICULAR_CAPS_CELL_M + jS, circ)
+            : (cs + 0.5) * LENTICULAR_CAPS_CELL_M + jS;
+        const baseUClamped = clamp(baseU + jU, -maxU, maxU);
+
+        cellEntry = null;
+        if (!isLenticularInOneillWindow(ring, baseS, 320)) {
+          // Initial 5-point cross probe + 1-step summit snap so peaks anywhere inside the 640 m cell
+          // lock accurately onto the actual crest rather than sitting off-center.
+          const step0 = 160;
+          const h0 = sampleTerrainH(sampler, ring, baseS, baseUClamped);
+          const h0E = sampleTerrainH(sampler, ring, baseS + step0, baseUClamped);
+          const h0W = sampleTerrainH(sampler, ring, baseS - step0, baseUClamped);
+          const h0N = sampleTerrainH(
+            sampler,
+            ring,
+            baseS,
+            clamp(baseUClamped + step0, -maxU, maxU),
+          );
+          const h0S = sampleTerrainH(
+            sampler,
+            ring,
+            baseS,
+            clamp(baseUClamped - step0, -maxU, maxU),
+          );
+          probes += 5;
+
+          let bestS = baseS;
+          let bestU = baseUClamped;
+          let hC = h0;
+          let moved = false;
+          if (h0E > hC) {
+            hC = h0E;
+            bestS = baseS + step0;
+            bestU = baseUClamped;
+            moved = true;
+          }
+          if (h0W > hC) {
+            hC = h0W;
+            bestS = baseS - step0;
+            bestU = baseUClamped;
+            moved = true;
+          }
+          if (h0N > hC) {
+            hC = h0N;
+            bestS = baseS;
+            bestU = clamp(baseUClamped + step0, -maxU, maxU);
+            moved = true;
+          }
+          if (h0S > hC) {
+            hC = h0S;
+            bestS = baseS;
+            bestU = clamp(baseUClamped - step0, -maxU, maxU);
+            moved = true;
+          }
+
+          const worldS = circ > 0 ? floorMod(bestS, circ) : bestS;
+          const worldU = bestU;
+          if (
+            Number.isFinite(hC) &&
+            hC >= peakFloorM &&
+            hC + 80 <= maxCeilingH &&
+            (!moved || !isLenticularInOneillWindow(ring, worldS, 320))
+          ) {
+            let hE = h0E;
+            let hW = h0W;
+            let hN = h0N;
+            let hS = h0S;
+            if (moved) {
+              hE = sampleTerrainH(sampler, ring, worldS + probeStepM, worldU);
+              hW = sampleTerrainH(sampler, ring, worldS - probeStepM, worldU);
+              hN = sampleTerrainH(sampler, ring, worldS, clamp(worldU + probeStepM, -maxU, maxU));
+              hS = sampleTerrainH(sampler, ring, worldS, clamp(worldU - probeStepM, -maxU, maxU));
+              probes += 4;
+            }
+
+            const avgNbr = (hE + hW + hN + hS) * 0.25;
+            const maxNbr = Math.max(hE, hW, hN, hS);
+            const prominence = hC - avgNbr;
+            // Require genuine isolated summit or prominent caldera rim (reject flat plateaus).
+            if (Number.isFinite(prominence) && prominence > 12.0 && hC >= maxNbr - 24.0) {
+              const h1 = cellHash(cs, cu, seedLo ^ 0x9e3779b1);
+              const h2 = cellHash(cs, cu, seedLo ^ 0x85ebca77);
+              const promScale = smoothstep(12, 120, prominence);
+              cellEntry = {
+                worldS,
+                worldU,
+                summitH: hC,
+                prominenceM: prominence,
+                baseRadiusM: (185 + 115 * promScale) * (0.88 + 0.24 * h1),
+                tierCount: prominence > 42 || h2 > 0.55 ? 3 : 2,
+                elongation: 1.2 + 0.25 * h1,
+                // Gently aligned with Coriolis spinward airflow (+s) with slight natural variation.
+                yawAngle: (h2 - 0.5) * 0.42,
+                phaseSeed: h1 * 6.2831853,
+              };
+            }
+          }
+        }
+        if (cacheKey !== null) {
+          cellCache.set(cacheKey, cellEntry);
+        }
       }
 
-      // Initial 5-point cross probe + 1-step summit snap so peaks anywhere inside the 640 m cell
-      // lock accurately onto the actual crest rather than sitting off-center.
-      const step0 = 160;
-      const h0 = sampleTerrainH(sampler, ring, baseS, baseUClamped);
-      const h0E = sampleTerrainH(sampler, ring, baseS + step0, baseUClamped);
-      const h0W = sampleTerrainH(sampler, ring, baseS - step0, baseUClamped);
-      const h0N = sampleTerrainH(sampler, ring, baseS, clamp(baseUClamped + step0, -maxU, maxU));
-      const h0S = sampleTerrainH(sampler, ring, baseS, clamp(baseUClamped - step0, -maxU, maxU));
-      probes += 5;
+      if (cellEntry === null) continue;
 
-      let bestS = baseS;
-      let bestU = baseUClamped;
-      let hC = h0;
-      let moved = false;
-      if (h0E > hC) {
-        hC = h0E;
-        bestS = baseS + step0;
-        bestU = baseUClamped;
-        moved = true;
-      }
-      if (h0W > hC) {
-        hC = h0W;
-        bestS = baseS - step0;
-        bestU = baseUClamped;
-        moved = true;
-      }
-      if (h0N > hC) {
-        hC = h0N;
-        bestS = baseS;
-        bestU = clamp(baseUClamped + step0, -maxU, maxU);
-        moved = true;
-      }
-      if (h0S > hC) {
-        hC = h0S;
-        bestS = baseS;
-        bestU = clamp(baseUClamped - step0, -maxU, maxU);
-        moved = true;
-      }
-
-      const worldS = circ > 0 ? floorMod(bestS, circ) : bestS;
-      const worldU = bestU;
-      if (!Number.isFinite(hC) || hC < peakFloorM || hC + 80 > maxCeilingH) {
-        continue;
-      }
-      if (moved && isLenticularInOneillWindow(ring, worldS, 320)) {
-        continue;
-      }
-
-      let hE = h0E;
-      let hW = h0W;
-      let hN = h0N;
-      let hS = h0S;
-      if (moved) {
-        hE = sampleTerrainH(sampler, ring, worldS + probeStepM, worldU);
-        hW = sampleTerrainH(sampler, ring, worldS - probeStepM, worldU);
-        hN = sampleTerrainH(sampler, ring, worldS, clamp(worldU + probeStepM, -maxU, maxU));
-        hS = sampleTerrainH(sampler, ring, worldS, clamp(worldU - probeStepM, -maxU, maxU));
-        probes += 4;
-      }
-
-      const avgNbr = (hE + hW + hN + hS) * 0.25;
-      const maxNbr = Math.max(hE, hW, hN, hS);
-      const prominence = hC - avgNbr;
-      // Require genuine isolated summit or prominent caldera rim (reject flat plateaus).
-      if (!Number.isFinite(prominence) || prominence <= 12.0 || hC < maxNbr - 24.0) {
-        continue;
-      }
-
-      const relS = wrapDeltaS(camS, worldS, circ);
-      const relU = worldU - camU;
+      const relS = wrapDeltaS(camS, cellEntry.worldS, circ);
+      const relU = cellEntry.worldU - camU;
       const d2 = relS * relS + relU * relU;
       if (d2 > LENTICULAR_CAPS_MAX_RANGE_M * LENTICULAR_CAPS_MAX_RANGE_M) continue;
 
@@ -381,19 +436,15 @@ function rebuildPeakCache(
       dist2[insertIdx] = d2;
       const slot = peaks[insertIdx];
       if (slot) {
-        const h1 = cellHash(cs, cu, seedLo ^ 0x9e3779b1);
-        const h2 = cellHash(cs, cu, seedLo ^ 0x85ebca77);
-        const promScale = smoothstep(12, 120, prominence);
-        slot.worldS = worldS;
-        slot.worldU = worldU;
-        slot.summitH = hC;
-        slot.prominenceM = prominence;
-        slot.baseRadiusM = (185 + 115 * promScale) * (0.88 + 0.24 * h1);
-        slot.tierCount = prominence > 42 || h2 > 0.55 ? 3 : 2;
-        slot.elongation = 1.2 + 0.25 * h1;
-        // Gently aligned with Coriolis spinward airflow (+s) with slight natural variation.
-        slot.yawAngle = (h2 - 0.5) * 0.42;
-        slot.phaseSeed = h1 * 6.2831853;
+        slot.worldS = cellEntry.worldS;
+        slot.worldU = cellEntry.worldU;
+        slot.summitH = cellEntry.summitH;
+        slot.prominenceM = cellEntry.prominenceM;
+        slot.baseRadiusM = cellEntry.baseRadiusM;
+        slot.tierCount = cellEntry.tierCount;
+        slot.elongation = cellEntry.elongation;
+        slot.yawAngle = cellEntry.yawAngle;
+        slot.phaseSeed = cellEntry.phaseSeed;
       }
     }
   }

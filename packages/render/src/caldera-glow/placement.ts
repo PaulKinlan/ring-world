@@ -7,6 +7,7 @@
 // bands, 1.5% margin), WCAG-calm 0.48 HDR cap, and exact 0-byte `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -97,6 +98,7 @@ export interface CalderaGlowScratch {
   readonly instances: Float32Array;
   readonly light: ReturnType<typeof createLightSample>;
   readonly vents: CachedVent[];
+  readonly cellCache: BoundedCellCache<CachedVent>;
   readonly result: CalderaGlowPackResult;
   ventCount: number;
   cachedRingSeed: bigint;
@@ -152,6 +154,7 @@ export function createCalderaGlowScratch(): CalderaGlowScratch {
     instances: new Float32Array(CALDERA_GLOW_STORAGE_FLOATS),
     light: createLightSample(),
     vents,
+    cellCache: new BoundedCellCache<CachedVent>(),
     result: {
       active: false,
       reason: 'uninitialized',
@@ -457,6 +460,24 @@ export function packCalderaGlowInto(
     const minRelief = biomeMode === 'volcanic-rich' ? 1.5 : 4.0;
     const probeStep = 18;
     const mutableRing = ring as RingSpec;
+    const cellCache = scratch.cellCache;
+    const wrappedCenterS = floorMod(cellS, totalCellsS);
+    cellCache.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ring.ends ?? '',
+      bands,
+      genId,
+      sampler,
+      CALDERA_GLOW_CELL_M,
+      biomeMode === 'volcanic-rich' ? 1 : 2,
+      halfW,
+      wrappedCenterS,
+      cellU,
+      totalCellsS,
+    );
 
     for (let i = 0; i < CONCENTRIC_OFFSETS.length && count < cap; i++) {
       const off = CONCENTRIC_OFFSETS[i];
@@ -467,52 +488,72 @@ export function packCalderaGlowInto(
       const uCenter = (gU + 0.5) * CALDERA_GLOW_CELL_M;
       if (Math.abs(uCenter) > halfW) continue;
 
-      const h0 = hash2u(gS, gU, seedLow);
-      if (h0 > selectChance) continue;
+      const cacheKey = cellCache.keyFor(gS, gU, totalCellsS);
+      let cellEntry = cacheKey !== null ? cellCache.get(cacheKey) : undefined;
 
-      const jS = (hash2u(gS + 17, gU - 31, seedLow ^ 0x9e3779b9) - 0.5) * 0.72;
-      const jU = (hash2u(gS - 43, gU + 29, seedLow ^ 0x7f4a7c15) - 0.5) * 0.72;
-      const worldS = floorMod((gS + 0.5 + jS) * CALDERA_GLOW_CELL_M, circ);
-      const worldU = clamp(uCenter + jU * CALDERA_GLOW_CELL_M, -halfW, halfW);
+      if (cellEntry === undefined) {
+        cellEntry = null;
+        const h0 = hash2u(gS, gU, seedLow);
+        if (h0 <= selectChance) {
+          const jS = (hash2u(gS + 17, gU - 31, seedLow ^ 0x9e3779b9) - 0.5) * 0.72;
+          const jU = (hash2u(gS - 43, gU + 29, seedLow ^ 0x7f4a7c15) - 0.5) * 0.72;
+          const worldS = floorMod((gS + 0.5 + jS) * CALDERA_GLOW_CELL_M, circ);
+          const worldU = clamp(uCenter + jU * CALDERA_GLOW_CELL_M, -halfW, halfW);
 
-      const sizeHash = hash2u(gS + 73, gU + 19, seedLow ^ 0x243f6a88);
-      const halfWidthM = 9 + sizeHash * 15; // 18..48 m fissure width
+          const sizeHash = hash2u(gS + 73, gU + 19, seedLow ^ 0x243f6a88);
+          const halfWidthM = 9 + sizeHash * 15; // 18..48 m fissure width
 
-      // Pre-probe O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands, 1.5% margin).
-      if (bands > 0 && isCalderaGlowInOneillWindow(ring, worldS, halfWidthM)) {
-        continue;
+          // Pre-probe O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands, 1.5% margin).
+          if (bands <= 0 || !isCalderaGlowInOneillWindow(ring, worldS, halfWidthM)) {
+            const hC = probeHeight(sampler, mutableRing, worldS, worldU);
+            probes++;
+            if (Number.isFinite(hC) && hC >= minH) {
+              // 4-point cross probe to confirm crater floor / volcanic fissure relief & reject flat plains.
+              const hP = probeHeight(sampler, mutableRing, worldS + probeStep, worldU);
+              const hM = probeHeight(sampler, mutableRing, worldS - probeStep, worldU);
+              const hU1 = probeHeight(sampler, mutableRing, worldS, worldU + probeStep);
+              const hU2 = probeHeight(sampler, mutableRing, worldS, worldU - probeStep);
+              probes += 4;
+              const maxNeighbor = Math.max(hP, hM, hU1, hU2);
+              const minNeighbor = Math.min(hP, hM, hU1, hU2);
+              const relief = maxNeighbor - minNeighbor;
+              // Accept vents in rocky volcanic relief OR recessed crater bowls (neighbors >= center).
+              const concavity = 0.25 * (hP + hM + hU1 + hU2) - hC;
+              if (relief >= minRelief || concavity >= 0.75) {
+                const hPhase = hash2u(gS - 11, gU + 67, seedLow ^ 0x85ebca6b);
+                const hHeat = hash2u(gS + 97, gU - 53, seedLow ^ 0xc2b2ae35);
+                cellEntry = {
+                  worldS,
+                  worldU,
+                  baseH: hC + 1.4 + hHeat * 1.8,
+                  halfWidthM,
+                  heightM: 11 + sizeHash * 15, // 11..26 m glowing heat bloom
+                  heatCore: clamp(0.62 + hHeat * 0.38 + Math.max(0, concavity) * 0.02, 0.55, 1.0),
+                  phase: hPhase * Math.PI * 2,
+                  // WCAG 2.3.1 calm geothermal breathing frequency: 0.12..0.28 Hz (well below 3 Hz).
+                  pulseHz: 0.12 + hHeat * 0.16,
+                };
+              }
+            }
+          }
+        }
+        if (cacheKey !== null) {
+          cellCache.set(cacheKey, cellEntry);
+        }
       }
 
-      const hC = probeHeight(sampler, mutableRing, worldS, worldU);
-      probes++;
-      if (!Number.isFinite(hC) || hC < minH) continue;
-
-      // 4-point cross probe to confirm crater floor / volcanic fissure relief & reject flat plains.
-      const hP = probeHeight(sampler, mutableRing, worldS + probeStep, worldU);
-      const hM = probeHeight(sampler, mutableRing, worldS - probeStep, worldU);
-      const hU1 = probeHeight(sampler, mutableRing, worldS, worldU + probeStep);
-      const hU2 = probeHeight(sampler, mutableRing, worldS, worldU - probeStep);
-      probes += 4;
-      const maxNeighbor = Math.max(hP, hM, hU1, hU2);
-      const minNeighbor = Math.min(hP, hM, hU1, hU2);
-      const relief = maxNeighbor - minNeighbor;
-      // Accept vents in rocky volcanic relief OR recessed crater bowls (neighbors >= center).
-      const concavity = 0.25 * (hP + hM + hU1 + hU2) - hC;
-      if (relief < minRelief && concavity < 0.75) continue;
+      if (cellEntry === null) continue;
 
       const vent = scratch.vents[count];
       if (!vent) break;
-      const hPhase = hash2u(gS - 11, gU + 67, seedLow ^ 0x85ebca6b);
-      const hHeat = hash2u(gS + 97, gU - 53, seedLow ^ 0xc2b2ae35);
-      vent.worldS = worldS;
-      vent.worldU = worldU;
-      vent.baseH = hC + 1.4 + hHeat * 1.8;
-      vent.halfWidthM = halfWidthM;
-      vent.heightM = 11 + sizeHash * 15; // 11..26 m glowing heat bloom
-      vent.heatCore = clamp(0.62 + hHeat * 0.38 + Math.max(0, concavity) * 0.02, 0.55, 1.0);
-      vent.phase = hPhase * Math.PI * 2;
-      // WCAG 2.3.1 calm geothermal breathing frequency: 0.12..0.28 Hz (well below 3 Hz).
-      vent.pulseHz = 0.12 + hHeat * 0.16;
+      vent.worldS = cellEntry.worldS;
+      vent.worldU = cellEntry.worldU;
+      vent.baseH = cellEntry.baseH;
+      vent.halfWidthM = cellEntry.halfWidthM;
+      vent.heightM = cellEntry.heightM;
+      vent.heatCore = cellEntry.heatCore;
+      vent.phase = cellEntry.phase;
+      vent.pulseHz = cellEntry.pulseHz;
       count++;
     }
 

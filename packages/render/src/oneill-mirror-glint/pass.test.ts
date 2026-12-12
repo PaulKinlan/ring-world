@@ -55,7 +55,7 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
 }
 
 function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}) {
-  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
   let createBufferCount = 0;
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
@@ -81,7 +81,7 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
       pipelineDescs.push(desc);
       if (opts.deferPipeline) {
         return new Promise<GPURenderPipeline>((res) => {
-          resolvePipeline = res;
+          pendingResolvers.push(res);
         });
       }
       return Promise.resolve({
@@ -111,7 +111,9 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     shaderLabels,
     bglEntries,
     pipelineDescs,
-    resolveDeferred: () => resolvePipeline?.(mockPipeline),
+    resolveDeferred: () => {
+      for (const res of pendingResolvers.splice(0)) res(mockPipeline);
+    },
     stats: () => ({ createBufferCount, destroyBufferCount, writeBufferCount }),
   };
 }

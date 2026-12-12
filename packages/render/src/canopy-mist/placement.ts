@@ -11,6 +11,7 @@ import {
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -293,6 +294,7 @@ export class CanopyMistCellCache {
   spawnChance = -1;
   count = 0;
   readonly slots: CachedMistSlot[];
+  readonly cellCache = new BoundedCellCache<CachedMistSlot>();
 
   constructor() {
     this.slots = Array.from({ length: CANOPY_MIST_MAX_WISPS }, () => ({
@@ -317,6 +319,7 @@ export class CanopyMistCellCache {
     this.camCellU = Number.NaN;
     this.spawnChance = -1;
     this.count = 0;
+    this.cellCache.clear();
   }
 }
 
@@ -392,6 +395,24 @@ export function packCanopyMistInto(
     const uLimit = isCappedCylinder(ring) ? halfW * 0.84 : halfW * 0.94;
     const ceilingM = computeCanopyCeilingM(ring);
     const radiusCells = Math.min(CANOPY_MIST_GRID_RADIUS, Math.floor(cellsAround * 0.5));
+    const cellCache = cache.cellCache;
+    const wrappedCenterS = floorMod(camCellS, cellsAround);
+    cellCache.ensureScope(
+      ring,
+      ring.seed,
+      circM,
+      widthM,
+      ring.ends ?? '',
+      bandPairs,
+      ring.generator ?? '',
+      sampler,
+      CANOPY_MIST_CELL_M,
+      spawnChance,
+      airDensity,
+      wrappedCenterS,
+      camCellU,
+      cellsAround,
+    );
     let count = 0;
 
     for (let ringIdx = 0; ringIdx <= radiusCells && count < maxOut; ringIdx++) {
@@ -403,49 +424,76 @@ export function packCanopyMistInto(
 
           const cS = floorMod(camCellS + dsCell, cellsAround);
           const cU = camCellU + duCell;
-          const h0 = hashU32(seed ^ 0x1f83d9ab, cS, cU);
-          if (hashUnit(h0) > spawnChance) continue;
+          const cacheKey = cellCache.keyFor(cS, cU, cellsAround);
+          let cellEntry = cacheKey !== null ? cellCache.get(cacheKey) : undefined;
 
-          const h1 = hashU32(seed ^ 0x3c6ef372, cS * 19 + 3, cU * 37 + 9);
-          const h2 = hashU32(seed ^ 0x510e527f, cS * 29 + 7, cU * 17 + 13);
+          if (cellEntry === undefined) {
+            cellEntry = null;
+            const h0 = hashU32(seed ^ 0x1f83d9ab, cS, cU);
+            if (hashUnit(h0) <= spawnChance) {
+              const h1 = hashU32(seed ^ 0x3c6ef372, cS * 19 + 3, cU * 37 + 9);
+              const h2 = hashU32(seed ^ 0x510e527f, cS * 29 + 7, cU * 17 + 13);
 
-          const jitterS = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 101))) * cellS;
-          const jitterU = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 211))) * cellU;
-          const worldAbsS = floorMod(cS * cellS + jitterS, circM);
-          const worldU = cU * cellU + jitterU;
+              const jitterS = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 101))) * cellS;
+              const jitterU = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 211))) * cellU;
+              const worldAbsS = floorMod(cS * cellS + jitterS, circM);
+              const worldU = cU * cellU + jitterU;
 
-          if (Math.abs(worldU) > uLimit) continue;
+              if (Math.abs(worldU) <= uLimit) {
+                const halfWidthM = 18 + hashUnit(h1) * 26; // 18..44 m woodland vapor veil
+                if (!isCanopyMistInOneillWindow(ring, worldAbsS, halfWidthM)) {
+                  const groundH = sampler(ring, worldAbsS, worldU);
+                  probes++;
+                  if (
+                    Number.isFinite(groundH) &&
+                    groundH >= CANOPY_MIST_MIN_ELEV_M &&
+                    groundH <= ceilingM
+                  ) {
+                    const hoverOffsetM = 6 + hashUnit(mixHashU32(h1, 307)) * 14; // starts 6..20 m above woodland floor
+                    const riseHeightM = 16 + hashUnit(mixHashU32(h1, 409)) * 22; // rises to 22..42 m above canopy
+                    const windDriftS = 10 + hashUnit(h2) * 18;
+                    const windDriftU = (hashUnit(mixHashU32(h2, 503)) - 0.5) * 16;
 
-          const halfWidthM = 18 + hashUnit(h1) * 26; // 18..44 m woodland vapor veil
-          if (isCanopyMistInOneillWindow(ring, worldAbsS, halfWidthM)) continue;
-
-          const groundH = sampler(ring, worldAbsS, worldU);
-          probes++;
-          if (!Number.isFinite(groundH) || groundH < CANOPY_MIST_MIN_ELEV_M || groundH > ceilingM) {
-            continue;
+                    // Also verify downwind tip stays outside Option B window strips.
+                    if (!isCanopyMistInOneillWindow(ring, worldAbsS + windDriftS, halfWidthM)) {
+                      cellEntry = {
+                        worldAbsS,
+                        worldU,
+                        baseAltM: groundH + hoverOffsetM,
+                        riseHeightM,
+                        halfWidthM,
+                        windDriftS,
+                        windDriftU,
+                        density:
+                          (0.52 + 0.48 * hashUnit(mixHashU32(h2, 601))) *
+                          Math.min(1.15, 0.55 + airDensity * 0.5),
+                        phase01: hashUnit(mixHashU32(h0, 709)),
+                        curlFreq: 1.8 + hashUnit(mixHashU32(h1, 811)) * 2.2,
+                      };
+                    }
+                  }
+                }
+              }
+            }
+            if (cacheKey !== null) {
+              cellCache.set(cacheKey, cellEntry);
+            }
           }
 
-          const hoverOffsetM = 6 + hashUnit(mixHashU32(h1, 307)) * 14; // starts 6..20 m above woodland floor
-          const riseHeightM = 16 + hashUnit(mixHashU32(h1, 409)) * 22; // rises to 22..42 m above canopy
-          const windDriftS = 10 + hashUnit(h2) * 18;
-          const windDriftU = (hashUnit(mixHashU32(h2, 503)) - 0.5) * 16;
-
-          // Also verify downwind tip stays outside Option B window strips.
-          if (isCanopyMistInOneillWindow(ring, worldAbsS + windDriftS, halfWidthM)) continue;
+          if (cellEntry === null) continue;
 
           const slot = cache.slots[count];
           if (!slot) break;
-          slot.worldAbsS = worldAbsS;
-          slot.worldU = worldU;
-          slot.baseAltM = groundH + hoverOffsetM;
-          slot.riseHeightM = riseHeightM;
-          slot.halfWidthM = halfWidthM;
-          slot.windDriftS = windDriftS;
-          slot.windDriftU = windDriftU;
-          slot.density =
-            (0.52 + 0.48 * hashUnit(mixHashU32(h2, 601))) * Math.min(1.15, 0.55 + airDensity * 0.5);
-          slot.phase01 = hashUnit(mixHashU32(h0, 709));
-          slot.curlFreq = 1.8 + hashUnit(mixHashU32(h1, 811)) * 2.2;
+          slot.worldAbsS = cellEntry.worldAbsS;
+          slot.worldU = cellEntry.worldU;
+          slot.baseAltM = cellEntry.baseAltM;
+          slot.riseHeightM = cellEntry.riseHeightM;
+          slot.halfWidthM = cellEntry.halfWidthM;
+          slot.windDriftS = cellEntry.windDriftS;
+          slot.windDriftU = cellEntry.windDriftU;
+          slot.density = cellEntry.density;
+          slot.phase01 = cellEntry.phase01;
+          slot.curlFreq = cellEntry.curlFreq;
           count++;
         }
       }
