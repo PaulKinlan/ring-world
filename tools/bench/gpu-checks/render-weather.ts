@@ -23,6 +23,7 @@ export const rainStormLaptop: BenchScene = {
     'Active rain squall (storm-span at ts0=215000, u=188.1 km) with wet ground sheen & WCAG lightning (standalone Metal 3 pass timer, laptop 1080p)',
   address: '/r/storm-span?class=small&t=0.25&alt=40',
   quality: 'low',
+  viewport: { width: 1920, height: 1080 },
   durationS: 3,
   // Disable M1.5 coalescing + atmosphere passes so WeatherPass opens its own pass and GpuTimer records gpu.weather.
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
@@ -38,6 +39,7 @@ export const snowSquallHero: BenchScene = {
     'High-elevation snow squall (thunder-ring at ts0=21500, u=153.6 km, 3.2 km) looking across arch (standalone Metal 3 pass timer, hero 1440p)',
   address: '/r/thunder-ring?class=small&t=0.05&alt=3200',
   quality: 'high',
+  viewport: { width: 2560, height: 1440 },
   durationS: 3,
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
   keyframes: [
@@ -65,6 +67,7 @@ export const clearFastSkipHero: BenchScene = {
     'High-altitude >5H fast-skip scene verifying zero GPU precipitation cost (hero 1440p)',
   address: '/r/pale-span?class=great&t=0.50&alt=52000',
   quality: 'high',
+  viewport: { width: 2560, height: 1440 },
   durationS: 3,
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
   keyframes: [

@@ -753,15 +753,33 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
 
     const sceneReports: SceneReport[] = [];
     const artifacts: GpuCheckArtifact[] = [];
+    const measuredResolutions = new Set<string>();
 
-    // 1. Measured scenes
+    // 1. Measured scenes — honor per-scene viewport overrides (matching runBenchmarks).
     if (spec.scenes && spec.scenes.length > 0) {
-      const ctx = await browser.newContext({
-        viewport: opts.viewport ?? { width: 1920, height: 1080 },
-      });
+      const defaultViewport = opts.viewport ?? { width: 1920, height: 1080 };
+      let activeKey = '';
+      let ctx: BrowserContext | undefined;
       try {
         for (const ref of spec.scenes) {
           const scene = resolveScene(ref);
+          const vp = opts.viewport ?? scene.viewport ?? defaultViewport;
+          const dpr =
+            vp.deviceScaleFactor !== undefined &&
+            Number.isFinite(vp.deviceScaleFactor) &&
+            vp.deviceScaleFactor > 0
+              ? vp.deviceScaleFactor
+              : undefined;
+          const key = `${vp.width}x${vp.height}@${dpr ?? 1}`;
+          measuredResolutions.add(formatResolution(vp));
+          if (!ctx || key !== activeKey) {
+            await ctx?.close().catch(() => {});
+            ctx = await browser.newContext({
+              viewport: { width: vp.width, height: vp.height },
+              ...(dpr !== undefined ? { deviceScaleFactor: dpr } : {}),
+            });
+            activeKey = key;
+          }
           const runOpts: {
             direct?: boolean;
             durationS?: number;
@@ -779,7 +797,7 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
           sceneReports.push(report);
         }
       } finally {
-        await ctx.close().catch(() => {});
+        await ctx?.close().catch(() => {});
       }
     }
 
@@ -907,12 +925,14 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
     const git = gitInfo(repoRoot);
     const timestamp = new Date().toISOString();
     const platform = `${process.platform}-${process.arch}`;
+    const effectiveResolution =
+      measuredResolutions.size > 0 ? [...measuredResolutions].join(', ') : resolution;
     const summary = buildBenchSummary({
       commit: git.sha,
       adapter: probed.adapter,
       timestamps: probed.timestamps,
       timestamp,
-      resolution,
+      resolution: effectiveResolution,
       taskId,
       scenes: sceneReports,
       ...(spec.budgetsMs ? { budgetsMs: spec.budgetsMs } : {}),
