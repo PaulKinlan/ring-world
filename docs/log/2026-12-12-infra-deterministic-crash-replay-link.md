@@ -24,4 +24,5 @@
 
 ## Checks & Measurements
 
-- Initial pre-PR checks (`node tools/check/src/cli.ts`, `tsc --noEmit` in `@arcward/collector` and `@arcward/web`, `admin-replay-link.test.ts`, `admin-page.test.ts`, `playback.test.ts`, `boot.test.ts`, `flags/crash-replay.test.ts`) passed before final `origin/main` sync and strict `pnpm check` receipt.
+- **Off-GPU Strict Check (`e9f6c5707`, synced on `origin/main` `ca00807fe`):** `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on e9f6c5707 in 28 s` (`20/20` repo checks in `3.4 s`; `8/8` Turbo tasks `0` cached in `24.45 s` — `@arcward/collector` `lint` `162` files & `59/59` / `432/432` tests incl. `admin-replay-link.test.ts` `5/5` and `admin-page.test.ts` `8/8`; `@arcward/web` `lint` `1396` files & `372/372` / `2290/2290` tests incl. `playback.test.ts` `6/6`, `boot.test.ts` `2/2`, `flags/crash-replay.test.ts` `4/4`, `clean-view-coverage.test.ts` `3/3`; `vite build` `2.43 s`; `collector build` `1.8 s`; `bundle-budget: passed`).
+- **Final Sync & Strict Check:** Merged `origin/main` (`3944e1347`, incl. `#5514` flag lifecycle governance, `#5523` browser flake fix, and `#5527` bundle-budget fix) and executed uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` against `HEAD` (exact receipt comment posted on `PR #5519`).
