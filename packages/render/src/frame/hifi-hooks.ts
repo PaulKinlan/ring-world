@@ -257,6 +257,12 @@ export interface HifiFrameContext extends FrameContext {
   postToneMapHooks?: readonly PostToneMapHook[];
   /** Set to `true` by the order-850 pass if it already encoded `postToneMapHooks`. */
   postToneMapHooksRan?: boolean;
+  /** True when a pass earlier in the current frame emitted a full-frame flash (#5000). */
+  flashActive?: boolean;
+  /** `frameSeq` on which `flashActive` was last set true (#5000). */
+  flashFrameSeq?: number;
+  /** Source instance that set `flashActive` on the current frame (#5000). */
+  flashSource?: unknown;
   /**
    * Current frame's art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`
    * (reused array reference matching `FrameUniforms.artDials`; do not mutate).
@@ -314,6 +320,51 @@ export function findFrameHooks(passes: readonly RenderPass[]): FrameHooks | null
   for (let i = 0; i < passes.length; i++) {
     const hooks = (passes[i] as FrameHookPass | undefined)?.frameHooks;
     if (hooks) return hooks;
+  }
+  return null;
+}
+
+/** Minimal `PASS_ORDER.post` (`PostPass`) flash-limit target interface (#5000). */
+export interface FlashLimitTarget extends RenderPass {
+  setFlashActive(active: boolean): void;
+}
+
+/**
+ * Records per-frame full-frame flash state on `ctx` without overwriting sibling flash sources on
+ * the same `frameSeq`, and forwards the combined frame state to `PASS_ORDER.post` (`PostPass`).
+ */
+export function notifyPostFlashActive(
+  ctx: HifiFrameContext,
+  active: boolean,
+  source?: unknown,
+): FlashLimitTarget | null {
+  let next: boolean;
+  if (active) {
+    ctx.flashActive = true;
+    ctx.flashSource = source;
+    if (typeof ctx.frameSeq === 'number') ctx.flashFrameSeq = ctx.frameSeq;
+    next = true;
+  } else {
+    const sameFrameOtherSource =
+      ctx.flashActive === true &&
+      ctx.flashSource !== source &&
+      (typeof ctx.frameSeq !== 'number' || ctx.flashFrameSeq === ctx.frameSeq);
+    if (!sameFrameOtherSource) {
+      ctx.flashActive = false;
+      ctx.flashSource = undefined;
+      next = false;
+    } else {
+      next = true;
+    }
+  }
+  const passes = ctx.passes;
+  if (!passes) return null;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i] as Partial<FlashLimitTarget> | undefined;
+    if (p && p.order === PASS_ORDER.post && typeof p.setFlashActive === 'function') {
+      p.setFlashActive(next);
+      return p as FlashLimitTarget;
+    }
   }
   return null;
 }
