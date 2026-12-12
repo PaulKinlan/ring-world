@@ -1,8 +1,4 @@
 // Worker-local handlers for the remote MCP tools. Only the request context holds identity and bindings.
-import { MCP_TOOLS } from './tool-catalog.ts';
-
-export { MCP_TOOLS };
-
 import type { RingEnds, RingPos, WorldGeneratorId } from '@arcward/core';
 import {
   type AgentAutopilotConfig,
@@ -59,6 +55,7 @@ import {
   type ScenicCircuitEndsInput,
   type ScenicCircuitMode,
 } from './scenic-circuit.ts';
+import { createRemoteRegistry, perMinute } from './tool-catalog.ts';
 import { renderTopoCard, type TopoCardView } from './topo-card.ts';
 import {
   MCP_MAX_MOVE_DURATION_S,
@@ -102,12 +99,6 @@ const VALID_SCOUT_GOALS = new Set<string>([
 ]);
 const VALID_NAV_MODES = new Set<string>(['walk', 'glide', 'flycycle', 'ship']);
 
-const TOOL_NAME_SET = new Set<string>(MCP_TOOLS.map((t) => t.name));
-
-export function isMcpToolName(name: string): name is McpToolName {
-  return TOOL_NAME_SET.has(name);
-}
-
 export interface McpToolExecutionError {
   readonly kind: 'invalid_params' | 'forbidden' | 'rate_limited' | 'conflict' | 'internal';
   readonly message: string;
@@ -131,9 +122,9 @@ export interface McpExecutionOptions {
   readonly now?: () => number;
 }
 
-const defaultReadLimiter = new RateLimiter(6, 2);
+const defaultReadLimiter = new RateLimiter(6, perMinute.read / 60);
 const defaultReadIpLimiter = new RateLimiter(60, 10);
-const defaultWriteLimiter = new RateLimiter(4, 0.1);
+const defaultWriteLimiter = new RateLimiter(4, perMinute['world-edit'] / 60);
 const defaultWriteIpLimiter = new RateLimiter(8, 0.05);
 const defaultSharedEditLimiter = new HourlyEditRateLimiter();
 const DEFAULT_SPAWN_PROTECTED_ZONES: readonly ProtectedZoneAnchor[] = Object.freeze([
@@ -505,10 +496,8 @@ export async function executeMcpTool(
 
   const now = opts.now ?? (() => Date.now());
   const nowMs = now();
-  const isWrite =
-    toolName === 'place_cairn' ||
-    toolName === 'place_echo_stone' ||
-    toolName === 'submit_shared_edit';
+  const capability = registry.resolve(toolName);
+  const isWrite = capability.effect === 'world-edit';
   const limiter = isWrite
     ? (opts.writeLimiter ?? defaultWriteLimiter)
     : (opts.readLimiter ?? defaultReadLimiter);
@@ -549,7 +538,7 @@ export async function executeMcpTool(
     };
   }
 
-  return handlers[toolName](args, { identity, env, opts, now, nowMs });
+  return capability.run(args, { identity, env, opts, now, nowMs });
 }
 
 interface ToolContext {
@@ -1541,3 +1530,8 @@ const handlers: Record<McpToolName, Handler> = {
     );
   }),
 };
+
+const registry = createRemoteRegistry(handlers);
+export const MCP_TOOLS = registry.tools;
+export const isMcpToolName = registry.isMcpToolName;
+export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = registry.writeNames;

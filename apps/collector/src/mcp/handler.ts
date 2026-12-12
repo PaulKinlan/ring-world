@@ -29,7 +29,13 @@ import {
   MCP_RESOURCES,
   readMcpResource,
 } from './resources-prompts.ts';
-import { executeMcpTool, isMcpToolName, MCP_TOOLS, type McpExecutionOptions } from './tools.ts';
+import {
+  executeMcpTool,
+  isMcpToolName,
+  MCP_TOOLS,
+  MCP_WRITE_TOOL_NAMES,
+  type McpExecutionOptions,
+} from './tools.ts';
 import {
   JSONRPC_FORBIDDEN,
   JSONRPC_INTERNAL_ERROR,
@@ -156,11 +162,7 @@ function authorizeBearer(request: Request, env: Env): boolean {
 }
 
 /** Remote MCP tools that write to shared worlds. */
-export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'place_cairn',
-  'place_echo_stone',
-  'submit_shared_edit',
-]);
+export { MCP_WRITE_TOOL_NAMES };
 
 /**
  * Per-IP buckets for MCP write & read endpoints, paired with per-agent buckets in `tools.ts`
