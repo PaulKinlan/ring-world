@@ -16,4 +16,5 @@ export {
   type Schema,
   type Validation,
   validateArgs,
+  validateSerializedArgs,
 } from './validate.ts';
