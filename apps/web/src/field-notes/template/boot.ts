@@ -13,6 +13,10 @@ import { FIELD_JOURNAL_ACTION_EVENT, type FieldJournalActionDetail } from '@arcw
 import { createWater, type RingContext } from '@arcward/worldgen';
 import type { App } from '../../app.ts';
 import {
+  FIELD_JOURNAL_ENTRY_NOTE_EVENT,
+  type FieldJournalEntryNoteDetail,
+} from '../../journal/note-event.ts';
+import {
   buildPhotoPostcardCaption,
   PHOTO_BEFORE_COMPOSE_EVENT,
   PHOTO_SAVED_EVENT,
@@ -542,9 +546,33 @@ export function attachFieldNotes(
     }
     controller.photoTaken(savedView ?? undefined);
   };
+  let stopped = false;
+  const onJournalEntryNote = (ev: Event): void => {
+    if (stopped) return;
+    const detail = (ev as CustomEvent<FieldJournalEntryNoteDetail | undefined>).detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const entry = detail.entry;
+    if (entry?.kind !== 'postcard') return;
+    const targetCtx =
+      entry.spec && (!spec || entry.spec.name !== spec.name || entry.spec.seed !== spec.seed)
+        ? sharedMainRingContext(entry.spec)
+        : undefined;
+    const text = controller.noteTextFor(
+      {
+        pose: {
+          pos: entry.pos,
+          look: { yaw: entry.look[0], pitch: entry.look[1] },
+        },
+        timeS: entry.simTimeS,
+      },
+      targetCtx,
+    );
+    if (text) detail.text = text;
+  };
   doc.addEventListener(PHOTO_MODE_EVENT, onPhotoMode);
   doc.addEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);
   doc.addEventListener(PHOTO_SAVED_EVENT, onPhotoSaved);
+  doc.addEventListener(FIELD_JOURNAL_ENTRY_NOTE_EVENT, onJournalEntryNote);
   // Photo mode may have been opened before this module arrived.
   const drawer = doc.querySelector<HTMLElement>(PHOTO_DRAWER_SELECTOR);
   if (drawer && !drawer.hidden) {
@@ -559,12 +587,14 @@ export function attachFieldNotes(
   return {
     controller,
     stop() {
+      stopped = true;
       controller.stop();
       if (timer !== null) clearInterval(timer);
       timer = null;
       doc.removeEventListener(PHOTO_MODE_EVENT, onPhotoMode);
       doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);
       doc.removeEventListener(PHOTO_SAVED_EVENT, onPhotoSaved);
+      doc.removeEventListener(FIELD_JOURNAL_ENTRY_NOTE_EVENT, onJournalEntryNote);
       try {
         offRing?.();
         capture?.dispose();

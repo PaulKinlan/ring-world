@@ -1,7 +1,12 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { FieldJournalLog, type FieldJournalSnapshot } from '@arcward/sim';
-import { FIELD_JOURNAL_EVENT, type FieldJournalPanelDetail } from '@arcward/ui';
+import {
+  FIELD_JOURNAL_EVENT,
+  FIELD_JOURNAL_ROW_NOTE_EVENT,
+  type FieldJournalPanelDetail,
+  type FieldJournalRowNoteDetail,
+} from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import {
@@ -11,6 +16,7 @@ import {
   shouldIgnoreJournalHotkey,
   wrapFieldJournalAbsS,
 } from './boot.ts';
+import { FIELD_JOURNAL_ENTRY_NOTE_EVENT, type FieldJournalEntryNoteDetail } from './note-event.ts';
 import type { FieldJournalStore } from './store.ts';
 
 function makeFakeDoc() {
@@ -492,5 +498,83 @@ describe('apps/web/src/journal/boot hardening (#1939)', () => {
     expect(saved?.entries.find((e) => e.kind === 'lap')?.distanceM).toBe(20_480);
     expect(saved?.entries.find((e) => e.kind === 'journey')?.distanceM).toBe(0);
     ctrl.stop();
+  });
+
+  it('bridges FIELD_JOURNAL_ROW_NOTE_EVENT to FIELD_JOURNAL_ENTRY_NOTE_EVENT without persisting note text (#5061)', () => {
+    const { spec } = ringSpecFromName('amber-hollow', presets.small);
+    const doc = makeFakeDoc();
+    const app = makeFakeApp(spec);
+    let savedSnap: FieldJournalSnapshot | null = null;
+    const captureStore: FieldJournalStore = {
+      backend: 'memory',
+      load: async () => null,
+      save: async () => true,
+      scheduleSave: (_key, snapshotFn) => {
+        savedSnap = snapshotFn();
+      },
+      flush: async () => {},
+      dispose: () => {},
+    };
+    const ctrl = attachFieldJournal(app as unknown as App, {
+      doc: doc as unknown as Document,
+      provinceIdAt: () => 2,
+      store: captureStore,
+    });
+
+    app.emitSim('view', {
+      pos: { ts0: 1, s: 180, u: -24, h: 16 },
+      look: [0.4, -0.15],
+      timeS: 420,
+    });
+    doc.dispatchEvent(
+      new CustomEvent('arcward:field-journal-action', {
+        detail: { action: 'log-entry', kind: 'postcard', tags: [], glyph: null, pinned: false },
+      }),
+    );
+
+    const photoEntry = doc.dispatched.at(-1)?.entries?.find((e) => e.kind === 'postcard');
+    if (!photoEntry) throw new Error('expected postcard entry');
+    expect(photoEntry.note).toBeUndefined();
+    expect(
+      Object.hasOwn(
+        (savedSnap as FieldJournalSnapshot | null)?.entries.find((e) => e.kind === 'postcard') ??
+          {},
+        'note',
+      ),
+    ).toBe(false);
+
+    const seenTargets: FieldJournalEntryNoteDetail['entry'][] = [];
+    const onEntryNote = (ev: Event): void => {
+      const d = (ev as CustomEvent<FieldJournalEntryNoteDetail>).detail;
+      seenTargets.push(d.entry);
+      d.text = 'Regenerated postcard note at twilight.';
+    };
+    doc.addEventListener(FIELD_JOURNAL_ENTRY_NOTE_EVENT, onEntryNote);
+
+    const rowDetail: FieldJournalRowNoteDetail = { entry: photoEntry, text: '' };
+    doc.dispatchEvent(
+      new CustomEvent<FieldJournalRowNoteDetail>(FIELD_JOURNAL_ROW_NOTE_EVENT, {
+        detail: rowDetail,
+      }),
+    );
+    expect(rowDetail.text).toBe('Regenerated postcard note at twilight.');
+    expect(seenTargets).toHaveLength(1);
+    expect(seenTargets[0]).toMatchObject({
+      id: photoEntry.id,
+      kind: 'postcard',
+      pos: { ts0: 3, s: 52, u: -24, h: 16 },
+      look: [0.4, -0.15],
+      simTimeS: 420,
+    });
+
+    // After stop(), row-note bridge is detached.
+    ctrl.stop();
+    const afterStop: FieldJournalRowNoteDetail = { entry: photoEntry, text: '' };
+    doc.dispatchEvent(
+      new CustomEvent<FieldJournalRowNoteDetail>(FIELD_JOURNAL_ROW_NOTE_EVENT, {
+        detail: afterStop,
+      }),
+    );
+    expect(afterStop.text).toBe('');
   });
 });

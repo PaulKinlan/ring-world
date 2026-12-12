@@ -7,11 +7,14 @@ import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
+  FIELD_JOURNAL_ROW_NOTE_EVENT,
   type FieldJournalActionDetail,
   type FieldJournalPanelDetail,
+  type FieldJournalRowNoteDetail,
   type FieldJournalStatus,
   formatJournalDistance,
   normalizeFieldJournalDetail,
+  sanitizeJournalNote,
   UI_JOURNAL_GLYPH_LABELS,
   UI_JOURNAL_GLYPHS,
   UI_JOURNAL_KIND_LABELS,
@@ -296,6 +299,12 @@ dialog.aw-journal-dialog::backdrop {
   font-size: 11.5px;
   color: #cbd5e1;
   font-family: var(--aw-mono, ui-monospace, monospace);
+}
+.aw-journal-note {
+  margin: 6px 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #e2e8f0;
 }
 .aw-journal-tags {
   display: flex;
@@ -671,6 +680,27 @@ export const panel: Panel = {
         meta.textContent = `${entry.addressLabel} · ${elevM} m${distPart}`;
         head.append(badge, meta);
         li.append(head);
+
+        let noteText = entry.note ?? '';
+        if (noteText.length === 0) {
+          const rowNoteDetail: FieldJournalRowNoteDetail = { entry, text: '' };
+          try {
+            doc.dispatchEvent(
+              new CustomEvent<FieldJournalRowNoteDetail>(FIELD_JOURNAL_ROW_NOTE_EVENT, {
+                detail: rowNoteDetail,
+              }),
+            );
+          } catch {
+            // Isolate row-note listener failures from journal card rendering.
+          }
+          noteText = sanitizeJournalNote(rowNoteDetail.text);
+        }
+        if (noteText.length > 0) {
+          const noteEl = doc.createElement('p');
+          noteEl.className = 'aw-journal-note';
+          noteEl.textContent = noteText;
+          li.append(noteEl);
+        }
 
         if (entry.tags.length > 0 || entry.glyph !== null) {
           const tagsWrap = doc.createElement('div');
