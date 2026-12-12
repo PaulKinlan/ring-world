@@ -404,7 +404,7 @@ describe('star-class white balance and art dials', () => {
   });
 
   it('guards WGSL log2(0) UB, stays power-free, guards empty sceneTex dims, and clears #attachment.view when beginRenderPass throws (#1531)', () => {
-    expect(POST_TONEMAP_WGSL).toContain('log2(max(x, tvec3(tf16(0.0031308))))');
+    expect(POST_TONEMAP_WGSL).toContain('sqrt(max(x, tvec3(tf16(0.0031308))))');
     expect(POST_TONEMAP_WGSL).toContain('exp2(log2(max(c, vec3<f32>(1e-7))) * invGamma)');
     expect(POST_TONEMAP_WGSL).not.toMatch(/\bpow\s*\(/);
     expect(POST_TONEMAP_WGSL).toContain('textureDimensions(sceneTex, 0)');
@@ -784,6 +784,82 @@ describe('star-class white balance and art dials', () => {
         expect(Number.isFinite(poisoned[i])).toBe(true);
         expect(Math.abs((poisoned[i] ?? 0) - (clampedRef[i] ?? 0))).toBeLessThan(0.01);
       }
+    }
+  });
+
+  it('uses half-SFU sqrt minimax linearToSrgb, f16 vignette & vec4<tf16> output with <= 1 LSB parity across all 15,361 f16 values (#5297)', () => {
+    for (const wgsl of [POST_TONEMAP_WGSL, buildTonemapWgsl(true)]) {
+      expect(wgsl).toContain('fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {');
+      expect(wgsl).toContain('let q = vec2<tf16>(in.uv) - vec2<tf16>(tf16(0.5));');
+      const srgbBody = wgsl.slice(wgsl.indexOf('fn linearToSrgb('), wgsl.indexOf('fn fsTonemap('));
+      expect(srgbBody).toContain('sqrt(max(x, tvec3(tf16(0.0031308))))');
+      expect(srgbBody).not.toContain('exp2(');
+      expect(srgbBody).not.toContain('log2(');
+    }
+
+    const exact = (x: number): number =>
+      x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055;
+    const c5 = [0.536862, 0.987228, -0.146707, 0.10491, -0.315585, 0.415639] as const;
+    const roundF16 = (x: number): number => {
+      if (!Number.isFinite(x) || x === 0) return x;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x);
+      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
+      if (ax < 2 ** -24) return sign * 0;
+      const exp = Math.max(-14, Math.floor(Math.log2(ax)));
+      const scale = 2 ** (10 - exp);
+      const scaled = ax * scale;
+      const fl = Math.floor(scaled);
+      const frac = scaled - fl;
+      const rounded = frac > 0.5 || (frac === 0.5 && fl % 2 === 1) ? fl + 1 : fl;
+      const out = rounded / scale;
+      return out > 65504 ? sign * Number.POSITIVE_INFINITY : sign * out;
+    };
+    const roundF16Ftz = (x: number): number => {
+      const y = roundF16(x);
+      return Math.abs(y) < 2 ** -14 ? 0 : y;
+    };
+    const f16ToF32 = (bits: number): number => {
+      const exp = (bits >>> 10) & 0x1f;
+      const frac = bits & 0x3ff;
+      if (exp === 0) return 2 ** -14 * (frac / 1024);
+      return 2 ** (exp - 15) * (1 + frac / 1024);
+    };
+    const evalFit = (x: number, h: (v: number) => number): number => {
+      const cx = h(Math.min(Math.max(x, 0), 1));
+      const thr = h(0.0031308);
+      const lo = h(cx * h(12.92));
+      const s = h(Math.sqrt(Math.max(cx, thr)));
+      const u = h(s - h(0.5));
+      let hi = h(c5[5]);
+      for (let j = 4; j >= 0; j--) {
+        hi = h(h(hi * u) + h(c5[j] as number));
+      }
+      return cx <= thr ? lo : hi;
+    };
+
+    for (const [h, maxAbsBudget] of [
+      [(v: number) => Math.fround(v), 0.0005],
+      [roundF16, 0.0012],
+      [roundF16Ftz, 0.0012],
+    ] as const) {
+      let prev = -1;
+      let maxErr = 0;
+      let max8 = 0;
+      for (let bits = 0; bits <= 0x3c00; bits++) {
+        const x = f16ToF32(bits);
+        const y = evalFit(x, h);
+        expect(Number.isFinite(y)).toBe(true);
+        expect(y).toBeGreaterThanOrEqual(prev - 1e-6);
+        prev = y;
+        const ref = exact(x);
+        const err = Math.abs(y - ref);
+        if (err > maxErr) maxErr = err;
+        const d8 = Math.abs(Math.round(Math.min(1, Math.max(0, y)) * 255) - Math.round(ref * 255));
+        if (d8 > max8) max8 = d8;
+      }
+      expect(maxErr).toBeLessThan(maxAbsBudget);
+      expect(max8).toBeLessThanOrEqual(1);
     }
   });
 });
