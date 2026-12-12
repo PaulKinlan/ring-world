@@ -30,6 +30,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: DIGGING_FLAG,
+  defaults: { group: 'bare-root-lazy', order: 1 },
   task: 'm2-digging-mesh',
   hub: {
     label: 'Digging',

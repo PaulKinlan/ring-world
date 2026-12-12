@@ -28,6 +28,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: CAVES_LIGHTING_FLAG,
+  defaults: { group: 'living-ring', order: 6 },
   task: 'web-caves-lighting-flag',
   hub: {
     label: 'Caves Lighting',

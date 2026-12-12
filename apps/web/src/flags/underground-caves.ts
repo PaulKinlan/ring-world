@@ -39,6 +39,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: UNDERGROUND_CAVES_FLAG,
+  defaults: { group: 'living-ring', order: 5 },
   task: 'underground-caves',
   hub: {
     label: 'Underground Caves',

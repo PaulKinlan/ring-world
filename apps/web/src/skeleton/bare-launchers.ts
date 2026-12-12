@@ -16,6 +16,7 @@ import type { DiggingController } from '../digging/boot.ts';
 import type { FlightAutopilotController } from '../flight-autopilot/boot.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { WorldMarkingsController } from '../world-markings/boot.ts';
+import { DEFAULT_FLAGS_BY_GROUP } from './default-flags.ts';
 import { reportLazyImportError } from './stale-chunk.ts';
 
 const NO_ACTIVE_DOC = {} as Document;
@@ -25,12 +26,8 @@ const NO_ACTIVE_DOC = {} as Document;
  * `-<flag>`) so lazy-launched Dig, Draw, Build, and Craft have live 0-draw idle worker passes
  * ready the instant the user clicks a launcher, while loading zero main-thread feature JS at boot.
  */
-export const BARE_ROOT_LAZY_WORKER_FLAGS = [
-  'craft',
-  'digging',
-  'world-markings',
-  'building',
-] as const;
+export const BARE_ROOT_LAZY_WORKER_FLAGS: readonly string[] =
+  DEFAULT_FLAGS_BY_GROUP['bare-root-lazy'];
 
 export type BareLauncherId =
   | 'flight-autopilot'

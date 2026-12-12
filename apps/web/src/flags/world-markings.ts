@@ -29,6 +29,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: WORLD_MARKINGS_FLAG,
+  defaults: { group: 'bare-root-lazy', order: 2 },
   task: 'world-markings',
   hub: {
     label: 'World Markings',

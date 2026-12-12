@@ -10,6 +10,8 @@ const TRAVERSAL_FEEL_FLAG = 'traversal-feel';
 
 const flag: FeatureFlag = {
   name: TRAVERSAL_FEEL_FLAG,
+  // Brisk walk, sprint and coyote-jump game feel (#331, #3718, #4785). On by default through `defaults` so the worker flags, README.md and the Flag Hub all list it (#5006).
+  defaults: { group: 'core', order: 6 },
   task: 'player-controller',
   turnsOn:
     'Brisk 4 m/s walk, Shift/touch 9.5–15 m/s sprint & strider, crisp braking, 120 ms coyote/jump buffer, variable-height jump arc, curb step-up, damped 25 m/s Free-Fly & reduced-motion-safe FOV',

@@ -28,6 +28,7 @@ function isExplicitFlag(
 
 const flag: FeatureFlag = {
   name: CRAFT_FLAG,
+  defaults: { group: 'bare-root-lazy', order: 0 },
   task: 'ui-craft',
   hub: {
     label: 'Craft',

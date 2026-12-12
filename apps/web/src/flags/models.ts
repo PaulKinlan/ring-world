@@ -28,6 +28,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: MODELS_FLAG,
+  defaults: { group: 'world-objects', order: 0 },
   task: 'models-integration',
   hub: {
     label: '3D Models',

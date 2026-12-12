@@ -32,6 +32,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: ECOLOGY_FLAG,
+  defaults: { group: 'living-ring', order: 1 },
   task: 'worldgen-ecology-grid',
   hub: {
     label: 'Ecology',

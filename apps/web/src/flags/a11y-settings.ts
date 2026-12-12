@@ -10,6 +10,7 @@ export interface A11ySettingsWebHandle {
 
 const flag: FeatureFlag = {
   name: A11Y_SETTINGS_FLAG,
+  defaults: { group: 'docked-tools', order: 4 },
   task: 'web-a11y-settings-flag',
   hub: {
     label: 'A11y Settings',

@@ -37,6 +37,21 @@ lives: its label, milestone group, optional description and the flags it implies
 Hub is built from the flag files, so there is no separate catalogue to edit, and a web test
 fails if a `hub` names a milestone that does not exist.
 
+To make a flag on by default, give its file a `defaults` field: `{ group, order }`. The
+`group` is one of the `DefaultGroup` names in `skeleton/flags.ts` (`core`, `m15-hifi`,
+`living-ring`, `world-objects`, `docked-tools`, `baseline-render`, `scenery`,
+`bare-root-lazy`) and decides what switches it off: the umbrella opt-out
+(`?flags=no-living-ring`, `no-scenery`), a low-quality start, `no-render-hifi`
+(`DEFAULT_GROUP_POLICY` in `skeleton/default-flags.ts`). `order` is its position in the
+group's list (unique within a group; a collision throws). `SKELETON_DEFAULT_FLAGS` and the
+group constants in `wire.ts` are derived from these fields, so there is no list to edit.
+It is not `defaultEnabled`, which makes `flagsOn` run the file's `apply()` without the name
+reaching the workers. A default that is only a render pass has no page file to hold the
+field: those names are the `RENDER_ONLY_DEFAULTS` in `skeleton/default-flags.ts` and, for
+scenery, `SCENERY_DEFAULT_FLAGS` in `skeleton/scenery-defaults.ts` (which the render worker
+also imports, so it cannot depend on the flag files). `default-flags.test.ts` fails if such a
+name gains a page file, so it moves into that file's `defaults`.
+
 ```ts
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -44,6 +59,8 @@ const flag: FeatureFlag = {
   name: 'audio',                 // ?flags=audio; lower-case letters, digits, dashes
   task: 'audio-skeleton',        // docs/tasks/<task>.md
   turnsOn: 'wind sound from the AudioWorklet',
+  // Optional: on by default, and its name reaches the workers. See the paragraph above.
+  // defaults: { group: 'living-ring', order: 10 },
   // Optional: where the settings UI (the Flag Hub) lists it. Without one it still appears,
   // under "Other Registered Flags", labelled from its name and described by `turnsOn`.
   hub: {

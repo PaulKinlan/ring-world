@@ -9,6 +9,8 @@ export const CLASS_ATMOSPHERE_FLAG = 'class-atmosphere';
 
 const flag: FeatureFlag = {
   name: CLASS_ATMOSPHERE_FLAG,
+  // Each ring class gets its own star colour and air (#287, design decision D1). It only changes numbers in the ring spec built on the page, so it costs nothing per frame and stays on at every quality level.
+  defaults: { group: 'core', order: 1 },
   task: 'ringspec',
   hub: {
     label: 'Class Atmosphere',

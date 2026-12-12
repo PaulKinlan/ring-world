@@ -6,6 +6,7 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 
 const flag: FeatureFlag = {
   name: 'sky-delighters',
+  defaults: { group: 'm15-hifi', order: 13 },
   task: 'sky-delighters',
   hub: {
     label: 'Sky Delighters',

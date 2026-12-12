@@ -5,6 +5,7 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 
 const flag: FeatureFlag = {
   name: 'render-hifi',
+  defaults: { group: 'm15-hifi', order: 0 },
   task: 'render-hifi-integration',
   hub: {
     label: 'Render HiFi',

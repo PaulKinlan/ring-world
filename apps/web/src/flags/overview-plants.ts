@@ -25,6 +25,7 @@ function postToggle(worker: Worker, enabled: boolean): void {
 
 const flag: FeatureFlag = {
   name: OVERVIEW_PLANTS_FLAG,
+  defaults: { group: 'living-ring', order: 4 },
   task: 'worldgen-overview-plants',
   hub: {
     label: 'Overview Plants',
