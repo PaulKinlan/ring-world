@@ -1,9 +1,8 @@
-import { FRAME_UNIFORMS_BYTES, WRITE_FRAME_UNIFORMS_DEFAULT_INTO_SCRATCH } from '@arcward/core';
+import { emptyViewState, FRAME_UNIFORMS_BYTES } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
-import { FakeView } from '../frame/testing.ts';
-import { writeFrameUniformsInto } from '../frame/uniforms.ts';
+import { FrameUniformWriter } from '../frame/uniforms.ts';
 import {
   assertHardwareGpuTimestampBudget,
   isSoftwareWebGpuAdapter,
@@ -83,12 +82,13 @@ describe('GlassHudPass (WebGPU browser, Design 66, #5378)', () => {
 
   it('short-circuits with 0 draws when empty and enforces >= 4.5:1 WCAG contrast over blinding snow, day, and night backdrops', async () => {
     const gpu = await createGpu();
-    cleanup.push(() => gpu.destroy());
+    cleanup.push(() => gpu.device.destroy());
     const { device } = gpu;
     device.pushErrorScope('validation');
 
     const W = 512;
     const H = 256;
+    const ring = debugRing();
 
     const frameUniforms = device.createBuffer({
       size: FRAME_UNIFORMS_BYTES,
@@ -96,14 +96,25 @@ describe('GlassHudPass (WebGPU browser, Design 66, #5378)', () => {
     });
     cleanup.push(() => frameUniforms.destroy());
 
-    const uniformScratch = new Float32Array(FRAME_UNIFORMS_BYTES / 4);
-    const view = new FakeView();
-    writeFrameUniformsInto(uniformScratch, debugRing, view, W, H, 0, {
-      ...WRITE_FRAME_UNIFORMS_DEFAULT_INTO_SCRATCH,
-      exposure: 1.0,
-      sunVisible: 1,
+    const writer = new FrameUniformWriter();
+    const view = emptyViewState();
+    view.timeS = 600;
+    const uniformData = writer.write({
+      view,
+      ring,
+      toCamera: new Float64Array([0, 0, 10]),
+      width: W,
+      height: H,
+      frameIndex: 0,
+      exposure: 1,
     });
-    device.queue.writeBuffer(frameUniforms, 0, uniformScratch);
+    device.queue.writeBuffer(
+      frameUniforms,
+      0,
+      uniformData.buffer,
+      uniformData.byteOffset,
+      FRAME_UNIFORMS_BYTES,
+    );
 
     const hdrTex = device.createTexture({
       size: [W, H, 1],
@@ -144,7 +155,7 @@ describe('GlassHudPass (WebGPU browser, Design 66, #5378)', () => {
 
     const pass: GlassHudPass = createGlassHudPass();
     cleanup.push(() => pass.destroy());
-    await pass.init(device, debugRing);
+    await pass.init(device, ring);
 
     const clearToBackdrop = (
       enc: GPUCommandEncoder,
@@ -261,7 +272,7 @@ describe('GlassHudPass (WebGPU browser, Design 66, #5378)', () => {
 
   it('meets <= 0.15 ms Apple Metal 3 GPU timestamp budget for 4 active frosted-glass HUD panels', async () => {
     const gpu = await createGpu();
-    cleanup.push(() => gpu.destroy());
+    cleanup.push(() => gpu.device.destroy());
     const { device, adapter } = gpu;
     const isSoftware = isSoftwareWebGpuAdapter(adapter);
     const tier = tierForAdapter(adapter, {
@@ -274,18 +285,31 @@ describe('GlassHudPass (WebGPU browser, Design 66, #5378)', () => {
     device.pushErrorScope('validation');
     const W = tier.width;
     const H = tier.height;
+    const ring = debugRing();
 
     const frameUniforms = device.createBuffer({
       size: FRAME_UNIFORMS_BYTES,
       usage: BUF_UNIFORM | BUF_COPY_DST,
     });
-    const uniformScratch = new Float32Array(FRAME_UNIFORMS_BYTES / 4);
-    writeFrameUniformsInto(uniformScratch, debugRing, new FakeView(), W, H, 0, {
-      ...WRITE_FRAME_UNIFORMS_DEFAULT_INTO_SCRATCH,
-      exposure: 1.0,
-      sunVisible: 1,
+    const writer = new FrameUniformWriter();
+    const view = emptyViewState();
+    view.timeS = 600;
+    const uniformData = writer.write({
+      view,
+      ring,
+      toCamera: new Float64Array([0, 0, 10]),
+      width: W,
+      height: H,
+      frameIndex: 0,
+      exposure: 1,
     });
-    device.queue.writeBuffer(frameUniforms, 0, uniformScratch);
+    device.queue.writeBuffer(
+      frameUniforms,
+      0,
+      uniformData.buffer,
+      uniformData.byteOffset,
+      FRAME_UNIFORMS_BYTES,
+    );
 
     const hdrTex = device.createTexture({
       size: [W, H, 1],
@@ -317,7 +341,7 @@ describe('GlassHudPass (WebGPU browser, Design 66, #5378)', () => {
     }
 
     const pass = createGlassHudPass();
-    await pass.init(device, debugRing);
+    await pass.init(device, ring);
     pass.setPanels(buildWorkbenchHudPanels(panelTextures, W, H, 0.08));
 
     const canTs = gpu.timestamps && device.features.has('timestamp-query');

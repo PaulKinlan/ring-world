@@ -197,7 +197,7 @@ describe('GlassHudPass WGSL & lifecycle safety (#5378)', () => {
     } as unknown as GPUDevice;
 
     const pass = createGlassHudPass();
-    await pass.init(mockDevice, debugRing);
+    await pass.init(mockDevice, debugRing());
 
     const mockEncoder = { beginRenderPass } as unknown as GPUCommandEncoder;
     const baseOpts: StandaloneGlassHudOptions = {
