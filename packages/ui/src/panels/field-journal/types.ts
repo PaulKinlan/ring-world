@@ -90,6 +90,7 @@ export interface FieldJournalStatus {
 
 export interface FieldJournalPanelDetail {
   readonly active: boolean;
+  readonly showTrigger?: boolean;
   readonly openDialog?: boolean;
   readonly entries?: readonly UiJournalEntry[];
   readonly summary?: UiJournalSummary | null;
@@ -369,8 +370,10 @@ export function normalizeFieldJournalDetail(raw: unknown): FieldJournalPanelDeta
   }
 
   const rawOpen = own(d, 'openDialog');
+  const rawShowTrigger = own(d, 'showTrigger');
   return {
     active: Boolean(own(d, 'active')),
+    ...(typeof rawShowTrigger === 'boolean' ? { showTrigger: rawShowTrigger } : {}),
     openDialog: typeof rawOpen === 'boolean' ? rawOpen : undefined,
     entries,
     summary,
