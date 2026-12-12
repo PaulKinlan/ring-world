@@ -5,6 +5,11 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'scale-guide',
   task: 'scale-guide',
+  hub: {
+    label: 'Scale Guide',
+    milestone: 'm2-craft-audio',
+    description: 'Interactive distance & ring-curvature scale overlays (Earth & Moon).',
+  },
   turnsOn: 'Interactive Scale Comparator sky overlay (Earth, 0.5 deg Moon, along-arch scale ticks)',
   apply(app) {
     let stopped = false;

@@ -11,6 +11,12 @@ export const FIELD_GUIDE_FLAG = 'field-guide';
 const flag: FeatureFlag = {
   name: FIELD_GUIDE_FLAG,
   task: 'feat-web-field-guide',
+  hub: {
+    label: 'Field Guide',
+    milestone: 'other',
+    description:
+      'Live Naturalist & Astrophysics Field Guide with contextual habitat physics cards & auto-discovery milestones (Alt+Shift+3).',
+  },
   defaultEnabled: true,
   turnsOn:
     'Live naturalist & astrophysics field guide with contextual world phenomena and auto-discovery checklist (Alt+Shift+3)',

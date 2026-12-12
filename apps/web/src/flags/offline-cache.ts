@@ -11,6 +11,12 @@ export const OFFLINE_CACHE_FLAG = 'offline-cache';
 const flag: FeatureFlag = {
   name: OFFLINE_CACHE_FLAG,
   task: 'offline-cache',
+  hub: {
+    label: 'Offline Cache',
+    milestone: 'other',
+    description:
+      'Bounded 32 MiB static asset pre-warm cache & instant last-spot session resume (Alt+Shift+Q).',
+  },
   turnsOn:
     'Bounded 32 MiB static-asset pre-warm cache (arcward-assets-v1) & tab-discard spot resume toast (Alt+Shift+Q)',
   apply(app) {

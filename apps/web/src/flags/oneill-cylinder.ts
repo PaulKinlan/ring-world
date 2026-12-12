@@ -12,6 +12,12 @@ let capturedInitialSearch: string | undefined;
 const flag: FeatureFlag = {
   name: ONEILL_CYLINDER_FLAG,
   task: 'oneill-cylinder-renderer',
+  hub: {
+    label: 'Oneill Cylinder',
+    milestone: 'other',
+    description:
+      'Closed O’Neill habitat cylinder end-caps, Option B 3+3 window bands, axial microgravity & mirrored solar vistas.',
+  },
   turnsOn:
     'O’Neill cylinder Option A closed end-cap renderer & preset switcher (Closed Cylinder, Deep Cylinder)',
   configure(opts) {

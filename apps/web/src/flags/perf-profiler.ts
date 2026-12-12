@@ -9,6 +9,12 @@ export const PERF_PROFILER_FLAG = 'perf-profiler';
 const flag: FeatureFlag = {
   name: PERF_PROFILER_FLAG,
   task: 'perf-profiler',
+  hub: {
+    label: 'Perf Profiler',
+    milestone: 'other',
+    description:
+      'Live 300-frame sparkline, p50/p95/p99 frame times, GPU pass bars & JSON snapshot copy (Alt+Shift+O).',
+  },
   turnsOn:
     'Live 300-frame sparkline, p50/p95/p99 & >20ms hitch profiler, GPU pass bars, and JSON snapshot copy (Alt+Shift+O)',
   apply(app) {

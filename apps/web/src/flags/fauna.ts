@@ -31,6 +31,11 @@ function closePortQuietly(port: MessagePort): void {
 const flag: FeatureFlag = {
   name: FAUNA_FLAG,
   task: 'web-fauna-flag',
+  hub: {
+    label: 'Fauna',
+    milestone: 'm3-living-ring',
+    description: 'Boid herds, Creature Field Guide HUD (Shift+K), and directional animal calls.',
+  },
   turnsOn:
     'Procedural ring-native fauna steering (< 400 m), instanced wildlife rendering, and spatial calls',
   configure(boot) {

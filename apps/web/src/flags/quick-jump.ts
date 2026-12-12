@@ -5,6 +5,11 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'quick-jump',
   task: 'quick-jump',
+  hub: {
+    label: 'Quick Jump',
+    milestone: 'm5-survival-inventory',
+    description: 'Point-and-click instant teleport to ground terrain or overhead arch (KeyT).',
+  },
   turnsOn: 'Point-and-click quick-jump teleport to ground terrain or the overhead sky arch (T)',
   apply(app) {
     let stopped = false;

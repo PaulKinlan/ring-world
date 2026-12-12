@@ -11,6 +11,11 @@ export const BOOST_OVERDRIVE_FLAG = 'boost-overdrive';
 const flag: FeatureFlag = {
   name: BOOST_OVERDRIVE_FLAG,
   task: 'feat-sim-craft-boost-overdrive-maneuvers',
+  hub: {
+    label: 'Boost Overdrive',
+    milestone: 'other',
+    description: 'High-energy craft overdrive thruster plumes & peak-Mach surge visual feedback.',
+  },
   turnsOn:
     'Flight boost overdrive capacitor, Mach telemetry, Q/E barrel-roll evade, R Split-S reversal & overdrive HUD',
   apply(app) {

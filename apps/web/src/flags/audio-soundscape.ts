@@ -63,6 +63,11 @@ function publishSoundscapeState(active: boolean, showControls: boolean): void {
 const flag: FeatureFlag = {
   name: 'audio-soundscape',
   task: 'audio-soundscape',
+  hub: {
+    label: 'Audio Soundscape',
+    milestone: 'm2-craft-audio',
+    description: 'Slipstream wind, altitude hush, footsteps, hall reverb & directional captions.',
+  },
   defaultEnabled: true,
   turnsOn:
     'procedural AudioWorklet rim shear, upper-slab air, cave & canyon acoustics, spatial water/waterfalls, living canopy/chorus, craft slipstream, shadow-edge stillness, and directional captions',

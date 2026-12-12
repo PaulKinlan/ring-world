@@ -10,6 +10,11 @@ export const SURVEY_CALLOUTS_FLAG = 'ui-survey-callouts';
 const flag: FeatureFlag = {
   name: SURVEY_CALLOUTS_FLAG,
   task: 'ui-survey-callouts',
+  hub: {
+    label: 'Survey Callouts',
+    milestone: 'm5-survival-inventory',
+    description: 'Projected world-space survey callout pins on terrain & sky arch (KeyI).',
+  },
   turnsOn:
     'Diegetic HTML-in-canvas / projected world-space survey callout pins on ground and arch (KeyI)',
   apply(app) {

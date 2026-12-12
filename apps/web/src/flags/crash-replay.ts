@@ -8,6 +8,11 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'crash-replay',
   task: 'sim-crash-replay',
+  hub: {
+    label: 'Crash Replay',
+    milestone: 'm6-beyond-ring',
+    description: 'Deterministic 30s quantized input-ring crash capture (Shift+Alt+R).',
+  },
   defaultEnabled: true,
   turnsOn:
     'Deterministic 30-second quantized input-ring crash replay capture (dev/preview attachment + Shift+Alt+R local copy)',

@@ -11,6 +11,11 @@ export interface A11ySettingsWebHandle {
 const flag: FeatureFlag = {
   name: A11Y_SETTINGS_FLAG,
   task: 'web-a11y-settings-flag',
+  hub: {
+    label: 'A11y Settings',
+    milestone: 'm5-survival-inventory',
+    description: '75-200% UI scale, high-contrast scrim, reduced motion, captions & channel gains.',
+  },
   turnsOn:
     'Live Accessibility & Comfort HUD settings (75-200% UI scale, high-contrast scrim, reduced motion, caption size & channel gains)',
   apply(app: App) {

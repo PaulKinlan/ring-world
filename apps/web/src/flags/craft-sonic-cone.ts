@@ -30,6 +30,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: CRAFT_SONIC_CONE_FLAG,
   task: 'feat-render-craft-sonic-cone',
+  hub: {
+    label: 'Craft Sonic Cone',
+    milestone: 'other',
+    description:
+      'Transonic vapor condensation cone & shock shimmer forming around craft approaching Mach 1.',
+  },
   turnsOn:
     'Procedural 3D Mach vapor condensation cones & glowing afterburner shock diamonds on boosting craft',
   configure(opts) {

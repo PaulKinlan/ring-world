@@ -7,7 +7,6 @@ export {
 export {
   applyPresetToFlags,
   FLAG_HUB_APPLY_EVENT,
-  FLAG_HUB_CATALOG,
   FLAG_HUB_EVENT,
   FLAG_HUB_FLAG,
   FLAG_HUB_MILESTONES,

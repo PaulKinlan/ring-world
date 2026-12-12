@@ -30,6 +30,11 @@ function closePortQuietly(port: MessagePort): void {
 const flag: FeatureFlag = {
   name: WORLD_MARKINGS_FLAG,
   task: 'world-markings',
+  hub: {
+    label: 'World Markings',
+    milestone: 'm4-transit-lore-building',
+    description: 'Discoverable markings, Stamp & Stencil Kit (KeyX) & projected WebGPU decals.',
+  },
   turnsOn:
     'Discoverable surface markings, Stamp & Stencil Kit (KeyX), projected WebGPU decals, and private OPFS persistence',
   configure(boot) {

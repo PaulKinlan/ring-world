@@ -28,6 +28,11 @@ function closePortQuietly(port: MessagePort): void {
 const flag: FeatureFlag = {
   name: BUILDING_FLAG,
   task: 'web-building-flag',
+  hub: {
+    label: 'Building',
+    milestone: 'm4-transit-lore-building',
+    description: '5-part modular snap-grid shelter construction & weather enclosure (Shift+B).',
+  },
   turnsOn:
     'Modular snap-grid shelter construction, enclosed shelter detection, and live GPU BuildingPass sync (Shift+B)',
   configure(boot) {

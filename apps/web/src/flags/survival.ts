@@ -10,6 +10,11 @@ export const SURVIVAL_FLAG = 'survival';
 const flag: FeatureFlag = {
   name: SURVIVAL_FLAG,
   task: 'web-survival-flag',
+  hub: {
+    label: 'Survival & Inventory',
+    milestone: 'm5-survival-inventory',
+    description: 'Visor breath & vitals audio, thermal/hypoxia hazards, shelter & pack HUD (KeyB).',
+  },
   turnsOn: 'Opt-in survival vitals, thermal/hypoxia hazards, shelter respawn, and pack HUD (KeyB)',
   apply(app) {
     if (!app.spec) return undefined;

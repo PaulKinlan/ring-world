@@ -20,6 +20,12 @@ export { LIVING_EXPLORE_FLAG } from '../living-explore/configure.ts';
 const flag: FeatureFlag = {
   name: LIVING_EXPLORE_FLAG,
   task: 'feat-web-living-explore',
+  hub: {
+    label: 'Living Explore',
+    milestone: 'other',
+    description:
+      'Flagship Living Explore v5 bundle: 30+ zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
+  },
   turnsOn:
     'Curated Living Explore game bundle (landmarks, Atlas, Survey, Audio, Photo Mode, A11y, Flag Hub, brisk traversal & Explore Modes drawer)',
   configure(opts) {

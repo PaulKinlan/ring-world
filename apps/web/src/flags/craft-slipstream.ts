@@ -29,6 +29,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: CRAFT_SLIPSTREAM_FLAG,
   task: 'ui-craft',
+  hub: {
+    label: 'Craft Slipstream',
+    milestone: 'other',
+    description:
+      'Aerodynamic wingtip & fuselage slipstream ribbons trailing high-speed flight craft.',
+  },
   turnsOn:
     'Wingtip slipstream ribbons & pulse-boost Mach shock rings for Flycycle & Personal Ship (Alt+Shift+S)',
   configure(opts) {

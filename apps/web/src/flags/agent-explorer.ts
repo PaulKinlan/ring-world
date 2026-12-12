@@ -9,6 +9,12 @@ export const AGENT_EXPLORER_FLAG = 'agent-explorer';
 const flag: FeatureFlag = {
   name: AGENT_EXPLORER_FLAG,
   task: 'agent-explorer-companion',
+  hub: {
+    label: 'Agent Explorer',
+    milestone: 'other',
+    description:
+      'Autonomous AI Explorer v3 with 4 exploration personas, O’Neill Option B safe pathing, live perception readout & MCP prompt copy (Alt+Shift+G).',
+  },
   turnsOn:
     'Live in-world autonomous AI Explorer companions (Scout/Surveyor/Glider), 17x17 Perception Lens & Jump-to-Agent HUD (Alt+Shift+G)',
   apply(app) {

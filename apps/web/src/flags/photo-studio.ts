@@ -9,6 +9,12 @@ export const PHOTO_STUDIO_FLAG = 'photo-studio';
 const flag: FeatureFlag = {
   name: PHOTO_STUDIO_FLAG,
   task: 'feat-web-photo-studio',
+  hub: {
+    label: 'Photo Studio',
+    milestone: 'other',
+    description:
+      'Photo Studio v4: 26+ generator postcard stamps, 4:3 framing, live compass bearing, WCAG AAA copy & PNG export (Alt+Shift+9).',
+  },
   turnsOn:
     'Cinematic Photo Studio & Postcard Capture: Rule-of-Thirds & Golden Spiral guides, solo lighting presets, aspect letterbox framing & stamped PNG export (Alt+Shift+9)',
   apply(app) {

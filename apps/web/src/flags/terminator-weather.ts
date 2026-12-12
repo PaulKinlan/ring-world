@@ -33,6 +33,11 @@ function closePortQuietly(port: MessagePort | null | undefined): void {
 const flag: FeatureFlag = {
   name: TERMINATOR_WEATHER_FLAG,
   task: 'terminator-microclimate',
+  hub: {
+    label: 'Terminator Weather',
+    milestone: 'm3-living-ring',
+    description: 'Shadow-square dawn mist, dew glint & dusk cooling gusts.',
+  },
   turnsOn:
     'Ringworld shadow-square terminator microclimates: dawn mist, dew glint, dusk cooling gusts, and directional captions',
   configure(boot) {

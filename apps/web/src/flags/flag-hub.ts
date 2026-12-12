@@ -10,6 +10,11 @@ export const FLAG_HUB_FLAG = 'flag-hub';
 const flag: FeatureFlag = {
   name: FLAG_HUB_FLAG,
   task: 'web-flag-hub-flag',
+  hub: {
+    label: 'Flag Hub Explorer',
+    milestone: 'other',
+    description: 'Interactive Milestone Flag Explorer & curated preset switcher (Shift+F).',
+  },
   turnsOn:
     'Flags panel (Flags button or Shift+F): every flag with its real on/off state, switch any one, bundles, and a short link to share',
   // On for everyone while the game is pre-launch, so any flag can be tried without typing

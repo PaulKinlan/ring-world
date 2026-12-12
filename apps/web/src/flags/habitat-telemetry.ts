@@ -12,6 +12,12 @@ export const HABITAT_TELEMETRY_FLAG = 'habitat-telemetry';
 const flag: FeatureFlag = {
   name: HABITAT_TELEMETRY_FLAG,
   task: 'feat-web-habitat-telemetry',
+  hub: {
+    label: 'Habitat Telemetry',
+    milestone: 'other',
+    description:
+      'Habitat Telemetry v3: generator physics profile, Option B seam proximity, live tAt() solar clock & Copy Telemetry Snapshot (Alt+Shift+Y).',
+  },
   turnsOn:
     "Live O'Neill Cylinder gravity/microgravity/end-cap/strip & Ringworld AGL/speed/Level-5 region telemetry pill (Alt+Shift+Y)",
   apply(app) {

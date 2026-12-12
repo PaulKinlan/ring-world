@@ -19,6 +19,11 @@ let hostCanvas: HTMLCanvasElement | undefined;
 const flag: FeatureFlag = {
   name: 'worldgen-notable-features',
   task: 'worldgen-notable-features',
+  hub: {
+    label: 'Notable Features Debug',
+    milestone: 'm6-beyond-ring',
+    description: 'Debug posts and score markers on nearby notable terrain features.',
+  },
   turnsOn: 'Debug post + score markers on notable features near the player',
   configure(opts) {
     hostCanvas = opts.canvas;

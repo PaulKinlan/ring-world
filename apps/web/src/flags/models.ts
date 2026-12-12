@@ -29,6 +29,11 @@ function closePortQuietly(port: MessagePort): void {
 const flag: FeatureFlag = {
   name: MODELS_FLAG,
   task: 'models-integration',
+  hub: {
+    label: '3D Models',
+    milestone: 'm2-craft-audio',
+    description: 'Instanced 3D ruins, stations, props & craft airframe models.',
+  },
   turnsOn: 'Instanced 3D ruins, stations, props, and craft models (when combined with craft)',
   configure(boot) {
     if (typeof MessageChannel !== 'function') return undefined;

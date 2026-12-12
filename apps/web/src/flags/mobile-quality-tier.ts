@@ -21,6 +21,11 @@ let desktopBoot: { opts: AppOptions; env: TierEnv } | undefined;
 const flag: FeatureFlag = {
   name: 'mobile-quality-tier',
   task: 'mobile-quality-tier',
+  hub: {
+    label: 'Mobile Quality Tier',
+    milestone: 'm5-survival-inventory',
+    description: 'Adaptive mobile resolution scaling & missing-WebGPU guidance screen.',
+  },
   turnsOn:
     'phones (or any device with the flag in the link) start at low quality, the canvas resolution adapts to the frame rate, and a missing WebGPU gets a full-screen message',
   configure(opts) {

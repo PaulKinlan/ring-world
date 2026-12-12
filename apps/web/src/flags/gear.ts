@@ -26,6 +26,12 @@ function closePortQuietly(port: MessagePort): void {
 const gearFlag: FeatureFlag = {
   name: GEAR_WEB_FLAG,
   task: 'web-gear-flag',
+  hub: {
+    label: 'Field Gear',
+    milestone: 'm5-survival-inventory',
+    description:
+      'Opt-in Field Gear kit, Survey Lens Visor (Shift+V), beacon (G) & relay (H) (Shift+G).',
+  },
   turnsOn:
     'Survey lenses (Shift+V), pressurized rim suits, shelter beacons & relay repairs (Wave M5-C gear HUD)',
   configure(boot) {

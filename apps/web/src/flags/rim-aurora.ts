@@ -29,6 +29,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: RIM_AURORA_FLAG,
   task: 'ui-craft',
+  hub: {
+    label: 'Rim Aurora',
+    milestone: 'other',
+    description:
+      'Nocturnal orbital rim aurora curtains & geomagnetic glow across high-latitude night skies.',
+  },
   turnsOn:
     'High-altitude magnetospheric aurora curtains arcing above Ringworld rimwalls (Alt+Shift+A)',
   configure(opts) {

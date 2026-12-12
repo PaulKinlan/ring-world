@@ -28,6 +28,11 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: THERMAL_PLUMES_FLAG,
   task: 'ui-craft',
+  hub: {
+    label: 'Thermal Plumes',
+    milestone: 'other',
+    description: 'Diegetic sunlit mist & pollen rising thermal updraft ribbons for soaring flight.',
+  },
   turnsOn:
     'Translucent rising spiral thermal updraft columns & lift wisps streamed to WebGPU (Shift+S)',
   configure(opts) {

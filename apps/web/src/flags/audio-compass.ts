@@ -10,6 +10,12 @@ export const AUDIO_COMPASS_FLAG = 'audio-compass';
 const flag: FeatureFlag = {
   name: AUDIO_COMPASS_FLAG,
   task: 'audio-compass',
+  hub: {
+    label: 'Audio Compass',
+    milestone: 'other',
+    description:
+      'Audio Compass v7: directional spatial sound radar, 26+-generator soundscape profiles & Copy Acoustic Snapshot (Alt+Shift+8).',
+  },
   turnsOn:
     'Spatial Audio Compass cardinal ear-cons, stereo landmark ping bell & airborne glide variometer (Alt+Shift+8)',
   apply(app) {

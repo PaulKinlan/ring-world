@@ -9,6 +9,12 @@ export const SCENIC_TOUR_FLAG = 'scenic-tour';
 const flag: FeatureFlag = {
   name: SCENIC_TOUR_FLAG,
   task: 'scenic-tour-flyover',
+  hub: {
+    label: 'Scenic Tour',
+    milestone: 'other',
+    description:
+      'Scenic Tour v3: O’Neill cylinder interior flythrough & pluggable world-generator spline tours with instant player take-over (Alt+Shift+U).',
+  },
   turnsOn:
     'Cinematic 5-stop guided scenic flyover for Ringworlds & O’Neill Cylinders with instant player take-over (Alt+Shift+U)',
   apply(app) {

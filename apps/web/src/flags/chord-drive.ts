@@ -9,6 +9,12 @@ export const CHORD_DRIVE_FLAG = 'chord-drive';
 const flag: FeatureFlag = {
   name: CHORD_DRIVE_FLAG,
   task: 'sim-suborbital-chord-drive',
+  hub: {
+    label: 'Chord Drive',
+    milestone: 'm2-craft-audio',
+    description: 'Harmonic chord-drive arc and thrust resonance HUD (KeyG/KeyH).',
+    implies: ['craft'],
+  },
   defaultEnabled: true,
   turnsOn:
     'Tier 4 Sub-Orbital Pulse / Ballistic Chord Drive above the air slab (KeyG lock, KeyH launch/abort)',

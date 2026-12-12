@@ -10,6 +10,12 @@ export const FAST_TRAVEL_FLAG = 'fast-travel';
 const flag: FeatureFlag = {
   name: FAST_TRAVEL_FLAG,
   task: 'feat-web-fast-travel',
+  hub: {
+    label: 'Fast Travel',
+    milestone: 'other',
+    description:
+      'Scenic Waypoint Warp launcher for 1-click leaps across ring sectors & curated overlooks (Alt+Shift+2).',
+  },
   turnsOn:
     'Scenic Waypoint Warp & Express Transit: nearby coastline/peak/valley/spinward/O’Neill zero-g & opposite-strip swoop-warps plus personal bookmarks (Alt+Shift+2)',
   apply(app) {

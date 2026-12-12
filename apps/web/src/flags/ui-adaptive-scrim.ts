@@ -23,6 +23,11 @@ export const SCRIM_LUMINANCE_DATASET_KEY = 'awSceneLuminance';
 const flag: FeatureFlag = {
   name: 'ui-adaptive-scrim',
   task: 'ui-adaptive-scrim',
+  hub: {
+    label: 'Adaptive Scrim',
+    milestone: 'm5-survival-inventory',
+    description: 'HUD panel scrim opacity dynamically tuned to local sky & sun contrast.',
+  },
   defaultEnabled: true,
   turnsOn: 'Adaptive HUD panel scrim opacity driven by local sky and sun illumination',
   apply(app) {

@@ -10,6 +10,12 @@ export const CONTEXTUAL_HUD_FLAG = 'contextual-hud';
 const flag: FeatureFlag = {
   name: CONTEXTUAL_HUD_FLAG,
   task: 'contextual-hud',
+  hub: {
+    label: 'Contextual Hud',
+    milestone: 'other',
+    description:
+      'Quietly fades idle HUD chrome during exploration; hover edges or press Alt+Shift+K to reveal.',
+  },
   defaultEnabled: true,
   turnsOn:
     'Contextual auto-show HUD declutter hiding dormant telemetry panels until relevant (Alt+Shift+K peek all)',
