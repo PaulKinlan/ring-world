@@ -49,6 +49,16 @@ export const HULL_MAX_HATCHES = 4;
 /** Samples of the far ring's light round the whole circumference, uploaded each frame. */
 export const HULL_LIGHT_STRIP_SAMPLES = 128;
 
+/** Supported square grid side limits for a near-field `HullSurfacePatch` (#5175). */
+export const HULL_PATCH_MIN_SIZE = 4;
+export const HULL_PATCH_MAX_SIZE = 512;
+/** Signed outward relief range packed into `rgba8unorm` `R` channel, metres. */
+export const HULL_PATCH_RELIEF_MIN_M = -8;
+export const HULL_PATCH_RELIEF_MAX_M = 16;
+export const HULL_PATCH_RELIEF_SPAN_M = HULL_PATCH_RELIEF_MAX_M - HULL_PATCH_RELIEF_MIN_M;
+/** Number of dense worldgen hull material IDs (`0..8`, matching `HULL_MATERIAL_IDS`). */
+export const HULL_PATCH_MATERIAL_COUNT = 9;
+
 /** `48 * vec4<f32>` uniform block (see `scene.ts` for the lane map). */
 export const HULL_UNIFORM_VEC4S = 48;
 export const HULL_UNIFORM_FLOATS = HULL_UNIFORM_VEC4S * 4;
@@ -56,6 +66,8 @@ export const HULL_UNIFORM_BYTES = HULL_UNIFORM_FLOATS * 4;
 /** First vec4 of the hatch list and of the light strip in the uniform block. */
 export const HULL_HATCH_VEC4 = 10;
 export const HULL_STRIP_VEC4 = 14;
+/** Vec4 holding near-field patch transform (`offsetS`, `offsetU`, `invSpan`, `texelM`). */
+export const HULL_PATCH_VEC4 = 47;
 
 type Vec3 = readonly [number, number, number];
 
@@ -118,6 +130,32 @@ export interface HullRayHit {
   u: number;
 }
 
+/**
+ * Caller-supplied N×N near-field deck patch sampled from worldgen `hullSurfaceInto` (#5175).
+ * Row-major: texel index `ju * size + is` corresponds to
+ *   `s = centerS + ((is + 0.5) / size - 0.5) * spanM` (wrapped round the ring),
+ *   `u = centerU + ((ju + 0.5) / size - 0.5) * spanM`.
+ * Render takes this shape without importing `@arcward/worldgen` (layer rule).
+ */
+export interface HullSurfacePatch {
+  /** Patch centre in ring coordinates (same origin convention as `HullView.pos`). */
+  readonly center: Pick<RingPos, 'ts0' | 's' | 'u'>;
+  /** Square world-space width and length covered by the patch, metres (`> 0`). */
+  readonly spanM: number;
+  /** Grid dimension along both `s` and `u` (`HULL_PATCH_MIN_SIZE..HULL_PATCH_MAX_SIZE`). */
+  readonly size: number;
+  /** Signed outward relief per texel in metres (`length >= size * size`), matching `HullSurfaceSample.reliefM`. */
+  readonly reliefM: Float32Array;
+  /** Dense `0..8` material ID per texel (`length >= size * size`), matching `HULL_MATERIAL_IDS`. */
+  readonly materialId: Uint8Array;
+  /** Optional thermal/beacon emissive per texel (`[0, 1]` float or `0..255` byte, `length >= size * size`). */
+  readonly emissive?: Float32Array | Uint8Array;
+  /** Optional surface roughness per texel (`[0, 1]` float or `0..255` byte, `length >= size * size`). */
+  readonly roughness?: Float32Array | Uint8Array;
+  /** Optional revision token; bumping it signals fresh data when the caller reuses the same buffers. */
+  readonly revision?: number;
+}
+
 export interface HullPassStats {
   /** True when the outside view was drawn last frame. */
   lastActive: boolean;
@@ -125,6 +163,10 @@ export interface HullPassStats {
   /** True when the draw went into the renderer's shared colour pass. */
   lastCoalesced: boolean;
   lastUploadedBytes: number;
+  /** True when a near-field `HullSurfacePatch` was active last frame (#5175). */
+  lastPatchActive: boolean;
+  /** Patch RGBA texel bytes uploaded to the GPU last frame (#5175). */
+  lastPatchUploadedBytes: number;
   /** Times the pass has gone from inside to outside or back. */
   transitions: number;
 }

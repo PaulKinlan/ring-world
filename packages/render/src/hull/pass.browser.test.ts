@@ -10,7 +10,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import createHullPass, { flag, type HullPass } from './pass.ts';
 import { resolveHullScene, traceHullRay } from './scene.ts';
-import type { HullView } from './types.ts';
+import { HULL_MATERIAL_IDS, type HullSurfacePatch, type HullView } from './types.ts';
 
 const SIZE = { width: 192, height: 108 };
 const DECK_H = -120;
@@ -138,5 +138,96 @@ describe('HullPass (WebGPU, ?flags=hull-walk)', () => {
     const cx = SIZE.width / 2;
     const cy = SIZE.height / 2;
     expect(luma(f, cx, cy)).toBeGreaterThan(20);
+  }, 180_000);
+
+  it('draws near-field HullSurfacePatch radiators and scars where sampled, and reverts cleanly on clear (#5175)', async () => {
+    const ring = ringSpecFromName('hull-wb-patch', presets.great).spec;
+    const pass = createHullPass() as HullPass;
+    const r = await start(pass, ring);
+
+    // Lamp off so the radiator glow is unmistakably separated from the dark impact scar.
+    const view = hullView(0, -0.55, { hatches: [], lampOn: false });
+    pass.setHullView(view);
+    const baseline = await captureFrame(r);
+    expect(pass.stats.lastPatchActive).toBe(false);
+
+    // Build a 64x64 near-field patch centred right under the eye:
+    // Facing +s with outward up, right = (0, -1, 0), so +u (ju >= size/2) is screen-left
+    // (glowing radiator bank) and -u (ju < size/2) is screen-right (dark impact scar).
+    const size = 64;
+    const n = size * size;
+    const reliefM = new Float32Array(n);
+    const materialId = new Uint8Array(n);
+    const emissive = new Float32Array(n);
+    for (let ju = 0; ju < size; ju++) {
+      const isRadiator = ju >= size / 2;
+      for (let is = 0; is < size; is++) {
+        const idx = ju * size + is;
+        if (isRadiator) {
+          reliefM[idx] = 0.8;
+          materialId[idx] = HULL_MATERIAL_IDS.radiator;
+          emissive[idx] = 1.0;
+        } else {
+          reliefM[idx] = -2.5;
+          materialId[idx] = HULL_MATERIAL_IDS.scar;
+          emissive[idx] = 0.0;
+        }
+      }
+    }
+    const patch: HullSurfacePatch = {
+      center: { ts0: 40, s: 10, u: 0 },
+      spanM: 64,
+      size,
+      reliefM,
+      materialId,
+      emissive,
+      revision: 1,
+    };
+
+    pass.setHullPatch(patch);
+    const patched = await captureFrame(r);
+    expect(pass.stats.lastPatchActive).toBe(true);
+    expect(pass.stats.lastPatchUploadedBytes).toBe(size * size * 4);
+
+    // Sample lower deck rows (y in 70%..92%): left half = radiator (warm red glow), right half = scar (dark).
+    const y0 = Math.floor(SIZE.height * 0.7);
+    const y1 = Math.floor(SIZE.height * 0.92);
+    const leftX0 = Math.floor(SIZE.width * 0.12);
+    const leftX1 = Math.floor(SIZE.width * 0.42);
+    const rightX0 = Math.floor(SIZE.width * 0.58);
+    const rightX1 = Math.floor(SIZE.width * 0.88);
+    let radR = 0;
+    let radB = 0;
+    let radN = 0;
+    let scarSum = 0;
+    let scarN = 0;
+    for (let y = y0; y < y1; y++) {
+      for (let x = leftX0; x < leftX1; x++) {
+        const o = (y * patched.width + x) * 4;
+        radR += patched.rgba[o] ?? 0;
+        radB += patched.rgba[o + 2] ?? 0;
+        radN++;
+      }
+      for (let x = rightX0; x < rightX1; x++) {
+        scarSum += luma(patched, x, y);
+        scarN++;
+      }
+    }
+    const meanRadR = radR / Math.max(1, radN);
+    const meanRadB = radB / Math.max(1, radN);
+    const meanScar = scarSum / Math.max(1, scarN);
+    expect(meanRadR).toBeGreaterThan(25);
+    expect(meanRadR).toBeGreaterThan(meanRadB * 2.5);
+    expect(meanRadR).toBeGreaterThan(meanScar * 2);
+
+    // Clearing the patch reverts to the exact baseline procedural frame.
+    pass.setHullPatch(null);
+    const cleared = await captureFrame(r);
+    expect(pass.stats.lastPatchActive).toBe(false);
+    let maxDiff = 0;
+    for (let i = 0; i < baseline.rgba.length; i++) {
+      maxDiff = Math.max(maxDiff, Math.abs((baseline.rgba[i] ?? 0) - (cleared.rgba[i] ?? 0)));
+    }
+    expect(maxDiff).toBe(0);
   }, 180_000);
 });

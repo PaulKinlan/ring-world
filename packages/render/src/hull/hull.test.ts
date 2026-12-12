@@ -11,6 +11,12 @@ import { PASS_METADATA } from '../frame/passes-lazy.ts';
 import * as passModule from './pass.ts';
 import createHullPass, { flag, HULL_SHADER_WGSL, type HullPass } from './pass.ts';
 import {
+  decodeHullPatchRelief,
+  encodeHullPatchRelief,
+  isValidHullSurfacePatch,
+  packHullPatchTexelsInto,
+} from './patch.ts';
+import {
   HULL_OUTSIDE_ATMOSPHERE_PASSES,
   HullFrameGate,
   isPassSuppressedOutside,
@@ -25,11 +31,14 @@ import {
 import {
   HULL_HATCH_VEC4,
   HULL_LIGHT_STRIP_SAMPLES,
+  HULL_MATERIAL_IDS,
   HULL_PASS_ORDER,
+  HULL_PATCH_VEC4,
   HULL_STRIP_VEC4,
   HULL_UNIFORM_FLOATS,
   HULL_UNIFORM_VEC4S,
   HULL_WALK_FLAG,
+  type HullSurfacePatch,
   type HullView,
 } from './types.ts';
 
@@ -316,6 +325,8 @@ describe('hull uniform block', () => {
 
 function mockDevice() {
   const writes: number[] = [];
+  const texWrites: number[] = [];
+  const textures: Array<{ label: string; width: number; height: number }> = [];
   const destroyed: string[] = [];
   const device = {
     features: new Set<string>(),
@@ -327,14 +338,37 @@ function mockDevice() {
       label: d.label,
       destroy: () => destroyed.push(d.label ?? ''),
     })),
+    createTexture: vi.fn((d: { label?: string; size?: { width?: number; height?: number } }) => {
+      const label = d.label ?? '';
+      textures.push({
+        label,
+        width: d.size?.width ?? 0,
+        height: d.size?.height ?? 0,
+      });
+      return {
+        label,
+        createView: () => ({ label }),
+        destroy: () => destroyed.push(label),
+      };
+    }),
     createBindGroup: vi.fn(() => ({})),
     queue: {
       writeBuffer: vi.fn((_b: unknown, _o: number, _d: ArrayBuffer, _off: number, size: number) => {
         writes.push(size);
       }),
+      writeTexture: vi.fn(
+        (
+          _dst: unknown,
+          _src: ArrayBufferView,
+          layout: { bytesPerRow: number; rowsPerImage?: number },
+          size: { width: number; height: number },
+        ) => {
+          texWrites.push(layout.bytesPerRow * (layout.rowsPerImage ?? size.height));
+        },
+      ),
     },
   };
-  return { device: device as unknown as GPUDevice, writes, destroyed };
+  return { device: device as unknown as GPUDevice, writes, texWrites, textures, destroyed };
 }
 
 function frame(
@@ -444,13 +478,13 @@ describe('HullPass', () => {
     expect(b.rp.setPipeline).toHaveBeenCalledWith({ label: 'hull (depth attached)' });
   });
 
-  it('frees its only buffer on destroy and ignores frames afterwards', async () => {
+  it('frees its resources on destroy and ignores frames afterwards', async () => {
     const { device, destroyed } = mockDevice();
     const pass = createHullPass() as HullPass;
     await pass.init(device, small);
     pass.setHullView(eye(small));
     pass.destroy();
-    expect(destroyed).toEqual(['hull-uniforms']);
+    expect(destroyed).toEqual(['hull-uniforms', 'hull-patch-fallback']);
     const f = frame(small);
     pass.encode(f.ctx);
     expect(f.rp.draw).not.toHaveBeenCalled();
@@ -467,5 +501,135 @@ describe('HullPass', () => {
     pass.encode(f.ctx);
     expect(f.rp.draw).not.toHaveBeenCalled();
     expect(destroyed).toEqual([]);
+  });
+
+  it('validates and packs near-field HullSurfacePatch grids cleanly and wraps patch delta across the ring seam (#5175)', () => {
+    const size = 8;
+    const n = size * size;
+    const reliefM = new Float32Array(n);
+    const materialId = new Uint8Array(n);
+    const emissive = new Float32Array(n);
+    const roughness = new Float32Array(n);
+    reliefM[0] = -8;
+    reliefM[1] = 0;
+    reliefM[2] = 16;
+    reliefM[3] = Number.NaN;
+    materialId[0] = HULL_MATERIAL_IDS.scar;
+    materialId[1] = HULL_MATERIAL_IDS.radiator;
+    materialId[2] = HULL_MATERIAL_IDS['spill-pipe'];
+    materialId[3] = 250; // out of range -> clamped to plate (0)
+    emissive[1] = 0.75;
+    roughness[2] = 0.25;
+
+    const patch: HullSurfacePatch = {
+      center: { ts0: 0, s: 12, u: -40 },
+      spanM: 128,
+      size,
+      reliefM,
+      materialId,
+      emissive,
+      roughness,
+      revision: 1,
+    };
+    expect(isValidHullSurfacePatch(patch)).toBe(true);
+    expect(isValidHullSurfacePatch({ ...patch, size: 2 })).toBe(false);
+    expect(isValidHullSurfacePatch({ ...patch, spanM: 0 })).toBe(false);
+    expect(isValidHullSurfacePatch({ ...patch, reliefM: new Float32Array(4) })).toBe(false);
+
+    const rgba = new Uint8Array(n * 4);
+    expect(packHullPatchTexelsInto(patch, rgba)).toBe(true);
+    expect(rgba[0]).toBe(encodeHullPatchRelief(-8));
+    expect(decodeHullPatchRelief(rgba[0] as number)).toBeCloseTo(-8, 4);
+    expect(rgba[1]).toBe(HULL_MATERIAL_IDS.scar);
+    expect(rgba[4]).toBe(encodeHullPatchRelief(0));
+    expect(decodeHullPatchRelief(rgba[4] as number)).toBeCloseTo(0, 1);
+    expect(rgba[5]).toBe(HULL_MATERIAL_IDS.radiator);
+    expect(rgba[6]).toBe(Math.round(0.75 * 255));
+    expect(rgba[8]).toBe(encodeHullPatchRelief(16));
+    expect(rgba[9]).toBe(HULL_MATERIAL_IDS['spill-pipe']);
+    expect(rgba[11]).toBe(Math.round(0.25 * 255));
+    expect(rgba[13]).toBe(0); // out-of-range material clamped to plate
+
+    // Uniform transform wraps cleanly across s = 0 seam on great ring.
+    const out = new Float32Array(HULL_UNIFORM_FLOATS);
+    const circ = great.circumferenceM;
+    const eyeNearSeam: HullView = {
+      ...eye(great),
+      pos: { ts0: 0, s: circ - 20, u: 10, h: -120 - 1.7 },
+    };
+    expect(buildHullUniformsInto(great, eyeNearSeam, 640, 360, 0, out, patch)).toBe(true);
+    const pBase = HULL_PATCH_VEC4 * 4;
+    expect(out[187]).toBe(size);
+    expect(out[pBase]).toBeCloseTo(32, 3); // (12 - (circ - 20)) wrapped = +32 m
+    expect(out[pBase + 1]).toBeCloseTo(-50, 3); // -40 - 10 = -50 m
+    expect(out[pBase + 2]).toBeCloseTo(1 / 128, 6);
+    expect(out[pBase + 3]).toBeCloseTo(128 / size, 6);
+
+    // Without a patch, patch lanes stay 0.
+    expect(buildHullUniformsInto(great, eyeNearSeam, 640, 360, 0, out, null)).toBe(true);
+    expect(out[187]).toBe(0);
+    expect(out[pBase + 2]).toBe(0);
+  });
+
+  it('uploads HullSurfacePatch lazily outside, reuses same-size textures on revision bumps, and frees on clear/destroy (#5175)', async () => {
+    const { device, texWrites, textures, destroyed } = mockDevice();
+    const pass = createHullPass() as HullPass;
+    await pass.init(device, small);
+
+    const makePatch = (size: number, revision: number): HullSurfacePatch => ({
+      center: { ts0: 40, s: 10, u: 0 },
+      spanM: 256,
+      size,
+      reliefM: new Float32Array(size * size),
+      materialId: new Uint8Array(size * size),
+      revision,
+    });
+
+    const p16 = makePatch(16, 1);
+    pass.setHullPatch(p16);
+    // Inside: zero patch texture allocation or upload.
+    pass.encode(frame(small).ctx);
+    expect(texWrites).toHaveLength(0);
+    expect(textures).toHaveLength(1); // only 1x1 fallback
+
+    // Outside: allocates 16x16 texture and uploads once.
+    pass.setHullView(eye(small));
+    pass.encode(frame(small).ctx);
+    expect(pass.stats.lastPatchActive).toBe(true);
+    expect(pass.stats.lastPatchUploadedBytes).toBe(16 * 16 * 4);
+    expect(texWrites).toEqual([16 * 16 * 4]);
+    expect(textures).toHaveLength(2);
+
+    // Identical revision on next frame: zero re-uploads.
+    pass.setHullPatch(p16);
+    pass.encode(frame(small).ctx);
+    expect(pass.stats.lastPatchActive).toBe(true);
+    expect(pass.stats.lastPatchUploadedBytes).toBe(0);
+    expect(texWrites).toHaveLength(1);
+
+    // Same-size new revision: reuses the existing 16x16 texture (no new createTexture).
+    pass.setHullPatch(makePatch(16, 2));
+    pass.encode(frame(small).ctx);
+    expect(textures).toHaveLength(2);
+    expect(texWrites).toHaveLength(2);
+
+    // Different size: destroys old 16x16 texture and allocates 32x32.
+    pass.setHullPatch(makePatch(32, 3));
+    pass.encode(frame(small).ctx);
+    expect(destroyed).toContain('hull-patch');
+    expect(textures).toHaveLength(3);
+    expect(texWrites[2]).toBe(32 * 32 * 4);
+
+    // Clearing patch frees the 32x32 texture immediately and turns off patch sampling.
+    const destroyedBeforeClear = destroyed.length;
+    pass.setHullPatch(null);
+    expect(destroyed.length).toBe(destroyedBeforeClear + 1);
+    pass.encode(frame(small).ctx);
+    expect(pass.stats.lastPatchActive).toBe(false);
+    expect(pass.stats.lastPatchUploadedBytes).toBe(0);
+
+    pass.destroy();
+    expect(destroyed).toContain('hull-uniforms');
+    expect(destroyed).toContain('hull-patch-fallback');
   });
 });

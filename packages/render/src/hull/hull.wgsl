@@ -11,6 +11,7 @@ struct HullUniforms {
 };
 
 @group(0) @binding(0) var<uniform> hu: HullUniforms;
+@group(0) @binding(1) var hullPatchTex: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -118,22 +119,13 @@ fn hullPattern(xAbs: f32, sOff: f32, uPat: f32, uRel: f32, wx: f32, wu: f32) -> 
 
   // Near-field scale: 4 m panels with hairline seams and grime, fading out once sub-pixel.
   let nearFade = 1.0 - smoothstep(0.5, 1.5, wMax);
+  var nearPanel = 0.0;
+  var nearGrime = 0.5;
   if (nearFade > 0.0) {
-    let panel = max(hullLines(xl, 4.0, 0.04, wx), hullLines(u, 4.0, 0.04, wu));
-    let grime = hullValueNoise(vec2<f32>(xl, u) * 0.45 + vec2<f32>(cellId * 7.0, rowId * 3.0));
-    relief -= panel * 0.02 * nearFade;
-    albedo *= 1.0 - nearFade * (0.35 * panel + 0.22 * (grime - 0.5));
-  }
-
-  // Marker lights at every 512 m girder crossing: points that keep their flux as they shrink,
-  // so the grid reads to the horizon without sparkling.
-  let gx = xl - 512.0 * floor(xl / 512.0 + 0.5);
-  let gy = u - 512.0 * floor(u / 512.0 + 0.5);
-  let spread = max(0.35, 0.7 * wMax);
-  let nd2 = (gx * gx + gy * gy) / (spread * spread);
-  if (nd2 < 16.0) {
-    let node = exp(-nd2) * (0.35 * 0.35) / (spread * spread);
-    emit += vec3<f32>(1.0, 0.42, 0.18) * (3.0 * node);
+    nearPanel = max(hullLines(xl, 4.0, 0.04, wx), hullLines(u, 4.0, 0.04, wu));
+    nearGrime = hullValueNoise(vec2<f32>(xl, u) * 0.45 + vec2<f32>(cellId * 7.0, rowId * 3.0));
+    relief -= nearPanel * 0.02 * nearFade;
+    albedo *= 1.0 - nearFade * (0.35 * nearPanel + 0.22 * (nearGrime - 0.5));
   }
 
   // Impact scars: at most one per 2048 m cell, kept clear of the cell's edges.
@@ -177,6 +169,105 @@ fn hullPattern(xAbs: f32, sOff: f32, uPat: f32, uRel: f32, wx: f32, wu: f32) -> 
     let buttress = hullLines(xl, 128.0, 12.0, wx);
     relief += flare * (2.0 + 6.0 * buttress);
     albedo = mix(albedo, vec3<f32>(0.27, 0.26, 0.25), flare * 0.7);
+  }
+
+  // Near-field worldgen surface grid (#5175): replaces procedural scars/radiators/pipes in the
+  // near field with exact `hullSurfaceInto` relief + material IDs, feathering cleanly at the
+  // grid border and once pixel footprint exceeds texel pitch. Skipped uniformly when unset.
+  let pInvSpan = hu.v[47].z;
+  if (pInvSpan > 0.0) {
+    let pu = (sOff - hu.v[47].x) * pInvSpan + 0.5;
+    let pv = (uRel - hu.v[47].y) * pInvSpan + 0.5;
+    let edgeDist = min(min(pu, 1.0 - pu), min(pv, 1.0 - pv));
+    let borderFade = smoothstep(0.0, 0.12, edgeDist);
+    let texelM = max(hu.v[47].w, 1e-3);
+    let resFade = 1.0 - smoothstep(1.5 * texelM, 4.0 * texelM, wMax);
+    let pW = borderFade * resFade;
+    if (pW > 0.0) {
+      let pSize = hu.v[46].w;
+      let maxI = max(i32(pSize) - 1, 0);
+      let fc = vec2<f32>(pu, pv) * pSize - vec2<f32>(0.5);
+      let fl = floor(fc);
+      let i0 = clamp(vec2<i32>(fl), vec2<i32>(0), vec2<i32>(maxI));
+      let i1 = min(i0 + vec2<i32>(1), vec2<i32>(maxI));
+      let tf = clamp(fc - fl, vec2<f32>(0.0), vec2<f32>(1.0));
+      let c00 = textureLoad(hullPatchTex, i0, 0);
+      let c10 = textureLoad(hullPatchTex, vec2<i32>(i1.x, i0.y), 0);
+      let c01 = textureLoad(hullPatchTex, vec2<i32>(i0.x, i1.y), 0);
+      let c11 = textureLoad(hullPatchTex, i1, 0);
+      let lin = mix(mix(c00, c10, tf.x), mix(c01, c11, tf.x), tf.y);
+      let rowNear = select(select(c00, c10, tf.x >= 0.5), select(c01, c11, tf.x >= 0.5), tf.y >= 0.5);
+      let matId = u32(floor(rowNear.g * 255.0 + 0.5));
+      var pRelief = lin.r * 24.0 - 8.0;
+      let pEmit = lin.b;
+      let pRough = lin.a;
+
+      var pAlbedo = vec3<f32>(0.30, 0.31, 0.33);
+      var pEmissive = vec3<f32>(0.0);
+      var pMetal = clamp(0.9 - 0.8 * pRough, 0.15, 0.85);
+      if (matId == 0u) {
+        // plate
+        pAlbedo = vec3<f32>(0.30, 0.31, 0.33) * (1.0 - nearFade * (0.35 * nearPanel + 0.22 * (nearGrime - 0.5)));
+        pRelief -= nearPanel * 0.02 * nearFade;
+        pMetal = 0.35;
+      } else if (matId == 1u) {
+        // rib / girder
+        pAlbedo = vec3<f32>(0.21, 0.215, 0.235);
+        pMetal = 0.75;
+      } else if (matId == 2u) {
+        // repair bay plating
+        pAlbedo = vec3<f32>(0.42, 0.40, 0.36) * (1.0 - nearFade * (0.25 * nearPanel + 0.16 * (nearGrime - 0.5)));
+        pMetal = 0.45;
+      } else if (matId == 3u) {
+        // impact scar
+        let bowl = clamp(-pRelief * 0.45, 0.0, 1.0);
+        let lip = smoothstep(0.05, 0.6, pRelief);
+        pAlbedo = mix(vec3<f32>(0.11, 0.10, 0.095), vec3<f32>(0.055, 0.05, 0.048), bowl);
+        pAlbedo = mix(pAlbedo, vec3<f32>(0.24, 0.23, 0.22), lip * 0.5);
+        pMetal = mix(0.22, 0.85, lip);
+      } else if (matId == 4u) {
+        // radiator field: dark louver bank with warm dull-red thermal glow
+        let fins = hullLines(u, 2.0, 0.7, wu);
+        pRelief += 0.25 * fins;
+        pAlbedo = vec3<f32>(0.06, 0.06, 0.07);
+        pEmissive = vec3<f32>(0.92, 0.25, 0.06) * (0.04 + 0.32 * pEmit + 0.03 * fins);
+        pMetal = 0.15;
+      } else if (matId == 5u) {
+        // rim-wall buttress root
+        pAlbedo = vec3<f32>(0.27, 0.26, 0.25);
+        pMetal = 0.55;
+      } else if (matId == 6u) {
+        // spill-pipe manifold conduit
+        let band = hullLines(xl, 8.0, 0.35, wx);
+        pAlbedo = mix(vec3<f32>(0.37, 0.31, 0.24), vec3<f32>(0.24, 0.21, 0.18), band * 0.6);
+        pMetal = 0.65;
+      } else if (matId == 7u) {
+        // hatch well / apron
+        pAlbedo = vec3<f32>(0.11, 0.12, 0.13);
+        pEmissive = vec3<f32>(0.22, 0.90, 0.50) * (0.20 * pEmit);
+        pMetal = 0.55;
+      } else if (matId == 8u) {
+        // rim window frame
+        pAlbedo = vec3<f32>(0.46, 0.48, 0.52);
+        pMetal = 0.80;
+      }
+
+      relief = mix(relief, pRelief, pW);
+      albedo = mix(albedo, pAlbedo, pW);
+      emit = mix(emit, pEmissive, pW);
+      metal = mix(metal, pMetal, pW);
+    }
+  }
+
+  // Marker lights at every 512 m girder crossing: points that keep their flux as they shrink,
+  // so the grid reads to the horizon without sparkling.
+  let gx = xl - 512.0 * floor(xl / 512.0 + 0.5);
+  let gy = u - 512.0 * floor(u / 512.0 + 0.5);
+  let spread = max(0.35, 0.7 * wMax);
+  let nd2 = (gx * gx + gy * gy) / (spread * spread);
+  if (nd2 < 16.0) {
+    let node = exp(-nd2) * (0.35 * 0.35) / (spread * spread);
+    emit += vec3<f32>(1.0, 0.42, 0.18) * (3.0 * node);
   }
 
   // Hatch collars (nearest four): a hazard-striped ring, a recessed well, beacons.
