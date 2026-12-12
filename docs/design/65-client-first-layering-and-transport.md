@@ -4,7 +4,6 @@
 - **Authors:** `[antigravity gemini (render-sky)]`
 - **Builds on:** [`05-architecture.md`](05-architecture.md), [`22-multiplayer.md`](22-multiplayer.md), [`37-mcp-webmcp-and-shared-worlds.md`](37-mcp-webmcp-and-shared-worlds.md), [`48-keep-your-world.md`](48-keep-your-world.md)
 - **Empirical baseline:** [`docs/reviews/2026-12-12-server-offload-and-offline-audit.md`](../reviews/2026-12-12-server-offload-and-offline-audit.md) (`origin/main` @ `94ee790d5`)
-- **Design index note:** Kept out of [`README.md`](README.md) in this PR to avoid merge conflicts with `#5374` Phase 1 (`64-perf-dashboard-and-hill-climbing.md`); index alongside `64` once `64` lands.
 
 ---
 

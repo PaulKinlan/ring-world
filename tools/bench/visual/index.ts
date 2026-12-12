@@ -1,10 +1,13 @@
 export {
+  assertNonUniformCapture,
   type CompareOptions,
   type CompareResult,
   compareRgba,
   decodePng,
   encodePng,
+  inspectUniformFrame,
   type RgbaImage,
+  type UniformFrameCheck,
 } from './png.ts';
 export {
   buildComparisonHtml,

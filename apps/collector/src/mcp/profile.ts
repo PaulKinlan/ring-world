@@ -14,7 +14,7 @@ import {
   TILE_BASE_M,
   type WorldGeneratorId,
 } from '@arcward/core';
-import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import {
   classifyHabitatStrip,
@@ -22,12 +22,16 @@ import {
   resolveHabitatBands,
   resolveOptionBPairCount,
 } from './habitat.ts';
+import {
+  buildCylinderOverridesFromRuntime,
+  buildLivingExploreLaunchUrl,
+  resolveRingRuntime,
+} from './world-session.ts';
 
 const STANDARD_GRAVITY_MPS2 = 9.80665;
 const PREVIEW_GRID_S = 8;
 const PREVIEW_GRID_U = 8;
 const DEFAULT_PREVIEW_SEED = 'amber-hollow';
-const LAUNCH_BASE_URL = 'https://arcward.app';
 
 export interface GravityProfileSample {
   readonly altitudeM: number;
@@ -232,8 +236,17 @@ export function buildHabitatProfile(spec: RingSpec, pos: Readonly<RingPos>): Hab
   };
 }
 
-function sanitizePreviewRingKey(rawSeed: string | undefined, ends: RingEnds): string {
-  const fallback = ends === 'caps' ? 'island-three' : DEFAULT_PREVIEW_SEED;
+function sanitizePreviewRingKey(
+  rawSeed: string | undefined,
+  ends: RingEnds,
+  generatorId: string,
+): string {
+  const fallback =
+    ends === 'caps'
+      ? generatorId === 'topopolis-v1'
+        ? 'topopolis'
+        : 'island-three'
+      : DEFAULT_PREVIEW_SEED;
   const trimmed = rawSeed?.trim() ?? '';
   if (!trimmed) return fallback;
   // Normalize via @arcward/address so preview seed hashes identically to launchUrl parseAddress(),
@@ -277,24 +290,27 @@ export function previewWorldGenerator(
     };
   }
 
+  const ringKey = sanitizePreviewRingKey(input.seed, ends, entry.id);
+  const presetRuntime = resolveRingRuntime(ringKey);
+
   const supportsBanded =
     entry.supportsEnds.includes('caps') &&
     (entry.id.includes('banded') || /band|window/i.test(entry.summary));
-  const defaultBands = ends === 'caps' && supportsBanded ? 6 : DEFAULT_RING_BANDS;
+  const defaultBands =
+    ends === 'caps'
+      ? presetRuntime?.spec.ends === 'caps' && (presetRuntime.spec.bands ?? 1) >= 2
+        ? (presetRuntime.spec.bands as number)
+        : supportsBanded
+          ? 6
+          : DEFAULT_RING_BANDS
+      : DEFAULT_RING_BANDS;
   const requestedBands =
     input.bands !== undefined ? Math.max(1, Math.min(12, Math.floor(input.bands))) : defaultBands;
   const bands = ends === 'caps' ? requestedBands : DEFAULT_RING_BANDS;
 
-  const ringKey = sanitizePreviewRingKey(input.seed, ends);
-
   const baseOverrides: RingOverrides =
     ends === 'caps'
-      ? {
-          ...cylinderPresets.islandThree,
-          ends: 'caps',
-          bands,
-          generator: entry.id as WorldGeneratorId,
-        }
+      ? buildCylinderOverridesFromRuntime(presetRuntime, entry.id as WorldGeneratorId, bands)
       : {
           ends: 'rim',
           bands: DEFAULT_RING_BANDS,
@@ -333,16 +349,7 @@ export function previewWorldGenerator(
   const meanElevationM = sampleCount > 0 ? sumH / sampleCount : 0;
   const oceanFraction = sampleCount > 0 ? oceanCount / sampleCount : 0;
 
-  const flags = ['living-explore', ...(ends === 'caps' ? ['oneill-cylinder'] : [])];
-  const params = new URLSearchParams();
-  if (ends === 'caps') {
-    params.set('ends', 'caps');
-    params.set('cylinder', bands >= 2 ? 'island-three-banded' : 'island-three');
-    if (bands >= 2) params.set('bands', String(bands));
-  }
-  if (entry.id !== DEFAULT_WORLD_GENERATOR) params.set('gen', entry.id);
-  params.set('flags', flags.join(','));
-  const launchUrl = `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;
+  const launchUrl = buildLivingExploreLaunchUrl(ringKey, spec, bands);
 
   return {
     ok: true,
