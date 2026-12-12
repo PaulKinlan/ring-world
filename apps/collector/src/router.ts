@@ -18,6 +18,7 @@ import {
   type OgCardMeta,
 } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
+import { handlePresenceDo, isPresenceDoPath } from './presence-do/route.ts';
 import { handlePush, isPushPath } from './push/route.ts';
 import { isRingRepairsPath } from './ring-repairs/path.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
@@ -362,6 +363,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     }
     if (isEchoStonesPath(pathname)) {
       return handleEchoStones(request, env);
+    }
+    if (isPresenceDoPath(pathname)) {
+      return handlePresenceDo(request, env);
     }
     if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
       return handleWorld(request, env);

@@ -1,11 +1,14 @@
-// The Worker entry (wrangler.jsonc `main`). A Workers module may export only handlers,
-// so the package's public API lives in index.ts instead.
+// The Worker entry (wrangler.jsonc `main`). A Workers module may export only handlers and
+// Durable Object classes, so the package's public API lives in index.ts instead.
 import type { Env } from './env.ts';
 import { withHeaders } from './headers.ts';
 import { json } from './lib/body.ts';
 import { PUSH_CRON, runDuePush } from './push/sender.ts';
 import { route } from './router.ts';
 import { purgeExpiredSignalFires } from './signal-fires/store.ts';
+
+export { RegionShardDO } from './presence-do/region-shard-do.ts';
+export { RingPresenceDO } from './presence-do/ring-presence-do.ts';
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
