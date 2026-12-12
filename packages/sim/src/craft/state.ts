@@ -17,7 +17,7 @@ import {
   isCraftPosOverOptionBWindow,
   SHIP_SUMMON_CLEARANCE_M,
 } from './envelope.ts';
-import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
+import { airDensityAt, craftAxisClearanceM, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
 import {
   createCraftState,
   isCraftTier,
@@ -157,6 +157,7 @@ function refreshMountTelemetry(rt: CraftRuntime, world: World, tier: CraftTier):
     rt.state.velS,
     rt.state.velH,
     scratchRot,
+    craftAxisClearanceM(physRing),
   );
   rt.state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
   world.spin.effectiveG = rt.state.effectiveG;
