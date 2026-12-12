@@ -167,6 +167,7 @@ describe('bare-root lazy launchers browser verification (1440Ã—900 + mobile 390Ã
     } as unknown as FlightAutopilotController;
 
     const activeLaunchers = attachBareRootLaunchers(app, {
+      injectDomUi: true,
       openRenderPort: (token) => {
         openedPorts.push(token);
         return { close: vi.fn() } as unknown as MessagePort;
@@ -356,5 +357,14 @@ describe('bare-root lazy launchers browser verification (1440Ã—900 + mobile 390Ã
     expect(document.getElementById(BARE_LAUNCHER_STYLE_ID)).toBeNull();
     expect(document.querySelector('[data-aw-launcher="craft"]')).toBeNull();
     expect(document.querySelector('.aw-bare-dock-strip')).toBeNull();
+
+    // Default bare `/` mode (`injectDomUi` omitted / false) injects zero DOM strips or styles (#5224).
+    const bareDefault = attachBareRootLaunchers(app, {
+      activeFlagNames: new Set<string>(),
+    });
+    expect(document.querySelector('[data-aw-launcher="craft"]')).toBeNull();
+    expect(document.querySelector('.aw-bare-dock-strip')).toBeNull();
+    expect(document.getElementById(BARE_LAUNCHER_STYLE_ID)).toBeNull();
+    bareDefault.stop();
   });
 });

@@ -89,14 +89,17 @@ const flag: FeatureFlag = {
     let controller: PhysicalArtifactsController | undefined;
     let renderController: PhysicalArtifactsRenderController | undefined;
 
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(PHYSICAL_ARTIFACTS_FLAG);
+
     mountLazyFlag(
       () => import('../artifacts/boot.ts'),
       ({ attachPhysicalArtifacts }) => {
         if (stopped) return;
-        controller = attachPhysicalArtifacts(
-          app,
-          capturedSearch !== undefined ? { search: capturedSearch } : undefined,
-        );
+        controller = attachPhysicalArtifacts(app, {
+          ...(capturedSearch !== undefined ? { search: capturedSearch } : {}),
+          showTrigger: explicit,
+        });
       },
       { isStopped: () => stopped },
     );

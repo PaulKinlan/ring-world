@@ -23,11 +23,13 @@ import {
   telescopeFarLight,
   telescopeFootprint,
   telescopeHaze,
+  telescopePatchSize,
   telescopePatchUv,
 } from './geometry.ts';
 import {
   ARCH_TELESCOPE_COPY_SIZE,
   ARCH_TELESCOPE_FLAG,
+  ARCH_TELESCOPE_MAX_PATCH_SIZE,
   ARCH_TELESCOPE_MIN_RANGE_M,
   ARCH_TELESCOPE_PASS_ORDER,
   ARCH_TELESCOPE_PATCH_SIZE,
@@ -59,7 +61,7 @@ const BLEND: GPUBlendState = {
   color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
 };
-const N = ARCH_TELESCOPE_PATCH_SIZE;
+const N = ARCH_TELESCOPE_MAX_PATCH_SIZE;
 const COPY = ARCH_TELESCOPE_COPY_SIZE;
 
 function safeDestroy(resource: { destroy(): void } | null): void {
@@ -71,19 +73,21 @@ function safeDestroy(resource: { destroy(): void } | null): void {
 }
 
 function validPatch(p: ArchTelescopePatchInput | null | undefined): p is ArchTelescopePatchInput {
+  if (!p) return false;
+  const n = telescopePatchSize(p);
   return (
-    !!p &&
+    n > 0 &&
     p.stepM > 0 &&
     p.tilesAround0 > 0 &&
     !!p.origin &&
     p.heights instanceof Float32Array &&
-    p.heights.length >= N * N &&
+    p.heights.length >= n * n &&
     p.albedo instanceof Uint8Array &&
-    p.albedo.length >= N * N * 4 &&
+    p.albedo.length >= n * n * 4 &&
     p.cloud instanceof Uint8Array &&
-    p.cloud.length >= N * N &&
+    p.cloud.length >= n * n &&
     p.cover instanceof Uint8Array &&
-    p.cover.length >= N * N
+    p.cover.length >= n * n
   );
 }
 
@@ -130,8 +134,10 @@ export class ArchTelescopePass implements RenderPass {
     label: 'arch-telescope',
     colorAttachments: [this.#colorAttachment],
   };
+  // Set to the patch's own size at upload: a smaller patch fills the corner of the texture.
   readonly #texLayout = { bytesPerRow: N * 4, rowsPerImage: N };
   readonly #texSize = { width: N, height: N, depthOrArrayLayers: 1 };
+  #patchSize = ARCH_TELESCOPE_PATCH_SIZE;
 
   /** Draw calls made last frame: 0 when closed, 1 when open. */
   lastDraws = 0;
@@ -365,6 +371,12 @@ export class ArchTelescopePass implements RenderPass {
         : null;
       if (patch && foot) {
         if (this.#patchDirty) {
+          const n = telescopePatchSize(patch);
+          this.#patchSize = n;
+          this.#texLayout.bytesPerRow = n * 4;
+          this.#texLayout.rowsPerImage = n;
+          this.#texSize.width = n;
+          this.#texSize.height = n;
           device.queue.writeTexture(
             { texture: albedoTexture },
             patch.albedo,
@@ -379,7 +391,7 @@ export class ArchTelescopePass implements RenderPass {
           );
           this.#patchDirty = false;
         }
-        const invWidth = 1 / (N * patch.stepM);
+        const invWidth = 1 / (this.#patchSize * patch.stepM);
         telescopePatchUv(patch, aim.absS, aim.u, this.#uv);
         u[8] = foot.sRight * invWidth;
         u[9] = foot.uRight * invWidth;
@@ -399,6 +411,8 @@ export class ArchTelescopePass implements RenderPass {
     }
     u[15] = fieldRad;
     u[22] = ARCH_TELESCOPE_SLOPE_RANGE;
+    // The patch fills this fraction of the texture each way.
+    u[23] = this.#patchSize / N;
     const tint = ring.atmosphere?.tintRGB;
     u[24] = tint?.[0] ?? 0.3;
     u[25] = tint?.[1] ?? 0.5;

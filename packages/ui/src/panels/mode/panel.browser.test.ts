@@ -48,12 +48,24 @@ describe('mode', () => {
     expect(fly?.getAttribute('aria-checked')).toBe('true');
     expect(root.querySelector('.aw-toast')?.textContent).toBe(FLY_MODE_TOAST);
     const tools = panel('mode').querySelector<HTMLElement>('[data-role="fly-tools"]');
+    const toolsToggle = panel('mode').querySelector<HTMLButtonElement>(
+      '[data-role="fly-tools-toggle"]',
+    );
+    expect(toolsToggle?.hidden).toBe(false);
+    expect(toolsToggle?.getAttribute('aria-expanded')).toBe('false');
+    // Collapsed by default in Fly mode so the top-right Walk/Fly pill stays compact (#5224).
+    expect(tools?.hidden).toBe(true);
+    toolsToggle?.focus();
+    pointerClick(toolsToggle);
+    expect(document.activeElement).not.toBe(toolsToggle);
+    expect(toolsToggle?.getAttribute('aria-expanded')).toBe('true');
     expect(tools?.hidden).toBe(false);
     walk?.focus();
     pointerClick(walk);
     expect(document.activeElement).not.toBe(walk);
     ui.flush();
     expect(tools?.hidden).toBe(true);
+    expect(toolsToggle?.hidden).toBe(true);
   });
 
   it('toasts once when entering fly externally, and stays silent when mounted already flying', () => {
@@ -67,11 +79,20 @@ describe('mode', () => {
     expect(alreadyFlying.root.querySelector('.aw-toast')?.textContent).toBe('');
     expect(
       alreadyFlying.panel('mode').querySelector<HTMLElement>('[data-role="fly-tools"]')?.hidden,
+    ).toBe(true);
+    const toggle = alreadyFlying
+      .panel('mode')
+      .querySelector<HTMLButtonElement>('[data-role="fly-tools-toggle"]');
+    expect(toggle?.hidden).toBe(false);
+    toggle?.click();
+    expect(
+      alreadyFlying.panel('mode').querySelector<HTMLElement>('[data-role="fly-tools"]')?.hidden,
     ).toBe(false);
   });
 
   it('wires fly speed presets (clearing highlight on wheel/speed key) and debug hops', () => {
     const { panel, api } = mountFake({ initial: fakeState({ mode: 'fly' }) });
+    panel('mode').querySelector<HTMLButtonElement>('[data-role="fly-tools-toggle"]')?.click();
     const speedBtn = panel('mode').querySelector<HTMLButtonElement>('button[data-speed-log10="4"]');
     expect(speedBtn?.closest('[role="radiogroup"]')).not.toBeNull();
     expect(speedBtn?.getAttribute('role')).toBe('radio');
@@ -149,6 +170,7 @@ describe('mode', () => {
       },
     });
     const modePanel = panel('mode');
+    modePanel.querySelector<HTMLButtonElement>('[data-role="fly-tools-toggle"]')?.click();
     const downBtn = modePanel.querySelector<HTMLButtonElement>('button[data-speed-step="-1"]');
     const upBtn = modePanel.querySelector<HTMLButtonElement>('button[data-speed-step="1"]');
     const readout = modePanel.querySelector<HTMLElement>('[data-role="mode-readout"]');

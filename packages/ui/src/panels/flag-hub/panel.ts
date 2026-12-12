@@ -693,6 +693,7 @@ export function mountFlagHubPanel(
 ): FlagHubPanelHandle {
   const init = normalizeFlagHubDetail(initial);
   let visible = init.visible;
+  let showTrigger = init.showTrigger ?? true;
   let isOpen = init.open ?? false;
   let keepHubFlag = init.keepHubFlag;
   let activeFlags: readonly string[] = normalizeFlagList(init.activeFlags);
@@ -804,9 +805,16 @@ export function mountFlagHubPanel(
     }
   }
 
+  function syncRootVisibility(): void {
+    if (openBtn) openBtn.hidden = !showTrigger;
+    const dialogOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute('open')));
+    root.hidden = !visible || (!showTrigger && !dialogOpen && !isOpen);
+  }
+
   function openDialog(): void {
     if (!dialog) return;
     isOpen = true;
+    root.hidden = false;
     const alreadyOpen = dialog.open || dialog.hasAttribute('open');
     if (!alreadyOpen) {
       const active = doc.activeElement;
@@ -851,6 +859,7 @@ export function mountFlagHubPanel(
     } else if (!shouldRestoreFocus) {
       returnFocusEl = null;
     }
+    syncRootVisibility();
   }
 
   function rebuildSections(): void {
@@ -1128,6 +1137,7 @@ export function mountFlagHubPanel(
       if (!destroyed && returnFocusEl !== null) {
         restoreFocus();
       }
+      syncRootVisibility();
     });
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) closeDialog();
@@ -1140,13 +1150,13 @@ export function mountFlagHubPanel(
   function renderDom(): void {
     if (destroyed) return;
     if (!visible) {
-      root.hidden = true;
       if (isOpen || dialog?.open || dialog?.hasAttribute('open')) closeDialog();
+      syncRootVisibility();
       return;
     }
 
     ensureBuilt();
-    root.hidden = false;
+    syncRootVisibility();
 
     const activeSet = new Set(activeFlags);
     const nonHubCount = activeFlags.filter((f) => f !== FLAG_HUB_FLAG).length;
@@ -1246,6 +1256,7 @@ export function mountFlagHubPanel(
     const prevControls = controls;
     const norm = normalizeFlagHubDetail(detail);
     visible = norm.visible;
+    if (norm.showTrigger !== undefined) showTrigger = norm.showTrigger;
     if (norm.open !== undefined) isOpen = norm.open;
     if (
       (Object.hasOwn(raw, 'activeFlags') && raw.activeFlags !== undefined) ||

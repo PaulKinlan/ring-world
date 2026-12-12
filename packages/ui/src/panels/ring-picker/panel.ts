@@ -731,6 +731,12 @@ const panel: Panel = {
       }
     });
     syncCylinder();
+    const viewsRow = h(
+      'div',
+      { class: 'aw-row', 'data-role': 'ring-views-row' },
+      habitatBtn,
+      orreryBtn,
+    );
     const body = h(
       'div',
       { class: 'aw-body' },
@@ -745,17 +751,13 @@ const panel: Panel = {
       ),
       ...(cylinderRow ? [cylinderRow] : []),
       keepViewRow,
+      viewsRow,
       habitatRow,
       dl,
       orreryBox,
       tourBox,
     );
-    const header = collapsibleHeader('Ring', body);
-    header.heading.style.alignItems = 'center';
-    header.heading.style.gap = '0.35em';
-    header.button.style.width = 'auto';
-    header.button.style.flex = '1 1 auto';
-    header.button.style.minWidth = '0';
+    const header = collapsibleHeader('Ring', body, false);
     // Avoid re-calling `exitPointerLock()` on collapse click (`mountUi`'s `focusPanel` already calls
     // it once before expanding & focusing controls); still release held game keys cleanly.
     header.button.addEventListener('click', () => {
@@ -766,7 +768,6 @@ const panel: Panel = {
         // ignore game input release failures
       }
     });
-    header.heading.append(habitatBtn, orreryBtn);
     el.append(header.heading, body);
 
     const syncHabitatOpen = () => {

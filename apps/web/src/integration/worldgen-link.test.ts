@@ -4,16 +4,21 @@ import {
   type GenJob,
   type GenResult,
   type OverviewData,
+  type Planting,
   PROTOCOL_VERSION,
   type RenderInit,
   type RenderPass,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { renderGroves } from '@arcward/render';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
   baseHeightAt,
   discoverJobHandlers,
+  GROVE_FULL_S,
   generatorForSpec,
+  groveFit,
+  groveLineages,
   overviewProvinceAt,
   overviewStartColumn,
   ringContext,
@@ -1522,5 +1527,118 @@ describe('linkWorldgen', () => {
     expect(Number.isNaN(standalone.sample(spec, 0, Number.NaN, 0))).toBe(true);
     standalone.reset();
     expect(standalone.sample(badlandsSpec, 5, 24, -180)).toBe(expectedBadlands);
+  });
+
+  it('dispatches patchOverview only when every overview taker supports it and isolates throwing takers (#5202)', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const link = linkWorldgen({ makePool: () => fakePool().pool });
+    const patches = [{ x: 12, y: 4, rgb: [40, 180, 60] as const }];
+
+    // No takers registered -> false.
+    expect(link.patchOverview(patches)).toBe(false);
+
+    // Mixed takers (one missing patchOverview) -> false, without calling the other taker.
+    let patchedA = 0;
+    const takerWithPatch = {
+      name: 'sky',
+      uploadOverview() {},
+      patchOverview() {
+        patchedA++;
+        return true;
+      },
+    } as unknown as RenderPass;
+    const takerWithoutPatch = {
+      name: 'legacy-sky',
+      uploadOverview() {},
+    } as unknown as RenderPass;
+    link.onPasses?.([takerWithPatch, takerWithoutPatch], spec);
+    expect(link.patchOverview(patches)).toBe(false);
+    expect(patchedA).toBe(0);
+
+    // All takers implement patchOverview -> dispatches to every taker and returns true.
+    let patchedB = 0;
+    const secondWithPatch = {
+      name: 'horizon-skirt',
+      uploadOverview() {},
+      patchOverview() {
+        patchedB++;
+        return true;
+      },
+    } as unknown as RenderPass;
+    link.onPasses?.([takerWithPatch, secondWithPatch], spec);
+    expect(link.patchOverview(patches)).toBe(true);
+    expect(patchedA).toBe(1);
+    expect(patchedB).toBe(1);
+
+    // A throwing or declining taker returns false while still running remaining takers safely.
+    const throwingTaker = {
+      name: 'bad-sky',
+      uploadOverview() {},
+      patchOverview() {
+        throw new Error('patch boom');
+      },
+    } as unknown as RenderPass;
+    link.onPasses?.([throwingTaker, secondWithPatch], spec);
+    expect(link.patchOverview(patches)).toBe(false);
+    expect(patchedB).toBe(2);
+  });
+});
+
+describe('linkWorldgen planted groves on the arch (#5133)', () => {
+  it('re-uploads only the band a grove marks, and the plain band once the grove is gone', async () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const k = ringKey(small);
+    const ctx = ringContext(small);
+    const f = fakePool();
+    const link = linkWorldgen({ makePool: () => f.pool });
+    const uploads: OverviewData[] = [];
+    link.onInit?.(init(2));
+    link.onRing?.(small);
+    link.onPasses?.(
+      [
+        {
+          name: 'sky',
+          uploadOverview: (d: OverviewData) => uploads.push(d),
+        } as unknown as RenderPass,
+      ],
+      small,
+    );
+    for (const s of f.sent.slice()) if (s.job.kind === 'genOverview') s.resolve(band(s.job));
+    await Promise.resolve();
+    await Promise.resolve();
+    const plainBands = uploads.slice();
+    expect(plainBands.length).toBe(2);
+
+    // The best-fitting tree on a lattice, grown well past full size.
+    let best: { p: Planting; score: number } | null = null;
+    const trees = groveLineages(ctx).filter((l) => l.isTree);
+    for (let i = 0; i < 120 && (!best || best.score < 0.95); i++) {
+      const pos = {
+        ts0: Math.floor(((i * 0.618034) % 1) * ctx.tilesAround0),
+        s: 17,
+        u: (((i * 0.3819) % 1) * 1.2 - 0.6) * ctx.halfWidthM,
+      };
+      for (const l of trees) {
+        const score = groveFit(ctx, l, pos).score;
+        if (!best || score > best.score) {
+          best = { p: { id: `a${i}`, speciesIndex: l.speciesIndex, pos, plantedAtS: 0 }, score };
+        }
+      }
+    }
+    if (!best) throw new Error('no tree');
+
+    uploads.length = 0;
+    renderGroves.set({ ringKey: k, plantings: [best.p], ringTimeS: GROVE_FULL_S * 2 });
+    expect(uploads.length).toBe(1);
+    const marked = uploads[0] as OverviewData;
+    const base = plainBands.find((b) => b.rows[0] === marked.rows[0]) as OverviewData;
+    expect(marked).not.toBe(base);
+    expect(base.albedo.every((v) => v === 0)).toBe(true);
+    expect(marked.albedo.some((v) => v !== 0)).toBe(true);
+
+    uploads.length = 0;
+    renderGroves.set({ ringKey: k, plantings: [], ringTimeS: GROVE_FULL_S * 2 });
+    expect(uploads).toEqual([base]);
+    renderGroves.clear();
   });
 });

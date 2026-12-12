@@ -22,7 +22,7 @@ const flag: FeatureFlag = {
       void import('../flight-autopilot/boot.ts')
         .then(({ attachFlightAutopilot }) => {
           if (stopped) return;
-          const ctrl = attachFlightAutopilot(app);
+          const ctrl = attachFlightAutopilot(app, { mountTrigger: true });
           dispose = () => ctrl.stop();
         })
         .catch((err: unknown) => {
@@ -32,7 +32,7 @@ const flag: FeatureFlag = {
       void import('../flight-autopilot/stub.ts')
         .then(({ attachFlightAutopilotStub }) => {
           if (stopped) return;
-          dispose = attachFlightAutopilotStub(app);
+          dispose = attachFlightAutopilotStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
           obs.error(err, { source: 'flight-autopilot-flag' });

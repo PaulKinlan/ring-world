@@ -35,7 +35,7 @@ import {
   type TileData,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import type { RenderWorkerHooks } from '@arcward/render';
+import { type RenderWorkerHooks, renderGroves } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 import { JobPool } from '@arcward/transport';
 import {
@@ -64,6 +64,7 @@ import {
   computePredictiveFocusS,
 } from '../craft/lookahead.ts';
 import type { OverviewPlantsTinter } from '../overview-plants/tinter.ts';
+import { withArchGroves } from '../seed-carrying/arch-groves.ts';
 import { createLowQualitySceneryGate } from '../skeleton/scenery-defaults.ts';
 import { createOpfsWorldgenCache, type OpfsWorldgenCache } from './opfs-tile-cache.ts';
 
@@ -159,8 +160,16 @@ export interface GenPool {
 interface JobPoolTaker {
   setJobPool(pool: GenPool | null): void;
 }
+/** One RGB texel patch forwarded to overview takers via `patchOverview` (#5202). */
+export interface OverviewTexelPatch {
+  readonly x: number;
+  readonly y: number;
+  readonly rgb: readonly [number, number, number];
+}
+
 interface OverviewTaker {
   uploadOverview(data: OverviewData): void;
+  patchOverview?(patches: readonly OverviewTexelPatch[]): boolean;
 }
 interface WaterTileTaker {
   upsertTile(tile: TileData): boolean;
@@ -489,6 +498,13 @@ export interface WorldgenLink extends RenderWorkerHooks {
   setCraftLookaheadTelemetry(telemetry: CraftTelemetry | null): void;
   /** Synchronizes desired craft forward-corridor tile prefetch requests against the pool (`#1101`). */
   syncCraftPrefetch(requests: readonly CraftPrefetchRequest[]): number;
+  /**
+   * Patches individual overview RGB texels across every registered overview taker when every
+   * taker supports `patchOverview` (#5202). Returns `true` only when all takers succeeded;
+   * returns `false` when any taker lacks `patchOverview` or declines the patch so callers can
+   * fall back to a full band upload.
+   */
+  patchOverview(patches: readonly OverviewTexelPatch[]): boolean;
 }
 
 export interface WorldgenLinkOptions {
@@ -972,7 +988,45 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     }
   };
 
-  const safeUploadOverview = (band: OverviewData): void => {
+  // Planted groves on the arch (#5133, decision 2026-12-11-groves-mark-the-arch). Bands
+  // uploaded with grove texels are remembered so a removed grove's band goes up plain again.
+  const groveBands = new WeakSet<OverviewData>();
+  let groveCtx: RingContext | null = null;
+  let groveCtxKey: RingKey | null = null;
+  const archGroves = (band: OverviewData): OverviewData => {
+    if (!spec || !key || band.ringKey !== key) return band;
+    const plantings = renderGroves.plantings(key);
+    if (plantings.length === 0) {
+      groveBands.delete(band);
+      return band;
+    }
+    try {
+      if (groveCtxKey !== key || !groveCtx) {
+        groveCtx = ringContext(spec);
+        groveCtxKey = key;
+      }
+      const out = withArchGroves(groveCtx, band, plantings, renderGroves.timeS(key));
+      if (out === band) groveBands.delete(band);
+      else groveBands.add(band);
+      return out;
+    } catch (e) {
+      obs.error(e, { kind: 'worldgen.overview-groves' });
+      return band;
+    }
+  };
+  renderGroves.subscribe((change) => {
+    if (change.ringKey !== key || overviewTakers.length === 0) return;
+    for (const b of bands) {
+      const shown = (overviewPlantsEnabled && tintedOverviewBands.get(b)) || b;
+      const had = groveBands.has(shown);
+      const out = archGroves(shown);
+      if (out !== shown || had) uploadRaw(out);
+    }
+  });
+
+  const safeUploadOverview = (band: OverviewData): void => uploadRaw(archGroves(band));
+
+  const uploadRaw = (band: OverviewData): void => {
     for (const t of overviewTakers) {
       try {
         t.uploadOverview(band);
@@ -980,6 +1034,25 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         obs.error(e, { kind: 'worldgen.overview' });
       }
     }
+  };
+
+  const safePatchOverview = (patches: readonly OverviewTexelPatch[]): boolean => {
+    if (overviewTakers.length === 0) return false;
+    for (let i = 0; i < overviewTakers.length; i++) {
+      if (typeof overviewTakers[i]?.patchOverview !== 'function') return false;
+    }
+    let allOk = true;
+    for (let i = 0; i < overviewTakers.length; i++) {
+      const t = overviewTakers[i];
+      if (!t?.patchOverview) return false;
+      try {
+        if (!t.patchOverview(patches)) allOk = false;
+      } catch (e) {
+        allOk = false;
+        obs.error(e, { kind: 'worldgen.overview-patch' });
+      }
+    }
+    return allOk;
   };
 
   const ensureOverviewPlantsTinter = (): void => {
@@ -1395,6 +1468,9 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       craftPrefetch ??= new CraftPrefetchController();
       syncTileHooks();
       return craftPrefetch.sync(pool, key, requests, true);
+    },
+    patchOverview(patches: readonly OverviewTexelPatch[]): boolean {
+      return safePatchOverview(patches);
     },
     setOverviewPlantsEnabled(enabled: boolean) {
       const next = Boolean(enabled);

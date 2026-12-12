@@ -81,6 +81,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: FaunaController | undefined;
 
+    const explicit = Array.isArray(app.address?.flags) && app.address.flags.includes(FAUNA_FLAG);
+
     mountLazyFlag(
       () => import('../fauna/boot.ts'),
       ({ attachFaunaExperience }) => {
@@ -88,7 +90,7 @@ const flag: FeatureFlag = {
           if (renderPort) closePortQuietly(renderPort);
           return;
         }
-        controller = attachFaunaExperience(app, { renderPort });
+        controller = attachFaunaExperience(app, { renderPort, showGuideTrigger: explicit });
       },
       {
         isStopped: () => stopped,
