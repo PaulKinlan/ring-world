@@ -1,20 +1,26 @@
 // Seasonal appearance and snow-burial rules for ground cover (`#5209`, Design 62).
-//
-// Temporary local mirror of `SEASON_LOOK_WGSL` matching `PR #5240` (`render-season-look`,
-// `packages/render/src/season-look/wgsl.ts`). Once `#5207` merges onto `main`, replace
-// `GROUNDCOVER_SEASON_LOOK_MIRROR_WGSL` with `import { SEASON_LOOK_WGSL } from '../season-look/index.ts'`.
 import { NEUTRAL_SEASON_LOOK, type SeasonLook } from '@arcward/core';
+import {
+  SEASON_DRY_MAX,
+  SEASON_LUMA,
+  SEASON_SNOW_SLOPE_EDGES,
+  SEASON_SNOW_UP_EDGES,
+  SEASON_STRAW,
+  seasonDryTintCpu,
+  seasonSnowOnFlatCpu,
+  smoothstepWgsl,
+} from '../season-look/index.ts';
 
-/** Linear-RGB Rec. 709 luminance weights matching `SEASON_LUMA` in `season-look/wgsl.ts`. */
-export const GC_SEASON_LUMA: readonly [number, number, number] = [0.2126, 0.7152, 0.0722];
-/** Straw target colour matching `SEASON_STRAW` in `season-look/wgsl.ts`. */
-export const GC_SEASON_STRAW: readonly [number, number, number] = [0.6, 0.48, 0.24];
-/** Maximum dry-grass shift toward straw matching `SEASON_DRY_MAX` in `season-look/wgsl.ts`. */
-export const GC_SEASON_DRY_MAX = 0.85;
+/** Linear-RGB Rec. 709 luminance weights shared with `season-look`. */
+export const GC_SEASON_LUMA: readonly [number, number, number] = SEASON_LUMA;
+/** Straw target colour shared with `season-look`. */
+export const GC_SEASON_STRAW: readonly [number, number, number] = SEASON_STRAW;
+/** Maximum dry-grass shift toward straw shared with `season-look`. */
+export const GC_SEASON_DRY_MAX = SEASON_DRY_MAX;
 /** `normalUp` range over which flat ground holds snow (`SEASON_SNOW_UP_EDGES`). */
-export const GC_SEASON_SNOW_UP_EDGES: readonly [number, number] = [0.75, 0.95];
+export const GC_SEASON_SNOW_UP_EDGES: readonly [number, number] = SEASON_SNOW_UP_EDGES;
 /** `slope` (`0` flat .. `1` vertical) range over which snow slides off (`SEASON_SNOW_SLOPE_EDGES`). */
-export const GC_SEASON_SNOW_SLOPE_EDGES: readonly [number, number] = [0.25, 0.5];
+export const GC_SEASON_SNOW_SLOPE_EDGES: readonly [number, number] = SEASON_SNOW_SLOPE_EDGES;
 
 /** Flat-ground snow cover at which all meadow grass clumps are fully buried and culled. */
 export const GC_SNOW_FULL_BURIAL = 0.85;
@@ -87,62 +93,10 @@ export const GROUNDCOVER_SEASON_PRESETS: Record<
   },
 };
 
-const f = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
-const v3 = (c: readonly [number, number, number]): string =>
-  `vec3<f32>(${f(c[0])}, ${f(c[1])}, ${f(c[2])})`;
-
-/**
- * Exact mirror of `SEASON_LOOK_WGSL` from `render-season-look` (`#5207` / `PR #5240`).
- * Composed directly after `FRAME_UNIFORMS_WGSL` in `scatter.wgsl` and `groundcover.wgsl`.
- */
-export const GROUNDCOVER_SEASON_LOOK_MIRROR_WGSL = /* wgsl */ `
-// Season look (62) mirror matching packages/render/src/season-look/wgsl.ts (#5207).
-// frame.season = (leaf, turn, snow, dry);
-// frame.seasonExtra = (bloom, sin phase, cos phase, snow line shift m).
-
-fn seasonLeaf() -> f32 {
-  return frame.season.x;
-}
-
-fn seasonTurnTint(green: vec3<f32>, autumn: vec3<f32>) -> vec3<f32> {
-  return mix(green, autumn, frame.season.y);
-}
-
-fn seasonDryTint(green: vec3<f32>) -> vec3<f32> {
-  let straw = ${v3(GC_SEASON_STRAW)};
-  let lumaW = ${v3(GC_SEASON_LUMA)};
-  let strawMatched = straw * (dot(green, lumaW) / dot(straw, lumaW));
-  return mix(green, strawMatched, frame.season.w * ${f(GC_SEASON_DRY_MAX)});
-}
-
-fn seasonSnowOnFlat(normalUp: f32, slope: f32) -> f32 {
-  let faceUp = smoothstep(${f(GC_SEASON_SNOW_UP_EDGES[0])}, ${f(GC_SEASON_SNOW_UP_EDGES[1])}, normalUp);
-  let holds = 1.0 - smoothstep(${f(GC_SEASON_SNOW_SLOPE_EDGES[0])}, ${f(GC_SEASON_SNOW_SLOPE_EDGES[1])}, slope);
-  return frame.season.z * faceUp * holds;
-}
-
-fn seasonSnowLineM(baseM: f32) -> f32 {
-  return baseM + frame.seasonExtra.w;
-}
-
-fn seasonBloom() -> f32 {
-  return frame.seasonExtra.x;
-}
-
-fn seasonPhase() -> vec2<f32> {
-  return frame.seasonExtra.yz;
-}
-`;
-
 export type Rgb3 = readonly [number, number, number];
 
 function clamp(x: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, x));
-}
-
-function smoothstep(e0: number, e1: number, x: number): number {
-  const t = clamp((x - e0) / (e1 - e0), 0, 1);
-  return t * t * (3 - 2 * t);
 }
 
 function mix1(a: number, b: number, t: number): number {
@@ -162,10 +116,7 @@ export function groundCoverLocalSnow(
   const slopeTan = Math.hypot(slopeS, slopeU);
   const normalUp = 1 / Math.sqrt(1 + slopeS * slopeS + slopeU * slopeU);
   const slopeSin = clamp(slopeTan * normalUp, 0, 1);
-  const faceUp = smoothstep(GC_SEASON_SNOW_UP_EDGES[0], GC_SEASON_SNOW_UP_EDGES[1], normalUp);
-  const holds =
-    1 - smoothstep(GC_SEASON_SNOW_SLOPE_EDGES[0], GC_SEASON_SNOW_SLOPE_EDGES[1], slopeSin);
-  return look.snow * faceUp * holds;
+  return seasonSnowOnFlatCpu(look, normalUp, slopeSin);
 }
 
 /**
@@ -176,7 +127,7 @@ export function groundCoverLocalSnow(
 export function groundCoverSnowVisibility(localSnow: number, rawHeightM: number): number {
   if (localSnow <= 1e-5) return 1;
   const threshold = clamp(0.55 + rawHeightM * 0.35, 0.55, GC_SNOW_FULL_BURIAL);
-  return 1 - smoothstep(0.05, threshold, localSnow);
+  return 1 - smoothstepWgsl(0.05, threshold, localSnow);
 }
 
 /** Returns `true` when a grass clump of `rawHeightM` is culled by snow burial in `scatter.wgsl`. */
@@ -202,27 +153,16 @@ export function groundCoverStrawTint(
   if (look.dry <= 1e-5 && dormant <= 1e-5) {
     return [rgb[0], rgb[1], rgb[2]];
   }
-  const ls =
-    GC_SEASON_STRAW[0] * GC_SEASON_LUMA[0] +
-    GC_SEASON_STRAW[1] * GC_SEASON_LUMA[1] +
-    GC_SEASON_STRAW[2] * GC_SEASON_LUMA[2];
-  const lg = rgb[0] * GC_SEASON_LUMA[0] + rgb[1] * GC_SEASON_LUMA[1] + rgb[2] * GC_SEASON_LUMA[2];
-  const k = lg / ls;
-  const strawMatched: Rgb3 = [
-    GC_SEASON_STRAW[0] * k,
-    GC_SEASON_STRAW[1] * k,
-    GC_SEASON_STRAW[2] * k,
-  ];
-  let out = mix3(rgb, strawMatched, look.dry * GC_SEASON_DRY_MAX);
+  const dry = seasonDryTintCpu(look, rgb);
+  let out: [number, number, number] = [dry[0], dry[1], dry[2]];
   if (dormant > 1e-5) {
-    const lg2 =
-      out[0] * GC_SEASON_LUMA[0] + out[1] * GC_SEASON_LUMA[1] + out[2] * GC_SEASON_LUMA[2];
+    const ls =
+      SEASON_STRAW[0] * SEASON_LUMA[0] +
+      SEASON_STRAW[1] * SEASON_LUMA[1] +
+      SEASON_STRAW[2] * SEASON_LUMA[2];
+    const lg2 = out[0] * SEASON_LUMA[0] + out[1] * SEASON_LUMA[1] + out[2] * SEASON_LUMA[2];
     const k2 = lg2 / ls;
-    const straw2: Rgb3 = [
-      GC_SEASON_STRAW[0] * k2,
-      GC_SEASON_STRAW[1] * k2,
-      GC_SEASON_STRAW[2] * k2,
-    ];
+    const straw2: Rgb3 = [SEASON_STRAW[0] * k2, SEASON_STRAW[1] * k2, SEASON_STRAW[2] * k2];
     const leafFactor = isDeciduous ? GC_LEAF_STRAW_DECIDUOUS : GC_LEAF_STRAW_EVERGREEN;
     out = mix3(out, straw2, dormant * leafFactor);
   }
@@ -252,7 +192,7 @@ export function groundCoverVertexSeasonColor(
 ): [number, number, number] {
   let out: [number, number, number] = [bladeCol[0], bladeCol[1], bladeCol[2]];
   if (look.bloom > 1e-5 && bloomAccent > 1e-5) {
-    const tipMask = smoothstep(0.55, 0.96, lv) * bloomAccent * look.bloom;
+    const tipMask = smoothstepWgsl(0.55, 0.96, lv) * bloomAccent * look.bloom;
     const petal: Rgb3 = [
       clamp(Math.max(foliageCol[0] * 1.45, 0.72), 0, 1),
       clamp(Math.max(foliageCol[1] * 1.2, 0.56), 0, 1),
@@ -261,7 +201,7 @@ export function groundCoverVertexSeasonColor(
     out = mix3(out, petal, tipMask * GC_BLOOM_TIP_STRENGTH);
   }
   if (localSnow > 1e-5) {
-    const snowRoot = (1 - smoothstep(0, 0.7, lv)) * localSnow * GC_SNOW_ROOT_BLEND;
+    const snowRoot = (1 - smoothstepWgsl(0, 0.7, lv)) * localSnow * GC_SNOW_ROOT_BLEND;
     out = mix3(out, GC_SNOW_TINT_RGB, snowRoot);
   }
   return out;

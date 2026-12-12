@@ -29,6 +29,7 @@ import {
   type HifiFrameContext,
 } from '../frame/hifi-hooks.ts';
 import { deltaAlong, ringFraction } from '../frame/view.ts';
+import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { DEFAULT_TERRAIN_MATERIALS, type TerrainMaterialColor } from '../terrain/materials.ts';
@@ -61,7 +62,6 @@ import {
 } from './mesh.ts';
 import rockWgsl from './rock.wgsl?raw';
 import scatterWgsl from './scatter.wgsl?raw';
-import { GROUNDCOVER_SEASON_LOOK_MIRROR_WGSL } from './season.ts';
 import {
   packMaterialClassifiers,
   packSpeciesUniforms,
@@ -630,7 +630,7 @@ export function buildGroundCoverShaderWgsl(useF16 = false): string {
   return composeWgsl(
     useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
-    GROUNDCOVER_SEASON_LOOK_MIRROR_WGSL,
+    SEASON_LOOK_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1, useF16),
@@ -737,7 +737,7 @@ export function buildGroundCoverScatterShaderWgsl(useF16 = false, useSubgroups =
   }
   const aliases = useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL;
   const header = useSubgroups ? `enable subgroups;\n${aliases}` : aliases;
-  return composeWgsl(header, FRAME_UNIFORMS_WGSL, GROUNDCOVER_SEASON_LOOK_MIRROR_WGSL, body);
+  return composeWgsl(header, FRAME_UNIFORMS_WGSL, SEASON_LOOK_WGSL, body);
 }
 
 export const GROUNDCOVER_SCATTER_SHADER_WGSL = buildGroundCoverScatterShaderWgsl(false, false);

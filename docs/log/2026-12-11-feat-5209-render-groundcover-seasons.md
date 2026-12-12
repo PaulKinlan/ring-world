@@ -32,3 +32,9 @@
 - `pnpm --filter @arcward/render exec vitest run --project node src/groundcover/` — PASS (`5/5` files, `37/37` tests in `342 ms`)
 - `pnpm check --browser=none` — PASS
 - Real-GPU Metal 3 timing, `pass.browser.test.ts`, and `docs/log/ui/` screenshots — pending `PR #5240` (`#5207`) merge + `[chromium-slot]` turn (labelled `needs-gpu-check`).
+
+## Post-`PR #5240` Unblock (`origin/main` `5114f4ef3`)
+
+- Deleted temporary `GROUNDCOVER_SEASON_LOOK_MIRROR_WGSL` and duplicated constants from `packages/render/src/groundcover/season.ts`.
+- Wired `packages/render/src/groundcover/pass.ts` directly to `import { SEASON_LOOK_WGSL } from '../season-look/index.ts'` and `packages/render/src/groundcover/season.ts` directly to `SEASON_LUMA`, `SEASON_STRAW`, `SEASON_DRY_MAX`, `SEASON_SNOW_UP_EDGES`, `SEASON_SNOW_SLOPE_EDGES`, `seasonDryTintCpu`, `seasonSnowOnFlatCpu`, and `smoothstepWgsl` from `../season-look/index.ts`.
+- Verified `src/groundcover/` Node tests (`5/5`, `37/37` PASS) and off-GPU `TURBO_FORCE=true pnpm check --strict --browser=none` before `[chromium-slot]` Metal 3 browser pass.
