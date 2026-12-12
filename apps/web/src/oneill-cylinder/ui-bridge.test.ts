@@ -18,8 +18,8 @@ describe('ring picker habitat bridge', () => {
   it('lists the open ring and open hard-SF cylinder presets, matching renderer labels', () => {
     expect(HABITAT_CHOICES.map((c) => c.id)).toEqual([
       'open',
-      'island-three',
-      'island-three-banded',
+      'closed-cylinder',
+      'banded-cylinder',
       'topopolis',
     ]);
     for (const choice of HABITAT_CHOICES) {
@@ -34,9 +34,9 @@ describe('ring picker habitat bridge', () => {
     const api = habitatUiApi(app).habitats;
     expect(api?.current()).toBe('open');
 
-    const { controller, select } = fakeController('island-three');
+    const { controller, select } = fakeController('closed-cylinder');
     const dispose = registerCylinderController(app, controller);
-    expect(api?.current()).toBe('island-three');
+    expect(api?.current()).toBe('closed-cylinder');
 
     api?.select('topopolis');
     expect(select).toHaveBeenCalledWith('topopolis');
