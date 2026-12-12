@@ -18,6 +18,9 @@ override TER_HAS_SUPPRESS: bool = true;
 override TER_HAS_WINDOW_CUTOUT: bool = true;
 override TER_HAS_DIG_CUTOUT: bool = true;
 override TER_HAS_WATER: bool = true;
+override TER_HAS_RIM_FACE: bool = true;
+override TER_HAS_FAR_OCEAN_REFL: bool = true;
+override TER_HAS_MAT_FOOTPRINT: bool = true;
 
 const TERRAIN_HDR_CAP: f32 = 32.0;
 
@@ -842,10 +845,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let minUv = vec2<f32>(MAT_UV_MIN);
   let maxUv = vec2<f32>(MAT_UV_MAX);
   let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
-  let uvDx = dpdx(matUv);
-  let uvDy = dpdy(matUv);
-  let rimFwS = max(fwidth(in.detailCoord.x), 0.12);
-  let rimFwH = max(fwidth(in.rimState.y), 0.12);
+  var uvDx: vec2<f32> = vec2<f32>(0.0);
+  var uvDy: vec2<f32> = vec2<f32>(0.0);
+  if (TER_HAS_MAT_FOOTPRINT) {
+    uvDx = dpdx(matUv);
+    uvDy = dpdy(matUv);
+  }
+  var rimFwS: f32 = 0.12;
+  var rimFwH: f32 = 0.12;
+  if (TER_HAS_RIM_FACE) {
+    rimFwS = max(fwidth(in.detailCoord.x), 0.12);
+    rimFwH = max(fwidth(in.rimState.y), 0.12);
+  }
   var rawSignedFw: f32 = 0.04;
   if (TER_HAS_WATER) {
     rawSignedFw = max(fwidth(in.waterState.z), 0.04);
@@ -885,7 +896,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     mat = terrain.waterMaterial;
     slope = vec2<f32>(0.0);
   } else {
-    mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
+    if (TER_HAS_MAT_FOOTPRINT) {
+      mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
+    } else {
+      mat = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
+    }
     slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
 
     if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
@@ -1049,7 +1064,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   var rimFaceAo: tf = tf(1.0);
   var rimFaceEmit: tv3 = tv3(0.0);
-  if (abs(in.rimState.x) > 0.0001) {
+  if (TER_HAS_RIM_FACE && abs(in.rimState.x) > 0.0001) {
     let rimSign = select(-1.0, 1.0, in.rimState.x > 0.0);
     let rf = evalTerrainRimFace(
       in.detailCoord.x,
@@ -1147,7 +1162,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let groundFill = tv3(0.04, 0.035, 0.03) * (tf(0.15) + tf(0.85) * sunVisH);
   // Overhead ring arch + grazing rim sky bounce keeps shadowed vertical rim cliffs & megastructure
   // plating crisply legible in cool blue-slate ambient rather than crushing to black (#5487).
-  let isRimFrag = abs(in.rimState.x) > 0.0001;
+  let isRimFrag = TER_HAS_RIM_FACE && abs(in.rimState.x) > 0.0001;
   let rimArchFill = tv3(0.24, 0.32, 0.46) * (tf(0.16) + tf(0.84) * sunVisH) * (tf(0.55) + tf(0.45) * clamp(Nh.z + tf(0.35), tf(0.0), tf(1.0)));
   let hemi = select(
     mix(groundFill, skyFill, tf(0.5) + tf(0.5) * Nh.z),
@@ -1162,7 +1177,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // when M1.5 water suppression is active (`terrain.detail.y > 0`) so the 14..16.1 km WaterPass
   // fade-out and 16..40 km mid-field ocean transition seamlessly into the horizon (#1319).
   // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
-  if (TER_HAS_WATER && TER_HAS_SUPPRESS) {
+  if (TER_HAS_FAR_OCEAN_REFL && TER_HAS_WATER && TER_HAS_SUPPRESS) {
     if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
       let Vwh = tv3(-in.camRelPos * invDist);
       let nwh = tv3(tf(-sinTheta), tf(0.0), tf(cosTheta));

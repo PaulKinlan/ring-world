@@ -8,6 +8,9 @@ export function buildM1SpecConstants(key: number): Record<string, number> {
     TER_HAS_WINDOW_CUTOUT: (key & 8) !== 0 ? 1 : 0,
     TER_HAS_WATER: (key & 32) !== 0 ? 1 : 0,
     TER_HAS_DIG_CUTOUT: (key & 64) !== 0 ? 1 : 0,
+    TER_HAS_RIM_FACE: (key & 128) !== 0 ? 1 : 0,
+    TER_HAS_FAR_OCEAN_REFL: 1,
+    TER_HAS_MAT_FOOTPRINT: 1,
   };
 }
 
@@ -27,6 +30,10 @@ export function buildSurfSpecConstants(key: number): Record<string, number> {
     TER_HAS_WINDOW_CUTOUT: (key & 1024) !== 0 ? 1 : 0,
     TER_HAS_WATER: (key & 4096) !== 0 ? 1 : 0,
     TER_HAS_DIG_CUTOUT: (key & 8192) !== 0 ? 1 : 0,
+    TER_HAS_RIM_FACE: (key & 16384) !== 0 ? 1 : 0,
+    TER_HAS_NEAR_SHADOW: (key & 32768) !== 0 ? 1 : 0,
+    TER_HAS_FAR_OCEAN_REFL: 0,
+    TER_HAS_MAT_FOOTPRINT: 1,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,
   };
@@ -44,6 +51,9 @@ export function buildSurfFarSpecConstants(key: number): Record<string, number> {
     TER_HAS_WATER: (key & 128) !== 0 ? 1 : 0,
     TER_HAS_DIG_CUTOUT: (key & 256) !== 0 ? 1 : 0,
     TER_HAS_WET: (key & 512) !== 0 ? 1 : 0,
+    TER_HAS_RIM_FACE: (key & 1024) !== 0 ? 1 : 0,
+    TER_HAS_FAR_OCEAN_REFL: 1,
+    TER_HAS_MAT_FOOTPRINT: 0,
     TER_MAX_2_LAYERS: 1,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,

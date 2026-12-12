@@ -1,6 +1,4 @@
 // WebGPU render pass for shader-composited HTML-in-Canvas frosted-glass HUD panels (Design 66, #5378).
-// Named `glass-hud-pass.ts` cleanly without a `flag` export in Slice 1 so Slice 2 can wire
-// `pass.ts` + `?flags=glass-hud` + Renderer handoff without registry merge conflicts.
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -85,9 +83,7 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
   try {
     resource.destroy();
-  } catch {
-    // Ignore lost-device errors during teardown.
-  }
+  } catch {}
 }
 
 function isSrgbOrFloatLinearTarget(format: GPUTextureFormat): boolean {
@@ -291,6 +287,10 @@ export class GlassHudPass implements RenderPass {
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
+  }
+
+  get device(): GPUDevice | null {
+    return this.#device;
   }
 
   setRing(_ring: RingSpec): void {
