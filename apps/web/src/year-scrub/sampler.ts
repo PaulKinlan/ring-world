@@ -1,15 +1,19 @@
 // Works out the season state of 24 days round the year for where the player stands
 // (#4950). Main thread; loaded only when the year dial is first used. Reads worldgen as a
 // function of place and time: nothing here moves a clock or tells the sim anything.
-import type { RingPos, RingSpec } from '@arcward/core';
+import { createSeasonLook, type RingPos, type RingSpec } from '@arcward/core';
 import { dayLengthS } from '@arcward/light';
 import {
   createSeasonForcing,
+  createSeasonPlace,
   createWeatherSample,
   deriveSeasonCycle,
   evalSeasonForcing,
+  seasonLookInto,
+  seasonPlaceInto,
   weatherInto,
 } from '@arcward/worldgen';
+import { ringPosToSeasonCoords } from '../season-look/sampler.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { keyframeOffsets, timeAtOffset, type YearInfo, yearInfo } from './model.ts';
 import type { YearKeyframe } from './render-bridge.ts';
@@ -30,7 +34,17 @@ export const sampleYear: YearSampler = (spec, pos, nowS) => {
   const info = yearInfo(cycle.periodGameS, dayLengthS(spec));
   const forcing = createSeasonForcing();
   const weather = createWeatherSample();
+  const place = createSeasonPlace();
+  const look = createSeasonLook();
   const ctx = sharedMainRingContext(spec);
+  let hasPlace = false;
+  try {
+    const [sNorm, uNorm, groundM] = ringPosToSeasonCoords(spec, pos);
+    seasonPlaceInto(ctx, sNorm, uNorm, groundM, place);
+    hasPlace = true;
+  } catch {
+    hasPlace = false;
+  }
   const frames: YearKeyframe[] = [];
   let todayTurns = 0;
   for (const offsetDeg of keyframeOffsets()) {
@@ -57,12 +71,22 @@ export const sampleYear: YearSampler = (spec, pos, nowS) => {
     } catch {
       sample = null;
     }
+    let seasonLook: YearKeyframe['seasonLook'] = null;
+    if (hasPlace) {
+      try {
+        seasonLookInto(cycle, timeS, place, look);
+        seasonLook = { ...look };
+      } catch {
+        seasonLook = null;
+      }
+    }
     frames.push({
       offsetDeg,
       phaseDeg: phaseTurns * 360,
       growthScale: forcing.growthScaleQ16 * Q16_INV,
       wetnessScale: forcing.wetnessScaleQ16 * Q16_INV,
       weather: sample,
+      seasonLook,
     });
   }
   return { info, todayTurns, frames };
