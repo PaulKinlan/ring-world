@@ -5,9 +5,12 @@ import {
   FAUNA_BODY_PLANS,
   FAUNA_DRAW_DISTANCE_M,
   FAUNA_INSTANCE_FLOATS,
+  FAUNA_LOD_COUNT,
+  FAUNA_LOD_DISTANCES_M,
   FAUNA_PLAN_COUNT,
   FAUNA_PLAN_ID,
   type FaunaBodyPlan,
+  type FaunaLodLevel,
   type FaunaRenderBatch,
   type FaunaRenderItem,
   type FaunaSpeciesRenderSpec,
@@ -15,7 +18,9 @@ import {
 } from './types.ts';
 import { packFaunaBatchIntoWasm } from './wasm.ts';
 
-/** Reusable scratch buffers for allocation-free per-frame GPU instance packing. */
+export { FAUNA_LOD_COUNT, FAUNA_LOD_DISTANCES_M, type FaunaLodLevel };
+
+/** Reusable scratch buffers for allocation-free per-frame GPU instance packing and LOD bucketing. */
 export interface FaunaPackScratch {
   readonly buckets: Int32Array[];
   readonly bucketDs: Float32Array[];
@@ -23,6 +28,12 @@ export interface FaunaPackScratch {
   readonly bucketLens: Int32Array;
   readonly bucketOffsets: Int32Array;
   readonly outInstances: Float32Array;
+  /** Contiguous `(planId * FAUNA_LOD_COUNT + lod)` instance offsets inside `lodInstances`. */
+  readonly lodOffsets: Int32Array;
+  /** Instance counts per `(planId * FAUNA_LOD_COUNT + lod)` draw bucket. */
+  readonly lodLens: Int32Array;
+  /** Distance-LOD-partitioned 64-byte GPU instances (same layout as `outInstances`). */
+  readonly lodInstances: Float32Array;
   totalPacked: number;
 }
 
@@ -38,8 +49,123 @@ export function createFaunaPackScratch(maxVisible = MAX_VISIBLE_FAUNA): FaunaPac
     bucketLens: new Int32Array(FAUNA_PLAN_COUNT),
     bucketOffsets: new Int32Array(FAUNA_PLAN_COUNT),
     outInstances: new Float32Array(cap * FAUNA_INSTANCE_FLOATS),
+    lodOffsets: new Int32Array(FAUNA_PLAN_COUNT * FAUNA_LOD_COUNT),
+    lodLens: new Int32Array(FAUNA_PLAN_COUNT * FAUNA_LOD_COUNT),
+    lodInstances: new Float32Array(cap * FAUNA_INSTANCE_FLOATS),
     totalPacked: 0,
   };
+}
+
+/**
+ * Zero-allocation partition of already-packed `scratch.outInstances` (sorted by `planId 0..4`)
+ * into contiguous `(planId, lod)` sub-buckets in `scratch.lodInstances` (`LOD0 < 35 m`,
+ * `LOD1 35–90 m`, `LOD2 > 90 m`). Preserves per-plan contiguity (`bucketOffsets[planId]` spans
+ * all 3 LODs of that plan) so a single instanced contact-shadow draw covers every visible LOD.
+ */
+export function partitionFaunaInstancesByLod(
+  scratch: FaunaPackScratch,
+  camH: number,
+  lod0MaxM: number = FAUNA_LOD_DISTANCES_M[0],
+  lod1MaxM: number = FAUNA_LOD_DISTANCES_M[1],
+  forcedLod: FaunaLodLevel | null = null,
+): number {
+  scratch.lodLens.fill(0);
+  scratch.lodOffsets.fill(0);
+  const total = scratch.totalPacked;
+  if (total <= 0) return 0;
+
+  const src = scratch.outInstances;
+  const dst = scratch.lodInstances;
+  const safeCamH = Number.isFinite(camH) ? camH : 0;
+  const d0 = Number.isFinite(lod0MaxM) && lod0MaxM > 0 ? lod0MaxM : FAUNA_LOD_DISTANCES_M[0];
+  const d1 =
+    Number.isFinite(lod1MaxM) && lod1MaxM > d0
+      ? lod1MaxM
+      : Math.max(d0 + 1, FAUNA_LOD_DISTANCES_M[1]);
+  const d0Sq = d0 * d0;
+  const d1Sq = d1 * d1;
+  const hasForced = forcedLod === 0 || forcedLod === 1 || forcedLod === 2;
+
+  let writeCursor = 0;
+
+  for (let planId = 0; planId < FAUNA_PLAN_COUNT; planId++) {
+    const planOffset = scratch.bucketOffsets[planId] ?? 0;
+    const planLen = scratch.bucketLens[planId] ?? 0;
+    const slotBase = planId * FAUNA_LOD_COUNT;
+    scratch.bucketOffsets[planId] = writeCursor;
+
+    if (planLen <= 0) {
+      scratch.lodOffsets[slotBase + 0] = writeCursor;
+      scratch.lodOffsets[slotBase + 1] = writeCursor;
+      scratch.lodOffsets[slotBase + 2] = writeCursor;
+      continue;
+    }
+
+    if (hasForced) {
+      const srcStart = planOffset * FAUNA_INSTANCE_FLOATS;
+      const srcEnd = (planOffset + planLen) * FAUNA_INSTANCE_FLOATS;
+      dst.set(src.subarray(srcStart, srcEnd), writeCursor * FAUNA_INSTANCE_FLOATS);
+      for (let lod = 0; lod < FAUNA_LOD_COUNT; lod++) {
+        scratch.lodOffsets[slotBase + lod] = writeCursor;
+        scratch.lodLens[slotBase + lod] = lod === forcedLod ? planLen : 0;
+      }
+      writeCursor += planLen;
+      continue;
+    }
+
+    // Pass 1: count instances per LOD for this plan.
+    let c0 = 0;
+    let c1 = 0;
+    let c2 = 0;
+    for (let j = 0; j < planLen; j++) {
+      const base = (planOffset + j) * FAUNA_INSTANCE_FLOATS;
+      const ds = src[base + 0] ?? 0;
+      const du = src[base + 1] ?? 0;
+      const dh = (src[base + 2] ?? 0) - safeCamH;
+      const distSq = ds * ds + du * du + dh * dh;
+      if (distSq < d0Sq) c0++;
+      else if (distSq < d1Sq) c1++;
+      else c2++;
+    }
+
+    const off0 = writeCursor;
+    const off1 = off0 + c0;
+    const off2 = off1 + c1;
+    scratch.lodOffsets[slotBase + 0] = off0;
+    scratch.lodOffsets[slotBase + 1] = off1;
+    scratch.lodOffsets[slotBase + 2] = off2;
+    scratch.lodLens[slotBase + 0] = c0;
+    scratch.lodLens[slotBase + 1] = c1;
+    scratch.lodLens[slotBase + 2] = c2;
+
+    // Pass 2: scatter 16-float records into contiguous (planId, lod) slices.
+    let w0 = off0;
+    let w1 = off1;
+    let w2 = off2;
+    for (let j = 0; j < planLen; j++) {
+      const srcBase = (planOffset + j) * FAUNA_INSTANCE_FLOATS;
+      const ds = src[srcBase + 0] ?? 0;
+      const du = src[srcBase + 1] ?? 0;
+      const dh = (src[srcBase + 2] ?? 0) - safeCamH;
+      const distSq = ds * ds + du * du + dh * dh;
+      let dstIdx: number;
+      if (distSq < d0Sq) {
+        dstIdx = w0++;
+      } else if (distSq < d1Sq) {
+        dstIdx = w1++;
+      } else {
+        dstIdx = w2++;
+      }
+      const dstBase = dstIdx * FAUNA_INSTANCE_FLOATS;
+      for (let k = 0; k < FAUNA_INSTANCE_FLOATS; k++) {
+        dst[dstBase + k] = src[srcBase + k] ?? 0;
+      }
+    }
+
+    writeCursor += planLen;
+  }
+
+  return writeCursor;
 }
 
 function clampPbrChannel(v: number): number {

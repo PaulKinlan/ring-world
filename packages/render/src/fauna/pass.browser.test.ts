@@ -204,9 +204,17 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     view.set({ ts0: 0, s: 100, u: 0, h: 3.0, yaw: 0, pitch: -0.06, fovRad: 1.1, timeS: 0 }, true);
     const frameT0 = await captureFrame(r);
     expect(pass.stats.lastVisibleCount).toBe(5);
-    expect(pass.stats.lastDrawCalls).toBe(5);
+    // 5 body draws (1 per plan) + 3 grounded contact-shadow draws (grazer, burrower, construct) = 8.
+    expect(pass.stats.lastDrawCalls).toBe(8);
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(diffPixels(emptyShot.rgba, frameT0.rgba)).toBeGreaterThan(150);
+
+    // Contact shadows toggle cleanly and visibly darken the ground under grounded/hovering fauna.
+    pass.setContactShadowsEnabled(false);
+    const noShadowFrame = await captureFrame(r);
+    expect(pass.stats.lastDrawCalls).toBe(5);
+    expect(diffPixels(frameT0.rgba, noShadowFrame.rgba)).toBeGreaterThan(10);
+    pass.setContactShadowsEnabled(true);
 
     // 3. Advancing time drives procedural WGSL vertex locomotion; reducedMotion freezes it identically.
     view.set(

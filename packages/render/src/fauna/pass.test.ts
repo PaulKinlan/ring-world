@@ -3,6 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import {
+  buildFaunaBatchFromItems,
+  createFaunaPackScratch,
+  FAUNA_LOD_COUNT,
+  FAUNA_LOD_DISTANCES_M,
+  packFaunaBatchInto,
+  partitionFaunaInstancesByLod,
+} from './batch.ts';
 import * as localPassModule from './pass.ts';
 import createFaunaPass, {
   buildFaunaShaderWgsl,
@@ -39,6 +47,7 @@ function makeMockDevice(options: { useF16?: boolean; failAsyncPipeline?: boolean
     setBindGroup: vi.fn(),
     setVertexBuffer: vi.fn(),
     setIndexBuffer: vi.fn(),
+    draw: vi.fn(),
     drawIndexed: vi.fn(),
     end: vi.fn(),
   };
@@ -49,6 +58,7 @@ function makeMockDevice(options: { useF16?: boolean; failAsyncPipeline?: boolean
     setBindGroup: vi.fn(),
     setVertexBuffer: vi.fn(),
     setIndexBuffer: vi.fn(),
+    draw: vi.fn(),
     drawIndexed: vi.fn(),
   };
 
@@ -250,9 +260,26 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     );
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(pass.stats.lastVisibleCount).toBe(1);
-    expect(pass.stats.lastDrawCalls).toBe(1);
+    // 1 contact-shadow draw (grazer is grounded) + 1 LOD0 body draw = 2 draw calls.
+    expect(pass.stats.lastDrawCalls).toBe(2);
+    expect(mock.sharedEncoder.draw).toHaveBeenCalledWith(6, 1, 0, 0);
+    expect(mock.sharedEncoder.drawIndexed).toHaveBeenCalledTimes(1);
     expect(mock.sharedEncoder.setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
     expect(mock.sharedEncoder.setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
+
+    // Disabling contact shadows leaves only the body draw call.
+    pass.setContactShadowsEnabled(false);
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: undefined as unknown as GPUTextureView,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+        },
+      }),
+    );
+    expect(pass.stats.lastDrawCalls).toBe(1);
 
     pass.destroy();
   });
@@ -336,7 +363,8 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
       const pass = new FaunaPass({ reducedMotion: true });
       await pass.init(devWithF16, debugRing());
       expect(pass.usingF16).toBe(false);
-      expect(attempts).toBe(2);
+      // 2 pipelines compiled in parallel per attempt (body + shadow): f16 rejects -> f32 succeeds.
+      expect(attempts).toBe(4);
       expect(pass.stats.lastUploadedBytes).toBe(0);
 
       pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));
@@ -354,10 +382,90 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
         'distFade = select(0.0, distFade, (distFade > 0.0) && (distFade <= 1e20));',
       );
       expect(FAUNA_SHADER_WGSL).toContain('(color >= vec3<f32>(0.0)) & (color <= vec3<f32>(1e20))');
+      expect(FAUNA_SHADER_WGSL).toContain('fn vsFaunaShadow');
+      expect(FAUNA_SHADER_WGSL).toContain('fn fsFaunaShadow');
+      expect(FAUNA_SHADER_WGSL).toContain('@location(2) uvAoMat');
       expect(FAUNA_SHADER_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
     } finally {
       (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
       (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBuf;
     }
+  });
+
+  it('partitions instances cleanly across LOD0 (<35 m), LOD1 (35–90 m), and LOD2 (>90 m) and honors setForcedLod (#5229)', () => {
+    const ring = debugRing();
+    const batch = buildFaunaBatchFromItems('debug-ring', [
+      // 3 grazers at 15 m (LOD0), 55 m (LOD1), 130 m (LOD2)
+      { s: 15, u: 0, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+      { s: 55, u: 0, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+      { s: 130, u: 0, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+      // 2 constructs at 20 m (LOD0) and 110 m (LOD2)
+      { s: 20, u: 2, h: 2, yawRad: 0, speedMps: 2, bodyPlan: 'construct' },
+      { s: 110, u: -2, h: 2, yawRad: 0, speedMps: 2, bodyPlan: 'construct' },
+    ]);
+    const scratch = createFaunaPackScratch(32);
+    const cam = { ts0: 0, s: 0, u: 0, h: 2 };
+    const packed = packFaunaBatchInto(batch, cam, 0, ring, scratch, 420, 32);
+    expect(packed).toBe(5);
+
+    const outCount = partitionFaunaInstancesByLod(
+      scratch,
+      cam.h,
+      FAUNA_LOD_DISTANCES_M[0],
+      FAUNA_LOD_DISTANCES_M[1],
+      null,
+    );
+    expect(outCount).toBe(5);
+    // Grazer (plan 0): 1 in LOD0, 1 in LOD1, 1 in LOD2; contiguous under bucketOffsets[0] = 0.
+    expect(Array.from(scratch.lodLens.subarray(0, FAUNA_LOD_COUNT))).toEqual([1, 1, 1]);
+    expect(scratch.bucketOffsets[0]).toBe(0);
+    expect(scratch.bucketLens[0]).toBe(3);
+    // Construct (plan 4): 1 in LOD0, 0 in LOD1, 1 in LOD2; contiguous under bucketOffsets[4] = 3.
+    const cBase = 4 * FAUNA_LOD_COUNT;
+    expect(Array.from(scratch.lodLens.subarray(cBase, cBase + FAUNA_LOD_COUNT))).toEqual([1, 0, 1]);
+    expect(scratch.bucketOffsets[4]).toBe(3);
+    expect(scratch.bucketLens[4]).toBe(2);
+
+    // Forced LOD1 routes every visible instance of each plan into its LOD1 bucket.
+    packFaunaBatchInto(batch, cam, 0, ring, scratch, 420, 32);
+    partitionFaunaInstancesByLod(scratch, cam.h, 35, 90, 1);
+    expect(Array.from(scratch.lodLens.subarray(0, FAUNA_LOD_COUNT))).toEqual([0, 3, 0]);
+    expect(Array.from(scratch.lodLens.subarray(cBase, cBase + FAUNA_LOD_COUNT))).toEqual([0, 2, 0]);
+  });
+
+  it('supports setPlanOverride(planId, override) for GLB fauna overrides and destroys override buffers cleanly (#5229/#5230)', async () => {
+    const mock = makeMockDevice();
+    const pass = new FaunaPass();
+    await pass.init(mock.device, debugRing());
+    pass.setContactShadowsEnabled(false);
+
+    const lodRange = {
+      planId: 0,
+      firstIndex: 0,
+      indexCount: 6,
+      baseVertex: 0,
+      vertexCount: 4,
+    };
+    pass.setPlanOverride(0, {
+      vertices: new Float32Array(4 * 12),
+      indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      lodRanges: [lodRange, lodRange, lodRange],
+    });
+    pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+        },
+      }),
+    );
+    expect(mock.sharedEncoder.drawIndexed).toHaveBeenCalledWith(6, 1, 0, 0, 0);
+
+    // Clearing the override destroys its GPU buffers and falls back to the procedural atlas.
+    pass.setPlanOverride(0, null);
+    expect(mock.destroyedBuffers).toContain('fauna-override-vb-0');
+    expect(mock.destroyedBuffers).toContain('fauna-override-ib-0');
+    pass.destroy();
   });
 });
