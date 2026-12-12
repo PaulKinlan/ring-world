@@ -1,17 +1,9 @@
-// Remote Headless MCP tool catalog and execution engine (`apps/collector/src/mcp/tools.ts`).
-// Backs all 7 tools with real `@arcward/ringspec`, `@arcward/worldgen`, `@arcward/sim` `agent-api`,
-// pure-CPU SVG topographic/horizon cards, and D1 `world_ops` persistence (100% MP2 closed enums).
-import type { RingEnds, WorldGeneratorId } from '@arcward/core';
+// Worker-local handlers for the remote MCP tools. Only the request context holds identity and bindings.
+import type { RingEnds, RingPos, WorldGeneratorId } from '@arcward/core';
 import {
   type AgentAutopilotConfig,
   type AgentNavMode,
   type AgentScoutGoal,
-  CAIRN_DIRECTIONS,
-  CAIRN_DISTANCES,
-  CAIRN_GLYPHS,
-  CAIRN_SUBJECTS,
-  ECHO_CADENCES,
-  ECHO_TIMBRES,
   observeSurroundings,
   runAutopilotSimulation,
   sampleLocalGrid,
@@ -23,7 +15,6 @@ import {
   checkWorldOpInput,
   isWorldOpKind,
   parseRingKey,
-  WORLD_OP_KINDS,
   WORLD_REGION_EDGE_M,
 } from '../routes/world-validate.ts';
 import {
@@ -32,14 +23,7 @@ import {
   submitSharedEditOp,
 } from '../shared-edits/store.ts';
 import {
-  BUILD_EDIT_ACTIONS,
-  BUILD_MATERIALS,
-  BUILD_PART_KINDS,
-  DIG_EDIT_ACTIONS,
   type ProtectedZoneAnchor,
-  SHARED_EDIT_KINDS,
-  SHARED_EDIT_MAX_DIG_RADIUS_M,
-  SHARED_EDIT_MIN_DIG_RADIUS_M,
   SHARED_EDIT_PROTECTED_ZONE_M,
 } from '../shared-edits/validate.ts';
 import { buildWorldGeneratorCatalog } from './catalog.ts';
@@ -51,7 +35,6 @@ import {
   aliasEntityId,
   aliasRingKey,
   isAgentAuthorId,
-  MCP_UNTRUSTED_ID_NOTICE,
 } from './id-alias.ts';
 import {
   listNearbyLandmarks,
@@ -72,12 +55,12 @@ import {
   type ScenicCircuitEndsInput,
   type ScenicCircuitMode,
 } from './scenic-circuit.ts';
+import { createRemoteRegistry, perMinute } from './tool-catalog.ts';
 import { renderTopoCard, type TopoCardView } from './topo-card.ts';
 import {
   MCP_MAX_MOVE_DURATION_S,
   type McpAgentIdentity,
   type McpToolCallResult,
-  type McpToolDefinition,
   type McpToolName,
   parseOptionalRingPos,
 } from './types.ts';
@@ -98,6 +81,7 @@ import { queryWorldActivity, type WorldActivityAuthorFilter } from './world-acti
 import {
   createHeadlessMcpSession,
   createHeadlessWalkSystem,
+  type HeadlessMcpSession,
   neighborRegionCoords,
   type RingHabitatOverrides,
   regionCoordForPos,
@@ -114,461 +98,6 @@ const VALID_SCOUT_GOALS = new Set<string>([
   'nearest_explorer',
 ]);
 const VALID_NAV_MODES = new Set<string>(['walk', 'glide', 'flycycle', 'ship']);
-
-const RING_POS_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['ts0', 's', 'u', 'h'],
-  properties: {
-    ts0: { type: 'integer', description: 'Level-0 64 m tile index around the ring.' },
-    s: { type: 'number', description: 'Offset within tile along ring circumference (m).' },
-    u: { type: 'number', description: 'Cross-ring coordinate from centerline (m).' },
-    h: { type: 'number', description: 'Elevation above datum (m).' },
-  },
-} as const;
-
-const CAIRN_PHRASE_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['direction', 'subject', 'distance', 'glyph'],
-  properties: {
-    direction: { type: 'string', enum: [...CAIRN_DIRECTIONS] },
-    subject: { type: 'string', enum: [...CAIRN_SUBJECTS] },
-    distance: { type: 'string', enum: [...CAIRN_DISTANCES] },
-    glyph: { type: 'string', enum: [...CAIRN_GLYPHS] },
-  },
-} as const;
-
-/** Full MCP `tools/list` catalog exposed over Streamable HTTP `POST /mcp`. */
-export const MCP_TOOLS: readonly McpToolDefinition[] = [
-  {
-    name: 'observe_surroundings',
-    description: `Channel-1 structured spatial radar (~1.5 KB JSON): returns pose, lighting/gravity/atmosphere environment, nearby landmarks, live shared-world cairns & echo-stones from D1, and forward obstacle stuckHint. ${MCP_UNTRUSTED_ID_NOTICE}`,
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey'],
-      properties: {
-        ringKey: {
-          type: 'string',
-          description:
-            'Canonical ring key or preset (e.g. "amber-hollow", "island-three", "island-three-banded").',
-        },
-        ends: { type: 'string', enum: ['rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-        generator: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        yawDeg: { type: 'number', description: 'Facing yaw in degrees (0 = spinward +s).' },
-        pitchDeg: { type: 'number', description: 'Look pitch in degrees (-80..80).' },
-        simTimeS: { type: 'number', minimum: 0, description: 'Simulation clock seconds.' },
-        radiusM: { type: 'number', minimum: 10, maximum: 25_000 },
-        maxItems: { type: 'integer', minimum: 1, maximum: 64 },
-        worldMode: {
-          type: 'string',
-          enum: ['shared', 'private'],
-          description: 'Set to "shared" (or pass worldPath "/w/<ring>") to emit live 3D presence.',
-        },
-        worldPath: {
-          type: 'string',
-          description: 'Optional "/w/<ring>" or "/r/<ring>" world path.',
-        },
-      },
-    },
-  },
-  {
-    name: 'sample_local_grid',
-    description:
-      'Channel-2 ego-oriented NxN terrain height, surface material, and walkability matrix (default 17x17, rotated to heading).',
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey'],
-      properties: {
-        ringKey: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        yawDeg: { type: 'number' },
-        size: { type: 'integer', minimum: 5, maximum: 33 },
-        stepM: { type: 'number', minimum: 1, maximum: 1_000 },
-        mode: { type: 'string', enum: ['walk', 'glide', 'flycycle', 'ship'] },
-      },
-    },
-  },
-  {
-    name: 'move_to',
-    description: `Sim-side deterministic autopilot navigation (never teleports): steers through real terrain height, slope, and rim physics with 3-stage stuck recovery. ${MCP_UNTRUSTED_ID_NOTICE}`,
-    annotations: { readOnlyHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey', 'target'],
-      properties: {
-        ringKey: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        yawDeg: { type: 'number' },
-        simTimeS: { type: 'number', minimum: 0 },
-        target: {
-          type: 'object',
-          description: 'Either { kind: "pos", pos } or { kind: "bearing", bearingDeg, distM }.',
-        },
-        mode: { type: 'string', enum: ['walk', 'glide', 'flycycle', 'ship'] },
-        arrivalRadiusM: { type: 'number', minimum: 0.5, maximum: 500 },
-        maxDurationS: { type: 'number', minimum: 0.5, maximum: MCP_MAX_MOVE_DURATION_S },
-        run: { type: 'boolean' },
-        worldMode: { type: 'string', enum: ['shared', 'private'] },
-        worldPath: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'scout_for',
-    description: `Goal-directed landmark & uplift scouting: ranks nearby overlooks, waterfalls, ruins, transit, rim cascades, or explorers by relevance and distance. ${MCP_UNTRUSTED_ID_NOTICE}`,
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey', 'goal'],
-      properties: {
-        ringKey: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        yawDeg: { type: 'number' },
-        simTimeS: { type: 'number', minimum: 0 },
-        goal: {
-          type: 'string',
-          enum: ['overlook', 'waterfall', 'ruin', 'transit', 'rim_cascade', 'nearest_explorer'],
-        },
-        radiusM: { type: 'number', minimum: 50, maximum: 50_000 },
-        maxItems: { type: 'integer', minimum: 1, maximum: 32 },
-      },
-    },
-  },
-  {
-    name: 'place_cairn',
-    description:
-      'Places a zero-free-text (MP2 closed vocabulary) Signal Cairn into the shared world D1 op-log under your mandatory `agent:` badge (rate-limited, idempotent via clientOpId).',
-    annotations: { readOnlyHint: false, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey', 'pos', 'cairnKind', 'phrase'],
-      properties: {
-        ringKey: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        cairnKind: { type: 'string', enum: ['trail', 'beacon'] },
-        phrase: CAIRN_PHRASE_SCHEMA,
-        entityId: { type: 'string', maxLength: 64 },
-        clientOpId: { type: 'string', maxLength: 64 },
-        simTimeS: { type: 'number', minimum: 0 },
-      },
-    },
-  },
-  {
-    name: 'place_echo_stone',
-    description:
-      'Places a zero-free-text (MP2 closed vocabulary) Resonance Echo-Stone into the shared world D1 op-log under your mandatory `agent:` badge (rate-limited, idempotent via clientOpId).',
-    annotations: { readOnlyHint: false, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey', 'pos', 'timbre', 'cadence', 'phrase'],
-      properties: {
-        ringKey: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        timbre: { type: 'string', enum: [...ECHO_TIMBRES] },
-        cadence: { type: 'string', enum: [...ECHO_CADENCES] },
-        phrase: CAIRN_PHRASE_SCHEMA,
-        entityId: { type: 'string', maxLength: 64 },
-        clientOpId: { type: 'string', maxLength: 64 },
-        simTimeS: { type: 'number', minimum: 0 },
-      },
-    },
-  },
-  {
-    name: 'render_topo_card',
-    description:
-      'Renders a fast (< 5 ms) deterministic pure-CPU SVG topographic contour or 110° horizon silhouette card around the agent with zero GPU.',
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey'],
-      properties: {
-        ringKey: { type: 'string' },
-        ends: { type: 'string', enum: ['rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-        generator: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        yawDeg: { type: 'number' },
-        simTimeS: { type: 'number', minimum: 0 },
-        view: { type: 'string', enum: ['topdown', 'horizon'] },
-        radiusM: { type: 'number', minimum: 32, maximum: 8_000 },
-        widthPx: { type: 'integer', minimum: 160, maximum: 512 },
-        heightPx: { type: 'integer', minimum: 160, maximum: 512 },
-      },
-    },
-  },
-  {
-    name: 'list_nearby_landmarks',
-    description:
-      "Discovers notable worldgen landmarks, highland overlooks, rivers, and coastal shorelines within up to 5 km of (s, u) with wrap-safe distances, bearings, elevation deltas, and O'Neill strip status.",
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey'],
-      properties: {
-        ringKey: { type: 'string' },
-        ends: { type: 'string', enum: ['rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-        generator: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        yawDeg: { type: 'number' },
-        radiusM: { type: 'number', minimum: 100, maximum: 5_000 },
-        maxItems: { type: 'integer', minimum: 1, maximum: 32 },
-        category: {
-          type: 'string',
-          enum: ['all', 'landmark', 'overlook', 'shoreline', 'river'],
-        },
-      },
-    },
-  },
-  {
-    name: 'plan_route',
-    description:
-      'Pure-CPU deterministic waypoint-by-waypoint route planner returning elevation profile, slope/rim/window-strip warnings, and recommended locomotion mode (walk, flycycle, or fly).',
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey', 'target'],
-      properties: {
-        ringKey: { type: 'string' },
-        ends: { type: 'string', enum: ['rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-        generator: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        target: {
-          type: 'object',
-          description: 'Either { kind: "pos", pos } or { kind: "bearing", bearingDeg, distM }.',
-        },
-        steps: { type: 'integer', minimum: 4, maximum: 24 },
-        avoidWindowStrips: {
-          type: 'boolean',
-          description:
-            "When true on Option B banded O'Neill cylinders, detours ground waypoints off window strips onto adjacent land strips.",
-        },
-      },
-    },
-  },
-  {
-    name: 'get_shared_world_activity',
-    description: `Read-only summary of recent shared-world beacons, cairns, echo-stones, and markings stored in D1 world_ops for a /w/<ring> shared world (gracefully empty on unvisited or /r/ worlds). Author, entity, course, and non-curated ring identifiers are aliased; ${MCP_UNTRUSTED_ID_NOTICE}`,
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey'],
-      properties: {
-        ringKey: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-        kind: { type: 'string', enum: [...WORLD_OP_KINDS] },
-        hideAgents: { type: 'boolean' },
-        limit: { type: 'integer', minimum: 1, maximum: 50 },
-      },
-    },
-  },
-  {
-    name: 'list_world_generators',
-    description:
-      "Returns the live catalog of pluggable @arcward/worldgen generators and curated Open Ring / O'Neill Cylinder presets (with R, W, C, g, ends, bands) so agents can discover and spawn into any world geometry.",
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {},
-    },
-  },
-  {
-    name: 'submit_shared_edit',
-    description:
-      'Submits an authoritative Phase-3 shared-world dig (0.2..3.0 m) or closed-catalog build op to a /w/<ring> shared world under your mandatory agent: badge (128 ops/hr quota, 35 m spawn-zone protection, idempotent via clientOpId; strictly forbidden on private /r/ worlds).',
-    annotations: { readOnlyHint: false, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey', 'kind', 'action', 'payload'],
-      properties: {
-        ringKey: { type: 'string' },
-        worldMode: { type: 'string', enum: ['shared', 'private'] },
-        worldPath: {
-          type: 'string',
-          description: 'Must start with "/w/" (private "/r/" rejected).',
-        },
-        kind: { type: 'string', enum: [...SHARED_EDIT_KINDS] },
-        action: { type: 'string', enum: [...DIG_EDIT_ACTIONS, ...BUILD_EDIT_ACTIONS] },
-        entityId: { type: 'string', maxLength: 64 },
-        clientOpId: { type: 'string', maxLength: 64 },
-        simTimeS: { type: 'number', minimum: 0 },
-        chunkX: { type: 'integer' },
-        chunkY: { type: 'integer' },
-        chunkZ: { type: 'integer' },
-        rs: { type: 'integer' },
-        ru: { type: 'integer' },
-        payload: {
-          type: 'object',
-          description: `Dig: { pos, radiusM (${SHARED_EDIT_MIN_DIG_RADIUS_M}..${SHARED_EDIT_MAX_DIG_RADIUS_M}), strength }. Build place: { pos, partKind (${BUILD_PART_KINDS.join('|')}), material (${BUILD_MATERIALS.join('|')}), yawDeg }. Build remove: {}.`,
-        },
-      },
-    },
-  },
-  {
-    name: 'preview_world_generator',
-    description:
-      'Dynamically previews any registered @arcward/worldgen generator (optional seed, ends, bands) with a deterministic 64-point elevation/ocean summary, compatibility metadata, and shareable launchUrl.',
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['generator'],
-      properties: {
-        generator: { type: 'string', description: 'Registered pluggable world generator id.' },
-        seed: { type: 'string', description: 'Optional ring name or seed key.' },
-        ends: { type: 'string', enum: ['rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-      },
-    },
-  },
-  {
-    name: 'get_habitat_profile',
-    description:
-      "Returns physical astrophysics derived from the active ring or O'Neill cylinder spec: radius, circumference, spin period, day length, centrifugal gravity g(h) profile at 0/500/1500/0.9R, Coriolis acceleration, and Option B strip geometry.",
-    annotations: { readOnlyHint: true, idempotentHint: true },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey'],
-      properties: {
-        ringKey: { type: 'string' },
-        ends: { type: 'string', enum: ['rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-        generator: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-      },
-    },
-  },
-  {
-    name: 'list_world_activity',
-    description: `Returns recent multi-agent & human shared edits (\`shared_edit_ops\`) and community annotations (\`world_ops\`) across one ring or all active shared worlds, classified by authorType (\`agent\` vs \`human\`) with Option B land-strip-safe \`safePos\` coordinates ready for \`observe_surroundings\` or \`plan_route\`. ${MCP_UNTRUSTED_ID_NOTICE}`,
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        ringKey: { type: 'string' },
-        limit: { type: 'integer', minimum: 1, maximum: 50 },
-        authorType: { type: 'string', enum: ['all', 'agent', 'human'] },
-      },
-    },
-  },
-  {
-    name: 'compare_world_generators',
-    description:
-      'Compares up to 6 registered @arcward/worldgen pluggable generators side by side in a single pure-CPU call: returns deterministic elevation range (minH, maxH, reliefM), landFraction/waterFraction, and an Option B ground-safe starting coordinate (safePos) for each generator.',
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        generators: {
-          type: 'array',
-          minItems: 1,
-          maxItems: MAX_COMPARE_GENERATORS,
-          items: { type: 'string' },
-          description:
-            'Optional list of up to 6 registered generator IDs (defaults to a diverse 4-biome showcase).',
-        },
-        ringKey: { type: 'string' },
-        ends: { type: 'string', enum: ['rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-      },
-    },
-  },
-  {
-    name: 'plan_scenic_circuit',
-    description:
-      "Deterministically computes a wrap-safe multi-waypoint scenic expedition circuit (3..6 stops) across any Open Ring or O'Neill cylinder (all 24+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting (normalizing even 6, odd 3, and defaulted oneill-banded-v1 bands so waypoints never land on glass windows), cylinder ceiling clamping, total distance, estimated duration, and a shareable Arcward URL.",
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        ringKey: { type: 'string' },
-        generatorId: { type: 'string' },
-        stops: { type: 'integer', minimum: MIN_CIRCUIT_STOPS, maximum: MAX_CIRCUIT_STOPS },
-        mode: { type: 'string', enum: ['fly', 'soar', 'walk'] },
-        loop: { type: 'boolean' },
-        ends: { type: 'string', enum: ['open', 'rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-      },
-    },
-  },
-  {
-    name: 'find_landmark_vista',
-    description:
-      'Deterministically probes the live @arcward/worldgen heightfield across all 24+ registered generators to find top-ranked scenic viewpoints (1..5 vistas: peak, shoreline, valley, ridge, or option-b-seam) with Option B land-strip safety (normalizing even 6, odd 3, and defaulted oneill-banded-v1 bands -> 3L+3W), cylinder altitude clamping <= 0.85 R, look heading, local relief, and shareable URL.',
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        ringKey: { type: 'string' },
-        generatorId: { type: 'string' },
-        feature: { type: 'string', enum: [...VISTA_FEATURES] },
-        ends: { type: 'string', enum: ['open', 'rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-        count: { type: 'integer', minimum: MIN_VISTA_COUNT, maximum: MAX_VISTA_COUNT },
-      },
-    },
-  },
-  {
-    name: 'plan_orbital_launch',
-    description:
-      "Plans an M6 Beyond-the-Ring orbital launch from any Open Ring or O'Neill cylinder: returns nearest Rim Launch Port or O'Neill Axial Docking Hub (<= 0.85 * R, Option B even 6 / odd 3 -> 3L+3W Land-Strip safe), launch azimuth, solar-mirror geometry, Builders' Jump Gate bearing, and direct share URL (?flags=system-space,builders-gate,rim-launch-plumes,orbital-relays).",
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['ringKey'],
-      properties: {
-        ringKey: { type: 'string' },
-        ends: { type: 'string', enum: ['open', 'rim', 'caps'] },
-        bands: { type: 'integer', minimum: 1, maximum: 12 },
-        targetRingKey: { type: 'string' },
-        pos: RING_POS_SCHEMA,
-      },
-    },
-  },
-  {
-    name: 'list_active_shared_worlds',
-    description: `Surfaces active /w/ multiplayer shared worlds from D1 (or deterministic curated starter worlds when D1 is empty) with canonical /w/<ringKey>?flags=shared-edits,live-presence join URLs for curated rings, aliased opaque ring-* handles (with joinUrl: null) for non-curated player rings, human/AI activity digest, and strict ring-key validation (no ".." or ":"). ${MCP_UNTRUSTED_ID_NOTICE}`,
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-    inputSchema: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        limit: { type: 'integer', minimum: 1, maximum: 30 },
-        includeCuratedFallback: { type: 'boolean' },
-      },
-    },
-  },
-];
-
-const TOOL_NAME_SET = new Set<string>(MCP_TOOLS.map((t) => t.name));
-
-export function isMcpToolName(name: string): name is McpToolName {
-  return TOOL_NAME_SET.has(name);
-}
 
 export interface McpToolExecutionError {
   readonly kind: 'invalid_params' | 'forbidden' | 'rate_limited' | 'conflict' | 'internal';
@@ -593,9 +122,9 @@ export interface McpExecutionOptions {
   readonly now?: () => number;
 }
 
-const defaultReadLimiter = new RateLimiter(6, 2);
+const defaultReadLimiter = new RateLimiter(6, perMinute.read / 60);
 const defaultReadIpLimiter = new RateLimiter(60, 10);
-const defaultWriteLimiter = new RateLimiter(4, 0.1);
+const defaultWriteLimiter = new RateLimiter(4, perMinute['world-edit'] / 60);
 const defaultWriteIpLimiter = new RateLimiter(8, 0.05);
 const defaultSharedEditLimiter = new HourlyEditRateLimiter();
 const DEFAULT_SPAWN_PROTECTED_ZONES: readonly ProtectedZoneAnchor[] = Object.freeze([
@@ -967,10 +496,8 @@ export async function executeMcpTool(
 
   const now = opts.now ?? (() => Date.now());
   const nowMs = now();
-  const isWrite =
-    toolName === 'place_cairn' ||
-    toolName === 'place_echo_stone' ||
-    toolName === 'submit_shared_edit';
+  const capability = registry.resolve(toolName);
+  const isWrite = capability.effect === 'world-edit';
   const limiter = isWrite
     ? (opts.writeLimiter ?? defaultWriteLimiter)
     : (opts.readLimiter ?? defaultReadLimiter);
@@ -1011,15 +538,167 @@ export async function executeMcpTool(
     };
   }
 
-  if (toolName === 'list_world_generators') {
+  return capability.run(args, { identity, env, opts, now, nowMs });
+}
+
+interface ToolContext {
+  readonly identity: McpAgentIdentity;
+  readonly env: Env;
+  readonly opts: McpExecutionOptions;
+  readonly now: () => number;
+  readonly nowMs: number;
+}
+
+type Handler<Context = ToolContext> = (
+  args: Record<string, unknown>,
+  context: Context,
+) => McpToolExecutionOutcome | Promise<McpToolExecutionOutcome>;
+
+function withPosition(
+  run: Handler<ToolContext & { ringKey: string; parsedPos: RingPos | undefined }>,
+): Handler {
+  return (args, context) => {
+    const ringKey = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+    if (!ringKey) {
+      return {
+        ok: false,
+        error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
+      };
+    }
+
+    const parsedPos = parseOptionalRingPos(args.pos);
+    if (parsedPos === null) {
+      return {
+        ok: false,
+        error: { kind: 'invalid_params', message: 'pos must have integer ts0 and finite s, u, h' },
+      };
+    }
+
+    return run(args, { ...context, ringKey, parsedPos });
+  };
+}
+
+function withSession(
+  hydrateD1: boolean,
+  run: Handler<ToolContext & { ringKey: string; session: HeadlessMcpSession }>,
+): Handler {
+  return withPosition(async (args, context) => {
+    const { ringKey, parsedPos, env } = context;
+    const habitatOverrides = parseHabitatOverrides(args);
+    const session = await createHeadlessMcpSession(
+      {
+        ringKey,
+        habitat: habitatOverrides,
+        pos: parsedPos,
+        yawDeg: finiteOpt(args.yawDeg),
+        pitchDeg: finiteOpt(args.pitchDeg),
+        simTimeS: finiteOpt(args.simTimeS),
+        hydrateD1,
+      },
+      env,
+    );
+    if (!session) {
+      return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
+    }
+
+    return run(args, { ...context, session });
+  });
+}
+
+function placement(toolName: 'place_cairn' | 'place_echo_stone'): Handler {
+  return withPosition(async (args, { parsedPos, ringKey, identity, env, nowMs }) => {
+    if (!parsedPos) {
+      return {
+        ok: false,
+        error: { kind: 'invalid_params', message: `${toolName} requires an explicit pos` },
+      };
+    }
+    const session = await createHeadlessMcpSession(
+      { ringKey, pos: parsedPos, hydrateD1: false },
+      env,
+    );
+    if (!session) {
+      return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
+    }
+    const { rs, ru } = regionCoordForPos(session.footPos, session.runtime.spec.circumferenceM);
+    const entityId =
+      typeof args.entityId === 'string' && args.entityId.trim()
+        ? args.entityId.trim()
+        : makeDeterministicId(
+            toolName === 'place_cairn' ? 'cairn' : 'echo',
+            identity.authorId,
+            ringKey,
+            nowMs,
+          );
+    const clientOpId =
+      typeof args.clientOpId === 'string' && args.clientOpId.trim()
+        ? args.clientOpId.trim()
+        : makeDeterministicId('mcp', identity.authorId, ringKey, nowMs);
+    const simTimeS = finiteOpt(args.simTimeS) ?? 0;
+
+    if (toolName === 'place_cairn') {
+      return persistAgentWorldOp(
+        env,
+        ringKey,
+        'cairn',
+        identity,
+        {
+          rs,
+          ru,
+          kind: 'cairn',
+          action: 'place',
+          entityId,
+          clientOpId,
+          authorId: identity.authorId,
+          authorKind: 'agent',
+          simTimeS,
+          payload: {
+            cairnKind: args.cairnKind,
+            pos: session.footPos,
+            phrase: args.phrase,
+          },
+        },
+        nowMs,
+      );
+    }
+
+    return persistAgentWorldOp(
+      env,
+      ringKey,
+      'echo-stone',
+      identity,
+      {
+        rs,
+        ru,
+        kind: 'echo-stone',
+        action: 'place',
+        entityId,
+        clientOpId,
+        authorId: identity.authorId,
+        authorKind: 'agent',
+        simTimeS,
+        payload: {
+          pos: session.footPos,
+          timbre: args.timbre,
+          cadence: args.cadence,
+          phrase: args.phrase,
+        },
+      },
+      nowMs,
+    );
+  });
+}
+
+const handlers: Record<McpToolName, Handler> = {
+  list_world_generators() {
     const catalog = buildWorldGeneratorCatalog();
     return okResult({
       generators: catalog.generators,
       presets: catalog.presets,
     });
-  }
+  },
 
-  if (toolName === 'preview_world_generator') {
+  preview_world_generator(args) {
     const generator = typeof args.generator === 'string' ? args.generator.trim() : '';
     if (!generator) {
       return {
@@ -1058,9 +737,9 @@ export async function executeMcpTool(
       return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
     }
     return okResult({ ...outcome.preview });
-  }
+  },
 
-  if (toolName === 'list_world_activity') {
+  async list_world_activity(args, { env }) {
     let optionalRingKey: string | undefined;
     if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
       const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
@@ -1106,9 +785,9 @@ export async function executeMcpTool(
       authorType,
     });
     return okResult({ ...snapshot });
-  }
+  },
 
-  if (toolName === 'compare_world_generators') {
+  compare_world_generators(args) {
     let generators: string[] | undefined;
     if (args.generators !== undefined) {
       if (
@@ -1177,9 +856,9 @@ export async function executeMcpTool(
       return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
     }
     return okResult({ ...outcome.result });
-  }
+  },
 
-  if (toolName === 'plan_scenic_circuit') {
+  plan_scenic_circuit(args) {
     let optionalRingKey: string | undefined;
     if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
       const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
@@ -1284,9 +963,9 @@ export async function executeMcpTool(
       return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
     }
     return okResult({ ...outcome.circuit });
-  }
+  },
 
-  if (toolName === 'find_landmark_vista') {
+  find_landmark_vista(args) {
     let optionalRingKey: string | undefined;
     if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
       const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
@@ -1385,9 +1064,9 @@ export async function executeMcpTool(
       return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
     }
     return okResult({ ...outcome.result });
-  }
+  },
 
-  if (toolName === 'plan_orbital_launch') {
+  plan_orbital_launch(args) {
     const rawRingKey = typeof args.ringKey === 'string' ? args.ringKey : '';
     let ends: OrbitalLaunchEndsInput | undefined;
     if (args.ends !== undefined) {
@@ -1443,9 +1122,9 @@ export async function executeMcpTool(
       return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
     }
     return okResult({ ...outcome.result });
-  }
+  },
 
-  if (toolName === 'list_active_shared_worlds') {
+  async list_active_shared_worlds(args, { env }) {
     let limit: number | undefined;
     if (args.limit !== undefined) {
       if (
@@ -1476,29 +1155,29 @@ export async function executeMcpTool(
       ...(includeCuratedFallback !== undefined ? { includeCuratedFallback } : {}),
     });
     return okResult({ ...result });
-  }
+  },
 
-  const worldAccess = classifyWorldAccess(args);
-  if (toolName === 'submit_shared_edit' && worldAccess === 'private') {
-    return {
-      ok: false,
-      error: {
-        kind: 'forbidden',
-        message:
-          'submit_shared_edit is disabled on private /r/ worlds; target a shared /w/<ring> world',
-      },
-    };
-  }
+  async submit_shared_edit(args, { identity, env, opts, now, nowMs }) {
+    const worldAccess = classifyWorldAccess(args);
+    if (worldAccess === 'private') {
+      return {
+        ok: false,
+        error: {
+          kind: 'forbidden',
+          message:
+            'submit_shared_edit is disabled on private /r/ worlds; target a shared /w/<ring> world',
+        },
+      };
+    }
 
-  const ringKey = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
-  if (!ringKey) {
-    return {
-      ok: false,
-      error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
-    };
-  }
+    const ringKey = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+    if (!ringKey) {
+      return {
+        ok: false,
+        error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
+      };
+    }
 
-  if (toolName === 'submit_shared_edit') {
     const db = env.WORLD_DB ?? env.OBS_DB;
     if (!db) {
       return {
@@ -1577,156 +1256,49 @@ export async function executeMcpTool(
       ...(snapshotHash !== undefined ? { compacted: true, snapshotHash } : {}),
       op: result.op,
     });
-  }
-
-  const parsedPos = parseOptionalRingPos(args.pos);
-  if (parsedPos === null) {
-    return {
-      ok: false,
-      error: { kind: 'invalid_params', message: 'pos must have integer ts0 and finite s, u, h' },
-    };
-  }
-
-  if (toolName === 'place_cairn' || toolName === 'place_echo_stone') {
-    if (!parsedPos) {
-      return {
-        ok: false,
-        error: { kind: 'invalid_params', message: `${toolName} requires an explicit pos` },
-      };
-    }
-    const session = await createHeadlessMcpSession(
-      { ringKey, pos: parsedPos, hydrateD1: false },
-      env,
-    );
-    if (!session) {
-      return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
-    }
-    const { rs, ru } = regionCoordForPos(session.footPos, session.runtime.spec.circumferenceM);
-    const entityId =
-      typeof args.entityId === 'string' && args.entityId.trim()
-        ? args.entityId.trim()
-        : makeDeterministicId(
-            toolName === 'place_cairn' ? 'cairn' : 'echo',
-            identity.authorId,
+  },
+  place_cairn: placement('place_cairn'),
+  place_echo_stone: placement('place_echo_stone'),
+  get_shared_world_activity: withPosition((args, { env, ringKey, parsedPos }) =>
+    querySharedWorldActivity(env, ringKey, args, parsedPos),
+  ),
+  observe_surroundings: withSession(
+    true,
+    async (args, { ringKey, session, identity, env, opts }) => {
+      const surroundings = observeSurroundings(session.world, {
+        ctx: session.runtime.ctx,
+        ground: session.runtime.ground,
+        water: null,
+        radiusM: finiteOpt(args.radiusM),
+        maxItems: finiteOpt(args.maxItems),
+      });
+      const habitat = describeHabitatGeometry(session.runtime.spec, surroundings.pose.pos);
+      if (classifyWorldAccess(args) === 'shared') {
+        await emitAgentPresencePose(
+          {
             ringKey,
-            nowMs,
-          );
-    const clientOpId =
-      typeof args.clientOpId === 'string' && args.clientOpId.trim()
-        ? args.clientOpId.trim()
-        : makeDeterministicId('mcp', identity.authorId, ringKey, nowMs);
-    const simTimeS = finiteOpt(args.simTimeS) ?? 0;
-
-    if (toolName === 'place_cairn') {
-      return persistAgentWorldOp(
-        env,
-        ringKey,
-        'cairn',
-        identity,
-        {
-          rs,
-          ru,
-          kind: 'cairn',
-          action: 'place',
-          entityId,
-          clientOpId,
-          authorId: identity.authorId,
-          authorKind: 'agent',
-          simTimeS,
-          payload: {
-            cairnKind: args.cairnKind,
-            pos: session.footPos,
-            phrase: args.phrase,
+            authorId: identity.authorId,
+            mode: 'walk',
+            pos: surroundings.pose.pos,
+            yawRad: (surroundings.pose.yawDeg * Math.PI) / 180,
+            pitchRad: (surroundings.pose.pitchDeg * Math.PI) / 180,
+            circumferenceM: session.runtime.spec.circumferenceM,
           },
-        },
-        nowMs,
-      );
-    }
-
-    return persistAgentWorldOp(
-      env,
-      ringKey,
-      'echo-stone',
-      identity,
-      {
-        rs,
-        ru,
-        kind: 'echo-stone',
-        action: 'place',
-        entityId,
-        clientOpId,
+          env,
+          opts.onAgentPose,
+        );
+      }
+      return okResult({
+        ringKey,
+        canonicalRingKey: session.canonicalRingKey,
         authorId: identity.authorId,
-        authorKind: 'agent',
-        simTimeS,
-        payload: {
-          pos: session.footPos,
-          timbre: args.timbre,
-          cadence: args.cadence,
-          phrase: args.phrase,
-        },
-      },
-      nowMs,
-    );
-  }
-
-  if (toolName === 'get_shared_world_activity') {
-    return querySharedWorldActivity(env, ringKey, args, parsedPos);
-  }
-
-  const habitatOverrides = parseHabitatOverrides(args);
-  const session = await createHeadlessMcpSession(
-    {
-      ringKey,
-      habitat: habitatOverrides,
-      pos: parsedPos,
-      yawDeg: finiteOpt(args.yawDeg),
-      pitchDeg: finiteOpt(args.pitchDeg),
-      simTimeS: finiteOpt(args.simTimeS),
-      hydrateD1:
-        toolName === 'observe_surroundings' ||
-        toolName === 'render_topo_card' ||
-        toolName === 'move_to',
+        habitat,
+        surroundings,
+      });
     },
-    env,
-  );
-  if (!session) {
-    return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
-  }
+  ),
 
-  if (toolName === 'observe_surroundings') {
-    const surroundings = observeSurroundings(session.world, {
-      ctx: session.runtime.ctx,
-      ground: session.runtime.ground,
-      water: null,
-      radiusM: finiteOpt(args.radiusM),
-      maxItems: finiteOpt(args.maxItems),
-    });
-    const habitat = describeHabitatGeometry(session.runtime.spec, surroundings.pose.pos);
-    if (worldAccess === 'shared') {
-      await emitAgentPresencePose(
-        {
-          ringKey,
-          authorId: identity.authorId,
-          mode: 'walk',
-          pos: surroundings.pose.pos,
-          yawRad: (surroundings.pose.yawDeg * Math.PI) / 180,
-          pitchRad: (surroundings.pose.pitchDeg * Math.PI) / 180,
-          circumferenceM: session.runtime.spec.circumferenceM,
-        },
-        env,
-        opts.onAgentPose,
-      );
-    }
-    return okResult({
-      ringKey,
-      canonicalRingKey: session.canonicalRingKey,
-      authorId: identity.authorId,
-      habitat,
-      surroundings,
-    });
-  }
-
-  if (toolName === 'list_nearby_landmarks') {
+  list_nearby_landmarks: withSession(false, (args, { ringKey, session }) => {
     const rawCat = typeof args.category === 'string' ? args.category : 'all';
     const validCat: NearbyLandmarkCategory =
       rawCat === 'landmark' || rawCat === 'overlook' || rawCat === 'shoreline' || rawCat === 'river'
@@ -1744,9 +1316,9 @@ export async function executeMcpTool(
       habitat,
       landmarks,
     });
-  }
+  }),
 
-  if (toolName === 'plan_route') {
+  plan_route: withSession(false, (args, { ringKey, session }) => {
     const rawTarget = asObj(args.target);
     if (!rawTarget) {
       return { ok: false, error: { kind: 'invalid_params', message: 'target must be an object' } };
@@ -1790,18 +1362,18 @@ export async function executeMcpTool(
       habitat,
       route,
     });
-  }
+  }),
 
-  if (toolName === 'get_habitat_profile') {
+  get_habitat_profile: withSession(false, (_args, { ringKey, session }) => {
     const profile = buildHabitatProfile(session.runtime.spec, session.footPos);
     return okResult({
       ringKey,
       canonicalRingKey: session.canonicalRingKey,
       profile,
     });
-  }
+  }),
 
-  if (toolName === 'sample_local_grid') {
+  sample_local_grid: withSession(false, (args, { ringKey, session }) => {
     const grid = sampleLocalGrid(session.world, {
       size: finiteOpt(args.size),
       stepM: finiteOpt(args.stepM),
@@ -1814,9 +1386,9 @@ export async function executeMcpTool(
       canonicalRingKey: session.canonicalRingKey,
       grid,
     });
-  }
+  }),
 
-  if (toolName === 'scout_for') {
+  scout_for: withSession(false, (args, { ringKey, session }) => {
     const goal = typeof args.goal === 'string' ? args.goal : '';
     if (!VALID_SCOUT_GOALS.has(goal)) {
       return {
@@ -1840,9 +1412,9 @@ export async function executeMcpTool(
       goal,
       candidates,
     });
-  }
+  }),
 
-  if (toolName === 'move_to') {
+  move_to: withSession(true, async (args, { ringKey, session, identity, env, opts }) => {
     const rawTarget = asObj(args.target);
     if (!rawTarget) {
       return {
@@ -1901,7 +1473,7 @@ export async function executeMcpTool(
       },
       1 / 20, // 20 Hz headless steps keep Worker CPU < 10 ms even for full 20 s walks
     );
-    if (worldAccess === 'shared') {
+    if (classifyWorldAccess(args) === 'shared') {
       await emitAgentPresencePose(
         {
           ringKey,
@@ -1921,39 +1493,45 @@ export async function executeMcpTool(
       authorId: identity.authorId,
       move: runResult,
     });
-  }
+  }),
 
-  // toolName === 'render_topo_card'
-  const view: TopoCardView = args.view === 'horizon' ? 'horizon' : 'topdown';
-  const surroundings = observeSurroundings(session.world, {
-    ctx: session.runtime.ctx,
-    ground: session.runtime.ground,
-    water: null,
-    radiusM: finiteOpt(args.radiusM) ?? (view === 'horizon' ? 1_200 : 160),
-    maxItems: 24,
-  });
-  const card = renderTopoCard(session.world, {
-    view,
-    radiusM: finiteOpt(args.radiusM),
-    widthPx: finiteOpt(args.widthPx),
-    heightPx: finiteOpt(args.heightPx),
-    ctx: session.runtime.ctx,
-    ground: session.runtime.ground,
-    water: null,
-    radar: surroundings.radar,
-    pose: surroundings.pose,
-  });
-  return okResult(
-    {
-      ringKey: aliasRingKey(ringKey),
-      view: card.view,
-      widthPx: card.widthPx,
-      heightPx: card.heightPx,
-      radiusM: card.radiusM,
-      mimeType: card.mimeType,
-      habitat: card.habitat,
-      svg: card.svg,
-    },
-    card.svg,
-  );
-}
+  render_topo_card: withSession(true, (args, { ringKey, session }) => {
+    const view: TopoCardView = args.view === 'horizon' ? 'horizon' : 'topdown';
+    const surroundings = observeSurroundings(session.world, {
+      ctx: session.runtime.ctx,
+      ground: session.runtime.ground,
+      water: null,
+      radiusM: finiteOpt(args.radiusM) ?? (view === 'horizon' ? 1_200 : 160),
+      maxItems: 24,
+    });
+    const card = renderTopoCard(session.world, {
+      view,
+      radiusM: finiteOpt(args.radiusM),
+      widthPx: finiteOpt(args.widthPx),
+      heightPx: finiteOpt(args.heightPx),
+      ctx: session.runtime.ctx,
+      ground: session.runtime.ground,
+      water: null,
+      radar: surroundings.radar,
+      pose: surroundings.pose,
+    });
+    return okResult(
+      {
+        ringKey: aliasRingKey(ringKey),
+        view: card.view,
+        widthPx: card.widthPx,
+        heightPx: card.heightPx,
+        radiusM: card.radiusM,
+        mimeType: card.mimeType,
+        habitat: card.habitat,
+        svg: card.svg,
+      },
+      card.svg,
+    );
+  }),
+};
+
+const registry = createRemoteRegistry(handlers);
+export const MCP_TOOLS = registry.tools;
+export const isMcpToolName = registry.isMcpToolName;
+export const MCP_WRITE_TOOL_NAMES: ReadonlySet<string> = registry.writeNames;

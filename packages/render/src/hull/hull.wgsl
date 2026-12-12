@@ -451,12 +451,37 @@ fn hullBackground(rd: vec3<f32>, pixelAngle: f32) -> vec3<f32> {
         if (depth >= k && depth <= kTop) {
           // The face toward the eye: outward from the band when looking from past its edge.
           let n = vec3<f32>(0.0, select(side, -side, toWall > 0.0), 0.0);
+          let fp = max(tm * pixelAngle, 1e-3);
+          let ratioW = x / max(abs(y), 1e-6);
+          let wallTheta = select(atan2(x, y), ratioW * (1.0 - ratioW * ratioW * (1.0 / 3.0)), abs(ratioW) < 1e-3);
+          let wallS = hu.v[0].x + wallTheta * rH;
+          let wallH = max(depth - k, 0.0) * rH;
+          let wallSpan = max((kTop - k) * rH, 1.0);
+          let wallFrac = clamp(wallH / wallSpan, 0.0, 1.0);
+
+          // Multi-scale megastructure rim-wall plating matching TerrainPass & RimEdgeRenderer (#5487):
+          // 256 m primary buttresses (aligned to hull deck 128 m rim roots), 64 m vertical ribs,
+          // 96 m recessed service bands, 40 m horizontal courses, and chamfered parapet coping lip.
+          let buttress = hullLines(wallS, 256.0, 28.0, fp);
+          let rib = hullLines(wallS, 64.0, 5.0, fp);
+          let serviceBand = hullLines(wallH + 24.0, 96.0, 10.0, fp) * (1.0 - buttress * 0.7);
+          let course = hullLines(wallH, 40.0, 0.8, fp);
+          let plateFade = 1.0 - smoothstep(14.0, 56.0, fp);
+          let ph = hullHash3(floor(wallS / 32.0), floor(wallH / 40.0), 43.0);
+          let plateTone = mix(1.0, 0.86 + 0.28 * ph, plateFade);
+
+          var alb = vec3<f32>(0.175, 0.185, 0.202) * plateTone;
+          alb = mix(alb, vec3<f32>(0.235, 0.242, 0.258), buttress * 0.72);
+          alb = mix(alb, vec3<f32>(0.205, 0.212, 0.228), rib * (1.0 - buttress * 0.8) * 0.45);
+          alb *= (1.0 - 0.35 * course) * (1.0 - 0.48 * serviceBand);
+          // Darkened structural keel root near the hull deck, brighter chamfered parapet lip at top.
+          let rootShade = 0.58 + 0.42 * smoothstep(0.0, 0.14, wallFrac);
+          let lipGlint = smoothstep(0.96, 1.0, wallFrac) * 0.32;
+          alb = alb * rootShade + vec3<f32>(0.22, 0.23, 0.25) * lipGlint;
+
           let lampI = hu.v[7].x / (tm * tm + 1.0);
           let ndl = max(dot(n, -rd), 0.0);
           let starL = max(dot(n, starDir), 0.0) * select(0.0, 1.0, hasStar);
-          // Horizontal courses every 40 m so the wall's height reads.
-          let course = hullLines(depth * rH, 40.0, 0.6, max(tm * pixelAngle, 1e-3));
-          let alb = vec3<f32>(0.2, 0.2, 0.21) * (1.0 - 0.5 * course);
           col = alb * (hu.v[7].z + lampI * ndl + starL * 2.5);
           nearest = tm;
         }
