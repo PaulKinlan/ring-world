@@ -144,6 +144,10 @@ export interface TreeShadowSources {
   readonly windStrength: number;
   readonly variantCount: number;
   readonly bucketHeightsM: Float32Array;
+  /** Seasonal deciduous leaf retention (`0` bare .. `1` full; defaults to `1`). */
+  readonly seasonLeaf?: number;
+  /** Per-variant deciduous flag (`1` deciduous, `0` evergreen; defaults to all `0`). */
+  readonly variantDeciduous?: Uint8Array;
 }
 
 export interface TreeShadowPrepareCallbacks {
@@ -161,7 +165,7 @@ export class TreeShadowCaster implements ShadowCaster {
   readonly #configBuf = new ArrayBuffer(SHADOW_CONFIG_BYTES);
   readonly #configF32 = new Float32Array(this.#configBuf);
   readonly #configU32 = new Uint32Array(this.#configBuf);
-  readonly #drawParamsF32 = new Float32Array(4);
+  readonly #drawParamsF32 = new Float32Array(8);
   readonly #tileBuf = new ArrayBuffer(MAX_SHADOW_TILES * SHADOW_TILE_STRIDE_BYTES);
   readonly #tileF32 = new Float32Array(this.#tileBuf);
   readonly #tileU32 = new Uint32Array(this.#tileBuf);
@@ -244,7 +248,7 @@ export class TreeShadowCaster implements ShadowCaster {
         SHADOW_CONFIG_BYTES,
         bufUniform | bufCopyDst,
       );
-      this.#drawParamsBuffer = makeBuf('trees shadow draw params', 16, bufUniform | bufCopyDst);
+      this.#drawParamsBuffer = makeBuf('trees shadow draw params', 32, bufUniform | bufCopyDst);
       this.#tilesBuffer = makeBuf(
         'trees shadow cull tiles',
         MAX_SHADOW_TILES * SHADOW_TILE_STRIDE_BYTES,
@@ -473,7 +477,7 @@ export class TreeShadowCaster implements ShadowCaster {
     if (!src || src.variantCount <= 0 || src.meshes.loadedCount <= 0) return;
 
     if (!this.#bucketHeightsSynced) {
-      this.#syncBucketUniforms(src.bucketHeightsM, src.variantCount);
+      this.#syncBucketUniforms(src.bucketHeightsM, src.variantCount, src.variantDeciduous);
       this.#bucketHeightsSynced = true;
     }
 
@@ -599,6 +603,14 @@ export class TreeShadowCaster implements ShadowCaster {
     this.#drawParamsF32[1] = src.windStrength;
     this.#drawParamsF32[2] = R;
     this.#drawParamsF32[3] = camH;
+    const rawLeaf = src.seasonLeaf;
+    this.#drawParamsF32[4] =
+      typeof rawLeaf === 'number' && Number.isFinite(rawLeaf)
+        ? Math.max(0, Math.min(1, rawLeaf))
+        : 1;
+    this.#drawParamsF32[5] = 0;
+    this.#drawParamsF32[6] = 0;
+    this.#drawParamsF32[7] = 0;
 
     const q = this.#device.queue;
     q.writeBuffer(this.#configBuffer, 0, this.#configBuf);
@@ -693,7 +705,11 @@ export class TreeShadowCaster implements ShadowCaster {
     this.#boundPoolGen = -1;
   }
 
-  #syncBucketUniforms(heightsM: Float32Array, variantCount: number): void {
+  #syncBucketUniforms(
+    heightsM: Float32Array,
+    variantCount: number,
+    variantDeciduous?: Uint8Array,
+  ): void {
     const strideWords = this.#bucketStrideBytes / 4;
     const u32 = this.#bucketUniformU32;
     const f32 = this.#bucketUniformF32;
@@ -702,7 +718,7 @@ export class TreeShadowCaster implements ShadowCaster {
         const b = c * MAX_TREE_VARIANTS + v;
         const o = b * strideWords;
         u32[o] = b >>> 0;
-        u32[o + 1] = 0;
+        u32[o + 1] = (variantDeciduous?.[v] ?? 0) !== 0 ? 1 : 0;
         u32[o + 2] = v >>> 0;
         u32[o + 3] = 0;
         f32[o + 4] = heightsM[v] ?? 10;
