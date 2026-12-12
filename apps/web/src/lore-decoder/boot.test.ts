@@ -3,7 +3,12 @@
 import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { LORE_CONCEPT_IDS } from '@arcward/worldgen';
+import {
+  LORE_CONCEPT_IDS,
+  MODEL_SITE_TILE_LEVEL,
+  modelSitesFor,
+  ringContext,
+} from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { LORE_DECODER_FLAG } from '../flags/lore-decoder.ts';
@@ -11,6 +16,10 @@ import {
   attachLoreDecoder,
   isLorePosInOptionBWindow,
   LORE_OPTION_B_SEAM_MARGIN,
+  LORE_WHISPER_COOLDOWN_MS,
+  LORE_WHISPER_EVENT,
+  LORE_WHISPER_RANGE_M,
+  type LoreWhisperDetail,
   resolveLoreOptionBBandPairs,
   shouldIgnoreLoreHotkey,
 } from './boot.ts';
@@ -848,5 +857,176 @@ describe('lore-decoder/boot (#1353)', () => {
         querySelector: (sel: string) => (sel === '.aw-clean' ? {} : null),
       } as unknown as Document),
     ).toBe(true);
+  });
+
+  it('anchors inscriptions onto modelSitesFor ruins/stations and emits rate-limited approach whispers within 45 m without forcing modal open (#5375)', () => {
+    expect(LORE_WHISPER_EVENT).toBe('arcward:lore-whisper');
+    expect(LORE_WHISPER_RANGE_M).toBe(45);
+    expect(LORE_WHISPER_COOLDOWN_MS).toBeGreaterThanOrEqual(8_000);
+
+    // Find a deterministic ruin/station site on a failing ring ('verdant-halo' or weathered/failing preset).
+    const spec = {
+      ...ringSpecFromName('harza-kelsun-viste', { ringClass: 'small' }).spec,
+      condition: 'failing' as const,
+    };
+    const rCtx = ringContext(spec);
+    let targetModelSite: {
+      pos: { ts0: number; s: number; u: number; h: number };
+      modelKind: string;
+      seed: number;
+    } | null = null;
+    for (let cell = 0; cell < 80 && !targetModelSite; cell++) {
+      const ts = cell * 8;
+      for (let tu = -16; tu <= 16 && !targetModelSite; tu += 4) {
+        const res = modelSitesFor(rCtx, { level: MODEL_SITE_TILE_LEVEL, ts, tu });
+        const hit = res.sites.find((s) => s.modelKind === 'ruin' || s.modelKind === 'station');
+        if (hit) targetModelSite = hit;
+      }
+    }
+    expect(targetModelSite).not.toBeNull();
+    if (!targetModelSite) return;
+
+    const store = createMemoryLoreStore();
+    const env = makeStubEnv(false);
+    // Track created DOM whisper pill and timers deterministically.
+    const createdEls: Array<{
+      tagName: string;
+      className: string;
+      textContent: string;
+      hidden: boolean;
+      attrs: Record<string, string>;
+      children: unknown[];
+      setAttribute(k: string, v: string): void;
+      appendChild(c: unknown): void;
+      remove(): void;
+    }> = [];
+    const domDoc = {
+      ...env.doc,
+      head: { appendChild: (c: unknown) => createdEls.push(c as never) },
+      body: {
+        classList: { contains: () => false },
+        appendChild: (c: unknown) => createdEls.push(c as never),
+      },
+      createElement(tag: string) {
+        const el = {
+          tagName: tag.toUpperCase(),
+          className: '',
+          textContent: '',
+          hidden: false,
+          attrs: {} as Record<string, string>,
+          children: [] as unknown[],
+          setAttribute(k: string, v: string) {
+            this.attrs[k] = v;
+          },
+          appendChild(c: unknown) {
+            this.children.push(c);
+          },
+          remove() {
+            this.hidden = true;
+          },
+        };
+        return el;
+      },
+    };
+
+    const sitePos = targetModelSite.pos;
+    // Start outside whisper range (> 45 m, inside adjacent 256 m tiles), then walk within 45 m.
+    let currentPos = { ts0: sitePos.ts0, s: sitePos.s + 150, u: sitePos.u, h: sitePos.h };
+    let nowMs = 10_000;
+    const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    vi.useFakeTimers();
+    try {
+      const fakeApp = {
+        spec,
+        address: { ring: 'harza-kelsun-viste', overrides: {}, flags: [LORE_DECODER_FLAG] },
+        flags: [LORE_DECODER_FLAG],
+        readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+        readCurrentView: () => ({
+          pos: currentPos,
+          look: [0, 0] as const,
+          timeS: 0,
+          mode: 'walk' as const,
+        }),
+        onRingChange: () => () => {},
+      } as unknown as App;
+
+      const ctrl = attachLoreDecoder(fakeApp, {
+        doc: domDoc as unknown as Document,
+        win: env.win as unknown as Window,
+        store,
+        intervalMs: 0,
+      });
+
+      const initDetail = env.events.find((e) => e.type === SCRIPT_DECODER_EVENT)
+        ?.detail as ScriptDecoderPanelDetail;
+      // Model-site inscriptions are anchored alongside the ruin/station at <= 256 m.
+      const anchored = (initDetail.inscriptions ?? []).find((ins) =>
+        ins.siteId.startsWith(`model:${targetModelSite.modelKind}:${targetModelSite.seed}:`),
+      );
+      expect(anchored).toBeDefined();
+      expect(env.events.some((e) => e.type === LORE_WHISPER_EVENT)).toBe(false);
+
+      // Walk within 45 m of the ruin/station -> whispers calm line, auto-studies once, never opens modal!
+      currentPos = { ts0: sitePos.ts0, s: sitePos.s + 2, u: sitePos.u, h: sitePos.h };
+      ctrl.refreshNow(false);
+
+      const whispers = env.events.filter((e) => e.type === LORE_WHISPER_EVENT);
+      expect(whispers).toHaveLength(1);
+      const whisperDetail = whispers[0]?.detail as LoreWhisperDetail;
+      expect(whisperDetail.siteId).toBe(anchored?.siteId);
+      expect(whisperDetail.ringLabel).toBe('harza-kelsun-viste');
+      expect(whisperDetail.decodedLine.length).toBeGreaterThan(0);
+      expect(whisperDetail.newlyDecodedCount).toBeGreaterThan(0);
+      expect(whisperDetail.decodedTotal).toBe(whisperDetail.newlyDecodedCount);
+      expect(whisperDetail.totalConcepts).toBe(LORE_CONCEPT_IDS.length);
+      expect(ctrl.dialogOpen).toBe(false);
+
+      // Polite non-blocking [role="status"] pill rendered cleanly and auto-fades after 6 s.
+      const statusPill = createdEls.find((el) => el.attrs.role === 'status');
+      expect(statusPill).toBeDefined();
+      expect(statusPill?.attrs['aria-live']).toBe('polite');
+      expect(statusPill?.hidden).toBe(false);
+      expect(statusPill?.textContent).toContain(whisperDetail.decodedLine);
+      expect(statusPill?.textContent).toContain('Shift+L');
+
+      // Re-scanning at same location does not re-whisper or duplicate study.
+      nowMs += 1_000;
+      ctrl.refreshNow(false);
+      expect(env.events.filter((e) => e.type === LORE_WHISPER_EVENT)).toHaveLength(1);
+
+      // After 6 s auto-fade timer, status pill hides cleanly.
+      vi.advanceTimersByTime(6_500);
+      expect(statusPill?.hidden).toBe(true);
+
+      // Even if moved onto a second unstudied inscription inside the 8 s cooldown window, cooldown blocks spam.
+      nowMs = 15_000; // +5s since whisper at 10_000 (< 8s cooldown)
+      currentPos = { ts0: sitePos.ts0, s: sitePos.s + 400, u: sitePos.u + 400, h: sitePos.h };
+      ctrl.refreshNow(true);
+      const farDetail = [...env.events].reverse().find((e) => e.type === SCRIPT_DECODER_EVENT)
+        ?.detail as ScriptDecoderPanelDetail;
+      const secondSite = (farDetail.inscriptions ?? []).find(
+        (ins) => ins.siteId !== whisperDetail.siteId && !ins.tokens.every((t) => t.decoded),
+      );
+      if (secondSite) {
+        // Approach within 45 m of the fallback site during cooldown -> still blocked until >= 8 s.
+        currentPos = { ts0: sitePos.ts0, s: sitePos.s + 412, u: sitePos.u + 400, h: sitePos.h };
+        ctrl.refreshNow(false);
+        expect(env.events.filter((e) => e.type === LORE_WHISPER_EVENT)).toHaveLength(1);
+      }
+
+      // Clean View (.aw-clean) hides whisper status pill & suppresses visual leak.
+      env.setClean(true);
+      nowMs += 10_000;
+      currentPos = { ts0: sitePos.ts0, s: sitePos.s + 912, u: sitePos.u + 400, h: sitePos.h };
+      ctrl.refreshNow(true);
+      currentPos = { ts0: sitePos.ts0, s: sitePos.s + 924, u: sitePos.u + 400, h: sitePos.h };
+      ctrl.refreshNow(false);
+      expect(statusPill?.hidden).toBe(true);
+
+      ctrl.stop();
+    } finally {
+      vi.useRealTimers();
+      dateSpy.mockRestore();
+    }
   });
 });
