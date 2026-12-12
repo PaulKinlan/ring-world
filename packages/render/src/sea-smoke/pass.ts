@@ -14,9 +14,11 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
@@ -123,6 +125,14 @@ export interface SeaSmokeDebugOverride {
 }
 
 export class SeaSmokePass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'sea-smoke';
   readonly order = SEA_SMOKE_PASS_ORDER;
 
@@ -256,16 +266,28 @@ export class SeaSmokePass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#ring = ring;
     this.#cache.clear();
     this.#destroyResources();
     this.#device = device;
+    this.#stats.lastSkipReason = 'ok';
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#pipeline !== null;
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = deviceHasShaderF16(device);
+      let useF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'sea-smoke.bgl',
         entries: [
@@ -290,50 +312,59 @@ export class SeaSmokePass implements RenderPass {
         label: 'sea-smoke.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'sea-smoke.shader',
-        code: useF16 ? SEA_SMOKE_SHADER_F16_WGSL : SEA_SMOKE_SHADER_WGSL,
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'sea-smoke.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vsMain' },
-        fragment: {
-          module,
-          entryPoint: 'fsMain',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
+      const compileVariant = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: 'sea-smoke.shader',
+          code: f16 ? SEA_SMOKE_SHADER_F16_WGSL : SEA_SMOKE_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'sea-smoke.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      };
-
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
           ? await device
               .createRenderPipelineAsync(desc)
               .catch(() => device.createRenderPipeline(desc))
           : device.createRenderPipeline(desc);
-      if (token !== this.#initToken) return;
+      };
+
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compileVariant(useF16);
+      } catch (err) {
+        if (!useF16 || isStale()) throw err;
+        useF16 = false;
+        pipeline = await compileVariant(false);
+      }
+      if (isStale()) return;
 
       uniformBuffer = device.createBuffer({
         label: 'sea-smoke.uniforms',
@@ -346,7 +377,7 @@ export class SeaSmokePass implements RenderPass {
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
-      if (token !== this.#initToken) {
+      if (isStale()) {
         safeDestroy(uniformBuffer);
         safeDestroy(instanceBuffer);
         return;
@@ -369,6 +400,105 @@ export class SeaSmokePass implements RenderPass {
     }
   }
 
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#uniformBuffer && this.#instanceBuffer) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'sea-smoke.bgl',
+        entries: [
+          { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'sea-smoke.layout',
+        bindGroupLayouts: [layout],
+      });
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: 'sea-smoke.shader',
+          code: f16 ? SEA_SMOKE_SHADER_F16_WGSL : SEA_SMOKE_SHADER_WGSL,
+        });
+        return device.createRenderPipeline({
+          label: 'sea-smoke.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+      };
+      let useF16 = deviceHasShaderF16(device);
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        pipeline = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'sea-smoke.uniforms',
+        size: SEA_SMOKE_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      instanceBuffer = device.createBuffer({
+        label: 'sea-smoke.instances',
+        size: SEA_SMOKE_MAX_INSTANCES * SEA_SMOKE_INSTANCE_BYTES,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#uploadedInstanceCount = -1;
+      this.#usedF16 = useF16;
+      this.#stats.usedF16 = useF16;
+      this.#stats.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      safeDestroy(instanceBuffer);
+      return false;
+    }
+  }
+
   setRing(ring: RingSpec): void {
     if (this.#ring !== ring) {
       this.#ring = ring;
@@ -379,17 +509,10 @@ export class SeaSmokePass implements RenderPass {
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const uniformBuf = this.#uniformBuffer;
-    const instanceBuf = this.#instanceBuffer;
     const shared = ctx?.sharedColorPass;
     const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
-      !pipeline ||
-      !uniformBuf ||
-      !instanceBuf ||
-      !this.#layout ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       (!canCoalesce &&
@@ -446,12 +569,24 @@ export class SeaSmokePass implements RenderPass {
       return;
     }
 
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.#recordSkip('uninitialized', packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const uniformBuf = this.#uniformBuffer;
+    const instanceBuf = this.#instanceBuffer;
+    if (!pipeline || !uniformBuf || !instanceBuf || !this.#layout) {
+      this.#recordSkip('uninitialized', packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+
     const safeViewTime = this.#reducedMotion
       ? 0
       : Number.isFinite(ctx.view.timeS)
         ? ctx.view.timeS
         : 0;
-    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    frameLightAtInto(ring, camS, camU, safeViewTime, this.#lightSample, this.#cylinderSources);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =
       this.#sunVisOverride !== null

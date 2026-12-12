@@ -13,9 +13,11 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import brashIceBodyWgsl from './brash-ice.wgsl?raw';
@@ -105,6 +107,14 @@ export interface BrashIceDebugOverride {
 }
 
 export class BrashIcePass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'brash-ice';
   readonly order = BRASH_ICE_PASS_ORDER;
 
@@ -240,14 +250,26 @@ export class BrashIcePass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#ring = ring;
     this.#cache.clear();
     this.#destroyResources();
     this.#device = device;
     this.#hasUploadedUniforms = false;
     this.#lastUploadedInstanceCount = -1;
+    this.#stats.lastSkipReason = 'ok';
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#pipeline !== null;
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
@@ -317,6 +339,7 @@ export class BrashIcePass implements RenderPass {
           try {
             return await device.createRenderPipelineAsync(desc);
           } catch (asyncErr) {
+            if (isStale()) throw asyncErr;
             if (typeof device.createRenderPipeline === 'function') {
               return device.createRenderPipeline(desc);
             }
@@ -331,11 +354,11 @@ export class BrashIcePass implements RenderPass {
       try {
         pipeline = await compilePipeline(wantsF16);
       } catch (err) {
-        if (!wantsF16 || token !== this.#initToken) throw err;
+        if (!wantsF16 || isStale()) throw err;
         usedF16 = false;
         pipeline = await compilePipeline(false);
       }
-      if (token !== this.#initToken) return;
+      if (isStale()) return;
 
       uniformBuffer = device.createBuffer({
         label: 'brash-ice.uniforms',
@@ -348,7 +371,7 @@ export class BrashIcePass implements RenderPass {
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
-      if (token !== this.#initToken) {
+      if (isStale()) {
         safeDestroy(uniformBuffer);
         safeDestroy(instanceBuffer);
         return;
@@ -365,7 +388,7 @@ export class BrashIcePass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(instanceBuffer);
-      if (token === this.#initToken) {
+      if (token === this.#initToken && !this.#pipeline) {
         this.#destroyResources();
         this.#device = null;
         this.#usedF16 = false;
@@ -374,6 +397,104 @@ export class BrashIcePass implements RenderPass {
         this.#stats.lastUploadedBytes = 0;
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#uniformBuffer && this.#instanceBuffer) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'brash-ice.bgl',
+        entries: [
+          { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'brash-ice.layout',
+        bindGroupLayouts: [layout],
+      });
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: 'brash-ice.shader',
+          code: buildBrashIceShaderWgsl(f16),
+        });
+        return device.createRenderPipeline({
+          label: 'brash-ice.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+      };
+      let usedF16 = device.features?.has('shader-f16') === true;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(usedF16);
+      } catch {
+        if (!usedF16) return false;
+        usedF16 = false;
+        pipeline = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'brash-ice.uniforms',
+        size: BRASH_ICE_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      instanceBuffer = device.createBuffer({
+        label: 'brash-ice.instances',
+        size: BRASH_ICE_MAX_INSTANCES * BRASH_ICE_INSTANCE_BYTES,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#usedF16 = usedF16;
+      this.#stats.usedF16 = usedF16;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstanceCount = -1;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      safeDestroy(instanceBuffer);
+      return false;
     }
   }
 
@@ -396,19 +517,7 @@ export class BrashIcePass implements RenderPass {
         typeof ctx.encoder.beginRenderPass === 'function',
     );
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const uniformBuf = this.#uniformBuffer;
-    const instanceBuf = this.#instanceBuffer;
-    if (
-      !device ||
-      !pipeline ||
-      !uniformBuf ||
-      !instanceBuf ||
-      !this.#layout ||
-      !ctx?.view ||
-      !ctx.frameUniforms ||
-      (!canCoalesce && !hasStandalone)
-    ) {
+    if (!device || !ctx?.view || !ctx.frameUniforms || (!canCoalesce && !hasStandalone)) {
       this.#recordSkip('uninitialized', false, 0);
       return;
     }
@@ -458,8 +567,20 @@ export class BrashIcePass implements RenderPass {
       return;
     }
 
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.#recordSkip('uninitialized', packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const uniformBuf = this.#uniformBuffer;
+    const instanceBuf = this.#instanceBuffer;
+    if (!pipeline || !uniformBuf || !instanceBuf || !this.#layout) {
+      this.#recordSkip('uninitialized', packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+
     const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    frameLightAtInto(ring, camS, camU, safeViewTime, this.#lightSample, this.#cylinderSources);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVisRaw =
       this.#sunVisOverride !== null ? this.#sunVisOverride : this.#lightSample.sunVisible;

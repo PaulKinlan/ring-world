@@ -65,7 +65,7 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
 function makeMockDevice(
   opts: { hasF16?: boolean; deferPipeline?: boolean; failF16?: boolean; failAsync?: boolean } = {},
 ) {
-  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
   let createBufferCount = 0;
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
@@ -96,7 +96,7 @@ function makeMockDevice(
       }
       if (opts.deferPipeline) {
         return new Promise<GPURenderPipeline>((res) => {
-          resolvePipeline = res;
+          pendingResolvers.push(res);
         });
       }
       return Promise.resolve(mockPipeline);
@@ -122,7 +122,11 @@ function makeMockDevice(
   return {
     device: mockDevice,
     shaderLabels,
-    resolveDeferred: () => resolvePipeline?.(mockPipeline),
+    resolveDeferred: () => {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()?.(mockPipeline);
+      }
+    },
     stats: () => ({ createBufferCount, destroyBufferCount, writeBufferCount }),
   };
 }
@@ -232,6 +236,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
@@ -246,6 +251,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
@@ -260,6 +266,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -281,6 +288,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ).active,
     ).toBe(true);
 
@@ -295,6 +303,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.1, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'deep-night' });
 
@@ -309,6 +318,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.3, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'high-sun' });
 
@@ -324,6 +334,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'away-from-antisolar' });
 
@@ -338,6 +349,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.03, sunAzRad: 0, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -357,6 +369,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.04, sunAzRad: Math.PI },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
@@ -399,6 +412,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.04, sunAzRad: Math.PI },
       scratch,
       out,
+      false,
     );
     expect(frozen).toBe(scratch.result);
     expect(frozen).toBe(res);
@@ -441,6 +455,8 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     const f16Mock = makeMockDevice({ hasF16: true });
     const pass = createAnticrepuscularRaysPass();
     await pass.init(f16Mock.device, ring);
+    expect(f16Mock.shaderLabels).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(f16Mock.shaderLabels).toContain('anticrepuscular-rays.f16');
 
@@ -493,16 +509,18 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
 
     const deferredMock = makeMockDevice({ hasF16: false, deferPipeline: true });
     const pass2 = createAnticrepuscularRaysPass();
-    const initPromise = pass2.init(deferredMock.device, ring);
+    await pass2.init(deferredMock.device, ring);
+    const warmupPromise = pass2.warmupGpu();
     pass2.destroy();
     deferredMock.resolveDeferred();
-    await initPromise;
+    await warmupPromise;
     expect(deferredMock.stats().createBufferCount).toBe(0);
 
     // shader-f16 failure falls back cleanly to f32, and async pipeline rejection falls back to sync
     const fallbackMock = makeMockDevice({ hasF16: true, failF16: true, failAsync: true });
     const pass3 = createAnticrepuscularRaysPass();
     await pass3.init(fallbackMock.device, ring);
+    await pass3.warmupGpu();
     expect(pass3.usingF16).toBe(false);
     expect(fallbackMock.shaderLabels).toContain('anticrepuscular-rays.f16');
     expect(fallbackMock.shaderLabels).toContain('anticrepuscular-rays');
@@ -529,6 +547,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
           override,
           scratch,
           out,
+          false,
         );
       }
     });
@@ -606,6 +625,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     const pass = createAnticrepuscularRaysPass();
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 20 });
     await pass.init(device, openTwilightRing());
+    await pass.warmupGpu();
 
     expect(bglEntries).toHaveLength(1);
     expect(bglEntries[0]?.every((e) => (e.visibility & 0x3) === 0x3)).toBe(true);

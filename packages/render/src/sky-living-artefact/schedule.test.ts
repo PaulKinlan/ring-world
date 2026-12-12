@@ -82,7 +82,7 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
         lightKind,
         artCondition: 1,
       });
-      const count = evaluateSignalsInto(ring, 0, 0, 0, 10, 42.5, pools);
+      const count = evaluateSignalsInto(ring, 0, 0, 0, 10, 42.5, pools, false);
       expect(count).toBe(0);
       expect(pools.thrusterCount).toBe(0);
       expect(pools.ventCount).toBe(0);
@@ -102,21 +102,21 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
     const poolsO = createSignalPools();
 
     // Sample a time where thruster/vent/beacon slots have nonzero visibility.
-    const countA = evaluateSignalsInto(ringFail, 0, 0, 0, 10, 7.25, poolsA);
-    const countB = evaluateSignalsInto(ringFail, 0, 0, 0, 10, 7.25, poolsB);
+    const countA = evaluateSignalsInto(ringFail, 0, 0, 0, 10, 7.25, poolsA, false);
+    const countB = evaluateSignalsInto(ringFail, 0, 0, 0, 10, 7.25, poolsB, false);
     expect(countA).toBeGreaterThan(0);
     expect(countA).toBe(countB);
     expect(countA).toBeLessThanOrEqual(MAX_SIGNAL_QUADS);
     expect(poolsA.beacons[0]?.sNorm).toBe(poolsB.beacons[0]?.sNorm);
     expect(poolsA.vents[0]?.sNorm).toBe(poolsB.vents[0]?.sNorm);
 
-    const countW = evaluateSignalsInto(ringWreck, 0, 0, 0, 10, 7.25, poolsW);
+    const countW = evaluateSignalsInto(ringWreck, 0, 0, 0, 10, 7.25, poolsW, false);
     expect(countW).toBeGreaterThanOrEqual(countA);
     expect(poolsW.thrusterCount).toBeLessThanOrEqual(MAX_THRUSTER_SLOTS);
     expect(poolsW.ventCount).toBeLessThanOrEqual(MAX_VENT_SLOTS);
     expect(poolsW.beaconCount).toBeLessThanOrEqual(MAX_BEACON_SLOTS);
 
-    evaluateSignalsInto(ringOther, 0, 0, 0, 10, 7.25, poolsO);
+    evaluateSignalsInto(ringOther, 0, 0, 0, 10, 7.25, poolsO, false);
     expect(poolsO.beacons[0]?.sNorm).not.toBe(poolsA.beacons[0]?.sNorm);
   });
 
@@ -132,7 +132,7 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
     expect(activeMask).not.toBe(0);
 
     const pools = createSignalPools();
-    evaluateSignalsInto(ringArt, 0, 0, 0, 50, 3.5, pools);
+    evaluateSignalsInto(ringArt, 0, 0, 0, 50, 3.5, pools, false);
     expect(pools.thrusterCount).toBe(0);
     expect(pools.faultCount).toBeGreaterThan(0);
     expect(pools.faultCount).toBeLessThanOrEqual(MAX_FAULT_SLOTS);
@@ -153,7 +153,7 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
       lightKind: 'artificial',
       artCondition: 1,
     });
-    evaluateSignalsInto(healthyArt, 0, 0, 0, 50, 3.5, pools);
+    evaluateSignalsInto(healthyArt, 0, 0, 0, 50, 3.5, pools, false);
     expect(pools.faultCount).toBe(0);
   });
 
@@ -161,8 +161,17 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
     const ring = makeTestRing({ condition: 'wrecked', lightKind: 'squares' });
     const pools0 = createSignalPools();
     const pools1 = createSignalPools();
-    evaluateSignalsInto(ring, 0, 0, 0, 10, 5.0, pools0);
-    evaluateSignalsInto(ring, 0, ring.circumferenceM * 0.25, ring.widthM * 0.1, 200, 5.0, pools1);
+    evaluateSignalsInto(ring, 0, 0, 0, 10, 5.0, pools0, false);
+    evaluateSignalsInto(
+      ring,
+      0,
+      ring.circumferenceM * 0.25,
+      ring.widthM * 0.1,
+      200,
+      5.0,
+      pools1,
+      false,
+    );
     expect(pools1.vents[0]?.sNorm).toBe(pools0.vents[0]?.sNorm);
     expect(pools1.vents[0]?.sideSign).toBe(pools0.vents[0]?.sideSign);
     expect(pools1.beacons[0]?.sNorm).toBe(pools0.beacons[0]?.sNorm);
@@ -176,11 +185,11 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
       rimWallHeightM: -10,
       atmosphere: { ...ring.atmosphere, density: 0 },
     };
-    expect(evaluateSignalsInto(badRing, 0, 0, 0, 10, Number.NaN, pools0)).toBe(0);
+    expect(evaluateSignalsInto(badRing, 0, 0, 0, 10, Number.NaN, pools0, false)).toBe(0);
 
     // Zero rim wall omits rim vents cleanly while keeping finite beacons.
     const noRim = makeTestRing({ condition: 'wrecked', rimWallHeightM: 0 });
-    evaluateSignalsInto(noRim, 0, 0, 0, 10, 5.0, pools0);
+    evaluateSignalsInto(noRim, 0, 0, 0, 10, 5.0, pools0, false);
     expect(pools0.ventCount).toBe(0);
     for (let i = 0; i < pools0.beaconCount; i++) {
       const b = pools0.beacons[i];
@@ -210,7 +219,7 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
 
       for (let step = 0; step <= 600; step++) {
         const t = step * dt;
-        evaluateSignalsInto(ring, 0, 0, 0, 20, t, pools);
+        evaluateSignalsInto(ring, 0, 0, 0, 20, t, pools, false);
         let sumIntensity = 0;
         let idx = 0;
         const trackSlot = (r: number, g: number, b: number) => {
@@ -276,8 +285,18 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
       const poolsOverride = createSignalPools();
       const poolsDirect = createSignalPools();
 
-      const cOverride = evaluateSignalsInto(pristine, 0, 0, 0, 20, 7.25, poolsOverride, 'wrecked');
-      const cDirect = evaluateSignalsInto(wrecked, 0, 0, 0, 20, 7.25, poolsDirect);
+      const cOverride = evaluateSignalsInto(
+        pristine,
+        0,
+        0,
+        0,
+        20,
+        7.25,
+        poolsOverride,
+        false,
+        'wrecked',
+      );
+      const cDirect = evaluateSignalsInto(wrecked, 0, 0, 0, 20, 7.25, poolsDirect, false);
 
       expect(cOverride).toBe(cDirect);
       expect(poolsOverride.thrusterCount).toBe(poolsDirect.thrusterCount);
@@ -307,7 +326,7 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
       },
     };
     const pools = createSignalPools();
-    evaluateSignalsInto(extremePlates, 0, 0, 0, 10, 12.5, pools);
+    evaluateSignalsInto(extremePlates, 0, 0, 0, 10, 12.5, pools, false);
     expect(pools.thrusterCount).toBe(0);
     for (let i = 0; i < pools.beaconCount; i++) {
       const b = pools.beacons[i];
@@ -317,7 +336,7 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
     }
 
     const tinyRadius: RingSpec = { ...base, radiusM: 1e-300 };
-    expect(evaluateSignalsInto(tinyRadius, 0, 0, 0, 1e20, 10, pools)).toBe(0);
+    expect(evaluateSignalsInto(tinyRadius, 0, 0, 0, 1e20, 10, pools, false)).toBe(0);
   });
 
   it('guards nullish ring/pools/sub-structs and non-numeric seeds cleanly without throwing', () => {
@@ -325,8 +344,8 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
     expect(seedToU32(null as never)).toBe(0);
     expect(seedToU32(Number.NaN)).toBe(0);
     expect(seedToU32(Symbol('s') as never)).toBe(0);
-    expect(evaluateSignalsInto(null as never, 0, 0, 0, 10, 5, pools)).toBe(0);
-    expect(evaluateSignalsInto(makeTestRing(), 0, 0, 0, 10, 5, null as never)).toBe(0);
+    expect(evaluateSignalsInto(null as never, 0, 0, 0, 10, 5, pools, false)).toBe(0);
+    expect(evaluateSignalsInto(makeTestRing(), 0, 0, 0, 10, 5, null as never, false)).toBe(0);
 
     const base = makeTestRing({ condition: 'wrecked', lightKind: 'squares' });
     const partialRing = {
@@ -335,7 +354,7 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
       star: null,
       atmosphere: null,
     } as unknown as RingSpec;
-    expect(() => evaluateSignalsInto(partialRing, 0, 0, 0, 10, 5, pools)).not.toThrow();
+    expect(() => evaluateSignalsInto(partialRing, 0, 0, 0, 10, 5, pools, false)).not.toThrow();
     expect(pools.thrusterCount).toBe(0);
     expect(pools.ventCount).toBe(0);
   });
@@ -355,7 +374,7 @@ describe('sky-living-artefact deterministic scheduler (#180)', () => {
     const pools = createSignalPools();
     for (const ring of optionBVariants) {
       expect(skyLivingArtefactOneillBandPairCount(ring)).toBe(3);
-      evaluateSignalsInto(ring, 0, 0, 0, 20, 7.25, pools);
+      evaluateSignalsInto(ring, 0, 0, 0, 20, 7.25, pools, false);
       expect(pools.beaconCount).toBeGreaterThan(0);
       for (let i = 0; i < pools.beaconCount; i++) {
         const b = pools.beacons[i];

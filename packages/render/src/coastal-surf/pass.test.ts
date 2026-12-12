@@ -148,6 +148,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('no-coastline');
@@ -161,6 +162,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('no-coastline');
@@ -179,6 +181,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.reason).toBe('vacuum');
 
@@ -191,6 +194,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.reason).toBe('wrecked');
 
@@ -203,6 +207,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.reason).toBe('dry-world');
 
@@ -215,6 +220,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.reason).toBe('high-altitude');
 
@@ -228,6 +234,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -253,6 +260,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.cacheHit).toBe(true);
     expect(scratch.uniforms[1]).toBe(0);
@@ -274,6 +282,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     const fjordWaveWidth = scratch.instances[6] ?? 0;
@@ -317,6 +326,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('no-coastline');
@@ -340,6 +350,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.anchorCount).toBeGreaterThan(4);
@@ -443,6 +454,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -482,6 +494,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('no-coastline');
@@ -613,6 +626,7 @@ describe('CoastalSurfPass (Node unit)', () => {
       null,
       scratch,
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.anchorCount).toBe(0);

@@ -289,6 +289,9 @@ describe('GalacticBandPass (WebGPU, ?flags=galactic-band)', () => {
       }
 
       await pass.init(device, ring);
+      // Lazy boot: init() compiles 0 GPU resources until warmupGpu() or first active encode().
+      expect(pass.usedF16).toBe(false);
+      await pass.warmupGpu();
       expect(pass.usedF16).toBe(hasF16);
 
       const width = isSoftware ? 320 : 1920;

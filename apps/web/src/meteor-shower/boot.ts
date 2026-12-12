@@ -4,6 +4,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { cylinderLightSourcesOn } from '../flags/cylinder-light-sources.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { buildMeteorRadiantSample } from './radiant.ts';
 import { createMeteorShowerSender, type MeteorShowerSender } from './render-bridge.ts';
@@ -230,6 +231,8 @@ export function attachMeteorShower(
   let stopped = false;
   let visible = true;
   let reducedMotion = false;
+  // `?flags=cylinder-light-sources`: the render worker picks its light fill from the page's flags once, at start, so this reads them once too.
+  const cylinderSources = cylinderLightSourcesOn(app);
   let activeSpec: RingSpec | null = null;
   let activeKey = '';
   let lastRefreshMs = -1000;
@@ -281,7 +284,13 @@ export function attachMeteorShower(
         ? (view as { timeS: number }).timeS
         : animTimeS;
     const viewTime = Number.isFinite(viewTimeRaw) ? viewTimeRaw : animTimeS;
-    const sample = buildMeteorRadiantSample(activeSpec, pos, viewTime, reducedMotion);
+    const sample = buildMeteorRadiantSample(
+      activeSpec,
+      pos,
+      viewTime,
+      cylinderSources,
+      reducedMotion,
+    );
 
     try {
       sender?.send(activeKey, visible ? sample.streaks : [], {

@@ -288,6 +288,7 @@ describe('ParhelicCirclePass', () => {
         scratch,
         { sunDir, sunVisible: 1.0 },
         out,
+        false,
       );
       expect(out.skip).toBe(false);
       expect(out.strength).toBeGreaterThan(0.8);
@@ -314,6 +315,7 @@ describe('ParhelicCirclePass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     packParhelicCircleUniformsInto(
       uRmB,
@@ -327,6 +329,7 @@ describe('ParhelicCirclePass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     expect(uRmA[11]).toBe(0);
     expect(uRmB[11]).toBe(0);
@@ -350,6 +353,7 @@ describe('ParhelicCirclePass', () => {
           scratch,
           { sunDir, sunVisible: 1.0 },
           out,
+          false,
         );
       },
       { rounds: 10, warmups: 2, pauseMs: 1 },
@@ -366,6 +370,7 @@ describe('ParhelicCirclePass', () => {
     const sunDir: readonly [number, number, number] = [Math.cos(0.32), 0, Math.sin(0.32)];
 
     await pass.init(device, makeOpenRing());
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(true);
 
     // 1. Low-sun (< 0.06 rad) & shadowed (sunVisible <= 0.08)
@@ -427,6 +432,7 @@ describe('ParhelicCirclePass', () => {
     const pass = new ParhelicCirclePass();
     const { device, writes, destroyedBuffers } = makeFakeDevice({ f16: false });
     await pass.init(device, makeOpenRing());
+    await pass.warmupGpu();
     const sunDir: readonly [number, number, number] = [Math.cos(0.32), 0, Math.sin(0.32)];
     pass.setDebugOverride({ sunDir, sunVisible: 1.0 });
 
@@ -476,7 +482,8 @@ describe('ParhelicCirclePass', () => {
     expect(writable.standaloneDescs[0]).toBe(writable.standaloneDescs[1]);
 
     const slow = makeFakeDevice({ delayMs: 25 });
-    const pending = pass.init(slow.device, makeOpenRing());
+    await pass.init(slow.device, makeOpenRing());
+    const pending = pass.warmupGpu();
     pass.destroy();
     await pending;
     expect(pass.lastSkipReason).toBe('uninitialized');
@@ -515,6 +522,8 @@ describe('ParhelicCirclePass', () => {
 
     const pass = new ParhelicCirclePass();
     await pass.init(device, makeOpenRing());
+    expect(pipelineDescs).toHaveLength(0);
+    await pass.warmupGpu();
 
     expect(bglEntries[0]?.find((e) => e.binding === 1)?.visibility).toBe(0x3);
     expect(pipelineDescs).toHaveLength(2);
@@ -606,6 +615,7 @@ describe('ParhelicCirclePass', () => {
 
     const pass = new ParhelicCirclePass({ reducedMotion: true });
     await pass.init(fbDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(false);
     pass.setDebugOverride({ sunDir: [Math.cos(0.32), 0, Math.sin(0.32)], sunVisible: 1.0 });
 

@@ -12,10 +12,12 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, dayFractionAt, lightAtInto } from '@arcward/light';
+import { createLightSample, dayFractionAt } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { writeSkyCameraUniforms } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import {
   createCameraFrustumBasis,
   fillCameraFrustumBasis,
@@ -150,6 +152,14 @@ function writeNormalizedCrossFallback(
 }
 
 export class SkyDelightersPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'sky-delighters';
   readonly order = SKY_DELIGHTERS_PASS_ORDER;
 
@@ -394,7 +404,7 @@ export class SkyDelightersPass implements RenderPass {
     const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
     const motionTimeS = this.#reducedMotion ? 0 : timeS;
     const sample = this.#lightSample;
-    lightAtInto(ring, camAbsS, camUClamped, motionTimeS, sample);
+    frameLightAtInto(ring, camAbsS, camUClamped, motionTimeS, sample, this.#cylinderSources);
     const ov = this.#override;
     if (typeof ov?.sunVisible === 'number' && Number.isFinite(ov.sunVisible)) {
       sample.sunVisible = ov.sunVisible;

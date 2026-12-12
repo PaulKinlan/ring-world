@@ -17,9 +17,11 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
@@ -121,6 +123,14 @@ function floatsEqual(a: Float32Array, b: Float32Array, count: number): boolean {
 }
 
 export class SeaPhosphorPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'sea-phosphor';
   readonly order = SEA_PHOSPHOR_PASS_ORDER;
 
@@ -207,17 +217,23 @@ export class SeaPhosphorPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     this.#destroyed = false;
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
     this.#scratch.cacheValid = false;
+  }
 
-    const useF16 = deviceHasShaderF16(device);
-    const module = device.createShaderModule({
-      label: 'sea-phosphor-wgsl',
-      code: useF16 ? SEA_PHOSPHOR_SHADER_F16_WGSL : SEA_PHOSPHOR_SHADER_WGSL,
-    });
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
 
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#destroyed || token !== this.#initToken || this.#pipeline !== null;
+    let useF16 = deviceHasShaderF16(device);
     const layout = device.createBindGroupLayout({
       label: 'sea-phosphor-bgl',
       entries: [
@@ -244,47 +260,64 @@ export class SeaPhosphorPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'sea-phosphor-pipeline',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vsMain' },
-      fragment: {
-        module,
-        entryPoint: 'fsMain',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'zero',
-                dstFactor: 'one',
-                operation: 'add',
+    const buildDesc = (f16: boolean): GPURenderPipelineDescriptor => {
+      const module = device.createShaderModule({
+        label: 'sea-phosphor-wgsl',
+        code: f16 ? SEA_PHOSPHOR_SHADER_F16_WGSL : SEA_PHOSPHOR_SHADER_WGSL,
+      });
+      return {
+        label: 'sea-phosphor-pipeline',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vsMain' },
+        fragment: {
+          module,
+          entryPoint: 'fsMain',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'zero',
+                  dstFactor: 'one',
+                  operation: 'add',
+                },
               },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
     };
 
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
+    const compileVariant = async (f16: boolean): Promise<GPURenderPipeline> => {
+      const pipelineDesc = buildDesc(f16);
+      return typeof device.createRenderPipelineAsync === 'function'
         ? await device
             .createRenderPipelineAsync(pipelineDesc)
             .catch(() => device.createRenderPipeline(pipelineDesc))
         : device.createRenderPipeline(pipelineDesc);
+    };
 
-    if (this.#destroyed || token !== this.#initToken) {
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = await compileVariant(useF16);
+    } catch (err) {
+      if (!useF16 || isStale()) throw err;
+      useF16 = false;
+      pipeline = await compileVariant(false);
+    }
+
+    if (isStale()) {
       return;
     }
 
@@ -303,7 +336,7 @@ export class SeaPhosphorPass implements RenderPass {
         usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
 
-      if (this.#destroyed || token !== this.#initToken) {
+      if (isStale()) {
         paramsBuffer.destroy();
         instanceBuffer.destroy();
         return;
@@ -326,6 +359,107 @@ export class SeaPhosphorPass implements RenderPass {
     this.stats.lastUsedF16 = useF16;
   }
 
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#paramsBuffer && this.#instanceBuffer) return true;
+    if (this.#destroyed) return false;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      let useF16 = deviceHasShaderF16(device);
+      const layout = device.createBindGroupLayout({
+        label: 'sea-phosphor-bgl',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'sea-phosphor-pl',
+        bindGroupLayouts: [layout],
+      });
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: 'sea-phosphor-wgsl',
+          code: f16 ? SEA_PHOSPHOR_SHADER_F16_WGSL : SEA_PHOSPHOR_SHADER_WGSL,
+        });
+        return device.createRenderPipeline({
+          label: 'sea-phosphor-pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+      };
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        pipeline = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'sea-phosphor-params',
+        size: SP_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      instanceBuffer = device.createBuffer({
+        label: 'sea-phosphor-instances',
+        size: SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#paramsBuffer = paramsBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+      this.#hasUploadedParams = false;
+      this.#uploadedInstanceCount = -1;
+      this.#usingF16 = useF16;
+      this.stats.lastUsedF16 = useF16;
+      return true;
+    } catch {
+      paramsBuffer?.destroy();
+      instanceBuffer?.destroy();
+      return false;
+    }
+  }
+
   setRing(ring: RingSpec): void {
     this.#ring = ring;
     this.#scratch.cacheValid = false;
@@ -340,16 +474,7 @@ export class SeaPhosphorPass implements RenderPass {
     this.stats.lastUploadedBytes = 0;
     this.stats.lastUsedF16 = this.#usingF16;
 
-    if (
-      this.#destroyed ||
-      !this.#pipeline ||
-      !this.#device ||
-      !this.#layout ||
-      !this.#paramsBuffer ||
-      !this.#instanceBuffer ||
-      !ctx?.view ||
-      !ctx.frameUniforms
-    ) {
+    if (this.#destroyed || !this.#device || !ctx?.view || !ctx.frameUniforms) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
@@ -400,7 +525,7 @@ export class SeaPhosphorPass implements RenderPass {
       sunDirZ = this.#debugOverride.sunDirZ;
       archlight = this.#debugOverride.archlight ?? (ring.ends === 'caps' ? 0.12 : 0.22);
     } else {
-      lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
+      frameLightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample, this.#cylinderSources);
       sunVisible = this.#debugOverride?.sunVisible ?? this.#lightSample.sunVisible;
       sunDirZ = this.#debugOverride?.sunDirZ ?? this.#lightSample.sunDirLocal[2];
       archlight = this.#debugOverride?.archlight ?? (ring.ends === 'caps' ? 0.12 : 0.22);
@@ -434,6 +559,16 @@ export class SeaPhosphorPass implements RenderPass {
       this.stats.lastSkippedReason = 'no-shoreline';
       return;
     }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(this.#device)) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+    if (!this.#pipeline || !this.#layout || !this.#paramsBuffer || !this.#instanceBuffer) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+    this.stats.lastUsedF16 = this.#usingF16;
 
     this.stats.lastSkippedReason = 'none';
     this.stats.lastVisibleCount = packed.visibleCount;

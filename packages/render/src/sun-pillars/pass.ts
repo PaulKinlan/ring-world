@@ -18,6 +18,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { createSunPillarsScratch, packSunPillarsInto } from './model.ts';
 import sunPillarsBodyWgsl from './sun-pillars.wgsl?raw';
@@ -83,6 +84,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class SunPillarsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'sun-pillars';
   readonly order = SUN_PILLARS_PASS_ORDER;
 
@@ -153,11 +162,23 @@ export class SunPillarsPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#destroyed = false;
     if (!ring || typeof ring !== 'object') return;
+    this.#device = device;
     this.#ring = ring;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#destroyed || this.#pipeline !== null;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const wantsF16 =
@@ -207,23 +228,18 @@ export class SunPillarsPass implements RenderPass {
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
         };
-        const pipelines = await createSharedColorPipelines(
-          device,
-          baseDesc,
-          () => this.#initToken !== token || this.#destroyed,
-        );
-        if (!pipelines || this.#initToken !== token || this.#destroyed) {
-          return null;
-        }
-        const readOnlyHwDepth = await createPipeline(device, {
-          ...baseDesc,
-          label: 'sun-pillars (ro-depth hw-z)',
-          fragment: baseDesc.fragment
-            ? { ...baseDesc.fragment, constants: { SP_HW_DEPTH: 1 } }
-            : undefined,
-          depthStencil: { ...READ_ONLY_DEPTH_STENCIL, depthCompare: 'greater-equal' },
-        });
-        if (this.#initToken !== token || this.#destroyed) {
+        const [pipelines, readOnlyHwDepth] = await Promise.all([
+          createSharedColorPipelines(device, baseDesc, isStale),
+          createPipeline(device, {
+            ...baseDesc,
+            label: 'sun-pillars (ro-depth hw-z)',
+            fragment: baseDesc.fragment
+              ? { ...baseDesc.fragment, constants: { SP_HW_DEPTH: 1 } }
+              : undefined,
+            depthStencil: { ...READ_ONLY_DEPTH_STENCIL, depthCompare: 'greater-equal' },
+          }),
+        ]);
+        if (!pipelines || isStale()) {
           return null;
         }
         return {
@@ -243,14 +259,14 @@ export class SunPillarsPass implements RenderPass {
         try {
           built = await buildAll(true);
         } catch {
-          if (this.#initToken !== token || this.#destroyed) return;
+          if (isStale()) return;
           usedF16 = false;
           built = await buildAll(false);
         }
       } else {
         built = await buildAll(false);
       }
-      if (!built || this.#initToken !== token || this.#destroyed) {
+      if (!built || isStale()) {
         return;
       }
 
@@ -259,12 +275,11 @@ export class SunPillarsPass implements RenderPass {
         size: SUN_PILLARS_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (isStale()) {
         safeDestroy(paramsBuffer);
         return;
       }
 
-      this.#device = device;
       this.#layout = layout;
       this.#pipeline = built.depthless;
       this.#readOnlyDepthPipeline = built.readOnlyDepth;
@@ -275,10 +290,114 @@ export class SunPillarsPass implements RenderPass {
       this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#destroyed && !this.#pipeline) {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#paramsBuffer && this.#layout) return true;
+    if (this.#destroyed) return false;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'sun-pillars',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const buildSync = (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'sun-pillars.f16' : 'sun-pillars',
+          code: useF16 ? SUN_PILLARS_SHADER_F16_WGSL : SUN_PILLARS_SHADER_WGSL,
+        });
+        const baseDesc: GPURenderPipelineDescriptor = {
+          label: 'sun-pillars',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        return {
+          depthless: device.createRenderPipeline(baseDesc),
+          readOnlyDepth: device.createRenderPipeline({
+            ...baseDesc,
+            label: 'sun-pillars (ro-depth)',
+            depthStencil: READ_ONLY_DEPTH_STENCIL,
+          }),
+          readOnlyHwDepth: device.createRenderPipeline({
+            ...baseDesc,
+            label: 'sun-pillars (ro-depth hw-z)',
+            fragment: baseDesc.fragment
+              ? { ...baseDesc.fragment, constants: { SP_HW_DEPTH: 1 } }
+              : undefined,
+            depthStencil: { ...READ_ONLY_DEPTH_STENCIL, depthCompare: 'greater-equal' },
+          }),
+        };
+      };
+      let usedF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      let built: {
+        depthless: GPURenderPipeline;
+        readOnlyDepth: GPURenderPipeline;
+        readOnlyHwDepth: GPURenderPipeline;
+      };
+      try {
+        built = buildSync(usedF16);
+      } catch {
+        if (!usedF16) return false;
+        usedF16 = false;
+        built = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'sun-pillars-uniforms',
+        size: SUN_PILLARS_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
+      this.#readOnlyHwDepthPipeline = built.readOnlyHwDepth;
+      this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#usingF16 = usedF16;
+      this.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
@@ -292,20 +411,13 @@ export class SunPillarsPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
-    const canCoalesce = Boolean(
-      shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth) && pipeline,
-    );
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !paramsBuffer ||
-      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
@@ -337,9 +449,21 @@ export class SunPillarsPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
     );
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    if (!pipeline || !paramsBuffer || !this.#layout) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

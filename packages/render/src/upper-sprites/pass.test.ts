@@ -121,6 +121,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
       { sunElevRad: -0.25, stormAzimuthRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(active.active).toBe(true);
     expect(active.reason).toBe('active');
@@ -133,7 +134,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
 
     // Uninitialized
     expect(
-      packUpperSpritesInto(null, view, 100, 1920, 1080, false, null, scratch, out).reason,
+      packUpperSpritesInto(null, view, 100, 1920, 1080, false, null, scratch, out, false).reason,
     ).toBe('uninitialized');
 
     // Option A closed cylinder
@@ -148,6 +149,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         { sunElevRad: -0.25 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('option-a');
 
@@ -164,6 +166,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         { sunElevRad: -0.25 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
 
@@ -185,6 +188,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         { sunElevRad: -0.25 },
         scratch,
         out,
+        false,
       ).active,
     ).toBe(true);
 
@@ -193,8 +197,18 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
       atmosphere: { ...openRingSpec().atmosphere, density: UPPER_SPRITES_VACUUM_DENSITY },
     });
     expect(
-      packUpperSpritesInto(vac, view, 100, 1920, 1080, false, { sunElevRad: -0.25 }, scratch, out)
-        .reason,
+      packUpperSpritesInto(
+        vac,
+        view,
+        100,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.25 },
+        scratch,
+        out,
+        false,
+      ).reason,
     ).toBe('vacuum');
 
     // Daylight (`sunElevRad > -0.06`)
@@ -209,6 +223,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         { sunElevRad: UPPER_SPRITES_MAX_SUN_ELEV_RAD + 0.01 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('daylight');
 
@@ -224,6 +239,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         { sunElevRad: -0.25, strength: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('disabled');
 
@@ -239,6 +255,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         { sunElevRad: -0.25 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('zero-viewport');
 
@@ -254,6 +271,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         { sunElevRad: -0.25 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('invalid-view');
   });
@@ -273,6 +291,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
       { sunElevRad: -0.25 },
       scratch,
       out6,
+      false,
     );
     const res3 = packUpperSpritesInto(
       optionBRingSpec(3),
@@ -284,6 +303,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
       { sunElevRad: -0.25 },
       scratch,
       out3,
+      false,
     );
     expect(res6.active).toBe(true);
     expect(res6.mode).toBe('oneill-option-b');
@@ -343,6 +363,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
       { sunElevRad: -0.25, timeS: 10, stormAzimuthRad: 0.4 },
       scratch,
       u1,
+      false,
     );
     packUpperSpritesInto(
       ring,
@@ -354,6 +375,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
       { sunElevRad: -0.25, timeS: 987.65, stormAzimuthRad: 0.4 },
       scratch,
       u2,
+      false,
     );
 
     expect(u1[13]).toBe(0); // animTimeS locked to 0
@@ -441,6 +463,8 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
 
     const pass = createUpperSpritesPass({ reducedMotion: true });
     await pass.init(device);
+    expect(capturedPipes).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(capturedBgls[0]?.entries).toHaveLength(3);
     expect(capturedBgls[0]?.entries?.[2]?.visibility).toBe(0x3);
@@ -522,19 +546,20 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
     expect(writes).toBe(wBefore);
     expect(draws.length).toBe(dBefore);
 
-    // Mid-init destroy() cancels cleanly before setting readOnlyDepth pipeline.
-    let resolveAsync!: () => void;
+    // Mid-warmup destroy() cancels cleanly before setting readOnlyDepth pipeline.
+    const resolveAsyncs: Array<() => void> = [];
     const slowDevice = {
       ...device,
       createRenderPipelineAsync: () =>
         new Promise((res) => {
-          resolveAsync = () => res({});
+          resolveAsyncs.push(() => res({}));
         }),
     } as unknown as GPUDevice;
-    const slowInit = pass.init(slowDevice);
+    await pass.init(slowDevice);
+    const slowWarmup = pass.warmupGpu();
     pass.destroy();
-    resolveAsync();
-    await slowInit;
+    while (resolveAsyncs.length > 0) resolveAsyncs.shift()?.();
+    await slowWarmup;
     pass.encode(baseCtx());
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(pass.lastDrawCalls).toBe(0);
@@ -555,6 +580,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
     } as unknown as GPUDevice;
     const fbPass = createUpperSpritesPass();
     await fbPass.init(fbDevice);
+    await fbPass.warmupGpu();
     expect(fbPass.usingF16).toBe(false);
     expect(fbLabels).toContain('upper-sprites-f16');
     expect(fbLabels).toContain('upper-sprites-f32');
@@ -578,6 +604,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         { sunElevRad: -0.25, stormAzimuthRad: 0 },
         scratch,
         out,
+        false,
       );
     });
     // Real budget: <= 0.05 ms; CI 10x cap: 0.50 ms.

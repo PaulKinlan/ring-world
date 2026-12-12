@@ -17,6 +17,7 @@ import {
 } from '@arcward/core';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import {
@@ -78,6 +79,14 @@ export interface SummitAlpenglowPassOptions {
 }
 
 export class SummitAlpenglowPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'summit-alpenglow';
   readonly order = SUMMIT_ALPENGLOW_PASS_ORDER;
 
@@ -181,10 +190,23 @@ export class SummitAlpenglowPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
+    this.#device = device;
     this.#ring = ring;
     this.#scratch.hasCache = false;
+    this.lastSkipReason = 'ok';
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#pipeline !== null;
     const layout = device.createBindGroupLayout({
       label: 'summit-alpenglow',
       entries: [
@@ -253,7 +275,7 @@ export class SummitAlpenglowPass implements RenderPass {
               .createRenderPipelineAsync(pipelineDesc)
               .catch(() => syncDevice.createRenderPipeline(pipelineDesc))
           : syncDevice.createRenderPipeline(pipelineDesc);
-      if (this.#initToken !== token) return null;
+      if (isStale()) return null;
       return p;
     };
 
@@ -267,12 +289,12 @@ export class SummitAlpenglowPass implements RenderPass {
         useF16 = false;
       }
     }
-    if (!pipeline && this.#initToken === token) {
+    if (!pipeline && !isStale()) {
       useF16 = false;
       pipeline = await compileVariant(false);
     }
 
-    if (!pipeline || this.#initToken !== token) return;
+    if (!pipeline || isStale()) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
@@ -293,13 +315,12 @@ export class SummitAlpenglowPass implements RenderPass {
       throw err;
     }
 
-    if (this.#initToken !== token) {
+    if (isStale()) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
       return;
     }
 
-    this.#device = device;
     this.#layout = layout;
     this.#pipeline = pipeline;
     this.#uniformBuffer = uniformBuffer;
@@ -310,6 +331,102 @@ export class SummitAlpenglowPass implements RenderPass {
     this.#hasUploadedUniforms = false;
     this.#uploadedSummitCount = -1;
     this.lastSkipReason = 'ok';
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#uniformBuffer && this.#storageBuffer) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    let storageBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'summit-alpenglow',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: f16 ? 'summit-alpenglow-f16' : 'summit-alpenglow-f32',
+          code: f16 ? SUMMIT_ALPENGLOW_SHADER_F16_WGSL : SUMMIT_ALPENGLOW_SHADER_WGSL,
+        });
+        return device.createRenderPipeline({
+          label: f16 ? 'summit-alpenglow-f16' : 'summit-alpenglow-f32',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+      };
+      let useF16 = Boolean(device.features?.has?.('shader-f16'));
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        pipeline = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'summit-alpenglow-uniforms',
+        size: SUMMIT_ALPENGLOW_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      storageBuffer = device.createBuffer({
+        label: 'summit-alpenglow-summits',
+        size: SUMMIT_ALPENGLOW_STORAGE_BYTES,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+      this.#usedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.#uploadedSummitCount = -1;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      safeDestroy(storageBuffer);
+      return false;
+    }
   }
 
   #syncUniformBuffer(device: GPUDevice, uniformBuffer: GPUBuffer): number {
@@ -392,15 +509,7 @@ export class SummitAlpenglowPass implements RenderPass {
     this.lastTwilightWeight = 0;
     this.lastUploadedBytes = 0;
 
-    if (
-      !this.#device ||
-      !this.#pipeline ||
-      !this.#uniformBuffer ||
-      !this.#storageBuffer ||
-      !this.#ring ||
-      !ctx?.view ||
-      !ctx.frameUniforms
-    ) {
+    if (!this.#device || !this.#ring || !ctx?.view || !ctx.frameUniforms) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -443,6 +552,7 @@ export class SummitAlpenglowPass implements RenderPass {
       this.#heightSampler,
       this.#override,
       this.#packResult,
+      this.#cylinderSources,
     );
 
     this.lastCacheHit = pack.cacheHit;
@@ -452,6 +562,15 @@ export class SummitAlpenglowPass implements RenderPass {
     this.lastSkipReason = pack.reason;
 
     if (pack.skip || pack.summitCount <= 0) {
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(this.#device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    if (!this.#pipeline || !this.#uniformBuffer || !this.#storageBuffer) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

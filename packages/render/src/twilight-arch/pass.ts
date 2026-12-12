@@ -16,6 +16,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { createTwilightArchScratch, packTwilightArchInto } from './model.ts';
 import twilightArchBodyWgsl from './twilight-arch.wgsl?raw';
@@ -67,6 +68,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class TwilightArchPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'twilight-arch';
   readonly order = TWILIGHT_ARCH_PASS_ORDER;
 
@@ -143,11 +152,23 @@ export class TwilightArchPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#destroyed = false;
     if (!ring || typeof ring !== 'object') return;
+    this.#device = device;
     this.#ring = ring;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#destroyed || this.#pipeline !== null;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const wantsF16 =
@@ -187,7 +208,7 @@ export class TwilightArchPass implements RenderPass {
           try {
             return await device.createRenderPipelineAsync(desc);
           } catch (asyncErr) {
-            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (isStale()) throw asyncErr;
             if (typeof device.createRenderPipeline === 'function') {
               return device.createRenderPipeline(desc);
             }
@@ -205,39 +226,38 @@ export class TwilightArchPass implements RenderPass {
           label: enableF16 ? 'twilight-arch.f16' : 'twilight-arch',
           code,
         });
-        const depthless = await createPipe({
-          label: 'twilight-arch',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vs', constants: { TA_HW_DEPTH: 0 } },
-          fragment: {
-            module,
-            entryPoint: 'fs',
-            constants: { TA_HW_DEPTH: 0 },
-            targets: additiveTargets,
-          },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-        });
-        if (this.#initToken !== token || this.#destroyed) {
-          return null;
-        }
-        const readOnlyDepth = await createPipe({
-          label: 'twilight-arch (ro-depth)',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vs', constants: { TA_HW_DEPTH: 1 } },
-          fragment: {
-            module,
-            entryPoint: 'fs',
-            constants: { TA_HW_DEPTH: 1 },
-            targets: additiveTargets,
-          },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: false,
-            depthCompare: 'greater-equal',
-          },
-        });
-        if (this.#initToken !== token || this.#destroyed) {
+        const [depthless, readOnlyDepth] = await Promise.all([
+          createPipe({
+            label: 'twilight-arch',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { TA_HW_DEPTH: 0 } },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { TA_HW_DEPTH: 0 },
+              targets: additiveTargets,
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+          }),
+          createPipe({
+            label: 'twilight-arch (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { TA_HW_DEPTH: 1 } },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { TA_HW_DEPTH: 1 },
+              targets: additiveTargets,
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        ]);
+        if (isStale()) {
           return null;
         }
         return { depthless, readOnlyDepth };
@@ -248,11 +268,11 @@ export class TwilightArchPass implements RenderPass {
       try {
         built = await buildPipelines(hasF16);
       } catch (err) {
-        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        if (!hasF16 || isStale()) throw err;
         hasF16 = false;
         built = await buildPipelines(false);
       }
-      if (!built || this.#initToken !== token || this.#destroyed) {
+      if (!built || isStale()) {
         return;
       }
 
@@ -261,12 +281,11 @@ export class TwilightArchPass implements RenderPass {
         size: TWILIGHT_ARCH_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (isStale()) {
         safeDestroy(paramsBuffer);
         return;
       }
 
-      this.#device = device;
       this.#layout = layout;
       this.#pipeline = built.depthless;
       this.#readOnlyDepthPipeline = built.readOnlyDepth;
@@ -276,10 +295,116 @@ export class TwilightArchPass implements RenderPass {
       this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#destroyed && !this.#pipeline) {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#paramsBuffer && this.#layout) return true;
+    if (this.#destroyed) return false;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const layout = device.createBindGroupLayout({
+        label: 'twilight-arch',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const additiveTargets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const buildSync = (enableF16: boolean) => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'twilight-arch.f16' : 'twilight-arch',
+          code: enableF16 ? TWILIGHT_ARCH_SHADER_F16_WGSL : TWILIGHT_ARCH_SHADER_WGSL,
+        });
+        return {
+          depthless: device.createRenderPipeline({
+            label: 'twilight-arch',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { TA_HW_DEPTH: 0 } },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { TA_HW_DEPTH: 0 },
+              targets: additiveTargets,
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+          }),
+          readOnlyDepth: device.createRenderPipeline({
+            label: 'twilight-arch (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { TA_HW_DEPTH: 1 } },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { TA_HW_DEPTH: 1 },
+              targets: additiveTargets,
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        };
+      };
+      let hasF16 = wantsF16;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline };
+      try {
+        built = buildSync(hasF16);
+      } catch {
+        if (!hasF16) return false;
+        hasF16 = false;
+        built = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'twilight-arch-uniforms',
+        size: TWILIGHT_ARCH_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
+      this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#usingF16 = hasF16;
+      this.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
@@ -294,25 +419,18 @@ export class TwilightArchPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const paramsBuffer = this.#paramsBuffer;
-    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
-    const sharedPipe =
-      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !paramsBuffer ||
-      !layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      (!sharedPipe &&
+      (!canCoalesce &&
         (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -339,9 +457,30 @@ export class TwilightArchPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
     );
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
+    if (!pipeline || !paramsBuffer || !layout) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

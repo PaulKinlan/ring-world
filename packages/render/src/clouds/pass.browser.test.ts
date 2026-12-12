@@ -43,6 +43,7 @@ import {
   CLOUD_HDR_CAP,
   CLOUD_MARCH_F16_WGSL,
   CLOUD_MARCH_WGSL,
+  CLOUD_REPROJECT_F16_WGSL,
   CLOUD_REPROJECT_WGSL,
   CloudsPass,
   flag as cloudsFlag,
@@ -116,7 +117,8 @@ async function readRgba8Slice(
   height: number,
   z: number,
 ): Promise<Uint8Array> {
-  const bpr = align256(width * 4);
+  const bpp = texture.format === 'r8unorm' ? 1 : 4;
+  const bpr = align256(width * bpp);
   const staging = device.createBuffer({
     size: bpr * height,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
@@ -131,8 +133,18 @@ async function readRgba8Slice(
   await staging.mapAsync(GPUMapMode.READ);
   const raw = new Uint8Array(staging.getMappedRange());
   const out = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y++) {
-    out.set(raw.subarray(y * bpr, y * bpr + width * 4), y * width * 4);
+  if (bpp === 1) {
+    for (let y = 0; y < height; y++) {
+      const srcRow = y * bpr;
+      const dstRow = y * width * 4;
+      for (let x = 0; x < width; x++) {
+        out[dstRow + x * 4] = raw[srcRow + x] ?? 0;
+      }
+    }
+  } else {
+    for (let y = 0; y < height; y++) {
+      out.set(raw.subarray(y * bpr, y * bpr + width * 4), y * width * 4);
+    }
   }
   staging.unmap();
   staging.destroy();
@@ -1349,6 +1361,7 @@ fn main() {
       if (supportsF16) {
         for (const [label, code] of [
           ['march-f16', CLOUD_MARCH_F16_WGSL],
+          ['reproject-f16', CLOUD_REPROJECT_F16_WGSL],
           ['composite-f16', CLOUD_COMPOSITE_F16_WGSL],
         ] as const) {
           const mod = device.createShaderModule({ label, code });

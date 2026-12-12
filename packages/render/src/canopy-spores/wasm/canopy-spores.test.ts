@@ -157,6 +157,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
             sampler,
             { sunElevRad: 0.4 },
             sW,
+            false,
           );
           const rt = packCanopySporesIntoTs(
             ring,
@@ -170,6 +171,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
             sampler,
             { sunElevRad: 0.4 },
             sT,
+            false,
           );
           expect(rw.reason).toBe(rt.reason);
           expect(rw.sporeCount).toBe(rt.sporeCount);
@@ -221,6 +223,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
       flat,
       { sunElevRad: 0.4 },
       scA,
+      false,
     );
     packCanopySporesInto(
       forest,
@@ -234,6 +237,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
       flat,
       { sunElevRad: 0.4 },
       scB,
+      false,
     );
     resetCanopySporesWasmCacheForTests();
     const warmA = packCanopySporesInto(
@@ -248,6 +252,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
       flat,
       { sunElevRad: 0.4 },
       scA,
+      false,
     );
     expect(warmA.cacheHit).toBe(true);
     expect(warmA.probes).toBe(0);
@@ -268,6 +273,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
         flat,
         { sunElevRad: 0.4 },
         scFb,
+        false,
       );
       expect(warmAFallback.sporeCount).toBe(warmA.sporeCount);
       assertF32BitwiseEqual(
@@ -287,6 +293,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
         flat,
         { sunElevRad: 0.4 },
         scB,
+        false,
       );
       expect(warmBOnFallback.cacheHit).toBe(true);
       expect(warmBOnFallback.probes).toBe(0);
@@ -333,6 +340,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
         flat,
         { sunElevRad: 0.45 },
         scW,
+        false,
       );
       const rt = packCanopySporesIntoTs(
         greatRing,
@@ -346,6 +354,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
         flat,
         { sunElevRad: 0.45 },
         scT,
+        false,
       );
       expect(rw.reason).toBe(rt.reason);
       expect(rw.sporeCount).toBe(rt.sporeCount);
@@ -372,6 +381,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
         flat,
         { sunElevRad: 0.45 },
         scW,
+        false,
       );
       const wT = packCanopySporesIntoTs(
         greatRing,
@@ -385,6 +395,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
         flat,
         { sunElevRad: 0.45 },
         scT,
+        false,
       );
       expect(wW.cacheHit).toBe(true);
       expect(wW.sporeCount).toBe(wT.sporeCount);
@@ -423,6 +434,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
       flat,
       { sunElevRad: 0.4 },
       scW,
+      false,
     );
     packCanopySporesIntoTs(
       ring,
@@ -436,6 +448,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
       flat,
       { sunElevRad: 0.4 },
       scT,
+      false,
     );
 
     const warmReps = 512;
@@ -454,6 +467,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
             flat,
             { sunElevRad: 0.4 },
             scW,
+            false,
           );
         }
       },
@@ -474,6 +488,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
             flat,
             { sunElevRad: 0.4 },
             scT,
+            false,
           );
         }
       },
@@ -496,6 +511,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
             flat,
             { sunElevRad: 0.4 },
             scW,
+            false,
           );
         }
       },
@@ -516,6 +532,7 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
             flat,
             { sunElevRad: 0.4 },
             scT,
+            false,
           );
         }
       },

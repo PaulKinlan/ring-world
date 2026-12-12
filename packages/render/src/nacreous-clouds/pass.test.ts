@@ -67,7 +67,7 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
 }
 
 function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}) {
-  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
   let createBufferCount = 0;
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
@@ -86,10 +86,13 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     createPipelineLayout() {
       return {} as unknown as GPUPipelineLayout;
     },
+    createRenderPipeline() {
+      return mockPipeline;
+    },
     createRenderPipelineAsync() {
       if (opts.deferPipeline) {
         return new Promise<GPURenderPipeline>((res) => {
-          resolvePipeline = res;
+          pendingResolvers.push(res);
         });
       }
       return Promise.resolve(mockPipeline);
@@ -115,7 +118,11 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   return {
     device: mockDevice,
     shaderLabels,
-    resolveDeferred: () => resolvePipeline?.(mockPipeline),
+    resolveDeferred: () => {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()?.(mockPipeline);
+      }
+    },
     stats: () => ({ createBufferCount, destroyBufferCount, writeBufferCount }),
   };
 }
@@ -213,7 +220,18 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
     const activeOvr = { sunElevRad: 0.04, sunAzRad: 0 };
 
     expect(
-      packNacreousCloudsInto(cylinderRing(), view, 0, 1920, 1080, false, activeOvr, scratch, out),
+      packNacreousCloudsInto(
+        cylinderRing(),
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        activeOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
     expect(
@@ -227,6 +245,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
@@ -241,6 +260,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -255,6 +275,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.15, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'deep-night' });
 
@@ -269,6 +290,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.35, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'high-sun' });
 
@@ -284,6 +306,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'away-from-sun' });
 
@@ -298,6 +321,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.04, sunAzRad: 0, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -317,6 +341,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.03, sunAzRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
@@ -346,6 +371,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.03, sunAzRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(frozen.active).toBe(true);
     expect(out[16]).toBe(0);
@@ -389,6 +415,8 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
     const f16Mock = makeMockDevice({ hasF16: true });
     const pass = createNacreousCloudsPass();
     await pass.init(f16Mock.device, ring);
+    expect(f16Mock.shaderLabels).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(f16Mock.shaderLabels).toContain('nacreous-clouds.f16');
 
@@ -433,10 +461,11 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
 
     const deferredMock = makeMockDevice({ hasF16: false, deferPipeline: true });
     const pass2 = createNacreousCloudsPass();
-    const initPromise = pass2.init(deferredMock.device, ring);
+    await pass2.init(deferredMock.device, ring);
+    const warmupPromise = pass2.warmupGpu();
     pass2.destroy();
     deferredMock.resolveDeferred();
-    await initPromise;
+    await warmupPromise;
     expect(deferredMock.stats().createBufferCount).toBe(0);
   });
 
@@ -460,6 +489,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
           override,
           scratch,
           out,
+          false,
         );
       }
     });
@@ -501,6 +531,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
 
     const pass = createNacreousCloudsPass();
     await pass.init(syncDevice, ring);
+    await pass.warmupGpu();
     pass.setDebugOverride({ sunElevRad: 0.04, sunAzRad: 0 });
 
     expect(pipeDescs).toHaveLength(2);
@@ -596,6 +627,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.04, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -629,6 +661,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
 
     const pass = createNacreousCloudsPass({ reducedMotion: true });
     await pass.init(fbDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(false);
     expect(shaderLabels).toEqual(['nacreous-clouds.f16', 'nacreous-clouds']);
 

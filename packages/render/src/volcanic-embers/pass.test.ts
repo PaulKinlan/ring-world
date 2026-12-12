@@ -206,6 +206,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
       calderaRidgeSampler,
       nightSun,
       res,
+      false,
     );
     expect(rNight.skip).toBe(false);
     expect(rNight.reason).toBe('ok');
@@ -226,6 +227,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
       calderaRidgeSampler,
       noonSun,
       res,
+      false,
     );
     expect(rDay.skip).toBe(false);
     expect(rDay.cacheHit).toBe(true);
@@ -243,6 +245,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
       calderaRidgeSampler,
       nightSun,
       res,
+      false,
     );
     expect(rRm.skip).toBe(false);
     expect(scratch.uniforms[0]).toBe(0);
@@ -259,6 +262,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         calderaRidgeSampler,
         nightSun,
         res,
+        false,
       ).reason,
     ).toBe('non-volcanic');
     expect(
@@ -271,6 +275,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         calderaRidgeSampler,
         nightSun,
         res,
+        false,
       ).reason,
     ).toBe('non-volcanic');
     expect(
@@ -283,6 +288,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         flatOcean,
         nightSun,
         res,
+        false,
       ).reason,
     ).toBe('no-vents');
     expect(
@@ -295,6 +301,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         calderaRidgeSampler,
         nightSun,
         res,
+        false,
       ).reason,
     ).toBe('high-altitude');
     expect(
@@ -307,6 +314,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         calderaRidgeSampler,
         nightSun,
         res,
+        false,
       ).reason,
     ).toBe('vacuum');
     expect(
@@ -319,6 +327,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         calderaRidgeSampler,
         nightSun,
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
 
@@ -346,6 +355,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         calderaRidgeSampler,
         nightSun,
         res,
+        false,
       );
       expect(onWin.skip).toBe(true);
       expect(onWin.reason).toBe('no-vents');
@@ -359,6 +369,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         calderaRidgeSampler,
         nightSun,
         res,
+        false,
       );
       expect(onLand.skip).toBe(false);
       expect(onLand.emberCount).toBeGreaterThan(80);
@@ -370,6 +381,9 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
     const { device, writeBuffer, createShaderModule } = makeMockDevice(true);
     const pass = new VolcanicEmbersPass({ heightSampler: calderaRidgeSampler });
     await pass.init(device, calderaRing);
+    // Lazy boot: init() compiles 0 GPU resources until warmupGpu() or first active encode().
+    expect(createShaderModule).not.toHaveBeenCalled();
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(true);
     expect(createShaderModule.mock.calls[0]?.[0]?.code).toContain('enable f16;');
 
@@ -428,6 +442,8 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
 
     const pass = new VolcanicEmbersPass({ heightSampler: calderaRidgeSampler });
     await pass.init(fallbackDevice, calderaRing);
+    expect(syncCreate).toHaveBeenCalledTimes(0);
+    await pass.warmupGpu();
     expect(syncCreate).toHaveBeenCalledTimes(1);
     expect(pass.usedF16).toBe(false);
     pass.setDebugOverride({ sunDir: [0.99, 0, -0.1], sunVisible: 0 });
@@ -515,6 +531,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
         calderaRidgeSampler,
         null,
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
 
@@ -527,6 +544,7 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
       calderaRidgeSampler,
       { sunDir: [0.99, 0, -0.15], sunVisible: 0 },
       res,
+      false,
     );
     expect(negTimeRes.skip).toBe(false);
     expect(scratch.uniforms[0]).toBeGreaterThanOrEqual(0);
@@ -566,6 +584,8 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
 
     const pass = new VolcanicEmbersPass({ heightSampler: calderaRidgeSampler });
     await pass.init(fallbackDevice, calderaRing);
+    expect(shaderAttempts).toBe(0);
+    await pass.warmupGpu();
     expect(shaderAttempts).toBe(2);
     expect(pass.usedF16).toBe(false);
     pass.setDebugOverride({ sunDir: [0.99, 0, -0.1], sunVisible: 0 });

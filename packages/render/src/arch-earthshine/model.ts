@@ -1,6 +1,7 @@
 // Pure CPU fast-skip gates, opposite-arch sunlit coupling, left-handed Arcward camera basis, and uniform packing.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
   ARCH_EARTHSHINE_MAX_HDR,
@@ -120,6 +121,7 @@ export function packArchEarthshineInto(
   override: ArchEarthshineDebugOverride | null,
   scratch: ArchEarthshineScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut?: ArchEarthshinePackResult,
 ): ArchEarthshinePackResult {
   if (!ring || typeof ring !== 'object') {
@@ -158,7 +160,7 @@ export function packArchEarthshineInto(
 
   const camAbsS = wrapArchEarthshineAbsS(view, ring.circumferenceM);
   const lightTimeS = reducedMotion ? 0 : timeS;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light, cylinderSources);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 0);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 1);
@@ -182,7 +184,7 @@ export function packArchEarthshineInto(
 
   // Sample sunlit illumination on the opposite Ringworld arch soaring overhead (`camAbsS + C/2`).
   const oppAbsS = floorMod(camAbsS + ring.circumferenceM * 0.5, ring.circumferenceM);
-  lightAtInto(ring, oppAbsS, 0, lightTimeS, scratch.oppLight);
+  frameLightAtInto(ring, oppAbsS, 0, lightTimeS, scratch.oppLight, cylinderSources);
   const oppSunVis = clamp01(finiteOr(scratch.oppLight.sunVisible, 1));
   const oppSkyLight = clamp01(finiteOr(scratch.oppLight.skyLight, 0.85));
   const computedOppIllum = clamp01(0.45 + 0.55 * Math.max(oppSunVis, oppSkyLight));

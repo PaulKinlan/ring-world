@@ -8,7 +8,8 @@
 // window-strip exclusion (even `6` & odd `3` bands, 1.5% + halfWidthM margin), WCAG-calm
 // 0.28 HDR cap, and exact 0-byte `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 import {
@@ -442,6 +443,7 @@ export function packCanyonShimmerIntoTs(
   heightSampler: CanyonShimmerHeightSampler | null,
   override: CanyonShimmerDebugOverride | null,
   scratch: CanyonShimmerScratch,
+  cylinderSources: boolean,
 ): CanyonShimmerPackResult {
   return packCanyonShimmerIntoImpl(
     ring,
@@ -456,6 +458,7 @@ export function packCanyonShimmerIntoTs(
     override,
     scratch,
     true,
+    cylinderSources,
   );
 }
 
@@ -475,6 +478,7 @@ export function packCanyonShimmerInto(
   heightSampler: CanyonShimmerHeightSampler | null,
   override: CanyonShimmerDebugOverride | null,
   scratch: CanyonShimmerScratch,
+  cylinderSources: boolean,
 ): CanyonShimmerPackResult {
   return packCanyonShimmerIntoImpl(
     ring,
@@ -489,6 +493,7 @@ export function packCanyonShimmerInto(
     override,
     scratch,
     false,
+    cylinderSources,
   );
 }
 
@@ -505,6 +510,7 @@ function packCanyonShimmerIntoImpl(
   override: CanyonShimmerDebugOverride | null,
   scratch: CanyonShimmerScratch,
   forceTs: boolean,
+  cylinderSources: boolean,
 ): CanyonShimmerPackResult {
   const res = scratch.result;
   res.active = false;
@@ -566,7 +572,7 @@ function packCanyonShimmerIntoImpl(
   if (override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad)) {
     sunElevRad = clamp(override.sunElevRad, -Math.PI * 0.5, Math.PI * 0.5);
   } else {
-    lightAtInto(ring, camS, view.u, safeTime, scratch.light);
+    frameLightAtInto(ring, camS, view.u, safeTime, scratch.light, cylinderSources);
     sunElevRad = Math.asin(clamp(scratch.light.sunDirLocal[2], -1, 1));
   }
   res.sunElevRad = sunElevRad;

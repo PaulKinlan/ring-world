@@ -191,18 +191,19 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
       const pass = createValleyMistPass() as ValleyMistPass;
 
       // Cancel mid-async compile: must not allocate paramsBuffer on stale resolve.
-      const init1 = pass.init(device, ring);
+      await pass.init(device, ring);
+      expect(createBufCalls).toBe(0);
+      const warmup1 = pass.warmupGpu();
       pass.destroy();
-      pending.shift()?.();
-      await init1;
+      while (pending.length > 0) pending.shift()?.();
+      await warmup1;
       expect(createBufCalls).toBe(0);
 
-      // Normal init resolves depthless + read-only-depth pipelines.
-      const init2 = pass.init(device, ring);
-      pending.shift()?.();
-      await Promise.resolve();
-      pending.shift()?.();
-      await init2;
+      // Normal warmup resolves depthless + read-only-depth pipelines.
+      await pass.init(device, ring);
+      const warmup2 = pass.warmupGpu();
+      while (pending.length > 0) pending.shift()?.();
+      await warmup2;
       expect(createBufCalls).toBe(1);
 
       const encoder = {
@@ -328,6 +329,7 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
 
     const pass = createValleyMistPass() as ValleyMistPass;
     await pass.init(f16SyncDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(true);
     expect(createShaderModule.mock.calls[0]?.[0]?.code).toContain('enable f16;');
     const bglEntries = createBindGroupLayout.mock.calls[0]?.[0]?.entries as Array<{
@@ -415,6 +417,7 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
       features: { has: () => false },
     } as unknown as GPUDevice;
     await pass.init(f32SyncDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(false);
     expect(createShaderModule.mock.calls[1]?.[0]?.code).toBe(VALLEY_MIST_SHADER_WGSL);
     pass.destroy();
@@ -491,6 +494,7 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
 
     const pass = createValleyMistPass() as ValleyMistPass;
     await pass.init(makeDevice(true), base);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(pass.lastUsedF16).toBe(true);
     expect(codes[0]).toContain('enable f16;');
@@ -530,6 +534,7 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
     expect(pass.lastUsedF16).toBe(false);
 
     await pass.init(makeDevice(false), base);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
     expect(codes[1]).toContain('alias vmf16 = f32;');
@@ -607,6 +612,7 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
     const pass = createValleyMistPass() as ValleyMistPass;
     pass.setReducedMotion(true);
     await pass.init(fallbackDevice, base);
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(false);
     expect(codes.length).toBe(2);
     expect(codes[0]).toContain('enable f16;');

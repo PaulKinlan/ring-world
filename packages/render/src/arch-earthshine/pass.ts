@@ -18,6 +18,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import archEarthshineBodyWgsl from './arch-earthshine.wgsl?raw';
 import { createArchEarthshineScratch, packArchEarthshineInto } from './model.ts';
@@ -68,6 +69,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class ArchEarthshinePass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'arch-earthshine';
   readonly order = ARCH_EARTHSHINE_PASS_ORDER;
 
@@ -137,11 +146,23 @@ export class ArchEarthshinePass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#destroyed = false;
     if (!ring || typeof ring !== 'object') return;
+    this.#device = device;
     this.#ring = ring;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#destroyed || this.#pipeline !== null;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const wantsF16 =
@@ -182,7 +203,7 @@ export class ArchEarthshinePass implements RenderPass {
           try {
             return await device.createRenderPipelineAsync(desc);
           } catch (asyncErr) {
-            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (isStale()) throw asyncErr;
             if (typeof device.createRenderPipeline === 'function') {
               return device.createRenderPipeline(desc);
             }
@@ -232,10 +253,11 @@ export class ArchEarthshinePass implements RenderPass {
             depthCompare: 'greater-equal',
           },
         };
-        const depthlessPipe = await compilePipe(depthlessDesc);
-        if (this.#initToken !== token || this.#destroyed) return null;
-        const readOnlyDepthPipe = await compilePipe(roDepthDesc);
-        if (this.#initToken !== token || this.#destroyed) return null;
+        const [depthlessPipe, readOnlyDepthPipe] = await Promise.all([
+          compilePipe(depthlessDesc),
+          compilePipe(roDepthDesc),
+        ]);
+        if (isStale()) return null;
         return { depthlessPipe, readOnlyDepthPipe };
       };
 
@@ -247,23 +269,22 @@ export class ArchEarthshinePass implements RenderPass {
       try {
         built = await buildPipelines(hasF16);
       } catch (err) {
-        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        if (!hasF16 || isStale()) throw err;
         hasF16 = false;
         built = await buildPipelines(false);
       }
-      if (!built || this.#initToken !== token || this.#destroyed) return;
+      if (!built || isStale()) return;
 
       paramsBuffer = device.createBuffer({
         label: 'arch-earthshine-uniforms',
         size: ARCH_EARTHSHINE_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (isStale()) {
         safeDestroy(paramsBuffer);
         return;
       }
 
-      this.#device = device;
       this.#layout = layout;
       this.#pipeline = built.depthlessPipe;
       this.#readOnlyDepthPipeline = built.readOnlyDepthPipe;
@@ -273,10 +294,106 @@ export class ArchEarthshinePass implements RenderPass {
       this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#destroyed && !this.#pipeline) {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#paramsBuffer && this.#layout) return true;
+    if (this.#destroyed) return false;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const layout = device.createBindGroupLayout({
+        label: 'arch-earthshine',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const buildSync = (enableF16: boolean) => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'arch-earthshine.f16' : 'arch-earthshine',
+          code: enableF16 ? ARCH_EARTHSHINE_SHADER_F16_WGSL : ARCH_EARTHSHINE_SHADER_WGSL,
+        });
+        return {
+          depthlessPipe: device.createRenderPipeline({
+            label: 'arch-earthshine',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { AE_HW_DEPTH: 0 } },
+            fragment: { module, entryPoint: 'fs', constants: { AE_HW_DEPTH: 0 }, targets },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+          }),
+          readOnlyDepthPipe: device.createRenderPipeline({
+            label: 'arch-earthshine (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { AE_HW_DEPTH: 1 } },
+            fragment: { module, entryPoint: 'fs', constants: { AE_HW_DEPTH: 1 }, targets },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        };
+      };
+      let hasF16 = wantsF16;
+      let built: { depthlessPipe: GPURenderPipeline; readOnlyDepthPipe: GPURenderPipeline };
+      try {
+        built = buildSync(hasF16);
+      } catch {
+        if (!hasF16) return false;
+        hasF16 = false;
+        built = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'arch-earthshine-uniforms',
+        size: ARCH_EARTHSHINE_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = built.depthlessPipe;
+      this.#readOnlyDepthPipeline = built.readOnlyDepthPipe;
+      this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#usingF16 = hasF16;
+      this.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
@@ -290,25 +407,18 @@ export class ArchEarthshinePass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const paramsBuffer = this.#paramsBuffer;
-    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
-    const sharedPipe =
-      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !paramsBuffer ||
-      !layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      (!sharedPipe &&
+      (!canCoalesce &&
         (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -335,10 +445,31 @@ export class ArchEarthshinePass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
       this.#scratch.result,
     );
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
+    if (!pipeline || !paramsBuffer || !layout) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

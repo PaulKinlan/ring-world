@@ -10,10 +10,12 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { clampSkyBasinHeightM, writeSkyCameraUniforms } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import galacticBandBodyWgsl from './galactic-band.wgsl?raw';
@@ -86,6 +88,14 @@ function specKeyFor(isCapped: boolean, hasAir: boolean): number {
 }
 
 export class GalacticBandPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'galactic-band';
   readonly order = GALACTIC_BAND_PASS_ORDER;
 
@@ -217,10 +227,22 @@ export class GalacticBandPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
+    this.#device = device;
     this.#ring = ring;
     this.#orientation = galacticBandOrientationFromSeed(ring.seed);
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || !this.#ring || this.#paramsBuffer !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#ring, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, ring: RingSpec, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#paramsBuffer !== null;
     const layout = device.createBindGroupLayout({
       label: 'galactic-band',
       entries: [
@@ -256,7 +278,7 @@ export class GalacticBandPass implements RenderPass {
               .createRenderPipelineAsync(desc)
               .catch(() => device.createRenderPipeline(desc))
           : device.createRenderPipeline(desc);
-      if (token !== this.#initToken) {
+      if (isStale()) {
         return null;
       }
       return { module, pipeline };
@@ -273,11 +295,11 @@ export class GalacticBandPass implements RenderPass {
         usedF16 = false;
       }
     }
-    if (!compiled && token === this.#initToken) {
+    if (!compiled && !isStale()) {
       usedF16 = false;
       compiled = await compileVariant(false);
     }
-    if (!compiled || token !== this.#initToken) {
+    if (!compiled || isStale()) {
       return;
     }
 
@@ -286,12 +308,11 @@ export class GalacticBandPass implements RenderPass {
       size: GALACTIC_BAND_UNIFORM_BYTES,
       usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
     });
-    if (token !== this.#initToken) {
+    if (isStale()) {
       paramsBuffer.destroy();
       return;
     }
 
-    this.#device = device;
     this.#usedF16 = usedF16;
     this.#shaderModule = compiled.module;
     this.#layout = layout;
@@ -299,6 +320,74 @@ export class GalacticBandPass implements RenderPass {
     this.#paramsBuffer = paramsBuffer;
     this.#hasUploadedUniforms = false;
     this.#pipelines[initialSpecKey] = compiled.pipeline;
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice, specKey: number): boolean {
+    if (this.#paramsBuffer && this.#shaderModule && this.#layout && this.#pipelineLayout) {
+      return true;
+    }
+    if (typeof device.createRenderPipeline !== 'function') {
+      if (this.#ring) {
+        void this.#compileGpuResources(device, this.#ring, this.#initToken).catch(() => {});
+      }
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'galactic-band',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      let usedF16 = wantsF16;
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: f16 ? 'galactic-band-f16' : 'galactic-band-f32',
+          code: f16 ? GALACTIC_BAND_SHADER_F16_WGSL : GALACTIC_BAND_SHADER_WGSL,
+        });
+        const pipeline = device.createRenderPipeline(
+          this.#buildPipelineDescriptor(module, pipelineLayout, specKey),
+        );
+        return { module, pipeline };
+      };
+      let compiled: { module: GPUShaderModule; pipeline: GPURenderPipeline };
+      try {
+        compiled = buildSync(usedF16);
+      } catch {
+        if (!usedF16) return false;
+        usedF16 = false;
+        compiled = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'galactic-band-uniforms',
+        size: GALACTIC_BAND_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#usedF16 = usedF16;
+      this.#shaderModule = compiled.module;
+      this.#layout = layout;
+      this.#pipelineLayout = pipelineLayout;
+      this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#pipelines[specKey] = compiled.pipeline;
+      return true;
+    } catch {
+      paramsBuffer?.destroy();
+      return false;
+    }
   }
 
   setRing(ring: RingSpec): void {
@@ -344,9 +433,8 @@ export class GalacticBandPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastUploadedBytes = 0;
     const device = this.#device;
-    const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring ?? ctx.ring;
-    if (!device || !paramsBuffer || !ring || !ctx.frameUniforms) {
+    if (!device || !ring || !ctx.frameUniforms) {
       return;
     }
 
@@ -355,15 +443,12 @@ export class GalacticBandPass implements RenderPass {
     if (!useShared && (!ctx.encoder || !ctx.colorView || !ctx.depthView)) {
       return;
     }
-    if ((!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) && !this.#layout) {
-      return;
-    }
 
     const camAbsS = wrapGalacticBandAbsS(ctx.view, ring.circumferenceM);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const lightTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    lightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight);
+    frameLightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight, this.#cylinderSources);
 
     const sunVis = Number.isFinite(this.#scratchLight.sunVisible)
       ? this.#scratchLight.sunVisible
@@ -383,6 +468,20 @@ export class GalacticBandPass implements RenderPass {
       return;
     }
 
+    const isCapped = isCappedCylinder(ring);
+    const atmosDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
+    const specKey = specKeyFor(isCapped, atmosDensity > 0);
+    if (!this.#paramsBuffer && !this.#compileGpuResourcesSync(device, specKey)) {
+      return;
+    }
+    const paramsBuffer = this.#paramsBuffer;
+    if (!paramsBuffer) {
+      return;
+    }
+    if ((!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) && !this.#layout) {
+      return;
+    }
+
     const safeCamH = clampSkyBasinHeightM(ring, camU, camH);
     writeSkyCameraUniforms(ring, 0, camAbsS, camU, safeCamH, lightTimeS, 0, this.#skyCamScratch, 0);
     const rawAnimTimeS =
@@ -393,8 +492,6 @@ export class GalacticBandPass implements RenderPass {
     const animTimeS = Number.isFinite(rawAnimTimeS) ? rawAnimTimeS : 0;
 
     const uIn = this.#uniformInputScratch;
-    const isCapped = isCappedCylinder(ring);
-    const atmosDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
     uIn.orientation = this.#orientation;
     uIn.visibility = visibility;
     uIn.inertialAngleRad = this.#skyCamScratch[15] ?? 0;
@@ -413,7 +510,7 @@ export class GalacticBandPass implements RenderPass {
     uIn.fovRad = ctx.view.fovRad;
     uIn.atmosDensity = atmosDensity;
 
-    const pipeline = this.#resolvePipeline(specKeyFor(isCapped, atmosDensity > 0));
+    const pipeline = this.#resolvePipeline(specKey);
     if (!pipeline) {
       return;
     }

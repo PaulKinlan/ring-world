@@ -9,7 +9,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { computeAtmosWarmth } from '../atmosphere/lut.ts';
 import {
   applySharedColorViewport,
@@ -17,6 +17,8 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
 import {
   computeValleyMistStrength,
@@ -100,6 +102,14 @@ export const VALLEY_MIST_SHADER_F16_WGSL = buildValleyMistShaderWgsl(true);
 export { VALLEY_MIST_HDR_CAP, VALLEY_MIST_PASS_ORDER };
 
 export class ValleyMistPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'valley-mist';
   readonly order = VALLEY_MIST_PASS_ORDER;
 
@@ -146,8 +156,6 @@ export class ValleyMistPass implements RenderPass {
   lastCoalesced = false;
   /** True when the active pipeline was compiled with hardware `shader-f16`. */
   lastUsedF16 = false;
-  /** Last CPU encode duration in milliseconds. */
-  lastEncodeCpuMs = 0;
   /** Uniform bytes written to GPU on the last frame (`0` when bit-exact unchanged). */
   lastUploadedBytes = 0;
 
@@ -191,9 +199,21 @@ export class ValleyMistPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
+    this.#device = device;
     this.#ring = ring && typeof ring === 'object' ? ring : null;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#pipeline !== null;
     const layout = device.createBindGroupLayout({
       label: 'valley-mist',
       entries: [
@@ -240,34 +260,33 @@ export class ValleyMistPass implements RenderPass {
             label: useF16 ? 'valley-mist-f16' : 'valley-mist-f32',
             code: buildValleyMistShaderWgsl(useF16),
           });
-          depthless = await createPipeline(device, {
-            label: 'valley-mist',
-            layout: pipelineLayout,
-            vertex: { module, entryPoint: 'vs' },
-            fragment: { module, entryPoint: 'fs', targets },
-            primitive,
-          });
-          if (token !== this.#initToken) {
-            return;
-          }
-          readOnlyDepth = await createPipeline(device, {
-            label: 'valley-mist (ro-depth)',
-            layout: pipelineLayout,
-            vertex: { module, entryPoint: 'vs', constants: { VM_HW_DEPTH: 1 } },
-            fragment: { module, entryPoint: 'fs', targets },
-            primitive,
-            depthStencil: {
-              format: SCENE_DEPTH_FORMAT,
-              depthWriteEnabled: false,
-              depthCompare: 'less',
-            },
-          });
-          if (token !== this.#initToken) {
+          [depthless, readOnlyDepth] = await Promise.all([
+            createPipeline(device, {
+              label: 'valley-mist',
+              layout: pipelineLayout,
+              vertex: { module, entryPoint: 'vs' },
+              fragment: { module, entryPoint: 'fs', targets },
+              primitive,
+            }),
+            createPipeline(device, {
+              label: 'valley-mist (ro-depth)',
+              layout: pipelineLayout,
+              vertex: { module, entryPoint: 'vs', constants: { VM_HW_DEPTH: 1 } },
+              fragment: { module, entryPoint: 'fs', targets },
+              primitive,
+              depthStencil: {
+                format: SCENE_DEPTH_FORMAT,
+                depthWriteEnabled: false,
+                depthCompare: 'less',
+              },
+            }),
+          ]);
+          if (isStale()) {
             return;
           }
           break;
         } catch (err) {
-          if (token !== this.#initToken) return;
+          if (isStale()) return;
           if (useF16 && attempt === 0) {
             useF16 = false;
             depthless = null;
@@ -278,12 +297,12 @@ export class ValleyMistPass implements RenderPass {
         }
       }
     } catch (err) {
-      if (token === this.#initToken) {
+      if (token === this.#initToken && !this.#pipeline) {
         this.destroy();
       }
       throw err;
     }
-    if (!depthless || !readOnlyDepth || token !== this.#initToken) {
+    if (!depthless || !readOnlyDepth || isStale()) {
       return;
     }
 
@@ -296,17 +315,16 @@ export class ValleyMistPass implements RenderPass {
       });
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (token === this.#initToken) {
+      if (token === this.#initToken && !this.#pipeline) {
         this.destroy();
       }
       throw err;
     }
-    if (token !== this.#initToken) {
+    if (isStale()) {
       safeDestroy(paramsBuffer);
       return;
     }
 
-    this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = depthless;
@@ -316,41 +334,128 @@ export class ValleyMistPass implements RenderPass {
     this.lastUsedF16 = useF16;
   }
 
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#paramsBuffer) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'valley-mist',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: {
+              srcFactor: 'one',
+              dstFactor: 'one-minus-src-alpha',
+              operation: 'add',
+            },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: f16 ? 'valley-mist-f16' : 'valley-mist-f32',
+          code: buildValleyMistShaderWgsl(f16),
+        });
+        return {
+          depthless: device.createRenderPipeline({
+            label: 'valley-mist',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs' },
+            fragment: { module, entryPoint: 'fs', targets },
+            primitive,
+          }),
+          readOnlyDepth: device.createRenderPipeline({
+            label: 'valley-mist (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { VM_HW_DEPTH: 1 } },
+            fragment: { module, entryPoint: 'fs', targets },
+            primitive,
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'less',
+            },
+          }),
+        };
+      };
+      let useF16 = device.features?.has?.('shader-f16') === true;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline };
+      try {
+        built = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        built = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'valley-mist-uniforms',
+        size: VALLEY_MIST_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#paramsBuffer = paramsBuffer;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
+      this.#usedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.lastUsedF16 = useF16;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
+    }
+  }
+
   setRing(ring: RingSpec): void {
     this.#ring = ring && typeof ring === 'object' ? ring : null;
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawn = false;
     this.lastCoalesced = false;
     this.lastUploadedBytes = 0;
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const layout = this.#layout;
-    const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring ?? ctx?.ring;
     const hifiCtx = ctx as HifiFrameContext | undefined;
     const shared = hifiCtx?.sharedColorPass;
-    const sharedPipe = pipeline
-      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
-      : null;
-    const hasShared = Boolean(shared?.encoder && sharedPipe);
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     const hasStandalone = Boolean(
       ctx?.colorView && ctx.encoder && typeof ctx.encoder.beginRenderPass === 'function',
     );
     if (
       !device ||
-      !pipeline ||
-      !layout ||
-      !paramsBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      (!hasShared && !hasStandalone)
+      (!canCoalesce && !hasStandalone)
     ) {
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -368,7 +473,6 @@ export class ValleyMistPass implements RenderPass {
         ? targets.internalHeight
         : ctx.height;
     if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 1 || rawH < 1) {
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -377,7 +481,7 @@ export class ValleyMistPass implements RenderPass {
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const rawLightTime = this.#reducedMotion ? (ctx.view.timeS ?? 0) : ctx.timeS;
     const lightTimeS = Number.isFinite(rawLightTime) ? rawLightTime : 0;
-    lightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight);
+    frameLightAtInto(ring, camAbsS, camU, lightTimeS, this.#scratchLight, this.#cylinderSources);
 
     const override = this.#debugOverride;
     const sunVis = Number.isFinite(this.#scratchLight.sunVisible)
@@ -393,7 +497,6 @@ export class ValleyMistPass implements RenderPass {
         : rawSunZ;
 
     if (shouldSkipValleyMist(ring, sunDirZ, camH, override, ctx.view)) {
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -406,7 +509,21 @@ export class ValleyMistPass implements RenderPass {
         ? override.mistStrength
         : computeValleyMistStrength(sunDirZ, sunVis, skyLight, atmoDensity);
     if (mistStrength <= 1e-4) {
-      this.lastEncodeCpuMs = performance.now() - t0;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const layout = this.#layout;
+    const paramsBuffer = this.#paramsBuffer;
+    if (!pipeline || !layout || !paramsBuffer) {
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const hasShared = Boolean(shared?.encoder && sharedPipe);
+    if (!hasShared && !hasStandalone) {
       return;
     }
 
@@ -489,7 +606,6 @@ export class ValleyMistPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawn = true;
       this.lastCoalesced = true;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -520,7 +636,6 @@ export class ValleyMistPass implements RenderPass {
         this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {

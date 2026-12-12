@@ -11,14 +11,17 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
   type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import haloSundogsBodyWgsl from './halo-sundogs.wgsl?raw';
 import {
@@ -83,6 +86,14 @@ export interface HaloSundogsDebugOverride {
 }
 
 export class HaloSundogsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'halo-sundogs';
   readonly order = HALO_SUNDOGS_PASS_ORDER;
 
@@ -205,11 +216,23 @@ export class HaloSundogsPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#ring = ring;
     this.#destroyResources();
     this.#device = device;
+    this.#stats.lastSkipReason = 'ok';
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#depthlessPipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#depthlessPipeline !== null;
     let uniformBuffer: GPUBuffer | null = null;
     try {
       const wantsF16 =
@@ -265,7 +288,7 @@ export class HaloSundogsPass implements RenderPass {
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
         };
-        return createSharedColorPipelines(device, desc, () => token !== this.#initToken);
+        return createSharedColorPipelines(device, desc, isStale);
       };
 
       let usedF16 = wantsF16;
@@ -274,14 +297,14 @@ export class HaloSundogsPass implements RenderPass {
         try {
           pipes = await buildPipes(true);
         } catch {
-          if (token !== this.#initToken) return;
+          if (isStale()) return;
           usedF16 = false;
           pipes = await buildPipes(false);
         }
       } else {
         pipes = await buildPipes(false);
       }
-      if (!pipes || token !== this.#initToken) return;
+      if (!pipes || isStale()) return;
 
       uniformBuffer = device.createBuffer({
         label: 'halo-sundogs.uniforms',
@@ -289,7 +312,7 @@ export class HaloSundogsPass implements RenderPass {
         usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
-      if (token !== this.#initToken) {
+      if (isStale()) {
         safeDestroy(uniformBuffer);
         return;
       }
@@ -309,6 +332,96 @@ export class HaloSundogsPass implements RenderPass {
     }
   }
 
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#depthlessPipeline && this.#uniformBuffer && this.#layout) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'halo-sundogs.bgl',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'halo-sundogs.layout',
+        bindGroupLayouts: [layout],
+      });
+      const buildSync = (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'halo-sundogs.shader.f16' : 'halo-sundogs.shader',
+          code: useF16 ? HALO_SUNDOGS_SHADER_F16_WGSL : HALO_SUNDOGS_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'halo-sundogs.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+                  alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        return {
+          depthless: device.createRenderPipeline(desc),
+          readOnlyDepth: device.createRenderPipeline({
+            ...desc,
+            label: `${desc.label} (ro-depth)`,
+            depthStencil: READ_ONLY_DEPTH_STENCIL,
+          }),
+        };
+      };
+      let usedF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
+      let pipes: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline };
+      try {
+        pipes = buildSync(usedF16);
+      } catch {
+        if (!usedF16) return false;
+        usedF16 = false;
+        pipes = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'halo-sundogs.uniforms',
+        size: HALO_SUNDOGS_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#depthlessPipeline = pipes.depthless;
+      this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+      this.#uniformBuffer = uniformBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#usedF16 = usedF16;
+      this.#stats.usedF16 = usedF16;
+      this.#stats.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      return false;
+    }
+  }
+
   setRing(ring: RingSpec): void {
     this.#ring = ring;
   }
@@ -316,21 +429,15 @@ export class HaloSundogsPass implements RenderPass {
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
     const device = this.#device;
-    const depthless = this.#depthlessPipeline;
-    const uniformBuf = this.#uniformBuffer;
     const shared = ctx?.sharedColorPass;
-    const sharedPipe = depthless
-      ? resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline)
-      : null;
-    const canCoalesce = Boolean(shared && sharedPipe);
+    const canCoalesceBase = Boolean(
+      shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth),
+    );
     if (
       !device ||
-      !depthless ||
-      !uniformBuf ||
-      !this.#layout ||
       !ctx?.view ||
       !ctx.depthView ||
-      (!canCoalesce &&
+      (!canCoalesceBase &&
         (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized');
@@ -371,7 +478,14 @@ export class HaloSundogsPass implements RenderPass {
       const safeViewTime =
         this.#reducedMotion || !Number.isFinite(ctx.view.timeS) ? 0 : ctx.view.timeS;
       const camAbsS = wrapHaloSundogsAbsS(ctx.view, ring.circumferenceM);
-      lightAtInto(ring, camAbsS, ctx.view.u, safeViewTime, this.#lightSample);
+      frameLightAtInto(
+        ring,
+        camAbsS,
+        ctx.view.u,
+        safeViewTime,
+        this.#lightSample,
+        this.#cylinderSources,
+      );
       if (this.#sunDirOverride !== null) {
         this.#sunDirScratch[0] = this.#sunDirOverride[0];
         this.#sunDirScratch[1] = this.#sunDirOverride[1];
@@ -400,6 +514,26 @@ export class HaloSundogsPass implements RenderPass {
     const packed = packHaloSundogsInto(this.#packInput, this.#uniforms, this.#packResult);
     if (packed.skipReason !== 'ok') {
       this.#recordSkip(packed.skipReason);
+      return;
+    }
+
+    if (!this.#depthlessPipeline && !this.#compileGpuResourcesSync(device)) {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+    const depthless = this.#depthlessPipeline;
+    const uniformBuf = this.#uniformBuffer;
+    if (!depthless || !uniformBuf || !this.#layout) {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared && sharedPipe);
+    if (
+      !canCoalesce &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.#recordSkip('uninitialized');
       return;
     }
 

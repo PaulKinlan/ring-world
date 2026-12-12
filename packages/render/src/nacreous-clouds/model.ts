@@ -1,6 +1,7 @@
 // Pure CPU fast-skip gates, left-handed Arcward camera basis, and uniform packing for `?flags=nacreous-clouds`.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
   NACREOUS_CLOUDS_MAX_HDR,
@@ -116,6 +117,7 @@ export function packNacreousCloudsInto(
   override: NacreousCloudsDebugOverride | null,
   scratch: NacreousCloudsScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): NacreousCloudsPackResult {
   const dst = scratch.result;
   if (!ring || typeof ring !== 'object') {
@@ -154,7 +156,7 @@ export function packNacreousCloudsInto(
 
   const camAbsS = wrapNacreousCloudsAbsS(view, ring.circumferenceM);
   const lightTimeS = reducedMotion ? 0 : timeS;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light, cylinderSources);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 1);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 0);

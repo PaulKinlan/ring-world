@@ -108,6 +108,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0], charge: 0.8 },
       scratch,
       out,
+      false,
       res,
     );
     expect(rActive).toBe(res);
@@ -127,6 +128,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0], charge: 0.8 },
       scratch,
       out,
+      false,
       res,
     );
     expect(rAway).toBe(res);
@@ -144,6 +146,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0] },
       scratch,
       out,
+      false,
       res,
     );
     expect(rUnder.active).toBe(false);
@@ -160,6 +163,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { enabled: false },
       scratch,
       out,
+      false,
       res,
     );
     expect(rDisabled.active).toBe(false);
@@ -176,6 +180,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0] },
       scratch,
       out,
+      false,
       res,
     );
     expect(rZero.active).toBe(false);
@@ -189,8 +194,30 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
     const outB = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
     const view = { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1 };
 
-    packBuildersGateInto(ring, view, 12.5, 1280, 720, true, { gateDir: [1, 0, 0] }, scratch, outA);
-    packBuildersGateInto(ring, view, 999.9, 1280, 720, true, { gateDir: [1, 0, 0] }, scratch, outB);
+    packBuildersGateInto(
+      ring,
+      view,
+      12.5,
+      1280,
+      720,
+      true,
+      { gateDir: [1, 0, 0] },
+      scratch,
+      outA,
+      false,
+    );
+    packBuildersGateInto(
+      ring,
+      view,
+      999.9,
+      1280,
+      720,
+      true,
+      { gateDir: [1, 0, 0] },
+      scratch,
+      outB,
+      false,
+    );
     expect(outA[24]).toBe(0);
     expect(outA[27]).toBe(1);
     expect(Array.from(outA)).toEqual(Array.from(outB));
@@ -205,6 +232,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0], jumpProgress: 0 },
       scratch,
       outA,
+      false,
     );
     const rJump = packBuildersGateInto(
       ring,
@@ -216,6 +244,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0], jumpProgress: 1 },
       scratch,
       outB,
+      false,
     );
     expect(rJump.angularRadiusRad).toBeGreaterThan(rIdle.angularRadiusRad * 3.0);
     expect(outB[23]).toBeCloseTo(1, 5);
@@ -237,6 +266,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0] },
       scratch,
       out,
+      false,
     );
     expect(out[31]).toBe(3);
 
@@ -251,6 +281,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0] },
       scratch,
       out,
+      false,
     );
     expect(out[31]).toBe(0);
 
@@ -344,7 +375,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
 
     // Real budget: < 0.05 ms/call; Rule-9 CI guard at 10x (0.5 ms).
     const m = await measureBudget(() => {
-      packBuildersGateInto(ring, view, 42, 1920, 1080, false, state, scratch, out, res);
+      packBuildersGateInto(ring, view, 42, 1920, 1080, false, state, scratch, out, false, res);
     });
     console.info(`packBuildersGateInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
     expect(m.normalisedMs).toBeLessThan(0.5);
@@ -520,6 +551,7 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
       { gateDir: [1, 0, 0] },
       scratch,
       out,
+      false,
     );
     expect(out[31]).toBe(3);
 

@@ -195,6 +195,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('vacuum');
@@ -211,6 +212,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('low-altitude');
@@ -227,6 +229,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: CLOUD_GLORY_MIN_SUN_VIS },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('night');
@@ -243,6 +246,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir: [1, 0, 0.04], sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('below-horizon');
@@ -259,6 +263,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('behind-camera');
@@ -276,6 +281,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('off-screen');
@@ -296,6 +302,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir: backSun, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -317,6 +324,7 @@ describe('CloudGloryPass (Node unit)', () => {
       scratch,
       { sunDir: backSun, sunVisible: 1 },
       res,
+      false,
     );
     expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
 
@@ -358,6 +366,8 @@ describe('CloudGloryPass (Node unit)', () => {
     const ring = debugRing();
     const f16Harness = makeMockGpuHarness(true);
     await pass.init(f16Harness.fakeDevice, ring);
+    expect(f16Harness.pipelineDescs.length).toBe(0);
+    await pass.warmupGpu();
     expect(pass.usesF16).toBe(true);
     expect(f16Harness.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
     expect(f16Harness.pipelineDescs.length).toBe(2);
@@ -368,6 +378,7 @@ describe('CloudGloryPass (Node unit)', () => {
 
     const harness = makeMockGpuHarness(false);
     await pass.init(harness.fakeDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usesF16).toBe(false);
     expect(harness.shaderCodes[0]).not.toContain('enable f16;');
 
@@ -428,6 +439,7 @@ describe('CloudGloryPass (Node unit)', () => {
     const fallbackHarness = makeMockGpuHarness(true, true);
     const fallbackPass = createCloudGloryPass() as CloudGloryPass;
     await fallbackPass.init(fallbackHarness.fakeDevice, ring);
+    await fallbackPass.warmupGpu();
     expect(fallbackPass.usesF16).toBe(false);
     fallbackPass.destroy();
 
@@ -443,27 +455,28 @@ describe('CloudGloryPass (Node unit)', () => {
       lastDrawVertexCount: 0,
     });
 
-    // Lifecycle & mid-init destroy cancellation.
+    // Lifecycle & mid-warmup destroy cancellation.
     pass.destroy();
     pass.destroy();
 
-    let triggerResolve: () => void = () => {};
+    const triggerResolves: Array<() => void> = [];
     const slowDevice = {
       createShaderModule: () => ({}),
       createBindGroupLayout: () => ({}),
       createPipelineLayout: () => ({}),
       createRenderPipelineAsync: () =>
         new Promise<Record<string, unknown>>((resolve) => {
-          triggerResolve = () => resolve({});
+          triggerResolves.push(() => resolve({}));
         }),
       createBuffer: () => ({ destroy: () => {} }),
       createBindGroup: () => ({}),
     } as unknown as GPUDevice;
 
-    const initPromise = pass.init(slowDevice, ring);
+    await pass.init(slowDevice, ring);
+    const warmupPromise = pass.warmupGpu();
     pass.destroy();
-    triggerResolve();
-    await initPromise;
+    while (triggerResolves.length > 0) triggerResolves.shift()?.();
+    await warmupPromise;
     pass.encode(harness.makeCtx());
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');

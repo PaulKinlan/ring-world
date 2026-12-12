@@ -32,7 +32,7 @@ import {
   renderTargetExtent,
   type ViewState,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import hifiAtmosCommonWgsl from '../atmosphere-hifi/common.wgsl?raw';
 import { HIFI_SKYLIGHT_WGSL } from '../atmosphere-hifi/skylight.ts';
 import type { HifiAtmosphereResources } from '../atmosphere-hifi/tiers.ts';
@@ -51,7 +51,9 @@ import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import type { UniformInputs } from '../frame/uniforms.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import {
   CLOUD_SHADOW_MIN_SUN_Z,
   type CloudLayer,
@@ -256,32 +258,32 @@ fn fastHeightAboveFloor(px: f32, pz: f32, h0: f32, invTwoR: f32) -> f32 {
 fn sampleDensityWithWeather(
   p: vec3<f32>,
   heightM: f32,
-  threshold: f32,
-  invCovRange: f32,
-  covScale: f32,
+  thresholdH: cf16,
+  invCovRangeH: cf16,
+  covScaleH: cf16,
   invEffThick: f32,
-  densityScale: f32,
   useDetail: bool,
-) -> f32 {
+) -> cf16 {
   let hf = (heightM - cu.layer.x) * invEffThick;
   if (hf <= 0.0 || hf >= 1.0) {
-    return 0.0;
+    return cf16(0.0);
   }
-  let rise = smoothstep(0.0, 0.12, hf);
-  let fall = 1.0 - smoothstep(0.35, 1.0, hf * covScale);
+  let hfH = cf16(hf);
+  let rise = smoothstep(cf16(0.0), cf16(0.12), hfH);
+  let fall = cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH * covScaleH);
   let hp = rise * fall;
-  if (hp <= threshold) {
-    return 0.0;
+  if (hp <= thresholdH) {
+    return cf16(0.0);
   }
   let sUv = vec3<f32>(
     p.x * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.x,
     p.y * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.y,
     heightM * CLOUD_SHAPE_INV_PERIOD,
   );
-  let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
-  var d = clamp((shapeVal * hp - threshold) * invCovRange, 0.0, 1.0);
-  if (d <= 0.0) {
-    return 0.0;
+  let shapeVal = cf16(textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x);
+  var d = clamp((shapeVal * hp - thresholdH) * invCovRangeH, cf16(0.0), cf16(1.0));
+  if (d <= cf16(0.0)) {
+    return cf16(0.0);
   }
   if (useDetail) {
     let dUv = vec3<f32>(
@@ -290,37 +292,36 @@ fn sampleDensityWithWeather(
       heightM * CLOUD_DETAIL_INV_PERIOD,
     );
     let dn = textureSampleLevel(detailTex, repeatSampler, dUv, 0.0).x;
-    d = cloudErode(d, dn, hf);
+    d = cf16(cloudErode(f32(d), dn, hf));
   }
-  return d * cu.layer.w * densityScale;
+  return d;
 }
 
-// Coarse-only light-march density sampler (pre-scaled weather UV, zero detailTex branching).
+// Coarse-only light-march density sampler (pre-scaled weather UV, cf16 height profile, zero detailTex branching).
 fn sampleCoarseLightDensityUv(
   sUvX: f32,
   sUvY: f32,
   lh: f32,
   baseM: f32,
-  threshold: f32,
-  invCovRange: f32,
-  covScale: f32,
+  thresholdH: cf16,
+  invCovRangeH: cf16,
+  covScaleH: cf16,
   invEffThick: f32,
-  densityScale: f32,
-) -> f32 {
+) -> cf16 {
   let hf = (lh - baseM) * invEffThick;
   if (hf <= 0.0 || hf >= 1.0) {
-    return 0.0;
+    return cf16(0.0);
   }
-  let rise = smoothstep(0.0, 0.12, hf);
-  let fall = 1.0 - smoothstep(0.35, 1.0, hf * covScale);
+  let hfH = cf16(hf);
+  let rise = smoothstep(cf16(0.0), cf16(0.12), hfH);
+  let fall = cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH * covScaleH);
   let hp = rise * fall;
-  if (hp <= threshold) {
-    return 0.0;
+  if (hp <= thresholdH) {
+    return cf16(0.0);
   }
   let sUv = vec3<f32>(sUvX, sUvY, lh * CLOUD_SHAPE_INV_PERIOD);
-  let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
-  let d = clamp((shapeVal * hp - threshold) * invCovRange, 0.0, 1.0);
-  return d * cu.layer.w * densityScale;
+  let shapeVal = cf16(textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x);
+  return clamp((shapeVal * hp - thresholdH) * invCovRangeH, cf16(0.0), cf16(1.0));
 }
 
 @compute @workgroup_size(16, 2, 1)
@@ -506,6 +507,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let silverFwd2 = silverFwd0 * silverFwd0;
   let silverFwdH = cf16(silverFwd2 * silverFwd2 * 0.42);
   let sunSUv = sunDir.xy * CLOUD_SHAPE_INV_PERIOD;
+  // Hoist loop-invariant ray height curvature & noise UV slopes out of the 20..96-step march loop.
+  let quadHeightCoeff = dir.x * dir.x * invTwoR;
+  let dirSUv = dir.xy * CLOUD_SHAPE_INV_PERIOD;
+  let dirDUv = dir.xy * CLOUD_DETAIL_INV_PERIOD;
 
   var TH: cf16 = cf16(1.0);
   var LH = cvec3(cf16(0.0));
@@ -522,6 +527,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var cachedThreshold: f32 = 1.0;
   var cachedInvCovRange: f32 = 0.0;
   var cachedCovScale: f32 = 0.6;
+  var cachedThresholdH: cf16 = cf16(1.0);
+  var cachedInvCovRangeH: cf16 = cf16(0.0);
+  var cachedCovScaleH: cf16 = cf16(0.6);
   var cachedDensityScale: f32 = 1.0;
 
   loop {
@@ -529,8 +537,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       break;
     }
     let t = tJit0 + f32(i) * dt;
-    let p = dir * t;
-    let heightM = fastHeightAboveFloor(p.x, p.z, h0, invTwoR);
+    let heightM = h0 + t * (dir.z - t * quadHeightCoeff);
     var hitCoarse = false;
     var cov: f32 = 0.0;
     var invEffThick: f32 = 0.0;
@@ -542,8 +549,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (heightM > baseM && heightM < topM) {
       // Weather map texels span 1.25 km; reuse the bilinear sample across consecutive steps within 300 m.
       if (t - lastWeatherT >= 300.0) {
+        let pXy = dir.xy * t;
         let wUv = clamp(
-          vec2<f32>(0.5) + (p.xy - cu.weather.xy) * cu.weather.z,
+          vec2<f32>(0.5) + (pXy - cu.weather.xy) * cu.weather.z,
           vec2<f32>(0.0),
           vec2<f32>(1.0),
         );
@@ -555,6 +563,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
           cachedThreshold = 1.0 - covReach;
           cachedInvCovRange = 1.0 / covReach;
           cachedCovScale = 0.6 + 0.4 * covC;
+          cachedThresholdH = cf16(cachedThreshold);
+          cachedInvCovRangeH = cf16(cachedInvCovRange);
+          cachedCovScaleH = cf16(cachedCovScale);
           let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), cu.weather.w);
           cachedEffThick = max(thickness * typeScale, 1.0);
           cachedInvEffThick = 1.0 / cachedEffThick;
@@ -569,17 +580,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         invEffThick = cachedInvEffThick;
         hf = (heightM - baseM) * invEffThick;
         if (hf > 0.0 && hf < 1.0) {
-          let rise = smoothstep(0.0, 0.12, hf);
-          let fall = 1.0 - smoothstep(0.35, 1.0, hf * cachedCovScale);
+          let hfH0 = cf16(hf);
+          let rise = smoothstep(cf16(0.0), cf16(0.12), hfH0);
+          let fall = cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH0 * cachedCovScaleH);
           let hp = rise * fall;
-          if (hp > cachedThreshold) {
+          if (hp > cachedThresholdH) {
             let sUv = vec3<f32>(
-              p.x * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.x,
-              p.y * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.y,
+              cu.noiseOffset.x + dirSUv.x * t,
+              cu.noiseOffset.y + dirSUv.y * t,
               heightM * CLOUD_SHAPE_INV_PERIOD,
             );
-            let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
-            coarseD = clamp((shapeVal * hp - cachedThreshold) * cachedInvCovRange, 0.0, 1.0);
+            let shapeVal = cf16(textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x);
+            coarseD = f32(clamp((shapeVal * hp - cachedThresholdH) * cachedInvCovRangeH, cf16(0.0), cf16(1.0)));
             densityScale = cachedDensityScale;
             hitCoarse = coarseD > 0.002;
           } else {
@@ -611,17 +623,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       // Skip 32^3 detail erosion once voxels shrink below quarter-res pixel footprint or deep in opaque cloud.
       if (detailAllowed && t < 18000.0 && TH > cf16(0.08)) {
         let dUv = vec3<f32>(
-          p.x * CLOUD_DETAIL_INV_PERIOD + cu.noiseOffset.z,
-          p.y * CLOUD_DETAIL_INV_PERIOD + cu.noiseOffset.w,
+          cu.noiseOffset.z + dirDUv.x * t,
+          cu.noiseOffset.w + dirDUv.y * t,
           heightM * CLOUD_DETAIL_INV_PERIOD,
         );
         let dn = textureSampleLevel(detailTex, repeatSampler, dUv, 0.0).x;
         d = cloudErode(d, dn, hf);
       }
-      let dens = d * cu.layer.w * densityScale * distFade;
+      let lightScale = cu.layer.w * densityScale;
+      let dens = d * lightScale * distFade;
       if (dens > 0.002) {
         var od: f32 = 0.0;
         if (activeSunDay > 1e-4) {
+          let p = dir * t;
           let farOrDeep = t > 9000.0 || TH < cf16(0.35);
           let midRange = t > 3500.0 || TH < cf16(0.65);
           var lightSteps = CLOUD_LIGHT_STEPS;
@@ -633,35 +647,37 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             lightSteps = 4;
             growth = 2.15;
           }
-          // Peel k = 0 (optional detail erosion) out of k = 1..lightSteps-1 so the remaining steps stay detailTex-free.
+          // Peel k = 0 (optional detail erosion) out of k = 1..lightSteps-1 so the remaining steps stay detailTex-free,
+          // and factor loop-invariant lightScale = cu.layer.w * densityScale out of all light steps.
           var ls: f32 = CLOUD_LIGHT_STEP_M;
           var lt: f32 = ls;
           let effTopM = baseM + cachedEffThick;
           let detailInLight = detailAllowed && t < 10000.0 && TH > cf16(0.2);
-          let lThreshold = cachedThreshold;
-          let lInvCovRange = cachedInvCovRange;
-          let lCovScale = cachedCovScale;
+          let lThresholdH = cachedThresholdH;
+          let lInvCovRangeH = cachedInvCovRangeH;
+          let lCovScaleH = cachedCovScaleH;
+          let odMaxRaw = 360.0 / max(lightScale, 1e-6);
           let lp0 = p + sunDir * lt;
           let lh0 = fastHeightAboveFloor(lp0.x, lp0.z, h0, invTwoR);
+          var odRaw: f32 = 0.0;
           var exitLight = lh0 >= effTopM && sunElev >= 0.0;
           if (!exitLight) {
             if (lh0 > baseM) {
-              od = sampleDensityWithWeather(
+              odRaw = f32(sampleDensityWithWeather(
                 lp0,
                 lh0,
-                lThreshold,
-                lInvCovRange,
-                lCovScale,
+                lThresholdH,
+                lInvCovRangeH,
+                lCovScaleH,
                 invEffThick,
-                densityScale,
                 detailInLight && CLOUD_DETAIL_LIGHT_STEPS > 0,
-              ) * ls;
-              exitLight = od > 360.0;
+              )) * ls;
+              exitLight = odRaw > odMaxRaw;
             }
             if (!exitLight) {
               let baseSUv = vec2<f32>(
-                p.x * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.x,
-                p.y * CLOUD_SHAPE_INV_PERIOD + cu.noiseOffset.y,
+                cu.noiseOffset.x + dirSUv.x * t,
+                cu.noiseOffset.y + dirSUv.y * t,
               );
               for (var k: i32 = 1; k < lightSteps; k = k + 1) {
                 ls = ls * growth;
@@ -672,23 +688,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (lh >= effTopM && sunElev >= 0.0) {
                   break;
                 }
-                od = od + sampleCoarseLightDensityUv(
+                odRaw = odRaw + f32(sampleCoarseLightDensityUv(
                   baseSUv.x + sunSUv.x * lt,
                   baseSUv.y + sunSUv.y * lt,
                   lh,
                   baseM,
-                  lThreshold,
-                  lInvCovRange,
-                  lCovScale,
+                  lThresholdH,
+                  lInvCovRangeH,
+                  lCovScaleH,
                   invEffThick,
-                  densityScale,
-                ) * ls;
-                if (od > 360.0) {
+                )) * ls;
+                if (odRaw > odMaxRaw) {
                   break;
                 }
               }
             }
           }
+          od = odRaw * lightScale;
         }
         let hfH = cf16(hf);
         let heightAoH = cf16(0.48) + cf16(0.52) * hfH;
@@ -803,9 +819,18 @@ export const CLOUD_MARCH_F16_WGSL = buildCloudMarchWgsl(true);
  * When `useSubgroups` is true (Refs #4798), packs the 4x4 local tile footprint (16 tiles x 2 bits)
  * into a single `u32` register and reduces via `subgroupOr()`, eliminating `var<workgroup> wgTiles`,
  * workgroup atomics, and both `workgroupBarrier()` stalls for any `subgroup_size`.
+ * When `useF16` is true (Refs #4722), runs bounded `[0, 6]` color sanitization, 5-tap cross
+ * variance clamping, and temporal blending in native `f16` (`cvec4`), halving register pressure
+ * on Apple Metal 3 while keeping ray/depth/projection math in `f32`.
  */
-export function buildCloudReprojectWgsl(useSubgroups = false): string {
-  const enableHeader = useSubgroups ? 'enable subgroups;\n' : '';
+export function buildCloudReprojectWgsl(useSubgroups = false, useF16 = false): string {
+  const directives: string[] = [];
+  if (useSubgroups) directives.push('enable subgroups;');
+  if (useF16) directives.push('enable f16;');
+  const enableHeader = directives.length > 0 ? `${directives.join('\n')}\n` : '';
+  const f16Aliases = useF16
+    ? 'alias cf16 = f16;\nalias cvec3 = vec3<f16>;\nalias cvec4 = vec4<f16>;\n'
+    : 'alias cf16 = f32;\nalias cvec3 = vec3<f32>;\nalias cvec4 = vec4<f32>;\n';
   const wgTilesDecl = useSubgroups ? '' : 'var<workgroup> wgTiles: array<atomic<u32>, 16>;\n';
   const entryFn = useSubgroups
     ? /* wgsl */ `
@@ -844,7 +869,7 @@ fn main(
   if (coord.x < qW && coord.y < qH) {
     let res = reprojPixel(coord, qW, qH, activeQRows);
     let outC = res.col;
-    let isCloudy = outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005;
+    let isCloudy = outC.a < cf16(0.9995) || (outC.r + outC.g + outC.b) > cf16(0.0005);
     let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);
     if (sparseEnabled && tileMask != 0u) {
       let px0 = max(0, i32(floor((f32(coord.x) - 0.55) * scaleX)));
@@ -929,7 +954,7 @@ fn main(
   if (coord.x < qW && coord.y < qH) {
     let res = reprojPixel(coord, qW, qH, activeQRows);
     let outC = res.col;
-    let isCloudy = outC.a < 0.9995 || (outC.r + outC.g + outC.b) > 0.0005;
+    let isCloudy = outC.a < cf16(0.9995) || (outC.r + outC.g + outC.b) > cf16(0.0005);
     let tileMask = select(0u, 1u, isCloudy) | select(0u, 2u, !res.pureSky);
     if (sparseEnabled && tileMask != 0u) {
       let px0 = max(0, i32(floor((f32(coord.x) - 0.55) * scaleX)));
@@ -974,7 +999,7 @@ fn main(
   }
 }`;
 
-  return /* wgsl */ `${enableHeader}
+  return /* wgsl */ `${enableHeader}${f16Aliases}
 ${FRAME_UNIFORMS_WGSL}
 ${CLOUD_MATH_WGSL}
 ${CLOUD_PASS_UNIFORMS_WGSL}
@@ -993,37 +1018,42 @@ ${CLOUD_PASS_UNIFORMS_WGSL}
 @group(0) @binding(11) var<storage, read_write> tileCoords: array<u32>;
 
 ${wgTilesDecl}struct ReprojOut {
-  col: vec4<f32>,
+  col: cvec4,
   pureSky: bool,
 };
 
 fn sanitizeCloudRgba(c: vec4<f32>) -> vec4<f32> {
   // Ordered comparisons strip NaN/negative/Inf radiance and default poisoned transmittance to clear sky (1.0).
-  let rgb = min(select(vec3<f32>(0.0), c.rgb, c.rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let rgb = min(select(vec3<f32>(0.0), c.rgb, c.rgb >= vec3<f32>(0.0)), vec3<f32>(100.0));
   let a = select(1.0, clamp(c.a, 0.0, 1.0), c.a >= 0.0);
   return vec4<f32>(rgb, a);
 }
 
+fn sanitizeCloudRgbaH(c: vec4<f32>) -> cvec4 {
+  return cvec4(sanitizeCloudRgba(c));
+}
+
 fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOut {
   if (coord.y >= activeQRows) {
-    let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    textureStore(outColor, coord, c);
+    let c = cvec4(cf16(0.0), cf16(0.0), cf16(0.0), cf16(1.0));
+    textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     textureStore(outDepth, coord, vec4<f32>(0.0, 0.0, 0.0, 0.0));
     return ReprojOut(c, false);
   }
-  let rawC = sanitizeCloudRgba(textureLoad(rawColorTex, coord, 0));
+  // Check rawDepthTex BEFORE loading rawColorTex so occluded/shell-miss pixels skip the rgba16float color load.
   let rawD = textureLoad(rawDepthTex, coord, 0);
   if (rawD.z < 0.5) {
-    let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    textureStore(outColor, coord, c);
+    let c = cvec4(cf16(0.0), cf16(0.0), cf16(0.0), cf16(1.0));
+    textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 0.0, 0.0));
     return ReprojOut(c, false);
   }
+  let rawC = sanitizeCloudRgbaH(textureLoad(rawColorTex, coord, 0));
   let pureSky = rawD.w >= max(cu.range.x, 1000.0) * 0.001 - 0.05;
 
   let maxFrames = max(cu.temporal.x, 1.0);
   if (cu.temporal.y > 0.5 || maxFrames <= 1.0) {
-    textureStore(outColor, coord, rawC);
+    textureStore(outColor, coord, vec4<f32>(rawC));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return ReprojOut(rawC, pureSky);
   }
@@ -1032,14 +1062,14 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
   let clip1 = frame.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
   if (abs(clip1.w) <= 1e-6) {
-    textureStore(outColor, coord, rawC);
+    textureStore(outColor, coord, vec4<f32>(rawC));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return ReprojOut(rawC, pureSky);
   }
   let rawDir = clip1.xyz / clip1.w;
   let dirLen2 = dot(rawDir, rawDir);
   if (dirLen2 <= 1e-12) {
-    textureStore(outColor, coord, rawC);
+    textureStore(outColor, coord, vec4<f32>(rawC));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return ReprojOut(rawC, pureSky);
   }
@@ -1053,7 +1083,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
     prevClip = cu.fallbackPrevViewProj * reprojPos;
   }
   if (prevClip.w <= 0.0) {
-    textureStore(outColor, coord, rawC);
+    textureStore(outColor, coord, vec4<f32>(rawC));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return ReprojOut(rawC, pureSky);
   }
@@ -1062,7 +1092,7 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
     0.5 - (prevClip.y / prevClip.w) * 0.5,
   );
   if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
-    textureStore(outColor, coord, rawC);
+    textureStore(outColor, coord, vec4<f32>(rawC));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return ReprojOut(rawC, pureSky);
   }
@@ -1091,12 +1121,12 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
   let v01 = d01.z > 0.5 && abs(rawEndKm - d01.x) <= histTolKm;
   let v11 = d11.z > 0.5 && abs(rawEndKm - d11.x) <= histTolKm;
 
-  var histC = vec4<f32>(0.0);
+  var histC = cvec4(cf16(0.0));
   var prevAccum: f32 = 0.0;
   var hasHist = false;
 
   if (v00 && v10 && v01 && v11) {
-    histC = sanitizeCloudRgba(textureSampleLevel(histColorTex, clampSampler, prevUv, 0.0));
+    histC = sanitizeCloudRgbaH(textureSampleLevel(histColorTex, clampSampler, prevUv, 0.0));
     prevAccum = min(min(d00.w, d10.w), min(d01.w, d11.w));
     hasHist = true;
   } else {
@@ -1107,60 +1137,70 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
     let wSum = w00 + w10 + w01 + w11;
     if (wSum > 1e-4) {
       let invW = 1.0 / wSum;
-      histC = sanitizeCloudRgba((
-        sanitizeCloudRgba(textureLoad(histColorTex, c00, 0)) * w00 +
-        sanitizeCloudRgba(textureLoad(histColorTex, c10, 0)) * w10 +
-        sanitizeCloudRgba(textureLoad(histColorTex, c01, 0)) * w01 +
-        sanitizeCloudRgba(textureLoad(histColorTex, c11, 0)) * w11
-      ) * invW);
+      var hSum = cvec4(cf16(0.0));
+      if (v00) {
+        hSum = hSum + sanitizeCloudRgbaH(textureLoad(histColorTex, c00, 0)) * cf16(w00);
+      }
+      if (v10) {
+        hSum = hSum + sanitizeCloudRgbaH(textureLoad(histColorTex, c10, 0)) * cf16(w10);
+      }
+      if (v01) {
+        hSum = hSum + sanitizeCloudRgbaH(textureLoad(histColorTex, c01, 0)) * cf16(w01);
+      }
+      if (v11) {
+        hSum = hSum + sanitizeCloudRgbaH(textureLoad(histColorTex, c11, 0)) * cf16(w11);
+      }
+      histC = sanitizeCloudRgbaH(vec4<f32>(hSum) * invW);
       prevAccum = (d00.w * w00 + d10.w * w10 + d01.w * w01 + d11.w * w11) * invW;
       hasHist = true;
     }
   }
 
   if (!hasHist) {
-    textureStore(outColor, coord, rawC);
+    textureStore(outColor, coord, vec4<f32>(rawC));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, 1.0));
     return ReprojOut(rawC, pureSky);
   }
 
   let accum = min(prevAccum + 1.0, maxFrames);
   // Skip the neighborhood clamp on completely empty sky pixels.
-  if (rawC.a >= 0.9995 && histC.a >= 0.9995) {
-    let c = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    textureStore(outColor, coord, c);
+  if (rawC.a >= cf16(0.9995) && histC.a >= cf16(0.9995)) {
+    let c = cvec4(cf16(0.0), cf16(0.0), cf16(0.0), cf16(1.0));
+    textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
     return ReprojOut(c, pureSky);
   }
 
   // Depth-aware 5-tap cross variance clamp (reusing rawC at center) removes drifting-weather trails
   // at 2.25x fewer texture loads than a 3x3 box while preserving temporal jitter smoothing.
+  // Bounded [0, 100] color guarantees 5 * s^2 <= 50000 < 65504 so cvec4 accumulation never overflows f16.
   var m1 = rawC;
   var m2 = rawC * rawC;
-  var count: f32 = 1.0;
+  var count: cf16 = cf16(1.0);
   for (var k: i32 = 0; k < 4; k = k + 1) {
     let dx = select(select(-1, 1, k == 1), 0, k >= 2);
     let dy = select(0, select(-1, 1, k == 3), k >= 2);
     let nc = clamp(coord + vec2<i32>(dx, dy), vec2<i32>(0), maxIdx);
     let nd = textureLoad(rawDepthTex, nc, 0);
     if (nd.z > 0.5 && abs(rawEndKm - nd.x) <= histTolKm) {
-      let s = sanitizeCloudRgba(textureLoad(rawColorTex, nc, 0));
+      let s = sanitizeCloudRgbaH(textureLoad(rawColorTex, nc, 0));
       m1 = m1 + s;
       m2 = m2 + s * s;
-      count = count + 1.0;
+      count = count + cf16(1.0);
     }
   }
-  if (count >= 2.0) {
-    let mean = m1 / count;
-    let variance = max(m2 / count - mean * mean, vec4<f32>(0.0));
-    let sigma = sqrt(variance) * 1.75;
+  if (count >= cf16(2.0)) {
+    let invCount = cf16(1.0) / count;
+    let mean = m1 * invCount;
+    let variance = max(m2 * invCount - mean * mean, cvec4(cf16(0.0)));
+    let sigma = sqrt(variance) * cf16(1.75);
     histC = clamp(histC, mean - sigma, mean + sigma);
   }
 
-  let alpha = 1.0 / accum;
+  let alpha = cf16(1.0 / accum);
   let blended = mix(histC, rawC, alpha);
-  let outC = sanitizeCloudRgba(blended);
-  textureStore(outColor, coord, outC);
+  let outC = sanitizeCloudRgbaH(vec4<f32>(blended));
+  textureStore(outColor, coord, vec4<f32>(outC));
   textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 1.0, accum));
   return ReprojOut(outC, pureSky);
 }
@@ -1168,8 +1208,10 @@ ${entryFn}
 `;
 }
 
-export const CLOUD_REPROJECT_WGSL = buildCloudReprojectWgsl(false);
-export const CLOUD_REPROJECT_SUBGROUP_WGSL = buildCloudReprojectWgsl(true);
+export const CLOUD_REPROJECT_WGSL = buildCloudReprojectWgsl(false, false);
+export const CLOUD_REPROJECT_SUBGROUP_WGSL = buildCloudReprojectWgsl(true, false);
+export const CLOUD_REPROJECT_F16_WGSL = buildCloudReprojectWgsl(false, true);
+export const CLOUD_REPROJECT_SUBGROUP_F16_WGSL = buildCloudReprojectWgsl(true, true);
 
 function buildCloudCompositeWgsl(useF16: boolean): string {
   const f16Header = useF16
@@ -1426,6 +1468,14 @@ export interface CloudsPassOptions {
  * Steady-state `encode(ctx)` performs zero heap allocations once quarter-res targets match.
  */
 export class CloudsPass implements FrameHookPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'clouds';
   readonly order = PASS_ORDER.clouds;
   readonly layer: CloudLayer;
@@ -1493,8 +1543,7 @@ export class CloudsPass implements FrameHookPass {
     shapeOffsetV: 0,
     typeModStrength: 1,
   };
-  readonly #marchPassDesc: GPUComputePassDescriptor = { label: 'clouds march' };
-  readonly #reprojPassDesc: GPUComputePassDescriptor = { label: 'clouds reproject' };
+  readonly #computePassDesc: GPUComputePassDescriptor = { label: 'clouds compute' };
   #lastPriorShadowCpuMs = 0;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
@@ -1516,6 +1565,7 @@ export class CloudsPass implements FrameHookPass {
   readonly #marchSpecFailedMask = new Uint16Array(4);
   readonly #pendingSpecPromises = new Set<Promise<void>>();
   #usingF16 = false;
+  #usingF16Reproj = false;
   #usingSubgroupReproj = false;
   #lastUploadedBytes = 0;
   readonly #lastUploadedUniforms = new Float32Array(PASS_UNIFORM_FLOATS);
@@ -1637,6 +1687,11 @@ export class CloudsPass implements FrameHookPass {
   /** Alias of `usingF16` matching the shared render-pass f16 diagnostic contract. */
   get lastUsedF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when the quarter-res reprojection pass compiled with hardware `shader-f16` (#5293). */
+  get usingF16Reproj(): boolean {
+    return this.#usingF16Reproj;
   }
 
   /** True when the quarter-res reprojection pass uses the zero-barrier subgroup tile classifier (#4798). */
@@ -1909,32 +1964,54 @@ export class CloudsPass implements FrameHookPass {
 
     const wantsF16 = device.features?.has('shader-f16') === true;
     const wantsSubgroupReproj = deviceHasSubgroups(device);
-    const compileReprojPipeline = async (): Promise<{
+    const compileReprojPipeline = async (
+      f16: boolean,
+    ): Promise<{
       usedSubgroups: boolean;
+      usedF16: boolean;
       pipeline: GPUComputePipeline;
     }> => {
-      const build = (useSubgroups: boolean) => {
-        const mod = device.createShaderModule({
-          label: useSubgroups ? 'clouds reproject.subgroups' : 'clouds reproject',
-          code: useSubgroups ? CLOUD_REPROJECT_SUBGROUP_WGSL : CLOUD_REPROJECT_WGSL,
-        });
+      const build = (useSubgroups: boolean, useHalf: boolean) => {
+        const labelBase = useSubgroups ? 'clouds reproject.subgroups' : 'clouds reproject';
+        const label = useHalf ? `${labelBase} (f16)` : labelBase;
+        const code = useSubgroups
+          ? useHalf
+            ? CLOUD_REPROJECT_SUBGROUP_F16_WGSL
+            : CLOUD_REPROJECT_SUBGROUP_WGSL
+          : useHalf
+            ? CLOUD_REPROJECT_F16_WGSL
+            : CLOUD_REPROJECT_WGSL;
+        const mod = device.createShaderModule({ label, code });
         return device.createComputePipelineAsync({
-          label: useSubgroups ? 'clouds reproject.subgroups' : 'clouds reproject',
+          label,
           layout: reprojPipeLayout,
           compute: { module: mod, entryPoint: 'main' },
         });
       };
-      if (!wantsSubgroupReproj) {
-        return { usedSubgroups: false, pipeline: await build(false) };
+      if (wantsSubgroupReproj) {
+        if (f16) {
+          try {
+            return { usedSubgroups: true, usedF16: true, pipeline: await build(true, true) };
+          } catch (err) {
+            if (gen !== this.#initGen) throw err;
+          }
+        }
+        try {
+          return { usedSubgroups: true, usedF16: false, pipeline: await build(true, false) };
+        } catch (err) {
+          if (gen !== this.#initGen) throw err;
+        }
       }
-      try {
-        return { usedSubgroups: true, pipeline: await build(true) };
-      } catch (err) {
-        if (gen !== this.#initGen) throw err;
-        return { usedSubgroups: false, pipeline: await build(false) };
+      if (f16) {
+        try {
+          return { usedSubgroups: false, usedF16: true, pipeline: await build(false, true) };
+        } catch (err) {
+          if (gen !== this.#initGen) throw err;
+        }
       }
+      return { usedSubgroups: false, usedF16: false, pipeline: await build(false, false) };
     };
-    const reprojPipePromise = compileReprojPipeline();
+    const reprojPipePromise = compileReprojPipeline(wantsF16);
     let useF16 = wantsF16;
     let compiled: Awaited<ReturnType<typeof compileVariantPipelines>>;
     try {
@@ -2053,6 +2130,7 @@ export class CloudsPass implements FrameHookPass {
     this.#marchMod = marchMod;
     this.#compMod = compMod;
     this.#usingF16 = useF16;
+    this.#usingF16Reproj = reprojRes.usedF16;
     this.#usingSubgroupReproj = reprojRes.usedSubgroups;
     this.#lastUploadedBytes = 0;
     this.#hasUploadedUniforms = false;
@@ -2539,7 +2617,14 @@ export class CloudsPass implements FrameHookPass {
         sunDir[2] = 1;
       }
     } else {
-      lightAtInto(ring, camAbsSM, camUM, Number.isFinite(timeS) ? timeS : 0, this.#lightSample);
+      frameLightAtInto(
+        ring,
+        camAbsSM,
+        camUM,
+        Number.isFinite(timeS) ? timeS : 0,
+        this.#lightSample,
+        this.#cylinderSources,
+      );
       sunDir[0] = this.#lightSample.sunDirLocal[0];
       sunDir[1] = this.#lightSample.sunDirLocal[1];
       sunDir[2] = this.#lightSample.sunDirLocal[2];
@@ -3112,30 +3197,10 @@ export class CloudsPass implements FrameHookPass {
     const marchRows = activeQRows === 0 ? 0 : Math.min(this.#qH, activeQRows + 1);
     const marchWgY = marchRows === 0 ? 0 : Math.ceil(marchRows / 2);
 
-    // 4. Quarter-resolution volumetric march.
-    if (marchWgY > 0) {
-      const marchPipe = this.#resolveMarchPipe(
-        device,
-        marchPipes,
-        level,
-        preset,
-        tier,
-        this.#resolveCpuSunActive(),
-        this.detailEnabled,
-        horizon.horizonDissolve > 0,
-      );
-      const marchPass = ctx.encoder.beginComputePass(this.#marchPassDesc);
-      try {
-        marchPass.setPipeline(marchPipe);
-        marchPass.setBindGroup(0, this.#marchBg as GPUBindGroup);
-        marchPass.setBindGroup(1, atmoBg);
-        marchPass.dispatchWorkgroups(marchWgX, marchWgY, 1);
-      } finally {
-        marchPass.end();
-      }
-    }
-
-    // 5. Quarter-resolution temporal reprojection and sparse 32x32 cloudy-tile classification.
+    // 4-5. Quarter-resolution volumetric march + temporal reprojection and sparse 32x32 tile
+    // classification fused into one shared GPUComputePassEncoder (eliminates a Metal compute
+    // command-encoder boundary + flush every frame; clearBuffer runs beforehand since march does
+    // not bind tileFlagsBuf or indirectArgsBuf).
     const readIdx = this.#histRead as 0 | 1;
     const writeIdx: 0 | 1 = readIdx === 0 ? 1 : 0;
     const reprojRows = Math.min(this.#qH, Math.max(activeQRows, this.#histWrittenMaxQY[writeIdx]));
@@ -3144,14 +3209,35 @@ export class CloudsPass implements FrameHookPass {
       ctx.encoder.clearBuffer(this.#tileFlagsBuf as GPUBuffer, 0, this.#tileFlagsBytes);
       ctx.encoder.clearBuffer(this.#indirectArgsBuf as GPUBuffer, 4, 4);
     }
-    if (reprojWgY > 0) {
-      const reprojPass = ctx.encoder.beginComputePass(this.#reprojPassDesc);
+    if (marchWgY > 0 || reprojWgY > 0) {
+      const marchPipe =
+        marchWgY > 0
+          ? this.#resolveMarchPipe(
+              device,
+              marchPipes,
+              level,
+              preset,
+              tier,
+              this.#resolveCpuSunActive(),
+              this.detailEnabled,
+              horizon.horizonDissolve > 0,
+            )
+          : null;
+      const computePass = ctx.encoder.beginComputePass(this.#computePassDesc);
       try {
-        reprojPass.setPipeline(reprojPipe);
-        reprojPass.setBindGroup(0, (this.#reprojBgs as [GPUBindGroup, GPUBindGroup])[readIdx]);
-        reprojPass.dispatchWorkgroups(wgX, reprojWgY, 1);
+        if (marchPipe) {
+          computePass.setPipeline(marchPipe);
+          computePass.setBindGroup(0, this.#marchBg as GPUBindGroup);
+          computePass.setBindGroup(1, atmoBg);
+          computePass.dispatchWorkgroups(marchWgX, marchWgY, 1);
+        }
+        if (reprojWgY > 0) {
+          computePass.setPipeline(reprojPipe);
+          computePass.setBindGroup(0, (this.#reprojBgs as [GPUBindGroup, GPUBindGroup])[readIdx]);
+          computePass.dispatchWorkgroups(wgX, reprojWgY, 1);
+        }
       } finally {
-        reprojPass.end();
+        computePass.end();
       }
     }
     this.#histWrittenMaxQY[writeIdx] = activeQRows;
@@ -3322,6 +3408,7 @@ export class CloudsPass implements FrameHookPass {
     this.#marchSpecFailedMask.fill(0);
     this.#pendingSpecPromises.clear();
     this.#usingF16 = false;
+    this.#usingF16Reproj = false;
     this.#usingSubgroupReproj = false;
     this.#lastUploadedBytes = 0;
     this.#hasUploadedUniforms = false;

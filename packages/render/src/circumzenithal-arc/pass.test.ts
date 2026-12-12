@@ -217,7 +217,18 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
     const peakOvr = { sunElevRad: 0.384, sunAzRad: 0 };
 
     expect(
-      packCircumzenithalArcInto(cylinderRing(), view, 0, 1920, 1080, false, peakOvr, scratch, out),
+      packCircumzenithalArcInto(
+        cylinderRing(),
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        peakOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
     expect(
@@ -231,6 +242,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
         peakOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
@@ -245,6 +257,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
         peakOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -259,6 +272,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.05, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'low-sun' });
 
@@ -273,6 +287,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.6, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'high-sun' });
 
@@ -288,11 +303,23 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
         peakOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'away-from-zenith' });
 
     expect(
-      packCircumzenithalArcInto(openDayRing(), view, 0, 0, 1080, false, peakOvr, scratch, out),
+      packCircumzenithalArcInto(
+        openDayRing(),
+        view,
+        0,
+        0,
+        1080,
+        false,
+        peakOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'zero-viewport' });
 
     expect(
@@ -306,6 +333,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.384, sunAzRad: 0, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -334,6 +362,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.384, sunAzRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
@@ -358,6 +387,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.384, sunAzRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(frozen.active).toBe(true);
     expect(out[16]).toBe(0);
@@ -462,6 +492,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
           override,
           scratch,
           out,
+          false,
         );
       }
     });
@@ -617,6 +648,7 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.384, sunAzRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(res).toBe(scratch.result);
     expect(res.active).toBe(true);

@@ -18,6 +18,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { createUpperSpritesScratch, packUpperSpritesInto } from './model.ts';
 import {
@@ -70,6 +71,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class UpperSpritesPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'upper-sprites';
   readonly order = UPPER_SPRITES_PASS_ORDER;
 
@@ -135,9 +144,9 @@ export class UpperSpritesPass implements RenderPass {
   }
 
   async init(device: GPUDevice): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#destroyed = false;
-    this.#device = null;
+    this.#device = device;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
     this.#layout = null;
@@ -146,7 +155,20 @@ export class UpperSpritesPass implements RenderPass {
     this.#boundDepthView = null;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
+    this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#destroyed || this.#pipeline !== null;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const wantsF16 = device.features?.has('shader-f16') === true;
@@ -185,7 +207,7 @@ export class UpperSpritesPass implements RenderPass {
           try {
             return await device.createRenderPipelineAsync(desc);
           } catch (asyncErr) {
-            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (isStale()) throw asyncErr;
             if (typeof device.createRenderPipeline === 'function') {
               return device.createRenderPipeline(desc);
             }
@@ -202,28 +224,28 @@ export class UpperSpritesPass implements RenderPass {
           label: enableF16 ? 'upper-sprites-f16' : 'upper-sprites-f32',
           code: enableF16 ? UPPER_SPRITES_SHADER_F16_WGSL : UPPER_SPRITES_SHADER_WGSL,
         });
-        const depthless = await createPipe({
-          label: 'upper-sprites',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 0 } },
-          fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-        });
-        if (this.#initToken !== token || this.#destroyed) return null;
-
-        const readOnlyDepth = await createPipe({
-          label: 'upper-sprites (ro-depth)',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 1 } },
-          fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: false,
-            depthCompare: 'greater-equal',
-          },
-        });
-        if (this.#initToken !== token || this.#destroyed) return null;
+        const [depthless, readOnlyDepth] = await Promise.all([
+          createPipe({
+            label: 'upper-sprites',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 0 } },
+            fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+          }),
+          createPipe({
+            label: 'upper-sprites (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 1 } },
+            fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        ]);
+        if (isStale()) return null;
         return { depthless, readOnlyDepth };
       };
 
@@ -232,11 +254,11 @@ export class UpperSpritesPass implements RenderPass {
       try {
         built = await buildPipelines(hasF16);
       } catch (err) {
-        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        if (!hasF16 || isStale()) throw err;
         hasF16 = false;
         built = await buildPipelines(false);
       }
-      if (!built || this.#initToken !== token || this.#destroyed) {
+      if (!built || isStale()) {
         return;
       }
 
@@ -245,12 +267,11 @@ export class UpperSpritesPass implements RenderPass {
         size: UPPER_SPRITES_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (isStale()) {
         safeDestroy(paramsBuffer);
         return;
       }
 
-      this.#device = device;
       this.#layout = layout;
       this.#pipeline = built.depthless;
       this.#readOnlyDepthPipeline = built.readOnlyDepth;
@@ -260,10 +281,105 @@ export class UpperSpritesPass implements RenderPass {
       this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#destroyed && !this.#pipeline) {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#paramsBuffer) return true;
+    if (this.#destroyed) return false;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const wantsF16 = device.features?.has('shader-f16') === true;
+      const layout = device.createBindGroupLayout({
+        label: 'upper-sprites',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const fragTargets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const buildSync = (enableF16: boolean) => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'upper-sprites-f16' : 'upper-sprites-f32',
+          code: enableF16 ? UPPER_SPRITES_SHADER_F16_WGSL : UPPER_SPRITES_SHADER_WGSL,
+        });
+        return {
+          depthless: device.createRenderPipeline({
+            label: 'upper-sprites',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 0 } },
+            fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+          }),
+          readOnlyDepth: device.createRenderPipeline({
+            label: 'upper-sprites (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { US_HW_DEPTH: 1 } },
+            fragment: { module, entryPoint: 'fs_main', targets: fragTargets },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        };
+      };
+      let hasF16 = wantsF16;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline };
+      try {
+        built = buildSync(hasF16);
+      } catch {
+        if (!hasF16) return false;
+        hasF16 = false;
+        built = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'upper-sprites-uniforms',
+        size: UPPER_SPRITES_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
+      this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#usingF16 = hasF16;
+      this.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
@@ -277,26 +393,18 @@ export class UpperSpritesPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
-    const sharedPipe = pipeline
-      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
-      : null;
-    const isCoalesced = Boolean(shared?.encoder && sharedPipe);
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !paramsBuffer ||
-      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      (!isCoalesced && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
+      (!canCoalesce && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       this.lastHabitatMode = null;
@@ -324,6 +432,7 @@ export class UpperSpritesPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
       this.#scratch.result,
     );
     this.lastHabitatMode = packed.mode;
@@ -331,6 +440,23 @@ export class UpperSpritesPass implements RenderPass {
     this.lastSunElevRad = packed.sunElevRad;
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    if (!pipeline || !paramsBuffer || !this.#layout) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const isCoalesced = Boolean(shared?.encoder && sharedPipe);
+    if (!isCoalesced && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function')) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

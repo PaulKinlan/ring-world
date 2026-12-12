@@ -12,9 +12,11 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import icebergDriftBodyWgsl from './iceberg-drift.wgsl?raw';
@@ -93,6 +95,14 @@ export interface IcebergDriftDebugOverride {
 }
 
 export class IcebergDriftPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'iceberg-drift';
   readonly order = ICEBERG_DRIFT_PASS_ORDER;
 
@@ -217,14 +227,26 @@ export class IcebergDriftPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#ring = ring;
     this.#cache.invalidate();
     this.#destroyResources();
     this.#device = device;
     this.#hasUploadedUniforms = false;
     this.#lastUploadedInstanceCount = -1;
+    this.#stats.lastSkipReason = 'ok';
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#pipeline !== null;
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
@@ -294,6 +316,7 @@ export class IcebergDriftPass implements RenderPass {
           try {
             return await device.createRenderPipelineAsync(desc);
           } catch (asyncErr) {
+            if (isStale()) throw asyncErr;
             if (typeof device.createRenderPipeline === 'function') {
               return device.createRenderPipeline(desc);
             }
@@ -308,11 +331,11 @@ export class IcebergDriftPass implements RenderPass {
       try {
         pipeline = await compilePipeline(wantsF16);
       } catch (err) {
-        if (!wantsF16 || token !== this.#initToken) throw err;
+        if (!wantsF16 || isStale()) throw err;
         usedF16 = false;
         pipeline = await compilePipeline(false);
       }
-      if (token !== this.#initToken) return;
+      if (isStale()) return;
 
       uniformBuffer = device.createBuffer({
         label: 'iceberg-drift.uniforms',
@@ -325,7 +348,7 @@ export class IcebergDriftPass implements RenderPass {
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
-      if (token !== this.#initToken) {
+      if (isStale()) {
         safeDestroy(uniformBuffer);
         safeDestroy(storageBuffer);
         return;
@@ -342,7 +365,7 @@ export class IcebergDriftPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      if (token === this.#initToken) {
+      if (token === this.#initToken && !this.#pipeline) {
         this.#destroyResources();
         this.#device = null;
         this.#usedF16 = false;
@@ -351,6 +374,100 @@ export class IcebergDriftPass implements RenderPass {
         this.#stats.lastUploadedBytes = 0;
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#uniformBuffer && this.#storageBuffer) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    let storageBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'iceberg-drift.bgl',
+        entries: [
+          { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'iceberg-drift.layout',
+        bindGroupLayouts: [layout],
+      });
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: 'iceberg-drift.shader',
+          code: buildIcebergDriftShaderWgsl(f16),
+        });
+        return device.createRenderPipeline({
+          label: 'iceberg-drift.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+      };
+      let usedF16 = device.features?.has('shader-f16') === true;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(usedF16);
+      } catch {
+        if (!usedF16) return false;
+        usedF16 = false;
+        pipeline = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'iceberg-drift.uniforms',
+        size: ICEBERG_DRIFT_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      storageBuffer = device.createBuffer({
+        label: 'iceberg-drift.instances',
+        size: ICEBERG_DRIFT_MAX_COUNT * ICEBERG_DRIFT_INSTANCE_BYTES,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#usedF16 = usedF16;
+      this.#stats.usedF16 = usedF16;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstanceCount = -1;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      safeDestroy(storageBuffer);
+      return false;
     }
   }
 
@@ -373,19 +490,7 @@ export class IcebergDriftPass implements RenderPass {
         typeof ctx.encoder.beginRenderPass === 'function',
     );
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const uniformBuf = this.#uniformBuffer;
-    const storageBuf = this.#storageBuffer;
-    if (
-      !device ||
-      !pipeline ||
-      !uniformBuf ||
-      !storageBuf ||
-      !this.#layout ||
-      !ctx?.view ||
-      !ctx.frameUniforms ||
-      (!canCoalesce && !hasStandalone)
-    ) {
+    if (!device || !ctx?.view || !ctx.frameUniforms || (!canCoalesce && !hasStandalone)) {
       this.#recordSkip('uninitialized');
       return;
     }
@@ -431,6 +536,18 @@ export class IcebergDriftPass implements RenderPass {
       return;
     }
 
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const uniformBuf = this.#uniformBuffer;
+    const storageBuf = this.#storageBuffer;
+    if (!pipeline || !uniformBuf || !storageBuf || !this.#layout) {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+
     let sunX = 0.6;
     let sunY = 0.25;
     let sunZ = 0.76;
@@ -450,7 +567,14 @@ export class IcebergDriftPass implements RenderPass {
       const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
       const safeAbsS = wrapIcebergDriftAbsS(ctx.view, ring.circumferenceM);
       const safeU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
-      lightAtInto(ring, safeAbsS, safeU, safeViewTime, this.#lightSample);
+      frameLightAtInto(
+        ring,
+        safeAbsS,
+        safeU,
+        safeViewTime,
+        this.#lightSample,
+        this.#cylinderSources,
+      );
       if (this.#sunDirOverride !== null) {
         sunX = this.#sunDirOverride[0];
         sunY = this.#sunDirOverride[1];

@@ -18,9 +18,9 @@ import {
   type ArtificialSegmentMasks,
   artificialSegmentMasksInto,
   createLightSample,
-  lightAtInto,
 } from '@arcward/light';
 import { ringFraction } from '../frame/view.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
 
 /** Seam margin keeping arch beacons off O'Neill Option B glass window borders. */
@@ -471,6 +471,7 @@ function evaluateRimVentsInto(
   maxCount: number,
   condGain: number,
   pools: SignalPools,
+  cylinderSources: boolean,
 ): number {
   const atmosDensity =
     typeof ring.atmosphere?.density === 'number' && Number.isFinite(ring.atmosphere.density)
@@ -520,12 +521,13 @@ function evaluateRimVentsInto(
     // Sample sunlight at the true world coordinates of the rim breach so escaping gas gleams in sun.
     let safeSkyLight = 0;
     try {
-      const siteLight = lightAtInto(
+      const siteLight = frameLightAtInto(
         ring,
         sNorm * ring.circumferenceM,
         sideSign * halfW,
         timeS,
         pools._siteLight,
+        cylinderSources,
       );
       if (Number.isFinite(siteLight?.skyLight)) safeSkyLight = siteLight.skyLight;
     } catch {
@@ -580,6 +582,7 @@ function evaluateArchBeaconsInto(
   maxCount: number,
   condGain: number,
   pools: SignalPools,
+  cylinderSources: boolean,
 ): number {
   if (maxCount <= 0) return 0;
   const halfW = 0.5 * ring.widthM;
@@ -611,12 +614,13 @@ function evaluateArchBeaconsInto(
 
     let safeSunVis = 0;
     try {
-      const siteLight = lightAtInto(
+      const siteLight = frameLightAtInto(
         ring,
         sNorm * ring.circumferenceM,
         uNorm * halfW,
         timeS,
         pools._siteLight,
+        cylinderSources,
       );
       if (Number.isFinite(siteLight?.sunVisible)) safeSunVis = siteLight.sunVisible;
     } catch {
@@ -749,6 +753,7 @@ export function evaluateSignalsInto(
   h: number,
   timeS: number,
   pools: SignalPools,
+  cylinderSources: boolean,
   conditionOverride?: Condition,
 ): number {
   if (!pools) return 0;
@@ -795,12 +800,13 @@ export function evaluateSignalsInto(
   const camUClamped = clamp(u, -halfW, halfW);
   let camSunVisible = 0;
   try {
-    const camLight = lightAtInto(
+    const camLight = frameLightAtInto(
       ring,
       camSNorm * ring.circumferenceM,
       camUClamped,
       timeS,
       pools._camLight,
+      cylinderSources,
     );
     if (Number.isFinite(camLight?.sunVisible)) camSunVisible = camLight.sunVisible;
   } catch {
@@ -831,6 +837,7 @@ export function evaluateSignalsInto(
     counts.vents,
     counts.gain,
     pools,
+    cylinderSources,
   );
   const bCount = evaluateArchBeaconsInto(
     ring,
@@ -843,6 +850,7 @@ export function evaluateSignalsInto(
     counts.beacons,
     counts.gain,
     pools,
+    cylinderSources,
   );
   const fCount = evaluateFaultArcsInto(
     ring,

@@ -1,8 +1,9 @@
 // Pure CPU fast-skip gates, conservative solar-cone frustum check, analytic O(1) O'Neill Option B
 // barrel window mask, left-handed Arcward camera basis, and uniform packing for `?flags=eclipse-corona`.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   ECLIPSE_CORONA_MAX_HDR,
@@ -257,6 +258,7 @@ export function packEclipseCoronaInto(
   override: EclipseCoronaDebugOverride | null,
   scratch: EclipseCoronaScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut?: MutableEclipseCoronaPackResult,
 ): EclipseCoronaPackResult {
   if (!ring || typeof ring !== 'object') {
@@ -297,7 +299,7 @@ export function packEclipseCoronaInto(
 
   const safeLightTimeS = finiteOr(lightTimeS, 0);
   const camAbsS = wrapEclipseCoronaAbsS(view, ring.circumferenceM);
-  lightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light, cylinderSources);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);

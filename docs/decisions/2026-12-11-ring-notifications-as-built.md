@@ -1,8 +1,8 @@
 # Ring notifications: what the server takes, sends and refuses
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
-- Decided by: proposed by Claude Code (Fable 5.2) while building `collector-push-schedule` (#4906) and `web-ring-alerts` (#4907); waits for Paul
+- Decided by: Paul, 2026-12-12 09:13 UTC, on a card in the thread "Build ring notifications" (option "Accept as built"); proposed by Claude Code (Fable 5.2) while building `collector-push-schedule` (#4906) and `web-ring-alerts` (#4907)
 
 ## Context
 

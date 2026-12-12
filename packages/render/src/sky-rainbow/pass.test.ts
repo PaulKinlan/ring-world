@@ -212,6 +212,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: sunBehind, sunVisible: 1 },
       res,
+      false,
     );
     expect(ok.skip).toBe(false);
     expect(ok.reason).toBe('ok');
@@ -238,6 +239,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: sunBehind, sunVisible: 1 },
       res,
+      false,
     );
     expect(frozen.skip).toBe(false);
     expect(out[11]).toBe(0);
@@ -255,6 +257,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: sunBehind, sunVisible: 1 },
       res,
+      false,
     );
     expect(away.skip).toBe(true);
     expect(away.reason).toBe('away-from-antisolar');
@@ -271,6 +274,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: [-Math.cos(0.85), 0, Math.sin(0.85)], sunVisible: 1 },
       res,
+      false,
     );
     expect(highSun.skip).toBe(true);
     expect(highSun.reason).toBe('high-sun');
@@ -287,6 +291,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: [-1, 0, -0.05], sunVisible: 0 },
       res,
+      false,
     );
     expect(night.skip).toBe(true);
     expect(night.reason).toBe('night');
@@ -297,6 +302,8 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     const { device, writeBuffer, createShaderModule } = makeMockDevice(true);
     const pass = new SkyRainbowPass();
     await pass.init(device, ring);
+    expect(createShaderModule).not.toHaveBeenCalled();
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(true);
     expect(createShaderModule.mock.calls[0]?.[0]?.code).toContain('enable f16;');
 
@@ -375,6 +382,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     } = makeMockDevice(false);
     const pass = new SkyRainbowPass();
     await pass.init(f32Dev, ring);
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(false);
     expect(createShaderModule.mock.calls[0]?.[0]?.code).toBe(SKY_RAINBOW_SHADER_WGSL);
     const bglEntries = createBindGroupLayout.mock.calls[0]?.[0]?.entries as Array<{
@@ -508,6 +516,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(out[11]).toBeCloseTo(3584.75, 2);
@@ -526,6 +535,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
 
     const pass = new SkyRainbowPass();
     await pass.init(fallbackDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(false);
     expect(pass.usingF16).toBe(false);
     pass.setDebugOverride({ sunDir, sunVisible: 1 });

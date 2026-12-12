@@ -119,6 +119,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: -0.35, antiSunDir: antiAim },
       scratch,
       out,
+      false,
     );
     expect(active.active).toBe(true);
     expect(active.reason).toBe('active');
@@ -138,6 +139,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: 0.05, sunVisible: 0, skyLight: 0.02, antiSunDir: antiAim },
       scratch,
       out,
+      false,
     );
     expect(eclipse.active).toBe(true);
     expect(eclipse.reason).toBe('active');
@@ -153,6 +155,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: -0.35, antiSunDir: antiAim },
       scratch,
       out,
+      false,
     );
     const dense = packGegenscheinInto(
       openRingSpec({ atmosphere: { ...openRingSpec().atmosphere, density: 1.8 } }),
@@ -164,6 +167,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: -0.35, antiSunDir: antiAim },
       scratch,
       out,
+      false,
     );
     expect(airless.active).toBe(true);
     expect(dense.active).toBe(true);
@@ -172,9 +176,9 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
     expect(gegenscheinClarityForDensity(0)).toBeCloseTo(1, 5);
 
     // 4. All strict 0-draw skips
-    expect(packGegenscheinInto(null, view, 100, 1920, 1080, false, null, scratch, out).reason).toBe(
-      'uninitialized',
-    );
+    expect(
+      packGegenscheinInto(null, view, 100, 1920, 1080, false, null, scratch, out, false).reason,
+    ).toBe('uninitialized');
     expect(
       packGegenscheinInto(
         optionARingSpec(),
@@ -186,6 +190,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
         { sunElevRad: -0.35, antiSunDir: antiAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('option-a');
     expect(
@@ -199,6 +204,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
         { sunElevRad: -0.35, antiSunDir: antiAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(
@@ -212,6 +218,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
         { sunElevRad: GEGENSCHEIN_MAX_SUN_ELEV_RAD + 0.05, sunVisible: 0.9, skyLight: 0.8 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('daylight');
     expect(
@@ -225,6 +232,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
         { sunElevRad: -0.35, antiSunDir: antiAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('away');
     expect(
@@ -238,6 +246,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
         { sunElevRad: -0.35, antiSunDir: antiAim, strength: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('disabled');
     expect(
@@ -251,6 +260,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
         { sunElevRad: -0.35, antiSunDir: antiAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('zero-viewport');
     expect(
@@ -264,6 +274,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
         { sunElevRad: -0.35, antiSunDir: antiAim },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('invalid-view');
 
@@ -288,6 +299,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: -0.35, antiSunDir: antiAim },
       scratch,
       out6,
+      false,
     );
     const r3 = packGegenscheinInto(
       optionBRingSpec(3),
@@ -299,6 +311,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: -0.35, antiSunDir: antiAim },
       scratch,
       out3,
+      false,
     );
     expect(r6.active).toBe(true);
     expect(r6.mode).toBe('oneill-option-b');
@@ -330,6 +343,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: -0.35, antiSunDir: antiAim, timeS: 10 },
       scratch,
       u1,
+      false,
     );
     packGegenscheinInto(
       ring,
@@ -341,6 +355,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: -0.35, antiSunDir: antiAim, timeS: 987.65 },
       scratch,
       u2,
+      false,
     );
 
     expect(u1[19]).toBe(0); // animPhase locked to 0
@@ -368,6 +383,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
       { sunElevRad: -0.35, antiSunDir: antiAim, timeS: 10 },
       scratch,
       u1,
+      false,
     );
     expect(rDef.active).toBe(true);
     expect(rDef.mode).toBe('oneill-option-b');
@@ -421,6 +437,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
         { sunElevRad: -0.35, antiSunDir: antiAim },
         scratch,
         out,
+        false,
       );
     });
     // Real budget: <= 0.05 ms; CI 10x cap: 0.50 ms.
@@ -503,6 +520,8 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
 
     const pass = createGegenscheinPass();
     await pass.init(device);
+    expect(pipeDescs).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(pass.lastUsedF16).toBe(true);
     expect(bglEntries).toHaveLength(1);
@@ -530,6 +549,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
     } as unknown as GPUDevice;
     const fbPass = createGegenscheinPass();
     await fbPass.init(fbDevice);
+    await fbPass.warmupGpu();
     expect(fbPass.usingF16).toBe(false);
     expect(fbPass.lastUsedF16).toBe(false);
     expect(fbCodes).toHaveLength(2);
@@ -625,10 +645,14 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
 
     deferAsync = true;
     const countBeforeAbort = pipeDescs.length;
-    const pAbort = pass.init(device);
+    await pass.init(device);
+    expect(pipeDescs.length).toBe(countBeforeAbort);
+    const pAbort = pass.warmupGpu();
     pass.destroy();
-    pendingResolves.shift()?.({ label: 'stale' } as unknown as GPURenderPipeline);
+    while (pendingResolves.length > 0) {
+      pendingResolves.shift()?.({ label: 'stale' } as unknown as GPURenderPipeline);
+    }
     await pAbort;
-    expect(pipeDescs.length).toBe(countBeforeAbort + 1);
+    expect(pass.usingF16).toBe(false);
   });
 });

@@ -18,6 +18,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import gegenscheinBodyWgsl from './gegenschein.wgsl?raw';
 import {
@@ -82,6 +83,14 @@ async function createRenderPipelineCompat(
 }
 
 export class GegenscheinPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'gegenschein';
   readonly order = GEGENSCHEIN_PASS_ORDER;
 
@@ -157,9 +166,9 @@ export class GegenscheinPass implements RenderPass {
   }
 
   async init(device: GPUDevice): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#destroyed = false;
-    this.#device = null;
+    this.#device = device;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
     this.#layout = null;
@@ -168,7 +177,21 @@ export class GegenscheinPass implements RenderPass {
     this.#boundDepthView = null;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.#hasUploadedUniforms = false;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#destroyed || this.#pipeline !== null;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       let useF16 = device.features?.has('shader-f16') === true;
@@ -211,30 +234,28 @@ export class GegenscheinPass implements RenderPass {
           label: f16 ? 'gegenschein-f16' : 'gegenschein-f32',
           code: f16 ? GEGENSCHEIN_SHADER_F16_WGSL : GEGENSCHEIN_SHADER_WGSL,
         });
-        const depthless = await createRenderPipelineCompat(device, {
-          label: 'gegenschein',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 0 } },
-          fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 0 }, targets },
-          primitive,
-        });
-        if (this.#initToken !== token || this.#destroyed) {
-          return null;
-        }
-
-        const readOnlyDepth = await createRenderPipelineCompat(device, {
-          label: 'gegenschein (ro-depth)',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 1 } },
-          fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 1 }, targets },
-          primitive,
-          depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: false,
-            depthCompare: 'greater-equal',
-          },
-        });
-        if (this.#initToken !== token || this.#destroyed) {
+        const [depthless, readOnlyDepth] = await Promise.all([
+          createRenderPipelineCompat(device, {
+            label: 'gegenschein',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 0 } },
+            fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 0 }, targets },
+            primitive,
+          }),
+          createRenderPipelineCompat(device, {
+            label: 'gegenschein (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 1 } },
+            fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 1 }, targets },
+            primitive,
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        ]);
+        if (isStale()) {
           return null;
         }
         return { depthless, readOnlyDepth };
@@ -244,13 +265,13 @@ export class GegenscheinPass implements RenderPass {
       try {
         built = await buildPipelines(useF16);
       } catch (err) {
-        if (!useF16 || this.#initToken !== token || this.#destroyed) {
+        if (!useF16 || isStale()) {
           throw err;
         }
         useF16 = false;
         built = await buildPipelines(false);
       }
-      if (!built || this.#initToken !== token || this.#destroyed) {
+      if (!built || isStale()) {
         return;
       }
 
@@ -259,12 +280,11 @@ export class GegenscheinPass implements RenderPass {
         size: GEGENSCHEIN_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (isStale()) {
         safeDestroy(paramsBuffer);
         return;
       }
 
-      this.#device = device;
       this.#layout = layout;
       this.#pipeline = built.depthless;
       this.#readOnlyDepthPipeline = built.readOnlyDepth;
@@ -275,10 +295,106 @@ export class GegenscheinPass implements RenderPass {
       this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#destroyed && !this.#pipeline) {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#paramsBuffer && this.#layout) return true;
+    if (this.#destroyed) return false;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      let useF16 = device.features?.has('shader-f16') === true;
+      const layout = device.createBindGroupLayout({
+        label: 'gegenschein',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: f16 ? 'gegenschein-f16' : 'gegenschein-f32',
+          code: f16 ? GEGENSCHEIN_SHADER_F16_WGSL : GEGENSCHEIN_SHADER_WGSL,
+        });
+        return {
+          depthless: device.createRenderPipeline({
+            label: 'gegenschein',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 0 } },
+            fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 0 }, targets },
+            primitive,
+          }),
+          readOnlyDepth: device.createRenderPipeline({
+            label: 'gegenschein (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { GG_HW_DEPTH: 1 } },
+            fragment: { module, entryPoint: 'fs_main', constants: { GG_HW_DEPTH: 1 }, targets },
+            primitive,
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        };
+      };
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline };
+      try {
+        built = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        built = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'gegenschein-uniforms',
+        size: GEGENSCHEIN_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
+      this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
@@ -292,25 +408,18 @@ export class GegenscheinPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const layout = this.#layout;
-    const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
-    const sharedPipe =
-      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !layout ||
-      !paramsBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      (!sharedPipe &&
+      (!canCoalesce &&
         (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -340,6 +449,7 @@ export class GegenscheinPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
       this.#packResult,
     );
     this.lastHabitatMode = packed.mode;
@@ -347,6 +457,26 @@ export class GegenscheinPass implements RenderPass {
     this.lastClarity = packed.clarity;
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const layout = this.#layout;
+    const paramsBuffer = this.#paramsBuffer;
+    if (!pipeline || !layout || !paramsBuffer) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

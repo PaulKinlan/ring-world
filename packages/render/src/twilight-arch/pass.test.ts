@@ -185,6 +185,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
         null,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
@@ -200,18 +201,41 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
         { sunElevRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
     // Wrecked -> 0-draw skip
     const wrecked = { ...open, condition: 'wrecked' } as unknown as RingSpec;
     expect(
-      packTwilightArchInto(wrecked, view, 0, 1920, 1080, false, { sunElevRad: 0 }, scratch, out),
+      packTwilightArchInto(
+        wrecked,
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0 },
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
     // Bright midday (`sunElev = 0.6 > 0.14 rad`) -> 0-draw skip
     expect(
-      packTwilightArchInto(open, view, 0, 1920, 1080, false, { sunElevRad: 0.6 }, scratch, out),
+      packTwilightArchInto(
+        open,
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: 0.6 },
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'daylight' });
 
     // Dawn/Dusk twilight (`sunElev = -0.01 rad`) -> Belt of Venus + Antitwilight Arch active, zodiacal = 0
@@ -225,6 +249,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       { sunElevRad: -0.01 },
       scratch,
       out,
+      false,
     );
     expect(tw).toBe(scratch.result);
     expect(tw.active).toBe(true);
@@ -244,6 +269,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       { sunElevRad: -0.45 },
       scratch,
       out,
+      false,
     );
     expect(zod).toBe(scratch.result);
     expect(zod.active).toBe(true);
@@ -267,6 +293,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       { sunElevRad: -0.01 },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(out[0]).toBeCloseTo(1, 6);
@@ -295,6 +322,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
           { sunElevRad: -0.01 },
           scratch,
           out,
+          false,
         );
       }
     });
@@ -327,6 +355,8 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
     const ring = orbitalRing();
     const pass = createTwilightArchPass();
     await pass.init(gpuF16.device, ring);
+    expect(gpuF16.shaderCodes).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(gpuF16.shaderCodes[0]).toContain('enable f16;');
 
@@ -356,10 +386,11 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
     pass.destroy();
     expect(gpuF16.destroyed).toContain('twilight-arch-uniforms');
 
-    // Stale async init cancelled cleanly
+    // Stale async warmup cancelled cleanly
     const gpuSlow = makeMockGpu({ hasF16: false, deferAsync: true });
     const pass2 = new TwilightArchPass();
-    const p = pass2.init(gpuSlow.device, ring);
+    await pass2.init(gpuSlow.device, ring);
+    const p = pass2.warmupGpu();
     pass2.destroy();
     gpuSlow.resolveAllAsync();
     await p;
@@ -400,6 +431,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
     const ring = orbitalRing();
     const pass = createTwilightArchPass();
     await pass.init(dev, ring);
+    await pass.warmupGpu();
     pass.setDebugOverride({ sunElevRad: -0.01 });
 
     expect(bglVis).toEqual([0x3, 0x3, 0x3]);
@@ -508,6 +540,7 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
 
     const pass = createTwilightArchPass({ reducedMotion: true });
     await pass.init(gpu.device, ring);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(false);
     expect(gpu.shaderCodes[0]).toContain('enable f16;');
     expect(gpu.shaderCodes[1]).not.toContain('enable f16;');

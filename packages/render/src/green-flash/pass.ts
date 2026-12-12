@@ -17,6 +17,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import greenFlashBodyWgsl from './green-flash.wgsl?raw';
 import { createGreenFlashScratch, packGreenFlashInto } from './model.ts';
@@ -67,6 +68,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class GreenFlashPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'green-flash';
   readonly order = GREEN_FLASH_PASS_ORDER;
 
@@ -136,9 +145,9 @@ export class GreenFlashPass implements RenderPass {
   }
 
   async init(device: GPUDevice): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#destroyed = false;
-    this.#device = null;
+    this.#device = device;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
     this.#layout = null;
@@ -147,7 +156,20 @@ export class GreenFlashPass implements RenderPass {
     this.#boundDepthView = null;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
+    this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#destroyed || this.#pipeline !== null;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const wantsF16 = device.features?.has('shader-f16') === true;
@@ -186,6 +208,7 @@ export class GreenFlashPass implements RenderPass {
           try {
             return await device.createRenderPipelineAsync(desc);
           } catch (asyncErr) {
+            if (isStale()) throw asyncErr;
             if (typeof device.createRenderPipeline === 'function') {
               return device.createRenderPipeline(desc);
             }
@@ -202,39 +225,38 @@ export class GreenFlashPass implements RenderPass {
           label: useF16 ? 'green-flash-f16' : 'green-flash-f32',
           code: useF16 ? GREEN_FLASH_SHADER_F16_WGSL : GREEN_FLASH_SHADER_WGSL,
         });
-        const depthlessPipe = await createPipe({
-          label: 'green-flash',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vs_main', constants: { GF_HW_DEPTH: 0 } },
-          fragment: {
-            module,
-            entryPoint: 'fs_main',
-            constants: { GF_HW_DEPTH: 0 },
-            targets: additiveTargets,
-          },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-        });
-        if (this.#initToken !== token || this.#destroyed) {
-          return null;
-        }
-        const roDepthPipe = await createPipe({
-          label: 'green-flash (ro-depth)',
-          layout: pipelineLayout,
-          vertex: { module, entryPoint: 'vs_main', constants: { GF_HW_DEPTH: 1 } },
-          fragment: {
-            module,
-            entryPoint: 'fs_main',
-            constants: { GF_HW_DEPTH: 1 },
-            targets: additiveTargets,
-          },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: false,
-            depthCompare: 'greater-equal',
-          },
-        });
-        if (this.#initToken !== token || this.#destroyed) {
+        const [depthlessPipe, roDepthPipe] = await Promise.all([
+          createPipe({
+            label: 'green-flash',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { GF_HW_DEPTH: 0 } },
+            fragment: {
+              module,
+              entryPoint: 'fs_main',
+              constants: { GF_HW_DEPTH: 0 },
+              targets: additiveTargets,
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+          }),
+          createPipe({
+            label: 'green-flash (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { GF_HW_DEPTH: 1 } },
+            fragment: {
+              module,
+              entryPoint: 'fs_main',
+              constants: { GF_HW_DEPTH: 1 },
+              targets: additiveTargets,
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        ]);
+        if (isStale()) {
           return null;
         }
         return [depthlessPipe, roDepthPipe] as const;
@@ -245,11 +267,11 @@ export class GreenFlashPass implements RenderPass {
       try {
         compiled = await compileVariant(wantsF16);
       } catch (err) {
-        if (!wantsF16) throw err;
+        if (!wantsF16 || isStale()) throw err;
         usingF16 = false;
         compiled = await compileVariant(false);
       }
-      if (!compiled || this.#initToken !== token || this.#destroyed) {
+      if (!compiled || isStale()) {
         return;
       }
       const [depthless, readOnlyDepth] = compiled;
@@ -259,12 +281,11 @@ export class GreenFlashPass implements RenderPass {
         size: GREEN_FLASH_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (isStale()) {
         safeDestroy(paramsBuffer);
         return;
       }
 
-      this.#device = device;
       this.#layout = layout;
       this.#pipeline = depthless;
       this.#readOnlyDepthPipeline = readOnlyDepth;
@@ -273,10 +294,114 @@ export class GreenFlashPass implements RenderPass {
       this.#hasUploadedUniforms = false;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#destroyed && !this.#pipeline) {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#paramsBuffer) return true;
+    if (this.#destroyed) return false;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const wantsF16 = device.features?.has('shader-f16') === true;
+      const layout = device.createBindGroupLayout({
+        label: 'green-flash',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const additiveTargets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const buildSync = (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'green-flash-f16' : 'green-flash-f32',
+          code: useF16 ? GREEN_FLASH_SHADER_F16_WGSL : GREEN_FLASH_SHADER_WGSL,
+        });
+        return [
+          device.createRenderPipeline({
+            label: 'green-flash',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { GF_HW_DEPTH: 0 } },
+            fragment: {
+              module,
+              entryPoint: 'fs_main',
+              constants: { GF_HW_DEPTH: 0 },
+              targets: additiveTargets,
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+          }),
+          device.createRenderPipeline({
+            label: 'green-flash (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs_main', constants: { GF_HW_DEPTH: 1 } },
+            fragment: {
+              module,
+              entryPoint: 'fs_main',
+              constants: { GF_HW_DEPTH: 1 },
+              targets: additiveTargets,
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        ] as const;
+      };
+      let usingF16 = wantsF16;
+      let compiled: readonly [GPURenderPipeline, GPURenderPipeline];
+      try {
+        compiled = buildSync(wantsF16);
+      } catch {
+        if (!wantsF16) return false;
+        usingF16 = false;
+        compiled = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'green-flash-uniforms',
+        size: GREEN_FLASH_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = compiled[0];
+      this.#readOnlyDepthPipeline = compiled[1];
+      this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = usingF16;
+      this.#hasUploadedUniforms = false;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
@@ -290,25 +415,18 @@ export class GreenFlashPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const layout = this.#layout;
-    const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
-    const sharedPipe =
-      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !layout ||
-      !paramsBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      (!sharedPipe &&
+      (!canCoalesce &&
         (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -335,10 +453,31 @@ export class GreenFlashPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
     );
     this.lastSunElevRad = packed.sunElevRad;
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const layout = this.#layout;
+    const paramsBuffer = this.#paramsBuffer;
+    if (!pipeline || !layout || !paramsBuffer) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 
