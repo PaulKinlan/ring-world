@@ -30,6 +30,7 @@ const fromRender = 'sidekickCapture' satisfies RenderToMain['type'];
 
 describe('sidekick worker contract', () => {
   it('recognises all 13 envelopes only at v1 (not payload validation)', () => {
+    expect(isMessage({ type: 'sidekickUnknown', v: 1 })).toBe(false);
     for (const type of [...toSim, ...fromSim, toRender, fromRender]) {
       expect(isMessage({ type, v: 1 }), type).toBe(true);
       expect(isMessage({ type, v: 2 }), type).toBe(false);
@@ -40,6 +41,7 @@ describe('sidekick worker contract', () => {
   it('keeps channel direction and snapshot round trips typed', () => {
     type Restore = Extract<MainToSim, { type: 'sidekickRestore' }>;
     type Snapshot = Extract<SimToMain, { type: 'sidekickSnapshot' }>;
+    expectTypeOf<Restore['v']>().toEqualTypeOf<1>();
     expectTypeOf<Restore['snapshot']>().toEqualTypeOf<Snapshot['snapshot']>();
     expectTypeOf<
       Extract<MainToSim, { type: typeof fromRender | (typeof fromSim)[number] }>
