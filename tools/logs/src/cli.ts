@@ -1,6 +1,7 @@
 // `pnpm logs`: see USAGE in args.ts and this package's AGENTS.md.
 import type { DatabaseSync } from 'node:sqlite';
 import { ArgError, type LogsArgs, parseArgs, USAGE } from './args.ts';
+import { runCanaryWatchdogCli } from './canary-watchdog.ts';
 import { NoDatabase, openDatabase } from './db.ts';
 import { runEdgeSmokeCli } from './edge-smoke.ts';
 import { appendLines, DEFAULT_LOG_DIR, Follower, tablesFor } from './follow.ts';
@@ -38,10 +39,13 @@ try {
   if (cleanArgv[0] === 'smoke') {
     process.exit(await runEdgeSmokeCli(cleanArgv.slice(1), process.env));
   }
+  if (cleanArgv[0] === 'watchdog') {
+    process.exit(await runCanaryWatchdogCli(cleanArgv.slice(1), process.env));
+  }
   const a = parseArgs(cleanArgv, process.env);
   if (a.help) {
     console.log(
-      `${USAGE}\n  smoke [--url u] [--json]  verify live edge headers, caching, and /_/health`,
+      `${USAGE}\n  smoke [--url u] [--json]  verify live edge headers, caching, and /_/health\n  watchdog [--canary-build sha] [--baseline-build sha] [--since 15m] [--json]`,
     );
     process.exit(0);
   }
