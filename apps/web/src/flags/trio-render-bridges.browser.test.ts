@@ -122,12 +122,25 @@ describe('M3/M4/M5 trio render flags Chromium MessageChannel integration', () =>
       },
     } as unknown as App;
 
+    // loadRing publishes once before storage reads and again after hydration. A late
+    // second snapshot would overwrite the synthetic chime, even with render-sync ready.
+    let artifactSnapshots = 0;
+    const onSnapshot = () => {
+      artifactSnapshots++;
+    };
+    document.addEventListener(PHYSICAL_ARTIFACTS_EVENT, onSnapshot);
     const stopA = physicalArtifactsFlag.apply?.(fakeApp);
     const stopB = shelterHearthFlag.apply?.(fakeApp);
     const stopC = subsunGlitterFlag.apply?.(fakeApp);
 
-    // Wait for all 3 lazy imports + MessageChannel deliveries (`physical-artifacts` attaches boot + render-sync).
-    await waitFor(() => hearthActive && subsunActive && ringListeners.size >= 3);
+    // Artifact boot and render-sync subscribe independently, alongside hearth and glitter.
+    try {
+      await waitFor(
+        () => hearthActive && subsunActive && ringListeners.size >= 4 && artifactSnapshots >= 2,
+      );
+    } finally {
+      document.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onSnapshot);
+    }
 
     // 4. Drive live CustomEvents across all 3 bridges in real Chromium!
     document.dispatchEvent(
