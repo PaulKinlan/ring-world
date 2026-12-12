@@ -1,10 +1,10 @@
 // Lightweight resting gate for `?flags=live-presence` (Phase-2 shared-world /w/ presence).
 // Loaded lazily inside flag `apply()` so bare `/` (/r/ solo rings) skips `boot.ts` and the
 // 141 kB `net` worker host until the user presses Alt+Shift+P or navigates to `/w/<ring>`.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { LivePresenceController } from './boot.ts';
 
 const HOTKEY_CODE = 'KeyP';
@@ -53,7 +53,10 @@ export function attachLivePresenceStub(
       .catch((err: unknown) => {
         upgrading = false;
         if (!stopped) {
-          obs.error(err, { kind: 'flag.apply', flag: 'live-presence' });
+          reportLazyImportError(err, 'live-presence-flag', {
+            kind: 'flag.apply',
+            flag: 'live-presence',
+          });
         }
       });
   };

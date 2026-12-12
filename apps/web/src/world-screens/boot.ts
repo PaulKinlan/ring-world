@@ -14,6 +14,10 @@ import {
   type WorldScreenAtlasController,
   type WorldScreensPassTarget,
 } from './atlas/model.ts';
+import {
+  createWorldScreenCockpitController,
+  type WorldScreenCockpitController,
+} from './cockpit/index.ts';
 import type { WorldScreenBridgeDesc, WorldScreensPortPayload } from './render-bridge.ts';
 import {
   createWorldScreenTransitBoardController,
@@ -59,6 +63,7 @@ export interface WorldScreensBootHandle {
   readonly active: boolean;
   getController(): WorldScreenAtlasController | null;
   getTransitBoardController(): WorldScreenTransitBoardController | null;
+  getCockpitController(): WorldScreenCockpitController | null;
   stop(): void;
 }
 
@@ -122,7 +127,7 @@ export function attachWorldScreens(
   app: Pick<
     App,
     'spec' | 'fovDeg' | 'readLiveView' | 'readCurrentView' | 'onRingChange' | 'exitPointerLock'
-  > & { readonly flags?: readonly string[] },
+  > & { readonly flags?: readonly string[]; readonly sim?: App['sim'] },
   options: AttachWorldScreensOptions = {},
 ): WorldScreensBootHandle {
   const doc = options.doc ?? globalThis.document;
@@ -131,6 +136,7 @@ export function attachWorldScreens(
       active: false,
       getController: () => null,
       getTransitBoardController: () => null,
+      getCockpitController: () => null,
       stop() {},
     };
   }
@@ -139,6 +145,7 @@ export function attachWorldScreens(
   let stopped = false;
   let ctrl: WorldScreenAtlasController | null = null;
   let transitCtrl: WorldScreenTransitBoardController | null = null;
+  let cockpitCtrl: WorldScreenCockpitController | null = null;
   let rafId = 0;
   let transitTimer: ReturnType<typeof setInterval> | null = null;
   let waitObserver: MutationObserver | null = null;
@@ -146,16 +153,25 @@ export function attachWorldScreens(
 
   let atlasScreens: readonly WorldScreenBridgeDesc[] = [];
   let transitScreens: readonly WorldScreenBridgeDesc[] = [];
+  let cockpitScreens: readonly WorldScreenBridgeDesc[] = [];
   let lastMergedRingKey: RingKey = ringKey(activeSpec);
 
   const flushMergedScreens = (rk: RingKey): void => {
     lastMergedRingKey = rk;
+    const nonEmptyCount =
+      (atlasScreens.length > 0 ? 1 : 0) +
+      (transitScreens.length > 0 ? 1 : 0) +
+      (cockpitScreens.length > 0 ? 1 : 0);
     const merged: readonly WorldScreenBridgeDesc[] =
-      transitScreens.length === 0
-        ? atlasScreens
-        : atlasScreens.length === 0
-          ? transitScreens
-          : [...atlasScreens, ...transitScreens];
+      nonEmptyCount === 0
+        ? []
+        : nonEmptyCount === 1
+          ? atlasScreens.length > 0
+            ? atlasScreens
+            : transitScreens.length > 0
+              ? transitScreens
+              : cockpitScreens
+          : [...atlasScreens, ...transitScreens, ...cockpitScreens];
     options.pass?.setScreens(merged);
     if (!options.renderPort) return;
     try {
@@ -273,17 +289,59 @@ export function attachWorldScreens(
   };
 
   const scheduleLoop = (): void => {
-    if (stopped || rafId || typeof requestAnimationFrame !== 'function' || !ctrl) return;
+    if (stopped || rafId || typeof requestAnimationFrame !== 'function') return;
+    const atlasNeeds = Boolean(ctrl && (ctrl.isRaised() || ctrl.getRaiseProgress() > 0));
+    const cockpitNeeds = Boolean(cockpitCtrl?.isActive());
+    if (!atlasNeeds && !cockpitNeeds) return;
     const step = (): void => {
       rafId = 0;
-      if (stopped || !ctrl) return;
-      ctrl.tick();
-      if (ctrl.isRaised() || ctrl.getRaiseProgress() > 0) {
+      if (stopped) return;
+      if (ctrl && (ctrl.isRaised() || ctrl.getRaiseProgress() > 0)) {
+        ctrl.tick();
+      }
+      if (cockpitCtrl?.isActive()) {
+        cockpitCtrl.tick();
+      }
+      const more =
+        Boolean(ctrl && (ctrl.isRaised() || ctrl.getRaiseProgress() > 0)) ||
+        Boolean(cockpitCtrl?.isActive());
+      if (more) {
         rafId = requestAnimationFrame(step);
       }
     };
     rafId = requestAnimationFrame(step);
   };
+
+  cockpitCtrl = createWorldScreenCockpitController({
+    doc,
+    app: app as Pick<App, 'sim' | 'flags' | 'spec'>,
+    canvas,
+    surfaceCanvas,
+    getView: readView,
+    prefersReducedMotion: options.prefersReducedMotion,
+    forcedUnsupported: options.forcedUnsupported,
+    onActiveChange: (active) => {
+      obs.event('world-screens.cockpit', { active });
+      if (active) scheduleLoop();
+    },
+    onScreensChange: (rk, screens) => {
+      cockpitScreens = screens;
+      flushMergedScreens(rk);
+    },
+    onUploadFrame: (rk, frame) => {
+      if (!options.renderPort) return;
+      try {
+        const transfer = [...frame.transferables];
+        const payload: WorldScreensPortPayload = { type: 'uploadFrame', ringKey: rk, frame };
+        if (transfer.length > 0) options.renderPort.postMessage(payload, transfer);
+        else options.renderPort.postMessage(payload);
+      } catch {
+        // Ignore closed/stub MessagePort errors.
+      }
+    },
+  });
+  cockpitCtrl.tick();
+  if (cockpitCtrl.isActive()) scheduleLoop();
 
   const bindController = (atlasElement: HTMLElement): void => {
     if (stopped || ctrl) return;
@@ -384,6 +442,7 @@ export function attachWorldScreens(
     activeSpec = next?.spec ?? activeSpec;
     if (ctrl?.isRaised()) ctrl.tick();
     transitCtrl?.tick();
+    cockpitCtrl?.tick();
   });
 
   return {
@@ -392,6 +451,7 @@ export function attachWorldScreens(
     },
     getController: () => ctrl,
     getTransitBoardController: () => transitCtrl,
+    getCockpitController: () => cockpitCtrl,
     stop(): void {
       if (stopped) return;
       stopped = true;
@@ -412,8 +472,11 @@ export function attachWorldScreens(
       ctrl = null;
       transitCtrl?.stop();
       transitCtrl = null;
+      cockpitCtrl?.stop();
+      cockpitCtrl = null;
       atlasScreens = [];
       transitScreens = [];
+      cockpitScreens = [];
       workerHost?.dispose();
       releaseStyle();
     },
