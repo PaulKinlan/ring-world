@@ -2,6 +2,32 @@
 
 // tools-model-import-cli: import, manifest builder, and check CLI.
 export { type ParsedCliArgs, parseModelsCliArgs, runModelsCli } from './cli.ts';
+export {
+  type BuildFaunaGlbOptions,
+  type BuiltFaunaGlbResult,
+  buildFaunaGlb,
+  DEFAULT_FAUNA_LOD_TRIANGLES,
+  FAUNA_BODY_PLANS,
+  FAUNA_MATERIAL_NAMES,
+  FAUNA_MODELS_MANIFEST_VERSION,
+  FAUNA_PART_ID,
+  type FaunaBodyPlan,
+  type FaunaImportNodeInput,
+  type FaunaModelEntry,
+  type FaunaModelsManifest,
+  type FaunaSourceFacing,
+  type ImportFaunaModelOptions,
+  type ImportFaunaModelResult,
+  importFaunaGlbBytes,
+  importFaunaModelToDir,
+  inferFaunaMaterialId,
+  inferFaunaPartIdFromName,
+  isFaunaBodyPlan,
+  type ParsedFaunaCliArgs,
+  parseFaunaImportCliArgs,
+  parseStandardGlbNodes,
+  runFaunaImportCli,
+} from './fauna-import.ts';
 // tools-model-glb: the runtime .glb subset.
 export {
   decodeModelGlb,
