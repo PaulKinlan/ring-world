@@ -2,46 +2,52 @@
 // Dormant feature panels and inactive conditional panels stay out of the cold-boot `@arcward/ui`
 // bundle until their trigger event, pre-mount dataset flag, or host state activates, preserving
 // synchronous `<section data-panel>` slots and `#959` READY_EVENT replay semantics.
-import type { ObsRecord } from '@arcward/core';
-import atlasPanel from './panels/atlas/panel.ts';
+import {
+  attachPhoneLayoutTriggers,
+  attachTouchControlsTriggers,
+  type ConditionalPanelSpec,
+  destroySafely,
+  isCoarsePointerDevice,
+  isPhoneViewportActive,
+  type LazySlotHandlers,
+  startPanelLoad,
+} from './conditional-stub.ts';
 import audioCaptionsPanel from './panels/audio-captions/panel.ts';
 import compassPanel from './panels/compass/panel.ts';
 import controlsHintPanel from './panels/controls-hint/panel.ts';
 import craftPanel from './panels/craft/panel.ts';
 import helpPanel from './panels/help/panel.ts';
-import mobileMenuPanel from './panels/mobile-menu/panel.ts';
 import modePanel from './panels/mode/panel.ts';
 import optionsPanel from './panels/options/panel.ts';
-import perfHudPanel from './panels/perf-hud/panel.ts';
 import reticlePanel from './panels/reticle/panel.ts';
 import ringPickerPanel from './panels/ring-picker/panel.ts';
 import sharePanel from './panels/share/panel.ts';
-import surveyReadoutPanel from './panels/survey-readout/panel.ts';
 import telemetryNoticePanel from './panels/telemetry-notice/panel.ts';
 import timePanel from './panels/time/panel.ts';
 import toolDockPanel from './panels/tool-dock/panel.ts';
-import touchControlsPanel from './panels/touch-controls/panel.ts';
 import type { Panel, PanelArea, PanelContext, PanelInstance, UiApi, UiState } from './types.ts';
 
+export {
+  type ConditionalPanelSpec,
+  type ConditionalSlot,
+  installConditionalStub,
+  type LazySlotHandlers,
+} from './conditional-stub.ts';
+
 export const EAGER_PANELS: readonly Panel[] = [
-  atlasPanel,
   audioCaptionsPanel,
   compassPanel,
   controlsHintPanel,
   craftPanel,
   helpPanel,
-  mobileMenuPanel,
   modePanel,
   optionsPanel,
-  perfHudPanel,
   reticlePanel,
   ringPickerPanel,
   sharePanel,
-  surveyReadoutPanel,
   telemetryNoticePanel,
   timePanel,
   toolDockPanel,
-  touchControlsPanel,
 ];
 
 export interface DormantPanelSpec {
@@ -60,6 +66,67 @@ export interface DormantPanelSpec {
 
 // Inline event and dataset constants keep dormant `panels/*/types.ts` modules out of the
 // cold-boot `@arcward/web` onboarding chunk; `lazy.test.ts` enforces 1:1 parity with `types.ts`.
+export type LazyMountEntry =
+  | { readonly kind: 'eager'; readonly panel: Panel }
+  | {
+      readonly kind: 'dormant';
+      readonly spec: DormantPanelSpec;
+      readonly id: string;
+      readonly area: PanelArea;
+      readonly order: number;
+      readonly devOnly?: boolean;
+      readonly toggled?: boolean;
+    }
+  | {
+      readonly kind: 'conditional';
+      readonly spec: ConditionalPanelSpec;
+      readonly id: string;
+      readonly area: PanelArea;
+      readonly order: number;
+      readonly devOnly?: boolean;
+      readonly toggled?: boolean;
+    };
+
+/** Builds canonical panel mount entries (custom override list or EAGER + DORMANT + CONDITIONAL partition). */
+export function resolveMountEntries(
+  panels: readonly Panel[] | undefined,
+  dev: boolean | undefined,
+): LazyMountEntry[] {
+  if (panels) {
+    return panels
+      .filter((p) => dev || !p.devOnly)
+      .map((panel) => ({ kind: 'eager' as const, panel }));
+  }
+  return [
+    ...EAGER_PANELS.filter((p) => dev || !p.devOnly).map((panel) => ({
+      kind: 'eager' as const,
+      panel,
+    })),
+    ...DORMANT_PANEL_SPECS.map((spec) => ({
+      kind: 'dormant' as const,
+      spec,
+      id: spec.id,
+      area: spec.area,
+      order: spec.order,
+    })),
+    ...CONDITIONAL_PANEL_SPECS.filter((spec) => dev || !spec.devOnly).map((spec) => ({
+      kind: 'conditional' as const,
+      spec,
+      id: spec.id,
+      area: spec.area,
+      order: spec.order,
+      devOnly: spec.devOnly,
+      toggled: spec.toggled,
+    })),
+  ].sort((a, b) => {
+    const orderA = a.kind === 'eager' ? a.panel.order : a.order;
+    const orderB = b.kind === 'eager' ? b.panel.order : b.order;
+    const idA = a.kind === 'eager' ? a.panel.id : a.id;
+    const idB = b.kind === 'eager' ? b.panel.id : b.id;
+    return orderA - orderB || idA.localeCompare(idB);
+  });
+}
+
 export const DORMANT_PANEL_SPECS: readonly DormantPanelSpec[] = [
   {
     id: 'a11y-settings',
@@ -279,16 +346,14 @@ function isExploreActive(api: UiApi, state: Readonly<UiState>): boolean {
   return Array.isArray(flags) && flags.includes('ui-atlas-and-waypoints');
 }
 
-export interface ConditionalPanelSpec {
-  readonly id: string;
-  readonly area: PanelArea;
-  readonly order: number;
-  readonly devOnly?: boolean;
-  readonly when: (api: UiApi, state: Readonly<UiState>) => boolean;
-  readonly load: () => Promise<{ readonly default: Panel }>;
-}
-
 export const CONDITIONAL_PANEL_SPECS: readonly ConditionalPanelSpec[] = [
+  {
+    id: 'atlas',
+    area: 'bottom-right',
+    order: 5,
+    when: isExploreActive,
+    load: () => import('./panels/atlas/panel.ts'),
+  },
   {
     id: 'discovery-toast',
     area: 'top-left',
@@ -301,8 +366,44 @@ export const CONDITIONAL_PANEL_SPECS: readonly ConditionalPanelSpec[] = [
     area: 'bottom-right',
     order: 10,
     devOnly: true,
+    bufferRecords: 'errors',
     when: (api) => Boolean(api.dev),
     load: () => import('./panels/errors/panel.ts'),
+  },
+  {
+    id: 'mobile-menu',
+    area: 'top-right',
+    order: -100,
+    when: (api, _state, extra) =>
+      Boolean(api.mobileLayout) && isPhoneViewportActive(extra?.win ?? null),
+    attachTriggers: attachPhoneLayoutTriggers,
+    load: () => import('./panels/mobile-menu/panel.ts'),
+  },
+  {
+    id: 'perf-hud',
+    area: 'top-right',
+    order: 20,
+    toggled: true,
+    bufferRecords: 'perf',
+    when: (api, _state, extra) => Boolean(api.dev || extra?.hudShown),
+    load: () => import('./panels/perf-hud/panel.ts'),
+  },
+  {
+    id: 'survey-readout',
+    area: 'top-right',
+    order: 10,
+    when: (_api, state) => state.survey !== null,
+    load: () => import('./panels/survey-readout/panel.ts'),
+  },
+  {
+    id: 'touch-controls',
+    area: 'bottom-right',
+    order: 100,
+    when: (api, _state, extra) =>
+      Boolean(api.setVirtualAction) &&
+      (extra?.el.dataset?.awTouchSeen === '1' || isCoarsePointerDevice(extra?.win ?? null)),
+    attachTriggers: attachTouchControlsTriggers,
+    load: () => import('./panels/touch-controls/panel.ts'),
   },
   {
     id: 'waypoints',
@@ -347,40 +448,6 @@ function invokeEventListener(
   } else {
     listener.handleEvent(event);
   }
-}
-
-export interface LazySlotHandlers {
-  readonly isDestroyed: () => boolean;
-  readonly onMounted: (panel: Panel, inst: PanelInstance) => void;
-  readonly onLoadError: (err: unknown) => void;
-  readonly onMountError: (err: unknown) => void;
-}
-
-const MAX_BUFFERED_ERROR_RECORDS = 20;
-
-function destroySafely(inst: PanelInstance | undefined): void {
-  try {
-    inst?.destroy?.();
-  } catch {
-    // Ignore teardown errors if host destroyed mid-mount.
-  }
-}
-
-function startPanelLoad(
-  load: () => Promise<{ readonly default: Panel }>,
-  isInactive: () => boolean,
-  onLoaded: (panel: Panel) => void,
-  onError: (err: unknown) => void,
-): void {
-  load().then(
-    (mod) => {
-      if (isInactive()) return;
-      onLoaded(mod.default);
-    },
-    (err) => {
-      if (!isInactive()) onError(err);
-    },
-  );
 }
 
 /**
@@ -520,103 +587,5 @@ export function installDormantStub(
       detachTriggerListeners();
       bufferedByType.clear();
     },
-  };
-}
-
-export interface ConditionalSlot {
-  readonly panelInst: PanelInstance;
-  /** Checks `spec.when(api, state)` and starts loading when active. Returns false once settled. */
-  readonly check: () => boolean;
-}
-
-/**
- * Installs a hidden placeholder for a state/api-gated panel until `spec.when(ctx.api, ctx.state)`
- * turns true, keeping gated bundles (`waypoints`, `discovery-toast`, `errors`) out of bare `/` boot.
- */
-export function installConditionalStub(
-  spec: ConditionalPanelSpec,
-  ctx: PanelContext,
-  handlers: LazySlotHandlers,
-): ConditionalSlot {
-  let cancelled = false;
-  let loading = false;
-  let mounted = false;
-  const bufferedErrors: ObsRecord[] = [];
-
-  const mountLoadedPanel = (realPanel: Panel) => {
-    if (cancelled || mounted || handlers.isDestroyed()) return;
-    mounted = true;
-    ctx.el.hidden = false;
-
-    let inst: PanelInstance | undefined;
-    try {
-      inst = realPanel.mount(ctx) ?? {};
-    } catch (err) {
-      bufferedErrors.length = 0;
-      handlers.onMountError(err);
-      return;
-    }
-
-    if (cancelled || handlers.isDestroyed()) {
-      bufferedErrors.length = 0;
-      destroySafely(inst);
-      return;
-    }
-
-    if (bufferedErrors.length > 0) {
-      const replay = bufferedErrors.splice(0, bufferedErrors.length);
-      try {
-        inst.records?.(replay);
-      } catch {
-        // Isolate pre-mount error replay errors.
-      }
-    }
-
-    handlers.onMounted(realPanel, inst);
-  };
-
-  const check = (): boolean => {
-    if (cancelled || mounted || handlers.isDestroyed()) return false;
-    if (loading) return false;
-
-    let active = false;
-    try {
-      active = Boolean(spec.when(ctx.api, ctx.state));
-    } catch {
-      return true;
-    }
-    if (!active) return true;
-
-    loading = true;
-    startPanelLoad(
-      spec.load,
-      () => cancelled || mounted || handlers.isDestroyed(),
-      mountLoadedPanel,
-      (err) => {
-        bufferedErrors.length = 0;
-        handlers.onLoadError(err);
-      },
-    );
-    return false;
-  };
-
-  return {
-    panelInst: {
-      records(records) {
-        if (!spec.devOnly || cancelled || mounted || handlers.isDestroyed()) return;
-        for (const r of records) {
-          if (r && r.k === 'error') {
-            if (bufferedErrors.length >= MAX_BUFFERED_ERROR_RECORDS) bufferedErrors.shift();
-            bufferedErrors.push(r);
-          }
-        }
-      },
-      destroy() {
-        if (cancelled) return;
-        cancelled = true;
-        bufferedErrors.length = 0;
-      },
-    },
-    check,
   };
 }

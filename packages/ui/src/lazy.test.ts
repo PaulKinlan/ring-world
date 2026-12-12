@@ -1,4 +1,5 @@
 // Parity, contract, and stub unit tests for `@arcward/ui` lazy panel registry (#4765, #5374).
+import type { ObsRecord } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { discoverPanels } from './discover.ts';
 import {
@@ -168,7 +169,7 @@ describe('@arcward/ui lazy panel partition & metadata parity', () => {
       expect(spec.area, `${spec.id} area mismatch`).toBe(real?.area);
       expect(spec.order, `${spec.id} order mismatch`).toBe(real?.order);
       expect(Boolean(spec.devOnly), `${spec.id} devOnly mismatch`).toBe(Boolean(real?.devOnly));
-      expect(Boolean(real?.toggled), `${spec.id} cannot be toggled`).toBe(false);
+      expect(Boolean(spec.toggled), `${spec.id} toggled mismatch`).toBe(Boolean(real?.toggled));
 
       const mod = await spec.load();
       expect(mod.default.id).toBe(spec.id);
@@ -317,5 +318,88 @@ describe('@arcward/ui lazy panel partition & metadata parity', () => {
     expect(isDormantDeactivationEvent(fakeEvent({ visible: true }))).toBe(false);
     expect(isDormantDeactivationEvent(fakeEvent({ visible: false, open: true }))).toBe(false);
     expect(isDormantDeactivationEvent(fakeEvent({ id: 'cue-1', tag: 'WIND' }))).toBe(false);
+  });
+
+  it('buffers bounded perf records in toggled conditional stubs and replays visible state safely', async () => {
+    let resolveLoad!: (mod: { readonly default: Panel }) => void;
+    const loadedRecords: ObsRecord[] = [];
+    const visibleCalls: boolean[] = [];
+    const el = {
+      hidden: true,
+      dataset: {} as Record<string, string>,
+      ownerDocument: { defaultView: null },
+      replaceChildren() {},
+    } as unknown as HTMLElement;
+
+    let hudShown = false;
+    const slot = installConditionalStub(
+      {
+        id: 'perf-hud',
+        area: 'top-right',
+        order: 3,
+        toggled: true,
+        bufferRecords: 'perf',
+        when: () => hudShown,
+        load: () =>
+          new Promise<{ readonly default: Panel }>((r) => {
+            resolveLoad = r;
+          }),
+      },
+      {
+        api: fakeApi({ dev: false }),
+        state: fakeState(),
+        el,
+        set() {},
+        toast() {},
+        invalidate() {},
+      },
+      {
+        isDestroyed: () => false,
+        onMounted() {},
+        onLoadError: vi.fn(),
+        onMountError: vi.fn(),
+      },
+      { getHudShown: () => hudShown },
+    );
+
+    // Feed 140 perf records before toggle -> keeps latest 128 only.
+    for (let i = 0; i < 140; i++) {
+      slot.panelInst.records?.([
+        { k: 'val', t: i, th: 'main', n: `m${i}`, v: i } as unknown as ObsRecord,
+      ]);
+    }
+    expect(slot.check()).toBe(true);
+
+    // Toggle on to start lazy load, then toggle back off mid-flight before resolve.
+    hudShown = true;
+    el.hidden = false;
+    expect(slot.check()).toBe(false);
+    hudShown = false;
+    slot.panelInst.setVisible?.(false);
+
+    resolveLoad({
+      default: {
+        id: 'perf-hud',
+        area: 'top-right',
+        order: 3,
+        mount() {
+          return {
+            records(batch) {
+              loadedRecords.push(...batch);
+            },
+            setVisible(show) {
+              visibleCalls.push(show);
+            },
+          };
+        },
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(loadedRecords).toHaveLength(128);
+    expect((loadedRecords[0] as { n?: string }).n).toBe('m12');
+    expect(visibleCalls).toEqual([false]);
+    expect(el.hidden).toBe(true);
   });
 });

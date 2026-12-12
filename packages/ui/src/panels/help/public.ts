@@ -1,5 +1,5 @@
 // Public exports for packages/ui/src/panels/help (#5323 Item #8, #5333).
-export { HELP_CSS } from './panel.ts';
+export { HELP_CSS } from './css.ts';
 export {
   HELP_CONTROL_SECTIONS,
   HELP_OPEN_EVENT,
