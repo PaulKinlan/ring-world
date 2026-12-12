@@ -1,4 +1,4 @@
-# 2026-12-12 — Fix #5401: Refresh 4 Drifted 320×180 Metal 3 Visual Baselines
+# 2026-12-12 — Fix #5401: Refresh 320×180 Metal 3 Visual Baselines
 
 - **Issue:** #5401 (`bench/visual: refresh 4 drifted 320x180 Metal 3 visual baselines on main`)
 - **Author:** Antigravity (Gemini)
@@ -6,16 +6,18 @@
 
 ## Summary
 
-Refreshed the 4 `320×180` `apple · metal-3` visual baselines under `tools/bench/visual/baselines/software/` that had drifted since `2026-12-10` (#4639) across recent render/tonemap/cloud landings on `main`:
+Refreshed the `320×180` `apple · metal-3` visual baselines under `tools/bench/visual/baselines/software/` and `tools/bench/visual/baselines/manifest.json` that had drifted since `2026-12-10` (#4639) across recent render/tonemap/cloud landings on `main`:
 
-- `ref-first-light.png` (was 3.79% changed, mean Δ=5.33)
-- `ref-high-day.png` (was 48.42% changed, mean Δ=14.97)
-- `ref-into-the-ground.png` (was 54.07% changed, mean Δ=12.12)
-- `ref-under-the-plate.png` (was 85.66% changed, mean Δ=29.29)
+- `ref-first-light.png` (was 3.79% changed, now 0.00%)
+- `ref-high-day.png` (was 48.42% changed, now 0.07%)
+- `ref-into-the-ground.png` (was 54.07% changed, now 0.20%)
+- `ref-under-the-plate.png` (was 85.66% changed, now 0.14%)
+- `ref-from-the-ridge.png`, `ref-into-the-star.png`, `ref-long-dusk.png` (all 0.00% after full 7-scene warm capture matching `visual.test.ts` concurrency)
 
-Visual side-by-side inspection confirmed identical scene composition with cleaner daylight/tonemap and cloud placement and zero visual defects. The remaining 3 views (`ref-from-the-ridge` 0.06%, `ref-into-the-star` 0.27%, `ref-long-dusk` 0.01%) were unchanged and left untouched.
+Visual side-by-side inspection confirmed identical scene composition with cleaner daylight/tonemap and cloud placement and zero visual defects.
 
 ## Verification
 
-- Regenerated via `node tools/bench/visual/cli.ts --allow-hardware-baseline --update --shots ref-first-light,ref-high-day,ref-into-the-ground,ref-under-the-plate`.
-- Verified with `CI=true pnpm check` (including `@arcward/tool-bench:test:browser` comparing all 7 reference views on `apple · metal-3`).
+- Regenerated via `node tools/bench/visual/cli.ts --allow-hardware-baseline --update --shots ref-first-light,ref-from-the-ridge,ref-high-day,ref-into-the-ground,ref-into-the-star,ref-long-dusk,ref-under-the-plate`.
+- `CI=true pnpm --filter @arcward/tool-bench run test:browser`: 16/16 passed (max diff `0.20%` across all 7 scenes).
+- `CI=true pnpm check` on final commit before marking PR #5403 ready.
