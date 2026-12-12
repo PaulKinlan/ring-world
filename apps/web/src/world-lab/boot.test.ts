@@ -116,7 +116,7 @@ describe('attachWorldLab lifecycle & navigation', () => {
       rotationS: 214.5,
     });
     expect(published[0]?.selection).toEqual({
-      preset: 'rama',
+      preset: 'deep-cylinder',
       ends: 'caps',
       bands: 6,
       generator: 'oneill-banded-v1',
@@ -143,7 +143,7 @@ describe('attachWorldLab lifecycle & navigation', () => {
       new CustomEvent(WORLD_LAB_APPLY_EVENT, {
         detail: {
           selection: {
-            preset: 'island-three',
+            preset: 'closed-cylinder',
             ends: 'caps',
             bands: 1,
             generator: 'oneill-habitat-v1',
