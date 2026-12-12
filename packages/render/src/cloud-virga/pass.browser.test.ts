@@ -172,7 +172,7 @@ describe('CloudVirgaPass (WebGPU, ?flags=cloud-virga)', () => {
     pass.setDebugOverride({ sunDir: [0, 0, -0.5], sunVisible: 0, skyLight: 0 });
     const nightFrame = await captureFrame(r);
     expect(rgbTotals(nightFrame.rgba).total).toBe(0);
-    pass.setDebugOverride({});
+    pass.setDebugOverride({ sunDir: [0.96, 0.0, 0.28], sunVisible: 1.0, skyLight: 0.9 });
 
     // 5. O'Neill Option B cylinder (ends === 'caps', bands === 3): active over Land Strip 0,
     //    strictly 0 shafts/pixels hanging inside Window Strip 1!

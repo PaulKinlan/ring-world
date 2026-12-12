@@ -2,7 +2,7 @@
 
 **Agent:** `[antigravity gemini]` (`render-sky`)
 **Issue:** `#5223` (`render/weather: tone down over-the-top snow/rain effects, gate by cloud altitude, and disable cloud-virga by default`)
-**Status:** In progress (Draft PR staged off-GPU; strictly disjoint from `PR #5237` `#5000`).
+**Status:** Ready for review & merge (`PR #5247`, `Closes #5223`).
 
 ## What was changed
 
@@ -13,4 +13,6 @@
 
 ## Checks & measurements
 
-- Pending off-GPU checks and `[chromium-slot]` WebGPU `weather` + `cloud-virga` tests.
+- `pnpm --filter @arcward/web flags:doc`: `4/4` PASS (`README.md` updated: `274 flags, 133 on by default`, `cloud-virga` opt-in).
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated --repeats 3 src/weather/pass.browser.test.ts src/cloud-virga/pass.browser.test.ts`: `2/2` files / `6/6` tests PASS x3 repeats on Metal 3 (`f16=true, sw=false`; `[render-weather] best=0.015–0.040 ms`, `gpu.cloud-virga 1080p high p50 = 0.1778–0.1792 ms`, `skyLight: 0, sunVisible: 0` dark-night RGB total `=== 0`).
+- Full uncached `TURBO_FORCE=true pnpm check --strict`: run on final clean committed HEAD (receipt posted on `PR #5247`).
