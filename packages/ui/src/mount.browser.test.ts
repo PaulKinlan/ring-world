@@ -1057,10 +1057,10 @@ describe('mountUi', () => {
     try {
       const combinedMaxH = Number.parseFloat(getComputedStyle(perfHud).maxHeight);
       expect(combinedMaxH).toBeLessThan(baseMaxH);
-      expect(getComputedStyle(host).getPropertyValue('--aw-rh-craft').trim()).toBe('112px');
-      expect(getComputedStyle(host).getPropertyValue('--aw-rh-atlas').trim()).toBe('60px');
-      expect(getComputedStyle(host).getPropertyValue('--aw-rh-privacy').trim()).toBe('228px');
-      expect(getComputedStyle(host).getPropertyValue('--aw-rh-presence').trim()).toBe('52px');
+      expect(getComputedStyle(host).getPropertyValue('--aw-rh-craft').trim()).toBe('120px');
+      expect(getComputedStyle(host).getPropertyValue('--aw-rh-atlas').trim()).toBe('64px');
+      expect(getComputedStyle(host).getPropertyValue('--aw-rh-privacy').trim()).toBe('246px');
+      expect(getComputedStyle(host).getPropertyValue('--aw-rh-presence').trim()).toBe('56px');
     } finally {
       privacyCard.remove();
     }
