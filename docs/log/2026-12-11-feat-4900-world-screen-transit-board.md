@@ -56,10 +56,21 @@ staged cleanly in parallel while `PR #5181` (`#4899` `web-world-screen-atlas`) d
   clicking a departure row starts the live transit ride; canvas pointer ray forwarding, Clean View
   hiding, and clean `stop()` teardown.
 
-## Next (once PR #5181 lands)
+## Wired into `apps/web/src/world-screens/boot.ts` (post-`PR #5181`)
 
-- Merge `origin/main`, wire `createWorldScreenTransitBoardController` into
-  `apps/web/src/world-screens/boot.ts`, update `turnsOn` in `apps/web/src/flags/web-world-screen-atlas.ts`
-  (and `README.md` via `flags:doc`) to state transit boards work only when `?flags=transit` is also on.
-- Capture and embed a station screenshot in this log, run full `pnpm check` on `[chromium-slot]`,
-  and mark the PR Ready.
+- `boot.ts`: attaches `createWorldScreenTransitBoardController` only when `app.flags` includes
+  `transit`, multiplexes `atlas` and `transit-board` `setScreens` lists into one merged payload
+  before posting to `renderPort` (so neither overwrites `latestScreens` in `render-bridge.ts`),
+  forwards `uploadFrame` transfers onto `renderPort`, routes canvas pointer rays to atlas first
+  then transit boards, and disposes timers/listeners cleanly on `stop()`.
+- `apps/web/src/flags/web-world-screen-atlas.ts` + `README.md` (`flags:doc`): updated `world-screens`
+  `turnsOn` description to explicitly note that transit station departures boards require
+  `?flags=transit` as well.
+- `view.ts`: updated `@media (forced-colors: active)` button rules to use `ButtonFace` /
+  `ButtonText` / `GrayText` with matched hover/focus/disabled specificity (`19/19` repo checks pass).
+
+## Remaining before Ready
+
+- On our `[chromium-slot]` turn: capture and embed a real station departures board screenshot in
+  this log, run `transit-board.browser.test.ts` + uncached `TURBO_FORCE=true pnpm check --strict`,
+  and mark `PR #5197` Ready.

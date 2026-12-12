@@ -72,7 +72,7 @@ body:has(.aw-ui.aw-clean) .aw-ws-transit-board {
   gap: 8px;
   flex-shrink: 0;
 }
-.aw-ws-tb-pill {
+.aw-ws-tb-badge {
   display: inline-flex;
   align-items: center;
   padding: 3px 8px;
@@ -85,7 +85,7 @@ body:has(.aw-ui.aw-clean) .aw-ws-transit-board {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.aw-ws-tb-pill[data-boarding="true"] {
+.aw-ws-tb-badge[data-boarding="true"] {
   border-color: #34d399;
   background: #0c2e24;
   color: #a7f3d0;
@@ -215,11 +215,25 @@ body:has(.aw-ui.aw-clean) .aw-ws-transit-board {
 }
 @media (forced-colors: active) {
   .aw-ws-transit-board,
-  .aw-ws-tb-pill,
-  .aw-ws-tb-row {
+  .aw-ws-tb-badge,
+  .aw-ws-tb-badge[data-boarding="true"] {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
+    forced-color-adjust: auto;
+  }
+  .aw-ws-tb-row,
+  .aw-ws-tb-row:hover:not(:disabled),
+  .aw-ws-tb-row:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+    forced-color-adjust: auto;
+  }
+  .aw-ws-tb-row:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
     forced-color-adjust: auto;
   }
   .aw-ws-tb-kicker,
@@ -230,6 +244,19 @@ body:has(.aw-ui.aw-clean) .aw-ws-transit-board {
   .aw-ws-tb-ride,
   .aw-ws-tb-footer {
     color: CanvasText;
+  }
+  .aw-ws-tb-row .aw-ws-tb-departs,
+  .aw-ws-tb-row .aw-ws-tb-status,
+  .aw-ws-tb-row .aw-ws-tb-dir,
+  .aw-ws-tb-row .aw-ws-tb-ride,
+  .aw-ws-tb-row[data-status="degraded"] .aw-ws-tb-status,
+  .aw-ws-tb-row[data-status="broken"] .aw-ws-tb-status,
+  .aw-ws-tb-row[data-status="broken"] .aw-ws-tb-departs {
+    color: ButtonText;
+  }
+  .aw-ws-tb-row[data-status="undiscovered"] .aw-ws-tb-status,
+  .aw-ws-tb-row[data-status="undiscovered"] .aw-ws-tb-departs {
+    color: GrayText;
   }
   .aw-ws-tb-row:focus-visible {
     outline: 2px solid Highlight;
@@ -320,11 +347,11 @@ export function createTransitBoardView(
   meta.className = 'aw-ws-tb-meta';
 
   const linePill = doc.createElement('span');
-  linePill.className = 'aw-ws-tb-pill';
+  linePill.className = 'aw-ws-tb-badge';
   linePill.setAttribute('data-role', 'line');
 
   const nextPill = doc.createElement('span');
-  nextPill.className = 'aw-ws-tb-pill';
+  nextPill.className = 'aw-ws-tb-badge';
   nextPill.setAttribute('data-role', 'next');
 
   meta.append(linePill, nextPill);

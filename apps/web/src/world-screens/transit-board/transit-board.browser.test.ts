@@ -16,6 +16,7 @@ import { ringContext, stationsNear, type TransitStation } from '@arcward/worldge
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../../app.ts';
 import { attachTransitBoot, type TransitBootHandle } from '../../transit/boot.ts';
+import { attachWorldScreens } from '../boot.ts';
 import {
   createWorldScreenTransitBoardController,
   TRANSIT_BOARD_STYLE_ID,
@@ -282,5 +283,46 @@ describe('World-screen transit departures board (Chromium, #4900)', () => {
     expect(ctrl.getActiveBoards()).toHaveLength(0);
     expect(document.querySelector('.aw-ws-transit-board')).toBeNull();
     expect(document.getElementById(TRANSIT_BOARD_STYLE_ID)).toBeNull();
+  });
+
+  it('wires into attachWorldScreens only when ?flags=transit is also on and tears down cleanly', () => {
+    const { spec, origin } = pickTwoStations();
+    const canvas = makeCanvas();
+    const pos: RingPos = { ...origin.surfacePos, h: origin.surfacePos.h + 1.65 };
+
+    // 1. Without `transit` flag: attachWorldScreens does not mount transit boards.
+    const noTransit = attachWorldScreens(
+      {
+        spec,
+        fovDeg: 75,
+        flags: ['world-screens'],
+        readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+        readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 100, mode: 'walk' as const }),
+        onRingChange: () => () => {},
+        exitPointerLock() {},
+      },
+      { doc: document, canvas, forcedUnsupported: true },
+    );
+    cleanups.push(() => noTransit.stop());
+    expect(noTransit.getTransitBoardController()).toBeNull();
+    noTransit.stop();
+
+    // 2. With both `world-screens` and `transit`: mounts the station departures board and cleans up on stop().
+    const withTransit = attachWorldScreens(
+      {
+        spec,
+        fovDeg: 75,
+        flags: ['world-screens', 'transit'],
+        readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+        readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 100, mode: 'walk' as const }),
+        onRingChange: () => () => {},
+        exitPointerLock() {},
+      },
+      { doc: document, canvas, forcedUnsupported: true },
+    );
+    cleanups.push(() => withTransit.stop());
+    expect(withTransit.getTransitBoardController()?.getActiveBoards()).toHaveLength(1);
+    withTransit.stop();
+    expect(document.querySelector('.aw-ws-transit-board')).toBeNull();
   });
 });
