@@ -116,6 +116,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.seed-carrying.v1:')],
     { perRing: true, maxRecordBytes: 256 * KIB },
   ),
+  entry(
+    'world',
+    'ring-repairs',
+    `${WEB}/ring-repairs`,
+    'Single-player ring fault repair progress and completions, per ring',
+    [localPrefix('arcward.ring-repairs.v1:')],
+    { perRing: true, maxRecordBytes: 256 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
