@@ -28,4 +28,5 @@
 
 ## Verification
 
-- Pending off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) and full `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict`.
+- **Off-GPU uncached (`eb03cb632`):** `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on eb03cb632 in 18 s` (`0` cached, `7/7` tasks, `19/19` repo checks, `@arcward/ui` lint `294` files / tsc / Node `71` files `353` tests, `@arcward/web` lint `1351` files / tsc / Node `356` files `2172` tests / `vite build` `2801` modules).
+- **Full uncached browser + WebGPU check (with `origin/main` `3d476b40d` merged cleanly):** Run on final commit SHA (`pnpm check passed on <sha>` posted on PR `#5285`).
