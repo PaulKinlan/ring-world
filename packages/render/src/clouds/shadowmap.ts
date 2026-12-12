@@ -98,47 +98,68 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let dpLen = length(dp);
   // Weather texels are 1.25 km wide; re-sample weather only every ~300 m along the slant ray.
   let weatherStride = clamp(u32(300.0 / max(dpLen, 1.0)), 1u, 4u);
-  var weather = vec4<f32>(0.0);
+  let baseX = x + su.sun.x * t0;
+  let baseY = y + su.sun.y * t0;
+  let baseSUvX = baseX * CLOUD_SHAPE_INV_PERIOD + su.offset.x;
+  let baseSUvY = baseY * CLOUD_SHAPE_INV_PERIOD + su.offset.y;
+  let dSUvX = dp.x * CLOUD_SHAPE_INV_PERIOD;
+  let dSUvY = dp.y * CLOUD_SHAPE_INV_PERIOD;
+  var cachedCov: f32 = 0.0;
+  var cachedThreshold: f32 = 1.0;
+  var cachedInvCovRange: f32 = 0.0;
+  var cachedCovScale: f32 = 0.6;
+  var cachedInvEffThick: f32 = 0.0;
+  var cachedOdFactor: f32 = 0.0;
   var od: f32 = 0.0;
 
   for (var i: u32 = 0u; i < CLOUD_SHADOW_SAMPLES; i = i + 1u) {
     let fi = f32(i);
     let z = z0 + fi * stepZ;
-    let px = x + su.sun.x * t0 + dp.x * fi;
-    let py = y + su.sun.y * t0 + dp.y * fi;
     if (i % weatherStride == 0u) {
+      let px = baseX + dp.x * fi;
+      let py = baseY + dp.y * fi;
       let wUv = clamp(
         vec2<f32>(0.5) + (vec2<f32>(px, py) - su.weather.xy) * su.weather.z,
         vec2<f32>(0.0),
         vec2<f32>(1.0),
       );
-      weather = textureSampleLevel(weatherTex, clampSampler, wUv, 0.0);
+      let weather = textureSampleLevel(weatherTex, clampSampler, wUv, 0.0);
+      cachedCov = weather.x;
+      if (cachedCov >= 0.01) {
+        let covC = clamp(cachedCov, 0.0, 1.0);
+        let covReach = covC * CLOUD_COVERAGE_REACH;
+        cachedThreshold = 1.0 - covReach;
+        cachedInvCovRange = 1.0 / covReach;
+        cachedCovScale = 0.6 + 0.4 * covC;
+        let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), su.offset.w);
+        cachedInvEffThick = 1.0 / max(thickness * typeScale, 1.0);
+        cachedOdFactor = weather.z * odScale;
+      }
     }
-    let cov = weather.x;
-    if (cov < 0.01) {
+    if (cachedCov < 0.01) {
       continue;
     }
-    let typeScale = mix(1.0, mix(0.74, 1.0, weather.y), su.offset.w);
     let heightM = h0 + z;
-    let hf = (heightM - baseM) / max(thickness * typeScale, 1.0);
+    let hf = (heightM - baseM) * cachedInvEffThick;
     if (hf <= 0.0 || hf >= 1.0) {
       continue;
     }
     // Bit-exact skip: shapeTex in [0, 1] => shapeVal * hp <= hp, so hp <= threshold guarantees 0 density.
-    let threshold = 1.0 - clamp(cov, 0.0, 1.0) * CLOUD_COVERAGE_REACH;
-    let hp = cloudHeightProfile(hf, cov);
-    if (hp <= threshold) {
+    let rise = smoothstep(0.0, 0.12, hf);
+    let fall = 1.0 - smoothstep(0.35, 1.0, hf * cachedCovScale);
+    let hp = rise * fall;
+    if (hp <= cachedThreshold) {
       continue;
     }
     let sUv = vec3<f32>(
-      px * CLOUD_SHAPE_INV_PERIOD + su.offset.x,
-      py * CLOUD_SHAPE_INV_PERIOD + su.offset.y,
+      baseSUvX + dSUvX * fi,
+      baseSUvY + dSUvY * fi,
       heightM * CLOUD_SHAPE_INV_PERIOD,
     );
     let shapeVal = textureSampleLevel(shapeTex, repeatSampler, sUv, 0.0).x;
-    let d = clamp((shapeVal * hp - threshold) / (1.0 - threshold), 0.0, 1.0);
+    let d = clamp((shapeVal * hp - cachedThreshold) * cachedInvCovRange, 0.0, 1.0);
     if (d > 0.0) {
-      od = od + d * weather.z * odScale;
+      od = od + d * cachedOdFactor;
       if (od > 20.0) {
         od = 20.0;
         break;

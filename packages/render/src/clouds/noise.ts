@@ -1,22 +1,26 @@
 // Precomputed 3D cloud noise volumes and rolling 2D weather map (docs/tasks/render-clouds.md).
 //
-// - Shape 3D texture (default 128^3, rgba8unorm): baked once in compute per device.
+// - Shape 3D texture (default 128^3): baked once in compute per device.
+//     Uses compact `r8unorm` (`1 B/voxel`, `-75%` VRAM & 4x denser 3D trilinear cache lines) on
+//     `texture-formats-tier1` GPUs (Apple Metal 3) since every cloud shader samples only `.x`,
+//     falling back cleanly to `rgba8unorm` (`4 B/voxel`) on baseline WebGPU adapters.
 //     r: pre-combined Perlin-Worley base billow shape in [0, 1] for single-fetch marching
-//     g: tileable inverted Worley noise (period 4)
-//     b: tileable inverted Worley noise (period 8)
-//     a: tileable inverted Worley noise (period 16)
-// - Detail 3D texture (default 32^3, rgba8unorm): baked once in compute per device.
+// - Detail 3D texture (default 32^3): baked once in compute per device (`r8unorm` on tier-1,
+//   `rgba8unorm` fallback).
 //     r: 3-octave inverted Worley erosion noise in [0, 1]
-//     g, b, a: individual Worley octaves (periods 4, 8, 16)
-// - Weather 2D map (default 256^2, rgba8unorm): centered on the camera snapped to whole
+// - Weather 2D map (default 128^2, rgba8unorm): centered on the camera snapped to whole
 //   texels in float64 to stop swimming, updated in compute when origin, wind, coverage, or
 //   seed moves past threshold.
+import { supportsR8UnormStorage } from '../device/capabilities.ts';
 import {
   WEATHER_EXTENT_M,
   WEATHER_FIELD_WGSL,
   WEATHER_PERIOD_M,
   wrapPeriod,
 } from './wgsl-common.ts';
+
+/** Storage format for baked 3D cloud shape & detail volumes (`r8unorm` on tier-1, `rgba8unorm` fallback). */
+export type CloudNoiseVolumeFormat = 'r8unorm' | 'rgba8unorm';
 
 /** Side resolution of the baked 3D Perlin-Worley shape noise texture. */
 export const CLOUD_SHAPE_SIZE = 128;
@@ -453,6 +457,26 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+const CLOUD_NOISE_BAKE_STORAGE_DECL = 'var outTex: texture_storage_3d<rgba8unorm, write>;';
+
+/**
+ * Builds the 3D cloud shape/detail noise bake compute shader for `storageFormat`
+ * (`r8unorm` cuts 128^3 shape + 32^3 detail VRAM & 3D trilinear cache footprint by 75% on
+ * `texture-formats-tier1` GPUs with bit-exact `.x` values, matching every shader's `.x` fetch).
+ */
+export function buildCloudNoiseBakeWgsl(
+  storageFormat: CloudNoiseVolumeFormat = 'rgba8unorm',
+): string {
+  if (storageFormat !== 'r8unorm') return CLOUD_NOISE_BAKE_WGSL;
+  if (!CLOUD_NOISE_BAKE_WGSL.includes(CLOUD_NOISE_BAKE_STORAGE_DECL)) {
+    throw new Error('noise.ts storage format anchor not found');
+  }
+  return CLOUD_NOISE_BAKE_WGSL.replace(
+    CLOUD_NOISE_BAKE_STORAGE_DECL,
+    'var outTex: texture_storage_3d<r8unorm, write>;',
+  );
+}
+
 export interface CloudNoiseOptions {
   shapeSize?: number;
   detailSize?: number;
@@ -467,6 +491,7 @@ export interface WeatherUpdateInput {
   camUM: number;
   /** Accumulated wind drift along +s and +u (metres, float64). */
   windOffsetSM: number;
+  /** Accumulated wind drift across-ring u (metres, float64). */
   windOffsetUM: number;
   /** Layer coverage dial in [0, 1]. */
   coverage: number;
@@ -481,30 +506,29 @@ interface SharedVolumeCache {
   detail: GPUTexture;
   shapeView: GPUTextureView;
   detailView: GPUTextureView;
+  volumeFormat: CloudNoiseVolumeFormat;
   refs: number;
 }
 
-// Immutable baked noise tiles cached per GPUDevice + dimensions so multiple passes or tests
-// sharing one device pay the one-time 3D compute bake only once.
+// Immutable baked noise tiles cached per GPUDevice + dimensions + format so multiple passes or
+// tests sharing one device pay the one-time 3D compute bake only once.
 const deviceCache = new WeakMap<GPUDevice, Map<string, SharedVolumeCache>>();
 
-function acquireBakedVolumes(
+function createVolumeResources(
   device: GPUDevice,
   shapeSize: number,
   detailSize: number,
-): SharedVolumeCache {
-  let byKey = deviceCache.get(device);
-  if (!byKey) {
-    byKey = new Map();
-    deviceCache.set(device, byKey);
-  }
-  const key = `${shapeSize}:${detailSize}`;
-  const existing = byKey.get(key);
-  if (existing) {
-    existing.refs++;
-    return existing;
-  }
-
+  format: CloudNoiseVolumeFormat,
+): {
+  shape: GPUTexture;
+  detail: GPUTexture;
+  shapeView: GPUTextureView;
+  detailView: GPUTextureView;
+  shapePipe: GPUComputePipeline;
+  detailPipe: GPUComputePipeline;
+  shapeBg: GPUBindGroup;
+  detailBg: GPUBindGroup;
+} {
   let shape: GPUTexture | null = null;
   let detail: GPUTexture | null = null;
   try {
@@ -512,22 +536,22 @@ function acquireBakedVolumes(
       label: 'clouds shape 3d',
       size: { width: shapeSize, height: shapeSize, depthOrArrayLayers: shapeSize },
       dimension: '3d',
-      format: 'rgba8unorm',
+      format,
       usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
     });
     detail = device.createTexture({
       label: 'clouds detail 3d',
       size: { width: detailSize, height: detailSize, depthOrArrayLayers: detailSize },
       dimension: '3d',
-      format: 'rgba8unorm',
+      format,
       usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
     });
     const shapeView = shape.createView({ dimension: '3d' });
     const detailView = detail.createView({ dimension: '3d' });
 
     const module = device.createShaderModule({
-      label: 'clouds noise bake',
-      code: CLOUD_NOISE_BAKE_WGSL,
+      label: format === 'r8unorm' ? 'clouds noise bake (r8unorm)' : 'clouds noise bake',
+      code: buildCloudNoiseBakeWgsl(format),
     });
     const layout = device.createBindGroupLayout({
       label: 'clouds noise bake layout',
@@ -535,7 +559,7 @@ function acquireBakedVolumes(
         {
           binding: 0,
           visibility: GPU_STAGE_COMPUTE,
-          storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '3d' },
+          storageTexture: { access: 'write-only', format, viewDimension: '3d' },
         },
       ],
     });
@@ -561,13 +585,57 @@ function acquireBakedVolumes(
       layout,
       entries: [{ binding: 0, resource: detailView }],
     });
+    return { shape, detail, shapeView, detailView, shapePipe, detailPipe, shapeBg, detailBg };
+  } catch (err) {
+    detail?.destroy();
+    shape?.destroy();
+    throw err;
+  }
+}
 
+function acquireBakedVolumes(
+  device: GPUDevice,
+  shapeSize: number,
+  detailSize: number,
+): SharedVolumeCache {
+  let byKey = deviceCache.get(device);
+  if (!byKey) {
+    byKey = new Map();
+    deviceCache.set(device, byKey);
+  }
+  const preferred: CloudNoiseVolumeFormat = supportsR8UnormStorage(device)
+    ? 'r8unorm'
+    : 'rgba8unorm';
+  const prefKey = `${shapeSize}:${detailSize}:${preferred}`;
+  const existing = byKey.get(prefKey);
+  if (existing) {
+    existing.refs++;
+    return existing;
+  }
+
+  let volumeFormat: CloudNoiseVolumeFormat = preferred;
+  let res: ReturnType<typeof createVolumeResources>;
+  try {
+    res = createVolumeResources(device, shapeSize, detailSize, preferred);
+  } catch (err) {
+    if (preferred !== 'r8unorm') throw err;
+    volumeFormat = 'rgba8unorm';
+    const fallbackKey = `${shapeSize}:${detailSize}:rgba8unorm`;
+    const fallbackExisting = byKey.get(fallbackKey);
+    if (fallbackExisting) {
+      fallbackExisting.refs++;
+      return fallbackExisting;
+    }
+    res = createVolumeResources(device, shapeSize, detailSize, 'rgba8unorm');
+  }
+
+  try {
     const enc = device.createCommandEncoder({ label: 'clouds noise bake encoder' });
     const wgShape = Math.ceil(shapeSize / 4);
     const sp = enc.beginComputePass({ label: 'clouds bake shape pass' });
     try {
-      sp.setPipeline(shapePipe);
-      sp.setBindGroup(0, shapeBg);
+      sp.setPipeline(res.shapePipe);
+      sp.setBindGroup(0, res.shapeBg);
       sp.dispatchWorkgroups(wgShape, wgShape, wgShape);
     } finally {
       sp.end();
@@ -576,8 +644,8 @@ function acquireBakedVolumes(
     const wgDetail = Math.ceil(detailSize / 4);
     const dp = enc.beginComputePass({ label: 'clouds bake detail pass' });
     try {
-      dp.setPipeline(detailPipe);
-      dp.setBindGroup(0, detailBg);
+      dp.setPipeline(res.detailPipe);
+      dp.setBindGroup(0, res.detailBg);
       dp.dispatchWorkgroups(wgDetail, wgDetail, wgDetail);
     } finally {
       dp.end();
@@ -585,19 +653,32 @@ function acquireBakedVolumes(
 
     device.queue.submit([enc.finish()]);
 
-    const entry: SharedVolumeCache = { shape, detail, shapeView, detailView, refs: 1 };
+    const key = `${shapeSize}:${detailSize}:${volumeFormat}`;
+    const entry: SharedVolumeCache = {
+      shape: res.shape,
+      detail: res.detail,
+      shapeView: res.shapeView,
+      detailView: res.detailView,
+      volumeFormat,
+      refs: 1,
+    };
     byKey.set(key, entry);
     return entry;
   } catch (err) {
-    detail?.destroy();
-    shape?.destroy();
+    res.detail.destroy();
+    res.shape.destroy();
     throw err;
   }
 }
 
-function releaseBakedVolumes(device: GPUDevice, shapeSize: number, detailSize: number): void {
+function releaseBakedVolumes(
+  device: GPUDevice,
+  shapeSize: number,
+  detailSize: number,
+  volumeFormat: CloudNoiseVolumeFormat,
+): void {
   const byKey = deviceCache.get(device);
-  const key = `${shapeSize}:${detailSize}`;
+  const key = `${shapeSize}:${detailSize}:${volumeFormat}`;
   const entry = byKey?.get(key);
   if (!entry) return;
   entry.refs--;
@@ -617,6 +698,7 @@ export class CloudNoise {
   readonly detailSize: number;
   readonly weatherSize: number;
   readonly weatherExtentM: number;
+  readonly volumeFormat: CloudNoiseVolumeFormat;
   readonly shapeTexture: GPUTexture;
   readonly detailTexture: GPUTexture;
   readonly shapeView: GPUTextureView;
@@ -669,6 +751,7 @@ export class CloudNoise {
     let weatherTexture: GPUTexture | null = null;
     let weatherUniform: GPUBuffer | null = null;
     try {
+      this.volumeFormat = volumes.volumeFormat;
       this.shapeTexture = volumes.shape;
       this.detailTexture = volumes.detail;
       this.shapeView = volumes.shapeView;
@@ -739,7 +822,7 @@ export class CloudNoise {
     } catch (err) {
       weatherUniform?.destroy();
       weatherTexture?.destroy();
-      releaseBakedVolumes(device, this.shapeSize, this.detailSize);
+      releaseBakedVolumes(device, this.shapeSize, this.detailSize, volumes.volumeFormat);
       throw err;
     }
   }
@@ -843,6 +926,6 @@ export class CloudNoise {
     this.#destroyed = true;
     this.weatherTexture.destroy();
     this.#weatherUniform.destroy();
-    releaseBakedVolumes(this.#device, this.shapeSize, this.detailSize);
+    releaseBakedVolumes(this.#device, this.shapeSize, this.detailSize, this.volumeFormat);
   }
 }
