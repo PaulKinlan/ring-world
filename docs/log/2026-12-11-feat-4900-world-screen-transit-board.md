@@ -1,0 +1,65 @@
+# 2026-12-11 feat-4900-world-screen-transit-board
+
+Tool: Antigravity (`gemini-4-neon-high`), swarm worker `light`. Task `web-world-screen-transit-board`
+(issue #4900, design 44: Screens in the world, `?flags=world-screens` + `?flags=transit`).
+
+## What I built
+
+Departures boards placed at transit stations in view (`apps/web/src/world-screens/transit-board/**`),
+staged cleanly in parallel while `PR #5181` (`#4899` `web-world-screen-atlas`) drains `[chromium-slot]`:
+
+- `pose.ts`:
+  - `selectVisibleStations(ctx, viewPos, maxDistanceM, maxBoards)`: finds transit stations within
+    `120 m` (capped at `4` nearest so `MAX_WORLD_SCREENS = 8` keeps headroom for the atlas and cockpit).
+    Returns `[]` when no station is in view ("no station, no board").
+  - `computeTransitBoardPose(spec, station, viewPos)`: places an upright `2.4 m × 1.5 m` departures
+    board at `2.15 m` centre height, offset `3.0 m` laterally toward the ring centreline so it stands
+    beside the platform facing back across it (`yawRad = ±π/2`, `pitchRad = 0`).
+  - `buildTransitBoardRay(...)`: survey/pointer ray matching `@arcward/render`'s `hitWorldScreen`.
+- `model.ts`:
+  - `buildTransitBoardViewModel(spec, station, detail, timeS, relayStage?)`: reads live station routes
+    from `TRANSIT_RIDE_EVENT` (`TransitRidePanelDetail`) and live corridor headway/boarding cadence from
+    `sampleWebTransitTimetableInto` (`apps/web/src/transit/relay-bridge.ts`). Shows up to 6
+    destinations sorted by status and distance (excluding the origin station), using generated station
+    names only (never player free text).
+  - `buildBoardActionDetail(stationId, row)`: picking a boardable destination emits the exact
+    `{ action: 'board-route', fromId, toId, direction }` payload handled by `apps/web/src/transit/boot.ts`;
+    non-boardable rows emit `{ action: 'select-station', stationId: toId }`.
+  - `snapshotSignature(vm)`: avoids redundant DOM updates and HTML-in-canvas mip rebuilds.
+- `view.ts`:
+  - Ordinary semantic HTML (`<section class="aw-ws-transit-board">`, clickable `<button class="aw-ws-tb-row">`
+    rows, `role="status" aria-live="polite"` footer). Zero `innerHTML`.
+  - Ref-counted stylesheet (`aw-ws-transit-board-styles`) with Clean View hiding (`.aw-clean`),
+    `@media (forced-colors: active)`, and `@media (prefers-reduced-motion: reduce)`.
+- `controller.ts`:
+  - `createWorldScreenTransitBoardController(options)`: strictly dormant when `transitEnabled` is
+    `false` (`?flags=transit` absent).
+  - Mounts/disposes `createWorldScreen` handles as stations enter/leave range, replays
+    `TRANSIT_RIDE_READY_EVENT` on mount, forwards canvas pointer rays via `@arcward/render`
+    `hitWorldScreen` -> `screen.pointerAt`, opens the plain-panel fallback for the nearest station
+    within `18 m` when HTML-in-canvas is unsupported (and closes on walk-away or dismiss), and
+    cleans up all DOM, styles, and listeners on `stop()`.
+
+## Measurements
+
+- `transit-board.test.ts` (`measureBudget`, 50 runs, `amber-hollow` small ring):
+  **`0.008 ms` per tick** (`selectVisibleStations` + `computeTransitBoardPose` + `buildTransitBoardViewModel`,
+  runner factor `1.99`, budget `0.5 ms`).
+
+## Tests
+
+- `transit-board.test.ts` (4 Node tests): no station -> no board; readable platform pose + `@arcward/render`
+  `hitWorldScreen` hit/miss + pointer ray parity; departure rows + `board-route` / `select-station`
+  action mapping + timetable formatting; CPU budget (`0.008 ms`).
+- `transit-board.browser.test.ts` (3 Chromium DOM tests): dormant when `?flags=transit` is off and
+  zero boards when far from stations; end-to-end integration with real `attachTransitBoot` proving
+  clicking a departure row starts the live transit ride; canvas pointer ray forwarding, Clean View
+  hiding, and clean `stop()` teardown.
+
+## Next (once PR #5181 lands)
+
+- Merge `origin/main`, wire `createWorldScreenTransitBoardController` into
+  `apps/web/src/world-screens/boot.ts`, update `turnsOn` in `apps/web/src/flags/web-world-screen-atlas.ts`
+  (and `README.md` via `flags:doc`) to state transit boards work only when `?flags=transit` is also on.
+- Capture and embed a station screenshot in this log, run full `pnpm check` on `[chromium-slot]`,
+  and mark the PR Ready.
