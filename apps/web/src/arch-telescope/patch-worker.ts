@@ -1,10 +1,11 @@
 // Dedicated off-main-thread Web Worker for `@arcward/worldgen` `telescopePatch` queries
 // (`?flags=arch-telescope`, #5147). Keeps cold-block 128×128 terrain & cloud patch
 // generation completely off the browser UI thread with zero-copy ArrayBuffer transfers.
-import type { RingSpec } from '@arcward/core';
+import { absS, type RingPos, type RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
 import type { RingContext, TelescopePatch, TelescopePlace } from '@arcward/worldgen';
 import { bootstrapSeededWorker } from '../integration/detmath-seed.ts';
+import type { TelescopeFeatureReading, TelescopeSighting } from './model.ts';
 
 export type TelescopePatchWorkerRequest =
   | { readonly type: 'setRing'; readonly spec: RingSpec }
@@ -26,6 +27,8 @@ export type TelescopePatchWorkerResponse =
       readonly patchKey: string;
       readonly patch: TelescopePatch;
       readonly elapsedMs: number;
+      /** Nearest landmark computed off-thread alongside the patch when available (#5193). */
+      readonly feature?: TelescopeFeatureReading | null;
     }
   | {
       readonly type: 'error';
@@ -48,6 +51,12 @@ export interface TelescopePatchWorkerDeps {
     widthM: number,
     timeS: number,
   ) => TelescopePatch;
+  readonly nearestFeature?: (
+    spec: RingSpec,
+    ctx: RingContext,
+    sighting: TelescopeSighting,
+    fieldM: number,
+  ) => TelescopeFeatureReading | null;
   readonly needsWorldGeneratorLoad?: (spec: RingSpec) => boolean;
   readonly ensureGeneratorForSpec?: (spec: RingSpec) => Promise<unknown>;
 }
@@ -92,6 +101,7 @@ export function attachTelescopePatchWorker(
   nowMs: () => number = defaultNowMs,
 ): void {
   let activeKey: string | null = null;
+  let activeSpec: RingSpec | null = null;
   let activeCtx: RingContext | null = null;
   let pendingGenLoad: Promise<void> | null = null;
   let activeRingSeq = 0;
@@ -107,7 +117,7 @@ export function attachTelescopePatchWorker(
       // Superseded while waiting on async generator load; drop silently so newer aim goes straight through.
       return;
     }
-    if (!activeCtx || !activeKey || reqKey !== activeKey || !msg.centre) {
+    if (!activeCtx || !activeSpec || !activeKey || reqKey !== activeKey || !msg.centre) {
       scope.postMessage({
         type: 'error',
         reqId,
@@ -119,12 +129,30 @@ export function attachTelescopePatchWorker(
     }
     const t0 = nowMs();
     try {
+      const widthM = typeof msg.widthM === 'number' && Number.isFinite(msg.widthM) ? msg.widthM : 1;
       const data = deps.telescopePatch(
         activeCtx,
         msg.centre,
-        typeof msg.widthM === 'number' && Number.isFinite(msg.widthM) ? msg.widthM : 1,
+        widthM,
         typeof msg.timeS === 'number' && Number.isFinite(msg.timeS) ? msg.timeS : 0,
       );
+      let feature: TelescopeFeatureReading | null | undefined;
+      if (typeof deps.nearestFeature === 'function') {
+        const pos: RingPos = { ts0: msg.centre.ts0, s: msg.centre.s, u: msg.centre.u, h: 0 };
+        const aS = absS(pos);
+        const sighting: TelescopeSighting = {
+          pos,
+          absS: aS,
+          distanceM: widthM,
+          sNorm: activeSpec.circumferenceM > 0 ? aS / activeSpec.circumferenceM : 0,
+          uNorm: activeSpec.widthM > 0 ? pos.u / (activeSpec.widthM * 0.5) : 0,
+        };
+        try {
+          feature = deps.nearestFeature(activeSpec, activeCtx, sighting, widthM);
+        } catch {
+          feature = null;
+        }
+      }
       const elapsedMs = Math.max(0, nowMs() - t0);
       const transfer = collectPatchTransferBuffers(data);
       scope.postMessage(
@@ -135,6 +163,7 @@ export function attachTelescopePatchWorker(
           patchKey,
           patch: data,
           elapsedMs,
+          ...(feature !== undefined ? { feature } : {}),
         },
         transfer,
       );
@@ -160,6 +189,7 @@ export function attachTelescopePatchWorker(
         const rk = ringKey(spec);
         if (rk === activeKey && activeCtx !== null) return;
         activeCtx = deps.ringContext(spec);
+        activeSpec = spec;
         activeKey = rk;
         activeRingSeq++;
         pendingGenLoad = null;
@@ -182,6 +212,7 @@ export function attachTelescopePatchWorker(
         }
       } catch {
         activeCtx = null;
+        activeSpec = null;
         activeKey = null;
         pendingGenLoad = null;
       }
@@ -213,11 +244,17 @@ const isWorkerGlobal =
 
 if (isWorkerGlobal) {
   bootstrapSeededWorker(async () => {
-    const { ensureGeneratorForSpec, needsWorldGeneratorLoad, ringContext, telescopePatch } =
-      await import('./patch-worker-boot.ts');
+    const {
+      ensureGeneratorForSpec,
+      nearestTelescopeFeature,
+      needsWorldGeneratorLoad,
+      ringContext,
+      telescopePatch,
+    } = await import('./patch-worker-boot.ts');
     attachTelescopePatchWorker(self as unknown as TelescopePatchWorkerScope, {
       ringContext,
       telescopePatch,
+      nearestFeature: nearestTelescopeFeature,
       needsWorldGeneratorLoad,
       ensureGeneratorForSpec,
     });

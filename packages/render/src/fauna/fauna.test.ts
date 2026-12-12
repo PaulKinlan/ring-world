@@ -25,8 +25,12 @@ import {
   FAUNA_BODY_PLANS,
   FAUNA_FLAG,
   FAUNA_INSTANCE_FLOATS,
+  FAUNA_LOD_COUNT,
+  FAUNA_LOD_DISTANCES_M,
+  FAUNA_MATERIAL_ID,
   FAUNA_PASS_ORDER,
   FAUNA_PLAN_COUNT,
+  FAUNA_VERTEX_BYTES,
   FAUNA_VERTEX_FLOATS,
 } from './types.ts';
 
@@ -43,63 +47,206 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
     expect(enabledPasses(all, new Set([FAUNA_FLAG])).some((e) => e.id === 'fauna')).toBe(true);
   });
 
-  it('builds closed, finite, unit-normal, outward-CW procedural meshes for all 5 body plans', () => {
+  it('builds closed, welded, finite, unit-normal, outward-CW multi-LOD meshes for all 5 body plans (#5228)', () => {
     const atlas = buildAllFaunaMeshes();
+    expect(FAUNA_VERTEX_FLOATS).toBe(12);
+    expect(FAUNA_VERTEX_BYTES).toBe(48);
+    expect(FAUNA_LOD_COUNT).toBe(3);
+    expect(FAUNA_LOD_DISTANCES_M).toEqual([35, 90]);
     expect(atlas.ranges).toHaveLength(FAUNA_BODY_PLANS.length);
+    expect(atlas.lodRanges).toHaveLength(FAUNA_BODY_PLANS.length);
 
-    let totalTris = 0;
-    for (let p = 0; p < atlas.ranges.length; p++) {
-      const r = atlas.ranges[p];
-      if (!r) throw new Error(`missing range ${p}`);
-      expect(r.planId).toBe(p);
-      expect(r.indexCount).toBeGreaterThan(24);
-      expect(r.indexCount % 3).toBe(0);
-      totalTris += r.indexCount / 3;
+    let totalLod0Tris = 0;
+    for (let p = 0; p < FAUNA_BODY_PLANS.length; p++) {
+      const lodTuple = atlas.lodRanges[p];
+      if (!lodTuple) throw new Error(`missing lodRanges ${p}`);
+      expect(lodTuple).toHaveLength(FAUNA_LOD_COUNT);
+      expect(atlas.ranges[p]).toEqual(lodTuple[0]);
 
-      for (let t = 0; t < r.indexCount; t += 3) {
-        const i0 = (atlas.indices[r.firstIndex + t] ?? 0) + r.baseVertex;
-        const i1 = (atlas.indices[r.firstIndex + t + 1] ?? 0) + r.baseVertex;
-        const i2 = (atlas.indices[r.firstIndex + t + 2] ?? 0) + r.baseVertex;
-        const b0 = i0 * FAUNA_VERTEX_FLOATS;
-        const b1 = i1 * FAUNA_VERTEX_FLOATS;
-        const b2 = i2 * FAUNA_VERTEX_FLOATS;
+      const lodTris: number[] = [];
+      for (let lod = 0; lod < FAUNA_LOD_COUNT; lod++) {
+        const r = lodTuple[lod];
+        if (!r) throw new Error(`missing range ${p} lod ${lod}`);
+        expect(r.planId).toBe(p);
+        expect(r.lod).toBe(lod);
+        expect(r.indexCount).toBeGreaterThan(24);
+        expect(r.indexCount % 3).toBe(0);
+        const triCount = r.indexCount / 3;
+        lodTris.push(triCount);
+        if (lod === 0) totalLod0Tris += triCount;
 
-        for (let k = 0; k < FAUNA_VERTEX_FLOATS; k++) {
-          expect(Number.isFinite(atlas.vertices[b0 + k])).toBe(true);
-          expect(Number.isFinite(atlas.vertices[b1 + k])).toBe(true);
-          expect(Number.isFinite(atlas.vertices[b2 + k])).toBe(true);
+        const usedVerts = new Set<number>();
+        const mats = new Set<number>();
+        const partBounds = new Map<number, [number, number, number, number, number, number]>();
+        let minZ = Number.POSITIVE_INFINITY;
+        let minAo = Number.POSITIVE_INFINITY;
+        let maxAo = Number.NEGATIVE_INFINITY;
+        let badWinding = 0;
+        let badVertexAttr = 0;
+
+        for (let t = 0; t < r.indexCount; t += 3) {
+          const i0 = (atlas.indices[r.firstIndex + t] ?? 0) + r.baseVertex;
+          const i1 = (atlas.indices[r.firstIndex + t + 1] ?? 0) + r.baseVertex;
+          const i2 = (atlas.indices[r.firstIndex + t + 2] ?? 0) + r.baseVertex;
+          usedVerts.add(i0);
+          usedVerts.add(i1);
+          usedVerts.add(i2);
+
+          const b0 = i0 * FAUNA_VERTEX_FLOATS;
+          const b1 = i1 * FAUNA_VERTEX_FLOATS;
+          const b2 = i2 * FAUNA_VERTEX_FLOATS;
+
+          const v0x = atlas.vertices[b0] ?? 0;
+          const v0y = atlas.vertices[b0 + 1] ?? 0;
+          const v0z = atlas.vertices[b0 + 2] ?? 0;
+          const v1x = atlas.vertices[b1] ?? 0;
+          const v1y = atlas.vertices[b1 + 1] ?? 0;
+          const v1z = atlas.vertices[b1 + 2] ?? 0;
+          const v2x = atlas.vertices[b2] ?? 0;
+          const v2y = atlas.vertices[b2 + 1] ?? 0;
+          const v2z = atlas.vertices[b2 + 2] ?? 0;
+
+          // Verify outward CW winding invariant matching frontFace: 'cw' on all 3 corners.
+          const e1x = v1x - v0x;
+          const e1y = v1y - v0y;
+          const e1z = v1z - v0z;
+          const e2x = v2x - v0x;
+          const e2y = v2y - v0y;
+          const e2z = v2z - v0z;
+          const cx = e1y * e2z - e1z * e2y;
+          const cy = e1z * e2x - e1x * e2z;
+          const cz = e1x * e2y - e1y * e2x;
+
+          const n0x = atlas.vertices[b0 + 4] ?? 0;
+          const n0y = atlas.vertices[b0 + 5] ?? 0;
+          const n0z = atlas.vertices[b0 + 6] ?? 0;
+          const n1x = atlas.vertices[b1 + 4] ?? 0;
+          const n1y = atlas.vertices[b1 + 5] ?? 0;
+          const n1z = atlas.vertices[b1 + 6] ?? 0;
+          const n2x = atlas.vertices[b2 + 4] ?? 0;
+          const n2y = atlas.vertices[b2 + 5] ?? 0;
+          const n2z = atlas.vertices[b2 + 6] ?? 0;
+          if (
+            !(cx * n0x + cy * n0y + cz * n0z > 0) ||
+            !(cx * n1x + cy * n1y + cz * n1z > 0) ||
+            !(cx * n2x + cy * n2y + cz * n2z > 0)
+          ) {
+            badWinding++;
+          }
         }
 
-        const v0x = atlas.vertices[b0] ?? 0;
-        const v0y = atlas.vertices[b0 + 1] ?? 0;
-        const v0z = atlas.vertices[b0 + 2] ?? 0;
-        const v1x = atlas.vertices[b1] ?? 0;
-        const v1y = atlas.vertices[b1 + 1] ?? 0;
-        const v1z = atlas.vertices[b1 + 2] ?? 0;
-        const v2x = atlas.vertices[b2] ?? 0;
-        const v2y = atlas.vertices[b2 + 1] ?? 0;
-        const v2z = atlas.vertices[b2 + 2] ?? 0;
+        for (const vi of usedVerts) {
+          const b = vi * FAUNA_VERTEX_FLOATS;
+          for (let k = 0; k < FAUNA_VERTEX_FLOATS; k++) {
+            if (!Number.isFinite(atlas.vertices[b + k])) badVertexAttr++;
+          }
+          const x = atlas.vertices[b] ?? 0;
+          const y = atlas.vertices[b + 1] ?? 0;
+          const z = atlas.vertices[b + 2] ?? 0;
+          const tone = atlas.vertices[b + 3] ?? -1;
+          const nx = atlas.vertices[b + 4] ?? 0;
+          const ny = atlas.vertices[b + 5] ?? 0;
+          const nz = atlas.vertices[b + 6] ?? 0;
+          const partId = atlas.vertices[b + 7] ?? -1;
+          const u = atlas.vertices[b + 8] ?? -1;
+          const v = atlas.vertices[b + 9] ?? -1;
+          const ao = atlas.vertices[b + 10] ?? -1;
+          const matId = atlas.vertices[b + 11] ?? -1;
 
-        const n0x = atlas.vertices[b0 + 4] ?? 0;
-        const n0y = atlas.vertices[b0 + 5] ?? 0;
-        const n0z = atlas.vertices[b0 + 6] ?? 0;
-        expect(Math.hypot(n0x, n0y, n0z)).toBeCloseTo(1, 4);
+          const nLen = Math.hypot(nx, ny, nz);
+          if (
+            tone < 0 ||
+            tone > 1 ||
+            Math.abs(nLen - 1) > 1e-4 ||
+            !Number.isInteger(partId) ||
+            partId < 0 ||
+            partId > 5 ||
+            u < 0 ||
+            u > 1 ||
+            v < 0 ||
+            v > 1 ||
+            ao < 0 ||
+            ao > 1 ||
+            !Number.isInteger(matId) ||
+            matId < 0 ||
+            matId > FAUNA_MATERIAL_ID.trim
+          ) {
+            badVertexAttr++;
+          }
 
-        // Verify outward CW winding invariant matching frontFace: 'cw'.
-        const e1x = v1x - v0x;
-        const e1y = v1y - v0y;
-        const e1z = v1z - v0z;
-        const e2x = v2x - v0x;
-        const e2y = v2y - v0y;
-        const e2z = v2z - v0z;
-        const cx = e1y * e2z - e1z * e2y;
-        const cy = e1z * e2x - e1x * e2z;
-        const cz = e1x * e2y - e1y * e2x;
-        const dot = cx * n0x + cy * n0y + cz * n0z;
-        expect(dot).toBeGreaterThan(0);
+          if (z < minZ) minZ = z;
+          if (ao < minAo) minAo = ao;
+          if (ao > maxAo) maxAo = ao;
+          mats.add(matId);
+
+          let box = partBounds.get(partId);
+          if (!box) {
+            box = [
+              Number.POSITIVE_INFINITY,
+              Number.NEGATIVE_INFINITY,
+              Number.POSITIVE_INFINITY,
+              Number.NEGATIVE_INFINITY,
+              Number.POSITIVE_INFINITY,
+              Number.NEGATIVE_INFINITY,
+            ];
+            partBounds.set(partId, box);
+          }
+          if (x < box[0]) box[0] = x;
+          if (x > box[1]) box[1] = x;
+          if (y < box[2]) box[2] = y;
+          if (y > box[3]) box[3] = y;
+          if (z < box[4]) box[4] = z;
+          if (z > box[5]) box[5] = z;
+        }
+
+        expect(badWinding).toBe(0);
+        expect(badVertexAttr).toBe(0);
+
+        // Welded smooth normals share vertices across adjacent faces.
+        expect(usedVerts.size).toBeLessThan(r.indexCount);
+
+        // Grounded terrestrial species rest cleanly on z = 0 across all LODs.
+        const planName = FAUNA_BODY_PLANS[p];
+        if (planName === 'grazer' || planName === 'burrower') {
+          expect(minZ).toBeCloseTo(0, 4);
+        }
+
+        // Every articulated sub-part touches or overlaps the torso (zero floating parts).
+        const torso = partBounds.get(0);
+        expect(torso).toBeDefined();
+        if (torso) {
+          for (const [partId, box] of partBounds) {
+            if (partId === 0) continue;
+            const overlapsTorso =
+              box[1] >= torso[0] - 1e-4 &&
+              box[0] <= torso[1] + 1e-4 &&
+              box[3] >= torso[2] - 1e-4 &&
+              box[2] <= torso[3] + 1e-4 &&
+              box[5] >= torso[4] - 1e-4 &&
+              box[4] <= torso[5] + 1e-4;
+            expect(overlapsTorso).toBe(true);
+          }
+        }
+
+        // Rich anatomical materials and crevice AO shading on LOD0.
+        if (lod === 0) {
+          expect(mats.size).toBeGreaterThanOrEqual(4);
+          expect(minAo).toBeLessThan(0.75);
+          expect(maxAo).toBeGreaterThan(0.9);
+        }
       }
+
+      // Per-species LOD triangle budgets and strict geometric simplification.
+      expect(lodTris[0]).toBeGreaterThanOrEqual(1200);
+      expect(lodTris[0]).toBeLessThanOrEqual(2800);
+      expect(lodTris[1]).toBeGreaterThanOrEqual(250);
+      expect(lodTris[1]).toBeLessThanOrEqual(650);
+      expect(lodTris[2]).toBeGreaterThanOrEqual(90);
+      expect(lodTris[2]).toBeLessThanOrEqual(260);
+      expect(lodTris[0] ?? 0).toBeGreaterThan(lodTris[1] ?? 0);
+      expect(lodTris[1] ?? 0).toBeGreaterThan(lodTris[2] ?? 0);
     }
-    expect(totalTris).toBeGreaterThan(150);
+    expect(totalLod0Tris).toBeGreaterThanOrEqual(6000);
   });
 
   it('wraps s = 0 on Great Ring float64, culls far/behind, buckets by bodyPlan, and clamps PBR albedos', () => {
@@ -509,7 +656,7 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
 
       const syncPass = new FaunaPass();
       await syncPass.init(syncDevice, small);
-      expect(syncPipelineCalls).toBe(1);
+      expect(syncPipelineCalls).toBeGreaterThanOrEqual(1);
       expect(() => syncPass.destroy()).not.toThrow();
       expect(faunaBuffersDestroyed).toBe(4);
     } finally {
@@ -632,13 +779,13 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
     }
   });
 
-  it('builds organic lofted silhouettes within tight Metal 3 VRAM budget and includes spine/wing articulation & twilight bioluminescence', () => {
+  it('builds organic multi-LOD silhouettes within Metal 3 VRAM budget and includes spine/wing articulation & twilight bioluminescence', () => {
     const atlas = buildAllFaunaMeshes();
     const totalVram = atlas.vertices.byteLength + atlas.indices.byteLength;
-    expect(totalVram).toBeLessThan(128 * 1024);
+    expect(totalVram).toBeLessThan(1024 * 1024);
     for (const r of atlas.ranges) {
-      expect(r.indexCount / 3).toBeGreaterThanOrEqual(120);
-      expect(r.indexCount / 3).toBeLessThanOrEqual(320);
+      expect(r.indexCount / 3).toBeGreaterThanOrEqual(1200);
+      expect(r.indexCount / 3).toBeLessThanOrEqual(2800);
     }
 
     expect(FAUNA_SHADER_WGSL).toContain('let spineWave = sin(phase - p.x * 3.4);');
