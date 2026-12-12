@@ -56,3 +56,78 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   return vec4<f32>(col, alpha);
 }
 `;
+
+export function drawWaterLitMesh(
+  pass: GPURenderPassEncoder,
+  indexBuffer: GPUBuffer,
+  prepassMidIndexBuffer: GPUBuffer | null,
+  coarseIndexBuffer: GPUBuffer | null,
+  indexCount: number,
+  prepassMidIndexCount: number,
+  coarseIndexCount: number,
+  nearCount: number,
+  midCount: number,
+  midLitCount: number,
+  coarseCount: number,
+): void {
+  const fineCount = nearCount + midCount + midLitCount;
+  if (fineCount > 0) {
+    if (prepassMidIndexBuffer && (midCount > 0 || midLitCount > 0)) {
+      if (nearCount > 0) {
+        pass.setIndexBuffer(indexBuffer, 'uint16');
+        pass.drawIndexed(indexCount, nearCount, 0, 0, 0);
+      }
+      if (midCount > 0) {
+        pass.setIndexBuffer(prepassMidIndexBuffer, 'uint16');
+        pass.drawIndexed(prepassMidIndexCount, midCount, 0, 0, nearCount);
+      }
+      if (midLitCount > 0) {
+        if (coarseIndexBuffer) {
+          pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
+          pass.drawIndexed(coarseIndexCount, midLitCount, 0, 0, nearCount + midCount);
+        } else {
+          pass.setIndexBuffer(prepassMidIndexBuffer, 'uint16');
+          pass.drawIndexed(prepassMidIndexCount, midLitCount, 0, 0, nearCount + midCount);
+        }
+      }
+    } else {
+      pass.setIndexBuffer(indexBuffer, 'uint16');
+      pass.drawIndexed(indexCount, fineCount, 0, 0, 0);
+    }
+  }
+  if (coarseCount > 0 && coarseIndexBuffer) {
+    pass.setIndexBuffer(coarseIndexBuffer, 'uint16');
+    pass.drawIndexed(coarseIndexCount, coarseCount, 0, 0, fineCount);
+  }
+}
+
+export interface WaterBindGroupSlot {
+  group: GPUBindGroup | null;
+  uniforms: GPUBuffer | null;
+  bed: GPUTextureView | null;
+  meta: GPUTextureView | null;
+  sceneCopy: GPUTextureView | null;
+  reflection: GPUTextureView | null;
+  probe: GPUTextureView | null;
+}
+
+export function safeDestroy(resource: { destroy(): void } | null): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device destroy errors so remaining handles still clear.
+  }
+}
+
+export function emptyBindGroupSlot(): WaterBindGroupSlot {
+  return {
+    group: null,
+    uniforms: null,
+    bed: null,
+    meta: null,
+    sceneCopy: null,
+    reflection: null,
+    probe: null,
+  };
+}

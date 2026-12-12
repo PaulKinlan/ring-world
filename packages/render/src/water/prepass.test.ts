@@ -126,7 +126,7 @@ describe('WaterPass prepass scheduling and stride-2 mid-range mesh (#794)', () =
       expect(pass.hasPrepassWork).toBe(false);
 
       // 3. Hero tier ('high') with ReflectionsPass enables prepass: near tile draws 64x64,
-      //    >= 260 m mixed shoreline tile draws stride-2 32x32 in prepass, and lit still draws both 64x64.
+      //    >= 260 m mixed shoreline tile draws stride-2 32x32 in both prepass and lit (zero Gerstner > 260 m).
       const fineIndexCount = buildTerrainGridMesh(64).indexCount;
       const midIndexCount = buildTerrainCoarseIndices(64, 2).length;
       const ctx3 = mkCtx(3, 'high', [{ order: PASS_ORDER.reflections, name: 'reflections' }]);
@@ -142,7 +142,7 @@ describe('WaterPass prepass scheduling and stride-2 mid-range mesh (#794)', () =
       pass.encode(ctx3);
       expect(litDraws).toEqual([
         { indexCount: fineIndexCount, instanceCount: 1, firstInstance: 0 },
-        { indexCount: fineIndexCount, instanceCount: 1, firstInstance: 1 },
+        { indexCount: midIndexCount, instanceCount: 1, firstInstance: 1 },
       ]);
 
       pass.destroy();
