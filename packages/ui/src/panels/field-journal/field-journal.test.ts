@@ -333,5 +333,76 @@ describe('ui/panels/field-journal types (#1109)', () => {
     });
     expect(normNotes?.entries?.[0]?.note).toBeUndefined();
     expect(normNotes?.entries?.[1]?.note).toBe('Clear dusk by the arch.');
+
+    // Panel rendering isolates throwing FIELD_JOURNAL_ROW_NOTE_EVENT dispatchers.
+    const origDoc = globalThis.document;
+    try {
+      const target = new EventTarget();
+      const mkNode = (tag: string) => {
+        const node: Record<string, unknown> = {
+          tagName: tag.toUpperCase(),
+          style: {},
+          dataset: {},
+          children: [] as unknown[],
+          className: '',
+          textContent: '',
+          hidden: false,
+          open: false,
+          setAttribute() {},
+          hasAttribute: () => false,
+          removeAttribute() {},
+          addEventListener() {},
+          append(...kids: unknown[]) {
+            (this.children as unknown[]).push(...kids);
+          },
+          replaceChildren(...kids: unknown[]) {
+            this.children = [...kids];
+          },
+          focus() {},
+          showModal() {
+            this.open = true;
+          },
+          close() {
+            this.open = false;
+          },
+        };
+        return node;
+      };
+      const stubDoc = {
+        activeElement: null,
+        body: { append() {} },
+        head: { append() {} },
+        contains: () => false,
+        getElementById: () => null,
+        createElement: (tag: string) => mkNode(tag),
+        addEventListener: target.addEventListener.bind(target),
+        removeEventListener: target.removeEventListener.bind(target),
+        dispatchEvent(ev: Event) {
+          if (ev.type === FIELD_JOURNAL_ROW_NOTE_EVENT) throw new Error('row note dispatch boom');
+          return target.dispatchEvent(ev);
+        },
+      };
+      globalThis.document = stubDoc as unknown as Document;
+      const rootEl = mkNode('section');
+      rootEl.ownerDocument = stubDoc;
+      const handle = panel.mount({
+        el: rootEl as unknown as HTMLElement,
+        api: { getOverlayMode: () => 'full' },
+      } as never);
+      expect(() =>
+        target.dispatchEvent(
+          new CustomEvent(FIELD_JOURNAL_EVENT, {
+            detail: {
+              active: true,
+              openDialog: true,
+              entries: [{ id: 'p-1', kind: 'postcard' }],
+            },
+          }),
+        ),
+      ).not.toThrow();
+      handle.destroy?.();
+    } finally {
+      globalThis.document = origDoc;
+    }
   });
 });

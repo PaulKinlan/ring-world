@@ -256,7 +256,10 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
     const onRowNote = (ev: Event): void => {
       noteRequests++;
       const d = (ev as CustomEvent<FieldJournalRowNoteDetail>).detail;
-      if (d.entry.id === 'p-boom') throw new Error('row note listener boom');
+      if (d.entry.id === 'p-bad') {
+        (d as unknown as { text: unknown }).text = '\u0000   ';
+        return;
+      }
       if (d.entry.kind === 'postcard') {
         d.text = 'A quiet ridge under broken cloud.\u0000';
       }
@@ -278,36 +281,45 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
       simTimeS: 300,
       pinned: false,
     };
-    const boomEntry: UiJournalEntry = {
+    const badEntry: UiJournalEntry = {
       ...photoEntry,
-      id: 'p-boom',
+      id: 'p-bad',
       seq: 2,
+    };
+    const inlineEntry: UiJournalEntry = {
+      ...photoEntry,
+      id: 'p-inline',
+      seq: 3,
+      note: 'Inline postcard line.',
     };
 
     // Closed dialog performs zero row-note lookups.
     document.dispatchEvent(
       new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
-        detail: { active: true, entries: [photoEntry, boomEntry], summary: sampleSummary() },
+        detail: {
+          active: true,
+          entries: [photoEntry, badEntry, inlineEntry],
+          summary: sampleSummary(),
+        },
       }),
     );
     expect(noteRequests).toBe(0);
 
-    // Opening the dialog resolves and renders sanitized row notes while isolating listener errors.
+    // Opening the dialog resolves and renders sanitized row notes without re-querying inline notes.
     document.dispatchEvent(
       new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
         detail: {
           active: true,
           openDialog: true,
-          entries: [photoEntry, boomEntry],
+          entries: [photoEntry, badEntry, inlineEntry],
           summary: sampleSummary(),
         },
       }),
     );
     expect(noteRequests).toBe(2);
-    const notes = host.querySelectorAll('.aw-journal-note');
-    expect(notes.length).toBe(1);
-    expect(notes[0]?.textContent).toBe('A quiet ridge under broken cloud.');
-    expect(host.querySelectorAll('.aw-journal-card').length).toBe(2);
+    const notes = [...host.querySelectorAll('.aw-journal-note')].map((n) => n.textContent);
+    expect(notes).toEqual(['A quiet ridge under broken cloud.', 'Inline postcard line.']);
+    expect(host.querySelectorAll('.aw-journal-card').length).toBe(3);
   });
 
   it('meets < 0.10 ms idle panel update budget via measureBudget', async () => {
