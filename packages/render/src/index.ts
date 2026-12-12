@@ -150,6 +150,12 @@ export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
 export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';
 export {
+  decodeHullPatchRelief,
+  encodeHullPatchRelief,
+  isValidHullSurfacePatch,
+  packHullPatchTexelsInto,
+} from './hull/patch.ts';
+export {
   HULL_OUTSIDE_ATMOSPHERE_PASSES,
   HULL_OUTSIDE_KEEP_PASSES,
   HullFrameGate,
@@ -165,11 +171,16 @@ export {
 export {
   HULL_GPU_BUDGET_MS,
   HULL_PASS_ORDER,
+  HULL_PATCH_MAX_SIZE,
+  HULL_PATCH_MIN_SIZE,
+  HULL_PATCH_RELIEF_MAX_M,
+  HULL_PATCH_RELIEF_MIN_M,
   HULL_WALK_FLAG,
   type HullCameraBasis,
   type HullHatchInput,
   type HullPassStats,
   type HullRayHit,
+  type HullSurfacePatch,
   type HullView,
 } from './hull/types.ts';
 export {
