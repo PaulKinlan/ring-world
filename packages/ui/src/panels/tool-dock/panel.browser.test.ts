@@ -223,4 +223,103 @@ describe('tool-dock panel', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('fits 390x844 without horizontal overflow, preserves item focus on live updates, scrolls ArrowDown, traps Tab, and closes search on Escape (#5283)', async () => {
+    await page.viewport(390, 844);
+    const { panel, ui } = mountFake();
+    const el = panel('tool-dock');
+    const items = Array.from({ length: 14 }, (_, i) => ({
+      id: `tool-${i}`,
+      label: `Extended Ring Feature Tool ${i}`,
+      description: `Detailed controls description for feature ${i} without clipping`,
+      category: 'explore' as const,
+      shortcut: `Alt+Shift+${i}`,
+      flag: `long-feature-flag-name-${i}`,
+      active: i % 2 === 0,
+    }));
+    try {
+      document.dispatchEvent(
+        new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, {
+          detail: { active: true, open: true, items },
+        }),
+      );
+      const openBtn = el.querySelector<HTMLButtonElement>('.aw-tooldock-open');
+      const dialog = el.querySelector<HTMLDialogElement>('dialog.aw-tooldock-dialog');
+      const list = el.querySelector<HTMLElement>('.aw-tooldock-list');
+      const search = el.querySelector<HTMLInputElement>('.aw-tooldock-search');
+      expect(dialog?.open).toBe(true);
+      expect(dialog && dialog.scrollWidth <= dialog.clientWidth).toBe(true);
+      expect(list && list.scrollWidth <= list.clientWidth).toBe(true);
+
+      // Focus on an item survives live TOOL_DOCK_EVENT re-renders.
+      const second = el.querySelector<HTMLButtonElement>('[data-tool-id="tool-1"]');
+      second?.focus();
+      expect(document.activeElement).toBe(second);
+      document.dispatchEvent(
+        new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, {
+          detail: {
+            active: true,
+            items: items.map((it, idx) => (idx === 1 ? { ...it, active: true } : it)),
+          },
+        }),
+      );
+      const rerenderedSecond = el.querySelector<HTMLButtonElement>('[data-tool-id="tool-1"]');
+      expect(document.activeElement).toBe(rerenderedSecond);
+      expect(rerenderedSecond).not.toBe(second);
+
+      // Tab / Shift+Tab wraps cleanly inside dialog.
+      const focusables = [
+        ...(dialog?.querySelectorAll<HTMLElement>(
+          'a[href], button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        ) ?? []),
+      ].filter((node) => !node.hidden && node.closest('[hidden]') === null && node.tabIndex >= 0);
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      expect(first && last && first !== last).toBe(true);
+      last?.focus();
+      dialog?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+      );
+      expect(document.activeElement).toBe(first);
+      dialog?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Tab',
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(document.activeElement).toBe(last);
+
+      // ArrowDown brings lower items into view and Escape from populated search input closes + restores trigger focus.
+      if (search) {
+        search.focus();
+        for (let step = 0; step < 10; step++) {
+          search.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }),
+          );
+        }
+        const selected = el.querySelector<HTMLElement>('.aw-tooldock-item[data-selected="true"]');
+        if (selected && list) {
+          const sRect = selected.getBoundingClientRect();
+          const lRect = list.getBoundingClientRect();
+          expect(Math.round(sRect.bottom)).toBeLessThanOrEqual(Math.round(lRect.bottom) + 2);
+        }
+        search.value = 'tool';
+        search.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            code: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      }
+      expect(dialog?.open).toBe(false);
+      expect(document.activeElement).toBe(openBtn);
+    } finally {
+      ui.destroy();
+      await page.viewport(1280, 720);
+    }
+  });
 });
