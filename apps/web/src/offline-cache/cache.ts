@@ -5,7 +5,12 @@
 // 32 MiB LRU byte-budget eviction, graceful fallback when Cache Storage or quota fails, and
 // `@arcward/obs` telemetry.
 import { obs } from '@arcward/obs';
-import { SW_IMMUTABLE_CACHE_NAME, SW_LEGACY_CACHE_NAMES, SW_MANIFEST_CACHE_NAME } from '../sw.ts';
+import {
+  SW_IMMUTABLE_CACHE_NAME,
+  SW_IMMUTABLE_MAX_BYTES,
+  SW_LEGACY_CACHE_NAMES,
+  SW_MANIFEST_CACHE_NAME,
+} from '../sw.ts';
 
 /** Cache Storage bucket name shared with the COOP/COEP-safe Service Worker Tier 1 cache. */
 export const OFFLINE_CACHE_NAME = SW_IMMUTABLE_CACHE_NAME;
@@ -392,12 +397,14 @@ export function createOfflineCacheManager(
     rawName.length > 0 && rawName.length <= 128 && !hasControlChar(rawName)
       ? rawName
       : OFFLINE_CACHE_NAME;
-  const budgetBytes =
+  const requestedBudget =
     typeof safeOpts.budgetBytes === 'number' &&
     Number.isFinite(safeOpts.budgetBytes) &&
     safeOpts.budgetBytes > 0
       ? Math.floor(safeOpts.budgetBytes)
       : OFFLINE_CACHE_BUDGET_BYTES;
+  // Reconcile the 32 MiB pre-warm slice strictly within SW's 160 MiB immutable ceiling.
+  const budgetBytes = Math.min(SW_IMMUTABLE_MAX_BYTES, requestedBudget);
   const origin = normalizeOrigin(safeOpts.origin);
   const rawCaches =
     safeOpts.caches !== undefined
@@ -536,17 +543,6 @@ export function createOfflineCacheManager(
           continue;
         }
         liveUrls.add(canonical);
-        if (!entries.has(canonical)) {
-          let bytes = 0;
-          try {
-            const matched = await cache.match(req);
-            if (matched) bytes = await measureResponseBytes(matched);
-          } catch {
-            bytes = 0;
-          }
-          if (gen !== generation) return getStats();
-          entries.set(canonical, { url: canonical, bytes, lastAccessMs: nowMs() });
-        }
       }
       for (const knownUrl of Array.from(entries.keys())) {
         if (!liveUrls.has(knownUrl)) {
@@ -580,8 +576,10 @@ export function createOfflineCacheManager(
           const existing = entries.get(canonical);
           const bytes = existing ? existing.bytes : await measureResponseBytes(cached);
           if (gen === generation) {
-            entries.set(canonical, { url: canonical, bytes, lastAccessMs: nowMs() });
-            writeStoredMeta(storage, entries);
+            if (existing) {
+              entries.set(canonical, { url: canonical, bytes, lastAccessMs: nowMs() });
+              writeStoredMeta(storage, entries);
+            }
             hits++;
             safeObsCount('offline_cache.hit');
           }
