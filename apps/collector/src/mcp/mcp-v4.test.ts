@@ -355,7 +355,7 @@ describe('Remote Headless MCP v4 tools', () => {
       expect(parsedDrift.ring).toBe('myring-1');
     }
 
-    // Unbanded cylinder preview emits cylinder=island-three so opening launchUrl matches previewed spec.
+    // Unbanded cylinder preview emits canonical cylinder=closed-cylinder so opening launchUrl matches previewed spec.
     const cylRes = await handleMcp(
       callTool('preview_world_generator', {
         generator: 'oneill-habitat-v1',
@@ -371,8 +371,95 @@ describe('Remote Headless MCP v4 tools', () => {
       (await cylRes.json()) as { result: { structuredContent: PreviewWorldGeneratorResult } }
     ).result.structuredContent;
     expect(cylP.ringKey).toBe('island-three');
-    expect(cylP.launchUrl).toContain('cylinder=island-three');
+    expect(cylP.launchUrl).toContain('cylinder=closed-cylinder');
     const parsedCyl = parseAddress(cylP.launchUrl);
     expect('error' in parsedCyl).toBe(false);
+  });
+
+  it('preserves non-Island-Three cylinder geometry and cylinder= launchUrl in preview_world_generator (#5370)', async () => {
+    const env = makeEnv();
+    const limiter = new RateLimiter(100, 100);
+
+    // 1. topopolis-v1 with omitted seed defaults to topopolis geometry & cylinder=topopolis
+    const topoDefaultRes = await handleMcp(
+      callTool('preview_world_generator', { generator: 'topopolis-v1' }),
+      env,
+      { readLimiter: limiter },
+    );
+    expect(topoDefaultRes.status).toBe(200);
+    const topoDefault = (
+      (await topoDefaultRes.json()) as {
+        result: { structuredContent: PreviewWorldGeneratorResult };
+      }
+    ).result.structuredContent;
+    expect(topoDefault.ringKey).toBe('topopolis');
+    expect(topoDefault.spec.radiusM).toBeGreaterThan(80_000);
+    expect(topoDefault.spec.widthM).toBe(500_000);
+    expect(topoDefault.spec.gravityG).toBeCloseTo(0.86, 2);
+    const topoDefaultUrl = new URL(topoDefault.launchUrl);
+    expect(topoDefaultUrl.searchParams.get('cylinder')).toBe('topopolis');
+    expect(topoDefaultUrl.searchParams.get('gen')).toBe('topopolis-v1');
+    expect(topoDefaultUrl.searchParams.get('bands')).toBeNull();
+
+    // 2. topopolis-v1 with custom seed still uses Topopolis geometry (never Island Three)
+    const topoCustomRes = await handleMcp(
+      callTool('preview_world_generator', {
+        generator: 'topopolis-v1',
+        seed: 'custom-four-river',
+        ends: 'caps',
+      }),
+      env,
+      { readLimiter: limiter },
+    );
+    expect(topoCustomRes.status).toBe(200);
+    const topoCustom = (
+      (await topoCustomRes.json()) as { result: { structuredContent: PreviewWorldGeneratorResult } }
+    ).result.structuredContent;
+    expect(topoCustom.spec.radiusM).toBeGreaterThan(80_000);
+    expect(topoCustom.spec.widthM).toBe(500_000);
+    const topoCustomUrl = new URL(topoCustom.launchUrl);
+    expect(topoCustomUrl.searchParams.get('cylinder')).toBe('topopolis');
+    expect(topoCustomUrl.searchParams.get('gen')).toBe('topopolis-v1');
+
+    // 3. rama & deep-cylinder seeds preserve 50 km deep cylinder geometry & cylinder=deep-cylinder
+    for (const seed of ['rama', 'deep-cylinder'] as const) {
+      const deepRes = await handleMcp(
+        callTool('preview_world_generator', {
+          generator: 'oneill-habitat-v1',
+          seed,
+          ends: 'caps',
+        }),
+        env,
+        { readLimiter: limiter },
+      );
+      expect(deepRes.status).toBe(200);
+      const deep = (
+        (await deepRes.json()) as { result: { structuredContent: PreviewWorldGeneratorResult } }
+      ).result.structuredContent;
+      expect(deep.spec.radiusM, seed).toBeGreaterThan(7_800);
+      expect(deep.spec.widthM, seed).toBe(50_000);
+      expect(deep.spec.gravityG, seed).toBeCloseTo(0.7, 2);
+      const url = new URL(deep.launchUrl);
+      expect(url.searchParams.get('cylinder'), seed).toBe('deep-cylinder');
+      expect(url.searchParams.get('bands'), seed).toBeNull();
+    }
+
+    // 4. Banded cylinder preview emits cylinder=banded-cylinder and bands=6
+    const bandedRes = await handleMcp(
+      callTool('preview_world_generator', {
+        generator: 'oneill-banded-v1',
+        seed: 'banded-cylinder',
+        ends: 'caps',
+      }),
+      env,
+      { readLimiter: limiter },
+    );
+    expect(bandedRes.status).toBe(200);
+    const banded = (
+      (await bandedRes.json()) as { result: { structuredContent: PreviewWorldGeneratorResult } }
+    ).result.structuredContent;
+    const bandedUrl = new URL(banded.launchUrl);
+    expect(bandedUrl.searchParams.get('cylinder')).toBe('banded-cylinder');
+    expect(bandedUrl.searchParams.get('bands')).toBe('6');
   });
 });
