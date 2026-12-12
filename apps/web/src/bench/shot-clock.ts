@@ -7,7 +7,7 @@ import { DEFAULT_START_DAY_FRACTION } from '../app.ts';
 import { timeForT } from '../world.ts';
 
 /** Minimal `App` slice needed to freeze the simulation clock for a `?benchShot=1` capture. */
-export interface BenchShotClockAppLike {
+interface BenchShotClockAppLike {
   readonly sim?: { send(msg: MainToSim): void } | undefined;
   readonly spec?: RingSpec | undefined;
   readonly address?: { readonly t?: number } | undefined;
@@ -17,7 +17,7 @@ export interface BenchShotClockAppLike {
   readonly readLiveView?: (() => { readonly pos: RingPos } | null) | undefined;
 }
 
-export interface FreezeBenchShotClockOptions {
+interface FreezeBenchShotClockOptions {
   /**
    * Day fraction (`?t=`) captured from the initial address before `sim` ticks can sync the URL.
    * Defaults to `app.address?.t ?? DEFAULT_START_DAY_FRACTION`.
@@ -25,7 +25,7 @@ export interface FreezeBenchShotClockOptions {
   readonly initialDayFraction?: number | undefined;
 }
 
-export interface FreezeBenchShotClockResult {
+interface FreezeBenchShotClockResult {
   readonly frozen: boolean;
   readonly timeS: number | undefined;
 }
