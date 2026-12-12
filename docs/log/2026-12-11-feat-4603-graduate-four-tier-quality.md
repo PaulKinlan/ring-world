@@ -29,3 +29,13 @@
 - `pnpm --filter @arcward/web exec vitest run --project node` — PASS (`353/353` files, `2,143/2,143` tests in `12.47 s`)
 - `pnpm check --strict --browser=none` — PASS
 - Chromium browser tests (`tier.browser.test.ts`, `TURBO_FORCE=true pnpm check --strict`) and real Metal 3 before (`high`) vs after (`medium`) frame-time measurements — queued for `[chromium-slot]` + `[gpu-lock]` (labelled `needs-gpu-check`).
+
+## Real Apple Metal 3 Verification (`apple / metal-3`, `1440×900` @ DPR 2 Retina)
+
+Measured on fixed scene `/r/hurpur-toltalhos/ba-bil/-122.072,7.5?t=0.38&look=0,8&class=small&flags=perf-hud` (5 s warmup + 60 rAF frames, `0` JS/WebGPU errors):
+
+| Mode | Canvas Resolution | Pixels vs `high` | Main Thread (`avg` / `worst`) | Render Worker Encode | `sim` / `ui` | `localStorage` Saved Preset |
+| --- | --- | ---: | --- | ---: | --- | --- |
+| `?q=high` (explicit URL pin) | `2880×1800` (`high`) | baseline (`5.18M px`) | `16.7 ms` / `16.7 ms` (`60 fps`) | `4.29 ms` | `0.53 ms` / `0.48 ms` | `null` (URL pin honored) |
+| `?q=medium` (explicit) | `2160×1350` (`low`, scale `1.5`) | **`-43.75%`** (`2.92M px`) | `16.7 ms` / `16.7 ms` (`60 fps`) | **`3.36 ms` (`-21.7%`)** | `0.46 ms` / `0.38 ms` | `null` |
+| Bare default (no `?q=`) | `2160×1350` (`low`, scale `1.5`) | **`-43.75%`** (`2.92M px`) | `16.7 ms` / `16.7 ms` (`60 fps`) | **`3.35 ms` (`-21.9%`)** | `0.43 ms` / `0.32 ms` | `null` (auto-tier never poisons storage) |
