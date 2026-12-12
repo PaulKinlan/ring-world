@@ -11,6 +11,7 @@ import {
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
 import {
+  addBoundedSet,
   classifySharedWorldStrip,
   isBoundedRegionCoord,
   neighborRegionCoords,
@@ -19,17 +20,21 @@ import {
   regionKey,
   resolveSharedWorldOptionBPairCount,
   SHARED_WORLD_ENDPOINT_PREFIX,
+  SHARED_WORLD_MAX_PENDING_OPS_LIMIT,
+  type SharedWorldAckOp,
   type SharedWorldHabitatMetadata,
   type SharedWorldOpKind,
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
   type SharedWorldRegionCoord,
   type SharedWorldRegionHandoffEvent,
-  type SharedWorldRejectionKind,
+  type SharedWorldRejectedOp,
   type SharedWorldStripClassification,
   type SharedWorldSyncStatus,
   type SharedWorldSyncTelemetry,
 } from './types.ts';
+
+export type { SharedWorldAckOp, SharedWorldRejectedOp };
 
 const DEFAULT_POLL_INTERVAL_MS = 15_000;
 const MIN_POLL_INTERVAL_MS = 1_000;
@@ -37,7 +42,6 @@ const MAX_POLL_INTERVAL_MS = 300_000;
 const DEFAULT_PAGE_LIMIT = 100;
 const DEFAULT_MAX_PAGES_PER_PULL = 10;
 const DEFAULT_MAX_PENDING_OPS = 128;
-const MAX_PENDING_OPS_LIMIT = 1024;
 const DEFAULT_MAX_ATTEMPTS = 8;
 const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
@@ -45,27 +49,7 @@ const DEFAULT_MAX_TRACKED_CURSORS = 64;
 const MAX_HANDOFF_RESYNC_PASSES = 2;
 const MAX_SEEN_IDS = 10_000;
 
-function addBounded<T>(set: Set<T>, value: T): void {
-  if (set.has(value)) return;
-  if (set.size >= MAX_SEEN_IDS) {
-    const oldest = set.values().next().value;
-    if (oldest !== undefined) set.delete(oldest);
-  }
-  set.add(value);
-}
-
-export interface SharedWorldRejectedOp {
-  readonly op: SharedWorldOpSubmission;
-  readonly status: number;
-  readonly reason: string;
-  readonly kind?: SharedWorldRejectionKind;
-}
-
-export interface SharedWorldAckOp {
-  readonly ringKey: string;
-  readonly op: SharedWorldOpSubmission;
-  readonly duplicate: boolean;
-}
+const addBounded = <T>(set: Set<T>, value: T): void => addBoundedSet(set, value, MAX_SEEN_IDS);
 
 export interface SharedWorldSyncClientOptions {
   /** Base origin for collector API calls. Default `location.origin` (or `''` for relative URLs). */
@@ -413,7 +397,7 @@ export class SharedWorldSyncClient {
       safeOpts.maxPendingOps,
       DEFAULT_MAX_PENDING_OPS,
       1,
-      MAX_PENDING_OPS_LIMIT,
+      SHARED_WORLD_MAX_PENDING_OPS_LIMIT,
     );
     this.#maxAttempts = clampInt(safeOpts.maxAttempts, DEFAULT_MAX_ATTEMPTS, 1, 32);
     this.#baseBackoffMs = clampInt(

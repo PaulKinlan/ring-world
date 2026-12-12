@@ -22,15 +22,15 @@ import type { EchoStoneStore } from '../echo-stones/store.ts';
 import type { WorldMarkingStore } from '../world-markings/store.ts';
 import type { SharedWorldRejectedOp, SharedWorldSyncClient } from './client.ts';
 import {
+  isValidSharedWorldPos as isValidPos,
   regionCoordForPos,
+  resolveMaxTrackedOptimisticOps,
   type SharedWorldAuthorKind,
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
   type SharedWorldRejectionKind,
+  trimOptimisticRollbackMap,
 } from './types.ts';
-
-const MIN_TRACKED_OPTIMISTIC_OPS = 256;
-const FALLBACK_MAX_TRACKED_OPTIMISTIC_OPS = 1024;
 
 export interface SharedWorldOptimisticRollback {
   readonly op: SharedWorldOpSubmission;
@@ -48,35 +48,8 @@ function safeObsCount(name: string, value: number): void {
   }
 }
 
-const INT32_MIN = -0x80000000;
-const INT32_MAX = 0x7fffffff;
-
 function own(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function isValidPos(raw: unknown): raw is RingPos {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
-  const p = raw as Record<string, unknown>;
-  const ts0 = own(p, 'ts0');
-  const s = own(p, 's');
-  const u = own(p, 'u');
-  const h = own(p, 'h');
-  return (
-    typeof ts0 === 'number' &&
-    Number.isSafeInteger(ts0) &&
-    ts0 >= INT32_MIN &&
-    ts0 <= INT32_MAX &&
-    typeof s === 'number' &&
-    Number.isFinite(s) &&
-    Math.abs(s) <= 1e6 &&
-    typeof u === 'number' &&
-    Number.isFinite(u) &&
-    Math.abs(u) <= 1e10 &&
-    typeof h === 'number' &&
-    Number.isFinite(h) &&
-    Math.abs(h) <= 1e7
-  );
 }
 
 function isValidVec3(raw: unknown): raw is Vec3 {
@@ -465,33 +438,12 @@ export function createSharedWorldStoreBridge(
   targets: SharedWorldStoreBridgeTargets,
 ): SharedWorldStoreBridge {
   const authorKind: SharedWorldAuthorKind = targets.authorKind ?? 'human';
-  const rawMaxPending =
-    typeof client.maxPendingOps === 'function' ? client.maxPendingOps() : Number.NaN;
-  const maxTrackedOptimisticOps = Math.max(
-    MIN_TRACKED_OPTIMISTIC_OPS,
-    typeof rawMaxPending === 'number' && Number.isFinite(rawMaxPending) && rawMaxPending > 0
-      ? Math.floor(rawMaxPending)
-      : FALLBACK_MAX_TRACKED_OPTIMISTIC_OPS,
+  const maxTrackedOptimisticOps = resolveMaxTrackedOptimisticOps(
+    typeof client.maxPendingOps === 'function' ? client.maxPendingOps() : Number.NaN,
   );
   const optimistic = new Map<string, SharedWorldOpSubmission>();
   let rollbacks = 0;
   let enqueueDepth = 0;
-
-  const trimOptimistic = (): void => {
-    if (optimistic.size <= maxTrackedOptimisticOps) return;
-    const pendingCount = typeof client.status === 'function' ? client.status().pendingCount : 0;
-    const cap = Math.max(
-      maxTrackedOptimisticOps,
-      typeof pendingCount === 'number' && Number.isFinite(pendingCount) && pendingCount > 0
-        ? Math.min(maxTrackedOptimisticOps * 2, Math.floor(pendingCount))
-        : 0,
-    );
-    while (optimistic.size > cap) {
-      const oldest = optimistic.keys().next().value;
-      if (oldest === undefined) break;
-      optimistic.delete(oldest);
-    }
-  };
 
   const enqueue = (submission: SharedWorldOpSubmission): boolean => {
     // Overflow can reject this placement synchronously. Track it before enqueue,
@@ -512,7 +464,13 @@ export function createSharedWorldStoreBridge(
     } finally {
       enqueueDepth -= 1;
       if (!queued) optimistic.delete(id);
-      if (enqueueDepth === 0) trimOptimistic();
+      if (enqueueDepth === 0) {
+        trimOptimisticRollbackMap(
+          optimistic,
+          maxTrackedOptimisticOps,
+          typeof client.status === 'function' ? client.status().pendingCount : 0,
+        );
+      }
     }
     return queued;
   };
