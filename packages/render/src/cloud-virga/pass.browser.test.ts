@@ -168,6 +168,12 @@ describe('CloudVirgaPass (WebGPU, ?flags=cloud-virga)', () => {
     expect(pass.stats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
+    // 4b. Dark night (`skyLight: 0, sunVisible: 0`): virga dims cleanly to 0 RGB (#5223).
+    pass.setDebugOverride({ sunDir: [0, 0, -0.5], sunVisible: 0, skyLight: 0 });
+    const nightFrame = await captureFrame(r);
+    expect(rgbTotals(nightFrame.rgba).total).toBe(0);
+    pass.setDebugOverride({});
+
     // 5. O'Neill Option B cylinder (ends === 'caps', bands === 3): active over Land Strip 0,
     //    strictly 0 shafts/pixels hanging inside Window Strip 1!
     const oneillOptionB: RingSpec = {
