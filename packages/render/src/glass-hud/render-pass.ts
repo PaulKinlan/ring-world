@@ -1,6 +1,5 @@
 // RenderPass adapter & bridge contract for HTML-in-Canvas frosted-glass HUD (`#5378`, Design 66).
-// Kept in `render-pass.ts` (rather than auto-globbed `pass.ts`) in Slice 2B-Render so `@arcward/render`
-// stays 100% decoupled from `apps/web/src/flags/*` and `README.md` until Slice 2C enables `?flags=glass-hud`.
+// Auto-discovered via sibling `./pass.ts` (`flag = 'glass-hud'`) when `?flags=glass-hud` is active.
 import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
 import { GLASS_HUD_PASS_ORDER, type GlassHudPanelInput } from './glass-hud.ts';
 import {

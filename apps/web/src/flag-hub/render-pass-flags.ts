@@ -59,6 +59,7 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['galactic-rift', 'galactic-rift'],
   ['gegenschein', 'gegenschein'],
   ['geothermal-plumes', 'geothermal-plumes'],
+  ['glass-hud', 'glass-hud'],
   ['glacier-calving', 'glacier-calving'],
   ['gorge-spraybows', 'gorge-spraybows'],
   ['green-flash', 'green-flash'],

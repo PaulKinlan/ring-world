@@ -77,6 +77,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'galactic-rift': { flag: 'galactic-rift' },
   gegenschein: { flag: 'gegenschein' },
   'geothermal-plumes': { flag: 'geothermal-plumes' },
+  'glass-hud': { flag: 'glass-hud' },
   'glacier-calving': { flag: 'glacier-calving' },
   'gorge-spraybows': { flag: 'gorge-spraybows' },
   'green-flash': { flag: 'green-flash' },

@@ -400,4 +400,30 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
     );
     expect(DOCKED_TOOLS_DEFAULT_FLAGS).toEqual(['a11y-settings']);
   });
+
+  it('graduates world-screens with lowStart bypass and keeps glass-hud opt-in (#5378)', () => {
+    const registered = allFlags();
+    expect(WORLD_OBJECTS_DEFAULT_FLAGS).toContain('world-screens');
+    expect(SKELETON_DEFAULT_FLAGS).toContain('world-screens');
+    expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: false })).toContain('world-screens');
+    expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: true })).not.toContain(
+      'world-screens',
+    );
+    expect(resolveBrowserDefaultFlags(new Set(), '?q=low')).not.toContain('world-screens');
+    expect(resolveBrowserDefaultFlags(new Set(), '')).toContain('world-screens');
+    expect(resolveSkeletonDefaultFlags(parseFlags('?flags=no-world-screens'))).not.toContain(
+      'world-screens',
+    );
+    expect(resolveSkeletonDefaultFlags(parseFlags('?flags=-world-screens'))).not.toContain(
+      'world-screens',
+    );
+
+    const defaultActive = new Set(flagsOn([], registered).map((f) => f.name));
+    expect(defaultActive.has('world-screens')).toBe(true);
+    expect(defaultActive.has('glass-hud')).toBe(false);
+    expect(SKELETON_DEFAULT_FLAGS).not.toContain('glass-hud');
+    expect(PASS_METADATA['glass-hud']).toEqual({ flag: 'glass-hud' });
+    expect(RENDER_PASS_FLAGS).toContainEqual(['glass-hud', 'glass-hud']);
+    expect(flagsOn(['glass-hud'], registered).some((f) => f.name === 'glass-hud')).toBe(true);
+  });
 });
