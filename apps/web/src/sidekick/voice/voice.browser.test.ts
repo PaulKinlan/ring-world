@@ -1,0 +1,237 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createPushToTalk } from './index.ts';
+
+const local = { langs: ['en-GB'], processLocally: true };
+const root = document.createElement('div');
+const transcript = vi.fn();
+const mount = () =>
+  createPushToTalk({ root, flags: ['sidekick'], lang: 'en-GB', onTranscript: transcript });
+let voice: ReturnType<typeof mount>;
+class Recognition {
+  static available = vi.fn(async () => 'available');
+  static install = vi.fn(async () => true);
+  lang = '';
+  processLocally = false;
+  static current: Recognition;
+  start() {
+    Recognition.current = this;
+  }
+  stop = vi.fn();
+  abort = vi.fn();
+  onstart?: () => void;
+  onend?: () => void;
+  onerror?: (event: { error: string }) => void;
+  onresult?: (event: unknown) => void;
+  result(text: string, isFinal = true) {
+    this.onresult?.({ results: [{ isFinal, 0: { transcript: text } }] });
+  }
+}
+
+beforeEach(() => {
+  document.body.append(root);
+  vi.stubGlobal('SpeechRecognition', Recognition);
+});
+afterEach(() => {
+  voice?.dispose();
+  root.remove();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+function button() {
+  const control = root.querySelector('button');
+  if (!control) throw new Error('Expected voice control');
+  return control;
+}
+function status() {
+  return root.querySelector('[role="status"]')?.textContent;
+}
+function key(type: string, repeat = false) {
+  button().dispatchEvent(new KeyboardEvent(type, { key: ' ', repeat }));
+}
+
+it('does not probe, mount or speak without the sidekick flag', () => {
+  expect(createPushToTalk({ root, flags: [], onTranscript: transcript })).toBeNull();
+  expect(Recognition.available).not.toHaveBeenCalled();
+  expect(root.childElementCount).toBe(0);
+});
+
+it('hides the microphone on missing local support even if a cloud recognizer exists', async () => {
+  vi.stubGlobal(
+    'SpeechRecognition',
+    class {
+      static available = Recognition.available;
+      start = vi.fn();
+    },
+  );
+  voice = mount();
+  await voice?.ready;
+  expect(root.querySelector('button')).toBeNull();
+  voice?.reply('Still here');
+  expect(root.querySelector('output')?.textContent).toBe('Still here');
+});
+
+it.each(['unavailable', 'unknown', 'denied'])('fails closed for %s', async (status) => {
+  if (status === 'denied') Recognition.available.mockRejectedValueOnce(new Error('policy'));
+  else Recognition.available.mockResolvedValueOnce(status);
+  voice = mount();
+  await voice?.ready;
+  expect(root.querySelector('button')).toBeNull();
+  expect(Recognition.install).not.toHaveBeenCalled();
+});
+
+it('installs only on request and needs a separate hold', async () => {
+  Recognition.available.mockResolvedValueOnce('downloadable');
+  voice = mount();
+  await voice?.ready;
+  expect(Recognition.available).toHaveBeenCalledWith(local);
+  expect(Recognition.install).not.toHaveBeenCalled();
+  expect(button().textContent).toContain('en-GB');
+  button().click();
+  await vi.waitFor(() => expect(button().textContent).toContain('Hold'));
+  expect(Recognition.install).toHaveBeenCalledWith(local);
+  expect(button().ariaPressed).toBe('false');
+});
+
+it('stops on release and delivers one final command, not interim or stale results', async () => {
+  voice = mount();
+  await voice?.ready;
+  key('keydown');
+  const first = Recognition.current;
+  key('keydown', true);
+  expect(Recognition.current).toBe(first);
+  expect(first).toMatchObject({ processLocally: true, lang: 'en-GB' });
+  first.result('maybe', false);
+  expect(transcript).not.toHaveBeenCalled();
+  key('keyup');
+  expect(first.stop).toHaveBeenCalledOnce();
+  first.result(' stay ');
+  first.result('duplicate');
+  first.onend?.();
+  first.result('late');
+  expect(transcript.mock.calls).toEqual([['stay']]);
+});
+
+it('aborts on focus loss and teardown; ignores callbacks from cancelled holds', async () => {
+  voice = mount();
+  await voice?.ready;
+  key('keydown');
+  const old = Recognition.current;
+  window.dispatchEvent(new Event('blur'));
+  expect(old.abort).toHaveBeenCalledOnce();
+  expect(status()).toContain('cancelled');
+  key('keydown');
+  old.result('stale');
+  old.onend?.();
+  voice?.dispose();
+  expect(Recognition.current.abort).toHaveBeenCalledOnce();
+  Recognition.current.result('late');
+  expect(transcript).not.toHaveBeenCalled();
+  expect(root.childElementCount).toBe(0);
+});
+
+it('never listens after a failed install or a late install after disposal', async () => {
+  Recognition.available.mockResolvedValueOnce('downloading');
+  Recognition.install.mockResolvedValueOnce(false);
+  voice = mount();
+  await voice?.ready;
+  button().click();
+  expect(status()).toContain('Setting up');
+  await vi.waitFor(() => expect(button().textContent).toContain('Retry'));
+  expect(status()).toContain('Setup failed');
+  button().click();
+  voice?.dispose();
+  await Promise.resolve();
+  expect(root.childElementCount).toBe(0);
+});
+
+it.each([
+  ['not-allowed', 'blocked'],
+  ['audio-capture', 'Check your microphone'],
+  ['network', 'Voice input stopped'],
+  ['no-speech', 'hear anything'],
+])('keeps focus and explains %s without retrying online', async (error, reason) => {
+  voice = mount();
+  await voice?.ready;
+  button().focus();
+  key('keydown');
+  const first = Recognition.current;
+  first.onerror?.({ error });
+  expect(document.activeElement).toBe(button());
+  expect(status()).toContain(reason);
+  first.result('late');
+  expect(transcript).not.toHaveBeenCalled();
+  key('keyup');
+  key('keydown');
+  expect(Recognition.current).not.toBe(first);
+  expect(Recognition.current.processLocally).toBe(true);
+});
+
+it('keeps the focused button usable if start throws', async () => {
+  vi.stubGlobal(
+    'SpeechRecognition',
+    class extends Recognition {
+      override start() {
+        throw new Error('capture unavailable');
+      }
+    },
+  );
+  voice = mount();
+  await voice?.ready;
+  button().focus();
+  key('keydown');
+  expect(document.activeElement).toBe(button());
+  expect(status()).toContain('could not start');
+});
+
+it('waits for capture, blocks re-holds while finishing and ignores a late start', async () => {
+  voice = mount();
+  await voice?.ready;
+  key('keydown');
+  const first = Recognition.current;
+  expect(status()).toContain('Starting');
+  first.onstart?.();
+  expect(status()).toBe('Listening…');
+  key('keyup');
+  key('keydown');
+  expect(Recognition.current).toBe(first);
+  expect(button().ariaDisabled).toBe('true');
+  expect(status()).toContain('Finishing');
+  first.onend?.();
+  expect(status()).toContain('hear anything');
+  expect(button().ariaDisabled).toBe('false');
+  key('keydown');
+  key('keyup');
+  Recognition.current.onstart?.();
+  expect(status()).toContain('Finishing');
+});
+
+it('reports playback errors without replacing the reply or reporting deliberate cancellation', async () => {
+  const speak = vi.fn<(utterance: SpeechSynthesisUtterance) => void>();
+  const fail = () => speak.mock.calls.at(-1)?.[0].dispatchEvent(new Event('error'));
+  vi.stubGlobal('speechSynthesis', { speak, cancel: fail });
+  voice = mount();
+  await voice?.ready;
+  root.querySelector('input')?.click();
+  voice?.reply('Ready');
+  voice?.reply('Here');
+  expect(status()).not.toContain('failed');
+  fail();
+  expect(status()).toContain('Read-aloud failed');
+  expect(root.querySelector('output')?.textContent).toBe('Here');
+});
+
+it('keeps captions as text and only speaks after opt-in', async () => {
+  const speak = vi.fn();
+  const cancel = vi.fn();
+  vi.stubGlobal('speechSynthesis', { speak, cancel });
+  voice = mount();
+  await voice?.ready;
+  voice?.reply('<b>Stay</b>');
+  expect(root.querySelector('output')?.textContent).toBe('<b>Stay</b>');
+  expect(speak).not.toHaveBeenCalled();
+  root.querySelector('input')?.click();
+  voice?.reply('Ready');
+  expect(speak).toHaveBeenCalledWith(expect.objectContaining({ lang: 'en-GB', text: 'Ready' }));
+  root.querySelector('input')?.click();
+  expect(cancel).toHaveBeenCalledOnce();
+});
