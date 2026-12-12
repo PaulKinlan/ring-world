@@ -28,7 +28,7 @@ core      maths, 64-bit ring coordinates, hashing and seeded random, RingSpec ty
 worldgen  pure functions: universe -> ring spec -> province -> chunk -> features
 content   data definitions: ring classes, province themes, biomes, materials
 sim       entities and systems, fixed time step, commands in, events out
-net       the client and server message interface; in-process transport first
+transport canonical transport seam (@arcward/transport, packages/transport/src/port.ts): in-process ports, snapshots, and WebSocket/DO adapters
 render    WebGPU: sky layer, terrain layers, atmosphere, later models and effects
 ui        menus, HUD and in-world panels, written in HTML and CSS
 obs       tracing, metrics, error and crash reporting (see 08); usable by every module
