@@ -146,6 +146,44 @@ fn waveKindScaleW(kindId: u32) -> f32 {
   return 0.0;
 }
 
+// Deep-winter still-water ice drive & coverage (docs/tasks/render-water-ice.md, choice SL4 / #5212).
+// Consumes SEASON_LOOK_WGSL helpers (`seasonSnowOnFlat`, `seasonLeaf`, `seasonSnowLineM`).
+// Strictly 0 at neutral (`snow = 0, leaf = 1, snowLineShiftM = 0`) and on flowing/open kinds
+// (`sea`, `river`, `stream`), freezing shallow still-water shorelines before deeper centers.
+const WATER_ICE_SNOW_LO: f32 = 0.35;
+const WATER_ICE_SNOW_HI: f32 = 0.85;
+const WATER_ICE_COLD_SHIFT_M: f32 = 600.0;
+
+fn waterIceDriveW() -> f32 {
+  let snow = clamp(seasonSnowOnFlat(1.0, 0.0), 0.0, 1.0);
+  if (snow <= WATER_ICE_SNOW_LO) {
+    return 0.0;
+  }
+  let leaf = clamp(seasonLeaf(), 0.0, 1.0);
+  let shiftM = seasonSnowLineM(0.0);
+  let snowTerm = smoothstep(WATER_ICE_SNOW_LO, WATER_ICE_SNOW_HI, snow);
+  let coldShift = clamp(-shiftM / WATER_ICE_COLD_SHIFT_M, 0.0, 1.0);
+  let coldCue = clamp(max(1.0 - leaf, coldShift), 0.0, 1.0);
+  return snowTerm * (0.55 + 0.45 * coldCue);
+}
+
+fn waterIceFactorW(kindId: u32, speed: f32, depthM: f32, patchNoise: f32) -> f32 {
+  if (kindId != 2u) {
+    return 0.0;
+  }
+  let drive = waterIceDriveW();
+  if (drive <= 1e-4) {
+    return 0.0;
+  }
+  let stillMask = 1.0 - smoothstep(0.12, 0.45, max(0.0, speed));
+  if (stillMask <= 1e-4) {
+    return 0.0;
+  }
+  let depthNorm = clamp(max(0.0, depthM) / 5.0, 0.0, 1.0);
+  let threshold = 0.08 + depthNorm * 0.62 + (clamp(patchNoise, 0.0, 1.0) - 0.5) * 0.16;
+  return smoothstep(threshold - 0.10, threshold + 0.14, drive) * stillMask;
+}
+
 const WATER_RIPPLE_SCALE: f32 = 255.0 / 63.0;
 const WATER_RIPPLE_BIAS: f32 = 128.0 / 63.0;
 
@@ -262,14 +300,21 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
   let baseDu = (tile.originEdgeLayer.y + normPos.y * edgeM) - frame.originToCamera.y;
   let vsDistSq = baseDs * baseDs + baseDu * baseDu;
 
+  let speed = length(flow);
+  let vertIce = select(
+    0.0,
+    waterIceFactorW(kindId, speed, depthM, 0.5),
+    kindId == 2u && frame.season.z > WATER_ICE_SNOW_LO,
+  );
+  let liquidScale = 1.0 - vertIce;
   let kindScale = waveKindScaleW(kindId);
   var disp = vec3<f32>(0.0);
   var waveN = vec3<f32>(0.0, 0.0, 1.0);
   var crest: f32 = 0.0;
   var hasWave = false;
-  if (vsDistSq < 67600.0 && depthM > 0.0 && cov > 0.0) {
+  if (vsDistSq < 67600.0 && depthM > 0.0 && cov > 0.0 && liquidScale > 1e-4) {
     let shoreDamp = smoothstep(0.0, 3.2, depthM) * cov;
-    let ampScale = water.scatterAndWave.w * water.foamAndWind.w * kindScale * shoreDamp;
+    let ampScale = water.scatterAndWave.w * water.foamAndWind.w * kindScale * shoreDamp * liquidScale;
     if (ampScale > 1e-4) {
       let waveDistFade = 1.0 - smoothstep(110.0, 260.0, sqrt(vsDistSq));
       let effAmpScale = ampScale * waveDistFade;
@@ -319,8 +364,9 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
     (finalH - camH) + ds * (s2 * sinHalf) - 2.0 * finalH * (sinHalf * sinHalf),
   );
 
-  let speed = length(flow);
-  let activity = max(water.scatterAndWave.w * (0.35 + 0.65 * kindScale), clamp(speed * 0.38, 0.0, 1.0));
+  let activity =
+    max(water.scatterAndWave.w * (0.35 + 0.65 * kindScale), clamp(speed * 0.38, 0.0, 1.0)) *
+    liquidScale;
   var worldN = vec3<f32>(-sinTheta, 0.0, cosTheta);
   if (hasWave) {
     worldN = safeNormalizeWater(
@@ -636,11 +682,24 @@ fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
   }
   let worldN = evaluatePrepassWaterNormal(in, dot(camRelPos, camRelPos));
   let kindByte = max(1.0, round(in.worldCoordInfo.w));
+  let prepassKindId = u32(max(round(in.worldCoordInfo.w), 0.0));
+  var prepassN = worldN;
+  var prepassRough = clamp(water.absorptionAndRoughness.w, 0.0, 1.0);
+  if (prepassKindId == 2u && frame.season.z > WATER_ICE_SNOW_LO) {
+    let prepassIce = waterIceFactorW(prepassKindId, in.worldCoordInfo.z, in.flowDepthCov.z, 0.5);
+    if (prepassIce > 0.001) {
+      prepassN = safeNormalizeWater16(
+        mix(worldN, in.worldNormal, wf16(prepassIce)),
+        in.worldNormal,
+      );
+      prepassRough = mix(prepassRough, 0.24, prepassIce);
+    }
+  }
   var out: WaterPrepassOut;
   out.waterDepth = in.pos.z;
   out.waterSurface = vec4<f32>(
-    vec2<f32>(octEncodeWater16(worldN)),
-    clamp(water.absorptionAndRoughness.w, 0.0, 1.0),
+    vec2<f32>(octEncodeWater16(prepassN)),
+    prepassRough,
     (kindByte + 0.5) / 16.0,
   );
   return out;
@@ -764,8 +823,23 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let camAboveWater = max(-camRelPos.z, 0.0);
   let flyFactor = select(0.0, smoothstep(40.0, 320.0, camAboveWater), W_CAN_FLY);
   let detail = evaluateSurfaceDetail(in, distM, kindIdFs, flyFactor);
-  let N = detail.xyz;
+  var N = detail.xyz;
   let foamNoise = detail.w;
+  var iceCover: f32 = 0.0;
+  var iceFrost: f32 = 0.5;
+  if (kindIdFs == 2u && frame.season.z > WATER_ICE_SNOW_LO) {
+    let mipIce = clamp(log2(max(1.0, distM * 0.03)), 0.0, 5.0);
+    iceFrost = textureSampleLevel(
+      rippleTex,
+      rippleSampler,
+      in.worldCoordInfo.xy * (1.0 / 32.0),
+      mipIce,
+    ).r;
+    iceCover = waterIceFactorW(kindIdFs, in.worldCoordInfo.z, depthM, iceFrost);
+    if (iceCover > 0.001) {
+      N = safeNormalizeWater16(mix(N, in.worldNormal, wf16(iceCover)), in.worldNormal);
+    }
+  }
   let V = wvec3(-camRelPos * invDistM);
   let ndotv = clamp(dot(N, V), wf16(0.001), wf16(1.0));
   let R = reflect(-V, N);
@@ -832,9 +906,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
   );
   let screenUv = in.pos.xy * invInternal;
-  var underCol: wvec3;
+  var underCol = bodyCol;
   let maxT = max(transmittance.r, max(transmittance.g, transmittance.b));
-  if (isHero && hasSceneCopy) {
+  if (isHero && hasSceneCopy && iceCover < 0.999) {
     if (maxT > wf16(0.004)) {
       let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
       let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
@@ -975,7 +1049,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     mix(wf16(0.18), wf16(1.0), shoreHorizonOcc) * fresnelAlt;
 
   var surfaceCol = underCol;
-  if (foam < wf16(0.995)) {
+  if (foam < wf16(0.995) && iceCover < 0.999) {
     // Reflections: hero with live SSR reads a 4-tap filtered reflection sample (gentle 0.006 UV
     // ripple kick avoids double-distorting SSR already traced with prepass wave normals).
     let hasReflection = W_HAS_REFL && (water.flowAndDepth.w > 0.5);
@@ -1053,7 +1127,59 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // shorelines never glow bright white under auto-exposure.
     let foamIrrad = sunCol * (ndotl * sunVis * wf16(1.15)) + skyAmbient * wf16(1.15);
     let foamLit = foamRgb * foamIrrad * wf16(water.rapids.w);
-    color = mix(surfaceCol, foamLit, foam);
+    let effFoam = select(foam, foam * wf16(1.0 - iceCover * 0.92), iceCover > 0.001);
+    color = mix(surfaceCol, foamLit, effFoam);
+  }
+  if (iceCover > 0.001) {
+    // Still-water deep-winter ice sheet (choice SL4 / #5212): glacial blue-white tint,
+    // shore-biased frost/snow dusting, distinct roughness (0.14 glaze .. 0.42 frost),
+    // and air-ice Fresnel reflections with no waves.
+    let iceSnow = clamp(seasonSnowOnFlat(1.0, 0.0), 0.0, 1.0);
+    let iceDust = clamp(
+      smoothstep(0.32, 0.82, iceFrost) * (0.45 + 0.55 * iceSnow) +
+        (1.0 - smoothstep(0.0, 2.2, depthM)) * 0.25 * iceSnow,
+      0.0,
+      1.0,
+    );
+    let iceRough = mix(0.14, 0.42, iceDust);
+    let iceBase = mix(
+      vec3<f32>(0.58, 0.72, 0.82),
+      vec3<f32>(0.44, 0.61, 0.75),
+      smoothstep(0.5, 5.0, depthM),
+    );
+    let iceAlbedo = wvec3(mix(iceBase, vec3<f32>(0.80, 0.86, 0.91), iceDust));
+    let iceDiffuse = iceAlbedo * (sunCol * (ndotl * sunVis * wf16(1.05)) + skyAmbient * wf16(1.45));
+    let hasIceRefl = W_HAS_REFL && (water.flowAndDepth.w > 0.5);
+    var iceRefl: wvec3;
+    if (isHero && hasIceRefl) {
+      iceRefl = wvec3(sampleSmoothWaterReflection(screenUv, vec3<f32>(R), iceRough, invInternal));
+    } else {
+      let iceProbeRaw = sampleReflectionProbe(vec3<f32>(R), iceRough);
+      iceRefl = wvec3(
+        min(select(vec3<f32>(0.0), iceProbeRaw, iceProbeRaw >= vec3<f32>(0.0)), vec3<f32>(64.0)),
+      );
+    }
+    let iceFresnel =
+      (wf16(0.018) + wf16(0.982) * o2 * o2 * oneMinusV) *
+      wf16(mix(0.75, 0.28, iceDust)) *
+      mix(wf16(0.25), wf16(1.0), shoreHorizonOcc);
+    var iceSpec = wvec3(wf16(0.0));
+    if (f32(ndotl) > 1e-4 && f32(sunVis) > 1e-4) {
+      let hvIce = vec3<f32>(L + V);
+      let hLen2Ice = dot(hvIce, hvIce);
+      if (hLen2Ice > 1e-8) {
+        let hIce = hvIce * inverseSqrt(hLen2Ice);
+        let ndothIce = max(dot(vec3<f32>(N), hIce), 0.0);
+        let aIce = max(0.02, iceRough * iceRough);
+        let a2Ice = aIce * aIce;
+        let denomIce = ndothIce * ndothIce * (a2Ice - 1.0) + 1.0;
+        let dIce = (a2Ice * 0.318309886) / (denomIce * denomIce);
+        let specIceF = min(dIce * f32(iceFresnel * ndotl) * 0.42, 12.0);
+        iceSpec = sunCol * (wf16(specIceF) * sunVis);
+      }
+    }
+    let iceCol = mix(iceDiffuse, iceRefl, iceFresnel) + iceSpec;
+    color = mix(color, iceCol, wf16(iceCover));
   }
   if (W_HAS_EMISSIVE && dot(water.emissiveAndTime.xyz, water.emissiveAndTime.xyz) > 1e-8) {
     let glowDepth = wf16(0.45 + 0.55 * (1.0 - exp2(depthM * (-1.2 * WATER_LOG2E)))) + foam * wf16(0.4);
@@ -1066,10 +1192,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (depthM < edgeWidth || cov < 0.12) {
     shoreAlpha = wf16(smoothstep(0.0, edgeWidth, depthM) * smoothstep(0.005, 0.12, cov));
   }
-  let opaqueBlend = select(
+  let baseOpaqueBlend = select(
     max(shoreAlpha * (wf16(1.0) - transmittance.g * wf16(0.48)), max(fresnel, foam)),
     shoreAlpha,
     isHero && hasSceneCopy,
+  );
+  let opaqueBlend = select(
+    baseOpaqueBlend,
+    mix(baseOpaqueBlend, shoreAlpha, wf16(iceCover)),
+    iceCover > 0.001,
   );
   return vec4<f32>(waterHdrClamp(vec3<f32>(color)), f32(clamp(opaqueBlend * wf16(farFade), wf16(0.0), wf16(1.0))));
 }

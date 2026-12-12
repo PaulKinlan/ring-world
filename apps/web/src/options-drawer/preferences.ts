@@ -146,7 +146,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Smart integrated-GPU default (medium on laptops) and automatic ultra/high/medium/low downshift.',
         category: 'world-visuals',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'reload',
       },
       {
