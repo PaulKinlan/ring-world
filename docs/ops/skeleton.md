@@ -32,7 +32,10 @@ Add one file, `apps/web/src/flags/<your-task-id>.ts`. It is found by `import.met
 there is no list to edit. Then run `pnpm --filter @arcward/web flags:doc` and commit
 `README.md`: its "All feature flags" table is generated from the flag files and render
 passes, and a web test fails while it is out of date. `turnsOn` is the description shown
-there, so make it one clear sentence.
+there, so make it one clear sentence. The `hub` field is where the settings UI entry
+lives: its label, milestone group, optional description and the flags it implies. The Flag
+Hub is built from the flag files, so there is no separate catalogue to edit, and a web test
+fails if a `hub` names a milestone that does not exist.
 
 ```ts
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -41,6 +44,14 @@ const flag: FeatureFlag = {
   name: 'audio',                 // ?flags=audio; lower-case letters, digits, dashes
   task: 'audio-skeleton',        // docs/tasks/<task>.md
   turnsOn: 'wind sound from the AudioWorklet',
+  // Optional: where the settings UI (the Flag Hub) lists it. Without one it still appears,
+  // under "Other Registered Flags", labelled from its name and described by `turnsOn`.
+  hub: {
+    label: 'Audio',
+    milestone: 'm2-craft-audio',   // an id from FLAG_HUB_MILESTONES in @arcward/ui
+    description: 'Wind from the AudioWorklet',   // optional; defaults to turnsOn
+    implies: [],                   // optional; flags switched on together with this one
+  },
   // Optional, before boot: change AppOptions (e.g. sharedMemory).
   configure(opts) {},
   // Optional, after the workers start. Import heavy code here, dynamically: every flag

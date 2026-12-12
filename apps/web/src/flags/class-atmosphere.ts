@@ -10,6 +10,11 @@ export const CLASS_ATMOSPHERE_FLAG = 'class-atmosphere';
 const flag: FeatureFlag = {
   name: CLASS_ATMOSPHERE_FLAG,
   task: 'ringspec',
+  hub: {
+    label: 'Class Atmosphere',
+    milestone: 'm3-living-ring',
+    description: 'Per-class stellar colour temperature & atmospheric scatter profiles.',
+  },
   turnsOn: 'Per-class stellar colour temperature and atmospheric scattering profiles (D1 identity)',
 };
 

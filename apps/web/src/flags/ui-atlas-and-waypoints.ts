@@ -7,6 +7,11 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'ui-atlas-and-waypoints',
   task: 'ui-atlas-and-waypoints',
+  hub: {
+    label: 'Atlas & Waypoints',
+    milestone: 'm5-survival-inventory',
+    description: 'Named survey readout + Mark, waypoint markers, discovery toast & atlas.',
+  },
   turnsOn: 'Explore HUD: named survey readout + Mark, waypoint markers, discovery toast and atlas',
 };
 

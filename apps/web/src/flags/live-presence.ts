@@ -13,6 +13,12 @@ export const LIVE_PRESENCE_FLAG = 'live-presence';
 const flag: FeatureFlag = {
   name: LIVE_PRESENCE_FLAG,
   task: 'multiplayer-phase2-live-presence',
+  hub: {
+    label: 'Live Presence',
+    milestone: 'other',
+    description:
+      'Live Presence v2: /r/ <-> /w/ mode toggle, Human+AI co-explorer roster drawer, 1-click /w/ invite & stealth default (Alt+Shift+P).',
+  },
   defaultEnabled: true,
   turnsOn:
     'Phase-2 live presence (/w/<ring>) via RingPresenceDO + Level-5 RegionShardDO 44 B binary poses, stealth default & AI Explorer toggle (Alt+Shift+P)',

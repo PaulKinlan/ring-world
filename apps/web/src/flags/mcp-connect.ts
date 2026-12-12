@@ -9,6 +9,12 @@ export const MCP_CONNECT_FLAG = 'mcp-connect';
 const flag: FeatureFlag = {
   name: MCP_CONNECT_FLAG,
   task: 'mcp-connect',
+  hub: {
+    label: 'Mcp Connect',
+    milestone: 'other',
+    description:
+      'MCP Connect v5: WebMCP v7 (18 tools) & Remote MCP v8 (18 tools / 6 resources) directories, habitat-aware CLI snippets & 1-click Copy (Alt+Shift+N).',
+  },
   turnsOn:
     'Invite an AI Agent modal (Alt+Shift+N) with copyable MCP config, Explorer prompt, WebMCP status & guardrails',
   apply(app) {
