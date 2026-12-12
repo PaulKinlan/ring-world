@@ -31,4 +31,5 @@
 - `pnpm test tool-check`: `20/20` files, `156/156` tests passed (`6.19 s`; live `checkDefaultFlagsCeiling` green at `MAX_DEFAULT_ON_FLAGS = 69`).
 - `pnpm --filter @arcward/web test:node`: `379/379` files, `2326/2326` tests passed (`12.61 s`).
 - `pnpm --filter @arcward/web build`: built cleanly in `1.68 s`.
-- **Off-GPU strict check (`TURBO_FORCE=true pnpm check --strict --browser=none`) & Chromium browser verification:** run against the pushed PR commit; results recorded on the PR.
+- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/skeleton/minimal-hud.browser.test.ts`: `5/5` tests passed (`3.45 s` / `4.83 s` wall; bare `/` corner essentials, in-page lazy `flight-autopilot` + `flag-hub`, Discovery `#5375` Clean View, and opt-in `?flags=world-lab,ring-minimap,sound-mixer` activation).
+- **Full uncached strict check & Chromium browser suite (`ARCWARD_BROWSER_WORKERS=1 TURBO_FORCE=true pnpm check --strict`):** run against the final synced PR commit; exact `pnpm check passed on <short sha>` receipt recorded in `PR #5547` comment.
