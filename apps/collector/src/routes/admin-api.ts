@@ -15,6 +15,7 @@ import {
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { queryChromeCapabilities } from '../lib/chrome-caps.ts';
 import { extractCrashReportTags, extractLoafDetails } from '../lib/crash-loaf.ts';
+import { handleAdminPerfApi } from './admin-perf.ts';
 
 export const API_PREFIX = '/admin/api';
 
@@ -1034,22 +1035,23 @@ export const API_INDEX = {
       params: ['...common', 'name', 'thread', 'build', 'min_dur (ms)'],
     },
     [`${API_PREFIX}/perf`]: {
-      about:
-        'histogram windows (p50/p95/p99/max). Queries Workers Analytics Engine on db=prod when credentials are configured, otherwise D1.',
-      params: ['...common', 'name', 'thread', 'build'],
+      about: 'histogram windows (or grouped command center when groupBy=build|gpu|device).',
+      params: ['...common', 'name', 'thread', 'build', 'groupBy (build | gpu | device)'],
+    },
+    [`${API_PREFIX}/perf/center`]: {
+      about: 'commit-correlated Cold-Boot Waterfall, FPS, GPU passes, downshifts, and /_/perf-run.',
+      params: ['db', 'since', 'build', 'gpu', 'deviceClass', 'groupBy', 'limit'],
     },
     [`${API_PREFIX}/counts`]: {
-      about:
-        'counters. Queries Workers Analytics Engine on db=prod when credentials are configured, otherwise D1.',
+      about: 'counters (AE on db=prod when configured, else D1).',
       params: ['...common', 'name', 'thread', 'build'],
     },
     [`${API_PREFIX}/frames`]: {
-      about:
-        'histograms summarised per thread and name (pnpm logs frames). Uses Workers Analytics Engine on db=prod when configured.',
+      about: 'histograms per thread and name (AE on db=prod when configured).',
       params: ['db', 'since', 'session', 'build', 'budget (ms)', 'limit'],
     },
     [`${API_PREFIX}/slow`]: {
-      about: 'frames and long animation frames over budget with their spans (pnpm logs slow)',
+      about: 'frames and LoAFs over budget with spans (pnpm logs slow)',
       params: ['db', 'since', 'session', 'budget (ms)', 'limit'],
     },
     [`${API_PREFIX}/sessions`]: {
@@ -1057,14 +1059,12 @@ export const API_INDEX = {
       params: ['db', 'since', 'before', 'limit'],
     },
     [`${API_PREFIX}/sessions/<id>`]: {
-      about:
-        'everything one session sent, oldest first; truncated lists tables with more, next.offset gets them',
+      about: 'everything one session sent, oldest first; next.offset paginates',
       params: ['db', 'limit (per table, max 2000)', 'offset'],
     },
     [`${API_PREFIX}/activity`]: {
-      about:
-        'live Human vs AI Agent shared-world activity across shared_edit_ops and world_ops with active worlds and Visit World deep links',
-      params: ['db', 'ring (optional ring key)', 'author (all | agent | human)', 'limit (1..100)'],
+      about: 'live Human vs AI Agent shared-world activity',
+      params: ['db', 'ring', 'author (all | agent | human)', 'limit (1..100)'],
     },
   },
 };
@@ -1106,7 +1106,10 @@ export async function handleAdminApi(
     case '/spans':
       return json(await spans(db, q));
     case '/perf':
+      if (url.searchParams.has('groupBy')) return handleAdminPerfApi(request, env, now, fetchFn);
       return json(await perf(db, q, env, fetchFn));
+    case '/perf/center':
+      return handleAdminPerfApi(request, env, now, fetchFn);
     case '/counts':
       return json(await counts(db, q, env, fetchFn));
     case '/frames':
@@ -1124,15 +1127,12 @@ export async function handleAdminApi(
     } catch {
       return json({ error: 'invalid session id encoding' }, 400);
     }
-    if (!id || id.includes('\0')) {
-      return json({ error: 'invalid session id' }, 400);
-    }
+    if (!id || id.includes('\0')) return json({ error: 'invalid session id' }, 400);
     return json(await sessionDetail(db, q, id, url.searchParams));
   }
   return json({ error: 'not found', see: API_PREFIX }, 404);
 }
 
 function databaseFor(env: Env, which: Query['db']): D1Database | undefined {
-  if (which === 'prod') return env.OBS_DB;
-  return env.ENV === 'prod' ? env.OBS_DB_PREVIEW : undefined;
+  return which === 'prod' ? env.OBS_DB : env.ENV === 'prod' ? env.OBS_DB_PREVIEW : undefined;
 }
