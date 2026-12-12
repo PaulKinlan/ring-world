@@ -19,6 +19,7 @@ import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import {
   createFaunaPackScratch,
+  type FaunaHorizontalFrustum,
   packFaunaBatchInto,
   partitionFaunaInstancesByLod,
 } from './batch.ts';
@@ -68,7 +69,7 @@ export function buildFaunaShaderWgsl(useF16 = false): string {
     useF16 ? FAUNA_F16_ALIASES : FAUNA_F32_ALIASES,
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
-    shadowAtWgsl(1),
+    shadowAtWgsl(1, useF16),
     ambientSampleWgsl(2),
     faunaBodyWgsl,
   );
@@ -167,6 +168,7 @@ export class FaunaPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #farPipeline: GPURenderPipeline | null = null;
   #shadowPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
@@ -197,6 +199,7 @@ export class FaunaPass implements RenderPass {
   #uploadedInstanceCount = -1;
   readonly #paramsData = new Float32Array(4);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  readonly #frustum = { fwdS: 1, fwdU: 0, tanHalfFovX: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -370,33 +373,39 @@ export class FaunaPass implements RenderPass {
 
       const compilePipelines = async (
         useF16: boolean,
-      ): Promise<{ body: GPURenderPipeline; shadow: GPURenderPipeline }> => {
+      ): Promise<{
+        body: GPURenderPipeline;
+        far: GPURenderPipeline;
+        shadow: GPURenderPipeline;
+      }> => {
         const module = device.createShaderModule({
           label: 'fauna',
           code: useF16 ? FAUNA_SHADER_F16_WGSL : FAUNA_SHADER_WGSL,
         });
+        const bodyVertex: GPUVertexState = {
+          module,
+          entryPoint: 'vsFauna',
+          buffers: [
+            {
+              arrayStride: FAUNA_VERTEX_BYTES,
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x4' },
+                { shaderLocation: 1, offset: 16, format: 'float32x4' },
+                { shaderLocation: 2, offset: 32, format: 'float32x4' },
+              ],
+            },
+          ],
+        };
+        const bodyFragment: GPUFragmentState = {
+          module,
+          entryPoint: 'fsFauna',
+          targets: [{ format: SCENE_COLOR_FORMAT }],
+        };
         const bodyDesc: GPURenderPipelineDescriptor = {
           label: 'fauna',
           layout: pipelineLayout,
-          vertex: {
-            module,
-            entryPoint: 'vsFauna',
-            buffers: [
-              {
-                arrayStride: FAUNA_VERTEX_BYTES,
-                attributes: [
-                  { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                  { shaderLocation: 1, offset: 16, format: 'float32x4' },
-                  { shaderLocation: 2, offset: 32, format: 'float32x4' },
-                ],
-              },
-            ],
-          },
-          fragment: {
-            module,
-            entryPoint: 'fsFauna',
-            targets: [{ format: SCENE_COLOR_FORMAT }],
-          },
+          vertex: bodyVertex,
+          fragment: bodyFragment,
           depthStencil: {
             format: SCENE_DEPTH_FORMAT,
             depthWriteEnabled: true,
@@ -407,6 +416,12 @@ export class FaunaPass implements RenderPass {
             cullMode: 'back',
             frontFace: 'cw',
           },
+        };
+        const farDesc: GPURenderPipelineDescriptor = {
+          ...bodyDesc,
+          label: 'fauna-far',
+          vertex: { ...bodyVertex, constants: { FAUNA_IS_FAR: 1 } },
+          fragment: { ...bodyFragment, constants: { FAUNA_IS_FAR: 1 } },
         };
         const shadowDesc: GPURenderPipelineDescriptor = {
           label: 'fauna-contact-shadow',
@@ -447,20 +462,26 @@ export class FaunaPass implements RenderPass {
           },
         };
         if (typeof device.createRenderPipelineAsync === 'function') {
-          const [body, shadow] = await Promise.all([
+          const [body, far, shadow] = await Promise.all([
             device.createRenderPipelineAsync(bodyDesc),
+            device.createRenderPipelineAsync(farDesc),
             device.createRenderPipelineAsync(shadowDesc),
           ]);
-          return { body, shadow };
+          return { body, far, shadow };
         }
         return {
           body: device.createRenderPipeline(bodyDesc),
+          far: device.createRenderPipeline(farDesc),
           shadow: device.createRenderPipeline(shadowDesc),
         };
       };
 
       let hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      let compiled: { body: GPURenderPipeline; shadow: GPURenderPipeline };
+      let compiled: {
+        body: GPURenderPipeline;
+        far: GPURenderPipeline;
+        shadow: GPURenderPipeline;
+      };
       try {
         compiled = await compilePipelines(hasF16);
       } catch (err) {
@@ -514,6 +535,7 @@ export class FaunaPass implements RenderPass {
       this.#device = device;
       this.#usingF16 = hasF16;
       this.#pipeline = compiled.body;
+      this.#farPipeline = compiled.far;
       this.#shadowPipeline = compiled.shadow;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
@@ -623,7 +645,7 @@ export class FaunaPass implements RenderPass {
     this.#camPos.u = ctx.view.u;
     this.#camPos.h = ctx.view.h;
 
-    const visible = packFaunaBatchInto(
+    const packed = packFaunaBatchInto(
       this.#batch,
       this.#camPos,
       ctx.view.yaw,
@@ -632,15 +654,30 @@ export class FaunaPass implements RenderPass {
       this.#drawDistanceM,
       MAX_VISIBLE_FAUNA,
     );
-    if (visible <= 0) return;
+    if (packed <= 0) return;
 
-    partitionFaunaInstancesByLod(
+    const pitch = Number.isFinite(ctx.view.pitch) ? ctx.view.pitch : 0;
+    const fovRad = Number.isFinite(ctx.view.fovRad) ? ctx.view.fovRad : 0;
+    const aspect = ctx.width / ctx.height;
+    let frustum: FaunaHorizontalFrustum | null = null;
+    if (Math.abs(pitch) <= 0.85 && fovRad > 0.05 && fovRad < 2.9 && aspect > 0.2 && aspect < 6) {
+      const safeYaw = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
+      const pitchWiden = 1 / Math.max(0.55, Math.cos(pitch));
+      this.#frustum.fwdS = Math.cos(safeYaw);
+      this.#frustum.fwdU = Math.sin(safeYaw);
+      this.#frustum.tanHalfFovX = Math.tan(fovRad * 0.5) * aspect * 1.22 * pitchWiden;
+      frustum = this.#frustum;
+    }
+
+    const visible = partitionFaunaInstancesByLod(
       this.#scratch,
       this.#camPos.h,
       FAUNA_LOD_DISTANCES_M[0],
       FAUNA_LOD_DISTANCES_M[1],
       this.#forcedLod,
+      frustum,
     );
+    if (visible <= 0) return;
 
     const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     // `#paramsData` is a Float32Array: compare against the f32-rounded values, and freeze
@@ -735,13 +772,23 @@ export class FaunaPass implements RenderPass {
 
       // 1. Grounded contact AO / shadow discs beneath grounded (`grazer`, `burrower`) and
       // low-hovering (`construct`) fauna, drawn before opaque creature bodies so hooves & limbs
-      // sit crisply on top of their own contact shadow.
+      // sit crisply on top of their own contact shadow. Under automatic LOD, skip LOD2 (>= 90 m)
+      // because contact shadows fade completely to 0 at FAUNA_CONTACT_SHADOW_DIST_M (85 m).
       if (this.#contactShadowsEnabled && this.#shadowPipeline && typeof pass.draw === 'function') {
-        pass.setPipeline(this.#shadowPipeline);
+        let shadowBound = false;
         for (let s = 0; s < FAUNA_CONTACT_SHADOW_PLANS.length; s++) {
           const planId = FAUNA_CONTACT_SHADOW_PLANS[s] as number;
-          const count = this.#scratch.bucketLens[planId] ?? 0;
+          const slotBase = planId * FAUNA_LOD_COUNT;
+          const count =
+            this.#forcedLod === null
+              ? (this.#scratch.lodLens[slotBase + 0] ?? 0) +
+                (this.#scratch.lodLens[slotBase + 1] ?? 0)
+              : (this.#scratch.bucketLens[planId] ?? 0);
           if (count <= 0) continue;
+          if (!shadowBound) {
+            pass.setPipeline(this.#shadowPipeline);
+            shadowBound = true;
+          }
           const firstInstance = this.#scratch.bucketOffsets[planId] ?? 0;
           pass.draw(6, count, 0, firstInstance);
           draws++;
@@ -750,24 +797,37 @@ export class FaunaPass implements RenderPass {
 
       // 2. Distance-LOD instanced fauna bodies (`LOD0 < 35 m`, `LOD1 35–90 m`, `LOD2 > 90 m`),
       // swapping transparently to any active per-plan `.glb` override (`#5230`).
-      pass.setPipeline(this.#pipeline);
+      // Under automatic LOD, batch LOD0/LOD1 under `#pipeline` and LOD2 (>= 90 m) under the
+      // specialized `#farPipeline` (`FAUNA_IS_FAR = true`) with at most one pipeline switch.
       let boundVb: GPUBuffer | null = this.#vertexBuffer;
       let boundIb: GPUBuffer | null = this.#indexBuffer;
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint32');
 
+      const splitFarLod = this.#forcedLod === null && this.#farPipeline !== null;
+      let nearBound = false;
+      let hasFarDraws = false;
+      const nearMaxLod = splitFarLod ? FAUNA_LOD_COUNT - 1 : FAUNA_LOD_COUNT;
+
       for (let planId = 0; planId < FAUNA_PLAN_COUNT; planId++) {
+        const slotBase = planId * FAUNA_LOD_COUNT;
+        if (splitFarLod && (this.#scratch.lodLens[slotBase + 2] ?? 0) > 0) {
+          hasFarDraws = true;
+        }
         const override = this.#gpuOverrides.get(planId);
         const planLods = override ? override.lodRanges : this.#lodRanges[planId];
         const fallbackRange = override ? override.lodRanges[0] : this.#meshRanges[planId];
         const targetVb = override ? override.vertexBuffer : this.#vertexBuffer;
         const targetIb = override ? override.indexBuffer : this.#indexBuffer;
-        const slotBase = planId * FAUNA_LOD_COUNT;
-        for (let lod = 0; lod < FAUNA_LOD_COUNT; lod++) {
+        for (let lod = 0; lod < nearMaxLod; lod++) {
           const count = this.#scratch.lodLens[slotBase + lod] ?? 0;
           if (count <= 0) continue;
           const range = planLods?.[lod] ?? fallbackRange;
           if (!range) continue;
+          if (!nearBound) {
+            pass.setPipeline(this.#pipeline);
+            nearBound = true;
+          }
           if (boundVb !== targetVb) {
             pass.setVertexBuffer(0, targetVb);
             boundVb = targetVb;
@@ -777,6 +837,39 @@ export class FaunaPass implements RenderPass {
             boundIb = targetIb;
           }
           const firstInstance = this.#scratch.lodOffsets[slotBase + lod] ?? 0;
+          pass.drawIndexed(
+            range.indexCount,
+            count,
+            range.firstIndex,
+            range.baseVertex,
+            firstInstance,
+          );
+          draws++;
+        }
+      }
+
+      if (hasFarDraws && this.#farPipeline) {
+        pass.setPipeline(this.#farPipeline);
+        for (let planId = 0; planId < FAUNA_PLAN_COUNT; planId++) {
+          const slotBase = planId * FAUNA_LOD_COUNT;
+          const count = this.#scratch.lodLens[slotBase + 2] ?? 0;
+          if (count <= 0) continue;
+          const override = this.#gpuOverrides.get(planId);
+          const planLods = override ? override.lodRanges : this.#lodRanges[planId];
+          const range =
+            planLods?.[2] ?? (override ? override.lodRanges[0] : this.#meshRanges[planId]);
+          if (!range) continue;
+          const targetVb = override ? override.vertexBuffer : this.#vertexBuffer;
+          const targetIb = override ? override.indexBuffer : this.#indexBuffer;
+          if (boundVb !== targetVb) {
+            pass.setVertexBuffer(0, targetVb);
+            boundVb = targetVb;
+          }
+          if (boundIb !== targetIb) {
+            pass.setIndexBuffer(targetIb, 'uint32');
+            boundIb = targetIb;
+          }
+          const firstInstance = this.#scratch.lodOffsets[slotBase + 2] ?? 0;
           pass.drawIndexed(
             range.indexCount,
             count,
@@ -809,6 +902,7 @@ export class FaunaPass implements RenderPass {
     this.#usingF16 = false;
     this.#device = null;
     this.#pipeline = null;
+    this.#farPipeline = null;
     this.#shadowPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;

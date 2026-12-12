@@ -56,11 +56,22 @@ export function createFaunaPackScratch(maxVisible = MAX_VISIBLE_FAUNA): FaunaPac
   };
 }
 
+/** Optional conservative horizontal frustum filter for `partitionFaunaInstancesByLod`. */
+export interface FaunaHorizontalFrustum {
+  /** Unit camera forward along +s (`cos(yaw)`). */
+  readonly fwdS: number;
+  /** Unit camera forward along +u (`sin(yaw)`). */
+  readonly fwdU: number;
+  /** Effective horizontal half-FOV tangent (`tan(fovY / 2) * aspect * margin`). */
+  readonly tanHalfFovX: number;
+}
+
 /**
  * Zero-allocation partition of already-packed `scratch.outInstances` (sorted by `planId 0..4`)
  * into contiguous `(planId, lod)` sub-buckets in `scratch.lodInstances` (`LOD0 < 35 m`,
- * `LOD1 35–90 m`, `LOD2 > 90 m`). Preserves per-plan contiguity (`bucketOffsets[planId]` spans
- * all 3 LODs of that plan) so a single instanced contact-shadow draw covers every visible LOD.
+ * `LOD1 35–90 m`, `LOD2 > 90 m`), with optional conservative horizontal frustum culling.
+ * Preserves per-plan contiguity (`bucketOffsets[planId]` spans all 3 LODs of that plan) so a
+ * single instanced contact-shadow draw covers every near/mid LOD (`LOD0 + LOD1`).
  */
 export function partitionFaunaInstancesByLod(
   scratch: FaunaPackScratch,
@@ -68,6 +79,7 @@ export function partitionFaunaInstancesByLod(
   lod0MaxM: number = FAUNA_LOD_DISTANCES_M[0],
   lod1MaxM: number = FAUNA_LOD_DISTANCES_M[1],
   forcedLod: FaunaLodLevel | null = null,
+  frustum: FaunaHorizontalFrustum | null = null,
 ): number {
   scratch.lodLens.fill(0);
   scratch.lodOffsets.fill(0);
@@ -85,6 +97,15 @@ export function partitionFaunaInstancesByLod(
   const d0Sq = d0 * d0;
   const d1Sq = d1 * d1;
   const hasForced = forcedLod === 0 || forcedLod === 1 || forcedLod === 2;
+  const useFrustum =
+    frustum !== null &&
+    Number.isFinite(frustum.fwdS) &&
+    Number.isFinite(frustum.fwdU) &&
+    Number.isFinite(frustum.tanHalfFovX) &&
+    frustum.tanHalfFovX > 0;
+  const fwdS = useFrustum ? frustum.fwdS : 1;
+  const fwdU = useFrustum ? frustum.fwdU : 0;
+  const tanHalfFovX = useFrustum ? frustum.tanHalfFovX : 0;
 
   let writeCursor = 0;
 
@@ -95,13 +116,14 @@ export function partitionFaunaInstancesByLod(
     scratch.bucketOffsets[planId] = writeCursor;
 
     if (planLen <= 0) {
+      scratch.bucketLens[planId] = 0;
       scratch.lodOffsets[slotBase + 0] = writeCursor;
       scratch.lodOffsets[slotBase + 1] = writeCursor;
       scratch.lodOffsets[slotBase + 2] = writeCursor;
       continue;
     }
 
-    if (hasForced) {
+    if (hasForced && !useFrustum) {
       const srcStart = planOffset * FAUNA_INSTANCE_FLOATS;
       const srcEnd = (planOffset + planLen) * FAUNA_INSTANCE_FLOATS;
       dst.set(src.subarray(srcStart, srcEnd), writeCursor * FAUNA_INSTANCE_FLOATS);
@@ -113,7 +135,7 @@ export function partitionFaunaInstancesByLod(
       continue;
     }
 
-    // Pass 1: count instances per LOD for this plan.
+    // Pass 1: count surviving instances per LOD for this plan.
     let c0 = 0;
     let c1 = 0;
     let c2 = 0;
@@ -121,13 +143,28 @@ export function partitionFaunaInstancesByLod(
       const base = (planOffset + j) * FAUNA_INSTANCE_FLOATS;
       const ds = src[base + 0] ?? 0;
       const du = src[base + 1] ?? 0;
-      const dh = (src[base + 2] ?? 0) - safeCamH;
-      const distSq = ds * ds + du * du + dh * dh;
-      if (distSq < d0Sq) c0++;
-      else if (distSq < d1Sq) c1++;
-      else c2++;
+      if (useFrustum) {
+        const alongFwd = ds * fwdS + du * fwdU;
+        const lateral = Math.abs(-ds * fwdU + du * fwdS);
+        const scaleM = src[base + 3] ?? 1.4;
+        const padM = Math.max(scaleM * 4, 14);
+        if (lateral > Math.max(alongFwd, 0) * tanHalfFovX + padM) continue;
+      }
+      if (hasForced) {
+        if (forcedLod === 0) c0++;
+        else if (forcedLod === 1) c1++;
+        else c2++;
+      } else {
+        const dh = (src[base + 2] ?? 0) - safeCamH;
+        const distSq = ds * ds + du * du + dh * dh;
+        if (distSq < d0Sq) c0++;
+        else if (distSq < d1Sq) c1++;
+        else c2++;
+      }
     }
 
+    const kept = c0 + c1 + c2;
+    scratch.bucketLens[planId] = kept;
     const off0 = writeCursor;
     const off1 = off0 + c0;
     const off2 = off1 + c1;
@@ -137,8 +174,9 @@ export function partitionFaunaInstancesByLod(
     scratch.lodLens[slotBase + 0] = c0;
     scratch.lodLens[slotBase + 1] = c1;
     scratch.lodLens[slotBase + 2] = c2;
+    if (kept <= 0) continue;
 
-    // Pass 2: scatter 16-float records into contiguous (planId, lod) slices.
+    // Pass 2: scatter surviving 16-float records into contiguous (planId, lod) slices.
     let w0 = off0;
     let w1 = off1;
     let w2 = off2;
@@ -146,15 +184,26 @@ export function partitionFaunaInstancesByLod(
       const srcBase = (planOffset + j) * FAUNA_INSTANCE_FLOATS;
       const ds = src[srcBase + 0] ?? 0;
       const du = src[srcBase + 1] ?? 0;
-      const dh = (src[srcBase + 2] ?? 0) - safeCamH;
-      const distSq = ds * ds + du * du + dh * dh;
+      if (useFrustum) {
+        const alongFwd = ds * fwdS + du * fwdU;
+        const lateral = Math.abs(-ds * fwdU + du * fwdS);
+        const scaleM = src[srcBase + 3] ?? 1.4;
+        const padM = Math.max(scaleM * 4, 14);
+        if (lateral > Math.max(alongFwd, 0) * tanHalfFovX + padM) continue;
+      }
       let dstIdx: number;
-      if (distSq < d0Sq) {
-        dstIdx = w0++;
-      } else if (distSq < d1Sq) {
-        dstIdx = w1++;
+      if (hasForced) {
+        dstIdx = forcedLod === 0 ? w0++ : forcedLod === 1 ? w1++ : w2++;
       } else {
-        dstIdx = w2++;
+        const dh = (src[srcBase + 2] ?? 0) - safeCamH;
+        const distSq = ds * ds + du * du + dh * dh;
+        if (distSq < d0Sq) {
+          dstIdx = w0++;
+        } else if (distSq < d1Sq) {
+          dstIdx = w1++;
+        } else {
+          dstIdx = w2++;
+        }
       }
       const dstBase = dstIdx * FAUNA_INSTANCE_FLOATS;
       for (let k = 0; k < FAUNA_INSTANCE_FLOATS; k++) {
@@ -162,9 +211,10 @@ export function partitionFaunaInstancesByLod(
       }
     }
 
-    writeCursor += planLen;
+    writeCursor += kept;
   }
 
+  scratch.totalPacked = writeCursor;
   return writeCursor;
 }
 

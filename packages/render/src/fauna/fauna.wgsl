@@ -4,6 +4,11 @@
 // Prepended by `pass.ts` with f16/f32 type aliases (`ff16`, `fvec2..fvec4`), FRAME_UNIFORMS_WGSL,
 // CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
 
+// Pipeline-specialized LOD2 (>= 90 m) fast path: statically folds out procedural micro-detail
+// (already faded to 0 beyond 58 m), eye pinpoint catchlight, screen-space GTAO tap, and fine
+// multi-joint vertex trig while keeping silhouette motion & lighting visually indistinguishable.
+override FAUNA_IS_FAR: bool = false;
+
 struct FaunaParams {
   // x: animTimeS, y: motionScale (0 when reducedMotion), z: drawDistanceM, w: shadowFadeDistM
   config: vec4<f32>,
@@ -102,6 +107,38 @@ fn animateLocalPos(
 ) -> vec3<f32> {
   var p = localPos;
   let amp = min(1.0, 0.25 + 0.75 * speedNorm);
+
+  if (FAUNA_IS_FAR) {
+    // Lightweight single-wave silhouette animation for LOD2 (>= 90 m).
+    if (planId == 0) {
+      if (partId >= 1 && partId <= 4) {
+        let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
+        let lever = max(0.0, 0.54 - p.z);
+        p.x += (sin(phase) * signFlip) * (0.494 * amp) * lever;
+      } else if (partId == 0) {
+        p.z += cos(phase * 2.0) * 0.024 * amp;
+      }
+    } else if (planId == 1) {
+      if (partId == 1 || partId == 2) {
+        let span = abs(p.y);
+        p.z += sin(phase - span * 0.72) * (0.3 + 0.16 * speedNorm) * (span * span) * 0.58;
+      } else if (partId == 0) {
+        p.z -= sin(phase) * 0.038 * (0.5 + 0.5 * amp);
+      }
+    } else if (planId == 2) {
+      let tailProx = clamp(0.52 - p.x, 0.0, 1.15);
+      p.y += sin(phase - p.x * 6.8) * (0.045 + 0.16 * amp) * (tailProx * tailProx);
+    } else if (planId == 3) {
+      if (partId >= 1 && partId <= 4) {
+        let lever = max(0.0, 0.23 - p.z);
+        let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
+        p.x += (sin(phase * 1.8) * signFlip) * (0.81 * amp) * lever;
+      }
+    } else {
+      p.z += sin(phase * 0.75) * 0.04;
+    }
+    return p;
+  }
 
   if (planId == 0) {
     // Grazer: organic traveling spine undulation + neck stride bob + 2-joint quadruped gait + tail whip.
@@ -262,7 +299,7 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   // Transform local normal (including construct rotating collar/ring normal spin) into curved cylinder frame.
   var nIn = in.normPart.xyz;
-  if (planId == 4 && partId == 1) {
+  if (!FAUNA_IS_FAR && planId == 4 && partId == 1) {
     let rot = animPhase * 0.35;
     let rc = cos(rot);
     let rs = sin(rot);
@@ -319,13 +356,14 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   let rawN = vec3<f32>(in.normRough.xyz);
   let nLen2 = dot(rawN, rawN);
-  let N = select(vec3<f32>(0.0, 0.0, 1.0), rawN * inverseSqrt(max(nLen2, 1e-12)), nLen2 > 1e-12);
-  let vertexAo = clamp(f32(in.normRough.w), 0.15, 1.0);
+  let Nf32 = select(vec3<f32>(0.0, 0.0, 1.0), rawN * inverseSqrt(max(nLen2, 1e-12)), nLen2 > 1e-12);
+  let N = fvec3(Nf32);
+  let vertexAo = clamp(in.normRough.w, ff16(0.15), ff16(1.0));
 
-  let baseRgb = vec3<f32>(in.albedoGlow.rgb);
-  let tone = clamp(f32(in.albedoGlow.w), 0.0, 1.0);
-  let accentRgb = vec3<f32>(in.accentPulse.rgb);
-  let bioPulse = clamp(f32(in.accentPulse.w), 0.0, 1.5);
+  let baseRgb = in.albedoGlow.rgb;
+  let tone = clamp(in.albedoGlow.w, ff16(0.0), ff16(1.0));
+  let accentRgb = in.accentPulse.rgb;
+  let bioPulse = clamp(in.accentPulse.w, ff16(0.0), ff16(1.5));
   let uv = vec2<f32>(f32(in.uvPlanMat.x), f32(in.uvPlanMat.y));
   let planId = i32(f32(in.uvPlanMat.z) + 0.5);
   let matId = i32(f32(in.uvPlanMat.w) + 0.5);
@@ -333,8 +371,9 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   let distSq = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(distSq, 1e-8));
   let distM = distSq * invDist;
-  let V = -in.camRelPos * invDist;
-  let detailFade = 1.0 - smoothstep(38.0, 58.0, distM);
+  let Vf32 = -in.camRelPos * invDist;
+  let V = fvec3(Vf32);
+  let detailFade = select(1.0 - smoothstep(38.0, 58.0, distM), 0.0, FAUNA_IS_FAR);
 
   let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let Lf32 = select(
@@ -349,246 +388,303 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
     (frame.sunDir.w >= -1e20) && (frame.sunDir.w <= 1e20),
   );
   let sunVisH = ff16(sunVis);
-  let sunCol = select(
+  let sunColF = select(
     vec3<f32>(0.0),
     min(frame.sunColor.rgb, vec3<f32>(64.0)),
     (frame.sunColor.rgb >= vec3<f32>(0.0)) & (frame.sunColor.rgb <= vec3<f32>(1e20)),
   );
+  let sunCol = fvec3(sunColF);
 
-  let ndotv = max(dot(N, V), 0.001);
-  let omv = clamp(1.0 - ndotv, 0.0, 1.0);
+  let ndotvH = max(dot(N, V), ff16(0.001));
+  let ndotv = f32(ndotvH);
+  let omv = clamp(ff16(1.0) - ndotvH, ff16(0.0), ff16(1.0));
   let fresnel = omv * omv * omv;
 
   // --- Anatomical & species-specific procedural surface synthesis ---
   var albedo = mix(baseRgb, accentRgb, tone);
-  var rough = 0.56;
-  var metallic = 0.0;
-  var specStrength = 0.25;
-  var sssStrength = 0.35;
-  var dayEmissive = vec3<f32>(0.0);
-  var bioMask = 0.0;
+  var rough = ff16(0.56);
+  var metallic = ff16(0.0);
+  var specStrength = ff16(0.25);
+  var sssStrength = ff16(0.35);
+  var dayEmissive = fvec3(ff16(0.0));
+  var bioMask = ff16(0.0);
 
   if (planId == 0) {
     // Grazer: organic dappled coat mottling & subtle shoulder stripes + soft velvety fur sheen.
-    rough = 0.72;
-    specStrength = 0.14;
-    sssStrength = 0.42;
-    if (detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_BELLY || matId == MAT_CREST)) {
+    rough = ff16(0.72);
+    specStrength = ff16(0.14);
+    sssStrength = ff16(0.42);
+    if (!FAUNA_IS_FAR && detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_BELLY || matId == MAT_CREST)) {
       let n = faunaNoise2(uv * vec2<f32>(14.0, 10.0));
       let stripes = 0.5 + 0.5 * sin(uv.x * 26.0 + n * 3.4);
       let dorsalBand = smoothstep(0.22, 0.78, uv.y);
       let mottle = mix(n, stripes, 0.48 * dorsalBand) * detailFade;
-      albedo = mix(albedo * (0.84 + 0.28 * mottle), accentRgb, mottle * 0.32 * dorsalBand);
-      rough = clamp(rough + (0.5 - n) * 0.18 * detailFade, 0.46, 0.90);
+      albedo = mix(albedo * ff16(0.84 + 0.28 * mottle), accentRgb, ff16(mottle * 0.32 * dorsalBand));
+      rough = clamp(rough + ff16((0.5 - n) * 0.18 * detailFade), ff16(0.46), ff16(0.90));
     }
-    bioMask = smoothstep(0.68, 0.96, tone);
+    bioMask = smoothstep(ff16(0.68), ff16(0.96), tone);
   } else if (planId == 1) {
     // Glider: feathered vane barbs + iridescent wingtip shimmer + strong backlit feather translucency.
-    rough = 0.48;
-    specStrength = 0.34;
-    sssStrength = 0.75;
-    if (detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_CREST || matId == MAT_MEMBRANE)) {
+    rough = ff16(0.48);
+    specStrength = ff16(0.34);
+    sssStrength = ff16(0.75);
+    if (!FAUNA_IS_FAR && detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_CREST || matId == MAT_MEMBRANE)) {
       let barb = 0.5 + 0.5 * sin(uv.x * 46.0 + uv.y * 8.0);
       let scallop = fract(uv.y * 10.0 + 0.25 * sin(uv.x * 18.0));
       let vaneShade = 0.90 + 0.16 * barb * smoothstep(0.0, 0.35, scallop);
-      albedo = albedo * mix(1.0, vaneShade, detailFade);
-      let iridTint = mix(vec3<f32>(0.18, 0.65, 0.72), vec3<f32>(0.85, 0.64, 0.28), clamp(uv.x, 0.0, 1.0));
-      albedo = mix(albedo, iridTint, fresnel * (0.28 * detailFade) * select(0.4, 1.0, matId == MAT_CREST || matId == MAT_MEMBRANE));
-      rough = clamp(0.44 + (1.0 - barb) * 0.14 * detailFade, 0.30, 0.72);
+      albedo = albedo * ff16(mix(1.0, vaneShade, detailFade));
+      let iridTint = mix(
+        fvec3(ff16(0.18), ff16(0.65), ff16(0.72)),
+        fvec3(ff16(0.85), ff16(0.64), ff16(0.28)),
+        ff16(clamp(uv.x, 0.0, 1.0)),
+      );
+      let iridW = fresnel * ff16(0.28 * detailFade) * select(ff16(0.4), ff16(1.0), matId == MAT_CREST || matId == MAT_MEMBRANE);
+      albedo = mix(albedo, iridTint, iridW);
+      rough = clamp(ff16(0.44 + (1.0 - barb) * 0.14 * detailFade), ff16(0.30), ff16(0.72));
     }
-    bioMask = smoothstep(0.64, 0.95, tone);
+    bioMask = smoothstep(ff16(0.64), ff16(0.95), tone);
   } else if (planId == 2) {
     // Shoaler: wet overlapping iridescent scales + crisp specular + translucent fins.
-    rough = 0.22;
-    specStrength = 0.72;
-    sssStrength = 0.65;
-    if (detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_BELLY || matId == MAT_CREST)) {
+    rough = ff16(0.22);
+    specStrength = ff16(0.72);
+    sssStrength = ff16(0.65);
+    if (!FAUNA_IS_FAR && detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_BELLY || matId == MAT_CREST)) {
       let su = uv.x * 24.0;
       let sv = uv.y * 14.0 + 0.5 * floor(su);
       let cell = fract(vec2<f32>(su, sv)) - vec2<f32>(0.5);
       let scaleDist = dot(cell, cell);
       let scaleRim = smoothstep(0.28, 0.14, scaleDist);
-      let irid = mix(vec3<f32>(0.16, 0.72, 0.78), vec3<f32>(0.42, 0.34, 0.82), clamp(ndotv * 1.2, 0.0, 1.0));
-      albedo = albedo * mix(1.0, 0.82 + 0.28 * scaleRim, detailFade);
-      albedo = mix(albedo, irid, fresnel * 0.38 * detailFade);
-      rough = clamp(0.18 + (1.0 - scaleRim) * 0.14 * detailFade, 0.12, 0.42);
+      let irid = mix(
+        fvec3(ff16(0.16), ff16(0.72), ff16(0.78)),
+        fvec3(ff16(0.42), ff16(0.34), ff16(0.82)),
+        clamp(ndotvH * ff16(1.2), ff16(0.0), ff16(1.0)),
+      );
+      albedo = albedo * ff16(mix(1.0, 0.82 + 0.28 * scaleRim, detailFade));
+      albedo = mix(albedo, irid, fresnel * ff16(0.38 * detailFade));
+      rough = clamp(ff16(0.18 + (1.0 - scaleRim) * 0.14 * detailFade), ff16(0.12), ff16(0.42));
     }
-    bioMask = smoothstep(0.60, 0.94, tone);
+    bioMask = smoothstep(ff16(0.60), ff16(0.94), tone);
   } else if (planId == 3) {
     // Burrower: segmented metallic chitin carapace plates + luminous seam ridges.
-    rough = 0.28;
-    metallic = 0.34;
-    specStrength = 0.64;
-    sssStrength = 0.14;
-    if (detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_CREST)) {
+    rough = ff16(0.28);
+    metallic = ff16(0.34);
+    specStrength = ff16(0.64);
+    sssStrength = ff16(0.14);
+    if (!FAUNA_IS_FAR && detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_CREST)) {
       let seg = fract(uv.x * 9.0);
       let seam = 1.0 - smoothstep(0.0, 0.10, seg) * smoothstep(1.0, 0.90, seg);
       let grain = faunaNoise2(uv * vec2<f32>(20.0, 16.0));
-      albedo = albedo * mix(1.0, 0.86 + 0.20 * grain, detailFade);
-      albedo = mix(albedo, albedo * 0.42, seam * 0.75 * detailFade);
-      rough = clamp(0.24 + seam * 0.28 * detailFade, 0.16, 0.65);
+      albedo = albedo * ff16(mix(1.0, 0.86 + 0.20 * grain, detailFade));
+      albedo = mix(albedo, albedo * ff16(0.42), ff16(seam * 0.75 * detailFade));
+      rough = clamp(ff16(0.24 + seam * 0.28 * detailFade), ff16(0.16), ff16(0.65));
       // Warm luminous chitin seams along dorsal ridges.
-      let seamGlow = seam * smoothstep(0.55, 0.92, tone) * detailFade;
-      dayEmissive += mix(accentRgb, vec3<f32>(0.95, 0.56, 0.18), 0.45) * (seamGlow * 0.85 * bioPulse);
+      let seamGlow = ff16(seam * detailFade) * smoothstep(ff16(0.55), ff16(0.92), tone);
+      dayEmissive +=
+        mix(accentRgb, fvec3(ff16(0.95), ff16(0.56), ff16(0.18)), ff16(0.45)) *
+        (seamGlow * ff16(0.85) * bioPulse);
     }
-    bioMask = smoothstep(0.62, 0.95, tone);
+    bioMask = smoothstep(ff16(0.62), ff16(0.95), tone);
   } else {
     // Construct: brushed anodized alloy chassis + panel seams + glass visor + crisp optic core.
-    rough = 0.30;
-    metallic = 0.56;
-    specStrength = 0.78;
-    sssStrength = 0.04;
-    if (detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_TRIM)) {
+    rough = ff16(0.30);
+    metallic = ff16(0.56);
+    specStrength = ff16(0.78);
+    sssStrength = ff16(0.04);
+    if (!FAUNA_IS_FAR && detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_TRIM)) {
       let brush = faunaNoise2(vec2<f32>(uv.x * 52.0, uv.y * 7.0));
       let panelU = min(fract(uv.x * 5.0), 1.0 - fract(uv.x * 5.0));
       let panelV = min(fract(uv.y * 4.0), 1.0 - fract(uv.y * 4.0));
       let panelSeam = 1.0 - smoothstep(0.015, 0.05, min(panelU, panelV));
-      albedo = albedo * mix(1.0, 0.90 + 0.18 * brush, detailFade);
-      albedo = mix(albedo, albedo * 0.48, panelSeam * 0.7 * detailFade);
-      rough = clamp(0.26 + (1.0 - brush) * 0.10 * detailFade + panelSeam * 0.22 * detailFade, 0.14, 0.65);
+      albedo = albedo * ff16(mix(1.0, 0.90 + 0.18 * brush, detailFade));
+      albedo = mix(albedo, albedo * ff16(0.48), ff16(panelSeam * 0.7 * detailFade));
+      rough = clamp(
+        ff16(0.26 + (1.0 - brush) * 0.10 * detailFade + panelSeam * 0.22 * detailFade),
+        ff16(0.14),
+        ff16(0.65),
+      );
     }
     // Legacy tone-based construct glow preserved cleanly alongside explicit MAT_EMISSIVE.
-    let legacyGlow = clamp((tone - 0.84) * 6.0, 0.0, 1.0);
-    if (legacyGlow > 0.01) {
-      dayEmissive += mix(accentRgb, vec3<f32>(0.24, 0.88, 0.96), 0.35) * (legacyGlow * 1.35 * bioPulse);
+    let legacyGlow = clamp((tone - ff16(0.84)) * ff16(6.0), ff16(0.0), ff16(1.0));
+    if (legacyGlow > ff16(0.01)) {
+      dayEmissive +=
+        mix(accentRgb, fvec3(ff16(0.24), ff16(0.88), ff16(0.96)), ff16(0.35)) *
+        (legacyGlow * ff16(1.35) * bioPulse);
     }
   }
 
   // --- Shared anatomical material overrides (`matId 1..7`) ---
   if (matId == MAT_BELLY) {
-    albedo = mix(albedo, baseRgb * 1.32 + vec3<f32>(0.045, 0.04, 0.032), 0.55);
-    rough = min(0.92, rough + 0.12);
-    metallic = metallic * 0.3;
+    albedo = mix(albedo, baseRgb * ff16(1.32) + fvec3(ff16(0.045), ff16(0.04), ff16(0.032)), ff16(0.55));
+    rough = min(ff16(0.92), rough + ff16(0.12));
+    metallic = metallic * ff16(0.3);
   } else if (matId == MAT_CREST) {
-    albedo = mix(albedo, accentRgb * 1.15, 0.65);
-    bioMask = max(bioMask, select(0.75, 0.0, planId == 4));
+    albedo = mix(albedo, accentRgb * ff16(1.15), ff16(0.65));
+    bioMask = max(bioMask, select(ff16(0.75), ff16(0.0), planId == 4));
   } else if (matId == MAT_EYE) {
     if (planId == 4) {
       // Construct recessed dark optical glass visor with sharp Fresnel reflection.
-      albedo = vec3<f32>(0.015, 0.024, 0.038);
-      rough = 0.06;
-      metallic = 0.18;
-      specStrength = 1.35;
-      sssStrength = 0.0;
+      albedo = fvec3(ff16(0.015), ff16(0.024), ff16(0.038));
+      rough = ff16(0.06);
+      metallic = ff16(0.18);
+      specStrength = ff16(1.35);
+      sssStrength = ff16(0.0);
     } else {
       // Living creature dark wet eye with glossy clearcoat catchlight.
-      albedo = vec3<f32>(0.012, 0.010, 0.014);
-      rough = 0.05;
-      metallic = 0.0;
-      specStrength = 1.45;
-      sssStrength = 0.0;
+      albedo = fvec3(ff16(0.012), ff16(0.010), ff16(0.014));
+      rough = ff16(0.05);
+      metallic = ff16(0.0);
+      specStrength = ff16(1.45);
+      sssStrength = ff16(0.0);
     }
-    bioMask = 0.0;
+    bioMask = ff16(0.0);
   } else if (matId == MAT_HORN) {
     // Hard keratin horn / beak / claw / hoof.
-    albedo = mix(baseRgb * 0.32 + vec3<f32>(0.03, 0.025, 0.02), accentRgb * 0.45, 0.35);
-    rough = 0.24;
-    metallic = 0.08;
-    specStrength = 0.62;
-    sssStrength = 0.08;
-    bioMask = 0.0;
+    albedo = mix(baseRgb * ff16(0.32) + fvec3(ff16(0.03), ff16(0.025), ff16(0.02)), accentRgb * ff16(0.45), ff16(0.35));
+    rough = ff16(0.24);
+    metallic = ff16(0.08);
+    specStrength = ff16(0.62);
+    sssStrength = ff16(0.08);
+    bioMask = ff16(0.0);
   } else if (matId == MAT_MEMBRANE) {
     // Thin ear / wing / fin membrane: warm backlit subsurface scattering.
-    albedo = mix(baseRgb, accentRgb, 0.45);
-    rough = max(0.32, rough - 0.08);
-    sssStrength = 1.15;
+    albedo = mix(baseRgb, accentRgb, ff16(0.45));
+    rough = max(ff16(0.32), rough - ff16(0.08));
+    sssStrength = ff16(1.15);
   } else if (matId == MAT_EMISSIVE) {
     // Crisp glowing construct optic core / emitter / burrower seam core.
-    let coreCol = mix(accentRgb * 1.6 + vec3<f32>(0.06, 0.22, 0.28), vec3<f32>(0.32, 0.94, 1.0), 0.32);
-    albedo = coreCol * 0.45;
-    rough = 0.12;
-    specStrength = 0.8;
-    sssStrength = 0.0;
-    dayEmissive = coreCol * (1.55 * bioPulse);
-    bioMask = 0.0;
+    let coreCol = mix(
+      accentRgb * ff16(1.6) + fvec3(ff16(0.06), ff16(0.22), ff16(0.28)),
+      fvec3(ff16(0.32), ff16(0.94), ff16(1.0)),
+      ff16(0.32),
+    );
+    albedo = coreCol * ff16(0.45);
+    rough = ff16(0.12);
+    specStrength = ff16(0.8);
+    sssStrength = ff16(0.0);
+    dayEmissive = coreCol * (ff16(1.55) * bioPulse);
+    bioMask = ff16(0.0);
   } else if (matId == MAT_TRIM) {
     // Dark precision alloy / chitin collar / joint trim.
-    albedo = mix(baseRgb * 0.38, vec3<f32>(0.08, 0.09, 0.11), 0.5);
-    rough = 0.22;
-    metallic = max(metallic, 0.52);
-    specStrength = 0.82;
-    sssStrength = 0.0;
+    albedo = mix(baseRgb * ff16(0.38), fvec3(ff16(0.08), ff16(0.09), ff16(0.11)), ff16(0.5));
+    rough = ff16(0.22);
+    metallic = max(metallic, ff16(0.52));
+    specStrength = ff16(0.82);
+    sssStrength = ff16(0.0);
   }
 
-  // --- Screen-space GTAO combined cleanly with baked anatomical vertex AO ---
-  var screenAo = 1.0;
-  if (distM < 240.0 && ambientSampleParams.x > 0.0) {
+  // --- Screen-space GTAO combined cleanly with baked anatomical vertex AO (skipped on LOD2 >= 90 m) ---
+  var screenAo = ff16(1.0);
+  if (!FAUNA_IS_FAR && distM < 90.0 && ambientSampleParams.x > 0.0) {
     let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
     let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
     let screenUv = in.clipPos.xy * invSize;
-    screenAo = ambientAt(screenUv, 1.0, distM);
+    screenAo = ff16(ambientAt(screenUv, 1.0, distM));
   }
-  let combinedAo = clamp(screenAo * vertexAo, 0.12, 1.0);
+  let combinedAo = clamp(screenAo * vertexAo, ff16(0.12), ff16(1.0));
 
   // --- Direct sunlight: wrap diffuse + GGX specular + glossy eye catchlight ---
-  let rawNdotL = dot(N, Lf32);
-  let H = normalize(Lf32 + V);
-  let ndoth = max(dot(N, H), 0.0);
-  var direct = vec3<f32>(0.0);
+  let rawNdotL = f32(dot(N, L));
+  var direct = fvec3(ff16(0.0));
   var sunShade = 0.0;
   if (sunVis > 1e-5) {
-    let sh = shadowAt(in.camRelPos, N);
+    let sh = shadowAt(in.camRelPos, Nf32);
     sunShade = sh;
     if (sh > 0.0 && rawNdotL > -0.35) {
       let ndotl = max(rawNdotL, 0.0);
       let wrap = max(0.0, (rawNdotL + 0.35) * (1.0 / 1.35));
-      let diffWeight = (1.0 - metallic * 0.72) * (ndotl * 1.80 + wrap * 0.24);
-      let f0 = mix(vec3<f32>(0.04), albedo, metallic);
-      let omh = clamp(1.0 - max(dot(H, V), 0.0), 0.0, 1.0);
-      let omh2 = omh * omh;
-      let fresSpec = f0 + (vec3<f32>(1.0) - f0) * (omh2 * omh2 * omh);
-      let spec = ggxSpec(ndoth, ndotv, max(ndotl, 0.001), rough) * fresSpec * (specStrength * ndotl);
-      direct = (albedo * diffWeight + spec) * (sunCol * (sunVis * sh));
-      // Extra crisp sun catchlight pinpoint on eyes & construct glass visor (UB-free multiply chain).
-      if (matId == MAT_EYE && ndotl > 0.0) {
-        let c2 = ndoth * ndoth;
-        let c4 = c2 * c2;
-        let c8 = c4 * c4;
-        let c16 = c8 * c8;
-        let c32 = c16 * c16;
-        let c64 = c32 * c32;
-        let catchlight = (c64 * c64) * select(2.6, 1.8, planId == 4);
-        direct += sunCol * (catchlight * sunVis * sh);
+      let diffWeight = (ff16(1.0) - metallic * ff16(0.72)) * ff16(ndotl * 1.80 + wrap * 0.24);
+      var spec = fvec3(ff16(0.0));
+      if (ndotl > 0.0) {
+        let H = normalize(Lf32 + Vf32);
+        let ndoth = max(dot(Nf32, H), 0.0);
+        let f0 = mix(fvec3(ff16(0.04)), albedo, metallic);
+        let omh = clamp(ff16(1.0) - ff16(max(dot(H, Vf32), 0.0)), ff16(0.0), ff16(1.0));
+        let omh2 = omh * omh;
+        let fresSpec = f0 + (fvec3(ff16(1.0)) - f0) * (omh2 * omh2 * omh);
+        let specScalar = min(
+          ggxSpec(ndoth, ndotv, max(ndotl, 0.001), f32(rough)) * f32(specStrength) * ndotl,
+          32.0,
+        );
+        spec = fresSpec * ff16(specScalar);
+        // Extra crisp sun catchlight pinpoint on eyes & construct glass visor (UB-free multiply chain).
+        if (!FAUNA_IS_FAR && matId == MAT_EYE) {
+          let c2 = ndoth * ndoth;
+          let c4 = c2 * c2;
+          let c8 = c4 * c4;
+          let c16 = c8 * c8;
+          let c32 = c16 * c16;
+          let c64 = c32 * c32;
+          let catchlight = min((c64 * c64) * select(2.6, 1.8, planId == 4), 16.0);
+          spec += fvec3(ff16(catchlight));
+        }
       }
+      direct = (albedo * diffWeight + spec) * (sunCol * ff16(sunVis * sh));
     }
   }
 
   // --- Hemisphere sky + ground bounce + metallic/glass Fresnel reflections ---
-  let upFactor = 0.5 + 0.5 * N.z;
-  let skyCol = max(sunCol * (0.28 * sunVis), vec3<f32>(0.035, 0.048, 0.072));
-  let sunWarmth = clamp(sunCol, vec3<f32>(0.4), vec3<f32>(1.6));
+  let upFactor = ff16(0.5) + ff16(0.5) * N.z;
+  let skyCol = max(sunCol * (ff16(0.28) * sunVisH), fvec3(ff16(0.035), ff16(0.048), ff16(0.072)));
+  let sunWarmth = clamp(sunCol, fvec3(ff16(0.4)), fvec3(ff16(1.6)));
   let groundBounce =
-    vec3<f32>(0.058, 0.054, 0.044) *
-    mix(vec3<f32>(1.0), sunWarmth, 0.55) *
-    (0.3 + 0.7 * sunVis);
+    fvec3(ff16(0.058), ff16(0.054), ff16(0.044)) *
+    mix(fvec3(ff16(1.0)), sunWarmth, ff16(0.55)) *
+    (ff16(0.3) + ff16(0.7) * sunVisH);
   let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Environment reflection for eyes, construct glass visor, wet scales, and metallic chitin/alloy.
-  let envReflectTint = mix(groundBounce * 1.2, skyCol * 1.65, smoothstep(-0.2, 0.6, reflect(-V, N).z));
   let envReflectAmt =
     select(
-      (1.0 - rough) * (0.20 + 0.45 * metallic) * fresnel,
-      (0.14 + 0.86 * fresnel) * 0.95,
+      (ff16(1.0) - rough) * (ff16(0.20) + ff16(0.45) * metallic) * fresnel,
+      (ff16(0.14) + ff16(0.86) * fresnel) * ff16(0.95),
       matId == MAT_EYE,
     );
-  let envReflect = envReflectTint * mix(vec3<f32>(1.0), albedo * 1.4, metallic) * envReflectAmt;
+  var envReflect = fvec3(ff16(0.0));
+  if (envReflectAmt > ff16(0.005)) {
+    let envReflectTint = mix(
+      groundBounce * ff16(1.2),
+      skyCol * ff16(1.65),
+      smoothstep(ff16(-0.2), ff16(0.6), reflect(-V, N).z),
+    );
+    envReflect = envReflectTint * mix(fvec3(ff16(1.0)), albedo * ff16(1.4), metallic) * envReflectAmt;
+  }
 
-  // --- Backlit rim subsurface scattering (strong on ears/wings/fins, gentle on fur/scales) ---
-  let viewAgainstSun = clamp(dot(V, -Lf32), 0.0, 1.0);
-  let backScatter = viewAgainstSun * viewAgainstSun * viewAgainstSun;
-  let warmTint = mix(albedo, vec3<f32>(1.0, 0.74, 0.48), 0.48);
-  let sssAmt = (0.26 + 0.74 * fresnel) * backScatter * sunVis * sunShade * sssStrength;
-  let subsurface = warmTint * sunCol * (sssAmt * 0.44);
-  let sunRim =
-    sunCol * (fresnel * (0.24 + 0.76 * max(rawNdotL, 0.0)) * sunVis * sunShade * (0.24 + 0.14 * specStrength));
+  // --- Backlit rim subsurface scattering & sun rim (guarded on sunlit fragments) ---
+  var subsurfaceAcc = fvec3(ff16(0.0));
+  var sunRimAcc = fvec3(ff16(0.0));
+  if (sunVis > 1e-5 && sunShade > 0.0) {
+    let litScale = sunVisH * ff16(sunShade);
+    if (sssStrength > ff16(0.001)) {
+      let viewAgainstSun = clamp(dot(V, -L), ff16(0.0), ff16(1.0));
+      if (viewAgainstSun > ff16(0.01)) {
+        let backScatter = viewAgainstSun * viewAgainstSun * viewAgainstSun;
+        let warmTint = mix(albedo, fvec3(ff16(1.0), ff16(0.74), ff16(0.48)), ff16(0.48));
+        let sssAmt = (ff16(0.26) + ff16(0.74) * fresnel) * backScatter * litScale * sssStrength;
+        subsurfaceAcc = warmTint * sunCol * (sssAmt * ff16(0.44));
+      }
+    }
+    sunRimAcc =
+      sunCol *
+      (fresnel * (ff16(0.24) + ff16(0.76) * ff16(max(rawNdotL, 0.0))) * litScale * (ff16(0.24) + ff16(0.14) * specStrength));
+  }
+  let subsurface = subsurfaceAcc;
+  let sunRim = sunRimAcc;
 
   // --- Dusk/night province-tinted bioluminescent markings (0 in midday sun) ---
   let twilight = clamp(ff16(1.0) - sunVisH * smoothstep(ff16(-0.02), ff16(0.24), L.z), ff16(0.0), ff16(1.0));
-  let bioTint = mix(accentRgb * 1.85 + vec3<f32>(0.06, 0.20, 0.26), vec3<f32>(0.24, 0.92, 0.98), 0.28);
-  let bioEmissive = min(bioTint * (bioMask * bioPulse * 1.25), vec3<f32>(32.0)) * f32(twilight);
+  var bioEmissiveAcc = fvec3(ff16(0.0));
+  if (twilight > ff16(0.001) && bioMask > ff16(0.001)) {
+    let bioTint = mix(
+      accentRgb * ff16(1.85) + fvec3(ff16(0.06), ff16(0.20), ff16(0.26)),
+      fvec3(ff16(0.24), ff16(0.92), ff16(0.98)),
+      ff16(0.28),
+    );
+    bioEmissiveAcc = min(bioTint * (bioMask * bioPulse * ff16(1.25)), fvec3(ff16(32.0))) * twilight;
+  }
+  let bioEmissive = bioEmissiveAcc;
 
-  let diffuseHemi = albedo * (1.0 - metallic * 0.55) * hemi * combinedAo;
-  let color = diffuseHemi + envReflect + subsurface + sunRim + dayEmissive + bioEmissive + direct;
+  let diffuseHemi = albedo * (ff16(1.0) - metallic * ff16(0.55)) * hemi * combinedAo;
+  let color = vec3<f32>(diffuseHemi + envReflect + subsurface + sunRim + dayEmissive + bioEmissive + direct);
 
   let finiteColor = select(
     vec3<f32>(0.0),
@@ -717,8 +813,11 @@ fn vsFaunaShadow(
 fn fsFaunaShadow(in: ShadowVOut) -> @location(0) vec4<f32> {
   let uv = vec2<f32>(f32(in.uvAlpha.x), f32(in.uvAlpha.y));
   let r2 = dot(uv, uv);
+  if (r2 >= 1.0) {
+    return vec4<f32>(0.0);
+  }
   let edge = 1.0 - smoothstep(0.55, 1.0, r2);
-  let core = exp(-f32(in.uvAlpha.w) * r2);
+  let core = exp2(-f32(in.uvAlpha.w) * 1.44269504 * r2);
   let alpha = clamp(f32(in.uvAlpha.z) * core * edge, 0.0, 0.72);
   return vec4<f32>(0.0, 0.0, 0.0, alpha);
 }

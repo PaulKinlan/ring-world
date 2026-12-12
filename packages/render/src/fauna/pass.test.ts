@@ -68,7 +68,7 @@ function makeMockDevice(options: { useF16?: boolean; failAsyncPipeline?: boolean
     createBindGroupLayout: vi.fn(() => ({})),
     createPipelineLayout: vi.fn(() => ({})),
     createRenderPipeline: vi.fn(() => ({})),
-    createRenderPipelineAsync: vi.fn(async () => {
+    createRenderPipelineAsync: vi.fn(async (_desc?: GPURenderPipelineDescriptor) => {
       if (options.failAsyncPipeline) {
         throw new Error('simulated pipeline compile error');
       }
@@ -363,8 +363,8 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
       const pass = new FaunaPass({ reducedMotion: true });
       await pass.init(devWithF16, debugRing());
       expect(pass.usingF16).toBe(false);
-      // 2 pipelines compiled in parallel per attempt (body + shadow): f16 rejects -> f32 succeeds.
-      expect(attempts).toBe(4);
+      // 3 pipelines compiled in parallel per attempt (body + far + shadow): f16 rejects -> f32 succeeds.
+      expect(attempts).toBe(6);
       expect(pass.stats.lastUploadedBytes).toBe(0);
 
       pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));
@@ -466,6 +466,62 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     pass.setPlanOverride(0, null);
     expect(mock.destroyedBuffers).toContain('fauna-override-vb-0');
     expect(mock.destroyedBuffers).toContain('fauna-override-ib-0');
+    pass.destroy();
+  });
+
+  it('culls off-screen horizontal frustum instances, skips LOD2 contact shadows, and routes LOD2 through fauna-far (#5270)', async () => {
+    const ring = debugRing();
+    const batch = buildFaunaBatchFromItems('debug-ring', [
+      // On-screen LOD0 grazer (20 m ahead)
+      { s: 20, u: 0, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+      // On-screen LOD2 grazer (140 m ahead, beyond 85 m contact shadow cutoff)
+      { s: 140, u: 10, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+      // Far off-screen left grazer (10 m ahead, 120 m left -> strictly outside horizontal FOV)
+      { s: 10, u: 120, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+      // Close-by side grazer (0 m ahead, 10 m left -> kept by >= 14 m close-by pad)
+      { s: 0, u: 10, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' },
+    ]);
+
+    const scratch = createFaunaPackScratch(32);
+    const cam = { ts0: 0, s: 0, u: 0, h: 2 };
+    expect(packFaunaBatchInto(batch, cam, 0, ring, scratch, 420, 32)).toBe(4);
+    const kept = partitionFaunaInstancesByLod(scratch, cam.h, 35, 90, null, {
+      fwdS: 1,
+      fwdU: 0,
+      tanHalfFovX: 1.2,
+    });
+    expect(kept).toBe(3); // off-screen u=120 culled; u=10 kept by pad; s=20 & s=140 kept
+    expect(Array.from(scratch.lodLens.subarray(0, FAUNA_LOD_COUNT))).toEqual([2, 0, 1]);
+
+    // Verify FaunaPass skips LOD2 contact shadows (draws only the 2 LOD0+LOD1 instances) and routes LOD2 to fauna-far.
+    const mock = makeMockDevice({ useF16: true });
+    mock.raw.createRenderPipelineAsync.mockImplementation(
+      async (desc?: GPURenderPipelineDescriptor) =>
+        ({ label: desc?.label }) as unknown as GPURenderPipeline,
+    );
+    const pass = new FaunaPass();
+    await pass.init(mock.device, ring);
+    pass.setFaunaBatch(batch);
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+        },
+      }),
+    );
+
+    expect(pass.stats.lastVisibleCount).toBe(3);
+    // 1 contact shadow draw (2 LOD0 grazers only, excluding LOD2 @ 140 m) + 1 LOD0 draw + 1 LOD2 far draw = 3 draws.
+    expect(pass.stats.lastDrawCalls).toBe(3);
+    expect(mock.sharedEncoder.draw).toHaveBeenCalledTimes(1);
+    expect(mock.sharedEncoder.draw).toHaveBeenCalledWith(6, 2, 0, 0);
+    const boundLabels = mock.sharedEncoder.setPipeline.mock.calls.map(
+      (c) => (c[0] as { label?: string }).label,
+    );
+    expect(boundLabels).toEqual(['fauna-contact-shadow', 'fauna', 'fauna-far']);
+    expect(FAUNA_SHADER_WGSL).toContain('override FAUNA_IS_FAR: bool = false;');
+    expect(FAUNA_SHADER_F16_WGSL).toContain('alias sh_f = f16;');
     pass.destroy();
   });
 });
