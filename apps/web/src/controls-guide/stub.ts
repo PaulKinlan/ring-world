@@ -1,8 +1,8 @@
 // Lightweight resting `?` trigger & hotkey listener for `?flags=controls-guide` (#4765).
 // Loaded lazily inside flag `apply()` so bare `/` skips `boot.ts` (33.4 kB) until clicked or `?` pressed.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { ControlsGuideHandle } from './boot.ts';
 
 const STYLE_ID = 'aw-controls-guide-stub-style';
@@ -155,7 +155,7 @@ export function attachControlsGuideStub(
           window.addEventListener('keydown', onKeyDown, true);
         }
         if (!stopped) {
-          obs.error(err, { source: 'controls-guide-flag' });
+          reportLazyImportError(err, 'controls-guide-flag');
         }
       });
   };

@@ -1,9 +1,9 @@
 // Lightweight Shift+P listener for `?flags=photo-mode` (#4765).
 // Loaded lazily inside flag `apply()` so bare `/` skips `boot.ts` + `ui.ts` + `postcard.ts`
 // (37.8 kB raw / 13.7 kB gz) until the user opens Photo Mode via Shift+P.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { PhotoModeController } from './boot.ts';
 
 const PHOTO_MODE_KEY = 'KeyP';
@@ -36,7 +36,7 @@ export function attachPhotoModeStub(app: App): () => void {
           window.addEventListener('keydown', onKeyDown, true);
         }
         if (!stopped) {
-          obs.error(err, { source: 'photo-mode-flag' });
+          reportLazyImportError(err, 'photo-mode-flag');
         }
       });
   };

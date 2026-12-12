@@ -16,7 +16,7 @@ import type { DiggingController } from '../digging/boot.ts';
 import type { FlightAutopilotController } from '../flight-autopilot/boot.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { WorldMarkingsController } from '../world-markings/boot.ts';
-import { reportIfStaleChunk } from './stale-chunk.ts';
+import { reportLazyImportError } from './stale-chunk.ts';
 
 const NO_ACTIVE_DOC = {} as Document;
 
@@ -530,12 +530,7 @@ function safeObsEvent(name: string, data: Record<string, unknown>): void {
 
 function safeObsError(err: unknown, data: Record<string, unknown>): void {
   const source = typeof data.kind === 'string' ? data.kind : 'bare-launcher';
-  if (reportIfStaleChunk(err, source)) return;
-  try {
-    obs.error(err, data);
-  } catch {
-    // Isolate telemetry errors from launcher error paths.
-  }
+  reportLazyImportError(err, source, data);
 }
 
 export function attachBareRootLaunchers(

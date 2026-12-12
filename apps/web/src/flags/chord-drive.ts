@@ -1,8 +1,8 @@
 // ?flags=chord-drive (task sim-suborbital-chord-drive, Refs #331, #4765):
 // Explicit `?flags=chord-drive` loads eagerly; bare `/` defers until Personal Ship tier or Chord Drive actions fire.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export const CHORD_DRIVE_FLAG = 'chord-drive';
 
@@ -27,7 +27,7 @@ const flag: FeatureFlag = {
           dispose = () => ctrl.stop();
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'chord-drive-flag' });
+          reportLazyImportError(err, 'chord-drive-flag');
         });
     } else {
       void import('../chord-drive/stub.ts')
@@ -36,7 +36,7 @@ const flag: FeatureFlag = {
           dispose = attachChordDriveStub(app);
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'chord-drive-flag' });
+          reportLazyImportError(err, 'chord-drive-flag');
         });
     }
 

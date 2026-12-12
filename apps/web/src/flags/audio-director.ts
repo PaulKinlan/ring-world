@@ -2,21 +2,17 @@
 // Lazy-loaded unified AudioDirector + Ring-Seeded Generative Ambient Music Layer +
 // AcousticCueBus WCAG directional captions bridge (`Alt+Shift+D` mute toggle).
 // Strictly zero eager `@arcward/{audio,light,worldgen,ui,sim}` imports on bare `/`.
-import { obs } from '@arcward/obs';
 import { AUDIO_UNLOCK_GESTURE_EVENTS } from '../audio/gesture-unlock.ts';
 import type { AudioDirectorController } from '../audio-director/types.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 /** Canonical query flag matching `AUDIO_DIRECTOR_FLAG` in `@arcward/audio`. */
 export const AUDIO_DIRECTOR_FLAG = 'audio-director';
 
 function safeObsError(err: unknown, source: string): void {
-  try {
-    obs.error(err, { source });
-  } catch {
-    // Telemetry errors must never break flag teardown.
-  }
+  reportLazyImportError(err, source);
 }
 
 const flag: FeatureFlag = {

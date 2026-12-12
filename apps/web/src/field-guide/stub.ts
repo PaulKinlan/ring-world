@@ -2,7 +2,6 @@
 // Loaded lazily inside flag `apply()` so bare `/` skips `boot.ts` (53.9 kB) and its
 // 500 ms idle polling interval until clicked, Alt+Shift+3 pressed, discovery fired, or moving.
 import type { RingPos } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
   hasOpenModalDialog,
@@ -10,6 +9,7 @@ import {
   isEditableKeyTarget,
   localizeShortcutLabel,
 } from '../keyboard-guards.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { FieldGuideController } from './boot.ts';
 
 const STYLE_ID = 'aw-field-guide-stub-style';
@@ -219,7 +219,7 @@ export function attachFieldGuideStub(app: App, opts: AttachFieldGuideStubOptions
         upgrading = false;
         if (pillBtn) pillBtn.disabled = false;
         if (!stopped) {
-          obs.error(err, { source: 'field-guide-flag' });
+          reportLazyImportError(err, 'field-guide-flag');
         }
       });
   };

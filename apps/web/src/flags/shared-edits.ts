@@ -3,9 +3,9 @@
 // (`Alt+Shift+X`), enforcing strict zero-network silence on `/r/` untouched worlds.
 // #4765: Explicit `?flags=shared-edits` loads eagerly; bare `/` (/r/) mounts a lightweight pill
 // stub until clicked, Alt+Shift+X pressed, an edit op fires, or `/w/<ring>` opens.
-import { obs } from '@arcward/obs';
 import type { SharedEditsController } from '../shared-edits/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 /** Canonical query flag enabling Phase-3 shared-world digging/building sync (`?flags=shared-edits`). */
 export const SHARED_EDITS_FLAG = 'shared-edits';
@@ -30,7 +30,7 @@ const flag: FeatureFlag = {
           ctrl = attachSharedEdits(app, { mountTrigger: true });
         })
         .catch((err: unknown) => {
-          if (!stopped) obs.error(err, { source: 'shared-edits-flag' });
+          if (!stopped) reportLazyImportError(err, 'shared-edits-flag');
         });
     } else {
       void import('../shared-edits/stub.ts')
@@ -39,7 +39,7 @@ const flag: FeatureFlag = {
           stopStub = attachSharedEditsStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
-          if (!stopped) obs.error(err, { source: 'shared-edits-flag' });
+          if (!stopped) reportLazyImportError(err, 'shared-edits-flag');
         });
     }
 

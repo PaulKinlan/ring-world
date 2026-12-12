@@ -2,8 +2,8 @@
 // Split out of `apps/web/src/flags/audio-ambience.ts` so the cold-boot `wire` bundle stays lean.
 import type { AmbienceAudioHandle } from '@arcward/audio';
 import { deltaPosS, type RingPos, TILE_BASE_M } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import {
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
@@ -28,11 +28,7 @@ function clamp01(x: number): number {
 }
 
 function safeObsError(err: unknown, where: string): void {
-  try {
-    obs.error(err, { where });
-  } catch {
-    // Telemetry errors must never break ambience teardown.
-  }
+  reportLazyImportError(err, where, { where });
 }
 
 function readAtmosphereDensity(spec: App['spec']): number {
