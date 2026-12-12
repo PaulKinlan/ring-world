@@ -20,8 +20,20 @@ import type { SiteInscription } from '@arcward/worldgen';
 /** Dispatched on `document` with nearby worldgen site inscriptions for GPU decal/overlay layers. */
 export const LORE_INSCRIPTIONS_EVENT = 'arcward:lore-inscriptions';
 
+/** Dispatched on `document` when approaching within 45 m of an unstudied carved Builder site. */
+export const LORE_WHISPER_EVENT = 'arcward:lore-whisper';
+
 export interface LoreInscriptionsSyncDetail {
   readonly active: boolean;
   readonly ringKey: string;
   readonly inscriptions: readonly SiteInscription[];
+}
+
+export interface LoreWhisperDetail {
+  readonly siteId: string;
+  readonly ringLabel: string;
+  readonly decodedLine: string;
+  readonly newlyDecodedCount: number;
+  readonly decodedTotal: number;
+  readonly totalConcepts: number;
 }
