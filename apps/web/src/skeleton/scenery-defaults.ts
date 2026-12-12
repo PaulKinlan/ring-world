@@ -31,7 +31,6 @@ export const SCENERY_DEFAULT_FLAGS: readonly string[] = [
   'cirrus-wisps',
   'cliff-spray',
   'cloud-glory',
-  'cloud-virga',
   'coastal-surf',
   'diamond-dust',
   'dune-saltation',

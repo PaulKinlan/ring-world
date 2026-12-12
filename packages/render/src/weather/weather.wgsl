@@ -99,18 +99,18 @@ fn rainLayer(
   let cid = vec2<i32>(floor(p));
   let f = fract(p);
   let r0 = wxHash21(cid, salt);
-  if (r0 > 0.42) {
+  if (r0 > 0.30) {
     return 0.0;
   }
   let r1 = wxHash21(cid, salt ^ 0x9e3779b9u);
   let xPos = 0.2 + 0.6 * r1;
   let dx = abs(f.x - xPos);
-  if (dx >= 0.065) {
+  if (dx >= 0.038) {
     return 0.0;
   }
-  let streak = 1.0 - smoothstep(0.0, 0.065, dx);
+  let streak = 1.0 - smoothstep(0.0, 0.038, dx);
   let yFade = sin(clamp(f.y, 0.0, 1.0) * 3.14159265);
-  return streak * yFade * (0.45 + 0.55 * r0);
+  return streak * yFade * (0.40 + 0.60 * r0);
 }
 
 fn snowLayer(
@@ -126,17 +126,17 @@ fn snowLayer(
   let cid = vec2<i32>(floor(p));
   let f = fract(p) - vec2<f32>(0.5, 0.5);
   let r0 = wxHash21(cid, salt);
-  if (r0 > 0.34) {
+  if (r0 > 0.22) {
     return 0.0;
   }
   let r1 = wxHash21(cid, salt ^ 0x85ebca6bu);
-  let d = f - vec2<f32>(r0 - 0.17, r1 - 0.5) * 0.36;
+  let d = f - vec2<f32>(r0 - 0.11, r1 - 0.5) * 0.42;
   let dist2 = dot(d, d);
-  if (dist2 >= 0.0256) {
+  if (dist2 >= 0.0081) {
     return 0.0;
   }
   let dist = sqrt(dist2);
-  return (1.0 - smoothstep(0.02, 0.16, dist)) * (0.5 + 0.5 * r1);
+  return (1.0 - smoothstep(0.012, 0.09, dist)) * (0.45 + 0.55 * r1);
 }
 
 fn dustLayer(
@@ -293,42 +293,45 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let fwdCos = clamp(dot(camViewUnit, sunDirUnit), 0.0, 1.0);
     let fwd2 = fwdCos * fwdCos;
     let starCatchlight = wf16((0.12 + 0.34 * fwd2 * fwd2) * sunVis);
+    let dayFactor = smoothstep(0.0, 0.25, sunVis);
+    let precipLight = min(wf16(1.25), wf16(0.16 + 0.84 * dayFactor + clamp(flash * 3.5, 0.0, 0.65)));
+    let nightAlphaScale = wf16(0.55 + 0.45 * dayFactor);
 
     if (kind == 1u) {
       if (!hasSolid || dist > d0) {
-        sheetAccum += 0.48 * rainLayer(uvNear, shear, t, vec2<f32>(74.0, 7.5 * fallScale), 4.2 * fallScale, 11u);
+        sheetAccum += 0.30 * rainLayer(uvNear, shear, t, vec2<f32>(86.0, 8.5 * fallScale), 4.2 * fallScale, 11u);
       }
       if (!hasSolid || dist > d1) {
-        sheetAccum += 0.34 * rainLayer(uvMid + vec2<f32>(0.37, 0.19), shear * 0.9, t, vec2<f32>(118.0, 12.0 * fallScale), 3.1 * fallScale, 29u);
+        sheetAccum += 0.22 * rainLayer(uvMid + vec2<f32>(0.37, 0.19), shear * 0.9, t, vec2<f32>(132.0, 13.5 * fallScale), 3.1 * fallScale, 29u);
       }
       if (!hasSolid || dist > d2) {
-        sheetAccum += 0.22 * rainLayer(uv + vec2<f32>(0.61, 0.53), shear * 0.8, t, vec2<f32>(168.0, 18.0 * fallScale), 2.3 * fallScale, 53u);
+        sheetAccum += 0.15 * rainLayer(uv + vec2<f32>(0.61, 0.53), shear * 0.8, t, vec2<f32>(184.0, 19.5 * fallScale), 2.3 * fallScale, 53u);
       }
       if (coupled > 1e-4 && (!hasSolid || dist > d3)) {
-        sheetAccum += 0.14 * coupled * rainLayer(uv + vec2<f32>(0.19, 0.77), shear * 0.68, t, vec2<f32>(224.0, 24.0 * fallScale), 1.7 * fallScale, 89u);
+        sheetAccum += 0.10 * coupled * rainLayer(uv + vec2<f32>(0.19, 0.77), shear * 0.68, t, vec2<f32>(240.0, 25.0 * fallScale), 1.7 * fallScale, 89u);
       }
-      let streak = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.56));
+      let streak = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.38));
       let flashRainBoost = wf16(1.0 + flash * coupled * (1.2 + 2.4 * stormAzAlign * stormAzAlign));
-      let rainCol = tintH * wf16(1.15) + starColH * starCatchlight;
-      outRgb += rainCol * streak * flashRainBoost;
-      outAlpha = max(outAlpha, streak * wf16(0.65));
+      let rainCol = tintH * wf16(1.05) + starColH * starCatchlight;
+      outRgb += rainCol * streak * flashRainBoost * precipLight;
+      outAlpha = max(outAlpha, streak * wf16(0.45) * nightAlphaScale);
     } else if (kind == 2u) {
       if (!hasSolid || dist > d0) {
-        sheetAccum += 0.50 * snowLayer(uvNear, shear, t, vec2<f32>(26.0, 15.0 * fallScale), 0.75 * fallScale, 17u);
+        sheetAccum += 0.26 * snowLayer(uvNear, shear, t, vec2<f32>(38.0, 22.0 * fallScale), 0.75 * fallScale, 17u);
       }
       if (!hasSolid || dist > d1) {
-        sheetAccum += 0.35 * snowLayer(uvMid + vec2<f32>(0.29, 0.41), shear * 0.85, t, vec2<f32>(42.0, 24.0 * fallScale), 0.52 * fallScale, 41u);
+        sheetAccum += 0.20 * snowLayer(uvMid + vec2<f32>(0.29, 0.41), shear * 0.85, t, vec2<f32>(58.0, 34.0 * fallScale), 0.52 * fallScale, 41u);
       }
       if (!hasSolid || dist > d2) {
-        sheetAccum += 0.22 * snowLayer(uv + vec2<f32>(0.73, 0.13), shear * 0.7, t, vec2<f32>(66.0, 36.0 * fallScale), 0.38 * fallScale, 79u);
+        sheetAccum += 0.14 * snowLayer(uv + vec2<f32>(0.73, 0.13), shear * 0.7, t, vec2<f32>(86.0, 48.0 * fallScale), 0.38 * fallScale, 79u);
       }
       if (coupled > 1e-4 && (!hasSolid || dist > d3)) {
-        sheetAccum += 0.14 * coupled * snowLayer(uv + vec2<f32>(0.11, 0.63), shear * 0.55, t, vec2<f32>(92.0, 48.0 * fallScale), 0.28 * fallScale, 131u);
+        sheetAccum += 0.09 * coupled * snowLayer(uv + vec2<f32>(0.11, 0.63), shear * 0.55, t, vec2<f32>(116.0, 64.0 * fallScale), 0.28 * fallScale, 131u);
       }
-      let flake = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.60));
-      let snowCol = tintH + starColH * (starCatchlight * wf16(0.85));
-      outRgb += snowCol * flake;
-      outAlpha = max(outAlpha, flake * wf16(0.72));
+      let flake = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.34));
+      let snowCol = tintH + starColH * (starCatchlight * wf16(0.75));
+      outRgb += snowCol * flake * precipLight;
+      outAlpha = max(outAlpha, flake * wf16(0.48) * nightAlphaScale);
     } else if (kind == 3u) {
       let lowBand = 1.0 - smoothstep(0.35, 0.92, 1.0 - uv.y);
       // Grit is exactly 0 outside the low band and unused within 3.5 m of solid ground, so skip
@@ -337,8 +340,8 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
         let dA = dustLayer(uvNear, rightWind, t, vec2<f32>(7.0, 4.5), 101u);
         let dB = dustLayer(uvMid + vec2<f32>(0.41, 0.27), rightWind * 0.7, t * 0.75, vec2<f32>(13.0, 8.0), 151u);
         let grit = wf16(clamp((0.55 * dA + 0.45 * dB) * lowBand * precipRate * gustWave * 0.38, 0.0, 0.44));
-        outRgb += tintH * grit;
-        outAlpha = max(outAlpha, grit * wf16(0.78));
+        outRgb += tintH * grit * precipLight;
+        outAlpha = max(outAlpha, grit * wf16(0.78) * nightAlphaScale);
       }
     }
   }

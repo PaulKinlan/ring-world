@@ -45,7 +45,7 @@ function makeCtx(
 }
 
 describe('Low-quality scenery pass gating (#5008)', () => {
-  it('omits all 52 SCENERY_DEFAULT_FLAGS at boot for ?q=low, ?quality=low, and programmatic low overrides', () => {
+  it('omits all SCENERY_DEFAULT_FLAGS at boot for ?q=low, ?quality=low, and programmatic low overrides', () => {
     for (const [search, opts] of [
       ['?q=low', undefined],
       ['?quality=low', undefined],
@@ -82,7 +82,7 @@ describe('Low-quality scenery pass gating (#5008)', () => {
     expect(resolveSceneryLowQualityGateFlags(noSceneryReq, noSceneryDefaults)).toEqual([]);
   });
 
-  it('skips all 52 default scenery passes when quality switches to low at runtime, keeps explicit overrides and core passes, and resumes on high', () => {
+  it('skips all default scenery passes when quality switches to low at runtime, keeps explicit overrides and core passes, and resumes on high', () => {
     const gate = createLowQualitySceneryGate();
     gate.onInit({
       flags: [SCENERY_HIGH_ONLY_FLAG, `${SCENERY_EXPLICIT_FLAG_PREFIX}valley-mist`],
@@ -98,7 +98,7 @@ describe('Low-quality scenery pass gating (#5008)', () => {
     gate.onPasses(all);
     gate.onPasses(all);
 
-    // 1. High frame: all 52 scenery passes + core passes execute.
+    // 1. High frame: all default scenery passes + core passes execute.
     const highCtx = makeCtx('high', 'high');
     for (const p of all) p.encode(highCtx);
     for (const s of sceneryPasses) expect(s.encodeSpy).toHaveBeenCalledTimes(1);

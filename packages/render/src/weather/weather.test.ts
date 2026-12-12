@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { FakeView } from '../frame/testing.ts';
 import {
+  CLOUD_PRECIP_CEILING_M,
+  CLOUD_PRECIP_FADE_START_M,
   createWeatherVisualState,
   evaluateLightningPulse,
   evaluateWeatherVisualInto,
@@ -108,6 +110,65 @@ describe('weather render model & WCAG flash limiter', () => {
     expect(highAlt.precipKindCode).toBe(0);
     expect(highAlt.precipRate).toBe(0);
     expect(highAlt.lightningFlash).toBe(0);
+
+    // Above cloud deck (h >= 2,500 m, including h = 3.1 km flight altitude #5223) shuts off
+    // snow/rain/dust cleanly, even when ground-level WeatherRenderSample reports heavy snow.
+    const aboveDeckSample = evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      3_100,
+      1_000,
+      0,
+      makeSample({
+        precipKind: 'snow',
+        precipRate: 0.9,
+        tempC: -12,
+        stormCellDistM: Number.POSITIVE_INFINITY,
+      }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(aboveDeckSample.precipKindCode).toBe(0);
+    expect(aboveDeckSample.precipRate).toBe(0);
+    expect(aboveDeckSample.lightningFlash).toBe(0);
+
+    // Mid-transition inside fade band (CLOUD_PRECIP_FADE_START_M..CLOUD_PRECIP_CEILING_M) attenuates smoothly.
+    const midDeckM = 0.5 * (CLOUD_PRECIP_FADE_START_M + CLOUD_PRECIP_CEILING_M);
+    const midDeck = evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      midDeckM,
+      1_000,
+      0,
+      makeSample({ precipKind: 'rain', precipRate: 1.0 }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(midDeck.precipRate).toBeCloseTo(0.5, 4);
+
+    // Analytical fallback stays calm at night where synoptic wave alone is quiet (no nightBoost storm).
+    const nightSpec = {
+      ...spec,
+      light: { kind: 'orbital' as const, orbit: { tiltRad: 0.2, dayLengthS: 86_400, phase: 0 } },
+    };
+    let nightQuietCount = 0;
+    for (let k = 0; k < 12; k++) {
+      const s = evaluateWeatherVisualInto(
+        nightSpec,
+        k * 40_000,
+        0,
+        200,
+        0,
+        0,
+        null,
+        null,
+        createWeatherVisualState(),
+      );
+      if (s.precipRate === 0) nightQuietCount++;
+    }
+    expect(nightQuietCount).toBeGreaterThan(4);
   });
 
   it('bounds lightning sky pulses strictly within WCAG 2.2 SC 2.3.1 (<= 1 pulse / 3.5s, deltaL < 0.10)', () => {
@@ -536,10 +597,11 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       ][0];
       expect(throwAtt?.view).toBeUndefined();
 
-      expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.0, 0.065, dx)');
-      expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.02, 0.16, dist)');
-      expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.065, 0.0');
-      expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.16, 0.02');
+      expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.0, 0.038, dx)');
+      expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.012, 0.09, dist)');
+      expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.038, 0.0');
+      expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.09, 0.012');
+      expect(WEATHER_SHADER_WGSL).toContain('precipLight');
       expect(WEATHER_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
       expect(WEATHER_SHADER_WGSL).toContain('u32(max(wu.metrics.x + 0.5, 0.0))');
       expect(WEATHER_SHADER_WGSL).toContain('omz * omz * (0.82 + 0.18 * omz)');
@@ -636,15 +698,15 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       WEATHER_SHADER_WGSL.indexOf('fn rainLayer('),
       WEATHER_SHADER_WGSL.indexOf('fn snowLayer('),
     );
-    expect(rainSrc.indexOf('if (r0 > 0.42)')).toBeLessThan(rainSrc.indexOf('0x9e3779b9u'));
-    expect(rainSrc.indexOf('if (dx >= 0.065)')).toBeLessThan(rainSrc.indexOf('sin('));
+    expect(rainSrc.indexOf('if (r0 > 0.30)')).toBeLessThan(rainSrc.indexOf('0x9e3779b9u'));
+    expect(rainSrc.indexOf('if (dx >= 0.038)')).toBeLessThan(rainSrc.indexOf('sin('));
 
     const snowSrc = WEATHER_SHADER_WGSL.slice(
       WEATHER_SHADER_WGSL.indexOf('fn snowLayer('),
       WEATHER_SHADER_WGSL.indexOf('fn dustLayer('),
     );
-    expect(snowSrc.indexOf('if (r0 > 0.34)')).toBeLessThan(snowSrc.indexOf('0x85ebca6bu'));
-    expect(snowSrc.indexOf('if (dist2 >= 0.0256)')).toBeLessThan(snowSrc.indexOf('sqrt(dist2)'));
+    expect(snowSrc.indexOf('if (r0 > 0.22)')).toBeLessThan(snowSrc.indexOf('0x85ebca6bu'));
+    expect(snowSrc.indexOf('if (dist2 >= 0.0081)')).toBeLessThan(snowSrc.indexOf('sqrt(dist2)'));
 
     const fsSrc = WEATHER_SHADER_WGSL.slice(WEATHER_SHADER_WGSL.indexOf('fn fs('));
     expect(fsSrc.indexOf('(1.0 - uv.y) >= 0.92')).toBeLessThan(

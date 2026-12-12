@@ -11,6 +11,11 @@ const EARTH_SCALE_HEIGHT_M = 8500;
 const THIN_AIR_FACTOR = 5;
 const TWO_PI = 2 * Math.PI;
 
+/** Altitude (metres) where open-ring precipitation begins fading beneath the cloud deck (#5223). */
+export const CLOUD_PRECIP_FADE_START_M = 1_800;
+/** Altitude (metres) above the cloud deck where open-ring precipitation reaches 0 (#5223). */
+export const CLOUD_PRECIP_CEILING_M = 2_500;
+
 /** Atmospheric density at or below which precipitation, haze & lightning are strictly 0-draw vacuum. */
 export const WEATHER_VACUUM_DENSITY_CUTOFF = 0.05;
 
@@ -249,6 +254,13 @@ export function evaluateWeatherVisualInto(
   }
 
   const seedU = weatherSeedUnit(ring.seed);
+  const capped = ring.ends === 'caps';
+  const radiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 8_000;
+  const deckScale = capped ? Math.min(1, radiusM / 6_250) : 1;
+  const cloudFadeStartM = CLOUD_PRECIP_FADE_START_M * deckScale;
+  const cloudFadeEndM = CLOUD_PRECIP_CEILING_M * deckScale;
+  const cloudAltAtten = 1 - smoothstep(cloudFadeStartM, cloudFadeEndM, Math.max(0, safeH));
+
   let kind: PrecipKind = 'none';
   let rate = 0;
   let windS = 0;
@@ -257,13 +269,13 @@ export function evaluateWeatherVisualInto(
 
   if (sample !== null) {
     kind = sample.precipKind;
-    rate = clamp01(sample.precipRate);
+    rate = clamp01(sample.precipRate) * cloudAltAtten;
     windS = Number.isFinite(sample.windS_mps) ? sample.windS_mps : 0;
     windU = Number.isFinite(sample.windU_mps) ? sample.windU_mps : 0;
     stormDistM = Number.isFinite(sample.stormCellDistM)
       ? Math.max(0, sample.stormCellDistM)
       : Number.POSITIVE_INFINITY;
-  } else {
+  } else if (cloudAltAtten > 1e-4) {
     // Lightweight Layer-6 analytical storm cell approximation aligned with light irradiance when
     // no external `@arcward/worldgen` weather bridge pushed a sample yet.
     const light = lightAtInto(ring, safeS, safeU, safeTime, lightScratch);
@@ -273,13 +285,12 @@ export function evaluateWeatherVisualInto(
     const synAngle = (sWrapped / circ) * TWO_PI * 12 + seedU * TWO_PI;
     const wave = 0.5 + 0.5 * Math.sin(synAngle) * Math.cos((safeU / halfW) * 3.1 + 0.5);
     const rimProx = 1 - smoothstep(0, 8 * scaleH, Math.max(0, halfW - Math.abs(safeU)));
-    const nightBoost = (1 - clamp01(light.skyLight)) * 0.25;
-    const rawDrive = wave * 0.58 + rimProx * 0.28 + nightBoost;
+    const rawDrive = wave * 0.62 + rimProx * 0.26;
     windS = 7.5 + 8 * Math.sin(synAngle * 0.7);
     windU = (safeU >= 0 ? -1 : 1) * rimProx * 8 + 2.5 * Math.cos(synAngle);
 
-    if (rawDrive > 0.62) {
-      rate = clamp01((rawDrive - 0.62) * 2.4);
+    if (rawDrive > 0.64) {
+      rate = clamp01((rawDrive - 0.64) * 2.4) * cloudAltAtten;
       const roughTemp = 15 - safeH * 0.0065 - (1 - light.skyLight) * 6;
       kind = roughTemp <= 0.5 ? 'snow' : ring.oceanFraction < 0.08 ? 'dust' : 'rain';
       stormDistM = rate > 0.55 ? (1 - rate) * 35_000 : Number.POSITIVE_INFINITY;
