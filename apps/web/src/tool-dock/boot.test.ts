@@ -439,4 +439,85 @@ describe('attachToolDock lifecycle & routing', () => {
 
     detach();
   });
+
+  it('includes Quiet Wonder discovery goals (vista-hunts, first-lap, waypoints) and opt-in arch-telescope in catalog (#5375)', () => {
+    const byId = new Map(DEFAULT_TOOL_DOCK_CATALOG.map((e) => [e.id, e]));
+    expect(byId.get('vista-hunts')).toMatchObject({
+      category: 'explore',
+      flag: 'vista-hunts',
+      openEvent: 'arcward:open-vista-hunts',
+    });
+    expect(byId.get('first-lap')).toMatchObject({
+      category: 'explore',
+      flag: 'first-lap',
+      openEvent: 'arcward:open-first-lap',
+    });
+    expect(byId.get('waypoints')).toMatchObject({
+      category: 'explore',
+      flag: 'waypoints',
+      shortcut: 'Alt+Shift+,',
+    });
+    expect(byId.get('arch-telescope')).toMatchObject({
+      category: 'explore',
+      flag: 'arch-telescope',
+      shortcut: '.',
+    });
+
+    const onBareItems = buildToolDockItems(['vista-hunts', 'first-lap']);
+    expect(onBareItems.find((i) => i.id === 'vista-hunts')).toMatchObject({
+      active: true,
+      badge: 'Open',
+    });
+    expect(onBareItems.find((i) => i.id === 'first-lap')).toMatchObject({
+      active: true,
+      badge: 'Open',
+    });
+    expect(onBareItems.find((i) => i.id === 'arch-telescope')).toMatchObject({
+      active: false,
+      badge: 'Enable',
+    });
+  });
+
+  it('routes open-vista-hunts and open-first-lap in-page cleanly without reloads (#5375)', async () => {
+    const docTarget = new EventTarget();
+    const opened: string[] = [];
+    for (const evName of ['arcward:open-vista-hunts', 'arcward:open-first-lap']) {
+      docTarget.addEventListener(evName, (ev) => {
+        opened.push(evName);
+        ev.preventDefault();
+      });
+    }
+    const fakeDoc = Object.assign(docTarget, {
+      body: new EventTarget(),
+      querySelector: () => null,
+    });
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = {
+      location: { href: 'https://arcward.app/' },
+    } as unknown as Window & typeof globalThis;
+
+    const navigate = vi.fn();
+    const app = { flags: [], started: Promise.resolve(true) } as unknown as App;
+    const detach = attachToolDock(app, {
+      navigate,
+      activeFlagNames: ['vista-hunts', 'first-lap'],
+    });
+    await app.started;
+    await Promise.resolve();
+
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'vista-hunts', flag: 'vista-hunts', active: true },
+      }),
+    );
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'first-lap', flag: 'first-lap', active: true },
+      }),
+    );
+    expect(opened).toEqual(['arcward:open-vista-hunts', 'arcward:open-first-lap']);
+    expect(navigate).not.toHaveBeenCalled();
+
+    detach();
+  });
 });

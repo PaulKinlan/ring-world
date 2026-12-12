@@ -18,7 +18,7 @@ import {
   type ViewState,
 } from '@arcward/core';
 import { SCENE_DEPTH_FORMAT } from './targets.ts';
-import type { PostToneMapHook } from './tonemap.ts';
+import type { PostToneMapHook, ToneMap } from './tonemap.ts';
 import type { UniformInputs } from './uniforms.ts';
 
 /** Flag gating the M1.5 shared prepass (150) and scene-copy (270) passes. */
@@ -245,12 +245,18 @@ export interface HifiFrameContext extends FrameContext {
   resolvedHistory?: boolean;
   /** Frame interval (seconds) derived from `frame(nowMs)` timestamps. */
   dtS?: number;
-  /** Output target view supplied only to the final pass at `PASS_ORDER.post` (850). */
+  /** Output target view supplied to `PASS_ORDER.post` (850) and post-tonemap overlay passes (< `debug`). */
   outputView?: GPUTextureView;
-  /** Output texture supplied only to the final pass at `PASS_ORDER.post` (850). */
+  /** Output texture supplied to `PASS_ORDER.post` (850) and post-tonemap overlay passes (< `debug`). */
   outputTexture?: GPUTexture;
   /** Format of `outputTexture` / `outputView`. */
   outputFormat?: GPUTextureFormat;
+  /** Non-aliasing scene texture view exposed to post-tonemap glass overlays (HDR radiance). */
+  sceneBackdropView?: GPUTextureView;
+  /** Texture backing `sceneBackdropView`. */
+  sceneBackdropTexture?: GPUTexture;
+  /** True when `sceneBackdropView` contains linear HDR scene radiance. */
+  sceneBackdropIsHdr?: boolean;
   /** What the output shows this frame (42-hdr-sky). Left out: `standard`. */
   outputRange?: OutputRange;
   /** Registered post-tone-map hooks (e.g. accessibility flash limiter). */
@@ -460,4 +466,132 @@ export function resolveInternalSize(
   }
   out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));
   out2[1] = Math.max(1, Math.min(safeMax, renderTargetExtent(oh, scale)));
+}
+
+/** Exposes output target + non-aliasing HDR backdrop to post-tonemap overlay passes (`order` 850..<900). */
+export function populatePostOverlayContext(
+  ctx: HifiFrameContext,
+  outputView: GPUTextureView,
+  outputTexture: GPUTexture,
+  outputFormat: GPUTextureFormat = ctx.outputFormat ?? outputTexture.format,
+): void {
+  ctx.outputView = outputView;
+  ctx.outputTexture = outputTexture;
+  ctx.outputFormat = outputFormat;
+  const targets = ctx.targets;
+  const useResolved = Boolean(ctx.resolvedHistory && targets?.historyWrite);
+  ctx.sceneBackdropView = useResolved
+    ? targets?.historyWrite
+    : (targets?.views?.sceneCopy ?? ctx.colorView);
+  ctx.sceneBackdropTexture = useResolved
+    ? targets?.historyWriteTexture
+    : (targets?.textures?.sceneCopy ?? targets?.sceneColorTexture);
+  ctx.sceneBackdropIsHdr = true;
+}
+
+/** Clears per-frame output target and backdrop fields once post-tonemap passes complete. */
+export function clearPostOverlayContext(ctx: HifiFrameContext): void {
+  ctx.outputView = undefined;
+  ctx.outputTexture = undefined;
+  ctx.sceneBackdropView = undefined;
+  ctx.sceneBackdropTexture = undefined;
+  ctx.sceneBackdropIsHdr = undefined;
+}
+
+/** Keeps post-tonemap output & backdrop views active only for `PASS_ORDER.post < order < PASS_ORDER.debug`. */
+export function syncPostOverlayContextForPass(
+  ctx: HifiFrameContext,
+  order: number,
+  postEncoded: boolean,
+  hooks: readonly PostToneMapHook[],
+  encoder: GPUCommandEncoder,
+): void {
+  const view = ctx.outputView;
+  const tex = ctx.outputTexture;
+  if (postEncoded && order > PASS_ORDER.post && order < PASS_ORDER.debug && tex && view) {
+    populatePostOverlayContext(ctx, view, tex);
+  } else if (order >= PASS_ORDER.debug) {
+    if (postEncoded && tex && view) flushPostToneMapHooks(hooks, ctx, encoder, view, tex);
+    clearPostOverlayContext(ctx);
+  }
+}
+
+/** True when at least one post-tonemap overlay pass (`850 < order < 900`) is active in the frame. */
+export function hasPostOverlayPass(passes: readonly RenderPass[]): boolean {
+  for (let i = 0; i < passes.length; i++) {
+    const o = (passes[i] as RenderPass).order;
+    if (o > PASS_ORDER.post && o < PASS_ORDER.debug) return true;
+  }
+  return false;
+}
+
+/** Runs `Renderer`'s post-tonemap hooks once on the final pre-debug output target. */
+export function flushPostToneMapHooks(
+  hooks: readonly PostToneMapHook[],
+  ctx: HifiFrameContext,
+  encoder: GPUCommandEncoder,
+  view: GPUTextureView,
+  texture: GPUTexture,
+): void {
+  if (ctx.postToneMapHooksRan) return;
+  for (let i = 0; i < hooks.length; i++) (hooks[i] as PostToneMapHook)(encoder, view, texture);
+  ctx.postToneMapHooksRan = true;
+}
+
+/** Populates `ctx` for an explicit `PASS_ORDER.post` pass, deferring hooks when `850..<900` overlays exist. */
+export function beginPostPassContext(
+  ctx: HifiFrameContext,
+  texture: GPUTexture,
+  hasPostOverlay: boolean,
+  hooks: readonly PostToneMapHook[],
+): void {
+  populatePostOverlayContext(ctx, texture.createView(), texture);
+  ctx.postToneMapHooks = hasPostOverlay ? undefined : hooks;
+  ctx.postToneMapHooksRan = false;
+}
+
+/** Finalizes an explicit `PASS_ORDER.post` pass and flushes hooks if no `850..<900` overlays wait. */
+export function endPostPassContext(
+  ctx: HifiFrameContext,
+  hasPostOverlay: boolean,
+  hooks: readonly PostToneMapHook[],
+  encoder: GPUCommandEncoder,
+): void {
+  if (!hasPostOverlay && ctx.outputView && ctx.outputTexture) {
+    flushPostToneMapHooks(hooks, ctx, encoder, ctx.outputView, ctx.outputTexture);
+  }
+  ctx.postToneMapHooks = undefined;
+}
+
+/** Encodes M1 fallback `ToneMap`, populates overlay targets on `ctx`, and optionally flushes hooks. */
+export function encodeFallbackToneMap(
+  toneMap: ToneMap,
+  encoder: GPUCommandEncoder,
+  ctx: HifiFrameContext,
+  texture: GPUTexture,
+  canEncode: boolean,
+  hooks: readonly PostToneMapHook[],
+  runHooks: boolean,
+): void {
+  const view = texture.createView();
+  const toneSrc =
+    ctx.resolvedHistory && ctx.targets?.historyWrite ? ctx.targets.historyWrite : ctx.colorView;
+  // The fallback pipeline is built for the standard format. If the post pass was dropped mid-frame
+  // on an extended canvas, skip this frame; the next frame boundary restores standard format.
+  if (canEncode) toneMap.encode(encoder, toneSrc, view);
+  populatePostOverlayContext(ctx, view, texture);
+  if (runHooks) flushPostToneMapHooks(hooks, ctx, encoder, view, texture);
+}
+
+/** Flushes deferred post-tonemap hooks and clears transient overlay targets after the pass loop. */
+export function finishPostOverlayFrame(
+  hooks: readonly PostToneMapHook[],
+  ctx: HifiFrameContext,
+  encoder: GPUCommandEncoder,
+  postEncoded: boolean,
+): void {
+  if (postEncoded && ctx.outputView && ctx.outputTexture) {
+    flushPostToneMapHooks(hooks, ctx, encoder, ctx.outputView, ctx.outputTexture);
+  }
+  clearPostOverlayContext(ctx);
 }
