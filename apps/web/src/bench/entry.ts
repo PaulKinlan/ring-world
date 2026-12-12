@@ -16,6 +16,7 @@ import {
   SHOT_SETTLE_FULL_MS,
 } from './settle.ts';
 import { applyBenchDefaultOptOuts, applyBenchShotCleanView } from './shot-clean-view.ts';
+import { freezeBenchShotClock } from './shot-clock.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
 const benchWorkers: WorkerFactory = (kind, index) => {
@@ -100,6 +101,7 @@ const app = startSkeleton({
 if (isBench) {
   attachBench(app, runnerSearch);
 } else if (shotOnly) {
+  const initialDayFraction = app.address.t;
   const quality = shotQuality ?? 'high';
   const settleMs = Math.max(0, Number(params.get('settleMs') ?? 1000) || 1000);
   const fullSettle = params.get('fullSettle') === '1';
@@ -138,6 +140,9 @@ if (isBench) {
     try {
       const ok = await app.started;
       if (!ok) throw new Error('app failed to start');
+      // Freeze sim's clock at the requested `?t=` before firstFrame / settleMs so wind sway
+      // and wave phase stay deterministic across cold and warm captures (#5410).
+      freezeBenchShotClock(app, { initialDayFraction });
       app.setQuality(quality);
       const firstFrameTimeoutMs = resolveShotFirstFrameTimeoutMs(
         params.get('firstFrameTimeoutMs'),
