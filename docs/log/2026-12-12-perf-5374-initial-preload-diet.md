@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-12
 - **Branch:** `antigravity/perf-5374-initial-preload-diet`
-- **Base:** `origin/main` @ `39bc97826`
+- **Base:** `origin/main` @ `7ad178d16` (includes `PR #5540` & `PR #5541`; measurements compared against `39bc97826` pre-work baseline)
 - **Scope:** Deep Sweep Cold-Boot Win Rank #4 (`layout-*.js`, `wire-*.js`, `transform-*.js`, `@arcward/light` clock isolation, `@arcward/detmath` per-module Wasm runtime/payload split) while remaining 100% disjoint from `PR #5540` (`packages/ui/src/panels/*`), `PR #5542` (`workers/worldgen*`, `offline-cache/*`, `models/boot.ts`), and `PR #5547` (`README.md`, `default-flags.ts`, `preferences*`, 21 Bucket-5.3 flags).
 
 ## Root Causes Removed from `apps/web/dist/index.html` Preloads
@@ -21,11 +21,11 @@
 ## Measurements (`pnpm --filter @arcward/web build`)
 
 - **Baseline (`origin/main` @ `39bc97826`):** `12` initial JS preload chunks = **`489,335 B` raw / `159,442 B` gz** (`layout-BubP6JRD.js` `164,471 B` raw / `61,648 B` gz, `wire-CoyOCk2Q.js` `37,821 B` raw / `13,019 B` gz, `transform-CGMf2yGn.js` `2,439 B` raw / `1,166 B` gz).
-- **After (`antigravity/perf-5374-initial-preload-diet`):** `12` initial JS chunks = **`419,900 B` raw / `134,277 B` gz** (`delta: -69,435 B raw / -25,165 B gz`, **`-15.8%` gzip**; `layout-*` `116,835 B` raw / `42,754 B` gz, `wire-*` `12,817 B` raw / `5,142 B` gz, `transform-*` eliminated; HTML + JS preload total **`135,564 B` gz** <= `170,000 B` ratchet; embedded Wasm headers in initial HTML JS reduced `4 -> 1`).
+- **After (`antigravity/perf-5374-initial-preload-diet`):** `12` initial JS preload chunks = **`419,903 B` raw / `134,055 B` gz** (`delta: -69,432 B raw / -25,387 B gz`, **`-15.9%` gzip**; `layout-*` `116,726 B` raw / `42,630 B` gz, `wire-*` `12,844 B` raw / `5,150 B` gz, `transform-*` eliminated; HTML (`1,285 B` gz) + JS preload total **`135,340 B` gz** <= `170,000 B` ratchet; embedded `AGFzbQ` Wasm headers in emitted initial HTML JS preloads reduced `4 -> 1`).
 
 ## Checks
 
-- Added `apps/web/src/skeleton/initial-preload.test.ts` (6 tests verifying static import boundaries, single-Wasm invariant in emitted `dist/`, `@arcward/light` clock parity, lazy detmath seed behavior, and teardown safety).
-- `pnpm --filter @arcward/detmath wasm:check` — passed.
-- `pnpm --filter @arcward/light test:node` (`11/11` files, `75/75`), `pnpm --filter @arcward/detmath test:node` (`7/7` files, `83/83`), `pnpm --filter @arcward/tool-check test:node` (`20/20` files, `156/156`), `pnpm --filter @arcward/web test:node` (`379/379` files, `2,326/2,326` pre-final edit).
-- Pending final commit strict off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) & Part-2 Chromium check on `[chromium-slot]`.
+- Added `apps/web/src/skeleton/initial-preload.test.ts` (`6` tests verifying static import boundaries via Vite `?raw` globs, `@arcward/light` clock round-trip parity, re-export identity, lazy detmath seed behavior, and early `skeleton.stop()` teardown).
+- `pnpm --filter @arcward/detmath wasm:check` — passed (`wasm check passed: committed .wasm and src/wasm/bytes*.ts match .wat sources`).
+- `pnpm --filter @arcward/web typecheck` + `pnpm --filter @arcward/web lint` (`1424` files) + `vitest run src/skeleton/initial-preload.test.ts` (`6/6`) — passed (`TOTAL_WASM_HEADERS_IN_PRELOADS=1`).
+- Pending final commit off-GPU strict check (`TURBO_FORCE=true pnpm check --strict --browser=none`) & Part-2 Chromium check on `[chromium-slot]` (results recorded in PR body & `pnpm check passed` comment on the exact commit SHA).

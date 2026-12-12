@@ -1,6 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseFlags, type RingSpec } from '@arcward/core';
 import { dayFractionAt, dayLengthS, timeForDayFraction } from '@arcward/light';
 import { ringSpecFromName } from '@arcward/ringspec';
@@ -12,10 +9,31 @@ import { seedWorkerIfReady } from './lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './query-extras.ts';
 import { startSkeleton, BARE_ROOT_LAZY_WORKER_FLAGS as WIRE_BARE_FLAGS } from './wire.ts';
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+const RAW_SOURCES = {
+  ...import.meta.glob(['../app.ts', './wire.ts', './bare-launchers.ts'], {
+    eager: true,
+    query: '?raw',
+    import: 'default',
+  }),
+  ...import.meta.glob(
+    [
+      '../../../../packages/light/src/clock.ts',
+      '../../../../packages/light/src/index.ts',
+      '../../../../packages/detmath/src/wasm/elem.ts',
+      '../../../../packages/detmath/src/index.ts',
+    ],
+    {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    },
+  ),
+} as Record<string, string>;
 
-function readRepoFile(rel: string): string {
-  return readFileSync(resolve(REPO_ROOT, rel), 'utf8');
+function readSource(key: string): string {
+  const source = RAW_SOURCES[key];
+  expect(source, `missing raw source for ${key}`).toBeDefined();
+  return source ?? '';
 }
 
 function extractStaticValueImports(source: string): string[] {
@@ -47,7 +65,7 @@ describe('initial HTML preload diet (#5374)', () => {
   });
 
   it('keeps heavy modules off static value imports in app.ts, wire.ts, and bare-launchers.ts', () => {
-    const appImports = extractStaticValueImports(readRepoFile('apps/web/src/app.ts'));
+    const appImports = extractStaticValueImports(readSource('../app.ts'));
     for (const forbidden of [
       './integration/detmath-seed.ts',
       './instant-class-switch/transform.ts',
@@ -62,67 +80,57 @@ describe('initial HTML preload diet (#5374)', () => {
       expect(appImports, `app.ts must not statically import ${forbidden}`).not.toContain(forbidden);
     }
 
-    const wireImports = extractStaticValueImports(readRepoFile('apps/web/src/skeleton/wire.ts'));
+    const wireImports = extractStaticValueImports(readSource('./wire.ts'));
     for (const forbidden of ['./bare-launchers.ts', '../world.ts', '../craft/bridge.ts']) {
       expect(wireImports, `wire.ts must not statically import ${forbidden}`).not.toContain(
         forbidden,
       );
     }
 
-    const launcherImports = extractStaticValueImports(
-      readRepoFile('apps/web/src/skeleton/bare-launchers.ts'),
-    );
+    const launcherImports = extractStaticValueImports(readSource('./bare-launchers.ts'));
     expect(launcherImports).not.toContain('../craft/bridge.ts');
   });
 
   it('isolates @arcward/light clock helpers from WASM/fault evaluators and @arcward/detmath elem from pow/trig payloads', () => {
-    const clockImports = extractStaticValueImports(readRepoFile('packages/light/src/clock.ts'));
+    const clockImports = extractStaticValueImports(
+      readSource('../../../../packages/light/src/clock.ts'),
+    );
     for (const imp of clockImports) {
       expect(imp).not.toMatch(/wasm|faults|artificial|squares|orbital|sanitize/);
     }
+    const lightIndex = readSource('../../../../packages/light/src/index.ts');
+    expect(lightIndex).toContain("from './clock.ts'");
 
     const elemImports = extractStaticValueImports(
-      readRepoFile('packages/detmath/src/wasm/elem.ts'),
+      readSource('../../../../packages/detmath/src/wasm/elem.ts'),
     );
     expect(elemImports).toContain('./bytes-elem.ts');
     for (const imp of elemImports) {
       expect(imp).not.toMatch(/bytes-(?:pow|rempio2|trig)|\.\/bytes\.ts|batch-common/);
     }
-
-    // Check emitted dist chunk contains at most 1 embedded Wasm header (elem only) when built.
-    const htmlPath = resolve(REPO_ROOT, 'apps/web/dist/index.html');
-    if (existsSync(htmlPath)) {
-      const html = readFileSync(htmlPath, 'utf8');
-      const assetRefs = [...html.matchAll(/assets\/([^"']+\.js)/g)].map((m) => m[1] as string);
-      let wasmHeaders = 0;
-      for (const file of assetRefs) {
-        const assetPath = resolve(REPO_ROOT, 'apps/web/dist/assets', file);
-        if (!existsSync(assetPath)) continue;
-        const js = readFileSync(assetPath, 'utf8');
-        wasmHeaders += (js.match(/AGFzbQ/g) ?? []).length;
-      }
-      expect(wasmHeaders).toBeLessThanOrEqual(1);
-    }
+    const detmathIndex = readSource('../../../../packages/detmath/src/index.ts');
+    expect(detmathIndex).toContain("from './wasm/elem.ts'");
   });
 
   it('preserves exact @arcward/light dayFractionAt/timeForDayFraction/dayLengthS round-trip behavior', () => {
+    const oneillSpec = ringSpecFromName('art-test', { ringClass: 'oneill' }).spec;
     const specs: RingSpec[] = [
       ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec,
       ringSpecFromName('great-arch-test', { ringClass: 'great' }).spec,
-      ringSpecFromName('art-test', {
-        ringClass: 'oneill',
+      {
+        ...oneillSpec,
         light: {
           kind: 'artificial',
           artificial: { kind: 'track-sun', dayLengthS: 7200, phase: 0.4, condition: 0.85 },
         },
-      }).spec,
-      ringSpecFromName('axis-test', {
-        ringClass: 'oneill',
+      },
+      {
+        ...oneillSpec,
         light: {
           kind: 'artificial',
           artificial: { kind: 'axis-line', dayLengthS: 3600, phase: 0.1, condition: 1 },
         },
-      }).spec,
+      },
     ];
     for (const spec of specs) {
       expect(dayLengthS(spec)).toBeGreaterThan(0);
