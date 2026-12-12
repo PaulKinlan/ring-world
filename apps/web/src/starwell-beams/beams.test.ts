@@ -188,8 +188,8 @@ describe('Starwell Beams web module (`?flags=starwell-beams`)', () => {
     const vacuum = { ...earth, atmosphere: { ...earth.atmosphere, density: 0 } };
     const pos = { ts0: 0, s: 500, u: 0, h: 45 };
 
-    expect(computeStarwellBeamField(vacuum, pos, 1000).modeLabel).toBe('VACUUM');
-    expect(computeStarwellBeamField(vacuum, pos, 1000).beams).toHaveLength(0);
+    expect(computeStarwellBeamField(vacuum, pos, 1000, false).modeLabel).toBe('VACUUM');
+    expect(computeStarwellBeamField(vacuum, pos, 1000, false).beams).toHaveLength(0);
 
     const dayLen = dayLengthS(earth);
     const probe = createLightSample();
@@ -202,23 +202,23 @@ describe('Starwell Beams web module (`?flags=starwell-beams`)', () => {
       if (probe.sunVisible >= 0.9) sunlitTimeS = t;
     }
 
-    const a = computeStarwellBeamField(earth, pos, sunlitTimeS, false);
-    const b = computeStarwellBeamField(earth, pos, sunlitTimeS, false);
+    const a = computeStarwellBeamField(earth, pos, sunlitTimeS, false, false);
+    const b = computeStarwellBeamField(earth, pos, sunlitTimeS, false, false);
     expect(a.modeLabel).toBe('SKYLIGHT');
     expect(a.beams.length).toBe(8);
     expect(a).toEqual(b);
 
-    const reducedA = computeStarwellBeamField(earth, pos, sunlitTimeS, true);
-    const reducedB = computeStarwellBeamField(earth, pos, sunlitTimeS + 300, true);
+    const reducedA = computeStarwellBeamField(earth, pos, sunlitTimeS, false, true);
+    const reducedB = computeStarwellBeamField(earth, pos, sunlitTimeS + 300, false, true);
     expect(reducedA.beams.map((x) => x.pos)).toEqual(reducedB.beams.map((x) => x.pos));
 
-    const umbraSample = computeStarwellBeamField(earth, pos, umbraTimeS, true);
+    const umbraSample = computeStarwellBeamField(earth, pos, umbraTimeS, false, true);
     expect(umbraSample.modeLabel).toBe('BIOVENT');
     expect(umbraSample.beams.some((x) => x.kind === 'biovent')).toBe(true);
 
     const budget = await measureBudget(
       () => {
-        computeStarwellBeamField(earth, pos, 18_000, false);
+        computeStarwellBeamField(earth, pos, 18_000, false, false);
       },
       { rounds: 6, warmups: 2, pauseMs: 1 },
     );
@@ -426,7 +426,12 @@ describe('Starwell Beams web module (`?flags=starwell-beams`)', () => {
     expect(wrappedHuge).toBeLessThan(earth.circumferenceM);
 
     // Extreme ts0 = 1e305 evaluates cleanly without throwing BigInt(Infinity) RangeError.
-    const fieldHuge = computeStarwellBeamField(earth, { ts0: 1e305, s: 12.5, u: 0, h: 45 }, 1200);
+    const fieldHuge = computeStarwellBeamField(
+      earth,
+      { ts0: 1e305, s: 12.5, u: 0, h: 45 },
+      1200,
+      false,
+    );
     expect(fieldHuge.beams).toHaveLength(8);
     expect(Number.isFinite(fieldHuge.skyLight)).toBe(true);
 

@@ -315,6 +315,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       out,
+      false,
     );
 
     expect(out.skip).toBe(false);
@@ -354,6 +355,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       outA,
+      false,
     );
     packDuneSaltationInto(
       scratchB,
@@ -368,6 +370,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       outB,
+      false,
     );
     expect(scratchA.uniforms[0]).toBe(DUNE_SALTATION_REDUCED_MOTION_TIME_S);
     expect(scratchB.uniforms[0]).toBe(DUNE_SALTATION_REDUCED_MOTION_TIME_S);
@@ -400,6 +403,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.cacheHit).toBe(false);
@@ -419,6 +423,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       out,
+      false,
     );
     expect(out.cacheHit).toBe(true);
     expect(out.probes).toBe(0);
@@ -437,6 +442,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.streamerCount).toBeGreaterThan(0);
@@ -460,6 +466,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       out,
+      false,
     );
     expect(out.streamerCount).toBeLessThanOrEqual(DUNE_SALTATION_LOW_MAX_STREAMERS);
 
@@ -477,6 +484,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       out,
+      false,
     );
     let step = 0;
     const budget = await measureBudget(
@@ -494,6 +502,7 @@ describe('DuneSaltationPass', () => {
           desertErgSampler,
           { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
           out,
+          false,
         );
       },
       { rounds: 10, warmups: 2, pauseMs: 1 },
@@ -539,6 +548,7 @@ describe('DuneSaltationPass', () => {
         desertErgSampler,
         { sunDir: [0.8, 0.2, 0.56], sunVisible: 1.0, skyLight: 0.9 },
         out,
+        false,
       );
       expect(out.skip).toBe(false);
       expect(out.streamerCount).toBeGreaterThan(0);
@@ -567,6 +577,7 @@ describe('DuneSaltationPass', () => {
         desertErgSampler,
         { sunDir: [0.8, 0.2, 0.56], sunVisible: 1.0, skyLight: 0.9 },
         out,
+        false,
       );
       expect(out.skip).toBe(true);
       expect(out.reason).toBe('no-dunes');
@@ -695,6 +706,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
       spreadOut,
+      false,
     );
     expect(spreadOut.streamerCount).toBeGreaterThanOrEqual(24);
     let minH = Number.POSITIVE_INFINITY;
@@ -870,6 +882,7 @@ describe('DuneSaltationPass', () => {
       desertErgSampler,
       null,
       out,
+      false,
     );
     expect(out.reason).toBe('wrecked');
 

@@ -139,6 +139,12 @@ describe('mobile-layout geometry & viewport guards', () => {
     expect(PHONE_CSS).toContain('html.aw-clean .aw-ui.aw-phone .aw-phone-top');
     expect(PHONE_CSS).toContain('body.aw-clean .aw-ui.aw-phone .aw-phone-top');
     expect(PHONE_CSS).toContain('.aw-clean .aw-ui.aw-phone .aw-phone-top');
+    expect(PHONE_CSS).toContain('max(16px, env(safe-area-inset-left, 0px))');
+    expect(PHONE_CSS).toContain('max(12px, env(safe-area-inset-left, 0px))');
+    expect(PHONE_CSS).toContain(
+      '.aw-ui.aw-phone :is(.aw-sheet, .aw-phone-top, .aw-phone-bottom) button',
+    );
+    expect(PHONE_CSS).toContain('min-height: 44px;');
     const fcBlock = PHONE_CSS.slice(PHONE_CSS.indexOf('@media (forced-colors: active)'));
     expect(fcBlock).toContain('forced-color-adjust: auto');
     expect(fcBlock).toContain('background: Canvas;');

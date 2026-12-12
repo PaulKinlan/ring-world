@@ -533,6 +533,7 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       scratch,
       lightBlock,
       out,
+      false,
     );
     expect(out[27]).toBeCloseTo(SKY_BASIN_MIN_H_M, 5);
     expect(out[42]).toBeGreaterThan(0);
@@ -549,6 +550,7 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       scratch,
       lightBlock,
       out,
+      false,
     );
     expect(out[27]).toBeLessThan(0);
     expect(out[42]).toBeLessThan(0);
@@ -992,6 +994,7 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       badSample,
       tmpBlock,
       tmpOut,
+      false,
     );
     expect(packed.sunDir.every((v) => Number.isFinite(v))).toBe(true);
     expect(Number.isFinite(packed.sunVisible)).toBe(true);

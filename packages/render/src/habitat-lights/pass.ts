@@ -14,9 +14,11 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import habitatLightsBodyWgsl from './habitat-lights.wgsl?raw';
@@ -97,6 +99,14 @@ export interface HabitatLightsDebugOverride {
 }
 
 export class HabitatLightsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'habitat-lights';
   readonly order = HABITAT_LIGHTS_PASS_ORDER;
 
@@ -379,7 +389,14 @@ export class HabitatLightsPass implements RenderPass {
     if (this.#debugOverride?.sunVisible !== undefined) {
       sunVis = this.#debugOverride.sunVisible;
     } else {
-      lightAtInto(ring, camAbsS, camUClamped, safeTimeS, this.#lightSample);
+      frameLightAtInto(
+        ring,
+        camAbsS,
+        camUClamped,
+        safeTimeS,
+        this.#lightSample,
+        this.#cylinderSources,
+      );
       sunVis = this.#lightSample.sunVisible;
     }
 

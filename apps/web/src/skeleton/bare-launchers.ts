@@ -202,6 +202,13 @@ body:has(.aw-ui.aw-clean) .aw-bare-autopilot-group,
     min-height: 36px;
   }
 }
+@media (pointer: coarse) {
+  .aw-ui button.aw-bare-btn,
+  button.aw-bare-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-bare-btn,
   .aw-bare-craft-bar,

@@ -12,7 +12,7 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -20,6 +20,8 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import ecologyBodyWgsl from './ecology.wgsl?raw';
 import {
@@ -93,6 +95,14 @@ export type EcologySkipReason =
   | 'zero-viewport';
 
 export class EcologyPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'ecology';
   readonly order = ECOLOGY_PASS_ORDER;
 
@@ -355,7 +365,7 @@ export class EcologyPass implements RenderPass {
     const lightTimeS = this.#reducedMotion ? 0 : safeTimeS;
 
     const sample = this.#lightSample;
-    lightAtInto(ring, camAbsS, camUClamped, lightTimeS, sample);
+    frameLightAtInto(ring, camAbsS, camUClamped, lightTimeS, sample, this.#cylinderSources);
 
     computeEcologyBlendInto(
       ring,

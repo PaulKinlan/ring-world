@@ -923,7 +923,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         })
         .then(() => {
           if (disposed || run !== targetRun || targetRun.stopped || ringLoadSeq !== seq) return;
+          // `setRing` already ended any earlier path (its teleport), so a path here was started for this ring while its generator loaded (a benchmark's `followPath`); the deferred ground placement teleports too, and must not end that path without `pathDone`.
+          const path = targetRun.world.path;
           placePlayerOnRing(targetRun, m);
+          targetRun.world.path = path;
           writeViewSnapshot(targetRun);
           sendView(targetRun.world);
           resetReplayAnchor(targetRun);

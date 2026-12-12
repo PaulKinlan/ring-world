@@ -1,7 +1,8 @@
 // Zero-allocation physics & uniform packer for M3 High-Altitude Pilot's Glory &
 // Anti-Solar Cloud-Top Fogbow (`?flags=cloud-glories`).
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import {
   CLOUD_GLORIES_FOGBOW_RAD,
   CLOUD_GLORIES_HDR_CAP,
@@ -93,6 +94,7 @@ export function packCloudGloriesInto(
   scratch: CloudGloriesScratch,
   outResult: CloudGloriesPackResult,
   outUniforms: Float32Array,
+  cylinderSources: boolean,
 ): CloudGloriesPackResult {
   const habitatMode = resolveCloudGloriesHabitatMode(ring);
   const bandPairs = cloudGloriesOneillBandPairCount(ring);
@@ -133,7 +135,7 @@ export function packCloudGloriesInto(
   const camS = wrapCloudGloriesAbsS(view, circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const safeViewTime = reducedMotion ? 0 : Number.isFinite(view.timeS) ? view.timeS : 0;
-  lightAtInto(ring, camS, camU, safeViewTime, SHARED_LIGHT_SAMPLE);
+  frameLightAtInto(ring, camS, camU, safeViewTime, SHARED_LIGHT_SAMPLE, cylinderSources);
 
   const rawSun = override?.sunDir ?? SHARED_LIGHT_SAMPLE.sunDirLocal;
   const sx = rawSun[0] ?? 0;

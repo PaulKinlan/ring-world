@@ -1,6 +1,7 @@
 // Full-screen analytic sky pass (order 240, after terrain 200, before atmosphere 300;
 // depthCompare: 'equal', depthWriteEnabled: false, depthReadOnly: true).
-// Prepended with FRAME_UNIFORMS_WGSL, SKY_LIGHT_WGSL, SKY_ATMOS_WGSL, and SKY_ARTIFICIAL_WGSL in pass.ts.
+// Prepended with FRAME_UNIFORMS_WGSL, SKY_LIGHT_WGSL, SKY_ATMOS_WGSL, SKY_ARTIFICIAL_WGSL,
+// SKY_ENDCAP_WGSL and CYLINDER_SOURCES_SKY_WGSL in pass.ts.
 //
 // Precision (docs/design/21 rule 5): all coordinates here are dimensionless angles and
 // ratios relative to the ring radius R and camera position, precomputed in float64 on CPU.
@@ -21,6 +22,9 @@ override SKY_HAS_WALL: bool = true;
 override SKY_HAS_ATMOS: bool = true;
 override SKY_HAS_PLATES: bool = true;
 override SKY_IS_CAPPED: bool = false;
+// Closed-cylinder light sources (`?flags=cylinder-light-sources`, cylinder-sources.ts): 0 = the
+// ring's own light scheme, 1 = hero (window strip loop), 2 = laptop (nearest landing patch).
+override SKY_CYL_SOURCES: u32 = 0u;
 
 struct SkyUniforms {
   // x: camSNorm [0, 1), y: eh (h/R), z: rc (1 - eh), w: cCyl = eh*(2 - eh)
@@ -56,6 +60,10 @@ struct SkyUniforms {
   atmosPre2: vec4<f32>,
   // xyz: nightGlow = tintRGB * (0.008, 0.011, 0.016), w: invStarCoreDenom
   atmosPre3: vec4<f32>,
+  // Packed cylinder light sources (packCylinderSourceUniforms); read only when SKY_CYL_SOURCES != 0.
+  cylWin: vec4<f32>,
+  cylLamp: vec4<f32>,
+  cylClock: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -197,6 +205,10 @@ fn fastAcos(x: f32) -> f32 {
 
 // Light-scheme-specialized surface light evaluation matching @arcward/light's lightSampleAtVec4x4.
 fn evalSkySurfaceLight(sNorm: f32, uNorm: f32) -> LightSampleWgsl {
+  if (SKY_CYL_SOURCES != 0u) {
+    let cyl = cylSkySurfaceLight(sky.cylWin, sky.cylLamp, sky.cylClock, sNorm, SKY_CYL_SOURCES == 2u);
+    return LightSampleWgsl(cyl.sunDirLocal, cyl.sunVisible, cyl.skyLight);
+  }
   let useFrameLight = (sky.localMeta.z >= 0.0) && (frame.light[0].y > 0.0);
   let l0 = select(sky.fallbackLight[0], frame.light[0], useFrameLight);
   let l1 = select(sky.fallbackLight[1], frame.light[1], useFrameLight);
@@ -740,6 +752,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(sL.z, 0.0));
       surfaceCov = bandCov;
       if (isCapped && bandPairs >= 0.5) {
+        // Under the cylinder sources with a window source packed, the window strips follow its
+        // mirrors (open fraction and tilt), not the ring scheme's clock.
+        let winSourcesLit = SKY_CYL_SOURCES != 0u && sky.cylWin.x >= 2.0;
+        var winMirror = vec2<f32>(0.0);
+        if (winSourcesLit) {
+          winMirror = windowMirrorStateWgsl(sky.cylWin.y, sky.cylWin.z, sky.cylWin.w, sky.cylClock.x);
+        }
         var winEval = evalOneillWindowBand(
           dir,
           rc,
@@ -755,6 +774,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           starCol,
           tintRGB,
           vec3<f32>(surfaceCol),
+          winSourcesLit,
+          winMirror,
         );
         winEval.col = sanitizeSkyF16Rgb(winEval.col, 1024.0);
         surfaceCol = vec3<hf>(winEval.col);
@@ -967,8 +988,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         glare = gTint * gAmt;
       }
     }
-  } else {
-    // Scheme C: Artificial light (frame constants hoisted to uniforms).
+  } else if (SKY_CYL_SOURCES == 0u || (sky.cylLamp.x <= 0.0 && sky.cylWin.x < 2.0)) {
+    // Scheme C: Artificial light (frame constants hoisted to uniforms). Skipped for a closed
+    // cylinder lit by its own sources (an axial lamp, whose line section 5b draws, or a window
+    // source): the scheme's hoop or track sun would be a light that is not there; sunCos and glare
+    // keep their zero start.
     let useFrameLight = (sky.localMeta.z >= 0.0) && (frame.light[0].y > 0.0);
     let light1 = select(sky.fallbackLight[1], frame.light[1], useFrameLight);
     let light2 = select(sky.fallbackLight[2], frame.light[2], useFrameLight);
@@ -997,6 +1021,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     col = vec3<hf>(sanitizeSkyF16Rgb(artRes.col, 1024.0));
     glare = vec3<hf>(sanitizeSkyF16Rgb(artRes.glare, 1024.0));
     sunCos = artRes.sunCos;
+  }
+
+  // --- 5b. Axial lamp of a closed cylinder: a dark housing at night, a glowing line when lit ---
+  if (SKY_CYL_SOURCES != 0u && sky.cylLamp.x > 0.0) {
+    let tube = cylLampTube(dir, rc, u0OverR, halfWOverR, tEnd, pixAng);
+    if (tube.x > 0.001 || tube.y > 1e-4) {
+      let level = cylLampLevel(sky.cylLamp, sky.cylClock);
+      let emitTint = mix(CYL_LAMP_RGB, vec3<f32>(1.0, 0.52, 0.18), warmth * 0.5);
+      let housing = vec3<f32>(0.014, 0.017, 0.022);
+      let lit = emitTint * (35.0 * level);
+      let tubeCol = mix(housing, lit, smoothstep(0.01, 0.12, level));
+      col = mix(col, vec3<hf>(sanitizeSkyF16Rgb(tubeCol, 1024.0)), hf(tube.x * (1.0 - surfaceCov * 0.18)));
+      glare += vec3<hf>(sanitizeSkyF16Rgb(emitTint * (tube.y * level), 1024.0));
+    }
   }
 
   // --- 6. Near flat-slab atmosphere (reuses T1 + CPU-hoisted constants, matches skyNearAtmosphere) ---

@@ -193,6 +193,15 @@ export class BenchCollector implements Sink {
     }
   }
 
+  /**
+   * Drops the histograms, spans and counts gathered so far, keeping the adapter, first frame, render size, errors and the set of worker threads seen. Used when a benchmark path restarts so the result covers only the restarted run.
+   */
+  discardSamples(): void {
+    this.#hists.clear();
+    this.#spans.clear();
+    this.#counts.clear();
+  }
+
   recordError(message: string): void {
     if (typeof message !== 'string' || this.#errors.length >= MAX_BENCH_ERRORS) return;
     this.#errors.push(message);

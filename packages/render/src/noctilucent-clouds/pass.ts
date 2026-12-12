@@ -11,13 +11,15 @@ import type {
   RingSpec,
   ViewState,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   NOCTILUCENT_CLOUDS_FLAG,
@@ -74,6 +76,14 @@ export interface NoctilucentCloudsDebugOverride {
 }
 
 export class NoctilucentCloudsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'noctilucent-clouds';
   readonly order = NOCTILUCENT_CLOUDS_PASS_ORDER;
 
@@ -386,7 +396,7 @@ export class NoctilucentCloudsPass implements RenderPass {
       const lightTimeS = this.#reducedMotion ? 0 : safeViewTime;
       const camS = wrapNoctilucentCloudsAbsS(ctx.view, ring.circumferenceM);
       const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
-      lightAtInto(ring, camS, camU, lightTimeS, this.#lightSample);
+      frameLightAtInto(ring, camS, camU, lightTimeS, this.#lightSample, this.#cylinderSources);
       this.#sunDirScratch[0] = this.#lightSample.sunDirLocal[0] ?? 1;
       this.#sunDirScratch[1] = this.#lightSample.sunDirLocal[1] ?? 0;
       this.#sunDirScratch[2] = this.#lightSample.sunDirLocal[2] ?? -0.17;

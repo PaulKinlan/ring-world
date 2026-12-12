@@ -212,6 +212,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: sunBehind, sunVisible: 1 },
       res,
+      false,
     );
     expect(ok.skip).toBe(false);
     expect(ok.reason).toBe('ok');
@@ -238,6 +239,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: sunBehind, sunVisible: 1 },
       res,
+      false,
     );
     expect(frozen.skip).toBe(false);
     expect(out[11]).toBe(0);
@@ -255,6 +257,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: sunBehind, sunVisible: 1 },
       res,
+      false,
     );
     expect(away.skip).toBe(true);
     expect(away.reason).toBe('away-from-antisolar');
@@ -271,6 +274,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: [-Math.cos(0.85), 0, Math.sin(0.85)], sunVisible: 1 },
       res,
+      false,
     );
     expect(highSun.skip).toBe(true);
     expect(highSun.reason).toBe('high-sun');
@@ -287,6 +291,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir: [-1, 0, -0.05], sunVisible: 0 },
       res,
+      false,
     );
     expect(night.skip).toBe(true);
     expect(night.reason).toBe('night');
@@ -508,6 +513,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
       scratch,
       { sunDir, sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(out[11]).toBeCloseTo(3584.75, 2);

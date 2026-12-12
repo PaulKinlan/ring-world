@@ -135,6 +135,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(lowSun.active).toBe(true);
     expect(lowSun.mode).toBe('open-ring');
@@ -152,6 +153,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.72, sunAzimuthRad: 0, sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(highSun).toBe(lowSun);
     expect(highSun.active).toBe(true);
@@ -168,6 +170,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(optB6.active).toBe(true);
     expect(optB6.mode).toBe('oneill-option-b');
@@ -183,6 +186,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(optB3.active).toBe(true);
     expect(optB3.bandPairs).toBe(3);
@@ -199,6 +203,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('option-a');
     expect(
@@ -212,6 +217,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('vacuum');
     expect(
@@ -225,6 +231,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.05, sunAzimuthRad: 0, sunVisible: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('night');
     expect(
@@ -238,6 +245,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('away');
     const wrecked = { ...openRingSpec(1.0), condition: 'wrecked' } as RingSpec;
@@ -252,6 +260,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(
@@ -265,6 +274,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('zero-viewport');
     expect(
@@ -278,6 +288,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.22, sunAzimuthRad: 0, sunVisible: 0.9, strength: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('disabled');
   });
@@ -304,6 +315,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.25, sunAzimuthRad: 0, sunVisible: 0.9, timeS: 10 },
       scratch,
       out1,
+      false,
     );
     packTangentHaloInto(
       ring,
@@ -315,6 +327,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.25, sunAzimuthRad: 0, sunVisible: 0.9, timeS: 750 },
       scratch,
       out2,
+      false,
     );
     expect(Array.from(out1)).toEqual(Array.from(out2));
     expect(out1[29]).toBe(0);
@@ -459,6 +472,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.25, sunAzimuthRad: 0, sunVisible: 0.9 },
         scratch,
         out,
+        false,
       );
     });
 

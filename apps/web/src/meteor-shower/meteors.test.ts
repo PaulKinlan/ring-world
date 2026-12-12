@@ -121,16 +121,17 @@ describe('Meteor Shower (?flags=meteor-shower)', () => {
     const umbraTimeS = timeForDayFraction(spec, pos.s, 0.0);
     const noonTimeS = timeForDayFraction(spec, pos.s, 0.5);
 
-    const umbraSample = buildMeteorRadiantSample(spec, pos, umbraTimeS, false);
-    const noonSample = buildMeteorRadiantSample(spec, pos, noonTimeS, false);
+    const umbraSample = buildMeteorRadiantSample(spec, pos, umbraTimeS, false, false);
+    const noonSample = buildMeteorRadiantSample(spec, pos, noonTimeS, false, false);
     const vacuumSample = buildMeteorRadiantSample(
       { ...spec, atmosphere: { ...spec.atmosphere, density: 0 } },
       pos,
       umbraTimeS,
       false,
+      false,
     );
-    const calmA = buildMeteorRadiantSample(spec, pos, umbraTimeS, true);
-    const calmB = buildMeteorRadiantSample(spec, pos, umbraTimeS + 30, true);
+    const calmA = buildMeteorRadiantSample(spec, pos, umbraTimeS, false, true);
+    const calmB = buildMeteorRadiantSample(spec, pos, umbraTimeS + 30, false, true);
 
     expect(umbraSample.activeCount).toBe(10);
     expect(umbraSample.daylight).toBeLessThanOrEqual(0.65);
@@ -451,9 +452,9 @@ describe('Meteor Shower (?flags=meteor-shower)', () => {
     expect(wrappedExtreme).toBeLessThan(C);
     expect(Object.is(wrapMeteorAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, C), 0)).toBe(true);
     expect(wrapMeteorAbsS(null, C)).toBe(0);
-    expect(buildMeteorRadiantSample([] as never, { ts0: 0, s: 0, u: 0, h: 0 }, 0).activeCount).toBe(
-      0,
-    );
+    expect(
+      buildMeteorRadiantSample([] as never, { ts0: 0, s: 0, u: 0, h: 0 }, 0, false).activeCount,
+    ).toBe(0);
 
     // Reject prototype-inherited payload, pos, and port fields, and enforce ringKey cap.
     const inheritedPos = Object.create({ ts0: 0, s: 10, u: 0, h: 10 });

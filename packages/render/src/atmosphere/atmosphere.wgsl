@@ -300,7 +300,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let hitSNorm = fract(camSNorm + phiHit * ATMOS_INV_TWO_PI);
     let hitUNorm = clamp(u0Norm + distM * dir.y * invHalfW, -1.0, 1.0);
     var surfaceLit: f32 = 0.0;
-    if (ATMOS_LIGHT_KIND == 0u) {
+    // The specialised branches read the block as their own scheme's rows; a block of another kind
+    // (a closed cylinder's sources, kind 3, in the frame light) goes to lightSampleAtVec4x4.
+    if (ATMOS_LIGHT_KIND == 0u && light0.x < 0.5) {
       let alpha = max(light0.y, 1e-6);
       let halfWidthOverR = light0.z;
       let f = fract(light1.w - light1.x * hitSNorm);
@@ -323,7 +325,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let uOverR = hitUNorm * halfWidthOverR;
       let sz = inverseSqrt(uOverR * uOverR + 1.0);
       surfaceLit = sunVis * (0.35 + 0.65 * sz);
-    } else if (ATMOS_LIGHT_KIND == 1u) {
+    } else if (ATMOS_LIGHT_KIND == 1u && light0.x > 0.5 && light0.x < 1.5) {
       let alpha = max(light0.y, 1e-6);
       let psi = LIGHT_TWO_PI * hitSNorm + light1.z;
       let sz = light1.x * cos(psi);

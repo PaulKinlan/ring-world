@@ -18,6 +18,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import { createTangentHaloScratch, packTangentHaloInto } from './model.ts';
 import tangentHaloBodyWgsl from './tangent-halo.wgsl?raw';
@@ -69,6 +70,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class TangentHaloPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'tangent-halo';
   readonly order = TANGENT_HALO_PASS_ORDER;
 
@@ -330,6 +339,7 @@ export class TangentHaloPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#cylinderSources,
     );
     this.lastCircumMorph = packed.circumMorph;
     if (!packed.active) {

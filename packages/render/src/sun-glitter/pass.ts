@@ -15,6 +15,7 @@ import {
 } from '@arcward/core';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
 import {
@@ -87,6 +88,14 @@ export interface SunGlitterPassOptions {
 }
 
 export class SunGlitterPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'sun-glitter';
   readonly order = SUN_GLITTER_PASS_ORDER;
 
@@ -550,6 +559,7 @@ export class SunGlitterPass implements RenderPass {
       this.#heightSampler,
       this.#override,
       this.#packResult,
+      this.#cylinderSources,
     );
     this.lastCacheHit = packed.cacheHit;
     this.lastProbes = packed.probes;

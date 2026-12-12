@@ -13,10 +13,12 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
-import { computeAtmosWarmth } from '../atmosphere/lut.ts';
+import { createLightSample } from '@arcward/light';
+import { frameAtmosWarmth } from '../atmosphere/lut.ts';
 import type { HifiAtmosphereResources } from '../atmosphere-hifi/index.ts';
 import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { DEFAULT_ARCH_BRIGHTNESS, type ProbeLightState, ReflectionProbe } from './probe.ts';
 import reflectionSampleWgsl from './reflection-sample.wgsl?raw';
 import {
@@ -115,6 +117,14 @@ export interface ReflectionsPassOptions {
 }
 
 export class ReflectionsPass implements FrameHookPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'reflections';
   readonly order = PASS_ORDER.reflections;
 
@@ -464,7 +474,14 @@ export class ReflectionsPass implements FrameHookPass {
       const safeAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
       const rawTimeS = ctx.timeS ?? ctx.view?.timeS;
       const safeTimeS = rawTimeS !== undefined && Number.isFinite(rawTimeS) ? rawTimeS : 0;
-      lightAtInto(ring, safeAbsS, camUClamped, safeTimeS, this.#localLight);
+      frameLightAtInto(
+        ring,
+        safeAbsS,
+        camUClamped,
+        safeTimeS,
+        this.#localLight,
+        this.#cylinderSources,
+      );
       const sd = this.#localLight.sunDirLocal;
       const sx = Number.isFinite(sd[0]) ? sd[0] : 0;
       const sy = Number.isFinite(sd[1]) ? sd[1] : 0;
@@ -483,7 +500,14 @@ export class ReflectionsPass implements FrameHookPass {
       liveSunVisible = Number.isFinite(this.#localLight.sunVisible)
         ? Math.min(1, Math.max(0, this.#localLight.sunVisible))
         : 0;
-      const rawWarmth = computeAtmosWarmth(ring.light.kind, liveSunVisible, liveSunDir[2]);
+      const rawWarmth = frameAtmosWarmth(
+        ring,
+        safeAbsS,
+        safeTimeS,
+        liveSunVisible,
+        liveSunDir[2],
+        this.#cylinderSources,
+      );
       liveWarmth = Number.isFinite(rawWarmth) ? Math.min(1, Math.max(0, rawWarmth)) : 0;
     }
 

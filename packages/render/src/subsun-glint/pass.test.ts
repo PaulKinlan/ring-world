@@ -299,6 +299,7 @@ describe('SubsunGlintPass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(out.strength).toBeGreaterThan(0.75);
@@ -329,6 +330,7 @@ describe('SubsunGlintPass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     packSubsunGlintUniformsInto(
       uRmB,
@@ -342,6 +344,7 @@ describe('SubsunGlintPass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     expect(uRmA[11]).toBe(0);
     expect(uRmB[11]).toBe(0);
@@ -364,6 +367,7 @@ describe('SubsunGlintPass', () => {
           scratch,
           { sunDir, sunVisible: 1.0 },
           out,
+          false,
         );
       },
       { rounds: 10, warmups: 2, pauseMs: 1 },
@@ -518,6 +522,7 @@ describe('SubsunGlintPass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     expect(out.skip).toBe(false);
     expect(u[11]).toBeGreaterThanOrEqual(0);
@@ -536,6 +541,7 @@ describe('SubsunGlintPass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     expect(out.reason).toBe('wrecked');
 

@@ -34,7 +34,8 @@ import { Renderer } from './frame/renderer.ts';
 import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
 import type { SeasonLookTarget } from './season-preview/channel.ts';
-import { skyLightFill } from './sky/light-compat.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from './sky/cylinder-sources.ts';
+import { cylinderSourcesLightFill, skyLightFill } from './sky/light-compat.ts';
 
 export interface RenderWorker {
   /** Set once `init` has been handled. */
@@ -631,8 +632,11 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       });
       // The game's light: star, shadow squares, orbit or artificial light from @arcward/light,
       // as in the sky and atmosphere workbenches. Without it every pass saw a fixed overhead
-      // star, so terrain stayed in full daylight at night.
-      r.uniforms.lightFill = skyLightFill;
+      // star, so terrain stayed in full daylight at night. Under ?flags=cylinder-light-sources a
+      // closed cylinder's frame light comes from its own sources (any other ring: skyLightFill).
+      r.uniforms.lightFill = flags.has(CYLINDER_LIGHT_SOURCES_FLAG)
+        ? cylinderSourcesLightFill
+        : skyLightFill;
       r.uniforms.hdrHeadroom = clampHdrHeadroom(m.hdrHeadroom);
       if (onSeasonLookHook) {
         const target = r;

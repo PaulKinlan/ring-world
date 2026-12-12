@@ -4,6 +4,7 @@
 import { LIGHT_BLOCK_FLOATS, type LightSample } from '@arcward/core';
 import { clamp, datan2, dcos, dsin, dsqrt } from '@arcward/detmath';
 import { sampleArtificialLightMirror } from '../artificial/artificial-mirror.ts';
+import { sampleCylinderSourcesBlock } from '../cylinder-sources/frame-light.ts';
 
 const f32 = Math.fround;
 const LIGHT_TWO_PI = f32(6.283185307179586);
@@ -116,6 +117,9 @@ export function sampleLightMirror(
     target.skyLight = skyLight;
     return target;
   }
+
+  // A closed cylinder's own sources (kind == 3): the nearest landing patch, as the WGSL branch.
+  if (kind > 2.5) return sampleCylinderSourcesBlock(light, sNorm, target);
 
   // Scheme C: artificial light (kind == 2, axis-line and track-sun)
   return sampleArtificialLightMirror(light, sNorm, uNorm, target);

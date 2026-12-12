@@ -23,6 +23,7 @@ describe('weather-terminator render config (#1106 PR 2/2)', () => {
       0,
       12,
       dawnT,
+      false,
       0,
       createTerminatorVisualState(),
     );
@@ -32,6 +33,7 @@ describe('weather-terminator render config (#1106 PR 2/2)', () => {
       0,
       12,
       duskT,
+      false,
       0,
       createTerminatorVisualState(),
     );
@@ -41,6 +43,7 @@ describe('weather-terminator render config (#1106 PR 2/2)', () => {
       0,
       12,
       noonT,
+      false,
       0,
       createTerminatorVisualState(),
     );
@@ -71,6 +74,7 @@ describe('weather-terminator render config (#1106 PR 2/2)', () => {
       0,
       12,
       dawnT,
+      false,
       0,
       createTerminatorVisualState(),
     );
@@ -98,8 +102,8 @@ describe('weather-terminator render config (#1106 PR 2/2)', () => {
     const seg12S = spec.circumferenceM * (12.5 / 24);
     const dawnT = timeForDayFraction(spec, seg0S, 0.25);
 
-    const seg0 = evaluateTerminatorVisualInto(spec, seg0S, 0, 12, dawnT, 1);
-    const seg12 = evaluateTerminatorVisualInto(spec, seg12S, 0, 12, dawnT, 1);
+    const seg0 = evaluateTerminatorVisualInto(spec, seg0S, 0, 12, dawnT, false, 1);
+    const seg12 = evaluateTerminatorVisualInto(spec, seg12S, 0, 12, dawnT, false, 1);
     expect(seg0.phase).toBe('dawn');
     expect(seg0.mistDensity).toBeGreaterThan(0.2);
     expect(seg12.phase).toBe('none');

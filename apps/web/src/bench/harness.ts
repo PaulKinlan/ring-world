@@ -77,44 +77,62 @@ export function runBench(
       app.setQuality(scene.quality);
 
       const sim = app.sim;
+      const sendPath = () =>
+        sim.send({
+          v: 1,
+          type: 'followPath',
+          keyframes: scene.keyframes.map((k) => ({
+            atS: k.atS,
+            pos: { ...k.pos },
+            look: [k.look[0], k.look[1]],
+          })),
+        });
       const pathDone = new Promise<void>((resolve, reject) => {
         if (ac.signal.aborted) {
           reject(new Error('benchmark stopped'));
           return;
         }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const armTimer = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            ac.signal.removeEventListener('abort', onAbort);
+            offDone();
+            offRing();
+            reject(new Error(`benchmark "${scene.id}" timed out waiting for sim pathDone`));
+          }, durationMs + pathSlackMs);
+        };
         const onAbort = () => {
           clearTimeout(timer);
           offDone();
+          offRing();
           reject(new Error('benchmark stopped'));
         };
-        const timer = setTimeout(() => {
-          ac.signal.removeEventListener('abort', onAbort);
-          offDone();
-          reject(new Error(`benchmark "${scene.id}" timed out waiting for sim pathDone`));
-        }, durationMs + pathSlackMs);
         const offDone = sim.on('pathDone', () => {
           clearTimeout(timer);
           ac.signal.removeEventListener('abort', onAbort);
           offDone();
+          offRing();
           resolve();
         });
+        // A live ring swap (`App.updateRing`, e.g. a habitat controller applying the address's `cylinder=` preset once its flag module has loaded) teleports the sim, which ends the scripted path without `pathDone`. The scene's address names the swapped-in world, so the path restarts there and the samples taken before the swap are dropped.
+        const offRing =
+          app.onRingChange?.(() => {
+            collector.discardSamples();
+            armTimer();
+            sendPath();
+          }) ?? (() => {});
+        armTimer();
         ac.signal.addEventListener('abort', onAbort, { once: true });
         cleanupFns.push(() => {
           clearTimeout(timer);
           ac.signal.removeEventListener('abort', onAbort);
           offDone();
+          offRing();
         });
       });
 
-      sim.send({
-        v: 1,
-        type: 'followPath',
-        keyframes: scene.keyframes.map((k) => ({
-          atS: k.atS,
-          pos: { ...k.pos },
-          look: [k.look[0], k.look[1]],
-        })),
-      });
+      sendPath();
 
       await pathDone;
       throwIfStopped();

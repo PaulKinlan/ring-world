@@ -11,9 +11,11 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   computeShadowSquaresStateInto,
@@ -92,6 +94,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class ShadowSquaresPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'shadow-squares';
   readonly order = SHADOW_SQUARES_PASS_ORDER;
 
@@ -384,7 +394,14 @@ export class ShadowSquaresPass implements RenderPass {
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
-    lightAtInto(ring, camAbsS, camUClamped, lightTimeS, this.#scratchLight);
+    frameLightAtInto(
+      ring,
+      camAbsS,
+      camUClamped,
+      lightTimeS,
+      this.#scratchLight,
+      this.#cylinderSources,
+    );
 
     const state = computeShadowSquaresStateInto(
       this.#scratchState,

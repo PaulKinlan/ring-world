@@ -1,8 +1,9 @@
 // Pure CPU fast-skip gates, dual-habitat Option B cylinder window mask, left-handed Arcward
 // camera basis, and uniform packing for `?flags=cirrus-wisps`.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   CIRRUS_WISPS_MAX_HDR,
@@ -157,6 +158,7 @@ export function packCirrusWispsInto(
   override: CirrusWispsDebugOverride | null,
   scratch: CirrusWispsScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): CirrusWispsPackResult {
   if (!ring || typeof ring !== 'object') {
     return writeCirrusWispsResult(scratch.result, false, 'uninitialized', null, 0, 0, 0, 0);
@@ -201,7 +203,7 @@ export function packCirrusWispsInto(
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const camAbsS = wrapCirrusWispsAbsS(view, ring.circumferenceM);
   const sampleTimeS = effectiveReducedMotion ? 0 : finiteOr(lightTimeS, 0);
-  lightAtInto(ring, camAbsS, view.u, sampleTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, sampleTimeS, scratch.light, cylinderSources);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);

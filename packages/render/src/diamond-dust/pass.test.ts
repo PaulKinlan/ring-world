@@ -201,6 +201,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
       alpineSampler,
       daySun,
       res,
+      false,
     );
     expect(r1.skip).toBe(false);
     expect(r1.reason).toBe('ok');
@@ -223,6 +224,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
       alpineSampler,
       daySun,
       res,
+      false,
     );
     expect(r2.skip).toBe(false);
     expect(r2.cacheHit).toBe(true);
@@ -238,6 +240,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
       alpineSampler,
       daySun,
       res,
+      false,
     );
     expect(rRm.skip).toBe(false);
     expect(scratch.uniforms[0]).toBe(0);
@@ -245,8 +248,17 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
 
     // 3. Warm lowland below snowline -> warm-air skip; high altitude (> 180 m AGL) -> high-altitude skip.
     expect(
-      packDiamondDustInto(scratch, ring, makeView({ h: 55 }), 12.0, false, warmLowland, daySun, res)
-        .reason,
+      packDiamondDustInto(
+        scratch,
+        ring,
+        makeView({ h: 55 }),
+        12.0,
+        false,
+        warmLowland,
+        daySun,
+        res,
+        false,
+      ).reason,
     ).toBe('warm-air');
     expect(
       packDiamondDustInto(
@@ -258,6 +270,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
         alpineSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('high-altitude');
 
@@ -272,6 +285,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
         alpineSampler,
         { sunDir: [0.999, 0, 0.01], sunVisible: 1 },
         res,
+        false,
       ).reason,
     ).toBe('night');
     expect(
@@ -284,6 +298,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
         alpineSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('vacuum');
     expect(
@@ -296,6 +311,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
         alpineSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
 
@@ -322,6 +338,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
       alpineSampler,
       daySun,
       res,
+      false,
     );
     expect(onWin.skip).toBe(true);
     expect(onWin.reason).toBe('warm-air');
@@ -335,6 +352,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
       alpineSampler,
       daySun,
       res,
+      false,
     );
     expect(onLand.skip).toBe(false);
     expect(onLand.crystalCount).toBeGreaterThan(80);
@@ -576,6 +594,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
       alpineSampler,
       daySun,
       res,
+      false,
     );
     expect(extreme.skip).toBe(false);
     expect(extreme.crystalCount).toBeGreaterThan(0);
@@ -584,8 +603,17 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
 
     const wreckedMixed = { ...ring, condition: ' WRECKED ' } as unknown as RingSpec;
     expect(
-      packDiamondDustInto(scratch, wreckedMixed, makeView(), 12, false, alpineSampler, daySun, res)
-        .reason,
+      packDiamondDustInto(
+        scratch,
+        wreckedMixed,
+        makeView(),
+        12,
+        false,
+        alpineSampler,
+        daySun,
+        res,
+        false,
+      ).reason,
     ).toBe('wrecked');
 
     let attempts = 0;
@@ -629,6 +657,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
         alpineSampler,
         daySun,
         res,
+        false,
       );
       expect(rWarmBiome.skip, gen).toBe(true);
       expect(rWarmBiome.reason, gen).toBe('warm-air');
