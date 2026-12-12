@@ -10,7 +10,9 @@ import { startTestWorker, type TestWorker } from './test/worker.ts';
 let dev: TestWorker;
 let prod: TestWorker;
 beforeAll(async () => {
-  [dev, prod] = await Promise.all([startTestWorker(), startTestWorker({ ENV: 'prod' })]);
+  // Start dev and prod workerd instances sequentially to avoid parallel Wrangler/esbuild spikes (#5475).
+  dev = await startTestWorker();
+  prod = await startTestWorker({ ENV: 'prod' });
   const post = (path: string, body: unknown, type = 'application/json') =>
     dev.fetch(path, {
       method: 'POST',
