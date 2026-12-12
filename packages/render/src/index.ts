@@ -148,6 +148,7 @@ export { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from './frame/targets.ts';
 export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
+export { type GroveChange, GroveStore, renderGroves } from './groves/index.ts';
 export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';
 export {
   HULL_OUTSIDE_ATMOSPHERE_PASSES,
