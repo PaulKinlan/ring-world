@@ -95,7 +95,7 @@ export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
     id: 'oneill-showcase',
     label: "O'Neill Showcase",
     summary:
-      'Complete O’Neill Island Three living-cylinder expedition: 3+3 windows, Living Explore spectacles, interior Scenic Tour, autopilot, World Lab, Field Guide & mini-map.',
+      'Complete O’Neill Closed Cylinder living-habitat expedition: 3+3 windows, Living Explore spectacles, interior Scenic Tour, autopilot, World Lab, Field Guide & mini-map.',
     flags: [
       'oneill-cylinder',
       'living-explore',
@@ -198,7 +198,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'living-explore':
     'Flagship Living Explore v5 bundle: 30+ zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
   'world-lab':
-    'World Lab v8 switcher for Open Rings, Island Three, Deep Cylinder habitats, 26+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
+    'World Lab v8 switcher for Open Rings, Closed Cylinders, Deep Cylinders, 26+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
   'oneill-cylinder':
     'Closed O’Neill habitat cylinder end-caps, Option B 3+3 window bands, axial microgravity & mirrored solar vistas.',
   'habitat-telemetry':

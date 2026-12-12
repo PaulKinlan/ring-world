@@ -21,7 +21,7 @@ function camelToKebab(raw: string): string {
 export const CURATED_RING_KEYS: ReadonlySet<string> = Object.freeze(
   new Set<string>([
     'amber-hollow',
-    ...Object.keys(cylinderPresets).map(camelToKebab),
+    ...Object.getOwnPropertyNames(cylinderPresets).map(camelToKebab),
     ...Object.keys(presets).map((k) => k.trim().toLowerCase()),
   ]),
 );

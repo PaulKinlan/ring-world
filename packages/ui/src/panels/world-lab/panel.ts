@@ -831,7 +831,7 @@ const panel: Panel = {
 
     const syncControls = () => {
       if (subEl) {
-        subEl.textContent = `Switch between Open Rings, Island Three, Deep Cylinder habitats, and ${generators.length} pluggable worldgen profiles.`;
+        subEl.textContent = `Switch between Open Rings, Closed Cylinders, Deep Cylinders, and ${generators.length} pluggable worldgen profiles.`;
       }
       for (const [id, btn] of presetButtons) {
         setAttr(btn, 'aria-pressed', String(selection.preset === id));
@@ -884,7 +884,7 @@ const panel: Panel = {
       if (bandNoteEl) {
         bandNoteEl.textContent = isCaps
           ? 'Switch between continuous landscape (Option A) and alternating land/window bands (Option B).'
-          : 'Select Island Three or Deep Cylinder (closed end caps) to toggle cylinder window bands.';
+          : 'Select Closed Cylinder or Deep Cylinder (closed end caps) to toggle cylinder window bands.';
       }
       if (genSelect) {
         if (genSelect.value !== selection.generator) {
@@ -1278,11 +1278,11 @@ const panel: Panel = {
           if (destroyed || selection.ends !== 'caps') return;
           const nextGen = opt.bands === 6 ? 'oneill-banded-v1' : 'oneill-habitat-v1';
           const nextPreset: WorldLabPresetId =
-            selection.preset === 'rama'
-              ? 'rama'
+            selection.preset === 'deep-cylinder'
+              ? 'deep-cylinder'
               : opt.bands === 6
-                ? 'island-three-banded'
-                : 'island-three';
+                ? 'banded-cylinder'
+                : 'closed-cylinder';
           selection = { ...selection, preset: nextPreset, bands: opt.bands, generator: nextGen };
           populateGeneratorOptions();
           syncControls();
@@ -1307,11 +1307,11 @@ const panel: Panel = {
         const nextPreset: WorldLabPresetId =
           nextEnds === 'rim'
             ? 'open-ring'
-            : selection.preset === 'rama'
-              ? 'rama'
+            : selection.preset === 'deep-cylinder'
+              ? 'deep-cylinder'
               : nextBands === 6
-                ? 'island-three-banded'
-                : 'island-three';
+                ? 'banded-cylinder'
+                : 'closed-cylinder';
         selection = {
           preset: nextPreset,
           ends: nextEnds,
@@ -1474,7 +1474,7 @@ const panel: Panel = {
       subEl = h(
         'p',
         { class: 'aw-worldlab-sub' },
-        `Switch between Open Rings, Island Three, Deep Cylinder habitats, and ${generators.length} pluggable worldgen profiles.`,
+        `Switch between Open Rings, Closed Cylinders, Deep Cylinders, and ${generators.length} pluggable worldgen profiles.`,
       ) as HTMLParagraphElement;
 
       const dlg = h(

@@ -10,6 +10,7 @@ import {
   MAX_WORLD_LAB_GENERATORS,
   normalizeWorldLabDetail,
   parseWorldLabSelectionFromHref,
+  presetById,
   rollWorldLabSeed,
   sanitizeWorldSeedSlug,
   WORLD_LAB_DEFAULT_GENERATORS,
@@ -20,36 +21,36 @@ import {
 
 describe('world-lab URL builder, parser, and a11y CSS', () => {
   it('builds shareable URLs preserving /r/ and /w/ paths, quality, hash, and oneill-cylinder flag', () => {
-    // Switching from Open Ring (/r/) -> Island Three Option A
-    const islandA = buildWorldLabUrl(
+    // Switching from Open Ring (/r/) -> Closed Cylinder Option A
+    const closedA = buildWorldLabUrl(
       'https://arcward.app/r/solace-band/ko-ra?q=high&flags=world-lab#v1',
       {
-        preset: 'island-three',
+        preset: 'closed-cylinder',
         ends: 'caps',
         bands: 1,
         generator: 'oneill-habitat-v1',
       },
     );
-    expect(islandA).toBe(
+    expect(closedA).toBe(
       '/r/solace-band?q=high&ends=caps&bands=1&gen=oneill-habitat-v1&radius=3200&width=32000&flags=world-lab%2Coneill-cylinder#v1',
     );
 
-    // Switching /w/ shared world -> Rama Option B (bands=6, oneill-banded-v1)
-    const ramaB = buildWorldLabUrl(
+    // Switching /w/ shared world -> Deep Cylinder Option B (bands=6, oneill-banded-v1)
+    const deepB = buildWorldLabUrl(
       'https://arcward.app/w/amber-hollow?flags=world-lab,no-oneill-cylinder',
       {
-        preset: 'rama',
+        preset: 'deep-cylinder',
         ends: 'caps',
         bands: 6,
         generator: 'oneill-banded-v1',
       },
     );
-    expect(ramaB).toBe(
+    expect(deepB).toBe(
       '/w/amber-hollow?ends=caps&bands=6&gen=oneill-banded-v1&radius=8000&width=50000&flags=world-lab%2Coneill-cylinder',
     );
 
     // Switching back to Open Ring strips cylinder params & oneill-cylinder flag cleanly
-    const backToRing = buildWorldLabUrl(`https://arcward.app${ramaB}`, {
+    const backToRing = buildWorldLabUrl(`https://arcward.app${deepB}`, {
       preset: 'open-ring',
       ends: 'rim',
       bands: 1,
@@ -64,7 +65,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
         'https://arcward.app/r/amber?ends=caps&bands=6&gen=oneill-banded-v1&radius=8000&width=50000',
       ),
     ).toEqual({
-      preset: 'rama',
+      preset: 'deep-cylinder',
       ends: 'caps',
       bands: 6,
       generator: 'oneill-banded-v1',
@@ -77,13 +78,17 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'ring-v1',
     });
 
-    // Island Three Banded (3+3 windows) round-trip + all 4 presets, 26 showcase cards, 6 category filters & 26 generators
+    // Banded Cylinder (3+3 windows) round-trip + all 4 presets, 26 showcase cards, 6 category filters & 26 generators
     expect(WORLD_LAB_PRESETS.map((p) => p.id)).toEqual([
       'open-ring',
-      'island-three',
-      'island-three-banded',
-      'rama',
+      'closed-cylinder',
+      'banded-cylinder',
+      'deep-cylinder',
     ]);
+    // Legacy preset aliases resolve cleanly to neutral canonical presets.
+    expect(presetById('island-three').id).toBe('closed-cylinder');
+    expect(presetById('island-three-banded').id).toBe('banded-cylinder');
+    expect(presetById('rama').id).toBe('deep-cylinder');
     expect(WORLD_LAB_DEFAULT_GENERATORS.length).toBeGreaterThanOrEqual(26);
     expect(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.id)).toEqual(
       expect.arrayContaining([
@@ -143,8 +148,8 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(filterWorldLabShowcaseCards('all')).toHaveLength(WORLD_LAB_SHOWCASE_CARDS.length);
     expect(filterWorldLabShowcaseCards('habitats').map((c) => c.id)).toEqual([
       'classic-ringworld',
-      'island-three-banded',
-      'rama-interior',
+      'banded-cylinder',
+      'deep-cylinder-interior',
     ]);
     expect(filterWorldLabShowcaseCards('oceans-ice').map((c) => c.id)).toEqual([
       'volcanic-archipelago',
@@ -316,7 +321,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
 
     // Launch with Living Explore appends `living-explore` alongside `world-lab` & `oneill-cylinder`
     const livingBandedUrl = buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {
-      preset: 'island-three-banded',
+      preset: 'banded-cylinder',
       ends: 'caps',
       bands: 6,
       generator: 'oneill-banded-v1',
@@ -336,7 +341,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     ).toBe('/r/amber?gen=alpine-fjord-v1&flags=world-lab');
 
     const bandedUrl = buildWorldLabUrl('https://arcward.app/r/amber?flags=world-lab', {
-      preset: 'island-three-banded',
+      preset: 'banded-cylinder',
       ends: 'caps',
       bands: 6,
       generator: 'oneill-banded-v1',
@@ -345,7 +350,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       '/r/amber?ends=caps&bands=6&gen=oneill-banded-v1&radius=3200&width=32000&flags=world-lab%2Coneill-cylinder',
     );
     expect(parseWorldLabSelectionFromHref(`https://arcward.app${bandedUrl}`)).toEqual({
-      preset: 'island-three-banded',
+      preset: 'banded-cylinder',
       ends: 'caps',
       bands: 6,
       generator: 'oneill-banded-v1',
@@ -378,7 +383,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     });
     expect(norm.active).toBe(true);
     expect(norm.selection).toEqual({
-      preset: 'island-three',
+      preset: 'closed-cylinder',
       ends: 'caps',
       bands: 6,
       generator: 'custom-gen-2',
@@ -398,38 +403,38 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       }),
     ).toBeNull();
 
-    const island = computeCylinderPhysicsReadout({
-      preset: 'island-three-banded',
+    const banded = computeCylinderPhysicsReadout({
+      preset: 'banded-cylinder',
       ends: 'caps',
       bands: 6,
       generator: 'oneill-banded-v1',
     });
-    expect(island).not.toBeNull();
-    expect(island?.gravityG).toBeCloseTo(1.0, 5);
-    expect(island?.diameterM).toBe(6_400);
-    expect(island?.zeroGAltitudeM).toBe(3_200);
-    expect(island?.rimSpinMps).toBeCloseTo(Math.sqrt(9.80665 * 3_200), 3);
-    expect(island?.rotationS).toBeCloseTo((2 * Math.PI * 3_200) / (island?.rimSpinMps ?? 1), 3);
+    expect(banded).not.toBeNull();
+    expect(banded?.gravityG).toBeCloseTo(1.0, 5);
+    expect(banded?.diameterM).toBe(6_400);
+    expect(banded?.zeroGAltitudeM).toBe(3_200);
+    expect(banded?.rimSpinMps).toBeCloseTo(Math.sqrt(9.80665 * 3_200), 3);
+    expect(banded?.rotationS).toBeCloseTo((2 * Math.PI * 3_200) / (banded?.rimSpinMps ?? 1), 3);
 
-    if (!island) throw new Error('expected cylinder physics readout');
-    const fmt = formatCylinderPhysicsReadout(island);
+    if (!banded) throw new Error('expected cylinder physics readout');
+    const fmt = formatCylinderPhysicsReadout(banded);
     expect(fmt.gravity).toBe('1.00 g');
     expect(fmt.diameter).toBe('6.4 km');
     expect(fmt.zeroGAltitude).toBe('3.20 km');
 
-    const rama = computeCylinderPhysicsReadout({
-      preset: 'rama',
+    const deep = computeCylinderPhysicsReadout({
+      preset: 'deep-cylinder',
       ends: 'caps',
       bands: 1,
       generator: 'oneill-habitat-v1',
     });
-    expect(rama?.gravityG).toBeCloseTo(0.7, 5);
-    expect(rama?.diameterM).toBe(16_000);
-    expect(rama?.zeroGAltitudeM).toBe(8_000);
+    expect(deep?.gravityG).toBeCloseTo(0.7, 5);
+    expect(deep?.diameterM).toBe(16_000);
+    expect(deep?.zeroGAltitudeM).toBe(8_000);
 
     // Matching live RingSpec physics overrides preset approximations.
     const live = computeCylinderPhysicsReadout(
-      { preset: 'island-three', ends: 'caps', bands: 1, generator: 'oneill-habitat-v1' },
+      { preset: 'closed-cylinder', ends: 'caps', bands: 1, generator: 'oneill-habitat-v1' },
       {
         ends: 'caps',
         radiusM: 3_259.5,
@@ -485,7 +490,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       active: true,
       open: true,
       currentHref: '/r/proto',
-      selection: { preset: 'rama', ends: 'caps', bands: 6, generator: 'oneill-banded-v1' },
+      selection: { preset: 'deep-cylinder', ends: 'caps', bands: 6, generator: 'oneill-banded-v1' },
       generators: [{ id: 'proto-gen', label: 'Proto' }],
       specPhysics: { ends: 'caps', radiusM: 3200, widthM: 32000, gravityG: 1 },
     });
