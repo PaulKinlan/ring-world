@@ -22,5 +22,6 @@ Wired opt-in next-gen GPU plumbing (`#5520` `HiZPyramid` and `#5536` TAAU `react
 
 ## Verification
 
-- **Part-1 off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`):** pending below.
-- **Part-2 Metal 3 WebGPU verification (`[chromium-slot]`):** queued after Part-1.
+- **Part-1 off-GPU check (`10d151b9f`):** `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `56 s` (`21/21` repo checks in `7.3 s`; `7/7` uncached Turbo tasks: `@arcward/render` `1270` lint / `334/334` files `2408/2408` Node tests, `@arcward/web` `1415` lint / `378/378` files `2320/2320` Node tests + `build`, `bundle-budget: passed`).
+- **Metal 3 WebGPU targeted verification (`[chromium-slot]`):** `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/frame/nextgen-hooks.browser.test.ts src/frame/hifi.browser.test.ts src/frame/renderer.browser.test.ts` passed **`3/3` files (`14/14` tests) in `1.51 s`** (`nextgen-hooks.browser.test.ts` `1/1` in `82 ms`: `256x128` -> `mip0 128x64 mipCount 8` -> `resize(320, 160, 1)` -> `mip0 160x80 mipCount 8` -> runtime disable cleans `ctx.hizPyramid`/`ctx.reactiveView`/`ResolvePass`/`PostPass` with `popErrorScope() === null` and `0` GPU errors; `renderer.browser.test.ts` `9/9`; `hifi.browser.test.ts` `4/4`).
+- **Part-2 full uncached strict check (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`):** run on final commit and recorded in PR comment.

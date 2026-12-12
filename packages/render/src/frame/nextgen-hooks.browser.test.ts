@@ -89,6 +89,7 @@ describe('Renderer opt-in NextGenFramePlumbing (WebGPU, #5376, #5374)', () => {
 
     const gpuErrors: string[] = [];
     const seenHiZ: Array<{ mip0W: number; mip0H: number; mipCount: number } | null> = [];
+    let ctxHiZSeen: HiZPyramidSnapshot | undefined;
     let ctxReactiveSeen: GPUTextureView | undefined;
     let boundReactiveSeen: GPUTextureView | null = null;
 
@@ -110,7 +111,7 @@ describe('Renderer opt-in NextGenFramePlumbing (WebGPU, #5376, #5374)', () => {
       },
       encode(ctx) {
         const ng = ctx as NextGenFrameContext;
-        expect(ng.hizPyramid).toBeDefined();
+        ctxHiZSeen = ng.hizPyramid;
         ctxReactiveSeen = ng.reactiveView;
       },
       destroy() {},
@@ -153,13 +154,15 @@ describe('Renderer opt-in NextGenFramePlumbing (WebGPU, #5376, #5374)', () => {
     // Frame 1: Prepass writes depth=0.5 left / 0.0 right -> HiZ builds half-res mip0 128x64,
     // reactiveMask clears r8unorm view and binds to ResolvePass, PostPass uses rcasSharpness=0.6.
     await captureFrame(renderer);
-    expect(seenHiZ.at(-1)).toEqual({ mip0W: 128, mip0H: 64, mipCount: 7 });
+    expect(ctxHiZSeen).toBeDefined();
+    expect(seenHiZ.at(-1)).toEqual({ mip0W: 128, mip0H: 64, mipCount: 8 });
     expect(ctxReactiveSeen).toBeDefined();
     expect(boundReactiveSeen).toBe(ctxReactiveSeen);
 
     // Dynamic resize updates both HiZPyramid and reactiveView cleanly.
     renderer.resize(320, 160, 1);
     await captureFrame(renderer);
+    expect(ctxHiZSeen).toBeDefined();
     expect(seenHiZ.at(-1)).toEqual({ mip0W: 160, mip0H: 80, mipCount: 8 });
     expect(renderer.nextGen.reactiveView).not.toBeNull();
 
@@ -171,6 +174,8 @@ describe('Renderer opt-in NextGenFramePlumbing (WebGPU, #5376, #5374)', () => {
     expect(boundReactiveSeen).toBeNull();
     expect(postPass.rcasSharpness).toBe(0);
     await captureFrame(renderer);
+    expect(ctxHiZSeen).toBeUndefined();
+    expect(ctxReactiveSeen).toBeUndefined();
 
     const validationErr = await device.popErrorScope();
     expect(validationErr).toBeNull();
