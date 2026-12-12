@@ -33,7 +33,14 @@ function resolveWat2Wasm(): string | null {
   return null;
 }
 
-function validateBinary(moduleName: string, bytes: Uint8Array): void {
+function readWasmBytes(filePath: string): Uint8Array<ArrayBuffer> {
+  const raw = readFileSync(filePath);
+  const out = new Uint8Array(new ArrayBuffer(raw.byteLength));
+  out.set(raw);
+  return out;
+}
+
+function validateBinary(moduleName: string, bytes: Uint8Array<ArrayBuffer>): void {
   if (!WebAssembly.validate(bytes)) {
     throw new Error(`${moduleName}.wasm failed WebAssembly.validate`);
   }
@@ -51,10 +58,14 @@ function validateBinary(moduleName: string, bytes: Uint8Array): void {
   }
 }
 
-function compileWat(wat2wasm: string, moduleName: string, outPath: string): Uint8Array {
+function compileWat(
+  wat2wasm: string,
+  moduleName: string,
+  outPath: string,
+): Uint8Array<ArrayBuffer> {
   const watPath = join(wasmDir, `${moduleName}.wat`);
   execFileSync(wat2wasm, [watPath, '-o', outPath], { stdio: 'inherit' });
-  const bytes = new Uint8Array(readFileSync(outPath));
+  const bytes = readWasmBytes(outPath);
   validateBinary(moduleName, bytes);
   return bytes;
 }
@@ -83,7 +94,7 @@ if (!wat2wasm) {
         console.error(`Missing ${targetWasm}`);
         process.exit(1);
       }
-      const committed = new Uint8Array(readFileSync(targetWasm));
+      const committed = readWasmBytes(targetWasm);
       validateBinary(mod.name, committed);
       entries.push({ exportName: mod.exportName, bytes: committed });
     }
