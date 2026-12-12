@@ -6,6 +6,7 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 
 const flag: FeatureFlag = {
   name: 'sky-living-artefact-signals',
+  defaults: { group: 'world-objects', order: 4 },
   task: 'sky-living-artefact-signals',
   hub: {
     label: 'Living-Artefact Signals',

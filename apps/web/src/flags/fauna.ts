@@ -30,6 +30,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: FAUNA_FLAG,
+  defaults: { group: 'living-ring', order: 0 },
   task: 'web-fauna-flag',
   hub: {
     label: 'Fauna',

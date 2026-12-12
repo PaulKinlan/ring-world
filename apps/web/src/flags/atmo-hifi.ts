@@ -7,6 +7,7 @@ const SUPERSEDED_M1_FLAGS = new Set(['render-sky', 'render-atmosphere']);
 
 const flag: FeatureFlag = {
   name: 'atmo-hifi',
+  defaults: { group: 'm15-hifi', order: 1 },
   task: 'render-atmosphere-hifi',
   hub: {
     label: 'Atmo HiFi',

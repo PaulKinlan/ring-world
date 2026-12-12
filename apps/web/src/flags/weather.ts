@@ -33,6 +33,7 @@ function closePortQuietly(port: MessagePort | null | undefined): void {
 
 const flag: FeatureFlag = {
   name: WEATHER_FLAG,
+  defaults: { group: 'living-ring', order: 2 },
   task: 'worldgen-weather',
   hub: {
     label: 'Weather',

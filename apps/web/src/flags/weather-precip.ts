@@ -9,6 +9,7 @@ export const WEATHER_PRECIP_FLAG = 'weather-precip';
 
 const flag: FeatureFlag = {
   name: WEATHER_PRECIP_FLAG,
+  defaults: { group: 'living-ring', order: 3 },
   task: 'render-weather',
   hub: {
     label: 'Weather Precip',

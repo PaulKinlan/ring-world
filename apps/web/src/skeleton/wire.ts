@@ -16,12 +16,24 @@ import {
   type BareSimPortToken,
 } from './bare-launchers.ts';
 import { attachSkeletonCrashReportTags } from './crash-report.ts';
+import {
+  DEFAULT_FLAGS_BY_GROUP,
+  DEFAULT_GROUP_POLICY,
+  DEFAULT_GROUPS,
+  LIVING_RING_UMBRELLA,
+  SCENERY_UMBRELLA,
+} from './default-flags.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
 import { resolveSceneryLowQualityGateFlags, SCENERY_DEFAULT_FLAGS } from './scenery-defaults.ts';
 import { installStaleChunkRecovery } from './stale-chunk.ts';
 
-export { BARE_ROOT_LAZY_WORKER_FLAGS, SCENERY_DEFAULT_FLAGS };
+export {
+  BARE_ROOT_LAZY_WORKER_FLAGS,
+  LIVING_RING_UMBRELLA,
+  SCENERY_DEFAULT_FLAGS,
+  SCENERY_UMBRELLA,
+};
 
 /**
  * The verified 16-pass M1.5 visual stack (decision `2026-12-08-default-m15-visual-stack`).
@@ -30,53 +42,21 @@ export { BARE_ROOT_LAZY_WORKER_FLAGS, SCENERY_DEFAULT_FLAGS };
  * and falls back cleanly to legacy M1 `render-sky` + `render-atmosphere`; any individual pass
  * can also be disabled with `?flags=no-<flag>` or `?flags=-<flag>`.
  */
-export const M15_HIFI_VISUAL_FLAGS: readonly string[] = [
-  'render-hifi',
-  'atmo-hifi',
-  'surfaces',
-  'render-shadows',
-  'render-water',
-  'render-reflections',
-  'render-trees',
-  'render-ground-cover',
-  'render-clouds',
-  'render-ambient',
-  'micro-life',
-  'render-waterfalls',
-  'overview-skirt',
-  'sky-delighters',
-  'taa',
-  'render-post',
-];
-
-const M15_HIFI_VISUAL_SET = new Set<string>(M15_HIFI_VISUAL_FLAGS);
+export const M15_HIFI_VISUAL_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['m15-hifi'];
 
 /**
  * M3 "The Living Ring", on by default since 2026-12-11 (decision
  * `2026-12-11-flags-on-as-much-as-possible`, issue #4853): wildlife, the seasonal ecology
  * field, weather with rain and snow, plants on the arch, caves and their lighting, and the
  * terminator's dawn and dusk weather. Each has a page file and a render pass, so the names
- * must reach the workers; that is why they are listed here and not `defaultEnabled`.
+ * must reach the workers; that is why each declares a default group in its own file (`defaults`) and is not `defaultEnabled`.
  *
  * Not on where the page starts on low quality (phones, `?q=low`, a remembered lighter
  * choice: `low-start.ts`), because their frame cost has only been measured piecemeal on a
  * real GPU. `?flags=<name>` switches any of them on anywhere; `?flags=no-<name>` off, and
  * `?flags=no-living-ring` switches the whole set off at once.
  */
-export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = [
-  'fauna',
-  'ecology',
-  'weather',
-  'weather-precip',
-  'overview-plants',
-  'underground-caves',
-  'caves-lighting',
-  'terminator-weather',
-  // Seasonal sky migrations and storms tied to the weather field (added 2026-12-11, log
-  // `2026-12-11-migrations-storms-and-class-skies-on-by-default`).
-  'migration-flocks',
-  'weather-coupled',
-];
+export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['living-ring'];
 
 /**
  * M2 things to find and leave in the world, on by default since 2026-12-11 (decisions
@@ -86,13 +66,8 @@ export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = [
  * names must reach the workers. Left off a low-quality start like the living ring;
  * `?flags=no-<name>` switches one off.
  */
-export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] = [
-  'models',
-  'signal-cairns',
-  'echo-stones',
-  'physical-artifacts',
-  'sky-living-artefact-signals',
-];
+export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] =
+  DEFAULT_FLAGS_BY_GROUP['world-objects'];
 
 /**
  * Later-milestone HUD panels & world systems whose resting launchers live inside the right-side
@@ -100,28 +75,11 @@ export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] = [
  * (#5006). Left off on a low-quality start like the living ring and world objects;
  * `?flags=no-<name>` switches any of them off individually.
  */
-export const DOCKED_TOOLS_DEFAULT_FLAGS: readonly string[] = [
-  'transit',
-  'lore-decoder',
-  'gear',
-  'system-space',
-  'a11y-settings',
-];
-
-/** The umbrella opt-out for `SCENERY_DEFAULT_FLAGS`: `?flags=no-scenery`. */
-export const SCENERY_UMBRELLA = 'scenery';
-
-const SCENERY_SET = new Set<string>(SCENERY_DEFAULT_FLAGS);
-
-/** The umbrella opt-out for `LIVING_RING_DEFAULT_FLAGS`: `?flags=no-living-ring`. */
-export const LIVING_RING_UMBRELLA = 'living-ring';
-
-const LIVING_RING_SET = new Set<string>(LIVING_RING_DEFAULT_FLAGS);
-const WORLD_OBJECTS_SET = new Set<string>(WORLD_OBJECTS_DEFAULT_FLAGS);
-const DOCKED_TOOLS_SET = new Set<string>(DOCKED_TOOLS_DEFAULT_FLAGS);
+export const DOCKED_TOOLS_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['docked-tools'];
 
 /**
- * Flags every worker gets by default; `?flags=no-<flag>` or `?flags=-<flag>` turns one off,
+ * Flags every worker gets by default, derived from the flags' own `defaults` and the render-only
+ * entries in `default-flags.ts`; `?flags=no-<flag>` or `?flags=-<flag>` turns one off,
  * and none of them is written into the link. `render-sky` and `render-atmosphere` stay in
  * the list as automatic M1 fallbacks whenever `atmo-hifi` or `render-hifi` is turned off
  * (`atmo-hifi`'s `configure()` strips them when Hillaire atmosphere is active).
@@ -130,37 +88,9 @@ const DOCKED_TOOLS_SET = new Set<string>(DOCKED_TOOLS_DEFAULT_FLAGS);
  * The debug grid, the skeleton's stand-in for the ground, is not a default:
  * `?flags=debug-grid` still draws it.
  */
-export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
-  'render-sky',
-  'render-atmosphere',
-  'render-terrain',
-  ...M15_HIFI_VISUAL_FLAGS,
-  'ui-onboarding-and-privacy',
-  // Each ring class gets its own star colour and air (#287, design decision D1). It only
-  // changes numbers in the ring spec built on the page, so it costs nothing per frame and
-  // stays on at every quality level.
-  'class-atmosphere',
-  // Phone mode (task mobile-shell, #378): installs only on coarse-pointer devices.
-  'mobile-shell',
-  // Checks the pointer itself: only phones and tablets (or ?flags=mobile-quality-tier) change.
-  'mobile-quality-tier',
-  // Phones get around with no flag (task mobile-integration, #476). Touch controls act only
-  // on touch input and show only on touch screens; the phone layout only on a coarse
-  // pointer with a short side under 500 px. Mouse and keyboard laptops are unchanged.
-  'input-touch-and-drag-look',
-  'ui-mobile-layout',
-  // Brisk walk/sprint/coyote-jump game feel (#331, #3718, #4785); listed here so workerFlags,
-  // README.md, and Flag Hub match identically (#5006).
-  'traversal-feel',
-  // M3 (see LIVING_RING_DEFAULT_FLAGS): left out again on a low-quality start.
-  ...LIVING_RING_DEFAULT_FLAGS,
-  // M2 world objects (see WORLD_OBJECTS_DEFAULT_FLAGS): also left out on a low-quality start.
-  ...WORLD_OBJECTS_DEFAULT_FLAGS,
-  // Tool-docked M4-M6 exploration & comfort panels (#5006): also left out on a low-quality start.
-  ...DOCKED_TOOLS_DEFAULT_FLAGS,
-  // Scenery passes (see SCENERY_DEFAULT_FLAGS): also left out on a low-quality start.
-  ...SCENERY_DEFAULT_FLAGS,
-];
+export const SKELETON_DEFAULT_FLAGS: readonly string[] = DEFAULT_GROUPS.filter(
+  (g) => DEFAULT_GROUP_POLICY[g].inSkeletonDefaults,
+).flatMap((g) => DEFAULT_FLAGS_BY_GROUP[g]);
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
 export function isFlagDisabled(requested: ReadonlySet<string>, flag: string): boolean {
@@ -202,20 +132,20 @@ export function resolveSkeletonDefaultFlags(
       out.push(f);
     }
   };
-  // The living ring draws on top of the M1.5 stack, so it goes when that stack goes; it is
-  // also left off a low-quality start and by its own umbrella opt-out.
-  const livingOff =
-    options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, LIVING_RING_UMBRELLA);
-  const sceneryOff =
-    options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, SCENERY_UMBRELLA);
-  for (const f of SKELETON_DEFAULT_FLAGS) {
-    if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
-    if (livingOff && LIVING_RING_SET.has(f)) continue;
-    if (options?.lowStart === true && WORLD_OBJECTS_SET.has(f)) continue;
-    if (options?.lowStart === true && DOCKED_TOOLS_SET.has(f)) continue;
-    if (sceneryOff && SCENERY_SET.has(f)) continue;
-    if (isFlagDisabled(safeReq, f)) continue;
-    add(f);
+  // The living ring and the scenery draw on top of the M1.5 stack, so they go when that stack
+  // goes; a group's policy (`default-flags.ts`) also says whether a low-quality start and its own
+  // umbrella opt-out drop it.
+  const lowStart = options?.lowStart === true;
+  for (const group of DEFAULT_GROUPS) {
+    const policy = DEFAULT_GROUP_POLICY[group];
+    if (!policy.inSkeletonDefaults) continue;
+    if (lowStart && policy.dropOnLowStart) continue;
+    if (hifiDisabled && policy.dropWhenHifiDisabled) continue;
+    if (policy.umbrella !== undefined && isFlagDisabled(safeReq, policy.umbrella)) continue;
+    for (const f of DEFAULT_FLAGS_BY_GROUP[group]) {
+      if (isFlagDisabled(safeReq, f)) continue;
+      add(f);
+    }
   }
   if (hifiRequested) {
     for (const f of M15_HIFI_VISUAL_FLAGS) {
