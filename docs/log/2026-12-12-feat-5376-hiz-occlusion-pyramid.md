@@ -15,8 +15,11 @@ Built a standalone GPU-driven multi-mip conservative `min` Hi-Z occlusion pyrami
   - `packages/render/src/hiz/pyramid.test.ts` (`92` LOC): CPU mip sizing, odd `5x5` border `3x3` non-leakage across every hole coordinate, near-plane / sky / grazing / occluded AABB checks, WGSL snippet validation.
   - `packages/render/src/hiz/pyramid.browser.test.ts` (`336` LOC): real WebGPU GPU vs CPU mip parity across odd (`17x11`) and even (`64x64`) dimensions for both subgroup and `forcePortable` paths, end-to-end `isAabbOccludedByHiZ` compute culling test, and `1920x1080` Metal 3 GPU timestamp budget assertion (`< 0.20 ms`).
 
-## Verification
+## Measurements & Verification
 
+- **Apple Metal 3 WebGPU (`1920x1080`, 10 mips `960x540 -> 1x1`, `subgroups=true`):**
+  - `[hiz-pyramid] 1920x1080 (10 mips, subgroups=true) Metal 3 GPU median=0.0429 ms (budget=0.2000 ms)` (GPU timestamp queries across 5 warm runs after warmup, `4.66×` under budget, zero validation errors).
+  - Exact CPU parity (`reduceMinReversedZCpu`) verified across both odd (`17x11`) and even (`64x64`) dimensions for both `subgroups=true` and `forcePortable: true`, plus `isAabbOccludedByHiZ` GPU compute occlusion verification (`[1, 0, 0, 0]`).
 - `packages/render/src/hiz/pyramid.test.ts`: `4/4` Node tests pass (`3 ms`).
-- `tools/check/src/cli.ts`: `20/20` repo checks/ratchets pass.
-- Full workspace strict off-GPU check & `[chromium-slot]` Metal 3 GPU browser run (`1920x1080` timestamp measurement) pending commit below.
+- `packages/render/src/hiz/pyramid.browser.test.ts`: `2/2` Chromium/Metal 3 tests pass (`41 ms`).
+- `tools/check/src/cli.ts`: `21/21` repo checks/ratchets pass (`wgsl` clean, `dead-code` clean, all `.ts` files `17..431 <= 600` LOC).

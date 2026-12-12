@@ -37,9 +37,9 @@ struct FusedHiZUniforms {
 `;
 
 const FUSED_BODY_SAMPLE = /* wgsl */ `
-  let active = gid.x < params.mip0Width && gid.y < params.mip0Height;
+  let inBounds = gid.x < params.mip0Width && gid.y < params.mip0Height;
   var m0 = 1.0;
-  if (active) {
+  if (inBounds) {
     let base = vec2<i32>(gid.xy * 2u);
     let d00 = textureLoad(depthSrc, base, 0);
     let d10 = textureLoad(depthSrc, base + vec2<i32>(1, 0), 0);

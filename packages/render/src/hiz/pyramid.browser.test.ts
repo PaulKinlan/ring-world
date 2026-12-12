@@ -172,7 +172,7 @@ describe('HiZPyramid WebGPU runtime', () => {
         pyramid.destroy();
         depthTex.destroy();
         const err = await device.popErrorScope();
-        expect(err).toBeNull();
+        expect(err?.message ?? null).toBeNull();
       }
     }
   });
@@ -229,12 +229,12 @@ describe('HiZPyramid WebGPU runtime', () => {
     new Uint32Array(uBytes, 72, 1)[0] = pyramid.mipCount;
     device.queue.writeBuffer(uBuf, 0, uBytes);
 
-    // 0: Left-side (y < 0 -> u < 0.5) behind z=0.5 wall (x=20..22 -> reversed-Z ~0.0125 < 0.5) => OCCLUDED (1)
+    // 0: Left quarter (u ~ 0.21..0.30, strictly clear of u=0.5 wall edge) behind z=0.5 wall => OCCLUDED (1)
     // 1: Right-side (y > 0 -> u >= 0.5) sky z=0.0 => VISIBLE (0)
     // 2: Left-side in front of wall (x=0.3..0.45 -> reversed-Z > 0.55 > 0.5) => VISIBLE (0)
     // 3: Camera-straddling box => VISIBLE (0)
     const boxes = new Float32Array([
-      20, -4, -1, 0, 22, -1, 1, 0, 20, 1, -1, 0, 22, 4, 1, 0, 0.3, -0.2, -0.08, 0, 0.45, -0.05,
+      20, -12, -1, 0, 22, -8, 1, 0, 20, 1, -1, 0, 22, 4, 1, 0, 0.3, -0.2, -0.08, 0, 0.45, -0.05,
       0.08, 0, -1, -1, -1, 0, 2, 1, 1, 0,
     ]);
     const boxBuf = device.createBuffer({
