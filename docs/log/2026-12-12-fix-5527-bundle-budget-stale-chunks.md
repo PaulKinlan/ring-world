@@ -15,4 +15,4 @@
 ## Verification
 
 - `pnpm --filter @arcward/tool-check exec vitest run src/ratchets/ratchets.test.ts`: PASS (`12/12` tests, including `< 250 ms` warm `RepoSnapshot` budget with live `apps/web/dist` present)
-- `TURBO_FORCE=true pnpm check --strict`: pending / recorded in PR receipt below
+- `TURBO_FORCE=true pnpm check --strict`: PASS (`21/21` repo checks, `@arcward/tool-check` lint + typecheck + `20/20` files / `155/155` tests in `5.86 s`, `0` browser tests affected; exact head SHA recorded in PR receipt comment)
