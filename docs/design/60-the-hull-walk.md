@@ -1,6 +1,6 @@
 # 60. The hull walk (idea G10)
 
-Status: **worldgen built (`#4951`); sim built (`#4952`); render/web in progress.** Idea G10 of
+Status: **built behind `?flags=hull-walk` (`#4951`, `#4952`, `#4953`, `#4954`).** Idea G10 of
 `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. Paul asked for every idea to be planned
 and scheduled (`docs/decisions/2026-12-11-all-ideas-planned-and-scheduled.md`). Written by
 Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
@@ -17,6 +17,10 @@ Claude Code (Fable 5.2) on 2026-12-11. When it is built is in
   - Outside a hatch the player walks on worldgen's `hullSurfaceInto` under the exact outward spin gravity (`rotatingFrameAcceleration`, `(omega * r + vS)^2 / r` with `r = R - h`). Magnetic boots hold at walking pace (`2.4 m/s`) on every metal surface; jumping, running, a step over a gap or a glass strip, or spin above the clamp rating lets go (`released` event with the reason).
   - A released body follows the closed-form force-free path read back into the ring frame (checked against RK4 to under a millimetre from `R = 3.2 km` to `1.5e11 m`). HU1 as built: the tether catches at `120 m` or `8 s` (`32 m` / `2.5 s` with reduced motion) and reels the player back to the last hatch passed (`tetherReturn` engaged / arrived).
   - State lives in a `WeakMap<World, ...>`, so the sim costs nothing until `?flags=hull-walk` and a hatch are used.
+- **`render-hull` (`#4953`, `packages/render/src/hull/`):**
+  - `HullPass` (`order: 760`, lazy behind `?flags=hull-walk`) ray-traces the outer deck ribs/plates/scars/radiators/hatches, rim walls, lit far ring, star past the rim walls, and starfield; `packages/render/src/worker.ts` forwards `setHullView` directly to the active `HullPass`.
+- **`web-hull-walk` (`#4954`, `apps/web/src/hull-walk/`, `apps/web/src/flags/web-hull-walk.ts`):**
+  - Airlock hatch cycle (`seal` -> `depressurise`/`repressurise` -> `open`; `3.0 s` standard, `0.9 s` reduced motion), pure-DOM `role="status"` tether indicator, Canvas 2D comfort floor grid & fixed artificial horizon (`z-index: 6`), and live worker wiring over `@arcward/core`'s `hullWalk` / `hullWalkState` / `setHullView` messages (`PR #5192`). Reduced motion (`data-aw-reduced-motion` / `prefers-reduced-motion` / stored override) shortens the fall (`32 m` / `2.5 s` / `1.2 s`) and removes camera roll (`0 rad`).
 
 ## What the player gets
 
