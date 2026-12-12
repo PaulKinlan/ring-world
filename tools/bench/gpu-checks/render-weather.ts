@@ -4,7 +4,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runBenchmarks, runFlashCheck } from '../src/runner.ts';
-import type { BenchScene, GpuCheckSpec, HistSummary } from '../src/types.ts';
+import type { BenchScene, GpuCheckSpec, HistSummary, SceneReport } from '../src/types.ts';
 
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../..');
 
@@ -73,6 +73,23 @@ export const clearFastSkipHero: BenchScene = {
   ],
 };
 
+const flashScenes = [rainStormLaptop, hifiStormFlashHero];
+const flashOptions = {
+  durationS: 4,
+  viewport: { width: 1280, height: 720 },
+  sampleIntervalMs: 100,
+};
+
+function weatherRow(s: SceneReport) {
+  return {
+    scene: s.scene,
+    adapter: s.adapter,
+    errors: s.errors,
+    isSoftwareAdapter: s.isSoftwareAdapter,
+    pass: s.passes['gpu.weather'] ?? null,
+  };
+}
+
 const gpuCheck: GpuCheckSpec = {
   taskId: 'render-weather',
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
@@ -80,6 +97,14 @@ const gpuCheck: GpuCheckSpec = {
     'gpu.weather': HERO_WEATHER_BUDGET_MS,
   },
   scenes: [rainStormLaptop, snowSquallHero, clearFastSkipHero],
+  async validate(reports, checkFlash) {
+    const rows = reports.map(weatherRow);
+    validateWeatherBenchSummary({
+      laptop: rows.slice(0, 1),
+      hero: rows.slice(1),
+      flashPassed: await checkFlash(flashScenes, flashOptions),
+    });
+  },
   screenshots: [
     {
       name: 'small-rain-rim',
@@ -171,30 +196,16 @@ async function runDirectCheck(): Promise<void> {
     viewport: { width: 2560, height: 1440 },
     log: (line) => console.error(`[bench:hero] ${line}`),
   });
-  const flashReport = await runFlashCheck([rainStormLaptop, hifiStormFlashHero], {
+  const flashReport = await runFlashCheck(flashScenes, {
     repoRoot: REPO_ROOT,
     headless,
-    durationS: 4,
-    viewport: { width: 1280, height: 720 },
-    sampleIntervalMs: 100,
+    ...flashOptions,
     log: (line) => console.error(`[flash] ${line}`),
   });
 
   const summary = {
-    laptop: laptopReport.scenes.map((s) => ({
-      scene: s.scene,
-      adapter: s.adapter,
-      errors: s.errors,
-      isSoftwareAdapter: s.isSoftwareAdapter,
-      pass: s.passes['gpu.weather'] ?? null,
-    })),
-    hero: heroReport.scenes.map((s) => ({
-      scene: s.scene,
-      adapter: s.adapter,
-      errors: s.errors,
-      isSoftwareAdapter: s.isSoftwareAdapter,
-      pass: s.passes['gpu.weather'] ?? null,
-    })),
+    laptop: laptopReport.scenes.map(weatherRow),
+    hero: heroReport.scenes.map(weatherRow),
     flashPassed: flashReport.passed,
     flashScenes: flashReport.scenes,
   };

@@ -783,6 +783,17 @@ export async function runGpuCheck(taskId: string, opts: RunOptions): Promise<Gpu
       }
     }
 
+    await spec.validate?.(sceneReports, async (scenes, options) => {
+      const report = await captureFlashCheck(
+        started.browser,
+        baseUrl,
+        scenes,
+        { ...opts, ...options },
+        true,
+      );
+      return report.passed;
+    });
+
     // 2. Full-resolution screenshots
     for (const shot of spec.screenshots ?? []) {
       const vp = shot.viewport ?? { width: 1920, height: 1080 };
@@ -977,6 +988,28 @@ export async function runFlashCheck(
 ): Promise<FlashCheckReport> {
   const repoRoot = opts.repoRoot ?? REPO_ROOT;
   const log = opts.log ?? (() => {});
+  const { browser, server, baseUrl } = await startServerAndBrowser(
+    repoRoot,
+    opts,
+    !opts.direct,
+    log,
+  );
+  try {
+    return await captureFlashCheck(browser, baseUrl, scenes, opts, false);
+  } finally {
+    await browser.close().catch(() => {});
+    await server?.close().catch(() => {});
+  }
+}
+
+async function captureFlashCheck(
+  browser: Browser,
+  baseUrl: string,
+  scenes: readonly BenchScene[],
+  opts: FlashCheckRunOptions,
+  requireHardwareGpu: boolean,
+): Promise<FlashCheckReport> {
+  const log = opts.log ?? (() => {});
   const viewport = opts.viewport ?? { width: 320, height: 180 };
   const sampleIntervalMs =
     opts.sampleIntervalMs !== undefined &&
@@ -985,88 +1018,80 @@ export async function runFlashCheck(
       ? Math.min(opts.sampleIntervalMs, 60_000)
       : 100;
 
-  let server: BenchServer | undefined;
-  let browser: Browser | undefined;
+  const context = await browser.newContext({ viewport });
+  const results: FlashSceneCheckResult[] = [];
   try {
-    const started = await startServerAndBrowser(repoRoot, opts, !opts.direct, log);
-    server = started.server;
-    browser = started.browser;
-    const baseUrl = started.baseUrl;
-    const context = await browser.newContext({ viewport });
-    const results: FlashSceneCheckResult[] = [];
-    try {
-      for (const scene of scenes) {
-        const page = await context.newPage();
-        const pageErrors: string[] = [];
-        page.on('pageerror', (err) => pageErrors.push(err.message));
-        try {
-          const rawDurationS = opts.durationS ?? Math.min(scene.durationS, 4);
-          const durationS = Number.isFinite(rawDurationS) && rawDurationS > 0 ? rawDurationS : 4;
-          await page.addInitScript((cfg: BenchScene) => {
-            (globalThis as { __arcwardBenchConfig?: BenchScene }).__arcwardBenchConfig = cfg;
-          }, scene);
-          const targetUrl = buildRunnerUrl(baseUrl, scene, {
-            ...(opts.direct ? { direct: true } : {}),
-            durationS,
+    for (const scene of scenes) {
+      const page = await context.newPage();
+      const pageErrors: string[] = [];
+      page.on('pageerror', (err) => pageErrors.push(err.message));
+      try {
+        const rawDurationS = opts.durationS ?? Math.min(scene.durationS, 4);
+        const durationS = Number.isFinite(rawDurationS) && rawDurationS > 0 ? rawDurationS : 4;
+        await page.addInitScript((cfg: BenchScene) => {
+          (globalThis as { __arcwardBenchConfig?: BenchScene }).__arcwardBenchConfig = cfg;
+        }, scene);
+        const targetUrl = buildRunnerUrl(baseUrl, scene, {
+          ...(opts.direct ? { direct: true } : {}),
+          durationS,
+        });
+        log(
+          `flash-checking "${scene.id}" (${durationS}s, ${viewport.width}x${viewport.height}) ...`,
+        );
+        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+        await page.waitForFunction(
+          () => Boolean((globalThis as { __arcwardBench?: unknown }).__arcwardBench),
+          undefined,
+          { timeout: 30_000 },
+        );
+        const benchPromise = page.evaluate(async () => {
+          const api = (globalThis as { __arcwardBench?: { promise: Promise<SceneReport> } })
+            .__arcwardBench;
+          if (!api) throw new Error('window.__arcwardBench was not initialised');
+          return api.promise;
+        });
+        let done = false;
+        void benchPromise.then(
+          () => {
+            done = true;
+          },
+          () => {
+            done = true;
+          },
+        );
+        const frames: RgbaFlashFrame[] = [];
+        const tStart = Date.now();
+        const maxCaptureMs = durationS * 1_000 + 2_000;
+        while (!done && Date.now() - tStart < maxCaptureMs) {
+          const shotStartMs = Date.now();
+          const atMs = shotStartMs - tStart;
+          const png = await page.screenshot({
+            type: 'png',
+            animations: 'disabled',
+            timeout: 30_000,
           });
-          log(
-            `flash-checking "${scene.id}" (${durationS}s, ${viewport.width}x${viewport.height}) ...`,
-          );
-          await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-          await page.waitForFunction(
-            () => Boolean((globalThis as { __arcwardBench?: unknown }).__arcwardBench),
-            undefined,
-            { timeout: 30_000 },
-          );
-          const benchPromise = page.evaluate(async () => {
-            const api = (globalThis as { __arcwardBench?: { promise: Promise<SceneReport> } })
-              .__arcwardBench;
-            if (!api) throw new Error('window.__arcwardBench was not initialised');
-            return api.promise;
-          });
-          let done = false;
-          void benchPromise.then(
-            () => {
-              done = true;
-            },
-            () => {
-              done = true;
-            },
-          );
-          const frames: RgbaFlashFrame[] = [];
-          const tStart = Date.now();
-          const maxCaptureMs = durationS * 1_000 + 2_000;
-          while (!done && Date.now() - tStart < maxCaptureMs) {
-            const shotStartMs = Date.now();
-            const atMs = shotStartMs - tStart;
-            const png = await page.screenshot({
-              type: 'png',
-              animations: 'disabled',
-              timeout: 30_000,
-            });
-            const decoded = decodePng(new Uint8Array(png));
-            frames.push({ atMs, width: decoded.width, height: decoded.height, data: decoded.data });
-            const remainingWait = sampleIntervalMs - (Date.now() - shotStartMs);
-            if (!done && remainingWait > 0) {
-              await new Promise((r) => setTimeout(r, remainingWait));
-            }
+          const decoded = decodePng(new Uint8Array(png));
+          frames.push({ atMs, width: decoded.width, height: decoded.height, data: decoded.data });
+          const remainingWait = sampleIntervalMs - (Date.now() - shotStartMs);
+          if (!done && remainingWait > 0) {
+            await new Promise((r) => setTimeout(r, remainingWait));
           }
-          const report = await awaitWithTimeout(
-            benchPromise,
-            benchPromiseTimeoutMs(durationS),
-            `flash-check "${scene.id}"`,
-          );
-          if (pageErrors.length > 0)
-            report.errors.push(...pageErrors.map((e) => `[pageerror] ${e}`));
-          assertHealthySceneReport(report, { label: `flash-check "${scene.id}"` });
-          const analysis = analyzeRgbaFlashFrames(frames);
-          results.push({ scene: scene.id, address: scene.address, ...analysis });
-        } finally {
-          await page.close().catch(() => {});
         }
+        const report = await awaitWithTimeout(
+          benchPromise,
+          benchPromiseTimeoutMs(durationS),
+          `flash-check "${scene.id}"`,
+        );
+        if (pageErrors.length > 0) report.errors.push(...pageErrors.map((e) => `[pageerror] ${e}`));
+        assertHealthySceneReport(report, {
+          requireHardwareGpu,
+          label: `flash-check "${scene.id}"`,
+        });
+        const analysis = analyzeRgbaFlashFrames(frames);
+        results.push({ scene: scene.id, address: scene.address, ...analysis });
+      } finally {
+        await page.close().catch(() => {});
       }
-    } finally {
-      await context.close().catch(() => {});
     }
     return {
       v: 1,
@@ -1075,7 +1100,6 @@ export async function runFlashCheck(
       scenes: results,
     };
   } finally {
-    await browser?.close().catch(() => {});
-    await server?.close().catch(() => {});
+    await context.close().catch(() => {});
   }
 }
