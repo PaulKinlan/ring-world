@@ -11,7 +11,7 @@ staged cleanly in parallel while `PR #5181` (`#4899` `web-world-screen-atlas`) d
 - `pose.ts`:
   - `isCockpitCraft(craft)`: true only when `craft.mounted === true` and `tier === 'flycycle' | 'ship'`.
   - `COCKPIT_PLACEMENT_BY_CRAFT`: distinct per-craft console placement — compact handlebar console
-    for Flycycle (`0.34 m × 0.17 m`, `0.72 m` forward, `0.30 m` down, `+0.32 rad` tilt) and wider
+    for Flycycle (`0.34 m × 0.17 m`, `0.72 m` forward, `0.22 m` down, `+0.24 rad` tilt) and wider
     aerospace glass dash for Ship (`0.56 m × 0.24 m`, `0.96 m` forward, `0.34 m` down, `+0.24 rad` tilt).
   - `computeCockpitPanelPose(spec, viewPos, look, tier)`: anchors the panel in Arcward's `(s, u, h)`
     local frame facing back toward the pilot's eyes.
@@ -63,8 +63,19 @@ staged cleanly in parallel while `PR #5181` (`#4899` `web-world-screen-atlas`) d
   `turnsOn` copy to list the hand-held atlas tablet, station departures boards, and Flycycle/Ship
   cockpit panels.
 
-## Remaining before Ready
+## Live Metal-3 verification & screenshots (Flycycle & Ship)
 
-- On our next `[chromium-slot]` turn: capture and embed real Metal-3 Flycycle & Ship cockpit
-  screenshots in this log, run `cockpit.browser.test.ts` + uncached `TURBO_FORCE=true pnpm check --strict`,
-  and mark `PR #5216` Ready.
+Captured from production `apps/web/dist` served over COOP/COEP in headless Chromium 159 (Apple Metal 3,
+`1280×720`, `/r/amber-hollow?t=0.45&flags=world-screens,craft,no-first-light,no-weather,no-weather-precip`):
+
+- **Flycycle cockpit (`cockpit-flycycle.png`):** `protoSupported: true`, `craft: "flycycle"`,
+  `speed: "13.5 m/s"`, `height: "2 m AGL"`, `heading: "337° NW"`, **`errors: 0`** — amber-bezel
+  HTML-in-canvas handlebar console anchored solidly over the Flycycle nose, showing all 4 cards
+  (`Speed`, `Height`, `Heading`, `Next Waypoint`) matching the Craft HUD verbatim.
+- **Ship cockpit (`cockpit-ship.png`):** `protoSupported: true`, `craft: "ship"`,
+  `speed: "37.7 m/s"`, `height: "9 m AGL"`, `heading: "337° NW"`, **`errors: 0`** — wider cyan-bezel
+  glass dash anchored in front of the Swept Delta Personal Ship matching the Craft HUD verbatim.
+
+![In-world Flycycle cockpit panel](./2026-12-11-feat-4901-world-screen-cockpit/cockpit-flycycle.png)
+
+![In-world Ship cockpit panel](./2026-12-11-feat-4901-world-screen-cockpit/cockpit-ship.png)

@@ -20,8 +20,8 @@ export const COCKPIT_PLACEMENT_BY_CRAFT: Readonly<Record<CockpitCraftTier, Cockp
       widthM: 0.34,
       heightM: 0.17,
       forwardM: 0.72,
-      downM: 0.3,
-      tiltUpRad: 0.32,
+      downM: 0.22,
+      tiltUpRad: 0.24,
     }),
     ship: Object.freeze({
       widthM: 0.56,
