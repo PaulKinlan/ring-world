@@ -1,3 +1,4 @@
+import { maxQueryLength } from './search.ts';
 import { type Args, type InputSchema, validateArgs } from './validate.ts';
 
 export type Surface = 'sidekick' | 'webmcp' | 'remote-mcp';
@@ -79,7 +80,10 @@ export const META_TOOLS = [
     description: 'Find up to five available tools and their input schemas.',
     inputSchema: {
       type: 'object',
-      properties: { query: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 5 } },
+      properties: {
+        query: { type: 'string', maxLength: maxQueryLength },
+        limit: { type: 'integer', minimum: 1, maximum: 5 },
+      },
       required: ['query'],
       additionalProperties: false,
     },

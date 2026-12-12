@@ -47,21 +47,43 @@ const decoded = new WeakMap<Uint8Array, Index>();
 export interface SearchObserver {
   event(name: 'sidekick.search.miss'): void;
 }
-/** Bind the caller’s @arcward/obs recorder once; queries never enter telemetry. */
-export function createToolSearch(obs: SearchObserver) {
-  return (index: Uint8Array, query: string, limit = 5) => findTools(index, query, limit, obs);
+export const maxQueryLength = 256;
+function decode(bytes: Uint8Array): Index {
+  let index = decoded.get(bytes);
+  if (!index) {
+    index = JSON.parse(new TextDecoder().decode(bytes)) as Index;
+    decoded.set(bytes, index);
+  }
+  return index;
 }
+
+/** Decode at load time and bind the caller’s @arcward/obs recorder. */
+export function createToolSearch(bytes: Uint8Array, obs: SearchObserver) {
+  const index = decode(bytes);
+  return (query: string, limit = 5) => lookup(index, query, limit, obs);
+}
+
+/** Reuse the same immutable byte array: a new view incurs a fresh decode. */
 export function findTools(
   bytes: Uint8Array,
   query: string,
   limit = 5,
   obs?: SearchObserver,
 ): CapabilitySummary[] {
-  let index = decoded.get(bytes);
-  if (!index) {
-    index = JSON.parse(new TextDecoder().decode(bytes)) as Index;
-    decoded.set(bytes, index);
-  }
+  if (typeof query !== 'string' || query.length > maxQueryLength) return miss(obs);
+  return lookup(decode(bytes), query, limit, obs);
+}
+function miss(obs?: SearchObserver): CapabilitySummary[] {
+  obs?.event('sidekick.search.miss');
+  return [];
+}
+function lookup(
+  index: Index,
+  query: string,
+  limit: number,
+  obs?: SearchObserver,
+): CapabilitySummary[] {
+  if (typeof query !== 'string' || query.length > maxQueryLength) return miss(obs);
   const scores = new Map<number, number>();
   for (const word of words(query)) {
     if (!Object.hasOwn(index.postings, word)) continue;
@@ -70,7 +92,7 @@ export function findTools(
       scores.set(id, (scores.get(id) ?? 0) + (posting % stride));
     }
   }
-  if (!scores.size) obs?.event('sidekick.search.miss');
+  if (!scores.size) return miss(obs);
   const count = Number.isFinite(limit) ? Math.max(1, Math.min(5, Math.floor(limit))) : 5;
   const results: CapabilitySummary[] = [];
   for (const [id] of [...scores].sort(([a, x], [b, y]) => y - x || a - b).slice(0, count)) {

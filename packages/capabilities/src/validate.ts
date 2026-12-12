@@ -32,8 +32,19 @@ function ownValue(value: object, key: string, path: string): unknown {
   return field.value;
 }
 
-function clean(schema: Schema | undefined, value: unknown, path: string, depth: number): unknown {
-  if (depth > 64) invalid(path);
+// Absolute limits also apply to open properties (notably use_tool.args). Charge
+// every visit, including repeated references, against one budget for the call.
+const maxWidth = 1024;
+type Budget = { nodes: number; units: number };
+function clean(
+  schema: Schema | undefined,
+  value: unknown,
+  path: string,
+  depth: number,
+  budget: Budget,
+): unknown {
+  budget.nodes--;
+  if (depth > 64 || budget.nodes < 0) invalid(path);
   const kind = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
   if (schema && (schema.type === 'integer' ? !Number.isInteger(value) : schema.type !== kind))
     invalid(path);
@@ -48,14 +59,21 @@ function clean(schema: Schema | undefined, value: unknown, path: string, depth: 
     if (min > max) invalid(path);
     value = Math.min(max, Math.max(min, value));
   } else if (typeof value === 'string') {
+    budget.units -= value.length;
+    if (budget.units < 0) invalid(path);
     if (schema?.minLength !== undefined || schema?.maxLength !== undefined) {
-      const length = Array.from(value).length;
-      if (length < (schema.minLength ?? 0) || length > (schema.maxLength ?? Infinity))
-        invalid(path);
+      let length = 0;
+      for (const _point of value) {
+        length++;
+        if (length > (schema.maxLength ?? Infinity)) invalid(path);
+      }
+      if (length < (schema.minLength ?? 0)) invalid(path);
     }
   } else if (Array.isArray(value)) {
     if (
       schema?.enum ||
+      value.length > maxWidth ||
+      value.length > budget.nodes ||
       value.length < (schema?.minItems ?? 0) ||
       value.length > (schema?.maxItems ?? Infinity)
     )
@@ -63,19 +81,25 @@ function clean(schema: Schema | undefined, value: unknown, path: string, depth: 
     const result: unknown[] = [];
     for (let i = 0; i < value.length; i++) {
       const child = `${path}[${i}]`;
-      result.push(clean(schema?.items, ownValue(value, String(i), child), child, depth + 1));
+      result.push(
+        clean(schema?.items, ownValue(value, String(i), child), child, depth + 1, budget),
+      );
     }
     return result;
   } else if (value !== null && typeof value === 'object') {
     if (schema?.enum) invalid(path);
     const result: Args = Object.create(null);
     const fields = schema?.properties;
-    for (const key of Object.keys(value)) {
+    const keys = Object.keys(value);
+    if (keys.length > maxWidth || keys.length > budget.nodes) invalid(path);
+    for (const key of keys) {
+      budget.units -= key.length;
+      if (key.length > 256 || budget.units < 0) invalid(path);
       if (key === '__proto__' || key === 'prototype' || key === 'constructor') continue;
       const child = `${path}.${key}`;
       const field = fields && Object.hasOwn(fields, key) ? fields[key] : undefined;
       if (!field && schema?.additionalProperties === false) invalid(child);
-      result[key] = clean(field, ownValue(value, key, child), child, depth + 1);
+      result[key] = clean(field, ownValue(value, key, child), child, depth + 1, budget);
     }
     for (const key of schema?.required ?? [])
       if (!Object.hasOwn(result, key)) invalid(`${path}.${key}`);
@@ -87,7 +111,10 @@ function clean(schema: Schema | undefined, value: unknown, path: string, depth: 
 
 export function validateArgs(cap: { readonly input: InputSchema }, raw: unknown): Validation {
   try {
-    return { ok: true, args: clean(cap.input, raw, 'args', 0) as Args };
+    return {
+      ok: true,
+      args: clean(cap.input, raw, 'args', 0, { nodes: 10_000, units: 65_536 }) as Args,
+    };
   } catch (error) {
     return { ok: false, error: error instanceof TypeError ? error.message : 'Invalid arguments' };
   }

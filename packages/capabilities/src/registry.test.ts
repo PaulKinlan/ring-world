@@ -41,6 +41,26 @@ const cap = defineCapability({
 const valid = { mode: 'dig', points: [{ x: 15 }] };
 
 describe('argument validation', () => {
+  it('bounds open use_tool arguments across containers, repeated subtrees and cycles', () => {
+    const use = { input: META_TOOLS[1].inputSchema };
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    let dag: object = {};
+    for (let i = 0; i < 16; i++) dag = { a: dag, b: dag };
+    const wide = Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [i, true]));
+    for (const args of [
+      { values: new Array(1_000_000).fill(0) },
+      wide,
+      dag,
+      cycle,
+      { text: 'a'.repeat(65537) },
+      { rows: Array.from({ length: 100 }, () => Array(101).fill(1)) },
+    ]) {
+      expect(validateArgs(use, { name: 'test', args }).ok).toBe(false);
+    }
+    expect(validateArgs(cap, { ...valid, note: 'a'.repeat(1_000_000) }).ok).toBe(false);
+    expect(validateArgs(cap, { ...valid, note: '🪐🪐' }).ok).toBe(true);
+  });
   it('clamps recursively without mutating the input', () => {
     expect(validateArgs(cap, { ...valid, count: -2 })).toEqual({
       ok: true,
