@@ -25,7 +25,7 @@ The task file says sub-rectangle uploads. Three passes take the overview (`sky`,
 `horizon-skirt`), all through `uploadOverview(band)`, and the sky pass rebuilds its mip chain
 on the CPU per upload. A sub-rectangle path would mean a new method in all three, outside this
 task. Re-uploading the touched band (usually one) on a grove change (on plant, remove, look-ahead
-change, and hourly) is the same path inland water already uses. Follow-up filed for a
+change, and hourly) is the same path inland water already uses. Follow-up #5202 for a
 `patchOverview` method if the hitch shows up on a real GPU.
 
 ## Tests
