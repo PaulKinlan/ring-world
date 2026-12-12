@@ -61,8 +61,8 @@ export async function readBaselineBeforeSave(
   return { path: basePath, report };
 }
 
-async function main(): Promise<void> {
-  const args = parseBenchArgs(process.argv.slice(2));
+export async function main(argv = process.argv.slice(2)): Promise<void> {
+  const args = parseBenchArgs(argv);
   if (args.help) {
     console.log(USAGE);
     return;

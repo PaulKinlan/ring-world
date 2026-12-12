@@ -4,7 +4,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runBenchmarks, runFlashCheck } from '../src/runner.ts';
-import type { BenchScene, GpuCheckSpec, HistSummary } from '../src/types.ts';
+import type { BenchScene, GpuCheckSpec, HistSummary, SceneReport } from '../src/types.ts';
 
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../..');
 
@@ -23,6 +23,7 @@ export const rainStormLaptop: BenchScene = {
     'Active rain squall (storm-span at ts0=215000, u=188.1 km) with wet ground sheen & WCAG lightning (standalone Metal 3 pass timer, laptop 1080p)',
   address: '/r/storm-span?class=small&t=0.25&alt=40',
   quality: 'low',
+  viewport: { width: 1920, height: 1080 },
   durationS: 3,
   // Disable M1.5 coalescing + atmosphere passes so WeatherPass opens its own pass and GpuTimer records gpu.weather.
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
@@ -38,6 +39,7 @@ export const snowSquallHero: BenchScene = {
     'High-elevation snow squall (thunder-ring at ts0=21500, u=153.6 km, 3.2 km) looking across arch (standalone Metal 3 pass timer, hero 1440p)',
   address: '/r/thunder-ring?class=small&t=0.05&alt=3200',
   quality: 'high',
+  viewport: { width: 2560, height: 1440 },
   durationS: 3,
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
   keyframes: [
@@ -65,6 +67,7 @@ export const clearFastSkipHero: BenchScene = {
     'High-altitude >5H fast-skip scene verifying zero GPU precipitation cost (hero 1440p)',
   address: '/r/pale-span?class=great&t=0.50&alt=52000',
   quality: 'high',
+  viewport: { width: 2560, height: 1440 },
   durationS: 3,
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
   keyframes: [
@@ -73,6 +76,23 @@ export const clearFastSkipHero: BenchScene = {
   ],
 };
 
+const flashScenes = [rainStormLaptop, hifiStormFlashHero];
+const flashOptions = {
+  durationS: 4,
+  viewport: { width: 1280, height: 720 },
+  sampleIntervalMs: 100,
+};
+
+function weatherRow(s: SceneReport) {
+  return {
+    scene: s.scene,
+    adapter: s.adapter,
+    errors: s.errors,
+    isSoftwareAdapter: s.isSoftwareAdapter,
+    pass: s.passes['gpu.weather'] ?? null,
+  };
+}
+
 const gpuCheck: GpuCheckSpec = {
   taskId: 'render-weather',
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
@@ -80,6 +100,14 @@ const gpuCheck: GpuCheckSpec = {
     'gpu.weather': HERO_WEATHER_BUDGET_MS,
   },
   scenes: [rainStormLaptop, snowSquallHero, clearFastSkipHero],
+  async validate(reports, checkFlash) {
+    const rows = reports.map(weatherRow);
+    validateWeatherBenchSummary({
+      laptop: rows.slice(0, 1),
+      hero: rows.slice(1),
+      flashPassed: await checkFlash(flashScenes, flashOptions),
+    });
+  },
   screenshots: [
     {
       name: 'small-rain-rim',
@@ -171,30 +199,16 @@ async function runDirectCheck(): Promise<void> {
     viewport: { width: 2560, height: 1440 },
     log: (line) => console.error(`[bench:hero] ${line}`),
   });
-  const flashReport = await runFlashCheck([rainStormLaptop, hifiStormFlashHero], {
+  const flashReport = await runFlashCheck(flashScenes, {
     repoRoot: REPO_ROOT,
     headless,
-    durationS: 4,
-    viewport: { width: 1280, height: 720 },
-    sampleIntervalMs: 100,
+    ...flashOptions,
     log: (line) => console.error(`[flash] ${line}`),
   });
 
   const summary = {
-    laptop: laptopReport.scenes.map((s) => ({
-      scene: s.scene,
-      adapter: s.adapter,
-      errors: s.errors,
-      isSoftwareAdapter: s.isSoftwareAdapter,
-      pass: s.passes['gpu.weather'] ?? null,
-    })),
-    hero: heroReport.scenes.map((s) => ({
-      scene: s.scene,
-      adapter: s.adapter,
-      errors: s.errors,
-      isSoftwareAdapter: s.isSoftwareAdapter,
-      pass: s.passes['gpu.weather'] ?? null,
-    })),
+    laptop: laptopReport.scenes.map(weatherRow),
+    hero: heroReport.scenes.map(weatherRow),
     flashPassed: flashReport.passed,
     flashScenes: flashReport.scenes,
   };
