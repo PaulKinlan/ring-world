@@ -46,10 +46,9 @@
   - Updated bare-`/` assertions and explicit-flag parity tests in `flags/{defer-slice-2c,field-journal,flight-autopilot,ring-minimap,audio-soundscape}.test.ts`, `flags/audio-soundscape.browser.test.ts`, `skeleton/bare-launchers.{test,browser.test}.ts`, and `tool-dock/boot.test.ts`.
   - Added `apps/web/src/skeleton/minimal-hud.browser.test.ts` covering `1440×900` + `390×844` zero-overlap/zero-duplicate layout, Tools/Options in-page opens, and explicit `?flags=...` restoration.
 
-## Checks (Slice 1, off-GPU)
-- `node tools/check/src/exports-cli.ts --write --mode public --pkg packages/ui` — clean
-- `pnpm --filter @arcward/ui typecheck` (`tsc --noEmit -p tsconfig.json`) — passed
-- `pnpm --filter @arcward/ui test:node` (`vitest run --project node`) — `70` files / `343` tests passed
-- `pnpm --filter @arcward/ui lint` (`biome check .`) — passed (`289` files, 0 errors)
-- `node --experimental-strip-types tools/check/src/cli.ts --browser=none` — `19/19` repo checks passed
-- *Browser tests (`chromium-isolated`) & full `pnpm check` will run once `[chromium-slot]` is available after Slice 2.*
+## Checks (Slice 1 + Slice 2, off-GPU on `9c278d8f8`)
+- `TURBO_FORCE=true pnpm check --strict --browser=none` — `pnpm check passed on 9c278d8f8 in 20 s` (`7/7` Turbo tasks, `0` cached):
+  - `node --experimental-strip-types tools/check/src/cli.ts --browser=none` — `repo checks passed` (`19/19` in `2.9 s`)
+  - `@arcward/ui` `lint` (`biome check .`, `289` files, 0 errors), `typecheck` (`tsc --noEmit`), `test:node` (`vitest run --project node` — `70` files / `343` tests passed)
+  - `@arcward/web` `lint` (`biome check .`, `1323` files, 0 warnings/errors), `typecheck`, `vite build`, `test:node` (`vitest run --project node` — `353` files / `2144` tests passed in `14.12s`)
+- *Browser tests (`chromium-isolated`), Playwright screenshots on bare `/`, and full uncached `pnpm check --strict` will run once `[chromium-slot]` is available.*
