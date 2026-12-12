@@ -17,7 +17,14 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
-import { createFaunaPackScratch, packFaunaBatchInto } from './batch.ts';
+import {
+  createFaunaPackScratch,
+  FAUNA_LOD_COUNT,
+  FAUNA_LOD_DISTANCES_M,
+  type FaunaLodLevel,
+  packFaunaBatchInto,
+  partitionFaunaInstancesByLod,
+} from './batch.ts';
 import faunaBodyWgsl from './fauna.wgsl?raw';
 import { buildAllFaunaMeshes } from './meshes.ts';
 import {
@@ -28,6 +35,8 @@ import {
   FAUNA_PASS_ORDER,
   FAUNA_PLAN_COUNT,
   FAUNA_VERTEX_BYTES,
+  FAUNA_VERTEX_FLOATS,
+  type FaunaMeshAtlas,
   type FaunaMeshRange,
   type FaunaPassStats,
   type FaunaRenderBatch,
@@ -73,6 +82,19 @@ export const FAUNA_SHADER_WGSL = buildFaunaShaderWgsl(false);
 /** Hardware `shader-f16` WGSL shader variant exported for inspection and unit tests. */
 export const FAUNA_SHADER_F16_WGSL = buildFaunaShaderWgsl(true);
 
+/** Optional per-plan GLB mesh override matching `#5230` (`fauna-glb-override-pipeline`). */
+export interface FaunaPlanOverrideMesh {
+  readonly vertices: Float32Array;
+  readonly indices: Uint32Array;
+  readonly lodRanges: readonly [FaunaMeshRange, FaunaMeshRange, FaunaMeshRange];
+}
+
+interface UploadedPlanOverride {
+  readonly vertexBuffer: GPUBuffer;
+  readonly indexBuffer: GPUBuffer;
+  readonly lodRanges: readonly [FaunaMeshRange, FaunaMeshRange, FaunaMeshRange];
+}
+
 /** Optional constructor settings for `FaunaPass`. */
 export interface FaunaPassOptions {
   /** Initial `prefers-reduced-motion` state freezing locomotion and bioluminescent pulse. */
@@ -80,6 +102,62 @@ export interface FaunaPassOptions {
 }
 
 const FAUNA_PARAMS_BYTES = 16;
+/** Contact shadow fade-out distance (metres) for grounded & low-hovering fauna. */
+export const FAUNA_CONTACT_SHADOW_DIST_M = 85;
+/** Body plans that cast grounded contact AO discs (`0` grazer, `3` burrower, `4` construct). */
+export const FAUNA_CONTACT_SHADOW_PLANS = [0, 3, 4] as const;
+
+const FAUNA_V2_VERTEX_FLOATS = 12;
+const FAUNA_V2_VERTEX_BYTES = FAUNA_V2_VERTEX_FLOATS * 4;
+
+type FaunaAtlasWithOptionalLods = FaunaMeshAtlas & {
+  readonly lodRanges?: readonly (readonly FaunaMeshRange[])[];
+};
+
+/**
+ * Temporary bridge while staged ahead of `#5228` (`FAUNA_VERTEX_FLOATS: 8 -> 12`).
+ * Once `#5228` lands with 12-float vertices (`FAUNA_VERTEX_BYTES === 48`), returns `atlas.vertices`
+ * directly with zero allocation.
+ */
+function resolveAtlasVerticesV2(atlas: FaunaMeshAtlas): Float32Array<ArrayBuffer> {
+  if (FAUNA_VERTEX_BYTES >= FAUNA_V2_VERTEX_BYTES) {
+    return atlas.vertices as Float32Array<ArrayBuffer>;
+  }
+  const src = atlas.vertices;
+  const vCount = Math.floor(src.length / FAUNA_VERTEX_FLOATS);
+  const dst = new Float32Array(vCount * FAUNA_V2_VERTEX_FLOATS);
+  for (let i = 0; i < vCount; i++) {
+    const sb = i * FAUNA_VERTEX_FLOATS;
+    const db = i * FAUNA_V2_VERTEX_FLOATS;
+    const x = src[sb + 0] ?? 0;
+    const y = src[sb + 1] ?? 0;
+    const z = src[sb + 2] ?? 0;
+    const tone = src[sb + 3] ?? 0;
+    dst[db + 0] = x;
+    dst[db + 1] = y;
+    dst[db + 2] = z;
+    dst[db + 3] = tone;
+    dst[db + 4] = src[sb + 4] ?? 0;
+    dst[db + 5] = src[sb + 5] ?? 0;
+    dst[db + 6] = src[sb + 6] ?? 1;
+    dst[db + 7] = src[sb + 7] ?? 0;
+    // Synthesized body UV, soft vertical AO, and default materialId until #5228 supplies native attributes.
+    dst[db + 8] = Math.min(1, Math.max(0, x + 0.5));
+    dst[db + 9] = Math.min(1, Math.max(0, y + 0.5));
+    dst[db + 10] = Math.min(1, Math.max(0.45, 0.55 + z * 0.6));
+    dst[db + 11] = tone > 0.72 ? 2 : 0;
+  }
+  return dst as Float32Array<ArrayBuffer>;
+}
+
+function resolveAtlasLodRanges(
+  atlas: FaunaAtlasWithOptionalLods,
+): readonly (readonly FaunaMeshRange[])[] {
+  if (Array.isArray(atlas.lodRanges) && atlas.lodRanges.length === FAUNA_PLAN_COUNT) {
+    return atlas.lodRanges;
+  }
+  return atlas.ranges.map((r) => [r, r, r] as const);
+}
 
 // Spec-defined WebGPU bitflag fallbacks for headless Node runtimes without browser globals.
 const GPU_SHADER_STAGE_VERTEX = 0x1;
@@ -143,12 +221,16 @@ export class FaunaPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #shadowPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #meshRanges: readonly FaunaMeshRange[] = [];
+  #lodRanges: readonly (readonly FaunaMeshRange[])[] = [];
+  readonly #pendingOverrides = new Map<number, FaunaPlanOverrideMesh>();
+  readonly #gpuOverrides = new Map<number, UploadedPlanOverride>();
 
   #shadows: ShadowResources | null = null;
   #ambient: AmbientResources | null = null;
@@ -159,10 +241,12 @@ export class FaunaPass implements RenderPass {
   #reducedMotion = false;
   #usingF16 = false;
   #drawDistanceM = FAUNA_DRAW_DISTANCE_M;
+  #forcedLod: FaunaLodLevel | null = null;
+  #contactShadowsEnabled = true;
 
   // Pre-allocated CPU scratch (zero heap allocations in encode()).
   readonly #scratch = createFaunaPackScratch(MAX_VISIBLE_FAUNA);
-  readonly #instanceU32 = new Uint32Array(this.#scratch.outInstances.buffer);
+  readonly #instanceU32 = new Uint32Array(this.#scratch.lodInstances.buffer);
   readonly #uploadedInstanceU32 = new Uint32Array(MAX_VISIBLE_FAUNA * FAUNA_INSTANCE_FLOATS);
   #uploadedInstanceCount = -1;
   readonly #paramsData = new Float32Array(4);
@@ -220,6 +304,72 @@ export class FaunaPass implements RenderPass {
     }
   }
 
+  /** Optional LOD override (`0 | 1 | 2`, or `null` for automatic distance selection: `<35 m / 35–90 m / >90 m`). */
+  setForcedLod(lod: FaunaLodLevel | null): void {
+    this.#forcedLod = lod === 0 || lod === 1 || lod === 2 ? lod : null;
+  }
+
+  get forcedLod(): FaunaLodLevel | null {
+    return this.#forcedLod;
+  }
+
+  /** Toggles grounded contact shadow / ground AO discs beneath grounded & low-hovering fauna. */
+  setContactShadowsEnabled(enabled: boolean): void {
+    this.#contactShadowsEnabled = Boolean(enabled);
+  }
+
+  get contactShadowsEnabled(): boolean {
+    return this.#contactShadowsEnabled;
+  }
+
+  /**
+   * Registers or clears a runtime `.glb` mesh override (`#5230`) for `planId` (`0..4`).
+   * Safe to call before or after `init()`; `null` restores the procedural v2 mesh cleanly.
+   */
+  setPlanOverride(planId: number, override: FaunaPlanOverrideMesh | null): void {
+    if (!Number.isInteger(planId) || planId < 0 || planId >= FAUNA_PLAN_COUNT) return;
+    const prevGpu = this.#gpuOverrides.get(planId);
+    if (prevGpu) {
+      try {
+        prevGpu.vertexBuffer.destroy();
+      } catch {}
+      try {
+        prevGpu.indexBuffer.destroy();
+      } catch {}
+      this.#gpuOverrides.delete(planId);
+    }
+    if (!override) {
+      this.#pendingOverrides.delete(planId);
+      return;
+    }
+    this.#pendingOverrides.set(planId, override);
+    if (this.#device && !this.#destroyed) {
+      this.#uploadPlanOverride(this.#device, planId, override);
+    }
+  }
+
+  #uploadPlanOverride(device: GPUDevice, planId: number, override: FaunaPlanOverrideMesh): void {
+    if (override.vertices.byteLength === 0 || override.indices.byteLength === 0) return;
+    const bufUsage = gpuBufferUsageBits();
+    const vb = device.createBuffer({
+      label: `fauna-override-vb-${planId}`,
+      size: override.vertices.byteLength,
+      usage: bufUsage.VERTEX | bufUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(vb, 0, override.vertices as Float32Array<ArrayBuffer>);
+    const ib = device.createBuffer({
+      label: `fauna-override-ib-${planId}`,
+      size: override.indices.byteLength,
+      usage: bufUsage.INDEX | bufUsage.COPY_DST,
+    });
+    device.queue.writeBuffer(ib, 0, override.indices as Uint32Array<ArrayBuffer>);
+    this.#gpuOverrides.set(planId, {
+      vertexBuffer: vb,
+      indexBuffer: ib,
+      lodRanges: override.lodRanges,
+    });
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
@@ -267,12 +417,14 @@ export class FaunaPass implements RenderPass {
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
 
-      const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+      const compilePipelines = async (
+        useF16: boolean,
+      ): Promise<{ body: GPURenderPipeline; shadow: GPURenderPipeline }> => {
         const module = device.createShaderModule({
           label: 'fauna',
           code: useF16 ? FAUNA_SHADER_F16_WGSL : FAUNA_SHADER_WGSL,
         });
-        const pipelineDesc: GPURenderPipelineDescriptor = {
+        const bodyDesc: GPURenderPipelineDescriptor = {
           label: 'fauna',
           layout: pipelineLayout,
           vertex: {
@@ -280,10 +432,11 @@ export class FaunaPass implements RenderPass {
             entryPoint: 'vsFauna',
             buffers: [
               {
-                arrayStride: FAUNA_VERTEX_BYTES,
+                arrayStride: FAUNA_V2_VERTEX_BYTES,
                 attributes: [
                   { shaderLocation: 0, offset: 0, format: 'float32x4' },
                   { shaderLocation: 1, offset: 16, format: 'float32x4' },
+                  { shaderLocation: 2, offset: 32, format: 'float32x4' },
                 ],
               },
             ],
@@ -304,19 +457,65 @@ export class FaunaPass implements RenderPass {
             frontFace: 'cw',
           },
         };
-        return typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+        const shadowDesc: GPURenderPipelineDescriptor = {
+          label: 'fauna-contact-shadow',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsFaunaShadow',
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsFaunaShadow',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'zero',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                    operation: 'add',
+                  },
+                },
+              },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'none',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          const [body, shadow] = await Promise.all([
+            device.createRenderPipelineAsync(bodyDesc),
+            device.createRenderPipelineAsync(shadowDesc),
+          ]);
+          return { body, shadow };
+        }
+        return {
+          body: device.createRenderPipeline(bodyDesc),
+          shadow: device.createRenderPipeline(shadowDesc),
+        };
       };
 
       let hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      let pipeline: GPURenderPipeline;
+      let compiled: { body: GPURenderPipeline; shadow: GPURenderPipeline };
       try {
-        pipeline = await compilePipeline(hasF16);
+        compiled = await compilePipelines(hasF16);
       } catch (err) {
         if (!hasF16 || this.#destroyed || token !== this.#initToken) throw err;
         hasF16 = false;
-        pipeline = await compilePipeline(false);
+        compiled = await compilePipelines(false);
       }
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -325,12 +524,13 @@ export class FaunaPass implements RenderPass {
         return;
       }
 
+      const vertexData = resolveAtlasVerticesV2(atlas);
       vertexBuffer = device.createBuffer({
         label: 'fauna-vertices',
-        size: atlas.vertices.byteLength,
+        size: vertexData.byteLength,
         usage: bufUsage.VERTEX | bufUsage.COPY_DST,
       });
-      device.queue.writeBuffer(vertexBuffer, 0, atlas.vertices as Float32Array<ArrayBuffer>);
+      device.queue.writeBuffer(vertexBuffer, 0, vertexData);
 
       indexBuffer = device.createBuffer({
         label: 'fauna-indices',
@@ -363,13 +563,18 @@ export class FaunaPass implements RenderPass {
 
       this.#device = device;
       this.#usingF16 = hasF16;
-      this.#pipeline = pipeline;
+      this.#pipeline = compiled.body;
+      this.#shadowPipeline = compiled.shadow;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
       this.#meshRanges = atlas.ranges;
+      this.#lodRanges = resolveAtlasLodRanges(atlas as FaunaAtlasWithOptionalLods);
+      for (const [planId, ov] of this.#pendingOverrides) {
+        this.#uploadPlanOverride(device, planId, ov);
+      }
       this.#shadows = shadows;
       this.#ambient = ambient;
       this.#bindGroup = null;
@@ -479,23 +684,32 @@ export class FaunaPass implements RenderPass {
     );
     if (visible <= 0) return;
 
+    partitionFaunaInstancesByLod(
+      this.#scratch,
+      this.#camPos.h,
+      FAUNA_LOD_DISTANCES_M[0],
+      FAUNA_LOD_DISTANCES_M[1],
+      this.#forcedLod,
+    );
+
     const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     // `#paramsData` is a Float32Array: compare against the f32-rounded values, and freeze
     // `animTime = 0` under `reducedMotion` so stationary frames upload 0 bytes across timeS.
     const animTime = this.#reducedMotion ? 0 : Math.fround(floorMod(timeS, 1024));
     const motionScale = this.#reducedMotion ? 0 : 1;
     const drawDist = Math.fround(this.#drawDistanceM);
+    const shadowDist = Math.fround(FAUNA_CONTACT_SHADOW_DIST_M);
     let uploadedBytes = 0;
     if (
       this.#paramsData[0] !== animTime ||
       this.#paramsData[1] !== motionScale ||
       this.#paramsData[2] !== drawDist ||
-      this.#paramsData[3] !== 0
+      this.#paramsData[3] !== shadowDist
     ) {
       this.#paramsData[0] = animTime;
       this.#paramsData[1] = motionScale;
       this.#paramsData[2] = drawDist;
-      this.#paramsData[3] = 0;
+      this.#paramsData[3] = shadowDist;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
       uploadedBytes += this.#paramsData.byteLength;
     }
@@ -514,7 +728,7 @@ export class FaunaPass implements RenderPass {
       this.#device.queue.writeBuffer(
         this.#instanceBuffer,
         0,
-        this.#scratch.outInstances,
+        this.#scratch.lodInstances,
         0,
         floatCount,
       );
@@ -565,27 +779,63 @@ export class FaunaPass implements RenderPass {
         );
       }
 
-      pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
       pass.setBindGroup(2, this.#ambient.bindGroup);
+
+      // 1. Grounded contact AO / shadow discs beneath grounded (`grazer`, `burrower`) and
+      // low-hovering (`construct`) fauna, drawn before opaque creature bodies so hooves & limbs
+      // sit crisply on top of their own contact shadow.
+      if (this.#contactShadowsEnabled && this.#shadowPipeline && typeof pass.draw === 'function') {
+        pass.setPipeline(this.#shadowPipeline);
+        for (let s = 0; s < FAUNA_CONTACT_SHADOW_PLANS.length; s++) {
+          const planId = FAUNA_CONTACT_SHADOW_PLANS[s] as number;
+          const count = this.#scratch.bucketLens[planId] ?? 0;
+          if (count <= 0) continue;
+          const firstInstance = this.#scratch.bucketOffsets[planId] ?? 0;
+          pass.draw(6, count, 0, firstInstance);
+          draws++;
+        }
+      }
+
+      // 2. Distance-LOD instanced fauna bodies (`LOD0 < 35 m`, `LOD1 35–90 m`, `LOD2 > 90 m`),
+      // swapping transparently to any active per-plan `.glb` override (`#5230`).
+      pass.setPipeline(this.#pipeline);
+      let boundVb: GPUBuffer | null = this.#vertexBuffer;
+      let boundIb: GPUBuffer | null = this.#indexBuffer;
       pass.setVertexBuffer(0, this.#vertexBuffer);
       pass.setIndexBuffer(this.#indexBuffer, 'uint32');
 
       for (let planId = 0; planId < FAUNA_PLAN_COUNT; planId++) {
-        const count = this.#scratch.bucketLens[planId] ?? 0;
-        if (count <= 0) continue;
-        const range = this.#meshRanges[planId];
-        if (!range) continue;
-        const firstInstance = this.#scratch.bucketOffsets[planId] ?? 0;
-        pass.drawIndexed(
-          range.indexCount,
-          count,
-          range.firstIndex,
-          range.baseVertex,
-          firstInstance,
-        );
-        draws++;
+        const override = this.#gpuOverrides.get(planId);
+        const planLods = override ? override.lodRanges : this.#lodRanges[planId];
+        const fallbackRange = override ? override.lodRanges[0] : this.#meshRanges[planId];
+        const targetVb = override ? override.vertexBuffer : this.#vertexBuffer;
+        const targetIb = override ? override.indexBuffer : this.#indexBuffer;
+        const slotBase = planId * FAUNA_LOD_COUNT;
+        for (let lod = 0; lod < FAUNA_LOD_COUNT; lod++) {
+          const count = this.#scratch.lodLens[slotBase + lod] ?? 0;
+          if (count <= 0) continue;
+          const range = planLods?.[lod] ?? fallbackRange;
+          if (!range) continue;
+          if (boundVb !== targetVb) {
+            pass.setVertexBuffer(0, targetVb);
+            boundVb = targetVb;
+          }
+          if (boundIb !== targetIb) {
+            pass.setIndexBuffer(targetIb, 'uint32');
+            boundIb = targetIb;
+          }
+          const firstInstance = this.#scratch.lodOffsets[slotBase + lod] ?? 0;
+          pass.drawIndexed(
+            range.indexCount,
+            count,
+            range.firstIndex,
+            range.baseVertex,
+            firstInstance,
+          );
+          draws++;
+        }
       }
     } finally {
       if (!coalesced) {
@@ -609,10 +859,22 @@ export class FaunaPass implements RenderPass {
     this.#usingF16 = false;
     this.#device = null;
     this.#pipeline = null;
+    this.#shadowPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#meshRanges = [];
+    this.#lodRanges = [];
+
+    for (const ov of this.#gpuOverrides.values()) {
+      try {
+        ov.vertexBuffer.destroy();
+      } catch {}
+      try {
+        ov.indexBuffer.destroy();
+      } catch {}
+    }
+    this.#gpuOverrides.clear();
 
     try {
       this.#vertexBuffer?.destroy();
