@@ -74,8 +74,20 @@ function makeInProcessWorker(opts: { readonly deferDeliveries?: boolean } = {}) 
   const workerTarget = new EventTarget();
   const sentTransfers: Transferable[][] = [];
   const pendingReplies: Array<() => void> = [];
+  const replyWaiters: Array<{ count: number; resolve: () => void }> = [];
+  let replyCount = 0;
   let terminated = false;
   let generateCount = 0;
+
+  const notifyWaiters = () => {
+    for (let i = replyWaiters.length - 1; i >= 0; i--) {
+      const waiter = replyWaiters[i];
+      if (waiter && replyCount >= waiter.count) {
+        replyWaiters.splice(i, 1);
+        waiter.resolve();
+      }
+    }
+  };
 
   const workerScope: TelescopePatchWorkerScope = {
     addEventListener(type, listener) {
@@ -84,12 +96,14 @@ function makeInProcessWorker(opts: { readonly deferDeliveries?: boolean } = {}) 
     postMessage(msg: TelescopePatchWorkerResponse, transfer: Transferable[] = []) {
       if (terminated) return;
       sentTransfers.push(transfer);
+      replyCount++;
       const deliver = () => {
         if (terminated) return;
         hostTarget.dispatchEvent(new MessageEvent('message', { data: msg }));
       };
       if (opts.deferDeliveries) pendingReplies.push(deliver);
       else queueMicrotask(deliver);
+      notifyWaiters();
     },
   };
 
@@ -120,6 +134,12 @@ function makeInProcessWorker(opts: { readonly deferDeliveries?: boolean } = {}) 
     pendingReplies,
     isTerminated: () => terminated,
     getGenerateCount: () => generateCount,
+    waitForReplyCount(targetCount: number): Promise<void> {
+      if (replyCount >= targetCount) return Promise.resolve();
+      return new Promise((resolve) => {
+        replyWaiters.push({ count: targetCount, resolve });
+      });
+    },
     flushReplies() {
       while (pendingReplies.length > 0) {
         pendingReplies.shift()?.();
@@ -199,15 +219,26 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
     );
 
     resolveLoad();
-    await new Promise((r) => setTimeout(r, 10));
+    await vi.waitFor(() => expect(responses).toHaveLength(1));
 
     expect(telescopeSpy).toHaveBeenCalledTimes(1);
-    expect(responses).toHaveLength(1);
     expect(responses[0]).toMatchObject({ type: 'patch', reqId: 2, patchKey: `${rk}|0|1|0` });
   });
 
   it('spawns lazily only on ground aim, transfers patch arrays, discards stale replies, and terminates on stop()', async () => {
-    const { spec } = ringSpecFromName('telescope-boot-worker', presets.small);
+    // Use a compact closed-cylinder habitat (radius 8 km) so `readTelescopeSighting`'s
+    // `featuresNear` query searches a few sectors instead of a 40 km disc across a 5,000 km ring.
+    const { spec } = ringSpecFromName('telescope-boot-worker', {
+      ringClass: 'bishop',
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+      radiusM: 8_000,
+      widthM: 32_000,
+      gravityG: 1,
+      light: 'artificial',
+      oceanFraction: 0.25,
+    });
     let spawnCount = 0;
     let fakeWorker!: ReturnType<typeof makeInProcessWorker>;
     const patches: TelescopePatch[] = [];
@@ -253,7 +284,7 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
     c.refresh(true);
     expect(spawnCount).toBe(1);
     expect(patches).toHaveLength(0);
-    await new Promise((r) => setTimeout(r, 10));
+    await fakeWorker.waitForReplyCount(1);
     expect(fakeWorker.getGenerateCount()).toBe(1);
     expect(fakeWorker.pendingReplies).toHaveLength(1);
 
@@ -263,7 +294,7 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
     c.zoomBy(12);
     state.pos = { ts0: 500, s: 5, u: 0, h: 40 };
     c.refresh(true);
-    await new Promise((r) => setTimeout(r, 10));
+    await fakeWorker.waitForReplyCount(2);
     expect(fakeWorker.getGenerateCount()).toBe(2);
     expect(fakeWorker.sentTransfers[0]).toHaveLength(5);
 
@@ -274,9 +305,11 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
     expect(patches).toHaveLength(1);
 
     // Lowering the telescope cancels any in-flight reply.
-    c.zoomBy(-6);
+    c.zoomBy(-10);
+    state.pos = { ts0: 25, s: 5, u: 0, h: 40 };
     c.refresh(true);
-    await new Promise((r) => setTimeout(r, 10));
+    await fakeWorker.waitForReplyCount(3);
+    expect(fakeWorker.getGenerateCount()).toBe(3);
     c.raise(false);
     fakeWorker.flushReplies();
     expect(patches).toHaveLength(1);
@@ -284,7 +317,8 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
     // Worker failure falls back gracefully to synchronous patch generation.
     c.raise(true);
     c.refresh(true);
-    await new Promise((r) => setTimeout(r, 10));
+    await fakeWorker.waitForReplyCount(4);
+    expect(fakeWorker.getGenerateCount()).toBe(4);
     fakeWorker.emitError();
     expect(patches).toHaveLength(2);
     expect(fakeWorker.isTerminated()).toBe(true);
