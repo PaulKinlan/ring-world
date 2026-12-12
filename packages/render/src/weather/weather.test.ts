@@ -703,6 +703,8 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
     expect(WEATHER_SHADER_WGSL).toContain('override W_KIND: u32 = 0u;');
     expect(WEATHER_SHADER_WGSL).toContain('override W_HAS_WET: bool = false;');
     expect(WEATHER_SHADER_WGSL).toContain('override W_HAS_FLASH: bool = false;');
+    expect(WEATHER_SHADER_WGSL).toContain('override W_COUPLED: bool = false;');
+    expect(WEATHER_SHADER_WGSL).toContain('override W_LOW_QUALITY: bool = false;');
 
     const rainSrc = WEATHER_SHADER_WGSL.slice(
       WEATHER_SHADER_WGSL.indexOf('fn rainLayer('),
@@ -800,6 +802,8 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
         W_KIND: 1,
         W_HAS_WET: 0,
         W_HAS_FLASH: 0,
+        W_COUPLED: 0,
+        W_LOW_QUALITY: 0,
       });
       expect(pendingSpecs[0]?.desc.depthStencil).toBeUndefined();
 
@@ -845,6 +849,8 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
         W_KIND: 0,
         W_HAS_WET: 0,
         W_HAS_FLASH: 1,
+        W_COUPLED: 0,
+        W_LOW_QUALITY: 0,
       });
       expect(pendingSpecs[1]?.desc.depthStencil?.depthWriteEnabled).toBe(false);
 
@@ -972,5 +978,85 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       if (prevBuf === undefined) delete g.GPUBufferUsage;
       else g.GPUBufferUsage = prevBuf;
     }
+  });
+
+  it('specializes W_LOW_QUALITY and W_COUPLED pipelines and preserves vertex-hoisted flat varyings, depth gate, and zero-alpha discard (#5409)', async () => {
+    for (const src of [WEATHER_SHADER_WGSL, WEATHER_SHADER_F16_WGSL]) {
+      expect(src).toContain('@interpolate(flat) motion: vec4<f32>');
+      expect(src).toContain('@interpolate(flat) fallPhase: vec4<f32>');
+      expect(src).toContain('REVERSED_Z_NEAR_M / 140.0');
+      expect(src).toContain('discard;');
+      const fsSrc = src.slice(src.indexOf('fn fs('));
+      expect(fsSrc.indexOf('REVERSED_Z_NEAR_M / 140.0')).toBeLessThan(
+        fsSrc.indexOf('unprojectReversedZ(ndc, depth'),
+      );
+    }
+
+    const compiledConstants: Array<Record<string, number>> = [];
+    const device = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: { writeBuffer: () => {} },
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        if (desc.fragment?.constants) {
+          compiledConstants.push({ ...(desc.fragment.constants as Record<string, number>) });
+        }
+        return {} as GPURenderPipeline;
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createWeatherPass() as WeatherPass;
+    const ring = debugRing();
+    await pass.init(device, ring);
+
+    const encodeAt = (quality: 'low' | 'high', coupled: boolean) => {
+      pass.setCoupledStorms(coupled);
+      pass.setDebugOverride({
+        precipKind: 'rain',
+        precipRate: 0.8,
+        wetSurface: 0.6,
+        lightningFlash: 0,
+      });
+      pass.encode({
+        device,
+        encoder: {
+          beginRenderPass: () => ({
+            setViewport: () => {},
+            setScissorRect: () => {},
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          }),
+        } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 40 },
+        ring,
+        timeS: 2,
+        quality,
+        width: 1920,
+        height: 1080,
+      });
+    };
+
+    encodeAt('low', false);
+    encodeAt('high', false);
+    encodeAt('low', true);
+    await pass.waitForPendingPipelines();
+
+    expect(compiledConstants).toEqual([
+      { W_USE_SPEC: 1, W_KIND: 1, W_HAS_WET: 1, W_HAS_FLASH: 0, W_COUPLED: 0, W_LOW_QUALITY: 1 },
+      { W_USE_SPEC: 1, W_KIND: 1, W_HAS_WET: 1, W_HAS_FLASH: 0, W_COUPLED: 0, W_LOW_QUALITY: 0 },
+      { W_USE_SPEC: 1, W_KIND: 1, W_HAS_WET: 1, W_HAS_FLASH: 0, W_COUPLED: 1, W_LOW_QUALITY: 1 },
+    ]);
+
+    pass.destroy();
   });
 });
