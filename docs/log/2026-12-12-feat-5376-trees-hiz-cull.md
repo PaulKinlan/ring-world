@@ -24,5 +24,10 @@ Wired our reversed-Z conservative `min` Hi-Z occlusion pyramid (`packages/render
 
 ## Verification
 
-- **Part-1 off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`):** pending below.
-- **Part-2 Metal 3 WebGPU verification (`[chromium-slot]`):** queued behind `@ui-craft` -> `@render-trees` -> `@render-terrain` -> `@render-sky` -> `@player-controller`.
+- **Part-1 off-GPU check (`2ecbad20e`):** `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `33 s` (`21/21` repo checks `3.3 s`, `7/7` Turbo tasks `29.0 s` — `@arcward/render` `lint` `1262` / `331/331` `2399/2399` Node tests, `@arcward/web` `lint` `1411` / `377/377` `2313/2313` Node tests + `build`, `bundle-budget: passed`).
+- **Part-2 Apple Metal 3 WebGPU verification (`sw=false`):**
+  - Replaced WGSL `select(mat4x4, mat4x4, bool)` with explicit `var vp = frame.viewProj; if (usePrev) { vp = frame.prevViewProj; }` in `cull.wgsl` and lowered test ridge base to `z = -200` (so coarse `mip 5` texels cover continuous solid ground rather than open sub-floor sky).
+  - `vitest run --project chromium-isolated src/trees/hiz-cull.browser.test.ts src/trees/pass.browser.test.ts`: **`2/2` files, `14/14` tests passed in `1.61 s`**:
+    - `hiz-cull.browser.test.ts` (`1/1`, `108 ms`): `[trees-hiz-cull] sw=false visible=34->10 diffPct=0.0000%` (`24/24` behind-ridge occluded trees culled, `6/6` foreground + `4/4` ridge-peeking trees `100%` preserved with `0.0000% < 0.05%` pixel diff, clean `setHiZPyramid(null)` & `setHiZCullEnabled(false)` restore to `34`, zero GPU validation errors).
+    - `pass.browser.test.ts` (`13/13`, `566 ms`): `[render-trees] warm encode CPU max=0.105 ms (budget 3 ms)`.
+  - Full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` executed on final commit SHA and posted as PR `#5537` check receipt comment.

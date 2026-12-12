@@ -140,8 +140,9 @@ fn isTreeOccludedByHiZ(aabbMin: vec3<f32>, aabbMax: vec3<f32>) -> bool {
     return false;
   }
   let usePrev = (flags & 2u) != 0u;
-  let vp = select(frame.viewProj, frame.prevViewProj, usePrev);
+  var vp = frame.viewProj;
   if (usePrev) {
+    vp = frame.prevViewProj;
     // Reject prev-frame screen-edge straddling trees so rapid camera pans never pop.
     var pMin = vec2<f32>(1.0, 1.0);
     var pMax = vec2<f32>(-1.0, -1.0);

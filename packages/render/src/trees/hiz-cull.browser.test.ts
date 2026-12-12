@@ -40,14 +40,14 @@ function makeRidgeOccluderPass(
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
-  // Large opaque ridge wall at camera-relative x = 60 m, y in [-90, 90], world h in [-5, 34] (camH = 10 -> z in [-15, 24]).
+  // Large opaque ridge wall at camera-relative x = 60 m, spanning full lower terrain [-200, 24] up to world h = 34 m.
   var corners = array<vec3<f32>, 6>(
-    vec3<f32>(60.0, -90.0, -15.0),
-    vec3<f32>(60.0,  90.0, -15.0),
-    vec3<f32>(60.0,  90.0,  24.0),
-    vec3<f32>(60.0, -90.0, -15.0),
-    vec3<f32>(60.0,  90.0,  24.0),
-    vec3<f32>(60.0, -90.0,  24.0),
+    vec3<f32>(60.0, -200.0, -200.0),
+    vec3<f32>(60.0,  200.0, -200.0),
+    vec3<f32>(60.0,  200.0,   24.0),
+    vec3<f32>(60.0, -200.0, -200.0),
+    vec3<f32>(60.0,  200.0,   24.0),
+    vec3<f32>(60.0, -200.0,   24.0),
   );
   return frame.viewProj * vec4<f32>(corners[min(vid, 5u)], 1.0);
 }
@@ -159,8 +159,9 @@ describe('TreePass conservative Hi-Z occlusion culling (WebGPU, #5376, #5374)', 
       bakeViewsPerFrame: 16,
     });
 
+    let attachHiZ = true;
     const ridge = makeRidgeOccluderPass((_ctx, hiz) => {
-      if (!hiz.textureView) return;
+      if (!attachHiZ || !hiz.textureView) return;
       trees.setHiZPyramid({
         textureView: hiz.textureView,
         mipCount: hiz.mipCount,
@@ -284,10 +285,19 @@ describe('TreePass conservative Hi-Z occlusion culling (WebGPU, #5376, #5374)', 
     expect(diffPct).toBeLessThan(0.05);
 
     // 3. Clearing Hi-Z pyramid restores all 34 trees cleanly with fallback texture.
+    attachHiZ = false;
     trees.setHiZPyramid(null);
     await captureFrame(renderer);
     const countsCleared = await trees.readVisibleCounts();
     expect(countsCleared?.total).toBe(34);
+
+    // 4. Re-attaching Hi-Z then toggling setHiZCullEnabled(false) also restores 34 cleanly.
+    attachHiZ = true;
+    await captureFrame(renderer);
+    expect((await trees.readVisibleCounts())?.total).toBe(10);
+    trees.setHiZCullEnabled(false);
+    await captureFrame(renderer);
+    expect((await trees.readVisibleCounts())?.total).toBe(34);
 
     const gpuErr = await device.popErrorScope();
     expect(gpuErr).toBeNull();
