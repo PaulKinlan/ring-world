@@ -9,6 +9,7 @@ export {
   toRemoteMcpTools,
   toWebMcpTools,
 } from './registry.ts';
+export { REMOTE_MCP_TOOL_NAMES, type RemoteMcpToolName } from './remote-mcp.ts';
 export { buildSearchIndex, createToolSearch, findTools, type SearchObserver } from './search.ts';
 export {
   type Args,
