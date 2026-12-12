@@ -5,14 +5,23 @@ import {
   type OverviewData,
   RENDER_TARGETS,
 } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AtmospherePass } from '../atmosphere/pass.ts';
+import { AtmosphereHifiApplyPass } from '../atmosphere-hifi/apply-pass.ts';
+import { HifiSkyPass } from '../atmosphere-hifi/hifi-sky-pass.ts';
+import { createAtmosphereHifiPass } from '../atmosphere-hifi/pass.ts';
 import { createGpu, type Gpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { PrepassPass } from '../prepass/pass.ts';
+import { SkyPass } from '../sky/pass.ts';
 import { SKIRT_FLAG } from './geometry.ts';
 import * as localPassModule from './pass.ts';
 import { OverviewSkirtPass } from './pass.ts';
@@ -686,4 +695,138 @@ describe('OverviewSkirtPass (WebGPU)', () => {
     depthTex.destroy();
     frameBuf.destroy();
   }, 60_000);
+
+  it('extends past 280 km at 50 km altitude and eliminates hard floor cutoff against HifiSkyPass and SkyPass (WebGPU, #5361)', async () => {
+    const spec = ringSpecFromName('harza-kelsun-viste', presets.small).spec;
+    const key = ringKey(spec);
+    const W = 192;
+    const H = 128;
+    const landOverview = makeSolidOverview(key, 256, 32, [0, 32], [116, 132, 86, 0], 350);
+    const oceanOverview = makeSolidOverview(key, 256, 32, [0, 32], [28, 62, 108, 255], 0);
+    const timeS = timeForDayFraction(spec, 0, 0.527);
+    const highPose = {
+      ts0: 0,
+      s: 0,
+      u: 42_944,
+      h: 50_000,
+      yaw: (5.3 * Math.PI) / 180,
+      pitch: (-2 * Math.PI) / 180,
+      roll: 0,
+      fovRad: (60 * Math.PI) / 180,
+      timeS,
+    };
+
+    const columnLumaMaxStep = (
+      rgba: Uint8Array,
+      width: number,
+      height: number,
+    ): { maxStep: number; minLuma: number; maxLuma: number } => {
+      const x = width >> 1;
+      const lumas: number[] = [];
+      for (let y = 0; y < height; y++) {
+        const i = (y * width + x) * 4;
+        lumas.push(
+          0.2126 * (rgba[i] ?? 0) + 0.7152 * (rgba[i + 1] ?? 0) + 0.0722 * (rgba[i + 2] ?? 0),
+        );
+      }
+      // Check across rows y = 20..height-4 (spanning HifiSkyPass arch -> skirt outerM -> 280 km floor).
+      let maxStep = 0;
+      let minLuma = 255;
+      let maxLuma = 0;
+      for (let y = 20; y < height - 4; y++) {
+        const luma = lumas[y] ?? 0;
+        const prev = lumas[y - 1] ?? luma;
+        minLuma = Math.min(minLuma, luma);
+        maxLuma = Math.max(maxLuma, luma);
+        if (y > 20) {
+          maxStep = Math.max(maxStep, Math.abs(luma - prev));
+        }
+      }
+      return { maxStep, minLuma, maxLuma };
+    };
+
+    // 1. M1.5 pipeline (PrepassPass + OverviewSkirtPass + AtmosphereHifi + HifiSkyPass + Apply):
+    //    test both land and ocean continuity from 280 km through 1,990 km outer join into HifiSkyPass.
+    for (const [label, overview] of [
+      ['land', landOverview],
+      ['ocean', oceanOverview],
+    ] as const) {
+      const prepare = createAtmosphereHifiPass();
+      const prepass = new PrepassPass();
+      const skirt = new OverviewSkirtPass();
+      const hifiSky = new HifiSkyPass(prepare);
+      const apply = new AtmosphereHifiApplyPass(prepare);
+      const view = new FakeView();
+      const errors: unknown[] = [];
+      const renderer = new Renderer({
+        size: { width: W, height: H },
+        quality: 'high',
+        flags: new Set([SKIRT_FLAG, 'atmo-hifi', 'render-prepass']),
+        view,
+        passes: [prepare, prepass, skirt, hifiSky, apply].map((p) => ({
+          id: p.name,
+          module: { default: () => p },
+        })),
+        onFatal: (reason) => errors.push(reason),
+      });
+      try {
+        await renderer.start();
+        renderer.setRing(spec);
+        skirt.uploadOverview(overview);
+        hifiSky.uploadOverview(overview);
+        view.set(highPose, true);
+
+        // Warm up once, then capture + check Continuity & CPU encode budget.
+        renderer.frame();
+        const snap = await captureFrame(renderer);
+        expect(errors).toEqual([]);
+        const stats = columnLumaMaxStep(snap.rgba, snap.width, snap.height);
+        expect(stats.minLuma, `${label} rendered floor`).toBeGreaterThan(5);
+        expect(stats.maxStep, `${label} M1.5 horizon seam step`).toBeLessThan(12);
+
+        const nFrames = 10;
+        const budget = await measureBudget(() => {
+          for (let i = 0; i < nFrames; i++) renderer.frame();
+        });
+        expect(budget.normalisedMs / nFrames).toBeLessThan(20);
+      } finally {
+        renderer.destroy();
+      }
+    }
+
+    // 2. M1 fallback (OverviewSkirtPass + SkyPass + AtmospherePass): verify seamless outer join too.
+    {
+      const skirt = new OverviewSkirtPass();
+      const sky = new SkyPass();
+      const atmosphere = new AtmospherePass();
+      const view = new FakeView();
+      const errors: unknown[] = [];
+      const renderer = new Renderer({
+        size: { width: W, height: H },
+        quality: 'high',
+        flags: new Set([SKIRT_FLAG, 'render-sky', 'render-atmosphere']),
+        view,
+        passes: [skirt, sky, atmosphere].map((p) => ({
+          id: p.name,
+          module: { default: () => p },
+        })),
+        onFatal: (reason) => errors.push(reason),
+      });
+      try {
+        await renderer.start();
+        renderer.setRing(spec);
+        skirt.uploadOverview(landOverview);
+        sky.uploadOverview(landOverview);
+        view.set(highPose, true);
+        renderer.frame();
+        const snap = await captureFrame(renderer);
+        expect(errors).toEqual([]);
+        const stats = columnLumaMaxStep(snap.rgba, snap.width, snap.height);
+        expect(stats.minLuma).toBeGreaterThan(5);
+        expect(stats.maxStep).toBeLessThan(12);
+      } finally {
+        renderer.destroy();
+      }
+    }
+  }, 120_000);
 });
