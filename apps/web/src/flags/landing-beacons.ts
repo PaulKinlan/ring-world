@@ -28,6 +28,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: LANDING_BEACONS_FLAG,
   task: 'ui-craft',
+  hub: {
+    label: 'Landing Beacons',
+    milestone: 'other',
+    description:
+      'Illuminated ground & harbour landing beacons guiding dusk and night flight approaches.',
+  },
   turnsOn:
     'Terrain flatness landing-zone beacons, approach glide-slope HUD, and sky-visible pad pillars (Shift+D)',
   configure(opts) {

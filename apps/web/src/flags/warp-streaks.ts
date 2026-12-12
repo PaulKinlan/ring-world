@@ -29,6 +29,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: WARP_STREAKS_FLAG,
   task: 'feat-render-warp-streaks',
+  hub: {
+    label: 'Warp Streaks',
+    milestone: 'other',
+    description:
+      'Relativistic high-speed flight warp streaks radiating across the sky during boost climbs & chord dives.',
+  },
   turnsOn:
     'Pulse-drive peripheral velocity speed-lines & relativistic boost overdrive star-streaks during high-speed flight',
   configure(opts) {

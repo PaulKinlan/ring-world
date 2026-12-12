@@ -1121,4 +1121,73 @@ describe('PostPass contract and hook ordering', () => {
 
     pass.destroy();
   });
+
+  it('schedules post.compute in 2 concurrent disjoint-buffer waves: (gate || histogram) -> (reduce || bloom) (#5297)', async () => {
+    const pipelineOrder: string[] = [];
+    const dev = {
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipeline: (desc: { label?: string }) => ({ label: desc.label ?? '' }),
+      createRenderPipeline: (desc: { label?: string }) => ({ label: desc.label ?? '' }),
+      createBindGroup: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const pass = createPostPass();
+    await pass.init(dev, skyPresetById('tuned').spec);
+
+    let currentPipe = '';
+    const enc = {
+      beginComputePass: () => ({
+        setPipeline(p: { label?: string }) {
+          currentPipe = p?.label ?? '';
+        },
+        setBindGroup() {},
+        dispatchWorkgroups() {
+          pipelineOrder.push(currentPipe);
+        },
+        dispatchWorkgroupsIndirect() {
+          pipelineOrder.push(`${currentPipe}:indirect`);
+        },
+        end() {},
+      }),
+      beginRenderPass: () => ({
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    pass.setDials({ autoExposure: true, bloom: 1 });
+    expect(
+      pass.encodePost({
+        encoder: enc,
+        frameUniforms: {} as GPUBuffer,
+        sourceView: {} as GPUTextureView,
+        sourceWidth: 2429,
+        sourceHeight: 1518,
+        outputView: {} as GPUTextureView,
+        outputTexture: { width: 2880, height: 1800 } as unknown as GPUTexture,
+        outputFormat: 'bgra8unorm',
+        quality: 'high',
+        frameIndex: 0,
+        dtS: 0.016,
+      }),
+    ).toBe(true);
+
+    expect(pipelineOrder).toEqual([
+      'post.bloom.gate',
+      'post.exposure.histogram',
+      'post.exposure.reduce',
+      'post.bloom.downFused:indirect',
+    ]);
+    pass.destroy();
+  });
 });

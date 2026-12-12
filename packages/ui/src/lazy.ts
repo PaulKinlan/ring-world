@@ -1,102 +1,47 @@
-// Eager core + bare-default panel registry and lazy-loaded dormant panel descriptors (#4765).
-// Dormant feature panels stay out of the cold-boot `@arcward/ui` bundle until their trigger
-// event or pre-mount dataset flag activates, preserving synchronous `<section data-panel>` slots
-// and `#959` READY_EVENT replay semantics.
-import { A11Y_SETTINGS_EVENT, A11Y_SETTINGS_READY_EVENT } from './panels/a11y-settings/types.ts';
-import {
-  PHYSICAL_ARTIFACTS_EVENT,
-  PHYSICAL_ARTIFACTS_READY_EVENT,
-} from './panels/artifacts/types.ts';
+// Eager core + bare-default panel registry and lazy-loaded panel descriptors (#4765, #5374).
+// Dormant feature panels and inactive conditional panels stay out of the cold-boot `@arcward/ui`
+// bundle until their trigger event, pre-mount dataset flag, or host state activates, preserving
+// synchronous `<section data-panel>` slots and `#959` READY_EVENT replay semantics.
+import type { ObsRecord } from '@arcward/core';
 import atlasPanel from './panels/atlas/panel.ts';
 import audioCaptionsPanel from './panels/audio-captions/panel.ts';
-import { BUILDING_HUD_EVENT, BUILDING_READY_EVENT } from './panels/building/types.ts';
-import { SIGNAL_CAIRNS_EVENT, SIGNAL_CAIRNS_READY_EVENT } from './panels/cairns/types.ts';
-import { CAVES_HUD_EVENT, CAVES_HUD_READY_EVENT } from './panels/caves-hud/types.ts';
-import chordArcPanel from './panels/chord-arc/panel.ts';
 import compassPanel from './panels/compass/panel.ts';
 import controlsHintPanel from './panels/controls-hint/panel.ts';
-import { CORIOLIS_HOPS_EVENT, CORIOLIS_HOPS_READY_EVENT } from './panels/coriolis-hops/types.ts';
 import craftPanel from './panels/craft/panel.ts';
-import discoveryToastPanel from './panels/discovery-toast/panel.ts';
-import {
-  ECHO_STONES_DATASET_KEY,
-  ECHO_STONES_EVENT,
-  ECHO_STONES_READY_EVENT,
-} from './panels/echo-stones/types.ts';
-import errorsPanel from './panels/errors/panel.ts';
-import { FAUNA_GUIDE_EVENT, FAUNA_GUIDE_READY_EVENT } from './panels/fauna-guide/types.ts';
-import fieldJournalPanel from './panels/field-journal/panel.ts';
-import { FLAG_HUB_EVENT, FLAG_HUB_READY_EVENT } from './panels/flag-hub/types.ts';
-import {
-  FLIGHT_OVERDRIVE_EVENT,
-  FLIGHT_OVERDRIVE_READY_EVENT,
-} from './panels/flight-overdrive/types.ts';
-import { GEAR_HUD_EVENT, GEAR_READY_EVENT } from './panels/gear/types.ts';
 import helpPanel from './panels/help/panel.ts';
-import { HYDRO_SKIMMER_EVENT, HYDRO_SKIMMER_READY_EVENT } from './panels/hydro-skimmer/types.ts';
-import { INVENTORY_HUD_EVENT, INVENTORY_READY_EVENT } from './panels/inventory/types.ts';
 import mobileMenuPanel from './panels/mobile-menu/panel.ts';
 import modePanel from './panels/mode/panel.ts';
 import optionsPanel from './panels/options/panel.ts';
 import perfHudPanel from './panels/perf-hud/panel.ts';
-import presencePanel from './panels/presence/panel.ts';
 import reticlePanel from './panels/reticle/panel.ts';
-import { RIM_ASCENDER_EVENT, RIM_ASCENDER_READY_EVENT } from './panels/rim-ascender/types.ts';
 import ringPickerPanel from './panels/ring-picker/panel.ts';
-import { SCRIPT_DECODER_EVENT, SCRIPT_DECODER_READY_EVENT } from './panels/script-decoder/types.ts';
 import sharePanel from './panels/share/panel.ts';
-import {
-  SURVEY_CALLOUTS_DATASET_KEY,
-  SURVEY_CALLOUTS_EVENT,
-  SURVEY_CALLOUTS_READY_EVENT,
-} from './panels/survey-callouts/types.ts';
 import surveyReadoutPanel from './panels/survey-readout/panel.ts';
-import { SURVIVAL_HUD_EVENT, SURVIVAL_READY_EVENT } from './panels/survival/types.ts';
 import telemetryNoticePanel from './panels/telemetry-notice/panel.ts';
-import thermalsPanel from './panels/thermals/panel.ts';
 import timePanel from './panels/time/panel.ts';
 import toolDockPanel from './panels/tool-dock/panel.ts';
 import touchControlsPanel from './panels/touch-controls/panel.ts';
-import { TRANSIT_RIDE_EVENT, TRANSIT_RIDE_READY_EVENT } from './panels/transit-ride/types.ts';
-import { UNIVERSE_CHART_EVENT, UNIVERSE_CHART_READY_EVENT } from './panels/universe-chart/types.ts';
-import waypointsPanel from './panels/waypoints/panel.ts';
-import {
-  WEATHER_PRECIP_HUD_EVENT,
-  WEATHER_PRECIP_HUD_READY_EVENT,
-} from './panels/weather-hud/types.ts';
-import { WORLD_LAB_EVENT, WORLD_LAB_READY_EVENT } from './panels/world-lab/types.ts';
-import {
-  WORLD_MARKINGS_ACTION_EVENT,
-  WORLD_MARKINGS_EVENT,
-} from './panels/world-markings/types.ts';
-import type { Panel, PanelArea, PanelContext, PanelInstance } from './types.ts';
+import type { Panel, PanelArea, PanelContext, PanelInstance, UiApi, UiState } from './types.ts';
 
 export const EAGER_PANELS: readonly Panel[] = [
   atlasPanel,
   audioCaptionsPanel,
-  chordArcPanel,
   compassPanel,
   controlsHintPanel,
   craftPanel,
-  discoveryToastPanel,
-  errorsPanel,
-  fieldJournalPanel,
   helpPanel,
   mobileMenuPanel,
   modePanel,
   optionsPanel,
   perfHudPanel,
-  presencePanel,
   reticlePanel,
   ringPickerPanel,
   sharePanel,
   surveyReadoutPanel,
   telemetryNoticePanel,
-  thermalsPanel,
   timePanel,
   toolDockPanel,
   touchControlsPanel,
-  waypointsPanel,
 ];
 
 export interface DormantPanelSpec {
@@ -113,184 +58,258 @@ export interface DormantPanelSpec {
   readonly load: () => Promise<{ readonly default: Panel }>;
 }
 
+// Inline event and dataset constants keep dormant `panels/*/types.ts` modules out of the
+// cold-boot `@arcward/web` onboarding chunk; `lazy.test.ts` enforces 1:1 parity with `types.ts`.
 export const DORMANT_PANEL_SPECS: readonly DormantPanelSpec[] = [
   {
     id: 'a11y-settings',
     area: 'bottom-left',
     order: 74,
-    events: [A11Y_SETTINGS_EVENT],
-    readyEvent: A11Y_SETTINGS_READY_EVENT,
+    events: ['arcward:a11y-settings'],
+    readyEvent: 'arcward:a11y-settings-ready',
     load: () => import('./panels/a11y-settings/panel.ts'),
   },
   {
     id: 'artifacts',
     area: 'bottom-left',
     order: 55,
-    events: [PHYSICAL_ARTIFACTS_EVENT],
-    readyEvent: PHYSICAL_ARTIFACTS_READY_EVENT,
+    events: ['arcward:physical-artifacts'],
+    readyEvent: 'arcward:physical-artifacts-ready',
     load: () => import('./panels/artifacts/panel.ts'),
   },
   {
     id: 'building',
     area: 'top-right',
     order: 8,
-    events: [BUILDING_HUD_EVENT],
-    readyEvent: BUILDING_READY_EVENT,
+    events: ['arcward:building'],
+    readyEvent: 'arcward:building-ready',
     load: () => import('./panels/building/panel.ts'),
   },
   {
     id: 'cairns',
     area: 'bottom-left',
     order: 54,
-    events: [SIGNAL_CAIRNS_EVENT],
-    readyEvent: SIGNAL_CAIRNS_READY_EVENT,
+    events: ['arcward:signal-cairns'],
+    readyEvent: 'arcward:signal-cairns-ready',
     load: () => import('./panels/cairns/panel.ts'),
   },
   {
     id: 'caves-hud',
     area: 'bottom-left',
     order: 35,
-    events: [CAVES_HUD_EVENT],
-    readyEvent: CAVES_HUD_READY_EVENT,
+    events: ['arcward:caves-hud'],
+    readyEvent: 'arcward:caves-hud-ready',
     load: () => import('./panels/caves-hud/panel.ts'),
+  },
+  {
+    id: 'chord-arc',
+    area: 'bottom-right',
+    order: 6,
+    events: ['arcward:chord-drive'],
+    readyEvent: 'arcward:chord-drive-ready',
+    load: () => import('./panels/chord-arc/panel.ts'),
   },
   {
     id: 'coriolis-hops',
     area: 'bottom-left',
     order: 26,
-    events: [CORIOLIS_HOPS_EVENT],
-    readyEvent: CORIOLIS_HOPS_READY_EVENT,
+    events: ['arcward:coriolis-hops'],
+    readyEvent: 'arcward:coriolis-hops-ready',
     load: () => import('./panels/coriolis-hops/panel.ts'),
   },
   {
     id: 'echo-stones',
     area: 'bottom-left',
     order: 55,
-    events: [ECHO_STONES_EVENT],
-    readyEvent: ECHO_STONES_READY_EVENT,
-    datasetKey: ECHO_STONES_DATASET_KEY,
+    events: ['arcward:echo-stones'],
+    readyEvent: 'arcward:echo-stones-ready',
+    datasetKey: 'awEchoStonesEnabled',
     load: () => import('./panels/echo-stones/panel.ts'),
   },
   {
     id: 'fauna-guide',
     area: 'bottom-left',
     order: 60,
-    events: [FAUNA_GUIDE_EVENT],
-    readyEvent: FAUNA_GUIDE_READY_EVENT,
+    events: ['arcward:fauna-guide'],
+    readyEvent: 'arcward:fauna-guide-ready',
     load: () => import('./panels/fauna-guide/panel.ts'),
+  },
+  {
+    id: 'field-journal',
+    area: 'bottom-left',
+    order: 68,
+    events: ['arcward:field-journal'],
+    readyEvent: 'arcward:field-journal-ready',
+    load: () => import('./panels/field-journal/panel.ts'),
   },
   {
     id: 'flag-hub',
     area: 'bottom-left',
     order: 78,
-    events: [FLAG_HUB_EVENT],
-    readyEvent: FLAG_HUB_READY_EVENT,
+    events: ['arcward:flag-hub'],
+    readyEvent: 'arcward:flag-hub-ready',
     load: () => import('./panels/flag-hub/panel.ts'),
   },
   {
     id: 'flight-overdrive',
     area: 'bottom-right',
     order: 2,
-    events: [FLIGHT_OVERDRIVE_EVENT],
-    readyEvent: FLIGHT_OVERDRIVE_READY_EVENT,
+    events: ['arcward:flight-overdrive'],
+    readyEvent: 'arcward:flight-overdrive-ready',
     load: () => import('./panels/flight-overdrive/panel.ts'),
   },
   {
     id: 'gear',
     area: 'bottom-left',
     order: 75,
-    events: [GEAR_HUD_EVENT],
-    readyEvent: GEAR_READY_EVENT,
+    events: ['arcward:gear'],
+    readyEvent: 'arcward:gear-ready',
     load: () => import('./panels/gear/panel.ts'),
   },
   {
     id: 'hydro-skimmer',
     area: 'bottom-left',
     order: 28,
-    events: [HYDRO_SKIMMER_EVENT],
-    readyEvent: HYDRO_SKIMMER_READY_EVENT,
+    events: ['arcward:hydro-skimmer'],
+    readyEvent: 'arcward:hydro-skimmer-ready',
     load: () => import('./panels/hydro-skimmer/panel.ts'),
   },
   {
     id: 'inventory',
     area: 'bottom-left',
     order: 67,
-    events: [INVENTORY_HUD_EVENT],
-    readyEvent: INVENTORY_READY_EVENT,
+    events: ['arcward:inventory'],
+    readyEvent: 'arcward:inventory-ready',
     load: () => import('./panels/inventory/panel.ts'),
+  },
+  {
+    id: 'presence',
+    area: 'top-left',
+    order: 20,
+    events: ['arcward:sky-arch-beacons'],
+    readyAction: { event: 'arcward:sky-arch-beacons-action', detail: { type: 'ready' } },
+    load: () => import('./panels/presence/panel.ts'),
   },
   {
     id: 'rim-ascender',
     area: 'bottom-left',
     order: 27,
-    events: [RIM_ASCENDER_EVENT],
-    readyEvent: RIM_ASCENDER_READY_EVENT,
+    events: ['arcward:rim-ascender'],
+    readyEvent: 'arcward:rim-ascender-ready',
     load: () => import('./panels/rim-ascender/panel.ts'),
   },
   {
     id: 'script-decoder',
     area: 'bottom-left',
     order: 70,
-    events: [SCRIPT_DECODER_EVENT],
-    readyEvent: SCRIPT_DECODER_READY_EVENT,
+    events: ['arcward:script-decoder'],
+    readyEvent: 'arcward:script-decoder-ready',
     load: () => import('./panels/script-decoder/panel.ts'),
   },
   {
     id: 'survey-callouts',
     area: 'top-left',
     order: 99,
-    events: [SURVEY_CALLOUTS_EVENT],
-    readyEvent: SURVEY_CALLOUTS_READY_EVENT,
-    datasetKey: SURVEY_CALLOUTS_DATASET_KEY,
+    events: ['arcward:ui-survey-callouts'],
+    readyEvent: 'arcward:ui-survey-callouts-ready',
+    datasetKey: 'awSurveyCalloutsEnabled',
     load: () => import('./panels/survey-callouts/panel.ts'),
   },
   {
     id: 'survival',
     area: 'bottom-left',
     order: 66,
-    events: [SURVIVAL_HUD_EVENT],
-    readyEvent: SURVIVAL_READY_EVENT,
+    events: ['arcward:survival'],
+    readyEvent: 'arcward:survival-ready',
     load: () => import('./panels/survival/panel.ts'),
+  },
+  {
+    id: 'thermals',
+    area: 'bottom-left',
+    order: 25,
+    events: ['arcward:ring-thermals'],
+    readyEvent: 'arcward:ring-thermals-ready',
+    load: () => import('./panels/thermals/panel.ts'),
   },
   {
     id: 'transit-ride',
     area: 'bottom-left',
     order: 72,
-    events: [TRANSIT_RIDE_EVENT],
-    readyEvent: TRANSIT_RIDE_READY_EVENT,
+    events: ['arcward:transit-ride'],
+    readyEvent: 'arcward:transit-ride-ready',
     load: () => import('./panels/transit-ride/panel.ts'),
   },
   {
     id: 'universe-chart',
     area: 'bottom-left',
     order: 76,
-    events: [UNIVERSE_CHART_EVENT],
-    readyEvent: UNIVERSE_CHART_READY_EVENT,
+    events: ['arcward:universe-chart'],
+    readyEvent: 'arcward:universe-chart-ready',
     load: () => import('./panels/universe-chart/panel.ts'),
   },
   {
     id: 'weather-hud',
     area: 'bottom-left',
     order: 32,
-    events: [WEATHER_PRECIP_HUD_EVENT],
-    readyEvent: WEATHER_PRECIP_HUD_READY_EVENT,
+    events: ['arcward:weather-precip'],
+    readyEvent: 'arcward:weather-precip-ready',
     load: () => import('./panels/weather-hud/panel.ts'),
   },
   {
     id: 'world-lab',
     area: 'top-right',
     order: 6,
-    events: [WORLD_LAB_EVENT],
-    readyEvent: WORLD_LAB_READY_EVENT,
+    events: ['arcward:world-lab'],
+    readyEvent: 'arcward:world-lab-ready',
     load: () => import('./panels/world-lab/panel.ts'),
   },
   {
     id: 'world-markings',
     area: 'top-right',
     order: 7,
-    events: [WORLD_MARKINGS_EVENT],
-    readyAction: { event: WORLD_MARKINGS_ACTION_EVENT, detail: { type: 'ready' } },
+    events: ['arcward:world-markings'],
+    readyAction: { event: 'arcward:world-markings-action', detail: { type: 'ready' } },
     load: () => import('./panels/world-markings/panel.ts'),
+  },
+];
+
+function isExploreActive(api: UiApi, state: Readonly<UiState>): boolean {
+  if (api.explore !== undefined) return Boolean(api.explore);
+  const flags = state.address?.flags;
+  return Array.isArray(flags) && flags.includes('ui-atlas-and-waypoints');
+}
+
+export interface ConditionalPanelSpec {
+  readonly id: string;
+  readonly area: PanelArea;
+  readonly order: number;
+  readonly devOnly?: boolean;
+  readonly when: (api: UiApi, state: Readonly<UiState>) => boolean;
+  readonly load: () => Promise<{ readonly default: Panel }>;
+}
+
+export const CONDITIONAL_PANEL_SPECS: readonly ConditionalPanelSpec[] = [
+  {
+    id: 'discovery-toast',
+    area: 'top-left',
+    order: 54,
+    when: isExploreActive,
+    load: () => import('./panels/discovery-toast/panel.ts'),
+  },
+  {
+    id: 'errors',
+    area: 'bottom-right',
+    order: 10,
+    devOnly: true,
+    when: (api) => Boolean(api.dev),
+    load: () => import('./panels/errors/panel.ts'),
+  },
+  {
+    id: 'waypoints',
+    area: 'top-left',
+    order: 52,
+    when: isExploreActive,
+    load: () => import('./panels/waypoints/panel.ts'),
   },
 ];
 
@@ -335,6 +354,33 @@ export interface LazySlotHandlers {
   readonly onMounted: (panel: Panel, inst: PanelInstance) => void;
   readonly onLoadError: (err: unknown) => void;
   readonly onMountError: (err: unknown) => void;
+}
+
+const MAX_BUFFERED_ERROR_RECORDS = 20;
+
+function destroySafely(inst: PanelInstance | undefined): void {
+  try {
+    inst?.destroy?.();
+  } catch {
+    // Ignore teardown errors if host destroyed mid-mount.
+  }
+}
+
+function startPanelLoad(
+  load: () => Promise<{ readonly default: Panel }>,
+  isInactive: () => boolean,
+  onLoaded: (panel: Panel) => void,
+  onError: (err: unknown) => void,
+): void {
+  load().then(
+    (mod) => {
+      if (isInactive()) return;
+      onLoaded(mod.default);
+    },
+    (err) => {
+      if (!isInactive()) onError(err);
+    },
+  );
 }
 
 /**
@@ -401,11 +447,7 @@ export function installDormantStub(
 
     if (cancelled || handlers.isDestroyed()) {
       bufferedByType.clear();
-      try {
-        inst?.destroy?.();
-      } catch {
-        // Ignore teardown errors if host destroyed mid-mount.
-      }
+      destroySafely(inst);
       return;
     }
 
@@ -425,20 +467,14 @@ export function installDormantStub(
   const startLoad = () => {
     if (loading || cancelled || mounted || handlers.isDestroyed()) return;
     loading = true;
-    spec.load().then(
-      (mod) => {
-        if (cancelled || mounted || handlers.isDestroyed()) {
-          bufferedByType.clear();
-          return;
-        }
-        mountLoadedPanel(mod.default);
-      },
+    startPanelLoad(
+      spec.load,
+      () => cancelled || mounted || handlers.isDestroyed(),
+      mountLoadedPanel,
       (err) => {
         bufferedByType.clear();
         detachTriggerListeners();
-        if (!cancelled && !handlers.isDestroyed()) {
-          handlers.onLoadError(err);
-        }
+        handlers.onLoadError(err);
       },
     );
   };
@@ -484,5 +520,103 @@ export function installDormantStub(
       detachTriggerListeners();
       bufferedByType.clear();
     },
+  };
+}
+
+export interface ConditionalSlot {
+  readonly panelInst: PanelInstance;
+  /** Checks `spec.when(api, state)` and starts loading when active. Returns false once settled. */
+  readonly check: () => boolean;
+}
+
+/**
+ * Installs a hidden placeholder for a state/api-gated panel until `spec.when(ctx.api, ctx.state)`
+ * turns true, keeping gated bundles (`waypoints`, `discovery-toast`, `errors`) out of bare `/` boot.
+ */
+export function installConditionalStub(
+  spec: ConditionalPanelSpec,
+  ctx: PanelContext,
+  handlers: LazySlotHandlers,
+): ConditionalSlot {
+  let cancelled = false;
+  let loading = false;
+  let mounted = false;
+  const bufferedErrors: ObsRecord[] = [];
+
+  const mountLoadedPanel = (realPanel: Panel) => {
+    if (cancelled || mounted || handlers.isDestroyed()) return;
+    mounted = true;
+    ctx.el.hidden = false;
+
+    let inst: PanelInstance | undefined;
+    try {
+      inst = realPanel.mount(ctx) ?? {};
+    } catch (err) {
+      bufferedErrors.length = 0;
+      handlers.onMountError(err);
+      return;
+    }
+
+    if (cancelled || handlers.isDestroyed()) {
+      bufferedErrors.length = 0;
+      destroySafely(inst);
+      return;
+    }
+
+    if (bufferedErrors.length > 0) {
+      const replay = bufferedErrors.splice(0, bufferedErrors.length);
+      try {
+        inst.records?.(replay);
+      } catch {
+        // Isolate pre-mount error replay errors.
+      }
+    }
+
+    handlers.onMounted(realPanel, inst);
+  };
+
+  const check = (): boolean => {
+    if (cancelled || mounted || handlers.isDestroyed()) return false;
+    if (loading) return false;
+
+    let active = false;
+    try {
+      active = Boolean(spec.when(ctx.api, ctx.state));
+    } catch {
+      return true;
+    }
+    if (!active) return true;
+
+    loading = true;
+    startPanelLoad(
+      spec.load,
+      () => cancelled || mounted || handlers.isDestroyed(),
+      mountLoadedPanel,
+      (err) => {
+        bufferedErrors.length = 0;
+        handlers.onLoadError(err);
+      },
+    );
+    return false;
+  };
+
+  return {
+    panelInst: {
+      records(records) {
+        if (!spec.devOnly || cancelled || mounted || handlers.isDestroyed()) return;
+        for (const r of records) {
+          if (r && r.k === 'error') {
+            if (bufferedErrors.length >= MAX_BUFFERED_ERROR_RECORDS) bufferedErrors.shift();
+            bufferedErrors.push(r);
+          }
+        }
+      },
+      destroy() {
+        if (cancelled) return;
+        cancelled = true;
+        bufferedErrors.length = 0;
+      },
+    },
+    check,
   };
 }

@@ -29,6 +29,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: ARCH_SUNBEAMS_FLAG,
   task: 'ui-craft',
+  hub: {
+    label: 'Arch Sunbeams',
+    milestone: 'other',
+    description:
+      'High-altitude orbital arch sunbeams piercing cloud layers along the spinward horizon.',
+  },
   turnsOn:
     'Volumetric crepuscular sunbeams & terminator light shafts along the Ringworld star vector (Alt+Shift+B)',
   configure(opts) {

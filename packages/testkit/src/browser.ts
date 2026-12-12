@@ -8,6 +8,7 @@
 import { defineConfig, type ViteUserConfig } from 'vitest/config';
 import { resolveBrowserParallelism } from './browser-parallelism.ts';
 import { isCiEnv } from './browser-slots.ts';
+import { resolveNodeParallelism } from './node-parallelism.ts';
 import { resilientPlaywright } from './provider.ts';
 
 export interface BrowserTestOptions {
@@ -22,6 +23,8 @@ export interface BrowserTestOptions {
   isolated?: boolean;
   /** Override max parallel browser tabs per Vitest package. */
   maxWorkers?: number;
+  /** Override max parallel Node workers per Vitest package. */
+  nodeMaxWorkers?: number;
   /** Override Vite's persistent pre-bundle cache directory for browser test runs. */
   cacheDir?: string;
   /**
@@ -30,6 +33,21 @@ export interface BrowserTestOptions {
    * state across files to reuse compiled ESM modules on the default `forks` pool (3–5× faster).
    */
   nodeIsolate?: boolean;
+}
+
+export interface NodeTestOptions {
+  /** Test files to run in Node (defaults to Vitest's standard discovery pattern when omitted). */
+  include?: string[];
+  /** Isolate each test file in its own module graph (default: `true`). */
+  isolate?: boolean;
+  /** Override max parallel Node workers (defaults to `resolveNodeParallelism()`). */
+  maxWorkers?: number;
+  /** Optional worker upper ceiling passed to `resolveNodeParallelism({ cap })`. */
+  cap?: number;
+  /** Test timeout in ms (defaults to `TEST_TIMEOUT_MS` = 60 s). */
+  testTimeout?: number;
+  /** Hook timeout in ms (defaults to `TEST_TIMEOUT_MS` = 60 s). */
+  hookTimeout?: number;
 }
 
 /** Env var pointing at a shared Playwright Chromium BrowserServer (`ws://...`) to reuse across packages. */
@@ -129,19 +147,58 @@ export function webgpuLaunchOptions(
   };
 }
 
+function positiveFloor(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 1) return undefined;
+  return Math.floor(raw);
+}
+
+/** Bounded Vitest configuration for pure-Node workspace packages (#5379, #5389). */
+export function nodeTest(options: NodeTestOptions = {}): ViteUserConfig {
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const explicitWorkers = positiveFloor(opts.maxWorkers);
+  const cap = positiveFloor(opts.cap);
+  const maxWorkers =
+    explicitWorkers !== undefined
+      ? cap !== undefined
+        ? Math.min(explicitWorkers, cap)
+        : explicitWorkers
+      : resolveNodeParallelism(cap !== undefined ? { cap } : {}).maxWorkers;
+  const isolate = typeof opts.isolate === 'boolean' ? opts.isolate : true;
+  const testTimeout =
+    typeof opts.testTimeout === 'number' &&
+    Number.isFinite(opts.testTimeout) &&
+    opts.testTimeout > 0
+      ? opts.testTimeout
+      : TEST_TIMEOUT_MS;
+  const hookTimeout =
+    typeof opts.hookTimeout === 'number' &&
+    Number.isFinite(opts.hookTimeout) &&
+    opts.hookTimeout > 0
+      ? opts.hookTimeout
+      : TEST_TIMEOUT_MS;
+  return defineConfig({
+    test: {
+      pool: 'forks',
+      maxWorkers,
+      isolate,
+      testTimeout,
+      hookTimeout,
+      ...(Array.isArray(opts.include) ? { include: opts.include } : {}),
+    },
+  });
+}
+
 export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const include = Array.isArray(opts.include) ? opts.include : ['src/**/*.browser.test.ts'];
   const nodeInclude = Array.isArray(opts.nodeInclude) ? opts.nodeInclude : ['src/**/*.test.ts'];
   const isolated = opts.isolated ?? true;
-  const explicitWorkers =
-    typeof opts.maxWorkers === 'number' && Number.isFinite(opts.maxWorkers) && opts.maxWorkers >= 1
-      ? Math.floor(opts.maxWorkers)
-      : undefined;
+  const explicitWorkers = positiveFloor(opts.maxWorkers);
   const parallelism =
     explicitWorkers !== undefined
       ? { maxWorkers: explicitWorkers, fileParallelism: explicitWorkers > 1 }
       : resolveBrowserParallelism({ defaultMaxWorkers: BROWSER_MAX_WORKERS });
+  const nodeWorkers = positiveFloor(opts.nodeMaxWorkers) ?? resolveNodeParallelism().maxWorkers;
   // ARCWARD_CHROMIUM points at a Chromium binary when Playwright's own download is not there.
   const launchOptions = webgpuLaunchOptions(process.env.ARCWARD_CHROMIUM);
   // ARCWARD_BROWSER_WS_ENDPOINT lets `pnpm check` share one warm Chromium BrowserServer across
@@ -178,6 +235,8 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
           extends: true,
           test: {
             name: 'node',
+            pool: 'forks',
+            maxWorkers: nodeWorkers,
             isolate: nodeIsolate,
             include: nodeInclude,
             exclude: include,

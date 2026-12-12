@@ -30,6 +30,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: STARSHIP_DOCKS_FLAG,
   task: 'feat-render-starship-docks',
+  hub: {
+    label: 'Starship Docks',
+    milestone: 'other',
+    description:
+      'Illuminated orbital starship dock silhouettes and beacon pylons poised above ring ports.',
+  },
   turnsOn:
     'Grounded octagonal starship landing pads with holographic approach funnels on coastal promontories and plateaus',
   configure(opts) {

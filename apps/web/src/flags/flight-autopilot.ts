@@ -9,6 +9,12 @@ export const FLIGHT_AUTOPILOT_FLAG = 'flight-autopilot';
 const flag: FeatureFlag = {
   name: FLIGHT_AUTOPILOT_FLAG,
   task: 'feat-web-flight-autopilot',
+  hub: {
+    label: 'Flight Autopilot',
+    milestone: 'other',
+    description:
+      'Autonomous Open Ring & O’Neill flight autopilot with altitude hold, heading cruise & Option B glass-window avoidance.',
+  },
   defaultEnabled: true,
   turnsOn:
     'Live Terrain-Following Cruise, Orbit Loiter & O’Neill Corridor Autopilot controls with instant manual override (Alt+Shift+=)',

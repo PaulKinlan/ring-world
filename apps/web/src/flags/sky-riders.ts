@@ -30,6 +30,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: SKY_RIDERS_FLAG,
   task: 'feat-render-sky-riders',
+  hub: {
+    label: 'Sky Riders',
+    milestone: 'other',
+    description:
+      'Distant high-altitude patrol gliders and orbital skiffs cruising along sunlit ring corridors.',
+  },
   turnsOn: 'Ring-Crested Sky-Rider flycycle patrols banking across habitable skies',
   configure(opts) {
     const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;

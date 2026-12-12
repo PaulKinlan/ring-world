@@ -28,7 +28,13 @@ function disposeShell(mine: MobileShell): void {
 
 const flag: FeatureFlag = {
   name: MOBILE_SHELL_FLAG,
+  defaults: { group: 'core', order: 2 },
   task: 'mobile-shell',
+  hub: {
+    label: 'Mobile Shell',
+    milestone: 'm5-survival-inventory',
+    description: 'Fullscreen phone shell, landscape orientation, wake lock & pinch guard.',
+  },
   turnsOn:
     'phone mode: full screen, landscape lock, wake lock, no scroll or zoom (on by default on touch devices)',
   configure(opts) {

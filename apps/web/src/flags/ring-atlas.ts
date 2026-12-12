@@ -14,6 +14,12 @@ export const RING_ATLAS_FLAG = 'ring-atlas';
 const flag: FeatureFlag = {
   name: RING_ATLAS_FLAG,
   task: 'feat-web-ring-atlas',
+  hub: {
+    label: 'Ring Atlas',
+    milestone: 'other',
+    description:
+      'Ring Atlas v3: visual landmark search/filter, Option B 3+3 sector overlay, bookmarks & 1-click Copy Pin Link (Alt+Shift+Z).',
+  },
   defaultEnabled: true,
   turnsOn:
     "Arcward World Atlas Featured Worlds launcher (Ringworld, O'Neill Option A/B, Deep Cylinder, Shared /w/) & personal waypoint bookmarks (Alt+Shift+Z)",

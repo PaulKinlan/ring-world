@@ -9,6 +9,11 @@ let hostCanvas: HTMLCanvasElement | undefined;
 const flag: FeatureFlag = {
   name: 'shader-debug',
   task: 'shader-debug',
+  hub: {
+    label: 'Shader Debug',
+    milestone: 'm6-beyond-ring',
+    description: 'Interactive render debug pass pill (1-4), pixel probe & GPU budget strip.',
+  },
   turnsOn:
     'Interactive shader-debug mode pill (1-4), pixel depth/normal probe, and GPU budget strip',
   configure(opts) {

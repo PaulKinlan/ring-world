@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { heightAt, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import {
@@ -15,6 +16,7 @@ import { handleMcp } from './handler.ts';
 import { aliasAuthorId } from './id-alias.ts';
 import { MCP_RESOURCE_TEMPLATES } from './resources-prompts.ts';
 import { MCP_TOOLS } from './tools.ts';
+import { resolveRingRuntime } from './world-session.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sharedWorldSql = readFileSync(
@@ -73,10 +75,18 @@ function makeEnv(db?: D1Database): Env {
   };
 }
 
-function rpcReq(method: string, params?: Record<string, unknown>, id = 1): Request {
+function rpcReq(
+  method: string,
+  params?: Record<string, unknown>,
+  id = 1,
+  agentId = 'agent:test:v6-scout',
+): Request {
   return new Request('https://arcward.app/mcp', {
     method: 'POST',
-    headers: AGENT_HEADERS,
+    headers: {
+      ...AGENT_HEADERS,
+      'X-Arcward-Agent-Id': agentId,
+    },
     body: JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }),
   });
 }
@@ -142,6 +152,7 @@ describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-br
       expect(item.stripStatus).not.toBe('window');
       expect(item.launchUrl).toContain('https://arcward.app/r/island-three-banded');
       expect(item.launchUrl).toContain('bands=6');
+      expect(item.launchUrl).toContain('cylinder=banded-cylinder');
     }
 
     // Default showcase when `generators` is omitted
@@ -150,6 +161,149 @@ describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-br
     if (defaultOutcome.ok) {
       expect(defaultOutcome.result.count).toBe(4);
       expect(defaultOutcome.result.comparisons.every((c) => c.ends === 'rim')).toBe(true);
+    }
+  });
+
+  it('preserves requested cylinder geometry and launch cylinder= across rama and all cylinder presets (#5324)', async () => {
+    const ramaRuntime = resolveRingRuntime('rama');
+    expect(ramaRuntime).not.toBeNull();
+    expect(ramaRuntime?.spec.radiusM).toBeGreaterThan(7_800);
+    expect(ramaRuntime?.spec.widthM).toBe(50_000);
+    expect(ramaRuntime?.spec.circumferenceM).toBe(49_152);
+
+    const res = await handleMcp(
+      rpcReq(
+        'tools/call',
+        {
+          name: 'compare_world_generators',
+          arguments: {
+            ringKey: 'rama',
+            generators: ['oneill-habitat-v1', 'oneill-banded-v1'],
+            ends: 'caps',
+          },
+        },
+        1,
+        'agent:test:v6-cylinder-presets',
+      ),
+      makeEnv(),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      result: { structuredContent: CompareWorldGeneratorsResult };
+    };
+    const sc = body.result.structuredContent;
+    expect(sc.ringKey).toBe('rama');
+    expect(sc.comparisons).toHaveLength(2);
+
+    const [unbanded, banded] = sc.comparisons;
+    expect(unbanded).toBeDefined();
+    expect(banded).toBeDefined();
+    if (!unbanded || !banded) return;
+
+    // Launch URLs must target deep-cylinder (never cylinder=island-three or banded-cylinder).
+    for (const item of [unbanded, banded]) {
+      const url = new URL(item.launchUrl);
+      expect(url.pathname).toBe('/r/rama');
+      expect(url.searchParams.get('ends')).toBe('caps');
+      expect(url.searchParams.get('cylinder')).toBe('deep-cylinder');
+      expect(url.searchParams.get('cylinder')).not.toBe('island-three');
+      expect(url.searchParams.get('cylinder')).not.toBe('island-three-banded');
+    }
+    expect(banded.launchUrl).toContain('bands=6');
+
+    // Elevation samples must match Rama's 49,152 m × 50,000 m spec rather than Island Three.
+    const ramaExpectedSpec = ringSpecFromName('rama', {
+      ...cylinderPresets.rama,
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    }).spec;
+    const islandThreeWrongSpec = ringSpecFromName('rama', {
+      ...cylinderPresets.islandThree,
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+    }).spec;
+    const ramaCtx = ringContext(ramaExpectedSpec);
+    const hOnRama =
+      Math.round(
+        Math.max(
+          0,
+          heightAt(ramaCtx, unbanded.safePos.ts0, unbanded.safePos.s, unbanded.safePos.u),
+        ) * 10,
+      ) / 10;
+    expect(unbanded.safePos.h).toBeCloseTo(hOnRama + 2, 1);
+    expect(ramaExpectedSpec.circumferenceM).not.toBe(islandThreeWrongSpec.circumferenceM);
+
+    // Every canonical & legacy cylinder preset resolves cleanly with matching launchUrl cylinder=.
+    const presetCases: readonly {
+      readonly ringKey: string;
+      readonly generator: string;
+      readonly expectedCylinder: string;
+      readonly expectedMinWidthM: number;
+    }[] = [
+      {
+        ringKey: 'closed-cylinder',
+        generator: 'oneill-habitat-v1',
+        expectedCylinder: 'closed-cylinder',
+        expectedMinWidthM: 32_000,
+      },
+      {
+        ringKey: 'island-three',
+        generator: 'oneill-habitat-v1',
+        expectedCylinder: 'closed-cylinder',
+        expectedMinWidthM: 32_000,
+      },
+      {
+        ringKey: 'banded-cylinder',
+        generator: 'oneill-banded-v1',
+        expectedCylinder: 'banded-cylinder',
+        expectedMinWidthM: 32_000,
+      },
+      {
+        ringKey: 'island-three-banded',
+        generator: 'oneill-banded-v1',
+        expectedCylinder: 'banded-cylinder',
+        expectedMinWidthM: 32_000,
+      },
+      {
+        ringKey: 'deep-cylinder',
+        generator: 'oneill-habitat-v1',
+        expectedCylinder: 'deep-cylinder',
+        expectedMinWidthM: 50_000,
+      },
+      {
+        ringKey: 'rama',
+        generator: 'oneill-habitat-v1',
+        expectedCylinder: 'deep-cylinder',
+        expectedMinWidthM: 50_000,
+      },
+      {
+        ringKey: 'topopolis',
+        generator: 'topopolis-v1',
+        expectedCylinder: 'topopolis',
+        expectedMinWidthM: 500_000,
+      },
+      {
+        ringKey: 'heavens-river',
+        generator: 'topopolis-v1',
+        expectedCylinder: 'topopolis',
+        expectedMinWidthM: 500_000,
+      },
+    ];
+    for (const c of presetCases) {
+      const rt = resolveRingRuntime(c.ringKey);
+      expect(rt?.spec.ends, c.ringKey).toBe('caps');
+      expect(rt?.spec.widthM, c.ringKey).toBeGreaterThanOrEqual(c.expectedMinWidthM);
+      const outcome = compareWorldGenerators({
+        ringKey: c.ringKey,
+        generators: [c.generator],
+      });
+      expect(outcome.ok, c.ringKey).toBe(true);
+      if (outcome.ok) {
+        const url = new URL(outcome.result.comparisons[0]?.launchUrl ?? '');
+        expect(url.searchParams.get('cylinder'), c.ringKey).toBe(c.expectedCylinder);
+      }
     }
   });
 

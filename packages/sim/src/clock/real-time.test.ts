@@ -10,6 +10,7 @@ import {
   enterFreeTime,
   enterRealTime,
   isPreviewing,
+  isSameRingForClock,
   RING_EPOCH_MS,
   realTimeMsOfRingTime,
   returnToNow,
@@ -229,6 +230,33 @@ describe('clock in real mode', () => {
     expect(syncRingClock(null as never, T0)).toBe(false);
     expect(ringNowS(null as never)).toBe(0);
     expect(isPreviewing(null as never)).toBe(false);
+  });
+
+  it('isSameRingForClock distinguishes identical/cloned rings from same-seed geometry or day-length changes', () => {
+    const base = {
+      seed: 0xabcdefn,
+      ringClass: 'small' as const,
+      circumferenceM: 256_000,
+      widthM: 8_192,
+      spinMps: 1_900,
+      light: A.light,
+    };
+    expect(isSameRingForClock(null, base)).toBe(false);
+    expect(isSameRingForClock(base, null)).toBe(false);
+    expect(isSameRingForClock(base, base)).toBe(true);
+    expect(isSameRingForClock(base, { ...base })).toBe(true);
+    expect(isSameRingForClock(base, { ...base, seed: 0x1234n })).toBe(false);
+    expect(
+      isSameRingForClock(base, { ...base, ringClass: 'great', circumferenceM: 4_096_000 }),
+    ).toBe(false);
+    expect(isSameRingForClock(base, { ...base, widthM: 16_384 })).toBe(false);
+    expect(isSameRingForClock(base, { ...base, spinMps: 19_000 })).toBe(false);
+    expect(
+      isSameRingForClock(base, {
+        ...base,
+        light: { kind: 'orbital', orbit: { tiltRad: 0.3, dayLengthS: 432_000, phase: 0 } },
+      }),
+    ).toBe(false);
   });
 
   it('non-finite dt and overflow leave a real clock finite', () => {
