@@ -44,6 +44,7 @@ export interface NetLivePresenceInitConfig {
   readonly pingIntervalMs?: number;
   readonly pingTimeoutMs?: number;
   readonly reconnectBackoff?: ReconnectBackoffConfig;
+  readonly maxConnectFailures?: number;
   readonly linkWindowSize?: number;
 }
 
