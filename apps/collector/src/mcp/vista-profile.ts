@@ -16,13 +16,17 @@ import {
   TILE_BASE_M,
   type WorldGeneratorId,
 } from '@arcward/core';
-import { cylinderPresets, ringKey as ringKeyForSpec, ringSpecFromName } from '@arcward/ringspec';
+import { ringKey as ringKeyForSpec, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, listWorldGenerators, ringContext } from '@arcward/worldgen';
 import { resolveMcpGeneratorProfile } from './catalog.ts';
 import { classifyHabitatLabel, normalizeOptionBBandPairs } from './compare-brief.ts';
 import { classifyHabitatStrip, type HabitatStripStatus, resolveHabitatBands } from './habitat.ts';
 import { resolveOptionBSafePos } from './world-activity.ts';
-import { resolveRingRuntime } from './world-session.ts';
+import {
+  appendCylinderShareParams,
+  buildCylinderOverridesFromRuntime,
+  resolveRingRuntime,
+} from './world-session.ts';
 
 export const VISTA_FEATURES = ['peak', 'shoreline', 'valley', 'ridge', 'option-b-seam'] as const;
 export type LandmarkVistaFeature = (typeof VISTA_FEATURES)[number];
@@ -186,17 +190,14 @@ export function recommendRenderFlagsForSpec(
 
 function buildVistaShareUrl(
   ringKey: string,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'radiusM' | 'widthM' | 'generator'>,
   genId: string,
   ends: RingEnds,
   bands: number,
   bandPairs: number,
 ): string {
   const params = new URLSearchParams();
-  if (ends === 'caps') {
-    params.set('ends', 'caps');
-    params.set('cylinder', bandPairs > 0 ? 'island-three-banded' : 'island-three');
-    if (bandPairs > 0) params.set('bands', String(bands));
-  }
+  appendCylinderShareParams(params, spec, ends, bands, bandPairs);
   if (genId !== DEFAULT_WORLD_GENERATOR) params.set('gen', genId);
   params.set('flags', recommendRenderFlagsForSpec(genId, ends, bandPairs).join(','));
   return `${LAUNCH_BASE_URL}/r/${encodeURIComponent(ringKey)}?${params.toString()}`;
@@ -290,9 +291,11 @@ export function findLandmarkVista(
 
   const ringKey =
     input.ringKey?.trim() ||
-    (requestedEnds === 'caps' || feature === 'option-b-seam'
-      ? 'island-three-banded'
-      : 'amber-hollow');
+    (requestedGenId === 'topopolis-v1'
+      ? 'topopolis'
+      : requestedEnds === 'caps' || feature === 'option-b-seam'
+        ? 'island-three-banded'
+        : 'amber-hollow');
   const presetRuntime = resolveRingRuntime(ringKey);
 
   const chosenGenId = requestedGenId ?? presetRuntime?.spec.generator ?? DEFAULT_WORLD_GENERATOR;
@@ -329,18 +332,11 @@ export function findLandmarkVista(
 
   const overrides: RingOverrides =
     effectiveEnds === 'caps'
-      ? {
-          ...(presetRuntime?.spec.ends === 'caps'
-            ? {
-                radiusM: presetRuntime.spec.radiusM,
-                widthM: presetRuntime.spec.widthM,
-                gravityG: presetRuntime.spec.gravityG,
-              }
-            : cylinderPresets.islandThree),
-          ends: 'caps',
-          bands: effectiveBands,
-          generator: genEntry.id as WorldGeneratorId,
-        }
+      ? buildCylinderOverridesFromRuntime(
+          presetRuntime,
+          genEntry.id as WorldGeneratorId,
+          effectiveBands,
+        )
       : {
           ends: 'rim',
           bands: DEFAULT_RING_BANDS,
@@ -506,6 +502,7 @@ export function findLandmarkVista(
 
   const shareUrl = buildVistaShareUrl(
     ringKey,
+    effectiveSpec,
     genEntry.id,
     effectiveEnds,
     effectiveSpec.bands ?? DEFAULT_RING_BANDS,
@@ -687,6 +684,6 @@ export function buildWorldTerrainProfile(ringKey: string): WorldTerrainProfile |
     },
     crossSection,
     recommendedRenderFlags,
-    shareUrl: buildVistaShareUrl(ringKey, genId, ends, bands, bandPairs),
+    shareUrl: buildVistaShareUrl(ringKey, spec, genId, ends, bands, bandPairs),
   };
 }

@@ -1,5 +1,6 @@
+import { measureBudget } from '@arcward/perfkit';
 import { mountUi, setActiveLocale, type UiApi, type UiHandle, type UiState } from '@arcward/ui';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { attachUiI18n, type UiI18nController } from './boot.ts';
 import { I18N_LANGUAGE_ROW_ATTR, I18N_LOCALE_SELECT_TESTID } from './dom-translator.ts';
@@ -114,19 +115,26 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
       });
       await i18n.ready;
 
-      // Wait one microtask for MutationObserver + verify Options dialog injects the Language row cleanly.
-      await new Promise((r) => setTimeout(r, 20));
-      const optTrigger = root.querySelector<HTMLButtonElement>('.aw-opt-trigger');
-      expect(optTrigger).not.toBeNull();
-      optTrigger?.click();
-      await new Promise((r) => setTimeout(r, 20));
+      // Wait deterministically for the Options trigger & injected Language row rather than fixed sleeps.
+      const optTrigger = await vi.waitFor(() => {
+        const el = root?.querySelector<HTMLButtonElement>('.aw-opt-trigger');
+        if (!el) throw new Error('waiting for Options trigger');
+        return el;
+      });
+      optTrigger.click();
 
-      const optDialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
-      expect(optDialog).not.toBeNull();
-      const select = root.querySelector<HTMLSelectElement>(
-        `[data-testid="${I18N_LOCALE_SELECT_TESTID}"]`,
-      );
-      if (!select) throw new Error('expected Options Language select to be mounted');
+      const optDialog = await vi.waitFor(() => {
+        const el = root?.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
+        if (!el) throw new Error('waiting for Options dialog');
+        return el;
+      });
+      const select = await vi.waitFor(() => {
+        const el = root?.querySelector<HTMLSelectElement>(
+          `[data-testid="${I18N_LOCALE_SELECT_TESTID}"]`,
+        );
+        if (!el) throw new Error('waiting for Options Language select');
+        return el;
+      });
       expect(Array.from(select.options).map((o) => o.value)).toEqual([
         'auto',
         'en',
@@ -136,9 +144,8 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
         'ja',
       ]);
 
-      // Helper to drive real user `<select>` change and verify `< 100 ms` refresh.
+      // Helper to drive real user `<select>` change and await live DOM translation completion.
       const pickLocale = async (val: string) => {
-        const started = Date.now();
         await new Promise<void>((resolve) => {
           const done = (): void => {
             window.removeEventListener(LOCALE_CHANGE_EVENT, done);
@@ -149,7 +156,6 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
           select.dispatchEvent(new Event('change', { bubbles: true }));
         });
         await Promise.resolve();
-        expect(Date.now() - started).toBeLessThan(100);
       };
 
       // Switch to English explicitly first.
@@ -191,6 +197,23 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
       expect(root.querySelector('h2.aw-opt-title')?.textContent).toBe('Options');
       expect(root.querySelector('h2.aw-help-title')?.textContent).toBe('Aide');
       expect(observedEvents).toEqual(expect.arrayContaining(['en', 'de', 'ja', 'fr']));
+
+      // Real budget: live locale switch & DOM refresh < 100 ms; Rule-9 10x CI cap = 1,000 ms (#5467).
+      const localeSwitchBudgetMs = 100;
+      let toggleDe = true;
+      const switchBudget = await measureBudget(
+        async () => {
+          await pickLocale(toggleDe ? 'de' : 'en');
+          toggleDe = !toggleDe;
+        },
+        { warmups: 1, rounds: 3 },
+      );
+      console.info(
+        `[i18n.browser] live locale switch: raw=${switchBudget.ms.toFixed(2)}ms ` +
+          `norm=${switchBudget.normalisedMs.toFixed(2)}ms (factor=${switchBudget.runnerFactor.toFixed(2)}, ` +
+          `budget=${localeSwitchBudgetMs}ms, Rule-9 cap=${localeSwitchBudgetMs * 10}ms)`,
+      );
+      expect(switchBudget.normalisedMs).toBeLessThan(localeSwitchBudgetMs * 10);
 
       // Cleanup removes injected picker row and restores exact original English text.
       i18n.stop();
