@@ -28,5 +28,5 @@
 ## Verification
 
 - Targeted Node tests (`src/terrain/materials/materials.test.ts`, `src/terrain/pass-lifecycle.test.ts`): `2/2` files, `39/39` tests PASS in `566 ms`.
-- Off-GPU `pnpm check --strict --browser=none`: pending run below.
+- Off-GPU `pnpm check --strict --browser=none` on `3af538ccb` (merged `origin/main` `a9c3f892d`): `pnpm check passed on 3af538ccb in 20 s` (`19/19` repo checks incl. `wgsl`, `determinism`, `layers`, `exports`, `pr-quality-guards`; `@arcward/render` lint, typecheck, `317/317` files / `2,295/2,295` Node tests; `@arcward/web` lint, typecheck, `352/352` files / `2,136/2,136` Node tests, `vite build` PASS).
 - Real-GPU Metal 3 verification (`materials.browser.test.ts`, `pass.browser.test.ts`, `surfaces-wiring.browser.test.ts`, GPU timing + far-arch snow edge visual check, and full `TURBO_FORCE=true pnpm check --strict`): pending `PR #5240` merge + `[chromium-slot]` turn (`needs-gpu-check`).
