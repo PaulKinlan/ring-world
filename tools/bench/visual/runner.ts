@@ -13,6 +13,23 @@ import { startVisualServer } from './server.ts';
 
 export type VisualMode = 'software' | 'hardware';
 
+/** Match setup-webgpu's SwiftShader wrapper only on explicitly software Linux runs.
+ * Dawn and the compositor must use the same Vulkan backend to share the rendered frame (#333).
+ * A single page keeps two software rasterizers from competing for the first-frame budget.
+ */
+export function visualLaunchSettings(
+  mode: VisualMode,
+  platform: string = process.platform,
+  software = process.env.ARCWARD_WEBGPU_SOFTWARE,
+) {
+  const swiftShader = mode === 'software' && platform === 'linux' && software === '1';
+  return {
+    args: swiftShader ? ['--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'] : [],
+    concurrency: swiftShader ? 1 : undefined,
+    requireSoftware: swiftShader,
+  };
+}
+
 export interface VisualRunOptions {
   /** 'software' renders low-res (320x180) headless; 'hardware' renders full-res (1920x1080) on a real GPU (headless Metal on macOS). */
   mode?: VisualMode;
@@ -708,6 +725,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const mode: VisualMode = options.mode ?? 'software';
   const cfg = modeSettings(mode);
+  const launch = visualLaunchSettings(mode);
   let settleMs = resolveVisualSettleMs(mode, options.settleMs, undefined);
   const firstFrameTimeoutMs = resolveVisualFirstFrameTimeoutMs(mode, options.firstFrameTimeoutMs);
   const channelThreshold =
@@ -743,7 +761,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
 
   const [serverRes, browserRes] = await Promise.allSettled([
     startVisualServerWithFallback(repoRoot, log),
-    chromium.launch(browserLaunchOptions(cfg.headless)),
+    chromium.launch(browserLaunchOptions(cfg.headless, launch.args)),
   ]);
   const server = serverRes.status === 'fulfilled' ? serverRes.value : undefined;
   const browser: Browser | undefined =
@@ -795,7 +813,11 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
       }
 
       if (skippedReason === undefined && scenes.length > 0) {
-        const workerCount = resolveVisualConcurrency(mode, scenes.length, options.concurrency);
+        const workerCount = resolveVisualConcurrency(
+          mode,
+          scenes.length,
+          options.concurrency ?? launch.concurrency,
+        );
         const extraNeeded = Math.max(0, workerCount - pooledPages.length);
         if (extraNeeded > 0) {
           const extraPages = await Promise.all(
