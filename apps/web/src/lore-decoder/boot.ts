@@ -4,9 +4,12 @@ import {
   deltaPosS,
   floorMod,
   fromAbsS,
+  type ModelSite,
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
+  tileEdgeM,
+  tilesAround,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -18,6 +21,8 @@ import {
   heightAt,
   LORE_CONCEPT_IDS,
   type LoreConceptId,
+  MODEL_SITE_TILE_LEVEL,
+  modelSitesFor,
   type RingContext,
   type RingHistory,
   type SiteInscription,
@@ -40,6 +45,8 @@ import {
 } from './store.ts';
 import {
   LORE_INSCRIPTIONS_EVENT,
+  LORE_WHISPER_EVENT,
+  type LoreWhisperDetail,
   SCRIPT_DECODER_ACTION_EVENT,
   SCRIPT_DECODER_EVENT,
   SCRIPT_DECODER_READY_EVENT,
@@ -50,6 +57,8 @@ import {
   type UiHistoryEvent,
 } from './types.ts';
 
+export { LORE_WHISPER_EVENT, type LoreWhisperDetail } from './types.ts';
+
 /** Poll interval checking player displacement for nearby builder inscriptions, ms. */
 export const LORE_SCAN_INTERVAL_MS = 1000;
 
@@ -59,12 +68,61 @@ export const LORE_RESCAN_DISTANCE_M = 256;
 /** Conservative seam margin (fraction of one Option B pair) around glass window bays. */
 export const LORE_OPTION_B_SEAM_MARGIN = 0.04;
 
+/** Maximum 3D approach distance (metres) from an unstudied carved site to trigger a quiet whisper. */
+export const LORE_WHISPER_RANGE_M = 45;
+
+/** Minimum cooldown (ms) between consecutive approach whispers. */
+export const LORE_WHISPER_COOLDOWN_MS = 8_000;
+
+/** Auto-fade duration (ms) for the calm 1-line whisper status pill. */
+export const LORE_WHISPER_FADE_MS = 6_000;
+
 const FEATURE_QUERY_RADIUS_M = 2000;
 const LANDMARK_INSCRIPTION_RANGE_M = 175;
 const MAX_RENDER_INSCRIPTIONS = 64;
+const MAX_MODEL_SITE_TILE_CACHE = 24;
 const MIN_SCAN_INTERVAL_MS = 16;
 const MAX_SCAN_INTERVAL_MS = 60_000;
 const MAX_STUDIED_SITES = 256;
+const LORE_WHISPER_STYLE_ATTR = 'data-aw-lore-whisper-style';
+const LORE_WHISPER_CSS = `
+.aw-lore-whisper {
+  position: fixed;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--aw-z-hud-pill, 15);
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(190, 218, 255, 0.24);
+  background: rgba(10, 16, 26, 0.72);
+  backdrop-filter: blur(8px);
+  color: rgba(235, 244, 255, 0.94);
+  font: 500 13px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0.96;
+  transition: opacity 280ms ease-out;
+}
+.aw-lore-whisper[hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-lore-whisper {
+    transition: none;
+  }
+}
+body:has(.aw-ui.aw-clean) .aw-lore-whisper,
+html.aw-clean .aw-lore-whisper,
+body.aw-clean .aw-lore-whisper,
+.aw-clean .aw-lore-whisper {
+  display: none !important;
+}
+`;
 const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
   [12, 0],
   [48, 22],
@@ -157,6 +215,26 @@ function sanitizeRingPos(pos: RingPos | null | undefined): RingPos {
   };
 }
 
+function isCleanViewActive(doc: Document | undefined): boolean {
+  if (!doc) return false;
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    doc.body?.classList?.contains('aw-clean')
+  ) {
+    return true;
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null) {
+        return true;
+      }
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
+  }
+  return false;
+}
+
 /**
  * Guards `Shift+L` hotkey against unshifted `KeyL` (thermals HUD), conflicting modifiers,
  * key repeats, IME composition (`isComposing` / `keyCode === 229`), editable controls,
@@ -183,19 +261,10 @@ export function shouldIgnoreLoreHotkey(e: KeyboardEvent, doc: Document): boolean
     return true;
   }
   if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.body?.classList?.contains('aw-clean')
-  ) {
-    return true;
-  }
+  if (isCleanViewActive(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      if (
-        doc.querySelector('.aw-ui.aw-clean') != null ||
-        doc.querySelector('.aw-clean') != null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null
-      ) {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) {
         return true;
       }
     } catch {
@@ -332,6 +401,68 @@ export function attachLoreDecoder(
   let hasLastScan = false;
   let lastScanPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   let lastPayload: ScriptDecoderPanelDetail | null = null;
+  const modelSiteTileCache = new Map<string, readonly ModelSite[]>();
+  let lastWhisperAtMs = Number.NEGATIVE_INFINITY;
+  let whisperHintShown = false;
+  let whisperTimer: ReturnType<typeof setTimeout> | undefined;
+  let whisperStyleEl: HTMLElement | null = null;
+  let whisperPillEl: HTMLElement | null = null;
+
+  function hideWhisperPill(): void {
+    if (whisperTimer !== undefined) {
+      safeCall(() => clearTimeout(whisperTimer));
+      whisperTimer = undefined;
+    }
+    if (whisperPillEl) {
+      whisperPillEl.hidden = true;
+    }
+  }
+
+  function showWhisperPill(text: string): void {
+    if (stopped || !doc || typeof doc.createElement !== 'function') return;
+    if (isCleanViewActive(doc)) {
+      hideWhisperPill();
+      return;
+    }
+    const host = doc.body ?? doc.documentElement;
+    if (!host || typeof host.appendChild !== 'function') return;
+    if (!whisperStyleEl) {
+      const existing =
+        typeof doc.querySelector === 'function'
+          ? doc.querySelector(`style[${LORE_WHISPER_STYLE_ATTR}="1"]`)
+          : null;
+      if (!existing) {
+        const styleHost = doc.head ?? doc.documentElement ?? host;
+        if (styleHost && typeof styleHost.appendChild === 'function') {
+          const styleEl = doc.createElement('style');
+          styleEl.setAttribute(LORE_WHISPER_STYLE_ATTR, '1');
+          styleEl.textContent = LORE_WHISPER_CSS;
+          styleHost.appendChild(styleEl);
+          whisperStyleEl = styleEl;
+        }
+      }
+    }
+    if (!whisperPillEl) {
+      const pill = doc.createElement('div');
+      pill.className = 'aw-lore-whisper';
+      pill.setAttribute('role', 'status');
+      pill.setAttribute('aria-live', 'polite');
+      pill.setAttribute('aria-atomic', 'true');
+      host.appendChild(pill);
+      whisperPillEl = pill;
+    }
+    whisperPillEl.textContent = text;
+    whisperPillEl.hidden = false;
+    if (whisperTimer !== undefined) {
+      safeCall(() => clearTimeout(whisperTimer));
+    }
+    whisperTimer = setTimeout(() => {
+      whisperTimer = undefined;
+      if (!stopped && whisperPillEl) {
+        whisperPillEl.hidden = true;
+      }
+    }, LORE_WHISPER_FADE_MS);
+  }
 
   function hydrateRing(spec: RingSpec | undefined, label: string): void {
     const prevKey = currentKey;
@@ -339,6 +470,9 @@ export function attachLoreDecoder(
     currentLabel = typeof label === 'string' && label.length > 0 ? label : 'ring';
     sentHistoryKey = null;
     localRenderItems = [];
+    modelSiteTileCache.clear();
+    lastWhisperAtMs = Number.NEGATIVE_INFINITY;
+    hideWhisperPill();
     if (!isValidRingSpec(spec)) {
       currentKey = '';
       ctx = null;
@@ -402,7 +536,91 @@ export function attachLoreDecoder(
 
     const next: SiteInscription[] = [];
     const renderNext: LoreInscriptionRenderItem[] = [];
-    for (let i = 0; i < ANCHOR_OFFSETS_M.length; i++) {
+    const seenSiteIds = new Set<string>();
+
+    // Anchor inscriptions directly onto nearby `modelSitesFor` ruins & stations so carved Builder
+    // script stands beside visible world structures across the ring.
+    try {
+      const tileEdge = tileEdgeM(MODEL_SITE_TILE_LEVEL);
+      const nAround = tilesAround(MODEL_SITE_TILE_LEVEL, C);
+      if (Number.isFinite(tileEdge) && tileEdge > 0 && Number.isFinite(nAround) && nAround > 0) {
+        const baseTs = Math.floor(baseAbsS / tileEdge);
+        const baseTu = Math.floor(pos.u / tileEdge);
+        const seenTiles = new Set<string>();
+        const modelCandidates: Array<{ site: ModelSite; distSq: number }> = [];
+        for (let dts = -1; dts <= 1; dts++) {
+          const ts = floorMod(baseTs + dts, nAround);
+          for (let dtu = -1; dtu <= 1; dtu++) {
+            const tu = baseTu + dtu;
+            const tileKeyStr = `${ts}:${tu}`;
+            if (seenTiles.has(tileKeyStr)) continue;
+            seenTiles.add(tileKeyStr);
+            let sites = modelSiteTileCache.get(tileKeyStr);
+            if (!sites) {
+              try {
+                const res = modelSitesFor(ctx, { level: MODEL_SITE_TILE_LEVEL, ts, tu });
+                sites = Array.isArray(res?.sites) ? res.sites : [];
+              } catch {
+                sites = [];
+              }
+              if (modelSiteTileCache.size >= MAX_MODEL_SITE_TILE_CACHE) {
+                const oldest = modelSiteTileCache.keys().next().value;
+                if (oldest !== undefined) modelSiteTileCache.delete(oldest);
+              }
+              modelSiteTileCache.set(tileKeyStr, sites);
+            }
+            for (let si = 0; si < sites.length; si++) {
+              const site = sites[si];
+              if (!site?.pos || (site.modelKind !== 'ruin' && site.modelKind !== 'station')) {
+                continue;
+              }
+              const sPos = sanitizeRingPos(site.pos);
+              const ds = safeLoreDeltaS(pos, sPos, C);
+              const du = sPos.u - pos.u;
+              if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
+              modelCandidates.push({ site, distSq: ds * ds + du * du });
+            }
+          }
+        }
+        modelCandidates.sort((a, b) => a.distSq - b.distSq);
+        for (
+          let mi = 0;
+          mi < modelCandidates.length && next.length < MAX_RENDER_INSCRIPTIONS;
+          mi++
+        ) {
+          const entry = modelCandidates[mi];
+          if (!entry) continue;
+          try {
+            const { site } = entry;
+            const sPos = sanitizeRingPos(site.pos);
+            const yaw = Number.isFinite(site.yawRad) ? site.yawRad : 0;
+            const scale = Number.isFinite(site.scale) ? Math.max(0.5, Math.min(4, site.scale)) : 1;
+            const offDist = 3 + scale;
+            const sampleAbsS = absSFromPos(sPos, C) + Math.cos(yaw) * offDist;
+            const sampleU = Math.max(-halfW, Math.min(halfW, sPos.u + Math.sin(yaw) * offDist));
+            const wrapped = fromAbsS(sampleAbsS, C);
+            if (isLorePosInOptionBWindow(currentSpec, wrapped)) continue;
+            const rawGroundH = heightAt(ctx, wrapped.ts0, wrapped.s, sampleU);
+            const siteH = Number.isFinite(rawGroundH) ? rawGroundH : sPos.h;
+            const msPos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: siteH };
+            const siteId = `model:${site.modelKind}:${site.seed}:${Math.floor(absSFromPos(sPos, C))}`;
+            if (seenSiteIds.has(siteId)) continue;
+            seenSiteIds.add(siteId);
+            const ins = generateSiteInscription(ctx, history, siteId, msPos, { landmarks });
+            next.push(ins);
+            if (renderNext.length < MAX_RENDER_INSCRIPTIONS) {
+              renderNext.push(toRenderItem(ins, site.modelKind === 'station' ? 1.4 : 1.25));
+            }
+          } catch {
+            // Skip malformed model site sample cleanly.
+          }
+        }
+      }
+    } catch {
+      // Isolate worldgen model-site queries from fallback anchors.
+    }
+
+    for (let i = 0; i < ANCHOR_OFFSETS_M.length && next.length < MAX_RENDER_INSCRIPTIONS; i++) {
       const off = ANCHOR_OFFSETS_M[i];
       if (!off) continue;
       try {
@@ -416,11 +634,15 @@ export function attachLoreDecoder(
         const sitePos: RingPos = { ts0: wrapped.ts0, s: wrapped.s, u: sampleU, h: siteH };
         const sectorIdx = (((cellS + i) % sectorScale) + sectorScale) % sectorScale;
         const siteId = `site:${sectorIdx}:${cellU}:${i}`;
+        if (seenSiteIds.has(siteId)) continue;
+        seenSiteIds.add(siteId);
         const ins = generateSiteInscription(ctx, history, siteId, sitePos, {
           landmarks,
         });
         next.push(ins);
-        renderNext.push(toRenderItem(ins, i === 0 ? 1.2 : 1.05));
+        if (renderNext.length < MAX_RENDER_INSCRIPTIONS) {
+          renderNext.push(toRenderItem(ins, i === 0 ? 1.2 : 1.05));
+        }
       } catch {
         // Skip malformed anchor sample without dropping remaining local sites.
       }
@@ -569,12 +791,16 @@ export function attachLoreDecoder(
     safeCall(() => store.save(progress));
   }
 
-  function studyInscription(siteId: string): boolean {
+  function applyStudyInscription(siteId: string): {
+    readonly studied: boolean;
+    readonly site: SiteInscription | null;
+    readonly newlyDecodedCount: number;
+  } {
     if (stopped || !currentSpec || !history || typeof siteId !== 'string' || siteId.length === 0) {
-      return false;
+      return { studied: false, site: null, newlyDecodedCount: 0 };
     }
     const site = localInscriptions.find((ins) => ins.siteId === siteId);
-    if (!site) return false;
+    if (!site) return { studied: false, site: null, newlyDecodedCount: 0 };
 
     let newlyDecoded = 0;
     for (let i = 0; i < site.concepts.length; i++) {
@@ -601,10 +827,71 @@ export function attachLoreDecoder(
     );
     pushRenderState();
     publish(false);
-    return true;
+    return { studied: true, site, newlyDecodedCount: newlyDecoded };
   }
 
-  function refreshNow(force = false): ScriptDecoderPanelDetail | null {
+  function studyInscription(siteId: string): boolean {
+    return applyStudyInscription(siteId).studied;
+  }
+
+  function checkProximityWhisper(pos: RingPos): void {
+    if (stopped || !currentSpec || !history || localInscriptions.length === 0) return;
+    if (isCleanViewActive(doc)) {
+      hideWhisperPill();
+    }
+    const now = Date.now();
+    if (
+      Number.isFinite(lastWhisperAtMs) &&
+      now - lastWhisperAtMs >= 0 &&
+      now - lastWhisperAtMs < LORE_WHISPER_COOLDOWN_MS
+    ) {
+      return;
+    }
+
+    const C = currentSpec.circumferenceM;
+    const rangeSq = LORE_WHISPER_RANGE_M * LORE_WHISPER_RANGE_M;
+    let nearest: SiteInscription | null = null;
+    let nearestDistSq = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < localInscriptions.length; i++) {
+      const ins = localInscriptions[i];
+      if (!ins || progress.studiedSites.includes(ins.siteId)) continue;
+      const ds = safeLoreDeltaS(pos, ins.pos, C);
+      const du = ins.pos.u - pos.u;
+      const dh = ins.pos.h - pos.h;
+      if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) continue;
+      const dSq = ds * ds + du * du + dh * dh;
+      if (dSq <= rangeSq && dSq < nearestDistSq) {
+        nearest = ins;
+        nearestDistSq = dSq;
+      }
+    }
+    if (!nearest) return;
+
+    const outcome = applyStudyInscription(nearest.siteId);
+    if (!outcome.studied || !outcome.site) return;
+
+    lastWhisperAtMs = now;
+    const decodedLine = decodeInscription(outcome.site, decodedSet).text;
+    const detail: LoreWhisperDetail = {
+      siteId: outcome.site.siteId,
+      ringLabel: currentLabel,
+      decodedLine,
+      newlyDecodedCount: outcome.newlyDecodedCount,
+      decodedTotal: decodedSet.size,
+      totalConcepts: LORE_CONCEPT_IDS.length,
+    };
+    if (doc) {
+      emitEvent(doc, LORE_WHISPER_EVENT, detail);
+    }
+    if (!isCleanViewActive(doc)) {
+      const text = whisperHintShown ? decodedLine : `${decodedLine} · Shift+L`;
+      whisperHintShown = true;
+      showWhisperPill(text);
+    }
+  }
+
+  function refreshNowInternal(force = false, allowWhisper = true): ScriptDecoderPanelDetail | null {
     if (stopped || !currentSpec) return null;
     const pos = currentViewPos();
     const movedM = hasLastScan
@@ -614,13 +901,24 @@ export function attachLoreDecoder(
         )
       : Number.POSITIVE_INFINITY;
 
+    let result: ScriptDecoderPanelDetail | null;
     if (!force && hasLastScan && movedM < LORE_RESCAN_DISTANCE_M) {
-      return lastPayload;
+      result = lastPayload;
+    } else {
+      scanSiteInscriptions(pos);
+      pushRenderState();
+      result = publish(true);
     }
 
-    scanSiteInscriptions(pos);
-    pushRenderState();
-    return publish(true);
+    if (allowWhisper) {
+      checkProximityWhisper(pos);
+      result = lastPayload ?? result;
+    }
+    return result;
+  }
+
+  function refreshNow(force = false): ScriptDecoderPanelDetail | null {
+    return refreshNowInternal(force, true);
   }
 
   function setDialogOpen(open: boolean): void {
@@ -685,7 +983,7 @@ export function attachLoreDecoder(
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped || !next || typeof next !== 'object') return;
     hydrateRing(next.spec, next.address?.ring ?? 'ring');
-    refreshNow(true);
+    refreshNowInternal(true, false);
   });
 
   const simChannel = app.sim as
@@ -708,7 +1006,7 @@ export function attachLoreDecoder(
       : undefined;
 
   hydrateRing(app.spec, app.address?.ring ?? 'ring');
-  refreshNow(true);
+  refreshNowInternal(true, false);
 
   return {
     get dialogOpen() {
@@ -720,6 +1018,16 @@ export function attachLoreDecoder(
     stop() {
       if (stopped) return;
       stopped = true;
+      hideWhisperPill();
+      if (whisperPillEl) {
+        safeCall(() => whisperPillEl?.remove());
+        whisperPillEl = null;
+      }
+      if (whisperStyleEl) {
+        safeCall(() => whisperStyleEl?.remove());
+        whisperStyleEl = null;
+      }
+      modelSiteTileCache.clear();
       if (timer !== undefined) safeCall(() => clearInterval(timer));
       safeCall(offRing);
       safeCall(offSim);
