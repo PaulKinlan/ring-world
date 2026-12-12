@@ -107,15 +107,22 @@ describe('phone report page', () => {
     expect(sent[0]?.run).toBe('test42');
 
     const copied: string[] = [];
+    const downloaded: Array<{ filename: string; text: string }> = [];
     const view = createPhoneView(document.body, {
       copyText: async (text) => {
         copied.push(text);
+      },
+      downloadFile: (filename, text) => {
+        downloaded.push({ filename, text });
       },
     });
     view.showReport(report, false, () => {});
     expect(view.root.querySelector('[data-phone="sent"]')?.textContent).toMatch(/Not sent/);
     expect(view.root.querySelector('[data-phone="run"]')?.textContent).toBe('test42');
     expect(view.root.querySelector('[data-phone="fps"]')?.textContent).toMatch(/fps/);
+    expect(view.root.querySelector('[data-phone="upload-status"]')?.textContent).toBe(
+      'Local only (telemetry off)',
+    );
     expect(view.root.textContent).toMatch(/no timestamp queries/);
 
     const copyBtn = view.root.querySelector<HTMLButtonElement>('[data-phone="copy-run"]');
@@ -124,6 +131,23 @@ describe('phone report page', () => {
     await Promise.resolve();
     expect(copied).toEqual(['test42']);
     expect(copyBtn?.textContent).toBe('Copied');
+
+    const copyJsonBtn = view.root.querySelector<HTMLButtonElement>('[data-phone="copy-json"]');
+    copyJsonBtn?.click();
+    await Promise.resolve();
+    expect(JSON.parse(copied[1] ?? '{}').sceneId).toBe('phone-walk');
+    expect(copyJsonBtn?.textContent).toBe('Copied JSON');
+
+    const dlBtn = view.root.querySelector<HTMLButtonElement>('[data-phone="download-json"]');
+    dlBtn?.click();
+    expect(downloaded).toHaveLength(1);
+    expect(downloaded[0]?.filename).toBe('arcward-phone-test42.json');
+    expect(JSON.parse(downloaded[0]?.text ?? '{}').run).toBe('test42');
+
+    view.setUploadStatus('Uploaded to /_/perf-run');
+    expect(view.root.querySelector('[data-phone="upload-status"]')?.textContent).toBe(
+      'Uploaded to /_/perf-run',
+    );
 
     // Clipboard failure shows clear feedback and selects the run id text for manual copying.
     const failingView = createPhoneView(document.body, {
