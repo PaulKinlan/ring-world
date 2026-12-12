@@ -28,7 +28,11 @@ export const VISTA_HUNTS_CSS = `
 }
 .aw-vista-hunt[data-open='true'] { z-index: var(--aw-z-hud-popover, 50); }
 .aw-vista-hunt[data-open='false'] .aw-vh-body { display: none; }
-.aw-clean .aw-vista-hunt { display: none; }
+.aw-vista-hunt[hidden],
+html.aw-clean .aw-vista-hunt,
+body.aw-clean .aw-vista-hunt,
+.aw-clean .aw-vista-hunt,
+body:has(.aw-ui.aw-clean) .aw-vista-hunt { display: none; }
 .aw-vh-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .aw-vh-title {
   margin: 0;
@@ -125,17 +129,24 @@ export interface VistaCardView {
   readonly rows: readonly VistaListRow[];
 }
 
+export const VISTA_HUNTS_OPEN_EVENT = 'arcward:open-vista-hunts';
+
 export interface VistaCardHandlers {
   onTakePhoto(): void;
   onSelect(date: string): void;
   /** The player asked for the plainer clue. */
   onPlainClue?(): void;
+  /** Optional initial visibility (bare `/` default-on starts tucked until opened from Tools). */
+  readonly initialVisible?: boolean;
+  /** Optional hide/close handler shown when mounted in tucked bare-`/` mode. */
+  onClose?(): void;
 }
 
 export interface VistaCardHandle {
   readonly root: HTMLElement;
   sync(view: VistaCardView): void;
   setOpen(open: boolean): void;
+  setVisible(visible: boolean): void;
   dispose(): void;
 }
 
@@ -163,6 +174,7 @@ export function createVistaCard(doc: Document, handlers: VistaCardHandlers): Vis
 
   const root = el(doc, 'section', 'aw-vista-hunt');
   root.setAttribute('aria-label', 'Vista hunt');
+  if (handlers.initialVisible === false) root.hidden = true;
   // Open where there is room for it; a one-line pill on a small screen.
   const roomy = (doc.defaultView?.innerWidth ?? 1280) >= 900;
   root.dataset.open = roomy ? 'true' : 'false';
@@ -173,6 +185,13 @@ export function createVistaCard(doc: Document, handlers: VistaCardHandlers): Vis
   toggle.type = 'button';
   toggle.setAttribute('aria-expanded', roomy ? 'true' : 'false');
   head.append(title, toggle);
+  if (handlers.onClose) {
+    const closeBtn = el(doc, 'button', 'aw-vh-btn aw-vh-close', 'Close');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Hide vista hunt');
+    closeBtn.addEventListener('click', () => handlers.onClose?.());
+    head.append(closeBtn);
+  }
 
   const body = el(doc, 'div', 'aw-vh-body');
   const clue = el(doc, 'p', 'aw-vh-clue');
@@ -238,6 +257,9 @@ export function createVistaCard(doc: Document, handlers: VistaCardHandlers): Vis
   return {
     root,
     setOpen,
+    setVisible(visible) {
+      root.hidden = !visible;
+    },
     sync(view) {
       current = view;
       title.textContent = view.date
