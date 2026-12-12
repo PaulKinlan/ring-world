@@ -110,10 +110,13 @@ describe('field-journal feature flag (#1109)', () => {
 
     await vi.dynamicImportSettled();
     expect(attachSpy).not.toHaveBeenCalled();
-    expect(dispatched).toEqual([{ active: true }]);
+    expect(dispatched).toEqual([{ active: true, showTrigger: false }]);
 
     docBus.dispatchEvent(new CustomEvent('arcward:field-journal-ready'));
-    expect(dispatched).toEqual([{ active: true }, { active: true }]);
+    expect(dispatched).toEqual([
+      { active: true, showTrigger: false },
+      { active: true, showTrigger: false },
+    ]);
 
     winBus.dispatchEvent(
       new CustomEvent('keydown') as unknown as KeyboardEvent, // ignored wrong code
@@ -128,8 +131,43 @@ describe('field-journal feature flag (#1109)', () => {
     await vi.dynamicImportSettled();
     expect(keyEvObj.defaultPrevented).toBe(true);
     expect(attachSpy).toHaveBeenCalledTimes(1);
-    expect(dispatched.at(-1)).toEqual({ active: true, openDialog: true });
+    expect(attachSpy).toHaveBeenCalledWith(expect.anything(), { showTrigger: false });
+    expect(dispatched.at(-1)).toEqual({ active: true, showTrigger: false, openDialog: true });
 
     stop?.();
+
+    // arcward:open-field-journal upgrades & signals openDialog on bare `/`.
+    attachSpy.mockClear();
+    dispatched.length = 0;
+    const stopOpen = fieldJournalFlag.apply?.({
+      spec,
+      sim: { on: () => () => {}, send: vi.fn() },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App);
+    await vi.dynamicImportSettled();
+    const openEv = new CustomEvent('arcward:open-field-journal', { cancelable: true });
+    expect(docBus.dispatchEvent(openEv)).toBe(false);
+    await vi.dynamicImportSettled();
+    expect(attachSpy).toHaveBeenCalledTimes(1);
+    expect(attachSpy).toHaveBeenCalledWith(expect.anything(), { showTrigger: false });
+    expect(dispatched.at(-1)).toEqual({ active: true, showTrigger: false, openDialog: true });
+    stopOpen?.();
+
+    // Explicit ?flags=field-journal passes showTrigger: true.
+    attachSpy.mockClear();
+    const stopExplicit = fieldJournalFlag.apply?.({
+      spec,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [FIELD_JOURNAL_FLAG] },
+      sim: { on: () => () => {}, send: vi.fn() },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App);
+    await vi.dynamicImportSettled();
+    expect(attachSpy).toHaveBeenCalledTimes(1);
+    expect(attachSpy).toHaveBeenCalledWith(expect.anything(), { showTrigger: true });
+    stopExplicit?.();
   });
 });

@@ -249,7 +249,12 @@ describe('ui-fauna-guide types & normalization helpers', () => {
       r1.ownerDocument = stubDoc;
       r2.ownerDocument = stubDoc;
       const h1 = mountFaunaGuidePanel(r1 as unknown as HTMLElement, { active: true });
-      const h2 = mountFaunaGuidePanel(r2 as unknown as HTMLElement, { active: true });
+      const h2 = mountFaunaGuidePanel(r2 as unknown as HTMLElement, {
+        active: true,
+        showTrigger: false,
+      });
+      expect(r1.hidden).toBe(false);
+      expect(r2.hidden).toBe(true);
       expect(styles.has('aw-fauna-guide-style')).toBe(true);
       h1.destroy();
       expect(styles.has('aw-fauna-guide-style')).toBe(true);

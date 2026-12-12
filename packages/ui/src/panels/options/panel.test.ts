@@ -119,12 +119,14 @@ describe('options panel pure model & guards', () => {
     expect(buildOptionsFlagPath('/', '', 'digging')).toBe('/?flags=digging');
     expect(OPTIONS_QUICK_LAUNCHERS.map((l) => l.id)).toEqual([
       'help',
+      'sound-mixer',
       'craft',
       'autopilot',
       'dig',
       'draw',
       'build',
       'world-lab',
+      'flag-hub',
     ]);
   });
 

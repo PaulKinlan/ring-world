@@ -29,7 +29,7 @@ const flag: FeatureFlag = {
       void import('../live-presence/boot.ts').then(
         ({ attachLivePresence }) => {
           if (stopped) return;
-          controller = attachLivePresence(app);
+          controller = attachLivePresence(app, { mountTrigger: true });
         },
         () => {
           // Optional feature flag: dynamic load failure never blocks the game.
@@ -39,7 +39,7 @@ const flag: FeatureFlag = {
       void import('../live-presence/stub.ts').then(
         ({ attachLivePresenceStub }) => {
           if (stopped) return;
-          stopStub = attachLivePresenceStub(app);
+          stopStub = attachLivePresenceStub(app, { mountTrigger: false });
         },
         () => {
           // Optional feature flag: dynamic load failure never blocks the game.

@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import * as controlsGuideBoot from '../controls-guide/boot.ts';
 import * as fieldGuideBoot from '../field-guide/boot.ts';
-import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import * as livePresenceBoot from '../live-presence/boot.ts';
 import * as photoModeBoot from '../photo-mode/boot.ts';
 import * as sharedEditsBoot from '../shared-edits/boot.ts';
@@ -316,7 +315,7 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     expect(prevented).toBe(true);
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.[1]).toEqual({ startVisible: true });
+    expect(spy.mock.calls[0]?.[1]).toEqual({ startVisible: true, mountTrigger: false });
     stop?.();
 
     // Switching route pathname from /r/ to /w/ triggers attach.
@@ -328,8 +327,20 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     emitRingChange();
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.[1]).toBeUndefined();
+    expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: false });
     stop2?.();
+
+    // Bare `/` arcward:open-live-presence wakes live-presence in-page without reload.
+    spy.mockClear();
+    env.setPathname('/');
+    const stopOpenEv = livePresenceFlag.apply?.(app);
+    await vi.dynamicImportSettled();
+    const openEv = new CustomEvent('arcward:open-live-presence', { cancelable: true });
+    expect(env.doc.dispatchEvent(openEv)).toBe(false);
+    await vi.dynamicImportSettled();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toEqual({ startVisible: true, mountTrigger: false });
+    stopOpenEv?.();
 
     // Explicit ?flags=live-presence attaches eagerly without stubbing.
     spy.mockClear();
@@ -338,10 +349,11 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     const stop3 = livePresenceFlag.apply?.(explicit.app);
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: true });
     stop3?.();
   });
 
-  it('defers shared-edits on /r/, renders resting .aw-se-root pill with .aw-clean CSS, wakes on click/Alt+Shift+X/op, and honors explicit opt-in', async () => {
+  it('defers shared-edits on bare / & /r/ without resting pill, wakes on arcward:open-shared-edits / Alt+Shift+X / op, and mounts pill on /w/ or explicit opt-in', async () => {
     const env = createFakeEnv({ pathname: '/r/tessaly-dawn' });
     const submitEditSpy = vi.fn(
       () =>
@@ -376,12 +388,8 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     await vi.dynamicImportSettled();
 
     expect(spy).not.toHaveBeenCalled();
-    const root = env.doc.querySelector('.aw-se-root');
-    const pill = env.doc.querySelector('.aw-se-pill');
-    const style = env.doc.querySelector('style[data-aw-shared-edits-stub-style]');
-    expect(root).not.toBeNull();
-    expect(pill?.textContent).toBe(`Edits · Local (${localizeShortcutLabel('Alt+Shift+X')})`);
-    expect(style?.textContent).toContain('.aw-clean .aw-se-root');
+    expect(env.doc.querySelector('.aw-se-root')).toBeNull();
+    expect(env.doc.querySelector('.aw-se-pill')).toBeNull();
 
     // Op event wakes boot and replays buffered op directly onto controller.
     const sampleOp = { kind: 'dig', action: 'carve', x: 1, y: 2, z: 3 };
@@ -389,28 +397,28 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
     expect(submitEditSpy).toHaveBeenCalledWith(sampleOp);
-    expect(env.doc.querySelector('.aw-se-root')).toBeNull();
+    expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: false });
     stop?.();
     expect(stopCtrlSpy).toHaveBeenCalledTimes(1);
 
-    // Clicking resting pill opens drawer via startOpen: true.
+    // arcward:open-shared-edits opens drawer via startOpen: true on bare `/`.
     spy.mockClear();
-    const stopClick = sharedEditsFlag.apply?.(app);
+    const stopOpen = sharedEditsFlag.apply?.(app);
     await vi.dynamicImportSettled();
-    const pill2 = env.doc.querySelector('.aw-se-pill');
-    pill2?.dispatchEvent(new Event('click'));
-    expect(pill2?.disabled).toBe(true);
+    const openEv = new CustomEvent('arcward:open-shared-edits', { cancelable: true });
+    expect(env.doc.dispatchEvent(openEv)).toBe(false);
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.[1]).toEqual({ startOpen: true });
-    stopClick?.();
+    expect(spy.mock.calls[0]?.[1]).toEqual({ startOpen: true, mountTrigger: false });
+    stopOpen?.();
 
-    // Explicit ?flags=shared-edits loads boot eagerly.
+    // Explicit ?flags=shared-edits loads boot eagerly with mountTrigger: true.
     spy.mockClear();
     const explicit = createFakeApp([SHARED_EDITS_FLAG]);
     const stopExplicit = sharedEditsFlag.apply?.(explicit.app);
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: true });
     stopExplicit?.();
   });
 
@@ -489,19 +497,26 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
 
     expect(spy).not.toHaveBeenCalled();
     expect(setIntervalSpy).not.toHaveBeenCalled();
-    const pill = env.doc.querySelector('.aw-fg-pill');
-    expect(pill?.textContent).toBe(`Field Guide · 2/7 (${localizeShortcutLabel('Alt+Shift+3')})`);
-    expect(env.doc.getElementById('aw-field-guide-stub-style')?.textContent).toContain(
-      '.aw-clean .aw-fg-host',
-    );
+    expect(env.doc.querySelector('.aw-fg-pill')).toBeNull();
 
     // Alt+Shift+3 opens guide immediately.
     const { prevented } = env.dispatchKey({ code: 'Digit3', altKey: true, shiftKey: true });
     expect(prevented).toBe(true);
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.[1]).toEqual({ startOpen: true });
+    expect(spy.mock.calls[0]?.[1]).toEqual({ startOpen: true, mountTrigger: false });
     stop?.();
+
+    // arcward:open-field-guide wakes and opens guide on bare `/`.
+    spy.mockClear();
+    const stopOpen = fieldGuideFlag.apply?.(app);
+    await vi.dynamicImportSettled();
+    const openEv = new CustomEvent('arcward:open-field-guide', { cancelable: true });
+    expect(env.doc.dispatchEvent(openEv)).toBe(false);
+    await vi.dynamicImportSettled();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toEqual({ startOpen: true, mountTrigger: false });
+    stopOpen?.();
 
     // Movement >= 25 m wakes lazily in background without forcing modal open.
     spy.mockClear();
@@ -513,19 +528,20 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     emitSim('view', { mode: 'walk', pos: { ts0: 0, s: 30, u: 0, h: 20 } });
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(spy.mock.calls[0]?.[1]).toBeUndefined();
+    expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: false });
     stopMove?.();
 
-    // Explicit ?flags=field-guide attaches eagerly.
+    // Explicit ?flags=field-guide attaches eagerly with mountTrigger: true.
     spy.mockClear();
     const explicit = createFakeApp([FIELD_GUIDE_FLAG]);
     const stopExplicit = fieldGuideFlag.apply?.(explicit.app);
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: true });
     stopExplicit?.();
   });
 
-  it('defers controls-guide behind resting ? trigger, swaps cleanly without duplicate buttons on click/?, and honors explicit opt-in', async () => {
+  it('defers controls-guide on bare / without duplicate ? trigger, wakes cleanly on arcward:open-controls-guide, and honors explicit opt-in', async () => {
     const env = createFakeEnv();
     const openSpy = vi.fn();
     const stopCtrlSpy = vi.fn();
@@ -551,19 +567,21 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     await vi.dynamicImportSettled();
 
     expect(spy).not.toHaveBeenCalled();
-    const trigger = env.doc.querySelector('.aw-cg-trigger');
-    expect(trigger?.textContent).toBe('?');
-    expect(trigger?.getAttribute('data-panel')).toBe('controls-guide');
-    expect(env.doc.getElementById('aw-controls-guide-stub-style')?.textContent).toContain(
-      '.aw-clean button.aw-cg-trigger',
-    );
+    expect(env.doc.querySelector('.aw-cg-trigger')).toBeNull();
 
+    // Bare `?` yields to Help panel on bare `/`.
     const { prevented } = env.dispatchKey({ code: 'Slash', key: '?', shiftKey: true });
-    expect(prevented).toBe(true);
+    expect(prevented).toBe(false);
+    await vi.dynamicImportSettled();
+    expect(spy).not.toHaveBeenCalled();
+
+    // Tools/Options open event upgrades and opens Controls Guide cleanly.
+    const openEv = new CustomEvent('arcward:open-controls-guide', { cancelable: true });
+    expect(env.doc.dispatchEvent(openEv)).toBe(false);
     await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]).toEqual({ mountTrigger: false });
     expect(openSpy).toHaveBeenCalledTimes(1);
-    expect(env.doc.querySelector('.aw-cg-trigger')).toBeNull();
     stop?.();
     expect(stopCtrlSpy).toHaveBeenCalledTimes(1);
 

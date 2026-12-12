@@ -84,6 +84,9 @@ const flag: FeatureFlag = {
     let relay: EchoStonesRenderRelay | undefined;
     let controller: EchoStonesController | undefined;
 
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(ECHO_STONES_FLAG);
+
     mountLazyFlag(
       () =>
         Promise.all([import('../echo-stones/boot.ts'), import('../echo-stones/render-relay.ts')]),
@@ -93,7 +96,7 @@ const flag: FeatureFlag = {
           return;
         }
         relay = attachEchoStonesRenderRelay(app, { renderPort });
-        controller = attachEchoStones(app);
+        controller = attachEchoStones(app, { showTrigger: explicit });
       },
       {
         isStopped: () => stopped,

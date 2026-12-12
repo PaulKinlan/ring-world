@@ -509,6 +509,7 @@ export interface AttachControlsGuideOptions {
   readonly storage?: Pick<Storage, 'getItem'> | null;
   readonly initialMode?: ControlsInputMode;
   readonly copyText?: (text: string) => Promise<void> | void;
+  readonly mountTrigger?: boolean;
 }
 
 export interface ControlsGuideHandle {
@@ -569,6 +570,7 @@ export function attachControlsGuide(
     opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const mountTrigger = safeOpts.mountTrigger !== false;
   let storage = safeOpts.storage;
   if (storage === undefined) {
     try {
@@ -707,19 +709,21 @@ export function attachControlsGuide(
 
     if (!doc.body || typeof doc.body.appendChild !== 'function') return;
 
-    const trigger = doc.createElement('button');
-    trigger.type = 'button';
-    trigger.className = CONTROLS_GUIDE_TRIGGER_CLASS;
-    trigger.setAttribute('data-panel', 'controls-guide');
-    trigger.setAttribute('aria-label', 'Open Controls Quick-Reference Guide (?)');
-    trigger.setAttribute('aria-haspopup', 'dialog');
-    trigger.setAttribute('aria-expanded', 'false');
-    trigger.textContent = '?';
-    trigger.addEventListener('click', () => {
-      if (!stopped) toggle();
-    });
-    doc.body.appendChild(trigger);
-    triggerBtn = trigger;
+    if (mountTrigger) {
+      const trigger = doc.createElement('button');
+      trigger.type = 'button';
+      trigger.className = CONTROLS_GUIDE_TRIGGER_CLASS;
+      trigger.setAttribute('data-panel', 'controls-guide');
+      trigger.setAttribute('aria-label', 'Open Controls Quick-Reference Guide (?)');
+      trigger.setAttribute('aria-haspopup', 'dialog');
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.textContent = '?';
+      trigger.addEventListener('click', () => {
+        if (!stopped) toggle();
+      });
+      doc.body.appendChild(trigger);
+      triggerBtn = trigger;
+    }
 
     const dlg = doc.createElement('dialog');
     dlg.className = CONTROLS_GUIDE_DIALOG_CLASS;
@@ -1149,6 +1153,7 @@ export function attachControlsGuide(
     if (!manualModeLock && inputMode !== 'keyboard' && !isEditableKeyTarget(ke, doc)) {
       setInputMode('keyboard');
     }
+    if (!mountTrigger) return;
     if (!shouldToggleControlsGuideKey(ke, doc, dialog)) return;
     ke.preventDefault?.();
     toggle();
@@ -1214,6 +1219,12 @@ export function attachControlsGuide(
     }
   };
 
+  const onOpenControlsGuide = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault();
+    toggle();
+  };
+
   buildUi();
   win?.addEventListener('keydown', onKeyDown, true);
   win?.addEventListener('pointerdown', onPointerDown);
@@ -1222,6 +1233,7 @@ export function attachControlsGuide(
   win?.addEventListener(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, onCustomBindingsChange);
   doc?.addEventListener(CONTROLS_A11Y_CHANGE_EVENT, onA11yChange);
   doc?.addEventListener(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, onCustomBindingsChange);
+  doc?.addEventListener('arcward:open-controls-guide', onOpenControlsGuide);
 
   return {
     isOpen: () => openState,
@@ -1255,6 +1267,7 @@ export function attachControlsGuide(
         () => doc?.removeEventListener(CONTROLS_A11Y_CHANGE_EVENT, onA11yChange),
         () =>
           doc?.removeEventListener(CONTROLS_CUSTOM_BINDINGS_CHANGE_EVENT, onCustomBindingsChange),
+        () => doc?.removeEventListener('arcward:open-controls-guide', onOpenControlsGuide),
         () => triggerBtn?.remove(),
         () => dialog?.remove(),
         () => {

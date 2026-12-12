@@ -20,11 +20,15 @@ import {
   saveA11yPreferences,
 } from '../a11y-settings/types.ts';
 import {
+  AUDIO_CAPTIONS_CHANGE_EVENT,
+  AUDIO_CAPTIONS_STORAGE_KEY,
   AUDIO_MUTE_CHANGE_EVENT,
   AUDIO_MUTE_STORAGE_KEY,
   readStoredAudioMuted,
   writeStoredAudioMuted,
 } from '../audio-captions/captions.ts';
+
+export { AUDIO_CAPTIONS_CHANGE_EVENT, AUDIO_CAPTIONS_STORAGE_KEY };
 
 export const OPTIONS_PANEL_ID = 'options';
 export const OPTIONS_STYLE_ID = 'aw-options-panel-style';
@@ -88,8 +92,25 @@ export const DEFAULT_OPTIONS_SETTINGS: OptionsSettings = Object.freeze({
   oneHandedPreset: 'standard',
 });
 
+export const OPTIONS_OPEN_TOOL_EVENT = 'arcward:open-tool';
+
+export interface OptionsOpenToolDetail {
+  readonly id: string;
+  readonly flag?: string;
+}
+
 export interface OptionsQuickLauncher {
-  readonly id: 'help' | 'craft' | 'autopilot' | 'dig' | 'draw' | 'build' | 'world-lab';
+  readonly id:
+    | 'help'
+    | 'sound-mixer'
+    | 'craft'
+    | 'autopilot'
+    | 'dig'
+    | 'draw'
+    | 'build'
+    | 'world-lab'
+    | 'flag-hub';
+  readonly toolId?: string;
   readonly label: string;
   readonly hint: string;
   readonly flag?: string;
@@ -98,25 +119,60 @@ export interface OptionsQuickLauncher {
 export const OPTIONS_QUICK_LAUNCHERS: readonly OptionsQuickLauncher[] = Object.freeze([
   { id: 'help', label: 'Help & Controls (?)', hint: 'Open full keyboard & touch reference' },
   {
+    id: 'sound-mixer',
+    toolId: 'sound-mixer',
+    label: 'Sound Mixer',
+    hint: 'Per-bus levels, mono & ambient mix',
+    flag: 'sound-mixer',
+  },
+  {
     id: 'craft',
+    toolId: 'craft',
     label: 'Flying Craft',
     hint: 'Spawn & ride Suit, Flycycle, or Ship',
     flag: 'craft',
   },
   {
     id: 'autopilot',
+    toolId: 'flight-autopilot',
     label: 'Autopilot',
     hint: 'Cruise, tour, or terrain-follow hands-free',
     flag: 'flight-autopilot',
   },
-  { id: 'dig', label: 'Dig', hint: 'Carve terrain & rock strata', flag: 'digging' },
-  { id: 'draw', label: 'Draw', hint: 'Stamp motifs & wayfinding marks', flag: 'world-markings' },
-  { id: 'build', label: 'Build', hint: 'Place structures on the ring', flag: 'building' },
+  {
+    id: 'dig',
+    toolId: 'digging',
+    label: 'Dig',
+    hint: 'Carve terrain & rock strata',
+    flag: 'digging',
+  },
+  {
+    id: 'draw',
+    toolId: 'world-markings',
+    label: 'Draw',
+    hint: 'Stamp motifs & wayfinding marks',
+    flag: 'world-markings',
+  },
+  {
+    id: 'build',
+    toolId: 'building',
+    label: 'Build',
+    hint: 'Place structures on the ring',
+    flag: 'building',
+  },
   {
     id: 'world-lab',
+    toolId: 'world-lab',
     label: 'World Lab',
     hint: 'Switch ring geometry & 26 world generators',
     flag: 'world-lab',
+  },
+  {
+    id: 'flag-hub',
+    toolId: 'flag-hub',
+    label: 'Flags',
+    hint: 'Toggle features & showcase preset bundles',
+    flag: 'flag-hub',
   },
 ]);
 

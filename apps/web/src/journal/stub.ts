@@ -38,7 +38,15 @@ function approxMoveSqM(a: RingPos, b: RingPos): number {
 }
 
 /** Keeps the UI pill active and defers full `journal/boot.ts` load until open, action, or travel. */
-export function attachFieldJournalStub(app: App): () => void {
+export interface AttachFieldJournalStubOptions {
+  readonly showTrigger?: boolean;
+}
+
+export function attachFieldJournalStub(
+  app: App,
+  opts: AttachFieldJournalStubOptions = {},
+): () => void {
+  const showTrigger = opts?.showTrigger !== false;
   let stopped = false;
   let loading = false;
   let handle: FieldJournalController | undefined;
@@ -54,7 +62,9 @@ export function attachFieldJournalStub(app: App): () => void {
     try {
       doc.dispatchEvent(
         new CustomEvent(FIELD_JOURNAL_EVENT, {
-          detail: openDialog ? { active: true, openDialog: true } : { active: true },
+          detail: openDialog
+            ? { active: true, showTrigger, openDialog: true }
+            : { active: true, showTrigger },
         }),
       );
     } catch {
@@ -65,6 +75,7 @@ export function attachFieldJournalStub(app: App): () => void {
   const cleanupStubListeners = (): void => {
     doc?.removeEventListener?.(FIELD_JOURNAL_READY_EVENT, onReady);
     doc?.removeEventListener?.(FIELD_JOURNAL_ACTION_EVENT, onAction);
+    doc?.removeEventListener?.('arcward:open-field-journal', onStubOpenEvent);
     doc?.removeEventListener?.('click', onPanelClick, true);
     win?.removeEventListener?.('keydown', onKeyDown);
     offSurvey?.();
@@ -82,7 +93,7 @@ export function attachFieldJournalStub(app: App): () => void {
         loading = false;
         cleanupStubListeners();
         if (stopped) return;
-        handle = attachFieldJournal(app);
+        handle = attachFieldJournal(app, { showTrigger });
         if (pendingOpenDialog) {
           pendingOpenDialog = false;
           dispatchPanelState(true);
@@ -102,6 +113,12 @@ export function attachFieldJournalStub(app: App): () => void {
         // Optional feature flag: dynamic load failure never blocks the game.
       },
     );
+  };
+
+  const onStubOpenEvent = (ev: Event): void => {
+    if (stopped || handle) return;
+    ev.preventDefault?.();
+    activate(true);
   };
 
   const onReady = (): void => {
@@ -136,6 +153,7 @@ export function attachFieldJournalStub(app: App): () => void {
 
   doc?.addEventListener?.(FIELD_JOURNAL_READY_EVENT, onReady);
   doc?.addEventListener?.(FIELD_JOURNAL_ACTION_EVENT, onAction);
+  doc?.addEventListener?.('arcward:open-field-journal', onStubOpenEvent);
   doc?.addEventListener?.('click', onPanelClick, true);
   win?.addEventListener?.('keydown', onKeyDown);
 

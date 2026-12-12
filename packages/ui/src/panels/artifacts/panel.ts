@@ -566,6 +566,7 @@ const panel: Panel = {
     el.hidden = true;
 
     let active = false;
+    let showTrigger = true;
     let mountedDom = false;
     let destroyed = false;
     let rafId = 0;
@@ -586,6 +587,7 @@ const panel: Panel = {
 
     const slots: ArtifactMarkerSlot[] = [];
     let markersLayer: HTMLDivElement | null = null;
+    let barEl: HTMLDivElement | null = null;
     let openBtn: HTMLButtonElement | null = null;
     let badgeEl: HTMLSpanElement | null = null;
     let arrivalEl: HTMLDivElement | null = null;
@@ -672,16 +674,33 @@ const panel: Panel = {
       }
     };
 
+    const hasVisibleUi = (): boolean =>
+      Boolean(
+        showTrigger ||
+          dialogEl?.open ||
+          dialogEl?.hasAttribute('open') ||
+          (arrivalEl && !arrivalEl.hidden) ||
+          (inspectorEl && !inspectorEl.hidden),
+      );
+
+    const syncPanelVisibility = (): void => {
+      if (barEl) barEl.hidden = !showTrigger;
+      if (openBtn) openBtn.hidden = !showTrigger;
+      el.hidden = !active || !hasVisibleUi();
+    };
+
     const syncInspector = (): void => {
       if (!inspectorEl || !inspectorKindEl || !inspectorTitleEl || !inspectorMetaEl) return;
       if (!selectedId) {
         inspectorEl.hidden = true;
+        syncPanelVisibility();
         return;
       }
       const item = artifacts.find((a) => a.id === selectedId);
       if (!item) {
         selectedId = null;
         inspectorEl.hidden = true;
+        syncPanelVisibility();
         return;
       }
       inspectorEl.hidden = false;
@@ -705,11 +724,13 @@ const panel: Panel = {
         setText(inspectorTitleEl, item.label);
         setText(inspectorMetaEl, `${distLabel} · ${patinaLabel}${cue}`);
       }
+      syncPanelVisibility();
     };
 
     const openComposer = (initialKind?: UiArtifactKind): void => {
       if (!active || !dialogEl || destroyed) return;
       if (doc.querySelector('dialog[open]')) return;
+      el.hidden = false;
       if (initialKind) selectedKind = initialKind;
       returnFocusTo = deepActiveElement(doc) ?? openBtn;
       api.releaseGameInput?.();
@@ -743,6 +764,7 @@ const panel: Panel = {
       if (!dialogEl.open && !dialogEl.hasAttribute('open')) {
         dialogEl.removeAttribute('aria-modal');
         returnFocusTo = null;
+        syncPanelVisibility();
         return;
       }
       dialogEl.removeAttribute('aria-modal');
@@ -758,6 +780,7 @@ const panel: Panel = {
       const back = returnFocusTo;
       returnFocusTo = null;
       if (!destroyed && back?.isConnected && typeof back.focus === 'function') back.focus();
+      syncPanelVisibility();
     };
 
     const projectMarkers = (): void => {
@@ -1001,7 +1024,7 @@ const panel: Panel = {
         if (!destroyed) openComposer();
       });
 
-      const bar = h('div', { class: 'aw-artifact-bar' }, openBtn);
+      barEl = h('div', { class: 'aw-artifact-bar' }, openBtn);
 
       arrivalTextEl = h('span', { class: 'aw-artifact-arrival-text' });
       const dismissArrivalBtn = h(
@@ -1267,6 +1290,7 @@ const panel: Panel = {
       dialogEl.addEventListener('close', () => {
         dialogEl?.removeAttribute('aria-modal');
         returnFocusTo = null;
+        syncPanelVisibility();
       });
       dialogEl.addEventListener('cancel', (e) => {
         e.preventDefault();
@@ -1281,7 +1305,7 @@ const panel: Panel = {
         }
       });
 
-      frag.append(bar, arrivalEl, inspectorEl, dialogEl);
+      frag.append(barEl, arrivalEl, inspectorEl, dialogEl);
       el.append(frag);
       const layerHost = el.closest('.aw-ui') ?? doc.body;
       layerHost.append(markersLayer);
@@ -1302,10 +1326,12 @@ const panel: Panel = {
         return;
       }
       active = true;
+      if (detail.showTrigger !== undefined) {
+        showTrigger = detail.showTrigger;
+      }
       if (detail.readView !== undefined) {
         eventReadView = detail.readView;
       }
-      el.hidden = false;
       ensureDom();
       if (markersLayer) markersLayer.hidden = false;
 
@@ -1353,6 +1379,7 @@ const panel: Panel = {
 
       syncComposer();
       syncInspector();
+      syncPanelVisibility();
       projectMarkers();
       syncLoop();
     };

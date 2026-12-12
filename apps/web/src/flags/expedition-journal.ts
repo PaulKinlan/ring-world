@@ -16,12 +16,14 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let ctrl: ExpeditionJournalController | null = null;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(EXPEDITION_JOURNAL_FLAG);
 
     mountLazyFlag(
       () => import('../expedition-journal/boot.ts'),
       ({ attachExpeditionJournal }) => {
         if (stopped) return;
-        ctrl = attachExpeditionJournal(app);
+        ctrl = attachExpeditionJournal(app, { mountTrigger: explicit });
       },
       {
         isStopped: () => stopped,

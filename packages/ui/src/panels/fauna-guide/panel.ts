@@ -492,6 +492,7 @@ export function mountFaunaGuidePanel(
       // ignore pointer lock exit failures
     }
     if (!dialog.open) {
+      root.hidden = false;
       if (typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -519,6 +520,7 @@ export function mountFaunaGuidePanel(
       }
     }
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+    if (state.showTrigger === false || !state.active) root.hidden = true;
   }
 
   function makeStat(label: string): { wrap: HTMLElement; val: HTMLElement } {
@@ -633,6 +635,7 @@ export function mountFaunaGuidePanel(
     dialog.addEventListener('close', () => {
       isOpen = false;
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
+      if (state.showTrigger === false || !state.active) root.hidden = true;
     });
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) closeDialog();
@@ -657,9 +660,11 @@ export function mountFaunaGuidePanel(
     }
 
     ensureBuilt();
-    root.hidden = false;
+    const showTrigger = state.showTrigger !== false;
+    root.hidden = !showTrigger && !isOpen;
 
     if (openBtn) {
+      openBtn.hidden = !showTrigger;
       setText(openBtn, formatFaunaGuidePillLabel(state));
       setAttr(openBtn, 'data-fguide-alert', state.scatterCount > 0 ? 'true' : 'false');
       setAttr(openBtn, 'aria-expanded', isOpen ? 'true' : 'false');

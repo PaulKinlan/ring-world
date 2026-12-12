@@ -25,7 +25,7 @@ const flag: FeatureFlag = {
       void import('../field-guide/boot.ts')
         .then(({ attachFieldGuide }) => {
           if (stopped) return;
-          ctrl = attachFieldGuide(app);
+          ctrl = attachFieldGuide(app, { mountTrigger: true });
         })
         .catch((err: unknown) => {
           obs.error(err, { source: 'field-guide-flag' });
@@ -34,7 +34,7 @@ const flag: FeatureFlag = {
       void import('../field-guide/stub.ts')
         .then(({ attachFieldGuideStub }) => {
           if (stopped) return;
-          stopStub = attachFieldGuideStub(app);
+          stopStub = attachFieldGuideStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
           obs.error(err, { source: 'field-guide-flag' });

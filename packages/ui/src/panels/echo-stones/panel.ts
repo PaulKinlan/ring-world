@@ -568,6 +568,7 @@ const panel: Panel = {
     el.hidden = true;
 
     let active = false;
+    let showTrigger = true;
     let mountedDom = false;
     let destroyed = false;
     let rafId = 0;
@@ -604,6 +605,7 @@ const panel: Panel = {
 
     const slots: EchoMarkerSlot[] = [];
     let markersLayer: HTMLDivElement | null = null;
+    let barEl: HTMLDivElement | null = null;
     let openBtn: HTMLButtonElement | null = null;
     let badgeEl: HTMLSpanElement | null = null;
     let proxEl: HTMLElement | null = null;
@@ -665,6 +667,20 @@ const panel: Panel = {
       }
     };
 
+    const hasVisibleUi = (): boolean =>
+      Boolean(
+        showTrigger ||
+          dialogEl?.open ||
+          dialogEl?.hasAttribute('open') ||
+          (proxEl && !proxEl.hidden),
+      );
+
+    const syncPanelVisibility = (): void => {
+      if (barEl) barEl.hidden = !showTrigger;
+      if (openBtn) openBtn.hidden = !showTrigger;
+      el.hidden = !active || !hasVisibleUi();
+    };
+
     const renderProximityCard = (): void => {
       if (
         !proxEl ||
@@ -685,11 +701,13 @@ const panel: Panel = {
       if (!target && !isPlaying) {
         proxEl.hidden = true;
         setAttr(proxEl, 'data-playing', 'false');
+        syncPanelVisibility();
         return;
       }
 
       proxEl.hidden = false;
       setAttr(proxEl, 'data-playing', String(isPlaying));
+      syncPanelVisibility();
 
       const dir = isPlaying && playback ? playback.direction : (target?.direction ?? 'center');
       const ind = directionIndicator(dir);
@@ -735,6 +753,7 @@ const panel: Panel = {
 
     const openComposer = (): void => {
       if (destroyed || !dialogEl || dialogEl.open) return;
+      el.hidden = false;
       returnFocusTo = deepActiveElement(doc) ?? openBtn;
       api.exitPointerLock?.();
       api.releaseGameInput?.();
@@ -762,6 +781,7 @@ const panel: Panel = {
       if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
         target.focus();
       }
+      syncPanelVisibility();
     };
 
     const closeComposer = (): void => {
@@ -1024,7 +1044,8 @@ const panel: Panel = {
       openBtn.addEventListener('click', () => {
         if (!destroyed) openComposer();
       });
-      frag.append(h('div', { class: 'aw-echo-bar' }, openBtn));
+      barEl = h('div', { class: 'aw-echo-bar' }, openBtn);
+      frag.append(barEl);
 
       // 3. Proximity & synchronized Tier 1 transcript pill
       proxDirEl = h('span', { class: 'aw-echo-dir' });
@@ -1372,8 +1393,11 @@ const panel: Panel = {
       }
 
       active = true;
-      el.hidden = false;
+      if (detail.showTrigger !== undefined) {
+        showTrigger = detail.showTrigger;
+      }
       ensureDom();
+      syncPanelVisibility();
 
       if (detail.stones !== undefined) stones = detail.stones;
       if (detail.nearest !== undefined) nearest = detail.nearest;
@@ -1423,8 +1447,8 @@ const panel: Panel = {
     // so the controller replays its latest snapshot.
     if (doc.documentElement?.dataset?.[ECHO_STONES_DATASET_KEY] === '1') {
       active = true;
-      el.hidden = false;
       ensureDom();
+      syncPanelVisibility();
     }
     try {
       if (typeof CustomEvent === 'function') {

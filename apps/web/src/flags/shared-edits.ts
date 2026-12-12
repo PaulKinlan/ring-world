@@ -27,7 +27,7 @@ const flag: FeatureFlag = {
       void import('../shared-edits/boot.ts')
         .then(({ attachSharedEdits }) => {
           if (stopped) return;
-          ctrl = attachSharedEdits(app);
+          ctrl = attachSharedEdits(app, { mountTrigger: true });
         })
         .catch((err: unknown) => {
           if (!stopped) obs.error(err, { source: 'shared-edits-flag' });
@@ -36,7 +36,7 @@ const flag: FeatureFlag = {
       void import('../shared-edits/stub.ts')
         .then(({ attachSharedEditsStub }) => {
           if (stopped) return;
-          stopStub = attachSharedEditsStub(app);
+          stopStub = attachSharedEditsStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
           if (!stopped) obs.error(err, { source: 'shared-edits-flag' });

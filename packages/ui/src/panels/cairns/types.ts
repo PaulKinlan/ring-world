@@ -213,6 +213,8 @@ export interface SignalCairnsArrivalPreview {
 
 export interface SignalCairnsPanelDetail {
   readonly active: boolean;
+  /** Whether the bottom-left bar launcher button is shown at rest (defaults to `true`). */
+  readonly showTrigger?: boolean;
   /** Incrementing nonce requesting the composer `<dialog>` to open (e.g. from `KeyB`). */
   readonly openComposerNonce?: number;
   readonly cairns?: readonly UiCairnItem[];
@@ -389,6 +391,7 @@ export function normalizeSignalCairnsPanelDetail(raw: unknown): SignalCairnsPane
   if (!isRecord(raw)) return null;
   const out: {
     active: boolean;
+    showTrigger?: boolean;
     openComposerNonce?: number;
     cairns?: readonly UiCairnItem[];
     counts?: SignalCairnsCounts;
@@ -396,6 +399,9 @@ export function normalizeSignalCairnsPanelDetail(raw: unknown): SignalCairnsPane
     arrivalPreview?: SignalCairnsArrivalPreview | null;
     readView?: ((out: ViewState) => boolean) | null;
   } = { active: own(raw, 'active') === true };
+
+  const showTrigger = own(raw, 'showTrigger');
+  if (typeof showTrigger === 'boolean') out.showTrigger = showTrigger;
 
   const nonce = own(raw, 'openComposerNonce');
   if (typeof nonce === 'number' && Number.isFinite(nonce)) {

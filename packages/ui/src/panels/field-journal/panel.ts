@@ -463,6 +463,7 @@ export const panel: Panel = {
     el.setAttribute('aria-label', 'Expedition Field Journal');
 
     let active = false;
+    let showTrigger = true;
     let built = false;
     let ownsStyle = false;
     let destroyed = false;
@@ -509,8 +510,15 @@ export const panel: Panel = {
       }
     }
 
+    function syncPanelVisibility(): void {
+      if (openBtn) openBtn.hidden = !showTrigger;
+      const dialogOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute?.('open')));
+      el.hidden = !active || (!showTrigger && !dialogOpen);
+    }
+
     function openDialog(): void {
       if (destroyed || !dialog || dialog.open) return;
+      el.hidden = false;
       const ae = doc.activeElement;
       returnFocusEl = isFocusableElement(ae) ? ae : openBtn;
       try {
@@ -543,15 +551,17 @@ export const panel: Panel = {
       if (!destroyed) {
         if (isFocusableElement(returnFocusEl) && doc.contains(returnFocusEl)) {
           returnFocusEl.focus();
-        } else if (typeof openBtn?.focus === 'function') {
+        } else if (showTrigger && typeof openBtn?.focus === 'function') {
           openBtn.focus();
         }
       }
       returnFocusEl = null;
+      syncPanelVisibility();
     }
     function closeDialog(): void {
       if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
         returnFocusEl = null;
+        syncPanelVisibility();
         return;
       }
       closingProgrammatically = true;
@@ -1019,9 +1029,10 @@ export const panel: Panel = {
     function applyDetail(detail: FieldJournalPanelDetail): void {
       if (destroyed) return;
       active = Boolean(detail.active);
-      el.hidden = !active;
+      if (detail.showTrigger !== undefined) showTrigger = detail.showTrigger;
       if (!active) {
         closeDialog();
+        syncPanelVisibility();
         return;
       }
 
@@ -1040,6 +1051,7 @@ export const panel: Panel = {
       } else if (dialog?.open) {
         renderDialogBody();
       }
+      syncPanelVisibility();
     }
 
     const onEvent = (ev: Event): void => {

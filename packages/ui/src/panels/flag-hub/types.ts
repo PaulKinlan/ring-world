@@ -64,6 +64,7 @@ export type FlagHubApplySource = 'toggle' | 'preset' | 'apply' | 'clear';
 export interface FlagHubDetail {
   readonly active?: boolean;
   readonly visible?: boolean;
+  readonly showTrigger?: boolean;
   readonly open?: boolean;
   readonly activeFlags?: readonly string[];
   readonly availableFlags?: readonly FlagHubItem[];
@@ -80,6 +81,7 @@ export type FlagHubPanelDetail = FlagHubDetail;
 
 export interface NormalizedFlagHubDetail {
   readonly visible: boolean;
+  readonly showTrigger: boolean | undefined;
   readonly open: boolean | undefined;
   readonly activeFlags: readonly string[];
   readonly availableFlags: readonly FlagHubItem[];
@@ -1292,8 +1294,11 @@ export function normalizeFlagHubDetail(raw: unknown): NormalizedFlagHubDetail {
   const controls = normalizeControls(Array.isArray(rawControls) ? rawControls : undefined);
   const note = cleanText(own(src, 'note'));
   const urlPreview = cleanText(own(src, 'urlPreview'), 512);
+  const rawShowTrigger = own(src, 'showTrigger');
+  const showTrigger = typeof rawShowTrigger === 'boolean' ? rawShowTrigger : undefined;
   return {
     visible,
+    showTrigger,
     open,
     activeFlags,
     availableFlags,

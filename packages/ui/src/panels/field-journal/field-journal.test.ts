@@ -400,6 +400,18 @@ describe('ui/panels/field-journal types (#1109)', () => {
           }),
         ),
       ).not.toThrow();
+      target.dispatchEvent(
+        new CustomEvent(FIELD_JOURNAL_EVENT, {
+          detail: { active: true, showTrigger: false, openDialog: false },
+        }),
+      );
+      expect(rootEl.hidden).toBe(true);
+      target.dispatchEvent(
+        new CustomEvent(FIELD_JOURNAL_EVENT, {
+          detail: { active: true, showTrigger: false, openDialog: true },
+        }),
+      );
+      expect(rootEl.hidden).toBe(false);
       handle.destroy?.();
     } finally {
       globalThis.document = origDoc;

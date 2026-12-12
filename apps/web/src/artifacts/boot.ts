@@ -80,6 +80,7 @@ export interface AttachPhysicalArtifactsOptions {
   readonly featureSourceFactory?: (spec: RingSpec) => ArtifactFeatureSource | null;
   readonly startChimeAudioFn?: (ctx: AudioContext) => ChimeAudioHandle;
   readonly storage?: Pick<Storage, 'getItem'> | null;
+  readonly showTrigger?: boolean;
 }
 
 export interface PhysicalArtifactsController {
@@ -222,6 +223,7 @@ export function attachPhysicalArtifacts(
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const ownsStore = opts.store === undefined;
   const store = opts.store ?? createArtifactStore();
+  const showTrigger = opts.showTrigger !== false;
   const origin = opts.origin ?? win?.location?.origin ?? 'https://arcward.app';
   const search =
     opts.search ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.search : '');
@@ -432,6 +434,7 @@ export function attachPhysicalArtifacts(
 
     const detail: PhysicalArtifactsPanelDetail = {
       active: spec !== undefined,
+      showTrigger,
       artifacts: items,
       counts: {
         bottle: log.bottleCount,
@@ -882,8 +885,16 @@ export function attachPhysicalArtifacts(
     publish({ open: true });
   };
 
+  const onOpenArtifacts = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    app.exitPointerLock?.();
+    publish({ open: true });
+  };
+
   doc?.addEventListener(PHYSICAL_ARTIFACTS_ACTION_EVENT, onAction);
   doc?.addEventListener(PHYSICAL_ARTIFACTS_READY_EVENT, onReady);
+  doc?.addEventListener('arcward:open-artifacts', onOpenArtifacts);
   win?.addEventListener('keydown', onKeyDown);
 
   if (activeSpec) {
@@ -903,6 +914,7 @@ export function attachPhysicalArtifacts(
       removeGestureListeners();
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_ACTION_EVENT, onAction);
       doc?.removeEventListener(PHYSICAL_ARTIFACTS_READY_EVENT, onReady);
+      doc?.removeEventListener('arcward:open-artifacts', onOpenArtifacts);
       win?.removeEventListener('keydown', onKeyDown);
       offView?.();
       offRingChange?.();

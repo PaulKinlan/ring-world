@@ -92,6 +92,7 @@ function createFakeDom() {
     querySelector: () => null,
     addEventListener: docBus.addEventListener.bind(docBus),
     removeEventListener: docBus.removeEventListener.bind(docBus),
+    dispatchEvent: docBus.dispatchEvent.bind(docBus),
   };
 
   const win = new EventTarget();
@@ -124,26 +125,21 @@ describe('flags/ring-minimap (#3377, #4765)', () => {
     await vi.dynamicImportSettled();
 
     expect(attachSpy).not.toHaveBeenCalled();
-    expect(bodyChildren).toHaveLength(1);
-    expect(bodyChildren[0]?.className).toBe('aw-rm-root');
-    const trigger = bodyChildren[0]?.children[0];
-    expect(trigger?.className).toBe('aw-rm-trigger');
-    expect(headChildren).toHaveLength(1);
-    expect(headChildren[0]?.textContent).toContain('.aw-clean');
+    expect(bodyChildren).toHaveLength(0);
+    expect(headChildren).toHaveLength(0);
 
-    // Clicking the resting pill removes stub DOM/style and upgrades to full controller open.
-    trigger?.dispatchEvent(new Event('click'));
+    // arcward:open-ring-minimap upgrades to full controller open on bare `/` without reload.
+    const openEv = new CustomEvent('arcward:open-ring-minimap', { cancelable: true });
+    expect(doc.dispatchEvent(openEv)).toBe(false);
     await vi.dynamicImportSettled();
 
     expect(attachSpy).toHaveBeenCalledTimes(1);
-    expect(attachSpy).toHaveBeenCalledWith(app, { startOpen: true });
-    expect(bodyChildren).toHaveLength(0);
-    expect(headChildren).toHaveLength(0);
+    expect(attachSpy).toHaveBeenCalledWith(app, { startOpen: true, mountTrigger: false });
 
     stop?.();
   });
 
-  it('activates cleanly on Alt+Shift+5 and cleans up stub DOM on stop() without loading', async () => {
+  it('activates cleanly on Alt+Shift+5, tears down without loading on early stop(), and honors explicit ?flags=ring-minimap', async () => {
     const { doc, win, headChildren, bodyChildren } = createFakeDom();
     vi.stubGlobal('document', doc);
     vi.stubGlobal('window', win);
@@ -158,14 +154,14 @@ describe('flags/ring-minimap (#3377, #4765)', () => {
     // Early stop tears down stub without dynamic import.
     const earlyStop = ringMinimapFlag.apply?.(app);
     await vi.dynamicImportSettled();
-    expect(bodyChildren).toHaveLength(1);
+    expect(bodyChildren).toHaveLength(0);
     earlyStop?.();
     await vi.dynamicImportSettled();
     expect(bodyChildren).toHaveLength(0);
     expect(headChildren).toHaveLength(0);
     expect(attachSpy).not.toHaveBeenCalled();
 
-    // Alt+Shift+5 loads full minimap controller.
+    // Alt+Shift+5 loads full minimap controller with mountTrigger: false.
     const stop2 = ringMinimapFlag.apply?.(app);
     await vi.dynamicImportSettled();
     const ev = Object.assign(new Event('keydown', { cancelable: true }), {
@@ -178,16 +174,18 @@ describe('flags/ring-minimap (#3377, #4765)', () => {
     await vi.dynamicImportSettled();
 
     expect(attachSpy).toHaveBeenCalledTimes(1);
+    expect(attachSpy).toHaveBeenCalledWith(app, { startOpen: true, mountTrigger: false });
     stop2?.();
     expect(stopCtrl).toHaveBeenCalledTimes(1);
 
-    // Explicit `?flags=ring-minimap` loads boot.ts eagerly.
+    // Explicit `?flags=ring-minimap` loads boot.ts eagerly with mountTrigger: true.
     const explicitStop = ringMinimapFlag.apply?.({
       address: { ring: 'amber-hollow', overrides: {}, flags: [RING_MINIMAP_FLAG] },
       onRingChange: () => () => {},
     } as unknown as App);
     await vi.dynamicImportSettled();
     expect(attachSpy).toHaveBeenCalledTimes(2);
+    expect(attachSpy).toHaveBeenLastCalledWith(expect.anything(), { mountTrigger: true });
     explicitStop?.();
     expect(stopCtrl).toHaveBeenCalledTimes(2);
   });

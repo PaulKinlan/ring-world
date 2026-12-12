@@ -21,7 +21,7 @@ const flag: FeatureFlag = {
       void import('../ring-minimap/boot.ts')
         .then(({ attachRingMinimap }) => {
           if (stopped) return;
-          const ctrl = attachRingMinimap(app);
+          const ctrl = attachRingMinimap(app, { mountTrigger: true });
           dispose = () => ctrl.stop();
         })
         .catch((err: unknown) => {
@@ -31,7 +31,7 @@ const flag: FeatureFlag = {
       void import('../ring-minimap/stub.ts')
         .then(({ attachRingMinimapStub }) => {
           if (stopped) return;
-          dispose = attachRingMinimapStub(app);
+          dispose = attachRingMinimapStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
           obs.error(err, { source: 'ring-minimap-flag' });

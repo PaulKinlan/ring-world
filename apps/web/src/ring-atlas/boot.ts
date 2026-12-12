@@ -588,6 +588,7 @@ export interface AttachRingAtlasOptions {
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly onTeleport?: (result: AtlasTeleportResult) => void;
   readonly mountHud?: boolean;
+  readonly mountTrigger?: boolean;
 }
 
 /**
@@ -1427,18 +1428,21 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const shouldMountHud =
     opts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
+  const shouldMountTrigger = shouldMountHud && opts.mountTrigger !== false;
   if (shouldMountHud && doc) {
     releaseStyle = acquireStyle(doc);
 
-    triggerBtn = doc.createElement('button');
-    triggerBtn.type = 'button';
-    triggerBtn.className = 'aw-atlas-trigger';
-    triggerBtn.setAttribute('data-panel', 'ring-atlas');
-    triggerBtn.setAttribute('aria-haspopup', 'dialog');
-    triggerBtn.setAttribute('aria-expanded', 'false');
-    triggerBtn.addEventListener('click', () => {
-      toggleOpen();
-    });
+    if (shouldMountTrigger) {
+      triggerBtn = doc.createElement('button');
+      triggerBtn.type = 'button';
+      triggerBtn.className = 'aw-atlas-trigger';
+      triggerBtn.setAttribute('data-panel', 'ring-atlas');
+      triggerBtn.setAttribute('aria-haspopup', 'dialog');
+      triggerBtn.setAttribute('aria-expanded', 'false');
+      triggerBtn.addEventListener('click', () => {
+        toggleOpen();
+      });
+    }
 
     dialogEl = doc.createElement('dialog');
     dialogEl.className = 'aw-atlas-dialog';
@@ -1736,7 +1740,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     dialogEl.addEventListener('close', onDialogClose);
 
     const mountTarget = doc.body ?? doc.documentElement;
-    mountTarget?.appendChild(triggerBtn);
+    if (triggerBtn) mountTarget?.appendChild(triggerBtn);
     mountTarget?.appendChild(dialogEl);
     renderHeaderBadges();
     renderLandmarks();
@@ -1761,6 +1765,12 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   };
   // Capture phase ensures Escape closes the dialog before packages/input/capture.ts intercepts it.
   safeCall(() => win?.addEventListener?.('keydown', onWindowKeyDown, true));
+  const onOpenAtlas = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    toggleOpen();
+  };
+  safeCall(() => doc?.addEventListener?.('arcward:open-ring-atlas', onOpenAtlas));
 
   const onStorage = (ev: Event): void => {
     if (stopped) return;
@@ -1834,6 +1844,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       dialogOpen = false;
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
+      safeCall(() => doc?.removeEventListener?.('arcward:open-ring-atlas', onOpenAtlas));
       safeCall(() => win?.removeEventListener?.('storage', onStorage));
       safeCall(() => dialogEl?.removeEventListener?.('keydown', onDialogKeyDown));
       safeCall(() => dialogEl?.removeEventListener?.('click', onDialogClick));

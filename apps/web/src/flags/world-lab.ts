@@ -89,8 +89,9 @@ const flag: FeatureFlag = {
       load(true);
     }
 
-    function onStubOpen(): void {
+    function onStubOpen(ev: Event): void {
       if (stopped) return;
+      ev.preventDefault();
       load(true);
     }
 

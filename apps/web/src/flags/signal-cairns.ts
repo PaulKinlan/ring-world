@@ -98,6 +98,8 @@ const flag: FeatureFlag = {
 
     let stopped = false;
     let controller: SignalCairnsController | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(SIGNAL_CAIRNS_FLAG);
 
     mountLazyFlag(
       () => import('../cairns/boot.ts'),
@@ -109,6 +111,7 @@ const flag: FeatureFlag = {
         controller = attachSignalCairns(app, {
           ...(capturedSearch !== undefined ? { search: capturedSearch } : {}),
           ...(renderPort ? { renderPort } : {}),
+          showTrigger: explicit,
         });
       },
       {

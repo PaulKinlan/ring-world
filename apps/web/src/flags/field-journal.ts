@@ -27,7 +27,7 @@ const flag: FeatureFlag = {
       void import('../journal/boot.ts').then(
         ({ attachFieldJournal }) => {
           if (stopped) return;
-          const handle = attachFieldJournal(app);
+          const handle = attachFieldJournal(app, { showTrigger: true });
           dispose = () => handle.stop();
         },
         () => {
@@ -38,7 +38,7 @@ const flag: FeatureFlag = {
       void import('../journal/stub.ts').then(
         ({ attachFieldJournalStub }) => {
           if (stopped) return;
-          dispose = attachFieldJournalStub(app);
+          dispose = attachFieldJournalStub(app, { showTrigger: false });
         },
         () => {
           // Optional feature flag: dynamic load failure never blocks the game.

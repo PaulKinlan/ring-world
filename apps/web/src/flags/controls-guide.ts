@@ -35,7 +35,7 @@ const flag: FeatureFlag = {
       void import('../controls-guide/stub.ts')
         .then(({ attachControlsGuideStub }) => {
           if (stopped) return;
-          stopStub = attachControlsGuideStub(app);
+          stopStub = attachControlsGuideStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
           if (!stopped) {

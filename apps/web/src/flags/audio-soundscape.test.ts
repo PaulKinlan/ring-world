@@ -876,11 +876,14 @@ describe('audio-soundscape flag math and lifecycle', () => {
 
     const dispose = applyTracked(app);
     expect(docAttrs.get(AUDIO_SOUNDSCAPE_ACTIVE_ATTR)).toBe('on');
+    expect(docAttrs.get('data-arcward-audio-controls')).toBe('off');
     expect(
       docEvents.some(
         (ev) =>
           ev.type === AUDIO_SOUNDSCAPE_STATE_EVENT &&
-          (ev.detail as { active?: boolean } | undefined)?.active === true,
+          (ev.detail as { active?: boolean; showControls?: boolean } | undefined)?.active ===
+            true &&
+          (ev.detail as { showControls?: boolean } | undefined)?.showControls === false,
       ),
     ).toBe(true);
     // Zero AudioContext before first gesture even when default-on.
@@ -930,6 +933,7 @@ describe('audio-soundscape flag math and lifecycle', () => {
 
     dispose?.();
     expect(docAttrs.has(AUDIO_SOUNDSCAPE_ACTIVE_ATTR)).toBe(false);
+    expect(docAttrs.has('data-arcward-audio-controls')).toBe(false);
     expect(
       docEvents.some(
         (ev) =>
@@ -937,5 +941,16 @@ describe('audio-soundscape flag math and lifecycle', () => {
           (ev.detail as { active?: boolean } | undefined)?.active === false,
       ),
     ).toBe(true);
+
+    // Explicit `?flags=audio-soundscape` sets data-arcward-audio-controls="on" and showControls: true.
+    const explicitApp = {
+      ...app,
+      address: { ring: 'amber-hollow', overrides: {}, flags: ['audio-soundscape'] },
+    } as unknown as App;
+    const disposeExplicit = applyTracked(explicitApp);
+    expect(docAttrs.get('data-arcward-audio-controls')).toBe('on');
+    expect(docEvents.at(-1)?.detail).toMatchObject({ active: true, showControls: true });
+    disposeExplicit?.();
+    expect(docAttrs.has('data-arcward-audio-controls')).toBe(false);
   });
 });

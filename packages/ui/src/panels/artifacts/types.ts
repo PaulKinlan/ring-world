@@ -146,6 +146,8 @@ export interface PhysicalArtifactsStatus {
 
 export interface PhysicalArtifactsPanelDetail {
   readonly active: boolean;
+  /** Whether the bottom-left bar launcher button is shown at rest (defaults to `true`). */
+  readonly showTrigger?: boolean;
   readonly artifacts?: readonly UiArtifactItem[];
   readonly counts?: PhysicalArtifactsCounts;
   readonly arrivalPreview?: PhysicalArtifactsArrivalPreview | null;
@@ -306,6 +308,9 @@ export function normalizePhysicalArtifactsPanelDetail(
   const out: {
     -readonly [K in keyof PhysicalArtifactsPanelDetail]: PhysicalArtifactsPanelDetail[K];
   } = { active: own(raw, 'active') === true };
+
+  const showTrigger = own(raw, 'showTrigger');
+  if (typeof showTrigger === 'boolean') out.showTrigger = showTrigger;
 
   const artifactsRaw = own(raw, 'artifacts');
   if (Array.isArray(artifactsRaw)) {

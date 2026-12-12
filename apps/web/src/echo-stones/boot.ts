@@ -117,6 +117,7 @@ export interface AttachEchoStonesOptions extends EchoStoneStoreOptions {
   readonly remotePollIntervalMs?: number;
   /** Override `fetch` implementation for `/w/` shared Echo-Stones sync (tests). */
   readonly fetchFn?: typeof fetch;
+  readonly showTrigger?: boolean;
   /** Inject a custom `SharedEchoStonesClient` (tests). */
   readonly remote?: SharedEchoStonesClient;
 }
@@ -360,6 +361,7 @@ export function attachEchoStones(
   const player = opts.player ?? createEchoStonePlayer();
   const ownsRemote = opts.remote === undefined;
   const forcedMono = Boolean(opts.mono);
+  const showTrigger = opts.showTrigger !== false;
   const initialSharedMode = detectSharedEchoWorld(app, opts.pathname, win);
 
   let stopped = false;
@@ -395,6 +397,8 @@ export function attachEchoStones(
   }
   let loadGen = 0;
   let openComposerNonce = 0;
+  let pendingOpenNonce = 0;
+  let seenReady = false;
   let statusNonce = 0;
   let activeSpec: RingSpec | undefined = app.spec;
   let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
@@ -781,6 +785,7 @@ export function attachEchoStones(
 
     const detail: EchoStonesPanelDetail = {
       active: true,
+      showTrigger,
       stones: items,
       nearest: nearestHit,
       totalCount: countTotalVisible(currentLog),
@@ -1188,6 +1193,7 @@ export function attachEchoStones(
     if (stopped) return;
     app.exitPointerLock();
     openComposerNonce++;
+    if (!seenReady) pendingOpenNonce = openComposerNonce;
     publish({ openComposerNonce });
   };
 
@@ -1200,11 +1206,21 @@ export function attachEchoStones(
 
   const onReady = (): void => {
     if (stopped) return;
-    publish();
+    seenReady = true;
+    const nonce = pendingOpenNonce > 0 ? pendingOpenNonce : undefined;
+    pendingOpenNonce = 0;
+    publish(nonce !== undefined ? { openComposerNonce: nonce } : undefined);
+  };
+
+  const onOpenEchoStones = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    openComposer();
   };
 
   doc?.addEventListener(ECHO_STONES_ACTION_EVENT, onAction);
   doc?.addEventListener(ECHO_STONES_READY_EVENT, onReady);
+  doc?.addEventListener('arcward:open-echo-stones', onOpenEchoStones);
   win?.addEventListener('keydown', onKeyDown);
 
   const initialView = app.readCurrentView?.();
@@ -1265,6 +1281,7 @@ export function attachEchoStones(
       }
       doc?.removeEventListener(ECHO_STONES_ACTION_EVENT, onAction);
       doc?.removeEventListener(ECHO_STONES_READY_EVENT, onReady);
+      doc?.removeEventListener('arcward:open-echo-stones', onOpenEchoStones);
       win?.removeEventListener('keydown', onKeyDown);
       if (doc) {
         if (doc.documentElement?.dataset) {

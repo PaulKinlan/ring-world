@@ -114,8 +114,16 @@ function shouldIgnoreStubHotkey(ev: KeyboardEvent, doc: Document): boolean {
   return false;
 }
 
+export interface AttachRingMinimapStubOptions {
+  readonly mountTrigger?: boolean;
+}
+
 /** Attaches resting Ring Map launcher pill and upgrades to full `boot.ts` on first open. */
-export function attachRingMinimapStub(app: App): () => void {
+export function attachRingMinimapStub(
+  app: App,
+  opts: AttachRingMinimapStubOptions = {},
+): () => void {
+  const mountTrigger = opts?.mountTrigger !== false;
   let stopped = false;
   let loading = false;
   let ctrl: RingMinimapController | null = null;
@@ -129,6 +137,9 @@ export function attachRingMinimapStub(app: App): () => void {
   const cleanupStub = (): void => {
     if (win && typeof win.removeEventListener === 'function') {
       win.removeEventListener('keydown', onStubKeyDown as EventListener, true);
+    }
+    if (doc && typeof doc.removeEventListener === 'function') {
+      doc.removeEventListener('arcward:open-ring-minimap', onStubOpenEvent);
     }
     stubRoot?.remove?.();
     stubRoot = null;
@@ -146,7 +157,7 @@ export function attachRingMinimapStub(app: App): () => void {
         loading = false;
         cleanupStub();
         if (stopped) return;
-        ctrl = attachRingMinimap(app, { startOpen: true });
+        ctrl = attachRingMinimap(app, { startOpen: true, mountTrigger });
       })
       .catch((err: unknown) => {
         loading = false;
@@ -162,7 +173,13 @@ export function attachRingMinimapStub(app: App): () => void {
     activate();
   };
 
-  if (doc?.body && typeof doc.createElement === 'function') {
+  const onStubOpenEvent = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    activate();
+  };
+
+  if (mountTrigger && doc?.body && typeof doc.createElement === 'function') {
     if (doc.head && !doc.getElementById?.(STUB_STYLE_ID)) {
       stubStyle = doc.createElement('style');
       stubStyle.id = STUB_STYLE_ID;
@@ -188,6 +205,7 @@ export function attachRingMinimapStub(app: App): () => void {
   }
 
   win?.addEventListener?.('keydown', onStubKeyDown as EventListener, true);
+  doc?.addEventListener?.('arcward:open-ring-minimap', onStubOpenEvent);
 
   return () => {
     if (stopped) return;

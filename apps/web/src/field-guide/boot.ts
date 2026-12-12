@@ -600,6 +600,7 @@ export interface AttachFieldGuideOptions {
   readonly readDaylight?: () => number | undefined;
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly mountHud?: boolean;
+  readonly mountTrigger?: boolean;
   /** Open the Field Guide modal immediately upon attach (used by lazy click / `Alt+Shift+3`). */
   readonly startOpen?: boolean;
 }
@@ -1280,16 +1281,18 @@ export function attachFieldGuide(
 
   if (shouldMount && doc && typeof doc.createElement === 'function') {
     releaseStyle = acquireStyle(doc);
-    hostEl = doc.createElement('div');
-    hostEl.className = 'aw-fg-host';
+    if (opts.mountTrigger !== false) {
+      hostEl = doc.createElement('div');
+      hostEl.className = 'aw-fg-host';
 
-    pillBtn = doc.createElement('button');
-    pillBtn.type = 'button';
-    pillBtn.className = 'aw-fg-pill';
-    pillBtn.setAttribute('aria-expanded', 'false');
-    pillBtn.setAttribute('aria-haspopup', 'dialog');
-    pillBtn.addEventListener('click', () => toggleOpen());
-    hostEl.appendChild(pillBtn);
+      pillBtn = doc.createElement('button');
+      pillBtn.type = 'button';
+      pillBtn.className = 'aw-fg-pill';
+      pillBtn.setAttribute('aria-expanded', 'false');
+      pillBtn.setAttribute('aria-haspopup', 'dialog');
+      pillBtn.addEventListener('click', () => toggleOpen());
+      hostEl.appendChild(pillBtn);
+    }
 
     dialogEl = doc.createElement('dialog');
     dialogEl.className = 'aw-fg-dialog';
@@ -1561,9 +1564,16 @@ export function attachFieldGuide(
     });
 
     const parent = doc.body ?? doc.documentElement;
-    parent?.appendChild(hostEl);
+    if (hostEl) parent?.appendChild(hostEl);
     parent?.appendChild(dialogEl);
   }
+
+  const onOpenFieldGuide = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    toggleOpen();
+  };
+  doc?.addEventListener?.('arcward:open-field-guide', onOpenFieldGuide);
 
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
@@ -1677,6 +1687,7 @@ export function attachFieldGuide(
         safeCall(() => win?.removeEventListener?.(eventName, onLiveDiscovery));
       }
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
+      safeCall(() => doc?.removeEventListener?.('arcward:open-field-guide', onOpenFieldGuide));
       safeCall(() => win?.removeEventListener?.('storage', onStorage));
       safeCall(() => win?.removeEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
       safeCall(() => doc?.removeEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));

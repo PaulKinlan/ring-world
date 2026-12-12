@@ -265,7 +265,7 @@ const panel: Panel = {
         dayOut,
       ),
     );
-    const header = collapsibleHeader('Time', body);
+    const header = collapsibleHeader('Time', body, false);
     el.append(header.heading, body);
 
     // While a slider is held, game updates must not move it under the pointer. Pointer

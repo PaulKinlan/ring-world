@@ -24,11 +24,13 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let ctrl: SoundMixerController | null = null;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(SOUND_MIXER_FLAG);
 
     void import('../sound-mixer/boot.ts')
       .then(({ attachSoundMixer }) => {
         if (stopped) return;
-        ctrl = attachSoundMixer(app);
+        ctrl = attachSoundMixer(app, { mountTrigger: explicit });
       })
       .catch((err: unknown) => {
         if (!stopped) safeObsError(err, 'sound-mixer-flag');

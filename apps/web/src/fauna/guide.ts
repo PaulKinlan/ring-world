@@ -76,6 +76,7 @@ export interface FaunaGuideBridgeOptions {
   readonly doc?: Document;
   readonly storage?: FaunaGuideStorageLike | null;
   readonly discoverRadiusM?: number;
+  readonly showTrigger?: boolean;
   readonly getSpec: () => RingSpec | undefined;
   readonly getPos: () => RingPos | null;
   readonly getState: () => FaunaStateSnapshot | null;
@@ -323,6 +324,7 @@ function defaultStorage(win?: Window): FaunaGuideStorageLike | null {
 export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuideBridge {
   const win = opts.win;
   const doc = opts.doc;
+  const showTrigger = opts.showTrigger !== false;
   const storage = opts.storage === undefined ? defaultStorage(win) : opts.storage;
   const discoverRadiusM =
     typeof opts.discoverRadiusM === 'number' &&
@@ -505,6 +507,7 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     pendingDialogState = undefined;
     emitDetail({
       active: true,
+      showTrigger,
       ...(requestedOpen !== undefined ? { openDialog: requestedOpen } : {}),
       ringLabel: spec?.name ?? state.ringKey,
       strangeness: catalog.strangeness,
@@ -632,8 +635,17 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     }
   };
 
+  const onOpenFaunaGuide = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    openDialog = true;
+    pendingDialogState = true;
+    sync(true);
+  };
+
   doc?.addEventListener(FAUNA_GUIDE_ACTION_EVENT, onAction);
   doc?.addEventListener(FAUNA_GUIDE_READY_EVENT, onReady);
+  doc?.addEventListener('arcward:open-fauna-guide', onOpenFaunaGuide);
   win?.addEventListener('keydown', onKeyDown);
   win?.addEventListener('keydown', onCaptureEscape, true);
 
@@ -698,6 +710,11 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
       }
       try {
         doc?.removeEventListener(FAUNA_GUIDE_READY_EVENT, onReady);
+      } catch {
+        // Isolate teardown errors.
+      }
+      try {
+        doc?.removeEventListener('arcward:open-fauna-guide', onOpenFaunaGuide);
       } catch {
         // Isolate teardown errors.
       }

@@ -299,6 +299,8 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     for (const [id, minHeightPx] of stackSpecs) {
       const el = panel(id);
       el.hidden = false;
+      const collapseBtn = el.querySelector<HTMLButtonElement>('button.aw-collapse');
+      if (collapseBtn?.getAttribute('aria-expanded') === 'false') collapseBtn.click();
       if (el.childElementCount === 0) {
         const box = document.createElement('div');
         box.style.minHeight = `${minHeightPx}px`;

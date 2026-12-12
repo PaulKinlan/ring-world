@@ -398,5 +398,10 @@ describe('ui-flag-hub types & flag list helpers', () => {
     expect(FLAG_HUB_CSS).toContain('.aw-clean .aw-panel.aw-p-flag-hub');
     expect(FLAG_HUB_CSS).toContain('.aw-clean dialog.aw-flaghub-dialog');
     expect(FLAG_HUB_CSS).toContain('width: min(46rem, calc(100dvw - 2rem));');
+
+    expect(normalizeFlagHubDetail({ visible: true, showTrigger: false }).showTrigger).toBe(false);
+    expect(
+      normalizeFlagHubDetail({ visible: true, showTrigger: 'nope' }).showTrigger,
+    ).toBeUndefined();
   });
 });

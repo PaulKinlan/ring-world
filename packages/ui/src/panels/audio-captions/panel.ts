@@ -4,9 +4,11 @@
 import { h, setAttr, setText } from '../../dom.ts';
 import type { Panel } from '../../types.ts';
 import {
+  AUDIO_CAPTIONS_CHANGE_EVENT,
   AUDIO_CAPTIONS_STORAGE_KEY,
   AUDIO_MUTE_CHANGE_EVENT,
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
+  AUDIO_SOUNDSCAPE_CONTROLS_ATTR,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
   type AudioCaptionCue,
@@ -50,6 +52,21 @@ const CSS = `
 @media (min-width: 720px) and (max-width: 1120px) {
   .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
     width: min(28em, max(188px, calc(100dvw - 676px)));
+  }
+}
+@media (min-width: 641px) and (max-width: 719px) {
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
+    width: min(20em, max(140px, calc(100dvw - 420px)));
+  }
+}
+@media (max-width: 640px) {
+  .aw-ui:not(.aw-phone) .aw-panel.aw-p-audio-captions {
+    position: static;
+    left: auto;
+    bottom: auto;
+    transform: none;
+    width: 100%;
+    max-width: 100%;
   }
 }
 .aw-panel.aw-p-audio-captions:empty,
@@ -113,6 +130,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions,
   gap: 0.4em;
   pointer-events: auto;
 }
+.aw-ui .aw-panel.aw-p-audio-captions .aw-cap-controls[hidden] { display: none; }
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
 .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-mute,
@@ -309,6 +327,7 @@ const panel: Panel = {
     let mountedDom = false;
     let activatedByEvent = false;
     let activatedByStateEvent = false;
+    let showControls = doc.documentElement?.getAttribute(AUDIO_SOUNDSCAPE_CONTROLS_ATTR) !== 'off';
     let destroyed = false;
     let muted = readStoredAudioMuted(store);
     let enabled = store.getItem(AUDIO_CAPTIONS_STORAGE_KEY) !== 'off';
@@ -324,6 +343,19 @@ const panel: Panel = {
         clearTimeout(expireTimer);
         expireTimer = undefined;
       }
+    };
+
+    const syncContainerVisibility = () => {
+      const explicitFlag =
+        Array.isArray(state.address?.flags) && state.address.flags.includes('audio-soundscape');
+      const controlsVisible =
+        showControls ||
+        explicitFlag ||
+        doc.documentElement?.getAttribute(AUDIO_SOUNDSCAPE_CONTROLS_ATTR) === 'on';
+      controls.hidden = !controlsVisible;
+      if (!mountedDom) return;
+      const hasVisibleCue = enabled && slots.length > 0;
+      el.hidden = !controlsVisible && !hasVisibleCue;
     };
 
     const syncMute = () => {
@@ -351,6 +383,7 @@ const panel: Panel = {
         setText(ref.dir, `${slot.chevron} ${slot.tag} `);
         setText(ref.label, slot.ariaText);
       }
+      syncContainerVisibility();
     };
 
     const schedulePrune = (nowMs: number) => {
@@ -377,6 +410,7 @@ const panel: Panel = {
       syncToggle();
       syncSlots();
       el.append(styleEl, list, controls);
+      syncContainerVisibility();
     };
 
     const shouldActivate = () =>
@@ -405,6 +439,7 @@ const panel: Panel = {
       }
       syncToggle();
       syncSlots();
+      doc.dispatchEvent(new CustomEvent(AUDIO_CAPTIONS_CHANGE_EVENT, { detail: { enabled } }));
       // Return keyboard focus off the button immediately so Space/flight controls keep working.
       toggle.blur();
     });
@@ -444,12 +479,33 @@ const panel: Panel = {
       if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
       const rec = detail as Record<string, unknown>;
       if (!Object.hasOwn(rec, 'active')) return;
+      if (typeof rec.showControls === 'boolean') {
+        showControls = rec.showControls;
+      }
       if (rec.active === true) {
         activatedByStateEvent = true;
         ensureDom();
+        syncContainerVisibility();
       } else if (rec.active === false) {
         activatedByStateEvent = false;
+        syncContainerVisibility();
       }
+    };
+
+    const onCaptionsChange = (e: Event) => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<unknown> | undefined)?.detail;
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+      const rec = detail as Record<string, unknown>;
+      if (!Object.hasOwn(rec, 'enabled') || typeof rec.enabled !== 'boolean') return;
+      if (rec.enabled === enabled) return;
+      enabled = rec.enabled;
+      if (!enabled) {
+        slots = [];
+        clearExpire();
+      }
+      syncToggle();
+      syncSlots();
     };
 
     const onMuteChange = (e: Event) => {
@@ -465,6 +521,7 @@ const panel: Panel = {
 
     doc.addEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
     doc.addEventListener(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
+    doc.addEventListener(AUDIO_CAPTIONS_CHANGE_EVENT, onCaptionsChange);
     doc.addEventListener(AUDIO_MUTE_CHANGE_EVENT, onMuteChange);
     for (const evName of CROSS_FEATURE_EVENTS) {
       doc.addEventListener(evName, onCrossFeature);
@@ -481,7 +538,10 @@ const panel: Panel = {
           lastRing = curRing;
           resetCrossFeatureCaptionTracker(crossTracker);
         }
-        if (shouldActivate()) ensureDom();
+        if (shouldActivate()) {
+          ensureDom();
+          syncContainerVisibility();
+        }
       },
       destroy() {
         if (destroyed) return;
@@ -490,6 +550,7 @@ const panel: Panel = {
         resetCrossFeatureCaptionTracker(crossTracker);
         doc.removeEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
         doc.removeEventListener(AUDIO_SOUNDSCAPE_STATE_EVENT, onSoundscapeState);
+        doc.removeEventListener(AUDIO_CAPTIONS_CHANGE_EVENT, onCaptionsChange);
         doc.removeEventListener(AUDIO_MUTE_CHANGE_EVENT, onMuteChange);
         for (const evName of CROSS_FEATURE_EVENTS) {
           doc.removeEventListener(evName, onCrossFeature);
