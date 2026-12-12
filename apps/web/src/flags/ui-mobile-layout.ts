@@ -10,6 +10,11 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'ui-mobile-layout',
   task: 'ui-mobile-layout',
+  hub: {
+    label: 'Mobile UI Layout',
+    milestone: 'm5-survival-inventory',
+    description: 'Phone overlay with single Menu button, top readout & clear thumb zones.',
+  },
   turnsOn: 'Phone overlay: one Menu button, survey readout top centre, thumb zones clear',
 };
 

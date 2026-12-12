@@ -10,6 +10,12 @@ export const EXPEDITION_JOURNAL_FLAG = 'expedition-journal';
 const flag: FeatureFlag = {
   name: EXPEDITION_JOURNAL_FLAG,
   task: 'feat-web-expedition-journal',
+  hub: {
+    label: 'Expedition Journal',
+    milestone: 'other',
+    description:
+      'Expedition Journal v4: searchbox, habitat/bookmark filters, 26+-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
+  },
   defaultEnabled: true,
   turnsOn:
     'Live Explorer Odometer, per-ring Journey Milestones persisted in localStorage & 1-click Markdown Travelogue export (Alt+Shift+1)',

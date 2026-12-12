@@ -30,6 +30,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: EXPLORER_AVATARS_FLAG,
   task: 'render-explorer-avatars',
+  hub: {
+    label: 'Explorer Avatars',
+    milestone: 'other',
+    description:
+      'Visible 3D explorer & badged AI companion avatars moving live across /w/ shared worlds.',
+  },
   turnsOn:
     '3D instanced remote explorer & badged AI-Agent avatars with hideAgents filter (Alt+Shift+V)',
   configure(opts) {

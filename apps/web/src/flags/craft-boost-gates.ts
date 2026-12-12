@@ -28,6 +28,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: CRAFT_BOOST_GATES_FLAG,
   task: 'feat-craft-boost-gates',
+  hub: {
+    label: 'Craft Boost Gates',
+    milestone: 'other',
+    description:
+      'Aerial slipstream boost gates & luminous flight rings along high-speed soaring corridors.',
+  },
   turnsOn:
     'Procedural airborne Flycycle & Ship valley boost-ring courses with live splits and CraftBoostGatesPass rendering',
   configure(opts) {

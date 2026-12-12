@@ -30,6 +30,11 @@ function closePortQuietly(port: MessagePort): void {
 const flag: FeatureFlag = {
   name: LORE_DECODER_FLAG,
   task: 'web-lore-decoder-flag',
+  hub: {
+    label: 'Lore Decoder',
+    milestone: 'm4-transit-lore-building',
+    description: 'Builders cipher decoder, carved SDF inscriptions & cross-ring log (Shift+L).',
+  },
   turnsOn: "Builders' script decoder panel, ring history, and site inscription study (Shift+L)",
   configure(boot) {
     if (typeof MessageChannel !== 'function') return undefined;

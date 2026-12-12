@@ -34,6 +34,11 @@ function closePortQuietly(port: MessagePort | null | undefined): void {
 const flag: FeatureFlag = {
   name: WEATHER_FLAG,
   task: 'worldgen-weather',
+  hub: {
+    label: 'Weather',
+    milestone: 'm3-living-ring',
+    description: 'Synoptic Barometer & Forecast HUD (Shift+W), storm fronts & delayed thunder.',
+  },
   turnsOn:
     'Synoptic weather telemetry HUD (Shift+W), live weather render bridge, and procedural rainfall & delayed thunder audio',
   configure(boot) {

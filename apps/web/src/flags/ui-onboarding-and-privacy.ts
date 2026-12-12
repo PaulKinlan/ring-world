@@ -113,6 +113,11 @@ export function fourTierQualityUiBridge(app: unknown): {
 const flag: FeatureFlag = {
   name: 'ui-onboarding-and-privacy',
   task: 'ui-onboarding-and-privacy',
+  hub: {
+    label: 'Onboarding & Privacy',
+    milestone: 'm5-survival-inventory',
+    description: 'Calm Arcward overlay with arrival hints, reticle & telemetry notice.',
+  },
   turnsOn: 'Arcward overlay with onboarding hints, survey reticle and telemetry notice',
   replacesSkeletonHud: true,
   configure(opts) {

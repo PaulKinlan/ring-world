@@ -29,6 +29,12 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: RIM_SPIRES_FLAG,
   task: 'feat-render-rim-spires',
+  hub: {
+    label: 'Rim Spires',
+    milestone: 'other',
+    description:
+      'Colossal rim-wall structural spires & atmospheric tether towers rising along distant horizon flanks.',
+  },
   turnsOn:
     'Great Ring 1,600 km rim-wall containment buttresses, dredged spill-mountain spires & cloud caps',
   configure(opts) {

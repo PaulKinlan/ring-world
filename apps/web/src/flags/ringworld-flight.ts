@@ -17,6 +17,12 @@ export { RINGWORLD_FLIGHT_FLAG } from '../ringworld-flight/compose.ts';
 const flag: FeatureFlag = {
   name: RINGWORLD_FLIGHT_FLAG,
   task: 'feat-web-wire-ringworld-flight-bundle',
+  hub: {
+    label: 'Ringworld Flight',
+    milestone: 'other',
+    description:
+      'Curated Great Ring & high-speed aerial flight showcase combining 3D craft, orbital megastructures & flight spectacles.',
+  },
   turnsOn:
     'Great Ring & Pulse-Boost Ship flight showcase (Sky Riders, sonic cone, warp streaks, rim spires, space tethers, shadow squares, starship docks & flight HUDs)',
   configure(opts) {
