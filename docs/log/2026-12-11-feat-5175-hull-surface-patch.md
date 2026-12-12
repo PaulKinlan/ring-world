@@ -20,4 +20,5 @@
 
 - Targeted Node tests (`src/hull/hull.test.ts`): `1/1` file, `22/22` tests PASS (`buildHullUniformsInto`: `24.8 µs` norm).
 - Off-GPU `pnpm check --strict --browser=none` on `e8d6f30bf` (rebased onto `origin/main` `e3c736577`): `pnpm check passed on e8d6f30bf in 41 s` (`19/19` repo checks incl. `wgsl`; `@arcward/render` lint `1,209` files, typecheck, `315/315` files / `2,259/2,259` Node tests; `@arcward/web` lint, typecheck, `347/347` files / `2,076/2,076` Node tests, build PASS).
-- Full uncached `TURBO_FORCE=true pnpm check --strict` (including Metal 3 `src/hull/pass.browser.test.ts` `3/3`): pending `[chromium-slot]` turn.
+- Targeted Metal 3 WebGPU test (`src/hull/pass.browser.test.ts`): `3/3` PASS in `39 ms` (`1.09 s` total), verifying glowing radiator vs dark impact scar sampling on `HullSurfacePatch` and byte-identical (`maxDiff === 0`) procedural revert on `setHullPatch(null)`.
+- Full uncached `TURBO_FORCE=true pnpm check --strict` on `03f16d725` (`0` cached): `pnpm check passed on 03f16d725 in 42 s` (`19/19` repo checks in `2.4 s`; `@arcward/render` lint `1,218` files, typecheck, `317/317` files / `2,291/2,291` Node tests, `190 passed | 1 skipped (191)` files / `563 passed | 1 skipped (564)` `chromium-isolated` Metal 3 WebGPU browser tests in `15.81 s`; `@arcward/web` lint, typecheck, `350/350` files / `2,129/2,129` Node tests, build PASS).
