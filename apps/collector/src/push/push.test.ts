@@ -671,7 +671,7 @@ describe('the once-a-minute run', () => {
 });
 
 describe('wrangler.jsonc', () => {
-  it('runs the sender once a minute in production and holds no key', () => {
+  it('runs the sender on the 5-minute cron in production and holds no key', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const raw = readFileSync(join(here, '..', '..', 'wrangler.jsonc'), 'utf8');
     const crons = /"triggers":\s*\{\s*"crons":\s*(\[[^\]]*\])/.exec(raw)?.[1];
