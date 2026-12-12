@@ -132,10 +132,11 @@ fn csDownFirst(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // Fused 2-level quarter-res downsample: computes the 4-tap Karis-weighted quarter-res cells in
-// 16x8 workgroup tiles and reduces every 2x2 quad in workgroup shared memory directly into the
-// 1/8-res target (`down1`), eliminating the intermediate `down0` texture, its VRAM, the full-GPU
-// compute barrier, and the second dispatch on Apple Metal 3.
-var<workgroup> quadTile: array<vec3<f32>, 128>;
+// 16x8 workgroup tiles and reduces every 2x2 quad directly into the 1/8-res target (`down1`),
+// eliminating the intermediate `down0` texture, its VRAM, the full-GPU compute barrier, and the
+// second dispatch on Apple Metal 3. Accumulates sequentially in low registers and pre-scales
+// `cellCol` by 0.25 into `bvec3` (bounded <= 16376 so the 4-way sum <= 65504 never overflows f16, #5297).
+var<workgroup> quadTile: array<bvec3, 128>;
 
 @compute @workgroup_size(16, 8, 1)
 fn csDownFused(
@@ -147,26 +148,41 @@ fn csDownFused(
   let dstH = min(u32(max(params.dimsAndWeights.y, 0.0)), outDims.y);
   let qW = dstW * 2u;
   let qH = dstH * 2u;
-  var cellCol = vec3<f32>(0.0);
+  var cellCol = bvec3(bf16(0.0));
   if (gid.x < qW && gid.y < qH) {
     // params.texelAndInvDst.zw holds 1 / quarterSize (= 0.5 / dstSize).
     let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
     let t = params.texelAndInvDst.xy;
     let k = params.dimsAndWeights.z;
     let hasFirefly = select(k > 0.0, BL_HAS_FIREFLY, BL_USE_SPEC);
-    let s1 = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
-    let s2 = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
-    let s3 = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
-    let s4 = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
     if (hasFirefly) {
       let lk = LUMA_WEIGHTS * k;
-      let w1 = 1.0 / (1.0 + dot(s1, lk));
-      let w2 = 1.0 / (1.0 + dot(s2, lk));
-      let w3 = 1.0 / (1.0 + dot(s3, lk));
-      let w4 = 1.0 / (1.0 + dot(s4, lk));
-      cellCol = (s1 * w1 + s2 * w2 + s3 * w3 + s4 * w4) * (1.0 / max(w1 + w2 + w3 + w4, 1e-6));
+      let s1 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
+      var sumW = karisWeightScaled(s1, 1.0, lk);
+      var sumCol = vec3<f32>(s1) * sumW;
+
+      let s2 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
+      let w2 = karisWeightScaled(s2, 1.0, lk);
+      sumCol += vec3<f32>(s2) * w2;
+      sumW += w2;
+
+      let s3 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
+      let w3 = karisWeightScaled(s3, 1.0, lk);
+      sumCol += vec3<f32>(s3) * w3;
+      sumW += w3;
+
+      let s4 = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
+      let w4 = karisWeightScaled(s4, 1.0, lk);
+      sumCol += vec3<f32>(s4) * w4;
+      sumW += w4;
+
+      cellCol = bvec3(sumCol * (0.25 / max(sumW, 1e-6)));
     } else {
-      cellCol = (s1 + s2 + s3 + s4) * 0.25;
+      var acc = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb) * bf16(0.0625);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb) * bf16(0.0625);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb) * bf16(0.0625);
+      acc += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb) * bf16(0.0625);
+      cellCol = acc;
     }
   }
   let idx = lid.y * 16u + lid.x;
@@ -175,9 +191,8 @@ fn csDownFused(
   if (((lid.x | lid.y) & 1u) == 0u) {
     let outCoord = gid.xy >> vec2<u32>(1u);
     if (outCoord.x < dstW && outCoord.y < dstH) {
-      let avg =
-        (quadTile[idx] + quadTile[idx + 1u] + quadTile[idx + 16u] + quadTile[idx + 17u]) * 0.25;
-      textureStore(dstTex, vec2<i32>(outCoord), vec4<f32>(min(avg, MAX_FP16), 1.0));
+      let avg = quadTile[idx] + quadTile[idx + 1u] + quadTile[idx + 16u] + quadTile[idx + 17u];
+      textureStore(dstTex, vec2<i32>(outCoord), vec4<f32>(min(vec3<f32>(avg), MAX_FP16), 1.0));
     }
   }
 }
@@ -193,8 +208,8 @@ fn csDown(@builtin(global_invocation_id) gid: vec3<u32>) {
   // On 2x mips, sampling at dst texel center hits the exact midpoint between 4 src texels,
   // matching the 4-tap box average in a single hardware bilinear fetch.
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
-  let outCol = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb);
-  textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
+  let outCol = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb);
+  textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(vec3<f32>(outCol), 1.0));
 }
 
 @compute @workgroup_size(8, 8, 1)

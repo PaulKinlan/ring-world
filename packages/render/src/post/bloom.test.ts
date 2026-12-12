@@ -395,4 +395,18 @@ describe('dual-filter bloom mip pyramid', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('uses low-register bvec3 quadTile/subgroupShuffleXor in csDownFused and bvec3 csDown (#5297)', () => {
+    expect(BLOOM_WGSL).toContain('var<workgroup> quadTile: array<bvec3, 128>;');
+    expect(BLOOM_WGSL).toContain('cellCol = bvec3(sumCol * (0.25 / max(sumW, 1e-6)));');
+    expect(BLOOM_WGSL).toContain(
+      'let outCol = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb);',
+    );
+    const sgF16 = buildBloomWgsl(true, true, 'rg11b10ufloat');
+    expect(sgF16).toContain('alias bvec3 = vec3<f16>;');
+    expect(sgF16).toContain('let pairX = cellCol + subgroupShuffleXor(cellCol, 1u);');
+    expect(sgF16).toContain('let avg = pairX + subgroupShuffleXor(pairX, 16u);');
+    expect(sgF16).not.toContain('var<workgroup> quadTile');
+    expect(sgF16).not.toContain('quadSum * 0.25');
+  });
 });
