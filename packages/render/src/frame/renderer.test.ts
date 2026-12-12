@@ -2015,6 +2015,9 @@ describe('isDeviceLossError (#5163)', () => {
       isDeviceLossError({ name: 'OperationError', message: 'Instance dropped in popErrorScope' }),
     ).toBe(true);
     expect(isDeviceLossError('Device is lost')).toBe(true);
+    expect(isDeviceLossError(new Error('DXGI_ERROR_DEVICE_REMOVED'))).toBe(true);
+    expect(isDeviceLossError(new Error('DXGI_ERROR_DEVICE_HUNG'))).toBe(true);
+    expect(isDeviceLossError(new Error('DXGI_ERROR_DEVICE_RESET'))).toBe(true);
     expect(
       isDeviceLossError(new Error('[Invalid CommandBuffer] is invalid due to a previous error.')),
     ).toBe(false);
@@ -2027,5 +2030,168 @@ describe('isDeviceLossError (#5163)', () => {
         },
       }),
     ).toBe(false);
+  });
+});
+
+describe('device-loss recovery retries (#5315)', () => {
+  function makeLossRecoverableGpu(adapterScript: Array<'ok' | 'null-adapter' | 'device-removed'>): {
+    gpu: GPU;
+    loseFirst: (info?: Partial<GPUDeviceLostInfo>) => void;
+    requestAdapterCalls: () => number;
+  } {
+    let adapterCalls = 0;
+    let firstLose: ((info: GPUDeviceLostInfo) => void) | null = null;
+    const makeDevice = (isFirst: boolean): GPUDevice => {
+      let resolveLost!: (info: GPUDeviceLostInfo) => void;
+      const lost = new Promise<GPUDeviceLostInfo>((res) => {
+        resolveLost = res;
+      });
+      if (isFirst) firstLose = resolveLost;
+      return {
+        features: new Set(),
+        limits: { maxTextureDimension2D: 8192 },
+        lost,
+        addEventListener() {},
+        removeEventListener() {},
+        createTexture: () => ({ destroy() {} }),
+        createBuffer: () => ({ setLabel() {}, destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => ({}),
+        createCommandEncoder: () => ({
+          beginComputePass: () => ({ end() {} }),
+          beginRenderPass: () => ({ end() {} }),
+          finish: () => ({}),
+        }),
+        queue: { writeBuffer() {}, submit() {} },
+        pushErrorScope() {},
+        popErrorScope: async () => null,
+        destroy() {},
+      } as unknown as GPUDevice;
+    };
+
+    const gpu = {
+      getPreferredCanvasFormat: () => 'bgra8unorm' as GPUTextureFormat,
+      async requestAdapter(): Promise<GPUAdapter | null> {
+        const outcome = adapterScript[adapterCalls] ?? 'ok';
+        adapterCalls++;
+        if (outcome === 'null-adapter') return null;
+        const isFirst = adapterCalls === 1;
+        return {
+          features: new Set(),
+          info: { vendor: 'test', architecture: 'test', device: '', description: '' },
+          async requestDevice(): Promise<GPUDevice> {
+            if (outcome === 'device-removed') {
+              throw new Error('OperationError: DXGI_ERROR_DEVICE_REMOVED');
+            }
+            return makeDevice(isFirst);
+          },
+        } as unknown as GPUAdapter;
+      },
+    } as unknown as GPU;
+
+    return {
+      gpu,
+      loseFirst: (info) =>
+        firstLose?.({ reason: info?.reason ?? 'unknown', message: info?.message ?? 'TDR' }),
+      requestAdapterCalls: () => adapterCalls,
+    };
+  }
+
+  it('retries with backoff after transient null-adapter and DXGI_ERROR_DEVICE_REMOVED until recovery succeeds', async () => {
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    stopObs();
+    initObs({
+      thread: 'render',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const rec of batch?.records ?? []) records.push(rec);
+        },
+      } as unknown as MessagePort,
+    });
+    const fake = makeLossRecoverableGpu(['ok', 'device-removed', 'null-adapter', 'ok']);
+    const fatals: string[] = [];
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: fake.gpu,
+      recoveryRetryDelaysMs: [0, 5, 5],
+      onFatal: (reason) => fatals.push(reason),
+    });
+    try {
+      await r.start();
+      const firstDevice = r.device;
+      expect(firstDevice).not.toBeNull();
+      fake.loseFirst({ reason: 'unknown', message: 'DXGI_ERROR_DEVICE_HUNG' });
+      for (let i = 0; i < 40 && (r.device === null || r.device === firstDevice); i++) {
+        await new Promise((res) => setTimeout(res, 5));
+      }
+      expect(fatals).toEqual([]);
+      expect(r.device).not.toBeNull();
+      expect(r.device).not.toBe(firstDevice);
+      expect(r.stats.recoveries).toBe(1);
+      expect(fake.requestAdapterCalls()).toBe(4);
+      flushObs();
+      const recovered = records.find((rec) => rec.k === 'event' && rec.n === 'gpu.recovered');
+      expect(recovered?.d?.retries).toBe(2);
+    } finally {
+      r.destroy();
+      stopObs();
+    }
+  });
+
+  it('cancels recovery cleanly on destroy() without emitting render.fatal', async () => {
+    const fake = makeLossRecoverableGpu(['ok', 'null-adapter', 'null-adapter', 'null-adapter']);
+    const fatals: string[] = [];
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: fake.gpu,
+      recoveryRetryDelaysMs: [50, 50],
+      onFatal: (reason) => fatals.push(reason),
+    });
+    await r.start();
+    fake.loseFirst();
+    await new Promise((res) => setTimeout(res, 5));
+    r.destroy();
+    await new Promise((res) => setTimeout(res, 30));
+    expect(fatals).toEqual([]);
+    expect(r.device).toBeNull();
+  });
+
+  it('reports non-misleading post-loss adapter unavailability when all recreate retries exhaust', async () => {
+    const fake = makeLossRecoverableGpu(['ok', 'null-adapter', 'null-adapter', 'null-adapter']);
+    const fatals: string[] = [];
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: fake.gpu,
+      recoveryRetryDelaysMs: [0, 0],
+      onFatal: (reason) => fatals.push(reason),
+    });
+    try {
+      await r.start();
+      fake.loseFirst({ reason: 'unknown', message: 'DXGI_ERROR_DEVICE_HUNG' });
+      for (let i = 0; i < 40 && fatals.length === 0; i++) {
+        await new Promise((res) => setTimeout(res, 5));
+      }
+      expect(fatals).toHaveLength(1);
+      expect(fatals[0]).toContain('GPU device could not be recreated after device loss');
+      expect(fatals[0]).toContain('graphics adapter unavailable');
+      expect(fatals[0]).not.toContain('no WebGPU adapter');
+    } finally {
+      r.destroy();
+    }
   });
 });

@@ -22,8 +22,14 @@ describe('classifyRenderFatal', () => {
     ).toBe('device-create');
     expect(classifyRenderFatal('GPU device lost 4 times; last: unknown x')).toBe('device-lost');
     expect(classifyRenderFatal('GPU device could not be recreated: no WebGPU adapter')).toBe(
-      'no-adapter',
+      'device-lost',
     );
+    expect(
+      classifyRenderFatal(
+        'GPU device could not be recreated after device loss (unknown: DXGI_ERROR_DEVICE_HUNG): graphics adapter unavailable',
+      ),
+    ).toBe('device-lost');
+    expect(classifyRenderFatal('DXGI_ERROR_DEVICE_REMOVED')).toBe('device-lost');
     expect(classifyRenderFatal('GPU device could not be recreated: boom')).toBe('device-lost');
     expect(classifyRenderFatal('shader failed to compile')).toBe('other');
     expect(classifyRenderFatal(undefined)).toBe('other');
@@ -64,6 +70,10 @@ describe('gpuHelpText', () => {
     expect(mac.command).toBeUndefined();
     expect(mac.steps).toEqual(linux.steps);
     expect(gpuHelpText('no-adapter', 'windows').platformNote).toContain('High performance');
+    const lost = gpuHelpText('device-lost', 'windows');
+    expect(lost.title).toContain('graphics card');
+    expect(lost.steps.join(' ')).toContain('reload');
+    expect(lost.steps.join(' ')).not.toContain('chrome://gpu');
   });
 
   it('copies only the error and the browser', () => {
