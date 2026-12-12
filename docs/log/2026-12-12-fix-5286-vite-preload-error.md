@@ -26,4 +26,5 @@ In `apps/web/src/skeleton/stale-chunk.ts`, `onPreloadError` called `ev.preventDe
 
 ## Verification
 
-- Pending off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) and full `[chromium-slot]` `TURBO_FORCE=true pnpm check --strict`.
+- **Off-GPU uncached (`7dba8edad`, merged `origin/main` `3d476b40d`):** `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 7dba8edad in 16 s` (`0` cached, `4/4` tasks, `19/19` repo checks, `@arcward/web` lint `1358` files / tsc / `vite build` `2806` modules / Node `358/358` `2182/2182`).
+- **Full uncached browser + WebGPU check:** Run on latest commit SHA (`pnpm check passed on <sha>` posted on PR `#5289`).
