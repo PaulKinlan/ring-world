@@ -309,6 +309,11 @@ export class FaunaPass implements RenderPass {
     this.#forcedLod = lod === 0 || lod === 1 || lod === 2 ? lod : null;
   }
 
+  /** Alias for `setForcedLod`, matching `packages/render/workbench/fauna.ts` (`#5227`). */
+  setLodOverride(lod: FaunaLodLevel | null): void {
+    this.setForcedLod(lod);
+  }
+
   get forcedLod(): FaunaLodLevel | null {
     return this.#forcedLod;
   }
