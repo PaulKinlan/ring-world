@@ -21,4 +21,4 @@
 
 - Targeted Node tests (`src/skeleton/stale-chunk.test.ts`, `src/skeleton/wire.test.ts`, `src/skeleton/bundle-diet.test.ts`): `3/3` files, `24/24` tests PASS.
 - Off-GPU `pnpm check --strict --browser=none`: `19/19` repo checks (incl. `ui-hygiene`, `hud-z-ladder`, `no-innerhtml`), `@arcward/web` lint (`1,307` files), `typecheck`, `vite build`, and `348/348` files / `2,079/2,079` Node tests PASS.
-- Full uncached `TURBO_FORCE=true pnpm check --strict`: pending `[chromium-slot]` turn.
+- Full uncached `TURBO_FORCE=true pnpm check --strict` on `0e79cccc9` (merged `origin/main` `a7207c9ba`, `0` cached): `pnpm check passed on 0e79cccc9 in 72 s` (`19/19` repo checks in `2.3 s`; `@arcward/web` lint `1,318` files, typecheck, `vite build`, `351/351` files / `2,131/2,131` Node tests, `121/121` files / `412/412` `chromium-isolated` browser tests, `22 passed | 1 skipped (23)` files / `72 passed | 2 skipped (74)` `vitest.copy` browser tests in `55.48 s`).
