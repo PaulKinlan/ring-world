@@ -5,6 +5,7 @@
 // glass window strips (`bands >= 2`), and fast-skips airless, wrecked, or night frames with 0 GPU work.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -90,6 +91,7 @@ export interface DiamondDustScratch {
   readonly instances: Float32Array;
   readonly light: ReturnType<typeof createLightSample>;
   readonly crystals: CachedCrystal[];
+  readonly cellCache: BoundedCellCache<number>;
   crystalCount: number;
   cachedGroundH: number;
   cachedRing: Readonly<RingSpec> | null;
@@ -131,6 +133,7 @@ export function createDiamondDustScratch(): DiamondDustScratch {
     instances: new Float32Array(DIAMOND_DUST_STORAGE_FLOATS),
     light: createLightSample(),
     crystals,
+    cellCache: new BoundedCellCache<number>(),
     crystalCount: 0,
     cachedGroundH: 0,
     cachedRing: null,
@@ -279,6 +282,26 @@ function rebuildAlpineVolumeCache(
 
   // Skip populating volume if camera cell itself sits inside an O'Neill Option B window strip.
   if (!isDiamondDustInOneillWindow(ring, camS, 12)) {
+    const cellCache = scratch.cellCache;
+    const bands = windowBandPairCount(ring);
+    const wrappedCenterS = totalCellsS > 0 ? floorMod(cellS, totalCellsS) : 0;
+    cellCache.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ring.ends ?? '',
+      bands,
+      ring.generator ?? '',
+      sampler,
+      DIAMOND_DUST_CELL_M,
+      snowlineM,
+      maxU,
+      wrappedCenterS,
+      cellU,
+      totalCellsS,
+    );
+
     for (let du = -DIAMOND_DUST_GRID_RADIUS; du <= DIAMOND_DUST_GRID_RADIUS; du++) {
       const cu = cellU + du;
       const cellCenterU = (cu + 0.5) * DIAMOND_DUST_CELL_M;
@@ -292,11 +315,23 @@ function rebuildAlpineVolumeCache(
             ? floorMod((cs + 0.5) * DIAMOND_DUST_CELL_M, circ)
             : (cs + 0.5) * DIAMOND_DUST_CELL_M;
 
-        if (isDiamondDustInOneillWindow(ring, cellCenterS, 12)) continue;
-
-        const cellH = sampleTerrainH(sampler, ring, cellCenterS, cellCenterU);
-        probes++;
-        if (!Number.isFinite(cellH) || cellH < snowlineM) continue;
+        const cacheKey = totalCellsS > 0 ? cellCache.keyFor(cs, cu, totalCellsS) : null;
+        let cachedH = cacheKey !== null ? cellCache.get(cacheKey) : undefined;
+        if (cachedH === undefined) {
+          cachedH = null;
+          if (!isDiamondDustInOneillWindow(ring, cellCenterS, 12)) {
+            const hSample = sampleTerrainH(sampler, ring, cellCenterS, cellCenterU);
+            probes++;
+            if (Number.isFinite(hSample) && hSample >= snowlineM) {
+              cachedH = hSample;
+            }
+          }
+          if (cacheKey !== null) {
+            cellCache.set(cacheKey, cachedH);
+          }
+        }
+        if (cachedH === null) continue;
+        const cellH = cachedH;
 
         const coldGain = 0.55 + 0.45 * smoothstep(snowlineM, snowlineM + 140, cellH);
 

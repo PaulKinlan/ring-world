@@ -1,14 +1,26 @@
-import { emptyViewState, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { emptyViewState, type FrameContext, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import {
+  createAlpineSpindriftScratch,
+  packAlpineSpindriftInto,
+} from '../alpine-spindrift/placement.ts';
+import { createAxialBeamsPass } from '../axial-beams/pass.ts';
 import {
   blossomDriftSkipReason,
   createBlossomDriftScratch,
   packBlossomDriftInto,
 } from '../blossom-drift/placement.ts';
 import { BrashIceCellCache, packBrashIceInto } from '../brash-ice/placement.ts';
+import { createCalderaGlowPass } from '../caldera-glow/pass.ts';
+import { createCalderaGlowScratch, packCalderaGlowInto } from '../caldera-glow/placement.ts';
+import { CanopyMistCellCache, packCanopyMistInto } from '../canopy-mist/placement.ts';
+import { createCanyonShimmerPass } from '../canyon-shimmer/pass.ts';
 import { createCliffSprayScratch, packCliffSprayInto } from '../cliff-spray/placement.ts';
+import { createCoastalSurfScratch, packCoastalSurfInto } from '../coastal-surf/placement.ts';
+import { createDiamondDustScratch, packDiamondDustInto } from '../diamond-dust/placement.ts';
 import { createDuneSaltationScratch, packDuneSaltationInto } from '../dune-saltation/placement.ts';
+import { createEndcapVeilPass } from '../endcap-veil/pass.ts';
 import { GlacierCalvingCellCache, packGlacierCalvingInto } from '../glacier-calving/placement.ts';
 import { GorgeSpraybowsCellCache, packGorgeSpraybowsInto } from '../gorge-spraybows/placement.ts';
 import {
@@ -17,10 +29,21 @@ import {
   packIcebergDriftInto,
 } from '../iceberg-drift/placement.ts';
 import { LangmuirFoamCellCache, packLangmuirFoamInto } from '../langmuir-foam/placement.ts';
+import {
+  createLenticularCapsScratch,
+  packLenticularCapsInto,
+} from '../lenticular-caps/placement.ts';
+import { createOneillMirrorGlintPass } from '../oneill-mirror-glint/pass.ts';
 import { packRiverRapidsInto, RiverRapidsCellCache } from '../river-rapids/placement.ts';
 import { packSaltMirageInto, SaltMirageCellCache } from '../salt-mirage/placement.ts';
+import { createSandDevilsScratch, packSandDevilsInto } from '../sand-devils/placement.ts';
 import { createSeaPhosphorScratch, packSeaPhosphorInto } from '../sea-phosphor/placement.ts';
 import { packSeaSmokeInto, SeaSmokeCellCache } from '../sea-smoke/placement.ts';
+import {
+  createSummitAlpenglowScratch,
+  packSummitAlpenglowInto,
+} from '../summit-alpenglow/placement.ts';
+import { SunGlitterPass } from '../sun-glitter/pass.ts';
 import {
   createVolcanicEmbersScratch,
   packVolcanicEmbersInto,
@@ -758,6 +781,588 @@ describe('BoundedCellCache', () => {
         sCold.instances.subarray(0, resCold.streamerCount * 12),
       );
       expect(slideProbes).toBeLessThan(coldProbes * 0.25);
+    }
+  });
+
+  it('preserves 0-ULP output parity and cuts cross-cell probes across all 8 Wave 3 cached passes (#5009)', () => {
+    const alpine = testRing('alpine-fjord-v1');
+    const volcanic = testRing('volcanic-caldera-v1');
+    const desert = testRing('desert-dunes-v1');
+
+    const peakH = (_r: RingSpec, ts0: number, sOff: number, u: number): number => {
+      const s = ts0 * TILE_BASE_M + sOff;
+      return 380 + 240 * Math.sin(s * 0.0045) * Math.cos(u * 0.0045);
+    };
+    const shoreH = (_r: RingSpec, ts0: number, sOff: number, u: number): number => {
+      const s = ts0 * TILE_BASE_M + sOff;
+      return 18 * Math.sin(s * 0.015) * Math.cos(u * 0.015);
+    };
+    const canopyH = (_r: RingSpec, absS: number, u: number): number =>
+      95 + 45 * Math.sin(absS * 0.007) * Math.cos(u * 0.007);
+    const basinH = (_r: RingSpec, absS: number, u: number): number =>
+      45 + 20 * Math.sin(absS * 0.006) * Math.cos(u * 0.006);
+
+    // 15. LenticularCaps
+    {
+      let probes = 0;
+      const sampler = (r: RingSpec, ts0: number, sOff: number, u: number): number => {
+        probes++;
+        return peakH(r, ts0, sOff, u);
+      };
+      const sSlide = createLenticularCapsScratch();
+      const sCold = createLenticularCapsScratch();
+      const v0 = { ts0: 0, s: 1200, u: 0, h: 300, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const v1 = { ts0: 0, s: 1840, u: 0, h: 300, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const resSlide = {
+        skip: true,
+        reason: 'uninitialized' as const,
+        peakCount: 0,
+        tierCount: 0,
+        cacheHit: false,
+        probes: 0,
+      };
+      const resCold = { ...resSlide };
+      const override = { sunDir: [0, 0, 1] as const, sunVisible: 1, skyLight: 1 };
+      packLenticularCapsInto(sSlide, alpine, v0, 10, false, sampler, override, resSlide);
+      probes = 0;
+      packLenticularCapsInto(sSlide, alpine, v1, 10, false, sampler, override, resSlide);
+      const slideProbes = probes;
+      probes = 0;
+      packLenticularCapsInto(sCold, alpine, v1, 10, false, sampler, override, resCold);
+      const coldProbes = probes;
+      expect(resSlide.tierCount).toBeGreaterThan(0);
+      expect(resSlide.tierCount).toBe(resCold.tierCount);
+      expect(sSlide.instances.subarray(0, resSlide.tierCount * 12)).toEqual(
+        sCold.instances.subarray(0, resCold.tierCount * 12),
+      );
+      expect(slideProbes).toBeLessThan(coldProbes * 0.15);
+    }
+
+    // 16. CoastalSurf
+    {
+      let probes = 0;
+      const sampler = (r: RingSpec, ts0: number, sOff: number, u: number): number => {
+        probes++;
+        return shoreH(r, ts0, sOff, u);
+      };
+      const sSlide = createCoastalSurfScratch();
+      const sCold = createCoastalSurfScratch();
+      const v0 = { ts0: 0, s: 1000, u: 0, h: 80, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const v1 = { ts0: 0, s: 1048, u: 0, h: 80, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const resSlide = {
+        skip: true,
+        reason: 'uninitialized' as const,
+        instanceCount: 0,
+        anchorCount: 0,
+        cacheHit: false,
+      };
+      const resCold = { ...resSlide };
+      packCoastalSurfInto(alpine, v0, 10, false, sampler, null, sSlide, resSlide);
+      probes = 0;
+      packCoastalSurfInto(alpine, v1, 10, false, sampler, null, sSlide, resSlide);
+      const slideProbes = probes;
+      probes = 0;
+      packCoastalSurfInto(alpine, v1, 10, false, sampler, null, sCold, resCold);
+      const coldProbes = probes;
+      expect(resSlide.instanceCount).toBeGreaterThan(0);
+      expect(resSlide.instanceCount).toBe(resCold.instanceCount);
+      expect(sSlide.instances.subarray(0, resSlide.instanceCount * 12)).toEqual(
+        sCold.instances.subarray(0, resCold.instanceCount * 12),
+      );
+      expect(slideProbes).toBeLessThan(coldProbes * 0.25);
+    }
+
+    // 17. AlpineSpindrift
+    {
+      let probes = 0;
+      const sampler = (r: RingSpec, ts0: number, sOff: number, u: number): number => {
+        probes++;
+        return peakH(r, ts0, sOff, u);
+      };
+      const sSlide = createAlpineSpindriftScratch();
+      const sCold = createAlpineSpindriftScratch();
+      const v0 = { ts0: 0, s: 1000, u: 0, h: 420, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const v1 = { ts0: 0, s: 1160, u: 0, h: 420, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const resSlide = {
+        skip: true,
+        reason: 'uninitialized' as const,
+        bannerCount: 0,
+        cacheHit: false,
+        snowlineM: 0,
+      };
+      const resCold = { ...resSlide };
+      packAlpineSpindriftInto(alpine, v0, 10, false, sampler, null, sSlide, resSlide);
+      probes = 0;
+      packAlpineSpindriftInto(alpine, v1, 10, false, sampler, null, sSlide, resSlide);
+      const slideProbes = probes;
+      probes = 0;
+      packAlpineSpindriftInto(alpine, v1, 10, false, sampler, null, sCold, resCold);
+      const coldProbes = probes;
+      expect(resSlide.bannerCount).toBeGreaterThan(0);
+      expect(resSlide.bannerCount).toBe(resCold.bannerCount);
+      expect(sSlide.instances.subarray(0, resSlide.bannerCount * 12)).toEqual(
+        sCold.instances.subarray(0, resCold.bannerCount * 12),
+      );
+      expect(slideProbes).toBeLessThan(coldProbes * 0.25);
+    }
+
+    // 18. CanopyMist
+    {
+      let probes = 0;
+      const sampler = (r: RingSpec, absS: number, u: number): number => {
+        probes++;
+        return canopyH(r, absS, u);
+      };
+      const cSlide = new CanopyMistCellCache();
+      const cCold = new CanopyMistCellCache();
+      const outSlide = new Float32Array(64 * 12);
+      const outCold = new Float32Array(64 * 12);
+      const rSlide = { count: 0, cacheHit: false, probes: 0 };
+      const rCold = { count: 0, cacheHit: false, probes: 0 };
+      const v0 = { ...emptyViewState(), ts0: 0, s: 1000, u: 0, h: 120 };
+      const v1 = { ...emptyViewState(), ts0: 0, s: 1144, u: 0, h: 120 };
+      packCanopyMistInto(alpine, v0, sampler, cSlide, outSlide, rSlide);
+      probes = 0;
+      const nSlide = packCanopyMistInto(alpine, v1, sampler, cSlide, outSlide, rSlide);
+      const slideProbes = probes;
+      probes = 0;
+      const nCold = packCanopyMistInto(alpine, v1, sampler, cCold, outCold, rCold);
+      const coldProbes = probes;
+      expect(nSlide).toBeGreaterThan(0);
+      expect(nSlide).toBe(nCold);
+      expect(outSlide.subarray(0, nSlide * 12)).toEqual(outCold.subarray(0, nCold * 12));
+      expect(slideProbes).toBeLessThan(coldProbes * 0.35);
+    }
+
+    // 19. CalderaGlow
+    {
+      let probes = 0;
+      const sampler = (r: RingSpec, ts0: number, sOff: number, u: number): number => {
+        probes++;
+        return peakH(r, ts0, sOff, u);
+      };
+      const sSlide = createCalderaGlowScratch();
+      const sCold = createCalderaGlowScratch();
+      const v0 = { ts0: 0, s: 1000, u: 0, h: 200, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const v1 = { ts0: 0, s: 1072, u: 0, h: 200, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const override = { sunElevRad: -0.05 };
+      packCalderaGlowInto(
+        volcanic,
+        v0,
+        10,
+        1280,
+        720,
+        true,
+        false,
+        true,
+        sampler,
+        override,
+        sSlide,
+      );
+      probes = 0;
+      const resSlide = packCalderaGlowInto(
+        volcanic,
+        v1,
+        10,
+        1280,
+        720,
+        true,
+        false,
+        true,
+        sampler,
+        override,
+        sSlide,
+      );
+      const slideProbes = probes;
+      probes = 0;
+      const resCold = packCalderaGlowInto(
+        volcanic,
+        v1,
+        10,
+        1280,
+        720,
+        true,
+        false,
+        true,
+        sampler,
+        override,
+        sCold,
+      );
+      const coldProbes = probes;
+      expect(resSlide.ventCount).toBeGreaterThan(0);
+      expect(resSlide.ventCount).toBe(resCold.ventCount);
+      expect(sSlide.instances.subarray(0, resSlide.ventCount * 8)).toEqual(
+        sCold.instances.subarray(0, resCold.ventCount * 8),
+      );
+      expect(slideProbes).toBeLessThan(coldProbes * 0.3);
+    }
+
+    // 20. SummitAlpenglow
+    {
+      let probes = 0;
+      const sampler = (r: RingSpec, ts0: number, sOff: number, u: number): number => {
+        probes++;
+        return peakH(r, ts0, sOff, u);
+      };
+      const sSlide = createSummitAlpenglowScratch();
+      const sCold = createSummitAlpenglowScratch();
+      const v0 = { ts0: 0, s: 1000, u: 0, h: 420, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const v1 = { ts0: 0, s: 1120, u: 0, h: 420, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const override = { sunDir: [1, 0, 0.04] as const, sunVisible: 1 };
+      const resSlide = {
+        skip: true,
+        reason: 'uninitialized' as const,
+        summitCount: 0,
+        cacheHit: false,
+        probes: 0,
+        sunElevRad: 0,
+        twilightWeight: 0,
+      };
+      const resCold = { ...resSlide };
+      packSummitAlpenglowInto(
+        sSlide,
+        alpine,
+        v0,
+        10,
+        1280,
+        720,
+        true,
+        false,
+        'high',
+        sampler,
+        override,
+        resSlide,
+      );
+      probes = 0;
+      packSummitAlpenglowInto(
+        sSlide,
+        alpine,
+        v1,
+        10,
+        1280,
+        720,
+        true,
+        false,
+        'high',
+        sampler,
+        override,
+        resSlide,
+      );
+      const slideProbes = probes;
+      probes = 0;
+      packSummitAlpenglowInto(
+        sCold,
+        alpine,
+        v1,
+        10,
+        1280,
+        720,
+        true,
+        false,
+        'high',
+        sampler,
+        override,
+        resCold,
+      );
+      const coldProbes = probes;
+      expect(resSlide.summitCount).toBeGreaterThan(0);
+      expect(resSlide.summitCount).toBe(resCold.summitCount);
+      expect(sSlide.instances.subarray(0, resSlide.summitCount * 12)).toEqual(
+        sCold.instances.subarray(0, resCold.summitCount * 12),
+      );
+      expect(slideProbes).toBeLessThan(coldProbes * 0.25);
+    }
+
+    // 21. SandDevils
+    {
+      let probes = 0;
+      const sampler = (r: RingSpec, absS: number, u: number): number => {
+        probes++;
+        return basinH(r, absS, u);
+      };
+      const sSlide = createSandDevilsScratch();
+      const sCold = createSandDevilsScratch();
+      packSandDevilsInto(desert, 1000, 0, sampler, sSlide, 80);
+      probes = 0;
+      const nSlide = packSandDevilsInto(desert, 1180, 0, sampler, sSlide, 80);
+      const slideProbes = probes;
+      probes = 0;
+      const nCold = packSandDevilsInto(desert, 1180, 0, sampler, sCold, 80);
+      const coldProbes = probes;
+      expect(nSlide).toBeGreaterThan(0);
+      expect(nSlide).toBe(nCold);
+      expect(sSlide.instances.subarray(0, nSlide * 12)).toEqual(
+        sCold.instances.subarray(0, nCold * 12),
+      );
+      expect(slideProbes).toBeLessThan(coldProbes * 0.35);
+    }
+
+    // 22. DiamondDust
+    {
+      let probes = 0;
+      const sampler = (_r: RingSpec, ts0: number, sOff: number, u: number): number => {
+        probes++;
+        const s = ts0 * TILE_BASE_M + sOff;
+        return 440 + 45 * Math.sin(s * 0.02) * Math.cos(u * 0.02);
+      };
+      const sSlide = createDiamondDustScratch();
+      const sCold = createDiamondDustScratch();
+      const v0 = { ts0: 0, s: 1000, u: 0, h: 465, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const v1 = { ts0: 0, s: 1016, u: 0, h: 465, yaw: 0, pitch: 0, fovRad: 1.15 };
+      const override = { sunDir: [0, 0, 1] as const, sunVisible: 1, strength: 1 };
+      const resSlide = {
+        skip: true,
+        reason: 'uninitialized' as const,
+        crystalCount: 0,
+        strength: 0,
+        snowlineM: 0,
+        cacheHit: false,
+        probes: 0,
+      };
+      const resCold = { ...resSlide };
+      packDiamondDustInto(sSlide, alpine, v0, 10, false, sampler, override, resSlide);
+      probes = 0;
+      packDiamondDustInto(sSlide, alpine, v1, 10, false, sampler, override, resSlide);
+      const slideProbes = probes;
+      probes = 0;
+      packDiamondDustInto(sCold, alpine, v1, 10, false, sampler, override, resCold);
+      const coldProbes = probes;
+      expect(resSlide.crystalCount).toBeGreaterThan(0);
+      expect(resSlide.crystalCount).toBe(resCold.crystalCount);
+      expect(sSlide.instances.subarray(0, resSlide.crystalCount * 8)).toEqual(
+        sCold.instances.subarray(0, resCold.crystalCount * 8),
+      );
+      expect(slideProbes).toBeLessThan(coldProbes * 0.35);
+    }
+  });
+
+  it('skips eager boot GPU pipeline compilation on ring-incompatible passes and compiles lazily on activation (#5009)', async () => {
+    const openArch = testRing('great-archipelago-v1');
+    const dryDesert: RingSpec = { ...testRing('desert-dunes-v1'), oceanFraction: 0 };
+    const volcanic = testRing('volcanic-caldera-v1');
+    const oneill: RingSpec = {
+      ...ringSpecFromName('lazy-oneill', {
+        ...presets.oneill,
+        ends: 'caps',
+        bands: 6,
+      }).spec,
+      condition: 'pristine',
+      atmosphere: { ...openArch.atmosphere, density: 1 },
+    };
+
+    const makeMockGpu = () => {
+      let shaders = 0;
+      let pipelines = 0;
+      let buffersCreated = 0;
+      let buffersDestroyed = 0;
+      const noopRp = {
+        setPipeline() {},
+        setBindGroup() {},
+        setViewport() {},
+        setScissorRect() {},
+        draw() {},
+        end() {},
+      };
+      const device = {
+        features: new Set<string>(),
+        createShaderModule: () => {
+          shaders++;
+          return {} as unknown as GPUShaderModule;
+        },
+        createBindGroupLayout: () => ({}) as unknown as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as unknown as GPUPipelineLayout,
+        createRenderPipeline: () => {
+          pipelines++;
+          return {} as unknown as GPURenderPipeline;
+        },
+        createRenderPipelineAsync: async () => {
+          pipelines++;
+          return {} as unknown as GPURenderPipeline;
+        },
+        createBuffer: () => {
+          buffersCreated++;
+          return {
+            destroy() {
+              buffersDestroyed++;
+            },
+          } as unknown as GPUBuffer;
+        },
+        createBindGroup: () => ({}) as unknown as GPUBindGroup,
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      const makeCtx = (ring: RingSpec): FrameContext =>
+        ({
+          device,
+          encoder: { beginRenderPass: () => noopRp } as unknown as GPUCommandEncoder,
+          colorView: {} as unknown as GPUTextureView,
+          depthView: {} as unknown as GPUTextureView,
+          frameUniforms: {} as unknown as GPUBuffer,
+          ring,
+          view: { ...emptyViewState(), ts0: 0, s: 500, u: 0, h: 60, pitch: 0.1, yaw: 0.4 },
+          width: 1280,
+          height: 720,
+          timeS: 43_200,
+          dtS: 0.016,
+          quality: 'high',
+          sharedColorPass: { encoder: noopRp, hasDepth: true, hasReadOnlyDepth: true },
+        }) as unknown as FrameContext;
+      return {
+        device,
+        makeCtx,
+        stats: () => ({ shaders, pipelines, buffersCreated, buffersDestroyed }),
+      };
+    };
+
+    // 1. O'Neill Mirror Glint: 0 pipelines on open ring -> lazy compile on capped cylinder
+    {
+      const gpu = makeMockGpu();
+      const pass = createOneillMirrorGlintPass();
+      await pass.init(gpu.device, openArch);
+      expect(gpu.stats()).toEqual({
+        shaders: 0,
+        pipelines: 0,
+        buffersCreated: 0,
+        buffersDestroyed: 0,
+      });
+      pass.encode(gpu.makeCtx(openArch));
+      expect(pass.lastDrawCalls).toBe(0);
+      expect(pass.lastSkipReason).toBe('open-ring');
+      expect(gpu.stats().pipelines).toBe(0);
+
+      pass.setDebugOverride({ sunElevRad: 0.45 });
+      pass.encode(gpu.makeCtx(oneill));
+      expect(gpu.stats().pipelines).toBe(2);
+      expect(pass.lastDrawCalls).toBe(1);
+      pass.destroy();
+      expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
+    }
+
+    // 2. Endcap Veil: 0 pipelines on open ring -> lazy compile on capped cylinder
+    {
+      const gpu = makeMockGpu();
+      const pass = createEndcapVeilPass();
+      await pass.init(gpu.device, openArch);
+      expect(gpu.stats()).toEqual({
+        shaders: 0,
+        pipelines: 0,
+        buffersCreated: 0,
+        buffersDestroyed: 0,
+      });
+      pass.encode(gpu.makeCtx(openArch));
+      expect(pass.lastDrawCalls).toBe(0);
+      expect(pass.lastSkipReason).toBe('open-ring');
+      expect(gpu.stats().pipelines).toBe(0);
+
+      pass.setDebugOverride({ daylight: 0.9 });
+      const endcapCtx = gpu.makeCtx(oneill);
+      endcapCtx.view.yaw = Math.PI / 2;
+      pass.encode(endcapCtx);
+      expect(gpu.stats().pipelines).toBe(2);
+      expect(pass.lastDrawCalls).toBe(1);
+      pass.destroy();
+      expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
+    }
+
+    // 3. Axial Beams: 0 of 4 pipelines on open ring -> lazy compile on capped cylinder
+    {
+      const gpu = makeMockGpu();
+      const pass = createAxialBeamsPass();
+      await pass.init(gpu.device, openArch);
+      expect(gpu.stats()).toEqual({
+        shaders: 0,
+        pipelines: 0,
+        buffersCreated: 0,
+        buffersDestroyed: 0,
+      });
+      pass.encode(gpu.makeCtx(openArch));
+      expect(pass.lastDrawCalls).toBe(0);
+      expect(pass.lastSkipReason).toBe('open-ring');
+      expect(gpu.stats().pipelines).toBe(0);
+
+      pass.setDebugOverride({ daylight: 0.9, strength: 1 });
+      pass.encode(gpu.makeCtx(oneill));
+      expect(gpu.stats().pipelines).toBe(4);
+      expect(pass.lastDrawCalls).toBe(1);
+      pass.destroy();
+      expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
+    }
+
+    // 4. Caldera Glow: 0 pipelines on non-volcanic ring -> lazy compile on volcanic ring
+    {
+      const gpu = makeMockGpu();
+      const pass = createCalderaGlowPass({
+        heightSampler: (_r, ts0, sOff, u) =>
+          220 + 60 * Math.sin((ts0 * TILE_BASE_M + sOff) * 0.02) * Math.cos(u * 0.02),
+      });
+      await pass.init(gpu.device, openArch);
+      expect(gpu.stats()).toEqual({
+        shaders: 0,
+        pipelines: 0,
+        buffersCreated: 0,
+        buffersDestroyed: 0,
+      });
+      pass.encode(gpu.makeCtx(openArch));
+      expect(pass.lastDrawCalls).toBe(0);
+      expect(pass.lastSkipReason).toBe('non-volcanic');
+      expect(gpu.stats().pipelines).toBe(0);
+
+      pass.setDebugOverride({ sunElevRad: -0.05 });
+      pass.encode(gpu.makeCtx(volcanic));
+      expect(gpu.stats().pipelines).toBe(1);
+      expect(pass.lastDrawCalls).toBe(1);
+      pass.destroy();
+      expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
+    }
+
+    // 5. Canyon Shimmer: 0 pipelines on non-arid ring -> lazy compile on desert ring
+    {
+      const gpu = makeMockGpu();
+      const pass = createCanyonShimmerPass({ heightSampler: () => 40 });
+      await pass.init(gpu.device, openArch);
+      expect(gpu.stats()).toEqual({
+        shaders: 0,
+        pipelines: 0,
+        buffersCreated: 0,
+        buffersDestroyed: 0,
+      });
+      pass.encode(gpu.makeCtx(openArch));
+      expect(pass.lastDrawCalls).toBe(0);
+      expect(pass.lastSkipReason).toBe('non-arid');
+      expect(gpu.stats().pipelines).toBe(0);
+
+      pass.setDebugOverride({ sunElevRad: 0.65 });
+      pass.encode(gpu.makeCtx(dryDesert));
+      expect(gpu.stats().pipelines).toBe(1);
+      expect(pass.lastDrawCalls).toBe(1);
+      pass.destroy();
+      expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
+    }
+
+    // 6. Sun Glitter: 0 pipelines on dry ring -> lazy compile after setRing(oceanRing)
+    {
+      const gpu = makeMockGpu();
+      const pass = new SunGlitterPass({ heightSampler: () => -20 });
+      await pass.init(gpu.device, dryDesert);
+      expect(gpu.stats()).toEqual({
+        shaders: 0,
+        pipelines: 0,
+        buffersCreated: 0,
+        buffersDestroyed: 0,
+      });
+      pass.encode(gpu.makeCtx(dryDesert));
+      expect(pass.lastDrawCalls).toBe(0);
+      expect(pass.lastSkipReason).toBe('dry-world');
+      expect(gpu.stats().pipelines).toBe(0);
+
+      pass.setRing(openArch);
+      pass.setDebugOverride({ sunDir: [1, 0, 0.3], sunVisible: 1, strength: 1 });
+      const oceanCtx = gpu.makeCtx(openArch);
+      oceanCtx.view.yaw = 0;
+      pass.encode(oceanCtx);
+      expect(gpu.stats().pipelines).toBeGreaterThanOrEqual(1);
+      expect(pass.lastDrawCalls).toBe(1);
+      pass.destroy();
+      expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
     }
   });
 });

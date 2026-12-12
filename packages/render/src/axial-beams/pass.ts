@@ -12,11 +12,12 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { isCappedCylinder } from '../sky/oneill.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import axialBeamsBodyWgsl from './axial-beams.wgsl?raw';
 import { createAxialBeamsScratch, packAxialBeamsInto } from './model.ts';
@@ -88,6 +89,7 @@ export class AxialBeamsPass implements RenderPass {
   #frameCounter = 0;
   #destroyed = false;
   #usingF16 = false;
+  #compiling = false;
 
   readonly #uniforms = new Float32Array(AXIAL_BEAMS_UNIFORM_FLOATS);
   readonly #lastUploadedUniforms = new Float32Array(AXIAL_BEAMS_UNIFORM_FLOATS);
@@ -142,8 +144,18 @@ export class AxialBeamsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     if (!ring || typeof ring !== 'object') return;
+    this.#device = device;
     this.#ring = ring;
+    // Open rings never render O'Neill cylinder axial window beams — skip eager 4-pipeline boot compile (#5009).
+    if (!isCappedCylinder(ring)) return;
+    await this.#compileGpuResources(device, token);
+  }
 
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    if (this.#compiling || this.#pipelineOptB || this.#initToken !== token || this.#destroyed) {
+      return;
+    }
+    this.#compiling = true;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const hasF16 =
@@ -177,6 +189,10 @@ export class AxialBeamsPass implements RenderPass {
         },
       };
       const abortCheck = () => this.#initToken !== token || this.#destroyed;
+      const createPipe = (desc: GPURenderPipelineDescriptor) =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
 
       const compileAllPipelines = async (useF16: boolean) => {
         const module = device.createShaderModule({
@@ -195,6 +211,11 @@ export class AxialBeamsPass implements RenderPass {
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
         };
+        const roDescOptB: GPURenderPipelineDescriptor = {
+          ...baseDescOptB,
+          label: 'axial-beams-optB (ro-depth)',
+          depthStencil: READ_ONLY_DEPTH_STENCIL,
+        };
         const baseDescOptA: GPURenderPipelineDescriptor = {
           ...baseDescOptB,
           label: 'axial-beams-optA',
@@ -205,14 +226,24 @@ export class AxialBeamsPass implements RenderPass {
             targets: [colorTarget],
           },
         };
-        const [pipesOptB, pipesOptA] = await Promise.all([
-          createSharedColorPipelines(device, baseDescOptB, abortCheck),
-          createSharedColorPipelines(device, baseDescOptA, abortCheck),
+        const roDescOptA: GPURenderPipelineDescriptor = {
+          ...baseDescOptA,
+          label: 'axial-beams-optA (ro-depth)',
+          depthStencil: READ_ONLY_DEPTH_STENCIL,
+        };
+        const [optBDepthless, optBRo, optADepthless, optARo] = await Promise.all([
+          createPipe(baseDescOptB),
+          createPipe(roDescOptB),
+          createPipe(baseDescOptA),
+          createPipe(roDescOptA),
         ]);
-        if (!pipesOptB || !pipesOptA || abortCheck()) {
+        if (abortCheck()) {
           return null;
         }
-        return { pipesOptB, pipesOptA };
+        return {
+          pipesOptB: { depthless: optBDepthless, readOnlyDepth: optBRo },
+          pipesOptA: { depthless: optADepthless, readOnlyDepth: optARo },
+        };
       };
 
       let usedF16 = hasF16;
@@ -260,11 +291,132 @@ export class AxialBeamsPass implements RenderPass {
         this.destroy();
       }
       throw err;
+    } finally {
+      this.#compiling = false;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (typeof device.createRenderPipeline !== 'function' || this.#destroyed) return false;
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const layout = device.createBindGroupLayout({
+        label: 'axial-beams',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const colorTarget: GPUColorTargetState = {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      };
+      const buildSync = (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'axial-beams.f16' : 'axial-beams',
+          code: useF16 ? AXIAL_BEAMS_SHADER_F16_WGSL : AXIAL_BEAMS_SHADER_WGSL,
+        });
+        const baseDescOptB: GPURenderPipelineDescriptor = {
+          label: 'axial-beams-optB',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { AB_OPTION_B: 1 },
+            targets: [colorTarget],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const baseDescOptA: GPURenderPipelineDescriptor = {
+          ...baseDescOptB,
+          label: 'axial-beams-optA',
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { AB_OPTION_B: 0 },
+            targets: [colorTarget],
+          },
+        };
+        return {
+          optBDepthless: device.createRenderPipeline(baseDescOptB),
+          optBRo: device.createRenderPipeline({
+            ...baseDescOptB,
+            label: 'axial-beams-optB (ro-depth)',
+            depthStencil: READ_ONLY_DEPTH_STENCIL,
+          }),
+          optADepthless: device.createRenderPipeline(baseDescOptA),
+          optARo: device.createRenderPipeline({
+            ...baseDescOptA,
+            label: 'axial-beams-optA (ro-depth)',
+            depthStencil: READ_ONLY_DEPTH_STENCIL,
+          }),
+        };
+      };
+      let usedF16 = hasF16;
+      let built: ReturnType<typeof buildSync>;
+      if (hasF16) {
+        try {
+          built = buildSync(true);
+        } catch {
+          usedF16 = false;
+          built = buildSync(false);
+        }
+      } else {
+        built = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'axial-beams-uniforms',
+        size: AXIAL_BEAMS_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipelineOptB = built.optBDepthless;
+      this.#readOnlyDepthOptB = built.optBRo;
+      this.#pipelineOptA = built.optADepthless;
+      this.#readOnlyDepthOptA = built.optARo;
+      this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = usedF16;
+      this.lastUsedF16 = usedF16;
+      this.#hasUploadedUniforms = false;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
   setRing(ring: RingSpec): void {
     this.#ring = ring && typeof ring === 'object' ? ring : null;
+    if (
+      this.#ring &&
+      this.#device &&
+      !this.#destroyed &&
+      !this.#pipelineOptB &&
+      !this.#compiling &&
+      isCappedCylinder(this.#ring)
+    ) {
+      void this.#compileGpuResources(this.#device, this.#initToken).catch(() => {});
+    }
   }
 
   encode(ctx: FrameContext): void {
@@ -274,23 +426,32 @@ export class AxialBeamsPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
+    const ring = ctx?.ring ?? this.#ring;
+    if (this.#destroyed || !device || !ring || !ctx?.view || !ctx.frameUniforms || !ctx.depthView) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    if (!isCappedCylinder(ring)) {
+      this.lastSkipReason = 'open-ring';
+      return;
+    }
+
+    if (!this.#pipelineOptB || !this.#pipelineOptA || !this.#layout || !this.#paramsBuffer) {
+      if (!this.#compileGpuResourcesSync(device)) {
+        if (!this.#compiling) {
+          void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+        }
+        this.lastSkipReason = 'uninitialized';
+        return;
+      }
+    }
+
     const pipelineOptB = this.#pipelineOptB;
     const pipelineOptA = this.#pipelineOptA;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = ctx?.ring ?? this.#ring;
-    if (
-      this.#destroyed ||
-      !device ||
-      !pipelineOptB ||
-      !pipelineOptA ||
-      !layout ||
-      !paramsBuffer ||
-      !ring ||
-      !ctx?.view ||
-      !ctx.frameUniforms ||
-      !ctx.depthView
-    ) {
+    if (!pipelineOptB || !pipelineOptA || !layout || !paramsBuffer) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -426,6 +587,7 @@ export class AxialBeamsPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#compiling = false;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
     this.#pipelineOptB = null;

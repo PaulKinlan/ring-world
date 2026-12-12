@@ -17,6 +17,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { isCappedCylinder } from '../sky/oneill.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import endcapVeilBodyWgsl from './endcap-veil.wgsl?raw';
 import { createEndcapVeilScratch, packEndcapVeilInto } from './model.ts';
@@ -85,6 +86,7 @@ export class EndcapVeilPass implements RenderPass {
   #override: EndcapVeilDebugOverride | null = null;
   #destroyed = false;
   #usingF16 = false;
+  #compiling = false;
 
   readonly #uniforms = new Float32Array(ENDCAP_VEIL_UNIFORM_FLOATS);
   readonly #lastUploadedUniforms = new Float32Array(ENDCAP_VEIL_UNIFORM_FLOATS);
@@ -126,10 +128,12 @@ export class EndcapVeilPass implements RenderPass {
     this.#override = override;
   }
 
-  async init(device: GPUDevice): Promise<void> {
+  async init(device: GPUDevice, ring?: RingSpec): Promise<void> {
     const token = ++this.#initToken;
     this.#destroyed = false;
-    this.#device = null;
+    this.#compiling = false;
+    this.#device = device;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
     this.#layout = null;
@@ -143,6 +147,17 @@ export class EndcapVeilPass implements RenderPass {
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
 
+    // Open rings never render O'Neill cylinder end-caps — skip eager boot-time GPU pipeline compile (#5009).
+    if (this.#ring && !isCappedCylinder(this.#ring)) {
+      return;
+    }
+
+    await this.#compileGpuResources(device, token);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    if (this.#compiling || this.#pipeline || this.#initToken !== token || this.#destroyed) return;
+    this.#compiling = true;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const hasF16 = device.features?.has('shader-f16') === true;
@@ -198,10 +213,6 @@ export class EndcapVeilPass implements RenderPass {
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
         };
-        const depthless = await createPipeline(baseDesc);
-        if (this.#initToken !== token || this.#destroyed) {
-          return null;
-        }
         const roDesc: GPURenderPipelineDescriptor = {
           ...baseDesc,
           label: 'endcap-veil (ro-depth)',
@@ -217,7 +228,10 @@ export class EndcapVeilPass implements RenderPass {
             depthCompare: 'greater-equal',
           },
         };
-        const readOnlyDepth = await createPipeline(roDesc);
+        const [depthless, readOnlyDepth] = await Promise.all([
+          createPipeline(baseDesc),
+          createPipeline(roDesc),
+        ]);
         if (this.#initToken !== token || this.#destroyed) {
           return null;
         }
@@ -267,11 +281,123 @@ export class EndcapVeilPass implements RenderPass {
         this.destroy();
       }
       throw err;
+    } finally {
+      this.#compiling = false;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (typeof device.createRenderPipeline !== 'function' || this.#destroyed) return false;
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const hasF16 = device.features?.has('shader-f16') === true;
+      const layout = device.createBindGroupLayout({
+        label: 'endcap-veil',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const colorTarget: GPUColorTargetState = {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      };
+      const buildSync = (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'endcap-veil-f16' : 'endcap-veil-f32',
+          code: useF16 ? ENDCAP_VEIL_SHADER_F16_WGSL : ENDCAP_VEIL_SHADER_WGSL,
+        });
+        const depthless = device.createRenderPipeline({
+          label: 'endcap-veil',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main' },
+          fragment: {
+            module,
+            entryPoint: 'fs_main',
+            constants: { EV_HW_DEPTH: 0 },
+            targets: [colorTarget],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+        const readOnlyDepth = device.createRenderPipeline({
+          label: 'endcap-veil (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main' },
+          fragment: {
+            module,
+            entryPoint: 'fs_main',
+            constants: { EV_HW_DEPTH: 1 },
+            targets: [colorTarget],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        return { depthless, readOnlyDepth };
+      };
+      let usedF16 = hasF16;
+      let compiled: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline };
+      if (hasF16) {
+        try {
+          compiled = buildSync(true);
+        } catch {
+          usedF16 = false;
+          compiled = buildSync(false);
+        }
+      } else {
+        compiled = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'endcap-veil-uniforms',
+        size: ENDCAP_VEIL_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = compiled.depthless;
+      this.#readOnlyDepthPipeline = compiled.readOnlyDepth;
+      this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = usedF16;
+      this.lastUsedF16 = usedF16;
+      this.#hasUploadedUniforms = false;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
   setRing(ring: RingSpec): void {
     this.#ring = ring && typeof ring === 'object' ? ring : null;
+    if (
+      this.#ring &&
+      this.#device &&
+      !this.#destroyed &&
+      !this.#pipeline &&
+      !this.#compiling &&
+      isCappedCylinder(this.#ring)
+    ) {
+      void this.#compileGpuResources(this.#device, this.#initToken).catch(() => {});
+    }
   }
 
   encode(ctx: FrameContext): void {
@@ -282,21 +408,31 @@ export class EndcapVeilPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
+    const ring = ctx?.ring ?? this.#ring;
+    if (this.#destroyed || !device || !ring || !ctx?.view || !ctx.frameUniforms || !ctx.depthView) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    if (!isCappedCylinder(ring)) {
+      this.lastSkipReason = 'open-ring';
+      return;
+    }
+
+    if (!this.#pipeline || !this.#layout || !this.#paramsBuffer) {
+      if (!this.#compileGpuResourcesSync(device)) {
+        if (!this.#compiling) {
+          void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+        }
+        this.lastSkipReason = 'uninitialized';
+        return;
+      }
+    }
+
     const pipeline = this.#pipeline;
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = ctx?.ring ?? this.#ring;
-    if (
-      this.#destroyed ||
-      !device ||
-      !pipeline ||
-      !layout ||
-      !paramsBuffer ||
-      !ring ||
-      !ctx?.view ||
-      !ctx.frameUniforms ||
-      !ctx.depthView
-    ) {
+    if (!pipeline || !layout || !paramsBuffer) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -414,6 +550,7 @@ export class EndcapVeilPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#compiling = false;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
     this.#pipeline = null;

@@ -30,6 +30,7 @@ import {
   type CalderaGlowDebugOverride,
   type CalderaGlowHeightSampler,
   type CalderaGlowSkipReason,
+  classifyCalderaGlowBiome,
   createCalderaGlowScratch,
   packCalderaGlowInto,
 } from './placement.ts';
@@ -97,6 +98,7 @@ export class CalderaGlowPass implements RenderPass {
 
   #initToken = 0;
   #destroyed = false;
+  #compiling = false;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
@@ -190,12 +192,45 @@ export class CalderaGlowPass implements RenderPass {
     this.#heightSampler = sampler ?? syntheticHeightAt;
   }
 
+  #isRingEligible(ring: Readonly<RingSpec> | null): boolean {
+    if (!ring || typeof ring !== 'object') return false;
+    const rec = ring as Readonly<RingSpec> & {
+      readonly condition?: unknown;
+      readonly wrecked?: unknown;
+    };
+    const wrecked =
+      (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+      rec.wrecked === true;
+    if (wrecked) return false;
+    const mode = this.#override?.biomeMode ?? classifyCalderaGlowBiome(ring);
+    return mode !== 'non-volcanic';
+  }
+
   setDebugOverride(override: CalderaGlowDebugOverride | null): void {
     this.#override = override;
+    if (
+      this.#device &&
+      !this.#destroyed &&
+      !this.#pipeline &&
+      !this.#compiling &&
+      this.#isRingEligible(this.#ring)
+    ) {
+      void this.#compileGpuResources(this.#device, this.#initToken).catch(() => {});
+    }
   }
 
   setRing(ring: RingSpec): void {
     this.#ring = ring && typeof ring === 'object' ? ring : null;
+    if (
+      this.#ring &&
+      this.#device &&
+      !this.#destroyed &&
+      !this.#pipeline &&
+      !this.#compiling &&
+      this.#isRingEligible(this.#ring)
+    ) {
+      void this.#compileGpuResources(this.#device, this.#initToken).catch(() => {});
+    }
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -203,8 +238,16 @@ export class CalderaGlowPass implements RenderPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     if (!ring || typeof ring !== 'object') return;
+    this.#device = device;
     this.#ring = ring;
+    // Non-volcanic / wrecked rings never render magma vents — skip eager boot-time GPU compile (#5009).
+    if (!this.#isRingEligible(ring)) return;
+    await this.#compileGpuResources(device, token);
+  }
 
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    if (this.#compiling || this.#pipeline || this.#initToken !== token || this.#destroyed) return;
+    this.#compiling = true;
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
@@ -327,6 +370,99 @@ export class CalderaGlowPass implements RenderPass {
         this.destroy();
       }
       throw err;
+    } finally {
+      this.#compiling = false;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (typeof device.createRenderPipeline !== 'function' || this.#destroyed) return false;
+    let uniformBuffer: GPUBuffer | null = null;
+    let storageBuffer: GPUBuffer | null = null;
+    try {
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const layout = device.createBindGroupLayout({
+        label: 'caldera-glow',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const buildSync = (enableF16: boolean) => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'caldera-glow.f16' : 'caldera-glow',
+          code: enableF16 ? CALDERA_GLOW_SHADER_F16_WGSL : CALDERA_GLOW_SHADER_WGSL,
+        });
+        return device.createRenderPipeline({
+          label: 'caldera-glow',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+      };
+      let hasF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(hasF16);
+      } catch {
+        hasF16 = false;
+        pipeline = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'caldera-glow-uniforms',
+        size: CALDERA_GLOW_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      storageBuffer = device.createBuffer({
+        label: 'caldera-glow-vents',
+        size: CALDERA_GLOW_STORAGE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedVentCount = -1;
+      this.#usingF16 = hasF16;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      safeDestroy(storageBuffer);
+      return false;
     }
   }
 
@@ -339,9 +475,6 @@ export class CalderaGlowPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const uniformBuffer = this.#uniformBuffer;
-    const storageBuffer = this.#storageBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
@@ -349,16 +482,44 @@ export class CalderaGlowPass implements RenderPass {
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !uniformBuffer ||
-      !storageBuffer ||
-      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       (!isCoalesced &&
         (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    if (!this.#pipeline || !this.#uniformBuffer || !this.#storageBuffer || !this.#layout) {
+      if (!this.#active) {
+        this.lastSkipReason = 'disabled';
+        return;
+      }
+      if (!this.#isRingEligible(ring)) {
+        const rec = ring as Readonly<RingSpec> & {
+          readonly condition?: unknown;
+          readonly wrecked?: unknown;
+        };
+        const wrecked =
+          (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+          rec.wrecked === true;
+        this.lastBiomeMode = this.#override?.biomeMode ?? classifyCalderaGlowBiome(ring);
+        this.lastSkipReason = wrecked ? 'wrecked' : 'non-volcanic';
+        return;
+      }
+      if (!this.#compileGpuResourcesSync(device)) {
+        if (!this.#compiling) {
+          void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+        }
+        this.lastSkipReason = 'uninitialized';
+        return;
+      }
+    }
+    const pipeline = this.#pipeline;
+    const uniformBuffer = this.#uniformBuffer;
+    const storageBuffer = this.#storageBuffer;
+    if (!pipeline || !uniformBuffer || !storageBuffer || !this.#layout) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -497,6 +658,7 @@ export class CalderaGlowPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#compiling = false;
     safeDestroy(this.#uniformBuffer);
     safeDestroy(this.#storageBuffer);
     this.#uniformBuffer = null;

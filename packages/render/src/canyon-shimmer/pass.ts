@@ -21,6 +21,7 @@ import {
   CANYON_SHIMMER_FLAG,
   CANYON_SHIMMER_INSTANCE_BYTES,
   CANYON_SHIMMER_INSTANCE_FLOATS,
+  CANYON_SHIMMER_MIN_AIR_DENSITY,
   CANYON_SHIMMER_PASS_ORDER,
   CANYON_SHIMMER_STORAGE_BYTES,
   CANYON_SHIMMER_STORAGE_FLOATS,
@@ -30,6 +31,7 @@ import {
   type CanyonShimmerDebugOverride,
   type CanyonShimmerHeightSampler,
   type CanyonShimmerSkipReason,
+  classifyCanyonShimmerBiome,
   createCanyonShimmerScratch,
   packCanyonShimmerInto,
 } from './placement.ts';
@@ -97,6 +99,7 @@ export class CanyonShimmerPass implements RenderPass {
 
   #initToken = 0;
   #destroyed = false;
+  #compiling = false;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
@@ -182,12 +185,48 @@ export class CanyonShimmerPass implements RenderPass {
     this.#heightSampler = sampler ?? syntheticHeightAt;
   }
 
+  #ringIneligibleReason(ring: Readonly<RingSpec> | null): CanyonShimmerSkipReason | null {
+    if (!ring || typeof ring !== 'object') return 'uninitialized';
+    const rec = ring as Readonly<RingSpec> & {
+      readonly condition?: unknown;
+      readonly wrecked?: unknown;
+    };
+    const wrecked =
+      (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+      rec.wrecked === true;
+    if (wrecked) return 'wrecked';
+    const density = ring.atmosphere?.density ?? 0;
+    if (!Number.isFinite(density) || density <= CANYON_SHIMMER_MIN_AIR_DENSITY) return 'vacuum';
+    const mode = this.#override?.biomeMode ?? classifyCanyonShimmerBiome(ring);
+    if (mode === 'non-arid') return 'non-arid';
+    return null;
+  }
+
   setDebugOverride(override: CanyonShimmerDebugOverride | null): void {
     this.#override = override;
+    if (
+      this.#device &&
+      !this.#destroyed &&
+      !this.#pipeline &&
+      !this.#compiling &&
+      this.#ringIneligibleReason(this.#ring) === null
+    ) {
+      void this.#compileGpuResources(this.#device, this.#initToken).catch(() => {});
+    }
   }
 
   setRing(ring: RingSpec): void {
     this.#ring = ring && typeof ring === 'object' ? ring : null;
+    if (
+      this.#ring &&
+      this.#device &&
+      !this.#destroyed &&
+      !this.#pipeline &&
+      !this.#compiling &&
+      this.#ringIneligibleReason(this.#ring) === null
+    ) {
+      void this.#compileGpuResources(this.#device, this.#initToken).catch(() => {});
+    }
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -195,8 +234,16 @@ export class CanyonShimmerPass implements RenderPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     if (!ring || typeof ring !== 'object') return;
+    this.#device = device;
     this.#ring = ring;
+    // Non-arid / vacuum / wrecked rings never render thermal shimmer — skip eager boot-time GPU compile (#5009).
+    if (this.#ringIneligibleReason(ring) !== null) return;
+    await this.#compileGpuResources(device, token);
+  }
 
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    if (this.#compiling || this.#pipeline || this.#initToken !== token || this.#destroyed) return;
+    this.#compiling = true;
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
@@ -321,6 +368,107 @@ export class CanyonShimmerPass implements RenderPass {
         this.destroy();
       }
       throw err;
+    } finally {
+      this.#compiling = false;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (typeof device.createRenderPipeline !== 'function' || this.#destroyed) return false;
+    let uniformBuffer: GPUBuffer | null = null;
+    let storageBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'canyon-shimmer',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: f16 ? 'canyon-shimmer.f16' : 'canyon-shimmer',
+          code: f16 ? CANYON_SHIMMER_SHADER_F16_WGSL : CANYON_SHIMMER_SHADER_WGSL,
+        });
+        return device.createRenderPipeline({
+          label: f16 ? 'canyon-shimmer.f16' : 'canyon-shimmer',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                    operation: 'add',
+                  },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+      };
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      let hasF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(hasF16);
+      } catch {
+        hasF16 = false;
+        pipeline = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'canyon-shimmer-uniforms',
+        size: CANYON_SHIMMER_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      storageBuffer = device.createBuffer({
+        label: 'canyon-shimmer-veils',
+        size: CANYON_SHIMMER_STORAGE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#usingF16 = hasF16;
+      this.#hasUploadedUniforms = false;
+      this.#uploadedVeilCount = -1;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      safeDestroy(storageBuffer);
+      return false;
     }
   }
 
@@ -386,24 +534,43 @@ export class CanyonShimmerPass implements RenderPass {
     const shared = hifiCtx?.sharedColorPass;
     const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const layout = this.#layout;
-    const uniformBuffer = this.#uniformBuffer;
-    const storageBuffer = this.#storageBuffer;
     const ring = ctx?.ring ?? this.#ring;
     if (
       this.#destroyed ||
       !device ||
-      !pipeline ||
-      !layout ||
-      !uniformBuffer ||
-      !storageBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       (!useShared &&
         (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    if (!this.#pipeline || !this.#layout || !this.#uniformBuffer || !this.#storageBuffer) {
+      if (!this.#active) {
+        this.lastSkipReason = 'disabled';
+        return;
+      }
+      const ineligible = this.#ringIneligibleReason(ring);
+      if (ineligible !== null) {
+        this.lastBiomeMode = this.#override?.biomeMode ?? classifyCanyonShimmerBiome(ring);
+        this.lastSkipReason = ineligible;
+        return;
+      }
+      if (!this.#compileGpuResourcesSync(device)) {
+        if (!this.#compiling) {
+          void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+        }
+        this.lastSkipReason = 'uninitialized';
+        return;
+      }
+    }
+    const pipeline = this.#pipeline;
+    const layout = this.#layout;
+    const uniformBuffer = this.#uniformBuffer;
+    const storageBuffer = this.#storageBuffer;
+    if (!pipeline || !layout || !uniformBuffer || !storageBuffer) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -495,6 +662,7 @@ export class CanyonShimmerPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#compiling = false;
     safeDestroy(this.#uniformBuffer);
     safeDestroy(this.#storageBuffer);
     this.#uniformBuffer = null;
