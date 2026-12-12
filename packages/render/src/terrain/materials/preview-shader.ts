@@ -4,15 +4,15 @@
 export { FRAME_UNIFORMS_BYTES, writeFrameUniforms } from '@arcward/core';
 
 import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
+import { SEASON_LOOK_WGSL } from '../../season-look/index.ts';
 import { composeWgsl } from '../../wgsl/index.ts';
-import { SEASON_LOOK_TERRAIN_MIRROR_WGSL } from './season-mirror.ts';
 import { terrainMaterialWgsl } from './shader.ts';
 
 export const SURFACE_PREVIEW_PARAMS_BYTES = 48; // three vec4<f32>
 
 export const SURFACE_PREVIEW_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
-  SEASON_LOOK_TERRAIN_MIRROR_WGSL,
+  SEASON_LOOK_WGSL,
   terrainMaterialWgsl(1),
   /* wgsl */ `
 struct SurfacePreviewParams {

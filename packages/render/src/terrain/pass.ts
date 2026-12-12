@@ -55,6 +55,7 @@ import {
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import type { UniformInputs } from '../frame/uniforms.ts';
 import { deltaAlong } from '../frame/view.ts';
+import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
@@ -83,7 +84,6 @@ import {
   type SurfaceTier,
   terrainMaterialWgsl,
 } from './materials/index.ts';
-import { SEASON_LOOK_TERRAIN_MIRROR_WGSL } from './materials/season-mirror.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
   resolveCoastalFallbackMaterial,
@@ -1081,7 +1081,7 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_FAR_HOOKED);
   let composed = composeWgsl(
     FRAME_UNIFORMS_WGSL,
-    SEASON_LOOK_TERRAIN_MIRROR_WGSL,
+    SEASON_LOOK_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1, useShaderF16),
@@ -1442,9 +1442,8 @@ export class TerrainPass implements RenderPass {
     _quality: Quality,
     inputs: UniformInputs,
   ): void {
-    const sl = (inputs as { season?: Readonly<SeasonLook> }).season;
-    if (sl !== undefined) {
-      sanitizeSeasonLook(sl, this.#seasonLook);
+    if (inputs.season !== undefined) {
+      sanitizeSeasonLook(inputs.season, this.#seasonLook);
     }
   }
 

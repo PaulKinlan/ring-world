@@ -2,7 +2,11 @@
 // layer selection, height-based blending, triplanar weights, strata bands, seasonal snow/dry grass,
 // and distance fade.
 import type { Rgb, SeasonLook } from '@arcward/core';
-import { seasonDryTintCpu, seasonSnowLineMCpu, seasonSnowOnFlatCpu } from './season-mirror.ts';
+import {
+  seasonDryTintCpu,
+  seasonSnowLineMCpu,
+  seasonSnowOnFlatCpu,
+} from '../../season-look/index.ts';
 
 export type Vec3 = readonly [number, number, number];
 export type Vec4 = readonly [number, number, number, number];

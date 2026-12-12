@@ -9,6 +9,7 @@ import {
 } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGpu } from '../../device/device.ts';
+import { SEASON_LOOK_WGSL } from '../../season-look/index.ts';
 import { composeWgsl } from '../../wgsl/index.ts';
 import {
   applySeasonDryGrass,
@@ -26,7 +27,6 @@ import {
   terrainMaterialWgsl,
 } from './index.ts';
 import { SURFACE_PREVIEW_PARAMS_BYTES, SURFACE_PREVIEW_WGSL } from './preview-shader.ts';
-import { SEASON_LOOK_TERRAIN_MIRROR_WGSL } from './season-mirror.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -170,7 +170,7 @@ function makeSyntheticTexture(kind: 'normal' | 'hr', seed: number, size = 32): S
 
 const PARITY_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
-  SEASON_LOOK_TERRAIN_MIRROR_WGSL,
+  SEASON_LOOK_WGSL,
   terrainMaterialWgsl(1),
   /* wgsl */ `
 struct CaseIn {
