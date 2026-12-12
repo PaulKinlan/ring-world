@@ -107,4 +107,20 @@ describe('arch telescope render bridge', () => {
     expect(sanitizeTelescopePatch({ ...patch(), origin: { ts0: 1, s: 'x', u: 0 } })).toBeNull();
     expect(sanitizeTelescopePatch(patch())).not.toBeNull();
   });
+
+  it('passes a 256 picture through whole and refuses other sizes', () => {
+    const big = 256 * 256;
+    const p256 = {
+      ...patch(),
+      size: 256,
+      heights: new Float32Array(big),
+      albedo: new Uint8Array(big * 4),
+      cloud: new Uint8Array(big),
+      cover: new Uint8Array(big),
+    };
+    expect(sanitizeTelescopePatch(p256)?.size).toBe(256);
+    expect(sanitizeTelescopePatch({ ...patch(), size: 128 })?.size).toBe(128);
+    expect(sanitizeTelescopePatch({ ...p256, size: 128 })).toBeNull();
+    expect(sanitizeTelescopePatch({ ...p256, size: 200 })).toBeNull();
+  });
 });

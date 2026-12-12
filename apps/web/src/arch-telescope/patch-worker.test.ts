@@ -2,7 +2,7 @@
 // `arch-telescope/boot.ts` (#5147).
 import type { RingSpec } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { ringContext, type TelescopePatch, telescopePatch } from '@arcward/worldgen';
+import { ringContext, type TelescopeView, telescopeView } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { attachArchTelescope } from './boot.ts';
@@ -109,7 +109,7 @@ function makeInProcessWorker(opts: { readonly deferDeliveries?: boolean } = {}) 
 
   attachTelescopePatchWorker(workerScope, {
     ringContext,
-    telescopePatch,
+    telescopeView,
   });
 
   const worker = {
@@ -172,7 +172,7 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
     let resolveLoad!: () => void;
     const responses: TelescopePatchWorkerResponse[] = [];
     const target = new EventTarget();
-    const telescopeSpy = vi.fn(telescopePatch);
+    const telescopeSpy = vi.fn(telescopeView);
 
     attachTelescopePatchWorker(
       {
@@ -181,7 +181,7 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
       },
       {
         ringContext,
-        telescopePatch: telescopeSpy,
+        telescopeView: telescopeSpy,
         needsWorldGeneratorLoad: () => true,
         ensureGeneratorForSpec: () =>
           new Promise<void>((resolve) => {
@@ -241,7 +241,7 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
     });
     let spawnCount = 0;
     let fakeWorker!: ReturnType<typeof makeInProcessWorker>;
-    const patches: TelescopePatch[] = [];
+    const patches: TelescopeView[] = [];
     const state = {
       pos: { ts0: 10, s: 5, u: 0, h: 40 },
       look: [Math.PI / 2, 0.6] as [number, number],
@@ -267,7 +267,7 @@ describe('arch-telescope off-thread patch worker (#5147)', () => {
       },
       renderSender: {
         view() {},
-        patch: (_k, p) => void patches.push(p as TelescopePatch),
+        patch: (_k, p) => void patches.push(p as TelescopeView),
         lower() {},
         close() {},
       },

@@ -122,7 +122,7 @@ export function mountTelescopeUi(doc: Document, handlers: TelescopeUiHandlers): 
       toggle.textContent = state.raised ? 'Lower telescope (Esc)' : 'Telescope (.)';
       body.hidden = !state.raised;
       root.dataset.raised = state.raised ? 'true' : 'false';
-      zoomText.textContent = `${Math.round(state.zoom)}×`;
+      zoomText.textContent = `${Math.round(state.zoom).toLocaleString('en-GB')}×`;
       const lines = state.lines ?? ['Open sky. Point at the arch.'];
       list.replaceChildren(
         ...lines.map((line) => {

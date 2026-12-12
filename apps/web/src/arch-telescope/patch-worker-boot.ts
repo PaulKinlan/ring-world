@@ -5,6 +5,6 @@ export {
   ensureGeneratorForSpec,
   needsWorldGeneratorLoad,
   ringContext,
-  telescopePatch,
+  telescopeView,
 } from '@arcward/worldgen';
 export { nearestTelescopeFeature } from './model.ts';

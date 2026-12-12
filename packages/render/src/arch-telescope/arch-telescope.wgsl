@@ -57,6 +57,10 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let px = scope.copy.xy + d * scope.inset.z / max(scope.inset.w, 1.0);
     backdrop = textureSampleLevel(sceneCopy, linearSampler, px * scope.copy.z, 0.0).rgb;
   }
+  var airlight = backdrop;
+  if (hasScene) {
+    airlight = textureSampleLevel(sceneCopy, linearSampler, scope.copy.xy * scope.copy.z, 0.0).rgb;
+  }
   var col = backdrop;
   var cover = select(0.0, 1.0, hasScene);
 
@@ -66,8 +70,10 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = scope.aim.xy + scope.footprint.xy * a.x + scope.footprint.zw * a.y;
     let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
     if (edge > 0.0) {
-      let albedo = textureSampleLevel(patchAlbedo, linearSampler, uv, 0.0);
-      let aux = textureSampleLevel(patchAux, linearSampler, uv, 0.0);
+      // A patch smaller than the texture fills its corner (farLight.w of it each way).
+      let tuv = uv * scope.farLight.w;
+      let albedo = textureSampleLevel(patchAlbedo, linearSampler, tuv, 0.0);
+      let aux = textureSampleLevel(patchAux, linearSampler, tuv, 0.0);
       let slope = (aux.rg * 255.0 - 128.0) / 127.0 * scope.farLight.z;
       let n = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
       let sunDir = scope.farSun.xyz;
@@ -81,8 +87,9 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
       // Cloud over the place: lit from above by the same star, grey at night.
       let cloudLit = star * (sunVisible * max(sunDir.z, 0.0) * 1.9 + skyLight * 0.12) + NIGHT_FILL * 2.0;
       ground = mix(ground, cloudLit * 0.82, aux.b * 0.85);
-      // The air between: toward what the sky already shows in this direction.
-      ground = mix(ground, backdrop, scope.farLight.y);
+      // The air between: toward the colour the sky shows at the centre of the eyepiece.
+      // One even colour, not the magnified scene, which at high zoom is a few big pixels.
+      ground = mix(ground, airlight, scope.farLight.y);
       // Fade into the arch at the patch's edge and where the ring ends.
       let join = smoothstep(0.0, 0.07, edge) * aux.a;
       col = mix(backdrop, ground, join);

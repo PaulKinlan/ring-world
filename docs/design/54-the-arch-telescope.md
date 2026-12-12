@@ -58,6 +58,22 @@ Raise the telescope, point at a spot on the arch and zoom. The thread of land ov
 - A new picture of the far ground is made when the aim has rested for 180 ms on a new block of ground. It is made on the page's main thread for now (#5147).
 - Details and the walk-through: `docs/log/2026-12-11-web-arch-telescope.md`.
 
+## As built: a sharper, deeper picture (2026-12-12, Paul's report)
+
+Paul tried it on 2026-12-12 and found it "soooo slow" and the far side looked like "upscaled pixels". Measured on amber-hollow:
+
+- **Slow:** the readout's nearest-landmark search (`featuresNear` over tens of km) took 2 to 5 s and ran every 250 ms. The fix is Antigravity's PR 5201 (#5193), not this change.
+- **Coarse:** the patch snapped to a 128-texel block grid, so the eyepiece showed only 33 to 61 of its texels across the field, and the zoom stopped at 200×, a 33 to 262 km field. Haze then mixed toward a magnified copy of the scene, which read as blown-up pixels.
+
+What changed:
+
+- `telescopeView(ctx, centre, widthM, timeS)` in `packages/worldgen/src/telescope/view.ts`: a picture centred on the aim and exactly `widthM` wide. Far out it is 256×256 from the uncarved base height at the octaves for that texel size; within 64 m a texel it is 128×128 from the carved ground (`groundAndWaterAt`), so rivers and lakes match what you would find on foot. 26 to 115 ms in Node, made in the patch worker.
+- The page asks for 1.3 times the field and a new picture when the aim drifts an eighth of the field or the zoom changes about 20%, so the eyepiece always holds about 200 texels across.
+- The deepest zoom is per sighting (`telescopeMaxZoom`): enough for about 1 km of ground across the eyepiece, up to 1,000,000×. On amber-hollow that is about 50,000× at the far side. Wheel steps are 1.5× and smooth for trackpads.
+- The pass takes 128 or 256 pictures (`size` on the patch), and haze fades to one air colour instead of the magnified scene.
+
+Still owed: a look on a real GPU.
+
 ## Choices
 
 Each has a default that stands unless Paul says otherwise.

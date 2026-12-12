@@ -16,10 +16,12 @@ export interface TestPatchOptions {
   readonly cloud?: number;
   /** Half the ring's width; texels past it are off the ring. Default: none are. */
   readonly halfWidthM?: number;
+  /** Texels each way. Default 128, as a worldgen `TelescopePatch`. */
+  readonly size?: number;
 }
 
 export function makeTestPatch(opts: TestPatchOptions): ArchTelescopePatchInput {
-  const N = ARCH_TELESCOPE_PATCH_SIZE;
+  const N = opts.size ?? ARCH_TELESCOPE_PATCH_SIZE;
   const step = opts.stepM;
   const circ = opts.circumferenceM;
   const originAbs = (((opts.centreAbsS - (N / 2) * step) % circ) + circ) % circ;
@@ -56,6 +58,7 @@ export function makeTestPatch(opts: TestPatchOptions): ArchTelescopePatchInput {
   return {
     tilesAround0: circ / TILE_M,
     stepM: step,
+    ...(opts.size === undefined ? {} : { size: N }),
     origin: { ts0, s: originAbs - ts0 * TILE_M, u: originU },
     heights,
     albedo,
