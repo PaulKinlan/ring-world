@@ -28,11 +28,15 @@ Reproducing `arcward.app/r/harza-kelsun-viste/fo-bo/39.054,42.944?t=0.527&look=5
 - **Tests:**
   - `packages/render/src/horizon-skirt/geometry.test.ts`: verifies altitude range scaling (`0 m`, `5 km`, `50 km`, `150 km`), compact-ring clamping, `arch` uniform packing, and M1/NaN guards.
   - `packages/render/src/horizon-skirt/pass.test.ts`: verifies WGSL shader composition (`f32` + `f16`, Metal 3 `-ffast-math` guards, no `pow(`), and `hifi-sky` vs `sky` mode uniform packing.
-  - `packages/render/src/horizon-skirt/pass.browser.test.ts`: Metal 3 WebGPU continuity and `measureBudget` frame-budget test at `h = 50 km` on `harza-kelsun-viste` (`small`, `t = 0.527`, `look = [5.3°, -2°]` spanning `280 km` through `1,990 km` into `HifiSkyPass` and M1 `SkyPass` on land and ocean).
+  - `packages/render/src/horizon-skirt/pass.browser.test.ts`: Metal 3 WebGPU continuity and `measureBudget` frame-budget test at `h = 50 km` on `harza-kelsun-viste` (`small`, `t = 0.527`, `look = [0°, -2°]` spanning `280 km` through `1,990 km` into `HifiSkyPass` and M1 `SkyPass` on land and ocean).
 
-## Verification
+## Verification & Measurements (Apple Metal 3)
 
-- `pnpm exec biome check packages/render/src/horizon-skirt`: passed (5 files).
-- `pnpm --filter @arcward/render exec tsc --noEmit`: passed.
-- `pnpm --filter @arcward/render exec vitest run --project node src/horizon-skirt/geometry.test.ts src/horizon-skirt/pass.test.ts src/sky/overview-patch.test.ts src/sky/lifecycle.test.ts src/device/pipeline-constants.test.ts`: 5/5 files, 36/36 tests passed.
-- Pending `[chromium-slot]`: full Metal 3 WebGPU browser verification (`pass.browser.test.ts`, full `TURBO_FORCE=true pnpm check --strict`, and visual PNG inspection).
+- **`pass.browser.test.ts` (`chromium-isolated`, Metal 3):** `5/5` tests passed:
+  - `OverviewSkirtPass` `encodeMs = 0.004 ms` (`raw = 0.004 ms`, `factor = 1.00x`).
+  - `50 km` `harza-kelsun-viste` (`small`, `t = 0.527`, 192x128 vertical scanline across skirt -> `1,990 km` -> sky arch):
+    - M1.5 `HifiSkyPass` land max adjacent-row luma step = `5.07 / 255` (`minLuma = 104.1`, `aroundStep = [127, 123, 118, 113, 111]`, strictly monotonic grazing curve, threshold `< 8`).
+    - M1.5 `HifiSkyPass` ocean max adjacent-row luma step = `1.86 / 255` (`minLuma = 101.0`, `aroundStep = [107, 105, 104, 103, 102]`, threshold `< 4`).
+    - M1 `SkyPass` land max adjacent-row luma step = `7.14 / 255` (`minLuma = 104.3`, `aroundStep = [133, 126, 119, 116, 115]`, threshold `< 10`).
+- **Live `apps/web` visual inspection (`after-5361-look49.png`):** Rendered `/r/harza-kelsun-viste/fo-bo/39.054,42.944?t=0.527&look=5.3,4.9&class=small&alt=50000` (`1280x720`, `Fly`, `h = 50.0 km`, `0` console/page errors); confirmed zero hard straight floor cutoff across the `280 km` line and continuous transition from `TerrainPass` -> `OverviewSkirtPass` -> curving `HifiSkyPass` arch.
+- **Full uncached strict check:** run on latest commit merged with `origin/main` (recorded in PR #5380 check comment).

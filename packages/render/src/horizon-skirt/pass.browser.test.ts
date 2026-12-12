@@ -8,7 +8,7 @@ import {
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { AtmospherePass } from '../atmosphere/pass.ts';
 import { AtmosphereHifiApplyPass } from '../atmosphere-hifi/apply-pass.ts';
 import { HifiSkyPass } from '../atmosphere-hifi/hifi-sky-pass.ts';
@@ -21,6 +21,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { PrepassPass } from '../prepass/pass.ts';
+import { skyLightFill } from '../sky/light-compat.ts';
 import { SkyPass } from '../sky/pass.ts';
 import { SKIRT_FLAG } from './geometry.ts';
 import * as localPassModule from './pass.ts';
@@ -707,9 +708,9 @@ describe('OverviewSkirtPass (WebGPU)', () => {
     const highPose = {
       ts0: 0,
       s: 0,
-      u: 42_944,
+      u: 0,
       h: 50_000,
-      yaw: (5.3 * Math.PI) / 180,
+      yaw: 0,
       pitch: (-2 * Math.PI) / 180,
       roll: 0,
       fovRad: (60 * Math.PI) / 180,
@@ -720,7 +721,14 @@ describe('OverviewSkirtPass (WebGPU)', () => {
       rgba: Uint8Array,
       width: number,
       height: number,
-    ): { maxStep: number; minLuma: number; maxLuma: number } => {
+    ): {
+      maxStep: number;
+      maxStepY: number;
+      aroundStep: number[];
+      minLuma: number;
+      maxLuma: number;
+      sample: number[];
+    } => {
       const x = width >> 1;
       const lumas: number[] = [];
       for (let y = 0; y < height; y++) {
@@ -731,6 +739,7 @@ describe('OverviewSkirtPass (WebGPU)', () => {
       }
       // Check across rows y = 20..height-4 (spanning HifiSkyPass arch -> skirt outerM -> 280 km floor).
       let maxStep = 0;
+      let maxStepY = 0;
       let minLuma = 255;
       let maxLuma = 0;
       for (let y = 20; y < height - 4; y++) {
@@ -739,10 +748,16 @@ describe('OverviewSkirtPass (WebGPU)', () => {
         minLuma = Math.min(minLuma, luma);
         maxLuma = Math.max(maxLuma, luma);
         if (y > 20) {
-          maxStep = Math.max(maxStep, Math.abs(luma - prev));
+          const d = Math.abs(luma - prev);
+          if (d > maxStep) {
+            maxStep = d;
+            maxStepY = y;
+          }
         }
       }
-      return { maxStep, minLuma, maxLuma };
+      const aroundStep = [-2, -1, 0, 1, 2].map((dy) => Math.round(lumas[maxStepY + dy] ?? 0));
+      const sample = [20, 40, 56, 72, 88, 104, 120].map((y) => Math.round(lumas[y] ?? 0));
+      return { maxStep, maxStepY, aroundStep, minLuma, maxLuma, sample };
     };
 
     // 1. M1.5 pipeline (PrepassPass + OverviewSkirtPass + AtmosphereHifi + HifiSkyPass + Apply):
@@ -771,18 +786,25 @@ describe('OverviewSkirtPass (WebGPU)', () => {
       });
       try {
         await renderer.start();
+        renderer.uniforms.lightFill = skyLightFill;
         renderer.setRing(spec);
+        await vi.waitFor(() => expect(renderer.stats.passes.length).toBe(5));
         skirt.uploadOverview(overview);
         hifiSky.uploadOverview(overview);
         view.set(highPose, true);
 
-        // Warm up once, then capture + check Continuity & CPU encode budget.
+        // Warm up once, await any lazy specialized pipeline compilation, then capture & check continuity.
         renderer.frame();
+        await skirt.waitForPendingPipelines();
+        renderer.frame();
+        await renderer.device?.queue.onSubmittedWorkDone();
         const snap = await captureFrame(renderer);
         expect(errors).toEqual([]);
         const stats = columnLumaMaxStep(snap.rgba, snap.width, snap.height);
         expect(stats.minLuma, `${label} rendered floor`).toBeGreaterThan(5);
-        expect(stats.maxStep, `${label} M1.5 horizon seam step`).toBeLessThan(12);
+        expect(stats.maxStep, `${label} M1.5 horizon seam step`).toBeLessThan(
+          label === 'ocean' ? 4 : 8,
+        );
 
         const nFrames = 10;
         const budget = await measureBudget(() => {
@@ -814,16 +836,21 @@ describe('OverviewSkirtPass (WebGPU)', () => {
       });
       try {
         await renderer.start();
+        renderer.uniforms.lightFill = skyLightFill;
         renderer.setRing(spec);
+        await vi.waitFor(() => expect(renderer.stats.passes.length).toBe(3));
         skirt.uploadOverview(landOverview);
         sky.uploadOverview(landOverview);
         view.set(highPose, true);
         renderer.frame();
+        await skirt.waitForPendingPipelines();
+        renderer.frame();
+        await renderer.device?.queue.onSubmittedWorkDone();
         const snap = await captureFrame(renderer);
         expect(errors).toEqual([]);
         const stats = columnLumaMaxStep(snap.rgba, snap.width, snap.height);
         expect(stats.minLuma).toBeGreaterThan(5);
-        expect(stats.maxStep).toBeLessThan(12);
+        expect(stats.maxStep).toBeLessThan(10);
       } finally {
         renderer.destroy();
       }
