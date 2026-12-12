@@ -21,6 +21,7 @@ override W_HAS_MICRO: bool = true;
 override W_HW_DEPTH: bool = false;
 override W_HAS_ONEILL_LIT: bool = true;
 override W_HAS_FAR_LIT: bool = true;
+override W_HAS_ICE: bool = true;
 
 // Replaced with `enable f16;` + f16 aliases in WaterPass when `shader-f16` is supported.
 alias wf16 = f32;
@@ -304,7 +305,7 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
   let vertIce = select(
     0.0,
     waterIceFactorW(kindId, speed, depthM, 0.5),
-    kindId == 2u && frame.season.z > WATER_ICE_SNOW_LO,
+    W_HAS_ICE && kindId == 2u && frame.season.z > WATER_ICE_SNOW_LO,
   );
   let liquidScale = 1.0 - vertIce;
   let kindScale = waveKindScaleW(kindId);
@@ -685,7 +686,7 @@ fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
   let prepassKindId = u32(max(round(in.worldCoordInfo.w), 0.0));
   var prepassN = worldN;
   var prepassRough = clamp(water.absorptionAndRoughness.w, 0.0, 1.0);
-  if (prepassKindId == 2u && frame.season.z > WATER_ICE_SNOW_LO) {
+  if (W_HAS_ICE && prepassKindId == 2u && frame.season.z > WATER_ICE_SNOW_LO) {
     let prepassIce = waterIceFactorW(prepassKindId, in.worldCoordInfo.z, in.flowDepthCov.z, 0.5);
     if (prepassIce > 0.001) {
       prepassN = safeNormalizeWater16(
@@ -789,26 +790,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       }
     }
   }
-  var depthDims: vec2<i32>;
-  var depthMax: vec2<i32>;
   if (!W_HW_DEPTH) {
-    depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
+    let depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
     if (depthDims.x <= 0 || depthDims.y <= 0) {
       return vec4<f32>(0.0);
     }
-    depthMax = depthDims - vec2<i32>(1);
+    let depthMax = depthDims - vec2<i32>(1);
     let depthPx = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthMax);
     let sceneZ = textureLoad(sceneDepthTex, depthPx, 0);
     if (in.pos.z <= sceneZ) {
       return vec4<f32>(0.0);
     }
-  } else {
-    depthDims = vec2<i32>(select(
-      frame.viewport.xy,
-      frame.internalSize.xy,
-      frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
-    ));
-    depthMax = max(depthDims - vec2<i32>(1), vec2<i32>(0));
   }
   let distSq = farDistSq + camRelPos.z * camRelPos.z;
   let invDistM = inverseSqrt(max(distSq, 1e-8));
@@ -827,7 +819,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let foamNoise = detail.w;
   var iceCover: f32 = 0.0;
   var iceFrost: f32 = 0.5;
-  if (kindIdFs == 2u && frame.season.z > WATER_ICE_SNOW_LO) {
+  if (W_HAS_ICE && kindIdFs == 2u && frame.season.z > WATER_ICE_SNOW_LO) {
     let mipIce = clamp(log2(max(1.0, distM * 0.03)), 0.0, 5.0);
     iceFrost = textureSampleLevel(
       rippleTex,
@@ -836,7 +828,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       mipIce,
     ).r;
     iceCover = waterIceFactorW(kindIdFs, in.worldCoordInfo.z, depthM, iceFrost);
-    if (iceCover > 0.001) {
+    if (W_HAS_ICE && iceCover > 0.001) {
       N = safeNormalizeWater16(mix(N, in.worldNormal, wf16(iceCover)), in.worldNormal);
     }
   }
@@ -908,17 +900,30 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let screenUv = in.pos.xy * invInternal;
   var underCol = bodyCol;
   let maxT = max(transmittance.r, max(transmittance.g, transmittance.b));
-  if (isHero && hasSceneCopy && iceCover < 0.999) {
+  if (isHero && hasSceneCopy && (!W_HAS_ICE || iceCover < 0.999)) {
     if (maxT > wf16(0.004)) {
-      let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
-      let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
       var refractUv = screenUv;
-      if (refractStrength > 1e-5) {
-        let candUv = clamp(screenUv + vec2<f32>(N.xy) * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
-        let refractPx = clamp(vec2<i32>(candUv * vec2<f32>(depthDims)), vec2<i32>(0), depthMax);
-        let refractZ = textureLoad(sceneDepthTex, refractPx, 0);
-        // Reject refracted samples hitting foreground/dry occluders (reversed-Z: closer >= in.pos.z) or sky (<= 0).
-        refractUv = select(candUv, screenUv, refractZ >= in.pos.z || refractZ <= 0.0);
+      if (distM < 260.0) {
+        let edgeRefract = smoothstep(0.15, 0.9, depthM) * smoothstep(0.35, 0.95, cov);
+        let refractStrength = clamp(depthM * 0.012, 0.0, 0.028) * edgeRefract * (1.0 - smoothstep(20.0, 260.0, distM));
+        if (refractStrength > 1e-5) {
+          var depthDims: vec2<i32>;
+          if (W_HW_DEPTH) {
+            depthDims = vec2<i32>(select(
+              frame.viewport.xy,
+              frame.internalSize.xy,
+              frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
+            ));
+          } else {
+            depthDims = vec2<i32>(textureDimensions(sceneDepthTex, 0));
+          }
+          let depthMax = max(depthDims - vec2<i32>(1), vec2<i32>(0));
+          let candUv = clamp(screenUv + vec2<f32>(N.xy) * refractStrength, vec2<f32>(0.001), vec2<f32>(0.999));
+          let refractPx = clamp(vec2<i32>(candUv * vec2<f32>(depthDims)), vec2<i32>(0), depthMax);
+          let refractZ = textureLoad(sceneDepthTex, refractPx, 0);
+          // Reject refracted samples hitting foreground/dry occluders (reversed-Z: closer >= in.pos.z) or sky (<= 0).
+          refractUv = select(candUv, screenUv, refractZ >= in.pos.z || refractZ <= 0.0);
+        }
       }
       let bgRaw = textureSampleLevel(sceneCopyTex, reflectionSampler, refractUv, 0.0).rgb;
       var bg = wvec3(min(select(vec3<f32>(0.0), bgRaw, bgRaw >= vec3<f32>(0.0)), vec3<f32>(64.0)));
@@ -1049,12 +1054,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     mix(wf16(0.18), wf16(1.0), shoreHorizonOcc) * fresnelAlt;
 
   var surfaceCol = underCol;
-  if (foam < wf16(0.995) && iceCover < 0.999) {
+  if (foam < wf16(0.995) && (!W_HAS_ICE || iceCover < 0.999)) {
     // Reflections: hero with live SSR reads a 4-tap filtered reflection sample (gentle 0.006 UV
     // ripple kick avoids double-distorting SSR already traced with prepass wave normals).
     let hasReflection = W_HAS_REFL && (water.flowAndDepth.w > 0.5);
     var reflCol: wvec3;
-    if (isHero && hasReflection) {
+    if (isHero && hasReflection && distM < 1800.0) {
       let reflUv = clamp(screenUv + vec2<f32>(N.xy) * 0.006, vec2<f32>(0.0), vec2<f32>(1.0));
       reflCol = wvec3(sampleSmoothWaterReflection(reflUv, vec3<f32>(R), baseRough, invInternal));
     } else {
@@ -1130,7 +1135,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let effFoam = select(foam, foam * wf16(1.0 - iceCover * 0.92), iceCover > 0.001);
     color = mix(surfaceCol, foamLit, effFoam);
   }
-  if (iceCover > 0.001) {
+  if (W_HAS_ICE && iceCover > 0.001) {
     // Still-water deep-winter ice sheet (choice SL4 / #5212): glacial blue-white tint,
     // shore-biased frost/snow dusting, distinct roughness (0.14 glaze .. 0.42 frost),
     // and air-ice Fresnel reflections with no waves.
@@ -1200,7 +1205,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let opaqueBlend = select(
     baseOpaqueBlend,
     mix(baseOpaqueBlend, shoreAlpha, wf16(iceCover)),
-    iceCover > 0.001,
+    W_HAS_ICE && iceCover > 0.001,
   );
   return vec4<f32>(waterHdrClamp(vec3<f32>(color)), f32(clamp(opaqueBlend * wf16(farFade), wf16(0.0), wf16(1.0))));
 }

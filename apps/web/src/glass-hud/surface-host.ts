@@ -34,6 +34,12 @@ const DIRECT_TEX_USAGE =
  * `forced-colors: active`.
  */
 export const GLASS_HUD_CSS = `
+html.aw-clean canvas[data-aw-glass-hud-host="true"],
+body.aw-clean canvas[data-aw-glass-hud-host="true"],
+.aw-clean canvas[data-aw-glass-hud-host="true"],
+body:has(.aw-ui.aw-clean) canvas[data-aw-glass-hud-host="true"] {
+  display: none;
+}
 html[data-aw-glass-hud-active="true"]:not(.aw-clean):not(.aw-hud-hidden):not(.aw-photo-mode) .aw-ui .aw-panel[data-aw-glass-hud-composited="true"],
 html[data-aw-glass-hud-active="true"]:not(.aw-clean):not(.aw-hud-hidden):not(.aw-photo-mode) .aw-ui .aw-pill[data-aw-glass-hud-composited="true"],
 html[data-aw-glass-hud-active="true"]:not(.aw-clean):not(.aw-hud-hidden):not(.aw-photo-mode) [data-aw-glass-hud-composited="true"] {
@@ -99,6 +105,7 @@ export function createWorkerHostCanvas(
     host.width = 512;
     host.height = 384;
     host.setAttribute('content', 'drawable');
+    host.setAttribute('data-aw-glass-hud-host', 'true');
     host.setAttribute('aria-hidden', 'true');
     host.tabIndex = -1;
     host.style.cssText = 'position:fixed;left:0;top:0;opacity:0;pointer-events:none';

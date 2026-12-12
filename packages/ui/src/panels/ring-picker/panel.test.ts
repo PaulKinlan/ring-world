@@ -2,7 +2,8 @@
 // tests for `packages/ui/src/panels/ring-picker/panel.ts` (#1908).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
-import panel, { RING_PICKER_CSS, RING_PICKER_STYLE_ID } from './panel.ts';
+import { RING_PICKER_CSS } from './css.ts';
+import panel, { RING_PICKER_STYLE_ID } from './panel.ts';
 
 class FakeNode {
   readonly ownerDocument: FakeDocument;
@@ -338,7 +339,7 @@ describe('ring-picker/panel (#1908)', () => {
     );
   });
 
-  it('releases pointer lock/input, restores Tour focus on Exit/Escape, and ref-counts styles across mounts', () => {
+  it('releases pointer lock/input, restores Tour focus on Exit/Escape, and ref-counts styles across mounts', async () => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc as unknown as Document);
 
@@ -401,6 +402,9 @@ describe('ring-picker/panel (#1908)', () => {
     expect(tourBox?.hidden).toBe(false);
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
     expect(releaseGameInput).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() =>
+      expect(elA.querySelector('[aria-label="Exit guided tour"]')).toBeTruthy(),
+    );
 
     // Clicking Exit inside Tour closes tourBox and restores focus to Tour toggle (not body).
     const exitBtn = elA.querySelector('[aria-label="Exit guided tour"]');
@@ -438,6 +442,7 @@ describe('ring-picker/panel (#1908)', () => {
     expect(orreryBox?.hidden).toBe(false);
     expect(exitPointerLock).toHaveBeenCalledTimes(3);
     expect(releaseGameInput).toHaveBeenCalledTimes(4);
+    await vi.waitFor(() => expect(elA.querySelector('[data-orrery="ray"]')).toBeTruthy());
 
     // Ref-counted style stays alive until the final instance destroys idempotently.
     instA.destroy?.();
@@ -463,7 +468,7 @@ describe('ring-picker/panel (#1908)', () => {
     instC.destroy?.();
   });
 
-  it('preserves /w/ shared-world mode, gen, and O’Neill overrides on Tour & Class navigation and guards malformed presets', () => {
+  it('preserves /w/ shared-world mode, gen, and O’Neill overrides on Tour & Class navigation and guards malformed presets', async () => {
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc as unknown as Document);
 
@@ -511,6 +516,9 @@ describe('ring-picker/panel (#1908)', () => {
     } as unknown as PanelContext);
 
     // Tour view switch preserves /w/ shared mode, gen, and O'Neill overrides.
+    const tourBtn = el.findAll((n) => n.tagName === 'BUTTON' && n.textContent === 'Tour')[0];
+    tourBtn?.click();
+    await vi.waitFor(() => expect(el.querySelector('[data-tour-view="arch"]')).toBeTruthy());
     const archBtn = el.querySelector('[data-tour-view="arch"]');
     archBtn?.click();
     expect(navigated.at(-1)).toContain('/w/solstice-bay?');

@@ -29,11 +29,13 @@ import {
 const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
 
 describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () => {
-  it('registers ?flags=world-screens off by default under task web-world-screen-atlas', () => {
+  it('graduates ?flags=world-screens into core world-objects defaults under task web-world-screen-atlas (#5378)', () => {
     expect(WORLD_SCREENS_FLAG).toBe('world-screens');
     expect(flag.name).toBe('world-screens');
     expect(flag.task).toBe('web-world-screen-atlas');
-    expect(flag.defaultEnabled).toBe(false);
+    expect(flag.stage).toBe('core');
+    expect(flag.defaults).toEqual({ group: 'world-objects', order: 5 });
+    expect(flag.defaultEnabled).toBeUndefined();
   });
 
   it('builds orthonormal camera basis matching +s/+u/+h and interpolates raise pose across wrap seams', () => {

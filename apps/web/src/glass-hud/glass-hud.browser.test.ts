@@ -1,9 +1,16 @@
 // Chromium browser tests for Track D Slice 2A (`apps/web/src/glass-hud/**`, `#5378`, Design 66):
 // real DOM layout rects, computed CSS backdrop suppression, keyboard/ARIA preservation under DOM
 // fallback, real `MessageChannel` -> `attachGlassHudRenderBridge`, Clean View & runtime fallback.
-import type { WorkerScope } from '@arcward/core';
+import {
+  FRAME_UNIFORMS_BYTES,
+  type FrameContext,
+  type RenderPass,
+  type WorkerScope,
+} from '@arcward/core';
+import { createGlassHudRenderPass } from '@arcward/render';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { attachGlassHud } from './boot.ts';
 import {
   attachGlassHudRenderBridge,
   createGlassHudController,
@@ -12,6 +19,7 @@ import {
   type GlassHudPassLike,
   type GlassHudPassPanelInput,
 } from './index.ts';
+import { attachGlassHudOptionsToggle } from './options-toggle.ts';
 
 const SPEC = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
 const RK = ringKey(SPEC);
@@ -278,5 +286,209 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
     channel.port1.close();
     channel.port2.close();
     expect(RK.length).toBeGreaterThan(0);
+  });
+
+  it('boots attachGlassHud end-to-end with real WebGPU GlassHudRenderPass, Options toggle, zero validation errors, and clean Clean-View teardown', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const device = await adapter.requestDevice();
+
+    const { ui, telemetry } = mountTestHud();
+    const surfaceCanvas = document.createElement('canvas');
+    surfaceCanvas.width = 256;
+    surfaceCanvas.height = 128;
+    surfaceCanvas.setAttribute('content', 'drawable');
+    cleanupEls.push(surfaceCanvas);
+
+    // Paint real ImageBitmaps onto an offscreen canvas so render-bridge uploads into real WebGPU textures.
+    const paintSrc = document.createElement('canvas');
+    paintSrc.width = 180;
+    paintSrc.height = 70;
+    const ctx2d = paintSrc.getContext('2d');
+    if (ctx2d) {
+      ctx2d.fillStyle = 'rgba(240, 248, 255, 0.92)';
+      ctx2d.fillRect(8, 8, 160, 48);
+    }
+    const bitmapPool: ImageBitmap[] = [];
+    for (let i = 0; i < 6; i++) {
+      bitmapPool.push(await createImageBitmap(paintSrc));
+    }
+
+    const requestPaint = vi.fn(() => {
+      queueMicrotask(() => surfaceCanvas.dispatchEvent(new Event('paint')));
+    });
+    const expSurface = surfaceCanvas as HTMLCanvasElement & {
+      requestPaint?: () => void;
+      captureElementImage?: (el: Element) => ImageBitmap;
+    };
+    expSurface.requestPaint = requestPaint;
+    expSurface.captureElementImage = () => {
+      const next = bitmapPool.pop();
+      if (!next) throw new Error('bitmap pool exhausted');
+      return next;
+    };
+
+    const queueProto = GPUQueue.prototype as GPUQueue & {
+      drawElementImageToTexture?: (
+        src: { readonly source: unknown },
+        dst: {
+          readonly texture: GPUTexture;
+          readonly size?: { readonly width: number; readonly height: number };
+        },
+      ) => void;
+    };
+    const prevProtoDraw = Object.getOwnPropertyDescriptor(queueProto, 'drawElementImageToTexture');
+    queueProto.drawElementImageToTexture = function drawIntoGpuTexture(src, dst) {
+      const bmp = src.source as ImageBitmap;
+      this.copyExternalImageToTexture({ source: bmp }, { texture: dst.texture }, [
+        Math.min(bmp.width, Math.max(1, dst.size?.width ?? bmp.width)),
+        Math.min(bmp.height, Math.max(1, dst.size?.height ?? bmp.height)),
+      ]);
+    };
+
+    const pass = createGlassHudRenderPass();
+    await pass.init(device, SPEC);
+
+    const scopeBus = new EventTarget();
+    const bridgeHooks = attachGlassHudRenderBridge(
+      scopeBus as unknown as Pick<WorkerScope, 'addEventListener'>,
+      { onInit() {}, onRing() {}, onPasses() {} },
+    );
+    bridgeHooks.onInit?.({} as Parameters<NonNullable<typeof bridgeHooks.onInit>>[0]);
+    bridgeHooks.onRing?.(SPEC);
+    bridgeHooks.onPasses?.([pass as unknown as RenderPass], SPEC);
+
+    const channel = new MessageChannel();
+    cleanupPorts.push(channel.port1, channel.port2);
+    scopeBus.dispatchEvent(
+      new MessageEvent('message', {
+        data: { __arcwardGlassHudPort: true, port: channel.port2 },
+      }),
+    );
+
+    const optDialog = document.createElement('dialog');
+    optDialog.className = 'aw-opt-dialog';
+    const optGrid = document.createElement('div');
+    optGrid.className = 'aw-opt-grid';
+    const optGfx = document.createElement('section');
+    optGfx.setAttribute('data-opt-section', 'graphics');
+    optGrid.appendChild(optGfx);
+    optDialog.appendChild(optGrid);
+    document.body.appendChild(optDialog);
+    cleanupEls.push(optDialog);
+
+    const navigated: string[] = [];
+    const detachOpt = attachGlassHudOptionsToggle({
+      doc: document,
+      activeFlags: ['glass-hud'],
+      getHref: () => 'https://arcward.app/r/amber?flags=glass-hud',
+      navigate: (u) => navigated.push(u),
+      forcedSupported: true,
+    });
+
+    const handle = attachGlassHud(
+      { spec: SPEC, onRingChange: () => () => {} },
+      {
+        doc: document,
+        root: ui,
+        canvas: surfaceCanvas,
+        surfaceCanvas,
+        renderPort: channel.port1,
+      },
+    );
+    cleanupCtrls.push({
+      dispose() {
+        handle.stop();
+        detachOpt();
+        pass.destroy();
+        device.destroy();
+        for (const bmp of bitmapPool) bmp.close();
+        if (prevProtoDraw) {
+          Object.defineProperty(queueProto, 'drawElementImageToTexture', prevProtoDraw);
+        } else {
+          delete queueProto.drawElementImageToTexture;
+        }
+      },
+    });
+
+    const toggleBtn = optDialog.querySelector('[data-opt-toggle="glass-hud"]') as HTMLButtonElement;
+    expect(toggleBtn.textContent).toBe('On');
+    expect(toggleBtn.getAttribute('aria-pressed')).toBe('true');
+
+    await waitUntil(
+      () =>
+        handle.controller.getState().compositingActive &&
+        telemetry.getAttribute(GLASS_HUD_PANEL_COMPOSITED_ATTR) === 'true' &&
+        pass.device !== null,
+      10_000,
+      () => handle.controller.tick(),
+    );
+
+    const colorTex = device.createTexture({
+      size: [256, 128, 1],
+      format: 'bgra8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const backdropTex = device.createTexture({
+      size: [256, 128, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    device.pushErrorScope('validation');
+    const encoder = device.createCommandEncoder();
+    const frameCtx = {
+      device,
+      encoder,
+      colorView: colorTex.createView(),
+      depthView: backdropTex.createView(),
+      frameUniforms: frameBuf,
+      ring: SPEC,
+      width: 256,
+      height: 128,
+      dpr: 1,
+      timeS: 1,
+      quality: 'high',
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0 },
+      outputView: colorTex.createView(),
+      outputTexture: colorTex,
+      sceneBackdropView: backdropTex.createView(),
+      sceneBackdropIsHdr: true,
+    } as unknown as FrameContext;
+    pass.encode(frameCtx);
+    device.queue.submit([encoder.finish()]);
+    const gpuErr = await device.popErrorScope();
+    expect(gpuErr?.message ?? null).toBeNull();
+    expect(pass.stats.skipReason).toBe('ok');
+    expect(pass.stats.drawn).toBe(2);
+    expect(pass.stats.drawCalls).toBe(2);
+
+    // Clean View suppresses compositing & drops GPU draws to 0 cleanly.
+    document.documentElement.classList.add('aw-clean');
+    await waitUntil(
+      () =>
+        handle.controller.getState().mode === 'clean-suppressed' &&
+        pass.stats.skipReason === 'inactive',
+      10_000,
+      () => {
+        document.dispatchEvent(new Event('arcward:clean-view'));
+        const enc = device.createCommandEncoder();
+        pass.encode({ ...frameCtx, encoder: enc });
+        enc.finish();
+      },
+    );
+    expect(pass.stats.drawn).toBe(0);
+
+    // Clicking Options toggle navigates back to bare `/` URL without glass-hud.
+    toggleBtn.click();
+    expect(navigated).toEqual(['/r/amber']);
+
+    colorTex.destroy();
+    backdropTex.destroy();
+    frameBuf.destroy();
   });
 });
