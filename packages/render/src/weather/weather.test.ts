@@ -108,6 +108,35 @@ describe('weather render model & WCAG flash limiter', () => {
     expect(highAlt.precipKindCode).toBe(0);
     expect(highAlt.precipRate).toBe(0);
     expect(highAlt.lightningFlash).toBe(0);
+
+    // Above the cloud deck (>= 3,200 m), airborne precipitation fades out to 0 (#5223).
+    const aboveClouds = evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      3_300,
+      1_000,
+      0,
+      makeSample({ precipKind: 'snow', precipRate: 0.9, tempC: -6 }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(aboveClouds.precipKindCode).toBe(0);
+    expect(aboveClouds.precipRate).toBe(0);
+
+    // Near cloud top (3,100 m), precipitation is heavily attenuated compared to ground level.
+    const nearCloudTop = evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      3_100,
+      1_000,
+      0,
+      makeSample({ precipKind: 'snow', precipRate: 0.9, tempC: -6 }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(nearCloudTop.precipRate).toBeLessThan(0.05);
   });
 
   it('bounds lightning sky pulses strictly within WCAG 2.2 SC 2.3.1 (<= 1 pulse / 3.5s, deltaL < 0.10)', () => {
@@ -537,9 +566,9 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       expect(throwAtt?.view).toBeUndefined();
 
       expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.0, 0.065, dx)');
-      expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.02, 0.16, dist)');
+      expect(WEATHER_SHADER_WGSL).toContain('1.0 - smoothstep(0.015, 0.11, dist)');
       expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.065, 0.0');
-      expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.16, 0.02');
+      expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.11, 0.015');
       expect(WEATHER_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
       expect(WEATHER_SHADER_WGSL).toContain('u32(max(wu.metrics.x + 0.5, 0.0))');
       expect(WEATHER_SHADER_WGSL).toContain('omz * omz * (0.82 + 0.18 * omz)');
@@ -644,7 +673,7 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       WEATHER_SHADER_WGSL.indexOf('fn dustLayer('),
     );
     expect(snowSrc.indexOf('if (r0 > 0.34)')).toBeLessThan(snowSrc.indexOf('0x85ebca6bu'));
-    expect(snowSrc.indexOf('if (dist2 >= 0.0256)')).toBeLessThan(snowSrc.indexOf('sqrt(dist2)'));
+    expect(snowSrc.indexOf('if (dist2 >= 0.0121)')).toBeLessThan(snowSrc.indexOf('sqrt(dist2)'));
 
     const fsSrc = WEATHER_SHADER_WGSL.slice(WEATHER_SHADER_WGSL.indexOf('fn fs('));
     expect(fsSrc.indexOf('(1.0 - uv.y) >= 0.92')).toBeLessThan(

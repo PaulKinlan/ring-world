@@ -132,11 +132,11 @@ fn snowLayer(
   let r1 = wxHash21(cid, salt ^ 0x85ebca6bu);
   let d = f - vec2<f32>(r0 - 0.17, r1 - 0.5) * 0.36;
   let dist2 = dot(d, d);
-  if (dist2 >= 0.0256) {
+  if (dist2 >= 0.0121) {
     return 0.0;
   }
   let dist = sqrt(dist2);
-  return (1.0 - smoothstep(0.02, 0.16, dist)) * (0.5 + 0.5 * r1);
+  return (1.0 - smoothstep(0.015, 0.11, dist)) * (0.45 + 0.55 * r1);
 }
 
 fn dustLayer(
@@ -239,9 +239,9 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let squallCurtain =
       smoothstep(0.0, 0.16, 0.16 - abs(rayDir.z - 0.06)) * frontFocus * (0.55 + 0.45 * wu.tint.w);
     let frontAlpha = wf16(clamp(
-      stormIntensity * coupled * farMask * (horizonBand * (0.28 + 0.72 * frontFocus) * 0.34 + squallCurtain * 0.14),
+      stormIntensity * coupled * farMask * (horizonBand * (0.22 + 0.60 * frontFocus) * 0.22 + squallCurtain * 0.09),
       0.0,
-      0.42,
+      0.22,
     ));
     let slateCol = wvec3(wf16(0.045), wf16(0.065), wf16(0.105)) * (wvec3(wf16(0.5)) + tintH * wf16(0.5));
     outRgb += slateCol * frontAlpha;
@@ -293,42 +293,43 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     let fwdCos = clamp(dot(camViewUnit, sunDirUnit), 0.0, 1.0);
     let fwd2 = fwdCos * fwdCos;
     let starCatchlight = wf16((0.12 + 0.34 * fwd2 * fwd2) * sunVis);
+    let nightDim = wf16(0.28 + 0.72 * sunVis);
 
     if (kind == 1u) {
       if (!hasSolid || dist > d0) {
-        sheetAccum += 0.48 * rainLayer(uvNear, shear, t, vec2<f32>(74.0, 7.5 * fallScale), 4.2 * fallScale, 11u);
+        sheetAccum += 0.38 * rainLayer(uvNear, shear, t, vec2<f32>(88.0, 9.0 * fallScale), 4.2 * fallScale, 11u);
       }
       if (!hasSolid || dist > d1) {
-        sheetAccum += 0.34 * rainLayer(uvMid + vec2<f32>(0.37, 0.19), shear * 0.9, t, vec2<f32>(118.0, 12.0 * fallScale), 3.1 * fallScale, 29u);
+        sheetAccum += 0.28 * rainLayer(uvMid + vec2<f32>(0.37, 0.19), shear * 0.9, t, vec2<f32>(136.0, 14.0 * fallScale), 3.1 * fallScale, 29u);
       }
       if (!hasSolid || dist > d2) {
-        sheetAccum += 0.22 * rainLayer(uv + vec2<f32>(0.61, 0.53), shear * 0.8, t, vec2<f32>(168.0, 18.0 * fallScale), 2.3 * fallScale, 53u);
+        sheetAccum += 0.18 * rainLayer(uv + vec2<f32>(0.61, 0.53), shear * 0.8, t, vec2<f32>(188.0, 20.0 * fallScale), 2.3 * fallScale, 53u);
       }
       if (coupled > 1e-4 && (!hasSolid || dist > d3)) {
-        sheetAccum += 0.14 * coupled * rainLayer(uv + vec2<f32>(0.19, 0.77), shear * 0.68, t, vec2<f32>(224.0, 24.0 * fallScale), 1.7 * fallScale, 89u);
+        sheetAccum += 0.12 * coupled * rainLayer(uv + vec2<f32>(0.19, 0.77), shear * 0.68, t, vec2<f32>(244.0, 26.0 * fallScale), 1.7 * fallScale, 89u);
       }
-      let streak = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.56));
+      let streak = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.34));
       let flashRainBoost = wf16(1.0 + flash * coupled * (1.2 + 2.4 * stormAzAlign * stormAzAlign));
-      let rainCol = tintH * wf16(1.15) + starColH * starCatchlight;
+      let rainCol = tintH * (wf16(0.95) * nightDim) + starColH * starCatchlight;
       outRgb += rainCol * streak * flashRainBoost;
-      outAlpha = max(outAlpha, streak * wf16(0.65));
+      outAlpha = max(outAlpha, streak * wf16(0.45));
     } else if (kind == 2u) {
       if (!hasSolid || dist > d0) {
-        sheetAccum += 0.50 * snowLayer(uvNear, shear, t, vec2<f32>(26.0, 15.0 * fallScale), 0.75 * fallScale, 17u);
+        sheetAccum += 0.36 * snowLayer(uvNear, shear, t, vec2<f32>(54.0, 30.0 * fallScale), 0.70 * fallScale, 17u);
       }
       if (!hasSolid || dist > d1) {
-        sheetAccum += 0.35 * snowLayer(uvMid + vec2<f32>(0.29, 0.41), shear * 0.85, t, vec2<f32>(42.0, 24.0 * fallScale), 0.52 * fallScale, 41u);
+        sheetAccum += 0.26 * snowLayer(uvMid + vec2<f32>(0.29, 0.41), shear * 0.85, t, vec2<f32>(82.0, 46.0 * fallScale), 0.48 * fallScale, 41u);
       }
       if (!hasSolid || dist > d2) {
-        sheetAccum += 0.22 * snowLayer(uv + vec2<f32>(0.73, 0.13), shear * 0.7, t, vec2<f32>(66.0, 36.0 * fallScale), 0.38 * fallScale, 79u);
+        sheetAccum += 0.18 * snowLayer(uv + vec2<f32>(0.73, 0.13), shear * 0.7, t, vec2<f32>(118.0, 66.0 * fallScale), 0.34 * fallScale, 79u);
       }
       if (coupled > 1e-4 && (!hasSolid || dist > d3)) {
-        sheetAccum += 0.14 * coupled * snowLayer(uv + vec2<f32>(0.11, 0.63), shear * 0.55, t, vec2<f32>(92.0, 48.0 * fallScale), 0.28 * fallScale, 131u);
+        sheetAccum += 0.12 * coupled * snowLayer(uv + vec2<f32>(0.11, 0.63), shear * 0.55, t, vec2<f32>(156.0, 88.0 * fallScale), 0.25 * fallScale, 131u);
       }
-      let flake = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.60));
-      let snowCol = tintH + starColH * (starCatchlight * wf16(0.85));
+      let flake = wf16(clamp(sheetAccum * precipRate * gustWave, 0.0, 0.32));
+      let snowCol = tintH * nightDim + starColH * (starCatchlight * wf16(0.75));
       outRgb += snowCol * flake;
-      outAlpha = max(outAlpha, flake * wf16(0.72));
+      outAlpha = max(outAlpha, flake * wf16(0.46));
     } else if (kind == 3u) {
       let lowBand = 1.0 - smoothstep(0.35, 0.92, 1.0 - uv.y);
       // Grit is exactly 0 outside the low band and unused within 3.5 m of solid ground, so skip

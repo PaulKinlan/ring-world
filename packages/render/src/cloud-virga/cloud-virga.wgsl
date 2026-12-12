@@ -165,8 +165,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let streakFreq = f32(in.streakInfo.y);
   let rainIntensity = f32(in.streakInfo.z);
 
-  // Soft bell-shaped horizontal curtain profile.
-  let hEnv = smoothstep(0.0, 0.32, u) * (1.0 - smoothstep(0.68, 1.0, u));
+  // Soft bell-shaped horizontal curtain profile (broad edge fade avoids boxy quad silhouettes).
+  let hEnv = smoothstep(0.0, 0.42, u) * (1.0 - smoothstep(0.58, 1.0, u));
   if (hEnv <= 0.004) {
     return vec4<f32>(0.0);
   }
@@ -187,8 +187,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let stB = sin((shearU * streakFreq * 1.87 - phase01 * 1.3) * CV_TAU - v * 3.6 - fallScroll * 2.1);
   let streakMod = 0.54 + 0.46 * clamp(0.52 + 0.30 * stA + 0.22 * stB, 0.0, 1.0);
 
-  let rawAlpha = density * hEnv * vEnv * streakMod * (0.38 + 0.42 * rainIntensity);
-  let alpha = min(rawAlpha, cv.params.y);
+  let rawAlpha = density * hEnv * vEnv * streakMod * (0.22 + 0.26 * rainIntensity);
+  let alpha = min(rawAlpha, cv.params.y * 0.65);
   if (alpha <= 0.003) {
     return vec4<f32>(0.0);
   }
@@ -210,7 +210,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     litOk,
   );
   let baseTint = mix(safeShade, safeLit, forwardWeight);
-  let brightness = mix(0.32, 0.96, clamp(ambGain, 0.0, 1.0)) + 0.55 * forwardWeight;
+  let brightness = mix(0.06, 0.88, clamp(ambGain, 0.0, 1.0)) + 0.45 * forwardWeight;
   let cappedRgb = clampCloudVirgaHdr(baseTint * brightness);
   let safeAlpha = clamp(alpha, 0.0, 1.0);
 

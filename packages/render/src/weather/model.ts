@@ -14,6 +14,11 @@ const TWO_PI = 2 * Math.PI;
 /** Atmospheric density at or below which precipitation, haze & lightning are strictly 0-draw vacuum. */
 export const WEATHER_VACUUM_DENSITY_CUTOFF = 0.05;
 
+/** Cloud-top altitude (m) where airborne precipitation starts fading out (decision 2026-12-12). */
+export const PRECIP_CLOUD_TOP_START_M = 1_800;
+/** Altitude (m) at and above which airborne precipitation is fully suppressed above the cloud deck. */
+export const PRECIP_CLOUD_TOP_END_M = 3_200;
+
 /** Minimum 3.5 s cadence between convective flash slots (<= 0.29 Hz, << WCAG 3 Hz limit). */
 export const LIGHTNING_SLOT_S = 3.5;
 const LIGHTNING_DECAY_S = 0.14;
@@ -273,13 +278,13 @@ export function evaluateWeatherVisualInto(
     const synAngle = (sWrapped / circ) * TWO_PI * 12 + seedU * TWO_PI;
     const wave = 0.5 + 0.5 * Math.sin(synAngle) * Math.cos((safeU / halfW) * 3.1 + 0.5);
     const rimProx = 1 - smoothstep(0, 8 * scaleH, Math.max(0, halfW - Math.abs(safeU)));
-    const nightBoost = (1 - clamp01(light.skyLight)) * 0.25;
+    const nightBoost = (1 - clamp01(light.skyLight)) * 0.08;
     const rawDrive = wave * 0.58 + rimProx * 0.28 + nightBoost;
     windS = 7.5 + 8 * Math.sin(synAngle * 0.7);
     windU = (safeU >= 0 ? -1 : 1) * rimProx * 8 + 2.5 * Math.cos(synAngle);
 
-    if (rawDrive > 0.62) {
-      rate = clamp01((rawDrive - 0.62) * 2.4);
+    if (rawDrive > 0.74) {
+      rate = clamp01((rawDrive - 0.74) * 2.6);
       const roughTemp = 15 - safeH * 0.0065 - (1 - light.skyLight) * 6;
       kind = roughTemp <= 0.5 ? 'snow' : ring.oceanFraction < 0.08 ? 'dust' : 'rain';
       stormDistM = rate > 0.55 ? (1 - rate) * 35_000 : Number.POSITIVE_INFINITY;
@@ -289,6 +294,10 @@ export function evaluateWeatherVisualInto(
   if (override?.precipKind !== undefined) kind = override.precipKind;
   if (override?.precipRate !== undefined && Number.isFinite(override.precipRate)) {
     rate = clamp01(override.precipRate);
+  } else if (rate > 0 && safeH > PRECIP_CLOUD_TOP_START_M) {
+    // Attenuate airborne precipitation cleanly above the cloud deck so high-altitude flight stays clear (#5223).
+    const altMask = 1 - smoothstep(PRECIP_CLOUD_TOP_START_M, PRECIP_CLOUD_TOP_END_M, safeH);
+    rate = clamp01(rate * altMask);
   }
   if (override?.windS_mps !== undefined && Number.isFinite(override.windS_mps)) {
     windS = override.windS_mps;
