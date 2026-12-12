@@ -120,6 +120,8 @@ export {
   vramTrackerFor,
 } from './device/vram.ts';
 export { NEAR_M } from './frame/camera.ts';
+// HDR output (42-hdr-sky): the canvas that can switch range, and the by-eye test pattern.
+export { CanvasOutput } from './frame/output.ts';
 export {
   CLOSED_CYLINDER_AUTO_FLAGS,
   enabledLazyPasses,
@@ -148,6 +150,7 @@ export { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from './frame/targets.ts';
 export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
+export { HdrTestPattern } from './hdr/test-pattern.ts';
 export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';
 export {
   HULL_OUTSIDE_ATMOSPHERE_PASSES,
