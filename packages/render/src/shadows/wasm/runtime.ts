@@ -224,6 +224,7 @@ export function tryComputeCascadesWasm(
   cascadeViewProjOffset: number,
   cascadeFarOffset: number,
   cascadeInfoOffset: number,
+  cascadeBiasOffset: number,
   frame?: CascadeFrameLike,
 ): number {
   const rt = getShadowCascadesWasmRuntime();
@@ -253,7 +254,10 @@ export function tryComputeCascadesWasm(
   uniforms.set(rt.infoView, cascadeInfoOffset);
 
   if (count === 0) {
-    for (let i = 0; i < SHADOW_WASM_MAX_CASCADES; i++) uniforms[cascadeFarOffset + i] = 0;
+    for (let i = 0; i < SHADOW_WASM_MAX_CASCADES; i++) {
+      uniforms[cascadeFarOffset + i] = 0;
+      uniforms[cascadeBiasOffset + i] = 0;
+    }
     if (frame) {
       frame.count = 0;
       frame.mapSize = rt.i32[OFF_OUT_I32 + 1] ?? 1;
@@ -265,6 +269,7 @@ export function tryComputeCascadesWasm(
   uniforms.set(rt.vpViews[slot] as Float32Array, cascadeViewProjOffset);
   for (let i = 0; i < SHADOW_WASM_MAX_CASCADES; i++) {
     uniforms[cascadeFarOffset + i] = i < count ? (rt.f32[OFF_FAR_F32 + i] ?? 0) : 0;
+    uniforms[cascadeBiasOffset + i] = i < count ? (rt.f64[OFF_FRAME_TEXEL_F64 + i] ?? 0) * 0.65 : 0;
   }
   if (frame) {
     frame.count = count;

@@ -215,6 +215,9 @@ export class ShadowResources {
     this.#noCascades = noCascades;
     this.#noHf = noHf;
     this.#white = white;
+    // Cloud shadow map starts detached (1x1 white stand-in): mark contactInfo.w = 1 so
+    // `shadowCloudAt` skips the full-screen mat4 multiply + texture fetch until attached.
+    this.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo + 3] = 1;
   }
 
   /** Call after writing to `uniformData`. */
@@ -269,9 +272,23 @@ export class ShadowResources {
 
   /** The cloud shadow map from the cloud pass, or null for none. */
   setCloudShadow(view: GPUTextureView | null): void {
-    if (view === this.#cloudShadow) return;
-    this.#cloudShadow = view;
-    this.#bindGroup = null;
+    const slot = SHADOW_UNIFORM_OFFSETS.contactInfo + 3;
+    const disabled = view ? 0 : 1;
+    let flagChanged = false;
+    if (this.uniformData[slot] !== disabled) {
+      this.uniformData[slot] = disabled;
+      this.#dirty = true;
+      flagChanged = true;
+    }
+    if (view !== this.#cloudShadow) {
+      this.#cloudShadow = view;
+      this.#bindGroup = null;
+    }
+    // Flush on cloud-shadow attachment transitions so standalone callers (e.g. CloudsPass
+    // without ShadowsPass) keep `contactInfo.w` synchronized with the bound texture.
+    if (flagChanged && !this.#destroyed) {
+      this.flush();
+    }
   }
 
   /** Screen-space contact shadow texture (hero tier), or null when disabled. */
@@ -287,7 +304,6 @@ export class ShadowResources {
       u[O.contactInfo] = enabled;
       u[O.contactInfo + 1] = fadeStartM;
       u[O.contactInfo + 2] = fadeEndM;
-      u[O.contactInfo + 3] = 0;
       this.#dirty = true;
     }
     if (view === this.#contactShadow) return;

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CASCADE_FADE_FRACTION,
   CASCADE_MARGIN_TEXELS,
+  CASCADE_NORMAL_BIAS_TEXELS,
   CASTER_REACH_M,
   type CascadeInput,
   cascadeRadius,
@@ -320,6 +321,9 @@ describe('computeCascades', () => {
       const nearSide = clip(u, i, x + sun[0] * r, y + sun[1] * r, z + sun[2] * r)[2];
       expect(nearSide).toBeCloseTo(CASTER_REACH_M / (2 * r + CASTER_REACH_M), 5);
       expect(Math.fround(frame.farM[i] as number)).toBe(u[O.cascadeFar + i]);
+      expect(Math.fround((frame.texelM[i] as number) * CASCADE_NORMAL_BIAS_TEXELS)).toBe(
+        u[O.cascadeBias + i],
+      );
       expect([...frame.viewProj.subarray(i * 16, i * 16 + 16)]).toEqual([
         ...u.subarray(O.cascadeViewProj + i * 16, O.cascadeViewProj + i * 16 + 16),
       ]);
@@ -530,6 +534,7 @@ describe('computeCascades', () => {
       expect(computeCascades(c, u, frame), `sun ${sun}`).toBe(0);
       expect(frame.count).toBe(0);
       expect([...u.subarray(O.cascadeFar, O.cascadeFar + 4)]).toEqual([0, 0, 0, 0]);
+      expect([...u.subarray(O.cascadeBias, O.cascadeBias + 4)]).toEqual([0, 0, 0, 0]);
       expect([...u.subarray(O.cascadeInfo, O.cascadeInfo + 4)]).toEqual([0, 2048, 1 / 2048, 0]);
       expect(u[O.cascadeViewProj]).toBe(3); // matrices left alone
       expect(u[O.hfLevel]).toBe(3);

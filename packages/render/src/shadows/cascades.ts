@@ -241,13 +241,16 @@ function mod(x: number, m: number): number {
   return r < 0 ? r + m : r;
 }
 
+/** Normal-offset bias multiplier applied per cascade texel (`0.65 * texelM`) in `shadowAt`. */
+export const CASCADE_NORMAL_BIAS_TEXELS = 0.65;
+
 /**
- * Computes this frame's cascades. Writes `cascadeViewProj`, `cascadeFar` and `cascadeInfo`
- * of the shadow uniform block `uniforms` (SHADOW_UNIFORM_OFFSETS), and `frame` when given.
- * Returns the cascade count: 0 when the star is at or below the horizon (sunZ <= 0), when
- * its direction is not a usable vector, or when `input.cascades` is 0. With a count of 0
- * the matrices are left as they were; `cascadeFar` is zeroed and `cascadeInfo` still
- * carries the map size.
+ * Computes this frame's cascades. Writes `cascadeViewProj`, `cascadeFar`, `cascadeInfo`,
+ * and `cascadeBias` of the shadow uniform block `uniforms` (SHADOW_UNIFORM_OFFSETS), and
+ * `frame` when given. Returns the cascade count: 0 when the star is at or below the
+ * horizon (sunZ <= 0), when its direction is not a usable vector, or when `input.cascades`
+ * is 0. With a count of 0 the matrices are left as they were; `cascadeFar` and
+ * `cascadeBias` are zeroed and `cascadeInfo` still carries the map size.
  */
 export function computeCascades(
   input: CascadeInput,
@@ -261,6 +264,7 @@ export function computeCascades(
     O.cascadeViewProj,
     O.cascadeFar,
     O.cascadeInfo,
+    O.cascadeBias,
     frame,
   );
   if (wasmCount >= 0) return wasmCount;
@@ -304,7 +308,10 @@ export function computeCascadesTs(
   uniforms[O.cascadeInfo + 1] = mapSize;
   uniforms[O.cascadeInfo + 2] = 1 / mapSize;
   uniforms[O.cascadeInfo + 3] = count > 0 ? distanceM * CASCADE_FADE_FRACTION : 0;
-  for (let i = 0; i < MAX_CASCADES; i++) uniforms[O.cascadeFar + i] = 0;
+  for (let i = 0; i < MAX_CASCADES; i++) {
+    uniforms[O.cascadeFar + i] = 0;
+    uniforms[O.cascadeBias + i] = 0;
+  }
   if (frame) {
     frame.count = count;
     frame.mapSize = mapSize;
@@ -381,6 +388,7 @@ export function computeCascadesTs(
     uniforms[m + 14] = -near * id;
     uniforms[m + 15] = 1;
     uniforms[O.cascadeFar + i] = far;
+    uniforms[O.cascadeBias + i] = texel * CASCADE_NORMAL_BIAS_TEXELS;
 
     if (frame) {
       for (let j = 0; j < 16; j++) frame.viewProj[i * 16 + j] = uniforms[m + j] as number;

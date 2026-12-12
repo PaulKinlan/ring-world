@@ -34,12 +34,13 @@ export const SHADOW_UNIFORM_OFFSETS = {
   cascadeViewProj: 0,
   cascadeFar: 64,
   cascadeInfo: 68,
-  hfLevel: 72,
-  hfInfo: 104,
-  contactInfo: 108,
+  cascadeBias: 72,
+  hfLevel: 76,
+  hfInfo: 108,
+  contactInfo: 112,
 } as const;
-export const SHADOW_UNIFORM_FLOATS = 112;
-export const SHADOW_UNIFORMS_BYTES = SHADOW_UNIFORM_FLOATS * 4; // 448
+export const SHADOW_UNIFORM_FLOATS = 116;
+export const SHADOW_UNIFORMS_BYTES = SHADOW_UNIFORM_FLOATS * 4; // 464
 
 /**
  * Binding numbers inside the bind group that `shadowAt(...)` reads. A lit pass puts this

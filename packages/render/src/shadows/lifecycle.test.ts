@@ -1266,4 +1266,137 @@ describe('render core GPU lifecycle and target dimension guards', () => {
     hf2.destroy();
     expect(writeBufCalls).toBe(writesAtDestroyed);
   });
+
+  it('tracks cloud-shadow attachment in contactInfo.w and pins lossless Retina shadowAt diet (#4722)', () => {
+    const { device } = createFakeDevice();
+    let writes = 0;
+    device.queue.writeBuffer = () => {
+      writes++;
+    };
+    const resources = ShadowResources.acquire(device);
+    const cloudSlot = SHADOW_UNIFORM_OFFSETS.contactInfo + 3;
+    const cloudView = {} as GPUTextureView;
+    const contactView = {} as GPUTextureView;
+
+    // 1. Starts detached (`contactInfo.w === 1`) so shadowCloudAt skips mat4 + texture fetch.
+    expect(resources.uniformData[cloudSlot]).toBe(1);
+    resources.flush();
+    expect(writes).toBe(1);
+
+    // 2. setContactShadow preserves contactInfo.w instead of clobbering it back to 0.
+    resources.setContactShadow(contactView, 30, 45);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.contactInfo]).toBe(1);
+    expect(resources.uniformData[cloudSlot]).toBe(1);
+    resources.flush();
+    expect(writes).toBe(2);
+
+    // 3. Attaching a cloud shadow flips contactInfo.w -> 0 and flushes immediately; repeated calls are no-ops.
+    resources.setCloudShadow(cloudView);
+    expect(resources.uniformData[cloudSlot]).toBe(0);
+    expect(writes).toBe(3);
+    resources.setCloudShadow(cloudView);
+    expect(writes).toBe(3);
+
+    // 4. Detaching flips contactInfo.w -> 1 and flushes immediately; repeated null calls are no-ops.
+    resources.setCloudShadow(null);
+    expect(resources.uniformData[cloudSlot]).toBe(1);
+    expect(writes).toBe(4);
+    resources.setCloudShadow(null);
+    expect(writes).toBe(4);
+    resources.release();
+
+    // 5. Structural WGSL guards for #4722 Retina shadowAt diet.
+    const body = (name: string): string => {
+      const start = shadowSampleWgsl.indexOf(`fn ${name}(`);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const next = shadowSampleWgsl.indexOf('\nfn ', start + 1);
+      return shadowSampleWgsl.slice(start, next < 0 ? undefined : next);
+    };
+
+    const one = body('shadowCascadeOne');
+    const oneFast = body('shadowCascadeOneFast');
+    expect(one).toContain('shadowU.cascadeBias[c]');
+    expect(oneFast).toContain('shadowU.cascadeBias[c]');
+    expect(one).not.toContain('inverseSqrt(');
+    expect(oneFast).not.toContain('inverseSqrt(');
+    expect(one).not.toContain('vec4<f32>(');
+    expect(oneFast).not.toContain('vec4<f32>(');
+
+    const cascAt = body('shadowCascadesAt');
+    const cascFar = body('shadowCascadesFarAt');
+    expect(cascAt.indexOf('let dist = sqrt(dist2);')).toBeGreaterThan(
+      cascAt.indexOf('shadowCascadeOne('),
+    );
+    expect(cascFar.indexOf('let dist = sqrt(dist2);')).toBeGreaterThan(
+      cascFar.indexOf('shadowCascadeOneFast('),
+    );
+    expect(cascAt).toContain('if (v >= 1.0)');
+    expect(cascFar).toContain('if (v >= 1.0)');
+
+    const cloudAt = body('shadowCloudAt');
+    expect(cloudAt).toContain('if (shadowU.contactInfo.w > 0.5)');
+    expect(cloudAt).not.toContain('vec4<f32>(');
+
+    const contactAt = body('shadowContactAt');
+    expect(contactAt).toContain('if (cw <= 1e-5)');
+    expect(contactAt).not.toContain('vec4<f32>(');
+
+    const ringPos = body('shadowRingPos');
+    expect(ringPos).toContain('worldPos.x * u * (0.5 - u2 * 0.125)');
+
+    const hfSample = body('shadowHfSampleLevel');
+    expect(hfSample).toContain('if (s.r >= 1.0)');
+    expect(hfSample).toContain('if (ringPosZ <= s.g)');
+    expect(hfSample).toContain('if (ringPosZ >= s.g + span)');
+
+    // 6. Exact numerical parity for division-free shadowRingPos curvature factor over [-0.01, 0.01].
+    for (let k = -200; k <= 200; k++) {
+      const u = (k / 200) * 0.01;
+      const u2 = Math.fround(u * u);
+      const refDiv = Math.fround(
+        1 / Math.fround(2 + Math.fround(u2 * Math.fround(0.5 - u2 * 0.125))),
+      );
+      const poly = Math.fround(0.5 - Math.fround(u2 * 0.125));
+      expect(Math.abs(poly - refDiv)).toBeLessThanOrEqual(1e-7);
+    }
+
+    // 7. Exact numerical parity for shadowHfSampleLevel fast-path early exits (incl. narrow span < 0.05).
+    let seed = 47221;
+    const rand = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 10_000; i++) {
+      const sr = i % 5 === 0 ? 1.0 : rand();
+      const sg = (rand() - 0.5) * 4000;
+      const sb = sg + (i % 7 === 0 ? rand() * 0.04 : rand() * 200);
+      const z =
+        i % 4 === 0
+          ? sg - rand() * 10
+          : i % 4 === 1
+            ? sb + 0.1 + rand() * 10
+            : sg + (rand() - 0.1) * Math.max(sb - sg, 0.05) * 1.2;
+
+      const spanRef = Math.max(sb - sg, 0.05);
+      const tRef = Math.min(Math.max((z - sg) / spanRef, 0), 1);
+      const elevRef = tRef * tRef * (3 - 2 * tRef);
+      const ref = Math.max(sr, elevRef);
+
+      let fast: number;
+      if (sr >= 1.0) {
+        fast = 1.0;
+      } else if (z <= sg) {
+        fast = Math.max(sr, 0.0);
+      } else {
+        const span = Math.max(sb - sg, 0.05);
+        if (z >= sg + span) {
+          fast = 1.0;
+        } else {
+          const t = Math.min(Math.max((z - sg) / span, 0), 1);
+          fast = Math.max(sr, t * t * (3 - 2 * t));
+        }
+      }
+      expect(Math.abs(fast - ref)).toBeLessThanOrEqual(1e-12);
+    }
+  });
 });
