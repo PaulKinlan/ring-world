@@ -19,9 +19,11 @@ class FakeElement extends EventTarget {
   readonly classList = {
     contains: (c: string) => this.className.split(/\s+/).includes(c),
   };
+  readonly tagName: string;
   parentNode: FakeElement | null = null;
-  constructor(readonly tagName: string) {
+  constructor(tagName: string) {
     super();
+    this.tagName = tagName;
   }
   append(...nodes: FakeElement[]): void {
     for (const n of nodes) {

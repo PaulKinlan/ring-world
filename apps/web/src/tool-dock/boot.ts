@@ -18,28 +18,10 @@ import {
   attachDiscoveryGoals,
   buildFlagEnableUrl,
   DISCOVERY_TOOL_CATALOG_ENTRIES,
+  type ToolDockCatalogEntry,
 } from './discovery-goals.ts';
 
-export { buildFlagEnableUrl };
-
-export interface ToolDockCatalogEntry {
-  readonly id: string;
-  readonly label: string;
-  readonly description: string;
-  readonly category: ToolDockCategory;
-  readonly shortcut?: string;
-  readonly flag?: string;
-  readonly openEvent?: string;
-  readonly alwaysActive?: boolean;
-  readonly selector?: string;
-  readonly dialogSelector?: string;
-  readonly preferTriggerKey?: boolean;
-  readonly triggerKey?: {
-    readonly code: string;
-    readonly key: string;
-    readonly shiftKey?: boolean;
-  };
-}
+export { buildFlagEnableUrl, type ToolDockCatalogEntry };
 
 export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
   {

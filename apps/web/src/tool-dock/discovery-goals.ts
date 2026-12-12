@@ -1,7 +1,26 @@
 // Discovery & Goals section inside `Tools` (`tool-dock`), zero-reload Waypoints launcher,
 // and quiet 1-line post-`first-light:next` continuation prompt (`#5375`, #5106-safe).
-import type { ToolDockCatalogEntry } from '@arcward/ui';
+import type { ToolDockCategory } from '@arcward/ui';
 import type { App } from '../app.ts';
+
+export interface ToolDockCatalogEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly description: string;
+  readonly category: ToolDockCategory;
+  readonly shortcut?: string;
+  readonly flag?: string;
+  readonly openEvent?: string;
+  readonly alwaysActive?: boolean;
+  readonly selector?: string;
+  readonly dialogSelector?: string;
+  readonly preferTriggerKey?: boolean;
+  readonly triggerKey?: {
+    readonly code: string;
+    readonly key: string;
+    readonly shiftKey?: boolean;
+  };
+}
 
 export const DISCOVERY_GOALS_STYLE_ID = 'aw-tool-dock-discovery-style';
 export const FIRST_LIGHT_NEXT_HOST_CLASS = 'aw-fl-next';

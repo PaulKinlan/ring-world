@@ -14,6 +14,7 @@ import {
   LIVING_RING_DEFAULT_FLAGS,
   M15_HIFI_VISUAL_FLAGS,
   resolveBareRootWorkerFlags,
+  resolveBrowserDefaultFlags,
   resolveSkeletonDefaultFlags,
   resolveSkeletonWorkerFlags,
   SCENERY_DEFAULT_FLAGS,
