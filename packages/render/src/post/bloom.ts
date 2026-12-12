@@ -29,7 +29,7 @@ export const DEFAULT_FIREFLY_STRENGTH = 0.25;
 export const DEFAULT_BLOOM_RADIUS = 1.0;
 export const BLOOM_WGSL = bloomWgsl;
 
-const BLOOM_QUAD_TILE_DECL = 'var<workgroup> quadTile: array<vec3<f32>, 128>;\n';
+const BLOOM_QUAD_TILE_DECL = 'var<workgroup> quadTile: array<bvec3, 128>;\n';
 const BLOOM_FUSED_BARRIER_REDUCE = [
   '  let idx = lid.y * 16u + lid.x;',
   '  quadTile[idx] = cellCol;',
@@ -37,20 +37,18 @@ const BLOOM_FUSED_BARRIER_REDUCE = [
   '  if (((lid.x | lid.y) & 1u) == 0u) {',
   '    let outCoord = gid.xy >> vec2<u32>(1u);',
   '    if (outCoord.x < dstW && outCoord.y < dstH) {',
-  '      let avg =',
-  '        (quadTile[idx] + quadTile[idx + 1u] + quadTile[idx + 16u] + quadTile[idx + 17u]) * 0.25;',
-  '      textureStore(dstTex, vec2<i32>(outCoord), vec4<f32>(min(avg, MAX_FP16), 1.0));',
+  '      let avg = quadTile[idx] + quadTile[idx + 1u] + quadTile[idx + 16u] + quadTile[idx + 17u];',
+  '      textureStore(dstTex, vec2<i32>(outCoord), vec4<f32>(min(vec3<f32>(avg), MAX_FP16), 1.0));',
   '    }',
   '  }',
 ].join('\n');
 const BLOOM_FUSED_SUBGROUP_REDUCE = [
   '  let pairX = cellCol + subgroupShuffleXor(cellCol, 1u);',
-  '  let quadSum = pairX + subgroupShuffleXor(pairX, 16u);',
+  '  let avg = pairX + subgroupShuffleXor(pairX, 16u);',
   '  if (((lid.x | lid.y) & 1u) == 0u) {',
   '    let outCoord = gid.xy >> vec2<u32>(1u);',
   '    if (outCoord.x < dstW && outCoord.y < dstH) {',
-  '      let avg = quadSum * 0.25;',
-  '      textureStore(dstTex, vec2<i32>(outCoord), vec4<f32>(min(avg, MAX_FP16), 1.0));',
+  '      textureStore(dstTex, vec2<i32>(outCoord), vec4<f32>(min(vec3<f32>(avg), MAX_FP16), 1.0));',
   '    }',
   '  }',
 ].join('\n');
@@ -1101,18 +1099,35 @@ export class BloomPyramid {
     return this.#downFusedPipeline;
   }
 
-  /** Dispatches all downsample and upsample levels inside an open `GPUComputePassEncoder`. */
-  encodeIntoPass(pass: GPUComputePassEncoder): void {
+  /**
+   * Dispatches only the 1-thread `csGateBloom` indirect-argument writer (when GPU gating is active).
+   * Callers sharing a compute pass with independent stages (e.g. `ExposureStage` histogram, #5297)
+   * can schedule `encodeGateIntoPass` alongside `encodeHistogramIntoPass` so one unified barrier
+   * satisfies both `indirectBuf` and `histogram` before `encodeDispatchesIntoPass`.
+   */
+  encodeGateIntoPass(pass: GPUComputePassEncoder): void {
+    if (this.#destroyed) return;
+    if (this.#seedDownActive) {
+      if (!this.#seedDownBindGroup || !this.#activeGateBindGroup) return;
+      pass.setPipeline(this.#gatePipeline);
+      pass.setBindGroup(0, this.#activeGateBindGroup);
+      pass.dispatchWorkgroups(1);
+      return;
+    }
+    if (!this.#slots[0] || !this.#level0DownBindGroup || !this.#activeGateBindGroup) return;
+    // Zero all pyramid workgroup counts on the GPU whenever frame.artDials.z <= 0.
+    pass.setPipeline(this.#gatePipeline);
+    pass.setBindGroup(0, this.#activeGateBindGroup);
+    pass.dispatchWorkgroups(1);
+  }
+
+  /** Dispatches the bloom downsample/upsample pyramid after `encodeGateIntoPass` (if gated). */
+  encodeDispatchesIntoPass(pass: GPUComputePassEncoder): void {
     if (this.#destroyed) return;
     if (this.#seedDownActive) {
       const bg = this.#seedDownBindGroup;
       if (!bg) return;
       const gateBg = this.#activeGateBindGroup;
-      if (gateBg) {
-        pass.setPipeline(this.#gatePipeline);
-        pass.setBindGroup(0, gateBg);
-        pass.dispatchWorkgroups(1);
-      }
       pass.setPipeline(this.#downPipeline);
       pass.setBindGroup(0, bg);
       if (gateBg) {
@@ -1125,12 +1140,6 @@ export class BloomPyramid {
     const level0 = this.#slots[0];
     if (!level0 || !this.#level0DownBindGroup) return;
     const gateBg = this.#activeGateBindGroup;
-    if (gateBg) {
-      // Zero all pyramid workgroup counts on the GPU whenever frame.artDials.z <= 0.
-      pass.setPipeline(this.#gatePipeline);
-      pass.setBindGroup(0, gateBg);
-      pass.dispatchWorkgroups(1);
-    }
     pass.setPipeline(
       this.#fusedQuarter ? this.#resolveDownFusedPipeline() : this.#resolveDownFirstPipeline(),
     );
@@ -1168,6 +1177,12 @@ export class BloomPyramid {
         }
       }
     }
+  }
+
+  /** Dispatches gate + all downsample and upsample levels inside an open `GPUComputePassEncoder`. */
+  encodeIntoPass(pass: GPUComputePassEncoder): void {
+    this.encodeGateIntoPass(pass);
+    this.encodeDispatchesIntoPass(pass);
   }
 
   /** Standalone entry point opening one compute pass and returning the combined bloom view. */
