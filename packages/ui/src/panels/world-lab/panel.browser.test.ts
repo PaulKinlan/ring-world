@@ -468,9 +468,9 @@ describe('world-lab panel', () => {
       contrastRatio(getComputedStyle(catBadge).color, getComputedStyle(catBadge).backgroundColor),
     ).toBeGreaterThanOrEqual(4.5);
 
-    // 1-click Island Three · Banded preset selects ends=caps, bands=6, oneill-banded-v1 & shows physics!
+    // 1-click Banded Cylinder · 3+3 preset selects ends=caps, bands=6, oneill-banded-v1 & shows physics!
     const bandedBtn = dialog.querySelector<HTMLButtonElement>(
-      'button[data-preset="island-three-banded"]',
+      'button[data-preset="banded-cylinder"]',
     ) as HTMLButtonElement;
     bandedBtn.click();
     expect(catBadge.textContent).toBe("O'Neill Habitat");
@@ -613,7 +613,7 @@ describe('world-lab panel', () => {
       expect(document.activeElement).toBe(openBtn);
       expect(applied).toHaveLength(1);
       expect(applied[0]?.selection).toEqual({
-        preset: 'island-three-banded',
+        preset: 'banded-cylinder',
         ends: 'caps',
         bands: 6,
         generator: 'oneill-banded-v1',

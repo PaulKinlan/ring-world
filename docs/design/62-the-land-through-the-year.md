@@ -77,6 +77,22 @@ preview shows that time's season), eases between results, and sends the four plu
 numbers to the render worker through a small render bridge. G9's year dial adds the season
 look to each keyframe and blends it like the weather.
 
+### As built (worldgen-season-look, #5206)
+
+`seasonLookInto` and `seasonPlaceInto` are in `packages/worldgen/src/ecology/season-look.ts`,
+with every threshold in `SEASON_LOOK_RULES` (listed in `docs/log/2026-12-12-worldgen-season-look.md`).
+Two things differ from the rules above, both so that a look follows the seasons the ring
+actually has:
+
+- Leaf fall, autumn colour and bloom follow the lagged seasonal wave, scaled by how strong the
+  year's seasons are (temperature swing 4 to 9 °C) and by how temperate the place is (mean
+  below 19 °C full, above 26 °C none). Hard cold (below 2 °C, bare at -3 °C) also strips
+  leaves anywhere. Without this, rings whose sea level never drops below 5 °C would never turn.
+- The phase is the ecology's phase evaluated smoothly (not per ecology step).
+
+Most preset rings are mild at low ground (means 10 to 19 °C, swings up to 11 °C), so snow lies
+mainly on high ground and through the snow line shift.
+
 ## What each pass does with it
 
 - **Trees.** Species gain a leaf habit (evergreen or deciduous) and an autumn colour in
