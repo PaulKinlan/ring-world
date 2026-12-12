@@ -481,7 +481,7 @@ function stepCreaturesInternal(
     if (!Number.isFinite(nextU)) nextU = 0;
     const speedMag = Math.sqrt(vS * vS + vU * vU);
 
-    // Query terrain ground height only on first sample or after >= 1.2 m creature world displacement.
+    // Query terrain ground height only on first sample or after > 0.8 m creature world displacement.
     const cacheGroundH = groundCache.groundH;
     const cacheLastS = groundCache.lastSampleS;
     const cacheLastU = groundCache.lastSampleU;
