@@ -3,6 +3,7 @@
 import type { Env } from './env.ts';
 import { withHeaders } from './headers.ts';
 import { json } from './lib/body.ts';
+import { PUSH_CRON, runDuePush } from './push/sender.ts';
 import { route } from './router.ts';
 import { purgeExpiredSignalFires } from './signal-fires/store.ts';
 
@@ -17,11 +18,18 @@ export default {
     }
     return withHeaders(response, request, env);
   },
-  async scheduled(
-    _controller: ScheduledController,
-    env: Env,
-    ctx: ExecutionContext,
-  ): Promise<void> {
+  // Two schedules (wrangler.jsonc `triggers.crons`), told apart by `controller.cron`:
+  //   - `* * * * *`: send the timed notifications that are due (src/push/sender.ts, #4906);
+  //   - `0 * * * *`: clear burnt-out signal fires (src/signal-fires/store.ts, #4927).
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (controller.cron === PUSH_CRON) {
+      try {
+        await runDuePush(env, controller.scheduledTime);
+      } catch (e) {
+        console.error(JSON.stringify({ arcward: 'push-run-error', error: String(e) }));
+      }
+      return;
+    }
     const db = env.WORLD_DB ?? env.OBS_DB;
     ctx.waitUntil(
       purgeExpiredSignalFires(db).catch((e) => {
