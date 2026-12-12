@@ -9,10 +9,12 @@ import type { Sink } from '../sink.ts';
 export const NETWORK_BUFFER_MAX = 20000;
 /** After an error, send within this many ms rather than waiting for the timer. */
 const ERROR_FLUSH_MS = 1000;
+/** Initial backoff after a transient network failure before exponential doubling. */
+export const NETWORK_FAILURE_BACKOFF_MS = 1000;
 /** After a 429 or 503 with no usable Retry-After, wait this long before sending again. */
 export const NETWORK_BACKOFF_MS = 30_000;
-/** Never wait longer than this, whatever Retry-After says. */
-const MAX_BACKOFF_MS = 5 * 60_000;
+/** Never wait longer than this, whatever Retry-After or failure streak says. */
+export const NETWORK_MAX_BACKOFF_MS = 5 * 60_000;
 
 export interface NetworkSinkOptions {
   endpoint: string;
@@ -41,6 +43,14 @@ function defaultBeacon(url: string, body: string): boolean {
     return false;
   }
   return navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
+}
+
+function isOffline(): boolean {
+  try {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
+  } catch {
+    return false;
+  }
 }
 
 export function networkSink(opts: NetworkSinkOptions): NetworkSink {
@@ -75,12 +85,45 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     }
   }
   /**
-   * When the collector says it is busy (429, 503), nothing more is sent until this time:
-   * the rest of the outbox stays queued (bounded by `trim`) for a later flush, so one
-   * busy answer never turns into a burst of further rejected requests (issue #145).
+   * When the collector says it is busy (429, 503) or transient network failures occur,
+   * nothing more is sent until this time: the rest of the outbox stays queued (bounded
+   * by `trim`) for a later flush, so one busy/offline answer never turns into a burst
+   * of further rejected requests (issue #145, #5377).
    */
   let backoffSetAt = Number.NEGATIVE_INFINITY;
   let backoffUntil = Number.NEGATIVE_INFINITY;
+  let backoffReason: 'server' | 'network' | undefined;
+  let failureStreak = 0;
+  let onlineEpoch = 0;
+
+  function clearErrorTimer(): void {
+    if (errorTimer !== undefined) clearTimeout(errorTimer);
+    errorTimer = undefined;
+  }
+
+  function clearBackoff(resetStreak = true): void {
+    backoffSetAt = Number.NEGATIVE_INFINITY;
+    backoffUntil = Number.NEGATIVE_INFINITY;
+    backoffReason = undefined;
+    if (resetStreak) failureStreak = 0;
+  }
+
+  function applyBackoff(ms: number, reason: 'server' | 'network'): void {
+    const t = safeNow();
+    if (!Number.isFinite(t)) return;
+    if (t < backoffSetAt) clearBackoff(false);
+    const clamped = Math.min(Math.max(0, ms), NETWORK_MAX_BACKOFF_MS);
+    backoffSetAt = t;
+    backoffUntil = Math.max(backoffUntil, t + clamped);
+    if (backoffReason !== 'server' || reason === 'server') backoffReason = reason;
+  }
+
+  function recordFailureBackoff(): void {
+    failureStreak++;
+    // Cap exponent shift so extended offline streaks stay finite before clamping.
+    const exp = Math.min(failureStreak - 1, 16);
+    applyBackoff(NETWORK_FAILURE_BACKOFF_MS * 2 ** exp, 'network');
+  }
 
   function trim(): void {
     // Pass 1: drop non-errors from the oldest groups first, pruning emptied groups.
@@ -128,8 +171,10 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   function post(body: string): Promise<void> {
     if (!doFetch) {
       stats.failed++;
+      draining = false;
       return Promise.resolve();
     }
+    const reqEpoch = onlineEpoch;
     let req: Promise<Response>;
     try {
       req = doFetch(opts.endpoint, {
@@ -140,20 +185,24 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       });
     } catch {
       stats.failed++;
+      draining = false;
       return Promise.resolve();
     }
     if (!req || typeof req.then !== 'function') {
       stats.failed++;
+      draining = false;
       return Promise.resolve();
     }
     return req.then(
       (res) => {
         if (!res || typeof res !== 'object') {
           stats.failed++;
+          draining = false;
           return;
         }
         if (res.ok) {
           stats.sent++;
+          clearBackoff(true);
           return;
         }
         stats.failed++;
@@ -167,18 +216,19 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
           const after = rawAfter === null ? Number.NaN : Number(rawAfter);
           const ms =
             Number.isFinite(after) && after > 0
-              ? Math.min(after * 1000, MAX_BACKOFF_MS)
+              ? Math.min(after * 1000, NETWORK_MAX_BACKOFF_MS)
               : NETWORK_BACKOFF_MS;
-          const t = safeNow();
-          if (Number.isFinite(t)) {
-            backoffSetAt = t;
-            backoffUntil = t + ms;
-          }
+          applyBackoff(ms, 'server');
+          draining = false;
+        } else if (res.status >= 500) {
+          if (!isOffline() && reqEpoch === onlineEpoch) recordFailureBackoff();
           draining = false;
         }
       },
       () => {
         stats.failed++;
+        if (!isOffline() && reqEpoch === onlineEpoch) recordFailureBackoff();
+        draining = false;
       },
     );
   }
@@ -216,12 +266,15 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
 
   function pump(): void {
     if (closed || inFlight || !draining) return;
+    if (isOffline()) {
+      draining = false;
+      return;
+    }
     const t = safeNow();
     if (Number.isFinite(t)) {
       if (t < backoffSetAt) {
         // Non-monotonic clock jump backward: clear stale backoff so sending does not stall.
-        backoffSetAt = Number.NEGATIVE_INFINITY;
-        backoffUntil = Number.NEGATIVE_INFINITY;
+        clearBackoff(true);
       } else if (t < backoffUntil) {
         draining = false;
         return;
@@ -240,8 +293,7 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
   }
 
   function send(final: boolean): void {
-    if (errorTimer !== undefined) clearTimeout(errorTimer);
-    errorTimer = undefined;
+    clearErrorTimer();
     if (!final) {
       draining = true;
       pump();
@@ -249,7 +301,16 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     }
     // Page hide: there is no later. Everything not yet started goes by beacon. Beacons
     // share one quota of about 64 KB, so errors go first, then the rest while it fits.
+    // While offline, suppress futile beacon requests; keep queued records on visibility
+    // hides while still open, and release buffer on close().
     draining = false;
+    if (isOffline()) {
+      if (closed) {
+        groups = [];
+        held = 0;
+      }
+      return;
+    }
     const gs = groups;
     groups = [];
     held = 0;
@@ -290,6 +351,48 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     }
   }
 
+  const onOnline = (): void => {
+    if (closed || isOffline()) return;
+    onlineEpoch++;
+    failureStreak = 0;
+    if (backoffReason === 'network') {
+      clearBackoff(true);
+    }
+    if (groups.length > 0) send(false);
+  };
+  const onOffline = (): void => {
+    clearErrorTimer();
+    draining = false;
+  };
+  let attachedOnline = false;
+  let attachedOffline = false;
+  function teardownListeners(): void {
+    if (typeof globalThis.removeEventListener !== 'function') {
+      attachedOnline = false;
+      attachedOffline = false;
+      return;
+    }
+    try {
+      if (attachedOnline) globalThis.removeEventListener('online', onOnline);
+      if (attachedOffline) globalThis.removeEventListener('offline', onOffline);
+    } catch {
+      // Ignore listener removal errors during shutdown.
+    } finally {
+      attachedOnline = false;
+      attachedOffline = false;
+    }
+  }
+  try {
+    if (typeof globalThis.addEventListener === 'function') {
+      globalThis.addEventListener('online', onOnline);
+      attachedOnline = true;
+      globalThis.addEventListener('offline', onOffline);
+      attachedOffline = true;
+    }
+  } catch {
+    // Ignore restricted environments without standard EventTarget listeners.
+  }
+
   return {
     name: 'network',
     stats,
@@ -318,9 +421,10 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
       }
       held += added;
       if (held > NETWORK_BUFFER_MAX) trim();
-      if (hasError && errorTimer === undefined) {
+      if (hasError && errorTimer === undefined && !isOffline()) {
         errorTimer = setTimeout(() => {
-          if (!closed) send(false);
+          errorTimer = undefined;
+          if (!closed && !isOffline()) send(false);
         }, ERROR_FLUSH_MS);
         (errorTimer as { unref?: () => void }).unref?.();
       }
@@ -332,6 +436,8 @@ export function networkSink(opts: NetworkSinkOptions): NetworkSink {
     close() {
       if (closed) return;
       closed = true;
+      clearErrorTimer();
+      teardownListeners();
       send(true);
     },
   };
