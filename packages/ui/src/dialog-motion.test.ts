@@ -15,7 +15,7 @@ import { FLAG_HUB_CSS } from './panels/flag-hub/panel.ts';
 import { GEAR_HUD_CSS } from './panels/gear/panel.ts';
 import { INVENTORY_HUD_CSS } from './panels/inventory/panel.ts';
 import { SCRIPT_DECODER_CSS } from './panels/script-decoder/panel.ts';
-import { TOOL_DOCK_CSS } from './panels/tool-dock/panel.ts';
+import { TOOL_DOCK_CSS } from './panels/tool-dock/css.ts';
 import { TRANSIT_RIDE_CSS } from './panels/transit-ride/panel.ts';
 import { WORLD_LAB_CSS } from './panels/world-lab/panel.ts';
 import { WORLD_MARKINGS_CSS } from './panels/world-markings/panel.ts';

@@ -384,6 +384,11 @@ export function startSkeleton(
               obs.error(err, { kind: 'bindings-editor.load' });
             }
           });
+        void import('../glass-hud/options-toggle.ts')
+          .then((m) => {
+            if (!stopped) stops.push(m.attachGlassHudOptionsToggle({ activeFlags: app.flags }));
+          })
+          .catch((e: unknown) => staleChunk.handleError(e, 'glass-hud-options.load'));
       }
       if (enableBareLaunchers) {
         const launchers = attachBareRootLaunchers(app, {

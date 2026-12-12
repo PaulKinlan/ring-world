@@ -31,8 +31,15 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: WORLD_SCREENS_FLAG,
+  defaults: { group: 'world-objects', order: 5 },
+  stage: 'core',
   task: 'web-world-screen-atlas',
-  defaultEnabled: false,
+  hub: {
+    label: '3D World Screens',
+    milestone: 'm4-transit-lore-building',
+    description:
+      'Hand-held 3D world atlas tablet, transit station departures boards (with Transit) & Flycycle/Ship cockpit panels via HTML-in-Canvas when supported (accessible DOM fallback elsewhere).',
+  },
   turnsOn:
     'Hand-held 3D world atlas tablet, transit station departures boards (require ?flags=transit as well), and Flycycle/Ship cockpit panels (HTML-in-canvas when supported, falling back to plain panels cleanly)',
   configure(boot) {
