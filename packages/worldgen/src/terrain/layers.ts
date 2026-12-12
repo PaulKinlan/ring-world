@@ -346,10 +346,13 @@ export function evalBaseHeightNormalisedTs(
 
 /**
  * Full-detail ground height in metres above sea level (datum = 0 m), without river/lake
- * carving. Allocates nothing and never builds province water networks; equals `heightAt`
- * away from carved water features.
+ * carving. Dispatches to the active pluggable `WorldGenerator` when `ctx.spec` is non-default.
+ * Allocates nothing and never builds province water networks; equals `heightAt` away from
+ * carved water features.
  */
 export function baseHeightAt(ctx: RingContext, ts0: number, s: number, u: number): number {
+  const custom = ctx && typeof ctx === 'object' ? resolveNonDefaultGenerator(ctx.spec) : null;
+  if (custom) return custom.heightAt(ctx, ts0, s, u);
   normaliseTsS(ctx, ts0, s);
   const uSafe = Number.isFinite(u) ? u : 0;
   return evalBaseHeightNormalised(ctx, normCoord.ts0, normCoord.s, uSafe, TERRAIN_OCTAVES);
