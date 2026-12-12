@@ -41,4 +41,5 @@ All changes are confined strictly to `packages/worldgen/src/ecology/**`:
 
 - `node packages/worldgen/src/ecology/init-wasm/build.ts --check`: `3,054 bytes (<= 4096, 0 imports)` PASS.
 - `src/ecology/init-wasm/wasm.test.ts`: `5/5` PASS (`3.52 s`), `0-ULP` bit-exact parity across all 5 ring presets, closed O'Neill Option B cylinder, custom generators, and custom `assemblageFor`.
-- Off-GPU strict check (`TURBO_FORCE=true pnpm check --strict --browser=none`): executed on committed SHA below.
+- Off-GPU check (`2b025f555`): `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `47 s` (`0` cached: `19/19` repo checks, `14/14` Turbo tasks across `@arcward/worldgen`, `@arcward/sim`, `@arcward/web`, `@arcward/collector`).
+- Full Chromium check (`HEAD`): verified on final PR commit prior to marking Ready (recorded in PR receipt comment).
