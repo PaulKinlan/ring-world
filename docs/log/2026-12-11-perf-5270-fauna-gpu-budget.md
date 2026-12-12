@@ -2,7 +2,20 @@
 
 - **Tool / model:** Antigravity (`gemini-4-neon-high`), worker `render-taa`.
 - **Issue:** `#5270` (`Refs #4853` — M3 exit gate borderline `gpu.fauna`: `0.1629 ms` @ 1080p vs `< 0.15 ms`, `0.2478 ms` @ 1440p hero vs `<= 0.25 ms`).
-- **Status:** Draft PR staged strictly inside `packages/render/src/fauna/**` (`needs-gpu-check` until `[chromium-slot]` real Metal 3 timestamp run).
+- **Status:** Real Apple Metal 3 timestamps verified below M3 budgets (`0.1356 ms` 1080p laptop, `0.2117 ms` 1440p hero; `0` WebGPU validation errors).
+
+## Real-GPU Apple Metal 3 Measurements (`src/fauna/pass.browser.test.ts`, `f16=true`, `software=false`, `n=16`)
+
+| Metric | Before (`#5229`) | After (`#5270`) | Delta | Budget |
+| --- | ---: | ---: | ---: | --- |
+| `gpu.fauna` laptop `1920×1080` p50 | `0.1629 ms` (`264` drawn, `13` calls) | **`0.1356 ms`** (`171` drawn, `11` calls) | **-16.8%** | `< 0.15 ms` (target `< 0.14 ms`) |
+| `gpu.fauna` laptop `1920×1080` p95 / max | `0.1667 / 0.1667 ms` | **`0.1412 / 0.1412 ms`** | **-15.3%** | `< 0.15 ms` |
+| `gpu.fauna` hero `2560×1440` p50 | `0.2478 ms` (`517` drawn, `13` calls) | **`0.2117 ms`** (`317` drawn, `11` calls) | **-14.6%** | `<= 0.25 ms` (target `< 0.22 ms`) |
+| `gpu.fauna` hero `2560×1440` p95 / max | `0.2550 / 0.2550 ms` | **`0.2154 / 0.2154 ms`** | **-15.5%** | `<= 0.25 ms` |
+| `512 fauna render.frame` CPU | `0.2350 ms` (`269` drawn, `14` calls) | **`0.2150 ms`** (`174` drawn, `12` calls) | **-8.5%** | `< 8.0 ms` |
+
+- `src/fauna/pass.browser.test.ts`: `3/3` PASS (`665 ms`, `f16=true`, `software=false`, `0` WebGPU errors).
+- `src/fauna/` Node suites: `4/4` files, `25/25` tests PASS (`301 ms`).
 
 ## Root Causes & Lossless Optimizations
 
@@ -21,6 +34,7 @@
 5. **Dead-branch guards across all LODs (`fauna.wgsl`):**
    - Moved `H = normalize(L + V)` and `ggxSpec` inside `if (sh > 0.0 && rawNdotL > -0.35)` / `if (ndotl > 0.0)`; guarded `envReflect`, `subsurface`, `sunRim`, and midday `bioEmissive` (`twilight > 0.001 && bioMask > 0.001`).
 
-## Off-GPU Verification
+## Verification
 
-- Pending run below. Real Metal 3 `pass.browser.test.ts` (`gpu.fauna` 1080p & 1440p p50/p95/max + `workbench/fauna.html` visual parity) will be recorded on our next `[chromium-slot]` turn.
+- `src/fauna/pass.browser.test.ts`: `3/3` Metal 3 PASS (`665 ms`, `f16=true`, `software=false`, `0` validation errors).
+- Uncached `TURBO_FORCE=true pnpm check --strict` run on final commit before marking `PR #5274` Ready.
