@@ -81,7 +81,7 @@ export function sanitizeSeasonLook(
   out.bloom = clamp(i.bloom, 0, 1, n.bloom);
   const s = clamp(i.phaseSin, -1, 1, Number.NaN);
   const c = clamp(i.phaseCos, -1, 1, Number.NaN);
-  const len = Math.hypot(s, c);
+  const len = Math.sqrt(s * s + c * c);
   if (Number.isFinite(len) && len > 1e-6) {
     out.phaseSin = s / len;
     out.phaseCos = c / len;
