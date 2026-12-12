@@ -331,6 +331,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ]),
   entry(
     'settings',
+    'locale',
+    `${WEB}/i18n`,
+    'UI language preference (auto or explicit locale)',
+    [local('arcward.locale.v1')],
+    { text: 'text', maxRecordBytes: 64 },
+  ),
+  entry(
+    'settings',
     'audio-mute',
     `${UI}/panels/audio-captions`,
     'Sound muted or on',
