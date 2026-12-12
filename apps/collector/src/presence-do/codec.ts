@@ -1,10 +1,8 @@
 // Exact 44-byte little-endian binary pose packet codec, MP3 interest-management tier selector,
 // and velocity-envelope anti-cheat clamp (`docs/design/37-mcp-webmcp-and-shared-worlds.md`).
-// Wire-identical to `packages/transport/src/presence-wire.ts` (swap cleanly to `@arcward/transport`
-// once collector workspace deps include transport).
+// Wire-identical to `apps/web/src/live-presence/wire.ts` (`POSE_PACKET_BYTES = 44`, little-endian).
 import {
   POSE_EMOTES,
-  POSE_MODES,
   type PoseEmote,
   type PoseMode,
   PRESENCE_REGION_EDGE_M,
@@ -17,11 +15,13 @@ export const POSE_PACKET_VERSION = 1;
 const MODE_TO_CODE: Readonly<Record<PoseMode, number>> = {
   walk: 0,
   glide: 1,
-  flycycle: 2,
-  ship: 3,
-  swim: 4,
-  fly: 5,
+  fly: 2,
+  flycycle: 3,
+  ship: 4,
+  swim: 5,
 };
+
+const CODE_TO_MODE: readonly PoseMode[] = ['walk', 'glide', 'fly', 'flycycle', 'ship', 'swim'];
 
 const EMOTE_TO_CODE: Readonly<Record<PoseEmote, number>> = {
   none: 0,
@@ -31,7 +31,7 @@ const EMOTE_TO_CODE: Readonly<Record<PoseEmote, number>> = {
   rally: 4,
 };
 
-const MAX_ANGLE_Q = 32_767;
+const ANGLE_QUANT_SCALE = 10_000; // 0.0001 rad resolution in i16 (-3.2767..+3.2767 rad)
 const VEL_SCALE = 100; // cm/s resolution in i16 (-327.67..+327.67 m/s)
 const MAX_I16 = 32_767;
 
@@ -134,7 +134,7 @@ export function encodePosePacket(pkt: PosePacket, target?: Uint8Array, byteOffse
   }
   const dv = new DataView(out.buffer, out.byteOffset + byteOffset, POSE_PACKET_BYTES);
   const actorBit = pkt.actorKind === 'agent' ? 1 : 0;
-  const header = ((pkt.version & 0x0f) << 4) | (actorBit << 3) | (MODE_TO_CODE[pkt.mode] & 0x07);
+  const header = (pkt.version & 0x0f) | (actorBit << 4) | ((MODE_TO_CODE[pkt.mode] & 0x07) << 5);
   dv.setUint8(0, header);
   dv.setUint8(1, EMOTE_TO_CODE[pkt.emote]);
   dv.setUint16(2, pkt.entityId, true);
@@ -142,8 +142,8 @@ export function encodePosePacket(pkt: PosePacket, target?: Uint8Array, byteOffse
   dv.setFloat64(8, normZero(pkt.sRegionM), true);
   dv.setFloat32(16, normZero(pkt.uRegionM), true);
   dv.setFloat32(20, normZero(pkt.h), true);
-  dv.setInt16(24, clampI16((pkt.yawRad / Math.PI) * MAX_ANGLE_Q), true);
-  dv.setInt16(26, clampI16((pkt.pitchRad / (Math.PI * 0.5)) * MAX_ANGLE_Q), true);
+  dv.setInt16(24, clampI16(pkt.yawRad * ANGLE_QUANT_SCALE), true);
+  dv.setInt16(26, clampI16(pkt.pitchRad * ANGLE_QUANT_SCALE), true);
   dv.setInt16(28, clampI16(pkt.vx * VEL_SCALE), true);
   dv.setInt16(30, clampI16(pkt.vy * VEL_SCALE), true);
   dv.setInt16(32, clampI16(pkt.vz * VEL_SCALE), true);
@@ -168,11 +168,11 @@ export function decodePosePacket(raw: ArrayBuffer | ArrayBufferView | unknown): 
   if (bytes.byteLength !== POSE_PACKET_BYTES) return null;
   const dv = new DataView(bytes.buffer, bytes.byteOffset, POSE_PACKET_BYTES);
   const header = dv.getUint8(0);
-  const version = (header >>> 4) & 0x0f;
+  const version = header & 0x0f;
   if (version !== POSE_PACKET_VERSION) return null;
-  const actorKind: PresenceActorKind = ((header >>> 3) & 0x01) === 1 ? 'agent' : 'human';
-  const modeCode = header & 0x07;
-  const mode = POSE_MODES[modeCode];
+  const actorKind: PresenceActorKind = ((header >>> 4) & 0x01) === 1 ? 'agent' : 'human';
+  const modeCode = (header >>> 5) & 0x07;
+  const mode = CODE_TO_MODE[modeCode];
   if (!mode) return null;
   const emoteCode = dv.getUint8(1);
   const emote = POSE_EMOTES[emoteCode];
@@ -198,8 +198,8 @@ export function decodePosePacket(raw: ArrayBuffer | ArrayBufferView | unknown): 
     return null;
   }
 
-  const yawRad = normZero((dv.getInt16(24, true) / MAX_ANGLE_Q) * Math.PI);
-  const pitchRad = normZero((dv.getInt16(26, true) / MAX_ANGLE_Q) * (Math.PI * 0.5));
+  const yawRad = normZero(dv.getInt16(24, true) / ANGLE_QUANT_SCALE);
+  const pitchRad = normZero(dv.getInt16(26, true) / ANGLE_QUANT_SCALE);
   const vx = normZero(dv.getInt16(28, true) / VEL_SCALE);
   const vy = normZero(dv.getInt16(30, true) / VEL_SCALE);
   const vz = normZero(dv.getInt16(32, true) / VEL_SCALE);
