@@ -10,8 +10,8 @@ export const DEFAULT_CLOUD_EDGE_FADE = 0.08;
 export const DEFAULT_CLOUD_SHAFT_STRENGTH = 0.85;
 export const DEFAULT_VALLEY_MIST_DENSITY = 0.35;
 export const DEFAULT_VALLEY_MIST_SCALE_HEIGHT_M = 240;
-export const FROXEL_TELEPORT_RESET_M = 80;
-export const FROXEL_RAPID_TURN_RESET_RAD = 0.55;
+const FROXEL_TELEPORT_RESET_M = 80;
+const FROXEL_RAPID_TURN_RESET_RAD = 0.55;
 
 export const FROXEL_VOLUMETRIC_UNIFORM_FLOATS = 32; // mat4x4 + 4 vec4 = 128 B
 export const FROXEL_VOLUMETRIC_UNIFORM_BYTES = FROXEL_VOLUMETRIC_UNIFORM_FLOATS * 4;
@@ -69,7 +69,7 @@ export interface FroxelCamPose {
   readonly pitch: number;
 }
 
-export interface FroxelTemporalStepResult {
+interface FroxelTemporalStepResult {
   readonly historyReset: 0 | 1;
   readonly effectiveBlend: number;
   readonly stepM: number;
@@ -80,7 +80,7 @@ export interface FroxelTemporalStepResult {
   readonly camDeltaH: number;
 }
 
-export interface FroxelReprojectionCpuResult {
+interface FroxelReprojectionCpuResult {
   readonly valid: boolean;
   readonly uv: readonly [number, number];
   readonly zUv: number;
@@ -294,7 +294,7 @@ export function setIdentityMat4(out: Float32Array, offset = 0): void {
 }
 
 const GPU_STAGE_COMPUTE_BIT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x04;
-export const FROXEL_FORMAT: GPUTextureFormat = 'rgba16float';
+const FROXEL_FORMAT: GPUTextureFormat = 'rgba16float';
 
 export const BASE_FROXEL_LAYOUT_ENTRIES: GPUBindGroupLayoutEntry[] = [
   { binding: 0, visibility: GPU_STAGE_COMPUTE_BIT, buffer: { type: 'uniform' } },
@@ -320,7 +320,7 @@ export const VOL_FROXEL_LAYOUT_ENTRIES: GPUBindGroupLayoutEntry[] = [
   },
 ];
 
-export interface FroxelVolumetricPackInput {
+interface FroxelVolumetricPackInput {
   readonly cloudMode: 0 | 1 | 2;
   readonly cloudMatrix: ArrayLike<number> | null;
   readonly cloudEdgeFade: number;
@@ -373,7 +373,7 @@ const GPU_TEX_COPY_DST_BIT =
 const GPU_TEX_BIND_BIT =
   typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
 
-export interface FroxelFallbackTextures {
+interface FroxelFallbackTextures {
   readonly cloudTex: GPUTexture;
   readonly cloudView: GPUTextureView;
   readonly histTex: GPUTexture;

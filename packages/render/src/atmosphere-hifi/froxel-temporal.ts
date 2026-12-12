@@ -31,7 +31,7 @@ export * from './froxel-math.ts';
 const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
 const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
 
-export interface FroxelTextureRetirer {
+interface FroxelTextureRetirer {
   retire(tex: GPUTexture | null): void;
 }
 
