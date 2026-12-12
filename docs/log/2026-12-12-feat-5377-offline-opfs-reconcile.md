@@ -19,4 +19,5 @@
 ## Checks & Measurements
 
 - Local targeted checks passed: `biome check` (`0` issues), `tsc --noEmit` (`0` errors), `vitest run` across `worldgen-opfs.test.ts`, `opfs-tile-cache.test.ts`, `offline-cache.test.ts`, `models/boot.test.ts`, `integration/detmath-seed.test.ts` (`5/5` files, `34/34` tests in `766 ms`), and `node tools/check/src/cli.ts` (`21/21` repo checks passed).
-- Full `TURBO_FORCE=true pnpm check --strict --browser=none` run executed after commit for Part-1 off-GPU audit.
+- Off-GPU strict check on Part-1 commit `69d357162`: `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `29 s` (`21/21` repo checks `4.3 s`, `4/4` uncached Turbo tasks `24.132 s` — `@arcward/web` `lint` `1418` files `737 ms`, `tsc --noEmit`, `vite build`, `test:node` `380/380` files / `2325/2325` tests in `20.43 s`, `bundle-budget: passed`).
+- Synced with `origin/main` (`06ee56960`) prior to `[chromium-slot]` full uncached strict browser + node verification (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`; exact final commit receipt posted on PR #5542).
