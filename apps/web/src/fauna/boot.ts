@@ -133,6 +133,7 @@ export interface AttachFaunaOptions {
     readonly onCue?: (cue: FaunaCueEvent) => void;
     readonly seed?: bigint | number;
   }) => FaunaAudioController;
+  readonly showGuideTrigger?: boolean;
 }
 
 interface MutableWorldAudioInput {
@@ -403,6 +404,7 @@ export function attachFaunaExperience(
     doc,
     storage: opts.guideStorage,
     discoverRadiusM: opts.discoverRadiusM,
+    showTrigger: opts.showGuideTrigger,
     getSpec: () => app.spec,
     getPos: () => lastValidPos,
     getState: () => lastState,

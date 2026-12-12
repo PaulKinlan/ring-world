@@ -3,7 +3,7 @@
 //
 // Per frame, in order: read the view and input snapshots, poll summed GPU time for dynamic
 // resolution hooks, resolve internal drawing extent and optional sub-pixel jitter, interpolate
-// and predict look, move the floating origin, write the 528-byte frame uniforms (including
+// and predict look, move the floating origin, write the 560-byte frame uniforms (including
 // unjittered `prevViewProj`), clear the targets, encode the passes in ascending design-34
 // `order` (handing output directly to the pass at `PASS_ORDER.post` when present, falling back
 // to M1's `ToneMap` otherwise), run post-tone-map hooks, submit, and swap TAA history when a
@@ -14,6 +14,7 @@ import {
   ART_DIAL_DEFAULTS,
   CRAFT_FLAG,
   type CraftTelemetry,
+  createSeasonLook,
   emptyInputState,
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
@@ -32,10 +33,12 @@ import {
   renderPhaseMetric,
   resolveOutputRange,
   resolveQualityPreset,
+  type SeasonLook,
   type ShaderDebugMode,
   type ShaderDebugProbe,
   SIM_TICK_MS,
   type SnapshotViews,
+  sanitizeSeasonLook,
   type ViewState,
 } from '@arcward/core';
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
@@ -205,6 +208,21 @@ interface ShaderDebugPassTarget {
   requestProbe(normX: number, normY: number): Promise<ShaderDebugProbe | null>;
 }
 
+/**
+ * Per-frame pass gate exposed structurally by `HullPass` (`#4953`, `#5174`) so `Renderer` can
+ * skip passes suppressed outside the ring without eagerly importing the lazy `hull` pass module.
+ */
+interface FramePassGate {
+  readonly outside: boolean;
+  setOutside(outside: boolean, passes: readonly RenderPass[]): boolean;
+  shouldEncode(pass: Pick<RenderPass, 'name' | 'order'>): boolean;
+}
+
+interface FrameGatePass extends RenderPass {
+  readonly outside: boolean;
+  readonly gate: FramePassGate;
+}
+
 interface PassSlot {
   readonly id: string;
   meta: PassMeta | undefined;
@@ -228,6 +246,19 @@ const isShaderDebugPass = (p: RenderPass | undefined): p is RenderPass & ShaderD
       typeof (p as Partial<ShaderDebugPassTarget>).setSplitX === 'function' &&
       typeof (p as Partial<ShaderDebugPassTarget>).requestProbe === 'function',
   );
+
+const isFrameGatePass = (p: RenderPass | undefined): p is FrameGatePass => {
+  if (!p) return false;
+  const candidate = p as Partial<FrameGatePass>;
+  return (
+    typeof candidate.outside === 'boolean' &&
+    typeof candidate.gate === 'object' &&
+    candidate.gate !== null &&
+    typeof candidate.gate.outside === 'boolean' &&
+    typeof candidate.gate.setOutside === 'function' &&
+    typeof candidate.gate.shouldEncode === 'function'
+  );
+};
 
 export class Renderer {
   readonly stats: RendererStats = {
@@ -262,6 +293,7 @@ export class Renderer {
   readonly #input: InputState = emptyInputState();
   readonly #toCamera = new Float64Array(3);
   readonly #artDials: [number, number, number, number] = [...ART_DIAL_DEFAULTS];
+  readonly #seasonLook: SeasonLook = createSeasonLook();
   readonly #uniformInputs: UniformInputs = {
     view: this.view,
     ring: null,
@@ -275,6 +307,7 @@ export class Renderer {
     frameIndex: 0,
     exposure: 1,
     artDials: this.#artDials,
+    season: this.#seasonLook,
     resetHistory: false,
   };
   readonly #commands: GPUCommandBuffer[] = [];
@@ -293,6 +326,7 @@ export class Renderer {
   #obsQuality = '';
   #obsCap = true;
   #postPassIndex = -1;
+  #frameGatePass: FrameGatePass | null = null;
   #pendingHistoryReset = false;
   #frameSeq = 0;
   #lastFrameNowMs = Number.NaN;
@@ -508,6 +542,21 @@ export class Renderer {
       this.#artDials[i] =
         typeof v === 'number' && Number.isFinite(v) ? v : (ART_DIAL_DEFAULTS[i] as number);
     }
+  }
+
+  /** The season look written into the frame uniforms each frame (62). Neutral until set. */
+  get seasonLook(): Readonly<SeasonLook> {
+    return this.#seasonLook;
+  }
+
+  /**
+   * Sets the season look at the camera's place (docs/design/62-the-land-through-the-year.md):
+   * sanitised (clamped, non-finite fields neutral) and written into `frame.season` /
+   * `frame.seasonExtra` from the next frame on. `null` restores the neutral look, today's
+   * look. Allocates nothing.
+   */
+  setSeasonLook(look: Readonly<SeasonLook> | null): void {
+    sanitizeSeasonLook(look, this.#seasonLook);
   }
 
   /**
@@ -808,16 +857,34 @@ export class Renderer {
     ui.frameIndex = this.stats.frames;
     ui.cloudShadow = undefined;
     ui.artDials = this.#artDials;
+    ui.season = this.#seasonLook;
     ui.resetHistory = this.#pendingHistoryReset;
+    let sideChanged = false;
+    let activeGate: FramePassGate | null = null;
+    const gatePass = this.#frameGatePass;
+    if (ring && gatePass) {
+      try {
+        sideChanged = gatePass.gate.setOutside(gatePass.outside, this.#passes);
+        if (sideChanged) {
+          this.uniforms.resetHistory();
+          ui.resetHistory = true;
+        }
+        if (gatePass.gate.outside) activeGate = gatePass.gate;
+      } catch (e) {
+        this.#dropPass(gatePass, e, 'frameGate');
+      }
+    }
     if (ring) {
       const passes = this.#passes;
       for (let i = 0; i < passes.length; i++) {
         const p = passes[i] as FrameHookPass;
         if (!p.prepareFrameUniforms) continue;
+        if (activeGate && !activeGate.shouldEncode(p)) continue;
         try {
           p.prepareFrameUniforms(ring, this.view, this.view.timeS, this.#quality, ui);
         } catch (e) {
           this.#dropPass(p, e, 'prepareFrameUniforms');
+          activeGate = this.#frameGatePass?.gate.outside ? this.#frameGatePass.gate : null;
           i--;
         }
       }
@@ -825,7 +892,7 @@ export class Renderer {
     const data = this.uniforms.write(ui);
     const shouldResetHistory = this.#pendingHistoryReset || this.uniforms.teleported;
     this.#pendingHistoryReset = false;
-    if (shouldResetHistory) {
+    if (shouldResetHistory && !sideChanged) {
       this.#notifyResetHistory();
     }
     device.queue.writeBuffer(uniforms, 0, data.buffer, data.byteOffset, FRAME_UNIFORMS_BYTES);
@@ -888,6 +955,7 @@ export class Renderer {
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as FrameHookPass;
           if (!p.prepareShadows) continue;
+          if (activeGate && !activeGate.shouldEncode(p)) continue;
           timer.beginSegment(i);
           try {
             p.prepareShadows(ctx);
@@ -903,6 +971,7 @@ export class Renderer {
         let ranPreComposite = false;
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as RenderPass;
+          if (activeGate && !activeGate.shouldEncode(p)) continue;
           if (!ranPreComposite && p.order >= PASS_ORDER.water) {
             ranPreComposite = true;
             coalescer.flush();
@@ -911,6 +980,7 @@ export class Renderer {
             for (let j = i; j < passes.length; j++) {
               const cp = passes[j] as FrameHookPass;
               if (!cp.preparePreComposite) continue;
+              if (activeGate && !activeGate.shouldEncode(cp)) continue;
               timer.beginSegment(j);
               try {
                 cp.preparePreComposite(ctx);
@@ -959,6 +1029,7 @@ export class Renderer {
             for (let j = 0; j < passes.length; j++) {
               const pp = passes[j] as FrameHookPass;
               if (pp === p || !pp.preparePrepass) continue;
+              if (activeGate && !activeGate.shouldEncode(pp)) continue;
               timer.beginSegment(j);
               try {
                 pp.preparePrepass(ctx);
@@ -1552,10 +1623,12 @@ export class Renderer {
     }
     this.#hasResolvePass = false;
     this.#postPassIndex = -1;
+    this.#frameGatePass = null;
     for (let i = 0; i < passes.length; i++) {
       const p = passes[i] as RenderPass;
       if (p.order === PASS_ORDER.resolve) this.#hasResolvePass = true;
       if (p.order === PASS_ORDER.post) this.#postPassIndex = i;
+      if (isFrameGatePass(p)) this.#frameGatePass = p;
     }
     this.#passFrameHooks = this.#hasResolvePass ? findFrameHooks(passes) : null;
     const segments = this.#postPassIndex >= 0 ? names : [...names, 'tonemap'];
@@ -1590,6 +1663,8 @@ export class Renderer {
   }
 
   #dropPass(p: RenderPass, err: unknown, phase: string): void {
+    const droppedActiveGate =
+      this.#frameGatePass !== null && p === this.#frameGatePass && this.#frameGatePass.gate.outside;
     obs.error(err, { kind: 'render.pass', phase, pass: p.name });
     const slot = this.#mountedSlots.get(p);
     if (slot) this.#droppedSlots.add(slot);
@@ -1598,6 +1673,7 @@ export class Renderer {
     this.#mountedSlots.delete(p);
     this.#guard(p, () => p.destroy(), 'destroy');
     this.#syncSegments();
+    if (droppedActiveGate) this.resetHistory();
   }
 
   #guard(p: RenderPass, fn: () => void, phase: string): void {
@@ -1637,6 +1713,7 @@ export class Renderer {
     this.#passFrameHooks = null;
     this.#hasResolvePass = false;
     this.#postPassIndex = -1;
+    this.#frameGatePass = null;
     this.#latestGpuTotalMs = -1;
     this.#obsOutW = -1;
     this.#obsOutH = -1;

@@ -9,12 +9,14 @@ import type { RadioGroupHandle, wireRadioGroup } from '@arcward/ui';
 import type { App } from '../app.ts';
 import type { BuildingBridgeController } from '../building/boot.ts';
 import type { CraftAudioBridgeHandle } from '../craft/audio.ts';
+import { craftUiApi } from '../craft/bridge.ts';
 import type { CraftController } from '../craft/controller.ts';
 import type { CraftModelsController } from '../craft/craft-models.ts';
 import type { DiggingController } from '../digging/boot.ts';
 import type { FlightAutopilotController } from '../flight-autopilot/boot.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { WorldMarkingsController } from '../world-markings/boot.ts';
+import { reportIfStaleChunk } from './stale-chunk.ts';
 
 const NO_ACTIVE_DOC = {} as Document;
 
@@ -313,6 +315,8 @@ export interface AttachBareRootLaunchersOptions {
   readonly openSimPort?: (token: BareSimPortToken) => MessagePort | null;
   /** Feature flags already activated via `?flags=...` so clicking toggles existing UI instead of duplicating controllers. */
   readonly activeFlagNames?: ReadonlySet<string>;
+  /** Mounts bare launcher pill strips into `.aw-bottom-right` / `.aw-top-left` when explicitly requested (defaults to `false` on bare `/`). */
+  readonly injectDomUi?: boolean;
   readonly doc?: Document;
   readonly win?: Window;
   readonly loaders?: BareLauncherLoaders;
@@ -525,6 +529,8 @@ function safeObsEvent(name: string, data: Record<string, unknown>): void {
 }
 
 function safeObsError(err: unknown, data: Record<string, unknown>): void {
+  const source = typeof data.kind === 'string' ? data.kind : 'bare-launcher';
+  if (reportIfStaleChunk(err, source)) return;
   try {
     obs.error(err, data);
   } catch {
@@ -610,7 +616,8 @@ export function attachBareRootLaunchers(
     });
   };
 
-  if (doc) {
+  const injectDomUi = safeOpts.injectDomUi === true;
+  if (injectDomUi && doc) {
     acquireBareLauncherStyle(doc);
     styleAcquired = true;
   }
@@ -724,6 +731,21 @@ export function attachBareRootLaunchers(
 
     if (id === 'flight-autopilot') {
       const mode = safeLaunchOpts.autopilotMode ?? 'panel';
+      if (doc && typeof doc.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+        try {
+          const openEv = new CustomEvent('arcward:open-flight-autopilot', {
+            cancelable: true,
+            detail: { open: true, mode },
+          });
+          if (!doc.dispatchEvent(openEv)) {
+            activeAutopilotMode = mode === 'panel' ? null : mode;
+            syncAutopilotUi();
+            return true;
+          }
+        } catch {
+          // Fall through to selector / lazy loader if synthetic dispatch throws.
+        }
+      }
       if (activeFlagNames.has('flight-autopilot') && !autopilotCtrl) {
         triggerExistingSelector('.aw-fa-pill');
         activeAutopilotMode = mode === 'panel' ? null : mode;
@@ -781,6 +803,25 @@ export function attachBareRootLaunchers(
         craftBarOpen = !craftBarOpen;
         syncCraftUi();
         return true;
+      }
+      if (!loaders.loadCraft && !craftHandles) {
+        const bridgedCraft = craftUiApi(app);
+        if (typeof bridgedCraft.setCraftTier === 'function') {
+          if (requestedTier !== undefined) {
+            try {
+              bridgedCraft.setCraftTier(requestedTier);
+              currentCraftTier = requestedTier;
+            } catch (err) {
+              safeObsError(err, { kind: 'bare-launcher.action', id });
+              return false;
+            }
+          } else {
+            triggerExistingSelector('[data-panel="craft"] button');
+            craftBarOpen = !craftBarOpen;
+          }
+          syncCraftUi();
+          return true;
+        }
       }
       const wasLoaded = Boolean(craftHandles);
       if (!craftHandles) {
@@ -1291,7 +1332,7 @@ export function attachBareRootLaunchers(
     }
   }
 
-  if (!mountIntoUi() && doc && typeof MutationObserver !== 'undefined') {
+  if (injectDomUi && !mountIntoUi() && doc && typeof MutationObserver !== 'undefined') {
     const root = doc.getElementById('arcward-ui') ?? doc.body ?? doc.documentElement;
     if (root) {
       observer = new MutationObserver(() => {

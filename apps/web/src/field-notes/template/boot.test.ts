@@ -414,6 +414,83 @@ describe('Photo Mode postcard decorator (#5061)', () => {
       notes.stop();
     }
   });
+
+  it('regenerates non-persisted field notes for postcard entries via FIELD_JOURNAL_ENTRY_NOTE_EVENT (#5061)', async () => {
+    const doc = Object.assign(new EventTarget(), { querySelector: () => null });
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+    };
+    const { spec: ringSpec } = ringSpecFromName('amber-hollow', presets.small as never);
+    const localCtx = ringContext(ringSpec);
+    const view: FieldNoteView = {
+      pose: { pos: { ts0: 0, s: 250, u: 12, h: 15 }, look: { yaw: 0.5, pitch: 0.1 } },
+      timeS: 600,
+    };
+    const app = {
+      spec: ringSpec,
+      address: { ring: ringSpec.name, overrides: {}, flags: ['field-notes', 'field-journal'] },
+      readCurrentView: () => ({
+        pos: view.pose.pos,
+        look: [view.pose.look.yaw, view.pose.look.pitch] as const,
+        timeS: view.timeS,
+      }),
+      readLiveView: () => ({
+        tick: 1,
+        pos: view.pose.pos,
+        look: [view.pose.look.yaw, view.pose.look.pitch] as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const { FIELD_JOURNAL_ENTRY_NOTE_EVENT } = await import('../../journal/note-event.ts');
+    const win = Object.assign(new EventTarget(), {
+      location: { origin: 'https://arcward.app' },
+      localStorage: storage,
+    });
+    const notes = attachFieldNotes(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      mountCard: false,
+    });
+    try {
+      const expected = noteForPhoto(localCtx, view, { water: createWater(localCtx) }).note;
+      const postcardDetail = {
+        entry: {
+          id: 'p-1',
+          kind: 'postcard' as const,
+          spec: ringSpec,
+          pos: view.pose.pos,
+          look: [view.pose.look.yaw, view.pose.look.pitch] as const,
+          simTimeS: view.timeS,
+          provinceId: 0,
+          sectorCode: '000',
+          elevationM: 15,
+        },
+        text: '',
+      };
+      doc.dispatchEvent(
+        new CustomEvent(FIELD_JOURNAL_ENTRY_NOTE_EVENT, { detail: postcardDetail }),
+      );
+      expect(postcardDetail.text).toBe(expected);
+
+      // Non-postcard entries receive no field note.
+      const surveyDetail = {
+        entry: { ...postcardDetail.entry, id: 's-1', kind: 'survey' as const },
+        text: '',
+      };
+      doc.dispatchEvent(new CustomEvent(FIELD_JOURNAL_ENTRY_NOTE_EVENT, { detail: surveyDetail }));
+      expect(surveyDetail.text).toBe('');
+
+      notes.stop();
+      const afterStop = { entry: postcardDetail.entry, text: '' };
+      doc.dispatchEvent(new CustomEvent(FIELD_JOURNAL_ENTRY_NOTE_EVENT, { detail: afterStop }));
+      expect(afterStop.text).toBe('');
+    } finally {
+      notes.stop();
+    }
+  });
 });
 
 describe('wrapNote', () => {

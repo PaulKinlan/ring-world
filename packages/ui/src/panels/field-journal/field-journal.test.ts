@@ -4,10 +4,13 @@ import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
+  FIELD_JOURNAL_ROW_NOTE_EVENT,
   formatJournalDistance,
   MAX_JOURNAL_ENTRIES,
+  MAX_JOURNAL_NOTE_LEN,
   MAX_JOURNAL_TEXT_LEN,
   normalizeFieldJournalDetail,
+  sanitizeJournalNote,
   UI_JOURNAL_GLYPH_LABELS,
   UI_JOURNAL_GLYPHS,
   UI_JOURNAL_KIND_LABELS,
@@ -19,8 +22,13 @@ import {
 describe('ui/panels/field-journal types (#1109)', () => {
   it('defines distinct event names and complete closed label tables', () => {
     expect(
-      new Set([FIELD_JOURNAL_EVENT, FIELD_JOURNAL_READY_EVENT, FIELD_JOURNAL_ACTION_EVENT]).size,
-    ).toBe(3);
+      new Set([
+        FIELD_JOURNAL_EVENT,
+        FIELD_JOURNAL_READY_EVENT,
+        FIELD_JOURNAL_ACTION_EVENT,
+        FIELD_JOURNAL_ROW_NOTE_EVENT,
+      ]).size,
+    ).toBe(4);
     for (const k of UI_JOURNAL_LOG_KINDS)
       expect(UI_JOURNAL_KIND_LABELS[k].length).toBeGreaterThan(0);
     expect(UI_JOURNAL_KIND_LABELS.lap).toBe('Lap');
@@ -302,6 +310,111 @@ describe('ui/panels/field-journal types (#1109)', () => {
     expect(capped?.status?.text.length).toBe(MAX_JOURNAL_TEXT_LEN);
 
     expect(FIELD_JOURNAL_CSS).toContain('.aw-clean .aw-p-field-journal');
+    expect(FIELD_JOURNAL_CSS).toContain('.aw-journal-note');
     expect(FIELD_JOURNAL_CSS).toContain('width: min(680px, calc(100dvw - 24px));');
+
+    // Transient generated entry notes (#5061): preserves multi-sentence text up to MAX_JOURNAL_NOTE_LEN,
+    // strips control characters, ignores empty/non-string/inherited notes.
+    expect(sanitizeJournalNote(null)).toBe('');
+    expect(sanitizeJournalNote('   \u0000  ')).toBe('');
+    const longNote = `Note\u0007 ${'B'.repeat(MAX_JOURNAL_NOTE_LEN + 25)}`;
+    expect(sanitizeJournalNote(longNote).length).toBe(MAX_JOURNAL_NOTE_LEN);
+    expect(sanitizeJournalNote(longNote)).not.toContain('\u0007');
+    const noteProto = Object.assign(Object.create({ note: 'inherited note' }), {
+      id: 'p-1',
+      kind: 'postcard',
+    });
+    const normNotes = normalizeFieldJournalDetail({
+      active: true,
+      entries: [
+        noteProto,
+        { id: 'p-2', kind: 'postcard', note: '  Clear dusk\u0000 by the arch.  ' },
+      ],
+    });
+    expect(normNotes?.entries?.[0]?.note).toBeUndefined();
+    expect(normNotes?.entries?.[1]?.note).toBe('Clear dusk by the arch.');
+
+    // Panel rendering isolates throwing FIELD_JOURNAL_ROW_NOTE_EVENT dispatchers.
+    const origDoc = globalThis.document;
+    try {
+      const target = new EventTarget();
+      const mkNode = (tag: string) => {
+        const node: Record<string, unknown> = {
+          tagName: tag.toUpperCase(),
+          style: {},
+          dataset: {},
+          children: [] as unknown[],
+          className: '',
+          textContent: '',
+          hidden: false,
+          open: false,
+          setAttribute() {},
+          hasAttribute: () => false,
+          removeAttribute() {},
+          addEventListener() {},
+          append(...kids: unknown[]) {
+            (this.children as unknown[]).push(...kids);
+          },
+          replaceChildren(...kids: unknown[]) {
+            this.children = [...kids];
+          },
+          focus() {},
+          showModal() {
+            this.open = true;
+          },
+          close() {
+            this.open = false;
+          },
+        };
+        return node;
+      };
+      const stubDoc = {
+        activeElement: null,
+        body: { append() {} },
+        head: { append() {} },
+        contains: () => false,
+        getElementById: () => null,
+        createElement: (tag: string) => mkNode(tag),
+        addEventListener: target.addEventListener.bind(target),
+        removeEventListener: target.removeEventListener.bind(target),
+        dispatchEvent(ev: Event) {
+          if (ev.type === FIELD_JOURNAL_ROW_NOTE_EVENT) throw new Error('row note dispatch boom');
+          return target.dispatchEvent(ev);
+        },
+      };
+      globalThis.document = stubDoc as unknown as Document;
+      const rootEl = mkNode('section');
+      rootEl.ownerDocument = stubDoc;
+      const handle = panel.mount({
+        el: rootEl as unknown as HTMLElement,
+        api: { getOverlayMode: () => 'full' },
+      } as never);
+      expect(() =>
+        target.dispatchEvent(
+          new CustomEvent(FIELD_JOURNAL_EVENT, {
+            detail: {
+              active: true,
+              openDialog: true,
+              entries: [{ id: 'p-1', kind: 'postcard' }],
+            },
+          }),
+        ),
+      ).not.toThrow();
+      target.dispatchEvent(
+        new CustomEvent(FIELD_JOURNAL_EVENT, {
+          detail: { active: true, showTrigger: false, openDialog: false },
+        }),
+      );
+      expect(rootEl.hidden).toBe(true);
+      target.dispatchEvent(
+        new CustomEvent(FIELD_JOURNAL_EVENT, {
+          detail: { active: true, showTrigger: false, openDialog: true },
+        }),
+      );
+      expect(rootEl.hidden).toBe(false);
+      handle.destroy?.();
+    } finally {
+      globalThis.document = origDoc;
+    }
   });
 });

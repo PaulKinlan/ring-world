@@ -210,6 +210,7 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
       'habitat-lights', // settlements: nobody has decided the ring is inhabited
       'ice-halo', // duplicate of halo-sundogs
       'eclipse-corona', // sky-delighters already draws the eclipse corona
+      'cloud-virga', // disabled by default (#5223); still opt-in via ?flags=cloud-virga
       'debug-grid',
     ]) {
       expect(SCENERY_DEFAULT_FLAGS).not.toContain(f);

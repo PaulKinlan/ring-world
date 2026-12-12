@@ -7,11 +7,14 @@ import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
+  FIELD_JOURNAL_ROW_NOTE_EVENT,
   type FieldJournalActionDetail,
   type FieldJournalPanelDetail,
+  type FieldJournalRowNoteDetail,
   type FieldJournalStatus,
   formatJournalDistance,
   normalizeFieldJournalDetail,
+  sanitizeJournalNote,
   UI_JOURNAL_GLYPH_LABELS,
   UI_JOURNAL_GLYPHS,
   UI_JOURNAL_KIND_LABELS,
@@ -297,6 +300,12 @@ dialog.aw-journal-dialog::backdrop {
   color: #cbd5e1;
   font-family: var(--aw-mono, ui-monospace, monospace);
 }
+.aw-journal-note {
+  margin: 6px 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #e2e8f0;
+}
 .aw-journal-tags {
   display: flex;
   flex-wrap: wrap;
@@ -454,6 +463,7 @@ export const panel: Panel = {
     el.setAttribute('aria-label', 'Expedition Field Journal');
 
     let active = false;
+    let showTrigger = true;
     let built = false;
     let ownsStyle = false;
     let destroyed = false;
@@ -500,8 +510,15 @@ export const panel: Panel = {
       }
     }
 
+    function syncPanelVisibility(): void {
+      if (openBtn) openBtn.hidden = !showTrigger;
+      const dialogOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute?.('open')));
+      el.hidden = !active || (!showTrigger && !dialogOpen);
+    }
+
     function openDialog(): void {
       if (destroyed || !dialog || dialog.open) return;
+      el.hidden = false;
       const ae = doc.activeElement;
       returnFocusEl = isFocusableElement(ae) ? ae : openBtn;
       try {
@@ -534,15 +551,17 @@ export const panel: Panel = {
       if (!destroyed) {
         if (isFocusableElement(returnFocusEl) && doc.contains(returnFocusEl)) {
           returnFocusEl.focus();
-        } else if (typeof openBtn?.focus === 'function') {
+        } else if (showTrigger && typeof openBtn?.focus === 'function') {
           openBtn.focus();
         }
       }
       returnFocusEl = null;
+      syncPanelVisibility();
     }
     function closeDialog(): void {
       if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
         returnFocusEl = null;
+        syncPanelVisibility();
         return;
       }
       closingProgrammatically = true;
@@ -671,6 +690,27 @@ export const panel: Panel = {
         meta.textContent = `${entry.addressLabel} · ${elevM} m${distPart}`;
         head.append(badge, meta);
         li.append(head);
+
+        let noteText = entry.note ?? '';
+        if (noteText.length === 0) {
+          const rowNoteDetail: FieldJournalRowNoteDetail = { entry, text: '' };
+          try {
+            doc.dispatchEvent(
+              new CustomEvent<FieldJournalRowNoteDetail>(FIELD_JOURNAL_ROW_NOTE_EVENT, {
+                detail: rowNoteDetail,
+              }),
+            );
+          } catch {
+            // Isolate row-note listener failures from journal card rendering.
+          }
+          noteText = sanitizeJournalNote(rowNoteDetail.text);
+        }
+        if (noteText.length > 0) {
+          const noteEl = doc.createElement('p');
+          noteEl.className = 'aw-journal-note';
+          noteEl.textContent = noteText;
+          li.append(noteEl);
+        }
 
         if (entry.tags.length > 0 || entry.glyph !== null) {
           const tagsWrap = doc.createElement('div');
@@ -989,9 +1029,10 @@ export const panel: Panel = {
     function applyDetail(detail: FieldJournalPanelDetail): void {
       if (destroyed) return;
       active = Boolean(detail.active);
-      el.hidden = !active;
+      if (detail.showTrigger !== undefined) showTrigger = detail.showTrigger;
       if (!active) {
         closeDialog();
+        syncPanelVisibility();
         return;
       }
 
@@ -1010,6 +1051,7 @@ export const panel: Panel = {
       } else if (dialog?.open) {
         renderDialogBody();
       }
+      syncPanelVisibility();
     }
 
     const onEvent = (ev: Event): void => {

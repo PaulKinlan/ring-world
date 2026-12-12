@@ -120,6 +120,8 @@ export {
   vramTrackerFor,
 } from './device/vram.ts';
 export { NEAR_M } from './frame/camera.ts';
+// HDR output (42-hdr-sky): the canvas that can switch range, and the by-eye test pattern.
+export { CanvasOutput } from './frame/output.ts';
 export {
   CLOSED_CYLINDER_AUTO_FLAGS,
   enabledLazyPasses,
@@ -148,7 +150,15 @@ export { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from './frame/targets.ts';
 export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
+export { type GroveChange, GroveStore, renderGroves } from './groves/index.ts';
+export { HdrTestPattern } from './hdr/test-pattern.ts';
 export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';
+export {
+  decodeHullPatchRelief,
+  encodeHullPatchRelief,
+  isValidHullSurfacePatch,
+  packHullPatchTexelsInto,
+} from './hull/patch.ts';
 export {
   HULL_OUTSIDE_ATMOSPHERE_PASSES,
   HULL_OUTSIDE_KEEP_PASSES,
@@ -165,11 +175,16 @@ export {
 export {
   HULL_GPU_BUDGET_MS,
   HULL_PASS_ORDER,
+  HULL_PATCH_MAX_SIZE,
+  HULL_PATCH_MIN_SIZE,
+  HULL_PATCH_RELIEF_MAX_M,
+  HULL_PATCH_RELIEF_MIN_M,
   HULL_WALK_FLAG,
   type HullCameraBasis,
   type HullHatchInput,
   type HullPassStats,
   type HullRayHit,
+  type HullSurfacePatch,
   type HullView,
 } from './hull/types.ts';
 export {
@@ -240,13 +255,31 @@ export {
   type RimWallPlumesSkipReason,
 } from './rim-wall-plumes/types.ts';
 export {
+  SEASON_DRY_MAX,
+  SEASON_LOOK_WGSL,
+  SEASON_LUMA,
+  SEASON_SNOW_SLOPE_EDGES,
+  SEASON_SNOW_UP_EDGES,
+  SEASON_STRAW,
+  seasonBloomCpu,
+  seasonDryTintCpu,
+  seasonLeafCpu,
+  seasonPhaseCpu,
+  seasonSnowLineMCpu,
+  seasonSnowOnFlatCpu,
+  seasonTurnTintCpu,
+} from './season-look/index.ts';
+export {
   blendEcologySeasonState,
+  blendSeasonLook,
   blendWeatherSeasonSample,
   createSetterChannel,
   type EcologySeasonTarget,
   ecologySeasonChannel,
+  type SeasonLookTarget,
   type SetterChannel,
   type SetterChannelOptions,
+  seasonLookChannel,
   type WeatherSeasonTarget,
   weatherSeasonChannel,
 } from './season-preview/channel.ts';
