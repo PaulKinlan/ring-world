@@ -40,7 +40,7 @@ export interface BrowserParallelism {
   readonly reason: BrowserParallelismReason;
 }
 
-function ownEnvString(
+export function ownEnvString(
   env: Readonly<Record<string, string | undefined>> | null | undefined,
   key: string,
 ): string {

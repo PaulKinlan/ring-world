@@ -8,6 +8,8 @@ export {
   CI_BROWSER_MAX_WORKERS,
   defaultBrowserMaxWorkers,
   ISOLATION_HEADERS,
+  type NodeTestOptions,
+  nodeTest,
   resolveBrowserWsEndpoint,
   TEST_TIMEOUT_MS,
   webgpuLaunchArgs,
@@ -33,6 +35,15 @@ export {
   MAX_BROWSER_SLOTS,
   type SlotLease,
 } from './browser-slots.ts';
+export {
+  CI_NODE_MAX_WORKERS,
+  DEFAULT_NODE_MAX_WORKERS,
+  NODE_WORKERS_ENV,
+  type NodeParallelism,
+  type NodeParallelismOptions,
+  type NodeParallelismReason,
+  resolveNodeParallelism,
+} from './node-parallelism.ts';
 export {
   acquireProcessBrowserSlot,
   BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS,
