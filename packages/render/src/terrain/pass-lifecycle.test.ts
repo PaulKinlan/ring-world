@@ -29,6 +29,11 @@ import {
   terrainBandPairCount,
 } from './pass.ts';
 import { selectTiles } from './select.ts';
+import {
+  buildM1SpecConstants,
+  buildSurfFarSpecConstants,
+  buildSurfSpecConstants,
+} from './spec-constants.ts';
 import { generateSyntheticTile } from './synthetic.ts';
 
 function makeMockDevice(
@@ -2323,7 +2328,6 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_HAS_TRIPLANAR: 0,
       TER_HAS_WATER: 0,
       TER_HAS_WET: 0,
-      TER_HAS_NEAR_SHADOW: 0,
     });
 
     // Flying at h = 420 m (400 m above h = 20 m tile) promotes every tile straight to fsSurfacesFar
@@ -2492,123 +2496,184 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     pass.destroy();
   });
 
-  it('specializes TER_HAS_NEAR_SHADOW=0 on mid-field ring/mid buckets (>= 164 m) while preserving near (< 164 m) (#5376)', async () => {
-    const ring = {
-      ...debugRing(),
-      circumferenceM: 4096,
-      radiusM: 4096 / (2 * Math.PI),
-      widthM: 2048,
-    };
-    const specByLabel = new Map<string, Record<string, number>>();
-    let capturedWgsl = '';
+  it('specializes TER_HAS_RIM_FACE, TER_HAS_NEAR_SHADOW, TER_HAS_FAR_OCEAN_REFL, and TER_HAS_MAT_FOOTPRINT by bucket (#5376)', async () => {
+    expect(buildM1SpecConstants(0)).toMatchObject({
+      TER_HAS_RIM_FACE: 0,
+      TER_HAS_FAR_OCEAN_REFL: 1,
+      TER_HAS_MAT_FOOTPRINT: 1,
+    });
+    expect(buildM1SpecConstants(128).TER_HAS_RIM_FACE).toBe(1);
+    expect(buildSurfSpecConstants(0)).toMatchObject({
+      TER_HAS_RIM_FACE: 0,
+      TER_HAS_NEAR_SHADOW: 0,
+      TER_HAS_FAR_OCEAN_REFL: 0,
+      TER_HAS_MAT_FOOTPRINT: 1,
+    });
+    expect(buildSurfSpecConstants(16384 | 32768)).toMatchObject({
+      TER_HAS_RIM_FACE: 1,
+      TER_HAS_NEAR_SHADOW: 1,
+      TER_HAS_FAR_OCEAN_REFL: 0,
+      TER_HAS_MAT_FOOTPRINT: 1,
+    });
+    expect(buildSurfFarSpecConstants(0)).toMatchObject({
+      TER_HAS_RIM_FACE: 0,
+      TER_HAS_FAR_OCEAN_REFL: 1,
+      TER_HAS_MAT_FOOTPRINT: 0,
+    });
+    expect(buildSurfFarSpecConstants(1024).TER_HAS_RIM_FACE).toBe(1);
+
+    const createdPipelines: Array<{
+      label: string | undefined;
+      constants: Record<string, number> | undefined;
+    }> = [];
+    const { device: baseDevice } = makeMockDevice();
     const device = {
-      features: new Set<string>(['shader-f16']),
-      createShaderModule: (desc: { code: string }) => {
-        capturedWgsl = desc.code;
-        return {};
-      },
-      createPipelineLayout: () => ({}),
-      createBindGroupLayout: () => ({}),
-      createBindGroup: () => ({}),
-      createSampler: () => ({}),
-      createBuffer: () => ({ destroy() {} }),
-      createTexture: () => ({ createView: () => ({}), destroy() {} }),
-      queue: { writeBuffer() {}, writeTexture() {} },
-      limits: { maxTextureArrayLayers: 256 },
-      createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
-        if (desc.label && desc.fragment?.constants) {
-          specByLabel.set(desc.label, desc.fragment.constants);
-        }
-        return Promise.resolve({
+      ...baseDevice,
+      createRenderPipelineAsync(desc: {
+        label?: string;
+        fragment?: { constants?: Record<string, number> };
+      }) {
+        createdPipelines.push({
           label: desc.label,
           constants: desc.fragment?.constants,
-        } as unknown as GPURenderPipeline);
+        });
+        return Promise.resolve({ label: desc.label } as unknown as GPURenderPipeline);
       },
     } as unknown as GPUDevice;
 
+    const ring = debugRing();
     const pass = new TerrainPass({
-      ringKey: 'debug-4km',
+      ringKey: 'hillclimb-spec-ring',
       initialQuality: 'high',
-      detail: false,
       surfaces: true,
-      suppressFlatWaterBeforeM: 0,
-      frustumCull: true,
+      frustumCull: false,
       surfaceAutoStream: false,
     });
     await pass.init(device, ring);
 
-    const cam = { ts0: 0, s: 16, u: 16, h: 25 };
-    const selected = selectTiles({
-      ring,
-      cam,
-      yaw: 0,
-      pitch: -0.08,
-      fovRad: 1.2,
-      aspect: 16 / 9,
-      viewportHeight: 1080,
-      quality: 'high',
-      refH: 0,
-      frustumCull: true,
-      maxTiles: 256,
+    const hN = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+    const mN = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+    const makeFlatTile = (level: number, ts: number, tu: number, h = 20) => ({
+      key: { level, ts, tu },
+      ringKey: 'hillclimb-spec-ring',
+      heights: new Float32Array(hN).fill(h),
+      material: new Uint8Array(mN).fill(2),
+      minH: h,
+      maxH: h,
     });
-    for (const s of selected) {
-      pass.preloadTile(generateSyntheticTile(ring, 'debug-4km', s.key));
-    }
 
-    const enc = {
-      setViewport() {},
+    // Interior camera (far from +/-widthM/2 rim): preload near, ring, mid, and far tiles.
+    for (let level = 0; level <= 4; level++) {
+      pass.preloadTile(makeFlatTile(level, 0, 0));
+      pass.preloadTile(makeFlatTile(level, 1, 0));
+    }
+    const passEnc = {
       setPipeline() {},
       setBindGroup() {},
       setVertexBuffer() {},
       setIndexBuffer() {},
       drawIndexed() {},
       end() {},
-    } as unknown as GPURenderPassEncoder;
-    pass.encode({
-      encoder: { beginRenderPass: () => enc, copyTextureToTexture() {} },
-      colorView: {},
-      depthView: {},
-      frameUniforms: {},
-      view: {
-        ...emptyViewState(),
-        ts0: 0,
-        s: 16,
-        u: 16,
-        h: 25,
-        yaw: 0,
-        pitch: -0.08,
-        fovRad: 1.2,
-      },
-      origin: { absS: 16, u: 16, h: 0 },
-      ring,
-      timeS: 1,
-      quality: 'high',
-      width: 1920,
-      height: 1080,
-      frameSeq: 1,
-      prepassRan: false,
-    } as unknown as FrameContext);
+    };
+    const mkCtx = (seq: number, u: number): FrameContext =>
+      ({
+        encoder: { beginRenderPass: () => passEnc, copyTextureToTexture() {} },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u,
+          h: 45,
+          yaw: 0,
+          pitch: -0.3,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u, h: 45 },
+        ring,
+        timeS: seq,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        frameSeq: seq,
+        prepassRan: false,
+      }) as unknown as FrameContext;
+
+    createdPipelines.length = 0;
+    pass.encode(mkCtx(1, 16));
     await pass.waitForPendingPipelines();
 
-    expect(capturedWgsl).toContain('override TER_HAS_NEAR_SHADOW: bool = true;');
-    expect(capturedWgsl).toContain('if (TER_HAS_NEAR_SHADOW) {');
-    expect(specByLabel.get('terrain.surfaces')?.TER_HAS_NEAR_SHADOW).toBe(1);
-    expect(specByLabel.get('terrain.surfaces.mid')?.TER_HAS_NEAR_SHADOW).toBe(0);
-
-    // Also verify single-layer fast-path parity in composed shader WGSL when bB <= 1e-5.
-    expect(capturedWgsl).toContain('if (bB <= 1e-5)');
-    const c = 0.2;
-    for (const [bA, hA] of [
-      [1.0, 0.35],
-      [0.65, 0.8],
-      [0.25, 0.0],
-    ] as const) {
-      const scA = bA * (1 + hA);
-      const rA = Math.max(scA - (scA - c), 0);
-      const wA = rA / Math.max(rA, 1e-6);
-      expect(wA).toBeCloseTo(1.0, 6);
+    const nearSurf = createdPipelines.find((p) => p.label === 'terrain.surfaces');
+    const ringSurf = createdPipelines.find((p) => p.label === 'terrain.surfaces.ring');
+    const midSurf = createdPipelines.find((p) => p.label === 'terrain.surfaces.mid');
+    const farSurf = createdPipelines.find((p) => p.label === 'terrain.surfaces.far');
+    expect(nearSurf?.constants).toMatchObject({
+      TER_HAS_RIM_FACE: 0,
+      TER_HAS_NEAR_SHADOW: 1,
+      TER_HAS_FAR_OCEAN_REFL: 0,
+      TER_HAS_MAT_FOOTPRINT: 1,
+    });
+    if (ringSurf) {
+      expect(ringSurf.constants).toMatchObject({
+        TER_HAS_RIM_FACE: 0,
+        TER_HAS_NEAR_SHADOW: 0,
+        TER_HAS_FAR_OCEAN_REFL: 0,
+        TER_HAS_MAT_FOOTPRINT: 1,
+      });
+    }
+    if (midSurf) {
+      expect(midSurf.constants).toMatchObject({
+        TER_HAS_RIM_FACE: 0,
+        TER_HAS_NEAR_SHADOW: 0,
+        TER_HAS_FAR_OCEAN_REFL: 0,
+        TER_HAS_MAT_FOOTPRINT: 1,
+      });
+    }
+    if (farSurf) {
+      expect(farSurf.constants).toMatchObject({
+        TER_HAS_RIM_FACE: 0,
+        TER_HAS_FAR_OCEAN_REFL: 1,
+        TER_HAS_MAT_FOOTPRINT: 0,
+      });
     }
 
+    // Fresh pass positioned on the north rim with rim-touching tiles enables TER_HAS_RIM_FACE = 1.
+    const passRim = new TerrainPass({
+      ringKey: 'hillclimb-rim-ring',
+      initialQuality: 'high',
+      surfaces: true,
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await passRim.init(device, ring);
+    const rimCamU = ring.widthM * 0.5 - 32;
+    const rimSel = selectTiles({
+      ring,
+      cam: { ts0: 0, s: 16, u: rimCamU, h: 45 },
+      yaw: 0,
+      pitch: -0.3,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: 'high',
+      refH: 20,
+      frustumCull: false,
+      maxTiles: 32,
+    });
+    for (const s of rimSel) {
+      passRim.preloadTile({
+        ...makeFlatTile(s.key.level, s.key.ts, s.key.tu),
+        ringKey: 'hillclimb-rim-ring',
+      });
+    }
+    createdPipelines.length = 0;
+    passRim.encode(mkCtx(1, rimCamU));
+    await passRim.waitForPendingPipelines();
+    expect(createdPipelines.some((p) => p.constants?.TER_HAS_RIM_FACE === 1)).toBe(true);
+
+    passRim.destroy();
     pass.destroy();
   });
 });

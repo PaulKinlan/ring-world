@@ -174,6 +174,8 @@ const SURFACES_FAR_MIN_RADIUS_M = 374;
 const SURFACES_FAR_MIN_RADIUS_SQ = SURFACES_FAR_MIN_RADIUS_M * SURFACES_FAR_MIN_RADIUS_M;
 /** Aggregated bucket snow flag (either snow/ice texel or maxH above snowLine - 90 m). */
 const TILE_BAND_FLAG_SNOW = 1 << 6;
+/** Aggregated bucket rim-edge flag (tile touches +/-widthM/2 rim skirt). */
+const TILE_BAND_FLAG_RIM_EDGE = 1 << 7;
 /** Draw partition buckets ordered contiguous by Prepass band (< 226 vs >= 226) and Color band + slope. */
 const BUCKET_COUNT = 8;
 const BUCKET_PRE_NEAR_FLAT = 0;
@@ -257,10 +259,18 @@ const TERRAIN_NORMAL_HOOKED = [
   '        roughness = mix(roughness, tf(0.16), surfWetShore * tf(0.90));',
   '      }',
   '    } else {',
-  '      N = vec3<f32>(localN.x * cosTheta - localN.z * sinTheta, localN.y, localN.x * sinTheta + localN.z * cosTheta);',
+  '      N = vec3<f32>(',
+  '        localN.x * cosTheta - localN.z * sinTheta,',
+  '        localN.y,',
+  '        localN.x * sinTheta + localN.z * cosTheta,',
+  '      );',
   '    }',
   '  } else {',
-  '    N = vec3<f32>(localN.x * cosTheta - localN.z * sinTheta, localN.y, localN.x * sinTheta + localN.z * cosTheta);',
+  '    N = vec3<f32>(',
+  '      localN.x * cosTheta - localN.z * sinTheta,',
+  '      localN.y,',
+  '      localN.x * sinTheta + localN.z * cosTheta,',
+  '    );',
   '  }',
 ].join('\n');
 const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
@@ -300,10 +310,18 @@ const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
   '        roughness = mix(roughness, tf(0.16), surfWetShore * tf(0.90));',
   '      }',
   '    } else {',
-  '      N = vec3<f32>(localN.x * cosTheta - localN.z * sinTheta, localN.y, localN.x * sinTheta + localN.z * cosTheta);',
+  '      N = vec3<f32>(',
+  '        localN.x * cosTheta - localN.z * sinTheta,',
+  '        localN.y,',
+  '        localN.x * sinTheta + localN.z * cosTheta,',
+  '      );',
   '    }',
   '  } else {',
-  '    N = vec3<f32>(localN.x * cosTheta - localN.z * sinTheta, localN.y, localN.x * sinTheta + localN.z * cosTheta);',
+  '    N = vec3<f32>(',
+  '      localN.x * cosTheta - localN.z * sinTheta,',
+  '      localN.y,',
+  '      localN.x * sinTheta + localN.z * cosTheta,',
+  '    );',
   '  }',
 ].join('\n');
 const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
@@ -2206,18 +2224,20 @@ export class TerrainPass implements RenderPass {
         (nearSnow ? 16 : 0) |
         (nearWet ? 32 : 0) |
         256 | // TER_HAS_FINE (< 164 m 3D)
-        16384 | // TER_HAS_NEAR_SHADOW (< 164 m 3D; ring/mid >= 164 m safely use 1-tap shadowAtFar)
+        32768 | // TER_HAS_NEAR_SHADOW (< 164 m 3D; ring/mid >= 164 m use shadowAtFar)
         max2Bit |
         cutoutSurfBit |
         digCutoutSurfBit |
         equalSurfBit;
       const flatNearWaterBit = (flatNearFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
       const steepNearWaterBit = (steepNearFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+      const nearFlatRim = (flatNearFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+      const nearSteepRim = (steepNearFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
       const nearFlatPipe = nearFlatActive
         ? this.#resolveSpecializedPipeline(
             this.#specSurf,
             this.#specSurfPending,
-            nearBaseKey | flatNearWaterBit,
+            nearBaseKey | flatNearWaterBit | nearFlatRim,
             surfFallback,
             useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
             'fs',
@@ -2232,7 +2252,7 @@ export class TerrainPass implements RenderPass {
         ? this.#resolveSpecializedPipeline(
             this.#specSurf,
             this.#specSurfPending,
-            nearBaseKey | 64 | 128 | steepNearWaterBit, // TER_HAS_TRIPLANAR | TER_HAS_GEOLOGY
+            nearBaseKey | 64 | 128 | steepNearWaterBit | nearSteepRim, // TER_HAS_TRIPLANAR | TER_HAS_GEOLOGY
             surfFallback,
             useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
             'fs',
@@ -2273,11 +2293,13 @@ export class TerrainPass implements RenderPass {
           equalSurfBit;
         const ringFlatWaterBit = (ringFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
         const ringSteepWaterBit = (ringSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+        const ringFlatRim = (ringFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+        const ringSteepRim = (ringSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
         bucketPipes[BUCKET_RING_NEAR_FLAT] = ringNearFlatActive
           ? this.#resolveSpecializedPipeline(
               this.#specSurf,
               this.#specSurfPending,
-              ringBaseKey | ringFlatWaterBit,
+              ringBaseKey | ringFlatWaterBit | ringFlatRim,
               surfFallback,
               useEqual ? 'terrain.surfaces.ring.equal' : 'terrain.surfaces.ring',
               'fs',
@@ -2292,7 +2314,7 @@ export class TerrainPass implements RenderPass {
           ? this.#resolveSpecializedPipeline(
               this.#specSurf,
               this.#specSurfPending,
-              ringBaseKey | 128 | ringSteepWaterBit, // TER_HAS_GEOLOGY
+              ringBaseKey | 128 | ringSteepWaterBit | ringSteepRim, // TER_HAS_GEOLOGY
               surfFallback,
               useEqual ? 'terrain.surfaces.ring.equal' : 'terrain.surfaces.ring',
               'fs',
@@ -2333,11 +2355,13 @@ export class TerrainPass implements RenderPass {
           equalSurfBit;
         const midFlatWaterBit = (midFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
         const midSteepWaterBit = (midSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+        const midFlatRim = (midFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+        const midSteepRim = (midSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
         bucketPipes[BUCKET_MID_FLAT] = midFlatActive
           ? this.#resolveSpecializedPipeline(
               this.#specSurf,
               this.#specSurfPending,
-              midBaseKey | midFlatWaterBit,
+              midBaseKey | midFlatWaterBit | midFlatRim,
               surfFallback,
               useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
               'fs',
@@ -2352,7 +2376,7 @@ export class TerrainPass implements RenderPass {
           ? this.#resolveSpecializedPipeline(
               this.#specSurf,
               this.#specSurfPending,
-              midBaseKey | 128 | midSteepWaterBit, // TER_HAS_GEOLOGY
+              midBaseKey | 128 | midSteepWaterBit | midSteepRim, // TER_HAS_GEOLOGY
               surfFallback,
               useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
               'fs',
@@ -2391,11 +2415,13 @@ export class TerrainPass implements RenderPass {
           equalFarBit;
         const farFlatWaterBit = (farFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
         const farSteepWaterBit = (farSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
+        const farFlatRim = (farFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0;
+        const farSteepRim = (farSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0;
         bucketPipes[BUCKET_FAR_FLAT] = farFlatActive
           ? this.#resolveSpecializedPipeline(
               this.#specSurfFar,
               this.#specSurfFarPending,
-              farBaseKey | farFlatWaterBit,
+              farBaseKey | farFlatWaterBit | farFlatRim,
               farFallback,
               useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
               'fsSurfacesFar',
@@ -2410,7 +2436,7 @@ export class TerrainPass implements RenderPass {
           ? this.#resolveSpecializedPipeline(
               this.#specSurfFar,
               this.#specSurfFarPending,
-              farBaseKey | 16 | farSteepWaterBit, // TER_HAS_GEOLOGY
+              farBaseKey | 16 | farSteepWaterBit | farSteepRim, // TER_HAS_GEOLOGY
               farFallback,
               useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
               'fsSurfacesFar',
@@ -2434,6 +2460,7 @@ export class TerrainPass implements RenderPass {
         allFlags |= this.#bucketMetaFlags[b] ?? 0;
       }
       const m1Water = (allFlags & TILE_LAYER_FLAG_WATER) !== 0;
+      const m1Rim = (allFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0;
       const m1Key =
         (hasAo ? 1 : 0) |
         (hasDetail ? 2 : 0) |
@@ -2441,7 +2468,8 @@ export class TerrainPass implements RenderPass {
         (hasCutout ? 8 : 0) |
         (useEqual ? 16 : 0) |
         (m1Water ? 32 : 0) |
-        (hasDigCutout ? 64 : 0);
+        (hasDigCutout ? 64 : 0) |
+        (m1Rim ? 128 : 0);
       activePipeline = this.#resolveSpecializedPipeline(
         this.#specM1,
         this.#specM1Pending,
@@ -2796,6 +2824,9 @@ export class TerrainPass implements RenderPass {
     const seasonLyingSnow = hasSeasonLyingSnow(this.#seasonLook);
 
     const invTwoR = 0.5 / Math.max(1000, ctx.ring.radiusM);
+    const halfWidthM = ctx.ring.widthM * 0.5;
+    const southRimRel = -halfWidthM - cam.u;
+    const northRimRel = halfWidthM - cam.u;
 
     for (let i = 0; i < drawCount; i++) {
       const d = sorted[i] as ResolvedDrawTile;
@@ -2832,6 +2863,9 @@ export class TerrainPass implements RenderPass {
       }
       if (seasonLyingSnow || (flags & TILE_LAYER_FLAG_SNOW_MAT) !== 0 || maxH > snowAltThresholdM) {
         flags |= TILE_BAND_FLAG_SNOW;
+      }
+      if (duCam1 >= northRimRel - 1 || duCam0 <= southRimRel + 1) {
+        flags |= TILE_BAND_FLAG_RIM_EDGE;
       }
 
       // Conservative 3D lower bound when the camera flies above a curved cylinder tile so elevated
