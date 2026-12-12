@@ -15,7 +15,7 @@
 //   below the local water surface. Zero per-frame heap allocations in steady state.
 import { type WaterLook, waterLookFor } from '@arcward/content';
 import {
-  FRAME_UNIFORMS_WGSL,
+  createSeasonLook,
   type FrameContext,
   floorMod,
   PASS_ORDER,
@@ -26,12 +26,15 @@ import {
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  type SeasonLook,
+  sanitizeSeasonLook,
   TILE_BASE_M,
   TILE_LEVELS,
   TILE_QUADS,
   type TileData,
   type TileKey,
   tileEdgeM,
+  type ViewState,
 } from '@arcward/core';
 import { NEAR_M } from '../frame/camera.ts';
 import {
@@ -42,21 +45,27 @@ import {
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { deltaAlong, ringFraction } from '../frame/view.ts';
-import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
-import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   buildTerrainCoarseIndices,
   buildTerrainGridMesh,
   GRID_VERTEX_STRIDE_BYTES,
 } from '../terrain/mesh.ts';
-import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   DEFAULT_FLOW_CYCLE_S,
   DEFAULT_FLOW_STRENGTH_M,
   isWaterSpanStrictlyInOneillWindow,
   packWaterLook,
 } from './math.ts';
+import {
+  drawWaterLitMesh,
+  emptyBindGroupSlot,
+  safeDestroy,
+  UNDERWATER_FOG_WGSL,
+  WATER_SHADER_F16_WGSL,
+  WATER_SHADER_WGSL,
+  type WaterBindGroupSlot,
+} from './shaders.ts';
 import { createFallbackSkyArchProbe } from './synthetic.ts';
 import {
   createWaterRippleTexture,
@@ -67,7 +76,8 @@ import {
   WATER_SAMPLE_COUNT,
   waterCacheCapacity,
 } from './tiles.ts';
-import waterBodyWgsl from './water.wgsl?raw';
+
+export { WATER_SHADER_F16_WGSL, WATER_SHADER_WGSL };
 
 /** Tunable whitewater rapids & waterfall plunge-pool foam controls (#325). */
 export interface RapidsTuning {
@@ -109,8 +119,9 @@ const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const WATER_PARAMS_FLOATS = 32; // 8 * vec4<f32> = 128 bytes
 const WATER_PARAMS_BYTES = WATER_PARAMS_FLOATS * 4;
 const UNDERWATER_PARAMS_BYTES = 48; // 3 * vec4<f32>
-const WATER_LIT_VARIANTS = 256; // 8 boolean override bits (hero, emissive, sceneCopy, refl, canFly, hasMicro, hasOneill, hasFarFade)
-const WATER_PREPASS_VARIANTS = 32; // 5 boolean override bits (canFly, hasMicro, hasOneill, hasFarFade, noDiscard)
+const WATER_LIT_VARIANTS = 512; // 9 boolean override bits (hasIce, hero, emissive, sceneCopy, refl, canFly, hasMicro, hasOneill, hasFarFade)
+const WATER_PREPASS_VARIANTS = 64; // 6 boolean override bits (hasIce, canFly, hasMicro, hasOneill, hasFarFade, noDiscard)
+const WATER_ICE_SNOW_LO = 0.35;
 /** Camera clearance <= 38 m guarantees `camAboveWater <= 40 m` (`flyFactor === 0.0` bit-exact). */
 const WATER_GROUND_FLY_THRESHOLD_M = 38;
 /** Minimum 3D distance above which `distM >= 110 m` on every drawn pixel (`W_HAS_MICRO = false`). */
@@ -150,58 +161,6 @@ export function waterOneillBandPairCount(ring: RingSpec | null | undefined): num
   }
   return 0;
 }
-
-export const WATER_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  SEASON_LOOK_WGSL,
-  OCTAHEDRAL_WGSL,
-  REFLECTION_AT_WGSL,
-  waterBodyWgsl,
-);
-
-export const WATER_SHADER_F16_WGSL = `enable f16;\n${WATER_SHADER_WGSL.replace(
-  'alias wf16 = f32;\nalias wvec2 = vec2<f32>;\nalias wvec3 = vec3<f32>;\nalias wvec4 = vec4<f32>;',
-  'alias wf16 = f16;\nalias wvec2 = vec2<f16>;\nalias wvec3 = vec3<f16>;\nalias wvec4 = vec4<f16>;',
-)}`;
-
-const UNDERWATER_FOG_WGSL = /* wgsl */ `
-struct UnderwaterParams {
-  // xyz: absorptionPerM, w: submersionDepthM
-  absorptionAndDepth: vec4<f32>,
-  // xyz: deep underwater scatter tint (linear), w: nearM
-  tintAndNear: vec4<f32>,
-  // xyz: emissiveRGB, w: sunVis (0..1)
-  emissiveAndSun: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> uw: UnderwaterParams;
-@group(0) @binding(1) var depthTex: texture_depth_2d;
-
-@vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-  let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
-  let y = f32(i & 2u) * 2.0 - 1.0;
-  return vec4<f32>(x, y, 0.0, 1.0);
-}
-
-@fragment
-fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let dims = vec2<i32>(textureDimensions(depthTex));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(pos.xy), vec2<i32>(0), max(vec2<i32>(0), dims - vec2<i32>(1)));
-  let rawD = textureLoad(depthTex, px, 0);
-  let distM = select(120.0, min(120.0, uw.tintAndNear.w / max(rawD, 1e-6)), rawD > 0.0);
-  let meanAbs = max(0.08, (uw.absorptionAndDepth.x + uw.absorptionAndDepth.y + uw.absorptionAndDepth.z) * 0.42);
-  let depthAtten = exp(-uw.absorptionAndDepth.w * 0.09);
-  let fog = 1.0 - exp(-distM * meanAbs);
-  let lightGain = (0.18 + 0.82 * uw.emissiveAndSun.w) * depthAtten;
-  let col = uw.tintAndNear.xyz * lightGain + uw.emissiveAndSun.xyz * 0.85;
-  let alpha = clamp(0.18 + fog * 0.80, 0.0, 0.96);
-  return vec4<f32>(col, alpha);
-}
-`;
 
 export interface WaterFrameContext extends HifiFrameContext {
   /** Optional explicit octahedral sky-and-arch probe (overrides `ReflectionsPass.probeView`). */
@@ -258,37 +217,6 @@ function findTerrainTileSource(
 
 const OCCLUSION_RAY_FRACTIONS = [0.15, 0.22, 0.3, 0.4, 0.52, 0.65, 0.8] as const;
 
-interface WaterBindGroupSlot {
-  group: GPUBindGroup | null;
-  uniforms: GPUBuffer | null;
-  bed: GPUTextureView | null;
-  meta: GPUTextureView | null;
-  sceneCopy: GPUTextureView | null;
-  reflection: GPUTextureView | null;
-  probe: GPUTextureView | null;
-}
-
-function safeDestroy(resource: { destroy(): void } | null): void {
-  if (!resource) return;
-  try {
-    resource.destroy();
-  } catch {
-    // Ignore lost-device destroy errors so remaining handles still clear.
-  }
-}
-
-function emptyBindGroupSlot(): WaterBindGroupSlot {
-  return {
-    group: null,
-    uniforms: null,
-    bed: null,
-    meta: null,
-    sceneCopy: null,
-    reflection: null,
-    probe: null,
-  };
-}
-
 export interface WaterPassOptions {
   /** Initial look preset (defaults to shipped `@arcward/content` `'default'`). */
   look?: WaterLook;
@@ -323,6 +251,8 @@ export class WaterPass implements RenderPass {
   readonly prepassKind: PrepassKind = 'waterSurface';
 
   #look: WaterLook;
+  readonly #seasonLook = createSeasonLook();
+  #hasExplicitSeason = false;
   #quality: Quality;
   #windWaveGain: number;
   #reducedMotion: boolean;
@@ -544,6 +474,30 @@ export class WaterPass implements RenderPass {
     this.#look = look;
   }
 
+  /** Synchronizes CPU-side SeasonLook with Renderer so non-winter frames compile with W_HAS_ICE=0. */
+  prepareFrameUniforms(
+    _ring: RingSpec,
+    _view: Readonly<ViewState>,
+    _timeS: number,
+    _quality: Quality,
+    inputs: { readonly season?: Readonly<SeasonLook> },
+  ): void {
+    if (inputs.season !== undefined) {
+      sanitizeSeasonLook(inputs.season, this.#seasonLook);
+      this.#hasExplicitSeason = true;
+    }
+  }
+
+  /** Updates CPU-side SeasonLook directly; null restores neutral. */
+  setSeasonLook(look: Readonly<SeasonLook> | null): void {
+    sanitizeSeasonLook(look, this.#seasonLook);
+    this.#hasExplicitSeason = true;
+  }
+
+  #hasIceNow(): boolean {
+    return !this.#hasExplicitSeason || this.#seasonLook.snow > WATER_ICE_SNOW_LO;
+  }
+
   setWindWaveGain(gain: number): void {
     if (Number.isFinite(gain)) this.#windWaveGain = Math.max(0, gain);
   }
@@ -721,6 +675,7 @@ export class WaterPass implements RenderPass {
     const initIsHero = QUALITY_LEVEL_OF[this.#quality] === 'hero';
     const initHasEmissive = this.#hasEmissiveLook();
     const initKey =
+      256 |
       (initIsHero ? 128 : 0) |
       (initHasEmissive ? 64 : 0) |
       (initIsHero ? 32 : 0) |
@@ -772,10 +727,11 @@ export class WaterPass implements RenderPass {
       W_HAS_MICRO: 1,
       W_HAS_ONEILL_LIT: 1,
       W_HAS_FAR_LIT: 1,
+      W_HAS_ICE: 1,
     };
     const litDesc: GPURenderPipelineDescriptor = {
       ...litDescTemplate,
-      vertex: { ...vertexState, constants: { W_IS_HERO: initIsHero ? 1 : 0 } },
+      vertex: { ...vertexState, constants: { W_IS_HERO: initIsHero ? 1 : 0, W_HAS_ICE: 1 } },
       fragment: {
         ...litFragmentBase,
         constants: { ...initLitConstants, W_HW_DEPTH: 0 },
@@ -783,7 +739,7 @@ export class WaterPass implements RenderPass {
     };
     const litReadOnlyDepthDesc: GPURenderPipelineDescriptor = {
       ...litReadOnlyDepthDescTemplate,
-      vertex: { ...vertexState, constants: { W_IS_HERO: initIsHero ? 1 : 0 } },
+      vertex: { ...vertexState, constants: { W_IS_HERO: initIsHero ? 1 : 0, W_HAS_ICE: 1 } },
       fragment: {
         ...litFragmentBase,
         constants: { ...initLitConstants, W_HW_DEPTH: 1 },
@@ -800,7 +756,11 @@ export class WaterPass implements RenderPass {
     const prepassDescTemplate: GPURenderPipelineDescriptor = {
       label: 'water.prepass',
       layout: prepassPipelineLayout,
-      vertex: { ...vertexState, entryPoint: 'vsPrepass', constants: { W_IS_HERO: 1 } },
+      vertex: {
+        ...vertexState,
+        entryPoint: 'vsPrepass',
+        constants: { W_IS_HERO: 1, W_HAS_ICE: 1 },
+      },
       fragment: prepassFragmentBase,
       primitive: {
         topology: 'triangle-list',
@@ -823,6 +783,7 @@ export class WaterPass implements RenderPass {
           W_HAS_ONEILL_PREPASS: 1,
           W_HAS_FAR_PREPASS: 1,
           W_PREPASS_DISCARD: 1,
+          W_HAS_ICE: 1,
         },
       },
     };
@@ -984,7 +945,7 @@ export class WaterPass implements RenderPass {
       this.#readOnlyDepthPipeline = readOnlyDepthPipeline;
       this.#prepassPipelines.fill(null);
       this.#prepassPending.fill(0);
-      this.#prepassPipelines[30] = prepassPipeline;
+      this.#prepassPipelines[62] = prepassPipeline;
       this.#prepassDescTemplate = prepassDescTemplate;
       this.#prepassFragmentBase = prepassFragmentBase;
       this.#prepassPipeline = prepassPipeline;
@@ -1017,17 +978,19 @@ export class WaterPass implements RenderPass {
       pass.setBindGroup(1, depthBindGroup);
     }
     pass.setVertexBuffer(0, this.#vertexBuffer);
-    const fineCount =
-      this.#preparedNearFineCount + this.#preparedMidFineCount + this.#preparedMidLitOnlyCount;
-    const coarseCount = this.#preparedCoarseCount;
-    if (fineCount > 0) {
-      pass.setIndexBuffer(this.#indexBuffer, 'uint16');
-      pass.drawIndexed(this.#indexCount, fineCount, 0, 0, 0);
-    }
-    if (coarseCount > 0 && this.#coarseIndexBuffer) {
-      pass.setIndexBuffer(this.#coarseIndexBuffer, 'uint16');
-      pass.drawIndexed(this.#coarseIndexCount, coarseCount, 0, 0, fineCount);
-    }
+    drawWaterLitMesh(
+      pass,
+      this.#indexBuffer,
+      this.#prepassMidIndexBuffer,
+      this.#coarseIndexBuffer,
+      this.#indexCount,
+      this.#prepassMidIndexCount,
+      this.#coarseIndexCount,
+      this.#preparedNearFineCount,
+      this.#preparedMidFineCount,
+      this.#preparedMidLitOnlyCount,
+      this.#preparedCoarseCount,
+    );
   }
 
   #drawPrepassGroup(
@@ -1172,6 +1135,7 @@ export class WaterPass implements RenderPass {
     const totalPrepass =
       this.#preparedNearFineCount + this.#preparedMidFineCount + this.#preparedCoarsePrepassCount;
     const discCount = totalPrepass - noDiscCount;
+    const hasIce = this.#hasIceNow();
     const noDiscPipe =
       noDiscCount > 0
         ? (this.#resolvePrepassPipeline(
@@ -1181,6 +1145,7 @@ export class WaterPass implements RenderPass {
             this.#preparedHasOneill,
             this.#preparedHasFarFade,
             true,
+            hasIce,
           ) ?? prepassPipeline)
         : null;
     const discPipe =
@@ -1192,6 +1157,7 @@ export class WaterPass implements RenderPass {
             this.#preparedHasOneill,
             this.#preparedHasFarFade,
             false,
+            hasIce,
           ) ?? prepassPipeline)
         : null;
     this.#drawPrepassBatches(pass, noDiscPipe, discPipe);
@@ -1233,6 +1199,7 @@ export class WaterPass implements RenderPass {
           sharedObj !== undefined
             ? Boolean(sharedObj.hasDepth && sharedObj.hasReadOnlyDepth)
             : Boolean(ctx.depthView && this.#readOnlyDepthPipeline);
+        const hasIce = this.#hasIceNow();
         const litDepthless = !useHwDepth
           ? (this.#resolveLitPipeline(
               device,
@@ -1245,6 +1212,7 @@ export class WaterPass implements RenderPass {
               this.#preparedHasOneill,
               this.#preparedHasFarFade,
               false,
+              hasIce,
             ) ?? pipeline)
           : pipeline;
         const litReadOnlyDepth = useHwDepth
@@ -1259,6 +1227,7 @@ export class WaterPass implements RenderPass {
               this.#preparedHasOneill,
               this.#preparedHasFarFade,
               true,
+              hasIce,
             ) ?? this.#readOnlyDepthPipeline)
           : this.#readOnlyDepthPipeline;
         const sharedLitPipe = resolveSharedColorPipeline(sharedObj, litDepthless, litReadOnlyDepth);
@@ -1478,8 +1447,10 @@ export class WaterPass implements RenderPass {
     hasOneill: boolean,
     hasFarFade: boolean,
     hwDepth: boolean,
+    hasIce: boolean,
   ): GPURenderPipeline | null {
     const key =
+      (hasIce ? 256 : 0) |
       (isHero ? 128 : 0) |
       (hasEmissive ? 64 : 0) |
       (hasSceneCopy ? 32 : 0) |
@@ -1493,7 +1464,7 @@ export class WaterPass implements RenderPass {
       hwDepth ? this.#litReadOnlyDepthPipelines : this.#litPipelines,
       hwDepth ? this.#litReadOnlyDepthPending : this.#litPending,
       key,
-      key | 15,
+      key | 271,
       hwDepth ? this.#readOnlyDepthPipeline : this.#pipeline,
       () => {
         const tpl = hwDepth ? this.#litReadOnlyDepthDescTemplate : this.#litDescTemplate;
@@ -1502,7 +1473,7 @@ export class WaterPass implements RenderPass {
         if (!tpl || !vBase || !fBase) return null;
         return {
           ...tpl,
-          vertex: { ...vBase, constants: { W_IS_HERO: isHero ? 1 : 0 } },
+          vertex: { ...vBase, constants: { W_IS_HERO: isHero ? 1 : 0, W_HAS_ICE: hasIce ? 1 : 0 } },
           fragment: {
             ...fBase,
             constants: {
@@ -1515,6 +1486,7 @@ export class WaterPass implements RenderPass {
               W_HW_DEPTH: hwDepth ? 1 : 0,
               W_HAS_ONEILL_LIT: hasOneill ? 1 : 0,
               W_HAS_FAR_LIT: hasFarFade ? 1 : 0,
+              W_HAS_ICE: hasIce ? 1 : 0,
             },
           },
         };
@@ -1529,8 +1501,10 @@ export class WaterPass implements RenderPass {
     hasOneill: boolean,
     hasFarFade: boolean,
     noDiscard: boolean,
+    hasIce: boolean,
   ): GPURenderPipeline | null {
     const key =
+      (hasIce ? 32 : 0) |
       (canFly ? 16 : 0) |
       (hasMicro ? 8 : 0) |
       (hasOneill ? 4 : 0) |
@@ -1541,7 +1515,7 @@ export class WaterPass implements RenderPass {
       this.#prepassPipelines,
       this.#prepassPending,
       key,
-      30,
+      62,
       this.#prepassPipeline,
       () => {
         const tpl = this.#prepassDescTemplate;
@@ -1549,6 +1523,7 @@ export class WaterPass implements RenderPass {
         if (!tpl || !fBase) return null;
         return {
           ...tpl,
+          vertex: { ...tpl.vertex, constants: { W_IS_HERO: 1, W_HAS_ICE: hasIce ? 1 : 0 } },
           fragment: {
             ...fBase,
             constants: {
@@ -1557,6 +1532,7 @@ export class WaterPass implements RenderPass {
               W_HAS_ONEILL_PREPASS: hasOneill ? 1 : 0,
               W_HAS_FAR_PREPASS: hasFarFade ? 1 : 0,
               W_PREPASS_DISCARD: noDiscard ? 0 : 1,
+              W_HAS_ICE: hasIce ? 1 : 0,
             },
           },
         };
