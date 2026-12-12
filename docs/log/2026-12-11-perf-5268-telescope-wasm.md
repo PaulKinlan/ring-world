@@ -39,4 +39,5 @@ All changes are confined strictly to `packages/worldgen/src/telescope/**`:
 ## Verification
 
 - `src/telescope/{telescope-view,telescope-patch,wasm/wasm}.test.ts`: `23/23` PASS (`0-ULP` bit-exact height/cover/water/cloud/albedo/minH/maxH parity across all 5 ring presets, terraced + ridged boundaries, `s = 0` wrap, rim edge, close carved rivers/lakes, custom generators, `build.ts --check`, and pure-TS fallback).
-- Off-GPU full check (`pnpm check --strict --browser=none`): recorded below after committing.
+- Off-GPU check (`1f26c8a55`): `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `72 s` (`14/14` tasks, `0` cached).
+- Full Chromium check (`6dec6c175`): `TURBO_FORCE=true pnpm check --strict` passed in `58 s` (`19/19` repo checks, `@arcward/worldgen` Node `149 passed | 1 skipped (150)` / `832 passed | 1 skipped (833)` + Chromium `22/22` `33/33` in `4.3 s`, `@arcward/sim` `99/100` `782/783`, `@arcward/web` `359/359` `2188/2188`, `@arcward/collector` `54/54` `399/399`, `0` cached).
