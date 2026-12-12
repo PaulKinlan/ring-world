@@ -24,6 +24,8 @@ import fieldGuideFlag from '../flags/field-guide.ts';
 import fieldJournalFlag from '../flags/field-journal.ts';
 import flagHubFlag from '../flags/flag-hub.ts';
 import flightAutopilotFlag from '../flags/flight-autopilot.ts';
+import habitatLightsFlag from '../flags/habitat-lights.ts';
+import heroLandmarksFlag from '../flags/hero-landmarks.ts';
 import livePresenceFlag from '../flags/live-presence.ts';
 import physicalArtifactsFlag from '../flags/physical-artifacts.ts';
 import ringAtlasFlag from '../flags/ring-atlas.ts';
@@ -32,6 +34,9 @@ import sharedEditsFlag from '../flags/shared-edits.ts';
 import signalCairnsFlag from '../flags/signal-cairns.ts';
 import soundMixerFlag from '../flags/sound-mixer.ts';
 import uiFlag from '../flags/ui-onboarding-and-privacy.ts';
+import firstLapFlag from '../flags/web-first-lap.ts';
+import seasonLookFlag from '../flags/web-season-look.ts';
+import vistaHuntsFlag from '../flags/web-vista-hunts.ts';
 import worldLabFlag from '../flags/world-lab.ts';
 import { type Skeleton, startSkeleton } from './wire.ts';
 
@@ -103,6 +108,11 @@ const BARE_HUD_FLAGS = [
   physicalArtifactsFlag,
   echoStonesFlag,
   faunaFlag,
+  heroLandmarksFlag,
+  habitatLightsFlag,
+  seasonLookFlag,
+  vistaHuntsFlag,
+  firstLapFlag,
   worldLabFlag,
 ] as const;
 
