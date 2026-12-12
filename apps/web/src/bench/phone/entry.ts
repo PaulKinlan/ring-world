@@ -7,6 +7,7 @@ import { startSkeleton } from '../../skeleton/wire.ts';
 import { acquirePhoneLocks } from './locks.ts';
 import { attachPhoneProbe } from './run.ts';
 import { PHONE_DEFAULT_ADDRESS, type PhoneReport } from './summary.ts';
+import { submitPhonePerfRun } from './upload.ts';
 import { createPhoneView } from './view.ts';
 
 const params = new URLSearchParams(location.search);
@@ -60,8 +61,20 @@ const start = async (): Promise<void> => {
   } finally {
     await locks.release();
   }
-  if (outcome.ok) view.showReport(outcome.report, app.hub.telemetry, again);
-  else view.showError(outcome.message, again);
+  if (outcome.ok) {
+    view.showReport(outcome.report, app.hub.telemetry, again);
+    void submitPhonePerfRun(outcome.report, { telemetryAllowed: app.hub.telemetry }).then((res) => {
+      if (res.ok) {
+        view.setUploadStatus('Uploaded to /_/perf-run');
+      } else if (res.skippedReason === 'telemetry-off') {
+        view.setUploadStatus('Local only (telemetry off)');
+      } else if (res.skippedReason === 'endpoint-unavailable') {
+        view.setUploadStatus('Saved locally (/_/perf-run unavailable)');
+      } else {
+        view.setUploadStatus('Saved locally (upload failed)');
+      }
+    });
+  } else view.showError(outcome.message, again);
 };
 const again = () => view.showStart(durationS, () => void start());
 view.showStart(durationS, () => void start());
