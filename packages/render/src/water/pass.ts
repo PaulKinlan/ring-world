@@ -43,6 +43,7 @@ import {
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { deltaAlong, ringFraction } from '../frame/view.ts';
 import { REFLECTION_AT_WGSL } from '../reflections/pass.ts';
+import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   buildTerrainCoarseIndices,
@@ -150,25 +151,9 @@ export function waterOneillBandPairCount(ring: RingSpec | null | undefined): num
   return 0;
 }
 
-// Temporary local mirror of `SEASON_LOOK_WGSL` from PR #5240 (#5207 render-season-look);
-// replace with `import { SEASON_LOOK_WGSL } from '../season-look/index.ts'` once #5207 merges.
-const SEASON_LOOK_WATER_MIRROR_WGSL = /* wgsl */ `
-fn seasonLeaf() -> f32 {
-  return frame.season.x;
-}
-fn seasonSnowOnFlat(normalUp: f32, slope: f32) -> f32 {
-  let faceUp = smoothstep(0.75, 0.95, normalUp);
-  let holds = 1.0 - smoothstep(0.25, 0.5, slope);
-  return frame.season.z * faceUp * holds;
-}
-fn seasonSnowLineM(baseM: f32) -> f32 {
-  return baseM + frame.seasonExtra.w;
-}
-`;
-
 export const WATER_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
-  SEASON_LOOK_WATER_MIRROR_WGSL,
+  SEASON_LOOK_WGSL,
   OCTAHEDRAL_WGSL,
   REFLECTION_AT_WGSL,
   waterBodyWgsl,

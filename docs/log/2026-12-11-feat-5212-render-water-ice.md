@@ -2,7 +2,7 @@
 
 - **Tool / model:** Antigravity (`gemini-4-neon-high`), worker `render-taa`.
 - **Issue / spec:** `#5212` (`docs/tasks/render-water-ice.md`, `docs/design/62-the-land-through-the-year.md` choice SL4).
-- **Status:** Staged in Draft PR inside `packages/render/src/water/**` against in-flight `PR #5240` (`#5207` `render-season-look`). Keeps a 12-line local mirror of `SEASON_LOOK_WGSL` (`seasonLeaf()`, `seasonSnowOnFlat(normalUp, slope)`, `seasonSnowLineM(baseM)`) in `packages/render/src/water/pass.ts` reading `@arcward/core`'s merged `FrameUniforms.season` / `FrameUniforms.seasonExtra`. Swapping to `import { SEASON_LOOK_WGSL } from '../season-look/index.ts'` once `#5207` merges is a 1-line edit.
+- **Status:** Wired directly to merged `SEASON_LOOK_WGSL` (`packages/render/src/season-look/index.ts`, `#5207` `PR #5240` @ `5114f4ef3`); temporary local mirror deleted. Ready for `[chromium-slot]` Metal 3 `pass.browser.test.ts` + full `TURBO_FORCE=true pnpm check --strict` and real-GPU timing/screenshots.
 
 ## What changed
 
