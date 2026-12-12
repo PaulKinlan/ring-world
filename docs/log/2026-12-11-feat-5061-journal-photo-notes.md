@@ -18,7 +18,13 @@ Antigravity (`gemini-flash-next`, swarm `player-controller`). Finishes `#5061` (
 
 - **Tests-first red check:** Observed `packages/ui` `field-journal.test.ts` (`1 failed | 5 passed`), `apps/web` `journal/boot.test.ts` (missing `./note-event.ts`), and `apps/web` `field-notes/template/boot.test.ts` (`1 failed | 14 passed`) fail before implementing Part 2.
 - **Lint & typecheck:** `pnpm exec biome check` (`10` files, `44 ms`), `@arcward/ui` `typecheck` (`tsc --noEmit`), and `@arcward/web` `typecheck` (`tsc --noEmit` + `tsconfig.node.json`) PASS.
-- **Repeated targeted Node suites (`5×`):**
-  - `pnpm --filter @arcward/ui exec vitest run --project node --repeats 4 src/panels/field-journal/field-journal.test.ts` passed (`1/1` file, `6/6` tests × 5 in `253 ms`).
+- **Repeated targeted Browser & Node suites (`5×`, final test state):**
+  - `pnpm --filter @arcward/ui exec vitest run --project node --repeats 4 src/panels/field-journal/field-journal.test.ts` passed (`1/1` file, `6/6` tests × 5 in `123 ms`).
+  - `pnpm --filter @arcward/ui exec vitest run --project chromium-isolated --repeats 4 src/panels/field-journal/field-journal.browser.test.ts` passed (`1/1` file, `5/5` tests × 5 in `1.32 s`, `0.00380–0.00518 ms` idle update vs `0.100 ms` budget).
   - `pnpm --filter @arcward/web exec vitest run --project node --repeats 4 src/journal/boot.test.ts src/field-notes/template/boot.test.ts src/skeleton/bundle-diet.test.ts` passed (`3/3` files, `25/25` tests × 5 in `4.68 s`).
-- **Pending `[chromium-slot]` & final `pnpm check --strict`:** Clean full `pnpm check --browser=none` / `--strict` once queued `#5189` (`patch-worker.test.ts` 30 s parallel load timeout hit twice during `check --browser=none`, while `346/347` `@arcward/web:test:node`, `@arcward/ui:test:node`, builds, lint, typecheck, and `19/19` repo checks all passed) and `[chromium-slot]` clears (`field-journal.browser.test.ts` + full workspace Chromium suites).
+- **Full uncached `pnpm check --strict` (`TURBO_FORCE=true`, merged `origin/main` `a7de4ad60` at `76ccadbe0`):**
+  Passed (`0/7` cached lint/typecheck/Node/build `21.9 s`, `0/2` cached browser `78.8 s`):
+  - `19/19` repo checks (`8.0 s`).
+  - `@arcward/ui`: `lint` `289` files, `typecheck`, `test:node` `70/70` (`343/343`), `test:browser` `56/56` (`312/312`).
+  - `@arcward/web`: `lint` `1,308` files, `typecheck`, `vite build` (`4.25 s`), `test:node` `348/348` (`2,084/2,084`), `chromium-isolated` `120/120` (`407/407`), `vitest.copy` `22 passed | 1 skipped (23)` (`72 passed | 2 skipped (74)`).
+  - **`pnpm check passed on 76ccadbe0 in 112 s`**.
