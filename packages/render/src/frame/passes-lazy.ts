@@ -185,6 +185,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'wind-ribbons': { flag: 'wind-ribbons' },
   'wingtip-trails': { flag: 'wingtip-trails' },
   'world-markings': { flag: 'world-markings' },
+  'world-screens': { flag: 'world-screens' },
   'zodiacal-band': { flag: 'zodiacal-band' },
 };
 

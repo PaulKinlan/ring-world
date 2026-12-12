@@ -371,3 +371,22 @@ export {
   type WorldMarkingRenderItem,
 } from './world-markings/types.ts';
 export { buildMarkingsGallery, type MarkingsWorkbenchOptions } from './world-markings/workbench.ts';
+export {
+  createWorldScreensPass,
+  WORLD_SCREEN_MIP_FORMAT,
+  WorldScreensPass,
+  type WorldScreensPassStats,
+  type WorldScreensSkipReason,
+} from './world-screens/pass.ts';
+export {
+  hitWorldScreen,
+  MAX_WORLD_SCREENS,
+  WORLD_SCREENS_FLAG,
+  WORLD_SCREENS_PASS_ORDER,
+  type WorldScreenHit,
+  type WorldScreenInput,
+  type WorldScreenPose,
+  type WorldScreenRay,
+  worldScreenBasis,
+  worldScreenRayFromView,
+} from './world-screens/screens.ts';

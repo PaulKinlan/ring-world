@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · world-screens workbench</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #stats[hidden],
+      #crosshair[hidden] {
+        display: none;
+      }
+      #crosshair {
+        position: fixed;
+        left: 50%;
+        top: 50%;
+        width: 10px;
+        height: 10px;
+        margin: -5px 0 0 -5px;
+        border: 1px solid rgb(255 255 255 / 0.7);
+        border-radius: 50%;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="crosshair"></div>
+    <script type="module">
+      import { mountWorldScreensWorkbench } from '../src/world-screens/workbench.ts';
+
+      const canvas = document.querySelector('canvas');
+      const statsEl = document.getElementById('stats');
+      const params = new URLSearchParams(location.search);
+      if (params.get('hud') === '0') {
+        statsEl.hidden = true;
+        document.getElementById('crosshair').hidden = true;
+      }
+      try {
+        const handle = await mountWorldScreensWorkbench({
+          canvas,
+          statsEl,
+          querySearch: location.search,
+        });
+        window.__worldScreensWorkbench = handle;
+        window.addEventListener('pagehide', () => handle.destroy(), { once: true });
+      } catch (err) {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      }
+    </script>
+  </body>
+</html>
