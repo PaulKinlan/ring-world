@@ -4,6 +4,7 @@
 import type { LightSample, RingSpec } from '@arcward/core';
 import { lightAt } from '@arcward/light';
 import {
+  ARCH_TELESCOPE_MAX_PATCH_SIZE,
   ARCH_TELESCOPE_MAX_ZOOM,
   ARCH_TELESCOPE_MIN_ZOOM,
   ARCH_TELESCOPE_PATCH_SIZE,
@@ -160,6 +161,12 @@ export function telescopeHaze(
   return Math.min(0.85, 1 - Math.exp(-optical));
 }
 
+/** Texels each way of a patch: its own `size`, or 128 when it does not say. 0 when unusable. */
+export function telescopePatchSize(patch: Pick<ArchTelescopePatchInput, 'size'>): number {
+  const n = patch.size ?? ARCH_TELESCOPE_PATCH_SIZE;
+  return Number.isInteger(n) && n >= 2 && n <= ARCH_TELESCOPE_MAX_PATCH_SIZE ? n : 0;
+}
+
 /** Where a place sits in a patch, as texture coordinates (0 to 1 inside), wrap-safe. */
 export function telescopePatchUv(
   patch: ArchTelescopePatchInput,
@@ -167,13 +174,13 @@ export function telescopePatchUv(
   u: number,
   out: { x: number; y: number },
 ): void {
-  const widthM = ARCH_TELESCOPE_PATCH_SIZE * patch.stepM;
+  const widthM = telescopePatchSize(patch) * patch.stepM;
   const circ = patch.tilesAround0 * TILE_M;
   const originS = patch.origin.ts0 * TILE_M + patch.origin.s;
   let dS = (absS - originS) % circ;
   if (dS < -circ / 2) dS += circ;
   else if (dS > circ / 2) dS -= circ;
-  // Texel i sits at origin + i steps: its centre in texture space is (i + 0.5) / 128.
+  // Texel i sits at origin + i steps: its centre in texture space is (i + 0.5) / size.
   out.x = (dS + 0.5 * patch.stepM) / widthM;
   out.y = (u - patch.origin.u + 0.5 * patch.stepM) / widthM;
 }
@@ -183,7 +190,7 @@ export function telescopePatchUv(
  * slope along s and u (128 is flat), B is cloud, A is 255 on the ring and 0 off it.
  */
 export function packTelescopeAux(patch: ArchTelescopePatchInput, out: Uint8Array): Uint8Array {
-  const N = ARCH_TELESCOPE_PATCH_SIZE;
+  const N = telescopePatchSize(patch);
   const h = patch.heights;
   const scale = 127 / ARCH_TELESCOPE_SLOPE_RANGE;
   const inv = 1 / patch.stepM;
