@@ -419,9 +419,12 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
       'world-screens',
     );
 
-    const defaultActive = new Set(flagsOn([], registered).map((f) => f.name));
-    expect(defaultActive.has('world-screens')).toBe(true);
-    expect(defaultActive.has('glass-hud')).toBe(false);
+    const skeletonActive = new Set(
+      flagsOn(resolveSkeletonDefaultFlags(new Set()), registered).map((f) => f.name),
+    );
+    expect(skeletonActive.has('world-screens')).toBe(true);
+    expect(skeletonActive.has('glass-hud')).toBe(false);
+    expect(flagsOn([], registered).some((f) => f.name === 'glass-hud')).toBe(false);
     expect(SKELETON_DEFAULT_FLAGS).not.toContain('glass-hud');
     expect(PASS_METADATA['glass-hud']).toEqual({ flag: 'glass-hud' });
     expect(RENDER_PASS_FLAGS).toContainEqual(['glass-hud', 'glass-hud']);
