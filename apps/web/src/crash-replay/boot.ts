@@ -36,7 +36,7 @@ export const CRASH_REPLAY_PILL_CSS = [
   '}',
   '.aw-crash-replay-btn:hover { background: rgba(51,65,85,0.96); }',
   '.aw-crash-replay-btn:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }',
-  'body:has(.aw-ui.aw-clean) .aw-crash-replay-bar, .aw-ui.aw-clean .aw-crash-replay-bar { display: none; }',
+  'html.aw-clean .aw-crash-replay-bar, body.aw-clean .aw-crash-replay-bar, body:has(.aw-clean) .aw-crash-replay-bar, .aw-clean .aw-crash-replay-bar { display: none; }',
   '@media (prefers-reduced-motion: reduce) { .aw-crash-replay-bar { transition: none; } }',
   '@media (forced-colors: active) {',
   '  .aw-crash-replay-bar { forced-color-adjust: auto; background: Canvas; color: CanvasText; border-color: CanvasText; }',
