@@ -670,7 +670,7 @@ describe('sim-fauna (?flags=fauna)', () => {
     expect(startled).toBeGreaterThan(0);
 
     // Cross into next cell (ts0=24); surviving overlapping herds retain flee timers instead of full wipe.
-    teleport(world, { ts0: 24, s: 2, u: 0, h: 22 });
+    teleport(world, { ts0: 24, s: 2, u: 0, h: 22 }, [0, 0]);
     stepOnce(world, 1 / 60);
     const herdsBuf = getFaunaHerdsBufferForTest(world);
     expect(herdsBuf).not.toBeNull();
