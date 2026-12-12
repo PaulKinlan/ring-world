@@ -100,8 +100,9 @@ describe('hdrHeadroom dial', () => {
 
   it('lives in the spare fourth lane of exposure, so no offset or size changes', () => {
     expect(EXPOSURE_LANE).toEqual({ current: 0, previous: 1, compensation: 2, hdrHeadroom: 3 });
-    // The whole layout as merged before this task (main at b3e61f0).
-    expect(FRAME_UNIFORM_OFFSETS).toEqual({
+    // The whole layout as merged before this task (main at b3e61f0). Later additions go
+    // after `artDials` (the season look, 62, added 8 floats), so only that tail grows.
+    expect(FRAME_UNIFORM_OFFSETS).toMatchObject({
       viewProj: 0,
       invViewProj: 16,
       originToCamera: 32,
@@ -121,8 +122,8 @@ describe('hdrHeadroom dial', () => {
       wind: 124,
       artDials: 128,
     });
-    expect(FRAME_UNIFORM_FLOATS).toBe(132);
-    expect(FRAME_UNIFORMS_BYTES).toBe(528);
+    expect(FRAME_UNIFORM_FLOATS).toBe(140);
+    expect(FRAME_UNIFORMS_BYTES).toBe(560);
   });
 
   it('leaves the buffer exactly as before when the writer does not set it', () => {

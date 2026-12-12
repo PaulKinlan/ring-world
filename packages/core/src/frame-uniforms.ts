@@ -5,6 +5,10 @@
 // were added for the M1.5 pipeline (docs/design/34-rendering-pipeline.md); new fields
 // only ever go at the end.
 
+import { NEUTRAL_SEASON_LOOK, type SeasonLook } from './season-look.ts';
+
+export * from './season-look.ts';
+
 export const FRAME_UNIFORMS_WGSL = /* wgsl */ `
 struct FrameUniforms {
   viewProj: mat4x4<f32>,      // camera-relative: the camera is at the origin. Includes this frame's jitter.
@@ -25,6 +29,8 @@ struct FrameUniforms {
   exposure: vec4<f32>,        // this frame's exposure (same as time.w), last frame's, compensation (stops), hdrHeadroom (0 or 1: off)
   wind: vec4<f32>,            // xy: wind velocity along +s and +u (m/s); z: gust strength 0..1; w: wind time (s)
   artDials: vec4<f32>,        // hazeScale, archBrightness, bloom, grain: multipliers, 1 is the designed look
+  season: vec4<f32>,          // season look (62): leaf 0..1, turn 0..1, snow 0..1, dry 0..1. Neutral (1, 0, 0, 0)
+  seasonExtra: vec4<f32>,     // bloom 0..1, sin(phase), cos(phase), snow line shift (m, negative lower). Neutral (0, 0, 1, 0)
 };
 `;
 
@@ -48,9 +54,11 @@ export const FRAME_UNIFORM_OFFSETS = {
   exposure: 120,
   wind: 124,
   artDials: 128,
+  season: 132,
+  seasonExtra: 136,
 } as const;
-export const FRAME_UNIFORM_FLOATS = 132;
-export const FRAME_UNIFORMS_BYTES = FRAME_UNIFORM_FLOATS * 4; // 528
+export const FRAME_UNIFORM_FLOATS = 140;
+export const FRAME_UNIFORMS_BYTES = FRAME_UNIFORM_FLOATS * 4; // 560
 /** Floats in the light block that @arcward/light fills. */
 export const LIGHT_BLOCK_FLOATS = 16;
 
@@ -119,6 +127,11 @@ export interface FrameUniformValues {
   wind?: V4;
   /** hazeScale, archBrightness, bloom, grain. Left out: ART_DIAL_DEFAULTS. */
   artDials?: V4;
+  /**
+   * The season look at the camera's place (62-the-land-through-the-year). Written as given:
+   * sanitise it first (`sanitizeSeasonLook`). Left out: NEUTRAL_SEASON_LOOK, today's look.
+   */
+  season?: Readonly<SeasonLook>;
 }
 
 function put(out: Float32Array, at: number, src: ArrayLike<number>, n: number): void {
@@ -177,4 +190,13 @@ export function writeFrameUniforms(v: FrameUniformValues, out: Float32Array): vo
   if (v.wind) put(out, O.wind, v.wind, 4);
   else out.fill(0, O.wind, O.wind + 4);
   put(out, O.artDials, v.artDials ?? ART_DIAL_DEFAULTS, 4);
+  const sl = v.season ?? NEUTRAL_SEASON_LOOK;
+  out[O.season] = sl.leaf;
+  out[O.season + 1] = sl.turn;
+  out[O.season + 2] = sl.snow;
+  out[O.season + 3] = sl.dry;
+  out[O.seasonExtra] = sl.bloom;
+  out[O.seasonExtra + 1] = sl.phaseSin;
+  out[O.seasonExtra + 2] = sl.phaseCos;
+  out[O.seasonExtra + 3] = sl.snowLineShiftM;
 }
