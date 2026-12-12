@@ -23,6 +23,12 @@ export interface BrowserTestOptions {
   isolated?: boolean;
   /** Override max parallel browser tabs per Vitest package. */
   maxWorkers?: number;
+  /**
+   * Optional upper ceiling on default desktop browser workers passed to
+   * `resolveBrowserParallelism` (still throttles to `1` on CI / software-GPU hosts and
+   * still honors explicit `ARCWARD_BROWSER_WORKERS` overrides).
+   */
+  maxWorkersCap?: number;
   /** Override max parallel Node workers per Vitest package. */
   nodeMaxWorkers?: number;
   /** Override Vite's persistent pre-bundle cache directory for browser test runs. */
@@ -87,6 +93,36 @@ export const TEST_TIMEOUT_MS = 60_000;
  * and 90 s gives page load + Vite module transform generous headroom on loaded machines.
  */
 export const BROWSER_CONNECT_TIMEOUT_MS = 90_000;
+
+const VITEST_BROWSER_CLIENT_SUFFIX = '/@vitest/browser/dist/client.js';
+const VITEST_CLIENT_CONNECT_TIMEOUT_RE = /\bconst connectTimeout = 6e4;/;
+
+/**
+ * Aligns `@vitest/browser`'s hardcoded 60 s browser-side WebSocket connect timer
+ * (`@vitest/browser/dist/client.js`) with `BROWSER_CONNECT_TIMEOUT_MS` (#5412).
+ * Returns `null` (no-op) if a future Vitest release reads `browser.connectTimeout` natively.
+ */
+export function patchVitestBrowserClientConnectTimeout(
+  code: string,
+  timeoutMs: number = BROWSER_CONNECT_TIMEOUT_MS,
+): string | null {
+  if (typeof code !== 'string' || !VITEST_CLIENT_CONNECT_TIMEOUT_RE.test(code)) return null;
+  const safeMs = positiveFloor(timeoutMs) ?? BROWSER_CONNECT_TIMEOUT_MS;
+  return code.replace(VITEST_CLIENT_CONNECT_TIMEOUT_RE, `const connectTimeout = ${safeMs};`);
+}
+
+function browserConnectTimeoutPlugin(timeoutMs: number) {
+  return {
+    name: 'arcward-vitest-browser-connect-timeout',
+    enforce: 'pre' as const,
+    transform(code: string, id: string) {
+      const cleanId = (id.split('?', 1)[0] ?? '').replaceAll('\\', '/');
+      if (!cleanId.endsWith(VITEST_BROWSER_CLIENT_SUFFIX)) return null;
+      const patched = patchVitestBrowserClientConnectTimeout(code, timeoutMs);
+      return patched === null ? null : { code: patched, map: null };
+    },
+  };
+}
 
 /**
  * Cap parallel browser tabs per Vitest package on desktop hosts (Vitest defaults to up to
@@ -194,10 +230,15 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   const nodeInclude = Array.isArray(opts.nodeInclude) ? opts.nodeInclude : ['src/**/*.test.ts'];
   const isolated = opts.isolated ?? true;
   const explicitWorkers = positiveFloor(opts.maxWorkers);
+  const workersCap = positiveFloor(opts.maxWorkersCap);
+  const defaultMaxWorkers =
+    workersCap !== undefined ? Math.min(BROWSER_MAX_WORKERS, workersCap) : BROWSER_MAX_WORKERS;
   const parallelism =
     explicitWorkers !== undefined
       ? { maxWorkers: explicitWorkers, fileParallelism: explicitWorkers > 1 }
-      : resolveBrowserParallelism({ defaultMaxWorkers: BROWSER_MAX_WORKERS });
+      : resolveBrowserParallelism({ defaultMaxWorkers });
+  const rawIframeTimeout = Number(process.env.VITEST_BROWSER_IFRAME_TIMEOUT);
+  const iframeTimeoutMs = positiveFloor(rawIframeTimeout) ?? BROWSER_CONNECT_TIMEOUT_MS;
   const nodeWorkers = positiveFloor(opts.nodeMaxWorkers) ?? resolveNodeParallelism().maxWorkers;
   // ARCWARD_CHROMIUM points at a Chromium binary when Playwright's own download is not there.
   const launchOptions = webgpuLaunchOptions(process.env.ARCWARD_CHROMIUM);
@@ -216,6 +257,7 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   const nodeOnly = process.env.ARCWARD_NODE_ONLY === '1';
   return defineConfig({
     cacheDir,
+    ...(nodeOnly ? {} : { plugins: [browserConnectTimeoutPlugin(BROWSER_CONNECT_TIMEOUT_MS)] }),
     optimizeDeps: {
       // Avoid stalling browser module delivery behind a full workspace crawl on packages with
       // hundreds of `.ts` files; Vite serves ESM workspace modules directly.
@@ -253,6 +295,9 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
                   maxWorkers: parallelism.maxWorkers,
                   fileParallelism: parallelism.fileParallelism,
                   sequence: { groupOrder: 1 },
+                  env: {
+                    VITEST_BROWSER_IFRAME_TIMEOUT: String(iframeTimeoutMs),
+                  },
                   browser: {
                     enabled: true,
                     headless: true,
