@@ -507,69 +507,19 @@ export async function offerDayPostcard(
     };
   }
 
-  const [identityCountRow, dayCountRow] = await Promise.all([
-    db
-      .prepare(
-        'SELECT COUNT(*) AS n FROM day_atlas_postcards WHERE day_date = ? AND identity_hash = ?',
-      )
-      .bind(date, identityHash)
-      .first<CountRow>(),
-    db
-      .prepare('SELECT COUNT(*) AS n FROM day_atlas_postcards WHERE day_date = ?')
-      .bind(date)
-      .first<CountRow>(),
-  ]);
-
-  if (Number(identityCountRow?.n ?? 0) >= DAY_POSTCARD_MAX_PER_IDENTITY) {
-    return {
-      ok: false,
-      status: 429,
-      code: 'postcard_limit',
-      error: `each explorer may offer at most ${DAY_POSTCARD_MAX_PER_IDENTITY} postcards per day`,
-    };
-  }
-
-  if (Number(dayCountRow?.n ?? 0) >= DAY_POSTCARD_MAX_PER_DAY) {
-    return {
-      ok: false,
-      status: 409,
-      code: 'gallery_full',
-      error: `today's postcard gallery is full (${DAY_POSTCARD_MAX_PER_DAY} postcards)`,
-    };
-  }
-
+  // Claim the postcard slot atomically in SQLite before touching R2/blobs so concurrent uploads
+  // cannot bypass per-identity/per-day caps or leave orphan R2/D1 blobs (#5277).
   const ts = Math.floor(nowMs);
-  let r2Key: string | null = null;
-  let storage: DayPostcardStorageKind = 'd1';
-
-  if (bucket) {
-    r2Key = `day-postcards/${date}/${postcardId}`;
-    storage = 'r2';
-    await bucket.put(r2Key, bytes, { httpMetadata: { contentType: checked.contentType } });
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO day_atlas_postcard_blobs
-           (postcard_id, content_type, byte_length, r2_key, blob, created_at)
-         VALUES (?, ?, ?, ?, NULL, ?)`,
-      )
-      .bind(postcardId, checked.contentType, checked.byteLength, r2Key, ts)
-      .run();
-  } else {
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO day_atlas_postcard_blobs
-           (postcard_id, content_type, byte_length, r2_key, blob, created_at)
-         VALUES (?, ?, ?, NULL, ?, ?)`,
-      )
-      .bind(postcardId, checked.contentType, checked.byteLength, bytes, ts)
-      .run();
-  }
+  const r2Key: string | null = bucket ? `day-postcards/${date}/${postcardId}` : null;
+  const storage: DayPostcardStorageKind = bucket ? 'r2' : 'd1';
 
   const info = await db
     .prepare(
       `INSERT OR IGNORE INTO day_atlas_postcards
          (day_date, postcard_id, identity_hash, content_type, byte_length, width, height, sector_id, r2_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+       WHERE (SELECT COUNT(*) FROM day_atlas_postcards WHERE day_date = ?1 AND identity_hash = ?3) < ?11
+         AND (SELECT COUNT(*) FROM day_atlas_postcards WHERE day_date = ?1) < ?12`,
     )
     .bind(
       date,
@@ -582,8 +532,81 @@ export async function offerDayPostcard(
       sectorId,
       r2Key,
       ts,
+      DAY_POSTCARD_MAX_PER_IDENTITY,
+      DAY_POSTCARD_MAX_PER_DAY,
     )
     .run();
+
+  if (Number(info.meta?.changes ?? 0) === 0) {
+    const racedExisting = await db
+      .prepare(
+        `SELECT postcard_id, content_type, byte_length, width, height, sector_id, r2_key, created_at
+         FROM day_atlas_postcards
+         WHERE day_date = ? AND postcard_id = ?`,
+      )
+      .bind(date, postcardId)
+      .first<PostcardMetaRow>();
+    if (racedExisting) {
+      return {
+        ok: true,
+        duplicate: true,
+        storage: racedExisting.r2_key ? 'r2' : 'd1',
+        postcard: rowToPostcardSummary(date, racedExisting),
+      };
+    }
+
+    const identityCountRow = await db
+      .prepare(
+        'SELECT COUNT(*) AS n FROM day_atlas_postcards WHERE day_date = ? AND identity_hash = ?',
+      )
+      .bind(date, identityHash)
+      .first<CountRow>();
+    if (Number(identityCountRow?.n ?? 0) >= DAY_POSTCARD_MAX_PER_IDENTITY) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'postcard_limit',
+        error: `each explorer may offer at most ${DAY_POSTCARD_MAX_PER_IDENTITY} postcards per day`,
+      };
+    }
+
+    return {
+      ok: false,
+      status: 409,
+      code: 'gallery_full',
+      error: `today's postcard gallery is full (${DAY_POSTCARD_MAX_PER_DAY} postcards)`,
+    };
+  }
+
+  try {
+    if (bucket && r2Key) {
+      await bucket.put(r2Key, bytes, { httpMetadata: { contentType: checked.contentType } });
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO day_atlas_postcard_blobs
+             (postcard_id, content_type, byte_length, r2_key, blob, created_at)
+           VALUES (?, ?, ?, ?, NULL, ?)`,
+        )
+        .bind(postcardId, checked.contentType, checked.byteLength, r2Key, ts)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO day_atlas_postcard_blobs
+             (postcard_id, content_type, byte_length, r2_key, blob, created_at)
+           VALUES (?, ?, ?, NULL, ?, ?)`,
+        )
+        .bind(postcardId, checked.contentType, checked.byteLength, bytes, ts)
+        .run();
+    }
+  } catch (err) {
+    await db
+      .prepare('DELETE FROM day_atlas_postcards WHERE day_date = ? AND postcard_id = ?')
+      .bind(date, postcardId)
+      .run()
+      .catch(() => {});
+    throw err;
+  }
 
   const summary: DayAtlasPostcardSummary = {
     id: postcardId,
@@ -598,7 +621,7 @@ export async function offerDayPostcard(
 
   return {
     ok: true,
-    duplicate: Number(info.meta?.changes ?? 0) === 0,
+    duplicate: false,
     storage,
     postcard: summary,
   };

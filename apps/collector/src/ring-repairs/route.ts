@@ -262,8 +262,8 @@ async function handleRepairWorkPost(
   }
 
   // 2. Strict JSON content-type & closed body validation.
-  const ct = request.headers.get('content-type') ?? '';
-  if (!ct.toLowerCase().includes('application/json')) {
+  const ct = (request.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase();
+  if (ct !== 'application/json') {
     return noStoreJson(
       { ok: false, code: 'unsupported_media_type', error: 'Content-Type must be application/json' },
       415,

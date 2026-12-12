@@ -8,6 +8,7 @@ import {
   type SeasonLook,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
+import type { SeasonLookTarget } from '@arcward/render';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { deriveSeasonCycle } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
@@ -20,7 +21,6 @@ import {
 } from '../year-scrub/render-bridge.ts';
 import { sampleYear } from '../year-scrub/sampler.ts';
 import { attachSeasonLook, SEASON_LOOK_SAMPLE_INTERVAL_S } from './boot.ts';
-import type { SeasonLookTarget } from './channel-mirror.ts';
 import { createSeasonLookEaser } from './easing.ts';
 import {
   attachRenderBridge,

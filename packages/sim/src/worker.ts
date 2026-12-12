@@ -13,6 +13,9 @@ import {
   type DebugHop,
   emptyInputState,
   emptyViewState,
+  type HullWalkWireEvent,
+  type HullWalkWirePhase,
+  type HullWalkWireState,
   INPUT_SNAPSHOT_BYTES,
   type InputState,
   isCraftTier,
@@ -120,6 +123,7 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'setCraftTier',
   'setCraftOptions',
   'forecastMigrations',
+  'hullWalk',
   'snapshot',
 ];
 
@@ -135,6 +139,9 @@ export interface SimWorkerOptions {
 }
 
 type ReplayModule = typeof import('./replay/index.ts');
+type HullWalkModule = typeof import('./hull-walk/index.ts');
+
+const HULL_WALK_FLAG_NAME = 'hull-walk';
 
 interface Running {
   world: World;
@@ -144,6 +151,10 @@ interface Running {
   loop: TickLoop;
   replay: InstanceType<ReplayModule['InputRingBuffer']> | null;
   replayMod: ReplayModule | null;
+  hullWalkMod: HullWalkModule | null;
+  hullWalkLastPhase: HullWalkWirePhase;
+  hullWalkLastActive: boolean;
+  hullWalkTicksSinceEmit: number;
   craftLastTier: CraftTier;
   craftLastMounted: boolean;
   craftLastBoost: boolean;
@@ -578,6 +589,56 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   }
 
+  function emitHullWalkState(r: Running, force = false): void {
+    const mod = r.hullWalkMod;
+    if (!mod) return;
+    const raw = mod.getHullWalkState(r.world);
+    const drained = mod.drainHullWalkEvents(r.world);
+    const phaseChanged = raw.phase !== r.hullWalkLastPhase || raw.active !== r.hullWalkLastActive;
+    if (!force && !phaseChanged && drained.length === 0) {
+      if (!raw.active) {
+        r.hullWalkTicksSinceEmit = 0;
+        return;
+      }
+      r.hullWalkTicksSinceEmit += 1;
+      if (r.hullWalkTicksSinceEmit < CRAFT_TELEMETRY_EVERY) return;
+    }
+    r.hullWalkLastPhase = raw.phase;
+    r.hullWalkLastActive = raw.active;
+    r.hullWalkTicksSinceEmit = 0;
+    const state: HullWalkWireState = {
+      active: raw.active,
+      phase: raw.phase,
+      footPos: raw.footPos,
+      eyePos: raw.eyePos,
+      deckH: raw.lastHatchPos?.h ?? raw.footPos.h,
+      driftElapsedS: raw.driftElapsedS,
+      driftDistanceM: raw.driftDistanceM,
+      radialSeparationM: raw.radialSeparationM,
+      tetherProgress: raw.tetherProgress,
+      lastReleaseReason: raw.lastReleaseReason,
+      canExitAtHatch: raw.canExitAtHatch,
+      outwardGravityG: raw.outwardGravityG,
+      holdLoad: raw.holdLoad,
+      lastHatchId: raw.lastHatchId,
+      surfaceMaterial: raw.surfaceMaterial,
+    };
+    const events: HullWalkWireEvent[] = drained.map((ev) =>
+      ev.type === 'released'
+        ? { type: 'released', reason: ev.reason, hatchId: ev.hatchId, timeS: ev.timeS }
+        : {
+            type: 'tetherReturn',
+            stage: ev.stage,
+            hatchId: ev.hatchId,
+            timeS: ev.timeS,
+            maxDriftDistanceM: ev.maxDriftDistanceM,
+            driftDurationS: ev.driftDurationS,
+            reducedMotion: ev.reducedMotion,
+          },
+    );
+    channel.send({ v: 1, type: 'hullWalkState', state, events });
+  }
+
   function tickOnce(r: Running): void {
     const { world, replay } = r;
     // Read into scratch and keep it only if the read was consistent: a failed read may
@@ -627,6 +688,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     world.outbox.length = 0;
     if (world.ring && world.tick % VIEW_MESSAGE_EVERY === 0) sendView(world);
     if (world.flags.has(CRAFT_FLAG)) maybeEmitCraftTelemetry(r);
+    if (r.hullWalkMod && world.flags.has(HULL_WALK_FLAG_NAME)) emitHullWalkState(r);
     obs.frame();
   }
 
@@ -691,6 +753,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       loop: new TickLoop(TICK_HZ),
       replay: null,
       replayMod: null,
+      hullWalkMod: null,
+      hullWalkLastPhase: 'inside',
+      hullWalkLastActive: false,
+      hullWalkTicksSinceEmit: 0,
       craftLastTier: 'none',
       craftLastMounted: false,
       craftLastBoost: false,
@@ -703,8 +769,9 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const lazyEntries = opts.lazySystems ?? discoverLazySystems();
     const pendingLazy = enabledLazySystems(lazyEntries, world.flags);
     const needReplay = world.flags.has(CRASH_REPLAY_FLAG);
+    const needHullWalk = world.flags.has(HULL_WALK_FLAG_NAME);
 
-    if (pendingLazy.length === 0 && !needReplay) {
+    if (pendingLazy.length === 0 && !needReplay && !needHullWalk) {
       finishStart(currentRun);
       return;
     }
@@ -723,38 +790,56 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
           return null;
         })
       : Promise.resolve(null);
+    const hullWalkLoad: Promise<HullWalkModule | null> = needHullWalk
+      ? import('./hull-walk/index.ts').catch((err: unknown) => {
+          obs.error(err, { kind: 'sim.hull-walk.load' });
+          return null;
+        })
+      : Promise.resolve(null);
 
-    void Promise.all([Promise.all(systemLoads), replayLoad]).then(([loadedResults, replayMod]) => {
-      if (disposed || run !== currentRun || currentRun.stopped) return;
-      const seenNames = new Set(coreSystems.map((s) => s.name));
-      const extras: System[] = [];
-      for (const res of loadedResults) {
-        if (res.error !== null) {
-          obs.error(res.error, { kind: 'sim.system.load', system: res.entry.id });
-          continue;
+    void Promise.all([Promise.all(systemLoads), replayLoad, hullWalkLoad]).then(
+      ([loadedResults, replayMod, hullWalkMod]) => {
+        if (disposed || run !== currentRun || currentRun.stopped) return;
+        const seenNames = new Set(coreSystems.map((s) => s.name));
+        const extras: System[] = [];
+        for (const res of loadedResults) {
+          if (res.error !== null) {
+            obs.error(res.error, { kind: 'sim.system.load', system: res.entry.id });
+            continue;
+          }
+          const sys = res.mod?.system;
+          if (!sys || typeof sys !== 'object' || typeof sys.tick !== 'function') {
+            obs.error(
+              new Error(`sim system "${res.entry.id}" does not export a valid \`system\``),
+              {
+                kind: 'sim.system.load',
+                system: res.entry.id,
+              },
+            );
+            continue;
+          }
+          if (seenNames.has(sys.name)) continue;
+          seenNames.add(sys.name);
+          extras.push(sys);
         }
-        const sys = res.mod?.system;
-        if (!sys || typeof sys !== 'object' || typeof sys.tick !== 'function') {
-          obs.error(new Error(`sim system "${res.entry.id}" does not export a valid \`system\``), {
-            kind: 'sim.system.load',
-            system: res.entry.id,
-          });
-          continue;
+        if (hullWalkMod) {
+          currentRun.hullWalkMod = hullWalkMod;
+          if (!seenNames.has(hullWalkMod.hullWalkSystem.name)) {
+            seenNames.add(hullWalkMod.hullWalkSystem.name);
+            extras.push(hullWalkMod.hullWalkSystem);
+          }
         }
-        if (seenNames.has(sys.name)) continue;
-        seenNames.add(sys.name);
-        extras.push(sys);
-      }
-      if (extras.length > 0) {
-        currentRun.systems = sortSystems([...coreSystems, ...extras]);
-      }
-      if (replayMod) {
-        currentRun.replayMod = replayMod;
-        currentRun.replay = new replayMod.InputRingBuffer();
-        if (currentRun.world.ring) resetReplayAnchor(currentRun);
-      }
-      finishStart(currentRun);
-    });
+        if (extras.length > 0) {
+          currentRun.systems = sortSystems([...coreSystems, ...extras]);
+        }
+        if (replayMod) {
+          currentRun.replayMod = replayMod;
+          currentRun.replay = new replayMod.InputRingBuffer();
+          if (currentRun.world.ring) resetReplayAnchor(currentRun);
+        }
+        finishStart(currentRun);
+      },
+    );
   }
 
   channel.on('init', init);
@@ -1026,6 +1111,45 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     // with `available: false` before init or while ecology is off, so the page never waits.
     const ctx = run ? migrationForecastContext(run.world) : null;
     channel.send({ v: 1, type: 'migrationForecast', ...forecastMigrations(ctx, m) });
+  });
+  channel.on('hullWalk', (m) => {
+    // #4954: route hull-walk hatch cycling, tether recall, and comfort settings lazily.
+    if (!run?.world.flags.has(HULL_WALK_FLAG_NAME) || !run.hullWalkMod) return;
+    const mod = run.hullWalkMod;
+    const world = run.world;
+    if (m.op === 'setComfort') {
+      mod.setHullWalkComfort(world, m.comfort);
+      emitHullWalkState(run, mod.isHullWalkActive(world));
+      return;
+    }
+    if (m.op === 'recall') {
+      if (mod.triggerTetherReturn(world)) {
+        emitHullWalkState(run, true);
+      }
+      return;
+    }
+    if (m.op === 'exit') {
+      if (mod.exitHullWalk(world)) {
+        writeViewSnapshot(run);
+        sendView(world);
+        emitHullWalkState(run, true);
+        resetReplayAnchor(run);
+      }
+      return;
+    }
+    if (m.op === 'enter' && world.ring && !mod.isHullWalkActive(world)) {
+      const provider = mod.createWorldgenHatchesProvider(world.ring);
+      const near = provider
+        ? provider(world.view.pos, mod.DEFAULT_HULL_TETHER_CONFIG.hatchCheckpointRadiusM)
+        : [];
+      const hatch = near[0];
+      if (hatch && mod.enterHullWalk(world, hatch)) {
+        writeViewSnapshot(run);
+        sendView(world);
+        emitHullWalkState(run, true);
+        resetReplayAnchor(run);
+      }
+    }
   });
   channel.on('setCraftOptions', (m) => {
     if (!run?.world.flags.has(CRAFT_FLAG)) return;

@@ -1,6 +1,6 @@
 // Smooth temporal easing for live SeasonLook transitions (`#5211`, Design 62).
 import { createSeasonLook, type SeasonLook, sanitizeSeasonLook } from '@arcward/core';
-import { blendSeasonLook } from './channel-mirror.ts';
+import { blendSeasonLook } from '@arcward/render';
 
 /** Default easing time constant (seconds) so gradual movement/time shifts fade smoothly. */
 export const SEASON_LOOK_EASE_S = 3;

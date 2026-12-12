@@ -9,7 +9,7 @@ import {
   type WorkerScope,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import type { SeasonLookTarget, SeasonLookWorkerHooks } from './channel-mirror.ts';
+import type { RenderWorkerHooks, SeasonLookTarget } from '@arcward/render';
 
 export const SEASON_LOOK_PORT_FLAG = '__arcwardSeasonLookPort';
 
@@ -102,8 +102,8 @@ export function sanitizeSeasonLookPayload(raw: unknown): SeasonLookPayload | nul
 /** Render-worker end: receives `{ __arcwardSeasonLookPort: true, port }` and updates `Renderer.setSeasonLook`. */
 export function attachRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
-  baseHooks: SeasonLookWorkerHooks = {},
-): SeasonLookWorkerHooks {
+  baseHooks: RenderWorkerHooks = {},
+): RenderWorkerHooks {
   let target: SeasonLookTarget | null = null;
   let lastLook: SeasonLook | null = null;
 

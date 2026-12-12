@@ -18,17 +18,15 @@ import {
   bracketSeasonDayInto,
   type EcologySeasonTarget,
   ecologySeasonChannel,
+  type RenderWorkerHooks,
   type SeasonChannel,
+  type SeasonLookTarget,
   SeasonPreview,
   type SetterChannel,
+  seasonLookChannel,
   type WeatherSeasonTarget,
   weatherSeasonChannel,
 } from '@arcward/render';
-import {
-  type SeasonLookTarget,
-  type SeasonLookWorkerHooks,
-  seasonLookChannel,
-} from '../season-look/channel-mirror.ts';
 import { wrapDeg, YEAR_DEGREES, YEAR_KEYFRAMES, YEAR_STEP_DEG } from './model.ts';
 
 export const YEAR_SCRUB_PORT_FLAG = '__arcwardYearScrubPort';
@@ -211,8 +209,8 @@ const takesWeather = (p: RenderPass): p is RenderPass & WeatherSeasonTarget =>
 /** The render worker's end: receives the port, then previews the year on the passes it finds. */
 export function attachRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
-  baseHooks: SeasonLookWorkerHooks = {},
-): SeasonLookWorkerHooks {
+  baseHooks: RenderWorkerHooks = {},
+): RenderWorkerHooks {
   let frames = new Map<number, YearKeyframe>();
   let preview: SeasonPreview | null = null;
   let lastPasses: readonly RenderPass[] = [];

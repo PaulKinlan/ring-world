@@ -3,7 +3,7 @@
 //
 // Per frame, in order: read the view and input snapshots, poll summed GPU time for dynamic
 // resolution hooks, resolve internal drawing extent and optional sub-pixel jitter, interpolate
-// and predict look, move the floating origin, write the 528-byte frame uniforms (including
+// and predict look, move the floating origin, write the 560-byte frame uniforms (including
 // unjittered `prevViewProj`), clear the targets, encode the passes in ascending design-34
 // `order` (handing output directly to the pass at `PASS_ORDER.post` when present, falling back
 // to M1's `ToneMap` otherwise), run post-tone-map hooks, submit, and swap TAA history when a
@@ -14,6 +14,7 @@ import {
   ART_DIAL_DEFAULTS,
   CRAFT_FLAG,
   type CraftTelemetry,
+  createSeasonLook,
   emptyInputState,
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
@@ -32,10 +33,12 @@ import {
   renderPhaseMetric,
   resolveOutputRange,
   resolveQualityPreset,
+  type SeasonLook,
   type ShaderDebugMode,
   type ShaderDebugProbe,
   SIM_TICK_MS,
   type SnapshotViews,
+  sanitizeSeasonLook,
   type ViewState,
 } from '@arcward/core';
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
@@ -290,6 +293,7 @@ export class Renderer {
   readonly #input: InputState = emptyInputState();
   readonly #toCamera = new Float64Array(3);
   readonly #artDials: [number, number, number, number] = [...ART_DIAL_DEFAULTS];
+  readonly #seasonLook: SeasonLook = createSeasonLook();
   readonly #uniformInputs: UniformInputs = {
     view: this.view,
     ring: null,
@@ -303,6 +307,7 @@ export class Renderer {
     frameIndex: 0,
     exposure: 1,
     artDials: this.#artDials,
+    season: this.#seasonLook,
     resetHistory: false,
   };
   readonly #commands: GPUCommandBuffer[] = [];
@@ -537,6 +542,21 @@ export class Renderer {
       this.#artDials[i] =
         typeof v === 'number' && Number.isFinite(v) ? v : (ART_DIAL_DEFAULTS[i] as number);
     }
+  }
+
+  /** The season look written into the frame uniforms each frame (62). Neutral until set. */
+  get seasonLook(): Readonly<SeasonLook> {
+    return this.#seasonLook;
+  }
+
+  /**
+   * Sets the season look at the camera's place (docs/design/62-the-land-through-the-year.md):
+   * sanitised (clamped, non-finite fields neutral) and written into `frame.season` /
+   * `frame.seasonExtra` from the next frame on. `null` restores the neutral look, today's
+   * look. Allocates nothing.
+   */
+  setSeasonLook(look: Readonly<SeasonLook> | null): void {
+    sanitizeSeasonLook(look, this.#seasonLook);
   }
 
   /**
@@ -837,6 +857,7 @@ export class Renderer {
     ui.frameIndex = this.stats.frames;
     ui.cloudShadow = undefined;
     ui.artDials = this.#artDials;
+    ui.season = this.#seasonLook;
     ui.resetHistory = this.#pendingHistoryReset;
     let sideChanged = false;
     let activeGate: FramePassGate | null = null;

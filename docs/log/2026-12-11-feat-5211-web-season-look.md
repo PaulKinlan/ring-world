@@ -32,3 +32,10 @@
 - `pnpm --filter @arcward/web exec vitest run --project node src/season-look/season-look.test.ts src/flags/web-season-look.test.ts src/year-scrub/render-bridge.test.ts src/skeleton/flags-doc.test.ts src/skeleton/bundle-diet.test.ts` — PASS (`5/5` files, `23/23` tests in `2.48 s`)
 - `pnpm check --browser=none` — PASS
 - Chromium browser tests & Cloudflare preview check with `?flags=season-look,year-scrub,photo-mode` — pending `PR #5240` (`#5207`) + `#5258` + `[chromium-slot]`.
+
+## Post-`PR #5240` Unblock (`origin/main` `5114f4ef3`)
+
+- Deleted temporary `apps/web/src/season-look/channel-mirror.ts`.
+- Switched `apps/web/src/season-look/{easing.ts,render-bridge.ts,season-look.test.ts}` and `apps/web/src/year-scrub/render-bridge.ts` directly to `@arcward/render` (`blendSeasonLook`, `seasonLookChannel`, `SeasonLookTarget`, `RenderWorkerHooks`).
+- Regenerated `README.md` via `pnpm --filter @arcward/web flags:doc` against `origin/main` (`5114f4ef3`).
+- Verified off-GPU `TURBO_FORCE=true pnpm check --strict --browser=none` (`0` cached); awaiting `PR #5284` (`#5258`) + `[chromium-slot]` browser run before marking Ready.
