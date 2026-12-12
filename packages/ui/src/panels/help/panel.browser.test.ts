@@ -77,7 +77,9 @@ describe('panels/help browser (Chromium 1440×900)', () => {
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: '?', code: 'Slash', shiftKey: true, bubbles: true }),
     );
-    expect(dialog.open).toBe(true);
+    await vi.waitFor(() => {
+      expect(dialog.open).toBe(true);
+    });
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
     expect(releaseGameInput).toHaveBeenCalledTimes(1);
@@ -161,7 +163,9 @@ describe('panels/help browser (Chromium 1440×900)', () => {
 
       root.querySelector<HTMLButtonElement>('.aw-help-trigger')?.click();
       const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-help-dialog');
-      expect(dialog?.open).toBe(true);
+      await vi.waitFor(() => {
+        expect(dialog?.open).toBe(true);
+      });
       const rect = dialog?.getBoundingClientRect();
       expect(Math.round(rect?.height ?? 0)).toBeGreaterThanOrEqual(340);
     } finally {

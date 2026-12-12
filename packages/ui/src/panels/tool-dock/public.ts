@@ -1,4 +1,4 @@
-export { TOOL_DOCK_CSS, TOOL_DOCK_PANEL_ID, TOOL_DOCK_STYLE_ID } from './panel.ts';
+export { TOOL_DOCK_CSS } from './css.ts';
 export {
   filterToolDockItems,
   normalizeToolDockDetail,
@@ -6,7 +6,9 @@ export {
   TOOL_DOCK_CATEGORIES,
   TOOL_DOCK_EVENT,
   TOOL_DOCK_FLAG,
+  TOOL_DOCK_PANEL_ID,
   TOOL_DOCK_READY_EVENT,
+  TOOL_DOCK_STYLE_ID,
   type ToolDockActionDetail,
   type ToolDockCategory,
   type ToolDockDetail,

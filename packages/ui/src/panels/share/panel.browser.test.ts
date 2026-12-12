@@ -60,7 +60,7 @@ describe('share', () => {
 
     // Pressing B outside editable controls saves the current vista immediately.
     document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', bubbles: true }));
-    expect(toggle?.textContent).toBe('Saved (1)');
+    await vi.waitFor(() => expect(toggle?.textContent).toBe('Saved (1)'));
     expect(root.querySelector('.aw-toast')?.textContent).toContain('Saved brightwater');
 
     // Opening drawer reveals saved list, preserves focus/aria-controls, and exports Markdown.
@@ -142,7 +142,7 @@ describe('share', () => {
     expect(field.hidden).toBe(true);
   });
 
-  it('yields KeyB without calling preventDefault when signal-cairns panel or flag is active (#974)', () => {
+  it('yields KeyB without calling preventDefault when signal-cairns panel or flag is active (#974)', async () => {
     const storeMap = new Map<string, string>();
     const storage = {
       getItem: (k: string) => storeMap.get(k) ?? null,
@@ -162,7 +162,7 @@ describe('share', () => {
     });
     document.dispatchEvent(defaultEv);
     expect(defaultEv.defaultPrevented).toBe(true);
-    expect(toggle?.textContent).toBe('Saved (1)');
+    await vi.waitFor(() => expect(toggle?.textContent).toBe('Saved (1)'));
 
     // Active cairns panel (not hidden): share yields KeyB without calling preventDefault().
     cairnsEl.hidden = false;
@@ -176,7 +176,7 @@ describe('share', () => {
     expect(toggle?.textContent).toBe('Saved (1)');
   });
 
-  it('guards KeyB against defaultPrevented, html.aw-clean, focused editable activeElement, and post-destroy clicks (#1054)', () => {
+  it('guards KeyB against defaultPrevented, html.aw-clean, focused editable activeElement, and post-destroy clicks (#1054)', async () => {
     const storeMap = new Map<string, string>();
     const storage = {
       getItem: (k: string) => storeMap.get(k) ?? null,
@@ -229,6 +229,7 @@ describe('share', () => {
     // Save one bookmark, open drawer, capture buttons, destroy, then click -> must be ignored.
     saveBtn.click();
     toggle.click();
+    await vi.waitFor(() => expect(shareEl.querySelector('.aw-bm-jump')).not.toBeNull());
     const jumpBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-jump') as HTMLButtonElement;
     const delBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-del') as HTMLButtonElement;
     const savedBeforeDestroy = storeMap.get('arcward:bookmarks:v1');
