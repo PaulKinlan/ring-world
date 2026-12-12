@@ -42,6 +42,7 @@ import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-h
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import type { UniformInputs } from '../frame/uniforms.ts';
 import { groveTileKeys, renderGroves, withGroveJobs } from '../groves/index.ts';
+import { HIZ_OCCLUSION_WGSL } from '../hiz/index.ts';
 import { registerShadowCaster } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -63,6 +64,15 @@ import {
   treeBandDistancesInto,
 } from './bands.ts';
 import cullWgsl from './cull.wgsl?raw';
+import {
+  createFallbackHiZTexture,
+  createTreeCullBindGroup,
+  createTreeCullBindGroupLayout,
+  readVisibleTreeCountsFromCounters,
+  TREE_CULL_CONFIG_BYTES,
+  type TreeHiZSource,
+  writeTreeCullConfig,
+} from './hiz-cull.ts';
 import impostorDrawWgsl from './impostor-draw.wgsl?raw';
 import {
   DEFAULT_BAKE_VIEWS_PER_FRAME,
@@ -118,7 +128,7 @@ export const flag = 'render-trees';
 
 const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 1;
 const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 2;
-const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 4;
+const GPU_BUF_COPY_SRC = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x0004;
 const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
 const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
 const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
@@ -148,7 +158,7 @@ const CULL_TILE_STRIDE_FLOATS = 8; // 2 x vec4 = 32 bytes
 const CULL_TILE_STRIDE_BYTES = CULL_TILE_STRIDE_FLOATS * 4;
 const WORKGROUP_SIZE = 64;
 const MAX_CHUNKS = MAX_CULL_TILES * (MAX_INSTANCES_PER_TILE / WORKGROUP_SIZE); // 32,768
-const CULL_CONFIG_BYTES = 160; // 10 x vec4
+const CULL_CONFIG_BYTES = TREE_CULL_CONFIG_BYTES; // 12 x vec4 (includes Hi-Z controls)
 const VARIANT_INFO_FLOATS = 12; // 3 x vec4 = 48 bytes
 const VARIANT_TABLE_BYTES = MAX_TREE_VARIANTS * VARIANT_INFO_FLOATS * 4; // 3072
 const DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
@@ -678,10 +688,13 @@ export function buildTreeCullShaderWgsl(useShaderF16 = false): string {
   return `${useShaderF16 ? 'enable f16;\n' : ''}${composeWgsl(
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
+    HIZ_OCCLUSION_WGSL,
     windWgsl,
     body,
   )}`;
 }
+
+export type { TreeHiZSource };
 
 /** Compiled shader source exports so browser smoke tests can inspect them directly. */
 export const TREE_CULL_SHADER_WGSL = buildTreeCullShaderWgsl(false);
@@ -706,6 +719,8 @@ export interface TreePassOptions {
   bakeViewsPerFrame?: number;
   /** Enable frustum culling (default `true`). */
   frustumCull?: boolean;
+  /** Enable conservative Hi-Z occlusion culling when a Hi-Z pyramid is attached (default `true`). */
+  hizCull?: boolean;
   /** Wind sway amplitude multiplier (default `1`, `0` disables sway). */
   windStrength?: number;
   /** Initial `prefers-reduced-motion` state freezing foliage wind sway & leaf flutter cleanly. */
@@ -725,22 +740,6 @@ export interface TreePassStats {
   maxDistM: number;
   lastEncodeCpuMs: number;
   stream: PlantResidencyStats;
-}
-
-function writeNormalizedPlane(
-  out: Float32Array,
-  offset: number,
-  nx: number,
-  ny: number,
-  nz: number,
-  d: number,
-): void {
-  const len = Math.hypot(nx, ny, nz);
-  const inv = len > 1e-8 ? 1 / len : 1;
-  out[offset] = nx * inv;
-  out[offset + 1] = ny * inv;
-  out[offset + 2] = nz * inv;
-  out[offset + 3] = d * inv;
 }
 
 export class TreePass implements RenderPass {
@@ -827,6 +826,11 @@ export class TreePass implements RenderPass {
   #explicitRingKey: RingKey | undefined;
   #quality: Quality;
   readonly #frustumCull: boolean;
+  #hizCullEnabled: boolean;
+  #hizSource: TreeHiZSource | null = null;
+  #fallbackHiZTex: GPUTexture | null = null;
+  #fallbackHiZView: GPUTextureView | null = null;
+  #boundHiZView: GPUTextureView | null = null;
   #windStrength: number;
   #reducedMotion: boolean;
   #usingF16 = false;
@@ -992,6 +996,7 @@ export class TreePass implements RenderPass {
     this.#explicitRingKey = opts.ringKey;
     this.#quality = opts.initialQuality ?? 'low';
     this.#frustumCull = opts.frustumCull ?? true;
+    this.#hizCullEnabled = opts.hizCull ?? true;
     this.#windStrength =
       opts.windStrength !== undefined && Number.isFinite(opts.windStrength)
         ? Math.max(0, opts.windStrength)
@@ -1127,6 +1132,23 @@ export class TreePass implements RenderPass {
     }
   }
 
+  /** Enables or disables Hi-Z occlusion culling without modifying the attached pyramid. */
+  setHiZCullEnabled(enabled: boolean): void {
+    this.#hizCullEnabled = Boolean(enabled);
+  }
+  get hizCullEnabled(): boolean {
+    return this.#hizCullEnabled;
+  }
+  /** Attaches (or clears with `null`) the multi-mip reversed-Z `min` Hi-Z pyramid for cull testing. */
+  setHiZPyramid(source: TreeHiZSource | null): void {
+    this.#hizSource = source;
+  }
+  /** Reads back granted GPU visible mesh + impostor tree counts from `countersBuffer` (tests/tools). */
+  async readVisibleCounts(): Promise<{ mesh: number; impostor: number; total: number } | null> {
+    if (!this.#device || !this.#countersBuffer) return null;
+    return readVisibleTreeCountsFromCounters(this.#device, this.#countersBuffer);
+  }
+
   /** Requests that all currently queued impostor views finish baking on the next encoded frame(s). */
   flushImpostorsNextFrame(): void {
     this.#flushImpostors = true;
@@ -1258,8 +1280,11 @@ export class TreePass implements RenderPass {
       this.#countersBuffer = device.createBuffer({
         label: 'trees counters',
         size: (COUNTERS_U32S + CHUNK_MASK_U32S) * 4,
-        usage: GPU_BUF_STORAGE,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_SRC,
       });
+      const fbHiZ = createFallbackHiZTexture(device);
+      this.#fallbackHiZTex = fbHiZ.texture;
+      this.#fallbackHiZView = fbHiZ.view;
       this.#indirectArgsBuffer = device.createBuffer({
         label: 'trees indirect args',
         size: INDIRECT_ARGS_BYTES,
@@ -1299,22 +1324,7 @@ export class TreePass implements RenderPass {
         minFilter: 'linear',
       });
 
-      this.#cullBgl = device.createBindGroupLayout({
-        label: 'trees cull',
-        entries: [
-          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 4, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 5, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 6, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
-          { binding: 7, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
-          { binding: 8, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
-          { binding: 9, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 10, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
-        ],
-      });
+      this.#cullBgl = createTreeCullBindGroupLayout(device);
       this.#bucketBgl = device.createBindGroupLayout({
         label: 'trees draw bucket',
         entries: [
@@ -2363,6 +2373,10 @@ export class TreePass implements RenderPass {
     this.#treeParamsBuffer = null;
     this.#bucketUniformBuffer?.destroy();
     this.#bucketUniformBuffer = null;
+    this.#fallbackHiZTex?.destroy();
+    this.#fallbackHiZTex = null;
+    this.#fallbackHiZView = null;
+    this.#boundHiZView = null;
     this.#sampler = null;
     this.#cullBgl = null;
     this.#meshBgl = null;
@@ -2627,61 +2641,39 @@ export class TreePass implements RenderPass {
     chunkCount: number,
     b: TreeBandDistances,
   ): void {
-    const cy = Math.cos(yaw);
-    const sy = Math.sin(yaw);
-    const cp = Math.cos(pitch);
-    const sp = Math.sin(pitch);
-    const fx = cp * cy;
-    const fy = cp * sy;
-    const fz = sp;
-    const rx = -sy;
-    const ry = cy;
-    const ux = -sp * cy;
-    const uy = -sp * sy;
-    const uz = cp;
-    const f = 1 / Math.tan(Math.max(0.1, fovRad) * 0.5);
-    const fa = f / Math.max(0.1, aspect);
-
-    const f32 = this.#cullConfigF32;
-    const u32 = this.#cullConfigU32;
-    writeNormalizedPlane(f32, 0, fx, fy, fz, -NEAR_M);
-    writeNormalizedPlane(f32, 4, fx + fa * rx, fy + fa * ry, fz, 0);
-    writeNormalizedPlane(f32, 8, fx - fa * rx, fy - fa * ry, fz, 0);
-    writeNormalizedPlane(f32, 12, fx + f * ux, fy + f * uy, fz + f * uz, 0);
-    writeNormalizedPlane(f32, 16, fx - f * ux, fy - f * uy, fz - f * uz, 0);
-
-    f32[20] = b.fullFadeStartM;
-    f32[21] = b.fullEndM;
-    f32[22] = b.simpleFadeStartM;
     this.#preparedImpSkipCloseNormal = b.simpleFadeStartM > 240.0;
-    f32[23] = b.simpleEndM;
-    f32[24] = b.impostorDenseFadeStartM;
-    f32[25] = b.impostorDenseEndM;
-    f32[26] = b.impostorMidFadeStartM;
-    f32[27] = b.impostorMidEndM;
-    f32[28] = b.impostorFadeStartM;
-    f32[29] = b.impostorEndM;
-    f32[30] = b.impostorUltraFadeStartM;
-    f32[31] = b.impostorUltraEndM;
-
-    u32[32] = variantCount >>> 0;
-    u32[33] = chunkCount >>> 0;
-    u32[34] = MAX_VISIBLE_MESH >>> 0;
-    u32[35] = MAX_VISIBLE_IMPOSTOR >>> 0;
-    u32[36] = this.#frustumCull ? 1 : 0;
-    u32[37] = 0;
-    u32[38] = 0;
-    u32[39] = 0;
+    writeTreeCullConfig(this.#cullConfigF32, this.#cullConfigU32, {
+      yaw,
+      pitch,
+      fovRad,
+      aspect,
+      nearM: NEAR_M,
+      variantCount,
+      chunkCount,
+      maxVisibleMesh: MAX_VISIBLE_MESH,
+      maxVisibleImpostor: MAX_VISIBLE_IMPOSTOR,
+      frustumCull: this.#frustumCull,
+      bands: b,
+      hizEnabled: this.#hizCullEnabled,
+      hizSource: this.#hizSource,
+      windStrength: this.#reducedMotion ? 0 : this.#windStrength,
+    });
   }
 
   #ensureBindGroups(device: GPUDevice, frameUniforms: GPUBuffer, impostors: ImpostorAtlas): void {
     const uniformsChanged = this.#boundUniforms !== frameUniforms;
     const poolChanged = this.#boundPoolGen !== this.#poolGen;
     const atlasChanged = this.#boundAtlasGen !== impostors.generation;
-    if (!uniformsChanged && !poolChanged && !atlasChanged && this.#cullBindGroup) return;
+    const hizView =
+      (this.#hizCullEnabled && this.#hizSource ? this.#hizSource.textureView : null) ??
+      this.#fallbackHiZView;
+    const hizChanged = this.#boundHiZView !== hizView;
+    if (!uniformsChanged && !poolChanged && !atlasChanged && !hizChanged && this.#cullBindGroup)
+      return;
 
     if (
-      (uniformsChanged || poolChanged || !this.#cullBindGroup) &&
+      (uniformsChanged || poolChanged || hizChanged || !this.#cullBindGroup) &&
+      hizView &&
       this.#cullBgl &&
       this.#cullConfigBuffer &&
       this.#variantTableBuffer &&
@@ -2694,23 +2686,21 @@ export class TreePass implements RenderPass {
       this.#treeParamsBuffer &&
       this.#visibleAuxBuffer
     ) {
-      this.#cullBindGroup = device.createBindGroup({
-        label: 'trees cull',
-        layout: this.#cullBgl,
-        entries: [
-          { binding: 0, resource: { buffer: frameUniforms } },
-          { binding: 1, resource: { buffer: this.#cullConfigBuffer } },
-          { binding: 2, resource: { buffer: this.#variantTableBuffer } },
-          { binding: 3, resource: { buffer: this.#cullTilesBuffer } },
-          { binding: 4, resource: { buffer: this.#chunksBuffer } },
-          { binding: 5, resource: { buffer: this.#packedPoolBuffer } },
-          { binding: 6, resource: { buffer: this.#countersBuffer } },
-          { binding: 7, resource: { buffer: this.#indirectArgsBuffer } },
-          { binding: 8, resource: { buffer: this.#visibleInstancesBuffer } },
-          { binding: 9, resource: { buffer: this.#treeParamsBuffer } },
-          { binding: 10, resource: { buffer: this.#visibleAuxBuffer } },
-        ],
+      this.#cullBindGroup = createTreeCullBindGroup(device, this.#cullBgl, {
+        frameUniforms,
+        cullConfig: this.#cullConfigBuffer,
+        variantTable: this.#variantTableBuffer,
+        cullTiles: this.#cullTilesBuffer,
+        chunks: this.#chunksBuffer,
+        packedPool: this.#packedPoolBuffer,
+        counters: this.#countersBuffer,
+        indirectArgs: this.#indirectArgsBuffer,
+        visibleInstances: this.#visibleInstancesBuffer,
+        treeParams: this.#treeParamsBuffer,
+        visibleAux: this.#visibleAuxBuffer,
+        hizView,
       });
+      this.#boundHiZView = hizView;
     }
 
     if (
