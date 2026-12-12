@@ -465,6 +465,9 @@ export function createGlassHudController(
 
     if (snap.cleanView || snap.prefs.forcedColors) {
       dirtyPanelIds.clear();
+      uploadedIds.clear();
+      panelSignatures.clear();
+      destroyDirectTextures(directTextures);
       pushPassDescriptors([], snap.prefs, false);
       return publishState(snap);
     }

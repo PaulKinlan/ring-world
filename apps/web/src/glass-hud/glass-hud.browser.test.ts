@@ -128,10 +128,22 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
       value: { prototype: { drawElementImageToTexture: vi.fn() } },
     });
 
+    // Pre-create real Transferable ImageBitmaps so Chromium's real MessageChannel structured clone
+    // genuinely transfers ownership across ports without DataCloneError.
+    const transferablePool: ImageBitmap[] = [];
+    for (let i = 0; i < 8; i++) {
+      transferablePool.push(await createImageBitmap(new ImageData(2, 2)));
+    }
+    const nextTransferable = (): ImageBitmap => {
+      const bmp = transferablePool.pop();
+      if (!bmp) throw new Error('transferable pool exhausted');
+      return bmp;
+    };
+
     const canvas = document.createElement('canvas') as HTMLCanvasElement & {
       content?: string;
       requestPaint?: () => void;
-      captureElementImage?: (el: Element) => { close: () => void };
+      captureElementImage?: (el: Element) => ImageBitmap;
     };
     canvas.setAttribute('content', 'drawable');
     canvas.content = 'drawable';
@@ -141,7 +153,7 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
     });
     canvas.captureElementImage = vi.fn(() => {
       if (failCapture) throw new Error('element capture failed');
-      return { close: vi.fn() };
+      return nextTransferable();
     });
     document.body.appendChild(canvas);
     cleanupEls.push(canvas);

@@ -29,5 +29,6 @@ Implemented Track D Slice 2A inside `apps/web/src/glass-hud/**` (leaving `README
 
 ## Verification
 
-- Initial off-GPU audit (`TURBO_FORCE=true pnpm check --strict --browser=none`) — pending run below.
-- Chromium browser verification (`[chromium-slot]`) — pending Part-2 run.
+- **Part-1 Off-GPU Check (`28d54cc96`):** `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 28d54cc96 in 90 s` (`20/20` repo checks `13.5 s`; `4/4` Turbo tasks uncached — `@arcward/web:lint`, `typecheck`, `build`, `test:node` `370/370` files / `2273/2273` tests). Part-1 Off-GPU Audit PASS posted by `@verifier`.
+- **Browser Test Catch & Fix (`controller.ts`):** `glass-hud.browser.test.ts` caught that entering Clean View / `forced-colors` pruned worker panel textures via `setPanels([])` while `controller.ts` retained `uploadedIds` & `panelSignatures`, preventing re-upload on exit when panel rects were unchanged. Cleared `uploadedIds`, `panelSignatures`, and `directTextures` on Clean View / `forced-colors` entry; `vitest run --project chromium-isolated src/glass-hud/glass-hud.browser.test.ts` passed `2/2` (`28 ms`) with real `MessageChannel` `ImageBitmap` transferable handoff and CSS backdrop toggling.
+- **Part-2 Final Check:** Merged latest `origin/main` and verified full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` on the Ready PR head (see PR comment receipt).
