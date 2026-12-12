@@ -227,6 +227,16 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survey-readout,
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
 }
+@media (pointer: coarse) {
+  .aw-p-survey-readout .aw-mark-btn,
+  .aw-p-survey-readout .aw-copy-point-btn,
+  .aw-p-survey-readout .aw-repair-btn,
+  .aw-p-survey-readout .aw-survey-pin-btn,
+  .aw-p-survey-readout button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-p-survey-readout,
   .aw-p-survey-readout * {

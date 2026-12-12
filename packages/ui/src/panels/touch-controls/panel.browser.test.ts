@@ -419,4 +419,22 @@ describe('touch-controls', () => {
     m.ui.flush();
     expect(speedWrap.hidden).toBe(true);
   });
+
+  it('gives the Fly speed slider a >= 44px touch target and avoids double safe-area margin inside .aw-phone (#5290)', () => {
+    const m = wired();
+    touchSeen();
+    m.btn('fly').click();
+    m.ui.flush();
+    const host = m.root.querySelector<HTMLElement>('.aw-ui');
+    host?.classList.add('aw-phone');
+    const { el } = m;
+    const cs = getComputedStyle(el);
+    expect(cs.marginBottom).toBe('0px');
+    expect(cs.marginRight).toBe('0px');
+
+    const speedInput = el.querySelector<HTMLInputElement>(
+      '.aw-touch-speed input[type="range"]',
+    ) as HTMLInputElement;
+    expect(speedInput.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  });
 });

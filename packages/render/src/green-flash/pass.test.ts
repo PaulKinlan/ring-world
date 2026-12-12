@@ -113,6 +113,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.005, sunVisible: 0.8, sunAzimuthRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(ok.active).toBe(true);
     expect(ok.reason).toBe('active');
@@ -128,6 +129,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.025, sunVisible: 0.8, sunAzimuthRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(reused).toBe(ok);
     expect(reused.reason).toBe('out-of-window');
@@ -144,6 +146,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.025, sunVisible: 0.8, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('out-of-window');
     expect(
@@ -157,6 +160,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.05, sunVisible: 0.8, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('out-of-window');
     expect(
@@ -170,6 +174,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.02, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('out-of-window');
 
@@ -186,6 +191,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.8, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('cylinder');
 
@@ -202,6 +208,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.8, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('vacuum');
 
@@ -218,6 +225,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.8, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
 
@@ -233,6 +241,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.8, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('away-from-sun');
 
@@ -248,6 +257,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.8, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('zero-viewport');
     expect(
@@ -261,6 +271,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.8, sunAzimuthRad: 0, strength: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('disabled');
   });
@@ -285,6 +296,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.005, sunVisible: 0.85, sunAzimuthRad: 0, timeS: 10 },
       scratch,
       out1,
+      false,
     );
     packGreenFlashInto(
       ring,
@@ -296,6 +308,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.005, sunVisible: 0.85, sunAzimuthRad: 0, timeS: 950 },
       scratch,
       out2,
+      false,
     );
     expect(Array.from(out1)).toEqual(Array.from(out2));
     expect(out1[17]).toBe(0);
@@ -459,6 +472,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.85, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       );
     });
 
@@ -610,6 +624,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.005, sunVisible: 0.85, sunAzimuthRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(Number.isFinite(out[17])).toBe(true);
@@ -627,6 +642,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.005, sunVisible: 0.85, sunAzimuthRad: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
 

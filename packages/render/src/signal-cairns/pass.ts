@@ -11,7 +11,7 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
@@ -19,6 +19,8 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import cairnsBodyWgsl from './cairns.wgsl?raw';
 import {
@@ -98,6 +100,14 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export class SignalCairnsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'signal-cairns';
   readonly order = SIGNAL_CAIRNS_PASS_ORDER;
 
@@ -370,7 +380,14 @@ export class SignalCairnsPass implements RenderPass {
     this.#camPos.u = rawU;
     this.#camPos.h = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
 
-    const light = lightAtInto(ring, camAbsS, camUClamped, rawTimeS, this.#lightSample);
+    const light = frameLightAtInto(
+      ring,
+      camAbsS,
+      camUClamped,
+      rawTimeS,
+      this.#lightSample,
+      this.#cylinderSources,
+    );
     const packed = packSignalCairnsInto(
       this.#uniforms,
       this.#scratch,

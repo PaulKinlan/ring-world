@@ -127,6 +127,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
       null,
       scratch,
       out,
+      false,
       res,
     );
     expect(rAtmo).toBe(res);
@@ -143,6 +144,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
       null,
       scratch,
       out,
+      false,
       res,
     );
     expect(rVacuum.active).toBe(true);
@@ -159,6 +161,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
         null,
         scratch,
         out,
+        false,
         res,
       ).reason,
     ).toBe('wrecked');
@@ -180,6 +183,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
       null,
       scratch,
       hugeOut,
+      false,
     );
     expect(hugeRes.active).toBe(true);
     for (let i = 0; i < RIM_LAUNCH_PLUMES_UNIFORM_FLOATS; i++) {
@@ -197,6 +201,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
         null,
         scratch,
         out,
+        false,
         res,
       ).reason,
     ).toBe('underground');
@@ -212,13 +217,25 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
         { enabled: false },
         scratch,
         out,
+        false,
         res,
       ).reason,
     ).toBe('disabled');
 
     expect(
-      packRimLaunchPlumesInto(makeOpenRing(1.0), view, 50, 0, 720, false, null, scratch, out, res)
-        .reason,
+      packRimLaunchPlumesInto(
+        makeOpenRing(1.0),
+        view,
+        50,
+        0,
+        720,
+        false,
+        null,
+        scratch,
+        out,
+        false,
+        res,
+      ).reason,
     ).toBe('zero-viewport');
   });
 
@@ -229,8 +246,8 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
     const outB = new Float32Array(RIM_LAUNCH_PLUMES_UNIFORM_FLOATS);
     const view = { ...emptyViewState(), h: 10, yaw: 0, pitch: 0.22, fovRad: 1.0 };
 
-    packRimLaunchPlumesInto(optB, view, 12, 1280, 720, true, null, scratch, outA);
-    packRimLaunchPlumesInto(optB, view, 43_200, 1280, 720, true, null, scratch, outB);
+    packRimLaunchPlumesInto(optB, view, 12, 1280, 720, true, null, scratch, outA, false);
+    packRimLaunchPlumesInto(optB, view, 43_200, 1280, 720, true, null, scratch, outB, false);
     expect(outA[13]).toBe(0);
     expect(outA[31]).toBe(1);
     expect(Array.from(outA)).toEqual(Array.from(outB));
@@ -238,7 +255,18 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
     // Interior surface view -> Option B bandPairs = 3.
     expect(outA[23]).toBe(3);
     // Exterior orbital view (`h > 0.65 * R`) -> unmasked (`0`).
-    packRimLaunchPlumesInto(optB, { ...view, h: 2_600 }, 12, 1280, 720, false, null, scratch, outB);
+    packRimLaunchPlumesInto(
+      optB,
+      { ...view, h: 2_600 },
+      12,
+      1280,
+      720,
+      false,
+      null,
+      scratch,
+      outB,
+      false,
+    );
     expect(outB[23]).toBe(0);
 
     expect(rimLaunchWindowMask(0, 1, 0, 0, 0.99, 5, 0.25, 3)).toBe(0);
@@ -372,7 +400,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
     const view = { ...emptyViewState(), h: 80, yaw: 0, pitch: 0.22, fovRad: 1.0 };
 
     const m = await measureBudget(() => {
-      packRimLaunchPlumesInto(ring, view, 42, 1920, 1080, false, null, scratch, out, res);
+      packRimLaunchPlumesInto(ring, view, 42, 1920, 1080, false, null, scratch, out, false, res);
     });
     console.info(`packRimLaunchPlumesInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
     expect(m.normalisedMs).toBeLessThan(0.5);

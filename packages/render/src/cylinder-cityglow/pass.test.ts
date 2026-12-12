@@ -223,7 +223,18 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
 
     // Open ring -> strict 0-draw skip
     expect(
-      packCylinderCityglowInto(debugRing(), view, 0, 1920, 1080, false, nightOvr, scratch, out),
+      packCylinderCityglowInto(
+        debugRing(),
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        nightOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'open-ring' });
 
     // Airless cylinder -> 0-draw skip
@@ -238,6 +249,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
         nightOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
@@ -253,6 +265,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
         nightOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -268,6 +281,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
         { daylight: 0.45 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'daytime' });
 
@@ -283,6 +297,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
         { daylight: 0.05, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -317,6 +332,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
       { daylight: 0.05 },
       scratch,
       out,
+      false,
     );
     expect(optB.active).toBe(true);
     expect(optB.mode).toBe('option-b');
@@ -347,6 +363,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
       { daylight: 0.05 },
       scratch,
       out,
+      false,
     );
     expect(optA).toBe(scratch.result);
     expect(optA.active).toBe(true);
@@ -476,6 +493,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
           override,
           scratch,
           out,
+          false,
         );
       }
     });
@@ -515,6 +533,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
       { daylight: 0.05 },
       scratch,
       out,
+      false,
     );
     expect(packed.active).toBe(true);
     expect(packed.mode).toBe('option-b');

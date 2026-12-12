@@ -6,8 +6,9 @@
 // lowlands, high altitudes (> 1,200 m AGL), and O'Neill Option B glass window strips
 // (both even `6` and odd `3` bands), and fast-skips airless or wrecked worlds with 0 GPU work.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { BoundedCellCache } from '../frame/cell-cache.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -473,6 +474,7 @@ export function packVolcanicEmbersInto(
   sampler: VolcanicEmbersHeightSampler | undefined,
   override: VolcanicEmbersDebugOverride | null,
   resultOut: VolcanicEmbersPackResult,
+  cylinderSources: boolean,
 ): VolcanicEmbersPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -569,7 +571,7 @@ export function packVolcanicEmbersInto(
     sz = len > 1e-6 ? override.sunDir[2] / len : 0;
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    lightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light, cylinderSources);
     const len = Math.hypot(
       scratch.light.sunDirLocal[0],
       scratch.light.sunDirLocal[1],

@@ -205,6 +205,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
       lagoonSampler,
       daySun,
       res,
+      false,
     );
     expect(r1.skip).toBe(false);
     expect(r1.reason).toBe('ok');
@@ -223,6 +224,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
       lagoonSampler,
       daySun,
       res,
+      false,
     );
     expect(r2.skip).toBe(false);
     expect(r2.cacheHit).toBe(true);
@@ -238,6 +240,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
       lagoonSampler,
       daySun,
       res,
+      false,
     );
     expect(rRm.skip).toBe(false);
     expect(scratch.uniforms[0]).toBe(0);
@@ -245,10 +248,11 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
 
     // 3. Dry land & deep ocean (< -10 m) skip with no-shallows.
     expect(
-      packWaterCausticsInto(scratch, ring, makeView(), 12.0, false, drySampler, daySun, res).reason,
+      packWaterCausticsInto(scratch, ring, makeView(), 12.0, false, drySampler, daySun, res, false)
+        .reason,
     ).toBe('no-shallows');
     expect(
-      packWaterCausticsInto(scratch, ring, makeView(), 12.0, false, deepSampler, daySun, res)
+      packWaterCausticsInto(scratch, ring, makeView(), 12.0, false, deepSampler, daySun, res, false)
         .reason,
     ).toBe('no-shallows');
 
@@ -263,6 +267,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
         lagoonSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('vacuum');
     expect(
@@ -275,6 +280,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
         lagoonSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
     expect(
@@ -287,6 +293,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
         lagoonSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('dry-world');
     expect(
@@ -299,6 +306,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
         lagoonSampler,
         daySun,
         res,
+        false,
       ).reason,
     ).toBe('high-altitude');
     expect(
@@ -311,6 +319,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
         lagoonSampler,
         { sunDir: [0.999, 0, 0.02], sunVisible: 1 },
         res,
+        false,
       ).reason,
     ).toBe('night');
     expect(computeWaterCausticsStrength(ring, 30, 1, 0.5)).toBeGreaterThan(0.8);
@@ -338,6 +347,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
       lagoonSampler,
       daySun,
       res,
+      false,
     );
     expect(onLand.skip).toBe(false);
     expect(onLand.patchCount).toBeGreaterThan(20);
@@ -351,6 +361,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
       lagoonSampler,
       daySun,
       res,
+      false,
     );
     expect(onWindow.skip).toBe(true);
     expect(onWindow.reason).toBe('no-shallows');
@@ -461,6 +472,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
         () => -2.2,
         { sunDir: [0.2, 0.2, 0.9], sunVisible: 1 },
         res,
+        false,
       ).reason,
     ).toBe('wrecked');
 
@@ -473,6 +485,7 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
       () => -2.2,
       { sunDir: [0.2, 0.2, 0.9], sunVisible: 1 },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(scratch.uniforms[0]).toBeCloseTo(3590, 5);

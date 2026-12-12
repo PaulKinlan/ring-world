@@ -2,8 +2,9 @@
 // & O'Neill Cylinder axial end-cap hubs), analytic O(1) Option B barrel window mask, and 128 B
 // uniform packer for `?flags=rim-launch-plumes` (M6 Rim-Port Spinward Launch Plumes).
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   RIM_LAUNCH_PLUMES_MAX_HDR,
@@ -203,6 +204,7 @@ export function packRimLaunchPlumesInto(
   override: RimLaunchOverride | null,
   scratch: RimLaunchScratch,
   out: Float32Array,
+  cylinderSources: boolean,
   resultOut?: RimLaunchPackResult,
 ): RimLaunchPackResult {
   const res = resultOut ?? createRimLaunchPackResult();
@@ -270,7 +272,14 @@ export function packRimLaunchPlumesInto(
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const safeLightTimeS = finiteOr(lightTimeS, 0);
   const camAbsS = wrapRimLaunchAbsS(view.ts0, view.s, ring.circumferenceM);
-  lightAtInto(ring, camAbsS, view.u, effectiveReducedMotion ? 0 : safeLightTimeS, scratch.light);
+  frameLightAtInto(
+    ring,
+    camAbsS,
+    view.u,
+    effectiveReducedMotion ? 0 : safeLightTimeS,
+    scratch.light,
+    cylinderSources,
+  );
   const sunZ = clamp(finiteOr(scratch.light.sunDirLocal[2], 0.3), -1, 1);
   // Contrail illumination stays vibrant at twilight/day and becomes dramatic ion-glow at night.
   const sunlitFactor = smoothstepRL(-0.18, 0.22, sunZ);

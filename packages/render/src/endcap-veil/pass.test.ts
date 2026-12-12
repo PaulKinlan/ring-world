@@ -129,6 +129,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
       { daylight: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(resA.active).toBe(true);
     expect(resA.reason).toBe('active');
@@ -148,6 +149,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
       { daylight: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(resB6.active).toBe(true);
     expect(resB6.mode).toBe('option-b');
@@ -165,6 +167,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
       { daylight: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(resB3.active).toBe(true);
     expect(resB3.mode).toBe('option-b');
@@ -183,6 +186,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
         { daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('open-ring');
 
@@ -201,6 +205,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
         { daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('vacuum');
 
@@ -217,13 +222,24 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
         { daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('wrecked');
 
     // Deep night -> strict 0-draw skip
     expect(
-      packEndcapVeilInto(optionA, viewTowardCap, 0, 1280, 720, false, { daylight: 0 }, scratch, out)
-        .reason,
+      packEndcapVeilInto(
+        optionA,
+        viewTowardCap,
+        0,
+        1280,
+        720,
+        false,
+        { daylight: 0 },
+        scratch,
+        out,
+        false,
+      ).reason,
     ).toBe('night');
 
     // Looking straight spinward along the barrel wall -> strict 0-draw skip
@@ -239,6 +255,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
         { daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('away-from-endcap');
 
@@ -255,6 +272,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
         { daylight: 0.9 },
         scratch,
         out,
+        false,
       ).active,
     ).toBe(true);
 
@@ -270,6 +288,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
         { daylight: 0.9 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('zero-viewport');
     expect(
@@ -283,6 +302,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
         { daylight: 0.9, strength: 0 },
         scratch,
         out,
+        false,
       ).reason,
     ).toBe('disabled');
   });
@@ -309,6 +329,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
       { daylight: 0.85, timeS: 10 },
       scratch,
       out1,
+      false,
     );
     packEndcapVeilInto(
       spec,
@@ -320,6 +341,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
       { daylight: 0.85, timeS: 1250 },
       scratch,
       out2,
+      false,
     );
     expect(Array.from(out1)).toEqual(Array.from(out2));
     expect(out1[24]).toBe(0);
@@ -460,7 +482,18 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
     const out = new Float32Array(ENDCAP_VEIL_UNIFORM_FLOATS);
 
     const sample = await measureBudget(() => {
-      packEndcapVeilInto(spec, view, 43_200, 1920, 1080, false, { daylight: 0.9 }, scratch, out);
+      packEndcapVeilInto(
+        spec,
+        view,
+        43_200,
+        1920,
+        1080,
+        false,
+        { daylight: 0.9 },
+        scratch,
+        out,
+        false,
+      );
     });
 
     console.log(
@@ -560,6 +593,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
       { daylight: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(resDefaulted.active).toBe(true);
     expect(resDefaulted.mode).toBe('option-b');

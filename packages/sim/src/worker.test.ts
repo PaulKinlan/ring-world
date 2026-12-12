@@ -1409,6 +1409,59 @@ describe('sim worker telemetry metrics', () => {
     expect(world.ring?.seed).toBe(openSpec.seed);
   });
 
+  it('keeps a followPath sent while a lazily loaded generator loads, through the deferred ground placement', async () => {
+    const { scope, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+    unregisterWorldGenerator('topopolis-v1');
+    expect(hasWorldGenerator('topopolis-v1')).toBe(false);
+
+    handle = startSimWorker(scope);
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: [],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const world = handle.world;
+    expect(world).not.toBeNull();
+    if (!world) return;
+
+    const topoSpec = ringSpecFromName('sim-lazy-topo-path', cylinderPresets.heavensRiver).spec;
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: topoSpec,
+      spawn: { ts0: 2, s: 16, u: 0, h: 0 },
+      look: [0, 0],
+    });
+    const keyframes = [
+      { atS: 0, pos: { ts0: 2, s: 0, u: 0, h: 1_400 }, look: [0, 0.2] as [number, number] },
+      { atS: 600, pos: { ts0: 2, s: 0, u: 0, h: 1_400 }, look: [1, 0.2] as [number, number] },
+    ];
+    deliver({ v: 1, type: 'followPath', keyframes });
+    expect(world.path?.keyframes).toHaveLength(2);
+    const path = world.path;
+
+    await vi.waitFor(
+      () => {
+        expect(hasWorldGenerator('topopolis-v1')).toBe(true);
+        expect(world.ring?.generator).toBe('topopolis-v1');
+      },
+      { timeout: 3_000, interval: 10 },
+    );
+    // The deferred placement runs in the `.then` after the generator registers.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(world.path).toBe(path);
+  });
+
   it('applies __arcwardCameraFov before and after init directly to ViewSnapshot.fovRad with zero transport errors (#4857)', async () => {
     expect(isCameraFovSimMessage({ __arcwardCameraFov: true, fovDeg: 95 })).toBe(true);
     expect(isCameraFovSimMessage({ __arcwardCameraFov: true, fovRad: 1.0 })).toBe(true);

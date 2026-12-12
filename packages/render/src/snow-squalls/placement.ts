@@ -6,7 +6,8 @@
 // O'Neill Option B glass window-strip exclusion (even `6` & odd `3` bands, 1.5% + halfWidthM
 // pre-probe margin), WCAG-calm 0.34 HDR cap, and exact 0-byte `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -328,6 +329,7 @@ export function packSnowSquallsInto(
   heightSampler: SnowSquallsHeightSampler | null,
   override: SnowSquallsDebugOverride | null,
   scratch: SnowSquallsScratch,
+  cylinderSources: boolean,
 ): SnowSquallsPackResult {
   const res = scratch.result;
   res.active = false;
@@ -389,7 +391,7 @@ export function packSnowSquallsInto(
     sunElevRad = clamp(override.sunElevRad, -Math.PI * 0.5, Math.PI * 0.5);
   } else {
     const lightTime = reducedMotion ? 0 : safeTime;
-    lightAtInto(ring, camS, view.u, lightTime, scratch.light);
+    frameLightAtInto(ring, camS, view.u, lightTime, scratch.light, cylinderSources);
     sunElevRad = Math.asin(clamp(scratch.light.sunDirLocal[2], -1, 1));
   }
   res.sunElevRad = sunElevRad;

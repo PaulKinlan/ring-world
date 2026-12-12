@@ -1,6 +1,7 @@
 import { absS, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clamp, dcos, dsin, floorMod } from '@arcward/detmath';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '@arcward/render';
 
 export type StarwellBeamKind = 'skylight' | 'biovent' | 'uplink';
 
@@ -72,11 +73,15 @@ function seedHash01(seed: bigint, slot: number): number {
 /**
  * Computes deterministic vertical Starwell skylight & subterranean bioluminescent vent columns
  * around `viewPos` via `@arcward/light` + `@arcward/detmath` (`0` banned `Math.*`/`Date`/`**`).
+ * `cylinderSources` is the page's `?flags=cylinder-light-sources`: with it, a closed cylinder that
+ * lists light sources is lit by them (`frameLightAtInto`), as the frame light is; otherwise, and on
+ * any other ring, by the ring's scheme.
  */
 export function computeStarwellBeamField(
   spec: RingSpec,
   viewPos: Readonly<RingPos>,
   timeS: number,
+  cylinderSources: boolean,
   reducedMotion = false,
 ): StarwellBeamFieldSample {
   if (!isPlainRecord(spec) || !isPlainRecord(viewPos)) {
@@ -95,7 +100,7 @@ export function computeStarwellBeamField(
   const rawU = ownFiniteNumber(viewPos, 'u') ?? 0;
   const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 500_000;
   const clampedU = clamp(rawU, -halfW, halfW);
-  lightAtInto(spec, baseS, clampedU, safeTime, light);
+  frameLightAtInto(spec, baseS, clampedU, safeTime, light, cylinderSources);
   const skyLight = clamp(light.skyLight, 0, 1.5);
   const modeLabel = light.sunVisible <= 0.15 ? 'BIOVENT' : 'SKYLIGHT';
   const seed = typeof spec.seed === 'bigint' ? spec.seed : 736n;

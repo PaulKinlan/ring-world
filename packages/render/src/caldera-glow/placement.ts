@@ -6,8 +6,9 @@
 // warm-frame 0-probe cache, strict O'Neill Option B glass window-strip exclusion (even `6` & odd `3`
 // bands, 1.5% margin), WCAG-calm 0.48 HDR cap, and exact 0-byte `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { BoundedCellCache } from '../frame/cell-cache.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -343,6 +344,7 @@ export function packCalderaGlowInto(
   heightSampler: CalderaGlowHeightSampler | null,
   override: CalderaGlowDebugOverride | null,
   scratch: CalderaGlowScratch,
+  cylinderSources: boolean,
 ): CalderaGlowPackResult {
   const res = scratch.result;
   res.active = false;
@@ -398,7 +400,14 @@ export function packCalderaGlowInto(
   if (override?.sunElevRad !== undefined && Number.isFinite(override.sunElevRad)) {
     sunElevRad = clamp(override.sunElevRad, -Math.PI * 0.5, Math.PI * 0.5);
   } else {
-    lightAtInto(ring, camS, view.u, reducedMotion ? 0 : safeTime, scratch.light);
+    frameLightAtInto(
+      ring,
+      camS,
+      view.u,
+      reducedMotion ? 0 : safeTime,
+      scratch.light,
+      cylinderSources,
+    );
     const sz = clamp(scratch.light.sunDirLocal[2], -1, 1);
     sunElevRad = Math.asin(sz);
   }

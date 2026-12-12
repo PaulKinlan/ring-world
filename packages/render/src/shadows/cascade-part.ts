@@ -51,8 +51,10 @@ export type StarSource = (ctx: FrameContext, out: Star) => unknown;
 
 export interface CascadePartOptions {
   /**
-   * Defaults to `starAt`, which matches a renderer whose `lightFill` is `skyLightFill`
-   * (the worker's). A renderer with another `lightFill` passes a matching source.
+   * Defaults to `starAt`, which matches a renderer whose `lightFill` is `skyLightFill`.
+   * A renderer with another `lightFill` passes a matching source: `ShadowsPass` passes
+   * `frameStarAt`, which also matches `cylinderSourcesLightFill` (the worker's under
+   * `?flags=cylinder-light-sources`).
    */
   star?: StarSource;
   /** Keeps stationary far cascades locked across frames (`prefers-reduced-motion`). */

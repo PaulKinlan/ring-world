@@ -2,7 +2,8 @@
 // (`?flags=arch-sunbeams`, Refs #736). Uses `@arcward/light` + `@arcward/detmath` (0 banned Math/Date/**).
 import { floorMod, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clamp, smoothstep } from '@arcward/detmath';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '@arcward/render';
 import type {
   SunbeamLightingInput,
   SunbeamPaletteId,
@@ -57,12 +58,13 @@ export function wrapArchSunbeamsAbsS(pos: RingPos, circM: number): number {
 
 /**
  * Evaluates Ringworld solar illumination and synthesizes crepuscular light shafts peaking at
- * dawn/dusk terminator crossings and partial shadow-square penumbra phases.
+ * dawn/dusk terminator crossings and partial shadow-square penumbra phases. `cylinderSources` is the page's `?flags=cylinder-light-sources`: with it, a closed cylinder that lists light sources is lit by them (`frameLightAtInto`), as the frame light is; otherwise, and on any other ring, by the ring's scheme.
  */
 export function computeArchSunbeamShafts(
   spec: RingSpec | null | undefined,
   pos: RingPos | null | undefined,
   timeS: number,
+  cylinderSources: boolean,
 ): ArchSunbeamsComputeResult {
   if (
     !isPlainRecord(spec) ||
@@ -125,7 +127,7 @@ export function computeArchSunbeamShafts(
   const absS = wrapArchSunbeamsAbsS(pos as RingPos, C);
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
 
-  lightAtInto(spec, absS, clampedU, safeTime, lightScratch);
+  frameLightAtInto(spec, absS, clampedU, safeTime, lightScratch, cylinderSources);
   const skyLight = clamp(
     Number.isFinite(lightScratch.skyLight) ? lightScratch.skyLight : 0.5,
     0,

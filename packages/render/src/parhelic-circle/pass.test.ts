@@ -288,6 +288,7 @@ describe('ParhelicCirclePass', () => {
         scratch,
         { sunDir, sunVisible: 1.0 },
         out,
+        false,
       );
       expect(out.skip).toBe(false);
       expect(out.strength).toBeGreaterThan(0.8);
@@ -314,6 +315,7 @@ describe('ParhelicCirclePass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     packParhelicCircleUniformsInto(
       uRmB,
@@ -327,6 +329,7 @@ describe('ParhelicCirclePass', () => {
       scratch,
       { sunDir, sunVisible: 1.0 },
       out,
+      false,
     );
     expect(uRmA[11]).toBe(0);
     expect(uRmB[11]).toBe(0);
@@ -350,6 +353,7 @@ describe('ParhelicCirclePass', () => {
           scratch,
           { sunDir, sunVisible: 1.0 },
           out,
+          false,
         );
       },
       { rounds: 10, warmups: 2, pauseMs: 1 },

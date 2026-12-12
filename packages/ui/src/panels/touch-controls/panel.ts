@@ -28,6 +28,11 @@ export const TOUCH_CONTROLS_CSS = `
   margin-bottom: env(safe-area-inset-bottom, 0px);
   margin-right: env(safe-area-inset-right, 0px);
 }
+/* .aw-ui.aw-phone .aw-bottom-right already applies max(8px, env(safe-area-inset-*)), so avoid 2x insets (#5290). */
+.aw-ui.aw-phone .aw-panel.aw-p-touch-controls {
+  margin-bottom: 0;
+  margin-right: 0;
+}
 .aw-panel.aw-p-touch-controls[hidden],
 html.aw-clean .aw-panel.aw-p-touch-controls,
 body.aw-clean .aw-panel.aw-p-touch-controls,
@@ -127,10 +132,18 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
 .aw-p-touch-controls .aw-touch-speed[hidden] { display: none; }
 .aw-p-touch-controls .aw-touch-speed input[type="range"] {
   width: 96px;
-  min-height: 28px;
+  min-height: 44px;
   margin: 0;
   accent-color: #ffc872;
   touch-action: pan-x;
+}
+.aw-p-touch-controls .aw-touch-speed input[type="range"]::-webkit-slider-thumb {
+  width: 24px;
+  height: 24px;
+}
+.aw-p-touch-controls .aw-touch-speed input[type="range"]::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
 }
 .aw-p-touch-controls .aw-touch-speed-val {
   min-width: 5.5em;

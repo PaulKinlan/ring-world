@@ -13,7 +13,8 @@
 //   >90% of off-sun screen pixels are skipped at rasterization.
 // - WCAG-calm HDR cap (`<= 0.45`), exact `0`-byte `reducedMotion` freeze, zero per-frame allocs.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 
 /** Feature flag gating Arcward eclipse solar corona (`?flags=solar-corona`). */
@@ -191,6 +192,7 @@ export function packSolarCoronaUniformsInto(
   scratch: SolarCoronaPackScratch,
   override: SolarCoronaDebugOverride | null,
   resultOut: SolarCoronaPackResult,
+  cylinderSources: boolean,
 ): SolarCoronaPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -245,7 +247,7 @@ export function packSolarCoronaUniformsInto(
   } else {
     const camS = wrapSolarCoronaAbsS(view, ring.circumferenceM);
     const camU = Number.isFinite(view.u) ? view.u : 0;
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, camS, camU, safeTime, scratch.light, cylinderSources);
     const lx = Number.isFinite(scratch.light.sunDirLocal[0]) ? scratch.light.sunDirLocal[0] : 0;
     const ly = Number.isFinite(scratch.light.sunDirLocal[1]) ? scratch.light.sunDirLocal[1] : 0;
     const lz = Number.isFinite(scratch.light.sunDirLocal[2]) ? scratch.light.sunDirLocal[2] : 0;
