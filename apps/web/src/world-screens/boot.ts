@@ -29,6 +29,9 @@ dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"] {
   box-sizing: border-box;
   overflow: auto;
 }
+dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"][open] {
+  display: block;
+}
 html.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
 body.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
 .aw-ui.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"] {

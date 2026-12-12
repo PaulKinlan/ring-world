@@ -453,7 +453,8 @@ export function createWorldScreenAtlasController(
   const toggle = (): boolean => (targetRaised ? !lower() : raise());
 
   const onDialogClose = (): void => {
-    if (stopped || syncGuard) return;
+    // Ignore stale async `'close'` events when switching modal dialog -> inline `[open]`.
+    if (stopped || syncGuard || isElementOpen(atlasEl)) return;
     targetRaised = false;
     if (!screen.supported || isReducedMotion()) {
       progress = 0;
@@ -491,6 +492,7 @@ export function createWorldScreenAtlasController(
           animFrom = progress;
           animStartMs = now();
         }
+        if (screen.supported) screen.paintNow();
         syncPass(screen.supported ? Math.max(progress, 0.01) : 0);
         options.onStateChange?.({ raised: true, route: screen.route });
       } else if (!opened && targetRaised) {

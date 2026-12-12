@@ -222,6 +222,10 @@ describe('web-world-screen-atlas browser integration (#4899)', () => {
       const miss = directCtrl.handleCanvasPointer(10, 10, 'move');
       expect(miss).toBeNull();
 
+      // Synthetic stale async 'close' event while `[open]` stays present must not lower the tablet.
+      liveDialog.dispatchEvent(new Event('close'));
+      expect(directCtrl.isRaised()).toBe(true);
+
       canvas.tabIndex = 0;
       canvas.focus();
       expect(directCtrl.screen.focus()).toBe(true);
