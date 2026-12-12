@@ -13,7 +13,8 @@ import {
 import { getAudioContextCtor, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import { subscribeCraftTelemetry } from './bridge.ts';
 
-const CRAFT_AUDIO_BASE_VOLUME = 0.75;
+/** Calmed linear base volume for standalone craft audio (`#5273`, `Refs #5231`). */
+export const CRAFT_AUDIO_BASE_VOLUME = 0.28;
 
 export interface CraftAudioEventTarget {
   addEventListener(type: string, listener: EventListener, options?: AddEventListenerOptions): void;

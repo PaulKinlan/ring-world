@@ -26,8 +26,11 @@ import footstepUrl from './worklet.ts?worker&url';
 const MAX_PENDING_TRIGGERS = 16;
 const MAX_PENDING_STATS = 32;
 
+/** Calmed default linear master volume for standalone footstep audio (`#5273`, `Refs #5231`). */
+export const DEFAULT_FOOTSTEP_VOLUME = 0.3;
+
 export interface StartFootstepOptions {
-  /** Master output volume, linear. Default `0.55`. */
+  /** Master output volume, linear. Default `DEFAULT_FOOTSTEP_VOLUME` (`0.3`). */
   volume?: number;
   /** Deterministic audio seed (typically `ring.seed`). */
   seed?: bigint | number;
@@ -124,7 +127,8 @@ export function startFootstepAudio(
   const optForceCopyParams = ownOpt(safeOpts, 'forceCopyParams');
 
   const output = ctx.createGain();
-  output.gain.value = optVolume === undefined ? 0.55 : clampFinite(optVolume, 0, 2, 0);
+  output.gain.value =
+    optVolume === undefined ? DEFAULT_FOOTSTEP_VOLUME : clampFinite(optVolume, 0, 2, 0);
   let outputConnected = false;
   try {
     output.connect(ctx.destination);

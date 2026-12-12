@@ -6,6 +6,7 @@ import {
   createFaunaAudioController,
   createFaunaCueTracker,
   DEFAULT_FAUNA_AUDIO_PARAMS,
+  DEFAULT_FAUNA_VOLUME,
   emptyFaunaAudioParams,
   evaluateFaunaCues,
   FAUNA_AUDIO_FLAG,
@@ -626,7 +627,7 @@ describe('audio-fauna types, weights, DSP voice, cues, and lazy lifecycle (#1309
       const ctrl3 = createFaunaAudioController(raceCtx, protoOpts);
       ctrl3.unlock();
       ctrl3.update({ birdActivity: 0.9, ecologyHealth: 0.9, airDensity: 1 }, 9000);
-      expect(raceOutput.gain.value).toBe(0.65);
+      expect(raceOutput.gain.value).toBe(DEFAULT_FAUNA_VOLUME);
       (raceCtx as { state: string }).state = 'closed';
       resolveCloseRace();
       await ctrl3.ready;

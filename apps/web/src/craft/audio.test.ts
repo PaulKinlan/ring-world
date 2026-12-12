@@ -4,7 +4,7 @@ import type { CraftTelemetry } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_A11Y_STORAGE_KEY } from '../audio/a11y-bridge.ts';
-import { attachCraftAudio } from './audio.ts';
+import { attachCraftAudio, CRAFT_AUDIO_BASE_VOLUME } from './audio.ts';
 import { publishCraftTelemetry } from './bridge.ts';
 
 function makeFakeWin() {
@@ -211,7 +211,7 @@ describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring re
       createController: () => ctrl,
     });
 
-    expect(ctrl.setVolume).toHaveBeenLastCalledWith(0.75 * 0.4);
+    expect(ctrl.setVolume).toHaveBeenLastCalledWith(CRAFT_AUDIO_BASE_VOLUME * 0.4);
     expect(ctrl.updateSpy).toHaveBeenLastCalledWith({ mono: true });
 
     doc.dispatch(AUDIO_A11Y_CHANGE_EVENT, {
@@ -220,7 +220,7 @@ describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring re
       effectsGain: 0.8,
       uiGain: 1,
     });
-    expect(ctrl.setVolume).toHaveBeenLastCalledWith(0.75 * 0.8);
+    expect(ctrl.setVolume).toHaveBeenLastCalledWith(CRAFT_AUDIO_BASE_VOLUME * 0.8);
     expect(ctrl.updateSpy).toHaveBeenLastCalledWith({ mono: false });
 
     handle.stop();

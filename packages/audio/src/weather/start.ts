@@ -27,8 +27,11 @@ import weatherUrl from './worklet.ts?worker&url';
 const MAX_PENDING_STRIKES = 16;
 const MAX_PENDING_STATS = 32;
 
+/** Calmed default linear master volume for standalone weather audio (`#5273`, `Refs #5231`). */
+export const DEFAULT_WEATHER_VOLUME = 0.24;
+
 export interface StartWeatherOptions {
-  /** Master output volume, linear. Default `0.6`. */
+  /** Master output volume, linear. Default `DEFAULT_WEATHER_VOLUME` (`0.24`). */
   volume?: number;
   /** Deterministic audio seed (typically `ring.seed`). */
   seed?: bigint | number;
@@ -124,7 +127,8 @@ export function startWeatherAudio(
   const optOnThunderArrive = ownOpt(safeOpts, 'onThunderArrive');
   const optForceCopyParams = ownOpt(safeOpts, 'forceCopyParams');
   const output = ctx.createGain();
-  output.gain.value = optVolume === undefined ? 0.6 : clampFinite(optVolume, 0, 2, 0);
+  output.gain.value =
+    optVolume === undefined ? DEFAULT_WEATHER_VOLUME : clampFinite(optVolume, 0, 2, 0);
   let outputConnected = false;
   try {
     output.connect(ctx.destination);

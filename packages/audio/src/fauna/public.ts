@@ -7,6 +7,7 @@ export {
   createFaunaAudioController,
   createFaunaCueTracker,
   DEFAULT_FAUNA_AUDIO_PARAMS,
+  DEFAULT_FAUNA_VOLUME,
   emptyFaunaActivityWeights,
   emptyFaunaAudioParams,
   evaluateFaunaCues,

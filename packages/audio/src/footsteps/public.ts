@@ -1,5 +1,6 @@
 // Public exports for packages/audio/src/footsteps (#1495, #2049).
 export {
+  DEFAULT_FOOTSTEP_VOLUME,
   type FootstepAudioHandle,
   type FootstepAudioStats,
   type StartFootstepOptions,

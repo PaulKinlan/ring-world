@@ -1,5 +1,6 @@
 // Public exports for packages/audio/src/weather (#1495, #2049).
 export {
+  DEFAULT_WEATHER_VOLUME,
   type StartWeatherOptions,
   startWeatherAudio,
   type WeatherAudioHandle,

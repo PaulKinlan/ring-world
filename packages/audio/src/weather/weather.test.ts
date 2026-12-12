@@ -1,6 +1,6 @@
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { startWeatherAudio } from './start.ts';
+import { DEFAULT_WEATHER_VOLUME, startWeatherAudio } from './start.ts';
 import {
   computeThunderPropagation,
   emptyWeatherParams,
@@ -514,7 +514,7 @@ describe('WeatherVoice rainfall & speed-of-sound delayed thunder (#1189)', () =>
       } as unknown as BaseAudioContext;
       const protoOpts = Object.create({ volume: 1.9 });
       const hClosed = startWeatherAudio(closedCtx, protoOpts);
-      expect(closedOutput.gain.value).toBe(0.6);
+      expect(closedOutput.gain.value).toBe(DEFAULT_WEATHER_VOLUME);
       await hClosed.ready;
       expect(addModuleClosed).not.toHaveBeenCalled();
       expect(closedOutput.disconnect).toHaveBeenCalledTimes(1);
