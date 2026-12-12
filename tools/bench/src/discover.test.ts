@@ -9,6 +9,11 @@ import {
   readNeedsRealGpuSection,
 } from './discover.ts';
 
+// Real budget: 3_000 ms to cold-import `bench-reference-views.ts` (Playwright/Vite + scene scan).
+// Fail only at 10x under shared-VM CPU/disk contention (AGENTS.md rule 9, #5357).
+const BENCH_REF_VIEWS_LOAD_BUDGET_MS = 3_000;
+const BENCH_REF_VIEWS_LOAD_TIMEOUT_MS = BENCH_REF_VIEWS_LOAD_BUDGET_MS * 10;
+
 describe('scene and gpu-check discovery', () => {
   it('discovers all four M1 scenes by folder scan with valid keyframes', async () => {
     const scenes = await discoverScenes();
@@ -63,39 +68,48 @@ describe('scene and gpu-check discovery', () => {
     }
   });
 
-  it('discovers and loads the bench-reference-views gpu-check spec with all core reference views', async () => {
-    const map = discoverGpuCheckFiles();
-    expect(map.has('bench-reference-views')).toBe(true);
+  it(
+    'discovers and loads the bench-reference-views gpu-check spec with all core reference views',
+    async () => {
+      const startedAt = Date.now();
+      const map = discoverGpuCheckFiles();
+      expect(map.has('bench-reference-views')).toBe(true);
 
-    const section = readNeedsRealGpuSection('bench-reference-views');
-    expect(section).toContain('pnpm bench --gpu-check bench-reference-views');
+      const section = readNeedsRealGpuSection('bench-reference-views');
+      expect(section).toContain('pnpm bench --gpu-check bench-reference-views');
 
-    const loaded = await loadGpuCheckSpec('bench-reference-views');
-    expect(loaded.kind).toBe('spec');
-    if (loaded.kind !== 'spec') throw new Error('expected declarative spec');
-    expect(loaded.spec.taskId).toBe('bench-reference-views');
-    const shots = loaded.spec.screenshots ?? [];
-    expect(shots.map((s) => s.name)).toEqual(
-      expect.arrayContaining([
-        'ref-first-light',
-        'ref-from-the-ridge',
-        'ref-high-day',
-        'ref-into-the-ground',
-        'ref-into-the-star',
-        'ref-long-dusk',
-        'ref-under-the-plate',
-      ]),
-    );
-    for (const shot of shots) {
-      expect(shot.address).toMatch(/^\/r\//);
-      expect(shot.quality).toBe('high');
-      expect(shot.viewport).toEqual({ width: 1920, height: 1080 });
-    }
-    const cloudShot = shots.find((s) => s.name === 'ref-high-day');
-    expect(cloudShot?.flags).toContain('render-clouds');
-    const digShot = shots.find((s) => s.name === 'ref-into-the-ground');
-    expect(digShot?.flags).toContain('digging');
-  });
+      const loaded = await loadGpuCheckSpec('bench-reference-views');
+      const elapsedMs = Date.now() - startedAt;
+      console.info(
+        `[bench/discover] loadGpuCheckSpec('bench-reference-views'): ${elapsedMs} ms (budget ${BENCH_REF_VIEWS_LOAD_BUDGET_MS} ms, 10x guard ${BENCH_REF_VIEWS_LOAD_TIMEOUT_MS} ms)`,
+      );
+      expect(loaded.kind).toBe('spec');
+      if (loaded.kind !== 'spec') throw new Error('expected declarative spec');
+      expect(loaded.spec.taskId).toBe('bench-reference-views');
+      const shots = loaded.spec.screenshots ?? [];
+      expect(shots.map((s) => s.name)).toEqual(
+        expect.arrayContaining([
+          'ref-first-light',
+          'ref-from-the-ridge',
+          'ref-high-day',
+          'ref-into-the-ground',
+          'ref-into-the-star',
+          'ref-long-dusk',
+          'ref-under-the-plate',
+        ]),
+      );
+      for (const shot of shots) {
+        expect(shot.address).toMatch(/^\/r\//);
+        expect(shot.quality).toBe('high');
+        expect(shot.viewport).toEqual({ width: 1920, height: 1080 });
+      }
+      const cloudShot = shots.find((s) => s.name === 'ref-high-day');
+      expect(cloudShot?.flags).toContain('render-clouds');
+      const digShot = shots.find((s) => s.name === 'ref-into-the-ground');
+      expect(digShot?.flags).toContain('digging');
+    },
+    BENCH_REF_VIEWS_LOAD_TIMEOUT_MS,
+  );
 
   it('guards non-string directories and task ids without coercing null', async () => {
     expect([...discoverGpuCheckFiles(null as never).keys()]).toEqual([]);
