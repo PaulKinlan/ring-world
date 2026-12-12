@@ -68,6 +68,8 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [59-watch-a-year-pass.md](59-watch-a-year-pass.md) | Idea G9 (proposed, nothing built): sit on a ridge and scrub time through seasons, not only through a day |
 | [60-the-hull-walk.md](60-the-hull-walk.md) | Idea G10 (proposed, nothing built): go through the foundation to the outside of the ring and walk under the stars, with spin trying to throw you off |
 | [61-ring-time.md](61-ring-time.md) | Ring time (decided, not built): every ring keeps real time; pause, speed and jump become a preview with "Return to now" |
+| [62-the-land-through-the-year.md](62-the-land-through-the-year.md) | The land through the year (planned, not built): one season look in the frame uniforms that trees, ground cover, terrain and water read, so the land greens, browns and whitens |
+| [63-localization-and-device-keys.md](63-localization-and-device-keys.md) | Device-aware keyboard labels (shipped in #5014) and UI language localization (message catalog, lazy locale packs, `Intl` formatting, Options language picker) |
 
 ## The design in one page
 

@@ -69,6 +69,26 @@ function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
   return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
 }
 
+function readOwnPos(raw: unknown): RingPos | null {
+  const ts0 = ownProp(raw, 'ts0');
+  const s = ownProp(raw, 's');
+  const u = ownProp(raw, 'u');
+  const h = ownProp(raw, 'h');
+  if (
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h)
+  ) {
+    return null;
+  }
+  return { ts0, s, u, h };
+}
+
 /** Validates an `http:` / `https:` origin string without ASCII/C1 control characters. */
 export function parseSafeJournalOrigin(raw: unknown): string {
   if (typeof raw !== 'string') return DEFAULT_JOURNAL_ORIGIN;
@@ -743,6 +763,53 @@ export function attachFieldJournal(
       return;
     }
 
+    const writeJournalEntry = (entryReq: {
+      readonly kind: JournalEntryKind;
+      readonly pos: RingPos;
+      readonly yawRad: number;
+      readonly pitchRad: number;
+      readonly distanceM: number;
+      readonly tags: readonly JournalFieldTag[];
+      readonly glyph: JournalBuilderGlyph | null;
+      readonly simTimeS: number;
+      readonly pinned: boolean;
+      readonly okText: string;
+    }): void => {
+      const sec = sectorOf(spec, entryReq.pos);
+      const out = recordWithEarlyBuffer({
+        kind: entryReq.kind,
+        pos: entryReq.pos,
+        yawRad: entryReq.yawRad,
+        pitchRad: entryReq.pitchRad,
+        provinceId: resolveProvince(entryReq.pos),
+        sectorCode: sec.sector,
+        elevationM: entryReq.pos.h,
+        distanceM: entryReq.distanceM,
+        tags: entryReq.tags,
+        glyph: entryReq.glyph,
+        simTimeS: entryReq.simTimeS,
+        pinned: entryReq.pinned,
+      });
+      if (!out.ok) {
+        lastStatus = {
+          kind: 'error',
+          text:
+            out.reason === 'ring-full-pinned'
+              ? 'All 512 journal slots are pinned. Unpin or remove one first.'
+              : 'Could not log entry at current coordinates.',
+        };
+        publish();
+        return;
+      }
+      safeObsEvent('journal.entry.add', {
+        kind: entryReq.kind,
+        hasGlyph: entryReq.glyph !== null,
+      });
+      schedulePersist();
+      lastStatus = { kind: 'ok', text: entryReq.okText };
+      publish();
+    };
+
     if (action === 'log-entry') {
       const rawKind: unknown = ownProp(detail, 'kind');
       if (
@@ -766,39 +833,69 @@ export function attachFieldJournal(
       const cleanGlyph: JournalBuilderGlyph | null = isValidJournalBuilderGlyph(rawGlyph)
         ? rawGlyph
         : null;
-      const sec = sectorOf(spec, pose.pos);
-      const out = recordWithEarlyBuffer({
+      writeJournalEntry({
         kind: rawKind,
         pos: pose.pos,
         yawRad: pose.look[0],
         pitchRad: pose.look[1],
-        provinceId: resolveProvince(pose.pos),
-        sectorCode: sec.sector,
-        elevationM: pose.pos.h,
         distanceM: 0,
         tags: cleanTags,
         glyph: cleanGlyph,
         simTimeS: lastSimTimeS,
         pinned: Boolean(ownProp(detail, 'pinned')),
+        okText: 'Field observation logged.',
       });
-      if (!out.ok) {
-        lastStatus = {
-          kind: 'error',
-          text:
-            out.reason === 'ring-full-pinned'
-              ? 'All 512 journal slots are pinned. Unpin or remove one first.'
-              : 'Could not log entry at current coordinates.',
-        };
+      return;
+    }
+
+    if (action === 'record-lap' || action === 'record-journey') {
+      const pose = currentPose();
+      const pos = readOwnPos(ownProp(detail, 'pos')) ?? pose?.pos ?? null;
+      if (!pos) {
+        lastStatus = { kind: 'error', text: 'Waiting for live ring coordinates.' };
         publish();
         return;
       }
-      safeObsEvent('journal.entry.add', {
-        kind: rawKind,
-        hasGlyph: cleanGlyph !== null,
+      const rawTime = ownProp(detail, 'simTimeS');
+      const simTimeS =
+        typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime >= 0
+          ? rawTime
+          : lastSimTimeS;
+      const yawRad = pose?.look[0] ?? 0;
+      const pitchRad = pose?.look[1] ?? 0;
+      if (action === 'record-lap') {
+        const rawLen = ownProp(detail, 'lapLengthM');
+        if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+          lastStatus = { kind: 'error', text: 'Wait for a valid lap length.' };
+          publish();
+          return;
+        }
+        writeJournalEntry({
+          kind: 'lap',
+          pos,
+          yawRad,
+          pitchRad,
+          distanceM: rawLen,
+          tags: [],
+          glyph: null,
+          simTimeS,
+          pinned: true,
+          okText: 'Lap logged in field journal.',
+        });
+        return;
+      }
+      writeJournalEntry({
+        kind: 'journey',
+        pos,
+        yawRad,
+        pitchRad,
+        distanceM: 0,
+        tags: [],
+        glyph: null,
+        simTimeS,
+        pinned: true,
+        okText: 'Journey chapter logged.',
       });
-      schedulePersist();
-      lastStatus = { kind: 'ok', text: 'Field observation logged.' };
-      publish();
       return;
     }
 
