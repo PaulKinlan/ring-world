@@ -244,18 +244,10 @@ const TERRAIN_NORMAL_HOOKED = [
   '        roughness = mix(roughness, tf(0.16), surfWetShore * tf(0.90));',
   '      }',
   '    } else {',
-  '      N = vec3<f32>(',
-  '        localN.x * cosTheta - localN.z * sinTheta,',
-  '        localN.y,',
-  '        localN.x * sinTheta + localN.z * cosTheta,',
-  '      );',
+  '      N = vec3<f32>(localN.x * cosTheta - localN.z * sinTheta, localN.y, localN.x * sinTheta + localN.z * cosTheta);',
   '    }',
   '  } else {',
-  '    N = vec3<f32>(',
-  '      localN.x * cosTheta - localN.z * sinTheta,',
-  '      localN.y,',
-  '      localN.x * sinTheta + localN.z * cosTheta,',
-  '    );',
+  '    N = vec3<f32>(localN.x * cosTheta - localN.z * sinTheta, localN.y, localN.x * sinTheta + localN.z * cosTheta);',
   '  }',
 ].join('\n');
 const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
@@ -295,18 +287,10 @@ const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
   '        roughness = mix(roughness, tf(0.16), surfWetShore * tf(0.90));',
   '      }',
   '    } else {',
-  '      N = vec3<f32>(',
-  '        localN.x * cosTheta - localN.z * sinTheta,',
-  '        localN.y,',
-  '        localN.x * sinTheta + localN.z * cosTheta,',
-  '      );',
+  '      N = vec3<f32>(localN.x * cosTheta - localN.z * sinTheta, localN.y, localN.x * sinTheta + localN.z * cosTheta);',
   '    }',
   '  } else {',
-  '    N = vec3<f32>(',
-  '      localN.x * cosTheta - localN.z * sinTheta,',
-  '      localN.y,',
-  '      localN.x * sinTheta + localN.z * cosTheta,',
-  '    );',
+  '    N = vec3<f32>(localN.x * cosTheta - localN.z * sinTheta, localN.y, localN.x * sinTheta + localN.z * cosTheta);',
   '  }',
 ].join('\n');
 const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
@@ -320,7 +304,11 @@ const TERRAIN_LIT_COLOR_HOOKED = [
   '  }',
   '  var shadow: tf = tf(1.0);',
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
-  '    shadow = tf(shadowAt(in.camRelPos, N));',
+  '    if (TER_HAS_NEAR_SHADOW) {',
+  '      shadow = tf(shadowAt(in.camRelPos, N));',
+  '    } else {',
+  '      shadow = tf(shadowAtFar(in.camRelPos, N));',
+  '    }',
   '  }',
   '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow;',
 ].join('\n');
@@ -334,6 +322,7 @@ const TERRAIN_LIT_COLOR_FAR_HOOKED = [
 
 const TERRAIN_SURFACE_HELPERS_WGSL = /* wgsl */ `
 override TER_HAS_AO: bool = true;
+override TER_HAS_NEAR_SHADOW: bool = true;
 override TER_SURFACES_ACTIVE: bool = true;
 
 fn classifyTerrainSurfaceId(
@@ -937,6 +926,7 @@ function buildSurfSpecConstants(key: number): Record<string, number> {
     TER_HAS_WINDOW_CUTOUT: (key & 1024) !== 0 ? 1 : 0,
     TER_HAS_WATER: (key & 4096) !== 0 ? 1 : 0,
     TER_HAS_DIG_CUTOUT: (key & 8192) !== 0 ? 1 : 0,
+    TER_HAS_NEAR_SHADOW: (key & 16384) !== 0 ? 1 : 0,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,
   };
@@ -2300,6 +2290,7 @@ export class TerrainPass implements RenderPass {
         (nearSnow ? 16 : 0) |
         (nearWet ? 32 : 0) |
         256 | // TER_HAS_FINE (< 164 m 3D)
+        16384 | // TER_HAS_NEAR_SHADOW (< 164 m 3D; ring/mid >= 164 m safely use 1-tap shadowAtFar)
         max2Bit |
         cutoutSurfBit |
         digCutoutSurfBit |

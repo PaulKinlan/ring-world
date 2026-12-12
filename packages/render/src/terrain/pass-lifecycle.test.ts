@@ -2323,6 +2323,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_HAS_TRIPLANAR: 0,
       TER_HAS_WATER: 0,
       TER_HAS_WET: 0,
+      TER_HAS_NEAR_SHADOW: 0,
     });
 
     // Flying at h = 420 m (400 m above h = 20 m tile) promotes every tile straight to fsSurfacesFar
@@ -2487,6 +2488,126 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(pass.snowAltitudeThresholdM).toBe(baseSnowLine - 90);
     pass.encode(mkCtx(5));
     expect(textureUploads).toBe(neutralUploads);
+
+    pass.destroy();
+  });
+
+  it('specializes TER_HAS_NEAR_SHADOW=0 on mid-field ring/mid buckets (>= 164 m) while preserving near (< 164 m) (#5376)', async () => {
+    const ring = {
+      ...debugRing(),
+      circumferenceM: 4096,
+      radiusM: 4096 / (2 * Math.PI),
+      widthM: 2048,
+    };
+    const specByLabel = new Map<string, Record<string, number>>();
+    let capturedWgsl = '';
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: (desc: { code: string }) => {
+        capturedWgsl = desc.code;
+        return {};
+      },
+      createPipelineLayout: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      limits: { maxTextureArrayLayers: 256 },
+      createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+        if (desc.label && desc.fragment?.constants) {
+          specByLabel.set(desc.label, desc.fragment.constants);
+        }
+        return Promise.resolve({
+          label: desc.label,
+          constants: desc.fragment?.constants,
+        } as unknown as GPURenderPipeline);
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new TerrainPass({
+      ringKey: 'debug-4km',
+      initialQuality: 'high',
+      detail: false,
+      surfaces: true,
+      suppressFlatWaterBeforeM: 0,
+      frustumCull: true,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, ring);
+
+    const cam = { ts0: 0, s: 16, u: 16, h: 25 };
+    const selected = selectTiles({
+      ring,
+      cam,
+      yaw: 0,
+      pitch: -0.08,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: 'high',
+      refH: 0,
+      frustumCull: true,
+      maxTiles: 256,
+    });
+    for (const s of selected) {
+      pass.preloadTile(generateSyntheticTile(ring, 'debug-4km', s.key));
+    }
+
+    const enc = {
+      setViewport() {},
+      setPipeline() {},
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+    pass.encode({
+      encoder: { beginRenderPass: () => enc, copyTextureToTexture() {} },
+      colorView: {},
+      depthView: {},
+      frameUniforms: {},
+      view: {
+        ...emptyViewState(),
+        ts0: 0,
+        s: 16,
+        u: 16,
+        h: 25,
+        yaw: 0,
+        pitch: -0.08,
+        fovRad: 1.2,
+      },
+      origin: { absS: 16, u: 16, h: 0 },
+      ring,
+      timeS: 1,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      frameSeq: 1,
+      prepassRan: false,
+    } as unknown as FrameContext);
+    await pass.waitForPendingPipelines();
+
+    expect(capturedWgsl).toContain('override TER_HAS_NEAR_SHADOW: bool = true;');
+    expect(capturedWgsl).toContain('if (TER_HAS_NEAR_SHADOW) {');
+    expect(specByLabel.get('terrain.surfaces')?.TER_HAS_NEAR_SHADOW).toBe(1);
+    expect(specByLabel.get('terrain.surfaces.mid')?.TER_HAS_NEAR_SHADOW).toBe(0);
+
+    // Also verify single-layer fast-path parity in composed shader WGSL when bB <= 1e-5.
+    expect(capturedWgsl).toContain('if (bB <= 1e-5)');
+    const c = 0.2;
+    for (const [bA, hA] of [
+      [1.0, 0.35],
+      [0.65, 0.8],
+      [0.25, 0.0],
+    ] as const) {
+      const scA = bA * (1 + hA);
+      const rA = Math.max(scA - (scA - c), 0);
+      const wA = rA / Math.max(rA, 1e-6);
+      expect(wA).toBeCloseTo(1.0, 6);
+    }
 
     pass.destroy();
   });

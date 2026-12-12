@@ -1277,13 +1277,7 @@ fn evaluateTerrainSurfaceGrad(
           surfaceMat.layerIds.w,
           iA == 3u,
         );
-        let idB = select(
-          select(select(flatLayerId, surfaceMat.layerIds.y, iB == 1u), surfaceMat.layerIds.z, iB == 2u),
-          surfaceMat.layerIds.w,
-          iB == 3u,
-        );
         let posA = select(detailPosM, flatDetailPos, iA == 0u);
-        let posB = select(detailPosM, flatDetailPos, iB == 0u);
         let doTri = TER_HAS_FINE && TER_HAS_TRIPLANAR && triFactor > 0.004 && vA >= 0.18;
         var tapA: SurfaceTap;
         if (doTri) {
@@ -1291,60 +1285,84 @@ fn evaluateTerrainSurfaceGrad(
         } else {
           tapA = surfaceSamplePlanarTap(idA, posA, posDx, posDy, macroN, fineFade, macroFade, macroBlend, vA);
         }
-        let tapB = surfaceSamplePlanarTap(idB, posB, posDx, posDy, macroN, fineFade, macroFade, macroBlend, vB);
 
         let bA = select(select(select(baseW.x, baseW.y, iA == 1u), baseW.z, iA == 2u), baseW.w, iA == 3u);
         let bB = select(select(select(baseW.x, baseW.y, iB == 1u), baseW.z, iB == 2u), baseW.w, iB == 3u);
-        let c = max(surfaceMat.strata.z, 0.02);
-        let scA = select(-1.0, bA * (1.0 + clamp(f32(tapA.height), 0.0, 1.0)), bA > 0.0);
-        let scB = select(-1.0, bB * (1.0 + clamp(f32(tapB.height), 0.0, 1.0)), bB > 0.0);
-        let topSc = max(scA, scB);
-        let floorVal = topSc - c;
-        let rA = select(0.0, max(scA - floorVal, 0.0), bA > 0.0);
-        let rB = select(0.0, max(scB - floorVal, 0.0), bB > 0.0);
-        let rSum = rA + rB;
-        let bSum = max(bA + bB, 1e-6);
-        let rawWA = select(bA / bSum, rA / max(rSum, 1e-6), rSum > 1e-6);
-        let rawWB = select(bB / bSum, rB / max(rSum, 1e-6), rSum > 1e-6);
-        let wA = mix(bA / bSum, rawWA, detailVis);
-        let wB = mix(bB / bSum, rawWB, detailVis);
-        let wAH = sm_f(wA);
-        let wBH = sm_f(wB);
-
         let stA = surfaceMat.layerStats[min(idA, 15u)];
-        let stB = surfaceMat.layerStats[min(idB, 15u)];
         let cavFlat = select(2.0, 0.92, isOrganicMeadow) * detailVis;
         let cavRock = 2.75 * detailVis;
         let isRockA = iA == 1u || iA == 2u;
-        let isRockB = iB == 1u || iB == 2u;
         let cMinA = select(select(0.56, 0.84, isOrganicMeadow && iA == 0u), select(0.46, 0.44, iA == 2u), isRockA);
         let cMaxA = select(select(1.30, select(1.32, 1.15, isOrganicMeadow), iA == 0u), select(1.36, 1.38, iA == 2u), isRockA);
-        let cMinB = select(select(0.56, 0.84, isOrganicMeadow && iB == 0u), select(0.46, 0.44, iB == 2u), isRockB);
-        let cMaxB = select(select(1.30, select(1.32, 1.15, isOrganicMeadow), iB == 0u), select(1.36, 1.38, iB == 2u), isRockB);
         let cA = clamp(sm_f(1.0) + (tapA.height - sm_f(stA.y)) * sm_f(select(cavFlat, cavRock, isRockA)), sm_f(cMinA), sm_f(cMaxA));
-        let cB = clamp(sm_f(1.0) + (tapB.height - sm_f(stB.y)) * sm_f(select(cavFlat, cavRock, isRockB)), sm_f(cMinB), sm_f(cMaxB));
-
         let safeBaseH = sm_v3(safeBase);
         let tintA = select(
           select(select(surfaceMat.layerTint0, surfaceMat.layerTint1, iA == 1u), surfaceMat.layerTint2, iA == 2u),
           surfaceMat.layerTint3,
           iA == 3u,
         );
-        let tintB = select(
-          select(select(surfaceMat.layerTint0, surfaceMat.layerTint1, iB == 1u), surfaceMat.layerTint2, iB == 2u),
-          surfaceMat.layerTint3,
-          iB == 3u,
-        );
         let colA = mix(safeBaseH, sm_v3(tintA.rgb), sm_f(select(tintBlend, flatTintBlend, iA == 0u))) * cA;
-        let colB = mix(safeBaseH, sm_v3(tintB.rgb), sm_f(select(tintBlend, flatTintBlend, iB == 0u))) * cB;
-        albedo = colA * wAH + colB * wBH;
         let roughBoostH = sm_f(2.2 * detailVis);
         let baseRA = select(tintA.a, 0.90, sandOverride && iA == 0u);
-        let baseRB = select(tintB.a, 0.90, sandOverride && iB == 0u);
         let rAVal = clamp(sm_f(baseRA) + (tapA.roughness - sm_f(stA.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
-        let rBVal = clamp(sm_f(baseRB) + (tapB.roughness - sm_f(stB.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
-        roughness = rAVal * wAH + rBVal * wBH;
-        localN = surfaceSafeNormalizeH(tapA.normal * wAH + tapB.normal * wBH, macroH);
+
+        var wA = 1.0;
+        var wB = 0.0;
+        if (bB <= 1e-5) {
+          albedo = colA;
+          roughness = rAVal;
+          localN = tapA.normal;
+        } else {
+          let idB = select(
+            select(select(flatLayerId, surfaceMat.layerIds.y, iB == 1u), surfaceMat.layerIds.z, iB == 2u),
+            surfaceMat.layerIds.w,
+            iB == 3u,
+          );
+          let posB = select(detailPosM, flatDetailPos, iB == 0u);
+          var tapB: SurfaceTap;
+          if (vB > 0.025) {
+            tapB = surfaceSamplePlanarTap(idB, posB, posDx, posDy, macroN, fineFade, macroFade, macroBlend, vB);
+          } else {
+            let stBFallback = surfaceMat.layerStats[min(idB, 15u)];
+            tapB.normal = macroH;
+            tapB.height = sm_f(stBFallback.y);
+            tapB.roughness = sm_f(stBFallback.z);
+          }
+
+          let c = max(surfaceMat.strata.z, 0.02);
+          let scA = select(-1.0, bA * (1.0 + clamp(f32(tapA.height), 0.0, 1.0)), bA > 0.0);
+          let scB = bB * (1.0 + clamp(f32(tapB.height), 0.0, 1.0));
+          let topSc = max(scA, scB);
+          let floorVal = topSc - c;
+          let rA = select(0.0, max(scA - floorVal, 0.0), bA > 0.0);
+          let rB = max(scB - floorVal, 0.0);
+          let rSum = rA + rB;
+          let bSum = max(bA + bB, 1e-6);
+          let rawWA = select(bA / bSum, rA / max(rSum, 1e-6), rSum > 1e-6);
+          let rawWB = select(bB / bSum, rB / max(rSum, 1e-6), rSum > 1e-6);
+          wA = mix(bA / bSum, rawWA, detailVis);
+          wB = mix(bB / bSum, rawWB, detailVis);
+          let wAH = sm_f(wA);
+          let wBH = sm_f(wB);
+
+          let stB = surfaceMat.layerStats[min(idB, 15u)];
+          let isRockB = iB == 1u || iB == 2u;
+          let cMinB = select(select(0.56, 0.84, isOrganicMeadow && iB == 0u), select(0.46, 0.44, iB == 2u), isRockB);
+          let cMaxB = select(select(1.30, select(1.32, 1.15, isOrganicMeadow), iB == 0u), select(1.36, 1.38, iB == 2u), isRockB);
+          let cB = clamp(sm_f(1.0) + (tapB.height - sm_f(stB.y)) * sm_f(select(cavFlat, cavRock, isRockB)), sm_f(cMinB), sm_f(cMaxB));
+
+          let tintB = select(
+            select(select(surfaceMat.layerTint0, surfaceMat.layerTint1, iB == 1u), surfaceMat.layerTint2, iB == 2u),
+            surfaceMat.layerTint3,
+            iB == 3u,
+          );
+          let colB = mix(safeBaseH, sm_v3(tintB.rgb), sm_f(select(tintBlend, flatTintBlend, iB == 0u))) * cB;
+          albedo = colA * wAH + colB * wBH;
+          let baseRB = select(tintB.a, 0.90, sandOverride && iB == 0u);
+          let rBVal = clamp(sm_f(baseRB) + (tapB.roughness - sm_f(stB.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
+          roughness = rAVal * wAH + rBVal * wBH;
+          localN = surfaceSafeNormalizeH(tapA.normal * wAH + tapB.normal * wBH, macroH);
+        }
 
         if (nearPatchVis > 0.005) {
           let wFlat = select(0.0, wA, iA == 0u) + select(0.0, wB, iB == 0u);
