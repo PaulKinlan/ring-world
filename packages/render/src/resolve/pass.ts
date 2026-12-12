@@ -18,7 +18,6 @@
 // internal resolution, and the GPU time that dynamic resolution steers by.
 import {
   FRAME_BUDGET_MS,
-  FRAME_UNIFORMS_WGSL,
   type FrameContext,
   isQualityPreset,
   PASS_ORDER,
@@ -34,11 +33,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import {
-  type HdrRgbStorageFormat,
-  MAX_RG11B10_FLOAT,
-  selectHdrRgbStorageFormat,
-} from '../device/capabilities.ts';
+import { type HdrRgbStorageFormat, selectHdrRgbStorageFormat } from '../device/capabilities.ts';
 import {
   type BloomSeedChannel,
   bloomSeedChannel,
@@ -51,10 +46,16 @@ import {
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { DynamicResolution, type DynResFloorInfo, type DynResStepInfo } from './dynres.ts';
 import { jitterNdc } from './jitter.ts';
+import {
+  buildResolveComputeWgsl,
+  buildResolveSeedWgsl,
+  buildResolveWgsl,
+  RESOLVE_COMPUTE_MOTION_BODY,
+  selectSeedModuleCode,
+} from './reactive.ts';
 import { MOTION_UNWRITTEN } from './reproject.ts';
-import resolveBodyWgsl from './resolve.wgsl?raw';
-import resolveComputeBodyWgsl from './resolve-compute.wgsl?raw';
-import resolveSeedBodyWgsl from './resolve-seed.wgsl?raw';
+
+export { buildResolveComputeWgsl, buildResolveSeedWgsl, buildResolveWgsl };
 
 /**
  * The pass runs only behind `?flags=taa` until it has been looked at in the deployed
@@ -83,54 +84,7 @@ function safeObsEvent(name: string, data: Record<string, string | number | boole
   }
 }
 
-/** Largest linear HDR radiance preserved by `sane()` (matches `MAX_RADIANCE` in `resolve.wgsl`). */
 export const RESOLVE_MAX_RADIANCE = 60_000;
-
-/** Builds the render-path temporal resolve WGSL with optional `shader-f16` bounded blend math. */
-export function buildResolveWgsl(useShaderF16 = false): string {
-  const body = useShaderF16
-    ? resolveBodyWgsl
-        .replace('alias hf = f32;', 'alias hf = f16;')
-        .replace('alias hvec3 = vec3<f32>;', 'alias hvec3 = vec3<f16>;')
-    : resolveBodyWgsl;
-  return `${useShaderF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${body}`;
-}
-
-/** Builds the compute-path temporal resolve WGSL with optional `shader-f16` bounded blend math. */
-export function buildResolveComputeWgsl(useShaderF16 = false): string {
-  return `${buildResolveWgsl(useShaderF16)}\n${resolveComputeBodyWgsl}`;
-}
-
-const RESOLVE_SEED_STORAGE_DECL = 'var bloomSeedOut: texture_storage_2d<rgba16float, write>;';
-const RESOLVE_SEED_MAX_DECL = 'const SEED_MAX_FP16: vec3<f32> = vec3<f32>(65504.0);';
-
-function resolveSeedBodyForFormat(seedFormat: HdrRgbStorageFormat): string {
-  if (seedFormat !== 'rg11b10ufloat') return resolveSeedBodyWgsl;
-  if (
-    !resolveSeedBodyWgsl.includes(RESOLVE_SEED_STORAGE_DECL) ||
-    !resolveSeedBodyWgsl.includes(RESOLVE_SEED_MAX_DECL)
-  ) {
-    throw new Error('resolve-seed.wgsl storage format anchor not found');
-  }
-  return resolveSeedBodyWgsl
-    .replace(
-      RESOLVE_SEED_STORAGE_DECL,
-      'var bloomSeedOut: texture_storage_2d<rg11b10ufloat, write>;',
-    )
-    .replace(
-      RESOLVE_SEED_MAX_DECL,
-      `const SEED_MAX_FP16: vec3<f32> = vec3<f32>(${MAX_RG11B10_FLOAT.toFixed(1)});`,
-    );
-}
-
-/** Builds the zero-barrier subgroup bloom-seed compute resolve WGSL (`enable subgroups;`). */
-export function buildResolveSeedWgsl(
-  useShaderF16 = false,
-  seedFormat: HdrRgbStorageFormat = 'rgba16float',
-): string {
-  return `enable subgroups;\n${buildResolveComputeWgsl(useShaderF16)}\n${resolveSeedBodyForFormat(seedFormat)}`;
-}
-
 export const RESOLVE_WGSL = buildResolveWgsl(false);
 export const RESOLVE_F16_WGSL = buildResolveWgsl(true);
 export const RESOLVE_COMPUTE_WGSL = buildResolveComputeWgsl(false);
@@ -138,33 +92,16 @@ export const RESOLVE_COMPUTE_F16_WGSL = buildResolveComputeWgsl(true);
 export const RESOLVE_SEED_WGSL = buildResolveSeedWgsl(false);
 export const RESOLVE_SEED_F16_WGSL = buildResolveSeedWgsl(true);
 
-const RESOLVE_COMPUTE_MOTION_BODY = resolveComputeBodyWgsl.replace(
+const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
+const RESOLVE_COMPUTE_MOTION_F16_WGSL = `${RESOLVE_F16_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
+const RESOLVE_SEED_MOTION_WGSL = buildResolveSeedWgsl(false).replace(
   'if (params.mode.y <= 0.5)',
   'if (true)',
 );
-const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
-const RESOLVE_COMPUTE_MOTION_F16_WGSL = `${RESOLVE_F16_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
-const RESOLVE_SEED_MOTION_WGSL = `enable subgroups;\n${RESOLVE_COMPUTE_MOTION_WGSL}\n${resolveSeedBodyWgsl}`;
-const RESOLVE_SEED_MOTION_F16_WGSL = `enable subgroups;\n${RESOLVE_COMPUTE_MOTION_F16_WGSL}\n${resolveSeedBodyWgsl}`;
-
-function resolveSeedModuleCode(
-  useShaderF16: boolean,
-  hasMotion: boolean,
-  seedFormat: HdrRgbStorageFormat,
-): string {
-  if (seedFormat === 'rgba16float') {
-    if (hasMotion) return useShaderF16 ? RESOLVE_SEED_MOTION_F16_WGSL : RESOLVE_SEED_MOTION_WGSL;
-    return useShaderF16 ? RESOLVE_SEED_F16_WGSL : RESOLVE_SEED_WGSL;
-  }
-  const base = hasMotion
-    ? useShaderF16
-      ? RESOLVE_COMPUTE_MOTION_F16_WGSL
-      : RESOLVE_COMPUTE_MOTION_WGSL
-    : useShaderF16
-      ? RESOLVE_COMPUTE_F16_WGSL
-      : RESOLVE_COMPUTE_WGSL;
-  return `enable subgroups;\n${base}\n${resolveSeedBodyForFormat(seedFormat)}`;
-}
+const RESOLVE_SEED_MOTION_F16_WGSL = buildResolveSeedWgsl(true).replace(
+  'if (params.mode.y <= 0.5)',
+  'if (true)',
+);
 
 /** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
 const PARAM_FLOATS = 12;
@@ -259,6 +196,7 @@ interface Bound {
   depth: GPUTextureView | null;
   motion: GPUTextureView | null;
   history: GPUTextureView | null;
+  reactive: GPUTextureView | null;
   uniforms: GPUBuffer | null;
   group: GPUBindGroup | null;
   writeTex: GPUTexture | null;
@@ -360,9 +298,10 @@ export class ResolvePass implements RenderPass {
   #sampler: GPUSampler | null = null;
   #depthSampler: GPUSampler | null = null;
   #paramsBuffer: GPUBuffer | null = null;
-  /** 1x1, stands in for a missing motion or history target. */
+  /** 1x1, stands in for a missing motion, history, or reactive target. */
   #blank: GPUTexture | null = null;
   #blankView: GPUTextureView | null = null;
+  #reactiveView: GPUTextureView | null = null;
   #frame = 0;
   #wasTaa = false;
   #initGen = 0;
@@ -376,6 +315,7 @@ export class ResolvePass implements RenderPass {
       depth: null,
       motion: null,
       history: null,
+      reactive: null,
       uniforms: null,
       group: null,
       writeTex: null,
@@ -390,6 +330,7 @@ export class ResolvePass implements RenderPass {
       depth: null,
       motion: null,
       history: null,
+      reactive: null,
       uniforms: null,
       group: null,
       writeTex: null,
@@ -531,6 +472,11 @@ export class ResolvePass implements RenderPass {
     return this.#seedFormat;
   }
 
+  /** Sets an optional internal-resolution `r8unorm` reactive mask texture view (Prototype #3A T5). */
+  setReactiveMaskView(view: GPUTextureView | null): void {
+    this.#reactiveView = view;
+  }
+
   get sharpness(): number {
     return this.#sharpness;
   }
@@ -648,6 +594,7 @@ export class ResolvePass implements RenderPass {
         { binding: 5, visibility: stageFragment, texture: { sampleType: 'float' } },
         { binding: 6, visibility: stageFragment, sampler: { type: 'filtering' } },
         { binding: 10, visibility: stageFragment, sampler: { type: 'non-filtering' } },
+        { binding: 11, visibility: stageFragment, texture: { sampleType: 'float' } },
       ],
     });
     const pipelineLayout = device.createPipelineLayout({
@@ -675,6 +622,7 @@ export class ResolvePass implements RenderPass {
             storageTexture: { access: 'write-only', format: RENDER_TARGETS.history.format },
           },
           { binding: 10, visibility: stageCompute, sampler: { type: 'non-filtering' } },
+          { binding: 11, visibility: stageCompute, texture: { sampleType: 'float' } },
         ],
       });
       csPipelineLayout = device.createPipelineLayout({
@@ -983,7 +931,7 @@ export class ResolvePass implements RenderPass {
       b.seedGroup = null;
       b.seedWriteTex = null;
       b.seedTex = null;
-      b.color = b.depth = b.motion = b.history = null;
+      b.color = b.depth = b.motion = b.history = b.reactive = null;
       b.uniforms = null;
       b.used = -1;
     }
@@ -1040,6 +988,8 @@ export class ResolvePass implements RenderPass {
     const blank = this.#blankView as GPUTextureView;
     const m = motion ?? blank;
     const h = history ?? blank;
+    const r =
+      (ctx as { reactiveView?: GPUTextureView }).reactiveView ?? this.#reactiveView ?? blank;
     let oldest = this.#bound[0];
     for (const b of this.#bound) {
       if (
@@ -1047,6 +997,7 @@ export class ResolvePass implements RenderPass {
         b.color === ctx.colorView &&
         b.depth === ctx.depthView &&
         b.motion === m &&
+        b.reactive === r &&
         b.uniforms === ctx.frameUniforms
       ) {
         b.used = this.#frame;
@@ -1058,6 +1009,7 @@ export class ResolvePass implements RenderPass {
     oldest.depth = ctx.depthView;
     oldest.motion = m;
     oldest.history = h;
+    oldest.reactive = r;
     oldest.uniforms = ctx.frameUniforms;
     oldest.group = null;
     oldest.csGroup = null;
@@ -1073,6 +1025,7 @@ export class ResolvePass implements RenderPass {
     ctx: FrameContext,
     motion: GPUTextureView,
     history: GPUTextureView,
+    reactive: GPUTextureView,
   ): GPUBindGroupEntry[] {
     return [
       { binding: 0, resource: { buffer: ctx.frameUniforms } },
@@ -1083,6 +1036,7 @@ export class ResolvePass implements RenderPass {
       { binding: 5, resource: history },
       { binding: 6, resource: this.#sampler as GPUSampler },
       { binding: 10, resource: this.#depthSampler as GPUSampler },
+      { binding: 11, resource: reactive },
     ];
   }
 
@@ -1101,6 +1055,7 @@ export class ResolvePass implements RenderPass {
         ctx,
         slot.motion as GPUTextureView,
         slot.history as GPUTextureView,
+        slot.reactive as GPUTextureView,
       ),
     });
     this.stats.bindGroups++;
@@ -1120,6 +1075,7 @@ export class ResolvePass implements RenderPass {
       ctx,
       slot.motion as GPUTextureView,
       slot.history as GPUTextureView,
+      slot.reactive as GPUTextureView,
     );
     entries.push({ binding: 7, resource: writeTex.createView({ label: 'resolve history out' }) });
     const nextGroup = device.createBindGroup({
@@ -1264,6 +1220,7 @@ export class ResolvePass implements RenderPass {
           },
           { binding: 9, visibility: stageCompute, buffer: { type: 'uniform' } },
           { binding: 10, visibility: stageCompute, sampler: { type: 'non-filtering' } },
+          { binding: 11, visibility: stageCompute, texture: { sampleType: 'float' } },
         ],
       });
       this.#seedPipelineLayout = device.createPipelineLayout({
@@ -1334,12 +1291,22 @@ export class ResolvePass implements RenderPass {
       if (hasMotion) {
         this.#seedMotionModule ??= device.createShaderModule({
           label: 'resolve compute seed motion',
-          code: resolveSeedModuleCode(this.#useShaderF16, true, this.#seedFormat),
+          code: selectSeedModuleCode(this.#useShaderF16, true, this.#seedFormat, {
+            plain: RESOLVE_SEED_WGSL,
+            plainF16: RESOLVE_SEED_F16_WGSL,
+            motion: RESOLVE_SEED_MOTION_WGSL,
+            motionF16: RESOLVE_SEED_MOTION_F16_WGSL,
+          }),
         });
       } else {
         this.#seedModule ??= device.createShaderModule({
           label: 'resolve compute seed',
-          code: resolveSeedModuleCode(this.#useShaderF16, false, this.#seedFormat),
+          code: selectSeedModuleCode(this.#useShaderF16, false, this.#seedFormat, {
+            plain: RESOLVE_SEED_WGSL,
+            plainF16: RESOLVE_SEED_F16_WGSL,
+            motion: RESOLVE_SEED_MOTION_WGSL,
+            motionF16: RESOLVE_SEED_MOTION_F16_WGSL,
+          }),
         });
       }
       const mod = hasMotion ? this.#seedMotionModule : this.#seedModule;
@@ -1395,6 +1362,7 @@ export class ResolvePass implements RenderPass {
       ctx,
       slot.motion as GPUTextureView,
       slot.history as GPUTextureView,
+      slot.reactive as GPUTextureView,
     );
     entries.push(
       { binding: 7, resource: writeTex.createView({ label: 'resolve history out' }) },
