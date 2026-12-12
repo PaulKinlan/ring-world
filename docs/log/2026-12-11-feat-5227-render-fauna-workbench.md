@@ -33,6 +33,6 @@ Captured via headless Chrome for Testing (`--enable-unsafe-webgpu`, `?quality=hi
 
 - `biome check`, `tsc --noEmit`: PASS.
 - `packages/render/src/workbench-index.test.ts`: `3/3` PASS.
-- `node --experimental-strip-types tools/check/src/cli.ts`: `19/19` repo checks PASS (including `decisions`, `task files`, `no-innerhtml`, `ui-hygiene`, `pr-quality-guards`).
-- Off-GPU `pnpm check --strict --browser=none`: pending run.
+- Real Metal 3 Chrome capture (`workbench/fauna.html`, `960×540` high, all 5 plans + lineup): `6/6` PNGs captured and visually inspected, `0` console/GPU errors, `lastCoalesced: true`.
+- Off-GPU `pnpm check --strict --browser=none` on `167c1c361` (rebased onto `origin/main` `a7de4ad60`, `0` cached): `pnpm check passed on 167c1c361 in 35 s` (`19/19` repo checks incl. `decisions`, `task files`, `no-innerhtml`, `ui-hygiene`, `pr-quality-guards`; `@arcward/render` lint, typecheck, `318/318` files / `2,291/2,291` Node tests; `@arcward/web` lint, typecheck, `348/348` files / `2,082/2,082` Node tests, build PASS).
 - Full uncached `TURBO_FORCE=true pnpm check --strict`: pending `[chromium-slot]` turn.
