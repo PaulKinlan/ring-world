@@ -10,14 +10,14 @@ folder is for and how to find what is current.
 | Folder | One file per | Named | Changes |
 | --- | --- | --- | --- |
 | `design/` | design topic | `NN-topic.md` (numbered sections) | Edited as the design changes; code that departs from the design updates it. |
-| `plan/` | plan | `YYYY-MM-DD-topic.md` | Rarely; later plans extend earlier ones and say so at the top. |
+| `plan/` | whole-project milestone plan | `YYYY-MM-DD-topic.md` | Rarely; later plans extend earlier ones and say so at the top. |
 | `tasks/` | task (the spec) | `<task-id>.md` | Fixed once claimed; follow-ups are new tasks. Format: `tasks/README.md`. |
 | `questions/` | question for Paul | `YYYY-MM-DD-topic.md` | Status line moves from `open` to `answered`. Format: `questions/README.md`. |
 | `decisions/` | decision | `YYYY-MM-DD-topic.md` (`0001` to `0013` are older) | Add-only; a new record supersedes an old one. |
 | `log/` | working session | `YYYY-MM-DD-topic.md` | Add-only; never edit another session's log. Real-GPU results go in `log/gpu/`. |
 | `ops/` | running system | `topic.md` | Edited when the system changes. |
 | `shaders/` | shader family | `NN-topic.md` | Edited with the shader. |
-| `reviews/` | review | `YYYY-MM-DD-topic.md` | Add-only. |
+| `reviews/` | review, audit, or single-track breakout plan | `YYYY-MM-DD-topic.md` | Add-only (kept out of `plan/` so single-track breakouts do not shadow the newest whole-project milestone plan). |
 
 ## How to find what is current
 
