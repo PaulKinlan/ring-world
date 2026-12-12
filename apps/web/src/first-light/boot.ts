@@ -19,6 +19,7 @@ import {
   FIRST_LIGHT_SPECTACLE_LEAD_S,
   FIRST_LIGHT_STEPS,
   type FirstLightState,
+  type FirstLightTarget,
   formatFirstLightPrompt,
   pickFirstLightSpectacle,
   pickFirstLightTarget,
@@ -26,6 +27,19 @@ import {
 
 /** CustomEvent name dispatched on `window` whenever First Light progress updates. */
 export const FIRST_LIGHT_EVENT = 'arcward:first-light';
+
+/** Quiet follow-on continuation signal dispatched once First Light hides after completion. */
+export const FIRST_LIGHT_NEXT_EVENT = 'first-light:next';
+
+export const FIRST_LIGHT_NEXT_SUGGESTIONS = ['vista-hunts', 'first-lap', 'lore-decoder'] as const;
+
+export interface FirstLightNextDetail {
+  readonly ringName: string;
+  readonly pos: RingPos;
+  readonly target: FirstLightTarget | null;
+  readonly discoveredName: string | null;
+  readonly suggestions: typeof FIRST_LIGHT_NEXT_SUGGESTIONS;
+}
 
 /** Delay before the completion banner gently fades away automatically (ms). */
 const COMPLETE_AUTO_HIDE_MS = 4_500;
@@ -184,6 +198,7 @@ export function attachFirstLight(
   let textEl: HTMLElement | null = null;
   const dotEls: HTMLElement[] = [];
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  let emittedNextForCycle = false;
 
   function clearHideTimer(): void {
     if (hideTimer !== null) {
@@ -223,6 +238,39 @@ export function attachFirstLight(
     }
   }
 
+  function emitNextSignal(): void {
+    if (stopped || emittedNextForCycle) return;
+    emittedNextForCycle = true;
+    const livePos = app.readCurrentView?.()?.pos ?? app.readLiveView?.()?.pos ?? state.originPos;
+    const pos = isFinitePos(livePos) ? livePos : FALLBACK_POS;
+    const ringName = activeSpec?.name ?? app.address?.ring ?? '';
+    try {
+      obs.event('onboarding.first_light.next', {
+        ringName,
+        discoveredName: state.discoveredName ?? '',
+      });
+    } catch {
+      // Never block gameplay on telemetry failure.
+    }
+    if (win && typeof CustomEvent !== 'undefined') {
+      try {
+        win.dispatchEvent(
+          new CustomEvent<FirstLightNextDetail>(FIRST_LIGHT_NEXT_EVENT, {
+            detail: {
+              ringName,
+              pos,
+              target: state.target,
+              discoveredName: state.discoveredName,
+              suggestions: FIRST_LIGHT_NEXT_SUGGESTIONS,
+            },
+          }),
+        );
+      } catch {
+        // Isolate custom listener exceptions.
+      }
+    }
+  }
+
   function scheduleCompletionHide(): void {
     clearHideTimer();
     if (completeHideMs <= 0) return;
@@ -231,6 +279,7 @@ export function attachFirstLight(
       if (stopped) return;
       state = dismissFirstLight(state);
       emitState();
+      emitNextSignal();
     }, completeHideMs);
     (hideTimer as unknown as { unref?: () => void }).unref?.();
   }
@@ -270,6 +319,7 @@ export function attachFirstLight(
 
   function configureForRing(spec: RingSpec | undefined, applyArrivalFraming: boolean): void {
     clearHideTimer();
+    emittedNextForCycle = false;
     activeSpec = spec;
     if (!spec) {
       state = dismissFirstLight(createFirstLightState({ startedAtMs: nowMs() }));

@@ -10,7 +10,15 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { ringSpectacles, type SpectacleDescriptor, timeForDayFraction } from '@arcward/light';
-import { featuresNear, type RingContext } from '@arcward/worldgen';
+import {
+  featuresNear,
+  type HeroLandmarkKind,
+  type HeroLandmarkSite,
+  heroLandmarksNear,
+  MODEL_SITE_TILE_LEVEL,
+  modelSitesFor,
+  type RingContext,
+} from '@arcward/worldgen';
 
 /** Default lead seconds before optical contact so dawn/eclipse sweeps in during the first 30 s. */
 export const FIRST_LIGHT_SPECTACLE_LEAD_S = 24;
@@ -58,8 +66,11 @@ export interface FirstLightSpectacleChoice {
   readonly timeS: number;
 }
 
+export type FirstLightTargetKind = FeatureKind | HeroLandmarkKind | 'ruin' | 'station';
+export type FirstLightTargetSource = 'hero-landmark' | 'model-site' | 'feature';
+
 export interface FirstLightTarget {
-  readonly kind: FeatureKind;
+  readonly kind: FirstLightTargetKind;
   readonly label: string;
   readonly pos: RingPos;
   readonly distanceM: number;
@@ -67,6 +78,7 @@ export interface FirstLightTarget {
   readonly score: number;
   readonly yawRad: number;
   readonly pitchRad: number;
+  readonly source?: FirstLightTargetSource;
 }
 
 export interface FirstLightState {
@@ -102,7 +114,7 @@ export interface FirstLightTransition {
   readonly newlyCompleted: readonly Exclude<FirstLightStep, 'complete'>[];
 }
 
-const FEATURE_KIND_LABEL: Readonly<Record<FeatureKind, string>> = {
+const FEATURE_KIND_LABEL: Readonly<Record<FirstLightTargetKind, string>> = {
   peak: 'highland peak',
   ridge: 'scenic ridge',
   canyon: 'canyon rim',
@@ -110,9 +122,19 @@ const FEATURE_KIND_LABEL: Readonly<Record<FeatureKind, string>> = {
   vista: 'overlook vista',
   shore: 'bright shoreline',
   waterfall: 'waterfall',
+  monolith: 'monolith',
+  portal: 'portal arch',
+  spire: 'trailhead spire',
+  ruin: 'ancient ruin',
+  station: 'waystation',
 };
 
-const LANDMARK_PRIORITY: Readonly<Record<FeatureKind, number>> = {
+const LANDMARK_PRIORITY: Readonly<Record<FirstLightTargetKind, number>> = {
+  monolith: 0.2,
+  portal: 0.18,
+  spire: 0.16,
+  ruin: 0.15,
+  station: 0.13,
   vista: 0.14,
   peak: 0.12,
   ridge: 0.1,
@@ -321,8 +343,8 @@ export function pickFirstLightSpectacle(
 }
 
 /**
- * Finds the best nearby notable landmark within `radiusM` of `pos` and computes a wrap-safe
- * arrival look bearing framing both the landmark and the rising ring arch.
+ * Finds the best nearby monolith, ruin, or notable terrain vista within `radiusM` of `pos`
+ * and computes a wrap-safe arrival look bearing framing both the target and the rising ring arch.
  */
 export function pickFirstLightTarget(
   spec: RingSpec,
@@ -335,50 +357,124 @@ export function pickFirstLightTarget(
   if (!Number.isFinite(circ) || circ <= 0) return null;
   const safeRadius = Number.isFinite(radiusM) && radiusM > MIN_TARGET_DIST_M ? radiusM : 1_800;
 
-  let nearby: Feature[];
+  interface CandidateEntry {
+    kind: FirstLightTargetKind;
+    pos: RingPos;
+    score: number;
+    sizeM: number;
+    source: FirstLightTargetSource;
+    sourceBonus: number;
+  }
+  const candidates: CandidateEntry[] = [];
+
   try {
-    nearby = featuresNear(ctx, pos, safeRadius);
+    const heroSites: HeroLandmarkSite[] = heroLandmarksNear(
+      ctx,
+      pos,
+      Math.min(8_000, safeRadius),
+      16,
+    );
+    for (let i = 0; i < heroSites.length; i++) {
+      const site = heroSites[i];
+      if (!site || !isFinitePos(site.pos)) continue;
+      candidates.push({
+        kind: site.kind,
+        pos: site.pos,
+        score: 0.96,
+        sizeM: 42,
+        source: 'hero-landmark',
+        sourceBonus: 0.65,
+      });
+    }
   } catch {
-    return null;
+    // Isolate partial mock contexts in unit tests.
+  }
+
+  try {
+    const tileSizeM = TILE_BASE_M * (1 << MODEL_SITE_TILE_LEVEL);
+    const tileRadius = Math.min(4, Math.max(1, Math.ceil(safeRadius / tileSizeM)));
+    const tilesAround = Math.max(1, Math.round(circ / tileSizeM));
+    const sAbs = wrapFirstLightAbsS(pos, circ);
+    const cTs = Math.floor(sAbs / tileSizeM);
+    const cTu = Math.floor(pos.u / tileSizeM);
+    for (let dtu = -tileRadius; dtu <= tileRadius; dtu++) {
+      for (let dts = -tileRadius; dts <= tileRadius; dts++) {
+        const ts = floorMod(cTs + dts, tilesAround);
+        const res = modelSitesFor(ctx, { level: MODEL_SITE_TILE_LEVEL, ts, tu: cTu + dtu });
+        for (const site of res.sites) {
+          if (site.modelKind !== 'ruin' && site.modelKind !== 'station') continue;
+          if (!isFinitePos(site.pos)) continue;
+          candidates.push({
+            kind: site.modelKind,
+            pos: site.pos,
+            score: site.modelKind === 'ruin' ? 0.92 : 0.88,
+            sizeM: site.modelKind === 'ruin' ? 38 : 34,
+            source: 'model-site',
+            sourceBonus: 0.42,
+          });
+        }
+      }
+    }
+  } catch {
+    // Isolate partial mock contexts in unit tests.
+  }
+
+  try {
+    const nearby: Feature[] = featuresNear(ctx, pos, safeRadius);
+    for (let i = 0; i < nearby.length; i++) {
+      const f = nearby[i];
+      if (!f || !isFinitePos(f.pos)) continue;
+      candidates.push({
+        kind: f.kind,
+        pos: f.pos,
+        score: Number.isFinite(f.score) ? f.score : 0.5,
+        sizeM: Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 55,
+        source: 'feature',
+        sourceBonus: 0,
+      });
+    }
+  } catch {
+    // Isolate partial mock contexts in unit tests.
   }
 
   let best: FirstLightTarget | null = null;
   let bestRank = Number.NEGATIVE_INFINITY;
 
-  for (let i = 0; i < nearby.length; i++) {
-    const f = nearby[i];
-    if (!f || !isFinitePos(f.pos)) continue;
+  for (let i = 0; i < candidates.length; i++) {
+    const cand = candidates[i] as CandidateEntry;
     // Never frame a First Light landmark sitting over an O'Neill Option B glass window bay.
-    if (isFirstLightPosInOptionBWindow(spec, f.pos)) continue;
-    const ds = safeDeltaS(pos, f.pos, circ);
-    const du = f.pos.u - pos.u;
+    if (isFirstLightPosInOptionBWindow(spec, cand.pos)) continue;
+    const ds = safeDeltaS(pos, cand.pos, circ);
+    const du = cand.pos.u - pos.u;
     if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
     const dist = Math.hypot(ds, du);
     if (!Number.isFinite(dist) || dist < MIN_TARGET_DIST_M || dist > safeRadius) continue;
 
-    // Prefer reachable, high-notability landmarks in the sweet spot (120 m .. 900 m).
-    const sweetSpot = 1 - Math.min(1, Math.abs(dist - 360) / safeRadius);
-    const kindBonus = Object.hasOwn(LANDMARK_PRIORITY, f.kind) ? LANDMARK_PRIORITY[f.kind] : 0;
-    const score = Number.isFinite(f.score) ? f.score : 0.5;
-    const rank = score * 0.7 + sweetSpot * 0.35 + kindBonus;
+    // Prefer reachable, high-notability landmarks in the framing sweet spot (150 m .. 600 m).
+    const sweetSpot = 1 - Math.min(1, Math.abs(dist - 320) / safeRadius);
+    const kindBonus = Object.hasOwn(LANDMARK_PRIORITY, cand.kind)
+      ? LANDMARK_PRIORITY[cand.kind]
+      : 0;
+    const rank = cand.score * 0.7 + sweetSpot * 0.35 + kindBonus + cand.sourceBonus;
     if (rank > bestRank) {
       bestRank = rank;
       const yawRad = Math.atan2(du, ds);
-      const dh = f.pos.h - pos.h;
+      const dh = cand.pos.h - pos.h;
       const elevPitch = Math.atan2(dh, dist);
       // Keep an upward arch-framing pitch even if the landmark lies slightly downhill.
       const pitchRad = Math.max(FIRST_LIGHT_ARCH_PITCH_RAD * 0.8, Math.min(0.32, elevPitch + 0.14));
       best = {
-        kind: f.kind,
-        label: Object.hasOwn(FEATURE_KIND_LABEL, f.kind)
-          ? FEATURE_KIND_LABEL[f.kind]
+        kind: cand.kind,
+        label: Object.hasOwn(FEATURE_KIND_LABEL, cand.kind)
+          ? FEATURE_KIND_LABEL[cand.kind]
           : 'nearby landmark',
-        pos: f.pos,
+        pos: cand.pos,
         distanceM: dist,
-        sizeM: Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 55,
-        score,
+        sizeM: cand.sizeM,
+        score: cand.score,
         yawRad: Number.isFinite(yawRad) ? yawRad : 0,
         pitchRad: Number.isFinite(pitchRad) ? pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD,
+        source: cand.source,
       };
     }
   }
@@ -574,12 +670,28 @@ export function dismissFirstLight(state: FirstLightState): FirstLightState {
   return { ...state, dismissed: true };
 }
 
+function isMonumentTarget(target: FirstLightTarget | null | undefined): boolean {
+  if (!target) return false;
+  return (
+    target.source === 'hero-landmark' ||
+    target.source === 'model-site' ||
+    target.kind === 'monolith' ||
+    target.kind === 'portal' ||
+    target.kind === 'spire' ||
+    target.kind === 'ruin' ||
+    target.kind === 'station'
+  );
+}
+
 /** Formats the single-line, non-blocking reactive prompt text for the active step. */
 export function formatFirstLightPrompt(state: FirstLightState): string {
   switch (state.step) {
     case 'look_up': {
       const lead =
         state.spectacleLeadS > 0 ? ` — ${state.spectacleLabel} in ~${state.spectacleLeadS} s` : '';
+      if (isMonumentTarget(state.target)) {
+        return `Look up at the arch · Approach the ${state.target?.label ?? 'monolith'} ahead${lead}`;
+      }
       return `Look up at the ring arch overhead${lead}`;
     }
     case 'survey':

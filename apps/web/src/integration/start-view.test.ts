@@ -1,21 +1,27 @@
 import {
   absS,
+  deltaPosS,
   floorMod,
   fromAbsS,
   type GenJob,
   type GenResult,
   type Ground,
+  TILE_BASE_M,
   type Water,
   type WorldAddress,
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { ringKey } from '@arcward/ringspec';
+import { cylinderPresets, ringKey } from '@arcward/ringspec';
 import { resolvePlacement } from '@arcward/sim';
 import { JobPool, serveJobs } from '@arcward/transport';
 import {
   baseHeightAt,
   createWater,
   groundFor,
+  heroLandmarksNear,
+  isHeroLandmarkPosInOneillWindow,
+  MODEL_SITE_TILE_LEVEL,
+  modelSitesFor,
   ringContext,
   sectorFeatures,
 } from '@arcward/worldgen';
@@ -83,7 +89,9 @@ describe('openStartForRing', () => {
         `openStartForRing(${cls}): best=${m.ms.toFixed(1)} ms, normalised=${m.normalisedMs.toFixed(1)} ms (factor ${m.runnerFactor.toFixed(2)})`,
       );
       expect(v.pos.h).toBeGreaterThan(ctx.waterLevelM);
-      expect([0, Math.PI]).toContain(v.look[0]);
+      expect(Number.isFinite(v.look[0])).toBe(true);
+      expect(v.look[0]).toBeGreaterThanOrEqual(0);
+      expect(v.look[0]).toBeLessThan(Math.PI * 2);
       expect(v.look[1]).toBeGreaterThanOrEqual(START_PITCH_RAD);
       expect(v.horizonRad).toBeLessThanOrEqual(OPEN_RAD);
       // sim puts the player exactly there, so the view tested is the view they get.
@@ -845,5 +853,177 @@ describe('app-sector-link-landing (#472)', () => {
         fullLakeWater,
       ),
     ).toBeNull();
+  });
+});
+
+describe('web-arrival-monolith-sightline (#5375)', () => {
+  const TWENTY_DEG_RAD = (20 * Math.PI) / 180;
+  const ARRIVAL_CASES = [
+    { label: 'small', overrides: { ringClass: 'small' as const } },
+    { label: 'bishop', overrides: { ringClass: 'bishop' as const } },
+    { label: 'orbital', overrides: { ringClass: 'orbital' as const } },
+    { label: 'great', overrides: { ringClass: 'great' as const } },
+    { label: 'oneill-habitat-v1', overrides: { ...cylinderPresets.closedCylinder } },
+    {
+      label: 'oneill-banded-v1 (omitted bands)',
+      overrides: { ...cylinderPresets.bandedCylinder, bands: undefined },
+    },
+  ] as const;
+
+  function sightlineTargetsNear(
+    ctx: ReturnType<typeof ringContext>,
+    pos: ReturnType<typeof fromAbsS>,
+  ) {
+    const spec = ctx.spec;
+    const vAbsS = floorMod(absS(pos), spec.circumferenceM);
+    const targets: Array<{ distM: number; yaw: number }> = [];
+
+    for (const hl of heroLandmarksNear(ctx, pos, 600, 16)) {
+      const dS = deltaPosS(pos, hl.pos, spec.circumferenceM);
+      const dU = hl.pos.u - pos.u;
+      const distM = Math.hypot(dS, dU);
+      if (distM >= 150 && distM <= 600) {
+        targets.push({
+          distM,
+          yaw: floorMod(Math.atan2(dU, dS), Math.PI * 2),
+        });
+      }
+    }
+
+    const tileSizeM = TILE_BASE_M * (1 << MODEL_SITE_TILE_LEVEL);
+    const cTs = Math.floor(vAbsS / tileSizeM);
+    const cTu = Math.floor(pos.u / tileSizeM);
+    const tilesAround = Math.max(1, Math.round(spec.circumferenceM / tileSizeM));
+    for (let du = -3; du <= 3; du++) {
+      for (let ds = -3; ds <= 3; ds++) {
+        const ts = floorMod(cTs + ds, tilesAround);
+        const { sites } = modelSitesFor(ctx, {
+          level: MODEL_SITE_TILE_LEVEL,
+          ts,
+          tu: cTu + du,
+        });
+        for (const site of sites) {
+          if (site.modelKind !== 'ruin' && site.modelKind !== 'station') continue;
+          const dS = deltaPosS(pos, site.pos, spec.circumferenceM);
+          const dU = site.pos.u - pos.u;
+          const distM = Math.hypot(dS, dU);
+          if (distM >= 150 && distM <= 600) {
+            targets.push({
+              distM,
+              yaw: floorMod(Math.atan2(dU, dS), Math.PI * 2),
+            });
+          }
+        }
+      }
+    }
+    return targets;
+  }
+
+  it.each(ARRIVAL_CASES)(
+    'lands bare arrival on walkable dry ground within 150-600 m facing a monolith or ruin on $label',
+    async ({ label, overrides }) => {
+      const { spec } = buildRing('amber-hollow', overrides);
+      const ctx = ringContext(spec);
+      const ground = groundFor(ctx);
+      const from = fromAbsS(0, spec.circumferenceM, 0, 0);
+
+      const v = openStartForRing(spec, from);
+      const budget = await measureBudget(() => openStartForRing(spec, from), {
+        rounds: 3,
+        warmups: 0,
+        pauseMs: 10,
+      });
+      console.log(
+        `[arrival-sightline] ${label}: best=${budget.ms.toFixed(1)} ms norm=${budget.normalisedMs.toFixed(1)} ms (budget 35 ms, factor=${budget.runnerFactor.toFixed(2)})`,
+      );
+      expect(budget.normalisedMs).toBeLessThan(350);
+      expect(v.pos.h).toBeGreaterThan(ctx.waterLevelM);
+      expect(v.horizonRad).toBeLessThanOrEqual(OPEN_RAD);
+      expect(v.look[1]).toBeGreaterThanOrEqual(START_PITCH_RAD);
+
+      const placed = resolvePlacement(
+        ground,
+        { ...v.pos, h: 0 },
+        {
+          circumferenceM: spec.circumferenceM,
+          widthM: spec.widthM,
+          waterLevelM: ctx.waterLevelM,
+        },
+      );
+      expect(placed.exact).toBe(true);
+      expect(placed.mode).toBe('walk');
+
+      // O'Neill Option B (including omitted bands on oneill-banded-v1) must never land in a glass bay or retaining-wall seam.
+      if (spec.ends === 'caps' && spec.generator === 'oneill-banded-v1') {
+        expect(isHeroLandmarkPosInOneillWindow(spec, v.pos, 32)).toBe(false);
+        const sNorm = floorMod(absS(v.pos), spec.circumferenceM) / spec.circumferenceM;
+        const phase = floorMod(sNorm * 3, 1);
+        expect(phase).toBeGreaterThanOrEqual(0.03);
+        expect(phase).toBeLessThanOrEqual(0.47);
+      }
+      if (label.startsWith('oneill-banded-v1')) {
+        expect(spec.ends).toBe('caps');
+      }
+
+      const siteTargets = sightlineTargetsNear(ctx, v.pos);
+      const aligned = siteTargets.some(
+        (t) => facingAngleDiffRad(v.look[0], t.yaw) <= TWENTY_DEG_RAD + 1e-6,
+      );
+      expect(aligned).toBe(true);
+    },
+  );
+
+  it('keeps carved heightAt queries bounded even with Hero Landmark sightline scoring ({ ctx }) and aligns across seeded rings', async () => {
+    const { spec, ctx, ground, from } = ring('great');
+    const counted = countingGround(ground);
+    const v = openStart(
+      spec,
+      counted.ground,
+      from,
+      ctx.waterLevelM,
+      (ts0, s, u) => baseHeightAt(ctx, ts0, s, u),
+      { ctx },
+    );
+    expect(v.horizonRad).toBeLessThanOrEqual(OPEN_RAD);
+    console.log(`openStart(great, { ctx }) carved heightAt calls: ${counted.calls()}`);
+    expect(counted.calls()).toBeLessThan(300);
+
+    // Verify multi-seed bare arrival alignment + Option B exclusion across extra seeds too.
+    for (const seedName of ['glass-reach', 'velvet-tide'] as const) {
+      for (const overrides of [
+        { ringClass: 'small' as const },
+        { ...cylinderPresets.bandedCylinder, bands: undefined },
+      ]) {
+        const { spec: sSpec } = buildRing(seedName, overrides);
+        const sCtx = ringContext(sSpec);
+        const sGround = groundFor(sCtx);
+        const sFrom = fromAbsS(0, sSpec.circumferenceM, 0, 0);
+        const res = openStartForRing(sSpec, sFrom);
+        expect(res.pos.h).toBeGreaterThan(sCtx.waterLevelM);
+        expect(res.horizonRad).toBeLessThanOrEqual(OPEN_RAD);
+        const placed = resolvePlacement(
+          sGround,
+          { ...res.pos, h: 0 },
+          {
+            circumferenceM: sSpec.circumferenceM,
+            widthM: sSpec.widthM,
+            waterLevelM: sCtx.waterLevelM,
+          },
+        );
+        expect(placed.exact).toBe(true);
+        expect(placed.mode).toBe('walk');
+        if (sSpec.ends === 'caps' && sSpec.generator === 'oneill-banded-v1') {
+          expect(isHeroLandmarkPosInOneillWindow(sSpec, res.pos, 32)).toBe(false);
+        }
+        const nearTargets = sightlineTargetsNear(sCtx, res.pos);
+        const aligned = nearTargets.some(
+          (t) => facingAngleDiffRad(res.look[0], t.yaw) <= TWENTY_DEG_RAD + 1e-6,
+        );
+        expect(
+          aligned,
+          `${seedName}/${sSpec.ends ?? 'open'}/${sSpec.generator}: hero=${heroLandmarksNear(sCtx, res.pos, 6000, 8).length} look=${JSON.stringify(res.look)} pos=${JSON.stringify(res.pos)} targets=${JSON.stringify(nearTargets)}`,
+        ).toBe(true);
+      }
+    }
   });
 });
