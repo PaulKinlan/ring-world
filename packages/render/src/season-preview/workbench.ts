@@ -2,7 +2,14 @@
 // Entry: packages/render/workbench/season-preview.ts. The year here is made up (a sine of
 // growth, spring rain, winter snow) so the fade has something to show; in the game the web
 // app supplies each day's state from worldgen.
-import { absS, emptyViewState, type Quality, type TileKey, wrapTs } from '@arcward/core';
+import {
+  absS,
+  emptyViewState,
+  type Quality,
+  type RenderPass,
+  type TileKey,
+  wrapTs,
+} from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { createAtmospherePass } from '../atmosphere/pass.ts';
@@ -96,6 +103,8 @@ export interface SeasonPreviewWorkbenchHandle {
   /** Back to the normal frame for today. */
   leave(): void;
   stepFrames(count: number, dtS?: number): void;
+  /** Awaits any in-flight async pipeline compilations across workbench passes (#5253). */
+  waitForPendingPipelines(): Promise<void>;
   /** Draws `count` days spread over the year into a grid on `sheet` (a 2D canvas). */
   contactSheet(sheet: HTMLCanvasElement, count?: number, columns?: number): void;
   destroy(): void;
@@ -138,6 +147,7 @@ export async function mountSeasonPreviewWorkbench(
 
   let fatal = '';
   let ready = false;
+  let activePasses: readonly RenderPass[] = [];
   const renderer = new Renderer({
     canvas: opts.canvas,
     view,
@@ -145,6 +155,9 @@ export async function mountSeasonPreviewWorkbench(
     passes,
     quality,
     readable: true,
+    onPasses: (installed) => {
+      activePasses = installed;
+    },
     onFatal: (reason) => {
       fatal = reason;
     },
@@ -294,6 +307,15 @@ export async function mountSeasonPreviewWorkbench(
     setDay,
     leave,
     stepFrames,
+    async waitForPendingPipelines(): Promise<void> {
+      const pending: Array<Promise<void>> = [];
+      for (const pass of activePasses) {
+        const waiter = (pass as { waitForPendingPipelines?: () => Promise<void> })
+          .waitForPendingPipelines;
+        if (typeof waiter === 'function') pending.push(waiter.call(pass));
+      }
+      await Promise.all(pending);
+    },
     contactSheet(sheet: HTMLCanvasElement, n = 12, columns = 4): void {
       const cw = Math.max(1, Math.round(opts.canvas.width / 2));
       const ch = Math.max(1, Math.round(opts.canvas.height / 2));
