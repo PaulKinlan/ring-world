@@ -345,6 +345,9 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
     const { device, writeBuffer, createShaderModule } = makeMockDevice(true);
     const pass = new DiamondDustPass({ heightSampler: () => 420 });
     await pass.init(device, ring);
+    // Lazy boot: init() compiles 0 GPU resources until warmupGpu() or first active encode().
+    expect(createShaderModule).not.toHaveBeenCalled();
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(true);
     expect(createShaderModule.mock.calls[0]?.[0]?.code).toContain('enable f16;');
 
@@ -408,6 +411,8 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
     const pass = new DiamondDustPass({ heightSampler: alpineSampler });
     pass.setDebugOverride({ sunDir: [0.5, 0.2, 0.84], sunVisible: 1 });
     await pass.init(syncDevice, ring);
+    expect(createRenderPipeline).toHaveBeenCalledTimes(0);
+    await pass.warmupGpu();
     expect(createRenderPipeline).toHaveBeenCalledTimes(1);
     expect(pass.usedF16).toBe(false);
 
@@ -608,6 +613,8 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
 
     const pass = new DiamondDustPass({ heightSampler: alpineSampler });
     await pass.init(f16FailDevice, ring);
+    expect(attempts).toBe(0);
+    await pass.warmupGpu();
     expect(attempts).toBe(2);
     expect(pass.usedF16).toBe(false);
 

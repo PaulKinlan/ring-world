@@ -317,6 +317,8 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
     const ring = orbitalRing();
     const pass = createSunPillarsPass();
     await pass.init(gpuF16.device, ring);
+    expect(gpuF16.shaderCodes).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(gpuF16.shaderCodes[0]).toContain('enable f16;');
 
@@ -364,10 +366,11 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
     pass.destroy();
     expect(gpuF16.destroyed).toContain('sun-pillars-uniforms');
 
-    // Stale async init cancelled cleanly
+    // Stale async warmup cancelled cleanly
     const gpuSlow = makeMockGpu({ hasF16: false, deferAsync: true });
     const pass2 = new SunPillarsPass();
-    const p = pass2.init(gpuSlow.device, ring);
+    await pass2.init(gpuSlow.device, ring);
+    const p = pass2.warmupGpu();
     pass2.destroy();
     gpuSlow.resolveAllAsync();
     await p;
@@ -410,11 +413,15 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
     const ring = orbitalRing();
     const pass = new SunPillarsPass();
     await pass.init(device, ring);
+    expect(pipeDescs.length).toBe(0);
+    await pass.warmupGpu();
 
     expect(pipeDescs.length).toBe(3);
-    expect(pipeDescs[1]?.depthStencil?.depthCompare).toBe('always');
-    expect(pipeDescs[2]?.depthStencil?.depthCompare).toBe('greater-equal');
-    expect(pipeDescs[2]?.fragment?.constants).toEqual({ SP_HW_DEPTH: 1 });
+    const roAlways = pipeDescs.find((d) => d.label === 'sun-pillars (ro-depth)');
+    const roHwZ = pipeDescs.find((d) => d.label === 'sun-pillars (ro-depth hw-z)');
+    expect(roAlways?.depthStencil?.depthCompare).toBe('always');
+    expect(roHwZ?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(roHwZ?.fragment?.constants).toEqual({ SP_HW_DEPTH: 1 });
 
     // Invalid standalone encoder skips before queue.writeBuffer
     pass.setDebugOverride({ sunElevRad: 0.03, aglM: 40 });
@@ -543,6 +550,7 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
 
     const pass = new SunPillarsPass({ reducedMotion: true });
     await pass.init(fbDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(false);
     pass.setDebugOverride({ sunElevRad: 0.04, aglM: 40 });
 

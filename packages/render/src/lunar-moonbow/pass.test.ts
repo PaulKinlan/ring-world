@@ -305,12 +305,12 @@ describe('lunar-moonbow pass & model', () => {
     expect(pass.lastSkipReason).toBe('away');
     expect(pass.lastDrawCalls).toBe(0);
 
-    // Confirm zero GPU buffer writes or draw calls occurred across all 9 skip gates!
+    // Confirm zero GPU buffer writes or draw calls occurred across all 9 skip gates (and 0 lazy boot buffers allocated)!
     expect(gpu.writeBuffers.length).toBe(0);
     expect(gpu.draws.length).toBe(0);
 
     pass.destroy();
-    expect(gpu.destroyedBuffers).toBe(1);
+    expect(gpu.destroyedBuffers).toBe(0);
   });
 
   it('packs active open-ring & Option B uniforms, freezes bit-for-bit under reducedMotion, and coalesces with HiFi-TAA dynres viewport', async () => {
@@ -319,6 +319,7 @@ describe('lunar-moonbow pass & model', () => {
     const optB = makeOneillRing(6);
     const pass = createLunarMoonbowPass({ reducedMotion: true });
     await pass.init(gpu.device, ring);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
 
     const nightOverride = {
@@ -492,6 +493,8 @@ describe('lunar-moonbow pass & model', () => {
     const ring = makeOpenRing();
     const pass = createLunarMoonbowPass();
     await pass.init(gpu.device, ring);
+    expect(pipelineDescs).toHaveLength(0);
+    await pass.warmupGpu();
 
     expect(bglEntries[0]?.find((e) => e.binding === 1)?.visibility).toBe(0x3);
     expect(pipelineDescs).toHaveLength(2);
@@ -606,6 +609,7 @@ describe('lunar-moonbow pass & model', () => {
 
     const pass = createLunarMoonbowPass();
     await pass.init(gpu.device, ring);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(false);
     expect(shaderCodes[0]).toContain('enable f16;');
     expect(shaderCodes[1]).not.toContain('enable f16;');

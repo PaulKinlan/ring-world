@@ -503,6 +503,8 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
 
     const pass = createGegenscheinPass();
     await pass.init(device);
+    expect(pipeDescs).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(pass.lastUsedF16).toBe(true);
     expect(bglEntries).toHaveLength(1);
@@ -530,6 +532,7 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
     } as unknown as GPUDevice;
     const fbPass = createGegenscheinPass();
     await fbPass.init(fbDevice);
+    await fbPass.warmupGpu();
     expect(fbPass.usingF16).toBe(false);
     expect(fbPass.lastUsedF16).toBe(false);
     expect(fbCodes).toHaveLength(2);
@@ -625,10 +628,14 @@ describe('GegenscheinPass (Node contract, ?flags=gegenschein)', () => {
 
     deferAsync = true;
     const countBeforeAbort = pipeDescs.length;
-    const pAbort = pass.init(device);
+    await pass.init(device);
+    expect(pipeDescs.length).toBe(countBeforeAbort);
+    const pAbort = pass.warmupGpu();
     pass.destroy();
-    pendingResolves.shift()?.({ label: 'stale' } as unknown as GPURenderPipeline);
+    while (pendingResolves.length > 0) {
+      pendingResolves.shift()?.({ label: 'stale' } as unknown as GPURenderPipeline);
+    }
     await pAbort;
-    expect(pipeDescs.length).toBe(countBeforeAbort + 1);
+    expect(pass.usingF16).toBe(false);
   });
 });

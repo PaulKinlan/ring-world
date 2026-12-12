@@ -441,6 +441,8 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
 
     const pass = createUpperSpritesPass({ reducedMotion: true });
     await pass.init(device);
+    expect(capturedPipes).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(capturedBgls[0]?.entries).toHaveLength(3);
     expect(capturedBgls[0]?.entries?.[2]?.visibility).toBe(0x3);
@@ -522,19 +524,20 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
     expect(writes).toBe(wBefore);
     expect(draws.length).toBe(dBefore);
 
-    // Mid-init destroy() cancels cleanly before setting readOnlyDepth pipeline.
-    let resolveAsync!: () => void;
+    // Mid-warmup destroy() cancels cleanly before setting readOnlyDepth pipeline.
+    const resolveAsyncs: Array<() => void> = [];
     const slowDevice = {
       ...device,
       createRenderPipelineAsync: () =>
         new Promise((res) => {
-          resolveAsync = () => res({});
+          resolveAsyncs.push(() => res({}));
         }),
     } as unknown as GPUDevice;
-    const slowInit = pass.init(slowDevice);
+    await pass.init(slowDevice);
+    const slowWarmup = pass.warmupGpu();
     pass.destroy();
-    resolveAsync();
-    await slowInit;
+    while (resolveAsyncs.length > 0) resolveAsyncs.shift()?.();
+    await slowWarmup;
     pass.encode(baseCtx());
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(pass.lastDrawCalls).toBe(0);
@@ -555,6 +558,7 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
     } as unknown as GPUDevice;
     const fbPass = createUpperSpritesPass();
     await fbPass.init(fbDevice);
+    await fbPass.warmupGpu();
     expect(fbPass.usingF16).toBe(false);
     expect(fbLabels).toContain('upper-sprites-f16');
     expect(fbLabels).toContain('upper-sprites-f32');

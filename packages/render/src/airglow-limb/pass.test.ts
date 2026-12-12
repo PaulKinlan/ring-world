@@ -63,7 +63,7 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
 }
 
 function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}) {
-  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
   let createBufferCount = 0;
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
@@ -83,10 +83,13 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     createPipelineLayout() {
       return {} as unknown as GPUPipelineLayout;
     },
+    createRenderPipeline() {
+      return mockPipeline;
+    },
     createRenderPipelineAsync() {
       if (opts.deferPipeline) {
         return new Promise<GPURenderPipeline>((res) => {
-          resolvePipeline = res;
+          pendingResolvers.push(res);
         });
       }
       return Promise.resolve(mockPipeline);
@@ -113,7 +116,11 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   return {
     device: mockDevice,
     shaderLabels,
-    resolveDeferred: () => resolvePipeline?.(mockPipeline),
+    resolveDeferred: () => {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()?.(mockPipeline);
+      }
+    },
     stats: () => ({
       createBufferCount,
       destroyBufferCount,
@@ -381,10 +388,12 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
     const ring = openRing();
     const view = baseView();
 
-    // 1. Auto-selects shader-f16 when supported & coalesces into depthless and read-only-depth shared passes
+    // 1. Lazy boot: 0 shader modules on init(), compiles shader-f16 on warmupGpu() or first active draw
     const f16Mock = makeMockDevice({ hasF16: true });
     const pass = createAirglowLimbPass();
     await pass.init(f16Mock.device, ring);
+    expect(f16Mock.shaderLabels).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(f16Mock.shaderLabels).toContain('airglow-limb.f16');
 
@@ -432,13 +441,14 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
 
-    // 2. Stale async init cancelled cleanly by destroy() before pipeline resolves
+    // 2. Stale async warmup cancelled cleanly by destroy() before pipeline resolves
     const deferredMock = makeMockDevice({ hasF16: false, deferPipeline: true });
     const pass2 = createAirglowLimbPass();
-    const initPromise = pass2.init(deferredMock.device, ring);
+    await pass2.init(deferredMock.device, ring);
+    const warmupPromise = pass2.warmupGpu();
     pass2.destroy();
     deferredMock.resolveDeferred();
-    await initPromise;
+    await warmupPromise;
     expect(deferredMock.stats().createBufferCount).toBe(0);
   });
 
@@ -532,6 +542,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
     const pass = createAirglowLimbPass();
     pass.setDebugOverride({ sunElevRad: -0.35, strength: 1.0, timeS: 20 });
     await pass.init(device, openRing());
+    await pass.warmupGpu();
 
     expect(bglEntries).toHaveLength(1);
     expect(bglEntries[0]?.every((e) => (e.visibility & 0x3) === 0x3)).toBe(true);
@@ -691,6 +702,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
 
     const pass = createAirglowLimbPass({ reducedMotion: true });
     await pass.init(fbDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(false);
     expect(shaderLabels).toEqual(['airglow-limb.f16', 'airglow-limb']);
 

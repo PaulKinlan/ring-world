@@ -261,6 +261,9 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
     } as unknown as GPUDevice;
 
     await pass.init(fakeDevice, ring);
+    // Lazy boot: init() compiles 0 GPU resources until warmupGpu() or first active encode().
+    expect(pass.stats.usedF16).toBe(false);
+    await pass.warmupGpu();
     expect(pass.stats.usedF16).toBe(true);
 
     pass.encode({
@@ -368,10 +371,11 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
       },
     } as unknown as GPUDevice;
 
-    const pInit = pass.init(slowDevice, ring);
+    await pass.init(slowDevice, ring);
+    const pWarmup = pass.warmupGpu();
     pass.destroy();
     resolvePipe();
-    await pInit;
+    await pWarmup;
     expect(destroyedBufs).toBe(createdBufs);
     pass.encode({} as never);
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
@@ -439,6 +443,8 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
 
     const pass = createIcebergDriftPass({ heightSampler: () => -24.0 });
     await pass.init(fallbackDevice, ring);
+    expect(compiledCodes.length).toBe(0);
+    await pass.warmupGpu();
     expect(pass.stats.usedF16).toBe(false);
     expect(compiledCodes.length).toBe(2);
     expect(compiledCodes[0]).toContain('enable f16;');

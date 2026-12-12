@@ -408,6 +408,9 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
     expect(gpu.counts.writeBufferCount).toBe(0);
 
     await pass.init(gpu.device, ring);
+    // Lazy boot: init() compiles 0 GPU resources until warmupGpu() or first active encode().
+    expect(pass.getStats().usedF16).toBe(false);
+    await pass.warmupGpu();
     expect(pass.getStats().usedF16).toBe(true);
 
     // 1. Coalesced draw into depth-attached sharedColorPass + HiFi-TAA internal viewport.
@@ -592,10 +595,11 @@ describe('SeaSmokePass (?flags=sea-smoke)', () => {
           resolveSlow = () => res({});
         }),
     } as unknown as GPUDevice;
-    const initPromise = pass.init(slowDevice, ring);
+    await pass.init(slowDevice, ring);
+    const warmupPromise = pass.warmupGpu();
     pass.destroy();
     resolveSlow();
-    await initPromise;
+    await warmupPromise;
     expect(pass.getStats().lastSkipReason).toBe('uninitialized');
     expect(gpu.counts.destroyedBuffers).toBeGreaterThanOrEqual(2);
 

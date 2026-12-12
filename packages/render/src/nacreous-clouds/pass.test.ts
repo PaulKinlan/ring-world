@@ -67,7 +67,7 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
 }
 
 function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}) {
-  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
   let createBufferCount = 0;
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
@@ -86,10 +86,13 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     createPipelineLayout() {
       return {} as unknown as GPUPipelineLayout;
     },
+    createRenderPipeline() {
+      return mockPipeline;
+    },
     createRenderPipelineAsync() {
       if (opts.deferPipeline) {
         return new Promise<GPURenderPipeline>((res) => {
-          resolvePipeline = res;
+          pendingResolvers.push(res);
         });
       }
       return Promise.resolve(mockPipeline);
@@ -115,7 +118,11 @@ function makeMockDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
   return {
     device: mockDevice,
     shaderLabels,
-    resolveDeferred: () => resolvePipeline?.(mockPipeline),
+    resolveDeferred: () => {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()?.(mockPipeline);
+      }
+    },
     stats: () => ({ createBufferCount, destroyBufferCount, writeBufferCount }),
   };
 }
@@ -389,6 +396,8 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
     const f16Mock = makeMockDevice({ hasF16: true });
     const pass = createNacreousCloudsPass();
     await pass.init(f16Mock.device, ring);
+    expect(f16Mock.shaderLabels).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(f16Mock.shaderLabels).toContain('nacreous-clouds.f16');
 
@@ -433,10 +442,11 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
 
     const deferredMock = makeMockDevice({ hasF16: false, deferPipeline: true });
     const pass2 = createNacreousCloudsPass();
-    const initPromise = pass2.init(deferredMock.device, ring);
+    await pass2.init(deferredMock.device, ring);
+    const warmupPromise = pass2.warmupGpu();
     pass2.destroy();
     deferredMock.resolveDeferred();
-    await initPromise;
+    await warmupPromise;
     expect(deferredMock.stats().createBufferCount).toBe(0);
   });
 
@@ -501,6 +511,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
 
     const pass = createNacreousCloudsPass();
     await pass.init(syncDevice, ring);
+    await pass.warmupGpu();
     pass.setDebugOverride({ sunElevRad: 0.04, sunAzRad: 0 });
 
     expect(pipeDescs).toHaveLength(2);
@@ -629,6 +640,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
 
     const pass = createNacreousCloudsPass({ reducedMotion: true });
     await pass.init(fbDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(false);
     expect(shaderLabels).toEqual(['nacreous-clouds.f16', 'nacreous-clouds']);
 

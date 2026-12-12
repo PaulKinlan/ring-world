@@ -71,7 +71,7 @@ function makeMockDevice(
     syncOnly?: boolean;
   } = {},
 ) {
-  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
   let createBufferCount = 0;
   let destroyBufferCount = 0;
   let writeBufferCount = 0;
@@ -104,7 +104,7 @@ function makeMockDevice(
           }
           if (opts.deferPipeline) {
             return new Promise<GPURenderPipeline>((res) => {
-              resolvePipeline = res;
+              pendingResolvers.push(res);
             });
           }
           return Promise.resolve(mockPipeline);
@@ -130,7 +130,11 @@ function makeMockDevice(
   return {
     device: mockDevice,
     shaderLabels,
-    resolveDeferred: () => resolvePipeline?.(mockPipeline),
+    resolveDeferred: () => {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()?.(mockPipeline);
+      }
+    },
     stats: () => ({ createBufferCount, destroyBufferCount, writeBufferCount }),
   };
 }
@@ -413,6 +417,8 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
     const f16Mock = makeMockDevice({ hasF16: true });
     const pass = createArchEarthshinePass();
     await pass.init(f16Mock.device, ring);
+    expect(f16Mock.shaderLabels).toHaveLength(0);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
     expect(f16Mock.shaderLabels).toContain('arch-earthshine.f16');
 
@@ -480,16 +486,18 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
 
     const deferredMock = makeMockDevice({ hasF16: false, deferPipeline: true });
     const pass2 = createArchEarthshinePass();
-    const initPromise = pass2.init(deferredMock.device, ring);
+    await pass2.init(deferredMock.device, ring);
+    const warmupPromise = pass2.warmupGpu();
     pass2.destroy();
     deferredMock.resolveDeferred();
-    await initPromise;
+    await warmupPromise;
     expect(deferredMock.stats().createBufferCount).toBe(0);
 
     // shader-f16 failure falls back cleanly to f32, and async pipeline rejection falls back to sync
     const fallbackMock = makeMockDevice({ hasF16: true, failF16: true, failAsync: true });
     const pass3 = createArchEarthshinePass();
     await pass3.init(fallbackMock.device, ring);
+    await pass3.warmupGpu();
     expect(pass3.usingF16).toBe(false);
     expect(fallbackMock.shaderLabels).toContain('arch-earthshine.f16');
     expect(fallbackMock.shaderLabels).toContain('arch-earthshine');

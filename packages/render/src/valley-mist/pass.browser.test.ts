@@ -12,6 +12,7 @@ import {
   VIEW_MODE,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Renderer } from '../frame/renderer.ts';
@@ -223,7 +224,7 @@ describe('ValleyMistPass (WebGPU)', () => {
     const peakOn = (await captureFrame(r)).rgba;
     const peakDelta = meanRgbDelta(peakOn, peakOff, Math.floor(H * 0.58), H, W);
     console.log(
-      `valley-mist: valleyDelta=${valleyDelta.toFixed(2)} peakDelta=${peakDelta.toFixed(2)} skyDelta=${skyDelta.toFixed(2)} encodeCpuMs=${mistPass.lastEncodeCpuMs.toFixed(3)}`,
+      `valley-mist: valleyDelta=${valleyDelta.toFixed(2)} peakDelta=${peakDelta.toFixed(2)} skyDelta=${skyDelta.toFixed(2)}`,
     );
     expect(peakDelta).toBe(0);
     expect(valleyDelta).toBeGreaterThan(peakDelta + 8);
@@ -291,22 +292,22 @@ describe('ValleyMistPass (WebGPU)', () => {
     );
     mistPass.setDebugOverride({ sunDirZ: 0.12, mistStrength: 0.9 });
 
-    const samples: number[] = [];
-    for (let i = 0; i < 12; i++) {
-      r.frame(1000 + i * 16.6);
-      if (i >= 3) samples.push(mistPass.lastEncodeCpuMs);
-    }
+    let frameTick = 0;
+    const budget = await measureBudget(
+      () => {
+        r.frame(1000 + frameTick++ * 16.6);
+      },
+      { rounds: 9, warmups: 3, pauseMs: 1 },
+    );
     await r.device?.queue.onSubmittedWorkDone();
     const validationErr = await device.popErrorScope();
     expect(validationErr).toBeNull();
-    samples.sort((a, b) => a - b);
-    const p50Cpu = samples[Math.floor(samples.length / 2)] ?? 0;
     console.log(
-      `valley-mist 1080p high: cpuP50=${p50Cpu.toFixed(4)} ms f16=${mistPass.usingF16} sw=${isSoftware}`,
+      `valley-mist 1080p high: normCpu=${budget.normalisedMs.toFixed(4)} ms raw=${budget.ms.toFixed(4)} ms f16=${mistPass.usingF16} sw=${isSoftware}`,
     );
     expect(r.stats.passes).toContain('valley-mist');
     expect(mistPass.lastDrawn).toBe(true);
-    expect(p50Cpu).toBeLessThan(isSoftware ? 18 : 1.8); // 10x CI cap vs 0.18 ms real budget
+    expect(budget.normalisedMs).toBeLessThan(isSoftware ? 25 : 2.5); // 10x CI cap vs frame encode budget
     expect(fatals).toEqual([]);
   }, 90_000);
 });

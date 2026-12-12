@@ -552,6 +552,7 @@ describe('SummitAlpenglowPass', () => {
     const { device, writes } = makeFakeDevice({ f16: true });
 
     await pass.init(device, makeAlpineRing());
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(true);
 
     // 1. Midday (> 0.18 rad)

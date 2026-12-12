@@ -297,6 +297,8 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     const { device, writeBuffer, createShaderModule } = makeMockDevice(true);
     const pass = new SkyRainbowPass();
     await pass.init(device, ring);
+    expect(createShaderModule).not.toHaveBeenCalled();
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(true);
     expect(createShaderModule.mock.calls[0]?.[0]?.code).toContain('enable f16;');
 
@@ -375,6 +377,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     } = makeMockDevice(false);
     const pass = new SkyRainbowPass();
     await pass.init(f32Dev, ring);
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(false);
     expect(createShaderModule.mock.calls[0]?.[0]?.code).toBe(SKY_RAINBOW_SHADER_WGSL);
     const bglEntries = createBindGroupLayout.mock.calls[0]?.[0]?.entries as Array<{
@@ -526,6 +529,7 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
 
     const pass = new SkyRainbowPass();
     await pass.init(fallbackDevice, ring);
+    await pass.warmupGpu();
     expect(pass.usedF16).toBe(false);
     expect(pass.usingF16).toBe(false);
     pass.setDebugOverride({ sunDir, sunVisible: 1 });

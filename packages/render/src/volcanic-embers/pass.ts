@@ -201,10 +201,22 @@ export class VolcanicEmbersPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
+    this.#device = device;
     this.#ring = ring;
     this.#scratch.hasCache = false;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#pipeline !== null;
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
@@ -264,6 +276,7 @@ export class VolcanicEmbersPass implements RenderPass {
           try {
             return await device.createRenderPipelineAsync(pipelineDesc);
           } catch (asyncErr) {
+            if (isStale()) throw asyncErr;
             if (typeof device.createRenderPipeline === 'function') {
               return device.createRenderPipeline(pipelineDesc);
             }
@@ -278,12 +291,12 @@ export class VolcanicEmbersPass implements RenderPass {
       try {
         pipeline = await compileVariant(wantsF16);
       } catch (err) {
-        if (!wantsF16 || this.#initToken !== token) throw err;
+        if (!wantsF16 || isStale()) throw err;
         useF16 = false;
         pipeline = await compileVariant(false);
       }
 
-      if (this.#initToken !== token) return;
+      if (isStale()) return;
 
       uniformBuffer = device.createBuffer({
         label: 'volcanic-embers-uniforms',
@@ -295,13 +308,12 @@ export class VolcanicEmbersPass implements RenderPass {
         size: VOLCANIC_EMBERS_STORAGE_BYTES,
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
-      if (this.#initToken !== token) {
+      if (isStale()) {
         safeDestroy(uniformBuffer);
         safeDestroy(storageBuffer);
         return;
       }
 
-      this.#device = device;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
@@ -313,10 +325,97 @@ export class VolcanicEmbersPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#pipeline) {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#uniformBuffer && this.#storageBuffer) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    let storageBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'volcanic-embers',
+        entries: [
+          { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: f16 ? 'volcanic-embers-f16' : 'volcanic-embers-f32',
+          code: buildVolcanicEmbersShaderWgsl(f16),
+        });
+        return device.createRenderPipeline({
+          label: 'volcanic-embers',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+      };
+      let useF16 = Boolean(device.features?.has?.('shader-f16'));
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        pipeline = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'volcanic-embers-uniforms',
+        size: VOLCANIC_EMBERS_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      storageBuffer = device.createBuffer({
+        label: 'volcanic-embers-instances',
+        size: VOLCANIC_EMBERS_STORAGE_BYTES,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#usedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedEmberCount = -1;
+      this.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      safeDestroy(storageBuffer);
+      return false;
     }
   }
 
@@ -335,20 +434,12 @@ export class VolcanicEmbersPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const layout = this.#layout;
-    const uniformBuffer = this.#uniformBuffer;
-    const storageBuffer = this.#storageBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
 
     if (
       !device ||
-      !pipeline ||
-      !layout ||
-      !uniformBuffer ||
-      !storageBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
@@ -396,6 +487,19 @@ export class VolcanicEmbersPass implements RenderPass {
 
     if (packed.skip || packed.emberCount <= 0) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const layout = this.#layout;
+    const uniformBuffer = this.#uniformBuffer;
+    const storageBuffer = this.#storageBuffer;
+    if (!pipeline || !layout || !uniformBuffer || !storageBuffer) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

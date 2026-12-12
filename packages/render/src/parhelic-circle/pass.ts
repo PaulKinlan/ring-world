@@ -145,9 +145,22 @@ export class ParhelicCirclePass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
+    this.#device = device;
     this.#ring = ring;
+    this.lastSkipReason = 'ok';
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#pipeline !== null;
     const wantsF16 = Boolean(device.features?.has?.('shader-f16'));
 
     const layout = device.createBindGroupLayout({
@@ -204,9 +217,6 @@ export class ParhelicCirclePass implements RenderPass {
         fragment: fragmentState,
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
-      const depthless = await createPipe(pipelineDesc);
-      if (this.#initToken !== token) return null;
-
       const roDesc: GPURenderPipelineDescriptor = {
         ...pipelineDesc,
         label: 'parhelic-circle (ro-depth)',
@@ -220,8 +230,11 @@ export class ParhelicCirclePass implements RenderPass {
           constants: { PC_HW_DEPTH: 1 },
         },
       };
-      const readOnlyDepth = await createPipe(roDesc);
-      if (this.#initToken !== token) return null;
+      const [depthless, readOnlyDepth] = await Promise.all([
+        createPipe(pipelineDesc),
+        createPipe(roDesc),
+      ]);
+      if (isStale()) return null;
       return { depthless, readOnlyDepth };
     };
 
@@ -231,14 +244,14 @@ export class ParhelicCirclePass implements RenderPass {
       try {
         pair = await buildPair(true);
       } catch {
-        if (this.#initToken !== token) return;
+        if (isStale()) return;
         usedF16 = false;
         pair = await buildPair(false);
       }
     } else {
       pair = await buildPair(false);
     }
-    if (!pair || this.#initToken !== token) return;
+    if (!pair || isStale()) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -249,16 +262,17 @@ export class ParhelicCirclePass implements RenderPass {
       });
     } catch (err) {
       safeDestroy(uniformBuffer);
-      this.destroy();
+      if (this.#initToken === token && !this.#pipeline) {
+        this.destroy();
+      }
       throw err;
     }
 
-    if (this.#initToken !== token) {
+    if (isStale()) {
       safeDestroy(uniformBuffer);
       return;
     }
 
-    this.#device = device;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#hasUploadedUniforms = false;
@@ -267,6 +281,97 @@ export class ParhelicCirclePass implements RenderPass {
     this.#usedF16 = usedF16;
     this.lastUploadedBytes = 0;
     this.lastSkipReason = 'ok';
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#uniformBuffer) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'parhelic-circle',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const buildSync = (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'parhelic-circle-f16' : 'parhelic-circle-f32',
+          code: useF16 ? PARHELIC_CIRCLE_SHADER_F16_WGSL : PARHELIC_CIRCLE_SHADER_WGSL,
+        });
+        const fragmentState: GPUFragmentState = {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        };
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'parhelic-circle',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: fragmentState,
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        return {
+          depthless: device.createRenderPipeline(pipelineDesc),
+          readOnlyDepth: device.createRenderPipeline({
+            ...pipelineDesc,
+            label: 'parhelic-circle (ro-depth)',
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+            fragment: { ...fragmentState, constants: { PC_HW_DEPTH: 1 } },
+          }),
+        };
+      };
+      let usedF16 = Boolean(device.features?.has?.('shader-f16'));
+      let pair: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline };
+      try {
+        pair = buildSync(usedF16);
+      } catch {
+        if (!usedF16) return false;
+        usedF16 = false;
+        pair = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'parhelic-circle-uniforms',
+        size: PARHELIC_CIRCLE_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#uniformBuffer = uniformBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#pipeline = pair.depthless;
+      this.#readOnlyDepthPipeline = pair.readOnlyDepth;
+      this.#usedF16 = usedF16;
+      this.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      return false;
+    }
   }
 
   setRing(ring: RingSpec): void {
@@ -281,24 +386,18 @@ export class ParhelicCirclePass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const uniformBuffer = this.#uniformBuffer;
     const ring = (ctx as { ring?: RingSpec }).ring ?? this.#ring;
     const hifi = ctx as HifiFrameContext;
     const shared = hifi?.sharedColorPass;
-    const sharedPipe = pipeline
-      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
-      : null;
-    const canCoalesce = Boolean(shared && sharedPipe);
+    const canCoalesceBase = Boolean(
+      shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth),
+    );
     if (
       !device ||
-      !pipeline ||
-      !uniformBuffer ||
-      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.depthView ||
-      (!canCoalesce &&
+      (!canCoalesceBase &&
         (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -331,6 +430,26 @@ export class ParhelicCirclePass implements RenderPass {
     this.lastSunElevRad = packed.sunElevRad;
     if (packed.skip) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const uniformBuffer = this.#uniformBuffer;
+    if (!pipeline || !uniformBuffer || !this.#layout) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared && sharedPipe);
+    if (
+      !canCoalesce &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

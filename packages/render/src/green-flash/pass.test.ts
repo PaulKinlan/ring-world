@@ -47,7 +47,7 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
 }
 
 function makeFakeDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}) {
-  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
   const writeBuffer = vi.fn();
   const destroyBuffer = vi.fn();
   const createBindGroup = vi.fn(() => ({ label: 'bg' }) as unknown as GPUBindGroup);
@@ -56,12 +56,16 @@ function makeFakeDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     createBindGroupLayout: vi.fn(() => ({}) as unknown as GPUBindGroupLayout),
     createShaderModule: vi.fn(() => ({}) as unknown as GPUShaderModule),
     createPipelineLayout: vi.fn(() => ({}) as unknown as GPUPipelineLayout),
+    createRenderPipeline: vi.fn(
+      (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label ?? 'pipe' }) as unknown as GPURenderPipeline,
+    ),
     createRenderPipelineAsync: vi.fn(
       (desc: GPURenderPipelineDescriptor) =>
         new Promise<GPURenderPipeline>((resolve) => {
           const pipe = { label: desc.label ?? 'pipe' } as unknown as GPURenderPipeline;
           if (opts.deferPipeline) {
-            resolvePipeline = resolve;
+            pendingResolvers.push(resolve);
           } else {
             resolve(pipe);
           }
@@ -76,7 +80,11 @@ function makeFakeDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     writeBuffer,
     destroyBuffer,
     createBindGroup,
-    finishPipeline: () => resolvePipeline?.({ label: 'deferred' } as unknown as GPURenderPipeline),
+    finishPipeline: () => {
+      while (pendingResolvers.length > 0) {
+        pendingResolvers.shift()?.({ label: 'deferred' } as unknown as GPURenderPipeline);
+      }
+    },
   };
 }
 
@@ -332,6 +340,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
     const { device, writeBuffer, destroyBuffer } = makeFakeDevice({ hasF16: true });
     const pass = createGreenFlashPass();
     await pass.init(device);
+    await pass.warmupGpu();
     expect(pass.usingF16).toBe(true);
 
     pass.setRing(openRingSpec());
@@ -430,13 +439,14 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
 
-    // Stale init cancellation after destroy()
+    // Stale warmup cancellation after destroy()
     const deferred = makeFakeDevice({ hasF16: false, deferPipeline: true });
     const pass2 = createGreenFlashPass();
-    const initPromise = pass2.init(deferred.device);
+    await pass2.init(deferred.device);
+    const warmupPromise = pass2.warmupGpu();
     pass2.destroy();
     deferred.finishPipeline();
-    await initPromise;
+    await warmupPromise;
     pass2.encode(baseCtx);
     expect(pass2.lastDrawCalls).toBe(0);
     expect(pass2.lastSkipReason).toBe('uninitialized');
@@ -501,6 +511,7 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
     const ring = openRingSpec();
     const pass = createGreenFlashPass();
     await pass.init(dev);
+    await pass.warmupGpu();
     pass.setRing(ring);
     pass.setDebugOverride({ sunElevRad: 0.005, sunVisible: 0.85, sunAzimuthRad: 0 });
 
@@ -650,7 +661,8 @@ describe('GreenFlashPass (Node unit & contract tests)', () => {
 
     const pass = createGreenFlashPass();
     await pass.init(f16RejectDev);
-    expect(attempts).toBe(3); // 1 rejected f16 + 2 f32 pipelines
+    await pass.warmupGpu();
+    expect(attempts).toBe(4); // 2 parallel rejected f16 + 2 f32 pipelines
     expect(pass.usingF16).toBe(false);
     pass.destroy();
   });

@@ -245,16 +245,28 @@ export class GlacierCalvingPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#ring = ring;
     this.#cache.clear();
     this.#destroyResources();
     this.#device = device;
+    this.#stats.lastSkipReason = 'ok';
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#pipeline !== null;
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = deviceHasShaderF16(device);
+      let useF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'glacier-calving.bgl',
         entries: [
@@ -279,50 +291,59 @@ export class GlacierCalvingPass implements RenderPass {
         label: 'glacier-calving.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'glacier-calving.shader',
-        code: useF16 ? GLACIER_CALVING_SHADER_F16_WGSL : GLACIER_CALVING_SHADER_WGSL,
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'glacier-calving.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
+      const compileVariant = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: 'glacier-calving.shader',
+          code: f16 ? GLACIER_CALVING_SHADER_F16_WGSL : GLACIER_CALVING_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'glacier-calving.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      };
-
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
           ? await device
               .createRenderPipelineAsync(desc)
               .catch(() => device.createRenderPipeline(desc))
           : device.createRenderPipeline(desc);
-      if (token !== this.#initToken) return;
+      };
+
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compileVariant(useF16);
+      } catch (err) {
+        if (!useF16 || isStale()) throw err;
+        useF16 = false;
+        pipeline = await compileVariant(false);
+      }
+      if (isStale()) return;
 
       uniformBuffer = device.createBuffer({
         label: 'glacier-calving.uniforms',
@@ -335,7 +356,7 @@ export class GlacierCalvingPass implements RenderPass {
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
-      if (token !== this.#initToken) {
+      if (isStale()) {
         safeDestroy(uniformBuffer);
         safeDestroy(instanceBuffer);
         return;
@@ -359,6 +380,106 @@ export class GlacierCalvingPass implements RenderPass {
     }
   }
 
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#layout && this.#uniformBuffer && this.#instanceBuffer) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      const layout = device.createBindGroupLayout({
+        label: 'glacier-calving.bgl',
+        entries: [
+          { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'glacier-calving.layout',
+        bindGroupLayouts: [layout],
+      });
+      const buildSync = (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: 'glacier-calving.shader',
+          code: f16 ? GLACIER_CALVING_SHADER_F16_WGSL : GLACIER_CALVING_SHADER_WGSL,
+        });
+        return device.createRenderPipeline({
+          label: 'glacier-calving.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+      };
+      let useF16 = deviceHasShaderF16(device);
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        pipeline = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'glacier-calving.uniforms',
+        size: GLACIER_CALVING_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      instanceBuffer = device.createBuffer({
+        label: 'glacier-calving.instances',
+        size: GLACIER_CALVING_MAX_INSTANCES * GLACIER_CALVING_INSTANCE_BYTES,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#usedF16 = useF16;
+      this.#uploadedInstanceCount = -1;
+      this.#uploadedUniforms.fill(Number.NaN);
+      this.#stats.usedF16 = useF16;
+      this.#stats.lastUsedF16 = false;
+      this.#stats.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      safeDestroy(instanceBuffer);
+      return false;
+    }
+  }
+
   setRing(ring: RingSpec): void {
     if (this.#ring !== ring) {
       this.#ring = ring;
@@ -369,19 +490,12 @@ export class GlacierCalvingPass implements RenderPass {
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const uniformBuf = this.#uniformBuffer;
-    const instanceBuf = this.#instanceBuffer;
     const shared = ctx?.sharedColorPass;
     const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const colorView = ctx?.colorView;
     const depthView = ctx?.depthView;
     if (
       !device ||
-      !pipeline ||
-      !uniformBuf ||
-      !instanceBuf ||
-      !this.#layout ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.encoder ||
@@ -434,6 +548,18 @@ export class GlacierCalvingPass implements RenderPass {
     );
     if (packed.skipReason !== 'ok' || packed.visibleCount <= 0 || !ring) {
       this.#recordSkip(packed.skipReason, packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.#recordSkip('uninitialized', packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const uniformBuf = this.#uniformBuffer;
+    const instanceBuf = this.#instanceBuffer;
+    if (!pipeline || !uniformBuf || !instanceBuf || !this.#layout) {
+      this.#recordSkip('uninitialized', packed.cacheHit, packed.probesThisFrame);
       return;
     }
 

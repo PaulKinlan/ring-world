@@ -160,11 +160,23 @@ export class AnticrepuscularRaysPass implements RenderPass {
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#destroyed = false;
     if (!ring || typeof ring !== 'object') return;
+    this.#device = device;
     this.#ring = ring;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (this.#destroyed || !this.#device || this.#pipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => this.#initToken !== token || this.#destroyed || this.#pipeline !== null;
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const wantsF16 =
@@ -198,7 +210,6 @@ export class AnticrepuscularRaysPass implements RenderPass {
         },
       };
       const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
-      const isStale = () => this.#initToken !== token || this.#destroyed;
 
       const buildPipelines = async (
         enableF16: boolean,
@@ -213,45 +224,45 @@ export class AnticrepuscularRaysPass implements RenderPass {
           label: enableF16 ? 'anticrepuscular-rays.f16' : 'anticrepuscular-rays',
           code,
         });
-        const depthlessPipeline = await createRenderPipelineCompat(
-          device,
-          {
-            label: 'anticrepuscular-rays',
-            layout: pipelineLayout,
-            vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 0 } },
-            fragment: {
-              module,
-              entryPoint: 'fs',
-              constants: { AR_HW_DEPTH: 0 },
-              targets: [colorTarget],
+        const [depthlessPipeline, roDepthPipeline] = await Promise.all([
+          createRenderPipelineCompat(
+            device,
+            {
+              label: 'anticrepuscular-rays',
+              layout: pipelineLayout,
+              vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 0 } },
+              fragment: {
+                module,
+                entryPoint: 'fs',
+                constants: { AR_HW_DEPTH: 0 },
+                targets: [colorTarget],
+              },
+              primitive,
             },
-            primitive,
-          },
-          isStale,
-        );
-        if (isStale()) return null;
-
-        const roDepthPipeline = await createRenderPipelineCompat(
-          device,
-          {
-            label: 'anticrepuscular-rays (ro-depth)',
-            layout: pipelineLayout,
-            vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 1 } },
-            fragment: {
-              module,
-              entryPoint: 'fs',
-              constants: { AR_HW_DEPTH: 1 },
-              targets: [colorTarget],
+            isStale,
+          ),
+          createRenderPipelineCompat(
+            device,
+            {
+              label: 'anticrepuscular-rays (ro-depth)',
+              layout: pipelineLayout,
+              vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 1 } },
+              fragment: {
+                module,
+                entryPoint: 'fs',
+                constants: { AR_HW_DEPTH: 1 },
+                targets: [colorTarget],
+              },
+              primitive,
+              depthStencil: {
+                format: SCENE_DEPTH_FORMAT,
+                depthWriteEnabled: false,
+                depthCompare: 'greater-equal',
+              },
             },
-            primitive,
-            depthStencil: {
-              format: SCENE_DEPTH_FORMAT,
-              depthWriteEnabled: false,
-              depthCompare: 'greater-equal',
-            },
-          },
-          isStale,
-        );
+            isStale,
+          ),
+        ]);
         if (isStale()) return null;
         return { depthlessPipeline, roDepthPipeline };
       };
@@ -282,7 +293,6 @@ export class AnticrepuscularRaysPass implements RenderPass {
         return;
       }
 
-      this.#device = device;
       this.#layout = layout;
       this.#pipeline = built.depthlessPipeline;
       this.#readOnlyDepthPipeline = built.roDepthPipeline;
@@ -292,10 +302,115 @@ export class AnticrepuscularRaysPass implements RenderPass {
       this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
-      if (this.#initToken === token) {
+      if (this.#initToken === token && !this.#destroyed && !this.#pipeline) {
         this.destroy();
       }
       throw err;
+    }
+  }
+
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#pipeline && this.#paramsBuffer && this.#layout) return true;
+    if (this.#destroyed) return false;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const layout = device.createBindGroupLayout({
+        label: 'anticrepuscular-rays',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const colorTarget: GPUColorTargetState = {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      };
+      const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
+      const buildSync = (enableF16: boolean) => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'anticrepuscular-rays.f16' : 'anticrepuscular-rays',
+          code: enableF16 ? ANTICREPUSCULAR_RAYS_SHADER_F16_WGSL : ANTICREPUSCULAR_RAYS_SHADER_WGSL,
+        });
+        return {
+          depthlessPipeline: device.createRenderPipeline({
+            label: 'anticrepuscular-rays',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 0 } },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { AR_HW_DEPTH: 0 },
+              targets: [colorTarget],
+            },
+            primitive,
+          }),
+          roDepthPipeline: device.createRenderPipeline({
+            label: 'anticrepuscular-rays (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { AR_HW_DEPTH: 1 } },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              constants: { AR_HW_DEPTH: 1 },
+              targets: [colorTarget],
+            },
+            primitive,
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        };
+      };
+      let hasF16 = wantsF16;
+      let built: { depthlessPipeline: GPURenderPipeline; roDepthPipeline: GPURenderPipeline };
+      try {
+        built = buildSync(hasF16);
+      } catch {
+        if (!hasF16) return false;
+        hasF16 = false;
+        built = buildSync(false);
+      }
+      paramsBuffer = device.createBuffer({
+        label: 'anticrepuscular-rays-uniforms',
+        size: ANTICREPUSCULAR_RAYS_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#pipeline = built.depthlessPipeline;
+      this.#readOnlyDepthPipeline = built.roDepthPipeline;
+      this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#usingF16 = hasF16;
+      this.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(paramsBuffer);
+      return false;
     }
   }
 
@@ -309,31 +424,17 @@ export class AnticrepuscularRaysPass implements RenderPass {
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
-    const paramsBuffer = this.#paramsBuffer;
-    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
-    if (
-      this.#destroyed ||
-      !device ||
-      !pipeline ||
-      !paramsBuffer ||
-      !layout ||
-      !ring ||
-      !ctx?.view ||
-      !ctx.frameUniforms ||
-      !ctx.depthView
-    ) {
+    if (this.#destroyed || !device || !ring || !ctx?.view || !ctx.frameUniforms || !ctx.depthView) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    const isCoalesced = Boolean(shared && sharedPipe);
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     if (
-      !isCoalesced &&
+      !canCoalesce &&
       (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -363,6 +464,26 @@ export class AnticrepuscularRaysPass implements RenderPass {
     );
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    if (!this.#pipeline && !this.#compileGpuResourcesSync(device)) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
+    if (!pipeline || !paramsBuffer || !layout) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 

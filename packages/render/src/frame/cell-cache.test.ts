@@ -1,28 +1,40 @@
 import { emptyViewState, type FrameContext, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import { createAirglowLimbPass } from '../airglow-limb/pass.ts';
 import {
   createAlpineSpindriftScratch,
   packAlpineSpindriftInto,
 } from '../alpine-spindrift/placement.ts';
+import { createAnticrepuscularRaysPass } from '../anticrepuscular-rays/pass.ts';
+import { createArchEarthshinePass } from '../arch-earthshine/pass.ts';
 import { createAxialBeamsPass } from '../axial-beams/pass.ts';
 import {
   blossomDriftSkipReason,
   createBlossomDriftScratch,
   packBlossomDriftInto,
 } from '../blossom-drift/placement.ts';
+import { createBrashIcePass } from '../brash-ice/pass.ts';
 import { BrashIceCellCache, packBrashIceInto } from '../brash-ice/placement.ts';
 import { createCalderaGlowPass } from '../caldera-glow/pass.ts';
 import { createCalderaGlowScratch, packCalderaGlowInto } from '../caldera-glow/placement.ts';
 import { CanopyMistCellCache, packCanopyMistInto } from '../canopy-mist/placement.ts';
 import { createCanyonShimmerPass } from '../canyon-shimmer/pass.ts';
 import { createCliffSprayScratch, packCliffSprayInto } from '../cliff-spray/placement.ts';
+import { CloudGloryPass } from '../cloud-glory/pass.ts';
 import { createCoastalSurfScratch, packCoastalSurfInto } from '../coastal-surf/placement.ts';
+import { DiamondDustPass } from '../diamond-dust/pass.ts';
 import { createDiamondDustScratch, packDiamondDustInto } from '../diamond-dust/placement.ts';
 import { createDuneSaltationScratch, packDuneSaltationInto } from '../dune-saltation/placement.ts';
 import { createEndcapVeilPass } from '../endcap-veil/pass.ts';
+import { createGalacticBandPass } from '../galactic-band/pass.ts';
+import { createGegenscheinPass } from '../gegenschein/pass.ts';
+import { createGlacierCalvingPass } from '../glacier-calving/pass.ts';
 import { GlacierCalvingCellCache, packGlacierCalvingInto } from '../glacier-calving/placement.ts';
 import { GorgeSpraybowsCellCache, packGorgeSpraybowsInto } from '../gorge-spraybows/placement.ts';
+import { createGreenFlashPass } from '../green-flash/pass.ts';
+import { createHaloSundogsPass } from '../halo-sundogs/pass.ts';
+import { createIcebergDriftPass } from '../iceberg-drift/pass.ts';
 import {
   IcebergDriftCellCache,
   icebergDriftSkipReason,
@@ -33,17 +45,30 @@ import {
   createLenticularCapsScratch,
   packLenticularCapsInto,
 } from '../lenticular-caps/placement.ts';
+import { createLunarMoonbowPass } from '../lunar-moonbow/pass.ts';
+import { createNacreousCloudsPass } from '../nacreous-clouds/pass.ts';
+import { createNoctilucentCloudsPass } from '../noctilucent-clouds/pass.ts';
 import { createOneillMirrorGlintPass } from '../oneill-mirror-glint/pass.ts';
+import { ParhelicCirclePass } from '../parhelic-circle/pass.ts';
 import { packRiverRapidsInto, RiverRapidsCellCache } from '../river-rapids/placement.ts';
 import { packSaltMirageInto, SaltMirageCellCache } from '../salt-mirage/placement.ts';
 import { createSandDevilsScratch, packSandDevilsInto } from '../sand-devils/placement.ts';
+import { createSeaPhosphorPass } from '../sea-phosphor/pass.ts';
 import { createSeaPhosphorScratch, packSeaPhosphorInto } from '../sea-phosphor/placement.ts';
+import { createSeaSmokePass } from '../sea-smoke/pass.ts';
 import { packSeaSmokeInto, SeaSmokeCellCache } from '../sea-smoke/placement.ts';
+import { SkyRainbowPass } from '../sky-rainbow/pass.ts';
+import { SummitAlpenglowPass } from '../summit-alpenglow/pass.ts';
 import {
   createSummitAlpenglowScratch,
   packSummitAlpenglowInto,
 } from '../summit-alpenglow/placement.ts';
 import { SunGlitterPass } from '../sun-glitter/pass.ts';
+import { createSunPillarsPass } from '../sun-pillars/pass.ts';
+import { createTwilightArchPass } from '../twilight-arch/pass.ts';
+import { createUpperSpritesPass } from '../upper-sprites/pass.ts';
+import { createValleyMistPass } from '../valley-mist/pass.ts';
+import { VolcanicEmbersPass } from '../volcanic-embers/pass.ts';
 import {
   createVolcanicEmbersScratch,
   packVolcanicEmbersInto,
@@ -1520,6 +1545,508 @@ describe('BoundedCellCache', () => {
         expect(gpu.stats().buffersCreated).toBe(createdBeforeResolve);
         pass.destroy();
         expect(gpu.stats().buffersDestroyed).toBe(gpu.stats().buffersCreated);
+      }
+    }
+  });
+
+  it('Wave 4 (#5009): all 25 dormant-at-spawn scenery passes compile 0 boot pipelines on daytime great-arch and leak 0 buffers under warmupGpu()/encode()/destroy() races', async () => {
+    const greatArchBase = ringSpecFromName('audit-great-arch', {
+      ...presets.great,
+      oceanFraction: 0.35,
+      generator: 'great-archipelago-v1',
+    }).spec;
+    const greatArch: RingSpec = {
+      ...greatArchBase,
+      condition: 'pristine',
+      atmosphere: { ...greatArchBase.atmosphere, density: 1 },
+    };
+    const glacialLagoon = testRing('glacial-lagoons-v1');
+    const glacialIcecap = testRing('glacial-icecap-v1');
+    const alpineFjord = testRing('alpine-fjord-v1');
+    const volcanicCaldera = testRing('volcanic-caldera-v1');
+
+    const makeDeferredGpu = () => {
+      const pending: Array<(p: GPURenderPipeline) => void> = [];
+      let shaders = 0;
+      let syncPipelines = 0;
+      let asyncPipelines = 0;
+      let buffersCreated = 0;
+      let buffersDestroyed = 0;
+      let draws = 0;
+      const noopRp = {
+        setPipeline() {},
+        setBindGroup() {},
+        setViewport() {},
+        setScissorRect() {},
+        draw() {
+          draws++;
+        },
+        end() {},
+      };
+      const device = {
+        features: new Set<string>(),
+        createShaderModule: () => {
+          shaders++;
+          return {} as unknown as GPUShaderModule;
+        },
+        createBindGroupLayout: () => ({}) as unknown as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as unknown as GPUPipelineLayout,
+        createRenderPipeline: () => {
+          syncPipelines++;
+          return {} as unknown as GPURenderPipeline;
+        },
+        createRenderPipelineAsync: () =>
+          new Promise<GPURenderPipeline>((res) => {
+            asyncPipelines++;
+            pending.push(res);
+          }),
+        createBuffer: () => {
+          buffersCreated++;
+          return {
+            destroy() {
+              buffersDestroyed++;
+            },
+          } as unknown as GPUBuffer;
+        },
+        createBindGroup: () => ({}) as unknown as GPUBindGroup,
+        queue: { writeBuffer() {} },
+      } as unknown as GPUDevice;
+      const makeCtx = (
+        ring: RingSpec,
+        opts?: { h?: number; timeS?: number; yaw?: number; pitch?: number },
+      ): FrameContext =>
+        ({
+          device,
+          encoder: { beginRenderPass: () => noopRp } as unknown as GPUCommandEncoder,
+          colorView: {} as unknown as GPUTextureView,
+          depthView: {} as unknown as GPUTextureView,
+          frameUniforms: {} as unknown as GPUBuffer,
+          ring,
+          view: {
+            ...emptyViewState(),
+            ts0: 10,
+            s: 200,
+            u: 500,
+            h: opts?.h ?? 120,
+            pitch: opts?.pitch ?? -0.1,
+            yaw: opts?.yaw ?? 0.4,
+            timeS: opts?.timeS ?? 36_000,
+          },
+          width: 1280,
+          height: 720,
+          timeS: opts?.timeS ?? 36_000,
+          dtS: 0.016,
+          quality: 'high',
+          sharedColorPass: { encoder: noopRp, hasDepth: true, hasReadOnlyDepth: true },
+        }) as unknown as FrameContext;
+      const resolveAll = async () => {
+        for (const res of pending.splice(0)) res({} as unknown as GPURenderPipeline);
+        await Promise.resolve();
+        await Promise.resolve();
+      };
+      return {
+        device,
+        makeCtx,
+        resolveAll,
+        resetDraws: () => {
+          draws = 0;
+        },
+        stats: () => ({
+          shaders,
+          syncPipelines,
+          asyncPipelines,
+          buffersCreated,
+          buffersDestroyed,
+          draws,
+          pendingCount: pending.length,
+        }),
+      };
+    };
+
+    interface LazyPassLike {
+      init(device: GPUDevice, ring: RingSpec): Promise<void>;
+      warmupGpu(): Promise<void>;
+      encode(ctx: FrameContext): void;
+      destroy(): void;
+    }
+
+    const shallowCoast = () => -2.0;
+    const deepWater = () => -14.0;
+    const alpinePeaks = (_r: RingSpec, s: number, u: number) =>
+      240 + 180 * Math.sin(s * 0.012) * Math.cos(u * 0.012);
+    const fjordCliff = (r: RingSpec, _s: number, u: number) =>
+      r.generator === 'glacial-icecap-v1' ? Math.max(-22, Math.min(40, (u - 500) * 0.75)) : 12;
+    const calderaRidge = (r: RingSpec, ts0: number, sOff: number, u: number) =>
+      r.generator === 'volcanic-caldera-v1'
+        ? 220 + 70 * Math.sin((ts0 * TILE_BASE_M + sOff) * 0.025) * Math.cos(u * 0.025)
+        : 12;
+
+    const wave4Passes: Array<{
+      name: string;
+      create: () => LazyPassLike;
+      activate: (pass: LazyPassLike, gpu: ReturnType<typeof makeDeferredGpu>) => FrameContext;
+    }> = [
+      // Batch 1: Night / Deep-Sky / Eclipse (6)
+      {
+        name: 'airglow-limb',
+        create: () => createAirglowLimbPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createAirglowLimbPass>).setDebugOverride({
+            sunElevRad: -0.25,
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch);
+        },
+      },
+      {
+        name: 'arch-earthshine',
+        create: () => createArchEarthshinePass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createArchEarthshinePass>).setDebugOverride({
+            sunElevRad: -0.2,
+            sunVisible: 0,
+            oppArchIllum: 1,
+          });
+          return gpu.makeCtx(greatArch);
+        },
+      },
+      {
+        name: 'galactic-band',
+        create: () => createGalacticBandPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createGalacticBandPass>).setDebugOverride({ visibility: 1 });
+          return gpu.makeCtx(greatArch);
+        },
+      },
+      {
+        name: 'gegenschein',
+        create: () => createGegenscheinPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createGegenscheinPass>).setDebugOverride({
+            sunElevRad: -0.35,
+            sunVisible: 0,
+            skyLight: 0.02,
+            antiSunDir: [Math.cos(0.4) * 0.95, Math.sin(0.4) * 0.95, 0.312],
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.25, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'lunar-moonbow',
+        create: () => createLunarMoonbowPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createLunarMoonbowPass>).setDebugOverride({
+            sunElevRad: -0.25,
+            archLightDir: [-Math.cos(0.4) * 0.9, -Math.sin(0.4) * 0.9, 0.4359],
+            humidity: 0.9,
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.15, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'sea-phosphor',
+        create: () => createSeaPhosphorPass({ heightSampler: shallowCoast }),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createSeaPhosphorPass>).setDebugOverride({
+            sunVisible: 0,
+            sunDirZ: -0.3,
+            archlight: 0.1,
+          });
+          return gpu.makeCtx(greatArch, { h: 25 });
+        },
+      },
+      // Batch 2: Twilight / Dawn / Dusk (7)
+      {
+        name: 'anticrepuscular-rays',
+        create: () => createAnticrepuscularRaysPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createAnticrepuscularRaysPass>).setDebugOverride({
+            sunElevRad: 0.05,
+            sunAzRad: 0.4 + Math.PI,
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.1, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'green-flash',
+        create: () => createGreenFlashPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createGreenFlashPass>).setDebugOverride({
+            sunElevRad: 0.005,
+            sunAzimuthRad: 0.4,
+            sunVisible: 1,
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.0, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'nacreous-clouds',
+        create: () => createNacreousCloudsPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createNacreousCloudsPass>).setDebugOverride({
+            sunElevRad: 0.04,
+            sunAzRad: 0.4,
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.15, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'noctilucent-clouds',
+        create: () => createNoctilucentCloudsPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createNoctilucentCloudsPass>).setDebugOverride({
+            sunDir: [Math.cos(0.4) * 0.99, Math.sin(0.4) * 0.99, -0.14],
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.15, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'summit-alpenglow',
+        create: () => new SummitAlpenglowPass({ heightSampler: alpinePeaks }),
+        activate: (p, gpu) => {
+          (p as SummitAlpenglowPass).setDebugOverride({
+            sunDir: [0.995, 0, 0.06],
+            sunVisible: 1,
+            strengthBoost: 1,
+          });
+          return gpu.makeCtx(greatArch, { h: 80 });
+        },
+      },
+      {
+        name: 'twilight-arch',
+        create: () => createTwilightArchPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createTwilightArchPass>).setDebugOverride({
+            sunElevRad: -0.05,
+            antiAzimuthRad: 0.4,
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.1, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'valley-mist',
+        create: () => createValleyMistPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createValleyMistPass>).setDebugOverride({
+            mistStrength: 1,
+            sunDirZ: 0.05,
+          });
+          return gpu.makeCtx(greatArch);
+        },
+      },
+      // Batch 3: Weather / Storm / Rare Optical (6)
+      {
+        name: 'cloud-glory',
+        create: () => new CloudGloryPass(),
+        activate: (p, gpu) => {
+          (p as CloudGloryPass).setDebugOverride({
+            sunDir: [-Math.cos(0.4) * 0.6, -Math.sin(0.4) * 0.6, 0.8],
+            sunVisible: 1,
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch, { h: 260, pitch: -0.9, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'halo-sundogs',
+        create: () => createHaloSundogsPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createHaloSundogsPass>).setDebugOverride({
+            sunDir: [Math.cos(0.4) * 0.94, Math.sin(0.4) * 0.94, 0.34],
+            sunVisible: 1,
+            overcast: 0,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.3, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'parhelic-circle',
+        create: () => new ParhelicCirclePass(),
+        activate: (p, gpu) => {
+          (p as ParhelicCirclePass).setDebugOverride({
+            sunDir: [Math.cos(0.4) * 0.85, Math.sin(0.4) * 0.85, 0.52],
+            sunVisible: 1,
+            strengthBoost: 1,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.35, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'sky-rainbow',
+        create: () => new SkyRainbowPass(),
+        activate: (p, gpu) => {
+          (p as SkyRainbowPass).setDebugOverride({
+            sunDir: [-Math.cos(0.4) * 0.95, -Math.sin(0.4) * 0.95, 0.31],
+            sunVisible: 1,
+            strength: 1,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.2, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'sun-pillars',
+        create: () => createSunPillarsPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createSunPillarsPass>).setDebugOverride({
+            sunElevRad: 0.04,
+            sunAzimuthRad: 0.4,
+            aglM: 120,
+          });
+          return gpu.makeCtx(greatArch, { pitch: 0.05, yaw: 0.4 });
+        },
+      },
+      {
+        name: 'upper-sprites',
+        create: () => createUpperSpritesPass(),
+        activate: (p, gpu) => {
+          (p as ReturnType<typeof createUpperSpritesPass>).setDebugOverride({
+            sunElevRad: -0.25,
+            strength: 1,
+            timeS: 42,
+          });
+          return gpu.makeCtx(greatArch);
+        },
+      },
+      // Batch 4: Volcanic & Polar / Glacial (6)
+      {
+        name: 'brash-ice',
+        create: () => createBrashIcePass({ heightSampler: deepWater }),
+        activate: (_p, gpu) => gpu.makeCtx(glacialLagoon, { h: 45 }),
+      },
+      {
+        name: 'diamond-dust',
+        create: () =>
+          new DiamondDustPass({
+            heightSampler: (r) => (r.generator === 'glacial-icecap-v1' ? 420 : 20),
+          }),
+        activate: (p, gpu) => {
+          (p as DiamondDustPass).setDebugOverride({
+            sunDir: [0.4, 0.2, 0.89],
+            sunVisible: 1,
+            strength: 1,
+          });
+          return gpu.makeCtx(glacialIcecap, { h: 450 });
+        },
+      },
+      {
+        name: 'glacier-calving',
+        create: () =>
+          createGlacierCalvingPass({ heightSampler: fjordCliff, packOptions: { spawnChance: 1 } }),
+        activate: (_p, gpu) => gpu.makeCtx(glacialIcecap, { h: 40 }),
+      },
+      {
+        name: 'iceberg-drift',
+        create: () =>
+          createIcebergDriftPass({
+            heightSampler: (r) => (r.generator === 'alpine-fjord-v1' ? -14 : 12),
+          }),
+        activate: (_p, gpu) => gpu.makeCtx(alpineFjord, { h: 40 }),
+      },
+      {
+        name: 'sea-smoke',
+        create: () => createSeaSmokePass({ heightSampler: deepWater }),
+        activate: (_p, gpu) => gpu.makeCtx(alpineFjord, { h: 30 }),
+      },
+      {
+        name: 'volcanic-embers',
+        create: () => new VolcanicEmbersPass({ heightSampler: calderaRidge }),
+        activate: (p, gpu) => {
+          (p as VolcanicEmbersPass).setDebugOverride({
+            sunDir: [0.99, 0, -0.1],
+            sunVisible: 0,
+            glowGain: 1,
+          });
+          return gpu.makeCtx(volcanicCaldera, { h: 260 });
+        },
+      },
+    ];
+
+    expect(wave4Passes).toHaveLength(25);
+
+    for (const entry of wave4Passes) {
+      // 1. Dormant daytime great-arch spawn: 0 boot shaders/pipelines/buffers on init() AND dormant encode().
+      {
+        const gpu = makeDeferredGpu();
+        const pass = entry.create();
+        await pass.init(gpu.device, greatArch);
+        expect(gpu.stats(), `${entry.name}: init() must compile 0 GPU resources`).toEqual({
+          shaders: 0,
+          syncPipelines: 0,
+          asyncPipelines: 0,
+          buffersCreated: 0,
+          buffersDestroyed: 0,
+          draws: 0,
+          pendingCount: 0,
+        });
+
+        pass.encode(gpu.makeCtx(greatArch));
+        expect(
+          gpu.stats(),
+          `${entry.name}: daytime clear spawn encode() must skip before compiling`,
+        ).toEqual({
+          shaders: 0,
+          syncPipelines: 0,
+          asyncPipelines: 0,
+          buffersCreated: 0,
+          buffersDestroyed: 0,
+          draws: 0,
+          pendingCount: 0,
+        });
+
+        // 2. Concurrent warmupGpu() + sync active encode() race: compiles once synchronously,
+        //    draws immediately, and stale warmupGpu() resolution leaks 0 GPUBuffers!
+        const warmupPromise = pass.warmupGpu();
+        expect(
+          gpu.stats().pendingCount,
+          `${entry.name}: warmupGpu queued async pipeline`,
+        ).toBeGreaterThan(0);
+
+        const activeCtx = entry.activate(pass, gpu);
+        pass.encode(activeCtx);
+        const afterSync = gpu.stats();
+        expect(
+          afterSync.syncPipelines,
+          `${entry.name}: sync fallback compiled pipeline`,
+        ).toBeGreaterThan(0);
+        expect(afterSync.draws, `${entry.name}: active frame drew`).toBe(1);
+
+        await gpu.resolveAll();
+        await warmupPromise;
+        expect(
+          gpu.stats().buffersCreated,
+          `${entry.name}: stale warmupGpu() must not create duplicate buffers`,
+        ).toBe(afterSync.buffersCreated);
+
+        pass.destroy();
+        expect(
+          gpu.stats().buffersDestroyed,
+          `${entry.name}: destroy() must free every allocated buffer`,
+        ).toBe(gpu.stats().buffersCreated);
+      }
+
+      // 3. Mid-warmup destroy() cancellation: 0 leaked buffers when async pipeline resolves after destroy().
+      {
+        const gpu = makeDeferredGpu();
+        const pass = entry.create();
+        await pass.init(gpu.device, greatArch);
+        const warmupPromise = pass.warmupGpu();
+        expect(
+          gpu.stats().pendingCount,
+          `${entry.name}: warmup pending before destroy`,
+        ).toBeGreaterThan(0);
+        pass.destroy();
+        await gpu.resolveAll();
+        await warmupPromise;
+        expect(
+          gpu.stats().buffersDestroyed,
+          `${entry.name}: mid-warmup destroy() must leak 0 buffers`,
+        ).toBe(gpu.stats().buffersCreated);
       }
     }
   });

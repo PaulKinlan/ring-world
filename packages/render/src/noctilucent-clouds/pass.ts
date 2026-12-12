@@ -180,11 +180,22 @@ export class NoctilucentCloudsPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    const token = ++this.#initToken;
+    ++this.#initToken;
     this.#ring = ring;
     this.#destroyResources();
     this.#device = device;
+  }
 
+  /** Lazily pre-compiles GPU pipelines asynchronously (no-op if already compiled or destroyed). */
+  warmupGpu(): Promise<void> {
+    if (!this.#device || this.#depthlessPipeline !== null) {
+      return Promise.resolve();
+    }
+    return this.#compileGpuResources(this.#device, this.#initToken);
+  }
+
+  async #compileGpuResources(device: GPUDevice, token: number): Promise<void> {
+    const isStale = () => token !== this.#initToken || this.#depthlessPipeline !== null;
     let uniformBuffer: GPUBuffer | null = null;
     try {
       const wantsF16 = device.features?.has('shader-f16') === true;
@@ -230,7 +241,7 @@ export class NoctilucentCloudsPass implements RenderPass {
           try {
             return await device.createRenderPipelineAsync(desc);
           } catch (asyncErr) {
-            if (token !== this.#initToken) throw asyncErr;
+            if (isStale()) throw asyncErr;
             if (typeof device.createRenderPipeline === 'function') {
               return device.createRenderPipeline(desc);
             }
@@ -279,10 +290,11 @@ export class NoctilucentCloudsPass implements RenderPass {
             depthCompare: 'greater-equal',
           },
         };
-        const depthlessPipe = await compilePipe(depthlessDesc);
-        if (token !== this.#initToken) return null;
-        const readOnlyDepthPipe = await compilePipe(roDepthDesc);
-        if (token !== this.#initToken) return null;
+        const [depthlessPipe, readOnlyDepthPipe] = await Promise.all([
+          compilePipe(depthlessDesc),
+          compilePipe(roDepthDesc),
+        ]);
+        if (isStale()) return null;
         return { depthlessPipe, readOnlyDepthPipe };
       };
 
@@ -294,11 +306,11 @@ export class NoctilucentCloudsPass implements RenderPass {
       try {
         built = await buildPipelines(useF16);
       } catch (err) {
-        if (!useF16 || token !== this.#initToken) throw err;
+        if (!useF16 || isStale()) throw err;
         useF16 = false;
         built = await buildPipelines(false);
       }
-      if (!built || token !== this.#initToken) return;
+      if (!built || isStale()) return;
 
       uniformBuffer = device.createBuffer({
         label: 'noctilucent-clouds.uniforms',
@@ -306,7 +318,7 @@ export class NoctilucentCloudsPass implements RenderPass {
         usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
-      if (token !== this.#initToken) {
+      if (isStale()) {
         safeDestroy(uniformBuffer);
         return;
       }
@@ -326,6 +338,100 @@ export class NoctilucentCloudsPass implements RenderPass {
     }
   }
 
+  #compileGpuResourcesSync(device: GPUDevice): boolean {
+    if (this.#depthlessPipeline && this.#uniformBuffer && this.#layout) return true;
+    if (typeof device.createRenderPipeline !== 'function') {
+      void this.#compileGpuResources(device, this.#initToken).catch(() => {});
+      return false;
+    }
+    let uniformBuffer: GPUBuffer | null = null;
+    try {
+      const wantsF16 = device.features?.has('shader-f16') === true;
+      const layout = device.createBindGroupLayout({
+        label: 'noctilucent-clouds.bgl',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'noctilucent-clouds.layout',
+        bindGroupLayouts: [layout],
+      });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+            alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
+          },
+        },
+      ];
+      const buildSync = (enableF16: boolean) => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'noctilucent-clouds.shader.f16' : 'noctilucent-clouds.shader',
+          code: buildNoctilucentCloudsShaderWgsl(enableF16),
+        });
+        return {
+          depthlessPipe: device.createRenderPipeline({
+            label: 'noctilucent-clouds.pipeline',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 0 } },
+            fragment: { module, entryPoint: 'fs', constants: { NC_HW_DEPTH: 0 }, targets },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+          }),
+          readOnlyDepthPipe: device.createRenderPipeline({
+            label: 'noctilucent-clouds.pipeline (ro-depth)',
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 1 } },
+            fragment: { module, entryPoint: 'fs', constants: { NC_HW_DEPTH: 1 }, targets },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'greater-equal',
+            },
+          }),
+        };
+      };
+      let useF16 = wantsF16;
+      let built: { depthlessPipe: GPURenderPipeline; readOnlyDepthPipe: GPURenderPipeline };
+      try {
+        built = buildSync(useF16);
+      } catch {
+        if (!useF16) return false;
+        useF16 = false;
+        built = buildSync(false);
+      }
+      uniformBuffer = device.createBuffer({
+        label: 'noctilucent-clouds.uniforms',
+        size: NOCTILUCENT_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      this.#layout = layout;
+      this.#depthlessPipeline = built.depthlessPipe;
+      this.#readOnlyDepthPipeline = built.readOnlyDepthPipe;
+      this.#uniformBuffer = uniformBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#usedF16 = useF16;
+      this.#stats.usedF16 = useF16;
+      this.#stats.lastSkipReason = 'ok';
+      this.#stats.lastUploadedBytes = 0;
+      return true;
+    } catch {
+      safeDestroy(uniformBuffer);
+      return false;
+    }
+  }
+
   setRing(ring: RingSpec): void {
     this.#ring = ring;
   }
@@ -333,20 +439,13 @@ export class NoctilucentCloudsPass implements RenderPass {
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
     const device = this.#device;
-    const depthless = this.#depthlessPipeline;
-    const uniformBuf = this.#uniformBuffer;
-    const layout = this.#layout;
     const shared = ctx?.sharedColorPass;
-    const sharedPipe =
-      depthless && resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline);
+    const canCoalesce = Boolean(shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
-      !depthless ||
-      !uniformBuf ||
-      !layout ||
       !ctx?.view ||
       !ctx.depthView ||
-      (!sharedPipe &&
+      (!canCoalesce &&
         (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized');
@@ -405,6 +504,26 @@ export class NoctilucentCloudsPass implements RenderPass {
     this.#packInput.view = undefined as unknown as Readonly<ViewState>;
     if (packed.skipReason !== 'ok') {
       this.#recordSkip(packed.skipReason);
+      return;
+    }
+
+    if (!this.#depthlessPipeline && !this.#compileGpuResourcesSync(device)) {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+    const depthless = this.#depthlessPipeline;
+    const uniformBuf = this.#uniformBuffer;
+    const layout = this.#layout;
+    if (!depthless || !uniformBuf || !layout) {
+      this.#recordSkip('uninitialized');
+      return;
+    }
+    const sharedPipe = resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline);
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.#recordSkip('uninitialized');
       return;
     }
 
