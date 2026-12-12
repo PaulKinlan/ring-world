@@ -19,4 +19,10 @@ Antigravity (`gemini-flash-next`, swarm `player-controller`). Addresses `#5172` 
   `pnpm --filter @arcward/testkit exec vitest run --project node --repeats 4` passed (`4/4` files, `35/35` tests with `repeat x4` in `3.15 s`).
 - **`pnpm check --browser=none` (`origin/main` `ba819692d` merged):**
   Passed (`56/56` tasks across `19` packages in `101 s`: `19/19` repo checks `14.1 s`; `@arcward/testkit` `4/4` / `35/35`; `@arcward/render` `1,206` lint, `314/314` / `2,255/2,255` Node; `@arcward/web` `1,298` lint, build `7.71 s`, `346/346` / `2,070/2,070` Node; `@arcward/collector` `51/51` / `353/353`).
-- **Pending `[chromium-slot]`:** Full `TURBO_FORCE=true pnpm check --strict` across all `@arcward/testkit`-dependent Chromium suites before marking Ready for Review.
+- **Full uncached `pnpm check --strict` (`TURBO_FORCE=true`, `origin/main` `99b64022a` merged at `9b70bb4ee`):**
+  Passed (`0` cached across `56/56` lint/typecheck/Node/build tasks in `103.6 s` + `3/3` browser tasks in `79.2 s`):
+  - `19/19` repo checks (`15.9 s`).
+  - `@arcward/testkit`: `4/4` / `35/35` Node, `1/1` / `2/2` Chromium.
+  - `@arcward/render`: `317/317` / `2,289/2,289` Node, `190 passed | 1 skipped (191)` / `562 passed | 1 skipped (563)` Chromium.
+  - `@arcward/web`: `346/346` / `2,073/2,073` Node, `119/119` / `405/405` Chromium Isolated + `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)` `vitest.copy`.
+  - All other `16` affected packages (`ui`, `sim`, `worldgen`, `collector`, `audio`, `light`, `noise`, `ringspec`, `obs`, `input`, `detmath`, `address`, `content`, `rng`, `transport`, `//`) passed; **`pnpm check passed on 9b70bb4ee in 203 s`**.
