@@ -14,6 +14,7 @@ import { checkNoAwUiHidden } from './no-aw-ui-hidden.ts';
 import { checkNoInnerHtml } from './no-innerhtml.ts';
 import { checkTestPerfNow } from './perf-now.ts';
 import { checkPrQualityGuards } from './pr-quality-guards.ts';
+import { runRatchets } from './ratchets/index.ts';
 import { withRepoSnapshot } from './snapshot.ts';
 import { readTasks } from './tasks.ts';
 import { checkTestHygiene } from './test-hygiene.ts';
@@ -45,6 +46,7 @@ export function runAll(root: string): string[] {
       ...checkContentManifest(root),
       ...checkTestHygiene(root),
       ...checkPrQualityGuards(root),
+      ...runRatchets(root),
     ];
   });
 }
@@ -58,6 +60,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, ratchets',
   );
 }
