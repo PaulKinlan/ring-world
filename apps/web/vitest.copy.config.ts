@@ -36,11 +36,12 @@ const COPY_FALLBACK_BROWSER_TESTS = [
 ];
 
 // Not cross-origin isolated: the SAB/Worker browser tests, with snapshots copied over ports.
-// Serial on software-GPU hosts via `@arcward/testkit` (#5131, #5172).
+// Serial by default via `@arcward/testkit` (#5131, #5172, #5412); override with `ARCWARD_BROWSER_WORKERS`.
 const config = browserTest({
   isolated: false,
   include: COPY_FALLBACK_BROWSER_TESTS,
   nodeInclude: [],
+  maxWorkersCap: 1,
 });
 export default {
   ...config,
