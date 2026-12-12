@@ -6,7 +6,11 @@
 import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { FlightAutopilotHeightSampler } from '@arcward/sim';
 import type { App, AppRingUpdate } from '../app.ts';
-import { isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  isCleanViewActive,
+  isEditableKeyTarget,
+  localizeShortcutLabel,
+} from '../keyboard-guards.ts';
 import {
   applyAutopilotAltitudePreset,
   applyAutopilotHeadingSnap,
@@ -865,11 +869,12 @@ export function attachFlightAutopilot(
     const isCylinder = activeSpec?.ends === 'caps';
 
     if (pillBtn) {
-      pillBtn.dataset.active = t.active ? 'true' : 'false';
-      pillBtn.setAttribute(
-        'aria-label',
-        `Flight Autopilot: ${meta.shortLabel} (${FLIGHT_AUTOPILOT_HOTKEY_LABEL})`,
+      const shortcutLabel = localizeShortcutLabel(
+        FLIGHT_AUTOPILOT_HOTKEY_LABEL,
+        doc?.defaultView?.navigator,
       );
+      pillBtn.dataset.active = t.active ? 'true' : 'false';
+      pillBtn.setAttribute('aria-label', `Flight Autopilot: ${meta.shortLabel} (${shortcutLabel})`);
     }
     if (pillLabelEl) {
       pillLabelEl.textContent = t.active ? `Autopilot · ${meta.shortLabel}` : 'Autopilot · Off';
@@ -1452,13 +1457,18 @@ export function attachFlightAutopilot(
     pill.dataset.active = 'false';
     pill.setAttribute('aria-haspopup', 'dialog');
     pill.setAttribute('aria-expanded', 'false');
-    pill.setAttribute('aria-label', `Flight Autopilot: Off (${FLIGHT_AUTOPILOT_HOTKEY_LABEL})`);
+    const shortcutLabel = localizeShortcutLabel(
+      FLIGHT_AUTOPILOT_HOTKEY_LABEL,
+      doc.defaultView?.navigator,
+    );
+    pill.setAttribute('aria-keyshortcuts', FLIGHT_AUTOPILOT_HOTKEY_LABEL);
+    pill.setAttribute('aria-label', `Flight Autopilot: Off (${shortcutLabel})`);
 
     const pLbl = doc.createElement('span');
     pLbl.textContent = 'Autopilot · Off';
     const kbd = doc.createElement('span');
     kbd.className = 'aw-fa-kbd';
-    kbd.textContent = FLIGHT_AUTOPILOT_HOTKEY_LABEL;
+    kbd.textContent = shortcutLabel;
     pill.append(pLbl, kbd);
     pill.addEventListener('click', () => setOpen(!open));
 
@@ -1484,7 +1494,7 @@ export function attachFlightAutopilot(
     title.textContent = 'Flight Autopilot';
     const sub = doc.createElement('p');
     sub.className = 'aw-fa-sub';
-    sub.textContent = `Terrain-following cruise, orbit loiter & corridor safety (${FLIGHT_AUTOPILOT_HOTKEY_LABEL})`;
+    sub.textContent = `Terrain-following cruise, orbit loiter & corridor safety (${shortcutLabel})`;
     headLeft.append(title, sub);
 
     const closeBtn = doc.createElement('button');

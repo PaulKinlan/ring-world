@@ -3,6 +3,7 @@
 // per-frame work until activated via `TOOL_DOCK_EVENT`. Zero `style.ts` edits; zero `innerHTML`.
 import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, uid } from '../../dom.ts';
+import { formatShortcut } from '../../key-labels.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
   filterToolDockItems,
@@ -489,7 +490,13 @@ const panel: Panel = {
           const idx = flatIdx++;
           const metaChildren: Node[] = [];
           if (item.shortcut) {
-            metaChildren.push(h('kbd', { 'aria-hidden': 'true' }, item.shortcut));
+            metaChildren.push(
+              h(
+                'kbd',
+                { 'aria-hidden': 'true' },
+                formatShortcut(item.shortcut, { nav: doc.defaultView?.navigator }),
+              ),
+            );
           }
           metaChildren.push(
             h(

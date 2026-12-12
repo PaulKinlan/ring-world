@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import { CONTROLS_A11Y_CHANGE_EVENT, CONTROLS_A11Y_STORAGE_KEY } from './bindings.ts';
 import {
   attachControlsGuide,
@@ -172,7 +173,7 @@ describe('controls-guide Chromium', () => {
       'Alt+Shift+G',
       'Alt+Shift+N',
     ]) {
-      expect(dialog?.textContent).toContain(hk);
+      expect(dialog?.textContent).toContain(localizeShortcutLabel(hk));
     }
 
     // Input-Device Filter Pills (`All | Keyboard | Mouse & Trackpad | Gamepad`) & 1-click Copy Cheat Sheet with WCAG AA contrast.

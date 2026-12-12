@@ -3,6 +3,7 @@
 // collision-free `Alt+Shift+6` (`Digit6`), capture-phase `Escape`, and idempotent `stop()`.
 import type { RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   hasCuratedSoaringBiomeGenerator,
   resolveSoaringBiomeThermalContext,
@@ -773,7 +774,8 @@ export function attachSoaringHud(
     if (stopped || !pillBtn) return;
     pillBtn.setAttribute('aria-expanded', String(expanded));
     const teText = formatSoaringVario(snap.teClimbMps, speedUnit);
-    pillBtn.textContent = `${teText} · ${snap.centeringLabel} · L/D ${snap.effectiveLD.toFixed(0)}:1 (Alt+Shift+6)`;
+    const shortcutLabel = localizeShortcutLabel('Alt+Shift+6', doc?.defaultView?.navigator);
+    pillBtn.textContent = `${teText} · ${snap.centeringLabel} · L/D ${snap.effectiveLD.toFixed(0)}:1 (${shortcutLabel})`;
 
     if (titleEl) {
       titleEl.textContent = snap.isCylinder

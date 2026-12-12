@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   hasOpenModalDialog,
+  isAppleKeyboardPlatform,
   isCleanViewActive,
   isEditableKeyTarget,
+  localizeShortcutLabel,
   shouldHandlePanelEscape,
 } from './keyboard-guards.ts';
 
@@ -369,5 +371,27 @@ describe('keyboard-guards (#2087, #2047)', () => {
       },
     };
     expect(shouldHandlePanelEscape(throwingEvent)).toBe(false);
+  });
+
+  it('detects Apple keyboards and localizes visible shortcut modifier labels (#5014)', () => {
+    const macUad = { userAgentData: { platform: 'macOS' }, platform: 'Win32' };
+    const winUad = { userAgentData: { platform: 'Windows' }, platform: 'MacIntel' };
+    const macPlat = { platform: 'MacIntel' };
+    const ipadUa = { userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)' };
+    const linuxNav = { platform: 'Linux x86_64', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' };
+
+    expect(isAppleKeyboardPlatform(macUad)).toBe(true);
+    expect(isAppleKeyboardPlatform(winUad)).toBe(false);
+    expect(isAppleKeyboardPlatform(macPlat)).toBe(true);
+    expect(isAppleKeyboardPlatform(ipadUa)).toBe(true);
+    expect(isAppleKeyboardPlatform(linuxNav)).toBe(false);
+    expect(isAppleKeyboardPlatform(null)).toBe(false);
+
+    expect(localizeShortcutLabel('Alt+Shift+D', macUad)).toBe('⌥ Option+Shift+D');
+    expect(localizeShortcutLabel('Alt+Shift+D', linuxNav)).toBe('Alt+Shift+D');
+    expect(localizeShortcutLabel('Ctrl+Shift+K', macPlat)).toBe('⌃ Control+Shift+K');
+    expect(localizeShortcutLabel('Meta+K', macPlat)).toBe('⌘ Command+K');
+    expect(localizeShortcutLabel('Alt+Shift+X · Esc', macPlat)).toBe('⌥ Option+Shift+X · Esc');
+    expect(localizeShortcutLabel('', macPlat)).toBe('');
   });
 });

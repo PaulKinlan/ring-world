@@ -14,6 +14,7 @@ import {
   WEATHER_PRECIP_HUD_READY_EVENT,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   type ContextualHudKeyEvent,
   type ContextualHudState,
@@ -253,9 +254,10 @@ export function attachContextualHud(
         btn.type = 'button';
         btn.className = CONTEXTUAL_HUD_PEEK_PILL_CLASS;
         btn.hidden = true;
+        const peekKey = localizeShortcutLabel('Alt+Shift+K', win?.navigator);
         btn.setAttribute('aria-pressed', 'false');
-        btn.setAttribute('aria-label', 'Exit HUD peek all mode (Alt+Shift+K)');
-        btn.textContent = 'HUD Peek · Alt+Shift+K';
+        btn.setAttribute('aria-label', `Exit HUD peek all mode (${peekKey})`);
+        btn.textContent = `HUD Peek · ${peekKey}`;
         doc.body.appendChild(btn);
         peekPill = btn;
       } catch {

@@ -8,6 +8,7 @@ import {
   attachFieldGuideAiTranslate,
   type ChromeCapsTriggerHandle,
 } from '../chrome-caps/ui-triggers.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   buildFieldGuideNoteText,
@@ -1031,7 +1032,7 @@ export function attachFieldGuide(
   const render = (): void => {
     if (stopped || !pillBtn) return;
     pillBtn.setAttribute('aria-expanded', String(open));
-    pillBtn.textContent = `Field Guide · ${discovered.length}/${FIELD_GUIDE_MILESTONES.length} (Alt+Shift+3)`;
+    pillBtn.textContent = `Field Guide · ${discovered.length}/${FIELD_GUIDE_MILESTONES.length} (${localizeShortcutLabel('Alt+Shift+3', win?.navigator)})`;
 
     if (
       !open ||

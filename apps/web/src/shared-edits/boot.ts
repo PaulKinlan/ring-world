@@ -5,6 +5,7 @@
 // - Mounts a compact, zero-`innerHTML`, `#5106`-compliant Shared World Edits pill + drawer
 //   toggled via collision-free `Alt+Shift+X` (`Escape` closes, hidden under `.aw-clean`)
 import type { App } from '../app.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   createSharedEditsClient,
   type SharedEditsClient,
@@ -678,7 +679,7 @@ export function attachSharedEdits(
       : st.pendingCount > 0
         ? `${st.pendingCount} pending`
         : `${st.syncedCount} synced`;
-    pillBtn.textContent = `Edits · ${badge} (Alt+Shift+X)`;
+    pillBtn.textContent = `Edits · ${badge} (${localizeShortcutLabel('Alt+Shift+X', win?.navigator)})`;
     pillBtn.setAttribute('aria-expanded', String(drawerOpen));
     const chunkLabel = st.activeChunk
       ? `chunk (${st.activeChunk.chunkX}, ${st.activeChunk.chunkY}, ${st.activeChunk.chunkZ})`

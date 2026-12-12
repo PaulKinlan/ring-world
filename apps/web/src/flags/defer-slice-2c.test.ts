@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import * as controlsGuideBoot from '../controls-guide/boot.ts';
 import * as fieldGuideBoot from '../field-guide/boot.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import * as livePresenceBoot from '../live-presence/boot.ts';
 import * as photoModeBoot from '../photo-mode/boot.ts';
 import * as sharedEditsBoot from '../shared-edits/boot.ts';
@@ -379,7 +380,7 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     const pill = env.doc.querySelector('.aw-se-pill');
     const style = env.doc.querySelector('style[data-aw-shared-edits-stub-style]');
     expect(root).not.toBeNull();
-    expect(pill?.textContent).toBe('Edits · Local (Alt+Shift+X)');
+    expect(pill?.textContent).toBe(`Edits · Local (${localizeShortcutLabel('Alt+Shift+X')})`);
     expect(style?.textContent).toContain('.aw-clean .aw-se-root');
 
     // Op event wakes boot and replays buffered op directly onto controller.
@@ -489,7 +490,7 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
     expect(spy).not.toHaveBeenCalled();
     expect(setIntervalSpy).not.toHaveBeenCalled();
     const pill = env.doc.querySelector('.aw-fg-pill');
-    expect(pill?.textContent).toBe('Field Guide · 2/7 (Alt+Shift+3)');
+    expect(pill?.textContent).toBe(`Field Guide · 2/7 (${localizeShortcutLabel('Alt+Shift+3')})`);
     expect(env.doc.getElementById('aw-field-guide-stub-style')?.textContent).toContain(
       '.aw-clean .aw-fg-host',
     );

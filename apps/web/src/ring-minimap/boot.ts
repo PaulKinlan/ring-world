@@ -3,6 +3,7 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   buildMinimapShareUrl,
   computeMinimapSnapshot,
@@ -585,7 +586,7 @@ function mountMinimapDom(
     trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-controls', CARD_ID);
     trigger.setAttribute('aria-keyshortcuts', RING_MINIMAP_HOTKEY);
-    trigger.textContent = `Ring Map · ${RING_MINIMAP_HOTKEY}`;
+    trigger.textContent = `Ring Map · ${localizeShortcutLabel(RING_MINIMAP_HOTKEY, doc.defaultView?.navigator)}`;
     trigger.addEventListener('click', onToggle);
 
     const card = doc.createElement('div');

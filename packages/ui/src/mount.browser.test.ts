@@ -2,6 +2,7 @@ import { FRAME_BUDGET_MS } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
+import { formatModifierKey } from './key-labels.ts';
 import {
   discoverPanels,
   LOCK_ESC_TIP,
@@ -548,7 +549,7 @@ describe('mountUi', () => {
       expect(hint.classList.contains('aw-show')).toBe(true);
       expect(hint.querySelector('kbd')?.textContent).toBe('Tab');
       expect(hint.querySelector('.aw-lock-hint-main')?.textContent).toBe('Tab Show cursor');
-      expect(hint.textContent).toContain('Hold Alt to peek');
+      expect(hint.textContent).toContain(`Hold ${formatModifierKey('Alt')} to peek`);
       expect(hint.textContent).not.toContain('Esc');
 
       await vi.advanceTimersByTimeAsync(3600);

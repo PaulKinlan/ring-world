@@ -7,7 +7,11 @@ import type { Sink } from '@arcward/obs';
 import type { UiCraftState } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
-import { isCleanViewActive, shouldHandlePanelEscape } from '../keyboard-guards.ts';
+import {
+  isCleanViewActive,
+  localizeShortcutLabel,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import { buildPerfDeviceInfo, getRecordedAppDeviceState, type PerfDeviceInfo } from './device.ts';
 import {
   buildSparklinePoints,
@@ -574,9 +578,10 @@ export function attachPerfProfiler(
   const pill = doc.createElement('button');
   pill.type = 'button';
   pill.className = 'aw-pp-pill';
+  const perfKey = localizeShortcutLabel('Alt+Shift+O', doc.defaultView?.navigator);
   pill.setAttribute('aria-expanded', open ? 'true' : 'false');
-  pill.setAttribute('aria-label', 'Toggle FPS & GPU Profiler HUD (Alt+Shift+O)');
-  pill.title = 'FPS & frame-time profiler (click to expand, Alt+Shift+O)';
+  pill.setAttribute('aria-label', `Toggle FPS & GPU Profiler HUD (${perfKey})`);
+  pill.title = `FPS & frame-time profiler (click to expand, ${perfKey})`;
   pill.textContent = '-- fps · -- ms';
 
   root.append(card, pill);

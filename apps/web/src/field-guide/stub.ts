@@ -4,7 +4,12 @@
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  localizeShortcutLabel,
+} from '../keyboard-guards.ts';
 import type { FieldGuideController } from './boot.ts';
 
 const STYLE_ID = 'aw-field-guide-stub-style';
@@ -260,7 +265,7 @@ export function attachFieldGuideStub(app: App): () => void {
         pillBtn.className = 'aw-fg-pill';
         pillBtn.setAttribute('aria-expanded', 'false');
         pillBtn.setAttribute('aria-haspopup', 'dialog');
-        pillBtn.textContent = `Field Guide · ${readSavedMilestoneCount()}/${MILESTONE_TOTAL} (Alt+Shift+3)`;
+        pillBtn.textContent = `Field Guide · ${readSavedMilestoneCount()}/${MILESTONE_TOTAL} (${localizeShortcutLabel('Alt+Shift+3')})`;
         pillBtn.addEventListener('click', () => upgrade(true));
         hostEl.appendChild(pillBtn);
         parent.appendChild(hostEl);

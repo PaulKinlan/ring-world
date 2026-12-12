@@ -13,6 +13,7 @@ import {
   resolveQualityPreset,
 } from '@arcward/core';
 import { h, setAttr, setText, uid } from '../../dom.ts';
+import { formatShortcut } from '../../key-labels.ts';
 import { wireRadioGroup } from '../../radiogroup.ts';
 import type { Panel } from '../../types.ts';
 import type { A11yOneHandedPreset } from '../a11y-settings/types.ts';
@@ -608,6 +609,7 @@ const optionsPanel: Panel = {
       { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'highContrast' },
       'Off',
     );
+    const perfHudShortcutLabel = formatShortcut('Alt+Shift+O', { nav: win?.navigator });
     const perfHudBtn = h(
       'button',
       {
@@ -616,7 +618,7 @@ const optionsPanel: Panel = {
         'data-opt-toggle': 'showPerfHud',
         'aria-keyshortcuts': 'Alt+Shift+O',
         'aria-describedby': perfHudHintId,
-        title: 'FPS counter (Alt+Shift+O)',
+        title: `FPS counter (${perfHudShortcutLabel})`,
       },
       'Off',
     );
@@ -752,7 +754,7 @@ const optionsPanel: Panel = {
       h(
         'div',
         { class: 'aw-opt-row', 'data-opt-row': 'fps' },
-        h('span', { class: 'aw-opt-label' }, 'FPS counter (Alt+Shift+O)'),
+        h('span', { class: 'aw-opt-label' }, `FPS counter (${perfHudShortcutLabel})`),
         perfHudBtn,
         h(
           'p',
