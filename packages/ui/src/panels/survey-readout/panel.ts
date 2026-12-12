@@ -12,7 +12,7 @@ import {
   type SurveyResult,
   type WorldAddress,
 } from '@arcward/core';
-import { h, setText } from '../../dom.ts';
+import { collapsibleHeader, h, setText } from '../../dom.ts';
 import type { Panel, UiApi, UiRing } from '../../types.ts';
 import {
   isEditableTarget,
@@ -383,8 +383,6 @@ const panel: Panel = {
     const win = doc.defaultView;
     const viewScratch = emptyViewState();
 
-    const heading = h('h2', {}, 'Survey');
-    heading.style.margin = '0';
     const markKbd = h('kbd', { 'aria-hidden': 'true' }, 'M');
     const markBtn = h(
       'button',
@@ -530,25 +528,20 @@ const panel: Panel = {
     }
     const historyBlock = h('div', { class: 'aw-survey-history', hidden: true }, deltaLine, pinList);
 
-    const headerRow = h(
+    const headerRow = h('div', { class: 'aw-row' }, h('span', { class: 'aw-grow' }), clearBtn);
+    const details = h(
       'div',
-      { class: 'aw-row' },
-      heading,
-      h('span', { class: 'aw-grow' }),
-      clearBtn,
-    );
-    const live = h('span', { class: 'aw-sr-only', role: 'status', 'aria-live': 'polite' });
-    const body = h(
-      'div',
-      { class: 'aw-body' },
+      { class: 'aw-survey-details' },
       headerRow,
       featBlock,
       title,
       facts,
       actionsRow,
       historyBlock,
-      live,
     );
+    const header = collapsibleHeader('Survey', details, false);
+    const live = h('span', { class: 'aw-sr-only', role: 'status', 'aria-live': 'polite' });
+    const body = h('div', { class: 'aw-body' }, header.heading, details, live);
 
     let lastSurvey: SurveyResult | null | undefined;
     let lastExplore = false;
@@ -887,6 +880,8 @@ const panel: Panel = {
 
         setText(title, f.title);
         setText(kindVal, f.kindLabel);
+        const summaryTarget = f.feature ? f.feature.name : f.title;
+        setText(header.summary, f.distance ? `${summaryTarget} · ${f.distance}` : summaryTarget);
 
         const orientation =
           capturedYaw !== null && capturedPitch !== null
