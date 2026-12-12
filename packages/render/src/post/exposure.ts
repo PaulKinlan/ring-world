@@ -881,16 +881,26 @@ export class ExposureStage {
     this.#wgY = Math.ceil(sampleH / HISTOGRAM_WORKGROUP_Y);
   }
 
-  /** Dispatches histogram accumulation + reduction inside an open `GPUComputePassEncoder`. */
-  encodeIntoPass(pass: GPUComputePassEncoder): void {
+  /** Dispatches only histogram accumulation (`csHistogram`) inside an open `GPUComputePassEncoder`. */
+  encodeHistogramIntoPass(pass: GPUComputePassEncoder): void {
     if (this.#destroyed || !this.#histBindGroup) return;
     pass.setPipeline(this.#histPipeline);
     pass.setBindGroup(0, this.#histBindGroup);
     pass.dispatchWorkgroups(this.#wgX, this.#wgY, 1);
+  }
 
+  /** Dispatches only 64-bin percentile reduction & adaptation (`csReduce`) inside an open compute pass. */
+  encodeReduceIntoPass(pass: GPUComputePassEncoder): void {
+    if (this.#destroyed || !this.#histBindGroup) return;
     pass.setPipeline(this.#reducePipeline);
     pass.setBindGroup(0, this.#reduceBindGroup);
     pass.dispatchWorkgroups(1, 1, 1);
+  }
+
+  /** Dispatches histogram accumulation + reduction inside an open `GPUComputePassEncoder`. */
+  encodeIntoPass(pass: GPUComputePassEncoder): void {
+    this.encodeHistogramIntoPass(pass);
+    this.encodeReduceIntoPass(pass);
   }
 
   /** Encodes histogram build + reduction into one compute pass. Allocates nothing after warm-up. */
