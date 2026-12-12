@@ -60,8 +60,9 @@ Target: `https://preview.arcward.app/pr-5500` · Commit: `abc1234` · PR: `#5500
 ## Verification & Measurements
 
 - `pnpm exec biome check --write tools/bench/src/pr-gallery/`: 7 files checked, 0 errors, 0 warnings.
-- `pnpm --filter @arcward/tool-bench test:node`: 14 test files passed (86 tests total) in **3.09 s** (`src/pr-gallery/pr-gallery.test.ts`: **12/12 tests in 13 ms**, 0 Chromium required).
+- `pnpm --filter @arcward/tool-bench test:node`: 15 test files passed (88 tests total) in **2.49 s** (`src/pr-gallery/pr-gallery.test.ts`: **12/12 tests in 10–13 ms**, 0 Chromium required).
 - `pnpm --filter @arcward/tool-bench typecheck`: 0 errors.
 - `node --experimental-strip-types tools/check/src/cli.ts --browser=none`: all 20/20 repo ratchets passed (`layers`, `imports`, `determinism`, `task files`, `wgsl`, `lockfile`, `decisions`, `models`, `perf-now`, `exports`, `wasm-budget`, `no-innerhtml`, `no-aw-ui-hidden`, `ui-hygiene`, `hud-z-ladder`, `ip-hygiene`, `content-manifest`, `test-hygiene`, `pr-quality-guards`, `ratchets`).
 - `node --experimental-strip-types tools/bench/src/pr-gallery/cli.ts --help`: exited 0.
-- Full uncached `TURBO_FORCE=true pnpm check --strict`: recorded on final commit below.
+- Live Metal 3 Playwright CLI smoke (`--serve --views bare-desktop,mobile-portrait` with default `1500 ms` settle + `app.firstFrame` wait): captured non-uniform `2880×1800` (`bare-desktop`) and `780×1688` (`mobile-portrait`) PNGs plus `gallery.html` and `summary.md` (`PASS`, and verified early uniform-frame rejection cleanly when a capture ran prior to `firstFrame`).
+- Full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`: passed on final head (`@arcward/tool-bench:test:browser` `visual/visual.test.ts` `17/17` in `~14 s` on `apple · metal-3`, `20/20` ratchets, `15/15` Node test files).

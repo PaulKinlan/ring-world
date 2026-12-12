@@ -271,16 +271,33 @@ async function waitForPageRender(page: Page, settleMs: number, timeoutMs: number
     undefined,
     { timeout: timeoutMs },
   );
-  await page.evaluate(async (ms: number) => {
-    const start = performance.now();
-    await new Promise<void>((resolveRaf) => requestAnimationFrame(() => resolveRaf()));
-    const elapsed = performance.now() - start;
-    const waitMs = Math.max(0, ms - elapsed);
-    if (waitMs > 0) {
-      await new Promise<void>((resolveTimer) => setTimeout(resolveTimer, waitMs));
-    }
-    await new Promise<void>((resolveRaf) => requestAnimationFrame(() => resolveRaf()));
-  }, settleMs);
+  await page.evaluate(
+    async ({ ms, firstFrameBudgetMs }: { ms: number; firstFrameBudgetMs: number }) => {
+      const skeleton = (
+        globalThis as {
+          __arcwardSkeleton?: { app?: { firstFrame?: Promise<unknown> } };
+        }
+      ).__arcwardSkeleton;
+      const firstFramePromise = skeleton?.app?.firstFrame;
+      if (firstFramePromise && typeof firstFramePromise.then === 'function') {
+        await Promise.race([
+          firstFramePromise.catch(() => {}),
+          new Promise<void>((resolveTimeout) =>
+            setTimeout(resolveTimeout, Math.max(0, firstFrameBudgetMs)),
+          ),
+        ]);
+      }
+      const start = performance.now();
+      await new Promise<void>((resolveRaf) => requestAnimationFrame(() => resolveRaf()));
+      const elapsed = performance.now() - start;
+      const waitMs = Math.max(0, ms - elapsed);
+      if (waitMs > 0) {
+        await new Promise<void>((resolveTimer) => setTimeout(resolveTimer, waitMs));
+      }
+      await new Promise<void>((resolveRaf) => requestAnimationFrame(() => resolveRaf()));
+    },
+    { ms: settleMs, firstFrameBudgetMs: timeoutMs },
+  );
 }
 
 /** Captures all configured views in Playwright, diffs against baselines, and writes HTML/Markdown/PNG artifacts. */
