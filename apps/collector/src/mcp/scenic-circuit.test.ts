@@ -159,6 +159,102 @@ describe('Remote MCP v7 — plan_scenic_circuit (17th tool), plan_multi_agent_ex
     }
   });
 
+  it('preserves requested cylinder geometry and shareUrl cylinder= across rama and all cylinder presets (#5324)', async () => {
+    const ramaRes = await handleMcp(
+      rpcReq('tools/call', {
+        name: 'plan_scenic_circuit',
+        arguments: { ringKey: 'rama', stops: 4, mode: 'fly', loop: true },
+      }),
+      makeEnv(),
+    );
+    expect(ramaRes.status).toBe(200);
+    const ramaBody = (await ramaRes.json()) as {
+      result: { structuredContent: PlanScenicCircuitResult };
+    };
+    const ramaCircuit = ramaBody.result.structuredContent;
+    expect(ramaCircuit.ringKey).toBe('rama');
+    expect(ramaCircuit.habitatClass).toBe('Deep Cylinder');
+    expect(ramaCircuit.ends).toBe('caps');
+    expect(ramaCircuit.bands).toBe(1);
+    expect(ramaCircuit.waypoints).toHaveLength(4);
+    // Rama C = 49,152 m (vs Island Three 20,480 m) -> stops span past 20,480 m and circuit > 40 km.
+    expect(Math.max(...ramaCircuit.waypoints.map((w) => w.sM))).toBeGreaterThan(25_000);
+    expect(ramaCircuit.totalDistanceM).toBeGreaterThan(40_000);
+
+    const ramaUrl = new URL(ramaCircuit.shareUrl);
+    expect(ramaUrl.pathname).toBe('/r/rama');
+    expect(ramaUrl.searchParams.get('ends')).toBe('caps');
+    expect(ramaUrl.searchParams.get('cylinder')).toBe('deep-cylinder');
+    expect(ramaUrl.searchParams.get('cylinder')).not.toBe('island-three');
+
+    const presetCases: readonly {
+      readonly ringKey: string;
+      readonly expectedClass: PlanScenicCircuitResult['habitatClass'];
+      readonly expectedCylinder: string;
+      readonly expectedPairs: number;
+    }[] = [
+      {
+        ringKey: 'closed-cylinder',
+        expectedClass: 'Island Three',
+        expectedCylinder: 'closed-cylinder',
+        expectedPairs: 0,
+      },
+      {
+        ringKey: 'island-three',
+        expectedClass: 'Island Three',
+        expectedCylinder: 'closed-cylinder',
+        expectedPairs: 0,
+      },
+      {
+        ringKey: 'banded-cylinder',
+        expectedClass: 'Island Three',
+        expectedCylinder: 'banded-cylinder',
+        expectedPairs: 3,
+      },
+      {
+        ringKey: 'island-three-banded',
+        expectedClass: 'Island Three',
+        expectedCylinder: 'banded-cylinder',
+        expectedPairs: 3,
+      },
+      {
+        ringKey: 'deep-cylinder',
+        expectedClass: 'Deep Cylinder',
+        expectedCylinder: 'deep-cylinder',
+        expectedPairs: 0,
+      },
+      {
+        ringKey: 'rama',
+        expectedClass: 'Deep Cylinder',
+        expectedCylinder: 'deep-cylinder',
+        expectedPairs: 0,
+      },
+      {
+        ringKey: 'topopolis',
+        expectedClass: 'Deep Cylinder',
+        expectedCylinder: 'topopolis',
+        expectedPairs: 0,
+      },
+      {
+        ringKey: 'heavens-river',
+        expectedClass: 'Deep Cylinder',
+        expectedCylinder: 'topopolis',
+        expectedPairs: 0,
+      },
+    ];
+    for (const c of presetCases) {
+      const outcome = planScenicCircuit({ ringKey: c.ringKey });
+      expect(outcome.ok, c.ringKey).toBe(true);
+      if (outcome.ok) {
+        expect(outcome.circuit.habitatClass, c.ringKey).toBe(c.expectedClass);
+        expect(outcome.circuit.ends, c.ringKey).toBe('caps');
+        expect(outcome.circuit.normalizedBandPairs, c.ringKey).toBe(c.expectedPairs);
+        const shareUrl = new URL(outcome.circuit.shareUrl);
+        expect(shareUrl.searchParams.get('cylinder'), c.ringKey).toBe(c.expectedCylinder);
+      }
+    }
+  });
+
   it('rejects invalid plan_scenic_circuit inputs cleanly (-32602)', async () => {
     const cases = [
       { generatorId: 'does-not-exist' },

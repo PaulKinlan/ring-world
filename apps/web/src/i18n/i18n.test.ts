@@ -169,8 +169,8 @@ describe('attachUiI18n lifecycle & mirror parity', () => {
       key: LOCALE_STORAGE_KEY,
       newValue: 'fr',
     } as unknown as Event);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(ctrl.getLocale()).toBe('fr');
+    // The storage handler loads the locale asynchronously, so wait for the outcome rather than a fixed delay.
+    await vi.waitFor(() => expect(ctrl.getLocale()).toBe('fr'));
     expect(t('help.title')).toBe('Aide');
 
     // Idempotent stop restores initial document attributes cleanly.

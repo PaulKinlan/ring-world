@@ -32,6 +32,8 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
   'wb-trees-only': 'read only by the trees workbench worker, a developer tool with no page',
   'no-internal-pixel-cap':
     'an opt-out for an always-on pixel budget. The Flag Hub reads every `no-` token as the opt-out of a listed flag (`isOptOutToken` drops it from the on set), so a page flag file named `no-internal-pixel-cap` could never show as on. The honest registration is a default-on `internal-pixel-cap` flag that the render hook reads; that moves the read out of packages/render and is not done here',
+  sidekick:
+    'early wave-19 leaf component guard (`sidekick/voice/index.ts`, #5311); `apps/web/src/flags/sidekick.ts` lands in #4881 (web-sidekick-integration), when the stale-exemption check will remove this entry',
 };
 
 function flagsReadInCode(): Map<string, string[]> {

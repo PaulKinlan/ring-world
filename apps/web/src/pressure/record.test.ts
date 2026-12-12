@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { PRESSURE_STATE_METRIC, PRESSURE_TRANSITIONS_METRIC, recordPressure } from './record.ts';
+import {
+  PRESSURE_STATE_METRIC,
+  PRESSURE_TRANSITIONS_METRIC,
+  PRESSURE_UNAVAILABLE_EVENT,
+  recordPressure,
+} from './record.ts';
 import type { PressureSample } from './watch.ts';
 
 function harness(hidden = false) {
@@ -115,5 +120,44 @@ describe('recordPressure', () => {
     h.tick();
     expect(h.gauges).toEqual([]);
     expect(h.events).toEqual([]);
+  });
+
+  it('records a single pressure.unavailable event when policy blocks Compute Pressure, and stays silent when missing', () => {
+    class FakeObserver {
+      static knownSources = ['cpu'];
+      observe() {}
+      disconnect() {}
+    }
+
+    const blockedEvents: [string, unknown][] = [];
+    const stopBlocked = recordPressure({
+      obs: {
+        gauge: () => {},
+        count: () => {},
+        event: (n, d) => blockedEvents.push([n, d]),
+      },
+      env: {
+        PressureObserver: FakeObserver,
+        doc: { permissionsPolicy: { allowsFeature: () => false } },
+      },
+      every: () => () => {},
+      doc: { hidden: false },
+    });
+    stopBlocked();
+    expect(blockedEvents).toEqual([[PRESSURE_UNAVAILABLE_EVENT, { reason: 'policy' }]]);
+
+    const missingEvents: [string, unknown][] = [];
+    const stopMissing = recordPressure({
+      obs: {
+        gauge: () => {},
+        count: () => {},
+        event: (n, d) => missingEvents.push([n, d]),
+      },
+      env: {},
+      every: () => () => {},
+      doc: { hidden: false },
+    });
+    stopMissing();
+    expect(missingEvents).toEqual([]);
   });
 });

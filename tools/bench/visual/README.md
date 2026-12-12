@@ -13,6 +13,8 @@ ring renderer for before/after comparison across render changes (`docs/design/33
 
 ## Commands
 
+On Linux, set `ARCWARD_WEBGPU_SOFTWARE=1` and point `VK_DRIVER_FILES` at Chrome's `vk_swiftshader_icd.json` to request SwiftShader. The CLI and browser test then require a presenting SwiftShader adapter before capture and default to one page. The CLI still compares all requested views without the test suite's cross-driver skips.
+
 Run low-resolution (320x180) headless comparison against `baselines/software/`:
 
 ```bash
@@ -36,4 +38,4 @@ node tools/bench/visual/cli.ts --update
 node tools/bench/visual/cli.ts --hardware --update
 ```
 
-`--update` records capturing adapter provenance in `baselines/manifest.json`. In default `software` mode, `--update` refuses to overwrite `baselines/software/` if the browser resolves a hardware WebGPU adapter (for example Apple Metal 3 on macOS, where Vulkan/SwiftShader breaks worker WebGPU per `#141`). Pass `--allow-hardware-baseline` only when intentionally bootstrapping low-resolution baselines on a host without software WebGPU. Both Linux CI (`google · swiftshader` via `.github/actions/setup-webgpu`, `#333`) and macOS (`apple · metal-3`) run and pass the committed `320x180` baselines live once terrain tile streaming settles; if `manifest.json` marks `software.isSoftwareAdapter: true`, Vitest (`skipIfNoWebGpu`) skips cross-driver comparison on hardware adapters (use `--hardware` for full-resolution local Metal checks).
+`--update` records capturing adapter provenance in `baselines/manifest.json`. In default `software` mode, `--update` refuses to overwrite `baselines/software/` if the browser resolves a hardware WebGPU adapter (for example Apple Metal 3 on macOS, where Vulkan/SwiftShader breaks worker WebGPU per `#141`). Pass `--allow-hardware-baseline` only when intentionally bootstrapping low-resolution baselines on a host without software WebGPU. Both Linux CI (`google · swiftshader` via `.github/actions/setup-webgpu`, `#333`) and macOS (`apple · metal-3`) used to run and pass the committed `320x180` baselines live; GitHub Actions was removed on 2026-12-10 (decision `2026-12-10-agents-run-the-check`), so the comparisons now run locally and through `pnpm check` when bench files change. If `manifest.json` marks `software.isSoftwareAdapter: true`, Vitest (`skipIfNoWebGpu`) skips cross-driver comparison on hardware adapters (use `--hardware` for full-resolution local Metal checks).
