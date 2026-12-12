@@ -37,9 +37,20 @@ export const SHADOW_UNIFORM_OFFSETS = {
   hfLevel: 72,
   hfInfo: 104,
   contactInfo: 108,
+  cascadeNormalBias: 112,
+  hfInvHalf: 116,
+  hfMeta: 124,
 } as const;
-export const SHADOW_UNIFORM_FLOATS = 112;
-export const SHADOW_UNIFORMS_BYTES = SHADOW_UNIFORM_FLOATS * 4; // 448
+export const SHADOW_UNIFORM_FLOATS = 128;
+export const SHADOW_UNIFORMS_BYTES = SHADOW_UNIFORM_FLOATS * 4; // 512
+
+/** Writes `Math.fround(next)` into `u[idx]` when different, returning true on change. */
+export function writeSlotIfChanged(u: Float32Array, idx: number, next: number): boolean {
+  const f = Math.fround(next);
+  if (u[idx] === f) return false;
+  u[idx] = f;
+  return true;
+}
 
 /**
  * Binding numbers inside the bind group that `shadowAt(...)` reads. A lit pass puts this

@@ -28,6 +28,9 @@ struct ShadowUniforms {
   hfLevel: array<vec4<f32>, 8>,           // per level: xy: centre minus camera along s and u (m), z: half the side (m), w: 1 when the level holds data
   hfInfo: vec4<f32>,                      // level count, texels per side, ring radius (m), camera height above the datum (m)
   contactInfo: vec4<f32>,                 // x: 1 when screen-space contact shadows are active, y: fadeStartM, z: fadeEndM, w: unused
+  cascadeNormalBias: vec4<f32>,           // per cascade: precomputed 0.65 * texelM (m), or < -0.5 when empty (0 casters)
+  hfInvHalf: array<vec4<f32>, 2>,         // per level (0..3 in [0], 4..7 in [1]): 1.0 / hfLevel[i].z
+  hfMeta: vec4<f32>,                      // x: 0.5 + 0.5 / texels, yzw: unused
 };
 
 @group(1) @binding(0) var<uniform> shadowU: ShadowUniforms;
@@ -56,7 +59,8 @@ fn shadowRingPos(worldPos: vec3<f32>) -> vec3<f32> {
     let u = worldPos.x / dAxis;
     let u2 = u * u;
     let theta = u * (1.0 - u2 * (1.0 / 3.0 - u2 * 0.2));
-    let h = shadowU.hfInfo.w + worldPos.z - (worldPos.x * u) / (2.0 + u2 * (0.5 - u2 * 0.125));
+    // Exact 5th-order tan(theta / 2) = (sqrt(1 + u^2) - 1) / u avoids a second float division.
+    let h = shadowU.hfInfo.w + worldPos.z - 0.5 * worldPos.x * u * (1.0 - u2 * (0.25 - u2 * 0.125));
     return vec3<f32>(theta * radius, worldPos.y, h);
   }
   let hasAngle = worldPos.x * worldPos.x + dAxis * dAxis > 1e-12;
@@ -70,11 +74,23 @@ fn shadowRingOffset(worldPos: vec3<f32>) -> vec2<f32> {
   return shadowRingPos(worldPos).xy;
 }
 
+fn shadowHfInvHalf(level: i32, halfM: f32) -> f32 {
+  let inv = shadowU.hfInvHalf[level >> 2][level & 3];
+  if (inv > 0.0) {
+    return inv;
+  }
+  return 1.0 / halfM;
+}
+
 // Samples one height-field shadow level given its precomputed normalized offset `d` in (-1, 1).
 fn shadowHfSampleLevel(ringPosZ: f32, d: vec2<f32>, level: i32) -> f32 {
-  let texels = max(1.0, shadowU.hfInfo.y);
+  var uvCenter = shadowU.hfMeta.x;
+  if (uvCenter <= 0.0) {
+    let texels = max(1.0, shadowU.hfInfo.y);
+    uvCenter = 0.5 + 0.5 / texels;
+  }
   // Texel k stands for the point (k - texels / 2) texels from the centre.
-  let uv = d * 0.5 + (0.5 + 0.5 / texels);
+  let uv = d * 0.5 + uvCenter;
   let s = textureSampleLevel(shadowHf, shadowLinear, uv, level, 0.0);
   // s.r holds ground visibility; s.g and s.b hold the umbra and penumbra height ceilings (m).
   let span = max(s.b - s.g, 0.05);
@@ -88,7 +104,7 @@ fn shadowHfSampleLevel(ringPosZ: f32, d: vec2<f32>, level: i32) -> f32 {
 fn shadowHfLevel(ringPos: vec3<f32>, level: i32) -> vec2<f32> {
   let safeLevel = clamp(level, 0, 7);
   let lv = shadowU.hfLevel[safeLevel];
-  let d = (ringPos.xy - lv.xy) / max(lv.z, 1e-3);
+  let d = (ringPos.xy - lv.xy) * shadowHfInvHalf(safeLevel, max(lv.z, 1e-3));
   let edge = max(abs(d.x), abs(d.y));
   return vec2<f32>(shadowHfSampleLevel(ringPos.z, d, safeLevel), edge);
 }
@@ -128,24 +144,24 @@ fn shadowHeightfieldAt(worldPos: vec3<f32>) -> f32 {
     return 1.0;
   }
   let lv0 = shadowU.hfLevel[k0];
-  let d0 = (xy - lv0.xy) / lv0.z;
+  let d0 = (xy - lv0.xy) * shadowHfInvHalf(k0, lv0.z);
   let edge0 = max(abs(d0.x), abs(d0.y));
-  let vis0 = shadowHfSampleLevel(ringPos.z, d0, k0);
+  let vis0 = sh_f(shadowHfSampleLevel(ringPos.z, d0, k0));
   if (edge0 <= SHADOW_HF_BLEND_FROM) {
-    return clamp(vis0, 0.0, 1.0);
+    return f32(clamp(vis0, sh_f(0.0), sh_f(1.0)));
   }
-  let keep0 = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge0);
-  var acc = 1.0 - keep0 * (1.0 - vis0);
-  let rem = 1.0 - keep0;
-  if (k1 >= 0 && rem > 0.001) {
+  let keep0 = sh_f(1.0) - sh_f(smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge0));
+  var acc = sh_f(1.0) - keep0 * (sh_f(1.0) - vis0);
+  let rem = sh_f(1.0) - keep0;
+  if (k1 >= 0 && rem > sh_f(0.001)) {
     let lv1 = shadowU.hfLevel[k1];
-    let d1 = (xy - lv1.xy) / lv1.z;
+    let d1 = (xy - lv1.xy) * shadowHfInvHalf(k1, lv1.z);
     let edge1 = max(abs(d1.x), abs(d1.y));
-    let vis1 = shadowHfSampleLevel(ringPos.z, d1, k1);
-    let keep1 = 1.0 - smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge1);
-    acc = acc - rem * keep1 * (1.0 - vis1);
+    let vis1 = sh_f(shadowHfSampleLevel(ringPos.z, d1, k1));
+    let keep1 = sh_f(1.0) - sh_f(smoothstep(SHADOW_HF_BLEND_FROM, SHADOW_HF_USABLE, edge1));
+    acc = acc - rem * keep1 * (sh_f(1.0) - vis1);
   }
-  return clamp(acc, 0.0, 1.0);
+  return f32(clamp(acc, sh_f(0.0), sh_f(1.0)));
 }
 
 // One cascade, filtered over 3 x 3 texels via 4x hardware textureGatherCompare with exact
@@ -186,10 +202,17 @@ fn shadowCascadeSampleFast(clip: vec3<f32>, cascade: i32) -> f32 {
 // Fast 1-tap hardware bilinear cascade lookup (used for cascades 1..3 and blend targets).
 fn shadowCascadeOneFast(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) -> f32 {
   let c = clamp(cascade, 0, 3);
+  var biasM = shadowU.cascadeNormalBias[c];
+  if (biasM < -0.5) {
+    return 1.0;
+  }
   let m = shadowU.cascadeViewProj[c];
-  let r0 = vec3<f32>(m[0][0], m[1][0], m[2][0]);
-  let texelM = 2.0 * shadowU.cascadeInfo.z * inverseSqrt(max(dot(r0, r0), 1e-18));
-  let clip = (m * vec4<f32>(worldPos + normal * (texelM * 0.65), 1.0)).xyz;
+  if (biasM <= 0.0) {
+    let r0 = vec3<f32>(m[0][0], m[1][0], m[2][0]);
+    biasM = 1.3 * shadowU.cascadeInfo.z * inverseSqrt(max(dot(r0, r0), 1e-18));
+  }
+  let biased = worldPos + normal * biasM;
+  let clip = m[0].xyz * biased.x + m[1].xyz * biased.y + m[2].xyz * biased.z + m[3].xyz;
   if (any(abs(clip.xy) >= vec2<f32>(1.0)) || clip.z <= 0.0 || clip.z >= 1.0) {
     return 1.0;
   }
@@ -201,11 +224,18 @@ fn shadowCascadeOneFast(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) ->
 // inlined 4-gather PCF register bloat in heavy callers like TerrainPass.fs (#4722).
 fn shadowCascadeOne(worldPos: vec3<f32>, normal: vec3<f32>, cascade: i32) -> f32 {
   let c = clamp(cascade, 0, 3);
+  var biasM = shadowU.cascadeNormalBias[c];
+  if (biasM < -0.5) {
+    return 1.0;
+  }
   let m = shadowU.cascadeViewProj[c];
-  // The first row of an orthographic matrix is 1 / half-width, so a texel is 2 / (|row| * texels).
-  let r0 = vec3<f32>(m[0][0], m[1][0], m[2][0]);
-  let texelM = 2.0 * shadowU.cascadeInfo.z * inverseSqrt(max(dot(r0, r0), 1e-18));
-  let clip = (m * vec4<f32>(worldPos + normal * (texelM * 0.65), 1.0)).xyz;
+  if (biasM <= 0.0) {
+    // The first row of an orthographic matrix is 1 / half-width, so a texel is 2 / (|row| * texels).
+    let r0 = vec3<f32>(m[0][0], m[1][0], m[2][0]);
+    biasM = 1.3 * shadowU.cascadeInfo.z * inverseSqrt(max(dot(r0, r0), 1e-18));
+  }
+  let biased = worldPos + normal * biasM;
+  let clip = m[0].xyz * biased.x + m[1].xyz * biased.y + m[2].xyz * biased.z + m[3].xyz;
   // A point off the map (it can only be outside the view) or nearer the star than the map starts is lit.
   if (any(abs(clip.xy) >= vec2<f32>(1.0)) || clip.z <= 0.0 || clip.z >= 1.0) {
     return 1.0;
@@ -316,7 +346,8 @@ fn shadowCascadesFarAt(worldPos: vec3<f32>, normal: vec3<f32>) -> f32 {
 // The cloud shadow map: `frame.cloudShadow` takes a camera-relative point to its uv.
 // With no cloud pass the matrix is the identity and the map is one white texel.
 fn shadowCloudAt(worldPos: vec3<f32>) -> f32 {
-  let uv = (frame.cloudShadow * vec4<f32>(worldPos, 1.0)).xy;
+  let cs = frame.cloudShadow;
+  let uv = cs[0].xy * worldPos.x + cs[1].xy * worldPos.y + cs[2].xy * worldPos.z + cs[3].xy;
   return textureSampleLevel(shadowCloud, shadowLinear, uv, 0.0).r;
 }
 

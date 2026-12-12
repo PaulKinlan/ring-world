@@ -29,7 +29,7 @@ import {
   HeightfieldPart,
 } from './heightfield.ts';
 import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
-import { HF_ROWS_PER_FRAME, HF_TEXELS } from './heightfield-math.ts';
+import { HF_ROWS_PER_FRAME, HF_TEXELS, hfHalfM } from './heightfield-math.ts';
 import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
@@ -1109,7 +1109,7 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
         const u2 = u * u;
         const fastTheta = u * (1 - u2 * (1 / 3 - u2 * 0.2));
         const fastS = fastTheta * radius;
-        const fastH = camH + z - (x * u) / (2 + u2 * (0.5 - u2 * 0.125));
+        const fastH = camH + z - 0.5 * x * u * (1 - u2 * (0.25 - u2 * 0.125));
         maxSErr = Math.max(maxSErr, Math.abs(refS - fastS));
         maxHErr = Math.max(maxHErr, Math.abs(refH - fastH));
       }
@@ -1191,5 +1191,58 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
         `@group(${group}) @binding(0) var<uniform> shadowU: ShadowUniforms;`,
       );
     }
+  });
+
+  it('publishes precomputed hfInvHalf, hfMeta, and empty-cascade bypass contracts (#5376)', async () => {
+    expect(SHADOW_UNIFORM_OFFSETS.cascadeNormalBias).toBe(112);
+    expect(SHADOW_UNIFORM_OFFSETS.hfInvHalf).toBe(116);
+    expect(SHADOW_UNIFORM_OFFSETS.hfMeta).toBe(124);
+    expect(shadowSampleWgsl).toContain('if (biasM < -0.5) {');
+    expect(shadowSampleWgsl).toContain('shadowU.hfInvHalf[level >> 2][level & 3]');
+    expect(shadowSampleWgsl).toContain('shadowU.hfMeta.x');
+
+    const dev = { ...createMockDevice(), createRenderPipeline: () => ({}) } as unknown as GPUDevice;
+    const resources = ShadowResources.acquire(dev);
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const hf = new HeightfieldPart();
+    hf.init(dev, ring, resources);
+    const ctx = {
+      device: dev,
+      encoder: {
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setVertexBuffer() {},
+          draw() {},
+          end() {},
+        }),
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        copyBufferToBuffer() {},
+        copyTextureToTexture() {},
+        finish: () => ({}),
+      } as unknown as GPUCommandEncoder,
+      view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0, fovRad: 1.2, timeS: 0 },
+      ring,
+      quality: 'high' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<HeightfieldPart['encode']>[0];
+    hf.encode(ctx, resources);
+
+    const u = resources.uniformData;
+    const O = SHADOW_UNIFORM_OFFSETS;
+    for (let i = 0; i < 8; i++) {
+      expect(u[O.hfInvHalf + i]).toBeCloseTo(1 / hfHalfM(i), 10);
+    }
+    expect(u[O.hfMeta]).toBeCloseTo(0.5 + 0.5 / HF_TEXELS, 10);
+
+    hf.destroy();
+    resources.release();
   });
 });

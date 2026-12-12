@@ -151,13 +151,29 @@ describe('CascadeShadowPart per-layer clear tracking and activeCascadeMask', () 
     caster.activeCascadeMask = 0b0111;
     part.encode(ctx, resources);
     expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeInfo]).toBe(3);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeNormalBias]).toBeCloseTo(
+      0.65 * (part.frame.texelM[0] ?? 0),
+      6,
+    );
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeNormalBias + 3]).toBe(-1);
     expect(drawn).toEqual([0, 1, 2]);
     drawn.length = 0;
 
-    // Frame 3 with only cascades 1 and 3 active opens exactly 2 passes and publishes count 4.
+    // Frame 3 with only cascades 1 and 3 active opens exactly 2 passes, publishes count 4,
+    // and marks empty interior cascades 0 and 2 with cascadeNormalBias = -1 so shadowAt skips them.
     caster.activeCascadeMask = (1 << 1) | (1 << 3);
     part.encode(ctx, resources);
     expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeInfo]).toBe(4);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeNormalBias]).toBe(-1);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeNormalBias + 1]).toBeCloseTo(
+      0.65 * (part.frame.texelM[1] ?? 0),
+      6,
+    );
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeNormalBias + 2]).toBe(-1);
+    expect(resources.uniformData[SHADOW_UNIFORM_OFFSETS.cascadeNormalBias + 3]).toBeCloseTo(
+      0.65 * (part.frame.texelM[3] ?? 0),
+      6,
+    );
     expect(part.stats.passes).toBe(4);
     expect(drawn).toEqual([1, 3]);
     expect(mock.writeBufferCalls).toBe(writesBefore + 2);

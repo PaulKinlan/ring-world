@@ -37,7 +37,12 @@ import {
   shadowCasters,
   unregisterShadowCaster,
 } from './casters.ts';
-import { MAX_CASCADES, SHADOW_MAP_FORMAT, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
+import {
+  MAX_CASCADES,
+  SHADOW_MAP_FORMAT,
+  SHADOW_UNIFORM_OFFSETS,
+  writeSlotIfChanged,
+} from './layout.ts';
 import type { ShadowPart } from './part.ts';
 import type { ShadowResources } from './resources.ts';
 import { emptyStar, type Star, starAt } from './star.ts';
@@ -281,12 +286,18 @@ export class CascadeShadowPart implements ShadowPart {
         break;
       }
     }
+    const O = SHADOW_UNIFORM_OFFSETS;
     if (activeCount < count) {
-      const O = SHADOW_UNIFORM_OFFSETS;
       resources.uniformData[O.cascadeInfo] = activeCount;
       resources.uniformData[O.cascadeInfo + 3] =
         activeCount > 0 ? (frame.farM[activeCount - 1] ?? 0) * CASCADE_FADE_FRACTION : 0;
       resources.markDirty();
+    }
+    const u = resources.uniformData;
+    for (let i = 0; i < MAX_CASCADES; i++) {
+      const hasCasters = i < activeCount && (combinedMask & (1 << i)) !== 0;
+      const bias = hasCasters ? 0.65 * (frame.texelM[i] ?? 0) : -1;
+      if (writeSlotIfChanged(u, O.cascadeNormalBias + i, bias)) resources.markDirty();
     }
     const circ = ctx.ring.circumferenceM;
     let drawMask = 0;
