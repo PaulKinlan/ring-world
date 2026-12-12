@@ -22,4 +22,9 @@ Identified in `docs/reviews/2026-12-12-server-offload-and-offline-audit.md` (`Ga
 
 ## Verification
 
-- Pending local `sw.test.ts`, off-GPU `TURBO_FORCE=true pnpm check --strict --browser=none`, and `[chromium-slot]` full `TURBO_FORCE=true pnpm check --strict`.
+- `pnpm --filter @arcward/web exec biome check src/sw.ts src/sw.test.ts`: PASS.
+- `pnpm --filter @arcward/web run typecheck`: PASS.
+- `pnpm --filter @arcward/web exec vitest run src/sw.test.ts src/offline-cache/offline-cache.test.ts`: `2/2` files, `23/23` tests PASS (`sw.test.ts` `11/11` in `21ms`, `offline-cache.test.ts` `12/12` in `33ms`).
+- Off-GPU check (`30146df78`): `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 30146df78 in 66 s` (`19/19` repo checks, `@arcward/web` lint `1377` / `tsc` / `vite build` `2836` modules / Node `363/363` `2219/2219`).
+- Follow-up `found` issue filed: `#5412` (intermittent `Cannot connect to the server in 60 seconds` in Vitest browser orchestrator on `apps/web/src/flags/world-markings.browser.test.ts` during 4-worker full run; standalone run passed in `47ms`).
+- Final `[chromium-slot]` `pnpm install --frozen-lockfile --prefer-offline && TURBO_FORCE=true pnpm check --strict` result on the ready commit is recorded on PR `#5388`.
