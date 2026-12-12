@@ -30,7 +30,7 @@ const MAX_PENDING_STATS = 32;
 export const DEFAULT_FOOTSTEP_VOLUME = 0.3;
 
 export interface StartFootstepOptions {
-  /** Master output volume, linear. Default `0.55`. */
+  /** Master output volume, linear. Default `DEFAULT_FOOTSTEP_VOLUME` (`0.3`). */
   volume?: number;
   /** Deterministic audio seed (typically `ring.seed`). */
   seed?: bigint | number;

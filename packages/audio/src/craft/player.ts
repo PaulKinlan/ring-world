@@ -28,7 +28,7 @@ const MAX_PENDING_MESSAGES = 16;
 export const DEFAULT_CRAFT_VOLUME = 0.28;
 
 export interface CreateCraftAudioControllerOptions {
-  /** Master output linear volume in `[0, 2]`. Default `0.75`. */
+  /** Master output linear volume in `[0, 2]`. Default `DEFAULT_CRAFT_VOLUME` (`0.28`). */
   readonly volume?: number;
   /** Lazy AudioContext factory invoked strictly on user gesture (`unlock()`) when `ctx` is omitted. */
   readonly createContext?: () => BaseAudioContext | null;
