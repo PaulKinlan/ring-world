@@ -13,6 +13,7 @@ export {
   UI_JOURNAL_LOG_KINDS,
   UI_JOURNAL_TAG_LABELS,
   UI_JOURNAL_TAGS,
+  type UiJournalActionPos,
   type UiJournalBuilderGlyph,
   type UiJournalEntry,
   type UiJournalEntryKind,

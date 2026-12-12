@@ -7,11 +7,11 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
   type JourneyEvent,
+  journeyChapterRequest,
   journeysOnOffer,
   realTimeMsOfRingTime,
-  type StageWitnessedEvent,
 } from '@arcward/sim';
-import { FIELD_JOURNAL_ACTION_EVENT } from '@arcward/ui';
+import { FIELD_JOURNAL_ACTION_EVENT, type FieldJournalActionDetail } from '@arcward/ui';
 import type { Journey } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
@@ -38,16 +38,6 @@ type FollowMigrationApp = Pick<
   App,
   'spec' | 'sim' | 'readCurrentView' | 'readLiveView' | 'onRingChange' | 'fovDeg'
 >;
-
-function stageTags(
-  event: StageWitnessedEvent,
-): ('water-source' | 'high-ridge' | 'flora-cluster')[] {
-  const { kind, crossesWater } = event.stage;
-  if (kind === 'crossing' || crossesWater) return ['water-source'];
-  if (kind === 'pass') return ['high-ridge'];
-  if (kind === 'summer-grounds' || kind === 'gathering') return ['flora-cluster'];
-  return [];
-}
 
 /** The game's field of view setting is horizontal, for a 16:9 frame. */
 const DEFAULT_FOV_DEG = 80;
@@ -107,18 +97,15 @@ export function attachFollowMigration(
       witnessed: event.witnessedCount,
       stages: event.stageCount,
     });
-    // The journal writes the page where the player stands, which is with the herd.
+    // The journal writes a pinned `journey` entry at the witnessed stage (`#5164`).
+    const req = journeyChapterRequest(event);
+    const journalDetail: FieldJournalActionDetail = {
+      action: 'record-journey',
+      ...(req.pos ? { pos: req.pos } : {}),
+      ...(typeof req.simTimeS === 'number' ? { simTimeS: req.simTimeS } : {}),
+    };
     try {
-      doc.dispatchEvent(
-        new CustomEvent(FIELD_JOURNAL_ACTION_EVENT, {
-          detail: {
-            action: 'log-entry',
-            kind: 'landmark',
-            tags: stageTags(event),
-            pinned: true,
-          },
-        }),
-      );
+      doc.dispatchEvent(new CustomEvent(FIELD_JOURNAL_ACTION_EVENT, { detail: journalDetail }));
     } catch {
       // The journal is optional.
     }
