@@ -12,7 +12,7 @@ This departs from the core product vision (*stand, walk, look up — calm, vast,
 
 ## Decision
 
-1. **Adopt a Serene Core bare `/` target of ~35–45 default-on flags** (exact 42-flag target documented in `docs/reviews/2026-12-12-deep-sweep-inventory.md`):
+1. **Adopt a Serene Core bare `/` target of ~35–45 default-on flags** (exact 41-flag target documented in `docs/reviews/2026-12-12-deep-sweep-inventory.md`):
    - Keep essential platform/boot/quality/mobile/input/M1.5 visuals, restrained Living Ring core (`fauna`, `ecology`, `weather`, `underground-caves`, `micro-life`, `sky-delighters`), `models`, `craft` (lazy-launched), `first-light`, `photo-mode`, and consolidated `audio-director` ON by default.
    - Demote the noisy `51` `SCENERY_DEFAULT_FLAGS` stack (retaining `arch-optics` or `?q=ultra` / `?flags=scenery` opt-in), premature M5/M6 defaults (`gear`, `system-space`), secondary HUD panels (`ring-minimap`, `ring-thermals`, `field-guide`, `expedition-journal`, `sound-mixer`, `flight-autopilot`, `coriolis-hops`, `hydro-skimmer`, `rim-ascender`, `chord-drive`, `world-lab`), and M4 unfinished demo-social flags (`live-presence`, `shared-edits`, `shared-world-sync`) off bare `/` until ready per `#4852` / `#5375`.
 2. **Consolidate overlapping stacks & graduate plumbing flags:**
@@ -25,6 +25,6 @@ This departs from the core product vision (*stand, walk, look up — calm, vast,
 
 ## Consequences
 
-- Default-on flags shrink by ~70% (`134 -> ~42`), cutting ~50–60 render passes (`>450 kB` gz) and hundreds of kB gz of eager/boot JS off bare `/` cold boot while every non-deleted feature stays reachable via `?flags=` or Options/Explore graduation.
+- Default-on flags shrink by ~70% (`134 -> 41`), cutting ~50–60 render passes (`>450 kB` gz) and hundreds of kB gz of eager/boot JS off bare `/` cold boot while every non-deleted feature stays reachable via `?flags=` or Options/Explore graduation.
 - This supersedes `2026-12-11-scenery-extras-on` and narrows `2026-12-11-flags-on-as-much-as-possible` on bare `/` defaults.
 - Deletion and demotion PRs land incrementally behind `docs/reviews/2026-12-12-deep-sweep-inventory.md` (`Refs #5374, #4765`), keeping tests, strict checks, and mobile/Metal 3 budgets green at each step.
