@@ -5,6 +5,7 @@ import {
   type MainToSim,
   type RenderToMain,
   type SidekickBehaviour,
+  type SidekickId,
   type SidekickRef,
   type SidekickTask,
   type SimToMain,
@@ -67,6 +68,7 @@ describe('sidekick worker contract', () => {
       if (behaviour.kind === 'terraform') return behaviour.area;
     };
     expect(area({ v: 1, type: 'sidekickTask', task })).toBe('@target');
+    expectTypeOf<SidekickTask['sidekick']>().toEqualTypeOf<SidekickId>();
     expectTypeOf<Omit<SidekickTask, 'ownerId'>>().not.toMatchTypeOf<SidekickTask>();
     expectTypeOf<Omit<SidekickTask, 'commandId'>>().not.toMatchTypeOf<SidekickTask>();
     expectTypeOf<SidekickBehaviour['kind']>().toEqualTypeOf<
