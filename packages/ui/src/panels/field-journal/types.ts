@@ -83,6 +83,13 @@ export interface FieldJournalPanelDetail {
   readonly status?: FieldJournalStatus | null;
 }
 
+export interface UiJournalActionPos {
+  readonly ts0: number;
+  readonly s: number;
+  readonly u: number;
+  readonly h: number;
+}
+
 export type FieldJournalActionDetail =
   | {
       readonly action: 'log-entry';
@@ -90,6 +97,17 @@ export type FieldJournalActionDetail =
       readonly tags: readonly UiJournalFieldTag[];
       readonly glyph: UiJournalBuilderGlyph | null;
       readonly pinned: boolean;
+    }
+  | {
+      readonly action: 'record-lap';
+      readonly lapLengthM: number;
+      readonly pos?: UiJournalActionPos;
+      readonly simTimeS?: number;
+    }
+  | {
+      readonly action: 'record-journey';
+      readonly pos?: UiJournalActionPos;
+      readonly simTimeS?: number;
     }
   | { readonly action: 'toggle-pin'; readonly id: string }
   | { readonly action: 'remove'; readonly id: string }
