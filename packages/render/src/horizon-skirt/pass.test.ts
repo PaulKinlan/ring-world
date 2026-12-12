@@ -2,7 +2,7 @@ import { emptyViewState, type FrameContext, type OverviewData } from '@arcward/c
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SKIRT_HDR_CAP, SKIRT_INDEX_COUNT } from './geometry.ts';
+import { SKIRT_HDR_CAP, SKIRT_INDEX_COUNT, SKIRT_UNIFORM_FLOATS } from './geometry.ts';
 import {
   buildOverviewSkirtShaderWgsl,
   createOverviewSkirtPass,
@@ -1079,6 +1079,80 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       const worstLit = h(h(1024) * h(1.1)) + h(h(1024) * h(4.0));
       expect(Number.isFinite(worstLit)).toBe(true);
       expect(worstLit).toBeLessThan(8192);
+    }
+  });
+
+  it('tracks hifi-sky vs M1 sky mode in uniforms and guards outer arch convergence WGSL (#5361)', async () => {
+    for (const f16 of [false, true]) {
+      const wgsl = buildOverviewSkirtShaderWgsl(f16);
+      expect(wgsl).toContain('arch: vec4<f32>');
+      expect(wgsl).toContain('fn lightSampleAtVec4x4(');
+      expect(wgsl).toContain('mix(finalH, 0.0, edgeT)');
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).toContain('rawBright >= 0.0 && rawBright <= 1e20');
+    }
+
+    const gpu = makeMockGpu();
+    try {
+      const spec = ringSpecFromName('harza-kelsun-viste', presets.small).spec;
+      const pass = new OverviewSkirtPass();
+      await pass.init(gpu.device, spec);
+      pass.uploadOverview(makeFullOverview(ringKey(spec), 64, 16));
+
+      const writes: Float32Array[] = [];
+      const origWriteBuffer = gpu.device.queue.writeBuffer;
+      gpu.device.queue.writeBuffer = (
+        buf: GPUBuffer,
+        offset: number,
+        data: GPUAllowSharedBufferSource,
+      ): undefined => {
+        if (ArrayBuffer.isView(data) && data.byteLength === SKIRT_UNIFORM_FLOATS * 4) {
+          writes.push(
+            new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)),
+          );
+        }
+        origWriteBuffer(buf, offset, data);
+        return undefined;
+      };
+
+      const dummyEncoder = {
+        beginRenderPass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setIndexBuffer: () => {},
+          setViewport: () => {},
+          setScissorRect: () => {},
+          drawIndexed: () => {},
+          end: () => {},
+        }),
+      };
+      const baseCtx = {
+        device: gpu.device,
+        encoder: dummyEncoder,
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: { ts0: 0, s: 0, u: 0, h: 50_000, yaw: 0, pitch: 0.08, roll: 0 },
+        origin: { absS: 0, u: 0, h: 50_000 },
+        ring: spec,
+        timeS: 0,
+        quality: 'high',
+        width: 64,
+        height: 36,
+      };
+
+      pass.encode({ ...baseCtx, passes: [{ name: 'hifi-sky' }] } as unknown as FrameContext);
+      expect(writes.length).toBeGreaterThanOrEqual(1);
+      const hifiUniforms = writes.at(-1);
+      expect(hifiUniforms?.[25]).toBeGreaterThan(1_500_000);
+      expect(hifiUniforms?.[27]).toBe(1);
+
+      pass.encode({ ...baseCtx, passes: [{ name: 'sky' }] } as unknown as FrameContext);
+      const m1Uniforms = writes.at(-1);
+      expect(m1Uniforms?.[27]).toBe(0);
+      pass.destroy();
+    } finally {
+      gpu.restore();
     }
   });
 });

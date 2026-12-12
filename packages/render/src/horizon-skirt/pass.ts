@@ -14,6 +14,7 @@ import {
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
+import { lightWgsl } from '@arcward/light';
 import {
   applySharedColorViewport,
   type FrameHookPass,
@@ -71,11 +72,21 @@ export interface OverviewSkirtOptions {
 
 /** Composes the horizon skirt shader with optional hardware `shader-f16` sky/reflection math. */
 export function buildOverviewSkirtShaderWgsl(enableF16: boolean): string {
-  const base = `${FRAME_UNIFORMS_WGSL}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
+  const base = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
   if (!enableF16) return base;
   return `enable f16;\n${base
     .replace('alias skf16 = f32;', 'alias skf16 = f16;')
     .replace('alias skvec3 = vec3<f32>;', 'alias skvec3 = vec3<f16>;')}`;
+}
+
+function hasHifiSkyPass(passes: readonly RenderPass[] | undefined, targets: unknown): boolean {
+  if (passes) {
+    for (let i = 0; i < passes.length; i++) {
+      if (passes[i]?.name === 'hifi-sky') return true;
+    }
+    return false;
+  }
+  return targets !== undefined && targets !== null;
 }
 
 export const OVERVIEW_SKIRT_SHADER_WGSL = buildOverviewSkirtShaderWgsl(false);
@@ -230,6 +241,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     biasBaseM?: number;
     biasSlope?: number;
     terrain?: SkirtTerrainOcclusion | null;
+    hasHifiSky?: boolean;
   } = {};
   #device: GPUDevice | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
@@ -790,9 +802,11 @@ export class OverviewSkirtPass implements FrameHookPass {
     }
 
     sampleTerrainOcclusionInto(ctx, ring, this.#terrainOcclusion);
+    const hifiCtx = ctx as HifiFrameContext;
     this.#packOptions.biasBaseM = this.#options?.biasBaseM;
     this.#packOptions.biasSlope = this.#options?.biasSlope;
     this.#packOptions.terrain = this.#terrainOcclusion.active ? this.#terrainOcclusion : null;
+    this.#packOptions.hasHifiSky = hasHifiSkyPass(hifiCtx.passes, hifiCtx.targets);
     packSkirtUniforms(
       ring,
       ctx.view,
@@ -1033,8 +1047,12 @@ export class OverviewSkirtPass implements FrameHookPass {
       const prevInner = this.#terrainOcclusion.innerMinM;
       const prevFloor = this.#terrainOcclusion.nearFloorH;
       const prevRelease = this.#terrainOcclusion.nearReleaseM;
+      const prevHifi = this.#packOptions.hasHifiSky === true;
+      const hifiCtx = ctx as HifiFrameContext;
+      const nextHifi = hasHifiSkyPass(hifiCtx.passes, hifiCtx.targets);
       sampleTerrainOcclusionInto(ctx, ctx.ring, this.#terrainOcclusion);
       if (
+        nextHifi !== prevHifi ||
         this.#terrainOcclusion.active !== prevActive ||
         this.#terrainOcclusion.innerMinM !== prevInner ||
         this.#terrainOcclusion.nearFloorH !== prevFloor ||
@@ -1043,6 +1061,7 @@ export class OverviewSkirtPass implements FrameHookPass {
         this.#packOptions.biasBaseM = this.#options?.biasBaseM;
         this.#packOptions.biasSlope = this.#options?.biasSlope;
         this.#packOptions.terrain = this.#terrainOcclusion.active ? this.#terrainOcclusion : null;
+        this.#packOptions.hasHifiSky = nextHifi;
         packSkirtUniforms(
           ctx.ring,
           ctx.view,

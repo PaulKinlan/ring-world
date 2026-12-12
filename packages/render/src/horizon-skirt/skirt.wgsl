@@ -1,6 +1,6 @@
 // Procedural exponential polar horizon skirt displaced by OverviewData heights and curved onto
 // the inner ring cylinder using the same cancellation-free sinc formula as terrain.wgsl.
-// Expected prepends: FRAME_UNIFORMS_WGSL, OCTAHEDRAL_WGSL.
+// Expected prepends: FRAME_UNIFORMS_WGSL, lightWgsl, OCTAHEDRAL_WGSL.
 
 struct SkirtUniforms {
   // x: camSNorm [0, 1), y: camH (m), z: uMinRel (m), w: uMaxRel (m)
@@ -18,6 +18,11 @@ struct SkirtUniforms {
   // z: nearReleaseM (m) radius where the near floor clamp begins releasing to true overview relief
   // w: 1 when terrain-aware near-field floor clamp is active, 0 otherwise
   band: vec4<f32>,
+  // x: archBlendStartM (m) radius past terrain coverage where height/shading converge to sky arch
+  // y: outerM (m) skirt outer boundary matching datum h = 0 and HifiSkyPass / SkyPass arch
+  // z: archStarLum (ring.star.luminositySun for M1.5 HifiSkyPass, 1.0 for M1 SkyPass)
+  // w: hasHifiSky (1 when M1.5 HifiSkyPass is active, 0 otherwise)
+  arch: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -63,6 +68,7 @@ struct VOut {
   @location(3) cylCosSin: vec2<f32>,
   @location(4) slopeSU: vec2<f32>,
   @location(5) sBandCoord: f32,
+  @location(6) edgeT: f32,
 };
 
 struct PrepassVOut {
@@ -187,6 +193,12 @@ fn computeSkirtVert(vid: u32) -> VOut {
     let release = smoothstep(rRelease, max(rRelease * 1.25, rRelease + 1.0), r);
     finalH = mix(min(finalH, skirt.band.y), finalH, release);
   }
+  // Smoothly taper outer elevation onto the datum cylinder (h = 0) so the skirt outer edge
+  // joins HifiSkyPass / SkyPass with zero geometric step at high altitude.
+  let archStart = max(skirt.arch.x, 1.0);
+  let archEnd = max(skirt.arch.y, archStart + 1.0);
+  let edgeT = smoothstep(archStart, archEnd, r);
+  finalH = mix(finalH, 0.0, edgeT);
 
   let invRingR = 1.0 / max(1000.0, frame.ring.x);
   let theta = ds * invRingR;
@@ -212,6 +224,7 @@ fn computeSkirtVert(vid: u32) -> VOut {
   out.cylCosSin = vec2<f32>(cosTheta, sinTheta);
   out.slopeSU = vec2<f32>(0.0, 0.0);
   out.sBandCoord = sUnwrapped * skirt.band.x;
+  out.edgeT = edgeT;
   return out;
 }
 
@@ -401,6 +414,107 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let waterDiffuseH = landColorH * skf16(0.72);
     let waterColorH = mix(waterDiffuseH, skyReflH, clamp(fresnelH * skf16(0.86), skf16(0.0), skf16(0.88))) + waterGlintH;
     colourH = mix(landColorH, waterColorH, waterWeightH);
+  }
+
+  // Smoothly converge outer skirt radiance toward the pre-atmosphere HifiSkyPass / SkyPass
+  // inner-arch formula so no brightness, limb-air, or star-angle seam appears at r = outerM.
+  if (in.edgeT > 0.001) {
+    let archDist2 = dot(in.camRelPos, in.camRelPos);
+    let archInvDist = inverseSqrt(max(archDist2, 1.0));
+    let archDir = in.camRelPos * archInvDist;
+    let archDist = archDist2 * archInvDist;
+    let ringR = max(1000.0, frame.ring.x);
+    let archTRing = archDist / ringR;
+    let archFarMix = smoothstep(0.05, 0.25, archTRing);
+
+    let pixAng = max(frame.viewport.w, 1e-4);
+    let invHalfWOverR = skirt.ring.y * ringR;
+    let duTex = archTRing * pixAng * invHalfWOverR * 0.5 / max(skirt.tex.y, 1e-6);
+    let dsTex = max(archTRing * pixAng * (1.0 / SKIRT_TWO_PI), 1e-6) / max(skirt.tex.x, 1e-6);
+    let archLod = clamp(log2(max(max(dsTex, duTex), 1.0)), 0.0, maxMip);
+    let ovArch = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, archLod);
+    let archAlbedoH = skvec3(clamp(ovArch.rgb, vec3<f32>(0.0), vec3<f32>(16.0)));
+    let archWaterMask = select(0.0, clamp(ovArch.a, 0.0, 1.0), !SKIRT_USE_SPEC || SKIRT_HAS_WATER);
+
+    let cylN = skirtSafeNormalize(vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x), vec3<f32>(0.0, 0.0, 1.0));
+    let ndvArchRaw = dot(cylN, -archDir);
+    let archViewCos = max(0.02, ndvArchRaw);
+
+    let fl0 = frame.light[0];
+    let hasFrameLight = (abs(fl0.x) + abs(fl0.y) + abs(fl0.z) + abs(fl0.w)) > 0.0;
+    var hitSL = sunDir;
+    var hitSunVis = sunVis;
+    var hitSkyLight = select(0.0, clamp(sunDir.z * 2.5 + 0.18, 0.0, 1.0) * sunVis, sunVis > 0.0);
+    if (hasFrameLight) {
+      let hitUNorm = clamp(in.uv.y * 2.0 - 1.0, -1.0, 1.0);
+      let hl = lightSampleAtVec4x4(frame.light[0], frame.light[1], frame.light[2], frame.light[3], in.uv.x, hitUNorm);
+      hitSL = hl.sunDirLocal;
+      hitSunVis = clamp(hl.sunVisible, 0.0, 1.0);
+      hitSkyLight = clamp(hl.skyLight, 0.0, 1.0);
+    }
+
+    let archNdl = skf16(max(hitSL.z, 0.0));
+    let archSunVis = skf16(hitSunVis);
+    let archFarMixH = skf16(archFarMix);
+    let archAmbFloor = mix(skf16(0.18), skf16(0.06), archFarMixH);
+    let archDiffTerm = archSunVis * (archAmbFloor + (skf16(1.0) - archAmbFloor) * archNdl);
+    let archSunScale = mix(skf16(1.15), skf16(2.55), archFarMixH);
+    let archSkyBounce =
+      skf16(hitSkyLight) *
+      mix(skf16(0.16), skf16(0.07), archFarMixH) *
+      mix(skvec3(skf16(0.55), skf16(0.72), skf16(1.0)), tintH, skf16(0.5));
+
+    let archStarRaw = sunCol * max(skirt.arch.z, 0.0);
+    let archStarPeak = max(archStarRaw.r, max(archStarRaw.g, archStarRaw.b));
+    let archStarScale = select(1.0, 16000.0 / max(archStarPeak, 16000.0), archStarPeak > 16000.0);
+    let archStarF32 = archStarRaw * archStarScale;
+    let archStarColH = skvec3(archStarF32);
+
+    var specArch: f32 = 0.0;
+    if (archWaterMask > 0.001 && hitSunVis > 0.001 && hitSL.z > 0.0) {
+      let sunCam = skirtSafeNormalize(
+        vec3<f32>(
+          in.cylCosSin.x * hitSL.x - in.cylCosSin.y * hitSL.z,
+          hitSL.y,
+          in.cylCosSin.y * hitSL.x + in.cylCosSin.x * hitSL.z,
+        ),
+        cylN,
+      );
+      let halfVec = skirtSafeNormalize(sunCam - archDir, vec3<f32>(0.0));
+      let ndv = max(ndvArchRaw, 0.0);
+      let ndh = max(dot(cylN, halfVec), 0.0);
+      let omv = 1.0 - ndv;
+      let omv2 = omv * omv;
+      let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
+      let h2 = ndh * ndh;
+      let h4 = h2 * h2;
+      let h8 = h4 * h4;
+      let h16 = h8 * h8;
+      let h32 = h16 * h16;
+      let h64 = h32 * h32;
+      specArch = archWaterMask * hitSunVis * hitSL.z * (0.05 + 0.95 * fresnel) * (h64 * h8 * 1.8 + h8 * h2 * 0.14);
+    }
+
+    var archColH =
+      archAlbedoH * (archStarColH * (skvec3(archDiffTerm * archSunScale) + archSkyBounce) + nightFillH) +
+      skvec3(min(archStarF32 * specArch, vec3<f32>(16000.0)));
+    if (skirt.arch.w > 0.5) {
+      if (hasAir > 0.5) {
+        let archAirDepth = skf16(1.0 - exp(-0.35 / archViewCos));
+        let archLimbCol = mix(
+          tintH * skvec3(skf16(0.45), skf16(0.72), skf16(1.0)),
+          skvec3(skf16(0.55), skf16(0.78), skf16(1.0)),
+          skf16(0.4),
+        );
+        let surfaceLit = archSunVis * (skf16(0.35) + skf16(0.65) * archNdl);
+        let limbAdd = archLimbCol * archStarColH * (archAirDepth * surfaceLit * skf16(0.22));
+        archColH = archColH * (skf16(1.0) - skf16(0.42) * archAirDepth) + limbAdd;
+      }
+      let rawBright = frame.artDials.y;
+      let archBright = select(1.0, max(rawBright, 0.0), rawBright >= 0.0 && rawBright <= 1e20);
+      archColH = skvec3(vec3<f32>(archColH) * archBright);
+    }
+    colourH = mix(colourH, archColH, skf16(clamp(in.edgeT, 0.0, 1.0)));
   }
 
   return vec4<f32>(skirtClampHdr(vec3<f32>(colourH)), 1.0);

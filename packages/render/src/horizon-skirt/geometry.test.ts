@@ -11,6 +11,7 @@ import {
   SKIRT_BIAS_SLOPE,
   SKIRT_HDR_CAP,
   SKIRT_INDEX_COUNT,
+  SKIRT_OUTER_HIGH_ALT_MAX_M,
   SKIRT_OUTER_MAX_M,
   SKIRT_RADIAL_RINGS,
   SKIRT_UNIFORM_FLOATS,
@@ -257,5 +258,53 @@ describe('horizon-skirt geometry', () => {
     expect(isHorizonSkirtPosInOneillWindow(optA, { ts0: 64, s: 0 })).toBe(false);
     packSkirtUniforms(defaultedOptB, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
     expect(out[20]).toBe(3);
+  });
+
+  it('extends outer horizon range smoothly above 5 km altitude and packs arch convergence uniforms (#5361)', () => {
+    const small = ringSpecFromName('harza-kelsun-viste', presets.small).spec;
+    expect(computeSkirtRange(small, 0).outerM).toBe(SKIRT_OUTER_MAX_M);
+    expect(computeSkirtRange(small, 5_000).outerM).toBe(SKIRT_OUTER_MAX_M);
+    expect(computeSkirtRange(small, Number.NaN).outerM).toBe(SKIRT_OUTER_MAX_M);
+
+    const at50km = computeSkirtRange(small, 50_000);
+    expect(at50km.outerM).toBeGreaterThan(1_500_000);
+    expect(at50km.outerM).toBeLessThanOrEqual(SKIRT_OUTER_HIGH_ALT_MAX_M);
+
+    const at150km = computeSkirtRange(small, 150_000);
+    expect(at150km.outerM).toBe(SKIRT_OUTER_HIGH_ALT_MAX_M);
+
+    // Compact rings still remain clamped to 0.25 * circumferenceM even at extreme altitude.
+    const bishop = ringSpecFromName('amber-hollow', presets.bishop).spec;
+    expect(computeSkirtRange(bishop, 150_000).outerM).toBeLessThanOrEqual(
+      bishop.circumferenceM * 0.25,
+    );
+
+    const out = new Float32Array(SKIRT_UNIFORM_FLOATS);
+    packSkirtUniforms(small, { ts0: 0, s: 0, u: 0, h: 50_000 }, 1024, 128, 7, out, {
+      terrain: { innerMinM: 40_000, nearFloorH: -120, nearReleaseM: 550_000 },
+      hasHifiSky: true,
+    });
+    expect(out[25] ?? 0).toBeCloseTo(at50km.outerM, 1);
+    expect(out[19] ?? 0).toBeCloseTo(1 / at50km.outerM, 8);
+    expect(out[24] ?? 0).toBeGreaterThanOrEqual(550_000 * 1.25 - 1);
+    expect(out[24] ?? 0).toBeLessThan(out[25] ?? 0);
+    expect(out[26]).toBeGreaterThanOrEqual(0.05);
+    expect(out[27]).toBe(1);
+
+    // M1 fallback leaves hasHifiSky = 0 and archStarLum = 1, even with non-finite star luminosity.
+    const nanLumRing = {
+      ...small,
+      star: { ...small.star, luminositySun: Number.NaN },
+    };
+    packSkirtUniforms(nanLumRing, { ts0: 0, s: 0, u: 0, h: 50_000 }, 1024, 128, 7, out, {
+      hasHifiSky: false,
+    });
+    expect(out[26]).toBe(1);
+    expect(out[27]).toBe(0);
+    packSkirtUniforms(nanLumRing, { ts0: 0, s: 0, u: 0, h: 50_000 }, 1024, 128, 7, out, {
+      hasHifiSky: true,
+    });
+    expect(out[26]).toBe(1);
+    expect(out[27]).toBe(1);
   });
 });
