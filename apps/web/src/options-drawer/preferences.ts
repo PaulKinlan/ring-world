@@ -330,7 +330,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Rim-wall barometric climb, vacuum sky-track cruise & controlled re-entry telemetry.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: "Alt+Shift+'",
       },
@@ -438,7 +438,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Builders’ Script & Lore',
         description: 'Decode ring inscriptions, histories & cross-ring mystery glyphs.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'reload',
         shortcut: 'Shift+L',
       },

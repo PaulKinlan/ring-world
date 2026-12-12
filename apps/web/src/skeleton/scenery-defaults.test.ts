@@ -69,12 +69,17 @@ describe('Low-quality scenery pass gating (#5008)', () => {
       SCENERY_HIGH_ONLY_FLAG,
     ]);
 
-    const explicitReq = parseFlags('?flags=valley-mist,lenticular-caps');
+    const explicitReq = parseFlags('?flags=arch-optics');
     const explicitDefaults = resolveSkeletonDefaultFlags(explicitReq);
     expect(resolveSceneryLowQualityGateFlags(explicitReq, explicitDefaults)).toEqual([
       SCENERY_HIGH_ONLY_FLAG,
-      `${SCENERY_EXPLICIT_FLAG_PREFIX}lenticular-caps`,
-      `${SCENERY_EXPLICIT_FLAG_PREFIX}valley-mist`,
+      `${SCENERY_EXPLICIT_FLAG_PREFIX}arch-optics`,
+    ]);
+
+    const optInReq = parseFlags('?flags=valley-mist,lenticular-caps');
+    const optInDefaults = resolveSkeletonDefaultFlags(optInReq);
+    expect(resolveSceneryLowQualityGateFlags(optInReq, optInDefaults)).toEqual([
+      SCENERY_HIGH_ONLY_FLAG,
     ]);
 
     const noSceneryReq = parseFlags('?flags=no-scenery');
@@ -154,27 +159,27 @@ describe('Low-quality scenery pass gating (#5008)', () => {
     link.onInit?.({
       v: 1,
       type: 'init',
-      flags: ['render-hifi', 'valley-mist', 'lenticular-caps', SCENERY_HIGH_ONLY_FLAG],
+      flags: ['render-hifi', 'arch-optics', 'valley-mist', SCENERY_HIGH_ONLY_FLAG],
       quality: 'high',
       worldgen: [],
     } as unknown as RenderInit);
 
+    const archOptics = makePass('arch-optics');
     const valleyMist = makePass('valley-mist');
-    const lenticular = makePass('lenticular-caps');
     const terrain = makePass('terrain');
-    link.onPasses?.([valleyMist.pass, lenticular.pass, terrain.pass], {} as RingSpec);
+    link.onPasses?.([archOptics.pass, valleyMist.pass, terrain.pass], {} as RingSpec);
 
+    archOptics.pass.encode(makeCtx('low', 'low'));
     valleyMist.pass.encode(makeCtx('low', 'low'));
-    lenticular.pass.encode(makeCtx('low', 'low'));
     terrain.pass.encode(makeCtx('low', 'low'));
-    expect(valleyMist.encodeSpy).not.toHaveBeenCalled();
-    expect(lenticular.encodeSpy).not.toHaveBeenCalled();
+    expect(archOptics.encodeSpy).not.toHaveBeenCalled();
+    expect(valleyMist.encodeSpy).toHaveBeenCalledTimes(1);
     expect(terrain.encodeSpy).toHaveBeenCalledTimes(1);
 
+    archOptics.pass.encode(makeCtx('high', 'high'));
     valleyMist.pass.encode(makeCtx('high', 'high'));
-    lenticular.pass.encode(makeCtx('high', 'high'));
-    expect(valleyMist.encodeSpy).toHaveBeenCalledTimes(1);
-    expect(lenticular.encodeSpy).toHaveBeenCalledTimes(1);
+    expect(archOptics.encodeSpy).toHaveBeenCalledTimes(1);
+    expect(valleyMist.encodeSpy).toHaveBeenCalledTimes(2);
   });
 
   it('leaves standalone scenery passes untouched when scenery-high-only sentinel is absent', () => {
