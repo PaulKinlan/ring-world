@@ -19,9 +19,9 @@
   - Testkit pure-Node packages (`packages/address`, `packages/content`, `packages/light`): `nodeTest({ isolate: false })`.
   - Stateless math `browserTest()` packages (`packages/detmath`, `packages/rng`, `packages/noise`): `browserTest({ nodeIsolate: false })`.
   - Existing worker/tool configs (`apps/collector/vitest.config.ts` capped `<= 2` for Wrangler/D1 #5379; `tools/logs/vitest.config.ts` default `3` desktop / `2` CI; `tools/check/vitest.config.ts` default `2`).
-  - Pure-Node packages without `@arcward/testkit` (`packages/capabilities`, `packages/perfkit`, `tools/models`, `tools/bench`, `tools/new-package`, `tools/trace`): self-contained `ARCWARD_NODE_WORKERS` bounded configs (`default 3` / `CI 2`), leaving `bench`/`trace` CLI `--exclude`/target scripts intact.
+  - Pure-Node packages without `@arcward/testkit` (`packages/capabilities`, `packages/perfkit`, `tools/models`, `tools/new-package`, `tools/trace`): self-contained `ARCWARD_NODE_WORKERS` bounded configs (`default 3` / `CI 2`), leaving `trace` CLI scripts intact. (`tools/bench/vitest.config.ts` is deferred to a 1-file follow-up once pre-existing `origin/main` visual baseline drift #5400 lands, so PR #5392 does not wait on unrelated baseline PNG refreshes.)
 
 ## Verification
 
 - Off-GPU full check on `9bd598da7`: `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `88 s` (`0` cached, `80/80` Turbo tasks: `19/19` repo checks, `@arcward/collector` `54/54` `399/399` slowest `5.6 s` with `0` timeouts, `@arcward/testkit` `6/6` `39/39`, `@arcward/tool-models` `80/80` `515/515`, `@arcward/web` `363/363` `2217/2217`, `@arcward/render` `325/325` `2361/2361`, `@arcward/sim` `102 passed | 1 skipped (103)`, `@arcward/worldgen` `152 passed | 1 skipped (153)`).
-- Final full Chromium + Node verification (`TURBO_FORCE=true pnpm check --strict`): recorded on PR #5392 for the final HEAD commit.
+- Full Chromium + Node verification (`TURBO_FORCE=true pnpm check --strict`, after dropping `tools/bench/vitest.config.ts` & syncing `origin/main`): recorded on PR #5392 for the final HEAD commit.
