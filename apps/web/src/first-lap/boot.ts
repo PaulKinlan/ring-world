@@ -50,7 +50,7 @@ function safeStorage(): Storage | null {
 }
 
 export function attachFirstLap(
-  app: Pick<App, 'spec' | 'sim' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'sim' | 'readCurrentView' | 'onRingChange' | 'ringRealTime'>,
   opts: AttachFirstLapOptions = {},
 ): FirstLapController {
   const doc = opts.doc ?? globalThis.document;
@@ -140,10 +140,12 @@ export function attachFirstLap(
   if (model.lapCairn) syncLapCairn();
 
   const initial = app.readCurrentView?.();
-  if (initial) model.onView(initial.pos as RingPos, initial.timeS, initial.mode);
+  // AppViewSnapshot only carries the preview clock. On a real-time ring wait for
+  // the first worker view rather than starting a lap with a preview timestamp.
+  if (initial && !app.ringRealTime) model.onView(initial.pos, initial.timeS, initial.mode);
 
   const offView = app.sim?.on('view', (m) => {
-    if (!stopped && m?.pos) model.onView(m.pos, m.timeS, m.mode);
+    if (!stopped && m?.pos) model.onView(m.pos, m.ringNowS ?? m.timeS, m.mode);
   });
   const offCraft = app.sim?.on('craft', (m) => {
     if (!stopped && m) model.setCraft(m.tier, m.mounted);
