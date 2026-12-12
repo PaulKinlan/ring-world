@@ -1,0 +1,214 @@
+import { flushObs, initObs, stopObs } from '@arcward/obs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  extractChunkName,
+  installStaleChunkRecovery,
+  isStaleChunkError,
+  reportIfStaleChunk,
+} from './stale-chunk.ts';
+
+function makeFakeDom() {
+  const listeners = new Map<string, Set<(ev: Event) => void>>();
+  const headChildren: FakeElement[] = [];
+  const bodyChildren: FakeElement[] = [];
+
+  class FakeElement {
+    id = '';
+    className = '';
+    type = '';
+    textContent = '';
+    hidden = false;
+    readonly attrs = new Map<string, string>();
+    readonly children: FakeElement[] = [];
+    readonly clickHandlers: Array<() => void> = [];
+    parentList: FakeElement[] | null = null;
+    readonly tagName: string;
+    constructor(tagName: string) {
+      this.tagName = tagName;
+    }
+    setAttribute(k: string, v: string) {
+      this.attrs.set(k, v);
+    }
+    addEventListener(type: string, fn: () => void) {
+      if (type === 'click') this.clickHandlers.push(fn);
+    }
+    append(...els: FakeElement[]) {
+      for (const el of els) {
+        el.parentList = this.children;
+        this.children.push(el);
+      }
+    }
+    appendChild(el: FakeElement) {
+      const list =
+        this.tagName === 'HEAD'
+          ? headChildren
+          : this.tagName === 'BODY'
+            ? bodyChildren
+            : this.children;
+      el.parentList = list;
+      list.push(el);
+      return el;
+    }
+    remove() {
+      if (!this.parentList) return;
+      const idx = this.parentList.indexOf(this);
+      if (idx >= 0) this.parentList.splice(idx, 1);
+      this.parentList = null;
+    }
+    click() {
+      for (const fn of this.clickHandlers) fn();
+    }
+  }
+
+  const head = new FakeElement('HEAD');
+  const body = new FakeElement('BODY');
+  const doc = {
+    head,
+    body,
+    createElement: (tag: string) => new FakeElement(tag.toUpperCase()),
+    getElementById: (id: string) => headChildren.find((el) => el.id === id) ?? null,
+  } as unknown as Document;
+
+  const win = {
+    addEventListener(type: string, fn: (ev: Event) => void) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: Event) => void) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type: string, ev: Record<string, unknown>) {
+      let prevented = false;
+      const event = {
+        type,
+        preventDefault() {
+          prevented = true;
+        },
+        ...ev,
+      } as unknown as Event;
+      for (const fn of listeners.get(type) ?? []) fn(event);
+      return prevented;
+    },
+  };
+
+  return { win, doc, headChildren, bodyChildren, listeners };
+}
+
+describe('stale-chunk deploy recovery (#5233)', () => {
+  afterEach(() => {
+    stopObs();
+  });
+
+  it('recognizes Chrome, Firefox, Safari, and Vite preload chunk errors only when online', () => {
+    const chromeErr = new TypeError(
+      'Failed to fetch dynamically imported module: https://arcward.app/assets/boot-B-3QJg8Y.js',
+    );
+    const ffErr = new TypeError(
+      'error loading dynamically imported module: https://arcward.app/assets/dock-98aF21.js',
+    );
+    const safariErr = new TypeError('Importing a module script failed.');
+    const cssErr = new Error('Unable to preload CSS for /assets/style-Ab12Cd.css');
+    const regularErr = new TypeError('Cannot read properties of undefined');
+
+    expect(isStaleChunkError(chromeErr, { online: true })).toBe(true);
+    expect(isStaleChunkError(ffErr, { online: true })).toBe(true);
+    expect(isStaleChunkError(safariErr, { online: true })).toBe(true);
+    expect(isStaleChunkError(cssErr, { online: true })).toBe(true);
+    expect(isStaleChunkError(regularErr, { online: true })).toBe(false);
+    expect(isStaleChunkError(chromeErr, { online: false })).toBe(false);
+    expect(isStaleChunkError(new Error('network'), { online: true, fromPreloadEvent: true })).toBe(
+      true,
+    );
+    expect(isStaleChunkError(new Error('network'), { online: false, fromPreloadEvent: true })).toBe(
+      false,
+    );
+
+    expect(extractChunkName(chromeErr)).toBe('boot-B-3QJg8Y.js');
+    expect(extractChunkName(cssErr)).toBe('style-Ab12Cd.css');
+    expect(extractChunkName(safariErr)).toBeUndefined();
+  });
+
+  it('deduplicates 15 stale-chunk failures into 1 web.stale-chunk event, surfaces one reload notice, and cleans up on stop()', () => {
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    initObs({
+      thread: 'main',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const r of batch?.records ?? []) records.push(r);
+        },
+      } as unknown as MessagePort,
+    });
+
+    const dom = makeFakeDom();
+    const onReload = vi.fn();
+    const recovery = installStaleChunkRecovery({
+      win: dom.win as unknown as Window,
+      doc: dom.doc,
+      isOnline: () => true,
+      onReload,
+    });
+
+    try {
+      const err = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/boot-B-3QJg8Y.js',
+      );
+      // Simulate 15 repeated failures across vite:preloadError, unhandledrejection, and lazy launchers.
+      expect(dom.win.dispatch('vite:preloadError', { payload: err })).toBe(true);
+      expect(dom.win.dispatch('unhandledrejection', { reason: err })).toBe(true);
+      for (let i = 0; i < 13; i++) {
+        expect(reportIfStaleChunk(err, 'bare-launcher.test')).toBe(true);
+      }
+      // Genuine non-chunk errors are NOT swallowed.
+      expect(reportIfStaleChunk(new Error('real bug'), 'bare-launcher.test')).toBe(false);
+      expect(dom.win.dispatch('unhandledrejection', { reason: new Error('real rejection') })).toBe(
+        false,
+      );
+
+      flushObs();
+      const staleEvents = records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk');
+      const errors = records.filter((r) => r.k === 'error');
+      expect(staleEvents).toHaveLength(1);
+      expect(staleEvents[0]?.d).toEqual({ source: 'vite-preload', chunk: 'boot-B-3QJg8Y.js' });
+      expect(errors).toHaveLength(0);
+      expect(recovery.interceptedCount).toBe(15);
+      expect(recovery.reported).toBe(true);
+
+      // Exactly one non-blocking notice + one ref-counted stylesheet mounted.
+      expect(dom.bodyChildren).toHaveLength(1);
+      expect(dom.headChildren).toHaveLength(1);
+      const notice = dom.bodyChildren[0];
+      expect(notice?.attrs.get('role')).toBe('status');
+      expect(notice?.hidden).toBe(false);
+
+      // Dismiss hides without removing; a subsequent stale click re-shows cleanly; Reload triggers onReload.
+      const reloadBtn = notice?.children[1];
+      const dismissBtn = notice?.children[2];
+      dismissBtn?.click();
+      expect(notice?.hidden).toBe(true);
+      expect(reportIfStaleChunk(err, 'flag.apply')).toBe(true);
+      expect(notice?.hidden).toBe(false);
+      expect(dom.bodyChildren).toHaveLength(1);
+      reloadBtn?.click();
+      expect(onReload).toHaveBeenCalledTimes(1);
+    } finally {
+      recovery.stop();
+    }
+
+    expect(dom.bodyChildren).toHaveLength(0);
+    expect(dom.headChildren).toHaveLength(0);
+    expect(dom.listeners.get('vite:preloadError')?.size ?? 0).toBe(0);
+    expect(dom.listeners.get('unhandledrejection')?.size ?? 0).toBe(0);
+    expect(
+      reportIfStaleChunk(
+        new TypeError('Failed to fetch dynamically imported module: /assets/x.js'),
+      ),
+    ).toBe(false);
+  });
+});

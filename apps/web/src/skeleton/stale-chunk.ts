@@ -1,0 +1,323 @@
+// Graceful recovery from stale hashed asset chunks after rapid Cloudflare deploys (#5233).
+// Catches `vite:preloadError`, unhandled dynamic-import rejections, and lazy launcher/flag
+// `import(...)` failures when online, emits one deduplicated `web.stale-chunk` telemetry event
+// (instead of spamming `obs.error`), and surfaces a gentle non-blocking reload notice.
+import { obs } from '@arcward/obs';
+
+const STYLE_ID = 'aw-stale-chunk-style';
+const NOTICE_CLASS = 'aw-stale-chunk-notice';
+
+const STALE_CHUNK_CSS = `
+.${NOTICE_CLASS} {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: var(--aw-z-hud-popover, 50);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 520px);
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgb(168 198 232 / 0.34);
+  background: rgb(12 18 28 / 0.92);
+  color: #eef3fb;
+  font: 13px/1.35 system-ui, -apple-system, sans-serif;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.42);
+}
+.${NOTICE_CLASS}[hidden] {
+  display: none;
+}
+.${NOTICE_CLASS}-text {
+  margin: 0;
+}
+.${NOTICE_CLASS}-reload,
+.${NOTICE_CLASS}-dismiss {
+  flex: 0 0 auto;
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: 1px solid rgb(168 198 232 / 0.35);
+  background: rgb(32 52 78 / 0.9);
+  color: #eef3fb;
+  font: inherit;
+  cursor: pointer;
+}
+.${NOTICE_CLASS}-reload:hover,
+.${NOTICE_CLASS}-dismiss:hover {
+  background: rgb(46 74 110 / 0.95);
+}
+.${NOTICE_CLASS}-reload:focus-visible,
+.${NOTICE_CLASS}-dismiss:focus-visible {
+  outline: 2px solid #9bd0ff;
+  outline-offset: 2px;
+}
+.${NOTICE_CLASS}-dismiss {
+  background: transparent;
+  padding: 5px 8px;
+}
+@media (forced-colors: active) {
+  .${NOTICE_CLASS},
+  .${NOTICE_CLASS}-reload,
+  .${NOTICE_CLASS}-dismiss {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .${NOTICE_CLASS}-reload:focus-visible,
+  .${NOTICE_CLASS}-dismiss:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const DYNAMIC_IMPORT_PATTERNS: readonly RegExp[] = [
+  /failed to fetch dynamically imported module/i,
+  /error loading dynamically imported module/i,
+  /importing a module script failed/i,
+  /unable to preload css for/i,
+];
+
+const CHUNK_FILE_RE = /\/assets\/([A-Za-z0-9._-]+\.(?:m?js|css))\b/i;
+
+export interface StaleChunkMatchOptions {
+  readonly online?: boolean;
+  readonly fromPreloadEvent?: boolean;
+}
+
+export interface StaleChunkRecoveryOptions {
+  readonly win?: Window | null;
+  readonly doc?: Document | null;
+  readonly isOnline?: () => boolean;
+  readonly onReload?: () => void;
+}
+
+export interface StaleChunkRecoveryHandle {
+  /** Handles `err` if it is a stale hashed-chunk import error; returns `true` when suppressed. */
+  handleError(err: unknown, source?: string, fromPreloadEvent?: boolean): boolean;
+  /** Number of stale-chunk failures intercepted (first reported + subsequent deduplicated). */
+  readonly interceptedCount: number;
+  /** True once the deduplicated `web.stale-chunk` event has been emitted. */
+  readonly reported: boolean;
+  /** Removes global listeners and cleans up any mounted notice/stylesheet. */
+  stop(): void;
+}
+
+function errorMessage(err: unknown): string {
+  if (typeof err === 'string') return err;
+  if (err && typeof err === 'object') {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string') return msg;
+  }
+  return '';
+}
+
+function defaultIsOnline(): boolean {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  } catch {
+    // Treat unavailable navigator as online.
+  }
+  return true;
+}
+
+/** Extracts just the hashed asset filename (e.g. `boot-B-3QJg8Y.js`) without origin or query. */
+export function extractChunkName(err: unknown): string | undefined {
+  const msg = errorMessage(err);
+  if (!msg) return undefined;
+  const m = CHUNK_FILE_RE.exec(msg);
+  return m?.[1];
+}
+
+/**
+ * Returns `true` when `err` looks like a stale hashed-asset dynamic import / Vite preload failure
+ * caused by a newer deploy replacing previous build chunks while the browser is online.
+ */
+export function isStaleChunkError(err: unknown, opts: StaleChunkMatchOptions = {}): boolean {
+  const online = opts.online ?? defaultIsOnline();
+  if (!online) return false;
+  if (opts.fromPreloadEvent) return true;
+  const msg = errorMessage(err);
+  if (!msg) return false;
+  for (let i = 0; i < DYNAMIC_IMPORT_PATTERNS.length; i++) {
+    if ((DYNAMIC_IMPORT_PATTERNS[i] as RegExp).test(msg)) return true;
+  }
+  return false;
+}
+
+let activeHandler: StaleChunkRecoveryHandle | null = null;
+let styleRefCount = 0;
+
+function acquireStyle(doc: Document): boolean {
+  if (!doc.head || typeof doc.createElement !== 'function') return false;
+  styleRefCount++;
+  if (!doc.getElementById(STYLE_ID)) {
+    const style = doc.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = STALE_CHUNK_CSS;
+    doc.head.appendChild(style);
+  }
+  return true;
+}
+
+function releaseStyle(doc: Document): void {
+  styleRefCount = Math.max(0, styleRefCount - 1);
+  if (styleRefCount === 0) {
+    doc.getElementById(STYLE_ID)?.remove();
+  }
+}
+
+/**
+ * Routes a caught lazy-import error through the active session's stale-chunk recovery handler.
+ * Returns `true` if the error was recognized as a stale hashed chunk and handled (so the caller
+ * should not spam `obs.error`), or `false` if the caller should report it normally.
+ */
+export function reportIfStaleChunk(err: unknown, source?: string): boolean {
+  if (!activeHandler) return false;
+  return activeHandler.handleError(err, source, false);
+}
+
+/**
+ * Installs `vite:preloadError` and `unhandledrejection` listeners for stale hashed-chunk recovery
+ * and activates `reportIfStaleChunk` for lazy loaders/flags during this skeleton session.
+ */
+export function installStaleChunkRecovery(
+  opts: StaleChunkRecoveryOptions = {},
+): StaleChunkRecoveryHandle {
+  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
+  const checkOnline = opts.isOnline ?? defaultIsOnline;
+  const doReload =
+    opts.onReload ??
+    (() => {
+      try {
+        win?.location?.reload();
+      } catch {
+        // Ignore reload failures in restricted test environments.
+      }
+    });
+
+  let stopped = false;
+  let reported = false;
+  let interceptedCount = 0;
+  let styleHeld = false;
+  let noticeEl: HTMLDivElement | null = null;
+
+  const ensureNotice = (): void => {
+    if (stopped || !doc?.body || typeof doc.createElement !== 'function') return;
+    if (noticeEl) {
+      noticeEl.hidden = false;
+      return;
+    }
+    if (!styleHeld) styleHeld = acquireStyle(doc);
+    const root = doc.createElement('div');
+    root.className = NOTICE_CLASS;
+    root.setAttribute('role', 'status');
+    root.setAttribute('aria-live', 'polite');
+
+    const text = doc.createElement('p');
+    text.className = `${NOTICE_CLASS}-text`;
+    text.textContent = 'A newer version of Arcward is live — reload to load this tool.';
+
+    const reloadBtn = doc.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = `${NOTICE_CLASS}-reload`;
+    reloadBtn.textContent = 'Reload';
+    reloadBtn.addEventListener('click', () => doReload());
+
+    const dismissBtn = doc.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = `${NOTICE_CLASS}-dismiss`;
+    dismissBtn.setAttribute('aria-label', 'Dismiss reload notice');
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.addEventListener('click', () => {
+      if (noticeEl) noticeEl.hidden = true;
+    });
+
+    root.append(text, reloadBtn, dismissBtn);
+    doc.body.appendChild(root);
+    noticeEl = root;
+  };
+
+  const handleError = (
+    err: unknown,
+    source = 'dynamic-import',
+    fromPreloadEvent = false,
+  ): boolean => {
+    if (stopped) return false;
+    if (!isStaleChunkError(err, { online: checkOnline(), fromPreloadEvent })) {
+      return false;
+    }
+    interceptedCount++;
+    if (!reported) {
+      reported = true;
+      const chunk = extractChunkName(err);
+      try {
+        obs.event('web.stale-chunk', chunk ? { source, chunk } : { source });
+      } catch {
+        // Isolate telemetry failures from recovery UI.
+      }
+    }
+    ensureNotice();
+    return true;
+  };
+
+  const onPreloadError = (ev: Event): void => {
+    const payload =
+      (ev as Event & { payload?: unknown; detail?: unknown }).payload ??
+      (ev as CustomEvent).detail ??
+      ev;
+    if (handleError(payload, 'vite-preload', true)) {
+      ev.preventDefault();
+    }
+  };
+
+  const onUnhandledRejection = (ev: Event): void => {
+    const reason = (ev as PromiseRejectionEvent).reason;
+    if (handleError(reason, 'unhandledrejection', false)) {
+      ev.preventDefault();
+    }
+  };
+
+  if (win && typeof win.addEventListener === 'function') {
+    win.addEventListener('vite:preloadError', onPreloadError);
+    win.addEventListener('unhandledrejection', onUnhandledRejection);
+  }
+
+  const handle: StaleChunkRecoveryHandle = {
+    handleError,
+    get interceptedCount() {
+      return interceptedCount;
+    },
+    get reported() {
+      return reported;
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (activeHandler === handle) activeHandler = null;
+      if (win && typeof win.removeEventListener === 'function') {
+        try {
+          win.removeEventListener('vite:preloadError', onPreloadError);
+        } catch {
+          // Ignore teardown listener removal errors.
+        }
+        try {
+          win.removeEventListener('unhandledrejection', onUnhandledRejection);
+        } catch {
+          // Ignore teardown listener removal errors.
+        }
+      }
+      noticeEl?.remove();
+      noticeEl = null;
+      if (styleHeld && doc) {
+        releaseStyle(doc);
+        styleHeld = false;
+      }
+    },
+  };
+
+  activeHandler = handle;
+  return handle;
+}
