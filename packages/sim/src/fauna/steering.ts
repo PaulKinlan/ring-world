@@ -441,8 +441,6 @@ function stepCreaturesInternal(
 
     const rawHerdIdx = buf.herdIndex[i] as number;
     const herdIdx = herds.count > 0 && rawHerdIdx >= 0 && rawHerdIdx < herds.count ? rawHerdIdx : 0;
-    const relS = scratchRelS[i] as number;
-    const relU = scratchRelU[i] as number;
     const steerS = scratchSteerS[i] as number;
     const steerU = scratchSteerU[i] as number;
     const targetSpeed = scratchTargetSpd[i] as number;
@@ -483,17 +481,16 @@ function stepCreaturesInternal(
     if (!Number.isFinite(nextU)) nextU = 0;
     const speedMag = Math.sqrt(vS * vS + vU * vU);
 
-    // Query terrain ground height (staggered 1-in-3 ticks for calm creatures or when displaced > 1 m).
+    // Query terrain ground height only on first sample or after >= 1.2 m creature world displacement.
     const cacheGroundH = groundCache.groundH;
     const cacheLastS = groundCache.lastSampleS;
     const cacheLastU = groundCache.lastSampleU;
     const cacheHas = groundCache.hasGround;
     let gH = cacheGroundH[i] as number;
-    const needGround =
-      !cacheHas[i] ||
-      desiredBehavior === FAUNA_BEHAVIOR_ID.flee ||
-      (i + tickSeq) % 3 === 0 ||
-      Math.abs(relS - (cacheLastS[i] as number)) + Math.abs(relU - (cacheLastU[i] as number)) > 1.2;
+    const rawCacheDs = Math.abs(nextS - (cacheLastS[i] as number));
+    const cacheDs = Math.min(rawCacheDs, TILE_BASE_M - rawCacheDs);
+    const cacheDu = Math.abs(nextU - (cacheLastU[i] as number));
+    const needGround = !cacheHas[i] || cacheDs + cacheDu > 0.8;
 
     if (needGround) {
       if (ground) {
@@ -505,8 +502,8 @@ function stepCreaturesInternal(
       }
       cacheGroundH[i] = gH;
       gH = cacheGroundH[i] as number;
-      cacheLastS[i] = relS;
-      cacheLastU[i] = relU;
+      cacheLastS[i] = nextS;
+      cacheLastU[i] = nextU;
       cacheHas[i] = 1;
     }
 
