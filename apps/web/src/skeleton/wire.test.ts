@@ -372,16 +372,15 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
       expect(LIVING_RING_DEFAULT_FLAGS).toContain(renderName);
       expect(SKELETON_DEFAULT_FLAGS).toContain(renderName);
 
-      const high = resolveBrowserDefaultFlags(new Set(), '', { lowStart: false });
-      expect(high).toContain(renderName);
+      expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: false })).toContain(renderName);
+      expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: true })).not.toContain(renderName);
+      expect(resolveBrowserDefaultFlags(new Set(), '?q=low')).not.toContain(renderName);
+      expect(resolveBrowserDefaultFlags(new Set(), '')).toContain(renderName);
 
-      const low = resolveBrowserDefaultFlags(new Set(), '', { lowStart: true });
-      expect(low).not.toContain(renderName);
-
-      expect(resolveBrowserDefaultFlags(parseFlags(`?flags=no-${renderName}`), '')).not.toContain(
+      expect(resolveSkeletonDefaultFlags(parseFlags(`?flags=no-${renderName}`))).not.toContain(
         renderName,
       );
-      expect(resolveBrowserDefaultFlags(parseFlags(`?flags=-${renderName}`), '')).not.toContain(
+      expect(resolveSkeletonDefaultFlags(parseFlags(`?flags=-${renderName}`))).not.toContain(
         renderName,
       );
     }

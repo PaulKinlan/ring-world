@@ -22,13 +22,13 @@ export interface ToolDockCatalogEntry {
   };
 }
 
-export const DISCOVERY_GOALS_STYLE_ID = 'aw-tool-dock-discovery-style';
-export const FIRST_LIGHT_NEXT_HOST_CLASS = 'aw-fl-next';
+const DISCOVERY_GOALS_STYLE_ID = 'aw-tool-dock-discovery-style';
+const FIRST_LIGHT_NEXT_HOST_CLASS = 'aw-fl-next';
 const FIRST_LIGHT_NEXT_EVENT = 'first-light:next';
 const MAX_TOOL_DOCK_FLAG_CHARS = 64;
 const NEXT_PROMPT_TIMEOUT_MS = 12_000;
 
-export const DISCOVERY_GOAL_TOOL_IDS: ReadonlySet<string> = new Set([
+const DISCOVERY_GOAL_TOOL_IDS: ReadonlySet<string> = new Set([
   'vista-hunts',
   'first-lap',
   'waypoints',
@@ -115,7 +115,7 @@ export function buildFlagEnableUrl(href: string, flag: string): string {
   }
 }
 
-export const DISCOVERY_GOALS_CSS = `
+const DISCOVERY_GOALS_CSS = `
 details.aw-tooldock-discovery {
   border: 1px solid rgba(147, 229, 255, 0.24);
   border-radius: 0.55em;
@@ -233,7 +233,9 @@ body:has(.aw-ui.aw-clean) .${FIRST_LIGHT_NEXT_HOST_CLASS} {
   }
   summary.aw-tooldock-discovery-summary,
   .aw-fl-next-btn,
-  .aw-fl-next-close {
+  .aw-fl-next-btn:hover,
+  .aw-fl-next-close,
+  .aw-fl-next-close:hover {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
@@ -294,13 +296,13 @@ function isCleanDoc(doc: Document): boolean {
   return false;
 }
 
-export interface DiscoveryGoalsOptions {
+interface DiscoveryGoalsOptions {
   readonly app: App;
   readonly hasActiveFlag: (flag: string) => boolean;
   readonly promptTimeoutMs?: number;
 }
 
-export interface DiscoveryGoalsHandle {
+interface DiscoveryGoalsHandle {
   launchWaypoints(): Promise<boolean>;
   isWaypointsLoaded(): boolean;
   openDiscoveryInTools(): boolean;

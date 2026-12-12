@@ -9,7 +9,6 @@ import {
   TOOL_DOCK_EVENT,
   TOOL_DOCK_READY_EVENT,
   type ToolDockActionDetail,
-  type ToolDockCategory,
   type ToolDockDetail,
   type ToolDockItem,
 } from '@arcward/ui';
