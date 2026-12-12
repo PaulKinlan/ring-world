@@ -63,6 +63,20 @@ describe('turbo.json & workspace script architecture', () => {
     );
   });
 
+  it('hashes the selected Chromium for browser runs without invalidating Node tests (#5349)', () => {
+    const tasks = (path: string) =>
+      (
+        JSON.parse(readFileSync(join(REPO_ROOT, path), 'utf8')) as {
+          tasks: Record<string, { env?: string[] }>;
+        }
+      ).tasks;
+    const root = tasks('turbo.json');
+    expect(root.test?.env).toContain('ARCWARD_CHROMIUM');
+    expect(root['test:browser']?.env).toContain('ARCWARD_CHROMIUM');
+    expect(root['test:node']?.env ?? []).not.toContain('ARCWARD_CHROMIUM');
+    expect(tasks('tools/bench/turbo.json')['test:browser']?.env).toContain('$TURBO_EXTENDS$');
+  });
+
   it('closes all 8 package turbo.json false-cache-hit holes', () => {
     const readJson = (rel: string) =>
       JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {

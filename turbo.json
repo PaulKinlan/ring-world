@@ -9,7 +9,6 @@
     "ARCWARD_CHECK_CONCURRENCY",
     "ARCWARD_CHECK_SLOTS",
     "ARCWARD_CHECK_SLOT_DIR",
-    "ARCWARD_CHROMIUM",
     "ARCWARD_NODE_WORKERS",
     "CI",
     "PLAYWRIGHT_BROWSERS_PATH"
@@ -37,7 +36,7 @@
       "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
       "outputs": [],
       "dependsOn": ["transit"],
-      "env": ["ARCWARD_NODE_ONLY"]
+      "env": ["ARCWARD_CHROMIUM", "ARCWARD_NODE_ONLY"]
     },
     "test:node": {
       "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
@@ -45,6 +44,7 @@
       "dependsOn": ["transit"]
     },
     "test:browser": {
+      "env": ["ARCWARD_CHROMIUM"],
       "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
       "outputs": [],
       "dependsOn": ["transit"]
