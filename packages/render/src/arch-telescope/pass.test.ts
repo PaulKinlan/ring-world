@@ -35,6 +35,7 @@ const PITCH = 0.35;
 function mockDevice() {
   const bufferWrites: Float32Array[] = [];
   const textureWrites: string[] = [];
+  const textureSizes: number[] = [];
   const device = {
     features: new Set<string>(),
     createBindGroupLayout: vi.fn(() => ({})),
@@ -53,12 +54,20 @@ function mockDevice() {
       writeBuffer: vi.fn((_b: unknown, _o: number, data: Float32Array) => {
         bufferWrites.push(data.slice());
       }),
-      writeTexture: vi.fn((dst: { texture: { label: string } }) => {
-        textureWrites.push(dst.texture.label);
-      }),
+      writeTexture: vi.fn(
+        (
+          dst: { texture: { label: string } },
+          _d: unknown,
+          _l: unknown,
+          size: { width: number },
+        ) => {
+          textureWrites.push(dst.texture.label);
+          textureSizes.push(size.width);
+        },
+      ),
     },
   };
-  return { device: device as unknown as GPUDevice, bufferWrites, textureWrites };
+  return { device: device as unknown as GPUDevice, bufferWrites, textureWrites, textureSizes };
 }
 
 function frame(timeS = 0, withScene = true) {
@@ -93,7 +102,7 @@ function frame(timeS = 0, withScene = true) {
 const forward = (): [number, number, number] => [...telescopeBasis(0, PITCH).forward];
 
 /** The place the test view looks at, and a patch centred on it. */
-function farPlace() {
+function farPlace(size?: number) {
   const ring = debugRing();
   const aim = telescopeAim(ring, { ts0: 0, s: 0, u: 0, h: 2 }, forward());
   if (!aim) throw new Error('the test aim must meet the ring');
@@ -102,6 +111,7 @@ function farPlace() {
     centreU: aim.u,
     stepM: 64,
     circumferenceM: ring.circumferenceM,
+    ...(size === undefined ? {} : { size }),
   });
   return { ring, aim, patch };
 }
@@ -244,11 +254,41 @@ describe('arch telescope geometry', () => {
   const R = ring.radiusM;
   const eye = { ts0: 0, s: 0, u: 0, h: 2 };
 
-  it('clamps zoom to 4 to 200', () => {
+  it('clamps zoom to 4 and up, deep enough for the far side of the biggest ring', () => {
     expect(clampTelescopeZoom(1)).toBe(ARCH_TELESCOPE_MIN_ZOOM);
     expect(clampTelescopeZoom(1e9)).toBe(ARCH_TELESCOPE_MAX_ZOOM);
     expect(clampTelescopeZoom(Number.NaN)).toBe(ARCH_TELESCOPE_MIN_ZOOM);
     expect(clampTelescopeZoom(37.5)).toBe(37.5);
+    expect(clampTelescopeZoom(150_000)).toBe(150_000);
+  });
+
+  it('takes a 256 patch whole, and puts a 128 patch in the corner of its texture', async () => {
+    const { device, textureSizes, bufferWrites } = mockDevice();
+    const pass = createArchTelescopePass() as ArchTelescopePass;
+    await pass.init(device, debugRing());
+    pass.setView({ dir: forward(), zoom: 40, patch: farPlace(256).patch });
+    pass.encode(frame().ctx);
+    expect(pass.lastPatchDrawn).toBe(true);
+    expect(textureSizes).toEqual([256, 256]);
+    expect(bufferWrites.at(-1)?.[23]).toBe(1);
+    // The aim is the patch's middle either way.
+    expect(bufferWrites.at(-1)?.[12]).toBeCloseTo(0.5 + 0.5 / 256, 3);
+    pass.setView({ dir: forward(), zoom: 40, patch: farPlace().patch });
+    pass.encode(frame().ctx);
+    expect(textureSizes.slice(2)).toEqual([128, 128]);
+    expect(bufferWrites.at(-1)?.[23]).toBe(0.5);
+    expect(bufferWrites.at(-1)?.[12]).toBeCloseTo(0.5 + 0.5 / 128, 3);
+  });
+
+  it('refuses a patch whose arrays are smaller than its size says', async () => {
+    const { device, textureSizes } = mockDevice();
+    const pass = createArchTelescopePass() as ArchTelescopePass;
+    await pass.init(device, debugRing());
+    const { patch } = farPlace();
+    pass.setView({ dir: forward(), zoom: 40, patch: { ...patch, size: 256 } });
+    pass.encode(frame().ctx);
+    expect(pass.lastPatchDrawn).toBe(false);
+    expect(textureSizes).toEqual([]);
   });
 
   it('straight up is the far side of the ring; an elevation e along the ring is 2e round it', () => {

@@ -8,6 +8,7 @@ import {
   TELESCOPE_FINE_MAX_LEVEL,
   telescopeIndexAt,
   telescopePatch,
+  telescopeView,
 } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { buildRing, ringSpecFromName } from '../world.ts';
@@ -18,9 +19,11 @@ import {
   nearestTelescopeFeature,
   readTelescopeSighting,
   stepTelescopeZoom,
+  TELESCOPE_DEEPEST_ZOOM,
   TELESCOPE_MAX_ZOOM,
   TELESCOPE_MIN_ZOOM,
   telescopeFieldWidthM,
+  telescopeMaxZoom,
   telescopeReadoutLines,
   telescopeSighting,
   telescopeTravel,
@@ -72,9 +75,22 @@ describe('telescope zoom', () => {
     expect(clampTelescopeZoom(1e6)).toBe(TELESCOPE_MAX_ZOOM);
     expect(clampTelescopeZoom(Number.NaN)).toBe(TELESCOPE_MIN_ZOOM);
     expect(stepTelescopeZoom(4, -3)).toBe(TELESCOPE_MIN_ZOOM);
-    expect(stepTelescopeZoom(4, 1)).toBeCloseTo(5);
+    expect(stepTelescopeZoom(4, 1)).toBeCloseTo(6);
+    expect(stepTelescopeZoom(4, 0.5)).toBeCloseTo(4 * Math.sqrt(1.5));
     expect(stepTelescopeZoom(stepTelescopeZoom(40, 2), -2)).toBeCloseTo(40);
     expect(stepTelescopeZoom(180, 5)).toBe(TELESCOPE_MAX_ZOOM);
+  });
+
+  it('zooms deep enough to see about a kilometre of the far side', () => {
+    const d = spec.radiusM * 1.5;
+    const max = telescopeMaxZoom(spec, d, 1.2);
+    expect(max).toBeGreaterThan(TELESCOPE_MAX_ZOOM);
+    expect(max).toBeLessThanOrEqual(TELESCOPE_DEEPEST_ZOOM);
+    const field = telescopeFieldWidthM(spec, d, max, 1.2);
+    expect(field).toBeGreaterThan(500);
+    expect(field).toBeLessThan(2_000);
+    expect(stepTelescopeZoom(max, 3, max)).toBe(max);
+    expect(telescopeMaxZoom(spec, Number.NaN, 1.2)).toBe(TELESCOPE_MAX_ZOOM);
   });
 
   it('sees a narrower piece of ground at higher zoom', () => {
@@ -296,7 +312,7 @@ describe('what the telescope shows is what you find there', () => {
       },
       {
         ringContext,
-        telescopePatch,
+        telescopeView,
         nearestFeature: nearestTelescopeFeature,
       },
     );
