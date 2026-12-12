@@ -741,13 +741,17 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       expect(registered !== undefined || skeletonDefaults.has(item.flag), item.flag).toBe(true);
     }
     expect(mismatches).toEqual([]);
-    expect(flagFileDefaults).toBeGreaterThanOrEqual(20);
+    expect(flagFileDefaults).toBeGreaterThanOrEqual(10);
 
-    // Waves 4–6 graduations that previously drifted (#11657).
+    // Waves 4–6 graduations + Slice 2B-1 demotions (#5374).
     const byFlag = new Map(OPTION_TOGGLE_CATALOG.map((item) => [item.flag, item]));
-    for (const f of ['world-lab', 'photo-mode', 'audio-director', 'sound-mixer']) {
+    for (const f of ['photo-mode', 'audio-director']) {
       expect(registeredMap.get(f)?.defaultEnabled, f).toBe(true);
       expect(byFlag.get(f)?.defaultOn, f).toBe(true);
+    }
+    for (const f of ['world-lab', 'sound-mixer']) {
+      expect(registeredMap.get(f)?.defaultEnabled, f).toBeUndefined();
+      expect(byFlag.get(f)?.defaultOn, f).toBe(false);
     }
     // Demo presence stays off until live presence ships (2026-12-11-hide-demo-presence-until-real).
     expect(registeredMap.get('sky-arch-beacons')?.defaultEnabled).toBe(false);
@@ -757,11 +761,11 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(
       buildOptionsReloadFlagList('', [], {
         version: 1,
-        flagOverrides: { 'sound-mixer': false, 'photo-mode': false },
+        flagOverrides: { 'audio-director': false, 'photo-mode': false },
         audioMuted: false,
         fovDeg: 80,
       }),
-    ).toEqual(['no-photo-mode', 'no-sound-mixer']);
+    ).toEqual(['no-audio-director', 'no-photo-mode']);
   });
 
   it('enforces Wave 2/3 & Field Pack (#2330) catalog uniqueness, immutability, live-vs-reload fidelity, and IP cleanliness (#8544)', () => {
@@ -872,17 +876,16 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(norm.flagOverrides['outpost-radio']).toBe(false);
 
     // Wave 1–3 boot flag resolver honors activeAppFlags, no-<name>/-<name>, and persisted overrides.
-    const gradBoot = resolveGraduatedBootFlags('?flags=no-ring-thermals,-audio-stings', norm, [
+    const gradBoot = resolveGraduatedBootFlags('?flags=no-audio-stings,-ui-adaptive-scrim', norm, [
       'craft',
-      'field-guide',
+      'controls-guide',
     ]);
-    expect(gradBoot).not.toContain('ring-thermals');
     expect(gradBoot).not.toContain('audio-stings');
+    expect(gradBoot).not.toContain('ui-adaptive-scrim');
     expect(gradBoot).not.toContain('craft');
-    expect(gradBoot).not.toContain('field-guide');
-    expect(gradBoot).toContain('expedition-journal');
+    expect(gradBoot).not.toContain('controls-guide');
     expect(gradBoot).toContain('audio-ambience');
-    expect(gradBoot).toContain('field-journal');
+    expect(gradBoot).toContain('a11y-settings');
     expect(gradBoot).toContain('waypoints');
 
     // Search/filter matches label, description, flag, and shortcut accurately.
@@ -909,11 +912,12 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       expect(entry?.category).toBe('craft-exploration');
       expect(entry?.applyMode).toBe('live');
     }
-    expect(byFlag.get('chord-drive')?.defaultOn).toBe(true);
-    // Flag Graduation Wave 7: coriolis-hops & hydro-skimmer stay defaultOn; rim-ascender demoted to opt-in (#5374).
-    expect(byFlag.get('coriolis-hops')?.defaultOn).toBe(true);
+    // Ring Travel Pack (#173): all 5 standalone travel mechanics demoted to opt-in under #5374; craft stays ON.
+    expect(byFlag.get('chord-drive')?.defaultOn).toBe(false);
+    expect(byFlag.get('coriolis-hops')?.defaultOn).toBe(false);
     expect(byFlag.get('rim-ascender')?.defaultOn).toBe(false);
-    expect(byFlag.get('hydro-skimmer')?.defaultOn).toBe(true);
+    expect(byFlag.get('hydro-skimmer')?.defaultOn).toBe(false);
+    expect(byFlag.get('craft')?.defaultOn).toBe(true);
 
     // Category count badges sum to `all` for empty and filtered queries.
     const allCounts = countOptionsByCategory('');
@@ -936,8 +940,8 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(isFieldPackFullyEnabled(packOff, new Set(), new Set())).toBe(false);
 
     // Ring Travel Pack (#173) helpers count and toggle all 6 cleanly (honoring URL opt-outs).
-    // Rim-ascender is opt-in under #5374, so 5/6 core travel mechanics are default-on.
-    expect(countRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(5);
+    // Only `craft` stays default-on under #5374 Slice 2B-1, so 1/6 travel mechanics start active.
+    expect(countRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(1);
     expect(isRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(false);
     const defaultsOff = setRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, false);
     expect(countRingTravelPackEnabled(defaultsOff, new Set(), new Set())).toBe(0);
@@ -955,7 +959,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(countRingTravelPackEnabled(travelOff, new Set(), new Set())).toBe(0);
     expect(isRingTravelPackEnabled(travelOff, new Set(), new Set())).toBe(false);
     expect(buildOptionsReloadFlagList('', ['craft', 'chord-drive'], travelOff)).toContain(
-      'no-chord-drive',
+      'no-craft',
     );
   });
 
@@ -1014,9 +1018,10 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       return out;
     };
 
-    // Wave 2/3 live defaults hydrated while already-active `craft` was not double-applied.
-    expect(applied).toContain('expedition-journal');
-    expect(applied).toContain('ring-thermals');
+    // Wave 1–3 live defaults hydrated while already-active `craft` was not double-applied.
+    expect(applied).toContain('controls-guide');
+    expect(applied).toContain('contextual-hud');
+    expect(applied).not.toContain('expedition-journal');
     expect(applied).not.toContain('craft');
 
     // Category count badges match total catalog initially.
@@ -1114,9 +1119,9 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(travelPackBtn).toBeDefined();
     expect(travelPackBtn?.children[0]?.textContent).toBe('Ring Travel Pack (All 6)');
     expect(travelPackBtn?.parent).toBe(fieldPackBtn?.parent);
-    // Rim-ascender is opt-in under #5374, so 5/6 core travel mechanics start active (`aria-pressed="false"`).
+    // Only `craft` stays default-on under #5374 Slice 2B-1, so 1/6 travel mechanics start active (`aria-pressed="false"`).
     expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
-    expect(travelPackBadge?.textContent).toBe('5/6');
+    expect(travelPackBadge?.textContent).toBe('1/6');
 
     // First click enables all 6 travel mechanics (`6/6`, `aria-pressed="true"`).
     travelPackBtn?.click();
@@ -1158,14 +1163,14 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(stopped).toContain('chord-drive');
     expect(ctrl.pendingReloadCount).toBe(1);
 
-    // Direct controller API + Reset to Core Defaults restores core (`5/6`) state cleanly.
+    // Direct controller API + Reset to Core Defaults restores core (`1/6`) state cleanly.
     expect(ctrl.toggleRingTravelPack(true)).toBe(true);
     expect(travelPackBadge?.textContent).toBe('6/6');
     expect(ctrl.toggleOption('rim-ascender', false)).toBe(false);
     expect(travelPackBadge?.textContent).toBe('5/6');
     resetBtn?.click();
     expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
-    expect(travelPackBadge?.textContent).toBe('5/6');
+    expect(travelPackBadge?.textContent).toBe('1/6');
     expect(ctrl.pendingReloadCount).toBe(0);
 
     ctrl.stop();
