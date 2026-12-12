@@ -1,6 +1,6 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -8,7 +8,9 @@ import {
   attachFirstLight,
   FIRST_LIGHT_CSS,
   FIRST_LIGHT_EVENT,
+  FIRST_LIGHT_NEXT_EVENT,
   FIRST_LIGHT_STYLE_ID,
+  type FirstLightNextDetail,
 } from './boot.ts';
 import {
   advanceFirstLightOnDiscovery,
@@ -597,5 +599,115 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
       const ctrl = attachFirstLight(app, [] as unknown as Parameters<typeof attachFirstLight>[1]);
       ctrl.stop();
     }).not.toThrow();
+  });
+
+  it('frames monument/ruin targets cleanly on look_up and emits first-light:next past completeHideMs (#5375)', () => {
+    vi.useFakeTimers();
+    try {
+      const monumentState = createFirstLightState({
+        spectacleLabel: 'Dawn',
+        spectacleLeadS: 24,
+        originPos: { ts0: 0, s: 0, u: 0, h: 12 },
+        target: {
+          kind: 'monolith',
+          label: 'monolith',
+          pos: { ts0: 0, s: 260, u: 0, h: 14 },
+          distanceM: 260,
+          sizeM: 42,
+          score: 1,
+          yawRad: 0,
+          pitchRad: 0.2,
+          source: 'hero-landmark',
+        },
+      });
+      expect(formatFirstLightPrompt(monumentState)).toBe(
+        'Look up at the arch · Approach the monolith ahead — Dawn in ~24 s',
+      );
+
+      // Zero spectacle lead leaves the calm discovery framing intact.
+      const calmState = createFirstLightState({
+        spectacleLabel: 'Dawn',
+        spectacleLeadS: 0,
+        originPos: { ts0: 0, s: 0, u: 0, h: 12 },
+        target: monumentState.target,
+      });
+      expect(formatFirstLightPrompt(calmState)).toBe(
+        'Look up at the arch · Approach the monolith ahead',
+      );
+
+      // Completion banner transitions past completeHideMs into first-light:next continuation signal.
+      const dom = makeFakeDom();
+      const nextEvents: FirstLightNextDetail[] = [];
+      const win = {
+        dispatchEvent: (ev: CustomEvent<unknown>) => {
+          if (ev.type === FIRST_LIGHT_NEXT_EVENT) {
+            nextEvents.push(ev.detail as FirstLightNextDetail);
+          }
+          return true;
+        },
+      } as unknown as Window;
+
+      const { app, emitSim } = makeFakeApp({ name: 'amber-reach' });
+      const ctrl = attachFirstLight(app, {
+        doc: dom.doc,
+        win,
+        completeHideMs: 2_500,
+        getRingContext: () => null,
+      });
+
+      emitSim('discovery', { entry: { name: 'Builder Monolith' } });
+      expect(nextEvents).toHaveLength(0);
+      vi.advanceTimersByTime(2_600);
+      expect(ctrl.getState().dismissed).toBe(true);
+      expect(nextEvents).toHaveLength(1);
+      expect(nextEvents[0]?.suggestions).toEqual(['vista-hunts', 'first-lap', 'lore-decoder']);
+      expect(nextEvents[0]?.discoveredName).toBe('Builder Monolith');
+
+      ctrl.stop();
+
+      // Manual dismiss must NOT emit first-light:next, and stop() suppresses timers cleanly.
+      const manual = makeFakeApp({ name: 'kulnon-berosrus' });
+      const manualCtrl = attachFirstLight(manual.app, {
+        doc: dom.doc,
+        win,
+        completeHideMs: 2_000,
+        getRingContext: () => null,
+      });
+      manualCtrl.dismiss();
+      vi.advanceTimersByTime(2_500);
+      expect(nextEvents).toHaveLength(1);
+      manualCtrl.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prioritizes nearby monoliths/ruins from real arrival positions across small, bishop, and omitted-bands oneill-banded-v1', async () => {
+    const { fromAbsS, floorMod: wrapMod } = await import('@arcward/core');
+    const { openStartForRing } = await import('../integration/start-view-search.ts');
+
+    for (const overrides of [
+      { ringClass: 'small' as const },
+      { ringClass: 'bishop' as const },
+      { ...cylinderPresets.bandedCylinder, bands: undefined },
+    ]) {
+      const spec = ringSpecFromName('amber-hollow', overrides).spec;
+      const ctx = ringContext(spec);
+      const arrival = openStartForRing(spec, fromAbsS(0, spec.circumferenceM, 0, 0));
+      const target = pickFirstLightTarget(spec, ctx, arrival.pos, 1_800);
+      expect(target).not.toBeNull();
+      if (target) {
+        expect(['hero-landmark', 'model-site']).toContain(target.source);
+        expect(isFirstLightPosInOptionBWindow(spec, target.pos)).toBe(false);
+        const prompt = formatFirstLightPrompt(
+          createFirstLightState({ spectacleLabel: 'Dawn', spectacleLeadS: 24, target }),
+        );
+        expect(prompt).toMatch(/^Look up at the arch · Approach the .+ ahead/);
+        const yawDiff = Math.abs(
+          wrapMod(target.yawRad - arrival.look[0] + Math.PI, Math.PI * 2) - Math.PI,
+        );
+        expect(yawDiff).toBeLessThanOrEqual((25 * Math.PI) / 180 + 1e-6);
+      }
+    }
   });
 });

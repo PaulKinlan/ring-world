@@ -23,10 +23,21 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { resolvePlacement } from '@arcward/sim';
-import { baseHeightAt, groundFor, ringContext } from '@arcward/worldgen';
+import {
+  baseHeightAt,
+  groundFor,
+  type HeroLandmarkSite,
+  heroLandmarksNear,
+  isHeroLandmarkPosInOneillWindow,
+  MODEL_SITE_TILE_LEVEL,
+  modelSitesFor,
+  type RingContext,
+  ringContext,
+} from '@arcward/worldgen';
 import type { Place } from '../world.ts';
 
 const DEG = Math.PI / 180;
+const TWO_PI = Math.PI * 2;
 
 /**
  * Search squares around the start, tried in turn until one holds an open spot (the start
@@ -77,8 +88,38 @@ const MAX_OVERLOOK_COUNT = 24;
 const PROGRESS_MIN_SLICE = 4;
 const PROGRESS_EVERY_SLICES = 4;
 
+/** Arrival sightline framing bounds & candidate sampling (Wave 32, #5375). */
+const ARRIVAL_LANDMARK_MIN_M = 150;
+const ARRIVAL_LANDMARK_MAX_M = 600;
+const ARRIVAL_LANDMARK_IDEAL_M = 280;
+const ARRIVAL_MAX_PITCH_RAD = 18 * DEG;
+const ARRIVAL_OPTION_B_FRAC = 0.012;
+const ARRIVAL_OPTION_B_MARGIN_M = 64;
+const ARRIVAL_SIGHTLINE_RADII_M = [260, 380, 180, 520] as const;
+const ARRIVAL_VIEWER_OFFSETS_RAD = [
+  Math.PI,
+  0,
+  Math.PI - 25 * DEG,
+  Math.PI + 25 * DEG,
+  -25 * DEG,
+  25 * DEG,
+  Math.PI - 55 * DEG,
+  Math.PI + 55 * DEG,
+  -55 * DEG,
+  55 * DEG,
+] as const;
+const ARRIVAL_LOS_FRACTIONS = [0.2, 0.4, 0.6, 0.8] as const;
+const MAX_ARRIVAL_TARGETS = 6;
+const MAX_ARRIVAL_SIGHTLINE_VERIFY = 8;
+
 /** Height query in normalised `(ts0, s, u)` ring coordinates, metres above datum. */
 export type HeightSample = (ts0: number, s: number, u: number) => number;
+
+/** Optional tuning parameters for `openStart` / `openStartSteps`. */
+export interface OpenStartOptions {
+  /** Ring context enabling Hero Landmark / ruin sightline framing (`#5375`). */
+  ctx?: RingContext;
+}
 
 /** Tuning parameters for gathering multiple scenic overlooks around a starting point. */
 export interface CollectOverlooksOptions {
@@ -97,6 +138,7 @@ interface Best {
   yaw: number;
   horizon: number;
   score: number;
+  pitch?: number;
 }
 
 interface ProbeCandidate {
@@ -159,7 +201,19 @@ function canRepeatInOuterSquare(
   return squareIndex < maxSquares - 1 && i % SQUARE_GROWTH === 0 && j % SQUARE_GROWTH === 0;
 }
 
+function isStartPosInOptionBWindow(spec: RingSpec, absSM: number, circumferenceM: number): boolean {
+  if (spec.ends !== 'caps') return false;
+  const marginM = Math.max(ARRIVAL_OPTION_B_MARGIN_M, circumferenceM * ARRIVAL_OPTION_B_FRAC);
+  return isHeroLandmarkPosInOneillWindow(
+    spec,
+    { ts0: 0, s: floorMod(absSM, circumferenceM) },
+    marginM,
+  );
+}
+
 function readOrProbeCell(
+  spec: RingSpec,
+  circumferenceM: number,
   probeAt: (s: number, u: number) => number,
   cache: Map<string, CachedCell | null>,
   spotKey: string,
@@ -173,7 +227,7 @@ function readOrProbeCell(
     const cached = cache.get(spotKey) ?? null;
     return cached ? { h: cached.h, cell: cached } : null;
   }
-  if (Math.abs(u) > halfW - 50) {
+  if (Math.abs(u) > halfW - 50 || isStartPosInOptionBWindow(spec, s, circumferenceM)) {
     if (shouldCache) cache.set(spotKey, null);
     return null;
   }
@@ -233,13 +287,42 @@ function toStartView(
   yaw: number,
   horizon: number,
   circumferenceM: number,
+  pitchOverride?: number,
 ): StartView {
-  const pitch = Math.max(horizon, 0) + START_PITCH_RAD;
+  const pitch = pitchOverride ?? Math.max(horizon, 0) + START_PITCH_RAD;
   return {
     pos: fromAbsS(s, circumferenceM, u, h),
-    look: [yaw, pitch],
+    look: [floorMod(yaw, TWO_PI), pitch],
     horizonRad: horizon,
   };
+}
+
+function scanHorizonRayBasis(
+  at: (s: number, u: number) => number,
+  s: number,
+  u: number,
+  eye: number,
+  cosYaw: number,
+  sinYaw: number,
+  nearness: number,
+  limit: number,
+  legacyMirror?: boolean,
+): number {
+  let horizon = -Math.PI / 2;
+  for (const distances of VIEW_SAMPLE_PASSES_M) {
+    for (const [cosOff, sinOff] of VIEW_SPREAD_VEC) {
+      const ds = legacyMirror ? cosYaw * cosOff : cosYaw * cosOff - sinYaw * sinOff;
+      const du = legacyMirror ? sinOff : sinYaw * cosOff + cosYaw * sinOff;
+      for (const d of distances) {
+        const a = Math.atan2(at(s + ds * d, u + du * d) - eye, d);
+        if (a > horizon) {
+          horizon = a;
+          if (scoreOf(horizon, nearness) >= limit) return horizon;
+        }
+      }
+    }
+  }
+  return horizon;
 }
 
 function scanHorizon(
@@ -251,21 +334,18 @@ function scanHorizon(
   nearness: number,
   limit: number,
 ): number {
-  let horizon = -Math.PI / 2;
-  for (const distances of VIEW_SAMPLE_PASSES_M) {
-    for (const [cosOff, sinOff] of VIEW_SPREAD_VEC) {
-      const ds = dir * cosOff;
-      const du = sinOff;
-      for (const d of distances) {
-        const a = Math.atan2(at(s + ds * d, u + du * d) - eye, d);
-        if (a > horizon) {
-          horizon = a;
-          if (scoreOf(horizon, nearness) >= limit) return horizon;
-        }
-      }
-    }
-  }
-  return horizon;
+  return scanHorizonRayBasis(at, s, u, eye, dir, 0, nearness, limit, true);
+}
+
+function scanHorizonYaw(
+  at: (s: number, u: number) => number,
+  s: number,
+  u: number,
+  eye: number,
+  yaw: number,
+  limit: number,
+): number {
+  return scanHorizonRayBasis(at, s, u, eye, Math.cos(yaw), Math.sin(yaw), 0, limit, false);
 }
 
 function* hydrateDeferredBlocked(
@@ -381,12 +461,245 @@ function makeSamplers(spec: RingSpec, ground: Ground, probeHeight?: HeightSample
  * candidates in ascending score order (deferring blocked candidates unless no open spot
  * is found across the ring width).
  */
+function shortestAbsDeltaS(fromAbsS: number, toAbsS: number, circumferenceM: number): number {
+  let d = floorMod(toAbsS - fromAbsS, circumferenceM);
+  if (d > circumferenceM * 0.5) d -= circumferenceM;
+  return d === 0 ? 0 : d;
+}
+
+interface ArrivalTarget {
+  absS: number;
+  u: number;
+  h: number;
+  priority: 0 | 1 | 2;
+  anchorDistM: number;
+}
+
+interface ArrivalSightlineCandidate {
+  s: number;
+  u: number;
+  yaw: number;
+  distM: number;
+  horizon: number;
+  target: ArrivalTarget;
+  score: number;
+  order: number;
+}
+
+function isSightlineClear(
+  at: (s: number, u: number) => number,
+  vS: number,
+  vU: number,
+  eyeH: number,
+  dsToT: number,
+  duToT: number,
+  targetEyeH: number,
+): boolean {
+  for (const frac of ARRIVAL_LOS_FRACTIONS) {
+    const sampleH = at(vS + dsToT * frac, vU + duToT * frac);
+    const rayH = eyeH + (targetEyeH - eyeH) * frac + 2.0;
+    if (sampleH > rayH) return false;
+  }
+  return true;
+}
+
+function collectModelTargets(
+  ctx: RingContext,
+  anchorAbsS: number,
+  anchorU: number,
+  c: number,
+  halfW: number,
+  minTileRadius: number,
+  maxTileRadius: number,
+  seen: Set<string>,
+  out: ArrivalTarget[],
+): void {
+  const tileSizeM = TILE_BASE_M * (1 << MODEL_SITE_TILE_LEVEL);
+  const cTs = Math.floor(floorMod(anchorAbsS, c) / tileSizeM);
+  const cTu = Math.floor(anchorU / tileSizeM);
+  const tilesAround = Math.max(1, Math.round(c / tileSizeM));
+  for (let dtu = -maxTileRadius; dtu <= maxTileRadius; dtu++) {
+    for (let dts = -maxTileRadius; dts <= maxTileRadius; dts++) {
+      if (Math.max(Math.abs(dts), Math.abs(dtu)) < minTileRadius) continue;
+      const ts = floorMod(cTs + dts, tilesAround);
+      const { sites } = modelSitesFor(ctx, { level: MODEL_SITE_TILE_LEVEL, ts, tu: cTu + dtu });
+      for (const site of sites) {
+        if (site.modelKind !== 'ruin' && site.modelKind !== 'station') continue;
+        if (Math.abs(site.pos.u) > halfW - 50) continue;
+        const sAbs = floorMod(absS(site.pos), c);
+        if (isStartPosInOptionBWindow(ctx.spec, sAbs, c)) continue;
+        const key = `m:${Math.round(sAbs)}:${Math.round(site.pos.u)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const ds = shortestAbsDeltaS(anchorAbsS, sAbs, c);
+        const du = site.pos.u - anchorU;
+        out.push({
+          absS: sAbs,
+          u: site.pos.u,
+          h: site.pos.h,
+          priority: site.modelKind === 'ruin' ? 1 : 2,
+          anchorDistM: Math.hypot(ds, du),
+        });
+      }
+    }
+  }
+}
+
+function gatherArrivalTargets(
+  ctx: RingContext,
+  anchorPos: RingPos,
+  anchorAbsS: number,
+  c: number,
+  halfW: number,
+): ArrivalTarget[] {
+  const out: ArrivalTarget[] = [];
+  const seen = new Set<string>();
+
+  let heroSites: HeroLandmarkSite[];
+  try {
+    heroSites = heroLandmarksNear(ctx, anchorPos, 2_400, 12);
+    if (heroSites.length < 2) {
+      heroSites = heroLandmarksNear(ctx, anchorPos, 6_000, 16);
+    }
+  } catch {
+    heroSites = [];
+  }
+  for (const hl of heroSites) {
+    if (Math.abs(hl.pos.u) > halfW - 50) continue;
+    const sAbs = floorMod(absS(hl.pos), c);
+    const key = `h:${hl.cellS}:${hl.cellU}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      absS: sAbs,
+      u: hl.pos.u,
+      h: hl.pos.h,
+      priority: 0,
+      anchorDistM: hl.distanceM,
+    });
+  }
+
+  if (out.length < 2) {
+    collectModelTargets(ctx, anchorAbsS, anchorPos.u, c, halfW, 0, 2, seen, out);
+  }
+  if (out.length < 1) {
+    collectModelTargets(ctx, anchorAbsS, anchorPos.u, c, halfW, 3, 4, seen, out);
+  }
+
+  out.sort((a, b) => a.priority - b.priority || a.anchorDistM - b.anchorDistM);
+  if (out.length > MAX_ARRIVAL_TARGETS) out.length = MAX_ARRIVAL_TARGETS;
+  return out;
+}
+
+function* findArrivalSightlineSteps(
+  ctx: RingContext,
+  baseOpen: Best,
+  c: number,
+  halfW: number,
+  safeWaterM: number,
+  probeAt: (s: number, u: number) => number,
+  groundAt: (s: number, u: number) => number,
+  standsExactly: (s: number, u: number) => boolean,
+): Generator<void, Best | null, void> {
+  const anchorAbsS = floorMod(baseOpen.s, c);
+  const anchorPos = fromAbsS(anchorAbsS, c, baseOpen.u, baseOpen.h);
+  const targets = gatherArrivalTargets(ctx, anchorPos, anchorAbsS, c, halfW);
+  if (targets.length === 0) return null;
+
+  const candidates: ArrivalSightlineCandidate[] = [];
+  let order = 0;
+
+  for (const target of targets) {
+    const tProbeH = Number.isFinite(target.h) ? target.h : probeAt(target.absS, target.u);
+    for (const r of ARRIVAL_SIGHTLINE_RADII_M) {
+      for (const theta of ARRIVAL_VIEWER_OFFSETS_RAD) {
+        yield;
+        const vS = target.absS + Math.cos(theta) * r;
+        const vU = target.u + Math.sin(theta) * r;
+        if (Math.abs(vU) > halfW - 50) continue;
+        if (isStartPosInOptionBWindow(ctx.spec, vS, c)) continue;
+
+        const dsToT = shortestAbsDeltaS(floorMod(vS, c), target.absS, c);
+        const duToT = target.u - vU;
+        const distM = Math.hypot(dsToT, duToT);
+        if (distM < ARRIVAL_LANDMARK_MIN_M || distM > ARRIVAL_LANDMARK_MAX_M) continue;
+        if (isStartPosInOptionBWindow(ctx.spec, vS + dsToT * 0.5, c)) continue;
+
+        const h = probeAt(vS, vU);
+        if (h <= safeWaterM + 1 || exceedsSlope(probeAt, vS, vU, h)) continue;
+
+        const eye = h + EYE_M;
+        if (!isSightlineClear(probeAt, vS, vU, eye, dsToT, duToT, tProbeH + EYE_M)) continue;
+
+        const yaw = floorMod(Math.atan2(duToT, dsToT), TWO_PI);
+        const horizon = scanHorizonYaw(probeAt, vS, vU, eye, yaw, OPEN_SCORE_LIMIT);
+        if (horizon > OPEN_RAD) continue;
+
+        const score =
+          target.priority * 0.5 +
+          target.anchorDistM / 10_000 +
+          Math.abs(distM - ARRIVAL_LANDMARK_IDEAL_M) / 2_000 +
+          (1 - Math.abs(Math.cos(yaw))) * 0.25 +
+          Math.max(0, horizon) * 0.5;
+        candidates.push({
+          s: floorMod(vS, c),
+          u: vU,
+          yaw,
+          distM,
+          horizon,
+          target,
+          score,
+          order: order++,
+        });
+        if (candidates.length >= 3) break;
+      }
+      if (candidates.length >= 3) break;
+    }
+    if (candidates.length >= 3) break;
+  }
+
+  candidates.sort((a, b) => a.score - b.score || a.order - b.order);
+  const limit = Math.min(candidates.length, MAX_ARRIVAL_SIGHTLINE_VERIFY);
+  for (let i = 0; i < limit; i++) {
+    const cand = candidates[i] as ArrivalSightlineCandidate;
+    yield;
+    const h = groundAt(cand.s, cand.u);
+    if (h <= safeWaterM + 1 || exceedsSlope(groundAt, cand.s, cand.u, h)) continue;
+
+    const dsToT = shortestAbsDeltaS(cand.s, cand.target.absS, c);
+    const duToT = cand.target.u - cand.u;
+    const targetGroundH = groundAt(cand.target.absS, cand.target.u);
+    const eye = h + EYE_M;
+    if (!isSightlineClear(groundAt, cand.s, cand.u, eye, dsToT, duToT, targetGroundH + EYE_M)) {
+      continue;
+    }
+
+    const horizon = scanHorizonYaw(groundAt, cand.s, cand.u, eye, cand.yaw, OPEN_SCORE_LIMIT);
+    if (horizon > OPEN_RAD) continue;
+    if (!standsExactly(cand.s, cand.u)) continue;
+
+    const elevBias = Math.max(0, Math.atan2(targetGroundH + 10 - eye, cand.distM) * 0.4);
+    const pitch = Math.min(ARRIVAL_MAX_PITCH_RAD, Math.max(horizon, elevBias, 0) + START_PITCH_RAD);
+    return {
+      s: cand.s,
+      u: cand.u,
+      h,
+      yaw: cand.yaw,
+      horizon,
+      score: cand.score,
+      pitch,
+    };
+  }
+  return null;
+}
+
 export function* openStartSteps(
   spec: RingSpec,
   ground: Ground,
   from: RingPos,
   waterLevelM: number,
   probeHeight?: HeightSample,
+  opts?: OpenStartOptions,
 ): Generator<void, StartView, void> {
   const fallbackFrom = isFinitePos(from) ? from : { ts0: 0, s: 0, u: 0, h: 0 };
   if (!isValidRingDimensions(spec) || !isFinitePos(from)) {
@@ -472,6 +785,8 @@ export function* openStartSteps(
         const u = from.u + j * step;
         const spotKey = `${i * mul}:${j * mul}`;
         const probed = readOrProbeCell(
+          spec,
+          c,
           probeAt,
           cellCache,
           spotKey,
@@ -544,9 +859,22 @@ export function* openStartSteps(
     if (found.best && found.best.horizon <= OPEN_RAD) break;
     if (half > spec.widthM && found.best) break;
   }
-  const best = found.best;
+  let best = found.best;
   if (!best) return { pos: from, look: [0, START_PITCH_RAD], horizonRad: 0 };
-  return toStartView(best.s, best.u, best.h, best.yaw, best.horizon, c);
+  if (opts?.ctx && best.horizon <= OPEN_RAD) {
+    const upgraded = yield* findArrivalSightlineSteps(
+      opts.ctx,
+      best,
+      c,
+      halfW,
+      safeWaterM,
+      probeAt,
+      groundAt,
+      standsExactly,
+    );
+    if (upgraded) best = upgraded;
+  }
+  return toStartView(best.s, best.u, best.h, best.yaw, best.horizon, c, best.pitch);
 }
 
 /**
@@ -636,6 +964,8 @@ export function* collectOverlooksSteps(
         const u = from.u + j * step;
         const spotKey = `${i * mul}:${j * mul}`;
         const probed = readOrProbeCell(
+          spec,
+          c,
           probeAt,
           cellCache,
           spotKey,
@@ -900,8 +1230,9 @@ export function openStart(
   from: RingPos,
   waterLevelM: number,
   probeHeight?: HeightSample,
+  opts?: OpenStartOptions,
 ): StartView {
-  const it = openStartSteps(spec, ground, from, waterLevelM, probeHeight);
+  const it = openStartSteps(spec, ground, from, waterLevelM, probeHeight, opts);
   for (;;) {
     const r = it.next();
     if (r.done) return r.value;
@@ -911,8 +1242,13 @@ export function openStart(
 /** Deterministic two-phase search for a real ring: uncarved `baseHeightAt` probe, carved `groundFor` verify. */
 export function openStartForRing(spec: RingSpec, from: RingPos): StartView {
   const ctx = ringContext(spec);
-  return openStart(spec, groundFor(ctx), from, ctx.waterLevelM, (ts0, s, u) =>
-    baseHeightAt(ctx, ts0, s, u),
+  return openStart(
+    spec,
+    groundFor(ctx),
+    from,
+    ctx.waterLevelM,
+    (ts0, s, u) => baseHeightAt(ctx, ts0, s, u),
+    { ctx },
   );
 }
 
@@ -988,8 +1324,13 @@ export async function findStartPlaceOnMain(
   if (signal?.aborted) throw createAbortError();
   const ctx = ringContext(spec);
   await maybeYield();
-  const it = openStartSteps(spec, groundFor(ctx), place.pos, ctx.waterLevelM, (ts0, s, u) =>
-    baseHeightAt(ctx, ts0, s, u),
+  const it = openStartSteps(
+    spec,
+    groundFor(ctx),
+    place.pos,
+    ctx.waterLevelM,
+    (ts0, s, u) => baseHeightAt(ctx, ts0, s, u),
+    { ctx },
   );
   let v: StartView;
   for (;;) {
