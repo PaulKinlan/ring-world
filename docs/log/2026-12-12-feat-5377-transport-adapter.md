@@ -19,4 +19,5 @@
 
 ## Checks & Measurements
 
-- Initial pre-PR verification: `@arcward/transport` `tsc --noEmit`, Biome check, `vitest run --project node` (`8/8` files, `36/36` tests), and `node tools/check/src/cli.ts` (`21/21` repo checks) passed; full strict check run recorded before Ready.
+- **Off-GPU Strict Check (`41cc9291e`, synced on `origin/main` `eb40170fc`):** `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 41cc9291e in 76 s` (`21/21` repo checks `2.7 s`; `23/23` Turbo tasks `0` cached in `72.7 s` — `@arcward/transport` `8/8` / `36/36`, `@arcward/audio` `103/103` / `633/633`, `@arcward/render` `328/328` / `2389/2389`, `@arcward/worldgen` `153/154` / `853/854`, `@arcward/sim` `102/103` / `808/809`, `@arcward/web` `377/377` / `2313/2313`, `@arcward/collector` `60/60` / `442/442`; `bundle-budget: passed`).
+- **Final Sync & Strict Check:** Merged `origin/main` (`dca22b952`, incl. `#5520`, `#5521`, `#5522`, `#5524`) and executed uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` against `HEAD` (exact receipt posted on `PR #5534`).
