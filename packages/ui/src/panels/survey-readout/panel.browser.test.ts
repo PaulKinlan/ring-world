@@ -56,9 +56,15 @@ describe('survey-readout', () => {
     expect(depthTerm?.hidden).toBe(true);
     expect(el.textContent).toContain('Open sky');
     expect(el.textContent).toContain('Sky');
+    // Collapsible header starts collapsed with a concise summary until opened (#5224).
+    const collapseBtn = el.querySelector<HTMLButtonElement>('button.aw-collapse');
+    expect(collapseBtn?.getAttribute('aria-expanded')).toBe('false');
+    expect(el.querySelector('.aw-head-summary')?.textContent).toBe('Open sky');
+    collapseBtn?.click();
+    expect(collapseBtn?.getAttribute('aria-expanded')).toBe('true');
 
     // Clicking the clear button dismisses the readout and returns to the hidden empty state.
-    const clear = el.querySelector<HTMLButtonElement>('button');
+    const clear = el.querySelector<HTMLButtonElement>('[aria-label="Clear survey readout"]');
     expect(clear?.getAttribute('aria-label')).toBe('Clear survey readout');
     clear?.click();
     ui.flush();

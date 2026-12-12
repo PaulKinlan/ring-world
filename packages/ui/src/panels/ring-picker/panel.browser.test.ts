@@ -56,20 +56,22 @@ describe('ring-picker', () => {
     expect(facts[3]).toBe('0.5 g');
   });
 
-  it('collapses and expands cleanly with a compact header summary', () => {
+  it('starts collapsed on boot and expands cleanly to expose Habitat, Orrery, Tour, and ring details (#5224)', () => {
     const { panel } = mountFake();
     const el = panel('ring-picker');
     const toggle = el.querySelector<HTMLButtonElement>('button.aw-collapse');
     const body = el.querySelector<HTMLElement>('.aw-body');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(body?.hidden).toBe(true);
+    expect(el.querySelector('.aw-head-summary')?.textContent).toBe('brightwater');
+    // Habitat and Orrery stay tucked inside the expandable body rather than crowding the collapsed chip.
+    expect(toggle?.closest('.aw-panel > *')?.querySelectorAll('button')).toHaveLength(1);
+    toggle?.click();
     expect(toggle?.getAttribute('aria-expanded')).toBe('true');
     expect(body?.hidden).toBe(false);
     toggle?.click();
     expect(toggle?.getAttribute('aria-expanded')).toBe('false');
     expect(body?.hidden).toBe(true);
-    expect(el.querySelector('.aw-head-summary')?.textContent).toBe('brightwater');
-    toggle?.click();
-    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
-    expect(body?.hidden).toBe(false);
   });
 
   it('toggles guided tour controls, steps presets cleanly, toggles Ground/Arch, and sets time bookmarks in-place', () => {
