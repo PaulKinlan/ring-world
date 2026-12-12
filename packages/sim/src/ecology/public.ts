@@ -10,6 +10,7 @@ export {
   exportEcologySnapshot,
   getEcologyDriverStatus,
   getEcologyGrid,
+  getEcologyGridTimeS,
   getEcologyTreeOfLife,
   getLocalEcologySample,
   importEcologySnapshot,

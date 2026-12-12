@@ -10,6 +10,7 @@ import {
   formatWhen,
   type GameClock,
   measureRate,
+  migrationEvents,
   type WatchedPlace,
   wallMsFor,
 } from './model.ts';
@@ -130,6 +131,36 @@ describe('lines', () => {
     expect(lines[1]?.inProgress).toBe(false);
     expect(lines[2]?.key).toBe('pin:1|eclipse');
     expect(lines[2]?.startMs).toBe(NOW_MS + 600_000);
+  });
+
+  it('turns the sim worker migration forecast into lines for the place (#5053)', () => {
+    const utc = { locale: 'en-GB', timeZone: 'UTC' };
+    const events = migrationEvents(RIDGE, [
+      { startS: 9_000, endS: 9_800, strength: 0.6, speciesId: 'l2-v1' },
+      { startS: 5_300, endS: 6_200, strength: 1.4, speciesId: 'l2-v0' },
+      { startS: Number.NaN, endS: 7_000, strength: 1, speciesId: 'x' },
+      { startS: 8_000, endS: 7_000, strength: 1, speciesId: 'x' },
+      null as never,
+    ]);
+    expect(events.map((e) => [e.startS, e.endS, e.strength, e.detail])).toEqual([
+      [5_300, 6_200, 1, 'l2-v0'],
+      [9_000, 9_800, 0.6, 'l2-v1'],
+    ]);
+    expect(events[0]?.where).toEqual(POS);
+    expect(events[0]?.where).not.toBe(POS);
+    expect(migrationEvents(RIDGE, undefined)).toEqual([]);
+    const lines = buildLines(
+      [{ place: RIDGE, events: [ev('eclipse', 5_600, 5_900), ...events] }],
+      'squares',
+      CLOCK,
+      utc,
+    );
+    expect(lines.map((l) => `${l.text} | ${l.when}`)).toEqual([
+      'The migration reaches Ridge cairn | in 5 min · 19:35',
+      'Eclipse over Ridge cairn | in 10 min · 19:40',
+    ]);
+    expect(lines[0]?.key).toBe('pin:1|migration');
+    expect(lines[0]?.ringWide).toBe(false);
   });
 
   it('lists a season turn once for the ring, not once per place', () => {

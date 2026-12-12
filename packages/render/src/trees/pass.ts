@@ -36,6 +36,7 @@ import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import { NEAR_M } from '../frame/camera.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { groveTileKeys, renderGroves, withGroveJobs } from '../groves/index.ts';
 import { registerShadowCaster } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -782,6 +783,9 @@ export class TreePass implements RenderPass {
 
   #species: readonly PlantSpecies[];
   #poolClient: TileJobClient | null;
+  /** `#poolClient` wrapped so grove tiles go to `genGrovePlants` (#5133); kept per client. */
+  #groveWrapped: { inner: TileJobClient; outer: TileJobClient } | null = null;
+  #unsubscribeGroves: (() => void) | null = null;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #ringKey: RingKey = '';
@@ -960,16 +964,29 @@ export class TreePass implements RenderPass {
     this.#poolCapacity = cfg.capacity;
     this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
     this.#lastMaxDistM = treeBandDistances(this.#quality).impostorEndM;
-    this.#residency = new PlantResidency(this.#poolClient, {
+    this.#residency = new PlantResidency(this.#groveJobs(this.#poolClient), {
       capacity: cfg.capacity,
       maxOutstanding: cfg.maxOutstanding,
     });
   }
 
+  /** Planted groves (#5133): plant tiles a grove can reach are asked for as `genGrovePlants`. */
+  #groveJobs(pool: TileJobClient | null): TileJobClient | null {
+    if (!pool) return null;
+    if (this.#groveWrapped?.inner !== pool) {
+      const outer = withGroveJobs(pool, {
+        store: renderGroves,
+        circumferenceM: () => this.#ring?.circumferenceM ?? 0,
+      });
+      this.#groveWrapped = { inner: pool, outer };
+    }
+    return this.#groveWrapped.outer;
+  }
+
   /** Attaches or swaps the shared worldgen `JobPool<GenJob, GenResult>` (matching `TerrainPass`). */
   setJobPool(pool: TileJobClient | null, ringKey?: RingKey): void {
     this.#poolClient = pool;
-    this.#residency.setJobClient(pool);
+    this.#residency.setJobClient(this.#groveJobs(pool));
     this.#meshes?.setJobClient(pool);
     if (ringKey !== undefined) {
       this.#explicitRingKey = ringKey;
@@ -1129,7 +1146,13 @@ export class TreePass implements RenderPass {
       this.#poolCapacity = cfg.capacity;
       this.#uploadBytesPerFrame = cfg.uploadBytesPerFrame;
       this.#residency.reconfigure(cfg.capacity, cfg.maxOutstanding);
-      this.#residency.setJobClient(this.#poolClient);
+      this.#residency.setJobClient(this.#groveJobs(this.#poolClient));
+      this.#unsubscribeGroves?.();
+      this.#unsubscribeGroves = renderGroves.subscribe((change) => {
+        const c = this.#ring?.circumferenceM ?? 0;
+        if (change.ringKey !== this.#ringKey || !(c > 0)) return;
+        this.#residency.refreshTiles(change.ringKey, groveTileKeys(change.changed, c));
+      });
 
       this.#speciesPaletteBuffer = device.createBuffer({
         label: 'trees species palette',
@@ -2207,6 +2230,8 @@ export class TreePass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
+    this.#unsubscribeGroves?.();
+    this.#unsubscribeGroves = null;
     this.#usingF16 = false;
     this.#cullUsingF16 = false;
     this.#pendingPipelines = 0;

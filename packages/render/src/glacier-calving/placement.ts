@@ -15,6 +15,7 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating tidewater glacier calving mist & brash-ice plumes (`?flags=glacier-calving`). */
@@ -66,6 +67,8 @@ const NON_GLACIAL_GENERATORS = new Set<string>([
   'desert-dunes-v1',
   'coral-atoll-v1',
   'mesa-buttes-v1',
+  'salt-flats-v1',
+  'badlands-hoodoos-v1',
   'volcanic-caldera-v1',
 ]);
 
@@ -252,6 +255,7 @@ export class GlacierCalvingCellCache {
   #probeStepM = 0;
   #spawnChance = 0;
   readonly anchors: CachedGlacierAnchor[] = [];
+  readonly #cellMap = new BoundedCellCache<CachedGlacierAnchor>();
   readonly syncResult = { cacheHit: false, probes: 0 };
 
   clear(): void {
@@ -265,6 +269,7 @@ export class GlacierCalvingCellCache {
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
     this.anchors.length = 0;
+    this.#cellMap.clear();
   }
 
   sync(
@@ -329,6 +334,106 @@ export class GlacierCalvingCellCache {
     const invTwoStep = 1 / (2 * probeStepM);
     let probes = 0;
 
+    this.#cellMap.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ends,
+      bands,
+      gen,
+      sampler,
+      cellSizeM,
+      probeStepM,
+      spawnChance,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
+
+    const evaluateCell = (
+      isWrap: number,
+      iu: number,
+      cellCenterS: number,
+      cellCenterU: number,
+    ): CachedGlacierAnchor | null => {
+      // O'Neill Option B glass window-strip exclusion at cell center.
+      if (isGlacierCalvingInOneillWindow(ring, cellCenterS)) return null;
+
+      const rSpawn = hashCell(seedLo, isWrap, iu, 0x19a35c7b);
+      if (rSpawn > effectiveSpawn) return null;
+
+      const jitS = (hashCell(seedLo, isWrap, iu, 0x2b4e8d13) - 0.5) * cellSizeM * 0.65;
+      const jitU = (hashCell(seedLo, isWrap, iu, 0x3d7f2a61) - 0.5) * cellSizeM * 0.65;
+      const absS = floorMod(cellCenterS + jitS, circ);
+      const absU = cellCenterU + jitU;
+      if (Math.abs(absU) > halfWidth) return null;
+
+      // O'Neill Option B glass window-strip exclusion at jittered anchor as well.
+      if (isGlacierCalvingInOneillWindow(ring, absS)) return null;
+
+      const h = sampler(ring, absS, absU);
+      probes++;
+      if (
+        !Number.isFinite(h) ||
+        h < GLACIER_CALVING_MIN_HEIGHT_M ||
+        h > GLACIER_CALVING_MAX_HEIGHT_M
+      ) {
+        return null;
+      }
+
+      const hSp = sampler(ring, floorMod(absS + probeStepM, circ), absU);
+      const hSm = sampler(ring, floorMod(absS - probeStepM, circ), absU);
+      const hUp = sampler(ring, absS, absU + probeStepM);
+      const hUm = sampler(ring, absS, absU - probeStepM);
+      probes += 4;
+      if (
+        !Number.isFinite(hSp) ||
+        !Number.isFinite(hSm) ||
+        !Number.isFinite(hUp) ||
+        !Number.isFinite(hUm)
+      ) {
+        return null;
+      }
+
+      // Confirm cold fjord water contact (rejects dry inland cliffs) & steep ice-wall drop (rejects flat sea/beaches).
+      const minNeighborH = Math.min(hSp, hSm, hUp, hUm);
+      if (minNeighborH > GLACIER_CALVING_MAX_WATER_NEIGHBOR_M) {
+        return null;
+      }
+      const gradS = (hSp - hSm) * invTwoStep;
+      const gradU = (hUp - hUm) * invTwoStep;
+      const slope = Math.hypot(gradS, gradU);
+      if (slope < minSlope) {
+        return null;
+      }
+
+      // Outward seaward direction (-grad / slope) so plumes billow out over cold fjord water.
+      const seaDirS = -gradS / slope;
+      const seaDirU = -gradU / slope;
+
+      const rH = hashCell(seedLo, isWrap, iu, 0x4f91e2c7);
+      const rW = hashCell(seedLo, isWrap, iu, 0x5c23b84d);
+      const rRate = hashCell(seedLo, isWrap, iu, 0x6a7d41e9);
+      const phase01 = hashCell(seedLo, isWrap, iu, 0x7e15c93b);
+
+      const baseZ = Math.max(0.15, h * 0.35);
+      const slopeBoost = clamp((slope - minSlope) / 0.65, 0.25, 1.0);
+      return {
+        absS,
+        absU,
+        baseZ,
+        seaDirS,
+        seaDirU,
+        heightM: 12 + rH * 26,
+        widthM: 16 + rW * 24,
+        // Gentle calving-surge cycle (0.06..0.11 Hz — calm rolling mist, never strobe).
+        surgeRateHz: 0.06 + rRate * 0.05,
+        intensity: (biomeMode === 'glacial-rich' ? 0.72 : 0.56) + 0.28 * slopeBoost,
+        phase01,
+      };
+    };
+
     for (let duCell = -gridRadius; duCell <= gridRadius; duCell++) {
       const iu = centerCellU + duCell;
       const cellCenterU = (iu + 0.5) * cellSizeM;
@@ -336,83 +441,16 @@ export class GlacierCalvingCellCache {
 
       for (let dsCell = -gridRadius; dsCell <= gridRadius; dsCell++) {
         const isWrap = floorMod(centerCellS + dsCell, totalCellsS);
+        const key = this.#cellMap.keyFor(isWrap, iu, totalCellsS);
+        const cached = key !== null ? this.#cellMap.get(key) : undefined;
+        if (cached !== undefined) {
+          if (cached !== null) this.anchors.push(cached);
+          continue;
+        }
         const cellCenterS = (isWrap + 0.5) * cellSizeM;
-
-        // O'Neill Option B glass window-strip exclusion at cell center.
-        if (isGlacierCalvingInOneillWindow(ring, cellCenterS)) continue;
-
-        const rSpawn = hashCell(seedLo, isWrap, iu, 0x19a35c7b);
-        if (rSpawn > effectiveSpawn) continue;
-
-        const jitS = (hashCell(seedLo, isWrap, iu, 0x2b4e8d13) - 0.5) * cellSizeM * 0.65;
-        const jitU = (hashCell(seedLo, isWrap, iu, 0x3d7f2a61) - 0.5) * cellSizeM * 0.65;
-        const absS = floorMod(cellCenterS + jitS, circ);
-        const absU = cellCenterU + jitU;
-        if (Math.abs(absU) > halfWidth) continue;
-
-        // O'Neill Option B glass window-strip exclusion at jittered anchor as well.
-        if (isGlacierCalvingInOneillWindow(ring, absS)) continue;
-
-        const h = sampler(ring, absS, absU);
-        probes++;
-        if (
-          !Number.isFinite(h) ||
-          h < GLACIER_CALVING_MIN_HEIGHT_M ||
-          h > GLACIER_CALVING_MAX_HEIGHT_M
-        ) {
-          continue;
-        }
-
-        const hSp = sampler(ring, floorMod(absS + probeStepM, circ), absU);
-        const hSm = sampler(ring, floorMod(absS - probeStepM, circ), absU);
-        const hUp = sampler(ring, absS, absU + probeStepM);
-        const hUm = sampler(ring, absS, absU - probeStepM);
-        probes += 4;
-        if (
-          !Number.isFinite(hSp) ||
-          !Number.isFinite(hSm) ||
-          !Number.isFinite(hUp) ||
-          !Number.isFinite(hUm)
-        ) {
-          continue;
-        }
-
-        // Confirm cold fjord water contact (rejects dry inland cliffs) & steep ice-wall drop (rejects flat sea/beaches).
-        const minNeighborH = Math.min(hSp, hSm, hUp, hUm);
-        if (minNeighborH > GLACIER_CALVING_MAX_WATER_NEIGHBOR_M) {
-          continue;
-        }
-        const gradS = (hSp - hSm) * invTwoStep;
-        const gradU = (hUp - hUm) * invTwoStep;
-        const slope = Math.hypot(gradS, gradU);
-        if (slope < minSlope) {
-          continue;
-        }
-
-        // Outward seaward direction (-grad / slope) so plumes billow out over cold fjord water.
-        const seaDirS = -gradS / slope;
-        const seaDirU = -gradU / slope;
-
-        const rH = hashCell(seedLo, isWrap, iu, 0x4f91e2c7);
-        const rW = hashCell(seedLo, isWrap, iu, 0x5c23b84d);
-        const rRate = hashCell(seedLo, isWrap, iu, 0x6a7d41e9);
-        const phase01 = hashCell(seedLo, isWrap, iu, 0x7e15c93b);
-
-        const baseZ = Math.max(0.15, h * 0.35);
-        const slopeBoost = clamp((slope - minSlope) / 0.65, 0.25, 1.0);
-        this.anchors.push({
-          absS,
-          absU,
-          baseZ,
-          seaDirS,
-          seaDirU,
-          heightM: 12 + rH * 26,
-          widthM: 16 + rW * 24,
-          // Gentle calving-surge cycle (0.06..0.11 Hz — calm rolling mist, never strobe).
-          surgeRateHz: 0.06 + rRate * 0.05,
-          intensity: (biomeMode === 'glacial-rich' ? 0.72 : 0.56) + 0.28 * slopeBoost,
-          phase01,
-        });
+        const evaluated = evaluateCell(isWrap, iu, cellCenterS, cellCenterU);
+        if (key !== null) this.#cellMap.set(key, evaluated);
+        if (evaluated !== null) this.anchors.push(evaluated);
       }
     }
 

@@ -89,6 +89,29 @@ export const MAX_RECOVERIES = 3;
  */
 export const PASS_INIT_CONCURRENCY = 8;
 
+/**
+ * Error text Dawn/Chrome produce once the GPU device or its instance is gone (#5163): pipeline
+ * creation rejects with `A valid external Instance reference no longer exists`, error scopes with
+ * `Instance dropped`, and calls on a destroyed/lost device with `Device is lost`. These say nothing
+ * about the pass that hit them, so they are not pass failures.
+ */
+const DEVICE_LOSS_MESSAGE =
+  /instance dropped|valid external instance reference no longer exists|device (?:is|was) lost|device lost/i;
+
+/** True when `err` is a device/instance-loss rejection rather than a fault in the caller (#5163). */
+export function isDeviceLossError(err: unknown): boolean {
+  let message = '';
+  try {
+    if (typeof err === 'string') message = err;
+    else if (err && typeof (err as { message?: unknown }).message === 'string') {
+      message = (err as { message: string }).message;
+    }
+  } catch {
+    return false;
+  }
+  return message.length > 0 && DEVICE_LOSS_MESSAGE.test(message);
+}
+
 const DEFAULT_FRAME_MS = 1000 / 60;
 const MAX_FRAME_DELTA_MS = 250;
 /**
@@ -293,6 +316,13 @@ export class Renderer {
   #startMs = 0;
   #firstFrameMs = -1;
   #destroyed = false;
+  /**
+   * The device known to be lost (#5163), set synchronously the moment loss is seen (from
+   * `device.lost`, a loss-shaped pass-init rejection, or a loss-shaped uncaptured error) so
+   * in-flight pass inits stop, their rejections are not reported per pass, and `frame()` stops
+   * encoding/submitting before the async `device.lost` promise or recovery catch up.
+   */
+  #lostDevice: GPUDevice | null = null;
   #setupGen = 0;
   #reconcileGen = 0;
   #initPassesInFlight = false;
@@ -646,6 +676,8 @@ export class Renderer {
     const toneMap = this.#toneMap;
     const timer = this.#timer;
     if (!gpu || !out || !uniforms || !toneMap || !timer || this.#encoding) return;
+    // A lost device turns every command buffer invalid: encode/submit nothing until recovery (#5163).
+    if (this.#lostDevice === gpu.device) return;
     // Frame boundary: the one place the canvas may change range. The M1 fallback tone map
     // only knows the standard encoding, so extended waits for (and needs) the post pass.
     if (out instanceof CanvasOutput) {
@@ -1221,7 +1253,18 @@ export class Renderer {
       this.#latestGpuTotalMs = -1;
       this.#out = out;
       this.#gpu = gpu;
-      device.lost.then((info) => this.#onLost(device, info));
+      device.lost.then((info) => this.#markDeviceLost(device, info, 'lost'));
+      if (typeof device.addEventListener === 'function') {
+        device.addEventListener('uncapturederror', (ev) => {
+          const err = (ev as GPUUncapturedErrorEvent)?.error;
+          if (!isDeviceLossError(err)) return;
+          this.#markDeviceLost(
+            device,
+            { reason: 'unknown', message: String(err?.message ?? '') } as GPUDeviceLostInfo,
+            'uncaptured',
+          );
+        });
+      }
       this.uniforms.resetHistory();
       this.#opts.onDevice?.(gpu);
       if (this.#ring) await this.#initPasses(gen);
@@ -1279,13 +1322,31 @@ export class Renderer {
     let p: RenderPass | undefined;
     try {
       const mod = slot.module ?? (await (preloaded ?? this.#loadSlot(slot)));
-      if (this.#destroyed || isStale?.()) return null;
+      if (this.#destroyed || isStale?.() || this.#lostDevice === device) return null;
       if (!isPassEnabled(mod, this.#opts.flags, ring)) return null;
       p = mod.default();
       const pass = p;
       await gpuErrorScope(device, `pass.init.${pass.name}`, () => pass.init(device, ring));
       return pass;
     } catch (err) {
+      if (this.#lostDevice === device || isDeviceLossError(err)) {
+        // Not this pass's fault: report the loss once (not once per in-flight pass), keep the
+        // slot eligible for the recovered device, and let recovery take over (#5163).
+        this.#markDeviceLost(
+          device,
+          {
+            reason: 'unknown',
+            message: err instanceof Error ? err.message : String(err),
+          } as GPUDeviceLostInfo,
+          'init',
+        );
+        try {
+          p?.destroy();
+        } catch {
+          // The device is gone; nothing more to report.
+        }
+        return null;
+      }
       if (!this.#destroyed) this.#droppedSlots.add(slot);
       obs.error(err, { kind: 'render.pass', phase: 'init', pass: p?.name ?? slot.id });
       try {
@@ -1340,8 +1401,10 @@ export class Renderer {
     slots: readonly PassSlot[],
     device: GPUDevice,
     ring: RingSpec,
-    isStale: () => boolean,
+    isStaleBase: () => boolean,
   ): Promise<Array<{ slot: PassSlot; pass: RenderPass }>> {
+    // Device loss mid-batch stops every worker at its next slot (#5163).
+    const isStale = (): boolean => isStaleBase() || this.#lostDevice === device;
     if (slots.length === 0 || this.#destroyed || isStale()) return [];
     const pendingLoads = new Map<PassSlot, Promise<PassModule>>();
     for (const s of slots) {
@@ -1612,6 +1675,19 @@ export class Renderer {
       // Ignore output cleanup errors during teardown.
     }
     this.uniforms.resetHistory();
+  }
+
+  /**
+   * Latches `device` as lost and starts recovery exactly once, however many signals report it
+   * (`device.lost`, loss-shaped pass-init rejections, loss-shaped uncaptured errors; #5163).
+   */
+  #markDeviceLost(device: GPUDevice, info: GPUDeviceLostInfo, source: string): void {
+    if (this.#lostDevice === device) return;
+    this.#lostDevice = device;
+    if (source !== 'lost' && !this.#destroyed && this.#gpu?.device === device) {
+      obs.event('render.device-loss-detected', { source });
+    }
+    void this.#onLost(device, info);
   }
 
   async #onLost(device: GPUDevice, info: GPUDeviceLostInfo): Promise<void> {

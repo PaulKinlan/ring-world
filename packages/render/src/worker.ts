@@ -29,6 +29,7 @@ import {
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
 import { Renderer } from './frame/renderer.ts';
+import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
 import { skyLightFill } from './sky/light-compat.ts';
 
@@ -208,7 +209,8 @@ function isCoalescableEarly(m: MainToRender): boolean {
     m.type === 'setQuality' ||
     m.type === 'setShaderDebug' ||
     m.type === 'setArtificialRepairs' ||
-    m.type === 'setCraftState'
+    m.type === 'setCraftState' ||
+    m.type === 'setPlantings'
   );
 }
 
@@ -503,6 +505,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setCraftState':
           r.setCraftState(m);
+          break;
+        case 'setPlantings':
+          renderGroves.set(m);
           break;
         case 'probeShaderDebug':
           void Promise.resolve(r.probeShaderDebug(m.normX, m.normY)).then(
