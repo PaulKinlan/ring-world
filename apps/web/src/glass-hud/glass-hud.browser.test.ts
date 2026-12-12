@@ -1,7 +1,12 @@
 // Chromium browser tests for Track D Slice 2A (`apps/web/src/glass-hud/**`, `#5378`, Design 66):
 // real DOM layout rects, computed CSS backdrop suppression, keyboard/ARIA preservation under DOM
 // fallback, real `MessageChannel` -> `attachGlassHudRenderBridge`, Clean View & runtime fallback.
-import type { FrameContext, RenderPass, WorkerScope } from '@arcward/core';
+import {
+  FRAME_UNIFORMS_BYTES,
+  type FrameContext,
+  type RenderPass,
+  type WorkerScope,
+} from '@arcward/core';
 import { createGlassHudRenderPass } from '@arcward/render';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -295,7 +300,7 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
     surfaceCanvas.setAttribute('content', 'drawable');
     cleanupEls.push(surfaceCanvas);
 
-    // Paint an ImageBitmap onto an offscreen canvas so render-bridge uploads a real ImageBitmap into WebGPU.
+    // Paint real ImageBitmaps onto an offscreen canvas so render-bridge uploads into real WebGPU textures.
     const paintSrc = document.createElement('canvas');
     paintSrc.width = 180;
     paintSrc.height = 70;
@@ -304,7 +309,10 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
       ctx2d.fillStyle = 'rgba(240, 248, 255, 0.92)';
       ctx2d.fillRect(8, 8, 160, 48);
     }
-    const sampleBitmap = await createImageBitmap(paintSrc);
+    const bitmapPool: ImageBitmap[] = [];
+    for (let i = 0; i < 6; i++) {
+      bitmapPool.push(await createImageBitmap(paintSrc));
+    }
 
     const requestPaint = vi.fn(() => {
       queueMicrotask(() => surfaceCanvas.dispatchEvent(new Event('paint')));
@@ -314,13 +322,29 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
       captureElementImage?: (el: Element) => ImageBitmap;
     };
     expSurface.requestPaint = requestPaint;
-    expSurface.captureElementImage = () => sampleBitmap;
+    expSurface.captureElementImage = () => {
+      const next = bitmapPool.pop();
+      if (!next) throw new Error('bitmap pool exhausted');
+      return next;
+    };
 
-    Object.defineProperty(globalThis, 'GPUQueue', {
-      configurable: true,
-      writable: true,
-      value: { prototype: { drawElementImageToTexture: vi.fn() } },
-    });
+    const queueProto = GPUQueue.prototype as GPUQueue & {
+      drawElementImageToTexture?: (
+        src: { readonly source: unknown },
+        dst: {
+          readonly texture: GPUTexture;
+          readonly size?: { readonly width: number; readonly height: number };
+        },
+      ) => void;
+    };
+    const prevProtoDraw = Object.getOwnPropertyDescriptor(queueProto, 'drawElementImageToTexture');
+    queueProto.drawElementImageToTexture = function drawIntoGpuTexture(src, dst) {
+      const bmp = src.source as ImageBitmap;
+      this.copyExternalImageToTexture({ source: bmp }, { texture: dst.texture }, [
+        Math.min(bmp.width, Math.max(1, dst.size?.width ?? bmp.width)),
+        Math.min(bmp.height, Math.max(1, dst.size?.height ?? bmp.height)),
+      ]);
+    };
 
     const pass = createGlassHudRenderPass();
     await pass.init(device, SPEC);
@@ -378,6 +402,12 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
         detachOpt();
         pass.destroy();
         device.destroy();
+        for (const bmp of bitmapPool) bmp.close();
+        if (prevProtoDraw) {
+          Object.defineProperty(queueProto, 'drawElementImageToTexture', prevProtoDraw);
+        } else {
+          delete queueProto.drawElementImageToTexture;
+        }
       },
     });
 
@@ -405,7 +435,7 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
     const frameBuf = device.createBuffer({
-      size: 256,
+      size: FRAME_UNIFORMS_BYTES,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -432,9 +462,10 @@ describe('glass-hud browser integration (Design 66, #5378)', () => {
     pass.encode(frameCtx);
     device.queue.submit([encoder.finish()]);
     const gpuErr = await device.popErrorScope();
-    expect(gpuErr).toBeNull();
-    expect(pass.stats.skipReason).toBe('none');
-    expect(pass.stats.drawn).toBe(1);
+    expect(gpuErr?.message ?? null).toBeNull();
+    expect(pass.stats.skipReason).toBe('ok');
+    expect(pass.stats.drawn).toBe(2);
+    expect(pass.stats.drawCalls).toBe(2);
 
     // Clean View suppresses compositing & drops GPU draws to 0 cleanly.
     document.documentElement.classList.add('aw-clean');

@@ -17,5 +17,12 @@
 
 ## Verification
 
-- **Off-GPU check (Part 1):** Pending run on committed head.
-- **Browser & WebGPU integration (Part 2):** Pending `[chromium-slot]`.
+- **Off-GPU strict check (`fe3ead656`):** `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `21 s` (`21/21` repo checks in `2.4 s`, `bundle-budget: passed`, `@arcward/render` `lint` `1260` / `test:node` `330/330` `2397/2397`, `@arcward/web` `lint` `1419` / `test:node` `379/379` `2326/2326` + `build`).
+- **Targeted Web & Render WebGPU Browser Tests (`apple` / `metal-3`):**
+  - `@arcward/web`: `vitest run --project chromium-isolated src/glass-hud/glass-hud.browser.test.ts src/skeleton/minimal-hud.browser.test.ts src/world-screens/cockpit/cockpit.browser.test.ts src/world-screens/transit-board/transit-board.browser.test.ts` -> `4/4` files, `14/14` tests passed (`7.12 s`):
+    - `glass-hud.browser.test.ts` (`3/3`, `113 ms`): verified `attachGlassHud` -> `attachGlassHudRenderBridge` -> real WebGPU `GlassHudRenderPass` (`drawn=2`, `drawCalls=2`, `skipReason='ok'`, `0` validation errors), Options toggle state & click navigation, Clean View suppression, and teardown.
+    - `minimal-hud.browser.test.ts` (`5/5`, `3888 ms`), `transit-board.browser.test.ts` (`4/4`, `536 ms`), `cockpit.browser.test.ts` (`2/2`, `3 ms`).
+  - `@arcward/render`: `vitest run --project chromium-isolated src/glass-hud/render-pass.browser.test.ts src/glass-hud/glass-hud-pass.browser.test.ts src/world-screens/pass.browser.test.ts` -> `3/3` files, `7/7` tests passed (`1.48 s`):
+    - `[glass-hud] 1920x1080 (panels=4, sw=false): p50=0.1189 ms p95=0.1238 ms (budget=0.15 ms, n=22)` (`47 ms`).
+    - `gpu.world-screens 1440p 4 screens: p50=0.0607 ms p95=0.0614 ms (n=6)` (`97 ms`).
+- **Full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`:** Receipt `pnpm check passed on <short sha>` recorded in `PR #5539` comment.
