@@ -1087,7 +1087,7 @@ describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => 
     expect(delHb.status).toBe(200);
   });
 
-  it('rejects cross-origin Origin (403), spoofed agent: authorId (403), and non-upgrade (426) in workerd', async () => {
+  it('rejects cross-origin Origin (403), spoofed agent: authorId (403), spoofed agent heartbeats/deletes (403), and non-upgrade (426) in workerd', async () => {
     const crossOrigin = await probeWsUpgradeStatus(w.url, shardPath, {
       Origin: 'https://evil.example',
     });
@@ -1099,5 +1099,40 @@ describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => 
     const noUpgrade = await w.fetch(shardPath);
     expect(noUpgrade.status).toBe(426);
     await noUpgrade.arrayBuffer();
+
+    const spoofedAgentHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        authorId: 'agent:claude:spoof',
+        actorKind: 'agent',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'surveying',
+      }),
+    });
+    expect(spoofedAgentHb.status).toBe(403);
+    await spoofedAgentHb.arrayBuffer();
+
+    const spoofedAgentDel = await w.fetch(
+      '/_/w/amber-hollow/presence/heartbeat?authorId=agent:claude:spoof',
+      { method: 'DELETE' },
+    );
+    expect(spoofedAgentDel.status).toBe(403);
+    await spoofedAgentDel.arrayBuffer();
+
+    const crossOriginHb = await w.fetch('/_/w/amber-hollow/presence/heartbeat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({
+        authorId: 'guest:e2e-http',
+        actorKind: 'human',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+      }),
+    });
+    expect(crossOriginHb.status).toBe(403);
+    await crossOriginHb.arrayBuffer();
   });
 });

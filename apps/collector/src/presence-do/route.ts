@@ -5,7 +5,7 @@
 //   - `DELETE /_/w/:ringKey/presence/heartbeat`     -> `env.RING_PRESENCE_DO` sign-off
 //   - `GET    /_/w/:ringKey/presence/constellations`-> `env.RING_PRESENCE_DO` sector counts
 import type { Env } from '../env.ts';
-import { parseRequestUrl } from '../lib/body.ts';
+import { parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
 import {
   checkDualRateLimit,
   clientIpRateKey,
@@ -14,7 +14,12 @@ import {
 } from '../lib/rate-limit.ts';
 import { parseRegionCoord, parseRingKey } from '../routes/world-validate.ts';
 import { noStoreJson, noStoreMethodNotAllowed, parseBoolParam } from './shard-helpers.ts';
-import { regionShardDoId, ringPresenceDoId, validatePresenceAuthor } from './types.ts';
+import {
+  MAX_SHARD_TEXT_BYTES,
+  regionShardDoId,
+  ringPresenceDoId,
+  validatePresenceAuthor,
+} from './types.ts';
 
 const PRESENCE_WORLD_PREFIX = '/_/w/';
 
@@ -73,8 +78,8 @@ function expectedHttpOrigin(url: URL): string {
   return url.origin;
 }
 
-/** Prevents cross-site WebSocket hijacking (CSWSH) whenever an `Origin` header is present. */
-function isAllowedWsOrigin(request: Request, url: URL): boolean {
+/** Prevents cross-site WebSocket hijacking (CSWSH) and cross-origin presence writes when `Origin` is present. */
+function isAllowedOrigin(request: Request, url: URL): boolean {
   const rawOrigin = request.headers.get('Origin');
   if (rawOrigin === null) return true;
   const trimmed = rawOrigin.trim();
@@ -169,6 +174,115 @@ function buildWsForwardRequest(
   return new Request(targetUrl, { method: 'GET', headers });
 }
 
+const HEARTBEAT_FORWARD_FIELDS = ['sectorKey', 'visibility', 'activity', 'exactPos'] as const;
+
+async function handlePresenceHeartbeat(
+  request: Request,
+  url: URL,
+  env: Env,
+  ringKey: string,
+  opts: PresenceRouteOptions,
+): Promise<Response> {
+  if (request.method !== 'POST' && request.method !== 'DELETE') {
+    return noStoreMethodNotAllowed('POST, DELETE');
+  }
+  if (!isAllowedOrigin(request, url)) {
+    return noStoreJson({ error: 'cross-origin heartbeat rejected' }, 403);
+  }
+
+  if (request.method === 'DELETE') {
+    const rawIds = url.searchParams.getAll('authorId');
+    if (rawIds.some((id) => id.trim().toLowerCase().startsWith('agent:'))) {
+      return noStoreJson(
+        { error: 'agent authorId deletion not permitted on public heartbeat' },
+        403,
+      );
+    }
+    if (rawIds.length === 0 || (rawIds[0] ?? '').trim() === '') {
+      return noStoreJson({ error: 'authorId query param required' }, 400);
+    }
+    if (rawIds.length > 1) {
+      return noStoreJson({ error: 'multiple authorId query params not allowed' }, 400);
+    }
+    const checked = validatePresenceAuthor(rawIds[0], 'human');
+    if (!checked) {
+      return noStoreJson({ error: 'invalid authorId query param' }, 400);
+    }
+    if (!(await checkPresenceIpLimit(request, env, 'presence-hb', opts))) {
+      return noStoreJson({ error: 'rate limited' }, 429);
+    }
+    if (!env.RING_PRESENCE_DO) {
+      return noStoreJson({ error: 'live_presence_unavailable' }, 503);
+    }
+    const doName = ringPresenceDoId(ringKey);
+    const stub = env.RING_PRESENCE_DO.get(env.RING_PRESENCE_DO.idFromName(doName));
+    const headers = new Headers();
+    headers.set('x-arcward-ring-key', ringKey);
+    const targetUrl = `https://ring-presence.internal/heartbeat?authorId=${encodeURIComponent(checked.authorId)}`;
+    return stub.fetch(new Request(targetUrl, { method: 'DELETE', headers }));
+  }
+
+  // `POST` — enforce public human-only presence writes before forwarding to RingPresenceDO.
+  const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
+  if (ct !== 'application/json') {
+    return noStoreJson({ error: 'unsupported content type' }, 415);
+  }
+  if (!(await checkPresenceIpLimit(request, env, 'presence-hb', opts))) {
+    return noStoreJson({ error: 'rate limited' }, 429);
+  }
+  let rawBody: string;
+  try {
+    rawBody = await readLimited(request, MAX_SHARD_TEXT_BYTES);
+  } catch (err) {
+    if (err instanceof TooLarge) return noStoreJson({ error: 'body too large' }, 413);
+    return noStoreJson({ error: 'invalid body' }, 400);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return noStoreJson({ error: 'invalid JSON' }, 400);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return noStoreJson({ error: 'heartbeat must be an object' }, 400);
+  }
+  const body = parsed as Record<string, unknown>;
+  const rawActorKind = Object.hasOwn(body, 'actorKind') ? body.actorKind : undefined;
+  const rawAuthorId = Object.hasOwn(body, 'authorId') ? body.authorId : undefined;
+  if (rawActorKind !== undefined && rawActorKind !== 'human') {
+    return noStoreJson({ error: 'non-human actorKind not permitted on public heartbeat' }, 403);
+  }
+  if (typeof rawAuthorId === 'string' && rawAuthorId.trim().toLowerCase().startsWith('agent:')) {
+    return noStoreJson({ error: 'spoofed agent authorId rejected on public heartbeat' }, 403);
+  }
+  const checked = validatePresenceAuthor(rawAuthorId, rawActorKind);
+  if (!checked) {
+    return noStoreJson({ error: 'invalid authorId or actorKind' }, 400);
+  }
+  if (!env.RING_PRESENCE_DO) {
+    return noStoreJson({ error: 'live_presence_unavailable' }, 503);
+  }
+  const forwardedPayload: Record<string, unknown> = {
+    authorId: checked.authorId,
+    actorKind: 'human',
+  };
+  for (const key of HEARTBEAT_FORWARD_FIELDS) {
+    if (Object.hasOwn(body, key)) forwardedPayload[key] = body[key];
+  }
+  const doName = ringPresenceDoId(ringKey);
+  const stub = env.RING_PRESENCE_DO.get(env.RING_PRESENCE_DO.idFromName(doName));
+  const headers = new Headers();
+  headers.set('Content-Type', 'application/json');
+  headers.set('x-arcward-ring-key', ringKey);
+  return stub.fetch(
+    new Request('https://ring-presence.internal/heartbeat', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(forwardedPayload),
+    }),
+  );
+}
+
 /** Routes Phase-2 live-presence WebSocket and coarse presence HTTP requests to Durable Objects. */
 export async function handlePresenceDo(
   request: Request,
@@ -201,7 +315,7 @@ export async function handlePresenceDo(
       res.headers.set('Upgrade', 'websocket');
       return res;
     }
-    if (!isAllowedWsOrigin(request, url)) {
+    if (!isAllowedOrigin(request, url)) {
       return noStoreJson({ error: 'cross-origin WebSocket upgrade rejected' }, 403);
     }
     const author = resolvePublicHumanAuthorId(request, url, createGuestId);
@@ -228,7 +342,7 @@ export async function handlePresenceDo(
       res.headers.set('Upgrade', 'websocket');
       return res;
     }
-    if (!isAllowedWsOrigin(request, url)) {
+    if (!isAllowedOrigin(request, url)) {
       return noStoreJson({ error: 'cross-origin WebSocket upgrade rejected' }, 403);
     }
     const author = resolvePublicHumanAuthorId(request, url, createGuestId);
@@ -247,25 +361,7 @@ export async function handlePresenceDo(
   }
 
   if (matched.kind === 'presence-heartbeat') {
-    if (request.method !== 'POST' && request.method !== 'DELETE') {
-      return noStoreMethodNotAllowed('POST, DELETE');
-    }
-    if (!(await checkPresenceIpLimit(request, env, 'presence-hb', opts))) {
-      return noStoreJson({ error: 'rate limited' }, 429);
-    }
-    if (!env.RING_PRESENCE_DO) {
-      return noStoreJson({ error: 'live_presence_unavailable' }, 503);
-    }
-    const doName = ringPresenceDoId(ringKey);
-    const stub = env.RING_PRESENCE_DO.get(env.RING_PRESENCE_DO.idFromName(doName));
-    const headers = new Headers(request.headers);
-    headers.set('x-arcward-ring-key', ringKey);
-    const targetUrl = `https://ring-presence.internal/heartbeat${url.search}`;
-    const init: RequestInit =
-      request.method === 'POST'
-        ? { method: 'POST', headers, body: request.body }
-        : { method: 'DELETE', headers };
-    return stub.fetch(new Request(targetUrl, init));
+    return handlePresenceHeartbeat(request, url, env, ringKey, opts);
   }
 
   // `presence-constellations`
@@ -273,10 +369,11 @@ export async function handlePresenceDo(
   if (!env.RING_PRESENCE_DO) {
     return noStoreJson({ error: 'live_presence_unavailable' }, 503);
   }
+  const hideAgents = parseBoolParam(url.searchParams.get('hideAgents'));
   const doName = ringPresenceDoId(ringKey);
   const stub = env.RING_PRESENCE_DO.get(env.RING_PRESENCE_DO.idFromName(doName));
   const headers = new Headers();
   headers.set('x-arcward-ring-key', ringKey);
-  const targetUrl = `https://ring-presence.internal/constellations${url.search}`;
+  const targetUrl = `https://ring-presence.internal/constellations?hideAgents=${hideAgents ? '1' : '0'}`;
   return stub.fetch(new Request(targetUrl, { method: 'GET', headers }));
 }

@@ -311,6 +311,238 @@ describe('presence-do route matching, security, identity, and DO forwarding (#54
     );
     expect(limited.status).toBe(429);
   });
+
+  it('blocks spoofed agent heartbeats, agent deletions, and cross-origin writes on public /presence/heartbeat while allowing valid human heartbeats', async () => {
+    const forwarded: { method: string; url: string; body: unknown; ringKey: string | null }[] = [];
+    const presenceNs = makeFakeNamespace(async (_doName, req) => {
+      const body = req.method === 'POST' ? await req.json() : null;
+      forwarded.push({
+        method: req.method,
+        url: req.url,
+        body,
+        ringKey: req.headers.get('x-arcward-ring-key'),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const env = makeBaseEnv({ RING_PRESENCE_DO: presenceNs });
+    const opts = { ipLimiter: new RateLimiter(50, 10) };
+    const hbUrl = `https://arcward.app/_/w/${ENCODED_CANONICAL_RING_KEY}/presence/heartbeat`;
+
+    // Spoofed POST payloads -> 403 and DO is never called.
+    for (const payload of [
+      {
+        authorId: 'agent:claude:spoof',
+        actorKind: 'agent',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'surveying',
+      },
+      {
+        authorId: 'guest:spoof',
+        actorKind: 'agent',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+      },
+      {
+        authorId: 'agent:claude:spoof',
+        actorKind: 'human',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+      },
+      {
+        authorId: '  AGENT:evil:bot  ',
+        actorKind: 'human',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+      },
+    ]) {
+      const res = await handlePresenceDo(
+        new Request(hbUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://arcward.app' },
+          body: JSON.stringify(payload),
+        }),
+        env,
+        opts,
+      );
+      expect(res.status, JSON.stringify(payload)).toBe(403);
+    }
+
+    // Cross-origin POST & DELETE -> 403.
+    const crossPost = await handlePresenceDo(
+      new Request(hbUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        body: JSON.stringify({
+          authorId: 'guest:ada',
+          actorKind: 'human',
+          sectorKey: 'tavu-mirel',
+          activity: 'exploring',
+        }),
+      }),
+      env,
+      opts,
+    );
+    expect(crossPost.status).toBe(403);
+
+    const crossDelete = await handlePresenceDo(
+      new Request(`${hbUrl}?authorId=guest:ada`, {
+        method: 'DELETE',
+        headers: { Origin: 'https://evil.example' },
+      }),
+      env,
+      opts,
+    );
+    expect(crossDelete.status).toBe(403);
+
+    // Spoofed / HPP agent DELETE -> 403.
+    for (const qs of [
+      '?authorId=agent:claude:scout-1',
+      '?authorId=%20AGENT%3Aevil%3Abot',
+      '?authorId=guest:ada&authorId=agent:claude:scout-1',
+    ]) {
+      const del = await handlePresenceDo(
+        new Request(`${hbUrl}${qs}`, {
+          method: 'DELETE',
+          headers: { Origin: 'https://arcward.app' },
+        }),
+        env,
+        opts,
+      );
+      expect(del.status, qs).toBe(403);
+    }
+
+    // Bad Content-Type (415), oversized body (413), malformed JSON / missing actorKind / bad DELETE query (400).
+    expect(
+      (
+        await handlePresenceDo(
+          new Request(hbUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain' },
+            body: '{}',
+          }),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(415);
+
+    expect(
+      (
+        await handlePresenceDo(
+          new Request(hbUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              authorId: 'guest:ada',
+              actorKind: 'human',
+              pad: 'x'.repeat(5_000),
+            }),
+          }),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(413);
+
+    expect(
+      (
+        await handlePresenceDo(
+          new Request(hbUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{bad-json',
+          }),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(400);
+
+    expect(
+      (
+        await handlePresenceDo(
+          new Request(hbUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ authorId: 'guest:ada', sectorKey: 'tavu-mirel' }),
+          }),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(400);
+
+    expect(
+      (await handlePresenceDo(new Request(hbUrl, { method: 'DELETE' }), env, opts)).status,
+    ).toBe(400);
+
+    expect(
+      (
+        await handlePresenceDo(
+          new Request(`${hbUrl}?authorId=guest:a&authorId=guest:b`, { method: 'DELETE' }),
+          env,
+          opts,
+        )
+      ).status,
+    ).toBe(400);
+
+    // None of the rejected requests reached RingPresenceDO.
+    expect(forwarded).toHaveLength(0);
+
+    // Valid human POST and DELETE forward cleanly with sanitized payload and query.
+    const okPost = await handlePresenceDo(
+      new Request(hbUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://arcward.app' },
+        body: JSON.stringify({
+          authorId: ' guest:ada ',
+          actorKind: 'human',
+          visibility: 'public',
+          sectorKey: 'tavu-mirel',
+          activity: 'exploring',
+          extraUntrusted: 'dropped',
+        }),
+      }),
+      env,
+      opts,
+    );
+    expect(okPost.status).toBe(200);
+    expect(forwarded[0]).toEqual({
+      method: 'POST',
+      url: 'https://ring-presence.internal/heartbeat',
+      ringKey: CANONICAL_RING_KEY,
+      body: {
+        authorId: 'guest:ada',
+        actorKind: 'human',
+        visibility: 'public',
+        sectorKey: 'tavu-mirel',
+        activity: 'exploring',
+      },
+    });
+
+    const okDelete = await handlePresenceDo(
+      new Request(`${hbUrl}?authorId=guest:ada`, {
+        method: 'DELETE',
+        headers: { Origin: 'https://arcward.app' },
+      }),
+      env,
+      opts,
+    );
+    expect(okDelete.status).toBe(200);
+    expect(forwarded[1]).toEqual({
+      method: 'DELETE',
+      url: 'https://ring-presence.internal/heartbeat?authorId=guest%3Aada',
+      ringKey: CANONICAL_RING_KEY,
+      body: null,
+    });
+  });
 });
 
 describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket parity (#5490)', () => {
