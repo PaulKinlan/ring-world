@@ -30,18 +30,18 @@ export const GPU_HELP_CSS = `
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 20px 22px;
+  padding: 18px 20px;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: rgba(16, 20, 28, 0.97);
   color: #f2f4f8;
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 14.5px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
 }
-#${GPU_HELP_ID} h2 { margin: 0 0 8px; font-size: 1.25rem; line-height: 1.3; font-weight: 650; }
-#${GPU_HELP_ID} p { margin: 0 0 10px; color: #d5dbe6; }
-#${GPU_HELP_ID} ol { margin: 0 0 12px; padding-left: 1.4em; }
-#${GPU_HELP_ID} li { margin: 0 0 6px; }
+#${GPU_HELP_ID} h2 { margin: 0 0 6px; font-size: 1.2rem; line-height: 1.28; font-weight: 650; }
+#${GPU_HELP_ID} p { margin: 0 0 8px; color: #d5dbe6; }
+#${GPU_HELP_ID} ol { margin: 0 0 10px; padding-left: 1.4em; }
+#${GPU_HELP_ID} li { margin: 0 0 4px; }
 #${GPU_HELP_ID} pre {
   margin: 0 0 10px;
   padding: 10px 12px;
@@ -50,11 +50,20 @@ export const GPU_HELP_CSS = `
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #e6ecf5;
   font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: pre;
+  overflow-x: auto;
   user-select: all;
 }
 #${GPU_HELP_ID} .aw-gh-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+#${GPU_HELP_ID} .aw-gh-actions {
+  position: sticky;
+  bottom: 0;
+  margin: 4px 0 10px;
+  padding: 6px 0 4px;
+  background: rgba(16, 20, 28, 0.98);
+}
 #${GPU_HELP_ID} button,
 #${GPU_HELP_ID} a.aw-gh-btn {
   box-sizing: border-box;
@@ -81,7 +90,13 @@ export const GPU_HELP_CSS = `
 #${GPU_HELP_ID} a { color: #9fd0ff; }
 #${GPU_HELP_ID}:focus-visible,
 #${GPU_HELP_ID} :focus-visible { outline: 2px solid #ffc872; outline-offset: 2px; }
-#${GPU_HELP_ID} .aw-gh-detail { font-size: 0.87em; color: #aab3c2; margin: 12px 0 0; overflow-wrap: anywhere; }
+#${GPU_HELP_ID} .aw-gh-detail { font-size: 0.87em; color: #aab3c2; margin: 4px 0 0; overflow-wrap: anywhere; }
+@media (max-width: 480px), (max-height: 700px) {
+  #${GPU_HELP_ID} { padding: 14px 16px; font-size: 14px; line-height: 1.4; }
+  #${GPU_HELP_ID} h2 { font-size: 1.12rem; }
+  #${GPU_HELP_ID} pre { font-size: 12px; padding: 8px 10px; }
+  #${GPU_HELP_ID} button, #${GPU_HELP_ID} a.aw-gh-btn { padding: 8px 12px; }
+}
 /* While the fatal alertdialog is up (#5331), yield non-functional game HUD chrome and the
    delayed boot warning behind it so the screen shows one focused surface instead of ghosts. */
 body:has(#${GPU_HELP_ID}) #arcward-ui,
@@ -109,6 +124,7 @@ body:has(#${GPU_HELP_ID}) > [class*=" aw-"]:not(#${GPU_HELP_ID}):not(#aw-stale-c
     border-color: CanvasText;
   }
   #${GPU_HELP_ID} p, #${GPU_HELP_ID} .aw-gh-detail, #${GPU_HELP_ID} pre { color: CanvasText; }
+  #${GPU_HELP_ID} .aw-gh-actions { background: Canvas; }
   #${GPU_HELP_ID} button, #${GPU_HELP_ID} a.aw-gh-btn {
     background: ButtonFace;
     color: ButtonText;
@@ -230,22 +246,11 @@ export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuH
   const lead = el('p', 'Things to try, in order:');
   const steps = el('ol');
   for (const s of text.steps) steps.append(el('li', s));
-  root.append(title, body, lead, steps);
 
-  if (text.platformNote) root.append(el('p', text.platformNote));
-  if (text.command) {
-    const pre = el('pre', text.command);
-    pre.tabIndex = 0;
-    pre.setAttribute('aria-label', 'Command to start Chrome on the Intel graphics chip');
-    const row = el('div');
-    row.className = 'aw-gh-row';
-    row.style.margin = '0 0 12px';
-    row.append(copyButton('Copy command', text.command, 'copy-command'));
-    root.append(pre, row);
-  }
-
-  const row = el('div');
-  row.className = 'aw-gh-row';
+  // Primary actions sit directly after the steps and before long platform notes/commands so
+  // guide, test triangle, and retry remain visible above the fold at 1280x800 and 390x844 (#5333).
+  const actions = el('div');
+  actions.className = 'aw-gh-row aw-gh-actions';
   const guide = el('a', 'Open the full guide');
   guide.className = 'aw-gh-btn';
   guide.dataset.primary = '';
@@ -264,7 +269,7 @@ export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuH
     if (opts.onRetry) opts.onRetry();
     else globalThis.location?.reload();
   });
-  row.append(
+  actions.append(
     guide,
     sample,
     retry,
@@ -274,9 +279,23 @@ export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuH
       'copy-details',
     ),
   );
+  root.append(title, body, lead, steps, actions);
+
+  if (text.platformNote) root.append(el('p', text.platformNote));
+  if (text.command) {
+    const pre = el('pre', text.command);
+    pre.tabIndex = 0;
+    pre.setAttribute('aria-label', 'Command to start Chrome on the Intel graphics chip');
+    const cmdRow = el('div');
+    cmdRow.className = 'aw-gh-row';
+    cmdRow.style.margin = '0 0 10px';
+    cmdRow.append(copyButton('Copy command', text.command, 'copy-command'));
+    root.append(pre, cmdRow);
+  }
+
   const detail = el('p', `What the browser said: ${opts.reason}`);
   detail.className = 'aw-gh-detail';
-  root.append(row, detail);
+  root.append(detail);
 
   // A manual popover: the browser's top layer puts it above the whole page, while sibling chrome
   // yields cleanly behind it and Tab stays inside the alertdialog until retry or reload.

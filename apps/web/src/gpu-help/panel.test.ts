@@ -179,14 +179,46 @@ function makeFakeDoc(): FakeDoc {
   return doc;
 }
 
-describe('GPU_HELP_CSS (#5331)', () => {
-  it('hides competing HUD chrome and keeps styles hygiene-clean', () => {
+describe('GPU_HELP_CSS (#5331, #5332, #5333)', () => {
+  it('hides competing HUD chrome, preserves unwrapped command lines, keeps sticky actions, and keeps styles hygiene-clean', () => {
     expect(GPU_HELP_CSS).toContain(`body:has(#${GPU_HELP_ID}) #arcward-ui`);
     expect(GPU_HELP_CSS).toContain(`body:has(#${GPU_HELP_ID}) .aw-first-light`);
     expect(GPU_HELP_CSS).toContain(`body:has(#${GPU_HELP_ID}) .aw-p-telemetry-notice`);
     expect(GPU_HELP_CSS).toContain(`body:has(#${GPU_HELP_ID}) #boot-message`);
+    const preRule = GPU_HELP_CSS.match(/#aw-gpu-help pre \{[^}]+\}/)?.[0] ?? '';
+    expect(preRule).toContain('white-space: pre;');
+    expect(preRule).toContain('overflow-x: auto;');
+    expect(preRule).not.toContain('pre-wrap');
+    expect(preRule).not.toContain('overflow-wrap: anywhere');
+    expect(GPU_HELP_CSS).toContain('@media (max-width: 480px), (max-height: 700px)');
+    expect(GPU_HELP_CSS).toContain(`#${GPU_HELP_ID} pre { font-size: 12px;`);
+    expect(GPU_HELP_CSS).toContain(`#${GPU_HELP_ID} .aw-gh-actions`);
+    expect(GPU_HELP_CSS).toContain('position: sticky;');
+    expect(GPU_HELP_CSS).toContain(`#${GPU_HELP_ID} .aw-gh-actions { background: Canvas; }`);
     expect(GPU_HELP_CSS).not.toContain('!important');
     expect(GPU_HELP_CSS).not.toContain('.aw-ui[hidden]');
+  });
+});
+
+describe('showGpuHelpPanel action hierarchy (#5333)', () => {
+  it('places primary action row right after steps and before platform note, shell command, and detail', () => {
+    const doc = makeFakeDoc();
+    const panel = showGpuHelpPanel(doc as unknown as Document, {
+      reason: 'no WebGPU adapter',
+      category: 'no-adapter',
+      platform: 'linux',
+      userAgent: 'Linux x86_64',
+    });
+    const el = panel?.element as unknown as FakeNode;
+    const actionsIdx = el.children.findIndex((c) => c.className.includes('aw-gh-actions'));
+    const stepsIdx = el.children.findIndex((c) => c.tagName === 'OL');
+    const preIdx = el.children.findIndex((c) => c.tagName === 'PRE');
+    const detailIdx = el.children.findIndex((c) => c.className.includes('aw-gh-detail'));
+    expect(stepsIdx).toBeGreaterThan(-1);
+    expect(actionsIdx).toBe(stepsIdx + 1);
+    expect(preIdx).toBeGreaterThan(actionsIdx);
+    expect(detailIdx).toBeGreaterThan(preIdx);
+    panel?.remove();
   });
 });
 

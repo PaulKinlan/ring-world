@@ -2,6 +2,7 @@
 // reports that it could not get an adapter (#4834).
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import { type App, startApp, type WorkerFactory } from '../app.ts';
 import { GPU_HELP_ID, showGpuHelpPanel } from './panel.ts';
 import { GPU_HELP_PAGE, GPU_HELP_TITLE, LINUX_FLATPAK_COMMAND } from './text.ts';
@@ -274,6 +275,77 @@ describe('showGpuHelpPanel', () => {
         userAgent: 'Android',
       }),
     ).toBeNull();
+  });
+
+  it('keeps primary actions above the fold and prevents mid-flag command wrapping at 1280x800, 390x844, 390x664, and 844x390 (#5332, #5333)', async () => {
+    let panel: ReturnType<typeof showGpuHelpPanel> = null;
+    try {
+      for (const [vw, vh] of [
+        [1280, 800],
+        [390, 844],
+        [390, 664],
+        [844, 390],
+      ] as const) {
+        await page.viewport(vw, vh);
+        panel = showGpuHelpPanel(document, {
+          reason: 'no WebGPU adapter',
+          category: 'no-adapter',
+          platform: 'linux',
+          userAgent: LINUX_UA,
+        });
+        const el = panel?.element as HTMLElement;
+        const cardRect = el.getBoundingClientRect();
+        expect(cardRect.left, `${vw}x${vh} card left`).toBeGreaterThanOrEqual(0);
+        expect(cardRect.right, `${vw}x${vh} card right`).toBeLessThanOrEqual(window.innerWidth);
+        expect(cardRect.top, `${vw}x${vh} card top`).toBeGreaterThanOrEqual(0);
+        expect(cardRect.bottom, `${vw}x${vh} card bottom`).toBeLessThanOrEqual(window.innerHeight);
+        expect(document.documentElement.scrollWidth, `${vw}x${vh} doc width`).toBeLessThanOrEqual(
+          window.innerWidth,
+        );
+
+        const actionEls = Array.from(el.querySelectorAll<HTMLElement>('.aw-gh-actions > *'));
+        expect(actionEls.length).toBe(4);
+        for (const action of actionEls) {
+          const r = action.getBoundingClientRect();
+          expect(r.height, `${vw}x${vh} ${action.textContent} height`).toBeGreaterThanOrEqual(44);
+          expect(r.top, `${vw}x${vh} ${action.textContent} top`).toBeGreaterThanOrEqual(0);
+          expect(r.bottom, `${vw}x${vh} ${action.textContent} above fold`).toBeLessThanOrEqual(
+            window.innerHeight,
+          );
+          expect(r.left, `${vw}x${vh} ${action.textContent} left`).toBeGreaterThanOrEqual(0);
+          expect(r.right, `${vw}x${vh} ${action.textContent} right`).toBeLessThanOrEqual(
+            window.innerWidth,
+          );
+        }
+
+        if (vw === 1280 && vh === 800) {
+          const detailRect = (
+            el.querySelector('.aw-gh-detail') as HTMLElement
+          ).getBoundingClientRect();
+          expect(detailRect.bottom).toBeLessThanOrEqual(window.innerHeight);
+        }
+
+        const pre = el.querySelector('pre') as HTMLPreElement;
+        const preStyle = getComputedStyle(pre);
+        expect(preStyle.whiteSpace).toBe('pre');
+        expect(preStyle.overflowX).toBe('auto');
+        expect(pre.getBoundingClientRect().width).toBeLessThanOrEqual(cardRect.width);
+        const textNode = pre.firstChild as Text;
+        let offset = 0;
+        for (const line of LINUX_FLATPAK_COMMAND.split('\n')) {
+          const range = document.createRange();
+          range.setStart(textNode, offset);
+          range.setEnd(textNode, offset + line.length);
+          expect(range.getClientRects().length, `${vw}x${vh} line "${line}"`).toBe(1);
+          offset += line.length + 1;
+        }
+        panel?.remove();
+        panel = null;
+      }
+    } finally {
+      panel?.remove();
+      await page.viewport(1280, 720);
+    }
   });
 });
 
