@@ -9,9 +9,14 @@ import {
   type RingPos,
   TILE_BASE_M,
 } from '@arcward/core';
-import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import type { RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
-import { evalHeightNormalised, ringV1HeightAt } from './layers.ts';
+import {
+  computeRimBounds,
+  createRingSweepSampler,
+  createSweepProbeCache,
+  type RingSweepSampler,
+} from './ground-sweep-cache.ts';
 
 const MIN_GRAD_EPS_M = 0.05;
 const CONTACT_EPS_M = 1e-5;
@@ -480,45 +485,6 @@ function resolvePenetration(
   );
 }
 
-function computeRimBounds(
-  origin: RingPos,
-  destU: number,
-  du: number,
-  uLimit: number,
-): { blocked?: CapsuleHit; tMax: number; rimNormal?: readonly [number, number, number] } {
-  if (origin.u > uLimit && du >= 0) {
-    return {
-      blocked: {
-        pos: { ts0: origin.ts0, s: origin.s, u: uLimit, h: origin.h },
-        hitNormal: [0, -1, 0],
-      },
-      tMax: 0,
-    };
-  }
-  if (origin.u < -uLimit && du <= 0) {
-    return {
-      blocked: {
-        pos: { ts0: origin.ts0, s: origin.s, u: -uLimit, h: origin.h },
-        hitNormal: [0, 1, 0],
-      },
-      tMax: 0,
-    };
-  }
-  if (destU > uLimit && du > 0) {
-    return {
-      tMax: Math.max(0, (uLimit - origin.u) / du),
-      rimNormal: [0, -1, 0],
-    };
-  }
-  if (destU < -uLimit && du < 0) {
-    return {
-      tMax: Math.max(0, (-uLimit - origin.u) / du),
-      rimNormal: [0, 1, 0],
-    };
-  }
-  return { tMax: 1 };
-}
-
 /**
  * Build a `Ground` service backed by explicit height samplers (used by `groundFor` and unit tests).
  */
@@ -528,10 +494,28 @@ export function groundFromHeight(
   sampleWrappedHeight: HeightSampler,
   sampleNormalisedHeight: HeightSampler = sampleWrappedHeight,
 ): Ground {
+  return groundFromHeightImpl(
+    circumferenceM,
+    halfWidthM,
+    sampleWrappedHeight,
+    sampleNormalisedHeight,
+  );
+}
+
+function groundFromHeightImpl(
+  circumferenceM: number,
+  halfWidthM: number,
+  sampleWrappedHeight: HeightSampler,
+  sampleNormalisedHeight: HeightSampler = sampleWrappedHeight,
+  sweepSampler?: RingSweepSampler,
+): Ground {
   const resolvedWrapped: HeightSampler =
     typeof sampleWrappedHeight === 'function' ? sampleWrappedHeight : () => 0;
   const resolvedNormalised: HeightSampler =
     typeof sampleNormalisedHeight === 'function' ? sampleNormalisedHeight : resolvedWrapped;
+  const probeCache = createSweepProbeCache(resolvedNormalised, resolvedWrapped);
+  const cachedNorm = probeCache.cachedNormalised;
+  const cachedWrap = probeCache.cachedWrapped;
   const validDims =
     Number.isFinite(circumferenceM) &&
     circumferenceM > 0 &&
@@ -597,156 +581,140 @@ export function groundFromHeight(
           fwdU = hu / hUnit;
         }
       }
-      sampleSurface(
-        resolvedNormalised,
-        resolvedWrapped,
-        f.ts0,
-        f.s,
-        f.u,
-        f.h,
-        r,
-        fwdS,
-        fwdU,
-        sample,
-      );
-      const dot0 = ds * sample.ns + du * sample.nu + dh * sample.nh;
+      probeCache.beginSweep();
+      sweepSampler?.beginSweep(f, ds, du, r);
+      try {
+        sampleSurface(cachedNorm, cachedWrap, f.ts0, f.s, f.u, f.h, r, fwdS, fwdU, sample);
+        const dot0 = ds * sample.ns + du * sample.nu + dh * sample.nh;
 
-      if (dist === 0) {
-        if (sample.clearance < -CONTACT_EPS_M) {
-          const resolved = resolvePenetration(f, sample, circumferenceM, uLimit);
-          return isFinitePos(resolved)
-            ? { pos: resolved, hitNormal: [sample.ns, sample.nu, sample.nh] }
-            : { pos: f };
-        }
-        return { pos: f };
-      }
-
-      let start = f;
-      let target = tPos;
-      // Resolve initial penetration before searching for a new contact so underground or
-      // lip-skimming sweeps never stall at t = 0 with a negative initial clearance.
-      if (sample.clearance < -EMBED_EPS_M) {
-        const lifted = resolvePenetration(f, sample, circumferenceM, uLimit);
-        if (!isFinitePos(lifted)) {
+        if (dist === 0) {
+          if (sample.clearance < -CONTACT_EPS_M) {
+            const resolved = resolvePenetration(f, sample, circumferenceM, uLimit);
+            return isFinitePos(resolved)
+              ? { pos: resolved, hitNormal: [sample.ns, sample.nu, sample.nh] }
+              : { pos: f };
+          }
           return { pos: f };
         }
-        if (dot0 <= 0) {
+
+        let start = f;
+        let target = tPos;
+        // Resolve initial penetration before searching for a new contact so underground or
+        // lip-skimming sweeps never stall at t = 0 with a negative initial clearance.
+        if (sample.clearance < -EMBED_EPS_M) {
+          const lifted = resolvePenetration(f, sample, circumferenceM, uLimit);
+          if (!isFinitePos(lifted)) {
+            return { pos: f };
+          }
+          if (dot0 <= 0) {
+            return {
+              pos: lifted,
+              hitNormal: [sample.ns, sample.nu, sample.nh],
+            };
+          }
+          start = lifted;
+          target = normalisePos(
+            { ts0: lifted.ts0, s: lifted.s + ds, u: lifted.u + du, h: lifted.h + dh },
+            circumferenceM,
+          );
+        } else if (sample.clearance <= CONTACT_EPS_M && dot0 < -1e-6) {
+          // Resting on the surface and pushing straight into it: block immediately.
           return {
-            pos: lifted,
+            pos: f,
             hitNormal: [sample.ns, sample.nu, sample.nh],
           };
-        }
-        start = lifted;
-        target = normalisePos(
-          { ts0: lifted.ts0, s: lifted.s + ds, u: lifted.u + du, h: lifted.h + dh },
-          circumferenceM,
-        );
-      } else if (sample.clearance <= CONTACT_EPS_M && dot0 < -1e-6) {
-        // Resting on the surface and pushing straight into it: block immediately.
-        return {
-          pos: f,
-          hitNormal: [sample.ns, sample.nu, sample.nh],
-        };
-      } else if (sample.clearance < -CONTACT_EPS_M) {
-        // Grazing negative clearance (-EMBED_EPS_M <= clearance < -CONTACT_EPS_M) moving
-        // tangentially/outward: nudge start out to zero clearance so bisection stays well-bracketed.
-        const nudged = resolvePenetration(f, sample, circumferenceM, uLimit);
-        if (!isFinitePos(nudged)) {
-          return { pos: f };
-        }
-        start = nudged;
-        target = normalisePos(
-          { ts0: start.ts0, s: start.s + ds, u: start.u + du, h: start.h + dh },
-          circumferenceM,
-        );
-      }
-
-      // If penetration recovery shifted `start.u` laterally, recompute rim-wall clamping
-      // against the shifted sweep so the capsule can never overshoot ±uLimit (#641).
-      if (start !== f) {
-        if (!isFinitePos(target)) {
-          return { pos: start };
-        }
-        const shiftedRim = computeRimBounds(start, start.u + du, du, uLimit);
-        if (shiftedRim.blocked) return shiftedRim.blocked;
-        tMax = shiftedRim.tMax;
-        rimNormal = shiftedRim.rimNormal;
-      }
-      if (tMax === 0 && rimNormal) {
-        return { pos: start, hitNormal: rimNormal };
-      }
-
-      // Step along [0, tMax] fine enough not to tunnel through slopes or local bumps.
-      const stepLen = Math.max(0.1, r * 0.5);
-      const travel = dist * tMax;
-      const steps = Number.isFinite(travel)
-        ? Math.max(1, Math.min(256, Math.ceil(travel / stepLen)))
-        : 256;
-      let tPrev = 0;
-
-      for (let i = 1; i <= steps; i++) {
-        const ti = (tMax * i) / steps;
-        const p = posAtFraction(start, ds, du, dh, ti, tilesAround0);
-        sampleSurface(
-          resolvedNormalised,
-          resolvedWrapped,
-          p.ts0,
-          p.s,
-          p.u,
-          p.h,
-          r,
-          fwdS,
-          fwdU,
-          sample,
-        );
-        if (sample.clearance < -CONTACT_EPS_M) {
-          // Refine first contact inside [tPrev, ti] by bisection, keeping the normal from the
-          // penetrating (`hi`) side so discontinuous vertical steps report their wall normal.
-          let hitNs = sample.ns;
-          let hitNu = sample.nu;
-          let hitNh = sample.nh;
-          let lo = tPrev;
-          let hi = ti;
-          for (let b = 0; b < BISECT_ITERS; b++) {
-            const mid = (lo + hi) * 0.5;
-            const pm = posAtFraction(start, ds, du, dh, mid, tilesAround0);
-            sampleSurface(
-              resolvedNormalised,
-              resolvedWrapped,
-              pm.ts0,
-              pm.s,
-              pm.u,
-              pm.h,
-              r,
-              fwdS,
-              fwdU,
-              sample,
-            );
-            if (sample.clearance >= -1e-9) {
-              lo = mid;
-            } else {
-              hi = mid;
-              hitNs = sample.ns;
-              hitNu = sample.nu;
-              hitNh = sample.nh;
-            }
+        } else if (sample.clearance < -CONTACT_EPS_M) {
+          // Grazing negative clearance (-EMBED_EPS_M <= clearance < -CONTACT_EPS_M) moving
+          // tangentially/outward: nudge start out to zero clearance so bisection stays well-bracketed.
+          const nudged = resolvePenetration(f, sample, circumferenceM, uLimit);
+          if (!isFinitePos(nudged)) {
+            return { pos: f };
           }
-          const hitPos = posAtFraction(start, ds, du, dh, lo, tilesAround0);
+          start = nudged;
+          target = normalisePos(
+            { ts0: start.ts0, s: start.s + ds, u: start.u + du, h: start.h + dh },
+            circumferenceM,
+          );
+        }
+
+        // If penetration recovery shifted `start.u` laterally, recompute rim-wall clamping
+        // against the shifted sweep so the capsule can never overshoot ±uLimit (#641).
+        if (start !== f) {
+          if (!isFinitePos(target)) {
+            return { pos: start };
+          }
+          const shiftedRim = computeRimBounds(start, start.u + du, du, uLimit);
+          if (shiftedRim.blocked) return shiftedRim.blocked;
+          tMax = shiftedRim.tMax;
+          rimNormal = shiftedRim.rimNormal;
+        }
+        if (tMax === 0 && rimNormal) {
+          return { pos: start, hitNormal: rimNormal };
+        }
+
+        // Step along [0, tMax] fine enough not to tunnel through slopes or local bumps.
+        const stepLen = Math.max(0.1, r * 0.5);
+        const travel = dist * tMax;
+        const steps = Number.isFinite(travel)
+          ? Math.max(1, Math.min(256, Math.ceil(travel / stepLen)))
+          : 256;
+        let tPrev = 0;
+
+        for (let i = 1; i <= steps; i++) {
+          const ti = (tMax * i) / steps;
+          const p = posAtFraction(start, ds, du, dh, ti, tilesAround0);
+          sampleSurface(cachedNorm, cachedWrap, p.ts0, p.s, p.u, p.h, r, fwdS, fwdU, sample);
+          if (sample.clearance < -CONTACT_EPS_M) {
+            // Refine first contact inside [tPrev, ti] by bisection, keeping the normal from the
+            // penetrating (`hi`) side so discontinuous vertical steps report their wall normal.
+            let hitNs = sample.ns;
+            let hitNu = sample.nu;
+            let hitNh = sample.nh;
+            let lo = tPrev;
+            let hi = ti;
+            for (let b = 0; b < BISECT_ITERS; b++) {
+              const mid = (lo + hi) * 0.5;
+              const pm = posAtFraction(start, ds, du, dh, mid, tilesAround0);
+              sampleSurface(
+                cachedNorm,
+                cachedWrap,
+                pm.ts0,
+                pm.s,
+                pm.u,
+                pm.h,
+                r,
+                fwdS,
+                fwdU,
+                sample,
+              );
+              if (sample.clearance >= -1e-9) {
+                lo = mid;
+              } else {
+                hi = mid;
+                hitNs = sample.ns;
+                hitNu = sample.nu;
+                hitNh = sample.nh;
+              }
+            }
+            const hitPos = posAtFraction(start, ds, du, dh, lo, tilesAround0);
+            return {
+              pos: hitPos,
+              hitNormal: [hitNs, hitNu, hitNh],
+            };
+          }
+          tPrev = ti;
+        }
+
+        if (rimNormal) {
           return {
-            pos: hitPos,
-            hitNormal: [hitNs, hitNu, hitNh],
+            pos: posAtFraction(start, ds, du, dh, tMax, tilesAround0),
+            hitNormal: rimNormal,
           };
         }
-        tPrev = ti;
+        return { pos: target };
+      } finally {
+        sweepSampler?.endSweep();
       }
-
-      if (rimNormal) {
-        return {
-          pos: posAtFraction(start, ds, du, dh, tMax, tilesAround0),
-          hitNormal: rimNormal,
-        };
-      }
-      return { pos: target };
     },
   };
 }
@@ -763,11 +731,13 @@ export function ringV1GroundFor(ctx: RingContext): Ground {
   ) {
     return groundFromHeight(0, 0, () => 0);
   }
-  return groundFromHeight(
+  const sampler = createRingSweepSampler(ctx);
+  return groundFromHeightImpl(
     ctx.spec.circumferenceM,
     ctx.halfWidthM,
-    (ts0, s, u) => ringV1HeightAt(ctx, ts0, s, u),
-    (ts0, s, u) => evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES),
+    sampler.sampleWrapped,
+    sampler.sampleNormalised,
+    sampler,
   );
 }
 
