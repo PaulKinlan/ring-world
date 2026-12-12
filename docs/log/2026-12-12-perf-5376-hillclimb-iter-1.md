@@ -38,4 +38,9 @@ Same workload across seam-straddling `64 m` boundaries (`ts0 = 10` vs `11`, chec
 - [packages/worldgen/src/water/carve/point-cache.test.ts](../../packages/worldgen/src/water/carve/point-cache.test.ts) (`158` LOC `<= 600`)
 - [packages/worldgen/src/water/carve/valley.ts](../../packages/worldgen/src/water/carve/valley.ts) (`998` LOC, down from `1009` god-file cap)
 - Targeted `@arcward/worldgen` checks (`src/water/carve/` + `src/terrain/`): `tsc --noEmit`, `biome check .` (`606` files), `16/16` Vitest files / `76/76` tests in `6.36 s` (`point-cache.test.ts` `3/3` in `100 ms`; `wasm-scalar.test.ts` `sweepCapsule` `0.331 ms -> 0.228 ms`), `20/20` repo checks passed.
-- Part-1 off-GPU and Part-2 `[chromium-slot]` strict checks recorded on the PR commits.
+- Part-1 off-GPU check (`0ad883576`): `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `70 s` (`20/20` repo checks, `14/14` uncached Turbo tasks, `bundle-budget: passed`).
+- Real Chromium `water/carve/perf.browser.test.ts` (`1/1` in `292 ms`, `runner 1.00`):
+  - `small`: `waterAt = 0.511 µs` (`budget 2 µs`), `carved L0 tile = 0.612 ms` (`budget 4 ms`), `prep = 17.0 ms`
+  - `bishop`: `waterAt = 0.466 µs` (`budget 2 µs`), `carved L0 tile = 0.527 ms` (`budget 4 ms`), `prep = 4.0 ms`
+  - `great`: `waterAt = 0.537 µs` (`budget 2 µs`), `carved L0 tile = 0.487 ms` (`budget 4 ms`), `prep = 3.0 ms`
+- Final Part-2 `[chromium-slot]` full uncached `pnpm check --strict` receipt recorded on the PR head before Ready.
