@@ -30,6 +30,54 @@ interface ChunkSize {
 
 const ASSET_ATTR_RE =
   /<(?:script|link)\b[^>]*(?:src|href)="\/?(?:\.\/)?(assets\/[^"?#]+\.(?:js|mjs|css|wasm))"/gi;
+const JS_CHUNK_REF_RE = /["'`](?:\.?\/|\/?assets\/)([A-Za-z0-9._-]+\.(?:m?js))["'`]/g;
+const ONBOARDING_BOOT_CHUNK_RE = /^onboarding-boot-.*\.(?:m?js)$/;
+
+function collectActiveOnboardingBootChunks(
+  assetsDir: string,
+  initialJsChunks: readonly string[],
+): string[] {
+  const visited = new Set<string>();
+  let frontier: string[] = [];
+  const activeOb = new Set<string>();
+
+  for (const name of initialJsChunks) {
+    if (ONBOARDING_BOOT_CHUNK_RE.test(name)) activeOb.add(name);
+    if (!visited.has(name)) {
+      visited.add(name);
+      frontier.push(name);
+    }
+  }
+
+  // Breadth-first by hop depth from index.html so active onboarding-boot-*.js is resolved
+  // without scanning leaf worldgen/pass chunks or picking up stale leftover dist/assets (#5527).
+  while (frontier.length > 0 && activeOb.size === 0) {
+    const nextFrontier: string[] = [];
+    for (const chunkName of frontier) {
+      const fullPath = join(assetsDir, chunkName);
+      if (!existsSync(fullPath)) continue;
+      const src = readFileSync(fullPath, 'utf8');
+      for (const match of src.matchAll(JS_CHUNK_REF_RE)) {
+        const dep = match[1];
+        if (!dep) continue;
+        if (!existsSync(join(assetsDir, dep))) continue;
+        if (ONBOARDING_BOOT_CHUNK_RE.test(dep)) activeOb.add(dep);
+        if (!visited.has(dep)) {
+          visited.add(dep);
+          nextFrontier.push(dep);
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  if (activeOb.size > 0) return [...activeOb].sort();
+
+  const onDisk = readdirSync(assetsDir)
+    .filter((f) => ONBOARDING_BOOT_CHUNK_RE.test(f))
+    .sort();
+  return onDisk.length === 1 ? onDisk : [];
+}
 
 function formatTopChunks(chunks: readonly ChunkSize[]): string {
   return [...chunks]
@@ -84,10 +132,13 @@ export function checkBundleBudget(root: string, options: BundleBudgetOptions = {
 
   const assetsDir = join(distDir, 'assets');
   if (existsSync(assetsDir)) {
-    const obChunks = readdirSync(assetsDir)
-      .filter((f) => f.startsWith('onboarding-boot-') && f.endsWith('.js'))
-      .sort()
-      .map((f) => ({ name: f, gz: gzipSync(readFileSync(join(assetsDir, f))).length }));
+    const initialJsChunks = [...seenAssets]
+      .filter((rel) => rel.endsWith('.js') || rel.endsWith('.mjs'))
+      .map((rel) => rel.replace(/^assets\//, ''));
+    const obChunks = collectActiveOnboardingBootChunks(assetsDir, initialJsChunks).map((f) => ({
+      name: f,
+      gz: gzipSync(readFileSync(join(assetsDir, f))).length,
+    }));
 
     const obTotalGz = obChunks.reduce((sum, c) => sum + c.gz, 0);
     if (obTotalGz > budgets.onboardingBootGz) {
