@@ -7,6 +7,8 @@ const SHADOW_BASE_OFFSET: u32 = 512u;
 struct ShadowDrawParams {
   // x: wrapped wind time (s), y: wind amplitude multiplier, z: ring radius (m), w: camera height (m)
   windAndRing: vec4<f32>,
+  // x: seasonal leaf retention (0 bare .. 1 full; neutral 1.0), yzw: reserved (#5208)
+  season: vec4<f32>,
 };
 
 struct VisibleShadowTree {
@@ -16,7 +18,7 @@ struct VisibleShadowTree {
 };
 
 struct ShadowDrawBucket {
-  // x: bucketIndex (cascade * 64 + variantSlot)
+  // x: bucketIndex (cascade * 64 + variantSlot), y: isDeciduous (0 evergreen, 1 deciduous), z: variantSlot, w: reserved
   ids: vec4<u32>,
   // x: heightM, y: radiusM, zw: reserved
   dims: vec4<f32>,
@@ -40,9 +42,24 @@ fn vsShadow(in: VIn, @builtin(instance_index) instIdx: u32) -> @builtin(position
   let inst = visibleInstances[base + instIdx];
   let scale = inst.posScale.w;
 
+  // Seasonal leaf thinning for deciduous shadow casters (#5208): bare trees collapse leaf lobes
+  // off-screen so only trunks/branches cast shadows; partial leaf fall narrows leaf crown shadows
+  // while keeping depth-only (fragment: undefined) 2x Metal 3 shadow rasterization.
+  var modelX = in.position.x;
+  var modelZ = in.position.z;
+  let seasonLeaf = drawParams.season.x;
+  if (seasonLeaf < 0.999 && bucket.ids.y != 0u && in.attrs.x > 0.5) {
+    if (seasonLeaf <= 0.05) {
+      return vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    let crownScale = mix(0.42, 1.0, sqrt(max(seasonLeaf, 0.0)));
+    modelX *= crownScale;
+    modelZ *= crownScale;
+  }
+
   // Matches trees.wgsl orientation-preserving Y-up -> ring Z-up mapping and precomputed yaw.
-  let hx = in.position.x * scale;
-  let hy = -in.position.z * scale;
+  let hx = modelX * scale;
+  let hy = -modelZ * scale;
   let lh = in.position.y * scale;
   let cy = inst.yawAndSway.x;
   let sy = inst.yawAndSway.y;

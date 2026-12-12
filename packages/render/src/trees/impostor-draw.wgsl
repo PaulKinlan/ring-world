@@ -32,6 +32,18 @@ struct TreeParams {
   wind: vec4<f32>,
 };
 
+struct SpeciesColor {
+  bark: vec4<f32>,
+  leafA: vec4<f32>,
+  leafB: vec4<f32>,
+  // rgb: autumn colour (linear RGB), a: 1.0 deciduous / 0.0 evergreen
+  autumn: vec4<f32>,
+};
+
+struct SpeciesPalette {
+  entries: array<SpeciesColor, 64>,
+};
+
 struct VisibleTree {
   posScale: vec4<f32>,
   yawTintFadePhase: vec4<f32>,
@@ -50,6 +62,7 @@ struct DrawBucket {
 @group(0) @binding(5) var normalDepthAtlas: texture_2d_array<f32>;
 @group(0) @binding(6) var linearSampler: sampler;
 @group(0) @binding(7) var<storage, read> visibleAux: array<vec4<f32>>;
+@group(0) @binding(8) var<uniform> palette: SpeciesPalette;
 
 @group(1) @binding(0) var<uniform> bucket: DrawBucket;
 
@@ -62,6 +75,7 @@ struct VOut {
   @location(2) @interpolate(flat) atlasParams: vec4<f32>,
   // x: distCalm (0..0.22), y: backScatter
   @location(3) @interpolate(flat) lightParams: vec2<f32>,
+  @location(6) @interpolate(flat) instPhase: f32,
 };
 
 struct TreeImpGeom {
@@ -212,7 +226,42 @@ fn vs(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instIdx: u32
   out.rotTrig = g.rotTrig;
   out.atlasParams = vec4<f32>(g.atlasMeta.x, g.atlasMeta.y, g.atlasMeta.z, tintMod);
   out.lightParams = vec2<f32>(distCalm, backScatter);
+  out.instPhase = g.windMeta.x;
   return out;
+}
+
+// Separates canopy foliage from baked trunk/bark pixels without re-baking the impostor atlas (#5208).
+fn impostorLeafWeight(albedo: vec3<f32>, bark: vec3<f32>, leafMid: vec3<f32>, quadUv: vec2<f32>) -> f32 {
+  let aLen = max(length(albedo), 1e-4);
+  let bLen = max(length(bark), 1e-4);
+  let lLen = max(length(leafMid), 1e-4);
+  let dBark = length(albedo / aLen - bark / bLen);
+  let dLeaf = length(albedo / aLen - leafMid / lLen);
+  let colMask = smoothstep(-0.08, 0.10, dBark - dLeaf);
+  let trunkCore =
+    smoothstep(0.66, 0.78, quadUv.y) * (1.0 - smoothstep(0.06, 0.14, abs(quadUv.x - 0.5)));
+  return clamp(colMask * (1.0 - trunkCore), 0.0, 1.0);
+}
+
+// Stable billboard-UV-locked deciduous leaf thinning matching near-tree bare branches (zero TAA flicker).
+fn impostorSeasonKeep(
+  albedoRgb: vec3<f32>,
+  quadUv: vec2<f32>,
+  instPhase: f32,
+  colors: SpeciesColor,
+) -> bool {
+  let leaf = seasonLeaf();
+  if (leaf >= 0.999 || colors.autumn.a <= 0.5) {
+    return true;
+  }
+  let leafMid = 0.5 * (colors.leafA.rgb + colors.leafB.rgb);
+  let leafW = impostorLeafWeight(albedoRgb, colors.bark.rgb, leafMid, quadUv);
+  if (leafW <= 0.45) {
+    return true;
+  }
+  let keepFrac = mix(0.18, 1.0, leaf);
+  let cell = quadUv * 20.0 + vec2<f32>(instPhase * 5.3, instPhase * 3.7);
+  return treeLeafHash2(cell) < keepFrac;
 }
 
 fn shadeImpostorSample(
@@ -222,18 +271,55 @@ fn shadeImpostorSample(
   layer: i32,
 ) -> vec4<f32> {
   let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
+  let nLocal = tvec3(ndSample.rgb) * tf16(2.0) - tf16(1.0);
 
   // Undo linear filtering premultiplication against cleared transparent atlas border in tf16/tvec3 (#736).
   let safeA = max(tf16(albedoSample.a), tf16(0.45));
   let invSafeA = tf16(1.0) / safeA;
-  let albedo = clamp(tvec3(albedoSample.rgb) * invSafeA, tvec3(tf16(0.0)), tvec3(tf16(1.0))) * tf16(in.atlasParams.w);
+  var albedo = clamp(tvec3(albedoSample.rgb) * invSafeA, tvec3(tf16(0.0)), tvec3(tf16(1.0))) * tf16(in.atlasParams.w);
+
+  // Seasonal foliage turn, evergreen winter darkening, bare twig tint, and up-facing canopy snow (#5208).
+  // Skipped uniformly at neutral (leaf=1, turn=0, snow=0) for bit-exact neutral invariance.
+  if (frame.season.x < 0.999 || frame.season.y > 0.001 || frame.season.z > 0.001) {
+    let colors = palette.entries[min(bucket.ids.y, 63u)];
+    let isDeciduous = colors.autumn.a;
+    let leafMid = 0.5 * (colors.leafA.rgb + colors.leafB.rgb);
+    var albF = vec3<f32>(albedo);
+    let leafW = impostorLeafWeight(albF, colors.bark.rgb, leafMid, in.quadUv);
+    if (isDeciduous > 0.5) {
+      if (frame.season.y > 0.0 && leafW > 0.01) {
+        let lumaW = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let lumaRatio = clamp(dot(albF, lumaW) / max(dot(leafMid, lumaW), 1e-3), 0.4, 1.35);
+        let turned = seasonTurnTint(albF, colors.autumn.rgb * lumaRatio);
+        albF = mix(albF, turned, leafW);
+      }
+      let leaf = seasonLeaf();
+      if (leaf < 0.25 && leafW > 0.01) {
+        // Sparse remaining crown pixels on bare deciduous impostors read as dark winter twigs.
+        let bareT = (1.0 - smoothstep(0.0, 0.25, leaf)) * leafW;
+        albF = mix(albF, colors.bark.rgb * 0.9, bareT);
+      }
+    } else if (frame.season.x < 1.0 && leafW > 0.01) {
+      let winterDark = mix(1.0, 0.82, (1.0 - seasonLeaf()) * leafW);
+      albF *= winterDark;
+    }
+    if (frame.season.z > 0.0) {
+      let normalUp = clamp(f32(nLocal.z), 0.0, 1.0);
+      let snowCover = seasonSnowOnFlat(normalUp, 1.0 - normalUp);
+      if (snowCover > 0.0) {
+        let canopySnowW = snowCover * (0.85 * leafW + 0.35 * (1.0 - leafW));
+        albF = mix(albF, vec3<f32>(0.88, 0.91, 0.96), canopySnowW);
+      }
+    }
+    albedo = tvec3(albF);
+  }
+
   let rawLuma = dot(albedo, tvec3(tf16(0.2126), tf16(0.7152), tf16(0.0722)));
   let calmedAlbedo = mix(albedo, tvec3(rawLuma), tf16(in.lightParams.x));
   let brightTrim = mix(tf16(1.0), tf16(0.72), smoothstep(tf16(0.28), tf16(0.52), rawLuma));
   let shadedAlbedo = vec3<f32>(calmedAlbedo * brightTrim);
 
   // Apply yaw and ring-cylinder rotation in tf16/tvec3 using precomputed vertex trig (zero fragment trig).
-  let nLocal = tvec3(ndSample.rgb) * tf16(2.0) - tf16(1.0);
   let cy = tf16(in.rotTrig.x);
   let sy = tf16(in.rotTrig.y);
   let sinTheta = tf16(in.rotTrig.z);
@@ -279,6 +365,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Alpha-reject BEFORE fetching normalDepthAtlas to avoid wasted texture reads on empty margins.
   let albedoSample = textureSampleLevel(albedoAtlas, linearSampler, atlasUv, layer, 0.0);
   if (albedoSample.a < 0.45) {
+    discard;
+  }
+  if (!impostorSeasonKeep(
+    albedoSample.rgb / max(albedoSample.a, 0.45),
+    in.quadUv,
+    in.instPhase,
+    palette.entries[min(bucket.ids.y, 63u)],
+  )) {
     discard;
   }
   return shadeImpostorSample(in, albedoSample, atlasUv, layer);
