@@ -1,5 +1,5 @@
 // Real-DOM tests for the Upcoming panel (`web-upcoming-panel`, #4905).
-import type { MainToSim, RingPos } from '@arcward/core';
+import type { MainToSim, MigrationForecastResult, RingPos, SimToMain } from '@arcward/core';
 import { SIGNAL_CAIRNS_EVENT } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
@@ -64,6 +64,42 @@ function harness(ringClass = 'small', flags: readonly string[] = ['weather', 'ec
     document.querySelector<T>(`.aw-upcoming ${sel}`);
   const all = (sel: string) => [...document.querySelectorAll<HTMLElement>(`.aw-upcoming ${sel}`)];
   return { app, attach, state, sent, storage, q, all };
+}
+
+type ForecastReply = 'passing' | 'unavailable' | 'silent';
+
+/** A sim channel that answers `forecastMigrations` the way the worker does (#5053). */
+function fakeSim(reply: () => ForecastReply, sent: MainToSim[]) {
+  const listeners = new Set<(m: Extract<SimToMain, { type: 'migrationForecast' }>) => void>();
+  return {
+    listeners,
+    send(m: MainToSim) {
+      sent.push(m);
+      if (m.type !== 'forecastMigrations') return;
+      const mode = reply();
+      if (mode === 'silent') return;
+      const answer: MigrationForecastResult =
+        mode === 'unavailable'
+          ? { id: m.id, available: false, places: [] }
+          : {
+              id: m.id,
+              available: true,
+              places: m.places.map((p) => ({
+                id: p.id,
+                // Twenty game minutes from the harness clock (timeS 1000), for 15 minutes.
+                passings: [{ startS: 2_200, endS: 3_100, strength: 0.7, speciesId: 'l2-v0' }],
+              })),
+            };
+      // Answered later, on another task, like a real worker.
+      setTimeout(() => {
+        for (const fn of listeners) fn({ v: 1, type: 'migrationForecast', ...answer });
+      }, 5);
+    },
+    on(type: string, fn: (m: Extract<SimToMain, { type: 'migrationForecast' }>) => void) {
+      if (type === 'migrationForecast') listeners.add(fn);
+      return () => void listeners.delete(fn);
+    },
+  };
 }
 
 describe('Upcoming panel (?flags=ring-alerts)', () => {
@@ -209,5 +245,68 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     expect(getComputedStyle(c.element).display).toBe('none');
     c.stop();
     expect(document.querySelector('.aw-upcoming')).toBeNull();
+  });
+
+  it('asks the sim worker for migrations and lists them with the rest (#5053)', async () => {
+    const h = harness();
+    let mode: ForecastReply = 'passing';
+    const sim = fakeSim(() => mode, h.sent);
+    (h.app as { sim: unknown }).sim = sim;
+    const c = attachUpcoming(h.app, {
+      now: () => h.state.now,
+      storage: h.storage,
+      tickMs: 0,
+      rateSampleMs: 0,
+      forecastTimeoutMs: 50,
+      locale: 'en-GB',
+      timeZone: 'UTC',
+    });
+    cleanups.push(() => c.stop());
+    // No watched places: nothing to ask.
+    await c.refresh();
+    expect(h.sent.filter((m) => m.type === 'forecastMigrations')).toHaveLength(0);
+
+    h.q<HTMLButtonElement>('[data-action="watch-here"]')?.click();
+    await c.refresh();
+    const asks = h.sent.filter((m) => m.type === 'forecastMigrations');
+    expect(asks.length).toBeGreaterThan(0);
+    const ask = asks.at(-1);
+    if (ask?.type !== 'forecastMigrations') throw new Error('no request');
+    expect(ask.places.map((p) => p.id)).toEqual([c.watched[0]?.id]);
+    expect(ask.places[0]?.pos).toEqual({ ts0: 10, s: 5, u: 0, h: 101.65 });
+    expect(ask.fromS).toBe(1_000);
+    expect(ask.toS).toBeGreaterThan(ask.fromS);
+    expect(ask.maxPerPlace).toBe(2);
+    const texts = () => h.all('.aw-upcoming-text').map((el) => el.textContent ?? '');
+    expect(texts()).toContain('The migration reaches Spot 1');
+    const line = c.lines.find((l) => l.kind === 'migration');
+    expect(line?.when).toBe('in 20 min · 19:50');
+    expect(line?.ringWide).toBe(false);
+
+    // Ecology still warming up, or a worker that does not answer: the other lines stay.
+    mode = 'unavailable';
+    await c.refresh();
+    expect(texts()).not.toContain('The migration reaches Spot 1');
+    expect(texts()).toContain('First light at Spot 1');
+    mode = 'silent';
+    await c.refresh();
+    expect(texts()).not.toContain('The migration reaches Spot 1');
+    expect(texts()).toContain('First light at Spot 1');
+
+    // Stopping lets go of the worker channel.
+    c.stop();
+    expect(sim.listeners.size).toBe(0);
+  });
+
+  it('does not ask for migrations while ecology is off', async () => {
+    const h = harness('small', ['weather']);
+    const sim = fakeSim(() => 'passing', h.sent);
+    (h.app as { sim: unknown }).sim = sim;
+    const c = h.attach();
+    h.q<HTMLButtonElement>('[data-action="watch-here"]')?.click();
+    await c.refresh();
+    expect(h.sent.filter((m) => m.type === 'forecastMigrations')).toHaveLength(0);
+    expect(c.lines.some((l) => l.kind === 'migration')).toBe(false);
+    expect(sim.listeners.size).toBe(0);
   });
 });

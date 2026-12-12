@@ -48,10 +48,18 @@ stand"), kept in this browser. Once a minute each place is searched and the pane
 lines: the event under way or the next one per place and kind, with the time on the player's own
 clock and a "Set waypoint" button. A season turn is listed once for the whole ring.
 
-Two things are not there yet:
+Migrations are listed too where ecology is on (`?flags=ecology`, issue #5053). The ecology grid
+lives in the sim worker, so each refresh sends the worker `forecastMigrations` with the watched
+places and the same window, and searches the other kinds on the page while it waits. The worker
+answers `migrationForecast` from `upcomingEvents(..., ['migration'])` against its live grid, read
+at the game time the grid's step stands for (`getEcologyGridTimeS`). The reply carries the
+request's `id`, so an answer to an earlier refresh is dropped. If the grid is not built yet the
+answer says `available: false`; if no answer comes within 2 s the list is drawn without
+migrations. Either way the other lines are unchanged. Eight places over three days take about
+1.4 ms in the worker (`packages/sim/src/upcoming/forecast.test.ts`).
 
-- **Migrations.** The ecology grid lives in the sim worker and the panel runs on the page
-  (issue #5053).
+Not there yet:
+
 - **Times that hold between visits.** The game clock starts from the address's time of day on
   every load and can be paused, sped up and jumped, so a real time is only true while the page
   stays open. The list copes (it re-reads the clock each minute); notifications cannot. How a
