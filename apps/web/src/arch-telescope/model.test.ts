@@ -1,27 +1,34 @@
 // Tests for the arch telescope's sums (task web-arch-telescope, #4932).
 import { absS, type RingPos } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringKey } from '@arcward/ringspec';
 import {
   heightAt,
   ringContext,
   TELESCOPE_FINE_MAX_LEVEL,
   telescopeIndexAt,
   telescopePatch,
+  telescopeView,
 } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
-import { buildRing } from '../world.ts';
+import { buildRing, ringSpecFromName } from '../world.ts';
 import {
   clampTelescopeZoom,
   formatLocalTime,
   makeTelescopePin,
+  nearestTelescopeFeature,
   readTelescopeSighting,
   stepTelescopeZoom,
+  TELESCOPE_DEEPEST_ZOOM,
   TELESCOPE_MAX_ZOOM,
   TELESCOPE_MIN_ZOOM,
   telescopeFieldWidthM,
+  telescopeMaxZoom,
   telescopeReadoutLines,
   telescopeSighting,
   telescopeTravel,
 } from './model.ts';
+import { attachTelescopePatchWorker, type TelescopePatchWorkerResponse } from './patch-worker.ts';
 
 const { spec } = buildRing('amber-hollow', {});
 const ctx = ringContext(spec);
@@ -68,9 +75,22 @@ describe('telescope zoom', () => {
     expect(clampTelescopeZoom(1e6)).toBe(TELESCOPE_MAX_ZOOM);
     expect(clampTelescopeZoom(Number.NaN)).toBe(TELESCOPE_MIN_ZOOM);
     expect(stepTelescopeZoom(4, -3)).toBe(TELESCOPE_MIN_ZOOM);
-    expect(stepTelescopeZoom(4, 1)).toBeCloseTo(5);
+    expect(stepTelescopeZoom(4, 1)).toBeCloseTo(6);
+    expect(stepTelescopeZoom(4, 0.5)).toBeCloseTo(4 * Math.sqrt(1.5));
     expect(stepTelescopeZoom(stepTelescopeZoom(40, 2), -2)).toBeCloseTo(40);
     expect(stepTelescopeZoom(180, 5)).toBe(TELESCOPE_MAX_ZOOM);
+  });
+
+  it('zooms deep enough to see about a kilometre of the far side', () => {
+    const d = spec.radiusM * 1.5;
+    const max = telescopeMaxZoom(spec, d, 1.2);
+    expect(max).toBeGreaterThan(TELESCOPE_MAX_ZOOM);
+    expect(max).toBeLessThanOrEqual(TELESCOPE_DEEPEST_ZOOM);
+    const field = telescopeFieldWidthM(spec, d, max, 1.2);
+    expect(field).toBeGreaterThan(500);
+    expect(field).toBeLessThan(2_000);
+    expect(stepTelescopeZoom(max, 3, max)).toBe(max);
+    expect(telescopeMaxZoom(spec, Number.NaN, 1.2)).toBe(TELESCOPE_MAX_ZOOM);
   });
 
   it('sees a narrower piece of ground at higher zoom', () => {
@@ -184,5 +204,153 @@ describe('what the telescope shows is what you find there', () => {
       checked += 1;
     }
     expect(checked).toBe(10);
+  });
+
+  it('keeps wide-arch readTelescopeSighting sub-16 ms on small & bishop rings (#5193)', async () => {
+    for (const ringClass of ['small', 'bishop'] as const) {
+      const { spec: ringSpec } = ringSpecFromName('amber-hollow', { ringClass });
+      const wideEye: RingPos = { ts0: 10, s: 5, u: 0, h: 40 };
+      const sighting = telescopeSighting(ringSpec, wideEye, [0, 0.9]);
+      expect(sighting, `wide sighting on ${ringClass}`).not.toBeNull();
+      if (!sighting) continue;
+
+      const fieldM = telescopeFieldWidthM(ringSpec, sighting.distanceM, 12, 1.0);
+      expect(fieldM).toBeGreaterThan(40_000);
+
+      // Cold measurement: pre-build fresh RingContexts outside the timed block so we time only
+      // `readTelescopeSighting` (uncached sectorFeatures), not `ringContext()` allocation.
+      const coldContexts = [ringContext(ringSpec), ringContext(ringSpec), ringContext(ringSpec)];
+      let coldIdx = 0;
+      let first = readTelescopeSighting(
+        ringSpec,
+        ringContext(ringSpec),
+        wideEye,
+        sighting,
+        12_345,
+        fieldM,
+      );
+      const cold = await measureBudget(
+        () => {
+          const freshCtx = coldContexts[coldIdx++] ?? ringContext(ringSpec);
+          first = readTelescopeSighting(ringSpec, freshCtx, wideEye, sighting, 12_345, fieldM);
+        },
+        { warmups: 0, rounds: 3, forcePause: true },
+      );
+
+      // Warm steady-state cadence (reusing cached RingContext, 20 batched calls per round).
+      const warmCtx = ringContext(ringSpec);
+      readTelescopeSighting(ringSpec, warmCtx, wideEye, sighting, 12_345, fieldM);
+      const warmBatch = 20;
+      const warm = await measureBudget(
+        () => {
+          for (let i = 0; i < warmBatch; i++) {
+            readTelescopeSighting(ringSpec, warmCtx, wideEye, sighting, 12_345 + i, fieldM);
+          }
+        },
+        { warmups: 2, rounds: 6, forcePause: true },
+      );
+      const warmMsPerCall = warm.normalisedMs / warmBatch;
+
+      // Tight close-up zoom (fieldM <= 1 km) exercises the bounded <= 512 m walking probe too.
+      const closeContexts = [ringContext(ringSpec), ringContext(ringSpec), ringContext(ringSpec)];
+      let closeIdx = 0;
+      let closeFeat = nearestTelescopeFeature(ringSpec, warmCtx, sighting, 400);
+      const close = await measureBudget(
+        () => {
+          const freshCtx = closeContexts[closeIdx++] ?? ringContext(ringSpec);
+          closeFeat = nearestTelescopeFeature(ringSpec, freshCtx, sighting, 400);
+        },
+        { warmups: 0, rounds: 3, forcePause: true },
+      );
+
+      console.info(
+        `[arch-telescope #5193] ${ringClass} fieldM=${Math.round(fieldM)}m cold=${cold.normalisedMs.toFixed(2)}ms (raw=${cold.ms.toFixed(2)}ms, f=${cold.runnerFactor.toFixed(2)}) warm=${warmMsPerCall.toFixed(4)}ms close=${close.normalisedMs.toFixed(2)}ms feature=${first.feature?.name ?? 'none'}`,
+      );
+
+      expect(first.province.length).toBeGreaterThan(0);
+      if (first.feature) {
+        expect(first.feature.distanceM).toBeLessThanOrEqual(40_000 + 1e-3);
+      }
+      if (closeFeat) {
+        expect(closeFeat.distanceM).toBeLessThanOrEqual(40_000 + 1e-3);
+      }
+      // Steady-state readout stays well under 16 ms (measured ~0.004–0.02 ms), and even cold
+      // uncached lookups stay far below the old 1,216–1,816 ms UI freeze.
+      expect(cold.normalisedMs).toBeLessThan(250);
+      expect(warmMsPerCall).toBeLessThan(16);
+      expect(close.normalisedMs).toBeLessThan(250);
+    }
+  });
+
+  it('honours featureOverride and resolves nearestFeature off-thread inside patch-worker (#5193)', () => {
+    const { spec: smallSpec } = ringSpecFromName('amber-hollow', { ringClass: 'small' });
+    const smallCtx = ringContext(smallSpec);
+    const wideEye: RingPos = { ts0: 10, s: 5, u: 0, h: 40 };
+    const sighting = telescopeSighting(smallSpec, wideEye, [0, 0.9]);
+    if (!sighting) throw new Error('expected sighting');
+
+    // Explicit null override produces an immediate readout without searching features.
+    const pending = readTelescopeSighting(
+      smallSpec,
+      smallCtx,
+      wideEye,
+      sighting,
+      12_345,
+      300_000,
+      null,
+    );
+    expect(pending.feature).toBeNull();
+    expect(pending.province.length).toBeGreaterThan(0);
+
+    // Worker computes `feature` alongside `patch` in the single `patch` reply (0 extra messages).
+    const responses: TelescopePatchWorkerResponse[] = [];
+    const target = new EventTarget();
+    attachTelescopePatchWorker(
+      {
+        addEventListener: (t, fn) => target.addEventListener(t, fn as EventListener),
+        postMessage: (msg) => void responses.push(msg),
+      },
+      {
+        ringContext,
+        telescopeView,
+        nearestFeature: nearestTelescopeFeature,
+      },
+    );
+    const rk = ringKey(smallSpec);
+    target.dispatchEvent(
+      new MessageEvent('message', { data: { type: 'setRing', spec: smallSpec } }),
+    );
+    target.dispatchEvent(
+      new MessageEvent('message', {
+        data: {
+          type: 'generate',
+          reqId: 1,
+          ringKey: rk,
+          patchKey: `${rk}|0|0|0`,
+          centre: { ts0: sighting.pos.ts0, s: sighting.pos.s, u: sighting.pos.u },
+          widthM: 300_000,
+          timeS: 12_345,
+        },
+      }),
+    );
+    expect(responses).toHaveLength(1);
+    const reply = responses[0];
+    expect(reply?.type).toBe('patch');
+    if (reply?.type === 'patch') {
+      expect(reply.feature).not.toBeUndefined();
+      if (reply.feature) {
+        expect(reply.feature.distanceM).toBeLessThanOrEqual(40_000 + 1e-3);
+      }
+      const hydrated = readTelescopeSighting(
+        smallSpec,
+        smallCtx,
+        wideEye,
+        sighting,
+        12_345,
+        300_000,
+        reply.feature,
+      );
+      expect(hydrated.feature).toEqual(reply.feature);
+    }
   });
 });

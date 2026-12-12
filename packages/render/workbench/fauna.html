@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" href="data:," />
-    <title>Arcward · render-fauna workbench</title>
+    <title>Arcward · fauna turntable workbench</title>
     <style>
       #stats[hidden],
       #hud[hidden] {
@@ -14,7 +14,7 @@
       body {
         margin: 0;
         height: 100%;
-        background: #000;
+        background: #0b0f17;
         overflow: hidden;
         color: #eef3fb;
         font: 12px/1.35 ui-monospace, Menlo, monospace;
@@ -30,8 +30,8 @@
         left: 10px;
         margin: 0;
         padding: 9px 12px;
-        background: rgb(8 12 18 / 0.74);
-        border: 1px solid rgb(160 190 230 / 0.22);
+        background: rgb(8 12 18 / 0.8);
+        border: 1px solid rgb(160 190 230 / 0.24);
         border-radius: 8px;
         pointer-events: none;
         white-space: pre;
@@ -42,23 +42,28 @@
         right: 10px;
         display: flex;
         flex-wrap: wrap;
-        gap: 6px;
-        max-width: 560px;
-        justify-content: flex-end;
+        gap: 8px 10px;
+        align-items: center;
+        max-width: 620px;
+        padding: 8px 11px;
+        border: 1px solid rgb(160 190 230 / 0.28);
+        border-radius: 8px;
+        background: rgb(10 14 22 / 0.84);
       }
-      #hud button,
-      #hud select {
-        padding: 6px 9px;
-        border: 1px solid rgb(255 255 255 / 0.25);
-        border-radius: 6px;
-        background: rgb(10 14 22 / 0.8);
-        color: #eef3fb;
+      #hud label {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      #hud select,
+      #hud input {
         font: inherit;
-        cursor: pointer;
+        color: #eef3fb;
+        background: rgb(14 20 30 / 0.9);
       }
-      #hud button:hover,
-      #hud select:hover {
-        background: rgb(32 45 64 / 0.9);
+      #hud output {
+        min-width: 38px;
+        color: #b7d2f2;
       }
     </style>
   </head>
@@ -66,27 +71,99 @@
     <canvas></canvas>
     <pre id="stats">starting…</pre>
     <div id="hud">
-      <select id="sel-preset" title="Fauna herd density">
-        <option value="512">Migration (512)</option>
-        <option value="128">Small Herd (128)</option>
-        <option value="1024">Density Stress (1024)</option>
-        <option value="30">Close Showcase (30)</option>
-      </select>
-      <select id="sel-time" title="Time of day">
-        <option value="0.28">First Light (0.28)</option>
-        <option value="0.36" selected>Morning (0.36)</option>
-        <option value="0.50">Noon (0.50)</option>
-        <option value="0.73">Long Dusk (0.73)</option>
-      </select>
-      <select id="sel-dist" title="Draw distance">
-        <option value="150">150 m</option>
-        <option value="420" selected>420 m</option>
-        <option value="650">650 m</option>
-      </select>
-      <button id="btn-quality" type="button">Quality: low</button>
-      <button id="btn-motion" type="button">Motion: animated</button>
-      <button id="btn-orbit" type="button">Orbit: on</button>
+      <label>
+        Species
+        <select id="sel-plan">
+          <option value="all" selected>All 5 lineup</option>
+          <option value="grazer">Grazer</option>
+          <option value="glider">Glider</option>
+          <option value="shoaler">Shoaler</option>
+          <option value="burrower">Burrower</option>
+          <option value="construct">Construct</option>
+          <option value="herd">Herd (128)</option>
+        </select>
+      </label>
+      <label>
+        Angle
+        <select id="sel-angle">
+          <option value="front34" selected>Front 3/4</option>
+          <option value="side">Side</option>
+          <option value="rear34">Rear 3/4</option>
+          <option value="top">Top</option>
+        </select>
+      </label>
+      <label>
+        Light
+        <select id="sel-light">
+          <option value="morning" selected>Morning</option>
+          <option value="noon">Noon</option>
+          <option value="golden">Golden hour</option>
+          <option value="twilight">Twilight</option>
+        </select>
+      </label>
+      <label>
+        LOD
+        <select id="sel-lod">
+          <option value="auto" selected>Auto</option>
+          <option value="0">LOD0 (&lt;35m)</option>
+          <option value="1">LOD1 (35–90m)</option>
+          <option value="2">LOD2 (&gt;90m)</option>
+        </select>
+      </label>
+      <label>
+        Orbit
+        <input id="rng-orbit" type="range" min="0" max="359" step="1" value="35" />
+        <output id="out-orbit">35°</output>
+      </label>
+      <label>
+        Zoom
+        <input id="rng-dist" type="range" min="1.4" max="18" step="0.1" value="11.2" />
+        <output id="out-dist">11.2 m</output>
+      </label>
+      <label>
+        Sun
+        <input id="rng-time" type="range" min="0.18" max="0.55" step="0.01" value="0.42" />
+        <output id="out-time">0.42</output>
+      </label>
+      <label>
+        Gait
+        <input id="rng-gait" type="range" min="0" max="2.5" step="0.05" value="1.0" />
+        <output id="out-gait">1.00x</output>
+      </label>
+      <label><input id="chk-spin" type="checkbox" checked /> Turntable</label>
     </div>
-    <script type="module" src="./fauna.ts"></script>
+    <script type="module">
+      // Query params: ?plan=all|grazer|glider|shoaler|burrower|construct&angle=front34|side|rear34|top
+      //               &light=morning|noon|golden|twilight&t=0.42&orbit=35&elev=16&dist=3.4
+      //               &gait=0..2.5&lod=auto|0|1|2&spin=0|1&quality=high&hud=0
+      import { mountFaunaWorkbench } from './fauna.ts';
+
+      const statsEl = document.getElementById('stats');
+      let handle = null;
+      window.addEventListener('pagehide', () => {
+        handle?.destroy();
+        handle = null;
+      });
+      try {
+        handle = await mountFaunaWorkbench({
+          planSel: document.getElementById('sel-plan'),
+          angleSel: document.getElementById('sel-angle'),
+          lightSel: document.getElementById('sel-light'),
+          lodSel: document.getElementById('sel-lod'),
+          orbitEl: document.getElementById('rng-orbit'),
+          orbitOut: document.getElementById('out-orbit'),
+          distEl: document.getElementById('rng-dist'),
+          distOut: document.getElementById('out-dist'),
+          timeEl: document.getElementById('rng-time'),
+          timeOut: document.getElementById('out-time'),
+          gaitEl: document.getElementById('rng-gait'),
+          gaitOut: document.getElementById('out-gait'),
+          spinEl: document.getElementById('chk-spin'),
+        });
+        window.__faunaWorkbench = handle;
+      } catch (err) {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      }
+    </script>
   </body>
 </html>
