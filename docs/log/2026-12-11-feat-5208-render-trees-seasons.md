@@ -9,8 +9,8 @@
 - **Species palette (`packages/render/src/trees/palette.ts`):**
   - Expanded `SpeciesColor` from 3 to 4 `vec4<f32>` (`SPECIES_COLOR_FLOATS = 16`, `SPECIES_PALETTE_BYTES = 4,096 B`) using live `@arcward/content` `leafHabitOf` (choice SL3: absent defaults to evergreen `0`) and `autumnColourOf` (choice SL5: absent defaults to `DEFAULT_AUTUMN_COLOUR`), packing `isDeciduous` (`0 | 1`) into `leafA.a` and `autumn.a` and linear autumn RGB into `autumn.rgb`.
   - Updated `struct SpeciesColor` stride in `impostor-bake.wgsl`, `trees.wgsl`, and `impostor-draw.wgsl`.
-- **Temporary exact `SEASON_LOOK_WGSL` mirror (`packages/render/src/trees/season-mirror.ts`):**
-  - Mirrors `PR #5240`'s (`#5207` `render-season-look`) `SEASON_LOOK_WGSL` character-for-character inside `packages/render/src/trees/**` so `#5208` stages cleanly while `PR #5240` is in flight. Once `PR #5240` merges onto `main`, this file deletes cleanly with a 1-line import swap to `../season-look/index.ts`.
+- **Canonical `season-look` wiring (unstacked onto `PR #5240` / `#5207` `render-season-look`):**
+  - Removed the temporary staging mirror and imported canonical `SEASON_LOOK_WGSL` directly from `packages/render/src/season-look/index.ts`.
 - **Stable object-space leaf thinning hash (`packages/render/src/trees/lighting.ts`):**
   - Added deterministic integer-mixed `treeLeafHash3`, `treeLeafHash2`, and `treeLeafThinKeep` locked to tree model / billboard UV space (never screen `clipPos.xy`) so deciduous leaf thinning never flickers under TAA.
 - **Near tree meshes (`packages/render/src/trees/trees.wgsl` + `TREE_MESH_PREPASS_WGSL` in `pass.ts`):**
@@ -33,6 +33,8 @@
 
 ## Verification
 
-- Targeted Node tests (`packages/render/src/trees/*.test.ts`): `7/7` files, `61/61` tests PASS in `758 ms`.
-- Off-GPU `pnpm check --strict --browser=none` on `cf270b06b` (merged `origin/main` `e65aef93b`): `pnpm check passed on cf270b06b in 27 s` (`19/19` repo checks incl. `wgsl`, `determinism`, `layers`, `exports`, `pr-quality-guards`; `@arcward/render` lint, typecheck, `317/317` files / `2,295/2,295` Node tests; `@arcward/web` lint, typecheck, `352/352` files / `2,136/2,136` Node tests, `vite build` PASS).
-- Real-GPU Metal 3 verification (trees workbench 4-season screenshots in `docs/log/ui/`, laptop/hero GPU delta timing, distant thinning shimmer check, and full `TURBO_FORCE=true pnpm check --strict`): pending `PR #5240` merge + `[chromium-slot]` turn (`needs-gpu-check`).
+- **Targeted Node tests** (`packages/render/src/trees/*.test.ts`): `7/7` files, `61/61` tests PASS in `758 ms`.
+- **Real-GPU Apple Metal 3 targeted Chromium browser test** (`pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/trees/pass.browser.test.ts`):
+  - `src/trees/pass.browser.test.ts`: `12/12` PASS in `1,351 ms` (`[render-trees] warm encode CPU max=0.080 ms (budget 3 ms)`).
+- **Full uncached Metal 3 check:** `TURBO_FORCE=true pnpm check --strict` run on the final commit (recorded in the PR check comment).
+- **Real GPU follow-up (`needs-gpu-check`):** Live `?flags=season-look` workbench 4-season screenshots (`docs/log/ui/`), laptop/hero GPU delta timing, and distant thinning shimmer visual inspection remain tracked under `needs-gpu-check`.
