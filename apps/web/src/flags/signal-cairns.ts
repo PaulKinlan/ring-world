@@ -32,7 +32,6 @@ function closePortQuietly(port: MessagePort | null): void {
 
 const flag: FeatureFlag = {
   name: SIGNAL_CAIRNS_FLAG,
-  defaults: { group: 'world-objects', order: 1 },
   task: 'sim-signal-cairns',
   hub: {
     label: 'Signal Cairns',
