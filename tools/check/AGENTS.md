@@ -20,6 +20,13 @@ pnpm test tool-check
 
 or, from this folder, `pnpm vitest run`.
 
+## Check slots (cross-worktree)
+
+`pnpm check` takes one of `2` cross-worktree slots before running (`src/check-slots.ts`,
+d59090cc6 #5393; CI uses `1`). It waits up to `10` min for a free slot and holds a `15` min
+lease, so a re-run can block even when Turbo's cache would make it fast. Overrides:
+`ARCWARD_CHECK_SLOTS`, `ARCWARD_CHECK_CONCURRENCY`, `ARCWARD_CHECK_SLOT_DIR`.
+
 ## Budgets
 
 See `@arcward/core` `budgets.ts` and plan sections 7 to 13. Record measurements in your
