@@ -1051,7 +1051,6 @@ export function attachFieldJournal(
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote));
-      safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       safeCall(offView);
       safeCall(offSurvey);
