@@ -855,6 +855,7 @@ export class Renderer {
     ctx.outputTexture = undefined;
     // The output's own format: a capture's texture, or the canvas in its current range.
     ctx.outputFormat = out.format;
+    ctx.outputRange = out.effectiveRange;
     ctx.postToneMapHooks = undefined;
     ctx.postToneMapHooksRan = false;
     ctx.artDials = this.uniforms.artDials;
