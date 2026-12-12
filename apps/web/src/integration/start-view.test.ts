@@ -22,10 +22,11 @@ import {
   isHeroLandmarkPosInOneillWindow,
   MODEL_SITE_TILE_LEVEL,
   modelSitesFor,
+  registerAllWorldGenerators,
   ringContext,
   sectorFeatures,
 } from '@arcward/worldgen';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import sectorLandingFlag, { SECTOR_LINK_LANDING_FLAG } from '../flags/app-sector-link-landing.ts';
 import { buildRing, placeFromAddress, sectorOf } from '../world.ts';
 import { isDetmathSeedMessage } from './detmath-seed.ts';
@@ -45,6 +46,7 @@ import {
   sectorFeaturesFromPool,
   signedRingDeltaS,
 } from './start-view.ts';
+import { findStartPlaceOnMain } from './start-view-search.ts';
 import {
   type StartViewRequest,
   type StartViewResponse,
@@ -857,6 +859,9 @@ describe('app-sector-link-landing (#472)', () => {
 });
 
 describe('web-arrival-monolith-sightline (#5375)', () => {
+  beforeAll(() => {
+    registerAllWorldGenerators();
+  });
   const TWENTY_DEG_RAD = (20 * Math.PI) / 180;
   const ARRIVAL_CASES = [
     { label: 'small', overrides: { ringClass: 'small' as const } },
@@ -1025,5 +1030,25 @@ describe('web-arrival-monolith-sightline (#5375)', () => {
         ).toBe(true);
       }
     }
+
+    // Main-thread fallback matches worker arrival alignment & Option B safety on omitted-bands O'Neill cylinders.
+    const { spec: bandedSpec } = buildRing('amber-hollow', {
+      ...cylinderPresets.bandedCylinder,
+      bands: undefined,
+    });
+    const bandedPlace = placeFromAddress(bandedSpec, {
+      ring: 'amber-hollow',
+      overrides: {},
+      flags: [],
+    });
+    if (!bandedPlace) throw new Error('expected base place for bandedCylinder');
+    const onMainPlace = await findStartPlaceOnMain(bandedSpec, bandedPlace, false);
+    const onMainTargets = sightlineTargetsNear(ringContext(bandedSpec), onMainPlace.pos);
+    expect(isHeroLandmarkPosInOneillWindow(bandedSpec, onMainPlace.pos, 32)).toBe(false);
+    expect(
+      onMainTargets.some(
+        (t) => facingAngleDiffRad(onMainPlace.look[0], t.yaw) <= TWENTY_DEG_RAD + 1e-6,
+      ),
+    ).toBe(true);
   });
 });

@@ -23,7 +23,16 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { resolvePlacement } from '@arcward/sim';
-import { baseHeightAt, groundFor, type RingContext, ringContext } from '@arcward/worldgen';
+import {
+  baseHeightAt,
+  ensureGeneratorForSpec,
+  groundFor,
+  heightAt,
+  needsWorldGeneratorLoad,
+  type RingContext,
+  resolveGeneratorIdForSpec,
+  ringContext,
+} from '@arcward/worldgen';
 import type { Place } from '../world.ts';
 import {
   type ArrivalSightlineEnv,
@@ -33,53 +42,33 @@ import {
 
 const DEG = Math.PI / 180;
 const TWO_PI = Math.PI * 2;
-
-/**
- * Search squares around the start, tried in turn until one holds an open spot (the start
- * itself is often under the sea, and on a great ring one sea can be thousands of km
- * across): half-sizes from 3 km, four times larger each time, up to the ring's width.
- */
 const FIRST_HALF_M = 3000;
 const MAX_SQUARES = 12;
-/** Expansion multiplier between consecutive search squares (must divide `CELLS`). */
 const SQUARE_GROWTH = 4;
-/** Candidates per side of a search square: (2 * CELLS + 1)^2 spots. */
 const CELLS = 8;
 /** A view whose ground rises no higher than this above eye level counts as open. */
 export const OPEN_RAD = 2 * DEG;
-/** Score floor for blocked views; every open candidate has `nearness <= sqrt(2) * DEG < 1`. */
 const OPEN_SCORE_LIMIT = 1;
-/** Eye height used for the view test, metres. */
 const EYE_M = 1.7;
-/**
- * Coarse horizon probe distances (metres) tested before fine intermediate samples so blocked
- * rays short-circuit in a handful of queries (#296). The union with `VIEW_SAMPLES_FINE_M` is
- * the exact 24-bin sample lattice from 1 m to 4,000 m.
- */
 const VIEW_SAMPLES_COARSE_M = [5, 20, 90, 320, 1300, 4000] as const;
 const VIEW_SAMPLES_FINE_M = [
   1, 2, 3, 7, 10, 15, 30, 40, 55, 70, 110, 160, 230, 450, 640, 900, 1900, 2800,
 ] as const;
 const VIEW_SAMPLE_PASSES_M = [VIEW_SAMPLES_COARSE_M, VIEW_SAMPLES_FINE_M] as const;
-/** Directions tested center-first so a wall straight ahead prunes immediately (#296). */
 const VIEW_SPREAD_RAD = [0, -20 * DEG, 20 * DEG, -40 * DEG, 40 * DEG] as const;
 const VIEW_SPREAD_VEC = VIEW_SPREAD_RAD.map(
   (off) => [Math.cos(off), Math.sin(off)] as readonly [number, number],
 );
 /** Pitch above the horizon line, so the arch shows above the ground. */
 export const START_PITCH_RAD = 8 * DEG;
-/** Steepest ground (rise over run, 5 m around) worth testing; sim has the final say. */
 const MAX_GRADIENT = 0.35;
-/** Longest slice of search work between yields in the main-thread fallback, ms. */
 const SLICE_MS = 4;
-/** Maximum carved blocked fallback candidates verified once at least one blocked spot stands. */
 const MAX_BLOCKED_VERIFY = 32;
 /** Default number of spatially separated vistas gathered by `collectOverlooks`. */
 export const DEFAULT_OVERLOOK_COUNT = 5;
 /** Default minimum surface spacing between distinct overlooks, metres. */
 export const DEFAULT_OVERLOOK_SEPARATION_M = 2000;
 const MAX_OVERLOOK_COUNT = 24;
-/** Emit throttled `boot.start-view.progress` telemetry once main-thread slicing passes 3 slices. */
 const PROGRESS_MIN_SLICE = 4;
 const PROGRESS_EVERY_SLICES = 4;
 
@@ -855,6 +844,13 @@ export function collectOverlooks(
   }
 }
 
+// Workaround for #5497: `baseHeightAt` ignores non-default generators, while custom `heightAt` is uncarved.
+function probeHeightForContext(ctx: RingContext): HeightSample {
+  return resolveGeneratorIdForSpec(ctx.spec)
+    ? (ts0, s, u) => heightAt(ctx, ts0, s, u)
+    : (ts0, s, u) => baseHeightAt(ctx, ts0, s, u);
+}
+
 /** Deterministic two-phase scenic overlook search for a real ring (`baseHeightAt` probe, carved verify). */
 export function collectOverlooksForRing(
   spec: RingSpec,
@@ -867,7 +863,7 @@ export function collectOverlooksForRing(
     groundFor(ctx),
     from,
     ctx.waterLevelM,
-    (ts0, s, u) => baseHeightAt(ctx, ts0, s, u),
+    probeHeightForContext(ctx),
     opts,
   );
 }
@@ -891,14 +887,9 @@ export function openStart(
 /** Deterministic two-phase search for a real ring: uncarved `baseHeightAt` probe, carved `groundFor` verify. */
 export function openStartForRing(spec: RingSpec, from: RingPos): StartView {
   const ctx = ringContext(spec);
-  return openStart(
-    spec,
-    groundFor(ctx),
-    from,
-    ctx.waterLevelM,
-    (ts0, s, u) => baseHeightAt(ctx, ts0, s, u),
-    { ctx },
-  );
+  return openStart(spec, groundFor(ctx), from, ctx.waterLevelM, probeHeightForContext(ctx), {
+    ctx,
+  });
 }
 
 /** Build the resolved `Place` from a `StartView`, keeping the URL's explicit `look=` if supplied. */
@@ -971,6 +962,10 @@ export async function findStartPlaceOnMain(
     await yieldSlice();
   };
   if (signal?.aborted) throw createAbortError();
+  if (needsWorldGeneratorLoad(spec)) {
+    await ensureGeneratorForSpec(spec);
+    if (signal?.aborted) throw createAbortError();
+  }
   const ctx = ringContext(spec);
   await maybeYield();
   const it = openStartSteps(
@@ -978,7 +973,7 @@ export async function findStartPlaceOnMain(
     groundFor(ctx),
     place.pos,
     ctx.waterLevelM,
-    (ts0, s, u) => baseHeightAt(ctx, ts0, s, u),
+    probeHeightForContext(ctx),
     { ctx },
   );
   let v: StartView;

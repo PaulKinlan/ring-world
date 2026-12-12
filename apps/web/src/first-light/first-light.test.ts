@@ -1,7 +1,7 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
-import { ringContext } from '@arcward/worldgen';
+import { registerAllWorldGenerators, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
@@ -683,6 +683,7 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
   });
 
   it('prioritizes nearby monoliths/ruins from real arrival positions across small, bishop, and omitted-bands oneill-banded-v1', async () => {
+    registerAllWorldGenerators();
     const { fromAbsS, floorMod: wrapMod } = await import('@arcward/core');
     const { openStartForRing } = await import('../integration/start-view-search.ts');
 
