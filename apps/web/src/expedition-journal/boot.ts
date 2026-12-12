@@ -799,6 +799,7 @@ export interface AttachExpeditionJournalOptions {
   readonly sampleMs?: number;
   readonly copyText?: (text: string) => Promise<void>;
   readonly now?: () => number;
+  readonly mountTrigger?: boolean;
 }
 
 function safeCall(fn: (() => void) | undefined): void {
@@ -897,6 +898,7 @@ interface JournalDom {
 function mountJournalDom(
   doc: Document,
   handlers: {
+    mountTrigger?: boolean;
     onToggleOpen: () => void;
     onClose: () => void;
     onCopy: () => void;
@@ -1228,7 +1230,9 @@ function mountJournalDom(
     dialog.addEventListener('keydown', onDialogKeyDown);
     removers.push(() => dialog.removeEventListener('keydown', onDialogKeyDown));
 
-    host.appendChild(trigger);
+    if (handlers.mountTrigger !== false) {
+      host.appendChild(trigger);
+    }
     host.appendChild(dialog);
     doc.body.appendChild(host);
 
@@ -1788,9 +1792,11 @@ export function attachExpeditionJournal(
     emitEvent();
   };
 
+  const mountTrigger = safeOpts.mountTrigger !== false;
   let aiSummaryHandle: ChromeCapsTriggerHandle | null = null;
   if (doc) {
     dom = mountJournalDom(doc, {
+      mountTrigger,
       onToggleOpen: () => setOpen(!open),
       onClose: () => setOpen(false),
       onCopy: () => {
@@ -1915,6 +1921,12 @@ export function attachExpeditionJournal(
     setOpen(!open);
   };
   win?.addEventListener('keydown', onKeyDown as EventListener, true);
+  const onOpenExpeditionJournal = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault();
+    setOpen(!open);
+  };
+  doc?.addEventListener?.('arcward:open-expedition-journal', onOpenExpeditionJournal);
 
   const timer =
     typeof setInterval === 'function'
@@ -1977,6 +1989,9 @@ export function attachExpeditionJournal(
       safeCall(() => win?.removeEventListener('storage', onStorage as EventListener));
       safeCall(() => win?.removeEventListener('pagehide', onPageHide));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
+      safeCall(() =>
+        doc?.removeEventListener?.('arcward:open-expedition-journal', onOpenExpeditionJournal),
+      );
       safeCall(() => aiSummaryHandle?.dispose());
       aiSummaryHandle = null;
       safeCall(() => dom?.remove());

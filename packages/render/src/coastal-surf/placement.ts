@@ -12,6 +12,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -83,6 +84,7 @@ export interface CoastalSurfScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly anchors: CachedShoreAnchor[];
   readonly anchorDist2: Float64Array;
+  readonly cellCache: BoundedCellCache<CachedShoreAnchor>;
   anchorCount: number;
   cachedRing: Readonly<RingSpec> | null;
   cachedRingSeed: bigint;
@@ -123,6 +125,7 @@ export function createCoastalSurfScratch(): CoastalSurfScratch {
     light: createLightSample(),
     anchors,
     anchorDist2: new Float64Array(COASTAL_SURF_MAX_ANCHORS),
+    cellCache: new BoundedCellCache<CachedShoreAnchor>(),
     anchorCount: 0,
     cachedRing: null,
     cachedRingSeed: -1n,
@@ -260,7 +263,26 @@ function rebuildShorelineCache(
   const seed32 = mixSeed32(ring.seed);
   const halfStepS = cellSizeS * 0.52;
   const halfStepU = cellSizeU * 0.52;
-  const hasOneillWindows = coastalSurfOneillBandPairCount(ring) > 0;
+  const bands = coastalSurfOneillBandPairCount(ring);
+  const hasOneillWindows = bands > 0;
+  const cellCache = scratch.cellCache;
+  const wrappedCenterS = floorMod(centerCellS, cellCountS);
+  cellCache.ensureScope(
+    ring,
+    ring.seed,
+    C,
+    ring.widthM,
+    ring.ends ?? '',
+    bands,
+    ring.generator ?? '',
+    sampler,
+    COASTAL_SURF_CELL_M,
+    halfWidth,
+    0,
+    wrappedCenterS,
+    centerCellU,
+    cellCountS,
+  );
 
   let count = 0;
 
@@ -280,47 +302,70 @@ function rebuildShorelineCache(
       const coarseDu = cellCenterU - camU;
       if (coarseDs * coarseDs + coarseDu * coarseDu > maxRange2) continue;
 
-      // 5-point shoreline crossing probe (center + 4 cardinals) detects any h = 0 crossing cleanly.
-      const hC = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU);
-      // Fast-reject non-finite samples, deep ocean (< -28 m), or high inland (> +36 m) before sampling neighbors.
-      if (!Number.isFinite(hC) || hC < -28 || hC > 36) continue;
+      const cacheKey = cellCache.keyFor(wrappedCs, cu, cellCountS);
+      let cellEntry = cacheKey !== null ? cellCache.get(cacheKey) : undefined;
 
-      const hPs = sampleWorldHeight(sampler, ring, cellCenterS + halfStepS, cellCenterU);
-      const hMs = sampleWorldHeight(sampler, ring, cellCenterS - halfStepS, cellCenterU);
-      const hPu = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU + halfStepU);
-      const hMu = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU - halfStepU);
-      if (
-        !Number.isFinite(hPs) ||
-        !Number.isFinite(hMs) ||
-        !Number.isFinite(hPu) ||
-        !Number.isFinite(hMu)
-      ) {
-        continue;
+      if (cellEntry === undefined) {
+        cellEntry = null;
+        // 5-point shoreline crossing probe (center + 4 cardinals) detects any h = 0 crossing cleanly.
+        const hC = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU);
+        // Fast-reject non-finite samples, deep ocean (< -28 m), or high inland (> +36 m) before sampling neighbors.
+        if (Number.isFinite(hC) && hC >= -28 && hC <= 36) {
+          const hPs = sampleWorldHeight(sampler, ring, cellCenterS + halfStepS, cellCenterU);
+          const hMs = sampleWorldHeight(sampler, ring, cellCenterS - halfStepS, cellCenterU);
+          const hPu = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU + halfStepU);
+          const hMu = sampleWorldHeight(sampler, ring, cellCenterS, cellCenterU - halfStepU);
+          if (
+            Number.isFinite(hPs) &&
+            Number.isFinite(hMs) &&
+            Number.isFinite(hPu) &&
+            Number.isFinite(hMu)
+          ) {
+            const minH = Math.min(hC, hPs, hMs, hPu, hMu);
+            const maxH = Math.max(hC, hPs, hMs, hPu, hMu);
+            if (minH < -0.05 && maxH > 0.05) {
+              // Onshore beach gradient pointing from water (h < 0) toward dry land (h > 0).
+              const gradS = (hPs - hMs) / (2 * halfStepS);
+              const gradU = (hPu - hMu) / (2 * halfStepU);
+              const gradLen = Math.hypot(gradS, gradU);
+              if (Number.isFinite(gradLen) && gradLen > 1e-4) {
+                const dirS = gradS / gradLen;
+                const dirU = gradU / gradLen;
+
+                // Sub-cell Newton step along onshore gradient to place ribbon directly on the h = 0 waterline.
+                const shiftM = clamp(-hC / gradLen, -halfStepS * 0.9, halfStepS * 0.9);
+                const anchorS = floorMod(cellCenterS + dirS * shiftM, C);
+                const anchorU = cellCenterU + dirU * shiftM;
+                if (!hasOneillWindows || !isInOneillWindowExclusion(ring, anchorS, C)) {
+                  const slopeNorm = clamp(gradLen, 0.02, 0.9);
+                  const phaseSeed = hashCell01(seed32, wrappedCs, cu);
+                  // Gentle sandy beaches get broader rolling swash; steep fjord/rock shores get taller spray!
+                  const steepness = smoothstep(0.06, 0.35, slopeNorm);
+                  cellEntry = {
+                    worldS: anchorS,
+                    worldU: anchorU,
+                    shoreDirS: dirS,
+                    shoreDirU: dirU,
+                    halfLenM: 30 + phaseSeed * 10, // overlaps smoothly across 48 m cells
+                    waveWidthM: 25 - steepness * 11, // 25 m gentle beach -> 14 m steep shore
+                    sprayHeightM: 4.2 + steepness * 6.5, // 4.2 m gentle -> 10.7 m crashing cliffs
+                    slopeIntensity: 0.65 + steepness * 0.55,
+                    phaseSeed,
+                  };
+                }
+              }
+            }
+          }
+        }
+        if (cacheKey !== null) {
+          cellCache.set(cacheKey, cellEntry);
+        }
       }
 
-      const minH = Math.min(hC, hPs, hMs, hPu, hMu);
-      const maxH = Math.max(hC, hPs, hMs, hPu, hMu);
-      if (minH >= -0.05 || maxH <= 0.05) continue;
+      if (cellEntry === null) continue;
 
-      // Onshore beach gradient pointing from water (h < 0) toward dry land (h > 0).
-      const gradS = (hPs - hMs) / (2 * halfStepS);
-      const gradU = (hPu - hMu) / (2 * halfStepU);
-      const gradLen = Math.hypot(gradS, gradU);
-      if (!Number.isFinite(gradLen) || gradLen <= 1e-4) continue;
-
-      const dirS = gradS / gradLen;
-      const dirU = gradU / gradLen;
-
-      // Sub-cell Newton step along onshore gradient to place ribbon directly on the h = 0 waterline.
-      const shiftM = clamp(-hC / gradLen, -halfStepS * 0.9, halfStepS * 0.9);
-      const anchorS = floorMod(cellCenterS + dirS * shiftM, C);
-      const anchorU = cellCenterU + dirU * shiftM;
-      if (hasOneillWindows && isInOneillWindowExclusion(ring, anchorS, C)) {
-        continue;
-      }
-
-      const ds = wrapDeltaS(camS, anchorS, C);
-      const du = anchorU - camU;
+      const ds = wrapDeltaS(camS, cellEntry.worldS, C);
+      const du = cellEntry.worldU - camU;
       const dist2 = ds * ds + du * du;
       if (!Number.isFinite(dist2) || dist2 > maxRange2) continue;
 
@@ -354,21 +399,17 @@ function rebuildShorelineCache(
 
       const slot = scratch.anchors[insertAt];
       if (!slot) continue;
-      const slopeNorm = clamp(gradLen, 0.02, 0.9);
-      const phaseSeed = hashCell01(seed32, wrappedCs, cu);
-      // Gentle sandy beaches get broader rolling swash; steep fjord/rock shores get taller spray!
-      const steepness = smoothstep(0.06, 0.35, slopeNorm);
 
       scratch.anchorDist2[insertAt] = dist2;
-      slot.worldS = anchorS;
-      slot.worldU = anchorU;
-      slot.shoreDirS = dirS;
-      slot.shoreDirU = dirU;
-      slot.halfLenM = 30 + phaseSeed * 10; // overlaps smoothly across 48 m cells
-      slot.waveWidthM = 25 - steepness * 11; // 25 m gentle beach -> 14 m steep shore
-      slot.sprayHeightM = 4.2 + steepness * 6.5; // 4.2 m gentle -> 10.7 m crashing cliffs
-      slot.slopeIntensity = 0.65 + steepness * 0.55;
-      slot.phaseSeed = phaseSeed;
+      slot.worldS = cellEntry.worldS;
+      slot.worldU = cellEntry.worldU;
+      slot.shoreDirS = cellEntry.shoreDirS;
+      slot.shoreDirU = cellEntry.shoreDirU;
+      slot.halfLenM = cellEntry.halfLenM;
+      slot.waveWidthM = cellEntry.waveWidthM;
+      slot.sprayHeightM = cellEntry.sprayHeightM;
+      slot.slopeIntensity = cellEntry.slopeIntensity;
+      slot.phaseSeed = cellEntry.phaseSeed;
     }
   }
 

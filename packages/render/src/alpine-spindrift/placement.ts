@@ -4,6 +4,7 @@
 // strips (`bands >= 2`), and fast-skips airless, wrecked, warm lowlands/oceans, or inactive states.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -90,6 +91,7 @@ export interface AlpineSpindriftScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly peaks: CachedPeakBanner[];
   readonly peakDist2: Float64Array;
+  readonly cellCache: BoundedCellCache<CachedPeakBanner>;
   peakCount: number;
   cachedRing: Readonly<RingSpec> | null;
   cachedRingSeed: bigint;
@@ -133,6 +135,7 @@ export function createAlpineSpindriftScratch(): AlpineSpindriftScratch {
     light: createLightSample(),
     peaks,
     peakDist2: new Float64Array(ALPINE_SPINDRIFT_MAX_BANNERS),
+    cellCache: new BoundedCellCache<CachedPeakBanner>(),
     peakCount: 0,
     cachedRing: null,
     cachedRingSeed: -1n,
@@ -306,8 +309,27 @@ function rebuildPeakCache(
   const halfWidth = Number.isFinite(ring.widthM) ? Math.max(0, ring.widthM * 0.5 - 80) : 25_000;
   const maxRange2 = ALPINE_SPINDRIFT_MAX_RANGE_M * ALPINE_SPINDRIFT_MAX_RANGE_M;
   const seed32 = mixSeed32(ring.seed);
-  const hasOneillWindows = alpineSpindriftOneillBandPairCount(ring) > 0;
+  const bands = alpineSpindriftOneillBandPairCount(ring);
+  const hasOneillWindows = bands > 0;
   const probeStep = 64;
+  const cellCache = scratch.cellCache;
+  const wrappedCenterS = floorMod(centerCellS, cellCountS);
+  cellCache.ensureScope(
+    ring,
+    ring.seed,
+    C,
+    ring.widthM,
+    ring.ends ?? '',
+    bands,
+    ring.generator ?? '',
+    sampler,
+    ALPINE_SPINDRIFT_CELL_M,
+    snowlineM,
+    halfWidth,
+    wrappedCenterS,
+    centerCellU,
+    cellCountS,
+  );
 
   // Prevailing Coriolis spinward mountain wind (+s) with gentle ring-seeded cross-ridge angle.
   const baseWindAngle = (hashCell01(seed32, 7, 13, 1) - 0.5) * 0.7;
@@ -320,61 +342,97 @@ function rebuildPeakCache(
     const wrappedCs = floorMod(centerCellS + dcs, cellCountS);
     for (let dcu = -ALPINE_SPINDRIFT_GRID_RADIUS; dcu <= ALPINE_SPINDRIFT_GRID_RADIUS; dcu++) {
       const cu = centerCellU + dcu;
-      const jS = 0.25 + 0.5 * hashCell01(seed32, wrappedCs, cu, 2);
-      const jU = 0.25 + 0.5 * hashCell01(seed32, wrappedCs, cu, 3);
-      const peakS = floorMod((wrappedCs + jS) * cellSizeS, C);
-      const peakU = (cu + jU) * cellSizeU;
-      if (halfWidth > 0 && Math.abs(peakU) > halfWidth) continue;
-      if (hasOneillWindows && isSpindriftInOneillWindow(ring, peakS, C)) continue;
+      const cacheKey = cellCache.keyFor(wrappedCs, cu, cellCountS);
+      let cellEntry = cacheKey !== null ? cellCache.get(cacheKey) : undefined;
+      let dist2 = 0;
 
-      const ds = wrapDeltaS(camS, peakS, C);
-      const du = peakU - camU;
-      const dist2 = ds * ds + du * du;
-      if (!Number.isFinite(dist2) || dist2 > maxRange2) continue;
-
-      const hC = sampleWorldHeight(sampler, ring, peakS, peakU);
-      // Fast-reject lowlands, valleys, and oceans in a single sample.
-      if (hC < snowlineM) continue;
-
-      const hPs = sampleWorldHeight(sampler, ring, peakS + probeStep, peakU);
-      const hMs = sampleWorldHeight(sampler, ring, peakS - probeStep, peakU);
-      const hPu = sampleWorldHeight(sampler, ring, peakS, peakU + probeStep);
-      const hMu = sampleWorldHeight(sampler, ring, peakS, peakU - probeStep);
-
-      const meanNbr = 0.25 * (hPs + hMs + hPu + hMu);
-      const laplacian = hC - meanNbr;
-      const maxDrop = hC - Math.min(hPs, hMs, hPu, hMu);
-      // Require true exposed summit convexity or sharp ridge lip slope break.
-      if (laplacian <= 1.8 && maxDrop <= 14.0) continue;
-
-      const aboveSnow = hC - snowlineM;
-      const prominence01 = clamp(
-        smoothstep(0, 260, aboveSnow) * 0.6 + smoothstep(2, 28, laplacian) * 0.4,
-        0.2,
-        1,
-      );
-
-      // Gently deflect prevailing mountain wind toward the steeper leeward drop.
-      const leeS = hMs - hPs;
-      const leeU = hMu - hPu;
-      const leeLen = Math.hypot(leeS, leeU);
-      let wS = globalWindS;
-      let wU = globalWindU;
-      if (leeLen > 4) {
-        wS = globalWindS * 0.72 + (leeS / leeLen) * 0.28;
-        wU = globalWindU * 0.72 + (leeU / leeLen) * 0.28;
-        const wLen = Math.hypot(wS, wU);
-        if (wLen > 1e-4) {
-          wS /= wLen;
-          wU /= wLen;
+      if (cellEntry === undefined) {
+        const jS = 0.25 + 0.5 * hashCell01(seed32, wrappedCs, cu, 2);
+        const jU = 0.25 + 0.5 * hashCell01(seed32, wrappedCs, cu, 3);
+        const peakS = floorMod((wrappedCs + jS) * cellSizeS, C);
+        const peakU = (cu + jU) * cellSizeU;
+        if (
+          (halfWidth > 0 && Math.abs(peakU) > halfWidth) ||
+          (hasOneillWindows && isSpindriftInOneillWindow(ring, peakS, C))
+        ) {
+          if (cacheKey !== null) cellCache.set(cacheKey, null);
+          continue;
         }
+
+        const ds = wrapDeltaS(camS, peakS, C);
+        const du = peakU - camU;
+        dist2 = ds * ds + du * du;
+        if (!Number.isFinite(dist2) || dist2 > maxRange2) continue;
+
+        cellEntry = null;
+        const hC = sampleWorldHeight(sampler, ring, peakS, peakU);
+        // Fast-reject lowlands, valleys, and oceans in a single sample.
+        if (hC >= snowlineM) {
+          const hPs = sampleWorldHeight(sampler, ring, peakS + probeStep, peakU);
+          const hMs = sampleWorldHeight(sampler, ring, peakS - probeStep, peakU);
+          const hPu = sampleWorldHeight(sampler, ring, peakS, peakU + probeStep);
+          const hMu = sampleWorldHeight(sampler, ring, peakS, peakU - probeStep);
+
+          const meanNbr = 0.25 * (hPs + hMs + hPu + hMu);
+          const laplacian = hC - meanNbr;
+          const maxDrop = hC - Math.min(hPs, hMs, hPu, hMu);
+          // Require true exposed summit convexity or sharp ridge lip slope break.
+          if (laplacian > 1.8 || maxDrop > 14.0) {
+            const aboveSnow = hC - snowlineM;
+            const prominence01 = clamp(
+              smoothstep(0, 260, aboveSnow) * 0.6 + smoothstep(2, 28, laplacian) * 0.4,
+              0.2,
+              1,
+            );
+
+            // Gently deflect prevailing mountain wind toward the steeper leeward drop.
+            const leeS = hMs - hPs;
+            const leeU = hMu - hPu;
+            const leeLen = Math.hypot(leeS, leeU);
+            let wS = globalWindS;
+            let wU = globalWindU;
+            if (leeLen > 4) {
+              wS = globalWindS * 0.72 + (leeS / leeLen) * 0.28;
+              wU = globalWindU * 0.72 + (leeU / leeLen) * 0.28;
+              const wLen = Math.hypot(wS, wU);
+              if (wLen > 1e-4) {
+                wS /= wLen;
+                wU /= wLen;
+              }
+            }
+
+            const lengthM = 68 + prominence01 * 102;
+            // Ensure banner downwind tail doesn't overhang an Option B window strip either.
+            if (!hasOneillWindows || !isSpindriftInOneillWindow(ring, peakS + wS * lengthM, C)) {
+              const phaseSeed = hashCell01(seed32, wrappedCs, cu, 4);
+              cellEntry = {
+                worldS: peakS,
+                worldU: peakU,
+                worldH: hC + 1.5,
+                windS: wS,
+                windU: wU,
+                lengthM,
+                thicknessM: 13 + prominence01 * 21,
+                curlDropM: -(8 + prominence01 * 18),
+                intensity: 0.55 + prominence01 * 0.55,
+                phaseSeed,
+                prominence01,
+              };
+            }
+          }
+        }
+        if (cacheKey !== null) {
+          cellCache.set(cacheKey, cellEntry);
+        }
+      } else {
+        if (cellEntry === null) continue;
+        const ds = wrapDeltaS(camS, cellEntry.worldS, C);
+        const du = cellEntry.worldU - camU;
+        dist2 = ds * ds + du * du;
+        if (!Number.isFinite(dist2) || dist2 > maxRange2) continue;
       }
 
-      const lengthM = 68 + prominence01 * 102;
-      // Ensure banner downwind tail doesn't overhang an Option B window strip either.
-      if (hasOneillWindows && isSpindriftInOneillWindow(ring, peakS + wS * lengthM, C)) {
-        continue;
-      }
+      if (cellEntry === null) continue;
 
       // Insertion-sort nearest ALPINE_SPINDRIFT_MAX_BANNERS without heap allocation.
       let insertAt = count;
@@ -408,20 +466,19 @@ function rebuildPeakCache(
 
       const slot = scratch.peaks[insertAt];
       if (!slot) continue;
-      const phaseSeed = hashCell01(seed32, wrappedCs, cu, 4);
 
       scratch.peakDist2[insertAt] = dist2;
-      slot.worldS = peakS;
-      slot.worldU = peakU;
-      slot.worldH = hC + 1.5;
-      slot.windS = wS;
-      slot.windU = wU;
-      slot.lengthM = lengthM;
-      slot.thicknessM = 13 + prominence01 * 21;
-      slot.curlDropM = -(8 + prominence01 * 18);
-      slot.intensity = 0.55 + prominence01 * 0.55;
-      slot.phaseSeed = phaseSeed;
-      slot.prominence01 = prominence01;
+      slot.worldS = cellEntry.worldS;
+      slot.worldU = cellEntry.worldU;
+      slot.worldH = cellEntry.worldH;
+      slot.windS = cellEntry.windS;
+      slot.windU = cellEntry.windU;
+      slot.lengthM = cellEntry.lengthM;
+      slot.thicknessM = cellEntry.thicknessM;
+      slot.curlDropM = cellEntry.curlDropM;
+      slot.intensity = cellEntry.intensity;
+      slot.phaseSeed = cellEntry.phaseSeed;
+      slot.prominence01 = cellEntry.prominence01;
     }
   }
 

@@ -326,6 +326,9 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   entry('settings', 'a11y', `${UI}/panels/a11y-settings`, 'Accessibility settings', [
     local('arcward.a11y.v1'),
   ]),
+  entry('settings', 'hdr-sky', 'apps/web/src/hdr-sky', 'HDR sky: Auto or Off, and strength', [
+    local('arcward.hdr-sky.v1'),
+  ]),
   entry(
     'settings',
     'locale',

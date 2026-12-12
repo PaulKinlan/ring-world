@@ -1,8 +1,11 @@
+import { autumnColourOf, DEFAULT_AUTUMN_COLOUR, leafHabitOf } from '@arcward/content';
 import {
   emptyViewState,
+  NEUTRAL_SEASON_LOOK,
   PLANT_FIELD,
   PLANT_INSTANCE_FLOATS,
   PLANT_TILE_LEVEL,
+  type SeasonLook,
 } from '@arcward/core';
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
@@ -15,6 +18,13 @@ import impostorDrawWgsl from './impostor-draw.wgsl?raw';
 import { ImpostorAtlas } from './impostors.ts';
 import { TREE_LIGHTING_WGSL } from './lighting.ts';
 import { TreeMeshCache } from './meshes.ts';
+import {
+  defaultPlantSpecies,
+  MAX_TREE_SPECIES,
+  packSpeciesPalette,
+  SPECIES_COLOR_FLOATS,
+  SPECIES_PALETTE_BYTES,
+} from './palette.ts';
 import {
   buildTreeCullShaderWgsl,
   TREE_CULL_SHADER_F16_WGSL,
@@ -1655,5 +1665,95 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
     }
     expect(maxFadeErr).toBeLessThan(1 / 255);
     expect(maxElevErr).toBeLessThan(4e-3);
+  });
+
+  it('packs leaf habit & autumn colour, composes seasonal tree shaders, and routes leaf thinning with zero re-bakes (#5208)', async () => {
+    // 1. Species palette packing: 4 vec4s per species (64 B), carrying habit + autumn colour.
+    expect(SPECIES_COLOR_FLOATS).toBe(16);
+    expect(SPECIES_PALETTE_BYTES).toBe(MAX_TREE_SPECIES * 16 * 4);
+    const catalog = defaultPlantSpecies();
+    const packed = new Float32Array(MAX_TREE_SPECIES * SPECIES_COLOR_FLOATS);
+    packSpeciesPalette(catalog, packed);
+    let sawDeciduous = 0;
+    let sawEvergreen = 0;
+    for (let i = 0; i < catalog.length; i++) {
+      const sp = catalog[i];
+      if (!sp) continue;
+      const o = i * SPECIES_COLOR_FLOATS;
+      const expectedHabit = leafHabitOf(sp) === 'deciduous' ? 1 : 0;
+      const expectedAutumn = autumnColourOf(sp);
+      if (expectedHabit === 1) sawDeciduous++;
+      else sawEvergreen++;
+      expect(packed[o + 7]).toBe(expectedHabit);
+      expect(packed[o + 15]).toBe(expectedHabit);
+      expect(packed[o + 12]).toBeCloseTo(expectedAutumn[0], 5);
+      expect(packed[o + 13]).toBeCloseTo(expectedAutumn[1], 5);
+      expect(packed[o + 14]).toBeCloseTo(expectedAutumn[2], 5);
+    }
+    expect(sawDeciduous).toBeGreaterThan(0);
+    expect(sawEvergreen).toBeGreaterThan(0);
+    // Out-of-range fallback slot stays evergreen (SL3) with DEFAULT_AUTUMN_COLOUR (SL5).
+    const fb = (MAX_TREE_SPECIES - 1) * SPECIES_COLOR_FLOATS;
+    expect(packed[fb + 7]).toBe(0);
+    expect(packed[fb + 15]).toBe(0);
+    expect(packed[fb + 12]).toBeCloseTo(DEFAULT_AUTUMN_COLOUR[0], 5);
+    expect(packed[fb + 13]).toBeCloseTo(DEFAULT_AUTUMN_COLOUR[1], 5);
+    expect(packed[fb + 14]).toBeCloseTo(DEFAULT_AUTUMN_COLOUR[2], 5);
+
+    // 2. Composed WGSL (both f32 and f16) carries seasonal turn, thinning hash, canopy snow,
+    //    impostor parity, and bare-branch shadow collapse.
+    for (const wgsl of [TREE_MESH_SHADER_WGSL, TREE_MESH_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn seasonLeaf(');
+      expect(wgsl).toContain('fn seasonTurnTint(');
+      expect(wgsl).toContain('fn seasonSnowOnFlat(');
+      expect(wgsl).toContain('fn treeLeafThinKeep(');
+      expect(wgsl).toContain('leafKeepThresh <= 0.01');
+    }
+    for (const wgsl of [TREE_IMPOSTOR_SHADER_WGSL, TREE_IMPOSTOR_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('@group(0) @binding(8) var<uniform> palette: SpeciesPalette;');
+      expect(wgsl).toContain('fn impostorLeafWeight(');
+      expect(wgsl).toContain('fn impostorSeasonKeep(');
+      expect(wgsl).toContain('seasonTurnTint(');
+      expect(wgsl).toContain('seasonSnowOnFlat(');
+    }
+
+    // 3. TreePass.prepareFrameUniforms / setSeasonLook sanitizes, switches thinning pipelines only
+    //    when leaf < 0.999, and triggers zero palette re-uploads or impostor re-bakes.
+    stubGpuGlobals();
+    try {
+      const { device } = makeMockDevice();
+      const ring = debugRing();
+      const pass = new TreePass();
+      await pass.init(device, ring);
+
+      expect(pass.seasonLook).toEqual(NEUTRAL_SEASON_LOOK);
+      const autumn: SeasonLook = {
+        ...NEUTRAL_SEASON_LOOK,
+        leaf: 0.45,
+        turn: 0.9,
+        snow: 0,
+      };
+      pass.prepareFrameUniforms(ring, emptyViewState(), 1, 'high', {
+        season: autumn,
+      } as unknown as Parameters<TreePass['prepareFrameUniforms']>[4]);
+      expect(pass.seasonLook.leaf).toBeCloseTo(0.45, 5);
+      expect(pass.seasonLook.turn).toBeCloseTo(0.9, 5);
+
+      const winter: SeasonLook = {
+        ...NEUTRAL_SEASON_LOOK,
+        leaf: 0,
+        turn: 0,
+        snow: 0.95,
+      };
+      pass.setSeasonLook(winter);
+      expect(pass.seasonLook.leaf).toBe(0);
+      expect(pass.seasonLook.snow).toBeCloseTo(0.95, 5);
+
+      pass.setSeasonLook(null);
+      expect(pass.seasonLook).toEqual(NEUTRAL_SEASON_LOOK);
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

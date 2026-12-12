@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { handleDayAtlas } from '../day-atlas/route.ts';
 import type { Env } from '../env.ts';
 import { handleMcp, MCP_WRITE_TOOL_NAMES } from '../mcp/handler.ts';
+import { handlePush } from '../push/route.ts';
 import { handleRingRepairs } from '../ring-repairs/route.ts';
 import { handleEchoStones } from '../routes/echo-stones.ts';
 import { handleObs } from '../routes/obs.ts';
@@ -77,6 +78,7 @@ function makeFullSqliteD1(): { db: D1Database; close: () => void } {
     '2026-12-09-shared-edits.sql',
     '2026-12-10-echo-stones.sql',
     '2026-12-11-day_atlas.sql',
+    '2026-12-11-push-schedule.sql',
     '2026-12-11-ring_repairs.sql',
     '2026-12-11-signal_fires.sql',
   ]) {
@@ -867,6 +869,95 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
             )
           ).status,
         ).toBe(429);
+      }
+
+      // 13. Timed push notification write routes (`/_/push/subscribe`, `/schedule`, `/schedule/:id`, `/subscription`, #4906 / #5277)
+      {
+        const p256dhRaw = new Uint8Array(65);
+        p256dhRaw[0] = 0x04;
+        p256dhRaw[1] = 1;
+        const p256dh = Buffer.from(p256dhRaw)
+          .toString('base64')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/g, '');
+        const auth = Buffer.from(new Uint8Array(16).fill(7))
+          .toString('base64')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/g, '');
+        const endpoint = 'https://fcm.googleapis.com/fcm/send/s2-coverage-sub';
+
+        const sPush = makeSpyEnv(db);
+        const subRes = await handlePush(
+          new Request('https://arcward.app/_/push/subscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.98' },
+            body: JSON.stringify({ endpoint, keys: { p256dh, auth } }),
+          }),
+          sPush.env,
+        );
+        expect(subRes.status).toBe(201);
+        expect(sPush.rlWorldId.calls).toHaveLength(1);
+        expect(sPush.rlWorldId.calls[0]).toMatch(/^push:id:[0-9a-f]{32}$/);
+        expect(sPush.rlWorldIp.calls).toEqual(['push:ip:ip:203.0.113.98']);
+
+        const schedBody = {
+          endpoint,
+          auth,
+          atMs: Date.now() + 600_000,
+          template: 'eclipse',
+          ring: 'amber-hollow',
+          place: { kind: 'camp' },
+        };
+        const schedRes = await handlePush(
+          new Request('https://arcward.app/_/push/schedule', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.98' },
+            body: JSON.stringify(schedBody),
+          }),
+          makeSpyEnv(db).env,
+        );
+        expect(schedRes.status).toBe(201);
+        const alertId = ((await schedRes.json()) as { id: string }).id;
+
+        for (const [method, path, payload] of [
+          ['POST', '/_/push/subscribe', { endpoint, keys: { p256dh, auth } }],
+          ['POST', '/_/push/schedule', schedBody],
+          ['DELETE', `/_/push/schedule/${alertId}`, { endpoint, auth }],
+          ['DELETE', '/_/push/subscription', { endpoint, auth }],
+        ] as const) {
+          expect(
+            (
+              await handlePush(
+                new Request(`https://arcward.app${path}`, {
+                  method,
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'CF-Connecting-IP': '203.0.113.98',
+                  },
+                  body: JSON.stringify(payload),
+                }),
+                makeSpyEnv(db, { denyWorldIp: 'push:ip:' }).env,
+              )
+            ).status,
+          ).toBe(429);
+          expect(
+            (
+              await handlePush(
+                new Request(`https://arcward.app${path}`, {
+                  method,
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'CF-Connecting-IP': '203.0.113.98',
+                  },
+                  body: JSON.stringify(payload),
+                }),
+                makeSpyEnv(db, { denyWorldId: 'push:id:' }).env,
+              )
+            ).status,
+          ).toBe(429);
+        }
       }
     } finally {
       close();

@@ -560,4 +560,69 @@ describe('options panel browser integration', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('moves focus into dialog, traps Tab/Shift+Tab, fits 390x844 cleanly, and restores trigger focus on Escape (#5283)', async () => {
+    await page.viewport(390, 844);
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.append(root);
+    const ui = mountUi(root, fakeApi({ initial: fakeState() }));
+    try {
+      const trigger = root.querySelector<HTMLButtonElement>('.aw-opt-trigger');
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
+      const closeBtn = dialog?.querySelector<HTMLButtonElement>(
+        'button.aw-opt-btn[aria-label="Close Options & Settings"]',
+      );
+      expect(trigger).not.toBeNull();
+      expect(dialog).not.toBeNull();
+      expect(closeBtn).not.toBeNull();
+
+      trigger?.click();
+      expect(dialog?.open).toBe(true);
+      expect(document.activeElement).toBe(closeBtn);
+      expect(dialog && dialog.scrollWidth <= dialog.clientWidth).toBe(true);
+
+      const focusables = [
+        ...(dialog?.querySelectorAll<HTMLElement>(
+          'a[href], button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        ) ?? []),
+      ].filter(
+        (node) =>
+          !node.hidden &&
+          node.closest('[hidden]') === null &&
+          node.tabIndex >= 0 &&
+          getComputedStyle(node).display !== 'none',
+      );
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      expect(first).toBe(closeBtn);
+      expect(last && last !== first).toBe(true);
+
+      last?.focus();
+      dialog?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+      );
+      expect(document.activeElement).toBe(first);
+
+      dialog?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Tab',
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(document.activeElement).toBe(last);
+
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(dialog?.open).toBe(false);
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      ui.destroy();
+      root.remove();
+      await page.viewport(1280, 720);
+    }
+  });
 });
