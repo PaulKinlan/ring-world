@@ -200,85 +200,85 @@ export const AUDIO_DIRECTOR_MUTE_HOTKEY_CODE = 'KeyD';
 export const AUDIO_DIRECTOR_POLL_MS = 500;
 
 /** Default base gain for the generative ambient music layer (scaled by `a11y.ambienceGain`). */
-export const AUDIO_DIRECTOR_MUSIC_BASE_GAIN = 0.55;
+export const AUDIO_DIRECTOR_MUSIC_BASE_GAIN = 0.14;
 
 /** Default base gain for `habitat-acoustics` (O'Neill FDN reverb + biome micro-ambience). */
-export const AUDIO_DIRECTOR_HABITAT_BASE_GAIN = 0.65;
+export const AUDIO_DIRECTOR_HABITAT_BASE_GAIN = 0.15;
 
 /** Default base gain for `traversal-audio` (6-surface footsteps, jump/land, glider/fly aero). */
-export const AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN = 0.72;
+export const AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN = 0.25;
 
 /** Default base gain for `storm-audio` (precipitation beds & distance-delayed rolling thunder). */
-export const AUDIO_DIRECTOR_STORM_BASE_GAIN = 0.78;
+export const AUDIO_DIRECTOR_STORM_BASE_GAIN = 0.28;
 
 /** Default base gain for `biome-ambience` (5-layer coastal/forest/alpine/chorus/axial bed). */
-export const AUDIO_DIRECTOR_BIOME_BASE_GAIN = 0.7;
+export const AUDIO_DIRECTOR_BIOME_BASE_GAIN = 0.16;
 
 /** Default base gain for `beacon-chimes` (spatial landmark, portal, cairn & axial-dock resonance). */
-export const AUDIO_DIRECTOR_BEACON_BASE_GAIN = 0.52;
+export const AUDIO_DIRECTOR_BEACON_BASE_GAIN = 0.22;
 
 /** Nominal wrap-aligned cell spacing (metres) for deterministic nearby beacon landmarks. */
 export const AUDIO_DIRECTOR_BEACON_CELL_M = 600;
 
 /** Default base gain for `water-acoustics` (submerged hydrophone, wave-lap & cascade bed). */
-export const AUDIO_DIRECTOR_WATER_BASE_GAIN = 0.72;
+export const AUDIO_DIRECTOR_WATER_BASE_GAIN = 0.18;
 
 /** Default base gain for `cylinder-resonance` (O'Neill Coriolis hull bed, Option B glass shimmer & axial cavern air). */
-export const AUDIO_DIRECTOR_CYLINDER_BASE_GAIN = 0.68;
+export const AUDIO_DIRECTOR_CYLINDER_BASE_GAIN = 0.16;
 
 /** Default base gain for `volcanic-geothermal` (fumarole steam vents, hydrothermal spring bubbles & caldera sub-tremor). */
-export const AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN = 0.68;
+export const AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN = 0.16;
 
 /** Default base gain for `alpine-glacier` (sub-ice creaks, ice-shelf calving, spindrift hiss & meltwater rivulets). */
-export const AUDIO_DIRECTOR_GLACIER_BASE_GAIN = 0.72;
+export const AUDIO_DIRECTOR_GLACIER_BASE_GAIN = 0.17;
 
 /** Default base gain for `desert-canyon` (singing sand dunes, aeolian rock-slot flutes, salt-crust crackle & saltation). */
-export const AUDIO_DIRECTOR_DESERT_BASE_GAIN = 0.7;
+export const AUDIO_DIRECTOR_DESERT_BASE_GAIN = 0.16;
 
 /** Default base gain for `shelter-hearth` (M5 timber hearth fire, muffled exterior storm, settling creaks & beacon hum). */
-export const AUDIO_DIRECTOR_SHELTER_BASE_GAIN = 0.72;
+export const AUDIO_DIRECTOR_SHELTER_BASE_GAIN = 0.18;
 
 /** Default base gain for `builders-gate` (M6 orbital cabin vacuum hush, harmonic choir & rim launch rail). */
-export const AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN = 0.72;
+export const AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN = 0.17;
 
 /** Default base gain for `maglev-transit` (M4 maglev coil hum, under-floor tube pass-by & rim wind shear). */
-export const AUDIO_DIRECTOR_MAGLEV_BASE_GAIN = 0.72;
+export const AUDIO_DIRECTOR_MAGLEV_BASE_GAIN = 0.25;
 
 /** Default base gain for `soaring-wind` (M2/M6 airspeed wing-whistle, thermal updraft swell & cloud flutter). */
-export const AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN = 0.68;
+export const AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN = 0.16;
 
 /** Default base gain for `excavation-bed` (M5 stratum excavation crunch, builder-alloy resonance & Option B glass guard). */
-export const AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN = 0.72;
+export const AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN = 0.25;
 
 /** Default base gain for `cave-drip` (M3 subterranean karst cavern draft, stalactite drips & Builders' undercroft hum). */
-export const AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN = 0.72;
+export const AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN = 0.17;
 
 /** Default base gain for `aurora-choir` (M3/M6 polar aurora curtain, shadow-square eclipse corona & Option B skylight choir). */
-export const AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN = 0.62;
+export const AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN = 0.14;
 
 /** Minimum cooldown (ms) between automatic aurora corona glint impulses on storm onset. */
 export const AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS = 15_000;
 
 /** Default base gain for `tidal-estuary` (M3 mangrove deltas, tidal flats, salt marshes & cenote basins). */
-export const AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN = 0.66;
+export const AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN = 0.16;
 
 /** Minimum cooldown (ms) between automatic wetland arrival mud-bubble bursts. */
 export const AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS = 18_000;
 
 /** Default base gain for `redwood-canopy` (M3 old-growth redwood groves, cloud forests & mist ravines). */
-export const AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN = 0.66;
+export const AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN = 0.16;
 
 /** Minimum cooldown (ms) between automatic canopy arrival condensate needle-drip bursts. */
 export const AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS = 18_000;
 
 /** Default base gain for `obsidian-steppe` (M3 basalt wind-harps, obsidian plains, sea-stacks & mesa rims). */
-export const AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN = 0.64;
+export const AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN = 0.15;
 
 /** Minimum cooldown (ms) between automatic basalt steppe arrival obsidian-shard clink bursts. */
 export const AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS = 18_000;
 
 /** Default base gain for `coral-lagoon` (M3 shallow coral atoll surf, lagoon swell, snapping shrimp & reef bubbles). */
-export const AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN = 0.66;
+export const AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN = 0.16;
 
 /** Minimum cooldown (ms) between automatic reef arrival snapping-shrimp crackle bursts. */
 export const AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS = 18_000;
