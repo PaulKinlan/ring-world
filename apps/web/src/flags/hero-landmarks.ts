@@ -8,6 +8,7 @@ export const HERO_LANDMARKS_FLAG = 'hero-landmarks';
 
 const flag: FeatureFlag = {
   name: HERO_LANDMARKS_FLAG,
+  stage: 'core',
   defaults: { group: 'living-ring', order: 10 },
   task: 'worldgen-hero-landmark-sites',
   hub: {

@@ -8,6 +8,7 @@ export const HABITAT_LIGHTS_FLAG = 'habitat-lights';
 
 const flag: FeatureFlag = {
   name: HABITAT_LIGHTS_FLAG,
+  stage: 'core',
   defaults: { group: 'living-ring', order: 11 },
   task: 'habitat-lights',
   hub: {

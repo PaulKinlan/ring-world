@@ -28,6 +28,7 @@ function closeQuietly(port: MessagePort | null | undefined): void {
 
 const flag: FeatureFlag = {
   name: SEASON_LOOK_FLAG,
+  stage: 'core',
   defaults: { group: 'living-ring', order: 12 },
   task: 'web-season-look',
   hub: {

@@ -9,6 +9,7 @@ export const VISTA_HUNTS_FLAG = 'vista-hunts';
 
 const flag: FeatureFlag = {
   name: VISTA_HUNTS_FLAG,
+  stage: 'core',
   task: 'web-vista-hunts',
   defaultEnabled: true,
   hub: {

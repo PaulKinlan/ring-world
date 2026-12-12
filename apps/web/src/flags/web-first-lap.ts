@@ -10,6 +10,7 @@ export const FIRST_LAP_FLAG = 'first-lap';
 
 const flag: FeatureFlag = {
   name: FIRST_LAP_FLAG,
+  stage: 'core',
   task: 'web-first-lap',
   defaultEnabled: true,
   hub: {

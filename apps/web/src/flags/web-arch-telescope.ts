@@ -29,6 +29,7 @@ function closeQuietly(port: MessagePort | null | undefined): void {
 
 const flag: FeatureFlag = {
   name: ARCH_TELESCOPE_FLAG,
+  stage: 'opt-in',
   task: 'web-arch-telescope',
   hub: {
     label: 'Arch Telescope',
