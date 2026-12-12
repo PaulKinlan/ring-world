@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   checkFlagLifecycle,
@@ -17,7 +17,9 @@ function makeTempFlagsRoot(files: Readonly<Record<string, string>>): string {
   const dir = join(root, 'apps/web/src/flags');
   mkdirSync(dir, { recursive: true });
   for (const [name, content] of Object.entries(files)) {
-    writeFileSync(join(dir, name), content, 'utf8');
+    const filePath = join(dir, name);
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, content, 'utf8');
   }
   return root;
 }
@@ -150,6 +152,39 @@ describe('tools/check flag-lifecycle (#5455)', () => {
       expect(errors.some((e) => e.includes('deleted-legacy.ts') && e.includes('stale entry'))).toBe(
         true,
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores nested helper modules under flags/*/ in both filesystem and snapshot modes (#5532)', () => {
+    const root = makeTempFlagsRoot({
+      'immediate-flag.ts': `export default { name: 'immediate-flag', task: 't', stage: 'opt-in', turnsOn: 'x' };`,
+      'example/helper.ts': `export function mountExampleHelper(): void {}`,
+      'example/deep/sub.ts': `export const VALUE = 1;`,
+      'ui-onboarding-and-privacy/mount.ts': `export function mountOnboarding(): void {}`,
+      // Nested file sharing a legacy name must not satisfy stale-legacy checks for top-level flags/*.ts.
+      'nested/legacy-only.ts': `export const NOT_A_FLAG = true;`,
+    });
+    try {
+      const cleanOpts: FlagLifecycleCheckOptions = {
+        legacyFiles: new Set(),
+        checkStaleLegacy: true,
+      };
+      expect(checkFlagLifecycle(root, cleanOpts)).toEqual([]);
+      const snapClean = withRepoSnapshot(root, (snap) => checkFlagLifecycle(snap.root, cleanOpts));
+      expect(snapClean).toEqual([]);
+
+      const staleOpts: FlagLifecycleCheckOptions = {
+        legacyFiles: new Set(['legacy-only.ts']),
+        checkStaleLegacy: true,
+      };
+      const fsErrors = checkFlagLifecycle(root, staleOpts);
+      const snapErrors = withRepoSnapshot(root, (snap) => checkFlagLifecycle(snap.root, staleOpts));
+      for (const errs of [fsErrors, snapErrors]) {
+        expect(errs).toHaveLength(1);
+        expect(errs[0]).toContain("stale entry 'legacy-only.ts'");
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
