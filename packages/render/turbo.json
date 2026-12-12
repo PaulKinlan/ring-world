@@ -1,0 +1,39 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "src/**",
+        "golden/**",
+        "fixtures/**",
+        "*.config.ts",
+        "package.json",
+        "$TURBO_ROOT$/assets/surfaces/**",
+        "$TURBO_ROOT$/assets/models/**"
+      ]
+    },
+    "test:node": {
+      "inputs": [
+        "src/**",
+        "golden/**",
+        "fixtures/**",
+        "*.config.ts",
+        "package.json",
+        "$TURBO_ROOT$/assets/surfaces/**",
+        "$TURBO_ROOT$/assets/models/**"
+      ]
+    },
+    "test:browser": {
+      "inputs": [
+        "src/**",
+        "golden/**",
+        "fixtures/**",
+        "*.config.ts",
+        "package.json",
+        "$TURBO_ROOT$/assets/surfaces/**",
+        "$TURBO_ROOT$/assets/models/**"
+      ]
+    }
+  }
+}
