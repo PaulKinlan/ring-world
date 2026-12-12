@@ -32,7 +32,7 @@
 - `pnpm --filter @arcward/web lint` (`biome check .`, `1390` files): PASS (`0` errors)
 - `pnpm --filter @arcward/web typecheck` (`tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json`): PASS
 - `pnpm --filter @arcward/web exec vitest run --project node vite.config.test.ts`: PASS (`4/4` tests in `242 ms`)
-- `pnpm --filter @arcward/web run test:node`: PASS (`372` test files)
+- `pnpm --filter @arcward/web run test:node`: PASS (`372` test files, `2287` tests, including `vite.config.test.ts` `4/4`)
 - `pnpm --filter @arcward/web build`: PASS (`2.77 s`)
 - `relocateSourceMaps` on copy of `apps/web/dist`: moved `929` `.map` files with `0` JS rewrites
-- `TURBO_FORCE=true pnpm check --strict --browser=none`: pending / recorded below on current commit
+- `TURBO_FORCE=true pnpm check --strict --browser=none`: `pnpm check passed on 4b4d46eac in 28 s` (`0` cached: `20/20` repo checks, `4/4` Turbo tasks, `bundle-budget` passed); final full browser strict check runs once `[chromium-slot]` is claimed
