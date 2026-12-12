@@ -68,7 +68,7 @@ export const CONTROLS_HINT_STYLE_ID = 'aw-controls-hint-style';
 
 export const CONTROLS_HINT_CSS = `
 .aw-panel.aw-p-controls-hint {
-  max-width: min(26em, calc(100dvw - 24px));
+  max-width: min(27.5em, calc(100dvw - 24px));
 }
 .aw-panel.aw-p-controls-hint[hidden],
 html.aw-clean .aw-panel.aw-p-controls-hint,
@@ -79,9 +79,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-controls-hint,
   display: none;
 }
 .aw-hint-text {
-  margin: 0 0 0.5em;
+  margin: 0 0 0.4em;
   color: var(--aw-text);
-  line-height: 1.4;
+  line-height: 1.35;
   overflow-wrap: anywhere;
 }
 .aw-p-controls-hint .aw-row {

@@ -15,7 +15,7 @@ import {
 import type { App } from '../app.ts';
 import { playLapChime } from './chime.ts';
 import { createFirstLapModel, type FirstLapModel, type LapCairnCandidate } from './model.ts';
-import { mountFirstLapUi } from './ui.ts';
+import { FIRST_LAP_OPEN_EVENT, mountFirstLapUi } from './ui.ts';
 
 export interface FirstLapController {
   readonly model: FirstLapModel;
@@ -26,6 +26,8 @@ export interface AttachFirstLapOptions {
   readonly doc?: Document;
   readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
   readonly playChime?: () => void;
+  /** Initial card visibility (false tucks idle bare `/` offer until opened from Tools / active lap). */
+  readonly initialVisible?: boolean;
 }
 
 function readCairns(detail: unknown): LapCairnCandidate[] | null {
@@ -103,7 +105,10 @@ export function attachFirstLap(
     (opts.playChime ?? playLapChime)();
   };
 
+  const initialVisible = opts.initialVisible !== false;
   const ui = mountFirstLapUi(doc, {
+    initialVisible,
+    ...(initialVisible ? {} : { onClose: () => ui.setVisible(false) }),
     onStart: () => {
       const out = model.start();
       if (!out.ok) return;
@@ -171,8 +176,14 @@ export function attachFirstLap(
     model.setGliding(Boolean(d && d.active === true && d.gliding));
   };
   const onHide = (): void => model.flush();
+  const onOpenLap = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault();
+    ui.setVisible(true);
+  };
   doc.addEventListener(SIGNAL_CAIRNS_EVENT, onCairns);
   doc.addEventListener(RING_THERMALS_EVENT, onThermals);
+  doc.addEventListener(FIRST_LAP_OPEN_EVENT, onOpenLap);
   doc.addEventListener('visibilitychange', onHide);
   globalThis.addEventListener?.('pagehide', onHide);
   dispatch(SIGNAL_CAIRNS_READY_EVENT);
@@ -189,6 +200,7 @@ export function attachFirstLap(
       offRing?.();
       doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairns);
       doc.removeEventListener(RING_THERMALS_EVENT, onThermals);
+      doc.removeEventListener(FIRST_LAP_OPEN_EVENT, onOpenLap);
       doc.removeEventListener('visibilitychange', onHide);
       globalThis.removeEventListener?.('pagehide', onHide);
       ui.remove();
