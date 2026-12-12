@@ -17,7 +17,13 @@ import {
   type WaterLook,
 } from './water/index.ts';
 
-export { plantSpecies, plantSpeciesFor } from './life/index.ts';
+export {
+  autumnColourOf,
+  DEFAULT_AUTUMN_COLOUR,
+  leafHabitOf,
+  plantSpecies,
+  plantSpeciesFor,
+} from './life/index.ts';
 export type {
   ContentIssue,
   ContentModules,
@@ -33,6 +39,7 @@ export type {
   PlantCrown,
   PlantKind,
   PlantLeaf,
+  PlantLeafHabit,
   PlantShape,
   PlantSpecies,
   PlantSpeciesBase,

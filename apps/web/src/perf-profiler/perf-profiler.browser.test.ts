@@ -1,7 +1,13 @@
 import type { ObsRecord } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { discoverPanels, mountUi, OPTIONS_PANEL_ID, OPTIONS_STORAGE_KEY } from '@arcward/ui';
+import {
+  discoverPanels,
+  formatShortcut,
+  mountUi,
+  OPTIONS_PANEL_ID,
+  OPTIONS_STORAGE_KEY,
+} from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachPerfProfiler } from './boot.ts';
@@ -266,7 +272,8 @@ describe('perf-profiler v2 browser HUD & JSON export', () => {
       ui.flush();
       root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
       const chip = root.querySelector<HTMLButtonElement>('button[data-opt-toggle="showPerfHud"]');
-      expect(chip?.title).toBe('FPS counter (Alt+Shift+O)');
+      expect(chip?.title).toBe(`FPS counter (${formatShortcut('Alt+Shift+O')})`);
+      expect(chip?.getAttribute('aria-keyshortcuts')).toBe('Alt+Shift+O');
 
       // 1. Chip On: the corner counter shows real "NN fps" from requestAnimationFrame.
       chip?.click();

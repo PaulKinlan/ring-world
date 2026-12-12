@@ -10,7 +10,11 @@ export const WORLD_LAB_READY_EVENT = 'arcward:world-lab-ready';
 
 export type WorldLabEnds = 'rim' | 'caps';
 export type WorldLabBands = 1 | 6;
-export type WorldLabPresetId = 'open-ring' | 'island-three' | 'island-three-banded' | 'rama';
+export type WorldLabPresetId =
+  | 'open-ring'
+  | 'closed-cylinder'
+  | 'banded-cylinder'
+  | 'deep-cylinder';
 
 export interface WorldLabPreset {
   readonly id: WorldLabPresetId;
@@ -91,8 +95,8 @@ export const WORLD_LAB_PRESETS: readonly WorldLabPreset[] = [
     defaultGenerator: 'ring-v1',
   },
   {
-    id: 'island-three',
-    label: 'Island Three · Continuous',
+    id: 'closed-cylinder',
+    label: 'Closed Cylinder · Continuous',
     dimensions: '32 km × 6.4 km',
     description:
       'O’Neill Option A closed cylinder with continuous 360° landscape and hemispherical end caps.',
@@ -105,8 +109,8 @@ export const WORLD_LAB_PRESETS: readonly WorldLabPreset[] = [
     gravityG: 1.0,
   },
   {
-    id: 'island-three-banded',
-    label: 'Island Three · Banded',
+    id: 'banded-cylinder',
+    label: 'Banded Cylinder · 3+3',
     dimensions: '32 km × 6.4 km · 3+3 Windows',
     description:
       'O’Neill Option B cylinder with 3 alternating 60° land valleys and 3 sunlit window strips.',
@@ -119,7 +123,7 @@ export const WORLD_LAB_PRESETS: readonly WorldLabPreset[] = [
     gravityG: 1.0,
   },
   {
-    id: 'rama',
+    id: 'deep-cylinder',
     label: 'Deep Cylinder',
     dimensions: '50 km × 16 km',
     description: 'Vast deep-space habitat cylinder with dramatic axial vistas and end caps.',
@@ -428,22 +432,22 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     pairingFlags: ['arch-optics', 'sun-shafts'],
   },
   {
-    id: 'island-three-banded',
-    label: 'Island Three 3+3 Banded',
+    id: 'banded-cylinder',
+    label: 'Banded Cylinder · 3+3',
     tag: "O'Neill",
     category: 'habitats',
-    preset: 'island-three-banded',
+    preset: 'banded-cylinder',
     ends: 'caps',
     bands: 6,
     generator: 'oneill-banded-v1',
     pairingFlags: ['oneill-mirror-glint', 'axial-beams', 'endcap-veil'],
   },
   {
-    id: 'rama-interior',
+    id: 'deep-cylinder-interior',
     label: 'Deep Cylinder Interior',
     tag: "O'Neill",
     category: 'habitats',
-    preset: 'rama',
+    preset: 'deep-cylinder',
     ends: 'caps',
     bands: 1,
     generator: 'oneill-habitat-v1',
@@ -846,11 +850,22 @@ const PRESET_MAP = new Map<WorldLabPresetId, WorldLabPreset>(
   WORLD_LAB_PRESETS.map((p) => [p.id, p]),
 );
 
+const LEGACY_PRESET_ALIASES: Readonly<Record<string, WorldLabPresetId>> = {
+  'island-three': 'closed-cylinder',
+  'island-three-banded': 'banded-cylinder',
+  rama: 'deep-cylinder',
+};
+
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
 export function presetById(id: string | null | undefined): WorldLabPreset {
-  if (id && PRESET_MAP.has(id as WorldLabPresetId)) {
-    return PRESET_MAP.get(id as WorldLabPresetId) as WorldLabPreset;
+  if (id) {
+    const resolved = Object.hasOwn(LEGACY_PRESET_ALIASES, id)
+      ? LEGACY_PRESET_ALIASES[id]
+      : (id as WorldLabPresetId);
+    if (resolved && PRESET_MAP.has(resolved)) {
+      return PRESET_MAP.get(resolved) as WorldLabPreset;
+    }
   }
   return WORLD_LAB_PRESETS[0] as WorldLabPreset;
 }
@@ -877,9 +892,9 @@ export function parseWorldLabSelectionFromHref(href: string): WorldLabSelection 
         (Number.isFinite(rawRadius) && rawRadius >= 6_000) ||
         (Number.isFinite(rawWidth) && rawWidth >= 42_000)
       ) {
-        preset = 'rama';
+        preset = 'deep-cylinder';
       } else {
-        preset = bands === 6 ? 'island-three-banded' : 'island-three';
+        preset = bands === 6 ? 'banded-cylinder' : 'closed-cylinder';
       }
     }
     const defaultGen =

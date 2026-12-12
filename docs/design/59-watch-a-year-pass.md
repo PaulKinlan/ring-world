@@ -95,6 +95,10 @@ also moves the viewing time, but the valley does not yet green, brown and whiten
 season inputs on those passes (issue #5103); each then joins the preview as one more
 channel, with no change to `SeasonPreview`.
 
+Planned 2026-12-12 (Paul's card "Plan it now"): design
+[62](62-the-land-through-the-year.md) gives the land one shared season look in the frame
+uniforms; `web-season-look` adds it to the year dial as one channel.
+
 ## As built: the dial and the clip (#4950, 2026-12-11)
 
 Code: `apps/web/src/year-scrub/`, flag file `apps/web/src/flags/web-year-scrub.ts`.

@@ -3,6 +3,7 @@
 import { type ObsRecord, UI_UPDATE_METRIC } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { RELEASE_GAME_INPUT_EVENT } from './dom.ts';
+import { formatModifierKey } from './key-labels.ts';
 import {
   DORMANT_PANEL_SPECS,
   type DormantPanelSpec,
@@ -235,7 +236,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   lockHintMain.append(lockHintKey, doc.createTextNode(' Show cursor'));
   const lockHintSub = doc.createElement('span');
   lockHintSub.className = 'aw-lock-hint-sub';
-  lockHintSub.textContent = 'Hold Alt to peek';
+  lockHintSub.textContent = `Hold ${formatModifierKey('Alt', { nav: doc.defaultView?.navigator })} to peek`;
   lockHintEl.append(lockHintMain, lockHintSub);
   if (suppressLockHint) lockHintEl.hidden = true;
   host.append(lockHintEl);
