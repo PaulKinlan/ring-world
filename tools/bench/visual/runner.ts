@@ -13,6 +13,25 @@ import { startVisualServer } from './server.ts';
 
 export type VisualMode = 'software' | 'hardware';
 
+/** Match setup-webgpu's SwiftShader wrapper only on explicitly software Linux runs.
+ * Dawn and the compositor must use the same Vulkan backend to share the rendered frame (#333).
+ * A single page keeps two software rasterizers from competing for the first-frame budget.
+ */
+export function visualLaunchSettings(
+  mode: VisualMode,
+  platform: string = process.platform,
+  software = process.env.ARCWARD_WEBGPU_SOFTWARE,
+) {
+  const requested = (software ?? '').trim().toLowerCase();
+  const swiftShader =
+    mode === 'software' && platform === 'linux' && !['', '0', 'false'].includes(requested);
+  return {
+    args: swiftShader ? ['--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'] : [],
+    concurrency: swiftShader ? 1 : undefined,
+    requireSoftware: swiftShader,
+  };
+}
+
 export interface VisualRunOptions {
   /** 'software' renders low-res (320x180) headless; 'hardware' renders full-res (1920x1080) on a real GPU (headless Metal on macOS). */
   mode?: VisualMode;
@@ -38,7 +57,7 @@ export interface VisualRunOptions {
   repoRoot?: string;
   /** Return skippedReason instead of failing when headless Chromium lacks a WebGPU adapter. Default: false. */
   skipIfNoWebGpu?: boolean;
-  /** Number of Playwright pages capturing scenes in parallel (`software` defaults to `min(scenes, 2)`; `hardware` defaults to `1`). */
+  /** Concurrent pages: one for hardware or explicitly requested Linux SwiftShader, otherwise up to two. */
   concurrency?: number;
   /** Optional logger callback. */
   log?: (line: string) => void;
@@ -708,6 +727,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
   const repoRoot = options.repoRoot ?? REPO_ROOT;
   const mode: VisualMode = options.mode ?? 'software';
   const cfg = modeSettings(mode);
+  const launch = visualLaunchSettings(mode);
   let settleMs = resolveVisualSettleMs(mode, options.settleMs, undefined);
   const firstFrameTimeoutMs = resolveVisualFirstFrameTimeoutMs(mode, options.firstFrameTimeoutMs);
   const channelThreshold =
@@ -743,7 +763,7 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
 
   const [serverRes, browserRes] = await Promise.allSettled([
     startVisualServerWithFallback(repoRoot, log),
-    chromium.launch(browserLaunchOptions(cfg.headless)),
+    chromium.launch(browserLaunchOptions(cfg.headless, launch.args)),
   ]);
   const server = serverRes.status === 'fulfilled' ? serverRes.value : undefined;
   const browser: Browser | undefined =
@@ -769,11 +789,20 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
     const pooledPages: Page[] = [];
 
     try {
-      let reusableProbePage: Page | undefined;
-      if (options.skipIfNoWebGpu) {
-        reusableProbePage = await context.newPage();
+      let probe: WebGpuProbeResult | undefined;
+      if (options.skipIfNoWebGpu || launch.requireSoftware) {
+        const reusableProbePage = await context.newPage();
         pooledPages.push(reusableProbePage);
-        const probe = await probeWorkerWebGpu(context, server.url, reusableProbePage);
+        probe = await probeWorkerWebGpu(context, server.url, reusableProbePage);
+        if (
+          launch.requireSoftware &&
+          (!probe.canPresent || !/swiftshader/i.test(probe.adapterLabel))
+        ) {
+          throw new Error(`Expected a presenting SwiftShader adapter, got ${probe.adapterLabel}`);
+        }
+      }
+      // The CLI must probe an explicit SwiftShader request without opting into test-only skips.
+      if (options.skipIfNoWebGpu && probe) {
         const baselineIsSoftware = await readManifestIsSoftware(baselinesRootDir, mode);
         skippedReason = softwareBaselineSkipReason(probe, {
           mode,
@@ -795,7 +824,11 @@ export async function runVisualSuite(options: VisualRunOptions = {}): Promise<Vi
       }
 
       if (skippedReason === undefined && scenes.length > 0) {
-        const workerCount = resolveVisualConcurrency(mode, scenes.length, options.concurrency);
+        const workerCount = resolveVisualConcurrency(
+          mode,
+          scenes.length,
+          options.concurrency ?? launch.concurrency,
+        );
         const extraNeeded = Math.max(0, workerCount - pooledPages.length);
         if (extraNeeded > 0) {
           const extraPages = await Promise.all(

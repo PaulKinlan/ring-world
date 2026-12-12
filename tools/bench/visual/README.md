@@ -13,6 +13,8 @@ ring renderer for before/after comparison across render changes (`docs/design/33
 
 ## Commands
 
+On Linux, set `ARCWARD_WEBGPU_SOFTWARE=1` and point `VK_DRIVER_FILES` at Chrome's `vk_swiftshader_icd.json` to request SwiftShader. The CLI and browser test then require a presenting SwiftShader adapter before capture and default to one page. The CLI still compares all requested views without the test suite's cross-driver skips.
+
 Run low-resolution (320x180) headless comparison against `baselines/software/`:
 
 ```bash
