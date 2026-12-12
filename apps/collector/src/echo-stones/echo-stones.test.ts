@@ -236,6 +236,21 @@ describe('M4 shared-world Echo-Stones validation, storage (R2 & D1 fallback), an
       }).ok,
     ).toBe(false);
 
+    for (const mixedAgentId of ['Agent:bot:1', 'AGENT:bot:1']) {
+      expect(
+        checkEchoStonePlaceInput({
+          objectId: `echo-mixed-${mixedAgentId}`,
+          authorId: mixedAgentId,
+          authorKind: 'human',
+          timbre: 'reed',
+          cadence: 'wonder',
+          pos: { ts0: 4, s: 120, u: 80, h: 12 },
+          normal: [0, 1, 0],
+          transcript: 'mixed case spoof attempt',
+        }).ok,
+      ).toBe(false);
+    }
+
     // Accessible transcript guards: non-empty, <= 280 chars, no control chars or < / >
     expect(validateEchoTranscript('   ').ok).toBe(false);
     expect(validateEchoTranscript('a'.repeat(ECHO_STONE_MAX_TRANSCRIPT_LEN + 1)).ok).toBe(false);

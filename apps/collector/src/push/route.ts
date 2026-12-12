@@ -60,7 +60,7 @@ async function readJson(request: Request): Promise<unknown | Response> {
     text = await readLimited(request, MAX_PUSH_BODY_BYTES);
   } catch (e) {
     if (e instanceof TooLarge) return json({ error: 'too large' }, 413);
-    throw e;
+    return json({ error: 'invalid body' }, 400);
   }
   try {
     return JSON.parse(text) as unknown;
@@ -112,7 +112,10 @@ export async function handlePush(
     if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed();
     const keys = await vapidKeysFor(env);
     if (!keys) return json({ error: 'notifications are not set up' }, 503);
-    return json({ publicKey: keys.publicKey });
+    const res = json({ publicKey: keys.publicKey });
+    return request.method === 'HEAD'
+      ? new Response(null, { status: res.status, headers: res.headers })
+      : res;
   }
 
   if (pathname === SUBSCRIBE_PATH) {

@@ -16,7 +16,12 @@ import type { Env, R2Bucket } from '../env.ts';
 import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
 import { isDayAtlasPath } from './path.ts';
 import { type DayAtlasHandlerOptions, handleDayAtlas } from './route.ts';
-import { type DayAtlasDocument, freezeDayAtlas, freezePendingPastDays } from './store.ts';
+import {
+  type DayAtlasDocument,
+  freezeDayAtlas,
+  freezePendingPastDays,
+  offerDayPostcard,
+} from './store.ts';
 import {
   DAY_POSTCARD_MAX_BYTES,
   DAY_POSTCARD_MAX_PER_IDENTITY,
@@ -917,5 +922,145 @@ describe('collector-day-atlas: survey validation, identity dedup, and midnight U
     expect(frozen.document.postcards).toHaveLength(64);
     const bytes = new TextEncoder().encode(JSON.stringify(frozen.document)).byteLength;
     expect(bytes).toBeLessThan(48 * 1024);
+  });
+
+  it('enforces postcard cap atomically under concurrency without leaving orphan R2/D1 blobs (#5277)', async () => {
+    const { db, sqlite, close } = makeSqliteD1();
+    closers.push(close);
+    const { bucket, objects } = makeMemoryR2();
+
+    const yieldTick = () => new Promise<void>((r) => setTimeout(r, 0));
+    const wrapStmt = (stmt: D1PreparedStatement): D1PreparedStatement =>
+      ({
+        bind(...args: unknown[]) {
+          return wrapStmt(stmt.bind(...args));
+        },
+        async first<T>() {
+          await yieldTick();
+          return stmt.first<T>();
+        },
+        async all<T>() {
+          await yieldTick();
+          return stmt.all<T>();
+        },
+        async run() {
+          await yieldTick();
+          return stmt.run();
+        },
+      }) as unknown as D1PreparedStatement;
+    const asyncDb = { prepare: (sql: string) => wrapStmt(db.prepare(sql)) } as D1Database;
+
+    for (let k = 1; k <= 2; k++) {
+      const seed = await offerDayPostcard(
+        asyncDb,
+        bucket,
+        TEST_DATE,
+        'hash-concurrent',
+        'image/png',
+        makePng(320, 180, k),
+        null,
+        BEFORE_MIDNIGHT_MS + k,
+      );
+      expect(seed.ok).toBe(true);
+    }
+    expect(objects.size).toBe(2);
+
+    const race = await Promise.all(
+      [3, 4, 5, 6].map((k) =>
+        offerDayPostcard(
+          asyncDb,
+          bucket,
+          TEST_DATE,
+          'hash-concurrent',
+          'image/png',
+          makePng(320, 180, k + 20),
+          null,
+          BEFORE_MIDNIGHT_MS + k + 10,
+        ),
+      ),
+    );
+    const allowed = race.filter((r) => r.ok);
+    const rejected = race.filter((r) => !r.ok);
+    expect(allowed).toHaveLength(DAY_POSTCARD_MAX_PER_IDENTITY - 2);
+    expect(rejected).toHaveLength(2);
+    for (const r of rejected) {
+      expect(r).toMatchObject({ ok: false, status: 429, code: 'postcard_limit' });
+    }
+
+    const cardCount = sqlite
+      .prepare('SELECT COUNT(*) AS n FROM day_atlas_postcards WHERE day_date = ?')
+      .get(TEST_DATE) as { n: number };
+    const blobCount = sqlite
+      .prepare('SELECT COUNT(*) AS n FROM day_atlas_postcard_blobs')
+      .get() as { n: number };
+    expect(cardCount.n).toBe(DAY_POSTCARD_MAX_PER_IDENTITY);
+    expect(blobCount.n).toBe(DAY_POSTCARD_MAX_PER_IDENTITY);
+    expect(objects.size).toBe(DAY_POSTCARD_MAX_PER_IDENTITY);
+  });
+
+  it('rolls back postcard metadata row if R2 put fails (#5277)', async () => {
+    const { db, sqlite, close } = makeSqliteD1();
+    closers.push(close);
+    const failingBucket: R2Bucket = {
+      async put() {
+        throw new Error('simulated r2 failure');
+      },
+      async get() {
+        return null;
+      },
+    };
+    await expect(
+      offerDayPostcard(
+        db,
+        failingBucket,
+        TEST_DATE,
+        'hash-rollback',
+        'image/png',
+        makePng(320, 180, 91),
+        null,
+        BEFORE_MIDNIGHT_MS,
+      ),
+    ).rejects.toThrow('simulated r2 failure');
+
+    const cardCount = sqlite
+      .prepare('SELECT COUNT(*) AS n FROM day_atlas_postcards WHERE day_date = ?')
+      .get(TEST_DATE) as { n: number };
+    expect(cardCount.n).toBe(0);
+  });
+
+  it('rejects rate-limited POST /day/:date/postcard before buffering the request body (#5277)', async () => {
+    const { db, close } = makeSqliteD1();
+    closers.push(close);
+    const env = makeEnv(db);
+    const ipLimiter = new HourlyQuotaLimiter(1, 1);
+    ipLimiter.allow('ip:198.51.100.77', 'human', BEFORE_MIDNIGHT_MS);
+    const opts: DayAtlasHandlerOptions = {
+      ...makeHandlerOpts(() => BEFORE_MIDNIGHT_MS),
+      postcardIpLimiter: ipLimiter,
+    };
+
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          controller.enqueue(makePng(320, 180, 77));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const res = await handleDayAtlas(
+      new Request(`https://arcward.app/day/${TEST_DATE}/postcard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/png', 'CF-Connecting-IP': '198.51.100.77' },
+        body,
+        duplex: 'half',
+      } as RequestInit),
+      env,
+      opts,
+    );
+    expect(res.status).toBe(429);
+    expect(pulls).toBe(0);
   });
 });

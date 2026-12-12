@@ -480,7 +480,7 @@ export function resolveActivityWorldMetadata(
 }
 
 function classifyAuthor(authorKind: string, authorId: string): AdminActivityAuthorType {
-  if (authorKind === 'agent' || authorId.startsWith('agent:')) return 'agent';
+  if (authorKind === 'agent' || authorId.toLowerCase().startsWith('agent:')) return 'agent';
   return 'human';
 }
 

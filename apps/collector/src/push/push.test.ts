@@ -8,7 +8,7 @@ import type { Env } from '../env.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { handlePush, isPushPath } from './route.ts';
 import { MAX_SENDS_PER_RUN, PUSH_CRON, runDuePush, STALE_AFTER_MS } from './sender.ts';
-import { SUBSCRIPTION_IDLE_MS } from './store.ts';
+import { SUBSCRIPTION_IDLE_MS, saveSubscription } from './store.ts';
 import {
   buildPushLine,
   MAX_PUSH_TEXT_LENGTH,
@@ -677,5 +677,86 @@ describe('wrangler.jsonc', () => {
     const crons = /"triggers":\s*\{\s*"crons":\s*(\[[^\]]*\])/.exec(raw)?.[1];
     expect(JSON.parse(crons ?? '[]')).toContain(PUSH_CRON);
     expect(raw).not.toContain('PUSH_VAPID_PRIVATE_KEY');
+  });
+});
+
+describe('push hardening regressions (#5277)', () => {
+  let d1: TestD1;
+  let env: Env;
+
+  beforeEach(async () => {
+    d1 = createPushD1();
+    const pair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const secret = JSON.stringify(await crypto.subtle.exportKey('jwk', pair.privateKey));
+    env = {
+      ASSETS: { fetch: async () => new Response('not found', { status: 404 }) },
+      OBS_DB: d1.db,
+      ISOLATION_MODE: 'enforce',
+      ENV: 'dev',
+      PUSH_VAPID_PRIVATE_KEY: secret,
+    };
+  });
+
+  afterEach(() => d1.close());
+
+  it('never reports created when concurrent subscribe loses INSERT OR IGNORE with a mismatched auth', async () => {
+    const b1 = await makeBrowser('race-a');
+    const b2 = await makeBrowser('race-b');
+    const yieldTick = () => new Promise<void>((r) => setTimeout(r, 0));
+    const wrapStmt = (stmt: D1PreparedStatement): D1PreparedStatement =>
+      ({
+        bind(...args: unknown[]) {
+          return wrapStmt(stmt.bind(...args));
+        },
+        async first<T>() {
+          await yieldTick();
+          return stmt.first<T>();
+        },
+        async all<T>() {
+          await yieldTick();
+          return stmt.all<T>();
+        },
+        async run() {
+          await yieldTick();
+          return stmt.run();
+        },
+      }) as unknown as D1PreparedStatement;
+    const asyncDb = { prepare: (sql: string) => wrapStmt(d1.db.prepare(sql)) } as D1Database;
+
+    const [r1, r2] = await Promise.all([
+      saveSubscription(asyncDb, { endpoint: b1.endpoint, p256dh: b1.p256dh, auth: b1.auth }, NOW),
+      saveSubscription(asyncDb, { endpoint: b1.endpoint, p256dh: b1.p256dh, auth: b2.auth }, NOW),
+    ]);
+    expect([r1.outcome, r2.outcome].sort()).toEqual(['created', 'forbidden']);
+  });
+
+  it('returns 400 on unreadable request stream and empty body with security headers on HEAD /_/push/key', async () => {
+    const brokenReq = new Request('https://arcward.app/_/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: new ReadableStream<Uint8Array>({
+        pull() {
+          throw new Error('stream aborted');
+        },
+      }),
+      duplex: 'half',
+    } as RequestInit);
+    const brokenRes = await handlePush(brokenReq, env, { now: () => NOW });
+    expect(brokenRes.status).toBe(400);
+    expect(await brokenRes.json()).toEqual({ error: 'invalid body' });
+
+    const headRes = await handlePush(
+      new Request('https://arcward.app/_/push/key', { method: 'HEAD' }),
+      env,
+      { now: () => NOW },
+    );
+    expect(headRes.status).toBe(200);
+    expect(await headRes.text()).toBe('');
+    expect(headRes.headers.get('Content-Type')).toContain('application/json');
+    expect(headRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(headRes.headers.get('Cache-Control')).toBe('no-store');
   });
 });

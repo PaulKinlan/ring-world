@@ -16,7 +16,7 @@ import { publishRepairNotice, repairNoticeSubscriberCount } from './notices.ts';
 import { isRingRepairsPath } from './path.ts';
 import { resolveRingFaultCatalog } from './ring.ts';
 import { handleRingRepairs, type RingRepairsHandlerOptions } from './route.ts';
-import type { RingRepairsDocument } from './store.ts';
+import { type RingRepairsDocument, recordRingRepairWork } from './store.ts';
 import { MAX_WORK_PER_IDENTITY_PER_HOUR, WORK_CAP_WINDOW_MS } from './validate.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -478,5 +478,123 @@ describe('collector-ring-repairs (#4937)', () => {
     await reader.cancel();
     ac.abort();
     expect(repairNoticeSubscriberCount(catalog.ringKey)).toBe(0);
+  });
+
+  it('rejects loose Content-Type headers matching application/json only by substring (#5277)', async () => {
+    const { db, close } = makeSqliteD1();
+    try {
+      const catalog = resolveRingFaultCatalog('amber-hollow', 'small');
+      const fault = catalog?.faults[0];
+      if (!catalog || !fault) throw new Error('expected at least one fault');
+      const res = await handleRingRepairs(
+        new Request(`https://arcward.app/r/amber-hollow/repairs/${fault.id}/work?class=small`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8; application/json',
+            'CF-Connecting-IP': '198.51.100.81',
+          },
+          body: JSON.stringify({ amount: 4 }),
+        }),
+        makeEnv(db),
+        makeOpts(BASE_TIME_MS),
+      );
+      expect(res.status).toBe(415);
+      expect(await res.json()).toMatchObject({ ok: false, code: 'unsupported_media_type' });
+    } finally {
+      close();
+    }
+  });
+
+  it('enforces rolling hourly work cap atomically under concurrent requests and refunds already_repaired losers (#5277)', async () => {
+    const { db, sqlite, close } = makeSqliteD1();
+    try {
+      const yieldTick = () => new Promise<void>((r) => setTimeout(r, 0));
+      const wrapStmt = (stmt: D1PreparedStatement): D1PreparedStatement =>
+        ({
+          bind(...args: unknown[]) {
+            return wrapStmt(stmt.bind(...args));
+          },
+          async first<T>() {
+            await yieldTick();
+            return stmt.first<T>();
+          },
+          async all<T>() {
+            await yieldTick();
+            return stmt.all<T>();
+          },
+          async run() {
+            await yieldTick();
+            return stmt.run();
+          },
+        }) as unknown as D1PreparedStatement;
+      const asyncDb = { prepare: (sql: string) => wrapStmt(db.prepare(sql)) } as D1Database;
+
+      const catalog = resolveRingFaultCatalog('amber-hollow', 'small');
+      const firstFault = catalog?.faults[0];
+      const secondFault = catalog?.faults[1];
+      if (!catalog || !firstFault || !secondFault) throw new Error('expected at least two faults');
+      const faultA = { ...firstFault, workNeeded: 100 };
+      const capRace = await Promise.all(
+        Array.from({ length: 4 }, (_, i) =>
+          recordRingRepairWork(
+            asyncDb,
+            catalog.ringKey,
+            faultA,
+            'id-cap-race',
+            4,
+            BASE_TIME_MS + i,
+            8,
+          ),
+        ),
+      );
+      const capAllowed = capRace.filter((r) => r.ok);
+      const capDenied = capRace.filter((r) => !r.ok);
+      expect(capAllowed).toHaveLength(2);
+      expect(capDenied).toHaveLength(2);
+      for (const r of capDenied) {
+        expect(r).toMatchObject({ ok: false, status: 429, code: 'work_cap_exceeded' });
+      }
+      const sumCapRow = sqlite
+        .prepare(
+          'SELECT COALESCE(SUM(amount), 0) AS total FROM ring_repair_work_log WHERE identity_hash = ?',
+        )
+        .get('id-cap-race') as { total: number };
+      expect(sumCapRow.total).toBe(8);
+
+      // Simultaneous completion race: loser gets 409 already_repaired and spends 0 hourly quota.
+      const faultB = { ...secondFault, workNeeded: 4 };
+      const completionRace = await Promise.all([
+        recordRingRepairWork(
+          asyncDb,
+          catalog.ringKey,
+          faultB,
+          'id-finish-race',
+          4,
+          BASE_TIME_MS,
+          12,
+        ),
+        recordRingRepairWork(
+          asyncDb,
+          catalog.ringKey,
+          faultB,
+          'id-finish-race',
+          4,
+          BASE_TIME_MS + 1,
+          12,
+        ),
+      ]);
+      expect(completionRace.filter((r) => r.ok)).toHaveLength(1);
+      expect(completionRace.filter((r) => !r.ok)).toEqual([
+        expect.objectContaining({ ok: false, status: 409, code: 'already_repaired' }),
+      ]);
+      const sumFinishRow = sqlite
+        .prepare(
+          'SELECT COALESCE(SUM(amount), 0) AS total FROM ring_repair_work_log WHERE identity_hash = ?',
+        )
+        .get('id-finish-race') as { total: number };
+      expect(sumFinishRow.total).toBe(4);
+    } finally {
+      close();
+    }
   });
 });

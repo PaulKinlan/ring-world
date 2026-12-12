@@ -16,9 +16,15 @@ import { handleSignalFires, type SignalFiresHandlerOptions } from './route.ts';
 import {
   estimateSignalFiresSize,
   HourlyFireRateLimiter,
+  lightSharedSignalFire,
   purgeExpiredSignalFires,
 } from './store.ts';
-import { SIGNAL_FIRES_BURN_S, SIGNAL_FIRES_FEED_S, SIGNAL_FIRES_MAX_LEFT_S } from './validate.ts';
+import {
+  SIGNAL_FIRES_BURN_S,
+  SIGNAL_FIRES_FEED_S,
+  SIGNAL_FIRES_MAX_LEFT_S,
+  SIGNAL_FIRES_MAX_PER_AUTHOR,
+} from './validate.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const migrationSql = readFileSync(
@@ -386,6 +392,71 @@ describe('collector/signal-fires validation, limits, privacy & cleanup (#4927)',
       expect(est.estimatedGzipBytes).toBeLessThan(600_000);
       expect(est.estimatedD1MiB).toBeGreaterThan(2.5);
       expect(est.estimatedD1MiB).toBeLessThan(4.0);
+    } finally {
+      close();
+    }
+  });
+
+  it('enforces per-author active cap atomically under concurrent requests and sets nosniff on HEAD (#5277)', async () => {
+    const { db, raw, close } = createSqliteD1();
+    try {
+      const yieldTick = () => new Promise<void>((r) => setTimeout(r, 0));
+      const wrapStmt = (stmt: D1PreparedStatement): D1PreparedStatement =>
+        ({
+          bind(...args: unknown[]) {
+            return wrapStmt(stmt.bind(...args));
+          },
+          async first<T>() {
+            await yieldTick();
+            return stmt.first<T>();
+          },
+          async all<T>() {
+            await yieldTick();
+            return stmt.all<T>();
+          },
+          async run() {
+            await yieldTick();
+            return stmt.run();
+          },
+        }) as unknown as D1PreparedStatement;
+      const asyncDb = { prepare: (sql: string) => wrapStmt(db.prepare(sql)) } as D1Database;
+
+      const results = await Promise.all(
+        Array.from({ length: 5 }, (_, i) =>
+          lightSharedSignalFire(
+            asyncDb,
+            'amber-hollow',
+            { id: 'author:p_concurrent_fire', kind: 'human' },
+            { pos: { ts0: 1 + i * 10, s: 10, u: 0, h: 12 } },
+            {
+              ring: { circumferenceM: 1_000_000, widthM: 10_000 },
+              nowMs: () => 1_700_000_000_000,
+              generateId: () => `sf-race-${i}`,
+            },
+          ),
+        ),
+      );
+
+      const lit = results.filter((r) => r.ok);
+      const blocked = results.filter((r) => !r.ok);
+      expect(lit).toHaveLength(SIGNAL_FIRES_MAX_PER_AUTHOR);
+      expect(blocked).toHaveLength(2);
+      for (const r of blocked) {
+        expect(r).toMatchObject({ ok: false, status: 409, code: 'limit' });
+      }
+      const countRow = raw
+        .prepare('SELECT COUNT(*) AS n FROM signal_fires WHERE author_id = ?')
+        .get('author:p_concurrent_fire') as { n: number };
+      expect(countRow.n).toBe(SIGNAL_FIRES_MAX_PER_AUTHOR);
+
+      const headRes = await handleSignalFires(
+        new Request('https://arcward.app/r/amber-hollow/fires', { method: 'HEAD' }),
+        makeEnv(db),
+        makeOpts({ value: 1_700_000_000_000 }),
+      );
+      expect(headRes.status).toBe(200);
+      expect(await headRes.text()).toBe('');
+      expect(headRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
     } finally {
       close();
     }

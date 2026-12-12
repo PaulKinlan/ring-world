@@ -441,6 +441,26 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
         duplex: 'half',
       } as RequestInit);
       expect((await handleEchoStones(brokenAudioReq, env)).status).toBe(400);
+
+      // Mixed-case Agent: prefix still receives the tighter agent (4/hr) audio limit (#5277)
+      const audioLimiter = new HourlyEchoRateLimiter();
+      for (let i = 1; i <= 5; i++) {
+        const res = await handleEchoStones(
+          new Request('https://arcward.app/_/w/amber-hollow/echo-stones/audio', {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'audio/ogg',
+              'CF-Connecting-IP': `198.51.100.${110 + i}`,
+              'X-Arcward-Author-Id': 'Agent:bot:1',
+              'X-Arcward-Author-Kind': 'human',
+            },
+            body: makeOgg(32, 60 + i),
+          }),
+          env,
+          { audioLimiter },
+        );
+        expect(res.status).toBe(i <= 4 ? 201 : 429);
+      }
     } finally {
       close();
     }

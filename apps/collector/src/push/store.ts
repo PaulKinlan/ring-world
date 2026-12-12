@@ -50,13 +50,29 @@ export async function saveSubscription(
       .run();
     return { outcome: 'refreshed', id };
   }
-  await db
+  const inserted = await db
     .prepare(
       'INSERT OR IGNORE INTO push_subscriptions (id, endpoint, p256dh, auth, created_at, seen_at) VALUES (?, ?, ?, ?, ?, ?)',
     )
     .bind(id, sub.endpoint, sub.p256dh, sub.auth, nowMs, nowMs)
     .run();
-  return { outcome: 'created', id };
+  if (Number(inserted.meta?.changes ?? 0) === 1) {
+    return { outcome: 'created', id };
+  }
+
+  // Lost an INSERT race against a concurrent subscribe for the same endpoint.
+  const raced = await db
+    .prepare('SELECT auth FROM push_subscriptions WHERE id = ?')
+    .bind(id)
+    .first<{ auth: string }>();
+  if (!raced || !sameText(raced.auth, sub.auth)) {
+    return { outcome: 'forbidden', id };
+  }
+  await db
+    .prepare('UPDATE push_subscriptions SET seen_at = ?, p256dh = ? WHERE id = ?')
+    .bind(nowMs, sub.p256dh, id)
+    .run();
+  return { outcome: 'refreshed', id };
 }
 
 /** The subscription's id when the endpoint is stored and the secret matches, else null. */

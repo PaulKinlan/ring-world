@@ -357,7 +357,7 @@ export function checkEchoStonePlaceInput(
     if (!AGENT_ID_RE.test(authorId)) {
       return { ok: false, error: 'agent authorId must match agent:<provider>:<name>' };
     }
-  } else if (authorId.startsWith('agent:')) {
+  } else if (authorId.toLowerCase().startsWith('agent:')) {
     return { ok: false, error: 'human authorId must not use reserved agent: prefix' };
   }
 
