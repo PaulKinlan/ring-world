@@ -5,16 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext, HifiFrameTargets } from '../frame/hifi-hooks.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { skyPresetById } from '../sky/presets.ts';
-import { CloudNoise } from './noise.ts';
+import { buildCloudNoiseBakeWgsl, CloudNoise } from './noise.ts';
 import {
   CLOUD_COMPOSITE_F16_WGSL,
   CLOUD_COMPOSITE_WGSL,
   CLOUD_HDR_CAP,
   CLOUD_MARCH_F16_WGSL,
   CLOUD_MARCH_WGSL,
+  CLOUD_REPROJECT_F16_WGSL,
+  CLOUD_REPROJECT_SUBGROUP_F16_WGSL,
   CLOUD_REPROJECT_WGSL,
   CloudsPass,
 } from './pass.ts';
+import { CLOUD_SHADOW_COMPUTE_WGSL } from './shadowmap.ts';
 
 const RING = skyPresetById('tuned').spec;
 
@@ -596,10 +599,17 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
           ...ctx.encoder,
           beginComputePass: (d?: GPUComputePassDescriptor) => {
             const cp = ctx.encoder.beginComputePass(d);
+            let sawFirstInPass = false;
             return {
               ...cp,
               setPipeline: (p: GPUComputePipeline) => {
-                if (d?.label === 'clouds march') boundCompute.push(p);
+                if (
+                  d?.label === 'clouds march' ||
+                  (d?.label === 'clouds compute' && !sawFirstInPass)
+                ) {
+                  boundCompute.push(p);
+                  sawFirstInPass = true;
+                }
                 cp.setPipeline(p);
               },
             };
@@ -999,5 +1009,132 @@ describe('CloudsPass TAA dynres, deferred target retirement, and view cleanup (#
     const maxLsH = f16(clampedSunH * f16(4.5) + f16(2112));
     expect(Number.isFinite(maxLsH)).toBe(true);
     expect(maxLsH).toBeLessThan(65504);
+  });
+
+  it('uses tier-1 r8unorm 3D volumes with graceful fallback, fuses march+reproj into one compute pass, and wires f16 reproject & hoisted march/shadow ALU (#5293)', async () => {
+    // 1. r8unorm 3D bake shader & CloudNoise selection/fallback.
+    const r8Bake = buildCloudNoiseBakeWgsl('r8unorm');
+    expect(r8Bake).toContain('var outTex: texture_storage_3d<r8unorm, write>;');
+    expect(buildCloudNoiseBakeWgsl('rgba8unorm')).toContain(
+      'var outTex: texture_storage_3d<rgba8unorm, write>;',
+    );
+
+    const makeFormatDevice = (features: string[], rejectR8 = false) => {
+      const createdFormats: Record<string, GPUTextureFormat> = {};
+      const dev = {
+        features: new Set<string>(features),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc: GPUTextureDescriptor) => {
+          if (rejectR8 && desc.format === 'r8unorm') {
+            throw new Error('simulated r8unorm 3d storage rejection');
+          }
+          createdFormats[desc.label ?? ''] = desc.format;
+          return {
+            label: desc.label ?? '',
+            format: desc.format,
+            createView: () => ({}),
+            destroy() {},
+          };
+        },
+        createCommandEncoder: () => ({
+          beginComputePass: () => ({
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          }),
+          finish: () => ({}),
+        }),
+        queue: { writeBuffer() {}, submit() {} },
+      } as unknown as GPUDevice;
+      return { dev, createdFormats };
+    };
+
+    const tier1 = makeFormatDevice(['texture-formats-tier1']);
+    const nTier1 = new CloudNoise(tier1.dev, { shapeSize: 8, detailSize: 4, weatherSize: 8 });
+    expect(nTier1.volumeFormat).toBe('r8unorm');
+    expect(tier1.createdFormats['clouds shape 3d']).toBe('r8unorm');
+    expect(tier1.createdFormats['clouds detail 3d']).toBe('r8unorm');
+    nTier1.destroy();
+
+    const tier1Fallback = makeFormatDevice(['texture-formats-tier1'], true);
+    const nFb = new CloudNoise(tier1Fallback.dev, { shapeSize: 8, detailSize: 4, weatherSize: 8 });
+    expect(nFb.volumeFormat).toBe('rgba8unorm');
+    expect(tier1Fallback.createdFormats['clouds shape 3d']).toBe('rgba8unorm');
+    expect(tier1Fallback.createdFormats['clouds detail 3d']).toBe('rgba8unorm');
+    nFb.destroy();
+
+    const baseline = makeFormatDevice([]);
+    const nBase = new CloudNoise(baseline.dev, { shapeSize: 8, detailSize: 4, weatherSize: 8 });
+    expect(nBase.volumeFormat).toBe('rgba8unorm');
+    nBase.destroy();
+
+    // 2. WGSL invariants: f16 reproject variants, rawD early-out before rawColorTex, guarded 2x2 edge taps,
+    //    hoisted march curvature/UV slopes & factored lightScale, hoisted shadow weather invariants.
+    expect(CLOUD_REPROJECT_WGSL).not.toContain('enable f16;');
+    expect(CLOUD_REPROJECT_F16_WGSL).toContain('enable f16;');
+    expect(CLOUD_REPROJECT_F16_WGSL).toContain('alias cvec4 = vec4<f16>;');
+    expect(CLOUD_REPROJECT_SUBGROUP_F16_WGSL.startsWith('enable subgroups;\nenable f16;')).toBe(
+      true,
+    );
+    for (const code of [CLOUD_REPROJECT_WGSL, CLOUD_REPROJECT_F16_WGSL]) {
+      const depthIdx = code.indexOf('let rawD = textureLoad(rawDepthTex, coord, 0);');
+      const colorIdx = code.indexOf('let rawC = sanitizeCloudRgbaH(textureLoad(rawColorTex');
+      expect(depthIdx).toBeGreaterThan(0);
+      expect(colorIdx).toBeGreaterThan(depthIdx);
+      expect(code).toContain('if (v00) {');
+      expect(code).toContain('if (v11) {');
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)(Fine|Coarse)?\s*\(/);
+    }
+    expect(CLOUD_MARCH_F16_WGSL).toContain('let quadHeightCoeff = dir.x * dir.x * invTwoR;');
+    expect(CLOUD_MARCH_F16_WGSL).toContain('let dirSUv = dir.xy * CLOUD_SHAPE_INV_PERIOD;');
+    expect(CLOUD_MARCH_F16_WGSL).toContain('let lightScale = cu.layer.w * densityScale;');
+    expect(CLOUD_MARCH_F16_WGSL).toContain('od = odRaw * lightScale;');
+    expect(CLOUD_SHADOW_COMPUTE_WGSL).toContain('var cachedInvEffThick: f32 = 0.0;');
+    expect(CLOUD_SHADOW_COMPUTE_WGSL).toContain('let baseSUvX = baseX * CLOUD_SHAPE_INV_PERIOD');
+
+    // 3. Fused march+reproject single compute pass encoder + f16 reproject reporting.
+    const gpu = makeMockGpu();
+    Object.defineProperty(gpu.device, 'features', {
+      value: new Set<string>(['shader-f16']),
+      configurable: true,
+    });
+    const pass = new CloudsPass({ noise: { shapeSize: 4, detailSize: 4, weatherSize: 8 } });
+    await pass.init(gpu.device, RING);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.usingF16Reproj).toBe(true);
+
+    const ctx = gpu.makeCtx({ width: 256, height: 144, shared: true, frameSeq: 1 });
+    const passLabels: string[] = [];
+    const opsOrder: string[] = [];
+    const origBegin = ctx.encoder.beginComputePass;
+    ctx.encoder.clearBuffer = (() => {
+      opsOrder.push('clearBuffer');
+    }) as typeof ctx.encoder.clearBuffer;
+    ctx.encoder.beginComputePass = (desc?: GPUComputePassDescriptor) => {
+      const lbl = desc?.label ?? '';
+      passLabels.push(lbl);
+      opsOrder.push(`begin:${lbl}`);
+      return origBegin(desc);
+    };
+    pass.encode(ctx);
+    // Steady-state clouds compute fuses march + reproject into 1 compute pass, with clearBuffer before it.
+    expect(passLabels.filter((l) => l === 'clouds compute')).toHaveLength(1);
+    expect(passLabels).not.toContain('clouds march');
+    expect(passLabels).not.toContain('clouds reproject');
+    const clearIdx = opsOrder.indexOf('clearBuffer');
+    const computeIdx = opsOrder.indexOf('begin:clouds compute');
+    expect(clearIdx).toBeGreaterThanOrEqual(0);
+    expect(computeIdx).toBeGreaterThan(clearIdx);
+
+    pass.destroy();
+    expect(pass.usingF16Reproj).toBe(false);
   });
 });
