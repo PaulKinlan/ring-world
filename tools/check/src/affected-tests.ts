@@ -490,8 +490,10 @@ export function buildPhase2bBrowserSchedule(opts: {
   readonly turboPrefix: readonly string[];
   readonly cacheArgs: readonly string[];
   readonly quiet: readonly string[];
+  readonly concurrencyFlag?: string;
   readonly repoRoot?: string;
 }): Phase2bBrowserSchedule {
+  const concurrencyFlag = opts.concurrencyFlag ?? '--concurrency=1';
   if (opts.runAllBrowser || opts.browser === 'changed' || opts.fullTests || !opts.base) {
     const browserFilters = opts.runAllBrowser
       ? opts.coreScope
@@ -510,7 +512,7 @@ export function buildPhase2bBrowserSchedule(opts: {
             ...browserFilters,
             ...opts.cacheArgs,
             ...opts.quiet,
-            '--concurrency=1',
+            concurrencyFlag,
           ],
         },
       ],
@@ -553,7 +555,7 @@ export function buildPhase2bBrowserSchedule(opts: {
         ...fullNames.map((n) => `--filter=${n}`),
         ...opts.cacheArgs,
         ...opts.quiet,
-        '--concurrency=1',
+        concurrencyFlag,
       ],
     });
   }

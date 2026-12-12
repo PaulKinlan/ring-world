@@ -643,6 +643,7 @@ async function main() {
         turboPrefix,
         cacheArgs: sharedCache.args,
         quiet,
+        concurrencyFlag: '--concurrency=1',
         repoRoot: ROOT,
       });
       for (const line of schedule.logs) console.log(line);
