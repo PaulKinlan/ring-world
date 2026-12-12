@@ -12,6 +12,7 @@ import {
   type QualityPreset,
   resolveQualityPreset,
 } from '@arcward/core';
+import { handleDialogTabTrap } from '../../dialog-motion.ts';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import { formatShortcut } from '../../key-labels.ts';
 import { wireRadioGroup } from '../../radiogroup.ts';
@@ -262,8 +263,14 @@ button.aw-opt-chip[aria-checked="true"]:hover:not(:disabled) {
 }
 .aw-opt-launchers {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11em, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(11em, 100%), 1fr));
   gap: 0.45em;
+}
+@media (max-width: 520px) {
+  dialog.aw-opt-dialog {
+    width: calc(100dvw - 16px);
+    padding: 0.85em 0.9em;
+  }
 }
 .aw-ui button.aw-opt-launcher,
 button.aw-opt-launcher {
@@ -1106,6 +1113,11 @@ const optionsPanel: Panel = {
         dialog.setAttribute('open', '');
       }
       syncExpanded(true);
+      try {
+        closeBtn.focus();
+      } catch {
+        // Ignore focus errors in detached documents.
+      }
     };
 
     const closeModal = (restoreFocus = false): void => {
@@ -1480,9 +1492,14 @@ const optionsPanel: Panel = {
     sensRange.addEventListener('input', onSensInput);
     invertYBtn.addEventListener('click', onInvertY);
     holdToggleBtn.addEventListener('click', onHoldToggle);
+    const onDialogKeyDown = (ev: KeyboardEvent): void => {
+      if (destroyed || ev.isComposing || ev.keyCode === 229) return;
+      handleDialogTabTrap(ev, dialog);
+    };
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
     dialog.addEventListener('close', onDialogClose);
+    dialog.addEventListener('keydown', onDialogKeyDown);
     doc.addEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
     doc.addEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
     doc.addEventListener(AUDIO_MUTE_CHANGE_EVENT, onAudioMuteEvent);
@@ -1569,6 +1586,7 @@ const optionsPanel: Panel = {
         dialog.removeEventListener('click', onDialogClick);
         dialog.removeEventListener('cancel', onDialogCancel);
         dialog.removeEventListener('close', onDialogClose);
+        dialog.removeEventListener('keydown', onDialogKeyDown);
         doc.removeEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
         clearTimeout(highlightTimer);
         doc.removeEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);

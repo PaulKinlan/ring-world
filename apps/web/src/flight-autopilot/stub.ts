@@ -1,6 +1,5 @@
 // Lightweight resting launcher pill & Alt+Shift+= listener for `?flags=flight-autopilot` (#331, #4765).
 // Loaded lazily inside flag `apply()` so bare `/` cold boot skips `@arcward/sim` and `@arcward/worldgen`.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
   hasOpenModalDialog,
@@ -8,6 +7,7 @@ import {
   isEditableKeyTarget,
   localizeShortcutLabel,
 } from '../keyboard-guards.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { FlightAutopilotController } from './boot.ts';
 
 const HOTKEY_CODE = 'Equal';
@@ -163,7 +163,7 @@ export function attachFlightAutopilotStub(
       .catch((err: unknown) => {
         loading = false;
         if (stubPill && !stopped) stubPill.disabled = false;
-        obs.error(err, { source: 'flight-autopilot-flag' });
+        reportLazyImportError(err, 'flight-autopilot-flag');
       });
   };
 

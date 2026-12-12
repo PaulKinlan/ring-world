@@ -1,7 +1,7 @@
 // ?flags=flight-autopilot — Live Terrain-Following Cruise & O'Neill Corridor Autopilot (#331, #2219, #4765).
 // Explicit `?flags=flight-autopilot` loads eagerly; bare `/` mounts lightweight stub until opened.
-import { obs } from '@arcward/obs';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 /** Canonical query flag enabling Live Terrain-Following Cruise & O'Neill Corridor Autopilot (`?flags=flight-autopilot`). */
 export const FLIGHT_AUTOPILOT_FLAG = 'flight-autopilot';
@@ -26,7 +26,7 @@ const flag: FeatureFlag = {
           dispose = () => ctrl.stop();
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'flight-autopilot-flag' });
+          reportLazyImportError(err, 'flight-autopilot-flag');
         });
     } else {
       void import('../flight-autopilot/stub.ts')
@@ -35,7 +35,7 @@ const flag: FeatureFlag = {
           dispose = attachFlightAutopilotStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'flight-autopilot-flag' });
+          reportLazyImportError(err, 'flight-autopilot-flag');
         });
     }
 

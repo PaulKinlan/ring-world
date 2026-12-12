@@ -1,7 +1,6 @@
 // Lightweight resting launcher pill & Alt+Shift+X listener for `?flags=shared-edits` (#4765).
 // Loaded lazily inside flag `apply()` so bare `/` (/r/ solo rings) skips `boot.ts` and the
 // `net` worker host until clicked, Alt+Shift+X pressed, an edit op fires, or `/w/<ring>` opens.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
   hasOpenModalDialog,
@@ -10,6 +9,7 @@ import {
   localizeShortcutLabel,
 } from '../keyboard-guards.ts';
 import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { SharedEditsController } from './boot.ts';
 import type { SharedEditOpInput } from './types.ts';
 
@@ -197,7 +197,7 @@ export function attachSharedEditsStub(
         upgrading = false;
         if (pillBtn) pillBtn.disabled = false;
         if (!stopped) {
-          obs.error(err, { source: 'shared-edits-flag' });
+          reportLazyImportError(err, 'shared-edits-flag');
         }
       });
   };

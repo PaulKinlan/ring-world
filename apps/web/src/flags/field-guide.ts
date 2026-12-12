@@ -1,9 +1,9 @@
 // ?flags=field-guide — Live Naturalist & Astrophysics Field Guide.
 // #4765: Explicit `?flags=field-guide` loads eagerly; bare `/` mounts a lightweight resting pill
 // stub (0 polling timers) until clicked, Alt+Shift+3 pressed, discovery event, or movement.
-import { obs } from '@arcward/obs';
 import type { FieldGuideController } from '../field-guide/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 /** Canonical query flag enabling the naturalist & astrophysics field guide (`?flags=field-guide`). */
 export const FIELD_GUIDE_FLAG = 'field-guide';
@@ -28,7 +28,7 @@ const flag: FeatureFlag = {
           ctrl = attachFieldGuide(app, { mountTrigger: true });
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'field-guide-flag' });
+          reportLazyImportError(err, 'field-guide-flag');
         });
     } else {
       void import('../field-guide/stub.ts')
@@ -37,7 +37,7 @@ const flag: FeatureFlag = {
           stopStub = attachFieldGuideStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'field-guide-flag' });
+          reportLazyImportError(err, 'field-guide-flag');
         });
     }
 
