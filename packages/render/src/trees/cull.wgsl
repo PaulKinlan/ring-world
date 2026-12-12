@@ -59,6 +59,10 @@ struct CullConfig {
   countsAndCaps: vec4<u32>,
   // x: frustumCull (0 or 1), yzw: unused
   options: vec4<u32>,
+  // x: flags (bit 0 = enabled, bit 1 = usePrevViewProj), y: mipCount, z: mip0Width, w: mip0Height
+  hizControl: vec4<u32>,
+  // x: biasEpsilon, y: windStrength, zw: unused
+  hizTuning: vec4<f32>,
 };
 
 struct VariantInfo {
@@ -99,6 +103,7 @@ struct VisibleTree {
 @group(0) @binding(8) var<storage, read_write> visibleInstances: array<VisibleTree>;
 @group(0) @binding(9) var<uniform> treeParams: CullTreeParams;
 @group(0) @binding(10) var<storage, read_write> visibleAux: array<vec4<f32>>;
+@group(0) @binding(11) var hizTex: texture_2d<f32>;
 
 fn treeSincSafe(x: f32) -> f32 {
   let ax = abs(x);
@@ -127,6 +132,46 @@ fn sphereInsideFrustum(center: vec3<f32>, radius: f32) -> bool {
   if (!(dot(cfg.plane3.xyz, center) + cfg.plane3.w >= -radius)) { return false; }
   if (!(dot(cfg.plane4.xyz, center) + cfg.plane4.w >= -radius)) { return false; }
   return true;
+}
+
+fn isTreeOccludedByHiZ(aabbMin: vec3<f32>, aabbMax: vec3<f32>) -> bool {
+  let flags = cfg.hizControl.x;
+  if ((flags & 1u) == 0u || cfg.hizControl.y == 0u) {
+    return false;
+  }
+  let usePrev = (flags & 2u) != 0u;
+  let vp = select(frame.viewProj, frame.prevViewProj, usePrev);
+  if (usePrev) {
+    // Reject prev-frame screen-edge straddling trees so rapid camera pans never pop.
+    var pMin = vec2<f32>(1.0, 1.0);
+    var pMax = vec2<f32>(-1.0, -1.0);
+    for (var c: u32 = 0u; c < 8u; c = c + 1u) {
+      let p = vec3<f32>(
+        select(aabbMin.x, aabbMax.x, (c & 1u) != 0u),
+        select(aabbMin.y, aabbMax.y, (c & 2u) != 0u),
+        select(aabbMin.z, aabbMax.z, (c & 4u) != 0u),
+      );
+      let clip = vp * vec4<f32>(p, 1.0);
+      if (clip.w <= 1e-4 || clip.z >= clip.w) {
+        return false;
+      }
+      let ndc = clip.xy / clip.w;
+      pMin = min(pMin, ndc);
+      pMax = max(pMax, ndc);
+    }
+    if (pMin.x < -0.98 || pMax.x > 0.98 || pMin.y < -0.98 || pMax.y > 0.98) {
+      return false;
+    }
+  }
+  return isAabbOccludedByHiZ(
+    aabbMin,
+    aabbMax,
+    vp,
+    hizTex,
+    vec2<f32>(f32(cfg.hizControl.z), f32(cfg.hizControl.w)),
+    cfg.hizControl.y,
+    cfg.hizTuning.x,
+  );
 }
 
 struct EvalResult {
@@ -260,6 +305,34 @@ fn evaluatePacked(tile: CullTile, raw: vec4<u32>, needPhase: bool) -> EvalResult
   let cullR = boundR * 1.12 + 2.0;
   if (!sphereInsideFrustum(centerCamRel, cullR)) {
     return res;
+  }
+  if ((cfg.hizControl.x & 1u) != 0u && cfg.hizControl.y > 0u) {
+    let radiusM = vInfo.dims.y * scale;
+    let cosTheta = 1.0 - twoSinHalfSq;
+    let swayPadM = cfg.hizTuning.y * (max(0.4, heightM * 0.06) * 1.2 + 0.1);
+    let envR = max(radiusM, boundR);
+    let rootSkirtM = max(1.0, heightM * 0.15);
+    let topPadM = max(0.5, heightM * 0.05);
+    let radMin = min(-rootSkirtM, 0.5 * heightM - envR);
+    let radMax = max(heightM + topPadM, 0.5 * heightM + envR) + swayPadM * 0.25;
+    let aabbCenterH = h + 0.5 * (radMin + radMax);
+    let aabbCenter = vec3<f32>(
+      arcX - aabbCenterH * sinTheta,
+      du,
+      (aabbCenterH - camH) + arcZ - aabbCenterH * twoSinHalfSq,
+    );
+    let halfTan = envR + swayPadM + 0.5;
+    let halfRadial = 0.5 * (radMax - radMin);
+    let absCos = abs(cosTheta);
+    let absSin = abs(sinTheta);
+    let ext = vec3<f32>(
+      halfTan * absCos + halfRadial * absSin,
+      halfTan,
+      halfTan * absSin + halfRadial * absCos,
+    );
+    if (isTreeOccludedByHiZ(aabbCenter - ext, aabbCenter + ext)) {
+      return res;
+    }
   }
 
   var mask: u32 = 0u;
