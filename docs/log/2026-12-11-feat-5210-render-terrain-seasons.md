@@ -6,8 +6,8 @@
 
 ## What changed
 
-- **Temporary exact `SEASON_LOOK_WGSL` mirror (`packages/render/src/terrain/materials/season-mirror.ts`):**
-  - Mirrors `PR #5240`'s (`#5207` `render-season-look`) `SEASON_LOOK_WGSL` and CPU helpers (`seasonDryTintCpu`, `seasonSnowOnFlatCpu`, `seasonSnowLineMCpu`) character-for-character inside `packages/render/src/terrain/materials/**` so `#5210` stages cleanly while `PR #5240` is in flight. Once `PR #5240` lands on `main`, this file deletes cleanly with a 1-line import swap to `../../season-look/index.ts`.
+- **Canonical `season-look` wiring (unstacked onto `PR #5240` / `#5207` `render-season-look`):**
+  - Removed the temporary staging mirror and imported canonical `SEASON_LOOK_WGSL` and CPU helpers (`seasonDryTintCpu`, `seasonSnowOnFlatCpu`, `seasonSnowLineMCpu`) directly from `packages/render/src/season-look/index.ts`.
 - **Terrain material shader (`packages/render/src/terrain/terrain-material.wgsl`):**
   - Updated `surfaceSnowFactor(heightM, slope, materialId, snowLineM)` to shift the effective snow line via `seasonSnowLineM(snowLineM)` (`snowLineM + frame.seasonExtra.w`) and add open-flat lying snow via `seasonSnowOnFlat(1.0 - s, s)` (guarded by `materialId != 0u && frame.season.z > 0.0` so water stays snow-free, steep cliffs stay dark, and neutral `frame.season.z == 0.0` takes the fast early-out bit-identically).
   - Added `surfaceApplyDryGrass(albedo: sm_v3, slope: f32, materialId: u32) -> sm_v3`, tinting flat/rolling grassland (`materialId == 2u`, `1 - smoothstep(0.20, 0.42, slope)`) toward luma-matched straw via `seasonDryTint` when `frame.season.w > 0.0` (skipped at neutral with zero tint math; works identically under both `f32` and `shader-f16`).
@@ -16,7 +16,7 @@
   - Extended `computeSnowFactor(..., season?)` to mirror `surfaceSnowFactor` verbatim (100% backwards-compatible when `season` is omitted or neutral).
   - Added `applySeasonDryGrass`, `computeEffectiveSnowLineM`, `computeTerrainSnowAltitudeThresholdM`, `hasSeasonLyingSnow`, and `TERRAIN_SNOW_BAND_BELOW_M = 90` so CPU callers, placement logic, and `TerrainPass` bucket flags share one exact source of truth.
 - **Surface preview & terrain pass (`packages/render/src/terrain/materials/preview-shader.ts` & `packages/render/src/terrain/pass.ts`):**
-  - Composed `SEASON_LOOK_TERRAIN_MIRROR_WGSL` right after `FRAME_UNIFORMS_WGSL` in `SURFACE_PREVIEW_WGSL` and `buildTerrainShaderWgsl` (`f32` and `shader-f16`).
+  - Composed `SEASON_LOOK_WGSL` right after `FRAME_UNIFORMS_WGSL` in `SURFACE_PREVIEW_WGSL` and `buildTerrainShaderWgsl` (`f32` and `shader-f16`).
   - Wired `surfaceApplyDryGrass` into `evaluateTerrainSurfaceFar` (far terrain along the arch) and added a zero-cost-at-neutral seasonal dry-grass / snow overlay to `TERRAIN_NORMAL_M1_ROTATED` (`fsM1` fallback without touching `@group(3)`).
   - Added `TerrainPass.prepareFrameUniforms` (syncing `this.#seasonLook` from `inputs.season` with zero allocations), `setSeasonLook`, `effectiveSnowLineM`, and `snowAltitudeThresholdM`.
   - Updated `#prepareDraws` so `snowAltThresholdM` tracks `computeTerrainSnowAltitudeThresholdM(snowLineM, this.#seasonLook)` and `TILE_BAND_FLAG_SNOW` (`TER_HAS_SNOW`) activates when either `hasSeasonLyingSnow(this.#seasonLook)` is true, `TILE_LAYER_FLAG_SNOW_MAT` is set, or `maxH > snowAltThresholdM` — with **zero terrain tile re-uploads** across season transitions.
@@ -27,6 +27,11 @@
 
 ## Verification
 
-- Targeted Node tests (`src/terrain/materials/materials.test.ts`, `src/terrain/pass-lifecycle.test.ts`): `2/2` files, `39/39` tests PASS in `566 ms`.
-- Off-GPU `pnpm check --strict --browser=none` on `3af538ccb` (merged `origin/main` `a9c3f892d`): `pnpm check passed on 3af538ccb in 20 s` (`19/19` repo checks incl. `wgsl`, `determinism`, `layers`, `exports`, `pr-quality-guards`; `@arcward/render` lint, typecheck, `317/317` files / `2,295/2,295` Node tests; `@arcward/web` lint, typecheck, `352/352` files / `2,136/2,136` Node tests, `vite build` PASS).
-- Real-GPU Metal 3 verification (`materials.browser.test.ts`, `pass.browser.test.ts`, `surfaces-wiring.browser.test.ts`, GPU timing + far-arch snow edge visual check, and full `TURBO_FORCE=true pnpm check --strict`): pending `PR #5240` merge + `[chromium-slot]` turn (`needs-gpu-check`).
+- **Targeted Node tests** (`src/terrain/materials/materials.test.ts`, `src/terrain/pass-lifecycle.test.ts`): `2/2` files, `39/39` tests PASS in `566 ms`.
+- **Real-GPU Apple Metal 3 targeted Chromium browser tests** (`pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/terrain/materials/materials.browser.test.ts src/terrain/surfaces-wiring.browser.test.ts src/terrain/pass.browser.test.ts`):
+  - `src/terrain/materials/materials.browser.test.ts`: `2/2` PASS (`932 ms`) — GPU-vs-CPU compute parity (`neutral`, `deep winter`, `dry summer`) + `SURFACE_PREVIEW_WGSL` neutral bit-exactness, winter snow whitening, and summer dry-grass straw tint verified on real Metal 3 WebGPU.
+  - `src/terrain/surfaces-wiring.browser.test.ts`: `3/3` PASS (`3,529 ms`).
+  - `src/terrain/pass.browser.test.ts`: `18/18` PASS (`6,820 ms`; `terrain golden: 0 of 9216 pixels differ`, `great-ring seam vs far: 2 of 9216 pixels differ`).
+  - Total: `3/3` files, `23/23` tests PASS in `8.03 s`.
+- **Full uncached Metal 3 check:** `TURBO_FORCE=true pnpm check --strict` run on the final commit (recorded in the PR check comment).
+- **Real GPU follow-up (`needs-gpu-check`):** Live `?flags=season-look` preview screenshots (`docs/log/ui/`) and far-arch snow edge GPU frame timing check remain tracked under `needs-gpu-check` once deployed to preview.
