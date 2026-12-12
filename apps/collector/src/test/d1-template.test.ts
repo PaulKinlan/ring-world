@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { collectorMaxWorkers, DEFAULT_COLLECTOR_WORKERS } from '../../vitest.config.ts';
 import {
+  createAsyncSerializer,
   ensureMigratedD1Template,
   isTransientWranglerError,
   resetMigratedD1TemplateCache,
@@ -153,5 +155,51 @@ describe('D1 migration template & transient retry helper (#5184)', () => {
     expect(localRuns).toBe(0);
     expect(pollCount).toBe(2);
     expect(readFileSync(join(stateDir, 'db.sqlite'), 'utf8')).toBe('migrated-by-sibling');
+  });
+
+  it('serializes overlapping worker startup tasks without poisoning the queue after failure (#5475)', async () => {
+    const serialize = createAsyncSerializer();
+    const events: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+
+    const runTask = (name: string, shouldFail = false) =>
+      serialize(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        events.push(`start:${name}`);
+        await new Promise<void>((r) => queueMicrotask(r));
+        events.push(`end:${name}`);
+        active -= 1;
+        if (shouldFail) throw new Error(`boom:${name}`);
+        return name;
+      });
+
+    const results = await Promise.allSettled([
+      runTask('first'),
+      runTask('second', true),
+      runTask('third'),
+    ]);
+
+    expect(maxActive).toBe(1);
+    expect(events).toEqual([
+      'start:first',
+      'end:first',
+      'start:second',
+      'end:second',
+      'start:third',
+      'end:third',
+    ]);
+    expect(results[0]).toEqual({ status: 'fulfilled', value: 'first' });
+    expect(results[1]?.status).toBe('rejected');
+    expect(results[2]).toEqual({ status: 'fulfilled', value: 'third' });
+  });
+
+  it('caps collector Vitest workers at 1 even when ARCWARD_NODE_WORKERS is higher (#5475)', () => {
+    expect(DEFAULT_COLLECTOR_WORKERS).toBe(1);
+    expect(collectorMaxWorkers(undefined, 14)).toBe(1);
+    expect(collectorMaxWorkers('4', 14)).toBe(1);
+    expect(collectorMaxWorkers('0', 14)).toBe(1);
+    expect(collectorMaxWorkers('invalid', 14)).toBe(1);
   });
 });
