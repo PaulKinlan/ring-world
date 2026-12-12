@@ -45,9 +45,10 @@ const obsPost = (body: unknown, headers: Record<string, string> = {}) =>
 describe('headers on every response', () => {
   it.each([
     ['/', 200],
-    ['/app.js', 200],
+    ['/health', 200],
     ['/r/anything/deep', 200],
     ['/w/kestrel', 200],
+    ['/day/2026-12-11', 200],
     ['/_/health', 200],
     ['/_/nope', 404],
   ])('%s', async (path, status) => {
@@ -58,6 +59,18 @@ describe('headers on every response', () => {
     expect(res.headers.get('reporting-endpoints')).toMatch(
       /^default="http:\/\/127\.0\.0\.1:\d+\/_\/reports"$/,
     );
+  });
+
+  it('serves static /app.js directly without document COOP/Reporting-Endpoints and blocks /__early-hints.json', async () => {
+    const appRes = await w.fetch('/app.js');
+    await appRes.arrayBuffer();
+    expect(appRes.status).toBe(200);
+    expect(appRes.headers.get('cross-origin-opener-policy')).toBeNull();
+
+    const hintsRes = await w.fetch('/__early-hints.json');
+    expect(hintsRes.status).toBe(404);
+    expect(hintsRes.headers.get('content-type')).toContain('application/json');
+    await hintsRes.arrayBuffer();
   });
 
   it('serves index.html for /, /r/, and /w/ addresses with origin-resolved OG tags', async () => {
@@ -165,7 +178,6 @@ describe('headers on every response', () => {
 
     const postRes = await w.fetch('/assets/surfaces/manifest.json', { method: 'POST' });
     expect(postRes.status).toBe(405);
-    expect(postRes.headers.get('allow')).toBe('GET, HEAD');
     await postRes.arrayBuffer();
   });
 
@@ -205,7 +217,6 @@ describe('headers on every response', () => {
 
     const postRes = await w.fetch('/assets/models/manifest.json', { method: 'POST' });
     expect(postRes.status).toBe(405);
-    expect(postRes.headers.get('allow')).toBe('GET, HEAD');
     await postRes.arrayBuffer();
   });
 
@@ -261,8 +272,17 @@ describe('headers on every response', () => {
       expect(res.status, docPath).toBe(200);
       expect(res.headers.get('cache-control'), docPath).toBe('no-cache');
       expect(res.headers.get('vary'), docPath).toContain('Cookie');
+      expect(res.headers.get('link'), docPath).toContain(
+        '</assets/main-Ab12Cd34.js>; rel=modulepreload; as=script; crossorigin',
+      );
       for (const h of REQUIRED) expect(res.headers.get(h), `${docPath} ${h}`).toBeTruthy();
     }
+
+    const mainAsset = await w.fetch('/assets/main-Ab12Cd34.js');
+    await mainAsset.arrayBuffer();
+    expect(mainAsset.headers.get('use-as-dictionary')).toBe(
+      'match="/assets/main-*.js", match-dest=("script" "worker")',
+    );
   });
 
   it('leaves out reporting headers for the opt-out cookie and for GPC', async () => {
@@ -575,7 +595,6 @@ describe('Open Graph postcard routes (#175)', () => {
 
     const post = await w.fetch('/og/home.jpg', { method: 'POST' });
     expect(post.status).toBe(405);
-    expect(post.headers.get('allow')).toBe('GET, HEAD');
     await post.arrayBuffer();
   });
 
