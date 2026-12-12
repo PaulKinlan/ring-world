@@ -1725,7 +1725,9 @@ fn main() {
     });
     impPass.flushImpostorsNextFrame();
     impView.set({ ts0: 0, s: 0, u: 32, h: 0, yaw: 0, pitch: 0, fovRad: 0.7 }, true);
-    impR.frame();
+    for (let f = 0; f < 6 && impPass.stats.bakedVariants < 1; f++) {
+      impR.frame();
+    }
     impR.frame();
     const impShot = await captureFrame(impR);
     // Above horizon (top half) draws the trunk; deep below ground plane (bottom third) stays empty.
