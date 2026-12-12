@@ -348,56 +348,78 @@ describe('first-lap boot arch-colour sync (#4981)', () => {
     expect(actions).toEqual([{ type: 'clearLapCairn' }]);
   });
 
-  it('dispatches earned record-lap journal action with lapLengthM and cairn pos on completion (#5164)', () => {
-    const doc = new FakeDoc();
-    const storage = memoryStorage();
-    const journalActions: unknown[] = [];
-    doc.addEventListener(FIELD_JOURNAL_ACTION_EVENT, (ev) => {
-      journalActions.push((ev as CustomEvent).detail);
-    });
-    const viewListeners: Array<(m: { pos: RingPos; timeS: number; mode: 'walk' }) => void> = [];
-    const app = {
-      spec: island,
-      readCurrentView: () => ({
-        pos: at(150),
-        look: [0, 0] as [number, number],
-        timeS: 10,
-        mode: 'walk' as const,
-      }),
-      onRingChange: () => () => {},
-      sim: {
-        on: (type: string, fn: (m: { pos: RingPos; timeS: number; mode: 'walk' }) => void) => {
-          if (type === 'view') viewListeners.push(fn);
-          return () => {};
+  it.each([
+    { clock: 'free', scale: 1 },
+    { clock: 'real', scale: 1 },
+    { clock: 'real', scale: 100 },
+    { clock: 'real', scale: 0 },
+  ])(
+    'times the lap and journal on $clock time at $scale× preview (#5164, #5319)',
+    ({ clock, scale }) => {
+      const doc = new FakeDoc();
+      const storage = memoryStorage();
+      const journalActions: unknown[] = [];
+      doc.addEventListener(FIELD_JOURNAL_ACTION_EVENT, (ev) => {
+        journalActions.push((ev as CustomEvent).detail);
+      });
+      type View = { pos: RingPos; timeS: number; ringNowS?: number; mode: 'walk' };
+      const viewListeners: Array<(m: View) => void> = [];
+      const real = clock === 'real';
+      const app = {
+        spec: island,
+        ringRealTime: real,
+        readCurrentView: () => ({
+          pos: at(150),
+          look: [0, 0] as [number, number],
+          timeS: real ? 5000 : 10,
+          mode: 'walk' as const,
+        }),
+        onRingChange: () => () => {},
+        sim: {
+          on: (type: string, fn: (m: View) => void) => {
+            if (type === 'view') viewListeners.push(fn);
+            return () => {};
+          },
         },
-      },
-    } as unknown as App;
+      } as unknown as App;
 
-    const ctrl = attachFirstLap(app, {
-      doc: doc as unknown as Document,
-      storage,
-      playChime: () => {},
-    });
-    doc.body
-      .findButtons()
-      .find((b) => b.textContent === 'Start a lap here')
-      ?.dispatchEvent(new Event('click'));
+      const ctrl = attachFirstLap(app, {
+        doc: doc as unknown as Document,
+        storage,
+        playChime: () => {},
+      });
+      const n = Math.ceil(C / 40);
+      function send(i: number) {
+        const pos = at(150 + (C * i) / n);
+        const timeS = (real ? 5000 : 10) + i * 30 * scale;
+        const ringNowS = real ? 10 + i * 30 : undefined;
+        for (const fn of viewListeners) fn({ pos, timeS, ringNowS, mode: 'walk' });
+      }
+      if (real) {
+        expect(ctrl.model.start()).toEqual({ ok: false, reason: 'no-position' });
+        send(0);
+      }
+      doc.body
+        .findButtons()
+        .find((b) => b.textContent === 'Start a lap here')
+        ?.dispatchEvent(new Event('click'));
+      for (let i = 1; i <= n; i++) send(i);
 
-    const n = Math.ceil(C / 40);
-    for (let i = 1; i <= n; i++) {
-      const pos = at(150 + (C * i) / n);
-      for (const fn of viewListeners) fn({ pos, timeS: 10 + i * 30, mode: 'walk' });
-    }
+      expect(ctrl.model.state).toMatchObject({
+        phase: 'complete',
+        lap: { startedSimS: 10, completedSimS: 10 + (n - 1) * 30, mode: 'foot' },
+      });
 
-    expect(journalActions).toHaveLength(1);
-    expect(journalActions[0]).toMatchObject({
-      action: 'record-lap',
-      pos: at(150),
-      lapLengthM: C,
-    });
-    expect((journalActions[0] as { simTimeS: number }).simTimeS).toBe(10 + (n - 1) * 30);
-    ctrl.stop();
-  });
+      expect(journalActions).toHaveLength(1);
+      expect(journalActions[0]).toMatchObject({
+        action: 'record-lap',
+        pos: at(150),
+        lapLengthM: C,
+      });
+      expect((journalActions[0] as { simTimeS: number }).simTimeS).toBe(10 + (n - 1) * 30);
+      ctrl.stop();
+    },
+  );
 });
 
 describe('first-lap words', () => {

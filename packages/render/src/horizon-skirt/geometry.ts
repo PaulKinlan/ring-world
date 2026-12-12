@@ -84,14 +84,20 @@ export const SKIRT_VERTEX_COUNT = SKIRT_ANGULAR_SEGS * SKIRT_RADIAL_RINGS * 6;
 export const SKIRT_INDEX_COUNT = SKIRT_VERTEX_COUNT;
 /** Unique vertices in the shared `(ANGULAR_SEGS + 1) x (RADIAL_RINGS + 1)` polar grid (`5,313`). */
 export const SKIRT_UNIQUE_VERTEX_COUNT = (SKIRT_ANGULAR_SEGS + 1) * (SKIRT_RADIAL_RINGS + 1);
-/** Uniform buffer layout size in float32 lanes (6 × vec4<f32> = 96 bytes). */
-export const SKIRT_UNIFORM_FLOATS = 24;
+/** Uniform buffer layout size in float32 lanes (7 × vec4<f32> = 112 bytes). */
+export const SKIRT_UNIFORM_FLOATS = 28;
 export const SKIRT_UNIFORM_BYTES = SKIRT_UNIFORM_FLOATS * 4;
 
 /** Default inner radius (metres) around the camera where the fallback skirt starts. */
 export const SKIRT_INNER_MIN_M = 256;
-/** Default outer horizon radius cap (metres), clamped further to one quarter of ring circumference. */
+/** Default outer horizon radius cap (metres) at low altitude, clamped further to one quarter of ring circumference. */
 export const SKIRT_OUTER_MAX_M = 280_000;
+/** Maximum outer horizon radius (metres) at high altitude (`camH > SKIRT_HIGH_ALT_START_M`). */
+export const SKIRT_OUTER_HIGH_ALT_MAX_M = 2_400_000;
+/** Altitude (metres) above which the outer skirt range expands smoothly beyond `SKIRT_OUTER_MAX_M`. */
+export const SKIRT_HIGH_ALT_START_M = 5_000;
+/** Additional outer radius (metres) per metre of camera altitude above `SKIRT_HIGH_ALT_START_M`. */
+export const SKIRT_HIGH_ALT_SLOPE = 38;
 /** Vertical downward bias (metres) + distance slope keeping the skirt strictly beneath settled CDLOD tiles. */
 export const SKIRT_BIAS_BASE_M = 18;
 export const SKIRT_BIAS_SLOPE = 0.008;
@@ -122,8 +128,12 @@ function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
-/** Computes safe inner/outer radial bounds (metres) scaled to `ring.circumferenceM`. */
-export function computeSkirtRange(ring: RingSpec): SkirtRange {
+/**
+ * Computes safe inner/outer radial bounds (metres) scaled to `ring.circumferenceM` and camera
+ * altitude `camH` (`SKIRT_OUTER_MAX_M` at low altitude, extending smoothly up to
+ * `SKIRT_OUTER_HIGH_ALT_MAX_M` when flying at high altitude).
+ */
+export function computeSkirtRange(ring: RingSpec, camH = 0): SkirtRange {
   const rawCirc =
     typeof ring?.circumferenceM === 'number' &&
     Number.isFinite(ring.circumferenceM) &&
@@ -131,7 +141,13 @@ export function computeSkirtRange(ring: RingSpec): SkirtRange {
       ? ring.circumferenceM
       : 2_000;
   const circ = Math.max(2_000, rawCirc);
-  const outerM = Math.min(SKIRT_OUTER_MAX_M, circ * 0.25);
+  const safeAlt = typeof camH === 'number' && Number.isFinite(camH) && camH > 0 ? camH : 0;
+  const altReach =
+    safeAlt > SKIRT_HIGH_ALT_START_M
+      ? SKIRT_OUTER_MAX_M + (safeAlt - SKIRT_HIGH_ALT_START_M) * SKIRT_HIGH_ALT_SLOPE
+      : SKIRT_OUTER_MAX_M;
+  const desiredOuter = Math.min(SKIRT_OUTER_HIGH_ALT_MAX_M, Math.max(SKIRT_OUTER_MAX_M, altReach));
+  const outerM = Math.min(desiredOuter, circ * 0.25);
   const innerM = Math.min(SKIRT_INNER_MIN_M, outerM * 0.125);
   const logRatio = Math.log(Math.max(1.0001, outerM / Math.max(1, innerM)));
   return { innerM, outerM, logRatio };
@@ -152,6 +168,7 @@ export function packSkirtUniforms(
     readonly biasBaseM?: number;
     readonly biasSlope?: number;
     readonly terrain?: SkirtTerrainOcclusion | null;
+    readonly hasHifiSky?: boolean;
   },
 ): void {
   const circ = Math.max(
@@ -174,7 +191,7 @@ export function packSkirtUniforms(
   const camSNorm = Number.isFinite(rawSNorm) && rawSNorm >= 0 && rawSNorm < 1 ? rawSNorm : 0;
   const camU = finiteOr(camPos?.u, 0);
   const camH = finiteOr(camPos?.h, 0);
-  const range = computeSkirtRange(ring);
+  const range = computeSkirtRange(ring, camH);
   const terrain = options?.terrain;
   const rawInnerOverride = terrain?.innerMinM;
   const effInnerM =
@@ -229,6 +246,7 @@ export function packSkirtUniforms(
   out[20] = horizonSkirtOneillBandPairCount(ring);
   const rawFloorH = terrain?.nearFloorH;
   const rawReleaseM = terrain?.nearReleaseM;
+  let clampedNearRelease = 0;
   if (
     typeof rawFloorH === 'number' &&
     Number.isFinite(rawFloorH) &&
@@ -236,14 +254,27 @@ export function packSkirtUniforms(
     Number.isFinite(rawReleaseM) &&
     rawReleaseM > 0
   ) {
+    clampedNearRelease = Math.min(range.outerM * 0.65, Math.max(effInnerM, rawReleaseM));
     out[21] = rawFloorH;
-    out[22] = Math.min(range.outerM * 0.65, Math.max(effInnerM, rawReleaseM));
+    out[22] = clampedNearRelease;
     out[23] = 1;
   } else {
     out[21] = 0;
     out[22] = 0;
     out[23] = 0;
   }
+  // arch: x = archBlendStartM (m), y = outerM (m), z = archStarLum, w = hasHifiSky (0 or 1)
+  const archBlendStartM = Math.min(
+    range.outerM * 0.85,
+    Math.max(range.outerM * 0.5, clampedNearRelease * 1.25),
+  );
+  const hasHifiSky = options?.hasHifiSky ? 1 : 0;
+  const rawStarLum = finiteOr(ring?.star?.luminositySun, 1);
+  const archStarLum = hasHifiSky > 0.5 ? Math.max(0.05, rawStarLum > 0 ? rawStarLum : 1) : 1;
+  out[24] = archBlendStartM;
+  out[25] = range.outerM;
+  out[26] = archStarLum;
+  out[27] = hasHifiSky;
 }
 
 const SKIRT_INDEX_TILE_COLS = 16;

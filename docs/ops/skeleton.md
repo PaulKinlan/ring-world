@@ -20,10 +20,11 @@ at a time as the work becomes the default.
 Flags that need no page code (render passes that export `flag`) work without a file: every name
 in `?flags=` reaches every worker. A name the code reads still has to be registered, as a page flag
 file here or as a render pass flag, so the Flag Hub (Shift+F, needs `?flags=flag-hub` or a bare
-link) can list it: `apps/web/src/flag-hub/flag-registry-single-source.test.ts` fails on a flag name
-that is read in code and registered in neither place. A name that is deliberately not a setting
-(a worker-only sentinel, a developer workbench switch) goes in that test's `NOT_A_SETTING` table
-with its reason.
+link) can list it: `apps/web/src/flag-hub/flag-registry-single-source.test.ts` scans
+`apps/web/src` and `packages/render/src` for `*_FLAG` constants and `*flags`/`*Flags`
+`.includes`/`.has` reads, and fails on any flag name registered in neither place. A name that is
+deliberately not a setting (a worker-only sentinel, a developer workbench switch) goes in that
+test's `NOT_A_SETTING` table with its reason.
 
 ## Adding your flag
 

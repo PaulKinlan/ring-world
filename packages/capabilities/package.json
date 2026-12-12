@@ -1,0 +1,22 @@
+{
+  "name": "@arcward/capabilities",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared capability definitions and offline tool search",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "arcward": {
+    "layer": 4
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "biome check .",
+    "test": "vitest run --passWithNoTests",
+    "test:node": "vitest run --passWithNoTests"
+  },
+  "devDependencies": {
+    "@arcward/perfkit": "workspace:*"
+  }
+}
