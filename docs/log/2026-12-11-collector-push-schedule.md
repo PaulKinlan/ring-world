@@ -49,8 +49,18 @@ Whole collector suite: 47 files, 367 tests pass (27 s).
 Pushing the migration creates the two tables in the preview database, merging creates them
 in production and turns on the once-a-minute schedule, and sending needs the secret
 `PUSH_VAPID_PRIVATE_KEY`. Paul was asked on a card before any of that (2026-12-11 20:53
-UTC); the code stayed on the build machine until he answered. See the end of this file for
-what happened next.
+UTC); the code stayed on the build machine until he answered. He chose "Create all three"
+at 2026-12-12 00:13 UTC. Then:
+
+- The signing key was generated inside the Cloudflare connector's sandbox and stored as the
+  Worker secret `PUSH_VAPID_PRIVATE_KEY` on `arcward` (00:25 UTC). The private half was never
+  printed or seen by the agent. Production kept answering (`/health` 200).
+- Main had meanwhile added an hourly schedule (`0 * * * *`) that clears burnt-out signal
+  fires (#4927). Both stay: `triggers.crons` is `["* * * * *", "0 * * * *"]` and
+  `scheduled()` in `src/worker.ts` tells them apart by `controller.cron`.
+- The preview build applies the migration to `arcward_obs_preview`; merging applies it to
+  `arcward_obs` and turns on the minute schedule. Previews get neither the secret nor the
+  schedule, so the first real notification can only come from production.
 
 ## Not done
 
