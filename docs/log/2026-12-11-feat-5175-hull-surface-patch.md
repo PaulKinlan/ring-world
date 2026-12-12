@@ -18,6 +18,6 @@
 
 ## Verification
 
-- Targeted Node tests (`src/hull/hull.test.ts`): pending run.
-- Off-GPU `pnpm check --strict --browser=none`: pending run.
+- Targeted Node tests (`src/hull/hull.test.ts`): `1/1` file, `22/22` tests PASS (`buildHullUniformsInto`: `24.8 µs` norm).
+- Off-GPU `pnpm check --strict --browser=none` on `e8d6f30bf` (rebased onto `origin/main` `e3c736577`): `pnpm check passed on e8d6f30bf in 41 s` (`19/19` repo checks incl. `wgsl`; `@arcward/render` lint `1,209` files, typecheck, `315/315` files / `2,259/2,259` Node tests; `@arcward/web` lint, typecheck, `347/347` files / `2,076/2,076` Node tests, build PASS).
 - Full uncached `TURBO_FORCE=true pnpm check --strict` (including Metal 3 `src/hull/pass.browser.test.ts` `3/3`): pending `[chromium-slot]` turn.
