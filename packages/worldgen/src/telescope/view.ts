@@ -16,6 +16,7 @@ import {
   createProvinceBlend,
   type RingContext,
   sampleProvinceInto,
+  TERRAIN_OCTAVES,
 } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import {
@@ -24,10 +25,11 @@ import {
   groundAndWaterAt,
   octavesForLevel,
 } from '../terrain/layers.ts';
-import { emptyWaterInfo } from '../water/carve/valley.ts';
+import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import { weatherInto } from '../weather/field.ts';
 import { createWeatherSample } from '../weather/types.ts';
 import { TELESCOPE_COVER, type TelescopePlace } from './types.ts';
+import { composeTelescopeWasm, fillTelescopeBaseHeightsWasm } from './wasm/runtime.ts';
 
 /** Texels each way of a far view. */
 export const TELESCOPE_VIEW_SIZE = 256;
@@ -75,6 +77,22 @@ const climate = createClimateSample();
 const blend = createProvinceBlend();
 const weather = createWeatherSample();
 const waterInfo = emptyWaterInfo();
+const viewCarveSet = createCarveSet();
+
+// Reusable scratch buffers for `telescopeView` (overwritten every call; output arrays are fresh).
+const MAX_VIEW_W = TELESCOPE_VIEW_SIZE + 2;
+const viewColTs0 = new Float64Array(MAX_VIEW_W);
+const viewColS = new Float64Array(MAX_VIEW_W);
+const viewColSAbs = new Float64Array(MAX_VIEW_W);
+const viewRowU = new Float64Array(MAX_VIEW_W);
+const viewRowValid = new Uint8Array(MAX_VIEW_W);
+const viewBorder = new Float64Array(MAX_VIEW_W * MAX_VIEW_W);
+const viewBorderWater = new Uint8Array(MAX_VIEW_W * MAX_VIEW_W);
+const viewRawMat = new Uint8Array(TELESCOPE_VIEW_SIZE * TELESCOPE_VIEW_SIZE);
+const MAX_VIEW_NODES = (TELESCOPE_VIEW_SIZE / NODE_STEP + 1) ** 2;
+const viewNodeWetness = new Float64Array(MAX_VIEW_NODES);
+const viewNodeCloud = new Float64Array(MAX_VIEW_NODES);
+let viewNodeOffsets = new Float64Array(0);
 
 function clampUnit(v: number): number {
   return v < 0 ? 0 : Math.min(v, 1);
@@ -128,35 +146,95 @@ export function telescopeView(
   const u0 = centre.u + (0.5 - N / 2) * step;
 
   // Ring position of each column, with one texel of border each side for slopes.
-  const colTs0 = new Float64Array(W);
-  const colS = new Float64Array(W);
+  const colTs0 = viewColTs0;
+  const colS = viewColS;
+  const colSAbs = viewColSAbs;
   for (let c = 0; c < W; c++) {
     const sAbs = floorMod(s0 + (c - 1) * step, circM);
     let ts0 = Math.floor(sAbs / TILE_BASE_M);
     if (ts0 >= ctx.tilesAround0) ts0 = 0;
+    const sRem = sAbs - ts0 * TILE_BASE_M;
     colTs0[c] = ts0;
-    colS[c] = sAbs - ts0 * TILE_BASE_M;
+    colS[c] = sRem;
+    colSAbs[c] = ts0 * TILE_BASE_M + sRem;
   }
 
-  const border = new Float64Array(W * W);
-  const borderWater = new Uint8Array(W * W);
+  const border = viewBorder;
+  const borderWater = viewBorderWater;
   const octaves = octavesForLevel(levelForStep(step));
   const limit = ctx.halfWidthM + step;
+  const rowU = viewRowU;
+  const rowValid = viewRowValid;
   for (let r = 0; r < W; r++) {
     const u = u0 + (r - 1) * step;
-    const row = r * W;
-    if (u > limit || u < -limit) continue;
-    const uc = Math.max(-ctx.halfWidthM, Math.min(ctx.halfWidthM, u));
-    for (let c = 0; c < W; c++) {
-      const ts0 = colTs0[c] as number;
-      const s = colS[c] as number;
-      if (fine) {
-        border[row + c] = groundAndWaterAt(ctx, ts0, s, uc, waterInfo);
-        borderWater[row + c] = waterInfo.kind;
-      } else {
-        border[row + c] = custom
-          ? custom.heightAt(ctx, ts0, s, uc, octaves)
-          : evalBaseHeightNormalised(ctx, ts0, s, uc, octaves);
+    if (u <= limit && u >= -limit) {
+      rowValid[r] = 1;
+      rowU[r] = Math.max(-ctx.halfWidthM, Math.min(ctx.halfWidthM, u));
+    } else {
+      rowValid[r] = 0;
+      rowU[r] = 0;
+    }
+  }
+
+  let borderReady = false;
+  if (!custom) {
+    if (fine) {
+      const halfS = (N / 2 + 2) * step;
+      if (
+        halfS < circM * 0.25 &&
+        fillTelescopeBaseHeightsWasm(ctx, W, colTs0, colS, rowU, rowValid, TERRAIN_OCTAVES, border)
+      ) {
+        const uMin = Math.max(-ctx.halfWidthM, u0 - step);
+        const uMax = Math.min(ctx.halfWidthM, u0 + (N + 1) * step);
+        gatherRegion(ctx, centreAbs, halfS, uMin, uMax, viewCarveSet);
+        for (let r = 0; r < W; r++) {
+          const row = r * W;
+          if ((rowValid[r] as number) === 0) {
+            borderWater.fill(0, row, row + W);
+            continue;
+          }
+          const uc = rowU[r] as number;
+          for (let c = 0; c < W; c++) {
+            border[row + c] = carveInSet(
+              viewCarveSet,
+              colSAbs[c] as number,
+              uc,
+              border[row + c] as number,
+              true,
+              waterInfo,
+            );
+            borderWater[row + c] = waterInfo.kind;
+          }
+        }
+        borderReady = true;
+      }
+    } else if (
+      fillTelescopeBaseHeightsWasm(ctx, W, colTs0, colS, rowU, rowValid, octaves, border)
+    ) {
+      borderReady = true;
+    }
+  }
+
+  if (!borderReady) {
+    for (let r = 0; r < W; r++) {
+      const row = r * W;
+      if ((rowValid[r] as number) === 0) {
+        border.fill(0, row, row + W);
+        if (fine) borderWater.fill(0, row, row + W);
+        continue;
+      }
+      const uc = rowU[r] as number;
+      for (let c = 0; c < W; c++) {
+        const ts0 = colTs0[c] as number;
+        const s = colS[c] as number;
+        if (fine) {
+          border[row + c] = groundAndWaterAt(ctx, ts0, s, uc, waterInfo);
+          borderWater[row + c] = waterInfo.kind;
+        } else {
+          border[row + c] = custom
+            ? custom.heightAt(ctx, ts0, s, uc, octaves)
+            : evalBaseHeightNormalised(ctx, ts0, s, uc, octaves);
+        }
       }
     }
   }
@@ -166,9 +244,13 @@ export function telescopeView(
   const nodeCount = nodes * nodes;
   const materialCount = ctx.maxMaterialId + 1;
   const stride = materialCount * 3;
-  const nodeWetness = new Float64Array(nodeCount);
-  const nodeCloud = new Float64Array(nodeCount);
-  const nodeOffsets = new Float64Array(nodeCount * stride);
+  const nodeWetness = viewNodeWetness;
+  const nodeCloud = viewNodeCloud;
+  if (viewNodeOffsets.length < nodeCount * stride) {
+    viewNodeOffsets = new Float64Array(nodeCount * stride);
+  }
+  const nodeOffsets = viewNodeOffsets;
+  nodeOffsets.fill(0, 0, nodeCount * stride);
   const styles = ctx.provinceStyles;
   const weatherPos = { ts0: 0, s: 0, u: 0, h: 0 };
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
@@ -208,6 +290,71 @@ export function telescopeView(
   const water = new Uint8Array(count);
   const cloud = new Uint8Array(count);
   const albedo = new Uint8Array(count * 4);
+  if (custom) {
+    for (let j = 0; j < N; j++) {
+      const u = u0 + j * step;
+      if (u > ctx.halfWidthM || u < -ctx.halfWidthM) continue;
+      const row = (j + 1) * W;
+      const outRow = j * N;
+      for (let i = 0; i < N; i++) {
+        viewRawMat[outRow + i] = custom.materialAt(
+          ctx,
+          colTs0[i + 1] as number,
+          colS[i + 1] as number,
+          u,
+          border[row + i + 1] as number,
+        );
+      }
+    }
+  }
+
+  const composed = composeTelescopeWasm({
+    ctx,
+    N,
+    u0,
+    stepM: step,
+    borderH: border,
+    flatHeights: null,
+    borderWater: fine ? borderWater : null,
+    flatWater: null,
+    rawMaterial: custom ? viewRawMat : null,
+    nodeWetness,
+    nodeCloud,
+    nodeOffsets,
+    useF32MinMax: false,
+    cloudTopBot: false,
+    outHeights: heights,
+    outCover: cover,
+    outWater: water,
+    outCloud: cloud,
+    outAlbedo: albedo,
+  });
+
+  if (composed !== null) {
+    const originAbs = floorMod(s0, circM);
+    let originTs0 = Math.floor(originAbs / TILE_BASE_M);
+    if (originTs0 >= ctx.tilesAround0) originTs0 = 0;
+    const centreTs0 = Math.floor(centreAbs / TILE_BASE_M);
+    return {
+      ringKey: ctx.ringKey,
+      tilesAround0: ctx.tilesAround0,
+      size: N,
+      stepM: step,
+      widthM: width,
+      origin: { ts0: originTs0, s: originAbs - originTs0 * TILE_BASE_M, u: u0 },
+      centre: { ts0: centreTs0, s: centreAbs - centreTs0 * TILE_BASE_M, u: centre.u },
+      timeS: safeTimeS,
+      carved: fine,
+      heights,
+      cover,
+      water,
+      cloud,
+      albedo,
+      minHeightM: composed.minHeightM,
+      maxHeightM: composed.maxHeightM,
+    };
+  }
+
   const ids = ctx.materialIds;
   const materialsById = ctx.materialsById;
   const invTwoStep = 0.5 / step;
@@ -233,14 +380,13 @@ export function telescopeView(
       heights[k] = h;
       if (h < minH) minH = h;
       if (h > maxH) maxH = h;
-      let mat: number;
-      if (custom) {
-        mat = custom.materialAt(ctx, colTs0[i + 1] as number, colS[i + 1] as number, u, h);
-      } else {
-        const dS = ((border[at + 1] as number) - (border[at - 1] as number)) * invTwoStep;
-        const dU = ((border[at + W] as number) - (border[at - W] as number)) * invTwoStep;
-        mat = classifyMaterial(ctx, h, Math.sqrt(dS * dS + dU * dU), uAbs);
-      }
+      const mat = custom
+        ? (viewRawMat[k] as number)
+        : (() => {
+            const dS = ((border[at + 1] as number) - (border[at - 1] as number)) * invTwoStep;
+            const dU = ((border[at + W] as number) - (border[at - W] as number)) * invTwoStep;
+            return classifyMaterial(ctx, h, Math.sqrt(dS * dS + dU * dU), uAbs);
+          })();
       let kind = fine ? (borderWater[at] as number) : 0;
       if (kind === WATER_KIND_IDS.groundwater) kind = WATER_KIND_IDS.none;
       if (kind === WATER_KIND_IDS.none && mat === ids.water) kind = WATER_KIND_IDS.sea;
