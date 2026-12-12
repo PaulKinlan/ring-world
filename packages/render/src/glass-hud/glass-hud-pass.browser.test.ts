@@ -22,15 +22,15 @@ import {
   workbenchBackdropColor,
 } from './workbench.ts';
 
-const TEX_COPY_SRC = 0x01;
-const TEX_COPY_DST = 0x02;
-const TEX_BINDING = 0x04;
-const TEX_RENDER = 0x10;
-const BUF_COPY_DST = 0x08;
-const BUF_UNIFORM = 0x40;
-const BUF_COPY_SRC = 0x01;
-const BUF_MAP_READ = 0x01;
-const BUF_QUERY_RESOLVE = 0x200;
+const TEX_COPY_SRC = GPUTextureUsage.COPY_SRC;
+const TEX_COPY_DST = GPUTextureUsage.COPY_DST;
+const TEX_BINDING = GPUTextureUsage.TEXTURE_BINDING;
+const TEX_RENDER = GPUTextureUsage.RENDER_ATTACHMENT;
+const BUF_COPY_DST = GPUBufferUsage.COPY_DST;
+const BUF_UNIFORM = GPUBufferUsage.UNIFORM;
+const BUF_COPY_SRC = GPUBufferUsage.COPY_SRC;
+const BUF_MAP_READ = GPUBufferUsage.MAP_READ;
+const BUF_QUERY_RESOLVE = GPUBufferUsage.QUERY_RESOLVE;
 
 function samplePixelRgba8(
   data: Uint8Array,
@@ -474,6 +474,6 @@ describe('GlassHudPass (WebGPU browser, Design 66, #5378)', () => {
     }
 
     const err = await device.popErrorScope();
-    expect(err).toBeNull();
+    expect(err?.message ?? null).toBeNull();
   });
 });

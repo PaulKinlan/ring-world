@@ -18,4 +18,10 @@
 
 ## Verification & Measurements
 
-- Running off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) before Part-1 Draft PR, then full `TURBO_FORCE=true pnpm check --strict` + Metal 3 GPU timings under `[chromium-slot]`.
+- **Apple Metal 3 Hardware GPU (`src/glass-hud/glass-hud-pass.browser.test.ts`, `chromium-isolated`, `sw=false`):**
+  - `2/2` tests pass in `45 ms` with `0` WebGPU validation errors.
+  - 0-draw idle short-circuit verified (`empty`, `drawCalls === 0`).
+  - Live pixel readback across blinding snow (`[4.2, 4.4, 4.7]`), clear mid-day arch (`[0.42, 0.56, 0.78]`), and pitch ring night (`[0.004, 0.006, 0.012]`) confirms exterior canvas untouched and HUD foreground-to-glass contrast `>= 4.5:1` (WCAG AA) in all three lighting regimes.
+  - `1920x1080` warm GPU timestamp budget (`4` active frosted-glass panels, `n=22`): **`p50 = 0.1193 ms`**, **`p95 = 0.1226 ms`** (`<= 0.15 ms` Metal 3 budget).
+- **Unit (`src/glass-hud/glass-hud.test.ts`):** `6/6` tests pass in `5 ms`.
+- **Sync & Full Uncached Check:** Merged `origin/main` (`4257a6bf0`), running `TURBO_FORCE=true pnpm check --strict` before marking Ready.
