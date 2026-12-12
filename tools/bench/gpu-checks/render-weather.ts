@@ -33,18 +33,24 @@ export const rainStormLaptop: BenchScene = {
   ],
 };
 
+// Cloud-deck precipitation ceiling in `packages/render/src/weather/model.ts` (#5223/#5247):
+// precipitation fades from 1,800 m to 2,500 m and skips above 2,500 m. Active snow scenes must
+// sit at or below 1,800 m so `cloudAltAtten` stays 1.0 and `WeatherPass` draws snow (#5485).
+export const CLOUD_PRECIP_FADE_START_M = 1_800;
+export const CLOUD_PRECIP_CEILING_M = 2_500;
+
 export const snowSquallHero: BenchScene = {
   id: 'weather-snow-squall-hero',
   description:
-    'High-elevation snow squall (thunder-ring at ts0=21500, u=153.6 km, 3.2 km) looking across arch (standalone Metal 3 pass timer, hero 1440p)',
-  address: '/r/thunder-ring?class=small&t=0.05&alt=3200',
+    'High-elevation snow squall (thunder-ring at ts0=21500, u=153.6 km, 1.75 km below cloud deck) looking across arch (standalone Metal 3 pass timer, hero 1440p)',
+  address: '/r/thunder-ring?class=small&t=0.05&alt=1750',
   quality: 'high',
   viewport: { width: 2560, height: 1440 },
   durationS: 3,
   flags: ['no-render-hifi', 'no-render-atmosphere', 'render-sky', 'weather-precip'],
   keyframes: [
-    { atS: 0, pos: { ts0: 21_500, s: 0, u: 153_611, h: 3_200 }, look: [0, 0.08] },
-    { atS: 3, pos: { ts0: 21_500, s: 24, u: 153_611, h: 3_200 }, look: [-0.12, 0.06] },
+    { atS: 0, pos: { ts0: 21_500, s: 0, u: 153_611, h: 1_750 }, look: [0, 0.08] },
+    { atS: 3, pos: { ts0: 21_500, s: 24, u: 153_611, h: 1_750 }, look: [-0.12, 0.06] },
   ],
 };
 
