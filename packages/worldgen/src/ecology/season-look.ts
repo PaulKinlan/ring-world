@@ -2,88 +2,11 @@
 // pure, allocation-free, deterministic function turning a ring's SeasonCycle and local climate
 // into the eight-number SeasonLook read by the renderer and G9's year dial.
 // Uses @arcward/detmath only (zero host Math.sin/cos/exp/pow/hypot).
+import { type SeasonLook, sanitizeSeasonLook } from '@arcward/core';
 import { clamp, dcos, dsin, smoothstep } from '@arcward/detmath';
 import { climateInto, createClimateSample, LAPSE_C_PER_M } from '../climate/climate.ts';
 import type { RingContext } from '../context/ring-context.ts';
 import { createSeasonForcing, evalSeasonForcing, type SeasonCycle } from './season.ts';
-
-// ---------------------------------------------------------------------------
-// Temporary local mirror of `packages/core/src/season-look.ts` (PR #5215 / #5204).
-// Swap to `import { NEUTRAL_SEASON_LOOK, SEASON_SNOW_LINE_SHIFT_MAX_M, sanitizeSeasonLook,
-// type SeasonLook } from '@arcward/core'` as soon as PR #5215 merges onto main.
-// ---------------------------------------------------------------------------
-
-/** How the land looks today at one place. Ranges are on each field. */
-export interface SeasonLook {
-  /** Leaf on deciduous plants, 0 bare to 1 full. Neutral 1. */
-  leaf: number;
-  /** Autumn colour, 0 green to 1 fully turned. Neutral 0. */
-  turn: number;
-  /** Snow lying on open flat ground, 0 none to 1 deep. Neutral 0. */
-  snow: number;
-  /** Dryness of grass, 0 lush to 1 straw. Neutral 0. */
-  dry: number;
-  /** Flowering, 0 none to 1 peak. Neutral 0. */
-  bloom: number;
-  /** sin of the season phase (-1..1). Neutral 0. */
-  phaseSin: number;
-  /** cos of the season phase (-1..1). Neutral 1. */
-  phaseCos: number;
-  /** Snow line shift in metres, negative is lower, within ±SEASON_SNOW_LINE_SHIFT_MAX_M. Neutral 0. */
-  snowLineShiftM: number;
-}
-
-const SEASON_SNOW_LINE_SHIFT_MAX_M = 3000;
-
-const NEUTRAL_SEASON_LOOK: Readonly<SeasonLook> = Object.freeze({
-  leaf: 1,
-  turn: 0,
-  snow: 0,
-  dry: 0,
-  bloom: 0,
-  phaseSin: 0,
-  phaseCos: 1,
-  snowLineShiftM: 0,
-});
-
-function clampOrFallback(v: unknown, lo: number, hi: number, fallback: number): number {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-function sanitizeSeasonLook(
-  input: Partial<Readonly<SeasonLook>> | null | undefined,
-  out: SeasonLook,
-): SeasonLook {
-  const n = NEUTRAL_SEASON_LOOK;
-  const i = input ?? n;
-  out.leaf = clampOrFallback(i.leaf, 0, 1, n.leaf);
-  out.turn = clampOrFallback(i.turn, 0, 1, n.turn);
-  out.snow = clampOrFallback(i.snow, 0, 1, n.snow);
-  out.dry = clampOrFallback(i.dry, 0, 1, n.dry);
-  out.bloom = clampOrFallback(i.bloom, 0, 1, n.bloom);
-  const s = clampOrFallback(i.phaseSin, -1, 1, Number.NaN);
-  const c = clampOrFallback(i.phaseCos, -1, 1, Number.NaN);
-  const len = Math.sqrt(s * s + c * c);
-  if (Number.isFinite(len) && len > 1e-6) {
-    out.phaseSin = s / len;
-    out.phaseCos = c / len;
-  } else {
-    out.phaseSin = n.phaseSin;
-    out.phaseCos = n.phaseCos;
-  }
-  out.snowLineShiftM = clampOrFallback(
-    i.snowLineShiftM,
-    -SEASON_SNOW_LINE_SHIFT_MAX_M,
-    SEASON_SNOW_LINE_SHIFT_MAX_M,
-    n.snowLineShiftM,
-  );
-  return out;
-}
-
-// ---------------------------------------------------------------------------
-// Season place & look computation
-// ---------------------------------------------------------------------------
 
 /** Long-term climate properties at a single place on the ring, used by `seasonLookInto`. */
 export interface SeasonPlace {

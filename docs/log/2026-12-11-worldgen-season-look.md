@@ -10,7 +10,7 @@
 - [`packages/worldgen/src/ecology/season-look.ts`](../../packages/worldgen/src/ecology/season-look.ts):
   - `SeasonPlace`, `createSeasonPlace()`, `seasonPlaceInto(ctx, sNorm, uNorm, groundM, out)` (allocation-free wrapper over `climateInto` using a module-level `ClimateSample` scratch struct).
   - `seasonLookInto(cycle, timeS, place, out)` (pure, deterministic, allocation-free evaluation using `evalSeasonForcing` and `@arcward/detmath` only — zero host `Math.sin`/`Math.cos`/`Math.hypot`/`Math.exp`/`Math.pow`).
-  - Staged with an isolated local mirror matching in-flight `PR #5215` (`contract-season-look` `#5204`, `packages/core/src/season-look.ts`) bit-for-bit; ready to swap to `@arcward/core` imports as soon as `#5215` lands on `main`.
+  - Consumes `SeasonLook`, `createSeasonLook`, and `sanitizeSeasonLook` directly from `@arcward/core` (landed in `PR #5215` / `#5204` `ea6049882`).
 - Exported `SeasonPlace`, `createSeasonPlace`, `seasonPlaceInto`, `seasonLookInto` from `packages/worldgen/src/ecology/index.ts` and `packages/worldgen/src/ecology/public.ts` (re-exported by `@arcward/worldgen`).
 - [`packages/worldgen/src/ecology/season-look.test.ts`](../../packages/worldgen/src/ecology/season-look.test.ts) & [`packages/worldgen/golden/1-dev/season-look.json`](../../packages/worldgen/golden/1-dev/season-look.json):
   - Golden values for one ring per class (`bishop`, `great`, `orbital`, `small`, `tuned`) at 8 phases of the year (`GOLDEN_UPDATE=1` supported).

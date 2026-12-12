@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSeasonLook, type SeasonLook } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -12,23 +13,13 @@ import { ringContext } from '../context/ring-context.ts';
 import { deriveSeasonCycle, type SeasonCycle } from './season.ts';
 import {
   createSeasonPlace,
-  type SeasonLook,
   type SeasonPlace,
   seasonLookInto,
   seasonPlaceInto,
 } from './season-look.ts';
 
 function makeLook(): SeasonLook {
-  return {
-    leaf: 1,
-    turn: 0,
-    snow: 0,
-    dry: 0,
-    bloom: 0,
-    phaseSin: 0,
-    phaseCos: 1,
-    snowLineShiftM: 0,
-  };
+  return createSeasonLook();
 }
 
 function round6(n: number): number {
