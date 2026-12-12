@@ -71,7 +71,6 @@ interface ExecutionContext {
 interface ScheduledController {
   readonly scheduledTime: number;
   readonly cron: string;
-  noRetry(): void;
 }
 
 interface ExportedHandler<E = unknown> {

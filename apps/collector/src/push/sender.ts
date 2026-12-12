@@ -11,6 +11,9 @@ import {
 import { buildPushLine } from './templates.ts';
 import { base64UrlDecode, importVapidKeys, sendPush, type VapidKeys } from './webpush.ts';
 
+/** The schedule that runs `runDuePush` (wrangler.jsonc `triggers.crons`). */
+export const PUSH_CRON = '* * * * *';
+
 /** Alerts handled in one run; the rest wait a minute. Keeps a run well inside request limits. */
 export const MAX_SENDS_PER_RUN = 20;
 /** An alert this late is dropped unsent: "eclipse soon" an hour after it is not worth a buzz. */

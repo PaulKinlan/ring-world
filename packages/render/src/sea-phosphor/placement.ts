@@ -6,6 +6,7 @@
 // even, odd, and defaulted `oneill-banded-v1`), and strict `0`-draw skips in bright daylight
 // (`sunElev >= 0.08 rad`), airless, wrecked, high-altitude (`> 1400 m`), or non-shoreline terrain.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -257,6 +258,7 @@ export interface PackSeaPhosphorResult {
 export interface SeaPhosphorScratch {
   readonly packed: Float32Array;
   readonly anchors: CachedPhosphorAnchor[];
+  readonly cellMap: BoundedCellCache<readonly CachedPhosphorAnchor[]>;
   readonly result: PackSeaPhosphorResult;
   anchorCount: number;
   cacheValid: boolean;
@@ -291,6 +293,7 @@ export function createSeaPhosphorScratch(): SeaPhosphorScratch {
   return {
     packed: new Float32Array(SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_FLOATS),
     anchors,
+    cellMap: new BoundedCellCache<readonly CachedPhosphorAnchor[]>(),
     result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
@@ -320,6 +323,142 @@ function rebuildPhosphorCache(
   const seedKey = BigInt.asUintN(64, ring.seed) ^ 0x5ea9_05f0_b101_0077n;
   const maxU = Math.max(0, halfWidthM - SEA_PHOSPHOR_CELL_M * 0.75);
   const probeStepM = 12.0;
+  const ends = ring.ends ?? '';
+  const bands = seaPhosphorOneillBandPairCount(ring);
+
+  scratch.cellMap.ensureScope(
+    ring,
+    ring.seed,
+    C,
+    halfWidthM,
+    ends,
+    bands,
+    '',
+    heightSampler,
+    SEA_PHOSPHOR_CELL_M,
+    0,
+    0,
+    camCellS,
+    camCellU,
+    totalCellsS,
+  );
+
+  const evaluateCell = (
+    cellS: number,
+    cellU: number,
+    centerS: number,
+    centerU: number,
+  ): readonly CachedPhosphorAnchor[] | null => {
+    if (isSeaPhosphorInOneillWindow(ring, centerS)) return null;
+
+    const baseHash = mix64(
+      seedKey ^
+        (BigInt(cellS) * 0x9e3779b185ebca87n) ^
+        (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
+    );
+
+    const hCenter = heightSampler(ring, centerS, centerU);
+    if (
+      !Number.isFinite(hCenter) ||
+      hCenter < SEA_PHOSPHOR_MIN_BED_M ||
+      hCenter > SEA_PHOSPHOR_MAX_BED_M
+    ) {
+      return null;
+    }
+
+    // Compute local bathymetric gradient to reject steep cliffs and orient ribbons parallel to shore.
+    const hSp = heightSampler(ring, floorMod(centerS + probeStepM, C), centerU);
+    const hSm = heightSampler(ring, floorMod(centerS - probeStepM, C), centerU);
+    const hUp = heightSampler(ring, centerS, centerU + probeStepM);
+    const hUm = heightSampler(ring, centerS, centerU - probeStepM);
+    if (
+      !Number.isFinite(hSp) ||
+      !Number.isFinite(hSm) ||
+      !Number.isFinite(hUp) ||
+      !Number.isFinite(hUm)
+    ) {
+      return null;
+    }
+    const gradS = (hSp - hSm) / (2 * probeStepM);
+    const gradU = (hUp - hUm) / (2 * probeStepM);
+    const slope = Math.hypot(gradS, gradU);
+    if (slope > SEA_PHOSPHOR_MAX_SLOPE) return null;
+
+    // Tangent runs perpendicular to shore gradient; fall back to deterministic angle on flat shoals.
+    let tangS: number;
+    let tangU: number;
+    if (slope > 0.012) {
+      tangS = -gradU / slope;
+      tangU = gradS / slope;
+    } else {
+      const fallbackAngle = u01(mix64(baseHash ^ 0x1111n)) * Math.PI * 2;
+      tangS = Math.cos(fallbackAngle);
+      tangU = Math.sin(fallbackAngle);
+    }
+
+    // Shallow shoreline surf-line (`h >= -4.2 m`) spawns 1–2 overlapping wave ribbons;
+    // deeper shallow reef shelf (`-14 m..-4.2 m`) spawns 1 broad tidal bloom.
+    const isSurfZone = hCenter >= -4.2;
+    const slotCount = isSurfZone ? 2 : 1;
+    let cellAnchors: CachedPhosphorAnchor[] | null = null;
+
+    for (let slot = 0; slot < slotCount; slot++) {
+      const sh = mix64(baseHash ^ (BigInt(slot + 1) * 0x2545f4914f6cdd1dn));
+      const sh2 = mix64(sh ^ 0x94d049bb133111ebn);
+      const sh3 = mix64(sh2 ^ 0xbf58476d1ce4e5b9n);
+
+      // Deterministic sparsity so coastline ribbons form natural organic arcs, not uniform grids.
+      if (slot === 1 && u01(sh) > 0.62) continue;
+
+      const jitterS = (u01(sh) - 0.5) * SEA_PHOSPHOR_CELL_M * 0.72;
+      const jitterU = (u01(sh2) - 0.5) * SEA_PHOSPHOR_CELL_M * 0.72;
+      const absS = floorMod(centerS + jitterS, C);
+      const u = centerU + jitterU;
+      if (Math.abs(u) > maxU) continue;
+      if (isSeaPhosphorInOneillWindow(ring, absS)) continue;
+
+      const hPatch = slot === 0 ? hCenter : heightSampler(ring, absS, u);
+      if (
+        !Number.isFinite(hPatch) ||
+        hPatch < SEA_PHOSPHOR_MIN_BED_M ||
+        hPatch > SEA_PHOSPHOR_MAX_BED_M
+      ) {
+        continue;
+      }
+
+      const kind = hPatch >= -3.8 ? 0 : 1;
+      // Peak weight right along breaking surf (-2.5..+0.8 m) with softer falloff across shallow shelf.
+      const shallowPeak = 1.0 - smoothstep(0.5, SEA_PHOSPHOR_MAX_BED_M, hPatch) * 0.45;
+      const deepFade = smoothstep(SEA_PHOSPHOR_MIN_BED_M, -4.0, hPatch);
+      const shoreFade = 1.0 - smoothstep(0.8, SEA_PHOSPHOR_MAX_BED_M, hPatch);
+      const shelfWeight = clamp01(Math.max(0.28, shallowPeak * deepFade * shoreFade));
+
+      const rLen = u01(sh3);
+      const rWid = u01(mix64(sh3 ^ 0x7777n));
+      const lengthM = kind === 0 ? 22 + rLen * 24 : 20 + rLen * 18;
+      const widthM = kind === 0 ? 7.5 + rWid * 6.5 : 14 + rWid * 12;
+
+      // Keep surface lift slightly above sea level (and above positive wet-sand splash up to +2.5 m).
+      const waterHoverH = Math.max(0.12, hPatch + 0.14);
+
+      const entry: CachedPhosphorAnchor = {
+        absS,
+        u,
+        h: waterHoverH,
+        lengthM,
+        widthM,
+        tangS,
+        tangU,
+        phase: u01(mix64(sh2 ^ 0x3333n)),
+        kind,
+        hueTint: u01(mix64(sh ^ 0x5555n)),
+        shelfWeight,
+      };
+      if (cellAnchors === null) cellAnchors = [entry];
+      else cellAnchors.push(entry);
+    }
+    return cellAnchors;
+  };
 
   let count = 0;
 
@@ -332,113 +471,33 @@ function rebuildPhosphorCache(
         const cellS = floorMod(camCellS + dsCell, totalCellsS);
         const cellU = camCellU + duCell;
 
-        const centerS = floorMod((cellS + 0.5) * SEA_PHOSPHOR_CELL_M, C);
         const centerU = (cellU + 0.5) * SEA_PHOSPHOR_CELL_M;
         if (Math.abs(centerU) > maxU) continue;
-        if (isSeaPhosphorInOneillWindow(ring, centerS)) continue;
 
-        const baseHash = mix64(
-          seedKey ^
-            (BigInt(cellS) * 0x9e3779b185ebca87n) ^
-            (BigInt.asUintN(64, BigInt(cellU)) * 0xc2b2ae3d27d4eb4fn),
-        );
-
-        const hCenter = heightSampler(ring, centerS, centerU);
-        if (
-          !Number.isFinite(hCenter) ||
-          hCenter < SEA_PHOSPHOR_MIN_BED_M ||
-          hCenter > SEA_PHOSPHOR_MAX_BED_M
-        ) {
-          continue;
+        const key = scratch.cellMap.keyFor(cellS, cellU, totalCellsS);
+        let cellAnchors = key !== null ? scratch.cellMap.get(key) : undefined;
+        if (cellAnchors === undefined) {
+          const centerS = floorMod((cellS + 0.5) * SEA_PHOSPHOR_CELL_M, C);
+          cellAnchors = evaluateCell(cellS, cellU, centerS, centerU);
+          if (key !== null) scratch.cellMap.set(key, cellAnchors);
         }
+        if (cellAnchors === null) continue;
 
-        // Compute local bathymetric gradient to reject steep cliffs and orient ribbons parallel to shore.
-        const hSp = heightSampler(ring, floorMod(centerS + probeStepM, C), centerU);
-        const hSm = heightSampler(ring, floorMod(centerS - probeStepM, C), centerU);
-        const hUp = heightSampler(ring, centerS, centerU + probeStepM);
-        const hUm = heightSampler(ring, centerS, centerU - probeStepM);
-        if (
-          !Number.isFinite(hSp) ||
-          !Number.isFinite(hSm) ||
-          !Number.isFinite(hUp) ||
-          !Number.isFinite(hUm)
-        ) {
-          continue;
-        }
-        const gradS = (hSp - hSm) / (2 * probeStepM);
-        const gradU = (hUp - hUm) / (2 * probeStepM);
-        const slope = Math.hypot(gradS, gradU);
-        if (slope > SEA_PHOSPHOR_MAX_SLOPE) continue;
-
-        // Tangent runs perpendicular to shore gradient; fall back to deterministic angle on flat shoals.
-        let tangS: number;
-        let tangU: number;
-        if (slope > 0.012) {
-          tangS = -gradU / slope;
-          tangU = gradS / slope;
-        } else {
-          const fallbackAngle = u01(mix64(baseHash ^ 0x1111n)) * Math.PI * 2;
-          tangS = Math.cos(fallbackAngle);
-          tangU = Math.sin(fallbackAngle);
-        }
-
-        // Shallow shoreline surf-line (`h >= -4.2 m`) spawns 1–2 overlapping wave ribbons;
-        // deeper shallow reef shelf (`-14 m..-4.2 m`) spawns 1 broad tidal bloom.
-        const isSurfZone = hCenter >= -4.2;
-        const slotCount = isSurfZone ? 2 : 1;
-
-        for (let slot = 0; slot < slotCount && count < maxInstances; slot++) {
-          const sh = mix64(baseHash ^ (BigInt(slot + 1) * 0x2545f4914f6cdd1dn));
-          const sh2 = mix64(sh ^ 0x94d049bb133111ebn);
-          const sh3 = mix64(sh2 ^ 0xbf58476d1ce4e5b9n);
-
-          // Deterministic sparsity so coastline ribbons form natural organic arcs, not uniform grids.
-          if (slot === 1 && u01(sh) > 0.62) continue;
-
-          const jitterS = (u01(sh) - 0.5) * SEA_PHOSPHOR_CELL_M * 0.72;
-          const jitterU = (u01(sh2) - 0.5) * SEA_PHOSPHOR_CELL_M * 0.72;
-          const absS = floorMod(centerS + jitterS, C);
-          const u = centerU + jitterU;
-          if (Math.abs(u) > maxU) continue;
-          if (isSeaPhosphorInOneillWindow(ring, absS)) continue;
-
-          const hPatch = slot === 0 ? hCenter : heightSampler(ring, absS, u);
-          if (
-            !Number.isFinite(hPatch) ||
-            hPatch < SEA_PHOSPHOR_MIN_BED_M ||
-            hPatch > SEA_PHOSPHOR_MAX_BED_M
-          ) {
-            continue;
-          }
-
-          const kind = hPatch >= -3.8 ? 0 : 1;
-          // Peak weight right along breaking surf (-2.5..+0.8 m) with softer falloff across shallow shelf.
-          const shallowPeak = 1.0 - smoothstep(0.5, SEA_PHOSPHOR_MAX_BED_M, hPatch) * 0.45;
-          const deepFade = smoothstep(SEA_PHOSPHOR_MIN_BED_M, -4.0, hPatch);
-          const shoreFade = 1.0 - smoothstep(0.8, SEA_PHOSPHOR_MAX_BED_M, hPatch);
-          const shelfWeight = clamp01(Math.max(0.28, shallowPeak * deepFade * shoreFade));
-
-          const rLen = u01(sh3);
-          const rWid = u01(mix64(sh3 ^ 0x7777n));
-          const lengthM = kind === 0 ? 22 + rLen * 24 : 20 + rLen * 18;
-          const widthM = kind === 0 ? 7.5 + rWid * 6.5 : 14 + rWid * 12;
-
-          // Keep surface lift slightly above sea level (and above positive wet-sand splash up to +2.5 m).
-          const waterHoverH = Math.max(0.12, hPatch + 0.14);
-
+        for (let k = 0; k < cellAnchors.length && count < maxInstances; k++) {
+          const src = cellAnchors[k];
           const dst = scratch.anchors[count];
-          if (!dst) break;
-          dst.absS = absS;
-          dst.u = u;
-          dst.h = waterHoverH;
-          dst.lengthM = lengthM;
-          dst.widthM = widthM;
-          dst.tangS = tangS;
-          dst.tangU = tangU;
-          dst.phase = u01(mix64(sh2 ^ 0x3333n));
-          dst.kind = kind;
-          dst.hueTint = u01(mix64(sh ^ 0x5555n));
-          dst.shelfWeight = shelfWeight;
+          if (!src || !dst) break;
+          dst.absS = src.absS;
+          dst.u = src.u;
+          dst.h = src.h;
+          dst.lengthM = src.lengthM;
+          dst.widthM = src.widthM;
+          dst.tangS = src.tangS;
+          dst.tangU = src.tangU;
+          dst.phase = src.phase;
+          dst.kind = src.kind;
+          dst.hueTint = src.hueTint;
+          dst.shelfWeight = src.shelfWeight;
           count++;
         }
       }

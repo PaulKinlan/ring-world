@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { handlePush, isPushPath } from './route.ts';
-import { MAX_SENDS_PER_RUN, runDuePush, STALE_AFTER_MS } from './sender.ts';
+import { MAX_SENDS_PER_RUN, PUSH_CRON, runDuePush, STALE_AFTER_MS } from './sender.ts';
 import { SUBSCRIPTION_IDLE_MS } from './store.ts';
 import {
   buildPushLine,
@@ -674,7 +674,8 @@ describe('wrangler.jsonc', () => {
   it('runs the sender once a minute in production and holds no key', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const raw = readFileSync(join(here, '..', '..', 'wrangler.jsonc'), 'utf8');
-    expect(raw).toMatch(/"triggers":\s*\{\s*"crons":\s*\["\* \* \* \* \*"\]\s*\}/);
+    const crons = /"triggers":\s*\{\s*"crons":\s*(\[[^\]]*\])/.exec(raw)?.[1];
+    expect(JSON.parse(crons ?? '[]')).toContain(PUSH_CRON);
     expect(raw).not.toContain('PUSH_VAPID_PRIVATE_KEY');
   });
 });

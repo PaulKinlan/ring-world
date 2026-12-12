@@ -34,6 +34,25 @@ export const ECHO_PLAYBACK_DURATION_S = 3.8;
 /** Click-free fadeout duration in seconds when `stop()` is called mid-playback. */
 export const ECHO_STOP_FADE_S = 0.06;
 
+/** Maximum simultaneous polyphonic struck notes inside `EchoStoneVoice`. */
+export const ECHO_STRIKE_MAX_VOICES = 16;
+
+/** Minimum/maximum pitch (Hz) accepted for a struck Echo-Stone note. */
+export const ECHO_STRIKE_MIN_HZ = 20;
+export const ECHO_STRIKE_MAX_HZ = 20_000;
+
+/** Snappy click-free strike attack (s) for responsive keyboard playing (< 30 ms). */
+export const ECHO_STRIKE_ATTACK_S = 0.008;
+
+/** Resonant decay time constant (s) while a struck note is held. */
+export const ECHO_STRIKE_HOLD_TAU_S = 1.4;
+
+/** Maximum held ring duration (s) before an unreleased strike fades cleanly to idle. */
+export const ECHO_STRIKE_MAX_HOLD_S = 8.0;
+
+/** Click-free damped release duration (s) when a struck note is released. */
+export const ECHO_STRIKE_RELEASE_S = 0.16;
+
 /** Target ambient-wind linear gain multiplier while an Echo-Stone cadence is playing. */
 export const ECHO_DUCK_GAIN = 0.42;
 
@@ -131,6 +150,29 @@ export function sanitizeEchoSeed(seed: number | undefined): number {
   if (typeof seed !== 'number' || !Number.isFinite(seed)) return 1;
   const u = Math.trunc(seed) >>> 0;
   return u === 0 ? 1 : u;
+}
+
+/**
+ * Normalizes strike velocity to `[0, 1]`. Values in `[0, 1]` stay normalized; values in
+ * `(1, 127+]` are scaled from MIDI velocity (`raw / 127`). Zero heap allocations.
+ */
+export function normalizeEchoStrikeVelocity(raw: number | undefined, fallback = 0.8): number {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  if (raw <= 0) return 0;
+  if (raw <= 1) return raw;
+  return Math.min(1, raw / 127);
+}
+
+/**
+ * Validates and clamps a struck note pitch into `[ECHO_STRIKE_MIN_HZ, ECHO_STRIKE_MAX_HZ]`,
+ * returning `0` for non-positive or non-finite values. Zero heap allocations.
+ */
+export function sanitizeEchoStrikeHz(raw: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+  if (raw < ECHO_STRIKE_MIN_HZ) return ECHO_STRIKE_MIN_HZ;
+  if (raw > ECHO_STRIKE_MAX_HZ) return ECHO_STRIKE_MAX_HZ;
+  return raw;
 }
 
 /** Allocates a fresh `EchoStonePlaybackParams` initialized to safe idle defaults. */

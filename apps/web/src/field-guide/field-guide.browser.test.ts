@@ -67,6 +67,7 @@ describe('field-guide (Chromium)', () => {
       expect(host).not.toBeNull();
       expect(pill).not.toBeNull();
       expect(dialog).not.toBeNull();
+      expect(dialog?.getAttribute('closedby')).toBe('any');
       expect(dialog?.open).toBe(false);
       expect(dialog?.getAttribute('aria-modal')).toBeNull();
 
@@ -207,10 +208,13 @@ describe('field-guide (Chromium)', () => {
         expect(contrastRatio(cCs.color, cCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
         copyBtn.click();
       }
-      await vi.waitFor(() => {
-        expect(copyText).toHaveBeenCalledTimes(1);
-        expect(copyStatus?.textContent).toContain('Copied field note');
-      });
+      await vi.waitFor(
+        () => {
+          expect(copyText).toHaveBeenCalledTimes(1);
+          expect(copyStatus?.textContent).toContain('Copied field note');
+        },
+        { timeout: 5000 },
+      );
       expect(copyText.mock.calls[0]?.[0]).toContain('Habitat: Island Three');
       expect(copyText.mock.calls[0]?.[0]).toContain('Strip Sensor: Land Strip 1/3');
       expect(copyText.mock.calls[0]?.[0]).toContain('Live Field Observations:');

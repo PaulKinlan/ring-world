@@ -1,9 +1,10 @@
 # 51. Ring of the day (idea G1)
 
-Status: **single-player version built behind `?flags=ring-of-the-day`**: the date-to-ring
-function (`packages/address/src/daily`, #4920) and the card, `/day/` links and calendar
-(`apps/web/src/ring-of-the-day`, #4921). Not built: postcards on the calendar (#4978), link
-previews and a flag-free `/day/` (#4979), and the shared version.
+Status: **built behind `?flags=ring-of-the-day`**: the date-to-ring
+function (`packages/address/src/daily`, #4920), the card, `/day/` links, calendar and local postcards
+(`apps/web/src/ring-of-the-day`, #4921, #4978), link previews and flag-free `/day/` pre-boot (#4979),
+the collector shared atlas & freeze endpoints (`apps/collector/src/day-atlas`, #4922), and the shared
+atlas view, arch layer, postcard offering, and past-day gallery (`apps/web/src/day-gallery`, #4923).
 
 ## What the player gets
 
@@ -25,6 +26,21 @@ Each day there is one new ring, the same for everyone. Arrive, explore, and see 
 - **Refusals.** A date after today (UTC) opens today's ring and the card says "25 December 2026 is not here yet. This is today's ring." Tomorrow's ring is never named early, in the card or the calendar. Something that is not a date gets the same treatment.
 - **Calendar.** A month grid from 11 December 2026 (the first day) to today, Monday first. Each past day shows its ring's name, a dot for its kind and a tick with the number of finds the player's atlas holds for that ring (read from the atlas store's database, matched by ring key). Picking a day shows it in words with a "Go to this ring" link.
 - **While it is behind the flag** every link the card and calendar make carries the page's `flags=` value, or the page that opens would not know what `/day/` means.
+
+## As built: the shared atlas (`collector-day-atlas`, #4922)
+
+- **Routes (`apps/collector/src/day-atlas/`, D1 migration `2026-12-11-day_atlas.sql`):**
+  - `POST /day/:date/survey` — accepts strictly `{ sectorId, featureId? }` (zero free text; unexpected keys refused with `400`). Sector IDs (`i/j` or pronounceable sector words) are checked against `sectorBoundsFor(spec, i, j)` for that day's ring, and feature IDs are verified against the generated `sectorFeatures(ctx, i, j)` list (LRU-cached per ring/sector).
+  - `GET /day/:date/atlas` — returns one compact JSON document (`version`, `date`, `ring`, `frozen`, `frozenAt`, `surveyors`, `sectorsFound`, `featuresFound`, `sectors` capped at 512, `features` capped at 2,048, `postcards` capped at 64) with zero player names or identity hashes.
+  - `POST /day/:date/postcard` (optional `?sector=<sectorId>`) — accepts `image/webp`, `image/jpeg`, or `image/png` up to `256 KiB` and `2048×2048 px`, verified by container magic bytes and header dimension parsing (rejecting SVG/HTML and mismatched payloads). Content-addressed by SHA-256 (`<= 4` per identity per day, `<= 64` per day), stored in `DAY_POSTCARDS_BUCKET` (R2) when bound or D1 `day_atlas_postcard_blobs` fallback, and served immutably at `GET /day/:date/postcard/:id` with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: default-src 'none'; sandbox`.
+- **Identity & rate limits.** Write routes authenticate via an HMAC-SHA256 signed `HttpOnly; Secure; SameSite=Strict` `arcward_id` cookie (Threat Model 40 §6 / #4859 minimum version), failing closed (`503`) outside `ENV=dev` when `IDENTITY_SECRET` is unset, rejecting tampered cookies (`401`), and hashing identities per UTC day (`SHA-256(date, playerId)`) so one identity counts once per feature and once per sector without cross-day tracking. Every write route consults both per-identity and per-IP rate limits (`RL_WORLD_WRITE_ID` / `RL_WORLD_WRITE_IP` + isolate hourly quotas, #4862).
+- **Freeze at midnight UTC.** Past dates (`date < todayUTC`) immediately refuse writes (`409 day_frozen`), materialize an idempotent frozen snapshot into `day_atlas_frozen` (`freezeDayAtlas` / `freezePendingPastDays`), and serve `GET /day/:date/atlas` with `Cache-Control: public, max-age=31536000, immutable` and `ETag` (`304` on `If-None-Match`). Pre-epoch dates (`< 2026-12-11`) return an empty immutable frozen document with zero D1 writes. Live today responses clamp `max-age` to `<= 15 s` and never cross `00:00 UTC`. Future dates (`> todayUTC`) return `404` (`no-store`) without revealing tomorrow's ring.
+
+## As built: the shared atlas view and past-day gallery (`web-day-gallery`, #4923)
+
+- **Found-so-far layer (`apps/web/src/day-gallery/found-layer.ts`):** When on a daily ring and `GET /day/:date/atlas` is reachable with surveyed sectors, renders a horizontal circumference heat band inside the Atlas panel (`.aw-p-atlas`) and a pointer-transparent Canvas 2D overlay (`z-index: 6`) lighting surveyed sectors on the overhead arch proportionally to surveyor count. Both hide cleanly whenever the server is unreachable, no sectors are found yet, or Clean View (`.aw-clean`) is active.
+- **Gallery modal (`apps/web/src/day-gallery/gallery.ts`):** Opened from the "Gallery" action on the Today's Ring card or atlas strip for either a live day (`Live today`) or a frozen past day (`Frozen archive`, with the generator-shift notice). Shows explorer/sector/find/postcard counts, the found-so-far ring strip, chronologically offered postcards with a click-to-inspect lightbox (strictly no voting, no ranking, and zero player names), and a "Walk this ring" link to `/day/:date`.
+- **Postcard offering (`apps/web/src/day-gallery/offer.ts`):** Listening to `arcward:postcard` captures on today's live ring surfaces an accessible `"Offer this postcard to today's gallery"` bar that downscales to `<= 256 KiB` when needed, uploads anonymously via `POST /day/:date/postcard`, and refreshes the gallery. Never shown for frozen past days or non-daily rings.
 
 ## What it builds on (checked on `main` at `4ae639e`)
 

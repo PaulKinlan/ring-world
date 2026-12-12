@@ -5,7 +5,25 @@
 // edit the same file. Task m1-integration deletes them one at a time as the work becomes
 // the default. How to add one: docs/ops/skeleton.md.
 import type { App, AppOptions } from '../app.ts';
-import { yieldAnimationFrame } from './frame-yield.ts';
+import { mountLazyFlag, yieldAnimationFrame } from './frame-yield.ts';
+
+export { mountLazyFlag };
+
+/**
+ * Core boot/layout flags that must run synchronously on tick 0 when `immediateNames` is large;
+ * remaining world/living-ring defaults stagger cleanly across yielded frames via `applyFlagsStaggered`.
+ */
+const CORE_IMMEDIATE_FLAGS = new Set([
+  'ui-onboarding-and-privacy',
+  'mobile-shell',
+  'mobile-quality-tier',
+  'input-touch-and-drag-look',
+  'ui-mobile-layout',
+  'ui-tool-dock',
+  'class-atmosphere',
+]);
+const LARGE_IMMEDIATE_BATCH_THRESHOLD = 6;
+const MAX_NON_CORE_IMMEDIATE = 4;
 
 export interface FeatureFlag {
   /** The name in `?flags=`: lower-case letters, digits and dashes. */
@@ -167,18 +185,35 @@ export function applyFlagsStaggered(
     safeOpts.sliceSize >= 1
       ? Math.floor(safeOpts.sliceSize)
       : 1;
-  const immediate: FeatureFlag[] = [];
+  const allImmediate: FeatureFlag[] = [];
   const deferred: FeatureFlag[] = [];
   let syncOptInCount = 0;
 
   for (const f of safeFlags) {
     if (!f || typeof f.apply !== 'function') continue;
     if (immediateNames?.has(f.name) || syncOptInCount < maxSyncOptIn) {
-      immediate.push(f);
+      allImmediate.push(f);
       if (!immediateNames?.has(f.name)) syncOptInCount++;
     } else {
       deferred.push(f);
     }
+  }
+
+  let immediate = allImmediate;
+  if (allImmediate.length > LARGE_IMMEDIATE_BATCH_THRESHOLD) {
+    const coreImmediate: FeatureFlag[] = [];
+    const overflowImmediate: FeatureFlag[] = [];
+    let nonCoreSync = 0;
+    for (const f of allImmediate) {
+      if (CORE_IMMEDIATE_FLAGS.has(f.name) || nonCoreSync < MAX_NON_CORE_IMMEDIATE) {
+        coreImmediate.push(f);
+        if (!CORE_IMMEDIATE_FLAGS.has(f.name)) nonCoreSync++;
+      } else {
+        overflowImmediate.push(f);
+      }
+    }
+    immediate = coreImmediate;
+    deferred.unshift(...overflowImmediate);
   }
 
   for (const f of immediate) {

@@ -5,6 +5,7 @@
 // Zero static value imports from heavy packages (cold-boot bundle diet safe).
 import { defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { WeatherCoupledController } from '../weather-coupled/boot.ts';
 
 /** Canonical flag name enabling World-Coupled Living Storms (`?flags=weather-coupled`). */
@@ -93,7 +94,8 @@ const flag: FeatureFlag = {
     const renderPort = entry?.port1;
     const search = capturedInitialSearch ?? globalThis.location?.search ?? '';
 
-    void import('../weather-coupled/boot.ts').then(
+    mountLazyFlag(
+      () => import('../weather-coupled/boot.ts'),
       ({ attachWeatherCoupled }) => {
         if (stopped) {
           closePortQuietly(renderPort);
@@ -101,8 +103,11 @@ const flag: FeatureFlag = {
         }
         controller = attachWeatherCoupled(app, { renderPort, search });
       },
-      () => {
-        closePortQuietly(renderPort);
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          closePortQuietly(renderPort);
+        },
       },
     );
 

@@ -28,13 +28,14 @@ beforeAll(async () => {
     logLevel: 'silent',
     // Skip repo-wide chokidar file watching, HMR sockets, and client dep pre-bundling during
     // HTTP route tests (cuts cold createServer from ~35-59 s down to ~6-8 s with identical routes).
-    server: { port: 0, open: false, watch: null, hmr: false },
+    // Pin IPv4 loopback so Node fetch never races happy-eyeballs IPv6 ::1 under parallel load (#5144).
+    server: { host: '127.0.0.1', port: 0, open: false, watch: null, hmr: false },
     optimizeDeps: { noDiscovery: true },
   });
   await server.listen();
   const addr = server.httpServer?.address();
   if (!addr || typeof addr === 'string') throw new Error('no port');
-  base = `http://localhost:${addr.port}`;
+  base = `http://127.0.0.1:${addr.port}`;
 });
 
 afterAll(async () => {

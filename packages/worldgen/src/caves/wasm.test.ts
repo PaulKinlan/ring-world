@@ -243,32 +243,54 @@ describe('caves WAT/WASM kernel (Node)', () => {
       sink += batchOut[0] as number;
     };
 
-    const mTs = await measureBudget(() => evalPointChunk(caveSampleIntoTs), {
+    // Measure batches of 8 chunk evaluations per round with forced inter-round yields and extra
+    // warmup so sub-millisecond timing stays immune to OS scheduling spikes / JIT tier-up under
+    // parallel `pnpm check` load (#5123), without relaxing the 0.25 ms * 10 = 2.5 ms limit.
+    const batchChunks = 8;
+    const evalPointBatch = (): void => {
+      for (let rep = 0; rep < batchChunks; rep++) {
+        evalPointChunk(caveSampleIntoTs);
+      }
+    };
+    const evalWasmBatch = (): void => {
+      for (let rep = 0; rep < batchChunks; rep++) {
+        evalBatchChunk();
+      }
+    };
+
+    const mTs = await measureBudget(evalPointBatch, {
       rounds: 5,
-      warmups: 2,
-      pauseMs: 20,
+      warmups: 3,
+      pauseMs: 5,
+      forcePause: true,
     });
-    const mWasmBatch = await measureBudget(evalBatchChunk, {
-      rounds: 8,
-      warmups: 2,
-      pauseMs: 20,
+    const mWasmBatch = await measureBudget(evalWasmBatch, {
+      rounds: 10,
+      warmups: 4,
+      pauseMs: 10,
+      forcePause: true,
     });
 
     evalPointChunk(caveSampleIntoTs);
     evalBatchChunk();
     expect(batchOut).toEqual(densityOut);
 
+    const tsNormPerChunkMs = mTs.normalisedMs / batchChunks;
+    const tsRawPerChunkMs = mTs.ms / batchChunks;
+    const wasmNormPerChunkMs = mWasmBatch.normalisedMs / batchChunks;
+    const wasmRawPerChunkMs = mWasmBatch.ms / batchChunks;
+
     console.log(
-      `[caves-wasm] 18^3 chunk: tsPoint=${mTs.normalisedMs.toFixed(3)} ms (raw ${mTs.ms.toFixed(3)}), ` +
-        `wasmBatch=${mWasmBatch.normalisedMs.toFixed(3)} ms (raw ${mWasmBatch.ms.toFixed(3)}, ` +
-        `${(mTs.normalisedMs / mWasmBatch.normalisedMs).toFixed(2)}x, runner ${mWasmBatch.runnerFactor.toFixed(2)})`,
+      `[caves-wasm] 18^3 chunk: tsPoint=${tsNormPerChunkMs.toFixed(3)} ms (raw ${tsRawPerChunkMs.toFixed(3)}), ` +
+        `wasmBatch=${wasmNormPerChunkMs.toFixed(3)} ms (raw ${wasmRawPerChunkMs.toFixed(3)}, ` +
+        `${(tsNormPerChunkMs / wasmNormPerChunkMs).toFixed(2)}x, runner ${mWasmBatch.runnerFactor.toFixed(2)})`,
     );
 
     expect(Number.isFinite(sink)).toBe(true);
-    expect(Number.isFinite(mTs.normalisedMs)).toBe(true);
+    expect(Number.isFinite(tsNormPerChunkMs)).toBe(true);
     // Real budget: 0.25 ms per 18^3 chunk WASM batch (CI limit 10x = 2.5 ms per AGENTS.md rule 9;
-    // avoid flaky cross-run `mWasmBatch.normalisedMs < mTs.normalisedMs` comparison).
-    expect(mWasmBatch.normalisedMs).toBeLessThan(2.5);
+    // avoid flaky cross-run `wasmNormPerChunkMs < tsNormPerChunkMs` comparison).
+    expect(wasmNormPerChunkMs).toBeLessThan(2.5);
   });
 
   it('guards normaliseCaveTS overflow, degenerate RingContext, WASM/batch output bounds & off-ring entrance scans (#1839)', () => {

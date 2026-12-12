@@ -959,6 +959,8 @@ export class PlantResidency {
   readonly #draws: ResidentPlantDraw[] = [];
   readonly #uploadBudget = new UploadBudget(0);
   readonly #failedUntil = new Map<string, number>();
+  /** Resident tiles whose content changed (planted groves): fetched again, drawn meanwhile. */
+  readonly #stale = new Set<string>();
   #ringKey: RingKey = '';
   #epoch = 0;
 
@@ -1022,7 +1024,30 @@ export class PlantResidency {
   /** Cancels all pending jobs and empties every resident slot (ring change or destroy). */
   reset(): void {
     this.cancelPending();
+    this.#stale.clear();
     this.#tilePool.clear();
+  }
+
+  /**
+   * Fetches the tiles `keyStrs` (`tileKeyString`) of ring `ringKey` again because what they
+   * hold changed (planted groves, #5133). A resident tile keeps drawing its old plants until
+   * the new ones upload into the same slot; requests already in flight are cancelled and sent
+   * again; tiles not resident are untouched (they will be asked for fresh when wanted).
+   */
+  refreshTiles(ringKey: RingKey, keyStrs: Iterable<string>): void {
+    if (ringKey !== this.#ringKey) return;
+    for (const k of keyStrs) {
+      const req = this.#inFlight.get(k);
+      if (req) {
+        req.cancelled = true;
+        if (this.#pool) this.#pool.cancel(req.id);
+        this.#inFlight.delete(k);
+        this.stats.cancelled++;
+      }
+      this.#ready.delete(k);
+      this.#failedUntil.delete(k);
+      if (this.#tilePool.getByString(k, ringKey)) this.#stale.add(k);
+    }
   }
 
   /**
@@ -1073,7 +1098,7 @@ export class PlantResidency {
       const sel = selected[i] as SelectedPlantTile;
       if (!sel.inView) continue;
       const hit = this.#tilePool.touchByString(sel.keyStr, ringKey, frame);
-      if (hit) continue;
+      if (hit && (this.#stale.size === 0 || !this.#stale.has(sel.keyStr))) continue;
       // Yield to near/mid terrain refinement on the shared JobPool so ground directly under trees
       // finishes tessellating before distant level-2 plant tiles stream in.
       const prio = sel.minDistM + 2000;
@@ -1141,6 +1166,7 @@ export class PlantResidency {
         }
         if (cost > 0) this.#uploadBudget.tryConsume(cost);
         this.#ready.delete(item.keyStr);
+        if (this.#stale.size > 0) this.#stale.delete(item.keyStr);
         wantedPriority.delete(item.keyStr);
         uploadedThisFrame++;
         this.stats.uploaded++;

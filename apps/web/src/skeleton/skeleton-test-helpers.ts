@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { allFlags } from './flags.ts';
 import {
+  DOCKED_TOOLS_DEFAULT_FLAGS,
   SKELETON_HINT,
   type Skeleton,
   startSkeleton,
@@ -192,6 +193,10 @@ export const PLUMBING = [
   'no-class-atmosphere',
   // M2 world objects are default page + render flags that do not depend on the M1.5 stack.
   ...WORLD_OBJECTS_DEFAULT_FLAGS.map((f) => `no-${f}`),
+  // Tool-docked panels default on for High quality (#5006); keep plumbing tests clean.
+  ...DOCKED_TOOLS_DEFAULT_FLAGS.map((f) => `no-${f}`),
+  // Keep traversal-feel opt-out explicit in plumbing fixture expectations.
+  'no-traversal-feel',
 ];
 
 export async function runWalkingSkeletonInputTest(

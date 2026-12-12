@@ -125,3 +125,243 @@ export function yieldAnimationFrame(): Promise<void> {
     }
   });
 }
+
+export interface BudgetedYieldQueueOptions {
+  /** Maximum synchronous budget per turn before yielding (ms, default `8`; ignored when `alwaysYieldBeforeJob` is true). */
+  readonly budgetMs?: number;
+  /** When true, always awaits `yieldFn()` before every queued task (keeps DOM event handlers minimal). */
+  readonly alwaysYieldBeforeJob?: boolean;
+  /** Async yield primitive (defaults to `yieldToMain`). */
+  readonly yieldFn?: () => Promise<void>;
+  /** Monotonic clock for frame budget measurement (defaults to `performance.now()` / `Date.now()`). */
+  readonly now?: () => number;
+}
+
+export interface EnqueueTaskOptions {
+  readonly isCanceled?: () => boolean;
+  readonly onError?: (err: unknown) => void;
+}
+
+export interface BudgetedYieldQueue {
+  enqueue(task: () => void, opts?: EnqueueTaskOptions): void;
+  /** Number of jobs currently waiting to execute (useful for tests/diagnostics). */
+  pendingCount(): number;
+}
+
+type QueuedYieldJob = {
+  run: () => void;
+  isCanceled?: () => boolean;
+  onError?: (err: unknown) => void;
+};
+
+function defaultNowMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+/**
+ * Serializes heavy post-import or post-gesture tasks onto budgeted main-thread slices separated by
+ * `yieldToMain()` (`scheduler.yield()`), preventing multiple callbacks from stacking into a >50 ms LoAF.
+ */
+export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): BudgetedYieldQueue {
+  const budgetMs =
+    typeof opts.budgetMs === 'number' && Number.isFinite(opts.budgetMs) && opts.budgetMs >= 0
+      ? opts.budgetMs
+      : 8;
+  const alwaysYield = opts.alwaysYieldBeforeJob === true;
+  const yieldFn = typeof opts.yieldFn === 'function' ? opts.yieldFn : yieldToMain;
+  const nowFn = typeof opts.now === 'function' ? opts.now : defaultNowMs;
+
+  const queue: QueuedYieldJob[] = [];
+  let draining = false;
+  let sliceExhausted = false;
+  let sliceStartMs = 0;
+  let microtaskResetScheduled = false;
+  let yieldResetPromise: Promise<void> | null = null;
+
+  const isJobCanceled = (job: QueuedYieldJob): boolean => {
+    if (typeof job.isCanceled !== 'function') return false;
+    try {
+      return job.isCanceled() === true;
+    } catch {
+      return false;
+    }
+  };
+
+  const execJob = (job: QueuedYieldJob): void => {
+    if (isJobCanceled(job)) return;
+    try {
+      job.run();
+    } catch (err) {
+      if (typeof job.onError === 'function') {
+        try {
+          job.onError(err);
+        } catch {
+          // Isolate error handler throws.
+        }
+      }
+    }
+  };
+
+  const safeYield = (): Promise<void> => {
+    try {
+      return Promise.resolve(yieldFn()).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  };
+
+  const scheduleMicrotaskReset = (): void => {
+    if (microtaskResetScheduled) return;
+    microtaskResetScheduled = true;
+    void Promise.resolve().then(() => {
+      microtaskResetScheduled = false;
+      if (!draining && !sliceExhausted && queue.length === 0) {
+        sliceStartMs = 0;
+      }
+    });
+  };
+
+  const scheduleSliceReset = (): Promise<void> => {
+    if (yieldResetPromise) return yieldResetPromise;
+    const pending = safeYield().then(() => {
+      if (yieldResetPromise === pending) {
+        yieldResetPromise = null;
+      }
+      sliceExhausted = false;
+      sliceStartMs = 0;
+      if (queue.length > 0 && !draining) {
+        void drain();
+      }
+    });
+    yieldResetPromise = pending;
+    return pending;
+  };
+
+  async function drain(): Promise<void> {
+    if (draining) return;
+    draining = true;
+    try {
+      while (queue.length > 0) {
+        if (yieldResetPromise) {
+          await yieldResetPromise;
+          sliceStartMs = nowFn();
+        } else if (alwaysYield || sliceExhausted) {
+          await safeYield();
+          sliceExhausted = false;
+          sliceStartMs = nowFn();
+        }
+        const job = queue.shift();
+        if (!job) continue;
+        if (sliceStartMs === 0) sliceStartMs = nowFn();
+        execJob(job);
+        if (alwaysYield) {
+          sliceExhausted = true;
+        } else if (nowFn() - sliceStartMs >= budgetMs) {
+          sliceExhausted = true;
+        }
+      }
+    } finally {
+      draining = false;
+      if (queue.length > 0) {
+        void drain();
+      } else if (!alwaysYield && sliceExhausted) {
+        void scheduleSliceReset();
+      } else {
+        sliceExhausted = false;
+        scheduleMicrotaskReset();
+      }
+    }
+  }
+
+  return {
+    enqueue(task, taskOpts = {}) {
+      if (typeof task !== 'function') return;
+      const job: QueuedYieldJob = {
+        run: task,
+        isCanceled: taskOpts.isCanceled,
+        onError: taskOpts.onError,
+      };
+      if (isJobCanceled(job)) return;
+
+      if (!alwaysYield && !draining && !sliceExhausted && queue.length === 0) {
+        if (sliceStartMs === 0) sliceStartMs = nowFn();
+        execJob(job);
+        if (nowFn() - sliceStartMs >= budgetMs) {
+          sliceExhausted = true;
+          void scheduleSliceReset();
+        } else {
+          // Reset the slice baseline after the current microtask turn without calling scheduler.yield().
+          scheduleMicrotaskReset();
+        }
+        return;
+      }
+
+      queue.push(job);
+      if (!draining) {
+        void drain();
+      }
+    },
+    pendingCount() {
+      return queue.length;
+    },
+  };
+}
+
+const flagMountQueue = createBudgetedYieldQueue({
+  budgetMs: 8,
+  alwaysYieldBeforeJob: false,
+});
+
+/**
+ * Schedules a lazy flag attachment callback so concurrent `import().then(...)` resolutions never
+ * exceed an 8 ms frame budget on the same animation frame (`configure.js` LoAF). Single/fast
+ * mounts run synchronously in the current microtask turn with zero added timer delay.
+ */
+export function enqueueFlagMount(task: () => void, opts: EnqueueTaskOptions = {}): void {
+  flagMountQueue.enqueue(task, opts);
+}
+
+export interface MountLazyFlagOptions {
+  readonly isStopped?: () => boolean;
+  readonly onError?: (err: unknown) => void;
+}
+
+/**
+ * Loads a flag's runtime module and schedules its attachment through the shared 8 ms frame-budget
+ * queue (`enqueueFlagMount`) so concurrent `import().then(...)` resolutions never pile into a LoAF.
+ */
+export function mountLazyFlag<TMod>(
+  loader: () => Promise<TMod>,
+  mount: (mod: TMod) => void,
+  opts: MountLazyFlagOptions = {},
+): void {
+  const isStopped = (): boolean => {
+    try {
+      return opts.isStopped?.() === true;
+    } catch {
+      return false;
+    }
+  };
+  void loader()
+    .then((mod) => {
+      if (isStopped()) return;
+      enqueueFlagMount(
+        () => {
+          if (isStopped()) return;
+          mount(mod);
+        },
+        { isCanceled: isStopped, onError: opts.onError },
+      );
+    })
+    .catch((err: unknown) => {
+      if (isStopped()) return;
+      try {
+        opts.onError?.(err);
+      } catch {
+        // Isolate flag import error reporters.
+      }
+    });
+}

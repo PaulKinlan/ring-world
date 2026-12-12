@@ -9,6 +9,9 @@ import type {
   FeatureRef,
   SectorFeatures,
 } from './explore.ts';
+import type { MigrationForecastRequest, MigrationForecastResult } from './forecast.ts';
+import type { GrovePlantsJob, PlantingsUpdate } from './groves.ts';
+import type { HullWalkCommand, HullWalkRenderView, HullWalkUpdate } from './hull-walk.ts';
 import type { Quality } from './ids.ts';
 import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
@@ -108,6 +111,13 @@ export type MainToRender =
   | M<'captureFrame', FrameCaptureRequest>
   /** Forward bounded craft telemetry to the render worker behind `?flags=craft` (#331). */
   | M<'setCraftState', CraftTelemetry>
+  /**
+   * A ring's planted groves, the whole list each time, behind `?flags=seed-carrying`
+   * (design 56, `contract-planted-groves`).
+   */
+  | M<'setPlantings', PlantingsUpdate>
+  /** Update the exterior hull-walk view for `HullPass` (`null` when inside, design 60, #4954). */
+  | M<'setHullView', { readonly view: HullWalkRenderView | null }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -169,6 +179,10 @@ export type MainToSim =
   | M<'setCraftTier', { tier: CraftTier }>
   /** Update craft comfort options (`reducedMotion`) behind `?flags=craft` (#331). */
   | M<'setCraftOptions', { reducedMotion?: boolean }>
+  /** Ask when migrations pass the given places; answered by `migrationForecast` (46, #5053). */
+  | M<'forecastMigrations', MigrationForecastRequest>
+  /** Control the hull walk (cycle out/in, tether recall, comfort settings) behind `?flags=hull-walk` (60, #4954). */
+  | M<'hullWalk', HullWalkCommand>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -254,7 +268,11 @@ export type SimToMain =
   /** Compact base64url deterministic crash replay snapshot from sim's input ring (#181). */
   | M<'crashReplay', { id: number; encoded: string; byteLength: number; error?: string }>
   /** Bounded craft HUD telemetry emitted by sim while `?flags=craft` is active (#331). */
-  | M<'craft', CraftTelemetry>;
+  | M<'craft', CraftTelemetry>
+  /** The answer to a `forecastMigrations` request, with the same `id` (46, #5053). */
+  | M<'migrationForecast', MigrationForecastResult>
+  /** Hull-walk live state and events (`released`, `tetherReturn`) behind `?flags=hull-walk` (60, #4954). */
+  | M<'hullWalkState', HullWalkUpdate>;
 
 // main -> each worldgen worker, once
 export type MainToGen = M<
@@ -288,6 +306,8 @@ export type GenJob =
       rows: [number, number];
     }
   | PlantJob
+  /** A plant tile with planted groves laid over it, behind `?flags=seed-carrying` (56). */
+  | GrovePlantsJob
   /** The rivers, lakes and seas of one province (35). */
   | { kind: 'genWaterNetwork'; ringKey: RingKey; provinceId: number }
   /** Ranked notable features of one sector (20). */
@@ -314,7 +334,7 @@ export type GenResultOf<J extends GenJob> = J extends { kind: 'genTile' }
   ? Extract<GenResult, { kind: 'tile' }>
   : J extends { kind: 'genOverview' }
     ? Extract<GenResult, { kind: 'overview' }>
-    : J extends { kind: 'genPlants' }
+    : J extends { kind: 'genPlants' } | { kind: 'genGrovePlants' }
       ? Extract<GenResult, { kind: 'plants' }>
       : J extends { kind: 'genTreeMesh' }
         ? Extract<GenResult, { kind: 'treeMesh' }>
@@ -352,6 +372,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setArtificialRepairs: true,
   setSpin: true,
   setCraftState: true,
+  setPlantings: true,
+  setHullView: true,
   captureFrame: true,
   capturedFrame: true,
   snapshot: true,
@@ -374,6 +396,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   exportCrashReplay: true,
   setCraftTier: true,
   setCraftOptions: true,
+  forecastMigrations: true,
+  hullWalk: true,
   view: true,
   survey: true,
   pathDone: true,
@@ -382,6 +406,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   artificialRepairs: true,
   crashReplay: true,
   craft: true,
+  migrationForecast: true,
+  hullWalkState: true,
   obs: true,
 };
 

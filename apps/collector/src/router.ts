@@ -1,5 +1,6 @@
 // Request routing for the collector Worker (plan section 10).
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
+import { isDayAtlasPath } from './day-atlas/path.ts';
 import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
@@ -13,6 +14,7 @@ import {
 } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
 import { handlePush, isPushPath } from './push/route.ts';
+import { isRingRepairsPath } from './ring-repairs/path.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
@@ -20,6 +22,7 @@ import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
+import { isSignalFiresPath } from './signal-fires/validate.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
@@ -386,11 +389,29 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     return serveHtmlWithOgMeta(request, buildHomeOgMeta(parsedUrl), parsedUrl.origin, env);
   }
+  // Shared Signal Fires API (`/r/:ring/fires`, `/r/:ring/fires/:id/feed`, #4927)
+  // lazily loaded before SPA `/r/<address>` HTML rewrites.
+  if (isSignalFiresPath(pathname)) {
+    const { handleSignalFires } = await import('./signal-fires/route.ts');
+    return handleSignalFires(request, env);
+  }
+  // Shared ring repairs API (`/r/:ring/repairs`, `/r/:ring/repairs/events`, `/r/:ring/repairs/:fault/work`, #4937).
+  // Lazily loaded before SPA `/r/*` fallback so normal page requests never pull `@arcward/worldgen`.
+  if (isRingRepairsPath(pathname)) {
+    const { handleRingRepairs } = await import('./ring-repairs/route.ts');
+    return handleRingRepairs(request, env);
+  }
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),
   // and inject verified Open Graph / Twitter Card metadata (#175, #4823).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
     return serveHtmlWithOgMeta(request, buildOgMeta(parsedUrl), parsedUrl.origin, env);
+  }
+  // Ring of the Day shared atlas API (`/day/:date/atlas`, `/day/:date/survey`, `/day/:date/postcard*`, #4922).
+  // Lazily loaded so normal page/API requests don't pull @arcward/worldgen.
+  if (isDayAtlasPath(pathname)) {
+    const { handleDayAtlas } = await import('./day-atlas/route.ts');
+    return handleDayAtlas(request, env);
   }
   // Ring-of-the-day links (/day/<date>, /day/today, /day) inject verified OG meta for that
   // day's ring (clamping future dates to UTC today, never caching /day/today past 00:00 UTC)
