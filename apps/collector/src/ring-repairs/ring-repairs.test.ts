@@ -508,7 +508,9 @@ describe('collector-ring-repairs (#4937)', () => {
   it('enforces rolling hourly work cap atomically under concurrent requests and refunds already_repaired losers (#5277)', async () => {
     const { db, sqlite, close } = makeSqliteD1();
     try {
-      const yieldTick = () => new Promise<void>((r) => setTimeout(r, 0));
+      // Yield a microtask across every DB call so concurrent requests interleave deterministically
+      // without waiting on OS macro-timer queues under loaded workspace checks (#5475).
+      const yieldTick = () => new Promise<void>((r) => queueMicrotask(r));
       const wrapStmt = (stmt: D1PreparedStatement): D1PreparedStatement =>
         ({
           bind(...args: unknown[]) {
