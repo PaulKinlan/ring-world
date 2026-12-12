@@ -1,7 +1,7 @@
 // Additive DOM Options Language picker & live UI label translator (`#5261`, design 63).
 // Touches zero `packages/ui/**` files: injects the Language selector inside mounted Options
-// dialogs via DOM hooks, snapshots original English text in a WeakMap, refreshes visible UI via
-// `textContent` only (never `innerHTML`), and restores originals completely on `stop()`.
+// dialogs via DOM hooks, snapshots original English text in a `Map<Element, string>`, refreshes
+// visible UI via `textContent` only (never `innerHTML`), and restores originals completely on `stop()`.
 import {
   LOCALE_LABELS,
   type LocalePreference,
@@ -9,7 +9,7 @@ import {
   SUPPORTED_LOCALES,
   type SupportedLocale,
   tForLocale,
-} from './ui-i18n-mirror.ts';
+} from '@arcward/ui';
 
 export const I18N_PICKER_STYLE_ID = 'aw-i18n-picker-style';
 export const I18N_LANGUAGE_ROW_ATTR = 'data-aw-i18n-row';
@@ -63,6 +63,7 @@ const ENGLISH_LABEL_TO_KEY: Readonly<Record<string, MessageKey>> = {
   Graphics: 'options.graphics',
   'Graphics quality': 'options.quality',
   Low: 'options.qualityLow',
+  'Low (lighter)': 'options.qualityLow',
   Medium: 'options.qualityMedium',
   High: 'options.qualityHigh',
   Audio: 'options.audio',
@@ -113,7 +114,7 @@ const TRANSLATABLE_SELECTORS = [
   '.aw-opt-label',
   '.aw-opt-close',
   '.aw-opt-reset',
-  'button[data-quality]',
+  'button[data-opt-quality], button[data-quality-preset], button[data-quality]',
   'h2.aw-help-title',
   '.aw-help-sub',
   '.aw-help-section-title',
@@ -175,7 +176,7 @@ export interface DomI18nBridge {
 
 /**
  * Mounts an event-driven Options Language selector and live label translator on `doc`
- * using `WeakMap`-snapshotted English originals so switching or `stop()` restores cleanly.
+ * using `Map<Element, string>`-snapshotted English originals so switching or `stop()` restores cleanly.
  */
 export function createDomI18nBridge(opts: DomI18nBridgeOptions): DomI18nBridge {
   const { doc, getState, onSelectPreference } = opts;

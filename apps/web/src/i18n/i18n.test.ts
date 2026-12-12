@@ -1,3 +1,10 @@
+import {
+  getActiveLocale,
+  resolveSupportedLocale,
+  SUPPORTED_LOCALES,
+  setActiveLocale,
+  t,
+} from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import uiI18nFlag, { UI_I18N_FLAG } from '../flags/ui-i18n.ts';
@@ -12,16 +19,9 @@ import {
   parseLocalePreference,
   saveLocalePreference,
 } from './locale-store.ts';
-import {
-  getActiveLocale,
-  resetI18nForTests,
-  resolveSupportedLocale,
-  SUPPORTED_LOCALES,
-  t,
-} from './ui-i18n-mirror.ts';
 
 afterEach(async () => {
-  resetI18nForTests();
+  await setActiveLocale('en');
   await vi.dynamicImportSettled();
 });
 

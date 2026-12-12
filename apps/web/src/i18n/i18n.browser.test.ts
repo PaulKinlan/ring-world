@@ -1,10 +1,9 @@
-import { mountUi, type UiApi, type UiHandle, type UiState } from '@arcward/ui';
+import { mountUi, setActiveLocale, type UiApi, type UiHandle, type UiState } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { attachUiI18n, type UiI18nController } from './boot.ts';
 import { I18N_LANGUAGE_ROW_ATTR, I18N_LOCALE_SELECT_TESTID } from './dom-translator.ts';
 import { LOCALE_CHANGE_EVENT, LOCALE_STORAGE_KEY, type LocaleStorageLike } from './locale-store.ts';
-import { resetI18nForTests } from './ui-i18n-mirror.ts';
 
 function rectOverlaps(a: DOMRect, b: DOMRect): boolean {
   const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
@@ -57,7 +56,7 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
     ui = null;
     root?.remove();
     root = null;
-    resetI18nForTests();
+    await setActiveLocale('en');
     await page.viewport(1280, 720);
   });
 
@@ -165,6 +164,7 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
       expect(document.documentElement.dir).toBe('ltr');
       expect(store.get(LOCALE_STORAGE_KEY)).toBe('de');
       expect(root.querySelector('h2.aw-opt-title')?.textContent).toBe('Optionen');
+      expect(root.querySelector('button[data-opt-quality="low"]')?.textContent).toBe('Niedrig');
       expect(root.querySelector('.aw-p-mode button[data-aw-kind="choice"]')?.textContent).toBe(
         'Gehen',
       );
@@ -177,6 +177,7 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
       expect(document.documentElement.lang).toBe('ja');
       expect(store.get(LOCALE_STORAGE_KEY)).toBe('ja');
       expect(root.querySelector('h2.aw-opt-title')?.textContent).toBe('設定');
+      expect(root.querySelector('button[data-opt-quality="low"]')?.textContent).toBe('低');
       expect(root.querySelector('.aw-p-mode button[data-aw-kind="choice"]')?.textContent).toBe(
         '歩行',
       );
@@ -195,6 +196,9 @@ describe('web-i18n-picker Chromium integration (#5261)', () => {
       i18n.stop();
       expect(root.querySelector(`[${I18N_LANGUAGE_ROW_ATTR}]`)).toBeNull();
       expect(root.querySelector('h2.aw-opt-title')?.textContent).toBe('Options & Settings');
+      expect(root.querySelector('button[data-opt-quality="low"]')?.textContent).toBe(
+        'Low (lighter)',
+      );
       expect(root.querySelector('h2.aw-help-title')?.textContent).toBe('Help & Controls');
     } finally {
       window.removeEventListener(LOCALE_CHANGE_EVENT, onEv);

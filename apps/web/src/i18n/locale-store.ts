@@ -6,7 +6,7 @@ import {
   localeDirection,
   SUPPORTED_LOCALES,
   type SupportedLocale,
-} from './ui-i18n-mirror.ts';
+} from '@arcward/ui';
 
 /** Canonical `localStorage` key registered in `apps/web/src/save-registry/stores.ts`. */
 export const LOCALE_STORAGE_KEY = 'arcward.locale.v1';

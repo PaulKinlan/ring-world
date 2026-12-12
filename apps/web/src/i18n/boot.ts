@@ -2,6 +2,16 @@
 // Hydrates saved locale preference (`arcward.locale.v1`), registers lazy locale packs,
 // updates `<html lang>` & `<html dir>`, mounts the Options Language picker & live UI translator,
 // emits `arcward:locale-change`, and cleans up completely on `stop()`.
+
+import {
+  getActiveLocale,
+  type LocalePreference,
+  onLocaleChange,
+  registerDefaultLocaleLoaders,
+  resolveSupportedLocale,
+  type SupportedLocale,
+  setActiveLocale,
+} from '@arcward/ui';
 import type { App } from '../app.ts';
 import { createDomI18nBridge } from './dom-translator.ts';
 import {
@@ -13,15 +23,6 @@ import {
   parseLocalePreference,
   saveLocalePreference,
 } from './locale-store.ts';
-import {
-  getActiveLocale,
-  type LocalePreference,
-  onLocaleChange,
-  registerDefaultLocaleLoaders,
-  resolveSupportedLocale,
-  type SupportedLocale,
-  setActiveLocale,
-} from './ui-i18n-mirror.ts';
 
 export interface AttachUiI18nOptions {
   readonly doc?: Document | null;
