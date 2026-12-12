@@ -95,3 +95,26 @@ export function faunaAtan2(y: number, x: number): number {
   if (y < 0) a = -a;
   return a === 0 ? 0 : a;
 }
+
+/** Deterministic 2D Euclidean norm matching `herd-kernel.wat:$det_hypot2(a, b)` bit-for-bit. */
+export function faunaHypot2(a: number, b: number): number {
+  const d2 = a * a + b * b;
+  if (d2 === 0) return 0;
+  if (Number.isFinite(d2) && d2 > 0) return Math.sqrt(d2);
+  const ax = Math.abs(a);
+  const ay = Math.abs(b);
+  const m = Math.max(ax, ay);
+  if (m === 0) return 0;
+  const rx = ax / m;
+  const ry = ay / m;
+  return m * Math.sqrt(rx * rx + ry * ry);
+}
+
+/** Deterministic `[-PI, PI)` wrap matching `herd-kernel.wat:$wrap_pi(a)` bit-for-bit. */
+export function faunaWrapAnglePi(a: number): number {
+  if (!Number.isFinite(a)) return 0;
+  let d = a - Math.trunc(a / TWO_PI) * TWO_PI;
+  if (d >= PI) d -= TWO_PI;
+  if (d < -PI) d += TWO_PI;
+  return Number.isFinite(d) ? d : 0;
+}
