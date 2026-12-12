@@ -34,7 +34,7 @@ const flag: FeatureFlag = {
   task: 'web-world-screen-atlas',
   defaultEnabled: false,
   turnsOn:
-    'Hand-held 3D world atlas tablet and transit station departures boards (departures boards require ?flags=transit as well; HTML-in-canvas when supported, falling back to plain panels cleanly)',
+    'Hand-held 3D world atlas tablet, transit station departures boards (require ?flags=transit as well), and Flycycle/Ship cockpit panels (HTML-in-canvas when supported, falling back to plain panels cleanly)',
   configure(boot) {
     if (typeof MessageChannel !== 'function') return undefined;
     const baseWorkers = boot.workers ?? defaultWorkers;

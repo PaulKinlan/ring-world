@@ -50,6 +50,12 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-mode {
   max-height: calc(100dvh - 328px);
 }
+.aw-p-mode .aw-fly-hint {
+  margin: 0.22em 0 0;
+  font-size: 0.76em;
+  line-height: 1.32;
+  color: var(--aw-dim);
+}
 .aw-p-mode button:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
@@ -70,7 +76,8 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode,
     border-color: CanvasText;
   }
   .aw-p-mode .aw-mode-readout,
-  .aw-p-mode .aw-fly-label {
+  .aw-p-mode .aw-fly-label,
+  .aw-p-mode .aw-fly-hint {
     color: CanvasText;
   }
   .aw-p-mode button,
@@ -221,7 +228,18 @@ const panel: Panel = {
     };
     let prevMode = state.mode;
     const buttons = MODES.map((m) => {
-      const b = h('button', { type: 'button', 'data-aw-kind': 'choice' }, LABELS[m]);
+      const b = h(
+        'button',
+        {
+          type: 'button',
+          'data-aw-kind': 'choice',
+          title:
+            m === 'walk'
+              ? 'Walk on foot — Shift+Space then Space aloft deploys Ring Glider'
+              : 'Free flight — Space up, C down, scroll or [ / ] speed',
+        },
+        LABELS[m],
+      );
       b.addEventListener('click', (e) => {
         if (destroyed) return;
         // Release focus on pointer click so Space ascends instead of re-activating the button
@@ -248,8 +266,30 @@ const panel: Panel = {
       'aria-live': 'off',
       title: 'Live flight speed, elevation, and sector',
     });
+    const hasFlyTools = Boolean(api.setFlySpeedLog10 || api.adjustFlySpeedDecade || api.debugHop);
+    let flyToolsOpen = false;
+    const flyToolsToggle = hasFlyTools
+      ? h(
+          'button',
+          {
+            type: 'button',
+            class: 'aw-fly-tools-toggle',
+            'data-role': 'fly-tools-toggle',
+            'aria-expanded': 'false',
+            hidden: state.mode !== 'fly',
+            title: 'Expand or collapse flight speed presets & altitude hops',
+          },
+          'Speed & Hop',
+        )
+      : null;
     el.append(
-      h('div', { class: 'aw-row', role: 'group', 'aria-label': 'Movement' }, modeRadioRow, readout),
+      h(
+        'div',
+        { class: 'aw-row', role: 'group', 'aria-label': 'Movement' },
+        modeRadioRow,
+        ...(flyToolsToggle ? [flyToolsToggle] : []),
+        readout,
+      ),
     );
 
     let flyTools: HTMLElement | null = null;
@@ -418,10 +458,34 @@ const panel: Panel = {
           ),
         );
       }
+      rows.push(
+        h(
+          'p',
+          { class: 'aw-fly-hint', 'data-role': 'fly-glider-hint' },
+          'Ring Glider (in Walk): Shift+Space jump, tap Space aloft (or hold Space at Suit apex) · Space flare · C dive.',
+        ),
+      );
       flyTools = h('div', { class: 'aw-fly-tools', 'data-role': 'fly-tools' }, ...rows);
-      flyTools.hidden = state.mode !== 'fly';
       el.append(flyTools);
     }
+    const syncFlyToolsVisibility = (): void => {
+      const inFly = state.mode === 'fly';
+      const open = inFly && flyToolsOpen;
+      if (flyToolsToggle) {
+        flyToolsToggle.hidden = !inFly;
+        setAttr(flyToolsToggle, 'aria-expanded', open ? 'true' : 'false');
+      }
+      if (flyTools) {
+        flyTools.hidden = !open;
+      }
+    };
+    flyToolsToggle?.addEventListener('click', (e) => {
+      if (destroyed) return;
+      if (e.detail > 0) flyToolsToggle.blur();
+      flyToolsOpen = !flyToolsOpen;
+      syncFlyToolsVisibility();
+    });
+    syncFlyToolsVisibility();
 
     // Clear the highlighted preset when the player nudges speed manually via wheel or keys.
     const win = el.ownerDocument.defaultView;
@@ -516,7 +580,7 @@ const panel: Panel = {
           prevMode = mode;
           const activeIdx = MODES.indexOf(mode);
           modeGroup.sync(activeIdx >= 0 ? (buttons[activeIdx] ?? null) : null);
-          if (flyTools) flyTools.hidden = mode !== 'fly';
+          syncFlyToolsVisibility();
         }
         if (all || changed.has('flySpeedLog10')) {
           selectedSpeedLog10 =

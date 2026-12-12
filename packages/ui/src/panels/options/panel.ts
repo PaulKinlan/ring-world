@@ -12,12 +12,17 @@ import {
   type QualityPreset,
   resolveQualityPreset,
 } from '@arcward/core';
+import { handleDialogTabTrap } from '../../dialog-motion.ts';
 import { h, setAttr, setText, uid } from '../../dom.ts';
 import { formatShortcut } from '../../key-labels.ts';
 import { wireRadioGroup } from '../../radiogroup.ts';
 import type { Panel } from '../../types.ts';
 import type { A11yOneHandedPreset } from '../a11y-settings/types.ts';
-import { AUDIO_MUTE_CHANGE_EVENT } from '../audio-captions/captions.ts';
+import {
+  AUDIO_CAPTIONS_CHANGE_EVENT,
+  AUDIO_CAPTIONS_STORAGE_KEY,
+  AUDIO_MUTE_CHANGE_EVENT,
+} from '../audio-captions/captions.ts';
 import {
   applyOptionsToRuntime,
   buildOptionsFlagPath,
@@ -26,12 +31,14 @@ import {
   loadOptionsSettings,
   OPTIONS_NO_ACTIVE_DOC,
   OPTIONS_OPEN_EVENT,
+  OPTIONS_OPEN_TOOL_EVENT,
   OPTIONS_PANEL_ID,
   OPTIONS_PERF_HUD_EVENT,
   OPTIONS_QUICK_LAUNCHERS,
   OPTIONS_STORAGE_KEY,
   OPTIONS_STYLE_ID,
   OPTIONS_UI_SCALE_CHOICES,
+  type OptionsOpenToolDetail,
   type OptionsPerfHudEventDetail,
   type OptionsQuickLauncher,
   type OptionsSettings,
@@ -256,8 +263,14 @@ button.aw-opt-chip[aria-checked="true"]:hover:not(:disabled) {
 }
 .aw-opt-launchers {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(11em, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(11em, 100%), 1fr));
   gap: 0.45em;
+}
+@media (max-width: 520px) {
+  dialog.aw-opt-dialog {
+    width: calc(100dvw - 16px);
+    padding: 0.85em 0.9em;
+  }
 }
 .aw-ui button.aw-opt-launcher,
 button.aw-opt-launcher {
@@ -501,6 +514,13 @@ const optionsPanel: Panel = {
 
     const initialQuality: Quality = api.getQualityInfo?.().quality ?? 'high';
     let settings: OptionsSettings = loadOptionsSettings(storage, initialQuality);
+    let captionsEnabled = (() => {
+      try {
+        return storage?.getItem(AUDIO_CAPTIONS_STORAGE_KEY) !== 'off';
+      } catch {
+        return true;
+      }
+    })();
     let currentMode: 'walk' | 'fly' = state.mode;
     let telemetryOn: boolean = api.telemetry ?? false;
 
@@ -643,6 +663,11 @@ const optionsPanel: Panel = {
       'button',
       { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'monoAudio' },
       'Off',
+    );
+    const captionsBtn = h(
+      'button',
+      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'audioCaptions' },
+      captionsEnabled ? 'On' : 'Off',
     );
     const masterValue = h('span', { class: 'aw-opt-value' }, '85%');
     const masterRange = h('input', {
@@ -863,6 +888,12 @@ const optionsPanel: Panel = {
         h('span', { class: 'aw-opt-label' }, 'Mono Audio'),
         monoBtn,
       ),
+      h(
+        'div',
+        { class: 'aw-opt-row' },
+        h('span', { class: 'aw-opt-label' }, 'Sound Captions'),
+        captionsBtn,
+      ),
     );
 
     const modeGroupEl = h('div', { class: 'aw-opt-group' }, walkModeBtn, flyModeBtn);
@@ -986,6 +1017,8 @@ const optionsPanel: Panel = {
       setText(muteBtn, settings.audioMuted ? 'Muted' : 'Off');
       setAttr(monoBtn, 'aria-pressed', settings.monoAudio ? 'true' : 'false');
       setText(monoBtn, settings.monoAudio ? 'On' : 'Off');
+      setAttr(captionsBtn, 'aria-pressed', captionsEnabled ? 'true' : 'false');
+      setText(captionsBtn, captionsEnabled ? 'On' : 'Off');
       masterRange.value = String(Math.round(settings.masterVolume * 100));
       setText(masterValue, `${Math.round(settings.masterVolume * 100)}%`);
       effectsRange.value = String(Math.round(settings.effectsVolume * 100));
@@ -1080,6 +1113,11 @@ const optionsPanel: Panel = {
         dialog.setAttribute('open', '');
       }
       syncExpanded(true);
+      try {
+        closeBtn.focus();
+      } catch {
+        // Ignore focus errors in detached documents.
+      }
     };
 
     const closeModal = (restoreFocus = false): void => {
@@ -1144,6 +1182,16 @@ const optionsPanel: Panel = {
           return;
         }
       }
+      if (typeof CustomEvent === 'function') {
+        const toolEvent = new CustomEvent<OptionsOpenToolDetail>(OPTIONS_OPEN_TOOL_EVENT, {
+          cancelable: true,
+          detail: { id: entry.toolId ?? entry.id, flag: entry.flag },
+        });
+        if (!doc.dispatchEvent(toolEvent)) {
+          toast(`Opening ${entry.label}`);
+          return;
+        }
+      }
       if (entry.flag) {
         const nextPath = buildOptionsFlagPath(
           win?.location?.pathname ?? '/',
@@ -1201,6 +1249,30 @@ const optionsPanel: Panel = {
       if (detail.muted === settings.audioMuted) return;
       settings = { ...settings, audioMuted: detail.muted };
       saveOptionsSettings(storage, settings);
+      syncControls();
+    };
+    const onCaptions = (): void => {
+      captionsEnabled = !captionsEnabled;
+      try {
+        storage?.setItem(AUDIO_CAPTIONS_STORAGE_KEY, captionsEnabled ? 'on' : 'off');
+      } catch {
+        // Ignore restricted storage contexts.
+      }
+      syncControls();
+      setText(statusLine, captionsEnabled ? 'Sound captions on' : 'Sound captions off');
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(
+          new CustomEvent(AUDIO_CAPTIONS_CHANGE_EVENT, { detail: { enabled: captionsEnabled } }),
+        );
+      }
+    };
+    const onAudioCaptionsEvent = (e: Event): void => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<{ enabled?: unknown }> | undefined)?.detail;
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+      if (!Object.hasOwn(detail, 'enabled') || typeof detail.enabled !== 'boolean') return;
+      if (detail.enabled === captionsEnabled) return;
+      captionsEnabled = detail.enabled;
       syncControls();
     };
     const onPerfHud = (): void =>
@@ -1412,6 +1484,7 @@ const optionsPanel: Panel = {
     perfReportBtn.addEventListener('click', onPerfReport);
     muteBtn.addEventListener('click', onMute);
     monoBtn.addEventListener('click', onMono);
+    captionsBtn.addEventListener('click', onCaptions);
     masterRange.addEventListener('input', onMasterInput);
     effectsRange.addEventListener('input', onEffectsInput);
     walkModeBtn.addEventListener('click', onWalkMode);
@@ -1419,12 +1492,18 @@ const optionsPanel: Panel = {
     sensRange.addEventListener('input', onSensInput);
     invertYBtn.addEventListener('click', onInvertY);
     holdToggleBtn.addEventListener('click', onHoldToggle);
+    const onDialogKeyDown = (ev: KeyboardEvent): void => {
+      if (destroyed || ev.isComposing || ev.keyCode === 229) return;
+      handleDialogTabTrap(ev, dialog);
+    };
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
     dialog.addEventListener('close', onDialogClose);
+    dialog.addEventListener('keydown', onDialogKeyDown);
     doc.addEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
     doc.addEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
     doc.addEventListener(AUDIO_MUTE_CHANGE_EVENT, onAudioMuteEvent);
+    doc.addEventListener(AUDIO_CAPTIONS_CHANGE_EVENT, onAudioCaptionsEvent);
     win?.addEventListener('keydown', onWindowKeyDown, true);
 
     el.append(triggerBtn, dialog);
@@ -1492,6 +1571,7 @@ const optionsPanel: Panel = {
         perfReportBtn.removeEventListener('click', onPerfReport);
         muteBtn.removeEventListener('click', onMute);
         monoBtn.removeEventListener('click', onMono);
+        captionsBtn.removeEventListener('click', onCaptions);
         masterRange.removeEventListener('input', onMasterInput);
         effectsRange.removeEventListener('input', onEffectsInput);
         walkModeBtn.removeEventListener('click', onWalkMode);
@@ -1506,10 +1586,12 @@ const optionsPanel: Panel = {
         dialog.removeEventListener('click', onDialogClick);
         dialog.removeEventListener('cancel', onDialogCancel);
         dialog.removeEventListener('close', onDialogClose);
+        dialog.removeEventListener('keydown', onDialogKeyDown);
         doc.removeEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
         clearTimeout(highlightTimer);
         doc.removeEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
         doc.removeEventListener(AUDIO_MUTE_CHANGE_EVENT, onAudioMuteEvent);
+        doc.removeEventListener(AUDIO_CAPTIONS_CHANGE_EVENT, onAudioCaptionsEvent);
         win?.removeEventListener('keydown', onWindowKeyDown, true);
         releaseStyle?.();
         releaseStyle = null;

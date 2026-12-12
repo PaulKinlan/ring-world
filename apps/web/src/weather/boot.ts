@@ -62,6 +62,9 @@ export const WEATHER_FLASH_EVENT = 'arcward:weather-flash';
 /** Default weather poll cadence (2 Hz). */
 export const WEATHER_POLL_MS = 500;
 
+/** Calmed linear master volume for standalone weather audio (`#5273`, `Refs #5231`). */
+export const WEATHER_AUDIO_BASE_VOLUME = 0.24;
+
 /** Synoptic barometer trend lookahead matching `weather/hud.ts` (5 minutes game time). */
 const SYNOPTIC_LOOKAHEAD_S = 300;
 
@@ -438,6 +441,7 @@ export function attachWeatherHud(
     const a11y = a11ySub.get();
     const muteFactor = muteSub.get() ? 0 : 1;
     const startOpts: StartWeatherOptions = {
+      volume: WEATHER_AUDIO_BASE_VOLUME,
       seed: activeSpec.seed,
       initialParams: {
         rainIntensity: sampleScratch.precipKind === 'rain' ? sampleScratch.precipRate : 0,

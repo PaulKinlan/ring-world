@@ -1,9 +1,9 @@
 // ?flags=controls-guide: Adaptive Quick-Reference Controls Guide (`?` / `Shift+/`).
 // #4765: Explicit `?flags=controls-guide` loads eagerly; bare `/` mounts a lightweight `?` trigger
 // stub until clicked or `?` pressed.
-import { obs } from '@arcward/obs';
 import type { ControlsGuideHandle } from '../controls-guide/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export const CONTROLS_GUIDE_FLAG = 'controls-guide';
 
@@ -28,18 +28,18 @@ const flag: FeatureFlag = {
         })
         .catch((err: unknown) => {
           if (!stopped) {
-            obs.error(err, { source: 'controls-guide-flag' });
+            reportLazyImportError(err, 'controls-guide-flag');
           }
         });
     } else {
       void import('../controls-guide/stub.ts')
         .then(({ attachControlsGuideStub }) => {
           if (stopped) return;
-          stopStub = attachControlsGuideStub(app);
+          stopStub = attachControlsGuideStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
           if (!stopped) {
-            obs.error(err, { source: 'controls-guide-flag' });
+            reportLazyImportError(err, 'controls-guide-flag');
           }
         });
     }
