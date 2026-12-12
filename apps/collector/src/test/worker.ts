@@ -27,7 +27,8 @@ export const packageDir = join(here, '..', '..');
 const config = join(packageDir, 'wrangler.jsonc');
 const wranglerBin = join(packageDir, '..', '..', 'node_modules', '.bin', 'wrangler');
 
-export const INDEX_HTML = '<!doctype html><title>arcward test index</title>';
+export const INDEX_HTML =
+  '<!doctype html><head><title>arcward test index</title><link rel="modulepreload" crossorigin href="/assets/main-Ab12Cd34.js"></head><body></body>';
 
 export interface TestWorker {
   fetch(path: string, init?: RequestInit): Promise<Response>;
@@ -95,6 +96,17 @@ export async function startTestWorker(
       new Uint8Array([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]),
     );
     writeFileSync(join(assets, 'assets', 'models', 'README.md'), '# models');
+
+    const deployBuild = (await import(
+      new URL('../../scripts/build-for-deploy.mjs', import.meta.url).href
+    )) as {
+      writeEarlyHintsManifest: (dir: string) => { links: readonly unknown[] };
+      writeStaticHeadersFile: (dir: string, opts?: { isolationMode?: string }) => string;
+    };
+    deployBuild.writeEarlyHintsManifest(assets);
+    deployBuild.writeStaticHeadersFile(assets, {
+      isolationMode: vars.ISOLATION_MODE === 'report-only' ? 'report-only' : 'enforce',
+    });
 
     const templateRoot = process.env[D1_TEMPLATE_ROOT_ENV];
     if (templateRoot && existsSync(templateRoot)) {

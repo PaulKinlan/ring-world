@@ -258,8 +258,22 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
 
     // Dev + errors + first-run notice + onboarding hint + HUD with OK/WARN/OVER badges.
     auditOverlay(root, 'dev+errors');
+    const host = root.querySelector<HTMLElement>('.aw-ui') as HTMLElement;
+    const hostStyle = getComputedStyle(host);
+    const hostFontPx = parseFloat(hostStyle.fontSize);
+    const hostLineRatio = parseFloat(hostStyle.lineHeight) / hostFontPx;
+    expect(hostFontPx, 'core HUD base font size (#5334)').toBeGreaterThanOrEqual(14);
+    expect(hostLineRatio, 'core HUD line-height ratio (#5334)').toBeGreaterThanOrEqual(1.4);
+    expect(hostLineRatio, 'core HUD line-height ratio (#5334)').toBeLessThanOrEqual(1.6);
+
     const badges = [...root.querySelectorAll<HTMLElement>('.aw-badge')];
     expect(badges.map((b) => b.dataset.status).sort()).toEqual(['ok', 'over', 'warn']);
+    for (const badge of badges) {
+      expect(
+        parseFloat(getComputedStyle(badge).fontSize),
+        `.aw-badge[data-status="${badge.dataset.status}"] font size (#5334)`,
+      ).toBeGreaterThanOrEqual(11);
+    }
 
     // Collapsed Ring & Time panels + dismissed first-run notice.
     for (const btn of root.querySelectorAll<HTMLButtonElement>('button.aw-collapse')) btn.click();

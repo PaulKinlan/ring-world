@@ -1,6 +1,11 @@
 // Request routing for the collector Worker (plan section 10).
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import { isDayAtlasPath } from './day-atlas/path.ts';
+import {
+  appendEarlyHintLinks,
+  EARLY_HINTS_ASSET_PATH,
+  resolveEarlyHintLinkValues,
+} from './early-hints.ts';
 import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
@@ -121,17 +126,26 @@ async function serveHtmlWithOgMeta(
     return methodNotAllowed();
   }
   const cacheControl = opts.cacheControl ?? 'no-cache';
-  const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+  const [res, hints] = await Promise.all([
+    env.ASSETS.fetch(new Request(new URL('/', request.url), request)),
+    resolveEarlyHintLinkValues(request, env),
+  ]);
   if (request.method === 'HEAD') {
     await res.body?.cancel().catch(() => {});
     const headers = new Headers(res.headers);
     headers.delete('content-length');
     headers.delete('etag');
     headers.set('Cache-Control', cacheControl);
-    return new Response(null, { status: res.status, statusText: res.statusText, headers });
+    return appendEarlyHintLinks(
+      new Response(null, { status: res.status, statusText: res.statusText, headers }),
+      hints,
+    );
   }
   const liveMeta = await resolveLiveOgMeta(meta, origin, env);
-  return withNoCacheHtml(await injectOgMeta(res, liveMeta, opts.dayPreboot), cacheControl);
+  return appendEarlyHintLinks(
+    withNoCacheHtml(await injectOgMeta(res, liveMeta, opts.dayPreboot), cacheControl),
+    hints,
+  );
 }
 
 function safeDecodeSegment(seg: string): string {
@@ -319,8 +333,12 @@ export async function route(request: Request, env: Env): Promise<Response> {
     return json({ error: 'invalid url' }, 400);
   }
   const { pathname } = parsedUrl;
-  // Source maps, private /__sourcemaps__, and internal /__build-meta.json are never served directly.
-  if (isBlockedSourceMapPath(pathname) || pathname === BUILD_META_ASSET_PATH) {
+  // Source maps, private /__sourcemaps__, /__build-meta.json, and /__early-hints.json are internal.
+  if (
+    isBlockedSourceMapPath(pathname) ||
+    pathname === BUILD_META_ASSET_PATH ||
+    pathname === EARLY_HINTS_ASSET_PATH
+  ) {
     return json({ error: 'not found' }, 404);
   }
   // Public liveness + deployed commit SHA endpoint (`GET /health`, `HEAD /health`).
@@ -426,8 +444,17 @@ export async function route(request: Request, env: Env): Promise<Response> {
       dayPreboot: { targetPathAndSearch: day.targetPathAndSearch, date: day.date },
     });
   }
-  // Everything else is the game: files from the Vite build, and index.html for
-  // / and other SPA fallbacks (not_found_handling: single-page-application).
+  // Everything else: serve matching static asset if present, or index.html on clean non-asset
+  // SPA navigation routes (`not_found_handling: "none"` keeps missing asset files as 404).
   const assetRes = await env.ASSETS.fetch(request);
+  if (assetRes.status === 404 && (request.method === 'GET' || request.method === 'HEAD')) {
+    const lastSeg = pathname.slice(pathname.lastIndexOf('/') + 1);
+    const looksLikeFile = lastSeg.includes('.') || pathname.startsWith('/assets/');
+    if (!looksLikeFile && !hasPathTraversal(pathname)) {
+      await assetRes.body?.cancel().catch(() => {});
+      const spaRes = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+      return withNoCacheHtml(spaRes);
+    }
+  }
   return withNoCacheHtml(assetRes);
 }
