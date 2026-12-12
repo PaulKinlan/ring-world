@@ -18,6 +18,7 @@ import {
   stepHatchCycle,
 } from './hatch-cycle.ts';
 import { createHullWalkIndicator, type HullWalkIndicator } from './indicator.ts';
+import { createWorkerHullWalkSource } from './live-source.ts';
 import { acquireHullWalkStyle } from './style.ts';
 import type {
   HullWalkComfortSettings,
@@ -86,7 +87,8 @@ function defaultScheduler(): FrameScheduler | null {
 
 export function attachHullWalk(app: App, opts: AttachHullWalkOptions = {}): HullWalkController {
   const doc = opts.doc ?? (globalThis.document as Document | undefined);
-  const source = opts.source ?? createUnwiredHullWalkSource();
+  const source =
+    opts.source ?? (app.sim ? createWorkerHullWalkSource(app) : createUnwiredHullWalkSource());
   const now = opts.now ?? (() => globalThis.performance.now() / 1000);
   const cycle = createHatchCycle();
   let stored: Partial<HullWalkComfortSettings> = {};
@@ -148,6 +150,7 @@ export function attachHullWalk(app: App, opts: AttachHullWalkOptions = {}): Hull
       view = source.read();
       if (!view && cycle.phase === 'outside') resetHatchCycle(cycle);
       roll = hullCameraRollRad(view, comfort);
+      source.syncRender?.(view, comfort, roll);
       indicator?.update(view, comfort);
       overlay?.draw(Boolean(view?.active), comfort, roll);
     },

@@ -38,7 +38,14 @@ The standard-motion counterpart is covered by "reduced motion shortens the fall 
 - `tsc --noEmit -p tsconfig.json`, `biome check`: PASS. `flags-doc.test.ts` snapshot updated (`README.md`).
 - Off-GPU `pnpm check --browser=none --no-shared-browser`: recorded on the PR.
 
-## Left for when `#4952` and `#4953` land
+## Live worker wiring update (after `#4952`, `#4953`, and `contract` `PR #5192` merged)
 
-1. **Sim worker wiring needs a `packages/core` contract.** The sim runs in its worker, so `HullWalkSource` needs messages: `MainToSim` `hullWalk` commands (`enter` / `exit` / `recall` / `setComfort`) and a `SimToMain` `hullWalk` state + events message (or a private `MessagePort` like `fauna`'s). That is an additive `contract` PR in `packages/core` plus a few lines in `packages/sim/src/worker.ts`; raised on the board / `#114`. Until then the flag mounts with an unwired source (shows nothing).
-2. Swap the local `HullWalkViewState` / event mirror for `@arcward/sim`'s `HullWalkSnapshot` / `HullWalkEvent`, pass the comfort roll to `HullPass` (`#4953`), and check the walk on the preview URL.
+1. **`packages/sim/src/worker.ts` + `packages/sim/src/hull-walk/worker-bridge.test.ts`:**
+   - Lazily loads `./hull-walk/index.ts` ONLY when `?flags=hull-walk` is active (`+0 B` cold-boot Sim Worker impact, `systems-lazy.test.ts` untouched and passing).
+   - Mounts `hullWalkSystem` in the worker, handles `MainToSim` `'hullWalk'` (`enter` via nearest worldgen hatch, `exit`, `recall`, `setComfort`), and emits `SimToMain` `'hullWalkState'` (`10 Hz` while active + immediately on phase/active transitions or `released`/`tetherReturn` events).
+2. **`packages/render/src/worker.ts`:**
+   - Captures the lazy `HullPass` structurally in `onPasses` (`p.name === 'hull'`, zero eager import of `hull/pass.ts`, zero edits to `renderer.ts`) and forwards `MainToRender` `'setHullView'` (`HullWalkRenderView | null`), clearing on `setRing`.
+3. **`apps/web/src/hull-walk/{types,live-source,boot,hull-walk.test}.ts` + `docs/design/60-the-hull-walk.md`:**
+   - Replaced local mirror types in `types.ts` with canonical `@arcward/core` types (`PR #5192`).
+   - Added `createWorkerHullWalkSource(app)` + `hullCameraBasisWithRoll(yaw, pitch, rollRad)` (matching `@arcward/render`'s `hullBasis(yaw, pitch)` 1:1 and keeping roll strictly `0` when `reducedMotion` or `fixedHorizon` is enabled), wired by default in `attachHullWalk(app)` whenever `app.sim` is present.
+   - Regenerated `README.md` (`flags:doc`, `274 flags, 134 on by default`, `hull-walk` row: `page + render`).

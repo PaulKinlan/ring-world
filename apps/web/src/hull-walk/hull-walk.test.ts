@@ -1,4 +1,10 @@
-import { parseFlags } from '@arcward/core';
+import {
+  type MainToRender,
+  type MainToSim,
+  PROTOCOL_VERSION,
+  parseFlags,
+  type SimToMain,
+} from '@arcward/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flag, { HULL_WALK_FLAG } from '../flags/web-hull-walk.ts';
@@ -22,6 +28,7 @@ import {
   stepHatchCycle,
 } from './hatch-cycle.ts';
 import { createHullWalkIndicator, describeHullWalkStatus } from './indicator.ts';
+import { createWorkerHullWalkSource, hullCameraBasisWithRoll } from './live-source.ts';
 import { createScriptedHullWalkSource } from './scripted-source.ts';
 import type { HullWalkComfortSettings, HullWalkEventLike, HullWalkViewState } from './types.ts';
 
@@ -345,5 +352,93 @@ describe('web-hull-walk (#4954, Idea G10, design 60)', () => {
     expect(typeof off).toBe('function');
     off?.();
     await vi.dynamicImportSettled();
+  });
+
+  it('wires live sim hullWalk/hullWalkState and render setHullView with comfort roll respected', () => {
+    const simSent: MainToSim[] = [];
+    const renderSent: MainToRender[] = [];
+    const simHandlers = new Set<(msg: Extract<SimToMain, { type: 'hullWalkState' }>) => void>();
+
+    const fakeApp = {
+      flags: [HULL_WALK_FLAG],
+      sim: {
+        send: (m: MainToSim) => simSent.push(m),
+        on: (type: string, fn: (m: Extract<SimToMain, { type: 'hullWalkState' }>) => void) => {
+          if (type === 'hullWalkState') simHandlers.add(fn);
+          return () => {
+            if (type === 'hullWalkState') simHandlers.delete(fn);
+          };
+        },
+      },
+      render: {
+        send: (m: MainToRender) => renderSent.push(m),
+      },
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: -521.65 }, look: [0, -0.2] }),
+    } as unknown as App;
+
+    const doc = fakeDoc(false);
+    const ctrl = attachHullWalk(fakeApp, {
+      doc: doc as unknown as Document,
+      now: () => 0,
+      schedule: null,
+    });
+    expect(simSent.some((m) => m.type === 'hullWalk' && m.op === 'setComfort')).toBe(true);
+
+    // Sim reports standard-motion drifting: render receives a rolled basis.
+    const driftMsg: Extract<SimToMain, { type: 'hullWalkState' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'hullWalkState',
+      state: {
+        active: true,
+        phase: 'drifting',
+        footPos: { ts0: 0, s: 4, u: 0, h: -532 },
+        eyePos: { ts0: 0, s: 4, u: 0, h: -533.65 },
+        deckH: -520,
+        driftElapsedS: 2,
+        driftDistanceM: 18,
+        radialSeparationM: 12,
+        tetherProgress: 0,
+        lastReleaseReason: 'jump',
+        canExitAtHatch: false,
+        outwardGravityG: 1,
+        holdLoad: 1,
+        lastHatchId: 'hh:0:0',
+        surfaceMaterial: 'plate',
+      },
+      events: [{ type: 'released', reason: 'jump', hatchId: 'hh:0:0', timeS: 10 }],
+    };
+    for (const fn of simHandlers) fn(driftMsg);
+    ctrl.tick(5);
+
+    const rolledView = renderSent.find(
+      (m): m is Extract<MainToRender, { type: 'setHullView' }> =>
+        m.type === 'setHullView' && m.view !== null,
+    );
+    expect(rolledView?.view?.basis).toEqual(
+      hullCameraBasisWithRoll(0, -0.2, 2 * HULL_DRIFT_ROLL_RATE_RAD_S),
+    );
+
+    // Turning reducedMotion on sends setComfort to sim and pins setHullView roll to 0 (no rolled basis).
+    renderSent.length = 0;
+    ctrl.setComfort({ reducedMotion: true });
+    ctrl.tick(5.1);
+    const flatView = renderSent.find(
+      (m): m is Extract<MainToRender, { type: 'setHullView' }> =>
+        m.type === 'setHullView' && m.view !== null,
+    );
+    expect(flatView?.view?.basis).toBeUndefined();
+
+    // Teardown clears HullPass back to null cleanly.
+    renderSent.length = 0;
+    ctrl.stop();
+    expect(renderSent).toContainEqual({ v: PROTOCOL_VERSION, type: 'setHullView', view: null });
+
+    // Direct source check for createWorkerHullWalkSource enter/exit/recall commands.
+    const direct = createWorkerHullWalkSource(fakeApp);
+    expect(direct.enter()).toBe(true);
+    expect(direct.recall()).toBe(true);
+    expect(direct.exit()).toBe(true);
+    direct.dispose?.();
+    expect(simSent.map((m) => (m.type === 'hullWalk' ? m.op : ''))).toContain('recall');
   });
 });
