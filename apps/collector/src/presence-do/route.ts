@@ -21,7 +21,7 @@ const PRESENCE_WORLD_PREFIX = '/_/w/';
 /** Isolate-scoped IP rate limiter for WebSocket upgrades & presence HTTP writes (60 burst, 2/s). */
 const presenceIpLimiter = new RateLimiter(60, 2);
 
-export interface PresenceRouteOptions {
+interface PresenceRouteOptions {
   readonly ipLimiter?: RateLimiter;
   readonly now?: () => number;
   readonly createGuestId?: () => string;

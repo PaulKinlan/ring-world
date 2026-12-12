@@ -1002,7 +1002,7 @@ describe('Phase-2 live-presence Durable Objects in real workerd (#5490)', () => 
         rs: 437,
         ru: -93,
       });
-      clientA.ws.send(poseBytes);
+      clientA.ws.send(poseBytes.slice());
       const received = await clientB.nextBinary();
       expect(received.byteLength).toBe(POSE_PACKET_BYTES);
       const decoded = decodePosePacket(received);

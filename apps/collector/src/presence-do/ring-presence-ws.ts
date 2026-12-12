@@ -196,7 +196,7 @@ export function isValidPresenceAttachment(raw: unknown): raw is RingPresenceSock
 }
 
 /** Normalizes both closed `PresenceActivity` values and client `PresenceMoveMode` values. */
-export function normalizeWsActivity(raw: unknown): PresenceActivity {
+function normalizeWsActivity(raw: unknown): PresenceActivity {
   if (isPresenceActivity(raw)) return raw;
   if (typeof raw === 'string' && Object.hasOwn(MODE_TO_ACTIVITY, raw)) {
     return MODE_TO_ACTIVITY[raw] as PresenceActivity;
@@ -205,7 +205,7 @@ export function normalizeWsActivity(raw: unknown): PresenceActivity {
 }
 
 /** Derives a valid sector key from explicit `sectorKey` or `(rs, ru)` coordinates (stealth -> `'stealth'`). */
-export function deriveWsSectorKey(
+function deriveWsSectorKey(
   visibility: PresenceVisibility,
   rawSectorKey: unknown,
   rawRs: unknown,
@@ -257,7 +257,7 @@ export function safePresenceClose(ws: DoWebSocketLike, code: number, reason: str
   }
 }
 
-export type ParsedPresenceWsControl =
+type ParsedPresenceWsControl =
   | { readonly ok: false; readonly code: 'frame_too_large' | 'invalid_json' | 'invalid_control' }
   | { readonly ok: true; readonly type: 'ping'; readonly ts: number | null }
   | {
