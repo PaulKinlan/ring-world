@@ -312,6 +312,7 @@ export class SharedWorldSyncClient {
   #stopped = false;
   #pollTimer: ReturnType<typeof setInterval> | null = null;
   #flushing = false;
+  #inFlight: PendingOpEntry | null = null;
   #pulling = false;
   #pendingHandoffResync = false;
   #appliedCount = 0;
@@ -853,17 +854,22 @@ export class SharedWorldSyncClient {
       return false;
     }
     if (this.#pending.length >= this.#maxPendingOps) {
-      const evicted = this.#pending.shift();
-      if (evicted) {
-        this.#evictedCount += 1;
-        this.#rejectedCount += 1;
-        safeObsCount('shared_world.op_evicted', 1);
-        this.#notifyRejected({
-          op: evicted.op,
-          status: 0,
-          reason: 'queue-overflow',
-          kind: 'evicted',
-        });
+      // A worker owns its POST lifecycle: any mirrored entry may already be accepted.
+      // Reject the newcomer if we cannot identify a safe waiting entry to evict.
+      const index = this.#netHost ? -1 : this.#pending.findIndex((p) => p !== this.#inFlight);
+      const evicted = index < 0 ? undefined : this.#pending.splice(index, 1)[0];
+      this.#evictedCount += 1;
+      this.#rejectedCount += 1;
+      safeObsCount('shared_world.op_evicted', 1);
+      this.#notifyRejected({
+        op: evicted?.op ?? op,
+        status: 0,
+        reason: 'queue-overflow',
+        kind: 'evicted',
+      });
+      if (!evicted) {
+        this.#emitStatus();
+        return false;
       }
     }
     this.#pending.push({
@@ -906,6 +912,7 @@ export class SharedWorldSyncClient {
           continue;
         }
         const url = `${this.#origin}${SHARED_WORLD_ENDPOINT_PREFIX}${encodeURIComponent(entry.ringKey)}/ops`;
+        this.#inFlight = entry;
         try {
           const res = await fetchFn(url, {
             method: 'POST',
@@ -1027,6 +1034,8 @@ export class SharedWorldSyncClient {
             safeObsCount('shared_world.op_retry', 1);
             i = catchIdx + 1;
           }
+        } finally {
+          this.#inFlight = null;
         }
       }
     } finally {

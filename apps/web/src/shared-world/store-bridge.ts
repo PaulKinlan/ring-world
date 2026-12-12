@@ -467,18 +467,25 @@ export function createSharedWorldStoreBridge(
   const optimistic = new Map<string, SharedWorldOpSubmission>();
   let rollbacks = 0;
 
-  const trackOptimistic = (submission: SharedWorldOpSubmission): void => {
+  const enqueue = (submission: SharedWorldOpSubmission): boolean => {
+    // Overflow can reject this placement synchronously. Track it before enqueue,
+    // without letting a duplicate submission erase the original rollback record.
+    const id = submission.clientOpId;
+    if (optimistic.has(id)) return false;
     if (
       (submission.kind === 'cairn' && submission.action === 'place') ||
       (submission.kind === 'echo-stone' && submission.action === 'place') ||
       (submission.kind === 'marking' && submission.action === 'stamp')
     ) {
-      if (optimistic.size >= MAX_TRACKED_OPTIMISTIC_OPS) {
-        const oldest = optimistic.keys().next().value;
-        if (oldest !== undefined) optimistic.delete(oldest);
-      }
-      optimistic.set(submission.clientOpId, submission);
+      optimistic.set(id, submission);
     }
+    const queued = client.enqueueOp(submission);
+    if (!queued) optimistic.delete(id);
+    if (optimistic.size > MAX_TRACKED_OPTIMISTIC_OPS) {
+      const oldest = optimistic.keys().next().value;
+      if (oldest !== undefined) optimistic.delete(oldest);
+    }
+    return queued;
   };
 
   const unsub = client.onRemoteOp((remote) => {
@@ -584,9 +591,7 @@ export function createSharedWorldStoreBridge(
         authorKind,
         fallbackPos,
       );
-      const queued = client.enqueueOp(submission);
-      if (queued) trackOptimistic(submission);
-      return queued;
+      return enqueue(submission);
     },
     pushEchoStoneOp(op, fallbackPos) {
       const submission = encodeEchoStoneOp(
@@ -596,9 +601,7 @@ export function createSharedWorldStoreBridge(
         authorKind,
         fallbackPos,
       );
-      const queued = client.enqueueOp(submission);
-      if (queued) trackOptimistic(submission);
-      return queued;
+      return enqueue(submission);
     },
     pushMarkingOp(op, fallbackPos) {
       const submission = encodeMarkingOp(
@@ -608,9 +611,7 @@ export function createSharedWorldStoreBridge(
         authorKind,
         fallbackPos,
       );
-      const queued = client.enqueueOp(submission);
-      if (queued) trackOptimistic(submission);
-      return queued;
+      return enqueue(submission);
     },
     rollbackCount: () => rollbacks,
     pendingOptimisticCount: () => optimistic.size,
