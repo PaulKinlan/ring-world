@@ -485,10 +485,11 @@ describe('WCAG 2.2 AA automated accessibility audit (30-accessibility)', () => {
     ]);
     ui.flush();
 
-    // Open perf-hud and select the sky pass sparkline to include inspect text & quality bar.
+    // Open perf-hud, select the sky pass sparkline, and expand Fly Speed & Hop controls.
     ui.toggleHud(true);
     ui.flush();
     panel('perf-hud').querySelector<HTMLButtonElement>('.aw-name')?.click();
+    panel('mode').querySelector<HTMLButtonElement>('[data-role="fly-tools-toggle"]')?.click();
     ui.flush();
 
     // Verify all newly expanded interactive panels satisfy WCAG 2.2 AA (targets, ARIA, contrast).

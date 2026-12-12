@@ -122,6 +122,7 @@ body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ 
   flex-direction: column;
   gap: 10px;
 }
+.aw-sm-root[hidden],
 .aw-sm-panel[hidden] {
   display: none;
 }
@@ -469,6 +470,7 @@ export interface AttachSoundMixerOptions {
   readonly storage?: StorageLike | null;
   readonly resolveDirector?: () => AudioDirectorBridgeLike | null;
   readonly mountHud?: boolean;
+  readonly mountTrigger?: boolean;
   /** Optional clipboard writer override for deterministic tests. */
   readonly copyText?: (text: string) => Promise<void> | void;
 }
@@ -594,6 +596,9 @@ export function attachSoundMixer(
       : undefined;
   const shouldMount =
     (Object.hasOwn(safeOpts, 'mountHud') ? safeOpts.mountHud !== false : true) && doc != null;
+  const mountTrigger = Object.hasOwn(safeOpts, 'mountTrigger')
+    ? safeOpts.mountTrigger !== false
+    : true;
 
   let stopped = false;
   let expanded = false;
@@ -880,6 +885,7 @@ export function attachSoundMixer(
     if (stopped) return;
     expanded = Boolean(next);
     if (panelEl) panelEl.hidden = !expanded;
+    if (rootEl && !mountTrigger) rootEl.hidden = !expanded;
     if (pillBtn) pillBtn.setAttribute('aria-expanded', String(expanded));
     dispatchDocEvent(doc, SOUND_MIXER_EVENT, {
       expanded,
@@ -911,12 +917,15 @@ export function attachSoundMixer(
     rootEl.dataset.panel = 'sound-mixer';
     rootEl.setAttribute('role', 'region');
     rootEl.setAttribute('aria-label', 'Soundscape and acoustic mixer');
+    if (!mountTrigger) rootEl.hidden = true;
 
-    pillBtn = doc.createElement('button');
-    pillBtn.type = 'button';
-    pillBtn.className = 'aw-sm-pill';
-    pillBtn.setAttribute('aria-expanded', 'false');
-    pillBtn.addEventListener('click', () => toggleExpanded());
+    if (mountTrigger) {
+      pillBtn = doc.createElement('button');
+      pillBtn.type = 'button';
+      pillBtn.className = 'aw-sm-pill';
+      pillBtn.setAttribute('aria-expanded', 'false');
+      pillBtn.addEventListener('click', () => toggleExpanded());
+    }
 
     panelEl = doc.createElement('div');
     panelEl.className = 'aw-sm-panel';
@@ -1092,11 +1101,18 @@ export function attachSoundMixer(
     panelEl.appendChild(actions);
     panelEl.appendChild(liveStatusEl);
 
-    rootEl.appendChild(pillBtn);
+    if (pillBtn) rootEl.appendChild(pillBtn);
     rootEl.appendChild(panelEl);
     rootEl.addEventListener('keydown', onRootKeyDown);
     (doc.body ?? doc.documentElement)?.appendChild(rootEl);
   }
+
+  const onOpenSoundMixer = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    toggleExpanded();
+  };
+  doc?.addEventListener?.('arcward:open-sound-mixer', onOpenSoundMixer);
 
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
@@ -1286,6 +1302,7 @@ export function attachSoundMixer(
       }
       safeCall(offView);
       safeCall(offRing);
+      safeCall(() => doc?.removeEventListener?.('arcward:open-sound-mixer', onOpenSoundMixer));
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));

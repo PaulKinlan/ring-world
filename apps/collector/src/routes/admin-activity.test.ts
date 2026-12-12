@@ -807,4 +807,42 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       expect(q.rowCount).toBeLessThanOrEqual(500);
     }
   });
+
+  it('classifies mixed-case Agent: author_id rows as agent regardless of author_kind (#5277)', async () => {
+    const { db, raw } = makeSqliteD1();
+    const now = 1_765_000_000_000;
+    raw
+      .prepare(
+        `INSERT INTO world_ops
+           (ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'amber-hollow',
+        0,
+        0,
+        'cairn',
+        'place',
+        'cairn-mixed-agent',
+        'op-mixed-agent',
+        'Agent:claude:mixed',
+        'human',
+        12.5,
+        now,
+        0,
+        '{}',
+      );
+    const res = await handleAdminActivity(
+      new Request('https://arcward.app/admin/api/activity?author=agent'),
+      makeEnv(db),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as AdminActivityResponse;
+    expect(body.entries).toEqual([
+      expect.objectContaining({
+        authorId: 'Agent:claude:mixed',
+        authorType: 'agent',
+      }),
+    ]);
+  });
 });

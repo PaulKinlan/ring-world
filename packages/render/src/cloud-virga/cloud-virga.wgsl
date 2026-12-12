@@ -165,14 +165,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let streakFreq = f32(in.streakInfo.y);
   let rainIntensity = f32(in.streakInfo.z);
 
-  // Soft bell-shaped horizontal curtain profile.
-  let hEnv = smoothstep(0.0, 0.32, u) * (1.0 - smoothstep(0.68, 1.0, u));
+  // Soft bell-shaped horizontal curtain profile so shafts never look like boxy rectangular quads.
+  let hEdge = smoothstep(0.0, 0.44, u) * (1.0 - smoothstep(0.56, 1.0, u));
+  let hEnv = hEdge * hEdge;
   if (hEnv <= 0.004) {
     return vec4<f32>(0.0);
   }
 
   // Vertical virga taper: soft entry beneath cloud base (v near 0), graceful evaporation toward tail (v near 1).
-  let topBlend = smoothstep(0.0, 0.16, v);
+  let topBlend = smoothstep(0.0, 0.28, v);
   let tailCutoff = mix(0.68, 0.99, rainIntensity);
   let tailFade = 1.0 - smoothstep(0.24, tailCutoff, v);
   let vEnv = topBlend * tailFade * (0.35 + 0.65 * tailFade);
@@ -210,9 +211,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     litOk,
   );
   let baseTint = mix(safeShade, safeLit, forwardWeight);
-  let brightness = mix(0.32, 0.96, clamp(ambGain, 0.0, 1.0)) + 0.55 * forwardWeight;
+  let nightVisibility = clamp(ambGain * 1.15 + forwardWeight * 0.95, 0.0, 1.0);
+  let brightness = mix(0.02, 0.86, clamp(ambGain, 0.0, 1.0)) + 0.50 * forwardWeight;
   let cappedRgb = clampCloudVirgaHdr(baseTint * brightness);
-  let safeAlpha = clamp(alpha, 0.0, 1.0);
+  let safeAlpha = clamp(alpha * nightVisibility, 0.0, 1.0);
 
   // Premultiplied alpha output for clean compositing over terrain, sky, and water.
   return vec4<f32>(cappedRgb * safeAlpha, safeAlpha);

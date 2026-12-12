@@ -20,12 +20,14 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let ctrl: RingAtlasController | null = null;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(RING_ATLAS_FLAG);
 
     mountLazyFlag(
       () => import('../ring-atlas/boot.ts'),
       ({ attachRingAtlas }) => {
         if (stopped) return;
-        ctrl = attachRingAtlas(app);
+        ctrl = attachRingAtlas(app, { mountTrigger: explicit });
       },
       {
         isStopped: () => stopped,

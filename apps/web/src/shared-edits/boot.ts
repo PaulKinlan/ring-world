@@ -134,6 +134,8 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   flex-direction: column;
   gap: 8px;
 }
+.aw-se-root[hidden],
+.aw-se-pill[hidden],
 .aw-se-drawer[hidden] {
   display: none;
 }
@@ -510,6 +512,8 @@ export interface AttachSharedEditsOptions {
   readonly mountHud?: boolean;
   /** Open the Shared World Edits drawer immediately upon attach (used by lazy click / `Alt+Shift+X`). */
   readonly startOpen?: boolean;
+  /** Mounts the resting bottom-right Edits pill (bare `/` sets `false` so Tools/Options open it). */
+  readonly mountTrigger?: boolean;
 }
 
 /**
@@ -533,6 +537,7 @@ export function attachSharedEdits(
         ? win.location.pathname
         : '/r/';
   const sharedMode = isSharedWorldPathname(pathname);
+  const showRestingTrigger = sharedMode || safeOpts.mountTrigger !== false;
 
   let stopped = false;
   let drawerOpen = false;
@@ -735,6 +740,7 @@ export function attachSharedEdits(
     if (stopped) return;
     drawerOpen = Boolean(next);
     if (drawerEl) drawerEl.hidden = !drawerOpen;
+    if (rootEl && !showRestingTrigger) rootEl.hidden = !drawerOpen;
     if (pillBtn) pillBtn.setAttribute('aria-expanded', String(drawerOpen));
   };
 
@@ -853,6 +859,7 @@ export function attachSharedEdits(
     rootEl = doc.createElement('div');
     rootEl.className = 'aw-se-root';
     rootEl.setAttribute('data-panel', 'shared-edits');
+    if (!showRestingTrigger) rootEl.hidden = true;
 
     drawerEl = doc.createElement('div');
     drawerEl.className = 'aw-se-drawer';
@@ -1052,6 +1059,7 @@ export function attachSharedEdits(
     pillBtn.className = 'aw-se-pill';
     pillBtn.setAttribute('aria-controls', drawerEl.id);
     pillBtn.setAttribute('aria-expanded', 'false');
+    if (!showRestingTrigger) pillBtn.hidden = true;
     pillBtn.addEventListener('click', () => {
       toggleOpen();
     });
@@ -1079,6 +1087,12 @@ export function attachSharedEdits(
   };
   // Use capture phase so Escape closes the drawer before input capture calls preventDefault(),
   // while respecting modals (native & ARIA), IME, editable targets, modifiers, and Clean View.
+  const onOpenSharedEdits = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    toggleOpen();
+  };
+  safeCall(() => doc?.addEventListener?.('arcward:open-shared-edits', onOpenSharedEdits));
   safeCall(() => win?.addEventListener?.('keydown', onWindowKeyDown, true));
 
   const onOpEvent = (ev: Event): void => {
@@ -1193,6 +1207,7 @@ export function attachSharedEdits(
       lastHandoffCount = 0;
       lastSyncRollbackCount = 0;
       safeCall(offRing);
+      safeCall(() => doc?.removeEventListener?.('arcward:open-shared-edits', onOpenSharedEdits));
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent));
       safeCall(() => doc?.removeEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync));

@@ -105,6 +105,8 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
       : resolveLiveWorldLabGenerators();
   let disposed = false;
   let offRing: (() => void) | undefined;
+  let seenReady = false;
+  let pendingOpen = safeOpts.openOnStart === true;
 
   const currentHref = (): string => {
     try {
@@ -158,7 +160,11 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
   };
 
   const onReady = () => {
-    if (!disposed) publish();
+    if (disposed) return;
+    seenReady = true;
+    const open = pendingOpen ? true : undefined;
+    pendingOpen = false;
+    publish(open);
   };
 
   const onApply = (ev: Event) => {
@@ -209,12 +215,20 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
     }
   };
 
+  const onOpenWorldLab = (ev: Event) => {
+    if (disposed) return;
+    ev.preventDefault();
+    if (!seenReady) pendingOpen = true;
+    publish(true);
+  };
+
   void app.started.then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
       try {
         document.addEventListener(WORLD_LAB_READY_EVENT, onReady);
         document.addEventListener(WORLD_LAB_APPLY_EVENT, onApply);
+        document.addEventListener('arcward:open-world-lab', onOpenWorldLab);
       } catch {
         // Ignore synthetic listener registration errors.
       }
@@ -246,6 +260,7 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
       try {
         document.removeEventListener(WORLD_LAB_READY_EVENT, onReady);
         document.removeEventListener(WORLD_LAB_APPLY_EVENT, onApply);
+        document.removeEventListener('arcward:open-world-lab', onOpenWorldLab);
         document.dispatchEvent(
           new CustomEvent<WorldLabDetail>(WORLD_LAB_EVENT, {
             detail: {

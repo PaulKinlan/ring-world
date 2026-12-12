@@ -98,6 +98,7 @@ export interface AttachFlightAutopilotOptions {
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly baseHref?: string;
   readonly pathname?: string;
+  readonly mountTrigger?: boolean;
 }
 
 export const FLIGHT_AUTOPILOT_CSS = `
@@ -748,6 +749,7 @@ export function attachFlightAutopilot(
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const nowMs = opts.nowMs ?? (() => performance.now());
   const autoStartLoop = opts.autoStartLoop ?? true;
+  const mountTrigger = opts.mountTrigger !== false;
 
   let stopped = false;
   let open = false;
@@ -1770,8 +1772,13 @@ export function attachFlightAutopilot(
     dialog.addEventListener('cancel', onDialogCancel);
     dialog.addEventListener('close', onDialogClose);
 
-    doc.body.append(host, dialog);
-    hostEl = host;
+    if (mountTrigger) {
+      doc.body.append(host, dialog);
+      hostEl = host;
+    } else {
+      doc.body.append(dialog);
+      hostEl = null;
+    }
     pillBtn = pill;
     pillLabelEl = pLbl;
     quickOffBtn = quickOff;
@@ -1795,6 +1802,26 @@ export function attachFlightAutopilot(
     telemetryEl = telemetryBox;
     statusEl = status;
   }
+
+  const onOpenAutopilot = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    const detail = (ev as CustomEvent<{ mode?: unknown } | undefined>).detail;
+    const mode = detail && typeof detail === 'object' ? detail.mode : undefined;
+    if (mode === 'cruise') {
+      setPreset('scenic');
+    } else if (mode === 'tour') {
+      startScenicCircuit();
+    } else if (mode === 'terrain-follow') {
+      setContourFollow(true);
+      setPreset('low-skim');
+    } else if (mode === 'orbital-climb') {
+      startOrbitalClimb();
+    } else {
+      setOpen(!open);
+    }
+  };
+  doc?.addEventListener?.('arcward:open-flight-autopilot', onOpenAutopilot);
 
   win?.addEventListener?.('keydown', onKeyDown, true);
   win?.addEventListener?.('pointerdown', onPointerDown, true);
@@ -1900,6 +1927,7 @@ export function attachFlightAutopilot(
       win?.removeEventListener?.('touchmove', onTouchMove, true);
       win?.removeEventListener?.('touchend', clearTouchDrag, true);
       win?.removeEventListener?.('touchcancel', clearTouchDrag, true);
+      doc?.removeEventListener?.('arcward:open-flight-autopilot', onOpenAutopilot);
       doc?.removeEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
       win?.removeEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
       unsubRing?.();
