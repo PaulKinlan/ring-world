@@ -29,7 +29,8 @@ import {
   type SharedWorldRejectionKind,
 } from './types.ts';
 
-const MAX_TRACKED_OPTIMISTIC_OPS = 256;
+const MIN_TRACKED_OPTIMISTIC_OPS = 256;
+const FALLBACK_MAX_TRACKED_OPTIMISTIC_OPS = 1024;
 
 export interface SharedWorldOptimisticRollback {
   readonly op: SharedWorldOpSubmission;
@@ -464,8 +465,33 @@ export function createSharedWorldStoreBridge(
   targets: SharedWorldStoreBridgeTargets,
 ): SharedWorldStoreBridge {
   const authorKind: SharedWorldAuthorKind = targets.authorKind ?? 'human';
+  const rawMaxPending =
+    typeof client.maxPendingOps === 'function' ? client.maxPendingOps() : Number.NaN;
+  const maxTrackedOptimisticOps = Math.max(
+    MIN_TRACKED_OPTIMISTIC_OPS,
+    typeof rawMaxPending === 'number' && Number.isFinite(rawMaxPending) && rawMaxPending > 0
+      ? Math.floor(rawMaxPending)
+      : FALLBACK_MAX_TRACKED_OPTIMISTIC_OPS,
+  );
   const optimistic = new Map<string, SharedWorldOpSubmission>();
   let rollbacks = 0;
+  let enqueueDepth = 0;
+
+  const trimOptimistic = (): void => {
+    if (optimistic.size <= maxTrackedOptimisticOps) return;
+    const pendingCount = typeof client.status === 'function' ? client.status().pendingCount : 0;
+    const cap = Math.max(
+      maxTrackedOptimisticOps,
+      typeof pendingCount === 'number' && Number.isFinite(pendingCount) && pendingCount > 0
+        ? Math.min(maxTrackedOptimisticOps * 2, Math.floor(pendingCount))
+        : 0,
+    );
+    while (optimistic.size > cap) {
+      const oldest = optimistic.keys().next().value;
+      if (oldest === undefined) break;
+      optimistic.delete(oldest);
+    }
+  };
 
   const enqueue = (submission: SharedWorldOpSubmission): boolean => {
     // Overflow can reject this placement synchronously. Track it before enqueue,
@@ -479,11 +505,14 @@ export function createSharedWorldStoreBridge(
     ) {
       optimistic.set(id, submission);
     }
-    const queued = client.enqueueOp(submission);
-    if (!queued) optimistic.delete(id);
-    if (optimistic.size > MAX_TRACKED_OPTIMISTIC_OPS) {
-      const oldest = optimistic.keys().next().value;
-      if (oldest !== undefined) optimistic.delete(oldest);
+    enqueueDepth += 1;
+    let queued = false;
+    try {
+      queued = client.enqueueOp(submission);
+    } finally {
+      enqueueDepth -= 1;
+      if (!queued) optimistic.delete(id);
+      if (enqueueDepth === 0) trimOptimistic();
     }
     return queued;
   };

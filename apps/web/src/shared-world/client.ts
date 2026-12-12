@@ -37,6 +37,7 @@ const MAX_POLL_INTERVAL_MS = 300_000;
 const DEFAULT_PAGE_LIMIT = 100;
 const DEFAULT_MAX_PAGES_PER_PULL = 10;
 const DEFAULT_MAX_PENDING_OPS = 128;
+const MAX_PENDING_OPS_LIMIT = 1024;
 const DEFAULT_MAX_ATTEMPTS = 8;
 const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
@@ -408,7 +409,12 @@ export class SharedWorldSyncClient {
     );
     this.#pageLimit = clampInt(safeOpts.pageLimit, DEFAULT_PAGE_LIMIT, 1, 200);
     this.#maxPagesPerPull = clampInt(safeOpts.maxPagesPerPull, DEFAULT_MAX_PAGES_PER_PULL, 1, 50);
-    this.#maxPendingOps = clampInt(safeOpts.maxPendingOps, DEFAULT_MAX_PENDING_OPS, 1, 1024);
+    this.#maxPendingOps = clampInt(
+      safeOpts.maxPendingOps,
+      DEFAULT_MAX_PENDING_OPS,
+      1,
+      MAX_PENDING_OPS_LIMIT,
+    );
     this.#maxAttempts = clampInt(safeOpts.maxAttempts, DEFAULT_MAX_ATTEMPTS, 1, 32);
     this.#baseBackoffMs = clampInt(
       safeOpts.baseBackoffMs,
@@ -574,6 +580,11 @@ export class SharedWorldSyncClient {
   isOnline(): boolean {
     if (!this.#nav || typeof this.#nav.onLine !== 'boolean') return true;
     return this.#nav.onLine;
+  }
+
+  /** Configured maximum number of queued outgoing ops retained in memory (`1..1024`). */
+  maxPendingOps(): number {
+    return this.#maxPendingOps;
   }
 
   habitat(): SharedWorldHabitatMetadata {
