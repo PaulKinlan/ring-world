@@ -16,4 +16,5 @@
 
 - `pnpm --filter @arcward/worldgen exec vitest run src/landmarks/landmarks.test.ts`: `5/5` passed (`360ms` suite, `414ms` total).
 - `@arcward/perfkit` `measureBudget` (`heroLandmarksNear(ctx, probePos, 2_400, 32)` on `presets.great`, `found=2`): **`raw = 0.1068 ms`**, **`norm = 0.0490 ms`** (`factor = 3.67`, budget `< 0.5 ms` real / `< 5.0 ms` CI cap).
-- Full `pnpm check --strict` pending push & PR creation.
+- Off-GPU `pnpm check --strict --browser=none` passed on `4a4e961f0` in `83 s` (`19/19` repo checks `16.0 s`, `14/14` Turbo tasks `0` cached `64.4 s`).
+- Synced with `origin/main` (`f8177d617`, including `PR #5384` task spec + `#5389` worker caps); full `pnpm check --strict` receipt posted on `PR #5390`.
