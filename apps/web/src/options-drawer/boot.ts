@@ -18,6 +18,7 @@ import {
   A11Y_SETTINGS_STORAGE_KEY,
   type A11yPreferences,
   DEFAULT_A11Y_PREFERENCES,
+  formatShortcut,
   normalizeA11yPreferences,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
@@ -704,7 +705,7 @@ async function defaultApplyHabitatSpec(
   const { buildOneillCylinderRingSpec } = await import('./oneill-spec.ts');
   return buildOneillCylinderRingSpec(
     base,
-    presetId === 'banded-habitat' ? 'island-three-banded' : 'island-three',
+    presetId === 'banded-habitat' ? 'banded-cylinder' : 'closed-cylinder',
   );
 }
 
@@ -1236,7 +1237,9 @@ export function attachOptionsDrawer(
         copy.className = 'aw-opt-item-copy';
         const nameEl = doc.createElement('span');
         nameEl.className = 'aw-opt-item-name';
-        nameEl.textContent = item.shortcut ? `${item.label} (${item.shortcut})` : item.label;
+        nameEl.textContent = item.shortcut
+          ? `${item.label} (${formatShortcut(item.shortcut, { nav: win?.navigator })})`
+          : item.label;
         const descEl = doc.createElement('span');
         descEl.className = 'aw-opt-item-desc';
         descEl.textContent = item.description;
@@ -1305,7 +1308,10 @@ export function attachOptionsDrawer(
     trigger.setAttribute('aria-controls', dialogId);
     trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-keyshortcuts', OPTIONS_DRAWER_HOTKEY_LABEL);
-    trigger.setAttribute('title', `Open Game Options (${OPTIONS_DRAWER_HOTKEY_LABEL})`);
+    trigger.setAttribute(
+      'title',
+      `Open Game Options (${formatShortcut(OPTIONS_DRAWER_HOTKEY_LABEL, { nav: win?.navigator })})`,
+    );
     trigger.textContent = 'Options';
     const onTriggerClick = () => setOpen(!open);
     trigger.addEventListener('click', onTriggerClick);

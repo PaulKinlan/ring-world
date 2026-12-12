@@ -1,4 +1,10 @@
 // Public exports for packages/sim/src/upcoming (#4904, idea W6 "The ring keeps time").
+
+export {
+  FORECAST_DEFAULT_PER_PLACE,
+  forecastMigrations,
+  migrationForecastContext,
+} from './forecast.ts';
 export { ECLIPSE_BELOW, FIRST_LIGHT_FROM, FIRST_LIGHT_TO } from './light-events.ts';
 export { MIGRATION_INTENSITY, MIGRATION_PEAK_SHARE } from './migration-events.ts';
 export {

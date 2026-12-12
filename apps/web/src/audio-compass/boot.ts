@@ -18,6 +18,7 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   AUDIO_COMPASS_CUE_CATEGORIES,
   type AudioCompassCueCategory,
@@ -545,7 +546,8 @@ export function attachAudioCompass(
     const { habitat, visible } = getCurrentCues();
 
     if (pillBtn) {
-      pillBtn.textContent = `Compass ${degStr}° · Alt+Shift+8`;
+      const shortcutLabel = localizeShortcutLabel('Alt+Shift+8', doc?.defaultView?.navigator);
+      pillBtn.textContent = `Compass ${degStr}° · ${shortcutLabel}`;
       pillBtn.setAttribute('aria-expanded', drawerOpen ? 'true' : 'false');
     }
     if (drawerEl) {
@@ -832,7 +834,11 @@ export function attachAudioCompass(
     pillBtn.type = 'button';
     pillBtn.className = 'aw-ac-pill';
     pillBtn.setAttribute('aria-expanded', 'false');
-    pillBtn.setAttribute('aria-label', 'Toggle Spatial Audio Compass drawer (Alt+Shift+8)');
+    pillBtn.setAttribute('aria-keyshortcuts', 'Alt+Shift+8');
+    pillBtn.setAttribute(
+      'aria-label',
+      `Toggle Spatial Audio Compass drawer (${localizeShortcutLabel('Alt+Shift+8', doc.defaultView?.navigator)})`,
+    );
     pillBtn.addEventListener('click', () => {
       toggleOpen();
     });

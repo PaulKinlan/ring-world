@@ -725,13 +725,13 @@ describe('SkyPass (WebGPU)', () => {
     expect(maxSideStep).toBeLessThan(8);
   });
 
-  it('renders closed O’Neill cylinder end caps (Island Three & Rama) inside and from exterior space (#2219)', async (t) => {
+  it('renders closed O’Neill cylinder end caps (Closed Cylinder & Deep Cylinder) inside and from exterior space (#2219)', async (t) => {
     if (!(await hasWebGpu())) return t.skip();
     const { r, view } = await getSharedSkyRenderer();
     const base = skyPresetById('orbital').spec;
-    const islandThree = buildOneillCylinderRingSpec(base, 'island-three');
-    const openSameScale = { ...islandThree, ends: 'rim' as const };
-    const dayS = skyDayLengthS(islandThree);
+    const closedCylinder = buildOneillCylinderRingSpec(base, 'closed-cylinder');
+    const openSameScale = { ...closedCylinder, ends: 'rim' as const };
+    const dayS = skyDayLengthS(closedCylinder);
 
     // Compare looking along +u toward the +W/2 end cap vs an open rim of the same dimensions at dusk/night.
     r.setRing(openSameScale);
@@ -750,7 +750,7 @@ describe('SkyPass (WebGPU)', () => {
     );
     const openAxial = (await captureFrame(r)).rgba;
 
-    r.setRing(islandThree);
+    r.setRing(closedCylinder);
     view.set(
       {
         ts0: 0,
@@ -766,13 +766,13 @@ describe('SkyPass (WebGPU)', () => {
     );
     const cappedAxial = (await captureFrame(r)).rgba;
 
-    // The closed Island Three end cap visibly fills the axial center where open rim sees sky/space.
+    // The closed cylinder end cap visibly fills the axial center where open rim sees sky/space.
     expect(diffFraction(openAxial, cappedAxial, 12)).toBeGreaterThan(0.08);
     expect(luma(px(cappedAxial, W / 2, H / 2))).toBeGreaterThan(40);
 
-    // Rama (R = 8 km, W = 50 km): interior axial view + exterior bulkhead from outside |u| > W/2.
-    const rama = buildOneillCylinderRingSpec(base, 'rama');
-    r.setRing(rama);
+    // Deep Cylinder (R = 8 km, W = 50 km): interior axial view + exterior bulkhead from outside |u| > W/2.
+    const deepCylinder = buildOneillCylinderRingSpec(base, 'deep-cylinder');
+    r.setRing(deepCylinder);
     view.set(
       {
         ts0: 0,
@@ -786,8 +786,8 @@ describe('SkyPass (WebGPU)', () => {
       },
       true,
     );
-    const ramaInside = (await captureFrame(r)).rgba;
-    expect(luma(px(ramaInside, W / 2, H / 2))).toBeGreaterThan(35);
+    const deepInside = (await captureFrame(r)).rgba;
+    expect(luma(px(deepInside, W / 2, H / 2))).toBeGreaterThan(35);
 
     view.set(
       {
@@ -802,14 +802,14 @@ describe('SkyPass (WebGPU)', () => {
       },
       true,
     );
-    const ramaOutside = (await captureFrame(r)).rgba;
-    expect(ramaOutside.length).toBe(W * H * 4);
-    expect(luma(px(ramaOutside, 2, 2))).toBeLessThan(30);
+    const deepOutside = (await captureFrame(r)).rgba;
+    expect(deepOutside.length).toBe(W * H * 4);
+    expect(luma(px(deepOutside, 2, 2))).toBeLessThan(30);
 
-    // Option B Island Three (bands = 6 -> 3 land + 3 window strips with 45° external solar mirrors):
+    // Option B Banded Cylinder (bands = 6 -> 3 land + 3 window strips with 45° external solar mirrors):
     // looking up across the cylinder overhead visibly opens window strips & bright mirror vs continuous Option A.
-    const banded = buildOneillCylinderRingSpec(base, 'island-three-banded');
-    r.setRing(islandThree);
+    const banded = buildOneillCylinderRingSpec(base, 'banded-cylinder');
+    r.setRing(closedCylinder);
     view.set(
       { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayS * 0.42 },
       true,

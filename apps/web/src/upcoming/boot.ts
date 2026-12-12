@@ -1,8 +1,16 @@
 // Runtime for `?flags=ring-alerts` (task web-upcoming-panel, #4905, design 46): the "Upcoming"
 // panel. Once a minute it asks the sim's search what happens next at each watched place and
 // shows the answer on the player's own clock. Nothing is sent anywhere; watched places are
-// kept in this browser.
-import type { MainToSim, RingPos, RingSpec } from '@arcward/core';
+// kept in this browser. Migrations need the ecology grid, which lives in the sim worker, so
+// those are asked of the worker (`forecastMigrations`, #5053) while this thread searches the rest.
+import {
+  type LightKind,
+  MAX_FORECAST_PLACES,
+  type MainToSim,
+  type MigrationForecastResult,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
 import { dayLengthS } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -17,6 +25,7 @@ import {
   buildLines,
   type GameClock,
   measureRate,
+  migrationEvents,
   type PlaceEvents,
   type UpcomingLine,
   type WatchedPlace,
@@ -39,6 +48,8 @@ const WAITING_TICK_MS = 2_000;
 /** Two readings this far apart measure how fast the game clock runs. */
 const RATE_SAMPLE_MS = 1_000;
 const THREE_DAYS_S = 3 * 86_400;
+/** How long a refresh waits for the sim worker's migration forecast before drawing without it. */
+export const MIGRATION_FORECAST_TIMEOUT_MS = 2_000;
 
 export interface AttachUpcomingOptions {
   readonly doc?: Document;
@@ -50,8 +61,37 @@ export interface AttachUpcomingOptions {
   readonly tickMs?: number;
   /** Gap between the two clock readings, ms. 0 skips the second reading (tests). */
   readonly rateSampleMs?: number;
+  /** How long to wait for the sim worker's migration forecast, ms. Default 2 s. */
+  readonly forecastTimeoutMs?: number;
   readonly locale?: string;
   readonly timeZone?: string;
+  /** Notifications for the lines (task web-ring-alerts, #4907). Absent: the list only. */
+  readonly alerts?: UpcomingAlerts;
+}
+
+export interface UpcomingAlertsRing {
+  /** The ring's name as its address carries it. */
+  readonly name: string;
+  readonly lightKind: LightKind;
+  /** Does the ring keep real time (design 61)? Without it a real time means nothing. */
+  readonly realTime: boolean;
+}
+
+/** What the notifications feature plugs into the list. Lives in `../ring-alerts`. */
+export interface UpcomingAlerts {
+  /** The settings section shown under the watched places, if any. */
+  readonly element?: HTMLElement;
+  /** Kinds of event the player has asked to be told about. */
+  kinds(): ReadonlySet<UpcomingKind>;
+  /** "Notify me" pressed on a line. Resolves to a sentence for the status line. */
+  press(line: UpcomingLine): Promise<string>;
+  /** The list was searched again: schedule the next alerts, cancel stale ones. */
+  lines(lines: readonly UpcomingLine[], ring: UpcomingAlertsRing): void;
+  /** The player started watching a place. */
+  watched(place: WatchedPlace): void;
+  /** Calls `redraw` whenever `kinds()` changes. */
+  onChange(redraw: () => void): void;
+  stop(): void;
 }
 
 export interface UpcomingController {
@@ -84,6 +124,7 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
   const tickMs = options.tickMs ?? UPCOMING_TICK_MS;
   const rateSampleMs = options.rateSampleMs ?? RATE_SAMPLE_MS;
+  const forecastTimeoutMs = options.forecastTimeoutMs ?? MIGRATION_FORECAST_TIMEOUT_MS;
   const fmt = { locale: options.locale, timeZone: options.timeZone };
 
   let stopped = false;
@@ -96,6 +137,18 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
   let rate = 1;
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Migration forecasts asked of the sim worker and not yet answered, by request id.
+  let forecastId = 0;
+  const waiting = new Map<
+    number,
+    {
+      resolve: (r: MigrationForecastResult | null) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  let forecastSim: App['sim'];
+  let offForecast: (() => void) | undefined;
+  const alerts = options.alerts;
 
   const candidates = (): PlaceRow[] => {
     const rows = new Map<string, PlaceRow>();
@@ -129,12 +182,19 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
 
   const draw = (): void => {
     if (stopped) return;
-    panel.update({ lines, places: candidates(), watchedCount: watched.length, ready });
+    panel.update({
+      notify: alerts ? { kinds: alerts.kinds() } : undefined,
+      lines,
+      places: candidates(),
+      watchedCount: watched.length,
+      ready,
+    });
   };
 
   const kindsFor = (): UpcomingKind[] => {
     // Design 46 choice RT2: eclipses and season turns first; storms where the weather is on.
-    // Migrations need the sim's ecology grid, which this thread cannot see yet (#4905 log).
+    // Migrations are not searched here: they need the ecology grid in the sim worker, so
+    // `askMigrations` asks the worker for them (#5053).
     const flags = Array.isArray(app.flags) ? app.flags : [];
     const kinds: UpcomingKind[] = ['eclipse', 'first-light'];
     if (flags.includes(WEATHER_FLAG) || flags.includes(ECOLOGY_FLAG)) kinds.push('season-turn');
@@ -143,6 +203,62 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
   };
 
   const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const settle = (id: number, result: MigrationForecastResult | null): void => {
+    const w = waiting.get(id);
+    if (!w) return;
+    waiting.delete(id);
+    clearTimeout(w.timer);
+    w.resolve(result);
+  };
+
+  /**
+   * Asks the sim worker when migrations pass `places` (#5053). Resolves with its answer, or null
+   * when ecology is off, there is no worker to ask, or it has not answered in time.
+   */
+  const askMigrations = (
+    places: readonly WatchedPlace[],
+    fromS: number,
+    toS: number,
+  ): Promise<MigrationForecastResult | null> => {
+    const sim = app.sim;
+    const flags = Array.isArray(app.flags) ? app.flags : [];
+    if (
+      places.length === 0 ||
+      !flags.includes(ECOLOGY_FLAG) ||
+      typeof sim?.send !== 'function' ||
+      typeof sim.on !== 'function'
+    ) {
+      return Promise.resolve(null);
+    }
+    if (forecastSim !== sim) {
+      // One listener per worker channel for the panel's lifetime; a new worker gets a new one.
+      offForecast?.();
+      forecastSim = sim;
+      offForecast = sim.on('migrationForecast', (m) => {
+        if (typeof m?.id === 'number') settle(m.id, m);
+      });
+    }
+    const id = ++forecastId;
+    return new Promise((resolve) => {
+      const timeout = setTimeout(() => settle(id, null), forecastTimeoutMs);
+      waiting.set(id, { resolve, timer: timeout });
+      const message: MainToSim = {
+        v: 1,
+        type: 'forecastMigrations',
+        id,
+        places: places.slice(0, MAX_FORECAST_PLACES).map((p) => ({ id: p.id, pos: p.pos })),
+        fromS,
+        toS,
+        maxPerPlace: 2,
+      };
+      try {
+        sim.send(message);
+      } catch {
+        settle(id, null);
+      }
+    });
+  };
 
   const refresh = async (): Promise<void> => {
     const mine = ++generation;
@@ -180,8 +296,11 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
     // Far enough ahead to always hold the next eclipse, even where a day lasts five of ours.
     const windowS = Math.max(THREE_DAYS_S, Number.isFinite(dayS) ? dayS * 1.25 : 0);
     const kinds = kindsFor();
-    const found: PlaceEvents[] = [];
-    for (const place of watched.slice()) {
+    const places = watched.slice();
+    // The worker searches for migrations while this thread searches for everything else.
+    const migrations = askMigrations(places, clock.nowGameS, clock.nowGameS + windowS);
+    let found: PlaceEvents[] = [];
+    for (const place of places) {
       const events = upcomingEvents(
         ctx,
         place.pos,
@@ -195,9 +314,31 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
       await pause(0);
       if (stopped || mine !== generation) return;
     }
+    const forecast = await migrations;
+    if (stopped || mine !== generation) return;
+    if (forecast?.available && Array.isArray(forecast.places)) {
+      const byId = new Map(forecast.places.map((p) => [p?.id, p?.passings]));
+      found = found.map(({ place, events }) => ({
+        place,
+        events: [...events, ...migrationEvents(place, byId.get(place.id))],
+      }));
+    }
     ready = true;
     lines = buildLines(found, ringSpec.light.kind, { ...clock, nowMs: now() }, fmt);
     draw();
+    if (alerts) {
+      // The list shows an event under way instead of the next one of its kind; a notification
+      // is about the next one, so notifications get the list with those left out.
+      const ahead = found.map(({ place, events }) => ({
+        place,
+        events: events.filter((e) => e.startS > clock.nowGameS),
+      }));
+      alerts.lines(buildLines(ahead, ringSpec.light.kind, { ...clock, nowMs: now() }, fmt), {
+        name: ringSpec.name,
+        lightKind: ringSpec.light.kind,
+        realTime,
+      });
+    }
   };
 
   const schedule = (): void => {
@@ -226,6 +367,7 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
     panel.say(`Watching ${place.name}.`);
     persist();
     obs.event('ring-alerts.watch', { source: place.source, count: watched.length });
+    alerts?.watched(place);
     draw();
     void refresh();
   };
@@ -272,7 +414,21 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
     onOpen(open) {
       if (open) void refresh();
     },
+    onNotify(lineKey) {
+      const line = lines.find((l) => l.key === lineKey);
+      if (!line || !alerts) return;
+      void alerts.press(line).then(
+        (text) => {
+          if (!stopped && text) panel.say(text);
+        },
+        () => {
+          if (!stopped) panel.say('Notifications could not be changed just now.');
+        },
+      );
+    },
   });
+  if (alerts?.element) panel.addSection(alerts.element);
+  alerts?.onChange(() => draw());
 
   // Cairns are announced on the document by the signal cairns feature when it is on.
   const onCairns = (e: Event): void => {
@@ -316,8 +472,12 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
       stopped = true;
       generation++;
       if (timer !== undefined) clearTimeout(timer);
+      for (const id of [...waiting.keys()]) settle(id, null);
+      offForecast?.();
+      offForecast = undefined;
       doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairns);
       offRing?.();
+      alerts?.stop();
       panel.remove();
     },
   };
