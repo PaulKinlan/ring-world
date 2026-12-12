@@ -63,6 +63,21 @@ describe('turbo.json & workspace script architecture', () => {
     );
   });
 
+  it('hashes the Chromium selector for browser-capable tests, including the bench override', () => {
+    const tasks = (path: string) =>
+      JSON.parse(readFileSync(join(REPO_ROOT, path), 'utf8')).tasks as Record<
+        string,
+        { env?: string[] }
+      >;
+    const root = tasks('turbo.json');
+    expect(root.test?.env).toContain('ARCWARD_CHROMIUM');
+    expect(root['test:browser']?.env).toContain('ARCWARD_CHROMIUM');
+    expect(root['test:node']?.env ?? []).not.toContain('ARCWARD_CHROMIUM');
+    expect(tasks('tools/bench/turbo.json')['test:browser']?.env).toEqual(
+      expect.arrayContaining(['$TURBO_EXTENDS$', 'ARCWARD_WEBGPU_SOFTWARE', 'VK_DRIVER_FILES']),
+    );
+  });
+
   it('closes all 8 package turbo.json false-cache-hit holes', () => {
     const readJson = (rel: string) =>
       JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {
