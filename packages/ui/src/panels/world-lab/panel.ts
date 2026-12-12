@@ -3,6 +3,7 @@
 // per-frame work until activated via `WORLD_LAB_EVENT`. Zero `style.ts` edits; zero `innerHTML`.
 import { progressiveDialogCss } from '../../dialog-motion.ts';
 import { h, setAttr, uid } from '../../dom.ts';
+import { formatShortcut } from '../../key-labels.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
   buildShowcaseCardUrl,
@@ -1010,7 +1011,7 @@ const panel: Panel = {
           'aria-controls': dialogId,
           'aria-expanded': 'false',
           'aria-keyshortcuts': 'Alt+Shift+0',
-          title: 'Open World Lab geometry & generator switcher (Alt+Shift+0)',
+          title: `Open World Lab geometry & generator switcher (${formatShortcut('Alt+Shift+0', { nav: doc.defaultView?.navigator })})`,
         },
         'World Lab',
       ) as HTMLButtonElement;

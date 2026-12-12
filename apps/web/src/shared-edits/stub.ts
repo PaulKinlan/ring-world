@@ -3,7 +3,12 @@
 // `net` worker host until clicked, Alt+Shift+X pressed, an edit op fires, or `/w/<ring>` opens.
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  localizeShortcutLabel,
+} from '../keyboard-guards.ts';
 import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
 import type { SharedEditsController } from './boot.ts';
 import type { SharedEditOpInput } from './types.ts';
@@ -242,7 +247,7 @@ export function attachSharedEditsStub(app: App): () => void {
         pillBtn.type = 'button';
         pillBtn.className = 'aw-se-pill';
         pillBtn.setAttribute('aria-expanded', 'false');
-        pillBtn.textContent = 'Edits · Local (Alt+Shift+X)';
+        pillBtn.textContent = `Edits · Local (${localizeShortcutLabel('Alt+Shift+X')})`;
         pillBtn.addEventListener('click', () => upgrade(true));
         rootEl.appendChild(pillBtn);
         parent.appendChild(rootEl);

@@ -6,6 +6,7 @@ import { obs } from '@arcward/obs';
 import type { LapRecord } from '@arcward/sim';
 import {
   FIELD_JOURNAL_ACTION_EVENT,
+  type FieldJournalActionDetail,
   RING_THERMALS_EVENT,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
@@ -85,13 +86,20 @@ export function attachFirstLap(
       lapLengthM: lap.lapLengthM,
       simS: lap.completedSimS - lap.startedSimS,
     });
-    // The journal writes the entry where the player stands, which is at the cairn.
-    dispatch(FIELD_JOURNAL_ACTION_EVENT, {
-      action: 'log-entry',
-      kind: 'cairn',
-      tags: ['arch-crossing'],
-      pinned: true,
-    });
+    // The journal writes a pinned `lap` entry at the lap cairn with its distance (`#5164`),
+    // matching sim's `lapJournalEntryRequest`. Nothing listens unless the field journal is on.
+    const journalDetail: FieldJournalActionDetail = {
+      action: 'record-lap',
+      pos: {
+        ts0: lap.cairnPos.ts0,
+        s: lap.cairnPos.s,
+        u: lap.cairnPos.u,
+        h: lap.cairnPos.h,
+      },
+      lapLengthM: lap.lapLengthM,
+      simTimeS: Math.max(0, lap.completedSimS),
+    };
+    dispatch(FIELD_JOURNAL_ACTION_EVENT, journalDetail);
     (opts.playChime ?? playLapChime)();
   };
 

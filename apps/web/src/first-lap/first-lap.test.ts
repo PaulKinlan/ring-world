@@ -1,7 +1,11 @@
 import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { estimateLapTimes } from '@arcward/sim';
-import { SIGNAL_CAIRNS_ACTION_EVENT, SIGNAL_CAIRNS_EVENT } from '@arcward/ui';
+import {
+  FIELD_JOURNAL_ACTION_EVENT,
+  SIGNAL_CAIRNS_ACTION_EVENT,
+  SIGNAL_CAIRNS_EVENT,
+} from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachFirstLap } from './boot.ts';
@@ -342,6 +346,57 @@ describe('first-lap boot arch-colour sync (#4981)', () => {
     actions.length = 0;
     ctrl.stop();
     expect(actions).toEqual([{ type: 'clearLapCairn' }]);
+  });
+
+  it('dispatches earned record-lap journal action with lapLengthM and cairn pos on completion (#5164)', () => {
+    const doc = new FakeDoc();
+    const storage = memoryStorage();
+    const journalActions: unknown[] = [];
+    doc.addEventListener(FIELD_JOURNAL_ACTION_EVENT, (ev) => {
+      journalActions.push((ev as CustomEvent).detail);
+    });
+    const viewListeners: Array<(m: { pos: RingPos; timeS: number; mode: 'walk' }) => void> = [];
+    const app = {
+      spec: island,
+      readCurrentView: () => ({
+        pos: at(150),
+        look: [0, 0] as [number, number],
+        timeS: 10,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+      sim: {
+        on: (type: string, fn: (m: { pos: RingPos; timeS: number; mode: 'walk' }) => void) => {
+          if (type === 'view') viewListeners.push(fn);
+          return () => {};
+        },
+      },
+    } as unknown as App;
+
+    const ctrl = attachFirstLap(app, {
+      doc: doc as unknown as Document,
+      storage,
+      playChime: () => {},
+    });
+    doc.body
+      .findButtons()
+      .find((b) => b.textContent === 'Start a lap here')
+      ?.dispatchEvent(new Event('click'));
+
+    const n = Math.ceil(C / 40);
+    for (let i = 1; i <= n; i++) {
+      const pos = at(150 + (C * i) / n);
+      for (const fn of viewListeners) fn({ pos, timeS: 10 + i * 30, mode: 'walk' });
+    }
+
+    expect(journalActions).toHaveLength(1);
+    expect(journalActions[0]).toMatchObject({
+      action: 'record-lap',
+      pos: at(150),
+      lapLengthM: C,
+    });
+    expect((journalActions[0] as { simTimeS: number }).simTimeS).toBe(10 + (n - 1) * 30);
+    ctrl.stop();
   });
 });
 
