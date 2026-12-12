@@ -7,17 +7,37 @@
 
 ## Problem
 
-While `stepEcologyCols` (`ecology/wasm/ecology-step-kernel.wasm`, `#1339`) and `listActiveMigrationCorridors` (`ecology/migration-wasm/migration-kernel.wasm`) already execute in WASM, `createEcologyGrid` (`packages/worldgen/src/ecology/grid.ts`) still runs its entire per-cell initialization across up to `60,080–63,630` cells × `32` species (`1.92M–2.04M` slots) in pure TypeScript:
+While `stepEcologyCols` (`ecology/wasm/ecology-step-kernel.wasm`, `#1339`) and `listActiveMigrationCorridors` (`ecology/migration-wasm/migration-kernel.wasm`) already run in WASM, `createEcologyGrid` (`packages/worldgen/src/ecology/grid.ts`) still initialized all grid cells (`up to 60,080–63,630 cells × 32 species = 1.92M–2.04M slots`) in pure TypeScript:
+- `sampleCoarse` called per cell (allocating discarded `albedo`/`water`/`material` objects),
+- `climateInto` crossed JS->WASM per cell,
+- `computeStaticSuitability` looped ~2M times in pure JS, and
+- `sampleProvinceInto` + template-string `${styleEntry.index}:${cellS}:${cellU}` assemblage caching ran per cell.
 
-- `small` (`2,458×25`): `458.08 ms` warm (`930.96 ms` with default `warmupSteps = 16`)
-- `tuned` (`1,414×45`): `296.20 ms` warm
-- `great` (`6,008×10`): `374.03–585.87 ms` warm (`1,237.31 ms` with default `warmupSteps = 16`)
-- `mangrove-deltas-v1` (`tuned` custom generator): `290.16 ms` warm
+## What changed
 
-## Plan
+All changes are confined strictly to `packages/worldgen/src/ecology/**`:
 
-Strictly inside `packages/worldgen/src/ecology/**`:
+1. **`packages/worldgen/src/ecology/init-wasm/ecology-init-kernel.wat` (`3,054 B <= 4,096 B`, `0` external WASM imports, bounded `(memory 6 8)`):**
+   - `prepareRows`: precomputes bilinear climate-rain row coordinates and 5-octave Y lattice terms once per row (`rows <= 256`).
+   - `prepInitChunk`: precomputes separable column X hash lanes/weights (`3` builder + `2` climate octaves) once per column in strips of `<= 2,048` cells, evaluates uncarved `ring-v1` coarse height (or reads pre-filled `CHUNK_HEIGHT` for custom generators), climate `tempC`, bilinear `rainBase`, and writes the `dexp` argument buffer for zero-import two-phase `@arcward/detmath` `dexp`.
+   - `finishInitChunk`: computes `rainMm`, `wetness`, `landMaskQ16`, `baseTempC`, `baseWetnessQ16`, and all `spCount <= 32` static suitability weights (`0-ULP` bit-exact JS `Math.round` / Option B skylight parity).
+2. **`packages/worldgen/src/ecology/init-wasm/{build.ts,bytes.ts,runtime.ts,wasm.test.ts}`:**
+   - Deterministic `wat2wasm` build/verification (`<= 4,096 B`, `0` imports), `atob`-free base64 loader, bounds/fallback guards (`setForceEcologyInitWasmFallback`), `0-ULP` parity tests across all 5 ring presets, closed cylinders / Option B skylights, custom generators, custom `assemblageFor`, and `@arcward/perfkit` `measureBudget` benchmarks.
+3. **`packages/worldgen/src/ecology/grid.ts`:**
+   - Exported `createEcologyGridTs` reference fallback; wired `createEcologyGrid` to `fillEcologyGridCellsWasm` + `sampleProvinceBatch` + integer-keyed pre-resolved `(slots, weightsQ16)` seeding (`seedEcologyInitialPopulations`).
 
-1. Add zero-import `<= 4,096 B` WAT/WASM kernel `packages/worldgen/src/ecology/init-wasm/ecology-init-kernel.wat` (+ `build.ts`, `bytes.ts`, `runtime.ts`, `wasm.test.ts`).
-2. Batch coarse `ring-v1` height, 2-octave climate fields + bilinear rain lookup (with zero-import two-phase `@arcward/detmath` `dexp`), `landMaskQ16`, and `suitabilityQ16` across cell strips with exact `0-ULP` parity.
-3. Replace scalar `sampleProvinceInto` + string-keyed assemblage lookup with `sampleProvinceBatch` + compiled numeric seeding tables, preserving `createEcologyGridTs` fallback and existing FNV-1a goldens.
+## Measurements (`Node v25.3.0`, Apple M4 Pro, `@arcward/perfkit` `measureBudget`, `factor = 1.00`)
+
+| Target (`warmupSteps: 0`) | Pure TS (`createEcologyGridTs`) | WAT/WASM (`createEcologyGrid`) | Speedup |
+| --- | ---: | ---: | ---: |
+| `small` (`2,458×25 = 61,450` cells × `32` sp) | `185.72 ms` | **`40.85 ms`** | **`4.55x`** |
+| `tuned` (`1,414×45 = 63,630` cells × `32` sp) | `181.96 ms` | **`30.50 ms`** | **`5.97x`** |
+| `mangrove-deltas-v1` (`tuned` custom) | `198.80 ms` | **`46.83 ms`** | **`4.25x`** |
+
+*(Note: TS baseline `createEcologyGridTs` already uses WASM `climateInto` & `sampleProvinceInto`, so total uplift over pure scalar JS evaluation is even larger.)*
+
+## Verification
+
+- `node packages/worldgen/src/ecology/init-wasm/build.ts --check`: `3,054 bytes (<= 4096, 0 imports)` PASS.
+- `src/ecology/` (`7/7` files, `46/46` tests incl. locked FNV-1a goldens `'dc5652d1'` & `'8943166d'` and Option B parity): PASS.
+- Off-GPU strict check (`TURBO_FORCE=true pnpm check --strict --browser=none`): recorded below after running.
