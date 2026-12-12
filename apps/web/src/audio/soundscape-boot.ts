@@ -15,10 +15,10 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
 import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
 import { computeSlabThicknessM, wrapAudioAbsS } from './slab.ts';
@@ -40,11 +40,7 @@ const GROUNDED_MAX_SPEED_MPS = 22;
 export const SOUNDSCAPE_BOOT_CUE_EVENT = 'arcward:audio-soundscape-cue';
 
 function safeObsError(err: unknown, where: string): void {
-  try {
-    obs.error(err, { where });
-  } catch {
-    // Telemetry errors must never break soundscape teardown.
-  }
+  reportLazyImportError(err, where, { where });
 }
 
 function readAtmosphereDensity(spec: RingSpec): number {

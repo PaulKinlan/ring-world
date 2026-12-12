@@ -283,23 +283,7 @@ async function handlePostcardPost(
     );
   }
 
-  let bytes: Uint8Array;
-  try {
-    bytes = await readLimitedBytes(request, DAY_POSTCARD_MAX_BYTES);
-  } catch (err) {
-    if (err instanceof TooLarge) {
-      return noStoreJson(
-        {
-          ok: false,
-          code: 'payload_too_large',
-          error: `postcard image exceeds ${DAY_POSTCARD_MAX_BYTES} bytes (256 KiB)`,
-        },
-        413,
-      );
-    }
-    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
-  }
-
+  // Resolve identity and rate limits before reading up to 256 KiB of request body (#5277).
   const identity = await resolveServerIdentity(request, env);
   if (!identity.ok) {
     return noStoreJson({ ok: false, code: identity.code, error: identity.error }, identity.status);
@@ -333,6 +317,23 @@ async function handlePostcardPost(
       return noStoreJson({ ok: false, code: sectorCheck.code, error: sectorCheck.error }, 400);
     }
     sectorId = sectorCheck.sector.sectorId;
+  }
+
+  let bytes: Uint8Array;
+  try {
+    bytes = await readLimitedBytes(request, DAY_POSTCARD_MAX_BYTES);
+  } catch (err) {
+    if (err instanceof TooLarge) {
+      return noStoreJson(
+        {
+          ok: false,
+          code: 'payload_too_large',
+          error: `postcard image exceeds ${DAY_POSTCARD_MAX_BYTES} bytes (256 KiB)`,
+        },
+        413,
+      );
+    }
+    return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
   }
 
   const identityHash = await hashIdentityForDay(parsed.date, identity.playerId);

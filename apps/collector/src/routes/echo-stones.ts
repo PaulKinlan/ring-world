@@ -139,7 +139,7 @@ function resolveAudioUploader(
   const headerAuthor = parseAuthorId(request.headers.get('X-Arcward-Author-Id'));
   const rawKind = (request.headers.get('X-Arcward-Author-Kind') ?? '').trim().toLowerCase();
   const kind: WorldAuthorKind =
-    rawKind === 'agent' || headerAuthor?.startsWith('agent:') ? 'agent' : 'human';
+    rawKind === 'agent' || headerAuthor?.toLowerCase().startsWith('agent:') ? 'agent' : 'human';
   if (headerAuthor) return { id: `author:${headerAuthor}`, kind };
   return { id: `anon:${ipKey}`, kind };
 }

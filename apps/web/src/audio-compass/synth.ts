@@ -428,7 +428,18 @@ export function createSpatialAudioCompassSynth(
         const overGain = ctx.createGain();
         overtone.type = 'triangle';
         if (overtone.frequency) overtone.frequency.value = freqHz * harmonicRatio;
-        if (overGain.gain) overGain.gain.value = 0.28;
+        const overEnd = now + durationS * 0.72;
+        if (overGain.gain) {
+          if (
+            typeof overGain.gain.setValueAtTime === 'function' &&
+            typeof overGain.gain.exponentialRampToValueAtTime === 'function'
+          ) {
+            overGain.gain.setValueAtTime(0.28, now);
+            overGain.gain.exponentialRampToValueAtTime(0.0001, overEnd);
+          } else {
+            overGain.gain.value = 0.28;
+          }
+        }
         overtone.connect(overGain);
         overGain.connect(env);
         activeOneShots.add(overtone);
@@ -442,7 +453,7 @@ export function createSpatialAudioCompassSynth(
           }
         };
         overtone.start(now);
-        overtone.stop(now + durationS * 0.72 + 0.015);
+        overtone.stop(overEnd + 0.015);
       }
       return true;
     } catch {
@@ -533,7 +544,8 @@ export function createSpatialAudioCompassSynth(
             varioLfoDepth = ctx.createGain();
             varioLfo.type = 'sine';
             varioLfo.frequency.value = cue.pulseHz;
-            varioLfoDepth.gain.value = targetGain * 0.45;
+            varioLfoDepth.gain.value = 0;
+            varioLfoDepth.gain.setTargetAtTime?.(targetGain * 0.45, now, 0.03);
             varioLfo.connect(varioLfoDepth);
             varioLfoDepth.connect(varioGain.gain);
             varioLfo.start(now);
@@ -542,15 +554,34 @@ export function createSpatialAudioCompassSynth(
             varioLfoDepth.gain.setTargetAtTime?.(targetGain * 0.45, now, 0.05);
           }
         } else if (varioLfo || varioLfoDepth) {
-          try {
-            varioLfo?.stop();
-            varioLfo?.disconnect();
-            varioLfoDepth?.disconnect();
-          } catch {
-            // Ignore stop error.
-          }
+          const stoppingLfo = varioLfo;
+          const stoppingDepth = varioLfoDepth;
           varioLfo = null;
           varioLfoDepth = null;
+          try {
+            stoppingDepth?.gain.setTargetAtTime?.(0, now, 0.02);
+            if (stoppingLfo) {
+              stoppingLfo.onended = () => {
+                try {
+                  stoppingLfo.disconnect();
+                  stoppingDepth?.disconnect();
+                } catch {
+                  // Ignore stop cleanup error.
+                }
+              };
+              stoppingLfo.stop(now + 0.09);
+            } else {
+              stoppingDepth?.disconnect();
+            }
+          } catch {
+            try {
+              stoppingLfo?.stop();
+              stoppingLfo?.disconnect();
+              stoppingDepth?.disconnect();
+            } catch {
+              // Ignore stop error.
+            }
+          }
         }
       } catch {
         // Isolate Web Audio param errors.

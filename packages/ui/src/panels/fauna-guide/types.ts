@@ -54,6 +54,7 @@ export interface FaunaGuideSpeciesEntry {
 export interface FaunaGuideDetail {
   readonly active: boolean;
   readonly visible?: boolean;
+  readonly showTrigger?: boolean;
   readonly openDialog?: boolean;
   readonly ringLabel?: string;
   readonly strangeness?: number;
@@ -85,6 +86,7 @@ export interface NormalizedFaunaGuideSpecies {
 
 export interface NormalizedFaunaGuideDetail {
   readonly active: boolean;
+  readonly showTrigger: boolean | undefined;
   readonly openDialog: boolean | undefined;
   readonly ringLabel: string;
   readonly strangeness: number;
@@ -262,8 +264,12 @@ export function normalizeFaunaGuideDetail(raw: unknown): NormalizedFaunaGuideDet
   const selectedSpeciesId =
     selectedIdRaw !== null && seen.has(selectedIdRaw) ? selectedIdRaw : (species[0]?.id ?? null);
 
+  const rawShowTrigger = own(src, 'showTrigger');
+  const showTrigger = typeof rawShowTrigger === 'boolean' ? rawShowTrigger : undefined;
+
   return {
     active,
+    showTrigger,
     openDialog,
     ringLabel: cleanText(own(src, 'ringLabel'), 'Current Ring'),
     strangeness: clamp01(own(src, 'strangeness')),

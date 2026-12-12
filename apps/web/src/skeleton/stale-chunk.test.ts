@@ -5,6 +5,7 @@ import {
   installStaleChunkRecovery,
   isStaleChunkError,
   reportIfStaleChunk,
+  reportLazyImportError,
 } from './stale-chunk.ts';
 
 function makeFakeDom() {
@@ -159,8 +160,9 @@ describe('stale-chunk deploy recovery (#5233)', () => {
       const err = new TypeError(
         'Failed to fetch dynamically imported module: https://arcward.app/assets/boot-B-3QJg8Y.js',
       );
-      // Simulate 15 repeated failures across vite:preloadError, unhandledrejection, and lazy launchers.
-      expect(dom.win.dispatch('vite:preloadError', { payload: err })).toBe(true);
+      // vite:preloadError must NOT preventDefault() so Vite rejects the import() promise instead
+      // of resolving undefined (#5286), while unhandledrejection still suppresses telemetry.
+      expect(dom.win.dispatch('vite:preloadError', { payload: err })).toBe(false);
       expect(dom.win.dispatch('unhandledrejection', { reason: err })).toBe(true);
       for (let i = 0; i < 13; i++) {
         expect(reportIfStaleChunk(err, 'bare-launcher.test')).toBe(true);
@@ -179,6 +181,17 @@ describe('stale-chunk deploy recovery (#5233)', () => {
       expect(errors).toHaveLength(0);
       expect(recovery.interceptedCount).toBe(15);
       expect(recovery.reported).toBe(true);
+
+      // Even if a Vite preload payload does not match browser regexes, the rethrown error object is
+      // recognized on unhandledrejection and reportLazyImportError without emitting obs.error (#5286).
+      const opaquePreloadErr = new Error('network reset during preload');
+      expect(dom.win.dispatch('vite:preloadError', { payload: opaquePreloadErr })).toBe(false);
+      expect(dom.win.dispatch('unhandledrejection', { reason: opaquePreloadErr })).toBe(true);
+      reportLazyImportError(opaquePreloadErr, 'field-guide-flag');
+      reportLazyImportError(new Error('genuine lazy failure'), 'soundscape-test');
+      flushObs();
+      expect(records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk')).toHaveLength(1);
+      expect(records.filter((r) => r.k === 'error')).toHaveLength(1);
 
       // Exactly one non-blocking notice + one ref-counted stylesheet mounted.
       expect(dom.bodyChildren).toHaveLength(1);
@@ -210,5 +223,56 @@ describe('stale-chunk deploy recovery (#5233)', () => {
         new TypeError('Failed to fetch dynamically imported module: /assets/x.js'),
       ),
     ).toBe(false);
+  });
+
+  it('rejects Vite __vitePreload cleanly instead of resolving undefined into .then() destructurers (#5286)', async () => {
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    initObs({
+      thread: 'main',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const r of batch?.records ?? []) records.push(r);
+        },
+      } as unknown as MessagePort,
+    });
+
+    const dom = makeFakeDom();
+    const recovery = installStaleChunkRecovery({
+      win: dom.win as unknown as Window,
+      doc: dom.doc,
+      isOnline: () => true,
+    });
+
+    try {
+      let enteredThen = false;
+      const err = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/stub-BEEFE9Fl.js',
+      );
+      const fakeVitePreload = async (): Promise<{ attachFieldGuide: () => void }> => {
+        const prevented = dom.win.dispatch('vite:preloadError', { payload: err });
+        if (!prevented) throw err;
+        return undefined as unknown as { attachFieldGuide: () => void };
+      };
+
+      await fakeVitePreload()
+        .then(({ attachFieldGuide }) => {
+          enteredThen = true;
+          attachFieldGuide();
+        })
+        .catch((caught: unknown) => {
+          reportLazyImportError(caught, 'field-guide-flag');
+        });
+
+      flushObs();
+      expect(enteredThen).toBe(false);
+      expect(records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk')).toHaveLength(1);
+      expect(records.filter((r) => r.k === 'error')).toHaveLength(0);
+      expect(dom.bodyChildren).toHaveLength(1);
+    } finally {
+      recovery.stop();
+    }
   });
 });

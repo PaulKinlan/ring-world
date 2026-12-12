@@ -1,15 +1,23 @@
 // Lightweight resting gate for `?flags=live-presence` (Phase-2 shared-world /w/ presence).
 // Loaded lazily inside flag `apply()` so bare `/` (/r/ solo rings) skips `boot.ts` and the
 // 141 kB `net` worker host until the user presses Alt+Shift+P or navigates to `/w/<ring>`.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { LivePresenceController } from './boot.ts';
 
 const HOTKEY_CODE = 'KeyP';
 
-export function attachLivePresenceStub(app: App): () => void {
+export interface AttachLivePresenceStubOptions {
+  readonly mountTrigger?: boolean;
+}
+
+export function attachLivePresenceStub(
+  app: App,
+  opts: AttachLivePresenceStubOptions = {},
+): () => void {
+  const mountTrigger = opts?.mountTrigger !== false;
   let stopped = false;
   let upgrading = false;
   let ctrl: LivePresenceController | undefined;
@@ -18,6 +26,9 @@ export function attachLivePresenceStub(app: App): () => void {
   const detachStubListeners = () => {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', onKeyDown, true);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('arcward:open-live-presence', onStubOpenEvent);
     }
     try {
       offRing?.();
@@ -34,15 +45,27 @@ export function attachLivePresenceStub(app: App): () => void {
     void import('./boot.ts')
       .then(({ attachLivePresence }) => {
         if (stopped) return;
-        ctrl = attachLivePresence(app, startVisible ? { startVisible: true } : undefined);
+        ctrl = attachLivePresence(
+          app,
+          startVisible ? { startVisible: true, mountTrigger } : { mountTrigger },
+        );
       })
       .catch((err: unknown) => {
         upgrading = false;
         if (!stopped) {
-          obs.error(err, { kind: 'flag.apply', flag: 'live-presence' });
+          reportLazyImportError(err, 'live-presence-flag', {
+            kind: 'flag.apply',
+            flag: 'live-presence',
+          });
         }
       });
   };
+
+  function onStubOpenEvent(ev: Event) {
+    if (stopped || ctrl || upgrading) return;
+    ev.preventDefault?.();
+    upgrade(true);
+  }
 
   function onKeyDown(ev: Event) {
     if (stopped || ctrl || upgrading) return;
@@ -66,6 +89,10 @@ export function attachLivePresenceStub(app: App): () => void {
     if (isCleanViewActive(doc)) return;
     ke.preventDefault?.();
     upgrade(true);
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('arcward:open-live-presence', onStubOpenEvent);
   }
 
   if (isSharedWorldPath(resolveWindowPathname())) {
