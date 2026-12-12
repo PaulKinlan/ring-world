@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type Ground, TILE_BASE_M, type Water } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFlatGround, createHeightFieldGround } from '../../player/capsule.ts';
 import {
@@ -388,5 +388,24 @@ describe('sim/craft live-step WAT/WASM kernel (#736, #2329)', () => {
     expect(shWasmM.normalisedMs / N).toBeLessThan(0.15);
     expect(hsWasmM.normalisedMs / 400).toBeLessThan(0.15);
     expect(wvWasmM.normalisedMs / N).toBeLessThan(0.15);
+  });
+
+  it("threads craftAxisClearanceM(ring) on closed O'Neill cylinders across live WASM and stepCraftTs (#5287)", () => {
+    const cyl = ringSpecFromName('craft-live-oneill-cyl', cylinderPresets.bandedCylinder).spec;
+    const C = cyl.circumferenceM;
+    const flat = createFlatGround(C, 0);
+
+    const wasmShip = createCraftState({ ts0: 2, s: 15, u: 0, h: 2_650 }, C, 'ship');
+    const tsShip = createCraftState({ ts0: 2, s: 15, u: 0, h: 2_650 }, C, 'ship');
+    wasmShip.velS = 180;
+    tsShip.velS = 180;
+    const climbCtrl = controls({ ascend: true, boost: true });
+
+    for (let i = 0; i < 30; i++) {
+      stepCraft(wasmShip, cyl, flat, null, climbCtrl, DT);
+      stepCraftTs(tsShip, cyl, flat, null, climbCtrl, DT);
+      assertLiveCraftClose(wasmShip, tsShip, `oneill-cyl-live-tick-${i}`, 1e-8);
+    }
+    expect(wasmShip.pos.h).toBeGreaterThan(cyl.radiusM - 1_000 + 250);
   });
 });

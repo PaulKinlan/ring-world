@@ -7,7 +7,13 @@ import { type Ground, type RingPos, type RingSpec, TILE_BASE_M, type Water } fro
 import { clampPitch, wrapAngle } from '../../core/look.ts';
 import { wrapPos } from '../../core/pos.ts';
 import { STANDARD_GRAVITY_MPS2 } from '../../player/capsule.ts';
-import { craftAirThicknessM, ringGravityMps2, ringOmegaRadS, safeGravityG } from '../physics.ts';
+import {
+  craftAirThicknessM,
+  craftAxisClearanceM,
+  ringGravityMps2,
+  ringOmegaRadS,
+  safeGravityG,
+} from '../physics.ts';
 import {
   DEFAULT_CRAFT_TUNING,
   EARTH_SCALE_HEIGHT_M,
@@ -98,9 +104,11 @@ let pkG: number | undefined;
 let pkSpin: number | undefined;
 let pkD0 = 0;
 let pkRimH: number | undefined;
+let pkEnds: RingSpec['ends'] | undefined;
 let pkDtS = 0;
 let pkReducedMotion = false;
 let pkCachedR = MIN_AXIS_CLEARANCE_M;
+let pkAxisClearanceM = MIN_AXIS_CLEARANCE_M;
 let pkCachedC = 64;
 let pkCachedTiles = 1;
 let pkCachedMaxRoll = 0;
@@ -261,13 +269,14 @@ function computeAheadPos(
   R: number,
   C: number,
   out: RingPos,
+  axisClearanceM = MIN_AXIS_CLEARANCE_M,
 ): void {
   let invSpd = FLYCYCLE_LOOKAHEAD_S;
   if (hSpdSq > FLYCYCLE_LOOKAHEAD_CAP_SQ) {
     const hSpd = Math.sqrt(hSpdSq);
     invSpd = FLYCYCLE_LOOKAHEAD_MAX_M / hSpd;
   }
-  const rEffLocal = Math.max(MIN_AXIS_CLEARANCE_M, R - h);
+  const rEffLocal = Math.max(axisClearanceM, R - h);
   const sOut = s + (R / rEffLocal) * (vS * invSpd);
   out.ts0 = ts0;
   out.s = sOut;
@@ -399,6 +408,7 @@ export function runCraftLiveStepWasm(
     pkSpin !== ring.spinMps ||
     pkD0 !== atmoD0 ||
     pkRimH !== ring.rimWallHeightM ||
+    pkEnds !== ring.ends ||
     pkDtS !== dtS ||
     pkReducedMotion !== reducedMotion
   ) {
@@ -410,7 +420,8 @@ export function runCraftLiveStepWasm(
     if (!Number.isFinite(tilesPerRing) || !(tilesPerRing > 0)) return false;
     const W = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
     const maxU = W > 2 * RIM_MARGIN_M ? W * 0.5 - RIM_MARGIN_M : 0;
-    const maxH = Math.max(0, R - MIN_AXIS_CLEARANCE_M);
+    const axisClearanceM = craftAxisClearanceM(ring);
+    const maxH = Math.max(0, R - axisClearanceM);
     const omega = ringOmegaRadS(ring);
     const gMps2 = ringGravityMps2(ring);
     const vSpin = omega * R;
@@ -476,6 +487,7 @@ export function runCraftLiveStepWasm(
     f64[33] = shipPulseThrustMag;
     f64[34] = shipBaseThrustMag;
     f64[35] = shipBoostThrustMag;
+    f64[74] = axisClearanceM;
 
     packInitialized = true;
     pkRing = ring;
@@ -488,9 +500,11 @@ export function runCraftLiveStepWasm(
     pkSpin = ring.spinMps;
     pkD0 = atmoD0;
     pkRimH = ring.rimWallHeightM;
+    pkEnds = ring.ends;
     pkDtS = dtS;
     pkReducedMotion = reducedMotion;
     pkCachedR = R;
+    pkAxisClearanceM = axisClearanceM;
     pkCachedC = C;
     pkCachedTiles = tilesPerRing;
     pkCachedMaxRoll = maxRoll;
@@ -615,7 +629,7 @@ export function runCraftLiveStepWasm(
   // --- Ship over ground/water: evalAccel ignores ground/water cleanly across substeps ---
   if (!isFlycycle) {
     const vS0 = clampVel(state.velS);
-    const rEff0 = Math.max(MIN_AXIS_CLEARANCE_M, R - scratchPos0.h);
+    const rEff0 = Math.max(pkAxisClearanceM, R - scratchPos0.h);
     const stepsEst = Math.min(16, Math.max(1, Math.ceil((Math.abs(vS0) * dtS) / (rEff0 * 0.002))));
     const sup0H =
       stepsEst > 1 ? sampleSupport(scratchPos0, ground, water, scratchSup0).supportH : 0;
@@ -687,6 +701,7 @@ export function runCraftLiveStepWasm(
       R,
       C,
       scratchAhead,
+      pkAxisClearanceM,
     );
     ahead1H = sampleSupport(scratchAhead, ground, water, scratchSup1).supportH;
   }
@@ -732,6 +747,7 @@ export function runCraftLiveStepWasm(
           R,
           C,
           scratchAhead,
+          pkAxisClearanceM,
         );
         if (sampleSupport(scratchAhead, ground, water, scratchSup2).supportH !== sup0H) {
           constantValid = false;
@@ -740,8 +756,7 @@ export function runCraftLiveStepWasm(
       if (constantValid && stepsUsed > 1) {
         scratchMid.ts0 = scratchPos0.ts0;
         scratchMid.s =
-          scratchPos0.s +
-          (R / Math.max(MIN_AXIS_CLEARANCE_M, R - scratchPos0.h)) * vS0 * (dtS * 0.5);
+          scratchPos0.s + (R / Math.max(pkAxisClearanceM, R - scratchPos0.h)) * vS0 * (dtS * 0.5);
         scratchMid.u = scratchPos0.u + vU0 * (dtS * 0.5);
         scratchMid.h = scratchPos0.h;
         wrapPos(scratchMid, C);
@@ -784,6 +799,7 @@ export function runCraftLiveStepWasm(
       R,
       C,
       scratchAhead,
+      pkAxisClearanceM,
     );
     ahead2H = sampleSupport(scratchAhead, ground, water, scratchSup2).supportH;
   }

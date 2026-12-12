@@ -23,6 +23,7 @@
   (global $g_rotAH (mut f64) (f64.const 0.0))
   (global $g_ts0 (mut f64) (f64.const 0.0))
   (global $g_s (mut f64) (f64.const 0.0))
+  (global $g_axisFloor (mut f64) (f64.const 1000.0))
 
   (func $is_fin (param $x f64) (result i32)
     (f64.eq (f64.sub (local.get $x) (local.get $x)) (global.get $Z)))
@@ -148,7 +149,7 @@
 
     (local.set $R (f64.load (i32.const 0)))
     (local.set $omega (f64.load (i32.const 24)))
-    (local.set $rEff (f64.max (f64.const 1000.0) (f64.sub (local.get $R) (local.get $h))))
+    (local.set $rEff (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (local.get $h))))
     (local.set $vT (f64.add (f64.mul (local.get $omega) (local.get $rEff)) (local.get $vS)))
     (local.set $aS
       (f64.add
@@ -290,6 +291,9 @@
     (local.set $descend (f64.ne (f64.load (i32.const 352)) (global.get $Z)))
     (local.set $wantBoost (f64.ne (f64.load (i32.const 360)) (global.get $Z)))
     (local.set $rollBlend (f64.sub (global.get $ONE) (call $exp (f64.mul (f64.const -10.0) (local.get $dtS)))))
+    (global.set $g_axisFloor
+      (select (f64.load (i32.const 592)) (f64.const 1000.0)
+        (f64.gt (f64.load (i32.const 592)) (global.get $Z))))
 
     (local.set $ts0 (f64.load (i32.const 400)))
     (local.set $s (f64.load (i32.const 408)))
@@ -383,7 +387,7 @@
                   (local.set $vH (f64.max (local.get $vH) (f64.load (i32.const 192))))
                   (local.set $hopCd (f64.const 0.6))))))
 
-          (local.set $rEff0 (f64.max (f64.const 1000.0) (f64.sub (local.get $R) (local.get $h))))
+          (local.set $rEff0 (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (local.get $h))))
           (local.set $steps (i32.const 1))
           (if (i32.and (local.get $isFly) (f64.gt (local.get $hOmega) (global.get $Z)))
             (then
@@ -418,7 +422,7 @@
             (call $eval_accel (local.get $midH) (local.get $midVS) (local.get $midVU) (local.get $midVH)
               (local.get $isFly) (local.get $boostActive) (local.get $hoverTrimM) (local.get $hopCd))
 
-            (local.set $rEffMid (f64.max (f64.const 1000.0) (f64.sub (local.get $R) (local.get $midH))))
+            (local.set $rEffMid (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (local.get $midH))))
             (local.set $s
               (call $safe0 (f64.add (local.get $s) (f64.mul (f64.mul (f64.div (local.get $R) (local.get $rEffMid)) (local.get $midVS)) (local.get $hDt)))))
             (local.set $u (call $safe0 (f64.add (local.get $u) (f64.mul (local.get $midVU) (local.get $hDt)))))
@@ -494,7 +498,7 @@
           (local.set $tick (i32.add (local.get $tick) (i32.const 1)))
           (br $tickLoop))))
 
-    (local.set $rEff0 (f64.max (f64.const 1000.0) (f64.sub (local.get $R) (local.get $h))))
+    (local.set $rEff0 (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (local.get $h))))
     (local.set $midVS (f64.add (f64.mul (local.get $omega) (local.get $rEff0)) (local.get $vS)))
     (f64.store (i32.const 400) (local.get $ts0))
     (f64.store (i32.const 408) (local.get $s))

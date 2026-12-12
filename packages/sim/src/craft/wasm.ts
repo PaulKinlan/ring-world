@@ -8,7 +8,13 @@
 import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { clampPitch } from '../core/look.ts';
 import { STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
-import { craftAirThicknessM, ringGravityMps2, ringOmegaRadS, safeGravityG } from './physics.ts';
+import {
+  craftAirThicknessM,
+  craftAxisClearanceM,
+  ringGravityMps2,
+  ringOmegaRadS,
+  safeGravityG,
+} from './physics.ts';
 import {
   DEFAULT_CRAFT_TUNING,
   EARTH_SCALE_HEIGHT_M,
@@ -165,7 +171,8 @@ export function runCraftStepWasm(
   if (!Number.isFinite(tilesPerRing) || !(tilesPerRing > 0)) return false;
   const W = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
   const maxU = W > 2 * RIM_MARGIN_M ? W * 0.5 - RIM_MARGIN_M : 0;
-  const maxH = Math.max(0, R - MIN_AXIS_CLEARANCE_M);
+  const axisClearanceM = craftAxisClearanceM(ring);
+  const maxH = Math.max(0, R - axisClearanceM);
   const omega = ringOmegaRadS(ring);
   const gMps2 = ringGravityMps2(ring);
   const vSpin = omega * R;
@@ -311,6 +318,7 @@ export function runCraftStepWasm(
   f64[68] = aux.hasPrevYaw ? 1 : 0;
   f64[69] = aux.prevAscend ? 1 : 0;
   f64[70] = aux.hopCooldownS;
+  f64[74] = axisClearanceM;
 
   try {
     exp.stepCraftTicks(ticks | 0);

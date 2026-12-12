@@ -690,7 +690,7 @@ export function stepCraftTs(
     supH: number,
     out: CraftAccel,
   ): void => {
-    rotatingFrameAccel(R, omega, p.h, vS, vH, scratchRot);
+    rotatingFrameAccel(R, omega, p.h, vS, vH, scratchRot, axisClearanceM);
     let aS = scratchRot.aS;
     let aU = scratchRot.aU;
     let aH = scratchRot.aH;

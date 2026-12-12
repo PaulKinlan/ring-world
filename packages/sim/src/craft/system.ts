@@ -15,16 +15,28 @@ import {
   isTraversalFeelReducedMotion,
   stepDynamicFov,
 } from '../player/traversal-feel.ts';
+import { getGliderState } from '../thermals/state.ts';
 import { RING_THERMALS_FLAG } from '../thermals/types.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
-import { clearSuitGlideHandoff, setCraftControllingView, setSuitGlideHandoff } from './control.ts';
+import {
+  clearSuitGlideHandoff,
+  isGliderControllingView,
+  setCraftControllingView,
+  setSuitGlideHandoff,
+} from './control.ts';
 import {
   createCraftCruiseSafetySample,
   evaluateCraftCruiseSafetyInto,
   wrapCraftDeltaS,
 } from './envelope.ts';
-import { airDensityAt, ringOmegaRadS, rotatingFrameAccel, safeGravityG } from './physics.ts';
+import {
+  airDensityAt,
+  craftAxisClearanceM,
+  ringOmegaRadS,
+  rotatingFrameAccel,
+  safeGravityG,
+} from './physics.ts';
 import {
   createCraftLandingLevelSample,
   createCraftSlipstreamSample,
@@ -341,11 +353,13 @@ export const system: System = {
 
       const waterState = waterEnabled(world) ? getWaterState(world) : null;
       const inSwimWater = waterState?.mode === 'swim';
-      const grounded = playerState ? playerState.grounded : true;
+      const gliderActive = isGliderControllingView(world);
+      const gliderState = gliderActive ? getGliderState(world) : null;
+      const grounded = gliderActive ? false : playerState ? playerState.grounded : true;
       const validDt = Number.isFinite(dtS) && dtS > 0;
-      // Recharge capacitor during ordinary walking / falling. A non-finite charge or delay
-      // (corrupted state) would otherwise stick: NaN fails every comparison, so the suit
-      // could never dash again.
+      // Recharge capacitor during ordinary walking, falling, or passive MV2 gliding. A non-finite
+      // charge or delay (corrupted state) would otherwise stick: NaN fails every comparison, so the
+      // suit could never dash again.
       if (!Number.isFinite(state.energy)) state.energy = 1;
       if (!Number.isFinite(state.rechargeDelayS) || state.rechargeDelayS < 0) {
         state.rechargeDelayS = 0;
@@ -357,11 +371,14 @@ export const system: System = {
           const rate = grounded
             ? suitParams.rechargeRateGroundedPerS
             : suitParams.rechargeRateAirbornePerS;
+          const curSpd = gliderState
+            ? Math.hypot(gliderState.velS, gliderState.velU, gliderState.velH)
+            : Math.hypot(state.velS, state.velU, state.velH);
           const mult = evaluateCraftBoostRegenMultiplier(
             state.energy,
             grounded,
             state.airDensity,
-            Math.hypot(state.velS, state.velU, state.velH),
+            curSpd,
             'suit',
           );
           state.energy = Math.min(1, state.energy + rate * mult * dtS);
@@ -369,6 +386,7 @@ export const system: System = {
       }
 
       if (
+        !gliderActive &&
         validDt &&
         !ringChanged &&
         !inSwimWater &&
@@ -434,16 +452,23 @@ export const system: System = {
         return;
       }
 
-      // Mirror read-only telemetry without mutating `view.pos`.
-      state.pos.ts0 = view.pos.ts0;
-      state.pos.s = view.pos.s;
-      state.pos.u = view.pos.u;
-      state.pos.h = view.pos.h - EYE_HEIGHT_M;
-      sanitisePos(state.pos);
-      wrapPos(state.pos, C);
-      state.velS = playerState && Number.isFinite(playerState.velS) ? playerState.velS : 0;
-      state.velU = playerState && Number.isFinite(playerState.velU) ? playerState.velU : 0;
-      state.velH = playerState && Number.isFinite(playerState.velH) ? playerState.velH : 0;
+      // Mirror read-only telemetry without mutating `view.pos` (and without hijacking glider flare).
+      if (gliderState) {
+        copyPos(gliderState.pos, state.pos);
+        state.velS = Number.isFinite(gliderState.velS) ? gliderState.velS : 0;
+        state.velU = Number.isFinite(gliderState.velU) ? gliderState.velU : 0;
+        state.velH = Number.isFinite(gliderState.velH) ? gliderState.velH : 0;
+      } else {
+        state.pos.ts0 = view.pos.ts0;
+        state.pos.s = view.pos.s;
+        state.pos.u = view.pos.u;
+        state.pos.h = view.pos.h - EYE_HEIGHT_M;
+        sanitisePos(state.pos);
+        wrapPos(state.pos, C);
+        state.velS = playerState && Number.isFinite(playerState.velS) ? playerState.velS : 0;
+        state.velU = playerState && Number.isFinite(playerState.velU) ? playerState.velU : 0;
+        state.velH = playerState && Number.isFinite(playerState.velH) ? playerState.velH : 0;
+      }
       state.grounded = grounded;
       state.boostActive = false;
       state.rollRad = 0;
@@ -461,11 +486,14 @@ export const system: System = {
         state.velS,
         state.velH,
         scratchRot,
+        craftAxisClearanceM(physRing),
       );
       state.effectiveG = -rot.aH / STANDARD_GRAVITY_MPS2;
 
-      // Arm `wasAirborne` only at the end of a completed non-swimming airborne walk tick.
-      rt.wasAirborne = playerState !== null && !playerState.grounded && !inSwimWater;
+      // Arm `wasAirborne` only after a non-swimming, non-gliding airborne walk tick so pressing Space
+      // to flare an active MV2 Glider never ignites a Suit dash from stale pre-glide player velocity.
+      rt.wasAirborne =
+        !gliderActive && playerState !== null && !playerState.grounded && !inSwimWater;
       rt.lastRing = ring;
       return;
     }

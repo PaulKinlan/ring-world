@@ -49,6 +49,7 @@
   (global $g_dtS (mut f64) (f64.const 0.0))
   (global $g_energy (mut f64) (f64.const 0.0))
   (global $g_rechDelay (mut f64) (f64.const 0.0))
+  (global $g_axisFloor (mut f64) (f64.const 1000.0))
 
   (func $is_fin (param $x f64) (result i32)
     (f64.eq (f64.sub (local.get $x) (local.get $x)) (global.get $Z)))
@@ -146,7 +147,7 @@
 
     (local.set $R (global.get $g_R))
     (local.set $omega (f64.load (i32.const 24)))
-    (local.set $rEff (f64.max (f64.const 1000.0) (f64.sub (local.get $R) (local.get $h))))
+    (local.set $rEff (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (local.get $h))))
     (local.set $vT (f64.add (f64.mul (local.get $omega) (local.get $rEff)) (local.get $vS)))
     (local.set $aS
       (f64.add (f64.mul (f64.mul (f64.const 2.0) (local.get $omega)) (local.get $vH))
@@ -248,6 +249,9 @@
     (local.set $dtS (f64.load (i32.const 96)))
     (global.set $g_dtS (local.get $dtS))
     (global.set $g_R (f64.load (i32.const 0)))
+    (global.set $g_axisFloor
+      (select (f64.load (i32.const 592)) (f64.const 1000.0)
+        (f64.gt (f64.load (i32.const 592)) (global.get $Z))))
     (global.set $g_isFly (f64.ne (f64.load (i32.const 104)) (global.get $Z)))
     (local.set $ascend (f64.ne (f64.load (i32.const 344)) (global.get $Z)))
     (local.set $descend (f64.ne (f64.load (i32.const 352)) (global.get $Z)))
@@ -315,7 +319,7 @@
     (global.set $g_energy (local.get $energy))
     (global.set $g_rechDelay (local.get $rechDelay))
 
-    (local.set $rEff0 (f64.max (f64.const 1000.0) (f64.sub (global.get $g_R) (global.get $g_h))))
+    (local.set $rEff0 (f64.max (global.get $g_axisFloor) (f64.sub (global.get $g_R) (global.get $g_h))))
     (local.set $steps (i32.const 1))
     (if (i32.and (global.get $g_isFly) (f64.gt (f64.load (i32.const 176)) (global.get $Z)))
       (then
@@ -346,7 +350,7 @@
     (local $R f64) (local $rEffMid f64) (local $newH f64)
     (local.set $R (global.get $g_R))
     (call $eval_accel (global.get $g_mH) (global.get $g_mVS) (global.get $g_mVU) (global.get $g_mVH) (local.get $midSupH) (local.get $aheadH2))
-    (local.set $rEffMid (f64.max (f64.const 1000.0) (f64.sub (local.get $R) (global.get $g_mH))))
+    (local.set $rEffMid (f64.max (global.get $g_axisFloor) (f64.sub (local.get $R) (global.get $g_mH))))
     (call $wrap_pos (global.get $g_ts0)
       (call $safe0 (f64.add (global.get $g_s) (f64.mul (f64.mul (f64.div (local.get $R) (local.get $rEffMid)) (global.get $g_mVS)) (local.get $hDt))))
       (f64.load (i32.const 16)))
@@ -412,7 +416,7 @@
           (else (i32.and (f64.le (local.get $alt) (f64.add (f64.load (i32.const 112)) (f64.const 0.05))) (f64.lt (f64.abs (global.get $g_vH)) (f64.const 0.5)))))))
     (f64.store (i32.const 496) (call $air_density (global.get $g_h)))
 
-    (local.set $rEff (f64.max (f64.const 1000.0) (f64.sub (global.get $g_R) (global.get $g_h))))
+    (local.set $rEff (f64.max (global.get $g_axisFloor) (f64.sub (global.get $g_R) (global.get $g_h))))
     (local.set $vT (f64.add (f64.mul (f64.load (i32.const 24)) (local.get $rEff)) (global.get $g_vS)))
     (f64.store (i32.const 504) (f64.div (f64.div (f64.mul (local.get $vT) (local.get $vT)) (local.get $rEff)) (f64.const 9.80665)))
 
@@ -450,7 +454,7 @@
     (local.set $steps (call $prep_tick (local.get $supH0)))
     (if (i32.ne (local.get $steps) (i32.const 1)) (then (return (i32.const 0))))
     (call $rk2_half1 (global.get $g_dtS) (local.get $supH0) (local.get $aheadH1))
-    (local.set $rEff0 (f64.max (f64.const 1000.0) (f64.sub (global.get $g_R) (global.get $g_h))))
+    (local.set $rEff0 (f64.max (global.get $g_axisFloor) (f64.sub (global.get $g_R) (global.get $g_h))))
     (f64.store (i32.const 664) (global.get $g_mVS))
     (f64.store (i32.const 672) (global.get $g_mVU))
     (f64.store (i32.const 696) (global.get $g_ts0))
