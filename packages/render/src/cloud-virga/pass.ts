@@ -480,7 +480,7 @@ export class CloudVirgaPass implements RenderPass {
     u[0] = animTimeS;
     u[1] = CLOUD_VIRGA_MAX_ALPHA;
     u[2] = sunVis * elevFactor;
-    u[3] = clamp(0.18 + 0.82 * skyLight, 0.15, 1);
+    u[3] = clamp(skyLight * (0.15 + 0.85 * skyLight), 0, 1);
     // sunDir: (sx, sy, sz, gMie = 0.58)
     u[4] = sunX;
     u[5] = sunY;

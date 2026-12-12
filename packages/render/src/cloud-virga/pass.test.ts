@@ -358,5 +358,43 @@ describe('CloudVirgaPass (Node unit, ?flags=cloud-virga)', () => {
     pass.encode({} as never);
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
     expect(pass.stats.drawCalls).toBe(0);
+
+    // Night dimming (#5223): midnight (`skyLight: 0, sunVisible: 0`) drives ambientIntensity -> 0 cleanly.
+    const nightWrites: Float32Array[] = [];
+    const nightDevice = {
+      ...fakeDevice,
+      queue: {
+        writeBuffer: (_b: unknown, _o: number, data: ArrayBufferView) => {
+          if (data.byteLength === 64) {
+            nightWrites.push(new Float32Array(data.buffer, data.byteOffset, 16).slice());
+          }
+        },
+      },
+    } as unknown as GPUDevice;
+    await pass.init(nightDevice, ring);
+    pass.setDebugOverride({ sunDir: [0, 0, -0.5], sunVisible: 0, skyLight: 0 });
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 320, timeS: 12 },
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      frameUniforms: {} as GPUBuffer,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        hasDepth: true,
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+        },
+      },
+    } as never);
+    expect(nightWrites.at(-1)?.[2]).toBe(0);
+    expect(nightWrites.at(-1)?.[3]).toBe(0);
+    expect(CLOUD_VIRGA_SHADER_WGSL).toContain('nightVisibility');
+    pass.destroy();
   });
 });

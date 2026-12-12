@@ -1,7 +1,7 @@
-import type { FrameContext, RingSpec } from '@arcward/core';
+import { type FrameContext, PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import type { FlashLimitTarget, HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { FakeView } from '../frame/testing.ts';
 import { wrapWeatherAbsS } from './model.ts';
 import createWeatherPass, {
@@ -202,5 +202,128 @@ describe('WeatherPass encode pre-writeBuffer & target guards', () => {
     expect(gpu.writeBuffer).toHaveBeenCalledTimes(1);
 
     pass.destroy();
+  });
+
+  it('calls PostPass.setFlashActive on lightning frames, clears on calm/skip/destroy, and preserves same-frame sibling flashes (#5000)', async () => {
+    vi.unstubAllGlobals();
+    const gpu = makeMockGpu();
+    const pass = createWeatherPass() as WeatherPass;
+    const ring = debugRing();
+    await pass.init(gpu.device, ring);
+
+    const setFlashActive = vi.fn();
+    const mockPost: FlashLimitTarget = {
+      name: 'post',
+      order: PASS_ORDER.post,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setFlashActive,
+    };
+    const siblingPass: RenderPass = {
+      name: 'sibling-flash',
+      order: 400,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+    };
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 10 }, true);
+
+    const mkCtx = (frameSeq: number): HifiFrameContext => ({
+      device: gpu.device,
+      encoder: {
+        beginRenderPass: vi.fn(() => gpu.rpEncoder),
+      } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: view as unknown as FrameContext['view'],
+      origin: { absS: 0, u: 0, h: 10 },
+      ring,
+      timeS: frameSeq * 0.1,
+      dtS: 0.1,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      frameSeq,
+      passes: [siblingPass, pass, mockPost],
+    });
+
+    // Calm frame before any weather flash must not touch PostPass.
+    pass.setDebugOverride({ precipKind: 'none', precipRate: 0, wetSurface: 0, lightningFlash: 0 });
+    pass.encode(mkCtx(1));
+    expect(setFlashActive).not.toHaveBeenCalled();
+
+    // Active lightning flash calls setFlashActive(true) and marks context.
+    pass.setDebugOverride({
+      precipKind: 'rain',
+      precipRate: 0.85,
+      wetSurface: 0.4,
+      lightningFlash: 0.12,
+    });
+    const flashCtx = mkCtx(2);
+    pass.encode(flashCtx);
+    expect(pass.lastDrawn).toBe(true);
+    expect(flashCtx.flashActive).toBe(true);
+    expect(setFlashActive).toHaveBeenLastCalledWith(true);
+
+    // Rain continues with lightning=0 -> clears flash to false cleanly.
+    pass.setDebugOverride({
+      precipKind: 'rain',
+      precipRate: 0.85,
+      wetSurface: 0.4,
+      lightningFlash: 0,
+    });
+    pass.encode(mkCtx(3));
+    expect(setFlashActive).toHaveBeenLastCalledWith(false);
+
+    // Lightning followed by early calm skip also clears flash cleanly.
+    pass.setDebugOverride({
+      precipKind: 'rain',
+      precipRate: 0.85,
+      wetSurface: 0.4,
+      lightningFlash: 0.14,
+    });
+    pass.encode(mkCtx(4));
+    expect(setFlashActive).toHaveBeenLastCalledWith(true);
+
+    pass.setDebugOverride({ precipKind: 'none', precipRate: 0, wetSurface: 0, lightningFlash: 0 });
+    pass.encode(mkCtx(5));
+    expect(pass.lastDrawn).toBe(false);
+    expect(setFlashActive).toHaveBeenLastCalledWith(false);
+
+    // If another source flashed on the same frameSeq, calm weather must preserve true.
+    pass.setDebugOverride({
+      precipKind: 'rain',
+      precipRate: 0.85,
+      wetSurface: 0.4,
+      lightningFlash: 0.12,
+    });
+    pass.encode(mkCtx(6));
+    expect(setFlashActive).toHaveBeenLastCalledWith(true);
+
+    const sharedCtx = mkCtx(7);
+    sharedCtx.flashActive = true;
+    sharedCtx.flashFrameSeq = 7;
+    sharedCtx.flashSource = siblingPass;
+    pass.setDebugOverride({ precipKind: 'none', precipRate: 0, wetSurface: 0, lightningFlash: 0 });
+    pass.encode(sharedCtx);
+    expect(sharedCtx.flashActive).toBe(true);
+    expect(setFlashActive).toHaveBeenLastCalledWith(true);
+
+    // Destroying mid-flash also releases PostPass flash state cleanly.
+    pass.setDebugOverride({
+      precipKind: 'rain',
+      precipRate: 0.85,
+      wetSurface: 0.4,
+      lightningFlash: 0.12,
+    });
+    pass.encode(mkCtx(8));
+    expect(setFlashActive).toHaveBeenLastCalledWith(true);
+    pass.destroy();
+    expect(setFlashActive).toHaveBeenLastCalledWith(false);
   });
 });
