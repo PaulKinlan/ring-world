@@ -6,7 +6,7 @@ import type { FrameContext, RenderInit, RenderPass } from '@arcward/core';
 /**
  * Default High-only scenery pass list kept on bare `/` under the Deep Sweep Serene Core
  * baseline (`2026-12-12-deep-sweep-serene-core-and-pruning`, `#5374`). `arch-optics` stays ON
- * by default for the overhead Ringworld arch silhouette; the remaining 50 spectacle passes sit in
+ * by default for the overhead orbital ring arch silhouette; the remaining 50 spectacle passes sit in
  * `SCENERY_EXTRAS_FLAGS` and are reachable via `?flags=<name>` or `?flags=scenery`.
  *
  * Left out on a low-quality start (never phones or Low), gated off at runtime whenever

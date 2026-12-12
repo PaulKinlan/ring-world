@@ -7,7 +7,7 @@
 ## Summary of Changes
 
 1. **Demoted 50 noisy/High-only `SCENERY_DEFAULT_FLAGS` to opt-in (`apps/web/src/skeleton/scenery-defaults.ts`, `apps/web/src/skeleton/wire.ts`):**
-   - Kept `'arch-optics'` in `SCENERY_DEFAULT_FLAGS` (signature overhead Ringworld arch atmospheric realism on High/Medium/Ultra bare `/`).
+   - Kept `'arch-optics'` in `SCENERY_DEFAULT_FLAGS` (signature overhead orbital ring arch atmospheric realism on High/Medium/Ultra bare `/`).
    - Moved the 50 noisy spectacle passes (`airglow-limb` through `water-caustics`) into `SCENERY_EXTRAS_FLAGS`, remaining individually activatable via `?flags=<name>` and all together via `?flags=scenery` (`wire.ts`).
 2. **Demoted 6 premature/docked M4–M6 & tool flags to opt-in (`apps/web/src/flags/*.ts`, `apps/web/src/options-drawer/preferences.ts`):**
    - Removed `defaults` from `gear.ts` (`survey-lens`), `system-space.ts`, `transit.ts` (`transit-ride`), `lore-decoder.ts` (`inscriptions`), and `signal-cairns.ts`.
