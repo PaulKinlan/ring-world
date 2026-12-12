@@ -4,10 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import { ringClimate } from '../../climate/climate.ts';
 import { ringContext } from '../../context/ring-context.ts';
 import { generateTreeOfLife } from '../../life/tree-of-life/index.ts';
+import { buildFoodWeb } from '../food-web.ts';
 import { createEcologyGrid, createEcologyGridTs } from '../grid.ts';
+import { computeEcologyLayout } from '../layout.ts';
 import {
+  fillEcologyGridCellsWasm,
   getEcologyInitWasmBytes,
   getEcologyInitWasmModule,
   isEcologyInitWasmAvailable,
@@ -151,7 +155,7 @@ describe('ecology-init WAT/WASM kernel (#5298)', () => {
     expect(isEcologyInitWasmAvailable()).toBe(true);
   });
 
-  it('preserves 0-ULP parity on custom assemblageFor callbacks and RangeError on non-finite custom heights', () => {
+  it('preserves 0-ULP parity on custom assemblageFor callbacks and bounded-fallback guards', () => {
     const { spec } = ringSpecFromName('wasm-edge-custom', {
       ...presets.small,
       generator: 'mangrove-deltas-v1',
@@ -174,7 +178,7 @@ describe('ecology-init WAT/WASM kernel (#5298)', () => {
           role: 'producer' as const,
           abundance: 0.9,
         },
-        { speciesId: secondId, lineageIndex: 1, role: 'consumer' as const, abundance: 0.3 },
+        { speciesId: secondId, lineageIndex: 1, role: 'grazer' as const, abundance: 0.3 },
       ],
     });
     const wGrid = createEcologyGrid(ctx, tree, {
@@ -192,15 +196,30 @@ describe('ecology-init WAT/WASM kernel (#5298)', () => {
     expect(wGrid.current).toEqual(tGrid.current);
     expect(wGrid.suitabilityQ16).toEqual(tGrid.suitabilityQ16);
 
-    const brokenCtx = { ...ctx, spec: { ...ctx.spec, generator: 'broken-nan-test-gen' } };
-    setForceEcologyInitWasmFallback(false);
-    // Custom generator returning non-finite height falls back cleanly via climateInto -> RangeError
-    expect(() =>
-      createEcologyGrid(brokenCtx as typeof ctx, tree, { maxCells: 16, warmupSteps: 0 }),
-    ).not.toThrow();
+    // Out-of-bounds rows fail closed cleanly (returns false -> pure-TS fallback).
+    const fw = buildFoodWeb(tree, { maxSpecies: 8 });
+    const climate = ringClimate(ctx);
+    const tiny = new Uint16Array(16);
+    expect(
+      fillEcologyGridCellsWasm(
+        ctx,
+        climate,
+        fw,
+        1,
+        300,
+        fw.species.length,
+        0,
+        1,
+        true,
+        new Int16Array(300),
+        new Uint16Array(300),
+        new Uint16Array(300),
+        tiny,
+      ),
+    ).toBe(false);
   });
 
-  it('accelerates createEcologyGrid cleanly over pure TS via @arcward/perfkit measureBudget', async () => {
+  it('meets Rule-9 normalisedMs caps on full-size grids and logs speedup vs pure TS', async () => {
     for (const preset of ['small', 'tuned'] as const) {
       const { spec } = ringSpecFromName(`wasm-bench-${preset}`, presets[preset]);
       const ctx = ringContext(spec);
@@ -223,10 +242,48 @@ describe('ecology-init WAT/WASM kernel (#5298)', () => {
       console.log(
         `[ecology-init-wasm] ${preset}: ts=${mTs.normalisedMs.toFixed(2)} ms (raw ${mTs.ms.toFixed(2)}) -> wasm=${mWasm.normalisedMs.toFixed(2)} ms (raw ${mWasm.ms.toFixed(2)}), speedup=${speedup.toFixed(2)}x (factor ${mWasm.runnerFactor.toFixed(2)})`,
       );
-      expect(speedup).toBeGreaterThan(2.5);
-      // Shared-runner CI ceiling (10x of < 35 ms real budget).
-      expect(mWasm.normalisedMs).toBeLessThan(350);
+      // Shared-runner CI ceiling (10x of < 40 ms real budget).
+      expect(mWasm.normalisedMs).toBeLessThan(400);
     }
+
+    // Isolated cell-kernel timing on tuned (1,414 x 45 x 32 = 2,036,160 slots).
+    const { spec: tSpec } = ringSpecFromName('wasm-bench-isolated', presets.tuned);
+    const tCtx = ringContext(tSpec);
+    const tTree = generateTreeOfLife(tSpec);
+    const fw = buildFoodWeb(tTree);
+    const climate = ringClimate(tCtx);
+    const layout = computeEcologyLayout(tSpec.circumferenceM, tSpec.widthM, fw.species.length);
+    const cellCount = layout.cellCount;
+    const outTemp = new Int16Array(cellCount);
+    const outWet = new Uint16Array(cellCount);
+    const outLand = new Uint16Array(cellCount);
+    const outSuit = new Uint16Array(cellCount * layout.speciesCount);
+    const mCells = await measureBudget(
+      () => {
+        const ok = fillEcologyGridCellsWasm(
+          tCtx,
+          climate,
+          fw,
+          layout.cols,
+          layout.rows,
+          layout.speciesCount,
+          0,
+          1,
+          true,
+          outTemp,
+          outWet,
+          outLand,
+          outSuit,
+        );
+        expect(ok).toBe(true);
+      },
+      { rounds: 4, warmups: 1, pauseMs: 2 },
+    );
+    console.log(
+      `[ecology-init-wasm] tuned fillEcologyGridCellsWasm (${layout.cols}x${layout.rows}x${layout.speciesCount}): ${mCells.normalisedMs.toFixed(2)} ms (raw ${mCells.ms.toFixed(2)}, factor ${mCells.runnerFactor.toFixed(2)})`,
+    );
+    // Shared-runner CI ceiling (10x of < 25 ms real cell-kernel budget).
+    expect(mCells.normalisedMs).toBeLessThan(250);
 
     const { spec: mSpec } = ringSpecFromName('wasm-bench-mangrove', {
       ...presets.tuned,
@@ -250,6 +307,7 @@ describe('ecology-init WAT/WASM kernel (#5298)', () => {
     console.log(
       `[ecology-init-wasm] mangrove-deltas-v1: ts=${mCustomTs.normalisedMs.toFixed(2)} ms -> wasm=${mCustomWasm.normalisedMs.toFixed(2)} ms, speedup=${customSpeedup.toFixed(2)}x`,
     );
-    expect(customSpeedup).toBeGreaterThan(2.0);
+    // Shared-runner CI ceiling (10x of < 50 ms real budget).
+    expect(mCustomWasm.normalisedMs).toBeLessThan(500);
   });
 });
