@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { formatShortcut } from '../../key-labels.ts';
 import { mountUi } from '../../mount.ts';
@@ -102,7 +102,9 @@ describe('options panel browser integration', () => {
 
     // Open via click, toggle quality/reduced-motion/mute/mode, and persist.
     trigger.click();
-    expect(dialog.open).toBe(true);
+    await vi.waitFor(() => {
+      expect(dialog.open).toBe(true);
+    });
     expect(dialog.hidden).toBe(false);
 
     dialog.querySelector<HTMLButtonElement>('[data-opt-quality="low"]')?.click();
@@ -144,20 +146,26 @@ describe('options panel browser integration', () => {
     document.body.append(liveDigBtn);
 
     document.dispatchEvent(new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true } }));
-    expect(dialog.open).toBe(true);
+    await vi.waitFor(() => {
+      expect(dialog.open).toBe(true);
+    });
     dialog.querySelector<HTMLButtonElement>('[data-opt-launch="dig"]')?.click();
     expect(liveDigClicks).toBe(1);
     expect(navigated.length).toBe(0);
     liveDigBtn.remove();
 
     document.dispatchEvent(new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true } }));
-    expect(dialog.open).toBe(true);
+    await vi.waitFor(() => {
+      expect(dialog.open).toBe(true);
+    });
     dialog.querySelector<HTMLButtonElement>('[data-opt-launch="craft"]')?.click();
     expect(navigated.some((p) => p.includes('flags=craft'))).toBe(true);
 
     // Escape closes when open.
     document.dispatchEvent(new CustomEvent(OPTIONS_OPEN_EVENT, { detail: { open: true } }));
-    expect(dialog.open).toBe(true);
+    await vi.waitFor(() => {
+      expect(dialog.open).toBe(true);
+    });
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(dialog.open).toBe(false);
     expect(dialog.hidden).toBe(true);
@@ -184,7 +192,9 @@ describe('options panel browser integration', () => {
       try {
         root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
         const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
-        expect(dialog?.open).toBe(true);
+        await vi.waitFor(() => {
+          expect(dialog?.open).toBe(true);
+        });
         const closeBtn = dialog?.querySelector<HTMLButtonElement>('.aw-opt-head button.aw-opt-btn');
         expect(closeBtn).not.toBeNull();
         const dlgRect = (dialog as HTMLDialogElement).getBoundingClientRect();
@@ -247,7 +257,9 @@ describe('options panel browser integration', () => {
 
       root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
       const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
-      expect(dialog?.open).toBe(true);
+      await vi.waitFor(() => {
+        expect(dialog?.open).toBe(true);
+      });
       const rect = dialog?.getBoundingClientRect();
       expect(Math.round(rect?.height ?? 0)).toBeGreaterThanOrEqual(340);
     } finally {
@@ -279,7 +291,11 @@ describe('options panel browser integration', () => {
     );
     try {
       root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
-      const btn = root.querySelector<HTMLButtonElement>('button[data-opt-perf-report="true"]');
+      const btn = await vi.waitFor(() => {
+        const el = root.querySelector<HTMLButtonElement>('button[data-opt-perf-report="true"]');
+        if (!el) throw new Error('waiting for perf-report button');
+        return el;
+      });
       expect(btn).not.toBeNull();
       btn?.click();
       await Promise.resolve();
@@ -314,7 +330,11 @@ describe('options panel browser integration', () => {
     try {
       expect(perfHudCalls).toEqual([]);
       root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
-      const btn = root.querySelector<HTMLButtonElement>('button[data-opt-toggle="showPerfHud"]');
+      const btn = await vi.waitFor(() => {
+        const el = root.querySelector<HTMLButtonElement>('button[data-opt-toggle="showPerfHud"]');
+        if (!el) throw new Error('waiting for showPerfHud toggle');
+        return el;
+      });
       expect(btn).not.toBeNull();
       expect(btn?.getAttribute('aria-pressed')).toBe('false');
       expect(btn?.textContent).toBe('Off');
@@ -370,7 +390,11 @@ describe('options panel browser integration', () => {
       document.dispatchEvent(new CustomEvent(OPTIONS_PERF_HUD_EVENT, { detail }));
     try {
       root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
-      const graphics = root.querySelector('[data-opt-section="graphics"]');
+      const graphics = await vi.waitFor(() => {
+        const el = root.querySelector('[data-opt-section="graphics"]');
+        if (!el) throw new Error('waiting for graphics section');
+        return el;
+      });
       const firstRow = graphics?.querySelector('.aw-opt-row');
       expect(firstRow?.getAttribute('data-opt-row')).toBe('fps');
       expect(firstRow?.querySelector('.aw-opt-label')?.textContent).toBe(
@@ -439,7 +463,9 @@ describe('options panel browser integration', () => {
     );
     try {
       defaultRoot.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
-      expect(defaultRoot.querySelectorAll('[data-opt-quality]')).toHaveLength(2);
+      await vi.waitFor(() => {
+        expect(defaultRoot.querySelectorAll('[data-opt-quality]')).toHaveLength(2);
+      });
       // Same words as the lighter-graphics card and its note (#4829).
       const qualityRow = defaultRoot.querySelector<HTMLElement>('[data-opt-row="quality"]');
       expect(qualityRow?.querySelector('.aw-opt-label')?.textContent).toBe('Graphics quality');
@@ -482,7 +508,9 @@ describe('options panel browser integration', () => {
       ui.flush();
       root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
       const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
-      expect(dialog?.open).toBe(true);
+      await vi.waitFor(() => {
+        expect(dialog?.open).toBe(true);
+      });
       const btns = [...root.querySelectorAll<HTMLButtonElement>('button[data-quality-preset]')];
       expect(btns.map((b) => b.dataset.qualityPreset)).toEqual(['low', 'medium', 'high', 'ultra']);
       expect(btns.map((b) => b.textContent)).toEqual(['Low', 'Medium', 'High', 'Ultra']);
@@ -570,15 +598,17 @@ describe('options panel browser integration', () => {
     try {
       const trigger = root.querySelector<HTMLButtonElement>('.aw-opt-trigger');
       const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
+      expect(trigger).not.toBeNull();
+      expect(dialog).not.toBeNull();
+
+      trigger?.click();
+      await vi.waitFor(() => {
+        expect(dialog?.open).toBe(true);
+      });
       const closeBtn = dialog?.querySelector<HTMLButtonElement>(
         'button.aw-opt-btn[aria-label="Close Options & Settings"]',
       );
-      expect(trigger).not.toBeNull();
-      expect(dialog).not.toBeNull();
       expect(closeBtn).not.toBeNull();
-
-      trigger?.click();
-      expect(dialog?.open).toBe(true);
       expect(document.activeElement).toBe(closeBtn);
       expect(dialog && dialog.scrollWidth <= dialog.clientWidth).toBe(true);
 

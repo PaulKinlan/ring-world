@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TOOL_DOCK_CSS } from './panel.ts';
+import { TOOL_DOCK_CSS } from './css.ts';
 import {
   filterToolDockItems,
   MAX_TOOL_DOCK_ITEMS,
