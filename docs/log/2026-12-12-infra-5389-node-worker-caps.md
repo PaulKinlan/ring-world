@@ -23,4 +23,5 @@
 
 ## Verification
 
-- Pending off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) and full `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict`.
+- Off-GPU full check on `9bd598da7`: `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `88 s` (`0` cached, `80/80` Turbo tasks: `19/19` repo checks, `@arcward/collector` `54/54` `399/399` slowest `5.6 s` with `0` timeouts, `@arcward/testkit` `6/6` `39/39`, `@arcward/tool-models` `80/80` `515/515`, `@arcward/web` `363/363` `2217/2217`, `@arcward/render` `325/325` `2361/2361`, `@arcward/sim` `102 passed | 1 skipped (103)`, `@arcward/worldgen` `152 passed | 1 skipped (153)`).
+- Final full Chromium + Node verification (`TURBO_FORCE=true pnpm check --strict`): recorded on PR #5392 for the final HEAD commit.
