@@ -126,13 +126,19 @@ describe('arch telescope controls (?flags=arch-telescope)', () => {
     document.body.dispatchEvent(
       new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }),
     );
-    expect(h.c.zoom).toBeCloseTo(TELESCOPE_START_ZOOM * 1.25);
+    expect(h.c.zoom).toBeCloseTo(TELESCOPE_START_ZOOM * 1.5);
     expect(leaked).toBe(0);
     h.q<HTMLButtonElement>('[data-action="zoom-out"]')?.click();
     expect(h.c.zoom).toBeCloseTo(TELESCOPE_START_ZOOM);
-    for (let i = 0; i < 40; i++) h.c.zoomBy(1);
-    expect(h.c.zoom).toBe(200);
-    expect(h.q('.aw-arch-telescope-row span')?.textContent).toBe('200×');
+    // The deepest zoom is set by how far away the sighted ground is: far past the old 200×.
+    for (let i = 0; i < 60; i++) h.c.zoomBy(1);
+    const deepest = h.c.zoom;
+    expect(deepest).toBeGreaterThan(200);
+    h.c.zoomBy(1);
+    expect(h.c.zoom).toBe(deepest);
+    expect(h.q('.aw-arch-telescope-row span')?.textContent).toBe(
+      `${Math.round(deepest).toLocaleString('en-GB')}×`,
+    );
     // Lowered, the wheel is the page's again.
     h.c.raise(false);
     document.body.dispatchEvent(

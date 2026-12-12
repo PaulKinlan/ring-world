@@ -1,9 +1,9 @@
-// Dedicated off-main-thread Web Worker for `@arcward/worldgen` `telescopePatch` queries
-// (`?flags=arch-telescope`, #5147). Keeps cold-block 128×128 terrain & cloud patch
+// Dedicated off-main-thread Web Worker for `@arcward/worldgen` `telescopeView` queries
+// (`?flags=arch-telescope`, #5147). Keeps 256×256 (far) or 128×128 (close) terrain & cloud picture
 // generation completely off the browser UI thread with zero-copy ArrayBuffer transfers.
 import { absS, type RingPos, type RingSpec } from '@arcward/core';
 import { ringKey } from '@arcward/ringspec';
-import type { RingContext, TelescopePatch, TelescopePlace } from '@arcward/worldgen';
+import type { RingContext, TelescopePlace, TelescopeView } from '@arcward/worldgen';
 import { bootstrapSeededWorker } from '../integration/detmath-seed.ts';
 import type { TelescopeFeatureReading, TelescopeSighting } from './model.ts';
 
@@ -25,7 +25,7 @@ export type TelescopePatchWorkerResponse =
       readonly reqId: number;
       readonly ringKey: string;
       readonly patchKey: string;
-      readonly patch: TelescopePatch;
+      readonly patch: TelescopeView;
       readonly elapsedMs: number;
       /** Nearest landmark computed off-thread alongside the patch when available (#5193). */
       readonly feature?: TelescopeFeatureReading | null;
@@ -45,12 +45,12 @@ export interface TelescopePatchWorkerScope {
 
 export interface TelescopePatchWorkerDeps {
   readonly ringContext: (spec: RingSpec) => RingContext;
-  readonly telescopePatch: (
+  readonly telescopeView: (
     ctx: RingContext,
     centre: TelescopePlace,
     widthM: number,
     timeS: number,
-  ) => TelescopePatch;
+  ) => TelescopeView;
   readonly nearestFeature?: (
     spec: RingSpec,
     ctx: RingContext,
@@ -61,7 +61,7 @@ export interface TelescopePatchWorkerDeps {
   readonly ensureGeneratorForSpec?: (spec: RingSpec) => Promise<unknown>;
 }
 
-/** Collects standalone `ArrayBuffer`s backing a `TelescopePatch` for zero-copy `postMessage`. */
+/** Collects standalone `ArrayBuffer`s backing a `TelescopeView` for zero-copy `postMessage`. */
 export function collectPatchTransferBuffers(patch: {
   readonly heights: ArrayBufferView;
   readonly cover: ArrayBufferView;
@@ -130,7 +130,7 @@ export function attachTelescopePatchWorker(
     const t0 = nowMs();
     try {
       const widthM = typeof msg.widthM === 'number' && Number.isFinite(msg.widthM) ? msg.widthM : 1;
-      const data = deps.telescopePatch(
+      const data = deps.telescopeView(
         activeCtx,
         msg.centre,
         widthM,
@@ -249,11 +249,11 @@ if (isWorkerGlobal) {
       nearestTelescopeFeature,
       needsWorldGeneratorLoad,
       ringContext,
-      telescopePatch,
+      telescopeView,
     } = await import('./patch-worker-boot.ts');
     attachTelescopePatchWorker(self as unknown as TelescopePatchWorkerScope, {
       ringContext,
-      telescopePatch,
+      telescopeView,
       nearestFeature: nearestTelescopeFeature,
       needsWorldGeneratorLoad,
       ensureGeneratorForSpec,
