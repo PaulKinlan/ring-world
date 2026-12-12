@@ -2492,19 +2492,32 @@ export function resolveAuroraChoirMode(input: {
   return 'polar-curtain';
 }
 
+/**
+ * Resolves total alternating strips (`bandPairs * 2`) for an O'Neill Option B cylinder
+ * (`ends === 'caps'`), treating omitted `bands` on `oneill-banded-v1` (which `generate.ts`
+ * omits at default) as `6` (3 land + 3 window) and odd `bands >= 2` as `bands * 2` total strips.
+ */
+function resolveOptionBStripCount(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands === undefined && spec.generator === 'oneill-banded-v1' ? 6 : spec.bands;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  return n % 2 === 0 ? n : n * 2;
+}
+
 function isPoseInOptionBSkylightWindow(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
   pos: RingPos | null | undefined,
 ): boolean {
   if (!spec || !pos) return false;
-  if (isPoseInOptionBWindow(spec, pos)) return true;
-  if (spec.ends === 'caps' && spec.bands === undefined && spec.generator === 'oneill-banded-v1') {
-    return isPoseInOptionBWindow(
-      { ends: 'caps', bands: 6, circumferenceM: spec.circumferenceM },
-      pos,
-    );
-  }
-  return false;
+  const stripCount = resolveOptionBStripCount(spec);
+  if (stripCount < 2) return false;
+  return isPoseInOptionBWindow(
+    { ends: 'caps', bands: stripCount, circumferenceM: spec.circumferenceM },
+    pos,
+  );
 }
 
 /**
@@ -3260,17 +3273,19 @@ export function classifyTraversalMode(
  * or `metal` for O'Neill Option B cylinder mullions/window decks) from live `RingSpec` and pose.
  */
 export function resolveTraversalSurfaceForPose(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'oceanFraction'> | null | undefined,
+  spec:
+    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'oceanFraction' | 'generator'>
+    | null
+    | undefined,
   pos: RingPos,
   groundH: number,
   aglM: number,
 ): TraversalSurface {
   // O'Neill Option B banded cylinders: mullion borders & window strips ring as structural metal.
+  const stripCount = resolveOptionBStripCount(spec);
   if (
-    spec?.ends === 'caps' &&
-    typeof spec.bands === 'number' &&
-    Number.isFinite(spec.bands) &&
-    spec.bands >= 2 &&
+    stripCount >= 2 &&
+    spec &&
     typeof spec.circumferenceM === 'number' &&
     Number.isFinite(spec.circumferenceM) &&
     spec.circumferenceM > 0
@@ -3278,9 +3293,9 @@ export function resolveTraversalSurfaceForPose(
     const circ = spec.circumferenceM;
     const rawS = absS(pos);
     const wrappedS = ((rawS % circ) + circ) % circ;
-    const stripPos = (wrappedS / circ) * spec.bands;
-    const stripIndex = Math.floor(stripPos);
-    const fracInStrip = stripPos - stripIndex;
+    const stripPos = (wrappedS / circ) * stripCount;
+    const stripIndex = Math.floor(stripPos) % stripCount;
+    const fracInStrip = stripPos - Math.floor(stripPos);
     if (stripIndex % 2 === 1 || fracInStrip < 0.025 || fracInStrip > 0.975) {
       return 'metal';
     }

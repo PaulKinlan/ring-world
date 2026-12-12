@@ -129,6 +129,39 @@ function settle(clock: RingClock): void {
 }
 
 /**
+ * True when `prev` and `next` share the same ring identity and timing geometry for real-clock
+ * anchoring. A same-seed class swap or lighting/geometry change alters `circumferenceM`,
+ * `widthM`, `spinMps`, `dayLengthS`, or `ringOffsetS` and returns `false` so real time
+ * re-anchors; only an identical (or structured-cloned) ring re-sent returns `true`.
+ */
+export function isSameRingForClock(
+  prev:
+    | (Pick<RingSpec, 'seed' | 'circumferenceM' | 'widthM' | 'spinMps' | 'light'> & {
+        readonly ringClass?: RingSpec['ringClass'];
+      })
+    | null
+    | undefined,
+  next:
+    | (Pick<RingSpec, 'seed' | 'circumferenceM' | 'widthM' | 'spinMps' | 'light'> & {
+        readonly ringClass?: RingSpec['ringClass'];
+      })
+    | null
+    | undefined,
+): boolean {
+  if (!prev || !next) return false;
+  if (prev === next) return true;
+  return (
+    prev.seed === next.seed &&
+    prev.ringClass === next.ringClass &&
+    prev.circumferenceM === next.circumferenceM &&
+    prev.widthM === next.widthM &&
+    prev.spinMps === next.spinMps &&
+    safeDayS(prev) === safeDayS(next) &&
+    ringOffsetS(prev) === ringOffsetS(next)
+  );
+}
+
+/**
  * Put the clock in `real` mode for this ring at the real moment `nowMs`. Any preview is
  * dropped: the clock shows now, at scale 1.
  */
