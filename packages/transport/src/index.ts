@@ -1,6 +1,20 @@
 // @arcward/transport: Typed ports, request/response, the job pool, and shared-memory snapshots with a copy fallback.
 // Public entry point. Other packages may import only from here.
 export {
+  type ControlPlanePort,
+  type DatagramPlane,
+  probeTransportCapabilities,
+  type RuntimeTransportCapabilities,
+  type TransportAdapter,
+  type TransportAdapterFactory,
+  type TransportCapabilities,
+  type TransportConnectionState,
+  type TransportConnectOptions,
+  type TransportEndpoint,
+  type TransportKind,
+  type WebRtcSignalEnvelope,
+} from './adapter.ts';
+export {
   Channel,
   type ChannelOptions,
   REPLY_TYPE,
@@ -72,6 +86,13 @@ export {
   SnapshotWriter,
   type SnapshotWriterOptions,
 } from './snapshot.ts';
+export {
+  createWebSocketDoAdapter,
+  DEFAULT_DO_CONGESTION_BYTES,
+  DEFAULT_DO_DATAGRAM_QUEUE_MAX,
+  type WebSocketDoAdapterOptions,
+  type WebSocketFactory,
+} from './ws-do-adapter.ts';
 export {
   DEFAULT_WS_MAX_MESSAGE_BYTES,
   DEFAULT_WS_MAX_QUEUED,
