@@ -198,9 +198,20 @@ export function formatLedgerDiffMarkdown(
   entries: readonly PerfLedgerEntry[],
   regressions: readonly LedgerRegression[],
 ): string {
-  const cur = entries.at(-1);
-  const prev = entries.at(-2);
-  const header = `### Perf Ledger Diff (${prev?.commit ?? 'none'} -> ${cur?.commit ?? 'none'})`;
+  const hardware = entries.filter((e) => !e.isSoftwareAdapter);
+  const cur = hardware.at(-1);
+  let prev = hardware.at(-2);
+  if (cur) {
+    for (let i = hardware.length - 2; i >= 0; i--) {
+      if (hardware[i]?.hostClass === cur.hostClass) {
+        prev = hardware[i];
+        break;
+      }
+    }
+  }
+  const baselineCommit = regressions[0]?.baselineCommit ?? prev?.commit ?? 'none';
+  const currentCommit = regressions[0]?.currentCommit ?? cur?.commit ?? 'none';
+  const header = `### Perf Ledger Diff (${baselineCommit} -> ${currentCommit})`;
   if (regressions.length === 0) {
     return `${header}\n\nPASS: no regressions above threshold.`;
   }

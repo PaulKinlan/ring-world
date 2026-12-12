@@ -122,6 +122,20 @@ describe('perf commit ledger (#5449)', () => {
     expect(md).toContain('good-1');
     expect(md).toContain('bad-2');
     expect(md).toContain('gpu.terrain.p95');
+
+    const withInterleavedSw = [
+      base,
+      makeEntry({ commit: 'other-host', hostClass: 'linux-rtx', adapter: 'RTX 4090' }),
+      makeEntry({
+        commit: 'sw-mid',
+        adapter: 'SwiftShader',
+        isSoftwareAdapter: true,
+      }),
+      cur,
+    ];
+    expect(
+      formatLedgerDiffMarkdown(withInterleavedSw, detectLedgerRegressions(withInterleavedSw)),
+    ).toContain('(good-1 -> bad-2)');
   });
 
   it('discovers exact (goodCommit, badCommit) bisect window across multi-commit history', () => {

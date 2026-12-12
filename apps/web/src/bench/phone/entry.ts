@@ -3,6 +3,7 @@
 // 30 s scripted walk, shows the frame times and sends them as a `bench.phone` event.
 //   ?address=/r/...  another place to start (a ring link with ?phone-report=1 lands here)
 //   ?benchDuration=s a shorter run, for tests and quick looks
+import { resolveWebBuildInfo } from '../../build-info.ts';
 import { startSkeleton } from '../../skeleton/wire.ts';
 import { acquirePhoneLocks } from './locks.ts';
 import { attachPhoneProbe } from './run.ts';
@@ -63,7 +64,11 @@ const start = async (): Promise<void> => {
   }
   if (outcome.ok) {
     view.showReport(outcome.report, app.hub.telemetry, again);
-    void submitPhonePerfRun(outcome.report, { telemetryAllowed: app.hub.telemetry }).then((res) => {
+    const buildInfo = resolveWebBuildInfo();
+    void submitPhonePerfRun(outcome.report, {
+      telemetryAllowed: app.hub.telemetry,
+      build: buildInfo.commit || buildInfo.buildId,
+    }).then((res) => {
       if (res.ok) {
         view.setUploadStatus('Uploaded to /_/perf-run');
       } else if (res.skippedReason === 'telemetry-off') {
