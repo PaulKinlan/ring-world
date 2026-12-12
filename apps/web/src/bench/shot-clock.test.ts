@@ -5,7 +5,7 @@ import { buildRing, timeForT } from '../world.ts';
 import { freezeBenchShotClock, resolveBenchShotTargetTimeS } from './shot-clock.ts';
 
 describe('bench shot clock freeze (#5410)', () => {
-  const { spec } = buildRing('amber-hollow', { class: 'tuned' });
+  const { spec } = buildRing('amber-hollow', { ringClass: 'tuned' });
   const spawnPos = { ts0: 12, s: 45, u: 0, h: 10 };
 
   it('sends setTimeScale: 0 before pinning setTime to the exact requested ?t= timestamp', () => {
