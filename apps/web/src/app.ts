@@ -341,6 +341,40 @@ function show(el: HTMLElement | null | undefined, text: string, kind: 'error' | 
   }
 }
 
+/** Displays a lost-GPU notice with a one-click reload control while keeping `el.textContent` compatible (#5315). */
+function showDeviceLost(
+  el: HTMLElement | null | undefined,
+  doc: Document | undefined,
+  reason: string,
+  reload?: (() => void) | null,
+): void {
+  show(el, `The renderer stopped: ${reason}`, 'error');
+  if (!el || !doc || typeof el.append !== 'function' || typeof doc.createElement !== 'function') {
+    return;
+  }
+  try {
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.dataset.action = 'reload-recover';
+    btn.textContent = 'Reload to recover';
+    btn.style.marginLeft = '0.75rem';
+    btn.style.padding = '0.25rem 0.65rem';
+    btn.style.borderRadius = '4px';
+    btn.style.border = '1px solid currentColor';
+    btn.style.background = 'transparent';
+    btn.style.color = 'inherit';
+    btn.style.font = 'inherit';
+    btn.style.cursor = 'pointer';
+    btn.addEventListener('click', () => {
+      if (typeof reload === 'function') reload();
+      else if (reload !== null) globalThis.location?.reload();
+    });
+    el.append(' ', btn);
+  } catch {
+    // Ignore DOM errors on minimal or detached message elements.
+  }
+}
+
 function safeReplaceState(
   hist: Pick<History, 'replaceState' | 'state'> | null | undefined,
   url: string,
@@ -934,6 +968,11 @@ export function startApp(opts: AppOptions): App {
         if (stopped) return;
         const category = classifyRenderFatal(m.reason);
         obs.event('render.fatal', { reason: m.reason, category });
+        const doc = opts.message?.ownerDocument ?? globalThis.document;
+        if (category === 'device-lost') {
+          showDeviceLost(opts.message, doc, m.reason, opts.reload);
+          return;
+        }
         if (!needsGpuHelp(category)) {
           show(opts.message, `The renderer stopped: ${m.reason}`, 'error');
           return;
@@ -941,7 +980,6 @@ export function startApp(opts: AppOptions): App {
         // No adapter or no device (#4834): a calm note at once, then the troubleshooting
         // panel in its place. If the panel cannot load, the note stays.
         show(opts.message, GPU_HELP_NOTE, 'warning');
-        const doc = opts.message?.ownerDocument ?? globalThis.document;
         const userAgent = globalThis.navigator?.userAgent ?? '';
         void import('./gpu-help/panel.ts').then(
           ({ showGpuHelpPanel }) => {

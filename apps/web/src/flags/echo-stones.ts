@@ -31,6 +31,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: ECHO_STONES_FLAG,
+  defaults: { group: 'world-objects', order: 2 },
   task: 'audio-echo-stones',
   hub: {
     label: 'Echo Stones',
