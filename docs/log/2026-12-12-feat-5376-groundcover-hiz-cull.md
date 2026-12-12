@@ -21,9 +21,14 @@
 
 ## Verification
 
+- **Apple Metal 3 Hardware WebGPU (`src/groundcover/hiz-cull.browser.test.ts`, `1/1` pass in `421 ms`, `0` validation errors):**
+  - `baseline (Hi-Z OFF) = 2881` clumps
+  - `clearSky (Hi-Z ON, 0.0 depth) = 2881` clumps (`0` false culls, `100.0%` baseline parity)
+  - `halfRidge (Hi-Z ON, right-half 4 m wall) = 1440` clumps (`-50.0%`, unoccluded half intact)
+  - `fullRidge (Hi-Z ON, full-screen 4 m wall) = 0` clumps (`-100.0%` occluded clumps eliminated)
 - `pnpm exec biome check packages/render/src/groundcover/`: **PASS** (`18` files).
 - `pnpm --filter @arcward/render exec tsc --noEmit`: **PASS** (`0` errors).
 - `node --experimental-strip-types tools/check/src/cli.ts`: **PASS** (`21/21` repo checks).
 - `pnpm --filter @arcward/render exec vitest run --project node src/groundcover/`: **PASS** (`6/6` files, `41/41` tests).
-- `TURBO_FORCE=true pnpm check --strict --browser=none`: pending run on synced commit before Draft PR.
-- Real Metal 3 GPU check (`src/groundcover/hiz-cull.browser.test.ts` + full strict `pnpm check`): queued behind `[chromium-slot]`.
+- `TURBO_FORCE=true pnpm check --strict --browser=none` (`3efe5654b`): `pnpm check passed on 3efe5654b in 41 s`.
+- Full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`: run on final commit synced with `origin/main`.
