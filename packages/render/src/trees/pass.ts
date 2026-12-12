@@ -79,6 +79,7 @@ import {
 
 export { advanceSmoothedAglM, isTreePosInOneillWindow, TREE_HDR_CAP, treeOneillBandPairCount };
 
+import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import {
   MAX_TREE_VARIANTS,
   TREE_VERTEX_STRIDE_BYTES,
@@ -110,7 +111,6 @@ import {
   type TreeResidencyConfig,
   treeOneillBandPairCount,
 } from './residency.ts';
-import { SEASON_LOOK_TREES_MIRROR_WGSL } from './season-mirror.ts';
 import { TreeShadowCaster, type TreeShadowSources } from './shadow-caster.ts';
 import treesWgsl from './trees.wgsl?raw';
 
@@ -605,7 +605,7 @@ export function buildTreeMeshShaderWgsl(useF16 = false): string {
   return composeWgsl(
     useF16 ? TREE_F16_ALIASES_WGSL : TREE_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
-    SEASON_LOOK_TREES_MIRROR_WGSL,
+    SEASON_LOOK_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(TREE_AMBIENT_BIND_GROUP),
@@ -659,7 +659,7 @@ export function buildTreeImpostorShaderWgsl(useF16 = false): string {
   return composeWgsl(
     useF16 ? TREE_F16_ALIASES_WGSL : TREE_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
-    SEASON_LOOK_TREES_MIRROR_WGSL,
+    SEASON_LOOK_WGSL,
     CYLINDER_MATH_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(TREE_AMBIENT_BIND_GROUP),
@@ -1058,9 +1058,8 @@ export class TreePass implements RenderPass {
     _quality: Quality,
     inputs: UniformInputs,
   ): void {
-    const sl = (inputs as { season?: Readonly<SeasonLook> }).season;
-    if (sl !== undefined) {
-      sanitizeSeasonLook(sl, this.#seasonLook);
+    if (inputs.season !== undefined) {
+      sanitizeSeasonLook(inputs.season, this.#seasonLook);
     }
   }
 
