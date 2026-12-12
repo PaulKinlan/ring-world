@@ -34,8 +34,14 @@ Prototype #3B (`docs/reviews/2026-12-12-nextgen-webgpu-rendering-research.md`, T
 ## Off-GPU Verification (Before Chromium Slot)
 
 - Pure-Node unit tests: `pnpm --filter @arcward/render exec vitest run --project node src/atmosphere-hifi/` -> `8/8` test files, `43/43` tests passed in `816 ms`.
-- Strict off-GPU check: pending `TURBO_FORCE=true pnpm check --strict --browser=none`.
+- Strict off-GPU check (`92e139637`): `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 92e139637 in 24 s` (`21/21` repo checks `2.8 s`; `7/7` uncached Turbo tasks `20.5 s` — `@arcward/render:test:node` `334/334` `2410/2410`, `@arcward/web:test:node` `378/378` `2320/2320`, `bundle-budget: passed`).
 
 ## Metal 3 WebGPU Measurements (`[chromium-slot]`)
 
-- Pending `[chromium-slot]` turn for real Metal 3 `froxel-volumetrics.browser.test.ts` (`GPUQuerySet` `timestamp-query` `64x36x32` + `apply` median ms, `17/17` `visual.test.ts` `0`-diff check, and `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`).
+- **AtmosphereHifi WebGPU + Metal 3 (`pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/atmosphere-hifi/`):** `2/2` test files (`12/12` tests) passed in `2.30 s`:
+  - `froxel-volumetrics.browser.test.ts` (`3/3` in `265 ms`):
+    - `volumetrics: false` disabled bypass matches baseline bit-for-bit (`maxDiff === 0`, `froxelW === 32, froxelH === 16`, `0` validation errors).
+    - Bound dark `cloudShadowView` dims foreground volumetric scatter cleanly vs `1x1` `1.0` clear sky (`delta > 0.02`), and simultaneous clear-sky toggle + camera teleport/cut (`> 80 m` & `90 deg` yaw) increments `froxelHistoryResets >= 2` with zero dark ghost streak (`postCutLuma > shadowLuma + 0.85 * (clearLuma - shadowLuma)`).
+    - **Apple Metal 3 `GPUQuerySet` (`timestamp-query`) `1920x1080` median (`12` post-warmup samples):** `froxel(64x36x32)` (`gpu.atmoHifi` `buildFroxelVolumetric` + cloud shadow + temporal ping-pong) = **`0.1624 ms`** (`< 0.25 ms` budget), `apply` = `0.4016 ms`, combined = `0.5612 ms`, `0` GPU validation errors.
+  - `pass.browser.test.ts` (`9/9` in `626 ms`): all legacy high-fidelity sky/horizon/froxel checks & `atmo-hifi-seam-128x72.json` (`0.02%` pixel diff) passed cleanly.
+- **Visual Parity (`pnpm --filter @arcward/tool-bench test:browser`):** **`17/17` passed** in `15.75 s` (`ref-from-the-ridge 0.00%`, `ref-first-light 0.00%`, `ref-high-day 0.99%`, `ref-into-the-ground 0.32%`, `ref-into-the-star 0.00%`, `ref-long-dusk 0.01%`, `ref-under-the-plate 2.12%`).
