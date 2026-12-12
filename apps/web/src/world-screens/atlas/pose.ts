@@ -1,8 +1,7 @@
 // Pure camera-relative tablet pose and pointer ray projection in Arcward's `(s, u, h)` local frame
-// (yaw=0 -> +s, yaw=+pi/2 -> +u, pitch>0 -> +h, matching `packages/render/src/frame/camera.ts` and
-// `WorldScreenInput.pose` from `#4898`).
+// (yaw=0 -> +s, yaw=+pi/2 -> +u, pitch>0 -> +h, matching `@arcward/render` `WorldScreenPose`).
 import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
-import type { WorldScreenPose, WorldScreenRay } from './pass-mirror.ts';
+import type { WorldScreenPose, WorldScreenRay } from '@arcward/render';
 
 export const ATLAS_TABLET_WIDTH_M = 0.42;
 export const ATLAS_TABLET_HEIGHT_M = 0.315;
@@ -38,7 +37,7 @@ export function smoothstep01(t: number): number {
 
 /**
  * Computes orthonormal camera basis vectors in local tangent `(s, u, h)` coordinates.
- * Matches `camera.ts`: yaw 0 faces `+s`, yaw +pi/2 faces `+u`, positive pitch looks toward `+h`.
+ * Yaw 0 faces `+s`, yaw +pi/2 faces `+u`, positive pitch looks toward `+h`.
  */
 export function basisFromCameraLook(look: readonly [number, number]): CameraBasis {
   const yaw = Number.isFinite(look[0]) ? look[0] : 0;
@@ -103,8 +102,8 @@ export function computeAtlasTabletPose(
 }
 
 /**
- * Casts a pointer ray originating at `viewPos` along the clicked screen pixel in local `(s, u, h)`
- * direction, matching `#4898` `WorldScreenRay` (`{ origin: RingPos, dir: [ds, du, dh] }`).
+ * Casts a pointer ray originating at `origin` along the clicked canvas pixel in local `(s, u, h)`
+ * direction, matching `@arcward/render` `WorldScreenRay` (`{ origin: RingPos, dir: [ds, du, dh] }`).
  */
 export function buildScreenRay(
   clientX: number,

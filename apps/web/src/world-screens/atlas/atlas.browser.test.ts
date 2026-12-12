@@ -1,14 +1,15 @@
-// Browser DOM & focus tests first for `web-world-screen-atlas` (#4899, design 44).
+// Browser DOM & focus tests for `web-world-screen-atlas` (#4899, design 44).
 // Verifies: unsupported platform opens real `ring-atlas` panel as today & restores focus on lowering;
-// supported HTML-in-canvas path reuses the exact live element without copying, animates pose, and
-// forwards ray pointer hits + restores DOM on `stop()`.
+// supported HTML-in-canvas path reuses the exact live element without copying, animates pose, streams
+// captures over renderPort, forwards `@arcward/render` ray hits, and restores DOM on `stop()`.
+import type { WorldScreenRay } from '@arcward/render';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../../app.ts';
 import { attachRingAtlas, type RingAtlasController } from '../../ring-atlas/boot.ts';
 import { attachWorldScreens, type WorldScreensBootHandle } from '../boot.ts';
+import type { WorldScreensPortPayload } from '../render-bridge.ts';
 import { createWorldScreenAtlasController, type WorldScreenAtlasController } from './model.ts';
-import { createLocalWorldScreensPassMirror } from './pass-mirror.ts';
 import { ATLAS_RAISE_DURATION_MS } from './pose.ts';
 
 const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
@@ -147,7 +148,6 @@ describe('web-world-screen-atlas browser integration (#4899)', () => {
     canvas.focus();
     expect(document.activeElement).toBe(canvas);
 
-    // Pressing Alt+Shift+Z opens the real atlas panel exactly as today.
     window.dispatchEvent(
       new KeyboardEvent('keydown', { code: 'KeyZ', altKey: true, shiftKey: true, bubbles: true }),
     );
@@ -155,7 +155,6 @@ describe('web-world-screen-atlas browser integration (#4899)', () => {
     expect(dialog?.open || dialog?.hasAttribute('open')).toBe(true);
     expect(document.querySelectorAll('dialog.aw-atlas-dialog')).toHaveLength(1);
 
-    // Focus moves inside the opened atlas dialog, then lowering returns focus to the game canvas.
     const closeBtn = dialog?.querySelector<HTMLButtonElement>('.aw-atlas-btn');
     closeBtn?.focus();
     expect(document.activeElement).toBe(closeBtn);
@@ -165,7 +164,7 @@ describe('web-world-screen-atlas browser integration (#4899)', () => {
     expect(document.activeElement).toBe(canvas);
   });
 
-  it('with HTML-in-canvas support reuses the exact live atlas element, animates raise/lower pose, forwards ray clicks, and restores DOM on stop()', () => {
+  it('with HTML-in-canvas support reuses the exact live atlas element, streams frames over renderPort, forwards ray clicks, and restores DOM on stop()', () => {
     const canvas = mountCanvas();
     const restoreGpu = makeMockSupportedCanvas(canvas);
     const app = createTestApp();
@@ -176,14 +175,19 @@ describe('web-world-screen-atlas browser integration (#4899)', () => {
     const originalParent = liveDialog.parentNode;
 
     let nowMs = 100;
-    const pass = createLocalWorldScreensPassMirror(spec);
+    const portMessages: WorldScreensPortPayload[] = [];
+    const fakePort = {
+      postMessage: (msg: WorldScreensPortPayload) => {
+        portMessages.push(msg);
+      },
+    } as unknown as MessagePort;
 
     try {
       directCtrl = createWorldScreenAtlasController({
         doc: document,
         canvas,
+        renderPort: fakePort,
         atlasElement: liveDialog,
-        pass,
         getView: () => ({
           spec,
           pos: { ts0: 0, s: 120, u: 0, h: 12 },
@@ -197,20 +201,26 @@ describe('web-world-screen-atlas browser integration (#4899)', () => {
       expect(directCtrl.screen.supported).toBe(true);
       expect(document.querySelectorAll('dialog.aw-atlas-dialog')).toHaveLength(1);
       expect(liveDialog.parentElement?.parentElement).toBe(canvas);
-      expect(pass.screens).toHaveLength(0);
 
       directCtrl.raise();
       expect(directCtrl.isRaised()).toBe(true);
       expect(liveDialog.hasAttribute('open')).toBe(true);
       expect(liveDialog.hasAttribute('data-aw-world-screen-inline')).toBe(true);
+      expect(portMessages.some((m) => m.type === 'uploadFrame')).toBe(true);
 
       nowMs += ATLAS_RAISE_DURATION_MS + 5;
       directCtrl.tick(nowMs);
       expect(directCtrl.getRaiseProgress()).toBe(1);
-      expect(pass.screens).toHaveLength(1);
+      expect(portMessages.some((m) => m.type === 'setScreens' && m.screens.length === 1)).toBe(
+        true,
+      );
 
       const hit = directCtrl.handleCanvasPointer(400, 355, 'click');
       expect(hit?.id).toBe('atlas');
+
+      // Forward ray-miss safely without throwing.
+      const miss = directCtrl.handleCanvasPointer(10, 10, 'move');
+      expect(miss).toBeNull();
 
       canvas.tabIndex = 0;
       canvas.focus();
@@ -221,14 +231,20 @@ describe('web-world-screen-atlas browser integration (#4899)', () => {
       nowMs += ATLAS_RAISE_DURATION_MS + 5;
       directCtrl.tick(nowMs);
       expect(directCtrl.isRaised()).toBe(false);
-      expect(pass.screens).toHaveLength(0);
+      expect(portMessages.some((m) => m.type === 'setScreens' && m.screens.length === 0)).toBe(
+        true,
+      );
       expect(document.activeElement).toBe(canvas);
 
       directCtrl.stop();
       directCtrl = undefined;
       expect(liveDialog.parentNode).toBe(originalParent);
+      expect(portMessages.some((m) => m.type === 'clear')).toBe(true);
     } finally {
       restoreGpu();
     }
   });
 });
+
+// Keep type import used for signature parity checks cleanly.
+export type _RayCheck = WorldScreenRay;

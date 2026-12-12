@@ -1,8 +1,17 @@
 // Controller for `web-world-screen-atlas` (#4899, design 44: Screens in the world):
-// Reuses the live `apps/web/src/ring-atlas` HTML element without copying, raises/lowers a
-// camera-relative tablet pose into `WorldScreensPass`, forwards ray hits to `screen.pointerAt`,
-// preserves the existing atlas panel on unsupported platforms, and restores focus on lowering.
-import type { RingPos, RingSpec } from '@arcward/core';
+// Reuses the live `apps/web/src/ring-atlas` HTML element without copying, poses a hand-held tablet
+// relative to the camera using `@arcward/render` (`WorldScreenInput`, `hitWorldScreen`), streams
+// frames to the Render Worker over `renderPort`, preserves native atlas opening when unsupported,
+// and returns focus cleanly to the game on lowering.
+import type { RingKey, RingPos, RingSpec } from '@arcward/core';
+import {
+  hitWorldScreen,
+  type WorldScreenHit,
+  type WorldScreenInput,
+  type WorldScreenPose,
+  type WorldScreenRay,
+} from '@arcward/render';
+import { ringKey } from '@arcward/ringspec';
 import {
   createWorldScreen,
   type WorldScreenHandle,
@@ -10,12 +19,7 @@ import {
   type WorldScreenPointerOptions,
   type WorldScreenRoute,
 } from '@arcward/ui';
-import {
-  createLocalWorldScreensPassMirror,
-  type WorldScreenHit,
-  type WorldScreenPose,
-  type WorldScreensPassLike,
-} from './pass-mirror.ts';
+import type { WorldScreenBridgeDesc, WorldScreensPortPayload } from '../render-bridge.ts';
 import {
   ATLAS_RAISE_DURATION_MS,
   ATLAS_TABLET_HEIGHT_M,
@@ -28,18 +32,28 @@ import {
 const INLINE_ATTR = 'data-aw-world-screen-inline';
 
 export interface AtlasViewState {
-  readonly spec: Pick<RingSpec, 'circumferenceM'>;
+  readonly spec: RingSpec;
   readonly pos: RingPos;
   readonly look: readonly [number, number];
   readonly fovDeg?: number;
 }
 
+export interface WorldScreensPassTarget {
+  setScreens(screens: readonly WorldScreenBridgeDesc[]): void;
+  hitScreen(ray: WorldScreenRay, maxDistanceM?: number): WorldScreenHit | null;
+}
+
 export interface WorldScreenAtlasOptions {
   readonly doc: Document;
+  /** Visible game `<canvas>` for pointer bounds and focus restoration on lowering. */
   readonly canvas?: HTMLCanvasElement | null;
+  /** Dedicated drawable host `<canvas>` when separate from `canvas` (Route 3 worker bridge). */
+  readonly surfaceCanvas?: HTMLCanvasElement | null;
+  /** Render worker port for streaming `ElementImage` frames and poses. */
+  readonly renderPort?: MessagePort | null;
   /** Live atlas element to reuse (defaults to `dialog.aw-atlas-dialog` in `doc`). */
   readonly atlasElement?: HTMLElement | null;
-  readonly pass?: WorldScreensPassLike;
+  readonly pass?: WorldScreensPassTarget;
   readonly getView: () => AtlasViewState;
   readonly exitPointerLock?: () => void;
   readonly prefersReducedMotion?: boolean;
@@ -127,7 +141,7 @@ export function findLiveAtlasElement(doc: Document): HTMLElement | null {
 export function createWorldScreenAtlasController(
   options: WorldScreenAtlasOptions,
 ): WorldScreenAtlasController {
-  const { doc, getView } = options;
+  const { doc, getView, renderPort } = options;
   const atlasEl = options.atlasElement ?? findLiveAtlasElement(doc);
   if (!atlasEl) {
     throw new Error('world-screen-atlas: live ring-atlas element not found');
@@ -140,8 +154,24 @@ export function createWorldScreenAtlasController(
       : ((doc.querySelector?.('canvas[content="drawable"], canvas[layoutsubtree]') ??
           doc.querySelector?.('canvas') ??
           null) as HTMLCanvasElement | null);
+  const surfaceCanvas = options.surfaceCanvas !== undefined ? options.surfaceCanvas : canvas;
 
-  const pass = options.pass ?? createLocalWorldScreensPassMirror(getView().spec);
+  let activeDescs: readonly WorldScreenBridgeDesc[] = [];
+  const pass: WorldScreensPassTarget = options.pass ?? {
+    setScreens(screens) {
+      activeDescs = screens;
+    },
+    hitScreen(ray, maxDistanceM) {
+      const inputs: WorldScreenInput[] = activeDescs.map((d) => ({
+        id: d.id,
+        pose: d.pose,
+        sizeM: d.sizeM,
+        texture: null as unknown as GPUTexture,
+        version: d.version,
+      }));
+      return hitWorldScreen(getView().spec, ray, inputs, maxDistanceM);
+    },
+  };
 
   const originalParent = atlasEl.parentNode;
   const originalNextSibling = atlasEl.nextSibling;
@@ -157,6 +187,17 @@ export function createWorldScreenAtlasController(
   let lastPose: WorldScreenPose | null = null;
   let syncGuard = false;
   let previousFocusEl: HTMLElement | null = null;
+  let lastRingKey: RingKey = ringKey(getView().spec);
+
+  const postPort = (msg: WorldScreensPortPayload, transfer?: Transferable[]): void => {
+    if (!renderPort) return;
+    try {
+      if (transfer && transfer.length > 0) renderPort.postMessage(msg, transfer);
+      else renderPort.postMessage(msg);
+    } catch {
+      // Ignore closed/stub MessagePort errors cleanly.
+    }
+  };
 
   const isReducedMotion = (): boolean => {
     if (typeof options.prefersReducedMotion === 'boolean') return options.prefersReducedMotion;
@@ -167,7 +208,6 @@ export function createWorldScreenAtlasController(
     }
   };
 
-  // Capture focus target before opening so lowering cleanly returns focus to the game.
   const capturePreOpenFocus = (): void => {
     const active = doc.activeElement as HTMLElement | null;
     if (
@@ -214,15 +254,13 @@ export function createWorldScreenAtlasController(
     }
   };
 
-  // Create `WorldScreenHandle` with `autoOpenPanel: false` so unsupported platforms keep
-  // `ring-atlas`'s native `<dialog.aw-atlas-dialog>` opening intact in place.
   const screen = createWorldScreen({
     element: atlasEl,
     id: 'atlas',
     title: 'Arcward World Atlas',
     widthPx: 512,
     heightPx: 384,
-    canvas,
+    canvas: surfaceCanvas,
     autoOpenPanel: false,
     prefersReducedMotion: options.prefersReducedMotion,
     forcedUnsupported: options.forcedUnsupported,
@@ -232,29 +270,42 @@ export function createWorldScreenAtlasController(
     atlasEl.setAttribute(INLINE_ATTR, 'true');
   }
 
+  // Forward freshly captured HTML-in-canvas frames directly inside `'paint'` callbacks.
+  const offSourceUpdate = screen.textureSource?.onUpdate(() => {
+    if (stopped || !renderPort || !screen.textureSource) return;
+    const frame = screen.textureSource.captureFrame();
+    if (!frame) return;
+    lastRingKey = ringKey(getView().spec);
+    postPort({ type: 'uploadFrame', ringKey: lastRingKey, frame }, [...frame.transferables]);
+  });
+
   const syncPass = (tProgress: number): void => {
-    if (!screen.supported) {
+    const currentRk = ringKey(getView().spec);
+    lastRingKey = currentRk;
+    if (!screen.supported || tProgress <= 0) {
       lastPose = null;
       pass.setScreens([]);
-      return;
-    }
-    if (tProgress <= 0) {
-      lastPose = null;
-      pass.setScreens([]);
+      postPort({ type: 'setScreens', ringKey: currentRk, screens: [] });
       return;
     }
     const view = getView();
-    const pose = computeAtlasTabletPose(view.spec, view.pos, view.look, tProgress);
+    const computed = computeAtlasTabletPose(view.spec, view.pos, view.look, tProgress);
+    const pose: WorldScreenPose = {
+      pos: computed.pos,
+      yawRad: computed.yawRad,
+      pitchRad: computed.pitchRad,
+    };
     lastPose = pose;
-    pass.setScreens([
+    const screens: readonly WorldScreenBridgeDesc[] = [
       {
         id: 'atlas',
-        pose: { pos: pose.pos, yawRad: pose.yawRad, pitchRad: pose.pitchRad },
+        pose,
         sizeM: [ATLAS_TABLET_WIDTH_M, ATLAS_TABLET_HEIGHT_M],
-        texture: screen.textureSource,
         version: screen.textureSource?.version,
       },
-    ]);
+    ];
+    pass.setScreens(screens);
+    postPort({ type: 'setScreens', ringKey: currentRk, screens });
   };
 
   const openAtlasDom = (): void => {
@@ -401,8 +452,6 @@ export function createWorldScreenAtlasController(
 
   const toggle = (): boolean => (targetRaised ? !lower() : raise());
 
-  // Observe `ring-atlas` opening/closing the shared `<dialog.aw-atlas-dialog>` natively
-  // (e.g. via `Alt+Shift+Z` or clicking `[data-panel="ring-atlas"]`).
   const onDialogClose = (): void => {
     if (stopped || syncGuard) return;
     targetRaised = false;
@@ -425,7 +474,6 @@ export function createWorldScreenAtlasController(
       const opened = isElementOpen(atlasEl);
       if (opened && !targetRaised) {
         if (screen.supported && isModalDialog(atlasEl)) {
-          // Convert modal dialog opening cleanly into inline drawable surface rendering.
           syncGuard = true;
           try {
             atlasEl.close();
@@ -492,17 +540,18 @@ export function createWorldScreenAtlasController(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      offSourceUpdate?.();
       observer?.disconnect();
       observer = null;
       atlasEl.removeEventListener('close', onDialogClose);
       pass.setScreens([]);
+      postPort({ type: 'clear' });
       if (screen.panelOpen) screen.closePanel();
       if (screen.supported) {
         atlasEl.removeAttribute(INLINE_ATTR);
         atlasEl.removeAttribute('open');
       }
       screen.dispose();
-      // Restore reused atlas element back to its original host container cleanly.
       if (originalParent && atlasEl.parentNode !== originalParent) {
         try {
           if (originalNextSibling && originalNextSibling.parentNode === originalParent) {
@@ -516,8 +565,9 @@ export function createWorldScreenAtlasController(
       }
       if (canvas) {
         if (!hadCanvasTabIndex) canvas.removeAttribute?.('tabindex');
-        else if (previousCanvasTabIndex !== null)
+        else if (previousCanvasTabIndex !== null) {
           canvas.setAttribute?.('tabindex', previousCanvasTabIndex);
+        }
       }
     },
   };

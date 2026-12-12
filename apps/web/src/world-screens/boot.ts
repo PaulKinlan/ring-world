@@ -1,17 +1,22 @@
 // Runtime bootstrap for `?flags=world-screens` (#4899: web-world-screen-atlas, design 44).
-// Lazily discovers the live `apps/web/src/ring-atlas` element, poses it as a hand-held tablet
-// relative to the camera while HTML-in-canvas is supported, preserves native atlas opening when
-// unsupported, forwards canvas pointer rays, and returns focus cleanly on lowering.
+// Discovers the live `apps/web/src/ring-atlas` element, sets up a dedicated HTML-in-canvas host
+// canvas when supported in Chrome + transfers its OffscreenCanvas to `render-bridge.ts`, poses the
+// hand-held tablet relative to the camera, preserves native atlas opening when unsupported,
+// forwards canvas pointer rays, and restores game focus on lowering.
+import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { probeWorldScreenSupport } from '@arcward/ui';
 import type { App } from '../app.ts';
 import {
   createWorldScreenAtlasController,
   findLiveAtlasElement,
   type WorldScreenAtlasController,
+  type WorldScreensPassTarget,
 } from './atlas/model.ts';
-import type { WorldScreensPassLike } from './atlas/pass-mirror.ts';
 
 const STYLE_ATTR = 'data-aw-world-screen-atlas-style';
+const FALLBACK_SPEC: RingSpec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
 
 export const WORLD_SCREEN_ATLAS_CSS = `
 dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"] {
@@ -34,8 +39,10 @@ body.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
 export interface AttachWorldScreensOptions {
   readonly doc?: Document;
   readonly canvas?: HTMLCanvasElement | null;
+  readonly surfaceCanvas?: HTMLCanvasElement | null;
+  readonly renderPort?: MessagePort | null;
   readonly atlasElement?: HTMLElement | null;
-  readonly pass?: WorldScreensPassLike;
+  readonly pass?: WorldScreensPassTarget;
   readonly prefersReducedMotion?: boolean;
   readonly forcedUnsupported?: boolean;
 }
@@ -70,6 +77,38 @@ function acquireInlineStyle(doc: Document): () => void {
   };
 }
 
+function createWorkerHostCanvas(
+  doc: Document,
+  renderPort: MessagePort | null | undefined,
+  forcedUnsupported: boolean | undefined,
+): { readonly canvas: HTMLCanvasElement; dispose(): void } | null {
+  if (forcedUnsupported || !renderPort || typeof doc.createElement !== 'function') return null;
+  const host = doc.createElement('canvas');
+  host.width = 512;
+  host.height = 384;
+  host.setAttribute('content', 'drawable');
+  host.setAttribute('aria-hidden', 'true');
+  host.tabIndex = -1;
+  host.style.cssText = 'position:fixed;left:0;top:0;opacity:0;pointer-events:none';
+  if (!probeWorldScreenSupport(host).supported) return null;
+  if (typeof host.transferControlToOffscreen !== 'function') return null;
+
+  (doc.body ?? doc.documentElement)?.appendChild(host);
+  try {
+    const offscreen = host.transferControlToOffscreen();
+    renderPort.postMessage({ type: 'initHostCanvas', offscreen }, [offscreen]);
+    return {
+      canvas: host,
+      dispose() {
+        host.remove();
+      },
+    };
+  } catch {
+    host.remove();
+    return null;
+  }
+}
+
 export function attachWorldScreens(
   app: Pick<
     App,
@@ -82,7 +121,7 @@ export function attachWorldScreens(
     return { active: false, getController: () => null, stop() {} };
   }
 
-  let activeSpec = app.spec;
+  let activeSpec: RingSpec = app.spec ?? FALLBACK_SPEC;
   let stopped = false;
   let ctrl: WorldScreenAtlasController | null = null;
   let rafId = 0;
@@ -96,11 +135,17 @@ export function attachWorldScreens(
           doc.querySelector?.('canvas') ??
           null) as HTMLCanvasElement | null);
 
+  const workerHost =
+    options.surfaceCanvas === undefined
+      ? createWorkerHostCanvas(doc, options.renderPort, options.forcedUnsupported)
+      : null;
+  const surfaceCanvas = options.surfaceCanvas ?? workerHost?.canvas ?? canvas;
+
   const readView = () => {
     const live = app.readLiveView?.();
     const cur = live ? null : app.readCurrentView?.();
     return {
-      spec: activeSpec ?? { circumferenceM: 262_144 },
+      spec: activeSpec,
       pos: live?.pos ?? cur?.pos ?? { ts0: 0, s: 0, u: 0, h: 12 },
       look: live?.look ?? cur?.look ?? ([0, 0] as const),
       fovDeg: app.fovDeg ?? 80,
@@ -132,6 +177,8 @@ export function attachWorldScreens(
     ctrl = createWorldScreenAtlasController({
       doc,
       canvas,
+      surfaceCanvas,
+      renderPort: options.renderPort,
       atlasElement,
       pass: options.pass,
       getView: readView,
@@ -213,6 +260,7 @@ export function attachWorldScreens(
       canvas?.removeEventListener('click', onClick);
       ctrl?.stop();
       ctrl = null;
+      workerHost?.dispose();
       releaseStyle();
     },
   };
