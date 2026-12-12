@@ -50,16 +50,8 @@ export {
 export const M15_HIFI_VISUAL_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['m15-hifi'];
 
 /**
- * M3 "The Living Ring", on by default since 2026-12-11 (decision
- * `2026-12-11-flags-on-as-much-as-possible`, issue #4853): wildlife, the seasonal ecology
- * field, weather with rain and snow, plants on the arch, caves and their lighting, and the
- * terminator's dawn and dusk weather. Each has a page file and a render pass, so the names
- * must reach the workers; that is why each declares a default group in its own file (`defaults`) and is not `defaultEnabled`.
- *
- * Not on where the page starts on low quality (phones, `?q=low`, a remembered lighter
- * choice: `low-start.ts`), because their frame cost has only been measured piecemeal on a
- * real GPU. `?flags=<name>` switches any of them on anywhere; `?flags=no-<name>` off, and
- * `?flags=no-living-ring` switches the whole set off at once.
+ * M3 "The Living Ring" default passes (`2026-12-11-flags-on-as-much-as-possible`, #4853).
+ * Off on low-quality starts (`low-start.ts`); toggle with `?flags=no-living-ring` or `?flags=<name>`.
  */
 export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['living-ring'];
 
@@ -74,12 +66,7 @@ export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GRO
 export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] =
   DEFAULT_FLAGS_BY_GROUP['world-objects'];
 
-/**
- * Later-milestone HUD panels & world systems whose resting launchers live inside the right-side
- * Tools dock (`/` + hotkeys Z, Shift+L, Shift+G, Shift+U) so the left HUD column stays clear
- * (#5006). Left off on a low-quality start like the living ring and world objects;
- * `?flags=no-<name>` switches any of them off individually.
- */
+/** Default-on docked tool flags kept off low-quality starts (#5006, #5374). */
 export const DOCKED_TOOLS_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['docked-tools'];
 
 /**
@@ -152,17 +139,12 @@ export function resolveSkeletonDefaultFlags(
       add(f);
     }
   }
-  if (hifiRequested) {
-    for (const f of M15_HIFI_VISUAL_FLAGS) {
-      if (isFlagDisabled(safeReq, f)) continue;
-      add(f);
-    }
-  }
-  if (safeReq.has(SCENERY_UMBRELLA)) {
-    for (const f of SCENERY_EXTRAS_FLAGS) {
-      if (isFlagDisabled(safeReq, f)) continue;
-      add(f);
-    }
+  const extras = [
+    ...(hifiRequested ? M15_HIFI_VISUAL_FLAGS : []),
+    ...(safeReq.has(SCENERY_UMBRELLA) ? SCENERY_EXTRAS_FLAGS : []),
+  ];
+  for (const f of extras) {
+    if (!isFlagDisabled(safeReq, f)) add(f);
   }
   return out;
 }
