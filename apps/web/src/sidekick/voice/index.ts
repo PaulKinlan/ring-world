@@ -44,7 +44,9 @@ export function createPushToTalk({
   const aloud = document.createElement('input');
   aloud.type = 'checkbox';
   let speaking: SpeechSynthesisUtterance | null = null;
+  let readAloudFailed = false;
   function silence() {
+    readAloudFailed = false;
     if (!speaking) return;
     speaking = null;
     window.speechSynthesis.cancel();
@@ -72,7 +74,8 @@ export function createPushToTalk({
     control.ariaPressed = 'false';
     control.ariaDisabled = 'false';
     control.textContent = 'Hold to talk';
-    notice.textContent = message;
+    // Keep a read-aloud error triggered by this turn's synchronous reply visible past onend.
+    if (!delivered || !readAloudFailed) notice.textContent = message;
   }
   function cancel() {
     const session = active;
@@ -187,7 +190,7 @@ export function createPushToTalk({
       },
       { signal },
     );
-    panel.prepend(control);
+    if (control.parentNode !== panel) panel.prepend(control);
   }
 
   async function probe() {
@@ -229,6 +232,7 @@ export function createPushToTalk({
     reply(text: string) {
       if (signal.aborted) return;
       caption.textContent = text;
+      readAloudFailed = false;
       if (!aloud.checked || held !== null) return;
       silence();
       const utterance = new SpeechSynthesisUtterance(text);
@@ -240,6 +244,7 @@ export function createPushToTalk({
       function playbackFailed() {
         if (speaking !== utterance) return;
         speaking = null;
+        readAloudFailed = true;
         notice.textContent = 'Read-aloud failed. The reply is shown above.';
       }
       utterance.onerror = playbackFailed;

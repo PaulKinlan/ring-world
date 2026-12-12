@@ -86,10 +86,12 @@ it('installs only on request and needs a separate hold', async () => {
   expect(Recognition.available).toHaveBeenCalledWith(local);
   expect(Recognition.install).not.toHaveBeenCalled();
   expect(button().textContent).toContain('en-GB');
+  button().focus();
   button().click();
   await vi.waitFor(() => expect(button().textContent).toContain('Hold'));
   expect(Recognition.install).toHaveBeenCalledWith(local);
   expect(button().ariaPressed).toBe('false');
+  expect(document.activeElement).toBe(button());
 });
 
 it('stops on release and delivers one final command, not interim or stale results', async () => {
@@ -156,6 +158,7 @@ it.each([
   key('keydown');
   const first = Recognition.current;
   first.onerror?.({ error });
+  first.onend?.();
   expect(document.activeElement).toBe(button());
   expect(status()).toContain(reason);
   first.result('late');
@@ -218,6 +221,60 @@ it('reports playback errors without replacing the reply or reporting deliberate 
   fail();
   expect(status()).toContain('Read-aloud failed');
   expect(root.querySelector('output')?.textContent).toBe('Here');
+});
+
+it('keeps read-aloud failure status when recognition ends after a synchronous reply', async () => {
+  vi.stubGlobal('speechSynthesis', {
+    speak: () => {
+      throw new Error('tts unavailable');
+    },
+    cancel: vi.fn(),
+  });
+  let live: ReturnType<typeof createPushToTalk> = null;
+  live = createPushToTalk({
+    root,
+    flags: ['sidekick'],
+    lang: 'en-GB',
+    onTranscript: (text) => live?.reply(`Heard: ${text}`),
+  });
+  voice = live;
+  await voice?.ready;
+  root.querySelector('input')?.click();
+
+  key('keydown');
+  const first = Recognition.current;
+  key('keyup');
+  first.result('stay');
+  expect(status()).toContain('Read-aloud failed');
+  first.onend?.();
+  expect(status()).toContain('Read-aloud failed');
+  expect(root.querySelector('output')?.textContent).toBe('Heard: stay');
+
+  key('keydown');
+  const second = Recognition.current;
+  key('keyup');
+  second.result('follow');
+  second.onerror?.({ error: 'network' });
+  expect(status()).toContain('Read-aloud failed');
+
+  const asyncSpeak = vi.fn<(utterance: SpeechSynthesisUtterance) => void>();
+  vi.stubGlobal('speechSynthesis', { speak: asyncSpeak, cancel: vi.fn() });
+  key('keydown');
+  const asyncHold = Recognition.current;
+  key('keyup');
+  asyncHold.result('blur-turn');
+  asyncSpeak.mock.calls.at(-1)?.[0].dispatchEvent(new Event('error'));
+  window.dispatchEvent(new Event('blur'));
+  expect(status()).toContain('Read-aloud failed');
+
+  vi.stubGlobal('speechSynthesis', { speak: vi.fn(), cancel: vi.fn() });
+  key('keydown');
+  expect(status()).toContain('Starting');
+  const third = Recognition.current;
+  key('keyup');
+  third.result('clear');
+  third.onend?.();
+  expect(status()).toBe('Voice input sent.');
 });
 
 it('keeps captions as text and only speaks after opt-in', async () => {
