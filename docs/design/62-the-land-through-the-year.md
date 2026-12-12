@@ -72,6 +72,19 @@ Rings with weak seasons (artificial light, some orbitals) get values near neutra
 nothing special. The function is deterministic (detmath) and tested with golden values per
 ring class.
 
+**As built (`worldgen-season-look`, #5206):** `seasonPlaceInto(ctx, sNorm, uNorm, groundM, out)`
+reads `climateInto` into a reusable scratch sample and stores `{ tempC, wetness, groundM }`.
+`seasonLookInto(cycle, timeS, place, out)` evaluates `evalSeasonForcing(cycle, timeS, 1, scratch)`
+using `@arcward/detmath` (`dsin`, `dcos`, `smoothstep`, `clamp`), zero per-call heap allocations:
+
+- **Season strength:** weighted smoothstep of cycle amplitudes (`0.60 * smoothstep(2.2, 6.5, tempAmpC) + 0.30 * smoothstep(0.14, 0.28, insAmp) + 0.10 * smoothstep(0.10, 0.22, wetAmp)`), keeping weak-season / artificial-light rings within `0.05` of neutral.
+- **Leaf:** phenology lags forcing by `pi/6` rad (`30°`, 1/12 year) so flush follows warming and shedding follows cooling; cold dormancy gates deciduous drop by winter trough `meanTempC - tempAmpC` (`4..18 °C`) and lagged temperature (`-1..10 °C`).
+- **Turn:** `seasonStrength * coldDormancy * smoothstep(0.10, 0.85, -phaseCos) * smoothstep(-0.65, 0.15, -phaseSin) * smoothstep(0.05, 0.45, rawLeaf)`.
+- **Snow:** `seasonStrength * smoothstep(-1.0, 4.0, -localTempC) * smoothstep(0.12, 0.38, seasonalWetness)` (starts below `+1 °C`, full by `-4 °C`, gated by wetness).
+- **Dry:** `seasonStrength * smoothstep(14.0, 30.0, localTempC) * smoothstep(0.15, 0.72, 1 - seasonalWetness) * (1 - snow)`.
+- **Bloom:** `seasonStrength * smoothstep(0.15, 0.85, phaseCos) * smoothstep(-0.35, 0.35, phaseSin) * smoothstep(2.0, 10.0, localTempC) * (1 - smoothstep(26.0, 36.0, localTempC)) * smoothstep(0.10, 0.35, seasonalWetness)`.
+- **Snow line shift:** `(tempDeltaC / LAPSE_C_PER_M) * seasonStrength` (`LAPSE_C_PER_M = 0.0065 °C/m`), clamped to `±3000 m` by `sanitizeSeasonLook`.
+
 The web app calls it at most once a second from the time being shown (so a Time panel
 preview shows that time's season), eases between results, and sends the four plus four
 numbers to the render worker through a small render bridge. G9's year dial adds the season

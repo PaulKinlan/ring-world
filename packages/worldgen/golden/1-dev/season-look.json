@@ -1,0 +1,499 @@
+{
+  "classes": {
+    "bishop": {
+      "place": {
+        "tempC": 11.667831,
+        "wetness": 0.261382,
+        "groundM": 220
+      },
+      "periodGameS": 79622,
+      "tempAmplitudeC": 3,
+      "phases": [
+        {
+          "phaseIndex": 0,
+          "leaf": 0.967792,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0.021916,
+          "phaseSin": 0.068783,
+          "phaseCos": 0.997632,
+          "snowLineShiftM": 1.679272
+        },
+        {
+          "phaseIndex": 1,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0.032451,
+          "phaseSin": 0.754069,
+          "phaseCos": 0.656795,
+          "snowLineShiftM": 19.311623
+        },
+        {
+          "phaseIndex": 2,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0.000277,
+          "bloom": 0,
+          "phaseSin": 0.997632,
+          "phaseCos": -0.068783,
+          "snowLineShiftM": 25.189074
+        },
+        {
+          "phaseIndex": 3,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": 0.656795,
+          "phaseCos": -0.754069,
+          "snowLineShiftM": 16.792716
+        },
+        {
+          "phaseIndex": 4,
+          "leaf": 1,
+          "turn": 0.039256,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.068783,
+          "phaseCos": -0.997632,
+          "snowLineShiftM": -1.679272
+        },
+        {
+          "phaseIndex": 5,
+          "leaf": 0.974807,
+          "turn": 0.033756,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.754069,
+          "phaseCos": -0.656795,
+          "snowLineShiftM": -19.311623
+        },
+        {
+          "phaseIndex": 6,
+          "leaf": 0.959579,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.997632,
+          "phaseCos": 0.068783,
+          "snowLineShiftM": -25.189074
+        },
+        {
+          "phaseIndex": 7,
+          "leaf": 0.959579,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.656795,
+          "phaseCos": 0.754069,
+          "snowLineShiftM": -16.792716
+        }
+      ]
+    },
+    "great": {
+      "place": {
+        "tempC": 9.409463,
+        "wetness": 0.174661,
+        "groundM": 220
+      },
+      "periodGameS": 57960,
+      "tempAmplitudeC": 4.1,
+      "phases": [
+        {
+          "phaseIndex": 0,
+          "leaf": 0.622721,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0.037558,
+          "phaseSin": 0.078918,
+          "phaseCos": 0.996881,
+          "snowLineShiftM": 22.051775
+        },
+        {
+          "phaseIndex": 1,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0.091683,
+          "phaseSin": 0.760705,
+          "phaseCos": 0.649098,
+          "snowLineShiftM": 227.868347
+        },
+        {
+          "phaseIndex": 2,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": 0.996881,
+          "phaseCos": -0.078918,
+          "snowLineShiftM": 301.374265
+        },
+        {
+          "phaseIndex": 3,
+          "leaf": 1,
+          "turn": 0.000002,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": 0.649098,
+          "phaseCos": -0.760705,
+          "snowLineShiftM": 198.465979
+        },
+        {
+          "phaseIndex": 4,
+          "leaf": 1,
+          "turn": 0.455647,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.078918,
+          "phaseCos": -0.996881,
+          "snowLineShiftM": -22.051775
+        },
+        {
+          "phaseIndex": 5,
+          "leaf": 0.688176,
+          "turn": 0.320811,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.760705,
+          "phaseCos": -0.649098,
+          "snowLineShiftM": -227.868347
+        },
+        {
+          "phaseIndex": 6,
+          "leaf": 0.533969,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.996881,
+          "phaseCos": 0.078918,
+          "snowLineShiftM": -301.374265
+        },
+        {
+          "phaseIndex": 7,
+          "leaf": 0.533969,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.649098,
+          "phaseCos": 0.760705,
+          "snowLineShiftM": -198.465979
+        }
+      ]
+    },
+    "orbital": {
+      "place": {
+        "tempC": 7.813684,
+        "wetness": 0.161864,
+        "groundM": 220
+      },
+      "periodGameS": 99222,
+      "tempAmplitudeC": 6.6,
+      "phases": [
+        {
+          "phaseIndex": 0,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0.071194,
+          "phaseSin": 0.844237,
+          "phaseCos": 0.535969,
+          "snowLineShiftM": 565.43024
+        },
+        {
+          "phaseIndex": 1,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0.000348,
+          "bloom": 0,
+          "phaseSin": 0.975954,
+          "phaseCos": -0.217979,
+          "snowLineShiftM": 646.205989
+        },
+        {
+          "phaseIndex": 2,
+          "leaf": 1,
+          "turn": 0.036195,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": 0.535969,
+          "phaseCos": -0.844237,
+          "snowLineShiftM": 353.3939
+        },
+        {
+          "phaseIndex": 3,
+          "leaf": 0.999281,
+          "turn": 0.656303,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.217979,
+          "phaseCos": -0.975954,
+          "snowLineShiftM": -141.35756
+        },
+        {
+          "phaseIndex": 4,
+          "leaf": 0.403853,
+          "turn": 0.012339,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.844237,
+          "phaseCos": -0.535969,
+          "snowLineShiftM": -565.43024
+        },
+        {
+          "phaseIndex": 5,
+          "leaf": 0.343697,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.975954,
+          "phaseCos": 0.217979,
+          "snowLineShiftM": -646.205989
+        },
+        {
+          "phaseIndex": 6,
+          "leaf": 0.343697,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.535969,
+          "phaseCos": 0.844237,
+          "snowLineShiftM": -353.3939
+        },
+        {
+          "phaseIndex": 7,
+          "leaf": 0.530108,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0.058056,
+          "phaseSin": 0.217979,
+          "phaseCos": 0.975954,
+          "snowLineShiftM": 141.35756
+        }
+      ]
+    },
+    "small": {
+      "place": {
+        "tempC": 7.067279,
+        "wetness": 0.454879,
+        "groundM": 220
+      },
+      "periodGameS": 100851,
+      "tempAmplitudeC": 10.9,
+      "phases": [
+        {
+          "phaseIndex": 0,
+          "leaf": 0.962767,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0.967383,
+          "phaseSin": 0.63291,
+          "phaseCos": 0.774225,
+          "snowLineShiftM": 1061.538462
+        },
+        {
+          "phaseIndex": 1,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0.085183,
+          "bloom": 0,
+          "phaseSin": 0.994995,
+          "phaseCos": 0.099925,
+          "snowLineShiftM": 1661.538462
+        },
+        {
+          "phaseIndex": 2,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0.011404,
+          "bloom": 0,
+          "phaseSin": 0.774225,
+          "phaseCos": -0.63291,
+          "snowLineShiftM": 1292.307692
+        },
+        {
+          "phaseIndex": 3,
+          "leaf": 1,
+          "turn": 0.768187,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": 0.099925,
+          "phaseCos": -0.994995,
+          "snowLineShiftM": 169.230769
+        },
+        {
+          "phaseIndex": 4,
+          "leaf": 0.39428,
+          "turn": 0.920141,
+          "snow": 0.073972,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.63291,
+          "phaseCos": -0.774225,
+          "snowLineShiftM": -1061.538462
+        },
+        {
+          "phaseIndex": 5,
+          "leaf": 0,
+          "turn": 0,
+          "snow": 0.990663,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.994995,
+          "phaseCos": -0.099925,
+          "snowLineShiftM": -1661.538462
+        },
+        {
+          "phaseIndex": 6,
+          "leaf": 0,
+          "turn": 0,
+          "snow": 0.418045,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.774225,
+          "phaseCos": 0.63291,
+          "snowLineShiftM": -1292.307692
+        },
+        {
+          "phaseIndex": 7,
+          "leaf": 0.00293,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0.144057,
+          "phaseSin": -0.099925,
+          "phaseCos": 0.994995,
+          "snowLineShiftM": -169.230769
+        }
+      ]
+    },
+    "tuned": {
+      "place": {
+        "tempC": 17.896513,
+        "wetness": 0.318573,
+        "groundM": 220
+      },
+      "periodGameS": 136264,
+      "tempAmplitudeC": 8.3,
+      "phases": [
+        {
+          "phaseIndex": 0,
+          "leaf": 0.716834,
+          "turn": 0.61085,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.672198,
+          "phaseCos": -0.740371,
+          "snowLineShiftM": -861.538462
+        },
+        {
+          "phaseIndex": 1,
+          "leaf": 0.351641,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.998837,
+          "phaseCos": -0.048206,
+          "snowLineShiftM": -1276.923077
+        },
+        {
+          "phaseIndex": 2,
+          "leaf": 0.351641,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0,
+          "bloom": 0,
+          "phaseSin": -0.740371,
+          "phaseCos": 0.672198,
+          "snowLineShiftM": -938.461538
+        },
+        {
+          "phaseIndex": 3,
+          "leaf": 0.405095,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0.122396,
+          "bloom": 0.282195,
+          "phaseSin": -0.048206,
+          "phaseCos": 0.998837,
+          "snowLineShiftM": -61.538462
+        },
+        {
+          "phaseIndex": 4,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0.62973,
+          "bloom": 0.896635,
+          "phaseSin": 0.672198,
+          "phaseCos": 0.740371,
+          "snowLineShiftM": 861.538462
+        },
+        {
+          "phaseIndex": 5,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0.790105,
+          "bloom": 0,
+          "phaseSin": 0.998837,
+          "phaseCos": 0.048206,
+          "snowLineShiftM": 1276.923077
+        },
+        {
+          "phaseIndex": 6,
+          "leaf": 1,
+          "turn": 0,
+          "snow": 0,
+          "dry": 0.603698,
+          "bloom": 0,
+          "phaseSin": 0.740371,
+          "phaseCos": -0.672198,
+          "snowLineShiftM": 938.461538
+        },
+        {
+          "phaseIndex": 7,
+          "leaf": 1,
+          "turn": 0.548684,
+          "snow": 0,
+          "dry": 0.164154,
+          "bloom": 0,
+          "phaseSin": 0.048206,
+          "phaseCos": -0.998837,
+          "snowLineShiftM": 61.538462
+        }
+      ]
+    }
+  }
+}
