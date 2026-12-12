@@ -11,8 +11,8 @@ Runtime feature-flag discovery (`apps/web/src/skeleton/flags.ts` / `import.meta.
 
 ## Changes
 
-- [tools/check/src/flag-lifecycle.ts](file:///Users/paulkinlan/.gemini/jetski/worktrees/6c5bdb62-7fe9-44da-98ff-df0b49ec2b41/swarm-light-f5e08088/tools/check/src/flag-lifecycle.ts): Normalized `absRoot = resolve(root)` / `flagsDir = join(absRoot, 'apps/web/src/flags')` and filtered discovered TypeScript files to immediate children (`dirname(file) === flagsDir`) before metadata validation and `seenFiles` tracking (in both `RepoSnapshot` and standalone filesystem paths).
-- [tools/check/src/flag-lifecycle.test.ts](file:///Users/paulkinlan/.gemini/jetski/worktrees/6c5bdb62-7fe9-44da-98ff-df0b49ec2b41/swarm-light-f5e08088/tools/check/src/flag-lifecycle.test.ts): Updated `makeTempFlagsRoot` to support subdirectories and added a unit test verifying nested helper modules under `apps/web/src/flags/*/` are ignored in both filesystem and `withRepoSnapshot` modes, including ensuring nested files sharing a legacy name do not satisfy top-level `LEGACY_UNSTAGED_FLAGS`.
+- `tools/check/src/flag-lifecycle.ts`: Normalized `absRoot = resolve(root)` / `flagsDir = join(absRoot, 'apps/web/src/flags')` and filtered discovered TypeScript files to immediate children (`dirname(file) === flagsDir`) before metadata validation and `seenFiles` tracking (in both `RepoSnapshot` and standalone filesystem paths).
+- `tools/check/src/flag-lifecycle.test.ts`: Updated `makeTempFlagsRoot` to support subdirectories and added a unit test verifying nested helper modules under `apps/web/src/flags/*/` are ignored in both filesystem and `withRepoSnapshot` modes, including ensuring nested files sharing a legacy name do not satisfy top-level `LEGACY_UNSTAGED_FLAGS`.
 
 ## Verification
 
