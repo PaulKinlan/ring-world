@@ -244,7 +244,7 @@ describe('telescope WAT/WASM kernels (#5268)', () => {
           nFar,
         ).size;
       },
-      { rounds: 3, warmups: 1, pauseMs: 2 },
+      { rounds: 2, warmups: 1, pauseMs: 1 },
     );
 
     nFar = 0;
@@ -260,7 +260,7 @@ describe('telescope WAT/WASM kernels (#5268)', () => {
           nFar,
         ).size;
       },
-      { rounds: 6, warmups: 2, pauseMs: 2 },
+      { rounds: 4, warmups: 1, pauseMs: 1 },
     );
 
     let nGreat = 0;
@@ -274,7 +274,7 @@ describe('telescope WAT/WASM kernels (#5268)', () => {
           nGreat,
         ).size;
       },
-      { rounds: 6, warmups: 2, pauseMs: 2 },
+      { rounds: 4, warmups: 1, pauseMs: 1 },
     );
 
     let nClose = 0;
@@ -290,7 +290,7 @@ describe('telescope WAT/WASM kernels (#5268)', () => {
           nClose,
         ).size;
       },
-      { rounds: 3, warmups: 1, pauseMs: 2 },
+      { rounds: 2, warmups: 1, pauseMs: 1 },
     );
 
     nClose = 0;
@@ -306,7 +306,7 @@ describe('telescope WAT/WASM kernels (#5268)', () => {
           nClose,
         ).size;
       },
-      { rounds: 6, warmups: 2, pauseMs: 2 },
+      { rounds: 4, warmups: 1, pauseMs: 1 },
     );
 
     let nPatch = 0;
@@ -321,7 +321,7 @@ describe('telescope WAT/WASM kernels (#5268)', () => {
           nPatch,
         ).size;
       },
-      { rounds: 6, warmups: 2, pauseMs: 2 },
+      { rounds: 4, warmups: 1, pauseMs: 1 },
     );
 
     console.log(
