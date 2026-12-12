@@ -48,8 +48,15 @@
   (global $hasTerrace (mut i32) (i32.const 0))
 
   (func (export "resetCache")
+    (local $i i32)
     (global.set $prevIx (i32.const -2147483648))
-    (global.set $prevIy (i32.const -2147483648)))
+    (global.set $prevIy (i32.const -2147483648))
+    (block $rDone
+      (loop $rLp
+        (br_if $rDone (i32.ge_s (local.get $i) (i32.const 1152)))
+        (i32.store offset=7168 (local.get $i) (i32.const -2147483648))
+        (local.set $i (i32.add (local.get $i) (i32.const 32)))
+        (br $rLp))))
 
   ;; xxHash32 lane update matching packages/noise/src/hash.ts bit-for-bit.
   (func $hashLane (param $h i32) (param $v i32) (result i32)
@@ -292,9 +299,10 @@
     (global.set $pCount (local.get $count))
     (global.set $hasTerrace (local.get $hasT)))
 
-  ;; Single-octave 2D periodic gradient sample with precomputed cell coords/fades.
+  ;; Single-octave 2D periodic gradient sample with precomputed cell coords/fades and
+  ;; per-octave `(fxI, x1I, fyI, y1I)` gradient-index cache at linear memory 7168..8319.
   (func $octSample
-    (param $h0 i32)
+    (param $octPtr i32)
     (param $fxI i32)
     (param $x1I i32)
     (param $fyI i32)
@@ -307,6 +315,8 @@
     (param $v f64)
     (result f64)
 
+    (local $cBase i32)
+    (local $h0 i32)
     (local $hx0 i32)
     (local $hx1 i32)
     (local $i00 i32)
@@ -320,12 +330,36 @@
     (local $a f64)
     (local $b f64)
 
-    (local.set $hx0 (call $hashLane (local.get $h0) (local.get $fxI)))
-    (local.set $hx1 (call $hashLane (local.get $h0) (local.get $x1I)))
-    (local.set $i00 (i32.shl (i32.shr_u (call $hashY (local.get $hx0) (local.get $fyI)) (i32.const 24)) (i32.const 3)))
-    (local.set $i10 (i32.shl (i32.shr_u (call $hashY (local.get $hx1) (local.get $fyI)) (i32.const 24)) (i32.const 3)))
-    (local.set $i01 (i32.shl (i32.shr_u (call $hashY (local.get $hx0) (local.get $y1I)) (i32.const 24)) (i32.const 3)))
-    (local.set $i11 (i32.shl (i32.shr_u (call $hashY (local.get $hx1) (local.get $y1I)) (i32.const 24)) (i32.const 3)))
+    (local.set $cBase (i32.add (i32.const 7168) (i32.shl (i32.sub (local.get $octPtr) (i32.const 4096)) (i32.const 3))))
+    (if
+      (i32.and
+        (i32.and
+          (i32.eq (i32.load (local.get $cBase)) (local.get $fxI))
+          (i32.eq (i32.load offset=4 (local.get $cBase)) (local.get $x1I)))
+        (i32.and
+          (i32.eq (i32.load offset=8 (local.get $cBase)) (local.get $fyI))
+          (i32.eq (i32.load offset=12 (local.get $cBase)) (local.get $y1I))))
+      (then
+        (local.set $i00 (i32.load offset=16 (local.get $cBase)))
+        (local.set $i10 (i32.load offset=20 (local.get $cBase)))
+        (local.set $i01 (i32.load offset=24 (local.get $cBase)))
+        (local.set $i11 (i32.load offset=28 (local.get $cBase))))
+      (else
+        (local.set $h0 (i32.load (local.get $octPtr)))
+        (local.set $hx0 (call $hashLane (local.get $h0) (local.get $fxI)))
+        (local.set $hx1 (call $hashLane (local.get $h0) (local.get $x1I)))
+        (local.set $i00 (i32.shl (i32.shr_u (call $hashY (local.get $hx0) (local.get $fyI)) (i32.const 24)) (i32.const 3)))
+        (local.set $i10 (i32.shl (i32.shr_u (call $hashY (local.get $hx1) (local.get $fyI)) (i32.const 24)) (i32.const 3)))
+        (local.set $i01 (i32.shl (i32.shr_u (call $hashY (local.get $hx0) (local.get $y1I)) (i32.const 24)) (i32.const 3)))
+        (local.set $i11 (i32.shl (i32.shr_u (call $hashY (local.get $hx1) (local.get $y1I)) (i32.const 24)) (i32.const 3)))
+        (i32.store (local.get $cBase) (local.get $fxI))
+        (i32.store offset=4 (local.get $cBase) (local.get $x1I))
+        (i32.store offset=8 (local.get $cBase) (local.get $fyI))
+        (i32.store offset=12 (local.get $cBase) (local.get $y1I))
+        (i32.store offset=16 (local.get $cBase) (local.get $i00))
+        (i32.store offset=20 (local.get $cBase) (local.get $i10))
+        (i32.store offset=24 (local.get $cBase) (local.get $i01))
+        (i32.store offset=28 (local.get $cBase) (local.get $i11))))
 
     (local.set $d00 (f64.add (f64.mul (f64.load (local.get $i00)) (local.get $tx)) (f64.mul (f64.load offset=2048 (local.get $i00)) (local.get $ty))))
     (local.set $d10 (f64.add (f64.mul (f64.load (local.get $i10)) (local.get $sx)) (f64.mul (f64.load offset=2048 (local.get $i10)) (local.get $ty))))
@@ -387,7 +421,7 @@
 
         (local.set $n
           (call $octSample
-            (i32.load (i32.add (local.get $h0Base) (i32.shl (local.get $oct) (i32.const 2))))
+            (i32.add (local.get $h0Base) (i32.shl (local.get $oct) (i32.const 2)))
             (i32.wrap_i64 (i64.trunc_f64_s (local.get $fx)))
             (i32.wrap_i64 (i64.trunc_f64_s (local.get $x1)))
             (i32.wrap_i64 (i64.trunc_f64_s (local.get $fy)))
@@ -480,14 +514,14 @@
         (local.set $octOff (i32.shl (local.get $oct) (i32.const 2)))
         (local.set $n
           (call $octSample
-            (i32.load offset=4112 (local.get $octOff))
+            (i32.add (i32.const 4112) (local.get $octOff))
             (local.get $fxI) (local.get $x1I) (local.get $fyI) (local.get $y1I)
             (local.get $tx) (local.get $ty) (local.get $sx) (local.get $sy) (local.get $u) (local.get $v)))
         (local.set $sumFbm (f64.add (local.get $sumFbm) (f64.mul (local.get $amp) (local.get $n))))
 
         (local.set $n
           (call $octSample
-            (i32.load offset=4176 (local.get $octOff))
+            (i32.add (i32.const 4176) (local.get $octOff))
             (local.get $fxI) (local.get $x1I) (local.get $fyI) (local.get $y1I)
             (local.get $tx) (local.get $ty) (local.get $sx) (local.get $sy) (local.get $u) (local.get $v)))
         (local.set $r (f64.sub (f64.const 1.0) (f64.abs (local.get $n))))
