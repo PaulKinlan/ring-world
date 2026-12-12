@@ -203,6 +203,9 @@ describe('GlassHudRenderPass adapter & Renderer handoff (Design 66, #5378)', () 
       ],
     });
     renderers.push(r);
+    r.addPostToneMapHook(() => {
+      events.push('hook:postToneMap');
+    });
     await r.start();
     r.setRing(debugRing());
     await waitFor(() => r.stats.passes.includes('glass-hud'));
@@ -210,13 +213,15 @@ describe('GlassHudRenderPass adapter & Renderer handoff (Design 66, #5378)', () 
     events.length = 0;
     r.frame(100);
 
-    // Fallback ToneMap runs BEFORE GlassHudRenderPass (`870`), which runs BEFORE Debug (`900`).
+    // Fallback ToneMap -> GlassHudRenderPass (`870`) -> PostToneMapHook -> Debug (`900`).
     const toneIdx = events.indexOf('renderPass:tonemap');
     const glassIdx = events.indexOf('encode:glass-hud');
+    const hookIdx = events.indexOf('hook:postToneMap');
     const debugIdx = events.indexOf('encode:debug');
     expect(toneIdx).toBeGreaterThanOrEqual(0);
     expect(glassIdx).toBeGreaterThan(toneIdx);
-    expect(debugIdx).toBeGreaterThan(glassIdx);
+    expect(hookIdx).toBeGreaterThan(glassIdx);
+    expect(debugIdx).toBeGreaterThan(hookIdx);
 
     expect(observedOverlay).toHaveLength(1);
     expect(observedOverlay[0]).toEqual({
@@ -284,6 +289,9 @@ describe('GlassHudRenderPass adapter & Renderer handoff (Design 66, #5378)', () 
       ],
     });
     renderers.push(r);
+    r.addPostToneMapHook(() => {
+      events.push('hook:postToneMap');
+    });
     await r.start();
     r.setRing(debugRing());
     await waitFor(() => r.stats.passes.includes('glass-hud'));
@@ -291,9 +299,10 @@ describe('GlassHudRenderPass adapter & Renderer handoff (Design 66, #5378)', () 
     events.length = 0;
     r.frame(100);
 
-    expect(events.filter((e) => e.startsWith('encode:'))).toEqual([
+    expect(events.filter((e) => e.startsWith('encode:') || e.startsWith('hook:'))).toEqual([
       'encode:post',
       'encode:glass-hud',
+      'hook:postToneMap',
       'encode:debug',
     ]);
     expect(postOutputView).toBeDefined();

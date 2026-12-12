@@ -57,14 +57,18 @@ import {
 } from './capture.ts';
 import { ColorPassCoalescer } from './coalesce.ts';
 import {
+  beginPostPassContext,
   clearPostOverlayContext,
+  encodeFallbackToneMap,
+  endPostPassContext,
   type FrameHookPass,
   type FrameHooks,
   findFrameHooks,
+  finishPostOverlayFrame,
   type HifiFrameContext,
+  hasPostOverlayPass,
   NO_INTERNAL_PIXEL_CAP_FLAG,
   needsHifiTargets,
-  populatePostOverlayContext,
   prepassCanEncode,
   resolveInternalSize,
   sortPassesInOrder,
@@ -950,19 +954,16 @@ export class Renderer {
       ctx.encoder = coalescer.begin(passEncoder, ctx.colorView, ctx.depthView);
       ctx.sharedColorPass = undefined;
       encoder.beginRenderPass(targets.clear).end();
-      let canvasTexture: GPUTexture | undefined;
-      let canvasView: GPUTextureView | undefined;
-      const runFallbackToneMap = (): void => {
-        canvasTexture = out.current();
-        canvasView = canvasTexture.createView();
-        const toneSrc =
-          ctx.resolvedHistory && ctx.targets?.historyWrite
-            ? ctx.targets.historyWrite
-            : ctx.colorView;
-        if (out.format === this.#format) toneMap.encode(passEncoder, toneSrc, canvasView);
-        for (let hk = 0; hk < this.#hooks.length; hk++) {
-          (this.#hooks[hk] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
-        }
+      const runFallback = (runHooks: boolean): void => {
+        encodeFallbackToneMap(
+          toneMap,
+          passEncoder,
+          ctx,
+          out.current(),
+          out.format === this.#format,
+          this.#hooks,
+          runHooks,
+        );
         postEncoded = true;
       };
       if (ring) {
@@ -983,6 +984,7 @@ export class Renderer {
           }
         }
         const postIdx = this.#postPassIndex;
+        const hasPostOverlay = hasPostOverlayPass(passes);
         let hidUnpopulatedMotion = false;
         let ranPreComposite = false;
         for (let i = 0; i < passes.length; i++) {
@@ -1025,24 +1027,13 @@ export class Renderer {
           coalescer.setEligible(coalesceHere);
           ctx.sharedColorPass = coalesceHere ? coalescer.currentSharedPass() : undefined;
           if (i === postIdx) {
-            canvasTexture = out.current();
-            canvasView = canvasTexture.createView();
-            populatePostOverlayContext(ctx, canvasView, canvasTexture, out.format);
-            ctx.postToneMapHooks = this.#hooks;
-            ctx.postToneMapHooksRan = false;
+            beginPostPassContext(ctx, out.current(), hasPostOverlay, this.#hooks);
           } else {
             if (!postEncoded && postIdx < 0 && p.order > PASS_ORDER.post) {
               timer.beginSegment(passes.length);
-              runFallbackToneMap();
+              runFallback(p.order >= PASS_ORDER.debug);
             }
-            syncPostOverlayContextForPass(
-              ctx,
-              p.order,
-              postEncoded,
-              out.format,
-              canvasTexture,
-              canvasView,
-            );
+            syncPostOverlayContextForPass(ctx, p.order, postEncoded, this.#hooks, passEncoder);
           }
           if (p.order === PASS_ORDER.prepass && prepassCanEncode(ctx)) {
             for (let j = 0; j < passes.length; j++) {
@@ -1073,19 +1064,13 @@ export class Renderer {
           if (p.order === PASS_ORDER.resolve && this.#hifiActive) {
             ctx.resolvedHistory = true;
           }
-          if (i === postIdx && canvasTexture && canvasView) {
+          if (i === postIdx && ctx.outputTexture && ctx.outputView) {
             coalescer.flush();
-            if (!ctx.postToneMapHooksRan) {
-              for (let k = 0; k < this.#hooks.length; k++) {
-                (this.#hooks[k] as PostToneMapHook)(passEncoder, canvasView, canvasTexture);
-              }
-              ctx.postToneMapHooksRan = true;
-            }
-            ctx.postToneMapHooks = undefined;
+            endPostPassContext(ctx, hasPostOverlay, this.#hooks, passEncoder);
             postEncoded = true;
           }
         }
-        clearPostOverlayContext(ctx);
+        finishPostOverlayFrame(this.#hooks, ctx, passEncoder, postEncoded);
         coalescer.flush();
         coalescer.setEligible(false);
         ctx.sharedColorPass = undefined;
@@ -1093,7 +1078,7 @@ export class Renderer {
       } else {
         timer.beginSegment(0);
       }
-      if (!postEncoded) runFallbackToneMap();
+      if (!postEncoded) runFallback(true);
       timer.endSegment();
       timer.resolve(encoder);
       timerResolved = true;
