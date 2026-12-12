@@ -10,6 +10,12 @@ export const FIELD_JOURNAL_READY_EVENT = 'arcward:field-journal-ready';
 /** Event dispatched on `document` by the panel when the user triggers a journal action. */
 export const FIELD_JOURNAL_ACTION_EVENT = 'arcward:field-journal-action';
 
+/**
+ * Synchronous request dispatched on `document` when an open journal card renders an entry without
+ * inline prose. Listeners assign `detail.text` to attach transient generated text (never persisted).
+ */
+export const FIELD_JOURNAL_ROW_NOTE_EVENT = 'arcward:field-journal-row-note';
+
 export type UiJournalEntryKind =
   | 'province'
   | 'survey'
@@ -58,6 +64,13 @@ export interface UiJournalEntry {
   readonly glyph: UiJournalBuilderGlyph | null;
   readonly simTimeS: number;
   readonly pinned: boolean;
+  /** Transient generated note displayed beside the entry row (never persisted). */
+  readonly note?: string;
+}
+
+export interface FieldJournalRowNoteDetail {
+  readonly entry: UiJournalEntry;
+  text: string;
 }
 
 export interface UiJournalSummary {
@@ -190,6 +203,9 @@ export const MAX_JOURNAL_ENTRIES = 256;
 /** Hard upper bound on sanitized single-line text fields in journal payloads. */
 export const MAX_JOURNAL_TEXT_LEN = 160;
 
+/** Hard upper bound on transient generated entry note prose rendered inside journal cards (#5061). */
+export const MAX_JOURNAL_NOTE_LEN = 512;
+
 const MAX_JOURNAL_DISTANCE_M = 1_000_000_000;
 
 function own(obj: Record<string, unknown>, key: string): unknown {
@@ -211,6 +227,11 @@ function cleanText(raw: unknown, fallback: string, maxLen = MAX_JOURNAL_TEXT_LEN
   const cleaned = stripControlChars(raw).trim();
   if (cleaned.length === 0) return fallback;
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+/** Strips ASCII/C1 control characters and caps transient entry note prose to `MAX_JOURNAL_NOTE_LEN`. */
+export function sanitizeJournalNote(raw: unknown): string {
+  return cleanText(raw, '', MAX_JOURNAL_NOTE_LEN);
 }
 
 export function formatJournalDistance(meters: number): string {
@@ -268,6 +289,7 @@ function sanitizeJournalEntry(raw: unknown): UiJournalEntry | null {
       : null;
   const rawElev = own(e, 'elevationM');
   const elevRaw = typeof rawElev === 'number' && Number.isFinite(rawElev) ? rawElev : 0;
+  const note = sanitizeJournalNote(own(e, 'note'));
   return {
     id,
     seq: finiteIntNonNeg(own(e, 'seq'), 0),
@@ -281,6 +303,7 @@ function sanitizeJournalEntry(raw: unknown): UiJournalEntry | null {
     glyph,
     simTimeS: finiteNonNeg(own(e, 'simTimeS'), 0),
     pinned: Boolean(own(e, 'pinned')),
+    ...(note.length > 0 ? { note } : {}),
   };
 }
 
