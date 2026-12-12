@@ -152,14 +152,15 @@ describe('HullPass (WebGPU, ?flags=hull-walk)', () => {
     expect(pass.stats.lastPatchActive).toBe(false);
 
     // Build a 64x64 near-field patch centred right under the eye:
-    // u < 0 (screen-left when facing +s) = glowing radiator bank; u >= 0 (screen-right) = dark scar.
+    // Facing +s with outward up, right = (0, -1, 0), so +u (ju >= size/2) is screen-left
+    // (glowing radiator bank) and -u (ju < size/2) is screen-right (dark impact scar).
     const size = 64;
     const n = size * size;
     const reliefM = new Float32Array(n);
     const materialId = new Uint8Array(n);
     const emissive = new Float32Array(n);
     for (let ju = 0; ju < size; ju++) {
-      const isRadiator = ju < size / 2;
+      const isRadiator = ju >= size / 2;
       for (let is = 0; is < size; is++) {
         const idx = ju * size + is;
         if (isRadiator) {
