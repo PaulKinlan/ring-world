@@ -6,8 +6,9 @@
 - **Aligned Decision Records (accepted by Paul, `2026-12-12`):**
   - `docs/decisions/2026-12-12-quiet-wonder-discovery-loop.md`
   - `docs/decisions/2026-12-12-deep-sweep-serene-core-and-pruning.md`
-  - `docs/decisions/2026-12-12-minimal-default-hud.md`
   - `docs/decisions/2026-12-12-html-in-canvas-glass-hud-and-world-screens.md`
+- **Aligned Proposed Decision Record (status `proposed`, pending Paul's formal acceptance; guided by `#5224`):**
+  - `docs/decisions/2026-12-12-minimal-default-hud.md`
 - **Complements:** `docs/reviews/2026-12-12-deep-sweep-inventory.md` (`PR #5383` Section 5.5) and `docs/reviews/2026-12-11-m3-living-ring-exit-gate.md`
 
 ---
