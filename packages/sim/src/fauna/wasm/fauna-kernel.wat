@@ -65,7 +65,6 @@
   (global $C008 f64 (f64.const 0.08))
   (global $C014 f64 (f64.const 0.14))
   (global $C015 f64 (f64.const 0.15))
-  (global $C04 f64 (f64.const 0.4))
   (global $C08 f64 (f64.const 0.8))
   (global $C18 f64 (f64.const 1.8))
   (global $C0001 f64 (f64.const 0.001))
@@ -636,8 +635,8 @@
                 (then
                   (local.set $behavior (i32.const 3))
                   (local.set $targetSpeed (f64.mul (local.get $cruise) (global.get $C035)))
-                  (local.set $steerS (f64.sub (local.get $steerS) (f64.mul (local.get $dsN) (global.get $C04))))
-                  (local.set $steerU (f64.sub (local.get $steerU) (f64.mul (local.get $duN) (global.get $C04)))))
+                  (local.set $steerS (f64.sub (local.get $steerS) (f64.mul (local.get $dsN) (f64.promote_f32 (f32.const 0.4)))))
+                  (local.set $steerU (f64.sub (local.get $steerU) (f64.mul (local.get $duN) (f64.promote_f32 (f32.const 0.4))))))
                 (else
                   (local.set $behavior (i32.const 8)))))
             (else
@@ -736,7 +735,8 @@
                 (then
                   (local.set $nextU (local.get $maxU))
                   (local.set $vU (f64.neg (f64.abs (local.get $vU))))))))
-          (f64.store offset=4864 (local.get $off8) (call $fin_or_z (local.get $nextU)))
+          (local.set $nextU (call $fin_or_z (local.get $nextU)))
+          (f64.store offset=4864 (local.get $off8) (local.get $nextU))
           (f32.store offset=6400 (local.get $off4) (f32.demote_f64 (local.get $vS)))
           (f32.store offset=7168 (local.get $off4) (f32.demote_f64 (local.get $vU)))
           (f32.store offset=18752 (local.get $off4)
@@ -744,21 +744,20 @@
           (f64.store offset=15488 (local.get $off8) (f64.sqrt (call $sq2 (local.get $vS) (local.get $vU))))
           (i32.store8 offset=17024 (local.get $i) (local.get $behavior))
 
+          (local.set $dsN (f64.promote_f32 (f32.load offset=4096 (local.get $off4))))
           (if
             (i32.or
-              (i32.or
-                (i32.eqz (i32.load8_u offset=22592 (local.get $i)))
-                (i32.eq (local.get $behavior) (i32.const 2)))
-              (i32.or
-                (i32.eqz (i32.rem_s (i32.add (local.get $i) (local.get $tickSeq)) (i32.const 3)))
-                (f64.gt
-                  (f64.add
-                    (f64.abs (f64.sub (local.get $relS) (f64.promote_f32 (f32.load offset=21056 (local.get $off4)))))
-                    (f64.abs (f64.sub (local.get $relU) (f64.promote_f32 (f32.load offset=21824 (local.get $off4))))))
-                  (global.get $C12))))
+              (i32.eqz (i32.load8_u offset=22592 (local.get $i)))
+              (f64.gt
+                (f64.add
+                  (f64.min
+                    (local.tee $duN (f64.abs (f64.sub (local.get $dsN) (f64.promote_f32 (f32.load offset=21056 (local.get $off4))))))
+                    (f64.sub (global.get $C64) (local.get $duN)))
+                  (f64.abs (f64.sub (local.get $nextU) (f64.promote_f32 (f32.load offset=21824 (local.get $off4))))))
+                (global.get $C08)))
             (then
-              (f32.store offset=21056 (local.get $off4) (f32.demote_f64 (local.get $relS)))
-              (f32.store offset=21824 (local.get $off4) (f32.demote_f64 (local.get $relU)))
+              (f32.store offset=21056 (local.get $off4) (f32.demote_f64 (local.get $dsN)))
+              (f32.store offset=21824 (local.get $off4) (f32.demote_f64 (local.get $nextU)))
               (i32.store8 offset=22592 (local.get $i) (i32.const 1))
               (if (local.get $hasGroundProvider)
                 (then
