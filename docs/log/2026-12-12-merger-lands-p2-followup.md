@@ -18,6 +18,17 @@ merge. It is still yours."
 Wording clarifications of the accepted decision
 `2026-12-12-merger-lands-reviewed-prs`; no new decision, no gate changed.
 
+## Extension for #5353 (coord-assigned, 18:09 UTC)
+
+QA's #5353 (merge-process audit of #5351) asks for the merger's verification duty to
+be explicit. Added one sentence to the "Merge it" row: the merger re-fetches and
+verifies every condition at merge time, including the `ready` label and that the
+review was submitted before the merge on the exact head that lands; a post-merge
+review is not clearance. This codifies the accepted decision's gates at the moment
+of landing (the #5351 incident: review landed 49 s after the merge, no ready label,
+main-red open). The incident/audit side of #5353 stays with coord/merger/hub; the PR
+refs the issue rather than closing it.
+
 ## What I checked
 
 - `pnpm check` on the committed tree (recorded on the PR).
