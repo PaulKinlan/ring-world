@@ -11,6 +11,7 @@ import type { App } from '../app.ts';
 import {
   createWorldScreenAtlasController,
   findLiveAtlasElement,
+  WORLD_SCREEN_ATLAS_CSS,
   type WorldScreenAtlasController,
   type WorldScreensPassTarget,
 } from './atlas/model.ts';
@@ -24,29 +25,10 @@ import {
   type WorldScreenTransitBoardController,
 } from './transit-board/index.ts';
 
+export { WORLD_SCREEN_ATLAS_CSS };
+
 const STYLE_ATTR = 'data-aw-world-screen-atlas-style';
 const FALLBACK_SPEC: RingSpec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
-
-export const WORLD_SCREEN_ATLAS_CSS = `
-dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"] {
-  position: static;
-  margin: 0;
-  width: 100%;
-  height: 100%;
-  max-width: 100%;
-  max-height: 100%;
-  box-sizing: border-box;
-  overflow: auto;
-}
-dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"][open] {
-  display: block;
-}
-html.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
-body.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"],
-.aw-ui.aw-clean dialog.aw-atlas-dialog[data-aw-world-screen-inline="true"] {
-  display: none;
-}
-`;
 
 export interface AttachWorldScreensOptions {
   readonly doc?: Document;
