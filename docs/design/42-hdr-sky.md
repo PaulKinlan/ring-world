@@ -83,6 +83,9 @@ out  = encode(s * gain)
   and flash limits are one number, sent in the tone map parameters, that falls at 2 per
   second and rises at 1 per second and starts at 0, so turning HDR on fades in. Lightning
   does not yet tell the limit when it fires.
+  As built (`web-hdr-sky`): the setting is its own stored value (`arcward.hdr-sky.v1`),
+  the row is added to the Options drawer from `apps/web/src/hdr-sky`, and
+  `?flags=hdr-test-pattern` shows the test pattern on the deployed site.
 
 ### Comfort and the flashing limit
 
