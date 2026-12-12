@@ -120,7 +120,7 @@ body:has(.aw-ui.aw-clean) .aw-lore-whisper,
 html.aw-clean .aw-lore-whisper,
 body.aw-clean .aw-lore-whisper,
 .aw-clean .aw-lore-whisper {
-  display: none !important;
+  display: none;
 }
 `;
 const ANCHOR_OFFSETS_M: readonly (readonly [number, number])[] = [
