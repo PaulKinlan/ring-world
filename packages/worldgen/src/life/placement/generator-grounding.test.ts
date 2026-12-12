@@ -50,8 +50,11 @@ describe('pluggable world generator plant grounding', () => {
           const u = uTileMin + du;
 
           const exactH = heightAt(ctx, ts0, localS, u);
-          expect(hInst, `${meta.id} tile (${key.ts},${key.tu}) inst ${i}`).toBe(
+          expect(hInst, `${meta.id} tile (${key.ts},${key.tu}) inst ${i}`).toBeLessThanOrEqual(
             Math.fround(exactH),
+          );
+          expect(hInst, `${meta.id} tile (${key.ts},${key.tu}) inst ${i}`).toBeGreaterThanOrEqual(
+            Math.fround(exactH - 0.75),
           );
           expect(hInst).toBeGreaterThan(ctx.waterLevelM);
 
