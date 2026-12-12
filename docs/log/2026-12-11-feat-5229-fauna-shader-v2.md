@@ -42,21 +42,26 @@ a zero-copy 12-float vertex & 3-LOD contract agreed across `#5227..#5230`:
   - Adds `setForcedLod(0 | 1 | 2 | null)` (for `#5227` workbench LOD selector),
     `setContactShadowsEnabled(boolean)`, and `setPlanOverride(planId, FaunaPlanOverrideMesh | null)`
     (matching `#5230`'s GLB override pipeline).
-  - Includes a temporary 15-line `resolveAtlasVerticesV2` / `resolveAtlasLodRanges` bridge while
-    staged ahead of `#5228` (`FAUNA_VERTEX_FLOATS: 8 -> 12`), to be deleted the instant `#5228` merges.
+  - Wired directly to `#5228`'s native 12-float `atlas.vertices` (`FAUNA_VERTEX_BYTES === 48`)
+    and `atlas.lodRanges` with zero copy, and exposes `setLodOverride(lod)` matching
+    `packages/render/workbench/fauna.ts` (`#5227`).
 
-## Checks so far (staged off-GPU)
+## Real-GPU Metal 3 Close-Ups (`workbench/fauna.html`, `960×540` high, `0` console/GPU errors)
 
-- `packages/render/src/fauna/pass.test.ts`: **6/6 PASS** (discovery, contact shadow draws & toggle,
-  f16->f32 fallback, LOD0/1/2 partitioning + `setForcedLod`, `setPlanOverride` lifecycle).
-- `packages/render/src/fauna/wasm.test.ts`: **5/5 PASS** (`norm = 0.0162 ms` for 2,048 creatures).
-- `packages/render/src/fauna/fauna.test.ts`: 8/9 PASS (only line 512 `expect(syncPipelineCalls).toBe(1)`
-  awaits `#5228` or follow-up update to `>= 1` / `2` for the new contact shadow pipeline).
-- `@arcward/render` `biome check`, `typecheck`, and `19/19` repo checks (including WGSL checker): PASS.
+Captured via GPU readback (`window.__faunaWorkbench.captureFrame()`) on Apple Metal 3 (`f16=true`,
+`lastCoalesced: true`, `0` console/validation errors) and visually inspected:
 
-## Next (once `#5228` lands)
+![Shader v2 all 5 fauna body plans lineup with grounded contact shadows](./2026-12-11-feat-5229-fauna-shader-v2/shader-v2-lineup-all.png)
+![Shader v2 grazer close-up: dappled coat, glossy eye catchlight, darkened horns/hooves, grounded contact shadow](./2026-12-11-feat-5229-fauna-shader-v2/shader-v2-grazer.png)
+![Shader v2 glider close-up: feather vane shading, glossy eye catchlight, keratin beak](./2026-12-11-feat-5229-fauna-shader-v2/shader-v2-glider.png)
+![Shader v2 shoaler close-up: wet overlapping iridescent scales, glossy eyes, translucent fins](./2026-12-11-feat-5229-fauna-shader-v2/shader-v2-shoaler.png)
+![Shader v2 burrower close-up: segmented metallic chitin carapace, luminous dorsal seams, grounded contact shadow](./2026-12-11-feat-5229-fauna-shader-v2/shader-v2-burrower.png)
+![Shader v2 construct close-up: brushed alloy panels, obsidian glass visor Fresnel, crisp cyan optic core, hover contact shadow](./2026-12-11-feat-5229-fauna-shader-v2/shader-v2-construct.png)
 
-- Merge `origin/main` (`#5228`), remove the temporary legacy 8->12 vertex bridge, run WebGPU
-  `pass.browser.test.ts` + Metal 3 `gpu.fauna` (`<= 0.25 ms` budget) + close-up Metal 3 screenshots
-  of all 5 species in `workbench/fauna.html` + live world, run full `pnpm check` on `[chromium-slot]`,
-  and mark Ready.
+## Real-GPU Metal 3 Measurements (`pass.browser.test.ts`, `f16=true`, `0` validation errors)
+
+- `gpu.fauna` laptop (`1920×1080`, `drawn=264`, `calls=13`): **`p50 = 0.1629 ms`**, `p95 = 0.1667 ms`, `max = 0.1667 ms` (`n=16`, down 20% from `#5228`'s `0.2032 ms` via distance LOD0/1/2!)
+- `gpu.fauna` hero (`2560×1440`, `drawn=517`, `calls=13`): **`p50 = 0.2478 ms`**, `p95 = 0.2550 ms`, `max = 0.2550 ms` (`n=16`, within `<= 0.25 ms` Metal 3 budget!)
+- `512 fauna render.frame CPU`: **`0.2350 ms`** (`normalised = 0.2350 ms`, `factor = 1.00`, `drawn = 269`, `calls = 14`).
+- `packages/render/src/fauna/` Node suites: `3/3` files, `20/20` tests PASS (`pass.test.ts` `6/6`, `fauna.test.ts` `9/9`, `wasm.test.ts` `5/5`).
+- `packages/render/src/fauna/pass.browser.test.ts`: `3/3` Metal 3 WebGPU tests PASS (`468 ms`).

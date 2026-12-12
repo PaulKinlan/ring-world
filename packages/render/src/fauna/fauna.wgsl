@@ -377,9 +377,9 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
       let n = faunaNoise2(uv * vec2<f32>(14.0, 10.0));
       let stripes = 0.5 + 0.5 * sin(uv.x * 26.0 + n * 3.4);
       let dorsalBand = smoothstep(0.22, 0.78, uv.y);
-      let mottle = mix(n, stripes, 0.45 * dorsalBand) * detailFade;
-      albedo = mix(albedo * (0.88 + 0.22 * mottle), accentRgb, mottle * 0.22 * dorsalBand);
-      rough = clamp(rough + (0.5 - n) * 0.16 * detailFade, 0.48, 0.90);
+      let mottle = mix(n, stripes, 0.48 * dorsalBand) * detailFade;
+      albedo = mix(albedo * (0.84 + 0.28 * mottle), accentRgb, mottle * 0.32 * dorsalBand);
+      rough = clamp(rough + (0.5 - n) * 0.18 * detailFade, 0.46, 0.90);
     }
     bioMask = smoothstep(0.68, 0.96, tone);
   } else if (planId == 1) {
@@ -420,7 +420,7 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
     metallic = 0.34;
     specStrength = 0.64;
     sssStrength = 0.14;
-    if (detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_CREST || matId == MAT_TRIM)) {
+    if (detailFade > 0.01 && (matId == MAT_BODY || matId == MAT_CREST)) {
       let seg = fract(uv.x * 9.0);
       let seam = 1.0 - smoothstep(0.0, 0.10, seg) * smoothstep(1.0, 0.90, seg);
       let grain = faunaNoise2(uv * vec2<f32>(20.0, 16.0));
