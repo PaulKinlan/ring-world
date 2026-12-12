@@ -273,13 +273,13 @@ describe('ring-picker/panel (#1908)', () => {
     without.inst.destroy?.();
 
     const picked: string[] = [];
-    let current = 'island-three';
+    let current = 'closed-cylinder';
     const withCylinders = mount({
       ...base,
       habitats: {
         choices: [
           { id: 'open', name: 'Open ring' },
-          { id: 'island-three', name: 'Island Three' },
+          { id: 'closed-cylinder', name: 'Closed Cylinder' },
           { id: 'topopolis', name: 'Topopolis' },
         ],
         current: () => current,
@@ -294,10 +294,10 @@ describe('ring-picker/panel (#1908)', () => {
     const cylinderSelect = row?.querySelector('select');
     expect(cylinderSelect?.options.map((o) => o.getAttribute('value'))).toEqual([
       'open',
-      'island-three',
+      'closed-cylinder',
       'topopolis',
     ]);
-    expect(cylinderSelect?.value).toBe('island-three');
+    expect(cylinderSelect?.value).toBe('closed-cylinder');
 
     if (cylinderSelect) {
       cylinderSelect.value = 'topopolis';

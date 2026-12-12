@@ -9,6 +9,7 @@
 // Gated behind `?flags=render-post` matching the other render passes.
 import {
   ART_DIAL,
+  type OutputRange,
   PASS_ORDER,
   type Quality,
   type RenderPassFactory,
@@ -34,6 +35,7 @@ import {
   exposureRangeForRing,
   histogramStrideForQuality,
 } from './exposure.ts';
+import { HdrLimitTracker } from './hdr-limit.ts';
 import {
   applyGradePreset,
   computeStarWhiteBalance,
@@ -82,6 +84,8 @@ export interface StandalonePostOptions {
   readonly artDials?: readonly [number, number, number, number];
   readonly exposureCompensationStops?: number;
   readonly extraHooks?: readonly PostToneMapHook[];
+  /** What the output shows (42-hdr-sky). `extended` turns on the highlight gain. Left out: `standard`. */
+  readonly outputRange?: OutputRange;
 }
 
 const DEFAULT_RANGE: ExposureRange = {
@@ -148,6 +152,11 @@ export class PostPass implements FrameHookPass {
   #frameCounter = 0;
   #seedChannel: BloomSeedChannel | null = null;
   #bloomSeedFrames = 0;
+  #device: GPUDevice | null = null;
+  /** Created the first time the output is extended; null on every standard-only run. */
+  #hdrLimit: HdrLimitTracker | null = null;
+  #flashActive = false;
+  #softenFlashes = false;
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'post.compute' };
   readonly #hooks: PostToneMapHook[] = [];
   readonly #tonemapParams = new Float32Array(TONEMAP_PARAMS_FLOATS);
@@ -160,6 +169,7 @@ export class PostPass implements FrameHookPass {
     exposureCompensationStops: number;
     useFrameArtDials: boolean;
     useFrameExposureComp: boolean;
+    hdrLimit: number;
   } = {
     dials: this.#dials,
     whiteBalance: this.#whiteBalance,
@@ -169,6 +179,7 @@ export class PostPass implements FrameHookPass {
     exposureCompensationStops: 0,
     useFrameArtDials: false,
     useFrameExposureComp: false,
+    hdrLimit: 0,
   };
   readonly #exposureOpts: {
     frameUniforms: GPUBuffer;
@@ -198,6 +209,7 @@ export class PostPass implements FrameHookPass {
     exposureStateBuffer: GPUBuffer;
     outputView: GPUTextureView;
     outputFormat: GPUTextureFormat;
+    outputRange: OutputRange;
     params: Float32Array;
     outputWidth: number | undefined;
     outputHeight: number | undefined;
@@ -208,6 +220,7 @@ export class PostPass implements FrameHookPass {
     exposureStateBuffer: undefined as unknown as GPUBuffer,
     outputView: undefined as unknown as GPUTextureView,
     outputFormat: 'rgba8unorm',
+    outputRange: 'standard',
     params: this.#tonemapParams,
     outputWidth: undefined,
     outputHeight: undefined,
@@ -222,6 +235,7 @@ export class PostPass implements FrameHookPass {
     outputView: GPUTextureView;
     outputTexture: GPUTexture;
     outputFormat: GPUTextureFormat;
+    outputRange: OutputRange | undefined;
     quality: Quality;
     frameIndex: number;
     dtS: number | undefined;
@@ -237,6 +251,7 @@ export class PostPass implements FrameHookPass {
     outputView: undefined as unknown as GPUTextureView,
     outputTexture: undefined as unknown as GPUTexture,
     outputFormat: 'rgba8unorm',
+    outputRange: undefined,
     quality: 'high',
     frameIndex: 0,
     dtS: undefined,
@@ -318,6 +333,7 @@ export class PostPass implements FrameHookPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     try {
+      this.#device = device;
       this.#exposure = new ExposureStage(device);
       this.#bloom = new BloomPyramid(device);
       this.#tonemap = new PostToneMapStage(device);
@@ -410,6 +426,25 @@ export class PostPass implements FrameHookPass {
     this.resetExposure();
   }
 
+  /**
+   * Tells the HDR gain that the flash limiter is holding a frame back (design 30). While
+   * true the gain is 1: a flash is never brighter in HDR than on a standard screen. The
+   * flash limiter calls this when it is built; until then nothing sets it.
+   */
+  setFlashActive(active: boolean): void {
+    this.#flashActive = active === true;
+  }
+
+  /** The player's "soften flashes" setting: the HDR gain also stays 1 for 2 s after a flash. */
+  setSoftenFlashes(on: boolean): void {
+    this.#softenFlashes = on === true;
+  }
+
+  /** The HDR gain limit sent to the tone map on the last frame (0 while the output is standard). */
+  get hdrLimit(): number {
+    return this.#tonemapParams[31] ?? 0;
+  }
+
   /** Registers a hook invoked last on the tone-mapped output (used by the 3 Hz flash limit). */
   addPostToneMapHook(hook: PostToneMapHook): () => void {
     this.#hooks.push(hook);
@@ -460,6 +495,7 @@ export class PostPass implements FrameHookPass {
     so.outputView = outView;
     so.outputTexture = outTex;
     so.outputFormat = outFormat;
+    so.outputRange = ctx.outputRange;
     so.quality = ctx.quality;
     so.frameIndex = this.#frameCounter;
     so.dtS = ctx.dtS;
@@ -520,6 +556,30 @@ export class PostPass implements FrameHookPass {
       pack.exposureCompensationStops = opts.exposureCompensationStops ?? 0;
       pack.useFrameArtDials = opts.artDials === undefined;
       pack.useFrameExposureComp = opts.exposureCompensationStops === undefined;
+      // 42-hdr-sky: only an extended output gets the gain; its limit comes from the
+      // histogram (area) and the flash limiter, rate limited in hdr-gain.ts.
+      const extended = opts.outputRange === 'extended';
+      let hdrLimit = 0;
+      if (extended && this.#device) {
+        this.#hdrLimit ??= new HdrLimitTracker(this.#device);
+        const d = this.#dials;
+        const exposureScale =
+          Math.max(0, d.manualExposure) *
+          2 ** (d.exposureCompensation + (opts.exposureCompensationStops ?? 0)) *
+          d.preExposureScale;
+        hdrLimit = this.#hdrLimit.update(
+          dtS,
+          this.#range.minLog2Lum,
+          this.#range.maxLog2Lum,
+          exposureScale,
+          autoExp,
+          this.#flashActive,
+          this.#softenFlashes || this.#reducedMotion,
+        );
+      } else {
+        this.#hdrLimit?.rest();
+      }
+      pack.hdrLimit = hdrLimit;
       packTonemapParams(this.#tonemapParams, pack as PackTonemapInputs);
       // reserved.z > 0.5 enables direct 1:1 textureLoad in fsTonemap (avoids 4-texel bilinear overhead).
       this.#tonemapParams[30] =
@@ -573,6 +633,15 @@ export class PostPass implements FrameHookPass {
         }
       }
 
+      if (extended && autoExp) {
+        this.#hdrLimit?.sample(
+          opts.encoder,
+          exposure.histogramSnapshotBuffer,
+          exposure.stateBuffer,
+        );
+      }
+
+      to.outputRange = extended ? 'extended' : 'standard';
       to.frameUniforms = opts.frameUniforms;
       to.sceneView = opts.sourceView;
       to.bloomView = bloomView;
@@ -626,6 +695,9 @@ export class PostPass implements FrameHookPass {
     const bloom = this.#bloom;
     const tonemap = this.#tonemap;
     this.#exposure = null;
+    this.#hdrLimit?.destroy();
+    this.#hdrLimit = null;
+    this.#device = null;
     this.#bloom = null;
     this.#tonemap = null;
     this.#outputTarget = null;

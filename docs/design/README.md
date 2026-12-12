@@ -52,7 +52,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [43-magic-window.md](43-magic-window.md) | Idea W2 (proposed, nothing built): on a phone, hold it up and turn around to look at the arch, as if the phone were a window onto the ring |
 | [44-screens-in-the-world.md](44-screens-in-the-world.md) | Idea W4 (proposed, nothing built): transit boards, craft cockpits and a hand-held atlas that are real HTML drawn into the 3D scene |
 | [45-cool-before-it-stutters.md](45-cool-before-it-stutters.md) | Idea W5 (proposed, nothing built): graphics step down when the laptop starts to labour, before frames drop |
-| [46-the-ring-keeps-time.md](46-the-ring-keeps-time.md) | Idea W6 (proposed, nothing built): upcoming eclipses, migrations and storms at the places you care about, in the game and as notifications |
+| [46-the-ring-keeps-time.md](46-the-ring-keeps-time.md) | Idea W6 (built behind `ring-alerts`): upcoming eclipses, migrations and storms at the places you care about, in the game and as notifications |
 | [47-bring-your-own-hardware.md](47-bring-your-own-hardware.md) | Idea W7 (proposed, nothing built): play echo stones and wind chimes from a MIDI keyboard; fly with a flight stick |
 | [48-keep-your-world.md](48-keep-your-world.md) | Idea W8 (proposed; save registry built): saves the browser will not clear, and one file you can export, back up or hand to a friend |
 | [49-field-notes-from-a-photo.md](49-field-notes-from-a-photo.md) | Idea W9 (proposed, nothing built): take an in-game photo and get a short naturalist's note about what is in view, written on the device |
@@ -68,6 +68,8 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [59-watch-a-year-pass.md](59-watch-a-year-pass.md) | Idea G9 (proposed, nothing built): sit on a ridge and scrub time through seasons, not only through a day |
 | [60-the-hull-walk.md](60-the-hull-walk.md) | Idea G10 (proposed, nothing built): go through the foundation to the outside of the ring and walk under the stars, with spin trying to throw you off |
 | [61-ring-time.md](61-ring-time.md) | Ring time (decided, not built): every ring keeps real time; pause, speed and jump become a preview with "Return to now" |
+| [62-the-land-through-the-year.md](62-the-land-through-the-year.md) | The land through the year (planned, not built): one season look in the frame uniforms that trees, ground cover, terrain and water read, so the land greens, browns and whitens |
+| [63-localization-and-device-keys.md](63-localization-and-device-keys.md) | Device-aware keyboard labels (shipped in #5014) and UI language localization (message catalog, lazy locale packs, `Intl` formatting, Options language picker) |
 
 ## The design in one page
 

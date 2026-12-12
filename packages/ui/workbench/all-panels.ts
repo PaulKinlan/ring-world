@@ -652,7 +652,7 @@ export function createExtendedPanelPayloads(
       open: openModal,
       currentHref: '/r/brightwater?flags=world-lab',
       selection: {
-        preset: 'island-three',
+        preset: 'closed-cylinder',
         ends: 'caps',
         bands: 1,
         generator: 'oneill-habitat-v1',

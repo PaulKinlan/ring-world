@@ -68,13 +68,11 @@ describe('apps/web/src/ring-atlas', () => {
     for (const w of worlds) {
       expect(isSafeRelativeAtlasUrl(w.url)).toBe(true);
     }
-    expect(worlds.some((w) => w.url.includes('preset=island-three&'))).toBe(true);
+    expect(worlds.some((w) => w.url.includes('preset=closed-cylinder&'))).toBe(true);
     expect(
-      worlds.some(
-        (w) => w.url.includes('preset=island-three-banded&') && w.url.includes('bands=6'),
-      ),
+      worlds.some((w) => w.url.includes('preset=banded-cylinder&') && w.url.includes('bands=6')),
     ).toBe(true);
-    expect(worlds.some((w) => w.url.includes('preset=rama&'))).toBe(true);
+    expect(worlds.some((w) => w.url.includes('preset=deep-cylinder&'))).toBe(true);
     expect(worlds.some((w) => w.url === '/r/velvet-ridge?flags=living-explore')).toBe(true);
     expect(
       worlds.some(
