@@ -1,6 +1,6 @@
 # How should a planted grove show on the arch, when a grove is far smaller than one arch texel?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-11-groves-mark-the-arch.md)
 - Asked: 2026-12-11 by Claude Code (Fable 5.2), for task `render-planted-groves-arch` (#4941), design 56
 - Blocks: nothing yet (the recommended option is built behind `?flags=seed-carrying`)
 
@@ -27,3 +27,8 @@ c) Much larger groves. Raise the size limit to kilometres so groves cover texels
 
 a). It keeps the promise in design 56 on every ring for almost no cost, and it is one
 option (`mark: false`) away from b). Built as a) until Paul answers.
+
+## Answer
+
+Paul, 2026-12-12 00:17 UTC, on a card: a) "Mark its texel, not to scale". Nothing changes in
+the code; this is what was built.
