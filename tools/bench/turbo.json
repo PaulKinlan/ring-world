@@ -25,14 +25,41 @@
       ]
     },
     "test": {
-      "inputs": ["src/**", "visual/**", "gpu-checks/**", "scenes/**", "*.config.ts", "package.json"]
+      "inputs": [
+        "src/**",
+        "visual/**",
+        "gpu-checks/**",
+        "scenes/**",
+        "*.config.ts",
+        "package.json",
+        "$TURBO_ROOT$/assets/models/**",
+        "$TURBO_ROOT$/assets/surfaces/**"
+      ]
     },
     "test:node": {
-      "inputs": ["src/**", "visual/**", "gpu-checks/**", "scenes/**", "*.config.ts", "package.json"]
+      "inputs": [
+        "src/**",
+        "visual/**",
+        "gpu-checks/**",
+        "scenes/**",
+        "*.config.ts",
+        "package.json",
+        "$TURBO_ROOT$/assets/models/**",
+        "$TURBO_ROOT$/assets/surfaces/**"
+      ]
     },
     "test:browser": {
       "env": ["ARCWARD_WEBGPU_SOFTWARE", "VK_DRIVER_FILES"],
-      "inputs": ["src/**", "visual/**", "gpu-checks/**", "scenes/**", "*.config.ts", "package.json"]
+      "inputs": [
+        "src/**",
+        "visual/**",
+        "gpu-checks/**",
+        "scenes/**",
+        "*.config.ts",
+        "package.json",
+        "$TURBO_ROOT$/assets/models/**",
+        "$TURBO_ROOT$/assets/surfaces/**"
+      ]
     }
   }
 }
