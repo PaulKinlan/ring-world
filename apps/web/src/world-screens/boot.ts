@@ -240,6 +240,16 @@ export function attachWorldScreens(
   canvas?.addEventListener('pointerup', onPointerUp);
   canvas?.addEventListener('click', onClick);
 
+  const win = doc.defaultView;
+  const onWindowKeyDown = (ev: Event): void => {
+    if (stopped || !ctrl) return;
+    const ke = ev as KeyboardEvent;
+    if (ke.code === 'Escape' || ke.key === 'Escape' || ke.code === 'KeyZ') {
+      ctrl.syncOpenFromElement();
+    }
+  };
+  win?.addEventListener?.('keydown', onWindowKeyDown, true);
+
   const offRing = app.onRingChange?.((next) => {
     activeSpec = next?.spec ?? activeSpec;
     if (ctrl?.isRaised()) ctrl.tick();
@@ -257,6 +267,7 @@ export function attachWorldScreens(
       waitObserver?.disconnect();
       waitObserver = null;
       offRing?.();
+      win?.removeEventListener?.('keydown', onWindowKeyDown, true);
       canvas?.removeEventListener('pointermove', onPointerMove);
       canvas?.removeEventListener('pointerdown', onPointerDown);
       canvas?.removeEventListener('pointerup', onPointerUp);

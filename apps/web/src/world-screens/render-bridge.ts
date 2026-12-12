@@ -161,7 +161,8 @@ export function attachWorldScreensRenderBridge(
   let pass: (RenderPass & WorldScreensPass) | null = null;
   let activeRingKey: RingKey | null = null;
   let latestScreens: readonly WorldScreenBridgeDesc[] = [];
-  let pendingHostOffscreen: OffscreenCanvas | null = null;
+  let hostOffscreen: OffscreenCanvas | null = null;
+  let hostGpuCtx: GPUCanvasContext | null = null;
   let pendingFrame: { readonly ringKey: RingKey; readonly frame: WorldScreenTransferFrame } | null =
     null;
   const textures = new Map<string, StoredScreenTexture>();
@@ -200,10 +201,24 @@ export function attachWorldScreensRenderBridge(
     pass.setScreens(items);
   };
 
-  const initHostOffscreen = (offscreen: OffscreenCanvas): void => {
+  const initHostOffscreen = (dev: GPUDevice | null): void => {
+    if (!hostOffscreen) return;
     try {
-      // Register HTML-in-canvas's dedicated host OffscreenCanvas with WebGPU inside this worker.
-      offscreen.getContext('webgpu');
+      // Retain & configure HTML-in-canvas's dedicated host OffscreenCanvas on WebGPU inside this
+      // worker so `queue.drawElementImageToTexture` can resolve `ElementImage` backing contexts.
+      hostGpuCtx ??= hostOffscreen.getContext('webgpu');
+      if (dev && hostGpuCtx && typeof hostGpuCtx.configure === 'function') {
+        const format =
+          typeof navigator !== 'undefined' &&
+          typeof navigator.gpu?.getPreferredCanvasFormat === 'function'
+            ? navigator.gpu.getPreferredCanvasFormat()
+            : 'bgra8unorm';
+        hostGpuCtx.configure({
+          device: dev,
+          format,
+          alphaMode: 'premultiplied',
+        });
+      }
     } catch (err) {
       obs.error(err, { source: 'world-screens-render-bridge', step: 'initHostCanvas' });
     }
@@ -238,8 +253,9 @@ export function attachWorldScreensRenderBridge(
     if (!payload || typeof payload !== 'object') return;
     switch (payload.type) {
       case 'initHostCanvas': {
-        if (device) initHostOffscreen(payload.offscreen);
-        else pendingHostOffscreen = payload.offscreen;
+        hostOffscreen = payload.offscreen;
+        hostGpuCtx = null;
+        initHostOffscreen(device);
         return;
       }
       case 'uploadFrame': {
@@ -316,14 +332,13 @@ export function attachWorldScreensRenderBridge(
         }
       }
       const nextDevice = pass?.device ?? null;
-      if (nextDevice !== device) {
+      const deviceChanged = nextDevice !== device;
+      if (deviceChanged) {
         destroyTextures();
         device = nextDevice;
       }
-      if (device && pendingHostOffscreen) {
-        const off = pendingHostOffscreen;
-        pendingHostOffscreen = null;
-        initHostOffscreen(off);
+      if (device && hostOffscreen && (deviceChanged || !hostGpuCtx)) {
+        initHostOffscreen(device);
       }
       if (device && pendingFrame) {
         const pf = pendingFrame;

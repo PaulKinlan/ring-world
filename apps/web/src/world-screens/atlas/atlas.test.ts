@@ -165,7 +165,8 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
     }
 
     const rk = ringKey(spec);
-    const getContext = vi.fn(() => ({}));
+    const configure = vi.fn();
+    const getContext = vi.fn(() => ({ configure }));
     const closeImg = vi.fn();
     const frame: WorldScreenTransferFrame = {
       screenId: 'atlas',
@@ -200,6 +201,11 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
     });
 
     expect(getContext).toHaveBeenCalledWith('webgpu');
+    expect(configure).toHaveBeenCalledWith({
+      device: fakeDevice,
+      format: 'bgra8unorm',
+      alphaMode: 'premultiplied',
+    });
     expect(drawElementImageToTexture).toHaveBeenCalledTimes(1);
     expect(closeImg).toHaveBeenCalledTimes(1);
     expect(setScreens.mock.calls.at(-1)?.[0]).toHaveLength(1);

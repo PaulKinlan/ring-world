@@ -72,6 +72,7 @@ export interface WorldScreenAtlasController {
   getRaiseProgress(): number;
   getPose(): WorldScreenPose | null;
   getRoute(): WorldScreenRoute;
+  syncOpenFromElement(): void;
   raise(): boolean;
   lower(): boolean;
   toggle(): boolean;
@@ -468,44 +469,40 @@ export function createWorldScreenAtlasController(
   };
   atlasEl.addEventListener('close', onDialogClose);
 
+  const syncOpenFromElement = (): void => {
+    if (stopped || syncGuard) return;
+    const opened = isElementOpen(atlasEl);
+    if (opened && !targetRaised) {
+      if (screen.supported && isModalDialog(atlasEl)) {
+        syncGuard = true;
+        try {
+          atlasEl.close();
+          atlasEl.setAttribute('open', '');
+        } catch {
+          // Ignore synthetic errors.
+        } finally {
+          syncGuard = false;
+        }
+      }
+      capturePreOpenFocus();
+      targetRaised = true;
+      if (!screen.supported || isReducedMotion()) progress = 1;
+      else {
+        animFrom = progress;
+        animStartMs = now();
+      }
+      if (screen.supported) screen.paintNow();
+      syncPass(screen.supported ? Math.max(progress, 0.01) : 0);
+      options.onStateChange?.({ raised: true, route: screen.route });
+    } else if (!opened && targetRaised) {
+      lower();
+    }
+  };
+
   let observer: MutationObserver | null = null;
   if (typeof MutationObserver === 'function') {
     observer = new MutationObserver(() => {
-      if (stopped || syncGuard) return;
-      const opened = isElementOpen(atlasEl);
-      if (opened && !targetRaised) {
-        if (screen.supported && isModalDialog(atlasEl)) {
-          syncGuard = true;
-          try {
-            atlasEl.close();
-            atlasEl.setAttribute('open', '');
-          } catch {
-            // Ignore synthetic errors.
-          } finally {
-            syncGuard = false;
-          }
-        }
-        capturePreOpenFocus();
-        targetRaised = true;
-        if (!screen.supported || isReducedMotion()) progress = 1;
-        else {
-          animFrom = progress;
-          animStartMs = now();
-        }
-        if (screen.supported) screen.paintNow();
-        syncPass(screen.supported ? Math.max(progress, 0.01) : 0);
-        options.onStateChange?.({ raised: true, route: screen.route });
-      } else if (!opened && targetRaised) {
-        targetRaised = false;
-        if (!screen.supported || isReducedMotion()) progress = 0;
-        else {
-          animFrom = progress;
-          animStartMs = now();
-        }
-        syncPass(screen.supported ? progress : 0);
-        restoreGameFocus();
-        options.onStateChange?.({ raised: false, route: screen.route });
-      }
+      syncOpenFromElement();
     });
     observer.observe(atlasEl, { attributes: true, attributeFilter: ['open', 'hidden'] });
   }
@@ -534,6 +531,7 @@ export function createWorldScreenAtlasController(
     getRaiseProgress: () => progress,
     getPose: () => lastPose,
     getRoute: () => screen.route,
+    syncOpenFromElement,
     raise,
     lower,
     toggle,
