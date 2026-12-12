@@ -27,8 +27,11 @@ import { SKY_ENDCAP_WGSL, windowBandPairCount } from '../sky/oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
+  type OverviewAlbedoMipLevel,
+  type OverviewTexelPatch,
   overviewMipCount,
   prepareOverviewBand,
+  writeOverviewTexelPatches,
 } from '../sky/overview.ts';
 import commonWgsl from './common.wgsl?raw';
 import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
@@ -156,7 +159,9 @@ export class HifiSkyPass implements RenderPass {
   #overviewW = 1024;
   #overviewH = 32;
   #overviewMaxMip = 0;
+  #sourceOverviewW = 0;
   #albedoShadow: Uint8Array | null = null;
+  #albedoMips: readonly OverviewAlbedoMipLevel[] = [];
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundSkyView: GPUTextureView | null = null;
@@ -366,6 +371,43 @@ export class HifiSkyPass implements RenderPass {
     this.#uploadOverviewData(data);
   }
 
+  /**
+   * Patches individual RGB overview texels (preserving alpha) via `1x1` `writeTexture` calls
+   * and updates only their ancestor mip texels without rebuilding the full mip chain (#5202).
+   * Returns `false` when not ready or horizontally downsampled so callers fall back to `uploadOverview`.
+   */
+  patchOverview(patches: readonly OverviewTexelPatch[]): boolean {
+    const device = this.#device;
+    const albedoTex = this.#albedoTex;
+    const shadow = this.#albedoShadow;
+    if (
+      !device ||
+      !albedoTex ||
+      !shadow ||
+      !Array.isArray(patches) ||
+      this.#overviewW <= 0 ||
+      this.#overviewH <= 0 ||
+      this.#sourceOverviewW !== this.#overviewW
+    ) {
+      return false;
+    }
+    if (patches.length === 0) return true;
+    const expectedMips = overviewMipCount(this.#overviewW, this.#overviewH) - 1;
+    if (this.#albedoMips.length !== expectedMips) {
+      this.#albedoMips = buildAlbedoMipLevels(shadow, this.#overviewW, this.#overviewH);
+    }
+    writeOverviewTexelPatches(
+      device.queue,
+      albedoTex,
+      shadow,
+      this.#albedoMips,
+      this.#overviewW,
+      this.#overviewH,
+      patches,
+    );
+    return true;
+  }
+
   #uploadOverviewData(data: OverviewData): void {
     const device = this.#device;
     if (!device) return;
@@ -437,6 +479,8 @@ export class HifiSkyPass implements RenderPass {
     shadow.set(band.albedo, band.rowStart * width * 4);
 
     const mips = buildAlbedoMipLevels(shadow, width, height);
+    this.#albedoMips = mips;
+    this.#sourceOverviewW = Number.isFinite(data.width) ? Math.floor(data.width) : width;
     for (let level = 0; level < mips.length; level++) {
       const m = mips[level];
       if (!m) continue;
@@ -748,9 +792,11 @@ export class HifiSkyPass implements RenderPass {
     this.#albedoView = null;
     this.#heightsView = null;
     this.#albedoShadow = null;
+    this.#albedoMips = [];
     this.#overviewW = 1024;
     this.#overviewH = 32;
     this.#overviewMaxMip = 0;
+    this.#sourceOverviewW = 0;
     this.#overviewSampler = null;
     this.#layout = null;
     this.#bindGroup = null;

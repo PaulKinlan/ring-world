@@ -30,8 +30,11 @@ import { isCappedCylinder, SKY_ENDCAP_WGSL } from './oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
+  type OverviewAlbedoMipLevel,
+  type OverviewTexelPatch,
   overviewMipCount,
   prepareOverviewBand,
+  writeOverviewTexelPatches,
 } from './overview.ts';
 import skyBodyWgsl from './sky.wgsl?raw';
 
@@ -206,7 +209,9 @@ export class SkyPass implements RenderPass {
   #overviewWidth = 0;
   #overviewHeight = 0;
   #overviewMaxMip = 0;
+  #sourceOverviewWidth = 0;
   #albedoShadow: Uint8Array | null = null;
+  #albedoMips: readonly OverviewAlbedoMipLevel[] = [];
 
   // Reusable per-frame typed arrays (zero per-frame heap allocation).
   readonly #uniformData = new Float32Array(SKY_UNIFORM_FLOATS);
@@ -521,6 +526,44 @@ export class SkyPass implements RenderPass {
     }
   }
 
+  /**
+   * Patches individual RGB overview texels (preserving alpha) via `1x1` `writeTexture` calls
+   * and updates only their ancestor mip texels without rebuilding the full mip chain (#5202).
+   * Returns `false` when the pass is not ready or the overview was horizontally downsampled,
+   * allowing the caller to fall back to `uploadOverview(band)`.
+   */
+  patchOverview(patches: readonly OverviewTexelPatch[]): boolean {
+    const device = this.#device;
+    const albedoTex = this.#albedoTex;
+    const shadow = this.#albedoShadow;
+    if (
+      !device ||
+      !albedoTex ||
+      !shadow ||
+      !Array.isArray(patches) ||
+      this.#overviewWidth <= 0 ||
+      this.#overviewHeight <= 0 ||
+      this.#sourceOverviewWidth !== this.#overviewWidth
+    ) {
+      return false;
+    }
+    if (patches.length === 0) return true;
+    const expectedMips = overviewMipCount(this.#overviewWidth, this.#overviewHeight) - 1;
+    if (this.#albedoMips.length !== expectedMips) {
+      this.#albedoMips = buildAlbedoMipLevels(shadow, this.#overviewWidth, this.#overviewHeight);
+    }
+    writeOverviewTexelPatches(
+      device.queue,
+      albedoTex,
+      shadow,
+      this.#albedoMips,
+      this.#overviewWidth,
+      this.#overviewHeight,
+      patches,
+    );
+    return true;
+  }
+
   #uploadOverviewData(data: OverviewData): boolean {
     const device = this.#device;
     if (!device) return false;
@@ -596,6 +639,8 @@ export class SkyPass implements RenderPass {
 
     // Regenerate mip chain for shimmer-free hairline arch sampling.
     const mips = buildAlbedoMipLevels(shadow, band.width, band.height);
+    this.#albedoMips = mips;
+    this.#sourceOverviewWidth = Number.isFinite(data.width) ? Math.floor(data.width) : band.width;
     for (let i = 0; i < mips.length; i++) {
       const m = mips[i];
       if (!m) continue;
@@ -1028,10 +1073,12 @@ export class SkyPass implements RenderPass {
     this.#overviewWidth = 0;
     this.#overviewHeight = 0;
     this.#overviewMaxMip = 0;
+    this.#sourceOverviewWidth = 0;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#albedoShadow = null;
+    this.#albedoMips = [];
     this.#device = null;
     this.#drainRetired();
     safeDestroy(paramsBuffer);

@@ -489,11 +489,154 @@ export function buildAlbedoMipLevels(
   base: Uint8Array,
   width: number,
   height: number,
-): readonly { width: number; height: number; data: Uint8Array }[] {
+): readonly OverviewAlbedoMipLevel[] {
   const pw = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 0;
   const ph = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 0;
   if (pw <= 0 || ph <= 0) return [];
   const wasmLevels = runBuildAlbedoMipLevelsWasm(base, pw, ph);
   if (wasmLevels !== null) return wasmLevels;
   return buildAlbedoMipLevelsTs(base, width, height);
+}
+
+/** One RGB texel patch for an overview albedo texture (#5202). Alpha (water mask) is preserved. */
+export interface OverviewTexelPatch {
+  /** Texel column in the full overview map (`0 .. width - 1`). */
+  readonly x: number;
+  /** Texel row in the full overview map (`0 .. height - 1`). */
+  readonly y: number;
+  /** New RGB albedo bytes (`0..255`). */
+  readonly rgb: readonly [number, number, number];
+}
+
+/** One CPU shadow mip level (`1 .. maxMip`) paired with a pass's GPU overview albedo texture. */
+export interface OverviewAlbedoMipLevel {
+  readonly width: number;
+  readonly height: number;
+  readonly data: Uint8Array;
+}
+
+function clampOverviewByte(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  if (v >= 255) return 255;
+  return Math.round(v);
+}
+
+/**
+ * Patches individual mip-0 RGB texels into `shadow` (preserving alpha) and recomputes only
+ * their ancestor texels across `mips` (bit-exact with `buildAlbedoMipLevelsTs`), invoking
+ * `writeTexel(mipLevel, x, y, rgba)` once per dirty texel per level.
+ * Returns the number of unique mip-0 texels patched.
+ */
+export function patchOverviewAlbedoMips(
+  shadow: Uint8Array,
+  mips: readonly OverviewAlbedoMipLevel[],
+  width: number,
+  height: number,
+  patches: readonly OverviewTexelPatch[],
+  writeTexel: (mipLevel: number, x: number, y: number, rgba: Uint8Array<ArrayBuffer>) => void,
+): number {
+  const w = Number.isFinite(width) && width >= 1 ? Math.floor(width) : 0;
+  const h = Number.isFinite(height) && height >= 1 ? Math.floor(height) : 0;
+  if (w <= 0 || h <= 0 || shadow.byteLength < w * h * 4 || patches.length === 0) return 0;
+
+  const dirty = new Set<number>();
+  for (let i = 0; i < patches.length; i++) {
+    const p = patches[i];
+    if (!p?.rgb) continue;
+    const x = p.x;
+    const y = p.y;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= w || y < 0 || y >= h) {
+      continue;
+    }
+    const off = (y * w + x) * 4;
+    shadow[off] = clampOverviewByte(p.rgb[0]);
+    shadow[off + 1] = clampOverviewByte(p.rgb[1]);
+    shadow[off + 2] = clampOverviewByte(p.rgb[2]);
+    // Alpha (water mask) at shadow[off + 3] is preserved.
+    dirty.add(y * w + x);
+  }
+  if (dirty.size === 0) return 0;
+
+  const patchedCount = dirty.size;
+  for (const idx of dirty) {
+    const y = Math.floor(idx / w);
+    const x = idx - y * w;
+    const off = idx * 4;
+    writeTexel(0, x, y, shadow.subarray(off, off + 4) as Uint8Array<ArrayBuffer>);
+  }
+
+  let prev: Uint8Array = shadow;
+  let pw = w;
+  let ph = h;
+  let curDirty = dirty;
+  for (let level = 0; level < mips.length && curDirty.size > 0; level++) {
+    const m = mips[level];
+    if (!m) break;
+    const nw = m.width;
+    const nh = m.height;
+    if (nw <= 0 || nh <= 0 || m.data.byteLength < nw * nh * 4) break;
+    const next = m.data;
+    const nextDirty = new Set<number>();
+    for (const idx of curDirty) {
+      const py = Math.floor(idx / pw);
+      const px = idx - py * pw;
+      if (px >= nw * 2 || py >= nh * 2) continue;
+      const dx = px >> 1;
+      const dy = py >> 1;
+      nextDirty.add(dy * nw + dx);
+    }
+    for (const idx of nextDirty) {
+      const dy = Math.floor(idx / nw);
+      const dx = idx - dy * nw;
+      const sy0 = Math.min(ph - 1, dy * 2);
+      const sy1 = Math.min(ph - 1, sy0 + 1);
+      const sx0 = (dx * 2) % pw;
+      const sx1 = (sx0 + 1) % pw;
+      const i00 = (sy0 * pw + sx0) * 4;
+      const i10 = (sy0 * pw + sx1) * 4;
+      const i01 = (sy1 * pw + sx0) * 4;
+      const i11 = (sy1 * pw + sx1) * 4;
+      const o = idx * 4;
+      for (let c = 0; c < 4; c++) {
+        next[o + c] =
+          (((prev[i00 + c] ?? 0) +
+            (prev[i10 + c] ?? 0) +
+            (prev[i01 + c] ?? 0) +
+            (prev[i11 + c] ?? 0) +
+            2) >>
+            2) &
+          0xff;
+      }
+      writeTexel(level + 1, dx, dy, next.subarray(o, o + 4) as Uint8Array<ArrayBuffer>);
+    }
+    prev = next;
+    pw = nw;
+    ph = nh;
+    curDirty = nextDirty;
+  }
+
+  return patchedCount;
+}
+
+/**
+ * Patches individual overview albedo texels and their ancestor mip texels directly onto
+ * `albedoTex` via `1x1` `queue.writeTexture` calls without rebuilding or re-uploading full bands (#5202).
+ */
+export function writeOverviewTexelPatches(
+  queue: GPUQueue,
+  albedoTex: GPUTexture,
+  shadow: Uint8Array,
+  mips: readonly OverviewAlbedoMipLevel[],
+  width: number,
+  height: number,
+  patches: readonly OverviewTexelPatch[],
+): number {
+  return patchOverviewAlbedoMips(shadow, mips, width, height, patches, (mipLevel, x, y, rgba) => {
+    queue.writeTexture(
+      { texture: albedoTex, mipLevel, origin: { x, y } },
+      rgba,
+      { bytesPerRow: 4, rowsPerImage: 1 },
+      { width: 1, height: 1 },
+    );
+  });
 }
