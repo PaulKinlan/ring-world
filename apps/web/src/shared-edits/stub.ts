@@ -1,7 +1,6 @@
 // Lightweight resting launcher pill & Alt+Shift+X listener for `?flags=shared-edits` (#4765).
 // Loaded lazily inside flag `apply()` so bare `/` (/r/ solo rings) skips `boot.ts` and the
 // `net` worker host until clicked, Alt+Shift+X pressed, an edit op fires, or `/w/<ring>` opens.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
   hasOpenModalDialog,
@@ -10,6 +9,7 @@ import {
   localizeShortcutLabel,
 } from '../keyboard-guards.ts';
 import { isSharedWorldPath, resolveWindowPathname } from '../shared-world/pathname.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { SharedEditsController } from './boot.ts';
 import type { SharedEditOpInput } from './types.ts';
 
@@ -126,7 +126,15 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
 }
 `;
 
-export function attachSharedEditsStub(app: App): () => void {
+export interface AttachSharedEditsStubOptions {
+  readonly mountTrigger?: boolean;
+}
+
+export function attachSharedEditsStub(
+  app: App,
+  opts: AttachSharedEditsStubOptions = {},
+): () => void {
+  const mountTrigger = opts?.mountTrigger !== false;
   let stopped = false;
   let upgrading = false;
   let ctrl: SharedEditsController | null = null;
@@ -149,6 +157,7 @@ export function attachSharedEditsStub(app: App): () => void {
       window.removeEventListener('keydown', onKeyDown, true);
     }
     if (typeof document !== 'undefined') {
+      document.removeEventListener('arcward:open-shared-edits', onStubOpenEvent);
       document.removeEventListener(OP_EVENT, onOpEvent);
     }
     try {
@@ -172,7 +181,10 @@ export function attachSharedEditsStub(app: App): () => void {
         }
         const ops = pendingOps.splice(0);
         cleanupStubDom();
-        const mounted = attachSharedEdits(app, startOpen ? { startOpen: true } : undefined);
+        const mounted = attachSharedEdits(
+          app,
+          startOpen ? { startOpen: true, mountTrigger } : { mountTrigger },
+        );
         ctrl = mounted;
         for (const op of ops) {
           const res = mounted.submitEdit(op);
@@ -185,10 +197,16 @@ export function attachSharedEditsStub(app: App): () => void {
         upgrading = false;
         if (pillBtn) pillBtn.disabled = false;
         if (!stopped) {
-          obs.error(err, { source: 'shared-edits-flag' });
+          reportLazyImportError(err, 'shared-edits-flag');
         }
       });
   };
+
+  function onStubOpenEvent(ev: Event) {
+    if (stopped || ctrl || upgrading) return;
+    ev.preventDefault?.();
+    upgrade(true);
+  }
 
   function onKeyDown(ev: Event) {
     if (stopped || ctrl || upgrading) return;
@@ -225,7 +243,11 @@ export function attachSharedEditsStub(app: App): () => void {
   if (isSharedWorldPath(resolveWindowPathname())) {
     upgrade(false);
   } else {
-    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    if (
+      mountTrigger &&
+      typeof document !== 'undefined' &&
+      typeof document.createElement === 'function'
+    ) {
       const hasStyle =
         typeof document.getElementById === 'function'
           ? Boolean(document.getElementById(STYLE_ID))
@@ -257,6 +279,7 @@ export function attachSharedEditsStub(app: App): () => void {
       window.addEventListener('keydown', onKeyDown, true);
     }
     if (typeof document !== 'undefined') {
+      document.addEventListener('arcward:open-shared-edits', onStubOpenEvent);
       document.addEventListener(OP_EVENT, onOpEvent);
     }
     if (typeof app.onRingChange === 'function') {

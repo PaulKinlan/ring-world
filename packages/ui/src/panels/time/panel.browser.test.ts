@@ -99,25 +99,26 @@ describe('time', () => {
     expect(Number(speed.value)).toBeCloseTo(3, 2);
   });
 
-  it('collapses and expands its controls from the header button', () => {
+  it('starts collapsed with compact header summary and expands its controls from the header button (#5224)', () => {
     const { panel } = mountFake();
     const el = panel('time');
     const { toggle } = parts(el);
     const body = el.querySelector<HTMLElement>('.aw-body');
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(body?.hidden).toBe(false);
-    toggle.click();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(body?.hidden).toBe(true);
     expect(el.querySelector('.aw-head-summary')?.textContent).toBe('06:00 · ×1');
     toggle.click();
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(body?.hidden).toBe(false);
+    toggle.click();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(body?.hidden).toBe(true);
   });
 
   it('renders scheme-native spectacle jump buttons inline, updates in place, and jumps time of day (#176)', () => {
     const { panel, api, ui } = mountFake();
     const el = panel('time');
+    parts(el).toggle.click();
     const group = el.querySelector<HTMLElement>('.aw-time-spectacles');
     expect(group?.hidden).toBe(true);
 

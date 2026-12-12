@@ -59,7 +59,7 @@ function baseView(overrides: Partial<ViewState> = {}): ViewState {
 }
 
 function makeFakeDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}) {
-  let resolvePipeline: ((p: GPURenderPipeline) => void) | null = null;
+  const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
   const writeBuffer = vi.fn();
   const destroyBuffer = vi.fn();
   const createBindGroup = vi.fn(() => ({ label: 'bg' }) as unknown as GPUBindGroup);
@@ -73,7 +73,7 @@ function makeFakeDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
         new Promise<GPURenderPipeline>((resolve) => {
           const pipe = { label: desc.label ?? 'pipe' } as unknown as GPURenderPipeline;
           if (opts.deferPipeline) {
-            resolvePipeline = resolve;
+            pendingResolvers.push(resolve);
           } else {
             resolve(pipe);
           }
@@ -88,7 +88,11 @@ function makeFakeDevice(opts: { hasF16?: boolean; deferPipeline?: boolean } = {}
     writeBuffer,
     destroyBuffer,
     createBindGroup,
-    finishPipeline: () => resolvePipeline?.({ label: 'deferred' } as unknown as GPURenderPipeline),
+    finishPipeline: () => {
+      for (const resolve of pendingResolvers.splice(0)) {
+        resolve({ label: 'deferred' } as unknown as GPURenderPipeline);
+      }
+    },
   };
 }
 

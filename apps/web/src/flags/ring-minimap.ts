@@ -1,7 +1,7 @@
 // ?flags=ring-minimap — Live Ringworld Orbital & O'Neill Cross-Section Mini-Map (#3377).
 // #4765: Explicit `?flags=ring-minimap` loads eagerly; bare `/` mounts lightweight stub until opened.
-import { obs } from '@arcward/obs';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export const RING_MINIMAP_FLAG = 'ring-minimap';
 
@@ -21,20 +21,20 @@ const flag: FeatureFlag = {
       void import('../ring-minimap/boot.ts')
         .then(({ attachRingMinimap }) => {
           if (stopped) return;
-          const ctrl = attachRingMinimap(app);
+          const ctrl = attachRingMinimap(app, { mountTrigger: true });
           dispose = () => ctrl.stop();
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'ring-minimap-flag' });
+          reportLazyImportError(err, 'ring-minimap-flag');
         });
     } else {
       void import('../ring-minimap/stub.ts')
         .then(({ attachRingMinimapStub }) => {
           if (stopped) return;
-          dispose = attachRingMinimapStub(app);
+          dispose = attachRingMinimapStub(app, { mountTrigger: false });
         })
         .catch((err: unknown) => {
-          obs.error(err, { source: 'ring-minimap-flag' });
+          reportLazyImportError(err, 'ring-minimap-flag');
         });
     }
 

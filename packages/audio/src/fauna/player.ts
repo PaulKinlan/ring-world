@@ -30,8 +30,11 @@ import workletUrl from './worklet.ts?worker&url';
 
 const MAX_PENDING_MESSAGES = 16;
 
+/** Calmed default linear master volume for standalone wildlife audio (`#5273`, `Refs #5231`). */
+export const DEFAULT_FAUNA_VOLUME = 0.24;
+
 export interface CreateFaunaAudioControllerOptions {
-  /** Master output linear gain in `[0, 2]`. Default `0.65`. */
+  /** Master output linear gain in `[0, 2]`. Default `DEFAULT_FAUNA_VOLUME` (`0.24`). */
   readonly volume?: number;
   /** Deterministic audio PRNG seed (`ring.seed`). */
   readonly seed?: bigint | number;
@@ -188,7 +191,8 @@ export function createFaunaAudioController(
   let ownsContext = false;
   let contextAttempted = Boolean(ctx);
   let unlocked = false;
-  let masterVolume = optVolume === undefined ? 0.65 : clampFinite(optVolume, 0, 2, 0);
+  let masterVolume =
+    optVolume === undefined ? DEFAULT_FAUNA_VOLUME : clampFinite(optVolume, 0, 2, 0);
 
   let output: GainNode | null = null;
   let outputConnected = false;

@@ -2,7 +2,6 @@
 // Loaded lazily inside flag `apply()` so bare `/` skips `boot.ts` (53.9 kB) and its
 // 500 ms idle polling interval until clicked, Alt+Shift+3 pressed, discovery fired, or moving.
 import type { RingPos } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import {
   hasOpenModalDialog,
@@ -10,6 +9,7 @@ import {
   isEditableKeyTarget,
   localizeShortcutLabel,
 } from '../keyboard-guards.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { FieldGuideController } from './boot.ts';
 
 const STYLE_ID = 'aw-field-guide-stub-style';
@@ -133,7 +133,12 @@ function readSavedMilestoneCount(): number {
   }
 }
 
-export function attachFieldGuideStub(app: App): () => void {
+export interface AttachFieldGuideStubOptions {
+  readonly mountTrigger?: boolean;
+}
+
+export function attachFieldGuideStub(app: App, opts: AttachFieldGuideStubOptions = {}): () => void {
+  const mountTrigger = opts?.mountTrigger !== false;
   let stopped = false;
   let upgrading = false;
   let ctrl: FieldGuideController | null = null;
@@ -163,6 +168,7 @@ export function attachFieldGuideStub(app: App): () => void {
       }
     }
     if (typeof document !== 'undefined') {
+      document.removeEventListener('arcward:open-field-guide', onStubOpenEvent);
       document.removeEventListener(WEATHER_EVENT, onBufferedEvent);
       for (const name of DISCOVERY_EVENTS) {
         document.removeEventListener(name, onBufferedEvent);
@@ -195,7 +201,10 @@ export function attachFieldGuideStub(app: App): () => void {
         }
         const events = bufferedEvents.splice(0);
         cleanupStubDom();
-        ctrl = attachFieldGuide(app, startOpen ? { startOpen: true } : undefined);
+        ctrl = attachFieldGuide(
+          app,
+          startOpen ? { startOpen: true, mountTrigger } : { mountTrigger },
+        );
         if (typeof document !== 'undefined' && typeof CustomEvent === 'function') {
           for (const ev of events) {
             try {
@@ -210,7 +219,7 @@ export function attachFieldGuideStub(app: App): () => void {
         upgrading = false;
         if (pillBtn) pillBtn.disabled = false;
         if (!stopped) {
-          obs.error(err, { source: 'field-guide-flag' });
+          reportLazyImportError(err, 'field-guide-flag');
         }
       });
   };
@@ -246,10 +255,24 @@ export function attachFieldGuideStub(app: App): () => void {
     upgrade(true);
   }
 
+  const onStubOpenEvent = (ev: Event) => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    if (ctrl) {
+      ctrl.toggleOpen();
+      return;
+    }
+    upgrade(true);
+  };
+
   if (app.spec?.ends === 'caps') {
     upgrade(false);
   } else {
-    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    if (
+      mountTrigger &&
+      typeof document !== 'undefined' &&
+      typeof document.createElement === 'function'
+    ) {
       if (document.head && !document.getElementById(STYLE_ID)) {
         styleEl = document.createElement('style');
         styleEl.id = STYLE_ID;
@@ -280,6 +303,7 @@ export function attachFieldGuideStub(app: App): () => void {
       }
     }
     if (typeof document !== 'undefined') {
+      document.addEventListener('arcward:open-field-guide', onStubOpenEvent);
       document.addEventListener(WEATHER_EVENT, onBufferedEvent, { passive: true });
       for (const name of DISCOVERY_EVENTS) {
         document.addEventListener(name, onBufferedEvent, { passive: true });

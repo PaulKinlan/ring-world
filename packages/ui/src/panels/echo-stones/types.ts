@@ -237,6 +237,9 @@ export function normalizeEchoStonesPanelDetail(raw: unknown): EchoStonesPanelDet
     -readonly [K in keyof EchoStonesPanelDetail]: EchoStonesPanelDetail[K];
   } = { active: own(raw, 'active') === true };
 
+  const showTrigger = own(raw, 'showTrigger');
+  if (typeof showTrigger === 'boolean') out.showTrigger = showTrigger;
+
   const openNonce = finiteOrUndefined(own(raw, 'openComposerNonce'));
   if (openNonce !== undefined) out.openComposerNonce = openNonce;
 
@@ -308,6 +311,7 @@ export interface EchoStonesStatusMessage {
 
 export interface EchoStonesPanelDetail {
   readonly active: boolean;
+  readonly showTrigger?: boolean;
   /** Incrementing nonce requesting the composer `<dialog>` to open (e.g. from `KeyN`). */
   readonly openComposerNonce?: number;
   readonly stones?: readonly UiEchoStoneItem[];

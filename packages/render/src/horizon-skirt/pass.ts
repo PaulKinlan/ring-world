@@ -20,7 +20,14 @@ import {
   type HifiFrameContext,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { buildAlbedoMipLevels, overviewMipCount, prepareOverviewBand } from '../sky/overview.ts';
+import {
+  buildAlbedoMipLevels,
+  type OverviewAlbedoMipLevel,
+  type OverviewTexelPatch,
+  overviewMipCount,
+  prepareOverviewBand,
+  writeOverviewTexelPatches,
+} from '../sky/overview.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   buildSkirtIndices,
@@ -249,10 +256,12 @@ export class OverviewSkirtPass implements FrameHookPass {
   #albedoView: GPUTextureView | null = null;
   #heightsView: GPUTextureView | null = null;
   #albedoShadow: Uint8Array | null = null;
+  #albedoMips: readonly OverviewAlbedoMipLevel[] = [];
   #rowReady: Uint8Array | null = null;
   #uploadedRows = 0;
   #overviewWidth = 0;
   #overviewHeight = 0;
+  #sourceOverviewWidth = 0;
   #overviewMaxMip = 0;
   #ringKey: string | null = null;
   #hasCompleteOverview = false;
@@ -564,6 +573,48 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#terrainOcclusion.nearReleaseM = 0;
     this.#uploadedRows = 0;
     this.#rowReady?.fill(0);
+    this.#albedoMips = [];
+    this.#sourceOverviewWidth = 0;
+  }
+
+  /**
+   * Patches individual RGB overview texels (preserving alpha) via `1x1` `writeTexture` calls
+   * and updates only their ancestor mip texels without rebuilding the full mip chain (#5202).
+   * Returns `false` until the full overview is uploaded or if horizontally downsampled, so
+   * callers fall back cleanly to `uploadOverview(band)`.
+   */
+  patchOverview(patches: readonly OverviewTexelPatch[]): boolean {
+    const device = this.#device;
+    const albedoTex = this.#albedoTex;
+    const shadow = this.#albedoShadow;
+    if (
+      !device ||
+      this.#destroyed ||
+      !this.#hasCompleteOverview ||
+      !albedoTex ||
+      !shadow ||
+      !Array.isArray(patches) ||
+      this.#overviewWidth <= 0 ||
+      this.#overviewHeight <= 0 ||
+      this.#sourceOverviewWidth !== this.#overviewWidth
+    ) {
+      return false;
+    }
+    if (patches.length === 0) return true;
+    const expectedMips = overviewMipCount(this.#overviewWidth, this.#overviewHeight) - 1;
+    if (this.#albedoMips.length !== expectedMips) {
+      this.#albedoMips = buildAlbedoMipLevels(shadow, this.#overviewWidth, this.#overviewHeight);
+    }
+    writeOverviewTexelPatches(
+      device.queue,
+      albedoTex,
+      shadow,
+      this.#albedoMips,
+      this.#overviewWidth,
+      this.#overviewHeight,
+      patches,
+    );
+    return true;
   }
 
   /** Receives a whole `OverviewData` map or a streamed row band from `linkWorldgen`. */
@@ -580,6 +631,8 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#preparedReady = false;
       this.#uploadedRows = 0;
       this.#rowReady?.fill(0);
+      this.#albedoMips = [];
+      this.#sourceOverviewWidth = 0;
     }
     this.#ringKey = data.ringKey;
 
@@ -621,6 +674,8 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#albedoView = nextAlbedoView;
       this.#heightsView = nextHeightsView;
       this.#albedoShadow = new Uint8Array(band.width * band.height * 4);
+      this.#albedoMips = [];
+      this.#sourceOverviewWidth = 0;
       this.#rowReady = new Uint8Array(band.height);
       this.#uploadedRows = 0;
       this.#hasCompleteOverview = false;
@@ -674,6 +729,8 @@ export class OverviewSkirtPass implements FrameHookPass {
     if (this.#uploadedRows < band.height) return;
 
     const mips = buildAlbedoMipLevels(shadow, band.width, band.height);
+    this.#albedoMips = mips;
+    this.#sourceOverviewWidth = Number.isFinite(data.width) ? Math.floor(data.width) : band.width;
     for (let i = 0; i < mips.length; i++) {
       const m = mips[i];
       if (!m) continue;
@@ -1133,6 +1190,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#overviewWidth = 0;
     this.#overviewHeight = 0;
     this.#overviewMaxMip = 0;
+    this.#sourceOverviewWidth = 0;
     this.#specColor.fill(null);
     this.#specEqual.fill(null);
     this.#specColorPending.fill(false);
@@ -1156,6 +1214,7 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#depthAttachment.view = none;
     this.#depthReadOnly.view = none;
     this.#albedoShadow = null;
+    this.#albedoMips = [];
     this.#rowReady = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
