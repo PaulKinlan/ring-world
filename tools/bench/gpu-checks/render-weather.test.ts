@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { HistSummary } from '../src/types.ts';
 import gpuCheck, {
+  CLOUD_PRECIP_CEILING_M,
+  CLOUD_PRECIP_FADE_START_M,
   clearFastSkipHero,
   hifiStormFlashHero,
   rainStormLaptop,
@@ -71,7 +73,13 @@ describe('render-weather gpu-check (#1987)', () => {
 
     expect(snowSquallHero.keyframes[0]?.pos.ts0).toBe(21_500);
     expect(snowSquallHero.keyframes[0]?.pos.u).toBe(153_611);
-    expect(snowSquallHero.keyframes[0]?.pos.h).toBe(3_200);
+    expect(snowSquallHero.keyframes[0]?.pos.h).toBe(1_750);
+    expect(snowSquallHero.address).toContain('alt=1750');
+    // Keep active snow scene below the cloud-deck fade/ceiling so WeatherPass draws snow (#5485).
+    for (const kf of snowSquallHero.keyframes) {
+      expect(kf.pos.h).toBeLessThanOrEqual(CLOUD_PRECIP_FADE_START_M);
+      expect(kf.pos.h).toBeLessThan(CLOUD_PRECIP_CEILING_M);
+    }
     expect(snowSquallHero.flags).toContain('no-render-hifi');
     expect(snowSquallHero.flags).toContain('no-render-atmosphere');
     expect(snowSquallHero.flags).toContain('weather-precip');
