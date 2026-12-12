@@ -146,7 +146,29 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(available.flagEnabled).toBe(true);
     expect(available.inSharedWorld).toBe(true);
     expect(available.tools).toEqual(WEBMCP_TOOL_NAMES);
-    expect(WEBMCP_TOOL_NAMES.length).toBe(21);
+    expect(WEBMCP_TOOL_NAMES).toEqual([
+      'arcward_observe_surroundings',
+      'arcward_sample_local_grid',
+      'arcward_scout_for',
+      'arcward_move_to',
+      'arcward_set_locomotion',
+      'arcward_capture_view',
+      'arcward_probe_reticle',
+      'arcward_list_world_generators',
+      'arcward_plan_route',
+      'arcward_get_environment_telemetry',
+      'arcward_preview_world_generator',
+      'arcward_get_world_catalog',
+      'arcward_navigate_habitat',
+      'arcward_compare_generators',
+      'arcward_get_expedition_brief',
+      'arcward_plan_scenic_circuit',
+      'arcward_find_landmark_vista',
+      'arcward_get_terrain_profile',
+      'arcward_plan_orbital_launch',
+      'arcward_get_transit_and_caves',
+      'arcward_get_session_capabilities',
+    ]);
     expect(available.tools).toContain('arcward_observe_surroundings');
     expect(available.tools).toContain('arcward_capture_view');
     expect(available.tools).toContain('arcward_list_world_generators');
@@ -163,19 +185,28 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(available.tools).toContain('arcward_plan_orbital_launch');
     expect(available.tools).toContain('arcward_get_transit_and_caves');
 
-    expect(REMOTE_MCP_TOOL_NAMES.length).toBe(20);
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('observe_surroundings');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('plan_route');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('list_world_generators');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('submit_shared_edit');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('preview_world_generator');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('get_habitat_profile');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('list_world_activity');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('compare_world_generators');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('plan_scenic_circuit');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('find_landmark_vista');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('plan_orbital_launch');
-    expect(REMOTE_MCP_TOOL_NAMES).toContain('list_active_shared_worlds');
+    expect(REMOTE_MCP_TOOL_NAMES).toEqual([
+      'observe_surroundings',
+      'sample_local_grid',
+      'move_to',
+      'scout_for',
+      'place_cairn',
+      'place_echo_stone',
+      'render_topo_card',
+      'list_nearby_landmarks',
+      'plan_route',
+      'get_shared_world_activity',
+      'list_world_generators',
+      'submit_shared_edit',
+      'preview_world_generator',
+      'get_habitat_profile',
+      'list_world_activity',
+      'compare_world_generators',
+      'plan_scenic_circuit',
+      'find_landmark_vista',
+      'plan_orbital_launch',
+      'list_active_shared_worlds',
+    ]);
 
     expect(MCP_RESOURCE_DIRECTORY.map((r) => r.uri)).toEqual([
       'arcward://generators',

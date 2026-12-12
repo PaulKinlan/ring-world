@@ -16,6 +16,7 @@ import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import webMcpFlag, { WEBMCP_FLAG } from '../flags/webmcp.ts';
+import { WEBMCP_TOOL_NAMES } from '../mcp-connect/model.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
@@ -321,7 +322,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(allFlags().some((f) => f.name === WEBMCP_FLAG)).toBe(true);
   });
 
-  it('registers all 9 tools with navigator.modelContext, executes perception/grid/scout/move/locomotion/capture/probe/catalog/route, and tears down cleanly', async () => {
+  it('registers all 21 tools with navigator.modelContext, executes perception/grid/scout/move/locomotion/capture/probe/catalog/route, and tears down cleanly', async () => {
     const { app, simSent, renderSent, swapRing } = makeFakeApp('amber-hollow');
     const dom = makeStubDom();
     const registered = new Map<string, WebMcpToolDefinition>();
@@ -353,7 +354,25 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
 
     expect(ctrl.registeredWithBrowser).toBe(true);
     expect(ctrl.tools.length).toBe(21);
-    expect(registered.size).toBe(21);
+    expect([...registered.keys()]).toEqual(WEBMCP_TOOL_NAMES);
+    expect(registered.has('arcward_get_world_catalog')).toBe(true);
+    expect(registered.has('arcward_world_catalog')).toBe(false);
+    expect(registered.get('arcward_scout_for')).toMatchObject({
+      title: 'Scout Nearby Destinations',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['goal'],
+        properties: {
+          goal: {
+            type: 'string',
+            enum: ['overlook', 'waterfall', 'ruin', 'transit', 'rim_cascade', 'nearest_explorer'],
+          },
+        },
+      },
+    });
+    expect(registered.get('arcward_move_to')?.annotations).toEqual({ readOnlyHint: false });
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -398,6 +417,11 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     const scout = scoutRes.structuredContent as WebMcpScoutResponse;
     expect(scout.goal).toBe('overlook');
     expect(Array.isArray(scout.candidates)).toBe(true);
+    clockMs += 1000;
+    expect(await registered.get('arcward_scout_for')?.execute({ goal: 'landmark' })).toMatchObject({
+      isError: true,
+      content: [{ type: 'text', text: 'Unsupported scout goal "landmark".' }],
+    });
 
     // 4. move_to streams real physics keyframes via followPath (never teleport!).
     const moveRes = await ctrl.invoke('arcward_move_to', {
