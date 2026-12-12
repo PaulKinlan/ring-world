@@ -34,6 +34,7 @@ import {
   VISUAL_SETTLE_BUDGET_MS,
   VISUAL_SOFTWARE_FIRST_FRAME_RETRIES,
   VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+  visualLaunchSettings,
   visualSuiteTimeoutMs,
 } from './runner.ts';
 import { resolveVisualModelAsset, startVisualServer } from './server.ts';
@@ -442,7 +443,28 @@ const SOFTWARE_BASELINE_COUNT = readdirSync(join(defaultBaselinesDir(), 'softwar
   f.endsWith('.png'),
 ).length;
 
-const SOFTWARE_SUITE_TIMEOUT_MS = visualSuiteTimeoutMs('software', SOFTWARE_BASELINE_COUNT);
+const softwareLaunch = visualLaunchSettings('software');
+const SOFTWARE_SUITE_TIMEOUT_MS = visualSuiteTimeoutMs(
+  'software',
+  SOFTWARE_BASELINE_COUNT,
+  softwareLaunch.concurrency,
+);
+
+describe('visual browser launch', () => {
+  it('keeps Vulkan presentation and rendering on SwiftShader for explicit Linux software runs', () => {
+    expect(visualLaunchSettings('software', 'linux', '1')).toEqual({
+      args: ['--use-vulkan=swiftshader', '--enable-unsafe-swiftshader'],
+      concurrency: 1,
+      requireSoftware: true,
+    });
+    expect(visualLaunchSettings('software', 'linux', 'true').requireSoftware).toBe(true);
+    const native = { args: [], concurrency: undefined, requireSoftware: false };
+    expect(visualLaunchSettings('software', 'linux', 'false')).toEqual(native);
+    expect(visualLaunchSettings('hardware', 'linux', '1')).toEqual(native);
+    expect(visualLaunchSettings('software', 'darwin', '1')).toEqual(native);
+    expect(visualLaunchSettings('software', 'linux', '0')).toEqual(native);
+  });
+});
 
 describe('visual suite timeout derives from the work', () => {
   it('scales with the scene count and concurrency instead of a fixed number', () => {
