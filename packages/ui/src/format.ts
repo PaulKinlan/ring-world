@@ -1,6 +1,42 @@
 // Number formatting for the overlay. Pure, so it is tested in Node.
+// On `'en'`, avoids eager `Intl.NumberFormat` construction so bare-`/` cold boot pays 0 ICU init;
+// on non-English locales, lazily caches `Intl.NumberFormat` per `(locale, style)` and reads unit
+// labels from the active i18n message catalog (design 63, #5245).
+import { getActiveLocale, type SupportedLocale, tForLocale } from './i18n/index.ts';
 
 let sig3Lazy: Intl.NumberFormat | undefined;
+
+type IntlStyle = 'sig3' | 'int' | 'dec1' | 'dec2' | 'fixed1' | 'fixed2';
+
+const INTL_OPTIONS: Readonly<Record<IntlStyle, Intl.NumberFormatOptions>> = {
+  sig3: { maximumSignificantDigits: 3 },
+  int: { maximumFractionDigits: 0 },
+  dec1: { maximumFractionDigits: 1 },
+  dec2: { maximumFractionDigits: 2 },
+  fixed1: { minimumFractionDigits: 1, maximumFractionDigits: 1 },
+  fixed2: { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+};
+
+const intlCache = new Map<string, Intl.NumberFormat>();
+
+function getIntlFormatter(locale: SupportedLocale, style: IntlStyle): Intl.NumberFormat {
+  const key = `${locale}|${style}`;
+  let fmt = intlCache.get(key);
+  if (!fmt) {
+    fmt = new Intl.NumberFormat(locale, INTL_OPTIONS[style]);
+    intlCache.set(key, fmt);
+  }
+  return fmt;
+}
+
+function formatIntlNumber(v: number, locale: SupportedLocale, style: IntlStyle): string {
+  const safe = v === 0 ? 0 : v;
+  return getIntlFormatter(locale, style).format(safe);
+}
+
+function normalizeLocale(locale?: SupportedLocale): SupportedLocale {
+  return locale ?? getActiveLocale();
+}
 
 function addCommas(s: string): string {
   const dot = s.indexOf('.');
@@ -84,41 +120,74 @@ function sig(v: number): string {
   return addCommas(neg + out);
 }
 
+function sigLocale(v: number, locale: SupportedLocale): string {
+  if (locale === 'en') return sig(v);
+  if (v === 0) return formatIntlNumber(0, locale, 'sig3');
+  if (Math.abs(v) >= 1e15) return v.toExponential(2);
+  return formatIntlNumber(v, locale, 'sig3');
+}
+
 /** A length in metres with sensible units: m, km, million km. */
-export function formatLength(m: number): string {
+export function formatLength(m: number, locale?: SupportedLocale): string {
   if (!Number.isFinite(m)) return '—';
+  const loc = normalizeLocale(locale);
   const a = Math.abs(m);
-  if (a < 1000) return `${sig(m)} m`;
-  if (a < 1e9) return `${sig(m / 1000)} km`;
-  return `${sig(m / 1e9)} million km`;
+  if (loc === 'en') {
+    if (a < 1000) return `${sig(m)} m`;
+    if (a < 1e9) return `${sig(m / 1000)} km`;
+    return `${sig(m / 1e9)} million km`;
+  }
+  if (a < 1000) return `${sigLocale(m, loc)} ${tForLocale(loc, 'unit.m')}`;
+  if (a < 1e9) return `${sigLocale(m / 1000, loc)} ${tForLocale(loc, 'unit.km')}`;
+  return `${sigLocale(m / 1e9, loc)} ${tForLocale(loc, 'unit.millionKm')}`;
 }
 
 /** A duration in seconds: 45 s, 90 min, 30 h, 12 days. */
-export function formatDuration(s: number): string {
+export function formatDuration(s: number, locale?: SupportedLocale): string {
   if (!Number.isFinite(s)) return '—';
+  const loc = normalizeLocale(locale);
   const a = Math.abs(s);
-  if (a < 120) return `${sig(s)} s`;
-  if (a < 2 * 3600) return `${sig(s / 60)} min`;
-  if (a < 3 * 86400) return `${sig(s / 3600)} h`;
-  return `${sig(s / 86400)} days`;
+  if (loc === 'en') {
+    if (a < 120) return `${sig(s)} s`;
+    if (a < 2 * 3600) return `${sig(s / 60)} min`;
+    if (a < 3 * 86400) return `${sig(s / 3600)} h`;
+    return `${sig(s / 86400)} days`;
+  }
+  if (a < 120) return `${sigLocale(s, loc)} ${tForLocale(loc, 'unit.s')}`;
+  if (a < 2 * 3600) return `${sigLocale(s / 60, loc)} ${tForLocale(loc, 'unit.min')}`;
+  if (a < 3 * 86400) return `${sigLocale(s / 3600, loc)} ${tForLocale(loc, 'unit.h')}`;
+  return `${sigLocale(s / 86400, loc)} ${tForLocale(loc, 'unit.days')}`;
 }
 
 /** Gravity in g, two decimals at most. */
-export function formatGravity(g: number): string {
+export function formatGravity(g: number, locale?: SupportedLocale): string {
   if (!Number.isFinite(g)) return '—';
-  if (Math.abs(g) >= 1e15) return `${g.toExponential(2)} g`;
+  const loc = normalizeLocale(locale);
+  const unit = loc === 'en' ? 'g' : tForLocale(loc, 'unit.g');
+  if (Math.abs(g) >= 1e15) return `${g.toExponential(2)} ${unit}`;
   const rounded = Number(g.toFixed(2));
-  return `${rounded === 0 ? 0 : rounded} g`;
+  const safe = rounded === 0 ? 0 : rounded;
+  if (loc === 'en') return `${safe} g`;
+  return `${formatIntlNumber(safe, loc, 'dec2')} ${unit}`;
 }
 
 /** A time scale: ×1, ×250, ×100,000; 0 (or non-finite / negative) is "paused". */
-export function formatScale(x: number): string {
-  if (!Number.isFinite(x) || x <= 0) return 'paused';
-  return `×${x < 10 ? Number(x.toFixed(1)) : groupInt(x)}`;
+export function formatScale(x: number, locale?: SupportedLocale): string {
+  const loc = normalizeLocale(locale);
+  if (!Number.isFinite(x) || x <= 0)
+    return loc === 'en' ? 'paused' : tForLocale(loc, 'scale.paused');
+  if (loc === 'en') return `×${x < 10 ? Number(x.toFixed(1)) : groupInt(x)}`;
+  if (Math.abs(x) >= 1e15) return `×${x.toExponential(2)}`;
+  if (x < 10) {
+    const r = Number(x.toFixed(1));
+    return `×${formatIntlNumber(r === 0 ? 0 : r, loc, 'dec1')}`;
+  }
+  const r = Math.round(x);
+  return `×${formatIntlNumber(r === 0 ? 0 : r, loc, 'int')}`;
 }
 
 /** Fraction of the local day as a 24-hour clock, e.g. 0.5 → "12:00". */
-export function formatDayClock(fraction: number): string {
+export function formatDayClock(fraction: number, _locale?: SupportedLocale): string {
   if (!Number.isFinite(fraction)) return '00:00';
   const f =
     fraction >= 0 && fraction < 1 ? (fraction === 0 ? 0 : fraction) : ((fraction % 1) + 1) % 1;
@@ -129,23 +198,41 @@ export function formatDayClock(fraction: number): string {
 }
 
 /** Milliseconds with one or two decimals. */
-export function formatMs(ms: number): string {
+export function formatMs(ms: number, locale?: SupportedLocale): string {
   if (!Number.isFinite(ms)) return '—';
+  const loc = normalizeLocale(locale);
+  const unit = loc === 'en' ? 'ms' : tForLocale(loc, 'unit.ms');
   const safe = ms === 0 ? 0 : ms;
-  if (Math.abs(safe) >= 1e15) return `${safe.toExponential(2)} ms`;
-  const formatted = Math.abs(safe) < 10 ? safe.toFixed(2) : safe.toFixed(1);
-  if (formatted === '-0.00') return '0.00 ms';
-  if (formatted === '-0.0') return '0.0 ms';
-  return `${formatted} ms`;
+  if (Math.abs(safe) >= 1e15) return `${safe.toExponential(2)} ${unit}`;
+  const isSmall = Math.abs(safe) < 10;
+  if (loc === 'en') {
+    const formatted = isSmall ? safe.toFixed(2) : safe.toFixed(1);
+    if (formatted === '-0.00') return '0.00 ms';
+    if (formatted === '-0.0') return '0.0 ms';
+    return `${formatted} ms`;
+  }
+  const rounded = Number(isSmall ? safe.toFixed(2) : safe.toFixed(1));
+  const clean = rounded === 0 ? 0 : rounded;
+  return `${formatIntlNumber(clean, loc, isSmall ? 'fixed2' : 'fixed1')} ${unit}`;
 }
 
 /** Bytes as MB or GB. */
-export function formatBytes(b: number): string {
+export function formatBytes(b: number, locale?: SupportedLocale): string {
   if (!Number.isFinite(b)) return '—';
+  const loc = normalizeLocale(locale);
   const clamped = Math.max(0, b);
-  if (clamped < 1e9) return `${(clamped / 1e6).toFixed(clamped < 1e7 ? 1 : 0)} MB`;
-  if (clamped >= 1e15) return `${(clamped / 1e9).toExponential(2)} GB`;
-  return `${(clamped / 1e9).toFixed(2)} GB`;
+  if (loc === 'en') {
+    if (clamped < 1e9) return `${(clamped / 1e6).toFixed(clamped < 1e7 ? 1 : 0)} MB`;
+    if (clamped >= 1e15) return `${(clamped / 1e9).toExponential(2)} GB`;
+    return `${(clamped / 1e9).toFixed(2)} GB`;
+  }
+  if (clamped < 1e9) {
+    const mb = clamped / 1e6;
+    const style: IntlStyle = clamped < 1e7 ? 'fixed1' : 'int';
+    return `${formatIntlNumber(mb, loc, style)} ${tForLocale(loc, 'unit.mb')}`;
+  }
+  if (clamped >= 1e15) return `${(clamped / 1e9).toExponential(2)} ${tForLocale(loc, 'unit.gb')}`;
+  return `${formatIntlNumber(clamped / 1e9, loc, 'fixed2')} ${tForLocale(loc, 'unit.gb')}`;
 }
 
 /** Speed slider position (0..5, log10) to a time scale, snapped to 1, 2.5 and 5 steps. */

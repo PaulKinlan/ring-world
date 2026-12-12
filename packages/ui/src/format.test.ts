@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   formatBytes,
   formatDayClock,
@@ -10,6 +10,12 @@ import {
   scaleToSlider,
   sliderToScale,
 } from './format.ts';
+import { registerLocaleMessages, resetI18nForTests, setActiveLocale } from './i18n/index.ts';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetI18nForTests();
+});
 
 describe('formatLength', () => {
   it('picks m, km and million km and preserves decimal half-expand rounding', () => {
@@ -124,5 +130,53 @@ describe('speed slider', () => {
     expect(formatBytes(1e308).length).toBeLessThan(20);
     expect(formatGravity(1e308).length).toBeLessThan(20);
     expect(formatMs(1e308).length).toBeLessThan(20);
+  });
+});
+
+describe('locale-aware formatting (#5245)', () => {
+  it('makes 0 Intl.NumberFormat allocations on the English fast path during HUD updates', () => {
+    const spy = vi.spyOn(Intl, 'NumberFormat');
+    expect(formatLength(250)).toBe('250 m');
+    expect(formatLength(1500)).toBe('1.5 km');
+    expect(formatLength(9.53e10)).toBe('95.3 million km');
+    expect(formatDuration(45)).toBe('45 s');
+    expect(formatDuration(90 * 60)).toBe('90 min');
+    expect(formatDuration(30 * 3600)).toBe('30 h');
+    expect(formatDuration(7.5 * 86400)).toBe('7.5 days');
+    expect(formatGravity(0.98123)).toBe('0.98 g');
+    expect(formatScale(0)).toBe('paused');
+    expect(formatScale(2.5)).toBe('×2.5');
+    expect(formatScale(100_000)).toBe('×100,000');
+    expect(formatDayClock(0.5)).toBe('12:00');
+    expect(formatMs(5.43)).toBe('5.43 ms');
+    expect(formatMs(16.66)).toBe('16.7 ms');
+    expect(formatBytes(5_300_000)).toBe('5.3 MB');
+    expect(formatBytes(2.5e9)).toBe('2.50 GB');
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('uses cached Intl.NumberFormat and localized unit labels for non-English locales', async () => {
+    registerLocaleMessages('de', {
+      'unit.millionKm': 'Mio. km',
+      'unit.days': 'Tage',
+      'scale.paused': 'pausiert',
+    });
+    expect(formatLength(1500, 'de')).toBe('1,5 km');
+    expect(formatLength(1_000_000, 'de')).toBe('1.000 km');
+    expect(formatLength(9.53e10, 'de')).toBe('95,3 Mio. km');
+    expect(formatDuration(7.5 * 86400, 'de')).toBe('7,5 Tage');
+    expect(formatGravity(0.981, 'de')).toBe('0,98 g');
+    expect(formatScale(0, 'de')).toBe('pausiert');
+    expect(formatScale(2.5, 'de')).toBe('×2,5');
+    expect(formatScale(100_000, 'de')).toBe('×100.000');
+    expect(formatMs(5.43, 'de')).toBe('5,43 ms');
+    expect(formatMs(-0.001, 'de')).toBe('0,00 ms');
+    expect(formatBytes(5_300_000, 'de')).toBe('5,3 MB');
+    expect(formatBytes(2.5e9, 'de')).toBe('2,50 GB');
+
+    // Reads active locale when no explicit locale argument is passed.
+    await setActiveLocale('de');
+    expect(formatScale(0)).toBe('pausiert');
+    expect(formatLength(1500)).toBe('1,5 km');
   });
 });
