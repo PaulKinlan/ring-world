@@ -4,7 +4,9 @@ export {
   compareRgba,
   decodePng,
   encodePng,
+  inspectUniformFrame,
   type RgbaImage,
+  type UniformFrameCheck,
 } from './png.ts';
 export {
   buildComparisonHtml,
@@ -12,6 +14,7 @@ export {
   type VisualViewReport,
 } from './report.ts';
 export {
+  assertNonUniformCapture,
   buildShotUrl,
   CORE_REFERENCE_VIEW_IDS,
   defaultBaselinesDir,

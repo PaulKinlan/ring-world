@@ -7,7 +7,7 @@ import { discoverScenes, REPO_ROOT } from '../src/discover.ts';
 import { browserLaunchOptions, type ShotReadyResult } from '../src/runner.ts';
 import { type BenchServer, startBenchServer } from '../src/server.ts';
 import type { BenchQuality, BenchScene } from '../src/types.ts';
-import { compareRgba, decodePng, encodePng } from './png.ts';
+import { compareRgba, decodePng, encodePng, inspectUniformFrame, type RgbaImage } from './png.ts';
 import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
 import { startVisualServer } from './server.ts';
 
@@ -585,6 +585,7 @@ async function captureSceneOnPage(
     wroteCurrent = true;
     const actual = decodePng(pngBytes);
     const adapterLabel = formatAdapter(ready.adapter);
+    assertNonUniformCapture(actual, p.scene.id, adapterLabel);
 
     if (p.updateBaselines) {
       await mkdir(dirname(baselineRepoPath), { recursive: true });
@@ -721,6 +722,25 @@ async function captureSceneWithRetry(
 
 export function formatSceneErrorLog(sceneId: string, error: string, captureMs: number): string {
   return `  FAIL ${sceneId}: ${error} (${captureMs.toFixed(0)} ms)`;
+}
+
+/**
+ * Refuses solid single-colour compositor captures (such as solid black frames when Dawn presents
+ * on SwiftShader while Viz/ANGLE is on a different Vulkan ICD, #5340 / #5355) before comparing
+ * or writing `--update` baselines.
+ */
+export function assertNonUniformCapture(
+  image: RgbaImage,
+  sceneId: string,
+  adapterLabel: string,
+): void {
+  const check = inspectUniformFrame(image);
+  if (check.uniform) {
+    const [r, g, b] = check.rgb;
+    throw new Error(
+      `captured solid rgb(${r}, ${g}, ${b}) compositor frame for ${sceneId} (${adapterLabel}); refusing to compare or update baseline — check that Dawn and the compositor share the same Vulkan/SwiftShader driver (#5340, #5355)`,
+    );
+  }
 }
 
 export async function runVisualSuite(options: VisualRunOptions = {}): Promise<VisualSuiteResult> {
