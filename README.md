@@ -59,7 +59,7 @@ as GitHub issues; see `AGENTS.md`.
 pnpm install          # pnpm only; dependencies must be at least 24 days old (AGENTS.md rule 10)
 pnpm dev              # the game at http://localhost:5173/, collector Worker in front
 pnpm wb [pkg]         # package workbenches at /wb/<pkg>/
-pnpm check            # what CI runs: repo checks + affected typecheck, lint, tests
+pnpm check            # the repo gate: repo checks + affected typecheck, lint, tests
 pnpm tasks            # the task board from docs/tasks/ (--claims shows who holds what)
 pnpm bench            # benchmarks (--gpu-check on a real GPU)
 pnpm logs             # local telemetry (--remote for production, see docs/ops/admin.md)
