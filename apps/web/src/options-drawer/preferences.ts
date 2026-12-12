@@ -163,8 +163,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         id: 'oneill-cylinder',
         flag: 'oneill-cylinder',
         label: "O'Neill Cylinder Habitat",
-        description:
-          'Closed rotating Island Three cylinder with 3+3 sky windows & axial microgravity.',
+        description: 'Closed rotating O’Neill cylinder with 3+3 sky windows & axial microgravity.',
         category: 'world-visuals',
         defaultOn: false,
         applyMode: 'reload',
