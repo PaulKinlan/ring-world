@@ -152,11 +152,8 @@ describe('mountUi lazy dormant panels (Chromium, #4765)', () => {
 
     // Conditional panels start unloaded (0 child nodes) in default desktop release mode.
     const perfEl = root.querySelector<HTMLElement>('[data-panel="perf-hud"]') as HTMLElement;
-    const touchEl = root.querySelector<HTMLElement>('[data-panel="touch-controls"]') as HTMLElement;
     expect(perfEl.hidden).toBe(true);
     expect(perfEl.childElementCount).toBe(0);
-    expect(touchEl.hidden).toBe(true);
-    expect(touchEl.childElementCount).toBe(0);
 
     // Push a perf metric before HUD opens, then toggleHud(true) -> lazy load mounts & replays it.
     ui.sink.write([{ k: 'count', t: Date.now(), th: 'main', n: 'frames', v: 1 }]);
@@ -171,7 +168,20 @@ describe('mountUi lazy dormant panels (Chromium, #4765)', () => {
     ui.toggleHud(false);
     expect(perfEl.hidden).toBe(true);
 
-    // First touch pointerdown on a desktop device loads touch-controls and replays awTouchSeen visibility.
+    // First touch pointerdown when setVirtualAction is wired loads touch-controls and replays awTouchSeen.
+    const touchRoot = document.createElement('div');
+    touchRoot.style.cssText = 'position:relative;width:1280px;height:720px';
+    document.body.append(touchRoot);
+    const touchUi = mountUi(touchRoot, fakeApi({ dev: false, setVirtualAction: () => {} }));
+    cleanups.push(() => {
+      touchUi.destroy();
+      touchRoot.remove();
+    });
+    const touchEl = touchRoot.querySelector<HTMLElement>(
+      '[data-panel="touch-controls"]',
+    ) as HTMLElement;
+    expect(touchEl.hidden).toBe(true);
+    expect(touchEl.childElementCount).toBe(0);
     document.dispatchEvent(
       new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }),
     );

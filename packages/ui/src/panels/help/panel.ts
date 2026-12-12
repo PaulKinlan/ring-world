@@ -44,12 +44,16 @@ const helpPanel: Panel = {
       h('span', {}, 'Help'),
     );
 
-    const dialog = h('dialog', {
-      class: 'aw-help-dialog',
-      closedby: 'any',
-      'aria-labelledby': titleId,
-      hidden: true,
-    }) as HTMLDialogElement;
+    const dialog = h(
+      'dialog',
+      {
+        class: 'aw-help-dialog',
+        closedby: 'any',
+        'aria-labelledby': titleId,
+        hidden: true,
+      },
+      h('h2', { id: titleId, class: 'aw-help-title' }, 'Help & Controls'),
+    ) as HTMLDialogElement;
 
     const syncExpanded = (isOpen: boolean): void => {
       setAttr(triggerBtn, 'aria-expanded', isOpen ? 'true' : 'false');

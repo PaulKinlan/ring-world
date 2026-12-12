@@ -75,7 +75,7 @@ const optionsPanel: Panel = {
     const dialog = h('dialog', {
       class: 'aw-opt-dialog',
       closedby: 'any',
-      'aria-labelledby': titleId,
+      'aria-label': 'Options',
       hidden: true,
     }) as HTMLDialogElement;
 

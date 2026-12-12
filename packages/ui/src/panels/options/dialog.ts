@@ -103,6 +103,8 @@ export function hydrateOptionsDialog(opts: {
     fourTierEnabled,
   });
   dialog.prepend(dom.headEl, dom.gridEl, dom.footerEl);
+  dialog.removeAttribute('aria-label');
+  dialog.setAttribute('aria-labelledby', titleId);
 
   const syncControls = (): void => {
     if (fourTierEnabled) {

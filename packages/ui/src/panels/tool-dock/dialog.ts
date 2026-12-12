@@ -236,6 +236,8 @@ export function hydrateToolDockDialog(opts: ToolDockDialogOpts): HydratedToolDoc
     searchInput,
     listEl,
   );
+  dialog.removeAttribute('aria-label');
+  dialog.setAttribute('aria-labelledby', titleId);
   dialog.addEventListener('cancel', (e) => {
     if (isDestroyed()) return;
     e.preventDefault();

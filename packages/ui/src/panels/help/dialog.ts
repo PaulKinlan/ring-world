@@ -134,14 +134,18 @@ export function hydrateHelpDialog(opts: {
     healthLink,
   );
 
-  dialog.append(
+  const existingTitle =
+    typeof dialog.querySelector === 'function' ? dialog.querySelector('.aw-help-title') : null;
+  const titleHeading =
+    existingTitle ?? h('h2', { id: titleId, class: 'aw-help-title' }, 'Help & Controls');
+  dialog.replaceChildren(
     h(
       'div',
       { class: 'aw-help-head' },
       h(
         'div',
         {},
-        h('h2', { id: titleId, class: 'aw-help-title' }, 'Help & Controls'),
+        titleHeading,
         h('p', { class: 'aw-help-sub' }, 'Explore, fly, build, and share anywhere along the ring.'),
       ),
       closeBtn,
@@ -149,6 +153,7 @@ export function hydrateHelpDialog(opts: {
     grid,
     footer,
   );
+  dialog.setAttribute('aria-labelledby', titleId);
 
   const maybeHydrateCommitFromHealth = (): void => {
     if (isDestroyed() || buildMeta.commit || healthFetched) return;

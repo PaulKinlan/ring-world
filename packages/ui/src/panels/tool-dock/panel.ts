@@ -205,7 +205,7 @@ const panel: Panel = {
         id: dialogId,
         class: 'aw-tooldock-dialog',
         closedby: 'any',
-        'aria-labelledby': titleId,
+        'aria-label': 'Command & Tool Dock',
       }) as HTMLDialogElement;
 
       el.replaceChildren(openBtn, dialog);

@@ -2,7 +2,7 @@
 // (`dialog.aw-sheet`) stays full `100dvh` height in both portrait (390x844) and landscape
 // (844x390) even when live audio-caption pills, toasts, and banner pills are visible in the
 // underlying canvas layer.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { mountUi } from '../../mount.ts';
 import { fakeApi } from '../../testing.ts';
@@ -84,6 +84,10 @@ async function assertFullHeightSheet(width: number, height: number): Promise<voi
   }
   live.push({ ui, root, extras });
 
+  await vi.waitFor(() => {
+    expect(root.querySelector('.aw-menu-btn')).not.toBeNull();
+    expect(root.querySelector('dialog.aw-sheet')).not.toBeNull();
+  });
   const menuBtn = root.querySelector<HTMLButtonElement>('.aw-menu-btn');
   const sheet = root.querySelector<HTMLDialogElement>('dialog.aw-sheet');
   expect(menuBtn).not.toBeNull();
@@ -121,6 +125,10 @@ describe('mobile-menu/panel full-100dvh modal sheet (real Chromium)', () => {
     const ui = mountUi(root, fakeApi({ dev: true, mobileLayout: true, storage: memoryStorage() }));
     live.push({ ui, root, extras: [] });
 
+    await vi.waitFor(() => {
+      expect(root.querySelector('.aw-menu-btn')).not.toBeNull();
+      expect(root.querySelector('dialog.aw-sheet')).not.toBeNull();
+    });
     const menuBtn = root.querySelector<HTMLButtonElement>('.aw-menu-btn');
     const sheet = root.querySelector<HTMLDialogElement>('dialog.aw-sheet');
     expect(menuBtn && sheet).toBeTruthy();
