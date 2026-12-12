@@ -1,0 +1,26 @@
+# Log: #5389 Slice 1 — Bound Vitest Node worker concurrency (#5379)
+
+- **Issues:** `Closes #5379`, `Refs #5389` (PR A of bounded Node/check concurrency)
+- **Branch:** `antigravity/infra-5389-node-worker-caps` (from `origin/main` `94ee790d5`)
+- **Date:** 2026-12-12
+
+## Problem
+
+1. `packages/testkit` bounded browser test concurrency (`resolveBrowserParallelism`) and `tools/check/vitest.config.ts` capped `maxWorkers: 2`, while all 14 `browserTest()` Node projects, `apps/collector`, `tools/logs`, and 9 pure-Node packages defaulted to Vitest's uncapped `(cores - 1)` `forks` workers per package.
+2. Under concurrent Turbo DAG execution and multi-worktree check runs, uncapped per-package Node worker pools multiplied into `worktrees x dagConcurrency x (cores - 1)` concurrent processes, triggering multi-worktree CPU/RAM/swap oversubscription, process-fork churn, and Wrangler/D1 cold-start migration lock contention (#5379).
+   - On an N-core runner (for instance `N = 14`, `dagConcurrency = 3`, `N - 1 = 13` uncapped Node workers/package): peak single-worktree Node forks = `3 x 13 = 39` (up to `3 x 39 = 117` across 3 active worktrees); with bounded `DEFAULT_NODE_MAX_WORKERS = 3` (and `cap = 2` for `apps/collector` / `tools/check`): peak single-worktree Node forks drops to `<= 3 x 3 = 9` (`-77%`), and `apps/collector` drops from `13` down to `2` workers (`-85%`).
+
+## Changes
+
+- **`packages/testkit` (`src/node-parallelism.ts`, `src/node-parallelism.test.ts`, `src/browser.ts`, `src/browser.test.ts`, `src/browser-parallelism.ts`, `src/index.ts`):**
+  - Added `DEFAULT_NODE_MAX_WORKERS = 3`, `CI_NODE_MAX_WORKERS = 2`, `NODE_WORKERS_ENV = 'ARCWARD_NODE_WORKERS'`, and `resolveNodeParallelism(options?)` clamped `[1, availableParallelism()]` with `ARCWARD_NODE_WORKERS` override and optional `cap`.
+  - Added `nodeTest(options?)` (`pool: 'forks'`, bounded `maxWorkers`, `60_000 ms` timeouts, configurable `isolate`) and wired `maxWorkers` + `pool: 'forks'` (with optional `nodeMaxWorkers`) into `browserTest()`'s `node` project (`projects[0]`).
+- **Workspace Vitest configs (`pool: 'forks'` retained, `0` `package.json`/`pnpm-lock.yaml`/`core`/`turbo.json` changes):**
+  - Testkit pure-Node packages (`packages/address`, `packages/content`, `packages/light`): `nodeTest({ isolate: false })`.
+  - Stateless math `browserTest()` packages (`packages/detmath`, `packages/rng`, `packages/noise`): `browserTest({ nodeIsolate: false })`.
+  - Existing worker/tool configs (`apps/collector/vitest.config.ts` capped `<= 2` for Wrangler/D1 #5379; `tools/logs/vitest.config.ts` default `3` desktop / `2` CI; `tools/check/vitest.config.ts` default `2`).
+  - Pure-Node packages without `@arcward/testkit` (`packages/capabilities`, `packages/perfkit`, `tools/models`, `tools/bench`, `tools/new-package`, `tools/trace`): self-contained `ARCWARD_NODE_WORKERS` bounded configs (`default 3` / `CI 2`), leaving `bench`/`trace` CLI `--exclude`/target scripts intact.
+
+## Verification
+
+- Pending off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) and full `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict`.
