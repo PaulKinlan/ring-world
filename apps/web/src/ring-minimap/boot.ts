@@ -379,7 +379,8 @@ export const RING_MINIMAP_CSS = `
   border-radius: 5px;
   background: rgba(22, 36, 53, 0.88);
 }
-.aw-rm-pins-summary[hidden] {
+.aw-rm-pins-summary[hidden],
+.aw-rm-root[hidden] {
   display: none;
 }
 html.aw-clean .aw-rm-root,
@@ -478,6 +479,7 @@ export interface AttachRingMinimapOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly startOpen?: boolean;
+  readonly mountTrigger?: boolean;
   readonly initialZoom?: MinimapZoomScale;
   readonly refreshMs?: number;
   readonly copyText?: (text: string) => Promise<void> | void;
@@ -572,6 +574,7 @@ function mountMinimapDom(
   onToggle: () => void,
   onSelectZoom: (zoom: MinimapZoomScale) => void,
   onCopyPosition: () => void,
+  mountTrigger: boolean,
 ): MinimapDom | null {
   if (!doc?.body || typeof doc.createElement !== 'function') return null;
   try {
@@ -772,7 +775,9 @@ function mountMinimapDom(
     };
     root.addEventListener('keydown', onKeyStop);
 
-    root.appendChild(trigger);
+    if (mountTrigger) {
+      root.appendChild(trigger);
+    }
     root.appendChild(card);
     doc.body.appendChild(root);
 
@@ -820,6 +825,7 @@ export function attachRingMinimap(
     opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const mountTrigger = safeOpts.mountTrigger !== false;
   const refreshMs =
     typeof safeOpts.refreshMs === 'number' &&
     Number.isFinite(safeOpts.refreshMs) &&
@@ -916,6 +922,7 @@ export function attachRingMinimap(
   const syncOpen = (): void => {
     if (dom) {
       dom.card.hidden = !open;
+      if (!mountTrigger) dom.root.hidden = !open;
       dom.trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
     if (open && lastSnapshot) {
@@ -1012,6 +1019,7 @@ export function attachRingMinimap(
       () => {
         void copyPositionLink();
       },
+      mountTrigger,
     );
   }
 
@@ -1088,6 +1096,12 @@ export function attachRingMinimap(
   // Register in capture phase so Escape collapses the minimap before capture.ts consumes it,
   // while yielding to open modals, IME/editable targets, modifiers/repeats, and Clean View.
   win?.addEventListener('keydown', onKeyDown as EventListener, true);
+  const onOpenMinimap = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    setOpen(!open);
+  };
+  doc?.addEventListener?.('arcward:open-ring-minimap', onOpenMinimap);
 
   refresh();
   syncOpen();
@@ -1127,6 +1141,7 @@ export function attachRingMinimap(
         safeCall(() => win?.removeEventListener?.(eventName, onTacticalSignal as EventListener));
       }
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
+      safeCall(() => doc?.removeEventListener?.('arcward:open-ring-minimap', onOpenMinimap));
       safeCall(() => dom?.remove());
       dom = null;
       emitState();

@@ -4,14 +4,18 @@
 import {
   FRAME_UNIFORM_FLOATS,
   FRAME_UNIFORMS_BYTES,
+  type FrameContext,
   LIGHT_BLOCK_FLOATS,
   type OutputRange,
   writeFrameUniforms,
 } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGpu } from '../device/device.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { FakeView } from '../frame/testing.ts';
 import { decodeExtended, encodeExtended } from '../hdr/encode.ts';
 import { skyPresetById } from '../sky/presets.ts';
+import createWeatherPass, { type WeatherPass } from '../weather/pass.ts';
 import { createPostPass } from './pass.ts';
 import {
   DEFAULT_POST_DIALS,
@@ -381,6 +385,158 @@ describe('HDR gain on an extended output', () => {
     const first = await extendedFrames({ headroom: 4, frames: 1 });
     expect(first.limit).toBeGreaterThan(0);
     expect(first.limit).toBeLessThanOrEqual(0.1 + 1e-6);
+  });
+
+  it('drops HDR highlight gain to 1 when WeatherPass renders a lightning flash (#5000)', async (t) => {
+    if (!(await navigator.gpu?.requestAdapter())) return t.skip();
+    const { device, errors } = await setup();
+    const ring = {
+      ...skyPresetById('tuned').spec,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.75, 1] as const, haze: 0.1 },
+    };
+    const HEADROOM = 3;
+    const bytesPerRow = Math.ceil((W * 8) / 256) * 256;
+    const sceneBytes = new Uint16Array((bytesPerRow / 2) * H);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const [r, g, b] = scene(x, y);
+        const o = (y * bytesPerRow) / 2 + x * 4;
+        sceneBytes[o] = toHalf(r);
+        sceneBytes[o + 1] = toHalf(g);
+        sceneBytes[o + 2] = toHalf(b);
+        sceneBytes[o + 3] = toHalf(1);
+      }
+    }
+    const workColor = device.createTexture({
+      size: { width: W, height: H },
+      format: 'rgba16float',
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT |
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.COPY_DST,
+    });
+    cleanups.push(() => workColor.destroy());
+    const depth = device.createTexture({
+      size: { width: W, height: H },
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    cleanups.push(() => depth.destroy());
+    const out = target(device, W, H, 'rgba16float');
+    const outOff = target(device, W, H, 'rgba16float');
+    const buf = frameUniforms(device, W, H, HEADROOM);
+    const bufOff = frameUniforms(device, W, H, 1);
+
+    const weather = createWeatherPass() as WeatherPass;
+    const post = createPostPass();
+    await weather.init(device, ring);
+    await post.init(device, ring);
+    cleanups.push(() => weather.destroy());
+    cleanups.push(() => post.destroy());
+    post.setDials(DIALS);
+
+    const offPost = createPostPass();
+    await offPost.init(device, ring);
+    cleanups.push(() => offPost.destroy());
+    offPost.setDials(DIALS);
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 25, yaw: 0, pitch: 0.2, fovRad: 1.1, timeS: 10 }, true);
+
+    const runStep = async (frameSeq: number, lightningFlash: number) => {
+      weather.setDebugOverride({
+        precipKind: 'rain',
+        precipRate: 0.9,
+        wetSurface: 0.5,
+        lightningFlash,
+      });
+      device.queue.writeTexture(
+        { texture: workColor },
+        sceneBytes,
+        { bytesPerRow },
+        { width: W, height: H },
+      );
+      const enc = device.createCommandEncoder();
+      // Clear depth to far plane (0) once so sky lightning sees !hasSolid cleanly.
+      enc
+        .beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: {
+            view: depth.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+      const ctx: HifiFrameContext = {
+        device,
+        encoder: enc,
+        colorView: workColor.createView(),
+        depthView: depth.createView(),
+        frameUniforms: buf,
+        view: view as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 25 },
+        ring,
+        timeS: 10 + frameSeq * 0.1,
+        dtS: 0.1,
+        quality: 'high',
+        width: W,
+        height: H,
+        frameSeq,
+        passes: [weather, post],
+        outputView: out.createView(),
+        outputTexture: out,
+        outputFormat: 'rgba16float',
+        outputRange: 'extended' satisfies OutputRange,
+      };
+      weather.encode(ctx);
+      post.encode(ctx as never);
+
+      // Matching post pass with H=1 on the exact same post-weather HDR color target.
+      offPost.encodePost({
+        encoder: enc,
+        frameUniforms: bufOff,
+        sourceView: workColor.createView(),
+        sourceWidth: W,
+        sourceHeight: H,
+        outputView: outOff.createView(),
+        outputTexture: outOff,
+        outputFormat: 'rgba16float',
+        outputRange: 'extended' satisfies OutputRange,
+        quality: 'high',
+        frameIndex: frameSeq,
+        dtS: 0.1,
+      });
+
+      device.queue.submit([enc.finish()]);
+      await device.queue.onSubmittedWorkDone();
+    };
+
+    // 1. Calm storm-free warm-up builds full HDR highlight headroom.
+    for (let i = 0; i < 12; i++) {
+      await runStep(i, 0);
+    }
+    expect(post.hdrLimit).toBeGreaterThan(0.95);
+    const calmAt = await readFloat(device, out);
+    const calmOffAt = await readFloat(device, outOff);
+    expect(calmAt(W - 1, 0)[0] ?? 0).toBeGreaterThan((calmOffAt(W - 1, 0)[0] ?? 0) + 0.3);
+
+    // 2. WeatherPass lightning flash triggers PostPass.setFlashActive(true) -> HDR gain === 1.
+    await runStep(12, 0.14);
+    expect(post.hdrLimit).toBe(0);
+    const flashAt = await readFloat(device, out);
+    const flashOffAt = await readFloat(device, outOff);
+    for (let x = 0; x < W; x++) {
+      const a = flashAt(x, 0);
+      const b = flashOffAt(x, 0);
+      for (let c = 0; c < 3; c++) expect(a[c]).toBe(b[c]);
+    }
+
+    // 3. Returning to calm clears PostPass.setFlashActive(false) so headroom recovers cleanly.
+    await runStep(13, 0);
+    expect(post.hdrLimit).toBeGreaterThan(0);
+    expect(errors).toEqual([]);
   });
 });
 

@@ -18,12 +18,13 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let controller: FlagHubController | undefined;
+    const explicit = Array.isArray(app.address?.flags) && app.address.flags.includes(FLAG_HUB_FLAG);
 
     mountLazyFlag(
       () => import('../flag-hub/boot.ts'),
       ({ attachFlagHub }) => {
         if (stopped) return;
-        controller = attachFlagHub(app);
+        controller = attachFlagHub(app, { showTrigger: explicit });
       },
       { isStopped: () => stopped },
     );

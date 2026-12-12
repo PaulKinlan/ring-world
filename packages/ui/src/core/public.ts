@@ -1,5 +1,40 @@
-// Public exports for packages/ui/src/core (#1495, #2049).
+// Public exports for packages/ui/src/core (#1495, #2049, #5245).
 export { discoverPanels } from '../discover.ts';
+export {
+  formatBytes,
+  formatDayClock,
+  formatDuration,
+  formatGravity,
+  formatLength,
+  formatMs,
+  formatScale,
+} from '../format.ts';
+export {
+  EN_MESSAGES,
+  getActiveLocale,
+  interpolateMessage,
+  isSupportedLocale,
+  LOCALE_LABELS,
+  type LocaleChangeListener,
+  type LocaleDirection,
+  type LocaleLoader,
+  type LocaleLoaderResult,
+  type LocalePreference,
+  localeDirection,
+  type MessageCatalog,
+  type MessageKey,
+  type MessageVars,
+  onLocaleChange,
+  type PartialMessageCatalog,
+  registerLocaleLoader,
+  registerLocaleMessages,
+  resolveSupportedLocale,
+  SUPPORTED_LOCALES,
+  type SupportedLocale,
+  setActiveLocale,
+  t,
+  tForLocale,
+} from '../i18n/index.ts';
 export {
   detectKeyboardPlatform,
   type FormatKeyLabelOptions,

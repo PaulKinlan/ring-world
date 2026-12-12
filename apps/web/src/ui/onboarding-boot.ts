@@ -24,7 +24,6 @@ import {
   UI_MIN_SPEED_LOG10,
   UI_NOTCHES_PER_DECADE,
 } from '../flags/ui-onboarding-and-privacy.ts';
-import { attachLauncherDock } from '../hud/launcher-dock.ts';
 import { ensureHudLadderStyle } from '../hud/z-ladder.ts';
 import { instantClassSwitchUiApi } from '../instant-class-switch/bridge.ts';
 import { createExploreBinding, totalRingSectors } from '../integration/explore-api.ts';
@@ -103,7 +102,6 @@ export function mountOnboardingUi(
     cleanups.push(() => root.remove());
     // Graduated launcher pills live in one bottom-center dock, keeping the compass and
     // the RING / Presence corner clear (#4734).
-    cleanups.push(attachLauncherDock(document));
 
     const initialPlace = placeFromAddress(liveSpec, app.address);
     let lastPos = initialPlace?.pos ?? fromAbsS(0, liveSpec.circumferenceM, 0, 0);

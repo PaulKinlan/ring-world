@@ -120,6 +120,8 @@ export {
   vramTrackerFor,
 } from './device/vram.ts';
 export { NEAR_M } from './frame/camera.ts';
+// HDR output (42-hdr-sky): the canvas that can switch range, and the by-eye test pattern.
+export { CanvasOutput } from './frame/output.ts';
 export {
   CLOSED_CYLINDER_AUTO_FLAGS,
   enabledLazyPasses,
@@ -149,6 +151,7 @@ export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
 export { type GroveChange, GroveStore, renderGroves } from './groves/index.ts';
+export { HdrTestPattern } from './hdr/test-pattern.ts';
 export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';
 export {
   decodeHullPatchRelief,
@@ -252,13 +255,31 @@ export {
   type RimWallPlumesSkipReason,
 } from './rim-wall-plumes/types.ts';
 export {
+  SEASON_DRY_MAX,
+  SEASON_LOOK_WGSL,
+  SEASON_LUMA,
+  SEASON_SNOW_SLOPE_EDGES,
+  SEASON_SNOW_UP_EDGES,
+  SEASON_STRAW,
+  seasonBloomCpu,
+  seasonDryTintCpu,
+  seasonLeafCpu,
+  seasonPhaseCpu,
+  seasonSnowLineMCpu,
+  seasonSnowOnFlatCpu,
+  seasonTurnTintCpu,
+} from './season-look/index.ts';
+export {
   blendEcologySeasonState,
+  blendSeasonLook,
   blendWeatherSeasonSample,
   createSetterChannel,
   type EcologySeasonTarget,
   ecologySeasonChannel,
+  type SeasonLookTarget,
   type SetterChannel,
   type SetterChannelOptions,
+  seasonLookChannel,
   type WeatherSeasonTarget,
   weatherSeasonChannel,
 } from './season-preview/channel.ts';
