@@ -12,8 +12,10 @@ import {
   emptyViewState,
   FRAME_UNIFORM_FLOATS,
   FRAME_UNIFORMS_BYTES,
+  NEUTRAL_SEASON_LOOK,
   PASS_ORDER,
   RENDER_TARGETS,
+  type SeasonLook,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
   type TileData,
@@ -927,6 +929,227 @@ describe('WaterPass (WebGPU)', () => {
       expect(Number.isFinite(poisoned[i])).toBe(true);
       expect(poisoned[i]).toBeGreaterThanOrEqual(0);
     }
+    await water.waitForPendingPipelines();
+    await device.queue.onSubmittedWorkDone();
+    expect(errors).toEqual([]);
+  });
+
+  it('freezes still lakes shore-first in deep winter with no waves while leaving neutral and rivers unchanged (#5212)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) return t.skip();
+    const features: GPUFeatureName[] = adapter.features.has('shader-f16') ? ['shader-f16'] : [];
+    const device = await adapter.requestDevice({ requiredFeatures: features });
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => {
+      errors.push((e as GPUUncapturedErrorEvent).error.message);
+    });
+
+    const W = 64;
+    const H = 48;
+    const ring = debugRing();
+    const rk = computeRingKey(ring);
+    const color = device.createTexture({
+      size: [W, H],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depth = device.createTexture({
+      size: [W, H],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const bytesPerRow = Math.ceil((W * 8) / 256) * 256;
+    const readBuf = device.createBuffer({
+      size: bytesPerRow * H,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    const halfToFloat = (h: number): number => {
+      const s = h & 0x8000 ? -1 : 1;
+      const e = (h >> 10) & 0x1f;
+      const f = h & 0x3ff;
+      if (e === 0) return s * 2 ** -14 * (f / 1024);
+      if (e === 31) return f ? Number.NaN : s * Number.POSITIVE_INFINITY;
+      return s * 2 ** (e - 15) * (1 + f / 1024);
+    };
+
+    const water = createWaterPass({ look: waterLooks()[0], cacheCapacity: 12 });
+    cleanups.push(() => {
+      water.destroy();
+      readBuf.destroy();
+      frameUniforms.destroy();
+      depth.destroy();
+      color.destroy();
+      device.destroy();
+    });
+    await water.init(device, ring);
+
+    const view = emptyViewState();
+    view.s = 22;
+    view.u = 0;
+    view.h = 22;
+    view.yaw = 0;
+    view.pitch = -0.5;
+    view.fovRad = 1.15;
+    const vp = mat4();
+    const ivp = mat4();
+    viewProjection(view.yaw, view.pitch, view.fovRad, W / H, vp);
+    invert(vp, ivp);
+    const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
+
+    const renderWithSeason = async (
+      season: Readonly<SeasonLook> | undefined,
+      timeS: number,
+      frameSeq: number,
+    ): Promise<Float32Array> => {
+      writeFrameUniforms(
+        {
+          viewProj: vp,
+          invViewProj: ivp,
+          originToCamera: [view.s, view.u, 0, view.h],
+          ring: [ring.radiusM, ring.widthM, 0, 1],
+          cameraRing: [0, view.u, view.h, 0],
+          sunDir: [0.55, 0.2, 0.81, 1],
+          sunColor: [2.2, 2.1, 2.0, 0.0047],
+          light: new Float32Array(16),
+          viewport: [W, H, 1 / W, 1 / H],
+          time: [timeS, 0.5, frameSeq, 1],
+          ...(season ? { season } : {}),
+        },
+        uData,
+      );
+      device.queue.writeBuffer(frameUniforms, 0, uData);
+      const enc = device.createCommandEncoder();
+      enc
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: color.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            },
+          ],
+          depthStencilAttachment: {
+            view: depth.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+      water.encode({
+        device,
+        encoder: enc,
+        colorView: color.createView(),
+        depthView: depth.createView(),
+        frameUniforms,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS,
+        quality: 'high',
+        width: W,
+        height: H,
+        frameSeq,
+      } as Parameters<WaterPass['encode']>[0]);
+      enc.copyTextureToBuffer(
+        { texture: color },
+        { buffer: readBuf, bytesPerRow },
+        { width: W, height: H },
+      );
+      device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const src = new Uint8Array(readBuf.getMappedRange());
+      const packed = new Uint8Array(W * H * 8);
+      for (let y = 0; y < H; y++) {
+        packed.set(src.subarray(y * bytesPerRow, y * bytesPerRow + W * 8), y * W * 8);
+      }
+      readBuf.unmap();
+      return Float32Array.from(new Uint16Array(packed.buffer), halfToFloat);
+    };
+
+    const deepWinter: SeasonLook = {
+      leaf: 0,
+      turn: 0,
+      snow: 0.96,
+      dry: 0,
+      bloom: 0,
+      phaseSin: 0,
+      phaseCos: -1,
+      snowLineShiftM: -950,
+    };
+
+    const loadScenario = (scenario: 'mirror-lake' | 'river-bend') => {
+      water.clearTiles();
+      for (let ts = 0; ts <= 2; ts++) {
+        for (let tu = -1; tu <= 1; tu++) {
+          water.upsertTile(generateSyntheticWaterTile(ring, rk, { level: 0, ts, tu }, scenario));
+        }
+      }
+    };
+
+    // 1. Still lake: omitted season === NEUTRAL_SEASON_LOOK bit-for-bit.
+    loadScenario('mirror-lake');
+    const lakeDefault = await renderWithSeason(undefined, 1.5, 1);
+    const lakeNeutral = await renderWithSeason(NEUTRAL_SEASON_LOOK, 1.5, 2);
+    let maxNeutralDiff = 0;
+    for (let i = 0; i < lakeDefault.length; i++) {
+      maxNeutralDiff = Math.max(
+        maxNeutralDiff,
+        Math.abs((lakeDefault[i] ?? 0) - (lakeNeutral[i] ?? 0)),
+      );
+    }
+    expect(maxNeutralDiff).toBe(0);
+
+    // 2. Deep winter freezes still lake into brighter cool ice with zero wave motion over time.
+    const lakeWinterT1 = await renderWithSeason(deepWinter, 1.5, 3);
+    const lakeWinterT8 = await renderWithSeason(deepWinter, 8.5, 4);
+    let changedPixels = 0;
+    let neutralLumaSum = 0;
+    let winterLumaSum = 0;
+    let maxWinterTimeDiff = 0;
+    for (let i = 0; i < lakeNeutral.length; i += 4) {
+      const nr = lakeNeutral[i] ?? 0;
+      const ng = lakeNeutral[i + 1] ?? 0;
+      const nb = lakeNeutral[i + 2] ?? 0;
+      const wr = lakeWinterT1[i] ?? 0;
+      const wg = lakeWinterT1[i + 1] ?? 0;
+      const wb = lakeWinterT1[i + 2] ?? 0;
+      expect(Number.isFinite(wr) && Number.isFinite(wg) && Number.isFinite(wb)).toBe(true);
+      const diff = Math.abs(wr - nr) + Math.abs(wg - ng) + Math.abs(wb - nb);
+      if (diff > 0.12) changedPixels++;
+      neutralLumaSum += 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+      winterLumaSum += 0.2126 * wr + 0.7152 * wg + 0.0722 * wb;
+      for (let c = 0; c < 4; c++) {
+        maxWinterTimeDiff = Math.max(
+          maxWinterTimeDiff,
+          Math.abs((lakeWinterT1[i + c] ?? 0) - (lakeWinterT8[i + c] ?? 0)),
+        );
+      }
+    }
+    expect(changedPixels).toBeGreaterThan(200);
+    expect(winterLumaSum).toBeGreaterThan(neutralLumaSum * 1.15);
+    expect(maxWinterTimeDiff).toBeLessThan(1e-4);
+
+    // 3. Flowing river: completely unchanged at deep winter (bit-exact vs neutral).
+    loadScenario('river-bend');
+    const riverNeutral = await renderWithSeason(NEUTRAL_SEASON_LOOK, 2.5, 5);
+    const riverWinter = await renderWithSeason(deepWinter, 2.5, 6);
+    let maxRiverDiff = 0;
+    for (let i = 0; i < riverNeutral.length; i++) {
+      maxRiverDiff = Math.max(
+        maxRiverDiff,
+        Math.abs((riverNeutral[i] ?? 0) - (riverWinter[i] ?? 0)),
+      );
+    }
+    expect(maxRiverDiff).toBe(0);
+
     await water.waitForPendingPipelines();
     await device.queue.onSubmittedWorkDone();
     expect(errors).toEqual([]);
