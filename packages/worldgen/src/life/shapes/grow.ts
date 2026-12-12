@@ -17,6 +17,12 @@ import {
   type Vec3,
   v3,
 } from './geom.ts';
+import {
+  buildSubterraneanRootSkirt,
+  rootFlutePhase,
+  sampleRingsAboveGround,
+  thinRingsForLod1WithSkirt,
+} from './root-skirt.ts';
 
 interface SkeletonBranch {
   readonly id: number;
@@ -80,12 +86,16 @@ function buildCurvedBranch(
   let dir = norm3(opts.initDir);
   let frame = orthonormalFrame(dir);
   const slope = opts.length > 1e-4 ? (opts.r0 - opts.r1) / opts.length : 0;
+  const flutePhase = opts.flareBase ? rootFlutePhase(opts.r0, dir, id) : 0;
+  if (opts.flareBase) {
+    rings.push(buildSubterraneanRootSkirt(pos, frame, opts.r0, slope, flutePhase));
+  }
 
   for (let i = 0; i <= opts.segments; i++) {
     const t = i / opts.segments;
     const isBase = opts.flareBase && i === 0;
     const taperRadius = lerp(opts.r0, opts.r1, dpow(t, 0.88));
-    const radius = isBase ? taperRadius * 1.32 : taperRadius;
+    const radius = isBase ? taperRadius * 1.34 : taperRadius;
     const distAxis = dsqrt(pos.x * pos.x + pos.z * pos.z);
     const sway = isBase ? 0 : swayWeight(pos.y, distAxis, targetHeightM, opts.level);
 
@@ -98,6 +108,7 @@ function buildCurvedBranch(
       slope,
       sway,
       lockGround: isBase,
+      ...(isBase ? { fluteLobes: 4, fluteAmp: 0.2, flutePhase } : {}),
     });
 
     if (i === opts.segments) break;
@@ -144,30 +155,7 @@ function sampleAlongBranch(
   branch: SkeletonBranch,
   t: number,
 ): { pos: Vec3; dir: Vec3; u: Vec3; v: Vec3; radius: number; sway: number } {
-  const rings = branch.rings;
-  const maxIdx = rings.length - 1;
-  const scaled = clamp(t, 0, 1) * maxIdx;
-  const i0 = Math.min(maxIdx - 1, Math.floor(scaled));
-  const frac = scaled - i0;
-  const a = rings[i0] as TubeRing;
-  const b = rings[i0 + 1] as TubeRing;
-  const pos = v3(
-    lerp(a.pos.x, b.pos.x, frac),
-    lerp(a.pos.y, b.pos.y, frac),
-    lerp(a.pos.z, b.pos.z, frac),
-  );
-  const dir = norm3(
-    v3(lerp(a.dir.x, b.dir.x, frac), lerp(a.dir.y, b.dir.y, frac), lerp(a.dir.z, b.dir.z, frac)),
-  );
-  const frame = orthonormalFrame(dir, a.u);
-  return {
-    pos,
-    dir: frame.dir,
-    u: frame.u,
-    v: frame.v,
-    radius: lerp(a.radius, b.radius, frac),
-    sway: lerp(a.sway, b.sway, frac),
-  };
+  return sampleRingsAboveGround(branch.rings, t);
 }
 
 function addFoliageRosette(
@@ -731,11 +719,9 @@ function growDecurrentTree(ctx: BuildContext): void {
   }
 }
 
-/** Reduce rings cleanly for LOD 1 coarse bark geometry while preserving trunk curve. */
+/** Reduce rings cleanly for LOD 1 coarse bark geometry while preserving subterranean skirt and trunk curve. */
 function thinRingsForLod1(rings: readonly TubeRing[]): TubeRing[] {
-  if (rings.length <= 3) return [...rings];
-  const midIdx = Math.floor((rings.length - 1) / 2);
-  return [rings[0] as TubeRing, rings[midIdx] as TubeRing, rings[rings.length - 1] as TubeRing];
+  return thinRingsForLod1WithSkirt(rings);
 }
 
 function sanitizePlantShape(shape: TreeSpecies['shape']): TreeSpecies['shape'] {

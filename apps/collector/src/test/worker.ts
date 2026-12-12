@@ -18,10 +18,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { unstable_startWorker } from 'wrangler';
-import { ensureMigratedD1Template, runWithTransientRetry } from './d1-template.ts';
+import {
+  createAsyncSerializer,
+  ensureMigratedD1Template,
+  runWithTransientRetry,
+} from './d1-template.ts';
 import { D1_TEMPLATE_ROOT_ENV } from './global-setup.ts';
 
 const run = promisify(execFile);
+const serializeWorkerStart = createAsyncSerializer();
 const here = dirname(fileURLToPath(import.meta.url));
 export const packageDir = join(here, '..', '..');
 const config = join(packageDir, 'wrangler.jsonc');
@@ -122,19 +127,29 @@ export async function startTestWorker(
     for (const [k, v] of Object.entries({ ENV: 'dev', ...vars })) {
       if (v !== undefined) bindings[k] = { type: 'plain_text', value: v };
     }
-    worker = await unstable_startWorker({
-      config,
-      assets,
-      bindings,
-      dev: {
-        persist: state,
-        server: { hostname: '127.0.0.1', port: 0 },
-        inspector: false,
-        logLevel: 'error',
-        watch: false,
-      },
-    });
-    await worker.ready;
+    worker = await serializeWorkerStart(() =>
+      runWithTransientRetry(async () => {
+        const candidate = await unstable_startWorker({
+          config,
+          assets,
+          bindings,
+          dev: {
+            persist: state,
+            server: { hostname: '127.0.0.1', port: 0 },
+            inspector: false,
+            logLevel: 'error',
+            watch: false,
+          },
+        });
+        try {
+          await candidate.ready;
+          return candidate;
+        } catch (err) {
+          await candidate.dispose().catch(() => {});
+          throw err;
+        }
+      }),
+    );
     const base = await worker.url;
 
     const dbDir = join(state, 'v3', 'd1', 'miniflare-D1DatabaseObject');

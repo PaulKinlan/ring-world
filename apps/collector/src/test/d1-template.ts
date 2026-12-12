@@ -114,8 +114,8 @@ async function buildOrAwaitTemplate(
   const readyFile = join(templateRoot, 'ready');
   const lockDir = join(templateRoot, 'lock');
   const pollMs = Math.max(1, opts.pollMs ?? 50);
-  const waitTimeoutMs = Math.max(100, opts.waitTimeoutMs ?? 45_000);
-  const staleLockMs = Math.max(100, opts.staleLockMs ?? 45_000);
+  const waitTimeoutMs = Math.max(100, opts.waitTimeoutMs ?? 90_000);
+  const staleLockMs = Math.max(100, opts.staleLockMs ?? 90_000);
   const sleep = opts.sleep ?? defaultSleep;
 
   if (existsSync(readyFile) && existsSync(stateDir)) {
@@ -189,4 +189,21 @@ async function buildOrAwaitTemplate(
 /** Clears the in-process template cache (for unit tests). */
 export function resetMigratedD1TemplateCache(): void {
   inProcessTemplates.clear();
+}
+
+/**
+ * Creates a FIFO in-process async mutex so expensive Wrangler/workerd startup calls never
+ * overlap on CPU, esbuild, or loopback ports even if a caller uses `Promise.all` (#5475).
+ * A failure in one task rejects only that caller without poisoning subsequent tasks.
+ */
+export function createAsyncSerializer(): <T>(fn: () => Promise<T>) => Promise<T> {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = tail.then(fn, fn);
+    tail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
 }
