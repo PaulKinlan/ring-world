@@ -28,7 +28,13 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: SYSTEM_SPACE_FLAG,
+  defaults: { group: 'docked-tools', order: 3 },
   task: 'web-system-space-flag',
+  hub: {
+    label: 'System Space',
+    milestone: 'm6-beyond-ring',
+    description: 'Rim-wall launch ports, star-centered whole-ring reveal & jump chart (Shift+U).',
+  },
   turnsOn:
     'Rim-wall launch ports, whole-ring reveal orbital view, and Universe Star Chart (Shift+U)',
   configure(boot) {

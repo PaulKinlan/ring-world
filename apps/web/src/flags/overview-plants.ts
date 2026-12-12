@@ -25,7 +25,13 @@ function postToggle(worker: Worker, enabled: boolean): void {
 
 const flag: FeatureFlag = {
   name: OVERVIEW_PLANTS_FLAG,
+  defaults: { group: 'living-ring', order: 4 },
   task: 'worldgen-overview-plants',
+  hub: {
+    label: 'Overview Plants',
+    milestone: 'm3-living-ring',
+    description: 'Living-world forest and biosphere colour cover along the sky arch.',
+  },
   turnsOn:
     'Living-world forest and biosphere colour cover on the sky arch (Tree of Life & Ecology)',
   configure(boot) {

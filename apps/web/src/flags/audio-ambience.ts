@@ -26,6 +26,11 @@ function safeObsError(err: unknown, where: string): void {
 const flag: FeatureFlag = {
   name: 'audio-ambience',
   task: 'audio-ambience',
+  hub: {
+    label: 'Audio Ambience',
+    milestone: 'm2-craft-audio',
+    description: 'Procedural AudioWorklet wind, thin-air fade & shoreline water ambience.',
+  },
   defaultEnabled: true,
   turnsOn:
     'procedural AudioWorklet wind, thin-air attenuation, submersion muffling, and shoreline water ambience',
