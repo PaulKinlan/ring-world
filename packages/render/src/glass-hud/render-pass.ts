@@ -11,8 +11,7 @@ import {
   type StandaloneGlassHudOptions,
 } from './glass-hud-pass.ts';
 
-/** Feature flag gating the glass HUD pass once wired in Slice 2C (`?flags=glass-hud`). */
-export const GLASS_HUD_FLAG = 'glass-hud' as const;
+/** Render pass name matching `apps/web/src/glass-hud/render-bridge.ts`. */
 export const GLASS_HUD_PASS_NAME = 'glass-hud' as const;
 export { GLASS_HUD_PASS_ORDER };
 

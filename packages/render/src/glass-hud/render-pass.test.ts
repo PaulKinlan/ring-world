@@ -7,7 +7,6 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { Renderer } from '../frame/renderer.ts';
 import {
   createGlassHudRenderPass,
-  GLASS_HUD_FLAG,
   GLASS_HUD_PASS_NAME,
   GLASS_HUD_PASS_ORDER,
   type GlassHudPassHandle,
@@ -88,7 +87,6 @@ describe('GlassHudRenderPass adapter & Renderer handoff (Design 66, #5378)', () 
   });
 
   it('exposes bridge contract, post-tonemap order, and zero-cost idle/viewport skips', async () => {
-    expect(GLASS_HUD_FLAG).toBe('glass-hud');
     expect(GLASS_HUD_PASS_NAME).toBe('glass-hud');
     expect(GLASS_HUD_PASS_ORDER).toBe(870);
     expect(GLASS_HUD_PASS_ORDER).toBeGreaterThan(PASS_ORDER.post);
