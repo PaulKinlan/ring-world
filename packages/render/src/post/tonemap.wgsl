@@ -132,33 +132,35 @@ fn linearToSrgb(c: tvec3) -> tvec3 {
   return select(hi, lo, x <= tvec3(tf16(0.0031308)));
 }
 
+fn karisFwdH(c: tvec3) -> tvec3 {
+  let mx = max(c.r, max(c.g, c.b));
+  return c * (tf16(1.0) / (tf16(1.0) + mx));
+}
+
 fn applyRcasHdr(uv: vec2<f32>, centerHdr: tvec3, sharpness: f32) -> tvec3 {
-  let invSize = vec2<f32>(1.0) / max(vec2<f32>(textureDimensions(sceneTex, 0)), vec2<f32>(1.0));
-  let nRaw = textureSampleLevel(sceneTex, linSampler, uv + vec2<f32>(0.0, -invSize.y), 0.0).rgb;
-  let sRaw = textureSampleLevel(sceneTex, linSampler, uv + vec2<f32>(0.0, invSize.y), 0.0).rgb;
-  let wRaw = textureSampleLevel(sceneTex, linSampler, uv + vec2<f32>(-invSize.x, 0.0), 0.0).rgb;
-  let eRaw = textureSampleLevel(sceneTex, linSampler, uv + vec2<f32>(invSize.x, 0.0), 0.0).rgb;
-  let c = vec3<f32>(centerHdr);
-  let cK = c / (1.0 + max(c.r, max(c.g, c.b)));
-  let nS = min(select(vec3<f32>(0.0), nRaw, nRaw >= vec3<f32>(0.0)), MAX_FP16);
-  let sS = min(select(vec3<f32>(0.0), sRaw, sRaw >= vec3<f32>(0.0)), MAX_FP16);
-  let wS = min(select(vec3<f32>(0.0), wRaw, wRaw >= vec3<f32>(0.0)), MAX_FP16);
-  let eS = min(select(vec3<f32>(0.0), eRaw, eRaw >= vec3<f32>(0.0)), MAX_FP16);
-  let nK = nS / (1.0 + max(nS.r, max(nS.g, nS.b)));
-  let sK = sS / (1.0 + max(sS.r, max(sS.g, sS.b)));
-  let wK = wS / (1.0 + max(wS.r, max(wS.g, wS.b)));
-  let eK = eS / (1.0 + max(eS.r, max(eS.g, eS.b)));
+  let nRaw = textureSampleLevel(sceneTex, linSampler, uv, 0.0, vec2<i32>(0, -1)).rgb;
+  let sRaw = textureSampleLevel(sceneTex, linSampler, uv, 0.0, vec2<i32>(0, 1)).rgb;
+  let wRaw = textureSampleLevel(sceneTex, linSampler, uv, 0.0, vec2<i32>(-1, 0)).rgb;
+  let eRaw = textureSampleLevel(sceneTex, linSampler, uv, 0.0, vec2<i32>(1, 0)).rgb;
+  let maxH = tvec3(tf16(65504.0));
+  let zeroH = tvec3(tf16(0.0));
+  let cK = karisFwdH(centerHdr);
+  let nK = karisFwdH(min(max(tvec3(nRaw), zeroH), maxH));
+  let sK = karisFwdH(min(max(tvec3(sRaw), zeroH), maxH));
+  let wK = karisFwdH(min(max(tvec3(wRaw), zeroH), maxH));
+  let eK = karisFwdH(min(max(tvec3(eRaw), zeroH), maxH));
   let mn4 = min(min(nK, sK), min(wK, eK));
   let mx4 = max(max(nK, sK), max(wK, eK));
   let mn = min(cK, mn4);
   let mx = max(cK, mx4);
-  let hitMin = mn / max(4.0 * mx4, vec3<f32>(1e-5));
-  let hitMax = (1.0 - mx) / max(4.0 - 4.0 * mn4, vec3<f32>(1e-5));
+  let hitMin = mn / max(tf16(4.0) * mx4, tvec3(tf16(1e-3)));
+  let hitMax = (tf16(1.0) - mx) / max(tf16(4.0) - tf16(4.0) * mn4, tvec3(tf16(1e-3)));
   let lobeRgb = max(-hitMin, -hitMax);
-  let lobe = clamp(max(lobeRgb.r, max(lobeRgb.g, lobeRgb.b)), -0.1875, 0.0) * clamp(sharpness, 0.0, 1.0);
-  let rcasK = clamp((cK + lobe * (nK + sK + wK + eK)) / max(1.0 + 4.0 * lobe, 0.25), vec3<f32>(0.0), vec3<f32>(0.99998));
-  let invDen = max(1.0 - max(rcasK.r, max(rcasK.g, rcasK.b)), 1.0 / 65504.0);
-  return tvec3(min(rcasK / invDen, MAX_FP16));
+  let lobe = tf16(clamp(f32(max(lobeRgb.r, max(lobeRgb.g, lobeRgb.b))), -0.1875, 0.0) * clamp(sharpness, 0.0, 1.0));
+  let invNorm = tf16(1.0) / max(tf16(1.0) + tf16(4.0) * lobe, tf16(0.25));
+  let rcasK = clamp(fma(nK + sK + wK + eK, tvec3(lobe), cK) * invNorm, zeroH, tvec3(tf16(0.9995)));
+  let invDen = max(tf16(1.0) - max(rcasK.r, max(rcasK.g, rcasK.b)), tf16(1e-3));
+  return min(rcasK * (tf16(1.0) / invDen), maxH);
 }
 
 @fragment

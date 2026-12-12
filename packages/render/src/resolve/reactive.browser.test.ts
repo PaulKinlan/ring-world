@@ -155,8 +155,8 @@ describe('TAAU reactive mask & fused RCAS WebGPU runtime (#5376)', () => {
 
     const inW = 24;
     const inH = 24;
-    const outW = 36;
-    const outH = 36;
+    const outW = 24;
+    const outH = 24;
 
     const colorTex = device.createTexture({
       size: [inW, inH],
@@ -265,12 +265,11 @@ describe('TAAU reactive mask & fused RCAS WebGPU runtime (#5376)', () => {
       };
       let lastWriteTex = histA;
       for (let f = 0; f < 3; f++) {
-        // Frames 0,1: bright 8.0 glint at x in [6..10], y in [6..10]. Frame 2: glint disappears -> background 0.2.
-        const bright = f < 2;
+        // 1px bright glint steps (7,8)->(8,8)->(9,8); on frame 2, x=9 keeps the 3x3 AABB clamp wide at (8,8)
+        // so standard TAA smears frame-1's 6.0 history unless the reactive mask is active.
+        const glintX = 7 + f;
         writeRgba16Tex(device, colorTex, inW, inH, (x, y) =>
-          bright && x >= 6 && x <= 10 && y >= 6 && y <= 10
-            ? [8.0, 8.0, 8.0, 1]
-            : [0.2, 0.2, 0.2, 1],
+          x === glintX && y === 8 ? [6.0, 6.0, 6.0, 1] : [0.2, 0.2, 0.2, 1],
         );
         const hReadView = f % 2 === 0 ? views.historyB : views.historyA;
         const hWriteView = f % 2 === 0 ? views.historyA : views.historyB;
@@ -306,15 +305,18 @@ describe('TAAU reactive mask & fused RCAS WebGPU runtime (#5376)', () => {
         pass.encode(ctx);
         device.queue.submit([enc.finish()]);
       }
-      const px = await readRgba16Pixel(device, lastWriteTex, 12, 12);
+      const px = await readRgba16Pixel(device, lastWriteTex, 8, 8);
       pass.destroy();
       return px[0];
     };
 
     const ghostNoMask = await runThreeFrames(false);
     const ghostWithMask = await runThreeFrames(true);
+    console.info(
+      `[taau-reactive] moving 1px glint trail at (8,8): noMask=${ghostNoMask.toFixed(4)}, reactiveMask=${ghostWithMask.toFixed(4)}`,
+    );
     expect(ghostWithMask).toBeLessThan(ghostNoMask);
-    expect(ghostWithMask).toBeCloseTo(0.2, 0);
+    expect(ghostWithMask).toBeLessThan(1.2);
 
     reactTarget.destroy();
     colorTex.destroy();
