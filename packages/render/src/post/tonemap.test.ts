@@ -640,6 +640,8 @@ describe('star-class white balance and art dials', () => {
         TM_HAS_LIFT_GAIN: 0,
         TM_HAS_VIGNETTE: 1,
         TM_CHECK_ART_DIAL: 0,
+        TM_HDR: 0,
+        TM_EXTENDED: 0,
       });
 
       // Deduplicates while pending.
@@ -672,6 +674,8 @@ describe('star-class white balance and art dials', () => {
         TM_HAS_LIFT_GAIN: 0,
         TM_HAS_VIGNETTE: 0,
         TM_CHECK_ART_DIAL: 1,
+        TM_HDR: 0,
+        TM_EXTENDED: 0,
       });
 
       // Resolving after destroy() must not commit or throw.

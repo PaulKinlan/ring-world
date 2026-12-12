@@ -4,6 +4,7 @@
 import {
   type FrameContext,
   type FrameTargets,
+  type OutputRange,
   PASS_ORDER,
   QUALITY_TIERS,
   type Quality,
@@ -250,6 +251,8 @@ export interface HifiFrameContext extends FrameContext {
   outputTexture?: GPUTexture;
   /** Format of `outputTexture` / `outputView`. */
   outputFormat?: GPUTextureFormat;
+  /** What the output shows this frame (42-hdr-sky). Left out: `standard`. */
+  outputRange?: OutputRange;
   /** Registered post-tone-map hooks (e.g. accessibility flash limiter). */
   postToneMapHooks?: readonly PostToneMapHook[];
   /** Set to `true` by the order-850 pass if it already encoded `postToneMapHooks`. */

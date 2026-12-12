@@ -78,6 +78,11 @@ out  = encode(s * gain)
 - Encoding uses the display curve the canvas colour space expects, extended above 1. Step
   one of `render-hdr-output` proves this with a test pattern before anything else is built,
   because a mistake here would brighten or darken the whole picture.
+  As built (`render-hdr-tonemap`): overrides `TM_HDR` and `TM_EXTENDED`; `L` is the luminance
+  going into the tone curve and the gain multiplies the colour coming out of it. The area
+  and flash limits are one number, sent in the tone map parameters, that falls at 2 per
+  second and rises at 1 per second and starts at 0, so turning HDR on fades in. Lightning
+  does not yet tell the limit when it fires.
 
 ### Comfort and the flashing limit
 

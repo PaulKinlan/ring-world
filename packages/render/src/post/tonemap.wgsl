@@ -19,6 +19,12 @@ override TM_HAS_GAMMA: bool = false;
 override TM_HAS_LIFT_GAIN: bool = false;
 override TM_HAS_VIGNETTE: bool = true;
 override TM_CHECK_ART_DIAL: bool = false;
+// HDR sky (docs/design/42-hdr-sky.md). Both are false for every standard output, where
+// they fold away and the shader is exactly what it was.
+// TM_HDR: multiply highlights far above scene white by a gain, up to the hdrHeadroom dial.
+// TM_EXTENDED: write the extended canvas encoding (hdr/encode.wgsl) instead of sRGB.
+override TM_HDR: bool = false;
+override TM_EXTENDED: bool = false;
 
 struct TonemapParams {
   // x: bloomMix (0..1), y: manualExposure, z: compensationStops, w: autoExposureEnabled (> 0.5)
@@ -35,7 +41,8 @@ struct TonemapParams {
   gammaSeed: vec4<f32>,
   // xyz: highlight gain, w: > 0.5 to multiply bloom & grain by frame.artDials.zw
   gainPad: vec4<f32>,
-  // x: > 0.5 to add frame.exposure.z compensation stops; y: eclipse penumbra temperature grade strength (0..2); zw reserved.
+  // x: > 0.5 to add frame.exposure.z compensation stops; y: eclipse penumbra temperature grade strength (0..2);
+  // z: reserved; w: HDR gain limit 0..1 (areaLimit * flashLimit from post/hdr-gain.ts), read only when TM_HDR.
   reserved: vec4<f32>,
 };
 
@@ -184,6 +191,14 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   let splitT = smoothstep(tf16(0.05), tf16(0.6), lumaIn);
   c *= fma(dGradeH, tvec3(splitT), shadowGradeH);
 
+  // 42-hdr-sky: how far this pixel's exposed scene luminance (the value going into the
+  // filmic curve, 1.0 = scene white) is above white: 0 up to one stop over, 1 from four stops.
+  var hdrT = 0.0;
+  if (TM_HDR) {
+    let sceneL = dot(vec3<f32>(c), LUMA_WEIGHTS);
+    hdrT = smoothstep(1.0, 4.0, log2(max(sceneL, 1e-4)));
+  }
+
   // Filmic tone map (shadow/highlight grades already include params.shadowTintPreScale.w).
   var co = acesFitted(c);
 
@@ -216,6 +231,24 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
     let q = in.uv - vec2<f32>(0.5);
     let vigRaw = select(0.0, min(params.whiteBalanceVignette.w, 16.0), params.whiteBalanceVignette.w >= 0.0);
     co *= tf16(clamp(1.0 - dot(q, q) * vigRaw, 0.0, 1.0));
+  }
+
+  if (TM_HDR) {
+    // gain = 1 + (H - 1) * t * limit, on linear colour so hue does not shift. H is the
+    // hdrHeadroom dial (frame.exposure.w; 0 or 1 is off), limit is areaLimit * flashLimit.
+    // With H = 1 or limit = 0 the gain is exactly 1.0 and the picture is today's.
+    let headroom = clamp(select(1.0, frame.exposure.w, frame.exposure.w >= 1.0), 1.0, 4.0);
+    let limit = clamp(select(0.0, params.reserved.w, params.reserved.w >= 0.0), 0.0, 1.0);
+    co = co * tf16(1.0 + (headroom - 1.0) * hdrT * limit);
+  }
+
+  if (TM_EXTENDED) {
+    // Extended canvas: Display P3 container, sRGB curve continued above 1, no clamp at white.
+    var e = hdrEncodeCanvas(vec3<f32>(co));
+    if (select(grainAmp > 0.0, TM_HAS_GRAIN && (!TM_CHECK_ART_DIAL || grainAmp > 0.0), TM_USE_SPEC)) {
+      e += vec3<f32>((grainHash(in.pos.xy + vec2<f32>(params.gammaSeed.w)) - 0.5) * grainAmp);
+    }
+    return vec4<f32>(max(e, vec3<f32>(0.0)), 1.0);
   }
 
   if (GAMMA_ENCODE) {
