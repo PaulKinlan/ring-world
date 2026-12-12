@@ -1,5 +1,6 @@
 import { flushObs, initObs, stopObs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mountLazyFlag } from './frame-yield.ts';
 import {
   extractChunkName,
   installStaleChunkRecovery,
@@ -273,6 +274,110 @@ describe('stale-chunk deploy recovery (#5233)', () => {
       expect(dom.bodyChildren).toHaveLength(1);
     } finally {
       recovery.stop();
+    }
+  });
+
+  it('auto-reloads once per 60 s via reloadStorage, falls back to calm notice on cooldown, and suppresses mountLazyFlag obs.error (#5516)', async () => {
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    initObs({
+      thread: 'main',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const r of batch?.records ?? []) records.push(r);
+        },
+      } as unknown as MessagePort,
+    });
+
+    const store = new Map<string, string>();
+    const dom = makeFakeDom();
+    const onReload = vi.fn();
+    let nowMs = 1_700_000_000_000;
+
+    const boot = installStaleChunkRecovery({
+      win: dom.win as unknown as Window,
+      doc: dom.doc,
+      isOnline: () => true,
+      autoReload: true,
+      isBootFallback: true,
+      reloadStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => {
+          store.set(k, v);
+        },
+      },
+      now: () => nowMs,
+      onReload,
+    });
+    const session = installStaleChunkRecovery({
+      win: dom.win as unknown as Window,
+      doc: dom.doc,
+      isOnline: () => true,
+      autoReload: true,
+      reloadStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => {
+          store.set(k, v);
+        },
+      },
+      now: () => nowMs,
+      onReload,
+    });
+
+    try {
+      const offerErr = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/offer-ABCD1234.js',
+      );
+      // 1st hit: boot handler stays passive because session is active -> exactly 1 reload.
+      dom.win.dispatch('vite:preloadError', { payload: offerErr });
+      expect(onReload).toHaveBeenCalledTimes(1);
+      expect(dom.bodyChildren).toHaveLength(0);
+
+      // 2nd hit within 60 s inside mountLazyFlag (`stings-*.js`, `boot-*.js`):
+      // no reload loop, no onError spam, and calm reload notice surfaces.
+      nowMs += 5_000;
+      const flagOnError = vi.fn();
+      const stingsErr = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/stings-EF567890.js',
+      );
+      mountLazyFlag(
+        () => Promise.reject(stingsErr),
+        () => {},
+        { onError: flagOnError },
+      );
+      const realBug = new Error('real init error');
+      mountLazyFlag(
+        () => Promise.reject(realBug),
+        () => {},
+        { onError: flagOnError },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(onReload).toHaveBeenCalledTimes(1);
+      expect(flagOnError).toHaveBeenCalledTimes(1);
+      expect(flagOnError).toHaveBeenCalledWith(realBug);
+      expect(dom.bodyChildren).toHaveLength(1);
+
+      flushObs();
+      expect(
+        records.filter((r) => r.k === 'event' && r.n === 'app.stale_chunk_reload'),
+      ).toHaveLength(1);
+      expect(records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk')).toHaveLength(1);
+      expect(records.filter((r) => r.k === 'error')).toHaveLength(0);
+
+      // Stopping session restores boot fallback handler cleanly without removing boot protection.
+      session.stop();
+      nowMs += 60_000;
+      const bootErr = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/boot-99887766.js',
+      );
+      dom.win.dispatch('vite:preloadError', { payload: bootErr });
+      expect(onReload).toHaveBeenCalledTimes(2);
+    } finally {
+      session.stop();
+      boot.stop();
     }
   });
 });
