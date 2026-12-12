@@ -248,7 +248,8 @@ describe('showGpuHelpPanel', () => {
     expect(firstLight.inert).toBe(false);
     expect(latePill.inert).toBe(false);
     expect(getComputedStyle(arcwardUi).display).toBe('block');
-    expect(getComputedStyle(firstLight).display).toBe('inline-flex');
+    // `position: fixed` blockifies `inline-flex` to computed `flex`.
+    expect(getComputedStyle(firstLight).display).toBe('flex');
     expect(getComputedStyle(telemetry).display).toBe('flex');
     expect(document.activeElement).toBe(opener);
   });

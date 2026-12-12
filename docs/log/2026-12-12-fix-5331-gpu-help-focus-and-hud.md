@@ -24,4 +24,5 @@ When `showGpuHelpPanel` opens `#aw-gpu-help` (`role="alertdialog"`, `tabIndex = 
 
 ## Verification
 
-- Pending off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) and full `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict`.
+- **Off-GPU Check (`6c10b3b55`):** `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 6c10b3b55 in 94 s` (`0` cached: `19/19` repo checks `37.9 s`, `@arcward/web` lint `1378` files, `tsc`, `vite build` `2836` modules, Node `364/364` `2219/2219` in `32.87 s`).
+- **Full Chromium Check (`panel.browser.test.ts` + full `pnpm check --strict`):** Targeted `src/gpu-help/panel.browser.test.ts` (`5/5` in `47 ms`); re-running full uncached `TURBO_FORCE=true pnpm check --strict` on the updated test + log commit.
