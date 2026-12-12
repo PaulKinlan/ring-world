@@ -79,8 +79,28 @@ export const GPU_HELP_CSS = `
 #${GPU_HELP_ID} button:hover,
 #${GPU_HELP_ID} a.aw-gh-btn:hover { filter: brightness(1.12); }
 #${GPU_HELP_ID} a { color: #9fd0ff; }
+#${GPU_HELP_ID}:focus-visible,
 #${GPU_HELP_ID} :focus-visible { outline: 2px solid #ffc872; outline-offset: 2px; }
 #${GPU_HELP_ID} .aw-gh-detail { font-size: 0.87em; color: #aab3c2; margin: 12px 0 0; overflow-wrap: anywhere; }
+/* While the fatal alertdialog is up (#5331), yield non-functional game HUD chrome and the
+   delayed boot warning behind it so the screen shows one focused surface instead of ghosts. */
+body:has(#${GPU_HELP_ID}) #arcward-ui,
+body:has(#${GPU_HELP_ID}) .aw-ui,
+body:has(#${GPU_HELP_ID}) #aw-hud-dock,
+body:has(#${GPU_HELP_ID}) #skeleton-status,
+body:has(#${GPU_HELP_ID}) #boot-message,
+body:has(#${GPU_HELP_ID}) #aw-graphics-note,
+body:has(#${GPU_HELP_ID}) #aw-pressure-note,
+body:has(#${GPU_HELP_ID}) .aw-first-light,
+body:has(#${GPU_HELP_ID}) .aw-ring-time,
+body:has(#${GPU_HELP_ID}) .aw-oneill-pill,
+body:has(#${GPU_HELP_ID}) .aw-mobile-hint,
+body:has(#${GPU_HELP_ID}) .aw-mobile-full,
+body:has(#${GPU_HELP_ID}) .aw-p-telemetry-notice,
+body:has(#${GPU_HELP_ID}) > [class^="aw-"]:not(#${GPU_HELP_ID}):not(#aw-stale-chunk-notice):not(#${PHONE_UNSUPPORTED_ID}),
+body:has(#${GPU_HELP_ID}) > [class*=" aw-"]:not(#${GPU_HELP_ID}):not(#aw-stale-chunk-notice):not(#${PHONE_UNSUPPORTED_ID}) {
+  display: none;
+}
 @media (forced-colors: active) {
   #${GPU_HELP_ID} {
     forced-color-adjust: auto;
@@ -94,6 +114,7 @@ export const GPU_HELP_CSS = `
     color: ButtonText;
     border-color: ButtonText;
   }
+  #${GPU_HELP_ID}:focus-visible,
   #${GPU_HELP_ID} :focus-visible { outline-color: Highlight; }
 }
 `;
@@ -115,6 +136,29 @@ export interface GpuHelpPanel {
   remove(): void;
 }
 
+const NON_INERT_TAGS = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'TEMPLATE', 'NOSCRIPT']);
+const EXCLUDED_INERT_IDS = new Set([GPU_HELP_ID, PHONE_UNSUPPORTED_ID, 'aw-stale-chunk-notice']);
+const activeCleanupByDoc = new WeakMap<Document, () => void>();
+
+function focusElement(el: { focus?: (opts?: FocusOptions) => void } | null | undefined): void {
+  if (!el || typeof el.focus !== 'function') return;
+  try {
+    el.focus({ preventScroll: true });
+  } catch {
+    el.focus();
+  }
+}
+
+function focusableInside(root: HTMLElement): HTMLElement[] {
+  const candidates = root.querySelectorAll<HTMLElement>(
+    'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+  );
+  return Array.from(candidates).filter((el) => {
+    if (el.hidden) return false;
+    return typeof el.getClientRects !== 'function' || el.getClientRects().length > 0;
+  });
+}
+
 async function defaultCopy(text: string): Promise<boolean> {
   try {
     await globalThis.navigator.clipboard.writeText(text);
@@ -131,12 +175,23 @@ async function defaultCopy(text: string): Promise<boolean> {
 export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuHelpPanel | null {
   if (!doc || typeof doc.createElement !== 'function' || !doc.body) return null;
   if (doc.getElementById(PHONE_UNSUPPORTED_ID)) return null;
+  activeCleanupByDoc.get(doc)?.();
   doc.getElementById(GPU_HELP_ID)?.remove();
-  if (!doc.getElementById(GPU_HELP_STYLE_ID)) {
+  const previousFocus =
+    doc.activeElement &&
+    doc.activeElement !== doc.body &&
+    typeof (doc.activeElement as HTMLElement).focus === 'function'
+      ? (doc.activeElement as HTMLElement)
+      : null;
+
+  const existingStyle = doc.getElementById(GPU_HELP_STYLE_ID);
+  if (!existingStyle) {
     const style = doc.createElement('style');
     style.id = GPU_HELP_STYLE_ID;
     style.textContent = GPU_HELP_CSS;
     (doc.head ?? doc.body).append(style);
+  } else if (existingStyle.textContent !== GPU_HELP_CSS) {
+    existingStyle.textContent = GPU_HELP_CSS;
   }
   const text = gpuHelpText(opts.category, opts.platform);
   const copy = opts.copy ?? defaultCopy;
@@ -144,6 +199,7 @@ export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuH
   const root = doc.createElement('section');
   root.id = GPU_HELP_ID;
   root.setAttribute('role', 'alertdialog');
+  root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-labelledby', `${GPU_HELP_ID}-title`);
   root.setAttribute('aria-describedby', `${GPU_HELP_ID}-body`);
   root.dataset.category = opts.category;
@@ -222,20 +278,100 @@ export function showGpuHelpPanel(doc: Document, opts: GpuHelpPanelOptions): GpuH
   detail.className = 'aw-gh-detail';
   root.append(row, detail);
 
-  // A manual popover: the browser's top layer puts it above the whole HUD without a z-index,
-  // and it does not trap focus or close on a click outside.
+  // A manual popover: the browser's top layer puts it above the whole page, while sibling chrome
+  // yields cleanly behind it and Tab stays inside the alertdialog until retry or reload.
   root.setAttribute('popover', 'manual');
   doc.body.append(root);
   try {
     root.showPopover();
   } catch {
-    // No popover support: it still shows as a fixed card, under any open HUD drawer.
+    // No popover support: it still shows as a fixed card; sibling chrome yields via CSS + inert.
     root.removeAttribute('popover');
   }
+
+  const inerted = new Set<HTMLElement>();
+  const inertSibling = (node: unknown) => {
+    if (!node || typeof node !== 'object') return;
+    const sibling = node as HTMLElement;
+    if (sibling === root || sibling.nodeType !== 1) return;
+    if (EXCLUDED_INERT_IDS.has(sibling.id) || NON_INERT_TAGS.has(sibling.tagName)) return;
+    if (inerted.has(sibling) || !('inert' in sibling) || sibling.inert) return;
+    sibling.inert = true;
+    inerted.add(sibling);
+  };
+  for (const child of Array.from(doc.body.children)) inertSibling(child);
+  const observer =
+    typeof MutationObserver === 'function'
+      ? new MutationObserver((mutations) => {
+          if (!root.isConnected) {
+            observer?.disconnect();
+            return;
+          }
+          for (const m of mutations) {
+            for (const added of Array.from(m.addedNodes)) inertSibling(added);
+          }
+        })
+      : null;
+  observer?.observe(doc.body, { childList: true });
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const focusables = focusableInside(root);
+    if (focusables.length === 0) {
+      e.preventDefault();
+      focusElement(root);
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!first || !last) return;
+    const active = doc.activeElement;
+    if (e.shiftKey) {
+      if (active === root || active === first || !root.contains(active)) {
+        e.preventDefault();
+        focusElement(last);
+      }
+    } else if (active === last || !root.contains(active)) {
+      e.preventDefault();
+      focusElement(first);
+    }
+  };
+  root.addEventListener('keydown', onKeyDown);
+
+  focusElement(root);
+
+  let removed = false;
+  const remove = (): void => {
+    if (removed) return;
+    removed = true;
+    if (activeCleanupByDoc.get(doc) === remove) {
+      activeCleanupByDoc.delete(doc);
+    }
+    observer?.disconnect();
+    root.removeEventListener('keydown', onKeyDown);
+    for (const sibling of inerted) {
+      try {
+        sibling.inert = false;
+      } catch {
+        // Ignore disconnected/stub element teardown errors.
+      }
+    }
+    inerted.clear();
+    const active = doc.activeElement;
+    const hadFocus = active === root || (active != null && root.contains(active));
+    try {
+      root.remove();
+    } catch {
+      // Ignore removal errors on detached/torn-down documents.
+    }
+    if (hadFocus && previousFocus?.isConnected) {
+      focusElement(previousFocus);
+    }
+  };
+  activeCleanupByDoc.set(doc, remove);
+
   return {
     element: root,
-    remove() {
-      root.remove();
-    },
+    remove,
   };
 }
