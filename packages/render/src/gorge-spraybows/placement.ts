@@ -8,6 +8,7 @@
 // window-strip exclusion (even 6 & odd 3 bands, 1.5% + half-span margin pre-probe), and
 // strict 0-draw skips.
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -285,6 +286,7 @@ export class GorgeSpraybowsCellCache {
   #probeStepM = 0;
   #spawnChance = 0;
   readonly anchors: CachedGorgeSpraybowAnchor[] = [];
+  readonly #cellMap = new BoundedCellCache<CachedGorgeSpraybowAnchor>();
 
   clear(): void {
     this.#ringRef = null;
@@ -292,6 +294,7 @@ export class GorgeSpraybowsCellCache {
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
     this.anchors.length = 0;
+    this.#cellMap.clear();
   }
 
   sync(
@@ -339,26 +342,38 @@ export class GorgeSpraybowsCellCache {
     const seedLo = seedLowBits(ring.seed);
     let probes = 0;
 
-    // Concentric outward shell traversal ensures 360-degree symmetric spray-bow discovery
-    // around the camera even when maxInstances caps the drawn count.
-    const tryCell = (dsCell: number, duCell: number): void => {
-      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
-      const cellU = centerCellU + duCell;
+    this.#cellMap.ensureScope(
+      ring,
+      ring.seed,
+      circ,
+      ring.widthM,
+      ring.ends ?? '',
+      gorgeSpraybowsOneillBandPairCount(ring),
+      typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '',
+      sampler,
+      cellSizeM,
+      probeStepM,
+      effectiveSpawn,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
 
+    const evaluateCell = (cellS: number, cellU: number): CachedGorgeSpraybowAnchor | null => {
       const roll = hashCell(seedLo, cellS, cellU, 0x19d1);
-      if (roll > effectiveSpawn) return;
+      if (roll > effectiveSpawn) return null;
 
       const jS = hashCell(seedLo, cellS, cellU, 0x2f63);
       const jU = hashCell(seedLo, cellS, cellU, 0x45b7);
       const absS = floorMod((cellS + 0.16 + 0.68 * jS) * cellSizeM, circ);
       const absU = (cellU + 0.16 + 0.68 * jU) * cellSizeM;
-      if (Math.abs(absU) > halfWidth) return;
+      if (Math.abs(absU) > halfWidth) return null;
 
       const rSpan = hashCell(seedLo, cellS, cellU, 0x5c39);
       const halfWidthM = 16 + rSpan * 18; // 32..68 m curved mist spray-bow span
 
       // Strictly exclude O'Neill Option B glass window strips BEFORE probing height.
-      if (isGorgeSpraybowInOneillWindow(ring, absS, halfWidthM)) return;
+      if (isGorgeSpraybowInOneillWindow(ring, absS, halfWidthM)) return null;
 
       // 5-point gorge/cascade cross probe: detect steep wet cliff relief adjacent to water/lowland.
       const h0 = sampler(ring, absS, absU);
@@ -375,7 +390,7 @@ export class GorgeSpraybowsCellCache {
         !Number.isFinite(hPU) ||
         !Number.isFinite(hMU)
       ) {
-        return;
+        return null;
       }
 
       const minH = Math.min(h0, hPS, hMS, hPU, hMU);
@@ -389,7 +404,7 @@ export class GorgeSpraybowsCellCache {
         h0 > GORGE_SPRAYBOWS_MAX_FLOOR_H_M + 35 ||
         reliefM < GORGE_SPRAYBOWS_MIN_RELIEF_M
       ) {
-        return;
+        return null;
       }
 
       const rHeight = hashCell(seedLo, cellS, cellU, 0x7391);
@@ -413,7 +428,7 @@ export class GorgeSpraybowsCellCache {
       const biomeScale = biomeMode === 'gorge-rich' ? 1.0 : 0.78;
       const intensity = clamp(biomeScale * (0.45 + 0.55 * reliefStrength), 0.3, 1.0);
 
-      this.anchors.push({
+      return {
         absS,
         absU,
         baseZ,
@@ -426,7 +441,23 @@ export class GorgeSpraybowsCellCache {
         phase01: rPhase,
         shimmerFreq,
         seed01: rSeed,
-      });
+      };
+    };
+
+    // Concentric outward shell traversal ensures 360-degree symmetric spray-bow discovery
+    // around the camera even when maxInstances caps the drawn count.
+    const tryCell = (dsCell: number, duCell: number): void => {
+      const cellS = floorMod(centerCellS + dsCell, totalCellsS);
+      const cellU = centerCellU + duCell;
+      const key = this.#cellMap.keyFor(cellS, cellU, totalCellsS);
+      const cached = key !== null ? this.#cellMap.get(key) : undefined;
+      if (cached !== undefined) {
+        if (cached !== null) this.anchors.push(cached);
+        return;
+      }
+      const evaluated = evaluateCell(cellS, cellU);
+      if (key !== null) this.#cellMap.set(key, evaluated);
+      if (evaluated !== null) this.anchors.push(evaluated);
     };
 
     tryCell(0, 0);
