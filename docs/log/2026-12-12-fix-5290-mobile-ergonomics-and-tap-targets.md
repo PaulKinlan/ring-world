@@ -26,4 +26,8 @@
 
 ## Verification
 
-- Pending off-GPU check (`TURBO_FORCE=true pnpm check --strict --browser=none`) and full `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict`.
+- **Off-GPU Check (`55a41ca21`, before `origin/main` sync):** `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 55a41ca21 in 25 s` (`0` cached, `7/7` tasks: `19/19` repo checks `5.2 s`, `@arcward/ui` lint `294` files / `tsc` / Node `71` files `355` tests, `@arcward/web` lint `1358` files / `tsc` / `vite build` / Node `358` files `2183` tests in `15.36 s`).
+- **Full Uncached Chromium Check (`f382c0cbb`, merged with `origin/main` `efc589e99`):** `pnpm install --frozen-lockfile && TURBO_FORCE=true pnpm check --strict` -> `pnpm check passed on f382c0cbb in 77 s` (`0` cached):
+  - `repo checks`: `19/19` passed in `3.4 s`
+  - `@arcward/ui`: lint `303` files, `tsc` pass, Node `72/72` (`358/358`, `662ms`), Chromium `57/57` (`320/320`, `4.44s`; `touch-controls/panel.browser.test.ts` `17/17`, `mobile-layout.browser.test.ts` `22/22`, `mobile-menu/panel.browser.test.ts` `3/3`)
+  - `@arcward/web`: lint `1371` files, `tsc` pass, `vite build` pass, Node `360/360` (`2195/2195`, `10.55s`), `chromium-isolated` `126/126` (`426/426`, `36.92s`), `copy` `chromium` `22 passed | 1 skipped (23)` (`73 passed | 2 skipped (75)`, `15.94s`; `src/mobile/integration.browser.test.ts` `3/3` in `13.23s` verifying `390x844` portrait + `844x390` landscape coarse tap targets `>= 44x44 px`, `.aw-mobile-hint` non-clipping, thumb-zone cleanliness, and sheet `Tab` trap).
