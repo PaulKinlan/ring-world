@@ -1,8 +1,15 @@
 // Runtime for `?flags=ring-alerts` (task web-upcoming-panel, #4905, design 46): the "Upcoming"
 // panel. Once a minute it asks the sim's search what happens next at each watched place and
 // shows the answer on the player's own clock. Nothing is sent anywhere; watched places are
-// kept in this browser.
-import type { MainToSim, RingPos, RingSpec } from '@arcward/core';
+// kept in this browser. Migrations need the ecology grid, which lives in the sim worker, so
+// those are asked of the worker (`forecastMigrations`, #5053) while this thread searches the rest.
+import {
+  MAX_FORECAST_PLACES,
+  type MainToSim,
+  type MigrationForecastResult,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
 import { dayLengthS } from '@arcward/light';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
@@ -17,6 +24,7 @@ import {
   buildLines,
   type GameClock,
   measureRate,
+  migrationEvents,
   type PlaceEvents,
   type UpcomingLine,
   type WatchedPlace,
@@ -39,6 +47,8 @@ const WAITING_TICK_MS = 2_000;
 /** Two readings this far apart measure how fast the game clock runs. */
 const RATE_SAMPLE_MS = 1_000;
 const THREE_DAYS_S = 3 * 86_400;
+/** How long a refresh waits for the sim worker's migration forecast before drawing without it. */
+export const MIGRATION_FORECAST_TIMEOUT_MS = 2_000;
 
 export interface AttachUpcomingOptions {
   readonly doc?: Document;
@@ -50,6 +60,8 @@ export interface AttachUpcomingOptions {
   readonly tickMs?: number;
   /** Gap between the two clock readings, ms. 0 skips the second reading (tests). */
   readonly rateSampleMs?: number;
+  /** How long to wait for the sim worker's migration forecast, ms. Default 2 s. */
+  readonly forecastTimeoutMs?: number;
   readonly locale?: string;
   readonly timeZone?: string;
 }
@@ -84,6 +96,7 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
   const tickMs = options.tickMs ?? UPCOMING_TICK_MS;
   const rateSampleMs = options.rateSampleMs ?? RATE_SAMPLE_MS;
+  const forecastTimeoutMs = options.forecastTimeoutMs ?? MIGRATION_FORECAST_TIMEOUT_MS;
   const fmt = { locale: options.locale, timeZone: options.timeZone };
 
   let stopped = false;
@@ -96,6 +109,17 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
   let rate = 1;
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // Migration forecasts asked of the sim worker and not yet answered, by request id.
+  let forecastId = 0;
+  const waiting = new Map<
+    number,
+    {
+      resolve: (r: MigrationForecastResult | null) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  let forecastSim: App['sim'];
+  let offForecast: (() => void) | undefined;
 
   const candidates = (): PlaceRow[] => {
     const rows = new Map<string, PlaceRow>();
@@ -134,7 +158,8 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
 
   const kindsFor = (): UpcomingKind[] => {
     // Design 46 choice RT2: eclipses and season turns first; storms where the weather is on.
-    // Migrations need the sim's ecology grid, which this thread cannot see yet (#4905 log).
+    // Migrations are not searched here: they need the ecology grid in the sim worker, so
+    // `askMigrations` asks the worker for them (#5053).
     const flags = Array.isArray(app.flags) ? app.flags : [];
     const kinds: UpcomingKind[] = ['eclipse', 'first-light'];
     if (flags.includes(WEATHER_FLAG) || flags.includes(ECOLOGY_FLAG)) kinds.push('season-turn');
@@ -143,6 +168,62 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
   };
 
   const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const settle = (id: number, result: MigrationForecastResult | null): void => {
+    const w = waiting.get(id);
+    if (!w) return;
+    waiting.delete(id);
+    clearTimeout(w.timer);
+    w.resolve(result);
+  };
+
+  /**
+   * Asks the sim worker when migrations pass `places` (#5053). Resolves with its answer, or null
+   * when ecology is off, there is no worker to ask, or it has not answered in time.
+   */
+  const askMigrations = (
+    places: readonly WatchedPlace[],
+    fromS: number,
+    toS: number,
+  ): Promise<MigrationForecastResult | null> => {
+    const sim = app.sim;
+    const flags = Array.isArray(app.flags) ? app.flags : [];
+    if (
+      places.length === 0 ||
+      !flags.includes(ECOLOGY_FLAG) ||
+      typeof sim?.send !== 'function' ||
+      typeof sim.on !== 'function'
+    ) {
+      return Promise.resolve(null);
+    }
+    if (forecastSim !== sim) {
+      // One listener per worker channel for the panel's lifetime; a new worker gets a new one.
+      offForecast?.();
+      forecastSim = sim;
+      offForecast = sim.on('migrationForecast', (m) => {
+        if (typeof m?.id === 'number') settle(m.id, m);
+      });
+    }
+    const id = ++forecastId;
+    return new Promise((resolve) => {
+      const timeout = setTimeout(() => settle(id, null), forecastTimeoutMs);
+      waiting.set(id, { resolve, timer: timeout });
+      const message: MainToSim = {
+        v: 1,
+        type: 'forecastMigrations',
+        id,
+        places: places.slice(0, MAX_FORECAST_PLACES).map((p) => ({ id: p.id, pos: p.pos })),
+        fromS,
+        toS,
+        maxPerPlace: 2,
+      };
+      try {
+        sim.send(message);
+      } catch {
+        settle(id, null);
+      }
+    });
+  };
 
   const refresh = async (): Promise<void> => {
     const mine = ++generation;
@@ -180,8 +261,11 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
     // Far enough ahead to always hold the next eclipse, even where a day lasts five of ours.
     const windowS = Math.max(THREE_DAYS_S, Number.isFinite(dayS) ? dayS * 1.25 : 0);
     const kinds = kindsFor();
-    const found: PlaceEvents[] = [];
-    for (const place of watched.slice()) {
+    const places = watched.slice();
+    // The worker searches for migrations while this thread searches for everything else.
+    const migrations = askMigrations(places, clock.nowGameS, clock.nowGameS + windowS);
+    let found: PlaceEvents[] = [];
+    for (const place of places) {
       const events = upcomingEvents(
         ctx,
         place.pos,
@@ -194,6 +278,15 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
       // One place per task: a search is 1 to 3 ms and eight in a row would be a long frame.
       await pause(0);
       if (stopped || mine !== generation) return;
+    }
+    const forecast = await migrations;
+    if (stopped || mine !== generation) return;
+    if (forecast?.available && Array.isArray(forecast.places)) {
+      const byId = new Map(forecast.places.map((p) => [p?.id, p?.passings]));
+      found = found.map(({ place, events }) => ({
+        place,
+        events: [...events, ...migrationEvents(place, byId.get(place.id))],
+      }));
     }
     ready = true;
     lines = buildLines(found, ringSpec.light.kind, { ...clock, nowMs: now() }, fmt);
@@ -316,6 +409,9 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
       stopped = true;
       generation++;
       if (timer !== undefined) clearTimeout(timer);
+      for (const id of [...waiting.keys()]) settle(id, null);
+      offForecast?.();
+      offForecast = undefined;
       doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairns);
       offRing?.();
       panel.remove();
