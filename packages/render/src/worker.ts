@@ -4,6 +4,7 @@
 //   main -> render: init, resize, setRing, setQuality, snapshot (input copies)
 //   render -> main: ready, firstFrame, fatal
 import {
+  clampHdrHeadroom,
   FRAME_BUDGET_MS,
   INPUT_SNAPSHOT_BYTES,
   isMessage,
@@ -31,8 +32,8 @@ import {
 import { Renderer } from './frame/renderer.ts';
 import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
-import { skyLightFill } from './sky/light-compat.ts';
 import type { SeasonLookTarget } from './season-preview/channel.ts';
+import { skyLightFill } from './sky/light-compat.ts';
 
 export interface RenderWorker {
   /** Set once `init` has been handled. */
@@ -459,6 +460,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           }
           // The settings message also says what the screen can show (42-hdr-sky).
           r.setOutputRange(outputRangeFor(m.outputRange, m.quality, nextPreset));
+          r.uniforms.hdrHeadroom = clampHdrHeadroom(m.hdrHeadroom);
           activeQuality = m.quality;
           activePreset = nextPreset;
           pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, nextPreset));
@@ -609,6 +611,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       // as in the sky and atmosphere workbenches. Without it every pass saw a fixed overhead
       // star, so terrain stayed in full daylight at night.
       r.uniforms.lightFill = skyLightFill;
+      r.uniforms.hdrHeadroom = clampHdrHeadroom(m.hdrHeadroom);
       if (onSeasonLookHook) {
         const target = r;
         try {

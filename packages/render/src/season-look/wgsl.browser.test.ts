@@ -71,7 +71,16 @@ function cpuOut(look: SeasonLook): number[] {
 
 const LOOKS: SeasonLook[] = [
   { ...NEUTRAL_SEASON_LOOK },
-  { leaf: 0.3, turn: 0.75, snow: 0.6, dry: 0.4, bloom: 0.2, phaseSin: -0.6, phaseCos: -0.8, snowLineShiftM: -1500 },
+  {
+    leaf: 0.3,
+    turn: 0.75,
+    snow: 0.6,
+    dry: 0.4,
+    bloom: 0.2,
+    phaseSin: -0.6,
+    phaseCos: -0.8,
+    snowLineShiftM: -1500,
+  },
   { leaf: 1, turn: 1, snow: 1, dry: 1, bloom: 1, phaseSin: 1, phaseCos: 0, snowLineShiftM: 3000 },
 ];
 

@@ -3,8 +3,8 @@
 import {
   createSeasonLook,
   emptyViewState,
-  FRAME_UNIFORM_OFFSETS as O,
   NEUTRAL_SEASON_LOOK,
+  FRAME_UNIFORM_OFFSETS as O,
   type RingSpec,
   type SeasonLook,
 } from '@arcward/core';
@@ -148,7 +148,12 @@ describe('season look helpers (CPU mirrors)', () => {
 
 describe('season look channel', () => {
   it('blends numbers straight and the phase the short way round the circle', () => {
-    const a = { ...NEUTRAL_SEASON_LOOK, leaf: 1, phaseSin: Math.sin(-0.2), phaseCos: Math.cos(-0.2) };
+    const a = {
+      ...NEUTRAL_SEASON_LOOK,
+      leaf: 1,
+      phaseSin: Math.sin(-0.2),
+      phaseCos: Math.cos(-0.2),
+    };
     const b = { ...NEUTRAL_SEASON_LOOK, leaf: 0, phaseSin: Math.sin(0.2), phaseCos: Math.cos(0.2) };
     const out = blendSeasonLook(a, b, 0.5, createSeasonLook());
     expect(out.leaf).toBeCloseTo(0.5, 12);

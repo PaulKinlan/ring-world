@@ -334,6 +334,7 @@ export {
   ONEILL_CYLINDER_FLAG,
   ONEILL_CYLINDER_PRESETS,
   type OneillCylinderPreset,
+  type OneillCylinderPresetAliasId,
   type OneillCylinderPresetId,
   ringEndsOf,
   SKY_ENDCAP_SENTINEL,

@@ -12,9 +12,9 @@
 // command buffer) are the only exceptions.
 import {
   ART_DIAL_DEFAULTS,
-  createSeasonLook,
   CRAFT_FLAG,
   type CraftTelemetry,
+  createSeasonLook,
   emptyInputState,
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
@@ -33,13 +33,13 @@ import {
   renderPhaseMetric,
   resolveOutputRange,
   resolveQualityPreset,
+  type SeasonLook,
   type ShaderDebugMode,
   type ShaderDebugProbe,
   SIM_TICK_MS,
   type SnapshotViews,
-  type ViewState,
-  type SeasonLook,
   sanitizeSeasonLook,
+  type ViewState,
 } from '@arcward/core';
 import { gpuErrorScope, type Hist, nowEpoch, obs } from '@arcward/obs';
 import {
@@ -876,6 +876,7 @@ export class Renderer {
     ctx.outputTexture = undefined;
     // The output's own format: a capture's texture, or the canvas in its current range.
     ctx.outputFormat = out.format;
+    ctx.outputRange = out.effectiveRange;
     ctx.postToneMapHooks = undefined;
     ctx.postToneMapHooksRan = false;
     ctx.artDials = this.uniforms.artDials;

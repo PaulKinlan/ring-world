@@ -6,7 +6,7 @@
 // setter on that one pass object: it remembers the last normal value, and while the preview is
 // up it keeps normal values back and passes preview values on. `restore()` hands the pass the
 // latest normal value. Nothing in the pass changes, and other passes are untouched.
-import { type SeasonLook, createSeasonLook, sanitizeSeasonLook } from '@arcward/core';
+import { createSeasonLook, type SeasonLook, sanitizeSeasonLook } from '@arcward/core';
 import type { EcologyFieldState } from '../ecology/types.ts';
 import type { PrecipKind, WeatherRenderSample } from '../weather/types.ts';
 import type { SeasonChannel, SeasonSlot } from './types.ts';

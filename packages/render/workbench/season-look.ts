@@ -40,10 +40,46 @@ const SLIDERS: readonly SliderSpec[] = [
 /** Hand-made looks for a quick check; the game computes them in worldgen (`seasonLookInto`). */
 const PRESETS: Record<string, SeasonLook> = {
   neutral: { ...NEUTRAL_SEASON_LOOK },
-  spring: { leaf: 0.9, turn: 0, snow: 0, dry: 0, bloom: 0.9, phaseSin: 0.59, phaseCos: 0.81, snowLineShiftM: 900 },
-  summer: { leaf: 1, turn: 0, snow: 0, dry: 0.6, bloom: 0.05, phaseSin: 0.95, phaseCos: -0.31, snowLineShiftM: 1800 },
-  autumn: { leaf: 0.7, turn: 0.9, snow: 0, dry: 0.1, bloom: 0, phaseSin: -0.31, phaseCos: -0.95, snowLineShiftM: -600 },
-  winter: { leaf: 0, turn: 0, snow: 0.9, dry: 0, bloom: 0, phaseSin: -1, phaseCos: 0, snowLineShiftM: -1800 },
+  spring: {
+    leaf: 0.9,
+    turn: 0,
+    snow: 0,
+    dry: 0,
+    bloom: 0.9,
+    phaseSin: 0.59,
+    phaseCos: 0.81,
+    snowLineShiftM: 900,
+  },
+  summer: {
+    leaf: 1,
+    turn: 0,
+    snow: 0,
+    dry: 0.6,
+    bloom: 0.05,
+    phaseSin: 0.95,
+    phaseCos: -0.31,
+    snowLineShiftM: 1800,
+  },
+  autumn: {
+    leaf: 0.7,
+    turn: 0.9,
+    snow: 0,
+    dry: 0.1,
+    bloom: 0,
+    phaseSin: -0.31,
+    phaseCos: -0.95,
+    snowLineShiftM: -600,
+  },
+  winter: {
+    leaf: 0,
+    turn: 0,
+    snow: 0.9,
+    dry: 0,
+    bloom: 0,
+    phaseSin: -1,
+    phaseCos: 0,
+    snowLineShiftM: -1800,
+  },
 };
 
 const qs = new URLSearchParams(location.search);
@@ -116,7 +152,10 @@ function apply(): void {
   }
   for (const b of document.querySelectorAll<HTMLButtonElement>('[data-preset]')) {
     const p = PRESETS[b.dataset.preset ?? ''];
-    b.classList.toggle('active', !!p && SLIDERS.every((s) => Math.abs(p[s.key] - kept[s.key]) < 1e-6));
+    b.classList.toggle(
+      'active',
+      !!p && SLIDERS.every((s) => Math.abs(p[s.key] - kept[s.key]) < 1e-6),
+    );
   }
 }
 
