@@ -56,6 +56,9 @@ importers:
       '@arcward/address':
         specifier: workspace:*
         version: link:../../packages/address
+      '@arcward/capabilities':
+        specifier: workspace:*
+        version: link:../../packages/capabilities
       '@arcward/core':
         specifier: workspace:*
         version: link:../../packages/core

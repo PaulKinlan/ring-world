@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@arcward/address": "workspace:*",
+    "@arcward/capabilities": "workspace:*",
     "@arcward/core": "workspace:*",
     "@arcward/ringspec": "workspace:*",
     "@arcward/sim": "workspace:*",
