@@ -3,6 +3,7 @@
 // per 180 m camera cell; wrap-safe across s = 0 / C via `floorMod` / `wrapDeltaS`), strictly
 // excludes ocean, alpine snow, night (`daylight < 0.30`), and O'Neill Option B window strips.
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
+import { BoundedCellCache } from '../frame/cell-cache.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -219,6 +220,21 @@ export function sandDevilsSkipReason(
   return 'none';
 }
 
+interface CachedSandDevilCell {
+  readonly anchorS: number;
+  readonly anchorU: number;
+  readonly groundH: number;
+  readonly heightM: number;
+  readonly baseWidthM: number;
+  readonly topWidthM: number;
+  readonly driftSpeed: number;
+  readonly phaseRad: number;
+  readonly kind: number;
+  readonly hueSeed: number;
+  readonly spinSign: number;
+  readonly tiltFrac: number;
+}
+
 /**
  * Pre-allocated dry-basin anchor cache + GPU instance upload staging buffer (zero per-frame heap
  * allocations on warm frames).
@@ -236,6 +252,7 @@ export interface SandDevilsScratch {
   readonly anchorHueSeed: Float32Array;
   readonly anchorSpinSign: Float32Array;
   readonly anchorTiltFrac: Float32Array;
+  readonly cellCache: BoundedCellCache<CachedSandDevilCell>;
   anchorCount: number;
 
   cachedRing: RingSpec | null;
@@ -268,6 +285,7 @@ export function createSandDevilsScratch(capacity = SAND_DEVILS_MAX_INSTANCES): S
     anchorHueSeed: new Float32Array(cap),
     anchorSpinSign: new Float32Array(cap),
     anchorTiltFrac: new Float32Array(cap),
+    cellCache: new BoundedCellCache<CachedSandDevilCell>(),
     anchorCount: 0,
     cachedRing: null,
     cachedSeed: 0n,
@@ -353,6 +371,23 @@ export function packSandDevilsInto(
     const ceilingM = computeSandBasinCeilingM(ring);
     const R = SAND_DEVILS_CELL_RADIUS;
     const cap = scratch.capacity;
+    const cellCache = scratch.cellCache;
+    cellCache.ensureScope(
+      ring,
+      seed,
+      C,
+      ring.widthM,
+      ends,
+      bands,
+      ring.generator ?? '',
+      sampler,
+      SAND_DEVILS_CELL_M,
+      ceilingM,
+      halfW,
+      centerCellS,
+      centerCellU,
+      totalCellsS,
+    );
     let count = 0;
     let probes = 0;
 
@@ -365,68 +400,97 @@ export function packSandDevilsInto(
         if (ds * ds + du * du > R * R + 2) continue;
 
         const cs = (((centerCellS + ds) % totalCellsS) + totalCellsS) % totalCellsS;
-        const cellCenterS = (cs + 0.5) * cellStepS;
+        const cacheKey = cellCache.keyFor(cs, cu, totalCellsS);
+        let cellEntry = cacheKey !== null ? cellCache.get(cacheKey) : undefined;
 
-        // Strict O'Neill Option B window-strip exclusion
-        if (isSandInOneillWindow(ring, cellCenterS)) continue;
+        if (cellEntry === undefined) {
+          cellEntry = null;
+          const cellCenterS = (cs + 0.5) * cellStepS;
 
-        probes++;
-        const groundH = sampler(ring, cellCenterS, cellCenterU);
-        if (!Number.isFinite(groundH) || groundH < SAND_DEVILS_MIN_GROUND_M || groundH > ceilingM) {
-          continue;
+          // Strict O'Neill Option B window-strip exclusion
+          if (!isSandInOneillWindow(ring, cellCenterS)) {
+            probes++;
+            const groundH = sampler(ring, cellCenterS, cellCenterU);
+            if (
+              Number.isFinite(groundH) &&
+              groundH >= SAND_DEVILS_MIN_GROUND_M &&
+              groundH <= ceilingM
+            ) {
+              const cellKey =
+                (seed ^
+                  (BigInt(cs) * 0x517cc1b727220a95n) ^
+                  (BigInt(cu + 0x40000000) * 0x2545f4914f6cdd1dn)) &
+                MASK64;
+              const hCell = mix64(cellKey);
+              // Sparse natural desert spacing (~60% of eligible dry basin cells spawn 1 feature)
+              if (u01(hCell) <= 0.62) {
+                const h1 = mix64(hCell ^ 0x94d049bb133111ebn);
+                const h2 = mix64(h1 ^ 0xbf58476d1ce4e5b9n);
+                const h3 = mix64(h2 ^ 0x9e3779b97f4a7c15n);
+
+                const offS = (u01(h1) - 0.5) * cellStepS * 0.72;
+                const offU = (u01(h2) - 0.5) * SAND_DEVILS_CELL_M * 0.72;
+                const anchorS = floorMod(cellCenterS + offS, C);
+                if (!isSandInOneillWindow(ring, anchorS)) {
+                  const anchorU = cellCenterU + offU;
+
+                  // 58% tall swirling dust-devil vortices (18..65 m), 42% low windblown sand-crest veils (7..15 m)
+                  const isVeil = u01(h3) >= 0.58;
+                  const kind = isVeil ? 1 : 0;
+
+                  let heightM: number;
+                  let baseWidthM: number;
+                  let topWidthM: number;
+                  let driftSpeed: number;
+                  if (!isVeil) {
+                    heightM = 18 + u01(mix64(h1 ^ 0x11n)) * 47;
+                    baseWidthM = 3.0 + u01(mix64(h2 ^ 0x22n)) * 3.2;
+                    topWidthM = baseWidthM * (2.2 + u01(mix64(h3 ^ 0x33n)) * 1.1);
+                    driftSpeed = 1.8 + u01(mix64(h1 ^ 0x44n)) * 2.4;
+                  } else {
+                    heightM = 7 + u01(mix64(h1 ^ 0x55n)) * 8;
+                    baseWidthM = 18 + u01(mix64(h2 ^ 0x66n)) * 16;
+                    topWidthM = baseWidthM * 1.15;
+                    driftSpeed = 3.2 + u01(mix64(h3 ^ 0x77n)) * 3.0;
+                  }
+
+                  cellEntry = {
+                    anchorS,
+                    anchorU,
+                    groundH,
+                    heightM,
+                    baseWidthM,
+                    topWidthM,
+                    driftSpeed,
+                    phaseRad: u01(mix64(h2 ^ 0x88n)) * Math.PI * 2,
+                    kind,
+                    hueSeed: u01(mix64(h3 ^ 0x99n)),
+                    spinSign: u01(mix64(h1 ^ 0xaan)) < 0.72 ? 1 : -1,
+                    tiltFrac: 0.08 + u01(mix64(h2 ^ 0xbbn)) * 0.16,
+                  };
+                }
+              }
+            }
+          }
+          if (cacheKey !== null) {
+            cellCache.set(cacheKey, cellEntry);
+          }
         }
 
-        const cellKey =
-          (seed ^
-            (BigInt(cs) * 0x517cc1b727220a95n) ^
-            (BigInt(cu + 0x40000000) * 0x2545f4914f6cdd1dn)) &
-          MASK64;
-        const hCell = mix64(cellKey);
-        // Sparse natural desert spacing (~60% of eligible dry basin cells spawn 1 feature)
-        if (u01(hCell) > 0.62) continue;
+        if (cellEntry === null) continue;
 
-        const h1 = mix64(hCell ^ 0x94d049bb133111ebn);
-        const h2 = mix64(h1 ^ 0xbf58476d1ce4e5b9n);
-        const h3 = mix64(h2 ^ 0x9e3779b97f4a7c15n);
-
-        const offS = (u01(h1) - 0.5) * cellStepS * 0.72;
-        const offU = (u01(h2) - 0.5) * SAND_DEVILS_CELL_M * 0.72;
-        const anchorS = floorMod(cellCenterS + offS, C);
-        if (isSandInOneillWindow(ring, anchorS)) continue;
-        const anchorU = cellCenterU + offU;
-
-        // 58% tall swirling dust-devil vortices (18..65 m), 42% low windblown sand-crest veils (7..15 m)
-        const isVeil = u01(h3) >= 0.58;
-        const kind = isVeil ? 1 : 0;
-
-        let heightM: number;
-        let baseWidthM: number;
-        let topWidthM: number;
-        let driftSpeed: number;
-        if (!isVeil) {
-          heightM = 18 + u01(mix64(h1 ^ 0x11n)) * 47;
-          baseWidthM = 3.0 + u01(mix64(h2 ^ 0x22n)) * 3.2;
-          topWidthM = baseWidthM * (2.2 + u01(mix64(h3 ^ 0x33n)) * 1.1);
-          driftSpeed = 1.8 + u01(mix64(h1 ^ 0x44n)) * 2.4;
-        } else {
-          heightM = 7 + u01(mix64(h1 ^ 0x55n)) * 8;
-          baseWidthM = 18 + u01(mix64(h2 ^ 0x66n)) * 16;
-          topWidthM = baseWidthM * 1.15;
-          driftSpeed = 3.2 + u01(mix64(h3 ^ 0x77n)) * 3.0;
-        }
-
-        scratch.anchorAbsS[count] = anchorS;
-        scratch.anchorU[count] = anchorU;
-        scratch.anchorGroundH[count] = groundH;
-        scratch.anchorHeightM[count] = heightM;
-        scratch.anchorBaseWidthM[count] = baseWidthM;
-        scratch.anchorTopWidthM[count] = topWidthM;
-        scratch.anchorDriftSpeed[count] = driftSpeed;
-        scratch.anchorPhaseRad[count] = u01(mix64(h2 ^ 0x88n)) * Math.PI * 2;
-        scratch.anchorKind[count] = kind;
-        scratch.anchorHueSeed[count] = u01(mix64(h3 ^ 0x99n));
-        scratch.anchorSpinSign[count] = u01(mix64(h1 ^ 0xaan)) < 0.72 ? 1 : -1;
-        scratch.anchorTiltFrac[count] = 0.08 + u01(mix64(h2 ^ 0xbbn)) * 0.16;
+        scratch.anchorAbsS[count] = cellEntry.anchorS;
+        scratch.anchorU[count] = cellEntry.anchorU;
+        scratch.anchorGroundH[count] = cellEntry.groundH;
+        scratch.anchorHeightM[count] = cellEntry.heightM;
+        scratch.anchorBaseWidthM[count] = cellEntry.baseWidthM;
+        scratch.anchorTopWidthM[count] = cellEntry.topWidthM;
+        scratch.anchorDriftSpeed[count] = cellEntry.driftSpeed;
+        scratch.anchorPhaseRad[count] = cellEntry.phaseRad;
+        scratch.anchorKind[count] = cellEntry.kind;
+        scratch.anchorHueSeed[count] = cellEntry.hueSeed;
+        scratch.anchorSpinSign[count] = cellEntry.spinSign;
+        scratch.anchorTiltFrac[count] = cellEntry.tiltFrac;
         count++;
       }
     }
