@@ -146,4 +146,52 @@ describe('mountUi lazy dormant panels (Chromium, #4765)', () => {
     expect(root2.querySelector('.aw-ui')).toBeNull();
     root2.remove();
   });
+
+  it('keeps conditional perf-hud & touch-controls empty on boot, relays first touch/records, and upgrades dialog CSS lazily (#5374)', async () => {
+    const { root, ui } = mountDefault(false);
+
+    // Conditional panels start unloaded (0 child nodes) in default desktop release mode.
+    const perfEl = root.querySelector<HTMLElement>('[data-panel="perf-hud"]') as HTMLElement;
+    const touchEl = root.querySelector<HTMLElement>('[data-panel="touch-controls"]') as HTMLElement;
+    expect(perfEl.hidden).toBe(true);
+    expect(perfEl.childElementCount).toBe(0);
+    expect(touchEl.hidden).toBe(true);
+    expect(touchEl.childElementCount).toBe(0);
+
+    // Push a perf metric before HUD opens, then toggleHud(true) -> lazy load mounts & replays it.
+    ui.sink.write([{ k: 'count', t: Date.now(), th: 'main', n: 'frames', v: 1 }]);
+    ui.toggleHud(true);
+    await vi.waitFor(
+      () => {
+        expect(perfEl.hidden).toBe(false);
+        expect(perfEl.childElementCount).toBeGreaterThan(0);
+      },
+      { timeout: 5_000, interval: 10 },
+    );
+    ui.toggleHud(false);
+    expect(perfEl.hidden).toBe(true);
+
+    // First touchstart on a desktop device loads touch-controls and replays awTouchSeen visibility.
+    document.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    await vi.waitFor(
+      () => {
+        expect(touchEl.childElementCount).toBeGreaterThan(0);
+        expect(touchEl.hidden).toBe(false);
+      },
+      { timeout: 5_000, interval: 10 },
+    );
+
+    // Opening Help lazily upgrades #aw-help-style from compact trigger CSS to full modal rules.
+    const helpStyle = document.getElementById('aw-help-style') as HTMLStyleElement;
+    const initialHelpCssLen = helpStyle.textContent?.length ?? 0;
+    root.querySelector<HTMLButtonElement>('[data-panel="help"] .aw-help-trigger')?.click();
+    await vi.waitFor(
+      () => {
+        const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-help-dialog');
+        expect(dialog?.open).toBe(true);
+        expect((helpStyle.textContent?.length ?? 0) > initialHelpCssLen).toBe(true);
+      },
+      { timeout: 5_000, interval: 10 },
+    );
+  });
 });
