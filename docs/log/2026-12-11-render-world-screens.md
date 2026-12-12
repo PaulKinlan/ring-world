@@ -138,3 +138,9 @@ downscaled to 1600 wide, crops 1:1):
   `PR #5181` mirrors this interface.
 - "Snap to a readable size and angle when used" (design 44, limits) belongs to the web
   screens.
+
+## Chromium check (chromium-slot turn)
+
+- Merged `origin/main` (`ba819692d` -> `57b0ac69c`), resynced `workbench/index.html` + `workbench-index.test.ts` (`40` workbenches) and `README.md` `flags:doc` (`274 flags, 134 on by default`).
+- Targeted Metal 3 WebGPU (`src/world-screens/pass.browser.test.ts`): `1/1` file, `4/4` tests PASS (`378ms`, `gpu.world-screens 1440p 4 screens: p50=0.1899 ms p95=0.1917 ms`).
+- Uncached `TURBO_FORCE=true pnpm check --strict` (`0` cached): `pnpm check passed on c6b2ac587 in 123 s` (`19/19` repo checks; `@arcward/render:test:node` `317/317` / `2,277/2,277`; `@arcward/web:test:node` `347/347` / `2,075/2,075`; `@arcward/render:test:browser` Metal 3 `189 passed | 1 skipped (190)` / `557 passed | 1 skipped (558)`; `@arcward/web:test:browser` `chromium-isolated` `119/119` / `403/403` + `vitest.copy` `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`).
