@@ -1245,4 +1245,80 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(worstShaft).toBeLessThanOrEqual(65504);
     expect(worstPt).toBeLessThanOrEqual(65504);
   });
+
+  it('uses hybrid quad-derivative normals, normalized shaft smoothsteps, starwell mask guards, and 3D shaft minDist (#5271)', async () => {
+    for (const [label, src] of [
+      ['f32', CAVES_LIGHTING_SHADER_WGSL],
+      ['f16', CAVES_LIGHTING_SHADER_F16_WGSL],
+    ] as const) {
+      expect(src, `${label} hybrid normal helper`).toContain('fn resolveSurfaceNormal(');
+      expect(src, `${label} uniform quad derivatives`).toContain('dpdxFine(pCQuad)');
+      expect(src, `${label} uniform quad derivatives`).toContain('dpdyFine(pCQuad)');
+      expect(src, `${label} normalized beam smoothstep`).toContain(
+        'let uBeam = sqrt(beamPerp2) / b.radiusM;',
+      );
+      expect(src, `${label} normalized spot smoothstep`).toContain(
+        'let uSpot = sqrt(horiz2) / expandR;',
+      );
+      expect(src, `${label} per-lane dist + fwd mask`).toContain('distMask & fwdOrInside');
+      expect(src, `${label} runtime starwell beam guard`).toContain(
+        'any(bMask & (b.starwell > vec4<f32>(0.0)))',
+      );
+      expect(src, `${label} runtime starwell spot guard`).toContain(
+        'any(sMask & (b.starwell > vec4<f32>(0.0)))',
+      );
+      expect(src, `${label} headlamp cone guard`).toContain('if (cl.lampFwd.w > 0.5)');
+    }
+
+    // Exact mathematical parity between scale-normalized and unnormalized shaft smoothsteps.
+    const ss = (e0: number, e1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+    for (const r of [0.5, 4, 14, 32]) {
+      for (let i = 0; i <= 20; i++) {
+        const d = (i / 20) * (r * 2.0);
+        const u = d / r;
+        expect(Math.abs(ss(0.2, 1.4, u) - ss(r * 0.2, r * 1.4, d))).toBeLessThan(1e-6);
+        expect(Math.abs(ss(0.08, 0.52, u) - ss(r * 0.08, r * 0.52, d))).toBeLessThan(1e-6);
+        expect(Math.abs(ss(0.45, 1.8, u) - ss(r * 0.45, r * 1.8, d))).toBeLessThan(1e-6);
+        expect(Math.abs(ss(0.16, 0.82, u) - ss(r * 0.16, r * 0.82, d))).toBeLessThan(1e-6);
+      }
+    }
+
+    // 3D vertical cylinder distance tightens shaft minSurfDist when camera is well below bottomH.
+    const writes: Float32Array[] = [];
+    const { device, raw, rpEncoder } = makeMockDevice();
+    raw.queue.writeBuffer = vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+      writes.push(new Float32Array(data));
+    });
+    const ring = debugRing(19);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+    pass.setCaveContext(40, 0.85);
+    // Camera at h = -60, shaft floorH = -20 (bottomH = +40, so dVert = 40 - 6 = 34 m), ds = 10, r = 5 -> dHoriz = 0.
+    pass.setShafts([
+      { kind: 'sinkhole', absS: 10, u: 0, surfaceH: 40, floorH: -20, radiusM: 5, intensity: 1 },
+    ]);
+    pass.encode({
+      device,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: -60, yaw: 0, pitch: 0.7, fovRad: 1.2 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext);
+
+    expect(pass.lastActiveShafts).toBe(1);
+    const u = writes[0] as Float32Array;
+    // b0.minSurfDist.x sits at SOA_BATCH0_OFFSET (40) + 36 = 76.
+    expect(u[76]).toBeCloseTo(34, 2);
+    pass.destroy();
+  });
 });
