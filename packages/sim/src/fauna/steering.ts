@@ -2,7 +2,8 @@
 // within `< 400 m` of the player (docs/tasks/sim-fauna.md, design 12).
 import { deltaPosS, floorMod, type Ground, type RingPos, TILE_BASE_M } from '@arcward/core';
 import type { FaunaCatalog, FaunaSpecies } from '@arcward/worldgen';
-import { faunaAtan2, faunaCos, faunaSin } from './det-trig.ts';
+import { faunaAtan2, faunaCos, faunaSin, faunaWrapAnglePi } from './det-trig.ts';
+import { getFaunaHerdWasmKernel } from './herd-wasm/runtime.ts';
 import {
   type ActiveHerdBuffer,
   FAUNA_BEHAVIOR_ID,
@@ -50,14 +51,6 @@ export function createFaunaGroundCache(): FaunaGroundCache {
   };
 }
 
-function wrapAnglePi(a: number): number {
-  if (!Number.isFinite(a)) return 0;
-  let x = a;
-  if (x >= Math.PI) x -= TWO_PI * Math.floor((x + Math.PI) / TWO_PI);
-  else if (x < -Math.PI) x += TWO_PI * Math.ceil((-x - Math.PI) / TWO_PI);
-  return Number.isFinite(x) ? x : 0;
-}
-
 /**
  * Normalises `(ts0, rawS)` into `Float64Array` `ts0Arr[idx]` and `Float32Array` `sArr[idx]` so
  * stored Float32 `s` stays strictly in `[0, TILE_BASE_M)` even when tiny negative `rawS` values
@@ -103,7 +96,11 @@ export function resetSteeringGroundCache(cache: FaunaGroundCache): void {
  * Uses an O(1)-per-creature spatial hash grid (`16×16` buckets of `50 m`) and staggered
  * terrain-height resampling so full `192`-creature updates finish well below `0.4 ms/tick`.
  */
-function advanceHerdsInPlace(
+/**
+ * Steps active herd anchors in place using the pure-TS deterministic trig reference path
+ * (`0-ULP` parity with `herd-kernel.wat:advanceHerds`).
+ */
+export function advanceHerdsInPlaceTs(
   herds: ActiveHerdBuffer,
   catalog: FaunaCatalog,
   halfWidthM: number,
@@ -111,6 +108,7 @@ function advanceHerdsInPlace(
   dtS: number,
 ): void {
   const hCount = herds.count;
+  const boundU = Number.isFinite(halfWidthM) ? Math.max(0, halfWidthM - 8) : 1e6;
   for (let hIdx = 0; hIdx < hCount; hIdx++) {
     const timer = herds.fleeTimerS[hIdx] as number;
     if (timer > 0) {
@@ -121,7 +119,7 @@ function advanceHerdsInPlace(
     const driftSpeed = Number.isFinite(sp.cruiseSpeedMps) ? sp.cruiseSpeedMps * 0.12 : 0;
     const rawHd = herds.headingRad[hIdx] as number;
     const hd = Number.isFinite(rawHd) ? rawHd : 0;
-    const nextAnchorS = (herds.anchorS[hIdx] as number) + Math.cos(hd) * driftSpeed * dtS;
+    const nextAnchorS = (herds.anchorS[hIdx] as number) + faunaCos(hd) * driftSpeed * dtS;
     writeNormalizedTileS(
       herds.anchorTs0,
       herds.anchorS,
@@ -133,18 +131,32 @@ function advanceHerdsInPlace(
     const curU = Number.isFinite(herds.anchorU[hIdx] as number)
       ? (herds.anchorU[hIdx] as number)
       : 0;
-    const nextU = curU + Math.sin(hd) * driftSpeed * dtS;
-    const boundU = Number.isFinite(halfWidthM) ? Math.max(0, halfWidthM - 8) : 1e6;
+    const nextU = curU + faunaSin(hd) * driftSpeed * dtS;
     if (!Number.isFinite(nextU)) {
       herds.anchorU[hIdx] = 0;
       herds.headingRad[hIdx] = 0;
     } else if (nextU < -boundU || nextU > boundU) {
-      herds.headingRad[hIdx] = wrapAnglePi(-hd);
+      herds.headingRad[hIdx] = faunaWrapAnglePi(-hd);
       herds.anchorU[hIdx] = Math.max(-boundU, Math.min(boundU, nextU));
     } else {
       herds.anchorU[hIdx] = nextU;
     }
   }
+}
+
+/** Steps active herd anchors in place via the WAT/WASM kernel, falling back to pure TS cleanly. */
+export function advanceHerdsInPlace(
+  herds: ActiveHerdBuffer,
+  catalog: FaunaCatalog,
+  halfWidthM: number,
+  tilesAround0: number,
+  dtS: number,
+): void {
+  const kernel = getFaunaHerdWasmKernel();
+  if (kernel?.advanceHerds(herds, catalog, halfWidthM, tilesAround0, dtS)) {
+    return;
+  }
+  advanceHerdsInPlaceTs(herds, catalog, halfWidthM, tilesAround0, dtS);
 }
 
 function computeSteeringForcesTs(
@@ -373,7 +385,11 @@ function stepCreaturesInternal(
       : 0;
   safePlayerScratch.h = playerPos && Number.isFinite(playerPos.h) ? playerPos.h : 0;
 
-  advanceHerdsInPlace(herds, catalog, safeHalfW, tilesAround0, safeDt);
+  if (useWasm) {
+    advanceHerdsInPlace(herds, catalog, safeHalfW, tilesAround0, safeDt);
+  } else {
+    advanceHerdsInPlaceTs(herds, catalog, safeHalfW, tilesAround0, safeDt);
+  }
 
   const invHalfPI = 1 / TWO_PI;
   const maxU = Math.max(8, safeHalfW - 4);
