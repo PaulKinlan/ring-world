@@ -1,7 +1,10 @@
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { registerAllWorldGenerators } from '../generators/registry.ts';
 import { emptyWaterInfo } from '../water/carve/valley.ts';
+import { groundFor } from './ground.ts';
 import {
   baseHeightAt,
   evalBaseHeightNormalised,
@@ -99,5 +102,42 @@ describe('baseHeightAt', () => {
     );
     expect(() => generateTile(badCtx, { level: 0, ts: 0, tu: 0 })).toThrow(RangeError);
     expect(() => generateTileTs(nanCtx, { level: 0, ts: 0, tu: 0 })).toThrow(RangeError);
+  });
+
+  it('dispatches through resolveNonDefaultGenerator for O’Neill and custom generators (#5497)', () => {
+    registerAllWorldGenerators();
+
+    const specs = [
+      ringSpecFromName('amber-hollow', cylinderPresets.islandThree).spec,
+      ringSpecFromName('amber-hollow', { ...cylinderPresets.bandedCylinder, bands: undefined })
+        .spec,
+      ringSpecFromName('amber-hollow', { ...presets.small, generator: 'coral-atoll-v1' }).spec,
+      ringSpecFromName('amber-hollow', { ...presets.small, generator: 'basalt-columns-v1' }).spec,
+    ];
+
+    const coords: ReadonlyArray<readonly [number, number, number]> = [
+      [0, 12.5, 0],
+      [7, 31.25, 250],
+      [19, 48, -180],
+    ];
+
+    for (const spec of specs) {
+      const custom = resolveNonDefaultGenerator(spec);
+      expect(custom).not.toBeNull();
+      const customCtx = ringContext(spec);
+      const ground = groundFor(customCtx);
+      let differedFromRingV1 = false;
+
+      for (const [ts0, s, u] of coords) {
+        const base = baseHeightAt(customCtx, ts0, s, u);
+        const full = heightAt(customCtx, ts0, s, u);
+        const groundH = ground.heightAt(ts0, s, u);
+        expect(base).toBe(full);
+        expect(base).toBe(groundH);
+        const ringV1Base = evalBaseHeightNormalised(customCtx, ts0, s, u, TERRAIN_OCTAVES);
+        if (Math.abs(base - ringV1Base) > 1e-3) differedFromRingV1 = true;
+      }
+      expect(differedFromRingV1).toBe(true);
+    }
   });
 });

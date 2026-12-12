@@ -5,7 +5,7 @@ milestone: M4
 wave: 34
 package: apps/collector
 owns:
-  - docs/design/67-r2-media-and-sourcemaps.md
+  - docs/design/68-r2-media-and-sourcemaps.md
   - apps/collector/scripts/sync-r2-assets.mjs
   - apps/collector/scripts/sync-r2-assets.test.ts
   - apps/collector/src/sourcemaps/**
@@ -28,7 +28,7 @@ Prepare Arcward to offload ~135 MB of immutable binary media (`assets/surfaces/`
 
 ## Produces
 
-- `docs/design/67-r2-media-and-sourcemaps.md`:
+- `docs/design/68-r2-media-and-sourcemaps.md`:
   - Complete architecture & cutover runbook covering:
     - Public media bucket layout (`surfaces/<sha256>/<rel>`, `models/<sha256>/<rel>`), required HTTP metadata (`Cross-Origin-Resource-Policy: cross-origin`, `Access-Control-Allow-Origin: *`, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, exact `Content-Type` for `.ktx2`, `.png`, `.glb`, `.json`), and COEP `require-corp` compatibility.
     - Private sourcemap bucket layout (`sourcemaps/<buildId>/<scriptPath>.map`), 30-day R2 object lifecycle rule, Worker `SOURCEMAPS_R2` binding contract, and fallback to `env.ASSETS`.
@@ -53,12 +53,12 @@ Prepare Arcward to offload ~135 MB of immutable binary media (`assets/surfaces/`
    - `planR2Sync`: deterministic SHA-256 keying, correct `Content-Type`/`Cache-Control` headers for `.ktx2`, `.png`, `.glb`, `.json`, incremental skip of unchanged hashes, and `--dry-run` makes zero upload calls.
 3. Implement `apps/collector/src/sourcemaps/r2-store.ts` and export from `apps/collector/src/sourcemaps/index.ts`.
 4. Implement `apps/collector/scripts/sync-r2-assets.mjs` with `--dry-run` default and injectable uploader for tests.
-5. Write `docs/design/67-r2-media-and-sourcemaps.md` clearly separating what is built now vs. the Cloudflare R2 bucket creation / custom-domain steps awaiting Paul's confirmation.
+5. Write `docs/design/68-r2-media-and-sourcemaps.md` clearly separating what is built now vs. the Cloudflare R2 bucket creation / custom-domain steps awaiting Paul's confirmation.
 6. Run `pnpm --filter @arcward/collector test`, `node apps/collector/scripts/sync-r2-assets.mjs --dry-run`, and `pnpm check --strict`.
 
 ## Definition of done
 
-- `docs/design/67-r2-media-and-sourcemaps.md` documents the R2 media + private sourcemap architecture, headers, 30-day lifecycle, and Paul's manual Cloudflare cutover checklist.
+- `docs/design/68-r2-media-and-sourcemaps.md` documents the R2 media + private sourcemap architecture, headers, 30-day lifecycle, and Paul's manual Cloudflare cutover checklist.
 - `sync-r2-assets.mjs --dry-run` runs cleanly against the repo's `assets/surfaces/` and `assets/models/` and produces deterministic upload plans without modifying Cloudflare state.
 - `createR2MapStore` and `createCompositeMapStore` are exported from `apps/collector/src/sourcemaps/index.ts`, enforce `maxMapBytes` + traversal guards + bounded LRU, and fall back cleanly when `SOURCEMAPS_R2` is absent.
 - `pnpm --filter @arcward/collector test` and `pnpm check --strict` pass; dry-run inventory summary logged in `docs/log/YYYY-MM-DD-infra-r2-media-and-sourcemaps-offload.md`.
