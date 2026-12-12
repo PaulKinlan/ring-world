@@ -231,14 +231,62 @@ export async function lightSharedSignalFire(
   const fireId = (opts.generateId ?? defaultFireId)();
   const burnsOutAtS = nowS + SIGNAL_FIRES_BURN_S;
 
-  await db
+  const insertRes = await db
     .prepare(
       `INSERT INTO signal_fires
         (ring_key, fire_id, author_id, pos_ts0, pos_s, pos_u, pos_h, lit_at_s, burns_out_at_s, fed_count, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)`,
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10
+       WHERE (
+         SELECT COUNT(*)
+         FROM signal_fires
+         WHERE ring_key = ?1 AND author_id = ?3 AND lit_at_s <= ?8 AND burns_out_at_s > ?8
+       ) < ?11
+         AND (
+         SELECT COUNT(*)
+         FROM signal_fires
+         WHERE ring_key = ?1 AND lit_at_s <= ?8 AND burns_out_at_s > ?8
+       ) < ?12`,
     )
-    .bind(ringKey, fireId, author.id, pos.ts0, pos.s, pos.u, pos.h, nowS, burnsOutAtS, nowS)
+    .bind(
+      ringKey,
+      fireId,
+      author.id,
+      pos.ts0,
+      pos.s,
+      pos.u,
+      pos.h,
+      nowS,
+      burnsOutAtS,
+      nowS,
+      SIGNAL_FIRES_MAX_PER_AUTHOR,
+      SIGNAL_FIRES_MAX_PER_RING,
+    )
     .run();
+
+  if (Number(insertRes.meta?.changes ?? 0) === 0) {
+    const authorRow = await db
+      .prepare(
+        `SELECT COUNT(*) AS n
+         FROM signal_fires
+         WHERE ring_key = ?1 AND author_id = ?2 AND lit_at_s <= ?3 AND burns_out_at_s > ?3`,
+      )
+      .bind(ringKey, author.id, nowS)
+      .first<{ n: number }>();
+    if (Number(authorRow?.n ?? 0) >= SIGNAL_FIRES_MAX_PER_AUTHOR) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'limit',
+        error: `identity already has ${SIGNAL_FIRES_MAX_PER_AUTHOR} alight fires on this ring`,
+      };
+    }
+    return {
+      ok: false,
+      status: 409,
+      code: 'ring-full',
+      error: `ring already has ${SIGNAL_FIRES_MAX_PER_RING} alight fires`,
+    };
+  }
 
   return {
     ok: true,

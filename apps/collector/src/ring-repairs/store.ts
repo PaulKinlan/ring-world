@@ -263,16 +263,30 @@ export async function recordRingRepairWork(
     };
   }
 
-  // 2. Rolling 1-hour work cap per identity across all faults on this ring.
+  // 2. Atomically reserve rolling 1-hour work cap per identity before mutating fault work (#5277).
   const windowStart = nowMs - WORK_CAP_WINDOW_MS;
-  const capRow = await db
+  const reserved = await db
     .prepare(
-      'SELECT COALESCE(SUM(amount), 0) AS used, MIN(created_at) AS oldest FROM ring_repair_work_log WHERE identity_hash = ?1 AND created_at > ?2',
+      `INSERT INTO ring_repair_work_log (ring_key, fault_id, identity_hash, amount, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5
+       WHERE (
+         SELECT COALESCE(SUM(amount), 0)
+         FROM ring_repair_work_log
+         WHERE identity_hash = ?3 AND created_at > ?6
+       ) + ?4 <= ?7
+       RETURNING id`,
     )
-    .bind(identityHash, windowStart)
-    .first<CapRow>();
-  const usedInHour = Number(capRow?.used ?? 0);
-  if (usedInHour + amount > capPerHour) {
+    .bind(ringKey, fault.id, identityHash, amount, nowMs, windowStart, capPerHour)
+    .first<{ readonly id: number }>();
+
+  if (!reserved) {
+    const capRow = await db
+      .prepare(
+        'SELECT COALESCE(SUM(amount), 0) AS used, MIN(created_at) AS oldest FROM ring_repair_work_log WHERE identity_hash = ?1 AND created_at > ?2',
+      )
+      .bind(identityHash, windowStart)
+      .first<CapRow>();
+    const usedInHour = Number(capRow?.used ?? 0);
     const oldest =
       capRow?.oldest !== null && capRow?.oldest !== undefined ? Number(capRow.oldest) : nowMs;
     const retryAfterS = Math.max(1, Math.ceil((oldest + WORK_CAP_WINDOW_MS - nowMs) / 1000));
@@ -291,23 +305,34 @@ export async function recordRingRepairWork(
   // 3. Upsert fault row, then atomically increment work_done and flip completed = 1 in a single
   //    SQL statement (`WHERE completed = 0 RETURNING ...`). Under simultaneous completion races,
   //    SQLite serializes the write so strictly ONE request observes `completed = 1` and the loser
-  //    receives `null` -> `409 already_repaired` without burning its hourly cap.
-  await db
-    .prepare(
-      'INSERT OR IGNORE INTO ring_repair_faults (ring_key, fault_id, work_needed, work_done, completed, updated_at) VALUES (?1, ?2, ?3, 0, 0, ?4)',
-    )
-    .bind(ringKey, fault.id, fault.workNeeded, nowMs)
-    .run();
+  //    receives `null` -> release reserved quota row and return `409 already_repaired`.
+  let updatedRow: FaultRow | null;
+  try {
+    await db
+      .prepare(
+        'INSERT OR IGNORE INTO ring_repair_faults (ring_key, fault_id, work_needed, work_done, completed, updated_at) VALUES (?1, ?2, ?3, 0, 0, ?4)',
+      )
+      .bind(ringKey, fault.id, fault.workNeeded, nowMs)
+      .run();
 
-  const updatedRow = await db
-    .prepare(
-      'UPDATE ring_repair_faults SET work_done = MIN(work_needed, work_done + ?1), completed = CASE WHEN work_done + ?1 >= work_needed THEN 1 ELSE 0 END, completed_at = CASE WHEN work_done + ?1 >= work_needed THEN COALESCE(completed_at, ?2) ELSE completed_at END, updated_at = ?2 WHERE ring_key = ?3 AND fault_id = ?4 AND completed = 0 RETURNING work_done, completed, completed_at',
-    )
-    .bind(amount, nowMs, ringKey, fault.id)
-    .first<FaultRow>();
+    updatedRow = await db
+      .prepare(
+        'UPDATE ring_repair_faults SET work_done = MIN(work_needed, work_done + ?1), completed = CASE WHEN work_done + ?1 >= work_needed THEN 1 ELSE 0 END, completed_at = CASE WHEN work_done + ?1 >= work_needed THEN COALESCE(completed_at, ?2) ELSE completed_at END, updated_at = ?2 WHERE ring_key = ?3 AND fault_id = ?4 AND completed = 0 RETURNING work_done, completed, completed_at',
+      )
+      .bind(amount, nowMs, ringKey, fault.id)
+      .first<FaultRow>();
+  } catch (err) {
+    await db
+      .prepare('DELETE FROM ring_repair_work_log WHERE id = ?1')
+      .bind(reserved.id)
+      .run()
+      .catch(() => {});
+    throw err;
+  }
 
   if (!updatedRow) {
-    // Lost a race to a concurrent completion before our update ran.
+    // Lost a race to a concurrent completion before our update ran; refund reserved work log row.
+    await db.prepare('DELETE FROM ring_repair_work_log WHERE id = ?1').bind(reserved.id).run();
     const latest = await db
       .prepare('SELECT completed_at FROM ring_repair_faults WHERE ring_key = ?1 AND fault_id = ?2')
       .bind(ringKey, fault.id)
@@ -328,15 +353,15 @@ export async function recordRingRepairWork(
     };
   }
 
-  // 4. Record work in rolling per-identity hourly ledger.
-  await db
+  const capRow = await db
     .prepare(
-      'INSERT INTO ring_repair_work_log (ring_key, fault_id, identity_hash, amount, created_at) VALUES (?1, ?2, ?3, ?4, ?5)',
+      'SELECT COALESCE(SUM(amount), 0) AS used FROM ring_repair_work_log WHERE identity_hash = ?1 AND created_at > ?2',
     )
-    .bind(ringKey, fault.id, identityHash, amount, nowMs)
-    .run();
+    .bind(identityHash, windowStart)
+    .first<{ readonly used: number }>();
+  const usedAfter = Number(capRow?.used ?? amount);
 
-  // 5. If this atomic UPDATE transitioned completed 0 -> 1, record strictly ONE completion notice
+  // 4. If this atomic UPDATE transitioned completed 0 -> 1, record strictly ONE completion notice
   //    (`UNIQUE (ring_key, fault_id)` provides defense-in-depth).
   const completed = Number(updatedRow.completed) === 1;
   let justCompleted = false;
@@ -390,7 +415,7 @@ export async function recordRingRepairWork(
       completed && updatedRow.completed_at !== null && updatedRow.completed_at !== undefined
         ? Number(updatedRow.completed_at)
         : null,
-    remainingInHour: Math.max(0, capPerHour - (usedInHour + amount)),
+    remainingInHour: Math.max(0, capPerHour - usedAfter),
     capPerHour,
     repaired,
     notice,

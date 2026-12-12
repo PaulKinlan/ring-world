@@ -7,6 +7,9 @@ export const AUDIO_SOUNDSCAPE_CUE_EVENT = 'arcward:audio-soundscape-cue';
 /** Storage key remembering the user's caption visibility toggle (`'on'` | `'off'`). */
 export const AUDIO_CAPTIONS_STORAGE_KEY = 'arcward.ui.audioCaptions';
 
+/** DOM CustomEvent dispatched on `document` when caption visibility toggles (`{ detail: { enabled } }`). */
+export const AUDIO_CAPTIONS_CHANGE_EVENT = 'arcward:audio-captions-change';
+
 /** Storage key remembering the user's HUD audio mute toggle (`'muted'` | `'on'`). */
 export const AUDIO_MUTE_STORAGE_KEY = 'arcward.audio.muted.v1';
 
@@ -18,6 +21,9 @@ export const AUDIO_SOUNDSCAPE_STATE_EVENT = 'arcward:audio-soundscape-state';
 
 /** `document.documentElement` attribute marking an active `audio-soundscape` runtime. */
 export const AUDIO_SOUNDSCAPE_ACTIVE_ATTR = 'data-arcward-audio-soundscape';
+
+/** `document.documentElement` attribute suppressing resting audio-captions bar on bare `/` (`'off'`). */
+export const AUDIO_SOUNDSCAPE_CONTROLS_ATTR = 'data-arcward-audio-controls';
 
 /** Reads persisted procedural-audio mute preference safely (`false` by default). */
 export function readStoredAudioMuted(storage?: Pick<Storage, 'getItem'> | null): boolean {

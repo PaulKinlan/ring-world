@@ -14,6 +14,8 @@ import { ringKey } from '@arcward/ringspec';
 
 /** Texels each way in a patch: the same as worldgen makes and the pass draws. */
 export const TELESCOPE_BRIDGE_PATCH_SIZE = 128;
+/** Picture sizes the bridge passes on: 128 close in (carved ground), 256 far out. */
+export const TELESCOPE_BRIDGE_PATCH_SIZES: readonly number[] = [128, 256];
 
 export interface ArchTelescopePortMessage {
   readonly __arcwardArchTelescopePort: true;
@@ -55,7 +57,9 @@ export function sanitizeTelescopeDir(raw: unknown): [number, number, number] | n
 export function sanitizeTelescopePatch(raw: unknown): ArchTelescopePatchInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  const n = TELESCOPE_BRIDGE_PATCH_SIZE * TELESCOPE_BRIDGE_PATCH_SIZE;
+  const size = r.size === undefined ? TELESCOPE_BRIDGE_PATCH_SIZE : r.size;
+  if (typeof size !== 'number' || !TELESCOPE_BRIDGE_PATCH_SIZES.includes(size)) return null;
+  const n = size * size;
   const o = r.origin as Record<string, unknown> | null | undefined;
   if (!o || typeof o !== 'object' || !finite(o.ts0) || !finite(o.s) || !finite(o.u)) return null;
   if (!finite(r.tilesAround0) || !(r.tilesAround0 > 0)) return null;
@@ -67,6 +71,7 @@ export function sanitizeTelescopePatch(raw: unknown): ArchTelescopePatchInput | 
   return {
     tilesAround0: r.tilesAround0,
     stepM: r.stepM,
+    size,
     origin: { ts0: o.ts0, s: o.s, u: o.u },
     heights: r.heights,
     albedo: r.albedo,
@@ -121,6 +126,7 @@ export function createArchTelescopeSender(port: MessagePort): ArchTelescopeSende
           patch: {
             tilesAround0: patch.tilesAround0,
             stepM: patch.stepM,
+            size: patch.size ?? TELESCOPE_BRIDGE_PATCH_SIZE,
             origin: { ts0: patch.origin.ts0, s: patch.origin.s, u: patch.origin.u },
             heights: patch.heights,
             albedo: patch.albedo,

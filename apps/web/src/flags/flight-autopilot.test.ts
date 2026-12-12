@@ -70,6 +70,7 @@ function createFakeDom() {
     return el;
   }
 
+  const docBus = new EventTarget();
   const doc = {
     head: {
       appendChild(el: FakeEl): FakeEl {
@@ -89,6 +90,9 @@ function createFakeDom() {
     createElement: makeEl,
     getElementById: (id: string) => byId.get(id) ?? null,
     querySelector: () => null,
+    addEventListener: docBus.addEventListener.bind(docBus),
+    removeEventListener: docBus.removeEventListener.bind(docBus),
+    dispatchEvent: docBus.dispatchEvent.bind(docBus),
   };
 
   const win = new EventTarget();
@@ -119,27 +123,23 @@ describe('flags/flight-autopilot (#331, #4765)', () => {
     await vi.dynamicImportSettled();
 
     expect(attachSpy).not.toHaveBeenCalled();
-    expect(bodyChildren).toHaveLength(1);
-    expect(bodyChildren[0]?.className).toBe('aw-fa-host');
-    const pill = bodyChildren[0]?.children[0];
-    expect(pill?.className).toBe('aw-fa-pill');
-    expect(headChildren).toHaveLength(1);
-    expect(headChildren[0]?.textContent).toContain('.aw-clean');
+    expect(bodyChildren).toHaveLength(0);
+    expect(headChildren).toHaveLength(0);
 
-    // Click upgrades cleanly and opens autopilot panel.
-    pill?.dispatchEvent(new Event('click'));
+    // arcward:open-flight-autopilot upgrades cleanly without reload and opens autopilot panel.
+    const openEv = new CustomEvent('arcward:open-flight-autopilot', { cancelable: true });
+    expect(doc.dispatchEvent(openEv)).toBe(false);
     await vi.dynamicImportSettled();
 
     expect(attachSpy).toHaveBeenCalledTimes(1);
+    expect(attachSpy).toHaveBeenCalledWith(app, { mountTrigger: false });
     expect(setOpen).toHaveBeenCalledWith(true);
-    expect(bodyChildren).toHaveLength(0);
-    expect(headChildren).toHaveLength(0);
 
     stop?.();
     expect(stopCtrl).toHaveBeenCalledTimes(1);
   });
 
-  it('activates on Alt+Shift+= hotkey and cleans up stub DOM on early stop()', async () => {
+  it('mounts resting pill when explicit ?flags=flight-autopilot is set and wakes on Alt+Shift+=', async () => {
     const { doc, win, headChildren, bodyChildren } = createFakeDom();
     vi.stubGlobal('document', doc);
     vi.stubGlobal('window', win);
@@ -171,8 +171,19 @@ describe('flags/flight-autopilot (#331, #4765)', () => {
     await vi.dynamicImportSettled();
 
     expect(attachSpy).toHaveBeenCalledTimes(1);
+    expect(attachSpy).toHaveBeenCalledWith(app, { mountTrigger: false });
     expect(setOpen).toHaveBeenCalledWith(true);
     expect(headChildren).toHaveLength(0);
     stop2?.();
+
+    attachSpy.mockClear();
+    const explicitStop = flightAutopilotFlag.apply?.({
+      address: { ring: 'amber-hollow', overrides: {}, flags: [FLIGHT_AUTOPILOT_FLAG] },
+      onRingChange: () => () => {},
+    } as unknown as App);
+    await vi.dynamicImportSettled();
+    expect(attachSpy).toHaveBeenCalledTimes(1);
+    expect(attachSpy.mock.calls[0]?.[1]).toEqual({ mountTrigger: true });
+    explicitStop?.();
   });
 });

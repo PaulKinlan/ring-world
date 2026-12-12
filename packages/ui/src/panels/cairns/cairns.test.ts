@@ -227,5 +227,12 @@ describe('ui/panels/cairns helpers', () => {
     expect(detail?.cairns?.[0]?.permalink).toBe('https://arcward.app/r/a');
     expect(detail?.statusMessage?.text).toBe('CairnOne');
     expect(detail?.arrivalPreview?.label).toBe('CairnOne');
+
+    expect(
+      normalizeSignalCairnsPanelDetail({ active: true, showTrigger: false })?.showTrigger,
+    ).toBe(false);
+    expect(
+      normalizeSignalCairnsPanelDetail({ active: true, showTrigger: 'no' })?.showTrigger,
+    ).toBeUndefined();
   });
 });
