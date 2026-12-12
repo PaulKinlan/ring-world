@@ -61,9 +61,12 @@ export {
   terrainMaterialWgsl,
 } from './shader.ts';
 export {
+  applySeasonDryGrass,
   computeDetailFade,
+  computeEffectiveSnowLineM,
   computeLayerWeights,
   computeSnowFactor,
+  computeTerrainSnowAltitudeThresholdM,
   computeTriplanarFactor,
   computeTriplanarWeights,
   DEFAULT_HEIGHT_CONTRAST,
@@ -71,8 +74,10 @@ export {
   DEFAULT_TRIPLANAR_COS_START,
   DEFAULT_TRIPLANAR_SHARPNESS,
   evaluateStrataTint,
+  hasSeasonLyingSnow,
   heightBlendWeights,
   type LayerWeightInput,
+  TERRAIN_SNOW_BAND_BELOW_M,
   type Vec3,
   type Vec4,
 } from './weights.ts';

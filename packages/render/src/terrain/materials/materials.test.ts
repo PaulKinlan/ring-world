@@ -4,18 +4,22 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { provinceStyles } from '@arcward/content';
-import { QUALITY_TIERS } from '@arcward/core';
+import { NEUTRAL_SEASON_LOOK, QUALITY_TIERS, type SeasonLook } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
+  applySeasonDryGrass,
   buildProvinceSurfaceSet,
   computeDetailFade,
+  computeEffectiveSnowLineM,
   computeLayerWeights,
   computeSnowFactor,
+  computeTerrainSnowAltitudeThresholdM,
   computeTriplanarFactor,
   computeTriplanarWeights,
   createSurfaceLibrary,
   evaluateStrataTint,
   generateRgbaMipChain,
+  hasSeasonLyingSnow,
   heightBlendWeights,
   isSurfacesEnabled,
   KTX_SS_NONE,
@@ -763,5 +767,68 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     // Zero extra textureSampleGrad calls added by the analytical close-up breakup.
     const gradSamples = TERRAIN_MATERIAL_WGSL.match(/textureSampleGrad\(/g) ?? [];
     expect(gradSamples.length).toBeLessThanOrEqual(8);
+  });
+
+  it('mirrors seasonal snow line shift, flat lying snow, and dry grassland tint with neutral invariance (#5210)', () => {
+    const winter: SeasonLook = {
+      ...NEUTRAL_SEASON_LOOK,
+      leaf: 0.1,
+      snow: 0.9,
+      snowLineShiftM: -350,
+    };
+    const drySummer: SeasonLook = {
+      ...NEUTRAL_SEASON_LOOK,
+      dry: 1.0,
+      snowLineShiftM: 250,
+    };
+
+    // Neutral season look matches the unseasoned 4-arg call bit-for-bit.
+    for (const h of [10, 400, 650, 900]) {
+      for (const slope of [0.02, 0.25, 0.45, 0.7]) {
+        for (const mat of [0, 1, 2, 3, 4]) {
+          expect(computeSnowFactor(h, slope, mat, 700, NEUTRAL_SEASON_LOOK)).toBe(
+            computeSnowFactor(h, slope, mat, 700),
+          );
+        }
+      }
+    }
+
+    // Effective snow line and pass altitude threshold shift by snowLineShiftM.
+    expect(computeEffectiveSnowLineM(700, NEUTRAL_SEASON_LOOK)).toBe(700);
+    expect(computeTerrainSnowAltitudeThresholdM(700, NEUTRAL_SEASON_LOOK)).toBe(610);
+    expect(computeEffectiveSnowLineM(700, winter)).toBe(350);
+    expect(computeTerrainSnowAltitudeThresholdM(700, winter)).toBe(260);
+    expect(computeEffectiveSnowLineM(700, drySummer)).toBe(950);
+    expect(hasSeasonLyingSnow(NEUTRAL_SEASON_LOOK)).toBe(false);
+    expect(hasSeasonLyingSnow(winter)).toBe(true);
+    expect(hasSeasonLyingSnow(drySummer)).toBe(false);
+
+    // Winter lying snow whitens low flat meadows while cliffs and water stay clear.
+    expect(computeSnowFactor(20, 0.04, 2, 700, winter)).toBeCloseTo(0.9, 6);
+    expect(computeSnowFactor(20, 0.48, 3, 700, winter)).toBe(0);
+    expect(computeSnowFactor(20, 0.0, 0, 700, winter)).toBe(0);
+
+    // Moving snow line drops mountain snow down to 400 m in winter and lifts it above 700 m in summer.
+    const winterNoFlat: SeasonLook = { ...NEUTRAL_SEASON_LOOK, snowLineShiftM: -350 };
+    expect(computeSnowFactor(400, 0.05, 2, 700, NEUTRAL_SEASON_LOOK)).toBe(0);
+    expect(computeSnowFactor(400, 0.05, 2, 700, winterNoFlat)).toBeGreaterThan(0.5);
+    expect(computeSnowFactor(720, 0.05, 2, 700, NEUTRAL_SEASON_LOOK)).toBeGreaterThan(0.4);
+    expect(computeSnowFactor(720, 0.05, 2, 700, drySummer)).toBe(0);
+
+    // Dry summer tints flat grass toward luma-matched straw, leaving cliffs and non-grass untouched.
+    const grass: [number, number, number] = [0.14, 0.34, 0.1];
+    expect(applySeasonDryGrass(grass, 0.05, 2, NEUTRAL_SEASON_LOOK)).toEqual(grass);
+    const dried = applySeasonDryGrass(grass, 0.05, 2, drySummer);
+    expect(dried[0]).toBeGreaterThan(grass[0] + 0.12);
+    expect(dried[0]).toBeGreaterThan(dried[1]);
+    const lumaOrig = 0.2126 * grass[0] + 0.7152 * grass[1] + 0.0722 * grass[2];
+    const lumaDry = 0.2126 * dried[0] + 0.7152 * dried[1] + 0.0722 * dried[2];
+    expect(lumaDry).toBeCloseTo(lumaOrig, 5);
+    // Steep cliff or non-grass material stays untouched even when dry = 1.
+    expect(applySeasonDryGrass(grass, 0.5, 2, drySummer)).toEqual(grass);
+    expect(applySeasonDryGrass(grass, 0.05, 3, drySummer)).toEqual(grass);
+    expect(applySeasonDryGrass(grass, 0.05, 1, drySummer)).toEqual(grass);
+    const nanSafe = applySeasonDryGrass([Number.NaN, 0.2, 0.1], 0.05, 2, drySummer);
+    expect(nanSafe.every((c) => Number.isFinite(c))).toBe(true);
   });
 });
