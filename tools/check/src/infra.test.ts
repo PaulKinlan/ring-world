@@ -63,6 +63,18 @@ describe('turbo.json & workspace script architecture', () => {
     );
   });
 
+  it('hashes the Chromium selector for browser and combined tests, not Node-only tests (#5349)', () => {
+    for (const config of ['turbo.json', 'tools/bench/turbo.json']) {
+      const { tasks } = JSON.parse(readFileSync(join(REPO_ROOT, config), 'utf8')) as {
+        tasks: Record<string, { env?: string[] }>;
+      };
+      // Bench supplies its own browser env list, replacing the root list.
+      expect(tasks['test:browser']?.env, config).toContain('ARCWARD_CHROMIUM');
+      if (config === 'turbo.json') expect(tasks.test?.env).toContain('ARCWARD_CHROMIUM');
+      expect(tasks['test:node']?.env ?? []).not.toContain('ARCWARD_CHROMIUM');
+    }
+  });
+
   it('closes all 8 package turbo.json false-cache-hit holes', () => {
     const readJson = (rel: string) =>
       JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {
