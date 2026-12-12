@@ -93,7 +93,7 @@ Each has a default that stands unless Paul says otherwise.
 
 | Id | Choice | Default |
 | --- | --- | --- |
-| FM1 | Real time or speeded up | Real time on the ring's calendar |
+| FM1 | Real time or speeded up | Real time on the ring's calendar: one journey is one ring year, 8 to 32 real hours on the preset rings (decided, `docs/decisions/2026-12-12-migration-journeys-last-one-ring-year.md`) |
 | FM2 | How many journeys per ring | One or two per season, chosen for spectacle |
 
 ## Flag and tasks
