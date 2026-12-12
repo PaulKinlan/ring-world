@@ -16,8 +16,8 @@
     - `@media (max-width: 640px)` `.aw-area` gap (`4px`) and `.aw-panel` padding (`0.42em 0.62em`) so stacked panels fit inside `390×844` without shrinking font size.
 - `packages/ui/src/style.test.ts` & `packages/ui/src/a11y.browser.test.ts`:
   - Added static CSS and computed-style regression assertions verifying `.aw-ui` base size `>= 14px`, line-height ratio in `1.4..1.6`, and every visible `.aw-badge` computed size `>= 11px`.
-- `packages/ui/src/layout-overlap.browser.test.ts`:
-  - Updated the toast resting clearance assertion above hidden caption pills from `64px` to `72px`.
+- `packages/ui/src/layout-overlap.browser.test.ts` & `packages/ui/src/mount.browser.test.ts`:
+  - Updated the toast resting clearance assertion (`64px` → `72px`) and `--aw-rh-*` custom property expectations (`120px`/`64px`/`246px`/`56px`) to match the `0.875rem/1.45` vertical rhythm.
 
 ## Verification
 
