@@ -245,7 +245,10 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 fn froxelSampleCloudShadow(camRelPos: vec3<f32>, shaftStrength: f32) -> f32 {
-  let cloudMat = select(frame.cloudShadow, vcfg.cloudMatrix, vcfg.params0.x < 1.5);
+  var cloudMat = frame.cloudShadow;
+  if (vcfg.params0.x < 1.5) {
+    cloudMat = vcfg.cloudMatrix;
+  }
   let p = cloudMat * vec4<f32>(camRelPos, 1.0);
   let uv = p.xy;
   if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) {
