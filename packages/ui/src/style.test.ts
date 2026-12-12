@@ -169,4 +169,17 @@ describe('UI_CSS badge contrast (WCAG AA)', () => {
     expect(coarse).toContain('min-height: 44px;');
     expect(coarse).toContain('width: 24px; height: 24px;');
   });
+
+  it('keeps core HUD base typography >= 0.875rem (14px), line-height 1.4-1.6, and status badges >= 11px (#5334)', () => {
+    const rootBlock = /\.aw-ui\s*\{([^}]+)\}/.exec(UI_CSS)?.[1] ?? '';
+    const baseRem = /font-size:\s*calc\(([\d.]+)rem\s*\*\s*var\(--aw-sc\)\);/.exec(rootBlock)?.[1];
+    expect(Number(baseRem)).toBeGreaterThanOrEqual(0.875);
+
+    const lh = /line-height:\s*([\d.]+);/.exec(rootBlock)?.[1];
+    expect(Number(lh)).toBeGreaterThanOrEqual(1.4);
+    expect(Number(lh)).toBeLessThanOrEqual(1.6);
+
+    const badgeBlock = /\.aw-badge\s*\{([^}]+)\}/.exec(UI_CSS)?.[1] ?? '';
+    expect(badgeBlock).toContain('font-size: max(0.82em, 0.6875rem);');
+  });
 });

@@ -6,15 +6,18 @@
 //
 // Caching tiers:
 // - Bypass (NEVER intercepted): non-GET, cross-origin, WebSocket upgrades, Range requests,
-//   /_/, /api/, /admin/, /mcp, /health, /obs, /sw.js, sourcemaps, query-stringed assets, and
-//   Tier 3 HTML navigations (network-only when online so fresh deploys, /r/* OG tags, COOP,
-//   COEP, and Vary: Cookie / Sec-GPC always stay exact).
+//   /_/, /api/, /admin/, /mcp, /health, /obs, /day/, /w/, /bench/, /sw.js, sourcemaps,
+//   query-stringed static assets, and non-navigation document fetches.
 // - Tier 1 (Cache-First bounded LRU `arcward-immutable-v1`): content-hashed Vite assets
 //   (`/assets/*-<hash>.{js,css,wasm,png,webp,svg,woff2}`), content-hashed 3D models
 //   (`/assets/models/*.<8hex>.glb`), and terrain surface textures
 //   (`/assets/surfaces/{1k,2k}/*.{ktx2,png}`). Preserved across deploys!
 // - Tier 2 (Stale-While-Revalidate `arcward-manifests-v1`): `/assets/models/manifest.json`
 //   and `/assets/surfaces/manifest.json`.
+// - Tier 3 (Network-First + Offline Shell Fallback `arcward-build-<buildId>`): top-level
+//   GET HTML navigations to `/` and solo `/r/*` routes use network first when online
+//   (preserving fresh deploys, `/r/*` OG tags, COOP/COEP headers, and Vary / Sec-GPC)
+//   and cache one bounded COOP/COEP-verified app-shell copy for offline navigation reload.
 // - `activate` purges old build-keyed caches (`arcward-build-*`) and legacy dead buckets
 //   (`arcward-assets-v1`) while preserving `arcward-immutable-v1` & `arcward-manifests-v1`.
 
@@ -24,7 +27,7 @@ export const SW_IMMUTABLE_CACHE_NAME = 'arcward-immutable-v1';
 /** Tier 2 Stale-While-Revalidate manifest cache (`models/manifest.json`, `surfaces/manifest.json`). */
 export const SW_MANIFEST_CACHE_NAME = 'arcward-manifests-v1';
 
-/** Prefix for build-keyed caches purged on deploy activation. */
+/** Prefix for build-keyed caches purged on deploy activation (also stores bounded offline shell). */
 export const SW_BUILD_CACHE_PREFIX = 'arcward-build-';
 
 /** Legacy cache buckets superseded by the real Service Worker and purged on activate. */
@@ -39,7 +42,10 @@ export const SW_IMMUTABLE_MAX_BYTES = 160 * 1024 * 1024;
 /** Maximum entries retained in `arcward-manifests-v1`. */
 export const SW_MANIFEST_MAX_ENTRIES = 16;
 
-export type SwRequestTier = 'bypass' | 'immutable' | 'manifest';
+/** Maximum size for the single cached offline HTML app-shell copy (256 KiB). */
+export const SW_SHELL_MAX_BYTES = 256 * 1024;
+
+export type SwRequestTier = 'bypass' | 'immutable' | 'manifest' | 'navigation';
 
 export interface SwExtendableEvent {
   waitUntil(promise: Promise<unknown>): void;
@@ -115,6 +121,7 @@ export interface SwHandlerOptions {
   readonly isolated?: boolean;
   readonly maxImmutableEntries?: number;
   readonly maxImmutableBytes?: number;
+  readonly maxShellBytes?: number;
   readonly buildId?: string;
 }
 
@@ -126,6 +133,7 @@ const HASHED_VITE_ASSET_RE = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|pn
 const HASHED_GLB_RE = /^\/assets\/models\/.+\.[0-9a-f]{8}\.glb$/;
 const SURFACE_TEXTURE_RE = /^\/assets\/surfaces\/(?:1k|2k)\/.+\.(?:ktx2|png)$/;
 const MANIFEST_PATHS = new Set(['/assets/models/manifest.json', '/assets/surfaces/manifest.json']);
+const RING_API_SUBPATH_RE = /^\/r\/[^/]+\/(?:fires|repairs)(?:\/|$)/i;
 
 const BYPASS_EXACT_OR_PREFIXES = ['/_', '/api', '/admin', '/mcp', '/health', '/obs'] as const;
 
@@ -191,6 +199,21 @@ function matchesBypassPath(lowerPath: string): boolean {
 }
 
 /**
+ * True when `pathname` is a solo game shell navigation route eligible for network-first
+ * online fetches with bounded offline shell fallback (`/` or solo `/r/...`, excluding
+ * `/r/:ring/fires*` & `/r/:ring/repairs*` API paths and all bypassed endpoints).
+ */
+export function isShellNavigationPathname(pathname: string): boolean {
+  if (typeof pathname !== 'string' || pathname.length === 0 || pathname.length > 1024) {
+    return false;
+  }
+  if (!pathname.startsWith('/') || hasControlOrTraversal(pathname)) return false;
+  if (matchesBypassPath(pathname.toLowerCase())) return false;
+  if (pathname === '/' || pathname === '/r') return true;
+  return pathname.startsWith('/r/') && !RING_API_SUBPATH_RE.test(pathname);
+}
+
+/**
  * Classifies a same-origin URL pathname (without query string) into `'immutable'`, `'manifest'`,
  * or `'bypass'`.
  */
@@ -218,9 +241,11 @@ export function classifySwPathname(pathname: string): SwRequestTier {
 }
 
 /**
- * Classifies an incoming FetchEvent `Request` against the strict bypass list and 3-tier policy.
- * Returns `'bypass'` for non-GET, cross-origin, WebSockets, Range requests, HTML navigations,
- * `/_/`, `/api/`, `/admin/`, `/mcp`, `/health`, `/obs`, `/sw.js`, sourcemaps, and query strings.
+ * Classifies an incoming FetchEvent `Request` against the strict bypass list and 3-tier policy:
+ * - `'navigation'`: top-level GET navigations (`mode === 'navigate'`) to `/` or solo `/r/*`.
+ * - `'immutable'` / `'manifest'`: query-free same-origin static bundles, GLBs, surfaces, manifests.
+ * - `'bypass'`: non-GET, cross-origin, WebSockets, Range requests, `/_/`, `/api/`, `/admin/`,
+ *   `/mcp`, `/health`, `/obs`, `/day/`, `/w/`, `/bench/`, `/sw.js`, sourcemaps, and asset queries.
  */
 export function classifySwRequest(
   request: Pick<Request, 'method' | 'url' | 'headers' | 'mode' | 'destination'> | null | undefined,
@@ -230,9 +255,6 @@ export function classifySwRequest(
     return 'bypass';
   }
   if (request.method !== 'GET') return 'bypass';
-  // Tier 3: HTML navigations stay network-only when online so fresh deploys, /r/* OG tags,
-  // COOP/COEP headers, and Vary: Cookie / Sec-GPC are never stale or mismatched.
-  if (request.mode === 'navigate' || request.destination === 'document') return 'bypass';
 
   try {
     const headers = request.headers;
@@ -258,6 +280,12 @@ export function classifySwRequest(
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'bypass';
   if (url.origin !== base.origin) return 'bypass';
   if (url.username || url.password) return 'bypass';
+
+  if (request.mode === 'navigate') {
+    return isShellNavigationPathname(url.pathname) ? 'navigation' : 'bypass';
+  }
+
+  if (request.destination === 'document') return 'bypass';
   if (url.search.length > 0) return 'bypass';
 
   return classifySwPathname(url.pathname);
@@ -272,15 +300,76 @@ function hasNoStoreDirective(headers: Headers | null | undefined): boolean {
     .some((part) => part.trim() === 'no-store');
 }
 
+function headerPrimaryDirective(
+  headers: Headers | null | undefined,
+  name: string,
+): string | undefined {
+  const raw = headers?.get?.(name);
+  if (typeof raw !== 'string') return undefined;
+  return raw.split(';', 1)[0]?.trim().toLowerCase();
+}
+
 /**
- * Validates that a `Response` is safe to cache and serve under `COOP: same-origin` /
- * `COEP: require-corp` isolation. Strictly rejects opaque/error/non-200 responses, `no-store`,
- * SPA `text/html` fallbacks, cross-origin or disallowed redirects, and invalid CORP/COEP values.
+ * Validates that an HTML app-shell `Response` is safe to store for offline navigation fallback:
+ * strictly requires `200 OK`, non-opaque/error type, `text/html` content-type, verified
+ * `Cross-Origin-Opener-Policy: same-origin` & `Cross-Origin-Embedder-Policy: require-corp|credentialless`
+ * headers, valid CORP, no `no-store`, no `Set-Cookie`, and same-origin eligible final URL.
+ */
+export function isCoopCoepSafeShellResponse(
+  response: Response | null | undefined,
+  expectedOrigin: string,
+): boolean {
+  if (response?.status !== 200) return false;
+  if (
+    response.type === 'opaque' ||
+    response.type === 'opaqueredirect' ||
+    response.type === 'error'
+  ) {
+    return false;
+  }
+
+  const headers = response.headers;
+  if (hasNoStoreDirective(headers)) return false;
+  if (headers?.get?.('set-cookie')) return false;
+
+  const ct = (headers?.get?.('content-type') ?? '').trim().toLowerCase();
+  if (!ct.startsWith('text/html')) return false;
+
+  const coop = headerPrimaryDirective(headers, 'cross-origin-opener-policy');
+  if (coop !== 'same-origin') return false;
+
+  const coep = headerPrimaryDirective(headers, 'cross-origin-embedder-policy');
+  if (coep !== 'require-corp' && coep !== 'credentialless') return false;
+
+  const corp = headerPrimaryDirective(headers, 'cross-origin-resource-policy');
+  if (corp !== undefined && corp !== 'same-origin' && corp !== 'cross-origin') {
+    return false;
+  }
+
+  if (typeof response.url === 'string' && response.url.length > 0) {
+    try {
+      const base = new URL(expectedOrigin);
+      const finalUrl = new URL(response.url, base);
+      if (finalUrl.origin !== base.origin) return false;
+      if (!isShellNavigationPathname(finalUrl.pathname)) return false;
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Validates that a static asset or manifest `Response` is safe to cache and serve under
+ * `COOP: same-origin` / `COEP: require-corp` isolation. Strictly rejects opaque/error/non-200
+ * responses, `no-store`, SPA `text/html` fallbacks, cross-origin or disallowed redirects, and
+ * invalid CORP/COEP values.
  */
 export function isCoopCoepSafeResponse(
   response: Response | null | undefined,
   expectedOrigin: string,
-  tier: Exclude<SwRequestTier, 'bypass'>,
+  tier: 'immutable' | 'manifest',
 ): boolean {
   if (response?.status !== 200) return false;
   if (
@@ -298,17 +387,13 @@ export function isCoopCoepSafeResponse(
   if (ct.startsWith('text/html')) return false;
   if (tier === 'manifest' && ct.length > 0 && !ct.includes('json')) return false;
 
-  const corp = headers?.get?.('cross-origin-resource-policy')?.trim().toLowerCase();
+  const corp = headerPrimaryDirective(headers, 'cross-origin-resource-policy');
   if (corp !== undefined && corp !== 'same-origin' && corp !== 'cross-origin') {
     return false;
   }
 
-  const coep = headers?.get?.('cross-origin-embedder-policy')?.trim().toLowerCase();
-  if (
-    coep !== undefined &&
-    !coep.startsWith('require-corp') &&
-    !coep.startsWith('credentialless')
-  ) {
+  const coep = headerPrimaryDirective(headers, 'cross-origin-embedder-policy');
+  if (coep !== undefined && coep !== 'require-corp' && coep !== 'credentialless') {
     return false;
   }
 
@@ -344,6 +429,20 @@ export function ensureIsolationHeaders(response: Response, isolated: boolean): R
   }
   if (isolated && !hasCoep) {
     headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function buildStoredShellResponse(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.delete('set-cookie');
+  headers.set('Cache-Control', 'no-cache');
+  if (!headers.has('cross-origin-resource-policy')) {
+    headers.set('Cross-Origin-Resource-Policy', 'same-origin');
   }
   return new Response(response.body, {
     status: response.status,
@@ -474,8 +573,9 @@ export async function enforceCacheBudget(
 
 /**
  * Creates the Service Worker `fetch` event handler implementing strict bypasses, Tier 1
- * Cache-First bounded LRU (`arcward-immutable-v1`), and Tier 2 Stale-While-Revalidate
- * (`arcward-manifests-v1`) with COOP/COEP/CORP preservation.
+ * Cache-First bounded LRU (`arcward-immutable-v1`), Tier 2 Stale-While-Revalidate
+ * (`arcward-manifests-v1`), and Tier 3 Network-First HTML navigation (`/` and solo `/r/*`)
+ * with bounded offline shell fallback (`arcward-build-<buildId>`) and COOP/COEP/CORP preservation.
  *
  * Returns `true` if `event.respondWith(...)` was called, `false` if bypassed to network.
  */
@@ -492,7 +592,60 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
     1024,
     Math.floor(opts.maxImmutableBytes ?? SW_IMMUTABLE_MAX_BYTES),
   );
+  const maxShellBytes = Math.max(1024, Math.floor(opts.maxShellBytes ?? SW_SHELL_MAX_BYTES));
+  const shellCacheName = buildCacheNameFor(opts.buildId ?? SW_BUILD_ID);
+  const shellCacheUrl = new URL('/', origin).href;
   const immutableSizes = new Map<string, number>();
+
+  const storeShell = async (response: Response): Promise<void> => {
+    const bytes = await measureResponseBytes(response);
+    if (bytes <= 0 || bytes > maxShellBytes) return;
+    try {
+      const cache = await cachesApi.open(shellCacheName);
+      await cache.put(shellCacheUrl, response);
+      const keys = await cache.keys();
+      for (const existing of keys) {
+        if (existing.url !== shellCacheUrl) {
+          await cache.delete(existing).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore quota or storage errors; online response already succeeded.
+    }
+  };
+
+  const readSafeCachedShell = async (): Promise<Response | null> => {
+    try {
+      const cache = await cachesApi.open(shellCacheName);
+      const match = await cache.match(shellCacheUrl);
+      if (!match) return null;
+      if (isCoopCoepSafeShellResponse(match, origin)) {
+        return buildStoredShellResponse(match);
+      }
+      await cache.delete(shellCacheUrl).catch(() => {});
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleNavigation = async (
+    request: Request,
+    waitUntil: (p: Promise<unknown>) => void,
+  ): Promise<Response> => {
+    try {
+      const netRes = await fetchFn(request);
+      if (isCoopCoepSafeShellResponse(netRes, origin)) {
+        const safeForCache = buildStoredShellResponse(netRes.clone());
+        waitUntil(storeShell(safeForCache).catch(() => {}));
+      }
+      return netRes;
+    } catch (err) {
+      const cached = await readSafeCachedShell();
+      if (cached) return cached;
+      throw err;
+    }
+  };
 
   const storeImmutable = async (
     cache: Cache,
@@ -632,6 +785,11 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
       }
     };
 
+    if (tier === 'navigation') {
+      event.respondWith(handleNavigation(event.request, waitUntil));
+      return true;
+    }
+
     if (tier === 'immutable') {
       event.respondWith(handleImmutable(event.request, canonicalUrl, waitUntil));
       return true;
@@ -692,7 +850,12 @@ export function handleSwMessage(
   if (type === 'ARCWARD_SW_CLEAR') {
     event.waitUntil(
       (async () => {
-        const targets = [SW_IMMUTABLE_CACHE_NAME, SW_MANIFEST_CACHE_NAME, ...SW_LEGACY_CACHE_NAMES];
+        const targets = [
+          SW_IMMUTABLE_CACHE_NAME,
+          SW_MANIFEST_CACHE_NAME,
+          buildCacheNameFor(buildId),
+          ...SW_LEGACY_CACHE_NAMES,
+        ];
         for (const name of targets) {
           try {
             await scope.caches.delete(name);

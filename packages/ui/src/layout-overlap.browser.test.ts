@@ -144,7 +144,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
 
     pill1.hidden = true;
     pill2.hidden = true;
-    expect(getComputedStyle(toast as HTMLElement).bottom).toBe('64px');
+    expect(getComputedStyle(toast as HTMLElement).bottom).toBe('72px');
   });
 
   it('keeps stacked M2 bottom-left action panels clear of top-left controls-hint at 1280x720 (#1259)', async () => {

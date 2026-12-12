@@ -19,10 +19,27 @@
     // collector on its own, `pnpm dev:fixture` serves fixtures/ instead.
     "directory": "../web/dist",
     "binding": "ASSETS",
-    // The Worker runs first on every request, so every response gets the headers.
-    "run_worker_first": true,
-    // Unknown paths (/r/<address>, /w/<ring>) serve index.html.
-    "not_found_handling": "single-page-application"
+    // Only dynamic/HTML/internal routes invoke the User Worker first; static assets
+    // (/assets/*, /og/*, /icon*, /favicon-32.png, /manifest.webmanifest, /sw.js)
+    // are served directly by Cloudflare Workers Static Assets using _headers (#5419).
+    "run_worker_first": [
+      "/",
+      "/r/*",
+      "/w/*",
+      "/day/*",
+      "/_/*",
+      "/admin",
+      "/admin/*",
+      "/mcp",
+      "/mcp/*",
+      "/health",
+      "/__*",
+      "/*.map",
+      "/assets/models/*.md"
+    ],
+    // Asset misses (e.g. missing .js/.ktx2/.glb/.jpg) pass through to router.ts for crisp
+    // 404 JSON responses instead of serving SPA index.html; router.ts handles SPA routes.
+    "not_found_handling": "none"
   },
   // Production bindings: the live database and dataset.
   "d1_databases": [
@@ -90,9 +107,9 @@
   },
   "observability": { "enabled": true },
   // Production only; previews get no schedule. Two crons, told apart in src/worker.ts:
-  // every minute, send the timed notifications that are due (src/push/sender.ts, #4906);
+  // every 5 minutes, send the timed notifications that are due (src/push/sender.ts, #4906, #5419);
   // on the hour, clear burnt-out signal fires (#4927).
-  "triggers": { "crons": ["* * * * *", "0 * * * *"] },
+  "triggers": { "crons": ["*/5 * * * *", "0 * * * *"] },
   // Production's public origin. Paul registered arcward.app and attached it on
   // 2026-12-08; declaring it here keeps `wrangler deploy` from ever dropping it.
   // Previews never take production routes: they stay on workers.dev.
