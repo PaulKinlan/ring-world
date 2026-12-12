@@ -961,4 +961,77 @@ describe('startApp lifecycle and guards (#693)', () => {
       Object.defineProperty(globalThis, 'localStorage', { value: origLs, configurable: true });
     }
   });
+
+  it('treats post-loss adapter recreate failure as device-lost with a Reload to recover control (#5315)', async () => {
+    cleanupDom = installNodeDomStubs();
+    const appended: unknown[] = [];
+    const clickListeners: Array<() => void> = [];
+    const fakeBtn = {
+      type: '',
+      dataset: {} as Record<string, string>,
+      textContent: '',
+      style: {} as Record<string, string>,
+      addEventListener(type: string, fn: () => void) {
+        if (type === 'click') clickListeners.push(fn);
+      },
+    };
+    const message = {
+      textContent: '',
+      dataset: {} as Record<string, string>,
+      hidden: true,
+      ownerDocument: {
+        createElement(tag: string) {
+          expect(tag).toBe('button');
+          return fakeBtn;
+        },
+      },
+      append(...nodes: unknown[]) {
+        appended.push(...nodes);
+      },
+    } as unknown as HTMLElement;
+
+    const workersList: FakeWorker[] = [];
+    let reloadCalls = 0;
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message,
+      location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+      history: { state: null, replaceState: () => {} },
+      workers: (kind, index) => {
+        const w = new FakeWorker(kind, index);
+        workersList.push(w);
+        return w as unknown as Worker;
+      },
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: () => {
+        reloadCalls++;
+      },
+    });
+    try {
+      await app.started;
+      const renderW = workersList.find((w) => w.kind === 'render');
+      renderW?.dispatch('message', {
+        data: {
+          v: 1,
+          type: 'fatal',
+          reason: 'GPU device could not be recreated: no WebGPU adapter',
+        },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(message.hidden).toBe(false);
+      expect(message.dataset.kind).toBe('error');
+      expect(message.textContent).toMatch(/^The renderer stopped:/);
+      expect(appended).toContain(fakeBtn);
+      expect(fakeBtn.dataset.action).toBe('reload-recover');
+      expect(fakeBtn.textContent).toBe('Reload to recover');
+      expect(clickListeners).toHaveLength(1);
+      clickListeners[0]?.();
+      expect(reloadCalls).toBe(1);
+    } finally {
+      app.stop();
+    }
+  });
 });

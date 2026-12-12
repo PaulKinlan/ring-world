@@ -39,8 +39,13 @@ export const LINUX_CHROME_COMMAND =
  */
 export function classifyRenderFatal(reason: unknown): RenderFatalCategory {
   const text = typeof reason === 'string' ? reason : '';
+  // Check device-loss before adapter/device-create errors so a post-loss failure
+  // ("GPU device could not be recreated: no WebGPU adapter") is never misattributed
+  // to missing initial hardware/flags (#5315).
+  if (/device lost|could not be recreated|DXGI_ERROR_DEVICE_(?:REMOVED|HUNG|RESET)/i.test(text)) {
+    return 'device-lost';
+  }
   if (/no WebGPU adapter|WebGPU is not available/i.test(text)) return 'no-adapter';
-  if (/device lost|could not be recreated/i.test(text)) return 'device-lost';
   if (/no WebGPU device|requestDevice/i.test(text)) return 'device-create';
   return 'other';
 }
@@ -76,6 +81,16 @@ export const GPU_HELP_TITLE = "Your browser can't use the graphics card right no
 export const GPU_HELP_NOTE = `${GPU_HELP_TITLE}. See ${GPU_HELP_PAGE} for how to fix it.`;
 
 export function gpuHelpText(category: RenderFatalCategory, platform: GpuHelpPlatform): GpuHelpText {
+  if (category === 'device-lost') {
+    return {
+      title: 'Your graphics card reset or stopped working',
+      body: 'Arcward draws its world with WebGPU, and the graphics driver reset or dropped the connection while rendering. Reloading the page usually restores the graphics session.',
+      steps: [
+        'Close heavy tabs or graphics-intensive apps, then reload this page.',
+        'If it keeps happening, update your graphics drivers and browser.',
+      ],
+    };
+  }
   const body =
     category === 'no-adapter'
       ? 'Arcward draws its world with WebGPU. This browser has WebGPU, but it would not give Arcward a graphics card to draw with. This is usually a browser or driver setting, and it can often be fixed.'

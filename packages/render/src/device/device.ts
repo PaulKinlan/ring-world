@@ -88,6 +88,30 @@ export class NoWebGpuError extends Error {
   override name = 'NoWebGpuError';
 }
 
+const DEVICE_LOSS_MESSAGE =
+  /instance dropped|valid external instance reference no longer exists|device (?:is|was) lost|device lost|DXGI_ERROR_DEVICE_(?:REMOVED|HUNG|RESET)/i;
+
+/** True when `err` indicates GPU device/instance removal or loss rather than missing features (#5163, #5315). */
+export function isDeviceLossError(err: unknown): boolean {
+  let message = '';
+  let name = '';
+  try {
+    if (typeof err === 'string') {
+      message = err;
+    } else if (err && typeof err === 'object') {
+      const candidate = err as { message?: unknown; name?: unknown };
+      if (typeof candidate.message === 'string') message = candidate.message;
+      if (typeof candidate.name === 'string') name = candidate.name;
+    }
+  } catch {
+    return false;
+  }
+  return (
+    (message.length > 0 && DEVICE_LOSS_MESSAGE.test(message)) ||
+    (name.length > 0 && DEVICE_LOSS_MESSAGE.test(name))
+  );
+}
+
 /** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
 export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
   if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
@@ -104,6 +128,8 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
       break;
     } catch (err) {
       lastErr = err;
+      // Do not keep stripping optional features on a dead/removed adapter (#5315).
+      if (isDeviceLossError(err)) break;
     }
   }
   if (lastErr !== undefined) throw lastErr;

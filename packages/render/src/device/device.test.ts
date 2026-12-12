@@ -291,4 +291,24 @@ describe('createGpu feature negotiation', () => {
     expect(deviceSubgroupInfo(fbRes.device)).toBeNull();
     fbRes.vram.detach();
   });
+
+  it('stops feature-stripping retries immediately on DXGI device removal (#5315)', async () => {
+    const attempts: GPUFeatureName[][] = [];
+    const removedAdapter = {
+      features: new Set(['timestamp-query', 'shader-f16', 'subgroups']),
+      info: { vendor: 'test', architecture: 'test', device: '', description: '' },
+      async requestDevice(desc?: GPUDeviceDescriptor): Promise<GPUDevice> {
+        attempts.push([...(desc?.requiredFeatures ?? [])]);
+        throw new Error('OperationError: DXGI_ERROR_DEVICE_REMOVED');
+      },
+    };
+    await expect(
+      createGpu({
+        async requestAdapter() {
+          return removedAdapter as unknown as GPUAdapter;
+        },
+      } as unknown as GPU),
+    ).rejects.toThrow(/DXGI_ERROR_DEVICE_REMOVED/);
+    expect(attempts).toEqual([['timestamp-query', 'shader-f16', 'subgroups']]);
+  });
 });
