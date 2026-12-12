@@ -112,6 +112,147 @@ describe('showGpuHelpPanel', () => {
     expect(document.getElementById(GPU_HELP_ID)).toBeNull();
   });
 
+  it('focuses the alertdialog, traps Tab without swallowing Escape/retry, hides & inerts HUD chrome, and restores state on remove (#5331)', async () => {
+    const style = document.createElement('style');
+    style.textContent = [
+      '#arcward-ui, .aw-ui { display: block; }',
+      '#aw-hud-dock { display: flex; }',
+      '.aw-first-light { position: fixed; top: 64px; display: inline-flex; }',
+      '.aw-ring-time { position: fixed; top: 96px; display: flex; }',
+      '.aw-p-telemetry-notice { display: flex; }',
+      '.aw-mobile-hint { display: flex; }',
+      '.aw-oneill-pill { display: inline-flex; }',
+    ].join('\n');
+
+    const arcwardUi = document.createElement('div');
+    arcwardUi.id = 'arcward-ui';
+    const awUi = document.createElement('div');
+    awUi.className = 'aw-ui';
+    const ringBtn = document.createElement('button');
+    ringBtn.type = 'button';
+    ringBtn.textContent = 'RING';
+    const telemetry = document.createElement('div');
+    telemetry.className = 'aw-panel aw-p-telemetry-notice';
+    telemetry.textContent = 'Privacy';
+    awUi.append(ringBtn, telemetry);
+    arcwardUi.append(awUi);
+
+    const hudDock = document.createElement('div');
+    hudDock.id = 'aw-hud-dock';
+    hudDock.textContent = 'Dock';
+
+    const firstLight = document.createElement('aside');
+    firstLight.className = 'aw-first-light';
+    firstLight.textContent = 'Aim at the arch or horizon and press E to survey';
+
+    const ringTime = document.createElement('div');
+    ringTime.className = 'aw-ring-time';
+    ringTime.textContent = 'Previewing another time';
+
+    const mobileHint = document.createElement('div');
+    mobileHint.className = 'aw-mobile-hint';
+    mobileHint.textContent = 'Turn phone sideways';
+
+    const opener = document.createElement('button');
+    opener.type = 'button';
+    opener.textContent = 'Trigger';
+
+    const bootMsg = document.createElement('div');
+    bootMsg.id = 'boot-message';
+    bootMsg.textContent = 'Nothing drawn';
+
+    document.body.append(
+      style,
+      arcwardUi,
+      hudDock,
+      firstLight,
+      ringTime,
+      mobileHint,
+      bootMsg,
+      opener,
+    );
+    opener.focus();
+    expect(document.activeElement).toBe(opener);
+
+    let retried = 0;
+    const panel = showGpuHelpPanel(document, {
+      reason: 'no WebGPU adapter',
+      category: 'no-adapter',
+      platform: 'linux',
+      userAgent: LINUX_UA,
+      onRetry: () => retried++,
+    });
+    const el = panel?.element as HTMLElement;
+    expect(el.getAttribute('role')).toBe('alertdialog');
+    expect(el.getAttribute('aria-modal')).toBe('true');
+    expect(document.activeElement).toBe(el);
+
+    // Background chrome is hidden visually and marked inert against clicks/focus/AT.
+    expect(getComputedStyle(arcwardUi).display).toBe('none');
+    expect(getComputedStyle(awUi).display).toBe('none');
+    expect(getComputedStyle(hudDock).display).toBe('none');
+    expect(getComputedStyle(firstLight).display).toBe('none');
+    expect(getComputedStyle(ringTime).display).toBe('none');
+    expect(getComputedStyle(mobileHint).display).toBe('none');
+    expect(getComputedStyle(bootMsg).display).toBe('none');
+    expect(arcwardUi.inert).toBe(true);
+    expect(hudDock.inert).toBe(true);
+    expect(firstLight.inert).toBe(true);
+    expect(ringTime.inert).toBe(true);
+    expect(mobileHint.inert).toBe(true);
+    expect(bootMsg.inert).toBe(true);
+    expect(el.inert).toBe(false);
+
+    // Late-arriving staggered HUD chrome yields automatically too, while system chunk notice stays usable.
+    const latePill = document.createElement('div');
+    latePill.className = 'aw-oneill-pill';
+    latePill.textContent = 'O Neill';
+    const staleNotice = document.createElement('div');
+    staleNotice.id = 'aw-stale-chunk-notice';
+    staleNotice.className = 'aw-stale-chunk-notice';
+    document.body.append(latePill, staleNotice);
+    await Promise.resolve();
+    expect(getComputedStyle(latePill).display).toBe('none');
+    expect(latePill.inert).toBe(true);
+    expect(getComputedStyle(staleNotice).display).not.toBe('none');
+    expect(staleNotice.inert).toBe(false);
+
+    // Tab and Shift+Tab wrap cleanly within the alertdialog; Escape is preserved; retry still works.
+    const focusables = el.querySelectorAll<HTMLElement>(
+      'a[href], button:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    );
+    const first = focusables[0] as HTMLElement;
+    const last = focusables[focusables.length - 1] as HTMLElement;
+    last.focus();
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(first);
+
+    first.focus();
+    el.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(last);
+
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    el.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(false);
+    expect(document.getElementById(GPU_HELP_ID)).toBe(el);
+
+    el.querySelector<HTMLButtonElement>('[data-action="retry"]')?.click();
+    expect(retried).toBe(1);
+
+    // Removing the panel restores HUD chrome and returns focus cleanly to the prior control.
+    panel?.remove();
+    expect(document.getElementById(GPU_HELP_ID)).toBeNull();
+    expect(arcwardUi.inert).toBe(false);
+    expect(firstLight.inert).toBe(false);
+    expect(latePill.inert).toBe(false);
+    expect(getComputedStyle(arcwardUi).display).toBe('block');
+    expect(getComputedStyle(firstLight).display).toBe('inline-flex');
+    expect(getComputedStyle(telemetry).display).toBe('flex');
+    expect(document.activeElement).toBe(opener);
+  });
+
   it('has no command off Linux and stays out of the way of the phone screen', () => {
     const mac = showGpuHelpPanel(document, {
       reason: 'no WebGPU device',
