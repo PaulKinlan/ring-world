@@ -2,6 +2,7 @@ import {
   type Args,
   type Capability,
   defineCapability,
+  type InputSchema,
   toRemoteMcpTools,
 } from '@arcward/capabilities';
 import {
@@ -57,8 +58,7 @@ const CAIRN_PHRASE_SCHEMA = {
   },
 } as const;
 
-type ToolSpec = Omit<McpToolDefinition, 'name'> &
-  (
+type ToolSpec = Omit<McpToolDefinition, 'name' | 'inputSchema'> & { inputSchema: InputSchema } & (
     | { effect: 'read'; annotations: { readOnlyHint: true } }
     | { effect: 'world-edit'; annotations: { readOnlyHint: false } }
   );

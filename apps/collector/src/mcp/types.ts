@@ -1,6 +1,6 @@
 // Streamable HTTP Remote Headless MCP server contracts (`docs/design/37-mcp-webmcp-and-shared-worlds.md`).
 // JSON-RPC 2.0 protocol types, scoped `agent:` identity enforcement, and closed tool schemas.
-import type { InputSchema, RemoteMcpToolName } from '@arcward/capabilities';
+import type { RemoteMcpToolName } from '@arcward/capabilities';
 import type { RingPos } from '@arcward/core';
 
 /** Public Streamable HTTP endpoint for Remote Headless MCP explorers. */
@@ -63,7 +63,7 @@ export interface McpToolAnnotations {
 export interface McpToolDefinition {
   readonly name: McpToolName;
   readonly description: string;
-  readonly inputSchema: InputSchema;
+  readonly inputSchema: Record<string, unknown>;
   readonly annotations?: McpToolAnnotations;
 }
 
