@@ -7,6 +7,7 @@
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import iceHaloWgsl from './ice-halo.wgsl?raw';
 import {
   createIceHaloPackScratch,
@@ -224,6 +225,14 @@ export interface IceHaloPassOptions {
 }
 
 export class IceHaloPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'ice-halo';
   readonly order = ICE_HALO_PASS_ORDER;
 
@@ -507,6 +516,7 @@ export class IceHaloPass implements RenderPass {
       this.#packScratch,
       this.#override,
       this.#packResult,
+      this.#cylinderSources,
     );
     if (packed.skip) {
       this.lastSkipReason = packed.reason;

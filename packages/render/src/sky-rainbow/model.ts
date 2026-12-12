@@ -2,8 +2,9 @@
 // interference fringes (`?flags=sky-rainbow`, order 351). Zero GPU API dependencies;
 // zero per-frame heap allocations.
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 
 export const SKY_RAINBOW_FLAG = 'sky-rainbow';
 export const SKY_RAINBOW_PASS_ORDER = PASS_ORDER.clouds + 41; // 351: unused slot after meteor-shower (350), before starwell-beams (356)
@@ -182,6 +183,7 @@ export function packSkyRainbowUniformsInto(
     sunElevRad: number;
     dotAntiSun: number;
   },
+  cylinderSources: boolean,
 ): SkyRainbowPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -231,7 +233,7 @@ export function packSkyRainbowUniformsInto(
   } else {
     const camAbsS = wrapSkyRainbowAbsS(view.ts0, view.s, ring.circumferenceM);
     const camU = Number.isFinite(view.u) ? view.u : 0;
-    lightAtInto(ring, camAbsS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, camAbsS, camU, safeTime, scratch.light, cylinderSources);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];

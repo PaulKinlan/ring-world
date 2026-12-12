@@ -224,6 +224,7 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(golden.active).toBe(true);
     expect(golden.reason).toBe('ok');
@@ -245,6 +246,7 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(behind.active).toBe(false);
     expect(behind.reason).toBe('behind-camera');
@@ -261,6 +263,7 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.03 },
       scratch,
       out,
+      false,
     );
     expect(night.active).toBe(false);
     expect(night.reason).toBe('night');
@@ -277,6 +280,7 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       { sunDirLocal: [0.5, 0, 0.866], sunVisible: 1.0 },
       scratch,
       out,
+      false,
     );
     expect(noon.active).toBe(false);
     expect(noon.reason).toBe('high-noon');
@@ -297,6 +301,7 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       { sunDirLocal: [0.987, 0, 0.16], sunVisible: 1.0 },
       scratch,
       out,
+      false,
     );
     expect(airless.active).toBe(false);
     expect(airless.reason).toBe('airless');
@@ -409,6 +414,7 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(rIn).toBe(scratch.result);
     expect(rIn.active).toBe(true);
@@ -425,6 +431,7 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(rOff).toBe(scratch.result);
     expect(rOff.active).toBe(true);
@@ -515,6 +522,7 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 },
       scratch,
       out,
+      false,
     );
     expect(packedHuge.active).toBe(true);
     for (let i = 0; i < out.length; i++) {

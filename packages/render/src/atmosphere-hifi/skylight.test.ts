@@ -21,7 +21,19 @@ describe('render-atmosphere-hifi SkyLight irradiance', () => {
       const cosEl = Math.sqrt(Math.max(0, 1 - el * el));
       const sunDir: [number, number, number] = [cosEl, 0, el];
       const skyView = buildSkyViewLutCpu(params, transLut, msLut, 2, sunDir, 1, 64, 32, 16);
-      return integrateSkyLightCpu(orbital, params, transLut, skyView, 0, 0, 2, timeNoon, sunDir, 1);
+      return integrateSkyLightCpu(
+        orbital,
+        params,
+        transLut,
+        skyView,
+        0,
+        0,
+        2,
+        timeNoon,
+        sunDir,
+        1,
+        false,
+      );
     });
 
     const lum = (rgb: readonly [number, number, number]) =>
@@ -72,9 +84,21 @@ describe('render-atmosphere-hifi SkyLight irradiance', () => {
     const msLut = buildMultiScatterLutCpu(pOne, tLut, 16, 12);
     const skyView = buildSkyViewLutCpu(pOne, tLut, msLut, 2, sunDir, 1, 64, 32, 16);
 
-    const sOff = integrateSkyLightCpu(small, pOff, tLut, skyView, 0, 0, 2, noonS, sunDir, 1);
-    const sOne = integrateSkyLightCpu(small, pOne, tLut, skyView, 0, 0, 2, noonS, sunDir, 1);
-    const sHigh = integrateSkyLightCpu(small, pHigh, tLut, skyView, 0, 0, 2, noonS, sunDir, 1);
+    const sOff = integrateSkyLightCpu(small, pOff, tLut, skyView, 0, 0, 2, noonS, sunDir, 1, false);
+    const sOne = integrateSkyLightCpu(small, pOne, tLut, skyView, 0, 0, 2, noonS, sunDir, 1, false);
+    const sHigh = integrateSkyLightCpu(
+      small,
+      pHigh,
+      tLut,
+      skyView,
+      0,
+      0,
+      2,
+      noonS,
+      sunDir,
+      1,
+      false,
+    );
 
     expect(sOne.up[0]).toBeGreaterThan(sOff.up[0]);
     expect(sHigh.up[0]).toBeGreaterThan(sOne.up[0]);

@@ -11,13 +11,13 @@ const STALE_CHUNK_CSS = `
 .${NOTICE_CLASS} {
   position: fixed;
   left: 50%;
-  bottom: 18px;
+  bottom: max(18px, env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   z-index: var(--aw-z-hud-popover, 50);
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: min(92vw, 520px);
+  max-width: min(520px, calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
   padding: 10px 14px;
   border-radius: 10px;
   border: 1px solid rgb(168 198 232 / 0.34);
@@ -55,6 +55,13 @@ const STALE_CHUNK_CSS = `
 .${NOTICE_CLASS}-dismiss {
   background: transparent;
   padding: 5px 8px;
+}
+@media (pointer: coarse) {
+  .${NOTICE_CLASS}-reload,
+  .${NOTICE_CLASS}-dismiss {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 @media (forced-colors: active) {
   .${NOTICE_CLASS},

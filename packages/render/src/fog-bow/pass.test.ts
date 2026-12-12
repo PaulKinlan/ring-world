@@ -221,6 +221,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
@@ -235,6 +236,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -250,6 +252,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'low-altitude' });
 
@@ -265,6 +268,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.01, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'night' });
 
@@ -280,6 +284,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'away-from-antisolar' });
 
@@ -295,6 +300,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.5, sunAzRad: 0, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -314,6 +320,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.25, sunAzRad: Math.PI },
       scratch,
       out,
+      false,
     );
     expect(res).toBe(scratch.result);
     expect(res.active).toBe(true);
@@ -345,6 +352,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.25, sunAzRad: Math.PI },
       scratch,
       out,
+      false,
     );
     expect(frozen).toBe(scratch.result);
     expect(frozen.active).toBe(true);
@@ -457,7 +465,18 @@ describe('FogBowPass (Node unit & contract tests)', () => {
     const n = 200;
     const m = await measureBudget(() => {
       for (let i = 0; i < n; i++) {
-        packFogBowInto(ring, view, 42 + i * 0.016, 1920, 1080, false, override, scratch, out);
+        packFogBowInto(
+          ring,
+          view,
+          42 + i * 0.016,
+          1920,
+          1080,
+          false,
+          override,
+          scratch,
+          out,
+          false,
+        );
       }
     });
     const perFrameMs = m.normalisedMs / n;

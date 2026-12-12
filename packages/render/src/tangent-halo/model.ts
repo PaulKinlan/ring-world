@@ -2,8 +2,9 @@
 // window mask, orthonormal solar tangent frame, left-handed Arcward camera basis, and uniform packing
 // for `?flags=tangent-halo`.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
   TANGENT_HALO_MAX_HDR,
@@ -191,6 +192,7 @@ export function packTangentHaloInto(
   override: TangentHaloDebugOverride | null,
   scratch: TangentHaloScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): TangentHaloPackResult {
   if (!ring || typeof ring !== 'object') {
     return writeTangentHaloResult(scratch.result, false, 'uninitialized', null, 0, 0, 0, 0);
@@ -235,7 +237,7 @@ export function packTangentHaloInto(
   const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const camAbsS = wrapTangentHaloAbsS(view, ring.circumferenceM);
   const safeLightTimeS = effectiveReducedMotion || !Number.isFinite(lightTimeS) ? 0 : lightTimeS;
-  lightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, safeLightTimeS, scratch.light, cylinderSources);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);

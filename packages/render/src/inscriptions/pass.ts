@@ -9,10 +9,11 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildFallbackGlyphScript, rasterizeGlyphAtlasInto } from './atlas.ts';
 import {
@@ -116,6 +117,14 @@ const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
 };
 
 export class InscriptionPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'inscriptions';
   readonly order = INSCRIPTIONS_PASS_ORDER;
 
@@ -604,7 +613,14 @@ export class InscriptionPass implements RenderPass {
     const wrappedAnimTime = floorMod(rawTimeS, INSCRIPTION_TIME_WRAP_S);
     const animTimeS = this.#reducedMotion ? 0 : wrappedAnimTime === 0 ? 0 : wrappedAnimTime;
     const sunLit =
-      lightAtInto(ring, camAbsS, camUClamped, rawTimeS, this.#lightSample).sunVisible > 1e-4;
+      frameLightAtInto(
+        ring,
+        camAbsS,
+        camUClamped,
+        rawTimeS,
+        this.#lightSample,
+        this.#cylinderSources,
+      ).sunVisible > 1e-4;
     const pipeline = this.#pipelineFor(hasNr === 1, hasDecoded, this.#reducedMotion, sunLit);
 
     if (

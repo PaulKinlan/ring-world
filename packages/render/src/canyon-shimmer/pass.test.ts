@@ -461,6 +461,7 @@ describe('canyon-shimmer pass & placement', () => {
       badlandsSampler,
       override,
       scratch,
+      false,
     );
 
     const { normalisedMs } = await measureBudget(() => {
@@ -477,6 +478,7 @@ describe('canyon-shimmer pass & placement', () => {
           badlandsSampler,
           override,
           scratch,
+          false,
         );
       }
     });

@@ -120,6 +120,7 @@ function aimPoseAtSignal(
     basePose.h,
     timeS,
     pools,
+    false,
     conditionOverride,
   );
   const pick = pickSignalDirection(pools, focusKind);
@@ -468,6 +469,7 @@ export class SkyLivingArtefactWorkbenchController {
       this.#camera.h,
       this.#timeS,
       this.#pools,
+      false,
       this.#conditionOverride ?? undefined,
     );
     const sig = pickSignalDirection(this.#pools, kind);
@@ -569,6 +571,7 @@ export class SkyLivingArtefactWorkbenchController {
       this.#camera.h,
       this.#timeS,
       this.#pools,
+      false,
       this.#conditionOverride ?? undefined,
     );
 

@@ -18,19 +18,22 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto, lightUniforms, lightWgsl } from '@arcward/light';
+import { createLightSample, lightWgsl } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ringFraction } from '../frame/view.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG, hasCylinderLightSources } from '../sky/cylinder-sources.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
+import { frameLightAtInto, frameLightUniforms } from '../sky/light-compat.ts';
 import atmosphereBodyWgsl from './atmosphere.wgsl?raw';
 import {
   ATMOS_LUT_HEIGHT,
   ATMOS_LUT_MAX_M,
   ATMOS_LUT_WGSL,
   ATMOS_LUT_WIDTH,
-  computeAtmosWarmth,
+  frameAtmosSunCosFloor,
+  frameAtmosWarmth,
 } from './lut.ts';
 import lutBodyWgsl from './lut.wgsl?raw';
 
@@ -306,6 +309,8 @@ export class AtmospherePass implements RenderPass {
   #uploadedUniformValid = false;
   readonly #fallbackLight = new Float32Array(16);
   readonly #localLight = createLightSample();
+  /** `?flags=cylinder-light-sources`: a closed cylinder's air is lit by its own sources, as the frame light is. */
+  #cylinderSources = false;
 
   // Reusable render pass descriptors (zero per-frame heap allocation).
   readonly #blendAttachment: GPURenderPassColorAttachment = {
@@ -384,6 +389,11 @@ export class AtmospherePass implements RenderPass {
   /** Forces the precomputed LUTs to rebuild on the next encoded frame. */
   invalidateLuts(): void {
     this.#lutDirty = true;
+  }
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -879,11 +889,15 @@ export class AtmospherePass implements RenderPass {
       const camUClamped = Math.min(halfW, Math.max(-halfW, viewU));
       const safeAbsS = wrapAtmosAbsS(ctx.view, circumferenceM);
       const localLight = this.#localLight;
-      lightAtInto(ring, safeAbsS, camUClamped, timeS, localLight);
-      const rawWarmth = computeAtmosWarmth(
-        ring.light.kind,
+      frameLightAtInto(ring, safeAbsS, camUClamped, timeS, localLight, this.#cylinderSources);
+      const fromSources = this.#cylinderSources && hasCylinderLightSources(ring);
+      const rawWarmth = frameAtmosWarmth(
+        ring,
+        safeAbsS,
+        timeS,
         localLight.sunVisible,
         localLight.sunDirLocal[2],
+        this.#cylinderSources,
       );
       const warmth = Number.isFinite(rawWarmth) ? Math.min(1, Math.max(0, rawWarmth)) : 0;
 
@@ -948,7 +962,13 @@ export class AtmospherePass implements RenderPass {
       let sunDy = 0;
       let sunDz = 1;
       let sunCosFloor = -1;
-      if (ring.light.kind === 'squares') {
+      if (fromSources) {
+        // The sources' light, from the axis side of the floor (frameAtmosSunCosFloor).
+        sunDx = localLight.sunDirLocal[0];
+        sunDy = localLight.sunDirLocal[1];
+        sunDz = localLight.sunDirLocal[2];
+        sunCosFloor = frameAtmosSunCosFloor(ring, this.#cylinderSources);
+      } else if (ring.light.kind === 'squares') {
         const sy = -u0OverR;
         const sz = rc;
         const len = Math.max(Math.hypot(sy, sz), 1e-5);
@@ -1027,7 +1047,7 @@ export class AtmospherePass implements RenderPass {
         return;
       }
 
-      lightUniforms(ring, timeS, this.#fallbackLight);
+      frameLightUniforms(ring, timeS, this.#fallbackLight, this.#cylinderSources);
       for (let i = 0; i < 16; i++) {
         const v = this.#fallbackLight[i] ?? 0;
         d[32 + i] = Number.isFinite(v) ? v : 0;

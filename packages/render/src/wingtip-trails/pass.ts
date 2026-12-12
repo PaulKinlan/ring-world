@@ -12,9 +12,11 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
@@ -112,6 +114,14 @@ export interface WingtipTrailsDebugOverride {
 }
 
 export class WingtipTrailsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'wingtip-trails';
   readonly order = WINGTIP_TRAILS_PASS_ORDER;
 
@@ -452,7 +462,14 @@ export class WingtipTrailsPass implements RenderPass {
     } else {
       const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
       const wrappedAbsS = wrapWingtipTrailsAbsS(ctx.view, ring.circumferenceM);
-      lightAtInto(ring, wrappedAbsS, ctx.view.u, safeViewTime, this.#lightSample);
+      frameLightAtInto(
+        ring,
+        wrappedAbsS,
+        ctx.view.u,
+        safeViewTime,
+        this.#lightSample,
+        this.#cylinderSources,
+      );
       const sz = clamp(this.#lightSample.sunDirLocal[2] ?? 0, -1, 1);
       sunElevRad = this.#sunElevOverride !== null ? this.#sunElevOverride : Math.asin(sz);
       sunVis =

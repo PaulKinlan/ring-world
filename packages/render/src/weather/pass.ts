@@ -17,6 +17,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL } from '../wgsl/index.ts';
 import {
   createWeatherVisualState,
@@ -81,6 +82,14 @@ export interface WeatherPassOptions {
 }
 
 export class WeatherPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'weather';
   readonly order = WEATHER_PASS_ORDER;
 
@@ -376,6 +385,7 @@ export class WeatherPass implements RenderPass {
       this.#sampleOverride,
       this.#debugOverride,
       this.#visual,
+      this.#cylinderSources,
       pitchRad,
       this.#coupledStorms ? 1 : 0,
     );

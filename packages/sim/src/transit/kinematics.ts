@@ -9,7 +9,13 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, dayFractionAt, dayLengthS, lightAtInto } from '@arcward/light';
+import {
+  createLightSample,
+  dayLengthS,
+  frameDayFractionAt,
+  frameLightAtInto,
+  hasCylinderLightSources,
+} from '@arcward/light';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import { wrapPos } from '../core/pos.ts';
 import { MIN_AXIS_CLEARANCE_M } from '../craft/tuning.ts';
@@ -383,6 +389,11 @@ function lightPeriodS(spec: RingSpec): number {
  * Evaluates live shadow-square / orbital / artificial flicker band phase and crossing
  * frequency at `(absS, u, timeS)` using `@arcward/light`, clamping visual pulse amplitude
  * to WCAG 2.3.1 limits (`<= 3 Hz`, or `<= 1.5 Hz` under reduced motion). Zero allocations.
+ *
+ * The light is the frame light (`frameLightAtInto`, `frameDayFractionAt`): with `cylinderSources`
+ * (`?flags=cylinder-light-sources`) a closed cylinder that lists light sources is sampled from
+ * its sources, so the brightness, band phase and crossing rate the transit-ride pass draws follow
+ * the same light as the frame; every other ring, and every ring with the flag off, reads its scheme.
  */
 export function sampleShadowFlickerInto(
   ring: RingSpec,
@@ -392,6 +403,7 @@ export function sampleShadowFlickerInto(
   speedS_Mps: number,
   speedU_Mps: number,
   reducedMotion: boolean,
+  cylinderSources: boolean,
   out: TransitFlickerSample,
 ): TransitFlickerSample {
   const target: TransitFlickerSample =
@@ -423,7 +435,9 @@ export function sampleShadowFlickerInto(
   let sunVisible = 1;
   let bandPhase = 0;
   let probeSpanM = Math.max(1000, Math.min(250_000, C / 512));
+  // Under a closed cylinder's own sources the scheme's shadow plates are not drawn, so their count sets neither the probe span nor the crossing cadence: the probes of the sources' light carry it.
   const platesCount =
+    !(cylinderSources && hasCylinderLightSources(ring)) &&
     ring.light.kind === 'squares' &&
     ring.light.plates &&
     Number.isFinite(ring.light.plates.count) &&
@@ -446,11 +460,25 @@ export function sampleShadowFlickerInto(
 
   let dSunDs = 0;
   try {
-    lightAtInto(ring, safeS, safeU, safeT, lightCenter);
+    frameLightAtInto(ring, safeS, safeU, safeT, lightCenter, cylinderSources);
     sunVisible = clampUnit(lightCenter.sunVisible);
-    bandPhase = clampUnit(dayFractionAt(ring, safeS, safeT)) % 1;
-    lightAtInto(ring, floorMod(safeS - probeSpanM, C), safeU, safeT, lightMinus);
-    lightAtInto(ring, floorMod(safeS + probeSpanM, C), safeU, safeT, lightPlus);
+    bandPhase = clampUnit(frameDayFractionAt(ring, safeS, safeT, cylinderSources)) % 1;
+    frameLightAtInto(
+      ring,
+      floorMod(safeS - probeSpanM, C),
+      safeU,
+      safeT,
+      lightMinus,
+      cylinderSources,
+    );
+    frameLightAtInto(
+      ring,
+      floorMod(safeS + probeSpanM, C),
+      safeU,
+      safeT,
+      lightPlus,
+      cylinderSources,
+    );
     dSunDs =
       Math.abs(clampUnit(lightPlus.sunVisible) - clampUnit(lightMinus.sunVisible)) /
       (2 * probeSpanM);
