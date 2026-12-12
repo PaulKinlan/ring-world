@@ -78,12 +78,94 @@ function snapOffOptionBWindow(spec: Readonly<RingSpec>, pos: Readonly<RingPos>):
   return posFromAbsS(spec, safeAbsS, pos.u, pos.h);
 }
 
-function buildLaunchUrl(ringKey: string, genId: string, ends: RingEnds, bands: number): string {
+const CYLINDER_KEY_PRESETS: Readonly<Record<string, RingOverrides>> = {
+  'closed-cylinder': cylinderPresets.closedCylinder,
+  'island-three': cylinderPresets.islandThree,
+  islandthree: cylinderPresets.islandThree,
+  'banded-cylinder': cylinderPresets.bandedCylinder,
+  'island-three-banded': cylinderPresets.islandThreeBanded,
+  'islandthree-banded': cylinderPresets.islandThreeBanded,
+  'deep-cylinder': cylinderPresets.deepCylinder,
+  rama: cylinderPresets.rama,
+  topopolis: cylinderPresets.topopolis,
+  'heavens-river': cylinderPresets.heavensRiver,
+  heavensriver: cylinderPresets.heavensRiver,
+};
+
+function resolveCylinderPresetOverridesForKey(rawKey: string): RingOverrides | undefined {
+  const key = rawKey.trim().toLowerCase();
+  if (Object.hasOwn(CYLINDER_KEY_PRESETS, key)) return CYLINDER_KEY_PRESETS[key];
+  return undefined;
+}
+
+function resolveCylinderPresetIdForSpec(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'radiusM' | 'widthM' | 'generator'>,
+  bandsOverride?: number,
+): string {
+  const bands =
+    bandsOverride !== undefined && Number.isFinite(bandsOverride)
+      ? Math.floor(bandsOverride)
+      : typeof spec.bands === 'number' && Number.isFinite(spec.bands)
+        ? Math.floor(spec.bands)
+        : DEFAULT_RING_BANDS;
+  const genLower = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (
+    spec.radiusM >= 50_000 ||
+    spec.widthM >= 200_000 ||
+    (genLower === 'topopolis-v1' && spec.radiusM >= 6_000)
+  ) {
+    return 'topopolis';
+  }
+  if (spec.radiusM >= 6_000 || spec.widthM >= 45_000) {
+    return 'deep-cylinder';
+  }
+  if (bands >= 2 || genLower === 'oneill-banded-v1') {
+    return 'banded-cylinder';
+  }
+  return 'closed-cylinder';
+}
+
+function buildCylinderOverridesForWebMcp(
+  keyPreset: RingOverrides | undefined,
+  matchingActiveSpec: Readonly<RingSpec> | undefined,
+  generatorId: WorldGeneratorId,
+  bands: number,
+): RingOverrides {
+  const base: RingOverrides =
+    matchingActiveSpec?.ends === 'caps'
+      ? {
+          ringClass: matchingActiveSpec.ringClass,
+          radiusM: matchingActiveSpec.radiusM,
+          widthM: matchingActiveSpec.widthM,
+          gravityG: matchingActiveSpec.gravityG,
+          light: matchingActiveSpec.light.kind,
+          oceanFraction: matchingActiveSpec.oceanFraction,
+        }
+      : keyPreset?.ends === 'caps'
+        ? keyPreset
+        : generatorId === 'topopolis-v1'
+          ? cylinderPresets.topopolis
+          : cylinderPresets.closedCylinder;
+  return {
+    ...base,
+    ends: 'caps',
+    bands,
+    generator: generatorId,
+  };
+}
+
+function buildLaunchUrl(
+  ringKey: string,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'radiusM' | 'widthM' | 'generator'>,
+  bands: number,
+): string {
+  const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
+  const genId = spec.generator ?? DEFAULT_WORLD_GENERATOR;
   const flags = ['living-explore', ...(ends === 'caps' ? ['oneill-cylinder'] : [])];
   const params = new URLSearchParams();
   if (ends === 'caps') {
     params.set('ends', 'caps');
-    params.set('cylinder', bands >= 2 ? 'island-three-banded' : 'island-three');
+    params.set('cylinder', resolveCylinderPresetIdForSpec(spec, bands));
     if (bands >= 2) params.set('bands', String(bands));
   }
   if (genId !== DEFAULT_WORLD_GENERATOR) params.set('gen', genId);
@@ -119,6 +201,24 @@ export function compareWebMcpGenerators(
   const requestedBands =
     input.bands !== undefined ? Math.max(1, Math.min(12, Math.floor(input.bands))) : null;
 
+  const explicitRingKey = input.ringKey?.trim() || undefined;
+  const isSingleTopopolis =
+    input.generators?.length === 1 && input.generators[0]?.trim() === 'topopolis-v1';
+  const fallbackRing =
+    activeRingKey?.trim() ||
+    (isSingleTopopolis
+      ? 'topopolis'
+      : requestedEnds === 'caps' || activeSpec?.ends === 'caps'
+        ? 'island-three-banded'
+        : 'amber-hollow');
+  const ringKey = explicitRingKey ?? fallbackRing;
+  const keyPreset = resolveCylinderPresetOverridesForKey(ringKey);
+  const matchingActiveSpec =
+    activeSpec &&
+    (!explicitRingKey || explicitRingKey.toLowerCase() === activeRingKey?.trim().toLowerCase())
+      ? activeSpec
+      : undefined;
+
   let targetIds: string[];
   if (input.generators !== undefined) {
     if (input.generators.length === 0 || input.generators.length > WEBMCP_MAX_COMPARE_GENERATORS) {
@@ -143,7 +243,8 @@ export function compareWebMcpGenerators(
       }
     }
   } else {
-    const defaultEnds = requestedEnds ?? activeSpec?.ends ?? DEFAULT_RING_ENDS;
+    const defaultEnds =
+      requestedEnds ?? matchingActiveSpec?.ends ?? keyPreset?.ends ?? DEFAULT_RING_ENDS;
     const preferred = defaultEnds === 'caps' ? DEFAULT_CAPS_IDS : DEFAULT_RIM_IDS;
     const picked = preferred.filter((id) => byId.has(id));
     targetIds =
@@ -155,23 +256,17 @@ export function compareWebMcpGenerators(
             .map((g) => g.id);
   }
 
-  const fallbackRing =
-    activeRingKey?.trim() ||
-    (requestedEnds === 'caps' || activeSpec?.ends === 'caps'
-      ? 'island-three-banded'
-      : 'amber-hollow');
-  const ringKey = input.ringKey?.trim() || fallbackRing;
-
   const comparisons: WebMcpCompareGeneratorsItem[] = [];
 
   for (const genId of targetIds) {
     const entry = byId.get(genId);
     if (!entry) continue;
 
+    const presetEnds = matchingActiveSpec?.ends ?? keyPreset?.ends;
     const effectiveEnds: RingEnds =
       requestedEnds ??
-      (activeSpec?.ends && entry.supportsEnds.includes(activeSpec.ends)
-        ? activeSpec.ends
+      (presetEnds && entry.supportsEnds.includes(presetEnds)
+        ? presetEnds
         : (entry.supportsEnds[0] ?? DEFAULT_RING_ENDS));
 
     if (!entry.supportsEnds.includes(effectiveEnds)) {
@@ -182,23 +277,25 @@ export function compareWebMcpGenerators(
     }
 
     const isBandedGen = entry.id.includes('banded') || /band|window/i.test(entry.summary);
-    const activeBands =
-      activeSpec?.ends === 'caps' && (activeSpec.bands ?? 1) >= 2
-        ? Math.floor(activeSpec.bands as number)
-        : undefined;
+    const presetBands =
+      matchingActiveSpec?.ends === 'caps' && (matchingActiveSpec.bands ?? 1) >= 2
+        ? Math.floor(matchingActiveSpec.bands as number)
+        : !matchingActiveSpec && keyPreset?.ends === 'caps' && (keyPreset.bands ?? 1) >= 2
+          ? Math.floor(keyPreset.bands as number)
+          : undefined;
     const bands =
       effectiveEnds === 'caps'
-        ? (requestedBands ?? activeBands ?? (isBandedGen ? 6 : DEFAULT_RING_BANDS))
+        ? (requestedBands ?? presetBands ?? (isBandedGen ? 6 : DEFAULT_RING_BANDS))
         : DEFAULT_RING_BANDS;
 
     const overrides: RingOverrides =
       effectiveEnds === 'caps'
-        ? {
-            ...cylinderPresets.islandThree,
-            ends: 'caps',
+        ? buildCylinderOverridesForWebMcp(
+            keyPreset,
+            matchingActiveSpec,
+            entry.id as WorldGeneratorId,
             bands,
-            generator: entry.id as WorldGeneratorId,
-          }
+          )
         : {
             ends: 'rim',
             bands: DEFAULT_RING_BANDS,
@@ -277,7 +374,7 @@ export function compareWebMcpGenerators(
       safePos,
       stripStatus: finalStrip.stripStatus,
       optionBSafe: finalStrip.stripStatus !== 'window',
-      launchUrl: buildLaunchUrl(ringKey, entry.id, effectiveEnds, bands),
+      launchUrl: buildLaunchUrl(ringKey, spec, bands),
     });
   }
 

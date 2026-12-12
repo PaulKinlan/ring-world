@@ -16,8 +16,9 @@ import {
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
+  type WorldGeneratorId,
 } from '@arcward/core';
-import { cylinderPresets, ringKey as ringKeyForSpec, ringSpecFromName } from '@arcward/ringspec';
+import { ringKey as ringKeyForSpec, ringSpecFromName } from '@arcward/ringspec';
 import {
   type NearestRimPortOut,
   nearestRimPortInto,
@@ -41,7 +42,11 @@ import {
 } from './habitat.ts';
 import { aliasRingKey, isCuratedRingKey } from './id-alias.ts';
 import { queryWorldActivityInternal, resolveOptionBSafePos } from './world-activity.ts';
-import { resolveRingRuntime } from './world-session.ts';
+import {
+  buildCylinderOverridesFromRuntime,
+  resolveCylinderPresetIdForSpec,
+  resolveRingRuntime,
+} from './world-session.ts';
 
 const LAUNCH_BASE_URL = 'https://arcward.app';
 const CYLINDER_MAX_ALT_FRAC = 0.85;
@@ -243,7 +248,6 @@ function resolveEffectiveSpec(
         : (baseSpec.ends ?? DEFAULT_RING_ENDS);
   const effectiveBands = bandsInput !== undefined ? bandsInput : resolveHabitatBands(baseSpec);
 
-  const overrides: RingOverrides = {};
   if (effectiveEnds === 'caps') {
     // Normalize odd Option B band counts (e.g. 3 -> 6 = 3L + 3W) before ringSpecFromName
     // so odd pair counts never collapse to floor/even-4.
@@ -254,17 +258,18 @@ function resolveEffectiveSpec(
     if (baseSpec.ends === 'caps' && resolveHabitatBands(baseSpec) === normalizedBands) {
       return baseSpec;
     }
-    const presetBase =
-      normalizedBands >= 2 ? cylinderPresets.islandThreeBanded : cylinderPresets.islandThree;
-    Object.assign(overrides, presetBase);
-    overrides.ends = 'caps';
-    overrides.bands = normalizedBands;
-  } else {
-    if (baseSpec.ends !== 'caps') return baseSpec;
-    overrides.ends = 'rim';
-    overrides.bands = 1;
+    const generatorId = (baseSpec.generator ??
+      (normalizedBands >= 2 ? 'oneill-banded-v1' : 'oneill-habitat-v1')) as WorldGeneratorId;
+    const overrides = buildCylinderOverridesFromRuntime(baseRuntime, generatorId, normalizedBands);
+    return ringSpecFromName(ringKey, overrides).spec;
   }
-  if (baseSpec.generator) overrides.generator = baseSpec.generator;
+
+  if (baseSpec.ends !== 'caps') return baseSpec;
+  const overrides: RingOverrides = {
+    ends: 'rim',
+    bands: 1,
+    ...(baseSpec.generator ? { generator: baseSpec.generator } : {}),
+  };
 
   return ringSpecFromName(ringKey, overrides).spec;
 }
@@ -299,7 +304,10 @@ function buildOrbitalShareUrl(
   const params = new URLSearchParams();
   if (spec.ends === 'caps') {
     params.set('ends', 'caps');
-    params.set('cylinder', bandPairs > 0 ? 'island-three-banded' : 'island-three');
+    params.set(
+      'cylinder',
+      resolveCylinderPresetIdForSpec(spec, bandPairs > 0 ? (spec.bands ?? 6) : 1),
+    );
     if (bandPairs > 0) params.set('bands', String(spec.bands ?? 6));
   }
   const genId = spec.generator ?? DEFAULT_WORLD_GENERATOR;
@@ -653,7 +661,7 @@ export function buildWorldTransitAndCaves(ringKey: string): WorldTransitAndCaves
   const params = new URLSearchParams();
   if (ends === 'caps') {
     params.set('ends', 'caps');
-    params.set('cylinder', bandPairs > 0 ? 'island-three-banded' : 'island-three');
+    params.set('cylinder', resolveCylinderPresetIdForSpec(spec, bandPairs > 0 ? bands : 1));
     if (bandPairs > 0) params.set('bands', String(bands));
   }
   const genId = spec.generator ?? DEFAULT_WORLD_GENERATOR;
