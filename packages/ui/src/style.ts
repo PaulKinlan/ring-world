@@ -77,14 +77,23 @@ export const UI_CSS = `
   }
   /* Walk / Fly / Craft can grow tall in Fly with Craft and Autopilot open. When the column is
      full it gives way together with the tool panels and scrolls inside itself (it has
-     overflow-y: auto) instead of pushing into the bottom right corner. */
+     overflow-y: auto) instead of pushing into the bottom right corner or crushing the
+     Performance HUD's quality buttons out of view (#5225). */
   .aw-ui .aw-top-right > .aw-p-mode {
     flex: 0 1 auto;
     min-height: 52px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
   }
-  /* The dev-only Performance HUD gives way first. */
+  .aw-ui .aw-top-right > .aw-p-mode:has(.aw-fly-tools:not([hidden])) {
+    flex: 0 8 auto;
+    min-height: 92px;
+  }
+  /* The dev-only Performance HUD yields before Building / Digging, while preserving room for
+     Copy JSON and High / Low quality buttons when tall Fly controls share the rail. */
   .aw-ui .aw-top-right > .aw-p-perf-hud {
-    flex: 0 1000 auto;
+    flex: 0 2 auto;
     min-height: 0;
   }
 }
@@ -443,6 +452,7 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   --aw-rh-iv2: 0px;
   --aw-rh-privacy: 0px;
   --aw-rh-presence: 0px;
+  --aw-rh-narrow-bl: 0px;
   --aw-lh-ring: 0px;
   --aw-lh-tour: 0px;
   --aw-lh-orrery: 0px;
@@ -454,6 +464,9 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
 .aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 46px; }
 .aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 48px; }
 .aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden])) { --aw-rh-mode: 60px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-fly-tools:not([hidden])) { --aw-rh-mode: 210px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-bare-craft-bar:not([hidden])) { --aw-rh-mode: 120px; }
+.aw-ui:has(.aw-top-right > .aw-p-mode:not([hidden]) .aw-fly-tools:not([hidden])):has(.aw-bare-craft-bar:not([hidden])) { --aw-rh-mode: 270px; }
 .aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden])) { --aw-rh-saved: 155px; }
 .aw-ui:has(.aw-p-share:not([hidden]) .aw-bm-drawer:not([hidden]) .aw-bm-item ~ .aw-bm-item) { --aw-rh-saved: 230px; }
 .aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
@@ -585,42 +598,43 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
     min-height: max(24px, 1.85em);
     padding: 0.2em 0.62em;
   }
-  /* When the right-side Tools dock is active on desktop, these five modal launchers live inside
-     Tools (/) and their hotkeys (Z, Shift+L, Shift+G, Shift+U) instead of stacking collapsed
-     pills in the left HUD column (#5006). Standalone tests without tool-dock, ?flags=no-ui-tool-dock,
-     phone menu sheets, active transit rides, and open <dialog open> modals stay unaffected. */
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):not(
-      :has(dialog[open])
-    ),
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > .aw-p-transit-ride:not(:has(dialog[open], .aw-transit-ride-card:not([hidden]))) {
-    display: none;
-  }
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):has(
-      dialog[open]
-    ),
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > .aw-p-transit-ride:has(dialog[open]):not(:has(.aw-transit-ride-card:not([hidden]))) {
-    display: contents;
-  }
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > :is(
-      .aw-p-a11y-settings,
-      .aw-p-gear,
-      .aw-p-script-decoder,
-      .aw-p-transit-ride,
-      .aw-p-universe-chart
-    )
-    > :is(.aw-a11y-open, .aw-gear-open, .aw-decoder-open, .aw-transit-open, .aw-uchart-open) {
-    display: none;
-  }
+}
+/* When the Tools dock is active (without a phone .aw-menu-btn), these five modal launchers live
+   inside Tools (/) and their hotkeys (Z, Shift+L, Shift+G, Shift+U) instead of stacking collapsed
+   pills in the bottom-left HUD column across both desktop and <=640px windows (#5006, #5225).
+   Standalone tests without tool-dock, ?flags=no-ui-tool-dock, phone menu sheets, active transit
+   rides, and open <dialog open> modals stay unaffected. */
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):not(
+    :has(dialog[open])
+  ),
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > .aw-p-transit-ride:not(:has(dialog[open], .aw-transit-ride-card:not([hidden]))) {
+  display: none;
+}
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):has(
+    dialog[open]
+  ),
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > .aw-p-transit-ride:has(dialog[open]):not(:has(.aw-transit-ride-card:not([hidden]))) {
+  display: contents;
+}
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > :is(
+    .aw-p-a11y-settings,
+    .aw-p-gear,
+    .aw-p-script-decoder,
+    .aw-p-transit-ride,
+    .aw-p-universe-chart
+  )
+  > :is(.aw-a11y-open, .aw-gear-open, .aw-decoder-open, .aw-transit-open, .aw-uchart-open) {
+  display: none;
 }
 @media (min-width: 641px) and (max-height: 800px) {
   /* On shorter desktop windows (1280x720, #4980), tighten left-column card rhythm and
@@ -720,11 +734,11 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
 }
 .aw-panel.aw-p-perf-hud {
   max-height: max(
-    44px,
+    92px,
     calc(
       100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) - var(--aw-rh-mode) -
         var(--aw-rh-saved) - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) -
-        var(--aw-rh-privacy) - var(--aw-rh-presence)
+        var(--aw-rh-privacy) - var(--aw-rh-presence) - var(--aw-rh-narrow-bl)
     )
   );
   overflow-y: auto;
@@ -995,6 +1009,10 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
     overflow: hidden;
   }
   .aw-ui .aw-hud { width: 100%; }
+  /* Narrow grid moves bottom-left below bottom-right, trimming perf-hud's vertical budget (#5225). */
+  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-bottom-left > :not([hidden]):not(:empty)) {
+    --aw-rh-narrow-bl: 120px;
+  }
   .aw-ui .aw-errors { width: 100%; }
 }
 
