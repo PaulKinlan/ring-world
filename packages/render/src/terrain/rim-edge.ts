@@ -22,10 +22,10 @@ export const RIM_EDGE_S_SEGS = 192;
 export const RIM_EDGE_PROFILE_VERTS = 9;
 /** Stride in float32 lanes per rim-edge vertex (`posInfo: vec4 + profInfo: vec4`). */
 export const RIM_EDGE_VERTEX_STRIDE_FLOATS = 8;
-export const RIM_EDGE_VERTEX_STRIDE_BYTES = RIM_EDGE_VERTEX_STRIDE_FLOATS * 4;
+const RIM_EDGE_VERTEX_STRIDE_BYTES = RIM_EDGE_VERTEX_STRIDE_FLOATS * 4;
 /** Uniform buffer size per rim side (4 x vec4<f32> = 64 bytes). */
 export const RIM_EDGE_UNIFORM_FLOATS = 16;
-export const RIM_EDGE_UNIFORM_BYTES = RIM_EDGE_UNIFORM_FLOATS * 4;
+const RIM_EDGE_UNIFORM_BYTES = RIM_EDGE_UNIFORM_FLOATS * 4;
 /** Maximum camera distance (m) from a rim edge at which the 3D outer fascia is drawn. */
 export const RIM_EDGE_MAX_VIS_DIST_M = 280_000;
 /** Periodic detail lattice (m) matching terrain.wgsl's 4096 m detail anchor. */
@@ -34,7 +34,7 @@ const RIM_DETAIL_PERIOD_M = 4096;
 /** Complete WGSL source for the 3D megastructure rim-edge fascia pipelines. */
 export const RIM_EDGE_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${rimEdgeBodyWgsl}`;
 
-export interface RimEdgeDimensions {
+interface RimEdgeDimensions {
   /** Vertical depth (m) of the megastructure foundation slab below datum `h = 0`. */
   readonly slabDepthM: number;
   /** Horizontal outward thickness (m) of the parapet coping & outer armored fascia. */
@@ -106,7 +106,7 @@ const RIM_PROFILE: readonly ProfilePoint[] = [
   { uFactor: 1.0, hFactor: -1.0, nU: 0.0, nH: -1.0, vCoord: 1.0, isUnderside: 1 },
 ];
 
-export interface RimEdgeMeshData {
+interface RimEdgeMeshData {
   readonly vertices: Float32Array;
   readonly northIndices: Uint16Array;
   readonly southIndices: Uint16Array;
