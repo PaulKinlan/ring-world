@@ -629,7 +629,9 @@ async function laptopPage(search: string) {
   const phone = document.querySelector('#arcward-ui .aw-phone') !== null;
   const startStep = document.querySelector('.aw-mobile-start') !== null;
   // Verify `audio-captions` keeps identical laptop CSS anchoring regardless of async cue arrival (#5386).
-  const captionsEl = document.querySelector<HTMLElement>('#arcward-ui [data-panel="audio-captions"]');
+  const captionsEl = document.querySelector<HTMLElement>(
+    '#arcward-ui [data-panel="audio-captions"]',
+  );
   const captionsStyle = captionsEl ? getComputedStyle(captionsEl) : null;
   const audioCaptionsAnchor = captionsStyle
     ? `${captionsStyle.position}:${captionsStyle.bottom}`
