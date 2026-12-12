@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ringOmegaRadS } from './physics.ts';
 import {
@@ -376,5 +376,24 @@ describe('sim/craft WAT/WASM kernel (Node)', () => {
     expect(
       runCraftStepWasm(ship, aux, { ...small, circumferenceM: Number.MIN_VALUE }, ctrl, DT, 1),
     ).toBe(false);
+  });
+
+  it("threads craftAxisClearanceM(ring) on closed O'Neill cylinders across batch WASM and TS (#5287)", () => {
+    const cyl = ringSpecFromName('craft-wasm-oneill-cyl', cylinderPresets.closedCylinder).spec;
+    expect(cyl.radiusM).toBeLessThan(4_000);
+    const C = cyl.circumferenceM;
+
+    const wasmShip = createCraftState({ ts0: 1, s: 12, u: 0, h: 2_600 }, C, 'ship');
+    const tsShip = createCraftState({ ts0: 1, s: 12, u: 0, h: 2_600 }, C, 'ship');
+    wasmShip.velS = 240;
+    tsShip.velS = 240;
+
+    const climbCtrl = controls({ forward: 1, ascend: true, boost: true, pitch: 0.7 });
+    stepCraftTrajectory(wasmShip, cyl, climbCtrl, DT, 24);
+    stepCraftTrajectoryTs(tsShip, cyl, climbCtrl, DT, 24);
+
+    // Must climb cleanly above R - 1,000 (~2,259.5 m) up to the O'Neill 0.85 * R..R - 97.8 m zone.
+    expect(wasmShip.pos.h).toBeGreaterThan(cyl.radiusM - MIN_AXIS_CLEARANCE_M + 200);
+    assertCraftClose(wasmShip, tsShip, 'oneill-cyl-batch-climb', 1e-8);
   });
 });

@@ -1,7 +1,8 @@
 // Pure CPU fast-skip gates, conservative horizon-sun frustum check, left-handed Arcward camera basis,
 // and uniform packing for `?flags=green-flash`.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
   GREEN_FLASH_MAX_HDR,
@@ -166,6 +167,7 @@ export function packGreenFlashInto(
   override: GreenFlashDebugOverride | null,
   scratch: GreenFlashScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): GreenFlashPackResult {
   if (!ring || typeof ring !== 'object') {
     return setGreenFlashResult(scratch, false, 'uninitialized', 0, 0, 0);
@@ -203,7 +205,7 @@ export function packGreenFlashInto(
 
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const camAbsS = wrapGreenFlashAbsS(view, ring.circumferenceM);
-  lightAtInto(ring, camAbsS, view.u, safeTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, safeTimeS, scratch.light, cylinderSources);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);

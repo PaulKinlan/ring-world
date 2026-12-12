@@ -1,5 +1,6 @@
 import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import type {
   PrecipKind,
   WeatherDebugOverride,
@@ -193,6 +194,7 @@ export function evaluateWeatherVisualInto(
   sample: WeatherRenderSample | null,
   override: WeatherDebugOverride | null,
   out: WeatherVisualState,
+  cylinderSources: boolean,
   pitchRad = 0,
   coupledDefault = 0,
 ): WeatherVisualState {
@@ -278,7 +280,7 @@ export function evaluateWeatherVisualInto(
   } else if (cloudAltAtten > 1e-4) {
     // Lightweight Layer-6 analytical storm cell approximation aligned with light irradiance when
     // no external `@arcward/worldgen` weather bridge pushed a sample yet.
-    const light = lightAtInto(ring, safeS, safeU, safeTime, lightScratch);
+    const light = frameLightAtInto(ring, safeS, safeU, safeTime, lightScratch, cylinderSources);
     const circ = Math.max(1, ring.circumferenceM);
     const halfW = Math.max(1, ring.widthM * 0.5);
     const sWrapped = floorMod(safeS - 14 * safeTime, circ);

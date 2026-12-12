@@ -1,6 +1,7 @@
 // Pure CPU fast-skip gates, left-handed Arcward camera basis, orthonormal ecliptic basis, and uniform packing.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
   ZODIACAL_BAND_MAX_HDR,
@@ -149,6 +150,7 @@ export function packZodiacalBandInto(
   override: ZodiacalBandDebugOverride | null,
   scratch: ZodiacalBandScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): ZodiacalBandPackResult {
   if (!ring || typeof ring !== 'object') {
     return writeZodiacalResult(scratch, false, 'uninitialized', 0, 0, 0);
@@ -181,7 +183,7 @@ export function packZodiacalBandInto(
   }
 
   const camAbsS = wrapZodiacalBandAbsS(view, ring.circumferenceM);
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, timeS, scratch.light, cylinderSources);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 1);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 0);

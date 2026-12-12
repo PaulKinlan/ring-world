@@ -12,11 +12,13 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import type { TerrainTileSource } from '../terrain/pass.ts';
 import { CascadeShadowPart } from './cascade-part.ts';
 import { HeightfieldPart } from './heightfield.ts';
 import type { ShadowPart } from './part.ts';
 import { ShadowResources } from './resources.ts';
+import { frameStarAt, type Star } from './star.ts';
 import { TerrainTileSourceAdapter } from './terrain-source.ts';
 
 export const flag = 'render-shadows';
@@ -46,10 +48,30 @@ export class ShadowsPass implements RenderPass {
   #initToken = 0;
   #destroyed = false;
 
-  constructor(heightfield = new HeightfieldPart(), cascades = new CascadeShadowPart()) {
-    this.heightfield = heightfield;
-    this.cascades = cascades;
-    this.#parts = [heightfield, cascades];
+  /** True under `?flags=cylinder-light-sources` (set by `setRenderFlags`); read by the default parts' star. */
+  #cylinderSources = false;
+  /**
+   * The star the default parts cast from: the frame light (`frameStarAt`), the same selection the
+   * renderer's `lightFill` makes, so shadows line up with `frame.sunDir` on a source-lit cylinder.
+   */
+  readonly #frameStar = (ctx: FrameContext, out: Star): Star =>
+    frameStarAt(ctx, out, this.#cylinderSources);
+
+  /** Parts passed in keep the star source they were built with; the defaults read `#frameStar`. */
+  constructor(heightfield?: HeightfieldPart, cascades?: CascadeShadowPart) {
+    this.heightfield = heightfield ?? new HeightfieldPart(this.#frameStar);
+    this.cascades = cascades ?? new CascadeShadowPart({ star: this.#frameStar });
+    this.#parts = [this.heightfield, this.cascades];
+  }
+
+  /** Renderer hook: the frame light comes from a closed cylinder's sources under the flag. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
+  /** True when the default parts cast from a closed cylinder's own sources (the flag is on). */
+  get cylinderLightSources(): boolean {
+    return this.#cylinderSources;
   }
 
   /** What lit passes bind to call `shadowAt`. Null before `init`. */

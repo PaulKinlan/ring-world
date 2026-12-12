@@ -3,8 +3,9 @@
 // generator via injectable `AlpineHeightSampler`, strictly excludes O'Neill Option B window
 // strips (`bands >= 2`), and fast-skips airless, wrecked, warm lowlands/oceans, or inactive states.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { BoundedCellCache } from '../frame/cell-cache.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -514,6 +515,7 @@ export function packAlpineSpindriftInto(
     cacheHit: boolean;
     snowlineM: number;
   },
+  cylinderSources: boolean,
 ): AlpineSpindriftPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -614,7 +616,7 @@ export function packAlpineSpindriftInto(
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
     skyLight = clamp(override.skyLight ?? 0.85, 0.08, 1);
   } else {
-    lightAtInto(ring as RingSpec, camS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring as RingSpec, camS, camU, safeTime, scratch.light, cylinderSources);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];

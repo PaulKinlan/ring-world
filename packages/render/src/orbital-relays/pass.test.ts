@@ -100,6 +100,7 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
       null,
       scratch,
       out,
+      false,
       res,
     );
     expect(rActive).toBe(res);
@@ -117,6 +118,7 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
         null,
         scratch,
         out,
+        false,
         res,
       ).reason,
     ).toBe('wrecked');
@@ -132,6 +134,7 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
         null,
         scratch,
         out,
+        false,
         res,
       ).reason,
     ).toBe('underground');
@@ -147,12 +150,13 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
         { enabled: false },
         scratch,
         out,
+        false,
         res,
       ).reason,
     ).toBe('disabled');
 
     expect(
-      packOrbitalRelaysInto(makeOpenRing(), view, 50, 0, 720, false, null, scratch, out, res)
+      packOrbitalRelaysInto(makeOpenRing(), view, 50, 0, 720, false, null, scratch, out, false, res)
         .reason,
     ).toBe('zero-viewport');
   });
@@ -164,8 +168,8 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
     const outB = new Float32Array(ORBITAL_RELAYS_UNIFORM_FLOATS);
     const view = { ...emptyViewState(), h: 10, yaw: 0, pitch: 0.45, fovRad: 1.0 };
 
-    packOrbitalRelaysInto(optB, view, 12, 1280, 720, true, null, scratch, outA);
-    packOrbitalRelaysInto(optB, view, 888, 1280, 720, true, null, scratch, outB);
+    packOrbitalRelaysInto(optB, view, 12, 1280, 720, true, null, scratch, outA, false);
+    packOrbitalRelaysInto(optB, view, 888, 1280, 720, true, null, scratch, outB, false);
     expect(outA[13]).toBe(0);
     expect(outA[19]).toBe(1);
     expect(outA[11]).toBe(1);
@@ -174,7 +178,18 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
     // Interior surface view -> Option B bandPairs = 3.
     expect(outA[22]).toBe(3);
     // Exterior orbital view (`h > 0.65 * R`) -> unmasked (`0`).
-    packOrbitalRelaysInto(optB, { ...view, h: 2_600 }, 12, 1280, 720, false, null, scratch, outB);
+    packOrbitalRelaysInto(
+      optB,
+      { ...view, h: 2_600 },
+      12,
+      1280,
+      720,
+      false,
+      null,
+      scratch,
+      outB,
+      false,
+    );
     expect(outB[22]).toBe(0);
 
     expect(orbitalRelaysWindowMask(0, 1, 0, 0, 0.99, 5, 0.25, 3)).toBe(0);
@@ -336,7 +351,7 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
     const view = { ...emptyViewState(), h: 80, yaw: 0, pitch: 0.45, fovRad: 1.0 };
 
     const m = await measureBudget(() => {
-      packOrbitalRelaysInto(ring, view, 42, 1920, 1080, false, null, scratch, out, res);
+      packOrbitalRelaysInto(ring, view, 42, 1920, 1080, false, null, scratch, out, false, res);
     });
     console.info(`packOrbitalRelaysInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
     expect(m.normalisedMs).toBeLessThan(0.5);

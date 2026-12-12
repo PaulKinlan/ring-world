@@ -233,7 +233,18 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
     const nightOvr = { sunElevRad: -0.25, sunVisible: 0 };
 
     expect(
-      packArchEarthshineInto(cylinderRing(), view, 0, 1920, 1080, false, nightOvr, scratch, out),
+      packArchEarthshineInto(
+        cylinderRing(),
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        nightOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
     expect(
@@ -247,6 +258,7 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
         nightOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
@@ -261,6 +273,7 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
         nightOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -282,6 +295,7 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
         nightOvr,
         scratch,
         out,
+        false,
       ).active,
     ).toBe(true);
 
@@ -297,11 +311,23 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
         { sunElevRad: 0.35, sunVisible: 1.0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'daylight' });
 
     expect(
-      packArchEarthshineInto(openNightRing(), view, 0, 0, 1080, false, nightOvr, scratch, out),
+      packArchEarthshineInto(
+        openNightRing(),
+        view,
+        0,
+        0,
+        1080,
+        false,
+        nightOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'zero-viewport' });
 
     expect(
@@ -315,6 +341,7 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
         { sunElevRad: -0.25, sunVisible: 0, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -334,6 +361,7 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
       { sunElevRad: 0.45, sunVisible: 0.0, oppArchIllum: 1.0 },
       scratch,
       out,
+      false,
     );
     expect(eclipsed.active).toBe(true);
     expect(eclipsed.reason).toBe('active');
@@ -358,6 +386,7 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
       { sunElevRad: -0.25, sunVisible: 0, oppArchIllum: 1.0 },
       scratch,
       out,
+      false,
     );
     const dense = packArchEarthshineInto(
       openNightRing({ atmosphere: { ...debugRing().atmosphere, density: 1.2 } }),
@@ -369,6 +398,7 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
       { sunElevRad: -0.25, sunVisible: 0, oppArchIllum: 1.0 },
       scratch,
       out,
+      false,
     );
     expect(thin.active).toBe(true);
     expect(dense.active).toBe(true);
@@ -516,6 +546,7 @@ describe('ArchEarthshinePass (Node unit & contract tests)', () => {
           override,
           scratch,
           out,
+          false,
         );
       }
     });

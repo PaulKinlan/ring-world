@@ -3,6 +3,7 @@
 // CPU and shader agreement across all schemes.
 
 import { artificialLightWgsl } from '../artificial/artificial-wgsl.ts';
+import { cylinderSourcesWgsl } from './cylinder-sources-wgsl.ts';
 
 export const lightWgsl: string = /* wgsl */ `
 const LIGHT_TWO_PI: f32 = 6.283185307179586;
@@ -15,6 +16,7 @@ struct LightSampleWgsl {
 };
 
 ${artificialLightWgsl}
+${cylinderSourcesWgsl}
 
 fn lightPlateEdgeAngle(phi: f32, pOverR: f32) -> f32 {
   if (phi >= LIGHT_HALF_PI) {
@@ -97,6 +99,14 @@ fn lightSampleAtVec4x4(
     let tw = smoothstep(twilightLo, twilightHi, sz);
     let skyLight = nightFloor + (1.0 - nightFloor) * tw;
     return LightSampleWgsl(vec3<f32>(sx, sy, sz), sunVisible, skyLight);
+  }
+
+  // A closed cylinder's own sources (kind == 3, cylinderSourcesUniforms): rows 1 to 3 are the
+  // window, lamp and clock rows. The nearest landing patch gives the strip loop's value at
+  // constant cost. Needs all four rows, so only this 4-row entry point reads it.
+  if (kind > 2.5) {
+    let c = cylSourcesLight(l1, l2, l3, sNorm, true);
+    return LightSampleWgsl(c.sunDirLocal, c.sunVisible, c.skyLight);
   }
 
   // Scheme C: artificial light (kind == 2, axis-line and track-sun)

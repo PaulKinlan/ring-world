@@ -344,6 +344,7 @@ describe('lunar-moonbow pass & model', () => {
       nightOverride,
       scratchCheck,
       uCheckA,
+      false,
     );
     packLunarMoonbowInto(
       ring,
@@ -356,6 +357,7 @@ describe('lunar-moonbow pass & model', () => {
       nightOverride,
       scratchCheck,
       uCheckB,
+      false,
     );
     expect(new Uint8Array(uCheckA.buffer)).toEqual(new Uint8Array(uCheckB.buffer));
 
@@ -450,6 +452,7 @@ describe('lunar-moonbow pass & model', () => {
           override,
           scratch,
           uniforms,
+          false,
         );
       }
     });

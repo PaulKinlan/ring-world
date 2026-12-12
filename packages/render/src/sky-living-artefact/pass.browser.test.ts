@@ -104,7 +104,7 @@ describe('SkyLivingArtefactPass (WebGPU, #180)', () => {
     let targetYaw = 0;
     let targetPitch = 0.6;
     const sampleTimeS = 3.5;
-    evaluateSignalsInto(wreckedSq, 0, 0, 0, 20, sampleTimeS, pools);
+    evaluateSignalsInto(wreckedSq, 0, 0, 0, 20, sampleTimeS, pools, false);
     const beacon = pools.beacons[0] ?? pools.vents[0] ?? pools.thrusters[0];
     expect(beacon).toBeDefined();
     if (beacon) {
@@ -157,7 +157,7 @@ describe('SkyLivingArtefactPass (WebGPU, #180)', () => {
 
     // 3. Artificial-light wrecked ring aims directly at an active fault discharge arc cleanly.
     const wreckedArt = makeRing('wrecked', 'artificial');
-    evaluateSignalsInto(wreckedArt, 0, 0, 0, 20, sampleTimeS, pools);
+    evaluateSignalsInto(wreckedArt, 0, 0, 0, 20, sampleTimeS, pools, false);
     const fault = pools.faults[0];
     expect(fault).toBeDefined();
     if (fault) {
@@ -229,7 +229,7 @@ describe('SkyLivingArtefactPass (WebGPU, #180)', () => {
 
     const wreckedSq = makeRing('wrecked', 'squares');
     const pools = createSignalPools();
-    evaluateSignalsInto(wreckedSq, 0, 0, 0, 20, 0, pools);
+    evaluateSignalsInto(wreckedSq, 0, 0, 0, 20, 0, pools, false);
     const target = pools.beacons[0] ?? pools.vents[0] ?? pools.thrusters[0];
     expect(target).toBeDefined();
     const yaw = target ? Math.atan2(target.dirY, target.dirX) : 0;

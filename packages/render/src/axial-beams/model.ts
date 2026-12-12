@@ -1,9 +1,10 @@
 // Pure CPU camera basis, fast-skip gates, and uniform packing for `?flags=axial-beams`.
 // Zero DOM dependencies, zero per-frame allocations in hot paths.
 import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   AXIAL_BEAMS_MAX_HDR,
@@ -122,6 +123,7 @@ export function packAxialBeamsInto(
   override: AxialBeamsDebugOverride | null,
   scratch: AxialBeamsScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): AxialBeamsPackResult {
   if (!ring || typeof ring !== 'object') {
     return setResult(scratch, false, 'uninitialized', null, 0, 0);
@@ -160,7 +162,7 @@ export function packAxialBeamsInto(
   }
 
   const camAbsS = wrapAxialBeamsAbsS(view, ring.circumferenceM);
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, timeS, scratch.light, cylinderSources);
   const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 0));
   const skyLight = clamp01(finiteOr(scratch.light.skyLight, 0));
   const computedDaylight = clamp01(Math.max(sunVis, skyLight * 0.92));

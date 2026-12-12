@@ -4,7 +4,8 @@
 // reversed-Z depth occlusion samples, fast-skipping with 0 draws when behind camera, at night,
 // on airless worlds, or at high noon (`sunDir.z > 0.55`).
 import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { createCameraFrustumBasis, fillCameraFrustumBasis } from '../sky-delighters/bounds.ts';
 
 /** Feature flag gating this pass (`?flags=sun-shafts`). */
@@ -204,6 +205,7 @@ export function packSunShaftsInto(
   override: SunShaftsDebugOverride | null,
   scratch: SunShaftsScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): SunShaftsPackResult {
   const outResult = scratch.result;
   const atmoDensity =
@@ -219,7 +221,7 @@ export function packSunShaftsInto(
   const camAbsS = wrapSunShaftsAbsS(view, ring.circumferenceM);
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const sample = scratch.light;
-  lightAtInto(ring, camAbsS, camUClamped, safeTimeS, sample);
+  frameLightAtInto(ring, camAbsS, camUClamped, safeTimeS, sample, cylinderSources);
 
   const rawVis =
     override?.sunVisible !== undefined && Number.isFinite(override.sunVisible)

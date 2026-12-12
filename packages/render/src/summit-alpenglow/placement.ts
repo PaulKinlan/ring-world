@@ -14,8 +14,9 @@
 //   (`< -0.09`), `vacuum` (`<= 0.02`), `wrecked`, `no-summits`, `zero-viewport`.
 // - WCAG-calm additive HDR cap (`<= 0.28`) & exact `0`-byte `reducedMotion` freeze.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { BoundedCellCache } from '../frame/cell-cache.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -327,6 +328,7 @@ export function packSummitAlpenglowInto(
   sampler: SummitHeightSampler | undefined,
   override: SummitAlpenglowDebugOverride | null,
   out: SummitAlpenglowPackResult,
+  cylinderSources: boolean,
 ): SummitAlpenglowPackResult {
   out.skip = true;
   out.reason = 'uninitialized';
@@ -373,7 +375,7 @@ export function packSummitAlpenglowInto(
     sy = oy / len;
     sz = oz / len;
   } else {
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, camS, camU, safeTime, scratch.light, cylinderSources);
     const lx = scratch.light.sunDirLocal[0];
     const ly = scratch.light.sunDirLocal[1];
     const lz = scratch.light.sunDirLocal[2];

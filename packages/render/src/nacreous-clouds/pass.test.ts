@@ -213,7 +213,18 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
     const activeOvr = { sunElevRad: 0.04, sunAzRad: 0 };
 
     expect(
-      packNacreousCloudsInto(cylinderRing(), view, 0, 1920, 1080, false, activeOvr, scratch, out),
+      packNacreousCloudsInto(
+        cylinderRing(),
+        view,
+        0,
+        1920,
+        1080,
+        false,
+        activeOvr,
+        scratch,
+        out,
+        false,
+      ),
     ).toMatchObject({ active: false, reason: 'cylinder' });
 
     expect(
@@ -227,6 +238,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'vacuum' });
 
@@ -241,6 +253,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 
@@ -255,6 +268,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.15, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'deep-night' });
 
@@ -269,6 +283,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.35, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'high-sun' });
 
@@ -284,6 +299,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         activeOvr,
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'away-from-sun' });
 
@@ -298,6 +314,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.04, sunAzRad: 0, strength: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'disabled' });
   });
@@ -317,6 +334,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.03, sunAzRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
@@ -346,6 +364,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.03, sunAzRad: 0 },
       scratch,
       out,
+      false,
     );
     expect(frozen.active).toBe(true);
     expect(out[16]).toBe(0);
@@ -460,6 +479,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
           override,
           scratch,
           out,
+          false,
         );
       }
     });
@@ -596,6 +616,7 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
         { sunElevRad: 0.04, sunAzRad: 0 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 

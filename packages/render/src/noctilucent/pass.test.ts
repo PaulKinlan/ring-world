@@ -172,6 +172,7 @@ describe('NoctilucentPass (Node unit)', () => {
       scratch,
       { sunDir: twilightSun },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('vacuum');
@@ -188,6 +189,7 @@ describe('NoctilucentPass (Node unit)', () => {
       scratch,
       { sunDir: [0.85, 0, 0.52] },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('daylight');
@@ -204,6 +206,7 @@ describe('NoctilucentPass (Node unit)', () => {
       scratch,
       { sunDir: [0.85, 0, -0.52] },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('deep-night');
@@ -220,6 +223,7 @@ describe('NoctilucentPass (Node unit)', () => {
       scratch,
       { sunDir: twilightSun },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('cylinder-enclosed');
@@ -235,6 +239,7 @@ describe('NoctilucentPass (Node unit)', () => {
       scratch,
       { sunDir: twilightSun },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -252,6 +257,7 @@ describe('NoctilucentPass (Node unit)', () => {
       scratch,
       { sunDir: twilightSun },
       res,
+      false,
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
@@ -273,6 +279,7 @@ describe('NoctilucentPass (Node unit)', () => {
       scratch,
       { sunDir: twilightSun },
       res,
+      false,
     );
     expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
   });
@@ -485,6 +492,7 @@ describe('NoctilucentPass (Node unit)', () => {
       scratch,
       { sunDir: twilightSun },
       res,
+      false,
     );
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('cylinder-enclosed');
@@ -501,6 +509,7 @@ describe('NoctilucentPass (Node unit)', () => {
         scratch,
         { sunDir: twilightSun },
         res,
+        false,
       );
       expect(res.skip).toBe(false);
       expect(res.reason).toBe('ok');

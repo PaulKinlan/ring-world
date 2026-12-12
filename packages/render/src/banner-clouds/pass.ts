@@ -13,9 +13,11 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import bannerCloudsBodyWgsl from './banner-clouds.wgsl?raw';
@@ -86,6 +88,14 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 export class BannerCloudsPass implements RenderPass {
+  /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
+  #cylinderSources = false;
+
+  /** Called by the Renderer with the page flags each time the pass is mounted, before its first `encode`. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#cylinderSources = flags.has(CYLINDER_LIGHT_SOURCES_FLAG);
+  }
+
   readonly name = 'banner-clouds';
   readonly order = BANNER_CLOUDS_PASS_ORDER;
 
@@ -417,7 +427,14 @@ export class BannerCloudsPass implements RenderPass {
     const wrappedTimeS = reduced ? 0 : floorMod(rawAnimTimeS, 3_600);
     const animTimeS = wrappedTimeS === 0 ? 0 : wrappedTimeS;
 
-    lightAtInto(ring, camAbsS, ctx.view.u, lightTimeS, this.#lightSample);
+    frameLightAtInto(
+      ring,
+      camAbsS,
+      ctx.view.u,
+      lightTimeS,
+      this.#lightSample,
+      this.#cylinderSources,
+    );
     const rawSunVis =
       override?.sunVisible !== undefined && Number.isFinite(override.sunVisible)
         ? override.sunVisible

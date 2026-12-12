@@ -439,6 +439,7 @@ describe('caldera-glow pass & placement', () => {
       volcanicCalderaSampler,
       override,
       scratch,
+      false,
     );
 
     const { normalisedMs } = await measureBudget(() => {
@@ -455,6 +456,7 @@ describe('caldera-glow pass & placement', () => {
           volcanicCalderaSampler,
           override,
           scratch,
+          false,
         );
       }
     });

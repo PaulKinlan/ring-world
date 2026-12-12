@@ -224,6 +224,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.35 },
       scratch,
       out,
+      false,
     );
     expect(cyl.active).toBe(false);
     expect(cyl.reason).toBe('cylinder');
@@ -238,6 +239,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.35 },
       scratch,
       out,
+      false,
     );
     expect(vac.active).toBe(false);
     expect(vac.reason).toBe('vacuum');
@@ -252,6 +254,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.35 },
       scratch,
       out,
+      false,
     );
     expect(wrecked.active).toBe(false);
     expect(wrecked.reason).toBe('wrecked');
@@ -266,6 +269,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       { sunElevRad: 0.45 },
       scratch,
       out,
+      false,
     );
     expect(day.active).toBe(false);
     expect(day.reason).toBe('daylight');
@@ -280,6 +284,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.35, strength: 0 },
       scratch,
       out,
+      false,
     );
     expect(disabled.active).toBe(false);
     expect(disabled.reason).toBe('disabled');
@@ -301,6 +306,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.35 },
       scratch,
       outLow,
+      false,
     );
     expect(low.active).toBe(true);
     expect(low.reason).toBe('active');
@@ -330,6 +336,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.35, strength: 0.7 },
       scratch,
       outHigh,
+      false,
     );
     expect(high.active).toBe(true);
     expect(outHigh[13]).toBe(0);
@@ -346,6 +353,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
       { sunElevRad: -0.35, strength: 0.7 },
       scratch,
       outLow,
+      false,
     );
     expect(highStrength).toBeGreaterThan(lowScaled.strength);
   });
@@ -452,7 +460,18 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
     const n = 200;
     const m = await measureBudget(() => {
       for (let i = 0; i < n; i++) {
-        packAirglowLimbInto(ring, view, 42 + i * 0.016, 1920, 1080, false, override, scratch, out);
+        packAirglowLimbInto(
+          ring,
+          view,
+          42 + i * 0.016,
+          1920,
+          1080,
+          false,
+          override,
+          scratch,
+          out,
+          false,
+        );
       }
     });
     const perFrameMs = m.normalisedMs / n;
@@ -658,6 +677,7 @@ describe('AirglowLimbPass (Node unit & contract tests)', () => {
         { sunElevRad: -0.35 },
         scratch,
         out,
+        false,
       ),
     ).toMatchObject({ active: false, reason: 'wrecked' });
 

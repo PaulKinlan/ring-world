@@ -1,8 +1,9 @@
 // Pure CPU fast-skip gates, left-handed Arcward camera basis, and uniform packing for `?flags=cylinder-cityglow`.
 import { absS, floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
 import { clampSkyBasinHeightM, writeSkyCameraUniforms } from '../sky/geometry.ts';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   CYLINDER_CITYGLOW_MAX_DAYLIGHT,
@@ -147,6 +148,7 @@ export function packCylinderCityglowInto(
   override: CylinderCityglowDebugOverride | null,
   scratch: CylinderCityglowScratch,
   out: Float32Array,
+  cylinderSources: boolean,
 ): CylinderCityglowPackResult {
   if (!ring || typeof ring !== 'object') {
     return writeCylinderCityglowResult(scratch.result, false, 'uninitialized', null, 0, 0, 0);
@@ -184,7 +186,7 @@ export function packCylinderCityglowInto(
 
   const camAbsS = wrapCityglowAbsS(view, ring.circumferenceM);
   const lightTimeS = reducedMotion ? 0 : timeS;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  frameLightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light, cylinderSources);
   const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 0));
   const skyLight = clamp01(finiteOr(scratch.light.skyLight, 0));
   const computedDaylight = clamp01(Math.max(sunVis, skyLight * 0.92));
