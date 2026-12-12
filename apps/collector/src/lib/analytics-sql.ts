@@ -135,6 +135,19 @@ export interface AnalyticsCountRow {
   value: number;
 }
 
+export interface AnalyticsPerfByBuildRow {
+  build: string;
+  gpu: string;
+  thread: string;
+  name: string;
+  windows: number;
+  samples: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  max: number;
+}
+
 export interface AnalyticsCapabilityCountsFilter extends AnalyticsBaseFilter {
   names: readonly string[];
 }
@@ -253,28 +266,21 @@ function buildWhere(kind: 'hist' | 'count', filter: AnalyticsBaseFilter): string
 
 /** Builds sample-interval weighted summary SQL matching `/admin/api/frames`. */
 export function buildFramesSql(filter: AnalyticsFramesFilter): string {
-  if (!isRecordRow(filter)) {
-    throw new AnalyticsSqlError('missing query filter');
-  }
+  if (!isRecordRow(filter)) throw new AnalyticsSqlError('missing query filter');
   const dataset = resolveDataset(filter.dataset);
   const budget = assertFiniteNonNegative('budget', filter.budget);
   const limit = clampLimit(filter.limit);
   const where = buildWhere('hist', filter);
   return [
     'SELECT',
-    '  blob3 AS thread,',
-    '  blob2 AS name,',
-    '  sum(_sample_interval) AS windows,',
-    '  sum(double5 * _sample_interval) AS samples,',
+    '  blob3 AS thread, blob2 AS name,',
+    '  sum(_sample_interval) AS windows, sum(double5 * _sample_interval) AS samples,',
     '  sum(double1 * double5 * _sample_interval) / if(sum(double5 * _sample_interval) > 1, sum(double5 * _sample_interval), 1) AS p50,',
-    '  max(double2) AS p95,',
-    '  max(double3) AS p99,',
-    '  max(double4) AS max,',
+    '  max(double2) AS p95, max(double3) AS p99, max(double4) AS max,',
     `  sum(if(double2 > ${budget}, _sample_interval, 0)) AS overBudget`,
     `FROM ${dataset}`,
     `WHERE ${where}`,
-    'GROUP BY thread, name',
-    'ORDER BY p95 DESC',
+    'GROUP BY thread, name ORDER BY p95 DESC',
     `LIMIT ${limit}`,
     'FORMAT JSON',
   ].join('\n');
@@ -282,25 +288,15 @@ export function buildFramesSql(filter: AnalyticsFramesFilter): string {
 
 /** Builds raw histogram-window SQL matching `/admin/api/perf`. */
 export function buildPerfSql(filter: AnalyticsBaseFilter): string {
-  if (!isRecordRow(filter)) {
-    throw new AnalyticsSqlError('missing query filter');
-  }
+  if (!isRecordRow(filter)) throw new AnalyticsSqlError('missing query filter');
   const dataset = resolveDataset(filter.dataset);
   const limit = clampLimit(filter.limit);
   const where = buildWhere('hist', filter);
   return [
     'SELECT',
-    '  blob3 AS thread,',
-    '  blob2 AS name,',
-    '  blob4 AS build,',
-    '  blob5 AS gpu,',
-    '  blob6 AS ring,',
+    '  blob3 AS thread, blob2 AS name, blob4 AS build, blob5 AS gpu, blob6 AS ring,',
     '  toUnixTimestamp(timestamp) * 1000 AS t,',
-    '  double5 AS count,',
-    '  double1 AS p50,',
-    '  double2 AS p95,',
-    '  double3 AS p99,',
-    '  double4 AS max',
+    '  double5 AS count, double1 AS p50, double2 AS p95, double3 AS p99, double4 AS max',
     `FROM ${dataset}`,
     `WHERE ${where}`,
     'ORDER BY timestamp DESC',
@@ -311,21 +307,14 @@ export function buildPerfSql(filter: AnalyticsBaseFilter): string {
 
 /** Builds raw counter SQL matching `/admin/api/counts`. */
 export function buildCountsSql(filter: AnalyticsBaseFilter): string {
-  if (!isRecordRow(filter)) {
-    throw new AnalyticsSqlError('missing query filter');
-  }
+  if (!isRecordRow(filter)) throw new AnalyticsSqlError('missing query filter');
   const dataset = resolveDataset(filter.dataset);
   const limit = clampLimit(filter.limit);
   const where = buildWhere('count', filter);
   return [
     'SELECT',
-    '  blob3 AS thread,',
-    '  blob2 AS name,',
-    '  blob4 AS build,',
-    '  blob5 AS gpu,',
-    '  blob6 AS ring,',
-    '  toUnixTimestamp(timestamp) * 1000 AS t,',
-    '  double1 AS value',
+    '  blob3 AS thread, blob2 AS name, blob4 AS build, blob5 AS gpu, blob6 AS ring,',
+    '  toUnixTimestamp(timestamp) * 1000 AS t, double1 AS value',
     `FROM ${dataset}`,
     `WHERE ${where}`,
     'ORDER BY timestamp DESC',
@@ -334,36 +323,43 @@ export function buildCountsSql(filter: AnalyticsBaseFilter): string {
   ].join('\n');
 }
 
-/** Builds grouped capability counter SQL for Chrome capability metrics. */
-export function buildCapabilityCountsSql(filter: AnalyticsCapabilityCountsFilter): string {
-  if (!isRecordRow(filter)) {
-    throw new AnalyticsSqlError('missing query filter');
-  }
+/** Builds `_sample_interval` weighted perf SQL grouped by commit `build`, `gpu`, `thread`, and `name`. */
+export function buildPerfByBuildSql(filter: AnalyticsBaseFilter): string {
+  if (!isRecordRow(filter)) throw new AnalyticsSqlError('missing query filter');
   const dataset = resolveDataset(filter.dataset);
   const limit = clampLimit(filter.limit);
-  if (!Array.isArray(filter.names) || filter.names.length === 0) {
-    return [
-      'SELECT',
-      '  blob2 AS name,',
-      '  double1 AS bucketValue,',
-      '  sum(_sample_interval) AS samples,',
-      '  sum(double1 * _sample_interval) AS total',
-      `FROM ${dataset}`,
-      'WHERE 1 = 0',
-      'GROUP BY name, bucketValue',
-      `LIMIT ${limit}`,
-      'FORMAT JSON',
-    ].join('\n');
-  }
-  const baseWhere = buildWhere('count', { ...filter, name: undefined });
-  const namesList = filter.names.map((n) => escapeSqlString(n)).join(', ');
-  const where = baseWhere === '1 = 0' ? '1 = 0' : `${baseWhere} AND blob2 IN (${namesList})`;
+  const where = buildWhere('hist', filter);
   return [
     'SELECT',
-    '  blob2 AS name,',
-    '  double1 AS bucketValue,',
-    '  sum(_sample_interval) AS samples,',
-    '  sum(double1 * _sample_interval) AS total',
+    '  blob4 AS build, blob5 AS gpu, blob3 AS thread, blob2 AS name,',
+    '  sum(_sample_interval) AS windows, sum(double5 * _sample_interval) AS samples,',
+    '  sum(double1 * double5 * _sample_interval) / if(sum(double5 * _sample_interval) > 1, sum(double5 * _sample_interval), 1) AS p50,',
+    '  max(double2) AS p95, max(double3) AS p99, max(double4) AS max',
+    `FROM ${dataset}`,
+    `WHERE ${where}`,
+    'GROUP BY build, gpu, thread, name ORDER BY samples DESC',
+    `LIMIT ${limit}`,
+    'FORMAT JSON',
+  ].join('\n');
+}
+
+/** Builds grouped capability counter SQL for Chrome capability metrics. */
+export function buildCapabilityCountsSql(filter: AnalyticsCapabilityCountsFilter): string {
+  if (!isRecordRow(filter)) throw new AnalyticsSqlError('missing query filter');
+  const dataset = resolveDataset(filter.dataset);
+  const limit = clampLimit(filter.limit);
+  const baseWhere =
+    Array.isArray(filter.names) && filter.names.length > 0
+      ? buildWhere('count', { ...filter, name: undefined })
+      : '1 = 0';
+  const where =
+    baseWhere === '1 = 0'
+      ? '1 = 0'
+      : `${baseWhere} AND blob2 IN (${filter.names.map((n) => escapeSqlString(n)).join(', ')})`;
+  return [
+    'SELECT',
+    '  blob2 AS name, double1 AS bucketValue,',
+    '  sum(_sample_interval) AS samples, sum(double1 * _sample_interval) AS total',
     `FROM ${dataset}`,
     `WHERE ${where}`,
     'GROUP BY name, bucketValue',
@@ -405,20 +401,16 @@ export async function executeAnalyticsSql(
   try {
     const res = await fetchFn(endpoint, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        'Content-Type': 'text/plain; charset=utf-8',
-      },
+      headers: { Authorization: `Bearer ${apiToken}`, 'Content-Type': 'text/plain; charset=utf-8' },
       body: sql,
       signal: controller.signal,
     });
     const text = await readResponseBounded(res, MAX_AE_RESPONSE_BYTES);
-    if (!res.ok) {
+    if (!res.ok)
       throw new AnalyticsSqlError(
         `Analytics Engine HTTP ${res.status}: ${text.slice(0, 200)}`,
         res.status,
       );
-    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
@@ -430,9 +422,7 @@ export async function executeAnalyticsSql(
       );
     }
     const obj = isRecordRow(parsed) ? parsed : null;
-    if (!obj) {
-      throw new AnalyticsSqlError('Analytics Engine returned non-object JSON response');
-    }
+    if (!obj) throw new AnalyticsSqlError('Analytics Engine returned non-object JSON response');
     const objErrors = own(obj, 'errors');
     if (Array.isArray(objErrors) && objErrors.length > 0) {
       let errText: string;
@@ -444,9 +434,8 @@ export async function executeAnalyticsSql(
       throw new AnalyticsSqlError(`Analytics Engine error: ${errText.slice(0, 200)}`);
     }
     const objData = own(obj, 'data');
-    if (!Array.isArray(objData)) {
+    if (!Array.isArray(objData))
       throw new AnalyticsSqlError('Analytics Engine JSON response missing "data" array');
-    }
     return objData as Record<string, unknown>[];
   } catch (err) {
     if (err instanceof AnalyticsSqlError) throw err;
@@ -485,105 +474,102 @@ function isRecordRow(row: unknown): row is Record<string, unknown> {
   return typeof row === 'object' && row !== null && !Array.isArray(row);
 }
 
+async function runAnalyticsQuery<TFilter extends AnalyticsBaseFilter, TRow>(
+  config: AnalyticsEngineConfig,
+  filter: TFilter,
+  buildSql: (f: TFilter) => string,
+  strKeys: readonly string[],
+  numKeys: readonly string[],
+  fetchFn: typeof fetch = fetch,
+): Promise<TRow[]> {
+  if (!isRecordRow(config)) throw new AnalyticsSqlError('missing Analytics Engine config');
+  if (!isRecordRow(filter)) throw new AnalyticsSqlError('missing query filter');
+  const sql = buildSql({ ...filter, dataset: filter.dataset ?? config.dataset });
+  const rows = await executeAnalyticsSql(config, sql, fetchFn);
+  return rows.filter(isRecordRow).map((r) => {
+    const out: Record<string, string | number> = {};
+    for (const k of strKeys) out[k] = strField(own(r, k));
+    for (const k of numKeys) out[k] = numField(own(r, k));
+    return out as unknown as TRow;
+  });
+}
+
 /** Queries `/admin/api/frames` aggregates from Workers Analytics Engine. */
-export async function queryAnalyticsFrames(
+export function queryAnalyticsFrames(
   config: AnalyticsEngineConfig,
   filter: AnalyticsFramesFilter,
   fetchFn: typeof fetch = fetch,
 ): Promise<AnalyticsFrameRow[]> {
-  if (!isRecordRow(config)) {
-    throw new AnalyticsSqlError('missing Analytics Engine config');
-  }
-  if (!isRecordRow(filter)) {
-    throw new AnalyticsSqlError('missing query filter');
-  }
-  const sql = buildFramesSql({ ...filter, dataset: filter.dataset ?? config.dataset });
-  const rows = await executeAnalyticsSql(config, sql, fetchFn);
-  return rows.filter(isRecordRow).map((r) => ({
-    thread: strField(own(r, 'thread')),
-    name: strField(own(r, 'name')),
-    windows: numField(own(r, 'windows')),
-    samples: numField(own(r, 'samples')),
-    p50: numField(own(r, 'p50')),
-    p95: numField(own(r, 'p95')),
-    p99: numField(own(r, 'p99')),
-    max: numField(own(r, 'max')),
-    overBudget: numField(own(r, 'overBudget')),
-  }));
+  return runAnalyticsQuery(
+    config,
+    filter,
+    buildFramesSql,
+    ['thread', 'name'],
+    ['windows', 'samples', 'p50', 'p95', 'p99', 'max', 'overBudget'],
+    fetchFn,
+  );
 }
 
 /** Queries `/admin/api/perf` histogram windows from Workers Analytics Engine. */
-export async function queryAnalyticsPerf(
+export function queryAnalyticsPerf(
   config: AnalyticsEngineConfig,
   filter: AnalyticsBaseFilter,
   fetchFn: typeof fetch = fetch,
 ): Promise<AnalyticsPerfRow[]> {
-  if (!isRecordRow(config)) {
-    throw new AnalyticsSqlError('missing Analytics Engine config');
-  }
-  if (!isRecordRow(filter)) {
-    throw new AnalyticsSqlError('missing query filter');
-  }
-  const sql = buildPerfSql({ ...filter, dataset: filter.dataset ?? config.dataset });
-  const rows = await executeAnalyticsSql(config, sql, fetchFn);
-  return rows.filter(isRecordRow).map((r) => ({
-    thread: strField(own(r, 'thread')),
-    name: strField(own(r, 'name')),
-    build: strField(own(r, 'build')),
-    gpu: strField(own(r, 'gpu')),
-    ring: strField(own(r, 'ring')),
-    t: numField(own(r, 't')),
-    count: numField(own(r, 'count')),
-    p50: numField(own(r, 'p50')),
-    p95: numField(own(r, 'p95')),
-    p99: numField(own(r, 'p99')),
-    max: numField(own(r, 'max')),
-  }));
+  return runAnalyticsQuery(
+    config,
+    filter,
+    buildPerfSql,
+    ['thread', 'name', 'build', 'gpu', 'ring'],
+    ['t', 'count', 'p50', 'p95', 'p99', 'max'],
+    fetchFn,
+  );
+}
+
+/** Queries commit/GPU/metric aggregates from Workers Analytics Engine with `_sample_interval` weighting. */
+export function queryAnalyticsPerfByBuild(
+  config: AnalyticsEngineConfig,
+  filter: AnalyticsBaseFilter,
+  fetchFn: typeof fetch = fetch,
+): Promise<AnalyticsPerfByBuildRow[]> {
+  return runAnalyticsQuery(
+    config,
+    filter,
+    buildPerfByBuildSql,
+    ['build', 'gpu', 'thread', 'name'],
+    ['windows', 'samples', 'p50', 'p95', 'p99', 'max'],
+    fetchFn,
+  );
 }
 
 /** Queries `/admin/api/counts` counter points from Workers Analytics Engine. */
-export async function queryAnalyticsCounts(
+export function queryAnalyticsCounts(
   config: AnalyticsEngineConfig,
   filter: AnalyticsBaseFilter,
   fetchFn: typeof fetch = fetch,
 ): Promise<AnalyticsCountRow[]> {
-  if (!isRecordRow(config)) {
-    throw new AnalyticsSqlError('missing Analytics Engine config');
-  }
-  if (!isRecordRow(filter)) {
-    throw new AnalyticsSqlError('missing query filter');
-  }
-  const sql = buildCountsSql({ ...filter, dataset: filter.dataset ?? config.dataset });
-  const rows = await executeAnalyticsSql(config, sql, fetchFn);
-  return rows.filter(isRecordRow).map((r) => ({
-    thread: strField(own(r, 'thread')),
-    name: strField(own(r, 'name')),
-    build: strField(own(r, 'build')),
-    gpu: strField(own(r, 'gpu')),
-    ring: strField(own(r, 'ring')),
-    t: numField(own(r, 't')),
-    value: numField(own(r, 'value')),
-  }));
+  return runAnalyticsQuery(
+    config,
+    filter,
+    buildCountsSql,
+    ['thread', 'name', 'build', 'gpu', 'ring'],
+    ['t', 'value'],
+    fetchFn,
+  );
 }
 
 /** Queries aggregated Chrome capability counters and state gauges from Workers Analytics Engine. */
-export async function queryAnalyticsCapabilityCounts(
+export function queryAnalyticsCapabilityCounts(
   config: AnalyticsEngineConfig,
   filter: AnalyticsCapabilityCountsFilter,
   fetchFn: typeof fetch = fetch,
 ): Promise<AnalyticsCapabilityCountRow[]> {
-  if (!isRecordRow(config)) {
-    throw new AnalyticsSqlError('missing Analytics Engine config');
-  }
-  if (!isRecordRow(filter)) {
-    throw new AnalyticsSqlError('missing query filter');
-  }
-  const sql = buildCapabilityCountsSql({ ...filter, dataset: filter.dataset ?? config.dataset });
-  const rows = await executeAnalyticsSql(config, sql, fetchFn);
-  return rows.filter(isRecordRow).map((r) => ({
-    name: strField(own(r, 'name')),
-    bucketValue: numField(own(r, 'bucketValue')),
-    samples: numField(own(r, 'samples')),
-    total: numField(own(r, 'total')),
-  }));
+  return runAnalyticsQuery(
+    config,
+    filter,
+    buildCapabilityCountsSql,
+    ['name'],
+    ['bucketValue', 'samples', 'total'],
+    fetchFn,
+  );
 }
