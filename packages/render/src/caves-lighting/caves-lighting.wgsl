@@ -179,18 +179,15 @@ fn reconstructSurfaceNormal(
 
 // Fast quad-derivative surface normal on continuous cave interiors (0 extra depth textureLoads)
 // with exact 4-tap edge-preserving fallback across silhouette/sky depth discontinuities (#5271).
-fn resolveSurfaceNormal(
-  px: vec2<i32>,
-  dimsM1: vec2<i32>,
-  invDims: vec2<f32>,
+fn tryQuadSurfaceNormal(
   depthC: f32,
-  clipW: f32,
   pC: vec3<f32>,
   dxDepth: f32,
   dyDepth: f32,
   ddxP: vec3<f32>,
   ddyP: vec3<f32>,
-) -> vec3<f32> {
+  outN: ptr<function, vec3<f32>>,
+) -> bool {
   let maxJump = depthC * 0.04;
   if (dxDepth <= maxJump && dyDepth <= maxJump) {
     let nRaw = cross(ddxP, ddyP);
@@ -201,10 +198,11 @@ fn resolveSurfaceNormal(
       if (dot(n, -pC) < 0.0) {
         n = -n;
       }
-      return n;
+      *outN = n;
+      return true;
     }
   }
-  return reconstructSurfaceNormal(px, dimsM1, invDims, depthC, clipW, pC);
+  return false;
 }
 
 fn evalShaftBatch(
@@ -217,10 +215,6 @@ fn evalShaftBatch(
   invDims: vec2<f32>,
   sceneDepth: f32,
   clipW: f32,
-  dxDepth: f32,
-  dyDepth: f32,
-  ddxP: vec3<f32>,
-  ddyP: vec3<f32>,
   hasN: ptr<function, bool>,
   nC: ptr<function, vec3<f32>>,
   rayDir: vec3<f32>,
@@ -262,9 +256,11 @@ fn evalShaftBatch(
     let beamPerp2 = ox * ox + oy * oy;
     let bMask = hitBeamMask & zOk & (beamPerp2 < b.maxBeamR2);
     if (any(bMask)) {
-      let uBeam = sqrt(beamPerp2) / b.radiusM;
-      let radialBeam = clv4(clf(1.0)) - clv4(smoothstep(vec4<f32>(0.2), vec4<f32>(1.4), uBeam));
-      let shaftAtten = clv4(exp2(max(vec4<f32>(0.0), b.topH - cz) * b.invDecayLog2));
+      let uBeam = clv4(min(sqrt(beamPerp2) / b.radiusM, vec4<f32>(4.0)));
+      let radialBeam = clv4(clf(1.0)) - smoothstep(clv4(clf(0.2)), clv4(clf(1.4)), uBeam);
+      let shaftAtten = exp2(
+        clv4(clamp(max(vec4<f32>(0.0), b.topH - cz) * b.invDecayLog2, vec4<f32>(-14.0), vec4<f32>(0.0))),
+      );
       let mF = caveSafeF16Vec4(select(vec4<f32>(0.0), b.beamGain, bMask));
       let bw = min(
         dot(radialBeam * shaftAtten * mF, clv4(clf(1.0))) * (clf(0.16) * beamSurfScale),
@@ -273,8 +269,12 @@ fn evalShaftBatch(
       *beamRgb += shaftSky * bw;
       if ((!CL_USE_SPEC || CL_HAS_STARWELL) && any(bMask & (b.starwell > vec4<f32>(0.0)))) {
         // Crisp axial cobalt-silver starlight column core + atmospheric nadir halo.
-        let radialCore = clv4(clf(1.0)) - clv4(smoothstep(vec4<f32>(0.08), vec4<f32>(0.52), uBeam));
-        let nadir = clv4(clf(1.0)) - clv4(smoothstep(b.bottomH, b.bottomH + 45.0, cz));
+        let radialCore = clv4(clf(1.0)) - smoothstep(clv4(clf(0.08)), clv4(clf(0.52)), uBeam);
+        let nadir = clv4(clf(1.0)) - smoothstep(
+          clv4(clf(0.0)),
+          clv4(clf(45.0)),
+          clv4(clamp(cz - b.bottomH, vec4<f32>(0.0), vec4<f32>(45.0))),
+        );
         let axialColumn = clv4(clf(0.42)) + clv4(clf(0.58)) * nadir;
         let starwellW = clv4(clamp(b.starwell, vec4<f32>(0.0), vec4<f32>(4.0)));
         let sw = min(
@@ -303,24 +303,15 @@ fn evalShaftBatch(
       let sMask = sPreMask & (horiz2 < spotOuter * spotOuter);
       if (any(sMask)) {
         if (!(CL_USE_SPEC && CL_HAS_BOUNCE) && !*hasN) {
-          *nC = resolveSurfaceNormal(
-            px,
-            dimsM1,
-            invDims,
-            sceneDepth,
-            clipW,
-            pC,
-            dxDepth,
-            dyDepth,
-            ddxP,
-            ddyP,
-          );
+          *nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipW, pC);
           *hasN = true;
         }
         let nCur = *nC;
-        let uSpot = sqrt(horiz2) / expandR;
-        let spot = clv4(clf(1.0)) - clv4(smoothstep(vec4<f32>(0.45), vec4<f32>(1.8), uSpot));
-        let shaftAtten = clv4(exp2(depthBelowTop * b.invDecayLog2));
+        let uSpot = clv4(min(sqrt(horiz2) / expandR, vec4<f32>(4.0)));
+        let spot = clv4(clf(1.0)) - smoothstep(clv4(clf(0.45)), clv4(clf(1.8)), uSpot);
+        let shaftAtten = exp2(
+          clv4(clamp(depthBelowTop * b.invDecayLog2, vec4<f32>(-14.0), vec4<f32>(0.0))),
+        );
         let blen2 = horiz2 + dz * dz;
         let invB = inverseSqrt(max(blen2, vec4<f32>(1e-8)));
         let safeNdB = select(vec4<f32>(nCur.z), (-hx * nCur.x - hy * nCur.y + dz * nCur.z) * invB, blen2 > vec4<f32>(1e-8));
@@ -330,8 +321,12 @@ fn evalShaftBatch(
         *surfRgb += shaftSky * sW;
         if ((!CL_USE_SPEC || CL_HAS_STARWELL) && any(sMask & (b.starwell > vec4<f32>(0.0)))) {
           // Crisp starwell nadir floor pool & central aperture sheen.
-          let spotCore = clv4(clf(1.0)) - clv4(smoothstep(vec4<f32>(0.16), vec4<f32>(0.82), uSpot));
-          let nadirGlow = clv4(clf(1.0)) - clv4(smoothstep(b.bottomH, b.bottomH + 30.0, vec4<f32>(pC.z)));
+          let spotCore = clv4(clf(1.0)) - smoothstep(clv4(clf(0.16)), clv4(clf(0.82)), uSpot);
+          let nadirGlow = clv4(clf(1.0)) - smoothstep(
+            clv4(clf(0.0)),
+            clv4(clf(30.0)),
+            clv4(clamp(vec4<f32>(pC.z) - b.bottomH, vec4<f32>(0.0), vec4<f32>(30.0))),
+          );
           let starwellW = clv4(clamp(b.starwell, vec4<f32>(0.0), vec4<f32>(4.0)));
           let swW = min(
             dot((spot * clf(0.55) + spotCore * clf(0.42)) * nadirGlow * starwellW * mF, clv4(clf(1.0))),
@@ -365,23 +360,25 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let hasVeil = skyVeil > clf(0.001);
 
   // Uniform-control-flow quad derivatives for zero-extra-fetch interior normals (#5271).
+  // Compute quad normal immediately and let derivative temporaries die so register pressure stays low.
   let needsLight = hasPoints || hasShafts || hasBounce;
   var clipC = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   var clipWOk = false;
   var pCQuad = vec3<f32>(0.0);
-  var dxDepth = 0.0;
-  var dyDepth = 0.0;
-  var ddxP = vec3<f32>(0.0);
-  var ddyP = vec3<f32>(0.0);
+  var nC = vec3<f32>(0.0, 0.0, 1.0);
+  var hasN = false;
   if (needsLight) {
     clipC = in.clip0 + frame.invViewProj[2] * select(0.5, sceneDepth, hasSurface);
     clipWOk = abs(clipC.w) > 1e-6 && abs(clipC.w) <= 1e20;
     let safeClipW = select(1.0, clipC.w, clipWOk);
     pCQuad = select(vec3<f32>(0.0), clipC.xyz / safeClipW, hasSurface && clipWOk);
-    dxDepth = abs(dpdxFine(sceneDepth));
-    dyDepth = abs(dpdyFine(sceneDepth));
-    ddxP = dpdxFine(pCQuad);
-    ddyP = dpdyFine(pCQuad);
+    let dxDepth = abs(dpdxFine(sceneDepth));
+    let dyDepth = abs(dpdyFine(sceneDepth));
+    let ddxP = dpdxFine(pCQuad);
+    let ddyP = dpdyFine(pCQuad);
+    if (hasSurface && clipWOk) {
+      hasN = tryQuadSurfaceNormal(sceneDepth, pCQuad, dxDepth, dyDepth, ddxP, ddyP, &nC);
+    }
   }
 
   if (!hasSurface && !hasShafts) {
@@ -396,8 +393,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let invDims = 1.0 / vec2<f32>(dims);
 
   var pC = vec3<f32>(0.0);
-  var nC = vec3<f32>(0.0, 0.0, 1.0);
-  var hasN = false;
   var clipCw = 1.0;
   var rayDir = vec3<f32>(1.0, 0.0, 0.0);
   var surfDist = 360.0;
@@ -425,19 +420,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     distFade = clf(1.0 - smoothstep(260.0, 360.0, surfDist));
     rayDir = pC * invSurfDist;
     if (CL_USE_SPEC && CL_HAS_BOUNCE) {
-      nC = resolveSurfaceNormal(
-        px,
-        dimsM1,
-        invDims,
-        sceneDepth,
-        clipCw,
-        pC,
-        dxDepth,
-        dyDepth,
-        ddxP,
-        ddyP,
-      );
-      hasN = true;
+      if (!hasN) {
+        nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipCw, pC);
+        hasN = true;
+      }
     }
   } else {
     rayDir = unprojectSkyRay(clipC);
@@ -456,18 +442,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let cut = max(vec4<f32>(0.0), vec4<f32>(1.0) - d2 * cl.ptInvR2);
     if (any(cut > vec4<f32>(0.0))) {
       if (!(CL_USE_SPEC && CL_HAS_BOUNCE) && !hasN) {
-        nC = resolveSurfaceNormal(
-          px,
-          dimsM1,
-          invDims,
-          sceneDepth,
-          clipCw,
-          pC,
-          dxDepth,
-          dyDepth,
-          ddxP,
-          ddyP,
-        );
+        nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipCw, pC);
         hasN = true;
       }
       let invD = inverseSqrt(max(d2, vec4<f32>(1e-4)));
@@ -513,10 +488,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       invDims,
       sceneDepth,
       clipCw,
-      dxDepth,
-      dyDepth,
-      ddxP,
-      ddyP,
       &hasN,
       &nC,
       rayDir,
@@ -538,10 +509,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         invDims,
         sceneDepth,
         clipCw,
-        dxDepth,
-        dyDepth,
-        ddxP,
-        ddyP,
         &hasN,
         &nC,
         rayDir,
@@ -558,18 +525,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // 3. Gentle warm soil/rock mouth indirect bounce just inside shallow cave mouths (attenuated in sealed deep rock).
   if (hasSurface && hasBounce && cl.counts.z > 0.002) {
     if (!(CL_USE_SPEC && CL_HAS_BOUNCE) && !hasN) {
-      nC = resolveSurfaceNormal(
-        px,
-        dimsM1,
-        invDims,
-        sceneDepth,
-        clipCw,
-        pC,
-        dxDepth,
-        dyDepth,
-        ddxP,
-        ddyP,
-      );
+      nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipCw, pC);
       hasN = true;
     }
     let upBounce = clf(max(0.0, 0.5 - 0.5 * nC.z));

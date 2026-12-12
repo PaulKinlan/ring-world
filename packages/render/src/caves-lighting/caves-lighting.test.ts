@@ -1251,14 +1251,14 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
       ['f32', CAVES_LIGHTING_SHADER_WGSL],
       ['f16', CAVES_LIGHTING_SHADER_F16_WGSL],
     ] as const) {
-      expect(src, `${label} hybrid normal helper`).toContain('fn resolveSurfaceNormal(');
+      expect(src, `${label} hybrid normal helper`).toContain('fn tryQuadSurfaceNormal(');
       expect(src, `${label} uniform quad derivatives`).toContain('dpdxFine(pCQuad)');
       expect(src, `${label} uniform quad derivatives`).toContain('dpdyFine(pCQuad)');
       expect(src, `${label} normalized beam smoothstep`).toContain(
-        'let uBeam = sqrt(beamPerp2) / b.radiusM;',
+        'let uBeam = clv4(min(sqrt(beamPerp2) / b.radiusM, vec4<f32>(4.0)));',
       );
       expect(src, `${label} normalized spot smoothstep`).toContain(
-        'let uSpot = sqrt(horiz2) / expandR;',
+        'let uSpot = clv4(min(sqrt(horiz2) / expandR, vec4<f32>(4.0)));',
       );
       expect(src, `${label} per-lane dist + fwd mask`).toContain('distMask & fwdOrInside');
       expect(src, `${label} runtime starwell beam guard`).toContain(
