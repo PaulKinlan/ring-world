@@ -90,6 +90,7 @@ import {
 } from './player/system.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
+import { forecastMigrations, migrationForecastContext } from './upcoming/forecast.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
 /** `view` messages to main: one every this many ticks (twice a second at 60 Hz). */
@@ -118,6 +119,7 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'exportCrashReplay',
   'setCraftTier',
   'setCraftOptions',
+  'forecastMigrations',
   'snapshot',
 ];
 
@@ -1018,6 +1020,12 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const rt = peekCraftRuntime(run.world);
     if (rt) emitCraftTelemetry(run, rt);
     resetReplayAnchor(run);
+  });
+  channel.on('forecastMigrations', (m) => {
+    // #5053: the Upcoming panel asks when migrations pass its watched places. Always answer,
+    // with `available: false` before init or while ecology is off, so the page never waits.
+    const ctx = run ? migrationForecastContext(run.world) : null;
+    channel.send({ v: 1, type: 'migrationForecast', ...forecastMigrations(ctx, m) });
   });
   channel.on('setCraftOptions', (m) => {
     if (!run?.world.flags.has(CRAFT_FLAG)) return;

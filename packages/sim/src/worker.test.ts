@@ -36,6 +36,7 @@ import {
   setCraftGround,
 } from './craft/state.ts';
 import { MAX_COMFORT_ROLL_RAD, REDUCED_MOTION_ROLL_SCALE } from './craft/tuning.ts';
+import { setEcologySimOptions, stepEcologySim } from './ecology/state.ts';
 import { FLY_GROUND_CLEARANCE_M } from './fly/fly.ts';
 import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from './player/capsule.ts';
 import { FALLBACK_FLIGHT_CLEARANCE_M } from './player/place.ts';
@@ -1478,5 +1479,58 @@ describe('sim worker telemetry metrics', () => {
       obsCh.port1.close();
       obsCh.port2.close();
     }
+  });
+
+  it('answers forecastMigrations with the same id: unavailable without ecology, places with it (#5053)', () => {
+    const { scope, posted, deliver } = fakeScope();
+    const obsCh = new MessageChannel();
+    const snapCh = new MessageChannel();
+    ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+    handle = startSimWorker(scope);
+    const pos = { ts0: 0, s: 1_000, u: 0, h: 0 };
+    const ask = (id: number) =>
+      deliver({
+        v: 1,
+        type: 'forecastMigrations',
+        id,
+        places: [{ id: 'home', pos }],
+        fromS: 0,
+        toS: 3 * 86_400,
+      } satisfies MainToSim);
+    const replies = () =>
+      posted.filter((m) => (m as { type?: string }).type === 'migrationForecast') as Extract<
+        SimToMain,
+        { type: 'migrationForecast' }
+      >[];
+
+    // Before init: answered at once, so the page never waits on a dead worker.
+    ask(1);
+    expect(replies()).toEqual([
+      { v: 1, type: 'migrationForecast', id: 1, available: false, places: [] },
+    ]);
+
+    deliver({
+      v: 1,
+      type: 'init',
+      flags: ['ecology'],
+      snapshots: {
+        input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+        view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+      },
+      snapshotPort: snapCh.port2,
+      obs: obsCh.port2,
+    });
+    const spec = ringSpecFromName('worker-forecast-5053', presets.small).spec;
+    deliver({ v: 1, type: 'setRing', spec, spawn: { ts0: 0, s: 10, u: 0, h: 120 }, look: [0, 0] });
+    const world = handle.world;
+    if (!world) throw new Error('no world');
+    setEcologySimOptions(world, { maxCells: 2_048 });
+    stepEcologySim(world);
+    posted.length = 0;
+    ask(2);
+    const [reply] = replies();
+    expect(reply?.id).toBe(2);
+    expect(reply?.available).toBe(true);
+    expect(reply?.places.map((p) => p.id)).toEqual(['home']);
   });
 });

@@ -1,6 +1,6 @@
 // The "Upcoming" list (task web-upcoming-panel, #4905, design 46): turns what the sim's search
 // finds into lines of text with times on the player's own clock. Pure: no DOM, no storage.
-import type { LightKind, RingPos } from '@arcward/core';
+import type { LightKind, MigrationPassing, RingPos } from '@arcward/core';
 import { spectacleLabel } from '@arcward/light';
 import type { UpcomingEvent, UpcomingKind } from '@arcward/sim';
 
@@ -223,4 +223,32 @@ export function buildLines(
     startMs: wallMsFor(event.startS, clock),
     pos: place.pos,
   }));
+}
+
+/**
+ * The sim worker's migration forecast for a place (#5053) as `UpcomingEvent`s for `buildLines`.
+ * What arrives from the worker is checked: a passing with a time that is not a number, or that
+ * ends before it starts, is dropped; strength is kept to 0..1. Earliest first.
+ */
+export function migrationEvents(
+  place: WatchedPlace,
+  passings: readonly MigrationPassing[] | null | undefined,
+): UpcomingEvent[] {
+  if (!Array.isArray(passings)) return [];
+  const out: UpcomingEvent[] = [];
+  for (const p of passings) {
+    if (!p || !Number.isFinite(p.startS) || !Number.isFinite(p.endS) || p.endS < p.startS) {
+      continue;
+    }
+    const strength = Number.isFinite(p.strength) ? Math.min(1, Math.max(0, p.strength)) : 0;
+    out.push({
+      kind: 'migration',
+      startS: p.startS,
+      endS: p.endS,
+      strength,
+      where: { ts0: place.pos.ts0, s: place.pos.s, u: place.pos.u, h: place.pos.h },
+      detail: typeof p.speciesId === 'string' ? p.speciesId : '',
+    });
+  }
+  return out.sort((a, b) => a.startS - b.startS);
 }
