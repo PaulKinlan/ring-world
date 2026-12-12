@@ -70,6 +70,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [61-ring-time.md](61-ring-time.md) | Ring time (decided, not built): every ring keeps real time; pause, speed and jump become a preview with "Return to now" |
 | [62-the-land-through-the-year.md](62-the-land-through-the-year.md) | The land through the year (planned, not built): one season look in the frame uniforms that trees, ground cover, terrain and water read, so the land greens, browns and whitens |
 | [63-localization-and-device-keys.md](63-localization-and-device-keys.md) | Device-aware keyboard labels (shipped in #5014) and UI language localization (message catalog, lazy locale packs, `Intl` formatting, Options language picker) |
+| [67-ui-house-style.md](67-ui-house-style.md) | UI house style: `--aw-*` design tokens, typography, spacing, z-index ladder, components, and HUD do/don't rules (`#5335`) |
 
 ## The design in one page
 
