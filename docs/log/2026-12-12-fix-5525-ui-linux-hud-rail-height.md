@@ -18,4 +18,6 @@ Resolved the `188.078125px` vs. `185px` synchronous first-paint overlap failure 
 
 ## Verification
 
-- Pending off-GPU `TURBO_FORCE=true pnpm check --strict --browser=none` and `[chromium-slot]` uncached `TURBO_FORCE=true pnpm check --strict` runs (to be recorded on latest commit before marking Ready).
+- **Off-GPU strict check (`43f9455f8`):** `TURBO_FORCE=true pnpm check --strict --browser=none` -> `pnpm check passed on 43f9455f8 in 25 s` (`21/21` repo checks `2.5 s`, `7/7` uncached Turbo tasks `21.684s` — `@arcward/ui` `lint` `304` files / `typecheck` / `test:node` `72/72` `361/361`; `@arcward/web` `lint` `1407` files / `typecheck` / `vite build` / `test:node` `375/375` `2302/2302`; `bundle-budget: passed`).
+- **Chromium overlap & font-fallback regression (`src/layout-overlap.browser.test.ts` on `dca22b952` merge):** `15/15` passed in `1.43s` (`#5525` wide/taller fallback font metrics test passed in `25ms`, confirming `tlRect.bottom <= 185` and `tlRect.bottom <= blRect.top + 1` synchronously before `ResizeObserver`).
+- Final head commit additionally verified via full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` (receipt posted on `PR #5533`).
