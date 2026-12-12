@@ -9,6 +9,7 @@ import {
   isCleanViewActive,
   isEditableKeyTarget,
   type KeyboardGuardDocumentLike,
+  localizeShortcutLabel,
   shouldHandlePanelEscape,
 } from '../keyboard-guards.ts';
 import {
@@ -1546,12 +1547,14 @@ export function attachFastTravel(
     pill.className = 'aw-ft-pill';
     pill.setAttribute('aria-haspopup', 'dialog');
     pill.setAttribute('aria-expanded', 'false');
-    pill.setAttribute('aria-label', 'Scenic Waypoint Warp (Alt+Shift+2)');
+    const shortcutLabel = localizeShortcutLabel('Alt+Shift+2', doc.defaultView?.navigator);
+    pill.setAttribute('aria-keyshortcuts', 'Alt+Shift+2');
+    pill.setAttribute('aria-label', `Scenic Waypoint Warp (${shortcutLabel})`);
     const pillLbl = doc.createElement('span');
     pillLbl.textContent = 'Warp';
     const kbd = doc.createElement('span');
     kbd.className = 'aw-ft-kbd';
-    kbd.textContent = 'Alt+Shift+2';
+    kbd.textContent = shortcutLabel;
     pill.append(pillLbl, kbd);
     pill.addEventListener('click', () => setOpen(!open));
 
@@ -1581,7 +1584,7 @@ export function attachFastTravel(
     title.textContent = 'Scenic Waypoint Warp';
     const sub = doc.createElement('p');
     sub.className = 'aw-ft-sub';
-    sub.textContent = 'Nearby terrain landmarks, express hops & personal bookmarks (Alt+Shift+2)';
+    sub.textContent = `Nearby terrain landmarks, express hops & personal bookmarks (${shortcutLabel})`;
     headLeft.append(title, sub);
 
     const headRight = doc.createElement('div');

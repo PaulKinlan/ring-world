@@ -88,7 +88,7 @@ Flag: `?flags=seed-carrying`. 4 tasks, one issue each.
   `undoGroveOverviewPatches` takes it out. The overview is never rebuilt.
 - To scale, a grove only shows where texels are metres across (cylinder worlds). On a ring a
   texel is kilometres across, so a full-grown grove also marks its one texel, not to scale
-  (proposed decision `2026-12-11-groves-mark-the-arch`, question
+  (decision `2026-12-11-groves-mark-the-arch`, accepted by Paul 2026-12-12, question
   `docs/questions/2026-12-11-groves-on-the-arch.md`).
 
 `web-seed-carrying` (#4942, 2026-12-11), in `apps/web/src/seed-carrying/`, flag `seed-carrying`:
