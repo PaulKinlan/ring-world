@@ -96,6 +96,8 @@ export class FrameUniformWriter {
   teleported = false;
   /** Active 24-bit repaired Scheme C artificial-light segment bitmask (#264). */
   artificialRepairs = 0;
+  /** HDR headroom as a multiple of standard white, 1..4 (42-hdr-sky). 1 or less: off. */
+  hdrHeadroom = 1;
   lightFill: LightFill = defaultLight;
 
   readonly #prevUnjitteredVP = mat4();
@@ -288,7 +290,8 @@ export class FrameUniformWriter {
     v.exposure[0] = exposure;
     v.exposure[1] = reset ? exposure : this.#prevExposure;
     v.exposure[2] = finiteOr(i.exposureCompensationStops, 0);
-    v.exposure[3] = 0;
+    // The hdrHeadroom dial (42-hdr-sky): 0 is off, as before; the tone map reads max(H, 1).
+    v.exposure[3] = this.hdrHeadroom > 1 ? Math.min(this.hdrHeadroom, 4) : 0;
 
     v.cloudShadow = i.cloudShadow;
     const wind = i.wind;

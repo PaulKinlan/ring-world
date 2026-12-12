@@ -1,10 +1,12 @@
 // Filmic ACES tone map, star-class white balance, named grade presets, lift/gamma/gain, vignette
 // and grain (docs/tasks/render-post.md). Defaults match demos/proof-of-look/src/wgsl-passes.js
 // (`POST`, lines 991–1018).
-import { FRAME_UNIFORMS_WGSL, type Rgb } from '@arcward/core';
+import { FRAME_UNIFORMS_WGSL, type OutputRange, type Rgb } from '@arcward/core';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
+import { encodeCanvas, HDR_ENCODE_WGSL } from '../hdr/encode.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { luminanceRec709 } from './exposure.ts';
+import { hdrGain } from './hdr-gain.ts';
 import tonemapBodyWgsl from './tonemap.wgsl?raw';
 
 const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
@@ -161,7 +163,7 @@ export const DEFAULT_POST_DIALS: Readonly<PostArtDials> = {
 };
 
 /** Full composed WGSL source for the final tone map and grade shader. */
-export const POST_TONEMAP_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, tonemapBodyWgsl);
+export const POST_TONEMAP_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, HDR_ENCODE_WGSL, tonemapBodyWgsl);
 
 /** Builds tone-map WGSL with optional `shader-f16` post-ACES FP16 registers (#736). */
 export function buildTonemapWgsl(useF16: boolean): string {
@@ -341,6 +343,12 @@ export function evaluateTonemapCpu(opts: {
   readonly gammaEncode?: boolean;
   /** Optional `frame.sunDir.w` star visibility in `[0, 1]` for penumbra temperature grading (defaults to `1`). */
   readonly sunVisible?: number;
+  /** `TM_HDR`: the hdrHeadroom dial (1..4). Left out or 1: no gain. */
+  readonly hdrHeadroom?: number;
+  /** `params.reserved.w`: the HDR gain limit 0..1. Left out: 1. */
+  readonly hdrLimit?: number;
+  /** `TM_EXTENDED`: return the extended canvas encoding (may exceed 1) instead of sRGB. */
+  readonly extended?: boolean;
 }): [number, number, number] {
   const d = opts?.dials ?? DEFAULT_POST_DIALS;
   const wbRaw = opts?.whiteBalance ?? d.whiteBalanceOverride ?? [1, 1, 1];
@@ -396,6 +404,15 @@ export function evaluateTonemapCpu(opts: {
   b *= sTintB + (hTintB - sTintB) * splitT;
 
   const preScale = Math.max(0, finiteOr(d.preExposureScale, DEMO_PRE_EXPOSURE_SCALE));
+  // 42-hdr-sky: the gain is driven by the luminance that goes into the filmic curve.
+  const hdrOn = opts?.hdrHeadroom !== undefined;
+  const hdrFactor = hdrOn
+    ? hdrGain(
+        luminanceRec709(r * preScale, g * preScale, b * preScale),
+        opts?.hdrHeadroom ?? 1,
+        opts?.hdrLimit ?? 1,
+      )
+    : 1;
   [r, g, b] = acesFitted([r * preScale, g * preScale, b * preScale]);
 
   const gain0 = Math.max(finiteOr(d.gain?.[0], 1), 0);
@@ -424,6 +441,28 @@ export function evaluateTonemapCpu(opts: {
   r *= vig;
   g *= vig;
   b *= vig;
+
+  if (hdrOn) {
+    r *= hdrFactor;
+    g *= hdrFactor;
+    b *= hdrFactor;
+  }
+  if (opts?.extended) {
+    const e = encodeCanvas([r, g, b]);
+    const amp =
+      Math.max(
+        0,
+        DEMO_GRAIN_STRENGTH * finiteOr(d.grain, 0) * finiteOr(opts?.artDialGrain ?? 1, 1),
+      ) / 255;
+    let n = 0;
+    if (amp > 0) {
+      const fx = finiteOr(opts?.fragPos?.[0] ?? 0, 0);
+      const fy = finiteOr(opts?.fragPos?.[1] ?? 0, 0);
+      const seed = finiteOr(opts?.grainSeed ?? 0, 0);
+      n = (grainHashCpu(fx + seed, fy + seed) - 0.5) * amp;
+    }
+    return [Math.max(e[0] + n, 0), Math.max(e[1] + n, 0), Math.max(e[2] + n, 0)];
+  }
 
   if (opts?.gammaEncode !== false) {
     r = linearToSrgbChannel(r);
@@ -464,6 +503,8 @@ export interface PackTonemapInputs {
   readonly useFrameArtDials?: boolean;
   /** Add `frame.exposure.z` EV stops in WGSL when no explicit CPU override is supplied. */
   readonly useFrameExposureComp?: boolean;
+  /** HDR gain limit 0..1 (`areaLimit * flashLimit`, post/hdr-gain.ts). Left out: 0, no gain. */
+  readonly hdrLimit?: number;
 }
 
 /** Writes `TonemapParams` (32 floats / 128 bytes) into `out` with zero allocations. */
@@ -522,7 +563,7 @@ export function packTonemapParams(out: Float32Array, input: PackTonemapInputs): 
   out[28] = input?.useFrameExposureComp ? 1 : 0;
   out[29] = finiteClamp(d.eclipsePenumbraTint ?? 1, 0, 2, 1);
   out[30] = 0;
-  out[31] = 0;
+  out[31] = finiteClamp(input?.hdrLimit, 0, 1, 0);
 }
 
 export interface TonemapEncodeOptions {
@@ -532,6 +573,14 @@ export interface TonemapEncodeOptions {
   readonly exposureStateBuffer: GPUBuffer;
   readonly outputView: GPUTextureView;
   readonly outputFormat: GPUTextureFormat;
+  /**
+   * What the output shows (42-hdr-sky). `extended` selects the pipeline with the highlight
+   * gain and the extended canvas encoding; anything else is the standard pipeline, which
+   * is unchanged. Left out: `standard`.
+   */
+  readonly outputRange?: OutputRange;
+  /** For tests: run the gain (TM_HDR) on a standard output, to prove H = 1 changes no byte. */
+  readonly forceHdrGain?: boolean;
   readonly params: Float32Array;
   /** Optional output target pixel width for explicit viewport/scissor enforcement. */
   readonly outputWidth?: number;
@@ -555,7 +604,8 @@ export class PostToneMapStage {
   readonly #pipelineLayout: GPUPipelineLayout;
   readonly #sampler: GPUSampler;
   readonly #paramsBuffer: GPUBuffer;
-  readonly #pipelines = new Map<GPUTextureFormat, TonemapFormatCache>();
+  /** Keyed by output format plus the HDR variant, so a range switch builds only its own pipeline. */
+  readonly #pipelines = new Map<string, TonemapFormatCache>();
   readonly #attachment: GPURenderPassColorAttachment;
   readonly #passDesc: GPURenderPassDescriptor;
   #bindGroups = new WeakMap<
@@ -664,19 +714,30 @@ export class PostToneMapStage {
     }
   }
 
-  #pipelineFor(format: GPUTextureFormat, params: Float32Array): GPURenderPipeline {
+  #pipelineFor(
+    format: GPUTextureFormat,
+    params: Float32Array,
+    extended = false,
+    forceHdrGain = false,
+  ): GPURenderPipeline {
     const gammaEncode = !format.endsWith('-srgb');
-    let cache = this.#pipelines.get(format);
+    const hdr = extended || forceHdrGain;
+    const key = extended ? `${format}|extended` : forceHdrGain ? `${format}|gain` : format;
+    let cache = this.#pipelines.get(key);
     if (!cache) {
       const base = this.#device.createRenderPipeline({
-        label: `post.tonemap.${format}`,
+        label: `post.tonemap.${key}`,
         layout: this.#pipelineLayout,
         vertex: { module: this.#module, entryPoint: 'vsFull' },
         fragment: {
           module: this.#module,
           entryPoint: 'fsTonemap',
           targets: [{ format }],
-          constants: { GAMMA_ENCODE: gammaEncode ? 1 : 0 },
+          constants: {
+            GAMMA_ENCODE: gammaEncode ? 1 : 0,
+            TM_HDR: hdr ? 1 : 0,
+            TM_EXTENDED: extended ? 1 : 0,
+          },
         },
         primitive: { topology: 'triangle-list' },
       });
@@ -685,7 +746,7 @@ export class PostToneMapStage {
         spec: new Array<GPURenderPipeline | null>(SPEC_SLOT_COUNT).fill(null),
         pending: new Uint8Array(SPEC_SLOT_COUNT),
       };
-      this.#pipelines.set(format, cache);
+      this.#pipelines.set(key, cache);
     }
 
     const hasBloom = (params[0] ?? 0) > 0;
@@ -725,7 +786,7 @@ export class PostToneMapStage {
       const formatCache = cache;
       const p = createAsync
         .call(this.#device, {
-          label: `post.tonemap.${format}.spec-${slot}`,
+          label: `post.tonemap.${key}.spec-${slot}`,
           layout: this.#pipelineLayout,
           vertex: { module: this.#module, entryPoint: 'vsFull' },
           fragment: {
@@ -741,6 +802,8 @@ export class PostToneMapStage {
               TM_HAS_LIFT_GAIN: hasLiftGain ? 1 : 0,
               TM_HAS_VIGNETTE: hasVignette ? 1 : 0,
               TM_CHECK_ART_DIAL: checkArtDial ? 1 : 0,
+              TM_HDR: hdr ? 1 : 0,
+              TM_EXTENDED: extended ? 1 : 0,
             },
           },
           primitive: { topology: 'triangle-list' },
@@ -816,7 +879,12 @@ export class PostToneMapStage {
       this.#bindGroups.set(opts.sceneView, cached);
     }
 
-    const pipe = this.#pipelineFor(opts.outputFormat, opts.params);
+    const pipe = this.#pipelineFor(
+      opts.outputFormat,
+      opts.params,
+      opts.outputRange === 'extended',
+      opts.forceHdrGain === true,
+    );
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#attachment.view = opts.outputView;
