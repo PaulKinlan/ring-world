@@ -6,6 +6,7 @@
 //
 // Tests that need no browser stay as *.test.ts and run in Node from the default config.
 import { defineConfig, type ViteUserConfig } from 'vitest/config';
+import { resolveBrowserParallelism } from './browser-parallelism.ts';
 import { isCiEnv } from './browser-slots.ts';
 import { resilientPlaywright } from './provider.ts';
 
@@ -133,10 +134,14 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   const include = Array.isArray(opts.include) ? opts.include : ['src/**/*.browser.test.ts'];
   const nodeInclude = Array.isArray(opts.nodeInclude) ? opts.nodeInclude : ['src/**/*.test.ts'];
   const isolated = opts.isolated ?? true;
-  const maxWorkers =
+  const explicitWorkers =
     typeof opts.maxWorkers === 'number' && Number.isFinite(opts.maxWorkers) && opts.maxWorkers >= 1
       ? Math.floor(opts.maxWorkers)
-      : defaultBrowserMaxWorkers();
+      : undefined;
+  const parallelism =
+    explicitWorkers !== undefined
+      ? { maxWorkers: explicitWorkers, fileParallelism: explicitWorkers > 1 }
+      : resolveBrowserParallelism({ defaultMaxWorkers: BROWSER_MAX_WORKERS });
   // ARCWARD_CHROMIUM points at a Chromium binary when Playwright's own download is not there.
   const launchOptions = webgpuLaunchOptions(process.env.ARCWARD_CHROMIUM);
   // ARCWARD_BROWSER_WS_ENDPOINT lets `pnpm check` share one warm Chromium BrowserServer across
@@ -186,7 +191,8 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
                 test: {
                   name: isolated ? 'chromium-isolated' : 'chromium',
                   include,
-                  maxWorkers,
+                  maxWorkers: parallelism.maxWorkers,
+                  fileParallelism: parallelism.fileParallelism,
                   sequence: { groupOrder: 1 },
                   browser: {
                     enabled: true,
