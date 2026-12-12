@@ -174,21 +174,48 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         'list_active_shared_worlds',
       ]);
 
-      const call = (name: string) =>
+      const call = (name: string, args: unknown = [], authorized = false) =>
         handleMcp(
           postMcp(
-            { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: [] } },
-            { 'X-Arcward-Agent-Id': 'agent:test:registry' },
+            { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args } },
+            {
+              'X-Arcward-Agent-Id': `agent:test:t-${name}`,
+              ...(authorized ? { Authorization: 'Bearer locked' } : {}),
+            },
           ),
           makeEnv(db, { MCP_WRITE_TOKENS: 'locked' }),
         );
+      const messages: Record<string, string> = {
+        preview_world_generator: 'generator must be a non-empty string',
+        plan_orbital_launch: 'bands must be an integer between 1 and 12',
+        list_active_shared_worlds: 'limit must be an integer between 1 and 30',
+      };
       for (const name of discovery.tools) {
         const write = ['place_cairn', 'place_echo_stone', 'submit_shared_edit'].includes(name);
         const response = await call(name);
         expect(response.status, name).toBe(write ? 401 : 400);
         expect(await response.json()).toMatchObject({
-          error: write ? { code: -32001 } : { code: -32602, message: 'tool arguments must be an object' },
+          error: write
+            ? { code: -32001 }
+            : { code: -32602, message: 'tool arguments must be an object' },
         });
+        // Reach the actual handler without simulating a world or writing to D1.
+        const probe = { ringKey: '!', bands: 0, limit: 0, worldMode: 'private' };
+        const body = await (await call(name, probe, true)).json();
+        if (name === 'list_world_generators') {
+          expect(body).toMatchObject({
+            result: { structuredContent: { generators: expect.any(Array) } },
+          });
+        } else if (name === 'submit_shared_edit') {
+          expect(body).toMatchObject({ error: { code: -32003 } });
+        } else {
+          expect(body, name).toMatchObject({
+            error: {
+              code: -32602,
+              message: messages[name] ?? 'ringKey must be a valid canonical ring key',
+            },
+          });
+        }
       }
       for (const name of ['arcward_place_cairn', 'arcward_move_to', 'constructor', '__proto__']) {
         expect(await (await call(name)).json()).toMatchObject({
