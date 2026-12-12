@@ -564,3 +564,17 @@ export function createHeadlessWalkSystem(ground: Ground): System {
     },
   };
 }
+
+/** Appends canonical `ends=caps`, `cylinder=...`, and Option B `bands=...` query params for MCP share URLs (#5370). */
+export function appendCylinderShareParams(
+  params: URLSearchParams,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'radiusM' | 'widthM' | 'generator'>,
+  ends: 'rim' | 'caps',
+  bands: number,
+  bandPairs: number,
+): void {
+  if (ends !== 'caps') return;
+  params.set('ends', 'caps');
+  params.set('cylinder', resolveCylinderPresetIdForSpec(spec, bandPairs > 0 ? bands : 1));
+  if (bandPairs > 0) params.set('bands', String(bands));
+}

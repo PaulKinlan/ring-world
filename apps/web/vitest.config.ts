@@ -14,7 +14,7 @@ const repo = resolve(import.meta.dirname, '../..');
 // WebGPU + dual-worker suite never saturates Vite's single-threaded dev server or hits Vitest's
 // browser connect timeout under multi-tab load (#5412). Override with `ARCWARD_BROWSER_WORKERS`.
 const config = browserTest({
-  nodeInclude: ['src/**/*.test.ts', 'dev/**/*.test.ts'],
+  nodeInclude: ['src/**/*.test.ts', 'dev/**/*.test.ts', '*.config.test.ts'],
   nodeIsolate: false,
   maxWorkersCap: 1,
 });

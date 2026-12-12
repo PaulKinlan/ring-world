@@ -1118,6 +1118,155 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
     client.stop();
   });
 
+  it('keeps >256 still-pending optimistic placements tracked up to maxPendingOps so late rejections and evictions still roll back (#5352)', async () => {
+    const pos = makePos(4200, 100);
+    const cairnLog = new RingCairnLog('amber-hollow');
+    const cairnSave = vi.fn();
+    const rollbacks: SharedWorldOptimisticRollback[] = [];
+
+    const fetchMock: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as SharedWorldOpSubmission;
+      if (body.entityId === 'cairn-1') {
+        return new Response(JSON.stringify({ error: 'invalid placement' }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ ok: true, duplicate: false }), { status: 201 });
+    };
+
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      maxPendingOps: 300,
+      useWorker: false,
+      fetchFn: fetchMock,
+      now: () => 60_000,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+
+    const bridge = createSharedWorldStoreBridge(client, {
+      circumferenceM: () => SMALL_CIRC_M,
+      authorId: 'guest:local-1',
+      cairns: { log: cairnLog, store: { save: cairnSave } },
+      onRollback: (info) => rollbacks.push(info),
+    });
+
+    const place = (id: string, simTimeS: number) =>
+      cairnLog.applyPlace(
+        pos,
+        'trail',
+        VALID_PHRASE,
+        simTimeS,
+        SMALL_CIRC_M,
+        'guest:local-1',
+        id,
+        undefined,
+        false,
+      ).op;
+
+    try {
+      expect(client.maxPendingOps()).toBe(300);
+
+      for (let i = 0; i < 300; i++) {
+        expect(bridge.pushCairnOp(place(`cairn-${i}`, 10 + i))).toBe(true);
+      }
+      expect(bridge.pendingOptimisticCount()).toBe(300);
+      expect(cairnLog.get('cairn-0')).not.toBeNull();
+      expect(cairnLog.get('cairn-1')).not.toBeNull();
+
+      // 301st placement overflows maxPendingOps=300 and must still roll back cairn-0.
+      expect(bridge.pushCairnOp(place('cairn-300', 310))).toBe(true);
+      expect(cairnLog.get('cairn-0')).toBeNull();
+      expect(bridge.rollbackCount()).toBe(1);
+      expect(bridge.pendingOptimisticCount()).toBe(300);
+      expect(rollbacks[0]).toMatchObject({
+        kind: 'evicted',
+        rolledBack: true,
+        op: { entityId: 'cairn-0' },
+      });
+
+      // Flushing now rejects cairn-1 (earliest remaining op) with HTTP 400 and acks the rest.
+      const flushed = await client.flushQueue();
+      expect(flushed).toEqual({ sent: 299, failed: 1, remaining: 0 });
+      expect(cairnLog.get('cairn-1')).toBeNull();
+      expect(cairnLog.get('cairn-2')).not.toBeNull();
+      expect(cairnLog.get('cairn-300')).not.toBeNull();
+      expect(bridge.rollbackCount()).toBe(2);
+      expect(bridge.pendingOptimisticCount()).toBe(0);
+      expect(cairnSave).toHaveBeenCalledTimes(2);
+      expect(rollbacks[1]).toMatchObject({
+        kind: 'permanent',
+        status: 400,
+        rolledBack: true,
+        op: { entityId: 'cairn-1' },
+      });
+    } finally {
+      bridge.stop();
+      client.stop();
+    }
+
+    // Verify the upper clamp ceiling (1024) never untracks pending ops either.
+    const maxLog = new RingCairnLog('amber-hollow');
+    const maxClient = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      sharedMode: true,
+      maxPendingOps: 2048, // clamps to 1024
+      useWorker: false,
+      fetchFn: fetchMock,
+      now: () => 60_000,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+    const maxBridge = createSharedWorldStoreBridge(maxClient, {
+      circumferenceM: () => SMALL_CIRC_M,
+      authorId: 'guest:local-1',
+      cairns: { log: maxLog },
+    });
+    try {
+      expect(maxClient.maxPendingOps()).toBe(1024);
+      for (let i = 0; i < 1024; i++) {
+        const op = maxLog.applyPlace(
+          pos,
+          'trail',
+          VALID_PHRASE,
+          10 + i,
+          SMALL_CIRC_M,
+          'guest:local-1',
+          `max-${i}`,
+          undefined,
+          false,
+        ).op;
+        expect(maxBridge.pushCairnOp(op)).toBe(true);
+      }
+      expect(maxBridge.pendingOptimisticCount()).toBe(1024);
+
+      const overflowOp = maxLog.applyPlace(
+        pos,
+        'trail',
+        VALID_PHRASE,
+        2000,
+        SMALL_CIRC_M,
+        'guest:local-1',
+        'max-1024',
+        undefined,
+        false,
+      ).op;
+      expect(maxBridge.pushCairnOp(overflowOp)).toBe(true);
+      expect(maxLog.get('max-0')).toBeNull();
+      expect(maxLog.get('max-1024')).not.toBeNull();
+      expect(maxBridge.rollbackCount()).toBe(1);
+      expect(maxBridge.pendingOptimisticCount()).toBe(1024);
+    } finally {
+      maxBridge.stop();
+      maxClient.stop();
+    }
+  });
+
   it('normalizes >= 24 built-in generators, O’Neill Option B 3L+3W strips (even 6, odd 3, defaulted oneill-banded-v1), and propagates habitat across ring changes', () => {
     const generators = listWorldGenerators();
     expect(generators.length).toBeGreaterThanOrEqual(24);
