@@ -377,10 +377,40 @@ function liveLocationIcon(doc: Document): SVGSVGElement {
   return svg;
 }
 
+const STANDALONE_SHARE_TIMEOUT_MS = 12_000;
+
 function isAbortError(err: unknown): boolean {
   return Boolean(
     err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError',
   );
+}
+
+type StandaloneShareAttempt = 'shared' | 'aborted' | 'unavailable';
+
+async function invokeStandaloneShare(
+  nav: (Navigator & { share?: (data: ShareData) => Promise<void>; webdriver?: boolean }) | undefined,
+  data: ShareData,
+): Promise<StandaloneShareAttempt> {
+  if (!nav || typeof nav.share !== 'function' || nav.webdriver === true) {
+    return 'unavailable';
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const sharePromise = Promise.resolve(nav.share(data));
+    void sharePromise.catch(() => {});
+    const timedOut = await Promise.race([
+      sharePromise.then(() => false as const),
+      new Promise<true>((resolve) => {
+        timer = setTimeout(() => resolve(true), STANDALONE_SHARE_TIMEOUT_MS);
+        (timer as { unref?: () => void }).unref?.();
+      }),
+    ]);
+    return timedOut ? 'unavailable' : 'shared';
+  } catch (err) {
+    return isAbortError(err) ? 'aborted' : 'unavailable';
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function defaultScreenshotFilename(ring: string): string {
@@ -809,34 +839,33 @@ const panel: Panel = {
         }
         const nav = (win?.navigator ?? globalThis.navigator) as
           | (Navigator & {
+              webdriver?: boolean;
               share?: (data: ShareData) => Promise<void>;
               canShare?: (data?: ShareData) => boolean;
             })
           | undefined;
         const title = `Arcward — ${ringSlug}`;
         const text = `Exploring ${ringSlug} on Arcward`;
-        if (nav && typeof nav.share === 'function') {
+        if (nav && typeof nav.share === 'function' && nav.webdriver !== true) {
           const file =
             typeof File === 'function' ? new File([blob], filename, { type: 'image/png' }) : null;
           if (file && typeof nav.canShare === 'function' && nav.canShare({ files: [file] })) {
-            try {
-              await nav.share({ files: [file], title, text, url });
+            const fileShare = await invokeStandaloneShare(nav, { files: [file], title, text, url });
+            if (fileShare === 'shared') {
               if (!destroyed) safeToast('Screenshot shared');
               return;
-            } catch (err) {
-              if (isAbortError(err)) return;
             }
+            if (fileShare === 'aborted') return;
           }
           triggerStandaloneDownload(doc, blob, filename);
-          try {
-            await nav.share({ title, text, url });
+          const linkShare = await invokeStandaloneShare(nav, { title, text, url });
+          if (linkShare === 'shared') {
             if (!destroyed) safeToast('Screenshot saved & link shared');
             return;
-          } catch (err) {
-            if (isAbortError(err)) {
-              if (!destroyed) safeToast('Screenshot saved');
-              return;
-            }
+          }
+          if (linkShare === 'aborted') {
+            if (!destroyed) safeToast('Screenshot saved');
+            return;
           }
         } else {
           triggerStandaloneDownload(doc, blob, filename);
@@ -886,24 +915,21 @@ const panel: Panel = {
         const ringSlug = typeof state?.address?.ring === 'string' ? state.address.ring : 'arcward';
         liveBtn.setAttribute('aria-pressed', 'true');
         const nav = (win?.navigator ?? globalThis.navigator) as
-          | (Navigator & { share?: (data: ShareData) => Promise<void> })
+          | (Navigator & { share?: (data: ShareData) => Promise<void>; webdriver?: boolean })
           | undefined;
-        if (nav && typeof nav.share === 'function') {
-          try {
-            await nav.share({
-              title: `Join me on Arcward — ${ringSlug}`,
-              text: `Meet me live in /w/${ringSlug} on Arcward`,
-              url,
-            });
-            if (!destroyed) {
-              field.hidden = true;
-              safeToast('Live location shared');
-            }
-            return;
-          } catch (err) {
-            if (isAbortError(err)) return;
+        const liveShare = await invokeStandaloneShare(nav, {
+          title: `Join me on Arcward — ${ringSlug}`,
+          text: `Meet me live in /w/${ringSlug} on Arcward`,
+          url,
+        });
+        if (liveShare === 'shared') {
+          if (!destroyed) {
+            field.hidden = true;
+            safeToast('Live location shared');
           }
+          return;
         }
+        if (liveShare === 'aborted') return;
         try {
           await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
           if (!destroyed) {

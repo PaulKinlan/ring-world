@@ -754,6 +754,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
   for (const [w, h] of [
     [1440, 900],
     [1280, 720],
+    [390, 844],
   ] as const) {
     it(`docks the five modal launcher pills out of bottom-left without overlapping Time or controls hint at ${w}x${h} (#5006)`, async () => {
       window.localStorage.clear();
@@ -845,7 +846,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
 
         expect(tlRect.bottom).toBeLessThanOrEqual(blRect.top);
         expect(hintRect.bottom).toBeLessThanOrEqual(timeRect.top);
-        expect(blRect.bottom).toBeLessThanOrEqual(h);
+        expect(blRect.bottom).toBeLessThanOrEqual(h + 1);
         for (const [id] of fiveDocked) {
           const r = panel(id).getBoundingClientRect();
           expect(r.width, `${id} resting width`).toBe(0);

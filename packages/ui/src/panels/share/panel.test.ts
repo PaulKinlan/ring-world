@@ -58,6 +58,9 @@ class FakeNode {
   setAttribute(k: string, v: string): void {
     this.attrs.set(k, v);
   }
+  removeAttribute(k: string): void {
+    this.attrs.delete(k);
+  }
   getAttribute(k: string): string | null {
     return this.attrs.get(k) ?? null;
   }
@@ -480,5 +483,55 @@ describe('share/panel (#1908)', () => {
     }
     expect(toasts).toHaveLength(1);
     inst.destroy?.();
+  });
+
+  it('skips blocking native navigator.share in standalone live fallback when webdriver is true (#5225)', async () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+    const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const shareMock = vi.fn(async () => new Promise<void>(() => {}));
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { webdriver: true, share: shareMock },
+    });
+    try {
+      const toasts: string[] = [];
+      const copied: string[] = [];
+      const el = doc.createElement('section');
+      doc.body.append(el);
+      const state = makeTestState();
+      const api: UiApi = {
+        presets: [],
+        initial: state,
+        origin: 'https://arcward.test',
+        copyText: async (text) => {
+          copied.push(text);
+        },
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+      };
+      const inst = panel.mount({
+        api,
+        state,
+        el: el as unknown as HTMLElement,
+        set() {},
+        toast(msg: string) {
+          toasts.push(msg);
+        },
+      } as unknown as PanelContext);
+
+      const liveBtn = el.querySelector('.aw-share-live');
+      liveBtn?.click();
+      await new Promise((r) => setTimeout(r, 15));
+      expect(shareMock).not.toHaveBeenCalled();
+      expect(copied).toHaveLength(1);
+      expect(toasts).toContain('Live /w/ link copied');
+      expect(liveBtn?.disabled).toBe(false);
+      inst.destroy?.();
+    } finally {
+      if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+      vi.unstubAllGlobals();
+    }
   });
 });

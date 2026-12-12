@@ -597,42 +597,43 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
     min-height: max(24px, 1.85em);
     padding: 0.2em 0.62em;
   }
-  /* When the right-side Tools dock is active on desktop, these five modal launchers live inside
-     Tools (/) and their hotkeys (Z, Shift+L, Shift+G, Shift+U) instead of stacking collapsed
-     pills in the left HUD column (#5006). Standalone tests without tool-dock, ?flags=no-ui-tool-dock,
-     phone menu sheets, active transit rides, and open <dialog open> modals stay unaffected. */
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):not(
-      :has(dialog[open])
-    ),
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > .aw-p-transit-ride:not(:has(dialog[open], .aw-transit-ride-card:not([hidden]))) {
-    display: none;
-  }
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):has(
-      dialog[open]
-    ),
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > .aw-p-transit-ride:has(dialog[open]):not(:has(.aw-transit-ride-card:not([hidden]))) {
-    display: contents;
-  }
-  .aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
-    .aw-bottom-left
-    > :is(
-      .aw-p-a11y-settings,
-      .aw-p-gear,
-      .aw-p-script-decoder,
-      .aw-p-transit-ride,
-      .aw-p-universe-chart
-    )
-    > :is(.aw-a11y-open, .aw-gear-open, .aw-decoder-open, .aw-transit-open, .aw-uchart-open) {
-    display: none;
-  }
+}
+/* When the Tools dock is active (without a phone .aw-menu-btn), these five modal launchers live
+   inside Tools (/) and their hotkeys (Z, Shift+L, Shift+G, Shift+U) instead of stacking collapsed
+   pills in the bottom-left HUD column across both desktop and <=640px windows (#5006, #5225).
+   Standalone tests without tool-dock, ?flags=no-ui-tool-dock, phone menu sheets, active transit
+   rides, and open <dialog open> modals stay unaffected. */
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):not(
+    :has(dialog[open])
+  ),
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > .aw-p-transit-ride:not(:has(dialog[open], .aw-transit-ride-card:not([hidden]))) {
+  display: none;
+}
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > :is(.aw-p-a11y-settings, .aw-p-gear, .aw-p-script-decoder, .aw-p-universe-chart):has(
+    dialog[open]
+  ),
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > .aw-p-transit-ride:has(dialog[open]):not(:has(.aw-transit-ride-card:not([hidden]))) {
+  display: contents;
+}
+.aw-ui:not(:has(.aw-menu-btn)):has(.aw-top-right > .aw-p-tool-dock:not([hidden]))
+  .aw-bottom-left
+  > :is(
+    .aw-p-a11y-settings,
+    .aw-p-gear,
+    .aw-p-script-decoder,
+    .aw-p-transit-ride,
+    .aw-p-universe-chart
+  )
+  > :is(.aw-a11y-open, .aw-gear-open, .aw-decoder-open, .aw-transit-open, .aw-uchart-open) {
+  display: none;
 }
 @media (min-width: 641px) and (max-height: 800px) {
   /* On shorter desktop windows (1280x720, #4980), tighten left-column card rhythm and
@@ -1007,6 +1008,9 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
     overflow: hidden;
   }
   .aw-ui .aw-hud { width: 100%; }
+  .aw-ui:not(:has(.aw-menu-btn)) .aw-top-right > .aw-p-perf-hud {
+    max-height: min(140px, 20dvh);
+  }
   .aw-ui .aw-errors { width: 100%; }
 }
 
