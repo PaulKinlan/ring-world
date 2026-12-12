@@ -1425,9 +1425,10 @@ describe('offline-cache Escape and modal/IME/clean hygiene', () => {
       storage: null,
     });
 
-    // sync() keeps SW Tier-1 chunks completely untouched instead of adopting & evicting them!
+    // sync() inspects SW Tier-1 chunks (entryCount = 2) without adopting them into the 32 MiB prewarm eviction ledger!
     const afterSync = await mgr.sync();
-    expect(afterSync.entryCount).toBe(0);
+    expect(afterSync.entryCount).toBe(2);
+    expect(afterSync.totalBytes).toBe(0);
     expect(afterSync.evictions).toBe(0);
     expect(
       buckets.get('arcward-immutable-v1')?.has('https://arcward.app/assets/sw-runtime-chunk-1.js'),
@@ -1438,16 +1439,17 @@ describe('offline-cache Escape and modal/IME/clean hygiene', () => {
         ?.has('https://arcward.app/assets/sw-runtime-chunk-2.wasm'),
     ).toBe(true);
 
-    // Fetching an SW-cached asset hits CacheStorage without invading the prewarm ledger.
+    // Fetching an SW-cached asset hits CacheStorage without invading the prewarm byte budget.
     const swHit = await mgr.getOrFetch('/assets/sw-runtime-chunk-1.js');
     expect(swHit.status).toBe('hit');
-    expect(mgr.getStats().entryCount).toBe(0);
+    expect(mgr.getStats().entryCount).toBe(2);
     expect(mgr.getStats().totalBytes).toBe(0);
 
     // Prewarming 3 x 400 B assets evicts only prewarm-managed /models/a.glb, never SW chunks!
     await mgr.prewarm(['/models/a.glb', '/models/b.glb', '/models/c.glb']);
     expect(mgr.getStats().evictions).toBe(1);
     expect(mgr.getStats().totalBytes).toBe(800);
+    expect(mgr.getStats().entryCount).toBe(4);
     const liveKeys = buckets.get('arcward-immutable-v1');
     expect(liveKeys?.has('https://arcward.app/models/a.glb')).toBe(false);
     expect(liveKeys?.has('https://arcward.app/models/b.glb')).toBe(true);
