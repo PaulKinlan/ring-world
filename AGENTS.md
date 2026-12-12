@@ -76,7 +76,8 @@ issue each (the claim and the status). The plans behind them are in `docs/plan/`
    - every review thread, if anyone left one, is answered: fixed, or declined with a
      reason, then resolved. There is no automated review to wait for;
    - an independent reviewer (not the author) has left a GitHub review on the current
-     head that explicitly verdicts correctness, performance and security;
+     head that explicitly verdicts correctness, performance and security — required
+     before the merger lands it, not before the author marks ready;
    - render work: the "Needs a real GPU" list in the task file has results committed,
      or the pull request carries the `needs-gpu-check` label and says what is waiting;
    - once the walking skeleton exists: the work is switched on in the deployed page
@@ -109,8 +110,8 @@ seconds. `pnpm check --all` runs everything. If it passes, comment on the pull r
 `pnpm check passed on <short sha>` and its last line (which prints the time). It also
 lists the slowest test files: if you touch one, make it faster. Browser tests need Playwright's
 Chromium; if only another build is installed, set `ARCWARD_CHROMIUM` to its binary. If you push again, run it again and comment again. Render work that
-needs a GPU your machine lacks keeps the `needs-gpu-check` label as before. Never merge
-on a check you did not run, a check on an older commit, or a check that skipped
+needs a GPU your machine lacks keeps the `needs-gpu-check` label as before. Never land
+on a check nobody ran on that commit, one on an older commit, or one that skipped
 failures.
 
 **The one exception: render browser tests that pass alone** (decision
