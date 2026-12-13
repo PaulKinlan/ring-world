@@ -259,11 +259,28 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         if (!prev) continue;
         if (
           prev.type === msg.type ||
-          (msg.type === 'setRing' && prev.type === 'setArtificialRepairs')
+          (msg.type === 'setRing' &&
+            (prev.type === 'setArtificialRepairs' || prev.type === 'setSidekickState'))
         ) {
           early.splice(i, 1);
         }
       }
+    } else if (msg.type === 'setSidekickState') {
+      const clearAll = msg.state === null && msg.sidekick === undefined;
+      const targetId = msg.state ? msg.state.sidekick : msg.sidekick;
+      for (let i = early.length - 1; i >= 0; i--) {
+        const prev = early[i];
+        if (prev?.type !== 'setSidekickState') continue;
+        if (clearAll) {
+          early.splice(i, 1);
+        } else {
+          const prevId = prev.state ? prev.state.sidekick : prev.sidekick;
+          if (targetId !== undefined && prevId === targetId) {
+            early.splice(i, 1);
+          }
+        }
+      }
+      if (early.length >= MAX_EARLY_MESSAGES) early.shift();
     } else if (early.length >= MAX_EARLY_MESSAGES) {
       early.shift();
     }
@@ -526,6 +543,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setCraftState':
           r.setCraftState(m);
+          break;
+        case 'setSidekickState':
+          if (m.state === null) {
+            r.setSidekickState(
+              m.sidekick !== undefined ? { state: null, sidekick: m.sidekick } : { state: null },
+            );
+          } else if (m.state) {
+            r.setSidekickState({ state: m.state });
+          }
           break;
         case 'setPlantings':
           renderGroves.set(m);
