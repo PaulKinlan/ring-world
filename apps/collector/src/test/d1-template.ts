@@ -10,8 +10,55 @@
 // `cpSync`-ing that migrated SQLite state into each test's isolated temp directory keeps real
 // Wrangler migration validation, preserves full per-test DB isolation, eliminates concurrent
 // Wrangler port contention, and speeds up every collector worker test file.
-import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+const activeRoots = new Set<string>();
+function releaseRoot(root: string) {
+  if (!activeRoots.has(root)) return;
+  rmSync(root, { recursive: true, force: true });
+  activeRoots.delete(root);
+  if (!activeRoots.size) {
+    process.off('exit', cleanRoots);
+    process.off('SIGINT', interrupted);
+    process.off('SIGTERM', interrupted);
+  }
+}
+function cleanRoots() {
+  for (const root of activeRoots) {
+    try {
+      releaseRoot(root);
+    } catch {
+      /* Busy files can be reclaimed by clean:caches --all. */
+    }
+  }
+}
+function interrupted(signal: 'SIGINT' | 'SIGTERM') {
+  cleanRoots();
+  // Don't swallow termination or dispatch twice to Vitest's own signal handlers.
+  if (!process.listenerCount(signal)) process.kill(process.pid, signal);
+}
+export function createCollectorTemp(template = false) {
+  const root = mkdtempSync(
+    join(tmpdir(), template ? 'arcward-collector-d1-' : 'arcward-collector-'),
+  );
+  if (!activeRoots.size) {
+    process.once('exit', cleanRoots);
+    process.once('SIGINT', interrupted);
+    process.once('SIGTERM', interrupted);
+  }
+  activeRoots.add(root);
+  return { root, cleanup: () => releaseRoot(root) };
+}
 
 const TRANSIENT_WRANGLER_RE =
   /ETIMEDOUT|ECONNREFUSED|ECONNRESET|EADDRINUSE|EPIPE|fetch failed|socket hang up|Unable to establish a connection/i;
