@@ -5,6 +5,20 @@ import { fingerprint64 } from '@arcward/rng';
 import { ringContext } from '../context/ring-context.ts';
 import { generateFaunaCatalog, type HerdTile, placeFaunaCell } from './index.ts';
 
+/** Full-precision anatomy and quantized cache keys, independent of legacy placement goldens. */
+export function morphologyFingerprints(): string[][] {
+  const encoder = new TextEncoder();
+  return (['bishop', 'small', 'tuned', 'orbital', 'great'] as const).map((ringClass) => {
+    const spec = ringSpecFromName(`golden-morphology-${ringClass}`, presets[ringClass]).spec;
+    return [0.1, 0.5, 0.9].map((strangenessOverride) => {
+      const catalog = generateFaunaCatalog(spec, { strangenessOverride });
+      return fingerprint64(
+        encoder.encode(JSON.stringify(catalog.species.map((s) => s.morphology))),
+      );
+    });
+  });
+}
+
 export interface FaunaGoldenCase {
   readonly label: string;
   readonly ringClass: 'small' | 'orbital' | 'great';
