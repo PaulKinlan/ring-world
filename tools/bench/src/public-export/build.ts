@@ -9,6 +9,7 @@ import { REPO_ROOT } from '../discover.ts';
 import { SCOREBOARD_FRAME_BUDGET_MS, SCOREBOARD_PASS_BUDGETS_MS } from '../scoreboard.ts';
 import type { AdapterInfo, HistSummary } from '../types.ts';
 import { buildSubsystemScorecard, discoverBenchmarkCoverage } from './inventory.ts';
+import { loadMeasuredSubsystems } from './logic-ledger.ts';
 import {
   type ColdBootTimelinePoint,
   type GpuLedgerEntry,
@@ -410,6 +411,8 @@ interface BuildPublicSnapshotOptions {
   readonly generatedAt?: string;
   readonly commit?: string;
   readonly measureCompile?: boolean;
+  readonly logicLedgerPath?: string;
+  readonly logicLedger?: unknown;
 }
 
 /**
@@ -425,7 +428,12 @@ export function buildPublicBenchmarksSnapshot(
   const gpuLedger = collectVerifiedGpuLedger(repoRoot);
   const wasmFleet = scanRepoWasmFleet(repoRoot, { measureCompile: options.measureCompile });
   const coverage = discoverBenchmarkCoverage(repoRoot);
-  const subsystems = buildSubsystemScorecard(repoRoot, coverage, wasmFleet);
+  const measuredSubsystems = loadMeasuredSubsystems({
+    repoRoot,
+    logicLedgerPath: options.logicLedgerPath,
+    logicLedger: options.logicLedger,
+  });
+  const subsystems = buildSubsystemScorecard(repoRoot, coverage, wasmFleet, measuredSubsystems);
 
   const snapshot: PublicBenchmarksSnapshot = {
     v: PUBLIC_BENCHMARKS_SNAPSHOT_VERSION,
