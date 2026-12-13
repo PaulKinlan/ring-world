@@ -17,7 +17,7 @@ design: [22-multiplayer.md, 31-onboarding.md, 67-ui-house-style.md]
 ## Goal
 
 Gap G5. Shape set by Paul's answer to `docs/questions/2026-12-13-shared-world-entry.md`.
-Recommended option (a): `/` stays solo; a visible "Explore with others" control moves the
+Paul chose option (a) on 2026-12-13 (decision `2026-12-13-shared-world-solo-by-default`): `/` stays solo; a visible "Explore with others" control moves the
 player to the same place and time in `/w/` (same ring, region, coordinates, look), showing how
 many explorers are on this ring from `/_/w/directory`, with one click back to solo.
 
