@@ -8,12 +8,13 @@ afterEach(async () => {
 });
 
 describe('flags/web-season-look', () => {
-  it('registers season-look, off by default', () => {
+  it('registers season-look as a living-ring high default with opt-out and lowStart skip', () => {
     const flags = allFlags({ './web-season-look.ts': flag });
     expect(flags).toHaveLength(1);
     expect(flags[0]?.name).toBe(SEASON_LOOK_FLAG);
     expect(SEASON_LOOK_FLAG).toBe('season-look');
     expect(flags[0]?.task).toBe('web-season-look');
+    expect(flags[0]?.defaults).toEqual({ group: 'living-ring', order: 12 });
     expect(flags[0]?.defaultEnabled).toBeUndefined();
   });
 

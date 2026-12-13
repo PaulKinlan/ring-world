@@ -24,6 +24,7 @@ struct GroundCoverParams {
   prevWind: vec4<f32>,
   windOrigin: vec4<f32>,
   oneillWindow: vec4<f32>,
+  hizConfig: vec4<f32>,
 };
 
 struct ClumpInstance {

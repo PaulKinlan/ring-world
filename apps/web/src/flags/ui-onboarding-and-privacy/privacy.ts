@@ -1,6 +1,9 @@
 import { setTelemetry, telemetryEnabled } from '@arcward/obs';
 
-export function setTelemetryConsent(on: boolean) {
+import type { App } from '../../app.ts';
+import { navigateRingUrl } from '../../skeleton/spa-ring-nav.ts';
+
+export function setTelemetryConsent(app: App, on: boolean) {
   setTelemetry(on);
   let cookie = '';
   try {
@@ -28,7 +31,10 @@ export function setTelemetryConsent(on: boolean) {
   const nextPath = `${url.pathname}${url.search}${url.hash}`;
   const curPath = `${location.pathname}${location.search}${location.hash}`;
   if (nextPath !== curPath) {
-    location.assign(nextPath);
+    navigateRingUrl(nextPath, {
+      app,
+      win: typeof window !== 'undefined' ? window : { location },
+    });
   } else {
     location.reload();
   }

@@ -8,7 +8,10 @@ import {
   TILE_BASE_M,
   type WorldAddress,
 } from '@arcward/core';
+import { appendKeptQueryExtras, type KeptQueryParams } from '../skeleton/query-extras.ts';
 import { addressFromView, tAt, timeForT } from '../world.ts';
+
+export { appendKeptQueryExtras, type KeptQueryParams };
 
 export interface HotSwapTransformInput {
   readonly oldSpec: RingSpec;
@@ -32,19 +35,6 @@ export interface HotSwapTransformResult {
 function finiteOr(v: number, fallback: number): number {
   if (!Number.isFinite(v)) return fallback;
   return v === 0 ? 0 : v;
-}
-
-function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
-  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
-}
-
-function stripAsciiControls(s: string): string {
-  let out = '';
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) out += s[i];
-  }
-  return out;
 }
 
 /** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
@@ -177,45 +167,6 @@ export function buildHotSwapAddress(input: BuildHotSwapAddressInput): WorldAddre
     look: input.look,
     timeS: input.timeS,
   });
-}
-
-export interface KeptQueryParams {
-  readonly telemetry?: string | null | undefined;
-  readonly quality?: string | null | undefined;
-  readonly tour?: boolean | undefined;
-  readonly hash?: string | undefined;
-}
-
-/** Appends preserved query flags (`telemetry`, `q`, `tour=1`) and `hash` to a formatted ring URL. */
-export function appendKeptQueryExtras(url: string, kept: KeptQueryParams = {}): string {
-  const safeUrl = typeof url === 'string' ? url : '';
-  const safeKept =
-    kept && typeof kept === 'object' && !Array.isArray(kept)
-      ? (kept as Record<string, unknown>)
-      : {};
-  const telemetry = ownProp<unknown>(safeKept, 'telemetry');
-  const quality = ownProp<unknown>(safeKept, 'quality');
-  const tour = ownProp<unknown>(safeKept, 'tour');
-  const hashVal = ownProp<unknown>(safeKept, 'hash');
-  const extras: string[] = [];
-  if (telemetry === 'off' || telemetry === 'on') {
-    extras.push(`telemetry=${telemetry}`);
-  }
-  if (quality === 'low' || quality === 'high') {
-    extras.push(`q=${quality}`);
-  }
-  if (tour === true) {
-    extras.push('tour=1');
-  }
-  const hashIdx = safeUrl.indexOf('#');
-  const base = hashIdx >= 0 ? safeUrl.slice(0, hashIdx) : safeUrl;
-  const existingHash = hashIdx >= 0 ? safeUrl.slice(hashIdx) : '';
-  const withExtras =
-    extras.length > 0 ? `${base}${base.includes('?') ? '&' : '?'}${extras.join('&')}` : base;
-  const rawHash =
-    typeof hashVal === 'string' && hashVal.length > 0 ? stripAsciiControls(hashVal) : existingHash;
-  const normalizedHash = rawHash.length > 0 && !rawHash.startsWith('#') ? `#${rawHash}` : rawHash;
-  return `${withExtras}${normalizedHash}`;
 }
 
 /**

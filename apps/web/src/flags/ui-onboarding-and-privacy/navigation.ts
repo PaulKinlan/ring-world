@@ -62,14 +62,3 @@ export function takeArrival() {
   pendingArrival = undefined;
   return arrival;
 }
-
-export function navigate(path: string) {
-  const target = buildNavigationUrl(path, location.search, location.origin);
-  const dest = new URL(target, location.origin);
-  try {
-    sessionStorage.setItem(FRESH_NAV_KEY, dest.pathname);
-  } catch {
-    // Ignore blocked storage.
-  }
-  location.assign(target);
-}

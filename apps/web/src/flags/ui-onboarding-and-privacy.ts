@@ -4,19 +4,19 @@
 // `perf-profiler/*`, `hud/*`, `integration/*`, `share/api`) behind a lazy `import()` into
 // `../ui/onboarding-boot.ts` so the cold-boot static entry chunk stays lean (Refs #4765).
 import type { FeatureFlag } from '../skeleton/flags.ts';
-import { apply } from '../ui/onboarding-and-privacy/mount.ts';
-import { configureArrival } from '../ui/onboarding-and-privacy/navigation.ts';
+import { apply } from './ui-onboarding-and-privacy/mount.ts';
+import { configureArrival } from './ui-onboarding-and-privacy/navigation.ts';
 
-export { buildNavigationUrl, FRESH_NAV_KEY } from '../ui/onboarding-and-privacy/navigation.ts';
+export { buildNavigationUrl, FRESH_NAV_KEY } from './ui-onboarding-and-privacy/navigation.ts';
 export {
   FOUR_TIER_QUALITY_FLAG,
   fourTierQualityUiBridge,
-} from '../ui/onboarding-and-privacy/quality.ts';
+} from './ui-onboarding-and-privacy/quality.ts';
 export {
   UI_MAX_SPEED_LOG10,
   UI_MIN_SPEED_LOG10,
   UI_NOTCHES_PER_DECADE,
-} from '../ui/onboarding-and-privacy/speed.ts';
+} from './ui-onboarding-and-privacy/speed.ts';
 
 const flag: FeatureFlag = {
   name: 'ui-onboarding-and-privacy',

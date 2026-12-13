@@ -6,6 +6,15 @@ import { presets as ringPresets } from '@arcward/ringspec';
 import { mountUi } from '@arcward/ui';
 import { type App, DEFAULT_START_DAY_FRACTION } from '../app.ts';
 import { craftUiApi, subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { mountPerformance } from '../flags/ui-onboarding-and-privacy/performance.ts';
+import { setTelemetryConsent } from '../flags/ui-onboarding-and-privacy/privacy.ts';
+import {
+  fourTierQualityUiBridge,
+  subscribeQualityPreset,
+} from '../flags/ui-onboarding-and-privacy/quality.ts';
+import { createRepairBinding } from '../flags/ui-onboarding-and-privacy/repairs.ts';
+import { mountNavigation } from '../flags/ui-onboarding-and-privacy/spa.ts';
+import { createViewBinding, ringInfo } from '../flags/ui-onboarding-and-privacy/view.ts';
 import { ensureHudLadderStyle } from '../hud/z-ladder.ts';
 import { instantClassSwitchUiApi } from '../instant-class-switch/bridge.ts';
 import { createExploreBinding } from '../integration/explore-api.ts';
@@ -14,15 +23,6 @@ import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { habitatUiApi } from '../oneill-cylinder/ui-bridge.ts';
 import { createShareActionsUiApi } from '../share/api.ts';
-import { navigate } from './onboarding-and-privacy/navigation.ts';
-import { mountPerformance } from './onboarding-and-privacy/performance.ts';
-import { setTelemetryConsent } from './onboarding-and-privacy/privacy.ts';
-import {
-  fourTierQualityUiBridge,
-  subscribeQualityPreset,
-} from './onboarding-and-privacy/quality.ts';
-import { createRepairBinding } from './onboarding-and-privacy/repairs.ts';
-import { createViewBinding, ringInfo } from './onboarding-and-privacy/view.ts';
 
 function labelPreset(id: string): string {
   return id.charAt(0).toUpperCase() + id.slice(1);
@@ -52,6 +52,7 @@ export function mountOnboardingUi(
   };
 
   try {
+    const navigate = mountNavigation(app, cleanups);
     const explore = createExploreBinding(app, spec);
     cleanups.push(() => explore.dispose());
 
@@ -115,7 +116,7 @@ export function mountOnboardingUi(
       ...view.api,
       repairArtificialSegment: repairs.repairArtificialSegment,
       navigate,
-      setTelemetryConsent,
+      setTelemetryConsent: (on) => setTelemetryConsent(app, on),
       ...perf,
     });
     cleanups.push(() => ui.destroy());

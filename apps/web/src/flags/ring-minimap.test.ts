@@ -100,11 +100,11 @@ function createFakeDom() {
 }
 
 describe('flags/ring-minimap (#3377, #4765)', () => {
-  it('registers with defaultEnabled: true and mounts a lightweight resting pill without loading ring-minimap/boot', async () => {
+  it('registers as opt-in and mounts a lightweight resting pill without loading ring-minimap/boot', async () => {
     const flags = allFlags({ './ring-minimap.ts': ringMinimapFlag });
     expect(flags).toHaveLength(1);
     expect(flags[0]?.name).toBe(RING_MINIMAP_FLAG);
-    expect(flags[0]?.defaultEnabled).toBe(true);
+    expect(flags[0]?.defaultEnabled).toBeUndefined();
 
     const { doc, win, headChildren, bodyChildren } = createFakeDom();
     vi.stubGlobal('document', doc);
