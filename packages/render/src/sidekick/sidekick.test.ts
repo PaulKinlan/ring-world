@@ -455,7 +455,17 @@ describe('SK4 placement, transitions, bounded effects, and badges (#4870)', () =
     const gpu = makeMockGpu({ f16: true });
     const ring = debugRing();
     const pass = createSidekickDronePass({ quality: 'medium' });
+    // Tracks buffered before init() (e.g. startup worker IPC race) survive init().
+    const preInitState: SidekickRenderState = {
+      sidekick: 'alice:preinit',
+      pose: { pos: { ts0: 0, s: 6, u: 0, h: 10 }, look: { yaw: 0, pitch: 0 } },
+      mode: 'fly',
+      work: 'idle',
+    };
+    pass.setSidekickState({ state: preInitState });
     await pass.init(gpu.device, ring);
+    expect(pass.trackCount).toBe(1);
+    pass.clearSidekicks();
     expect(pass.usingF16).toBe(true);
     expect(pass.stats.meshes).toBe(0);
 

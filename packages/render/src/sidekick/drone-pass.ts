@@ -191,7 +191,8 @@ export class SidekickDronePass implements FrameHookPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
-    this.destroy();
+    // Tear down prior GPU resources without wiping tracks buffered before init().
+    this.#destroyGpu();
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
@@ -263,10 +264,14 @@ export class SidekickDronePass implements FrameHookPass {
   }
 
   destroy(): void {
+    this.#destroyGpu();
+    this.#tracks.clear();
+  }
+
+  #destroyGpu(): void {
     this.#initToken++;
     this.#modelPass.destroy();
     this.#effects.destroy();
-    this.#tracks.clear();
     this.#modelPass.setInstances(this.#modelBuffer, 0);
     this.#packed = ZERO_PACK;
     this.#device = null;
