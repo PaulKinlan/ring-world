@@ -25,6 +25,8 @@ export class Motion {
   private capsule: ReturnType<typeof createCapsuleState> | null = null;
   private ship: ReturnType<typeof createCraftState> | null = null;
   private pilot: ReturnType<typeof createAutopilotState> | null = null;
+  private bestError = Infinity;
+  private stalledS = 0;
 
   private readonly world: World;
   private readonly ring: RingSpec;
@@ -42,6 +44,8 @@ export class Motion {
   }
 
   stop() {
+    this.bestError = Infinity;
+    this.stalledS = 0;
     this.pilot = null;
   }
 
@@ -122,7 +126,14 @@ export class Motion {
     const du = owner.u - this.pos.u;
     const dh = this.airborne ? owner.h - this.pos.h : 0;
     const range = Math.hypot(ds, du);
-    if (Math.hypot(range, dh) > JUMP_DISTANCE_M) {
+    // Also recover from a wall or a moving owner outrunning the drone at short range.
+    const error = Math.hypot(range - distance, dh);
+    if (error < 0.1 || error < this.bestError - 0.25) {
+      this.bestError = error < 0.1 ? Infinity : error;
+      this.stalledS = 0;
+    } else this.stalledS += dt;
+    if (Math.hypot(range, dh) > JUMP_DISTANCE_M || this.stalledS >= 3) {
+      this.stop();
       this.jumpBehind(distance);
       return true;
     }
@@ -140,7 +151,7 @@ export class Motion {
       false,
       dt,
     );
-    return Math.abs(range - distance) < 0.1 && Math.abs(dh) < 0.2;
+    return error < 0.1;
   }
 
   navigate(target: () => RingPos | null, dt: number) {

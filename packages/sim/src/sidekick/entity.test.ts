@@ -189,20 +189,48 @@ it('flies a navigation task in the fixed tick and stops until another command', 
   expect(handleSidekick(world, recall)).toBe(false);
 });
 
-it('budgets one active drone including snapshots', async () => {
-  const { world, send } = setup();
+it('catches up when a wall prevents a return from progressing', () => {
+  const { world, ring, send, tick } = setup();
   handleSidekick(world, spawn);
-  send(follow);
-  const n = 600;
-  const batch = () => {
-    for (let i = 0; i < n; i++) {
-      world.view.pos.u += TICK_S * 4;
-      system.tick(world, TICK_S);
-      world.outbox.length = 0;
-    }
-  };
-  batch();
-  const ms = (await measureBudget(batch, { rounds: 3, pauseMs: 5 })).normalisedMs / n;
-  console.log('Sidekick follow ms/tick', ms);
-  expect(ms).toBeLessThan(2); // 0.2 ms real budget, 10x shared-runner guard
+  setPlayerGround(
+    world,
+    createHeightFieldGround((_ts, _s, u) => (u > 2 && u < 4 ? 30 : 0), ring.circumferenceM),
+  );
+  world.view.pos.u = 20;
+  send({ kind: 'return' });
+  const result = tick(360);
+  expect(result.status).toBe('idle');
+  expect(result.pose.pos.u).toBeGreaterThan(17);
 });
+
+it.each(['walk', 'fly', 'go_to'] as const)(
+  'budgets active %s including snapshots',
+  async (mode) => {
+    const { world, send } = setup();
+    if (mode === 'fly') {
+      world.view.mode = 'fly';
+      world.view.pos.h = 25;
+    }
+    if (mode !== 'go_to') {
+      handleSidekick(world, spawn);
+      send(follow);
+    }
+    const n = 600;
+    const batch = () => {
+      if (mode === 'go_to') {
+        bindSidekick(world, address.ownerId, () => ({ ...start, u: 1000 }));
+        handleSidekick(world, spawn);
+        send(go);
+      }
+      for (let i = 0; i < n; i++) {
+        if (mode !== 'go_to') world.view.pos.u += TICK_S * 4;
+        system.tick(world, TICK_S);
+        world.outbox.length = 0;
+      }
+    };
+    batch();
+    const ms = (await measureBudget(batch, { rounds: 3, pauseMs: 5 })).normalisedMs / n;
+    console.log(`Sidekick ${mode} ms/tick`, ms);
+    expect(ms).toBeLessThan(2); // 0.2 ms real budget, 10x shared-runner guard
+  },
+);
