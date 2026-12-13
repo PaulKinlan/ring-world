@@ -276,22 +276,15 @@ export function resolveChangedBrowserNames(
   repoRoot: string = ROOT,
 ): string[] {
   if (browser !== 'changed') return [];
-  const metas = changedBrowserPackageDirs(files, repoRoot)
-    .map((dir) => readPackageMeta(dir, repoRoot))
-    .filter((m): m is PackageMeta => !!m);
-  const changedBrowserSet = new Set(metas.filter((m) => m.hasBrowserTest).map((m) => m.name));
+  const dirs = new Set(changedBrowserPackageDirs(files, repoRoot));
   if (files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))) {
-    changedBrowserSet.add('@arcward/render');
-    changedBrowserSet.add('@arcward/web');
+    dirs.add('packages/render');
+    dirs.add('apps/web');
   }
   // Web's Vite tests use report-only CSP. Also exercise its bundle through the collector.
-  if (
-    changedBrowserSet.has('@arcward/web') &&
-    readPackageMeta('apps/collector', repoRoot)?.hasBrowserTest
-  ) {
-    changedBrowserSet.add('@arcward/collector');
-  }
-  return [...changedBrowserSet].sort();
+  if (dirs.has('apps/web')) dirs.add('apps/collector');
+  const metas = [...dirs].map((dir) => readPackageMeta(dir, repoRoot));
+  return metas.flatMap((m) => (m?.hasBrowserTest ? [m.name] : [])).sort();
 }
 
 function changedFiles(base: string): string[] {
