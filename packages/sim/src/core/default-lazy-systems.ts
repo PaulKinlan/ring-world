@@ -8,7 +8,7 @@ import * as fauna from '../fauna/system.ts';
 import * as markings from '../markings/system.ts';
 import type { System } from './types.ts';
 
-export interface LazySystemModule {
+interface LazySystemModule {
   readonly system?: System;
 }
 
