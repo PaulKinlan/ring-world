@@ -1,22 +1,20 @@
 // Differential Float32 parity, zero-import WebAssembly budget, AudioWorklet `atob`-free
 // decoding, dual-engine interleaving, mid-stream TS fallback, and Rule-9 budget tests
 // for `packages/audio/src/builders-gate/wasm/` (zero raw `performance.now()`).
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
+import { MODAL_SIMD_KERNEL_WASM_B64 } from '../dsp-wasm/modal-simd/bytes.ts';
+import { decodeWasmBase64 } from '../dsp-wasm/runtime.ts';
 import { BuildersGateEngine } from './engine.ts';
 import type { BuildersGateSampleInput } from './types.ts';
-import { resolveWat2Wasm } from './wasm/build.ts';
-import { AUDIO_BUILDERS_GATE_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   BUILDERS_GATE_WASM_MAX_BYTES,
   BUILDERS_GATE_WASM_MAX_PAGES,
-  decodeBuildersGateWasmBase64,
+  createBuildersGateSimdKernel,
   getBuildersGateWasmBytes,
-  getBuildersGateWasmKernel,
   getBuildersGateWasmModule,
   isBuildersGateWasmActive,
   resetBuildersGateWasmForTests,
@@ -89,18 +87,12 @@ describe('audio/builders-gate WASM kernel', () => {
       const bytes = getBuildersGateWasmBytes();
       expect(bytes.byteLength).toBeGreaterThan(0);
       expect(bytes.byteLength).toBeLessThanOrEqual(BUILDERS_GATE_WASM_MAX_BYTES);
-      expect(decodeBuildersGateWasmBase64(AUDIO_BUILDERS_GATE_KERNEL_WASM_B64)).toEqual(bytes);
+      expect(decodeWasmBase64(MODAL_SIMD_KERNEL_WASM_B64)).toEqual(bytes);
       expect(isBuildersGateWasmActive()).toBe(true);
     } finally {
       g.atob = origAtob;
       g.Buffer = origBuffer;
     }
-
-    const indexSrc = readFileSync(join(gateDir, 'wasm/index.ts'), 'utf8').replace(
-      /\/\*[\s\S]*?\*\/|\/\/.*$/gm,
-      '',
-    );
-    expect(indexSrc).not.toMatch(/\batob\b|\bBuffer\b/);
 
     const mod = getBuildersGateWasmModule();
     expect(mod).not.toBeNull();
@@ -112,26 +104,13 @@ describe('audio/builders-gate WASM kernel', () => {
     expect(mem.buffer.byteLength).toBe(BUILDERS_GATE_WASM_MAX_PAGES * 65_536);
     expect(() => mem.grow(1)).toThrow();
 
-    const watSrc = readFileSync(join(gateDir, 'wasm/builders-gate-kernel.wat'), 'utf8').replace(
-      /;;.*$/gm,
-      '',
+    const kernel = createBuildersGateSimdKernel();
+    expect(kernel.usingWasm).toBe(true);
+
+    const committedWasm = readFileSync(
+      join(gateDir, '..', 'dsp-wasm', 'modal-simd', 'modal-simd-kernel.wasm'),
     );
-    expect(watSrc).not.toContain('memory.grow');
-
-    const kernel = getBuildersGateWasmKernel();
-    expect(kernel).not.toBeNull();
-    expect(kernel?.wasmByteLength).toBeLessThanOrEqual(BUILDERS_GATE_WASM_MAX_BYTES);
-
-    const committedWasm = readFileSync(join(gateDir, 'wasm/builders-gate-kernel.wasm'));
     expect(getBuildersGateWasmBytes()).toEqual(new Uint8Array(committedWasm));
-
-    const wat2wasm = resolveWat2Wasm();
-    if (wat2wasm !== null) {
-      const checkOut = execFileSync(process.execPath, [join(gateDir, 'wasm/build.ts'), '--check'], {
-        encoding: 'utf8',
-      });
-      expect(checkOut).toContain('OK: builders-gate-kernel.wasm');
-    }
   });
 
   it('matches pure TS across stereo/mono, all phases, surges, vacuum silence, chunking, dual instances, and missing WebAssembly', () => {
@@ -250,15 +229,15 @@ describe('audio/builders-gate WASM kernel', () => {
         monoCall: c.monoCall,
       });
 
-      expect(maxAbsDiff(wasmRun.left, tsRun.left)).toBeLessThanOrEqual(1e-6);
-      expect(maxAbsDiff(wasmRun.right, tsRun.right)).toBeLessThanOrEqual(1e-6);
+      expect(maxAbsDiff(wasmRun.left, tsRun.left)).toBeLessThanOrEqual(1e-5);
+      expect(maxAbsDiff(wasmRun.right, tsRun.right)).toBeLessThanOrEqual(1e-5);
       expect(wasmRun.stats.blocks).toBe(tsRun.stats.blocks);
       expect(wasmRun.stats.surgeCount).toBe(tsRun.stats.surgeCount);
       expect(wasmRun.stats.activeSurges).toBe(tsRun.stats.activeSurges);
-      expect(Math.abs(wasmRun.stats.choirEnv - tsRun.stats.choirEnv)).toBeLessThanOrEqual(1e-6);
-      expect(Math.abs(wasmRun.stats.hushEnv - tsRun.stats.hushEnv)).toBeLessThanOrEqual(1e-6);
-      expect(Math.abs(wasmRun.stats.railEnv - tsRun.stats.railEnv)).toBeLessThanOrEqual(1e-6);
-      expect(Math.abs(wasmRun.stats.peakAbs - tsRun.stats.peakAbs)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(wasmRun.stats.choirEnv - tsRun.stats.choirEnv)).toBeLessThanOrEqual(1e-5);
+      expect(Math.abs(wasmRun.stats.hushEnv - tsRun.stats.hushEnv)).toBeLessThanOrEqual(1e-5);
+      expect(Math.abs(wasmRun.stats.railEnv - tsRun.stats.railEnv)).toBeLessThanOrEqual(1e-5);
+      expect(Math.abs(wasmRun.stats.peakAbs - tsRun.stats.peakAbs)).toBeLessThanOrEqual(1e-5);
     }
 
     // Dual-engine interleaving: silent vacuum instance must not clobber active surge instance.

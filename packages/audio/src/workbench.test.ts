@@ -23,6 +23,7 @@ const NON_ENGINE_DIRS = new Set([
   'core',
   'cylinder-resonance',
   'desert-canyon',
+  'dsp-wasm',
   'excavation-bed',
   'habitat-acoustics',
   'hydro-skimmer',

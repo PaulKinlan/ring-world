@@ -9,13 +9,12 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CylinderResonanceEngine } from './engine.ts';
 import type { CylinderResonanceSample } from './types.ts';
-import { CYLINDER_RESONANCE_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   CYLINDER_RESONANCE_WASM_MAX_BYTES,
   CYLINDER_RESONANCE_WASM_MAX_FRAMES,
-  createCylinderResonanceWasmViews,
-  decodeCylinderResonanceWasmBase64,
+  createCylinderResonanceNoiseSvf,
   isCylinderResonanceWasmActive,
+  noiseSvfSimdLoader,
   resetCylinderResonanceWasmForTests,
   setForceCylinderResonanceTsFallback,
 } from './wasm/runtime.ts';
@@ -98,33 +97,27 @@ describe('audio/cylinder-resonance WASM DSP kernel', () => {
   it('ships <= 4,096 B, zero-import, static-memory Wasm decoded without atob/Buffer matching .wat/.wasm', () => {
     vi.stubGlobal('atob', undefined);
     vi.stubGlobal('Buffer', undefined);
-    const bytes = decodeCylinderResonanceWasmBase64(CYLINDER_RESONANCE_KERNEL_WASM_B64);
+    const bytes = noiseSvfSimdLoader.getBytes();
     vi.unstubAllGlobals();
 
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(CYLINDER_RESONANCE_WASM_MAX_BYTES);
-    expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(decodeCylinderResonanceWasmBase64('!!!')).toHaveLength(0);
-    expect(decodeCylinderResonanceWasmBase64('éééé')).toHaveLength(0);
-    expect(decodeCylinderResonanceWasmBase64('A')).toHaveLength(0);
+    expect(WebAssembly.validate(bytes as BufferSource)).toBe(true);
 
-    const committed = new Uint8Array(
-      readFileSync(join(cylDir, 'wasm', 'cylinder-resonance-kernel.wasm')),
-    );
+    const nsvfDir = join(cylDir, '..', 'dsp-wasm', 'noise-svf-simd');
+    const committed = new Uint8Array(readFileSync(join(nsvfDir, 'noise-svf-simd-kernel.wasm')));
     expect(Buffer.compare(committed, bytes)).toBe(0);
 
-    const mod = new WebAssembly.Module(bytes);
+    const mod = new WebAssembly.Module(bytes as BufferSource);
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
     expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toEqual(['mem', 'renderBlock']);
 
-    const views = createCylinderResonanceWasmViews();
+    const inst = createCylinderResonanceNoiseSvf(1);
     expect(isCylinderResonanceWasmActive()).toBe(true);
-    expect(views.wasmByteLength).toBe(bytes.byteLength);
-    expect(views.renderBlock).not.toBeNull();
-    expect(views.mem.byteLength).toBe(65_536);
+    expect(inst.views?.memory.buffer.byteLength).toBe(65_536);
 
     if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(cylDir, 'wasm', 'build.ts'), '--check'], {
+      execFileSync(process.execPath, [join(nsvfDir, 'build.ts'), '--check'], {
         stdio: 'pipe',
       });
     }
@@ -256,10 +249,10 @@ describe('audio/cylinder-resonance WASM DSP kernel', () => {
     expect(maxAbsDiff(outBL, refB.left)).toBeLessThanOrEqual(1e-6);
     expect(maxAbsDiff(outBR, refB.right)).toBeLessThanOrEqual(1e-6);
 
-    const views = createCylinderResonanceWasmViews();
-    expect(() => views.renderBlock?.(0)).not.toThrow();
-    expect(() => views.renderBlock?.(-8)).not.toThrow();
-    expect(() => views.renderBlock?.(20_000)).not.toThrow();
+    const views = createCylinderResonanceNoiseSvf(1);
+    expect(() => views.renderBlock(0)).not.toThrow();
+    expect(() => views.renderBlock(-8)).not.toThrow();
+    expect(() => views.renderBlock(20_000)).not.toThrow();
   });
 
   it('falls back cleanly to pure TS when WebAssembly is undefined or WebAssembly.Module throws', () => {

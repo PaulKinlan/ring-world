@@ -208,7 +208,7 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
     if (!badUpload.ok) expect(badUpload.status).toBe(415);
     expect(fetchSpy).toHaveBeenCalledTimes(0);
 
-    // Valid PUT upload succeeds with author headers.
+    // Valid PUT upload succeeds without any client-chosen author headers (#5902).
     const uploaded = await client.uploadAudio(VALID_OGG_BYTES, 'audio/ogg');
     expect(uploaded.ok).toBe(true);
     if (uploaded.ok) {
@@ -221,9 +221,10 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
       `https://arcward.app/_/w/${encodeURIComponent(VALID_RING_KEY)}/echo-stones/audio`,
     );
     expect(putInit?.method).toBe('PUT');
-    expect((putInit?.headers as Record<string, string> | undefined)?.['X-Arcward-Author-Id']).toBe(
-      'explorer-42',
-    );
+    const putHeaders = (putInit?.headers ?? {}) as Record<string, string>;
+    expect(putHeaders['X-Arcward-Author-Id']).toBeUndefined();
+    expect(putHeaders['X-Arcward-Author-Kind']).toBeUndefined();
+    expect(JSON.stringify(putHeaders)).not.toContain('explorer-42');
 
     // Valid GET audio succeeds.
     const fetched = await client.fetchAudio(VALID_AUDIO_KEY);
@@ -282,8 +283,6 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
     }
     expect(bodies[0]).toMatchObject({
       objectId: 'es-remote-1',
-      authorId: 'explorer-nova',
-      authorKind: 'human',
       timbre: 'crystal',
       cadence: 'beacon',
       normal: [0, 0, 1],
@@ -291,6 +290,9 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
       transcript: 'Near overlook ahead',
       createdSimS: 42,
     });
+    // The collector attributes the author from the verified identity (#5902).
+    expect(bodies[0]).not.toHaveProperty('authorId');
+    expect(bodies[0]).not.toHaveProperty('authorKind');
 
     const r2 = await client.placeStone(baseInput);
     expect(r2.ok).toBe(true);
@@ -318,7 +320,7 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
     }
   });
 
-  it('polls regions with cursor tracking, viewerId, hideAgents=1, prototype-safe parsing, muteAuthor, and immediate reportStone', async () => {
+  it('polls regions with cursor tracking, no viewerId, hideAgents=1, prototype-safe parsing, muteAuthor, and immediate reportStone', async () => {
     const requestedUrls: string[] = [];
     const humanStone = makeServerStone({
       seq: 3,
@@ -391,11 +393,12 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
       },
     });
 
-    // First poll with hideAgents=1 & viewerId=viewer-7
+    // First poll with hideAgents=1 and no client-chosen viewer id (#5902)
     const p1 = await client.pollRegion(0, 0);
     expect(p1.ok).toBe(true);
     expect(requestedUrls[0]).toContain('since=0');
-    expect(requestedUrls[0]).toContain('viewerId=viewer-7');
+    expect(requestedUrls[0]).not.toContain('viewerId');
+    expect(requestedUrls[0]).not.toContain('viewer-7');
     expect(requestedUrls[0]).toContain('hideAgents=1');
     expect(client.getVisibleStones().map((s) => s.objectId)).toEqual(['es-human-3']);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
@@ -517,5 +520,73 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
       { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     expect(measured.normalisedMs).toBeLessThan(2.0);
+  });
+
+  it('never sends explorer-local or any client-chosen author/viewer/reporter id on any shared request (#5902)', async () => {
+    const sent: string[] = [];
+    const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
+      const headers = init?.headers ? JSON.stringify(init.headers) : '';
+      const body =
+        typeof init?.body === 'string'
+          ? init.body
+          : init?.body instanceof Uint8Array
+            ? '<bytes>'
+            : '';
+      sent.push(`${init?.method ?? 'GET'} ${String(url)} ${headers} ${body}`);
+      const u = String(url);
+      if (init?.method === 'PUT') {
+        return jsonRes(
+          {
+            ok: true,
+            audioKey: VALID_AUDIO_KEY,
+            byteLength: VALID_OGG_BYTES.byteLength,
+            contentType: 'audio/ogg',
+            storage: 'd1',
+            duplicate: false,
+          },
+          201,
+        );
+      }
+      if (init?.method === 'POST' && u.endsWith('/report')) {
+        return jsonRes({ ok: true, hidden: true, reportCount: 1 });
+      }
+      if (init?.method === 'POST') {
+        return jsonRes({ ok: true, duplicate: false, seq: 1, stone: makeServerStone() }, 201);
+      }
+      return jsonRes({ ringKey: VALID_RING_KEY, rs: 0, ru: 0, since: 0, nextSeq: 0, stones: [] });
+    });
+
+    // No authorId supplied: the client falls back to the local placeholder `explorer-local`.
+    const client = createSharedEchoStonesClient({
+      origin: 'https://arcward.app',
+      ringKey: VALID_RING_KEY,
+      sharedMode: true,
+      pollIntervalMs: 0,
+      fetchFn: fetchSpy,
+      doc: null,
+      win: null,
+    });
+    expect(client.authorId).toBe('explorer-local');
+
+    await client.pollRegion(0, 0);
+    await client.uploadAudio(VALID_OGG_BYTES, 'audio/ogg');
+    await client.placeStone({
+      objectId: 'es-local-placeholder-1',
+      timbre: 'crystal',
+      cadence: 'beacon',
+      pos: { ts0: 0, s: 120, u: 10, h: 1.5 },
+      normal: [0, 0, 1],
+      transcript: 'hello',
+      createdSimS: 1,
+    });
+    await client.reportStone('es-remote-1', 'spam');
+    client.stop();
+
+    const methods = sent.map((line) => line.split(' ')[0]);
+    expect(methods).toEqual(['GET', 'PUT', 'POST', 'POST']);
+    for (const line of sent) {
+      expect(line).not.toContain('explorer-local');
+      expect(line).not.toMatch(/viewerId|reporterId|authorId|authorKind|X-Arcward-Author/);
+    }
   });
 });
