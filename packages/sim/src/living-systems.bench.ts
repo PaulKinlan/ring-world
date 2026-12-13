@@ -3,10 +3,8 @@
 //   - `fauna`: `stepFauna` (stationary & 150 m/s), `advanceHerdsInPlace` (72 herds),
 //     `stepCreaturesInPlace` (192 creatures / 72 herds)
 //   - `ecology`: `stepEcologySim` (stationary / moving / active-stepping — verifying pure-TS
-//     `local-cache` win) & batch-64 `sampleAndSummarizeBatch` / `stepDispersalAndMetrics` vs.
-//     tree-shaken `ecology-kernel.wasm`
-//   - `survival`: `stepSurvivalState` (single tick) & `stepSurvivalHorizon` (60-step horizon) vs.
-//     tree-shaken `survival-kernel.wasm`
+//     `local-cache` win) & pure-TS batch-64 `sampleAndSummarizeBatch` / `stepDispersalAndMetrics`
+//   - `survival`: pure-TS `stepSurvivalState` (single tick) & `stepSurvivalHorizon` (60-step horizon)
 //   - `weather-terminator`: `evaluateTerminatorMicroclimateInto` (scalar & 64-point batch)
 import { type Ground, type RingPos, type RingSpec, tilesAround } from '@arcward/core';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
@@ -19,16 +17,13 @@ import {
 import { expect, test } from 'vitest';
 import { TICK_S } from './core/sim.ts';
 import { createWorld, setMode, setRing, teleport } from './core/world.ts';
-import { getEcologyGrid, setEcologySimOptions, stepEcologySim } from './ecology/state.ts';
-import { ECOLOGY_SIM_FLAG } from './ecology/types.ts';
 import {
   createBatchSampleSummaryOutput,
   sampleAndSummarizeBatch,
-  sampleAndSummarizeBatchTs,
-  setEcologyWasmFallbackForTest,
   stepDispersalAndMetrics,
-  stepDispersalAndMetricsTs,
-} from './ecology/wasm/index.ts';
+} from './ecology/batch.ts';
+import { getEcologyGrid, setEcologySimOptions, stepEcologySim } from './ecology/state.ts';
+import { ECOLOGY_SIM_FLAG } from './ecology/types.ts';
 import { setFaunaHerdWasmDisabledForTest } from './fauna/herd-wasm/runtime.ts';
 import { SIM_FAUNA_FLAG, stepFauna } from './fauna/state.ts';
 import {
@@ -49,7 +44,6 @@ import { setFlySpeed } from './fly/fly.ts';
 import { defaultGroundForRing } from './player/system.ts';
 import { createSurvivalState, stepSurvivalHorizon, stepSurvivalState } from './survival/model.ts';
 import type { SurvivalStepInputs } from './survival/types.ts';
-import { setForceSurvivalTsFallback } from './survival/wasm/index.ts';
 import {
   createTerminatorMicroclimateSample,
   evaluateTerminatorMicroclimateInto,
@@ -365,74 +359,50 @@ test('living/ecology: stepEcologySim pure-TS local-cache (stationary vs moving v
   expect(getEcologyGrid(statWorld)).not.toBeNull();
 });
 
-test('living/ecology: batch-64 sampleAndSummarize & stepDispersal (pure-ts FIRST vs tree-shaken ecology-kernel.wasm)', async ({
-  bench,
-}) => {
+test('living/ecology: batch-64 sampleAndSummarize & stepDispersal (pure-ts)', async ({ bench }) => {
   const ctx = ringContext(SMALL_RING);
   const tol = generateTreeOfLife(SMALL_RING);
-  const gridTs = createEcologyGrid(ctx, tol);
-  const gridWasm = createEcologyGrid(ctx, tol);
+  const grid = createEcologyGrid(ctx, tol);
   const N_QUERIES = 64;
   const coords = new Float32Array(N_QUERIES * 2);
   for (let i = 0; i < N_QUERIES; i++) {
     coords[i * 2] = (i / N_QUERIES + 0.017) % 1;
     coords[i * 2 + 1] = ((i * 0.137) % 0.8) + 0.1;
   }
-  const outTs = createBatchSampleSummaryOutput(N_QUERIES, gridTs.layout.speciesCount);
-  const outWasm = createBatchSampleSummaryOutput(N_QUERIES, gridWasm.layout.speciesCount);
+  const out = createBatchSampleSummaryOutput(N_QUERIES, grid.layout.speciesCount);
   const dispersalParams = {
     startCol: 0,
-    sliceCols: Math.min(16, gridTs.layout.cols),
+    sliceCols: Math.min(16, grid.layout.cols),
     prodBoostQ16: 655,
     mortDecayQ16: 320,
     dispersalQ16: 1200,
     recoveryQ16: 480,
   };
 
-  try {
-    const r = await bench.compare(
-      bench('batch-64 sample pure-ts', () => {
-        setEcologyWasmFallbackForTest(true);
-        sampleAndSummarizeBatchTs(gridTs, coords, N_QUERIES, outTs);
-        sink += outTs.totalProducer[0] ?? 0;
-      }),
-      bench('batch-64 sample wasm (tree-shaken)', () => {
-        setEcologyWasmFallbackForTest(false);
-        sampleAndSummarizeBatch(gridWasm, coords, N_QUERIES, outWasm);
-        sink += outWasm.totalProducer[0] ?? 0;
-      }),
-      bench('dispersal slice pure-ts', () => {
-        setEcologyWasmFallbackForTest(true);
-        const m = stepDispersalAndMetricsTs(gridTs, dispersalParams);
-        sink += m.sumProducerQ16;
-      }),
-      bench('dispersal slice wasm (tree-shaken)', () => {
-        setEcologyWasmFallbackForTest(false);
-        const m = stepDispersalAndMetrics(gridWasm, dispersalParams);
-        sink += m.sumProducerQ16;
-      }),
-      BENCH_OPTS,
-    );
-    const sTs = r.get('batch-64 sample pure-ts').latency.mean * 1000;
-    const sWasm = r.get('batch-64 sample wasm (tree-shaken)').latency.mean * 1000;
-    const dTs = r.get('dispersal slice pure-ts').latency.mean * 1000;
-    const dWasm = r.get('dispersal slice wasm (tree-shaken)').latency.mean * 1000;
-    console.log(
-      `living\tecology/batch-64\tts ${sTs.toFixed(2)} us\twasm ${sWasm.toFixed(2)} us (${(sTs / sWasm).toFixed(2)}x)\tdispersal ts ${dTs.toFixed(2)} us\twasm ${dWasm.toFixed(2)} us (${(dTs / dWasm).toFixed(2)}x)`,
-    );
-    expect(Number.isFinite(sink)).toBe(true);
-  } finally {
-    setEcologyWasmFallbackForTest(false);
-  }
+  const r = await bench.compare(
+    bench('batch-64 sample pure-ts', () => {
+      sampleAndSummarizeBatch(grid, coords, N_QUERIES, out);
+      sink += out.totalProducer[0] ?? 0;
+    }),
+    bench('dispersal slice pure-ts', () => {
+      const m = stepDispersalAndMetrics(grid, dispersalParams);
+      sink += m.sumProducerQ16;
+    }),
+    BENCH_OPTS,
+  );
+  const sTs = r.get('batch-64 sample pure-ts').latency.mean * 1000;
+  const dTs = r.get('dispersal slice pure-ts').latency.mean * 1000;
+  console.log(
+    `living\tecology/batch-64\tts ${sTs.toFixed(2)} us\tdispersal ts ${dTs.toFixed(2)} us`,
+  );
+  expect(Number.isFinite(sink)).toBe(true);
 });
 
 // ---------------------------------------------------------------------------
-// 3. Survival: single-tick pure-TS vs. 60-step horizon (tree-shaken survival-kernel.wasm)
+// 3. Survival: pure-TS single-tick & 60-step horizon (Design 70 JS_WINS_REVERT)
 // ---------------------------------------------------------------------------
 
-test('living/survival: stepSurvivalHorizon (60 ticks, pure-ts FIRST vs tree-shaken survival-kernel.wasm)', async ({
-  bench,
-}) => {
+test('living/survival: stepSurvivalHorizon (60 ticks, pure-ts)', async ({ bench }) => {
   const inputs: SurvivalStepInputs = {
     altitudeM: 1_650,
     exerting: true,
@@ -452,52 +422,35 @@ test('living/survival: stepSurvivalHorizon (60 ticks, pure-ts FIRST vs tree-shak
     crouchDrink: false,
   };
   const sSingle = createSurvivalState(true);
-  const sTs = createSurvivalState(true);
-  const sWasm = createSurvivalState(true);
+  const sHorizon = createSurvivalState(true);
 
-  try {
-    const r = await bench.compare(
-      bench('survival single-tick pure-ts', () => {
-        sSingle.hydration = 80;
-        sSingle.nutrition = 80;
-        sSingle.warmth = 75;
-        sSingle.air = 90;
-        sSingle.health = 95;
-        stepSurvivalState(sSingle, inputs, TICK_S);
-        sink += sSingle.warmth + sSingle.hydration;
-      }),
-      bench('survival horizon-60 pure-ts', () => {
-        setForceSurvivalTsFallback(true);
-        sTs.hydration = 80;
-        sTs.nutrition = 80;
-        sTs.warmth = 75;
-        sTs.air = 90;
-        sTs.health = 95;
-        stepSurvivalHorizon(sTs, inputs, TICK_S, 60);
-        sink += sTs.warmth + sTs.hydration;
-      }),
-      bench('survival horizon-60 wasm (tree-shaken)', () => {
-        setForceSurvivalTsFallback(false);
-        sWasm.hydration = 80;
-        sWasm.nutrition = 80;
-        sWasm.warmth = 75;
-        sWasm.air = 90;
-        sWasm.health = 95;
-        stepSurvivalHorizon(sWasm, inputs, TICK_S, 60);
-        sink += sWasm.warmth + sWasm.hydration;
-      }),
-      BENCH_OPTS,
-    );
-    const singleUs = r.get('survival single-tick pure-ts').latency.mean * 1000;
-    const hTs = r.get('survival horizon-60 pure-ts').latency.mean * 1000;
-    const hWasm = r.get('survival horizon-60 wasm (tree-shaken)').latency.mean * 1000;
-    console.log(
-      `living\tsurvival\tsingle-ts ${singleUs.toFixed(3)} us\thorizon60 ts ${hTs.toFixed(2)} us\twasm ${hWasm.toFixed(2)} us\tspeedup ${(hTs / hWasm).toFixed(2)}x`,
-    );
-    expect(Number.isFinite(sink)).toBe(true);
-  } finally {
-    setForceSurvivalTsFallback(false);
-  }
+  const r = await bench.compare(
+    bench('survival single-tick pure-ts', () => {
+      sSingle.hydration = 80;
+      sSingle.nutrition = 80;
+      sSingle.warmth = 75;
+      sSingle.air = 90;
+      sSingle.health = 95;
+      stepSurvivalState(sSingle, inputs, TICK_S);
+      sink += sSingle.warmth + sSingle.hydration;
+    }),
+    bench('survival horizon-60 pure-ts', () => {
+      sHorizon.hydration = 80;
+      sHorizon.nutrition = 80;
+      sHorizon.warmth = 75;
+      sHorizon.air = 90;
+      sHorizon.health = 95;
+      stepSurvivalHorizon(sHorizon, inputs, TICK_S, 60);
+      sink += sHorizon.warmth + sHorizon.hydration;
+    }),
+    BENCH_OPTS,
+  );
+  const singleUs = r.get('survival single-tick pure-ts').latency.mean * 1000;
+  const hTs = r.get('survival horizon-60 pure-ts').latency.mean * 1000;
+  console.log(
+    `living\tsurvival\tsingle-ts ${singleUs.toFixed(3)} us\thorizon60 ts ${hTs.toFixed(2)} us`,
+  );
+  expect(Number.isFinite(sink)).toBe(true);
 });
 
 // ---------------------------------------------------------------------------
