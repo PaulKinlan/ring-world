@@ -700,4 +700,41 @@ describe('RiverDragonfliesPass (?flags=river-dragonflies, order 386)', () => {
     );
     expect(bench.normalisedMs).toBeLessThan(1.5);
   });
+
+  it('skips 0 draws on setSerenityGain(<= 0.005) and uploads distinct ring-native uniform tints per ring seed', async () => {
+    const capture = makeMockDevice(true);
+    const ringA: RingSpec = { ...debugRing(), seed: 101n, generator: 'braided-delta-v1' };
+    const ringB: RingSpec = {
+      ...ringA,
+      seed: 999991n,
+      star: { ...ringA.star, colorRGB: [1.18, 0.78, 0.56] },
+    };
+    const pass = new RiverDragonfliesPass();
+    pass.setHeightSampler(BRAIDED_DELTA_SAMPLER);
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.35, 0.22, 0.88] });
+    await pass.init(capture.device, ringA);
+
+    pass.setSerenityGain(0, 0);
+    pass.encode(makeFrameCtx(capture, ringA, { sharedColorPass: true, timeS: 10 }));
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(capture.writeCalls.length).toBe(0);
+
+    pass.setSerenityGain(1, 1);
+    pass.encode(makeFrameCtx(capture, ringA, { sharedColorPass: true, timeS: 10 }));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    pass.setRing(ringB);
+    pass.encode(makeFrameCtx(capture, ringB, { sharedColorPass: true, timeS: 10 }));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    const uniformWrites = capture.writeCalls.filter((w) => w.floats.length <= 32);
+    expect(uniformWrites.length).toBeGreaterThanOrEqual(2);
+    const first = uniformWrites[0]?.floats;
+    const last = uniformWrites[uniformWrites.length - 1]?.floats;
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+    expect(
+      Boolean(first && last && first.some((v, idx) => Math.abs(v - (last[idx] ?? v)) > 1e-4)),
+    ).toBe(true);
+    pass.destroy();
+  });
 });

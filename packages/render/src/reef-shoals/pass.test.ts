@@ -472,4 +472,74 @@ describe('ReefShoalsPass (Node)', () => {
 
     pass.destroy();
   });
+
+  it('skips 0 draws on setSerenityGain(<= 0.005) and uploads distinct ring-native uniform tints per ring seed', async () => {
+    const ringA: RingSpec = { ...debugRing(), seed: 101n };
+    const ringB: RingSpec = {
+      ...debugRing(),
+      seed: 999991n,
+      star: { ...debugRing().star, colorRGB: [1.18, 0.78, 0.56] },
+    };
+    const uniformWrites: Float32Array[] = [];
+    const mock = makeMockDevice({ hasF16: true });
+    (
+      mock.device.queue as unknown as {
+        writeBuffer: (buf: GPUBuffer, off: number, data: ArrayBufferView) => void;
+      }
+    ).writeBuffer = (_buf: GPUBuffer, _off: number, data: ArrayBufferView) => {
+      if (data.byteLength === 96) {
+        uniformWrites.push(
+          new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)),
+        );
+      }
+    };
+    const pass = createReefShoalsPass({ heightSampler: () => -4.5 });
+    pass.setDebugOverride({ sunVisible: 1, sunDirZ: 0.7 });
+    await pass.init(mock.device, ringA);
+    const view = { ...emptyViewState(), s: 1200, u: 0, h: 28 };
+    const mkCtx = (ring: RingSpec) =>
+      ({
+        device: mock.device,
+        encoder: mock.encoder,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 1200, u: 0, h: 0 },
+        ring,
+        timeS: 5,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: { encoder: mock.passEnc, hasDepth: true },
+      }) as unknown as HifiFrameContext;
+
+    pass.setSerenityGain(0, 0);
+    pass.encode(mkCtx(ringA));
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(uniformWrites.length).toBe(0);
+
+    pass.setSerenityGain(0.005, 1);
+    pass.encode(mkCtx(ringA));
+    expect(pass.stats.lastDrawCalls).toBe(0);
+
+    pass.setSerenityGain(1, 1);
+    pass.encode(mkCtx(ringA));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    pass.setRing(ringB);
+    pass.encode(mkCtx(ringB));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(uniformWrites.length).toBeGreaterThanOrEqual(2);
+    const first = uniformWrites[0];
+    const last = uniformWrites[uniformWrites.length - 1];
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+    const diff = Boolean(
+      first &&
+        last &&
+        first.slice(8, 20).some((v, idx) => Math.abs(v - (last[8 + idx] ?? v)) > 1e-4),
+    );
+    expect(diff).toBe(true);
+    pass.destroy();
+  });
 });
