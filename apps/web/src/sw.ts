@@ -317,6 +317,33 @@ function headerPrimaryDirective(
   return raw.split(';', 1)[0]?.trim().toLowerCase();
 }
 
+function resolveSameOriginResponseUrl(response: Response, expectedOrigin: string): URL | null {
+  try {
+    const base = new URL(expectedOrigin);
+    const finalUrl = new URL(response.url, base);
+    return finalUrl.origin === base.origin ? finalUrl : null;
+  } catch {
+    return null;
+  }
+}
+
+function passesBaseCoopCoepChecks(response: Response | null | undefined): response is Response {
+  if (response?.status !== 200) return false;
+  if (
+    response.type === 'opaque' ||
+    response.type === 'opaqueredirect' ||
+    response.type === 'error'
+  ) {
+    return false;
+  }
+  const headers = response.headers;
+  if (hasNoStoreDirective(headers)) return false;
+  const corp = headerPrimaryDirective(headers, 'cross-origin-resource-policy');
+  if (corp !== undefined && corp !== 'same-origin' && corp !== 'cross-origin') return false;
+  const coep = headerPrimaryDirective(headers, 'cross-origin-embedder-policy');
+  return coep === undefined || coep === 'require-corp' || coep === 'credentialless';
+}
+
 /**
  * Validates that an HTML app-shell `Response` is safe to store for offline navigation fallback:
  * strictly requires `200 OK`, non-opaque/error type, `text/html` content-type, verified
@@ -327,44 +354,18 @@ export function isCoopCoepSafeShellResponse(
   response: Response | null | undefined,
   expectedOrigin: string,
 ): boolean {
-  if (response?.status !== 200) return false;
-  if (
-    response.type === 'opaque' ||
-    response.type === 'opaqueredirect' ||
-    response.type === 'error'
-  ) {
-    return false;
-  }
-
+  if (!passesBaseCoopCoepChecks(response)) return false;
   const headers = response.headers;
-  if (hasNoStoreDirective(headers)) return false;
   if (headers?.get?.('set-cookie')) return false;
-
   const ct = (headers?.get?.('content-type') ?? '').trim().toLowerCase();
   if (!ct.startsWith('text/html')) return false;
-
-  const coop = headerPrimaryDirective(headers, 'cross-origin-opener-policy');
-  if (coop !== 'same-origin') return false;
-
+  if (headerPrimaryDirective(headers, 'cross-origin-opener-policy') !== 'same-origin') return false;
   const coep = headerPrimaryDirective(headers, 'cross-origin-embedder-policy');
   if (coep !== 'require-corp' && coep !== 'credentialless') return false;
-
-  const corp = headerPrimaryDirective(headers, 'cross-origin-resource-policy');
-  if (corp !== undefined && corp !== 'same-origin' && corp !== 'cross-origin') {
-    return false;
-  }
-
   if (typeof response.url === 'string' && response.url.length > 0) {
-    try {
-      const base = new URL(expectedOrigin);
-      const finalUrl = new URL(response.url, base);
-      if (finalUrl.origin !== base.origin) return false;
-      if (!isShellNavigationPathname(finalUrl.pathname)) return false;
-    } catch {
-      return false;
-    }
+    const finalUrl = resolveSameOriginResponseUrl(response, expectedOrigin);
+    if (!finalUrl || !isShellNavigationPathname(finalUrl.pathname)) return false;
   }
-
   return true;
 }
 
@@ -379,44 +380,17 @@ export function isCoopCoepSafeResponse(
   expectedOrigin: string,
   tier: 'immutable' | 'manifest',
 ): boolean {
-  if (response?.status !== 200) return false;
-  if (
-    response.type === 'opaque' ||
-    response.type === 'opaqueredirect' ||
-    response.type === 'error'
-  ) {
-    return false;
-  }
-
-  const headers = response.headers;
-  if (hasNoStoreDirective(headers)) return false;
-
-  const ct = (headers?.get?.('content-type') ?? '').trim().toLowerCase();
+  if (!passesBaseCoopCoepChecks(response)) return false;
+  const ct = (response.headers?.get?.('content-type') ?? '').trim().toLowerCase();
   if (ct.startsWith('text/html')) return false;
   if (tier === 'manifest' && ct.length > 0 && !ct.includes('json')) return false;
-
-  const corp = headerPrimaryDirective(headers, 'cross-origin-resource-policy');
-  if (corp !== undefined && corp !== 'same-origin' && corp !== 'cross-origin') {
-    return false;
-  }
-
-  const coep = headerPrimaryDirective(headers, 'cross-origin-embedder-policy');
-  if (coep !== undefined && coep !== 'require-corp' && coep !== 'credentialless') {
-    return false;
-  }
-
   // Never cache a response redirected to another origin or outside its allowed tier.
   if (typeof response.url === 'string' && response.url.length > 0) {
-    try {
-      const base = new URL(expectedOrigin);
-      const finalUrl = new URL(response.url, base);
-      if (finalUrl.origin !== base.origin || finalUrl.search.length > 0) return false;
-      if (classifySwPathname(finalUrl.pathname) !== tier) return false;
-    } catch {
+    const finalUrl = resolveSameOriginResponseUrl(response, expectedOrigin);
+    if (!finalUrl || finalUrl.search.length > 0 || classifySwPathname(finalUrl.pathname) !== tier) {
       return false;
     }
   }
-
   return true;
 }
 
@@ -718,29 +692,8 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
   };
 
   const evictStaleNavigationShells = async (): Promise<void> => {
-    try {
-      const names = await cachesApi.keys();
-      for (const name of names) {
-        if (!name.startsWith(SW_BUILD_CACHE_PREFIX)) continue;
-        if (name === shellCacheName) {
-          const buildCache = await cachesApi.open(name).catch(() => null);
-          if (buildCache) {
-            await buildCache.delete(shellCacheUrl).catch(() => {});
-          }
-        } else {
-          await cachesApi.delete(name).catch(() => {});
-        }
-      }
-      const currentShell = await cachesApi.open(shellCacheName).catch(() => null);
-      if (currentShell) {
-        const keys = await currentShell.keys();
-        for (const key of keys) {
-          await currentShell.delete(key).catch(() => {});
-        }
-      }
-    } catch {
-      // Ignore storage errors so stale-asset responses still propagate cleanly.
-    }
+    await purgeOldCaches(cachesApi, opts.buildId ?? SW_BUILD_ID).catch(() => {});
+    await cachesApi.delete(shellCacheName).catch(() => {});
   };
 
   const handleImmutable = async (
@@ -1044,33 +997,20 @@ export function installSwListeners(scope: SwGlobalScope, buildId: string = SW_BU
     buildId,
   });
 
-  scope.addEventListener('install', (event) => {
-    if (typeof scope.skipWaiting === 'function') {
-      event.waitUntil(scope.skipWaiting().catch(() => {}));
-    }
+  scope.addEventListener('install', (e) => {
+    if (typeof scope.skipWaiting === 'function') e.waitUntil(scope.skipWaiting().catch(() => {}));
   });
-
-  scope.addEventListener('activate', (event) => {
-    event.waitUntil(
+  scope.addEventListener('activate', (e) =>
+    e.waitUntil(
       purgeOldCaches(scope.caches, buildId).then(() => scope.clients?.claim?.().catch(() => {})),
-    );
+    ),
+  );
+  scope.addEventListener('fetch', (e) => {
+    onFetch(e);
   });
-
-  scope.addEventListener('fetch', (event) => {
-    onFetch(event);
-  });
-
-  scope.addEventListener('message', (event) => {
-    handleSwMessage(scope, event, buildId);
-  });
-
-  scope.addEventListener('push', (event) => {
-    handleSwPush(scope, event);
-  });
-
-  scope.addEventListener('notificationclick', (event) => {
-    handleSwNotificationClick(scope, event);
-  });
+  scope.addEventListener('message', (e) => handleSwMessage(scope, e, buildId));
+  scope.addEventListener('push', (e) => handleSwPush(scope, e));
+  scope.addEventListener('notificationclick', (e) => handleSwNotificationClick(scope, e));
 }
 
 function isServiceWorkerGlobalScope(candidate: unknown): candidate is SwGlobalScope {
