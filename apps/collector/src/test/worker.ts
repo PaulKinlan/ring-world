@@ -14,6 +14,7 @@ import { unstable_startWorker } from 'wrangler';
 import {
   createAsyncSerializer,
   ensureMigratedD1Template,
+  isAttemptTimeoutError,
   isTransientLoopbackConnectError,
   type RetryOptions,
   registerEphemeralTempDir,
@@ -140,10 +141,10 @@ export async function startTestWorker(
           },
         });
         try {
-          await candidate.ready;
+          await awaitWithTimeout(candidate.ready, 25_000, 'worker.ready');
           return candidate;
         } catch (err) {
-          await candidate.dispose().catch(() => {});
+          await disposeWithTimeout(candidate, 5_000);
           throw err;
         }
       }),
@@ -163,15 +164,59 @@ export async function startTestWorker(
       query: <T>(sql: string, ...params: (string | number)[]) =>
         db.prepare(sql).all(...params) as T[],
       async dispose() {
-        db.close();
-        await activeWorker.dispose();
-        cleanupRoot();
+        try {
+          db.close();
+          await disposeWithTimeout(activeWorker, 10_000);
+        } finally {
+          cleanupRoot();
+        }
       },
     };
   } catch (err) {
-    await worker?.dispose().catch(() => {});
+    if (worker) await disposeWithTimeout(worker, 5_000);
     cleanupRoot();
     throw err;
+  }
+}
+
+async function awaitWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`connect ETIMEDOUT ${label} (${timeoutMs}ms)`);
+          err.name = 'TimeoutError';
+          reject(err);
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function disposeWithTimeout(
+  target: { dispose(): Promise<void> },
+  timeoutMs: number,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      target.dispose().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -210,21 +255,46 @@ export async function waitForLoopbackTcp(
   });
 }
 
-/** Retries `fetch` ONLY on pre-connection loopback failures (`ETIMEDOUT` / `ECONNREFUSED`). */
+/**
+ * Retries `fetch` on pre-connection loopback errors (`ETIMEDOUT`/`ECONNREFUSED`) for all methods,
+ * plus bounded per-attempt timeouts strictly for idempotent `GET`/`HEAD` requests. Uses
+ * `Connection: close` by default so pooled keep-alive sockets do not stall `dispose()`.
+ */
 export function fetchWithLoopbackRetry(
   target: URL,
   init?: RequestInit,
   fetchFn: typeof fetch = fetch,
-  retryOpts?: RetryOptions,
+  retryOpts?: RetryOptions & { readonly attemptTimeoutMs?: number },
 ): Promise<Response> {
-  const reqInit: RequestInit = { redirect: 'manual', ...init };
-  if (reqInit.body instanceof ReadableStream) {
-    return fetchFn(target, reqInit);
+  const headers = new Headers(init?.headers);
+  if (!headers.has('connection') && !headers.has('upgrade')) {
+    headers.set('connection', 'close');
   }
-  return runWithTransientRetry(() => fetchFn(target, reqInit), {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const isIdempotent = method === 'GET' || method === 'HEAD';
+  const attemptTimeoutMs = retryOpts?.attemptTimeoutMs ?? 20_000;
+  const callerSignal = init?.signal;
+
+  const buildAttemptInit = (): RequestInit => {
+    const timeoutSig = attemptTimeoutMs > 0 ? AbortSignal.timeout(attemptTimeoutMs) : undefined;
+    const signal =
+      callerSignal && timeoutSig
+        ? AbortSignal.any([callerSignal, timeoutSig])
+        : (callerSignal ?? timeoutSig);
+    return { redirect: 'manual', ...init, headers, ...(signal ? { signal } : {}) };
+  };
+
+  if (init?.body instanceof ReadableStream) {
+    return fetchFn(target, buildAttemptInit());
+  }
+  return runWithTransientRetry(() => fetchFn(target, buildAttemptInit()), {
     maxAttempts: 4,
     baseDelayMs: 200,
-    shouldRetry: isTransientLoopbackConnectError,
+    shouldRetry: (err) => {
+      if (callerSignal?.aborted) return false;
+      if (isTransientLoopbackConnectError(err)) return true;
+      return isIdempotent && isAttemptTimeoutError(err);
+    },
     ...retryOpts,
   });
 }
