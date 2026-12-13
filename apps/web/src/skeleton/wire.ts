@@ -264,21 +264,14 @@ export function startSkeleton(
     ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
   });
   const on = flagsOn([...requested, ...defaults], flags);
-  const {
-    lazyWorkerFlags,
-    craftNeedsModelsPass,
-    workerFlags: combinedWorkerFlags,
-  } = resolveSkeletonWorkerFlags({
+  const { craftNeedsModelsPass, workerFlags } = resolveSkeletonWorkerFlags({
     requested,
     defaults,
     on,
     ...(Array.isArray(opts.workerFlags) ? { extraWorkerFlags: opts.workerFlags } : {}),
     ...(opts.hud !== undefined ? { hud: opts.hud } : {}),
   });
-  const boot: AppOptions = {
-    ...opts,
-    workerFlags: combinedWorkerFlags,
-  };
+  const boot: AppOptions = { ...opts, workerFlags };
   const stops: Array<() => void> = [];
   const staleChunk = installStaleChunkRecovery();
   stops.push(() => staleChunk.stop());
@@ -293,15 +286,13 @@ export function startSkeleton(
   }
   let renderWorker: Worker | null = null;
   let simWorker: Worker | null = null;
-  if (lazyWorkerFlags.length > 0 || craftNeedsModelsPass) {
-    const configuredWorkers = boot.workers ?? defaultWorkers;
-    boot.workers = (kind, index) => {
-      const worker = configuredWorkers(kind, index);
-      if (kind === 'render' && !renderWorker) renderWorker = worker;
-      else if (kind === 'sim' && !simWorker) simWorker = worker;
-      return worker;
-    };
-  }
+  const configuredWorkers = boot.workers ?? defaultWorkers;
+  boot.workers = (kind, index) => {
+    const worker = configuredWorkers(kind, index);
+    if (kind === 'render' && !renderWorker) renderWorker = worker;
+    else if (kind === 'sim' && !simWorker) simWorker = worker;
+    return worker;
+  };
   const closePort = (port: MessagePort): void => {
     try {
       port.close();
@@ -367,6 +358,13 @@ export function startSkeleton(
       const reportLazy = (err: unknown, kind: string): void => {
         if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
       };
+      void app.firstFrame
+        ?.then(async () => {
+          if (stopped || !renderWorker) return;
+          const { connectLifeDensity } = await import('../options-drawer/life-density.ts');
+          if (!stopped) stops.push(connectLifeDensity(renderWorker, search, requested, opts));
+        })
+        .catch((e: unknown) => reportLazy(e, 'life-density.load'));
       const appliedResult = applyFlagsStaggered(on, app, {
         immediateNames: new Set(defaults),
         isStopped: () => stopped,
