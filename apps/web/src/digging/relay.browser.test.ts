@@ -14,11 +14,8 @@ it('mirrors a worker task once and restores render-pass buffers and saved stroke
   const { spec } = ringSpecFromName('terraform-test-ring', presets.small);
   const pos = { ts0: 1, s: 20, u: -2000, h: heightAt(ringContext(spec), 1, 20, -2000) };
   const app = { spec, readCurrentView: () => ({ pos, look: [0, 0] }) } as unknown as App;
-  const mesh = new Map<string, DiggingDensityViewLike>();
-  render.onmessage = ({ data: { key, chunk } }) => {
-    if (chunk) mesh.set(key, chunk);
-    else mesh.delete(key);
-  };
+  const batches: Map<string, DiggingDensityViewLike>[] = [];
+  render.onmessage = ({ data }) => batches.push(data);
   const simChannel = new MessageChannel();
   const renderChannel = new MessageChannel();
   const ctrl = attachDiggingBridge(app, {
@@ -67,8 +64,8 @@ it('mirrors a worker task once and restores render-pass buffers and saved stroke
     sim.postMessage({ v: 1, type: 'sidekickSpawn', ...address });
     const player = { kind: 'dig' as const, centre: { ...pos, s: 22 }, radiusM: 1, strength: 1 };
     expect(ctrl.applyOp(player, { ignoreCadence: true }).applied).toBe(true);
-    await vi.waitFor(() => expect(mesh.size).toBeGreaterThan(0));
-    const before = new Map(mesh);
+    await vi.waitFor(() => expect(batches[0]?.size).toBeGreaterThan(0));
+    const before = batches[0];
     sim.postMessage({
       v: 1,
       type: 'sidekickTask',
@@ -80,11 +77,13 @@ it('mirrors a worker task once and restores render-pass buffers and saved stroke
       },
     });
     await vi.waitFor(() => expect(ctrl.getStats().editCount).toBe(2));
-    await vi.waitFor(() => expect(mesh).not.toEqual(before));
+    await vi.waitFor(() => expect(batches).toHaveLength(2));
+    expect(batches[1]).not.toEqual(before);
     expect(await saved()).toHaveLength(2);
     sim.postMessage({ v: 1, type: 'sidekickUndo', ...address, taskId: 'terrain' });
     await vi.waitFor(() => expect(ctrl.getStats().editCount).toBe(1));
-    await vi.waitFor(() => expect(mesh).toEqual(before));
+    await vi.waitFor(() => expect(batches).toHaveLength(3));
+    expect(batches[2]).toEqual(before);
     expect(await saved()).toEqual([player]);
   } finally {
     ctrl.stop();
