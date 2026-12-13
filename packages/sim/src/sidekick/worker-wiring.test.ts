@@ -10,7 +10,13 @@ import {
 } from '@arcward/core';
 import { flushAll, stopObs } from '@arcward/obs';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { heightAt } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TICK_S } from '../core/tick-hz.ts';
+import { teleport } from '../core/world.ts';
+import { drainDirtyChunks, getDiggingState } from '../digging/state.ts';
+import { ringContextForSpec } from '../sidekick-terraform/guards.ts';
+import { system } from './entity.ts';
 import { discoverLazySystems } from '../core/systems-lazy.ts';
 import {
   isSidekickPlaceSimMessage,
@@ -83,6 +89,46 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     while (handles.length > 0) handles.pop()?.stop();
     await flushAll();
     stopObs();
+  });
+
+  it.each([
+    { kind: 'terraform', area: '@player', radiusM: 1, shape: 'dig' },
+    { kind: 'dig_down', at: '@player', depthM: 4 },
+  ])('executes $kind and rolls back only for the bound drone', async (behaviour) => {
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    handles.push(handle);
+    deliver(makeInit(['sidekick', 'digging']));
+    await waitForReady(posted);
+    const { spec } = ringSpecFromName('terraform-test-ring', presets.small);
+    const pos = { ts0: 1, s: 20, u: -2000, h: heightAt(ringContextForSpec(spec), 1, 20, -2000) };
+    deliver({ v: 1, type: 'setRing', spec, spawn: { ...pos, s: 120 }, look: [0, 0] });
+    const world = handle.world;
+    if (!world) throw new Error('worker did not initialise');
+    teleport(world, pos, [0, 0]);
+    const address = { ownerId: 'alice', sidekick: 'alice:1' };
+    deliver({ __arcwardSidekickSession: true, ...address });
+    deliver({ v: 1, type: 'sidekickSpawn', ...address });
+    const task = { ...address, id: 'terrain', commandId: 'cmd', behaviour };
+    deliver({ v: 1, type: 'sidekickTask', task });
+    system.tick(world, TICK_S);
+    const state = getDiggingState(world);
+    expect(state.log.entries).toMatchObject([{ author: 'agent:sidekick:alice:1', taskId: task.id }]);
+    expect(state.store?.editedChunkCount).toBeGreaterThan(0);
+    const dirty = drainDirtyChunks(world);
+    expect(dirty.length).toBeGreaterThan(0);
+    const undo = { v: 1, type: 'sidekickUndo', ...address, taskId: task.id };
+    deliver({ ...undo, ownerId: 'bob' });
+    deliver({ ...undo, sidekick: 'alice:2' });
+    expect(state.log.entries).toHaveLength(1);
+    expect(drainDirtyChunks(world)).toEqual([]);
+    deliver(undo);
+    expect(posted).toContainEqual(expect.objectContaining({ type: 'sidekickEvent', taskId: task.id, event: 'done', reason: 'completed' }));
+    expect(drainDirtyChunks(world)).toEqual(dirty);
+    // An undo during a shaft must also stop future strokes.
+    for (let i = 0; i < 30; i++) system.tick(world, TICK_S);
+    expect(state.log.entries).toHaveLength(0);
+    expect(state.store?.editedChunkCount).toBe(0);
   });
 
   it('validates sideband session & place type guards strictly', () => {
