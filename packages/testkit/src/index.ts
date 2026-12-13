@@ -37,6 +37,17 @@ export {
   type SlotLease,
 } from './browser-slots.ts';
 export {
+  ARCWARD_CACHE_DIR_ENV,
+  ARCWARD_VITEST_FS_CACHE_ENV,
+  findWorkspaceRoot,
+  isGitWorktreeDir,
+  parseOptionalBoolEnv,
+  type ResolvedVitestCache,
+  resolveArcwardCacheRoot,
+  resolveVitestCacheConfig,
+  type VitestCacheOptions,
+} from './cache-dir.ts';
+export {
   CI_NODE_MAX_WORKERS,
   DEFAULT_NODE_MAX_WORKERS,
   NODE_WORKERS_ENV,
