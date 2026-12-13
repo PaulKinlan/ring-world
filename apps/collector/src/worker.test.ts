@@ -2,6 +2,7 @@
 import http from 'node:http';
 import { dayOf, formatAddress, ringOfTheDay } from '@arcward/address';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { testSession } from './identity/fixtures.ts';
 import { aliasEntityId } from './mcp/id-alias.ts';
 import { decodePosePacket, encodePosePacket, POSE_PACKET_BYTES } from './presence-do/codec.ts';
 import {
@@ -665,7 +666,11 @@ describe('Phase-1 shared-world async persistence (/_/w/ + /admin/api/world/rollb
       }),
     });
     expect(post.status).toBe(201);
-    const created = (await post.json()) as { ok: boolean; op: { seq: number; kind: string } };
+    const created = (await post.json()) as {
+      ok: boolean;
+      op: { seq: number; kind: string; authorId: string };
+    };
+    expect(created.op.authorId).toMatch(/^p_[a-f0-9]{32}$/);
     expect(created.ok).toBe(true);
     expect(created.op.kind).toBe('cairn');
 
@@ -687,7 +692,7 @@ describe('Phase-1 shared-world async persistence (/_/w/ + /admin/api/world/rollb
     const rb = await w.fetch('/admin/api/world/rollback', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ authorId: 'guest:tavu-mirel', ringKey: 'amber-hollow' }),
+      body: JSON.stringify({ authorId: created.op.authorId, ringKey: 'amber-hollow' }),
     });
     expect(rb.status).toBe(200);
     const rbBody = (await rb.json()) as { ok: boolean; hiddenCount: number };
@@ -711,6 +716,7 @@ describe('Remote Headless MCP Server (/mcp Streamable HTTP inside workerd + D1)'
     expect(discBody.tools).toContain('render_topo_card');
 
     const agentHeaders = {
+      ...(await testSession(w)).agent,
       'Content-Type': 'application/json',
       'X-Arcward-Agent-Id': 'agent:workerd:e2e-1',
     };

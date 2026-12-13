@@ -59,14 +59,17 @@ function makeEnv(db: D1Database, useWorldDb = false): Env {
   };
 }
 
-function postOp(ringKey: string, body: unknown, contentType = 'application/json'): Request {
-  return new Request(`https://arcward.app/_/w/${ringKey}/ops`, {
-    method: 'POST',
-    headers: { 'Content-Type': contentType },
-    body: typeof body === 'string' ? body : JSON.stringify(body),
-  });
-}
+import { testSession } from '../identity/fixtures.ts';
 
+function postAs(headers: Record<string, string>) {
+  return (ringKey: string, body: unknown, contentType = 'application/json'): Request => {
+    return new Request(`https://arcward.app/_/w/${ringKey}/ops`, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType, ...headers },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  };
+}
 const VALID_POS = { ts0: 12, s: 32.5, u: -18.25, h: 145.0 };
 const VALID_PHRASE = {
   direction: 'spinward',
@@ -177,6 +180,8 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
     const { db, raw } = makeSqliteD1();
     try {
       const env = makeEnv(db, true);
+      const session = await testSession(env);
+      const postOp = postAs(session.human);
       let clock = 1_733_745_000_000;
       const opts = {
         humanLimiter: new RateLimiter(100, 10),
@@ -209,7 +214,7 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
 
       // 2. Echo-stone (agent explorer)
       const r2 = await handleWorld(
-        postOp('amber-hollow', {
+        postAs(session.agent)('amber-hollow', {
           rs: 3,
           ru: -1,
           kind: 'echo-stone',
@@ -390,7 +395,7 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
 
       // Different author cannot remove another author's cairn (403).
       const hijackRemove = await handleWorld(
-        postOp('amber-hollow', {
+        postAs(session.agent)('amber-hollow', {
           rs: 3,
           ru: -1,
           kind: 'cairn',
@@ -416,6 +421,8 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
     try {
       const env = makeEnv(db, false); // falls back cleanly to OBS_DB
       let clock = 1_733_745_000_000;
+      const session = await testSession(env);
+      const postOp = postAs(session.agent);
       const agentLim = new RateLimiter(4, 0.1);
       const opts = {
         humanLimiter: new RateLimiter(100, 10),
@@ -488,7 +495,7 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
         new Request('https://arcward.app/admin/api/world/rollback', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ authorId: 'agent:mcp:rover-1', ringKey: 'bishop-vista' }),
+          body: JSON.stringify({ authorId: session.agentId, ringKey: 'bishop-vista' }),
         }),
         env,
       );
@@ -523,6 +530,7 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
           )
         ).status,
       ).toBe(405);
+      const postOp = postAs({});
       expect((await handleWorld(postOp('amber-hollow', '{}', 'text/plain'), env)).status).toBe(415);
       expect((await handleWorld(postOp('amber-hollow', '{bad-json'), env)).status).toBe(400);
       expect(
