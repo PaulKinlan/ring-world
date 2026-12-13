@@ -16,7 +16,8 @@
 2. **Implementation (`packages/obs/src/resource-errors.ts` `199` LOC `<= 220`, `packages/obs/src/browser-sources.ts` `635` LOC `<= 639` cap):**
    - Implemented `RESOURCE_ERROR_EVENTS_PER_MIN`, `createResourceLoadErrorHandler()`, and `createResourceHttpErrorHandler()` with shared `createWindowedDeduper` helper, zero `console.*` / `fetch` / `XHR` patching, and zero `@arcward/core` or `hub.ts` changes.
    - Wired capture-phase DOM listener into `observePageErrors(target)` (detaching via `removeEventListener('error', fn, true)`) and HTTP error inspection into `observePerformance()`'s single `'resource'` `PerformanceObserver`.
-3. **Checks (off-GPU):**
+3. **Checks:**
    - `pnpm --filter @arcward/obs test:node`: `10/10` files, `114/114` tests passed (`764ms`).
    - `pnpm --filter @arcward/obs lint` & `typecheck`: clean (`34` files).
-   - Pending: `@verifier` Part-1 delta audit and `[chromium-slot]` full `pnpm check --strict` browser run.
+   - Off-GPU strict check (`40c9eeab5`, after `#5773` `MAIN_BOOT_SHELL_RE` unblock): `pnpm check passed on 40c9eeab5 in 120 s` (`22/22` repo checks, `23/23` uncached Turbo tasks, `bundle-budget: passed`).
+   - Final full strict Chromium check (`pnpm check --strict`) recorded on PR `#5763` head comment.
