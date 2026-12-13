@@ -200,6 +200,35 @@ describe('curvature-biased CDLOD & C1 slope filtering (#5857)', () => {
         assertAllCdlodInvariants(scratch.tiles.slice(0, n), params);
       }
     }
+
+    // Halfway round a 9.6e11 m Great Ring (`ts > 2^31`) must match `ts = 0` without 32-bit shift overflow.
+    const greatRing = debugRing(9.6e11);
+    const halfRingTs = Math.floor(greatRing.circumferenceM / TILE_BASE_M / 2);
+    const greatScratch0 = createSelectScratch();
+    const greatScratchHalf = createSelectScratch();
+    const greatBase: Omit<SelectParams, 'cam'> = {
+      ring: greatRing,
+      yaw: 0,
+      pitch: -0.45,
+      fovRad: 1.1,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: 'high',
+      refH: 0,
+      frustumCull: true,
+      maxTiles: 256,
+      tileCurvature: (level, ts, tu) => ((ts + tu) % 4 === 0 && level >= 2 ? 12.0 : 0.0),
+    };
+    const n0 = selectTilesInto({ ...greatBase, cam: { ts0: 0, s: 2, u: 0, h: 90 } }, greatScratch0);
+    const nHalf = selectTilesInto(
+      { ...greatBase, cam: { ts0: halfRingTs, s: 2, u: 0, h: 90 } },
+      greatScratchHalf,
+    );
+    expect(nHalf).toBe(n0);
+    assertAllCdlodInvariants(greatScratchHalf.tiles.slice(0, nHalf), {
+      ...greatBase,
+      cam: { ts0: halfRingTs, s: 2, u: 0, h: 90 },
+    });
   });
 
   it('includes C1 cubic slope filtering in both f32 and f16 terrain shaders with border pinning', () => {

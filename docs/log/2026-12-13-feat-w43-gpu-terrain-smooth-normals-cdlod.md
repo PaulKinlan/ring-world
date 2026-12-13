@@ -15,7 +15,7 @@ Eliminated mid-distance C⁰ terrain slope Mach bands and horizon ridge faceting
    - Leaves `slopeTex` strictly fragment-only and avoids adding any registers or latency to `< 225 m` `prepass.wgsl`.
 
 2. **Baked Geometric Curvature Metric & Budget-Neutral Zero-Alloc Curvature-Biased CDLOD (`curvature-cdlod.ts`, `cache.ts`, `select.ts`, `pass.ts`):**
-   - `computeTileGeometricCurvatureM(heights, minH, maxH)` (`590 <= 600` LOC) computes max coarse-vs-fine triangle height deviation (m) once per uploaded tile inside `TileLayerPool.allocate` (`cache.ts`, `1,812 <= 1,814` LOC), cached in a `KNOWN_BOUNDS_CAPACITY = 4096` ring buffer so evicted tiles remain remembered with zero extra GPU uploads.
+   - `computeTileGeometricCurvatureM(heights, minH, maxH)` (`594 <= 600` LOC) computes max coarse-vs-fine triangle height deviation (m) once per uploaded tile inside `TileLayerPool.allocate` (`cache.ts`, `1,812 <= 1,814` LOC), cached in a `KNOWN_BOUNDS_CAPACITY = 4096` ring buffer so evicted tiles remain remembered with zero extra GPU uploads.
    - `applyCurvatureBiasInto` (`select.ts`, `921 <= 922` LOC; `pass.ts`, `3,671 <= 3,883` LOC) runs zero-allocation post-selection refinement:
      - **Flat plains/oceans (`errM <= 0.24 m`, `errPx <= 0.45 px`):** merges 4 flat sibling leaves (`L -> L + 1`) when `minDist >= 1.72 * edge(L + 1)` and outer neighbors have no finer chain.
      - **Curved far mountain ridges (`level >= 2`, `errM >= 1.25 m`, `errPx >= 0.85 px`):** refines top curved leaves (`L -> 4*(L - 1)`, `<= 12` splits capped by `mergesDone` and `initialCount`) while preserving strict `|deltaLevel| <= 1`, s-wrap continuity, and `coarse.distanceM >= fine.morphEnd` / `maxCornerDist <= coarse.morphStart` (zero T-junctions).

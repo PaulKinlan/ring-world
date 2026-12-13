@@ -225,10 +225,12 @@ function hasCoarserNeighbor(
   const pTu = Math.floor(tu / 2);
   const leftTs = floorMod(pTs - 1, nParent);
   const rightTs = floorMod(pTs + 1, nParent);
-  if ((ts & 1) === 0 && scratch.lookup(pLevel, leftTs, pTu) >= 0) return true;
-  if ((ts & 1) === 1 && scratch.lookup(pLevel, rightTs, pTu) >= 0) return true;
-  if ((tu & 1) === 0 && scratch.lookup(pLevel, pTs, pTu - 1) >= 0) return true;
-  if ((tu & 1) === 1 && scratch.lookup(pLevel, pTs, pTu + 1) >= 0) return true;
+  const tsOdd = floorMod(ts, 2);
+  const tuOdd = floorMod(tu, 2);
+  if (tsOdd === 0 && scratch.lookup(pLevel, leftTs, pTu) >= 0) return true;
+  if (tsOdd === 1 && scratch.lookup(pLevel, rightTs, pTu) >= 0) return true;
+  if (tuOdd === 0 && scratch.lookup(pLevel, pTs, pTu - 1) >= 0) return true;
+  if (tuOdd === 1 && scratch.lookup(pLevel, pTs, pTu + 1) >= 0) return true;
   return false;
 }
 
@@ -373,10 +375,10 @@ export function applyCurvatureBiasInto(
     const level = t.key.level;
     if (level >= maxLevel) continue;
     // Process canonical (even ts, even tu) sibling anchor only once.
-    if ((t.key.ts & 1) !== 0 || (t.key.tu & 1) !== 0) continue;
+    if (floorMod(t.key.ts, 2) !== 0 || floorMod(t.key.tu, 2) !== 0) continue;
 
-    const pTs = t.key.ts >> 1;
-    const pTu = t.key.tu >> 1;
+    const pTs = Math.floor(t.key.ts / 2);
+    const pTu = Math.floor(t.key.tu / 2);
     const nAroundL = tilesAround(level, C);
     const ts1 = floorMod(t.key.ts + 1, nAroundL);
     const s10 = work.lookup(level, ts1, t.key.tu);
@@ -543,16 +545,18 @@ export function applyCurvatureBiasInto(
     const pTs = Math.floor(t.key.ts / 2);
     const pTu = Math.floor(t.key.tu / 2);
     let minCoarseDist = t.morphEnd;
-    const c0 = (t.key.ts & 1) === 0 ? work.lookup(pLevel, floorMod(pTs - 1, nParent), pTu) : -1;
+    const tsOdd = floorMod(t.key.ts, 2);
+    const tuOdd = floorMod(t.key.tu, 2);
+    const c0 = tsOdd === 0 ? work.lookup(pLevel, floorMod(pTs - 1, nParent), pTu) : -1;
     if (c0 >= 0)
       minCoarseDist = Math.min(minCoarseDist, (tiles[c0] as CurvatureTileSlot).distanceM);
-    const c1 = (t.key.ts & 1) === 1 ? work.lookup(pLevel, floorMod(pTs + 1, nParent), pTu) : -1;
+    const c1 = tsOdd === 1 ? work.lookup(pLevel, floorMod(pTs + 1, nParent), pTu) : -1;
     if (c1 >= 0)
       minCoarseDist = Math.min(minCoarseDist, (tiles[c1] as CurvatureTileSlot).distanceM);
-    const c2 = (t.key.tu & 1) === 0 ? work.lookup(pLevel, pTs, pTu - 1) : -1;
+    const c2 = tuOdd === 0 ? work.lookup(pLevel, pTs, pTu - 1) : -1;
     if (c2 >= 0)
       minCoarseDist = Math.min(minCoarseDist, (tiles[c2] as CurvatureTileSlot).distanceM);
-    const c3 = (t.key.tu & 1) === 1 ? work.lookup(pLevel, pTs, pTu + 1) : -1;
+    const c3 = tuOdd === 1 ? work.lookup(pLevel, pTs, pTu + 1) : -1;
     if (c3 >= 0)
       minCoarseDist = Math.min(minCoarseDist, (tiles[c3] as CurvatureTileSlot).distanceM);
     if (minCoarseDist < t.morphEnd) {
