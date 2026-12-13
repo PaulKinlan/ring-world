@@ -1,95 +1,91 @@
-// Metadata, horizon-cue synthesis, ecological species matching, canonical digest hashing,
-// and proximity queries for Signature World Experiences (`packages/worldgen/src/features/experiences/metadata.ts`).
+// Horizon-cue synthesis, lore concept extraction, canonical digest hashing, and O(N <= 5)
+// proximity queries for Signature World Experiences (`packages/worldgen/src/features/experiences/metadata.ts`).
 // Pure `@arcward/detmath` + `@arcward/rng` + `@arcward/core` (zero banned `Math.*`, zero `Date`).
 import type { Rgb, RingPos } from '@arcward/core';
+import { clamp } from '@arcward/detmath';
 import type { Pcg32 } from '@arcward/rng';
-import type { Species } from '../../life/tree-of-life/index.ts';
+import type { Biosphere } from '../../life/tree-of-life/index.ts';
+import type { LoreConceptId, RingHistory, SiteInscription } from '../../lore/index.ts';
 import { wrapFeatureAbsS } from '../profiles.ts';
 import { wrappedDeltaS, wrappedDistance2D } from './corridors.ts';
 import type {
-  ExperienceDielWindow,
-  ExperienceHorizonCue,
-  ExperienceHorizonCueKind,
-  NearestWorldExperience,
-  WorldExperience,
+  ExperiencePeakWindow,
+  HorizonCueKind,
+  NearestExperienceSite,
   WorldExperienceDeck,
   WorldExperienceKind,
+  WorldExperienceSite,
 } from './types.ts';
 
 const FNV64_OFFSET = 0xcbf29ce484222325n;
 const FNV64_PRIME = 0x100000001b3n;
 const MASK64 = 0xffffffffffffffffn;
 
-const CUE_DEFAULTS: Readonly<
-  Record<
-    WorldExperienceKind,
-    {
-      readonly kind: ExperienceHorizonCueKind;
-      readonly cueRadiusM: number;
-      readonly discoveryRadiusM: number;
-      readonly harmonicBaseHz: number | null;
-      readonly peakWindow: ExperienceDielWindow;
-      readonly fallbackTint: Rgb;
-    }
-  >
-> = {
+interface KindSpecProfile {
+  readonly cueKind: HorizonCueKind;
+  readonly peakWindow: ExperiencePeakWindow;
+  readonly cueRangeM: number;
+  readonly discoveryRadiusM: number;
+  readonly siteRadiusM: number;
+  readonly harmonicBaseHz: number | null;
+  readonly baseTint: Rgb;
+}
+
+const KIND_PROFILES: Readonly<Record<WorldExperienceKind, KindSpecProfile>> = {
   'monolith-sanctuary': {
-    kind: 'light-shaft',
-    cueRadiusM: 5_400,
-    discoveryRadiusM: 240,
+    cueKind: 'light-shaft',
+    peakWindow: 'golden-hour',
+    cueRangeM: 12_000,
+    discoveryRadiusM: 220,
+    siteRadiusM: 180,
     harmonicBaseHz: 110,
-    peakWindow: 'dawn',
-    fallbackTint: [0.96, 0.86, 0.62],
+    baseTint: [0.96, 0.88, 0.68],
   },
   'biolum-bloom-valley': {
-    kind: 'dusk-bloom-glow',
-    cueRadiusM: 4_200,
-    discoveryRadiusM: 280,
+    cueKind: 'dusk-glow',
+    peakWindow: 'dusk-night',
+    cueRangeM: 9_000,
+    discoveryRadiusM: 260,
+    siteRadiusM: 260,
     harmonicBaseHz: null,
-    peakWindow: 'dusk',
-    fallbackTint: [0.34, 0.92, 0.78],
+    baseTint: [0.34, 0.92, 0.8],
   },
   'tidal-mirror-basin': {
-    kind: 'tidal-glint',
-    cueRadiusM: 4_800,
-    discoveryRadiusM: 320,
+    cueKind: 'mirror-glint',
+    peakWindow: 'golden-hour',
+    cueRangeM: 10_000,
+    discoveryRadiusM: 300,
+    siteRadiusM: 320,
     harmonicBaseHz: null,
-    peakWindow: 'day',
-    fallbackTint: [0.76, 0.9, 0.98],
+    baseTint: [0.78, 0.91, 0.98],
   },
   'geothermal-updraft-spire': {
-    kind: 'thermal-plume',
-    cueRadiusM: 6_000,
-    discoveryRadiusM: 260,
-    harmonicBaseHz: 146.83,
+    cueKind: 'thermal-flock',
     peakWindow: 'any',
-    fallbackTint: [0.95, 0.74, 0.56],
+    cueRangeM: 14_000,
+    discoveryRadiusM: 240,
+    siteRadiusM: 200,
+    harmonicBaseHz: 146.83,
+    baseTint: [0.95, 0.76, 0.58],
   },
   'migration-corridor': {
-    kind: 'migration-ribbon',
-    cueRadiusM: 5_200,
-    discoveryRadiusM: 360,
+    cueKind: 'migration-ribbon',
+    peakWindow: 'midday',
+    cueRangeM: 11_000,
+    discoveryRadiusM: 340,
+    siteRadiusM: 350,
     harmonicBaseHz: null,
-    peakWindow: 'dawn',
-    fallbackTint: [0.88, 0.84, 0.72],
+    baseTint: [0.88, 0.84, 0.72],
   },
 };
 
-const TITLE_ADJECTIVES: Readonly<Record<WorldExperienceKind, readonly string[]>> = {
-  'monolith-sanctuary': ['Silent', 'Resonant', 'Sunken', 'Weathered', 'Astral', 'Carved'],
-  'biolum-bloom-valley': ['Luminous', 'Twilight', 'Sporelit', 'Lantern', 'Glimmer', 'Nocturne'],
-  'tidal-mirror-basin': ['Stillwater', 'Silver', 'Glass', 'Calm', 'Becalmed', 'Reflective'],
-  'geothermal-updraft-spire': ['Thermal', 'Rising', 'Vapour', 'Cinder', 'Updraft', 'Vented'],
-  'migration-corridor': ['Wandering', 'Windborne', 'Seasonal', 'Pilgrim', 'Drifting', 'Crossing'],
-};
-
-const TITLE_NOUNS: Readonly<Record<WorldExperienceKind, readonly string[]>> = {
-  'monolith-sanctuary': ['Monolith Sanctuary', 'Stele Court', 'Pillar Cloister', 'Relay Shrine'],
-  'biolum-bloom-valley': ['Bloom Valley', 'Canopy Hollow', 'Glow Basin', 'Frond Glen'],
-  'tidal-mirror-basin': ['Mirror Basin', 'Tidal Flats', 'Sky Lagoon', 'Salt Mirror'],
-  'geothermal-updraft-spire': ['Updraft Spire', 'Thermal Chimney', 'Plume Crag', 'Vent Needle'],
-  'migration-corridor': ['Migration Corridor', 'Crossing Ribbon', 'Herd Way', 'Skyway Pass'],
-};
+const FALLBACK_MONOLITH_CONCEPTS: readonly LoreConceptId[] = [
+  'origin',
+  'signal',
+  'foundation',
+  'vault',
+  'quiet',
+];
 
 function fnvMixStr(hash: bigint, value: string): bigint {
   let h = hash;
@@ -105,160 +101,114 @@ function fnvMixInt(hash: bigint, value: number): bigint {
   return fnvMixStr(hash, String(Math.round(value)));
 }
 
-/** Computes a canonical 64-bit FNV-1a hex digest for golden parity verification. */
+/** Computes a canonical 64-bit FNV-1a hex digest over all sites and corridor waypoints. */
 export function hashWorldExperienceDeck(deck: Omit<WorldExperienceDeck, 'digest'>): string {
   let h = FNV64_OFFSET;
   h = fnvMixStr(h, deck.ringKey);
-  h = fnvMixStr(h, deck.seed.toString(16));
-  h = fnvMixInt(h, deck.regionIndexS);
-  h = fnvMixInt(h, deck.regionIndexU);
-  h = fnvMixInt(h, deck.experiences.length);
-  for (const exp of deck.experiences) {
-    h = fnvMixStr(h, exp.id);
-    h = fnvMixStr(h, exp.kind);
-    h = fnvMixInt(h, exp.absS * 10);
-    h = fnvMixInt(h, exp.pos.u * 10);
-    h = fnvMixInt(h, exp.elevationM * 10);
-    h = fnvMixStr(h, exp.provinceId);
-    h = fnvMixStr(h, exp.culture.styleFamily);
-    h = fnvMixInt(h, exp.culture.cultureSeed);
-    h = fnvMixStr(h, exp.ecology.primarySpeciesId);
-    h = fnvMixStr(h, exp.horizonCue.kind);
-    h = fnvMixInt(h, (exp.horizonCue.harmonicHz ?? 0) * 100);
-    if (exp.corridor) {
-      h = fnvMixInt(h, exp.corridor.totalLengthM * 10);
-      for (const wp of exp.corridor.waypoints) {
-        h = fnvMixInt(h, wp.absS * 10);
-        h = fnvMixInt(h, wp.pos.u * 10);
-        h = fnvMixInt(h, wp.groundHeightM * 10);
+  h = fnvMixInt(h, deck.anchorPos.ts0);
+  h = fnvMixInt(h, deck.anchorPos.s * 10);
+  h = fnvMixInt(h, deck.anchorPos.u * 10);
+  h = fnvMixInt(h, deck.sites.length);
+  for (const site of deck.sites) {
+    h = fnvMixStr(h, site.id);
+    h = fnvMixStr(h, site.kind);
+    h = fnvMixInt(h, site.pos.ts0);
+    h = fnvMixInt(h, site.pos.s * 10);
+    h = fnvMixInt(h, site.pos.u * 10);
+    h = fnvMixInt(h, site.pos.h * 10);
+    h = fnvMixStr(h, site.provinceStyleId);
+    h = fnvMixInt(h, site.nameSeed);
+    h = fnvMixInt(h, site.cueRangeM);
+    h = fnvMixStr(h, site.cueKind);
+    h = fnvMixStr(h, site.peakWindow);
+    h = fnvMixInt(h, site.updraftMps * 100);
+    h = fnvMixStr(h, site.builderStyleFamily);
+    if (site.inscriptionConcepts) {
+      for (const c of site.inscriptionConcepts) h = fnvMixStr(h, c);
+    }
+    if (site.corridorWaypoints) {
+      h = fnvMixInt(h, site.corridorWaypoints.length);
+      for (const wp of site.corridorWaypoints) {
+        h = fnvMixInt(h, wp.ts0);
+        h = fnvMixInt(h, wp.s * 10);
+        h = fnvMixInt(h, wp.u * 10);
+        h = fnvMixInt(h, wp.h * 10);
       }
     }
   }
   return h.toString(16).padStart(16, '0');
 }
 
-/** Picks the best-fitting native species from a province assemblage for `kind`. */
-export function pickSpeciesForKind(
+/** Derives cue visual/acoustic metadata and thermal updraft parameters for `kind`. */
+export function synthesizeSiteMetadata(
   kind: WorldExperienceKind,
-  speciesList: readonly Species[],
-  assemblageIds: readonly string[],
-): Species | null {
-  if (speciesList.length === 0) return null;
-  const byId = new Map<string, Species>();
-  for (const s of speciesList) byId.set(s.id, s);
-
-  const pool: Species[] = [];
-  for (const id of assemblageIds) {
-    const sp = byId.get(id);
-    if (sp) pool.push(sp);
-  }
-  const searchList = pool.length > 0 ? pool : speciesList;
-
-  let best = searchList[0] ?? null;
-  let bestScore = -1e9;
-  for (const sp of searchList) {
-    let score = 0;
-    if (kind === 'biolum-bloom-valley') {
-      score += sp.kingdom === 'flora' ? 40 : sp.kingdom === 'drifters' ? 15 : 0;
-      if (sp.habitat === 'land') score += 10;
-    } else if (kind === 'migration-corridor') {
-      score += sp.kingdom === 'fauna' ? 40 : sp.kingdom === 'drifters' ? 20 : 0;
-      if (sp.habitat === 'land' || sp.habitat === 'air') score += 15;
-    } else if (kind === 'geothermal-updraft-spire') {
-      score += sp.habitat === 'air' ? 45 : sp.kingdom === 'fauna' ? 25 : 5;
-    } else if (kind === 'tidal-mirror-basin') {
-      score += sp.habitat === 'sea' ? 45 : sp.kingdom === 'drifters' ? 20 : 5;
-    } else {
-      score += sp.habitat === 'land' ? 25 : 10;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = sp;
-    }
-  }
-  return best;
-}
-
-/** Synthesizes deterministic naturalist title and 1-sentence field note for an experience. */
-export function buildExperienceText(
-  kind: WorldExperienceKind,
-  provinceName: string,
-  styleFamily: string,
-  duskResponse: string,
+  biosphere: Biosphere,
   rng: Pcg32,
-): { readonly title: string; readonly fieldNote: string } {
-  const adj = rng.pick(TITLE_ADJECTIVES[kind]);
-  const noun = rng.pick(TITLE_NOUNS[kind]);
-  const title = `${adj} ${noun}`;
-
-  switch (kind) {
-    case 'monolith-sanctuary':
-      return {
-        title,
-        fieldNote: `Weathered ${styleFamily} steles rise above ${provinceName}, catching low shafts of ringlight across carved terraces.`,
-      };
-    case 'biolum-bloom-valley':
-      return {
-        title,
-        fieldNote: `Native canopy flora in ${provinceName} gathers into a sheltered hollow whose dusk ${duskResponse} lights the valley floor.`,
-      };
-    case 'tidal-mirror-basin':
-      return {
-        title,
-        fieldNote: `A wide shallow basin along ${provinceName} reflects the overhead arc in a calm metallic sheen visible from afar.`,
-      };
-    case 'geothermal-updraft-spire':
-      return {
-        title,
-        fieldNote: `Warm convective plumes lift off high bedrock in ${provinceName}, drawing soaring wildlife into steady thermal columns.`,
-      };
-    case 'migration-corridor':
-      return {
-        title,
-        fieldNote: `Ring-native herds and flyers trace a recurring seasonal ribbon across ${provinceName} between sheltered foraging grounds.`,
-      };
-  }
-}
-
-/** Synthesizes subtle diegetic Horizon Pull cue parameters blended with the species palette. */
-export function buildHorizonCue(
-  kind: WorldExperienceKind,
-  species: Species | null,
-  rng: Pcg32,
-): ExperienceHorizonCue {
-  const cfg = CUE_DEFAULTS[kind];
+): {
+  readonly cueKind: HorizonCueKind;
+  readonly peakWindow: ExperiencePeakWindow;
+  readonly cueRangeM: number;
+  readonly discoveryRadiusM: number;
+  readonly radiusM: number;
+  readonly updraftMps: number;
+  readonly harmonicHz: number | null;
+  readonly cueRgb: Rgb;
+} {
+  const cfg = KIND_PROFILES[kind];
+  const updraftMps =
+    kind === 'geothermal-updraft-spire' ? Math.round((6.0 + rng.nextFloat() * 8.0) * 100) / 100 : 0;
   const harmonicHz =
     cfg.harmonicBaseHz !== null
       ? Math.round(cfg.harmonicBaseHz * (0.92 + rng.nextFloat() * 0.24) * 100) / 100
       : null;
-  const tintRgb: Rgb = species
-    ? [
-        Math.round((cfg.fallbackTint[0] * 0.55 + species.accentColour[0] * 0.45) * 1000) / 1000,
-        Math.round((cfg.fallbackTint[1] * 0.55 + species.accentColour[1] * 0.45) * 1000) / 1000,
-        Math.round((cfg.fallbackTint[2] * 0.55 + species.accentColour[2] * 0.45) * 1000) / 1000,
-      ]
-    : cfg.fallbackTint;
+
+  const bioTint =
+    kind === 'biolum-bloom-valley' ? biosphere.secondaryLeafRgb : biosphere.primaryLeafRgb;
+  const bioMix = kind === 'biolum-bloom-valley' ? 0.55 : 0.28;
+  const baseMix = 1 - bioMix;
+  const cueRgb: Rgb = [
+    Math.round(clamp(cfg.baseTint[0] * baseMix + bioTint[0] * bioMix, 0, 1) * 1000) / 1000,
+    Math.round(clamp(cfg.baseTint[1] * baseMix + bioTint[1] * bioMix, 0, 1) * 1000) / 1000,
+    Math.round(clamp(cfg.baseTint[2] * baseMix + bioTint[2] * bioMix, 0, 1) * 1000) / 1000,
+  ];
 
   return {
-    kind: cfg.kind,
-    cueRadiusM: cfg.cueRadiusM,
-    discoveryRadiusM: cfg.discoveryRadiusM,
-    harmonicHz,
+    cueKind: cfg.cueKind,
     peakWindow: cfg.peakWindow,
-    tintRgb,
+    cueRangeM: cfg.cueRangeM,
+    discoveryRadiusM: cfg.discoveryRadiusM,
+    radiusM: cfg.siteRadiusM,
+    updraftMps,
+    harmonicHz,
+    cueRgb,
   };
 }
 
+/** Extracts exactly 3 coherent `LoreConceptId`s matching `RingHistory` for a monolith sanctuary. */
+export function selectMonolithConcepts(
+  inscription: SiteInscription,
+  history: RingHistory,
+): readonly LoreConceptId[] {
+  const out: LoreConceptId[] = [];
+  const pushUnique = (c: LoreConceptId | undefined): void => {
+    if (c && !out.includes(c) && out.length < 3) out.push(c);
+  };
+  for (const c of inscription.concepts) pushUnique(c);
+  for (const ev of history.events) pushUnique(ev.concept);
+  for (const c of FALLBACK_MONOLITH_CONCEPTS) pushUnique(c);
+  return Object.freeze(out);
+}
+
 /**
- * Returns the nearest Signature World Experience in `deck` relative to `pos` on a ring of
+ * Returns the nearest Signature World Experience site in `deck` relative to `pos` on a ring of
  * `circumferenceM` metres, along with diegetic cue/discovery radius flags (`O(N <= 5)`).
  */
 export function nearestWorldExperience(
   deck: WorldExperienceDeck,
   pos: Pick<RingPos, 'ts0' | 's' | 'u'>,
   circumferenceM: number,
-): NearestWorldExperience | null {
-  if (!deck || !Array.isArray(deck.experiences) || deck.experiences.length === 0) return null;
+): NearestExperienceSite | null {
+  if (!deck || !Array.isArray(deck.sites) || deck.sites.length === 0) return null;
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return null;
   const queryAbsS = wrapFeatureAbsS(
     Number.isFinite(pos?.ts0) ? pos.ts0 : 0,
@@ -267,34 +217,35 @@ export function nearestWorldExperience(
   );
   const queryU = Number.isFinite(pos?.u) ? pos.u : 0;
 
-  let best: NearestWorldExperience | null = null;
-  for (let i = 0; i < deck.experiences.length; i++) {
-    const exp = deck.experiences[i] as WorldExperience;
-    const ds = wrappedDeltaS(queryAbsS, exp.absS, circumferenceM);
-    const du = exp.pos.u - queryU;
-    const dist = wrappedDistance2D(queryAbsS, queryU, exp.absS, exp.pos.u, circumferenceM);
+  let best: NearestExperienceSite | null = null;
+  for (let i = 0; i < deck.sites.length; i++) {
+    const site = deck.sites[i] as WorldExperienceSite;
+    const siteAbsS = wrapFeatureAbsS(site.pos.ts0, site.pos.s, circumferenceM);
+    const ds = wrappedDeltaS(queryAbsS, siteAbsS, circumferenceM);
+    const du = site.pos.u - queryU;
+    const dist = wrappedDistance2D(queryAbsS, queryU, siteAbsS, site.pos.u, circumferenceM);
     if (!best || dist < best.distanceM) {
       best = {
-        experience: exp,
+        site,
         distanceM: dist,
         deltaS: ds,
         deltaU: du,
-        insideCueRadius: dist <= exp.horizonCue.cueRadiusM,
-        insideDiscoveryRadius: dist <= exp.horizonCue.discoveryRadiusM,
+        insideCueRange: dist <= site.cueRangeM,
+        insideDiscoveryRadius: dist <= site.discoveryRadiusM,
       };
     }
   }
   return best;
 }
 
-/** Returns all experiences in `deck` within `radiusM` of `pos`, sorted nearest-first. */
+/** Returns all sites in `deck` within `radiusM` of `pos`, sorted nearest-first. */
 export function experiencesWithinRadius(
   deck: WorldExperienceDeck,
   pos: Pick<RingPos, 'ts0' | 's' | 'u'>,
   radiusM: number,
   circumferenceM: number,
-): readonly NearestWorldExperience[] {
-  if (!deck || !Array.isArray(deck.experiences) || deck.experiences.length === 0) return [];
+): readonly NearestExperienceSite[] {
+  if (!deck || !Array.isArray(deck.sites) || deck.sites.length === 0) return [];
   if (!Number.isFinite(radiusM) || radiusM < 0) return [];
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return [];
 
@@ -305,20 +256,21 @@ export function experiencesWithinRadius(
   );
   const queryU = Number.isFinite(pos?.u) ? pos.u : 0;
 
-  const hits: NearestWorldExperience[] = [];
-  for (let i = 0; i < deck.experiences.length; i++) {
-    const exp = deck.experiences[i] as WorldExperience;
-    const ds = wrappedDeltaS(queryAbsS, exp.absS, circumferenceM);
-    const du = exp.pos.u - queryU;
-    const dist = wrappedDistance2D(queryAbsS, queryU, exp.absS, exp.pos.u, circumferenceM);
+  const hits: NearestExperienceSite[] = [];
+  for (let i = 0; i < deck.sites.length; i++) {
+    const site = deck.sites[i] as WorldExperienceSite;
+    const siteAbsS = wrapFeatureAbsS(site.pos.ts0, site.pos.s, circumferenceM);
+    const ds = wrappedDeltaS(queryAbsS, siteAbsS, circumferenceM);
+    const du = site.pos.u - queryU;
+    const dist = wrappedDistance2D(queryAbsS, queryU, siteAbsS, site.pos.u, circumferenceM);
     if (dist <= radiusM) {
       hits.push({
-        experience: exp,
+        site,
         distanceM: dist,
         deltaS: ds,
         deltaU: du,
-        insideCueRadius: dist <= exp.horizonCue.cueRadiusM,
-        insideDiscoveryRadius: dist <= exp.horizonCue.discoveryRadiusM,
+        insideCueRange: dist <= site.cueRangeM,
+        insideDiscoveryRadius: dist <= site.discoveryRadiusM,
       });
     }
   }
