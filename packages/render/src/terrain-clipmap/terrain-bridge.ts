@@ -178,7 +178,6 @@ export class TerrainClipmapAdapter {
         compute: {
           module: bakeMod,
           entryPoint: 'cs',
-          constants: { TER_MAX_2_LAYERS: 1, TER_HAS_NORMAL_ROUGHNESS: 0 },
         },
       }),
       device.createRenderPipelineAsync({

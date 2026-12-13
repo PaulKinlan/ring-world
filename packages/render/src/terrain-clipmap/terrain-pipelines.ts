@@ -139,7 +139,7 @@ export function createClipmapSurfacesRoBgl(device: GPUDevice): GPUBindGroupLayou
   });
 }
 
-export function buildClipmapNearSpecConstants(key: number): Record<string, number> {
+function buildClipmapNearSpecConstants(key: number): Record<string, number> {
   return {
     TER_HAS_AO: (key & 1) !== 0 ? 1 : 0,
     TER_HAS_SUPPRESS: (key & 2) !== 0 ? 1 : 0,
@@ -156,7 +156,7 @@ export function buildClipmapNearSpecConstants(key: number): Record<string, numbe
   };
 }
 
-export function buildClipmapNearVertSpecConstants(key: number): Record<string, number> {
+function buildClipmapNearVertSpecConstants(key: number): Record<string, number> {
   const hasWater = (key & 16) !== 0;
   return {
     TER_HAS_WATER: hasWater ? 1 : 0,
@@ -165,7 +165,7 @@ export function buildClipmapNearVertSpecConstants(key: number): Record<string, n
   };
 }
 
-export function buildClipmapFarSpecConstants(key: number): Record<string, number> {
+function buildClipmapFarSpecConstants(key: number): Record<string, number> {
   return {
     TER_HAS_DETAIL: 0,
     TER_HAS_SUPPRESS: (key & 1) !== 0 ? 1 : 0,
@@ -184,7 +184,7 @@ export function buildClipmapFarSpecConstants(key: number): Record<string, number
   };
 }
 
-export function buildClipmapFarVertSpecConstants(key: number): Record<string, number> {
+function buildClipmapFarVertSpecConstants(key: number): Record<string, number> {
   const hasWater = (key & 128) !== 0;
   return {
     TER_HAS_WATER: hasWater ? 1 : 0,

@@ -176,7 +176,13 @@ ${fallbackMiss}
 
 /** Composes the compute shader WGSL for TerrainClipmapBaker (`@group(0)` tile cache, `@group(1)` surfaces). */
 export function buildTerrainClipmapBakerWgsl(): string {
-  const mat1 = terrainMaterialRaw.replace(/@group\(3\)\s+@binding\(/g, '@group(1) @binding(');
+  const mat1 = terrainMaterialRaw
+    .replace(/@group\(3\)\s+@binding\(/g, '@group(1) @binding(')
+    .replace('override TER_MAX_2_LAYERS: bool = false;', 'override TER_MAX_2_LAYERS: bool = true;')
+    .replace(
+      'override TER_HAS_NORMAL_ROUGHNESS: bool = true;',
+      'override TER_HAS_NORMAL_ROUGHNESS: bool = false;',
+    );
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     SEASON_LOOK_WGSL,
