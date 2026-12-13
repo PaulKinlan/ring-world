@@ -18,6 +18,20 @@ import {
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import {
+  buildMicroEcologyF16Aliases,
+  DEFAULT_BIOLUM_RGB,
+  DEFAULT_NICHE_PALETTE,
+  microEcologyDeviceHasF16,
+  RING_NICHE_UNIFORM_FLOATS,
+  writeRingNicheUniforms,
+} from '../micro-ecology/pass-helpers.ts';
+import {
+  createSerenityPassState,
+  deriveRingMicroEcologyProfile,
+  type RingMicroEcologyProfile,
+  updateSerenityPassState,
+} from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
@@ -46,25 +60,7 @@ import {
 export const flag = MEADOW_FIREFLIES_FLAG;
 export { MEADOW_FIREFLIES_HDR_CAP, MEADOW_FIREFLIES_PASS_ORDER };
 
-export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
-  const features = device?.features;
-  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
-}
-
-const MF_F32_ALIASES = [
-  'alias mff16 = f32;',
-  'alias mfvec2 = vec2<f32>;',
-  'alias mfvec3 = vec3<f32>;',
-  'alias mfvec4 = vec4<f32>;',
-].join('\n');
-
-const MF_F16_ALIASES = [
-  'enable f16;',
-  'alias mff16 = f16;',
-  'alias mfvec2 = vec2<f16>;',
-  'alias mfvec3 = vec3<f16>;',
-  'alias mfvec4 = vec4<f16>;',
-].join('\n');
+export const deviceHasShaderF16 = microEcologyDeviceHasF16;
 
 /**
  * Composes WGSL for `MeadowFirefliesPass`, enabling `shader-f16` packed varyings when supported by
@@ -72,7 +68,7 @@ const MF_F16_ALIASES = [
  */
 export function buildMeadowFirefliesShaderWgsl(useF16 = false): string {
   return composeWgsl(
-    useF16 ? MF_F16_ALIASES : MF_F32_ALIASES,
+    buildMicroEcologyF16Aliases('mf', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     meadowFirefliesBodyWgsl,
@@ -83,7 +79,7 @@ export function buildMeadowFirefliesShaderWgsl(useF16 = false): string {
 export const MEADOW_FIREFLIES_SHADER_WGSL = buildMeadowFirefliesShaderWgsl(false);
 export const MEADOW_FIREFLIES_SHADER_F16_WGSL = buildMeadowFirefliesShaderWgsl(true);
 
-const MF_PARAMS_FLOATS = 8;
+const MF_PARAMS_FLOATS = 8 + RING_NICHE_UNIFORM_FLOATS;
 const MF_PARAMS_BYTES = MF_PARAMS_FLOATS * 4;
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
@@ -131,6 +127,10 @@ export class MeadowFirefliesPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #profile: RingMicroEcologyProfile | null = null;
+  readonly #serenity = createSerenityPassState(MEADOW_FIREFLIES_MAX_INSTANCES);
+  readonly #uploadedParams = new Float32Array(MF_PARAMS_FLOATS);
+  #uploadedParamsValid = false;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #instanceBuffer: GPUBuffer | null = null;
@@ -204,8 +204,14 @@ export class MeadowFirefliesPass implements RenderPass {
     this.#debugOverride = override;
   }
 
+  /** Wires `MicroEcologySerenityDirector` fade gain and density scalar (`0`-draw skip at `<= 0.005`). */
+  setSerenityGain(gain: number, densityScale: number): void {
+    updateSerenityPassState(this.#serenity, gain, densityScale, MEADOW_FIREFLIES_MAX_INSTANCES);
+  }
+
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -213,6 +219,8 @@ export class MeadowFirefliesPass implements RenderPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
+    this.#uploadedParamsValid = false;
 
     let instanceBuffer: GPUBuffer | null = null;
     let paramsBuffer: GPUBuffer | null = null;
@@ -345,7 +353,7 @@ export class MeadowFirefliesPass implements RenderPass {
     this.stats.lastCacheHit = false;
     this.lastUsedF16 = false;
 
-    if (!this.#enabled) {
+    if (!this.#enabled || !this.#serenity.active) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
@@ -430,13 +438,9 @@ export class MeadowFirefliesPass implements RenderPass {
     this.stats.lastFireflyGain = fireflyGain;
     this.stats.lastDayFloraGain = dayFloraGain;
 
-    const visible = packMeadowFirefliesInto(
-      ring,
-      camAbsS,
-      camU,
-      daylight,
-      this.#heightSampler,
-      this.#scratch,
+    const visible = Math.min(
+      this.#serenity.effectiveMax,
+      packMeadowFirefliesInto(ring, camAbsS, camU, daylight, this.#heightSampler, this.#scratch),
     );
     this.stats.lastCacheHit = this.#scratch.lastCacheHit;
     if (visible <= 0) {
@@ -444,36 +448,36 @@ export class MeadowFirefliesPass implements RenderPass {
       return;
     }
 
-    // Smooth sunlit tint for daytime butterflies/pollen (warm golden at dusk, bright ivory at noon).
+    const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
     const tintScale = 0.65 + 0.35 * daylight;
-    const p0 = Math.fround(this.#reducedMotion ? MEADOW_FIREFLIES_FROZEN_TIME_S : safeTimeS % 2048);
-    const p1 = this.#reducedMotion ? 0 : 1;
-    const p2 = Math.fround(fireflyGain);
-    const p3 = Math.fround(dayFloraGain);
-    const p4 = Math.fround(Math.min(1.2, Math.max(0.35, sunR * tintScale)));
-    const p5 = Math.fround(Math.min(1.2, Math.max(0.35, sunG * tintScale)));
-    const p6 = Math.fround(Math.min(1.2, Math.max(0.35, sunB * tintScale)));
-    const p7 = Math.fround(daylight);
+    const p = this.#paramsData;
+    p[0] = Math.fround(this.#reducedMotion ? MEADOW_FIREFLIES_FROZEN_TIME_S : safeTimeS % 2048);
+    p[1] = this.#reducedMotion ? 0 : 1;
+    p[2] = Math.fround(fireflyGain);
+    p[3] = Math.fround(dayFloraGain);
+    p[4] = Math.fround(Math.min(1.2, Math.max(0.35, sunR * tintScale)));
+    p[5] = Math.fround(Math.min(1.2, Math.max(0.35, sunG * tintScale)));
+    p[6] = Math.fround(Math.min(1.2, Math.max(0.35, sunB * tintScale)));
+    p[7] = Math.fround(daylight);
+    writeRingNicheUniforms(
+      p,
+      8,
+      prof.palettes.duskLantern ?? DEFAULT_NICHE_PALETTE,
+      prof.biolumRgb ?? DEFAULT_BIOLUM_RGB,
+      prof.splitWingFactor,
+      prof.biolumPulseHz,
+      this.#serenity.alpha,
+      prof.biolumGain,
+    );
 
-    if (
-      this.#paramsData[0] !== p0 ||
-      this.#paramsData[1] !== p1 ||
-      this.#paramsData[2] !== p2 ||
-      this.#paramsData[3] !== p3 ||
-      this.#paramsData[4] !== p4 ||
-      this.#paramsData[5] !== p5 ||
-      this.#paramsData[6] !== p6 ||
-      this.#paramsData[7] !== p7
-    ) {
-      this.#paramsData[0] = p0;
-      this.#paramsData[1] = p1;
-      this.#paramsData[2] = p2;
-      this.#paramsData[3] = p3;
-      this.#paramsData[4] = p4;
-      this.#paramsData[5] = p5;
-      this.#paramsData[6] = p6;
-      this.#paramsData[7] = p7;
-      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    let paramsDirty = !this.#uploadedParamsValid;
+    for (let i = 0; !paramsDirty && i < MF_PARAMS_FLOATS; i++) {
+      if (p[i] !== this.#uploadedParams[i]) paramsDirty = true;
+    }
+    if (paramsDirty) {
+      this.#uploadedParams.set(p);
+      this.#uploadedParamsValid = true;
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p);
     }
 
     this.#device.queue.writeBuffer(
