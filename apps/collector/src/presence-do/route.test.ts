@@ -750,4 +750,68 @@ describe('RingPresenceDO & RegionShardDO workerd constructor + client WebSocket 
       entityId: attA?.entityId,
     });
   });
+
+  it('rejects server-minted agent owner names on all public presence heartbeat and WebSocket routes (#5570)', async () => {
+    const serverMinted = 'agent:p_0123456789abcdef0123456789abcdef:1';
+    let forwardedCalls = 0;
+    const spyNs = makeFakeNamespace(() => {
+      forwardedCalls += 1;
+      return new Response('ok', { status: 200 });
+    });
+    const env = makeBaseEnv({ REGION_SHARD_DO: spyNs, RING_PRESENCE_DO: spyNs });
+    const opts = { ipLimiter: new RateLimiter(50, 10) };
+
+    for (const actorKind of ['human', 'agent'] as const) {
+      const postHb = await handlePresenceDo(
+        new Request(`https://arcward.app/_/w/${ENCODED_CANONICAL_RING_KEY}/presence/heartbeat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://arcward.app',
+          },
+          body: JSON.stringify({
+            authorId: serverMinted,
+            actorKind,
+            visibility: 'public',
+            sectorKey: 'tavu-mirel',
+            activity: 'exploring',
+          }),
+        }),
+        env,
+        opts,
+      );
+      expect(postHb.status, `public POST heartbeat (${actorKind})`).toBe(403);
+    }
+
+    const delHb = await handlePresenceDo(
+      new Request(
+        `https://arcward.app/_/w/${ENCODED_CANONICAL_RING_KEY}/presence/heartbeat?authorId=${encodeURIComponent(serverMinted)}`,
+        {
+          method: 'DELETE',
+          headers: { Origin: 'https://arcward.app' },
+        },
+      ),
+      env,
+      opts,
+    );
+    expect(delHb.status).toBe(403);
+
+    for (const path of ['presence/ws', 'shard/0/0/ws']) {
+      for (const query of [
+        `authorId=${encodeURIComponent(serverMinted)}`,
+        `authorId=${encodeURIComponent(serverMinted)}&actorKind=agent`,
+      ]) {
+        const wsRes = await handlePresenceDo(
+          new Request(`https://arcward.app/_/w/${ENCODED_CANONICAL_RING_KEY}/${path}?${query}`, {
+            headers: { Upgrade: 'websocket', Origin: 'https://arcward.app' },
+          }),
+          env,
+          opts,
+        );
+        expect(wsRes.status, `public ${path}?${query}`).toBe(403);
+      }
+    }
+
+    expect(forwardedCalls).toBe(0);
+  });
 });
