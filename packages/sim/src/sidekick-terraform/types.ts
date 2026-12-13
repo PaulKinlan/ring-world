@@ -97,7 +97,7 @@ export interface SidekickTerraformSessionConfig {
 }
 
 /** Terraform / dig_down task narrowed from `SidekickTask`. */
-export type TerraformBehaviour = Extract<SidekickBehaviour, { kind: 'terraform' | 'dig_down' }>;
+type TerraformBehaviour = Extract<SidekickBehaviour, { kind: 'terraform' | 'dig_down' }>;
 
 export interface SidekickTerraformTask extends SidekickTask {
   readonly behaviour: TerraformBehaviour;
