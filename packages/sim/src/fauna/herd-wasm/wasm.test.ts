@@ -13,6 +13,7 @@ import { getEcologyGrid, stepEcologySim } from '../../ecology/state.ts';
 import { ECOLOGY_SIM_FLAG } from '../../ecology/types.ts';
 import {
   getFaunaHerdsBufferForTest,
+  getFaunaState,
   SIM_FAUNA_FLAG,
   setFaunaWeatherProvider,
   steerFaunaHerdsForTest,
@@ -22,6 +23,7 @@ import {
 } from '../state.ts';
 import { advanceHerdsInPlace, advanceHerdsInPlaceTs } from '../steering.ts';
 import { type ActiveHerdBuffer, FAUNA_MAX_ACTIVE_HERDS } from '../types.ts';
+import { getFaunaSteeringWasmKernel, setFaunaWasmDisabledForTest } from '../wasm/index.ts';
 import { HERD_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   decodeHerdWasmBase64,
@@ -123,6 +125,12 @@ describe('sim/fauna/herd-wasm WAT kernel', () => {
     expect(exportNames).toContain('advanceHerds');
     expect(exportNames).toContain('mapEcoCells');
     expect(exportNames).toContain('steerHerds');
+    expect(exportNames).toContain('steerAndAdvance');
+
+    const watCode = readFileSync(join(wasmDir, 'herd-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
+    expect(watCode).not.toMatch(/\brelaxed_/i);
+    expect(watCode).toContain('(memory (export "mem") 1 1)');
+    expect(watCode).not.toContain('memory.grow');
 
     const kernel = getFaunaHerdWasmKernel();
     expect(kernel).not.toBeNull();
@@ -386,5 +394,66 @@ describe('sim/fauna/herd-wasm WAT kernel', () => {
       `[sim-fauna-herd-wasm] stepFauna(great+ecology): wasm=${perTickWasmMs.toFixed(4)} ms/tick vs ts=${perTickTsMs.toFixed(4)} ms/tick (${speedup.toFixed(2)}x, factor=${mWasm.runnerFactor.toFixed(2)})`,
     );
     expect(perTickWasmMs).toBeLessThan(4.0);
+  });
+
+  it('maintains 0-ULP full-stepFauna parity when BOTH steering SIMD WASM and herd WASM fall back to pure TS', () => {
+    const spec = ringSpecFromName('fauna-full-fallback-parity', presets.small).spec;
+    const flags = [SIM_FAUNA_FLAG, ECOLOGY_SIM_FLAG];
+    const wWasm = makeRichWorld(spec, flags, { ts0: 128, s: 24, u: 15, h: 10 });
+    const wNoWasm = makeRichWorld(spec, flags, { ts0: 128, s: 24, u: 15, h: 10 });
+
+    for (let t = 0; t < 8; t++) {
+      wWasm.clock.timeS += 4;
+      wNoWasm.clock.timeS += 4;
+      stepEcologySim(wWasm);
+      stepEcologySim(wNoWasm);
+    }
+
+    expect(getFaunaSteeringWasmKernel()).not.toBeNull();
+    expect(getFaunaHerdWasmKernel()).not.toBeNull();
+
+    for (let k = 0; k < 24; k++) {
+      wWasm.tick++;
+      wWasm.clock.timeS += 1 / 60;
+      stepFauna(wWasm, 1 / 60);
+    }
+
+    setFaunaWasmDisabledForTest(true);
+    setFaunaHerdWasmDisabledForTest(true);
+    try {
+      expect(getFaunaSteeringWasmKernel()).toBeNull();
+      expect(getFaunaHerdWasmKernel()).toBeNull();
+      for (let k = 0; k < 24; k++) {
+        wNoWasm.tick++;
+        wNoWasm.clock.timeS += 1 / 60;
+        stepFauna(wNoWasm, 1 / 60);
+      }
+    } finally {
+      setFaunaWasmDisabledForTest(false);
+      setFaunaHerdWasmDisabledForTest(false);
+    }
+
+    const hWasm = getFaunaHerdsBufferForTest(wWasm);
+    const hNoWasm = getFaunaHerdsBufferForTest(wNoWasm);
+    const sWasm = getFaunaState(wWasm);
+    const sNoWasm = getFaunaState(wNoWasm);
+    expect(hWasm && hNoWasm && sWasm && sNoWasm).toBeTruthy();
+    if (hWasm && hNoWasm && sWasm && sNoWasm) {
+      expectHerdsBitExact(hWasm, hNoWasm);
+      expect(sWasm.creatures.count).toBeGreaterThan(0);
+      expect(sWasm.creatures.count).toBe(sNoWasm.creatures.count);
+      for (let i = 0; i < sWasm.creatures.count; i++) {
+        expect(f64Bits(sWasm.creatures.ts0, i)).toBe(f64Bits(sNoWasm.creatures.ts0, i));
+        expect(f32Bits(sWasm.creatures.s, i)).toBe(f32Bits(sNoWasm.creatures.s, i));
+        expect(f64Bits(sWasm.creatures.u, i)).toBe(f64Bits(sNoWasm.creatures.u, i));
+        expect(f32Bits(sWasm.creatures.h, i)).toBe(f32Bits(sNoWasm.creatures.h, i));
+        expect(f32Bits(sWasm.creatures.velS, i)).toBe(f32Bits(sNoWasm.creatures.velS, i));
+        expect(f32Bits(sWasm.creatures.velU, i)).toBe(f32Bits(sNoWasm.creatures.velU, i));
+        expect(f32Bits(sWasm.creatures.velH, i)).toBe(f32Bits(sNoWasm.creatures.velH, i));
+        expect(f32Bits(sWasm.creatures.yawRad, i)).toBe(f32Bits(sNoWasm.creatures.yawRad, i));
+        expect(f32Bits(sWasm.creatures.gaitPhase, i)).toBe(f32Bits(sNoWasm.creatures.gaitPhase, i));
+        expect(sWasm.creatures.behaviorId[i]).toBe(sNoWasm.creatures.behaviorId[i]);
+      }
+    }
   });
 });

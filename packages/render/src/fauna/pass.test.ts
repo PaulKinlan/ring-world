@@ -290,7 +290,11 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     await expect(failPass.init(failMock.device, debugRing())).rejects.toThrow(
       'simulated pipeline compile error',
     );
-    expect(failMock.destroyedBuffers).toEqual(['shadow uniforms', 'ambient sample params']);
+    expect(failMock.destroyedBuffers).toEqual([
+      'shadow uniforms',
+      'ambient sample params',
+      'fauna-skin-params',
+    ]);
     failPass.encode(makeCtx(failMock.rpEncoder));
     expect(failPass.stats.lastDrawCalls).toBe(0);
 
@@ -339,6 +343,7 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
       'fauna-params',
       'shadow uniforms',
       'ambient sample params',
+      'fauna-skin-params',
     ]);
   });
 

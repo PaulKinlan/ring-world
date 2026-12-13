@@ -201,6 +201,12 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'basalt-columns',
       'sea-stack-headlands',
     ]);
+    expect(filterWorldLabShowcaseCards('oceans-ice', 'kelp-forest').map((c) => c.id)).toEqual([
+      'sea-stack-headlands',
+    ]);
+    expect(filterWorldLabShowcaseCards('oceans-ice', 'reef-shoals').map((c) => c.id)).toEqual([
+      'emerald-coral-atolls',
+    ]);
     expect(filterWorldLabShowcaseCards('lush-wetlands', 'lagoon-shafts').map((c) => c.id)).toEqual([
       'turquoise-cenotes',
     ]);

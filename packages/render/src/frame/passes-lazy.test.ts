@@ -19,7 +19,12 @@ import {
   type LazyPassEntry,
   type PassModule,
 } from './passes.ts';
-import { discoverLazyPasses, loadEnabledPasses, PASS_METADATA } from './passes-lazy.ts';
+import {
+  discoverLazyPasses,
+  LazyEcology,
+  loadEnabledPasses,
+  PASS_METADATA,
+} from './passes-lazy.ts';
 import { Renderer } from './renderer.ts';
 
 const BARE_ROOT_RENDER_FLAGS = new Set<string>([
@@ -115,6 +120,42 @@ function makeStubPass(name: string, order: number, log?: string[]): RenderPass {
     },
   };
 }
+
+it('defers pins until first view, admits once, and silences mounted passes on glass or Minimal', async () => {
+  const target = new EventTarget();
+  vi.stubGlobal('addEventListener', target.addEventListener.bind(target));
+  vi.stubGlobal('removeEventListener', target.removeEventListener.bind(target));
+  const gate = new LazyEcology(new Set(['meadow-fireflies', '-sky-flocks']), true);
+  try {
+    const ring = { ...debugRing(4096), ends: 'caps' as const, bands: 6 };
+    const view = { ts0: 0, s: ring.circumferenceM / 12, u: 50, h: 10 };
+    const ctx = { ring, view, dtS: 1, timeS: 0 } as Parameters<typeof gate.frame>[0];
+    const slots = [{ id: 'meadow-fireflies' }, { id: 'sky-flocks' }];
+    const pass = { ...makeStubPass('meadow-fireflies', 380), setSerenityGain: vi.fn() };
+    expect(gate.flags.has(pass.name)).toBe(false);
+    expect(gate.frame(ctx, [], slots)).toBeNull();
+    await gate.setMode('serene');
+    expect(gate.frame(ctx, [], slots)).toEqual([slots[0]]);
+    expect(gate.flags.has(pass.name)).toBe(true);
+    expect(gate.frame(ctx, [], slots)).toBeNull();
+    expect(gate.allow(pass)).toBe(true);
+    expect(pass.setSerenityGain).toHaveBeenCalledWith(expect.any(Number), 0.75);
+    view.s = ring.circumferenceM / 4;
+    gate.frame(ctx, [], slots);
+    expect(gate.allow(pass)).toBe(false);
+    target.dispatchEvent(
+      new MessageEvent('message', { data: { __arcwardLifeDensity: 'minimal' } }),
+    );
+    view.s = ring.circumferenceM / 12;
+    gate.frame(ctx, [], slots);
+    expect(gate.allow(pass)).toBe(false);
+    expect(pass.setSerenityGain).toHaveBeenLastCalledWith(0, 0);
+    expect(gate.allow(makeStubPass('terrain', 200))).toBe(true);
+  } finally {
+    gate.destroy();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
   it('maintains strict 1:1 parity between PASS_METADATA, discoverLazyPasses(), and every on-disk src/*/pass.ts', () => {
