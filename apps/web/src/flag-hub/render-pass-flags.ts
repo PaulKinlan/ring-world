@@ -119,6 +119,7 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['shadows', 'render-shadows'],
   ['shelter-hearth', 'shelter-hearth'],
   ['shore-glow', 'shore-glow'],
+  ['sidekick', 'sidekick'],
   ['signal-cairns', 'signal-cairns'],
   ['signal-fires', 'signal-fires'],
   ['sky', 'render-sky'],
