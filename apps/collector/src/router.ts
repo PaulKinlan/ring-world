@@ -68,6 +68,11 @@ const PUBLIC_HTML_PAGES = new Map<string, string>([
   ['/changelog/', '/changelog/index.html'],
   ['/benchmarks', '/benchmarks/index.html'],
   ['/benchmarks/', '/benchmarks/index.html'],
+  // Privacy and terms (task launch-privacy-and-terms, #5899): page headers and CSP like every page.
+  ['/legal/privacy', '/legal/privacy/index.html'],
+  ['/legal/privacy/', '/legal/privacy/index.html'],
+  ['/legal/terms', '/legal/terms/index.html'],
+  ['/legal/terms/', '/legal/terms/index.html'],
 ]);
 const PUBLIC_STATIC_DATA = new Map<string, string>([
   ['/changelog.xml', 'application/rss+xml; charset=utf-8'],
@@ -496,7 +501,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (HASHED_VITE_ASSET_RE.test(pathname)) return handleHashedViteAsset(request, pathname, env);
   // Service Worker script always revalidates so deploys propagate immediately.
   if (pathname === SW_PATH) return handleServiceWorkerAsset(request, env);
-  // Public standalone pages (`/changelog`, `/benchmarks`) and feeds (`/changelog.xml`, `/changelog.json`, `/benchmarks/data.json`, #5630).
+  // Public standalone pages (`/changelog`, `/benchmarks`, `/legal/privacy`, `/legal/terms`) and feeds (`/changelog.xml`, `/changelog.json`, `/benchmarks/data.json`, #5630).
   const publicHtmlTarget = PUBLIC_HTML_PAGES.get(pathname);
   if (publicHtmlTarget) return handlePublicHtmlPage(request, publicHtmlTarget, env);
   const publicDataCt = PUBLIC_STATIC_DATA.get(pathname);
