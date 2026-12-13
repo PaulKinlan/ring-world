@@ -7,7 +7,11 @@ import { debugRing } from '../debug/ring.ts';
 import { PostPass } from '../post/pass.ts';
 import { ResolvePass } from '../resolve/pass.ts';
 import { HIFI_FLAG } from './hifi-hooks.ts';
-import type { HiZPyramidSnapshot, NextGenFrameContext } from './nextgen-hooks.ts';
+import {
+  type HiZPyramidSnapshot,
+  type NextGenFrameContext,
+  nextGenOptionsFromFlags,
+} from './nextgen-hooks.ts';
 import { Renderer } from './renderer.ts';
 import { SCENE_DEPTH_FORMAT } from './targets.ts';
 import { captureFrame, FakeView } from './testing.ts';
@@ -176,6 +180,103 @@ describe('Renderer opt-in NextGenFramePlumbing (WebGPU, #5376, #5374)', () => {
     await captureFrame(renderer);
     expect(ctxHiZSeen).toBeUndefined();
     expect(ctxReactiveSeen).toBeUndefined();
+
+    const validationErr = await device.popErrorScope();
+    expect(validationErr).toBeNull();
+    expect(gpuErrors).toEqual([]);
+  }, 60_000);
+
+  it('activates GroundCover 5-arg HiZ, TreeHiZ, and AtmoHifi froxelVolumetrics from nextGenOptionsFromFlags on WebGPU', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+
+    const gpuErrors: string[] = [];
+    const gcCalls: Array<{ hasView: boolean; w: number; h: number; mips: number; prev: boolean }> =
+      [];
+    let gcCullEnabled = false;
+    let treePrevViewProj: boolean | undefined;
+    let froxelActive = false;
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0, fovRad: 1.1 }, true);
+
+    const flags = new Set([HIFI_FLAG, 'hiz-cull', 'taau-reactive', 'froxel-volumetrics']);
+    const gcSpy: RenderPass & {
+      setHiZCullEnabled(v: boolean): void;
+      setHiZPyramid(
+        view: GPUTextureView | null,
+        w?: number,
+        h?: number,
+        mips?: number,
+        prev?: boolean,
+      ): void;
+    } = {
+      name: 'groundcover',
+      order: PASS_ORDER.groundcover,
+      async init() {},
+      setRing() {},
+      setHiZCullEnabled(v) {
+        gcCullEnabled = v;
+      },
+      setHiZPyramid(v, w = 0, h = 0, mips = 0, prev = false) {
+        gcCalls.push({ hasView: v !== null, w, h, mips, prev });
+      },
+      encode() {},
+      destroy() {},
+    };
+    const treeSpy: RenderPass & { setHiZPyramid(s: HiZPyramidSnapshot | null): void } = {
+      name: 'trees',
+      order: PASS_ORDER.trees,
+      async init() {},
+      setRing() {},
+      setHiZPyramid(s) {
+        if (s) treePrevViewProj = s.usePrevViewProj;
+      },
+      encode() {},
+      destroy() {},
+    };
+    const atmoSpy: RenderPass & { setVolumetricsEnabled(v: boolean): void } = {
+      name: 'atmosphere-hifi',
+      order: PASS_ORDER.prepare,
+      async init() {},
+      setRing() {},
+      setVolumetricsEnabled(v) {
+        froxelActive = v;
+      },
+      encode() {},
+      destroy() {},
+    };
+
+    const renderer = new Renderer({
+      size: { width: 256, height: 128 },
+      readable: true,
+      flags,
+      ...nextGenOptionsFromFlags(flags),
+      quality: 'high',
+      view,
+      input: null,
+      passes: [
+        { id: 'atmosphere-hifi', module: { default: () => atmoSpy } },
+        { id: 'prepass-quad-stub', module: { default: makeDepthQuadPrepass } },
+        { id: 'trees', module: { default: () => treeSpy } },
+        { id: 'groundcover', module: { default: () => gcSpy } },
+      ],
+      onFatal: (reason) => gpuErrors.push(reason),
+    });
+    cleanups.push(() => renderer.destroy());
+
+    await renderer.start();
+    const device = renderer.device;
+    expect(device).not.toBeNull();
+    if (!device) return;
+    device.pushErrorScope('validation');
+
+    renderer.setRing(debugRing());
+    await waitFor(() => renderer.stats.passes.includes('groundcover'));
+    await captureFrame(renderer);
+
+    expect(froxelActive).toBe(true);
+    expect(gcCullEnabled).toBe(true);
+    expect(treePrevViewProj).toBe(true);
+    expect(gcCalls.at(-1)).toEqual({ hasView: true, w: 128, h: 64, mips: 8, prev: true });
 
     const validationErr = await device.popErrorScope();
     expect(validationErr).toBeNull();
