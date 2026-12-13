@@ -11,7 +11,7 @@ import {
   withHeaders,
 } from './headers.ts';
 
-const prod = { ISOLATION_MODE: 'enforce', ENV: 'production' } as Env;
+const prod = { ISOLATION_MODE: 'enforce', ENV: 'prod' } as Env;
 const dev = { ISOLATION_MODE: 'enforce', ENV: 'dev' } as Env;
 
 function documentHeaders(env: Env, headers: Record<string, string> = {}): Headers {
@@ -157,7 +157,11 @@ describe('Trusted Types (report-only)', () => {
   });
 
   it('is left out when telemetry is off, since it would only add console noise', () => {
-    for (const optOut of [{ 'Sec-GPC': '1' }, { Cookie: 'arcward_telemetry=off' }]) {
+    const optOuts: Record<string, string>[] = [
+      { 'Sec-GPC': '1' },
+      { Cookie: 'arcward_telemetry=off' },
+    ];
+    for (const optOut of optOuts) {
       const h = documentHeaders(prod, optOut);
       expect(h.has('Content-Security-Policy-Report-Only')).toBe(false);
       expect(h.get('Content-Security-Policy')).toContain("default-src 'self'");

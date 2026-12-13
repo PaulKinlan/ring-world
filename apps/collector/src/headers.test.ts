@@ -9,8 +9,8 @@ import {
   isStaticSubresourcePath,
   PERMISSIONS_POLICY,
   securityHeaders,
-  TRUSTED_TYPES_REPORT_ONLY,
   staticAssetHeaders,
+  TRUSTED_TYPES_REPORT_ONLY,
   withHeaders,
 } from './headers.ts';
 import worker from './worker.ts';
