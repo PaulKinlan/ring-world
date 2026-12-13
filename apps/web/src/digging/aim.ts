@@ -20,21 +20,21 @@ import {
 import { type DiggingDensityChunkPayload, hasSdfSurfaceCrossing } from './render-bridge.ts';
 
 /** Minimum downward pitch (rad, ~-7 deg) required before downward slope/pit-rim assist engages. */
-export const DIG_SLOPE_ASSIST_MIN_DOWN_PITCH_RAD = -0.12;
+const DIG_SLOPE_ASSIST_MIN_DOWN_PITCH_RAD = -0.12;
 /** Maximum foreground distance (m) accepted by downward slope/pit-rim fallback probes. */
-export const DIG_SLOPE_ASSIST_MAX_DIST_M = 10;
+const DIG_SLOPE_ASSIST_MAX_DIST_M = 10;
 /** Steeper downward pitch deltas (rad) probed along the same yaw when gazing over a slope/pit rim. */
 const SLOPE_ASSIST_DELTAS_RAD: readonly number[] = [-0.14, -0.3, -0.48];
 const MAX_DOWN_PITCH_RAD = -1.48;
 const STRAIGHT_DOWN_PITCH_RAD = -Math.PI * 0.5 + 0.02;
 
-export interface DigAimViewLike {
+interface DigAimViewLike {
   readonly pos: DigRayHit['pos'];
   readonly yaw: number;
   readonly pitch: number;
 }
 
-export interface ResolvedDigAim {
+interface ResolvedDigAim {
   readonly hit: DigRayHit;
   /** True when a secondary probe (generator ceiling fallback or downward slope/pit assist) matched. */
   readonly usedAssist: boolean;
@@ -154,7 +154,7 @@ const colOriginScratch: [number, number] = [0, 0];
  * `ch` slice range `[minCh, maxCh]` crossed by the base terrain surface. Ensures sloped terrain
  * inside a cutout column never leaves an unsynced vertical chunk slice missing in `DiggingPass`.
  */
-export function surfaceChRangeForColumn(
+function surfaceChRangeForColumn(
   ctx: RingContext,
   cs: number,
   cu: number,
@@ -189,7 +189,7 @@ export function surfaceChRangeForColumn(
 }
 
 /** Collects missing vertical companion chunk keys for every surface-active `(cs, cu)` column. */
-export function collectCompanionColumnChunks(
+function collectCompanionColumnChunks(
   ctx: RingContext,
   columns: ReadonlyMap<string, { readonly cs: number; readonly cu: number }>,
   alreadySeen: ReadonlySet<string>,

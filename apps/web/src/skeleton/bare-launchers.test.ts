@@ -496,17 +496,20 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(stop).toHaveBeenCalledOnce();
 
     // Shift+Q on bare / opens HUD without carving immediately; explicit opt-out ignores Q.
+    const shiftSetPanelOpen = vi.fn();
+    const shiftDigAtView = vi.fn();
+    const shiftStop = vi.fn();
     const loadShift = vi.fn(async () => ({
       panelOpen: false,
-      setPanelOpen: vi.fn(),
-      digAtView: vi.fn(),
-      stop: vi.fn(),
-    })) as unknown as typeof loadDigging;
+      setPanelOpen: shiftSetPanelOpen,
+      digAtView: shiftDigAtView,
+      stop: shiftStop,
+    }));
     const shiftCtrl = attachBareRootLaunchers(app, {
       doc,
       win,
       activeFlagNames: new Set<string>(),
-      loaders: { loadDigging: loadShift },
+      loaders: { loadDigging: loadShift as unknown as typeof loadDigging },
     });
     const shiftQ = Object.assign(new Event('keydown', { cancelable: true }), {
       code: 'KeyQ',
@@ -519,11 +522,11 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
       keyCode: 81,
     });
     win.dispatchEvent(shiftQ);
-    await vi.waitFor(() => expect(loadShift).toHaveBeenCalledOnce());
-    const shiftInstance = await loadShift.mock.results[0]?.value;
-    expect(shiftInstance?.setPanelOpen).toHaveBeenCalledWith(true);
-    expect(shiftInstance?.digAtView).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(shiftSetPanelOpen).toHaveBeenCalledWith(true));
+    expect(loadShift).toHaveBeenCalledOnce();
+    expect(shiftDigAtView).not.toHaveBeenCalled();
     shiftCtrl.stop();
+    expect(shiftStop).toHaveBeenCalledOnce();
 
     const optOutLoad = vi.fn() as unknown as typeof loadDigging;
     const optOutCtrl = attachBareRootLaunchers(

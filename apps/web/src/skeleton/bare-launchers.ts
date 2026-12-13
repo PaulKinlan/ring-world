@@ -12,7 +12,6 @@ import type { CraftAudioBridgeHandle } from '../craft/audio.ts';
 import type { CraftController } from '../craft/controller.ts';
 import type { CraftModelsController } from '../craft/craft-models.ts';
 import type { DiggingController } from '../digging/boot.ts';
-import { shouldIgnoreDiggingHotkey } from '../digging/hotkey.ts';
 import type { FlightAutopilotController } from '../flight-autopilot/boot.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { WorldMarkingsController } from '../world-markings/boot.ts';
@@ -22,6 +21,7 @@ import {
   type BareLauncherId,
   type BareRenderPortToken,
   type BareSimPortToken,
+  shouldIgnoreDiggingHotkey,
 } from './bare-launcher-flags.ts';
 import { reportLazyImportError } from './stale-chunk.ts';
 

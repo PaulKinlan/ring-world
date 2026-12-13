@@ -41,6 +41,7 @@ import {
 import type { App, AppRingUpdate } from '../app.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { DIG_HOTKEY_CODE, shouldIgnoreDiggingHotkey } from '../skeleton/bare-launcher-flags.ts';
 import { buildToolBrushOpForHit, extractDirtyChunkSyncBatch, resolveDigAimHit } from './aim.ts';
 import {
   DIG_HOW_TO_HINT,
@@ -56,7 +57,6 @@ import {
   shouldCloseDiggingOnEscape,
   type WebDigStratum,
 } from './excavation-bridge.ts';
-import { DIG_HOTKEY_CODE, shouldIgnoreDiggingHotkey } from './hotkey.ts';
 import {
   createDiggingRenderSender,
   type DiggingDensityChunkPayload,

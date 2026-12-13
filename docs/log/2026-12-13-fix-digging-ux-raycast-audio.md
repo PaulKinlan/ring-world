@@ -36,10 +36,10 @@
   - Added pure `resolveDigAimHit` (`aim.ts`) shared by both `computeAimStatus()` (reticle) and `digAtView()`: uses exact `digRaycastView` first, falls back safely on high-altitude custom generators, and when actively looking downward (`pitch <= -0.12 rad`), probes gently steeper downward pitches along the same yaw within `10 m` (while keeping sky/horizon rays cleanly reporting `DIG_MISS_LABEL`).
   - Added `hasSdfSurfaceCrossing` in `render-bridge.ts` and `extractDirtyChunkSyncBatch` in `aim.ts`: skips 0-crossing all-solid/all-air ghost upserts, preserves stacked vertical `ch` (`origin.h`) in `collectActiveCutoutRects` for 3D `(s, u, h)` `TerrainPass` cutouts (`#5785` coordination), and syncs companion vertical surface slices for sloped cutout columns (pruning them on undo/clear).
 
-### 4. Direct `Q` / `Shift+Q` Access Without Menu Detour (`apps/web/src/digging/{hotkey.ts,boot.ts}`, `apps/web/src/skeleton/bare-launchers.ts`)
+### 4. Direct `Q` / `Shift+Q` Access Without Menu Detour (`apps/web/src/digging/boot.ts`, `apps/web/src/skeleton/{bare-launcher-flags.ts,bare-launchers.ts}`)
 - **Root cause:** `digging` is in `bare-root-lazy` (worker passes active on bare `/`, main-thread `digging/boot.ts` deferred until Tools -> Dig click), so pressing `Q` on bare `/` did nothing.
 - **Fix:**
-  - Extracted zero-heavy-import `shouldIgnoreDiggingHotkey` + `DIG_HOTKEY_CODE` into `apps/web/src/digging/hotkey.ts` (`48` LOC, imports only `../keyboard-guards.ts` -> `+0 B` cold-boot sim/worldgen impact, `bundle-diet.test.ts` & `MAX_DEFAULT_ON_FLAGS` untouched).
+  - Placed zero-heavy-import `shouldIgnoreDiggingHotkey` + `DIG_HOTKEY_CODE` in `apps/web/src/skeleton/bare-launcher-flags.ts` (`82 <= 600` LOC, already in `boot-shell` and reusing `../keyboard-guards.ts` -> `+0 B` cold-boot sim/worldgen overhead, `vite.config.test.ts`, `bundle-diet.test.ts` & `MAX_DEFAULT_ON_FLAGS` untouched).
   - Wired a lightweight `KeyQ` / `Shift+Q` listener in `bare-launchers.ts`: pressing `Q` directly on bare `/` lazy-loads digging, opens the compact HUD + aim reticle, and immediately carves at gaze; `Shift+Q` opens the HUD without carving; `Esc` cleanly closes the HUD; editable targets, modals, `.aw-clean`, modifiers, and explicit `-digging` / `no-digging` opt-outs are strictly respected.
 
 ### 5. `.aw-digging-hud` Right-Edge Viewport Clipping (`apps/web/src/digging/boot.ts`)
@@ -59,7 +59,7 @@
   - `packages/audio/src/excavation-bed/voices.ts`: `242 <= 600`
   - `apps/web/src/digging/boot.ts`: `1676 <= 1701`
   - `apps/web/src/digging/aim.ts`: `322 <= 600`
-  - `apps/web/src/digging/hotkey.ts`: `48 <= 600`
+  - `apps/web/src/skeleton/bare-launcher-flags.ts`: `82 <= 600`
   - `apps/web/src/digging/render-bridge.ts`: `610 <= 611`
   - `apps/web/src/skeleton/bare-launchers.ts`: `1427 <= 1428`
 

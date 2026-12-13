@@ -10,9 +10,9 @@ import {
 
 export const EXCAVATION_TWO_PI = Math.PI * 2;
 export const EXCAVATION_SILENT_EPS = 1e-5;
-export const VOICE_GRIT_ALPHA = 0.008;
-export const THUD_PITCH_DECAY = 0.99925;
-export const VOICE_MIN_DAMPING_K = 1.25;
+const VOICE_GRIT_ALPHA = 0.008;
+const THUD_PITCH_DECAY = 0.99925;
+const VOICE_MIN_DAMPING_K = 1.25;
 
 export interface BurstVoice {
   active: boolean;
