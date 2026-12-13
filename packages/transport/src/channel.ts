@@ -40,7 +40,7 @@ interface Pending {
 export interface ChannelOptions {
   /** Every message type this end may receive. Checked in development builds only. */
   types?: readonly string[];
-  /** Called for malformed or unknown messages (development) and handler errors. Default console.error. */
+  /** Called for malformed or unknown messages (development) and handler errors. Default silent no-op. */
   onError?(error: Error, data: unknown): void;
 }
 
@@ -76,7 +76,7 @@ export class Channel<In extends Msg, Out extends Msg> {
     const safeOpts = opts ?? {};
     this.#port = port;
     this.#types = safeOpts.types ? new Set(safeOpts.types) : undefined;
-    this.#onError = safeOpts.onError ?? ((e, d) => console.error('[transport]', e, d));
+    this.#onError = safeOpts.onError ?? (() => {});
     this.#unlisten = listen(port, this.#onMessage);
   }
 

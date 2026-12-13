@@ -67,12 +67,12 @@ describe('JobPool, serveJobs, and Channel lifecycle (#512)', () => {
     expect(pool.stats()).toMatchObject({ inFlight: 0, queued: 0, done: 0, cancelled: 3 });
   });
 
-  it('JobPool ignores null and non-object worker messages without throwing (DEV and prod)', () => {
+  it('JobPool, serveJobs, Channel, and SnapshotReader report malformed messages via onError without calling console.error (#5505)', () => {
     const port = makeFakePort();
-    const pool = new JobPool<{ id: number }, number>([port], { maxInFlightPerWorker: 1 });
+    const silentPool = new JobPool<{ id: number }, number>([port], { maxInFlightPerWorker: 1 });
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      // Exercise the production guard directly with import.meta.env.DEV disabled.
+      // Production guard: null/non-object messages are ignored silently.
       vi.stubEnv('DEV', false);
       expect(() => port.deliver(null)).not.toThrow();
       expect(() => port.deliver(undefined)).not.toThrow();
@@ -80,14 +80,130 @@ describe('JobPool, serveJobs, and Channel lifecycle (#512)', () => {
       expect(() => port.deliver(123)).not.toThrow();
       expect(errSpy).not.toHaveBeenCalled();
 
-      // Also verify the DEV diagnostic path still logs without throwing.
+      // DEV default (omitted onError): silent no-op, zero console.error calls.
       vi.stubEnv('DEV', true);
       expect(() => port.deliver(null)).not.toThrow();
-      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(() => port.deliver({ v: 1, type: 'mystery' })).not.toThrow();
+      expect(errSpy).not.toHaveBeenCalled();
+
+      // Custom JobPool onError receives protocol mismatch and unknown message types.
+      const poolPort = makeFakePort();
+      const poolErrors: Array<{ message: string; detail: unknown }> = [];
+      const reportedPool = new JobPool<{ id: number }, number>([poolPort], {
+        maxInFlightPerWorker: 1,
+        onError(error, detail) {
+          poolErrors.push({ message: error.message, detail });
+        },
+      });
+      poolPort.deliver({ v: 99, type: 'jobDone', job: 1, result: 1 });
+      poolPort.deliver({ v: 1, type: 'unexpected' });
+      expect(poolErrors).toHaveLength(2);
+      expect(poolErrors[0]?.message).toMatch(/without v: 1/);
+      expect(poolErrors[1]?.message).toMatch(/unknown message/);
+      reportedPool.close();
+
+      // Throwing JobPool onError is isolated.
+      const hostilePoolPort = makeFakePort();
+      const hostilePool = new JobPool<{ id: number }, number>([hostilePoolPort], {
+        maxInFlightPerWorker: 1,
+        onError() {
+          throw new Error('pool onError boom');
+        },
+      });
+      expect(() => hostilePoolPort.deliver(null)).not.toThrow();
+      hostilePool.close();
+
+      // serveJobs: silent default and custom onError on bad protocol version.
+      const workerPort = makeFakePort();
+      const serveErrors: Array<{ message: string; detail: unknown }> = [];
+      const stopReported = serveJobs<number, number>(
+        workerPort,
+        (n) => ({ result: n, transfer: [] }),
+        {
+          onError(error, detail) {
+            serveErrors.push({ message: error.message, detail });
+          },
+        },
+      );
+      workerPort.deliver({ v: 2, type: 'job', job: 1, payload: 1 });
+      expect(serveErrors).toHaveLength(1);
+      expect(serveErrors[0]?.message).toMatch(/serveJobs: message without v: 1/);
+      stopReported();
+
+      const silentWorkerPort = makeFakePort();
+      const stopSilent = serveJobs<number, number>(silentWorkerPort, (n) => ({
+        result: n,
+        transfer: [],
+      }));
+      silentWorkerPort.deliver({ v: 0, type: 'job', job: 1, payload: 1 });
+      stopSilent();
+
+      // Channel: silent default when onError is omitted; custom onError receives bad frames.
+      const silentChPort = makeFakePort();
+      const silentCh = new Channel<{ v: 1; type: 'ping' }, { v: 1; type: 'ping' }>(silentChPort);
+      silentChPort.deliver({ v: 2, type: 'ping' });
+      silentCh.close();
+
+      const chErrors: Error[] = [];
+      const chPort = makeFakePort();
+      const ch = new Channel<{ v: 1; type: 'ping' }, { v: 1; type: 'ping' }>(chPort, {
+        onError(error) {
+          chErrors.push(error);
+        },
+      });
+      chPort.deliver({ v: 2, type: 'ping' });
+      expect(chErrors).toHaveLength(1);
+      expect(chErrors[0]?.message).toMatch(/without v: 1/);
+      ch.close();
+
+      // SnapshotReader: silent default; custom onError fires on bad version or wrong byte length.
+      const silentReader = new SnapshotReader(null, { name: 'view', bytes: 64 });
+      expect(
+        silentReader.receive({
+          v: 2 as 1,
+          type: 'snapshot',
+          name: 'view',
+          buffer: new ArrayBuffer(64),
+        }),
+      ).toBe(false);
+      expect(
+        silentReader.receive({ v: 1, type: 'snapshot', name: 'view', buffer: new ArrayBuffer(16) }),
+      ).toBe(false);
+
+      const snapErrors: Error[] = [];
+      const reportedReader = new SnapshotReader(null, {
+        name: 'view',
+        bytes: 64,
+        onError(error) {
+          snapErrors.push(error);
+        },
+      });
+      expect(
+        reportedReader.receive({
+          v: 2 as 1,
+          type: 'snapshot',
+          name: 'view',
+          buffer: new ArrayBuffer(64),
+        }),
+      ).toBe(false);
+      expect(
+        reportedReader.receive({
+          v: 1,
+          type: 'snapshot',
+          name: 'view',
+          buffer: new ArrayBuffer(16),
+        }),
+      ).toBe(false);
+      expect(snapErrors.map((e) => e.message)).toEqual([
+        'snapshot copy without v: 1',
+        'snapshot copy of the wrong size',
+      ]);
+
+      expect(errSpy).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
       errSpy.mockRestore();
-      pool.close();
+      silentPool.close();
     }
   });
 
