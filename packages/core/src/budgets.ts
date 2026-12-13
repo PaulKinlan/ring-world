@@ -130,11 +130,12 @@ export interface CylinderGpuBudgetsMs {
   effectsFrom: 'headroom' | keyof GpuPassBudgetsMs;
 }
 
-export const CYLINDER_GPU_BUDGETS_MS: Readonly<Record<QualityLevel, Readonly<CylinderGpuBudgetsMs>>> =
-  {
-    laptop: { endCapSky: 0.15, windowStrips: 0.1, effects: 0.2, effectsFrom: 'headroom' },
-    hero: { endCapSky: 0.2, windowStrips: 0.15, effects: 0.4, effectsFrom: 'clouds' },
-  };
+export const CYLINDER_GPU_BUDGETS_MS: Readonly<
+  Record<QualityLevel, Readonly<CylinderGpuBudgetsMs>>
+> = {
+  laptop: { endCapSky: 0.15, windowStrips: 0.1, effects: 0.2, effectsFrom: 'headroom' },
+  hero: { endCapSky: 0.2, windowStrips: 0.15, effects: 0.4, effectsFrom: 'clouds' },
+};
 
 /**
  * The per-pass GPU budgets of a closed cylinder's frame on one tier: the ring frame's groups, with

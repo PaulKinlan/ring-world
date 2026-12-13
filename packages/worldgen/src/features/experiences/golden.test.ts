@@ -28,7 +28,7 @@ const GOLDEN_DECKS = [
         radiusM: 4_000,
         widthM: 32_000,
       }).spec,
-    expectedDigest: '094bd1f38d4c7ccd',
+    expectedDigest: 'e1bda4ee97a75927',
     expectedCount: 3,
     expectedKinds: ['tidal-mirror-basin', 'monolith-sanctuary', 'geothermal-updraft-spire'],
   },

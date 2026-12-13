@@ -246,7 +246,9 @@ export function ringSpecFromSeed(
   if (ownBands !== undefined) corrected.bands = bands;
   // A closed cylinder without a generator override gets the cylinder generator its strips need, so
   // a shared `?ends=caps&bands=6` link builds the same kind of world the presets do.
-  let generator: WorldGeneratorId = isCylinder ? cylinderGeneratorFor(bands) : DEFAULT_WORLD_GENERATOR;
+  let generator: WorldGeneratorId = isCylinder
+    ? cylinderGeneratorFor(bands)
+    : DEFAULT_WORLD_GENERATOR;
   if (ownGenerator !== undefined) {
     const trimmed = typeof ownGenerator === 'string' ? ownGenerator.trim().toLowerCase() : '';
     generator =
