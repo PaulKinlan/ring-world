@@ -26,11 +26,19 @@ function run(cmd: string, args: string[], cwd: string, env: Record<string, strin
   return r.status === 0;
 }
 
+const RECORD_TEST = 'the current generator reproduces its fixture';
+
+/** Records the fixture for the GEN_VERSION in ids.ts (a fresh process, so it reads the file). */
 function record(env: Record<string, string>): boolean {
-  return run('pnpm', ['exec', 'vitest', 'run', 'src/golden.test.ts'], TOOL_DIR, {
+  return run('pnpm', ['exec', 'vitest', 'run', 'src/golden.test.ts', '-t', RECORD_TEST], TOOL_DIR, {
     GOLDEN_UPDATE: '1',
     ...env,
   });
+}
+
+/** The whole golden test, as `pnpm check` runs it. */
+function verify(): boolean {
+  return run('pnpm', ['exec', 'vitest', 'run', 'src/golden.test.ts'], TOOL_DIR);
 }
 
 function format(paths: string[]): void {
@@ -77,10 +85,12 @@ switch (cmd) {
     writeFileSync(IDS, withGenVersion(ids, next));
     if (!record({ GOLDEN_RELEASE: '1' })) {
       writeFileSync(IDS, ids);
+      rmSync(fixturePath(next), { force: true });
       fail('recording failed; GEN_VERSION restored');
     }
     if (current.endsWith('-dev')) rmSync(fixturePath(current), { force: true });
     format([fixturePath(next)]);
+    if (!verify()) fail(`the golden test does not pass on the frozen links-${next}.json`);
     process.stdout.write(`\n${releaseChecklist(current, next, dryRun).join('\n')}\n`);
     break;
   }
