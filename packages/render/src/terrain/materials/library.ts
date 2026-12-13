@@ -274,7 +274,7 @@ function createSurfaceSampler(device: GPUDevice, quality: Quality): GPUSampler {
     magFilter: 'linear',
     minFilter: 'linear',
     mipmapFilter: 'linear',
-    maxAnisotropy: 4,
+    maxAnisotropy: quality === 'high' ? 8 : 4,
   });
 }
 

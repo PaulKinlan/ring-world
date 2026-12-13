@@ -1,46 +1,38 @@
-# 2026-12-13 — Perf: Apple Metal 3 `gpu.prepass` & `gpu.terrain` Hill-Climb (#5834)
+# 2026-12-13 — Perf: Apple Metal 3 `gpu.prepass` & `gpu.terrain` hill-climb (#5834)
 
-**Owner:** `[antigravity gemini-4-neon-high]`
-**Issue:** #5834
-**Pull Request:** #5835
+**Owner:** `[antigravity opus-5.5-high]` (started as `[antigravity gemini-4-neon-high]`)
+**Issue:** #5834 · **Pull request:** #5835
 
 ## Scope
 
-Strictly scoped to `packages/render/src/terrain/**` (excluding WASM modules owned by #5830), `packages/render/src/prepass/**`, and this work log.
+`packages/render/src/terrain/**` (excluding the WASM modules owned by #5830), `packages/render/src/prepass/**`, and this log.
 
-## Summary of Changes (Batch 5 — Staged for Final Metal 3 `ABBAABBA` + Visual Golden Gate)
+## What this pull request now contains (Batch 6, zero-visual-change set)
 
-1. **Post-Transform Vertex Cache Blocking (`packages/render/src/terrain/mesh.ts`):**
-   - Reordered both fine (`65x65`) and coarse (`33x33`) terrain grid surface triangles into 8-quad-wide vertical strips (9 vertices per strip row). On a modelled 32-entry FIFO post-transform cache this cuts misses from `~1.01` to `< 0.60` per triangle (`mesh.test.ts`). The triangles and their winding are unchanged, only their order, so the rendered image is unaffected. `WaterPass` reuses the same builders and gets the same ordering.
-   - Lowered `COARSE_MESH_MIN_LEVEL_HIGH` from `4` to `3` (`512 m` edge tiles at `>= ~1 km` distance switch from `8,704` to `2,304` triangles/tile in both `prepass` and `terrain`, with zero extra pipeline buckets).
+Only changes that leave every rendered pixel the same are kept; everything else from Batches 1–5 is reverted (see the experiment table).
 
-2. **Lean TBDR Prepass Entry Points & Extracted `prepass.wgsl` (`packages/render/src/terrain/prepass.wgsl`, `pass.ts`, `spec-constants.ts`):**
-   - Extracted terrain prepass WGSL into `packages/render/src/terrain/prepass.wgsl` (`352` LOC, reducing `pass.ts` from `3,863` to `3,515` LOC).
-   - Added lean common-case prepass entry points (`vsPrepassLean`/`fsPrepassLean` and `vsPrepassFarLean`/`fsPrepassFarLean`) used whenever `!hasCutout && !hasDigCutout && !rimFace`, shrinking TBDR Parameter Buffer vertex outputs from `92 B -> 52 B` (near) and `44 B -> 20 B` (far) while preserving full `vsPrepass`/`fsPrepass` and `vsPrepassFar`/`fsPrepassFar` paths for Option B window cutouts, 3D digging cutouts (#5785), and rim edges.
-   - Pre-scaled previous-frame screen UV clip coordinates (`prevUvClip: vec3<f32>`) and moved octahedral cylinder-up encoding (`cylOct`) to the vertex stage on far prepass tiles.
-   - Removed redundant parent `slopeTex` morph tap in `!surfacesOn` prepass (half-res GTAO and `< 45 m` contact-shadow bias do not require morph-blended parent slopes).
+1. **Cache-friendly index order (`mesh.ts`).** Fine (`65x65`) and coarse (`33x33`) tile surface triangles are emitted in 8-quad-wide vertical strips (9 vertices per strip row) instead of full 64-quad rows. The triangles, winding and skirts are unchanged; only their order differs, and every consumer draws the full index range. On a modelled 32-entry FIFO post-transform cache, misses drop from about 1.01 to under 0.60 per triangle (`mesh.test.ts`). `WaterPass` reuses the same builders and gets the same ordering.
+2. **Lean prepass entry points (`prepass.wgsl`, `pass.ts`, `spec-constants.ts`).** The terrain prepass WGSL moved verbatim out of `pass.ts` into `prepass.wgsl` (`pass.ts` 3,863 -> 3,647 LOC). New `vsPrepassLean`/`fsPrepassLean` and `vsPrepassFarLean`/`fsPrepassFarLean` run whenever the frame has no Option B window cutout, no digging cutout and no rim-edge tile in that band. They drop the varyings only those features read, cutting per-vertex output from 92 B to 60 B (near) and from 44 B to 20 B (far). Their fragment output matches `fsPrepass` (`TER_SURFACES_ACTIVE = 0`, including the parent-slope morph) and `fsPrepassFar`. The one difference is that motion uses a pre-scaled previous clip position, which is algebraically the same value. The full entry points still serve cutout, dig (#5785) and rim frames. Rim-edge presence is now a key bit (`256` near, `16` far), so lean and full pipelines never share a cache entry.
 
-3. **Terrain Surface & Bucket Optimizations (`terrain-material.wgsl`, `surface-helpers.wgsl`, `terrain.wgsl`, `materials/library.ts`, `pass.ts`, `spec-constants.ts`):**
-   - **`tapB` height-blend early-skip (`TER_MAX_2_LAYERS`):** Since `tapB.height <= 1.0` bounds `scB <= bB * 2.0`, whenever `bB * 2.0 <= scA - c` the height blend forces `rawWB == 0.0` for every possible `tapB` sample, leaving only the residual `wB = bB / bSum * (1 - detailVis)`. When that residual is also `<= 0.03`, `tapB` is replaced by the layer means (its expected value, identical to the existing `vB <= 0.025` empty tap) and its texture fetches are skipped. Not bit-exact: the error is bounded by a `<= 3%` blend weight, and it goes to zero inside the fine band where `detailVis = 1`.
-   - **Secondary layer macro skip + tighter macro blend:** `tapA` retains full fine + HR + rotated macro anti-tiling, while `tapB` retains fine + HR without a redundant 3rd rotated macro normal fetch; `macroBlend` ramps over `18..54 m` (was `8..42 m`) and `macroFade` tapers over `60..220 m` (was `80..360 m`).
-   - **Direct `>= 228 m` promotion to `fsSurfacesFar`:** Aligned `SURFACES_FAR_MIN_RADIUS_M = 228` with `PREPASS_NEAR_RADIUS_M`, routing all `>= 228 m` tiles straight to zero-surface-texture `fsSurfacesFar` while keeping `BUCKET_COUNT = 8` for `terrain-clipmap` compatibility (0 runtime `MID` draws).
-   - **Dry-bucket 1-tap `materialTex` (`TER_HAS_MAT_FOOTPRINT` gated on `hasWater`), planar snow sampling, `maxAnisotropy: 4`, `TER_HAS_SEASON`, `TER_HAS_WATER` wet-shore guard, `TER_HAS_RIM_FACE` vertex/prepass gating, C1 Hermite `surfaceNoiseGradH`/`ValH` + `surfaceHash4H`, `d < 4800 m` far crag gradient fade, and `enabledMix < 0.999` redundant-normalize skip.**
+## Interleaved Apple Metal 3 measurements
 
-## Interleaved Apple Metal 3 Experiments (`apple · metal-3`, `isSoftwareAdapter: false`, unquantized timestamps, `2429x1518`)
+All runs: `apple · metal-3`, `isSoftwareAdapter: false`, `--enable-dawn-features=disable_timestamp_query_quantization`, MacBook Retina scenes at `2429x1518` high, `ABBAABBA` with 3 s per run and a discarded warm-up per side. "Normalised" divides by `gpu.resolve` (gate) or `gpu.post` (about 0.30 ms and steady across runs) to factor out Apple GPU clock changes between browser launches.
 
-### Interim / Rejected Experiments (Baseline `75f89b02b`)
+| Batch | Contents | Baseline | Result | Decision |
+| --- | --- | --- | --- | --- |
+| 1 (`adc2ce18a`) | 3 extra far buckets (`BUCKET_COUNT = 11`), `TER_HAS_SEASON`, prepass varying trims, faster hash | `75f89b02b` | Raw -4.7..-19.1%, but normalised only -1.3..-2.1% with overlapping IQRs; prepass +0.3..+7.4% from the extra pipelines | Reverted |
+| 2 | Batch 1 + `COARSE_MESH_MIN_LEVEL_HIGH = 3`, `maxAnisotropy 4`, cubic noise | `75f89b02b` | +2.3..+3.4% normalised on `into-the-ground` and `great-bare` | Reverted |
+| 4 | `BUCKET_COUNT = 8`, lean prepass, 228 m `fsSurfacesFar` promotion, secondary-layer macro skip, dry 1-tap material, planar snow | `75f89b02b` | Raw `great-bare` terrain -13.8%, prepass -13.6%, but clock swings (`gpu.resolve` 0.865..1.469 ms) left IQRs overlapping | Superseded |
+| 5 (`29534dd85`) | Batch 4 + strip index order + `COARSE_MESH_MIN_LEVEL_HIGH = 3` + `tapB` early skip | `a9faa70f0` | `coastal` terrain 2.503 -> 2.591 ms (+3.5%, +4.5% normalised: regression); `great-bare` terrain +0.5%, prepass -2.3% (neutral); `into-the-ground` terrain -5.8%, prepass -2.6% (neutral, IQRs overlap) | Reverted except strip order + lean prepass |
+| 6 (this PR) | Strip index order + lean prepass only | latest `main` | Pending (see below) | — |
 
-| Experiment | Summary | Result on `apple · metal-3` (`ABBAABBA`, `2429x1518`) | Decision |
-| --- | --- | --- | --- |
-| **Batch 1 (`adc2ce18a`)** | `BUCKET_COUNT = 11` (3 extra distant/horizon far buckets) + `TER_HAS_SEASON` + `prevUvClip`/`cylOct` + `surfaceHash4H` | Raw `-4.7%..-19.1%`, but DVFS-normalized (`metric / gpu.resolve`) only `-1.3%..-2.1%` (`revert-neutral`, overlapping IQRs) and `+0.3%..+7.4%` on `prepass` due to extra bucket splits | **Reverted** `BUCKET_COUNT = 11` extra buckets |
-| **Batch 2 (uncommitted)** | Batch 1 (`BUCKET_COUNT = 11`) + `COARSE_MESH_MIN_LEVEL_HIGH = 3` + `maxAnisotropy: 4` + C1 Hermite | Regressed (`+2.3%..+3.4%` DVFS-normalized on `into-the-ground` and `great-bare`) with `BUCKET_COUNT = 11` pipeline fragmentation | **Reverted** `BUCKET_COUNT = 11` |
-| **Batch 4 (uncommitted)** | Reverted `BUCKET_COUNT = 8`, added lean prepass entry points (`vsPrepassLean`/`vsPrepassFarLean`), `SURFACES_FAR_MIN_RADIUS_M = 228`, `tapB` macro skip, dry `TER_HAS_MAT_FOOTPRINT = 0`, planar snow | Raw `great-bare`: `prepass 1.042 -> 0.901 ms (-13.6%)`, `terrain 2.304 -> 1.987 ms (-13.8%)`, `frame 6.819 -> 5.845 ms (-14.3%)`; `coastal`: `prepass 0.955 -> 0.903 ms (-5.5%)`, `terrain 3.462 -> 3.370 ms (-2.6%)`; `into-the-ground`: `terrain 3.123 -> 3.079 ms (-1.4%)`. Clock-matched `A8/B7` (`res ~0.87 ms`) showed `-7.3%` `great-bare` `terrain`, but P-state swings across cold browser launches (`res 0.865..1.469 ms`) overlapped IQRs | **Superseded** by Batch 5 (adds PTVC 8-wide strip blocking + exact `tapB` height-blend early-skip + isolated `COARSE_MESH_MIN_LEVEL_HIGH = 3`) |
+Note that latest `main` already measures prepass at 0.68–0.82 ms on these scenes (0.84–1.10 ms against `75f89b02b`), so much of the headroom #5834 targeted was taken by work that landed the same day.
 
-### Final Batch 5 Metal 3 `ABBAABBA` & Visual Golden Parity
+### Batch 6 result
 
-Pending final `[chromium-slot]` run once `main-red` clears (will populate exact `ABBAABBA` medians, IQRs, DVFS-normalized deltas, and `1920x1080` golden pixel diffs on `ref-from-the-ridge`, `ref-into-the-ground`, and `ref-high-day`).
+Pending the next `[chromium-slot]` turn.
 
 ## Verification
 
-- Off-GPU strict check (Batch 5): pending below.
-- Real Metal 3 Chromium browser tests & `1920x1080` visual golden parity: pending next `[chromium-slot]` window.
+- Node: `pipeline-constants.test.ts` (#5074 stage reachability), `src/terrain/`, `src/prepass/`, `src/terrain-clipmap/`, `src/water/`: 24 files, 191 tests pass.
+- Off-GPU strict check and the Metal 3 browser suite: recorded on the pull request.

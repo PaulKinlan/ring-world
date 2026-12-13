@@ -112,7 +112,6 @@ import {
 import {
   buildM1SpecConstants,
   buildM1VertSpecConstants,
-  buildPrepassFarLeanSpecConstants,
   buildPrepassFarSpecConstants,
   buildPrepassFarVertSpecConstants,
   buildPrepassLeanSpecConstants,
@@ -166,9 +165,9 @@ const DIG_CUTOUT_OUTER_INSET_M = 0.55;
 const DIG_CUTOUT_BOUNDS_INSET_M = 0.05;
 /** Tolerance (m) for recognizing two edited chunks that share an interior seam (0 inset across shared seams). */
 const DIG_CUTOUT_SEAM_EPS_M = 0.05;
-/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632, #4722, #5834). */
+/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632, #4722). */
 const COARSE_MESH_MIN_LEVEL_LOW = 3;
-const COARSE_MESH_MIN_LEVEL_HIGH = 3;
+const COARSE_MESH_MIN_LEVEL_HIGH = 4;
 /**
  * 3D distance threshold (m) beyond which fine surface textures (<=160 m), triplanar cliff
  * sampling (<=160 m), and close patch noise (<=145 m) fade strictly to 0 (#4722).
@@ -183,17 +182,16 @@ const SURFACES_FINE_MAX_RADIUS_SQ = SURFACES_FINE_MAX_RADIUS_M * SURFACES_FINE_M
 const PREPASS_NEAR_RADIUS_M = 228;
 const PREPASS_NEAR_RADIUS_SQ = PREPASS_NEAR_RADIUS_M * PREPASS_NEAR_RADIUS_M;
 /**
- * 3D distance threshold (m) beyond which fine (<=160 m), triplanar (<=160 m), macro (<=220 m),
- * and GTAO (<=220 m) have all faded to 0 (#4722, #5834). Aligns with `PREPASS_NEAR_RADIUS_M` so
- * all tiles >= 228 m route straight to zero-surface-texture `fsSurfacesFar`.
+ * 3D distance threshold (m) beyond which fine (<=160 m), triplanar (<=160 m), macro (<=360 m),
+ * CSM cascades (~360 m), and GTAO (<=220 m) have all faded to 0 (#4722).
  */
-const SURFACES_FAR_MIN_RADIUS_M = 228;
+const SURFACES_FAR_MIN_RADIUS_M = 374;
 const SURFACES_FAR_MIN_RADIUS_SQ = SURFACES_FAR_MIN_RADIUS_M * SURFACES_FAR_MIN_RADIUS_M;
 /** Aggregated bucket snow flag (either snow/ice texel or maxH above snowLine - 90 m). */
 const TILE_BAND_FLAG_SNOW = 1 << 6;
 /** Aggregated bucket rim-edge flag (tile touches +/-widthM/2 rim skirt). */
 const TILE_BAND_FLAG_RIM_EDGE = 1 << 7;
-/** Draw partition buckets ordered contiguous by Prepass band (< 228 vs >= 228) and Color band + slope. */
+/** Draw partition buckets ordered contiguous by Prepass band (< 226 vs >= 226) and Color band + slope. */
 const BUCKET_COUNT = 8;
 const BUCKET_PRE_NEAR_FLAT = 0;
 const BUCKET_PRE_NEAR_STEEP = 1;
@@ -376,7 +374,7 @@ const TERRAIN_NORMAL_M1_ROTATED = [
   '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
   '  let cosTheta = in.cylAndMorph.x;',
   '  let sinTheta = in.cylAndMorph.y;',
-  '  if (TER_HAS_SEASON && shoreWater <= 0.5 && (frame.season.z > 0.0 || frame.season.w > 0.0 || frame.seasonExtra.w < 0.0)) {',
+  '  if (shoreWater <= 0.5 && (frame.season.z > 0.0 || frame.season.w > 0.0 || frame.seasonExtra.w < 0.0)) {',
   '    let m1MatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
   '    let m1Slope = clamp(1.0 - clamp(localN.z, 0.0, 1.0), 0.0, 1.0);',
   '    if (m1MatId == 2u && frame.season.w > 0.0) {',
@@ -773,8 +771,8 @@ export class TerrainPass implements RenderPass {
   #pipelineLayout: GPUPipelineLayout | null = null;
   #vertexState: GPUVertexState | null = null;
   #prepassVertexState: GPUVertexState | null = null;
-  #prepassLeanVertexState: GPUVertexState | null = null;
   #prepassFarVertexState: GPUVertexState | null = null;
+  #prepassLeanVertexState: GPUVertexState | null = null;
   #prepassFarLeanVertexState: GPUVertexState | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
@@ -1402,8 +1400,8 @@ export class TerrainPass implements RenderPass {
           ],
         };
         const preVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepass' };
-        const preLeanVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassLean' };
         const preFarVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassFar' };
+        const preLeanVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassLean' };
         const preFarLeanVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassFarLean' };
         const pipes = await Promise.all([
           device.createRenderPipelineAsync({
@@ -1503,7 +1501,7 @@ export class TerrainPass implements RenderPass {
             depthStencil: TERRAIN_DEPTH_GREATER,
           }),
         ]);
-        return { mod, vState, preVState, preLeanVState, preFarVState, preFarLeanVState, pipes };
+        return { mod, vState, preVState, preFarVState, preLeanVState, preFarLeanVState, pipes };
       };
 
       const rimInitPromise = this.#rimEdge.init(device);
@@ -1527,8 +1525,8 @@ export class TerrainPass implements RenderPass {
         mod: module,
         vState: vertexState,
         preVState: prepassVertexState,
-        preLeanVState: prepassLeanVertexState,
         preFarVState: prepassFarVertexState,
+        preLeanVState: prepassLeanVertexState,
         preFarLeanVState: prepassFarLeanVertexState,
         pipes: [
           pipeline,
@@ -1546,8 +1544,8 @@ export class TerrainPass implements RenderPass {
       this.#pipelineLayout = pipelineLayout;
       this.#vertexState = vertexState;
       this.#prepassVertexState = prepassVertexState;
-      this.#prepassLeanVertexState = prepassLeanVertexState;
       this.#prepassFarVertexState = prepassFarVertexState;
+      this.#prepassLeanVertexState = prepassLeanVertexState;
       this.#prepassFarLeanVertexState = prepassFarLeanVertexState;
       this.#pipeline = pipeline;
       this.#pipelineEqual = pipelineEqual;
@@ -1629,12 +1627,14 @@ export class TerrainPass implements RenderPass {
         (this.#bucketMetaFlags[BUCKET_RING_NEAR_STEEP] ?? 0);
       const preWater = (preFlags & TILE_LAYER_FLAG_WATER) !== 0;
       const preVertSup = this.#suppressFlatWaterBeforeM > 0 && preWater;
-      const preRim = (preFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0;
       // Prepass normals serve only half-res 1.5-4 m GTAO and < 45 m contact-shadow bias (SSR skips
       // terrain via flagByte <= 2/255, and TerrainPass.fs computes its own full-res surface normals).
       // Keeping TER_SURFACES_ACTIVE=0 in prepass skips materialTex, 2-3x surfaceNormalTex fetches,
       // and dpdx/dpdy(detailCoord) in fsPrepass (-0.35..-0.46 ms on Retina, #4722).
-      const preUseLean = !hasCutout && !hasDigCutout && !preRim;
+      // Without window/dig cutouts or rim-edge tiles the lean entry points drop the varyings those
+      // features need (92 -> 60 B/vertex near, 44 -> 20 B/vertex far) with identical output (#5834).
+      const preRim = (preFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0;
+      const preLean = !hasCutout && !hasDigCutout && !preRim;
       const prepassKey =
         (hasCutout ? 2 : 0) |
         (preWater ? 32 : 0) |
@@ -1646,12 +1646,12 @@ export class TerrainPass implements RenderPass {
         this.#specPrepassPending,
         prepassKey,
         prepassPipeline,
-        preUseLean ? 'terrain.prepass.lean' : 'terrain.prepass',
-        preUseLean ? 'fsPrepassLean' : 'fsPrepass',
+        preLean ? 'terrain.prepass.lean' : 'terrain.prepass',
+        preLean ? 'fsPrepassLean' : 'fsPrepass',
         TERRAIN_PREPASS_TARGETS,
-        preUseLean ? this.#prepassLeanVertexState : this.#prepassVertexState,
+        preLean ? this.#prepassLeanVertexState : this.#prepassVertexState,
         TERRAIN_DEPTH_GREATER,
-        preUseLean ? buildPrepassLeanSpecConstants : buildPrepassSpecConstants,
+        preLean ? buildPrepassLeanSpecConstants : buildPrepassSpecConstants,
         buildPrepassVertSpecConstants,
       );
       const hasFarPre =
@@ -1670,7 +1670,7 @@ export class TerrainPass implements RenderPass {
       const preFarWater = (preFarFlags & TILE_LAYER_FLAG_WATER) !== 0;
       const preFarVertSup = this.#suppressFlatWaterBeforeM > 0 && preFarWater;
       const preFarRim = (preFarFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0;
-      const preFarUseLean = !hasCutout && !hasDigCutout && !preFarRim;
+      const preFarLean = !hasCutout && !hasDigCutout && !preFarRim;
       const prepassFarKey =
         (hasCutout ? 1 : 0) |
         (preFarWater ? 2 : 0) |
@@ -1683,12 +1683,12 @@ export class TerrainPass implements RenderPass {
             this.#specPrepassFarPending,
             prepassFarKey,
             farFallback,
-            preFarUseLean ? 'terrain.prepass.far.lean' : 'terrain.prepass.far',
-            preFarUseLean ? 'fsPrepassFarLean' : 'fsPrepassFar',
+            preFarLean ? 'terrain.prepass.far.lean' : 'terrain.prepass.far',
+            preFarLean ? 'fsPrepassFarLean' : 'fsPrepassFar',
             TERRAIN_PREPASS_TARGETS,
-            preFarUseLean ? this.#prepassFarLeanVertexState : this.#prepassFarVertexState,
+            preFarLean ? this.#prepassFarLeanVertexState : this.#prepassFarVertexState,
             TERRAIN_DEPTH_GREATER,
-            preFarUseLean ? buildPrepassFarLeanSpecConstants : buildPrepassFarSpecConstants,
+            preFarLean ? buildPrepassLeanSpecConstants : buildPrepassFarSpecConstants,
             buildPrepassFarVertSpecConstants,
           )
         : farFallback;
@@ -1749,8 +1749,6 @@ export class TerrainPass implements RenderPass {
     const prov = this.#surfaces?.province;
     const hasStrata = prov ? prov.strataStepM > 0 && prov.strataStrength > 0 : true;
     const hasCanopy = prov ? (prov.canopyStrength ?? 0) > 0.001 : true;
-    const hasSeason =
-      this.#seasonLook.snow > 0 || this.#seasonLook.dry > 0 || this.#seasonLook.snowLineShiftM < 0;
     // Lean 2-slot sampler across terrain color buckets halves VGPR pressure on Apple Metal 3 (#4722).
     const max2 = true;
 
@@ -1808,109 +1806,256 @@ export class TerrainPass implements RenderPass {
       const max2Bit = max2 ? 512 : 0;
       const cutoutSurfBit = hasCutout ? 1024 : 0;
       const digCutoutSurfBit = hasDigCutout ? 8192 : 0;
-      const seasonSurfBit = hasSeason ? 65536 : 0;
       const farStrataBit = hasStrata ? 2 : 0;
       const farCutoutBit = hasCutout ? 32 : 0;
       const farDigCutoutBit = hasDigCutout ? 256 : 0;
-      const farSeasonBit = hasSeason ? 2048 : 0;
 
-      const resolveSurfBucket = (
-        bucket: number,
-        bandBits: number,
-        label: string,
-      ): GPURenderPipeline => {
-        if ((fineCounts[bucket] ?? 0) + (coarseCounts[bucket] ?? 0) === 0) {
-          bucketPipes[bucket] = surfFallback;
-          return surfFallback;
-        }
-        const f = flagsArr[bucket] ?? 0;
-        const hasWater = (f & TILE_LAYER_FLAG_WATER) !== 0;
-        const key =
-          bandBits |
-          (hasSuppress && hasWater ? 2 : 0) |
+      const nearFlatActive =
+        (fineCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) + (coarseCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) > 0;
+      const nearSteepActive =
+        (fineCounts[BUCKET_PRE_NEAR_STEEP] ?? 0) + (coarseCounts[BUCKET_PRE_NEAR_STEEP] ?? 0) > 0;
+      const flatNearFlags = flagsArr[BUCKET_PRE_NEAR_FLAT] ?? 0;
+      const steepNearFlags = flagsArr[BUCKET_PRE_NEAR_STEEP] ?? 0;
+      const nearFlags = flatNearFlags | steepNearFlags;
+      const nearSup = hasSuppress && (nearFlags & TILE_LAYER_FLAG_WATER) !== 0;
+      const nearSnow = (nearFlags & TILE_BAND_FLAG_SNOW) !== 0;
+      const nearWet = (nearFlags & TILE_LAYER_FLAG_WET) !== 0;
+      const nearCanopy = hasCanopy && (nearFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
+      const nearBaseKey =
+        (hasAo ? 1 : 0) |
+        (nearSup ? 2 : 0) |
+        strataBit |
+        (nearCanopy ? canopyBit : 0) |
+        (nearSnow ? 16 : 0) |
+        (nearWet ? 32 : 0) |
+        256 | // TER_HAS_FINE (< 164 m 3D)
+        32768 | // TER_HAS_NEAR_SHADOW (< 164 m 3D; ring/mid >= 164 m use shadowAtFar)
+        max2Bit |
+        cutoutSurfBit |
+        digCutoutSurfBit |
+        equalSurfBit;
+      const flatNearWaterBit = (flatNearFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+      const steepNearWaterBit = (steepNearFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+      const nearFlatRim = (flatNearFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+      const nearSteepRim = (steepNearFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+      const nearFlatPipe = nearFlatActive
+        ? this.#resolveSpecializedPipeline(
+            this.#specSurf,
+            this.#specSurfPending,
+            nearBaseKey | flatNearWaterBit | nearFlatRim,
+            surfFallback,
+            useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
+            'fs',
+            TERRAIN_COLOR_TARGETS,
+            this.#vertexState,
+            depthState,
+            buildSurfSpecConstants,
+            buildSurfVertSpecConstants,
+          )
+        : surfFallback;
+      const nearSteepPipe = nearSteepActive
+        ? this.#resolveSpecializedPipeline(
+            this.#specSurf,
+            this.#specSurfPending,
+            nearBaseKey | 64 | 128 | steepNearWaterBit | nearSteepRim, // TER_HAS_TRIPLANAR | TER_HAS_GEOLOGY
+            surfFallback,
+            useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
+            'fs',
+            TERRAIN_COLOR_TARGETS,
+            this.#vertexState,
+            depthState,
+            buildSurfSpecConstants,
+            buildSurfVertSpecConstants,
+          )
+        : surfFallback;
+      bucketPipes[BUCKET_PRE_NEAR_FLAT] = nearFlatPipe;
+      bucketPipes[BUCKET_PRE_NEAR_STEEP] = nearSteepPipe;
+
+      const ringNearFlatActive =
+        (fineCounts[BUCKET_RING_NEAR_FLAT] ?? 0) + (coarseCounts[BUCKET_RING_NEAR_FLAT] ?? 0) > 0;
+      const ringNearSteepActive =
+        (fineCounts[BUCKET_RING_NEAR_STEEP] ?? 0) + (coarseCounts[BUCKET_RING_NEAR_STEEP] ?? 0) > 0;
+      if (ringNearFlatActive || ringNearSteepActive) {
+        const ringFlatFlags = flagsArr[BUCKET_RING_NEAR_FLAT] ?? 0;
+        const ringSteepFlags = flagsArr[BUCKET_RING_NEAR_STEEP] ?? 0;
+        const ringFlags = ringFlatFlags | ringSteepFlags;
+        const ringSup = hasSuppress && (ringFlags & TILE_LAYER_FLAG_WATER) !== 0;
+        const ringSnow = (ringFlags & TILE_BAND_FLAG_SNOW) !== 0;
+        const ringWet = (ringFlags & TILE_LAYER_FLAG_WET) !== 0;
+        const ringCanopy = hasCanopy && (ringFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
+        // [164, 228) m 3D: AO stays active, while fine (<= 160 m), triplanar (<= 160 m), and
+        // close patch noise (<= 145 m) have all faded strictly to 0 (#4722).
+        const ringBaseKey =
+          (hasAo ? 1 : 0) |
+          (ringSup ? 2 : 0) |
           strataBit |
-          (hasCanopy && (f & TILE_LAYER_FLAG_CANOPY) !== 0 ? canopyBit : 0) |
-          ((f & TILE_BAND_FLAG_SNOW) !== 0 ? 16 : 0) |
-          ((f & TILE_LAYER_FLAG_WET) !== 0 ? 32 : 0) |
+          (ringCanopy ? canopyBit : 0) |
+          (ringSnow ? 16 : 0) |
+          (ringWet ? 32 : 0) |
           max2Bit |
           cutoutSurfBit |
-          (hasWater ? 4096 : 0) |
           digCutoutSurfBit |
-          ((f & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0) |
-          seasonSurfBit |
           equalSurfBit;
-        const pipe = this.#resolveSpecializedPipeline(
-          this.#specSurf,
-          this.#specSurfPending,
-          key,
-          surfFallback,
-          label,
-          'fs',
-          TERRAIN_COLOR_TARGETS,
-          this.#vertexState,
-          depthState,
-          buildSurfSpecConstants,
-          buildSurfVertSpecConstants,
-        );
-        bucketPipes[bucket] = pipe;
-        return pipe;
-      };
+        const ringFlatWaterBit = (ringFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+        const ringSteepWaterBit = (ringSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+        const ringFlatRim = (ringFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+        const ringSteepRim = (ringSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+        bucketPipes[BUCKET_RING_NEAR_FLAT] = ringNearFlatActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              ringBaseKey | ringFlatWaterBit | ringFlatRim,
+              surfFallback,
+              useEqual ? 'terrain.surfaces.ring.equal' : 'terrain.surfaces.ring',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+              buildSurfVertSpecConstants,
+            )
+          : surfFallback;
+        bucketPipes[BUCKET_RING_NEAR_STEEP] = ringNearSteepActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              ringBaseKey | 128 | ringSteepWaterBit | ringSteepRim, // TER_HAS_GEOLOGY
+              surfFallback,
+              useEqual ? 'terrain.surfaces.ring.equal' : 'terrain.surfaces.ring',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+              buildSurfVertSpecConstants,
+            )
+          : surfFallback;
+      } else {
+        bucketPipes[BUCKET_RING_NEAR_FLAT] = surfFallback;
+        bucketPipes[BUCKET_RING_NEAR_STEEP] = surfFallback;
+      }
 
-      const resolveFarBucket = (
-        bucket: number,
-        extraBits: number,
-        allowSuppress: boolean,
-        label: string,
-      ): GPURenderPipeline => {
-        if ((fineCounts[bucket] ?? 0) + (coarseCounts[bucket] ?? 0) === 0) {
-          bucketPipes[bucket] = farFallback;
-          return farFallback;
-        }
-        const f = flagsArr[bucket] ?? 0;
-        const hasWater = (f & TILE_LAYER_FLAG_WATER) !== 0;
-        const key =
-          extraBits |
-          (allowSuppress && hasSuppress && hasWater ? 1 : 0) |
+      const midFlatActive =
+        (fineCounts[BUCKET_MID_FLAT] ?? 0) + (coarseCounts[BUCKET_MID_FLAT] ?? 0) > 0;
+      const midSteepActive =
+        (fineCounts[BUCKET_MID_STEEP] ?? 0) + (coarseCounts[BUCKET_MID_STEEP] ?? 0) > 0;
+      if (midFlatActive || midSteepActive) {
+        const midFlatFlags = flagsArr[BUCKET_MID_FLAT] ?? 0;
+        const midSteepFlags = flagsArr[BUCKET_MID_STEEP] ?? 0;
+        const midFlags = midFlatFlags | midSteepFlags;
+        const midSup = hasSuppress && (midFlags & TILE_LAYER_FLAG_WATER) !== 0;
+        const midSnow = (midFlags & TILE_BAND_FLAG_SNOW) !== 0;
+        const midWet = (midFlags & TILE_LAYER_FLAG_WET) !== 0;
+        const midCanopy = hasCanopy && (midFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
+        // TER_HAS_AO=0, TER_HAS_FINE=0, TER_HAS_TRIPLANAR=0 beyond 228 m 3D
+        const midBaseKey =
+          (midSup ? 2 : 0) |
+          strataBit |
+          (midCanopy ? canopyBit : 0) |
+          (midSnow ? 16 : 0) |
+          (midWet ? 32 : 0) |
+          max2Bit |
+          cutoutSurfBit |
+          digCutoutSurfBit |
+          equalSurfBit;
+        const midFlatWaterBit = (midFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+        const midSteepWaterBit = (midSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+        const midFlatRim = (midFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+        const midSteepRim = (midSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+        bucketPipes[BUCKET_MID_FLAT] = midFlatActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              midBaseKey | midFlatWaterBit | midFlatRim,
+              surfFallback,
+              useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+              buildSurfVertSpecConstants,
+            )
+          : surfFallback;
+        bucketPipes[BUCKET_MID_STEEP] = midSteepActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              midBaseKey | 128 | midSteepWaterBit | midSteepRim, // TER_HAS_GEOLOGY
+              surfFallback,
+              useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+              buildSurfVertSpecConstants,
+            )
+          : surfFallback;
+      } else {
+        bucketPipes[BUCKET_MID_FLAT] = surfFallback;
+        bucketPipes[BUCKET_MID_STEEP] = surfFallback;
+      }
+
+      const farFlatActive =
+        (fineCounts[BUCKET_FAR_FLAT] ?? 0) + (coarseCounts[BUCKET_FAR_FLAT] ?? 0) > 0;
+      const farSteepActive =
+        (fineCounts[BUCKET_FAR_STEEP] ?? 0) + (coarseCounts[BUCKET_FAR_STEEP] ?? 0) > 0;
+      if (farFlatActive || farSteepActive) {
+        const farFlatFlags = flagsArr[BUCKET_FAR_FLAT] ?? 0;
+        const farSteepFlags = flagsArr[BUCKET_FAR_STEEP] ?? 0;
+        const farFlags = farFlatFlags | farSteepFlags;
+        const farSup = hasSuppress && (farFlags & TILE_LAYER_FLAG_WATER) !== 0;
+        const farSnow = (farFlags & TILE_BAND_FLAG_SNOW) !== 0;
+        const farWet = (farFlags & TILE_LAYER_FLAG_WET) !== 0;
+        const farCanopy = hasCanopy && (farFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
+        const farBaseKey =
+          (farSup ? 1 : 0) |
           farStrataBit |
-          (hasCanopy && (f & TILE_LAYER_FLAG_CANOPY) !== 0 ? 4 : 0) |
-          ((f & TILE_BAND_FLAG_SNOW) !== 0 ? 8 : 0) |
+          (farCanopy ? 4 : 0) |
+          (farSnow ? 8 : 0) |
           farCutoutBit |
-          equalFarBit |
-          (hasWater ? 128 : 0) |
           farDigCutoutBit |
-          ((f & TILE_LAYER_FLAG_WET) !== 0 ? 512 : 0) |
-          ((f & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0) |
-          farSeasonBit;
-        const pipe = this.#resolveSpecializedPipeline(
-          this.#specSurfFar,
-          this.#specSurfFarPending,
-          key,
-          farFallback,
-          label,
-          'fsSurfacesFar',
-          TERRAIN_COLOR_TARGETS,
-          this.#vertexState,
-          depthState,
-          buildSurfFarSpecConstants,
-          buildSurfFarVertSpecConstants,
-        );
-        bucketPipes[bucket] = pipe;
-        return pipe;
-      };
-
-      const aoBit = hasAo ? 1 : 0;
-      const nearLabel = useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces';
-      const ringLabel = useEqual ? 'terrain.surfaces.ring.equal' : 'terrain.surfaces.ring';
-      const midLabel = useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid';
-      const farLabel = useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far';
-      const nearFlatPipe = resolveSurfBucket(BUCKET_PRE_NEAR_FLAT, aoBit | 256 | 32768, nearLabel);
-      resolveSurfBucket(BUCKET_PRE_NEAR_STEEP, aoBit | 64 | 128 | 256 | 32768, nearLabel);
-      resolveSurfBucket(BUCKET_RING_NEAR_FLAT, aoBit, ringLabel);
-      resolveSurfBucket(BUCKET_RING_NEAR_STEEP, aoBit | 128, ringLabel);
-      resolveSurfBucket(BUCKET_MID_FLAT, 0, midLabel);
-      resolveSurfBucket(BUCKET_MID_STEEP, 128, midLabel);
-      resolveFarBucket(BUCKET_FAR_FLAT, 0, true, farLabel);
-      resolveFarBucket(BUCKET_FAR_STEEP, 16, true, farLabel);
+          (farWet ? 512 : 0) |
+          equalFarBit;
+        const farFlatWaterBit = (farFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
+        const farSteepWaterBit = (farSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
+        const farFlatRim = (farFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0;
+        const farSteepRim = (farSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0;
+        bucketPipes[BUCKET_FAR_FLAT] = farFlatActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurfFar,
+              this.#specSurfFarPending,
+              farBaseKey | farFlatWaterBit | farFlatRim,
+              farFallback,
+              useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
+              'fsSurfacesFar',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfFarSpecConstants,
+              buildSurfFarVertSpecConstants,
+            )
+          : farFallback;
+        bucketPipes[BUCKET_FAR_STEEP] = farSteepActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurfFar,
+              this.#specSurfFarPending,
+              farBaseKey | 16 | farSteepWaterBit | farSteepRim, // TER_HAS_GEOLOGY
+              farFallback,
+              useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
+              'fsSurfacesFar',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfFarSpecConstants,
+              buildSurfFarVertSpecConstants,
+            )
+          : farFallback;
+      } else {
+        bucketPipes[BUCKET_FAR_FLAT] = farFallback;
+        bucketPipes[BUCKET_FAR_STEEP] = farFallback;
+      }
 
       activePipeline = nearFlatPipe;
     } else {
@@ -1929,8 +2074,7 @@ export class TerrainPass implements RenderPass {
         (useEqual ? 16 : 0) |
         (m1Water ? 32 : 0) |
         (hasDigCutout ? 64 : 0) |
-        (m1Rim ? 128 : 0) |
-        (hasSeason ? 256 : 0);
+        (m1Rim ? 128 : 0);
       activePipeline = this.#resolveSpecializedPipeline(
         this.#specM1,
         this.#specM1Pending,
@@ -2547,8 +2691,8 @@ export class TerrainPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#vertexState = null;
     this.#prepassVertexState = null;
-    this.#prepassLeanVertexState = null;
     this.#prepassFarVertexState = null;
+    this.#prepassLeanVertexState = null;
     this.#prepassFarLeanVertexState = null;
     this.#specM1.clear();
     this.#specM1Pending.clear();
@@ -2616,25 +2760,17 @@ export class TerrainPass implements RenderPass {
       pending.add(key);
       const token = this.#initToken;
       const vConstants = buildVertexConstants ? buildVertexConstants(key) : undefined;
-      const fConstants = buildConstants(key);
-      const hasFConstants = Object.keys(fConstants).length > 0;
       const compilePromise: Promise<void> = device
         .createRenderPipelineAsync({
           label,
           layout,
           vertex: vConstants ? { ...vertexState, constants: vConstants } : vertexState,
-          fragment: hasFConstants
-            ? {
-                module,
-                entryPoint,
-                targets,
-                constants: fConstants,
-              }
-            : {
-                module,
-                entryPoint,
-                targets,
-              },
+          fragment: {
+            module,
+            entryPoint,
+            targets,
+            constants: buildConstants(key),
+          },
           primitive: TERRAIN_PRIMITIVE_STATE,
           depthStencil,
         })

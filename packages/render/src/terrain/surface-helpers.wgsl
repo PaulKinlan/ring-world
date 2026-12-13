@@ -139,8 +139,8 @@ fn evaluateTerrainSurfaceFar(
           detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
           detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
-        if (d < 4800.0) {
-          let midGradFade = 1.0 - smoothstep(1600.0, 4800.0, d);
+        if (d < 16000.0) {
+          let midGradFade = 1.0 - smoothstep(1600.0, 6000.0, d);
           var gMidX = sm_f(0.0);
           var gMidGrad = sm_v2(0.0, 0.0);
           if (midGradFade > 0.001) {
@@ -163,7 +163,7 @@ fn evaluateTerrainSurfaceFar(
             (gMidGrad * sm_f(0.14 * midGradFade) +
               gFar.yz * sm_f(0.13) +
               gMassif.yz * sm_f(0.09)) *
-            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(2400.0, 4800.0, d)));
+            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
           localN = surfaceSafeNormalizeH(
             sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroH,
@@ -270,15 +270,10 @@ fn evaluateTerrainSurfaceFar(
     }
   }
 
-  var finalAlbedo = vec3<f32>(albedo);
-  var finalRough = clamp(f32(roughness), 0.04, 1.0);
-  var finalLocalN = vec3<f32>(localN);
-  if (enabledMix < 0.999) {
-    let enabledH = sm_f(enabledMix);
-    finalAlbedo = vec3<f32>(mix(safeBase, albedo, enabledH));
-    finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-    finalLocalN = surfaceSafeNormalize(mix(macroN, vec3<f32>(localN), enabledMix), macroN);
-  }
+  let enabledH = sm_f(enabledMix);
+  let finalAlbedo = vec3<f32>(mix(safeBase, albedo, enabledH));
+  let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
+  let finalLocalN = surfaceSafeNormalize(mix(macroN, vec3<f32>(localN), enabledMix), macroN);
   let worldN = vec3<f32>(
     finalLocalN.x * cylCosSin.x - finalLocalN.z * cylCosSin.y,
     finalLocalN.y,

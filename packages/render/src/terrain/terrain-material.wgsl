@@ -30,7 +30,6 @@ override TER_HAS_GEOLOGY: bool = true;
 override TER_HAS_FINE: bool = true;
 override TER_MAX_2_LAYERS: bool = false;
 override TER_HAS_NORMAL_ROUGHNESS: bool = true;
-override TER_HAS_SEASON: bool = true;
 
 struct SurfaceMaterialUniforms {
   // x: enabled mix (0 = off / M1 baseline, 1 = on), y: maxLayers (2 laptop, 4 hero),
@@ -292,9 +291,9 @@ fn surfaceHeightBlend(baseW: vec4<f32>, heights: vec4<f32>, contrast: f32) -> ve
 }
 
 fn surfaceSnowFactor(heightM: f32, slope: f32, materialId: u32, snowLineM: f32) -> f32 {
-  let effSnowLineM = select(snowLineM, seasonSnowLineM(snowLineM), TER_HAS_SEASON);
+  let effSnowLineM = seasonSnowLineM(snowLineM);
   let s = clamp(slope, 0.0, 1.0);
-  let lyingSnow = select(0.0, seasonSnowOnFlat(1.0 - s, s), TER_HAS_SEASON && materialId != 0u && frame.season.z > 0.0);
+  let lyingSnow = select(0.0, seasonSnowOnFlat(1.0 - s, s), materialId != 0u && frame.season.z > 0.0);
   if (materialId != 4u && heightM <= effSnowLineM - 90.0 && lyingSnow <= 0.0) {
     return 0.0;
   }
@@ -307,7 +306,7 @@ fn surfaceSnowFactor(heightM: f32, slope: f32, materialId: u32, snowLineM: f32) 
 // Tints flat/rolling grass (`materialId == 2u`) toward luma-matched straw by `frame.season.w`
 // (`dry`, #5210). At neutral (`dry <= 0`), returns `albedo` untouched with zero tint math.
 fn surfaceApplyDryGrass(albedo: sm_v3, slope: f32, materialId: u32) -> sm_v3 {
-  if (!TER_HAS_SEASON || materialId != 2u || frame.season.w <= 0.0) {
+  if (materialId != 2u || frame.season.w <= 0.0) {
     return albedo;
   }
   let grassMask = 1.0 - smoothstep(0.20, 0.42, clamp(slope, 0.0, 1.0));
@@ -442,16 +441,6 @@ fn surfaceHash4(i0: vec2<i32>, i1: vec2<i32>) -> vec4<f32> {
   return vec4<f32>(n & vec4<u32>(0x00ffffffu)) * (1.0 / 16777216.0);
 }
 
-// Direct precision-aliased hash matching `sm_v4(surfaceHash4)` to 14 bits (< 0.0001) without f32 mul/narrowing.
-fn surfaceHash4H(i0: vec2<i32>, i1: vec2<i32>) -> sm_v4 {
-  let hx = vec2<u32>(u32(i0.x), u32(i1.x)) * 374761393u;
-  let hy = vec2<u32>(u32(i0.y), u32(i1.y)) * 668265263u;
-  var n = hx.xyxy + hy.xxyy;
-  n = (n ^ (n >> vec4<u32>(13u))) * 1274126177u;
-  n = n ^ (n >> vec4<u32>(16u));
-  return sm_v4((n >> vec4<u32>(10u)) & vec4<u32>(0x3fffu)) * sm_f(1.0 / 16384.0);
-}
-
 // Periodic C2 value noise returning (value in [0, 1], dVal/dx, dVal/dy) wrapped cleanly on periodMask.
 fn surfaceNoiseGrad(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
   let fl = floor(p);
@@ -473,15 +462,17 @@ fn surfaceNoiseGrad(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
   );
 }
 
-// Precision-aliased periodic C1 Hermite value noise + gradient (`floor(p)` and `p - fl` strictly `f32`).
+// Precision-aliased periodic C2 value noise + gradient (`floor(p)` and `p - fl` strictly `f32`).
 fn surfaceNoiseGradH(p: vec2<f32>, periodMask: i32) -> sm_v3 {
   let fl = floor(p);
   let f = sm_v2(p - fl);
   let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
   let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
-  let h = surfaceHash4H(i0, i1);
-  let u = f * f * (sm_f(3.0) - sm_f(2.0) * f);
-  let du = sm_f(6.0) * f * (sm_f(1.0) - f);
+  let h = sm_v4(surfaceHash4(i0, i1));
+  let f2 = f * f;
+  let fm1 = f - sm_f(1.0);
+  let u = f2 * f * (f * (f * sm_f(6.0) - sm_f(15.0)) + sm_f(10.0));
+  let du = sm_f(30.0) * f2 * fm1 * fm1;
   let k1 = h.y - h.x;
   let k2 = h.z - h.x;
   let k3 = h.x - h.y - h.z + h.w;
@@ -492,14 +483,15 @@ fn surfaceNoiseGradH(p: vec2<f32>, periodMask: i32) -> sm_v3 {
   );
 }
 
-// Scalar periodic C1 Hermite value noise for sites that discard derivatives.
+// Scalar periodic C2 value noise for sites that discard derivatives.
 fn surfaceNoiseValH(p: vec2<f32>, periodMask: i32) -> sm_f {
   let fl = floor(p);
   let f = sm_v2(p - fl);
   let i0 = vec2<i32>(i32(fl.x) & periodMask, i32(fl.y) & periodMask);
   let i1 = vec2<i32>((i0.x + 1) & periodMask, (i0.y + 1) & periodMask);
-  let h = surfaceHash4H(i0, i1);
-  let u = f * f * (sm_f(3.0) - sm_f(2.0) * f);
+  let h = sm_v4(surfaceHash4(i0, i1));
+  let f2 = f * f;
+  let u = f2 * f * (f * (f * sm_f(6.0) - sm_f(15.0)) + sm_f(10.0));
   let k1 = h.y - h.x;
   let k2 = h.z - h.x;
   let k3 = h.x - h.y - h.z + h.w;
@@ -1096,9 +1088,9 @@ fn evaluateTerrainSurfaceGrad(
     1.0 - surfaceSmooth(surfaceMat.distances.x, min(surfaceMat.distances.y, 160.0), d),
     TER_HAS_FINE,
   );
-  // Macro rock grain beyond ~220 m transitions seamlessly to analytical `gMid`/`gFar` geological noise (#4722, #5834).
-  let macroFade = 1.0 - surfaceSmooth(min(surfaceMat.distances.z, 60.0), min(surfaceMat.distances.w, 220.0), d);
-  let macroBlend = select(1.0, smoothstep(18.0, 54.0, d), TER_HAS_FINE);
+  // Macro rock grain beyond ~360 m transitions seamlessly to analytical `gMid`/`gFar` geological noise (#4722).
+  let macroFade = 1.0 - surfaceSmooth(min(surfaceMat.distances.z, 80.0), min(surfaceMat.distances.w, 360.0), d);
+  let macroBlend = select(1.0, smoothstep(8.0, 42.0, d), TER_HAS_FINE);
   // Beyond the detail fade band settle strictly to base area weights and manifest means (no tiling).
   let detailVis = max(fineFade, macroFade * macroBlend * 0.85);
   let triDistFade = select(0.0, 1.0 - smoothstep(60.0, 160.0, d), TER_HAS_FINE && TER_HAS_TRIPLANAR);
@@ -1303,31 +1295,12 @@ fn evaluateTerrainSurfaceGrad(
         } else {
           tapA = surfaceSamplePlanarTap(idA, posA, posDx, posDy, macroN, fineFade, macroFade, macroBlend, vA);
         }
-        // Height-blend early-skip (#5834): since `tapB.height <= 1.0`, `scB <= bB * 2.0`, so whenever
-        // `bB * 2.0 <= scA - c` the height blend forces `rawWB == 0.0` for every possible `tapB`
-        // sample and `tapB` only survives through the residual `wB = bB / bSum * (1 - detailVis)`.
-        // When that residual is <= 0.03 as well, substitute the layer means (the tap's expected
-        // value, identical to the `vB <= 0.025` empty tap) and skip `tapB`'s texture fetches.
+        let tapB = surfaceSamplePlanarTap(idB, posB, posDx, posDy, macroN, fineFade, macroFade, macroBlend, vB);
+
         let bA = select(select(select(baseW.x, baseW.y, iA == 1u), baseW.z, iA == 2u), baseW.w, iA == 3u);
         let bB = select(select(select(baseW.x, baseW.y, iB == 1u), baseW.z, iB == 2u), baseW.w, iB == 3u);
-        let stA = surfaceMat.layerStats[min(idA, 31u)];
-        let stB = surfaceMat.layerStats[min(idB, 31u)];
         let c = max(surfaceMat.strata.z, 0.02);
         let scA = select(-1.0, bA * (1.0 + clamp(f32(tapA.height), 0.0, 1.0)), bA > 0.0);
-        var tapB: SurfaceTap;
-        let needTapB =
-          vB > 0.025 &&
-          (bB * 2.0 > scA - c || bB * (1.0 - detailVis) > 0.03);
-        if (needTapB) {
-          // Dominant layer carries full rotated macro anti-tiling; secondary blend layer retains
-          // fine normal/HR detail without a redundant 3rd anisotropic macro normal fetch (#5834).
-          tapB = surfaceSamplePlanarTap(idB, posB, posDx, posDy, macroN, fineFade, 0.0, 0.0, vB);
-        } else {
-          tapB.normal = macroH;
-          tapB.height = sm_f(stB.y);
-          tapB.roughness = sm_f(stB.z);
-        }
-
         let scB = select(-1.0, bB * (1.0 + clamp(f32(tapB.height), 0.0, 1.0)), bB > 0.0);
         let topSc = max(scA, scB);
         let floorVal = topSc - c;
@@ -1342,6 +1315,8 @@ fn evaluateTerrainSurfaceGrad(
         let wAH = sm_f(wA);
         let wBH = sm_f(wB);
 
+        let stA = surfaceMat.layerStats[min(idA, 31u)];
+        let stB = surfaceMat.layerStats[min(idB, 31u)];
         let cavFlat = select(2.0, 0.92, isOrganicMeadow) * detailVis;
         let cavRock = 2.75 * detailVis;
         let isRockA = iA == 1u || iA == 2u;
@@ -1665,22 +1640,37 @@ fn evaluateTerrainSurfaceGrad(
   }
 
   // Optional frost / snow cap blend on `materialId == 4u` or high elevations above `snowLineM`.
-  // Snow `flatBias` tapers to zero on steep cliffs where triplanar activates, so a planar tap
-  // preserves visual fidelity while eliminating a duplicate 3-axis triplanar expansion (~9 texture taps) from VGPR budget (#5834).
   if (TER_HAS_SNOW && snowMask > 0.005) {
     let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 31.0));
     let snowSt = surfaceMat.layerStats[snowId];
-    let sSnow = surfaceSamplePlanarTap(
-      snowId,
-      detailPosM,
-      posDx,
-      posDy,
-      macroN,
-      fineFade,
-      macroFade,
-      macroBlend,
-      snowSampleW,
-    );
+    var sSnow: SurfaceTap;
+    if (TER_HAS_FINE && TER_HAS_TRIPLANAR && triFactor * 0.5 > 0.004 && snowSampleW >= 0.18) {
+      sSnow = surfaceSampleLayer(
+        snowId,
+        detailPosM,
+        posDx,
+        posDy,
+        macroN,
+        triWeights,
+        triFactor * 0.5,
+        fineFade,
+        macroFade,
+        macroBlend,
+        snowSampleW,
+      );
+    } else {
+      sSnow = surfaceSamplePlanarTap(
+        snowId,
+        detailPosM,
+        posDx,
+        posDy,
+        macroN,
+        fineFade,
+        macroFade,
+        macroBlend,
+        snowSampleW,
+      );
+    }
     let snowCav = clamp(sm_f(1.0) + (sSnow.height - sm_f(snowSt.y)) * sm_f(0.35 * detailVis), sm_f(0.85), sm_f(1.15));
     let rawSnowAlb = mix(sm_v3(safeBase), sm_v3(surfaceMat.snowColor.rgb), sm_f(tintBlend)) * snowCav;
     let rawSnowR = clamp(sm_f(surfaceMat.strataColorA.a) + (sSnow.roughness - sm_f(snowSt.z)) * sm_f(detailVis), sm_f(0.08), sm_f(0.96));
@@ -1713,15 +1703,10 @@ fn evaluateTerrainSurfaceGrad(
     }
   }
 
-  var finalAlbedo = vec3<f32>(albedo);
-  var finalRough = clamp(f32(roughness), 0.04, 1.0);
-  var finalLocalN = vec3<f32>(localN);
-  if (enabledMix < 0.999) {
-    let enabledMixH = sm_f(enabledMix);
-    finalAlbedo = vec3<f32>(mix(sm_v3(safeBase), albedo, enabledMixH));
-    finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-    finalLocalN = vec3<f32>(surfaceSafeNormalizeH(mix(macroH, localN, enabledMixH), macroH));
-  }
+  let enabledMixH = sm_f(enabledMix);
+  let finalAlbedo = vec3<f32>(mix(sm_v3(safeBase), albedo, enabledMixH));
+  let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
+  let finalLocalN = vec3<f32>(surfaceSafeNormalizeH(mix(macroH, localN, enabledMixH), macroH));
   // finalLocalN is already normalized above; inline cylinder rotation avoids a redundant normalize.
   let worldN = vec3<f32>(
     finalLocalN.x * cylCosSin.x - finalLocalN.z * cylCosSin.y,
