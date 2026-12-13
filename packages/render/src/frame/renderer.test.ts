@@ -1831,7 +1831,7 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       expect(events.slice(firstNonResetIdx).some((e) => e.endsWith('.reset'))).toBe(false);
 
       // GpuTimer recorded hull & post under their true pass names (not shifted indices), while
-      // skipped terrain recorded 0 ms on the outside timed frame.
+      // skipped terrain began no GPU passes on the outside timed frame and emitted no sample (#5608).
       const hullHist = obs.hist('gpu.hull').summary();
       const postHist = obs.hist('gpu.post').summary();
       const terrainHist = obs.hist('gpu.terrain').summary();
@@ -1841,8 +1841,7 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       expect(postHist.count).toBeGreaterThanOrEqual(1);
       expect(postHist.max).toBeGreaterThan(0.3);
       expect(postHist.max).toBeLessThan(0.5);
-      expect(terrainHist.count).toBeGreaterThanOrEqual(1);
-      expect(terrainHist.max).toBe(0);
+      expect(terrainHist.count).toBe(0);
 
       // Return inside: history resets ONCE BEFORE inside passes (< 760) run, and all passes resume.
       events.length = 0;
