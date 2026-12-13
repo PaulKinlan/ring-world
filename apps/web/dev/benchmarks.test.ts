@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
+import { decodePublicBenchmarksSnapshot } from '../src/benchmarks/decoders.ts';
 import {
   BENCHMARKS_DATA_PATH,
   copyBenchmarksSnapshot,
@@ -12,7 +13,7 @@ import {
 const tmp = mkdtempSync(join(tmpdir(), 'arcward-benchmarks-plugin-'));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
-describe('benchmarksDataPlugin & standalone bundle invariants (#5629)', () => {
+describe('benchmarksDataPlugin & live repo snapshot invariants (#5629)', () => {
   it('resolves docs/perf/public-benchmarks-snapshot.json when present and copies it to dist/benchmarks/data.json', () => {
     const repoRoot = join(tmp, 'repo-with-snapshot');
     const outDir = join(tmp, 'dist-with-snapshot');
@@ -41,6 +42,22 @@ describe('benchmarksDataPlugin & standalone bundle invariants (#5629)', () => {
     expect(existsSync(join(outDir, 'benchmarks', 'data.json'))).toBe(false);
   });
 
+  it('decodes the real committed docs/perf/public-benchmarks-snapshot.json (#5627) cleanly', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
+    const file = resolveBenchmarksSnapshotFile(repoRoot, BENCHMARKS_DATA_PATH);
+    expect(file).toBe(join(repoRoot, 'docs/perf/public-benchmarks-snapshot.json'));
+    if (!file) return;
+
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    const decoded = decodePublicBenchmarksSnapshot(raw);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.v).toBe(1);
+    expect(decoded?.gpuLedger.length).toBeGreaterThanOrEqual(1);
+    expect(decoded?.subsystems.length).toBe(21);
+    expect(decoded?.coverage.totalPackages).toBe(19);
+    expect(decoded?.wasmFleetSummary.totalModules).toBeGreaterThan(0);
+  });
+
   it('enforces CSP, zero unsafe HTML sinks, zero engine imports, <= 600 LOC, and <= 25 kB gzip total weight', () => {
     const webRoot = resolve(import.meta.dirname, '..');
     const html = readFileSync(join(webRoot, 'benchmarks/index.html'), 'utf8');
@@ -57,7 +74,6 @@ describe('benchmarksDataPlugin & standalone bundle invariants (#5629)', () => {
       'community-view.ts',
       'view.ts',
       'entry.ts',
-      'snapshot-mirror.ts',
     ];
 
     const unsafeHtmlRe = new RegExp(
@@ -75,7 +91,6 @@ describe('benchmarksDataPlugin & standalone bundle invariants (#5629)', () => {
       combined += `\n${text}`;
     }
 
-    // Even unminified source + HTML combined gzips well below the 25 kB ceiling.
     const rawCombinedGz = gzipSync(Buffer.from(combined, 'utf8')).byteLength;
     expect(rawCombinedGz).toBeLessThanOrEqual(25 * 1024);
   });

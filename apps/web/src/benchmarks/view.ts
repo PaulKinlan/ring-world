@@ -3,7 +3,6 @@ import { buildColdBootChart, buildGpuPassChart } from './charts.ts';
 import { type CommunityFetchFn, mountCommunitySection } from './community-view.ts';
 import { decodePublicBenchmarksSnapshot } from './decoders.ts';
 import { clearChildren, createKpiCard, el, statusBadge } from './dom.ts';
-import { PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR } from './snapshot-mirror.ts';
 import { mountSubsystemsSection } from './subsystems-view.ts';
 import { formatBytes, type GpuLedgerRun, type PublicBenchmarksSnapshot } from './types.ts';
 
@@ -14,16 +13,15 @@ interface MountBenchmarksOptions {
 }
 
 export interface BenchmarksPageHandle {
-  readonly snapshot: PublicBenchmarksSnapshot;
-  readonly fromStaticMirror: boolean;
+  readonly snapshot: PublicBenchmarksSnapshot | null;
   destroy(): void;
 }
 
 async function loadSnapshot(
   fetchFn: CommunityFetchFn,
   override?: PublicBenchmarksSnapshot,
-): Promise<{ snapshot: PublicBenchmarksSnapshot; fromStaticMirror: boolean }> {
-  if (override) return { snapshot: override, fromStaticMirror: false };
+): Promise<{ snapshot: PublicBenchmarksSnapshot | null; errorReason: string | null }> {
+  if (override) return { snapshot: override, errorReason: null };
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), 5000);
   try {
@@ -32,26 +30,31 @@ async function loadSnapshot(
       signal: controller.signal,
     });
     if (!resp.ok) {
-      return { snapshot: PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR, fromStaticMirror: true };
+      return {
+        snapshot: null,
+        errorReason: `Unable to load /benchmarks/data.json (HTTP ${resp.status}).`,
+      };
     }
     const raw: unknown = await resp.json();
     const decoded = decodePublicBenchmarksSnapshot(raw);
     if (!decoded) {
-      return { snapshot: PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR, fromStaticMirror: true };
+      return {
+        snapshot: null,
+        errorReason: 'Verified snapshot /benchmarks/data.json failed schema validation.',
+      };
     }
-    return { snapshot: decoded, fromStaticMirror: false };
+    return { snapshot: decoded, errorReason: null };
   } catch {
-    return { snapshot: PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR, fromStaticMirror: true };
+    return {
+      snapshot: null,
+      errorReason: 'Unable to fetch /benchmarks/data.json (offline or network timeout).',
+    };
   } finally {
     globalThis.clearTimeout(timer);
   }
 }
 
-function buildHeader(
-  doc: Document,
-  snapshot: PublicBenchmarksSnapshot,
-  fromStaticMirror: boolean,
-): HTMLElement {
+function buildHeader(doc: Document, snapshot: PublicBenchmarksSnapshot | null): HTMLElement {
   const header = el(doc, 'header', 'aw-bench-hero');
   const topNav = el(doc, 'nav', 'aw-bench-nav');
   topNav.setAttribute('aria-label', 'Public navigation');
@@ -59,12 +62,10 @@ function buildHeader(
   playLink.href = '/';
   const changelogLink = el(doc, 'a', 'aw-bench-nav-link', 'Changelog');
   changelogLink.href = '/changelog';
-  const metaPill = el(
-    doc,
-    'span',
-    'aw-bench-pill',
-    `Snapshot ${snapshot.commit.slice(0, 9)} · ${snapshot.generatedAt.slice(0, 10)}${fromStaticMirror ? ' (baseline mirror)' : ''}`,
-  );
+  const metaText = snapshot
+    ? `Snapshot ${snapshot.commit.slice(0, 9)} · ${snapshot.generatedAt.slice(0, 10)}`
+    : 'Snapshot unavailable';
+  const metaPill = el(doc, 'span', 'aw-bench-pill', metaText);
   topNav.append(playLink, changelogLink, metaPill);
 
   const row = el(doc, 'div', 'aw-bench-hero-row');
@@ -335,21 +336,46 @@ function buildColdBootSection(doc: Document, snapshot: PublicBenchmarksSnapshot)
   return sec;
 }
 
-/** Loads `/benchmarks/data.json` (with safe fallback mirror) and renders all `/benchmarks` sections. */
+/** Loads `/benchmarks/data.json` and renders all `/benchmarks` sections (or static fallback). */
 export async function mountBenchmarksPage(
   doc: Document,
   root: HTMLElement,
   options: MountBenchmarksOptions = {},
 ): Promise<BenchmarksPageHandle> {
   const fetchFn: CommunityFetchFn = options.fetchImpl ?? ((url, init) => fetch(url, init));
-  const { snapshot, fromStaticMirror } = await loadSnapshot(fetchFn, options.snapshot);
+  const { snapshot, errorReason } = await loadSnapshot(fetchFn, options.snapshot);
 
   clearChildren(root);
-  const subsystemsSec = el(doc, 'section', 'aw-bench-sec');
   const communitySec = el(doc, 'section', 'aw-bench-sec');
 
+  if (!snapshot) {
+    const fallbackSec = el(doc, 'section', 'aw-bench-sec');
+    fallbackSec.append(
+      el(doc, 'h2', undefined, 'Static Snapshot Unavailable'),
+      el(
+        doc,
+        'p',
+        'aw-bench-fallback',
+        errorReason ?? 'Verified static ledger is currently unavailable.',
+      ),
+    );
+    root.append(buildHeader(doc, null), fallbackSec, communitySec);
+    const commHandle = mountCommunitySection(doc, communitySec, {
+      fetchImpl: fetchFn,
+      timeoutMs: options.communityTimeoutMs,
+    });
+    return {
+      snapshot: null,
+      destroy() {
+        commHandle.destroy();
+        clearChildren(root);
+      },
+    };
+  }
+
+  const subsystemsSec = el(doc, 'section', 'aw-bench-sec');
   root.append(
-    buildHeader(doc, snapshot, fromStaticMirror),
+    buildHeader(doc, snapshot),
     buildExecutiveScorecards(doc, snapshot),
     buildGpuSection(doc, snapshot),
     subsystemsSec,
@@ -365,7 +391,6 @@ export async function mountBenchmarksPage(
 
   return {
     snapshot,
-    fromStaticMirror,
     destroy() {
       subHandle.destroy();
       commHandle.destroy();
