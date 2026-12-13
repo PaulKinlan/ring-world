@@ -21,10 +21,10 @@ export const FROND_LIBRARY_TOTAL_MAX_BYTES = 1_200_000;
 export const FROND_BC5_SIZE = 512;
 export const FROND_FALLBACK_SIZE = 256;
 
-export const FROND_GLOBAL_SUFFIX =
+const FROND_GLOBAL_SUFFIX =
   'Strictly top-down 90-degree orthographic macro botanical view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like tonal relief with zero painted colours isolated cleanly against a pure solid black background with generous clean margins on all four sides, ultra-crisp raised branching vein micro-detail, zero perspective distortion, zero text, zero watermarks.';
 
-export interface FrondCardCatalogEntry {
+interface FrondCardCatalogEntry {
   readonly id: FrondCardId;
   readonly targetSpecies: readonly string[];
   readonly normalStrength: number;
@@ -89,7 +89,7 @@ export interface PackedFrondCard {
   readonly meanTransmission: number;
 }
 
-export interface FrondAssetFileInfo {
+interface FrondAssetFileInfo {
   readonly path: string;
   readonly width: number;
   readonly height: number;
@@ -115,7 +115,7 @@ export interface FrondManifest {
   readonly cards: readonly FrondManifestEntry[];
 }
 
-export interface WriteFrondProvenance {
+interface WriteFrondProvenance {
   readonly generatorModel: string;
   readonly generatedDate: string;
   readonly sourceSha256: string;

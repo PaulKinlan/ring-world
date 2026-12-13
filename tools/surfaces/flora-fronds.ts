@@ -30,7 +30,7 @@ import { decodeRgb24ViaFfmpeg, stripColorToLinearLuminance } from './from-height
 import { KTX_SS_ZLIB, VK_FORMAT_BC5_UNORM_BLOCK, writeKtx2 } from './ktx2.ts';
 import { writeRgbPng } from './png.ts';
 
-export interface PackFrondCardOptions {
+interface PackFrondCardOptions {
   readonly id: FrondCardId;
   readonly size?: number;
   readonly fallbackSize?: number;
@@ -40,7 +40,7 @@ export interface PackFrondCardOptions {
   readonly transmissionBase?: number;
 }
 
-export interface FrondCardPlanes {
+interface FrondCardPlanes {
   readonly size: number;
   readonly normalX: Uint8Array;
   readonly normalY: Uint8Array;
@@ -379,7 +379,7 @@ export function packFrondCard(rgb24: Uint8Array, opts: PackFrondCardOptions): Pa
 }
 
 /** CLI helper: pack one or more `(id, inputPath)` plates into `outDir` and emit `manifest.json`. */
-export function packFrondPlatesFromDisk(
+function packFrondPlatesFromDisk(
   inputs: readonly { readonly id: FrondCardId; readonly inputPath: string }[],
   outDir: string,
   opts: { readonly generatorModel?: string; readonly generatedDate?: string } = {},

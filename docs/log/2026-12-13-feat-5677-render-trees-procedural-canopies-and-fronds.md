@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 40 Pillar 2B (`#5677`): Alien Flora Frond Relief Cards, Canopy Archetypes & Province Mutations
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool / Model:** `[antigravity gemini-4-neon]` (staged implementation) -> `[antigravity gemini-4-neon-high]` (handoff verification & draft PR)
 - **Task:** `docs/tasks/render-trees-procedural-canopies-and-fronds.md` (`#5677`)
 - **Branch:** `antigravity/feat-5677-render-trees-procedural-canopies-and-fronds`
 - **Status:** Staged draft (`Refs #5677`) using isolated local mirrors for `#5673` (`FloraGrammarMirror`, `RingProvinceMutationMirror`) and zero overlap with `#5647` (`assets/surfaces/**`, `terrain/materials/{manifest,provinces,library,weights,streaming}.ts`, `terrain-material.wgsl`). Ready to swap to `@arcward/worldgen` imports and complete `TreesPass` / `provinces.ts` integration + Chromium/Metal 3 GPU checks once `#5673` and `#5647` land.
@@ -29,7 +29,7 @@
 
 - `pnpm --filter @arcward/tool-surfaces typecheck` & `test`: PASS (all `flora-fronds.test.ts` + `pack.test.ts` suites, verifying all 4 committed Nano Banana 3 frond cards' SHA-256 digests, KTX2/PNG headers, budgets, and Rule 5 provenance).
 - `pnpm --filter @arcward/render typecheck` & targeted Vitest (`canopy-archetypes.test.ts`, `frond-cards.test.ts`, `province-mutations.test.ts`, `materials.test.ts`): 27/27 PASS.
-- `pnpm check --strict --browser=none`: recorded on committed HEAD below before pushing draft PR (`Refs #5677`).
+- `TURBO_FORCE=true pnpm check --strict --browser=none`: PASS (all repo checks including `dead-code`, `layers`, `imports`, `determinism`, `wgsl`, `exports`, `ip-hygiene`, `pr-quality-guards`, `ratchets`; all affected Turbo `typecheck`, `lint`, `test:node`, `build` tasks across `@arcward/tool-surfaces`, `@arcward/render`, `@arcward/web`; and post-build `bundle-budget` ratchet). Un-exported 7 unused internal helper symbols in `tools/surfaces/flora-fronds*.ts` to keep `dead-code` green.
 
 ## Remaining follow-up (after `#5673` & `#5647` land)
 
