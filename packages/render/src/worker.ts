@@ -31,6 +31,7 @@ import {
   FramePacingController,
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
+import { dispatchWorkerSidekickState, enqueueRenderWorkerEarly } from './frame/pass-targets.ts';
 import { Renderer } from './frame/renderer.ts';
 import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
@@ -253,21 +254,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const early: MainToRender[] = [];
 
   const enqueueEarly = (msg: MainToRender): void => {
-    if (isCoalescableEarly(msg)) {
-      for (let i = early.length - 1; i >= 0; i--) {
-        const prev = early[i];
-        if (!prev) continue;
-        if (
-          prev.type === msg.type ||
-          (msg.type === 'setRing' && prev.type === 'setArtificialRepairs')
-        ) {
-          early.splice(i, 1);
-        }
-      }
-    } else if (early.length >= MAX_EARLY_MESSAGES) {
-      early.shift();
-    }
-    early.push(msg);
+    enqueueRenderWorkerEarly(early, msg, MAX_EARLY_MESSAGES, isCoalescableEarly);
   };
 
   const safeDestroyRenderer = (target: Renderer | null): void => {
@@ -526,6 +513,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           break;
         case 'setCraftState':
           r.setCraftState(m);
+          break;
+        case 'setSidekickState':
+          dispatchWorkerSidekickState(r, m);
           break;
         case 'setPlantings':
           renderGroves.set(m);
