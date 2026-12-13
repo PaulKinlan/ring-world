@@ -1,8 +1,10 @@
 import { type Feature, fromAbsS, type SidekickRef } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { heightAt, materialAt, sectorFeatures } from '@arcward/worldgen';
+import { heightAt, raycastGround, sectorFeatures } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { createWorld, setRing } from '../core/world.ts';
+import { viewDirection } from '../survey/arch.ts';
+import { groundSurveyRangeM } from '../survey/survey.ts';
 import { setWorldWater, sharedRingContext } from '../water/state.ts';
 import { createRefResolver } from './resolver.ts';
 
@@ -27,8 +29,16 @@ describe('bound sidekick references', () => {
     const reply = resolver.handle(world, request('@target', '@player'));
     expect(reply).toMatchObject({ v: 1, type: 'refsResolved', ...owner, id: 1 });
     const [target, player] = reply?.refs ?? [];
-    expect(target).toMatchObject({ ref: '@target', radiusM: 6, surface: materialAt(ctx, 0, 2, 0) });
-    expect(target?.pos.h).toBeCloseTo(pos.h - 12, 1);
+    // setRing clamps pitch, so the ray lands a little beyond the player's column.
+    const dir = viewDirection(world.view.yaw, world.view.pitch);
+    const hit = raycastGround(ctx, pos, dir, groundSurveyRangeM(spec));
+    expect(hit.hit).toBe(true);
+    expect(target).toMatchObject({
+      ref: '@target',
+      radiusM: 6,
+      surface: hit.material,
+      pos: hit.pos,
+    });
     expect(target?.slopeDeg).toBeGreaterThanOrEqual(0);
     expect(target?.slopeDeg).toBeLessThan(90);
     expect(player).toMatchObject({ ref: '@player', pos });
@@ -116,6 +126,10 @@ describe('bound sidekick references', () => {
     expect(a.places.name(key, 'bad', { ...pos, h: NaN })).toBe(false);
     const msg = request('@place:camp');
     expect(a.handle(world, msg)?.refs).toMatchObject([{ pos }]);
+    expect(a.handle(world, { ...msg, ownerId: 'b' })).toBeNull();
+    const copy = a.places.list(key)[0];
+    if (copy) copy.pos.u = 99;
+    expect(a.handle(world, msg)?.refs[0]?.pos).toEqual(pos);
     expect(b.handle(world, msg)).toBeNull();
     expect(b.handle(world, { ...msg, ownerId: 'b', sidekick: 'b:1' })?.refs[0]?.pos.u).toBe(12);
     expect(other.handle(world, msg)).toBeNull();
@@ -132,6 +146,7 @@ describe('bound sidekick references', () => {
     const resolver = createRefResolver(owner);
     const msg = request('@player');
     expect(resolver.handle(world, { ...msg, id: NaN })).toBeNull();
+    expect(resolver.handle(world, { ...msg, refs: Array(7).fill('@player') })).toBeNull();
     expect(resolver.handle(world, { ...msg, v: 2 } as never)).toBeNull();
     expect(
       resolver.handle(world, request(null as never, {} as never, '@other' as never))?.refs,
