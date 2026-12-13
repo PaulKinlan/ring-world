@@ -25,4 +25,4 @@
 ## Verification
 
 - `pnpm --filter @arcward/address test`: `6/6` test files, `143/143` tests passed (including `20,000` round-trip fuzz in `335 ms`).
-- Off-GPU strict workspace check (`env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): pending run on latest commit.
+- Off-GPU strict workspace check (`env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` on `e1c250b39`): `pnpm check passed on e1c250b39 in 84 s` (`repo checks`: `23/23` `4.3 s`, `17/17` uncached tasks `79.3 s` incl. `@arcward/address:test:node` `6/6` / `143/143`, `@arcward/web:test:node` `430/430` / `2520/2520`, `bundle-budget: passed`).
