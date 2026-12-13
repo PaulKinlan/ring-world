@@ -1,19 +1,5 @@
-import type { FeatureKind } from '@arcward/core';
+import type { FeatureKind, ResolvedSidekickRef, SidekickState } from '@arcward/core';
 import type { AgentPose, AgentRadarItem } from '@arcward/sim';
-
-// Temporary projections from #5439 until the additive contract lands.
-type SidekickState = {
-  ownerId: string;
-  sidekick: string;
-  mode: 'walk' | 'fly';
-  status: 'idle' | 'running' | 'stuck' | 'blocked';
-};
-type ResolvedSidekickRef = {
-  ref: '@player' | '@target' | `@place:${string}` | `feature:${string}`;
-  radiusM: number;
-  slopeDeg: number;
-  featureKind?: FeatureKind;
-};
 
 const surfaces = ['grass', 'sand', 'rock', 'snow', 'water', 'foundation', 'unknown'] as const;
 const features = [
