@@ -25,6 +25,7 @@ import {
   SCENERY_UMBRELLA,
 } from './default-flags.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
+import { yieldAnimationFrame } from './frame-yield.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
 import {
   resolveSceneryLowQualityGateFlags,
@@ -364,90 +365,7 @@ export function startSkeleton(
       const reportLazy = (err: unknown, kind: string): void => {
         if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
       };
-      if (opts.hud !== false) {
-        void import('../save-registry/persistence-ui.ts')
-          .then(({ attachStoragePersistenceOptions }) => {
-            if (!stopped) stops.push(attachStoragePersistenceOptions());
-          })
-          .catch((err: unknown) => reportLazy(err, 'storage-persistence.load'));
-        void import('../options-drawer/bindings-editor.ts')
-          .then(({ attachBindingsEditorOptions }) => {
-            if (!stopped) stops.push(attachBindingsEditorOptions({ input: app.input }));
-          })
-          .catch((err: unknown) => reportLazy(err, 'bindings-editor.load'));
-        void import('../glass-hud/options-toggle.ts')
-          .then((m) => {
-            if (!stopped) stops.push(m.attachGlassHudOptionsToggle({ activeFlags: app.flags }));
-          })
-          .catch((e: unknown) => staleChunk.handleError(e, 'glass-hud-options.load'));
-      }
-      if (enableBareLaunchers) {
-        let launchersCtrl: BareLaunchersController | undefined;
-        const launchersLoad = import('./bare-launchers.ts').then(
-          ({ attachBareRootLaunchers }) => {
-            if (stopped) return undefined;
-            launchersCtrl = attachBareRootLaunchers(app, {
-              openRenderPort,
-              openSimPort,
-              activeFlagNames: explicitFlagNames,
-              injectDomUi: false,
-            });
-            stops.push(() => launchersCtrl?.stop());
-            return launchersCtrl;
-          },
-          (err: unknown) => {
-            reportLazy(err, 'bare-launchers.load');
-            return undefined;
-          },
-        );
-        if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
-          const lazyLaunchers = Object.fromEntries(
-            BARE_LAUNCHER_IDS.map((id) => [
-              id,
-              () => launchersLoad.then((c) => (c ? c.launch(id) : false)),
-            ]),
-          );
-          void import('../tool-dock/boot.ts')
-            .then(({ attachToolDock }) => {
-              if (stopped) return;
-              stops.push(
-                attachToolDock(app, {
-                  lazyLaunchers,
-                  isLazyLoaded: (id) => launchersCtrl?.isLoaded(id as BareLauncherId) ?? false,
-                  activeFlagNames,
-                }),
-              );
-            })
-            .catch((err: unknown) => reportLazy(err, 'bare-launcher.tool-dock'));
-        }
-      }
-      if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
-        const modelsPort = openRenderPort('__arcwardModelsPort');
-        if (modelsPort) {
-          void import('../craft/craft-models.ts')
-            .then(({ attachCraftModels }) => {
-              if (stopped) {
-                try {
-                  modelsPort.close();
-                } catch {
-                  // Ignore closed port errors during teardown.
-                }
-                return;
-              }
-              const ctrl = attachCraftModels(app, { renderPort: modelsPort });
-              stops.push(() => ctrl.stop());
-            })
-            .catch((err: unknown) => {
-              try {
-                modelsPort.close();
-              } catch {
-                // Ignore closed port errors during teardown.
-              }
-              reportLazy(err, 'craft.models.load');
-            });
-        }
-      }
-      return applyFlagsStaggered(on, app, {
+      const appliedResult = applyFlagsStaggered(on, app, {
         immediateNames: new Set(defaults),
         isStopped: () => stopped,
         onStop: (off) => stops.push(off),
@@ -458,6 +376,95 @@ export function startSkeleton(
           }
         },
       });
+      // Schedule secondary HUD/options/launcher enhancements after core immediate flags so
+      // `ui-onboarding-and-privacy` (and phone Menu/touch controls) never queue behind them (#5620).
+      void yieldAnimationFrame().then(() => {
+        if (stopped) return;
+        if (opts.hud !== false) {
+          void import('../save-registry/persistence-ui.ts')
+            .then(({ attachStoragePersistenceOptions }) => {
+              if (!stopped) stops.push(attachStoragePersistenceOptions());
+            })
+            .catch((err: unknown) => reportLazy(err, 'storage-persistence.load'));
+          void import('../options-drawer/bindings-editor.ts')
+            .then(({ attachBindingsEditorOptions }) => {
+              if (!stopped) stops.push(attachBindingsEditorOptions({ input: app.input }));
+            })
+            .catch((err: unknown) => reportLazy(err, 'bindings-editor.load'));
+          void import('../glass-hud/options-toggle.ts')
+            .then((m) => {
+              if (!stopped) stops.push(m.attachGlassHudOptionsToggle({ activeFlags: app.flags }));
+            })
+            .catch((e: unknown) => staleChunk.handleError(e, 'glass-hud-options.load'));
+        }
+        if (enableBareLaunchers) {
+          let launchersCtrl: BareLaunchersController | undefined;
+          const launchersLoad = import('./bare-launchers.ts').then(
+            ({ attachBareRootLaunchers }) => {
+              if (stopped) return undefined;
+              launchersCtrl = attachBareRootLaunchers(app, {
+                openRenderPort,
+                openSimPort,
+                activeFlagNames: explicitFlagNames,
+                injectDomUi: false,
+              });
+              stops.push(() => launchersCtrl?.stop());
+              return launchersCtrl;
+            },
+            (err: unknown) => {
+              reportLazy(err, 'bare-launchers.load');
+              return undefined;
+            },
+          );
+          if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
+            const lazyLaunchers = Object.fromEntries(
+              BARE_LAUNCHER_IDS.map((id) => [
+                id,
+                () => launchersLoad.then((c) => (c ? c.launch(id) : false)),
+              ]),
+            );
+            void import('../tool-dock/boot.ts')
+              .then(({ attachToolDock }) => {
+                if (stopped) return;
+                stops.push(
+                  attachToolDock(app, {
+                    lazyLaunchers,
+                    isLazyLoaded: (id) => launchersCtrl?.isLoaded(id as BareLauncherId) ?? false,
+                    activeFlagNames,
+                  }),
+                );
+              })
+              .catch((err: unknown) => reportLazy(err, 'bare-launcher.tool-dock'));
+          }
+        }
+        if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
+          const modelsPort = openRenderPort('__arcwardModelsPort');
+          if (modelsPort) {
+            void import('../craft/craft-models.ts')
+              .then(({ attachCraftModels }) => {
+                if (stopped) {
+                  try {
+                    modelsPort.close();
+                  } catch {
+                    // Ignore closed port errors during teardown.
+                  }
+                  return;
+                }
+                const ctrl = attachCraftModels(app, { renderPort: modelsPort });
+                stops.push(() => ctrl.stop());
+              })
+              .catch((err: unknown) => {
+                try {
+                  modelsPort.close();
+                } catch {
+                  // Ignore closed port errors during teardown.
+                }
+                reportLazy(err, 'craft.models.load');
+              });
+          }
+        }
+      });
+      return appliedResult;
     },
     () => false,
   );
