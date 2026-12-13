@@ -20,6 +20,12 @@ import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import commonWgsl from './common.wgsl?raw';
 import froxelBodyWgsl from './froxel.wgsl?raw';
 import {
+  FROXEL_VOLUMETRIC_UNIFORMS_WGSL,
+  type FroxelCloudShadowInput,
+  FroxelVolumeManager,
+  type FroxelVolumetricOptions,
+} from './froxel-temporal.ts';
+import {
   buildHifiMsShaderWgsl,
   buildHifiSkyViewShaderWgsl,
   buildHifiTransShaderWgsl,
@@ -34,7 +40,6 @@ import {
   HIFI_ATMOS_QUALITY_SETTINGS,
   type HifiArtDials,
   type HifiAtmosphereResources,
-  type HifiAtmosTierSettings,
   hifiAtmosSettingsForTier,
   type SkyLightSample,
 } from './tiers.ts';
@@ -50,7 +55,7 @@ export const flag = 'atmo-hifi';
 
 /** Builds the order-20 froxel compute shader with `f16` or `f32` precision aliases. */
 export function buildHifiFroxelShaderWgsl(useF16 = false): string {
-  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${commonWgsl}\n${HIFI_MULTI_SCATTER_SCALE_WGSL}\n${froxelBodyWgsl}`;
+  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${commonWgsl}\n${HIFI_MULTI_SCATTER_SCALE_WGSL}\n${FROXEL_VOLUMETRIC_UNIFORMS_WGSL}\n${froxelBodyWgsl}`;
 }
 
 /** Builds the order-20 skylight compute shader with `f16` or `f32` precision aliases. */
@@ -81,6 +86,10 @@ export interface AtmosphereHifiPrepareStats {
   lutRebuilds: number;
   skyViewRebuilds: number;
   froxelUpdates: number;
+  froxelHistoryResets?: number;
+  froxelW?: number;
+  froxelH?: number;
+  volumetricsEnabled?: boolean;
   tier: QualityLevel;
   lastEncodeCpuMs: number;
   enabled: boolean;
@@ -126,10 +135,8 @@ export class AtmosphereHifiPass implements RenderPass {
   #msView: GPUTextureView | null = null;
   #skyViewTex: GPUTexture | null = null;
   #skyViewView: GPUTextureView | null = null;
-  #froxelTex: GPUTexture | null = null;
-  #froxelView: GPUTextureView | null = null;
-  #froxelSlicesAllocated = 0;
   readonly #retireTex = new DeferredTextureRetirer();
+  readonly #froxel: FroxelVolumeManager;
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'atmo-hifi compute' };
 
   #transPipe: GPUComputePipeline | null = null;
@@ -142,8 +149,6 @@ export class AtmosphereHifiPass implements RenderPass {
   #skyLightLayout: GPUBindGroupLayout | null = null;
   #skyLightBG: GPUBindGroup | null = null;
   #froxelPipe: GPUComputePipeline | null = null;
-  #froxelLayout: GPUBindGroupLayout | null = null;
-  #froxelBG: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
 
   #lutDirty = true;
@@ -172,8 +177,25 @@ export class AtmosphereHifiPass implements RenderPass {
     sunAtCam: [0, 0, 0],
   };
 
-  constructor(opts?: { reducedMotion?: boolean }) {
+  constructor(opts?: { reducedMotion?: boolean; volumetrics?: boolean | FroxelVolumetricOptions }) {
     this.#reducedMotion = Boolean(opts?.reducedMotion);
+    this.#froxel = new FroxelVolumeManager(this.#retireTex, opts?.volumetrics);
+  }
+
+  get volumetricsEnabled(): boolean {
+    return this.#froxel.volumetricsEnabled;
+  }
+
+  setVolumetricsEnabled(enabled: boolean, opts?: FroxelVolumetricOptions): void {
+    this.#froxel.setVolumetricsEnabled(enabled, opts);
+  }
+
+  setCloudShadow(cloud: FroxelCloudShadowInput | null): void {
+    this.#froxel.setCloudShadow(cloud);
+  }
+
+  resetFroxelHistory(): void {
+    this.#froxel.resetHistory();
   }
 
   /** True when the active prepare compute pipelines compiled with hardware `shader-f16`. */
@@ -199,10 +221,15 @@ export class AtmosphereHifiPass implements RenderPass {
   }
 
   get stats(): AtmosphereHifiPrepareStats {
+    const dims = this.#froxel.activeDims(HIFI_ATMOS_QUALITY_SETTINGS[this.#activeTier]);
     return {
       lutRebuilds: this.#lutRebuilds,
       skyViewRebuilds: this.#skyViewRebuilds,
       froxelUpdates: this.#froxelUpdates,
+      froxelHistoryResets: this.#froxel.historyResets,
+      froxelW: dims.w,
+      froxelH: dims.h,
+      volumetricsEnabled: this.#froxel.volumetricsEnabled,
       tier: this.#activeTier,
       lastEncodeCpuMs: this.#lastEncodeCpuMs,
       enabled: this.#enabled,
@@ -211,11 +238,12 @@ export class AtmosphereHifiPass implements RenderPass {
   }
 
   get resources(): HifiAtmosphereResources | null {
+    const froxelView = this.#froxel.outputView;
     if (
       !this.#transView ||
       !this.#msView ||
       !this.#skyViewView ||
-      !this.#froxelView ||
+      !froxelView ||
       !this.#sampler ||
       !this.#skyLightBuffer ||
       !this.#paramsBuffer
@@ -223,15 +251,18 @@ export class AtmosphereHifiPass implements RenderPass {
       return null;
     }
     const cfg = HIFI_ATMOS_QUALITY_SETTINGS[this.#activeTier];
+    const dims = this.#froxel.activeDims(cfg);
     return {
       transmittanceView: this.#transView,
       multiScatterView: this.#msView,
       skyView: this.#skyViewView,
-      froxelView: this.#froxelView,
+      froxelView,
       lutSampler: this.#sampler,
       skyLightBuffer: this.#skyLightBuffer,
       paramsBuffer: this.#paramsBuffer,
       tier: this.#activeTier,
+      froxelW: dims.w,
+      froxelH: dims.h,
       froxelSlices: cfg.froxelSlices,
       froxelMaxDistM: cfg.froxelMaxDistM,
       archBrightness: this.#dials.archBrightness,
@@ -401,7 +432,7 @@ export class AtmosphereHifiPass implements RenderPass {
       });
       this.#skyViewView = this.#skyViewTex.createView();
 
-      this.#ensureFroxelTexture(device, cfg);
+      const froxelBaseLayout = this.#froxel.initResources(device, cfg);
 
       // 1..5. Bind-group layouts for Transmittance, Multi-Scatter, Sky-View, SkyLight, and Froxel
       const transLayout = device.createBindGroupLayout({
@@ -453,22 +484,6 @@ export class AtmosphereHifiPass implements RenderPass {
           { binding: 5, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
-      this.#froxelLayout = device.createBindGroupLayout({
-        label: 'atmo-hifi froxel',
-        entries: [
-          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPU_STAGE_COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 3, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 4, visibility: GPU_STAGE_COMPUTE, texture: { sampleType: 'float' } },
-          {
-            binding: 5,
-            visibility: GPU_STAGE_COMPUTE,
-            storageTexture: { access: 'write-only', format: LUT_FORMAT, viewDimension: '3d' },
-          },
-        ],
-      });
-
       const transPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [transLayout] });
       const msPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [msLayout] });
       const svPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [svLayout] });
@@ -476,7 +491,7 @@ export class AtmosphereHifiPass implements RenderPass {
         bindGroupLayouts: [this.#skyLightLayout],
       });
       const froxPipeLayout = device.createPipelineLayout({
-        bindGroupLayouts: [this.#froxelLayout],
+        bindGroupLayouts: [froxelBaseLayout],
       });
 
       let useF16 = Boolean(device.features?.has('shader-f16'));
@@ -536,7 +551,14 @@ export class AtmosphereHifiPass implements RenderPass {
         });
         if (this.#initToken !== token) return null;
 
-        return { transPipe, msPipe, skyViewPipe, skyLightPipe, froxelPipe };
+        const volFroxelPipe = await this.#froxel.initVolumetricPipeline(
+          device,
+          froxMod,
+          compileCompute,
+        );
+        if (this.#initToken !== token) return null;
+
+        return { transPipe, msPipe, skyViewPipe, skyLightPipe, froxelPipe, froxMod, volFroxelPipe };
       };
 
       let compiled: Awaited<ReturnType<typeof compileVariant>>;
@@ -584,41 +606,18 @@ export class AtmosphereHifiPass implements RenderPass {
       });
       this.#skyLightPipe = compiled.skyLightPipe;
       this.#froxelPipe = compiled.froxelPipe;
+      this.#froxel.bindVolumetricPipeline(compiled.froxMod, compiled.volFroxelPipe);
     } catch (err) {
       if (this.#initToken === token) this.destroy();
       throw err;
     }
   }
 
-  #ensureFroxelTexture(device: GPUDevice, cfg: HifiAtmosTierSettings): boolean {
-    if (this.#froxelTex && this.#froxelSlicesAllocated === cfg.froxelSlices) return false;
-    let nextTex: GPUTexture | null = null;
-    let nextView: GPUTextureView;
-    try {
-      nextTex = device.createTexture({
-        label: 'atmo-hifi froxel 3d',
-        dimension: '3d',
-        size: { width: cfg.froxelW, height: cfg.froxelH, depthOrArrayLayers: cfg.froxelSlices },
-        format: LUT_FORMAT,
-        usage: GPU_TEX_BINDING | GPU_TEX_STORAGE,
-      });
-      nextView = nextTex.createView({ dimension: '3d' });
-    } catch (err) {
-      safeDestroy(nextTex);
-      throw err;
-    }
-    this.#retireTex.retire(this.#froxelTex);
-    this.#froxelTex = nextTex;
-    this.#froxelView = nextView;
-    this.#froxelSlicesAllocated = cfg.froxelSlices;
-    this.#froxelBG = null;
-    return true;
-  }
-
   setRing(_ring: RingSpec): void {
     this.#lutDirty = true;
     this.#skyViewDirty = true;
     this.#skyLightDirty = true;
+    this.#froxel.resetHistory();
   }
 
   encode(ctx: FrameContext): void {
@@ -642,7 +641,6 @@ export class AtmosphereHifiPass implements RenderPass {
     const slPipe = this.#skyLightPipe;
     const slLayout = this.#skyLightLayout;
     const froxPipe = this.#froxelPipe;
-    const froxLayout = this.#froxelLayout;
     const transView = this.#transView;
     const msView = this.#msView;
     const skyViewView = this.#skyViewView;
@@ -660,7 +658,6 @@ export class AtmosphereHifiPass implements RenderPass {
       !slPipe ||
       !slLayout ||
       !froxPipe ||
-      !froxLayout ||
       !transView ||
       !msView ||
       !skyViewView
@@ -695,11 +692,8 @@ export class AtmosphereHifiPass implements RenderPass {
     const cfg = this.#tierOverride
       ? HIFI_ATMOS_QUALITY_SETTINGS[tier]
       : hifiAtmosSettingsForTier(tier, (ctx as HifiFrameContext).tierSettings);
-    this.#ensureFroxelTexture(device, cfg);
-    const froxelView = this.#froxelView;
-    if (!froxelView) return;
 
-    if (!this.#skyLightBG || !this.#froxelBG || this.#boundFrameUniforms !== ctx.frameUniforms) {
+    if (!this.#skyLightBG || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#skyLightBG = device.createBindGroup({
         label: 'atmo-hifi skylight',
         layout: slLayout,
@@ -712,20 +706,21 @@ export class AtmosphereHifiPass implements RenderPass {
           { binding: 5, resource: { buffer: skyLightBuffer } },
         ],
       });
-      this.#froxelBG = device.createBindGroup({
-        label: 'atmo-hifi froxel',
-        layout: froxLayout,
-        entries: [
-          { binding: 0, resource: { buffer: ctx.frameUniforms } },
-          { binding: 1, resource: { buffer: paramsBuffer } },
-          { binding: 2, resource: sampler },
-          { binding: 3, resource: transView },
-          { binding: 4, resource: msView },
-          { binding: 5, resource: froxelView },
-        ],
-      });
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
+
+    const froxDispatch = this.#froxel.prepareBindGroupAndUniforms({
+      device,
+      frameUniforms: ctx.frameUniforms,
+      paramsBuffer,
+      sampler,
+      transView,
+      msView,
+      ctx,
+      ring,
+      cfg,
+    });
+    if (!froxDispatch) return;
 
     const packed = packHifiAtmosUniforms(
       ctx.ring,
@@ -881,9 +876,9 @@ export class AtmosphereHifiPass implements RenderPass {
         copySkyLight = Boolean(this.#skyLightStaging && !this.#readbackPending);
       }
 
-      cp.setPipeline(froxPipe);
-      cp.setBindGroup(0, this.#froxelBG);
-      cp.dispatchWorkgroups(Math.ceil(cfg.froxelW / 4), Math.ceil(cfg.froxelH / 4));
+      cp.setPipeline(froxDispatch.pipelineOverride ?? froxPipe);
+      cp.setBindGroup(0, froxDispatch.bindGroup);
+      cp.dispatchWorkgroups(froxDispatch.workgroupsX, froxDispatch.workgroupsY);
     } finally {
       cp.end();
     }
@@ -936,7 +931,6 @@ export class AtmosphereHifiPass implements RenderPass {
     const transTex = this.#transTex;
     const msTex = this.#msTex;
     const skyViewTex = this.#skyViewTex;
-    const froxelTex = this.#froxelTex;
     this.#paramsBuffer = null;
     this.#skyLightBuffer = null;
     this.#skyLightStaging = null;
@@ -944,12 +938,9 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#transTex = null;
     this.#msTex = null;
     this.#skyViewTex = null;
-    this.#froxelTex = null;
     this.#transView = null;
     this.#msView = null;
     this.#skyViewView = null;
-    this.#froxelView = null;
-    this.#froxelSlicesAllocated = 0;
     this.#isVacuum = false;
     this.#sampler = null;
     this.#transPipe = null;
@@ -962,13 +953,12 @@ export class AtmosphereHifiPass implements RenderPass {
     this.#skyLightLayout = null;
     this.#skyLightBG = null;
     this.#froxelPipe = null;
-    this.#froxelLayout = null;
-    this.#froxelBG = null;
     this.#boundFrameUniforms = null;
     this.#usingF16 = false;
     this.#lastUploadedBytes = 0;
     this.#hasUploadedUniforms = false;
     this.#device = null;
+    this.#froxel.destroy();
     this.#retireTex.drain();
     safeDestroy(paramsBuffer);
     safeDestroy(skyLightBuffer);
@@ -976,11 +966,13 @@ export class AtmosphereHifiPass implements RenderPass {
     safeDestroy(transTex);
     safeDestroy(msTex);
     safeDestroy(skyViewTex);
-    safeDestroy(froxelTex);
   }
 }
 
-export function createAtmosphereHifiPass(opts?: { reducedMotion?: boolean }): AtmosphereHifiPass {
+export function createAtmosphereHifiPass(opts?: {
+  reducedMotion?: boolean;
+  volumetrics?: boolean | FroxelVolumetricOptions;
+}): AtmosphereHifiPass {
   return new AtmosphereHifiPass(opts);
 }
 
