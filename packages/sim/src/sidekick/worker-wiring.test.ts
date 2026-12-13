@@ -12,18 +12,19 @@ import { flushAll, stopObs } from '@arcward/obs';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { discoverLazySystems } from '../core/systems-lazy.ts';
 import { TICK_S } from '../core/tick-hz.ts';
 import { teleport } from '../core/world.ts';
 import { drainDirtyChunks, getDiggingState } from '../digging/state.ts';
 import { ringContextForSpec } from '../sidekick-terraform/guards.ts';
-import { system } from './entity.ts';
-import { discoverLazySystems } from '../core/systems-lazy.ts';
+import { SIDEKICK_CADENCE_TICKS } from '../sidekick-terraform/types.ts';
 import {
   isSidekickPlaceSimMessage,
   isSidekickSessionSimMessage,
   type SimWorkerHandle,
   startSimWorker,
 } from '../worker.ts';
+import { system } from './entity.ts';
 
 function fakeScope() {
   const listeners = new Set<(ev: MessageEvent) => void>();
@@ -113,20 +114,38 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     deliver({ v: 1, type: 'sidekickTask', task });
     system.tick(world, TICK_S);
     const state = getDiggingState(world);
-    expect(state.log.entries).toMatchObject([{ author: 'agent:sidekick:alice:1', taskId: task.id }]);
+    expect(state.log.entries).toMatchObject([
+      { author: 'agent:sidekick:alice:1', taskId: task.id },
+    ]);
     expect(state.store?.editedChunkCount).toBeGreaterThan(0);
+    for (let i = 1; i < SIDEKICK_CADENCE_TICKS; i++) system.tick(world, TICK_S);
+    expect(state.log.entries).toHaveLength(1);
+    if (behaviour.kind === 'dig_down') {
+      system.tick(world, TICK_S);
+      expect(state.log.entries).toHaveLength(2);
+    }
     const dirty = drainDirtyChunks(world);
     expect(dirty.length).toBeGreaterThan(0);
     const undo = { v: 1, type: 'sidekickUndo', ...address, taskId: task.id };
+    const beforeSpoofs = posted.length;
     deliver({ ...undo, ownerId: 'bob' });
     deliver({ ...undo, sidekick: 'alice:2' });
-    expect(state.log.entries).toHaveLength(1);
+    expect(posted).toHaveLength(beforeSpoofs);
+    expect(state.log.entries).toHaveLength(behaviour.kind === 'dig_down' ? 2 : 1);
     expect(drainDirtyChunks(world)).toEqual([]);
     deliver(undo);
-    expect(posted).toContainEqual(expect.objectContaining({ type: 'sidekickEvent', taskId: task.id, event: 'done', reason: 'completed' }));
+    expect(posted).toContainEqual(
+      expect.objectContaining({
+        type: 'sidekickEvent',
+        taskId: task.id,
+        commandId: task.id,
+        event: 'done',
+        reason: 'completed',
+      }),
+    );
     expect(drainDirtyChunks(world)).toEqual(dirty);
     // An undo during a shaft must also stop future strokes.
-    for (let i = 0; i < 30; i++) system.tick(world, TICK_S);
+    for (let i = 0; i < SIDEKICK_CADENCE_TICKS; i++) system.tick(world, TICK_S);
     expect(state.log.entries).toHaveLength(0);
     expect(state.store?.editedChunkCount).toBe(0);
   });
