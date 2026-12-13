@@ -68,6 +68,7 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['halo-sundogs', 'halo-sundogs'],
   ['hero-landmarks', 'hero-landmarks'],
   ['hifi-sky', 'atmo-hifi'],
+  ['horizon-cues', 'horizon-cues'],
   ['horizon-skirt', 'overview-skirt'],
   ['hull', 'hull-walk'],
   ['ice-halo', 'ice-halo'],
