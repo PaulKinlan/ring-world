@@ -1,3 +1,5 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import viteConfig, {
   collectorProxyOptions,
@@ -157,5 +159,125 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(collectorProxyOptions(false)).toEqual({
       persistState: { path: expect.stringContaining('apps/collector/.wrangler/state') },
     });
+  });
+
+  it('isolates active bare / boot chunks from dormant sim/worldgen/lazy kernels (#5751)', () => {
+    const mainOnly = collectGroupTests('main');
+
+    // Dormant sim kernels must stay out of `boot-sim`.
+    const dormantSimModules = [
+      '/repo/packages/sim/src/craft/chord/wasm/index.ts',
+      '/repo/packages/sim/src/thermals/wasm/index.ts',
+      '/repo/packages/sim/src/artifacts/wasm/runtime.ts',
+      '/repo/packages/sim/src/building/wasm/index.ts',
+      '/repo/packages/sim/src/player/capsule.ts',
+      '/repo/packages/sim/src/player/wasm.ts',
+      '/repo/packages/sim/src/water/wasm/index.ts',
+      '/repo/packages/sim/src/weather-terminator/wasm/index.ts',
+      '/repo/packages/sim/src/transit/wasm/index.ts',
+      '/repo/packages/sim/src/echo-stones/state.ts',
+    ];
+    for (const mod of dormantSimModules) {
+      expect(mainOnly.matchesGroup('boot-sim', mod), `boot-sim must exclude ${mod}`).toBe(false);
+    }
+
+    // Extracted lightweight active sim helpers belong in `boot-sim`.
+    const activeSimModules = [
+      '/repo/packages/sim/src/core/tick-hz.ts',
+      '/repo/packages/sim/src/fauna/state.ts',
+      '/repo/packages/sim/src/player/geom.ts',
+      '/repo/packages/sim/src/player/ring-ground.ts',
+      '/repo/packages/sim/src/transit/physics.ts',
+      '/repo/packages/sim/src/weather-terminator/store.ts',
+    ];
+    for (const mod of activeSimModules) {
+      expect(mainOnly.matchesGroup('boot-sim', mod), `boot-sim should include ${mod}`).toBe(true);
+    }
+
+    // Dormant worldgen generator WASM & optional helpers must stay out of `boot-worldgen`.
+    for (const mod of [
+      '/repo/packages/worldgen/src/generators/terraced-garden-wasm/bytes.ts',
+      '/repo/packages/worldgen/src/generators/volcanic-caldera-wasm/bytes.ts',
+      '/repo/packages/worldgen/src/life/shapes/grow.ts',
+      '/repo/packages/worldgen/src/overview/plants/index.ts',
+    ]) {
+      expect(mainOnly.matchesGroup('boot-worldgen', mod), `boot-worldgen must exclude ${mod}`).toBe(
+        false,
+      );
+    }
+
+    // Dormant opt-in helpers and Worker-less fallbacks must stay out of `boot-features` & `boot-shared`.
+    for (const mod of [
+      '/repo/apps/web/src/ringworld-flight/compose.ts',
+      '/repo/apps/web/src/integration/start-view-search.ts',
+      '/repo/apps/web/src/transit/contract.ts',
+    ]) {
+      expect(mainOnly.matchesGroup('boot-features', mod), `boot-features excludes ${mod}`).toBe(
+        false,
+      );
+      expect(mainOnly.matchesGroup('boot-shared', mod), `boot-shared excludes ${mod}`).toBe(false);
+    }
+
+    // When a built `apps/web/dist` exists, assert the emitted bare `/` static closure pulls zero
+    // dormant shared chunks (`sim-shared`, `worldgen-shared`, `lazy-shared`, `ringworld-flight`)
+    // and zero dormant WASM sources.
+    const distDir = join(import.meta.dirname, 'dist');
+    const htmlPath = join(distDir, 'index.html');
+    const assetsDir = join(distDir, 'assets');
+    if (!existsSync(htmlPath) || !existsSync(assetsDir)) return;
+
+    const html = readFileSync(htmlPath, 'utf8');
+    const seeds = [...html.matchAll(/assets\/([^"'?#]+\.js)/g)].map((m) => m[1] as string);
+    const barrel = readdirSync(assetsDir).find(
+      (f) => f.startsWith('_virtual_arcward-default-boot-barrel') && f.endsWith('.js'),
+    );
+    if (barrel) seeds.push(barrel);
+
+    const seen = new Set<string>();
+    const queue = [...seeds];
+    while (queue.length > 0) {
+      const file = queue.shift();
+      if (!file || seen.has(file)) continue;
+      seen.add(file);
+      const full = join(assetsDir, file);
+      if (!existsSync(full)) continue;
+      const code = readFileSync(full, 'utf8');
+      for (const match of code.matchAll(/(?:\bfrom|\bimport)\s*["']\.\/([^"']+\.js)["']/g)) {
+        const dep = match[1];
+        if (dep && !seen.has(dep)) queue.push(dep);
+      }
+    }
+
+    const forbiddenChunks = [
+      /^sim-shared-/,
+      /^worldgen-shared-/,
+      /^lazy-shared-/,
+      /^ui-shared-/,
+      /^ringworld-flight-/,
+    ];
+    const forbiddenSources = [
+      'craft/chord/wasm',
+      'thermals/wasm',
+      'artifacts/wasm',
+      'building/wasm',
+      'player/wasm',
+      'sim/src/water/wasm',
+      'weather-terminator/wasm',
+      'sim/src/transit/wasm',
+      'terraced-garden-wasm',
+      'volcanic-caldera-wasm',
+    ];
+    for (const chunk of seen) {
+      for (const re of forbiddenChunks) {
+        expect(re.test(chunk), `bare / closure must not statically import ${chunk}`).toBe(false);
+      }
+      const mapPath = join(assetsDir, `${chunk}.map`);
+      if (!existsSync(mapPath)) continue;
+      const map = JSON.parse(readFileSync(mapPath, 'utf8')) as { readonly sources?: string[] };
+      for (const needle of forbiddenSources) {
+        const hits = (map.sources ?? []).filter((s) => s.includes(needle));
+        expect(hits, `bare / chunk ${chunk} must not contain dormant source ${needle}`).toEqual([]);
+      }
+    }
   });
 });

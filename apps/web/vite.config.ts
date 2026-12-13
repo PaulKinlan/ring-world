@@ -112,7 +112,7 @@ export const DEFAULT_MAIN_BOOT_DIRS = [
 ] as const;
 
 const DEFAULT_MAIN_BOOT_RE = new RegExp(
-  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|ambience-boot|moments|soundscape-boot|stings-boot|world-probe)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|options-drawer[\\\\/]bindings-editor\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|perf-profiler[\\\\/](?:model|toggle)\\.ts$|glass-hud[\\\\/]options-toggle\\.ts$|save-registry[\\\\/](?:persistence|persistence-ui)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|postcard[\\\\/](?:png-meta|compose|worker-capture)\\.ts$|gpu-help[\\\\/]text\\.ts$|instant-class-switch[\\\\/]transform\\.ts$|flight-deck[\\\\/]telemetry\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|shared[\\\\/](?:generator-lineage|raf-loop)\\.ts$|integration[\\\\/](?:arrival-sightline|detmath-seed|start-view-client|start-view-search)\\.ts$)|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:a11y-settings|caves-hud|echo-stones|fauna-guide|flag-hub)[\\\\/]panel\\.ts$)`,
+  `(?:apps[\\\\/]web[\\\\/]src[\\\\/](?:(?:${DEFAULT_MAIN_BOOT_DIRS.join('|')})[\\\\/](?!.*\\.worker\\.ts$|engines[\\\\/](?!loaders\\.ts$)).+\\.ts$|skeleton[\\\\/](?:bare-launchers|spa-ring-nav)\\.ts$|(?:controls-guide|photo-mode|live-presence)[\\\\/]stub\\.ts$|audio[\\\\/](?:a11y-bridge|ambience-boot|moments|soundscape-boot|stings-boot|world-probe)\\.ts$|mobile[\\\\/]quality[\\\\/](?:apply-tier|governor)\\.ts$|options-drawer[\\\\/]bindings-editor\\.ts$|perf-offer[\\\\/](?:card|detector|offer)\\.ts$|perf-profiler[\\\\/](?:model|toggle)\\.ts$|glass-hud[\\\\/]options-toggle\\.ts$|save-registry[\\\\/](?:persistence|persistence-ui)\\.ts$|pressure[\\\\/](?:record|watch)\\.ts$|compat-request[\\\\/](?:probe|watch)\\.ts$|postcard[\\\\/](?:png-meta|compose|worker-capture)\\.ts$|gpu-help[\\\\/]text\\.ts$|instant-class-switch[\\\\/]transform\\.ts$|flight-deck[\\\\/]telemetry\\.ts$|ring-real-time[\\\\/]arrival\\.ts$|shared[\\\\/](?:generator-lineage|raf-loop)\\.ts$|integration[\\\\/](?:arrival-sightline|detmath-seed|start-view-client)\\.ts$)|packages[\\\\/]ui[\\\\/]src[\\\\/]panels[\\\\/](?:a11y-settings|caves-hud|echo-stones|fauna-guide|flag-hub)[\\\\/]panel\\.ts$)`,
 );
 
 /**
@@ -139,6 +139,81 @@ const MAIN_BOOT_FEATURES_GROUP = {
   minShareCount: 1,
   minSize: 0,
   priority: 30,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Small cross-feature helpers statically imported by bare `/` default-on features (`#5751`).
+ * Keeping them in `boot-shared` prevents `boot-features` from pulling `lazy-shared` (and with
+ * it dormant opt-in chunks such as `ringworld-flight` and all 128 opt-in flag modules).
+ */
+const MAIN_BOOT_SHARED_GROUP = {
+  name: 'boot-shared',
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/]diagnosis\.ts$|photo-mode[\\/](?:postcard|state)\.ts$|shared-world[\\/]pathname\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:detmath|rng|noise|address|input)[\\/]src[\\/])/,
+  minShareCount: 2,
+  minSize: 0,
+  maxSize: 1_200_000,
+  priority: 26,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Active bare `/` UI primitives and panel types (`#5751`), isolated from dormant opt-in panel
+ * types/styles (`ring-picker/tour`, `survey-*`, `building`, `artifacts`, etc.) in `ui-shared`.
+ */
+const MAIN_BOOT_UI_GROUP = {
+  name: 'boot-ui',
+  test: /packages[\\/]ui[\\/]src[\\/](?:(?:dialog-motion|dom|format|key-labels|mobile-layout|radiogroup)\.ts$|i18n[\\/](?:en|index|runtime|types)\.ts$|world-screens[\\/]|panels[\\/](?:a11y-settings|audio-captions|cairns|caves-hud|echo-stones|fauna-guide|field-journal|flag-hub|options|thermals|tool-dock|transit-ride|waypoints|weather-hud)[\\/](?!panel\.ts$))/,
+  minShareCount: 2,
+  minSize: 0,
+  maxSize: 1_200_000,
+  priority: 24,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Active bare `/` audio helpers and biome parameter tables (`#5751`), isolated from dormant
+ * audio engines (`craft`, `hydro-skimmer`, etc.) in `audio-shared`.
+ */
+const MAIN_BOOT_AUDIO_GROUP = {
+  name: 'boot-audio',
+  test: /packages[\\/]audio[\\/]src[\\/](?:(?:lifecycle|wind-params)\.ts$|worklet[\\/]protocol\.ts$|(?:ambience|bus|echo-stones|fauna|habitat-acoustics|music|stings|weather)[\\/](?!.*(?:worklet|panel|start)\.ts$)|soundscape[\\/](?:cues|dsp|params|protocol|shared)\.ts$|[^\\/]+[\\/]types\.ts$)/,
+  minShareCount: 2,
+  minSize: 0,
+  maxSize: 1_200_000,
+  priority: 24,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Active bare `/` `@arcward/sim` modules (`#5751`), strictly excluding dormant simulation kernels
+ * (`craft`, `craft/chord/wasm`, `thermals/wasm`, `artifacts/wasm`, `building/wasm`, `survival`,
+ * `inventory`, `player/capsule`, `player/wasm`, `water/wasm`, `weather-terminator/wasm`,
+ * `transit/wasm`, `atlas/wasm`, `echo-stones/state`, etc.) so `boot-features` never imports
+ * `sim-shared`.
+ */
+const MAIN_BOOT_SIM_GROUP = {
+  name: 'boot-sim',
+  test: /packages[\\/]sim[\\/]src[\\/](?:cairns[\\/]phrases\.ts$|clock[\\/]|core[\\/](?:look|pos|tick-hz|types|world|wasm[\\/](?:bytes|runtime))\.ts$|craft[\\/]tuning\.ts$|cylinder-physics[\\/]|echo-stones[\\/](?!state\.ts$)|ecology[\\/]|fauna[\\/]|lap[\\/]|player[\\/](?:geom|ring-ground)\.ts$|replay[\\/](?:codec|types|wasm|wasm[\\/]bytes)\.ts$|soaring[\\/]|survey[\\/](?:artificial-state|option-b)\.ts$|transit[\\/](?:physics|types)\.ts$|vista-hunts[\\/]|water[\\/]state\.ts$|weather-terminator[\\/](?:store|types)\.ts$)/,
+  minShareCount: 2,
+  minSize: 0,
+  maxSize: 1_200_000,
+  priority: 18,
+  includeDependenciesRecursively: false,
+} as const;
+
+/**
+ * Active bare `/` `@arcward/worldgen` modules (`#5751`), strictly excluding dormant generator WASM
+ * packages (`generators/*-wasm`), `overview`, `life/shapes`, `life/placement`, `groves`, `hull`,
+ * `journeys`, `telescope`, `faults`, and `worker` so `boot-features` never imports `worldgen-shared`.
+ */
+const MAIN_BOOT_WORLDGEN_GROUP = {
+  name: 'boot-worldgen',
+  test: /packages[\\/]worldgen[\\/]src[\\/](?:(?:caves|context|ecology|fauna|features|landmarks|life[\\/]tree-of-life|lore|models|terrain|transit|vista-hunts|volume|weather)[\\/]|generators[\\/](?:lazy|lineage|oneill-banded-math|store)\.ts$|generators[\\/](?:overview-wasm|wasm)[\\/]|overview[\\/](?:overview\.ts$|wasm[\\/])|water[\\/]water-at\.ts$)/,
+  minShareCount: 2,
+  minSize: 0,
+  maxSize: 1_200_000,
+  priority: 12,
   includeDependenciesRecursively: false,
 } as const;
 
@@ -243,9 +318,10 @@ const WORKER_AUDIO_LIGHT_SHARED_GROUP = {
 
 /**
  * Rolldown `codeSplitting` configuration consolidating shared `layers`, default-on main boot
- * chunks (`boot-shell`, `boot-features`), and internal package fragments while keeping opt-in
- * feature/route/pass/generator/worklet boundaries intact (`#5442`, `#5607`). Worker builds also
- * consolidate core/audio/light helpers without bloating the main page's cold-boot preload graph.
+ * chunks (`boot-shell`, `boot-features`, `boot-shared`, `boot-sim`, `boot-worldgen`, `boot-ui`,
+ * `boot-audio`), and dormant shared fragments while keeping opt-in feature/route/pass/generator/
+ * worklet boundaries intact and isolated from bare `/` (`#5442`, `#5607`, `#5751`). Worker builds
+ * also consolidate core/audio/light helpers without bloating the main page's cold-boot preload graph.
  */
 export function createRolldownChunkConfig(
   target: 'main' | 'worker' = 'main',
@@ -263,12 +339,17 @@ export function createRolldownChunkConfig(
       : [
           MAIN_BOOT_SHELL_GROUP,
           MAIN_BOOT_FEATURES_GROUP,
+          MAIN_BOOT_SHARED_GROUP,
+          MAIN_BOOT_UI_GROUP,
+          MAIN_BOOT_AUDIO_GROUP,
           MAIN_UI_SHARED_GROUP,
           MAIN_AUDIO_SHARED_GROUP,
           MAIN_LIGHT_LAZY_SHARED_GROUP,
           LAYERS_CHUNK_GROUP,
+          MAIN_BOOT_SIM_GROUP,
           RENDER_SHARED_GROUP,
           SIM_SHARED_GROUP,
+          MAIN_BOOT_WORLDGEN_GROUP,
           MAIN_LAZY_SHARED_GROUP,
           WORLDGEN_SHARED_GROUP,
         ];

@@ -30,11 +30,11 @@ import {
 import type { World } from '../core/types.ts';
 import { copyPos } from '../core/world.ts';
 import { getEcologyGrid } from '../ecology/state.ts';
-import { isFiniteRingPos } from '../player/capsule.ts';
-import { defaultGroundForRing, isFullRingSpec } from '../player/system.ts';
+import { isFiniteRingPos } from '../player/geom.ts';
+import { defaultGroundForRing, isFullRingSpec } from '../player/ring-ground.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
 import { sharedRingContext } from '../water/state.ts';
-import { getTerminatorWeatherState } from '../weather-terminator/state.ts';
+import { getTerminatorWeatherState } from '../weather-terminator/store.ts';
 import type { TerminatorWeatherPhase } from '../weather-terminator/types.ts';
 import { faunaAtan2, faunaHypot2, faunaSinCos, faunaWrapAnglePi } from './det-trig.ts';
 import { getFaunaHerdWasmKernel } from './herd-wasm/runtime.ts';
