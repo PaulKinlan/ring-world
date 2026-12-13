@@ -285,9 +285,8 @@ export function startNetWorker(
               fedDirectToRender,
             });
           },
-          onStatusChange: (status) => {
-            post({ type: 'lp:status', id: msg.id, status });
-          },
+          onStatusChange: (status) => post({ type: 'lp:status', id: msg.id, status }),
+          onSocketError: (rec) => post({ type: 'lp:wsError', id: msg.id, ...rec }),
         });
         lpClients.set(msg.id, client);
         post({ type: 'lp:status', id: msg.id, status: client.status() });

@@ -2,6 +2,7 @@
 // from the main thread itself, watches the page, and hands everything to the sinks.
 import { isMessage, type ObsContext, type ObsRecord } from '@arcward/core';
 import { safeJson, utf8Length } from './batch.ts';
+import { attachBreadcrumbsToErrorData, BreadcrumbRing } from './breadcrumbs.ts';
 import {
   observeMemory,
   observePageErrors,
@@ -134,6 +135,7 @@ export function startHub(opts: HubOptions): Hub {
   if (telemetry) sinks.push(networkSink({ endpoint: safeOpts.endpoint, ...safeOpts.network }));
   const ports: MessagePort[] = [];
   const stops: Array<() => void> = [];
+  const breadcrumbs = new BreadcrumbRing();
   /**
    * Recent contexts with the time each took effect, oldest first. Workers flush once a
    * second, so their records can arrive after a change; each record gets the context
@@ -162,41 +164,52 @@ export function startHub(opts: HubOptions): Hub {
   }
 
   function prepareRecords(records: ObsRecord[]): ObsRecord[] {
-    if (!allowCrashReplay) {
-      let stripped: ObsRecord[] | null = null;
-      for (let i = 0; i < records.length; i++) {
-        const r = records[i] as ObsRecord;
-        const clean = stripReplayField(r);
-        if (clean !== r) {
-          stripped ??= records.slice();
-          stripped[i] = clean;
-        }
-      }
-      return stripped ?? records;
-    }
-    if (!telemetry || !crashReplayProvider) return records;
     let out: ObsRecord[] | null = null;
     let cachedReplay: string | undefined;
     let queried = false;
     for (let i = 0; i < records.length; i++) {
-      const r = records[i] as ObsRecord;
-      if (r.k !== 'error') continue;
-      const existingData = isPlainObject(r.d) ? r.d : undefined;
-      if (existingData && Object.hasOwn(existingData, 'replay')) continue;
-      if (!queried) {
-        queried = true;
-        try {
-          cachedReplay = sanitizeCrashReplay(crashReplayProvider());
-        } catch {
-          cachedReplay = undefined;
+      let r = records[i] as ObsRecord;
+      if (!allowCrashReplay) {
+        const clean = stripReplayField(r);
+        if (clean !== r) {
+          out ??= records.slice();
+          out[i] = clean;
+          r = clean;
         }
       }
-      if (!cachedReplay) break;
-      const nextData = { ...(existingData ?? {}), replay: cachedReplay };
-      const encoded = safeJson(nextData);
-      if (encoded === undefined || utf8Length(encoded) > COLLECTOR_MAX_DATA_BYTES) continue;
-      out ??= records.slice();
-      out[i] = { ...r, d: nextData };
+      if (r.k === 'event') {
+        breadcrumbs.push(r);
+        continue;
+      }
+      if (r.k !== 'error') continue;
+      if (allowCrashReplay && telemetry && crashReplayProvider) {
+        const existingData = isPlainObject(r.d) ? r.d : undefined;
+        if (!existingData || !Object.hasOwn(existingData, 'replay')) {
+          if (!queried) {
+            queried = true;
+            try {
+              cachedReplay = sanitizeCrashReplay(crashReplayProvider());
+            } catch {
+              cachedReplay = undefined;
+            }
+          }
+          if (cachedReplay) {
+            const nextData = { ...(existingData ?? {}), replay: cachedReplay };
+            const encoded = safeJson(nextData);
+            if (encoded !== undefined && utf8Length(encoded) <= COLLECTOR_MAX_DATA_BYTES) {
+              const withReplay = { ...r, d: nextData };
+              out ??= records.slice();
+              out[i] = withReplay;
+              r = withReplay;
+            }
+          }
+        }
+      }
+      const nextData = attachBreadcrumbsToErrorData(r.d, breadcrumbs, COLLECTOR_MAX_DATA_BYTES);
+      if (nextData !== r.d) {
+        out ??= records.slice();
+        out[i] = { ...r, d: nextData };
+      }
     }
     return out ?? records;
   }
@@ -366,6 +379,7 @@ export function startHub(opts: HubOptions): Hub {
       flushNow(true);
       attachLocal(undefined);
       closed = true;
+      breadcrumbs.clear();
       for (const s of [...sinks]) {
         try {
           s.close?.();

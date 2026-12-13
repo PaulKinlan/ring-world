@@ -501,9 +501,9 @@ export interface ManagedSocketHandlers {
   readonly onOpen?: (socket: ManagedSocket) => void;
   readonly onJson?: (msg: unknown) => void;
   readonly onBinary?: (bytes: Uint8Array) => void;
-  readonly onClose?: () => void;
+  readonly onClose?: (info?: { code: number; wasClean: boolean }) => void;
   readonly onReconnecting?: () => void;
-  readonly onError?: (err: Error) => void;
+  readonly onError?: (err?: Error) => void;
   readonly readOnly?: boolean;
   readonly autoReconnect?: boolean;
   readonly reconnectBackoff?: ReconnectBackoff | ReconnectBackoffConfig;
@@ -531,6 +531,9 @@ export function openManagedSocket(
   let notifiedClose = false;
   let syncFactoryFailed = false;
   let syncFactoryError: unknown;
+  let lastCloseCode = 1006;
+  let lastCloseWasClean = false;
+  let detachSocketClose = (): void => {};
 
   const adapterOpts: WebSocketDoAdapterOptions = {
     url,
@@ -552,7 +555,17 @@ export function openManagedSocket(
       : {}),
     socketFactory: (targetUrl) => {
       try {
-        return createSocket(targetUrl) as unknown as TransportWebSocketLike;
+        detachSocketClose();
+        const sock = createSocket(targetUrl) as unknown as TransportWebSocketLike;
+        const onRawClose = (ev: unknown): void => {
+          const r =
+            ev && typeof ev === 'object' ? (ev as { code?: unknown; wasClean?: unknown }) : null;
+          lastCloseCode = typeof r?.code === 'number' && Number.isFinite(r.code) ? r.code : 1006;
+          lastCloseWasClean = typeof r?.wasClean === 'boolean' ? r.wasClean : false;
+        };
+        sock.addEventListener?.('close', onRawClose);
+        detachSocketClose = () => sock.removeEventListener?.('close', onRawClose);
+        return sock;
       } catch (err) {
         syncFactoryFailed = true;
         syncFactoryError = err;
@@ -612,12 +625,14 @@ export function openManagedSocket(
     }
     if (state === 'closed' && !notifiedClose) {
       notifiedClose = true;
+      const closeInfo = { code: lastCloseCode, wasClean: lastCloseWasClean };
       cleanupSubs();
-      safeHandlers.onClose?.();
+      safeHandlers.onClose?.(closeInfo);
     }
   });
 
   cleanupSubs = (): void => {
+    detachSocketClose();
     unsubControl();
     unsubDatagram();
     unsubState();
@@ -629,9 +644,10 @@ export function openManagedSocket(
     if (syncFactoryFailed || clientClosed || notifiedClose) return;
     if (adapter.state() !== 'reconnecting') {
       notifiedClose = true;
+      const closeInfo = { code: lastCloseCode, wasClean: lastCloseWasClean };
       cleanupSubs();
       adapter.close(1006, 'connect-failed');
-      safeHandlers.onClose?.();
+      safeHandlers.onClose?.(closeInfo);
     }
   });
 
