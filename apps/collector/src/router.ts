@@ -7,6 +7,7 @@ import {
   resolveEarlyHintLinkValues,
 } from './early-hints.ts';
 import type { Env } from './env.ts';
+import { scriptNonce } from './headers.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
 import { type DayPrebootRewrite, injectOgMeta } from './og/html.ts';
@@ -18,12 +19,14 @@ import {
   type OgCardMeta,
 } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
+import { handlePresenceDo, isPresenceDoPath } from './presence-do/route.ts';
 import { handlePush, isPushPath } from './push/route.ts';
 import { isRingRepairsPath } from './ring-repairs/path.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
+import { handlePerfRun, PERF_RUN_ENDPOINT } from './routes/perf-run.ts';
 import { handleReports } from './routes/reports.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
@@ -362,6 +365,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     if (isEchoStonesPath(pathname)) {
       return handleEchoStones(request, env);
     }
+    if (isPresenceDoPath(pathname)) {
+      return handlePresenceDo(request, env);
+    }
     if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
       return handleWorld(request, env);
     }
@@ -371,6 +377,8 @@ export async function route(request: Request, env: Env): Promise<Response> {
     switch (pathname) {
       case OBS_ENDPOINT:
         return handleObs(request, env);
+      case PERF_RUN_ENDPOINT:
+        return handlePerfRun(request, env);
       case REPORTS_ENDPOINT:
         return handleReports(request, env);
       case HEALTH_ENDPOINT:
@@ -441,7 +449,11 @@ export async function route(request: Request, env: Env): Promise<Response> {
     const day = buildDayOgMeta(parsedUrl);
     return serveHtmlWithOgMeta(request, day.meta, parsedUrl.origin, env, {
       cacheControl: day.dependsOnToday ? 'no-store' : 'no-cache',
-      dayPreboot: { targetPathAndSearch: day.targetPathAndSearch, date: day.date },
+      dayPreboot: {
+        targetPathAndSearch: day.targetPathAndSearch,
+        date: day.date,
+        nonce: scriptNonce(request),
+      },
     });
   }
   // Everything else: serve matching static asset if present, or index.html on clean non-asset

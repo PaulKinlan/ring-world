@@ -49,17 +49,55 @@ function gitInitCommit(dir: string): void {
 }
 
 describe('turbo.json & workspace script architecture', () => {
-  it('covers all global dependencies, pass-through env vars, and split tasks in root turbo.json', () => {
-    const rootTurbo = JSON.parse(readFileSync(join(REPO_ROOT, 'turbo.json'), 'utf8')) as {
-      globalDependencies: string[];
-      globalPassThroughEnv: string[];
-      tasks: Record<string, unknown>;
-    };
-    expect(rootTurbo.globalDependencies).toContain('assets/surfaces/**');
-    expect(rootTurbo.globalDependencies).toContain('assets/models/**');
+  it('scopes asset dependencies out of root turbo.json and onto asset-reading packages', () => {
+    const readTurbo = (rel: string) =>
+      JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {
+        globalDependencies?: string[];
+        globalPassThroughEnv?: string[];
+        tasks: Record<string, { inputs?: string[] }>;
+      };
+
+    const rootTurbo = readTurbo('turbo.json');
+    expect(rootTurbo.globalDependencies ?? []).not.toContain('assets/surfaces/**');
+    expect(rootTurbo.globalDependencies ?? []).not.toContain('assets/models/**');
     expect(rootTurbo.globalPassThroughEnv).toContain('ARCWARD_BROWSER_WS_ENDPOINT');
     expect(Object.keys(rootTurbo.tasks)).toEqual(
       expect.arrayContaining(['typecheck', 'lint', 'test', 'test:node', 'test:browser', 'build']),
+    );
+
+    const webTurbo = readTurbo('apps/web/turbo.json');
+    for (const task of ['test', 'test:node', 'test:browser', 'build']) {
+      expect(webTurbo.tasks[task]?.inputs).toEqual(
+        expect.arrayContaining([
+          '$TURBO_ROOT$/assets/surfaces/**',
+          '$TURBO_ROOT$/assets/models/**',
+        ]),
+      );
+    }
+
+    const renderTurbo = readTurbo('packages/render/turbo.json');
+    for (const task of ['test', 'test:node', 'test:browser']) {
+      expect(renderTurbo.tasks[task]?.inputs).toEqual(
+        expect.arrayContaining([
+          '$TURBO_ROOT$/assets/surfaces/**',
+          '$TURBO_ROOT$/assets/models/**',
+        ]),
+      );
+    }
+  });
+
+  it('hashes the Chromium selector for browser-capable tests, including the bench override', () => {
+    const tasks = (path: string) =>
+      JSON.parse(readFileSync(join(REPO_ROOT, path), 'utf8')).tasks as Record<
+        string,
+        { env?: string[] }
+      >;
+    const root = tasks('turbo.json');
+    expect(root.test?.env).toContain('ARCWARD_CHROMIUM');
+    expect(root['test:browser']?.env).toContain('ARCWARD_CHROMIUM');
+    expect(root['test:node']?.env ?? []).not.toContain('ARCWARD_CHROMIUM');
+    expect(tasks('tools/bench/turbo.json')['test:browser']?.env).toEqual(
+      expect.arrayContaining(['$TURBO_EXTENDS$', 'ARCWARD_WEBGPU_SOFTWARE', 'VK_DRIVER_FILES']),
     );
   });
 

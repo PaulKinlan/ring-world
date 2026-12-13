@@ -40,6 +40,26 @@ interface Fetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
+interface DurableObjectId {
+  toString(): string;
+  equals?(other: DurableObjectId): boolean;
+  readonly name?: string;
+}
+
+interface DurableObjectStub {
+  readonly id?: DurableObjectId;
+  readonly name?: string;
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+interface DurableObjectNamespace {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): DurableObjectStub;
+  idFromString?(id: string): DurableObjectId;
+  newUniqueId?(options?: { jurisdiction?: string }): DurableObjectId;
+  getByName?(name: string): DurableObjectStub;
+}
+
 interface AnalyticsEngineDataPoint {
   readonly indexes?: (ArrayBuffer | string)[];
   readonly doubles?: number[];

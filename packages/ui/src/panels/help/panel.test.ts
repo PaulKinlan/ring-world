@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HELP_CSS } from './panel.ts';
+import { HELP_CSS } from './public.ts';
 import {
   HELP_CONTROL_SECTIONS,
   NO_ACTIVE_DOC,

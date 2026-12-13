@@ -36,6 +36,7 @@ import {
   histogramStrideForQuality,
 } from './exposure.ts';
 import { HdrLimitTracker } from './hdr-limit.ts';
+import { clampRcasSharpness, safeDestroyResource as safeDestroy } from './rcas.ts';
 import {
   applyGradePreset,
   computeStarWhiteBalance,
@@ -86,6 +87,8 @@ export interface StandalonePostOptions {
   readonly extraHooks?: readonly PostToneMapHook[];
   /** What the output shows (42-hdr-sky). `extended` turns on the highlight gain. Left out: `standard`. */
   readonly outputRange?: OutputRange;
+  /** Optional fused 5-tap RCAS sharpening strength `[0, 1]` override. */
+  readonly rcasSharpness?: number;
 }
 
 const DEFAULT_RANGE: ExposureRange = {
@@ -94,15 +97,6 @@ const DEFAULT_RANGE: ExposureRange = {
   minExposure: DEFAULT_EXPOSURE_CONFIG.keyValue / 256,
   maxExposure: DEFAULT_EXPOSURE_CONFIG.keyValue / 2 ** DEFAULT_MIN_EXPOSURE_LOG2,
 };
-
-function safeDestroy(resource: { destroy(): void } | null | undefined): void {
-  if (!resource) return;
-  try {
-    resource.destroy();
-  } catch {
-    // Ignore lost-device destroy errors during teardown.
-  }
-}
 
 /** Invokes registered post-tone-map (flash-limit) hooks in deterministic order without allocating. */
 export function runPostToneMapHooks(
@@ -129,6 +123,8 @@ export function runPostToneMapHooks(
 export interface PostPassOptions {
   /** Freeze per-frame temporal grain seed for `prefers-reduced-motion` (0-px diff across frames; default false). */
   readonly reducedMotion?: boolean;
+  /** Initial fused 5-tap RCAS sharpening strength `[0, 1]` (default `0`, off). */
+  readonly rcasSharpness?: number;
 }
 
 export class PostPass implements FrameHookPass {
@@ -146,6 +142,7 @@ export class PostPass implements FrameHookPass {
   #whiteBalance: [number, number, number] = [1, 1, 1];
   #fireflyStrength = DEFAULT_FIREFLY_STRENGTH;
   #bloomRadius = DEFAULT_BLOOM_RADIUS;
+  #rcasSharpness = 0;
   #outputTarget: PostOutputTarget | null = null;
   #fixedDtS: number | null = null;
   #lastWallMs = -1;
@@ -160,17 +157,7 @@ export class PostPass implements FrameHookPass {
   readonly #computePassDesc: GPUComputePassDescriptor = { label: 'post.compute' };
   readonly #hooks: PostToneMapHook[] = [];
   readonly #tonemapParams = new Float32Array(TONEMAP_PARAMS_FLOATS);
-  readonly #packScratch: {
-    dials: PostArtDials;
-    whiteBalance: Rgb;
-    grainSeed: number;
-    artDialBloom: number;
-    artDialGrain: number;
-    exposureCompensationStops: number;
-    useFrameArtDials: boolean;
-    useFrameExposureComp: boolean;
-    hdrLimit: number;
-  } = {
+  readonly #packScratch = {
     dials: this.#dials,
     whiteBalance: this.#whiteBalance,
     grainSeed: 0,
@@ -180,6 +167,7 @@ export class PostPass implements FrameHookPass {
     useFrameArtDials: false,
     useFrameExposureComp: false,
     hdrLimit: 0,
+    rcasSharpness: 0,
   };
   readonly #exposureOpts: {
     frameUniforms: GPUBuffer;
@@ -262,6 +250,16 @@ export class PostPass implements FrameHookPass {
 
   constructor(opts: PostPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#rcasSharpness = clampRcasSharpness(opts.rcasSharpness);
+  }
+
+  /** Fused 5-tap RCAS contrast-adaptive sharpening strength `[0, 1]` (default `0`). */
+  get rcasSharpness(): number {
+    return this.#rcasSharpness;
+  }
+
+  setRcasSharpness(v: number): void {
+    this.#rcasSharpness = clampRcasSharpness(v);
   }
 
   /** True when active bloom and tone-map stages compiled with hardware `shader-f16`. */
@@ -580,14 +578,8 @@ export class PostPass implements FrameHookPass {
         this.#hdrLimit?.rest();
       }
       pack.hdrLimit = hdrLimit;
+      pack.rcasSharpness = clampRcasSharpness(opts.rcasSharpness ?? this.#rcasSharpness);
       packTonemapParams(this.#tonemapParams, pack as PackTonemapInputs);
-      // reserved.z > 0.5 enables direct 1:1 textureLoad in fsTonemap (avoids 4-texel bilinear overhead).
-      this.#tonemapParams[30] =
-        opts.outputTexture &&
-        opts.sourceWidth === opts.outputTexture.width &&
-        opts.sourceHeight === opts.outputTexture.height
-          ? 1
-          : 0;
 
       const bloomActive = (this.#tonemapParams[0] ?? 0) > 0;
       const seed = this.#seedChannel

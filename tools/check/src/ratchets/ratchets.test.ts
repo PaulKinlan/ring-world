@@ -4,7 +4,12 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { readSnapshotText, withRepoSnapshot } from '../snapshot.ts';
 import { listTs } from '../workspace.ts';
-import { COLD_BOOT_BUDGET_BYTES, checkBundleBudget } from './bundle-budget.ts';
+import {
+  COLD_BOOT_BUDGET_BYTES,
+  checkBundleBudget,
+  didWebBuildSucceed,
+  runPostBuildBundleBudget,
+} from './bundle-budget.ts';
 import { checkDeadPassesAndExports, LEGACY_UNREFERENCED_PASSES } from './dead-code.ts';
 import { checkDefaultFlagsCeiling, MAX_DEFAULT_ON_FLAGS } from './default-flags-ceiling.ts';
 import { type RatchetOptions, runRatchets } from './index.ts';
@@ -76,6 +81,132 @@ describe('anti-bloat ratchets (#5445)', () => {
     it('exports positive explicit COLD_BOOT_BUDGET_BYTES ceilings', () => {
       expect(COLD_BOOT_BUDGET_BYTES.initialHtmlAndPreloadGz).toBeGreaterThan(100_000);
       expect(COLD_BOOT_BUDGET_BYTES.onboardingBootGz).toBeGreaterThan(50_000);
+    });
+
+    it('detects whether Phase 2a Turbo output ran @arcward/web:build cleanly (#5477)', () => {
+      expect(didWebBuildSucceed('@arcward/web:build: cache miss, executing abc123\n')).toBe(true);
+      expect(didWebBuildSucceed('\u001b[32m@arcward/web:build:\u001b[0m cache hit\n')).toBe(true);
+      expect(
+        didWebBuildSucceed(
+          '@arcward/web:build: cache miss, executing abc123\n@arcward/web#build: ERROR\n',
+        ),
+      ).toBe(false);
+      expect(didWebBuildSucceed('@arcward/tool-bench:test:node: cache hit\n')).toBe(false);
+    });
+
+    it('evaluates runPostBuildBundleBudget only when @arcward/web:build succeeded and enforces requireDist (#5477)', () => {
+      const html =
+        '<!doctype html><html><head><script type="module" src="/assets/boot-xyz.js"></script></head></html>';
+      const chunk = 'export const x = 1;\n'.repeat(20);
+      const webBuiltLog = '@arcward/web:build: cache miss, executing abc123\n';
+      const otherPkgLog = '@arcward/tool-bench:lint: cache hit\n';
+
+      withTempRepo(
+        {
+          'apps/web/dist/index.html': html,
+          'apps/web/dist/assets/boot-xyz.js': chunk,
+        },
+        (root) => {
+          // Stale oversized dist is ignored when @arcward/web:build did not run or --no-build was set.
+          expect(
+            runPostBuildBundleBudget(root, otherPkgLog, false, {
+              budgets: { initialHtmlAndPreloadGz: 10, onboardingBootGz: 10 },
+            }),
+          ).toBe(true);
+          expect(
+            runPostBuildBundleBudget(root, webBuiltLog, true, {
+              budgets: { initialHtmlAndPreloadGz: 10, onboardingBootGz: 10 },
+            }),
+          ).toBe(true);
+
+          // Once @arcward/web:build succeeds, budget failures fail the gate and clean builds pass.
+          expect(
+            runPostBuildBundleBudget(root, webBuiltLog, false, {
+              budgets: { initialHtmlAndPreloadGz: 10, onboardingBootGz: 10 },
+            }),
+          ).toBe(false);
+          expect(
+            runPostBuildBundleBudget(root, webBuiltLog, false, {
+              budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 5000 },
+            }),
+          ).toBe(true);
+        },
+      );
+
+      // Missing dist after a purported @arcward/web:build fails with requireDist: true.
+      withTempRepo({ 'apps/web/src/main.ts': 'export const ok = true;\n' }, (root) => {
+        expect(runPostBuildBundleBudget(root, webBuiltLog, false)).toBe(false);
+      });
+    });
+
+    it('counts only the active build onboarding-boot chunk when stale hashed generations remain in dist (#5527)', () => {
+      const html = [
+        '<!doctype html><html><head>',
+        '<link rel="modulepreload" href="/assets/layout-new.js">',
+        '<script type="module" src="/assets/main-new.js"></script>',
+        '</head></html>',
+      ].join('\n');
+
+      // Generate ~600 B incompressible-ish JS chunks (> 300 B gz each) so 1 passes 500 B gz while 2 exceed it.
+      const makeChunk = (tag: string) =>
+        Array.from({ length: 40 }, (_, i) => `export const ${tag}_${i} = ${i * 2654435761};`).join(
+          '\n',
+        );
+      const activeOb = makeChunk('active');
+      const staleOb = makeChunk('stale');
+
+      withTempRepo(
+        {
+          'apps/web/dist/index.html': html,
+          'apps/web/dist/assets/main-new.js': 'import "./layout-new.js";\n',
+          'apps/web/dist/assets/layout-new.js':
+            'export async function load() { return import("./onboarding-boot-NEW12345.js"); }\n',
+          'apps/web/dist/assets/layout-old.js':
+            'export async function load() { return import("./onboarding-boot-OLD99999.js"); }\n',
+          'apps/web/dist/assets/onboarding-boot-NEW12345.js': activeOb,
+          'apps/web/dist/assets/onboarding-boot-OLD99999.js': staleOb,
+        },
+        (root) => {
+          // Each chunk is ~350-450 B gz: combined > 550 B gz, single <= 550 B gz.
+          expect(
+            checkBundleBudget(root, {
+              requireDist: true,
+              budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 550 },
+            }),
+          ).toEqual([]);
+
+          // When the active chunk genuinely exceeds the ceiling, it still fails and names only the active chunk.
+          const overErrs = checkBundleBudget(root, {
+            requireDist: true,
+            budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 100 },
+          });
+          expect(overErrs).toHaveLength(1);
+          expect(overErrs[0]).toContain('onboarding-boot-NEW12345.js');
+          expect(overErrs[0]).not.toContain('onboarding-boot-OLD99999.js');
+        },
+      );
+
+      // Multi-hop active graph (index.html -> main-new.js -> helper-new.js -> onboarding-boot-NEW12345.js)
+      // also resolves only the active chunk while ignoring stale unreferenced generations.
+      withTempRepo(
+        {
+          'apps/web/dist/index.html':
+            '<!doctype html><html><head><script type="module" src="/assets/main-new.js"></script></head></html>',
+          'apps/web/dist/assets/main-new.js': 'import "./helper-new.js";\n',
+          'apps/web/dist/assets/helper-new.js':
+            'export const load = () => import("assets/onboarding-boot-NEW12345.js");\n',
+          'apps/web/dist/assets/onboarding-boot-NEW12345.js': activeOb,
+          'apps/web/dist/assets/onboarding-boot-OLD99999.js': staleOb,
+        },
+        (root) => {
+          expect(
+            checkBundleBudget(root, {
+              requireDist: true,
+              budgets: { initialHtmlAndPreloadGz: 5000, onboardingBootGz: 550 },
+            }),
+          ).toEqual([]);
+        },
+      );
     });
   });
 

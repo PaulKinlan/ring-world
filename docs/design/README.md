@@ -71,6 +71,12 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [62-the-land-through-the-year.md](62-the-land-through-the-year.md) | The land through the year (planned, not built): one season look in the frame uniforms that trees, ground cover, terrain and water read, so the land greens, browns and whitens |
 | [63-localization-and-device-keys.md](63-localization-and-device-keys.md) | Device-aware keyboard labels (shipped in #5014) and UI language localization (message catalog, lazy locale packs, `Intl` formatting, Options language picker) |
 | [64-perf-dashboard-and-hill-climbing.md](64-perf-dashboard-and-hill-climbing.md) | Long-term performance engine (#5376): hardware-tiered budgets, WAT/WASM vs JS/TS decision harness, Karpathy-style BAAB/ABBAABBA hill-climbing loop + ledger, and self-contained HTML dashboard |
+| [65-client-first-layering-and-transport.md](65-client-first-layering-and-transport.md) | Client-first / server-offload layering (Tier 0 offline client, Tier 1 edge persistence, Tier 2 pluggable real-time transport over `@arcward/transport`) |
+| [66-html-in-canvas-glass-hud.md](66-html-in-canvas-glass-hud.md) | Shader-composited HTML-in-Canvas frosted-glass HUD (`#5378`): progressive enhancement over real DOM with adaptive WCAG AA scrims and `<= 0.15 ms` active GPU budget |
+| [67-ui-house-style.md](67-ui-house-style.md) | UI house style: `--aw-*` design tokens, typography, spacing, z-index ladder, components, and HUD do/don't rules (`#5335`) |
+| [68-r2-media-and-sourcemaps.md](68-r2-media-and-sourcemaps.md) | R2 public media offload (`assets.arcward.app`, COEP/CORP headers) and private 30-day sourcemaps loader (`#5451`, `#5421`) |
+| [69-public-changelog-and-benchmarks.md](69-public-changelog-and-benchmarks.md) | Public `/changelog` (static + RSS + JSON with clickable world links) and public `/benchmarks` (Metal 3, full-game JS/TS vs. WASM lifecycle & residency, cold-boot diet, `k >= 5` community tiers, `/bench/phone/` CTA; Wave 37 `#5626`–`#5630`, held) |
+| [70-llm-wasm-decision-framework.md](70-llm-wasm-decision-framework.md) | Objective LLM WebAssembly vs. JS/TS decision framework: full-lifecycle fetch/parse/compile/residency model, `N_amortize` break-even, 176-module empirical case study, and Wave 38 full-game benchmark plan |
 
 ## The design in one page
 

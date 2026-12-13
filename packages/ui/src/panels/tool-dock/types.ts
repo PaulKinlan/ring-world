@@ -1,6 +1,8 @@
 // Shared event protocol, catalog types, and pure filtering helpers for the Command & Tool Dock
 // panel (`?flags=ui-tool-dock`). Zero DOM or worker dependencies.
 
+export const TOOL_DOCK_PANEL_ID = 'tool-dock';
+export const TOOL_DOCK_STYLE_ID = 'aw-tool-dock-style';
 export const TOOL_DOCK_FLAG = 'ui-tool-dock';
 export const TOOL_DOCK_EVENT = 'arcward:tool-dock';
 export const TOOL_DOCK_ACTION_EVENT = 'arcward:tool-dock-action';

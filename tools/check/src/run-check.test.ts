@@ -1,13 +1,22 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withRenderSlot } from './render-slot.ts';
 import {
   changedBrowserPackageDirs,
   changedPackageDirs,
   collectBrowserImportedFiles,
+  createBrowserSession,
   resolveChangedBrowserNames,
 } from './run-check.ts';
+import {
+  checkSharedBrowserSync,
+  detectLinuxHardwareRenderDevice,
+  sharedBrowserLaunchOptions,
+  sharedWebgpuLaunchArgs,
+  startSharedBrowserServer,
+} from './shared-browser.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -25,6 +34,94 @@ function writeRepoFile(root: string, rel: string, contents: string): void {
   mkdirSync(dirname(abs), { recursive: true });
   writeFileSync(abs, contents, 'utf8');
 }
+
+describe('shared browser admission', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'arcward-browser-'));
+    vi.stubEnv('ARCWARD_BROWSER_WS_ENDPOINT', undefined);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('leaves external endpoints inherited and disabled sharing untouched', async () => {
+    const start = vi.fn(async () => ({ handle: null }));
+    for (const enabled of [false, true]) {
+      if (enabled) vi.stubEnv('ARCWARD_BROWSER_WS_ENDPOINT', 'ws://external');
+      const session = createBrowserSession(enabled, start);
+      session.warm();
+      expect(await session.run(true, { dir }, async (env) => env)).toEqual({
+        ARCWARD_BROWSER_WORKERS: '1',
+      });
+      await session.close();
+    }
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'drops idle Chromium on contention (renderOnly=%s)',
+    async (renderOnly) => {
+      vi.useFakeTimers();
+      const closed: string[] = [];
+      let launches = 0;
+      const session = createBrowserSession(true, async () => {
+        const wsEndpoint = `ws://${++launches}`;
+        return {
+          handle: {
+            wsEndpoint,
+            async close() {
+              closed.push(wsEndpoint);
+            },
+          },
+        };
+      });
+      const run = () =>
+        session.run(renderOnly, { dir }, async (env) => env.ARCWARD_BROWSER_WS_ENDPOINT);
+      try {
+        session.warm();
+        expect(launches).toBe(1);
+        for (const n of [1, 2]) {
+          // Block first at the gate, or (for render) draining an active peer.
+          const pending = await withRenderSlot(!renderOnly, { dir }, async () => {
+            const result = run();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(closed).toContain(`ws://${n}`);
+            expect(launches).toBe(n);
+            return { result };
+          });
+          await vi.runOnlyPendingTimersAsync();
+          expect(await pending.result).toBe(`ws://${n + 1}`);
+          expect(await run()).toBe(`ws://${n + 1}`);
+        }
+      } finally {
+        vi.useRealTimers();
+        await session.close();
+      }
+      expect(closed).toEqual(['ws://1', 'ws://2', 'ws://3']);
+    },
+  );
+
+  it('shares cancellation cleanup with a pending launch and never runs after abort', async () => {
+    const close = vi.fn(async () => {});
+    let cancelled = false;
+    let cleanup: Promise<unknown> | undefined;
+    const session = createBrowserSession(true, async () => {
+      queueMicrotask(() => {
+        cancelled = true;
+        cleanup = Promise.all([session.close(), session.close()]);
+      });
+      return { handle: { wsEndpoint: 'ws://managed', close } };
+    });
+    const run = vi.fn(async () => {});
+    const result = session.run(false, { dir, shouldAbort: () => cancelled }, run);
+    await expect(result).rejects.toThrow(/abort/i);
+    await cleanup;
+    expect(run).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('run-check smart browser filtering', () => {
   it('excludes package docs and pure Node-only test files from browser runs', () => {
@@ -121,13 +218,22 @@ describe('run-check smart browser filtering', () => {
     });
   });
 
+  it('checks enforced CSP for both web bundle and collector changes', () => {
+    expect(
+      resolveChangedBrowserNames(['apps/web/src/skeleton/speculation-rules.ts'], 'changed'),
+    ).toEqual(['@arcward/collector', '@arcward/web']);
+    expect(resolveChangedBrowserNames(['apps/collector/src/headers.ts'], 'changed')).toEqual([
+      '@arcward/collector',
+    ]);
+  });
+
   it('retains asset triggers and does not treat real repo Node-only tests as browser inputs', () => {
     expect(
       resolveChangedBrowserNames(['assets/models/manifest.json'], 'changed', REPO_ROOT),
-    ).toEqual(['@arcward/render', '@arcward/web']);
+    ).toEqual(['@arcward/collector', '@arcward/render', '@arcward/web']);
     expect(
       resolveChangedBrowserNames(['assets/surfaces/1k/rock.ktx2'], 'changed', REPO_ROOT),
-    ).toEqual(['@arcward/render', '@arcward/web']);
+    ).toEqual(['@arcward/collector', '@arcward/render', '@arcward/web']);
 
     expect(
       resolveChangedBrowserNames(
@@ -154,9 +260,9 @@ describe('run-check smart browser filtering', () => {
 
   it('pre-warms shared Chromium server before Phase 2a with cleanup in finally', () => {
     const src = readFileSync(join(REPO_ROOT, 'tools/check/src/run-check.ts'), 'utf8');
-    const prewarmIdx = src.indexOf('sharedBrowserPromise = startSharedBrowserServer()');
+    const prewarmIdx = src.indexOf('void session.warm()');
     const mainIdx = src.indexOf('const mainRes = await runStreaming(');
-    const cleanupIdx = src.indexOf('await cleanupSharedBrowser()');
+    const cleanupIdx = src.indexOf('await session.close()');
     expect(prewarmIdx).toBeGreaterThan(-1);
     expect(mainIdx).toBeGreaterThan(prewarmIdx);
     expect(cleanupIdx).toBeGreaterThan(mainIdx);
@@ -165,7 +271,7 @@ describe('run-check smart browser filtering', () => {
   it('acquires Phase 2a check slot before Chromium pre-warm, releases it before Phase 2b, and handles signals', () => {
     const src = readFileSync(join(REPO_ROOT, 'tools/check/src/run-check.ts'), 'utf8');
     const slotAcquireIdx = src.indexOf('checkLease = await acquireCheckSlot(');
-    const prewarmIdx = src.indexOf('sharedBrowserPromise = startSharedBrowserServer()');
+    const prewarmIdx = src.indexOf('void session.warm()');
     const mainIdx = src.indexOf('const mainRes = await runStreaming(');
     const releaseBeforeBrowserIdx = src.indexOf('releaseCheckLease();', mainIdx);
     const phase2bIdx = src.indexOf('if (willRunBrowser && slotReady && !cancelled)');
@@ -187,5 +293,270 @@ describe('run-check smart browser filtering', () => {
     expect(src).toContain("args.includes('--full-tests')");
     expect(src).toContain("browserArg === 'affected'");
     expect(src).toContain("browser: browser === 'affected' ? 'changed' : browser");
+  });
+});
+
+describe('shared browser launch policy sync (#5615)', () => {
+  it('detects Linux hardware render devices identically to testkit', () => {
+    const fsFrom = (files: Record<string, string>, dirs: Record<string, string[]>) => ({
+      exists: (path: string) => Object.hasOwn(files, path) || Object.hasOwn(dirs, path),
+      readdir: (path: string) => dirs[path] ?? [],
+      readText: (path: string) => files[path] ?? '',
+    });
+
+    expect(detectLinuxHardwareRenderDevice(fsFrom({ '/dev/nvidiactl': '' }, {}))).toBe(true);
+    expect(detectLinuxHardwareRenderDevice(fsFrom({}, {}))).toBe(false);
+    expect(
+      detectLinuxHardwareRenderDevice(
+        fsFrom(
+          { '/sys/class/drm/renderD128/device/vendor': '0x10de\n' },
+          { '/dev/dri': ['card0', 'renderD128'] },
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      detectLinuxHardwareRenderDevice(
+        fsFrom(
+          {
+            '/sys/class/drm/renderD128/device/vendor': '0x1af4\n',
+            '/sys/class/drm/renderD129/device/vendor': '0x0000\n',
+          },
+          { '/dev/dri': ['renderD128', 'renderD129'] },
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      detectLinuxHardwareRenderDevice(fsFrom({}, { '/dev/dri': ['card0', 'renderD128'] })),
+    ).toBe(false);
+    expect(
+      detectLinuxHardwareRenderDevice({
+        exists: (path) => path === '/dev/dri',
+        readdir: () => {
+          throw new Error('EACCES');
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it('matches testkit WebGPU launch options across GPU-less Linux, hardware Linux, explicit ICDs, macOS, and Windows', () => {
+    const linuxBase = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
+    const linuxSwiftShader = [...linuxBase, '--use-vulkan=swiftshader'];
+
+    // GPU-less Linux without VK_DRIVER_FILES / VK_ICD_FILENAMES selects SwiftShader Vulkan.
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'linux',
+        env: {},
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      args: linuxSwiftShader,
+    });
+
+    // Whitespace-only overrides still fall back to SwiftShader on GPU-less Linux.
+    expect(
+      sharedWebgpuLaunchArgs({
+        platform: 'linux',
+        env: { VK_DRIVER_FILES: '   ', VK_ICD_FILENAMES: '\t' },
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual(linuxSwiftShader);
+
+    // Explicit Vulkan driver overrides skip SwiftShader and short-circuit hardware probing.
+    for (const key of ['VK_DRIVER_FILES', 'VK_ICD_FILENAMES'] as const) {
+      const probe = vi.fn(() => false);
+      expect(
+        sharedWebgpuLaunchArgs({
+          platform: 'linux',
+          env: { [key]: '/etc/vulkan/custom.json' },
+          hasHardwareRenderDevice: probe,
+        }),
+      ).toEqual(linuxBase);
+      expect(probe).not.toHaveBeenCalled();
+    }
+
+    // Hardware Linux keeps ANGLE Vulkan without forcing SwiftShader.
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'linux',
+        env: {},
+        hasHardwareRenderDevice: () => true,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      args: linuxBase,
+    });
+
+    // Prototype-inherited env keys are ignored.
+    const inheritedEnv = Object.create({
+      VK_DRIVER_FILES: '/etc/vulkan/inherited.json',
+      ARCWARD_CHROMIUM: '/inherited/chromium',
+    }) as Record<string, string | undefined>;
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'linux',
+        env: inheritedEnv,
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      args: linuxSwiftShader,
+    });
+
+    // macOS selects full Chrome for Testing unless ARCWARD_CHROMIUM is set, never SwiftShader.
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'darwin',
+        env: { ARCWARD_CHROMIUM: '   ' },
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'darwin',
+        env: { ARCWARD_CHROMIUM: ' /custom/chromium ' },
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      executablePath: '/custom/chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+
+    // Windows uses native backend with no channel override.
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'win32',
+        env: {},
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      args: ['--enable-unsafe-webgpu'],
+    });
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'win32',
+        executablePath: ' C:\\chromium.exe ',
+        env: {},
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      executablePath: 'C:\\chromium.exe',
+      args: ['--enable-unsafe-webgpu'],
+    });
+  });
+
+  it('forwards synced launch options to Playwright launchServer and handles close/errors safely', async () => {
+    const close = vi.fn(async () => {
+      throw new Error('already exited');
+    });
+    const launchServer = vi.fn(async () => ({
+      wsEndpoint: () => 'ws://127.0.0.1:41234/shared',
+      close,
+    }));
+
+    const started = await startSharedBrowserServer({
+      platform: 'linux',
+      env: {},
+      hasHardwareRenderDevice: () => false,
+      launchServer,
+    });
+    expect(launchServer).toHaveBeenCalledWith({
+      host: '127.0.0.1',
+      headless: true,
+      args: [
+        '--enable-unsafe-webgpu',
+        '--enable-features=Vulkan',
+        '--use-angle=vulkan',
+        '--use-vulkan=swiftshader',
+      ],
+    });
+    expect(started.handle?.wsEndpoint).toBe('ws://127.0.0.1:41234/shared');
+    await started.handle?.close();
+    await started.handle?.close();
+    expect(close).toHaveBeenCalledTimes(1);
+
+    const failed = await startSharedBrowserServer({
+      platform: 'darwin',
+      env: {},
+      launchServer: async () => {
+        throw new Error('sandbox denied\nsecond line');
+      },
+    });
+    expect(failed).toEqual({ handle: null, skippedReason: 'sandbox denied' });
+  });
+
+  it('keeps tools/check/src/shared-browser.ts in sync with packages/testkit and flags drift', () => {
+    expect(checkSharedBrowserSync(REPO_ROOT)).toEqual([]);
+
+    withTempRepo((root) => {
+      // Synthetic repos without testkit/shared-browser files produce no false positives.
+      expect(checkSharedBrowserSync(root)).toEqual([]);
+
+      const browserSrc = readFileSync(join(REPO_ROOT, 'packages/testkit/src/browser.ts'), 'utf8');
+      const parallelismSrc = readFileSync(
+        join(REPO_ROOT, 'packages/testkit/src/browser-parallelism.ts'),
+        'utf8',
+      );
+      const sharedSrc = readFileSync(join(REPO_ROOT, 'tools/check/src/shared-browser.ts'), 'utf8');
+
+      writeRepoFile(root, 'packages/testkit/src/browser.ts', browserSrc);
+      writeRepoFile(root, 'packages/testkit/src/browser-parallelism.ts', parallelismSrc);
+      writeRepoFile(root, 'tools/check/src/shared-browser.ts', sharedSrc);
+      expect(checkSharedBrowserSync(root)).toEqual([]);
+
+      // Simulate flag drift in testkit.
+      writeRepoFile(
+        root,
+        'packages/testkit/src/browser.ts',
+        browserSrc.replace(
+          "args.push('--use-vulkan=swiftshader');",
+          "args.push('--use-vulkan=swiftshader', '--enable-dawn-features=foo');",
+        ),
+      );
+      const flagErrors = checkSharedBrowserSync(root);
+      expect(flagErrors).toHaveLength(1);
+      expect(flagErrors[0]).toContain('Chromium WebGPU CLI flags');
+      expect(flagErrors[0]).toContain('--enable-dawn-features=foo');
+
+      // Restore browser.ts and simulate env override drift.
+      writeRepoFile(
+        root,
+        'packages/testkit/src/browser.ts',
+        browserSrc.replace(
+          '!process.env.VK_ICD_FILENAMES?.trim() &&',
+          '!process.env.VK_ICD_FILENAMES?.trim() && !process.env.VK_LOADER_DRIVERS_SELECT?.trim() &&',
+        ),
+      );
+      const envErrors = checkSharedBrowserSync(root);
+      expect(envErrors).toHaveLength(1);
+      expect(envErrors[0]).toContain('launch env overrides');
+      expect(envErrors[0]).toContain('VK_LOADER_DRIVERS_SELECT');
+
+      // Restore browser.ts and simulate hardware probe vendor drift.
+      writeRepoFile(root, 'packages/testkit/src/browser.ts', browserSrc);
+      writeRepoFile(
+        root,
+        'packages/testkit/src/browser-parallelism.ts',
+        parallelismSrc.replace("vendor !== '0x1af4'", "vendor !== '0x1af4' && vendor !== '0x1234'"),
+      );
+      const probeErrors = checkSharedBrowserSync(root);
+      expect(probeErrors).toHaveLength(1);
+      expect(probeErrors[0]).toContain('Linux hardware render device probe');
+      expect(probeErrors[0]).toContain('0x1234');
+    });
   });
 });

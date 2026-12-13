@@ -3,7 +3,7 @@
 // opening the menu hands input to the sheet and closing it gives it back, and the laptop
 // layout is untouched without the flag.
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { inThumbZone, MENU_PANEL_IDS, overlaps, thumbZones } from './mobile-layout.ts';
 import { mountUi } from './mount.ts';
@@ -64,7 +64,7 @@ interface Mounted {
   sheet(): HTMLDialogElement;
 }
 
-function mountPhone(over: Partial<UiApi> = {}): Mounted {
+async function mountPhone(over: Partial<UiApi> = {}): Promise<Mounted> {
   const held = new Map<UiVirtualAction, boolean>();
   const api = fakeApi({
     dev: true,
@@ -81,6 +81,42 @@ function mountPhone(over: Partial<UiApi> = {}): Mounted {
   document.body.append(root);
   const ui = mountUi(root, api);
   live.push({ ui, root });
+  const shortSide = Math.min(window.innerWidth, window.innerHeight);
+  const expectPhoneMenu = Boolean(api.mobileLayout) && coarse && shortSide < 500;
+  const expectTouchControls = Boolean(api.setVirtualAction) && coarse;
+  const expectSurvey = Boolean(api.initial?.survey);
+  const expectPerfHud = Boolean(api.dev);
+  if (expectPhoneMenu || expectTouchControls || expectSurvey || expectPerfHud) {
+    await vi.waitFor(
+      () => {
+        if (expectPhoneMenu && !root.querySelector('.aw-menu-btn')) {
+          throw new Error('waiting for lazy mobile-menu');
+        }
+        if (
+          expectTouchControls &&
+          (root.querySelector<HTMLElement>('[data-panel="touch-controls"]')?.childElementCount ??
+            0) === 0
+        ) {
+          throw new Error('waiting for lazy touch-controls');
+        }
+        if (
+          expectSurvey &&
+          (root.querySelector<HTMLElement>('[data-panel="survey-readout"]')?.childElementCount ??
+            0) === 0
+        ) {
+          throw new Error('waiting for lazy survey-readout');
+        }
+        if (
+          expectPerfHud &&
+          (root.querySelector<HTMLElement>('[data-panel="perf-hud"]')?.childElementCount ?? 0) === 0
+        ) {
+          throw new Error('waiting for lazy perf-hud');
+        }
+      },
+      { timeout: 5_000, interval: 5 },
+    );
+    ui.flush();
+  }
   return {
     ui,
     api,
@@ -114,7 +150,7 @@ describe('mobile layout: thumb zones', () => {
   for (const [w, hgt] of [...LANDSCAPE, PORTRAIT]) {
     it(`keeps both thumb zones clear at ${w}x${hgt}`, async () => {
       await page.viewport(w, hgt);
-      const m = mountPhone({
+      const m = await mountPhone({
         initial: {
           ...fakeApi().initial,
           survey: {
@@ -158,7 +194,7 @@ describe('mobile layout: thumb zones', () => {
 
   it('lets thumbs drag through the empty corner areas on a small phone', async () => {
     await page.viewport(600, 360);
-    const m = mountPhone();
+    const m = await mountPhone();
     const hit = document.elementFromPoint(600 - 150, 360 - 60);
     expect(hit === null || !m.root.contains(hit) || hit.closest('.aw-panel') !== null).toBe(true);
     const areaHit = document.elementFromPoint(40, 300) as HTMLElement | null;
@@ -167,7 +203,7 @@ describe('mobile layout: thumb zones', () => {
 
   it('keeps a long toast out of the thumb zones', async () => {
     await page.viewport(740, 360);
-    const m = mountPhone();
+    const m = await mountPhone();
     m.root.querySelector<HTMLButtonElement>('[data-action="fly"]')?.click();
     const toast = m.root.querySelector<HTMLElement>('.aw-toast');
     expect(toast?.classList.contains('aw-show')).toBe(true);
@@ -180,7 +216,7 @@ describe('mobile layout: thumb zones', () => {
       [844, 390],
     ] as const) {
       await page.viewport(w, hgt);
-      const m = mountPhone({
+      const m = await mountPhone({
         initial: {
           ...fakeApi().initial,
           address: { ring: 'amber-hollow', overrides: {}, flags: ['audio-soundscape'] },
@@ -219,7 +255,7 @@ describe('mobile layout: thumb zones', () => {
 describe('mobile layout: the menu', () => {
   it('puts every M1 control in the menu sheet, plus quality', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     const sheet = m.sheet();
     for (const id of MENU_PANEL_IDS) {
       expect(sheet.querySelector(`[data-panel="${id}"]`), id).not.toBeNull();
@@ -235,7 +271,7 @@ describe('mobile layout: the menu', () => {
 
   it('dynamically folds active M2-M6 panels into the phone sheet with zero thumb-zone intrusion and restores them on desktop resize', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone({
+    const m = await mountPhone({
       explore: true,
       initial: {
         ...fakeApi().initial,
@@ -271,7 +307,7 @@ describe('mobile layout: the menu', () => {
 
   it('opens as a labelled modal dialog, and Escape and Close shut it', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     const sheet = m.sheet();
     expect(sheet.open).toBe(false);
     m.menuButton().click();
@@ -303,7 +339,7 @@ describe('mobile layout: the menu', () => {
 
   it('lets go of held touch buttons and game input via releaseGameInput without blurring window, and keys stay out of the game', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     let blurs = 0;
     const onBlur = () => blurs++;
     window.addEventListener('blur', onBlur);
@@ -338,7 +374,7 @@ describe('mobile layout: the menu', () => {
 
   it('marks the Menu button while the first-run privacy notice waits inside', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     const dot = m.root.querySelector<HTMLElement>('.aw-menu-dot');
     expect(dot?.hidden).toBe(false);
     expect(m.menuButton().getAttribute('aria-label')).toBe('Menu, a notice is waiting');
@@ -351,7 +387,7 @@ describe('mobile layout: the menu', () => {
 
   it('keeps focus in the sheet after a panel button blurs itself', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     m.menuButton().click();
     const fly = [...m.sheet().querySelectorAll<HTMLButtonElement>('[data-panel="mode"] button')][1];
     fly?.focus();
@@ -370,7 +406,7 @@ describe('mobile layout: the menu', () => {
 
   it('opens the sheet for the panel hotkeys (T for time)', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     document.body.dispatchEvent(
       new KeyboardEvent('keydown', { key: 't', code: 'KeyT', bubbles: true }),
     );
@@ -382,7 +418,7 @@ describe('mobile layout: the menu', () => {
 
   it('does not open the mobile sheet for panel hotkeys while another modal dialog or clean view is active (#836)', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     const other = document.createElement('dialog');
     document.body.append(other);
     other.showModal();
@@ -405,7 +441,7 @@ describe('mobile layout: the menu', () => {
 
   it('sets ?q= through navigate', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     m.menuButton().click();
     m.sheet().querySelector<HTMLButtonElement>('[data-quality="low"]')?.click();
     const [[path]] = m.api.callsOf('navigate') as [[string]];
@@ -416,7 +452,7 @@ describe('mobile layout: the menu', () => {
     const viewports: readonly (readonly [number, number])[] = [PORTRAIT, [844, 390]];
     for (const [w, h] of viewports) {
       await page.viewport(w, h);
-      const m = mountPhone({
+      const m = await mountPhone({
         shareScreenshot: async () => ({
           outcome: 'downloaded',
           filename: 'shot.png',
@@ -476,7 +512,7 @@ describe('mobile layout: the menu', () => {
 
   it('shows touch wording in the hints', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     const text = m.root.querySelector('[data-panel="controls-hint"]')?.textContent ?? '';
     expect(text).toMatch(/right thumb/);
     expect(text).not.toMatch(/W A S D/);
@@ -484,7 +520,7 @@ describe('mobile layout: the menu', () => {
 
   it('switches hint wording when the layout starts or stops applying', async () => {
     await page.viewport(1024, 768);
-    const m = mountPhone();
+    const m = await mountPhone();
     const hint = () => m.root.querySelector('[data-panel="controls-hint"]')?.textContent ?? '';
     expect(hint()).toMatch(/W A S D|drag or click/);
     await page.viewport(844, 390);
@@ -497,7 +533,7 @@ describe('mobile layout: the menu', () => {
 
   it('keeps ui.update within its budget', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     // Budget 1 ms per update (task); fail only at ten times that (AGENTS.md rule 9).
     const n = 50;
     const b = await measureBudget(
@@ -521,7 +557,7 @@ describe('mobile layout: the menu', () => {
 describe('mobile layout: when it applies', () => {
   it('puts everything back when the viewport grows past phone size', async () => {
     await page.viewport(844, 390);
-    const m = mountPhone();
+    const m = await mountPhone();
     const time = m.root.querySelector<HTMLElement>('[data-panel="time"]');
     expect(time?.closest('dialog')).not.toBeNull();
     await page.viewport(1280, 800);
@@ -535,11 +571,11 @@ describe('mobile layout: when it applies', () => {
   it('does nothing on a fine pointer, or without the flag', async () => {
     await page.viewport(844, 390);
     coarse = false;
-    const a = mountPhone();
+    const a = await mountPhone();
     expect(a.root.querySelector('.aw-phone')).toBeNull();
     expect(a.root.querySelector('[data-panel="mobile-menu"]')?.childElementCount).toBe(0);
     coarse = true;
-    const b = mountPhone({ mobileLayout: false });
+    const b = await mountPhone({ mobileLayout: false });
     expect(b.root.querySelector('.aw-phone')).toBeNull();
     const menu = b.root.querySelector<HTMLElement>('[data-panel="mobile-menu"]');
     expect(menu?.childElementCount).toBe(0);

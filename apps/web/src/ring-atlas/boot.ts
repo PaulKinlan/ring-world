@@ -11,6 +11,7 @@ import { floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/co
 import { ATLAS_MARKER_PALETTE, buildSvgMarkerSpec } from '../a11y-settings/colorblind-palette.ts';
 import type { App } from '../app.ts';
 import { localizeShortcutLabel } from '../keyboard-guards.ts';
+import { installSpaPopstateSync, navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import {
   ATLAS_LANDMARK_FILTERS,
   type AtlasLandmarkEntry,
@@ -625,11 +626,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       }
       return;
     }
-    try {
-      if (win?.location) win.location.assign(url);
-    } catch {
-      // Ignore synthetic location navigation errors.
-    }
+    navigateRingUrl(url, { app, win });
   };
 
   const copyText = async (text: string): Promise<boolean> => {
@@ -1791,6 +1788,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   };
   safeCall(() => win?.addEventListener?.('storage', onStorage));
 
+  const offPopstate = installSpaPopstateSync(app, win);
   let offRing: (() => void) | undefined;
   try {
     offRing = app.onRingChange?.((next) => {
@@ -1842,6 +1840,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         }
       }
       dialogOpen = false;
+      safeCall(offPopstate);
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.('arcward:open-ring-atlas', onOpenAtlas));

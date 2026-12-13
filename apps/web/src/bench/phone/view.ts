@@ -1,6 +1,7 @@
 // The phone report's screens: a start button, a running line, and the result, large
 // enough to read on a phone held at arm's length.
 import { honestFps, type PhoneReport, SLOW_FRAME_MS } from './summary.ts';
+import { serializePhonePerfRun } from './upload.ts';
 
 const STYLE = `
 .phone-panel { position: fixed; inset: 0; display: grid; place-items: center; z-index: 2147483000;
@@ -10,7 +11,7 @@ const STYLE = `
 .phone-card h1 { font-size: 1.3rem; margin: 0 0 0.6rem; }
 .phone-card p { margin: 0.4rem 0; }
 .phone-card button { font: inherit; font-size: 1.2rem; padding: 0.8rem 1.6rem; margin-top: 0.8rem;
-  border: 0; border-radius: 10px; background: #f2b33d; color: #111; }
+  min-width: 44px; min-height: 44px; border: 0; border-radius: 10px; background: #f2b33d; color: #111; }
 .phone-card table { border-collapse: collapse; width: 100%; }
 .phone-card th { text-align: left; font-weight: 500; color: #aab; padding: 0.2rem 0.8rem 0.2rem 0;
   vertical-align: top; white-space: nowrap; }
@@ -18,8 +19,11 @@ const STYLE = `
 .phone-big { font-size: 2rem; font-weight: 700; }
 .phone-run-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin: 0.25rem 0 0.6rem; }
 .phone-run { font-size: 1.6rem; font-weight: 700; letter-spacing: 0.1em; margin: 0; }
-.phone-card button.phone-copy { margin-top: 0; font-size: 1rem; padding: 0.45rem 0.9rem;
-  background: #27313d; color: #fff; border: 1px solid #4c5d73; cursor: pointer; }
+.phone-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0.6rem 0; }
+.phone-card button.phone-copy { margin-top: 0; font-size: 1rem; padding: 0.5rem 0.95rem;
+  min-width: 44px; min-height: 44px; background: #27313d; color: #fff; border: 1px solid #4c5d73; cursor: pointer; }
+.phone-upload-badge { display: inline-block; font-size: 0.9rem; padding: 0.25rem 0.65rem;
+  border-radius: 6px; background: #1c2631; color: #cfe2ff; margin: 0.3rem 0; }
 .phone-status { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 2147483000;
   background: #101418cc; color: #fff; font: 16px system-ui, sans-serif; padding: 0.5rem 1rem;
   border-radius: 8px; }
@@ -28,6 +32,8 @@ const STYLE = `
 export interface PhoneViewOptions {
   /** Override clipboard write for tests. Default: `navigator.clipboard.writeText`. */
   copyText?: (text: string) => Promise<void>;
+  /** Override JSON download handler for tests. */
+  downloadFile?: (filename: string, text: string) => void;
 }
 
 export interface PhoneView {
@@ -37,6 +43,7 @@ export interface PhoneView {
   showRunning(durationS: number): void;
   /** `sent`: telemetry is on, so the report went to the collector. */
   showReport(r: PhoneReport, sent: boolean, onAgain: () => void): void;
+  setUploadStatus(statusText: string): void;
   showError(message: string, onAgain: () => void): void;
   readonly root: HTMLElement;
 }
@@ -54,11 +61,22 @@ export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}
       if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
       await navigator.clipboard.writeText(text);
     });
+  const downloadJsonFile =
+    opts.downloadFile ??
+    ((filename: string, text: string) => {
+      const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      URL.revokeObjectURL(url);
+    });
   const style = document.createElement('style');
   style.textContent = STYLE;
   const root = document.createElement('div');
   root.className = 'phone-report';
   parent.append(style, root);
+  let uploadBadge: HTMLElement | null = null;
 
   const card = (...children: Node[]): void => {
     const panel = el('div', { class: 'phone-panel' });
@@ -159,11 +177,44 @@ export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}
       });
       const runRow = el('div', { class: 'phone-run-row' });
       runRow.append(runEl, copyBtn);
+      const jsonText = JSON.stringify(serializePhonePerfRun(r), null, 2);
+      const copyJsonBtn = el(
+        'button',
+        { type: 'button', class: 'phone-copy', 'data-phone': 'copy-json' },
+        'Copy JSON',
+      );
+      copyJsonBtn.addEventListener('click', () => {
+        void writeClipboard(jsonText).then(
+          () => {
+            if (copyJsonBtn.isConnected) copyJsonBtn.textContent = 'Copied JSON';
+          },
+          () => {
+            if (copyJsonBtn.isConnected) copyJsonBtn.textContent = 'Copy JSON failed';
+          },
+        );
+      });
+      const downloadJsonBtn = el(
+        'button',
+        { type: 'button', class: 'phone-copy', 'data-phone': 'download-json' },
+        'Download JSON',
+      );
+      downloadJsonBtn.addEventListener('click', () => {
+        downloadJsonFile(`arcward-phone-${r.run}.json`, jsonText);
+      });
+      const actionsRow = el('div', { class: 'phone-actions' });
+      actionsRow.append(copyJsonBtn, downloadJsonBtn);
+      uploadBadge = el(
+        'span',
+        { class: 'phone-upload-badge', 'data-phone': 'upload-status' },
+        sent ? 'Uploading /_/perf-run…' : 'Local only (telemetry off)',
+      );
       card(
         el('h1', {}, 'Result'),
         el('p', { class: 'phone-big', 'data-phone': 'fps' }, `${fps} fps · ${verdict}`),
         el('p', {}, 'Run id '),
         runRow,
+        actionsRow,
+        uploadBadge,
         table([
           ['Frame time', `${r.p50} ms median, ${r.p95} ms p95, ${r.worst} ms worst`],
           [
@@ -196,6 +247,11 @@ export function createPhoneView(parent: HTMLElement, opts: PhoneViewOptions = {}
         ),
         again,
       );
+    },
+    setUploadStatus(statusText) {
+      if (uploadBadge?.isConnected) {
+        uploadBadge.textContent = statusText;
+      }
     },
     showError(message, onAgain) {
       const again = el('button', { type: 'button' }, 'Try again');
