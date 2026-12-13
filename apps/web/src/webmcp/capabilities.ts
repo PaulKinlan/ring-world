@@ -192,7 +192,7 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
     id: 'sea-stacks-v1',
     archetype: 'coastal-stacks',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'cliff-spray'],
+    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'kelp-forest'],
     highlight: 'Wave-carved coastal arches, sheer headlands, and offshore basalt pillars.',
   },
   'limestone-cenotes-v1': {
@@ -220,7 +220,7 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
     id: 'bioluminescent-fjords-v1',
     archetype: 'bioluminescent-fjord',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'sea-phosphor', 'shore-glow'],
+    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'kelp-forest'],
     highlight: 'Glowing nocturnal fjord coves, steep mossy walls, and luminous tidal shallows.',
   },
   'redwood-calderas-v1': {
