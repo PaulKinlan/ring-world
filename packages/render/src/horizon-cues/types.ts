@@ -1,7 +1,7 @@
-// Types, constants, and local WorldExperienceDeck mirror for diegetic Horizon Pull cues
-// (`?flags=horizon-cues`, verified-unused order 393 = PASS_ORDER.clouds + 83, Wave 40 Pillar 4B #5678).
-// Local mirror of `#5674` `WorldExperienceDeck` / `WorldExperienceSite`; swap to `@arcward/worldgen`
-// imports once `#5674` lands on `main`.
+// Types and constants for diegetic Horizon Pull cues (`?flags=horizon-cues`, verified-unused order
+// 393 = PASS_ORDER.clouds + 83, Wave 40 Pillar 4B #5678).
+// `HorizonCueSiteInput` is `@arcward/render`'s Layer-6 structural contract matching
+// `@arcward/worldgen`'s `WorldExperienceSite` (#5674) without introducing an upward package edge.
 import { PASS_ORDER, type Rgb, type RingKey, type RingPos } from '@arcward/core';
 
 /** Feature flag gating the diegetic atmospheric Horizon Pull render pass (`?flags=horizon-cues`). */
@@ -88,8 +88,8 @@ export const HORIZON_CUES_FROZEN_TIME_S = 24.5;
 export const HORIZON_CUES_MIN_SERENITY_GAIN = 0.005;
 
 /**
- * Local mirror of `#5674` `WorldExperienceSite` consumed by `HorizonCuesPass`.
- * Structurally compatible with `@arcward/worldgen`'s `WorldExperienceSite` once `#5674` merges.
+ * Layer-6 structural site contract consumed by `HorizonCuesPass`.
+ * Structurally compatible with `@arcward/worldgen`'s `WorldExperienceSite` (#5674).
  */
 export interface HorizonCueSiteInput {
   readonly id: string;

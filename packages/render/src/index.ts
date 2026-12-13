@@ -120,6 +120,7 @@ export {
   vramTrackerFor,
 } from './device/vram.ts';
 export { NEAR_M } from './frame/camera.ts';
+export type { LifeDensityMode, MicroEcologyPassControl } from './frame/micro-ecology-director.ts';
 // HDR output (42-hdr-sky): the canvas that can switch range, and the by-eye test pattern.
 export { CanvasOutput } from './frame/output.ts';
 export {

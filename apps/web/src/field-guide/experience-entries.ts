@@ -2,20 +2,14 @@
 // and ring-unique fauna morphology / alien flora lineage discoveries (`#5671`, `#5673`).
 // Prototype-safe (`Object.hasOwn` only) and control-character sanitized — zero edits required in
 // frozen `apps/web/src/field-guide/{boot,entries}.ts`.
+import type { WorldExperienceKind } from '@arcward/worldgen';
 import type { FieldGuideDiscoveryUpdate } from './live-discoveries.ts';
 
 /** Maximum sanitized character length for dynamic experience/specimen labels. */
 const MAX_EXPERIENCE_LABEL_CHARS = 80;
 
-type ExperienceKindKey =
-  | 'monolith-sanctuary'
-  | 'biolum-bloom-valley'
-  | 'tidal-mirror-basin'
-  | 'geothermal-updraft-spire'
-  | 'migration-corridor';
-
 interface ExperienceFieldGuideMeta {
-  readonly kind: ExperienceKindKey;
+  readonly kind: WorldExperienceKind;
   readonly shortTitle: string;
   readonly physicalNote: string;
   readonly cueDescription: string;
@@ -23,7 +17,7 @@ interface ExperienceFieldGuideMeta {
 
 /** Naturalist catalog describing all 5 Wave 40 Signature World Experience archetypes. */
 export const WORLD_EXPERIENCE_GUIDE_META: Readonly<
-  Record<ExperienceKindKey, ExperienceFieldGuideMeta>
+  Record<WorldExperienceKind, ExperienceFieldGuideMeta>
 > = Object.freeze({
   'monolith-sanctuary': Object.freeze({
     kind: 'monolith-sanctuary',
@@ -124,7 +118,7 @@ export function parseWorldExperienceDiscovery(
   if (!rawKind || !Object.hasOwn(WORLD_EXPERIENCE_GUIDE_META, rawKind)) {
     return null;
   }
-  const meta = WORLD_EXPERIENCE_GUIDE_META[rawKind as ExperienceKindKey];
+  const meta = WORLD_EXPERIENCE_GUIDE_META[rawKind as WorldExperienceKind];
   const province = readOwnString(rec, 'provinceStyleId', 40);
   const customLabel = readOwnString(rec, 'label', 64);
   const sharePath = sanitizeSharePath(readOwnString(rec, 'sharePath', 80));

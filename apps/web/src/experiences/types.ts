@@ -1,15 +1,37 @@
-// Types, constants, and local WorldExperienceDeck mirror for Wave 40 Pillar 4B (#5678).
-// Mirrors `#5674` `WorldExperienceDeck` / `WorldExperienceSite` cleanly until `#5674` merges on `main`,
-// plus discovery payloads for unique ring morphology (`#5671`) and alien flora lineages (`#5673`).
-import type { Rgb, RingKey, RingPos } from '@arcward/core';
+// Types and constants for Wave 40 Pillar 4B Signature World Experiences (#5678).
+// Wired directly to `@arcward/worldgen`'s `WorldExperienceDeck` (#5674) and `@arcward/render`'s
+// `HorizonCueSiteInput` / `MicroEcologyPassControl` / `LifeDensityMode` (#5672), plus discovery
+// payloads for unique ring morphology (#5671) and alien flora lineages (#5673).
+import type { Rgb, RingKey } from '@arcward/core';
 import type {
-  ExperiencePeakWindow,
-  HorizonCueKind,
   HorizonCueSiteInput,
-  WorldExperienceKind,
+  LifeDensityMode,
+  MicroEcologyPassControl,
 } from '@arcward/render';
+import {
+  type BuilderStyleFamily,
+  type ExperiencePeakWindow,
+  type HorizonCueKind,
+  type LoreConceptId,
+  WORLD_EXPERIENCE_KINDS,
+  type WorldExperienceDeck,
+  type WorldExperienceKind,
+  type WorldExperienceSite,
+} from '@arcward/worldgen';
 
-export type { ExperiencePeakWindow, HorizonCueKind, HorizonCueSiteInput, WorldExperienceKind };
+export {
+  type BuilderStyleFamily,
+  type ExperiencePeakWindow,
+  type HorizonCueKind,
+  type HorizonCueSiteInput,
+  type LifeDensityMode,
+  type LoreConceptId,
+  type MicroEcologyPassControl,
+  WORLD_EXPERIENCE_KINDS,
+  type WorldExperienceDeck,
+  type WorldExperienceKind,
+  type WorldExperienceSite,
+};
 
 /** CustomEvent dispatched on `document` when a Signature World Experience is discovered. */
 export const WORLD_EXPERIENCE_EVENT = 'arcward:world-experience';
@@ -35,28 +57,6 @@ export const EXPERIENCE_PROXIMITY_INTERVAL_MS = 500;
 /** Range (m) inside which monolith sanctuaries and geothermal spires emit spatial harmonic cues. */
 export const HARMONIC_CUE_RANGE_M = 1_200;
 
-export type BuilderStyleFamily = 'monolith' | 'lattice' | 'terraced' | 'radial';
-
-/**
- * Local mirror of `#5674` `WorldExperienceSite` (extends `HorizonCueSiteInput` with discovery &
- * lore metadata). Swap to `@arcward/worldgen` imports once `#5674` merges on `main`.
- */
-export interface WorldExperienceSite extends HorizonCueSiteInput {
-  readonly ringKey: RingKey;
-  readonly provinceStyleId: string;
-  readonly discoveryRadiusM: number;
-  readonly inscriptionConcepts?: readonly string[];
-  readonly builderStyleFamily?: BuilderStyleFamily;
-  readonly loreHook?: string;
-}
-
-/** Local mirror of `#5674` `WorldExperienceDeck` (`3–5` rare regional experiences, `2–12 km` apart). */
-export interface WorldExperienceDeck {
-  readonly ringKey: RingKey;
-  readonly anchorPos: RingPos;
-  readonly sites: readonly WorldExperienceSite[];
-}
-
 export interface PersistedExperienceRecord {
   readonly ringKey: RingKey;
   readonly siteId: string;
@@ -75,7 +75,7 @@ export interface WorldExperienceDiscoveryDetail {
   readonly provinceStyleId: string;
   readonly peakWindow: ExperiencePeakWindow;
   readonly builderStyleFamily?: BuilderStyleFamily;
-  readonly inscriptionConcepts?: readonly string[];
+  readonly inscriptionConcepts?: readonly LoreConceptId[];
   readonly updraftMps?: number;
   readonly corridorLengthKm?: number;
   readonly sharePath: string;
@@ -112,7 +112,7 @@ export interface HarmonicCueDetail {
   readonly overtoneRatio: number;
 }
 
-export interface HorizonCuesSink {
+export interface HorizonCuesSink extends MicroEcologyPassControl {
   setSites(sites: readonly HorizonCueSiteInput[]): void;
 }
 
@@ -132,6 +132,7 @@ export interface WorldExperienceControllerOptions {
   readonly storage?: StorageLike | null;
   readonly target?: EventTargetLike | null;
   readonly minStepIntervalMs?: number;
+  readonly lifeDensity?: LifeDensityMode;
 }
 
 /** Optional cue colour helper for deterministic fallback when sites omit RGB. */

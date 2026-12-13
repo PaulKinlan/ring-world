@@ -3,7 +3,18 @@
 // CustomEvent emission (#5678).
 import { type RingPos, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
+import {
+  createHorizonCuesPass,
+  createHorizonCuesScratch,
+  packHorizonCuesInto,
+} from '@arcward/render';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { generateWorldExperienceDeck, ringContext } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
+import {
+  FIELD_GUIDE_EXPERIENCE_EVENT,
+  parseFieldGuideLiveDiscovery,
+} from '../field-guide/live-discoveries.ts';
 import { createWorldExperienceController } from './controller.ts';
 import {
   buildWorldExperienceSharePath,
@@ -63,9 +74,12 @@ function makeTestDeck(circumferenceM = 262_144): WorldExperienceDeck {
       cueKind: 'light-shaft',
       peakWindow: 'any',
       discoveryRadiusM: 180,
+      updraftMps: 0,
       builderStyleFamily: 'lattice',
       inscriptionConcepts: ['signal', 'water', 'origin'],
       cueRgb: [0.92, 0.84, 0.6],
+      harmonicHz: 112.4,
+      duskResponse: 'gradual',
     },
     {
       id: 'site-spire',
@@ -80,7 +94,10 @@ function makeTestDeck(circumferenceM = 262_144): WorldExperienceDeck {
       peakWindow: 'any',
       discoveryRadiusM: 220,
       updraftMps: 12.5,
+      builderStyleFamily: 'monolith',
       cueRgb: [0.94, 0.72, 0.46],
+      harmonicHz: 148.2,
+      duskResponse: 'gradual',
     },
     {
       id: 'site-wrap-seam',
@@ -99,13 +116,18 @@ function makeTestDeck(circumferenceM = 262_144): WorldExperienceDeck {
       cueKind: 'dusk-glow',
       peakWindow: 'dusk-night',
       discoveryRadiusM: 200,
+      updraftMps: 0,
+      builderStyleFamily: 'terraced',
       cueRgb: [0.34, 0.92, 0.78],
+      harmonicHz: null,
+      duskResponse: 'gradual',
     },
   ];
   return {
     ringKey: 'v1:0123456789abcdef:0000',
     anchorPos: { ts0: 0, s: 0, u: 0, h: 40 },
     sites,
+    digest: '0123456789abcdef',
   };
 }
 
@@ -301,5 +323,68 @@ describe('WorldExperienceController & discovery bridge (#5678)', () => {
     const perCallMs = m.normalisedMs / batch;
     // Real budget: 0.05 ms; Rule 9 fails only at 10x (0.50 ms) in shared CI.
     expect(perCallMs).toBeLessThan(0.05 * 10);
+  });
+
+  it('integrates live @arcward/worldgen WorldExperienceDeck (#5674) with HorizonCuesPass, LifeDensityMode (#5672), and Field Guide', () => {
+    const spec = ringSpecFromName('amber-tuned', presets.tuned).spec;
+    const deck = generateWorldExperienceDeck(ringContext(spec));
+    expect(deck.sites.length).toBeGreaterThanOrEqual(3);
+
+    const pass = createHorizonCuesPass();
+    const scratch = createHorizonCuesScratch();
+    const packedCount = packHorizonCuesInto(spec, 0, 0, 1, 0.04, 1, 0.75, deck.sites, scratch);
+    expect(packedCount).toBeGreaterThan(0);
+
+    const storage = makeMemoryStorage();
+    const rec = makeEventRecorder();
+    const ctrl = createWorldExperienceController({
+      ringName: spec.name,
+      circumferenceM: spec.circumferenceM,
+      sink: pass,
+      storage,
+      target: rec.target,
+      lifeDensity: 'serene',
+    });
+    ctrl.setDeck(deck);
+    expect(pass.siteCount).toBe(deck.sites.length);
+
+    // Arrival at the first generated site dispatches an experience event accepted by Field Guide.
+    const targetSite = deck.sites[0];
+    expect(targetSite).toBeDefined();
+    if (!targetSite) return;
+    const arrived = ctrl.step(targetSite.pos, 1_000);
+    expect(arrived.evaluated).toBe(true);
+    expect(arrived.newlyDiscovered.map((d) => d.siteId)).toContain(targetSite.id);
+
+    const expEvent = rec.events.find((e) => e.type === FIELD_GUIDE_EXPERIENCE_EVENT);
+    expect(expEvent).toBeDefined();
+    const guideUpdate = parseFieldGuideLiveDiscovery(
+      FIELD_GUIDE_EXPERIENCE_EVENT,
+      expEvent?.detail,
+    );
+    expect(guideUpdate?.action).toBe('set');
+    if (guideUpdate?.action === 'set') {
+      expect(guideUpdate.highlight.kind).toBe('experience');
+      expect(guideUpdate.highlight.tier).toBe('M4');
+      expect(guideUpdate.highlight.summary).toContain('/r/amber-tuned');
+    }
+
+    // Switching LifeDensityMode to 'minimal' silences harmonic cues and forwards (0, 0) to pass.
+    const resonantSite = deck.sites.find(
+      (s) => s.kind === 'monolith-sanctuary' || s.kind === 'geothermal-updraft-spire',
+    );
+    if (resonantSite) {
+      const withResonance = ctrl.step(resonantSite.pos, 2_000);
+      expect(withResonance.harmonic.active).toBe(true);
+      if (resonantSite.harmonicHz) {
+        expect(withResonance.harmonic.fundamentalHz).toBeCloseTo(resonantSite.harmonicHz, 2);
+      }
+      ctrl.setLifeDensity('minimal');
+      expect(ctrl.lifeDensity).toBe('minimal');
+      expect(ctrl.lastHarmonic.active).toBe(false);
+      ctrl.setLifeDensity('rich');
+      const restored = ctrl.step(resonantSite.pos, 3_000);
+      expect(restored.harmonic.active).toBe(true);
+    }
   });
 });

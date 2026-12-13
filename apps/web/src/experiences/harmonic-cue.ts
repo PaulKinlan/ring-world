@@ -99,6 +99,13 @@ export function evaluateHarmonicResonance(
   const gain = Number((norm * norm).toFixed(4));
   const bearingRad = Number(Math.atan2(bestDu, bestDs).toFixed(4));
 
+  const worldgenHz =
+    typeof bestSite.harmonicHz === 'number' &&
+    Number.isFinite(bestSite.harmonicHz) &&
+    bestSite.harmonicHz > 0
+      ? Number(bestSite.harmonicHz.toFixed(2))
+      : null;
+
   if (bestSite.kind === 'monolith-sanctuary') {
     const style: BuilderStyleFamily = bestSite.builderStyleFamily ?? 'monolith';
     const baseHz = BUILDER_FUNDAMENTAL_HZ[style] ?? 65.41;
@@ -110,7 +117,7 @@ export function evaluateHarmonicResonance(
       gain,
       bearingRad,
       distanceM: Math.round(bestDist),
-      fundamentalHz: Number((baseHz * seedDetune).toFixed(2)),
+      fundamentalHz: worldgenHz ?? Number((baseHz * seedDetune).toFixed(2)),
       overtoneRatio: BUILDER_OVERTONE_RATIO[style] ?? 1.5,
     };
   }
@@ -127,7 +134,7 @@ export function evaluateHarmonicResonance(
     gain,
     bearingRad,
     distanceM: Math.round(bestDist),
-    fundamentalHz: Number((54 + updraft * 3.2).toFixed(2)),
+    fundamentalHz: worldgenHz ?? Number((54 + updraft * 3.2).toFixed(2)),
     overtoneRatio: 1.2,
   };
 }

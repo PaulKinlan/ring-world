@@ -14,6 +14,7 @@ import {
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import type { MicroEcologyPassControl } from '../frame/micro-ecology-director.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
@@ -87,7 +88,7 @@ const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_STORAGE = 0x0080;
 
-export class HorizonCuesPass implements RenderPass {
+export class HorizonCuesPass implements RenderPass, MicroEcologyPassControl {
   #cylinderSources = false;
 
   readonly name = 'horizon-cues';

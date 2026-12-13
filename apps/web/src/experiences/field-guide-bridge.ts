@@ -1,7 +1,6 @@
 // Pure persistence, shareable `/r/` link formatter, and zero-HUD-spam CustomEvent bridge
 // connecting discovered Signature World Experiences & ring-unique specimens to the Field Guide (#5678).
 import { absS, type RingPos, TILE_BASE_M } from '@arcward/core';
-import { WORLD_EXPERIENCE_KINDS } from '@arcward/render';
 import {
   type EventTargetLike,
   EXPERIENCES_STORAGE_KEY,
@@ -12,6 +11,7 @@ import {
   type RingSpecimenDiscoveryDetail,
   type StorageLike,
   WORLD_EXPERIENCE_EVENT,
+  WORLD_EXPERIENCE_KINDS,
   type WorldExperienceDiscoveryDetail,
   type WorldExperienceKind,
   type WorldExperienceSite,
@@ -95,14 +95,16 @@ export function buildWorldExperienceDiscoveryDetail(
     ringName: ringName.trim() || 'Ring',
     siteId: site.id,
     kind: site.kind,
-    label: site.loreHook?.trim() || defaultExperienceLabel(site.kind, site.provinceStyleId),
+    label: defaultExperienceLabel(site.kind, site.provinceStyleId),
     provinceStyleId: site.provinceStyleId,
     peakWindow: site.peakWindow,
     ...(site.builderStyleFamily ? { builderStyleFamily: site.builderStyleFamily } : {}),
     ...(site.inscriptionConcepts && site.inscriptionConcepts.length > 0
       ? { inscriptionConcepts: site.inscriptionConcepts.slice(0, 5) }
       : {}),
-    ...(typeof site.updraftMps === 'number' && Number.isFinite(site.updraftMps)
+    ...(typeof site.updraftMps === 'number' &&
+    Number.isFinite(site.updraftMps) &&
+    site.updraftMps > 0
       ? { updraftMps: Number(site.updraftMps.toFixed(1)) }
       : {}),
     ...(corridorLengthKm !== undefined ? { corridorLengthKm } : {}),

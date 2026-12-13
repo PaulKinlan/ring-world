@@ -150,6 +150,18 @@ it('defers pins until first view, admits once, and silences mounted passes on gl
     gate.frame(ctx, [], slots);
     expect(gate.allow(pass)).toBe(false);
     expect(pass.setSerenityGain).toHaveBeenLastCalledWith(0, 0);
+
+    // Horizon Pull cues honor #5672 LifeDensityMode directly without occupying micro-ecology slots.
+    const cuesPass = { ...makeStubPass('horizon-cues', 393), setSerenityGain: vi.fn() };
+    expect(gate.allow(cuesPass)).toBe(false);
+    expect(cuesPass.setSerenityGain).toHaveBeenLastCalledWith(0, 0);
+    await gate.setMode('serene');
+    expect(gate.allow(cuesPass)).toBe(true);
+    expect(cuesPass.setSerenityGain).toHaveBeenLastCalledWith(1, 0.75);
+    await gate.setMode('rich');
+    expect(gate.allow(cuesPass)).toBe(true);
+    expect(cuesPass.setSerenityGain).toHaveBeenLastCalledWith(1, 1);
+
     expect(gate.allow(makeStubPass('terrain', 200))).toBe(true);
   } finally {
     gate.destroy();

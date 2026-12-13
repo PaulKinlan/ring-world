@@ -1,7 +1,8 @@
 // Lazy, zero-HUD-clutter regional World Experience proximity controller (`2 Hz`, <= 0.05 ms CPU).
-// Connects `WorldExperienceDeck` (`#5674`, local mirror until merged) to `HorizonCuesPass`,
-// spatial harmonic resonance cues, persistent discovery storage (`arcward.experiences.v1`), and
-// passive Field Guide discovery logging (`arcward:world-experience` + `arcward:ring-specimen`).
+// Connects live `@arcward/worldgen` `WorldExperienceDeck` (#5674) to `HorizonCuesPass` (#5678),
+// `#5672` `LifeDensityMode` serenity gating, spatial harmonic resonance cues, persistent discovery
+// storage (`arcward.experiences.v1`), and passive Field Guide discovery logging
+// (`arcward:world-experience` + `arcward:ring-specimen`).
 import { absS, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { shortestArcDeltaS } from '@arcward/render';
 import {
@@ -22,6 +23,7 @@ import {
   EXPERIENCE_PROXIMITY_INTERVAL_MS,
   type HarmonicCueDetail,
   type HorizonCuesSink,
+  type LifeDensityMode,
   type PersistedExperienceRecord,
   type RingSpecimenDiscoveryDetail,
   type StorageLike,
@@ -30,6 +32,11 @@ import {
   type WorldExperienceDiscoveryDetail,
   type WorldExperienceSite,
 } from './types.ts';
+
+function serenityForLifeDensity(mode: LifeDensityMode): { gain: number; densityScale: number } {
+  if (mode === 'minimal') return { gain: 0, densityScale: 0 };
+  return mode === 'rich' ? { gain: 1, densityScale: 1 } : { gain: 1, densityScale: 0.75 };
+}
 
 function safeAbsS(pos: RingPos): number {
   const raw = absS(pos);
@@ -59,6 +66,7 @@ export class WorldExperienceController {
   #records: PersistedExperienceRecord[] = [];
   readonly #discoveredKeys = new Set<string>();
   readonly #seenSpecimens = new Set<string>();
+  #lifeDensity: LifeDensityMode;
   #lastStepMs = Number.NEGATIVE_INFINITY;
   #lastHarmonic: HarmonicCueDetail = SILENT_HARMONIC_CUE;
 
@@ -69,6 +77,7 @@ export class WorldExperienceController {
     this.#sink = opts.sink ?? null;
     this.#storage = opts.storage ?? null;
     this.#target = opts.target ?? null;
+    this.#lifeDensity = opts.lifeDensity ?? 'serene';
     this.#minIntervalMs =
       typeof opts.minStepIntervalMs === 'number' &&
       Number.isFinite(opts.minStepIntervalMs) &&
@@ -76,6 +85,7 @@ export class WorldExperienceController {
         ? opts.minStepIntervalMs
         : EXPERIENCE_PROXIMITY_INTERVAL_MS;
 
+    this.#applyLifeDensityToSink();
     this.#records = readDiscoveredExperiences(this.#storage);
     for (let i = 0; i < this.#records.length; i++) {
       const r = this.#records[i];
@@ -83,8 +93,27 @@ export class WorldExperienceController {
     }
   }
 
+  #applyLifeDensityToSink(): void {
+    const { gain, densityScale } = serenityForLifeDensity(this.#lifeDensity);
+    this.#sink?.setSerenityGain?.(gain, densityScale);
+  }
+
   get deck(): WorldExperienceDeck | null {
     return this.#deck;
+  }
+
+  get lifeDensity(): LifeDensityMode {
+    return this.#lifeDensity;
+  }
+
+  /** Synchronizes `#5672` `LifeDensityMode` across `HorizonCuesPass` and harmonic audio cues. */
+  setLifeDensity(mode: LifeDensityMode): void {
+    this.#lifeDensity = mode;
+    this.#applyLifeDensityToSink();
+    if (mode === 'minimal' && this.#lastHarmonic.active) {
+      this.#lastHarmonic = SILENT_HARMONIC_CUE;
+      dispatchHarmonicCue(this.#target, SILENT_HARMONIC_CUE);
+    }
   }
 
   get discoveredCount(): number {
@@ -108,6 +137,7 @@ export class WorldExperienceController {
   /** Sets the active regional `WorldExperienceDeck` and updates the diegetic `HorizonCuesPass` sink. */
   setDeck(deck: WorldExperienceDeck | null): void {
     this.#deck = deck;
+    this.#applyLifeDensityToSink();
     this.#sink?.setSites(deck ? deck.sites : []);
     if (!deck && this.#lastHarmonic.active) {
       this.#lastHarmonic = SILENT_HARMONIC_CUE;
@@ -183,7 +213,10 @@ export class WorldExperienceController {
       writeDiscoveredExperiences(this.#storage, this.#records);
     }
 
-    const nextHarmonic = evaluateHarmonicResonance(playerPos, this.#circumferenceM, sites);
+    const nextHarmonic =
+      this.#lifeDensity === 'minimal'
+        ? SILENT_HARMONIC_CUE
+        : evaluateHarmonicResonance(playerPos, this.#circumferenceM, sites);
     if (shouldEmitHarmonicUpdate(this.#lastHarmonic, nextHarmonic)) {
       this.#lastHarmonic = nextHarmonic;
       dispatchHarmonicCue(this.#target, nextHarmonic);
