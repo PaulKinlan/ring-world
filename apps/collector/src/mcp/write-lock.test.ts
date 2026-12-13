@@ -1,14 +1,16 @@
 // Remote MCP write tools need a token and have a per-IP limit (threat model 40, rules A5.1 and S2).
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
+import { testSession } from '../identity/fixtures.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
-import { authorizeWriteBearer, handleMcp, MCP_WRITE_TOOL_NAMES } from './handler.ts';
+import { handleMcp, MCP_WRITE_TOOL_NAMES } from './handler.ts';
 
 function makeEnv(extra: Partial<Env> = {}): Env {
   return {
     ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
     ISOLATION_MODE: 'enforce',
     ENV: 'prod',
+    IDENTITY_SECRET: 'test-only-server-signing-key',
     ...extra,
   } as Env;
 }
@@ -65,24 +67,19 @@ describe('remote MCP write lock', () => {
     const env = makeEnv({ MCP_WRITE_TOKENS: 'w-tok-1, w-tok-2' });
     const bad = await handleMcp(call('place_cairn', { Authorization: 'Bearer nope' }), env);
     expect(bad.status).toBe(401);
-    expect(
-      authorizeWriteBearer(call('place_cairn', { Authorization: 'Bearer w-tok-2' }), env),
-    ).toBe(true);
-    const good = await handleMcp(call('place_cairn', { Authorization: 'Bearer w-tok-2' }), env, {
+    const session = await testSession(env);
+    const good = await handleMcp(call('place_cairn', session.agent), env, {
       writeIpLimiter: new RateLimiter(10, 10),
     });
     expect(await errorMessage(good)).not.toContain('write token');
   });
 
-  it('accepts MCP_API_TOKENS for writes when those gate everything', () => {
+  it('does not promote read keys or dev clients to verified writers', async () => {
     const env = makeEnv({ MCP_API_TOKENS: 'api-tok' });
     expect(
-      authorizeWriteBearer(call('place_cairn', { Authorization: 'Bearer api-tok' }), env),
-    ).toBe(true);
-  });
-
-  it('keeps local dev open without tokens', () => {
-    expect(authorizeWriteBearer(call('place_cairn'), makeEnv({ ENV: 'dev' }))).toBe(true);
+      (await handleMcp(call('place_cairn', { Authorization: 'Bearer api-tok' }), env)).status,
+    ).toBe(401);
+    expect((await handleMcp(call('place_cairn'), makeEnv({ ENV: 'dev' }))).status).toBe(401);
   });
 
   it('caps writes per IP even when the caller rotates agent ids', async () => {
@@ -92,7 +89,7 @@ describe('remote MCP write lock', () => {
     for (let i = 0; i < 4; i++) {
       const res = await handleMcp(
         call('place_cairn', {
-          Authorization: 'Bearer w-tok',
+          ...(await testSession(env)).agent,
           'X-Arcward-Agent-Id': `agent:test:rotating-${i}`,
         }),
         env,
