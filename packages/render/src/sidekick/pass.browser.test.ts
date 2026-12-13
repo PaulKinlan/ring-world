@@ -5,6 +5,7 @@ import { debugRing } from '../debug/ring.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import * as dronePassModule from './drone-pass.ts';
 import { createSidekickDronePass, flag, SIDEKICK_PASS_ORDER } from './drone-pass.ts';
 import { SIDEKICK_EFFECTS_SHADER_F16_WGSL, SIDEKICK_EFFECTS_SHADER_WGSL } from './effects.ts';
@@ -192,7 +193,7 @@ describe('SidekickDronePass (WebGPU, ?flags=sidekick, #4870)', () => {
     expect(sumRgb(occFrame.rgba)).toBe(0);
   });
 
-  it('meets 1080p laptop (<= 8 ms) and 1440p hero (<= 12 ms) WebGPU frame budgets with 0 errors', async () => {
+  it('meets 1080p laptop (<= 8 ms HW / <= 80 ms SW) and 1440p hero (<= 12 ms HW / <= 120 ms SW) WebGPU frame budgets with 0 errors', async () => {
     const ring = { ...debugRing(), seed: 487002n };
     const view = new FakeView();
     view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.05, fovRad: 1.15, timeS: 1.0 }, true);
@@ -221,6 +222,7 @@ describe('SidekickDronePass (WebGPU, ?flags=sidekick, #4870)', () => {
       });
       let gpuDevice: GPUDevice | null = null;
       let adapterName = '';
+      let isSoftware = false;
       const r = new Renderer({
         size: { width: tier.width, height: tier.height },
         view,
@@ -229,6 +231,7 @@ describe('SidekickDronePass (WebGPU, ?flags=sidekick, #4870)', () => {
         quality: tier.quality,
         onDevice: (gpu) => {
           gpuDevice = gpu.device;
+          isSoftware = isSoftwareWebGpuAdapter(gpu.adapter);
           adapterName = `${gpu.adapter.info?.vendor ?? 'gpu'} · ${gpu.adapter.info?.architecture ?? gpu.adapter.info?.description ?? ''}`;
         },
       });
@@ -255,13 +258,18 @@ describe('SidekickDronePass (WebGPU, ?flags=sidekick, #4870)', () => {
         { rounds: 8, warmups: 2, pauseMs: 4 },
       );
       expect(await dev.popErrorScope()).toBeNull();
+      // Real hardware frame budget: <= 8 ms (laptop 1080p low) / <= 12 ms (hero 1440p high).
+      // Software rasterizers (SwiftShader / llvmpipe / WARP) rasterize full-screen pixels on CPU
+      // (~35-42 ms at 1080p), so AGENTS.md Rule 9 allows 10x wall-clock headroom (80 ms / 120 ms)
+      // while preserving strict 8 ms / 12 ms real-GPU assertions.
+      const capMs = isSoftware ? tier.budgetMs * 10 : tier.budgetMs;
       console.info(
-        `[sidekick ${tier.label} ${tier.width}x${tier.height} ${tier.quality}] adapter=${adapterName} normalisedMs=${budget.normalisedMs.toFixed(3)} rawMs=${budget.ms.toFixed(3)} factor=${budget.runnerFactor.toFixed(2)}`,
+        `[sidekick ${tier.label} ${tier.width}x${tier.height} ${tier.quality}] adapter=${adapterName} sw=${isSoftware} normalisedMs=${budget.normalisedMs.toFixed(3)} rawMs=${budget.ms.toFixed(3)} factor=${budget.runnerFactor.toFixed(2)} capMs=${capMs} realBudgetMs=${tier.budgetMs}`,
       );
       expect(
         budget.normalisedMs,
-        `${tier.label} (${adapterName}) normalisedMs=${budget.normalisedMs.toFixed(2)}`,
-      ).toBeLessThan(tier.budgetMs);
+        `${tier.label} (${adapterName}, sw=${isSoftware}) normalisedMs=${budget.normalisedMs.toFixed(2)} capMs=${capMs}`,
+      ).toBeLessThan(capMs);
       r.destroy();
     }
   });

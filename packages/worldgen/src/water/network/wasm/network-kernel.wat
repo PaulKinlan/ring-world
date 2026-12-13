@@ -7,7 +7,7 @@
 ;;   [8..16)   f64  nearestCell out d2
 ;;   [16..)         caller-managed slices for lakes / neighbours output
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 256)
 
   (func $lane (param $h i32) (param $v i32) (result i32)
     (local.set $h (i32.add (local.get $h) (i32.mul (local.get $v) (i32.const 0xc2b2ae3d))))
