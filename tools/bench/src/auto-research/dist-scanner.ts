@@ -1,7 +1,7 @@
 // Production dist/ JS parse profiler & SHA-256 WASM bundler duplication scanner (#5376, #5636).
 // Layer 8: Node built-ins only (zero `@arcward/*` workspace imports).
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { REPO_ROOT } from '../discover.ts';
@@ -37,13 +37,47 @@ function toPosix(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
-function collectJsFiles(dir: string, out: string[]): void {
-  if (!existsSync(dir)) return;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+type ReaddirWithTypes = (
+  dir: string,
+  options: { readonly withFileTypes: true },
+) => readonly { readonly name: string; isDirectory(): boolean }[];
+
+function isEnoent(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT';
+}
+
+function unavailableDistReport(distDir: string): DistBundleAuditReport {
+  return {
+    available: false,
+    distDir,
+    totalJsChunks: 0,
+    totalJsRawBytes: 0,
+    totalJsGzipBytes: 0,
+    jsDistParseMs: 0,
+    totalEmbeddedWasmBlobs: 0,
+    uniqueEmbeddedWasmHashes: 0,
+    duplicatedExtraBlobs: 0,
+    duplicatedWasmBase64Bytes: 0,
+    wasmDistDuplicationFactor: 0,
+    duplicates: [],
+  };
+}
+
+function collectJsFiles(dir: string, out: string[], readDir: ReaddirWithTypes): boolean {
+  let entries: ReturnType<ReaddirWithTypes>;
+  try {
+    entries = readDir(dir, { withFileTypes: true });
+  } catch (err) {
+    // Vite rebuilds (`emptyOutDir: true`) can delete dist/assets or subdirs mid-walk (#5881).
+    if (isEnoent(err)) return false;
+    throw err;
+  }
+  for (const entry of entries) {
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) collectJsFiles(full, out);
+    if (entry.isDirectory()) collectJsFiles(full, out, readDir);
     else if (entry.name.endsWith('.js') || entry.name.endsWith('.mjs')) out.push(full);
   }
+  return true;
 }
 
 /**
@@ -55,34 +89,27 @@ export function scanBuiltDistWasmDuplication(opts?: {
   readonly distDir?: string;
   readonly wasmPathBySha256?: ReadonlyMap<string, string>;
   readonly samples?: number;
+  readonly fs?: {
+    readonly readdirSync?: ReaddirWithTypes;
+    readonly readFileSync?: (filePath: string) => Buffer;
+  };
 }): DistBundleAuditReport {
   const repoRoot = opts?.repoRoot ?? REPO_ROOT;
   const rawDist = opts?.distDir ? resolve(opts.distDir) : join(repoRoot, 'apps', 'web', 'dist');
   const distRel = toPosix(relative(repoRoot, rawDist));
   const displayDist = distRel && !distRel.startsWith('..') ? distRel : 'dist';
   const assetsDir = join(rawDist, 'assets');
-
-  if (!existsSync(assetsDir)) {
-    return {
-      available: false,
-      distDir: displayDist,
-      totalJsChunks: 0,
-      totalJsRawBytes: 0,
-      totalJsGzipBytes: 0,
-      jsDistParseMs: 0,
-      totalEmbeddedWasmBlobs: 0,
-      uniqueEmbeddedWasmHashes: 0,
-      duplicatedExtraBlobs: 0,
-      duplicatedWasmBase64Bytes: 0,
-      wasmDistDuplicationFactor: 0,
-      duplicates: [],
-    };
-  }
+  const readDir: ReaddirWithTypes =
+    opts?.fs?.readdirSync ?? ((dir, options) => readdirSync(dir, options));
+  const readFile = opts?.fs?.readFileSync ?? ((filePath: string) => readFileSync(filePath));
 
   const jsFiles: string[] = [];
-  collectJsFiles(assetsDir, jsFiles);
+  if (!collectJsFiles(assetsDir, jsFiles, readDir)) {
+    return unavailableDistReport(displayDist);
+  }
   jsFiles.sort();
 
+  let totalJsChunks = 0;
   let totalJsRawBytes = 0;
   let totalJsGzipBytes = 0;
   let jsDistParseMs = 0;
@@ -96,7 +123,15 @@ export function scanBuiltDistWasmDuplication(opts?: {
 
   for (const absJs of jsFiles) {
     const chunkRel = toPosix(relative(rawDist, absJs));
-    const buf = readFileSync(absJs);
+    let buf: Buffer;
+    try {
+      buf = readFile(absJs);
+    } catch (err) {
+      // Chunk hashes rotate or disappear if `@arcward/web#build` runs concurrently (#5881).
+      if (isEnoent(err)) continue;
+      throw err;
+    }
+    totalJsChunks++;
     const code = buf.toString('utf8');
     totalJsRawBytes += buf.byteLength;
     totalJsGzipBytes += gzipSync(buf, { level: 9 }).byteLength;
@@ -134,6 +169,10 @@ export function scanBuiltDistWasmDuplication(opts?: {
     }
   }
 
+  if (jsFiles.length > 0 && totalJsChunks === 0) {
+    return unavailableDistReport(displayDist);
+  }
+
   const duplicates: DistWasmDuplicationEntry[] = [];
   let duplicatedExtraBlobs = 0;
   let duplicatedWasmBase64Bytes = 0;
@@ -163,7 +202,7 @@ export function scanBuiltDistWasmDuplication(opts?: {
   return {
     available: true,
     distDir: displayDist,
-    totalJsChunks: jsFiles.length,
+    totalJsChunks,
     totalJsRawBytes,
     totalJsGzipBytes,
     jsDistParseMs,
