@@ -73,7 +73,7 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
     id: 'archipelago-v1',
     archetype: 'oceanic-islands',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'ocean-dolphins', 'lagoon-manta'],
+    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'sun-glitter'],
     highlight: 'Volcanic island chains, turquoise shelves, and long coastal surf runs.',
   },
   'canyon-rift-v1': {
@@ -108,7 +108,7 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
     id: 'coral-atoll-v1',
     archetype: 'tropical-atoll',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'ocean-dolphins', 'lagoon-manta'],
+    recommendedRenderFlags: ['living-explore', 'lagoon-shafts', 'water-caustics'],
     highlight: 'Ring-shaped reef lagoons, sand cays, and clear shallow reef shelves.',
   },
   'desert-dunes-v1': {
@@ -192,7 +192,7 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
     id: 'sea-stacks-v1',
     archetype: 'coastal-stacks',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'kelp-forest'],
+    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'cliff-spray'],
     highlight: 'Wave-carved coastal arches, sheer headlands, and offshore basalt pillars.',
   },
   'limestone-cenotes-v1': {
@@ -220,7 +220,7 @@ export const CURATED_WEBMCP_GENERATOR_PROFILES: Readonly<
     id: 'bioluminescent-fjords-v1',
     archetype: 'bioluminescent-fjord',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'kelp-forest'],
+    recommendedRenderFlags: ['living-explore', 'sea-phosphor', 'shore-glow'],
     highlight: 'Glowing nocturnal fjord coves, steep mossy walls, and luminous tidal shallows.',
   },
   'redwood-calderas-v1': {
