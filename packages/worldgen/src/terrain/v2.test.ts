@@ -2,7 +2,7 @@
 // - 0-ULP WASM v128 SIMD vs pure-TS reference parity across presets, levels, wrap seams, & terracing
 // - Exact 0.0 (Object.is) seam parity on all 4 tile borders (d = 0, 1, 2) + materials + wrap seam
 // - Bit-exact preservation of v1 when terrainVersion !== 2
-// - Bounded WASM module size (<= 4,096 B) and bounded linear memory (maxPages = 5)
+// - Bounded WASM module size (<= 4,096 B) and bounded linear memory (maxPages = 14)
 // - Organic smoothness metrics & incremental tile cost vs v1
 import {
   TILE_HEIGHT_SAMPLES,
@@ -134,7 +134,7 @@ function makeV2Ctx(name: string, presetKey: 'great' | 'small' | 'tuned' | 'orbit
 }
 
 describe('terrain v2 organic smooth generator (#5876)', () => {
-  it('bounds WASM binary <= 4,096 B and declares bounded maxPages = 5', () => {
+  it('bounds WASM binary <= 4,096 B and declares bounded maxPages = 14', () => {
     expect(isTerrainV2WasmAvailable()).toBe(true);
     const bytes = getTerrainV2KernelWasmBytes();
     expect(bytes.byteLength).toBeGreaterThan(0);
