@@ -34,7 +34,7 @@ export interface DiggingChunkOriginMeta {
   readonly spanM: number;
 }
 
-export interface DiggingDrawnChunkLike {
+interface DiggingDrawnChunkLike {
   readonly slot: DigChunkSlot;
   readonly meta: DiggingChunkOriginMeta;
 }

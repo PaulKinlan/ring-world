@@ -20,17 +20,18 @@
 
 ## Fixes Implemented
 
-- **`packages/render/src/digging/pass.ts`:**
+- **`packages/render/src/digging/pass.ts` & `packages/render/src/digging/cutouts.ts`:**
   - Track chunk `spanM` and distinguish excavated 100%-air chunks (`#allAirChunks`) from 0-triangle all-solid ghost chunks (`sdf >= 0` everywhere, ignored).
-  - Add zero-allocation `collectActiveCutouts(ctx, out)` exposing only chunks actually meshed, uploaded, and drawn this frame (plus excavated all-air chunks sitting directly above a drawn floor chunk in the same column so original surface lids still clear cleanly).
+  - Add zero-allocation `collectActiveCutouts(ctx, out)` (`collectDiggingActiveCutouts`) exposing only chunks actually meshed, uploaded, and drawn this frame (plus excavated all-air chunks sitting directly above a drawn floor chunk in the same column so original surface lids still clear cleanly).
   - Tighten `DIG_LARGE_RING` to `maxDrawS < safeR * 0.009` (inside `sincSafe`'s exact Taylor domain) and include `|midH * cs| / safeR` + `2.0 m` margin in conservative frustum culling.
 - **`packages/render/src/terrain/terrain.wgsl` & `packages/render/src/terrain/pass.ts`:**
   - Upgrade `DigCutoutBuffer` to 3D boxes (`su: vec4<f32>`, `h: vec4<f32>`) with union `hBounds`, and check `isInDigCutout(su, h)` across `fs`, `fsPrepass`, `fsPrepassFar`, and `terrain-clipmap` (`fsClipmap` / `fsClipmapFar`, via `commonTail` + `in.rimState.z`).
   - Synchronize `#uploadDigCutouts` against live `DiggingPass.collectActiveCutouts` when `DiggingPass` is in `ctx.passes`, merge vertically contiguous stacks, compute 3D face adjacency, apply watertight outer inset (`0.55 m` -> `[ds + 0.05, ds + 14.95]` / `[h + 0.05, h + 14.95]`) while keeping exact `0 m` shared interior seams, and tighten non-adjacent outer faces against actual meshed `slot.bounds`.
-- **`packages/sim/src/player/capsule.ts`, `packages/sim/src/player/system.ts`, `packages/sim/src/digging/{state,system}.ts`:**
+- **`packages/sim/src/player/{capsule,safety,system}.ts` & `packages/sim/src/digging/{state,recovery,system}.ts`:**
   - Prevent grounded ceiling/overhang contacts from pushing capsule feet downward and preserve upward depenetration on stationary support probes.
   - Add steady-state Walk under-terrain safety & recovery (`enforceWalkUnderTerrainSafety` + zero-alloc carved-volume `createDigWalkRecovery`): guarantees `footH >= foundationHeightAt`, recovers immediately from solid burial (`dFoot > 0.25 m` or `dEye > 0.25 m`), and lifts capsules underneath untouched terrain back onto the surface while allowing unrestricted traversal inside open-air dug pits, shafts, and roofed tunnels.
 
 ## Verification
 
-- Pending full off-GPU strict check (`env -u CI pnpm check --strict --browser=none`) and real Apple Metal 3 WebGPU strict check (`env -u CI ARCWARD_BROWSER_WORKERS=2 pnpm check --strict`) including the new 360-degree sloped multi-`ch` + `materialClipmap` regression test in `packages/render/src/digging/pass.browser.test.ts`.
+- **Off-GPU checks:** `@arcward/render` (`test:node` incl. `digging/pass.test.ts` `14/14` & `terrain/pass-lifecycle.test.ts` `24/24`), `@arcward/sim` (`test:node` incl. `player/capsule.test.ts`, `player/system.test.ts` `18/18`, `digging/digging.test.ts` `23/23`, and `wasm.test.ts` parity), `@arcward/web` (`build` + `test:node` `421/421`), `bundle-budget`, and full `pnpm check --strict --browser=none`.
+- **Real Apple Metal 3 GPU check:** Pending `[chromium-slot]` full `env -u CI ARCWARD_BROWSER_WORKERS=2 pnpm check --strict` (including the new 360-degree sloped multi-`ch` + `materialClipmap` regression test in `packages/render/src/digging/pass.browser.test.ts`).
