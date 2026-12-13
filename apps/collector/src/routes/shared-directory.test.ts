@@ -4,6 +4,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
+import { testSession } from '../identity/fixtures.ts';
 import { route } from '../router.ts';
 import { compactChunkSnapshot } from '../shared-edits/store.ts';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
@@ -360,10 +361,11 @@ describe('Shared-Worlds Directory & Admin Summary live workerd + D1 E2E', () => 
   });
 
   it('serves live /_/w/directory and /admin/api/world/summary over real D1 in workerd', async () => {
-    // Seed 1 cairn + 1 agent shared edit on amber-hollow
+    // Seed 1 cairn + 1 agent shared edit on amber-hollow with signed sessions
+    const session = await testSession(w);
     const cairnRes = await w.fetch('/_/w/amber-hollow/ops', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...session.human },
       body: JSON.stringify({
         rs: 0,
         ru: 0,
@@ -385,7 +387,7 @@ describe('Shared-Worlds Directory & Admin Summary live workerd + D1 E2E', () => 
 
     const editRes = await w.fetch('/_/w/amber-hollow/edits', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...session.agent },
       body: JSON.stringify({
         kind: 'build',
         action: 'place',
@@ -412,6 +414,8 @@ describe('Shared-Worlds Directory & Admin Summary live workerd + D1 E2E', () => 
     const dirText = await dirRes.text();
     expect(dirText).not.toContain('dir-e2e-human');
     expect(dirText).not.toContain('agent:claude:dir-scout');
+    expect(dirText).not.toContain(session.playerId);
+    expect(dirText).not.toContain(session.agentId);
     const dirJson = JSON.parse(dirText) as SharedDirectoryResponse;
     expect(dirJson.worlds[0]).toMatchObject({
       ringKey: 'amber-hollow',
@@ -429,7 +433,7 @@ describe('Shared-Worlds Directory & Admin Summary live workerd + D1 E2E', () => 
     expect(sumJson.totalSharedEdits).toBe(1);
     expect(sumJson.activeRings24h).toBe(1);
     expect(sumJson.actorCounts).toMatchObject({ humanOps: 1, agentOps: 1 });
-    expect(sumJson.topAgents[0]?.authorId).toBe('agent:claude:dir-scout');
+    expect(sumJson.topAgents[0]?.authorId).toBe(session.agentId);
   });
 });
 
