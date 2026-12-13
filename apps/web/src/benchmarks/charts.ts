@@ -199,12 +199,12 @@ export function buildColdBootChart(
   const refs = [
     {
       bytes: timeline.budgets.initialHtmlAndPreloadGz,
-      label: `170 kB cap`,
+      label: `${Math.round(timeline.budgets.initialHtmlAndPreloadGz / 1000)} kB cap`,
       cls: 'aw-svg-budget-warn',
     },
     {
       bytes: timeline.budgets.onboardingBootGz,
-      label: `90 kB onboarding`,
+      label: `${Math.round(timeline.budgets.onboardingBootGz / 1000)} kB onboarding`,
       cls: 'aw-svg-budget',
     },
   ];

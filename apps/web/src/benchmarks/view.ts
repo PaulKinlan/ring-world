@@ -222,7 +222,7 @@ function buildGpuSection(doc: Document, snapshot: PublicBenchmarksSnapshot): HTM
     runWrap.append(meta, chartBox, tableWrap);
   };
 
-  if (snapshot.gpuLedger.length > 1) {
+  if (snapshot.gpuLedger.length > 1 && snapshot.gpuLedger.length <= 4) {
     const group = el(doc, 'div', 'aw-bench-radiogroup');
     group.setAttribute('role', 'radiogroup');
     group.setAttribute('aria-label', 'GPU ledger capture');
@@ -243,6 +243,27 @@ function buildGpuSection(doc: Document, snapshot: PublicBenchmarksSnapshot): HTM
       group.append(btn);
     });
     head.append(group);
+  } else if (snapshot.gpuLedger.length > 4) {
+    const label = el(doc, 'label', 'aw-bench-sort');
+    label.append(el(doc, 'span', undefined, 'Capture '));
+    const select = el(doc, 'select');
+    select.setAttribute('aria-label', 'GPU ledger capture');
+    snapshot.gpuLedger.forEach((run, i) => {
+      const opt = el(
+        doc,
+        'option',
+        undefined,
+        `${run.commit.slice(0, 7)} · ${run.hostClass} · ${run.resolution} (${run.quality})`,
+      );
+      opt.value = String(i);
+      select.append(opt);
+    });
+    select.addEventListener('change', () => {
+      const run = snapshot.gpuLedger[Number(select.value)];
+      if (run) renderRun(run);
+    });
+    label.append(select);
+    head.append(label);
   }
 
   sec.append(head, tierRow, runWrap);

@@ -35,5 +35,5 @@
 - **Node & Typecheck:**
   - `pnpm --filter @arcward/web typecheck`: PASS (`tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json`)
   - `pnpm --filter @arcward/web exec vitest run --project node src/benchmarks/benchmarks.test.ts dev/benchmarks.test.ts`: PASS (`2/2` files, `7/7` tests in `203 ms`)
-- **Off-GPU Strict Check (`--browser=none`):** Pending run after commit.
+- **Off-GPU Strict Check (`--browser=none`):** `env -u CI pnpm check --strict --browser=none` passed on `fb5524871` (`35 s`; `22/22` repo checks `5.0 s`, `biome` `1572` files, `vite build`, `@arcward/web:test:node` `421/421` files / `2459/2459` tests, `bundle-budget: passed`). Re-running on final commit after dynamic chart cap label + multi-capture `<select>` refinement.
 - **Chromium Browser Tests (`benchmarks.browser.test.ts`):** Queued for `[chromium-slot]` after `@verifier` Part-1 PASS and `#5627` merge.
