@@ -21,6 +21,7 @@ import {
   type BareLauncherId,
   type BareRenderPortToken,
   type BareSimPortToken,
+  shouldIgnoreDiggingHotkey,
 } from './bare-launcher-flags.ts';
 import { reportLazyImportError } from './stale-chunk.ts';
 
@@ -313,6 +314,8 @@ export interface AttachBareRootLaunchersOptions {
 export interface LaunchOptions {
   readonly autopilotMode?: BareAutopilotQuickMode;
   readonly craftTier?: CraftTier;
+  /** When launching `digging` directly via unshifted `Q`, immediately carve at gaze once mounted. */
+  readonly digImmediately?: boolean;
 }
 
 export interface BareLaunchersController {
@@ -910,9 +913,11 @@ export function attachBareRootLaunchers(
         }
       }
       try {
-        const openNext = wasLoaded ? !diggingCtrl.panelOpen : true;
+        const openNext =
+          Boolean(launchOpts?.digImmediately) || !wasLoaded || !diggingCtrl.panelOpen;
         if (openNext) closeOtherDockTools('digging');
         diggingCtrl.setPanelOpen(openNext);
+        if (launchOpts?.digImmediately) diggingCtrl.digAtView();
         activeDockTool = openNext ? 'digging' : null;
         activeDockHint = openNext ? BARE_TOOL_HINTS.digging : '';
       } catch (err) {
@@ -1296,7 +1301,15 @@ export function attachBareRootLaunchers(
       syncCraftUi();
     }
   };
+  const onDigHotkey = (ev: KeyboardEvent): void => {
+    if (stopped || diggingCtrl || activeFlagNames.has('digging')) return;
+    if (Array.isArray(app?.flags) && app.flags.length > 0 && !app.flags.includes('digging')) return;
+    if (shouldIgnoreDiggingHotkey(ev, doc ?? NO_ACTIVE_DOC)) return;
+    ev.preventDefault();
+    void launch('digging', { digImmediately: !ev.shiftKey });
+  };
   win?.addEventListener('keydown', onCaptureEscape as EventListener, true);
+  win?.addEventListener('keydown', onDigHotkey as EventListener);
 
   let offRingChange: (() => void) | undefined;
   if (typeof app?.onRingChange === 'function') {
@@ -1343,6 +1356,7 @@ export function attachBareRootLaunchers(
       stopped = true;
       try {
         win?.removeEventListener('keydown', onCaptureEscape as EventListener, true);
+        win?.removeEventListener('keydown', onDigHotkey as EventListener);
       } catch {
         // Ignore listener removal errors during teardown.
       }

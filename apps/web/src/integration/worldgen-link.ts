@@ -533,32 +533,29 @@ export interface WorldgenLinkOptions {
 function defaultOpfsCache(): OpfsWorldgenCache | null {
   try {
     const storage = globalThis.navigator?.storage as { getDirectory?: unknown } | undefined;
-    if (typeof storage?.getDirectory === 'function') {
-      return createOpfsWorldgenCache();
-    }
+    if (typeof storage?.getDirectory === 'function') return createOpfsWorldgenCache();
   } catch {
     // Ignore restricted navigator.storage access.
   }
   return null;
 }
-
 const ZERO_CRAFT_PREFETCH_STATS: CraftPrefetchStats = {
   submitted: 0,
   completed: 0,
   cancelled: 0,
   inFlight: 0,
 };
-
 export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const makePool =
     opts.makePool ??
     ((ports) =>
-      new JobPool<GenJob, GenResult>(ports, { maxInFlightPerWorker: MAX_IN_FLIGHT_PER_WORKER }));
-  const getFocusS = opts.getFocusS;
-  const getCraftTelemetry = opts.getCraftTelemetry;
-  const opfsCache: OpfsWorldgenCache | null =
-    opts.opfsCache === undefined ? defaultOpfsCache() : opts.opfsCache;
+      new JobPool<GenJob, GenResult>(ports, {
+        maxInFlightPerWorker: MAX_IN_FLIGHT_PER_WORKER,
+        onError: (err) => obs.errorFrom(err, { kind: 'transport', channel: 'worldgen' }),
+      }));
+  const { getFocusS, getCraftTelemetry } = opts;
   const makeOverviewPlantsTinter = opts.createOverviewPlantsTinter;
+  const opfsCache = opts.opfsCache === undefined ? defaultOpfsCache() : opts.opfsCache;
   const sceneryGate = createLowQualitySceneryGate();
   let overviewPlantsEnabled = Boolean(opts.overviewPlants);
   let overviewPlantsTinter: OverviewPlantsTinter | null = null;
