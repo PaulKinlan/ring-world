@@ -299,12 +299,22 @@ export function attachGlassHudRenderBridge(
       } catch {
         // Ignore already-destroyed texture.
       }
-      const texture = dev.createTexture({
-        label: `glass-hud:${panelId}`,
-        size: { width: w, height: h },
-        format: 'rgba8unorm',
-        usage: PANEL_TEX_USAGE,
-      });
+      let texture: GPUTexture;
+      try {
+        texture = dev.createTexture({
+          label: `glass-hud:${panelId}`,
+          size: { width: w, height: h },
+          format: 'rgba8unorm',
+          usage: PANEL_TEX_USAGE,
+        });
+      } catch (err) {
+        textures.delete(panelId);
+        closeTransferFrame(frame);
+        obs.error(err, { source: 'glass-hud-render-bridge', step: 'createTexture', panelId });
+        postFailure(panelId, 'texture-allocation-failed');
+        applyPanels();
+        return;
+      }
       stored = { texture, widthPx: w, heightPx: h, version };
       textures.set(panelId, stored);
     }
