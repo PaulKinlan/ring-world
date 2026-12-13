@@ -206,13 +206,16 @@ describe('what the telescope shows is what you find there', () => {
     expect(checked).toBe(10);
   });
 
-  it('keeps wide-arch readTelescopeSighting sub-16 ms on small & bishop rings (#5193)', async () => {
-    for (const ringClass of ['small', 'bishop'] as const) {
+  // Give each ring its own Vitest deadline: under contention the pauses between
+  // samples can outlast the work. Let perfkit space rounds on busy hosts and CI.
+  it.each(['small', 'bishop'] as const)(
+    'keeps wide-arch readTelescopeSighting sub-16 ms on %s rings (#5193)',
+    async (ringClass) => {
       const { spec: ringSpec } = ringSpecFromName('amber-hollow', { ringClass });
       const wideEye: RingPos = { ts0: 10, s: 5, u: 0, h: 40 };
       const sighting = telescopeSighting(ringSpec, wideEye, [0, 0.9]);
       expect(sighting, `wide sighting on ${ringClass}`).not.toBeNull();
-      if (!sighting) continue;
+      if (!sighting) return;
 
       const fieldM = telescopeFieldWidthM(ringSpec, sighting.distanceM, 12, 1.0);
       expect(fieldM).toBeGreaterThan(40_000);
@@ -221,25 +224,17 @@ describe('what the telescope shows is what you find there', () => {
       // `readTelescopeSighting` (uncached sectorFeatures), not `ringContext()` allocation.
       const coldContexts = [ringContext(ringSpec), ringContext(ringSpec), ringContext(ringSpec)];
       let coldIdx = 0;
-      let first = readTelescopeSighting(
-        ringSpec,
-        ringContext(ringSpec),
-        wideEye,
-        sighting,
-        12_345,
-        fieldM,
-      );
+      const warmCtx = ringContext(ringSpec);
+      let first = readTelescopeSighting(ringSpec, warmCtx, wideEye, sighting, 12_345, fieldM);
       const cold = await measureBudget(
         () => {
           const freshCtx = coldContexts[coldIdx++] ?? ringContext(ringSpec);
           first = readTelescopeSighting(ringSpec, freshCtx, wideEye, sighting, 12_345, fieldM);
         },
-        { warmups: 0, rounds: 3, forcePause: true },
+        { warmups: 0, rounds: 3 },
       );
 
-      // Warm steady-state cadence (reusing cached RingContext, 20 batched calls per round).
-      const warmCtx = ringContext(ringSpec);
-      readTelescopeSighting(ringSpec, warmCtx, wideEye, sighting, 12_345, fieldM);
+      // Reuse the context primed before the cold rounds for steady-state cadence.
       const warmBatch = 20;
       const warm = await measureBudget(
         () => {
@@ -247,7 +242,7 @@ describe('what the telescope shows is what you find there', () => {
             readTelescopeSighting(ringSpec, warmCtx, wideEye, sighting, 12_345 + i, fieldM);
           }
         },
-        { warmups: 2, rounds: 6, forcePause: true },
+        { warmups: 2, rounds: 6 },
       );
       const warmMsPerCall = warm.normalisedMs / warmBatch;
 
@@ -260,7 +255,7 @@ describe('what the telescope shows is what you find there', () => {
           const freshCtx = closeContexts[closeIdx++] ?? ringContext(ringSpec);
           closeFeat = nearestTelescopeFeature(ringSpec, freshCtx, sighting, 400);
         },
-        { warmups: 0, rounds: 3, forcePause: true },
+        { warmups: 0, rounds: 3 },
       );
 
       console.info(
@@ -279,8 +274,8 @@ describe('what the telescope shows is what you find there', () => {
       expect(cold.normalisedMs).toBeLessThan(250);
       expect(warmMsPerCall).toBeLessThan(16);
       expect(close.normalisedMs).toBeLessThan(250);
-    }
-  });
+    },
+  );
 
   it('honours featureOverride and resolves nearestFeature off-thread inside patch-worker (#5193)', () => {
     const { spec: smallSpec } = ringSpecFromName('amber-hollow', { ringClass: 'small' });
