@@ -70,6 +70,8 @@ export interface AcquireCheckSlotOptions {
   pollIntervalMs?: number;
   /** Optional predicate checked while waiting; returning true aborts acquisition. */
   shouldAbort?: () => boolean;
+  /** Release idle resources once, before the first polling delay. */
+  onWait?: () => Promise<void>;
   /** Override PID liveness probe (for deterministic unit tests). */
   isPidAlive?: (pid: number) => boolean;
   /** Override clock (for deterministic unit tests). */
@@ -466,6 +468,7 @@ export async function acquireCheckSlot(
 
   const startOffset = process.pid % slots;
   const deadline = now() + waitTimeoutMs;
+  let onWait = opts.onWait;
 
   while (true) {
     if (shouldAbort?.()) {
@@ -480,6 +483,10 @@ export async function acquireCheckSlot(
       throw new Error(
         `Timed out after ${waitTimeoutMs}ms waiting for a Phase 2a check slot (${prefix}, slots=${slots}, dir=${dir})`,
       );
+    }
+    if (onWait) {
+      await onWait();
+      onWait = undefined;
     }
     const jitter = Math.floor(Math.random() * Math.max(10, Math.floor(pollIntervalMs / 2)));
     await sleep(Math.min(MAX_TIMEOUT_MS, pollIntervalMs + jitter));

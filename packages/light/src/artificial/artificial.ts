@@ -9,6 +9,11 @@ import {
   type Seed,
 } from '@arcward/core';
 import { clamp, datan2, dcos, dsin, dsqrt, fract, smoothstep } from '@arcward/detmath';
+import {
+  artificialDayFractionAt,
+  artificialDayLengthS,
+  artificialTimeForDayFraction,
+} from '../clock.ts';
 import { LIGHT_KIND_ARTIFICIAL, NIGHT_SKY_FLOOR, TWO_PI } from '../constants.ts';
 import {
   isPlainRecord,
@@ -17,7 +22,6 @@ import {
   safeFinite,
   safeFract,
   safeHalfWidthOverR,
-  safeNonNeg,
   writeLocalSunDir,
 } from '../sanitize.ts';
 import { evalArtificialLightWasmInto, evalArtificialStateWasm } from '../wasm/runtime.ts';
@@ -292,36 +296,7 @@ export function artificialSegmentHealth(
   return cur;
 }
 
-/** Day length in seconds for Scheme C. */
-export function artificialDayLengthS(art: ArtificialLight): number {
-  return safeNonNeg(art.dayLengthS);
-}
-
-/**
- * Local day fraction in [0, 1): 0 = midnight, 0.5 = noon.
- * - `axis-line`: uniform across the ring (dims everywhere together).
- * - `track-sun`: varies with `sNorm` as the moving sun sweeps overhead.
- */
-export function artificialDayFractionAt(
-  art: ArtificialLight,
-  sNorm: number,
-  timeS: number,
-): number {
-  const dayPhase = safeDayFrac(timeS, art.dayLengthS, art.phase);
-  return art.kind === 'track-sun' ? safeFract(dayPhase - safeFinite(sNorm, 0)) : dayPhase;
-}
-
-/** Time in [0, dayLengthS) that puts the local clock at `sNorm` to `fraction`. */
-export function artificialTimeForDayFraction(
-  art: ArtificialLight,
-  sNorm: number,
-  fraction: number,
-): number {
-  const dayS = artificialDayLengthS(art);
-  if (dayS <= 0) return 0;
-  const offset = art.kind === 'track-sun' ? safeFinite(sNorm, 0) : 0;
-  return safeFract(safeFinite(fraction, 0) + offset - safeFinite(art.phase, 0) / TWO_PI) * dayS;
-}
+export { artificialDayFractionAt, artificialDayLengthS, artificialTimeForDayFraction };
 
 function dacos(x: number): number {
   const c = Number.isFinite(x) ? clamp(x, -1, 1) : 0;
