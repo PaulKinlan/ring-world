@@ -237,4 +237,13 @@ describe('sim/replay WASM binary RLE/delta-varint & base64url encoder', () => {
     expect(Number.isFinite(decoded.anchor.spec.star.luminositySun)).toBe(true);
     expect(Number.isFinite(decoded.anchor.spec.atmosphere.density)).toBe(true);
   });
+
+  it('bounds WASM linear memory to 64 pages (4 MiB) and fails closed above cap (#5831)', () => {
+    const mod = new WebAssembly.Module(getReplayCodecWasmBytes());
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(8 * 65_536);
+    expect(() => mem.grow(64)).toThrow(RangeError);
+    expect(tryEncodeCrashReplayWasm(new Uint8Array(200), 0, 0, 0, [], 200_000)).toBeNull();
+  });
 });
