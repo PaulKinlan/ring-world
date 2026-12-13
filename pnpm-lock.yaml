@@ -403,6 +403,27 @@ importers:
 
   tools/check: {}
 
+  tools/gen-release:
+    dependencies:
+      '@arcward/address':
+        specifier: workspace:*
+        version: link:../../packages/address
+      '@arcward/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@arcward/light':
+        specifier: workspace:*
+        version: link:../../packages/light
+      '@arcward/ringspec':
+        specifier: workspace:*
+        version: link:../../packages/ringspec
+      '@arcward/rng':
+        specifier: workspace:*
+        version: link:../../packages/rng
+      '@arcward/worldgen':
+        specifier: workspace:*
+        version: link:../../packages/worldgen
+
   tools/logs: {}
 
   tools/models:
