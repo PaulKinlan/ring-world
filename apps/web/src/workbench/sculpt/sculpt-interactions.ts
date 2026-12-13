@@ -9,7 +9,7 @@ import {
   type NanoBananaMode,
   requestNanoBananaImage,
 } from './nano-banana-client.ts';
-import type { SculptUiHandles } from './sculpt-ui.ts';
+import { blobToBase64, type SculptUiHandles } from './sculpt-ui.ts';
 import type { SculptGpuViewport } from './viewport-gpu.ts';
 
 interface SculptInteractionHost {
@@ -22,22 +22,23 @@ interface SculptInteractionHost {
   setPointerActive(down: boolean): void;
   onPinAdded(pin: FeedbackPin): void;
   onLocalGlbLoaded(name: string, decoded: DecodedModel): Promise<void>;
+  onCustomReliefStateChanged?(active: boolean): void;
 }
 
-async function applyStudioImageUrl(
+export async function applyStudioImageUrl(
   ui: SculptUiHandles,
   viewport: SculptGpuViewport | null,
   target: 'front' | 'side' | 'relief',
   srcUrl: string,
+  alreadyTangentNormal = false,
 ): Promise<void> {
   const { rgba, width, height } = await loadImageRgbaPixels(srcUrl);
   if (!viewport) return;
   if (target === 'relief') {
-    viewport.setReliefTexture(
-      buildReliefNormalRgbaFromHeights(rgba, width, height, 2.6),
-      width,
-      height,
-    );
+    const texBytes = alreadyTangentNormal
+      ? new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength)
+      : buildReliefNormalRgbaFromHeights(rgba, width, height, 2.6);
+    viewport.setReliefTexture(texBytes, width, height);
     if (Number(ui.sReliefAmt.input.value) === 0) {
       ui.sReliefAmt.input.value = '0.85';
       ui.sReliefAmt.valEl.textContent = '0.85';
@@ -67,9 +68,47 @@ export function attachCanvasAndMediaHandlers(
   ui.btnUploadSide.addEventListener('click', () => ui.fileSideInput.click());
   ui.btnUploadRelief.addEventListener('click', () => ui.fileReliefInput.click());
   ui.btnClearRelief.addEventListener('click', () => {
+    host.onCustomReliefStateChanged?.(false);
     ui.sReliefAmt.input.value = '0';
     ui.sReliefAmt.valEl.textContent = '0';
   });
+
+  const processOfflineDrop = async (file: File, mode: NanoBananaMode) => {
+    const objUrl = URL.createObjectURL(file);
+    try {
+      if (mode === 'blueprint') {
+        await applyStudioImageUrl(ui, host.getViewport(), 'front', objUrl, false);
+        ui.nanoStatusLine.textContent = `Loaded local blueprint plate (${file.name}).`;
+        return;
+      }
+      host.onCustomReliefStateChanged?.(true);
+      const b64 = await blobToBase64(file);
+      const mimeType = file.type || 'image/png';
+      const bridgeRes = await requestNanoBananaImage({
+        mode,
+        subject: file.name.replace(/\.[^.]+$/, ''),
+        offlinePlateBase64: b64,
+        offlinePlateMimeType: mimeType,
+      });
+      if (bridgeRes.ok && bridgeRes.imageDataUrl) {
+        await applyStudioImageUrl(
+          ui,
+          host.getViewport(),
+          'relief',
+          bridgeRes.imageDataUrl,
+          Boolean(bridgeRes.alreadyTangentNormal),
+        );
+        ui.nanoStatusLine.textContent = bridgeRes.seamlessSummary
+          ? `Converted offline ${mode} via Design 71 bridge (${bridgeRes.seamlessSummary}).`
+          : `Converted offline ${mode} via Design 71 bridge.`;
+        return;
+      }
+      await applyStudioImageUrl(ui, host.getViewport(), 'relief', objUrl, false);
+      ui.nanoStatusLine.textContent = `Loaded local relief plate via browser Sobel (${file.name}).`;
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  };
 
   for (const [inputEl, plane] of [
     [ui.fileFrontInput, 'front'],
@@ -79,8 +118,12 @@ export function attachCanvasAndMediaHandlers(
     inputEl.addEventListener('change', () => {
       const f = inputEl.files?.[0];
       if (!f) return;
+      if (plane === 'relief') {
+        void processOfflineDrop(f, 'pbr-relief');
+        return;
+      }
       const objUrl = URL.createObjectURL(f);
-      void applyStudioImageUrl(ui, host.getViewport(), plane, objUrl).finally(() =>
+      void applyStudioImageUrl(ui, host.getViewport(), plane, objUrl, false).finally(() =>
         URL.revokeObjectURL(objUrl),
       );
     });
@@ -91,32 +134,31 @@ export function attachCanvasAndMediaHandlers(
     e.preventDefault();
     const f = e.dataTransfer?.files?.[0];
     if (!f) return;
-    const objUrl = URL.createObjectURL(f);
     const mode = (ui.selNanoMode.value as NanoBananaMode) || 'pbr-relief';
-    void applyStudioImageUrl(
-      ui,
-      host.getViewport(),
-      mode === 'blueprint' ? 'front' : 'relief',
-      objUrl,
-    ).finally(() => URL.revokeObjectURL(objUrl));
+    void processOfflineDrop(f, mode);
   });
 
   ui.btnNanoGen.addEventListener('click', () => {
     const mode = (ui.selNanoMode.value as NanoBananaMode) || 'blueprint';
     ui.btnNanoGen.disabled = true;
-    void requestNanoBananaImage(ui.nanoPrompt.value, mode)
+    void requestNanoBananaImage({ prompt: ui.nanoPrompt.value, subject: ui.selSource.value, mode })
       .then(async (res) => {
         if (!res.ok || !res.imageDataUrl) {
           ui.nanoStatusLine.textContent = `Nano Banana: ${res.error ?? 'offline fallback active'}`;
           return;
         }
+        const target = mode === 'blueprint' ? 'front' : 'relief';
+        if (target === 'relief') host.onCustomReliefStateChanged?.(true);
         await applyStudioImageUrl(
           ui,
           host.getViewport(),
-          mode === 'blueprint' ? 'front' : 'relief',
+          target,
           res.imageDataUrl,
+          Boolean(res.alreadyTangentNormal),
         );
-        ui.nanoStatusLine.textContent = `Generated ${mode} successfully.`;
+        ui.nanoStatusLine.textContent = res.seamlessSummary
+          ? `Generated ${mode} (${res.seamlessSummary}).`
+          : `Generated ${mode} successfully.`;
       })
       .finally(() => {
         ui.btnNanoGen.disabled = false;
