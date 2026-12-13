@@ -251,6 +251,16 @@ describe('render/water/tiles WAT/WASM accelerator', () => {
     }
   });
 
+  it('bounds linear memory statically at 8 pages and rejects growth (#5830)', () => {
+    const bytes = getWaterTilesWasmBytes();
+    expect(bytes).not.toBeNull();
+    const mod = new WebAssembly.Module(bytes as BufferSource);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(8 * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+  });
+
   it('packs tiles and bakes ripple mips well within Rule-9 CI budgets via measureBudget', async () => {
     setWaterTilesWasmDisabled(false);
     const tile = generateSyntheticWaterTile(

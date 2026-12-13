@@ -159,6 +159,14 @@ describe('atmosphere LUT zero-import WASM kernel', () => {
     spy.mockRestore();
   });
 
+  it('bounds linear memory statically at 12 pages and rejects growth (#5830)', () => {
+    const mod = new WebAssembly.Module(getAtmosLutWasmBytes() as BufferSource);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(12 * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+  });
+
   it('builds 256x64 atmosphere LUTs well within Rule-9 normalised CPU budget', async () => {
     // Real budget <= 1.0 ms; 10x shared-CI ceiling = 10.0 ms (AGENTS.md rule 9).
     const m = await measureBudget(() => buildAtmosLutsCpu(tuned));

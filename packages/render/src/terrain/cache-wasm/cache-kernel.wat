@@ -21,7 +21,7 @@
 ;;   252080 .. 268979 : QUEUED_STAMP  (u32[4225])
 
 (module
-  (memory (export "mem") 5)
+  (memory (export "mem") 5 5)
 
   (global $dilationStamp (mut i32) (i32.const 0))
   (global $accR (mut f64) (f64.const 0))

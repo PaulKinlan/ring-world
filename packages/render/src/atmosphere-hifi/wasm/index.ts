@@ -9,6 +9,7 @@ const DESCRIPTORS_I32_OFFSET = DESCRIPTORS_BYTE_OFFSET >>> 2;
 const V128_F32_OFFSET = 128 >>> 2;
 const COL1D_START_OFFSET = 512;
 const WASM_PAGE_BYTES = 65536;
+const MAX_WASM_MEMORY_BYTES = 256 * WASM_PAGE_BYTES;
 
 export interface Lut2DDescriptor {
   readonly width: number;
@@ -115,6 +116,13 @@ function getAtmosHifiLutsWasmRuntime(): AtmosHifiLutsWasmRuntime | null {
 }
 
 function ensureMemory(rt: AtmosHifiLutsWasmRuntime, neededBytes: number): boolean {
+  if (
+    !Number.isSafeInteger(neededBytes) ||
+    neededBytes < 0 ||
+    neededBytes > MAX_WASM_MEMORY_BYTES
+  ) {
+    return false;
+  }
   const curBytes = rt.buf.byteLength;
   if (neededBytes <= curBytes) return true;
   const extraPages = Math.ceil((neededBytes - curBytes) / WASM_PAGE_BYTES);
