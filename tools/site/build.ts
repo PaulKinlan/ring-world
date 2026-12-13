@@ -2,26 +2,25 @@
 // Usage:
 //   node tools/site/build.ts          (writes generated HTML/CSS/.nojekyll into docs/)
 //   node tools/site/build.ts --check  (verifies docs/ matches fresh deterministic output)
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renderChangelogPage, renderDecisionsPage } from './pages-archive.ts';
+import { renderChangelogPage } from './pages-archive.ts';
 import { renderArchitecturePage, renderHomePage } from './pages-home.ts';
 import { renderResearchPage } from './pages-research.ts';
-import { parseChangelogEntries, parseDecisionsDir, parseDesignIndex } from './parse-docs.ts';
+import { parseChangelogEntries, parseDesignIndex } from './parse-docs.ts';
 
 const SITE_TOOL_DIR = dirname(fileURLToPath(import.meta.url));
+const REMOVED_SITE_FILES = ['docs/decisions/index.html'] as const;
 
 interface SiteBuildResult {
   readonly files: ReadonlyMap<string, string>;
-  readonly acceptedDecisionCount: number;
   readonly designDocCount: number;
   readonly changelogCount: number;
 }
 
 /** Compiles all GitHub Pages static outputs purely in memory from canonical repo docs/. */
 export function buildSiteFiles(repoRoot: string): SiteBuildResult {
-  const decisions = parseDecisionsDir(repoRoot);
   const designDocs = parseDesignIndex(repoRoot);
   const changelog = parseChangelogEntries(repoRoot);
   const siteCss = readFileSync(join(SITE_TOOL_DIR, 'site.css'), 'utf8');
@@ -32,20 +31,17 @@ export function buildSiteFiles(repoRoot: string): SiteBuildResult {
     [
       'docs/index.html',
       renderHomePage({
-        decisions,
         designDocs,
         changelog: changelog.entries,
       }),
     ],
     ['docs/architecture/index.html', renderArchitecturePage(designDocs)],
     ['docs/research/index.html', renderResearchPage()],
-    ['docs/decisions/index.html', renderDecisionsPage(decisions)],
     ['docs/changelog/index.html', renderChangelogPage(changelog.entries, changelog.source)],
   ]);
 
   return {
     files,
-    acceptedDecisionCount: decisions.accepted.length,
     designDocCount: designDocs.length,
     changelogCount: changelog.entries.length,
   };
@@ -58,6 +54,9 @@ function writeSiteFiles(repoRoot: string): SiteBuildResult {
     const absPath = join(repoRoot, relPath);
     mkdirSync(dirname(absPath), { recursive: true });
     writeFileSync(absPath, content, 'utf8');
+  }
+  for (const relPath of REMOVED_SITE_FILES) {
+    rmSync(join(repoRoot, relPath), { force: true });
   }
   return result;
 }
@@ -77,6 +76,11 @@ export function verifyCommittedSite(repoRoot: string): string[] {
       diffs.push(`${relPath}: out of date (run 'node tools/site/build.ts')`);
     }
   }
+  for (const relPath of REMOVED_SITE_FILES) {
+    if (existsSync(join(repoRoot, relPath))) {
+      diffs.push(`${relPath}: stale retired page still present (run 'node tools/site/build.ts')`);
+    }
+  }
   return diffs;
 }
 
@@ -94,7 +98,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(THIS_FILE)) {
   } else {
     const res = writeSiteFiles(repoRoot);
     console.log(
-      `Built ${res.files.size} static files into docs/ (${res.acceptedDecisionCount} accepted decisions, ${res.designDocCount} design docs, ${res.changelogCount} changelog entries).`,
+      `Built ${res.files.size} static files into docs/ (${res.designDocCount} design docs, ${res.changelogCount} changelog entries).`,
     );
   }
 }
