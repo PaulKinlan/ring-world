@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -29,21 +29,19 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     }
   });
   await cp(new URL('../../web/dist/', import.meta.url), assets, { recursive: true });
-  // Real compiled /changelog artifacts from #5626 MUST exist in apps/web/dist.
+  // Real compiled /changelog (#5626) and /benchmarks (#5629) artifacts MUST exist in apps/web/dist.
   assert.ok(
     existsSync(join(assets, 'changelog', 'index.html')),
     'Expected compiled apps/web/dist/changelog/index.html from changelogPlugin',
   );
-  // Temporary draft fixture while #5629 (/benchmarks) is still open; when built assets
-  // exist in apps/web/dist, the real compiled /benchmarks page is tested verbatim.
-  const benchmarksHtmlPath = join(assets, 'benchmarks', 'index.html');
-  if (!existsSync(benchmarksHtmlPath)) {
-    await mkdir(join(assets, 'benchmarks'), { recursive: true });
-    await writeFile(
-      benchmarksHtmlPath,
-      '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Arcward Benchmarks</title></head><body><main><h1>Arcward Benchmarks</h1><p>Static benchmarks fixture.</p></main></body></html>',
-    );
-  }
+  assert.ok(
+    existsSync(join(assets, 'benchmarks', 'index.html')),
+    'Expected compiled apps/web/dist/benchmarks/index.html from Vite benchmarks entry',
+  );
+  assert.ok(
+    existsSync(join(assets, 'benchmarks', 'data.json')),
+    'Expected compiled apps/web/dist/benchmarks/data.json from benchmarksDataPlugin',
+  );
   prepareWebAssets(assets);
   worker = await unstable_startWorker({
     assets,
@@ -141,11 +139,12 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     assert.deepEqual(violations, [], `Expected 0 CSP violations on ${publicPath}`);
   }
 
-  // Verify compiled /changelog.xml, /changelog.json, and live /_/benchmarks/summary headers.
+  // Verify compiled /changelog.xml, /changelog.json, /benchmarks/data.json, and live /_/benchmarks/summary headers.
   const baseUrl = await worker.url;
   for (const [feedPath, expectedCt, expectedCorp] of [
     ['/changelog.xml', 'application/rss+xml; charset=utf-8', 'cross-origin'],
     ['/changelog.json', 'application/json; charset=utf-8', 'cross-origin'],
+    ['/benchmarks/data.json', 'application/json; charset=utf-8', 'same-origin'],
     ['/_/benchmarks/summary', 'application/json; charset=utf-8', 'same-origin'],
   ]) {
     const res = await fetch(new URL(feedPath, baseUrl));

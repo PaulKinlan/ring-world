@@ -1,21 +1,10 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import viteConfig, {
   collectorProxyOptions,
   createRolldownChunkConfig,
   createServiceWorkerBuildConfig,
-  loadOptionalPlugin,
-  resolveBuildInputs,
 } from './vite.config.ts';
 
 function collectGroupTests(target: 'main' | 'worker') {
@@ -299,31 +288,30 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     }
   });
 
-  it('wires standalone benchmarks HTML entry and optional Wave 37 plugins cleanly (#5630)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'arcward-vite-inputs-'));
-    try {
-      const withoutBench = resolveBuildInputs(dir);
-      expect(Object.keys(withoutBench)).toEqual(['main', 'phone']);
-      expect(withoutBench.benchmarks).toBeUndefined();
+  it('wires standalone benchmarks HTML entry and Wave 37 public-page plugins for serve and build (#5630)', () => {
+    const buildCfg =
+      typeof viteConfig === 'function'
+        ? viteConfig({ command: 'build', mode: 'production' })
+        : viteConfig;
+    const serveCfg =
+      typeof viteConfig === 'function'
+        ? viteConfig({ command: 'serve', mode: 'development' })
+        : viteConfig;
 
-      mkdirSync(join(dir, 'benchmarks'), { recursive: true });
-      writeFileSync(join(dir, 'benchmarks', 'index.html'), '<!doctype html><title>Bench</title>');
-      const withBench = resolveBuildInputs(dir);
-      expect(withBench.benchmarks).toBe(join(dir, 'benchmarks', 'index.html'));
-      expect(withBench.main).toBe(join(dir, 'index.html'));
-      expect(withBench.phone).toBe(join(dir, 'bench/phone/index.html'));
+    const input = buildCfg.build?.rolldownOptions?.input as Record<string, string> | undefined;
+    expect(input?.main).toBe(join(import.meta.dirname, 'index.html'));
+    expect(input?.phone).toBe(join(import.meta.dirname, 'bench/phone/index.html'));
+    expect(input?.benchmarks).toBe(join(import.meta.dirname, 'benchmarks/index.html'));
 
-      expect(loadOptionalPlugin(join(dir, 'missing.mjs'), 'changelogPlugin', dir)).toBeNull();
-
-      const pluginFile = join(dir, 'stub-plugin.mjs');
-      writeFileSync(
-        pluginFile,
-        "export function changelogPlugin(root) { return { name: 'stub:' + root }; }\n",
-      );
-      const loaded = await loadOptionalPlugin(pluginFile, 'changelogPlugin', '/repo-root');
-      expect(loaded).toEqual({ name: 'stub:/repo-root' });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    for (const [label, cfg] of [
+      ['build', buildCfg],
+      ['serve', serveCfg],
+    ] as const) {
+      const names = (cfg.plugins ?? [])
+        .flat()
+        .map((p) => (p && typeof p === 'object' && 'name' in p ? String(p.name) : ''));
+      expect(names, `${label} plugins`).toContain('arcward-changelog');
+      expect(names, `${label} plugins`).toContain('arcward-benchmarks-data');
     }
   });
 });
