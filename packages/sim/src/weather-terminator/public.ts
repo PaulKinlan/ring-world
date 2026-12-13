@@ -8,11 +8,13 @@ export {
   TERMINATOR_ONEILL_WINDOW_MARGIN_FRAC,
 } from './option-b.ts';
 export {
-  getTerminatorWeatherState,
   setTerminatorWeatherClimateProvider,
   stepTerminatorWeather,
-  terminatorWeatherEnabled,
 } from './state.ts';
+export {
+  getTerminatorWeatherState,
+  terminatorWeatherEnabled,
+} from './store.ts';
 export {
   DEFAULT_TERMINATOR_WEATHER_TUNING,
   TERMINATOR_WEATHER_FLAG,

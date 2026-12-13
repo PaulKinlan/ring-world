@@ -78,6 +78,8 @@ const INV_TONE_KNEE: f32 = 1.0 / TONE_KNEE;
 override R_USE_SPEC: bool = false;
 override R_NEED_RESET: bool = false;
 override R_SCALE_ONE: bool = false;
+override R_HAS_REACTIVE: bool = true;
+override R_LOW_QUALITY: bool = false;
 alias hf = f32;
 alias hvec3 = vec3<f32>;
 
@@ -172,7 +174,10 @@ fn reprojectFromDepth(uv: vec2<f32>, depth: f32, reproj: mat4x4<f32>) -> vec3<f3
 
 fn reprojectFromMatrices(uv: vec2<f32>, depth: f32) -> vec3<f32> {
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
-  let w = frame.invViewProj * vec4<f32>(ndc, depth, 1.0);
+  var w = frame.invViewProj[0] * ndc.x + frame.invViewProj[1] * ndc.y + frame.invViewProj[3];
+  if (depth > 0.0) {
+    w += frame.invViewProj[2] * depth;
+  }
   let cx = frame.prevViewProj[0].x * w.x + frame.prevViewProj[1].x * w.y + frame.prevViewProj[2].x * w.z + frame.prevViewProj[3].x * w.w;
   let cy = frame.prevViewProj[0].y * w.x + frame.prevViewProj[1].y * w.y + frame.prevViewProj[2].y * w.z + frame.prevViewProj[3].y * w.w;
   let cw = frame.prevViewProj[0].w * w.x + frame.prevViewProj[1].w * w.y + frame.prevViewProj[2].w * w.z + frame.prevViewProj[3].w * w.w;
@@ -217,9 +222,9 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let cR = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc3.x, tc12.y), 0.0).rgb;
   let cU = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb;
   let cD = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb;
-  let sum = centre.rgb * wc + cL * wl + cR * wr + cU * wu + cD * wd;
   let wsum = w12.x + w12.y - wc;
-  return vec4<f32>(sum / max(wsum, 1e-5), centre.a);
+  let sum = (centre.rgb * wc + cL * wl + cR * wr + cU * wu + cD * wd) * (1.0 / max(wsum, 1e-5));
+  return vec4<f32>(sum, centre.a);
 }
 
 struct ResolveStep {
@@ -278,6 +283,8 @@ fn resolvePrepare(
       let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
       let histCoord = clamp(outCoord, vec2<i32>(0), histDim - vec2<i32>(1));
       h = textureLoad(historyTex, histCoord, 0);
+    } else if (R_LOW_QUALITY) {
+      h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
     } else {
       let spread = hi - lo;
       let flatCutoff = hf(max(0.08, 0.06 * f32(centre.x)));
@@ -288,7 +295,8 @@ fn resolvePrepare(
       }
     }
     let safeHa = select(0.0, clamp(h.a, 0.0, 1.0), h.a >= 0.0 && h.a <= 1.0);
-    let rAtten = select(1.0, 1.0 - 0.65 * reactive, reactive > 0.001);
+    let useReactive = R_HAS_REACTIVE && reactive > 0.001;
+    let rAtten = select(1.0, 1.0 - 0.65 * reactive, useReactive);
     weight = min(safeHa * wStore, wMax) * rAtten;
     let width = hf(mix(params.tune.z, params.tune.w, moving) * rAtten);
     let boxLo = max(lo, mean - sigma * width);
@@ -311,12 +319,13 @@ fn resolvePrepare(
   // from the pixel centre. What the sample itself does not cover comes from the
   // bilinear image: softer, but of this frame and in the right place.
   var alpha = max(alphaSample, hf(moving / max(params.mode.w, 1.0)));
-  if (reactive > 0.001) {
+  if (R_HAS_REACTIVE && reactive > 0.001) {
     alpha = max(alpha, hf(0.85 * reactive));
   }
   let result = mix(hist, centre, alpha);
   let trust = hf(clamp(weight, 0.0, 1.0));
   let fromSample = alphaSample * trust;
+  let spread = hi - lo;
   return ResolveStep(
     hist,
     result,
@@ -326,7 +335,7 @@ fn resolvePrepare(
     sampleW,
     wMax,
     wStore,
-    alpha - fromSample > hf(0.03),
+    alpha - fromSample > hf(0.03) && max(spread.x, max(spread.y, spread.z)) >= hf(0.02),
   );
 }
 
@@ -392,11 +401,15 @@ fn resolveFinish(
   );
   var soft = centre;
   if (step.needSoft) {
-    soft = toWorkFast(
-      textureSampleLevel(sceneColor, linearClamp, inPos * invInSize, 0.0).rgb,
-      expNow,
-      expInvKnee,
-    );
+    if (R_LOW_QUALITY) {
+      soft = m1;
+    } else {
+      soft = toWorkFast(
+        textureSampleLevel(sceneColor, linearClamp, inPos * invInSize, 0.0).rgb,
+        expNow,
+        expInvKnee,
+      );
+    }
   }
   return resolveFinalize(step, centre, soft, invExp);
 }

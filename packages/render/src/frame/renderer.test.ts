@@ -6,6 +6,7 @@ import { NoWebGpuError } from '../device/device.ts';
 import { HullPass } from '../hull/pass.ts';
 import { HullFrameGate } from '../hull/policy.ts';
 import { PrepassPass } from '../prepass/pass.ts';
+import { COALESCED_GPU_PASSES_EVENT } from './coalesce-telemetry.ts';
 import { type FrameHookPass, resolveInternalSize } from './hifi-hooks.ts';
 import { CLOSED_CYLINDER_AUTO_FLAGS, type PassEntry } from './pass-filter.ts';
 import { PASS_INIT_CONCURRENCY, Renderer } from './renderer.ts';
@@ -698,6 +699,118 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       }
     } finally {
       r.destroy();
+    }
+  });
+
+  it('preserves coalesced batching and exposes host -> joined pass membership via stats & render.gpu_coalesced (#5746)', async () => {
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    initObs({
+      thread: 'render',
+      dev: false,
+      port: {
+        postMessage(msg: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const rec of msg?.records ?? []) records.push(rec);
+        },
+      } as unknown as MessagePort,
+    });
+    const fake = makeFrameCapableFakeGpu({
+      timestamps: true,
+      timestampDurationNs: (label) => (label === 'fauna' ? 1_450_000 : 0),
+    });
+    let skyDraws = 0;
+    let skyCoalesced = true;
+    const faunaPass: RenderPass = {
+      name: 'fauna',
+      order: PASS_ORDER.groundcover + 10, // 250 (writable depth host)
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'fauna',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: {
+            view: ctx.depthView,
+            depthLoadOp: 'load',
+            depthStoreOp: 'store',
+          },
+        });
+        rp.draw(12, 1);
+        rp.end();
+      },
+      destroy() {},
+    };
+    const skyPass: FrameHookPass = {
+      name: 'sky',
+      order: PASS_ORDER.groundcover + 20, // 260 (SKY_PASS_ORDER coalesced into open host)
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        if (!skyCoalesced) return;
+        const shared = (
+          ctx as { sharedColorPass?: { encoder: GPURenderPassEncoder; hasDepth: boolean } }
+        ).sharedColorPass;
+        if (shared?.hasDepth) {
+          skyDraws++;
+          shared.encoder.draw(3);
+        }
+      },
+      destroy() {},
+    };
+    const sceneCopyPass: RenderPass = {
+      name: 'scene-copy',
+      order: PASS_ORDER.sceneCopy,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+    };
+    const passes: PassEntry[] = [
+      { id: 'fauna', module: { default: () => faunaPass } },
+      { id: 'sky', module: { default: () => skyPass } },
+      { id: 'scene-copy', module: { default: () => sceneCopyPass } },
+    ];
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'high',
+      passes,
+      gpu: fake.gpu,
+    });
+    try {
+      await r.start();
+      r.setRing(debugRing());
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      for (let i = 0; i < 8; i++) r.frame(16 * (i + 1));
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      flushObs();
+
+      // Batching preserved: sky drew every frame into fauna's open pass; gpu.sky is absent.
+      expect(skyDraws).toBe(8);
+      expect(obs.hist('gpu.fauna').summary().count).toBeGreaterThanOrEqual(1);
+      expect(obs.hist('gpu.sky').summary().count).toBe(0);
+      expect(r.stats.coalescedGpuPasses).toEqual({ fauna: ['sky'] });
+
+      const coalescedEvents = records.filter(
+        (rec) => rec.k === 'event' && rec.n === COALESCED_GPU_PASSES_EVENT,
+      );
+      expect(coalescedEvents).toHaveLength(1);
+      expect(coalescedEvents[0]?.d).toEqual({ groups: { fauna: ['sky'] } });
+
+      // Once coalescing stops, stats & event clear cleanly without stale membership.
+      skyCoalesced = false;
+      r.frame(16 * 9);
+      flushObs();
+      expect(r.stats.coalescedGpuPasses).toEqual({});
+      const clearedEvents = records.filter(
+        (rec) => rec.k === 'event' && rec.n === COALESCED_GPU_PASSES_EVENT,
+      );
+      expect(clearedEvents).toHaveLength(2);
+      expect(clearedEvents[1]?.d).toEqual({ groups: {} });
+    } finally {
+      r.destroy();
+      stopObs();
     }
   });
 

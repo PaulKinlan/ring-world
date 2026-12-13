@@ -16,6 +16,20 @@ import {
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import {
+  buildMicroEcologyF16Aliases,
+  DEFAULT_BIOLUM_RGB,
+  DEFAULT_NICHE_PALETTE,
+  microEcologyDeviceHasF16,
+  RING_NICHE_UNIFORM_FLOATS,
+  writeRingNicheUniforms,
+} from '../micro-ecology/pass-helpers.ts';
+import {
+  createSerenityPassState,
+  deriveRingMicroEcologyProfile,
+  type RingMicroEcologyProfile,
+  updateSerenityPassState,
+} from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -42,45 +56,21 @@ import skyFlocksBodyWgsl from './sky-flocks.wgsl?raw';
 export const flag = SKY_FLOCKS_FLAG;
 export { SKY_FLOCKS_HDR_CAP, SKY_FLOCKS_PASS_ORDER };
 
-export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
-  const features = device?.features;
-  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
-}
+export const deviceHasShaderF16 = microEcologyDeviceHasF16;
 
-const SF_F32_ALIASES = [
-  'alias sff16 = f32;',
-  'alias sfvec2 = vec2<f32>;',
-  'alias sfvec3 = vec3<f32>;',
-  'alias sfvec4 = vec4<f32>;',
-].join('\n');
-
-const SF_F16_ALIASES = [
-  'enable f16;',
-  'alias sff16 = f16;',
-  'alias sfvec2 = vec2<f16>;',
-  'alias sfvec3 = vec3<f16>;',
-  'alias sfvec4 = vec4<f16>;',
-].join('\n');
-
-/**
- * Composes WGSL for `SkyFlocksPass`, enabling `shader-f16` packed varyings when supported by
- * the adapter (`f32` fallback for SwiftShader / non-f16).
- */
 export function buildSkyFlocksShaderWgsl(useF16 = false): string {
   return composeWgsl(
-    useF16 ? SF_F16_ALIASES : SF_F32_ALIASES,
+    buildMicroEcologyF16Aliases('sf', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     skyFlocksBodyWgsl,
   );
 }
-
-/** Full composed WGSL shader sources (`f32` fallback and `shader-f16` variant exported for unit/browser inspection). */
 export const SKY_FLOCKS_SHADER_WGSL = buildSkyFlocksShaderWgsl(false);
 export const SKY_FLOCKS_SHADER_F16_WGSL = buildSkyFlocksShaderWgsl(true);
 
-const SF_PARAMS_BYTES = 16;
-// Numeric WebGPU bitflag constants so Node mock-device tests need zero global stubs.
+const SF_PARAMS_FLOATS = 4 + RING_NICHE_UNIFORM_FLOATS;
+const SF_PARAMS_BYTES = SF_PARAMS_FLOATS * 4;
 const SHADER_STAGE_VERTEX = 0x1;
 const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_INDEX = 0x0010;
@@ -125,6 +115,10 @@ export class SkyFlocksPass implements RenderPass {
   #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #profile: RingMicroEcologyProfile | null = null;
+  readonly #serenity = createSerenityPassState(SKY_FLOCK_MAX_BIRDS);
+  readonly #uploadedParams = new Float32Array(SF_PARAMS_FLOATS);
+  #uploadedParamsValid = false;
   #pipeline: GPURenderPipeline | null = null;
   #opaquePipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
@@ -144,7 +138,7 @@ export class SkyFlocksPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createSkyFlocksPackScratch(SKY_FLOCK_MAX_BIRDS);
-  readonly #paramsData = new Float32Array(4);
+  readonly #paramsData = new Float32Array(SF_PARAMS_FLOATS);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -174,48 +168,39 @@ export class SkyFlocksPass implements RenderPass {
   get enabled(): boolean {
     return this.#enabled;
   }
-
   get reducedMotion(): boolean {
     return this.#reducedMotion;
   }
-
   get drawDistanceM(): number {
     return this.#drawDistanceM;
   }
-
   get usingF16(): boolean {
     return this.#usingF16;
   }
 
-  /** Enables or disables soaring flock rendering (0-draw fast-skip when disabled). */
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
   }
-
-  /** Freezes wingbeat & circular thermal flight cleanly (`prefers-reduced-motion`). */
   setReducedMotion(reduced: boolean): void {
     this.#reducedMotion = Boolean(reduced);
   }
-
-  /** Configures visibility range in metres (clamped to `[250, 4000]`). */
   setDrawDistanceM(distM: number): void {
-    if (Number.isFinite(distM)) {
-      this.#drawDistanceM = Math.max(250, Math.min(4_000, distM));
-    }
+    if (Number.isFinite(distM)) this.#drawDistanceM = Math.max(250, Math.min(4_000, distM));
   }
-
-  /** Supplies an optional ground-elevation sampler (defaults to `syntheticHeightAt`). */
   setGroundSampler(sampler: SkyFlockGroundSampler | null): void {
     this.#groundSampler = sampler ?? syntheticHeightAt;
   }
-
-  /** Optional deterministic `sunVisible` override for tests and workbenches (`null` clears). */
   setDebugOverride(override: SkyFlocksDebugOverride | null): void {
     this.#debugOverride = override;
   }
 
+  setSerenityGain(gain: number, densityScale: number): void {
+    updateSerenityPassState(this.#serenity, gain, densityScale, SKY_FLOCK_MAX_BIRDS);
+  }
+
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -223,6 +208,8 @@ export class SkyFlocksPass implements RenderPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
+    this.#uploadedParamsValid = false;
 
     let vertexBuffer: GPUBuffer | null = null;
     let indexBuffer: GPUBuffer | null = null;
@@ -384,7 +371,7 @@ export class SkyFlocksPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.lastUsedF16 = false;
 
-    if (!this.#enabled) {
+    if (!this.#enabled || !this.#serenity.active) {
       this.stats.lastSkippedReason = 'disabled';
       return;
     }
@@ -471,36 +458,48 @@ export class SkyFlocksPass implements RenderPass {
     this.#camPos.h = ctx.view.h;
 
     const orbitTimeS = this.#reducedMotion ? 0 : safeTimeS;
-    const visible = packSkyFlocksInto(
-      ring,
-      this.#camPos,
-      ctx.view.yaw,
-      ctx.view.fovRad,
-      this.#drawDistanceM,
-      orbitTimeS,
-      this.#scratch,
-      this.#groundSampler,
+    const visible = Math.min(
+      this.#serenity.effectiveMax,
+      packSkyFlocksInto(
+        ring,
+        this.#camPos,
+        ctx.view.yaw,
+        ctx.view.fovRad,
+        this.#drawDistanceM,
+        orbitTimeS,
+        this.#scratch,
+        this.#groundSampler,
+      ),
     );
     if (visible <= 0) {
       this.stats.lastSkippedReason = 'empty';
       return;
     }
 
-    const animTime = Math.fround(this.#reducedMotion ? 0 : safeTimeS % 1024);
-    const motionScale = this.#reducedMotion ? 0 : 1;
-    const drawDist = Math.fround(this.#drawDistanceM);
-    const hdrCap = Math.fround(SKY_FLOCKS_HDR_CAP);
-    if (
-      this.#paramsData[0] !== animTime ||
-      this.#paramsData[1] !== motionScale ||
-      this.#paramsData[2] !== drawDist ||
-      this.#paramsData[3] !== hdrCap
-    ) {
-      this.#paramsData[0] = animTime;
-      this.#paramsData[1] = motionScale;
-      this.#paramsData[2] = drawDist;
-      this.#paramsData[3] = hdrCap;
-      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
+    const p = this.#paramsData;
+    p[0] = Math.fround(this.#reducedMotion ? 0 : safeTimeS % 1024);
+    p[1] = this.#reducedMotion ? 0 : 1;
+    p[2] = Math.fround(this.#drawDistanceM);
+    p[3] = Math.fround(SKY_FLOCKS_HDR_CAP);
+    writeRingNicheUniforms(
+      p,
+      4,
+      prof.palettes.skyFlock ?? DEFAULT_NICHE_PALETTE,
+      prof.biolumRgb ?? DEFAULT_BIOLUM_RGB,
+      prof.wingAspectMul,
+      prof.flapRateMul,
+      this.#serenity.alpha,
+      prof.biolumGain,
+    );
+    let paramsDirty = !this.#uploadedParamsValid;
+    for (let i = 0; !paramsDirty && i < SF_PARAMS_FLOATS; i++) {
+      if (p[i] !== this.#uploadedParams[i]) paramsDirty = true;
+    }
+    if (paramsDirty) {
+      this.#uploadedParams.set(p);
+      this.#uploadedParamsValid = true;
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p);
     }
 
     this.#device.queue.writeBuffer(
@@ -528,8 +527,8 @@ export class SkyFlocksPass implements RenderPass {
     // Select zero-discard opaque pipeline (engaging hardware TBDR Early-Z) whenever no visible
     // bird enters the outer 1.6..2.0 km IGN screen-door dither band (`distFade < 0.995`).
     const instData = this.#scratch.instances;
-    let needsDither = false;
-    for (let i = 0; i < visible; i++) {
+    let needsDither = this.#serenity.alpha < 0.995;
+    for (let i = 0; !needsDither && i < visible; i++) {
       if ((instData[i * SKY_BIRD_INSTANCE_FLOATS + 6] ?? 1) < 0.995) {
         needsDither = true;
         break;
@@ -593,18 +592,18 @@ export class SkyFlocksPass implements RenderPass {
     try {
       this.#vertexBuffer?.destroy();
     } catch {}
-    this.#vertexBuffer = null;
     try {
       this.#indexBuffer?.destroy();
     } catch {}
-    this.#indexBuffer = null;
     try {
       this.#instanceBuffer?.destroy();
     } catch {}
-    this.#instanceBuffer = null;
     try {
       this.#paramsBuffer?.destroy();
     } catch {}
+    this.#vertexBuffer = null;
+    this.#indexBuffer = null;
+    this.#instanceBuffer = null;
     this.#paramsBuffer = null;
 
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;

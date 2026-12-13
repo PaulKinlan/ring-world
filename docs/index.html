@@ -6,17 +6,17 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#070b14" />
     <title>Arcward — Procedural Orbital Rings in WebGPU</title>
-    <meta name="description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and design decisions." />
+    <meta name="description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and player changelog." />
     <link rel="canonical" href="https://paulkinlan.github.io/ring-world/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Arcward" />
     <meta property="og:title" content="Arcward — Procedural Orbital Rings in WebGPU" />
-    <meta property="og:description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and design decisions." />
+    <meta property="og:description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and player changelog." />
     <meta property="og:url" content="https://paulkinlan.github.io/ring-world/" />
     <meta property="og:image" content="https://paulkinlan.github.io/ring-world/site-assets/hero-ringworld.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Arcward — Procedural Orbital Rings in WebGPU" />
-    <meta name="twitter:description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and design decisions." />
+    <meta name="twitter:description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and player changelog." />
     <meta name="twitter:image" content="https://paulkinlan.github.io/ring-world/site-assets/hero-ringworld.jpg" />
     <link rel="stylesheet" href="./site.css" />
   </head>
@@ -36,7 +36,6 @@
           <a class="nav-link" href="./#goals">Goals</a>
           <a class="nav-link" href="./architecture/">Architecture</a>
           <a class="nav-link" href="./research/">Benchmarks</a>
-          <a class="nav-link" href="./decisions/">Decisions</a>
           <a class="nav-link" href="./changelog/">Changelog</a>
           <a class="nav-link nav-ext" href="https://github.com/PaulKinlan/ring-world" target="_blank" rel="noopener noreferrer">GitHub</a>
         </nav>
@@ -131,23 +130,23 @@
 </svg>
                 </div>
                 <div class="bento-foot">
-                  <span>02 / 60 fps Budgets &middot; 176 WASM Kernels</span>
+                  <span>02 / 60 fps Metal 3 &middot; v128 SIMD &middot; Waves 38&ndash;41</span>
                   <span>Read &rarr;</span>
                 </div>
               </a>
             </div>
 
             <div class="bento-wrap">
-              <a class="bento-card" href="./decisions/">
+              <a class="bento-card" href="./changelog/">
                 <div class="bento-top">
                   <div>
-                    <h2>Design Decisions &amp; Changelog</h2>
+                    <h2>Player Changelog</h2>
                     <p class="bento-desc">
-                      Every accepted architectural choice recorded in the repo alongside plain-English player release notes.
+                      Plain-English release highlights for explorers visiting arcward.app, paired with live WebGPU deep links.
                     </p>
                   </div>
                   <svg class="bento-svg" viewBox="0 0 160 110" width="160" height="110" role="img" aria-label="Orbital arc sightlines and milestone ticks">
-  <title>Design decisions and changelog arc</title>
+  <title>Player changelog milestones arc</title>
   <g fill="none" stroke-linecap="round">
     <path d="M 32 94 A 72 72 0 0 1 134 22" stroke="rgba(125,211,252,0.55)" stroke-width="1.5" />
     <path d="M 46 94 A 58 58 0 0 1 134 36" stroke="rgba(125,211,252,0.24)" stroke-width="1" stroke-dasharray="3 3" />
@@ -160,8 +159,8 @@
 </svg>
                 </div>
                 <div class="bento-foot">
-                  <span class="num">03 / 151 Accepted Decisions &middot; Releases</span>
-                  <span>Browse &rarr;</span>
+                  <span class="num">03 / 6 Shipped Releases &middot; Live Links</span>
+                  <span>Read &rarr;</span>
                 </div>
               </a>
             </div>
@@ -283,10 +282,55 @@
         <div class="container">
           <div class="section-head">
             <div class="section-intro">
+              <p class="eyebrow">Shipped Milestones Live on main</p>
+              <h2>Waves 38&ndash;41: Performance, Living Diversity &amp; Lean Tooling</h2>
+              <p class="lead">
+                Four completed engineering waves shipped across WebGPU rendering, deterministic CPU/WASM kernels, procedural flora/fauna, and zero-dependency build infrastructure.
+              </p>
+            </div>
+            <a class="btn btn-secondary" href="./research/">Full Benchmarks &amp; Scoreboard &rarr;</a>
+          </div>
+          <div class="grid-4">
+            <article class="panel">
+              <p class="eyebrow">Wave 38 &middot; 10/10</p>
+              <h3>WASM Lifecycle &amp; v128 SIMD</h3>
+              <p>
+                Audited 166 kernels (<span class="mono">187.40&times;</span> alpine-fjord &amp; <span class="mono">176.60&times;</span> O&rsquo;Neill down to <span class="mono">0.89&times;</span> reverts), flagged <span class="mono">3.238&times;</span> bundler duplication, reclaimed <strong>57.63 MiB</strong> RAM, and landed <span class="mono">v128</span> SIMD up to <strong>18.86&times;</strong> with 0 Relaxed SIMD.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 39 &middot; 3/3</p>
+              <h3>Nano Banana 3 PBR Pipeline</h3>
+              <p>
+                Generated 6 alien PBR terrain surfaces with active-province streaming (&gt;60% smaller payloads) and 5 fauna UV normal/metallic-roughness skins paired with Meshopt GLBs.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 40 &middot; 8/8 + #5744</p>
+              <h3>Living Ring Uniqueness</h3>
+              <p>
+                Shipped modular spline-kit creatures, 5 alien canopy archetypes + 4 frond cards across 19 surfaces, Serenity Director (&le; 2 active passes, 8 micro-ecologies in <span class="mono">0.206 ms</span>), and diegetic Horizon Pull + Field Guide.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 41 &middot; 5/5 + GPU</p>
+              <h3>Zero-Dep Build &amp; M3 Budgets</h3>
+              <p>
+                <strong>0 third-party runtime deps</strong> (<span class="mono">yaml</span>, <span class="mono">turbo</span>, <span class="mono">@cloudflare/vite-plugin</span> deleted; <span class="mono">760 KiB</span> DAG cache, <span class="mono">41 ms</span> dev boot, <span class="mono">168 KiB</span> GVS), <span class="mono">HeroLandmarks</span> <strong>0.064 ms</strong> (&minus;97.5%), <span class="mono">CavesLighting</span> <strong>0.263 ms</strong> (&minus;63.6%), &minus;79.6% cold-load URLs.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
               <p class="eyebrow">Living Engineering Record</p>
               <h2>Canonical blueprints &amp; latest milestone</h2>
               <p class="lead">
-                Parsed straight from <span class="mono">docs/design/README.md</span> and <span class="mono">docs/decisions/</span> so this homepage stays anchored to the repository.
+                Parsed straight from <span class="mono">docs/design/README.md</span> and <span class="mono">docs/changelog/</span> so this homepage stays anchored to the repository.
               </p>
             </div>
             <a class="btn btn-secondary" href="./research/">LLM-WASM &amp; Benchmarks &rarr;</a>
@@ -298,7 +342,7 @@
                 <time class="num" datetime="2026-12-12">2026-12-12</time>
               </div>
               <h3>Calmer skies and automatic lighter graphics</h3>
-              <p>Default views now frame the orbital arch, shifting clouds, and coastline cleanly while keeping extra optical sky effects one click away and smoothly stepping down quality on laptops.</p>
+              <p>Default views frame the orbital arch, shifting clouds, and coastline cleanly while keeping extra optical sky effects one click away and adapting quality on laptops.</p>
               <div class="hero-actions">
                 <a class="btn btn-secondary" href="https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&amp;t=0.38" target="_blank" rel="noopener noreferrer">Stand on the lake overlook &rarr;</a>
                 <a class="btn btn-ghost" href="./changelog/">Read full changelog &rarr;</a>
@@ -375,16 +419,6 @@
               </div>
               <span class="card-cta">Read specification &rarr;</span>
             </a>
-            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/69-public-changelog-and-benchmarks.md" target="_blank" rel="noopener noreferrer">
-              <div>
-                <div class="card-meta">
-                  <span class="mono">DESIGN 69</span>
-                  <span class="mono">69-public-changelog-and-benchmarks.md</span>
-                </div>
-                <p>Public /changelog (static + RSS + JSON with clickable world links) and public /benchmarks (Metal 3, full-game JS/TS vs. WASM lifecycle &amp; residency, cold-boot diet, k &gt;= 5 community tiers, /bench/phone/ CTA; Wave 37 #5626–#5630, held)</p>
-              </div>
-              <span class="card-cta">Read specification &rarr;</span>
-            </a>
             <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/70-llm-wasm-decision-framework.md" target="_blank" rel="noopener noreferrer">
               <div>
                 <div class="card-meta">
@@ -392,6 +426,36 @@
                   <span class="mono">70-llm-wasm-decision-framework.md</span>
                 </div>
                 <p>Objective LLM WebAssembly vs. JS/TS decision framework: full-lifecycle fetch/parse/compile/residency model, N_amortize break-even, 176-module empirical case study, and Wave 38 full-game benchmark plan</p>
+              </div>
+              <span class="card-cta">Read specification &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/71-offline-nano-banana-pbr-asset-forge.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta">
+                  <span class="mono">DESIGN 71</span>
+                  <span class="mono">71-offline-nano-banana-pbr-asset-forge.md</span>
+                </div>
+                <p>Offline Nano Banana 3 PBR Asset Forge (Wave 39, accepted): colour-free height/relief-to-BC5 KTX2 terrain surfaces (13 -&gt; 19), tintable Meshopt fauna UV skins, and Rule 5 provenance</p>
+              </div>
+              <span class="card-cta">Read specification &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/72-spore-procedural-uniqueness-and-world-experiences.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta">
+                  <span class="mono">DESIGN 72</span>
+                  <span class="mono">72-spore-procedural-uniqueness-and-world-experiences.md</span>
+                </div>
+                <p>Wave 40 (accepted): Spore-style modular creature synthesis (MorphologyGenome + spline-kit assembler), procedural alien flora &amp; ring-seeded province mutations, core-integrated ring-native micro-ecologies &amp; Serenity Director (Life Density), and Signature World Experiences with diegetic horizon pull</p>
+              </div>
+              <span class="card-cta">Read specification &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/73-lean-zero-dep-build-and-worktree-architecture.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta">
+                  <span class="mono">DESIGN 73</span>
+                  <span class="mono">73-lean-zero-dep-build-and-worktree-architecture.md</span>
+                </div>
+                <p>Wave 41 (Tier 1 + Tier 2 accepted, Tier 3 RFC): worktree disk/cache relief (shared bounded &lt;= 512 MB Vitest/Vite cache, pnpm clean:caches, ephemeral collector test state, enableGlobalVirtualStore, workerd/miniflare dedupe) and 3P tooling removal (yaml -&gt; 0 runtime deps, native DAG runner replacing turbo, direct dev proxy replacing @cloudflare/vite-plugin); Tier 3 node:test + raw CDP RFC</p>
               </div>
               <span class="card-cta">Read specification &rarr;</span>
             </a>
@@ -429,7 +493,6 @@
             <ul>
               <li><a href="./architecture/">Technical Architecture</a></li>
               <li><a href="./research/">Benchmarks &amp; LLM-WASM</a></li>
-              <li><a href="./decisions/">Design Decisions</a></li>
               <li><a href="./changelog/">Player Changelog</a></li>
             </ul>
           </div>

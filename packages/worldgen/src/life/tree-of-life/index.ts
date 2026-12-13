@@ -18,6 +18,16 @@ export {
   type TreeOfLifeOptions,
 } from './biosphere.ts';
 export {
+  ALIEN_CANOPY_ARCHETYPES,
+  type AlienCanopyArchetype,
+  deriveFloraGrammar,
+  deriveStarPigmentPalette,
+  type FloraGrammar,
+  FROND_CARD_IDS,
+  type FrondCardId,
+  type StarPigmentPalette,
+} from './flora-grammar.ts';
+export {
   deriveLineage,
   type FloraBodyPlan,
   type Gait,

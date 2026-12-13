@@ -12,8 +12,9 @@
 //   (`/assets/*-<hash>.{js,css,wasm,png,webp,svg,woff2}`), content-hashed 3D models
 //   (`/assets/models/*.<8hex>.glb`), and terrain surface textures
 //   (`/assets/surfaces/{1k,2k}/*.{ktx2,png}`). Preserved across deploys!
-// - Tier 2 (Stale-While-Revalidate `arcward-manifests-v1`): `/assets/models/manifest.json`
-//   and `/assets/surfaces/manifest.json`.
+// - Tier 2 (Network-First + Offline Fallback `arcward-manifests-v1`): `/assets/models/manifest.json`,
+//   `/assets/surfaces/manifest.json`, `/assets/models/fauna/manifest.json`, and
+//   `/assets/flora/fronds/manifest.json` revalidate via `{ cache: 'no-cache' }` first (#5759).
 // - Tier 3 (Network-First + Offline Shell Fallback `arcward-build-<buildId>`): top-level
 //   GET HTML navigations to `/` and solo `/r/*` routes use network first when online
 //   (preserving fresh deploys, `/r/*` OG tags, COOP/COEP headers, and Vary / Sec-GPC)
@@ -24,7 +25,7 @@
 /** Tier 1 persistent content-hashed immutable asset cache (survives code deploys). */
 export const SW_IMMUTABLE_CACHE_NAME = 'arcward-immutable-v1';
 
-/** Tier 2 Stale-While-Revalidate manifest cache (`models/manifest.json`, `surfaces/manifest.json`). */
+/** Tier 2 Network-First manifest cache with offline fallback (`models`, `surfaces`, `fauna`, `fronds`). */
 export const SW_MANIFEST_CACHE_NAME = 'arcward-manifests-v1';
 
 /** Prefix for build-keyed caches purged on deploy activation (also stores bounded offline shell). */
@@ -129,10 +130,17 @@ export type SwFetchHandler = (event: SwFetchEvent) => boolean;
 
 const MODELS_PREFIX = '/assets/models/';
 const SURFACES_PREFIX = '/assets/surfaces/';
-const HASHED_VITE_ASSET_RE = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|png|webp|svg|woff2)$/;
+const HASHED_VITE_ASSET_RE =
+  /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.(?:m?js|css|wasm|png|webp|svg|woff2)$/;
+const HASHED_JS_ASSET_RE = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.m?js$/i;
 const HASHED_GLB_RE = /^\/assets\/models\/.+\.[0-9a-f]{8}\.glb$/;
 const SURFACE_TEXTURE_RE = /^\/assets\/surfaces\/(?:1k|2k)\/.+\.(?:ktx2|png)$/;
-const MANIFEST_PATHS = new Set(['/assets/models/manifest.json', '/assets/surfaces/manifest.json']);
+const MANIFEST_PATHS = new Set([
+  '/assets/models/manifest.json',
+  '/assets/surfaces/manifest.json',
+  '/assets/models/fauna/manifest.json',
+  '/assets/flora/fronds/manifest.json',
+]);
 const RING_API_SUBPATH_RE = /^\/r\/[^/]+\/(?:fires|repairs)(?:\/|$)/i;
 
 const BYPASS_EXACT_OR_PREFIXES = ['/_', '/api', '/admin', '/mcp', '/health', '/obs'] as const;
@@ -309,6 +317,33 @@ function headerPrimaryDirective(
   return raw.split(';', 1)[0]?.trim().toLowerCase();
 }
 
+function resolveSameOriginResponseUrl(response: Response, expectedOrigin: string): URL | null {
+  try {
+    const base = new URL(expectedOrigin);
+    const finalUrl = new URL(response.url, base);
+    return finalUrl.origin === base.origin ? finalUrl : null;
+  } catch {
+    return null;
+  }
+}
+
+function passesBaseCoopCoepChecks(response: Response | null | undefined): response is Response {
+  if (response?.status !== 200) return false;
+  if (
+    response.type === 'opaque' ||
+    response.type === 'opaqueredirect' ||
+    response.type === 'error'
+  ) {
+    return false;
+  }
+  const headers = response.headers;
+  if (hasNoStoreDirective(headers)) return false;
+  const corp = headerPrimaryDirective(headers, 'cross-origin-resource-policy');
+  if (corp !== undefined && corp !== 'same-origin' && corp !== 'cross-origin') return false;
+  const coep = headerPrimaryDirective(headers, 'cross-origin-embedder-policy');
+  return coep === undefined || coep === 'require-corp' || coep === 'credentialless';
+}
+
 /**
  * Validates that an HTML app-shell `Response` is safe to store for offline navigation fallback:
  * strictly requires `200 OK`, non-opaque/error type, `text/html` content-type, verified
@@ -319,44 +354,18 @@ export function isCoopCoepSafeShellResponse(
   response: Response | null | undefined,
   expectedOrigin: string,
 ): boolean {
-  if (response?.status !== 200) return false;
-  if (
-    response.type === 'opaque' ||
-    response.type === 'opaqueredirect' ||
-    response.type === 'error'
-  ) {
-    return false;
-  }
-
+  if (!passesBaseCoopCoepChecks(response)) return false;
   const headers = response.headers;
-  if (hasNoStoreDirective(headers)) return false;
   if (headers?.get?.('set-cookie')) return false;
-
   const ct = (headers?.get?.('content-type') ?? '').trim().toLowerCase();
   if (!ct.startsWith('text/html')) return false;
-
-  const coop = headerPrimaryDirective(headers, 'cross-origin-opener-policy');
-  if (coop !== 'same-origin') return false;
-
+  if (headerPrimaryDirective(headers, 'cross-origin-opener-policy') !== 'same-origin') return false;
   const coep = headerPrimaryDirective(headers, 'cross-origin-embedder-policy');
   if (coep !== 'require-corp' && coep !== 'credentialless') return false;
-
-  const corp = headerPrimaryDirective(headers, 'cross-origin-resource-policy');
-  if (corp !== undefined && corp !== 'same-origin' && corp !== 'cross-origin') {
-    return false;
-  }
-
   if (typeof response.url === 'string' && response.url.length > 0) {
-    try {
-      const base = new URL(expectedOrigin);
-      const finalUrl = new URL(response.url, base);
-      if (finalUrl.origin !== base.origin) return false;
-      if (!isShellNavigationPathname(finalUrl.pathname)) return false;
-    } catch {
-      return false;
-    }
+    const finalUrl = resolveSameOriginResponseUrl(response, expectedOrigin);
+    if (!finalUrl || !isShellNavigationPathname(finalUrl.pathname)) return false;
   }
-
   return true;
 }
 
@@ -371,44 +380,17 @@ export function isCoopCoepSafeResponse(
   expectedOrigin: string,
   tier: 'immutable' | 'manifest',
 ): boolean {
-  if (response?.status !== 200) return false;
-  if (
-    response.type === 'opaque' ||
-    response.type === 'opaqueredirect' ||
-    response.type === 'error'
-  ) {
-    return false;
-  }
-
-  const headers = response.headers;
-  if (hasNoStoreDirective(headers)) return false;
-
-  const ct = (headers?.get?.('content-type') ?? '').trim().toLowerCase();
+  if (!passesBaseCoopCoepChecks(response)) return false;
+  const ct = (response.headers?.get?.('content-type') ?? '').trim().toLowerCase();
   if (ct.startsWith('text/html')) return false;
   if (tier === 'manifest' && ct.length > 0 && !ct.includes('json')) return false;
-
-  const corp = headerPrimaryDirective(headers, 'cross-origin-resource-policy');
-  if (corp !== undefined && corp !== 'same-origin' && corp !== 'cross-origin') {
-    return false;
-  }
-
-  const coep = headerPrimaryDirective(headers, 'cross-origin-embedder-policy');
-  if (coep !== undefined && coep !== 'require-corp' && coep !== 'credentialless') {
-    return false;
-  }
-
   // Never cache a response redirected to another origin or outside its allowed tier.
   if (typeof response.url === 'string' && response.url.length > 0) {
-    try {
-      const base = new URL(expectedOrigin);
-      const finalUrl = new URL(response.url, base);
-      if (finalUrl.origin !== base.origin || finalUrl.search.length > 0) return false;
-      if (classifySwPathname(finalUrl.pathname) !== tier) return false;
-    } catch {
+    const finalUrl = resolveSameOriginResponseUrl(response, expectedOrigin);
+    if (!finalUrl || finalUrl.search.length > 0 || classifySwPathname(finalUrl.pathname) !== tier) {
       return false;
     }
   }
-
   return true;
 }
 
@@ -571,6 +553,23 @@ export async function enforceCacheBudget(
   return evicted;
 }
 
+function isStaleHashedJsAssetResponse(
+  canonicalUrl: string,
+  origin: string,
+  response: Response,
+): boolean {
+  let pathname = '';
+  try {
+    pathname = new URL(canonicalUrl, origin).pathname;
+  } catch {
+    return false;
+  }
+  if (!HASHED_JS_ASSET_RE.test(pathname)) return false;
+  if (response.status === 404 || response.status === 410) return true;
+  const ct = (response.headers.get('content-type') ?? '').trim().toLowerCase();
+  return ct === 'text/html' || ct.startsWith('text/html;');
+}
+
 /**
  * Creates the Service Worker `fetch` event handler implementing strict bypasses, Tier 1
  * Cache-First bounded LRU (`arcward-immutable-v1`), Tier 2 Stale-While-Revalidate
@@ -692,6 +691,11 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
     }
   };
 
+  const evictStaleNavigationShells = async (): Promise<void> => {
+    await purgeOldCaches(cachesApi, opts.buildId ?? SW_BUILD_ID).catch(() => {});
+    await cachesApi.delete(shellCacheName).catch(() => {});
+  };
+
   const handleImmutable = async (
     request: Request,
     canonicalUrl: string,
@@ -719,57 +723,58 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
       waitUntil(storeImmutable(cache, canonicalUrl, safeForCache).catch(() => {}));
       return ensureIsolationHeaders(netRes, isolated);
     }
+    if (isStaleHashedJsAssetResponse(canonicalUrl, origin, netRes)) {
+      if (cache) {
+        await cache.delete(canonicalUrl).catch(() => {});
+        immutableSizes.delete(canonicalUrl);
+      }
+      await evictStaleNavigationShells();
+    }
     return netRes;
   };
 
-  const handleManifestSwr = async (
+  const readCachedManifest = async (cache: Cache | null, url: string): Promise<Response | null> => {
+    const match = await cache?.match(url).catch(() => undefined);
+    if (!match) return null;
+    if (isCoopCoepSafeResponse(match, origin, 'manifest')) {
+      return ensureIsolationHeaders(match, isolated);
+    }
+    await cache?.delete(url).catch(() => {});
+    return null;
+  };
+
+  const handleManifestNetworkFirst = async (
     request: Request,
     canonicalUrl: string,
     waitUntil: (p: Promise<unknown>) => void,
   ): Promise<Response> => {
-    let cache: Cache | null = null;
-    let cached: Response | undefined;
+    const cache = await cachesApi.open(SW_MANIFEST_CACHE_NAME).catch(() => null);
     try {
-      cache = await cachesApi.open(SW_MANIFEST_CACHE_NAME);
-      const match = await cache.match(canonicalUrl);
-      if (match) {
-        if (isCoopCoepSafeResponse(match, origin, 'manifest')) {
-          cached = match;
-        } else {
-          await cache.delete(canonicalUrl).catch(() => {});
-        }
-      }
-    } catch {
-      cache = null;
-    }
-
-    const revalidate = (async (): Promise<Response> => {
-      const netRes = await fetchFn(request);
-      if (cache && isCoopCoepSafeResponse(netRes, origin, 'manifest')) {
-        const safeForCache = ensureIsolationHeaders(netRes.clone(), isolated);
-        try {
-          await cache.put(canonicalUrl, safeForCache);
-          const keys = await cache.keys();
-          if (keys.length > SW_MANIFEST_MAX_ENTRIES) {
-            for (const old of keys.slice(0, keys.length - SW_MANIFEST_MAX_ENTRIES)) {
-              if (old.url !== canonicalUrl) {
-                await cache.delete(old).catch(() => {});
-              }
-            }
-          }
-        } catch {
-          // Ignore quota/storage errors during background revalidation.
+      const netRes = await fetchFn(request, { cache: 'no-cache' });
+      if (isCoopCoepSafeResponse(netRes, origin, 'manifest')) {
+        if (cache) {
+          const safe = ensureIsolationHeaders(netRes.clone(), isolated);
+          waitUntil(
+            cache
+              .put(canonicalUrl, safe)
+              .then(async () => {
+                const keys = await cache.keys();
+                const drop = Math.max(0, keys.length - SW_MANIFEST_MAX_ENTRIES);
+                for (const key of keys.slice(0, drop)) {
+                  if (key.url !== canonicalUrl) await cache.delete(key).catch(() => {});
+                }
+              })
+              .catch(() => {}),
+          );
         }
         return ensureIsolationHeaders(netRes, isolated);
       }
-      return netRes;
-    })();
-
-    if (cached) {
-      waitUntil(revalidate.catch(() => {}));
-      return ensureIsolationHeaders(cached, isolated);
+      return netRes.ok ? netRes : ((await readCachedManifest(cache, canonicalUrl)) ?? netRes);
+    } catch (err) {
+      const cached = await readCachedManifest(cache, canonicalUrl);
+      if (cached) return cached;
+      throw err;
     }
-    return revalidate;
   };
 
   return (event: SwFetchEvent): boolean => {
@@ -795,7 +800,7 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
       return true;
     }
 
-    event.respondWith(handleManifestSwr(event.request, canonicalUrl, waitUntil));
+    event.respondWith(handleManifestNetworkFirst(event.request, canonicalUrl, waitUntil));
     return true;
   };
 }
@@ -992,33 +997,20 @@ export function installSwListeners(scope: SwGlobalScope, buildId: string = SW_BU
     buildId,
   });
 
-  scope.addEventListener('install', (event) => {
-    if (typeof scope.skipWaiting === 'function') {
-      event.waitUntil(scope.skipWaiting().catch(() => {}));
-    }
+  scope.addEventListener('install', (e) => {
+    if (typeof scope.skipWaiting === 'function') e.waitUntil(scope.skipWaiting().catch(() => {}));
   });
-
-  scope.addEventListener('activate', (event) => {
-    event.waitUntil(
+  scope.addEventListener('activate', (e) =>
+    e.waitUntil(
       purgeOldCaches(scope.caches, buildId).then(() => scope.clients?.claim?.().catch(() => {})),
-    );
+    ),
+  );
+  scope.addEventListener('fetch', (e) => {
+    onFetch(e);
   });
-
-  scope.addEventListener('fetch', (event) => {
-    onFetch(event);
-  });
-
-  scope.addEventListener('message', (event) => {
-    handleSwMessage(scope, event, buildId);
-  });
-
-  scope.addEventListener('push', (event) => {
-    handleSwPush(scope, event);
-  });
-
-  scope.addEventListener('notificationclick', (event) => {
-    handleSwNotificationClick(scope, event);
-  });
+  scope.addEventListener('message', (e) => handleSwMessage(scope, e, buildId));
+  scope.addEventListener('push', (e) => handleSwPush(scope, e));
+  scope.addEventListener('notificationclick', (e) => handleSwNotificationClick(scope, e));
 }
 
 function isServiceWorkerGlobalScope(candidate: unknown): candidate is SwGlobalScope {

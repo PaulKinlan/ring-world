@@ -7,17 +7,23 @@ import { provinceStyles } from '@arcward/content';
 import { NEUTRAL_SEASON_LOOK, QUALITY_TIERS, type SeasonLook } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
+  ACTIVE_PROVINCE_1K_MAX_BYTES,
+  ACTIVE_PROVINCE_2K_MAX_BYTES,
+  ALIEN_SURFACE_IDS,
+  activeProvinceSurfaceIds,
   applySeasonDryGrass,
   buildProvinceSurfaceSet,
   computeDetailFade,
   computeEffectiveSnowLineM,
   computeLayerWeights,
   computeSnowFactor,
+  computeSurfaceTransferBytes,
   computeTerrainSnowAltitudeThresholdM,
   computeTriplanarFactor,
   computeTriplanarWeights,
   createSurfaceLibrary,
   evaluateStrataTint,
+  FOUNDATION_SURFACE_ID,
   generateRgbaMipChain,
   hasSeasonLyingSnow,
   heightBlendWeights,
@@ -31,10 +37,13 @@ import {
   parseSurfaceManifest,
   prioritizedSurfaceIds,
   resolveProvinceSurfaceSet,
+  SURFACE_CANOPY_A_WORD,
+  SURFACE_CANOPY_B_WORD,
   SURFACE_COUNT,
   SURFACE_DEFAULTS,
   SURFACE_IDS,
   SURFACE_INDEX,
+  SURFACE_META_SLOTS,
   SURFACE_UNIFORMS_BYTES,
   selectSurfaceFormat,
   surfaceMaxLayersForQuality,
@@ -319,14 +328,14 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(f32[44 + SURFACE_INDEX['rock-layered'] * 4 + 3]).toBe(1);
     expect(f32[44 + SURFACE_INDEX.moss * 4 + 3]).toBe(0);
 
-    // Province-matched far-forest canopy uniforms packed at vec4 27..28 (words 108..115).
+    // Province-matched far-forest canopy uniforms packed at vec4 43..44 (words 172..179).
     const bloomBuf = packSurfaceUniforms({ enabled: true, quality: 'high', province: bloom });
     const bloomF32 = new Float32Array(bloomBuf);
     expect(bloom.canopyStrength).toBeGreaterThan(0.7);
     expect(bloom.canopyColorA?.[0]).toBeGreaterThan(bloom.canopyColorA?.[1] ?? 1);
-    expect(bloomF32[108]).toBeCloseTo(bloom.canopyColorA?.[0] ?? 0, 5);
-    expect(bloomF32[111]).toBeCloseTo(bloom.canopyStrength ?? 0, 5);
-    expect(bloomF32[115]).toBeGreaterThanOrEqual(220);
+    expect(bloomF32[SURFACE_CANOPY_A_WORD]).toBeCloseTo(bloom.canopyColorA?.[0] ?? 0, 5);
+    expect(bloomF32[SURFACE_CANOPY_A_WORD + 3]).toBeCloseTo(bloom.canopyStrength ?? 0, 5);
+    expect(bloomF32[SURFACE_CANOPY_B_WORD + 3]).toBeGreaterThanOrEqual(220);
     expect(bloom.canopyColorA).not.toEqual(blue.canopyColorA);
   });
 
@@ -514,7 +523,7 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
           ),
       });
       const report = await lib.startStreaming();
-      expect(report.failed.length).toBe(SURFACE_COUNT);
+      expect(report.failed.length).toBe(activeProvinceSurfaceIds(lib.province).length);
       expect(cancelledManifest).toBe(true);
       const samplersBefore = samplerCreates;
       const bgsBefore = bindGroupCreates;
@@ -667,7 +676,7 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       const initialBg = libOom.bindGroup;
       const report = await libOom.startStreaming();
       expect(libOom.state).toBe('error');
-      expect(report.failed.length).toBe(SURFACE_COUNT);
+      expect(report.failed.length).toBe(activeProvinceSurfaceIds(libOom.province).length);
       expect(libOom.bindGroup).toBe(initialBg);
       expect(mockTierBgOom.liveTextures).toEqual(new Set([1, 2]));
       expect(mockTierBgOom.destroyedTextures).toEqual([4, 3]);
@@ -759,6 +768,7 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(TERRAIN_MATERIAL_WGSL).toContain(
       'let isOrganicMeadow = materialId == 2u && !sandOverride;',
     );
+    expect(TERRAIN_MATERIAL_WGSL).toContain('surfaceMat.layerIds.x != 11u');
     expect(TERRAIN_MATERIAL_WGSL).toContain('var flatDetailPos = detailPosM;');
     expect(TERRAIN_MATERIAL_WGSL).toContain(
       'let cavFlat = select(2.0, 0.92, isOrganicMeadow) * detailVis;',
@@ -830,5 +840,175 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(applySeasonDryGrass(grass, 0.05, 1, drySummer)).toEqual(grass);
     const nanSafe = applySeasonDryGrass([Number.NaN, 0.2, 0.1], 0.05, 2, drySummer);
     expect(nanSafe.every((c) => Number.isFinite(c))).toBe(true);
+  });
+
+  it('maps 6 colour-free Nano Banana 3 alien surfaces, keeps active-province downloads <= 4.5 MB 1K / <= 16 MB 2K, and streams lazily on setProvince (#5647)', async () => {
+    expect(SURFACE_COUNT).toBe(19);
+    expect(SURFACE_META_SLOTS).toBe(32);
+    expect(SURFACE_UNIFORMS_BYTES).toBe(720);
+    expect(SURFACE_INDEX[FOUNDATION_SURFACE_ID]).toBe(13);
+
+    // WGSL layout & clamps match 32-slot surface metadata and foundation alloy override with zero extra taps.
+    expect(TERRAIN_MATERIAL_WGSL).toContain('layerStats: array<vec4<f32>, 32>');
+    expect(TERRAIN_MATERIAL_WGSL).not.toMatch(/min\([^)]*,\s*15u\)/);
+    expect(TERRAIN_MATERIAL_WGSL).not.toMatch(/clamp\(surfaceMat\.snowColor\.a,\s*0\.0,\s*15\.0\)/);
+    expect(TERRAIN_MATERIAL_WGSL).toContain(
+      'let foundationOverride = materialId == 5u && surfaceMat.layerStats[13].w > 0.5;',
+    );
+
+    // Every alien surface decodes cleanly from committed BC5 KTX 2.0 files.
+    const manifest = parseSurfaceManifest(
+      JSON.parse(readFileSync(resolve(surfacesDir, 'manifest.json'), 'utf8')) as unknown,
+    );
+    for (const id of ALIEN_SURFACE_IDS) {
+      const nBytes = new Uint8Array(readFileSync(resolve(surfacesDir, `1k/bc/${id}.normal.ktx2`)));
+      const parsed = await parseKtx2Bc5(nBytes);
+      expect(parsed.width).toBe(1024);
+      expect(parsed.height).toBe(1024);
+      expect(parsed.levelCount).toBe(11);
+    }
+
+    // Province biome wiring uses alien surfaces by default and supports terrestrial fallback for A/B comparison.
+    expect(resolveProvinceSurfaceSet('redwold').layers[0]).toBe('xenomoss-lattice');
+    expect(resolveProvinceSurfaceSet('redwold').layers[1]).toBe('alien-bark-plated');
+    expect(resolveProvinceSurfaceSet('redwold', { alienSurfaces: false }).layers[0]).toBe('moss');
+    expect(resolveProvinceSurfaceSet('needle-sea').layers[2]).toBe('columnar-basalt');
+    expect(resolveProvinceSurfaceSet('stillwater-pans').layers[2]).toBe('monolith-relief');
+    expect(resolveProvinceSurfaceSet('banded-reach').layers[1]).toBe('chitin-strata');
+
+    // Every authored province stays strictly within <= 4.5 MB (1K) and <= 16.0 MB (2K) active transfer budgets.
+    for (const style of provinceStyles) {
+      const set = buildProvinceSurfaceSet(style);
+      const ids = activeProvinceSurfaceIds(set, true);
+      expect(ids).toContain(FOUNDATION_SURFACE_ID);
+      expect(ids.length).toBeLessThanOrEqual(6);
+      const bc1k = computeSurfaceTransferBytes(manifest, ids, '1k', 'bc');
+      const bc2k = computeSurfaceTransferBytes(manifest, ids, '2k', 'bc');
+      const fb1k = computeSurfaceTransferBytes(manifest, ids, '1k', 'fallback');
+      const fb2k = computeSurfaceTransferBytes(manifest, ids, '2k', 'fallback');
+      expect(bc1k).toBeLessThanOrEqual(ACTIVE_PROVINCE_1K_MAX_BYTES);
+      expect(bc2k).toBeLessThanOrEqual(ACTIVE_PROVINCE_2K_MAX_BYTES);
+      expect(fb1k).toBeLessThanOrEqual(ACTIVE_PROVINCE_1K_MAX_BYTES);
+      expect(fb2k).toBeLessThanOrEqual(ACTIVE_PROVINCE_2K_MAX_BYTES);
+    }
+
+    // Incremental province-scoped streaming fetches only active province layers initially and
+    // lazily fetches only newly needed unresident layers on setProvince().
+    const g = globalThis as {
+      GPUShaderStage?: { FRAGMENT: number; COMPUTE: number };
+      GPUBufferUsage?: { UNIFORM: number; COPY_DST: number };
+      GPUTextureUsage?: { TEXTURE_BINDING: number; COPY_DST: number };
+    };
+    const [origStage, origBuf, origTex] = [g.GPUShaderStage, g.GPUBufferUsage, g.GPUTextureUsage];
+    g.GPUShaderStage = { FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 1, COPY_DST: 2 };
+    g.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
+    try {
+      const manifestRaw = readFileSync(resolve(surfacesDir, 'manifest.json'), 'utf8');
+      const fetchedUrls: string[] = [];
+      const mockDevice = {
+        features: new Set<string>(),
+        queue: { writeTexture() {}, writeBuffer() {} },
+        createBindGroupLayout: () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+      } as unknown as GPUDevice;
+
+      const lib = createSurfaceLibrary(mockDevice, {
+        quality: 'low',
+        province: 'stillwater-pans',
+        formatOverride: 'fallback',
+        fetchFn: async (url) => {
+          fetchedUrls.push(url);
+          if (url.endsWith('manifest.json')) return new Response(manifestRaw, { status: 200 });
+          return new Response(new Uint8Array(4), { status: 200 });
+        },
+        decodePngFn: async () => ({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4) }),
+      });
+
+      const initialIds = activeProvinceSurfaceIds(lib.province, true);
+      const r1 = await lib.startStreaming();
+      expect(r1.failed).toEqual([]);
+      expect(lib.state).toBe('ready');
+      expect(lib.readyCount).toBe(initialIds.length);
+      expect(lib.readyCount).toBeLessThan(SURFACE_COUNT);
+      // 1 manifest + 2 files (normal + hr) per active province surface.
+      expect(fetchedUrls.length).toBe(1 + initialIds.length * 2);
+
+      // Transitioning to redwold fetches only the newly required unresident surfaces.
+      const beforeRedwoldFetches = fetchedUrls.length;
+      lib.setProvince('redwold');
+      const r2 = await lib.startStreaming();
+      expect(r2.failed).toEqual([]);
+      expect(lib.state).toBe('ready');
+      const unionIds = new Set([...initialIds, ...activeProvinceSurfaceIds(lib.province, true)]);
+      expect(lib.readyCount).toBe(unionIds.size);
+      const newlyFetchedPairs = (fetchedUrls.length - beforeRedwoldFetches) / 2;
+      expect(newlyFetchedPairs).toBeGreaterThanOrEqual(unionIds.size - initialIds.length);
+      expect(lib.readyCount).toBeLessThan(SURFACE_COUNT);
+      lib.destroy();
+
+      // Explicit streamScope: 'all' streams all 19 surfaces.
+      const libAll = createSurfaceLibrary(mockDevice, {
+        quality: 'low',
+        province: 'stillwater-pans',
+        streamScope: 'all',
+        formatOverride: 'fallback',
+        fetchFn: async (url) =>
+          url.endsWith('manifest.json')
+            ? new Response(manifestRaw, { status: 200 })
+            : new Response(new Uint8Array(4), { status: 200 }),
+        decodePngFn: async () => ({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4) }),
+      });
+      const rAll = await libAll.startStreaming();
+      expect(rAll.failed).toEqual([]);
+      expect(libAll.readyCount).toBe(SURFACE_COUNT);
+      expect(libAll.state).toBe('ready');
+      libAll.destroy();
+
+      // Auto-healing manifest retry (#5759): when an initial cached manifest returns an older
+      // 13-surface schema missing `builder-alloy-plate`, startStreaming retries once with
+      // `?s=${SURFACE_COUNT}` and `{ cache: 'reload' }` and streams cleanly to `ready`.
+      const parsedFull = JSON.parse(manifestRaw) as {
+        version: number;
+        normalConvention: string;
+        surfaces: Array<{ id: string }>;
+      };
+      const stale13Raw = JSON.stringify({
+        ...parsedFull,
+        surfaces: parsedFull.surfaces.slice(0, 13),
+      });
+      const retryCalls: Array<{ url: string; cache?: RequestCache }> = [];
+      const libHeal = createSurfaceLibrary(mockDevice, {
+        quality: 'low',
+        province: 'stillwater-pans',
+        formatOverride: 'fallback',
+        fetchFn: async (url, init) => {
+          if (url.includes('manifest.json')) {
+            retryCalls.push({ url, cache: init?.cache });
+            if (url.endsWith('manifest.json')) {
+              return new Response(stale13Raw, { status: 200 });
+            }
+            return new Response(manifestRaw, { status: 200 });
+          }
+          return new Response(new Uint8Array(4), { status: 200 });
+        },
+        decodePngFn: async () => ({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4) }),
+      });
+      const rHeal = await libHeal.startStreaming();
+      expect(rHeal.failed).toEqual([]);
+      expect(libHeal.state).toBe('ready');
+      expect(retryCalls).toEqual([
+        { url: '/assets/surfaces/manifest.json', cache: undefined },
+        { url: `/assets/surfaces/manifest.json?s=${SURFACE_COUNT}`, cache: 'reload' },
+      ]);
+      libHeal.destroy();
+    } finally {
+      g.GPUShaderStage = origStage;
+      g.GPUBufferUsage = origBuf;
+      g.GPUTextureUsage = origTex;
+    }
   });
 });

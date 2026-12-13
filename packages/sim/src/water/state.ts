@@ -12,7 +12,7 @@ import {
 } from '@arcward/core';
 import { createWater, type RingContext, ringContext } from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
-import { isFiniteRingPos } from '../player/capsule.ts';
+import { isFiniteRingPos } from '../player/geom.ts';
 
 const DEFAULT_OPTION_B_PAIR_COUNT = 3;
 /** Maximum O'Neill Option B land/window band pairs allowed (caps pathological `bands` inputs). */

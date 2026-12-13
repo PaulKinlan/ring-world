@@ -30,6 +30,14 @@ struct MeadowButterfliesParams {
   sunDir: vec4<f32>,
   // xyz = starColorRGB, w = unused
   starRgb: vec4<f32>,
+  // xyz = ring pollinator primary RGB, w = splitWingFactor [0, 1]
+  ringPrimary: vec4<f32>,
+  // xyz = ring pollinator secondary RGB, w = flapRateMul [0.55, 2.0]
+  ringSecondary: vec4<f32>,
+  // xyz = ring pollinator accent RGB, w = serenityAlpha [0, 1]
+  ringAccent: vec4<f32>,
+  // xyz = ring biolum RGB, w = biolumGain
+  ringBiolum: vec4<f32>,
 };
 
 struct MeadowButterflyInstance {
@@ -105,8 +113,9 @@ fn vsMain(
   let offS = cosH * locA - sinH * locB;
   let offU = sinH * locA + cosH * locB;
 
-  // Paired-wing flutter oscillation + gentle bobbing lift synchronized to downstroke
-  let flapRaw = sin(simT * flapSpeed + pRad * 4.0);
+  // Paired-wing flutter oscillation modulated by ring gravity/air-density flapRateMul
+  let flapMul = clamp(params.ringSecondary.w, 0.55, 2.0);
+  let flapRaw = sin(simT * flapSpeed * flapMul + pRad * 4.0);
   let bobZ = 0.36 * sin(theta * 1.5 + pRad) + 0.09 * flapRaw;
   let wingOpen = 0.24 + 0.76 * abs(cos(flapRaw * 1.15));
 
@@ -187,47 +196,49 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     * smoothstep(-0.62, -0.40, y)
     * (1.0 - smoothstep(0.32, 0.56, y));
 
-  // 2. Paired upper forewing lobe (sweeping upward & outward) + lower hindwing lobe (teardrop)
-  let foreP = vec2<f32>((ax - 0.50) / 0.46, (y - 0.24 - 0.16 * ax) / 0.42);
+  // 2. Paired upper forewing lobe + lower hindwing lobe with ring strangeness splitWingFactor morph
+  let splitWing = clamp(params.ringPrimary.w, 0.0, 1.0);
+  let foreP = vec2<f32>(
+    (ax - (0.50 + 0.07 * splitWing)) / (0.46 - 0.07 * splitWing),
+    (y - (0.24 + 0.10 * splitWing) - 0.16 * ax) / (0.42 - 0.08 * splitWing),
+  );
   let foreDist = length(foreP);
   let foreMask = (1.0 - smoothstep(0.76, 1.02, foreDist)) * smoothstep(0.03, 0.12, ax);
 
-  let hindP = vec2<f32>((ax - 0.36) / 0.34, (y + 0.34) / 0.40);
+  let hindP = vec2<f32>(
+    (ax - (0.36 + 0.06 * splitWing)) / 0.34,
+    (y + (0.34 + 0.08 * splitWing)) / (0.40 - 0.06 * splitWing),
+  );
   let hindDist = length(hindP);
   let hindMask = (1.0 - smoothstep(0.74, 1.02, hindDist)) * smoothstep(0.03, 0.11, ax);
 
   let wingMask = clamp(max(foreMask, hindMask), 0.0, 1.0);
   let shape = clamp(max(bodyMask, wingMask), 0.0, 1.0);
-  let alpha = clamp(shape * distFade * (0.82 + 0.14 * daylight), 0.0, 0.94);
+  let serenityAlpha = clamp(params.ringAccent.w, 0.0, 1.0);
+  let alpha = clamp(shape * distFade * serenityAlpha * (0.82 + 0.14 * daylight), 0.0, 0.94);
   if (alpha <= 0.015) {
     return vec4<f32>(0.0);
   }
 
-  // Wing outer rim border & subtle radial venation for crisp monarch/morpho/saffron character
+  // Wing outer rim border & subtle radial venation
   let lobeDist = min(foreDist, hindDist);
   let borderRim = smoothstep(0.68, 0.92, lobeDist) * wingMask;
   let innerSpot = (1.0 - smoothstep(0.18, 0.44, length(vec2<f32>(ax - 0.56, y - 0.34)))) * foreMask;
 
-  // Species palettes:
-  // 0 = Saffron-Gold, 1 = Azure-Morpho, 2 = Monarch-Amber
-  let isMorpho = smoothstep(0.4, 0.6, species) * (1.0 - smoothstep(1.4, 1.6, species));
-  let isMonarch = smoothstep(1.4, 1.6, species);
-  let isSaffron = clamp(1.0 - isMorpho - isMonarch, 0.0, 1.0);
+  // Ring-native pollinator palettes driven by TreeOfLife niche hues (3 clade variants)
+  let isVariantB = smoothstep(0.4, 0.6, species) * (1.0 - smoothstep(1.4, 1.6, species));
+  let isVariantC = smoothstep(1.4, 1.6, species);
+  let isVariantA = clamp(1.0 - isVariantB - isVariantC, 0.0, 1.0);
 
-  let saffronCore = vec3<f32>(0.96, 0.80, 0.22);
-  let saffronEdge = vec3<f32>(0.24, 0.18, 0.10);
+  let colA = clamp(params.ringPrimary.xyz * 1.45, vec3<f32>(0.04), vec3<f32>(1.0));
+  let colB = clamp(params.ringSecondary.xyz * 1.45, vec3<f32>(0.04), vec3<f32>(1.0));
+  let colC = clamp(params.ringAccent.xyz * 1.45, vec3<f32>(0.04), vec3<f32>(1.0));
 
-  let morphoCore = vec3<f32>(0.14, 0.56, 0.98);
-  let morphoEdge = vec3<f32>(0.08, 0.11, 0.22);
+  let coreCol = colA * isVariantA + colB * isVariantB + colC * isVariantC;
+  let edgeCol = coreCol * 0.28 + vec3<f32>(0.04, 0.04, 0.05);
 
-  let monarchCore = vec3<f32>(0.96, 0.42, 0.10);
-  let monarchEdge = vec3<f32>(0.10, 0.08, 0.08);
-
-  let coreCol = saffronCore * isSaffron + morphoCore * isMorpho + monarchCore * isMonarch;
-  let edgeCol = saffronEdge * isSaffron + morphoEdge * isMorpho + monarchEdge * isMonarch;
-
-  let wingCol = mix(coreCol, edgeCol, borderRim * (0.45 + 0.38 * isMonarch))
-    + vec3<f32>(0.20, 0.20, 0.18) * innerSpot * (0.35 + 0.35 * isMorpho);
+  let wingCol = mix(coreCol, edgeCol, borderRim * (0.45 + 0.35 * isVariantC))
+    + (params.ringBiolum.xyz * 0.35 + vec3<f32>(0.12)) * innerSpot * (0.35 + 0.35 * isVariantB);
   let bodyCol = vec3<f32>(0.11, 0.09, 0.08);
   let baseCol = mix(wingCol, bodyCol, bodyMask * (1.0 - wingMask * 0.4));
 

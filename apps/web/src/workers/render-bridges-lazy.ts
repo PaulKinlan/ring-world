@@ -20,8 +20,61 @@ export type RenderWorkerBridgeLoader = () => Promise<Readonly<Record<string, unk
 const ATTACH_EXPORT_RE = /^attach[A-Za-z0-9]*RenderBridge$/;
 const PORT_FLAG_RE = /^__arcward([A-Za-z0-9_]+)Port$/;
 
-const DISCOVERED_BRIDGE_LOADERS: Readonly<Record<string, RenderWorkerBridgeLoader>> =
-  import.meta.glob<Readonly<Record<string, unknown>>>('../*/render-bridge.ts');
+/**
+ * Default-on bare `/` Render Worker bridge paths bundled into `./default-render-bridges.ts`
+ * so the first default port handoff loads all 10 in one chunk instead of 10 staggered fetches
+ * while keeping all ~35 opt-in bridges split on demand (`#5607`).
+ */
+export const DEFAULT_BOOT_BRIDGE_PATHS: readonly string[] = [
+  '../caves-lighting/render-bridge.ts',
+  '../echo-stones/render-bridge.ts',
+  '../ecology/render-bridge.ts',
+  '../fauna/render-bridge.ts',
+  '../models/render-bridge.ts',
+  '../season-look/render-bridge.ts',
+  '../underground-caves/render-bridge.ts',
+  '../weather/render-bridge.ts',
+  '../weather-coupled/render-bridge.ts',
+  '../world-screens/render-bridge.ts',
+];
+
+let defaultBridgesPromise: Promise<typeof import('./default-render-bridges.ts')> | null = null;
+
+function loadDefaultBridgesBundle(): Promise<typeof import('./default-render-bridges.ts')> {
+  defaultBridgesPromise ??= import('./default-render-bridges.ts');
+  return defaultBridgesPromise;
+}
+
+const OPT_IN_BRIDGE_LOADERS: Readonly<Record<string, RenderWorkerBridgeLoader>> = import.meta.glob<
+  Readonly<Record<string, unknown>>
+>([
+  '../*/render-bridge.ts',
+  '!../caves-lighting/render-bridge.ts',
+  '!../echo-stones/render-bridge.ts',
+  '!../ecology/render-bridge.ts',
+  '!../fauna/render-bridge.ts',
+  '!../models/render-bridge.ts',
+  '!../season-look/render-bridge.ts',
+  '!../underground-caves/render-bridge.ts',
+  '!../weather/render-bridge.ts',
+  '!../weather-coupled/render-bridge.ts',
+  '!../world-screens/render-bridge.ts',
+]);
+
+const DISCOVERED_BRIDGE_LOADERS: Readonly<Record<string, RenderWorkerBridgeLoader>> = {
+  ...OPT_IN_BRIDGE_LOADERS,
+  ...Object.fromEntries(
+    DEFAULT_BOOT_BRIDGE_PATHS.map((path) => [
+      path,
+      async (): Promise<Readonly<Record<string, unknown>>> => {
+        const { DEFAULT_RENDER_BRIDGE_MODULES } = await loadDefaultBridgesBundle();
+        const mod = DEFAULT_RENDER_BRIDGE_MODULES[path];
+        if (!mod) throw new Error(`missing default render-bridge module "${path}"`);
+        return mod;
+      },
+    ]),
+  ),
+};
 
 /**
  * Direct O(1) mapping from each feature's private port-handoff flag to its lazy bridge chunk path.

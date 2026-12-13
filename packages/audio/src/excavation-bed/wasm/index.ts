@@ -1,12 +1,13 @@
 // Lazy synchronous WebAssembly DSP runtime for `packages/audio/src/excavation-bed/engine.ts`.
 // Zero external imports, zero `atob`/`Buffer` dependency (`AudioWorkletGlobalScope` safe),
 // static 1-page memory, and zero heap allocations in the hot `render` path.
+import { decodeWasmBase64 } from '../../dsp-wasm/runtime.ts';
 import { AUDIO_EXCAVATION_BED_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const EXCAVATION_BED_WASM_MAX_FRAMES = 4096;
 export const EXCAVATION_BED_WASM_MAX_BYTES = 4096;
 export const EXCAVATION_BED_WASM_MAX_PAGES = 1;
-export const EXCAVATION_BED_STATE_F64_LEN = 34;
+export const EXCAVATION_BED_STATE_F64_LEN = 60;
 export const EXCAVATION_BED_STATE_I32_LEN = 4;
 export const EXCAVATION_BED_VOICE_I32_LEN = 8;
 export const EXCAVATION_BED_VOICE_F64_LEN = 56;
@@ -34,41 +35,18 @@ let wasmEnabled = true;
 let cachedModule: WebAssembly.Module | null | undefined;
 let cachedKernel: ExcavationBedWasmKernel | null | undefined;
 
-const B64_LUT = new Int16Array(128).fill(-1);
-{
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  for (let i = 0; i < alphabet.length; i++) {
-    B64_LUT[alphabet.charCodeAt(i)] = i;
-  }
-}
-
 /**
  * Pure-JS `atob`-free base64 decoder safe inside `AudioWorkletGlobalScope`, Web Workers, and Node.
  */
 export function decodeExcavationBedWasmBase64(b64: string): Uint8Array<ArrayBuffer> {
-  let cleanLen = b64.length;
-  while (cleanLen > 0 && b64.charCodeAt(cleanLen - 1) === 61) cleanLen--;
-  if (cleanLen === 0 || (cleanLen & 3) === 1) {
+  if (!b64 || (b64.replace(/=+$/, '').length & 3) === 1) {
     return new Uint8Array(new ArrayBuffer(0));
   }
-  const outLen = (cleanLen * 3) >> 2;
-  const out = new Uint8Array(new ArrayBuffer(outLen));
-  let p = 0;
-  for (let i = 0; i < cleanLen; i += 4) {
-    const c0 = b64.charCodeAt(i);
-    const c1 = b64.charCodeAt(i + 1);
-    const a = c0 < 128 ? (B64_LUT[c0] ?? -1) : -1;
-    const b = c1 < 128 ? (B64_LUT[c1] ?? -1) : -1;
-    const c2 = i + 2 < cleanLen ? b64.charCodeAt(i + 2) : 65;
-    const c3 = i + 3 < cleanLen ? b64.charCodeAt(i + 3) : 65;
-    const c = i + 2 < cleanLen ? (c2 < 128 ? (B64_LUT[c2] ?? -1) : -1) : 0;
-    const d = i + 3 < cleanLen ? (c3 < 128 ? (B64_LUT[c3] ?? -1) : -1) : 0;
-    if (a < 0 || b < 0 || c < 0 || d < 0) return new Uint8Array(new ArrayBuffer(0));
-    out[p++] = (a << 2) | (b >> 4);
-    if (i + 2 < cleanLen) out[p++] = ((b & 15) << 4) | (c >> 2);
-    if (i + 3 < cleanLen) out[p++] = ((c & 3) << 6) | d;
+  try {
+    return decodeWasmBase64(b64);
+  } catch {
+    return new Uint8Array(new ArrayBuffer(0));
   }
-  return out;
 }
 
 export function getExcavationBedWasmBytes(): Uint8Array<ArrayBuffer> {

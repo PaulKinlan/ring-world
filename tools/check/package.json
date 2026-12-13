@@ -15,8 +15,5 @@
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
     "test:node": "vitest run --passWithNoTests"
-  },
-  "dependencies": {
-    "yaml": "2.9.1"
   }
 }

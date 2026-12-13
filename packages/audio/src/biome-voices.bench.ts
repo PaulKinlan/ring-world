@@ -1,10 +1,11 @@
-// Complete 41-voice pure-JS/TS-first vs. WASM AudioWorklet DSP, cold-compile, linear-memory
-// residency & amortization benchmark suite across `@arcward/audio` (#5639, Design 70).
+// Complete 38-voice pure-JS/TS-first vs. WASM AudioWorklet DSP, cold-compile, linear-memory
+// residency & amortization benchmark suite across `@arcward/audio` (#5639, #5376, Design 70).
 //
-// Covers every checked-in `.wasm` kernel under `packages/audio/src/**` (41 / 41 verified by
-// filesystem discovery), including the 4 currently tree-shaken kernels (`worklet/wind`,
-// `unified-worklet`, `rim-ascender`, `salar-saltflats`), the 4 per-voice kernels (`chimes`,
-// `music`, `soundscape/reverb`, `stings`), and the repo's only disposable kernel (`footsteps`).
+// Covers every checked-in `.wasm` kernel under `packages/audio/src/**` (38 / 38 verified by
+// filesystem discovery; `rim-ascender`, `worklet/wind`, and `soundscape/voice` reverted to pure TS
+// after Design 70 proved JS wins), including the 2 currently tree-shaken kernels
+// (`unified-worklet`, `salar-saltflats`), the 4 per-voice kernels (`chimes`, `music`,
+// `soundscape/reverb`, `stings`), and the repo's only disposable kernel (`footsteps`).
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -48,6 +49,7 @@ import { setForceCylinderResonanceTsFallback } from './cylinder-resonance/wasm/r
 import { DesertCanyonEngine } from './desert-canyon/engine.ts';
 import type { DesertCanyonSampleInput } from './desert-canyon/types.ts';
 import { setForceDesertCanyonTsFallback } from './desert-canyon/wasm/runtime.ts';
+import { decodeWasmBase64 } from './dsp-wasm/runtime.ts';
 import { type EchoStonePlaybackParams, emptyEchoStoneParams } from './echo-stones/types.ts';
 import { EchoStoneVoice } from './echo-stones/voice.ts';
 import { setForceEchoStonesTsFallback } from './echo-stones/wasm/index.ts';
@@ -77,9 +79,6 @@ import { setObsidianSteppeWasmEnabled } from './obsidian-steppe/wasm/index.ts';
 import { RedwoodCanopyEngine } from './redwood-canopy/engine.ts';
 import type { RedwoodCanopySampleInput } from './redwood-canopy/types.ts';
 import { setRedwoodCanopyWasmEnabled } from './redwood-canopy/wasm/index.ts';
-import { RimAscenderSynth } from './rim-ascender/synth.ts';
-import type { RimAscenderSample } from './rim-ascender/types.ts';
-import { setForceRimAscenderTsFallback } from './rim-ascender/wasm/index.ts';
 import { SalarSaltflatsEngine } from './salar-saltflats/engine.ts';
 import type { SalarSaltflatsSampleInput } from './salar-saltflats/types.ts';
 import { setSalarSaltflatsWasmEnabled } from './salar-saltflats/wasm/index.ts';
@@ -90,10 +89,7 @@ import { SoaringWindEngine } from './soaring-wind/engine.ts';
 import type { SoaringWindSample } from './soaring-wind/types.ts';
 import { setSoaringWindWasmFallbackForTest } from './soaring-wind/wasm/index.ts';
 import { XorShift32 } from './soundscape/dsp.ts';
-import { emptySoundscapeParams, type SoundscapeParams } from './soundscape/params.ts';
 import { CaveReverb } from './soundscape/reverb.ts';
-import { SoundscapeVoice } from './soundscape/voice.ts';
-import { setForceSoundscapeVoiceTsFallback } from './soundscape/voice-wasm/index.ts';
 import { setCaveReverbWasmDisabledForTest } from './soundscape/wasm/index.ts';
 import type { StingParams } from './stings/types.ts';
 import { StingVoice } from './stings/voice.ts';
@@ -126,8 +122,6 @@ import { setForceWaterAcousticsTsFallback } from './water-acoustics/wasm/index.t
 import { emptyWeatherParams, type WeatherParams } from './weather/types.ts';
 import { WeatherVoice } from './weather/voice.ts';
 import { setWeatherWasmDisabled } from './weather/wasm/runtime.ts';
-import { setWindWorkletWasmDisabledForTest } from './worklet/wasm/index.ts';
-import { WindVoice } from './worklet/wind-voice.ts';
 
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const SAMPLE_RATE = 48_000;
@@ -210,42 +204,6 @@ const REVERB_EXCITE_R = new Float32Array(QUANTUM_FRAMES);
 // ---------------------------------------------------------------------------
 // Pure-JS Base64 Decoder + WASM Section 5 (Memory) Binary Parser
 // ---------------------------------------------------------------------------
-
-const B64_LUT = new Int16Array(128).fill(-1);
-{
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  for (let i = 0; i < chars.length; i++) {
-    B64_LUT[chars.charCodeAt(i)] = i;
-  }
-}
-
-function decodeBase64PureJs(b64: string): Uint8Array<ArrayBuffer> {
-  let cleanLen = 0;
-  let pad = 0;
-  for (let i = 0; i < b64.length; i++) {
-    const c = b64.charCodeAt(i);
-    if (c === 61) pad++;
-    else if (c < 128 && (B64_LUT[c] ?? -1) >= 0) cleanLen++;
-  }
-  const outLen = ((cleanLen + pad) >> 2) * 3 - pad;
-  const out = new Uint8Array(new ArrayBuffer(outLen));
-  let oi = 0;
-  let acc = 0;
-  let bits = 0;
-  for (let i = 0; i < b64.length; i++) {
-    const c = b64.charCodeAt(i);
-    if (c >= 128) continue;
-    const v = B64_LUT[c] ?? -1;
-    if (v < 0) continue;
-    acc = (acc << 6) | v;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      if (oi < outLen) out[oi++] = (acc >>> bits) & 0xff;
-    }
-  }
-  return out;
-}
 
 function readVarUint(
   bytes: Uint8Array,
@@ -379,7 +337,7 @@ async function inspectAndTimeWasmKernel(wasmRelPath: string): Promise<WasmBinary
   const instSamples: number[] = [];
   for (let rep = 0; rep < 5; rep++) {
     const t0 = performance.now();
-    const decoded = decodeBase64PureJs(b64);
+    const decoded = decodeWasmBase64(b64);
     const t1 = performance.now();
     const wasmMod = new WebAssembly.Module(decoded);
     const t2 = performance.now();
@@ -412,13 +370,13 @@ async function inspectAndTimeWasmKernel(wasmRelPath: string): Promise<WasmBinary
 }
 
 // ---------------------------------------------------------------------------
-// Complete 41-Voice Registry (100% of checked-in @arcward/audio .wasm kernels)
+// Complete 38-Voice Registry (100% of checked-in @arcward/audio .wasm kernels)
 // ---------------------------------------------------------------------------
 
-const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
+const ALL_38_VOICES: readonly VoiceBenchEntry[] = [
   {
     id: 'alpine-glacier',
-    wasmRelPath: 'alpine-glacier/wasm/alpine-glacier-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setForceAlpineGlacierTsFallback(ts),
@@ -446,7 +404,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'ambience',
-    wasmRelPath: 'ambience/wasm/ambience-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: true,
     setTsFallback: (ts) => setForceAmbienceTsFallback(ts),
@@ -468,7 +426,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'aurora-choir',
-    wasmRelPath: 'aurora-choir/wasm/aurora-choir-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/modal-simd/modal-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setAuroraChoirWasmEnabled(!ts),
@@ -489,7 +447,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'beacon-chimes',
-    wasmRelPath: 'beacon-chimes/wasm/beacon-chimes-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/modal-simd/modal-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setForceBeaconChimesTsFallback(ts),
@@ -509,7 +467,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'biome-ambience',
-    wasmRelPath: 'biome-ambience/wasm/biome-ambience-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: true,
     setTsFallback: (ts) => setForceBiomeAmbienceTsFallback(ts),
@@ -534,7 +492,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'builders-gate',
-    wasmRelPath: 'builders-gate/wasm/builders-gate-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/modal-simd/modal-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setForceBuildersGateTsFallback(ts),
@@ -586,7 +544,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'cave-drip',
-    wasmRelPath: 'cave-drip/wasm/cave-drip-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setCaveDripWasmEnabled(!ts),
@@ -614,7 +572,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'chimes',
-    wasmRelPath: 'chimes/wasm/chime-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/modal-simd/modal-simd-kernel.wasm',
     residencyClass: 'per-voice',
     inCoreSuite: true,
     setTsFallback: (ts) => setChimeWasmDisabledForTest(ts),
@@ -635,7 +593,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'coral-lagoon',
-    wasmRelPath: 'coral-lagoon/wasm/coral-lagoon-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setCoralLagoonWasmEnabled(!ts),
@@ -680,7 +638,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'cylinder-resonance',
-    wasmRelPath: 'cylinder-resonance/wasm/cylinder-resonance-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setForceCylinderResonanceTsFallback(ts),
@@ -701,7 +659,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'desert-canyon',
-    wasmRelPath: 'desert-canyon/wasm/desert-canyon-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setForceDesertCanyonTsFallback(ts),
@@ -830,7 +788,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'habitat-acoustics',
-    wasmRelPath: 'habitat-acoustics/wasm/habitat-acoustics-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setHabitatAcousticsWasmDisabledForTest(ts),
@@ -854,7 +812,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'hydro-skimmer',
-    wasmRelPath: 'hydro-skimmer/wasm/hydro-skimmer-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setForceHydroSkimmerTsFallback(ts),
@@ -871,7 +829,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'maglev-transit',
-    wasmRelPath: 'maglev-transit/wasm/maglev-transit-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setMaglevTransitWasmFallbackForTest(ts),
@@ -898,7 +856,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'music',
-    wasmRelPath: 'music/wasm/music-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/modal-simd/modal-simd-kernel.wasm',
     residencyClass: 'per-voice',
     inCoreSuite: true,
     setTsFallback: (ts) => setMusicWasmDisabledForTest(ts),
@@ -925,7 +883,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'obsidian-steppe',
-    wasmRelPath: 'obsidian-steppe/wasm/obsidian-steppe-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setObsidianSteppeWasmEnabled(!ts),
@@ -951,7 +909,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'redwood-canopy',
-    wasmRelPath: 'redwood-canopy/wasm/redwood-canopy-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setRedwoodCanopyWasmEnabled(!ts),
@@ -978,25 +936,8 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
     },
   },
   {
-    id: 'rim-ascender',
-    wasmRelPath: 'rim-ascender/wasm/rim-ascender-kernel.wasm',
-    residencyClass: 'tree-shaken',
-    inCoreSuite: false,
-    setTsFallback: (ts) => setForceRimAscenderTsFallback(ts),
-    createRunner: () => {
-      const sample: Partial<RimAscenderSample> = {
-        speedMps: 220,
-        airDensity: 0.4,
-        railEngagement: 1,
-        seed: 101,
-      };
-      const synth = new RimAscenderSynth(SAMPLE_RATE, sample);
-      return { step: (l, r) => synth.processBlock(l, r) };
-    },
-  },
-  {
     id: 'salar-saltflats',
-    wasmRelPath: 'salar-saltflats/wasm/salar-saltflats-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'tree-shaken',
     inCoreSuite: false,
     setTsFallback: (ts) => setSalarSaltflatsWasmEnabled(!ts),
@@ -1017,7 +958,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'shelter-hearth',
-    wasmRelPath: 'shelter-hearth/wasm/shelter-hearth-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setShelterHearthWasmFallbackForTest(ts),
@@ -1044,7 +985,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'soaring-wind',
-    wasmRelPath: 'soaring-wind/wasm/soaring-wind-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: true,
     setTsFallback: (ts) => setSoaringWindWasmFallbackForTest(ts),
@@ -1063,48 +1004,8 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
     },
   },
   {
-    id: 'soundscape/voice',
-    wasmRelPath: 'soundscape/voice-wasm/soundscape-voice-kernel.wasm',
-    residencyClass: 'singleton',
-    inCoreSuite: true,
-    setTsFallback: (ts) => {
-      // Hold Ambience + CaveReverb in pure TS so we isolate soundscape-voice-kernel's own delta.
-      setForceSoundscapeVoiceTsFallback(ts);
-      setForceAmbienceTsFallback(true);
-      setCaveReverbWasmDisabledForTest(true);
-    },
-    createRunner: () => {
-      const params: SoundscapeParams = {
-        ...emptySoundscapeParams(),
-        shelter: 0.3,
-        waterProximity: 0.75,
-        waterFlow: 0.65,
-        airDensity: 1.0,
-        airThicknessM: 10_000,
-        rimProximity: 0.72,
-        rimPan: 0.35,
-        highAltitude: 0.45,
-        enclosure: 0.65,
-        caveDepth: 0.7,
-        dripActivity: 0.7,
-        foliageRustle: 0.8,
-        biomeChorus: 0.7,
-        waterfallProximity: 0.65,
-        craftAirspeed: 0.55,
-      };
-      const voice = new SoundscapeVoice(SAMPLE_RATE, 0x3003, params, 320, 34);
-      return {
-        step: (l, r) => voice.render(l, r, l.length, 320, 34, params),
-        cleanup: () => {
-          setForceAmbienceTsFallback(false);
-          setCaveReverbWasmDisabledForTest(false);
-        },
-      };
-    },
-  },
-  {
     id: 'soundscape/reverb',
-    wasmRelPath: 'soundscape/wasm/reverb-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/fdn-simd/fdn-simd-kernel.wasm',
     residencyClass: 'per-voice',
     inCoreSuite: true,
     setTsFallback: (ts) => setCaveReverbWasmDisabledForTest(ts),
@@ -1121,7 +1022,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'stings',
-    wasmRelPath: 'stings/wasm/sting-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/modal-simd/modal-simd-kernel.wasm',
     residencyClass: 'per-voice',
     inCoreSuite: true,
     setTsFallback: (ts) => setStingWasmDisabledForTest(ts),
@@ -1200,7 +1101,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'tidal-estuary',
-    wasmRelPath: 'tidal-estuary/wasm/tidal-estuary-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setTidalEstuaryWasmEnabled(!ts),
@@ -1311,7 +1212,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'volcanic-geothermal',
-    wasmRelPath: 'volcanic-geothermal/wasm/volcanic-geothermal-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: false,
     setTsFallback: (ts) => setForceVolcanicGeothermalTsFallback(ts),
@@ -1332,7 +1233,7 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
   },
   {
     id: 'water-acoustics',
-    wasmRelPath: 'water-acoustics/wasm/water-acoustics-kernel.wasm',
+    wasmRelPath: 'dsp-wasm/noise-svf-simd/noise-svf-simd-kernel.wasm',
     residencyClass: 'singleton',
     inCoreSuite: true,
     setTsFallback: (ts) => setForceWaterAcousticsTsFallback(ts),
@@ -1373,17 +1274,6 @@ const ALL_41_VOICES: readonly VoiceBenchEntry[] = [
           voice.render(l, r, l.length, params);
         },
       };
-    },
-  },
-  {
-    id: 'worklet/wind',
-    wasmRelPath: 'worklet/wasm/wind-kernel.wasm',
-    residencyClass: 'tree-shaken',
-    inCoreSuite: false,
-    setTsFallback: (ts) => setWindWorkletWasmDisabledForTest(ts),
-    createRunner: () => {
-      const voice = new WindVoice(SAMPLE_RATE, 0.78, 0x9e37_79b9);
-      return { step: (l, r) => voice.render(l, r, l.length, 0.82) };
     },
   },
 ];
@@ -1429,14 +1319,14 @@ function classifyVoiceVerdict(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Test 1: Complete 41-Voice Pure-JS/TS vs. WASM Lifecycle & Residency Sweep
+// Test 1: Complete 38-Voice Pure-JS/TS vs. WASM Lifecycle & Residency Sweep
 // ---------------------------------------------------------------------------
 
-test('41-voice complete AudioWorklet DSP, cold-compile, residency & amortization sweep', async () => {
+test('38-voice complete AudioWorklet DSP, cold-compile, residency & amortization sweep', async () => {
   // 1. Verify 100% coverage against every checked-in `.wasm` file under `packages/audio/src/`.
   const discovered = discoverAllWasmFiles(SRC_DIR);
-  const registered = ALL_41_VOICES.map((v) => v.wasmRelPath).sort();
-  expect(discovered).toHaveLength(41);
+  const registered = [...new Set(ALL_38_VOICES.map((v) => v.wasmRelPath))].sort();
+  expect(discovered).toHaveLength(16);
   expect(registered).toEqual(discovered);
 
   // Warm V8 WASM compiler engine once with a minimal 8-byte empty module (Design 70 §4).
@@ -1451,7 +1341,7 @@ test('41-voice complete AudioWorklet DSP, cold-compile, residency & amortization
 
   const rows: VoiceDecisionRow[] = [];
 
-  for (const entry of ALL_41_VOICES) {
+  for (const entry of ALL_38_VOICES) {
     const meta = await inspectAndTimeWasmKernel(entry.wasmRelPath);
     expect(meta.rawBytes, `${entry.id} exceeds 4096 B sync cap`).toBeLessThanOrEqual(
       MAX_SYNC_WASM_BYTES,
@@ -1586,9 +1476,9 @@ test('41-voice complete AudioWorklet DSP, cold-compile, residency & amortization
     }
   }
 
-  // Emit complete 41-voice pure-JS/TS vs. WASM decision table.
+  // Emit complete 38-voice pure-JS/TS vs. WASM decision table.
   console.log(
-    '\n=== @arcward/audio 41-Voice Pure-JS/TS vs. WASM Decision Table (128f @ 48 kHz = 2666.7 us) ===',
+    '\n=== @arcward/audio 38-Voice Pure-JS/TS vs. WASM Decision Table (128f @ 48 kHz = 2666.7 us) ===',
   );
   console.log(
     '| # | Voice | Pure TS (us) | TS % | WASM (us) | WASM % | Speedup | Cold (ms) | Pages (init/max) | N_amort (q / s) | Residency | <20us TS | Verdict |',
@@ -1616,22 +1506,25 @@ test('41-voice complete AudioWorklet DSP, cold-compile, residency & amortization
   const eagerCount = rows.filter((r) => r.meta.eagerTopLevelDecode).length;
 
   console.log(
-    `\nSummary (41 voices): pureTS_sum=${totalTsUs.toFixed(1)} us (${((totalTsUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}% of 1 quantum), wasm_sum=${totalWasmUs.toFixed(1)} us (${((totalWasmUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}%), cold_sum=${totalColdMs.toFixed(2)} ms, pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unboundedCount}, pureTS<20us=${under20Count}, eagerDecode=${eagerCount}`,
+    `\nSummary (38 voices): pureTS_sum=${totalTsUs.toFixed(1)} us (${((totalTsUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}% of 1 quantum), wasm_sum=${totalWasmUs.toFixed(1)} us (${((totalWasmUs / QUANTUM_BUDGET_US) * 100).toFixed(1)}%), cold_sum=${totalColdMs.toFixed(2)} ms, pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unboundedCount}, pureTS<20us=${under20Count}, eagerDecode=${eagerCount}`,
   );
   console.log(
     `Verdicts: WAT_KEEP=${keepCount}, WAT_CONSOLIDATE_SHARED_MODULE=${consolidateCount}, JS_WINS_REVERT=${revertCount}\n`,
   );
 
-  expect(rows).toHaveLength(41);
+  expect(rows).toHaveLength(38);
+  expect(unboundedCount, 'all checked-in audio .wasm kernels must declare bounded maxPages').toBe(
+    0,
+  );
   expect(Number.isFinite(checksumSink)).toBe(true);
 });
 
 // ---------------------------------------------------------------------------
-// Test 2: Vitest `bench.compare` Sweep Across the 27 Remaining Biome/Feature Voices
-// (Combined with the 14 voices in `dsp-core.bench.ts` = 41 / 41 voices)
+// Test 2: Vitest `bench.compare` Sweep Across the 25 Remaining Biome/Feature Voices
+// (Combined with the 13 voices in `dsp-core.bench.ts` = 38 / 38 voices)
 // ---------------------------------------------------------------------------
 
-const BIOME_AND_FEATURE_VOICES = ALL_41_VOICES.filter((v) => !v.inCoreSuite);
+const BIOME_AND_FEATURE_VOICES = ALL_38_VOICES.filter((v) => !v.inCoreSuite);
 
 for (const entry of BIOME_AND_FEATURE_VOICES) {
   test(`biome-voice [128f @ 48kHz]: ${entry.id} (${entry.residencyClass})`, async ({ bench }) => {

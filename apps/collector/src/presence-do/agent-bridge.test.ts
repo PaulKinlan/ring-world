@@ -1,6 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { emitAgentPresencePose } from '../mcp/presence-hook.ts';
+import { queryChunkEdits } from '../shared-edits/store.ts';
+import { chunkAndRegionForPos } from '../shared-edits/validate.ts';
+import { INTERNAL_AGENT_EDIT_PATH } from '../sidekick-do/shared/public.ts';
 import {
   HEADLESS_AGENT_MIN_INTERVAL_MS,
   HEADLESS_AGENT_TTL_MS,
@@ -914,5 +921,192 @@ describe('Server-minted agent owner validation in trusted agent bridge (#5570)',
       type: 'peer_left',
       entityId: updated.entityId,
     });
+  });
+
+  it('handles POST /internal/agent-edit, persists to D1 shared_edit_ops, enforces protected/private guards, and honors hideAgents WS broadcasts (#5808)', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const sql = readFileSync(
+      join(here, '..', '..', 'migrations', '2026-12-09-shared-edits.sql'),
+      'utf8',
+    );
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(sql);
+    const wrap = (query: string, params: unknown[]): D1PreparedStatement =>
+      ({
+        bind: (...next: unknown[]) => wrap(query, next),
+        first: async <T = unknown>() =>
+          (sqlite.prepare(query).get(...(params as never[])) as T | undefined) ?? null,
+        all: async <T = unknown>() => {
+          const results = sqlite.prepare(query).all(...(params as never[])) as T[];
+          return {
+            results,
+            success: true,
+            meta: {
+              changed_db: false,
+              changes: 0,
+              duration: 0,
+              last_row_id: 0,
+              rows_read: results.length,
+              rows_written: 0,
+              size_after: 0,
+            },
+          };
+        },
+        run: async () => {
+          const info = sqlite.prepare(query).run(...(params as never[]));
+          return {
+            results: [],
+            success: true,
+            meta: {
+              changed_db: Number(info.changes) > 0,
+              changes: Number(info.changes),
+              duration: 0,
+              last_row_id: Number(info.lastInsertRowid),
+              rows_read: 0,
+              rows_written: Number(info.changes),
+              size_after: 0,
+            },
+          };
+        },
+      }) as unknown as D1PreparedStatement;
+    const db = { prepare: (q: string) => wrap(q, []) } as unknown as D1Database;
+
+    try {
+      const noDbShard = new RegionShardDO(createFakeDoState(), { now: () => 5_000 });
+      const getMethod = await noDbShard.fetch(
+        new Request(`https://region-shard.internal${INTERNAL_AGENT_EDIT_PATH}`, { method: 'GET' }),
+      );
+      expect(getMethod.status).toBe(405);
+      const noDbPost = await noDbShard.fetch(
+        new Request(`https://region-shard.internal${INTERNAL_AGENT_EDIT_PATH}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+        }),
+      );
+      expect(noDbPost.status).toBe(503);
+
+      const state = createFakeDoState();
+      const shard = new RegionShardDO(state, {
+        env: {
+          OBS_DB: db,
+          ISOLATION_MODE: 'enforce',
+          ENV: 'dev',
+          ASSETS: { fetch: async () => new Response('ok') },
+        },
+        now: () => 10_000,
+      });
+      const visibleViewer = new FakeWebSocket();
+      const hiddenViewer = new FakeWebSocket();
+      shard.attachSocket(visibleViewer, {
+        authorId: 'guest:visible',
+        actorKind: 'human',
+        hideAgents: false,
+        readOnly: false,
+      });
+      shard.attachSocket(hiddenViewer, {
+        authorId: 'guest:hidden',
+        actorKind: 'human',
+        hideAgents: true,
+        readOnly: false,
+      });
+
+      const pos = { ts0: 2, s: 25, u: 120, h: 14.5 };
+      const { chunk, rs, ru } = chunkAndRegionForPos(pos, 262_144);
+      const opBody = {
+        worldScope: 'shared',
+        ringKey: 'amber-hollow',
+        circumferenceM: 262_144,
+        ownerId: 'p_0123456789abcdef0123456789abcdef',
+        leaseVersion: 1,
+        kind: 'dig',
+        action: 'flatten',
+        entityId: 'sidekick-1-1',
+        clientOpId: 'sk-flatten-1',
+        authorId: VALID_SERVER_MINTED,
+        authorKind: 'agent',
+        simTimeS: 2,
+        rs,
+        ru,
+        chunkX: chunk.chunkX,
+        chunkY: chunk.chunkY,
+        chunkZ: chunk.chunkZ,
+        payload: { pos, radiusM: 1.5, strength: 0.75, targetHM: 14.5 },
+        sidekickMeta: {
+          originalBrushKind: 'flatten',
+          targetHM: 14.5,
+          taskId: 't-1',
+          commandId: 'c-1',
+          opSeq: 1,
+        },
+      };
+
+      const privRes = await shard.fetch(
+        new Request(`https://region-shard.internal${INTERNAL_AGENT_EDIT_PATH}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...opBody, worldScope: 'private' }),
+        }),
+      );
+      expect(privRes.status).toBe(403);
+
+      const okRes = await shard.fetch(
+        new Request(`https://region-shard.internal${INTERNAL_AGENT_EDIT_PATH}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(opBody),
+        }),
+      );
+      expect(okRes.status).toBe(201);
+      const okJson = (await okRes.json()) as {
+        ok: boolean;
+        seq: number;
+        broadcastedTo: number;
+      };
+      expect(okJson.ok).toBe(true);
+      expect(okJson.broadcastedTo).toBe(1);
+
+      const visibleEdits = visibleViewer.sentText
+        .map(
+          (s) =>
+            JSON.parse(s) as {
+              type: string;
+              seq?: number;
+              sidekickMeta?: { targetHM?: number };
+            },
+        )
+        .filter((m) => m.type === 'shared_edit_accepted');
+      const hiddenEdits = hiddenViewer.sentText
+        .map((s) => JSON.parse(s) as { type: string })
+        .filter((m) => m.type === 'shared_edit_accepted');
+      expect(visibleEdits).toHaveLength(1);
+      expect(hiddenEdits).toHaveLength(0);
+      expect(visibleEdits[0]?.seq).toBe(okJson.seq);
+      expect(visibleEdits[0]?.sidekickMeta?.targetHM).toBe(14.5);
+
+      // Idempotent duplicate retry returns 200 without duplicating D1 row or WebSocket broadcast
+      const dupRes = await shard.fetch(
+        new Request(`https://region-shard.internal${INTERNAL_AGENT_EDIT_PATH}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(opBody),
+        }),
+      );
+      expect(dupRes.status).toBe(200);
+      const dupJson = (await dupRes.json()) as { duplicate: boolean; broadcastedTo: number };
+      expect(dupJson.duplicate).toBe(true);
+      expect(dupJson.broadcastedTo).toBe(0);
+      expect(
+        visibleViewer.sentText.filter(
+          (s) => (JSON.parse(s) as { type: string }).type === 'shared_edit_accepted',
+        ),
+      ).toHaveLength(1);
+
+      const stored = await queryChunkEdits(db, 'amber-hollow', chunk);
+      expect(stored.ops).toHaveLength(1);
+      expect(stored.ops[0]?.authorId).toBe(VALID_SERVER_MINTED);
+    } finally {
+      sqlite.close();
+    }
   });
 });

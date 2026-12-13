@@ -14,7 +14,7 @@
   ;;   1792 .. 2047: tick outputs (f64[224..255])
   ;;   2048 .. 2431: 16 trajectory preview Vec3 x 24 B (3 x f64)
   ;;   2560 .. 2687: standalone scratch IO (f64[320..335])
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
   (global $TWO_PI f64 (f64.const 6.283185307179586))
 
   (func $store3 (param $ptr i32) (param $x f64) (param $y f64) (param $z f64)

@@ -22,6 +22,7 @@ import type {
   SidekickAddress,
   SidekickEvent,
   SidekickRef,
+  SidekickRenderUpdate,
   SidekickSnapshot,
   SidekickState,
   SidekickTask,
@@ -120,6 +121,8 @@ export type MainToRender =
   | M<'captureFrame', FrameCaptureRequest>
   /** Sidekick plan image (39 §4); renderer bounds the long edge to 256–512 px. */
   | M<'captureForSidekick', { id: number; maxDim: number; hideAuthoredBy: 'others' | 'none' }>
+  /** Bounded render-only drone pose, mode, work indicator, and clear signal (`?flags=sidekick`, #5765). */
+  | M<'setSidekickState', SidekickRenderUpdate>
   /** Forward bounded craft telemetry to the render worker behind `?flags=craft` (#331). */
   | M<'setCraftState', CraftTelemetry>
   /**
@@ -403,6 +406,7 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   captureFrame: true,
   capturedFrame: true,
   captureForSidekick: true,
+  setSidekickState: true,
   sidekickCapture: true,
   snapshot: true,
   ready: true,

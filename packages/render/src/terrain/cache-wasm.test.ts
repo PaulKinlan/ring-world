@@ -308,6 +308,16 @@ describe('terrain cache WAT/WASM baker (#1910)', () => {
     ).not.toThrow();
   });
 
+  it('bounds linear memory statically at 5 pages and rejects growth (#5830)', () => {
+    const bytes = getTerrainCacheWasmBytes();
+    expect(bytes).not.toBeNull();
+    const mod = new WebAssembly.Module(bytes as BufferSource);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(5 * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+  });
+
   it('meets Rule-9 10x measureBudget ceiling for coastal and mixed-dry tile bakes', async () => {
     const linearPalette = new Float32Array(MAX_TERRAIN_MATERIALS * 4);
     const paletteBytes = new Uint8Array(MAX_TERRAIN_MATERIALS * 4);

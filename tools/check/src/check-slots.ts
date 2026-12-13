@@ -16,30 +16,38 @@ import {
 } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  type ActiveSlotHolder,
+  type CheckSlotWaitProgress,
+  DEFAULT_CHECK_PROGRESS_INTERVAL_MS,
+  DEFAULT_CHECK_SLOT_WAIT_TIMEOUT_MS,
+  formatActiveSlotHolders,
+  isLowMemoryHost,
+  resolveCheckWaitTimeoutMs,
+} from './check-budget.ts';
 
 /** Environment variable overriding the number of concurrent Phase 2a check slots (`0`/`off` disables). */
 export const CHECK_SLOTS_ENV = 'ARCWARD_CHECK_SLOTS';
 
-/** Environment variable overriding Turbo DAG `--concurrency=<N>` in Phase 2a. */
+/** Environment variable overriding DAG `--concurrency=<N>` in Phase 2a. */
 export const CHECK_CONCURRENCY_ENV = 'ARCWARD_CHECK_CONCURRENCY';
 
 /** Environment variable overriding the directory storing Phase 2a check slot lock files. */
 export const CHECK_SLOT_DIR_ENV = 'ARCWARD_CHECK_SLOT_DIR';
 
-/** Default concurrent Phase 2a check runs locally across worktrees. */
+/** Default concurrent Phase 2a check runs locally across worktrees (> 10 GiB RAM). */
 export const DEFAULT_CHECK_SLOTS = 2;
 
 /** Default concurrent Phase 2a check runs on CI runners. */
 export const CI_CHECK_SLOTS = 1;
 
-/** Hard upper bound on slot pool size and Turbo concurrency overrides. */
+/** Hard upper bound on slot pool size and DAG concurrency overrides. */
 export const MAX_CHECK_SLOTS = 64;
 
-/** Default lease duration before a check slot lock is considered abandoned (15 min). */
-export const DEFAULT_CHECK_SLOT_MAX_LEASE_MS = 15 * 60_000;
+/** Default lease duration before a live-PID check slot lock is considered abandoned (30 min, #5733). */
+export const DEFAULT_CHECK_SLOT_MAX_LEASE_MS = 30 * 60_000;
 
-/** Default maximum wait time to acquire a Phase 2a slot (10 min). */
-export const DEFAULT_CHECK_SLOT_WAIT_TIMEOUT_MS = 10 * 60_000;
+export { DEFAULT_CHECK_SLOT_WAIT_TIMEOUT_MS };
 
 const MAX_SLOT_PREFIX_CHARS = 64;
 const MAX_LOCK_PAYLOAD_CHARS = 4096;
@@ -72,6 +80,10 @@ export interface AcquireCheckSlotOptions {
   shouldAbort?: () => boolean;
   /** Release idle resources once, before the first polling delay. */
   onWait?: () => Promise<void>;
+  /** Periodic queue diagnostic callback while blocked waiting for a free slot (#5733). */
+  onProgress?: (info: CheckSlotWaitProgress) => void;
+  /** Cadence for `onProgress` notifications in milliseconds (default: 30000). */
+  progressIntervalMs?: number;
   /** Override PID liveness probe (for deterministic unit tests). */
   isPidAlive?: (pid: number) => boolean;
   /** Override clock (for deterministic unit tests). */
@@ -80,11 +92,18 @@ export interface AcquireCheckSlotOptions {
   env?: Record<string, string | undefined>;
 }
 
+export interface ResolveCheckSlotsOptions {
+  /** Override host RAM in bytes (for deterministic unit tests). */
+  totalMemBytes?: number;
+}
+
 export interface ResolveCheckConcurrencyOptions {
   /** Active Phase 2a slot count (`resolveCheckSlots()` by default). */
   slots?: number;
   /** Available logical CPU count (`availableParallelism()` by default). */
   cores?: number;
+  /** Override host RAM in bytes (for deterministic unit tests). */
+  totalMemBytes?: number;
   /** Override environment map (for deterministic unit tests). */
   env?: Record<string, string | undefined>;
 }
@@ -150,10 +169,15 @@ export function defaultCheckSlotDir(env: Record<string, string | undefined> = pr
 /**
  * Resolves the Phase 2a check slot count from `ARCWARD_CHECK_SLOTS`:
  * `'0'`/`'off'`/`'false'`/`'none'` disables locking (`0`), positive integers clamp to `[1, 64]`,
- * and unset/invalid values default to `1` on CI or `2` locally.
+ * and unset/invalid values default to `1` on CI or low-memory (`<= 10 GiB`) hosts (#5752),
+ * or `2` locally on `> 10 GiB` hosts.
  */
-export function resolveCheckSlots(env: Record<string, string | undefined> = process.env): number {
-  const fallback = isCiEnv(env) ? CI_CHECK_SLOTS : DEFAULT_CHECK_SLOTS;
+export function resolveCheckSlots(
+  env: Record<string, string | undefined> = process.env,
+  options: ResolveCheckSlotsOptions = {},
+): number {
+  const fallback =
+    isCiEnv(env) || isLowMemoryHost(options.totalMemBytes) ? CI_CHECK_SLOTS : DEFAULT_CHECK_SLOTS;
   const raw = ownEnvString(env, CHECK_SLOTS_ENV);
   if (!raw) return fallback;
   const lower = raw.toLowerCase();
@@ -167,9 +191,10 @@ export function resolveCheckSlots(env: Record<string, string | undefined> = proc
 }
 
 /**
- * Resolves Turbo DAG `--concurrency` for Phase 2a: honors `ARCWARD_CHECK_CONCURRENCY` (`>= 1`),
- * defaults to `2` when multi-slot (`slots >= 2`) so concurrent worktrees stay bounded within host
- * cores, and falls back to `min(4, max(2, floor(cores / 4)))` in single-slot or unlocked runs.
+ * Resolves DAG `--concurrency` for Phase 2a: honors `ARCWARD_CHECK_CONCURRENCY` (`>= 1`),
+ * caps to `1` on low-memory (`<= 10 GiB`) hosts so `tsc` and Vitest do not overlap and thrash
+ * swap (#5752), defaults to `2` in multi-slot mode, and falls back to
+ * `min(4, max(2, floor(cores / 4)))` in single-slot or unlocked runs on `> 10 GiB` hosts.
  */
 export function resolveCheckConcurrency(options: ResolveCheckConcurrencyOptions = {}): number {
   const env = options.env ?? process.env;
@@ -180,10 +205,11 @@ export function resolveCheckConcurrency(options: ResolveCheckConcurrencyOptions 
       return Math.min(MAX_CHECK_SLOTS, parsed);
     }
   }
+  if (isLowMemoryHost(options.totalMemBytes)) return 1;
   const slots =
     typeof options.slots === 'number' && Number.isFinite(options.slots)
       ? Math.max(0, Math.floor(options.slots))
-      : resolveCheckSlots(env);
+      : resolveCheckSlots(env, { totalMemBytes: options.totalMemBytes });
   if (slots >= 2) return 2;
   const cores =
     typeof options.cores === 'number' && Number.isFinite(options.cores) && options.cores >= 1
@@ -421,6 +447,39 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
+function inspectActiveSlots(
+  dir: string,
+  prefix: string,
+  slots: number,
+  now: () => number,
+  pidAlive: (pid: number) => boolean,
+): ActiveSlotHolder[] {
+  const currentTime = now();
+  const holders: ActiveSlotHolder[] = [];
+  for (let slot = 0; slot < slots; slot++) {
+    const lockPath = join(dir, `${prefix}-${slot}.lock`);
+    try {
+      const payload = parseLockPayload(readFileSync(lockPath, 'utf8'));
+      if (!payload) continue;
+      let alive = true;
+      try {
+        alive = Boolean(pidAlive(payload.pid));
+      } catch {
+        alive = true;
+      }
+      holders.push({
+        slot,
+        pid: payload.pid,
+        elapsedMs: Math.max(0, currentTime - payload.acquiredAt),
+        alive,
+      });
+    } catch {
+      // Slot may have just been released between polls.
+    }
+  }
+  return holders;
+}
+
 /**
  * Acquires one of `slots` cross-worktree Phase 2a locks (`null` when slot locking is disabled).
  * Waits with jittered polling until a slot opens or a dead/expired holder's lock is reclaimed.
@@ -452,22 +511,31 @@ export async function acquireCheckSlot(
     Number.isFinite(opts.waitTimeoutMs) &&
     opts.waitTimeoutMs >= 0
       ? opts.waitTimeoutMs
-      : DEFAULT_CHECK_SLOT_WAIT_TIMEOUT_MS;
+      : resolveCheckWaitTimeoutMs(env);
   const pollIntervalMs =
     typeof opts.pollIntervalMs === 'number' &&
     Number.isFinite(opts.pollIntervalMs) &&
     opts.pollIntervalMs >= 0
       ? Math.min(opts.pollIntervalMs, MAX_TIMEOUT_MS)
       : DEFAULT_POLL_INTERVAL_MS;
+  const progressIntervalMs =
+    typeof opts.progressIntervalMs === 'number' &&
+    Number.isFinite(opts.progressIntervalMs) &&
+    opts.progressIntervalMs > 0
+      ? opts.progressIntervalMs
+      : DEFAULT_CHECK_PROGRESS_INTERVAL_MS;
   const pidAlive = typeof opts.isPidAlive === 'function' ? opts.isPidAlive : isPidAlive;
   const rawNow = typeof opts.now === 'function' ? opts.now : Date.now;
   const now = () => safeNow(rawNow);
   const shouldAbort = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : undefined;
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : undefined;
 
   mkdirSync(dir, { recursive: true });
 
   const startOffset = process.pid % slots;
-  const deadline = now() + waitTimeoutMs;
+  const startedAt = now();
+  const deadline = startedAt + waitTimeoutMs;
+  let lastProgressAt: number | undefined;
   let onWait = opts.onWait;
 
   while (true) {
@@ -479,10 +547,29 @@ export async function acquireCheckSlot(
       const lease = tryAcquireSlotIndex(dir, prefix, slot, maxLeaseMs, now, pidAlive);
       if (lease) return lease;
     }
-    if (now() >= deadline) {
+    const current = now();
+    if (current >= deadline) {
+      const active = formatActiveSlotHolders(inspectActiveSlots(dir, prefix, slots, now, pidAlive));
       throw new Error(
-        `Timed out after ${waitTimeoutMs}ms waiting for a Phase 2a check slot (${prefix}, slots=${slots}, dir=${dir})`,
+        `Timed out after ${waitTimeoutMs}ms waiting for a Phase 2a check slot (${prefix}, slots=${slots}, dir=${dir}, active: ${active})`,
       );
+    }
+    if (
+      onProgress &&
+      (lastProgressAt === undefined || current - lastProgressAt >= progressIntervalMs)
+    ) {
+      lastProgressAt = current;
+      try {
+        onProgress({
+          prefix,
+          slots,
+          waitedMs: Math.max(0, current - startedAt),
+          remainingMs: Math.max(0, deadline - current),
+          holders: inspectActiveSlots(dir, prefix, slots, now, pidAlive),
+        });
+      } catch {
+        // Never allow diagnostic logging failures to abort slot acquisition.
+      }
     }
     if (onWait) {
       await onWait();

@@ -4,9 +4,14 @@ export {
   type CameraFovSimMessage,
   CRAFT_TELEMETRY_EVERY,
   isCameraFovSimMessage,
+  isSidekickPlaceSimMessage,
+  isSidekickSessionSimMessage,
+  type SidekickPlaceSimMessage,
+  type SidekickSessionSimMessage,
   type SimWorkerHandle,
   type SimWorkerOptions,
   startSimWorker,
+  type TrustedSidekickSession,
   VIEW_MESSAGE_EVERY,
 } from '../worker.ts';
 export {
@@ -23,8 +28,6 @@ export { startPath, stepPath } from './path.ts';
 export {
   type LookConsumed,
   stepWorld,
-  TICK_HZ,
-  TICK_S,
 } from './sim.ts';
 export { discoverSystems, orderSystems } from './systems.ts';
 export {
@@ -38,6 +41,7 @@ export {
   type SystemMeta,
   sortSystems,
 } from './systems-lazy.ts';
+export { TICK_HZ, TICK_S } from './tick-hz.ts';
 export type {
   Clock,
   FlyState,

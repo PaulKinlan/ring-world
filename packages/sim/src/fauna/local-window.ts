@@ -326,24 +326,25 @@ export function materializeAndCullWindow(
   waterLevelM: number,
   ring: RingSpec,
   playerPos: Readonly<RingPos>,
+  cachedTotalTs0?: number,
+  cachedOptBPairs?: number,
 ): void {
-  const totalTs0 = tilesAround(0, ring.circumferenceM);
+  const totalTs0 =
+    cachedTotalTs0 !== undefined && cachedTotalTs0 > 0
+      ? cachedTotalTs0
+      : tilesAround(0, ring.circumferenceM);
   const halfTiles = totalTs0 * 0.5;
   const pTs0 = playerPos.ts0;
   const pS = playerPos.s;
   const pU = playerPos.u;
 
   let i = 0;
+  const bufTs0 = buf.ts0;
+  const bufS = buf.s;
+  const bufU = buf.u;
   while (i < buf.count) {
-    const ds = fastDeltaPosS(
-      pTs0,
-      pS,
-      buf.ts0[i] as number,
-      buf.s[i] as number,
-      halfTiles,
-      totalTs0,
-    );
-    const du = (buf.u[i] as number) - pU;
+    const ds = fastDeltaPosS(pTs0, pS, bufTs0[i] as number, bufS[i] as number, halfTiles, totalTs0);
+    const du = (bufU[i] as number) - pU;
     if (ds * ds + du * du <= DESPAWN_RADIUS_SQ) {
       i++;
       continue;
@@ -352,28 +353,34 @@ export function materializeAndCullWindow(
     swapWithLastCreature(buf, groundCache, i, last);
   }
 
-  const optBActive = resolveFaunaOptionBBandPairs(ring) > 0;
-  for (let hIdx = 0; hIdx < herds.count; hIdx++) {
+  const optBActive =
+    (cachedOptBPairs !== undefined ? cachedOptBPairs : resolveFaunaOptionBBandPairs(ring)) > 0;
+  const hCount = herds.count;
+  const hAnchorTs0 = herds.anchorTs0;
+  const hAnchorS = herds.anchorS;
+  const hAnchorU = herds.anchorU;
+  const hMat = herds.materialized;
+  for (let hIdx = 0; hIdx < hCount; hIdx++) {
     const ds = fastDeltaPosS(
       pTs0,
       pS,
-      herds.anchorTs0[hIdx] as number,
-      herds.anchorS[hIdx] as number,
+      hAnchorTs0[hIdx] as number,
+      hAnchorS[hIdx] as number,
       halfTiles,
       totalTs0,
     );
-    const du = (herds.anchorU[hIdx] as number) - pU;
+    const du = (hAnchorU[hIdx] as number) - pU;
     const distSq = ds * ds + du * du;
 
-    if (herds.materialized[hIdx]) {
+    if (hMat[hIdx]) {
       if (distSq > DESPAWN_RADIUS_SQ) {
-        herds.materialized[hIdx] = 0;
+        hMat[hIdx] = 0;
       }
       continue;
     }
     if (buf.count >= buf.capacity || distSq > ACTIVE_RADIUS_SQ) continue;
 
-    herds.materialized[hIdx] = 1;
+    hMat[hIdx] = 1;
     const spId = herds.speciesId[hIdx] as number;
     const sp = catalog.species[spId] as FaunaSpecies | undefined;
     if (!sp) continue;

@@ -38,7 +38,7 @@
 ;;     17408..33791: outR (4096 * f32)
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (func $flush (param $v f64) (result f64)
     (select
@@ -211,6 +211,10 @@
     (local $s4 i32)
     (local $s8 i32)
     (local $off i32)
+    (local $v4 v128)
+    (local $cLo v128)
+    (local $cHi v128)
+    (local $eps4 v128)
 
     (if (i32.or (i32.le_s (local.get $count) (i32.const 0)) (i32.gt_s (local.get $count) (i32.const 4096)))
       (then (return (i32.const 0)))
@@ -363,15 +367,52 @@
       )
 
       (local.set $off (i32.shl (local.get $i) (i32.const 2)))
-      (local.set $outL (call $clipFlush (local.get $lSum)))
-      (f32.store offset=1024 (local.get $off) (f32.demote_f64 (local.get $outL)))
-      (if (local.get $mono)
-        (then (f32.store offset=17408 (local.get $off) (f32.demote_f64 (local.get $outL))))
-        (else (f32.store offset=17408 (local.get $off) (f32.demote_f64 (call $clipFlush (local.get $rSum)))))
+      (f32.store offset=1024 (local.get $off) (f32.demote_f64 (local.get $lSum)))
+      (f32.store offset=17408 (local.get $off)
+        (f32.demote_f64 (select (local.get $lSum) (local.get $rSum) (local.get $mono)))
       )
 
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $frame_loop (i32.lt_s (local.get $i) (local.get $count)))
+    )
+
+    ;; Fixed-Width v128 SIMD f32x4 clip [-0.98, 0.98] + denormal flush across 4-frame lanes.
+    (local.set $cLo (f32x4.splat (f32.const -0.98)))
+    (local.set $cHi (f32x4.splat (f32.const 0.98)))
+    (local.set $eps4 (f32x4.splat (f32.const 1e-20)))
+    (local.set $i (i32.const 0))
+    (block $simd_done
+      (loop $simd_loop
+        (br_if $simd_done (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $v4 (f32x4.min (local.get $cHi) (f32x4.max (local.get $cLo) (v128.load offset=1024 (local.get $off)))))
+        (local.set $v4 (v128.and (local.get $v4) (f32x4.gt (f32x4.abs (local.get $v4)) (local.get $eps4))))
+        (v128.store offset=1024 (local.get $off) (local.get $v4))
+        (if (local.get $mono)
+          (then (v128.store offset=17408 (local.get $off) (local.get $v4)))
+          (else
+            (local.set $v4 (f32x4.min (local.get $cHi) (f32x4.max (local.get $cLo) (v128.load offset=17408 (local.get $off)))))
+            (local.set $v4 (v128.and (local.get $v4) (f32x4.gt (f32x4.abs (local.get $v4)) (local.get $eps4))))
+            (v128.store offset=17408 (local.get $off) (local.get $v4))
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simd_loop)
+      )
+    )
+    (block $tail_done
+      (loop $tail_loop
+        (br_if $tail_done (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $outL (call $clipFlush (f64.promote_f32 (f32.load offset=1024 (local.get $off)))))
+        (f32.store offset=1024 (local.get $off) (f32.demote_f64 (local.get $outL)))
+        (if (local.get $mono)
+          (then (f32.store offset=17408 (local.get $off) (f32.demote_f64 (local.get $outL))))
+          (else (f32.store offset=17408 (local.get $off) (f32.demote_f64 (call $clipFlush (f64.promote_f32 (f32.load offset=17408 (local.get $off)))))))
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $tail_loop)
+      )
     )
 
     ;; Persist updated hearth phases & flush SVF state pairs at block end.

@@ -1,6 +1,6 @@
 // Provisional craft tuning constants and safety envelopes (docs/tasks/sim-flycycle-and-boost.md,
 // Refs #331). Pending final feel sign-off once interactive web/HUD controls land.
-import { EYE_HEIGHT_M } from '../player/capsule.ts';
+import { EYE_HEIGHT_M } from '../player/geom.ts';
 import type { CraftTier, CraftTierParams } from './types.ts';
 
 /** Minimum radial distance kept from the ring spin axis (`r_eff = R - h`), metres. */

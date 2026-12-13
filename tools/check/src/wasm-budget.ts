@@ -47,13 +47,6 @@ export const RELAXED_SIMD_OPCODE_NAMES: Readonly<Record<number, string>> = Objec
  */
 export const LEGACY_ALLOWED_WASM_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'packages/detmath/wasm/detmath-trig.wasm': ['rem.mem', 'rem.rempio2'],
-  'packages/noise/wasm/noise-tile.wasm': [
-    'base.mem',
-    'base.hash_lane',
-    'base.to_i32_slow',
-    'base.wrap',
-    'base.setup_octaves',
-  ],
   'packages/worldgen/src/climate/wasm/climate-kernel.wasm': ['env.dexp'],
   'packages/worldgen/src/fauna/wasm/fauna-place-kernel.wasm': ['env.dsin'],
   'packages/worldgen/src/features/wasm/features-grid-kernel.wasm': ['env.dsin'],
@@ -71,11 +64,11 @@ export interface ParsedWasmSummary {
   readonly imports: readonly string[];
 }
 
-function toPosix(p: string): string {
+export function toPosix(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
-function listWasmFiles(dir: string): string[] {
+export function listWasmFiles(dir: string, ext = '.wasm'): string[] {
   const out: string[] = [];
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -83,13 +76,13 @@ function listWasmFiles(dir: string): string[] {
       continue;
     }
     const p = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listWasmFiles(p));
-    else if (entry.name.endsWith('.wasm')) out.push(p);
+    if (entry.isDirectory()) out.push(...listWasmFiles(p, ext));
+    else if (entry.name.endsWith(ext)) out.push(p);
   }
   return out.sort();
 }
 
-function readVarUint(
+export function readVarUint(
   bytes: Uint8Array,
   start: number,
   limit = bytes.length,
@@ -112,7 +105,7 @@ function readVarUint(
   return null;
 }
 
-function readName(
+export function readName(
   bytes: Uint8Array,
   start: number,
   limit: number,
@@ -180,7 +173,7 @@ function parseImportSection(bytes: Uint8Array, start: number, end: number): stri
   return pos === end ? imports : null;
 }
 
-function walkWasmSections(
+export function walkWasmSections(
   bytes: Uint8Array,
   onSection: (sectionId: number, start: number, end: number) => string | null,
 ): string | null {
@@ -452,7 +445,7 @@ export function scanWasmSimdOpcodes(bytes: Uint8Array): WasmSimdScanResult | str
   return { hasFixedWidthSimd, relaxedSimdOpcodes, relaxedSimdMnemonics };
 }
 
-function stripWatCommentsAndStrings(src: string): string {
+export function stripWatCommentsAndStrings(src: string): string {
   const out: string[] = [];
   let i = 0;
   let depth = 0;

@@ -1,0 +1,492 @@
+// Compiles verified Apple Metal 3 GPU runs, coverage inventory, pure JS/TS vs WASM scorecard,
+// WASM fleet residency, and cold-boot timeline into `PublicBenchmarksSnapshot` (`v: 1`).
+
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { formatAdapter } from '../compare.ts';
+import { REPO_ROOT } from '../discover.ts';
+import { SCOREBOARD_FRAME_BUDGET_MS, SCOREBOARD_PASS_BUDGETS_MS } from '../scoreboard.ts';
+import type { AdapterInfo, HistSummary } from '../types.ts';
+import { buildSubsystemScorecard, discoverBenchmarkCoverage } from './inventory.ts';
+import { loadMeasuredSubsystems } from './logic-ledger.ts';
+import {
+  type ColdBootTimelinePoint,
+  type GpuLedgerEntry,
+  type GpuPassSummary,
+  type HardwareBudgetTier,
+  isSoftwareAdapterLabel,
+  MAX_PUBLIC_SNAPSHOT_GZIP_BYTES,
+  MAX_PUBLIC_SNAPSHOT_RAW_BYTES,
+  type PassVerdict,
+  PUBLIC_BENCHMARKS_SNAPSHOT_VERSION,
+  type PublicBenchmarksSnapshot,
+  round3,
+  type SnapshotQuality,
+  validatePublicBenchmarksSnapshot,
+} from './schema.ts';
+import { scanRepoWasmFleet } from './wasm-scan.ts';
+
+const FRAME_BUDGET_MS = 16.6;
+const MAX_ACTIVE_PASSES_PER_ENTRY = 10;
+
+const HARDWARE_TIERS: readonly HardwareBudgetTier[] = [
+  {
+    id: 'mobile',
+    target: 'Phone / Tablet (4G/Wi-Fi)',
+    resolution: '960x540 (scaled DPR)',
+    gpuBudgetMs: SCOREBOARD_FRAME_BUDGET_MS.laptop,
+    stretchGpuBudgetMs: 12,
+  },
+  {
+    id: 'laptop',
+    target: 'Laptop (M1/M2/M4 Low Preset)',
+    resolution: '1280x720 - 1367x854',
+    gpuBudgetMs: SCOREBOARD_FRAME_BUDGET_MS.laptop,
+  },
+  {
+    id: 'desktop',
+    target: 'Desktop / Apple Silicon High',
+    resolution: '1920x1080',
+    gpuBudgetMs: SCOREBOARD_FRAME_BUDGET_MS.hero,
+  },
+  {
+    id: 'retina',
+    target: 'MacBook Retina / 1440p Hero',
+    resolution: '2560x1440',
+    gpuBudgetMs: SCOREBOARD_FRAME_BUDGET_MS.hero,
+  },
+];
+
+// Cold-boot ratchet baselines verified across `tools/check/src/ratchets/bundle-budget.ts` and `docs/log/`.
+const COLD_BOOT_BUDGETS = {
+  initialHtmlAndPreloadGz: 115_000,
+  onboardingBootGz: 90_000,
+  firstViewMs: 5_000,
+} as const;
+
+const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
+  {
+    date: '2026-12-12',
+    commit: 'f9b2d910d',
+    label: 'Wave 33 Baseline Ratchet',
+    initialHtmlAndPreloadGz: 159_584,
+    onboardingBootGz: 84_129,
+    firstFrameP50Ms: null,
+    note: 'Baseline index.html + 13 modulepreload assets before manifest elimination.',
+  },
+  {
+    date: '2026-12-12',
+    commit: '9f64e2986',
+    label: 'Deep Sweep Rank #4 (Boot Preloads)',
+    initialHtmlAndPreloadGz: 135_229,
+    onboardingBootGz: 84_098,
+    firstFrameP50Ms: null,
+    note: 'Split dormant boot scripts out of initial bare `/` preload graph.',
+  },
+  {
+    date: '2026-12-12',
+    commit: 'a41505da4',
+    label: 'Deep Sweep Rank #3 (Lazy Flag Manifest)',
+    initialHtmlAndPreloadGz: 110_639,
+    onboardingBootGz: 84_098,
+    firstFrameP50Ms: null,
+    note: 'Replaced eager 177-flag glob with virtual AST manifest; lowered budget cap 170 kB -> 115 kB gz.',
+  },
+  {
+    date: '2026-12-13',
+    commit: '31ae6c043',
+    label: 'Wave 37 Dormant Kernel Isolation (#5751)',
+    initialHtmlAndPreloadGz: 99_700,
+    onboardingBootGz: 45_500,
+    firstFrameP50Ms: 1_448.2,
+    note: 'Virtual Flag Hub catalog + Rolldown boot-shared split; zero dormant WASM leaks on bare `/`.',
+  },
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asFiniteNum(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function formatAnyAdapter(adapter: unknown): string {
+  if (typeof adapter === 'string') return adapter.trim() || 'unknown';
+  if (isRecord(adapter)) return formatAdapter(adapter as unknown as AdapterInfo);
+  return 'unknown';
+}
+
+function inferQuality(sceneName: string, explicitQuality: unknown): SnapshotQuality {
+  if (
+    explicitQuality === 'low' ||
+    explicitQuality === 'medium' ||
+    explicitQuality === 'high' ||
+    explicitQuality === 'ultra'
+  ) {
+    return explicitQuality;
+  }
+  const lower = sceneName.toLowerCase();
+  if (lower.includes('low') || lower.includes('laptop')) return 'low';
+  if (lower.includes('medium')) return 'medium';
+  if (lower.includes('ultra')) return 'ultra';
+  return 'high';
+}
+
+function resolveHostClass(adapter: string, fallback = 'apple-silicon-metal-3'): string {
+  return adapter.toLowerCase().includes('apple') ? 'apple-silicon-metal-3' : fallback;
+}
+
+function resolveCommitPrefix(commit: unknown, fallback: string): string {
+  return typeof commit === 'string' && commit.trim().length > 0
+    ? commit.trim().slice(0, 9)
+    : fallback;
+}
+
+function buildPassSummaries(
+  passMetrics: ReadonlyArray<[string, HistSummary]>,
+  quality: SnapshotQuality,
+): { passes: readonly GpuPassSummary[]; sumP50Ms: number; sumP95Ms: number } {
+  const tierKey = quality === 'low' ? 'laptop' : 'hero';
+  const tierBudgets = SCOREBOARD_PASS_BUDGETS_MS[tierKey];
+  let sumP50Ms = 0;
+  let sumP95Ms = 0;
+  const active: GpuPassSummary[] = [];
+
+  for (const [metric, hist] of passMetrics) {
+    if (!metric.startsWith('gpu.') || metric === 'gpu.frame') continue;
+    const p50Ms = round3(Math.max(0, hist.p50));
+    const p95Ms = round3(Math.max(0, hist.p95));
+    sumP50Ms += p50Ms;
+    sumP95Ms += p95Ms;
+
+    const explicitBudget = asFiniteNum((hist as unknown as Record<string, unknown>).budget);
+    const budgetMs = explicitBudget ?? tierBudgets[metric] ?? null;
+    const verdict: PassVerdict =
+      budgetMs === null ? 'unknown' : p50Ms <= budgetMs ? 'pass' : 'over';
+
+    if (p50Ms >= 0.005 || verdict === 'over') {
+      active.push({ pass: metric, p50Ms, p95Ms, budgetMs, verdict });
+    }
+  }
+
+  active.sort((a, b) => b.p50Ms - a.p50Ms || a.pass.localeCompare(b.pass));
+  return {
+    passes: active.slice(0, MAX_ACTIVE_PASSES_PER_ENTRY),
+    sumP50Ms: round3(sumP50Ms),
+    sumP95Ms: round3(sumP95Ms),
+  };
+}
+
+function extractEntryFromSceneMap(
+  raw: Record<string, unknown>,
+  adapter: string,
+  out: GpuLedgerEntry[],
+): void {
+  const scenes = raw.scenes;
+  if (!isRecord(scenes)) return;
+  const commit = resolveCommitPrefix(raw.commit, 'unknown');
+  const recordedAt =
+    typeof raw.timestamp === 'string' && !Number.isNaN(Date.parse(raw.timestamp))
+      ? raw.timestamp
+      : '2026-12-08T00:00:00.000Z';
+  const resolution = typeof raw.resolution === 'string' ? raw.resolution : '1280x720';
+
+  for (const sceneName of Object.keys(scenes).sort()) {
+    const metrics = scenes[sceneName];
+    if (!isRecord(metrics)) continue;
+    const pairs: Array<[string, HistSummary]> = [];
+    for (const key of Object.keys(metrics)) {
+      const m = metrics[key];
+      if (isRecord(m) && typeof m.p50 === 'number' && typeof m.p95 === 'number') {
+        pairs.push([key, m as unknown as HistSummary]);
+      }
+    }
+    const quality = inferQuality(sceneName, raw.quality);
+    const { passes, sumP50Ms, sumP95Ms } = buildPassSummaries(pairs, quality);
+    const gpuFrame = isRecord(metrics['gpu.frame']) ? metrics['gpu.frame'] : null;
+    const frameP50Ms = round3(asFiniteNum(gpuFrame?.p50) ?? sumP50Ms);
+    const frameP95Ms = round3(asFiniteNum(gpuFrame?.p95) ?? sumP95Ms);
+
+    out.push({
+      commit,
+      recordedAt,
+      adapter,
+      hostClass: resolveHostClass(adapter),
+      scene: sceneName,
+      quality,
+      resolution,
+      frameP50Ms,
+      frameP95Ms,
+      gpuSumP50Ms: sumP50Ms > 0 ? sumP50Ms : frameP50Ms,
+      gpuSumP95Ms: sumP95Ms > 0 ? sumP95Ms : frameP95Ms,
+      passes,
+    });
+  }
+}
+
+function extractEntriesFromPixelCapRun(
+  raw: Record<string, unknown>,
+  fallbackDate: string,
+  out: GpuLedgerEntry[],
+): void {
+  for (const variant of ['capped', 'uncapped'] as const) {
+    const block = raw[variant];
+    if (!isRecord(block) || !Array.isArray(block.scenes)) continue;
+    const recordedAt =
+      typeof block.timestamp === 'string' && !Number.isNaN(Date.parse(block.timestamp))
+        ? block.timestamp
+        : `${fallbackDate}T00:00:00.000Z`;
+    for (const item of block.scenes) {
+      if (!isRecord(item) || typeof item.scene !== 'string') continue;
+      const adapter = formatAnyAdapter(item.adapter);
+      if (item.isSoftwareAdapter === true || isSoftwareAdapterLabel(adapter)) continue;
+      const quality = inferQuality(item.scene, item.quality);
+      const passesRecord = isRecord(item.passes) ? item.passes : {};
+      const pairs: Array<[string, HistSummary]> = [];
+      for (const [k, v] of Object.entries(passesRecord)) {
+        if (isRecord(v) && typeof v.p50 === 'number' && typeof v.p95 === 'number') {
+          pairs.push([k, v as unknown as HistSummary]);
+        }
+      }
+      const { passes, sumP50Ms, sumP95Ms } = buildPassSummaries(pairs, quality);
+      const rs = isRecord(item.renderSize) ? item.renderSize : null;
+      const w = asFiniteNum(rs?.settledInternalWidth) ?? asFiniteNum(rs?.outputWidth);
+      const h = asFiniteNum(rs?.settledInternalHeight) ?? asFiniteNum(rs?.outputHeight);
+      const resolution = w && h ? `${w}x${h}` : '1367x854';
+      const gpuSumP50Ms = round3(asFiniteNum(item.gpuSumP50Ms) ?? sumP50Ms);
+      const gpuSumP95Ms = round3(asFiniteNum(item.gpuSumP95Ms) ?? sumP95Ms);
+
+      out.push({
+        commit: 'perf-4575',
+        recordedAt,
+        adapter,
+        hostClass: `${resolveHostClass(adapter)}-retina-${variant}`,
+        scene: item.scene,
+        quality,
+        resolution,
+        frameP50Ms: gpuSumP50Ms,
+        frameP95Ms: gpuSumP95Ms,
+        gpuSumP50Ms,
+        gpuSumP95Ms,
+        passes,
+      });
+    }
+  }
+}
+
+function extractStandalonePreviewReport(
+  relPath: string,
+  raw: Record<string, unknown>,
+  adapter: string,
+  out: GpuLedgerEntry[],
+): void {
+  const dateMatch = relPath.match(/(\d{4}-\d{2}-\d{2})/);
+  const recordedAt = `${dateMatch?.[1] ?? '2026-12-08'}T18:00:00.000Z`;
+  if (isRecord(raw.standalonePreviewLaptop) || isRecord(raw.standalonePreviewHero)) {
+    for (const [key, q, passName] of [
+      ['standalonePreviewLaptop', 'low', 'gpu.terrain'] as const,
+      ['standalonePreviewHero', 'high', 'gpu.terrain'] as const,
+    ]) {
+      const sub = raw[key];
+      if (!isRecord(sub)) continue;
+      const p50 = asFiniteNum(sub.p50Ms);
+      const p95 = asFiniteNum(sub.p95Ms);
+      if (p50 === null || p95 === null) continue;
+      const budgetMs =
+        SCOREBOARD_PASS_BUDGETS_MS[q === 'low' ? 'laptop' : 'hero'][passName] ?? null;
+      out.push({
+        commit: 'standalone',
+        recordedAt,
+        adapter,
+        hostClass: `${resolveHostClass(adapter)}-standalone`,
+        scene: `surface-materials-${q}`,
+        quality: q,
+        resolution: typeof sub.resolution === 'string' ? sub.resolution : '1280x720',
+        frameP50Ms: round3(p50),
+        frameP95Ms: round3(p95),
+        gpuSumP50Ms: round3(p50),
+        gpuSumP95Ms: round3(p95),
+        passes: [
+          {
+            pass: passName,
+            p50Ms: round3(p50),
+            p95Ms: round3(p95),
+            budgetMs,
+            verdict: budgetMs === null ? 'unknown' : p50 <= budgetMs ? 'pass' : 'over',
+          },
+        ],
+      });
+    }
+    return;
+  }
+
+  const p50 = asFiniteNum(raw.standalonePreviewGpuP50Ms);
+  const p95 = asFiniteNum(raw.standalonePreviewGpuP95Ms);
+  if (p50 !== null && p95 !== null) {
+    const budgetMs = SCOREBOARD_PASS_BUDGETS_MS.hero['gpu.trees'] ?? null;
+    out.push({
+      commit: 'standalone',
+      recordedAt,
+      adapter,
+      hostClass: `${resolveHostClass(adapter)}-standalone`,
+      scene: 'vegetation-look-preview',
+      quality: 'high',
+      resolution: typeof raw.resolution === 'string' ? raw.resolution : '1280x720',
+      frameP50Ms: round3(p50),
+      frameP95Ms: round3(p95),
+      gpuSumP50Ms: round3(p50),
+      gpuSumP95Ms: round3(p95),
+      passes: [
+        {
+          pass: 'gpu.trees',
+          p50Ms: round3(p50),
+          p95Ms: round3(p95),
+          budgetMs,
+          verdict: budgetMs === null ? 'unknown' : p50 <= budgetMs ? 'pass' : 'over',
+        },
+      ],
+    });
+  }
+}
+
+function walkJsonFiles(dir: string, out: string[]): void {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkJsonFiles(full, out);
+    else if (entry.name.endsWith('.json')) out.push(full);
+  }
+}
+
+/**
+ * Collects verified hardware GPU runs from `docs/log/gpu` JSON logs,
+ * strictly rejecting any software/CPU rasteriser adapter (`SwiftShader`, `llvmpipe`, etc.).
+ */
+function collectVerifiedGpuLedger(repoRoot: string): readonly GpuLedgerEntry[] {
+  const gpuRoot = join(repoRoot, 'docs', 'log', 'gpu');
+  const jsonFiles: string[] = [];
+  walkJsonFiles(gpuRoot, jsonFiles);
+  jsonFiles.sort();
+
+  const entries: GpuLedgerEntry[] = [];
+  for (const filePath of jsonFiles) {
+    const rel = relative(repoRoot, filePath).split(sep).join('/');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed)) continue;
+
+    if (isRecord(parsed.capped) || isRecord(parsed.uncapped)) {
+      const dateMatch = rel.match(/(\d{4}-\d{2}-\d{2})/);
+      extractEntriesFromPixelCapRun(parsed, dateMatch?.[1] ?? '2026-12-10', entries);
+      continue;
+    }
+
+    const adapter = formatAnyAdapter(parsed.adapter);
+    if (parsed.isSoftwareAdapter === true || isSoftwareAdapterLabel(adapter)) continue;
+
+    if (isRecord(parsed.scenes)) {
+      extractEntryFromSceneMap(parsed, adapter, entries);
+    } else {
+      extractStandalonePreviewReport(rel, parsed, adapter, entries);
+    }
+  }
+
+  entries.sort(
+    (a, b) =>
+      a.recordedAt.localeCompare(b.recordedAt) ||
+      a.commit.localeCompare(b.commit) ||
+      a.scene.localeCompare(b.scene),
+  );
+  return entries;
+}
+
+interface BuildPublicSnapshotOptions {
+  readonly repoRoot?: string;
+  readonly generatedAt?: string;
+  readonly commit?: string;
+  readonly measureCompile?: boolean;
+  readonly logicLedgerPath?: string;
+  readonly logicLedger?: unknown;
+}
+
+/**
+ * Deterministically constructs a `PublicBenchmarksSnapshot` (`v: 1`) from verified repo state.
+ */
+export function buildPublicBenchmarksSnapshot(
+  options: BuildPublicSnapshotOptions = {},
+): PublicBenchmarksSnapshot {
+  const repoRoot = options.repoRoot ?? REPO_ROOT;
+  const generatedAt = options.generatedAt ?? '2026-12-13T18:00:00.000Z';
+  const commit = options.commit ?? 'unknown';
+
+  const gpuLedger = collectVerifiedGpuLedger(repoRoot);
+  const wasmFleet = scanRepoWasmFleet(repoRoot, { measureCompile: options.measureCompile });
+  const coverage = discoverBenchmarkCoverage(repoRoot);
+  const measuredSubsystems = loadMeasuredSubsystems({
+    repoRoot,
+    logicLedgerPath: options.logicLedgerPath,
+    logicLedger: options.logicLedger,
+  });
+  const subsystems = buildSubsystemScorecard(repoRoot, coverage, wasmFleet, measuredSubsystems);
+
+  const snapshot: PublicBenchmarksSnapshot = {
+    v: PUBLIC_BENCHMARKS_SNAPSHOT_VERSION,
+    generatedAt,
+    commit,
+    hardwareBudgets: {
+      frameBudgetMs: FRAME_BUDGET_MS,
+      tiers: HARDWARE_TIERS,
+      passBudgetsMs: SCOREBOARD_PASS_BUDGETS_MS,
+    },
+    gpuLedger,
+    coverage: {
+      benchmarkedPackages: coverage.benchmarkedPackages,
+      totalPackages: coverage.totalPackages,
+      pct: coverage.pct,
+      suites: coverage.suites,
+      gaps: coverage.gaps,
+    },
+    subsystems,
+    wasmFleetSummary: wasmFleet.summary,
+    coldBootTimeline: {
+      budgets: COLD_BOOT_BUDGETS,
+      points: HISTORICAL_COLD_BOOT_POINTS,
+    },
+  };
+
+  const errors = validatePublicBenchmarksSnapshot(snapshot);
+  if (errors.length > 0) {
+    throw new Error(`Invalid public benchmarks snapshot:\n${errors.join('\n')}`);
+  }
+  return snapshot;
+}
+
+/** Serializes the snapshot to deterministic compact JSON and enforces raw/gzip size ceilings. */
+export function serializePublicBenchmarksSnapshot(snapshot: PublicBenchmarksSnapshot): {
+  readonly json: string;
+  readonly rawBytes: number;
+  readonly gzipBytes: number;
+} {
+  const json = `${JSON.stringify(snapshot)}\n`;
+  const rawBuf = Buffer.from(json, 'utf8');
+  const rawBytes = rawBuf.byteLength;
+  const gzipBytes = gzipSync(rawBuf, { level: 9 }).byteLength;
+
+  if (rawBytes > MAX_PUBLIC_SNAPSHOT_RAW_BYTES) {
+    throw new Error(
+      `Snapshot raw size ${rawBytes} B exceeds ${MAX_PUBLIC_SNAPSHOT_RAW_BYTES} B limit`,
+    );
+  }
+  if (gzipBytes > MAX_PUBLIC_SNAPSHOT_GZIP_BYTES) {
+    throw new Error(
+      `Snapshot gzip size ${gzipBytes} B exceeds ${MAX_PUBLIC_SNAPSHOT_GZIP_BYTES} B limit`,
+    );
+  }
+  return { json, rawBytes, gzipBytes };
+}

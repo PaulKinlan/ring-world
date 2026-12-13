@@ -12,6 +12,7 @@ import { createGpu } from '../../device/device.ts';
 import { SEASON_LOOK_WGSL } from '../../season-look/index.ts';
 import { composeWgsl } from '../../wgsl/index.ts';
 import {
+  activeProvinceSurfaceIds,
   applySeasonDryGrass,
   computeLayerWeights,
   computeSnowFactor,
@@ -597,21 +598,30 @@ describe('terrain surface materials (WebGPU, #161)', () => {
     };
 
     const closeFlat = await renderShot([0, 0, 2.2], -0.78, 1);
+    const bandedIds = activeProvinceSurfaceIds(lib.province, true);
     const report = await lib.startStreaming();
     expect(report.failed).toEqual([]);
-    expect(report.loaded).toBe(SURFACE_IDS.length);
+    expect(report.loaded).toBe(bandedIds.length);
+    expect(report.loaded).toBeLessThan(SURFACE_IDS.length);
     expect(lib.state).toBe('ready');
 
     const closeBanded = await renderShot([0, 0, 2.2], -0.78, 1);
     const midBanded = await renderShot([-8, 0, 16], -0.18, 3);
     const farBanded = await renderShot([-260, 0, 220], -0.18, 3);
+    const closeFoundation = await renderShot([0, 0, 2.2], -0.78, 5);
     expect(statsOf(closeBanded).grad).toBeGreaterThan(statsOf(closeFlat).grad * 1.4);
     expect(statsOf(closeBanded).grad).toBeGreaterThan(statsOf(farBanded).grad * 1.5);
     expect(statsOf(midBanded).mean[0]).toBeGreaterThan(30);
+    expect(statsOf(closeFoundation).grad).toBeGreaterThan(0);
 
     lib.setProvince(resolveProvinceSurfaceSet('redwold'));
+    const redReport = await lib.startStreaming();
+    expect(redReport.failed).toEqual([]);
+    expect(lib.readyCount).toBeGreaterThan(bandedIds.length);
     const closeRedwold = await renderShot([0, 0, 2.2], -0.78, 2);
     lib.setProvince('blue-shelf');
+    const blueReport = await lib.startStreaming();
+    expect(blueReport.failed).toEqual([]);
     const closeBlue = await renderShot([0, 0, 2.2], -0.78, 3);
 
     const distRgb = (a: readonly [number, number, number], b: readonly [number, number, number]) =>
@@ -640,6 +650,7 @@ describe('terrain surface materials (WebGPU, #161)', () => {
     // Season look (#5210): neutral matches omitted bit-for-bit, deep winter whitens flat
     // grassland strongly, and dry summer shifts grass warmer toward straw.
     lib.setProvince('bloom-downs');
+    await lib.startStreaming();
     const omittedGrass = await renderShot([0, 0, 2.2], -0.78, 2);
     const neutralGrass = await renderShot([0, 0, 2.2], -0.78, 2, NEUTRAL_SEASON_LOOK);
     expect(neutralGrass).toEqual(omittedGrass);

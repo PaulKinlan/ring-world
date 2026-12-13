@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildStampAtlasTexture, buildStampAtlasTextureTs } from './atlas.ts';
 import { MARKING_ATLAS_COLS, MARKING_ATLAS_ROWS, MARKING_ATLAS_SIZE } from './types.ts';
 import {
+  disposeWorldMarkingsWasmInstance,
   getWorldMarkingsWasmBytes,
   resetWorldMarkingsWasmCacheForTests,
   tryBakeStampAtlasWasm,
@@ -110,5 +111,21 @@ describe('world-markings WASM stamp atlas kernel', () => {
       pauseMs: 5,
     });
     expect(m.normalisedMs).toBeLessThan(40);
+  });
+
+  it('bounds WASM memory to 22 pages and matches bit-for-bit after dispose/re-instantiation', () => {
+    const bytes = getWorldMarkingsWasmBytes();
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(copy));
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(22 * 65536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+
+    const a = tryBakeStampAtlasWasm(256);
+    expect(a).not.toBeNull();
+    disposeWorldMarkingsWasmInstance();
+    const b = tryBakeStampAtlasWasm(256);
+    expect(b).toEqual(a);
   });
 });

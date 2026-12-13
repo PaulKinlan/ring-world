@@ -23,7 +23,7 @@
 ;;   432..463: Province profile (432 hasProvince, 436 colTheme, 440 tunnelGain, 448 cavernGain, 456 vertStretch)
 ;;   4096+   : f64 density output buffer for `evalCaveColumnDensities`
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 256)
 
   (func $clamp (param $x f64) (param $lo f64) (param $hi f64) (result f64)
     (if (result f64) (f64.lt (local.get $x) (local.get $lo))

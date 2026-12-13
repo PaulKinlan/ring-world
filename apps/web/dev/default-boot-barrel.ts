@@ -1,0 +1,151 @@
+// Production-only Vite plugin consolidating bare `/` default-on lazy dynamic imports into one
+// virtual barrel chunk (`#5607`), eliminating ~45 90-byte Rolldown ESM namespace facade files
+// while keeping `index.html` preloads (`#5560`) and all opt-in features strictly untouched.
+import { dirname, relative, resolve } from 'node:path';
+import type { Plugin } from 'vite';
+
+export const DEFAULT_BOOT_BARREL_ID = 'virtual:arcward-default-boot-barrel';
+const RESOLVED_DEFAULT_BOOT_BARREL_ID = `\0${DEFAULT_BOOT_BARREL_ID}`;
+
+/**
+ * Default-on bare `/` dynamic-import targets (canonical paths relative to `apps/web/`) bundled
+ * behind `virtual:arcward-default-boot-barrel` during `vite build`.
+ *
+ * Strictly excludes `onboarding-boot.ts`, `integration/start-view.ts`, `world-lab/boot.ts`,
+ * `ring-minimap/boot.ts`, `audio-director/engines/*`, all opt-in features, and all workers.
+ */
+export const DEFAULT_BOOT_BARREL_MODULES: readonly string[] = [
+  'src/a11y-settings/boot.ts',
+  'src/atlas-store/boot.ts',
+  'src/audio-director/boot.ts',
+  'src/audio/ambience-boot.ts',
+  'src/audio/soundscape-boot.ts',
+  'src/audio/stings-boot.ts',
+  'src/caves-lighting/boot.ts',
+  'src/compat-request/watch.ts',
+  'src/contextual-hud/boot.ts',
+  'src/controls-guide/stub.ts',
+  'src/crash-replay/boot.ts',
+  'src/echo-stones/boot.ts',
+  'src/echo-stones/render-relay.ts',
+  'src/ecology/boot.ts',
+  'src/fauna/boot.ts',
+  'src/first-lap/boot.ts',
+  'src/first-light/boot.ts',
+  'src/flag-hub/boot.ts',
+  'src/four-tier-quality/boot.ts',
+  'src/glass-hud/options-toggle.ts',
+  'src/integration/detmath-seed.ts',
+  'src/integration/start-view-client.ts',
+  'src/live-presence/stub.ts',
+  'src/mobile/quality/apply-tier.ts',
+  'src/models/boot.ts',
+  'src/options-drawer/bindings-editor.ts',
+  'src/perf-offer/offer.ts',
+  'src/photo-mode/stub.ts',
+  'src/pressure/record.ts',
+  'src/save-registry/persistence-ui.ts',
+  'src/season-look/boot.ts',
+  'src/skeleton/bare-launchers.ts',
+  'src/tool-dock/boot.ts',
+  'src/underground-caves/boot.ts',
+  'src/vista-hunts/boot.ts',
+  'src/weather-coupled/boot.ts',
+  'src/weather/boot.ts',
+  'src/weather/hud.ts',
+  'src/world-screens/boot.ts',
+  '../../packages/ui/src/panels/a11y-settings/panel.ts',
+  '../../packages/ui/src/panels/caves-hud/panel.ts',
+  '../../packages/ui/src/panels/echo-stones/panel.ts',
+  '../../packages/ui/src/panels/fauna-guide/panel.ts',
+  '../../packages/ui/src/panels/flag-hub/panel.ts',
+];
+
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g;
+
+function normalizeSlashes(p: string): string {
+  return p.replace(/\\/g, '/');
+}
+
+/** Generates the virtual barrel source statically re-exporting all default-on boot modules. */
+export function buildDefaultBootBarrelSource(
+  webRoot: string,
+  modules: readonly string[] = DEFAULT_BOOT_BARREL_MODULES,
+): string {
+  const imports: string[] = [];
+  const entries: string[] = [];
+  modules.forEach((rel, idx) => {
+    const abs = normalizeSlashes(resolve(webRoot, rel));
+    imports.push(`import * as m${idx} from ${JSON.stringify(abs)};`);
+    entries.push(`  ${JSON.stringify(rel)}: m${idx},`);
+  });
+  return [
+    ...imports,
+    'export const DEFAULT_BOOT_MODULES = {',
+    ...entries,
+    '};',
+    'export default DEFAULT_BOOT_MODULES;',
+  ].join('\n');
+}
+
+/**
+ * Rewrites literal dynamic `import('<rel>')` calls inside `source` whose resolved target is in
+ * `barrelSet` into `import('virtual:arcward-default-boot-barrel').then((m) => m.default[key])`.
+ */
+export function rewriteDefaultBootImports(
+  code: string,
+  importerId: string,
+  webRoot: string,
+  barrelSet: ReadonlySet<string>,
+): string | null {
+  if (!code.includes('import(')) return null;
+  const cleanId = importerId.split('?')[0] ?? importerId;
+  if (cleanId.startsWith('\0') || !cleanId.endsWith('.ts')) return null;
+  // Never rewrite inside worker entries or test files.
+  const relImporter = normalizeSlashes(relative(webRoot, cleanId));
+  if (
+    relImporter.startsWith('src/workers/') ||
+    relImporter.endsWith('.worker.ts') ||
+    relImporter.endsWith('.test.ts')
+  ) {
+    return null;
+  }
+
+  let changed = false;
+  const importerDir = dirname(cleanId);
+  const rewritten = code.replace(DYNAMIC_IMPORT_RE, (full, _quote: string, spec: string) => {
+    if (!spec.startsWith('./') && !spec.startsWith('../')) return full;
+    const resolvedAbs = resolve(importerDir, spec);
+    const key = normalizeSlashes(relative(webRoot, resolvedAbs));
+    if (!barrelSet.has(key)) return full;
+    changed = true;
+    return `(import(${JSON.stringify(DEFAULT_BOOT_BARREL_ID)}).then((__b) => __b.default[${JSON.stringify(key)}]))`;
+  });
+  return changed ? rewritten : null;
+}
+
+/** Production Vite plugin replacing ~44 per-module bare `/` facade chunks with one lazy barrel. */
+export function defaultBootBarrelPlugin(
+  webRoot: string,
+  modules: readonly string[] = DEFAULT_BOOT_BARREL_MODULES,
+): Plugin {
+  const barrelSet = new Set(modules);
+  return {
+    name: 'arcward-default-boot-barrel',
+    apply: 'build',
+    resolveId(id) {
+      if (id === DEFAULT_BOOT_BARREL_ID) return RESOLVED_DEFAULT_BOOT_BARREL_ID;
+      return null;
+    },
+    load(id) {
+      if (id === RESOLVED_DEFAULT_BOOT_BARREL_ID) {
+        return buildDefaultBootBarrelSource(webRoot, modules);
+      }
+      return null;
+    },
+    transform(code, id) {
+      const next = rewriteDefaultBootImports(code, id, webRoot, barrelSet);
+      return next === null ? null : { code: next, map: null };
+    },
+  };
+}

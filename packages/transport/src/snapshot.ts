@@ -128,6 +128,8 @@ export class SnapshotWriter {
 export interface SnapshotReaderOptions {
   name: SnapshotName;
   bytes: number;
+  /** Called for malformed or mismatched snapshot copy frames (development). Default silent no-op. */
+  onError?(error: Error, detail?: unknown): void;
 }
 
 export class SnapshotReader {
@@ -135,6 +137,7 @@ export class SnapshotReader {
   readonly shared: boolean;
   readonly #name: SnapshotName;
   readonly #bytes: Uint8Array;
+  readonly #onError: (error: Error, detail?: unknown) => void;
   #received = 0;
 
   /** Pass the shared buffer (or an in-process ArrayBuffer), or null to read copies that arrive by `receive` or `listen`. */
@@ -153,6 +156,7 @@ export class SnapshotReader {
       throw new RangeError('SnapshotReader: expected options with non-empty name');
     }
     this.#name = opts.name;
+    this.#onError = opts.onError ?? (() => {});
     this.shared = source !== null && isShared(source);
     const safeBytes = assertSnapshotBytes('SnapshotReader', opts.bytes);
     if (source !== null && source.byteLength !== safeBytes) {
@@ -183,11 +187,21 @@ export class SnapshotReader {
     return this.#received;
   }
 
+  #reportError(error: Error, detail?: unknown): void {
+    try {
+      this.#onError(error, detail);
+    } catch {
+      // Error callback failures must never propagate out of snapshot receive.
+    }
+  }
+
   /** Takes a copy message meant for this snapshot. Returns false if it was for another one. */
   receive(msg: SnapshotCopy): boolean {
     if (typeof msg !== 'object' || msg === null || msg.name !== this.#name) return false;
     if (msg.v !== PROTOCOL_VERSION) {
-      if (import.meta.env.DEV) console.error('[transport] snapshot copy without v: 1', msg);
+      if (import.meta.env.DEV) {
+        this.#reportError(new Error(`snapshot copy without v: ${PROTOCOL_VERSION}`), msg);
+      }
       return false;
     }
     // Shared mode: the owner writes the buffer directly; a copy here would make this
@@ -195,7 +209,9 @@ export class SnapshotReader {
     if (this.shared) return true;
     // A copy of another size is not this layout; taking part of it would mix two snapshots.
     if (!(msg.buffer instanceof ArrayBuffer) || msg.buffer.byteLength !== this.#bytes.byteLength) {
-      if (import.meta.env.DEV) console.error('[transport] snapshot copy of the wrong size', msg);
+      if (import.meta.env.DEV) {
+        this.#reportError(new Error('snapshot copy of the wrong size'), msg);
+      }
       return false;
     }
     this.#bytes.set(new Uint8Array(msg.buffer));

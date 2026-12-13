@@ -1,0 +1,35 @@
+{
+  "id": "crimson-dome-frond",
+  "kind": "flora-frond",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "targetSpecies": [
+    "crimson-dome",
+    "sunburst-crown"
+  ],
+  "prompt": "Broad ribbed alien umbrella-canopy leaf frond cluster with prominent bifurcating central veins and scalloped lobe margins against pure black background. Strictly top-down 90-degree orthographic macro botanical view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like tonal relief with zero painted colours isolated cleanly against a pure solid black background with generous clean margins on all four sides, ultra-crisp raised branching vein micro-detail, zero perspective distortion, zero text, zero watermarks.",
+  "sourceSha256": "d9d8fc9376d76333cec92b6e5be7e10cee1cc0ee6c649aa7facf9e0ab75979dd",
+  "resolution": [
+    512,
+    512
+  ],
+  "fallbackResolution": [
+    256,
+    256
+  ],
+  "converter": {
+    "tool": "tools/surfaces/flora-fronds.ts",
+    "normalStrength": 3.6,
+    "alphaThreshold": 0.08,
+    "sdfRadiusPx": 14,
+    "transmissionBase": 0.72
+  },
+  "metrics": {
+    "coverageFraction": 0.5415,
+    "meanTransmission": 0.5059,
+    "normalPsnrDb": 32.7638,
+    "atPsnrDb": 37.0685,
+    "totalBytes": 277613
+  }
+}

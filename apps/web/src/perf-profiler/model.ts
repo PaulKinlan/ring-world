@@ -10,11 +10,23 @@ import {
 } from '@arcward/core';
 import { resolveWebBuildInfo } from '../build-info.ts';
 import {
+  COALESCED_GPU_PASSES_EVENT,
+  type CoalescedGpuGroups,
+  cloneCoalescedGroups,
+  parseCoalescedGpuEvent,
+} from '../shared/coalesced-gpu.ts';
+import {
   isFallbackAdapterSummary,
   type LiveAppDeviceState,
   type PerfDeviceInfo,
   parsePerfAdapterSummary,
 } from './device.ts';
+import {
+  computeDiagnosis,
+  type GpuPassSummary,
+  type PerfBottleneck,
+  type PerfDiagnosis,
+} from './diagnosis.ts';
 
 export const PERF_PROFILER_FLAG = 'perf-profiler';
 /** Collision-free hotkey toggling the Perf Profiler drawer (`Alt+Shift+O`, Perf Overlay). */
@@ -34,12 +46,7 @@ const MAX_PLAUSIBLE_FRAME_MS = 1_000;
 const SPARKLINE_POINTS = 60;
 const STANDARD_REFRESH_RATES_HZ = [60, 75, 90, 120, 144, 165, 240] as const;
 
-export interface GpuPassSummary {
-  readonly pass: string;
-  readonly p50Ms: number;
-  readonly p95Ms: number;
-  readonly count: number;
-}
+export type { GpuPassSummary, PerfBottleneck, PerfDiagnosis };
 
 export interface PerfEnvironmentInfo {
   readonly buildSha: string;
@@ -94,38 +101,6 @@ export interface PerfHitchSample {
   readonly tileUploads?: number;
 }
 
-export type PerfBottleneck = 'gpu' | 'render-cpu' | 'main-thread' | 'balanced';
-
-export interface PerfDiagnosis {
-  readonly bottleneck: PerfBottleneck;
-  readonly topPasses: readonly string[];
-  readonly signals: readonly string[];
-}
-
-export interface PerfSnapshotEnvironmentInput {
-  readonly buildSha?: string;
-  readonly flags?: readonly string[];
-  readonly qualityTier?: Quality;
-  readonly canvasWidth?: number;
-  readonly canvasHeight?: number;
-  readonly dpr?: number;
-  readonly renderWidth?: number | null;
-  readonly renderHeight?: number | null;
-  readonly crossOriginIsolated?: boolean;
-  readonly isFallbackAdapter?: boolean;
-  readonly hasShaderF16?: boolean;
-  readonly hasTimestampQuery?: boolean;
-}
-
-export interface PerfSnapshotSceneInput {
-  readonly ringClass?: RingClass | null;
-  readonly cameraMode?: PerfCameraMode | null;
-  readonly altitudeM?: number | null;
-  readonly speedMps?: number | null;
-  readonly sunElevationDeg?: number | null;
-  readonly timeOfDay?: number | null;
-}
-
 export interface PerfProfilerSnapshot {
   readonly tsIso: string;
   readonly ring: string;
@@ -154,12 +129,38 @@ export interface PerfProfilerSnapshot {
   readonly gpuSumP95Ms: number;
   readonly passes: readonly GpuPassSummary[];
   readonly inactivePasses?: readonly GpuPassSummary[];
+  /** Downstream passes whose draws coalesced into each host pass's `gpu.<host>` render pass (#5746). */
+  readonly coalescedGroups?: Readonly<Record<string, readonly string[]>>;
   readonly sparklineMs: readonly number[];
   readonly recentHitches: readonly PerfHitchSample[];
   readonly diagnosis: PerfDiagnosis;
   readonly environment: PerfEnvironmentInfo;
   readonly scene: PerfSceneWorkloadInfo;
   readonly device?: PerfDeviceInfo;
+}
+
+export interface PerfSnapshotEnvironmentInput {
+  readonly buildSha?: string;
+  readonly flags?: readonly string[];
+  readonly qualityTier?: Quality;
+  readonly canvasWidth?: number;
+  readonly canvasHeight?: number;
+  readonly dpr?: number;
+  readonly renderWidth?: number | null;
+  readonly renderHeight?: number | null;
+  readonly crossOriginIsolated?: boolean;
+  readonly isFallbackAdapter?: boolean;
+  readonly hasShaderF16?: boolean;
+  readonly hasTimestampQuery?: boolean;
+}
+
+export interface PerfSnapshotSceneInput {
+  readonly ringClass?: RingClass | null;
+  readonly cameraMode?: PerfCameraMode | null;
+  readonly altitudeM?: number | null;
+  readonly speedMps?: number | null;
+  readonly sunElevationDeg?: number | null;
+  readonly timeOfDay?: number | null;
 }
 
 interface TrackedGpuPass {
@@ -220,115 +221,17 @@ function sortPassesDescending(list: GpuPassSummary[]): GpuPassSummary[] {
   return list.sort((a, b) => b.p50Ms - a.p50Ms || (a.pass < b.pass ? -1 : 1));
 }
 
-function computeDiagnosis(input: {
-  readonly sampleCount: number;
-  readonly p50Ms: number;
-  readonly p95Ms: number;
-  readonly meanMs: number;
-  readonly fpsMean: number;
-  readonly fpsMedian: number;
-  readonly hitchCount: number;
-  readonly longTaskCount: number;
-  readonly renderCpuP50Ms: number | null;
-  readonly renderCpuP95Ms: number | null;
-  readonly gpuFrameP50Ms: number | null;
-  readonly gpuFrameP95Ms: number | null;
-  readonly gpuWallP50Ms: number | null;
-  readonly gpuWallP95Ms: number | null;
-  readonly gpuSumP50Ms: number;
-  readonly gpuSumP95Ms: number;
-  readonly gpuTimerSkipped: number;
-  readonly dynresAtFloor: boolean;
-  readonly isFallbackAdapter: boolean;
-  readonly qualityTier: Quality;
-  readonly activePasses: readonly GpuPassSummary[];
-}): PerfDiagnosis {
-  const topPasses = input.activePasses.slice(0, 3).map((p) => p.pass);
-  const signals: string[] = [];
-
-  const effGpuP50 = input.gpuFrameP50Ms ?? input.gpuSumP50Ms;
-  const effGpuP95 = input.gpuFrameP95Ms ?? input.gpuSumP95Ms;
-  const gpuBudgetMs = input.qualityTier === 'low' ? 8 : 12;
-
-  const gpuOver167 =
-    effGpuP50 > 16.67 ||
-    effGpuP95 > 16.67 ||
-    (input.gpuWallP50Ms !== null && input.gpuWallP50Ms > 16.67) ||
-    (input.gpuWallP95Ms !== null && input.gpuWallP95Ms > 16.67);
-  if (gpuOver167) {
-    signals.push('gpu-over-16.7ms');
-  } else if (effGpuP50 > gpuBudgetMs) {
-    signals.push('gpu-over-budget');
-  }
-
-  if (
-    input.sampleCount >= 10 &&
-    input.fpsMedian > 0 &&
-    input.fpsMean > 0 &&
-    (input.fpsMedian - input.fpsMean) / input.fpsMedian >= 0.08 &&
-    input.p95Ms >= input.p50Ms * 1.6
-  ) {
-    signals.push('vsync-quantized');
-  }
-
-  if (input.dynresAtFloor) {
-    signals.push('dynres-at-floor');
-  }
-
-  const hasWallGapP50 =
-    input.gpuWallP50Ms !== null &&
-    input.gpuFrameP50Ms !== null &&
-    input.gpuWallP50Ms - input.gpuFrameP50Ms > Math.max(1.5, input.gpuFrameP50Ms * 0.25);
-  const hasWallGapP95 =
-    input.gpuWallP95Ms !== null &&
-    input.gpuFrameP95Ms !== null &&
-    input.gpuWallP95Ms - input.gpuFrameP95Ms > Math.max(2.5, input.gpuFrameP95Ms * 0.3);
-  if (hasWallGapP50 || hasWallGapP95) {
-    signals.push('gpu-stall-gap');
-  }
-
-  if (input.gpuTimerSkipped > 0) {
-    signals.push('gpu-timer-skipped');
-  }
-
-  const renderCpuP50 = input.renderCpuP50Ms ?? 0;
-  const renderCpuP95 = input.renderCpuP95Ms ?? 0;
-  if (renderCpuP50 > 4.0 || renderCpuP95 > 8.0) {
-    signals.push('render-cpu-heavy');
-  }
-
-  if (input.longTaskCount > 0) {
-    signals.push('main-thread-longtasks');
-  }
-
-  if (input.sampleCount >= 10 && input.hitchCount / input.sampleCount >= 0.05) {
-    signals.push('hitches-frequent');
-  }
-
-  if (input.isFallbackAdapter) {
-    signals.push('software-adapter');
-  }
-
-  let bottleneck: PerfBottleneck = 'balanced';
-  const gpuStressed =
-    gpuOver167 || effGpuP50 > gpuBudgetMs || input.dynresAtFloor || hasWallGapP50 || hasWallGapP95;
-  const renderCpuStressed = renderCpuP50 > 6.0 || renderCpuP95 > 10.0;
-  const mainThreadStressed =
-    input.longTaskCount > 0 ||
-    (input.sampleCount >= 5 &&
-      (input.p95Ms > PERF_HITCH_THRESHOLD_MS || input.meanMs > 18) &&
-      effGpuP95 < 10 &&
-      renderCpuP95 < 6);
-
-  if (gpuStressed && !(renderCpuStressed && renderCpuP50 > effGpuP50)) {
-    bottleneck = 'gpu';
-  } else if (renderCpuStressed) {
-    bottleneck = 'render-cpu';
-  } else if (mainThreadStressed) {
-    bottleneck = 'main-thread';
-  }
-
-  return { bottleneck, topPasses, signals };
+function annotateCoalescedPass(
+  summary: GpuPassSummary,
+  groups: Readonly<CoalescedGpuGroups>,
+): GpuPassSummary {
+  const joined = Object.hasOwn(groups, summary.pass) ? groups[summary.pass] : undefined;
+  if (!joined || joined.length === 0) return summary;
+  return {
+    ...summary,
+    coalescedPasses: [...joined],
+    isCoalescedHost: true,
+  };
 }
 
 /**
@@ -373,6 +276,7 @@ export class FrameProfilerRing {
   #treesQueued: number | null = null;
   #tileUploads = 0;
   #deviceState: LiveAppDeviceState = {};
+  #coalescedGroups: CoalescedGpuGroups = {};
 
   /**
    * Records one rAF frame delta in ms (ignores non-finite, <= 0, or > 1000 ms background jumps).
@@ -530,6 +434,9 @@ export class FrameProfilerRing {
         if (typeof tsRaw === 'boolean') this.#deviceState.hasTimestampQuery = tsRaw;
         const fbRaw = ownProp<unknown>(d, 'isFallbackAdapter');
         if (typeof fbRaw === 'boolean') this.#deviceState.isFallbackAdapter = fbRaw;
+      } else if (name === COALESCED_GPU_PASSES_EVENT) {
+        const parsed = parseCoalescedGpuEvent(d);
+        if (parsed !== undefined) this.#coalescedGroups = parsed;
       }
       return;
     }
@@ -666,6 +573,7 @@ export class FrameProfilerRing {
     this.#lastGpuFlushT = null;
     this.#epochMetrics.clear();
     this.#gpuPasses.clear();
+    this.#coalescedGroups = {};
     this.#recentHitches.length = 0;
     this.#dynresSteps = 0;
     this.#tileUploads = 0;
@@ -723,15 +631,18 @@ export class FrameProfilerRing {
 
     const activePasses: GpuPassSummary[] = [];
     const inactivePasses: GpuPassSummary[] = [];
+    const coalescedGroups = this.#coalescedGroups;
     for (const entry of this.#gpuPasses.values()) {
+      const annotated = annotateCoalescedPass(entry.summary, coalescedGroups);
       if (this.#gpuFlushEpoch === 0 || entry.lastSeenEpoch >= this.#gpuFlushEpoch) {
-        activePasses.push(entry.summary);
+        activePasses.push(annotated);
       } else {
-        inactivePasses.push(entry.summary);
+        inactivePasses.push(annotated);
       }
     }
     sortPassesDescending(activePasses);
     sortPassesDescending(inactivePasses);
+    const hasCoalescedHosts = Object.keys(coalescedGroups).length > 0;
 
     let gpuSumP50 = 0;
     let gpuSumP95 = 0;
@@ -868,6 +779,8 @@ export class FrameProfilerRing {
       isFallbackAdapter,
       qualityTier,
       activePasses,
+      hitchThresholdMs: PERF_HITCH_THRESHOLD_MS,
+      hasCoalescedHosts,
     });
 
     return {
@@ -898,6 +811,7 @@ export class FrameProfilerRing {
       gpuSumP95Ms: round2(gpuSumP95),
       passes: activePasses,
       ...(inactivePasses.length > 0 ? { inactivePasses } : {}),
+      ...(hasCoalescedHosts ? { coalescedGroups: cloneCoalescedGroups(coalescedGroups) } : {}),
       sparklineMs,
       recentHitches: this.#recentHitches.slice(),
       diagnosis,

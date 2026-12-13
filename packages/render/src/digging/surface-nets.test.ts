@@ -13,6 +13,7 @@ import {
   type DigChunkMesh,
   UNTOUCHED_FACE,
 } from './types.ts';
+import { SURFACE_NETS_WASM_B64 } from './wasm/bytes.ts';
 import { isSurfaceNetsWasmAvailable, runSurfaceNetsWasm } from './wasm/runtime.ts';
 
 function fillField(
@@ -670,5 +671,12 @@ describe('meshDensityChunk (Naive Surface Nets)', () => {
         scratch,
       ),
     ).toBeNull();
+
+    // Compiled module bounds linear memory at 4,096 pages (256 MiB) and rejects further growth (#5830).
+    const mod = new WebAssembly.Module(Buffer.from(SURFACE_NETS_WASM_B64, 'base64'));
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.memory as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(65_536);
+    expect(() => mem.grow(4096)).toThrow(RangeError);
   });
 });

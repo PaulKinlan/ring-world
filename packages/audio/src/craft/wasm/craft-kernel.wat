@@ -11,7 +11,7 @@
 ;;   0x5000 .. 0x8FFF : f32[4096] outR (max chunk = 4096 samples)
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; Flush denormal magnitudes (<= 1e-20) to +0.0.
   (func $flush (param $x f64) (result f64)
@@ -204,6 +204,11 @@
     (local $outL f64)
     (local $outR f64)
     (local $absOut f64)
+    (local $vX v128)
+    (local $vLim v128)
+    (local $vEps v128)
+    (local $vPeak v128)
+    (local $p f32)
 
     (if (i32.le_s (local.get $count) (i32.const 0)) (then (return (i32.const 0))))
     (if (i32.gt_s (local.get $count) (i32.const 4096))
@@ -511,31 +516,13 @@
             (local.get $mEnv)
           )
         )
-        (local.set $absRaw (f64.abs (local.get $raw)))
-        (local.set $outL
-          (f64.div
-            (f64.mul (f64.const 0.72) (local.get $raw))
-            (f64.add (f64.const 0.72) (local.get $absRaw))
-          )
-        )
-        (if (f64.le (f64.abs (local.get $outL)) (f64.const 1e-20))
-          (then (local.set $outL (f64.const 0.0)))
-        )
-
         (local.set $off (i32.shl (i32.add (local.get $base) (local.get $i)) (i32.const 2)))
-        (f32.store (i32.add (i32.const 4096) (local.get $off)) (f32.demote_f64 (local.get $outL)))
-        (local.set $absOut (f64.abs (local.get $outL)))
-        (if (f64.gt (local.get $absOut) (local.get $maxOut))
-          (then (local.set $maxOut (local.get $absOut)))
-        )
+        (f32.store (i32.add (i32.const 4096) (local.get $off)) (f32.demote_f64 (local.get $raw)))
 
         (if (local.get $hasRight)
           (then
-            (if (local.get $mono)
+            (if (i32.eqz (local.get $mono))
               (then
-                (f32.store (i32.add (i32.const 20480) (local.get $off)) (f32.demote_f64 (local.get $outL)))
-              )
-              (else
                 (local.set $raw
                   (f64.mul
                     (f64.mul
@@ -551,21 +538,7 @@
                     (local.get $mEnv)
                   )
                 )
-                (local.set $absRaw (f64.abs (local.get $raw)))
-                (local.set $outR
-                  (f64.div
-                    (f64.mul (f64.const 0.72) (local.get $raw))
-                    (f64.add (f64.const 0.72) (local.get $absRaw))
-                  )
-                )
-                (if (f64.le (f64.abs (local.get $outR)) (f64.const 1e-20))
-                  (then (local.set $outR (f64.const 0.0)))
-                )
-                (f32.store (i32.add (i32.const 20480) (local.get $off)) (f32.demote_f64 (local.get $outR)))
-                (local.set $absOut (f64.abs (local.get $outR)))
-                (if (f64.gt (local.get $absOut) (local.get $maxOut))
-                  (then (local.set $maxOut (local.get $absOut)))
-                )
+                (f32.store (i32.add (i32.const 20480) (local.get $off)) (f32.demote_f64 (local.get $raw)))
               )
             )
           )
@@ -592,6 +565,89 @@
       (local.set $base (i32.add (local.get $base) (local.get $sub)))
       (local.set $rem (i32.sub (local.get $rem) (local.get $sub)))
       (br_if $chunk (i32.gt_s (local.get $rem) (i32.const 0)))
+    )
+
+    ;; Vectorized v128 f32x4 soft-limiter, denormal flush, mono copy, and peak reduction.
+    (local.set $vLim (f32x4.splat (f32.const 0.72)))
+    (local.set $vEps (f32x4.splat (f32.const 1e-20)))
+    (local.set $vPeak (f32x4.splat (f32.demote_f64 (local.get $maxOut))))
+    (local.set $i (i32.const 0))
+    (block $simdDone
+      (loop $simdLoop
+        (br_if $simdDone (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $vX (v128.load (i32.add (i32.const 4096) (local.get $off))))
+        (local.set $vX
+          (f32x4.div
+            (f32x4.mul (local.get $vLim) (local.get $vX))
+            (f32x4.add (local.get $vLim) (f32x4.abs (local.get $vX)))
+          )
+        )
+        (local.set $vX (v128.and (local.get $vX) (f32x4.gt (f32x4.abs (local.get $vX)) (local.get $vEps))))
+        (v128.store (i32.add (i32.const 4096) (local.get $off)) (local.get $vX))
+        (local.set $vPeak (f32x4.max (local.get $vPeak) (f32x4.abs (local.get $vX))))
+        (if (local.get $hasRight)
+          (then
+            (if (local.get $mono)
+              (then (v128.store (i32.add (i32.const 20480) (local.get $off)) (local.get $vX)))
+              (else
+                (local.set $vX (v128.load (i32.add (i32.const 20480) (local.get $off))))
+                (local.set $vX
+                  (f32x4.div
+                    (f32x4.mul (local.get $vLim) (local.get $vX))
+                    (f32x4.add (local.get $vLim) (f32x4.abs (local.get $vX)))
+                  )
+                )
+                (local.set $vX (v128.and (local.get $vX) (f32x4.gt (f32x4.abs (local.get $vX)) (local.get $vEps))))
+                (v128.store (i32.add (i32.const 20480) (local.get $off)) (local.get $vX))
+                (local.set $vPeak (f32x4.max (local.get $vPeak) (f32x4.abs (local.get $vX))))
+              )
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simdLoop)
+      )
+    )
+    (local.set $p (f32x4.extract_lane 0 (local.get $vPeak)))
+    (local.set $p (f32.max (local.get $p) (f32x4.extract_lane 1 (local.get $vPeak))))
+    (local.set $p (f32.max (local.get $p) (f32x4.extract_lane 2 (local.get $vPeak))))
+    (local.set $p (f32.max (local.get $p) (f32x4.extract_lane 3 (local.get $vPeak))))
+    (local.set $maxOut (f64.max (local.get $maxOut) (f64.promote_f32 (local.get $p))))
+    (block $tailDone
+      (loop $tailLoop
+        (br_if $tailDone (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $raw (f64.promote_f32 (f32.load (i32.add (i32.const 4096) (local.get $off)))))
+        (local.set $outL
+          (f64.div (f64.mul (f64.const 0.72) (local.get $raw)) (f64.add (f64.const 0.72) (f64.abs (local.get $raw))))
+        )
+        (if (f64.le (f64.abs (local.get $outL)) (f64.const 1e-20))
+          (then (local.set $outL (f64.const 0.0)))
+        )
+        (f32.store (i32.add (i32.const 4096) (local.get $off)) (f32.demote_f64 (local.get $outL)))
+        (local.set $maxOut (f64.max (local.get $maxOut) (f64.abs (local.get $outL))))
+        (if (local.get $hasRight)
+          (then
+            (if (local.get $mono)
+              (then (f32.store (i32.add (i32.const 20480) (local.get $off)) (f32.demote_f64 (local.get $outL))))
+              (else
+                (local.set $raw (f64.promote_f32 (f32.load (i32.add (i32.const 20480) (local.get $off)))))
+                (local.set $outR
+                  (f64.div (f64.mul (f64.const 0.72) (local.get $raw)) (f64.add (f64.const 0.72) (f64.abs (local.get $raw))))
+                )
+                (if (f64.le (f64.abs (local.get $outR)) (f64.const 1e-20))
+                  (then (local.set $outR (f64.const 0.0)))
+                )
+                (f32.store (i32.add (i32.const 20480) (local.get $off)) (f32.demote_f64 (local.get $outR)))
+                (local.set $maxOut (f64.max (local.get $maxOut) (f64.abs (local.get $outR))))
+              )
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $tailLoop)
+      )
     )
 
     ;; Flush filter & envelope denormals at block boundary.

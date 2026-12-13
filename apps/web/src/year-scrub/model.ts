@@ -110,3 +110,30 @@ export function clipFrameOffset(i: number, frames: number): number {
   const n = Math.max(1, Math.floor(frames));
   return wrapDeg((Math.max(0, i) / n) * YEAR_DEGREES);
 }
+
+const SEASON_LOOK_NAME = 'season-look';
+
+function hasOptOut(tokens: readonly string[], name: string): boolean {
+  return tokens.includes(`no-${name}`) || tokens.includes(`-${name}`);
+}
+
+/**
+ * Returns false when `season-look` is turned off via `?flags=no-season-look` / `-season-look`,
+ * an umbrella opt-out (`living-ring`, `render-hifi`) without explicit `season-look`, or a
+ * `lowStart` worker-flag resolution that omitted `season-look` (#5717).
+ */
+export function isSeasonLookPreviewAllowed(
+  workerFlags: readonly string[] | undefined,
+  addressFlags: readonly string[] | undefined,
+): boolean {
+  const tokens = Array.isArray(addressFlags) ? addressFlags : [];
+  if (hasOptOut(tokens, SEASON_LOOK_NAME)) return false;
+  const explicitOn = tokens.includes(SEASON_LOOK_NAME);
+  if (!explicitOn && (hasOptOut(tokens, 'living-ring') || hasOptOut(tokens, 'render-hifi'))) {
+    return false;
+  }
+  if (Array.isArray(workerFlags)) {
+    return workerFlags.includes(SEASON_LOOK_NAME) || explicitOn;
+  }
+  return true;
+}

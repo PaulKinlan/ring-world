@@ -205,6 +205,15 @@ function isTransferableArrayBuffer(buf: ArrayBufferLike): buf is ArrayBuffer {
   return typeof ArrayBuffer !== 'undefined' && buf instanceof ArrayBuffer;
 }
 
+export function hasSdfSurfaceCrossing(sdf: Int8Array | Float32Array): boolean {
+  let mask = 0;
+  for (let i = 0; i < sdf.length; i++) {
+    mask |= (sdf[i] as number) >= 0 ? 1 : 2;
+    if (mask === 3) return true;
+  }
+  return false;
+}
+
 /** Type guard identifying private pre/post-init `digging` `MessagePort` handoff messages. */
 export function isDiggingRenderPortMessage(value: unknown): value is DiggingRenderPortMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -351,23 +360,13 @@ export function attachDiggingRenderBridge(
     const rects: TerrainDigCutoutRect[] = [];
     const seenFootprints = new Set<string>();
     for (const item of cachedChunks.values()) {
-      const pad = item.pad ?? 1;
-      const voxelSizeM = item.voxelSizeM ?? 1;
-      const spanM = (item.size - 2 * pad) * voxelSizeM;
+      if (!hasSdfSurfaceCrossing(item.sdf)) continue;
+      const spanM = (item.size - 2 * (item.pad ?? 1)) * (item.voxelSizeM ?? 1);
       if (!Number.isFinite(spanM) || spanM <= 0) continue;
-      const footprintId = `${item.origin.ts0}:${item.origin.s}:${item.origin.u}:${spanM}`;
+      const footprintId = `${item.origin.ts0}:${item.origin.s}:${item.origin.u}:${item.origin.h}:${spanM}`;
       if (seenFootprints.has(footprintId)) continue;
       seenFootprints.add(footprintId);
-      rects.push({
-        key: item.key,
-        origin: {
-          ts0: item.origin.ts0,
-          s: item.origin.s,
-          u: item.origin.u,
-          h: item.origin.h,
-        },
-        spanM,
-      });
+      rects.push({ key: item.key, origin: { ...item.origin }, spanM });
     }
     return rects;
   };

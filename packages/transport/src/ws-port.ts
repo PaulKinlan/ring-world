@@ -45,7 +45,7 @@ export interface WebSocketPortOptions {
   readonly onBinary?: (bytes: Uint8Array) => void;
   /** Whether binary frames also fire `PortLike` `'message'` listeners (default true when `onBinary` is omitted). */
   readonly deliverBinaryAsMessage?: boolean;
-  /** Called on malformed JSON, oversized frames, or send/listener errors. */
+  /** Called on malformed JSON, oversized frames, or send/listener errors. Default silent no-op. */
   readonly onError?: (err: Error, raw?: unknown) => void;
   /** Called once when the underlying WebSocket closes. */
   readonly onClose?: (code?: number, reason?: string) => void;
@@ -138,7 +138,7 @@ export class WebSocketPort implements PortLike {
       safeOpts.deliverBinaryAsMessage !== undefined
         ? safeOpts.deliverBinaryAsMessage
         : safeOpts.onBinary === undefined;
-    this.#onError = safeOpts.onError ?? ((err) => console.error('[transport/ws]', err));
+    this.#onError = safeOpts.onError ?? (() => {});
     this.#onClose = safeOpts.onClose;
     this.#linkQuality =
       safeOpts.linkQuality ??

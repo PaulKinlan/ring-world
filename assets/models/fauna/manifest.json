@@ -1,0 +1,345 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "fauna/burrower",
+      "plan": "burrower",
+      "file": "burrower/burrower.cc311a4e.glb",
+      "bytes": 36564,
+      "vertexCount": 2202,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 6534
+        },
+        {
+          "firstIndex": 6534,
+          "indexCount": 1497
+        },
+        {
+          "firstIndex": 8031,
+          "indexCount": 540
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.5,
+          -0.277008056640625,
+          0
+        ],
+        "max": [
+          0.5,
+          0.277008056640625,
+          0.4138500988483429
+        ],
+        "radius": 0.551780104637146
+      },
+      "materials": [
+        "body",
+        "belly",
+        "crest",
+        "eye",
+        "horn",
+        "membrane",
+        "emissive",
+        "trim"
+      ],
+      "skin": {
+        "width": 512,
+        "fallbackWidth": 256,
+        "normalBc": {
+          "file": "burrower/burrower.skin.normal.ktx2",
+          "bytes": 122553,
+          "sha256": "220df905459c6c8c75f3c92cd4f019b4501bcd2d76335270642b45a5ea22328c"
+        },
+        "mrBc": {
+          "file": "burrower/burrower.skin.mr.ktx2",
+          "bytes": 78494,
+          "sha256": "deef9852c436aae08a2539425efdc4eaf637364d2ad5366ff904cf57ec325741"
+        },
+        "normalFallback": {
+          "file": "burrower/burrower.skin.normal.png",
+          "bytes": 151541,
+          "sha256": "36e48c55fc76a339e5159ff8fa34eee6f718ca13ab62a316547fa5b563bb0c0c"
+        },
+        "mrFallback": {
+          "file": "burrower/burrower.skin.mr.png",
+          "bytes": 96251,
+          "sha256": "65dca0bbbb6e6478c8ceb3a53d25c2526189beaee2f67af3ffb62002960d2c64"
+        }
+      }
+    },
+    {
+      "id": "fauna/construct",
+      "plan": "construct",
+      "file": "construct/construct.4a0ce8b8.glb",
+      "bytes": 37436,
+      "vertexCount": 1822,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 7110
+        },
+        {
+          "firstIndex": 7110,
+          "indexCount": 1497
+        },
+        {
+          "firstIndex": 8607,
+          "indexCount": 537
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.5,
+          -0.4930296838283539,
+          -0.3061385750770569
+        ],
+        "max": [
+          0.5,
+          0.4930296838283539,
+          0.3061385750770569
+        ],
+        "radius": 0.6137179136276245
+      },
+      "materials": [
+        "body",
+        "belly",
+        "crest",
+        "eye",
+        "horn",
+        "membrane",
+        "emissive",
+        "trim"
+      ],
+      "skin": {
+        "width": 512,
+        "fallbackWidth": 256,
+        "normalBc": {
+          "file": "construct/construct.skin.normal.ktx2",
+          "bytes": 85981,
+          "sha256": "fdeb2e690d72abd72cf6867cf8bd793ff7411a68978500ecc5dcc2ea9c407331"
+        },
+        "mrBc": {
+          "file": "construct/construct.skin.mr.ktx2",
+          "bytes": 49710,
+          "sha256": "b909663229d6bd6e79c93e962e580e2ddbc166035ffa2a43790234bd94fc13a0"
+        },
+        "normalFallback": {
+          "file": "construct/construct.skin.normal.png",
+          "bytes": 123348,
+          "sha256": "5d2f84927b56b6dcfc0b86b3332940218acdcc36d1585d50b2a8dcd7859156ae"
+        },
+        "mrFallback": {
+          "file": "construct/construct.skin.mr.png",
+          "bytes": 76323,
+          "sha256": "e16f03f1cb66420a69346f1dba117ec5856754239ac1a5d26e07624ba70ea3f1"
+        }
+      }
+    },
+    {
+      "id": "fauna/glider",
+      "plan": "glider",
+      "file": "glider/glider.c3d70a73.glb",
+      "bytes": 22024,
+      "vertexCount": 949,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 4008
+        },
+        {
+          "firstIndex": 4008,
+          "indexCount": 1500
+        },
+        {
+          "firstIndex": 5508,
+          "indexCount": 540
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.5,
+          -0.9393506050109863,
+          -0.09960920363664627
+        ],
+        "max": [
+          0.5,
+          0.9393506050109863,
+          0.09960920363664627
+        ],
+        "radius": 0.9678299427032471
+      },
+      "materials": [
+        "body",
+        "belly",
+        "crest",
+        "eye",
+        "horn",
+        "membrane",
+        "emissive",
+        "trim"
+      ],
+      "skin": {
+        "width": 512,
+        "fallbackWidth": 256,
+        "normalBc": {
+          "file": "glider/glider.skin.normal.ktx2",
+          "bytes": 114922,
+          "sha256": "93e14a578c2025e18d596e861603d5e3fc909d8fd76b7386f41d2f861c1edb77"
+        },
+        "mrBc": {
+          "file": "glider/glider.skin.mr.ktx2",
+          "bytes": 67735,
+          "sha256": "368ac09c561cb684abc8746ebcc4b301ab45fd1129bf0513aaceb45f8e4f4e1c"
+        },
+        "normalFallback": {
+          "file": "glider/glider.skin.normal.png",
+          "bytes": 139666,
+          "sha256": "ab922c3ecce79afc863768b013cbef036287865f20533bb3fde22eee202d9daa"
+        },
+        "mrFallback": {
+          "file": "glider/glider.skin.mr.png",
+          "bytes": 79927,
+          "sha256": "fe27b2d563703af8fd91970f60de127b31114c3bcdfa66e1376d3090c8a13c0d"
+        }
+      }
+    },
+    {
+      "id": "fauna/grazer",
+      "plan": "grazer",
+      "file": "grazer/grazer.054a5471.glb",
+      "bytes": 38616,
+      "vertexCount": 1704,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 7044
+        },
+        {
+          "firstIndex": 7044,
+          "indexCount": 1497
+        },
+        {
+          "firstIndex": 8541,
+          "indexCount": 537
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.5,
+          -0.12637445330619812,
+          0
+        ],
+        "max": [
+          0.5,
+          0.12637445330619812,
+          0.9131276607513428
+        ],
+        "radius": 0.9450901746749878
+      },
+      "materials": [
+        "body",
+        "belly",
+        "crest",
+        "eye",
+        "horn",
+        "membrane",
+        "emissive",
+        "trim"
+      ],
+      "skin": {
+        "width": 512,
+        "fallbackWidth": 256,
+        "normalBc": {
+          "file": "grazer/grazer.skin.normal.ktx2",
+          "bytes": 146354,
+          "sha256": "5c7e5bd8a2abc5430fa04e24d8b2ad80b8fd7ca438df80f4d20aed8ad2510ceb"
+        },
+        "mrBc": {
+          "file": "grazer/grazer.skin.mr.ktx2",
+          "bytes": 51821,
+          "sha256": "d14f2ab31503859f060a91b50124751aef198bbd6547f4221b0c170002316f50"
+        },
+        "normalFallback": {
+          "file": "grazer/grazer.skin.normal.png",
+          "bytes": 148119,
+          "sha256": "16aeffb0c9e375557e4b84fede7fbe5635a76a15847bc071a366c97b302e6ba7"
+        },
+        "mrFallback": {
+          "file": "grazer/grazer.skin.mr.png",
+          "bytes": 74668,
+          "sha256": "a72fafbbb2b5840f19657729de2fe86d50348e384619f4890f8387da232b4575"
+        }
+      }
+    },
+    {
+      "id": "fauna/shoaler",
+      "plan": "shoaler",
+      "file": "shoaler/shoaler.c40764eb.glb",
+      "bytes": 24316,
+      "vertexCount": 1021,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 4158
+        },
+        {
+          "firstIndex": 4158,
+          "indexCount": 1497
+        },
+        {
+          "firstIndex": 5655,
+          "indexCount": 537
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -0.5,
+          -0.28504499793052673,
+          -0.22170166671276093
+        ],
+        "max": [
+          0.5,
+          0.28504499793052673,
+          0.22170166671276093
+        ],
+        "radius": 0.5407229661941528
+      },
+      "materials": [
+        "body",
+        "belly",
+        "crest",
+        "eye",
+        "horn",
+        "membrane",
+        "emissive",
+        "trim"
+      ],
+      "skin": {
+        "width": 512,
+        "fallbackWidth": 256,
+        "normalBc": {
+          "file": "shoaler/shoaler.skin.normal.ktx2",
+          "bytes": 85482,
+          "sha256": "e084b3cf76df96fd1ccfa07b7dbbe33e81ca839051c5449a9bc005201a76b021"
+        },
+        "mrBc": {
+          "file": "shoaler/shoaler.skin.mr.ktx2",
+          "bytes": 50586,
+          "sha256": "09011741b59c93fce6a579958955b9ea6f98e1a557bd7d04360f9280b3d6ed36"
+        },
+        "normalFallback": {
+          "file": "shoaler/shoaler.skin.normal.png",
+          "bytes": 134699,
+          "sha256": "ef5de76dfb306dcf5eeaa161e1647751bc2792abe2d55c3b4b5119e9beec343d"
+        },
+        "mrFallback": {
+          "file": "shoaler/shoaler.skin.mr.png",
+          "bytes": 74586,
+          "sha256": "54341172f12a8487a3f6c44fa236f12c4f56a5db62d0530858d7a6dbe021015c"
+        }
+      }
+    }
+  ]
+}

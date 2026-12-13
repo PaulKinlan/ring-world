@@ -27,6 +27,14 @@ struct RiverDragonfliesParams {
   sunDir: vec4<f32>,
   // xyz = starColorRGB, w = unused
   starRgb: vec4<f32>,
+  // xyz = ring littoralSkimmer primary RGB, w = splitWingFactor [0, 1]
+  ringPrimary: vec4<f32>,
+  // xyz = ring littoralSkimmer secondary RGB, w = flapRateMul [0.55, 2.0]
+  ringSecondary: vec4<f32>,
+  // xyz = ring littoralSkimmer accent RGB, w = serenityAlpha [0, 1]
+  ringAccent: vec4<f32>,
+  // xyz = ring biolum RGB, w = biolumGain
+  ringBiolum: vec4<f32>,
 };
 
 struct RiverDragonflyInstance {
@@ -149,8 +157,9 @@ fn vsMain(
 
   out.clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
 
-  // Rapid high-frequency 4-wing iridescent shimmer glint
-  let wingShimmer = clamp(0.5 + 0.5 * sin(simT * 26.0 + pRad * 11.0), 0.0, 1.0);
+  // Rapid high-frequency twin-vane iridescent shimmer glint scaled by ring flapRateMul
+  let flapMul = clamp(params.ringSecondary.w, 0.55, 2.0);
+  let wingShimmer = clamp(0.5 + 0.5 * sin(simT * 26.0 * flapMul + pRad * 11.0), 0.0, 1.0);
   let sunD = params.sunDir.xyz;
   let sunCatch = clamp(clamp(0.45 + 0.55 * dot(tiltUp, sunD), 0.0, 1.0) * params.anim.y, 0.0, 1.0);
 
@@ -189,37 +198,43 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let headMask = 1.0 - smoothstep(0.07, 0.14, headDist);
   let solidBody = clamp(max(bodyMask, headMask), 0.0, 1.0);
 
-  // 2. Iconic 4-wing outstretched cross-glint silhouette:
-  //    Upper forewing pair angled slightly forward; lower hindwing pair angled slightly aft.
-  let foreY = 0.24 + ax * 0.14;
-  let foreHalfChord = 0.095 * smoothstep(0.02, 0.22, ax) * (1.0 - smoothstep(0.68, 0.99, ax));
+  // 2. Twin-vane littoral skimmer cross-glint silhouette with ring strangeness splitWingFactor
+  let splitVane = clamp(params.ringPrimary.w, 0.0, 1.0);
+  let foreY = 0.24 + 0.06 * splitVane + ax * (0.14 + 0.08 * splitVane);
+  let foreHalfChord = (0.095 - 0.015 * splitVane) * smoothstep(0.02, 0.22, ax) * (1.0 - smoothstep(0.68, 0.99, ax));
   let foreMask = (1.0 - smoothstep(foreHalfChord * 0.45, foreHalfChord + 0.04, abs(y - foreY)))
     * smoothstep(0.05, 0.14, ax)
     * (1.0 - smoothstep(0.88, 0.99, ax));
 
-  let hindY = 0.04 - ax * 0.16;
-  let hindHalfChord = 0.105 * smoothstep(0.02, 0.20, ax) * (1.0 - smoothstep(0.62, 0.94, ax));
+  let hindY = 0.04 - 0.07 * splitVane - ax * (0.16 + 0.07 * splitVane);
+  let hindHalfChord = (0.105 - 0.015 * splitVane) * smoothstep(0.02, 0.20, ax) * (1.0 - smoothstep(0.62, 0.94, ax));
   let hindMask = (1.0 - smoothstep(hindHalfChord * 0.45, hindHalfChord + 0.04, abs(y - hindY)))
     * smoothstep(0.05, 0.14, ax)
     * (1.0 - smoothstep(0.82, 0.94, ax));
 
   let wingMask = clamp(max(foreMask, hindMask), 0.0, 1.0);
   let wingAlpha = wingMask * (0.44 + 0.36 * wingShimmer + 0.12 * sunCatch);
-  let alpha = clamp(max(solidBody * 0.94, wingAlpha) * distFade * (0.78 + 0.18 * daylight), 0.0, 0.94);
+  let serenityAlpha = clamp(params.ringAccent.w, 0.0, 1.0);
+  let alpha = clamp(
+    max(solidBody * 0.94, wingAlpha) * distFade * serenityAlpha * (0.78 + 0.18 * daylight),
+    0.0,
+    0.94,
+  );
   if (alpha <= 0.015) {
     return vec4<f32>(0.0);
   }
 
-  // Iridescent metallic emerald-teal <-> electric cobalt-blue body coloration
-  let emeraldCol = vec3<f32>(0.08, 0.86, 0.62);
-  let cobaltCol = vec3<f32>(0.12, 0.56, 0.98);
-  let metallicBody = mix(emeraldCol, cobaltCol, paletteMix) * (0.58 + 0.52 * sunCatch);
+  // Ring-native littoral skimmer carapace coloration driven by TreeOfLife niche hues
+  let colA = clamp(params.ringPrimary.xyz * 1.45, vec3<f32>(0.04), vec3<f32>(1.0));
+  let colB = clamp(params.ringSecondary.xyz * 1.45, vec3<f32>(0.04), vec3<f32>(1.0));
+  let metallicBody = mix(colA, colB, paletteMix) * (0.58 + 0.52 * sunCatch);
 
-  // Translucent gossamer silver-cyan wing glint catching bright sun
+  // Translucent iridescent star-shifted vane glint catching bright sun
   let safeStarRgb = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let sunTint = mix(vec3<f32>(0.92, 0.98, 1.0), vec3<f32>(1.0, 0.88, 0.66), goldenFactor)
     * safeStarRgb;
-  let wingCol = mix(vec3<f32>(0.55, 0.84, 0.94), sunTint, 0.45 + 0.45 * wingShimmer)
+  let accentVane = clamp(params.ringAccent.xyz * 1.35 + vec3<f32>(0.18), vec3<f32>(0.1), vec3<f32>(1.0));
+  let wingCol = mix(accentVane, sunTint, 0.45 + 0.45 * wingShimmer)
     * (0.65 + 0.45 * sunCatch + 0.18 * dartEnergy);
 
   let rawRgb = mix(wingCol, metallicBody, solidBody) * (0.45 + 0.55 * daylight);

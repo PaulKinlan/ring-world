@@ -371,6 +371,36 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       expect(rightHudRect.right).toBeLessThanOrEqual(1440);
       expect(rectsOverlap(rightHudRect, rightPerf.getBoundingClientRect())).toBe(false);
 
+      // Right-edge clamping & wrapping across desktop, tablet, and narrow right-column viewports (#5781):
+      // .aw-digging-hud must stay 100% inside the viewport with zero horizontal clipping of
+      // `Q carve · Shift+Q panel` or `Seam Grid: Off`.
+      for (const [vw, vh, colMaxW] of [
+        [1440, 900, 'min(27.5em, calc(100dvw - 24px))'],
+        [768, 900, 'min(22em, calc(50dvw - 12px))'],
+        [620, 800, '48dvw'],
+        [480, 800, '48dvw'],
+        [390, 844, '48dvw'],
+      ] as const) {
+        await page.viewport(vw, vh);
+        topRight.style.maxWidth = colMaxW;
+        const hEl = rightHud as HTMLElement;
+        const r = hEl.getBoundingClientRect();
+        expect(r.left, `left at ${vw}x${vh}`).toBeGreaterThanOrEqual(0);
+        expect(r.right, `right at ${vw}x${vh}`).toBeLessThanOrEqual(vw + 0.5);
+        expect(hEl.scrollWidth, `no horizontal clipping at ${vw}x${vh}`).toBeLessThanOrEqual(
+          hEl.clientWidth + 1,
+        );
+        for (const child of hEl.querySelectorAll<HTMLElement>(
+          '.aw-digging-btn, .aw-digging-shortcut',
+        )) {
+          const cr = child.getBoundingClientRect();
+          expect(cr.right, `child ${child.textContent} at ${vw}x${vh}`).toBeLessThanOrEqual(
+            Math.min(vw, r.right) + 0.5,
+          );
+        }
+      }
+      await page.viewport(1440, 900);
+
       activeCtrl.stop();
       uiHost.remove();
 

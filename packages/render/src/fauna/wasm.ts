@@ -20,6 +20,7 @@ export interface FaunaPackScratchLike {
 }
 
 const WASM_PAGE_BYTES = 65_536;
+const MAX_WASM_MEMORY_BYTES = 512 * WASM_PAGE_BYTES;
 const CFG_HEADER_BYTES = 256;
 const LENS_BYTES = 20;
 const SPECIES_FLOATS = 12;
@@ -44,7 +45,11 @@ function decodeBase64Bytes(b64: string): Uint8Array<ArrayBuffer> {
     }
     return out;
   }
-  const buf = Buffer.from(b64, 'base64');
+  const B = (globalThis as { Buffer?: { from(s: string, enc: string): Uint8Array } }).Buffer;
+  if (!B) {
+    throw new Error('Cannot decode fauna WASM bytes: neither atob nor Buffer is available');
+  }
+  const buf = B.from(b64, 'base64');
   const out = new Uint8Array(new ArrayBuffer(buf.byteLength));
   out.set(buf);
   return out;
@@ -213,6 +218,13 @@ function createRunner(): FaunaWasmRunner | null {
     let memU16 = new Uint16Array(0);
 
     const ensureMemory = (neededBytes: number): boolean => {
+      if (
+        !Number.isSafeInteger(neededBytes) ||
+        neededBytes < 0 ||
+        neededBytes > MAX_WASM_MEMORY_BYTES
+      ) {
+        return false;
+      }
       let buf = memory.buffer;
       if (neededBytes > buf.byteLength) {
         const deltaBytes = neededBytes - buf.byteLength;

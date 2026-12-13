@@ -8,15 +8,28 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DesertCanyonEngine } from './engine.ts';
 import type { DesertCanyonSampleInput } from './types.ts';
-import { resolveWat2Wasm } from './wasm/build.ts';
 import {
-  decodeDesertCanyonKernelBytes,
+  createDesertCanyonNsvf,
+  noiseSvfSimdLoader,
   resetDesertCanyonWasmModuleCache,
   setForceDesertCanyonTsFallback,
 } from './wasm/runtime.ts';
 
 const dir = dirname(fileURLToPath(import.meta.url));
+const nsvfDir = join(dir, '..', 'dsp-wasm', 'noise-svf-simd');
 const repoRoot = join(dir, '../../../..');
+
+function resolveWat2Wasm(): string | null {
+  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
+      return candidate;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
 
 function maxAbsDiff(a: Float32Array, b: Float32Array): number {
   let max = 0;
@@ -34,43 +47,26 @@ afterEach(() => {
 
 describe('audio/desert-canyon WASM DSP kernel', () => {
   it('stays <= 4,096 B, zero-import, AudioWorklet-safe without atob/Buffer, and matches committed .wat/.wasm', () => {
-    const wasmBytes = new Uint8Array(readFileSync(join(dir, 'wasm/desert-canyon-kernel.wasm')));
+    const wasmBytes = new Uint8Array(readFileSync(join(nsvfDir, 'noise-svf-simd-kernel.wasm')));
     expect(wasmBytes.byteLength).toBeGreaterThan(0);
     expect(wasmBytes.byteLength).toBeLessThanOrEqual(4_096);
     expect(WebAssembly.validate(wasmBytes)).toBe(true);
-
-    const origAtob = globalThis.atob;
-    Object.defineProperty(globalThis, 'atob', { value: undefined, configurable: true });
-    let decoded: Uint8Array;
-    try {
-      decoded = decodeDesertCanyonKernelBytes();
-    } finally {
-      Object.defineProperty(globalThis, 'atob', { value: origAtob, configurable: true });
-    }
-    expect(Buffer.compare(Buffer.from(decoded), Buffer.from(wasmBytes))).toBe(0);
-    expect(decodeDesertCanyonKernelBytes('!!!').byteLength).toBe(0);
-    expect(decodeDesertCanyonKernelBytes('A').byteLength).toBe(0);
+    expect(Buffer.compare(Buffer.from(noiseSvfSimdLoader.getBytes()), Buffer.from(wasmBytes))).toBe(
+      0,
+    );
 
     const mod = new WebAssembly.Module(wasmBytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
-    const exportNames = WebAssembly.Module.exports(mod)
-      .map((e) => e.name)
-      .sort();
-    expect(exportNames).toEqual(['mem', 'renderBlock']);
+    const inst = createDesertCanyonNsvf(1);
+    expect(inst.usingWasm).toBe(true);
+    expect(inst.views?.memory.buffer.byteLength).toBe(65_536);
 
-    const instance = new WebAssembly.Instance(mod, {});
-    const mem = instance.exports.mem as WebAssembly.Memory;
-    const renderBlock = instance.exports.renderBlock as (n: number) => void;
-    expect(mem.buffer.byteLength).toBe(65_536);
+    inst.renderBlock(0);
+    inst.renderBlock(-8);
+    inst.renderBlock(20_000);
 
-    // Verify out-of-range block sizes clamp safely without trapping or growing memory.
-    renderBlock(0);
-    renderBlock(-8);
-    renderBlock(20_000);
-    expect(mem.buffer.byteLength).toBe(65_536);
-
-    const watSrc = readFileSync(join(dir, 'wasm/desert-canyon-kernel.wat'), 'utf8');
-    expect(watSrc).toContain('(memory (export "mem") 1)');
+    const watSrc = readFileSync(join(nsvfDir, 'noise-svf-simd-kernel.wat'), 'utf8');
+    expect(watSrc).toContain('(memory (export "mem") 1 1)');
     expect(watSrc).not.toContain('memory.grow');
 
     const runtimeSrc = readFileSync(join(dir, 'wasm/runtime.ts'), 'utf8');
@@ -81,7 +77,7 @@ describe('audio/desert-canyon WASM DSP kernel', () => {
     expect(engineSrc).not.toMatch(/\bBuffer\b/);
 
     if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(dir, 'wasm/build.ts'), '--check'], {
+      execFileSync(process.execPath, [join(nsvfDir, 'build.ts'), '--check'], {
         cwd: repoRoot,
         stdio: 'pipe',
       });

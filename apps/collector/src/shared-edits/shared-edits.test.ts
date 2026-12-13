@@ -13,6 +13,7 @@ import {
 } from './store.ts';
 import {
   checkSharedEditOpInput,
+  DIG_EDIT_ACTIONS,
   SHARED_EDIT_COMPACTION_THRESHOLD,
   SHARED_EDIT_HOURLY_LIMIT_AGENT,
   SHARED_EDIT_HOURLY_LIMIT_HUMAN,
@@ -552,6 +553,95 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
       expect(staleCompact?.snapshotHash).toBe('winner99');
     } finally {
       close();
+    }
+  });
+
+  it('accepts dig smooth input (canonicalized to flatten + targetHM) and validates optional finite targetHM (#5808)', async () => {
+    expect(DIG_EDIT_ACTIONS).toEqual(['carve', 'fill', 'flatten']);
+    const pos = { ts0: 4, s: 12, u: 96, h: 18.25 };
+
+    const smoothChecked = checkSharedEditOpInput(
+      {
+        kind: 'dig',
+        action: 'smooth',
+        entityId: 'sidekick-1-1',
+        clientOpId: 'sk-smooth-1',
+        authorId: 'agent:p_0123456789abcdef0123456789abcdef:1',
+        authorKind: 'agent',
+        simTimeS: 1.5,
+        payload: { pos, radiusM: 1.75, strength: 0.65, targetHM: 18.1254 },
+      },
+      SMALL_CIRC_M,
+    );
+    expect(smoothChecked.ok).toBe(true);
+    if (smoothChecked.ok) {
+      expect(smoothChecked.value.action).toBe('flatten');
+      expect('targetHM' in smoothChecked.value.payload).toBe(true);
+      if ('targetHM' in smoothChecked.value.payload) {
+        expect(smoothChecked.value.payload.targetHM).toBe(18.125);
+      }
+    }
+
+    // Also persists through real SQLite D1 CHECK constraint cleanly when targetHM omitted.
+    const { db, close } = createSqliteD1();
+    try {
+      const persistedSmooth = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'dig',
+          action: 'smooth',
+          entityId: 'sidekick-1-smooth-d1',
+          clientOpId: 'sk-smooth-d1-1',
+          authorId: 'agent:p_0123456789abcdef0123456789abcdef:1',
+          authorKind: 'agent',
+          simTimeS: 2.0,
+          payload: { pos, radiusM: 1.5, strength: 0.65 },
+        },
+        { circumferenceM: SMALL_CIRC_M },
+      );
+      expect(persistedSmooth.ok).toBe(true);
+      if (persistedSmooth.ok) {
+        expect(persistedSmooth.op.action).toBe('flatten');
+        expect(persistedSmooth.op.payload.targetHM).toBe(18.25);
+      }
+    } finally {
+      close();
+    }
+
+    const noTargetChecked = checkSharedEditOpInput(
+      {
+        kind: 'dig',
+        action: 'carve',
+        entityId: 'sidekick-1-2',
+        clientOpId: 'sk-carve-2',
+        authorId: 'guest:alice',
+        authorKind: 'human',
+        simTimeS: 2,
+        payload: { pos, radiusM: 1.2, strength: 0.5 },
+      },
+      SMALL_CIRC_M,
+    );
+    expect(noTargetChecked.ok).toBe(true);
+    if (noTargetChecked.ok && 'radiusM' in noTargetChecked.value.payload) {
+      expect(Object.hasOwn(noTargetChecked.value.payload, 'targetHM')).toBe(false);
+    }
+
+    for (const badTargetHM of [Number.NaN, Number.POSITIVE_INFINITY, -2e7, '12.5', null]) {
+      const bad = checkSharedEditOpInput(
+        {
+          kind: 'dig',
+          action: 'flatten',
+          entityId: 'sidekick-1-3',
+          clientOpId: 'sk-bad-thm',
+          authorId: 'guest:alice',
+          authorKind: 'human',
+          simTimeS: 2,
+          payload: { pos, radiusM: 1.5, targetHM: badTargetHM },
+        },
+        SMALL_CIRC_M,
+      );
+      expect(bad.ok).toBe(false);
     }
   });
 });

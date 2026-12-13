@@ -26,6 +26,8 @@ import {
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { GULLY_DEPTH_M } from '../water/carve/streams.ts';
 import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
+import { evalLocalWeightedTs } from './local-noise-ts.ts';
+import { evalBaseHeightV2Normalised, resolveTerrainVersion } from './v2.ts';
 import { evalBaseHeightScalarWasm } from './wasm/scalar-runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -140,7 +142,8 @@ export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLe
   // Carving to the water changes the ground with slope at most 1 in the base height, so it
   // keeps this bound, except the gullies, which only fine levels draw.
   const gullyMargin = start < GULLY_MIN_OCTAVES && end >= GULLY_MIN_OCTAVES ? GULLY_DEPTH_M : 0;
-  return maxAmp * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin + gullyMargin;
+  const norm = (resolveTerrainVersion(ctx) === 2 ? 1.15 : 1) * (omitted / TOTAL_OCTAVE_NORM);
+  return maxAmp * norm + terraceMargin + gullyMargin;
 }
 
 /** Row-invariant quadratic rim blend weight for `|uNorm|`. */
@@ -234,6 +237,22 @@ export function evalHeightNormalised(
   return carvePoint(ctx, ts0, s, u, base, octaveEnd >= GULLY_MIN_OCTAVES, null);
 }
 
+const scratchProvV2 = {
+  amp: 0,
+  ridgeW: 0,
+  count: 0,
+  weights: scratchBlend.weights,
+  styleIndices: scratchBlend.styleIndices,
+};
+
+function sampleProvinceV2(ctx: RingContext, sNorm: number, uNorm: number): typeof scratchProvV2 {
+  sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
+  scratchProvV2.amp = scratchBlend.heightAmplitudeM;
+  scratchProvV2.ridgeW = scratchBlend.ridgeWeight;
+  scratchProvV2.count = scratchBlend.count;
+  return scratchProvV2;
+}
+
 /**
  * As `evalHeightNormalised`, without the carving: the ground the water network is grown on
  * (rivers first, terrain to fit). Allocates nothing; uses the synchronous WAT scalar kernel
@@ -246,6 +265,10 @@ export function evalBaseHeightNormalised(
   u: number,
   octaveEnd: number,
 ): number {
+  if (resolveTerrainVersion(ctx) === 2) {
+    assertValidContext(ctx);
+    return evalBaseHeightV2Normalised(ctx, ts0, s, u, octaveEnd, evalRimHeight, sampleProvinceV2);
+  }
   const wasmH = evalBaseHeightScalarWasm(ctx, ts0, s, u, octaveEnd);
   if (wasmH !== null) return wasmH;
   return evalBaseHeightNormalisedTs(ctx, ts0, s, u, octaveEnd);
@@ -260,6 +283,9 @@ export function evalBaseHeightNormalisedTs(
   octaveEnd: number,
 ): number {
   assertValidContext(ctx);
+  if (resolveTerrainVersion(ctx) === 2) {
+    return evalBaseHeightV2Normalised(ctx, ts0, s, u, octaveEnd, evalRimHeight, sampleProvinceV2);
+  }
   const ts0Safe = Number.isFinite(ts0) ? ts0 : 0;
   const sSafe = Number.isFinite(s) ? s : 0;
   const uSafe = Number.isFinite(u) ? u : 0;
@@ -312,7 +338,35 @@ export function evalBaseHeightNormalisedTs(
     }
   }
 
+  const useFusedLocal =
+    Math.abs(uSafe) < 1e9 &&
+    octaveEnd >= 0 &&
+    octaveEnd <= TERRAIN_OCTAVES &&
+    Number.isInteger(octaveEnd) &&
+    Number.isInteger(ctx.localPeriodS) &&
+    ctx.localPeriodS > 0 &&
+    ctx.localOctaves.octaves === TERRAIN_OCTAVES &&
+    ctx.localOctaves.gain === LOCAL_GAIN &&
+    ctx.localOctaves.firstPeriodY === 0;
+
   if (!hasTerrace) {
+    if (useFusedLocal) {
+      return (
+        macroH +
+        rimH +
+        amp *
+          evalLocalWeightedTs(
+            ctx.fbmSeed,
+            ctx.ridgedSeed,
+            xL,
+            yL,
+            ctx.localPeriodS,
+            0,
+            octaveEnd,
+            ridgeW,
+          )
+      );
+    }
     const fbmVal = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, octaveEnd);
     const ridgedVal =
       ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, octaveEnd) : 0;
@@ -322,9 +376,14 @@ export function evalBaseHeightNormalisedTs(
   // Apply terracing strictly to the coarse octave-0 base (which every tile level 0..12
   // evaluates), then add higher octaves linearly so coarse-vs-fine octave additivity
   // holds exact everywhere without nonlinear distortion.
-  const fbm0 = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, 1);
-  const ridged0 = ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, 1) : 0;
-  const baseH = macroH + rimH + amp * ((1 - ridgeW) * fbm0 + ridgeW * ridged0);
+  const baseH =
+    macroH +
+    rimH +
+    amp *
+      (useFusedLocal
+        ? evalLocalWeightedTs(ctx.fbmSeed, ctx.ridgedSeed, xL, yL, ctx.localPeriodS, 0, 1, ridgeW)
+        : (1 - ridgeW) * fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, 1) +
+          ridgeW * (ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, 1) : 0));
 
   let terraceDelta = 0;
   for (let i = 0; i < count; i++) {
@@ -338,6 +397,23 @@ export function evalBaseHeightNormalisedTs(
 
   if (octaveEnd <= 1) return baseH + terraceDelta;
 
+  if (useFusedLocal) {
+    return (
+      baseH +
+      terraceDelta +
+      amp *
+        evalLocalWeightedTs(
+          ctx.fbmSeed,
+          ctx.ridgedSeed,
+          xL,
+          yL,
+          ctx.localPeriodS,
+          1,
+          octaveEnd,
+          ridgeW,
+        )
+    );
+  }
   const fbmRest = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 1, octaveEnd);
   const ridgedRest =
     ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 1, octaveEnd) : 0;

@@ -55,13 +55,21 @@ struct TileInstance {
   tileInfo: vec4<u32>,
 };
 
+struct DigCutoutBox {
+  // xy: rect (dsMin, duMin), zw: rect (dsMax, duMax) in camera-relative metres
+  su: vec4<f32>,
+  // x: hMin (world m), y: hMax (world m), zw: unused
+  h: vec4<f32>,
+};
+
 struct DigCutoutBuffer {
   // x: active cutout count (0..256), yzw: unused
   header: vec4<u32>,
   // xy: union (dsMin, duMin), zw: union (dsMax, duMax) in camera-relative metres
   bounds: vec4<f32>,
-  // xy: rect (dsMin, duMin), zw: rect (dsMax, duMax) in camera-relative metres
-  rects: array<vec4<f32>, 256>,
+  // x: union hMin (world m), y: union hMax (world m), zw: unused
+  hBounds: vec4<f32>,
+  boxes: array<DigCutoutBox, 256>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -98,18 +106,23 @@ struct VOut {
   @location(7) rimState: vec4<f32>,
 };
 
-fn isInDigCutout(su: vec2<f32>) -> bool {
+fn isInDigCutout(su: vec2<f32>, h: f32) -> bool {
   let count = digCutouts.header.x;
   if (count == 0u) {
     return false;
   }
   let b = digCutouts.bounds;
-  if (su.x < b.x || su.x > b.z || su.y < b.y || su.y > b.w) {
+  let hb = digCutouts.hBounds;
+  if (su.x < b.x || su.x > b.z || su.y < b.y || su.y > b.w || h < hb.x || h > hb.y) {
     return false;
   }
   for (var i: u32 = 0u; i < count; i++) {
-    let r = digCutouts.rects[i];
-    if (su.x >= r.x && su.x <= r.z && su.y >= r.y && su.y <= r.w) {
+    let box = digCutouts.boxes[i];
+    if (
+      su.x >= box.su.x && su.x <= box.su.z &&
+      su.y >= box.su.y && su.y <= box.su.w &&
+      h >= box.h.x && h <= box.h.y
+    ) {
       return true;
     }
   }
@@ -839,6 +852,51 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   return computeTerrainVert(in, instIdx);
 }
 
+// Fast 4-tap GPU cubic B-spline slope filter on 65x65 rg16float slopeTex (C1/C2 continuous interior,
+// pinned cleanly to exact hardware bilinear along the 1-texel outer tile rim for 0.0 border seam).
+fn sampleSlopeSmoothC1(uv: vec2<f32>, layer: u32, distM: f32, shoreWater: f32) -> vec2<f32> {
+  let l = i32(layer);
+  let smoothW =
+    clamp((distM - 18.0) * (1.0 / 48.0), 0.0, 1.0) *
+    (1.0 - smoothstep(1000.0, 1800.0, distM)) *
+    (1.0 - shoreWater);
+  if (smoothW <= 0.01) {
+    return textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
+  }
+  let p = uv * 65.0 - vec2<f32>(0.5);
+  let edgePin = clamp(min(min(p.x, p.y), min(64.0 - p.x, 64.0 - p.y)), 0.0, 1.0);
+  if (edgePin <= 0.01) {
+    return textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
+  }
+  let ip = floor(p);
+  let f = p - ip;
+  let om = vec2<f32>(1.0) - f;
+  let f2 = f * f;
+  let om2 = om * om;
+  let w0 = om2 * om * (1.0 / 6.0);
+  let w1 = vec2<f32>(2.0 / 3.0) - f2 * (vec2<f32>(1.0) - f * 0.5);
+  let w2 = vec2<f32>(2.0 / 3.0) - om2 * (vec2<f32>(1.0) - om * 0.5);
+  let w3 = f2 * f * (1.0 / 6.0);
+  let g0 = w0 + w1;
+  let g1 = w2 + w3;
+  let inv65 = 1.0 / 65.0;
+  let minUv = vec2<f32>(MAT_UV_MIN);
+  let maxUv = vec2<f32>(MAT_UV_MAX);
+  let t0 = clamp((ip - vec2<f32>(0.5) + w1 / max(g0, vec2<f32>(1e-5))) * inv65, minUv, maxUv);
+  let t1 = clamp((ip + vec2<f32>(1.5) + w3 / max(g1, vec2<f32>(1e-5))) * inv65, minUv, maxUv);
+  let s00 = textureSampleLevel(slopeTex, linearSampler, vec2<f32>(t0.x, t0.y), l, 0.0).rg;
+  let s10 = textureSampleLevel(slopeTex, linearSampler, vec2<f32>(t1.x, t0.y), l, 0.0).rg;
+  let s01 = textureSampleLevel(slopeTex, linearSampler, vec2<f32>(t0.x, t1.y), l, 0.0).rg;
+  let s11 = textureSampleLevel(slopeTex, linearSampler, vec2<f32>(t1.x, t1.y), l, 0.0).rg;
+  let cubicSlope = (s00 * g0.x + s10 * g1.x) * g0.y + (s01 * g0.x + s11 * g1.x) * g1.y;
+  let k = smoothW * edgePin;
+  if (k >= 0.99) {
+    return cubicSlope;
+  }
+  let c0 = textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
+  return mix(c0, cubicSlope, k);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Derivatives must run in uniform control flow before conditional filtering or morph blends.
@@ -901,7 +959,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     } else {
       mat = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
     }
-    slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
+    slope = sampleSlopeSmoothC1(matUv, layer, distM, shoreWater);
 
     if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
       let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
@@ -1058,7 +1116,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       discard;
     }
   }
-  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
+  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU, in.rimState.z)) {
     discard;
   }
 

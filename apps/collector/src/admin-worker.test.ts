@@ -7,56 +7,6 @@ import { adminPage } from './routes/admin-page.ts';
 import { batch, crash, deprecation } from './test/samples.ts';
 import { startTestWorker, type TestWorker } from './test/worker.ts';
 
-let dev: TestWorker;
-let prod: TestWorker;
-beforeAll(async () => {
-  // Start dev and prod workerd instances sequentially to avoid parallel Wrangler/esbuild spikes (#5475).
-  dev = await startTestWorker();
-  prod = await startTestWorker({ ENV: 'prod' });
-  const post = (path: string, body: unknown, type = 'application/json') =>
-    dev.fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': type },
-      body: JSON.stringify(body),
-    });
-  await post(
-    '/_/obs',
-    batch(
-      [
-        { k: 'event', n: 'boot', th: 'main', t: 1000 },
-        { k: 'event', n: 'loaf', th: 'main', t: 2000, d: { ms: 80, start: 1900 } },
-        { k: 'span', n: 'frame', th: 'render', t0: 1500, d: 40 },
-        { k: 'span', n: 'gen.tile', th: 'gen0', t0: 1910, d: 30 },
-        {
-          k: 'hist',
-          n: 'frame',
-          th: 'render',
-          t: 3000,
-          count: 300,
-          p50: 9,
-          p95: 21,
-          p99: 30,
-          max: 44,
-        },
-        { k: 'count', n: 'chunks', th: 'gen0', t: 3000, v: 12 },
-        {
-          k: 'error',
-          t: 2500,
-          msg: 'boom',
-          stack: 'Error: boom\n    at f (http://x/a.js:1:1)',
-          th: 'sim',
-        },
-      ],
-      'sess-a',
-    ),
-  );
-  await post('/_/obs', batch([{ k: 'event', n: 'boot', th: 'main', t: 1 }], 'sess-b'));
-  await post('/_/reports', [crash, deprecation], 'application/reports+json');
-});
-afterAll(async () => {
-  await Promise.all([dev?.dispose(), prod?.dispose()]);
-});
-
 const get = async (w: TestWorker, path: string, init?: RequestInit) => {
   const res = await w.fetch(path, init);
   const text = await res.text();
@@ -69,6 +19,52 @@ const get = async (w: TestWorker, path: string, init?: RequestInit) => {
 };
 
 describe('dev', () => {
+  let dev: TestWorker;
+  beforeAll(async () => {
+    dev = await startTestWorker();
+    const post = (path: string, body: unknown, type = 'application/json') =>
+      dev.fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': type },
+        body: JSON.stringify(body),
+      });
+    await post(
+      '/_/obs',
+      batch(
+        [
+          { k: 'event', n: 'boot', th: 'main', t: 1000 },
+          { k: 'event', n: 'loaf', th: 'main', t: 2000, d: { ms: 80, start: 1900 } },
+          { k: 'span', n: 'frame', th: 'render', t0: 1500, d: 40 },
+          { k: 'span', n: 'gen.tile', th: 'gen0', t0: 1910, d: 30 },
+          {
+            k: 'hist',
+            n: 'frame',
+            th: 'render',
+            t: 3000,
+            count: 300,
+            p50: 9,
+            p95: 21,
+            p99: 30,
+            max: 44,
+          },
+          { k: 'count', n: 'chunks', th: 'gen0', t: 3000, v: 12 },
+          {
+            k: 'error',
+            t: 2500,
+            msg: 'boom',
+            stack: 'Error: boom\n    at f (http://x/a.js:1:1)',
+            th: 'sim',
+          },
+        ],
+        'sess-a',
+      ),
+    );
+    await post('/_/obs', batch([{ k: 'event', n: 'boot', th: 'main', t: 1 }], 'sess-b'));
+    await post('/_/reports', [crash, deprecation], 'application/reports+json');
+  });
+  afterAll(async () => {
+    await dev?.dispose();
+  });
   it('serves the page, not the game', async () => {
     const { res, body } = await get(dev, '/admin');
     expect(res.status).toBe(200);
@@ -204,6 +200,14 @@ describe('dev', () => {
 });
 
 describe('prod without Access', () => {
+  let prod: TestWorker;
+  beforeAll(async () => {
+    prod = await startTestWorker({ ENV: 'prod' });
+  });
+  afterAll(async () => {
+    await prod?.dispose();
+  });
+
   it.each(['/admin', '/admin/', '/admin/api', '/admin/api/errors', '/admin/api/capabilities'])(
     '%s is absent',
     async (path) => {

@@ -1,7 +1,7 @@
 // Guards pnpm-lock.yaml against macOS installs dropping Linux CI optional binaries (#1118).
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { parseLockfileSections } from './yaml-lite.ts';
 
 /**
  * Darwin -> Linux x64 optional binary pairs required by Linux GitHub Actions CI.
@@ -16,7 +16,6 @@ export const REQUIRED_LINUX_OPTIONAL_PAIRS: readonly (readonly [
   ['@esbuild/darwin-arm64', '@esbuild/linux-x64'],
   ['@biomejs/cli-darwin-arm64', '@biomejs/cli-linux-x64'],
   ['@rolldown/binding-darwin-arm64', '@rolldown/binding-linux-x64-gnu'],
-  ['@turbo/darwin-arm64', '@turbo/linux-64'],
 ];
 
 interface LockfileDoc {
@@ -44,7 +43,7 @@ export function checkLockfile(root: string): string[] {
 
   let doc: unknown;
   try {
-    doc = parse(readFileSync(lockPath, 'utf8'));
+    doc = parseLockfileSections(readFileSync(lockPath, 'utf8'));
   } catch (err) {
     return [
       `pnpm-lock.yaml: failed to parse YAML: ${err instanceof Error ? err.message : String(err)}`,

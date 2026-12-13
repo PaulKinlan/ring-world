@@ -367,7 +367,68 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
         apiCalls.push(url);
         const parsed = new URL(`https://example.test${url}`);
         let data: unknown = {};
-        if (parsed.pathname === '/admin/api/summary') {
+        if (parsed.pathname === '/admin/api/errors') {
+          data = {
+            rows: [
+              {
+                id: 'err-ctx-1',
+                last_seen: 1_700_000_000_000,
+                first_seen: 1_700_000_000_000,
+                count: 2,
+                message: 'Mesh boom',
+                stack: 'Error: Mesh boom',
+                resolved_stack: null,
+                data_json: JSON.stringify({
+                  phase: 'sim',
+                  note: '<img src=x onerror=alert(1)>',
+                  breadcrumbs: [{ t: 10, msg: 'step-ok' }],
+                }),
+                data: {
+                  phase: 'sim',
+                  note: '<img src=x onerror=alert(1)>',
+                  breadcrumbs: [{ t: 10, msg: 'step-ok' }],
+                },
+                thread: 'sim',
+                build: 'dev',
+                gpu: 'apple',
+                address: '/r/amber-hollow',
+                session: 'sess-ctx',
+              },
+            ],
+            nextBefore: null,
+          };
+        } else if (parsed.pathname === '/admin/api/sessions/sess-ctx') {
+          data = {
+            session: {
+              id: 'sess-ctx',
+              started_at: 1_700_000_000_000,
+              last_seen: 1_700_000_005_000,
+              build: 'dev',
+              address: '/r/amber-hollow',
+              gpu: 'apple',
+              ua_class: 'desktop',
+            },
+            errors: [
+              {
+                id: 'err-ctx-1',
+                last_seen: 1_700_000_000_000,
+                message: 'Mesh boom',
+                stack: 'Error: Mesh boom',
+                resolved_stack: null,
+                data: {
+                  phase: 'sim',
+                  note: '<img src=x onerror=alert(1)>',
+                  breadcrumbs: [{ t: 10, msg: 'step-ok' }],
+                },
+                thread: 'sim',
+              },
+            ],
+            reports: [],
+            events: [],
+            spans: [],
+            hists: [],
+          };
+        } else if (parsed.pathname === '/admin/api/summary') {
           data = {
             analyticsEngine: false,
             totals: {
@@ -701,5 +762,19 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     const perfText = mainEl.allText();
     expect(perfText).toContain('style 14.50 ms / forced 4.25 ms');
     expect(perfText).toContain('/assets/render.js [RAF]');
+
+    // Errors and session tabs surface collapsible scrubbed data_json context safely (#5509)
+    for (const hash of ['#errors?since=24h', '#session/sess-ctx?db=prod']) {
+      locationObj.hash = hash;
+      for (const fn of listeners.get('hashchange') ?? []) await fn();
+      await new Promise((r) => setTimeout(r, 20));
+      const ctxDetails = mainEl.findAll((n) => n.getAttribute('data-error-context') !== null);
+      expect(ctxDetails).toHaveLength(1);
+      const tabText = mainEl.allText();
+      expect(tabText).toContain('1 breadcrumb');
+      expect(tabText).toContain('step-ok');
+      expect(tabText).toContain('<img src=x onerror=alert(1)>');
+      expect(mainEl.findAll((n) => n.tagName === 'IMG')).toHaveLength(0);
+    }
   });
 });

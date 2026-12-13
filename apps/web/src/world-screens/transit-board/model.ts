@@ -11,7 +11,6 @@ import {
   type UiTransitStation,
 } from '@arcward/ui';
 import type { TransitStation } from '@arcward/worldgen';
-import { formatStationName } from '../../transit/contract.ts';
 import {
   createWebTransitTimetableSample,
   defaultRelayStageForSpec,
@@ -21,6 +20,7 @@ import {
   type WebTransitLineClass,
   type WebTransitRelayStage,
 } from '../../transit/relay-bridge.ts';
+import { formatStationName } from '../../transit/station-name.ts';
 
 /** Most destination rows shown on one station departures board. */
 export const MAX_BOARD_ROWS = 6;

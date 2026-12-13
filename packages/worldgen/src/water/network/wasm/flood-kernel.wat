@@ -9,7 +9,7 @@
 ;;   [0..16)   i32[4] output summary: [orderLength, lakeCount, basinCount, hasSea]
 ;;   [16..16)  caller-managed workspace slices
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 256)
 
   (func $lane (param $h i32) (param $v i32) (result i32)
     (local.set $h (i32.add (local.get $h) (i32.mul (local.get $v) (i32.const 0xc2b2ae3d))))

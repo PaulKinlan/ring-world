@@ -1,6 +1,8 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import viteConfig, {
-  cloudflareDevOptions,
+  collectorProxyOptions,
   createRolldownChunkConfig,
   createServiceWorkerBuildConfig,
 } from './vite.config.ts';
@@ -60,7 +62,7 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     ).toBe(true);
   });
 
-  it('configures minSize >= 4096, shared layers group, and preserves lazy boundaries', () => {
+  it('configures minSize >= 4096, shared layers and boot groups, and preserves opt-in lazy boundaries', () => {
     for (const target of ['main', 'worker'] as const) {
       const { cfg, groups, matchesGroup } = collectGroupTests(target);
       expect(cfg.minSize).toBeGreaterThanOrEqual(4096);
@@ -77,13 +79,16 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         true,
       );
 
-      // Lazy dynamic-import boundaries must never be captured into shared utility groups
-      const lazyModules = [
-        '/repo/apps/web/src/flags/living-explore.ts',
+      // Opt-in lazy dynamic-import boundaries and worklets must never be captured into boot or
+      // shared utility groups (#5442, #5607).
+      const optInLazyModules = [
         '/repo/apps/web/src/onboarding/onboarding-boot.ts',
         '/repo/apps/web/bench/phone/entry.ts',
-        '/repo/apps/web/src/echo-stones/boot.ts',
-        '/repo/apps/web/src/echo-stones/render-bridge.ts',
+        '/repo/apps/web/src/benchmarks/entry.ts',
+        '/repo/apps/web/src/benchmarks/charts.ts',
+        '/repo/apps/web/src/world-lab/boot.ts',
+        '/repo/apps/web/src/ring-minimap/boot.ts',
+        '/repo/apps/web/src/audio-director/engines/volcanic.ts',
         '/repo/packages/render/src/bloom/pass.ts',
         '/repo/packages/render/src/boot.ts',
         '/repo/packages/sim/src/boot.ts',
@@ -93,7 +98,7 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         '/repo/packages/audio/src/soundscape/worklet.ts',
         '/repo/packages/audio/src/worklet/wind.ts',
       ];
-      for (const mod of lazyModules) {
+      for (const mod of optInLazyModules) {
         for (const group of groups) {
           expect(matchesGroup(String(group.name), mod), `${target}:${group.name} -> ${mod}`).toBe(
             false,
@@ -109,20 +114,204 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(
       workerOnly.matchesGroup('audio-light-shared', '/repo/packages/audio/src/soundscape/dsp.ts'),
     ).toBe(true);
+    expect(
+      workerOnly.groups.some((g) =>
+        workerOnly.matchesGroup(String(g.name), '/repo/apps/web/src/echo-stones/render-bridge.ts'),
+      ),
+    ).toBe(false);
 
-    // Main keeps cold-boot core/audio modules out of shared lazy groups to avoid cold-boot bloat
+    // Main consolidates always-loaded bare `/` boot modules while keeping lazy flag modules,
+    // onboarding helpers, and opt-in audio/light/core payloads off the initial preload shell
+    // (#5560, #5607).
     const mainOnly = collectGroupTests('main');
     expect(mainOnly.groups.some((g) => g.name === 'core-shared')).toBe(false);
     expect(mainOnly.groups.some((g) => g.name === 'audio-light-shared')).toBe(false);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/flags/living-explore.ts')).toBe(
+      false,
+    );
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/skeleton/wire.ts')).toBe(true);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/breadcrumbs.ts')).toBe(true);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/resource-errors.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/gpu.ts')).toBe(false);
+    expect(
+      mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/skeleton/bare-launchers.ts'),
+    ).toBe(false);
+    expect(
+      mainOnly.matchesGroup(
+        'boot-shell',
+        '/repo/apps/web/src/flags/ui-onboarding-and-privacy/view.ts',
+      ),
+    ).toBe(false);
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
+      true,
+    );
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/packages/ui/src/panels/flag-hub/panel.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup(
+        'boot-features',
+        '/repo/apps/web/src/audio-director/engines/volcanic.ts',
+      ),
+    ).toBe(false);
   });
 
-  it('preserves cloudflareDevOptions(true) Vitest isolation defaults', () => {
-    expect(cloudflareDevOptions(true)).toEqual({
+  it('preserves collectorProxyOptions(true) Vitest isolation defaults without @cloudflare/vite-plugin', () => {
+    expect(collectorProxyOptions(true)).toEqual({
       persistState: false,
       inspectorPort: false,
     });
-    expect(cloudflareDevOptions(false)).toEqual({
+    expect(collectorProxyOptions(false)).toEqual({
       persistState: { path: expect.stringContaining('apps/collector/.wrangler/state') },
     });
+  });
+
+  it('isolates active bare / boot chunks from dormant sim/worldgen/lazy kernels (#5751)', () => {
+    const mainOnly = collectGroupTests('main');
+
+    // Dormant sim kernels must stay out of `boot-sim`.
+    const dormantSimModules = [
+      '/repo/packages/sim/src/craft/chord/wasm/index.ts',
+      '/repo/packages/sim/src/thermals/wasm/index.ts',
+      '/repo/packages/sim/src/artifacts/wasm/runtime.ts',
+      '/repo/packages/sim/src/building/wasm/index.ts',
+      '/repo/packages/sim/src/player/capsule.ts',
+      '/repo/packages/sim/src/player/wasm.ts',
+      '/repo/packages/sim/src/water/wasm/index.ts',
+      '/repo/packages/sim/src/weather-terminator/wasm/index.ts',
+      '/repo/packages/sim/src/transit/wasm/index.ts',
+      '/repo/packages/sim/src/echo-stones/state.ts',
+    ];
+    for (const mod of dormantSimModules) {
+      expect(mainOnly.matchesGroup('boot-sim', mod), `boot-sim must exclude ${mod}`).toBe(false);
+    }
+
+    // Extracted lightweight active sim helpers belong in `boot-sim`.
+    const activeSimModules = [
+      '/repo/packages/sim/src/core/tick-hz.ts',
+      '/repo/packages/sim/src/fauna/state.ts',
+      '/repo/packages/sim/src/player/geom.ts',
+      '/repo/packages/sim/src/player/ring-ground.ts',
+      '/repo/packages/sim/src/transit/physics.ts',
+      '/repo/packages/sim/src/weather-terminator/store.ts',
+    ];
+    for (const mod of activeSimModules) {
+      expect(mainOnly.matchesGroup('boot-sim', mod), `boot-sim should include ${mod}`).toBe(true);
+    }
+
+    // Dormant worldgen generator WASM & optional helpers must stay out of `boot-worldgen`.
+    for (const mod of [
+      '/repo/packages/worldgen/src/generators/terraced-garden-wasm/bytes.ts',
+      '/repo/packages/worldgen/src/generators/volcanic-caldera-wasm/bytes.ts',
+      '/repo/packages/worldgen/src/life/shapes/grow.ts',
+      '/repo/packages/worldgen/src/overview/plants/index.ts',
+    ]) {
+      expect(mainOnly.matchesGroup('boot-worldgen', mod), `boot-worldgen must exclude ${mod}`).toBe(
+        false,
+      );
+    }
+
+    // Dormant opt-in helpers and Worker-less fallbacks must stay out of `boot-features` & `boot-shared`.
+    for (const mod of [
+      '/repo/apps/web/src/ringworld-flight/compose.ts',
+      '/repo/apps/web/src/integration/start-view-search.ts',
+      '/repo/apps/web/src/transit/contract.ts',
+    ]) {
+      expect(mainOnly.matchesGroup('boot-features', mod), `boot-features excludes ${mod}`).toBe(
+        false,
+      );
+      expect(mainOnly.matchesGroup('boot-shared', mod), `boot-shared excludes ${mod}`).toBe(false);
+    }
+
+    // When a built `apps/web/dist` exists, assert the emitted bare `/` static closure pulls zero
+    // dormant shared chunks (`sim-shared`, `worldgen-shared`, `lazy-shared`, `ringworld-flight`)
+    // and zero dormant WASM sources.
+    const distDir = join(import.meta.dirname, 'dist');
+    const htmlPath = join(distDir, 'index.html');
+    const assetsDir = join(distDir, 'assets');
+    if (!existsSync(htmlPath) || !existsSync(assetsDir)) return;
+
+    const html = readFileSync(htmlPath, 'utf8');
+    const seeds = [...html.matchAll(/assets\/([^"'?#]+\.js)/g)].map((m) => m[1] as string);
+    const barrel = readdirSync(assetsDir).find(
+      (f) => f.startsWith('_virtual_arcward-default-boot-barrel') && f.endsWith('.js'),
+    );
+    if (barrel) seeds.push(barrel);
+
+    const seen = new Set<string>();
+    const queue = [...seeds];
+    while (queue.length > 0) {
+      const file = queue.shift();
+      if (!file || seen.has(file)) continue;
+      seen.add(file);
+      const full = join(assetsDir, file);
+      if (!existsSync(full)) continue;
+      const code = readFileSync(full, 'utf8');
+      for (const match of code.matchAll(/(?:\bfrom|\bimport)\s*["']\.\/([^"']+\.js)["']/g)) {
+        const dep = match[1];
+        if (dep && !seen.has(dep)) queue.push(dep);
+      }
+    }
+
+    const forbiddenChunks = [
+      /^sim-shared-/,
+      /^worldgen-shared-/,
+      /^lazy-shared-/,
+      /^ui-shared-/,
+      /^ringworld-flight-/,
+    ];
+    const forbiddenSources = [
+      'craft/chord/wasm',
+      'thermals/wasm',
+      'artifacts/wasm',
+      'building/wasm',
+      'player/wasm',
+      'sim/src/water/wasm',
+      'weather-terminator/wasm',
+      'sim/src/transit/wasm',
+      'terraced-garden-wasm',
+      'volcanic-caldera-wasm',
+    ];
+    for (const chunk of seen) {
+      for (const re of forbiddenChunks) {
+        expect(re.test(chunk), `bare / closure must not statically import ${chunk}`).toBe(false);
+      }
+      const mapPath = join(assetsDir, `${chunk}.map`);
+      if (!existsSync(mapPath)) continue;
+      const map = JSON.parse(readFileSync(mapPath, 'utf8')) as { readonly sources?: string[] };
+      for (const needle of forbiddenSources) {
+        const hits = (map.sources ?? []).filter((s) => s.includes(needle));
+        expect(hits, `bare / chunk ${chunk} must not contain dormant source ${needle}`).toEqual([]);
+      }
+    }
+  });
+
+  it('wires standalone benchmarks HTML entry and Wave 37 public-page plugins for serve and build (#5630)', () => {
+    const buildCfg =
+      typeof viteConfig === 'function'
+        ? viteConfig({ command: 'build', mode: 'production' })
+        : viteConfig;
+    const serveCfg =
+      typeof viteConfig === 'function'
+        ? viteConfig({ command: 'serve', mode: 'development' })
+        : viteConfig;
+
+    const input = buildCfg.build?.rolldownOptions?.input as Record<string, string> | undefined;
+    expect(input?.main).toBe(join(import.meta.dirname, 'index.html'));
+    expect(input?.phone).toBe(join(import.meta.dirname, 'bench/phone/index.html'));
+    expect(input?.benchmarks).toBe(join(import.meta.dirname, 'benchmarks/index.html'));
+
+    for (const [label, cfg] of [
+      ['build', buildCfg],
+      ['serve', serveCfg],
+    ] as const) {
+      const names = (cfg.plugins ?? [])
+        .flat()
+        .map((p) => (p && typeof p === 'object' && 'name' in p ? String(p.name) : ''));
+      expect(names, `${label} plugins`).toContain('arcward-changelog');
+      expect(names, `${label} plugins`).toContain('arcward-benchmarks-data');
+    }
   });
 });
