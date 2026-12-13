@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as parallelism from './browser-parallelism.ts';
 import {
   BROWSER_CONNECT_TIMEOUT_MS,
   BROWSER_LAUNCH_TIMEOUT_MS,
@@ -20,12 +21,16 @@ describe('browserTest', () => {
   // project. These tests describe the full config, so they run with it unset; the last test
   // covers the node-only switch itself.
   beforeEach(() => {
+    vi.spyOn(parallelism, 'detectLinuxHardwareRenderDevice').mockReturnValue(true);
+    vi.stubEnv('VK_DRIVER_FILES', '');
+    vi.stubEnv('VK_ICD_FILENAMES', '');
     vi.stubEnv('ARCWARD_NODE_ONLY', '');
     vi.stubEnv(BROWSER_WORKERS_ENV, '');
     vi.stubEnv('ARCWARD_WEBGPU_SOFTWARE', '');
     vi.stubEnv('VITEST_BROWSER_IFRAME_TIMEOUT', '');
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
 
@@ -58,6 +63,18 @@ describe('browserTest', () => {
     ]);
     expect(webgpuLaunchArgs('darwin')).toEqual(['--enable-unsafe-webgpu']);
     expect(webgpuLaunchArgs('win32')).toEqual(['--enable-unsafe-webgpu']);
+  });
+
+  it('selects SwiftShader Vulkan only on GPU-less Linux without a driver override (#5591)', () => {
+    vi.mocked(parallelism.detectLinuxHardwareRenderDevice).mockReturnValue(false);
+    const flag = '--use-vulkan=swiftshader';
+    expect(webgpuLaunchOptions('', 'linux').args).toContain(flag);
+    expect(webgpuLaunchArgs('darwin')).not.toContain(flag);
+    for (const key of ['VK_DRIVER_FILES', 'VK_ICD_FILENAMES']) {
+      vi.stubEnv(key, '/etc/vulkan/custom.json');
+      expect(webgpuLaunchArgs('linux')).not.toContain(flag);
+      vi.stubEnv(key, '');
+    }
   });
 
   it('selects full Chrome for Testing on macOS unless ARCWARD_CHROMIUM is set', () => {
