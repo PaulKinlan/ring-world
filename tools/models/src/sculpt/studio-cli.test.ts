@@ -26,6 +26,7 @@ describe('Wave 44 studio-cli preset bridge (#5875)', () => {
       if (preset.id !== 'wave44/explorer-suit') {
         // Closed procedural Wave 44 SDF/subd presets must stay watertight (`0` boundary edges).
         const lod0 = decoded.lods[0];
+        if (!lod0) throw new Error(`${preset.id}: missing LOD 0`);
         const idx = decoded.indices.subarray(lod0.firstIndex, lod0.firstIndex + lod0.indexCount);
         const edgeCounts = new Map<string, number>();
         const posKey = (vi: number) =>
