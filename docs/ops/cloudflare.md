@@ -89,14 +89,24 @@ Treat previews as review links, not archives. Record the PR, **Git commit**
 are count-based, not a guaranteed number of days: 100 Previews per Worker on
 Free or 500 on paid plans, and 100 deployments per Preview. At capacity the
 least recently deployed Preview or the oldest deployment in that Preview
-is removed, respectively. A link can stop working sooner (see #5618).
+is removed, respectively. **Branch deletion can end access much sooner.** If
+`auto_delete` is true for the branch in the [Builds API Preview list](https://developers.cloudflare.com/workers/ci-cd/builds/api-reference/#list-previews),
+deleting the Git branch deletes its Preview. Capture the commit **before merge**:
+GitHub recorded branch deletion two seconds after #5750 merged (#5753).
 
 If the page fails, compare `/_/health` and the reported path on that host and
 on a current preview. If only the old host returns Cloudflare 1101 even on
-health, save the UTC time and Ray ID. Check `arcward` → Previews for the
-branch and deployment, then its logs and bindings if still present. **1101
-alone does not prove expiration.** If the current preview also fails, investigate
-that deployment rather than dismissing the error as an old link.
+health, save the UTC time and Ray ID. **1101 alone does not prove expiration.**
+If the current preview also fails, investigate that deployment first.
+
+- Check `arcward` → Previews for the branch and deployment. If present, check
+  its bindings and [Observability tab](https://developers.cloudflare.com/workers/previews/test-and-debug/#logs-and-traces)
+  for exceptions at the request time. `wrangler tail` does not support Previews;
+  browser telemetry cannot diagnose a request that never returned the page.
+- If absent, check the PR timeline for branch deletion. If the Git SHA is
+  missing from the report, look for the deployment URL in the **Workers Builds:
+  arcward** build logs linked from individual commit checks. Don't assume the
+  final PR head served the reported URL.
 
 For a client-side repro, fetch the original PR head and verify it matches the
 recorded commit before running it locally. For example, from the repo root:
