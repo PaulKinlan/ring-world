@@ -219,8 +219,10 @@ export function parseTwoPlayerArgs(argv: readonly string[]): TwoPlayerCliOptions
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return failArgs(`Unsupported protocol "${parsed.protocol}" (expected http: or https:)`);
   }
-  if (parsed.pathname !== '/w' && !parsed.pathname.startsWith('/w/')) {
-    return failArgs(`Expected a /w/<ring> shared world URL, got pathname "${parsed.pathname}"`);
+  if (!/^\/w\/[^/]+/.test(parsed.pathname)) {
+    return failArgs(
+      `Expected a /w/<ring> shared world URL (bare /w/ redirects to /r/), got pathname "${parsed.pathname}"`,
+    );
   }
   mergeQueryFlags(parsed, flagsCsv);
 

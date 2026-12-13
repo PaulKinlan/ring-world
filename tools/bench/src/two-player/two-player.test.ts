@@ -131,6 +131,8 @@ describe('two-player smoke CLI parsing & write safety policy (#5904)', () => {
 
     expect(parseTwoPlayerArgs([]).ok).toBe(false);
     expect(parseTwoPlayerArgs(['https://arcward.app/r/amber-hollow']).ok).toBe(false);
+    expect(parseTwoPlayerArgs(['https://arcward.app/w']).ok).toBe(false);
+    expect(parseTwoPlayerArgs(['https://arcward.app/w/']).ok).toBe(false);
     expect(parseTwoPlayerArgs(['ftp://arcward.app/w/amber-hollow']).ok).toBe(false);
     expect(parseTwoPlayerArgs(['https://arcward.app/w/a', '--write', '--read-only']).ok).toBe(
       false,
