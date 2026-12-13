@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { FLAG_HUB_CATALOG } from 'virtual:arcward-flag-hub-catalog';
 import { describe, expect, it } from 'vitest';
 import { allFlags } from '../skeleton/flags.ts';
@@ -20,9 +17,13 @@ describe('virtual:arcward-flag-hub-catalog (#5751)', () => {
   });
 
   it('keeps flag-hub/boot.ts and flag-hub/presets.ts free of static imports of skeleton/flags.ts', () => {
-    const dir = dirname(fileURLToPath(import.meta.url));
-    for (const file of ['boot.ts', 'presets.ts']) {
-      const src = readFileSync(join(dir, file), 'utf8');
+    const sources = import.meta.glob<string>(['./boot.ts', './presets.ts'], {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    });
+    expect(Object.keys(sources).sort()).toEqual(['./boot.ts', './presets.ts']);
+    for (const [file, src] of Object.entries(sources)) {
       expect(src, `${file} must use virtual:arcward-flag-hub-catalog`).not.toMatch(
         /from\s+['"]\.\.\/skeleton\/flags\.ts['"]/,
       );
