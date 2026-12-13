@@ -58,6 +58,7 @@ export interface SelectPlantTilesWasmInput {
 }
 
 const WASM_PAGE_BYTES = 65_536;
+const MAX_WASM_MEMORY_BYTES = 512 * WASM_PAGE_BYTES;
 const CFG_BYTES = 128;
 const SELECT_CFG_BYTES = 256;
 const SELECT_REC_BYTES = 56;
@@ -189,6 +190,13 @@ function createRunner(): TreesWasmRunner | null {
     let memU32 = new Uint32Array(0);
 
     const ensureMemory = (neededBytes: number): boolean => {
+      if (
+        !Number.isSafeInteger(neededBytes) ||
+        neededBytes < 0 ||
+        neededBytes > MAX_WASM_MEMORY_BYTES
+      ) {
+        return false;
+      }
       let buf = memory.buffer;
       if (neededBytes > buf.byteLength) {
         const addPages = Math.ceil((neededBytes - buf.byteLength) / WASM_PAGE_BYTES);

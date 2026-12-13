@@ -262,6 +262,16 @@ describe('render/building WAT/WASM batch packer & mesh builder', () => {
     expect(Array.from(scratchW.ghostCounts)).toEqual([1, 1, 0, 0, 0]);
   });
 
+  it('bounds linear memory statically at 16 pages and rejects growth (#5830)', () => {
+    const bytes = getBuildingWasmBytes();
+    expect(bytes).not.toBeNull();
+    const mod = new WebAssembly.Module(bytes as BufferSource);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(16 * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+  });
+
   it('packs 2,048 modular parts well under Rule-9 budget via measureBudget', async () => {
     const ring = debugRing();
     const cam = { ts0: 0, s: 100, u: 0, h: 2.5 };
