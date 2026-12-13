@@ -1,10 +1,12 @@
 // Amortized WASM/JS cold-boot lifecycle profiler, binary section inspector, and
 // break-even math (`docs/design/64-perf-dashboard-and-hill-climbing.md`, issue #5376).
 // Layer 8: Node built-ins only (zero `@arcward/*` workspace imports).
+import { createHash } from 'node:crypto';
 import { Script } from 'node:vm';
 import { gzipSync } from 'node:zlib';
-
+import { type DistBundleAuditReport, formatDistAuditMarkdown } from './dist-scanner.ts';
 import type { RepoWasmLifecycleReport } from './repo-wasm-scan.ts';
+import { inspectWasmCodeCapabilities, type WasmSimdTier } from './wasm-simd.ts';
 
 export {
   type RepoWasmLifecycleReport,
@@ -14,6 +16,7 @@ export {
   type WasmResidencyClass,
   WORLDGEN_WORKER_POOL_SIZE,
 } from './repo-wasm-scan.ts';
+export type { DistBundleAuditReport, WasmSimdTier };
 
 export const WASM_PAGE_BYTES = 65_536;
 
@@ -29,7 +32,12 @@ export interface WasmBinaryInspection {
   readonly valid: boolean;
   readonly byteLength: number;
   readonly gzipBytes: number;
+  readonly sha256: string;
   readonly memory: WasmMemoryInspection;
+  readonly unboundedMemory: boolean;
+  readonly simdTier: WasmSimdTier;
+  readonly relaxedSimdOpcodes: readonly number[];
+  readonly hasMemoryGrow: boolean;
   readonly importsCount: number;
   readonly exportsCount: number;
   readonly functionCount: number;
@@ -157,6 +165,7 @@ function skipInitExpr(bytes: Uint8Array, start: number, limit: number): number |
 export function inspectWasmBinary(bytes: Uint8Array): WasmBinaryInspection {
   const byteLength = bytes.byteLength;
   const gzipBytes = gzipSync(bytes, { level: 9 }).byteLength;
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
   const emptyMem: WasmMemoryInspection = {
     hasMemory: false,
     imported: false,
@@ -168,7 +177,12 @@ export function inspectWasmBinary(bytes: Uint8Array): WasmBinaryInspection {
     valid,
     byteLength,
     gzipBytes,
+    sha256,
     memory: emptyMem,
+    unboundedMemory: false,
+    simdTier: 'none',
+    relaxedSimdOpcodes: [],
+    hasMemoryGrow: false,
     importsCount: 0,
     exportsCount: 0,
     functionCount: 0,
@@ -303,11 +317,20 @@ export function inspectWasmBinary(bytes: Uint8Array): WasmBinaryInspection {
     }
   }
 
+  const valid = WebAssembly.validate(new Uint8Array(bytes));
+  const caps = valid
+    ? inspectWasmCodeCapabilities(bytes)
+    : { simdTier: 'none' as const, relaxedSimdOpcodes: [], hasMemoryGrow: false };
   return {
-    valid: WebAssembly.validate(new Uint8Array(bytes)),
+    valid,
     byteLength,
     gzipBytes,
+    sha256,
     memory,
+    unboundedMemory: memory.hasMemory && memory.maxPages === null,
+    simdTier: caps.simdTier,
+    relaxedSimdOpcodes: caps.relaxedSimdOpcodes,
+    hasMemoryGrow: caps.hasMemoryGrow,
     importsCount,
     exportsCount,
     functionCount,
@@ -403,14 +426,19 @@ export function profileWasmColdCost(
 
 function prepareSourceForVmScript(source: string): string {
   return source
-    .replace(/^\s*import\s+type\b[^;]*;/gm, '')
-    .replace(/^\s*import\s+[^;]*?['"][^'"]+['"]\s*;/gm, '')
-    .replace(/^\s*export\s+type\s+[^;]*;/gm, '')
+    .replace(/\bimport\.meta\b/g, '({url:""})')
+    .replace(/(^|[;\n])[ \t]*import\s+type\b[^;]*;/gm, '$1;')
+    .replace(
+      /(^|[;\n])[ \t]*import\s*(?:\{[^}]*\}|\*\s+as\s+\w+|[^;]*?from)\s*['"][^'"]+['"]\s*;?/gm,
+      '$1;',
+    )
+    .replace(/(^|[;\n])[ \t]*import\s*['"][^'"]+['"]\s*;?/gm, '$1;')
+    .replace(/(^|[;\n])[ \t]*export\s+type\s+[^;]*;/gm, '$1;')
     .replace(/^\s*export\s+(?:declare\s+)?(?:interface|type)\s+[A-Za-z0-9_$]+[\s\S]*?\n\}/gm, '')
-    .replace(/^\s*export\s+\*[\s\S]*?from\s+['"][^'"]+['"]\s*;/gm, '')
-    .replace(/^\s*export\s+\{[^}]*\}\s*(?:from\s+['"][^'"]+['"])?\s*;/gm, '')
-    .replace(/^\s*export\s+default\s+/gm, 'const __default = ')
-    .replace(/^\s*export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '')
+    .replace(/(^|[;\n])[ \t]*export\s+\*[\s\S]*?from\s+['"][^'"]+['"]\s*;?/gm, '$1;')
+    .replace(/(^|[;\n])[ \t]*export\s+\{[^}]*\}\s*(?:from\s+['"][^'"]+['"])?\s*;?/gm, '$1;')
+    .replace(/(^|[;\n])[ \t]*export\s+default\s+/gm, '$1const __default = ')
+    .replace(/(^|[;\n])[ \t]*export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '$1')
     .replace(/\(([^()]*)\)\s*:\s*[A-Za-z0-9_$<>[\]|&\s.,]+(?=\s*\{)/g, (_, params: string) => {
       const clean = params.replace(/([A-Za-z0-9_$]+)\s*\??\s*:\s*[^,)]+/g, '$1');
       return `(${clean})`;
@@ -478,21 +506,24 @@ export function computeWasmBreakEven(input: WasmBreakEvenInput): WasmBreakEvenRe
   return { coldOverheadMs, breakEvenCalls, amortizedNetMs };
 }
 
-/** Formats a concise Markdown summary of repository WASM cold-cost and thread residency. */
+/** Formats a concise Markdown summary of repository WASM cold-cost, SIMD safety, and thread residency. */
 export function formatRepoWasmLifecycleMarkdown(report: RepoWasmLifecycleReport): string {
-  const ramMiB = (report.totalEstimatedResidentRamBytes / (1024 * 1024)).toFixed(2);
+  const desktopMiB = (report.totalEstimatedResidentRamBytes / (1024 * 1024)).toFixed(2);
+  const mobileMiB = (report.totalEstimatedMobileResidentRamBytes / (1024 * 1024)).toFixed(2);
   const rawKiB = (report.totalRawWasmBytes / 1024).toFixed(1);
   const gzKiB = (report.totalGzipWasmBytes / 1024).toFixed(1);
   const lines: string[] = [
     `# WASM/JS Lifecycle & Thread Residency Audit (${report.totalWasmModules} binaries)`,
     '',
     `- **Total raw / gzip-9 WASM:** ${rawKiB} KiB / ${gzKiB} KiB`,
-    `- **Estimated Resident WASM Linear Memory (across fan-out):** ${ramMiB} MiB`,
+    `- **Estimated Resident WASM Linear Memory:** ${desktopMiB} MiB desktop (4x worldgen) / ${mobileMiB} MiB mobile (1x worldgen)`,
+    `- **Memory Bounds & SIMD Guard:** unbounded=${report.unboundedMemoryCount}, fixed-width-v128=${report.fixedWidthSimdCount}, relaxed-simd-violations=${report.relaxedSimdViolationCount}`,
     `- **Residency:** eager=${report.byResidency['eager-boot-resident']}, lazy=${report.byResidency['lazy-resident']}, ephemeral=${report.byResidency.ephemeral}, demo-only=${report.byResidency['demo-only']}`,
     `- **Realms:** main=${report.byRealm.main}, worldgen=${report.byRealm.worldgen}, sim=${report.byRealm.sim}, render=${report.byRealm.render}, audio-worklet=${report.byRealm['audio-worklet']}, collector=${report.byRealm.collector}`,
+    formatDistAuditMarkdown(report.distAudit),
     '',
-    '| Module | Raw / Gz B | Pages | Cold (dec+cmp+inst) | Fan-out | Est. RAM | Residency |',
-    '| --- | ---: | ---: | ---: | ---: | ---: | --- |',
+    '| Module | Raw / Gz B | Pages (Max) | SIMD | Cold | Fan-out | Desktop RAM | Residency |',
+    '| --- | ---: | ---: | --- | ---: | ---: | ---: | --- |',
   ];
   const top = [...report.modules].sort(
     (a, b) =>
@@ -501,8 +532,9 @@ export function formatRepoWasmLifecycleMarkdown(report: RepoWasmLifecycleReport)
   );
   for (const m of top.slice(0, 25)) {
     const ramKb = (m.estimatedResidentRamBytes / 1024).toFixed(0);
+    const maxStr = m.binary.memory.maxPages !== null ? String(m.binary.memory.maxPages) : '∞';
     lines.push(
-      `| \`${m.wasmPath}\` | ${m.binary.byteLength} / ${m.binary.gzipBytes} | ${m.binary.memory.initialPages} | ${m.coldCost.totalMs.toFixed(3)} ms | ${m.threadFanOut}x | ${ramKb} KiB | \`${m.residencyClass}\` |`,
+      `| \`${m.wasmPath}\` | ${m.binary.byteLength} / ${m.binary.gzipBytes} | ${m.binary.memory.initialPages} (${maxStr}) | \`${m.binary.simdTier}\` | ${m.coldCost.totalMs.toFixed(3)} ms | ${m.threadFanOut}x | ${ramKb} KiB | \`${m.residencyClass}\` |`,
     );
   }
   return lines.join('\n');

@@ -1,9 +1,9 @@
-// Runtime `.glb` override decoder & slot store for Arcward's procedural fauna (`#5230`).
-// Decodes Arcward runtime `.glb` files (`readModelGlb`) into `FaunaPass`-ready vertex/index
-// buffers with CW winding (`frontFace: 'cw'`), canonical `0..7` material IDs, `0..5` part IDs,
-// baked vertex AO, UVs, and 3 LOD index ranges without touching `#5228` / `#5229` internals.
+// Runtime `.glb` override decoder & slot store for Arcward's procedural fauna (`#5230`, `#5648`).
+// Decodes standard and `EXT_meshopt_compression` Arcward runtime `.glb` files (`decodeRuntimeGlb`)
+// into `FaunaPass`-ready vertex/index buffers with CW winding (`frontFace: 'cw'`), canonical
+// `0..7` material IDs, `0..5` part IDs, baked vertex AO, UVs, and 3 LOD index ranges.
 import { type DecodedModel, MODEL_MASK, MODEL_MASK_BYTES } from '@arcward/core';
-import { readModelGlb } from '../models/glb.ts';
+import { decodeRuntimeGlb } from '../models/glb-decoder.ts';
 import { octDecode } from '../wgsl/octahedral.ts';
 import {
   FAUNA_BODY_PLANS,
@@ -203,7 +203,7 @@ export function decodeFaunaGlbOverride(
     throw new RangeError(`fauna glb override: unsupported vertexFloats ${String(vertexFloats)}`);
   }
 
-  const decoded = readModelGlb(toArrayBuffer(bytes));
+  const { model: decoded } = decodeRuntimeGlb(toArrayBuffer(bytes));
   const vertexCount = Math.floor(decoded.positions.length / 3);
   if (vertexCount === 0 || decoded.indices.length < 3 || decoded.indices.length % 3 !== 0) {
     throw new Error('fauna glb override: decoded model contains empty geometry');

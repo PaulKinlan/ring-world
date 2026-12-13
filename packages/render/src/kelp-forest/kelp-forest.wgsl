@@ -8,12 +8,20 @@
 struct KelpForestUniforms {
   // x: animTimeS (0 under reducedMotion), y: sunIntensity (0..1), z: ambientIntensity (0..1), w: reserved
   params: vec4<f32>,
-  // rgb: deep olive kelp frond base color, w: reserved
+  // rgb: deep kelp frond base color, w: reserved
   deepColor: vec4<f32>,
-  // rgb: warm sunlit amber-olive upper kelp & canopy highlight, w: reserved
+  // rgb: upper kelp & canopy highlight, w: reserved
   amberColor: vec4<f32>,
-  // rgb: subtle coastal turquoise water absorption tint, w: reserved
+  // rgb: coastal water absorption tint, w: reserved
   waterTint: vec4<f32>,
+  // xyz: ring aquaticFlora primary RGB, w: frondWidthMul [0.8, 1.65]
+  ringPrimary: vec4<f32>,
+  // xyz: ring aquaticFlora secondary RGB, w: kelpSwayStiffness [0.55, 1.85]
+  ringSecondary: vec4<f32>,
+  // xyz: ring aquaticFlora accent RGB, w: serenityAlpha [0, 1]
+  ringAccent: vec4<f32>,
+  // xyz: ring dusk biolum RGB, w: biolumGain [0.55, 2.0]
+  ringBiolum: vec4<f32>,
 };
 
 struct KelpClusterInstance {
@@ -78,10 +86,14 @@ fn vs(
   let amberTint = c.swayAndTint.y;
 
   let timeS = kf.params.x;
+  let frondWidthMul = clamp(kf.ringPrimary.w, 0.8, 1.65);
+  let swayStiff = clamp(kf.ringSecondary.w, 0.55, 1.85);
+  let swayRate = sqrt(swayStiff);
+  let swayScale = clamp(1.0 / swayRate, 0.65, 1.45);
   // Smooth underwater ocean-surge drift (strictly 0 when animTimeS == 0 under reducedMotion).
-  let surgeArg = timeS * 0.85 + phase01 * KF_TAU;
-  let surgeS = select(sin(surgeArg) * swayAmp, 0.0, timeS == 0.0);
-  let surgeU = select(cos(surgeArg * 0.72 + 1.3) * swayAmp * 0.75, 0.0, timeS == 0.0);
+  let surgeArg = timeS * 0.85 * swayRate + phase01 * KF_TAU;
+  let surgeS = select(sin(surgeArg) * swayAmp * swayScale, 0.0, timeS == 0.0);
+  let surgeU = select(cos(surgeArg * 0.72 + 1.3) * swayAmp * 0.75 * swayScale, 0.0, timeS == 0.0);
 
   var localS = 0.0;
   var localU = 0.0;
@@ -125,7 +137,7 @@ fn vs(
     // Kelp stalks arch smoothly with the current as they approach the surface canopy.
     let bend = hT * hT;
     let waveRipple = select(sin(surgeArg + hT * 2.8) * 0.35 * hT, 0.0, timeS == 0.0);
-    let widthProfile = frondHalfW * (0.65 + 0.55 * sin(hT * 3.14159));
+    let widthProfile = frondHalfW * frondWidthMul * (0.65 + 0.55 * sin(hT * 3.14159));
 
     localS = axisS * (sideSign * widthProfile) + surgeS * bend + axisS * waveRipple;
     localU = axisU * (sideSign * widthProfile) + surgeU * bend - axisU * waveRipple;
@@ -168,7 +180,8 @@ fn vs(
   let du = du0 + localU;
   let camRel = cylinderCamRelPos(ds, du, worldZ, frame.cameraRing.z, frame.ring.x);
   let dist = length(camRel);
-  let farFade = 1.0 - smoothstep(145.0, 235.0, dist);
+  let serenityAlpha = clamp(kf.ringAccent.w, 0.0, 1.0);
+  let farFade = (1.0 - smoothstep(145.0, 235.0, dist)) * serenityAlpha;
 
   var out: VOut;
   if (farFade <= 0.01) {
@@ -211,15 +224,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ambGain = clamp(kf.params.z, 0.0, 4.0);
   let lightFactor = 0.34 * ambGain + 0.66 * sunGain;
   let depthAtten = 1.0 - smoothstep(0.4, 13.5, subDepth);
-  let deepCol = clamp(kf.deepColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0));
-  let amberCol = clamp(kf.amberColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0));
-  let waterCol = clamp(kf.waterTint.rgb, vec3<f32>(0.0), vec3<f32>(16.0));
+  let deepCol = clamp(mix(kf.deepColor.rgb, kf.ringPrimary.rgb * 1.15, 0.72), vec3<f32>(0.0), vec3<f32>(16.0));
+  let amberCol = clamp(mix(kf.amberColor.rgb, kf.ringSecondary.rgb * 1.35, 0.72), vec3<f32>(0.0), vec3<f32>(16.0));
+  let waterCol = clamp(mix(kf.waterTint.rgb, kf.ringAccent.rgb * 0.75, 0.45), vec3<f32>(0.0), vec3<f32>(16.0));
+  let duskWeight = 1.0 - smoothstep(0.18, 0.72, clamp(sunGain, 0.0, 1.0));
+  let biolumGain = clamp(kf.ringBiolum.w, 0.55, 2.0);
+  let biolumTint = clamp(kf.ringBiolum.rgb, vec3<f32>(0.0), vec3<f32>(4.0)) * biolumGain;
 
   var rawRgb = vec3<f32>(0.0);
   var alpha = 0.0;
 
   if (partId > 0.5) {
-    // Subsurface sunlit kelp canopy mat: tangled golden-olive floating fronds.
+    // Subsurface sunlit ring-native kelp canopy mat: tangled floating fronds.
     let r = length(vec2<f32>(u, v));
     if (r >= 1.0) {
       return vec4<f32>(0.0);
@@ -234,7 +250,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       return vec4<f32>(0.0);
     }
     let canopyCol = mix(deepCol, amberCol, clamp(0.45 + 0.45 * amberTint + 0.15 * frondLobes, 0.0, 1.0));
-    rawRgb = mix(waterCol, canopyCol * lightFactor, 0.82);
+    let rimGlow = biolumTint * duskWeight * smoothstep(0.45, 0.92, frondLobes) * 0.42;
+    rawRgb = mix(waterCol, canopyCol * lightFactor + rimGlow, 0.82);
   } else {
     // Swaying vertical giant kelp frond ribbons: central stipe + undulating serrated leaf blades.
     let absU = abs(u);
@@ -250,7 +267,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
 
     let heightBlend = clamp(v * 0.75 + amberTint * 0.25, 0.0, 1.0);
-    let kelpCol = mix(deepCol, amberCol, heightBlend) * lightFactor;
+    let nodeGlow = biolumTint * duskWeight * smoothstep(0.76, 0.99, bladeWave) * (0.35 + 0.65 * v) * 0.5;
+    let kelpCol = mix(deepCol, amberCol, heightBlend) * lightFactor + nodeGlow;
     rawRgb = mix(waterCol * lightFactor, kelpCol, 0.32 + 0.68 * depthAtten);
   }
 

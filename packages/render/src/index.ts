@@ -119,6 +119,50 @@ export {
   vramCeilingForQuality,
   vramTrackerFor,
 } from './device/vram.ts';
+export {
+  assembleModularFaunaMesh,
+  computeLodBudget,
+  MODULAR_FAUNA_LOD_TRI_LIMITS,
+  type ModularFaunaBounds,
+  type ModularFaunaMesh,
+} from './fauna/modular/assemble.ts';
+export {
+  isModularFaunaEnabled,
+  MAX_FAUNA_SPECIES_SLOTS,
+  ModularFaunaAtlas,
+  type ModularFaunaAtlasStats,
+  type ModularFaunaSpeciesSpec,
+  type ModularSpeciesSlot,
+  NO_MODULAR_FAUNA_FLAG,
+  skinLayerForBodyPlan,
+} from './fauna/modular-atlas.ts';
+export {
+  type DorsalOrnamentKind,
+  FAUNA_BODY_PLANS,
+  FAUNA_LOD_COUNT,
+  FAUNA_MATERIAL_ID,
+  FAUNA_PLAN_ID,
+  FAUNA_VERTEX_BYTES,
+  FAUNA_VERTEX_FLOATS,
+  type FaunaBodyPlan,
+  type FaunaLodLevel,
+  type FaunaMeshRange,
+  type FaunaPatternKind,
+  type FaunaSpeciesRenderSpec,
+  type FaunaSurface,
+  type HeadCrestKind,
+  type LegStance,
+  type MorphologyDorsalOrnament,
+  type MorphologyGenome,
+  type MorphologyHeadProfile,
+  type MorphologyLimbTopology,
+  type MorphologySpineProfile,
+  type MorphologySurfaceMaterial,
+  type MorphologyWingOrFin,
+  type SkullShape,
+  type TailTipKind,
+  type WingOrFinKind,
+} from './fauna/types.ts';
 export { NEAR_M } from './frame/camera.ts';
 // HDR output (42-hdr-sky): the canvas that can switch range, and the by-eye test pattern.
 export { CanvasOutput } from './frame/output.ts';
@@ -420,7 +464,48 @@ export {
   type SubsunGlitterSkipReason,
 } from './subsun-glitter/types.ts';
 export type { TileSlot } from './terrain/cache.ts';
+export {
+  type ApplyProvinceMutationOptions,
+  applyRingProvinceMutation,
+  EXTENDED_SURFACE_IDS_19,
+  type ExtendedSurfaceId19,
+  type MutatedProvinceSurfaceSet,
+  type RingProvinceMutation,
+  resolveMutatedSurfaceIndex,
+} from './terrain/materials/province-mutations.ts';
 export type { TerrainTileSource } from './terrain/pass.ts';
+export {
+  ALIEN_CANOPY_ARCHETYPES,
+  type AlienCanopyArchetype,
+  CANOPY_ARCHETYPE_PROFILES,
+  type CanopyArchetypeRenderProfile,
+  type FloraGrammarInput,
+  FROND_CARD_COUNT,
+  FROND_CARD_IDS,
+  FROND_CARD_INDEX,
+  type FrondCardId,
+  packFloraGrammarPalette,
+  resolveFrondCardIndexForSpecies,
+  SPECIES_FROND_META_BYTES,
+  SPECIES_FROND_META_FLOATS,
+} from './trees/canopy-archetypes.ts';
+export {
+  createFrondCardBindGroupLayout,
+  createFrondCardLibrary,
+  createTreeMeshBindGroup,
+  createTreeMeshBindGroupLayout,
+  FROND_ASSETS_BASE_PATH,
+  FROND_CARD_LOD0_WGSL,
+  FROND_UNIFORMS_BYTES,
+  type FrondCardLibrary,
+  type FrondCardLibraryState,
+  type FrondManifestCardSpec,
+  type FrondManifestFileRef,
+  type ParsedFrondManifest,
+  parseFrondManifest,
+  resolveSafeFrondCardUrl,
+  startFrondCardStreaming,
+} from './trees/frond-cards.ts';
 export { type RenderWorker, type RenderWorkerHooks, startRenderWorker } from './worker.ts';
 export { buildStampAtlasTexture, evaluateStampSdf } from './world-markings/atlas.ts';
 export {

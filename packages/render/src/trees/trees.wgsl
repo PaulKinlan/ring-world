@@ -154,18 +154,22 @@ fn computeTreeMeshGeom(in: VIn, instIdx: u32) -> TreeMeshGeom {
 
 @vertex
 fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
-  let g = computeTreeMeshGeom(in, instIdx);
-  let inst = g.inst;
-  let camRelPos = g.camRelPos;
-  let worldNormal = g.worldNormal;
-
-  // Precompute palette lookup, seasonal foliage/snow, organic canopy/bark depth, distance calming,
-  // brightTrim, and backlit scatter per vertex (isLeaf is 0 or 1 per triangle).
+  // Leaf membership is constant per triangle. Match vsPrepass before fetching an
+  // instance or computing wind, cylinder position, lighting and seasonal colour.
   let spIdx = min(bucket.ids.y, 63u);
   let colors = palette.entries[spIdx];
   let isLeaf = clamp(in.attrs.x, 0.0, 1.0);
   let isDeciduous = colors.autumn.a;
   let leafKeepThresh = select(1.0, seasonLeaf(), isDeciduous > 0.5 && isLeaf > 0.5);
+  var out: VOut;
+  if (leafKeepThresh <= 0.01) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+  let g = computeTreeMeshGeom(in, instIdx);
+  let inst = g.inst;
+  let camRelPos = g.camRelPos;
+  let worldNormal = g.worldNormal;
   var leafA = colors.leafA.rgb;
   var leafB = colors.leafB.rgb;
   if (isLeaf > 0.0 && (frame.season.y > 0.0 || frame.season.x < 1.0)) {
@@ -218,13 +222,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     backScatter = (bs * bs * bs) * isLeaf * 0.28;
   }
 
-  var out: VOut;
-  // Bare deciduous leaf triangles collapse off-screen so winter branches rasterize zero leaf pixels.
-  out.clipPos = select(
-    frame.viewProj * vec4<f32>(camRelPos, 1.0),
-    vec4<f32>(2.0, 2.0, 2.0, 1.0),
-    leafKeepThresh <= 0.01,
-  );
+  out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.worldNormal = worldNormal;
   out.shadedAlbedo = shadedAlbedo;
   out.shadeData = vec2<f32>(isLeaf, backScatter);
@@ -239,17 +237,53 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 // Discard-free entry point for non-fading trees so hardware HSR and early-Z stay enabled.
 @fragment
 fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
-  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
+  var frondN = in.worldNormal;
+  var frondBack = in.shadeData.y;
+  var duskBoost = vec3<f32>(0.0);
+  if ((bucket.ids.x & 64u) == 0u) {
+    let fm = frondMeta.entries[min(bucket.ids.y, 63u)];
+    let fr = sampleFrondCardLod0(
+      in.leafCellAndKeep.xy * 0.45,
+      u32(clamp(fm.x + 0.5, 0.0, 3.0)),
+      in.worldNormal,
+      fm.y,
+      fm.z,
+      in.shadeData.x,
+    );
+    frondN = fr.normalPerturbed;
+    frondBack += fr.transmission * 0.25;
+    duskBoost = in.shadedAlbedo * (fm.w * in.shadeData.x * mix(0.95, 0.22, clamp(frame.sunDir.w, 0.0, 1.0)));
+  }
+  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack) + duskBoost, 1.0);
 }
 
 // Dithered cross-fade & seasonal leaf-thinning entry point.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  if (!treeDitherKeep(in.clipPos.xy, in.fadeCode)) {
+  var frondN = in.worldNormal;
+  var frondBack = in.shadeData.y;
+  var frondKeep = true;
+  var duskBoost = vec3<f32>(0.0);
+  if ((bucket.ids.x & 64u) == 0u) {
+    let fm = frondMeta.entries[min(bucket.ids.y, 63u)];
+    let fr = sampleFrondCardLod0(
+      in.leafCellAndKeep.xy * 0.45,
+      u32(clamp(fm.x + 0.5, 0.0, 3.0)),
+      in.worldNormal,
+      fm.y,
+      fm.z,
+      in.shadeData.x,
+    );
+    frondN = fr.normalPerturbed;
+    frondBack += fr.transmission * 0.25;
+    frondKeep = fr.keep;
+    duskBoost = in.shadedAlbedo * (fm.w * in.shadeData.x * mix(0.95, 0.22, clamp(frame.sunDir.w, 0.0, 1.0)));
+  }
+  if (!frondKeep || !treeDitherKeep(in.clipPos.xy, in.fadeCode)) {
     discard;
   }
   if (!treeLeafThinKeep(in.leafCellAndKeep.xyz, in.leafCellAndKeep.w)) {
     discard;
   }
-  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
+  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack) + duskBoost, 1.0);
 }

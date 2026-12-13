@@ -223,7 +223,9 @@ describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
     expect(TREE_SHADOW_DRAW_SHADER_WGSL).toContain(
       'if (seasonLeaf < 0.999 && bucket.ids.y != 0u && in.attrs.x > 0.5)',
     );
-    expect(TREE_SHADOW_DRAW_SHADER_WGSL).toContain('if (seasonLeaf <= 0.05)');
+    expect(TREE_SHADOW_DRAW_SHADER_WGSL).toMatch(
+      /if \(seasonLeaf <= 0\.05\) \{\s*return vec4<f32>\(2\.0, 2\.0, 2\.0, 1\.0\);\s*\}[\s\S]*let base = counters\[/,
+    );
     expect(TREE_SHADOW_DRAW_SHADER_WGSL).not.toContain('@fragment');
   });
 });

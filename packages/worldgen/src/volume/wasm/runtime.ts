@@ -7,19 +7,25 @@
 // compilation (such as Cloudflare Workers) fall back transparently to pure TypeScript.
 import type { MaterialId } from '@arcward/core';
 import { dcos, dsin } from '@arcward/detmath';
-import { LOCAL_GAIN, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../../terrain/layers.ts';
 import { carvePoint, emptyWaterInfo, type WaterInfo } from '../../water/carve/valley.ts';
 import { resolveVolumeOptionBBandPairs } from '../profiles.ts';
 import { normaliseSU } from '../types.ts';
 import { BASE_KERNEL_WASM_B64, VOLUME_KERNEL_WASM_B64 } from './bytes.ts';
-
-const MAX_PROVINCE_STYLES = 64;
-const BUILDER_OCTAVE_COUNT = 3;
-const BUILDER_NORM = 1.75; // 1 + 0.5 + 0.25
-const FOUNDATION_NOISE_SALT = 0x5f3759df;
-const FOUNDATION_NOISE_OCTAVES = 3;
+import {
+  BUILDER_NORM,
+  BUILDER_OCTAVE_COUNT,
+  decodeBase64,
+  FOUNDATION_NOISE_OCTAVES,
+  FOUNDATION_NOISE_SALT,
+  hashSeed,
+  LOCAL_OCTAVE_NORM,
+  MAX_PROVINCE_STYLES,
+  octaveStartH0,
+  populateInterleavedGradTables,
+} from './shared.ts';
 
 export const MAX_SCAN_HEIGHT_SPAN = 1024;
 export const MAX_GRID_CELLS = 6656;
@@ -27,55 +33,6 @@ export const MAX_PADDED_SIZE = 36;
 export const MAX_SLAB_SLOTS = 128;
 export const MAX_ACTIVE_SLAB_CHUNKS = 40;
 export const SLAB_CHUNK_CELLS = 4096;
-
-// xxHash32 constants matching @arcward/rng & @arcward/noise bit-for-bit.
-const P2 = 0x85eb_ca77;
-const P3 = 0xc2b2_ae3d;
-const P4 = 0x27d4_eb2f;
-const P5 = 0x1656_67b1;
-const OCTAVE_TAG = 0x6f63_7476;
-
-function hashSeed(seed32: number): number {
-  return (seed32 + P5 + 8) | 0;
-}
-
-function hashLane(h: number, v: number): number {
-  const next = (h + Math.imul(v, P3)) | 0;
-  return Math.imul((next << 17) | (next >>> 15), P4);
-}
-
-function hashY(h: number, y: number): number {
-  let acc = hashLane(h, y);
-  acc ^= acc >>> 15;
-  acc = Math.imul(acc, P2);
-  acc ^= acc >>> 13;
-  acc = Math.imul(acc, P3);
-  acc ^= acc >>> 16;
-  return acc >>> 0;
-}
-
-function octaveStartH0(seed32: number, octaveIndex: number): number {
-  const octSeed = hashY(hashLane(hashSeed(seed32 | 0), octaveIndex), OCTAVE_TAG) | 0;
-  return hashSeed(octSeed);
-}
-
-// Total octave amplitude norm matching packages/noise/src/fractal.ts bit-for-bit.
-const LOCAL_OCTAVE_NORM = (() => {
-  let norm = 0;
-  let amp = 1;
-  for (let i = 0; i < TERRAIN_OCTAVES; i++) {
-    norm += amp;
-    amp *= LOCAL_GAIN;
-  }
-  return norm;
-})();
-
-function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
 
 interface BaseKernelExports {
   mem: WebAssembly.Memory;
@@ -293,15 +250,8 @@ function getBaseRuntime(): BaseKernelRuntime | null {
     const exports = instance.exports as unknown as BaseKernelExports;
     const { buffer } = exports.mem;
 
-    // Populate GX[256] / GY[256] once, matching packages/noise/src/lattice.ts bit-for-bit.
-    const gx = new Float64Array(buffer, 0, 256);
-    const gy = new Float64Array(buffer, 2048, 256);
-    const gradLen = Math.SQRT2;
-    for (let i = 0; i < 256; i++) {
-      const a = (i * 2 * Math.PI) / 256;
-      gx[i] = dcos(a) * gradLen;
-      gy[i] = dsin(a) * gradLen;
-    }
+    // Populate 16-byte-aligned interleaved GXY[256] once, matching packages/noise/src/lattice.ts bit-for-bit.
+    populateInterleavedGradTables(new Float64Array(buffer, 0, 512));
 
     baseRt = bindBaseViews(exports);
     return baseRt;
@@ -482,13 +432,22 @@ export function evalBaseHeightWasm(
   u: number,
   octaveEnd = TERRAIN_OCTAVES,
 ): number | null {
-  const rt = getBaseRuntime();
-  if (rt === null || !syncBaseContext(rt, ctx)) return null;
+  if (forceTsFallback || wasmUnavailable) return null;
+  let rt = baseRt;
+  if (
+    rt === null ||
+    rt.lastCtxRef !== ctx ||
+    rt.lastRingKey !== ctx.ringKey ||
+    rt.ctxF64.buffer !== rt.exports.mem.buffer
+  ) {
+    rt = getBaseRuntime();
+    if (rt === null || !syncBaseContext(rt, ctx)) return null;
+  }
   if (
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(u) ||
-    !Number.isInteger(octaveEnd) ||
+    (octaveEnd | 0) !== octaveEnd ||
     octaveEnd < 0 ||
     octaveEnd > TERRAIN_OCTAVES
   ) {
@@ -576,27 +535,39 @@ export function evalHeightNormalisedFast(
 export function evalHeightFast(ctx: RingContext, ts0: number, s: number, u: number): number {
   const custom = resolveNonDefaultGenerator(ctx.spec);
   if (custom !== null) return custom.heightAt(ctx, ts0, s, u);
-  const norm = normaliseSU(ctx.tilesAround0, ts0, s);
+  let nTs0 = ts0;
+  let nS = s;
+  if (nS < 0 || nS >= 64 || nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
+    const norm = normaliseSU(ctx.tilesAround0, ts0, s);
+    nTs0 = norm.ts0;
+    nS = norm.s;
+  }
   const base =
-    evalBaseHeightWasm(ctx, norm.ts0, norm.s, u, TERRAIN_OCTAVES) ??
-    evalBaseHeightNormalised(ctx, norm.ts0, norm.s, u, TERRAIN_OCTAVES);
-  return carvePoint(ctx, norm.ts0, norm.s, u, base, true, null);
+    evalBaseHeightWasm(ctx, nTs0, nS, u, TERRAIN_OCTAVES) ??
+    evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
+  return carvePoint(ctx, nTs0, nS, u, base, true, null);
 }
 
 /** Evaluates full-detail surface material at `(ts0, s, u)` matching `materialAt` bit-for-bit. */
 export function evalMaterialFast(ctx: RingContext, ts0: number, s: number, u: number): MaterialId {
   const custom = resolveNonDefaultGenerator(ctx.spec);
   if (custom !== null) return custom.materialAt(ctx, ts0, s, u);
-  const norm = normaliseSU(ctx.tilesAround0, ts0, s);
+  let nTs0 = ts0;
+  let nS = s;
+  if (nS < 0 || nS >= 64 || nTs0 < 0 || nTs0 >= ctx.tilesAround0) {
+    const norm = normaliseSU(ctx.tilesAround0, ts0, s);
+    nTs0 = norm.ts0;
+    nS = norm.s;
+  }
   const base =
-    evalBaseHeightWasm(ctx, norm.ts0, norm.s, u, TERRAIN_OCTAVES) ??
-    evalBaseHeightNormalised(ctx, norm.ts0, norm.s, u, TERRAIN_OCTAVES);
-  const h = carvePoint(ctx, norm.ts0, norm.s, u, base, true, scratchWaterInfo);
+    evalBaseHeightWasm(ctx, nTs0, nS, u, TERRAIN_OCTAVES) ??
+    evalBaseHeightNormalised(ctx, nTs0, nS, u, TERRAIN_OCTAVES);
+  const h = carvePoint(ctx, nTs0, nS, u, base, true, scratchWaterInfo);
   const surface = scratchWaterInfo.surfaceM;
   const uAbs = Math.abs(u * ctx.invHalfWidthM);
   if (h <= ctx.waterLevelM || h < surface) return ctx.materialIds.water;
-  const dhds = (evalHeightFast(ctx, ts0, s + 1, u) - evalHeightFast(ctx, ts0, s - 1, u)) * 0.5;
-  const dhdu = (evalHeightFast(ctx, ts0, s, u + 1) - evalHeightFast(ctx, ts0, s, u - 1)) * 0.5;
+  const dhds = (evalHeightFast(ctx, nTs0, nS + 1, u) - evalHeightFast(ctx, nTs0, nS - 1, u)) * 0.5;
+  const dhdu = (evalHeightFast(ctx, nTs0, nS, u + 1) - evalHeightFast(ctx, nTs0, nS, u - 1)) * 0.5;
   const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
   return classifyMaterial(ctx, h, slope, uAbs, surface);
 }

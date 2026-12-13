@@ -55,12 +55,16 @@ export interface YearKeyframe {
 }
 
 export type YearScrubPayload =
-  | { readonly type: 'keyframes'; readonly frames: readonly YearKeyframe[] }
+  | {
+      readonly type: 'keyframes';
+      readonly frames: readonly YearKeyframe[];
+      readonly seasonLookEnabled?: boolean;
+    }
   | { readonly type: 'show'; readonly offsetDeg: number; readonly reducedMotion: boolean }
   | { readonly type: 'leave' };
 
 export interface YearScrubSender {
-  keyframes(frames: readonly YearKeyframe[]): void;
+  keyframes(frames: readonly YearKeyframe[], seasonLookEnabled?: boolean): void;
   show(offsetDeg: number, reducedMotion: boolean): void;
   leave(): void;
   close(): void;
@@ -78,7 +82,12 @@ export function createYearScrubSender(port: MessagePort): YearScrubSender {
     }
   };
   return {
-    keyframes: (frames) => post({ type: 'keyframes', frames }),
+    keyframes: (frames, seasonLookEnabled) =>
+      post({
+        type: 'keyframes',
+        frames,
+        ...(seasonLookEnabled !== undefined ? { seasonLookEnabled } : {}),
+      }),
     show: (offsetDeg, reducedMotion) => post({ type: 'show', offsetDeg, reducedMotion }),
     leave: () => post({ type: 'leave' }),
     close() {
@@ -215,6 +224,7 @@ export function attachRenderBridge(
   let preview: SeasonPreview | null = null;
   let lastPasses: readonly RenderPass[] = [];
   let seasonTarget: SeasonLookTarget | null = null;
+  let seasonLookEnabled = true;
   let lastSeasonChannel: SetterChannel<SeasonLook> | null = null;
   const bracket = { dayA: 0, dayB: 0, mix: 0 };
 
@@ -242,7 +252,7 @@ export function attachRenderBridge(
         channels.push(ch);
       }
     }
-    if (seasonTarget) {
+    if (seasonTarget && seasonLookEnabled) {
       const ch: SetterChannel<SeasonLook> = seasonLookChannel(
         seasonTarget,
         (deg) => {
@@ -281,8 +291,14 @@ export function attachRenderBridge(
     try {
       if (d.type === 'keyframes') {
         const wasActive = preview?.active === true;
+        const nextSeasonLookEnabled = d.seasonLookEnabled !== false;
         frames = sanitizeYearKeyframes(d.frames);
-        if (!wasActive) preview?.invalidate();
+        if (nextSeasonLookEnabled !== seasonLookEnabled) {
+          seasonLookEnabled = nextSeasonLookEnabled;
+          build();
+        } else if (!wasActive) {
+          preview?.invalidate();
+        }
       } else if (d.type === 'show') {
         if (typeof d.offsetDeg === 'number' && Number.isFinite(d.offsetDeg)) {
           show(d.offsetDeg, d.reducedMotion === true);
