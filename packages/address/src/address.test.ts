@@ -212,15 +212,88 @@ describe('overrides', () => {
       expect(formatAddress(a)).toBe(`/r/cyl?ends=caps&bands=${b}`);
     }
   });
+
+  it('parses and canonically formats ?generator=<id>, omitting default ring-v1 and dropping invalid values (#5925)', () => {
+    const habitat = ok('/r/island-three?class=bishop&ends=caps&generator=oneill-habitat-v1');
+    expect(habitat.overrides).toEqual({
+      ringClass: 'bishop',
+      ends: 'caps',
+      generator: 'oneill-habitat-v1',
+    });
+    expect(formatAddress(habitat)).toBe(
+      '/r/island-three?class=bishop&ends=caps&generator=oneill-habitat-v1',
+    );
+
+    const banded = ok(
+      '/w/island-three/tavu-mirel/1.5,-0.5?ends=caps&bands=6&generator=oneill-banded-v1',
+    );
+    expect(banded.overrides).toEqual({
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    });
+    expect(formatAddress(banded)).toBe(
+      '/w/island-three/tavu-mirel/1.5,-0.5?ends=caps&bands=6&generator=oneill-banded-v1',
+    );
+
+    for (const g of [
+      'oneill-habitat-v1',
+      'oneill-banded-v1',
+      'topopolis-v1',
+      'cloud-forest-v1',
+      'custom-gen-2',
+    ]) {
+      expect(ok(`/r/cyl?generator=${g}`).overrides).toEqual({ generator: g });
+      expect(formatAddress(ok(`/r/cyl?generator=${g}`))).toBe(`/r/cyl?generator=${g}`);
+    }
+
+    // Default generator 'ring-v1' is omitted so legacy links remain unchanged.
+    expect(ok('/r/amber-hollow?generator=ring-v1')).toEqual(ok('/r/amber-hollow'));
+    expect(formatAddress(ok('/r/amber-hollow?generator=ring-v1'))).toBe('/r/amber-hollow');
+    expect(
+      formatAddress({
+        ring: 'amber-hollow',
+        overrides: { generator: 'ring-v1' },
+        flags: [],
+      }),
+    ).toBe('/r/amber-hollow');
+
+    for (const bad of [
+      '',
+      '1gen',
+      '-gen',
+      'Oneill-habitat-v1',
+      'my_gen',
+      'my%20gen',
+      'gen!',
+      'a'.repeat(65),
+    ]) {
+      expect(ok(`/r/x?generator=${bad}`).overrides).toEqual({});
+    }
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: { generator: 'Bad_Gen' },
+        flags: [],
+      }),
+    ).toBe('/r/x');
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: { generator: 123 as unknown as string },
+        flags: [],
+      }),
+    ).toBe('/r/x');
+  });
 });
 
 describe('canonical form', () => {
   it('orders parameters t, look, alt, gen, overrides, flags', () => {
     const a = ok(
-      '/r/x?flags=b,a&bands=6&ends=caps&star=red&g=1&gen=2&alt=10&look=90,0&t=0.25&class=small',
+      '/r/x?flags=b,a&generator=oneill-banded-v1&bands=6&ends=caps&star=red&g=1&gen=2&alt=10&look=90,0&t=0.25&class=small',
     );
     expect(formatAddress(a)).toBe(
-      '/r/x?t=0.25&look=90,0&alt=10&gen=2&class=small&g=1&star=red&ends=caps&bands=6&flags=a,b',
+      '/r/x?t=0.25&look=90,0&alt=10&gen=2&class=small&g=1&star=red&ends=caps&bands=6&generator=oneill-banded-v1&flags=a,b',
     );
   });
 
@@ -340,6 +413,14 @@ describe('round trip', () => {
     }
     if (maybe(rand)) o.ends = 'caps';
     if (maybe(rand)) o.bands = pick(rand, [2, 4, 6, 8, 10, 12]);
+    if (maybe(rand)) {
+      o.generator = pick(rand, [
+        'oneill-habitat-v1',
+        'oneill-banded-v1',
+        'topopolis-v1',
+        'custom-gen-2',
+      ]);
+    }
     if (maybe(rand)) a.flags = ['debug', 'perf', 'no-squares'].filter(() => maybe(rand)).sort();
     return a;
   }
