@@ -20,6 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildPhase2bBrowserSchedule, resolveSharedTurboCacheArgs } from './affected-tests.ts';
+import { pruneBuildCaches } from './cache-prune.ts';
 import {
   acquireCheckSlot,
   type CheckSlotLease,
@@ -628,6 +629,18 @@ async function main() {
       durationSec: Number(total.toFixed(2)),
       timestamp: new Date().toISOString(),
     });
+  }
+
+  try {
+    const pruned = pruneBuildCaches({ repoRoot: ROOT, sharedTurboCacheDir: sharedCache.cacheDir });
+    if (pruned.totalDeletedFiles > 0) {
+      const mib = (pruned.totalReclaimedBytes / (1024 * 1024)).toFixed(1);
+      console.log(
+        `  [cache-prune] reclaimed ${mib} MiB (${pruned.totalDeletedFiles} stale cache files)`,
+      );
+    }
+  } catch (err) {
+    console.warn(`  [cache-prune] skipped (${err instanceof Error ? err.message : String(err)})`);
   }
 
   console.log(`\npnpm check ${ok ? 'passed' : 'FAILED'} on ${head} in ${total.toFixed(0)} s`);

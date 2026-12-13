@@ -33,6 +33,8 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let loading = false;
+    let openOnStart = false;
+    let pendingApplyDetail: unknown;
     let detach: (() => void) | undefined;
     let stubAttached = false;
     const doc = typeof document !== 'undefined' ? document : undefined;
@@ -49,22 +51,32 @@ const flag: FeatureFlag = {
       }
     };
 
-    const load = (openOnStart: boolean, replayApplyDetail?: unknown): void => {
-      if (stopped || loading || detach) return;
+    const load = (open: boolean, replayApplyDetail?: unknown): void => {
+      if (stopped || detach) return;
+      // Tools and apply events can arrive before the dynamic bridge import resolves (#5592, #5661).
+      openOnStart ||= open;
+      if (replayApplyDetail !== undefined && replayApplyDetail !== null) {
+        pendingApplyDetail = replayApplyDetail;
+      }
+      if (loading) return;
       loading = true;
       void import('../world-lab/boot.ts').then(
         ({ attachWorldLab }) => {
           loading = false;
+          const shouldOpen = openOnStart;
+          const applyDetail = pendingApplyDetail;
+          openOnStart = false;
+          pendingApplyDetail = undefined;
           if (stopped) return;
           detachStub();
-          detach = attachWorldLab(app, openOnStart ? { openOnStart: true } : undefined);
-          if (replayApplyDetail !== undefined && doc && typeof CustomEvent === 'function') {
+          detach = attachWorldLab(app, shouldOpen ? { openOnStart: true } : undefined);
+          if (applyDetail !== undefined && doc && typeof CustomEvent === 'function') {
             void Promise.resolve(app.started).then(
               (ok) => {
                 if (!ok || stopped) return;
                 try {
                   doc.dispatchEvent(
-                    new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: replayApplyDetail }),
+                    new CustomEvent(WORLD_LAB_APPLY_EVENT, { detail: applyDetail }),
                   );
                 } catch {
                   // Isolate synthetic dispatch failures cleanly.
@@ -78,6 +90,8 @@ const flag: FeatureFlag = {
         },
         () => {
           loading = false;
+          openOnStart = false;
+          pendingApplyDetail = undefined;
           // Optional experimental switcher; dynamic load failure never interrupts boot.
         },
       );
@@ -105,9 +119,7 @@ const flag: FeatureFlag = {
       load(false, (ev as CustomEvent<unknown>).detail);
     }
 
-    if (isExplicitFlag(app, WORLD_LAB_FLAG)) {
-      load(false);
-    } else if (doc && typeof doc.addEventListener === 'function') {
+    if (doc && typeof doc.addEventListener === 'function') {
       stubAttached = true;
       try {
         doc.addEventListener('keydown', onStubKeyDown);
@@ -118,8 +130,12 @@ const flag: FeatureFlag = {
       }
     }
 
+    if (isExplicitFlag(app, WORLD_LAB_FLAG)) load(false);
+
     return () => {
       stopped = true;
+      openOnStart = false;
+      pendingApplyDetail = undefined;
       detachStub();
       detach?.();
       detach = undefined;

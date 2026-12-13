@@ -4,6 +4,9 @@
 // pure-JS `B64_LUT`, and transparent pure-TS fallback.
 import { deltaPosS, type Feature, type RingPos } from '@arcward/core';
 import { SIM_ATLAS_KERNEL_WASM_B64 } from './bytes.ts';
+import { base64DecodedByteLength, decodeBase64Pure } from './decode.ts';
+
+export { decodeBase64Pure };
 
 /** Maximum features processed per single WASM kernel chunk (fits in 1 static 64 KiB page). */
 export const ATLAS_KERNEL_MAX_BATCH = 512;
@@ -18,42 +21,17 @@ const OFF_ID = 24576;
 const OFF_OUT_INDEX = 28672;
 const OFF_SNAP_OUT = 32768;
 
-// Pure-JS base64 lookup table (zero `atob` or Node `Buffer` dependency).
-const B64_LUT = new Int16Array(128).fill(-1);
-{
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  for (let i = 0; i < alphabet.length; i++) {
-    B64_LUT[alphabet.charCodeAt(i)] = i;
-  }
-}
+let decodedWasmBytes: Uint8Array | null = null;
 
-/** Pure-JS base64 decoder matching RFC 4648 without `atob` or `Buffer`. */
-export function decodeBase64Pure(b64: string): Uint8Array {
-  let len = b64.length;
-  while (len > 0 && b64.charCodeAt(len - 1) === 61) len--;
-  const outLen = (len * 3) >> 2;
-  const out = new Uint8Array(outLen);
-  let outPos = 0;
-  let bits = 0;
-  let bitCount = 0;
-  for (let i = 0; i < len; i++) {
-    const code = b64.charCodeAt(i);
-    const val = code < 128 ? (B64_LUT[code] ?? -1) : -1;
-    if (val < 0) continue;
-    bits = (bits << 6) | val;
-    bitCount += 6;
-    if (bitCount >= 8) {
-      bitCount -= 8;
-      out[outPos++] = (bits >>> bitCount) & 0xff;
-    }
+function getDecodedWasmBytes(): Uint8Array {
+  if (!decodedWasmBytes) {
+    decodedWasmBytes = decodeBase64Pure(SIM_ATLAS_KERNEL_WASM_B64);
   }
-  return outPos === outLen ? out : out.subarray(0, outPos);
+  return decodedWasmBytes;
 }
-
-const DECODED_WASM_BYTES = decodeBase64Pure(SIM_ATLAS_KERNEL_WASM_B64);
 
 /** Exact compiled byte length of `atlas-kernel.wasm` (strictly `<= 4,096 B`). */
-export const ATLAS_KERNEL_WASM_BYTE_LENGTH = DECODED_WASM_BYTES.byteLength;
+export const ATLAS_KERNEL_WASM_BYTE_LENGTH = base64DecodedByteLength(SIM_ATLAS_KERNEL_WASM_B64);
 
 interface AtlasKernelExports {
   readonly memory: WebAssembly.Memory;
@@ -142,7 +120,7 @@ function ensureWasmInstance(): AtlasWasmInstance | null {
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(DECODED_WASM_BYTES as unknown as BufferSource);
+    const mod = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
     const inst = new WebAssembly.Instance(mod);
     const exp = inst.exports as unknown as AtlasKernelExports;
     if (
