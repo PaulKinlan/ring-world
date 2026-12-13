@@ -5,12 +5,14 @@
 //   export default browserTest({ include: ['src/**/*.browser.test.ts'] });
 //
 // Tests that need no browser stay as *.test.ts and run in Node from the default config.
+import { resolve } from 'node:path';
 import { defineConfig, type ViteUserConfig } from 'vitest/config';
 import {
   detectLinuxHardwareRenderDevice,
   resolveBrowserParallelism,
 } from './browser-parallelism.ts';
 import { isCiEnv } from './browser-slots.ts';
+import { resolveVitestCacheConfig } from './cache-dir.ts';
 import { resolveNodeParallelism } from './node-parallelism.ts';
 import { resilientPlaywright } from './provider.ts';
 
@@ -57,6 +59,8 @@ export interface NodeTestOptions {
   testTimeout?: number;
   /** Hook timeout in ms (defaults to `TEST_TIMEOUT_MS` = 60 s). */
   hookTimeout?: number;
+  /** Override Vite's cache directory (defaults to host external cache root outside `node_modules`). */
+  cacheDir?: string;
 }
 
 /** Env var pointing at a shared Playwright Chromium BrowserServer (`ws://...`) to reuse across packages. */
@@ -225,13 +229,20 @@ export function nodeTest(options: NodeTestOptions = {}): ViteUserConfig {
     opts.hookTimeout > 0
       ? opts.hookTimeout
       : TEST_TIMEOUT_MS;
+  const cache = resolveVitestCacheConfig({
+    variant: 'node',
+    explicitCacheDir: opts.cacheDir,
+  });
   return defineConfig({
+    cacheDir: cache.cacheDir,
     test: {
       pool: 'forks',
       maxWorkers,
       isolate,
       testTimeout,
       hookTimeout,
+      fsModuleCache: cache.fsModuleCache,
+      fsModuleCachePath: cache.fsModuleCachePath,
       ...(Array.isArray(opts.include) ? { include: opts.include } : {}),
     },
   });
@@ -258,12 +269,11 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   // ARCWARD_BROWSER_WS_ENDPOINT lets `pnpm check` share one warm Chromium BrowserServer across
   // packages instead of cold-launching Chromium + Metal GPU processes once per package.
   const wsEndpoint = resolveBrowserWsEndpoint(process.env);
-  const cacheDir =
-    typeof opts.cacheDir === 'string' && opts.cacheDir.trim().length > 0
-      ? opts.cacheDir.trim()
-      : isolated
-        ? 'node_modules/.vite-vitest-isolated'
-        : 'node_modules/.vite-vitest-copy';
+  const cache = resolveVitestCacheConfig({
+    variant: isolated ? 'isolated' : 'copy',
+    explicitCacheDir: opts.cacheDir,
+  });
+  const cacheDir = cache.cacheDir;
   const nodeIsolate = typeof opts.nodeIsolate === 'boolean' ? opts.nodeIsolate : true;
   // `pnpm check` sets ARCWARD_NODE_ONLY=1 for packages that only depend on a change, so
   // their Chromium tests are skipped there (decision 2026-12-10-agents-run-the-check).
@@ -276,13 +286,18 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
       // hundreds of `.ts` files; Vite serves ESM workspace modules directly.
       holdUntilCrawlEnd: false,
     },
-    server: isolated ? { headers: { ...ISOLATION_HEADERS } } : {},
+    server: {
+      ...(isolated ? { headers: { ...ISOLATION_HEADERS } } : {}),
+      fs: { allow: [cache.workspaceRoot, resolve(cacheDir)] },
+    },
     test: {
       // Whole-workspace CI runs many packages at once on two cores, where a 1 s test has
       // taken over 5 s. Time limits fail only at about ten times the normal (AGENTS.md
       // rule 9), so a slow machine never turns `main` red; speed is held by `pnpm bench`.
       testTimeout: TEST_TIMEOUT_MS,
       hookTimeout: TEST_TIMEOUT_MS,
+      fsModuleCache: cache.fsModuleCache,
+      fsModuleCachePath: cache.fsModuleCachePath,
       // A browser-only config has no Node tests left when its Chromium project is dropped.
       ...(nodeOnly ? { passWithNoTests: true } : {}),
       projects: [
