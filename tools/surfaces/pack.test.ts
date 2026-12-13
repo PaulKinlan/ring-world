@@ -764,28 +764,43 @@ describe('Committed assets/surfaces library', () => {
   const repoRoot = resolve(import.meta.dirname, '../..');
   const outDir = resolve(repoRoot, 'assets/surfaces');
 
-  it('has all 13 curated CC0 surfaces packed, checksum-verified, and within size budgets', () => {
-    const errors = verifyPackedLibrary(outDir);
+  it('has all 19 curated CC0 surfaces packed, checksum-verified, provenance-documented, and within size budgets', async () => {
+    const catalog = await loadSurfaceCatalog();
+    const errors = verifyPackedLibrary(outDir, catalog);
     assert.deepEqual(errors, []);
 
     const manifest = JSON.parse(
       readFileSync(resolve(outDir, 'manifest.json'), 'utf8'),
     ) as SurfaceManifest;
-    assert.equal(manifest.surfaces.length, 13);
-    assert.equal(manifest.surfaces.length, SURFACE_CATALOG.length);
-    assert.ok(manifest.totals.bc1kBytes < BUDGET_1K_MAX_BYTES);
-    assert.ok(manifest.totals.bc2kBytes < BUDGET_2K_MAX_BYTES);
-    assert.ok(manifest.totals.fallback1kBytes < BUDGET_1K_MAX_BYTES);
-    assert.ok(manifest.totals.fallback2kBytes < BUDGET_2K_MAX_BYTES);
+    assert.equal(manifest.surfaces.length, 19);
+    assert.equal(manifest.surfaces.length, catalog.length);
+    const budgets = libraryBudgetsForCount(catalog.length);
+    assert.ok(manifest.totals.bc1kBytes < budgets.max1kBytes);
+    assert.ok(manifest.totals.bc2kBytes < budgets.max2kBytes);
+    assert.ok(manifest.totals.fallback1kBytes < budgets.max1kBytes);
+    assert.ok(manifest.totals.fallback2kBytes < budgets.max2kBytes);
 
-    // Every catalog surface is documented with CC0 licence in assets/surfaces/README.md.
+    // Every catalog surface is documented with CC0 licence in assets/surfaces/README.md,
+    // and every local-height surface carries Rule 5 prompt.json + SOURCE.md provenance.
     const readmePath = resolve(outDir, 'README.md');
     assert.ok(existsSync(readmePath), 'assets/surfaces/README.md must exist');
     const readme = readFileSync(readmePath, 'utf8');
-    for (const s of SURFACE_CATALOG) {
+    for (const s of catalog) {
       assert.ok(readme.includes(s.id), `README missing surface id ${s.id}`);
       assert.ok(readme.includes(s.assetId), `README missing assetId ${s.assetId}`);
       assert.ok(readme.includes('CC0'), 'README must record CC0 licence');
+      if (s.source.kind === 'local-height') {
+        const promptFull = resolve(repoRoot, s.source.promptFile);
+        assert.ok(existsSync(promptFull), `Missing prompt provenance: ${s.source.promptFile}`);
+        const promptJson = JSON.parse(readFileSync(promptFull, 'utf8')) as {
+          sourceSha256?: string;
+          seamlessMetrics?: { passed?: boolean };
+        };
+        assert.equal(promptJson.sourceSha256, s.source.sourceSha256);
+        assert.equal(promptJson.seamlessMetrics?.passed, true);
+        const sourceMd = resolve(repoRoot, s.pageUrl);
+        assert.ok(existsSync(sourceMd), `Missing SOURCE.md provenance: ${s.pageUrl}`);
+      }
     }
   });
 });
@@ -804,7 +819,7 @@ describe('Local-height catalog composition, packing, and per-surface budgets', (
     assert.equal(BUDGET_2K_PER_SURFACE_MAX_BYTES, 3_200_000);
 
     const defaultCatalog = await loadSurfaceCatalog();
-    assert.equal(defaultCatalog.length, SURFACE_CATALOG.length);
+    assert.equal(defaultCatalog.length, SURFACE_CATALOG.length + 6);
 
     const tmp = mkdtempSync(join(tmpdir(), 'arcward-alien-cat-'));
     try {
