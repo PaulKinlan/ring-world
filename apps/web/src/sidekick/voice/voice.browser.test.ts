@@ -11,7 +11,13 @@ class Recognition {
   static available = vi.fn(async () => 'available');
   static install = vi.fn(async () => true);
   lang = '';
-  processLocally = false;
+  private local = false;
+  get processLocally() {
+    return this.local;
+  }
+  set processLocally(value: boolean) {
+    this.local = value;
+  }
   static current: Recognition;
   start() {
     Recognition.current = this;
@@ -53,6 +59,21 @@ it('does not probe, mount or speak without the sidekick flag', () => {
   expect(createPushToTalk({ root, flags: [], onTranscript: transcript })).toBeNull();
   expect(Recognition.available).not.toHaveBeenCalled();
   expect(root.childElementCount).toBe(0);
+});
+
+it('leaves recognition untouched for text replies and checks once on explicit setup', async () => {
+  voice = mount();
+  voice?.reply('Hello');
+  expect(root.querySelector('output')?.textContent).toBe('Hello');
+  expect(Recognition.available).not.toHaveBeenCalled();
+  expect(button().textContent).toContain('Check');
+  button().focus();
+  button().click();
+  button().click();
+  await vi.waitFor(() => expect(button().textContent).toContain('Hold'));
+  expect(Recognition.available).toHaveBeenCalledOnce();
+  expect(Recognition.install).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(button());
 });
 
 it('hides the microphone on missing local support even if a cloud recognizer exists', async () => {
