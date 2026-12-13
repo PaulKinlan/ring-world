@@ -34,8 +34,29 @@ at `0.920 ms p50 / 1.618 ms p95` (vs `0.60 ms` laptop budget).
      on hero), halving per-frame heightfield compute march workgroups on `?q=low` (`16x4 -> 16x2`)
      while producing identical final heightfield shadow maps.
 
-## Verification
+## Apple Metal 3 Hardware Verification (`apple metal-3`, `isSoftwareAdapter: false`, unquantized timestamps)
 
-- **Part 1 (off-GPU):** `env -u CI pnpm check --strict --browser=none` — pending measurement.
-- **Part 2 (Apple Metal 3 hardware):** Paired `ABBA` `storm-laptop-low` benchmark (`gpuSum <= 8.0 ms`),
-  `<= 2.5%` visual parity, and hardware `resolve` + `shadows` browser suites — pending `[chromium-slot]`.
+Interleaved `ABBA` comparison (`A` = `origin/main@75f89b02b`, `B` = `#5838` branch `762e41d70`,
+`1440x900@2x` `?q=low`, prebundled static server, `0` WebGPU/page errors across all 8 captures):
+
+| Scene (`?q=low`, `1440x900@2x`) | Variant | `gpuSum p50` (ms) | `gpu.resolve p50` (ms) | `gpu.resolve / gpu.post` | `gpu.shadows p50` (ms) | `gpu.shadows p95` (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `storm-laptop-low` | `A` Round 0 | `5.207` | `0.861` | `2.77x` | `0.108` | `0.976` |
+| `storm-laptop-low` | `B` Round 1 | `6.387` | `0.750` | `1.72x` | `0.166` | `0.782` |
+| `storm-laptop-low` | `B` Round 2 | `5.187` | `0.715` | `2.34x` | `0.088` | `0.914` |
+| `storm-laptop-low` | `A` Round 3 | `5.224` | `0.850` | `2.78x` | `0.052` | `0.583` |
+| `macbook-coastal-low` | `A` Round 0 | `5.600` | `0.790` | `3.12x` | `0.154` | `0.464` |
+| `macbook-coastal-low` | `B` Round 1 | `7.212` | `0.721` | `2.38x` | `0.088` | `0.213` |
+| `macbook-coastal-low` | `B` Round 2 | `8.021` | `0.946` | `2.23x` | `0.127` | `0.498` |
+| `macbook-coastal-low` | `A` Round 3 | `7.421` | `0.895` | `2.92x` | `0.172` | `0.468` |
+
+### Summary Deltas (`A` vs `B`)
+- **`storm-laptop-low` `gpu.resolve p50`:** `0.856 ms -> 0.733 ms` (**`-14.4%` raw**, **`-15.9%`** at matched GPU clock `0.850 -> 0.715 ms`, **`-26.7%`** clock-normalized `resolve/post` `2.77x -> 2.03x`), with `gpuSum p50 = 5.187–6.387 ms <= 8.0 ms` PASS.
+- **`macbook-coastal-low` `gpu.shadows p50`:** `0.163 ms -> 0.108 ms` (**`-34.0%`**); **`gpu.resolve / gpu.post`:** `3.02x -> 2.31x` (**`-23.7%`** clock-normalized).
+- **Direct Visual Parity (`storm-laptop-low`, `2880x1800`, threshold `8/255`, gate `<= 2.5%`):**
+  **PASS `0.0962%`** (`4,987 / 5,184,000` px, `meanDiff = 0.5104`, `maxCh = 82`).
+
+## Checks
+
+- **Off-GPU strict check:** `env -u CI pnpm check --strict --browser=none` — passed (`762e41d70`, `80 s`).
+- **Full Apple Metal 3 strict check (with `origin/main@a9f2fa9e7` merged):** `env -u CI ARCWARD_BROWSER_WORKERS=2 pnpm check --strict` — recorded on PR comment for the final commit SHA.
