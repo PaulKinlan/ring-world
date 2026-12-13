@@ -58,6 +58,23 @@ describe('document CSP', () => {
     ).headers;
   }
 
+  it('protects the phone benchmark like the main document without a nonce', async () => {
+    const res = await worker.fetch(new Request('https://a.test/bench/phone/'), {
+      ...env,
+      ENV: 'preview',
+      ASSETS: {
+        fetch: async () => new Response('phone', { headers: { 'Content-Type': 'text/html' } }),
+      },
+    } as Env);
+    expect(await res.text()).toBe('phone');
+    expect(res.headers.get('Content-Security-Policy')).toBe(
+      documentHeaders('enforce').get('Content-Security-Policy'),
+    );
+    expect(res.headers.get('Cross-Origin-Embedder-Policy')).toContain('require-corp');
+    expect(res.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+
   it.each(['/admin', '/admin/perf', '/day/today'])(
     'authorizes the intended inline script on %s with a fresh nonce',
     async (path) => {
