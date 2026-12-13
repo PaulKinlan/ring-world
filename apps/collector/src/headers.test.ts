@@ -9,6 +9,7 @@ import {
   staticAssetHeaders,
   withHeaders,
 } from './headers.ts';
+import worker from './worker.ts';
 
 const env = { ISOLATION_MODE: 'enforce', ENV: 'dev' } as Env;
 
@@ -45,6 +46,95 @@ describe('securityHeaders', () => {
     expect(h.has('Reporting-Endpoints')).toBe(false);
     expect(h.has('Document-Policy')).toBe(false);
     for (const v of h.values()) expect(v).not.toContain('report-to');
+  });
+});
+
+describe('document CSP', () => {
+  function documentHeaders(mode: 'enforce' | 'report-only', headers = {}) {
+    return withHeaders(
+      new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+      new Request('https://a.test/', { headers }),
+      { ...env, CSP_MODE: mode },
+    ).headers;
+  }
+
+  it.each(['/admin', '/admin/perf', '/day/today'])(
+    'authorizes the intended inline script on %s with a fresh nonce',
+    async (path) => {
+      const deployment = {
+        ...env,
+        CSP_MODE: 'enforce',
+        ASSETS: {
+          fetch: async () =>
+            new Response('<head></head>', { headers: { 'Content-Type': 'text/html' } }),
+        },
+      } as Env;
+      async function load() {
+        const res = await worker.fetch(new Request(`https://a.test${path}`), deployment);
+        const policy = res.headers.get('Content-Security-Policy');
+        const nonce = (await res.text()).match(/<script[^>]* nonce="([\w-]+)"/u)?.[1];
+        expect(nonce).toBeTruthy();
+        expect(policy?.split('; ').find((d) => d.startsWith('script-src '))).toContain(
+          `'nonce-${nonce}'`,
+        );
+        return nonce;
+      }
+      const [first, second] = await Promise.all([load(), load()]);
+      expect(second).not.toBe(first);
+    },
+  );
+
+  it.each(['prod', 'preview'] as const)(
+    'enforces by default on %s without changing binary CSP',
+    (ENV) => {
+      const request = new Request('https://a.test/');
+      const deployment = { ...env, ENV };
+      const html = new Response('', { headers: { 'Content-Type': 'text/html' } });
+      expect(
+        withHeaders(html, request, deployment).headers.get('Content-Security-Policy'),
+      ).toContain("script-src 'self'");
+      const sandbox = "default-src 'none'; sandbox";
+      const image = new Response('', {
+        headers: { 'Content-Type': 'image/png', 'Content-Security-Policy': sandbox },
+      });
+      expect(withHeaders(image, request, deployment).headers.get('Content-Security-Policy')).toBe(
+        sandbox,
+      );
+    },
+  );
+
+  it('limits scripts, workers and connections without allowing arbitrary inline JS or eval', () => {
+    const h = documentHeaders('enforce');
+    const directives = h.get('Content-Security-Policy')?.split('; ');
+    expect(directives).toEqual(
+      expect.arrayContaining([
+        "default-src 'self'",
+        expect.stringMatching(/^script-src 'self' 'wasm-unsafe-eval' 'sha256-[\w+/]{43}='$/),
+        "worker-src 'self'",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+        'report-to default',
+      ]),
+    );
+    expect(h.has('Content-Security-Policy-Report-Only')).toBe(false);
+    expect(h.get('Reporting-Endpoints')).toBe('default="https://a.test/_/reports"');
+  });
+
+  it('can stage reporting without weakening isolation and respects telemetry opt-out', () => {
+    const h = documentHeaders('report-only');
+    expect(h.get('Content-Security-Policy-Report-Only')).toBe(
+      documentHeaders('enforce').get('Content-Security-Policy'),
+    );
+    expect(h.has('Content-Security-Policy')).toBe(false);
+    expect(h.get('Cross-Origin-Embedder-Policy')).toContain('require-corp');
+    for (const optOut of [{ 'Sec-GPC': '1' }, { Cookie: 'arcward_telemetry=off' }]) {
+      const optedOut = documentHeaders('enforce', optOut);
+      expect(optedOut.get('Content-Security-Policy')).toContain("default-src 'self'");
+      expect(optedOut.get('Content-Security-Policy')).not.toContain('report-to');
+      expect(optedOut.has('Reporting-Endpoints')).toBe(false);
+    }
   });
 });
 
