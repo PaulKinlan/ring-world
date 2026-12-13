@@ -11,6 +11,7 @@ import {
   type SurfaceKind,
   type TreeOfLife,
 } from '../life/tree-of-life/index.ts';
+import { type DeriveMorphologyInput, deriveMorphologyGenome } from './morphology-genome.ts';
 import type {
   ActivityCycle,
   FaunaBodyPlan,
@@ -205,14 +206,14 @@ function buildFaunaSpecies(
   gravityScale: number,
   baseRgb: Rgb,
   accentRgb: Rgb,
-  duskResponse: DuskResponse,
+  ancestry: Omit<DeriveMorphologyInput, 'fauna'>,
   preferredTemp: number,
   preferredMoisture: number,
   ecologySpeciesId: string | null,
   rng: Pcg32,
 ): FaunaSpecies {
   const props = proportionsForPlan(bodyPlan, sizeRange[0], sizeRange[1], gravityScale, rng);
-  return {
+  const fauna = {
     id,
     speciesKey,
     lineageId,
@@ -226,12 +227,13 @@ function buildFaunaSpecies(
     herdSize: props.herdSize,
     baseRgb: groundAlbedo(baseRgb),
     accentRgb: groundAlbedo(accentRgb),
-    activityCycle: pickActivity(duskResponse, bodyPlan, rng),
+    activityCycle: pickActivity(ancestry.biosphere.duskResponse, bodyPlan, rng),
     preferredTemp: Number.isFinite(preferredTemp) ? clamp(preferredTemp, 0, 1) : 0.5,
     preferredMoisture: Number.isFinite(preferredMoisture) ? clamp(preferredMoisture, 0, 1) : 0.5,
     seasonPeak: rng.nextFloat(),
     ecologySpeciesId,
   };
+  return { ...fauna, morphology: deriveMorphologyGenome({ ...ancestry, fauna }) };
 }
 
 function constructPalette(condition: Condition, rng: Pcg32): { base: Rgb; accent: Rgb } {
@@ -296,7 +298,7 @@ export function generateFaunaCatalog(spec: RingSpec, opts: FaunaCatalogOptions =
         gravityScale,
         sp.baseColour,
         sp.accentColour,
-        biosphere.duskResponse,
+        { spec, biosphere, lineage, species: sp },
         sp.climateAffinity.temperature,
         sp.climateAffinity.moisture,
         sp.id,
@@ -340,7 +342,7 @@ export function generateFaunaCatalog(spec: RingSpec, opts: FaunaCatalogOptions =
         gravityScale,
         templateLin ? templateLin.baseColour : fallbackBase,
         templateLin ? templateLin.accentColour : fallbackAccent,
-        biosphere.duskResponse,
+        { spec, biosphere, lineage: templateLin, species: undefined },
         rng.range(0.25, 0.75),
         rng.range(0.25, 0.75),
         null,
@@ -367,7 +369,7 @@ export function generateFaunaCatalog(spec: RingSpec, opts: FaunaCatalogOptions =
       gravityScale,
       cPal.base,
       cPal.accent,
-      biosphere.duskResponse,
+      { spec, biosphere, lineage: undefined, species: undefined },
       0.5,
       0.5,
       null,
