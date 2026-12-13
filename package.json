@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "pnpm --filter @arcward/web run dev",
     "check": "node tools/check/src/run-check.ts",
+    "clean:caches": "node tools/check/src/cache-cleanup.ts",
     "check:all": "node tools/check/src/run-check.ts --all",
     "test": "node tools/check/src/pkg-run.ts test",
     "test:node": "node tools/check/src/pkg-run.ts test:node",
