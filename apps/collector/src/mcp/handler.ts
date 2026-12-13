@@ -9,6 +9,7 @@
 // (`env.MCP_API_TOKENS`), per-agent read/write rate limits, and 100% MP2 closed vocabularies.
 import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
+import { verifyAgentToken } from '../identity/agent.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
 import {
   checkDualRateLimit,
@@ -52,7 +53,6 @@ import {
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_NAME,
   MCP_SERVER_VERSION,
-  type McpAgentIdentity,
   parseMcpAgentIdentity,
 } from './types.ts';
 
@@ -171,24 +171,6 @@ export { MCP_WRITE_TOOL_NAMES };
 const defaultWriteIpLimiter = new RateLimiter(8, 0.05);
 const defaultReadIpLimiter = new RateLimiter(60, 10);
 
-/**
- * Write tools need a token from `MCP_WRITE_TOKENS` (or `MCP_API_TOKENS`, which already
- * gates everything when set). With neither configured they are refused outside `ENV=dev`:
- * there is no server-issued identity yet (#4859), so anonymous writes are not allowed.
- */
-export function authorizeWriteBearer(request: Request, env: Env): boolean {
-  const writeTokens = typeof env?.MCP_WRITE_TOKENS === 'string' ? env.MCP_WRITE_TOKENS.trim() : '';
-  const apiTokens = typeof env?.MCP_API_TOKENS === 'string' ? env.MCP_API_TOKENS.trim() : '';
-  const configured = [writeTokens, apiTokens].filter((t) => t.length > 0).join(',');
-  if (!configured) return env?.ENV === 'dev';
-  return bearerMatches(request, configured);
-}
-
-function resolveAgentIdentity(request: Request): McpAgentIdentity | null {
-  const headerId = request.headers.get('x-arcward-agent-id');
-  return parseMcpAgentIdentity(headerId);
-}
-
 /** Handles `GET /mcp` and `POST /mcp` Streamable HTTP MCP requests. */
 export async function handleMcp(
   request: Request,
@@ -218,7 +200,8 @@ export async function handleMcp(
         agentIdHeader: 'X-Arcward-Agent-Id',
         agentIdFormat: 'agent:<provider>:<slug>',
         bearerRequired: Boolean(env.MCP_API_TOKENS?.trim()),
-        writeBearerRequired: env.ENV !== 'dev' || Boolean(env.MCP_WRITE_TOKENS?.trim()),
+        writeBearerRequired: true,
+        tokenEndpoint: '/_/mcp/token',
         writeTools: [...MCP_WRITE_TOOL_NAMES],
       },
       tools: MCP_TOOLS.map((t) => t.name),
@@ -375,10 +358,12 @@ export async function handleMcp(
   }
 
   if (method === 'tools/call') {
-    if (!authorizeBearer(request, env)) {
+    const agentId = await verifyAgentToken(request, env);
+    if (!agentId && !authorizeBearer(request, env)) {
       return rpcErr(replyId, JSONRPC_UNAUTHORIZED, 'missing or invalid MCP bearer token', 401);
     }
-    const identity = resolveAgentIdentity(request);
+    // A legacy header labels anonymous reads only. Never use it for attribution.
+    const identity = parseMcpAgentIdentity(agentId ?? request.headers.get('X-Arcward-Agent-Id'));
     if (!identity) {
       return rpcErr(
         replyId,
@@ -403,7 +388,7 @@ export async function handleMcp(
     const ipKey = clientIpRateKey(request);
     const nowMs = (opts.now ?? Date.now)();
     if (MCP_WRITE_TOOL_NAMES.has(toolName)) {
-      if (!authorizeWriteBearer(request, env)) {
+      if (!agentId) {
         return rpcErr(
           replyId,
           JSONRPC_UNAUTHORIZED,
@@ -448,6 +433,7 @@ export async function handleMcp(
     try {
       const outcome = await executeMcpTool(toolName, toolArgs, identity, env, {
         ...opts,
+        verifiedAgent: !!agentId,
         clientIpKey: ipKey,
         skipHandlerIpLimit: true,
       });
