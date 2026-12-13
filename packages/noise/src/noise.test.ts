@@ -8,6 +8,7 @@ import {
   type Octaves,
   type Periodic2,
   ridged2,
+  smoothRidged2,
   value2,
   warp2,
 } from './index.ts';
@@ -35,6 +36,7 @@ const FUNCTIONS: Record<string, { px: number; py: number; f: (x: number, y: numb
     fbm2: { px: 13, py: 5, f: (x, y) => [fbm2(SEED, x, y, O)] },
     'fbm2 octaves 3..8': { px: 13, py: 5, f: (x, y) => [fbm2(SEED, x, y, O, 3, 8)] },
     ridged2: { px: 13, py: 5, f: (x, y) => [ridged2(SEED, x, y, O)] },
+    smoothRidged2: { px: 13, py: 5, f: (x, y) => [smoothRidged2(SEED, x, y, O)] },
     warp2: {
       px: 13,
       py: 5,
@@ -148,6 +150,9 @@ describe('octave ranges', () => {
         const rw = ridged2(SEED, x, y, O, 0, 8);
         const rs = ridged2(SEED, x, y, O, 0, k) + ridged2(SEED, x, y, O, k, 8);
         expect(Math.abs(rw - rs)).toBeLessThan(1e-12);
+        const sw = smoothRidged2(SEED, x, y, O, 0, 8);
+        const ss = smoothRidged2(SEED, x, y, O, 0, k) + smoothRidged2(SEED, x, y, O, k, 8);
+        expect(Math.abs(sw - ss)).toBeLessThan(1e-12);
       }
     }
   });
@@ -329,5 +334,58 @@ describe('input guards (#734)', () => {
     expect(() => value2(SEED, 1, 2, [] as unknown as Periodic2)).toThrow(RangeError);
     expect(() => gradient2(SEED, 1, 2, [] as unknown as Periodic2)).toThrow(RangeError);
     expect(() => gradient2d(SEED, 1, 2, [] as unknown as Periodic2, out)).toThrow(RangeError);
+  });
+
+  it('smoothRidged2 matches ridged2 bit-for-bit at k=0, softens crests C2-continuously, and guards invalid smoothness', () => {
+    for (const [x, y] of points(500, 40)) {
+      expect(Object.is(smoothRidged2(SEED, x, y, O, 0, 8, 0), ridged2(SEED, x, y, O, 0, 8))).toBe(
+        true,
+      );
+      const sv = smoothRidged2(SEED, x, y, O);
+      expect(sv).toBeGreaterThanOrEqual(-1);
+      expect(sv).toBeLessThanOrEqual(1);
+    }
+    // Locate an exact zero-crossing of 1-octave gradient noise via bisection and verify
+    // ridged2 exhibits an O(1) slope jump (C0 cusp) while smoothRidged2 has ~0 slope jump (C2).
+    const oneOct: Octaves = { octaves: 1, lacunarity: 2, gain: 0.5, firstPeriodX: 13, firstPeriodY: 5 };
+    let y0 = 0.37;
+    let lo = -1;
+    let hi = -1;
+    outer: for (let yy = 0.37; yy < 4.5; yy += 0.7) {
+      for (let x = 0.05; x < 12.0; x += 0.05) {
+        if (fbm2(SEED, x, yy, oneOct) * fbm2(SEED, x + 0.05, yy, oneOct) < 0) {
+          y0 = yy;
+          lo = x;
+          hi = x + 0.05;
+          break outer;
+        }
+      }
+    }
+    expect(lo).toBeGreaterThanOrEqual(0);
+    for (let it = 0; it < 35; it++) {
+      const mid = (lo + hi) * 0.5;
+      if (fbm2(SEED, lo, y0, oneOct) * fbm2(SEED, mid, y0, oneOct) <= 0) hi = mid;
+      else lo = mid;
+    }
+    const x0 = (lo + hi) * 0.5;
+    const h = 1e-4;
+    const slopeJumpRidged = Math.abs(
+      (ridged2(SEED, x0 + h, y0, oneOct) - ridged2(SEED, x0, y0, oneOct)) / h -
+        (ridged2(SEED, x0, y0, oneOct) - ridged2(SEED, x0 - h, y0, oneOct)) / h,
+    );
+    const slopeJumpSmooth = Math.abs(
+      (smoothRidged2(SEED, x0 + h, y0, oneOct, 0, 1, 0.14) -
+        smoothRidged2(SEED, x0, y0, oneOct, 0, 1, 0.14)) /
+        h -
+        (smoothRidged2(SEED, x0, y0, oneOct, 0, 1, 0.14) -
+          smoothRidged2(SEED, x0 - h, y0, oneOct, 0, 1, 0.14)) /
+          h,
+    );
+    expect(slopeJumpRidged).toBeGreaterThan(0.5);
+    expect(slopeJumpSmooth).toBeLessThan(0.02);
+
+    expect(() => smoothRidged2(SEED, 1, 2, O, 0, 8, -0.1)).toThrow(RangeError);
+    expect(() => smoothRidged2(SEED, 1, 2, O, 0, 8, Number.NaN)).toThrow(RangeError);
+    expect(() => smoothRidged2(SEED, 1, 2, O, 0, 8, Number.POSITIVE_INFINITY)).toThrow(RangeError);
   });
 });
