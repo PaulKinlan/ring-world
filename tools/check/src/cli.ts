@@ -21,6 +21,7 @@ import { withRepoSnapshot } from './snapshot.ts';
 import { readTasks } from './tasks.ts';
 import { checkTestHygiene } from './test-hygiene.ts';
 import { checkUiHygiene } from './ui-hygiene.ts';
+import { checkWasmBounds } from './wasm-bounds.ts';
 import { checkWasmBudget } from './wasm-budget.ts';
 import { checkWgsl } from './wgsl.ts';
 import { readWorkspace } from './workspace.ts';
@@ -43,6 +44,7 @@ export function runAll(
       ...checkTestPerfNow(root),
       ...checkExports(root),
       ...checkWasmBudget(root),
+      ...checkWasmBounds(root),
       ...checkNoInnerHtml(root),
       ...checkNoAwUiHidden(root),
       ...checkUiHygiene(root),
@@ -68,6 +70,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, ratchets',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, wasm-bounds, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, ratchets',
   );
 }
