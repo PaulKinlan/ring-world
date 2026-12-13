@@ -16,6 +16,7 @@ import {
   type DigBrushKind,
   type DigBrushPatch,
   type DigBrushTool,
+  drainDirtyChunks,
   getActiveDigVolume,
   getDiggingState,
   MAX_DIG_RADIUS_M,
@@ -62,6 +63,15 @@ import {
   type DiggingDensityChunkPayload,
   type DiggingRenderSender,
 } from './render-bridge.ts';
+import { createDiggingSimSender, type DiggingSimSender } from './sim-bridge.ts';
+
+export {
+  createDiggingSimSender,
+  type DiggingSimPortMessage,
+  type DiggingSimPortPayload,
+  type DiggingSimSender,
+  isDiggingSimPortMessage,
+} from './sim-bridge.ts';
 
 export {
   DIG_HOTKEY_CODE,
@@ -86,6 +96,8 @@ import {
   type DiggingRingSave,
   type DiggingStore,
   type DiggingStoreOptions,
+  MAX_PERSISTED_DIG_EDITS,
+  sanitizeBrushOp,
 } from './store.ts';
 
 /** The reticle's words when there is no ground in reach to dig (too far, or looking at the sky). */
@@ -483,84 +495,6 @@ function releaseDiggingStyles(doc: Document | undefined): void {
 const BRUSH_KINDS: readonly DigBrushKind[] = ['dig', 'fill', 'flatten', 'smooth'];
 const RADIUS_STEP_M = 0.5;
 
-export interface DiggingSimPortMessage {
-  readonly __arcwardDiggingSimPort: true;
-  readonly port: MessagePort;
-}
-
-export type DiggingSimPortPayload =
-  | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
-  | { readonly type: 'undo'; readonly ringKey?: string }
-  | { readonly type: 'clear'; readonly ringKey?: string }
-  | {
-      readonly type: 'restore';
-      readonly ringKey?: string;
-      readonly ops: readonly VolumeBrushOp[];
-    };
-
-export interface DiggingSimSender {
-  applyOp(op: VolumeBrushOp, ringKey?: string): void;
-  undo(ringKey?: string): void;
-  clear(ringKey?: string): void;
-  restore(ops: readonly VolumeBrushOp[], ringKey?: string): void;
-  close(): void;
-}
-
-/** Type guard identifying private `__arcwardDiggingSimPort` handoff messages. */
-export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPortMessage {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
-  if (!Object.hasOwn(rec, '__arcwardDiggingSimPort') || rec.__arcwardDiggingSimPort !== true) {
-    return false;
-  }
-  const port = Object.hasOwn(rec, 'port') ? rec.port : undefined;
-  return (
-    typeof port === 'object' &&
-    port !== null &&
-    typeof (port as Partial<MessagePort>).addEventListener === 'function'
-  );
-}
-
-/** Creates a main-thread sender forwarding live digging ops to `SimWorker`'s live `World`. */
-export function createDiggingSimSender(port: MessagePort): DiggingSimSender {
-  const safePort =
-    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
-  let closed = !safePort;
-  const post = (payload: DiggingSimPortPayload): void => {
-    if (closed || !safePort) return;
-    try {
-      safePort.postMessage(payload);
-    } catch {
-      // Ignore postMessage failures after worker teardown or port closure.
-    }
-  };
-  return {
-    applyOp(op: VolumeBrushOp, rk?: string): void {
-      if (!op || typeof op !== 'object') return;
-      post(rk ? { type: 'applyOp', ringKey: rk, op } : { type: 'applyOp', op });
-    },
-    undo(rk?: string): void {
-      post(rk ? { type: 'undo', ringKey: rk } : { type: 'undo' });
-    },
-    clear(rk?: string): void {
-      post(rk ? { type: 'clear', ringKey: rk } : { type: 'clear' });
-    },
-    restore(ops: readonly VolumeBrushOp[], rk?: string): void {
-      const safeOps = Array.isArray(ops) ? ops.slice() : [];
-      post(rk ? { type: 'restore', ringKey: rk, ops: safeOps } : { type: 'restore', ops: safeOps });
-    },
-    close(): void {
-      if (closed) return;
-      closed = true;
-      try {
-        safePort?.close?.();
-      } catch {
-        // Ignore already-closed ports.
-      }
-    },
-  };
-}
-
 export interface DigAimStatus {
   readonly hit: boolean;
   readonly distM: number | null;
@@ -707,8 +641,9 @@ export function attachDiggingBridge(
   const renderSender: DiggingRenderSender | null =
     opts.renderSender ?? (opts.renderPort ? createDiggingRenderSender(opts.renderPort) : null);
   const ownsSimSender = opts.simSender === undefined && opts.simPort != null;
+  const cursor = { command: 0, revision: 0 };
   const simSender: DiggingSimSender | null =
-    opts.simSender ?? (opts.simPort ? createDiggingSimSender(opts.simPort) : null);
+    opts.simSender ?? (opts.simPort ? createDiggingSimSender(opts.simPort, cursor) : null);
 
   const world: World = createWorld([DIGGING_FLAG]);
   setWorldDigging(world, true);
@@ -950,7 +885,10 @@ export function attachDiggingBridge(
     store.save(record);
   };
 
-  const syncDirtyChunks = (dirtyChunks: readonly VolumeChunkKey[]): void => {
+  const syncDirtyChunks = (): void => {
+    // recordDirtyChunks only reports newly queued keys; consume each batch so a
+    // second edit or undo in the very same chunk invalidates the mesh again.
+    const dirtyChunks = drainDirtyChunks(world);
     if (stopped || !activeSpec || activeRingKey.length === 0 || dirtyChunks.length === 0) return;
     const ctx = getContext(activeSpec);
     if (!ctx) return;
@@ -988,6 +926,60 @@ export function attachDiggingBridge(
       removals: batch.removals,
     });
   };
+
+  // Only the sim can author this private port's reverse direction. Undo to the
+  // common prefix using exact chunk snapshots, then replay surviving strokes.
+  // Never use the player path here: no echo, salvage, reach check from the camera,
+  // or reticle feedback for work done by the drone.
+  const onDigPatch = ({ data }: MessageEvent): void => {
+    if (
+      stopped ||
+      !activeSpec ||
+      data?.type !== 'digPatch' ||
+      data.ringKey !== activeRingKey ||
+      data.command !== cursor.command ||
+      !Number.isSafeInteger(data.revision) ||
+      data.revision <= cursor.revision ||
+      !Number.isSafeInteger(data.keep) ||
+      data.keep < 0 ||
+      data.keep > persistedEntries.length ||
+      persistedEntries.length - data.keep > getDiggingState(world).log.length ||
+      !Array.isArray(data.ops) ||
+      data.ops.length > MAX_PERSISTED_DIG_EDITS
+    )
+      return;
+    const ops: VolumeBrushOp[] = [];
+    for (const raw of data.ops) {
+      const op = sanitizeBrushOp(raw);
+      if (!op) return;
+      ops.push(op);
+    }
+    cursor.revision = data.revision;
+    const rt = getDiggingState(world);
+    const lastEditTick = rt.lastEditTick;
+    while (persistedEntries.length > data.keep) {
+      const undone = undoWorldDig(world);
+      if (!undone) return;
+      persistedEntries.pop();
+    }
+    for (const op of ops) {
+      const outcome = applyDigOp(world, op, { ignoreCadence: true, reachOrigin: op.centre });
+      if (!outcome.entry) continue;
+      persistedEntries.push({
+        seq: nextPersistedSeq++,
+        tick: outcome.entry.tick,
+        op: outcome.entry.op,
+      });
+    }
+    rt.lastEditTick = lastEditTick;
+    persistCurrentRing();
+    syncDirtyChunks();
+    refreshUi();
+  };
+  if (ownsSimSender) {
+    opts.simPort?.addEventListener('message', onDigPatch);
+    opts.simPort?.start();
+  }
 
   const resetWorldVolumeForRing = (
     spec: RingSpec,
@@ -1044,7 +1036,6 @@ export function attachDiggingBridge(
     persistedEntries = [];
     nextPersistedSeq = 1;
 
-    const allDirty: VolumeChunkKey[] = [];
     const ctx = getContext(spec);
     for (let i = 0; i < combinedOps.length; i++) {
       const item = combinedOps[i];
@@ -1060,10 +1051,6 @@ export function attachDiggingBridge(
           tick: outcome.entry.tick,
           op: outcome.entry.op,
         });
-        for (let j = 0; j < outcome.dirtyChunks.length; j++) {
-          const dk = outcome.dirtyChunks[j];
-          if (dk) allDirty.push(dk);
-        }
       }
     }
     const sessionNow = elapsedSessionTicks();
@@ -1079,12 +1066,12 @@ export function attachDiggingBridge(
       dirtyPersistence = false;
     }
 
-    if (allDirty.length > 0) {
-      syncDirtyChunks(allDirty);
-    }
+    syncDirtyChunks();
     if (persistedEntries.length > 0) {
       simSender?.restore(
-        persistedEntries.map((e) => e.op),
+        // The worker still owns early strokes and their authenticated task IDs.
+        // Send only the historical prefix, not a second copy of the live edits.
+        (ownsSimSender ? saved.entries : persistedEntries).map((e) => e.op),
         activeRingKey,
       );
     }
@@ -1115,7 +1102,7 @@ export function attachDiggingBridge(
         op: outcome.entry.op,
       });
       persistCurrentRing();
-      syncDirtyChunks(outcome.dirtyChunks);
+      syncDirtyChunks();
       simSender?.applyOp(outcome.entry.op, activeRingKey);
       triggerReticleFlash();
       const vol = getActiveDigVolume(world);
@@ -1261,7 +1248,7 @@ export function attachDiggingBridge(
       persistedEntries.pop();
     }
     persistCurrentRing();
-    syncDirtyChunks(undone.dirtyChunks);
+    syncDirtyChunks();
     simSender?.undo(activeRingKey);
     obs.event('dig.web.undo', {
       dirtyChunks: undone.dirtyChunks.length,
@@ -1580,6 +1567,10 @@ export function attachDiggingBridge(
       renderSender?.clear(prevKey);
       simSender?.clear(prevKey);
     }
+    if (prevKey !== activeRingKey) {
+      cursor.command = 0;
+      cursor.revision = 0;
+    }
     const myGen = ++loadGen;
     if (!next.spec) {
       setWorldDigging(world, false);
@@ -1657,6 +1648,7 @@ export function attachDiggingBridge(
       }
       simSender?.clear(activeRingKey || undefined);
       if (ownsSimSender) {
+        opts.simPort?.removeEventListener('message', onDigPatch);
         simSender?.close();
       }
       void store
