@@ -12,6 +12,7 @@ import {
   type Plugin,
   build as viteBuild,
 } from 'vite';
+import { defaultBootBarrelPlugin } from './dev/default-boot-barrel.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
 import { surfaces } from './dev/surfaces.ts';
@@ -116,11 +117,12 @@ const DEFAULT_MAIN_BOOT_RE = new RegExp(
 
 /**
  * Modules already statically reachable from `index.html` (`main.ts` -> `app.ts` -> `wire.ts` ->
- * top-level `flags/*.ts`). Consolidating them into one `boot-shell` chunk eliminates ~40 tiny
- * preloaded fragments without pulling any lazy-only module onto the initial preload graph (`#5607`).
+ * `flag-manifest.ts`). Consolidating them into one `boot-shell` chunk eliminates ~30 tiny
+ * preloaded fragments without pulling any lazy flag or opt-in module onto the initial preload
+ * graph (`#5607`, preserving `#5560` lazy flag splitting).
  */
 const MAIN_BOOT_SHELL_RE =
-  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|chunk-reload|cpu-performance|crash-report|default-flags|explicit-flag|flags|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|speculation-rules|stale-chunk|wire)\.ts$|flags[\\/](?:[^\\/]+\.ts$|ui-onboarding-and-privacy[\\/](?:mount|navigation|quality)\.ts$)|(?:app|world|quality|build-info|keyboard-guards|sw-register|url-sync)\.ts$|audio[\\/](?:gesture-unlock|slab)\.ts$|craft[\\/]bridge\.ts$|gpu-help[\\/]classify\.ts$|hdr-sky[\\/]settings\.ts$|hull-walk[\\/]types\.ts$|instant-class-switch[\\/]bridge\.ts$|living-explore[\\/]configure\.ts$|magic-window[\\/]link\.ts$|mobile[\\/](?:shell|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$|perf-profiler[\\/]device\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|[a-z-]+-flight[\\/]compose\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/](?:core[\\/]src[\\/].+\.ts$|content[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|browser-sources|consent|hist|hub|recorder|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|capture|gamepad|wheel)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
+  /(?:apps[\\/]web[\\/]src[\\/](?:skeleton[\\/](?:bare-launcher-flags|chunk-reload|cpu-performance|crash-report|default-flags|explicit-flag|flag-helpers|flag-manifest|frame-yield|lazy-detmath-seed|low-start|query-extras|scenery-defaults|speculation-rules|stale-chunk|wire)\.ts$|(?:app|world|quality|build-info|keyboard-guards|sw-register|url-sync)\.ts$|audio[\\/](?:gesture-unlock|slab)\.ts$|craft[\\/]bridge\.ts$|gpu-help[\\/]classify\.ts$|hdr-sky[\\/]settings\.ts$|instant-class-switch[\\/]bridge\.ts$|mobile[\\/](?:shell|quality[\\/](?:configure|unsupported))\.ts$|perf-offer[\\/](?:configure|memory)\.ts$|perf-profiler[\\/]device\.ts$|pressure-governor[\\/]configure\.ts$|ring-of-the-day[\\/]route\.ts$|worldgen-notable-features[\\/]layout\.ts$)|packages[\\/](?:core[\\/]src[\\/].+\.ts$|obs[\\/]src[\\/](?:batch|browser-sources|consent|hist|hub|recorder|scrub|sinks[\\/](?:console|network|user-timing))\.ts$|address[\\/]src[\\/](?:address|daily[\\/](?:daily|pool)|names|sector|syllables)\.ts$|ringspec[\\/]src[\\/](?:constants|draw|generate|key|presets)\.ts$|rng[\\/]src[\\/](?:fingerprint|fnv|pcg32|seed)\.ts$|transport[\\/]src[\\/](?:channel|port|snapshot)\.ts$|input[\\/]src[\\/](?:bindings|capture|gamepad|wheel)\.ts$|detmath[\\/]src[\\/](?:atan|basic|bits|exp|hypot|log|wasm[\\/](?:bytes-elem|common|elem))\.ts$|light[\\/]src[\\/](?:clock|constants|guard)\.ts$))/;
 
 const MAIN_BOOT_SHELL_GROUP = {
   name: 'boot-shell',
@@ -409,6 +411,12 @@ export default defineConfig(({ command }) => {
               ...cloudflareDevOptions(),
             }),
           ]
-        : [surfaces(repo), models(repo), flagManifest(repo), serviceWorker(currentBuildId)],
+        : [
+            surfaces(repo),
+            models(repo),
+            flagManifest(repo),
+            defaultBootBarrelPlugin(import.meta.dirname),
+            serviceWorker(currentBuildId),
+          ],
   };
 });

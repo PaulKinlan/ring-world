@@ -116,13 +116,14 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       ),
     ).toBe(false);
 
-    // Main consolidates always-loaded bare `/` boot modules while keeping lazy-only onboarding
-    // helpers and opt-in audio/light/core payloads off the initial preload shell (#5607).
+    // Main consolidates always-loaded bare `/` boot modules while keeping lazy flag modules,
+    // onboarding helpers, and opt-in audio/light/core payloads off the initial preload shell
+    // (#5560, #5607).
     const mainOnly = collectGroupTests('main');
     expect(mainOnly.groups.some((g) => g.name === 'core-shared')).toBe(false);
     expect(mainOnly.groups.some((g) => g.name === 'audio-light-shared')).toBe(false);
     expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/flags/living-explore.ts')).toBe(
-      true,
+      false,
     );
     expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/skeleton/wire.ts')).toBe(true);
     expect(
