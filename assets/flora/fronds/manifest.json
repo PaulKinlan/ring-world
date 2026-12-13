@@ -1,0 +1,188 @@
+{
+  "version": 1,
+  "normalConvention": "opengl-plus-y",
+  "totalBytes": 941281,
+  "budgetMaxBytes": 1200000,
+  "cards": [
+    {
+      "id": "crimson-dome-frond",
+      "targetSpecies": [
+        "crimson-dome",
+        "sunburst-crown"
+      ],
+      "coverageFraction": 0.5415,
+      "meanTransmission": 0.5059,
+      "bc": {
+        "normal": {
+          "path": "crimson-dome-frond/crimson-dome-frond.normal.ktx2",
+          "width": 512,
+          "height": 512,
+          "mipCount": 10,
+          "bytes": 69403,
+          "sha256": "ae4ff775754d9643a556407b4493ac3c89009cc2a1a6aace179196ab0c13eb9d"
+        },
+        "at": {
+          "path": "crimson-dome-frond/crimson-dome-frond.at.ktx2",
+          "width": 512,
+          "height": 512,
+          "mipCount": 10,
+          "bytes": 72696,
+          "sha256": "291fa897aa5b3c9f1b0d1ffec221d54d5cb84800b556dbf7399877ffd60590eb"
+        }
+      },
+      "fallback": {
+        "normal": {
+          "path": "crimson-dome-frond/crimson-dome-frond.normal.png",
+          "width": 256,
+          "height": 256,
+          "mipCount": 1,
+          "bytes": 79510,
+          "sha256": "961fce3397de0adfc424c4dddf6f06ffecf68b8b6251b3c7c635351fecfd1e10"
+        },
+        "at": {
+          "path": "crimson-dome-frond/crimson-dome-frond.at.png",
+          "width": 256,
+          "height": 256,
+          "mipCount": 1,
+          "bytes": 56004,
+          "sha256": "10806ead3f12367d19801971bd38539d1172353701e22ffec3f6f16acffb9f4d"
+        }
+      }
+    },
+    {
+      "id": "orchid-spire-petal",
+      "targetSpecies": [
+        "orchid-spire",
+        "meadow-bloom"
+      ],
+      "coverageFraction": 0.2597,
+      "meanTransmission": 0.6527,
+      "bc": {
+        "normal": {
+          "path": "orchid-spire-petal/orchid-spire-petal.normal.ktx2",
+          "width": 512,
+          "height": 512,
+          "mipCount": 10,
+          "bytes": 38841,
+          "sha256": "d5be4c7e0f7719c5a4dc8a32b305981a2c37ce7b245b602f1c9942508f92c04b"
+        },
+        "at": {
+          "path": "orchid-spire-petal/orchid-spire-petal.at.ktx2",
+          "width": 512,
+          "height": 512,
+          "mipCount": 10,
+          "bytes": 58443,
+          "sha256": "6670731106a279e92fee6b54c8ca9cc830b9db8d75b451fae029969d1ba3226b"
+        }
+      },
+      "fallback": {
+        "normal": {
+          "path": "orchid-spire-petal/orchid-spire-petal.normal.png",
+          "width": 256,
+          "height": 256,
+          "mipCount": 1,
+          "bytes": 44402,
+          "sha256": "41dbc670465965554d5f147f22bb6e6df356df37a3e6b71ab51e1f2246b658ce"
+        },
+        "at": {
+          "path": "orchid-spire-petal/orchid-spire-petal.at.png",
+          "width": 256,
+          "height": 256,
+          "mipCount": 1,
+          "bytes": 41674,
+          "sha256": "09eafd8bcc67bd0d8af2251b53c19a34ac7adf7b2610a8cb42dc2eedbd536a09"
+        }
+      }
+    },
+    {
+      "id": "turquoise-frond-fan",
+      "targetSpecies": [
+        "turquoise-frond",
+        "scarlet-fern"
+      ],
+      "coverageFraction": 0.3078,
+      "meanTransmission": 0.5233,
+      "bc": {
+        "normal": {
+          "path": "turquoise-frond-fan/turquoise-frond-fan.normal.ktx2",
+          "width": 512,
+          "height": 512,
+          "mipCount": 10,
+          "bytes": 84451,
+          "sha256": "48142703cdba632fb698346ba2e151bacbfa86a5eff0394b6b0efeb37e8f1c9a"
+        },
+        "at": {
+          "path": "turquoise-frond-fan/turquoise-frond-fan.at.ktx2",
+          "width": 512,
+          "height": 512,
+          "mipCount": 10,
+          "bytes": 82428,
+          "sha256": "d4b35d91498d778f70c1314256b60b6e01375047f857d2a4fa9a999c8ae8076b"
+        }
+      },
+      "fallback": {
+        "normal": {
+          "path": "turquoise-frond-fan/turquoise-frond-fan.normal.png",
+          "width": 256,
+          "height": 256,
+          "mipCount": 1,
+          "bytes": 66347,
+          "sha256": "bfa04277ff9c55732b273801ff7c4611c78d35ad1a8d6c564949ff6dde76834e"
+        },
+        "at": {
+          "path": "turquoise-frond-fan/turquoise-frond-fan.at.png",
+          "width": 256,
+          "height": 256,
+          "mipCount": 1,
+          "bytes": 58398,
+          "sha256": "cb9dace84de23e2454a88bbbec69648dd718798a394e308442e78dba2b8b6c90"
+        }
+      }
+    },
+    {
+      "id": "mirror-willow-ribbon",
+      "targetSpecies": [
+        "mirror-willow",
+        "salt-sedge"
+      ],
+      "coverageFraction": 0.1908,
+      "meanTransmission": 0.5464,
+      "bc": {
+        "normal": {
+          "path": "mirror-willow-ribbon/mirror-willow-ribbon.normal.ktx2",
+          "width": 512,
+          "height": 512,
+          "mipCount": 10,
+          "bytes": 44764,
+          "sha256": "238c45d717b7c9ed32266baae6939b6bf5606f3aa59871122a564784fe2926ea"
+        },
+        "at": {
+          "path": "mirror-willow-ribbon/mirror-willow-ribbon.at.ktx2",
+          "width": 512,
+          "height": 512,
+          "mipCount": 10,
+          "bytes": 60651,
+          "sha256": "c40824ecf755e466cd9e423536ba8ef46cfb2108340a003df568043bc8643378"
+        }
+      },
+      "fallback": {
+        "normal": {
+          "path": "mirror-willow-ribbon/mirror-willow-ribbon.normal.png",
+          "width": 256,
+          "height": 256,
+          "mipCount": 1,
+          "bytes": 43567,
+          "sha256": "38eeb6b92a342c98a6781e1b1debf635479cb866a33b66dab3addc3bc2bfeb80"
+        },
+        "at": {
+          "path": "mirror-willow-ribbon/mirror-willow-ribbon.at.png",
+          "width": 256,
+          "height": 256,
+          "mipCount": 1,
+          "bytes": 39702,
+          "sha256": "f833baedb4257bdbb6021818c44edaede646c929e455a190ddeda98925b85943"
+        }
+      }
+    }
+  ]
+}
