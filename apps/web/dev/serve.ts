@@ -1,5 +1,6 @@
-// `pnpm dev` and `pnpm wb [pkg]`: migrates the collector's local D1 database, then starts
-// the Vite dev server (vite.config.ts) with the collector Worker in front.
+// `pnpm dev` and `pnpm wb [pkg]`: migrates the collector's local D1 database, starts the
+// local `apps/collector` Worker, and starts the Vite dev server (vite.config.ts) with
+// `collectorProxy` forwarding collector API/WS routes and emitting production-parity headers.
 //
 //   pnpm dev              http://localhost:5173/  the game
 //   pnpm wb               http://localhost:5173/wb/  every workbench (opens a browser)
@@ -7,6 +8,8 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { createServer } from 'vite';
+import { COLLECTOR_CONFIG, COLLECTOR_STATE } from '../vite.config.ts';
+import { startLocalCollectorWorker } from './collector-proxy.ts';
 
 const here = import.meta.dirname;
 const web = resolve(here, '..');
@@ -23,9 +26,9 @@ export function migrateLocalDb(): void {
       'OBS_DB',
       '--local',
       '--config',
-      resolve(repo, 'apps/collector/wrangler.jsonc'),
+      COLLECTOR_CONFIG,
       '--persist-to',
-      resolve(repo, 'apps/collector/.wrangler/state'),
+      COLLECTOR_STATE,
     ],
     { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, CI: 'true' } },
   );
@@ -39,12 +42,37 @@ if (import.meta.main) {
     console.error(`not a package name: ${pkg}`);
     process.exit(1);
   }
-  migrateLocalDb();
+  const ephemeral = process.env.ARCWARD_EPHEMERAL_COLLECTOR === '1';
+  if (!ephemeral) migrateLocalDb();
+  const collector = await startLocalCollectorWorker({
+    configPath: COLLECTOR_CONFIG,
+    persistState: ephemeral ? false : { path: COLLECTOR_STATE },
+  });
+  process.env.ARCWARD_COLLECTOR_URL = collector.url.origin;
+  let cleanedUp = false;
+  const disposeCollector = async () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    await collector.dispose().catch(() => {});
+  };
   const open = wb ? (pkg ? `/wb/${pkg}/` : '/wb/') : false;
   const server = await createServer({
     root: web,
     configFile: resolve(web, 'vite.config.ts'),
     server: { open },
+  });
+  const onSignal = () => {
+    void server
+      .close()
+      .catch(() => {})
+      .finally(() => {
+        void disposeCollector().finally(() => process.exit(0));
+      });
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+  server.httpServer?.once('close', () => {
+    void disposeCollector();
   });
   await server.listen();
   server.printUrls();

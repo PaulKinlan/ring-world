@@ -5,9 +5,11 @@ import { BUDGETS, MODEL_VERTEX_LAYOUT } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { readModelGlb, readModelGlbWithLayout } from './glb.ts';
+import { decodeRuntimeGlb } from './glb-decoder.ts';
 import { GLB_WASM_BASE64 } from './glb-wasm/bytes.ts';
 import {
   decodeGlbWasmBase64,
+  disposeGlbWasmInstance,
   GLB_WASM_MAX_DEINTERLEAVE_VERTS,
   isGlbWasmSupported,
   scanTightGlbPositionBounds,
@@ -163,10 +165,10 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
         );
 
         setGlbWasmDisabled(false);
-        const wasmOut = readModelGlbWithLayout(ab);
+        const wasmOut = decodeRuntimeGlb(ab);
 
         setGlbWasmDisabled(true);
-        const tsOut = readModelGlbWithLayout(ab);
+        const tsOut = decodeRuntimeGlb(ab);
 
         expect(wasmOut.model.positions).toEqual(tsOut.model.positions);
         expect(wasmOut.model.normalsOct).toEqual(tsOut.model.normalsOct);
@@ -293,5 +295,25 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
     );
     // Real budget: BUDGETS.modelLoadMs = 8 ms; CI limit: 10x calibrated (Rule 9).
     expect(m.normalisedMs).toBeLessThan(BUDGETS.modelLoadMs * 10);
+  });
+
+  it('disposes 16-page linear memory without losing support and matches bit-for-bit after re-instantiation', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const plinthPath = resolve(
+      here,
+      '../../../../assets/models/ruin/plinth-1/plinth-1.dd1ddf4e.glb',
+    );
+    const nodeBuf = readFileSync(plinthPath);
+    const bytes = nodeBuf.buffer.slice(nodeBuf.byteOffset, nodeBuf.byteOffset + nodeBuf.byteLength);
+
+    const first = readModelGlbWithLayout(bytes);
+    disposeGlbWasmInstance();
+    expect(isGlbWasmSupported()).toBe(true);
+
+    const second = readModelGlbWithLayout(bytes);
+    expect(second.model.positions).toEqual(first.model.positions);
+    expect(second.model.normalsOct).toEqual(first.model.normalsOct);
+    expect(second.model.uvs).toEqual(first.model.uvs);
+    expect(second.model.masks).toEqual(first.model.masks);
   });
 });

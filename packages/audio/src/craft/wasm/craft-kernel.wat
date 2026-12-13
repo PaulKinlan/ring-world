@@ -11,7 +11,7 @@
 ;;   0x5000 .. 0x8FFF : f32[4096] outR (max chunk = 4096 samples)
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; Flush denormal magnitudes (<= 1e-20) to +0.0.
   (func $flush (param $x f64) (result f64)

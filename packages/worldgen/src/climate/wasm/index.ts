@@ -2,7 +2,7 @@
 // (issue #1479; decision 2026-12-09-wat-wasm-for-hot-algorithms).
 // Compiles synchronously on browser main threads, Web Workers, and Node; gracefully falls
 // back to pure TypeScript when dynamic Wasm compilation is disallowed (e.g. `workerd`).
-import { dcos, dexp, dsin } from '@arcward/detmath';
+import { dcos, dsin } from '@arcward/detmath';
 import { evalBuilderRowTerms, type RingContext } from '../../context/ring-context.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
 import { CLIMATE_KERNEL_WASM_B64 } from './bytes.ts';
@@ -42,10 +42,36 @@ function octaveStartH0(seed32: number, octaveIndex: number): number {
   return hashSeed(octSeed);
 }
 
+const B64_LUT = new Uint8Array(128).fill(255);
+const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+for (let i = 0; i < 64; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i;
+
+/** `atob`-free lazy base64 decoder (`Uint8Array.fromBase64` fast path with LUT fallback). */
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  const fromBase64 = (
+    Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array<ArrayBuffer> }
+  ).fromBase64;
+  if (typeof fromBase64 === 'function') {
+    return fromBase64(b64);
+  }
+  const len = b64.length;
+  let pad = 0;
+  if (len >= 2 && b64.charCodeAt(len - 1) === 61) {
+    pad = b64.charCodeAt(len - 2) === 61 ? 2 : 1;
+  }
+  const byteLen = ((len * 3) >> 2) - pad;
+  const out = new Uint8Array(new ArrayBuffer(byteLen));
+  let o = 0;
+  for (let i = 0; i < len; i += 4) {
+    const a = B64_LUT[b64.charCodeAt(i) & 127] ?? 0;
+    const b = B64_LUT[b64.charCodeAt(i + 1) & 127] ?? 0;
+    const c = B64_LUT[b64.charCodeAt(i + 2) & 127] ?? 0;
+    const d = B64_LUT[b64.charCodeAt(i + 3) & 127] ?? 0;
+    const n = (a << 18) | (b << 12) | (c << 6) | d;
+    if (o < byteLen) out[o++] = (n >>> 16) & 255;
+    if (o < byteLen) out[o++] = (n >>> 8) & 255;
+    if (o < byteLen) out[o++] = n & 255;
+  }
   return out;
 }
 
@@ -157,10 +183,7 @@ function getRuntime(): ClimateWasmRuntime | null {
   const mod = getClimateKernelWasmModule();
   if (!mod) return null;
   try {
-    // Prime @arcward/detmath live binding before instantiating so `env.dexp` binds directly
-    // to the raw WebAssembly function export instead of permanently trapping the lazy JS closure.
-    dexp(0);
-    const inst = new WebAssembly.Instance(mod, { env: { dexp } });
+    const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as unknown as ClimateKernelExports;
     const { buffer } = exports.mem;
     const gx = new Float64Array(buffer, 0, GRADIENTS);
@@ -178,9 +201,9 @@ function getRuntime(): ClimateWasmRuntime | null {
       rowYB: new Float64Array(buffer, 4128, MAX_GRID_U),
       rowBands: new Float64Array(buffer, 4328, MAX_GRID_U),
       rowRimScale: new Float64Array(buffer, 4528, MAX_GRID_U),
-      outSample: new Float64Array(buffer, 45728, 4),
-      memHeight: new Float32Array(buffer, 49152, MAX_GRID_S * MAX_GRID_U),
-      memRain: new Float32Array(buffer, 151552, MAX_GRID_S * MAX_GRID_U),
+      outSample: new Float64Array(buffer, 4736, 4),
+      memHeight: new Float32Array(buffer, 57344, MAX_GRID_S * MAX_GRID_U),
+      memRain: new Float32Array(buffer, 159744, MAX_GRID_S * MAX_GRID_U),
       activeGridRef: null,
     };
     return runtime;
@@ -292,10 +315,118 @@ export function tryBuildClimateGridWasm(
   return { heightM, rain };
 }
 
+/**
+ * Runs `marchAndBlurGrid` in synchronous WAT/WASM over caller-supplied `marchHeights`
+ * (e.g. non-default pluggable generators or O'Neill Option B grids), returning the blurred
+ * `rain` Float32Array or `null` when Wasm is unavailable or dimensions exceed static capacity.
+ */
+export function tryMarchAndBlurClimateWasm(
+  marchHeights: Float32Array,
+  ns: number,
+  nu: number,
+  windSign: 1 | -1,
+  waterLevelM: number,
+  kRow: ClimateStepConstants,
+  kU: ClimateStepConstants,
+): Float32Array | null {
+  if (
+    !(marchHeights instanceof Float32Array) ||
+    !Number.isInteger(ns) ||
+    !Number.isInteger(nu) ||
+    ns <= 0 ||
+    nu < 2 ||
+    ns > MAX_GRID_S ||
+    nu > MAX_GRID_U ||
+    marchHeights.length < ns * nu ||
+    !Number.isFinite(waterLevelM)
+  ) {
+    return null;
+  }
+  const rt = getRuntime();
+  if (!rt) return null;
+
+  rt.activeGridRef = null;
+  const count = ns * nu;
+  rt.memHeight.set(marchHeights.subarray(0, count));
+  try {
+    rt.exports.marchAndBlurGrid(
+      ns,
+      nu,
+      windSign,
+      waterLevelM,
+      kRow.landKeep,
+      kRow.seaKeep,
+      kRow.landMeanK,
+      kRow.seaMeanK,
+      kRow.perLength,
+      kU.landKeep,
+      kU.seaKeep,
+      kU.landMeanK,
+      kU.seaMeanK,
+      kU.perLength,
+    );
+  } catch {
+    rt.activeGridRef = null;
+    return null;
+  }
+  const rain = new Float32Array(count);
+  rain.set(rt.memRain.subarray(0, count));
+  return rain;
+}
+
 /** Syncs `rt.activeGridRef` onto `g` if needed so consecutive samples stay zero-copy. */
 export function markActiveClimateGridWasm(g: ClimateGridRef): void {
   const rt = getRuntime();
   if (rt) rt.activeGridRef = g;
+}
+
+/**
+ * Trusted hot-path WASM evaluator for `climateInto` after inputs (`sNorm`, `uNorm`, `groundM`,
+ * `out`) and `g` (built by `ringClimate`) have already been validated.
+ */
+export function sampleClimateWasmTrusted(
+  g: ClimateGridRef,
+  waterM: number,
+  sNorm: number,
+  uNorm: number,
+  out: { rainMm: number; tempC: number; wetness: number },
+  groundM?: number,
+): boolean {
+  if (disabledForTest) return false;
+  const rt = runtime ?? getRuntime();
+  if (rt === null || !Number.isFinite(waterM)) return false;
+  const ns = g.ns;
+  const nu = g.nu;
+  const firstPeriodX = g.noiseOctaves.firstPeriodX;
+  if (rt.activeGridRef !== g) {
+    if (ns > MAX_GRID_S || nu > MAX_GRID_U || firstPeriodX > 0x3fff_ffff) {
+      return false;
+    }
+    const count = ns * nu;
+    rt.activeGridRef = null;
+    rt.memHeight.set(g.heightM.subarray(0, count));
+    rt.memRain.set(g.rain.subarray(0, count));
+    rt.octStart[3] = octaveStartH0(g.noiseSeed, 0);
+    rt.octStart[4] = octaveStartH0(g.noiseSeed, 1);
+    rt.activeGridRef = g;
+  }
+  const hasGround = groundM !== undefined ? 1 : 0;
+  rt.exports.evalClimateSample(
+    ns,
+    nu,
+    waterM,
+    g.seaLevelTempC,
+    firstPeriodX,
+    sNorm,
+    uNorm,
+    hasGround ? (groundM as number) : 0,
+    hasGround,
+  );
+  const outSample = rt.outSample;
+  out.rainMm = outSample[0] as number;
+  out.tempC = outSample[1] as number;
+  out.wetness = outSample[2] as number;
+  return true;
 }
 
 /**

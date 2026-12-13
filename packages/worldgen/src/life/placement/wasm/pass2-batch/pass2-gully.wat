@@ -25,7 +25,7 @@
 ;;   144704 .. 145471 : SCR_CUT[32] (144704), SCR_RAISE[32] (144960), SCR_DAMP[32] (145216)
 
 (module
-  (memory (export "mem") 3)
+  (memory (export "mem") 3 3)
 
   (func $hash_lane (param $h i32) (param $v i32) (result i32)
     (i32.mul (i32.rotl (i32.add (local.get $h) (i32.mul (local.get $v) (i32.const 0xc2b2ae3d))) (i32.const 17)) (i32.const 0x27d4eb2f)))

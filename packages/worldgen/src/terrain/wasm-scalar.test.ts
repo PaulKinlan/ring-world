@@ -3,7 +3,7 @@
 import { BUDGETS, floorMod, tilesAround } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { MODEL_SITE_TILE_LEVEL, modelSitesFor } from '../models/sites.ts';
 import { groundFor } from './ground.ts';
@@ -256,5 +256,61 @@ describe('terrain scalar WAT/WASM kernel (Node)', () => {
     // Real budgets: heightAtUs = 5 us, modelSitesMs = 1 ms; fail only at 10x (AGENTS.md rule 9).
     expect(heightUs).toBeLessThan(BUDGETS.heightAtUs * 10);
     expect(sitesMs).toBeLessThan(BUDGETS.modelSitesMs * 10);
+  });
+
+  it('matches -0.0/subnormal/seam/rim edge cases 0-ULP and degrades cleanly when SIMD compilation throws', async () => {
+    const { spec } = ringSpecFromName('scalar-edge', presets.great);
+    const ctx = ringContext(spec);
+    const count0 = tilesAround(0, spec.circumferenceM);
+    const edgeCases: Array<readonly [number, number, number, number]> = [
+      [0, -0, 0, TERRAIN_OCTAVES],
+      [0, 0, -0, TERRAIN_OCTAVES],
+      [0, 1e-310, -1e-310, TERRAIN_OCTAVES],
+      [count0 - 1, 63.999999999999, 0, TERRAIN_OCTAVES],
+      [12, 0, ctx.halfWidthM, TERRAIN_OCTAVES],
+      [12, 0, -ctx.halfWidthM, TERRAIN_OCTAVES],
+      [12, 0, ctx.halfWidthM * 1.15, 0],
+      [12, -0, -ctx.halfWidthM * 1.15, 1],
+    ];
+    for (const [ts0, s, u, oct] of edgeCases) {
+      const wasmVal = evalBaseHeightScalarWasm(ctx, ts0, s, u, oct);
+      expect(wasmVal).not.toBeNull();
+      assertBitExact(
+        wasmVal as number,
+        evalBaseHeightNormalisedTs(ctx, ts0, s, u, oct),
+        `edge(${ts0},${s},${u},${oct})`,
+      );
+    }
+
+    const OrigModule = WebAssembly.Module;
+    const origValidate = WebAssembly.validate.bind(WebAssembly);
+    vi.resetModules();
+    try {
+      const StubModule = function Module(_src: BufferSource): never {
+        throw new WebAssembly.CompileError('SIMD instructions are not enabled');
+      };
+      Object.setPrototypeOf(StubModule, OrigModule);
+      StubModule.prototype = OrigModule.prototype;
+      WebAssembly.Module = StubModule as unknown as typeof WebAssembly.Module;
+      WebAssembly.validate = (() => false) as typeof WebAssembly.validate;
+
+      const sRt = await import('./wasm/scalar-runtime.ts');
+      const layersMod = await import('./layers.ts');
+      const groundMod = await import('./ground.ts');
+      expect(sRt.isTerrainScalarWasmAvailable()).toBe(false);
+      expect(sRt.evalBaseHeightScalarWasm(ctx, 12, 17.5, -300, TERRAIN_OCTAVES)).toBeNull();
+
+      const ground = groundMod.groundFor(ctx);
+      assertBitExact(
+        layersMod.evalBaseHeightNormalised(ctx, 12, 17.5, -300, TERRAIN_OCTAVES),
+        layersMod.evalBaseHeightNormalisedTs(ctx, 12, 17.5, -300, TERRAIN_OCTAVES),
+        'no-simd-scalar-layers-fallback',
+      );
+      expect(Number.isFinite(ground.heightAt(12, 17.5, -300))).toBe(true);
+    } finally {
+      WebAssembly.Module = OrigModule;
+      WebAssembly.validate = origValidate;
+      vi.resetModules();
+    }
   });
 });

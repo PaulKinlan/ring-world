@@ -22,16 +22,16 @@
     }
   },
   "budgets": {
-    "bc1kMaxBytes": 12000000,
-    "bc2kMaxBytes": 40000000,
-    "fallback1kMaxBytes": 12000000,
-    "fallback2kMaxBytes": 40000000
+    "bc1kMaxBytes": 16000000,
+    "bc2kMaxBytes": 56000000,
+    "fallback1kMaxBytes": 16000000,
+    "fallback2kMaxBytes": 56000000
   },
   "totals": {
-    "bc1kBytes": 9627718,
-    "bc2kBytes": 37772733,
-    "fallback1kBytes": 8038867,
-    "fallback2kBytes": 32059142
+    "bc1kBytes": 13650815,
+    "bc2kBytes": 51420105,
+    "fallback1kBytes": 12036267,
+    "fallback2kBytes": 47145857
   },
   "surfaces": [
     {
@@ -1500,6 +1500,681 @@
               "mipCount": 1,
               "bytes": 410177,
               "sha256": "80921f2cf982cda0a097b2036702fc976f12e6d304eb2abd8212aac248331507"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "builder-alloy-plate",
+      "title": "Builder alloy plate",
+      "category": "alloy",
+      "provider": "Arcward Nano Banana 3",
+      "assetId": "nb3_builder_alloy_plate_v1",
+      "sourceName": "Builder Alloy Plate (Nano Banana 3 Relief)",
+      "authors": [
+        "Arcward Offline PBR Asset Forge (Nano Banana 3)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "assets/surfaces/sources/builder-alloy-plate/SOURCE.md",
+      "originalResolution": [
+        1024,
+        1024
+      ],
+      "defaultTileSizeM": 3,
+      "provinces": [
+        "Machine coast",
+        "Foundation exposures",
+        "Builder ruins"
+      ],
+      "stats": {
+        "meanHeight": 0.626,
+        "stdHeight": 0.2113,
+        "meanRoughness": 0.3497,
+        "stdRoughness": 0.1404
+      },
+      "quality": {
+        "normalPsnr2kDb": 34.62,
+        "normalPsnr1kDb": 32.6,
+        "hrPsnr2kDb": 34.5,
+        "hrPsnr1kDb": 34.07
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/builder-alloy-plate.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 302516,
+              "sha256": "180dfc3d4e90ce10ac51084c23a106c7ba9f8ad66a6c7b51413d4d7dfb82b101"
+            },
+            "hr": {
+              "path": "1k/bc/builder-alloy-plate.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 154616,
+              "sha256": "edaffd157f41a122787a63eb470e723440a80105fa7b2f34f316fc8b7e039169"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/builder-alloy-plate.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 454985,
+              "sha256": "ef2d6c56a1336dfcd79de48c3300af93e5a050353ab3954e8238a26f78f15a08"
+            },
+            "hr": {
+              "path": "1k/fallback/builder-alloy-plate.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 106668,
+              "sha256": "d4257ef51982f5a987bd2bf20aa64501111e48554cf475a9df0e068fba31fe46"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/builder-alloy-plate.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 1042551,
+              "sha256": "dc09e14ff75232bc88fb7753a48a7c60fe603f74b561dd8edfd659c76d2f4d72"
+            },
+            "hr": {
+              "path": "2k/bc/builder-alloy-plate.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 536982,
+              "sha256": "632724e1b6a5676e5a9c4eea72dd185f1ce75208c1668eee73b2fa927e3d34a9"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/builder-alloy-plate.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 1665383,
+              "sha256": "c4caeeba14a9f64b6c261ce55fed304d6d4df3e6b621f3e8ff396b4934ba3565"
+            },
+            "hr": {
+              "path": "2k/fallback/builder-alloy-plate.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 413590,
+              "sha256": "9921bcdecb72d7d570c5091b3c4acf91964cf7ce282073494b2e1320b8e0c919"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "xenomoss-lattice",
+      "title": "Xenomoss lattice",
+      "category": "moss",
+      "provider": "Arcward Nano Banana 3",
+      "assetId": "nb3_xenomoss_lattice_v1",
+      "sourceName": "Xenomoss Lattice (Nano Banana 3 Relief)",
+      "authors": [
+        "Arcward Offline PBR Asset Forge (Nano Banana 3)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "assets/surfaces/sources/xenomoss-lattice/SOURCE.md",
+      "originalResolution": [
+        1024,
+        1024
+      ],
+      "defaultTileSizeM": 1.8,
+      "provinces": [
+        "Redwold",
+        "Bloom downs",
+        "Glow fen"
+      ],
+      "stats": {
+        "meanHeight": 0.4225,
+        "stdHeight": 0.2272,
+        "meanRoughness": 0.7833,
+        "stdRoughness": 0.0841
+      },
+      "quality": {
+        "normalPsnr2kDb": 30.38,
+        "normalPsnr1kDb": 28.12,
+        "hrPsnr2kDb": 31.21,
+        "hrPsnr1kDb": 31.45
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/xenomoss-lattice.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 535367,
+              "sha256": "7bdf943cb7ca43e788fbc4856f66acea324b57c711da8197af0b99d6a7b3bb64"
+            },
+            "hr": {
+              "path": "1k/bc/xenomoss-lattice.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 270721,
+              "sha256": "97fe555145897a41c10c1773905dd623b0dbd7531faba7ac6b708c1acb7a4a39"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/xenomoss-lattice.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 583462,
+              "sha256": "97e6ca48a766ed1e7881b78653b47efeaf890bec5f8d3292cbd2fdadd162f6a5"
+            },
+            "hr": {
+              "path": "1k/fallback/xenomoss-lattice.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 129023,
+              "sha256": "b95fd15ece616385fe012b89b7aa8d1fed816f127638081117b7efc4a82c0cd2"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/xenomoss-lattice.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 1763678,
+              "sha256": "1d39aa7d97604cba4a8e97fccf3d34bf52cc757e02a54c30f5413ff5ee127fed"
+            },
+            "hr": {
+              "path": "2k/bc/xenomoss-lattice.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 1060062,
+              "sha256": "34e0fab73062b17533385d48bdccc272877d8463904b1170a4d3f6a55135f469"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/xenomoss-lattice.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2252714,
+              "sha256": "8785f6cf0e2c5e49e73141f0c7a54f36cd8815d57860e0d7a127e77b563eb093"
+            },
+            "hr": {
+              "path": "2k/fallback/xenomoss-lattice.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 532839,
+              "sha256": "304492ed7403c9b768ce5facfa1281e7472a07c8379055671e8adb90cbcea058"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "columnar-basalt",
+      "title": "Columnar basalt",
+      "category": "rock",
+      "provider": "Arcward Nano Banana 3",
+      "assetId": "nb3_columnar_basalt_v1",
+      "sourceName": "Columnar Basalt (Nano Banana 3 Relief)",
+      "authors": [
+        "Arcward Offline PBR Asset Forge (Nano Banana 3)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "assets/surfaces/sources/columnar-basalt/SOURCE.md",
+      "originalResolution": [
+        1024,
+        1024
+      ],
+      "defaultTileSizeM": 3.5,
+      "provinces": [
+        "Needle sea",
+        "Ember breach"
+      ],
+      "stats": {
+        "meanHeight": 0.6104,
+        "stdHeight": 0.1972,
+        "meanRoughness": 0.6656,
+        "stdRoughness": 0.0969
+      },
+      "quality": {
+        "normalPsnr2kDb": 31.99,
+        "normalPsnr1kDb": 29.63,
+        "hrPsnr2kDb": 32.37,
+        "hrPsnr1kDb": 31.76
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/columnar-basalt.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 482006,
+              "sha256": "52ce438f6582cfb973274e3ad3efada72f3a3cb72b08d09fb8e967dd7576cafd"
+            },
+            "hr": {
+              "path": "1k/bc/columnar-basalt.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 200905,
+              "sha256": "cfdae1248e316ecf430963cb7f6666d6e6af51ff9b39dd53fa21950097780863"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/columnar-basalt.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 566856,
+              "sha256": "2becc2a5d9271e74823ee7332d5076e86dcd488db13cbf4a84080d86fb0bdbf9"
+            },
+            "hr": {
+              "path": "1k/fallback/columnar-basalt.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 121718,
+              "sha256": "943bd1a765eb7edcd5b9538d8ad9a3bdc6415fd7165de2d28f92aac480ffe224"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/columnar-basalt.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 1590411,
+              "sha256": "28b18b49658209f197d1388cd44975bf5d4f2d0b27716f67bf0a3a8826ffbdb3"
+            },
+            "hr": {
+              "path": "2k/bc/columnar-basalt.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 704087,
+              "sha256": "80c34f5eb8ddbe8ee6596422a3cf1cf3de588db897da5ec228d87d407d048de6"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/columnar-basalt.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2125050,
+              "sha256": "3ea70152f7b04c06afcea539fc98eed9b1e4763bfaf3182726e0a4faf4fdc644"
+            },
+            "hr": {
+              "path": "2k/fallback/columnar-basalt.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 466794,
+              "sha256": "32442b3561b44f2b6ef9741e7550421e90fb1aeed4ffd72e8591f983f5becf2d"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "monolith-relief",
+      "title": "Monolith relief",
+      "category": "ruin",
+      "provider": "Arcward Nano Banana 3",
+      "assetId": "nb3_monolith_relief_v1",
+      "sourceName": "Monolith Relief (Nano Banana 3 Relief)",
+      "authors": [
+        "Arcward Offline PBR Asset Forge (Nano Banana 3)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "assets/surfaces/sources/monolith-relief/SOURCE.md",
+      "originalResolution": [
+        1024,
+        1024
+      ],
+      "defaultTileSizeM": 2.5,
+      "provinces": [
+        "Stillwater pans",
+        "Banded reach",
+        "Machine coast"
+      ],
+      "stats": {
+        "meanHeight": 0.5929,
+        "stdHeight": 0.2239,
+        "meanRoughness": 0.5498,
+        "stdRoughness": 0.1478
+      },
+      "quality": {
+        "normalPsnr2kDb": 30.63,
+        "normalPsnr1kDb": 28.57,
+        "hrPsnr2kDb": 31.84,
+        "hrPsnr1kDb": 31.89
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/monolith-relief.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 534303,
+              "sha256": "d5542ae4e99bd1e5b0111fc72d64cbab54f2dafea85b97ac15913b1a3eb54e86"
+            },
+            "hr": {
+              "path": "1k/bc/monolith-relief.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 248827,
+              "sha256": "3b3edf99ad90ab076cf0123db7ebd7b8347c4d5511544643e29a4af6406f88fa"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/monolith-relief.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 588583,
+              "sha256": "b04961725732780093d3deea70c8e00fc63a7e6f13623bdf4206807b460b6cbe"
+            },
+            "hr": {
+              "path": "1k/fallback/monolith-relief.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 130573,
+              "sha256": "3ea25043ffff3efa59388777ca092c614100637b3f1235d43348bcbb203a460b"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/monolith-relief.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 1718692,
+              "sha256": "29fea3359d4d21d02c6de744f526e2c47a9c5592fe34bbcada00fc20fec335f8"
+            },
+            "hr": {
+              "path": "2k/bc/monolith-relief.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 896970,
+              "sha256": "3f46773724aea13d9d55093314cfd895266bdc936b7e6bef134a592c15053b62"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/monolith-relief.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2206556,
+              "sha256": "a1a5a86e12d45c431a6e3319fcdcefc32bb48a4308a40eeab2aa6a579cededd9"
+            },
+            "hr": {
+              "path": "2k/fallback/monolith-relief.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 504873,
+              "sha256": "0a90dad76df36f12e3794e56dd241fff1cf84122387852bf1683ccaaad6d3bb6"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "chitin-strata",
+      "title": "Chitin strata",
+      "category": "strata",
+      "provider": "Arcward Nano Banana 3",
+      "assetId": "nb3_chitin_strata_v1",
+      "sourceName": "Chitin Strata (Nano Banana 3 Relief)",
+      "authors": [
+        "Arcward Offline PBR Asset Forge (Nano Banana 3)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "assets/surfaces/sources/chitin-strata/SOURCE.md",
+      "originalResolution": [
+        1024,
+        1024
+      ],
+      "defaultTileSizeM": 3,
+      "provinces": [
+        "Banded reach",
+        "Amber erg"
+      ],
+      "stats": {
+        "meanHeight": 0.6234,
+        "stdHeight": 0.2538,
+        "meanRoughness": 0.4214,
+        "stdRoughness": 0.1335
+      },
+      "quality": {
+        "normalPsnr2kDb": 35.1,
+        "normalPsnr1kDb": 32.33,
+        "hrPsnr2kDb": 33.64,
+        "hrPsnr1kDb": 32.56
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/chitin-strata.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 338507,
+              "sha256": "cf9d1fb692faeafca7f72cedb9e59d4f85c454bff857a5dd27b68b93c2fbb938"
+            },
+            "hr": {
+              "path": "1k/bc/chitin-strata.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 182215,
+              "sha256": "4e5c5d1854d3a9a58cc3696b05393d6d173bd1aafb33df4ad630510df91d9b35"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/chitin-strata.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 492533,
+              "sha256": "979bef8d68d6d285726d1b54c09eacfa8c4d031387bc1b2d8a9f5ec0d2ec2fb0"
+            },
+            "hr": {
+              "path": "1k/fallback/chitin-strata.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 113642,
+              "sha256": "e8e554f7e98392e20ec353d49781c525111c929a35116759358751efd1828289"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/chitin-strata.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 1173278,
+              "sha256": "8ba80ad3261878835350ac6dfa569fff1657b6a0e5507e283e075081a055ea23"
+            },
+            "hr": {
+              "path": "2k/bc/chitin-strata.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 594842,
+              "sha256": "63a13e8bd659cc7ac1203a180cd6c41b738a040b10ba36a316643cf7a0a2574a"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/chitin-strata.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 1810535,
+              "sha256": "4404fbfa7c7b8af6e3762fc4c346fa60faad36c8e939717cbeeb1706a989a492"
+            },
+            "hr": {
+              "path": "2k/fallback/chitin-strata.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 419749,
+              "sha256": "269d2cbdfc59645c624a8ef7c9279ac706f344dce7913429f166e744baadfc4c"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "alien-bark-plated",
+      "title": "Alien bark plated",
+      "category": "bark",
+      "provider": "Arcward Nano Banana 3",
+      "assetId": "nb3_alien_bark_plated_v1",
+      "sourceName": "Alien Bark Plated (Nano Banana 3 Relief)",
+      "authors": [
+        "Arcward Offline PBR Asset Forge (Nano Banana 3)"
+      ],
+      "licence": "CC0-1.0",
+      "pageUrl": "assets/surfaces/sources/alien-bark-plated/SOURCE.md",
+      "originalResolution": [
+        1024,
+        1024
+      ],
+      "defaultTileSizeM": 1.5,
+      "provinces": [
+        "Redwold",
+        "Glow fen"
+      ],
+      "stats": {
+        "meanHeight": 0.5297,
+        "stdHeight": 0.2347,
+        "meanRoughness": 0.8097,
+        "stdRoughness": 0.0767
+      },
+      "quality": {
+        "normalPsnr2kDb": 30.98,
+        "normalPsnr1kDb": 28.62,
+        "hrPsnr2kDb": 32.21,
+        "hrPsnr1kDb": 31.85
+      },
+      "tiers": {
+        "1k": {
+          "bc": {
+            "normal": {
+              "path": "1k/bc/alien-bark-plated.normal.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 545064,
+              "sha256": "cacebaf4a70dfe406975c73b43409af678acccc84bf0a664d396140d8c264163"
+            },
+            "hr": {
+              "path": "1k/bc/alien-bark-plated.hr.ktx2",
+              "width": 512,
+              "height": 512,
+              "mipCount": 10,
+              "bytes": 228050,
+              "sha256": "c9d29087328732b65c4fd499e64d9cd01f1c412356f8faa636e6154b910cac84"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "1k/fallback/alien-bark-plated.normal.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 585212,
+              "sha256": "f9754c7ccb8769392152c9607d0dd01412a154b5b8b6b699f5b68d82afa9d18b"
+            },
+            "hr": {
+              "path": "1k/fallback/alien-bark-plated.hr.png",
+              "width": 256,
+              "height": 256,
+              "mipCount": 1,
+              "bytes": 124145,
+              "sha256": "30b94b9da3d1b142cba4034153c3549239e242b5b3479635666854839794a39f"
+            }
+          }
+        },
+        "2k": {
+          "bc": {
+            "normal": {
+              "path": "2k/bc/alien-bark-plated.normal.ktx2",
+              "width": 2048,
+              "height": 2048,
+              "mipCount": 12,
+              "bytes": 1758219,
+              "sha256": "ef84b3b95ed7e27408ef26aab0f602684e143545f114f28f32965b4ed8e875dc"
+            },
+            "hr": {
+              "path": "2k/bc/alien-bark-plated.hr.ktx2",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 11,
+              "bytes": 807600,
+              "sha256": "7d1822520751747d0aee2c930877e2103daa6709bf82e4a61407adeeb22cb4d6"
+            }
+          },
+          "fallback": {
+            "normal": {
+              "path": "2k/fallback/alien-bark-plated.normal.png",
+              "width": 1024,
+              "height": 1024,
+              "mipCount": 1,
+              "bytes": 2209968,
+              "sha256": "f5ac1d063507339ed732ec4be757ec4a54fede7852f8880a1fcc9df9234afc17"
+            },
+            "hr": {
+              "path": "2k/fallback/alien-bark-plated.hr.png",
+              "width": 512,
+              "height": 512,
+              "mipCount": 1,
+              "bytes": 478664,
+              "sha256": "d038aa9d3735ae23e32b16ca93a9797a86e43457941e01563a515dcb8934f71c"
             }
           }
         }
