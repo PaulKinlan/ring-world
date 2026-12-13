@@ -13,8 +13,8 @@ import { queryChunkEdits } from '../../shared-edits/store.ts';
 import { verifySidekickOwnerRequest } from '../auth.ts';
 import { noStoreJson, readJsonObjectBody } from '../http.ts';
 import { handleSidekickDoRequest, isSidekickDoPath } from '../route.ts';
-import { SidekickDO } from '../sidekick-do.ts';
-import type { SidekickRecordedOp } from '../types.ts';
+import { SidekickDO as BaseSidekickDO } from '../sidekick-do.ts';
+import type { SidekickDoStateLike, SidekickRecordedOp } from '../types.ts';
 import { deriveSidekickAgentAuthorId } from './adapter.ts';
 import {
   createSidekickSharedShardEndpoint,
@@ -23,7 +23,19 @@ import {
 } from './bridge.ts';
 import { INTERNAL_AGENT_EDIT_PATH } from './types.ts';
 
-export { SidekickDO };
+type SharedHarnessEnv = Env & {
+  readonly SIDEKICK_DO: DurableObjectNamespace;
+  readonly REGION_SHARD_DO: DurableObjectNamespace;
+  readonly SIDEKICK_TEST_ALARM_INTERVAL_MS?: string;
+};
+
+/** Test-only subclass allowing worker tests to shorten alarm cadence without altering prod defaults. */
+export class SidekickDO extends BaseSidekickDO {
+  constructor(state: SidekickDoStateLike, env: SharedHarnessEnv) {
+    const raw = Number(env.SIDEKICK_TEST_ALARM_INTERVAL_MS);
+    super(state, Number.isFinite(raw) && raw > 0 ? { env, alarmIntervalMs: raw } : env);
+  }
+}
 
 const SHARED_EDITS_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS shared_edit_ops (
@@ -171,10 +183,7 @@ export class SharedEditRegionShardDO {
   }
 }
 
-type HarnessEnv = Env & {
-  readonly SIDEKICK_DO: DurableObjectNamespace;
-  readonly REGION_SHARD_DO: DurableObjectNamespace;
-};
+type HarnessEnv = SharedHarnessEnv;
 
 export default {
   async fetch(request: Request, env: HarnessEnv): Promise<Response> {
