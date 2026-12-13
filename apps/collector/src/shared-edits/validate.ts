@@ -64,7 +64,8 @@ const BUILD_ACTION_SET = new Set<string>(BUILD_EDIT_ACTIONS);
 const BUILD_PART_SET = new Set<string>(BUILD_PART_KINDS);
 const BUILD_MATERIAL_SET = new Set<string>(BUILD_MATERIALS);
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
-const AGENT_ID_RE = /^agent:[a-z0-9][a-z0-9_-]{0,23}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+const AGENT_ID_RE =
+  /^agent:(?:p_[0-9a-f]{32}|[a-z0-9][a-z0-9_-]{0,23}):[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
 
 export interface SharedEditChunkCoord {
   readonly chunkX: number;

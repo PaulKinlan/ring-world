@@ -88,7 +88,8 @@ export interface McpToolCallResult {
   readonly isError?: boolean;
 }
 
-const AGENT_ID_RE = /^agent:([a-z0-9][a-z0-9_-]{0,23}):([a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/;
+const AGENT_ID_RE =
+  /^agent:(p_[0-9a-f]{32}|[a-z0-9][a-z0-9_-]{0,23}):([a-zA-Z0-9][a-zA-Z0-9._-]{0,31})$/;
 
 /**
  * Parses and enforces mandatory unmistakable `agent:<provider>:<slug>` identity.
