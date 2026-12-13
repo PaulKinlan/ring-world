@@ -1,15 +1,22 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { collectorMaxWorkers, DEFAULT_COLLECTOR_WORKERS } from '../../vitest.config.ts';
+import collectorVitestConfig, {
+  collectorMaxWorkers,
+  DEFAULT_COLLECTOR_WORKERS,
+} from '../../vitest.config.ts';
 import {
   createAsyncSerializer,
+  createTempDirRegistry,
   ensureMigratedD1Template,
   isTransientWranglerError,
   resetMigratedD1TemplateCache,
   runWithTransientRetry,
 } from './d1-template.ts';
+import globalSetup, { D1_TEMPLATE_ROOT_ENV } from './global-setup.ts';
+import { packageDir } from './worker.ts';
 
 const createdDirs: string[] = [];
 
@@ -201,5 +208,80 @@ describe('D1 migration template & transient retry helper (#5184)', () => {
     expect(collectorMaxWorkers('4', 14)).toBe(1);
     expect(collectorMaxWorkers('0', 14)).toBe(1);
     expect(collectorMaxWorkers('invalid', 14)).toBe(1);
+  });
+
+  it('cleans up ephemeral collector temp dirs on normal teardown, exit, SIGINT, and SIGTERM (#5691)', () => {
+    const emitter = new EventEmitter();
+    const unhandled: string[] = [];
+    const reg = createTempDirRegistry(emitter, (sig) => unhandled.push(sig));
+
+    // Normal cleanup detaches listeners once empty and is idempotent.
+    const dirA = makeTempRoot();
+    writeFileSync(join(dirA, 'a.sqlite'), 'x');
+    const cleanupA = reg.register(dirA);
+    expect(reg.size()).toBe(1);
+    expect(emitter.listenerCount('SIGINT')).toBe(1);
+    cleanupA();
+    cleanupA();
+    expect(existsSync(dirA)).toBe(false);
+    expect(reg.size()).toBe(0);
+    expect(emitter.listenerCount('SIGINT')).toBe(0);
+    expect(emitter.listenerCount('SIGTERM')).toBe(0);
+    expect(emitter.listenerCount('exit')).toBe(0);
+
+    // SIGINT cleans tracked dirs and forwards unhandled signal when no other listener exists.
+    const dirB = makeTempRoot();
+    reg.register(dirB);
+    emitter.emit('SIGINT');
+    expect(existsSync(dirB)).toBe(false);
+    expect(reg.size()).toBe(0);
+    expect(unhandled).toEqual(['SIGINT']);
+
+    // When another SIGTERM listener exists (e.g. Vitest), cleanup runs without re-raising.
+    let siblingSawSigTerm = false;
+    const siblingListener = () => {
+      siblingSawSigTerm = true;
+    };
+    emitter.on('SIGTERM', siblingListener);
+    const dirC = makeTempRoot();
+    reg.register(dirC);
+    emitter.emit('SIGTERM');
+    expect(existsSync(dirC)).toBe(false);
+    expect(siblingSawSigTerm).toBe(true);
+    expect(unhandled).toEqual(['SIGINT']);
+    emitter.off('SIGTERM', siblingListener);
+
+    // Process exit cleans up remaining dirs.
+    const dirD = makeTempRoot();
+    reg.register(dirD);
+    emitter.emit('exit');
+    expect(existsSync(dirD)).toBe(false);
+  });
+
+  it('keeps collector globalSetup and Vitest caches outside apps/collector/.wrangler/state and node_modules (#5691)', () => {
+    const prevEnv = process.env[D1_TEMPLATE_ROOT_ENV];
+    const stateDir = join(packageDir, '.wrangler', 'state');
+    const hadStateBefore = existsSync(stateDir);
+    const teardown = globalSetup();
+    const tempRoot = process.env[D1_TEMPLATE_ROOT_ENV];
+    try {
+      expect(tempRoot).toBeTruthy();
+      expect(tempRoot?.startsWith(tmpdir())).toBe(true);
+      expect(tempRoot).not.toContain('.wrangler');
+      expect(existsSync(tempRoot as string)).toBe(true);
+    } finally {
+      teardown();
+      if (prevEnv !== undefined) process.env[D1_TEMPLATE_ROOT_ENV] = prevEnv;
+    }
+    expect(existsSync(tempRoot as string)).toBe(false);
+    if (!hadStateBefore) {
+      expect(existsSync(stateDir)).toBe(false);
+    }
+
+    expect(collectorVitestConfig.cacheDir).toBeTruthy();
+    expect(collectorVitestConfig.cacheDir).not.toContain('node_modules');
+    expect(collectorVitestConfig.test?.fsModuleCachePath).toBeTruthy();
+    expect(collectorVitestConfig.test?.fsModuleCachePath).not.toContain('node_modules');
+    expect(typeof collectorVitestConfig.test?.fsModuleCache).toBe('boolean');
   });
 });
