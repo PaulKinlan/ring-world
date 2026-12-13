@@ -13,6 +13,8 @@ export const HERO_LANDMARK_ARCHETYPE_COUNT = 3;
 export const HERO_LANDMARK_CELL_M = 768;
 export const HERO_LANDMARK_DEFAULT_DRAW_DIST_M = 4_500;
 export const HERO_LANDMARK_FADE_FRAC = 0.7778; // 3.5 km fade start at 4.5 km max range
+/** Instances with `distFade < 0.995` route to the dithered fade sub-bucket; `>= 0.995` stay discard-free. */
+export const HERO_LANDMARK_SOLID_FADE_THRESHOLD = 0.995;
 export const HERO_LANDMARK_MAX_VISIBLE = 64;
 
 /** 16 floats = 64 bytes per packed landmark instance (4 x vec4<f32>). */
@@ -47,9 +49,24 @@ export interface HeroLandmarkPackScratch {
   readonly instances: Float32Array;
   readonly bucketCounts: Uint32Array;
   readonly bucketOffsets: Uint32Array;
+  readonly solidCounts: Uint32Array;
+  readonly fadeCounts: Uint32Array;
+  readonly solidOffsets: Uint32Array;
+  readonly fadeOffsets: Uint32Array;
   readonly tempInstances: Float32Array;
   readonly tempArchetypes: Uint8Array;
+  readonly tempIsFade: Uint8Array;
   readonly buckets: readonly [
+    HeroLandmarkDrawBucket,
+    HeroLandmarkDrawBucket,
+    HeroLandmarkDrawBucket,
+  ];
+  readonly solidBuckets: readonly [
+    HeroLandmarkDrawBucket,
+    HeroLandmarkDrawBucket,
+    HeroLandmarkDrawBucket,
+  ];
+  readonly fadeBuckets: readonly [
     HeroLandmarkDrawBucket,
     HeroLandmarkDrawBucket,
     HeroLandmarkDrawBucket,
@@ -61,6 +78,7 @@ export interface HeroLandmarksPassStats {
   lastDrawCalls: number;
   lastCoalesced: boolean;
   lastBindGroupRebuilds: number;
+  lastPrepassDrawCalls: number;
 }
 
 export function createHeroLandmarkPackScratch(
@@ -70,9 +88,24 @@ export function createHeroLandmarkPackScratch(
     instances: new Float32Array(maxVisible * HERO_LANDMARK_INSTANCE_FLOATS),
     bucketCounts: new Uint32Array(HERO_LANDMARK_ARCHETYPE_COUNT),
     bucketOffsets: new Uint32Array(HERO_LANDMARK_ARCHETYPE_COUNT),
+    solidCounts: new Uint32Array(HERO_LANDMARK_ARCHETYPE_COUNT),
+    fadeCounts: new Uint32Array(HERO_LANDMARK_ARCHETYPE_COUNT),
+    solidOffsets: new Uint32Array(HERO_LANDMARK_ARCHETYPE_COUNT),
+    fadeOffsets: new Uint32Array(HERO_LANDMARK_ARCHETYPE_COUNT),
     tempInstances: new Float32Array(maxVisible * HERO_LANDMARK_INSTANCE_FLOATS),
     tempArchetypes: new Uint8Array(maxVisible),
+    tempIsFade: new Uint8Array(maxVisible),
     buckets: [
+      { firstInstance: 0, instanceCount: 0 },
+      { firstInstance: 0, instanceCount: 0 },
+      { firstInstance: 0, instanceCount: 0 },
+    ],
+    solidBuckets: [
+      { firstInstance: 0, instanceCount: 0 },
+      { firstInstance: 0, instanceCount: 0 },
+      { firstInstance: 0, instanceCount: 0 },
+    ],
+    fadeBuckets: [
       { firstInstance: 0, instanceCount: 0 },
       { firstInstance: 0, instanceCount: 0 },
       { firstInstance: 0, instanceCount: 0 },
@@ -209,9 +242,11 @@ export function packHeroLandmarksInto(
     !Number.isFinite(cam.u) ||
     !Number.isFinite(cam.h)
   ) {
-    scratch.buckets[0].instanceCount = 0;
-    scratch.buckets[1].instanceCount = 0;
-    scratch.buckets[2].instanceCount = 0;
+    for (let a = 0; a < HERO_LANDMARK_ARCHETYPE_COUNT; a++) {
+      (scratch.buckets[a] as HeroLandmarkDrawBucket).instanceCount = 0;
+      (scratch.solidBuckets[a] as HeroLandmarkDrawBucket).instanceCount = 0;
+      (scratch.fadeBuckets[a] as HeroLandmarkDrawBucket).instanceCount = 0;
+    }
     return 0;
   }
 
@@ -243,6 +278,8 @@ export function packHeroLandmarksInto(
   const coneCos = Math.cos(Math.min(Math.PI * 0.85, safeFov * 0.85 + 0.35));
 
   scratch.bucketCounts.fill(0);
+  scratch.solidCounts.fill(0);
+  scratch.fadeCounts.fill(0);
   const maxVisible = Math.floor(scratch.tempInstances.length / HERO_LANDMARK_INSTANCE_FLOATS);
   let totalCount = 0;
 
@@ -362,20 +399,43 @@ export function packHeroLandmarksInto(
       tmp[o + 14] = beaconRgb[2];
       tmp[o + 15] = heightScale;
 
+      const isFade = distFade < HERO_LANDMARK_SOLID_FADE_THRESHOLD ? 1 : 0;
       scratch.tempArchetypes[totalCount] = archetype;
+      scratch.tempIsFade[totalCount] = isFade;
       scratch.bucketCounts[archetype] = (scratch.bucketCounts[archetype] ?? 0) + 1;
+      if (isFade) {
+        scratch.fadeCounts[archetype] = (scratch.fadeCounts[archetype] ?? 0) + 1;
+      } else {
+        scratch.solidCounts[archetype] = (scratch.solidCounts[archetype] ?? 0) + 1;
+      }
       totalCount++;
     }
   }
 
-  // Prefix-sum bucket offsets & scatter into contiguous per-archetype ranges.
+  // Prefix-sum bucket offsets & scatter into contiguous per-archetype ranges partitioned into
+  // [solid | fade] sub-ranges so prepass/fallback skip discard on solid landmarks while
+  // prepass-equal lit draws merge [solid + fade] into at most 3 draw calls total (#5716).
   let running = 0;
   for (let a = 0; a < HERO_LANDMARK_ARCHETYPE_COUNT; a++) {
-    const count = scratch.bucketCounts[a] ?? 0;
+    const solidCount = scratch.solidCounts[a] ?? 0;
+    const fadeCount = scratch.fadeCounts[a] ?? 0;
+    const count = solidCount + fadeCount;
     scratch.bucketOffsets[a] = running;
+    scratch.solidOffsets[a] = running;
+    scratch.fadeOffsets[a] = running + solidCount;
+
     const bucket = scratch.buckets[a] as HeroLandmarkDrawBucket;
     bucket.firstInstance = running;
     bucket.instanceCount = count;
+
+    const solidBucket = scratch.solidBuckets[a] as HeroLandmarkDrawBucket;
+    solidBucket.firstInstance = running;
+    solidBucket.instanceCount = solidCount;
+
+    const fadeBucket = scratch.fadeBuckets[a] as HeroLandmarkDrawBucket;
+    fadeBucket.firstInstance = running + solidCount;
+    fadeBucket.instanceCount = fadeCount;
+
     running += count;
   }
 
@@ -383,8 +443,10 @@ export function packHeroLandmarksInto(
   const tmp = scratch.tempInstances;
   for (let i = 0; i < totalCount; i++) {
     const a = scratch.tempArchetypes[i] ?? 0;
-    const slot = scratch.bucketOffsets[a] ?? 0;
-    scratch.bucketOffsets[a] = slot + 1;
+    const isFade = scratch.tempIsFade[i] ?? 0;
+    const offsets = isFade ? scratch.fadeOffsets : scratch.solidOffsets;
+    const slot = offsets[a] ?? 0;
+    offsets[a] = slot + 1;
     const srcOff = i * HERO_LANDMARK_INSTANCE_FLOATS;
     const dstOff = slot * HERO_LANDMARK_INSTANCE_FLOATS;
     for (let k = 0; k < HERO_LANDMARK_INSTANCE_FLOATS; k++) {
