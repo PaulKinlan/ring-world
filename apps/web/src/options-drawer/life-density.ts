@@ -1,4 +1,3 @@
-import { type LowStartQualityOptions, startsOnLowQuality } from '../skeleton/low-start.ts';
 import {
   loadOptionsPreferences,
   type OptionsPreferences,
@@ -35,15 +34,50 @@ const subscribers = new Set<(mode: LifeDensityMode) => void>();
 export function connectLifeDensity(
   worker: Pick<Worker, 'postMessage'>,
   search: string,
-  requested: ReadonlySet<string>,
-  opts: LowStartQualityOptions,
+  low: boolean,
 ): () => void {
-  const low = startsOnLowQuality(search, requested, undefined, opts);
   const send = (mode: LifeDensityMode) =>
     worker.postMessage({ __arcwardLifeDensity: resolveEffectiveLifeDensity(mode, low, search) });
   send(readLifeDensityPreference());
   subscribers.add(send);
-  return () => subscribers.delete(send);
+  const detach = typeof document === 'undefined' ? undefined : attachCoreOptions(document);
+  return () => {
+    subscribers.delete(send);
+    detach?.();
+  };
+}
+
+/** Bare / hydrates the core Options grid on first open. The optional full
+ * drawer has a separate World & Visuals section and shares this preference. */
+function attachCoreOptions(doc: Document): () => void {
+  const cleanup: Array<() => void> = [];
+  const mount = () => {
+    const grid = doc.querySelector<HTMLElement>('dialog.aw-opt-dialog[open] .aw-opt-grid');
+    if (!grid || grid.querySelector('[data-life-density]')) return;
+    const section = doc.createElement('section');
+    section.className = 'aw-opt-section aw-opt-section-wide';
+    section.dataset.lifeDensity = '';
+    const heading = doc.createElement('h3');
+    heading.className = 'aw-opt-section-title';
+    heading.textContent = 'World & Visuals';
+    section.appendChild(heading);
+    renderLifeDensityControl(
+      doc,
+      section,
+      loadOptionsPreferences(),
+      cleanup,
+      writeLifeDensityPreference,
+      true,
+    );
+    grid.appendChild(section);
+    cleanup.push(() => section.remove());
+  };
+  mount();
+  doc.addEventListener('toggle', mount, true);
+  return () => {
+    doc.removeEventListener('toggle', mount, true);
+    for (const off of cleanup) off();
+  };
 }
 
 /** Reuse drawer button tokens including contrast, focus and coarse pointer
@@ -52,10 +86,12 @@ export function renderLifeDensityControl(
   doc: Document,
   parent: HTMLElement,
   prefs: OptionsPreferences,
+  cleanup: Array<() => void>,
   onChange: (mode: LifeDensityMode) => void,
+  core = false,
 ): () => void {
   const group = doc.createElement('div');
-  group.className = 'aw-opt-quick-row';
+  group.className = core ? 'aw-opt-group' : 'aw-opt-quick-row';
   group.setAttribute('role', 'radiogroup');
   group.setAttribute('aria-label', 'Life Density');
   const label = doc.createElement('span');
@@ -67,18 +103,19 @@ export function renderLifeDensityControl(
       const checked = modes[i] === mode;
       button.tabIndex = checked ? 0 : -1;
       button.setAttribute('aria-checked', String(checked));
-      button.textContent = `${checked ? '●' : '○'} ${['Minimal', 'Serene', 'Rich'][i]}`;
+      const name = ['Minimal', 'Serene', 'Rich'][i] ?? '';
+      button.textContent = core ? name : `${checked ? '●' : '○'} ${name}`;
     });
     if (notify) {
       onChange(mode);
-      for (const send of subscribers) send(mode);
+      for (const send of subscribers) if (send !== sync) send(mode);
     }
   }
   modes.forEach((mode, i) => {
     const button = doc.createElement('button');
     button.type = 'button';
-    button.id = `life-density-${mode}`;
-    button.className = 'aw-opt-btn';
+    button.id = `${core ? 'core-' : ''}life-density-${mode}`;
+    button.className = core ? 'aw-opt-chip' : 'aw-opt-btn';
     button.setAttribute('role', 'radio');
     button.setAttribute('aria-label', mode[0]?.toUpperCase() + mode.slice(1));
     button.setAttribute('data-aw-kind', 'choice');
@@ -99,6 +136,13 @@ export function renderLifeDensityControl(
     group.appendChild(button);
     buttons.push(button);
   });
+  const sync = (mode: LifeDensityMode) => {
+    select(mode, false);
+    // The full drawer also holds an in-memory copy used by its other controls.
+    if (!core) onChange(mode);
+  };
+  subscribers.add(sync);
+  cleanup.push(() => subscribers.delete(sync));
   select(prefs.lifeDensity ?? 'serene', false);
   parent.appendChild(group);
   return () => select('serene', true);

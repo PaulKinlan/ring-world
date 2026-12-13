@@ -537,7 +537,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(trigger?.getAttribute('aria-expanded')).toBe('true');
 
     const postMessage = vi.fn();
-    const disconnect = connectLifeDensity({ postMessage }, '', new Set(), { quality: 'high' });
+    const disconnect = connectLifeDensity({ postMessage }, '', false);
     const serene = env.doc.getElementById('life-density-serene');
     const rich = env.doc.getElementById('life-density-rich');
     expect(serene?.getAttribute('aria-checked')).toBe('true');

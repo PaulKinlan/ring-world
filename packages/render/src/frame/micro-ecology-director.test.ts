@@ -1,5 +1,7 @@
+import { measureBudget } from '@arcward/perfkit';
 import { expect, it } from 'vitest';
 import {
+  DEFAULT_LIFE_DENSITY_MODE,
   MANAGED_MICRO_ECOLOGY_IDS as ids,
   MicroEcologySerenityDirector,
 } from './micro-ecology-director.ts';
@@ -47,6 +49,7 @@ it('caps even fading slots over 1000 changing vistas per mode', () => {
 
 it('holds a view for four seconds, fades exponentially and waits for room before mounting replacements', () => {
   const d = new MicroEcologySerenityDirector();
+  expect(d.mode).toBe(DEFAULT_LIFE_DENSITY_MODE);
   expect(d.evaluate(meadow, 1.8)).toBeGreaterThan(0);
   expect(d.gains[3]).toBeCloseTo(0.95);
   expect(d.evaluate(sea, 2)).toBe(0);
@@ -77,13 +80,28 @@ it('pins but never bypasses a mute, window, wreck, vacuum or minimal mode', () =
   expect(d.gains.some(Boolean)).toBe(false);
 });
 
-it('reuses buffers and stays within the 0.03 ms evaluate budget (10x Rule 9)', () => {
+it('does not churn after dwell when a challenger leads by less than 0.08', () => {
+  const d = new MicroEcologySerenityDirector();
+  d.evaluate({ ...meadow, ground: 30 }, 5);
+  expect(d.gains[6]).toBeGreaterThan(0.99);
+  // At 20 m river suitability is 0.537 vs. sky 0.513.
+  for (let i = 0; i < 50; i++) d.evaluate(meadow, 0.2);
+  expect(d.gains[4]).toBe(0);
+  d.evaluate({ ...meadow, ground: 10 }, 4);
+  expect(d.gains[4]).toBeGreaterThan(0.99);
+});
+
+it('reuses buffers and stays within the 0.03 ms evaluate budget (10x Rule 9)', async () => {
   const d = new MicroEcologySerenityDirector();
   const gains = d.gains;
-  const start = performance.now();
-  for (let i = 0; i < 100000; i++) d.evaluate(i % 1000 < 500 ? meadow : sea, 1 / 60);
-  const ms = (performance.now() - start) / 100000;
-  console.log('Serenity ms/evaluate', ms);
+  const timing = await measureBudget(
+    () => {
+      for (let i = 0; i < 100000; i++) d.evaluate(i % 1000 < 500 ? meadow : sea, 1 / 60);
+    },
+    { rounds: 5, warmups: 1, pauseMs: 10 },
+  );
+  const ms = timing.normalisedMs / 100000;
+  console.log('Serenity ms/evaluate', ms, 'raw', timing.ms / 100000);
   expect(ms).toBeLessThan(0.3);
   expect(d.gains).toBe(gains);
 });

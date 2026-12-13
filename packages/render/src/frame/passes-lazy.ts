@@ -6,7 +6,11 @@
 // Parity with every `src/*/pass.ts` on disk is enforced statically by `passes-lazy.test.ts`.
 import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import type { LifeDensityMode, VistaEcology } from './micro-ecology-director.ts';
+import type {
+  LifeDensityMode,
+  MicroEcologyPassControl,
+  VistaEcology,
+} from './micro-ecology-director.ts';
 import {
   enabledLazyPasses,
   MANAGED_MICRO_ECOLOGY_IDS as ids,
@@ -77,7 +81,8 @@ export class LazyEcology {
     const pending = [] as T[];
     for (let i = 0; i < ids.length; i++) {
       if (!(mask & (1 << i))) continue;
-      const id = ids[i]!;
+      const id = ids[i];
+      if (!id) continue;
       const slot = slots.find((s) => s.id === id);
       if (slot) {
         this.flags.add(id);
@@ -87,7 +92,7 @@ export class LazyEcology {
     return pending.length ? pending : null;
   }
 
-  allow(pass: RenderPass): boolean {
+  allow(pass: RenderPass & MicroEcologyPassControl): boolean {
     return this.#director?.allow(pass) ?? true;
   }
 
