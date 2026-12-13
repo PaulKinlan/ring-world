@@ -211,13 +211,22 @@ describe('run-check smart browser filtering', () => {
     });
   });
 
+  it('checks enforced CSP for both web bundle and collector changes', () => {
+    expect(
+      resolveChangedBrowserNames(['apps/web/src/skeleton/speculation-rules.ts'], 'changed'),
+    ).toEqual(['@arcward/collector', '@arcward/web']);
+    expect(resolveChangedBrowserNames(['apps/collector/src/headers.ts'], 'changed')).toEqual([
+      '@arcward/collector',
+    ]);
+  });
+
   it('retains asset triggers and does not treat real repo Node-only tests as browser inputs', () => {
     expect(
       resolveChangedBrowserNames(['assets/models/manifest.json'], 'changed', REPO_ROOT),
-    ).toEqual(['@arcward/render', '@arcward/web']);
+    ).toEqual(['@arcward/collector', '@arcward/render', '@arcward/web']);
     expect(
       resolveChangedBrowserNames(['assets/surfaces/1k/rock.ktx2'], 'changed', REPO_ROOT),
-    ).toEqual(['@arcward/render', '@arcward/web']);
+    ).toEqual(['@arcward/collector', '@arcward/render', '@arcward/web']);
 
     expect(
       resolveChangedBrowserNames(
