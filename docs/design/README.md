@@ -76,6 +76,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [67-ui-house-style.md](67-ui-house-style.md) | UI house style: `--aw-*` design tokens, typography, spacing, z-index ladder, components, and HUD do/don't rules (`#5335`) |
 | [68-r2-media-and-sourcemaps.md](68-r2-media-and-sourcemaps.md) | R2 public media offload (`assets.arcward.app`, COEP/CORP headers) and private 30-day sourcemaps loader (`#5451`, `#5421`) |
 | [69-public-changelog-and-benchmarks.md](69-public-changelog-and-benchmarks.md) | Public `/changelog` (static + RSS + JSON with clickable world links) and public `/benchmarks` (Metal 3, full-game JS/TS vs. WASM lifecycle & residency, cold-boot diet, `k >= 5` community tiers, `/bench/phone/` CTA; Wave 37 `#5626`–`#5630`, held) |
+| [70-llm-wasm-decision-framework.md](70-llm-wasm-decision-framework.md) | Objective LLM WebAssembly vs. JS/TS decision framework: full-lifecycle fetch/parse/compile/residency model, `N_amortize` break-even, 176-module empirical case study, and Wave 38 full-game benchmark plan |
 
 ## The design in one page
 
