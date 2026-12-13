@@ -36,7 +36,9 @@ const SRC_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const BENCH_OPTS = { time: 45, warmupTime: 10 } as const;
 
 const GREAT_SPEC: RingSpec = ringSpecFromSeed(0x2026_5637n, 'great', presets.great).spec;
+const GREAT_V2_SPEC: RingSpec = { ...GREAT_SPEC, terrainVersion: 2 };
 const SMALL_SPEC: RingSpec = ringSpecFromSeed(0x2026_5638n, 'small', presets.small).spec;
+const SMALL_V2_SPEC: RingSpec = { ...SMALL_SPEC, terrainVersion: 2 };
 const FJORD_SPEC: RingSpec = ringSpecFromSeed(0x2026_5639n, 'small', {
   ...presets.small,
   generator: 'alpine-fjord-v1',
@@ -397,6 +399,72 @@ test('terrain/context: provinceBlendAt, heightAt, sweepCapsule & L0/L2/L4 genera
     setForceContextTsFallback(false);
     setForceTerrainScalarTsFallback(false);
   }
+});
+
+test('terrain v2: organic smooth L0/L2/L4 generateTile (pure-ts FIRST vs wasm)', async ({
+  bench,
+}) => {
+  const greatV2Ctx: RingContext = ringContext(GREAT_V2_SPEC);
+  const smallV2Ctx: RingContext = ringContext(SMALL_V2_SPEC);
+  const midTs0 = Math.floor(greatV2Ctx.tilesAround0 * 0.25);
+
+  const r = await bench.compare(
+    bench('v2-tile-L0(great) pure-ts', () => {
+      const t = generateTileTs(greatV2Ctx, { level: 0, ts: midTs0, tu: 4 });
+      sink += t.minH + t.maxH;
+    }),
+    bench('v2-tile-L0(great) wasm', () => {
+      const t = generateTile(greatV2Ctx, { level: 0, ts: midTs0, tu: 4 });
+      sink += t.minH + t.maxH;
+    }),
+    bench('v2-tile-L2(great) pure-ts', () => {
+      const t = generateTileTs(greatV2Ctx, { level: 2, ts: midTs0 >>> 2, tu: 1 });
+      sink += t.minH + t.maxH;
+    }),
+    bench('v2-tile-L2(great) wasm', () => {
+      const t = generateTile(greatV2Ctx, { level: 2, ts: midTs0 >>> 2, tu: 1 });
+      sink += t.minH + t.maxH;
+    }),
+    bench('v2-tile-L4(small) pure-ts', () => {
+      const t = generateTileTs(smallV2Ctx, { level: 4, ts: 12, tu: 0 });
+      sink += t.minH + t.maxH;
+    }),
+    bench('v2-tile-L4(small) wasm', () => {
+      const t = generateTile(smallV2Ctx, { level: 4, ts: 12, tu: 0 });
+      sink += t.minH + t.maxH;
+    }),
+    BENCH_OPTS,
+  );
+
+  const v2Meta = wasmByRel.get('terrain/wasm/terrain-v2-kernel.wasm');
+  console.log(
+    formatDecisionLine(
+      'terrain/v2-tile-L0(great)',
+      v2Meta,
+      r.get('v2-tile-L0(great) pure-ts').latency.mean * 1000,
+      r.get('v2-tile-L0(great) wasm').latency.mean * 1000,
+      `budget=${BUDGETS.tileGenMs * 1000}us`,
+    ),
+  );
+  console.log(
+    formatDecisionLine(
+      'terrain/v2-tile-L2(great)',
+      v2Meta,
+      r.get('v2-tile-L2(great) pure-ts').latency.mean * 1000,
+      r.get('v2-tile-L2(great) wasm').latency.mean * 1000,
+      `budget=${BUDGETS.tileGenMs * 1000}us`,
+    ),
+  );
+  console.log(
+    formatDecisionLine(
+      'terrain/v2-tile-L4(small)',
+      v2Meta,
+      r.get('v2-tile-L4(small) pure-ts').latency.mean * 1000,
+      r.get('v2-tile-L4(small) wasm').latency.mean * 1000,
+      `budget=${BUDGETS.tileGenMs * 1000}us`,
+    ),
+  );
+  expect(Number.isFinite(sink)).toBe(true);
 });
 
 test('generators: non-default biome dispatch (alpine-fjord-v1 & oneill-banded-v1, pure-ts FIRST vs wasm)', async ({

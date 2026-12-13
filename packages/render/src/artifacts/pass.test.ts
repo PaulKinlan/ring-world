@@ -176,10 +176,11 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
     }
   });
 
-  it('builds a clean CW-wound 3D procedural artifact mesh containing all 3 semantic part tags', () => {
+  it('builds a welded outward-CW smooth-lathed 3D procedural artifact mesh containing all 3 semantic part tags', () => {
     const mesh = buildArtifactMesh();
-    expect(mesh.vertexCount).toBeGreaterThan(60);
-    expect(mesh.indexCount).toBeGreaterThan(100);
+    expect(mesh.vertexCount).toBeGreaterThan(400);
+    expect(mesh.vertexCount).toBeLessThan(65_535);
+    expect(mesh.indexCount).toBeGreaterThan(mesh.vertexCount * 2);
     expect(mesh.indexCount % 3).toBe(0);
     expect(mesh.vertices.length).toBe(mesh.vertexCount * ARTIFACT_VERTEX_FLOATS);
 
@@ -194,6 +195,32 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
       expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 3);
     }
     expect([...seenParts].sort()).toEqual([0, 1, 2]);
+
+    for (let i = 0; i < mesh.indexCount; i += 3) {
+      const o0 = (mesh.indices[i] ?? 0) * ARTIFACT_VERTEX_FLOATS;
+      const o1 = (mesh.indices[i + 1] ?? 0) * ARTIFACT_VERTEX_FLOATS;
+      const o2 = (mesh.indices[i + 2] ?? 0) * ARTIFACT_VERTEX_FLOATS;
+      const ax = mesh.vertices[o0] ?? 0;
+      const ay = mesh.vertices[o0 + 1] ?? 0;
+      const az = mesh.vertices[o0 + 2] ?? 0;
+      const abx = (mesh.vertices[o1] ?? 0) - ax;
+      const aby = (mesh.vertices[o1 + 1] ?? 0) - ay;
+      const abz = (mesh.vertices[o1 + 2] ?? 0) - az;
+      const acx = (mesh.vertices[o2] ?? 0) - ax;
+      const acy = (mesh.vertices[o2 + 1] ?? 0) - ay;
+      const acz = (mesh.vertices[o2 + 2] ?? 0) - az;
+      const fnx = aby * acz - abz * acy;
+      const fny = abz * acx - abx * acz;
+      const fnz = abx * acy - aby * acx;
+      const fLen = Math.hypot(fnx, fny, fnz);
+      expect(fLen).toBeGreaterThan(1e-8);
+      for (const off of [o0, o1, o2]) {
+        const nx = mesh.vertices[off + 4] ?? 0;
+        const ny = mesh.vertices[off + 5] ?? 0;
+        const nz = mesh.vertices[off + 6] ?? 0;
+        expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.65);
+      }
+    }
   });
 
   it('wraps toroidal seams, filters O’Neill Option B even 6 & odd 3 glass strips, sorts nearest-64, and meets CPU budget', async () => {
