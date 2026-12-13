@@ -601,4 +601,57 @@ describe('kinematic capsule controller', () => {
     expect(sbPrev.s).toBeGreaterThan(7.0);
     expect(sbMinSpd).toBeGreaterThan(2.5);
   });
+
+  it('breaks redundant same-face micro-chatter sweeps on steep slopes while keeping multi-wall corner slides (#5831)', () => {
+    // 1. Curved steep ridge (~46 deg): airborne steep slide must cap at <= 2 sweeps/tick
+    // instead of spinning through MAX_SLIDE_ITERS + redundant ground probe.
+    const steepSlope = createHeightFieldGround((ts0, s, u) => {
+      const x = signedS(ts0, s, SMALL_C);
+      return 30 - 1.04 * x - 0.02 * u * u;
+    }, SMALL_C);
+    let sweepCalls = 0;
+    const countedGround: Ground = {
+      heightAt: (ts0, s, u) => steepSlope.heightAt(ts0, s, u),
+      sweepCapsule(from, to, radiusM, heightM) {
+        sweepCalls++;
+        return steepSlope.sweepCapsule(from, to, radiusM, heightM);
+      },
+    };
+    const st = createCapsuleState(
+      { ts0: 0, s: 4, u: 0.5, h: steepSlope.heightAt(0, 4, 0.5) },
+      SMALL_C,
+      false,
+    );
+    st.velH = -0.5;
+    for (let t = 0; t < 30; t++) {
+      stepCapsule(st, countedGround, SMALL_C, 1, RUN_SPEED_MPS, 0, false, DT);
+    }
+    sweepCalls = 0;
+    for (let t = 0; t < 20; t++) {
+      stepCapsule(st, countedGround, SMALL_C, 1, RUN_SPEED_MPS, 0, false, DT);
+    }
+    expect(sweepCalls / 20).toBeLessThanOrEqual(2.5);
+    expect(getFootPos(st, SMALL_C).s).toBeGreaterThan(4.5);
+
+    // 2. Two distinct orthogonal vertical walls (dot = 0) still resolve corner sliding cleanly.
+    const cornerGround: Ground = {
+      heightAt: () => 0,
+      sweepCapsule(from, to) {
+        if (to.s > 2 && from.s <= 2.001) {
+          return { pos: { ...from, s: Math.min(from.s, 2) }, hitNormal: [-1, 0, 0] };
+        }
+        if (to.u > 2 && from.u <= 2.001) {
+          return { pos: { ...from, u: Math.min(from.u, 2) }, hitNormal: [0, -1, 0] };
+        }
+        if (to.h < 0) {
+          return { pos: { ...to, h: 0 }, hitNormal: [0, 0, 1] };
+        }
+        return { pos: to };
+      },
+    };
+    const cSt = createCapsuleState({ ts0: 0, s: 2, u: 1.9, h: 0 }, SMALL_C, true);
+    stepCapsule(cSt, cornerGround, SMALL_C, 1, 4, 4, false, DT);
+    expect(getFootPos(cSt, SMALL_C).s).toBeLessThanOrEqual(2.01);
+    expect(getFootPos(cSt, SMALL_C).u).toBeGreaterThan(1.9);
+  });
 });

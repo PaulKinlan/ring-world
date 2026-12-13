@@ -17,7 +17,7 @@
   ;;     +20 f32 dtS
   ;;     +24 f32 flySpeed
   ;;     +28 i32 pad
-  (memory (export "mem") 8)
+  (memory (export "mem") 8 64)
 
   (data (i32.const 0x00080)
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
