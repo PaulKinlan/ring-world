@@ -768,6 +768,7 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(TERRAIN_MATERIAL_WGSL).toContain(
       'let isOrganicMeadow = materialId == 2u && !sandOverride;',
     );
+    expect(TERRAIN_MATERIAL_WGSL).toContain('surfaceMat.layerIds.x != 11u');
     expect(TERRAIN_MATERIAL_WGSL).toContain('var flatDetailPos = detailPosM;');
     expect(TERRAIN_MATERIAL_WGSL).toContain(
       'let cavFlat = select(2.0, 0.92, isOrganicMeadow) * detailVis;',

@@ -1111,7 +1111,7 @@ fn evaluateTerrainSurfaceGrad(
   // Preserve warm sandy beaches & coastal sand textures when the active province's flat layer is
   // moss/soil/ice rather than sand (layer 4) or salt-crust (layer 11), and route Builder foundation
   // exposures (`materialId == 5u`) to `builder-alloy-plate` (layer 13) when resident (Design 71 §3.1).
-  let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 9u;
+  let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 11u;
   let foundationOverride = materialId == 5u && surfaceMat.layerStats[13].w > 0.5;
   let flatLayerId = select(select(surfaceMat.layerIds.x, 4u, sandOverride), 13u, foundationOverride);
   let cliffLayerId = select(surfaceMat.layerIds.z, 13u, foundationOverride);
