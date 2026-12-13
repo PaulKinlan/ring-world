@@ -1,7 +1,7 @@
 // Enforces AGENTS.md Rule 4 on docs/decisions/*.md: only Paul moves a record to `accepted` (#1118).
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { parseFrontmatter } from './yaml-lite.ts';
 
 const VALID_STATUS_RE = /^(proposed|accepted|superseded)\b/i;
 const SKIP_FILES = new Set(['README.md', '0000-template.md']);
@@ -28,7 +28,7 @@ function parseDecisionHeader(text: string): DecisionHeader {
   const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   if (fmMatch) {
     try {
-      const fm = parse(fmMatch[1] ?? '');
+      const fm = parseFrontmatter(fmMatch[1] ?? '');
       if (typeof fm === 'object' && fm !== null && !Array.isArray(fm)) {
         const rec = fm as Record<string, unknown>;
         status = ownString(rec, 'status', 'Status');
