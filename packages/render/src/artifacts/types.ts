@@ -3,6 +3,7 @@
 // (`?flags=physical-artifacts`, unused order 252 = PASS_ORDER.groundcover + 12, Refs #194).
 import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { windowBandPairCount } from '../sky/oneill.ts';
+import { addLatheSurface, SmoothMeshBuilder, sampleBezierProfile } from './lathe.ts';
 
 /** Canonical URL flag gating physical world artifacts (`?flags=physical-artifacts`, #194). */
 export const PHYSICAL_ARTIFACTS_FLAG = 'physical-artifacts';
@@ -398,111 +399,90 @@ export interface ArtifactMeshData {
 }
 
 /**
- * Builds a single CW-wound 3D procedural artifact mesh with 3 semantic parts in `posPart.w`:
- * - `0`: hexagonal tapered body / bottle hull / relic plinth (`z in [0, 1.35]`)
- * - `1`: 4 resonant vertical chime tubes / astrolabe crown fins (`z in [0.65, 2.05]`)
- * - `2`: chamfered brass alloy collar & harmonic bevel ring (`z in [1.18, 1.44]`)
+ * Builds a single welded, CW-wound 3D procedural artifact mesh with 3 semantic parts in `posPart.w`:
+ * - `0`: 20-segment smooth Bezier-lathed curved body / bottle hull / relic plinth (`z in [0, 1.18]`)
+ * - `1`: 4 turned 12-segment cylindrical resonant chime tubes / astrolabe crown spires (`z in [0.64, 1.98]`)
+ * - `2`: 20-segment turned alloy waist ring + curved collar lip & domed finial (`z in [0.90, 1.48]`)
  * Vertex shader morphs proportions cleanly per `kindIdx` (`0=bottle`, `1=chime`, `2=relic`).
  */
 export function buildArtifactMesh(): ArtifactMeshData {
+  const mb = new SmoothMeshBuilder();
   const verts: number[] = [];
   const indices: number[] = [];
 
-  const pushVert = (
-    x: number,
-    y: number,
-    z: number,
-    partTag: number,
-    nx: number,
-    ny: number,
-    nz: number,
-    roughness: number,
-  ): number => {
-    const idx = verts.length / ARTIFACT_VERTEX_FLOATS;
-    const len = Math.hypot(nx, ny, nz);
-    const inv = len > 1e-6 ? 1 / len : 1;
-    verts.push(x, y, z, partTag, nx * inv, ny * inv, nz * inv, roughness);
-    return idx;
-  };
+  // Part 0: Smooth cubic-Bezier lathed belly -> shoulder -> tapered neck silhouette (`20` radial sides).
+  const bodyStations = sampleBezierProfile([
+    // Crisp seated foot ring + lower bevel chamfer (hard crease at base step).
+    { r0: 0.34, z0: 0.0, r1: 0.39, z1: 0.02, r2: 0.43, z2: 0.05, r3: 0.44, z3: 0.1, steps: 2 },
+    // Rounded belly swelling cleanly through waist.
+    { r0: 0.44, z0: 0.1, r1: 0.46, z1: 0.24, r2: 0.45, z2: 0.42, r3: 0.39, z3: 0.58, steps: 4 },
+    // Graceful S-curve bottle/relic shoulder sweeping inward to slender neck.
+    { r0: 0.39, z0: 0.58, r1: 0.31, z1: 0.74, r2: 0.2, z2: 0.86, r3: 0.18, z3: 1.0, steps: 4 },
+    // Gentle outward neck flare up to collar seat.
+    { r0: 0.18, z0: 1.0, r1: 0.175, z1: 1.07, r2: 0.19, z2: 1.13, r3: 0.22, z3: 1.18, steps: 3 },
+  ]);
+  addLatheSurface(mb, {
+    sides: 20,
+    stations: bodyStations,
+    tagA: 0,
+    tagB: 0.32,
+    capBottom: true,
+    capTop: true,
+  });
+  mb.flush(verts, indices, 52);
 
-  // Helper: CW-wound outward frustum ring (6 sides -> crisp chamfered silhouette catchlights).
-  const addFrustum = (
-    sides: number,
-    z0: number,
-    r0: number,
-    z1: number,
-    r1: number,
-    partTag: number,
-    roughness: number,
-    cx = 0,
-    cy = 0,
-    capTop = true,
-  ): void => {
-    const slopeZ = (r0 - r1) / Math.max(0.02, z1 - z0);
-    for (let i = 0; i < sides; i++) {
-      const a0 = (i / sides) * Math.PI * 2;
-      const a1 = ((i + 1) / sides) * Math.PI * 2;
-      const am = 0.5 * (a0 + a1);
-      const fnx = Math.cos(am);
-      const fny = Math.sin(am);
-      const fnz = slopeZ;
+  // Part 2: Turned alloy waist ring & curved collar lip / domed crown cap (`20` radial sides).
+  const waistRingStations = sampleBezierProfile([
+    { r0: 0.23, z0: 0.91, r1: 0.28, z1: 0.915, r2: 0.28, z2: 0.965, r3: 0.23, z3: 0.97, steps: 3 },
+  ]);
+  addLatheSurface(mb, {
+    sides: 20,
+    stations: waistRingStations,
+    tagA: 2,
+    tagB: 0.16,
+    capBottom: true,
+    capTop: true,
+  });
+  const collarStations = sampleBezierProfile([
+    // Lower collar lip overhang (crisp underside crease).
+    {
+      r0: 0.2,
+      z0: 1.15,
+      r1: 0.28,
+      z1: 1.155,
+      r2: 0.32,
+      z2: 1.19,
+      r3: 0.315,
+      z3: 1.24,
+      steps: 3,
+    },
+    // Turned brass/cork collar barrel & flared crown rim.
+    {
+      r0: 0.315,
+      z0: 1.24,
+      r1: 0.31,
+      z1: 1.31,
+      r2: 0.335,
+      z2: 1.37,
+      r3: 0.295,
+      z3: 1.42,
+      steps: 3,
+      creaseEnd: true,
+    },
+    // Rounded seal dome closing cleanly to zenith (`z = 1.48`).
+    { r0: 0.295, z0: 1.42, r1: 0.24, z1: 1.465, r2: 0.12, z2: 1.48, r3: 0.0, z3: 1.48, steps: 3 },
+  ]);
+  addLatheSurface(mb, {
+    sides: 20,
+    stations: collarStations,
+    tagA: 2,
+    tagB: 0.16,
+    capBottom: true,
+    capTop: false,
+  });
+  mb.flush(verts, indices, 52);
 
-      const x00 = cx + Math.cos(a0) * r0;
-      const y00 = cy + Math.sin(a0) * r0;
-      const x10 = cx + Math.cos(a1) * r0;
-      const y10 = cy + Math.sin(a1) * r0;
-      const x01 = cx + Math.cos(a0) * r1;
-      const y01 = cy + Math.sin(a0) * r1;
-      const x11 = cx + Math.cos(a1) * r1;
-      const y11 = cy + Math.sin(a1) * r1;
-
-      const v00 = pushVert(x00, y00, z0, partTag, fnx, fny, fnz, roughness);
-      const v10 = pushVert(x10, y10, z0, partTag, fnx, fny, fnz, roughness);
-      const v01 = pushVert(x01, y01, z1, partTag, fnx, fny, fnz, roughness);
-      const v11 = pushVert(x11, y11, z1, partTag, fnx, fny, fnz, roughness);
-
-      // CW outward winding (matches Ringworld camera frontFace='cw' / cullMode='back').
-      indices.push(v00, v01, v11, v00, v11, v10);
-    }
-
-    if (capTop && r1 > 1e-4) {
-      const vc = pushVert(cx, cy, z1, partTag, 0, 0, 1, roughness);
-      for (let i = 0; i < sides; i++) {
-        const a0 = (i / sides) * Math.PI * 2;
-        const a1 = ((i + 1) / sides) * Math.PI * 2;
-        const v0 = pushVert(
-          cx + Math.cos(a0) * r1,
-          cy + Math.sin(a0) * r1,
-          z1,
-          partTag,
-          0,
-          0,
-          1,
-          roughness,
-        );
-        const v1 = pushVert(
-          cx + Math.cos(a1) * r1,
-          cy + Math.sin(a1) * r1,
-          z1,
-          partTag,
-          0,
-          0,
-          1,
-          roughness,
-        );
-        indices.push(vc, v1, v0);
-      }
-    }
-  };
-
-  // Part 0: Lower chamfered body / bottle hull / relic plinth.
-  addFrustum(6, 0.0, 0.42, 0.24, 0.36, 0, 0.42, 0, 0, false);
-  addFrustum(6, 0.24, 0.36, 1.18, 0.26, 0, 0.32, 0, 0, true);
-
-  // Part 2: Chamfered metallic alloy tuning collar / bottle neck seal.
-  addFrustum(6, 1.16, 0.31, 1.44, 0.29, 2, 0.16, 0, 0, true);
-
-  // Part 1: Four suspended resonant chime rods / harmonic crown spires around collar.
+  // Part 1: Four suspended turned cylindrical chime rods / harmonic crown spires (`12` sides).
   const tubeOffsets: readonly (readonly [number, number, number])[] = [
     [0.24, 0.0, 0.72],
     [-0.24, 0.0, 0.84],
@@ -513,8 +493,57 @@ export function buildArtifactMesh(): ArtifactMeshData {
     const entry = tubeOffsets[t];
     if (!entry) continue;
     const [tx, ty, zBot] = entry;
-    addFrustum(4, zBot, 0.055, 1.98 - t * 0.08, 0.042, 1, 0.18, tx, ty, true);
+    const zTop = 1.98 - t * 0.08;
+    const tubeStations = sampleBezierProfile([
+      // Rounded acoustic bottom finial.
+      {
+        r0: 0.0,
+        z0: zBot,
+        r1: 0.036,
+        z1: zBot + 0.005,
+        r2: 0.056,
+        z2: zBot + 0.025,
+        r3: 0.056,
+        z3: zBot + 0.06,
+        steps: 2,
+      },
+      // Smooth slightly tapered rod shaft.
+      {
+        r0: 0.056,
+        z0: zBot + 0.06,
+        r1: 0.054,
+        z1: (zBot + zTop) * 0.5,
+        r2: 0.048,
+        z2: zTop - 0.12,
+        r3: 0.045,
+        z3: zTop - 0.04,
+        steps: 2,
+      },
+      // Turned bead cap closing at zenith.
+      {
+        r0: 0.045,
+        z0: zTop - 0.04,
+        r1: 0.052,
+        z1: zTop - 0.02,
+        r2: 0.034,
+        z2: zTop,
+        r3: 0.0,
+        z3: zTop,
+        steps: 2,
+      },
+    ]);
+    addLatheSurface(mb, {
+      cx: tx,
+      cy: ty,
+      sides: 12,
+      stations: tubeStations,
+      tagA: 1,
+      tagB: 0.18,
+      capBottom: false,
+      capTop: false,
+    });
   }
+  mb.flush(verts, indices, 52);
 
   return {
     vertices: new Float32Array(verts),

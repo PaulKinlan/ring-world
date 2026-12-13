@@ -9,6 +9,7 @@ import { buildPublicBenchmarksSnapshot, serializePublicBenchmarksSnapshot } from
 
 interface CliArgs {
   readonly outPath: string;
+  readonly logicLedgerPath?: string;
   readonly generatedAt?: string;
   readonly commit?: string;
   readonly measureCompile: boolean;
@@ -18,6 +19,7 @@ interface CliArgs {
 
 function parseArgs(argv: readonly string[]): CliArgs {
   let outPath = resolve(REPO_ROOT, 'docs', 'perf', 'public-benchmarks-snapshot.json');
+  let logicLedgerPath: string | undefined;
   let generatedAt: string | undefined;
   let commit: string | undefined;
   let measureCompile = false;
@@ -31,13 +33,16 @@ function parseArgs(argv: readonly string[]): CliArgs {
     else if (arg === '--check') checkOnly = true;
     else if (arg === '--out') outPath = resolve(argv[++i] ?? outPath);
     else if (arg.startsWith('--out=')) outPath = resolve(arg.slice('--out='.length));
+    else if (arg === '--logic-ledger') logicLedgerPath = resolve(argv[++i] ?? '');
+    else if (arg.startsWith('--logic-ledger='))
+      logicLedgerPath = resolve(arg.slice('--logic-ledger='.length));
     else if (arg === '--generated-at') generatedAt = argv[++i];
     else if (arg.startsWith('--generated-at=')) generatedAt = arg.slice('--generated-at='.length);
     else if (arg === '--commit') commit = argv[++i];
     else if (arg.startsWith('--commit=')) commit = arg.slice('--commit='.length);
   }
 
-  return { outPath, generatedAt, commit, measureCompile, checkOnly, help };
+  return { outPath, logicLedgerPath, generatedAt, commit, measureCompile, checkOnly, help };
 }
 
 function readGitMetadata(): { commit: string; commitIso: string } {
@@ -61,6 +66,7 @@ function main(): void {
       `${[
         'Usage: pnpm --filter @arcward/tool-bench export:public [options]',
         '  --out <path>           Output JSON path (default: docs/perf/public-benchmarks-snapshot.json)',
+        '  --logic-ledger <path>  Optional logic-ledger.json path (overrides static catalog timings)',
         '  --commit <sha>         Commit SHA label recorded in snapshot',
         '  --generated-at <iso>   Deterministic ISO timestamp (default: git HEAD commit timestamp)',
         '  --measure-compile      Benchmark live WebAssembly compile timings instead of deterministic model',
@@ -76,6 +82,7 @@ function main(): void {
     commit: args.commit ?? gitMeta.commit,
     generatedAt: args.generatedAt ?? gitMeta.commitIso,
     measureCompile: args.measureCompile,
+    ...(args.logicLedgerPath ? { logicLedgerPath: args.logicLedgerPath } : {}),
   });
   const { json, rawBytes, gzipBytes } = serializePublicBenchmarksSnapshot(snapshot);
 
