@@ -14,6 +14,7 @@ import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { buildFaunaBatchFromItems, generateProceduralFaunaBatch } from './batch.ts';
+import { createSampleMorphologyGenome } from './modular/sample-genomes.ts';
 import * as localPassModule from './pass.ts';
 import createFaunaPass, { type FaunaPass, flag } from './pass.ts';
 import { FAUNA_FLAG } from './types.ts';
@@ -564,5 +565,78 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.05, fovRad: 1.0, timeS: 3.2 }, true);
     const rm2 = (await captureFrame(r)).rgba.slice();
     expect(diffPixels(rm1, rm2)).toBe(0);
+  });
+
+  it('renders distinct modular MorphologyGenome silhouettes on WebGPU and toggles cleanly via no-modular-fauna (#5675)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.06, fovRad: 1.0, timeS: 1.0 }, true);
+
+    const fatalErrors: string[] = [];
+    const faunaPass = createFaunaPass() as FaunaPass;
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      flags: new Set([FAUNA_FLAG]),
+      quality: 'high',
+      passes: [
+        { id: 'backdrop', module: { default: () => backdropWithDepthPass() } },
+        { id: 'fauna', module: { default: () => faunaPass, flag } },
+      ],
+      view,
+      input: null,
+      onFatal: (m) => fatalErrors.push(m),
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('fauna'));
+
+    const modBatch = {
+      ringKey: 'modular-webgpu-test' as const,
+      count: 2,
+      ts0: new Float64Array([0, 0]),
+      s: new Float64Array([7.5, 7.5]),
+      u: new Float64Array([-1.6, 1.6]),
+      h: new Float32Array([10.0, 10.0]),
+      yawRad: new Float32Array([Math.PI * 0.45, Math.PI * 0.55]),
+      speedMps: new Float32Array([2.0, 1.5]),
+      speciesId: new Uint16Array([0, 1]),
+      species: [
+        {
+          id: 0,
+          bodyPlan: 'grazer' as const,
+          morphology: createSampleMorphologyGenome('grazer', 101, { gravityG: 0.35 }),
+          bodyLengthM: 3.2,
+          shoulderHeightM: 2.3,
+          cruiseSpeedMps: 4,
+          baseRgb: [0.36, 0.3, 0.24] as const,
+          accentRgb: [0.2, 0.52, 0.48] as const,
+        },
+        {
+          id: 1,
+          bodyPlan: 'grazer' as const,
+          morphology: createSampleMorphologyGenome('grazer', 202, { gravityG: 1.8 }),
+          bodyLengthM: 3.2,
+          shoulderHeightM: 1.6,
+          cruiseSpeedMps: 3,
+          baseRgb: [0.28, 0.24, 0.3] as const,
+          accentRgb: [0.55, 0.28, 0.16] as const,
+        },
+      ],
+    };
+
+    faunaPass.setFaunaBatch(modBatch);
+    const modularFrame = (await captureFrame(r)).rgba.slice();
+    expect(faunaPass.modularAtlasStats?.activeSlots).toBe(2);
+    expect(faunaPass.stats.lastVisibleCount).toBe(2);
+    expect(faunaPass.stats.lastDrawCalls).toBeGreaterThanOrEqual(2);
+
+    // Toggling ?flags=no-modular-fauna restores the 5 legacy plans with visibly different silhouette.
+    faunaPass.setModularFaunaEnabled(false);
+    const legacyFrame = (await captureFrame(r)).rgba.slice();
+    expect(faunaPass.modularAtlasStats?.activeSlots).toBe(0);
+    expect(diffPixels(modularFrame, legacyFrame)).toBeGreaterThan(25);
+    expect(fatalErrors).toEqual([]);
   });
 });
