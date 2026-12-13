@@ -134,8 +134,9 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
 
     const destroyed = vi.fn();
     const drawElementImageToTexture = vi.fn();
+    const createTexture = vi.fn(() => ({ destroy: destroyed }));
     const fakeDevice = {
-      createTexture: vi.fn(() => ({ destroy: destroyed })),
+      createTexture,
       queue: { drawElementImageToTexture },
     } as unknown as GPUDevice;
 
@@ -212,12 +213,29 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
     expect(closeImg).toHaveBeenCalledTimes(1);
     expect(setScreens.mock.calls.at(-1)?.[0]).toHaveLength(1);
 
+    // Failed resize: drop the destroyed texture from both the pass and the cache.
+    createTexture.mockImplementationOnce(() => {
+      throw new Error('texture allocation failed');
+    });
+    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame: { ...frame, widthPx: 1024 } });
+    expect(destroyed).toHaveBeenCalledTimes(1);
+    expect(closeImg).toHaveBeenCalledTimes(2);
+    expect(drawElementImageToTexture).toHaveBeenCalledTimes(1);
+    expect(setScreens.mock.calls.at(-1)?.[0]).toEqual([]);
+
+    // Returning to the original size must allocate a fresh texture.
+    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame });
+    expect(createTexture).toHaveBeenCalledTimes(3);
+    expect(closeImg).toHaveBeenCalledTimes(3);
+    expect(drawElementImageToTexture).toHaveBeenCalledTimes(2);
+    expect(setScreens.mock.calls.at(-1)?.[0][0].texture).toBe(createTexture.mock.results[2]?.value);
+
     // Switching ring clears active screens (`0` draws).
     const otherSpec = ringSpecFromName('ember-reach', { ringClass: 'ringlet' }).spec;
     hooks.onRing?.(otherSpec);
     expect(setScreens.mock.calls.at(-1)?.[0]).toEqual([]);
 
     dispatchPort({ type: 'clear' });
-    expect(destroyed).toHaveBeenCalledTimes(1);
+    expect(destroyed).toHaveBeenCalledTimes(2);
   });
 });
