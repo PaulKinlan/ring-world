@@ -7,7 +7,10 @@ package: apps/collector
 owns:
   - apps/collector/src/routes/shared-edits.ts
   - apps/collector/src/shared-edits/**
-  - apps/collector/migrations/2026-12-13-shared-edits-canonical-key.sql
+  - apps/collector/src/lib/ring-circumference.ts
+  - apps/collector/src/routes/echo-stones.ts        # circumference resolution only
+  - apps/web/src/shared-world/ring-spec-header.ts
+  - apps/web/src/echo-stones/{boot,remote}.ts       # header only
   - apps/web/src/shared-edits/boot.ts          # the ringKey line only
 depends_on: []
 critical_path: true
@@ -22,17 +25,17 @@ ring's display name (`/_/w/delvor-furraszen/edits/...`) while ops, regions, echo
 presence use the canonical `ringKey(spec)` (`1-dev:<hash>:<hash>`). Gap G1 in
 `docs/reviews/2026-12-13-m4-shared-worlds-gap-audit.md`.
 
-## Steps
+The collector also derives circumference with `ringSpecFromName(key)`, which is wrong for a
+canonical key, and it cannot rebuild a spec from the key (the hash covers overrides and options).
 
-1. Tests first: the web shared-edits client sends `ringKey(spec)`; the edits routes accept a
-   canonical key and refuse a bare display name with `400 { code: "ring_key_not_canonical" }`
-   (or resolve it to the canonical key when the name is a registered generator name, if that
-   is what the other routes do; match them).
-2. `apps/web/src/shared-edits/boot.ts`: use `ringKey(app.spec)` from `@arcward/ringspec`, as
-   `apps/web/src/shared-world/boot.ts` does.
-3. Migration: rewrite existing `shared_edit_ops` and `shared_chunk_snapshots` rows whose
-   `ring_key` is a name to the canonical key, where the name resolves. Record the row counts
-   before and after (read-only D1 query through the Cloudflare connector) in the log.
+## Design (as built in PR 5940)
+
+- Writes send `x-arcward-ring-spec`: the canonical spec without its name, base64url.
+- The collector re-hashes it and uses its circumference only when it reproduces the path key;
+  cached per isolate. Missing `400 ring_spec_required`, mismatch `400 ring_spec_mismatch`.
+  Name keys (no `:`) resolve from the name as before.
+- Production shared tables were empty (2026-12-13), so no migration.
+- MCP agents still use name keys: follow-up `mcp-shared-world-key` (#5937).
 
 ## Definition of done
 

@@ -65,12 +65,14 @@ transit ride on a real GPU stay in Paul's try at the exit gate.
 | G8 | Fast travel, building and lore are off by default | The "across the ring" half of M4 is invisible to players |
 | G9 | No M4 exit gate | Nothing says when M4 is done |
 | G10 | CSP blocks the Cloudflare analytics beacon | Console error on every page load |
+| G11 | MCP agents store shared things under the ring name, not the players' key (found while fixing G1) | Agents and players are in different shared worlds |
 
 ## Tasks (wave 46)
 
 | Task | Closes | Size | Depends on |
 | --- | --- | --- | --- |
 | [`collector-world-key-canonical`](../tasks/collector-world-key-canonical.md) ([#5901](https://github.com/PaulKinlan/ring-world/issues/5901)) | G1 | S | none |
+| [`mcp-shared-world-key`](../tasks/mcp-shared-world-key.md) ([#5937](https://github.com/PaulKinlan/ring-world/issues/5937)) | G11 | M | collector-world-key-canonical |
 | [`web-shared-viewer-identity`](../tasks/web-shared-viewer-identity.md) ([#5902](https://github.com/PaulKinlan/ring-world/issues/5902)) | G2 | S | none |
 | [`collector-region-change-push`](../tasks/collector-region-change-push.md) ([#5903](https://github.com/PaulKinlan/ring-world/issues/5903)) | G3 server | M | none |
 | [`web-shared-world-live-refresh`](../tasks/web-shared-world-live-refresh.md) ([#5906](https://github.com/PaulKinlan/ring-world/issues/5906)) | G3 client | M | collector-region-change-push |
