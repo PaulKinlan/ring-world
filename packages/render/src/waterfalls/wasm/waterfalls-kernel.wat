@@ -12,7 +12,7 @@
   ;;   0x06100..0x0A0FF : visOut[256] (64 B / slot: origIdx:i32 + modeOrFlag:i32 + 7 * f64)
   ;;   0x0A100..0x160FF : ribbonVertsChunk (up to 3,072 vertices * 16 B = 49,152 B)
   ;;   0x16100..0x1FFFF : ribbonIndicesChunk (up to 20,352 u16 indices = 40,704 B)
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   ;; Degree-9 Estrin sin(r) on |r| <= PI/4 (< 2e-9 abs error).
   (func $sin_poly (param $r f64) (result f64)

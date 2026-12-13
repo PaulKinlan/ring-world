@@ -13,7 +13,7 @@
 ;;                  [66560..67072): outPhase[512] (u8: 0=none, 1=dawn, 2=dusk)
 
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   (global $ZERO f64 (f64.const 0.0))
   (global $ONE f64 (f64.const 1.0))

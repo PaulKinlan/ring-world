@@ -6,7 +6,7 @@
   ;;   0x00000..0x02FFF : visIn[128] (96 bytes/slot)
   ;;   0x03000..0x0300F : state [outCount: i32, resumeVisIdx: i32, resumePuffIdx: i32]
   ;;   0x04000..0x3FFFF : outBuf (Float32Array; 48 B/billboard up to 4096)
-  (memory (export "mem") 4)
+  (memory (export "mem") 4 4)
 
   ;; sin(r) on |r| <= PI/4 via degree-9 Estrin (< 2e-9 abs error).
   (func $sin_poly (param $r f64) (result f64)
