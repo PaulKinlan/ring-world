@@ -856,18 +856,17 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 // pinned cleanly to exact hardware bilinear along the 1-texel outer tile rim for 0.0 border seam).
 fn sampleSlopeSmoothC1(uv: vec2<f32>, layer: u32, distM: f32, shoreWater: f32) -> vec2<f32> {
   let l = i32(layer);
-  let c0 = textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
   let smoothW =
     clamp((distM - 18.0) * (1.0 / 48.0), 0.0, 1.0) *
-    (1.0 - smoothstep(4200.0, 6800.0, distM)) *
+    (1.0 - smoothstep(1000.0, 1800.0, distM)) *
     (1.0 - shoreWater);
   if (smoothW <= 0.01) {
-    return c0;
+    return textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
   }
   let p = uv * 65.0 - vec2<f32>(0.5);
   let edgePin = clamp(min(min(p.x, p.y), min(64.0 - p.x, 64.0 - p.y)), 0.0, 1.0);
   if (edgePin <= 0.01) {
-    return c0;
+    return textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
   }
   let ip = floor(p);
   let f = p - ip;
@@ -890,7 +889,12 @@ fn sampleSlopeSmoothC1(uv: vec2<f32>, layer: u32, distM: f32, shoreWater: f32) -
   let s01 = textureSampleLevel(slopeTex, linearSampler, vec2<f32>(t0.x, t1.y), l, 0.0).rg;
   let s11 = textureSampleLevel(slopeTex, linearSampler, vec2<f32>(t1.x, t1.y), l, 0.0).rg;
   let cubicSlope = (s00 * g0.x + s10 * g1.x) * g0.y + (s01 * g0.x + s11 * g1.x) * g1.y;
-  return mix(c0, cubicSlope, smoothW * edgePin);
+  let k = smoothW * edgePin;
+  if (k >= 0.99) {
+    return cubicSlope;
+  }
+  let c0 = textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
+  return mix(c0, cubicSlope, k);
 }
 
 @fragment
@@ -963,7 +967,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       // Parent tile is already 2x coarser in world space; a single hardware bilinear tap avoids
       // compiling a second 5-tap anisotropic footprint filter inside fs (#4722).
       let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
-      let pSlope = sampleSlopeSmoothC1(pMatUv, parentLayer, distM, shoreWater);
+      let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
       if (TER_HAS_WATER) {
         // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
         let pDiffRgb = pMat.rgb - terrain.waterMaterial.rgb;

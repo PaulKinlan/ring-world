@@ -42,13 +42,13 @@ interface CurvatureSelectionInput {
   readonly tileCurvature: (level: number, ts: number, tu: number) => number | null;
 }
 
-const FLAT_MERGE_MAX_ERR_M = 0.14;
-const FLAT_MERGE_MAX_SCREEN_PX = 0.28;
+const FLAT_MERGE_MAX_ERR_M = 0.24;
+const FLAT_MERGE_MAX_SCREEN_PX = 0.45;
 const FLAT_MERGE_MIN_DIST_FACTOR = 1.72;
-const RIDGE_MIN_ERR_M = 1.1;
-const RIDGE_MIN_SCREEN_PX = 0.72;
-const RIDGE_SPLIT_RATIO = 0.56;
-const MAX_RIDGE_SPLITS_PER_FRAME = 20;
+const RIDGE_MIN_ERR_M = 1.25;
+const RIDGE_MIN_SCREEN_PX = 0.85;
+const RIDGE_SPLIT_RATIO = 0.54;
+const MAX_RIDGE_SPLITS_PER_FRAME = 12;
 
 /**
  * Computes the maximum geometric deviation (m) between the 65x65 fine height grid (`67x67` with
@@ -364,6 +364,7 @@ export function applyCurvatureBiasInto(
   work.indexTiles(tiles, initialCount);
   let totalWrite = initialCount;
   let activeCount = initialCount;
+  let mergesDone = 0;
 
   // Pass 1: Merge 4 flat sibling tiles (`L -> L + 1`) when safe & flat in screen space.
   for (let i = 0; i < initialCount; i++) {
@@ -421,29 +422,34 @@ export function applyCurvatureBiasInto(
     work.setCoord(level + 1, pTs, pTu, totalWrite);
     totalWrite++;
     activeCount -= 3;
+    mergesDone++;
   }
 
-  // Pass 2: Refine curved ridge leaves (`L -> 4 * (L - 1)`) within budget & capacity.
+  // Pass 2: Refine curved far ridge leaves (`level >= 2`, `L -> 4 * (L - 1)`) using only tile
+  // headroom saved by flat merges so total active tile count and close prepass vertices never grow.
   let candCount = 0;
-  for (let i = 0; i < totalWrite; i++) {
-    if (work.tileActive[i] !== 1) continue;
-    const t = tiles[i] as CurvatureTileSlot;
-    const level = t.key.level;
-    if (level <= 0) continue;
-    if ((t.viewDot ?? 1) < -0.1) continue;
-    const edgeM = tileEdgeM(level);
-    if (t.distanceM > RIDGE_SPLIT_RATIO * baseLodC * edgeM) continue;
+  const maxSplits = Math.min(MAX_RIDGE_SPLITS_PER_FRAME, mergesDone);
+  if (maxSplits > 0) {
+    for (let i = 0; i < totalWrite; i++) {
+      if (work.tileActive[i] !== 1) continue;
+      const t = tiles[i] as CurvatureTileSlot;
+      const level = t.key.level;
+      if (level < 2) continue;
+      if ((t.viewDot ?? 1) < -0.1) continue;
+      const edgeM = tileEdgeM(level);
+      if (t.distanceM > RIDGE_SPLIT_RATIO * baseLodC * edgeM) continue;
 
-    const errM = input.tileCurvature(level, t.key.ts, t.key.tu);
-    if (errM === null || errM < RIDGE_MIN_ERR_M) continue;
-    const errPx = (errM * focalPx) / Math.max(1, t.distanceM);
-    if (errPx < RIDGE_MIN_SCREEN_PX) continue;
-    if (hasCoarserNeighbor(work, level, t.key.ts, t.key.tu, C, maxLevel)) continue;
+      const errM = input.tileCurvature(level, t.key.ts, t.key.tu);
+      if (errM === null || errM < RIDGE_MIN_ERR_M) continue;
+      const errPx = (errM * focalPx) / Math.max(1, t.distanceM);
+      if (errPx < RIDGE_MIN_SCREEN_PX) continue;
+      if (hasCoarserNeighbor(work, level, t.key.ts, t.key.tu, C, maxLevel)) continue;
 
-    if (candCount < work.splitIdx.length) {
-      work.splitIdx[candCount] = i;
-      work.splitScore[candCount] = errPx;
-      candCount++;
+      if (candCount < work.splitIdx.length) {
+        work.splitIdx[candCount] = i;
+        work.splitScore[candCount] = errPx;
+        candCount++;
+      }
     }
   }
 
@@ -462,8 +468,9 @@ export function applyCurvatureBiasInto(
   }
 
   let splitsDone = 0;
-  for (let c = 0; c < candCount && splitsDone < MAX_RIDGE_SPLITS_PER_FRAME; c++) {
-    if (activeCount + 3 > cap || totalWrite + 4 >= work.tileActive.length) break;
+  const maxActiveWithSplit = Math.min(cap, initialCount);
+  for (let c = 0; c < candCount && splitsDone < maxSplits; c++) {
+    if (activeCount + 3 > maxActiveWithSplit || totalWrite + 4 >= work.tileActive.length) break;
     const idx = work.splitIdx[c] as number;
     if (work.tileActive[idx] !== 1) continue;
     const t = tiles[idx] as CurvatureTileSlot;
