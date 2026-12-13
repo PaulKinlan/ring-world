@@ -262,26 +262,8 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     if (!diggingEnabled(world)) {
       setWorldDigging(world, true);
     }
-    // Temporarily place view.pos at op.centre (without altering view.prev) so reach-gated
-    // applyDigOp accepts both restored remote edits and edge-of-reach live anchors without
-    // triggering a false teleport in player/system.ts.
-    const pos = world.view.pos;
-    const savedTs0 = pos.ts0;
-    const savedS = pos.s;
-    const savedU = pos.u;
-    const savedH = pos.h;
-    pos.ts0 = centre.ts0;
-    pos.s = centre.s;
-    pos.u = centre.u;
-    pos.h = centre.h;
-    try {
-      applyDigOp(world, op, { ...author, ignoreCadence: true });
-    } finally {
-      pos.ts0 = savedTs0;
-      pos.s = savedS;
-      pos.u = savedU;
-      pos.h = savedH;
-    }
+    // Restored or already validated strokes need not be near the live camera.
+    applyDigOp(world, op, { ...author, ignoreCadence: true, reachOrigin: centre });
   }
 
   function handleDigSimPayload(msg: DiggingSimPortPayload): void {
