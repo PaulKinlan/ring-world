@@ -39,7 +39,7 @@
 ;;   491520  .. 507903 : S_LAPS[2048] (f64)
 
 (module
-  (memory (export "mem") 8)
+  (memory (export "mem") 8 8)
 
   (func $clamp (param $x f64) (param $lo f64) (param $hi f64) (result f64)
     (if (f64.lt (local.get $x) (local.get $lo)) (then (return (local.get $lo))))

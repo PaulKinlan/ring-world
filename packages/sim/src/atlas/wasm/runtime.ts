@@ -18,17 +18,22 @@ const OFF_ID = 24576;
 const OFF_OUT_INDEX = 28672;
 const OFF_SNAP_OUT = 32768;
 
-// Pure-JS base64 lookup table (zero `atob` or Node `Buffer` dependency).
-const B64_LUT = new Int16Array(128).fill(-1);
-{
+let b64Lut: Int16Array | null = null;
+
+function getB64Lut(): Int16Array {
+  if (b64Lut) return b64Lut;
+  const lut = new Int16Array(128).fill(-1);
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   for (let i = 0; i < alphabet.length; i++) {
-    B64_LUT[alphabet.charCodeAt(i)] = i;
+    lut[alphabet.charCodeAt(i)] = i;
   }
+  b64Lut = lut;
+  return lut;
 }
 
 /** Pure-JS base64 decoder matching RFC 4648 without `atob` or `Buffer`. */
 export function decodeBase64Pure(b64: string): Uint8Array {
+  const lut = getB64Lut();
   let len = b64.length;
   while (len > 0 && b64.charCodeAt(len - 1) === 61) len--;
   const outLen = (len * 3) >> 2;
@@ -38,7 +43,7 @@ export function decodeBase64Pure(b64: string): Uint8Array {
   let bitCount = 0;
   for (let i = 0; i < len; i++) {
     const code = b64.charCodeAt(i);
-    const val = code < 128 ? (B64_LUT[code] ?? -1) : -1;
+    const val = code < 128 ? (lut[code] ?? -1) : -1;
     if (val < 0) continue;
     bits = (bits << 6) | val;
     bitCount += 6;
@@ -50,10 +55,21 @@ export function decodeBase64Pure(b64: string): Uint8Array {
   return outPos === outLen ? out : out.subarray(0, outPos);
 }
 
-const DECODED_WASM_BYTES = decodeBase64Pure(SIM_ATLAS_KERNEL_WASM_B64);
+let decodedWasmBytes: Uint8Array | null = null;
+
+function getDecodedWasmBytes(): Uint8Array {
+  if (!decodedWasmBytes) {
+    decodedWasmBytes = decodeBase64Pure(SIM_ATLAS_KERNEL_WASM_B64);
+  }
+  return decodedWasmBytes;
+}
 
 /** Exact compiled byte length of `atlas-kernel.wasm` (strictly `<= 4,096 B`). */
-export const ATLAS_KERNEL_WASM_BYTE_LENGTH = DECODED_WASM_BYTES.byteLength;
+export const ATLAS_KERNEL_WASM_BYTE_LENGTH = (() => {
+  let end = SIM_ATLAS_KERNEL_WASM_B64.length;
+  while (end > 0 && SIM_ATLAS_KERNEL_WASM_B64.charCodeAt(end - 1) === 61) end--;
+  return (end * 3) >> 2;
+})();
 
 interface AtlasKernelExports {
   readonly memory: WebAssembly.Memory;
@@ -142,7 +158,7 @@ function ensureWasmInstance(): AtlasWasmInstance | null {
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(DECODED_WASM_BYTES as unknown as BufferSource);
+    const mod = new WebAssembly.Module(getDecodedWasmBytes() as unknown as BufferSource);
     const inst = new WebAssembly.Instance(mod);
     const exp = inst.exports as unknown as AtlasKernelExports;
     if (

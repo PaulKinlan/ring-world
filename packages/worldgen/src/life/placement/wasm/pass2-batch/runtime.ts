@@ -181,16 +181,61 @@ export interface Pass2BatchKernel {
   ridgedSeed: number;
 }
 
+interface Pass2BatchModules {
+  readonly prep: WebAssembly.Module;
+  readonly single: WebAssembly.Module;
+  readonly dual: WebAssembly.Module;
+  readonly gully: WebAssembly.Module;
+  readonly filt: WebAssembly.Module;
+}
+
+const PASS2_BATCH_IDLE_RELEASE_MS = 1000;
+
+let cachedModules: Pass2BatchModules | null | undefined;
 let cachedKernel: Pass2BatchKernel | null = null;
-let initAttempted = false;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let disabledForTest = false;
 
+function clearPass2BatchIdleTimer(): void {
+  if (idleReleaseTimer !== null) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+/** Releases the 51-page linear WASM instances while keeping compiled Modules cached. */
+export function disposePass2BatchWasmInstances(): void {
+  clearPass2BatchIdleTimer();
+  cachedKernel = null;
+}
+
+function schedulePass2BatchIdleRelease(): void {
+  clearPass2BatchIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(() => {
+    idleReleaseTimer = null;
+    cachedKernel = null;
+  }, PASS2_BATCH_IDLE_RELEASE_MS);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+  idleReleaseTimer = timer;
+}
+
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const B64_LUT = new Int16Array(128).fill(-1);
-for (let i = 0; i < B64_CHARS.length; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i;
+let b64Lut: Int16Array | null = null;
+
+function getB64Lut(): Int16Array {
+  if (b64Lut) return b64Lut;
+  const lut = new Int16Array(128).fill(-1);
+  for (let i = 0; i < B64_CHARS.length; i++) lut[B64_CHARS.charCodeAt(i)] = i;
+  b64Lut = lut;
+  return lut;
+}
 
 /** Pure-TS base64 decoder (`atob`/`Buffer`-free for browser, worker, and Node portability). */
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
+  const lut = getB64Lut();
   const len = b64.length;
   let pad = 0;
   if (len > 0 && b64.charCodeAt(len - 1) === 61) pad++;
@@ -198,18 +243,39 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(new ArrayBuffer(((len * 3) >> 2) - pad));
   let o = 0;
   for (let i = 0; i < len; i += 4) {
-    const a = B64_LUT[b64.charCodeAt(i)] as number;
-    const b = B64_LUT[b64.charCodeAt(i + 1)] as number;
+    const a = lut[b64.charCodeAt(i)] as number;
+    const b = lut[b64.charCodeAt(i + 1)] as number;
     const c =
-      i + 2 < len && b64.charCodeAt(i + 2) !== 61 ? (B64_LUT[b64.charCodeAt(i + 2)] as number) : 0;
+      i + 2 < len && b64.charCodeAt(i + 2) !== 61 ? (lut[b64.charCodeAt(i + 2)] as number) : 0;
     const d =
-      i + 3 < len && b64.charCodeAt(i + 3) !== 61 ? (B64_LUT[b64.charCodeAt(i + 3)] as number) : 0;
+      i + 3 < len && b64.charCodeAt(i + 3) !== 61 ? (lut[b64.charCodeAt(i + 3)] as number) : 0;
     const bits = (a << 18) | (b << 12) | (c << 6) | d;
     if (o < out.length) out[o++] = (bits >> 16) & 0xff;
     if (o < out.length) out[o++] = (bits >> 8) & 0xff;
     if (o < out.length) out[o++] = bits & 0xff;
   }
   return out;
+}
+
+function getPass2BatchModules(): Pass2BatchModules | null {
+  if (cachedModules !== undefined) return cachedModules;
+  if (typeof WebAssembly === 'undefined') {
+    cachedModules = null;
+    return null;
+  }
+  try {
+    cachedModules = {
+      prep: new WebAssembly.Module(decodeBase64(PASS2_PREP_PROV_WASM_B64)),
+      single: new WebAssembly.Module(decodeBase64(PASS2_NOISE_SINGLE_WASM_B64)),
+      dual: new WebAssembly.Module(decodeBase64(PASS2_NOISE_DUAL_WASM_B64)),
+      gully: new WebAssembly.Module(decodeBase64(PASS2_GULLY_WASM_B64)),
+      filt: new WebAssembly.Module(decodeBase64(PASS2_FILTER_EMIT_WASM_B64)),
+    };
+    return cachedModules;
+  } catch {
+    cachedModules = null;
+    return null;
+  }
 }
 
 /** Enable or disable the Pass-2 batch WASM path (testing / bit-exact fallback verification). */
@@ -220,32 +286,19 @@ export function setPass2BatchWasmDisabledForTest(disabled: boolean): void {
 /** Compile or return the cached 5-module Pass-2 batch WASM kernel (`null` if unsupported). */
 export function getPass2BatchKernel(): Pass2BatchKernel | null {
   if (disabledForTest) return null;
-  if (cachedKernel) return cachedKernel;
-  if (initAttempted) return null;
-  initAttempted = true;
-  if (typeof WebAssembly === 'undefined') return null;
+  if (cachedKernel) {
+    schedulePass2BatchIdleRelease();
+    return cachedKernel;
+  }
+  const mods = getPass2BatchModules();
+  if (!mods) return null;
 
   try {
-    const prepInst = new WebAssembly.Instance(
-      new WebAssembly.Module(decodeBase64(PASS2_PREP_PROV_WASM_B64)),
-      {},
-    );
-    const singleInst = new WebAssembly.Instance(
-      new WebAssembly.Module(decodeBase64(PASS2_NOISE_SINGLE_WASM_B64)),
-      {},
-    );
-    const dualInst = new WebAssembly.Instance(
-      new WebAssembly.Module(decodeBase64(PASS2_NOISE_DUAL_WASM_B64)),
-      {},
-    );
-    const gullyInst = new WebAssembly.Instance(
-      new WebAssembly.Module(decodeBase64(PASS2_GULLY_WASM_B64)),
-      {},
-    );
-    const filtInst = new WebAssembly.Instance(
-      new WebAssembly.Module(decodeBase64(PASS2_FILTER_EMIT_WASM_B64)),
-      {},
-    );
+    const prepInst = new WebAssembly.Instance(mods.prep, {});
+    const singleInst = new WebAssembly.Instance(mods.single, {});
+    const dualInst = new WebAssembly.Instance(mods.dual, {});
+    const gullyInst = new WebAssembly.Instance(mods.gully, {});
+    const filtInst = new WebAssembly.Instance(mods.filt, {});
 
     const prepBuf = (prepInst.exports.mem as WebAssembly.Memory).buffer;
     const singleBuf = (singleInst.exports.mem as WebAssembly.Memory).buffer;
@@ -393,8 +446,10 @@ export function getPass2BatchKernel(): Pass2BatchKernel | null {
       fbmSeed: 0,
       ridgedSeed: 0,
     };
+    schedulePass2BatchIdleRelease();
     return cachedKernel;
   } catch {
+    cachedKernel = null;
     return null;
   }
 }
