@@ -48,7 +48,7 @@ export interface EntranceHit {
   readonly distHoriz: number;
 }
 
-export interface GridEntranceScratchHit {
+interface GridEntranceScratchHit {
   entrance: CaveEntrance | null;
   ds: number;
   du: number;
