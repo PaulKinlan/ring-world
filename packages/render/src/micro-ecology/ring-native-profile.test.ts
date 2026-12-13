@@ -4,11 +4,15 @@ import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import {
   applySerenityPassGate,
+  type BiosphereHint,
   clearRingMicroEcologyProfileCache,
   createSerenityPassState,
+  type DeriveMicroEcologyOptions,
   deriveRingMicroEcologyProfile,
   MICRO_ECOLOGY_NICHE_IDS,
+  type MicroEcologyNicheId,
   SERENITY_SKIP_GAIN,
+  type SerenityPassGate,
   updateSerenityPassState,
 } from './ring-native-profile.ts';
 
@@ -64,7 +68,7 @@ describe('deriveRingMicroEcologyProfile (#5676)', () => {
     const profB = deriveRingMicroEcologyProfile(ringB);
 
     let totalDiff = 0;
-    for (const niche of MICRO_ECOLOGY_NICHE_IDS) {
+    for (const niche of MICRO_ECOLOGY_NICHE_IDS as readonly MicroEcologyNicheId[]) {
       for (const prof of [profA, profB]) {
         const pal = prof.palettes[niche];
         for (const rgb of [pal.primaryRgb, pal.secondaryRgb, pal.accentRgb]) {
@@ -83,7 +87,13 @@ describe('deriveRingMicroEcologyProfile (#5676)', () => {
   it('scales silhouette morph factors smoothly across strangeness 0.1 vs 0.9', () => {
     const ring = makeRing({ seed: 0x42424242n });
     const familiar = deriveRingMicroEcologyProfile(ring, { strangenessOverride: 0.1 });
-    const alien = deriveRingMicroEcologyProfile(ring, { strangenessOverride: 0.9 });
+    const bioHint: BiosphereHint = {
+      strangeness: 0.9,
+      duskResponse: 'sharp',
+      primaryLeafRgb: [0.12, 0.45, 0.28],
+    };
+    const alienOpts: DeriveMicroEcologyOptions = { biosphere: bioHint, strangenessOverride: 0.9 };
+    const alien = deriveRingMicroEcologyProfile(ring, alienOpts);
 
     expect(familiar.strangeness).toBeCloseTo(0.1, 6);
     expect(alien.strangeness).toBeCloseTo(0.9, 6);
@@ -163,7 +173,7 @@ describe('deriveRingMicroEcologyProfile (#5676)', () => {
       alpha: 0,
     });
 
-    const serene = applySerenityPassGate(1.0, 0.75, 144);
+    const serene: SerenityPassGate = applySerenityPassGate(1.0, 0.75, 144);
     expect(serene).toEqual({ active: true, maxInstances: 108, alpha: 1.0 });
 
     const rich = applySerenityPassGate(0.6, 1.0, 144);

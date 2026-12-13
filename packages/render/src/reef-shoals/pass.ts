@@ -30,7 +30,9 @@ import {
 import {
   createSerenityPassState,
   deriveRingMicroEcologyProfile,
+  type MicroEcologyPassControl,
   type RingMicroEcologyProfile,
+  type SerenityPassState,
   updateSerenityPassState,
 } from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
@@ -96,7 +98,7 @@ export interface ReefShoalsDebugOverride {
   readonly sunDirZ?: number;
 }
 
-export class ReefShoalsPass implements RenderPass {
+export class ReefShoalsPass implements RenderPass, MicroEcologyPassControl {
   /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
   #cylinderSources = false;
 
@@ -126,7 +128,7 @@ export class ReefShoalsPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #profile: RingMicroEcologyProfile | null = null;
-  readonly #serenity = createSerenityPassState(REEF_SHOALS_MAX_INSTANCES);
+  readonly #serenity: SerenityPassState = createSerenityPassState(REEF_SHOALS_MAX_INSTANCES);
   readonly #uploadedParams = new Float32Array(RS_PARAMS_FLOATS);
   #uploadedParamsValid = false;
   #pipeline: GPURenderPipeline | null = null;

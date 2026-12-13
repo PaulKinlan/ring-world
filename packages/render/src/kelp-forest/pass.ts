@@ -22,7 +22,9 @@ import {
 import {
   createSerenityPassState,
   deriveRingMicroEcologyProfile,
+  type MicroEcologyPassControl,
   type RingMicroEcologyProfile,
+  type SerenityPassState,
   updateSerenityPassState,
 } from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
@@ -105,7 +107,7 @@ export interface KelpForestDebugOverride {
   readonly skyLight?: number | null;
 }
 
-export class KelpForestPass implements RenderPass {
+export class KelpForestPass implements RenderPass, MicroEcologyPassControl {
   /** `?flags=cylinder-light-sources`: a closed cylinder's light comes from its own sources (`frameLightAtInto`), as the frame light does. */
   #cylinderSources = false;
 
@@ -127,7 +129,7 @@ export class KelpForestPass implements RenderPass {
   #boundFrameUniforms: GPUBuffer | null = null;
   #ring: RingSpec | null = null;
   #profile: RingMicroEcologyProfile | null = null;
-  readonly #serenity = createSerenityPassState(KELP_FOREST_MAX_CLUSTERS);
+  readonly #serenity: SerenityPassState = createSerenityPassState(KELP_FOREST_MAX_CLUSTERS);
 
   #active: boolean;
   #reducedMotion: boolean;
