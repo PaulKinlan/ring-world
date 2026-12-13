@@ -27,7 +27,7 @@
 ;;   3072..5119 outR[512] (f32)
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (func $flushDenormal (param $x f64) (result f64)
     (if (result f64)

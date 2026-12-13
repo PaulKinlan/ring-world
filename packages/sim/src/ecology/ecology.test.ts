@@ -14,6 +14,11 @@ import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import {
+  createBatchSampleSummaryOutput,
+  sampleAndSummarizeBatch,
+  stepDispersalAndMetrics,
+} from './batch.ts';
+import {
   isEcologyPosInOptionBWindow,
   isEcologyRingSterile,
   resolveEcologyOptionBBandPairs,
@@ -34,13 +39,6 @@ import {
   stepEcologySim,
 } from './state.ts';
 import { createEcologyLocalSample, ECOLOGY_SIM_FLAG } from './types.ts';
-import {
-  createBatchSampleSummaryOutput,
-  sampleAndSummarizeBatch,
-  sampleAndSummarizeBatchTs,
-  stepDispersalAndMetrics,
-  stepDispersalAndMetricsTs,
-} from './wasm/index.ts';
 
 const ORIGIN_POS = { ts0: 0, s: 12, u: 0, h: 10 };
 
@@ -411,23 +409,19 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
     const badOut = createBatchSampleSummaryOutput(Number.NaN, -5);
     expect(badOut.totalProducer.length).toBeGreaterThan(0);
 
-    // 3. sampleAndSummarizeBatch handles NaN/Inf coords + oversized nQueries with strict TS parity.
-    const gridWasm = getEcologyGrid(greatW);
-    if (!gridWasm) throw new Error('expected ecology grid');
+    // 3. sampleAndSummarizeBatch handles NaN/Inf coords + oversized nQueries cleanly.
+    const gridBatch = getEcologyGrid(greatW);
+    if (!gridBatch) throw new Error('expected ecology grid');
     const coords = new Float32Array([Number.NaN, 2.5, Number.POSITIVE_INFINITY, -3.0]);
-    const wasmOut = createBatchSampleSummaryOutput(2, gridWasm.layout.speciesCount);
-    const tsOut = createBatchSampleSummaryOutput(2, gridWasm.layout.speciesCount);
-    sampleAndSummarizeBatch(gridWasm, coords, 999, wasmOut);
-    sampleAndSummarizeBatchTs(gridWasm, coords, 999, tsOut);
+    const batchOut = createBatchSampleSummaryOutput(2, gridBatch.layout.speciesCount);
+    sampleAndSummarizeBatch(gridBatch, coords, 999, batchOut);
     for (let i = 0; i < 2; i++) {
-      expect(Number.isFinite(wasmOut.totalProducer[i])).toBe(true);
-      expect(Number.isFinite(wasmOut.damage[i])).toBe(true);
-      expect(wasmOut.totalProducer[i]).toBeCloseTo(tsOut.totalProducer[i] ?? -1, 5);
-      expect(wasmOut.totalConsumer[i]).toBeCloseTo(tsOut.totalConsumer[i] ?? -1, 5);
-      expect(wasmOut.damage[i]).toBeCloseTo(tsOut.damage[i] ?? -1, 5);
+      expect(Number.isFinite(batchOut.totalProducer[i])).toBe(true);
+      expect(Number.isFinite(batchOut.damage[i])).toBe(true);
+      expect(Number.isFinite(batchOut.totalConsumer[i])).toBe(true);
     }
 
-    // 4. stepDispersalAndMetrics wraps negative startCol and clamps sliceCols > cols with TS parity.
+    // 4. stepDispersalAndMetrics wraps negative startCol and clamps sliceCols > cols cleanly.
     const ctx = ringContext(greatRing);
     const tol = generateTreeOfLife(greatRing);
     const gA = createEcologyGrid(ctx, tol);
@@ -440,11 +434,12 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
       dispersalQ16: 1500,
       recoveryQ16: 1000,
     };
-    const mWasm = stepDispersalAndMetrics(gA, stepParams);
-    const mTs = stepDispersalAndMetricsTs(gB, stepParams);
-    expect(mWasm.sumProducerQ16).toBe(mTs.sumProducerQ16);
-    expect(mWasm.sumConsumerQ16).toBe(mTs.sumConsumerQ16);
-    expect(mWasm.sumDamageQ16).toBe(mTs.sumDamageQ16);
+    const mA = stepDispersalAndMetrics(gA, stepParams);
+    const mB = stepDispersalAndMetrics(gB, { ...stepParams, startCol: gB.layout.cols - 3 });
+    expect(mA.usedWasm).toBe(false);
+    expect(mA.sumProducerQ16).toBe(mB.sumProducerQ16);
+    expect(mA.sumConsumerQ16).toBe(mB.sumConsumerQ16);
+    expect(mA.sumDamageQ16).toBe(mB.sumDamageQ16);
     expect(gA.next).toEqual(gB.next);
     expect(gA.damageQ16).toEqual(gB.damageQ16);
 
@@ -468,7 +463,7 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
       const dtS = trial % 7 === 0 ? 1e308 : trial % 5 === 0 ? Number.NaN : nextRand() * 10;
       const col = Math.floor(nextRand() * 100_000) - 50_000;
       const row = Math.floor(nextRand() * 100) - 50;
-      const slot = Math.floor(nextRand() * gridWasm.layout.speciesCount);
+      const slot = Math.floor(nextRand() * gridBatch.layout.speciesCount);
       queueEcologyDelta(greatW, col, row, slot, Math.round((nextRand() - 0.5) * 5000));
       queueEcologyDamage(greatW, col, row, Math.round(nextRand() * 5000));
       greatW.clock.timeS += Number.isFinite(dtS) ? Math.min(dtS, 60) : 1;

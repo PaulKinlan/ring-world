@@ -45,7 +45,7 @@
 ;;   0x4400 .. 0x83FF : outR f32[4096] (byte offset 17408)
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (func $flush_denormal (param $x f64) (result f64)
     (if (result f64)

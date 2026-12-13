@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
-    "test:node": "vitest run --passWithNoTests"
+    "test:node": "vitest run --passWithNoTests",
+    "bench": "vitest bench --run --execArgv=--experimental-vm-modules"
   },
   "devDependencies": {
     "@arcward/perfkit": "workspace:*"

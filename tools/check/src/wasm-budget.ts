@@ -47,13 +47,6 @@ export const RELAXED_SIMD_OPCODE_NAMES: Readonly<Record<number, string>> = Objec
  */
 export const LEGACY_ALLOWED_WASM_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'packages/detmath/wasm/detmath-trig.wasm': ['rem.mem', 'rem.rempio2'],
-  'packages/noise/wasm/noise-tile.wasm': [
-    'base.mem',
-    'base.hash_lane',
-    'base.to_i32_slow',
-    'base.wrap',
-    'base.setup_octaves',
-  ],
   'packages/worldgen/src/climate/wasm/climate-kernel.wasm': ['env.dexp'],
   'packages/worldgen/src/fauna/wasm/fauna-place-kernel.wasm': ['env.dsin'],
   'packages/worldgen/src/features/wasm/features-grid-kernel.wasm': ['env.dsin'],

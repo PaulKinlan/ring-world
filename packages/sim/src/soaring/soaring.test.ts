@@ -352,5 +352,27 @@ describe('glider Total-Energy Variometer & Cross-Country Flight Computer (#331, 
     );
     expect(xc.currentFlightDistanceM).toBeCloseTo(25, 3);
     expect(xc.totalDistanceM).toBeCloseTo(25, 3);
+
+    // Overflow-safe hypot2 & modular wrapDeltaAngle hold cleanly under extreme magnitudes.
+    const bigReach = computeGlideReach(open, {
+      from: { ts0: 0, s: 0, u: 0, h: 1000 },
+      target: { ts0: 0, s: 3e150, u: 4e150, h: 0 },
+    });
+    expect(Number.isFinite(bigReach.distanceM)).toBe(true);
+    const wrapVario = createVariometerState();
+    stepVariometer(
+      wrapVario,
+      open,
+      { altitudeM: 200, velHMps: 0, airspeedMps: 16, yawRad: 0 },
+      0.1,
+    );
+    stepVariometer(
+      wrapVario,
+      open,
+      { altitudeM: 200, velHMps: 0, airspeedMps: 16, yawRad: 1e12 },
+      0.1,
+    );
+    expect(Number.isFinite(wrapVario.yawRateRadS)).toBe(true);
+    expect(Math.abs(wrapVario.yawRateRadS)).toBeLessThanOrEqual(6);
   });
 });

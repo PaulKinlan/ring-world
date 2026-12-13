@@ -42,3 +42,17 @@ export {
   summarizeClipmapLevels,
   wrapToroidalIndex,
 } from './layout.ts';
+export {
+  TerrainClipmapAdapter,
+  type TerrainClipmapAdapterStats,
+} from './terrain-bridge.ts';
+export type {
+  TerrainClipmapInitDeps,
+  TerrainClipmapResolveBucketsArgs,
+} from './terrain-pipelines.ts';
+export { TerrainClipmapPlanner } from './terrain-planner.ts';
+export {
+  buildAnalyticalSurfaceMaterialWgsl,
+  buildTerrainClipmapBakerWgsl,
+  buildTerrainClipmapShaderWgsl,
+} from './terrain-shader.ts';

@@ -26,7 +26,7 @@
 ;;   2048..18431 outL (4096 x f32)
 ;;   18432..34815 outR (4096 x f32)
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; xorshift32 matching BiomeAmbienceEngine.#nextUint32()
   (func $nextU32 (result i32)
