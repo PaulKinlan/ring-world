@@ -322,8 +322,9 @@ describe('ecology-init WAT/WASM kernel (#5298)', () => {
     expect(isEcologyInitWasmAvailable()).toBe(true);
 
     const g2 = createEcologyGrid(ctx, tree, { maxCells: 256, warmupSteps: 0 });
-    expect(g2.tempC).toEqual(g1.tempC);
-    expect(g2.moisture).toEqual(g1.moisture);
-    expect(g2.elevM).toEqual(g1.elevM);
+    expect(g2.baseTempC).toEqual(g1.baseTempC);
+    expect(g2.baseWetnessQ16).toEqual(g1.baseWetnessQ16);
+    expect(g2.suitabilityQ16).toEqual(g1.suitabilityQ16);
+    expect(g2.current).toEqual(g1.current);
   });
 });

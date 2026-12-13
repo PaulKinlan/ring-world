@@ -4,6 +4,9 @@
 // pure-JS `B64_LUT`, and clean pure-TS fallback.
 import { deltaPosS, type RingPos } from '@arcward/core';
 import { SIM_ECHO_STONES_KERNEL_WASM_B64 } from './bytes.ts';
+import { base64DecodedByteLength, decodeBase64Pure } from './decode.ts';
+
+export { decodeBase64Pure };
 
 /** Maximum echo stones processed per single WASM kernel invocation (fits in static 1-page memory). */
 export const ECHO_STONE_KERNEL_MAX_BATCH = 512;
@@ -19,43 +22,6 @@ const OFF_OUT_PATINA = 26624;
 const OFF_OUT_GAIN = 30720;
 const OFF_OUT_PAN = 34816;
 
-let b64Lut: Int16Array | null = null;
-
-function getB64Lut(): Int16Array {
-  if (b64Lut) return b64Lut;
-  const lut = new Int16Array(128).fill(-1);
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  for (let i = 0; i < alphabet.length; i++) {
-    lut[alphabet.charCodeAt(i)] = i;
-  }
-  b64Lut = lut;
-  return lut;
-}
-
-/** Pure-JS base64 decoder matching RFC 4648 without `atob` or `Buffer`. */
-export function decodeBase64Pure(b64: string): Uint8Array {
-  const lut = getB64Lut();
-  let len = b64.length;
-  while (len > 0 && b64.charCodeAt(len - 1) === 61) len--;
-  const outLen = (len * 3) >> 2;
-  const out = new Uint8Array(outLen);
-  let outPos = 0;
-  let bits = 0;
-  let bitCount = 0;
-  for (let i = 0; i < len; i++) {
-    const code = b64.charCodeAt(i);
-    const val = code < 128 ? (lut[code] ?? -1) : -1;
-    if (val < 0) continue;
-    bits = (bits << 6) | val;
-    bitCount += 6;
-    if (bitCount >= 8) {
-      bitCount -= 8;
-      out[outPos++] = (bits >>> bitCount) & 0xff;
-    }
-  }
-  return outPos === outLen ? out : out.subarray(0, outPos);
-}
-
 let decodedWasmBytes: Uint8Array | null = null;
 
 function getDecodedWasmBytes(): Uint8Array {
@@ -66,11 +32,9 @@ function getDecodedWasmBytes(): Uint8Array {
 }
 
 /** Exact compiled byte length of `echo-stones-kernel.wasm` (strictly `<= 4,096 B`). */
-export const ECHO_STONE_KERNEL_WASM_BYTE_LENGTH = (() => {
-  let end = SIM_ECHO_STONES_KERNEL_WASM_B64.length;
-  while (end > 0 && SIM_ECHO_STONES_KERNEL_WASM_B64.charCodeAt(end - 1) === 61) end--;
-  return (end * 3) >> 2;
-})();
+export const ECHO_STONE_KERNEL_WASM_BYTE_LENGTH = base64DecodedByteLength(
+  SIM_ECHO_STONES_KERNEL_WASM_B64,
+);
 
 interface EchoStonesKernelExports {
   readonly memory: WebAssembly.Memory;
