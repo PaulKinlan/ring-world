@@ -21,4 +21,6 @@
 
 ## Checks & Measurements
 
-- Initial targeted checks (`biome check`, `node tools/check/src/cli.ts`, `tsc --noEmit`, `vitest run` on `spa-ring-nav.test.ts`, `bundle-diet.test.ts`, `ring-atlas.test.ts`, `world-lab/boot.test.ts`, `options-drawer.test.ts`, `offline-cache.test.ts`, `tool-dock/boot.test.ts`, `shared-directory.test.ts`) + off-GPU `TURBO_FORCE=true pnpm check --strict --browser=none` executed prior to `[chromium-slot]` full browser run.
+- Initial targeted checks passed: `biome check` (`0` issues), `node tools/check/src/cli.ts` (`21/21` repo checks passed), `tsc --noEmit` (`0` errors), and `vitest run` (`8/8` files, `64/64` tests in `1.75 s` — `spa-ring-nav.test.ts` `5/5` including `@arcward/perfkit` `measureBudget < 50 ms`, `bundle-diet.test.ts`, `ring-atlas.test.ts`, `world-lab/boot.test.ts`, `options-drawer.test.ts`, `offline-cache.test.ts`, `tool-dock/boot.test.ts`, `shared-directory.test.ts`).
+- Off-GPU strict check on Part-1 commit `f7633a956`: `TURBO_FORCE=true pnpm check --strict --browser=none` passed in `23 s` (`21/21` repo checks `4.3 s`, `4/4` uncached Turbo tasks `18.217 s` — `@arcward/web:lint` `1425` files `413ms`, `tsc --noEmit`, `vite build`, `@arcward/web:test:node` `382/382` files / `2336/2336` tests in `14.53 s`, `bundle-budget: passed`).
+- Synced with `origin/main` (`9f64e2986`) prior to `[chromium-slot]` full uncached strict browser + node verification (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`; exact final commit receipt posted on PR #5554).
