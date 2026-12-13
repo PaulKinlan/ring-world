@@ -23,8 +23,10 @@
    - Routed `apps/web/src/sw-register.ts` (`navigator.serviceWorker.register`) through `toTrustedScriptUrl`.
    - Routed `apps/web/src/skeleton/speculation-rules.ts` (`<script type="speculationrules">.textContent`) through `toTrustedSpeculationScript`.
    - Updated `apps/web/src/skeleton/bundle-diet.test.ts` to recognize `?worker&url` imports as compiled URL strings rather than eager JS module imports.
+   - Added `trusted-types` and boot worker URL modules to `MAIN_BOOT_SHELL_RE` in `apps/web/vite.config.ts` (keeping `index.html` `preloads=10 <= 10` and `bootClosure=60 <= 80` in `dev/worklet-dist.test.ts`).
 
 ## Verification
 
 - `apps/web/src/skeleton/trusted-types.test.ts`: verifies single `'arcward'` policy creation, `/assets/` & `/sw.js` acceptance, rejection of external origins / `javascript:` / `data:` / `blob:` / `file:` / credentials / traversal / non-`/assets/` paths in prod mode, strict Speculation Rules JSON validation, `registerServiceWorker`, `injectSpeculationRules`, and `defaultWorkers` (`render`, `sim`, `worldgen`) `TrustedScriptURL` passing.
-- `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` run recorded on PR head below (`0` Chromium runs; report-only CSP live confirmation in real Chromium pending `[chromium-slot]` or preview check with `#5912`).
+- `apps/web/dev/worklet-dist.test.ts`: `preloads=10`, `bootClosure=60`, `jsAssets=771`, `worklets=34`, `0` `video/mp2t` bundles.
+- `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` run recorded on PR head below (`0` Chromium runs; live browser CSP report-only verification pending `[chromium-slot]` or preview check with `#5912`).
