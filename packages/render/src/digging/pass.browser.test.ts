@@ -721,7 +721,7 @@ describe('DiggingPass (WebGPU)', () => {
         makeSlopedChunk(s, u, h, carved ? pitCenter : undefined),
       );
     }
-    terrain.setDigCutouts([
+    const allCutouts = [
       ...chunkOrigins.map(([key, s, u, h]) => ({
         key,
         origin: { ts0: 0, s, u, h },
@@ -729,32 +729,49 @@ describe('DiggingPass (WebGPU)', () => {
       })),
       // Extra cutout rect with NO matching DiggingPass chunk (simulates pending/dropped upload):
       { key: '0,1,12', origin: { ts0: 0, s: 0, u: 16, h: 192 }, spanM: 16 },
-    ]);
+    ];
 
-    // Turn 360 deg in 90-degree increments looking down at the terrain: zero black void pixels!
+    // Turn 360 deg in 90-degree increments looking down at the terrain:
+    // 1) ZERO terrain pixels may open into black (0,0,0) void holes relative to uncarved terrain.
+    // 2) Looking directly at the carved pit (yaw=0) must visibly differ from uncarved terrain.
+    let pitDiffPx = 0;
     for (const yaw of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
       view.set({ ts0: 0, s: camS, u: camU, h: camH, yaw, pitch: -0.78, fovRad: 1.1 }, true);
+      terrain.setDigCutouts([]);
+      r.frame();
+      await terrain.waitForPendingPipelines();
+      r.frame();
+      const baseShot = await captureFrame(r);
+
+      terrain.setDigCutouts(allCutouts);
       r.frame();
       await terrain.waitForPendingPipelines();
       await digging.waitForPendingPipelines();
       r.frame();
       const shot = await captureFrame(r);
-      // Lower 70% of the frame when pitched -0.78 rad down is 100% solid terrain/pit;
-      // any hole punched through terrain exposes the (0,0,0) cleared background.
-      let voidPx = 0;
+
+      let newVoidPx = 0;
       let totalGroundPx = 0;
-      for (let y = Math.floor(H * 0.35); y < H; y++) {
+      let diffPx = 0;
+      for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
           const i = (y * W + x) * 4;
+          const br = baseShot.rgba[i] ?? 0;
+          const bg = baseShot.rgba[i + 1] ?? 0;
+          const bb = baseShot.rgba[i + 2] ?? 0;
+          if (br === 0 && bg === 0 && bb === 0) continue; // sky / outside preloaded tile edge
+          totalGroundPx++;
           const cr = shot.rgba[i] ?? 0;
           const cg = shot.rgba[i + 1] ?? 0;
           const cb = shot.rgba[i + 2] ?? 0;
-          totalGroundPx++;
-          if (cr === 0 && cg === 0 && cb === 0) voidPx++;
+          if (cr === 0 && cg === 0 && cb === 0) newVoidPx++;
+          if (Math.abs(cr - br) + Math.abs(cg - bg) + Math.abs(cb - bb) > 24) diffPx++;
         }
       }
+      if (yaw === 0) pitDiffPx = diffPx;
       expect(totalGroundPx).toBeGreaterThan(5000);
-      expect(voidPx, `yaw=${yaw.toFixed(2)} must have 0 terrain void-hole pixels`).toBe(0);
+      expect(newVoidPx, `yaw=${yaw.toFixed(2)} must open 0 terrain void-hole pixels`).toBe(0);
     }
+    expect(pitDiffPx).toBeGreaterThan(200);
   }, 120_000);
 });

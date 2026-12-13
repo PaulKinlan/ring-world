@@ -3375,18 +3375,24 @@ export class TerrainPass implements RenderPass {
       for (let j = 0; j < workCount; j++) {
         if (j === i) continue;
         const wj = work[j] as ActiveDigCutoutWork;
-        const hOverlap = Math.min(wi.baseH1, wj.baseH1) - Math.max(wi.baseH0, wj.baseH0) > 0.5;
-        const uOverlap = Math.min(wi.baseU1, wj.baseU1) - Math.max(wi.baseU0, wj.baseU0) > 0.5;
-        const sOverlap = Math.min(wi.baseS1, wj.baseS1) - Math.max(wi.baseS0, wj.baseS0) > 0.5;
-        if (uOverlap && hOverlap) {
+        const hCovers =
+          wj.baseH0 <= wi.baseH0 + DIG_CUTOUT_SEAM_EPS_M &&
+          wj.baseH1 >= wi.baseH1 - DIG_CUTOUT_SEAM_EPS_M;
+        const uCovers =
+          wj.baseU0 <= wi.baseU0 + DIG_CUTOUT_SEAM_EPS_M &&
+          wj.baseU1 >= wi.baseU1 - DIG_CUTOUT_SEAM_EPS_M;
+        const sCovers =
+          wj.baseS0 <= wi.baseS0 + DIG_CUTOUT_SEAM_EPS_M &&
+          wj.baseS1 >= wi.baseS1 - DIG_CUTOUT_SEAM_EPS_M;
+        if (uCovers && hCovers) {
           if (Math.abs(wj.baseS1 - wi.baseS0) <= DIG_CUTOUT_SEAM_EPS_M) adjNegS = true;
           if (Math.abs(wj.baseS0 - wi.baseS1) <= DIG_CUTOUT_SEAM_EPS_M) adjPosS = true;
         }
-        if (sOverlap && hOverlap) {
+        if (sCovers && hCovers) {
           if (Math.abs(wj.baseU1 - wi.baseU0) <= DIG_CUTOUT_SEAM_EPS_M) adjNegU = true;
           if (Math.abs(wj.baseU0 - wi.baseU1) <= DIG_CUTOUT_SEAM_EPS_M) adjPosU = true;
         }
-        if (sOverlap && uOverlap) {
+        if (sCovers && uCovers) {
           if (Math.abs(wj.baseH1 - wi.baseH0) <= DIG_CUTOUT_SEAM_EPS_M) adjNegH = true;
           if (Math.abs(wj.baseH0 - wi.baseH1) <= DIG_CUTOUT_SEAM_EPS_M) adjPosH = true;
         }
