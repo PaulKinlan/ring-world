@@ -58,6 +58,8 @@ export interface Query {
   tag?: { key: string; value?: string };
   budget: number;
   minDur?: number;
+  /** `players=1`: leave out automated and software-GPU sessions (#5921). */
+  players?: boolean;
 }
 
 const REPORT_TAG_KEY_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
@@ -171,7 +173,47 @@ export function parseQuery(params: URLSearchParams, now: number): Query {
     tag: parseTagFilter(str('tag')),
     budget: num('budget', safeParams.get('budget')) ?? DEFAULT_BUDGET_MS,
     minDur: num('min_dur', safeParams.get('min_dur')),
+    ...(parsePlayers(safeParams.get('players')) ? { players: true } : {}),
   };
+}
+
+function parsePlayers(v: string | null): boolean {
+  if (v === null || v === '' || v === '0' || v === 'false') return false;
+  if (v === '1' || v === 'true') return true;
+  throw new BadRequest('players: 1 or 0');
+}
+
+/** How far before `since` a session's marker events are looked for. */
+const PLAYERS_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const jsonAt = (path: string) =>
+  `CASE WHEN json_valid(data_json) THEN json_extract(data_json, '${path}') END`;
+/**
+ * Sessions that are not real players: driven by automation (`obs.start` `automated`,
+ * from `navigator.webdriver`) or drawn on a software GPU (SwiftShader, llvmpipe, a
+ * fallback adapter), as agents' headless test runs are. One `?` bound to the lower
+ * time bound. The software-GPU rule also covers sessions from before `automated` existed.
+ */
+const AUTOMATED_SESSIONS_SQL =
+  'SELECT session FROM events WHERE received_at >= ? AND (' +
+  `(name = 'obs.start' AND ${jsonAt('$.automated')} = 1)` +
+  ` OR (name = 'perf.device' AND lower(${jsonAt('$.arch')}) IN ('swiftshader', 'llvmpipe'))` +
+  ` OR (name = 'render.adapter' AND ${jsonAt('$.isFallbackAdapter')} = 1))`;
+
+/** `[clause, param]` dropping automated sessions, or nothing without `players=1`. */
+function playersClause(q: Query, since: number): [string, Param][] {
+  if (!q.players) return [];
+  return [
+    [
+      `(session IS NULL OR session NOT IN (${AUTOMATED_SESSIONS_SQL}))`,
+      Math.max(0, since - PLAYERS_LOOKBACK_MS),
+    ],
+  ];
+}
+
+/** ` AND …` for hand-written queries, with its params. */
+function playersAnd(q: Query, since: number): { sql: string; params: Param[] } {
+  const c = playersClause(q, since);
+  return c.length ? { sql: ` AND ${c[0]?.[0]}`, params: [c[0]?.[1] as Param] } : { sql: '', params: [] };
 }
 
 /** WHERE for the common filters on one table's time column. */
@@ -198,6 +240,7 @@ function where(
   if (opts.build && q.build !== undefined) add('build = ?', q.build);
   if (opts.name && q.name !== undefined) add(...nameClause(q.name));
   for (const [c, ...p] of extra) add(c, ...p);
+  for (const [c, ...p] of playersClause(q, q.since ?? 0)) add(c, ...p);
   return { sql: clauses.length ? ` WHERE ${clauses.join(' AND ')}` : '', params };
 }
 
@@ -363,9 +406,10 @@ async function queryWithAnalyticsFallback<TAe, TD1>(
   runAe: (cfg: AnalyticsEngineConfig) => Promise<TAe>,
   runD1: () => Promise<TD1>,
 ): Promise<TAe | TD1> {
-  // Analytics Engine holds production metrics without session IDs; preview and
-  // session-scoped queries read D1 directly, and AE errors fall back cleanly.
-  const cfg = q.db === 'prod' && q.session === undefined ? aeConfig(env) : undefined;
+  // Analytics Engine holds production metrics without session IDs; preview, session-scoped
+  // and `players=1` queries read D1 directly, and AE errors fall back cleanly.
+  const cfg =
+    q.db === 'prod' && q.session === undefined && !q.players ? aeConfig(env) : undefined;
   if (cfg) {
     try {
       return await runAe(cfg);
@@ -629,14 +673,15 @@ async function sessions(db: D1Database, q: Query, now: number) {
     build: string | null;
     address: string | null;
   }
+  const players = playersAnd(q, since);
   const groups = await Promise.all(
     tables.map(([t, time]) =>
       all<Group>(
         db,
         `SELECT session, min(${time}) AS first_seen, max(${time}) AS last_seen, count(*) AS n,` +
           ` max(build) AS build, ${t === 'reports' ? 'NULL' : 'max(address)'} AS address` +
-          ` FROM ${t} WHERE ${time} >= ? AND session IS NOT NULL GROUP BY session`,
-        [since],
+          ` FROM ${t} WHERE ${time} >= ? AND session IS NOT NULL${players.sql} GROUP BY session`,
+        [since, ...players.params],
       ),
     ),
   );
@@ -779,6 +824,10 @@ async function summary(
   fetchFn: typeof fetch = fetch,
 ) {
   const since = Math.max(0, q.since ?? now - DEFAULT_SESSIONS_WINDOW_MS);
+  // `players=1` adds one clause (and one bound value) after each time bound.
+  const pl = playersAnd(q, since);
+  const P = pl.sql;
+  const PP = pl.params;
   const one = async (sql: string, ...p: Param[]) =>
     (
       await db
@@ -802,12 +851,12 @@ async function summary(
     loafHistRows,
     capabilitiesReport,
   ] = await Promise.all([
-    one('SELECT count(*) AS n FROM errors WHERE last_seen >= ?', since),
-    one('SELECT coalesce(sum(count), 0) AS n FROM errors WHERE last_seen >= ?', since),
-    one('SELECT count(*) AS n FROM reports WHERE received_at >= ?', since),
-    one('SELECT count(*) AS n FROM events WHERE received_at >= ?', since),
-    one('SELECT count(*) AS n FROM spans WHERE received_at >= ?', since),
-    one('SELECT count(*) AS n FROM hists WHERE received_at >= ?', since),
+    one(`SELECT count(*) AS n FROM errors WHERE last_seen >= ?${P}`, since, ...PP),
+    one(`SELECT coalesce(sum(count), 0) AS n FROM errors WHERE last_seen >= ?${P}`, since, ...PP),
+    one(`SELECT count(*) AS n FROM reports WHERE received_at >= ?${P}`, since, ...PP),
+    one(`SELECT count(*) AS n FROM events WHERE received_at >= ?${P}`, since, ...PP),
+    one(`SELECT count(*) AS n FROM spans WHERE received_at >= ?${P}`, since, ...PP),
+    one(`SELECT count(*) AS n FROM hists WHERE received_at >= ?${P}`, since, ...PP),
     one(
       // Every table a session can appear in, as /sessions counts them. D1 limits the
       // terms of one compound SELECT, so the union is split in two.
@@ -817,37 +866,38 @@ async function summary(
         ' UNION ALL SELECT session FROM hists WHERE received_at >= ?1)' +
         ' UNION ALL SELECT session FROM (SELECT session FROM counts WHERE received_at >= ?1' +
         ' UNION ALL SELECT session FROM reports WHERE received_at >= ?1' +
-        ' UNION ALL SELECT session FROM errors WHERE last_seen >= ?1))',
+        ` UNION ALL SELECT session FROM errors WHERE last_seen >= ?1))${P ? ` WHERE 1${P.replace('?', '?2')}` : ''}`,
       since,
+      ...PP,
     ),
     all(
       db,
-      'SELECT type, count(*) AS n FROM reports WHERE received_at >= ? GROUP BY type ORDER BY n DESC',
-      [since],
+      `SELECT type, count(*) AS n FROM reports WHERE received_at >= ?${P} GROUP BY type ORDER BY n DESC`,
+      [since, ...PP],
     ),
     all(
       db,
       'SELECT fingerprint, message, count, first_seen, last_seen, thread, build FROM errors' +
-        ' WHERE last_seen >= ? ORDER BY count DESC LIMIT 10',
-      [since],
+        ` WHERE last_seen >= ?${P} ORDER BY count DESC LIMIT 10`,
+      [since, ...PP],
     ),
     all(
       db,
       'SELECT build, count(DISTINCT session) AS sessions, max(received_at) AS last_seen FROM events' +
-        ' WHERE received_at >= ? AND build IS NOT NULL GROUP BY build ORDER BY last_seen DESC LIMIT 10',
-      [since],
+        ` WHERE received_at >= ?${P} AND build IS NOT NULL GROUP BY build ORDER BY last_seen DESC LIMIT 10`,
+      [since, ...PP],
     ),
     all<{ body_json: string }>(
       db,
-      "SELECT body_json FROM reports WHERE received_at >= ? AND type = 'crash'" +
+      `SELECT body_json FROM reports WHERE received_at >= ?${P} AND type = 'crash'` +
         ' ORDER BY received_at DESC LIMIT 500',
-      [since],
+      [since, ...PP],
     ),
     all<{ data_json: string | null }>(
       db,
-      "SELECT data_json FROM events WHERE received_at >= ? AND name = 'loaf'" +
+      `SELECT data_json FROM events WHERE received_at >= ?${P} AND name = 'loaf'` +
         ' ORDER BY received_at DESC LIMIT 500',
-      [since],
+      [since, ...PP],
     ),
     all<{
       name: string;
@@ -861,9 +911,9 @@ async function summary(
       db,
       'SELECT name, count(*) AS windows, sum(count) AS samples,' +
         ' sum(p50 * count) / max(sum(count), 1) AS p50, max(p95) AS p95, max(p99) AS p99,' +
-        " max(max) AS max FROM hists WHERE received_at >= ? AND name IN ('main.loaf', 'main.loaf.style', 'main.loaf.forcedStyle')" +
+        ` max(max) AS max FROM hists WHERE received_at >= ?${P} AND name IN ('main.loaf', 'main.loaf.style', 'main.loaf.forcedStyle')` +
         ' GROUP BY name',
-      [since],
+      [since, ...PP],
     ),
     capabilities(db, q, now, env, false, fetchFn),
   ]);
@@ -991,6 +1041,8 @@ const COMMON = {
   before: 'paging cursor: pass next.before from a page to get the next one (or epoch ms)',
   limit: `at most this many rows (default ${DEFAULT_LIMIT}, max ${MAX_LIMIT})`,
   session: 'only this session id (one browser visit)',
+  players:
+    '1: leave out automated sessions (navigator.webdriver) and sessions on a software GPU (SwiftShader, llvmpipe, fallback adapter), i.e. agents\' test runs; perf/counts/frames then read D1 (not perf groupBy, perf/center or capabilities)',
 };
 
 export const API_INDEX = {
@@ -1002,7 +1054,7 @@ export const API_INDEX = {
     [`${API_PREFIX}/summary`]: {
       about:
         'totals, report types, Chrome capabilities summary, top errors and builds (default since 24h)',
-      params: ['db', 'since', 'build', 'session'],
+      params: ['db', 'since', 'build', 'session', 'players'],
     },
     [`${API_PREFIX}/capabilities`]: {
       about:
@@ -1040,15 +1092,15 @@ export const API_INDEX = {
     },
     [`${API_PREFIX}/frames`]: {
       about: 'histograms per thread and name (AE on db=prod when configured).',
-      params: ['db', 'since', 'session', 'build', 'budget (ms)', 'limit'],
+      params: ['db', 'since', 'session', 'build', 'budget (ms)', 'limit', 'players'],
     },
     [`${API_PREFIX}/slow`]: {
       about: 'frames and LoAFs over budget with spans (pnpm logs slow)',
-      params: ['db', 'since', 'session', 'budget (ms)', 'limit'],
+      params: ['db', 'since', 'session', 'budget (ms)', 'limit', 'players'],
     },
     [`${API_PREFIX}/sessions`]: {
       about: 'one row per session with record counts (default since 24h)',
-      params: ['db', 'since', 'before', 'limit'],
+      params: ['db', 'since', 'before', 'limit', 'players'],
     },
     [`${API_PREFIX}/sessions/<id>`]: {
       about: 'everything one session sent, oldest first; next.offset paginates',
