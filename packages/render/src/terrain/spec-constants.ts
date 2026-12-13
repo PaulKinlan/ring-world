@@ -35,7 +35,8 @@ export function buildSurfSpecConstants(key: number): Record<string, number> {
     TER_HAS_NEAR_SHADOW: (key & 32768) !== 0 ? 1 : 0,
     TER_HAS_SEASON: (key & 65536) !== 0 ? 1 : 0,
     TER_HAS_FAR_OCEAN_REFL: 0,
-    TER_HAS_MAT_FOOTPRINT: 1,
+    // Keep 5-tap shoreline AA on coastal/water buckets; dry < 374 m buckets use 1-tap hardware bilinear (#5834).
+    TER_HAS_MAT_FOOTPRINT: (key & 4096) !== 0 ? 1 : 0,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,
   };
@@ -55,14 +56,22 @@ export function buildSurfFarSpecConstants(key: number): Record<string, number> {
     TER_HAS_WET: (key & 512) !== 0 ? 1 : 0,
     TER_HAS_RIM_FACE: (key & 1024) !== 0 ? 1 : 0,
     TER_HAS_SEASON: (key & 2048) !== 0 ? 1 : 0,
-    TER_HAS_FAR_CASCADES: (key & 4096) !== 0 ? 1 : 0,
-    TER_HAS_TALUS: (key & 8192) !== 0 ? 1 : 0,
     TER_HAS_FAR_OCEAN_REFL: 1,
     TER_HAS_MAT_FOOTPRINT: 0,
     TER_MAX_2_LAYERS: 1,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,
   };
+}
+
+export function buildPrepassLeanSpecConstants(key: number): Record<string, number> {
+  return {
+    TER_HAS_WATER: (key & 32) !== 0 ? 1 : 0,
+  };
+}
+
+export function buildPrepassFarLeanSpecConstants(_key: number): Record<string, number> {
+  return {};
 }
 
 export function buildPrepassSpecConstants(key: number): Record<string, number> {

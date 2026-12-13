@@ -695,7 +695,7 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       libCache.setQuality('low');
       libCache.setQuality('high');
       expect(mockCache.createdSamplers.length).toBe(2);
-      expect(mockCache.createdSamplers[1]?.maxAnisotropy).toBe(8);
+      expect(mockCache.createdSamplers[1]?.maxAnisotropy).toBe(4);
       const lastBg = libCache.bindGroup as unknown as { samplerId: number };
       expect(lastBg.samplerId).toBe(2);
       libCache.destroy();
@@ -759,7 +759,7 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
     expect(TERRAIN_MATERIAL_WGSL).toContain('if (useMacro && (sampleMacroHr || !useFine))');
     expect(TERRAIN_MATERIAL_WGSL).toContain('triWeights.x > 0.06');
     expect(TERRAIN_MATERIAL_WGSL).toContain('min(surfaceMat.distances.y, 160.0)');
-    expect(TERRAIN_MATERIAL_WGSL).toContain('min(surfaceMat.distances.w, 360.0)');
+    expect(TERRAIN_MATERIAL_WGSL).toContain('min(surfaceMat.distances.w, 220.0)');
     expect(TERRAIN_MATERIAL_WGSL).toContain('if (TER_MAX_2_LAYERS) {');
     expect(TERRAIN_MATERIAL_WGSL).toContain('let domCutoff = maxTop - 1e-6;');
   });

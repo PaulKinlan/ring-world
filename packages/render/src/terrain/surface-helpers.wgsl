@@ -1,8 +1,6 @@
 override TER_HAS_AO: bool = true;
 override TER_HAS_NEAR_SHADOW: bool = true;
 override TER_SURFACES_ACTIVE: bool = true;
-override TER_HAS_FAR_CASCADES: bool = true;
-override TER_HAS_TALUS: bool = true;
 
 fn classifyTerrainSurfaceId(
   shoreWater: f32,
@@ -141,8 +139,8 @@ fn evaluateTerrainSurfaceFar(
           detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
           detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
-        if (d < 16000.0) {
-          let midGradFade = 1.0 - smoothstep(1600.0, 6000.0, d);
+        if (d < 4800.0) {
+          let midGradFade = 1.0 - smoothstep(1600.0, 4800.0, d);
           var gMidX = sm_f(0.0);
           var gMidGrad = sm_v2(0.0, 0.0);
           if (midGradFade > 0.001) {
@@ -165,7 +163,7 @@ fn evaluateTerrainSurfaceFar(
             (gMidGrad * sm_f(0.14 * midGradFade) +
               gFar.yz * sm_f(0.13) +
               gMassif.yz * sm_f(0.09)) *
-            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
+            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(2400.0, 4800.0, d)));
           localN = surfaceSafeNormalizeH(
             sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroH,
@@ -187,7 +185,7 @@ fn evaluateTerrainSurfaceFar(
 
     // Talus/scree foothill transition & steep cliff geological strata/crevices (matching evaluateTerrainSurfaceGrad).
     if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0 && materialId != 0u && snowMask < 0.95) {
-      if (TER_HAS_TALUS && slope < 0.50 && d < 1200.0) {
+      if (slope < 0.50 && d < 1200.0) {
         let talusRes = applyTalusScreeTransition(
           detailPosM,
           macroN,

@@ -112,8 +112,10 @@ import {
 import {
   buildM1SpecConstants,
   buildM1VertSpecConstants,
+  buildPrepassFarLeanSpecConstants,
   buildPrepassFarSpecConstants,
   buildPrepassFarVertSpecConstants,
+  buildPrepassLeanSpecConstants,
   buildPrepassSpecConstants,
   buildPrepassVertSpecConstants,
   buildSurfFarSpecConstants,
@@ -164,9 +166,9 @@ const DIG_CUTOUT_OUTER_INSET_M = 0.55;
 const DIG_CUTOUT_BOUNDS_INSET_M = 0.05;
 /** Tolerance (m) for recognizing two edited chunks that share an interior seam (0 inset across shared seams). */
 const DIG_CUTOUT_SEAM_EPS_M = 0.05;
-/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632, #4722). */
+/** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632, #4722, #5834). */
 const COARSE_MESH_MIN_LEVEL_LOW = 3;
-const COARSE_MESH_MIN_LEVEL_HIGH = 4;
+const COARSE_MESH_MIN_LEVEL_HIGH = 3;
 /**
  * 3D distance threshold (m) beyond which fine surface textures (<=160 m), triplanar cliff
  * sampling (<=160 m), and close patch noise (<=145 m) fade strictly to 0 (#4722).
@@ -181,31 +183,18 @@ const SURFACES_FINE_MAX_RADIUS_SQ = SURFACES_FINE_MAX_RADIUS_M * SURFACES_FINE_M
 const PREPASS_NEAR_RADIUS_M = 228;
 const PREPASS_NEAR_RADIUS_SQ = PREPASS_NEAR_RADIUS_M * PREPASS_NEAR_RADIUS_M;
 /**
- * 3D distance threshold (m) beyond which fine (<=160 m), triplanar (<=160 m), macro (<=360 m),
- * and GTAO (<=220 m) have all faded to 0 (#4722).
+ * 3D distance threshold (m) beyond which fine (<=160 m), triplanar (<=160 m), macro (<=220 m),
+ * and GTAO (<=220 m) have all faded to 0 (#4722, #5834). Aligns with `PREPASS_NEAR_RADIUS_M` so
+ * all tiles >= 228 m route straight to zero-surface-texture `fsSurfacesFar`.
  */
-const SURFACES_FAR_MIN_RADIUS_M = 374;
+const SURFACES_FAR_MIN_RADIUS_M = 228;
 const SURFACES_FAR_MIN_RADIUS_SQ = SURFACES_FAR_MIN_RADIUS_M * SURFACES_FAR_MIN_RADIUS_M;
-/**
- * 3D distance threshold (m) beyond which hero shadow cascades (<=1200 m) and talus/scree
- * transitions (<=1200 m) have both faded strictly to 0 (#5834).
- */
-const SURFACES_DISTANT_MIN_RADIUS_M = 1204;
-const SURFACES_DISTANT_MIN_RADIUS_SQ =
-  SURFACES_DISTANT_MIN_RADIUS_M * SURFACES_DISTANT_MIN_RADIUS_M;
-/**
- * 3D distance threshold (m) beyond which cliff geology (<=4800 m) and flat-water suppression
- * (<=3600 m) have both faded strictly to 0 (#5834).
- */
-const SURFACES_HORIZON_MIN_RADIUS_M = 4804;
-const SURFACES_HORIZON_MIN_RADIUS_SQ =
-  SURFACES_HORIZON_MIN_RADIUS_M * SURFACES_HORIZON_MIN_RADIUS_M;
 /** Aggregated bucket snow flag (either snow/ice texel or maxH above snowLine - 90 m). */
 const TILE_BAND_FLAG_SNOW = 1 << 6;
 /** Aggregated bucket rim-edge flag (tile touches +/-widthM/2 rim skirt). */
 const TILE_BAND_FLAG_RIM_EDGE = 1 << 7;
 /** Draw partition buckets ordered contiguous by Prepass band (< 228 vs >= 228) and Color band + slope. */
-const BUCKET_COUNT = 11;
+const BUCKET_COUNT = 8;
 const BUCKET_PRE_NEAR_FLAT = 0;
 const BUCKET_PRE_NEAR_STEEP = 1;
 const BUCKET_RING_NEAR_FLAT = 2;
@@ -214,9 +203,6 @@ const BUCKET_MID_FLAT = 4;
 const BUCKET_MID_STEEP = 5;
 const BUCKET_FAR_FLAT = 6;
 const BUCKET_FAR_STEEP = 7;
-const BUCKET_DISTANT_FLAT = 8;
-const BUCKET_DISTANT_STEEP = 9;
-const BUCKET_HORIZON_FLAT = 10;
 /** Velocity look-ahead prefetch thresholds (#212: speed > 50 m/s, 2-4 s horizon). */
 const LOOKAHEAD_MIN_SPEED_MPS = 50;
 const LOOKAHEAD_HORIZON_S = 3.5;
@@ -377,15 +363,7 @@ const TERRAIN_LIT_COLOR_HOOKED = [
 const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '  var shadow: tf = tf(1.0);',
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
-  '    if (TER_HAS_FAR_CASCADES) {',
-  '      shadow = tf(shadowAtFar(in.camRelPos, N));',
-  '    } else {',
-  '      var sv = shadowHeightfieldAt(in.camRelPos);',
-  '      if (sv > 0.0) {',
-  '        sv = sv * shadowCloudAt(in.camRelPos);',
-  '      }',
-  '      shadow = tf(sv);',
-  '    }',
+  '    shadow = tf(shadowAtFar(in.camRelPos, N));',
   '  }',
   '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
 ].join('\n');
@@ -795,7 +773,9 @@ export class TerrainPass implements RenderPass {
   #pipelineLayout: GPUPipelineLayout | null = null;
   #vertexState: GPUVertexState | null = null;
   #prepassVertexState: GPUVertexState | null = null;
+  #prepassLeanVertexState: GPUVertexState | null = null;
   #prepassFarVertexState: GPUVertexState | null = null;
+  #prepassFarLeanVertexState: GPUVertexState | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #pipelineEqual: GPURenderPipeline | null = null;
   #pipelineSurfaces: GPURenderPipeline | null = null;
@@ -1422,7 +1402,9 @@ export class TerrainPass implements RenderPass {
           ],
         };
         const preVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepass' };
+        const preLeanVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassLean' };
         const preFarVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassFar' };
+        const preFarLeanVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassFarLean' };
         const pipes = await Promise.all([
           device.createRenderPipelineAsync({
             label: 'terrain',
@@ -1521,7 +1503,7 @@ export class TerrainPass implements RenderPass {
             depthStencil: TERRAIN_DEPTH_GREATER,
           }),
         ]);
-        return { mod, vState, preVState, preFarVState, pipes };
+        return { mod, vState, preVState, preLeanVState, preFarVState, preFarLeanVState, pipes };
       };
 
       const rimInitPromise = this.#rimEdge.init(device);
@@ -1545,7 +1527,9 @@ export class TerrainPass implements RenderPass {
         mod: module,
         vState: vertexState,
         preVState: prepassVertexState,
+        preLeanVState: prepassLeanVertexState,
         preFarVState: prepassFarVertexState,
+        preFarLeanVState: prepassFarLeanVertexState,
         pipes: [
           pipeline,
           pipelineEqual,
@@ -1562,7 +1546,9 @@ export class TerrainPass implements RenderPass {
       this.#pipelineLayout = pipelineLayout;
       this.#vertexState = vertexState;
       this.#prepassVertexState = prepassVertexState;
+      this.#prepassLeanVertexState = prepassLeanVertexState;
       this.#prepassFarVertexState = prepassFarVertexState;
+      this.#prepassFarLeanVertexState = prepassFarLeanVertexState;
       this.#pipeline = pipeline;
       this.#pipelineEqual = pipelineEqual;
       this.#pipelineSurfaces = pipelineSurfaces;
@@ -1648,6 +1634,7 @@ export class TerrainPass implements RenderPass {
       // terrain via flagByte <= 2/255, and TerrainPass.fs computes its own full-res surface normals).
       // Keeping TER_SURFACES_ACTIVE=0 in prepass skips materialTex, 2-3x surfaceNormalTex fetches,
       // and dpdx/dpdy(detailCoord) in fsPrepass (-0.35..-0.46 ms on Retina, #4722).
+      const preUseLean = !hasCutout && !hasDigCutout && !preRim;
       const prepassKey =
         (hasCutout ? 2 : 0) |
         (preWater ? 32 : 0) |
@@ -1659,12 +1646,12 @@ export class TerrainPass implements RenderPass {
         this.#specPrepassPending,
         prepassKey,
         prepassPipeline,
-        'terrain.prepass',
-        'fsPrepass',
+        preUseLean ? 'terrain.prepass.lean' : 'terrain.prepass',
+        preUseLean ? 'fsPrepassLean' : 'fsPrepass',
         TERRAIN_PREPASS_TARGETS,
-        this.#prepassVertexState,
+        preUseLean ? this.#prepassLeanVertexState : this.#prepassVertexState,
         TERRAIN_DEPTH_GREATER,
-        buildPrepassSpecConstants,
+        preUseLean ? buildPrepassLeanSpecConstants : buildPrepassSpecConstants,
         buildPrepassVertSpecConstants,
       );
       const hasFarPre =
@@ -1683,6 +1670,7 @@ export class TerrainPass implements RenderPass {
       const preFarWater = (preFarFlags & TILE_LAYER_FLAG_WATER) !== 0;
       const preFarVertSup = this.#suppressFlatWaterBeforeM > 0 && preFarWater;
       const preFarRim = (preFarFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0;
+      const preFarUseLean = !hasCutout && !hasDigCutout && !preFarRim;
       const prepassFarKey =
         (hasCutout ? 1 : 0) |
         (preFarWater ? 2 : 0) |
@@ -1695,12 +1683,12 @@ export class TerrainPass implements RenderPass {
             this.#specPrepassFarPending,
             prepassFarKey,
             farFallback,
-            'terrain.prepass.far',
-            'fsPrepassFar',
+            preFarUseLean ? 'terrain.prepass.far.lean' : 'terrain.prepass.far',
+            preFarUseLean ? 'fsPrepassFarLean' : 'fsPrepassFar',
             TERRAIN_PREPASS_TARGETS,
-            this.#prepassFarVertexState,
+            preFarUseLean ? this.#prepassFarLeanVertexState : this.#prepassFarVertexState,
             TERRAIN_DEPTH_GREATER,
-            buildPrepassFarSpecConstants,
+            preFarUseLean ? buildPrepassFarLeanSpecConstants : buildPrepassFarSpecConstants,
             buildPrepassFarVertSpecConstants,
           )
         : farFallback;
@@ -1921,12 +1909,8 @@ export class TerrainPass implements RenderPass {
       resolveSurfBucket(BUCKET_RING_NEAR_STEEP, aoBit | 128, ringLabel);
       resolveSurfBucket(BUCKET_MID_FLAT, 0, midLabel);
       resolveSurfBucket(BUCKET_MID_STEEP, 128, midLabel);
-      // [374, 1204) m: cascades & talus active; [1204, 4804) m: no cascades/talus; >= 4804 m: no geology/suppress.
-      resolveFarBucket(BUCKET_FAR_FLAT, 4096 | 8192, true, farLabel);
-      resolveFarBucket(BUCKET_FAR_STEEP, 16 | 4096 | 8192, true, farLabel);
-      resolveFarBucket(BUCKET_DISTANT_FLAT, 0, true, farLabel);
-      resolveFarBucket(BUCKET_DISTANT_STEEP, 16, true, farLabel);
-      resolveFarBucket(BUCKET_HORIZON_FLAT, 0, false, farLabel);
+      resolveFarBucket(BUCKET_FAR_FLAT, 0, true, farLabel);
+      resolveFarBucket(BUCKET_FAR_STEEP, 16, true, farLabel);
 
       activePipeline = nearFlatPipe;
     } else {
@@ -2373,13 +2357,8 @@ export class TerrainPass implements RenderPass {
           (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_RING_NEAR_STEEP : BUCKET_RING_NEAR_FLAT;
       } else if (minDist3DSq < SURFACES_FAR_MIN_RADIUS_SQ) {
         bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_MID_STEEP : BUCKET_MID_FLAT;
-      } else if (minDist3DSq < SURFACES_DISTANT_MIN_RADIUS_SQ) {
-        bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_FAR_STEEP : BUCKET_FAR_FLAT;
-      } else if (minDist3DSq < SURFACES_HORIZON_MIN_RADIUS_SQ) {
-        bucket =
-          (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_DISTANT_STEEP : BUCKET_DISTANT_FLAT;
       } else {
-        bucket = BUCKET_HORIZON_FLAT;
+        bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_FAR_STEEP : BUCKET_FAR_FLAT;
       }
 
       bucketFlags[bucket] = (bucketFlags[bucket] ?? 0) | flags;
@@ -2568,7 +2547,9 @@ export class TerrainPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#vertexState = null;
     this.#prepassVertexState = null;
+    this.#prepassLeanVertexState = null;
     this.#prepassFarVertexState = null;
+    this.#prepassFarLeanVertexState = null;
     this.#specM1.clear();
     this.#specM1Pending.clear();
     this.#specSurf.clear();
@@ -2635,17 +2616,25 @@ export class TerrainPass implements RenderPass {
       pending.add(key);
       const token = this.#initToken;
       const vConstants = buildVertexConstants ? buildVertexConstants(key) : undefined;
+      const fConstants = buildConstants(key);
+      const hasFConstants = Object.keys(fConstants).length > 0;
       const compilePromise: Promise<void> = device
         .createRenderPipelineAsync({
           label,
           layout,
           vertex: vConstants ? { ...vertexState, constants: vConstants } : vertexState,
-          fragment: {
-            module,
-            entryPoint,
-            targets,
-            constants: buildConstants(key),
-          },
+          fragment: hasFConstants
+            ? {
+                module,
+                entryPoint,
+                targets,
+                constants: fConstants,
+              }
+            : {
+                module,
+                entryPoint,
+                targets,
+              },
           primitive: TERRAIN_PRIMITIVE_STATE,
           depthStencil,
         })

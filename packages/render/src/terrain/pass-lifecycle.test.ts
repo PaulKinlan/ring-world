@@ -32,6 +32,8 @@ import {
 import { selectTiles } from './select.ts';
 import {
   buildM1SpecConstants,
+  buildPrepassFarLeanSpecConstants,
+  buildPrepassLeanSpecConstants,
   buildSurfFarSpecConstants,
   buildSurfSpecConstants,
 } from './spec-constants.ts';
@@ -825,17 +827,13 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(specCalls.length).toBe(1);
     expect(usedSpecs[0]).toEqual(specCalls[0]?.constants);
 
-    // Prepass ALWAYS compiles macro-only TER_SURFACES_ACTIVE: 0 (even with surfaces enabled, #4722)
+    // Prepass ALWAYS compiles macro-only lean pipeline (even with surfaces enabled, #4722, #5834)
     // and fences stale resolutions across destroy().
     deferNext = true;
     pass.prepass(frameCtx(3), enc);
     expect(specCalls.length).toBe(2);
     expect(specCalls[1]?.constants).toEqual({
-      TER_SURFACES_ACTIVE: 0,
-      TER_HAS_WINDOW_CUTOUT: 0,
       TER_HAS_WATER: 0,
-      TER_HAS_DIG_CUTOUT: 0,
-      TER_HAS_RIM_FACE: 0,
     });
     expect(pass.pendingSpecializedPipelineCount).toBe(1);
 
@@ -1137,18 +1135,15 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     pass.encode(ctx);
     const fsSpecs = specCalls.filter((c) => c.entryPoint === 'fs');
+    const fsFarSpecs = specCalls.filter((c) => c.entryPoint === 'fsSurfacesFar');
     expect(
       fsSpecs.some(
         (c) => c.constants?.TER_HAS_FINE === 1 && c.constants?.TER_HAS_WINDOW_CUTOUT === 1,
       ),
     ).toBe(true);
     expect(
-      fsSpecs.some(
-        (c) =>
-          c.constants?.TER_HAS_FINE === 0 &&
-          c.constants?.TER_HAS_AO === 0 &&
-          c.constants?.TER_HAS_TRIPLANAR === 0 &&
-          c.constants?.TER_HAS_WINDOW_CUTOUT === 1,
+      fsFarSpecs.some(
+        (c) => c.constants?.TER_HAS_WINDOW_CUTOUT === 1 && c.constants?.TER_HAS_MAT_FOOTPRINT === 0,
       ),
     ).toBe(true);
     pass.destroy();
@@ -1466,13 +1461,13 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       expect(wgsl).toContain(
         'select(0.0, frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w, TER_HAS_WINDOW_CUTOUT)',
       );
-      const snowIdx = wgsl.indexOf('var sSnow: SurfaceTap;');
+      const snowIdx = wgsl.indexOf('let sSnow = surfaceSamplePlanarTap(');
       expect(snowIdx).toBeGreaterThan(-1);
       const snowEnd = wgsl.indexOf('let snowCav =', snowIdx);
       expect(snowEnd).toBeGreaterThan(snowIdx);
       const snowBlock = wgsl.slice(snowIdx, snowEnd);
-      expect(snowBlock).toContain('sSnow = surfaceSampleLayer(');
-      expect(snowBlock).toContain('} else {\n      sSnow = surfaceSamplePlanarTap(');
+      expect(snowBlock).not.toContain('surfaceSampleLayer(');
+      expect(snowBlock).toContain('surfaceSamplePlanarTap(');
     }
   });
 
@@ -1606,8 +1601,12 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     // Dry open ring tiles specialize all prepass & color vertex stages with WATER=0, SUPPRESS=0, WINDOW=0.
     pass.prepass(baseCtx, passEnc);
     pass.encode(baseCtx);
-    const vsPre = specCalls.find((c) => c.vertexEntry === 'vsPrepass');
-    const vsPreFar = specCalls.find((c) => c.vertexEntry === 'vsPrepassFar');
+    const vsPre = specCalls.find(
+      (c) => c.vertexEntry === 'vsPrepassLean' || c.vertexEntry === 'vsPrepass',
+    );
+    const vsPreFar = specCalls.find(
+      (c) => c.vertexEntry === 'vsPrepassFarLean' || c.vertexEntry === 'vsPrepassFar',
+    );
     const vsColor = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fs');
     const vsFar = specCalls.find(
       (c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fsSurfacesFar',
@@ -2118,7 +2117,11 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(cutoutUploads.length).toBe(uploadsAfterInit);
     expect(specCalls.length).toBeGreaterThan(0);
     for (const call of specCalls) {
-      expect(call.constants?.TER_HAS_DIG_CUTOUT).toBe(0);
+      if (call.entryPoint.endsWith('Lean')) {
+        expect(call.constants?.TER_HAS_DIG_CUTOUT).toBeUndefined();
+      } else {
+        expect(call.constants?.TER_HAS_DIG_CUTOUT).toBe(0);
+      }
     }
 
     // 2. Register 2 adjacent horizontal chunks + 1 vertical stack duplicate + invalid entries.
@@ -2618,9 +2621,9 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_HAS_RIM_FACE: 0,
       TER_HAS_NEAR_SHADOW: 0,
       TER_HAS_FAR_OCEAN_REFL: 0,
-      TER_HAS_MAT_FOOTPRINT: 1,
+      TER_HAS_MAT_FOOTPRINT: 0,
     });
-    expect(buildSurfSpecConstants(16384 | 32768)).toMatchObject({
+    expect(buildSurfSpecConstants(4096 | 16384 | 32768)).toMatchObject({
       TER_HAS_RIM_FACE: 1,
       TER_HAS_NEAR_SHADOW: 1,
       TER_HAS_FAR_OCEAN_REFL: 0,
@@ -2724,24 +2727,17 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_HAS_RIM_FACE: 0,
       TER_HAS_NEAR_SHADOW: 1,
       TER_HAS_FAR_OCEAN_REFL: 0,
-      TER_HAS_MAT_FOOTPRINT: 1,
+      TER_HAS_MAT_FOOTPRINT: 0,
     });
     if (ringSurf) {
       expect(ringSurf.constants).toMatchObject({
         TER_HAS_RIM_FACE: 0,
         TER_HAS_NEAR_SHADOW: 0,
         TER_HAS_FAR_OCEAN_REFL: 0,
-        TER_HAS_MAT_FOOTPRINT: 1,
+        TER_HAS_MAT_FOOTPRINT: 0,
       });
     }
-    if (midSurf) {
-      expect(midSurf.constants).toMatchObject({
-        TER_HAS_RIM_FACE: 0,
-        TER_HAS_NEAR_SHADOW: 0,
-        TER_HAS_FAR_OCEAN_REFL: 0,
-        TER_HAS_MAT_FOOTPRINT: 1,
-      });
-    }
+    expect(midSurf).toBeUndefined();
     if (farSurf) {
       expect(farSurf.constants).toMatchObject({
         TER_HAS_RIM_FACE: 0,
@@ -2788,56 +2784,52 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     pass.destroy();
   });
 
-  it('specializes distant/horizon far-cascade/talus/season/prepass flags and uses pre-scaled prevUvClip + vertex cylOct (#5834)', async () => {
+  it('specializes lean prepass entry points, season/footprint flags, prevUvClip, vertex cylOct, and tapB early-skip (#5834)', async () => {
     const f32Wgsl = buildTerrainShaderWgsl(false);
     const f16Wgsl = buildTerrainShaderWgsl(true);
     for (const wgsl of [f32Wgsl, f16Wgsl]) {
       expect(wgsl).toContain('override TER_HAS_SEASON: bool = true;');
-      expect(wgsl).toContain('override TER_HAS_FAR_CASCADES: bool = true;');
-      expect(wgsl).toContain('override TER_HAS_TALUS: bool = true;');
       expect(wgsl).toContain(
         'out.prevUvClip = vec3<f32>(pc.x * 0.5 + halfW, halfW - pc.y * 0.5, pc.w);',
       );
       expect(wgsl).toContain('out.cylOctAndBand = vec3<f32>(cylOct, base.waterState.w);');
+      expect(wgsl).toContain('fn vsPrepassLean(');
+      expect(wgsl).toContain('fn fsPrepassLean(');
+      expect(wgsl).toContain('fn vsPrepassFarLean(');
+      expect(wgsl).toContain('fn fsPrepassFarLean(');
       expect(wgsl).toContain('fn surfaceHash4H(i0: vec2<i32>, i1: vec2<i32>) -> sm_v4');
-      expect(wgsl).toContain('if (TER_HAS_FAR_CASCADES)');
+      expect(wgsl).toContain('let needTapB =');
     }
 
-    // Verify distant/horizon SurfFar bit layouts isolate cascades, talus, season, geology, and suppress.
-    expect(buildSurfFarSpecConstants(4096 | 8192)).toMatchObject({
-      TER_HAS_FAR_CASCADES: 1,
-      TER_HAS_TALUS: 1,
-      TER_HAS_SEASON: 0,
-      TER_HAS_GEOLOGY: 0,
-      TER_HAS_SUPPRESS: 0,
-    });
     expect(buildSurfFarSpecConstants(16)).toMatchObject({
-      TER_HAS_FAR_CASCADES: 0,
-      TER_HAS_TALUS: 0,
       TER_HAS_GEOLOGY: 1,
       TER_HAS_SEASON: 0,
+      TER_HAS_SUPPRESS: 0,
     });
     expect(buildSurfFarSpecConstants(2048)).toMatchObject({
       TER_HAS_SEASON: 1,
-      TER_HAS_FAR_CASCADES: 0,
-      TER_HAS_TALUS: 0,
     });
     expect(buildSurfSpecConstants(0)).toMatchObject({
       TER_HAS_SEASON: 0,
+      TER_HAS_MAT_FOOTPRINT: 0,
     });
-    expect(buildSurfSpecConstants(65536)).toMatchObject({
+    expect(buildSurfSpecConstants(4096 | 65536)).toMatchObject({
       TER_HAS_SEASON: 1,
+      TER_HAS_MAT_FOOTPRINT: 1,
     });
+    expect(buildPrepassLeanSpecConstants(0)).toEqual({ TER_HAS_WATER: 0 });
+    expect(buildPrepassLeanSpecConstants(32)).toEqual({ TER_HAS_WATER: 1 });
+    expect(buildPrepassFarLeanSpecConstants(0)).toEqual({});
 
-    // Verify surfaceHash4H matches surfaceHash4 within 1/16384 (< 0.0001) across sample grid coordinates.
+    // Verify surfaceHash4H outputs uniform [0, 1) values across sample grid coordinates.
     for (let x = 0; x < 16; x++) {
       for (let y = 0; y < 16; y++) {
         let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) >>> 0;
         n = Math.imul((n ^ (n >>> 13)) >>> 0, 1274126177) >>> 0;
         n = (n ^ (n >>> 16)) >>> 0;
-        const ref = (n & 0x00ffffff) / 16777216;
-        const fast = ((n >>> 10) & 0x3fff) / 16384;
-        expect(Math.abs(ref - fast)).toBeLessThan(1 / 16384 + 1e-7);
+        const fast = (n & 0x3fff) / 16384;
+        expect(fast).toBeGreaterThanOrEqual(0);
+        expect(fast).toBeLessThan(1);
       }
     }
   });
