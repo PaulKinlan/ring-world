@@ -20,6 +20,23 @@ interface HillClimbRow {
 
 const HILL_CLIMB_ROWS: readonly HillClimbRow[] = [
   {
+    target: 'gpu.hero-landmarks (2560×1440)',
+    track: 'GPU Metal 3',
+    mechanism:
+      'M1.5 PrepassPass participation + discard-free sharedColorPass TBDR coalescing (#5716)',
+    measured: '2.566 → 0.064 ms p50 (0 standalone render passes)',
+    delta: '-97.5%',
+    verdict: 'KEEP',
+  },
+  {
+    target: 'gpu.caves-lighting (2560×1440)',
+    track: 'GPU Metal 3',
+    mechanism: 'Uniform depth-gradient 1-tap composite.wgsl + bilateral edge fallback (#5714)',
+    measured: '0.723 → 0.263 ms sky_shafts_1440p; 0.611 → 0.462 ms wall_mixed',
+    delta: '-63.6% / -24.4%',
+    verdict: 'KEEP',
+  },
+  {
     target: 'gpu.terrain Toroidal Clipmap (2429×1518)',
     track: 'GPU Metal 3',
     mechanism:
@@ -29,35 +46,35 @@ const HILL_CLIMB_ROWS: readonly HillClimbRow[] = [
     verdict: 'KEEP',
   },
   {
-    target: 'Bare / Cold-Boot Preload Graph',
+    target: 'Bare / Cold-Boot & JS Waterfall',
     track: 'CPU Pure TS',
-    mechanism: 'Compile-time virtual flag manifest (#5560) + Rolldown chunk consolidation (#5587)',
-    measured: '159.6 kB → 110.7 kB gz (strictly under 115 kB ratchet)',
-    delta: '-52.7 kB manifest / -30.6% net',
+    mechanism: 'Virtual flag manifest (#5560) + Rolldown chunk trim + lazy bridges (#5607)',
+    measured: '159.6 → 110.7 kB gz; cold-load JS URLs 329 → 67',
+    delta: '-52.7 kB gz / -79.6% URLs',
     verdict: 'KEEP',
   },
   {
-    target: 'gpu.terrain (Retina 2429×1518)',
-    track: 'GPU Metal 3',
-    mechanism: 'H3+H4+H5 shader & pipeline specialization; 17/17 visual parity',
-    measured: '3.947 → 3.042 ms (frame 7.15 → 5.88 ms)',
-    delta: '-22.95% raw / -9.45% DVFS',
+    target: 'worldgen/volume (v128 f64x2 SIMD)',
+    track: 'CPU WAT/WASM',
+    mechanism: 'Iter #10 fillPaddedVoxels/fillPaddedChunk f64x2 SIMD (3,333 B, mem 8/8, 0-ULP)',
+    measured: '950.5 → 50.4 us fillPaddedChunk 34^3; 180.1 → 36.7 us voxels',
+    delta: '-94.7% (18.86×) / -79.6%',
     verdict: 'KEEP',
   },
   {
-    target: 'gpu.water (Retina 2429×1518)',
-    track: 'GPU Metal 3',
-    mechanism: 'Single-pipeline stride LOD + distance SSR/refract gates + season specialization',
-    measured: '0.530 → 0.442 ms coastal; 0.428 → 0.343 ms canyon',
-    delta: '-16.5% to -19.9%',
+    target: 'worldgen/climate & terrain (v128 SIMD)',
+    track: 'CPU WAT/WASM',
+    mechanism: 'Iter #7+#9 v128 hashY/f64x2 LUT + bounded linear memory (mem 4/4, 1/1)',
+    measured: 'climate 1.760 → 0.784 ms; terrain L0 15.61 → 0.386 ms',
+    delta: '-55.5% (2.24×) / 40.42×',
     verdict: 'KEEP',
   },
   {
-    target: 'gpu.ambient GTAO (2560×1440)',
-    track: 'GPU Metal 3',
-    mechanism: 'Branchless slices==1 bypass + lock-free L1 temporal bilateral filter',
-    measured: '0.207 → 0.185 ms lockstep; 0.895 → 0.875 ms orbit',
-    delta: '-10.7% lockstep',
+    target: 'sim/fauna (192 boids + 72 herds)',
+    track: 'CPU WAT/WASM',
+    mechanism: 'Iter #8 32 m spatial hash, row-coalesced f64x2/i64x2 SIMD + fused steerAndAdvance',
+    measured: 'WASM 48.49 → 37.09 us 8flocks; TS 91.01 → 63.00 us',
+    delta: '-23.5% WASM / -30.8% TS',
     verdict: 'KEEP',
   },
   {
@@ -77,12 +94,12 @@ const HILL_CLIMB_ROWS: readonly HillClimbRow[] = [
     verdict: 'KEEP',
   },
   {
-    target: 'worldgen/features (walk-probe)',
-    track: 'CPU WAT/WASM',
-    mechanism: 'Lazy gatherRegion + zero-import walk-base5-kernel.wasm (3,823 B, 0-ULP)',
-    measured: '8.782 → 2.697 ms small cold; 13.13 → 6.44 ms warm',
-    delta: '-69.3% / -50.9%',
-    verdict: 'KEEP',
+    target: 'probe-waterfall & slow WASM wrappers',
+    track: 'CPU Pure TS',
+    mechanism: 'Wave 38 Design 70 audit: JS_WINS_REVERT where marshaling erases WASM gain',
+    measured: 'probe-waterfall 2.5 us TS vs 2.8 us WASM (0.89×); -57.63 MiB steady RAM',
+    delta: '0.89× (reverted -57.63 MiB)',
+    verdict: 'REVERT',
   },
   {
     target: 'render/shadows (32 Metal 3 runs)',
@@ -115,9 +132,9 @@ const WASM_FRAMEWORK_ROWS: readonly WasmDecisionRow[] = [
   {
     subsystem: 'worldgen/generators (71 .wasm)',
     mode: 'WAT_RECOMMENDED',
-    steadyState: '17.51 → 0.34 ms (51.6×); O’Neill 203.5 → 3.72 ms (54.7×)',
+    steadyState: '187.40× alpine-fjord; 176.60× O’Neill; terrain L0 40.42×',
     breakEven: '1 call',
-    residency: '364 pages × 4 workers (91 MiB max)',
+    residency: '362 pages × worker pool',
     rationale: 'Dense SoA 65×65 height/hash loops with 0 heap allocations amortize on first tile.',
   },
   {
@@ -131,9 +148,9 @@ const WASM_FRAMEWORK_ROWS: readonly WasmDecisionRow[] = [
   {
     subsystem: 'audio/worklets (41 .wasm)',
     mode: 'WAT_RECOMMENDED',
-    steadyState: 'footsteps 128f: 146 → 13.4 µs (11.0×)',
+    steadyState: 'Ambience 3.95×; CaveReverb 14.35×; soundscape 1.69×',
     breakEven: '1 audio block (2.67 ms)',
-    residency: '43 pages (2.69 MiB)',
+    residency: 'Fixed small page tables (0 GC)',
     rationale:
       'Zero-GC linear voice tables guarantee glitch-free real-time AudioWorklet rendering.',
   },
@@ -218,17 +235,17 @@ export function renderResearchPage(): string {
             <article class="kpi-card">
               <span class="kpi-label">Bare / Cold-Boot Gzip</span>
               <span class="kpi-value">110.7 kB</span>
-              <span class="kpi-note">Down from 159.6 kB (&le; 115 kB ratchet; +0 B from docs)</span>
+              <span class="kpi-note">&minus;79.6% cold-load URLs (329 &rarr; 67) &middot; +0 B from docs</span>
             </article>
             <article class="kpi-card">
               <span class="kpi-label">WASM Kernel Fleet</span>
-              <span class="kpi-value">176 mods</span>
-              <span class="kpi-note">516.2 kB raw / 277.7 kB gz &middot; every binary &le; 4,096 B</span>
+              <span class="kpi-value">166 mods</span>
+              <span class="kpi-note">493.1 kB raw / 269.6 kB gz &middot; every binary &le; 4,096 B</span>
             </article>
             <article class="kpi-card">
-              <span class="kpi-label">Linear Memory Footprint</span>
-              <span class="kpi-value">39.75 MiB</span>
-              <span class="kpi-note">636 initial 64 KiB pages (114.3+ MiB worst-case across pool)</span>
+              <span class="kpi-label">Linear Memory Fleet</span>
+              <span class="kpi-value">37.88 MiB</span>
+              <span class="kpi-note">606 initial pages &middot; &minus;57.63 MiB steady RAM reclaimed</span>
             </article>
           </div>
         </div>
@@ -313,13 +330,13 @@ export function renderResearchPage(): string {
             <article class="panel">
               <h3>The Hidden Cost of the 4 KiB Sync Cap</h3>
               <p>
-                Keeping every <span class="mono">.wasm</span> binary <span class="mono">&le; 4,096 B</span> unlocks synchronous <span class="mono">new WebAssembly.Module(bytes)</span> inside AudioWorklets — yet splitting a 516 kB numeric fleet into 176 modules exposed <strong>94 unbounded linear memories</strong>, now tracked and bounded with explicit page ceilings.
+                Keeping every <span class="mono">.wasm</span> binary <span class="mono">&le; 4,096 B</span> unlocks synchronous <span class="mono">new WebAssembly.Module(bytes)</span> inside AudioWorklets — yet bundling across worker chunks caused a <strong>3.238&times;</strong> base64 duplication factor (<span class="mono">518</span> blobs for <span class="mono">160</span> hashes), now surfaced by our automated <span class="mono">dist/</span> scanner alongside <span class="mono">57</span> remaining unbounded linear memories.
               </p>
             </article>
             <article class="panel">
-              <h3>Wave 38 Empirical Suites &amp; Phone Benchmarks</h3>
+              <h3>Wave 38 Suites (10/10) &amp; Phone Benchmarks</h3>
               <p>
-                Wave 38 expanded automated JS/TS vs. WASM suites across <span class="mono">sim</span>, <span class="mono">audio</span>, <span class="mono">render</span>, <span class="mono">math/light/ringspec</span>, and <span class="mono">collector</span> alongside Apple Metal 3 GPU checks. Compare your own hardware via the privacy-first (<span class="mono">k &ge; 5</span>) <a href="${escapeAttr(APP_ORIGIN)}/bench/phone/" target="_blank" rel="noopener noreferrer">device benchmark harness</a>.
+                Wave 38 completed automated JS/TS vs. WASM suites across <span class="mono">worldgen</span>, <span class="mono">sim</span>, <span class="mono">audio</span>, <span class="mono">render</span>, <span class="mono">math/light/ringspec</span>, <span class="mono">collector</span>, and <span class="mono">web</span> alongside Apple Metal 3 GPU checks. Compare your own hardware via the privacy-first (<span class="mono">k &ge; 5</span>) <a href="${escapeAttr(APP_ORIGIN)}/bench/phone/" target="_blank" rel="noopener noreferrer">device benchmark harness</a>.
               </p>
             </article>
           </div>

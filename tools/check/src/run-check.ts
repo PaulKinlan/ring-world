@@ -22,6 +22,11 @@ import { fileURLToPath } from 'node:url';
 import { buildPhase2bBrowserSchedule, resolveSharedTurboCacheArgs } from './affected-tests.ts';
 import { pruneBuildCaches } from './cache-prune.ts';
 import {
+  formatCheckSlotWaitStatus,
+  isLowMemoryHost,
+  resolveCheckNodeWorkers,
+} from './check-budget.ts';
+import {
   acquireCheckSlot,
   type CheckSlotLease,
   resolveCheckConcurrency,
@@ -488,10 +493,16 @@ async function main() {
 
   const dagPrefix = ['tools/check/src/dag/runner.ts', 'run'];
   const quiet = ['--output-logs=new-only', '--continue'];
-  // Bound Turbo package concurrency across active Phase 2a check slots so concurrent worktrees
-  // never multiply into host-wide CPU/RAM/swap oversubscription (#5389).
+  // Bound DAG package concurrency across active Phase 2a check slots and tighten defaults on
+  // low-memory (<= 10 GiB) hosts so concurrent checks never saturate swap (#5389, #5752).
   const checkSlots = resolveCheckSlots();
   const dagConcurrency = String(resolveCheckConcurrency({ slots: checkSlots }));
+  const nodeWorkers = resolveCheckNodeWorkers();
+  if (isLowMemoryHost()) {
+    console.log(
+      `  [check-slots] low-memory host (<=10 GiB RAM): slots=${checkSlots}, concurrency=${dagConcurrency}${nodeWorkers ? `, node-workers=${nodeWorkers}` : ''}`,
+    );
+  }
   const coreTasks = ['typecheck', 'lint', 'test:node', ...(noBuild ? [] : ['build'])];
   const recordedTasks = ['repo-checks', ...coreTasks, ...(willRunBrowser ? ['test:browser'] : [])];
 
@@ -530,12 +541,20 @@ async function main() {
         onWait: () => console.log('  [gvs-lock] waiting for active worktree pnpm install...'),
       },
       async (gvsEnv) => {
-        const phaseEnv = { ...env, ...gvsEnv };
+        const phaseEnv: NodeJS.ProcessEnv = {
+          ...env,
+          ...gvsEnv,
+          ...(nodeWorkers !== undefined ? { ARCWARD_NODE_WORKERS: String(nodeWorkers) } : {}),
+        };
         let slotReady = false;
         // Wait outside the Phase 2a pool so a long render cannot exhaust its leases.
         await withRenderSlot(false, admission, async () => {
           try {
-            checkLease = await acquireCheckSlot({ slots: checkSlots, ...admission });
+            checkLease = await acquireCheckSlot({
+              slots: checkSlots,
+              ...admission,
+              onProgress: (info) => console.log(formatCheckSlotWaitStatus(info)),
+            });
             slotReady = !cancelled;
             if (slotReady) {
               // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot

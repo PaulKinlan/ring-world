@@ -199,7 +199,7 @@ export function renderHomePage(input: HomePageInput): string {
                   ${bentoResearchSvg()}
                 </div>
                 <div class="bento-foot">
-                  <span>02 / 60 fps Budgets &middot; v128 SIMD &middot; Wave 38 Suites</span>
+                  <span>02 / 60 fps Metal 3 &middot; v128 SIMD &middot; Waves 38&ndash;41</span>
                   <span>Read &rarr;</span>
                 </div>
               </a>
@@ -284,6 +284,51 @@ export function renderHomePage(input: HomePageInput): string {
             </div>
           </div>
           <div class="grid-3">${vistaCards}
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Shipped Milestones Live on main</p>
+              <h2>Waves 38&ndash;41: Performance, Living Diversity &amp; Lean Tooling</h2>
+              <p class="lead">
+                Four completed engineering waves shipped across WebGPU rendering, deterministic CPU/WASM kernels, procedural flora/fauna, and zero-dependency build infrastructure.
+              </p>
+            </div>
+            <a class="btn btn-secondary" href="./research/">Full Benchmarks &amp; Scoreboard &rarr;</a>
+          </div>
+          <div class="grid-4">
+            <article class="panel">
+              <p class="eyebrow">Wave 38 &middot; 10/10</p>
+              <h3>WASM Lifecycle &amp; v128 SIMD</h3>
+              <p>
+                Audited 166 kernels (<span class="mono">187.40&times;</span> alpine-fjord &amp; <span class="mono">176.60&times;</span> O&rsquo;Neill down to <span class="mono">0.89&times;</span> reverts), flagged <span class="mono">3.238&times;</span> bundler duplication, reclaimed <strong>57.63 MiB</strong> RAM, and landed <span class="mono">v128</span> SIMD up to <strong>18.86&times;</strong> with 0 Relaxed SIMD.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 39 &middot; 3/3</p>
+              <h3>Nano Banana 3 PBR Pipeline</h3>
+              <p>
+                Generated 6 alien PBR terrain surfaces with active-province streaming (&gt;60% smaller payloads) and 5 fauna UV normal/metallic-roughness skins paired with Meshopt GLBs.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 40 &middot; 8/8 + #5744</p>
+              <h3>Living Ring Uniqueness</h3>
+              <p>
+                Shipped modular spline-kit creatures, 5 alien canopy archetypes + 4 frond cards across 19 surfaces, Serenity Director (&le; 2 active passes, 8 micro-ecologies in <span class="mono">0.206 ms</span>), and diegetic Horizon Pull + Field Guide.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 41 &middot; 5/5 + GPU</p>
+              <h3>Zero-Dep Build &amp; M3 Budgets</h3>
+              <p>
+                <strong>0 third-party runtime deps</strong> (<span class="mono">yaml</span>, <span class="mono">turbo</span>, <span class="mono">@cloudflare/vite-plugin</span> deleted; <span class="mono">760 KiB</span> DAG cache, <span class="mono">41 ms</span> dev boot, <span class="mono">168 KiB</span> GVS), <span class="mono">HeroLandmarks</span> <strong>0.064 ms</strong> (&minus;97.5%), <span class="mono">CavesLighting</span> <strong>0.263 ms</strong> (&minus;63.6%), &minus;79.6% cold-load URLs.
+              </p>
+            </article>
           </div>
         </div>
       </section>
@@ -510,7 +555,7 @@ export function renderArchitecturePage(designDocs: readonly DesignDocEntry[]): s
             <article class="panel">
               <h3>Lean Zero-Dep Build &amp; Worktrees (Design 73)</h3>
               <p>
-                Wave 41 replaces external build bloat with shared bounded caches, deduplicated <span class="mono">workerd</span> stores, zero-dep YAML parsing, a native topological DAG runner, and direct Vite dev proxying — targeting <strong>0 third-party runtime dependencies</strong> repo-wide.
+                Wave 41 shipped <strong>0 third-party runtime dependencies</strong> repo-wide: <span class="mono">yaml</span>, <span class="mono">turbo</span>, and <span class="mono">@cloudflare/vite-plugin</span> deleted in favor of a <span class="mono">760 KiB</span> native DAG cache (vs. <span class="mono">~22 GiB</span>), <span class="mono">41 ms</span> Vite dev boot, and <span class="mono">168 KiB</span> per-worktree GVS <span class="mono">node_modules</span> with reader-writer install locking.
               </p>
             </article>
           </div>

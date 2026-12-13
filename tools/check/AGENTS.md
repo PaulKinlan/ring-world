@@ -23,9 +23,12 @@ or, from this folder, `pnpm vitest run`.
 ## Check slots (cross-worktree)
 
 The Node/build phase of `pnpm check` takes one of `2` cross-worktree slots (`src/check-slots.ts`,
-d59090cc6 #5393; CI uses `1`). It waits up to `10` min for a free slot and holds a `15` min
-lease, so a re-run can block even when Turbo's cache would make it fast. Overrides:
-`ARCWARD_CHECK_SLOTS`, `ARCWARD_CHECK_CONCURRENCY`, `ARCWARD_CHECK_SLOT_DIR`.
+`src/check-budget.ts`, d59090cc6 #5393; CI and low-memory `<= 10 GiB` hosts default to `1` slot,
+DAG concurrency `1`, and `ARCWARD_NODE_WORKERS=1` to avoid swap thrashing, #5752). It waits up to
+`25` min (`ARCWARD_CHECK_WAIT_MS`) with `30` s periodic queue diagnostics showing active slot PIDs
+and elapsed durations, and holds a `30` min live-PID lease (#5733). Overrides:
+`ARCWARD_CHECK_SLOTS`, `ARCWARD_CHECK_CONCURRENCY`, `ARCWARD_CHECK_WAIT_MS`,
+`ARCWARD_CHECK_SLOT_DIR`, `ARCWARD_NODE_WORKERS`.
 
 Separately, `src/render-slot.ts` coordinates package work across checks sharing
 `ARCWARD_CHECK_SLOT_DIR`, even when the Node slot limit is off. Render browser tests

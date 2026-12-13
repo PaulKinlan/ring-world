@@ -131,7 +131,7 @@
 </svg>
                 </div>
                 <div class="bento-foot">
-                  <span>02 / 60 fps Budgets &middot; v128 SIMD &middot; Wave 38 Suites</span>
+                  <span>02 / 60 fps Metal 3 &middot; v128 SIMD &middot; Waves 38&ndash;41</span>
                   <span>Read &rarr;</span>
                 </div>
               </a>
@@ -160,7 +160,7 @@
 </svg>
                 </div>
                 <div class="bento-foot">
-                  <span class="num">03 / 154 Accepted Decisions &middot; Releases</span>
+                  <span class="num">03 / 155 Accepted Decisions &middot; Releases</span>
                   <span>Browse &rarr;</span>
                 </div>
               </a>
@@ -283,6 +283,51 @@
         <div class="container">
           <div class="section-head">
             <div class="section-intro">
+              <p class="eyebrow">Shipped Milestones Live on main</p>
+              <h2>Waves 38&ndash;41: Performance, Living Diversity &amp; Lean Tooling</h2>
+              <p class="lead">
+                Four completed engineering waves shipped across WebGPU rendering, deterministic CPU/WASM kernels, procedural flora/fauna, and zero-dependency build infrastructure.
+              </p>
+            </div>
+            <a class="btn btn-secondary" href="./research/">Full Benchmarks &amp; Scoreboard &rarr;</a>
+          </div>
+          <div class="grid-4">
+            <article class="panel">
+              <p class="eyebrow">Wave 38 &middot; 10/10</p>
+              <h3>WASM Lifecycle &amp; v128 SIMD</h3>
+              <p>
+                Audited 166 kernels (<span class="mono">187.40&times;</span> alpine-fjord &amp; <span class="mono">176.60&times;</span> O&rsquo;Neill down to <span class="mono">0.89&times;</span> reverts), flagged <span class="mono">3.238&times;</span> bundler duplication, reclaimed <strong>57.63 MiB</strong> RAM, and landed <span class="mono">v128</span> SIMD up to <strong>18.86&times;</strong> with 0 Relaxed SIMD.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 39 &middot; 3/3</p>
+              <h3>Nano Banana 3 PBR Pipeline</h3>
+              <p>
+                Generated 6 alien PBR terrain surfaces with active-province streaming (&gt;60% smaller payloads) and 5 fauna UV normal/metallic-roughness skins paired with Meshopt GLBs.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 40 &middot; 8/8 + #5744</p>
+              <h3>Living Ring Uniqueness</h3>
+              <p>
+                Shipped modular spline-kit creatures, 5 alien canopy archetypes + 4 frond cards across 19 surfaces, Serenity Director (&le; 2 active passes, 8 micro-ecologies in <span class="mono">0.206 ms</span>), and diegetic Horizon Pull + Field Guide.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 41 &middot; 5/5 + GPU</p>
+              <h3>Zero-Dep Build &amp; M3 Budgets</h3>
+              <p>
+                <strong>0 third-party runtime deps</strong> (<span class="mono">yaml</span>, <span class="mono">turbo</span>, <span class="mono">@cloudflare/vite-plugin</span> deleted; <span class="mono">760 KiB</span> DAG cache, <span class="mono">41 ms</span> dev boot, <span class="mono">168 KiB</span> GVS), <span class="mono">HeroLandmarks</span> <strong>0.064 ms</strong> (&minus;97.5%), <span class="mono">CavesLighting</span> <strong>0.263 ms</strong> (&minus;63.6%), &minus;79.6% cold-load URLs.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
               <p class="eyebrow">Living Engineering Record</p>
               <h2>Canonical blueprints &amp; latest milestone</h2>
               <p class="lead">
@@ -295,12 +340,12 @@
             <div class="panel">
               <div class="card-meta">
                 <span>LATEST MILESTONE</span>
-                <time class="num" datetime="2026-12-12">2026-12-12</time>
+                <time class="num" datetime="2026-12-13">2026-12-13</time>
               </div>
-              <h3>Calmer skies and automatic lighter graphics</h3>
-              <p>Default views now frame the orbital arch, shifting clouds, and coastline cleanly while keeping extra optical sky effects one click away and smoothly stepping down quality on laptops.</p>
+              <h3>Modular fauna, alien canopies, diegetic horizon cues &amp; Metal 3 pass budgets</h3>
+              <p>Every ring now evolves its own Spore-style articulated fauna, 5 procedural alien canopy archetypes with PBR frond cards, 8 ring-native micro-ecologies governed by a Serenity Director, and horizon exploration cues — alongside major 1440p WebGPU, v128 SIMD, and cold-boot speedups.</p>
               <div class="hero-actions">
-                <a class="btn btn-secondary" href="https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&amp;t=0.38" target="_blank" rel="noopener noreferrer">Stand on the lake overlook &rarr;</a>
+                <a class="btn btn-secondary" href="https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&amp;t=0.38" target="_blank" rel="noopener noreferrer">Explore the updated ring &rarr;</a>
                 <a class="btn btn-ghost" href="./changelog/">Read full changelog &rarr;</a>
               </div>
             </div>

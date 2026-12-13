@@ -12,6 +12,7 @@ import {
   createAsyncSerializer,
   createTempDirRegistry,
   ensureMigratedD1Template,
+  isAttemptTimeoutError,
   isTransientLoopbackConnectError,
   isTransientWranglerError,
   resetMigratedD1TemplateCache,
@@ -369,5 +370,44 @@ describe('D1 migration template & transient retry helper (#5184)', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it('bounds fetch attempts with Connection: close and retries TimeoutError on GET only (#5736)', async () => {
+    const timeoutErr = new Error('The operation was aborted due to timeout');
+    timeoutErr.name = 'TimeoutError';
+    expect(isAttemptTimeoutError(timeoutErr)).toBe(true);
+    expect(isAttemptTimeoutError(new Error('other'))).toBe(false);
+
+    let getAttempts = 0;
+    const okGet = await fetchWithLoopbackRetry(
+      new URL('http://127.0.0.1:59864/administrator'),
+      undefined,
+      (async (_url, init) => {
+        getAttempts += 1;
+        const headers = new Headers(init?.headers);
+        expect(headers.get('connection')).toBe('close');
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        if (getAttempts === 1) throw timeoutErr;
+        return new Response('ok', { status: 200 });
+      }) as typeof fetch,
+      { maxAttempts: 3, baseDelayMs: 10, attemptTimeoutMs: 5_000, sleep: async () => {} },
+    );
+    expect(okGet.status).toBe(200);
+    expect(getAttempts).toBe(2);
+
+    // Non-idempotent POST must not retry on TimeoutError (post-connect timeout).
+    let postAttempts = 0;
+    await expect(
+      fetchWithLoopbackRetry(
+        new URL('http://127.0.0.1:59864/_/reports'),
+        { method: 'POST', body: '[]' },
+        (async () => {
+          postAttempts += 1;
+          throw timeoutErr;
+        }) as typeof fetch,
+        { maxAttempts: 3, baseDelayMs: 10, attemptTimeoutMs: 5_000, sleep: async () => {} },
+      ),
+    ).rejects.toThrow('timeout');
+    expect(postAttempts).toBe(1);
   });
 });

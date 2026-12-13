@@ -63,6 +63,11 @@ export function isTransientLoopbackConnectError(err: unknown): boolean {
   return false;
 }
 
+/** True when `err` is an internal per-attempt timeout error (`TimeoutError`). */
+export function isAttemptTimeoutError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'TimeoutError';
+}
+
 export interface RetryOptions {
   readonly maxAttempts?: number;
   readonly baseDelayMs?: number;
