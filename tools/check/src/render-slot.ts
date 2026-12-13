@@ -13,8 +13,8 @@ export async function withRenderSlot<T>(
   options: Pick<AcquireCheckSlotOptions, 'dir' | 'shouldAbort' | 'waitTimeoutMs'>,
   run: (workers: NodeJS.ProcessEnv) => Promise<T>,
 ): Promise<T> {
-  // Don't reclaim a live owner during a long drain + full suite. Dead PID and
-  // malformed-file recovery, signal/exit cleanup and token checks are shared.
+  // Allow a long drain + full suite, but don't block the host indefinitely
+  // on a wedged owner or reused PID. Dead PIDs are reclaimed immediately.
   const acquire = (prefix: string) =>
     acquireCheckSlot({
       // A queued DAG plus a full software-rendered suite can exceed the
@@ -23,7 +23,7 @@ export async function withRenderSlot<T>(
       ...options,
       prefix,
       slots: 1,
-      maxLeaseMs: Number.MAX_SAFE_INTEGER,
+      maxLeaseMs: 60 * 60_000,
     });
   const gate = await acquire('render-gate');
   if (!gate) throw new Error('Missing render gate');

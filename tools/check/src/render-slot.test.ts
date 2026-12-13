@@ -1,8 +1,26 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { withRenderSlot } from './render-slot.ts';
+
+it('recovers a stuck gate and peer even when their PIDs still look alive', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'render-stale-'));
+  const opts = { dir, waitTimeoutMs: 0 };
+  try {
+    const stale = JSON.stringify({
+      pid: process.pid,
+      acquiredAt: Date.now() - 61 * 60_000,
+      token: 'old',
+    });
+    writeFileSync(join(dir, 'render-gate-0.lock'), stale);
+    writeFileSync(join(dir, 'render-peer-abcdef-0.lock'), stale);
+    expect(await withRenderSlot(true, opts, async () => 'ran')).toBe('ran');
+    expect(readdirSync(dir)).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it('allows parallel package work but excludes it and other renders during render (#5307)', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'render-slot-'));
