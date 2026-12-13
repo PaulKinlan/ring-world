@@ -92,7 +92,7 @@ export interface SharedTurboCacheResult {
  * to a clean absolute path without control characters or `..` traversal segments.
  */
 export function resolveSharedTurboCacheArgs(env: NodeJS.ProcessEnv): SharedTurboCacheResult {
-  const raw = env.ARCWARD_TURBO_CACHE_DIR;
+  const raw = env.ARCWARD_DAG_CACHE_DIR ?? env.ARCWARD_TURBO_CACHE_DIR;
   if (typeof raw !== 'string') return { args: [] };
   const trimmed = raw.trim();
   if (!trimmed) return { args: [] };
@@ -465,6 +465,7 @@ export function planAffectedBrowserTests(
 export interface Phase2bBrowserCommand {
   readonly label: string;
   readonly renderOnly: boolean;
+  readonly cmd?: 'node' | 'pnpm';
   readonly args: string[];
 }
 
@@ -513,6 +514,7 @@ export function buildPhase2bBrowserSchedule(opts: {
       commands.push({
         label: `browser tests (full: ${scope})`,
         renderOnly,
+        ...(opts.turboPrefix[0]?.endsWith('.ts') ? { cmd: 'node' as const } : {}),
         args: [
           ...opts.turboPrefix,
           'test:browser',

@@ -178,8 +178,9 @@ function posAtFraction(
   } else if (s < 0) {
     s = 0;
   }
+  const rawTs = from.ts0 + carry;
   return {
-    ts0: floorMod(from.ts0 + carry, tilesAround0),
+    ts0: rawTs >= 0 && rawTs < tilesAround0 ? rawTs : floorMod(rawTs, tilesAround0),
     s,
     u: from.u + du * t,
     h: from.h + dh * t,

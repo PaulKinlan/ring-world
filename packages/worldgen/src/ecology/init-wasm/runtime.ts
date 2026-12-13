@@ -132,12 +132,41 @@ interface EcologyInitWasmRuntime {
   lastRainArray: Float32Array | null;
 }
 
+const ECOLOGY_INIT_IDLE_RELEASE_MS = 250;
+
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedModule: WebAssembly.Module | null = null;
 let runtime: EcologyInitWasmRuntime | null = null;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let wasmUnavailable = false;
 let forceFallback = false;
 const rowScratch = { yB: 0, bands: 0 };
+
+function clearIdleReleaseTimer(): void {
+  if (idleReleaseTimer !== null) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+/** Releases the ecology-init WASM instance while keeping the compiled Module cached. */
+export function disposeEcologyInitWasmInstance(): void {
+  clearIdleReleaseTimer();
+  runtime = null;
+}
+
+function scheduleIdleRelease(): void {
+  clearIdleReleaseTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(() => {
+    idleReleaseTimer = null;
+    runtime = null;
+  }, ECOLOGY_INIT_IDLE_RELEASE_MS);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+  idleReleaseTimer = timer;
+}
 
 /** Returns compiled `ecology-init-kernel.wasm` bytes (`3,054 B <= 4,096 B`). */
 export function getEcologyInitWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -163,7 +192,7 @@ export function getEcologyInitWasmModule(): WebAssembly.Module | null {
 }
 
 export function isEcologyInitWasmAvailable(): boolean {
-  return getRuntime() !== null;
+  return getEcologyInitWasmModule() !== null;
 }
 
 export function setForceEcologyInitWasmFallback(disabled: boolean): void {
@@ -172,7 +201,10 @@ export function setForceEcologyInitWasmFallback(disabled: boolean): void {
 
 function getRuntime(): EcologyInitWasmRuntime | null {
   if (forceFallback || wasmUnavailable) return null;
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    scheduleIdleRelease();
+    return runtime;
+  }
   const mod = getEcologyInitWasmModule();
   if (!mod) return null;
   try {
@@ -213,6 +245,7 @@ function getRuntime(): EcologyInitWasmRuntime | null {
       lastClimate: null,
       lastRainArray: null,
     };
+    scheduleIdleRelease();
     return runtime;
   } catch {
     wasmUnavailable = true;

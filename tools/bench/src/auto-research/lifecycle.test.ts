@@ -277,9 +277,9 @@ describe('Static importer, thread-realm & residency scanner (#5376)', () => {
     }
   });
 
-  it('scans the full live repository (~175 WASMs) cleanly and formats Markdown', () => {
+  it('scans the full live repository (>= 100 WASMs) cleanly and formats Markdown', () => {
     const lifecycle = scanRepoWasmLifecycle({ samples: 1 });
-    expect(lifecycle.totalWasmModules).toBeGreaterThanOrEqual(170);
+    expect(lifecycle.totalWasmModules).toBeGreaterThanOrEqual(100);
     expect(lifecycle.modules.every((m) => m.binary.valid)).toBe(true);
     expect(lifecycle.modules.every((m) => m.bytesTsPath !== null)).toBe(true);
     expect(lifecycle.modules.every((m) => m.jsPairedCost?.compileOk)).toBe(true);

@@ -285,7 +285,11 @@ export function pruneBuildCaches(opts: CachePruneOptions = {}): CachePruneResult
   const buckets: BucketPruneSummary[] = [
     {
       name: 'turbo',
-      ...pruneDirs([join(repo, '.turbo/cache'), ...(turboExt ? [turboExt] : [])], tCap, ctx),
+      ...pruneDirs(
+        [join(repo, '.turbo/cache'), join(shared, 'dag'), ...(turboExt ? [turboExt] : [])],
+        tCap,
+        ctx,
+      ),
     },
     {
       name: 'vitest',

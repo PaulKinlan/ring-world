@@ -26,13 +26,21 @@ function decodeBase64(b64: string): Uint8Array {
   return out;
 }
 
-const DECODED_WASM_BYTES = decodeBase64(STING_KERNEL_WASM_B64);
-
+let decodedWasmBytes: Uint8Array | null = null;
 let cachedModule: WebAssembly.Module | null | undefined;
 let wasmDisabledForTest = false;
 
+function getDecodedWasmBytes(): Uint8Array {
+  if (!decodedWasmBytes) {
+    decodedWasmBytes = decodeBase64(STING_KERNEL_WASM_B64);
+  }
+  return decodedWasmBytes;
+}
+
 export function getStingWasmByteLength(): number {
-  return DECODED_WASM_BYTES.byteLength;
+  let end = STING_KERNEL_WASM_B64.length;
+  while (end > 0 && STING_KERNEL_WASM_B64.charCodeAt(end - 1) === 61) end--;
+  return (end * 3) >> 2;
 }
 
 export function setStingWasmDisabledForTest(disabled: boolean): void {
@@ -52,7 +60,7 @@ function getStingKernelModule(): WebAssembly.Module | null {
       return null;
     }
     // Single synchronous compile for <= 4,096 B audio kernel (AudioWorklet + worker safe).
-    cachedModule = new WebAssembly.Module(DECODED_WASM_BYTES as Uint8Array<ArrayBuffer>);
+    cachedModule = new WebAssembly.Module(getDecodedWasmBytes() as Uint8Array<ArrayBuffer>);
     return cachedModule;
   } catch {
     cachedModule = null;
