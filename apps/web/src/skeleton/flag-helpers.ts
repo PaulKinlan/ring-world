@@ -217,17 +217,18 @@ export function applyFlagsStaggered(
   let immediate = allImmediate;
   if (allImmediate.length > LARGE_IMMEDIATE_BATCH_THRESHOLD) {
     const coreImmediate: FeatureFlag[] = [];
+    const nonCoreImmediate: FeatureFlag[] = [];
     const overflowImmediate: FeatureFlag[] = [];
-    let nonCoreSync = 0;
     for (const f of allImmediate) {
-      if (CORE_IMMEDIATE_FLAGS.has(f.name) || nonCoreSync < MAX_NON_CORE_IMMEDIATE) {
+      if (CORE_IMMEDIATE_FLAGS.has(f.name)) {
         coreImmediate.push(f);
-        if (!CORE_IMMEDIATE_FLAGS.has(f.name)) nonCoreSync++;
+      } else if (nonCoreImmediate.length < MAX_NON_CORE_IMMEDIATE) {
+        nonCoreImmediate.push(f);
       } else {
         overflowImmediate.push(f);
       }
     }
-    immediate = coreImmediate;
+    immediate = [...coreImmediate, ...nonCoreImmediate];
     deferred.unshift(...overflowImmediate);
   }
 
