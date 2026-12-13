@@ -19,6 +19,20 @@ import {
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import {
+  buildMicroEcologyF16Aliases,
+  DEFAULT_BIOLUM_RGB,
+  DEFAULT_NICHE_PALETTE,
+  microEcologyDeviceHasF16,
+  RING_NICHE_UNIFORM_FLOATS,
+  writeRingNicheUniforms,
+} from '../micro-ecology/pass-helpers.ts';
+import {
+  createSerenityPassState,
+  deriveRingMicroEcologyProfile,
+  type RingMicroEcologyProfile,
+  updateSerenityPassState,
+} from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
@@ -46,52 +60,23 @@ export const flag = REEF_SHOALS_FLAG;
 
 export { REEF_SHOALS_HDR_CAP, REEF_SHOALS_PASS_ORDER };
 
-const RS_F32_ALIASES = [
-  'alias rsf16 = f32;',
-  'alias rsvec2 = vec2<f32>;',
-  'alias rsvec3 = vec3<f32>;',
-  'alias rsvec4 = vec4<f32>;',
-].join('\n');
+export const deviceHasShaderF16 = microEcologyDeviceHasF16;
 
-const RS_F16_ALIASES = [
-  'enable f16;',
-  'alias rsf16 = f16;',
-  'alias rsvec2 = vec2<f16>;',
-  'alias rsvec3 = vec3<f16>;',
-  'alias rsvec4 = vec4<f16>;',
-].join('\n');
-
-/**
- * Composes WGSL for `ReefShoalsPass`, enabling `shader-f16` packed varyings when supported by
- * the adapter (`f32` fallback for SwiftShader / non-f16).
- */
+/** Composes WGSL for `ReefShoalsPass`, enabling `shader-f16` when supported (`f32` fallback). */
 export function buildReefShoalsShaderWgsl(useF16 = false): string {
   return composeWgsl(
-    useF16 ? RS_F16_ALIASES : RS_F32_ALIASES,
+    buildMicroEcologyF16Aliases('rs', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     reefShoalsBodyWgsl,
   );
 }
 
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+/** Full composed WGSL shader source (`f32` fallback and `shader-f16` variant). */
 export const REEF_SHOALS_SHADER_WGSL = buildReefShoalsShaderWgsl(false);
-
-/** Prebuilt `shader-f16` composed WGSL shader source (zero string allocation on init). */
 export const REEF_SHOALS_SHADER_F16_WGSL = buildReefShoalsShaderWgsl(true);
 
-/** Returns true when a WebGPU device exposes `shader-f16`. */
-export function deviceHasShaderF16(
-  device: Pick<GPUDevice, 'features'> | null | undefined,
-): boolean {
-  try {
-    return typeof device?.features?.has === 'function' && device.features.has('shader-f16');
-  } catch {
-    return false;
-  }
-}
-
-const RS_PARAMS_FLOATS = 8;
+const RS_PARAMS_FLOATS = 8 + RING_NICHE_UNIFORM_FLOATS;
 const RS_PARAMS_BYTES = RS_PARAMS_FLOATS * 4;
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
@@ -140,6 +125,10 @@ export class ReefShoalsPass implements RenderPass {
   #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #profile: RingMicroEcologyProfile | null = null;
+  readonly #serenity = createSerenityPassState(REEF_SHOALS_MAX_INSTANCES);
+  readonly #uploadedParams = new Float32Array(RS_PARAMS_FLOATS);
+  #uploadedParamsValid = false;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #instanceBuffer: GPUBuffer | null = null;
@@ -187,37 +176,30 @@ export class ReefShoalsPass implements RenderPass {
   get enabled(): boolean {
     return this.#enabled;
   }
-
   get reducedMotion(): boolean {
     return this.#reducedMotion;
   }
-
   get usingF16(): boolean {
     return this.#usingF16;
   }
-
-  /** Enables or disables shallow-lagoon fish shoals & mantas (`0`-draw fast-skip when disabled). */
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
   }
-
-  /** Freezes swimming patrols & wing undulation cleanly (`prefers-reduced-motion`). */
   setReducedMotion(reduced: boolean): void {
     this.#reducedMotion = Boolean(reduced);
   }
-
-  /** Overrides signed raw bathymetry sampling (pluggable worldgen or deterministic tests). */
   setHeightSampler(sampler: ReefHeightSampler | null): void {
     this.#heightSampler = sampler ?? defaultReefHeightSampler;
   }
-
-  /** Optional deterministic lighting override for tests and workbenches (`null` clears). */
   setDebugOverride(override: ReefShoalsDebugOverride | null): void {
     this.#debugOverride = override;
   }
-
+  setSerenityGain(gain: number, densityScale: number): void {
+    updateSerenityPassState(this.#serenity, gain, densityScale, REEF_SHOALS_MAX_INSTANCES);
+  }
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -225,6 +207,8 @@ export class ReefShoalsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#destroyed = false;
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
+    this.#uploadedParamsValid = false;
 
     let instanceBuffer: GPUBuffer | null = null;
     let paramsBuffer: GPUBuffer | null = null;
@@ -359,7 +343,7 @@ export class ReefShoalsPass implements RenderPass {
     this.stats.lastUsedF16 = false;
     this.stats.lastUploadedBytes = 0;
 
-    if (!this.#enabled) {
+    if (!this.#enabled || !this.#serenity.active) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
@@ -417,7 +401,10 @@ export class ReefShoalsPass implements RenderPass {
       : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
         (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
 
-    const visible = packReefShoalsInto(ring, camAbsS, camU, this.#heightSampler, this.#scratch);
+    const visible = Math.min(
+      this.#serenity.effectiveMax,
+      packReefShoalsInto(ring, camAbsS, camU, this.#heightSampler, this.#scratch),
+    );
     this.stats.lastCacheHit = this.#scratch.lastCacheHit;
     if (visible <= 0) {
       this.stats.lastSkippedReason = 'no-shallows';
@@ -447,38 +434,36 @@ export class ReefShoalsPass implements RenderPass {
     const sunG = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.96) : 0.96;
     const sunB = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
 
-    const p0 = Math.fround(
-      this.#reducedMotion ? REEF_SHOALS_FROZEN_TIME_S : floorMod(safeTimeS, 4096),
+    const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
+    const p = this.#paramsData;
+    p[0] = Math.fround(this.#reducedMotion ? REEF_SHOALS_FROZEN_TIME_S : floorMod(safeTimeS, 4096));
+    p[1] = this.#reducedMotion ? 0 : 1;
+    p[2] = Math.fround(daylight);
+    p[3] = Math.fround(REEF_SHOALS_HDR_CAP);
+    p[4] = Math.fround(Math.min(1.2, Math.max(0.35, sunR)));
+    p[5] = Math.fround(Math.min(1.2, Math.max(0.35, sunG)));
+    p[6] = Math.fround(Math.min(1.2, Math.max(0.35, sunB)));
+    p[7] = 0;
+    writeRingNicheUniforms(
+      p,
+      8,
+      prof.palettes.aquaticShoal ?? DEFAULT_NICHE_PALETTE,
+      prof.biolumRgb ?? DEFAULT_BIOLUM_RGB,
+      prof.wingAspectMul,
+      prof.tailForkFactor,
+      this.#serenity.alpha,
+      prof.biolumGain,
     );
-    const p1 = this.#reducedMotion ? 0 : 1;
-    const p2 = Math.fround(daylight);
-    const p3 = Math.fround(REEF_SHOALS_HDR_CAP);
-    const p4 = Math.fround(Math.min(1.2, Math.max(0.35, sunR)));
-    const p5 = Math.fround(Math.min(1.2, Math.max(0.35, sunG)));
-    const p6 = Math.fround(Math.min(1.2, Math.max(0.35, sunB)));
-    const p7 = 0;
 
     let uploadedBytes = 0;
-
-    if (
-      this.#paramsData[0] !== p0 ||
-      this.#paramsData[1] !== p1 ||
-      this.#paramsData[2] !== p2 ||
-      this.#paramsData[3] !== p3 ||
-      this.#paramsData[4] !== p4 ||
-      this.#paramsData[5] !== p5 ||
-      this.#paramsData[6] !== p6 ||
-      this.#paramsData[7] !== p7
-    ) {
-      this.#paramsData[0] = p0;
-      this.#paramsData[1] = p1;
-      this.#paramsData[2] = p2;
-      this.#paramsData[3] = p3;
-      this.#paramsData[4] = p4;
-      this.#paramsData[5] = p5;
-      this.#paramsData[6] = p6;
-      this.#paramsData[7] = p7;
-      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    let paramsDirty = !this.#uploadedParamsValid;
+    for (let i = 0; !paramsDirty && i < RS_PARAMS_FLOATS; i++) {
+      if (p[i] !== this.#uploadedParams[i]) paramsDirty = true;
+    }
+    if (paramsDirty) {
+      this.#uploadedParams.set(p);
+      this.#uploadedParamsValid = true;
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p);
       uploadedBytes += RS_PARAMS_BYTES;
     }
 
@@ -566,6 +551,8 @@ export class ReefShoalsPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#profile = null;
+    this.#uploadedParamsValid = false;
     this.#uploadedCount = -1;
     this.#paramsData.fill(Number.NaN);
 

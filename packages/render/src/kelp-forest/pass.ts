@@ -15,6 +15,16 @@ import {
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import {
+  buildMicroEcologyF16Aliases,
+  microEcologyDeviceHasF16,
+} from '../micro-ecology/pass-helpers.ts';
+import {
+  createSerenityPassState,
+  deriveRingMicroEcologyProfile,
+  type RingMicroEcologyProfile,
+  updateSerenityPassState,
+} from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
@@ -40,6 +50,7 @@ import {
   type PackKelpForestResult,
   packKelpForestInto,
   wrapKelpAbsS,
+  writeKelpForestUniforms,
 } from './placement.ts';
 
 /** Feature flag gating shallow-coast swaying giant kelp forests (`?flags=kelp-forest`). */
@@ -54,19 +65,12 @@ const GPU_USAGE_STORAGE = 0x80;
 
 const KF_TIME_WRAP_S = 8192;
 
-const KF_F32_ALIASES = 'alias kff16 = f32;\nalias kfvec3 = vec3<f32>;\nalias kfvec4 = vec4<f32>;';
-const KF_F16_ALIASES =
-  'enable f16;\nalias kff16 = f16;\nalias kfvec3 = vec3<f16>;\nalias kfvec4 = vec4<f16>;';
-
-export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
-  const features = device?.features;
-  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
-}
+export const deviceHasShaderF16 = microEcologyDeviceHasF16;
 
 /** Composes WGSL for `KelpForestPass` (`shader-f16` packed varyings or `f32` fallback). */
 export function buildKelpForestShaderWgsl(useF16 = false): string {
   return composeWgsl(
-    useF16 ? KF_F16_ALIASES : KF_F32_ALIASES,
+    buildMicroEcologyF16Aliases('kf', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     kelpForestBodyWgsl,
@@ -122,6 +126,8 @@ export class KelpForestPass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #ring: RingSpec | null = null;
+  #profile: RingMicroEcologyProfile | null = null;
+  readonly #serenity = createSerenityPassState(KELP_FOREST_MAX_CLUSTERS);
 
   #active: boolean;
   #reducedMotion: boolean;
@@ -181,25 +187,23 @@ export class KelpForestPass implements RenderPass {
   get stats(): Readonly<KelpForestPassStats> {
     return this.#stats;
   }
-
   get usingF16(): boolean {
     return this.#usedF16;
   }
-
   get active(): boolean {
     return this.#active;
   }
-
   setActive(active: boolean): void {
     this.#active = !!active;
   }
-
   get reducedMotion(): boolean {
     return this.#reducedMotion;
   }
-
   setReducedMotion(reduced: boolean): void {
     this.#reducedMotion = !!reduced;
+  }
+  setSerenityGain(gain: number, densityScale: number): void {
+    updateSerenityPassState(this.#serenity, gain, densityScale, KELP_FOREST_MAX_CLUSTERS);
   }
 
   setHeightSampler(sampler: KelpHeightSampler): void {
@@ -230,6 +234,7 @@ export class KelpForestPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     const token = ++this.#initToken;
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#cache.invalidate();
     this.#destroyResources();
     this.#device = null;
@@ -366,6 +371,7 @@ export class KelpForestPass implements RenderPass {
   setRing(ring: RingSpec): void {
     if (this.#ring !== ring) {
       this.#ring = ring;
+      this.#profile = deriveRingMicroEcologyProfile(ring);
       this.#cache.invalidate();
     }
   }
@@ -418,20 +424,23 @@ export class KelpForestPass implements RenderPass {
     }
 
     const ring = ctx.ring ?? this.#ring;
-    const skip = kelpForestSkipReason(ring, ctx.view.h, this.#active);
+    const skip = kelpForestSkipReason(ring, ctx.view.h, this.#active && this.#serenity.active);
     if (skip !== 'ok' || !ring) {
       this.#recordSkip(skip);
       return;
     }
 
-    const visible = packKelpForestInto(
-      ring,
-      ctx.view,
-      this.#heightSampler,
-      this.#cache,
-      this.#storage,
-      this.#packResult,
-      this.#packOptions,
+    const visible = Math.min(
+      this.#serenity.effectiveMax,
+      packKelpForestInto(
+        ring,
+        ctx.view,
+        this.#heightSampler,
+        this.#cache,
+        this.#storage,
+        this.#packResult,
+        this.#packOptions,
+      ),
     );
     if (visible <= 0) {
       this.#recordSkip('no-kelp');
@@ -475,11 +484,6 @@ export class KelpForestPass implements RenderPass {
             : 0.85;
     }
 
-    const starRgb = ring.star?.colorRGB;
-    const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.6, 1.4) : 1;
-    const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.6, 1.4) : 1;
-    const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.6, 1.4) : 1;
-
     const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     let animTimeS = 0;
     if (!this.#reducedMotion && rawTimeS !== 0) {
@@ -487,37 +491,22 @@ export class KelpForestPass implements RenderPass {
       animTimeS = wrapped === 0 ? KF_TIME_WRAP_S : wrapped;
     }
 
+    const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
     const u = this.#uniforms;
-    // params: animTimeS, sunIntensity, ambientIntensity, reserved
-    u[0] = animTimeS;
-    u[1] = clamp(sunVis, 0, 1);
-    u[2] = clamp(0.2 + 0.8 * skyLight, 0.16, 1);
-    u[3] = 0;
-    // deepColor: deep olive kelp frond base
-    u[4] = 0.16 * starR;
-    u[5] = 0.34 * starG;
-    u[6] = 0.12 * starB;
-    u[7] = 0;
-    // amberColor: warm sunlit amber-olive upper kelp & canopy highlight
-    u[8] = 0.68 * starR;
-    u[9] = 0.64 * starG;
-    u[10] = 0.16 * starB;
-    u[11] = 0;
-    // waterTint: translucent coastal teal water scatter
-    u[12] = 0.08;
-    u[13] = 0.32;
-    u[14] = 0.34;
-    u[15] = 0;
+    writeKelpForestUniforms(
+      u,
+      animTimeS,
+      sunVis,
+      skyLight,
+      ring.star?.colorRGB,
+      prof,
+      this.#serenity.alpha,
+    );
 
     let uploadedBytes = 0;
     let uniformsDirty = !this.#uploadedUniformsValid;
-    if (!uniformsDirty) {
-      for (let i = 0; i < KELP_FOREST_UNIFORM_FLOATS; i++) {
-        if (u[i] !== this.#uploadedUniforms[i]) {
-          uniformsDirty = true;
-          break;
-        }
-      }
+    for (let i = 0; !uniformsDirty && i < KELP_FOREST_UNIFORM_FLOATS; i++) {
+      if (u[i] !== this.#uploadedUniforms[i]) uniformsDirty = true;
     }
     if (uniformsDirty) {
       device.queue.writeBuffer(uniformBuf, 0, u);
@@ -528,13 +517,8 @@ export class KelpForestPass implements RenderPass {
 
     const floatCount = visible * KELP_FOREST_INSTANCE_FLOATS;
     let storageDirty = this.#uploadedStorageCount !== visible;
-    if (!storageDirty) {
-      for (let i = 0; i < floatCount; i++) {
-        if (this.#storage[i] !== this.#uploadedStorage[i]) {
-          storageDirty = true;
-          break;
-        }
-      }
+    for (let i = 0; !storageDirty && i < floatCount; i++) {
+      if (this.#storage[i] !== this.#uploadedStorage[i]) storageDirty = true;
     }
     if (storageDirty) {
       const storageBytes = visible * KELP_FOREST_INSTANCE_BYTES;
@@ -619,6 +603,7 @@ export class KelpForestPass implements RenderPass {
     this.#destroyResources();
     this.#device = null;
     this.#ring = null;
+    this.#profile = null;
     this.#usedF16 = false;
     this.lastUsedF16 = false;
     this.#uploadedUniformsValid = false;
