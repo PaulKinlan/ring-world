@@ -14,6 +14,7 @@ import {
 } from '@arcward/ui';
 import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { installSpaPopstateSync, navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 
 export const MAX_WORLD_LAB_URL_CHARS = 2048;
 
@@ -206,15 +207,10 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
       } catch {
         // Isolate caller-supplied navigate hook throws.
       }
-    } else if (typeof window !== 'undefined') {
-      try {
-        window.location.assign(url);
-      } catch {
-        // Ignore synthetic location navigation throws.
-      }
-    }
+    } else navigateRingUrl(url, { app, win: typeof window !== 'undefined' ? window : null });
   };
 
+  let offPopstate: (() => void) | undefined;
   const onOpenWorldLab = (ev: Event) => {
     if (disposed) return;
     ev.preventDefault();
@@ -225,6 +221,7 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
   void app.started.then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
+      offPopstate = installSpaPopstateSync(app, typeof window !== 'undefined' ? window : null);
       try {
         document.addEventListener(WORLD_LAB_READY_EVENT, onReady);
         document.addEventListener(WORLD_LAB_APPLY_EVENT, onApply);
@@ -249,6 +246,8 @@ export function attachWorldLab(app: App, opts: AttachWorldLabOptions = {}): () =
   return () => {
     if (disposed) return;
     disposed = true;
+    offPopstate?.();
+    offPopstate = undefined;
     const stopRing = offRing;
     offRing = undefined;
     try {

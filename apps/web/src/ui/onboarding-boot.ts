@@ -39,6 +39,11 @@ import {
   setPerfProfilerSource,
 } from '../perf-profiler/toggle.ts';
 import { createShareActionsUiApi } from '../share/api.ts';
+import {
+  canSpaNavigateRing,
+  installSpaPopstateSync,
+  navigateRingUrl,
+} from '../skeleton/spa-ring-nav.ts';
 import { addressFromView, placeFromAddress } from '../world.ts';
 
 function labelPreset(id: string): string {
@@ -88,6 +93,9 @@ export function mountOnboardingUi(
   };
 
   try {
+    cleanups.push(
+      installSpaPopstateSync(app, typeof window !== 'undefined' ? window : { location }),
+    );
     const explore = createExploreBinding(app, spec);
     cleanups.push(() => explore.dispose());
 
@@ -254,12 +262,17 @@ export function mountOnboardingUi(
       navigate(path) {
         const target = buildNavigationUrl(path, location.search, location.origin);
         const dest = new URL(target, location.origin);
-        try {
-          sessionStorage.setItem(FRESH_NAV_KEY, dest.pathname);
-        } catch {
-          // Ignore blocked storage.
+        if (!canSpaNavigateRing(target, location)) {
+          try {
+            sessionStorage.setItem(FRESH_NAV_KEY, dest.pathname);
+          } catch {
+            // Ignore blocked storage.
+          }
         }
-        location.assign(target);
+        navigateRingUrl(target, {
+          app,
+          win: typeof window !== 'undefined' ? window : { location },
+        });
       },
       setTelemetryConsent(on) {
         setTelemetry(on);
@@ -289,7 +302,10 @@ export function mountOnboardingUi(
         const nextPath = `${url.pathname}${url.search}${url.hash}`;
         const curPath = `${location.pathname}${location.search}${location.hash}`;
         if (nextPath !== curPath) {
-          location.assign(nextPath);
+          navigateRingUrl(nextPath, {
+            app,
+            win: typeof window !== 'undefined' ? window : { location },
+          });
         } else {
           location.reload();
         }
