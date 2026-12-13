@@ -149,6 +149,7 @@ function createHarness(initialPath = '/r/amber-hollow?t=0.42') {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   stopObs();
 });
 

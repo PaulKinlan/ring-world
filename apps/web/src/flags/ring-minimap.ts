@@ -23,13 +23,25 @@ const flag: FeatureFlag = {
       Array.isArray(app.address?.flags) && app.address.flags.includes(RING_MINIMAP_FLAG);
 
     if (explicit) {
+      // Tools can forward toggles before the eager import installs its listener.
+      let startOpen = false;
+      const doc = globalThis.document;
+      const onOpen = (event: Event) => {
+        event.preventDefault();
+        startOpen = !startOpen;
+      };
+      doc?.addEventListener?.('arcward:open-ring-minimap', onOpen);
+      const detach = () => doc?.removeEventListener?.('arcward:open-ring-minimap', onOpen);
+      dispose = detach;
       void import('../ring-minimap/boot.ts')
         .then(({ attachRingMinimap }) => {
           if (stopped) return;
-          const ctrl = attachRingMinimap(app, { mountTrigger: true });
+          detach();
+          const ctrl = attachRingMinimap(app, { mountTrigger: true, startOpen });
           dispose = () => ctrl.stop();
         })
         .catch((err: unknown) => {
+          detach();
           reportLazyImportError(err, 'ring-minimap-flag');
         });
     } else {
