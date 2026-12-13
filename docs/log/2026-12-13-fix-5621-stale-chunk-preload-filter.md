@@ -31,5 +31,5 @@ Because `isStaleChunkError(err, opts)` in `apps/web/src/skeleton/stale-chunk.ts`
 ## Verification
 
 - Targeted Node unit tests (`stale-chunk.test.ts`, `chunk-reload.test.ts`, `wire.test.ts`): `3/3` files, `28/28` tests PASS.
-- Off-GPU strict check (`TURBO_FORCE=true pnpm check --strict --browser=none`): pending run below.
-- Full browser/WebGPU strict check (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`): waiting on `[chromium-slot]`.
+- Off-GPU uncached strict check (`TURBO_FORCE=true pnpm check --strict --browser=none`) on `ba814214a` (merged `origin/main` `05526d6e8`): `pnpm check passed on ba814214a in 28 s` (`0` cached, `4/4` tasks, `21/21` repo checks in `2.9 s`, `@arcward/web` lint `1,506` files, `typecheck`, `vite build` `2,983` modules, `bundle-budget` ratchet PASS, `403/403` Node test files / `2,346/2,346` tests PASS in `19.87 s`).
+- Full browser/WebGPU uncached strict check (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`): run on the final merged head commit (`origin/main` `49f0dff4a`) and exact receipt posted on PR `#5625`.
