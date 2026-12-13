@@ -2,6 +2,7 @@
 // Transferable & SharedArrayBuffer seqlock avatar codec, direct `net -> render` avatar feed
 // (zero main-thread CustomEvent / setInterval relay), and worker-backed shared-world / shared-edits sync.
 import type { RenderPass, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
@@ -25,6 +26,7 @@ import {
 import { createSharedEditsClient } from '../shared-edits/client.ts';
 import { createSharedWorldSyncClient } from '../shared-world/client.ts';
 import { attachLivePresence, EXPLORER_AVATARS_EVENT } from './boot.ts';
+import { createLivePresenceClient } from './client.ts';
 import { createPortNetWorkerHost } from './net-worker-host.ts';
 import { startNetWorker } from './net-worker-runtime.ts';
 import { encodePosePacket, type WebSocketLike } from './wire.ts';
@@ -75,6 +77,18 @@ class WorkerMockSocket implements WebSocketLike {
 
   receiveBinary(bytes: Uint8Array): void {
     for (const fn of this.#listeners.get('message') ?? []) fn({ data: bytes });
+  }
+
+  fail(code = 1006, withError = true): void {
+    if (withError) {
+      for (const fn of [...(this.#listeners.get('error') ?? [])]) {
+        fn(new Error(`WS ${code} token=leak`));
+      }
+    }
+    this.readyState = 3;
+    for (const fn of [...(this.#listeners.get('close') ?? [])]) {
+      fn({ code, wasClean: code === 1000, reason: '' });
+    }
   }
 }
 
@@ -612,6 +626,76 @@ describe('dedicated multiplayer net Web Worker runtime (live-presence + direct a
       expect(host.closed).toBe(true);
       disposeRuntime();
       workerCh.port2.close();
+    }
+  });
+
+  it('forwards scrubbed lp:wsError payloads from net worker to main-thread obs telemetry (#5507)', async () => {
+    const spec = makeSpec('amber-hollow');
+    const key = ringKey(spec);
+    const sockets: WorkerMockSocket[] = [];
+    const eventSpy = vi.spyOn(obs, 'event').mockImplementation(() => {});
+    const countSpy = vi.spyOn(obs, 'count').mockImplementation(() => {});
+
+    const workerCh = new MessageChannel();
+    const disposeRuntime = startNetWorker(workerCh.port2, {
+      createSocket: (url) => {
+        const s = new WorkerMockSocket(url);
+        sockets.push(s);
+        return s;
+      },
+      nowMs: () => 50_000,
+    });
+    const host = createPortNetWorkerHost(workerCh.port1);
+    const forwardedTypes: string[] = [];
+    const unsubRaw = host.subscribe((m) => {
+      if (m.type === 'lp:wsError') forwardedTypes.push(`${m.channel}:${m.code}:${m.retries}`);
+    });
+
+    const client = createLivePresenceClient({
+      ringKey: key,
+      circumferenceM: spec.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app?token=worker-secret',
+      netHost: host,
+    });
+
+    try {
+      client.tick({
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        yaw: 0,
+        pitch: 0,
+      });
+      await vi.waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(2), WORKER_WAIT_OPTS);
+
+      const presenceSock = sockets.find((s) => s.url.includes('/presence/'));
+      const shardSock = sockets.find((s) => s.url.includes('/shard/'));
+      expect(presenceSock).toBeDefined();
+      expect(shardSock).toBeDefined();
+
+      // Normal 1000 close emits zero lp:wsError messages.
+      presenceSock?.fail(1000, false);
+      // Abnormal 1006 handshake failure on shard socket forwards exactly one scrubbed lp:wsError -> obs.
+      shardSock?.fail(1006, true);
+
+      await vi.waitFor(
+        () => expect(eventSpy.mock.calls.some(([name]) => name === 'net.ws_error')).toBe(true),
+        WORKER_WAIT_OPTS,
+      );
+      expect(forwardedTypes).toEqual(['shard:0:0']);
+      const wsEvents = eventSpy.mock.calls.filter(([name]) => name === 'net.ws_error');
+      expect(wsEvents).toEqual([
+        ['net.ws_error', { channel: 'shard', code: 0, wasClean: false, retries: 0 }],
+      ]);
+      expect(countSpy.mock.calls.filter(([name]) => name === 'net.ws_error')).toEqual([
+        ['net.ws_error', 1],
+      ]);
+    } finally {
+      unsubRaw();
+      client.stop();
+      host.release();
+      disposeRuntime();
+      workerCh.port2.close();
+      vi.restoreAllMocks();
     }
   });
 });
