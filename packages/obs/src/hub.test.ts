@@ -483,4 +483,142 @@ describe('hub context', () => {
     ch.port1.close();
     ch.port2.close();
   });
+
+  it('attaches error breadcrumbs strictly to error records in arrival order, honors replay/4096 B cap, and clears on stop() (#5508)', async () => {
+    initObs({ thread: 'main', dev: false });
+    const prodCh = new MessageChannel();
+    const seenProd: ObsRecord[] = [];
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [prodCh.port1],
+      flushMs: 60000,
+      dev: false,
+      allowCrashReplayUpload: false,
+      telemetry: true,
+      observePage: false,
+      network: {
+        fetch: async () => new Response(null, { status: 204 }),
+        beacon: () => true,
+      },
+    });
+    hub.addSink({
+      name: 'prod-cap',
+      write(rs) {
+        seenProd.push(...rs);
+      },
+    });
+
+    // Healthy records emit zero breadcrumbs; obs.start/loaf are ignored; same-batch order holds.
+    prodCh.port2.postMessage({
+      v: 1,
+      type: 'obs',
+      records: [
+        { k: 'event', n: 'loaf', th: 'main', t: nowEpoch(), d: { dur: 62 } },
+        { k: 'span', n: 'frame', th: 'main', t0: 1, d: 4 },
+        { k: 'hist', n: 'dt', th: 'main', t: 2, count: 1, p50: 4, p95: 4, p99: 4, max: 4 },
+        { k: 'count', n: 'draws', th: 'render', t: 3, v: 12 },
+        { k: 'event', n: 'nav.goto', th: 'main', t: 4, d: { to: '/r/amber?token=secret' } },
+        {
+          k: 'error',
+          th: 'sim',
+          t: 5,
+          msg: 'prod-err',
+          d: { kind: 'sim.step', replay: 'STRIP_ME' },
+        },
+        { k: 'event', n: 'after.err', th: 'main', t: 6 },
+      ],
+    } satisfies ObsPortMessage);
+
+    await vi.waitFor(() => {
+      expect(seenProd.some((r) => r.k === 'error' && r.msg === 'prod-err')).toBe(true);
+    });
+
+    for (const r of seenProd) {
+      if (r.k !== 'error' && 'd' in r && r.d && typeof r.d === 'object') {
+        expect(Object.hasOwn(r.d, 'breadcrumbs')).toBe(false);
+      }
+    }
+    const prodErr = seenProd.find((r): r is Extract<ObsRecord, { k: 'error' }> => r.k === 'error');
+    expect(prodErr?.d?.replay).toBeUndefined();
+    expect(prodErr?.d?.kind).toBe('sim.step');
+    expect(((prodErr?.d?.breadcrumbs ?? []) as Array<{ n: string }>).map((b) => b.n)).toEqual([
+      'nav.goto',
+    ]);
+
+    prodCh.port2.close();
+    hub.stop();
+    hub = undefined;
+    stopObs();
+
+    // New hub starts with an empty breadcrumb ring (no bleed across stop()), keeps 3000 B replay
+    // + trimmed breadcrumbs <= 4096 B, and preserves 3584 B replay + metadata when zero room remains.
+    initObs({ thread: 'main', dev: true });
+    const devCh = new MessageChannel();
+    const seenDev: Array<Extract<ObsRecord, { k: 'error' }>> = [];
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [devCh.port1],
+      flushMs: 60000,
+      dev: false,
+      allowCrashReplayUpload: true,
+      telemetry: true,
+      observePage: false,
+      network: {
+        fetch: async () => new Response(null, { status: 204 }),
+        beacon: () => true,
+      },
+    });
+    hub.addSink({
+      name: 'dev-cap',
+      write(rs) {
+        for (const r of rs) if (r.k === 'error') seenDev.push(r);
+      },
+    });
+
+    const firstErrMsg: ObsPortMessage = {
+      v: 1,
+      type: 'obs',
+      records: [{ k: 'error', th: 'sim', t: 10, msg: 'fresh-hub-err' }],
+    };
+    devCh.port2.postMessage(firstErrMsg);
+    await vi.waitFor(() => expect(seenDev).toHaveLength(1));
+    expect(seenDev[0]?.d).toBeUndefined();
+
+    const batch25: ObsRecord[] = [];
+    for (let i = 0; i < 25; i++) {
+      batch25.push({ k: 'event', n: `b.${i}`, th: 'main', t: 20 + i, d: { txt: 'z'.repeat(60) } });
+    }
+    const replay3000 = 'Q'.repeat(3000);
+    hub.setCrashReplayProvider(() => replay3000);
+    batch25.push({ k: 'error', th: 'sim', t: 100, msg: 'with-3000b-replay', d: { kind: 'gpu' } });
+    devCh.port2.postMessage({ v: 1, type: 'obs', records: batch25 });
+    await vi.waitFor(() => expect(seenDev).toHaveLength(2));
+
+    const err3000 = seenDev[1];
+    expect(err3000?.d?.replay).toBe(replay3000);
+    const trimmedCrumbs = (err3000?.d?.breadcrumbs ?? []) as Array<{ n: string }>;
+    expect(trimmedCrumbs.length).toBeGreaterThan(0);
+    expect(trimmedCrumbs.length).toBeLessThan(25);
+    expect(trimmedCrumbs[trimmedCrumbs.length - 1]?.n).toBe('b.24');
+    expect(Buffer.byteLength(JSON.stringify(err3000?.d), 'utf8')).toBeLessThanOrEqual(4096);
+
+    const replay3584 = 'R'.repeat(3584);
+    hub.setCrashReplayProvider(() => replay3584);
+    devCh.port2.postMessage({
+      v: 1,
+      type: 'obs',
+      records: [
+        { k: 'error', th: 'sim', t: 101, msg: 'with-3584b-replay', d: { note: 'x'.repeat(450) } },
+      ],
+    });
+    await vi.waitFor(() => expect(seenDev).toHaveLength(3));
+
+    const err3584 = seenDev[2];
+    expect(err3584?.d?.replay).toBe(replay3584);
+    expect(err3584?.d?.breadcrumbs).toBeUndefined();
+
+    devCh.port2.close();
+  });
 });
