@@ -1,4 +1,4 @@
-import type { SidekickBehaviour, SidekickEvent, SidekickState, SidekickTask } from './contract.ts';
+import type { SidekickBehaviour, SidekickEvent, SidekickState, SidekickTask } from '@arcward/core';
 
 /** One authenticated owner/sidekick pair. Integration supplies the confirmed history and preference. */
 export interface SidekickPanelInput {
