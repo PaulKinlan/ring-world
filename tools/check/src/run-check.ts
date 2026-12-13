@@ -27,6 +27,7 @@ import {
   resolveCheckConcurrency,
   resolveCheckSlots,
 } from './check-slots.ts';
+import { withGvsStoreAccess } from './gvs-install.ts';
 import { stripNonImportCode } from './imports.ts';
 import { runPostBuildBundleBudget } from './ratchets/bundle-budget.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
@@ -522,75 +523,84 @@ async function main() {
   const outputs: string[] = [];
   try {
     const coreScope = !base || rootChanged ? [] : ['--affected'];
+    await withGvsStoreAccess(
+      'read',
+      {
+        ...admission,
+        onWait: () => console.log('  [gvs-lock] waiting for active worktree pnpm install...'),
+      },
+      async (gvsEnv) => {
+        const phaseEnv = { ...env, ...gvsEnv };
+        let slotReady = false;
+        // Wait outside the Phase 2a pool so a long render cannot exhaust its leases.
+        await withRenderSlot(false, admission, async () => {
+          try {
+            checkLease = await acquireCheckSlot({ slots: checkSlots, ...admission });
+            slotReady = !cancelled;
+            if (slotReady) {
+              // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
+              // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
+              void session.warm();
 
-    let slotReady = false;
-    // Wait outside the Phase 2a pool so a long render cannot exhaust its leases.
-    await withRenderSlot(false, admission, async () => {
-      try {
-        checkLease = await acquireCheckSlot({ slots: checkSlots, ...admission });
-        slotReady = !cancelled;
-        if (slotReady) {
-          // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
-          // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
-          void session.warm();
+              // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
+              // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
+              const mainLabel =
+                !base || rootChanged || all
+                  ? 'typecheck, lint, Node tests, and build (all packages)'
+                  : 'typecheck, lint, Node tests, and build (affected)';
+              const mainRes = await runStreaming(
+                mainLabel,
+                'node',
+                [
+                  ...dagPrefix,
+                  ...coreTasks,
+                  ...coreScope,
+                  ...sharedCache.args,
+                  ...quiet,
+                  `--concurrency=${dagConcurrency}`,
+                ],
+                phaseEnv,
+              );
+              ok = mainRes.ok && ok;
+              outputs.push(mainRes.output);
+              if (!runPostBuildBundleBudget(ROOT, mainRes.output, noBuild)) ok = false;
+            }
+          } finally {
+            releaseCheckLease();
+          }
+        });
 
-          // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
-          // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
-          const mainLabel =
-            !base || rootChanged || all
-              ? 'typecheck, lint, Node tests, and build (all packages)'
-              : 'typecheck, lint, Node tests, and build (affected)';
-          const mainRes = await runStreaming(
-            mainLabel,
-            'node',
-            [
-              ...dagPrefix,
-              ...coreTasks,
-              ...coreScope,
-              ...sharedCache.args,
-              ...quiet,
-              `--concurrency=${dagConcurrency}`,
-            ],
-            env,
-          );
-          ok = mainRes.ok && ok;
-          outputs.push(mainRes.output);
-          if (!runPostBuildBundleBudget(ROOT, mainRes.output, noBuild)) ok = false;
+        // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
+        // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
+        if (willRunBrowser && slotReady && !cancelled) {
+          const schedule = buildPhase2bBrowserSchedule({
+            browser,
+            runAllBrowser,
+            fullTests,
+            base,
+            all,
+            rootChanged,
+            changedFiles: files,
+            changedBrowserNames,
+            coreScope,
+            turboPrefix: dagPrefix,
+            cacheArgs: sharedCache.args,
+            quiet,
+            concurrencyFlag: '--concurrency=1',
+            repoRoot: ROOT,
+          });
+          for (const line of schedule.logs) console.log(line);
+          for (const cmd of schedule.commands) {
+            if (cancelled) break;
+            const browserRes = await session.run(cmd.renderOnly, admission, (browserEnv) =>
+              runStreaming(cmd.label, cmd.cmd ?? 'pnpm', cmd.args, { ...phaseEnv, ...browserEnv }),
+            );
+            ok = browserRes.ok && ok;
+            outputs.push(browserRes.output);
+          }
         }
-      } finally {
-        releaseCheckLease();
-      }
-    });
-
-    // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
-    // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
-    if (willRunBrowser && slotReady && !cancelled) {
-      const schedule = buildPhase2bBrowserSchedule({
-        browser,
-        runAllBrowser,
-        fullTests,
-        base,
-        all,
-        rootChanged,
-        changedFiles: files,
-        changedBrowserNames,
-        coreScope,
-        turboPrefix: dagPrefix,
-        cacheArgs: sharedCache.args,
-        quiet,
-        concurrencyFlag: '--concurrency=1',
-        repoRoot: ROOT,
-      });
-      for (const line of schedule.logs) console.log(line);
-      for (const cmd of schedule.commands) {
-        if (cancelled) break;
-        const browserRes = await session.run(cmd.renderOnly, admission, (browserEnv) =>
-          runStreaming(cmd.label, cmd.cmd ?? 'pnpm', cmd.args, { ...env, ...browserEnv }),
-        );
-        ok = browserRes.ok && ok;
-        outputs.push(browserRes.output);
-      }
-    }
+      },
+    );
   } catch (err) {
     ok = false;
     console.error('  Package checks failed:', err);
