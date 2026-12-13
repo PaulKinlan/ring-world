@@ -13,6 +13,7 @@
    - `lore-decoder`: added `defaults: { group: 'world-objects', order: 8 }` (`inSkeletonDefaults: true`, `dropOnLowStart: true`).
 2. **Tests & Generated Docs:**
    - `apps/web/src/skeleton/wire.test.ts` + `bare-launchers.test.ts`: verified High defaults, `lowStart: true` (`?q=low`) skip, `no-<flag>` and `-<flag>` opt-outs for all three flags, and updated bare-root lazy launcher expectations.
+   - `apps/web/src/options-drawer/preferences.ts`: synced `lore-decoder` `defaultOn: true` (`options-drawer.test.ts` `10/10` pass).
    - `README.md`: regenerated via `pnpm --filter @arcward/web flags:doc` (`278 flags, 69 on by default`).
 
 ## Measurements
