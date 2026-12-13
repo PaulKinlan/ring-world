@@ -11,6 +11,7 @@
 export const GOVERNOR_DEFAULTS = {
   /** Never fewer than half a backing pixel per CSS pixel. */
   minScale: 0.5,
+  /** Upward step size and minimum downward step size. */
   step: 0.1,
   /** Step down when the p95 interval over `downWindowMs` is above this (ms): under 50 fps. */
   downAboveMs: 20,
@@ -162,6 +163,27 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
     return Math.min(maxScale, Math.max(minScale, round1(s)));
   }
 
+  /**
+   * Computes the next lower scale when `p95 > downAboveMs` (#5606).
+   *
+   * GPU cost scales roughly with pixel count (`scale^2`), so a non-probe downward step targets
+   * `scale * sqrt(downAboveMs / p95)` — clamped to at most halving per step and at least `step`
+   * (default 0.1), then rounded to 0.1 and clamped to `[minScale, maxScale]`.
+   *
+   * Using `downAboveMs` as the budget keeps step size continuous at the step-down threshold
+   * (e.g. p95 = 22 ms still steps by `step` on 60/120 Hz screens) and works before the refresh
+   * probe finishes. A failed upward probe reverts by `step` to restore the last known-good scale
+   * before the probe-hold lockout; if that scale is also slow, the next window steps proportionally.
+   */
+  function nextDownScale(current: number, p95: number, revertingProbe: boolean): number {
+    if (revertingProbe) return clamp(current - step);
+    const ratio = downAboveMs / p95;
+    const proportional = Number.isFinite(ratio) && ratio > 0 ? current * Math.sqrt(ratio) : 0;
+    const minNext = current * 0.5;
+    const maxNext = current - step;
+    return clamp(Math.min(maxNext, Math.max(minNext, proportional)));
+  }
+
   function forget(): void {
     recent = [];
     goodMs = 0;
@@ -217,6 +239,8 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
           for (const w of recent) p95 += w.p95 * (w.span / covered);
         }
         if (p95 > downAboveMs && scale > minScale) {
+          const to = nextDownScale(scale, p95, probing);
+          if (to >= scale) return undefined;
           // A step up that did not hold: do not try again for a while.
           if (probing) {
             probeHoldMs =
@@ -225,7 +249,7 @@ export function createResolutionGovernor(opts: GovernorOptions): ResolutionGover
           }
           probing = false;
           const from = scale;
-          scale = clamp(scale - step);
+          scale = to;
           lastStepAt = t;
           forget();
           notifyScale(from, scale, 'slow', p95);
