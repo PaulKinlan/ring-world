@@ -11,7 +11,7 @@
 ;;     +0*16384: sNormIn[N] | +1*16384: uIn[N]
 ;;     +2*16384..+6*16384: outDirX..outSkyLight
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   (global $ZERO f64 (f64.const 0))
   (global $ONE f64 (f64.const 1))

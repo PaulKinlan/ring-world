@@ -1,5 +1,6 @@
 (module
-  (memory (export "mem") 2)
+  ;; Bounded [2, 1024] pages (128 KiB initial, 64 MiB hard cap matching MAX_WASM_MEMORY_BYTES).
+  (memory (export "mem") 2 1024)
 
   ;; Continuous shadow-square insolation across [0, 1) with penumbra width w:
   ;; dawn centered at 0.5 * (1 - duty), dusk centered at 1 - 0.5 * (1 - duty).
