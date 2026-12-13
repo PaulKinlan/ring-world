@@ -9,6 +9,7 @@ import {
   browserTest,
   CI_BROWSER_MAX_WORKERS,
   defaultBrowserMaxWorkers,
+  nodeTest,
   patchVitestBrowserClientConnectTimeout,
   resolveBrowserParallelism,
   resolveBrowserWsEndpoint,
@@ -202,8 +203,13 @@ describe('browserTest', () => {
     const copyCfg = browserTest({ isolated: false });
     const customCacheCfg = browserTest({ cacheDir: 'node_modules/.vite-custom' });
 
-    expect(isolatedCfg.cacheDir).toBe('node_modules/.vite-vitest-isolated');
-    expect(copyCfg.cacheDir).toBe('node_modules/.vite-vitest-copy');
+    expect(isolatedCfg.cacheDir).toMatch(/testkit-isolated$/);
+    expect(copyCfg.cacheDir).toMatch(/testkit-copy$/);
+    for (const config of [nodeTest(), isolatedCfg, copyCfg]) {
+      expect(config.cacheDir).not.toContain('node_modules');
+      expect(typeof config.test?.fsModuleCache).toBe('boolean');
+      if (config.test?.fsModuleCache) expect(config.test.fsModuleCachePath).toMatch(/testkit$/);
+    }
     expect(customCacheCfg.cacheDir).toBe('node_modules/.vite-custom');
     expect(isolatedCfg.optimizeDeps?.holdUntilCrawlEnd).toBe(false);
 
