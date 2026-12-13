@@ -347,7 +347,13 @@ describe('input guards (#734)', () => {
     }
     // Locate an exact zero-crossing of 1-octave gradient noise via bisection and verify
     // ridged2 exhibits an O(1) slope jump (C0 cusp) while smoothRidged2 has ~0 slope jump (C2).
-    const oneOct: Octaves = { octaves: 1, lacunarity: 2, gain: 0.5, firstPeriodX: 13, firstPeriodY: 5 };
+    const oneOct: Octaves = {
+      octaves: 1,
+      lacunarity: 2,
+      gain: 0.5,
+      firstPeriodX: 13,
+      firstPeriodY: 5,
+    };
     let y0 = 0.37;
     let lo = -1;
     let hi = -1;

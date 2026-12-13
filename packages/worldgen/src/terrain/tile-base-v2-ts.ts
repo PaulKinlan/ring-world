@@ -38,7 +38,6 @@ import {
   LOCAL_OCTAVE_NORM,
   MAX_PROVINCE_PERIOD_S,
   MAX_PROVINCE_STYLES,
-  octaveStartH0,
   validateAndWriteRingTables,
   wrapPos,
 } from './wasm/shared.ts';
@@ -379,11 +378,9 @@ function runTalusPassTs(
       const fluxE = f32Flux(Math.fround(center - e), threshF);
       const fluxSum = Math.fround(Math.fround(fluxN + fluxS) + Math.fround(fluxW + fluxE));
 
-      const avg4 = Math.fround(
-        quarter * Math.fround(Math.fround(n + s) + Math.fround(w + e)),
-      );
+      const avg4 = Math.fround(quarter * Math.fround(Math.fround(n + s) + Math.fround(w + e)));
       const rawCrest = Math.fround(center - avg4);
-      const crest = rawCrest > 0 ? rawCrest : 0;
+      const crest = Math.max(rawCrest, 0);
 
       const talusDelta = Math.fround(rate * fluxSum);
       const crestDelta = Math.fround(crestRate * crest);
@@ -590,7 +587,7 @@ export function fillTileBaseHeightsV2Ts(
       LOCAL_GAIN,
       0,
       1,
-      false,
+      true,
       false,
       bufRidged,
       octH0Fbm.subarray(15, 16),
@@ -679,9 +676,7 @@ export function fillTileBaseHeightsV2Ts(
         const mix1 = (1 - ridgeW) * nF1 + ridgeW * nSr1;
         gridMacroH[i] =
           (gridMacroH[i] as number) +
-          (bufAmp[i] as number) *
-            (bufEnv[i] as number) *
-            ((LOCAL_GAIN * mix1) / LOCAL_OCTAVE_NORM);
+          (bufAmp[i] as number) * (bufEnv[i] as number) * ((LOCAL_GAIN * mix1) / LOCAL_OCTAVE_NORM);
       }
     }
 

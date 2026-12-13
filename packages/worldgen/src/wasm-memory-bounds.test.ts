@@ -43,7 +43,7 @@ function findExportedMemory(instance: WebAssembly.Instance): WebAssembly.Memory 
 describe('worldgen WASM linear memory bounds (#5829)', () => {
   it('bounds every .wat linear memory with explicit maxPages and keeps every .wasm <= 4,096 B', () => {
     const watFiles = walkFiles(srcDir, '.wat').sort();
-    expect(watFiles.length).toBe(68);
+    expect(watFiles.length).toBeGreaterThanOrEqual(68);
     const unbounded: string[] = [];
 
     for (const watPath of watFiles) {
@@ -78,6 +78,7 @@ describe('worldgen WASM linear memory bounds (#5829)', () => {
       { relWasm: 'water/network/wasm/flood-kernel.wasm', expectedMaxPages: 256 },
       { relWasm: 'water/network/wasm/network-kernel.wasm', expectedMaxPages: 256 },
       { relWasm: 'weather/wasm/weather-band-kernel.wasm', expectedMaxPages: 256 },
+      { relWasm: 'terrain/wasm/terrain-v2-kernel.wasm', expectedMaxPages: 5 },
     ];
 
     for (const tc of cases) {

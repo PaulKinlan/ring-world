@@ -1,6 +1,6 @@
 // Versioned organic smooth-terrain v2 model (Wave 45-A, #5876).
 // Preserves legacy v1 /w/ worlds bit-for-bit identically when terrainVersion !== 2.
-import { clamp, dsin, smoothstep } from '@arcward/detmath';
+import { clamp, dsin } from '@arcward/detmath';
 import { fbm2, smoothRidged2 } from '@arcward/noise';
 import {
   BUILDER_HEIGHT_SCALE_M,
