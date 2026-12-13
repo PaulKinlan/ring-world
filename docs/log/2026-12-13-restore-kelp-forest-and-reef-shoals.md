@@ -30,4 +30,10 @@
   - `@arcward/tool-check` (`vitest run`): `21/21` files passed (including `cli.ts runAll`, `ui-hygiene`, `ratchets`, `affected-tests`, `wgsl`).
 - **Production Vite Build (`pnpm --filter @arcward/web build`):**
   - `2,970` modules transformed, `1,027` `dist/assets/*.js` chunks (`20,698,393 B` raw / `7,721,498 B` gzip level 9). Bare `/` cold boot unaffected (both passes remain default `off`).
-- **Pending Part-2 `[chromium-slot]` GPU Verification:** Full `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` and metal-GPU browser tests (`kelp-forest/pass.browser.test.ts`, `reef-shoals/pass.browser.test.ts`, `living-explore.browser.test.ts`) run cleanly once `[chromium-slot]` reaches this branch.
+- **Part-2 `[chromium-slot]` Apple Metal 3 & Browser Verification:**
+  - `@arcward/render` (`--project chromium-isolated`):
+    - `src/reef-shoals/pass.browser.test.ts` (`3/3 PASS`, `52 ms`): `gpu.reef-shoals 1920x1080 high (f16=true, sw=false, drawn=124, calls=1): p50=0.0804 ms p95=0.0892 ms (n=16)`.
+    - `src/kelp-forest/pass.browser.test.ts` (`2/2 PASS`, `67 ms`): `gpu.kelp-forest 1080p high (f16=true, sw=false, clusters=96, calls=1): p50 = 0.1149 ms, p95 = 0.1250 ms (n=6)`.
+  - `@arcward/web` (`--project chromium-isolated`):
+    - `src/living-explore/living-explore.browser.test.ts` (`1/1 PASS`, `38 ms`): verified `68` zero-HUD spectacles & `Ocean & Coast: 13/13 ON`.
+  - Full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` result recorded on PR `#5667` against exact head SHA before marking Ready.
