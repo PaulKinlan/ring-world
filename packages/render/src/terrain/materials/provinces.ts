@@ -19,6 +19,7 @@ import {
   type SurfaceStats,
   surfaceMaxLayersForQuality,
 } from './manifest.ts';
+import { applyRingProvinceMutation, type RingProvinceMutation } from './province-mutations.ts';
 
 /** Byte length of `SurfaceMaterialUniforms` in `terrain-material.wgsl` (45 x vec4 = 720 bytes). */
 export const SURFACE_UNIFORMS_BYTES = 45 * 16;
@@ -38,6 +39,10 @@ export const SURFACE_CANOPY_B_WORD = SURFACE_CANOPY_A_WORD + 4;
 export interface BuildProvinceSurfaceOptions {
   /** Use the ring-native Nano Banana 3 alien surface slots (default `true`; `false` for `?flags=no-alien-surfaces` A/B fallback). */
   readonly alienSurfaces?: boolean;
+  /** Optional continuous ring-seeded province mutation (`@arcward/worldgen` `deriveRingProvinceMutations`). */
+  readonly mutation?: RingProvinceMutation | null;
+  /** Enable ring-seeded province mutations (default `true`; `false` for `?flags=no-province-mutations` A/B bypass). */
+  readonly provinceMutations?: boolean;
 }
 
 export interface ProvinceSurfaceSet {
@@ -226,10 +231,14 @@ export function buildProvinceSurfaceSet(
   const grass = tintedMaterialRgb(style, 'grass', [0.1, 0.28, 0.06]);
   const rock = tintedMaterialRgb(style, 'rock', [0.22, 0.2, 0.19]);
   const snow = tintedMaterialRgb(style, 'snow', [0.85, 0.88, 0.92]);
-  const withCanopy = (set: ProvinceSurfaceSet): ProvinceSurfaceSet => ({
-    ...set,
-    ...deriveProvinceCanopy(style.id, grass, set.snowLineM),
-  });
+  const withCanopy = (set: ProvinceSurfaceSet): ProvinceSurfaceSet =>
+    maybeApplyMutation(
+      {
+        ...set,
+        ...deriveProvinceCanopy(style.id, grass, set.snowLineM),
+      },
+      opts,
+    );
 
   switch (style.id) {
     case 'banded-reach':
@@ -413,19 +422,34 @@ const PROVINCE_TERRESTRIAL_CACHE = new Map<string, ProvinceSurfaceSet>(
   contentProvinceStyles.map((s) => [s.id, buildProvinceSurfaceSet(s, { alienSurfaces: false })]),
 );
 
+function maybeApplyMutation(
+  set: ProvinceSurfaceSet,
+  opts?: BuildProvinceSurfaceOptions,
+): ProvinceSurfaceSet {
+  if (!opts?.mutation && opts?.provinceMutations !== false) return set;
+  return applyRingProvinceMutation(set, opts.mutation, {
+    enabled: opts.provinceMutations ?? true,
+    availableSurfaceCount: opts.alienSurfaces === false ? 13 : SURFACE_COUNT,
+  });
+}
+
 /** Resolves the tinted `ProvinceSurfaceSet` for a province surface set, style object, or id string. */
 export function resolveProvinceSurfaceSet(
   styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet,
   opts?: BuildProvinceSurfaceOptions,
 ): ProvinceSurfaceSet {
   const useAlien = opts?.alienSurfaces ?? true;
-  if (!styleOrId) return useAlien ? DEFAULT_PROVINCE_SET : DEFAULT_TERRESTRIAL_SET;
+  if (!styleOrId)
+    return maybeApplyMutation(useAlien ? DEFAULT_PROVINCE_SET : DEFAULT_TERRESTRIAL_SET, opts);
   if (typeof styleOrId === 'string') {
     const cache = useAlien ? PROVINCE_CACHE : PROVINCE_TERRESTRIAL_CACHE;
-    return cache.get(styleOrId) ?? (useAlien ? DEFAULT_PROVINCE_SET : DEFAULT_TERRESTRIAL_SET);
+    return maybeApplyMutation(
+      cache.get(styleOrId) ?? (useAlien ? DEFAULT_PROVINCE_SET : DEFAULT_TERRESTRIAL_SET),
+      opts,
+    );
   }
-  if ('layers' in styleOrId) return styleOrId;
-  return buildProvinceSurfaceSet(styleOrId, opts);
+  if ('layers' in styleOrId) return maybeApplyMutation(styleOrId, opts);
+  return maybeApplyMutation(buildProvinceSurfaceSet(styleOrId, opts), opts);
 }
 
 /** Returns unique surface ids ordered with the province's active slots first for streaming priority. */

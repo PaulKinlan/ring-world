@@ -1,0 +1,35 @@
+{
+  "id": "mirror-willow-ribbon",
+  "kind": "flora-frond",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "targetSpecies": [
+    "mirror-willow",
+    "salt-sedge"
+  ],
+  "prompt": "Pendulous narrow willow-like alien ribbon blades with subtle longitudinal keel ridges against pure black background. Strictly top-down 90-degree orthographic macro botanical view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like tonal relief with zero painted colours isolated cleanly against a pure solid black background with generous clean margins on all four sides, ultra-crisp raised branching vein micro-detail, zero perspective distortion, zero text, zero watermarks.",
+  "sourceSha256": "1afecf9bb43915e9a4d959fbf9aa96bab17a12de43c3fd8cfae2aabfeb23a96c",
+  "resolution": [
+    512,
+    512
+  ],
+  "fallbackResolution": [
+    256,
+    256
+  ],
+  "converter": {
+    "tool": "tools/surfaces/flora-fronds.ts",
+    "normalStrength": 3,
+    "alphaThreshold": 0.08,
+    "sdfRadiusPx": 12,
+    "transmissionBase": 0.8
+  },
+  "metrics": {
+    "coverageFraction": 0.1908,
+    "meanTransmission": 0.5464,
+    "normalPsnrDb": 33.6313,
+    "atPsnrDb": 37.0481,
+    "totalBytes": 188684
+  }
+}
