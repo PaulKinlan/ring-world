@@ -330,7 +330,7 @@ export function fillCoarseHeightGridTsFast(
   }
 }
 
-export interface StepConstants {
+interface StepConstants {
   readonly landKeep: number;
   readonly seaKeep: number;
   readonly landMeanK: number;
