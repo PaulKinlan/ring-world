@@ -10,6 +10,13 @@ import {
   createBrowserSession,
   resolveChangedBrowserNames,
 } from './run-check.ts';
+import {
+  checkSharedBrowserSync,
+  detectLinuxHardwareRenderDevice,
+  sharedBrowserLaunchOptions,
+  sharedWebgpuLaunchArgs,
+  startSharedBrowserServer,
+} from './shared-browser.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -286,5 +293,270 @@ describe('run-check smart browser filtering', () => {
     expect(src).toContain("args.includes('--full-tests')");
     expect(src).toContain("browserArg === 'affected'");
     expect(src).toContain("browser: browser === 'affected' ? 'changed' : browser");
+  });
+});
+
+describe('shared browser launch policy sync (#5615)', () => {
+  it('detects Linux hardware render devices identically to testkit', () => {
+    const fsFrom = (files: Record<string, string>, dirs: Record<string, string[]>) => ({
+      exists: (path: string) => Object.hasOwn(files, path) || Object.hasOwn(dirs, path),
+      readdir: (path: string) => dirs[path] ?? [],
+      readText: (path: string) => files[path] ?? '',
+    });
+
+    expect(detectLinuxHardwareRenderDevice(fsFrom({ '/dev/nvidiactl': '' }, {}))).toBe(true);
+    expect(detectLinuxHardwareRenderDevice(fsFrom({}, {}))).toBe(false);
+    expect(
+      detectLinuxHardwareRenderDevice(
+        fsFrom(
+          { '/sys/class/drm/renderD128/device/vendor': '0x10de\n' },
+          { '/dev/dri': ['card0', 'renderD128'] },
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      detectLinuxHardwareRenderDevice(
+        fsFrom(
+          {
+            '/sys/class/drm/renderD128/device/vendor': '0x1af4\n',
+            '/sys/class/drm/renderD129/device/vendor': '0x0000\n',
+          },
+          { '/dev/dri': ['renderD128', 'renderD129'] },
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      detectLinuxHardwareRenderDevice(fsFrom({}, { '/dev/dri': ['card0', 'renderD128'] })),
+    ).toBe(false);
+    expect(
+      detectLinuxHardwareRenderDevice({
+        exists: (path) => path === '/dev/dri',
+        readdir: () => {
+          throw new Error('EACCES');
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it('matches testkit WebGPU launch options across GPU-less Linux, hardware Linux, explicit ICDs, macOS, and Windows', () => {
+    const linuxBase = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
+    const linuxSwiftShader = [...linuxBase, '--use-vulkan=swiftshader'];
+
+    // GPU-less Linux without VK_DRIVER_FILES / VK_ICD_FILENAMES selects SwiftShader Vulkan.
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'linux',
+        env: {},
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      args: linuxSwiftShader,
+    });
+
+    // Whitespace-only overrides still fall back to SwiftShader on GPU-less Linux.
+    expect(
+      sharedWebgpuLaunchArgs({
+        platform: 'linux',
+        env: { VK_DRIVER_FILES: '   ', VK_ICD_FILENAMES: '\t' },
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual(linuxSwiftShader);
+
+    // Explicit Vulkan driver overrides skip SwiftShader and short-circuit hardware probing.
+    for (const key of ['VK_DRIVER_FILES', 'VK_ICD_FILENAMES'] as const) {
+      const probe = vi.fn(() => false);
+      expect(
+        sharedWebgpuLaunchArgs({
+          platform: 'linux',
+          env: { [key]: '/etc/vulkan/custom.json' },
+          hasHardwareRenderDevice: probe,
+        }),
+      ).toEqual(linuxBase);
+      expect(probe).not.toHaveBeenCalled();
+    }
+
+    // Hardware Linux keeps ANGLE Vulkan without forcing SwiftShader.
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'linux',
+        env: {},
+        hasHardwareRenderDevice: () => true,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      args: linuxBase,
+    });
+
+    // Prototype-inherited env keys are ignored.
+    const inheritedEnv = Object.create({
+      VK_DRIVER_FILES: '/etc/vulkan/inherited.json',
+      ARCWARD_CHROMIUM: '/inherited/chromium',
+    }) as Record<string, string | undefined>;
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'linux',
+        env: inheritedEnv,
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      args: linuxSwiftShader,
+    });
+
+    // macOS selects full Chrome for Testing unless ARCWARD_CHROMIUM is set, never SwiftShader.
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'darwin',
+        env: { ARCWARD_CHROMIUM: '   ' },
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      channel: 'chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'darwin',
+        env: { ARCWARD_CHROMIUM: ' /custom/chromium ' },
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      executablePath: '/custom/chromium',
+      args: ['--enable-unsafe-webgpu'],
+    });
+
+    // Windows uses native backend with no channel override.
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'win32',
+        env: {},
+        hasHardwareRenderDevice: () => false,
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      args: ['--enable-unsafe-webgpu'],
+    });
+    expect(
+      sharedBrowserLaunchOptions({
+        platform: 'win32',
+        executablePath: ' C:\\chromium.exe ',
+        env: {},
+      }),
+    ).toEqual({
+      host: '127.0.0.1',
+      headless: true,
+      executablePath: 'C:\\chromium.exe',
+      args: ['--enable-unsafe-webgpu'],
+    });
+  });
+
+  it('forwards synced launch options to Playwright launchServer and handles close/errors safely', async () => {
+    const close = vi.fn(async () => {
+      throw new Error('already exited');
+    });
+    const launchServer = vi.fn(async () => ({
+      wsEndpoint: () => 'ws://127.0.0.1:41234/shared',
+      close,
+    }));
+
+    const started = await startSharedBrowserServer({
+      platform: 'linux',
+      env: {},
+      hasHardwareRenderDevice: () => false,
+      launchServer,
+    });
+    expect(launchServer).toHaveBeenCalledWith({
+      host: '127.0.0.1',
+      headless: true,
+      args: [
+        '--enable-unsafe-webgpu',
+        '--enable-features=Vulkan',
+        '--use-angle=vulkan',
+        '--use-vulkan=swiftshader',
+      ],
+    });
+    expect(started.handle?.wsEndpoint).toBe('ws://127.0.0.1:41234/shared');
+    await started.handle?.close();
+    await started.handle?.close();
+    expect(close).toHaveBeenCalledTimes(1);
+
+    const failed = await startSharedBrowserServer({
+      platform: 'darwin',
+      env: {},
+      launchServer: async () => {
+        throw new Error('sandbox denied\nsecond line');
+      },
+    });
+    expect(failed).toEqual({ handle: null, skippedReason: 'sandbox denied' });
+  });
+
+  it('keeps tools/check/src/shared-browser.ts in sync with packages/testkit and flags drift', () => {
+    expect(checkSharedBrowserSync(REPO_ROOT)).toEqual([]);
+
+    withTempRepo((root) => {
+      // Synthetic repos without testkit/shared-browser files produce no false positives.
+      expect(checkSharedBrowserSync(root)).toEqual([]);
+
+      const browserSrc = readFileSync(join(REPO_ROOT, 'packages/testkit/src/browser.ts'), 'utf8');
+      const parallelismSrc = readFileSync(
+        join(REPO_ROOT, 'packages/testkit/src/browser-parallelism.ts'),
+        'utf8',
+      );
+      const sharedSrc = readFileSync(join(REPO_ROOT, 'tools/check/src/shared-browser.ts'), 'utf8');
+
+      writeRepoFile(root, 'packages/testkit/src/browser.ts', browserSrc);
+      writeRepoFile(root, 'packages/testkit/src/browser-parallelism.ts', parallelismSrc);
+      writeRepoFile(root, 'tools/check/src/shared-browser.ts', sharedSrc);
+      expect(checkSharedBrowserSync(root)).toEqual([]);
+
+      // Simulate flag drift in testkit.
+      writeRepoFile(
+        root,
+        'packages/testkit/src/browser.ts',
+        browserSrc.replace(
+          "args.push('--use-vulkan=swiftshader');",
+          "args.push('--use-vulkan=swiftshader', '--enable-dawn-features=foo');",
+        ),
+      );
+      const flagErrors = checkSharedBrowserSync(root);
+      expect(flagErrors).toHaveLength(1);
+      expect(flagErrors[0]).toContain('Chromium WebGPU CLI flags');
+      expect(flagErrors[0]).toContain('--enable-dawn-features=foo');
+
+      // Restore browser.ts and simulate env override drift.
+      writeRepoFile(
+        root,
+        'packages/testkit/src/browser.ts',
+        browserSrc.replace(
+          '!process.env.VK_ICD_FILENAMES?.trim() &&',
+          '!process.env.VK_ICD_FILENAMES?.trim() && !process.env.VK_LOADER_DRIVERS_SELECT?.trim() &&',
+        ),
+      );
+      const envErrors = checkSharedBrowserSync(root);
+      expect(envErrors).toHaveLength(1);
+      expect(envErrors[0]).toContain('launch env overrides');
+      expect(envErrors[0]).toContain('VK_LOADER_DRIVERS_SELECT');
+
+      // Restore browser.ts and simulate hardware probe vendor drift.
+      writeRepoFile(root, 'packages/testkit/src/browser.ts', browserSrc);
+      writeRepoFile(
+        root,
+        'packages/testkit/src/browser-parallelism.ts',
+        parallelismSrc.replace("vendor !== '0x1af4'", "vendor !== '0x1af4' && vendor !== '0x1234'"),
+      );
+      const probeErrors = checkSharedBrowserSync(root);
+      expect(probeErrors).toHaveLength(1);
+      expect(probeErrors[0]).toContain('Linux hardware render device probe');
+      expect(probeErrors[0]).toContain('0x1234');
+    });
   });
 });
