@@ -1,6 +1,7 @@
 // Pure snippet generators, shared-world URL builder, WebMCP status detector, and
 // collision-free `Alt+Shift+N` hotkey guard for `?flags=mcp-connect`.
 // Zero DOM construction and zero heavy package imports.
+import { REMOTE_MCP_TOOL_NAMES } from '@arcward/capabilities';
 import { absS, type RingPos, type RingSpec } from '@arcward/core';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { webMcpCatalog } from '../webmcp/catalog.ts';
@@ -25,28 +26,7 @@ export const SHARED_WORLD_CORE_FLAGS = ['shared-edits', 'live-presence'] as cons
 
 export const WEBMCP_TOOL_NAMES = webMcpCatalog.map(({ wireName }) => wireName);
 
-export const REMOTE_MCP_TOOL_NAMES = [
-  'observe_surroundings',
-  'sample_local_grid',
-  'move_to',
-  'scout_for',
-  'place_cairn',
-  'place_echo_stone',
-  'render_topo_card',
-  'list_nearby_landmarks',
-  'plan_route',
-  'get_shared_world_activity',
-  'list_world_generators',
-  'submit_shared_edit',
-  'preview_world_generator',
-  'get_habitat_profile',
-  'list_world_activity',
-  'compare_world_generators',
-  'plan_scenic_circuit',
-  'find_landmark_vista',
-  'plan_orbital_launch',
-  'list_active_shared_worlds',
-] as const;
+export { REMOTE_MCP_TOOL_NAMES };
 
 export interface McpResourceDirectoryEntry {
   readonly uri: string;

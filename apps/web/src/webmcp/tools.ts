@@ -1344,25 +1344,27 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
 
   const capabilities = webMcpCatalog.map(({ wireName, ...metadata }) => {
     const binding = bindings[wireName];
-    return defineCapability({ ...metadata, input: binding.inputSchema, run: binding.execute });
+    return defineCapability<undefined, Promise<WebMcpToolResult> | WebMcpToolResult>({
+      ...metadata,
+      input: binding.inputSchema,
+      run: binding.execute,
+    });
   });
-  const tools: WebMcpToolDefinition[] = toWebMcpTools(capabilities, undefined).map(
-    (tool, index) => {
-      const entry = webMcpCatalog[index];
-      const capability = capabilities[index];
-      if (!entry || !capability || entry.wireName !== tool.name) {
-        throw new Error(`Unexpected WebMCP alias: ${tool.name}`);
-      }
-      // The generic executor clamps input and throws on validation failure. The existing
-      // browser contract checks pause/rate limits first and returns structured errors.
-      return {
-        ...tool,
-        title: entry.title,
-        annotations: entry.annotations,
-        execute: capability.run,
-      };
-    },
-  );
+  const tools: WebMcpToolDefinition[] = toWebMcpTools(capabilities).map((tool, index) => {
+    const entry = webMcpCatalog[index];
+    const capability = capabilities[index];
+    if (!entry || !capability || entry.wireName !== tool.name) {
+      throw new Error(`Unexpected WebMCP alias: ${tool.name}`);
+    }
+    // The generic executor clamps input and throws on validation failure. The existing
+    // browser contract checks pause/rate limits first and returns structured errors.
+    return {
+      ...tool,
+      title: entry.title,
+      annotations: entry.annotations,
+      execute: capability.run,
+    };
+  });
 
   return {
     tools,

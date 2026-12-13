@@ -1,3 +1,4 @@
+import { REMOTE_MCP_TOOL_NAMES as CAPABILITIES_REMOTE_MCP_TOOL_NAMES } from '@arcward/capabilities';
 import type { RingSpec } from '@arcward/core';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -185,6 +186,7 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(available.tools).toContain('arcward_plan_orbital_launch');
     expect(available.tools).toContain('arcward_get_transit_and_caves');
 
+    expect(REMOTE_MCP_TOOL_NAMES).toBe(CAPABILITIES_REMOTE_MCP_TOOL_NAMES);
     expect(REMOTE_MCP_TOOL_NAMES).toEqual([
       'observe_surroundings',
       'sample_local_grid',
