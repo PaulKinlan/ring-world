@@ -140,6 +140,8 @@ describe('build-for-deploy _headers, Early Hints, and selective run_worker_first
     // Must hit User Worker directly:
     for (const workerPath of [
       '/',
+      '/bench/phone/',
+      '/bench/phone/index.html',
       '/r/amber-hollow/tavu-mirel/1,2',
       '/r/amber-hollow/fires',
       '/r/amber-hollow/repairs',

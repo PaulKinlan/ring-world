@@ -24,6 +24,7 @@
     // are served directly by Cloudflare Workers Static Assets using _headers (#5419).
     "run_worker_first": [
       "/",
+      "/bench/phone/*",
       "/r/*",
       "/w/*",
       "/day/*",
