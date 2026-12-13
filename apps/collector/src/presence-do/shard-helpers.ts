@@ -2,7 +2,12 @@
 import { json, methodNotAllowed } from '../lib/body.ts';
 import type { HeadlessAgentForm } from './agent-bridge.ts';
 import { encodePosePacket, type PosePacket } from './codec.ts';
-import { type DoWebSocketLike, type PresenceActorKind, validatePresenceAuthor } from './types.ts';
+import {
+  type DoWebSocketLike,
+  type PresenceActorKind,
+  validatePresenceAuthor,
+  validateTrustedAgentAuthor,
+} from './types.ts';
 
 /** Serializable per-WebSocket session state persisted across DO hibernation. */
 export interface ShardSocketAttachment {
@@ -89,7 +94,7 @@ export function isValidPersistedVirtualAgent(raw: unknown): raw is VirtualAgentS
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
   const r = raw as Record<string, unknown>;
   if (!isValidEntityId(r.entityId)) return false;
-  const validAuthor = validatePresenceAuthor(r.authorId, 'agent');
+  const validAuthor = validateTrustedAgentAuthor(r.authorId);
   if (!validAuthor || validAuthor.authorId !== r.authorId) return false;
   if (r.form !== 'explorer' && r.form !== 'flycycle' && r.form !== 'ship') return false;
   if (typeof r.lastPoseAtMs !== 'number' || !Number.isFinite(r.lastPoseAtMs)) return false;
