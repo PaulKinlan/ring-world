@@ -119,6 +119,50 @@ export {
   vramCeilingForQuality,
   vramTrackerFor,
 } from './device/vram.ts';
+export {
+  assembleModularFaunaMesh,
+  computeLodBudget,
+  MODULAR_FAUNA_LOD_TRI_LIMITS,
+  type ModularFaunaBounds,
+  type ModularFaunaMesh,
+} from './fauna/modular/assemble.ts';
+export {
+  isModularFaunaEnabled,
+  MAX_FAUNA_SPECIES_SLOTS,
+  ModularFaunaAtlas,
+  type ModularFaunaAtlasStats,
+  type ModularFaunaSpeciesSpec,
+  type ModularSpeciesSlot,
+  NO_MODULAR_FAUNA_FLAG,
+  skinLayerForBodyPlan,
+} from './fauna/modular-atlas.ts';
+export {
+  type DorsalOrnamentKind,
+  FAUNA_BODY_PLANS,
+  FAUNA_LOD_COUNT,
+  FAUNA_MATERIAL_ID,
+  FAUNA_PLAN_ID,
+  FAUNA_VERTEX_BYTES,
+  FAUNA_VERTEX_FLOATS,
+  type FaunaBodyPlan,
+  type FaunaLodLevel,
+  type FaunaMeshRange,
+  type FaunaPatternKind,
+  type FaunaSpeciesRenderSpec,
+  type FaunaSurface,
+  type HeadCrestKind,
+  type LegStance,
+  type MorphologyDorsalOrnament,
+  type MorphologyGenome,
+  type MorphologyHeadProfile,
+  type MorphologyLimbTopology,
+  type MorphologySpineProfile,
+  type MorphologySurfaceMaterial,
+  type MorphologyWingOrFin,
+  type SkullShape,
+  type TailTipKind,
+  type WingOrFinKind,
+} from './fauna/types.ts';
 export { NEAR_M } from './frame/camera.ts';
 // HDR output (42-hdr-sky): the canvas that can switch range, and the by-eye test pattern.
 export { CanvasOutput } from './frame/output.ts';

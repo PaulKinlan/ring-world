@@ -10,7 +10,7 @@ import {
 } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { provinceBlendAt, ringContext } from '../context/ring-context.ts';
 import { generateTile, generateTileTs } from './tile.ts';
 import {
@@ -19,6 +19,37 @@ import {
   getTerrainKernelWasmBytes,
   isTerrainWasmAvailable,
 } from './wasm/runtime.ts';
+import { getTerrainScalarWasmBytes } from './wasm/scalar-runtime.ts';
+
+function readWasmMemoryLimits(bytes: Uint8Array): { minPages: number; maxPages: number | null } {
+  const readUleb = (posRef: { p: number }): number => {
+    let val = 0;
+    let shift = 0;
+    while (posRef.p < bytes.length) {
+      const b = bytes[posRef.p++] ?? 0;
+      val |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) return val >>> 0;
+      shift += 7;
+    }
+    return val >>> 0;
+  };
+  const pos = { p: 8 }; // skip magic + version
+  while (pos.p < bytes.length) {
+    const id = bytes[pos.p++] ?? 0;
+    const len = readUleb(pos);
+    const end = pos.p + len;
+    if (id === 5) {
+      const count = readUleb(pos);
+      if (count < 1) break;
+      const flags = bytes[pos.p++] ?? 0;
+      const minPages = readUleb(pos);
+      const maxPages = (flags & 1) === 1 ? readUleb(pos) : null;
+      return { minPages, maxPages };
+    }
+    pos.p = end;
+  }
+  throw new Error('WASM memory section missing');
+}
 
 function assertTilesBitExact(wasm: TileData, ts: TileData, label: string): void {
   expect(wasm.ringKey, `${label}: ringKey`).toBe(ts.ringKey);
@@ -263,5 +294,42 @@ describe('terrain WAT/WASM kernel (Node)', () => {
     expect(classifyTileMaterialsWasm(ctxA, okH, okW, false, 0, 1, new Uint8Array(10))).toBe(false);
     expect(classifyTileMaterialsWasm(ctxA, okH, okW, false, 0, 0, okOut)).toBe(false);
     expect(classifyTileMaterialsWasm(ctxA, okH, okW, false, Number.NaN, 1, okOut)).toBe(false);
+  });
+
+  it('declares bounded WASM linear memories (maxPages) and falls back cleanly when SIMD compilation throws', async () => {
+    const tileLimits = readWasmMemoryLimits(getTerrainKernelWasmBytes());
+    expect(tileLimits).toEqual({ minPages: 4, maxPages: 4 });
+    const scalarLimits = readWasmMemoryLimits(getTerrainScalarWasmBytes());
+    expect(scalarLimits).toEqual({ minPages: 1, maxPages: 1 });
+
+    const OrigModule = WebAssembly.Module;
+    const origValidate = WebAssembly.validate.bind(WebAssembly);
+    vi.resetModules();
+    try {
+      const StubModule = function Module(_src: BufferSource): never {
+        throw new WebAssembly.CompileError('SIMD instructions are not enabled');
+      };
+      Object.setPrototypeOf(StubModule, OrigModule);
+      StubModule.prototype = OrigModule.prototype;
+      WebAssembly.Module = StubModule as unknown as typeof WebAssembly.Module;
+      WebAssembly.validate = (() => false) as typeof WebAssembly.validate;
+
+      const rtMod = await import('./wasm/runtime.ts');
+      const tileMod = await import('./tile.ts');
+      expect(rtMod.isTerrainWasmAvailable()).toBe(false);
+
+      const { spec } = ringSpecFromName('no-simd-tile', presets.small);
+      const ctx = ringContext(spec);
+      const key: TileKey = { level: 0, ts: 2, tu: -1 };
+      assertTilesBitExact(
+        tileMod.generateTile(ctx, key),
+        tileMod.generateTileTs(ctx, key),
+        'no-simd-tile-fallback',
+      );
+    } finally {
+      WebAssembly.Module = OrigModule;
+      WebAssembly.validate = origValidate;
+      vi.resetModules();
+    }
   });
 });

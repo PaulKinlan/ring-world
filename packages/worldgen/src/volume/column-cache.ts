@@ -11,6 +11,7 @@ import { resolveVolumeOptionBBandPairs } from './profiles.ts';
 import {
   chunkOriginS,
   columnKeyId,
+  tryPackColumnKey,
   VOLUME_CHUNK_VOXELS,
   voxelOriginS,
   voxelsAround0,
@@ -27,10 +28,12 @@ const carveSet = createCarveSet();
 const waterInfo = emptyWaterInfo();
 
 interface RingColumnCache {
-  readonly map: Map<string, VolumeColumnSlice>;
+  readonly numMap: Map<number, VolumeColumnSlice>;
+  readonly overflowMap: Map<string, VolumeColumnSlice>;
   lastCs: number;
   lastCu: number;
   lastSlice: VolumeColumnSlice | undefined;
+  mruSlice: VolumeColumnSlice | undefined;
 }
 
 const ringCaches = new WeakMap<RingContext, RingColumnCache>();
@@ -65,7 +68,8 @@ export function peekColumnSlice(
   if (cache.lastSlice !== undefined && cache.lastCs === cs && cache.lastCu === cu) {
     return cache.lastSlice;
   }
-  return cache.map.get(columnKeyId(cs, cu));
+  const nk = tryPackColumnKey(cs, cu);
+  return nk >= 0 ? cache.numMap.get(nk) : cache.overflowMap.get(columnKeyId(cs, cu));
 }
 
 /** Returns the cached `16 × 16` carved ground/water column for wrapped `(cs, cu)`. */
@@ -78,19 +82,34 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
   }
   let cache = ringCaches.get(ctx);
   if (cache === undefined) {
-    cache = { map: new Map(), lastCs: 0, lastCu: 0, lastSlice: undefined };
+    cache = {
+      numMap: new Map(),
+      overflowMap: new Map(),
+      lastCs: 0,
+      lastCu: 0,
+      lastSlice: undefined,
+      mruSlice: undefined,
+    };
     ringCaches.set(ctx, cache);
   }
   if (cache.lastSlice !== undefined && cache.lastCs === cs && cache.lastCu === cu) {
     return cache.lastSlice;
   }
-  const map = cache.map;
-  const key = columnKeyId(cs, cu);
-  const hit = map.get(key);
+  const nk = tryPackColumnKey(cs, cu);
+  const strKey = nk >= 0 ? '' : columnKeyId(cs, cu);
+  const hit = nk >= 0 ? cache.numMap.get(nk) : cache.overflowMap.get(strKey);
   if (hit !== undefined) {
-    // Refresh insertion order for LRU eviction.
-    map.delete(key);
-    map.set(key, hit);
+    // Refresh insertion order only when not already the MRU entry to avoid Map delete/set churn.
+    if (cache.mruSlice !== hit) {
+      if (nk >= 0) {
+        cache.numMap.delete(nk);
+        cache.numMap.set(nk, hit);
+      } else {
+        cache.overflowMap.delete(strKey);
+        cache.overflowMap.set(strKey, hit);
+      }
+      cache.mruSlice = hit;
+    }
     cache.lastCs = cs;
     cache.lastCu = cu;
     cache.lastSlice = hit;
@@ -180,11 +199,21 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
     foundation: null,
     surfaceMat: null,
   };
-  map.set(key, slice);
-  if (map.size > MAX_CACHED_COLUMNS) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
+  if (nk >= 0) {
+    cache.numMap.set(nk, slice);
+  } else {
+    cache.overflowMap.set(strKey, slice);
   }
+  if (cache.numMap.size + cache.overflowMap.size > MAX_CACHED_COLUMNS) {
+    const oldestNum = cache.numMap.keys().next().value;
+    if (oldestNum !== undefined) {
+      cache.numMap.delete(oldestNum);
+    } else {
+      const oldestStr = cache.overflowMap.keys().next().value;
+      if (oldestStr !== undefined) cache.overflowMap.delete(oldestStr);
+    }
+  }
+  cache.mruSlice = slice;
   cache.lastCs = cs;
   cache.lastCu = cu;
   cache.lastSlice = slice;

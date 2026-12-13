@@ -20,6 +20,22 @@ import {
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import {
+  buildMicroEcologyF16Aliases,
+  clamp01,
+  DEFAULT_BIOLUM_RGB,
+  DEFAULT_NICHE_PALETTE,
+  microEcologyDeviceHasF16,
+  RING_NICHE_UNIFORM_FLOATS,
+  smoothstep01 as smoothstep,
+  writeRingNicheUniforms,
+} from '../micro-ecology/pass-helpers.ts';
+import {
+  createSerenityPassState,
+  deriveRingMicroEcologyProfile,
+  type RingMicroEcologyProfile,
+  updateSerenityPassState,
+} from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
@@ -45,57 +61,23 @@ import {
 /** Feature flag gating wheeling cliff, karst-spire & canyon swift flocks. */
 export const flag = CANYON_SWIFTS_FLAG;
 
-const SW_F32_ALIASES = [
-  'alias swf16 = f32;',
-  'alias swvec2 = vec2<f32>;',
-  'alias swvec3 = vec3<f32>;',
-  'alias swvec4 = vec4<f32>;',
-].join('\n');
-
-const SW_F16_ALIASES = [
-  'enable f16;',
-  'alias swf16 = f16;',
-  'alias swvec2 = vec2<f16>;',
-  'alias swvec3 = vec3<f16>;',
-  'alias swvec4 = vec4<f16>;',
-].join('\n');
-
-/**
- * Composes WGSL for `CanyonSwiftsPass`, enabling `shader-f16` packed varyings when supported by
- * the adapter (`f32` fallback for SwiftShader / non-f16).
- */
 export function buildCanyonSwiftsShaderWgsl(useF16 = false): string {
   return composeWgsl(
-    useF16 ? SW_F16_ALIASES : SW_F32_ALIASES,
+    buildMicroEcologyF16Aliases('sw', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     canyonSwiftsBodyWgsl,
   );
 }
-
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const CANYON_SWIFTS_SHADER_WGSL = buildCanyonSwiftsShaderWgsl(false);
-
-/** Prebuilt `shader-f16` WGSL shader source exported for unit/browser inspection. */
 export const CANYON_SWIFTS_SHADER_F16_WGSL = buildCanyonSwiftsShaderWgsl(true);
+export const deviceHasShaderF16 = microEcologyDeviceHasF16;
 
-/** Returns true when `device` advertises `shader-f16` support without throwing on mocks. */
-export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
-  try {
-    return Boolean(device?.features?.has('shader-f16'));
-  } catch {
-    return false;
-  }
-}
-
-const SW_PARAMS_FLOATS = 12;
+const SW_PARAMS_FLOATS = 12 + RING_NICHE_UNIFORM_FLOATS;
 const SW_PARAMS_BYTES = SW_PARAMS_FLOATS * 4;
 const SW_TIME_WRAP_S = 8192;
-/** Minimum sun visibility / elevation thresholds for active daytime swift flights. */
 export const CANYON_SWIFTS_MIN_SUN_VISIBLE = 0.04;
 export const CANYON_SWIFTS_MIN_SUN_ELEV = 0.03;
-
-// Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
 const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
@@ -112,15 +94,6 @@ export interface CanyonSwiftsPassOptions {
   readonly reducedMotion?: boolean;
   readonly heightSampler?: CanyonSwiftsHeightSampler | null;
   readonly debugOverride?: CanyonSwiftsDebugOverride | null;
-}
-
-function clamp01(v: number): number {
-  return Math.min(1, Math.max(0, v));
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
 }
 
 export class CanyonSwiftsPass implements RenderPass {
@@ -151,6 +124,8 @@ export class CanyonSwiftsPass implements RenderPass {
   #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #profile: RingMicroEcologyProfile | null = null;
+  readonly #serenity = createSerenityPassState(CANYON_SWIFTS_MAX_INSTANCES);
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #instanceBuffer: GPUBuffer | null = null;
@@ -216,12 +191,17 @@ export class CanyonSwiftsPass implements RenderPass {
     this.#debugOverride = override;
   }
 
+  setSerenityGain(gain: number, densityScale: number): void {
+    updateSerenityPassState(this.#serenity, gain, densityScale, CANYON_SWIFTS_MAX_INSTANCES);
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
     this.#uploadedParamsValid = false;
@@ -362,6 +342,7 @@ export class CanyonSwiftsPass implements RenderPass {
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
   }
@@ -406,7 +387,7 @@ export class CanyonSwiftsPass implements RenderPass {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
-    const staticSkip = canyonSwiftsStaticSkipReason(ring, this.#enabled);
+    const staticSkip = canyonSwiftsStaticSkipReason(ring, this.#enabled && this.#serenity.active);
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
       return;
@@ -463,7 +444,8 @@ export class CanyonSwiftsPass implements RenderPass {
     );
     this.stats.lastCacheHit = packed.cacheHit;
 
-    if (packed.visibleCount <= 0) {
+    const visibleCount = Math.min(packed.visibleCount, this.#serenity.effectiveMax);
+    if (visibleCount <= 0) {
       this.stats.lastSkippedReason = packed.skipReason;
       return;
     }
@@ -480,6 +462,7 @@ export class CanyonSwiftsPass implements RenderPass {
       ? Math.max(0, Math.min(64, starRgb?.[1] ?? 0.96))
       : 0.96;
     const sb = Number.isFinite(starRgb?.[2]) ? Math.max(0, Math.min(64, starRgb?.[2] ?? 0.9)) : 0.9;
+    const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
 
     const p = this.#paramsData;
     p[0] = simTimeS;
@@ -494,6 +477,16 @@ export class CanyonSwiftsPass implements RenderPass {
     p[9] = sg;
     p[10] = sb;
     p[11] = 0;
+    writeRingNicheUniforms(
+      p,
+      12,
+      prof.palettes.cliffDart ?? DEFAULT_NICHE_PALETTE,
+      prof.biolumRgb ?? DEFAULT_BIOLUM_RGB,
+      prof.tailForkFactor,
+      prof.flapRateMul,
+      this.#serenity.alpha,
+      prof.biolumGain,
+    );
 
     let uploadedBytes = 0;
 
@@ -519,8 +512,8 @@ export class CanyonSwiftsPass implements RenderPass {
       uploadedBytes += SW_PARAMS_BYTES;
     }
 
-    const floatCount = packed.visibleCount * CANYON_SWIFTS_INSTANCE_FLOATS;
-    let instancesDirty = this.#uploadedInstancesCount !== packed.visibleCount;
+    const floatCount = visibleCount * CANYON_SWIFTS_INSTANCE_FLOATS;
+    let instancesDirty = this.#uploadedInstancesCount !== visibleCount;
     if (!instancesDirty) {
       const src = this.#scratch.packed;
       const dst = this.#uploadedInstances;
@@ -532,7 +525,7 @@ export class CanyonSwiftsPass implements RenderPass {
       }
     }
     if (instancesDirty) {
-      const uploadBytes = packed.visibleCount * CANYON_SWIFTS_INSTANCE_BYTES;
+      const uploadBytes = visibleCount * CANYON_SWIFTS_INSTANCE_BYTES;
       this.#device.queue.writeBuffer(
         this.#instanceBuffer,
         0,
@@ -541,7 +534,7 @@ export class CanyonSwiftsPass implements RenderPass {
         uploadBytes,
       );
       this.#uploadedInstances.set(this.#scratch.packed.subarray(0, floatCount), 0);
-      this.#uploadedInstancesCount = packed.visibleCount;
+      this.#uploadedInstancesCount = visibleCount;
       uploadedBytes += uploadBytes;
     }
     this.stats.lastUploadedBytes = uploadedBytes;
@@ -570,7 +563,7 @@ export class CanyonSwiftsPass implements RenderPass {
       );
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(6, packed.visibleCount, 0, 0);
+      shared.encoder.draw(6, visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
       let pass: GPURenderPassEncoder | null = null;
@@ -587,7 +580,7 @@ export class CanyonSwiftsPass implements RenderPass {
         );
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, this.#bindGroup);
-        pass.draw(6, packed.visibleCount, 0, 0);
+        pass.draw(6, visibleCount, 0, 0);
       } finally {
         try {
           pass?.end();
@@ -599,7 +592,7 @@ export class CanyonSwiftsPass implements RenderPass {
       this.stats.lastCoalesced = false;
     }
 
-    this.stats.lastVisibleCount = packed.visibleCount;
+    this.stats.lastVisibleCount = visibleCount;
     this.stats.lastDrawCalls = 1;
     this.stats.lastSkippedReason = 'none';
   }

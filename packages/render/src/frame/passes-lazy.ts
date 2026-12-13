@@ -4,9 +4,16 @@
 // `import()` loaders so dormant optional passes stay in split on-demand chunks off bare `/`.
 //
 // Parity with every `src/*/pass.ts` on disk is enforced statically by `passes-lazy.test.ts`.
-import type { RingSpec } from '@arcward/core';
+import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type {
+  LifeDensityMode,
+  MicroEcologyPassControl,
+  VistaEcology,
+} from './micro-ecology-director.ts';
 import {
   enabledLazyPasses,
+  MANAGED_MICRO_ECOLOGY_IDS as ids,
   isPassEnabled,
   type LazyPassEntry,
   type PassEntry,
@@ -15,6 +22,85 @@ import {
 } from './pass-filter.ts';
 
 export { enabledLazyPasses, isPassEnabled, type LazyPassEntry, type PassMeta };
+
+export function lazySlot(e: LazyPassEntry) {
+  return { id: e.id, meta: e.meta, module: null, load: e.load, loadPromise: null };
+}
+
+/** A per-renderer gate. Keep URL pins separate from admission, including on
+ * device recovery. Standalone main-thread workbenches retain direct flags. */
+export class LazyEcology {
+  readonly flags: Set<string>;
+  #director?: VistaEcology;
+  #mode: LifeDensityMode = 'minimal';
+  #loading = false;
+  #destroyed = false;
+  readonly #requested: ReadonlySet<string>;
+
+  constructor(
+    requested: ReadonlySet<string>,
+    listen = typeof document === 'undefined' && typeof globalThis.addEventListener === 'function',
+  ) {
+    this.#requested = requested;
+    this.flags = new Set(requested);
+    if (!listen) return;
+    for (const id of ids) this.flags.delete(id);
+    globalThis.addEventListener('message', this.#receive);
+  }
+
+  readonly #receive = (ev: MessageEvent): void => {
+    const mode = ev.data?.__arcwardLifeDensity;
+    if (mode === 'minimal' || mode === 'serene' || mode === 'rich') void this.setMode(mode);
+  };
+
+  async setMode(mode: LifeDensityMode): Promise<void> {
+    this.#mode = mode;
+    if (this.#director) {
+      this.#director.mode = mode;
+      return;
+    }
+    if (mode === 'minimal' || this.#loading || this.#destroyed) return;
+    this.#loading = true;
+    try {
+      const { VistaEcology } = await import('./micro-ecology-director.ts');
+      if (!this.#destroyed) this.#director = new VistaEcology(this.#mode, this.#requested);
+    } catch (error) {
+      obs.error(error, { kind: 'render.ecology.load' });
+    } finally {
+      this.#loading = false;
+    }
+  }
+
+  frame<T extends { id: string }>(
+    ctx: FrameContext & { dtS?: number },
+    passes: readonly RenderPass[],
+    slots: readonly T[],
+  ): T[] | null {
+    const mask = this.#director?.frame(ctx, passes);
+    if (!mask) return null;
+    const pending = [] as T[];
+    for (let i = 0; i < ids.length; i++) {
+      if (!(mask & (1 << i))) continue;
+      const id = ids[i];
+      if (!id) continue;
+      const slot = slots.find((s) => s.id === id);
+      if (slot) {
+        this.flags.add(id);
+        pending.push(slot);
+      }
+    }
+    return pending.length ? pending : null;
+  }
+
+  allow(pass: RenderPass & MicroEcologyPassControl): boolean {
+    return this.#director?.allow(pass) ?? true;
+  }
+
+  destroy(): void {
+    this.#destroyed = true;
+    globalThis.removeEventListener?.('message', this.#receive);
+  }
+}
 
 /**
  * Static flag and supersession metadata for every `src/<id>/pass.ts` module in `@arcward/render`.
@@ -184,8 +270,115 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'zodiacal-band': { flag: 'zodiacal-band' },
 };
 
-const PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
-  import.meta.glob<PassModule>('../*/pass.ts');
+/**
+ * Default-on bare `/` pass ids bundled into a single lazy chunk (`./default-passes.ts`) so cold
+ * boot fetches 1 chunk instead of 36 staggered per-pass chunks (`#5607`), while keeping all ~126
+ * opt-in and demoted scenery passes split on demand.
+ */
+export const DEFAULT_BOOT_PASS_IDS: readonly string[] = [
+  'ambient',
+  'arch-optics',
+  'atmo-hifi-apply',
+  'atmosphere-hifi',
+  'building',
+  'caves-lighting',
+  'clouds',
+  'contact-shadows',
+  'craft',
+  'digging',
+  'echo-stones',
+  'ecology',
+  'fauna',
+  'groundcover',
+  'habitat-lights',
+  'hero-landmarks',
+  'hifi-sky',
+  'horizon-skirt',
+  'micro-life',
+  'models',
+  'post',
+  'prepass',
+  'reflections',
+  'resolve',
+  'scene-copy',
+  'shadows',
+  'sky-delighters',
+  'surfaces',
+  'terrain',
+  'trees',
+  'underground-caves',
+  'water',
+  'waterfalls',
+  'weather',
+  'world-markings',
+  'world-screens',
+];
+
+let defaultPassesBundlePromise: Promise<typeof import('./default-passes.ts')> | null = null;
+
+function loadDefaultPassesBundle(): Promise<typeof import('./default-passes.ts')> {
+  defaultPassesBundlePromise ??= import('./default-passes.ts');
+  return defaultPassesBundlePromise;
+}
+
+// Negative globs exclude the 36 bundled default-on passes so Vite emits zero
+// `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings and zero 100-byte facade chunks while still
+// auto-discovering every opt-in and future `src/*/pass.ts` folder.
+const OPT_IN_PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
+  import.meta.glob<PassModule>([
+    '../*/pass.ts',
+    '!../ambient/pass.ts',
+    '!../arch-optics/pass.ts',
+    '!../atmo-hifi-apply/pass.ts',
+    '!../atmosphere-hifi/pass.ts',
+    '!../building/pass.ts',
+    '!../caves-lighting/pass.ts',
+    '!../clouds/pass.ts',
+    '!../contact-shadows/pass.ts',
+    '!../craft/pass.ts',
+    '!../digging/pass.ts',
+    '!../echo-stones/pass.ts',
+    '!../ecology/pass.ts',
+    '!../fauna/pass.ts',
+    '!../groundcover/pass.ts',
+    '!../habitat-lights/pass.ts',
+    '!../hero-landmarks/pass.ts',
+    '!../hifi-sky/pass.ts',
+    '!../horizon-skirt/pass.ts',
+    '!../micro-life/pass.ts',
+    '!../models/pass.ts',
+    '!../post/pass.ts',
+    '!../prepass/pass.ts',
+    '!../reflections/pass.ts',
+    '!../resolve/pass.ts',
+    '!../scene-copy/pass.ts',
+    '!../shadows/pass.ts',
+    '!../sky-delighters/pass.ts',
+    '!../surfaces/pass.ts',
+    '!../terrain/pass.ts',
+    '!../trees/pass.ts',
+    '!../underground-caves/pass.ts',
+    '!../water/pass.ts',
+    '!../waterfalls/pass.ts',
+    '!../weather/pass.ts',
+    '!../world-markings/pass.ts',
+    '!../world-screens/pass.ts',
+  ]);
+
+const PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> = {
+  ...OPT_IN_PASS_LOADERS,
+  ...Object.fromEntries(
+    DEFAULT_BOOT_PASS_IDS.map((id) => [
+      `../${id}/pass.ts`,
+      async (): Promise<PassModule> => {
+        const { DEFAULT_PASS_MODULES } = await loadDefaultPassesBundle();
+        const mod = DEFAULT_PASS_MODULES[id];
+        if (!mod) throw new Error(`missing default pass module "${id}"`);
+        return mod;
+      },
+    ]),
+  ),
+};
 
 /**
  * Returns sorted lightweight pass descriptors for every `src/<id>/pass.ts` in this package

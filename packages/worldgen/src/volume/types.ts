@@ -2,7 +2,6 @@
 // (docs/tasks/m2-digging-volume.md, docs/design/10-digging-and-building.md).
 // Pure exact arithmetic + @arcward/detmath (safe at great-ring circumferences up to 2^53).
 import { floorMod, type MaterialId, type RingPos, TILE_BASE_M, TILE_QUADS } from '@arcward/core';
-import { clamp } from '@arcward/detmath';
 import type { RingContext } from '../context/ring-context.ts';
 
 /** Interior voxel count along each axis of a sparse volume storage chunk (16^3 = 4,096). */
@@ -30,6 +29,9 @@ export const VOLUME_CHUNK_FORMAT_VERSION = 1;
 const INV_CHUNK_SPAN = 1 / VOLUME_CHUNK_SPAN_M; // 2^-4, exact
 const INV_BAND_M = 1 / VOLUME_BAND_M; // 2^-1, exact
 const DEQUANT_SCALE = VOLUME_BAND_M / VOLUME_SDF_MAX;
+const QUANT_SCALE = VOLUME_SDF_MAX * INV_BAND_M; // 63.5, exact
+const PACK_CHUNK_CS_LIMIT = 0x2000_0000; // 2^29; paired with 24-bit (cu, ch) stays < 2^53
+const PACK_COLUMN_CS_LIMIT = 0x1_0000_0000; // 2^32; paired with 16-bit cu stays < 2^48
 
 /** Canonical integer coordinates of one 16 × 16 × 16 m sparse volume chunk. */
 export interface VolumeChunkKey {
@@ -221,6 +223,45 @@ export function columnKeyId(cs: number, cu: number): string {
   return `${cs}:${cu}`;
 }
 
+/**
+ * Packs wrapped `(cs, cu, ch)` into an exact safe IEEE-754 integer `[0, 2^53)` for monomorphic
+ * `Map<number, ...>` lookups without template-string allocation, or `-1` when outside fast range.
+ */
+export function tryPackChunkKey(cs: number, cu: number, ch: number): number {
+  if (
+    cs >= 0 &&
+    cs < PACK_CHUNK_CS_LIMIT &&
+    Math.trunc(cs) === cs &&
+    cu >= -2048 &&
+    cu < 2048 &&
+    (cu | 0) === cu &&
+    ch >= -2048 &&
+    ch < 2048 &&
+    (ch | 0) === ch
+  ) {
+    return cs * 0x100_0000 + ((cu + 2048) << 12) + (ch + 2048);
+  }
+  return -1;
+}
+
+/**
+ * Packs wrapped `(cs, cu)` into an exact safe IEEE-754 integer `[0, 2^48)` for monomorphic
+ * `Map<number, ...>` lookups without template-string allocation, or `-1` when outside fast range.
+ */
+export function tryPackColumnKey(cs: number, cu: number): number {
+  if (
+    cs >= 0 &&
+    cs < PACK_COLUMN_CS_LIMIT &&
+    Math.trunc(cs) === cs &&
+    cu >= -32768 &&
+    cu < 32768 &&
+    (cu | 0) === cu
+  ) {
+    return cs * 0x1_0000 + (cu + 32768);
+  }
+  return -1;
+}
+
 /** Linear row-major index inside a `16 × 16 × 16` interior storage chunk (`s` fastest, then `u`, `h`). */
 export function voxelIndex(ls: number, lu: number, lh: number): number {
   return (lh * VOLUME_CHUNK_VOXELS + lu) * VOLUME_CHUNK_VOXELS + ls;
@@ -233,15 +274,17 @@ export function paddedIndex(ls: number, lu: number, lh: number, size: number): n
 
 /** Quantises signed distance (metres) linearly into symmetric integer range `[-127, 127]`. */
 export function quantiseSdf(densityM: number): number {
-  if (!Number.isFinite(densityM)) {
-    if (Number.isNaN(densityM)) return 0;
-    return densityM > 0 ? VOLUME_SDF_MAX : -VOLUME_SDF_MAX;
+  if (densityM >= VOLUME_BAND_M) return VOLUME_SDF_MAX;
+  if (densityM <= -VOLUME_BAND_M) return -VOLUME_SDF_MAX;
+  if (!Number.isNaN(densityM)) {
+    const q = Math.round(densityM * QUANT_SCALE);
+    return q === 0 ? 0 : q;
   }
-  const q = Math.round(clamp(densityM * INV_BAND_M, -1, 1) * VOLUME_SDF_MAX);
-  return q === 0 ? 0 : q;
+  return 0;
 }
 
 /** Converts a quantised Int8 SDF value in `[-127, 127]` back to metres in `[-VOLUME_BAND_M, VOLUME_BAND_M]`. */
 export function dequantiseSdf(q: number): number {
-  return clamp(q, -VOLUME_SDF_MAX, VOLUME_SDF_MAX) * DEQUANT_SCALE;
+  const c = q >= VOLUME_SDF_MAX ? VOLUME_SDF_MAX : Math.max(q, -VOLUME_SDF_MAX);
+  return c * DEQUANT_SCALE;
 }

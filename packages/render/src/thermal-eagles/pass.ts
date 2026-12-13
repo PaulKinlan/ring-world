@@ -20,6 +20,22 @@ import {
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import {
+  buildMicroEcologyF16Aliases,
+  clamp01,
+  DEFAULT_BIOLUM_RGB,
+  DEFAULT_NICHE_PALETTE,
+  microEcologyDeviceHasF16,
+  RING_NICHE_UNIFORM_FLOATS,
+  smoothstep01 as smoothstep,
+  writeRingNicheUniforms,
+} from '../micro-ecology/pass-helpers.ts';
+import {
+  createSerenityPassState,
+  deriveRingMicroEcologyProfile,
+  type RingMicroEcologyProfile,
+  updateSerenityPassState,
+} from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
@@ -45,57 +61,23 @@ import thermalEaglesBodyWgsl from './thermal-eagles.wgsl?raw';
 /** Feature flag gating thermal-circling broad-winged raptors. */
 export const flag = THERMAL_EAGLES_FLAG;
 
-const TE_F32_ALIASES = [
-  'alias tef16 = f32;',
-  'alias tevec2 = vec2<f32>;',
-  'alias tevec3 = vec3<f32>;',
-  'alias tevec4 = vec4<f32>;',
-].join('\n');
-
-const TE_F16_ALIASES = [
-  'enable f16;',
-  'alias tef16 = f16;',
-  'alias tevec2 = vec2<f16>;',
-  'alias tevec3 = vec3<f16>;',
-  'alias tevec4 = vec4<f16>;',
-].join('\n');
-
-/**
- * Composes WGSL for `ThermalEaglesPass`, enabling `shader-f16` packed varyings when supported
- * by the adapter (`f32` fallback for SwiftShader / non-f16).
- */
 export function buildThermalEaglesShaderWgsl(useF16 = false): string {
   return composeWgsl(
-    useF16 ? TE_F16_ALIASES : TE_F32_ALIASES,
+    buildMicroEcologyF16Aliases('te', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     thermalEaglesBodyWgsl,
   );
 }
-
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const THERMAL_EAGLES_SHADER_WGSL = buildThermalEaglesShaderWgsl(false);
-
-/** Prebuilt `shader-f16` WGSL shader source exported for unit/browser inspection. */
 export const THERMAL_EAGLES_SHADER_F16_WGSL = buildThermalEaglesShaderWgsl(true);
+export const deviceHasShaderF16 = microEcologyDeviceHasF16;
 
-/** Returns true when `device` advertises `shader-f16` support without throwing on mocks. */
-export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
-  try {
-    return Boolean(device?.features?.has('shader-f16'));
-  } catch {
-    return false;
-  }
-}
-
-const TE_PARAMS_FLOATS = 12;
+const TE_PARAMS_FLOATS = 12 + RING_NICHE_UNIFORM_FLOATS;
 const TE_PARAMS_BYTES = TE_PARAMS_FLOATS * 4;
 const TE_TIME_WRAP_S = 8192;
-/** Minimum sun visibility / elevation (`0.08 rad`) for sunlit thermal updraft columns. */
 export const THERMAL_EAGLES_MIN_SUN_VISIBLE = 0.06;
 export const THERMAL_EAGLES_MIN_SUN_ELEV_RAD = 0.08;
-
-// Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
 const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
@@ -112,15 +94,6 @@ export interface ThermalEaglesPassOptions {
   readonly reducedMotion?: boolean;
   readonly heightSampler?: ThermalEaglesHeightSampler | null;
   readonly debugOverride?: ThermalEaglesDebugOverride | null;
-}
-
-function clamp01(v: number): number {
-  return Math.min(1, Math.max(0, v));
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
 }
 
 export class ThermalEaglesPass implements RenderPass {
@@ -151,6 +124,8 @@ export class ThermalEaglesPass implements RenderPass {
   #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #profile: RingMicroEcologyProfile | null = null;
+  readonly #serenity = createSerenityPassState(THERMAL_EAGLES_MAX_INSTANCES);
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #instanceBuffer: GPUBuffer | null = null;
@@ -216,12 +191,17 @@ export class ThermalEaglesPass implements RenderPass {
     this.#debugOverride = override;
   }
 
+  setSerenityGain(gain: number, densityScale: number): void {
+    updateSerenityPassState(this.#serenity, gain, densityScale, THERMAL_EAGLES_MAX_INSTANCES);
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#scratch.cacheValid = false;
     this.#uploadedParamsValid = false;
     this.#uploadedInstancesCount = -1;
@@ -361,6 +341,7 @@ export class ThermalEaglesPass implements RenderPass {
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#scratch.cacheValid = false;
   }
 
@@ -404,7 +385,7 @@ export class ThermalEaglesPass implements RenderPass {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
-    const staticSkip = thermalEaglesStaticSkipReason(ring, this.#enabled);
+    const staticSkip = thermalEaglesStaticSkipReason(ring, this.#enabled && this.#serenity.active);
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
       return;
@@ -463,7 +444,8 @@ export class ThermalEaglesPass implements RenderPass {
     );
     this.stats.lastCacheHit = packed.cacheHit;
 
-    if (packed.visibleCount <= 0) {
+    const visibleCount = Math.min(packed.visibleCount, this.#serenity.effectiveMax);
+    if (visibleCount <= 0) {
       this.stats.lastSkippedReason = packed.skipReason;
       return;
     }
@@ -481,6 +463,7 @@ export class ThermalEaglesPass implements RenderPass {
       ? Math.max(0, Math.min(64, starRgb?.[1] ?? 0.96))
       : 0.96;
     const sb = Number.isFinite(starRgb?.[2]) ? Math.max(0, Math.min(64, starRgb?.[2] ?? 0.9)) : 0.9;
+    const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
 
     const p = this.#paramsData;
     p[0] = simTimeS;
@@ -495,6 +478,16 @@ export class ThermalEaglesPass implements RenderPass {
     p[9] = sg;
     p[10] = sb;
     p[11] = 0;
+    writeRingNicheUniforms(
+      p,
+      12,
+      prof.palettes.thermalSoarer ?? DEFAULT_NICHE_PALETTE,
+      prof.biolumRgb ?? DEFAULT_BIOLUM_RGB,
+      prof.soarSpanMul,
+      prof.soarRadiusMul,
+      this.#serenity.alpha,
+      prof.tailForkFactor,
+    );
 
     let uploadedBytes = 0;
 
@@ -520,8 +513,8 @@ export class ThermalEaglesPass implements RenderPass {
       uploadedBytes += TE_PARAMS_BYTES;
     }
 
-    const floatCount = packed.visibleCount * THERMAL_EAGLES_INSTANCE_FLOATS;
-    let instancesDirty = this.#uploadedInstancesCount !== packed.visibleCount;
+    const floatCount = visibleCount * THERMAL_EAGLES_INSTANCE_FLOATS;
+    let instancesDirty = this.#uploadedInstancesCount !== visibleCount;
     if (!instancesDirty) {
       const src = this.#scratch.packed;
       const dst = this.#uploadedInstances;
@@ -533,7 +526,7 @@ export class ThermalEaglesPass implements RenderPass {
       }
     }
     if (instancesDirty) {
-      const uploadBytes = packed.visibleCount * THERMAL_EAGLES_INSTANCE_BYTES;
+      const uploadBytes = visibleCount * THERMAL_EAGLES_INSTANCE_BYTES;
       this.#device.queue.writeBuffer(
         this.#instanceBuffer,
         0,
@@ -542,7 +535,7 @@ export class ThermalEaglesPass implements RenderPass {
         uploadBytes,
       );
       this.#uploadedInstances.set(this.#scratch.packed.subarray(0, floatCount), 0);
-      this.#uploadedInstancesCount = packed.visibleCount;
+      this.#uploadedInstancesCount = visibleCount;
       uploadedBytes += uploadBytes;
     }
     this.stats.lastUploadedBytes = uploadedBytes;
@@ -571,7 +564,7 @@ export class ThermalEaglesPass implements RenderPass {
       );
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(6, packed.visibleCount, 0, 0);
+      shared.encoder.draw(6, visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
       let pass: GPURenderPassEncoder | null = null;
@@ -588,7 +581,7 @@ export class ThermalEaglesPass implements RenderPass {
         );
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, this.#bindGroup);
-        pass.draw(6, packed.visibleCount, 0, 0);
+        pass.draw(6, visibleCount, 0, 0);
       } finally {
         try {
           pass?.end();
@@ -600,7 +593,7 @@ export class ThermalEaglesPass implements RenderPass {
       this.stats.lastCoalesced = false;
     }
 
-    this.stats.lastVisibleCount = packed.visibleCount;
+    this.stats.lastVisibleCount = visibleCount;
     this.stats.lastDrawCalls = 1;
     this.stats.lastSkippedReason = 'none';
   }
