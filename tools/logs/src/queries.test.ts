@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { formatSlow } from './format.ts';
+import { formatErrors, formatSlow } from './format.ts';
 import {
   isFrameSpanName,
   queryErrors,
@@ -33,6 +33,32 @@ describe('errors', () => {
   it('filters by session and honours the limit', () => {
     expect(queryErrors(f.db, { ...all, session: 's0' }).map((e) => e.id)).toEqual(['e-old']);
     expect(queryErrors(f.db, { limit: 1 })).toHaveLength(1);
+  });
+  it('parses errors.data_json into data and formats compact context (#5509)', () => {
+    const g = fixture();
+    const dataObj = { phase: 'sim', breadcrumbs: [{ t: 10, msg: 'step-1' }] };
+    g.insert('errors', {
+      id: 'e-ctx',
+      fingerprint: 'fp-ctx',
+      first_seen: T,
+      last_seen: T,
+      count: 2,
+      message: 'Context failure',
+      stack: null,
+      data_json: JSON.stringify(dataObj),
+      build: 'dev',
+      thread: 'sim',
+      session: 's1',
+    });
+    const rows = queryErrors(g.db, { ...all, session: 's1' });
+    const ctxRow = rows.find((e) => e.id === 'e-ctx');
+    expect(ctxRow?.data).toEqual(dataObj);
+    const oldRow = rows.find((e) => e.id === 'e-new');
+    expect(oldRow?.data).toBeNull();
+    const formatted = formatErrors(ctxRow ? [ctxRow] : []);
+    expect(formatted).toContain('context ');
+    expect(formatted).toContain('step-1');
+    g.dispose();
   });
 });
 

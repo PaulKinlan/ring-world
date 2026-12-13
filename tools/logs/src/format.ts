@@ -38,6 +38,19 @@ export interface FormatErrorOptions {
   rawStack?: boolean;
 }
 
+function errorContextText(e: ErrorRow): string {
+  let ctx = e.data;
+  if (ctx === undefined && typeof e.data_json === 'string' && e.data_json.length > 0) {
+    try {
+      ctx = JSON.parse(e.data_json);
+    } catch {
+      ctx = e.data_json;
+    }
+  }
+  if (ctx == null || ctx === '') return '';
+  return `\n    context ${short(ctx, 300)}`;
+}
+
 export function formatErrors(rows: ErrorRow[], opts?: FormatErrorOptions): string {
   if (!Array.isArray(rows) || rows.length === 0) return 'No errors.';
   const raw = opts?.rawStack === true;
@@ -48,7 +61,7 @@ export function formatErrors(rows: ErrorRow[], opts?: FormatErrorOptions): strin
       const chosenRaw = raw ? e.stack : e.resolved_stack || e.stack;
       const chosen = typeof chosenRaw === 'string' ? chosenRaw : '';
       const stack = chosen ? `\n${indent(chosen.split('\n').slice(0, 8).join('\n'))}` : '';
-      return `${head}\n    ${meta}${stack}`;
+      return `${head}\n    ${meta}${stack}${errorContextText(e)}`;
     })
     .join('\n\n');
 }

@@ -906,17 +906,19 @@ export function startApp(opts: AppOptions): App {
     step('workers', () => {
       const { snapshots, simRender, gens, obsPorts } = wiring as NonNullable<typeof wiring>;
       const flags = app.flags as string[];
-      const onWorkerError = (kind: string) => (ev: ErrorEvent) => {
+      const onWorkerError = (kind: string) => (ev: ErrorEvent) =>
         obs.error(ev.error ?? ev.message, { worker: kind, kind: 'worker-load' });
-      };
-
+      const onChErr = (channel: string) => (err: Error) =>
+        obs.errorFrom(err, { kind: 'transport', channel });
       const renderWorker = workers('render', 0);
       renderWorkerRef = renderWorker;
       live.push(renderWorker);
       const onRenderError = onWorkerError('render');
       renderWorker.addEventListener('error', onRenderError);
       stops.push(() => renderWorker.removeEventListener('error', onRenderError));
-      const render = new Channel<RenderToMain, MainToRender>(renderWorker);
+      const render = new Channel<RenderToMain, MainToRender>(renderWorker, {
+        onError: onChErr('render'),
+      });
       stops.push(() => render.close());
       app.render = render;
       const offscreen = opts.canvas.transferControlToOffscreen();
@@ -997,18 +999,16 @@ export function startApp(opts: AppOptions): App {
           () => {},
         );
       });
-
       const simWorker = workers('sim', 0);
       live.push(simWorker);
       const onSimError = onWorkerError('sim');
       simWorker.addEventListener('error', onSimError);
       stops.push(() => simWorker.removeEventListener('error', onSimError));
-      const sim = new Channel<SimToMain, MainToSim>(simWorker);
+      const sim = new Channel<SimToMain, MainToSim>(simWorker, { onError: onChErr('sim') });
       stops.push(() => sim.close());
       app.sim = sim;
       sim.on('ready', () => {
-        if (stopped) return;
-        obs.event('sim.ready');
+        if (!stopped) obs.event('sim.ready');
       });
       // For the UI and the bench, which add their own listeners through app.sim.
       sim.on('survey', () => {});

@@ -18,6 +18,8 @@ export interface ErrorRow {
   message: string;
   stack: string | null;
   resolved_stack?: string | null;
+  data_json?: string | null;
+  data?: unknown;
   build: string | null;
   gen: string | null;
   address: string | null;
@@ -129,9 +131,10 @@ function parseJson(text: unknown): unknown {
 /** Errors seen in the window, newest first. One row per fingerprint, with its count. */
 export function queryErrors(db: DatabaseSync, f: Filter): ErrorRow[] {
   const w = where(f, 'last_seen');
-  return db
+  const rows = db
     .prepare(`SELECT * FROM errors${w.sql} ORDER BY last_seen DESC LIMIT ?`)
-    .all(...w.params, safeLimit(f.limit)) as unknown as ErrorRow[];
+    .all(...w.params, safeLimit(f.limit)) as unknown as Array<Record<string, unknown>>;
+  return rows.map((r) => ({ ...r, data: parseJson(r.data_json) }) as ErrorRow);
 }
 
 export function queryReports(db: DatabaseSync, f: Filter & { type?: string }): ReportRow[] {
