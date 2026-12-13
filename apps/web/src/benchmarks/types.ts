@@ -88,7 +88,7 @@ export interface SubsystemScorecardEntry {
   };
 }
 
-export interface WasmFleetSummary {
+interface WasmFleetSummary {
   readonly totalModules: number;
   readonly maxModuleBytesCap: number;
   readonly rawBytes: number;

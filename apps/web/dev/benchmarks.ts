@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { Plugin } from 'vite';
 
 export const BENCHMARKS_DATA_PATH = '/benchmarks/data.json';
-export const BENCHMARKS_DATA_CACHE = 'public, max-age=300';
+const BENCHMARKS_DATA_CACHE = 'public, max-age=300';
 const SNAPSHOT_REL_PATH = join('docs', 'perf', 'public-benchmarks-snapshot.json');
 
 /**

@@ -7,7 +7,7 @@ import { PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR } from './snapshot-mirror.ts';
 import { mountSubsystemsSection } from './subsystems-view.ts';
 import { formatBytes, type GpuLedgerRun, type PublicBenchmarksSnapshot } from './types.ts';
 
-export interface MountBenchmarksOptions {
+interface MountBenchmarksOptions {
   readonly snapshot?: PublicBenchmarksSnapshot;
   readonly fetchImpl?: CommunityFetchFn;
   readonly communityTimeoutMs?: number;

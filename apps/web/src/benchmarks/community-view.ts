@@ -6,12 +6,12 @@ import type { CommunityBenchmarksSummary, CommunityWindow } from './types.ts';
 
 export type CommunityFetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
-export interface CommunitySectionOptions {
+interface CommunitySectionOptions {
   readonly fetchImpl?: CommunityFetchFn;
   readonly timeoutMs?: number;
 }
 
-export interface CommunitySectionHandle {
+interface CommunitySectionHandle {
   reload(win?: CommunityWindow): Promise<void>;
   destroy(): void;
 }
