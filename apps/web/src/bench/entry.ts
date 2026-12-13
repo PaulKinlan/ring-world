@@ -6,6 +6,10 @@ import type { ObsRecord, Quality } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { WorkerFactory } from '../app.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
+import {
+  needsOptInConfigurePreload,
+  preloadOptInConfigureFlags,
+} from '../skeleton/flag-manifest.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import { attachBench } from './harness.ts';
@@ -85,10 +89,14 @@ const shotQuality = shotOnly ? ((params.get('quality') as Quality | null) ?? 'hi
 // Reference views show the world only (#4739): Clean View (`aw-clean`) hides every HUD pill and
 // panel, including default-on UI flags graduated later (e.g. `ring-minimap`, #4637).
 if (shotOnly) applyBenchShotCleanView(document);
+const bootLocation = applyBenchDefaultOptOuts(loc, { bench: isBench, shotOnly });
+if (needsOptInConfigurePreload(bootLocation.search)) {
+  await preloadOptInConfigureFlags(bootLocation.search);
+}
 const app = startSkeleton({
   canvas,
   message,
-  location: applyBenchDefaultOptOuts(loc, { bench: isBench, shotOnly }),
+  location: bootLocation,
   hud: !shotOnly,
   ...(shotQuality ? { quality: shotQuality } : {}),
   history: noopHistory,
