@@ -1,8 +1,8 @@
 // Paired pure-JS/TS-first vs. WASM benchmark suite for `@arcward/worldgen` features,
 // caves, climate, weather, and subsurface volume fields (#5637, Design 70).
 //
-// Specifically surfaces ROI on `probe-waterfall-kernel` (230 B / 640 KiB), `walk-base5-kernel`,
-// `features-grid/probe`, `caves-kernel`, `climate-kernel`, `weather-band/point`, and `volume-kernel`.
+// Specifically surfaces ROI on `features-grid/probe` (and pure-TS waterfalls/walk-probe),
+// `caves-kernel`, `climate-kernel`, `weather-band/point`, and `volume-kernel`.
 import { BUDGETS, type RingPos, type RingSpec } from '@arcward/core';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { expect, test } from 'vitest';
@@ -12,14 +12,8 @@ import { createCaveSample } from '../caves/types.ts';
 import { climateAt, climateInto, createClimateSample } from '../climate/climate.ts';
 import { setClimateWasmDisabledForTest } from '../climate/wasm/index.ts';
 import { ringContext } from '../context/ring-context.ts';
-import {
-  collectBlockWaterfalls,
-  collectBlockWaterfallsTs,
-  type WaterfallCandidate,
-} from '../features/probe.ts';
-import { setForceProbeWaterfallTsFallback } from '../features/probe-wasm/index.ts';
+import { collectBlockWaterfalls, type WaterfallCandidate } from '../features/probe.ts';
 import { sectorFeatures } from '../features/sector.ts';
-import { setForceWalkBase5TsFallback } from '../features/walk-wasm/index.ts';
 import { featuresNear } from '../features/walking.ts';
 import { baseDensityAt, sampleVolumeInto } from '../volume/field.ts';
 import { createVolumeStore } from '../volume/store.ts';
@@ -51,7 +45,7 @@ function printFeatureRow(
   );
 }
 
-test('features & waterfalls: featuresNear (cold/warm), walk-base5 & probe-waterfall ROI (pure-ts FIRST vs wasm)', async ({
+test('features & waterfalls: featuresNear (cold/warm), sectorFeatures & collectBlockWaterfalls baseline', async ({
   bench,
 }) => {
   const ctx = ringContext(SMALL_SPEC);
@@ -70,87 +64,45 @@ test('features & waterfalls: featuresNear (cold/warm), walk-base5 & probe-waterf
   const provCarve = provinceCarve(ctx, 1);
   const wfOut: WaterfallCandidate[] = [];
 
-  try {
-    const r = await bench.compare(
-      bench('probeWaterfall(prov) pure-ts', () => {
-        wfOut.length = 0;
-        collectBlockWaterfallsTs(
-          provCarve,
-          ctx.spec.circumferenceM,
-          0,
-          ctx.spec.circumferenceM,
-          -ctx.halfWidthM,
-          ctx.halfWidthM,
-          wfOut,
-        );
-        sink += wfOut.length;
-      }),
-      bench('probeWaterfall(prov) wasm', () => {
-        setForceProbeWaterfallTsFallback(false);
-        wfOut.length = 0;
-        collectBlockWaterfalls(
-          provCarve,
-          ctx.spec.circumferenceM,
-          0,
-          ctx.spec.circumferenceM,
-          -ctx.halfWidthM,
-          ctx.halfWidthM,
-          wfOut,
-        );
-        sink += wfOut.length;
-      }),
-      bench('featuresNear(warm) pure-ts', () => {
-        setForceWalkBase5TsFallback(true);
-        setForceProbeWaterfallTsFallback(true);
-        sink += featuresNear(ctx, pos, 8000).length;
-      }),
-      bench('featuresNear(warm) wasm', () => {
-        setForceWalkBase5TsFallback(false);
-        setForceProbeWaterfallTsFallback(false);
-        sink += featuresNear(ctx, pos, 8000).length;
-      }),
-      bench('sectorFeatures(new) pure-ts', () => {
-        setForceWalkBase5TsFallback(true);
-        setForceProbeWaterfallTsFallback(true);
-        sink += sectorFeatures(ringContext(SMALL_SPEC), 4, 0).features.length;
-      }),
-      bench('sectorFeatures(new) wasm', () => {
-        setForceWalkBase5TsFallback(false);
-        setForceProbeWaterfallTsFallback(false);
-        sink += sectorFeatures(ringContext(SMALL_SPEC), 4, 0).features.length;
-      }),
-      BENCH_OPTS,
-    );
+  const r = await bench.compare(
+    bench('probeWaterfall(prov) pure-ts', () => {
+      wfOut.length = 0;
+      collectBlockWaterfalls(
+        provCarve,
+        ctx.spec.circumferenceM,
+        0,
+        ctx.spec.circumferenceM,
+        -ctx.halfWidthM,
+        ctx.halfWidthM,
+        wfOut,
+      );
+      sink += wfOut.length;
+    }),
+    bench('featuresNear(warm) pure-ts', () => {
+      sink += featuresNear(ctx, pos, 8000).length;
+    }),
+    bench('sectorFeatures(new) grid-wasm', () => {
+      sink += sectorFeatures(ringContext(SMALL_SPEC), 4, 0).features.length;
+    }),
+    BENCH_OPTS,
+  );
 
-    console.log(
-      `\nworldgen-feat\tfeaturesNear cold=${coldMs.toFixed(2)} ms | featureLookupUs budget=${BUDGETS.featureLookupUs} us | sectorFeaturesMs budget=${BUDGETS.sectorFeaturesMs} ms`,
-    );
-    printFeatureRow(
-      'features/probeWaterfall',
-      r.get('probeWaterfall(prov) pure-ts').latency.mean * 1000,
-      r.get('probeWaterfall(prov) wasm').latency.mean * 1000,
-      '230B/640KiB-probe',
-      'prov-waterfalls',
-    );
-    printFeatureRow(
-      'features/featuresNear-warm',
-      r.get('featuresNear(warm) pure-ts').latency.mean * 1000,
-      r.get('featuresNear(warm) wasm').latency.mean * 1000,
-      'probe+walk',
-      `budget=${BUDGETS.featureLookupUs}us`,
-    );
-    printFeatureRow(
-      'features/sectorFeatures',
-      r.get('sectorFeatures(new) pure-ts').latency.mean * 1000,
-      r.get('sectorFeatures(new) wasm').latency.mean * 1000,
-      '230B/640KiB-probe',
-      `budget=${BUDGETS.sectorFeaturesMs * 1000}us`,
-    );
-    expect(Number.isFinite(sink)).toBe(true);
-  } finally {
-    setForceWalkBase5TsFallback(false);
-    setForceProbeWaterfallTsFallback(false);
-  }
+  console.log(
+    `\nworldgen-feat\tfeaturesNear cold=${coldMs.toFixed(2)} ms | featureLookupUs budget=${BUDGETS.featureLookupUs} us | sectorFeaturesMs budget=${BUDGETS.sectorFeaturesMs} ms`,
+  );
+  const wfUs = r.get('probeWaterfall(prov) pure-ts').latency.mean * 1000;
+  const fnUs = r.get('featuresNear(warm) pure-ts').latency.mean * 1000;
+  const sfUs = r.get('sectorFeatures(new) grid-wasm').latency.mean * 1000;
+  console.log(
+    `worldgen-feat\t${'features/probeWaterfall'.padEnd(26)}\tts ${wfUs.toFixed(1).padStart(8)} us\tprov-waterfalls\t-> TS_ONLY`,
+  );
+  console.log(
+    `worldgen-feat\t${'features/featuresNear-warm'.padEnd(26)}\tts ${fnUs.toFixed(1).padStart(8)} us\tbudget=${BUDGETS.featureLookupUs}us\t-> TS_ONLY`,
+  );
+  console.log(
+    `worldgen-feat\t${'features/sectorFeatures'.padEnd(26)}\twasm ${sfUs.toFixed(1).padStart(8)} us\tbudget=${BUDGETS.sectorFeaturesMs * 1000}us\t-> grid+probe-wasm`,
+  );
+  expect(Number.isFinite(sink)).toBe(true);
 });
 
 test('caves, climate, weather & volume: pure-ts FIRST vs WASM comparisons', async ({ bench }) => {
