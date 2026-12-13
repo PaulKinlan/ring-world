@@ -15,7 +15,6 @@ const flag: FeatureFlag = {
     description: 'Harmonic chord-drive arc and thrust resonance HUD (KeyG/KeyH).',
     implies: ['craft'],
   },
-  defaultEnabled: true,
   turnsOn:
     'Tier 4 Sub-Orbital Pulse / Ballistic Chord Drive above the air slab (KeyG lock, KeyH launch/abort)',
   apply(app: App) {

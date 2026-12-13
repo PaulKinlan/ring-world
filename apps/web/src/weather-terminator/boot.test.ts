@@ -110,18 +110,16 @@ describe('weather-terminator/boot (#1106, #1873)', () => {
     vi.useRealTimers();
   });
 
-  it('is on with a bare link since 2026-12-11, off on a low-quality start and with no-terminator-weather', () => {
-    expect(SKELETON_DEFAULT_FLAGS).toContain(TERMINATOR_WEATHER_FLAG);
+  it('stays opt-in under Deep Sweep (#5374) and activates cleanly via ?flags=terminator-weather', () => {
+    expect(SKELETON_DEFAULT_FLAGS).not.toContain(TERMINATOR_WEATHER_FLAG);
     const bareFlags = resolveSkeletonDefaultFlags(parseFlags(''));
-    expect(bareFlags).toContain(TERMINATOR_WEATHER_FLAG);
-    const active = flagsOn(bareFlags, allFlags());
+    expect(bareFlags).not.toContain(TERMINATOR_WEATHER_FLAG);
+    expect(flagsOn(bareFlags, allFlags()).some((f) => f.name === TERMINATOR_WEATHER_FLAG)).toBe(
+      false,
+    );
+    const explicitFlags = resolveSkeletonDefaultFlags(parseFlags('?flags=terminator-weather'));
+    const active = flagsOn(['terminator-weather', ...explicitFlags], allFlags());
     expect(active.some((f) => f.name === TERMINATOR_WEATHER_FLAG)).toBe(true);
-    expect(resolveSkeletonDefaultFlags(parseFlags(''), { lowStart: true })).not.toContain(
-      TERMINATOR_WEATHER_FLAG,
-    );
-    expect(resolveSkeletonDefaultFlags(parseFlags('?flags=no-terminator-weather'))).not.toContain(
-      TERMINATOR_WEATHER_FLAG,
-    );
   });
 
   it('hardens computeTerminatorCaptionCue against none phase, infinite/NaN gusts, and yaw panning', () => {

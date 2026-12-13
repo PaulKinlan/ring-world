@@ -14,7 +14,6 @@ const flag: FeatureFlag = {
     description:
       'Live SVG orbital terminator map & O’Neill 3+3 cross-section with radial 0g altitude dot (Alt+Shift+5).',
   },
-  defaultEnabled: true,
   turnsOn:
     "Live SVG Ringworld Orbital & O'Neill Cylinder Cross-Section Mini-Map with terminator zones, Option B 3+3 strips, radial 0g altitude & rim/end-cap bar (Alt+Shift+5)",
   apply(app) {
