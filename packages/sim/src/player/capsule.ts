@@ -66,6 +66,45 @@ export const MAX_FALL_SPEED_MPS = 120;
 /** Local physics frame rebase distance (21 rules 4 & 6: 1 km). */
 export const REBASE_DISTANCE_M = 1000;
 
+/** Scratch state avoiding redundant same-normal micro-chatter sweeps in `stepCapsule`. */
+const scratchSlideTrack = {
+  hasHit: false,
+  prevSmallMoved: false,
+  hitS: 0,
+  hitU: 0,
+  hitH: 0,
+  ns: 0,
+  nu: 0,
+  nh: 1,
+};
+
+function recordSlideChatter(
+  hitS: number,
+  hitU: number,
+  hitH: number,
+  movedSq: number,
+  ns: number,
+  nu: number,
+  nh: number,
+): boolean {
+  const isSmallMoved = movedSq <= 4e-8 || (nh < MIN_WALKABLE_NORMAL_H && movedSq <= 1e-5);
+  const duplicate =
+    scratchSlideTrack.hasHit &&
+    scratchSlideTrack.prevSmallMoved &&
+    isSmallMoved &&
+    ns * scratchSlideTrack.ns + nu * scratchSlideTrack.nu + nh * scratchSlideTrack.nh > 0.999;
+  scratchSlideTrack.hasHit = true;
+  scratchSlideTrack.prevSmallMoved = isSmallMoved;
+  scratchSlideTrack.hitS = hitS;
+  scratchSlideTrack.hitU = hitU;
+  scratchSlideTrack.hitH = hitH;
+  scratchSlideTrack.ns = ns;
+  scratchSlideTrack.nu = nu;
+  scratchSlideTrack.nh = nh;
+  return duplicate;
+}
+
+/** Kinematic capsule controller and local-frame floating-origin physics (21, PR 8). */
 const SKIN_WIDTH_M = 1e-4;
 const MAX_SLIDE_ITERS = 4;
 const GROUND_PROBE_M = 0.08;
@@ -481,6 +520,8 @@ export function stepCapsule(
   let landNs = 0;
   let landNu = 0;
   let landNh = 1;
+  scratchSlideTrack.hasHit = false;
+  scratchSlideTrack.prevSmallMoved = false;
 
   const useWasmSlide = rt !== null && !(safeMaxStepM > 0 && state.grounded && !jumpPressed);
 
@@ -526,6 +567,10 @@ export function stepCapsule(
         sl[5] = hitH;
         break;
       }
+      const movedSq =
+        (hitS - curS) * (hitS - curS) +
+        (hitU - curU) * (hitU - curU) +
+        (hitH - curH) * (hitH - curH);
       const hn = hit.hitNormal;
       if (!rt.exports.resolveSlideHit(hitS, hitU, hitH, hn[0], hn[1], hn[2])) {
         sl[0] = 0;
@@ -533,8 +578,14 @@ export function stepCapsule(
         sl[2] = 0;
         break;
       }
-      if ((sl[14] ?? 0) < MIN_WALKABLE_NORMAL_H) {
+      const ns = sl[12] ?? 0;
+      const nu = sl[13] ?? 0;
+      const nh = sl[14] ?? 1;
+      if (nh < MIN_WALKABLE_NORMAL_H) {
         hitUnwalkable = true;
+      }
+      if (recordSlideChatter(hitS, hitU, hitH, movedSq, ns, nu, nh)) {
+        break;
       }
     }
 
@@ -695,6 +746,8 @@ export function stepCapsule(
       const movedS = hitS - curS;
       const movedU = hitU - curU;
       const movedH = hitH - curH;
+      const movedSq = movedS * movedS + movedU * movedU + movedH * movedH;
+      const duplicateZeroHit = recordSlideChatter(hitS, hitU, hitH, movedSq, ns, nu, nh);
       remS -= movedS;
       remU -= movedU;
       remH -= movedH;
@@ -883,6 +936,7 @@ export function stepCapsule(
           }
         }
       }
+      if (duplicateZeroHit) break;
     }
   }
 
@@ -990,7 +1044,20 @@ export function stepCapsule(
     } else {
       state.grounded = false;
     }
-  } else if (state.velH <= 0) {
+  } else if (
+    state.velH <= 0 &&
+    !(
+      scratchSlideTrack.hasHit &&
+      !landedWalkable &&
+      scratchSlideTrack.nh >= WALL_NORMAL_MIN_H &&
+      scratchSlideTrack.nh < MIN_WALKABLE_NORMAL_H &&
+      Math.hypot(
+        curS - scratchSlideTrack.hitS,
+        curU - scratchSlideTrack.hitU,
+        curH - scratchSlideTrack.hitH,
+      ) <= 2e-3
+    )
+  ) {
     // Short probe in case an airborne slide grazed right onto walkable ground.
     localToRingPos(origin, curS, curU, curH, circumferenceM, scratchFrom);
     localToRingPos(origin, curS, curU, curH - 0.02, circumferenceM, scratchTo);

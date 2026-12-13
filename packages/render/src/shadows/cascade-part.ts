@@ -105,6 +105,7 @@ export class CascadeShadowPart implements ShadowPart {
   readonly #renderedMatrix = new Float32Array(MAX_CASCADES * 16);
   readonly #renderedTexelM = new Float64Array(MAX_CASCADES);
   #lastCastersLen = -1;
+  readonly #lastCasters: ShadowCaster[] = [];
   #reducedMotion = false;
 
   constructor(options: CascadePartOptions = {}) {
@@ -242,7 +243,7 @@ export class CascadeShadowPart implements ShadowPart {
 
     if (count === 0) {
       this.#renderedMask = 0;
-      this.#lastCastersLen = casters.length;
+      this.#syncLastCasters(casters);
       // Leave the maps fully lit, so a stale shadow can never be read, clearing only dirty layers.
       for (let i = 0; i < this.#layers; i++) {
         const bit = 1 << i;
@@ -289,6 +290,7 @@ export class CascadeShadowPart implements ShadowPart {
       resources.markDirty();
     }
     const circ = ctx.ring.circumferenceM;
+    const castersSame = this.#sameCasters(casters);
     let drawMask = 0;
     for (let i = 0; i < count; i++) {
       const bit = 1 << i;
@@ -297,9 +299,13 @@ export class CascadeShadowPart implements ShadowPart {
         this.#renderedAge[i] = 0;
         continue;
       }
+      // On 4/3-cascade tiers, cascades 2..3 are far; on 2-cascade laptop tiers, cascade 1
+      // covers out to 400 m (~0.68 m/texel, coarser than hero cascade 2) and reuses safely.
+      const isFarCascade = i >= 2 || (count === 2 && i === 1);
       if (
-        i < 2 ||
-        !this.#tryReuseCascade(i, bit, casters.length, circ, input, frame, resources, drawMask)
+        !isFarCascade ||
+        !castersSame ||
+        !this.#tryReuseCascade(i, bit, circ, input, frame, resources, drawMask)
       ) {
         drawMask |= bit;
       }
@@ -351,7 +357,7 @@ export class CascadeShadowPart implements ShadowPart {
       this.#snapshotCascade(i, bit, input, frame);
       stats.passes++;
     }
-    this.#lastCastersLen = casters.length;
+    this.#syncLastCasters(casters);
   }
 
   destroy(): void {
@@ -369,18 +375,13 @@ export class CascadeShadowPart implements ShadowPart {
     this.#retirePrev.length = 0;
     this.#arrayView = null;
     this.#passes = [];
-    this.#layers = 0;
-    this.#size = 0;
+    this.#layers = this.#size = this.#clearMask = this.#renderedMask = 0;
     this.#casterBuffer?.destroy();
-    this.#casterBuffer = null;
+    this.#casterBuffer = this.#device = null;
     this.#casterGroups = [];
-    this.#device = null;
-    this.#lastCount = -1;
-    this.#lastSize = -1;
-    this.#clearMask = 0;
-    this.#renderedMask = 0;
+    this.#lastCount = this.#lastSize = this.#lastCastersLen = -1;
     this.#renderedAge.fill(0);
-    this.#lastCastersLen = -1;
+    this.#lastCasters.length = 0;
   }
 
   /** Texels per side of the maps as made: the tier's size, within the device's limit. */
@@ -469,15 +470,24 @@ export class CascadeShadowPart implements ShadowPart {
     }
   }
 
-  /**
-   * Reuses a cached far cascade (`i >= 2`, zero tree wind sway) when the camera, view,
-   * and star stay inside half of its 4-texel margin and the cadence allows, re-anchoring its
-   * translation column by `camNow - camRendered` so world shadows stay locked without clearing.
-   */
+  #sameCasters(casters: readonly ShadowCaster[]): boolean {
+    if (casters.length !== this.#lastCastersLen) return false;
+    for (let j = 0; j < casters.length; j++) {
+      if (this.#lastCasters[j] !== casters[j]) return false;
+    }
+    return true;
+  }
+
+  #syncLastCasters(casters: readonly ShadowCaster[]): void {
+    this.#lastCastersLen = casters.length;
+    this.#lastCasters.length = casters.length;
+    for (let j = 0; j < casters.length; j++) this.#lastCasters[j] = casters[j] as ShadowCaster;
+  }
+
+  /** Reuses a cached far cascade (`i >= 2`, or cascade 1 on 2-cascade laptop) via `deltaCam` re-anchoring. */
   #tryReuseCascade(
     i: number,
     bit: number,
-    castersLen: number,
     circ: number,
     input: CascadeInput,
     frame: CascadeFrame,
@@ -485,7 +495,6 @@ export class CascadeShadowPart implements ShadowPart {
     drewMask: number,
   ): boolean {
     if ((this.#renderedMask & bit) === 0 || (this.#clearMask & bit) !== 0) return false;
-    if (castersLen !== this.#lastCastersLen) return false;
     const texel = frame.texelM[i] ?? 0;
     if (!(texel > 0) || this.#renderedTexelM[i] !== texel) return false;
 
@@ -505,7 +514,7 @@ export class CascadeShadowPart implements ShadowPart {
     const stationaryReduced = this.#reducedMotion && dS === 0 && dU === 0 && dH === 0;
 
     const age = this.#renderedAge[i] ?? 0;
-    const maxAge = i === 2 ? 2 : 3;
+    const maxAge = i === 3 ? 3 : 2;
     if (!stationaryReduced) {
       // Stagger Cascade 3 away from frames that just rendered Cascade 2 so both never spike together.
       if (i === 3 && (drewMask & (1 << 2)) !== 0 && age <= 4) {
