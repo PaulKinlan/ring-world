@@ -46,30 +46,58 @@ function resolvePackageFile(
   if (!NAME.test(pkg) || pkg === 'src') return undefined;
   const decoded = decodeSafeSubpath(rawSubpath);
   if (!decoded) return undefined;
-  const rootDir = resolve(repo, 'packages', pkg, subdir);
+  const pkgRoot = resolve(repo, 'packages', pkg);
+  const appWbRoot = resolve(repo, 'apps', 'web', 'workbench', pkg);
+  let rootDir: string;
+  if (existsSync(join(pkgRoot, 'workbench'))) {
+    rootDir = resolve(pkgRoot, subdir);
+  } else if (existsSync(appWbRoot)) {
+    rootDir =
+      subdir === 'workbench' ? appWbRoot : resolve(repo, 'apps', 'web', 'src', 'workbench', pkg);
+  } else {
+    rootDir = resolve(pkgRoot, subdir);
+  }
   const filePath = resolve(rootDir, decoded);
   if (!filePath.startsWith(`${rootDir}${sep}`)) return undefined;
   return { filePath, decoded };
 }
 
-/** Every packages/<pkg>/workbench/<name>.html, sorted. */
+/** Every packages/<pkg>/workbench/<name>.html and apps/web/workbench/<name>/index.html, sorted. */
 export function findWorkbenches(repo: string): Workbench[] {
-  const pkgs = join(repo, 'packages');
-  if (!existsSync(pkgs)) return [];
   const out: Workbench[] = [];
-  for (const pkg of readdirSync(pkgs).sort()) {
-    const dir = join(pkgs, pkg, 'workbench');
-    if (!NAME.test(pkg) || !existsSync(dir)) continue;
-    try {
-      if (!statSync(dir).isDirectory()) continue;
-      for (const file of readdirSync(dir).sort()) {
-        if (file.endsWith('.html')) out.push({ pkg, file });
+  const seenPkgs = new Set<string>();
+  const pkgs = join(repo, 'packages');
+  if (existsSync(pkgs)) {
+    for (const pkg of readdirSync(pkgs).sort()) {
+      const dir = join(pkgs, pkg, 'workbench');
+      if (!NAME.test(pkg) || !existsSync(dir)) continue;
+      try {
+        if (!statSync(dir).isDirectory()) continue;
+        seenPkgs.add(pkg);
+        for (const file of readdirSync(dir).sort()) {
+          if (file.endsWith('.html')) out.push({ pkg, file });
+        }
+      } catch {
+        // Ignore unreadable or non-directory workbench paths.
       }
-    } catch {
-      // Ignore unreadable or non-directory workbench paths.
     }
   }
-  return out;
+  const appWbs = join(repo, 'apps', 'web', 'workbench');
+  if (existsSync(appWbs)) {
+    for (const appWb of readdirSync(appWbs).sort()) {
+      if (!NAME.test(appWb) || appWb === 'src' || seenPkgs.has(appWb)) continue;
+      const dir = join(appWbs, appWb);
+      try {
+        if (!statSync(dir).isDirectory()) continue;
+        for (const file of readdirSync(dir).sort()) {
+          if (file.endsWith('.html')) out.push({ pkg: appWb, file });
+        }
+      } catch {
+        // Ignore unreadable or non-directory workbench paths.
+      }
+    }
+  }
+  return out.sort((a, b) => a.pkg.localeCompare(b.pkg) || a.file.localeCompare(b.file));
 }
 
 /** The /@fs URL Vite serves for a /wb/ path, or undefined if the path is not a workbench file. */
@@ -177,9 +205,17 @@ function escapeHtml(s: string): string {
 }
 
 function hasCustomWorkbenchIndex(repo: string, pkg: string): boolean {
-  if (!NAME.test(pkg)) return false;
+  if (!NAME.test(pkg) || pkg === 'src') return false;
   try {
-    return statSync(join(repo, 'packages', pkg, 'workbench', 'index.html')).isFile();
+    if (statSync(join(repo, 'packages', pkg, 'workbench', 'index.html')).isFile()) return true;
+  } catch {
+    // Check app-hosted workbenches (`apps/web/workbench/<name>/index.html`) next.
+  }
+  try {
+    return (
+      !existsSync(join(repo, 'packages', pkg, 'workbench')) &&
+      statSync(join(repo, 'apps', 'web', 'workbench', pkg, 'index.html')).isFile()
+    );
   } catch {
     return false;
   }
