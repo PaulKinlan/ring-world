@@ -5,6 +5,7 @@
 // grounded contact shadows, and near/far LOD pipeline specialization.
 import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { FaunaHorizontalFrustum, FaunaPackScratch } from '../batch.ts';
+import { FaunaLodBudget } from '../lod-budget.ts';
 import {
   MAX_FAUNA_SPECIES_SLOTS,
   type ModularFaunaAtlas,
@@ -46,7 +47,8 @@ function clampPositive(v: number, fallback: number): number {
 /** Pre-allocated CPU scratch for zero-allocation modular fauna packing & draw dispatch. */
 interface ModularFaunaDrawScratch {
   readonly candIdx: Int32Array;
-  readonly candSlot: Uint8Array;
+  readonly candBucket: Uint8Array;
+  readonly budget: FaunaLodBudget;
   readonly candDs: Float32Array;
   readonly candDu: Float32Array;
   readonly slotCounts: Int32Array;
@@ -61,7 +63,8 @@ export function createModularFaunaDrawScratch(
   const cap = Math.max(1, Math.floor(maxVisible));
   return {
     candIdx: new Int32Array(cap),
-    candSlot: new Uint8Array(cap),
+    candBucket: new Uint8Array(cap),
+    budget: new FaunaLodBudget(cap),
     candDs: new Float32Array(cap),
     candDu: new Float32Array(cap),
     slotCounts: new Int32Array(MODULAR_TOTAL_SLOTS),
@@ -143,7 +146,9 @@ export function packModularFaunaInto(
   const tiles = circ / TILE_BASE_M;
   const halfTiles = tiles * 0.5;
 
-  // Pass 1: distance + frustum cull and count surviving instances per `(bucket, lod)` slot.
+  // Pass 1: distance + frustum cull, then budget across all species.
+  const { budget } = scratch;
+  budget.reset();
   let accepted = 0;
   for (let i = 0; i < limit && accepted < cap; i++) {
     const spIdx = batch.speciesId[i] ?? 0;
@@ -194,18 +199,23 @@ export function packModularFaunaInto(
     const lod = hasForced ? forcedLod : distSq < d0Sq ? 0 : distSq < d1Sq ? 1 : 2;
     const modSlot = atlas.resolveSlot(spec.id);
     const bucket = modSlot !== null ? spec.id : MAX_FAUNA_SPECIES_SLOTS + planId;
-    const slotKey = bucket * FAUNA_LOD_COUNT + lod;
-
+    budget.add(accepted, lod, distSq);
     scratch.candIdx[accepted] = i;
-    scratch.candSlot[accepted] = slotKey;
+    scratch.candBucket[accepted] = bucket;
     scratch.candDs[accepted] = ds;
     scratch.candDu[accepted] = du;
-    scratch.slotCounts[slotKey] = (scratch.slotCounts[slotKey] ?? 0) + 1;
     scratch.bucketPlanId[bucket] = planId;
     accepted++;
   }
 
   if (accepted === 0) return 0;
+  if (!hasForced) budget.apply(accepted);
+  for (let k = 0; k < accepted; k++) {
+    const lod = budget.lod[k] ?? -1;
+    if (lod < 0) continue;
+    const slotKey = (scratch.candBucket[k] ?? 0) * FAUNA_LOD_COUNT + lod;
+    scratch.slotCounts[slotKey] = (scratch.slotCounts[slotKey] ?? 0) + 1;
+  }
 
   // Prefix-sum contiguous `(bucket, lod)` offsets.
   let cursor = 0;
@@ -224,7 +234,9 @@ export function packModularFaunaInto(
 
   for (let k = 0; k < accepted; k++) {
     const i = scratch.candIdx[k] as number;
-    const slotKey = scratch.candSlot[k] as number;
+    const lod = budget.lod[k] ?? -1;
+    if (lod < 0) continue;
+    const slotKey = (scratch.candBucket[k] ?? 0) * FAUNA_LOD_COUNT + lod;
     const dstIdx = scratch.slotWrite[slotKey] as number;
     scratch.slotWrite[slotKey] = dstIdx + 1;
 
@@ -272,7 +284,7 @@ export function packModularFaunaInto(
     outLodInstances[base + 15] = planId;
   }
 
-  return accepted;
+  return cursor;
 }
 
 interface LegacyFaunaOverrideView {

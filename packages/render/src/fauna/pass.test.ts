@@ -226,6 +226,40 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     expect(partitionFaunaInstancesByLod(scratch, 2, 35, 90, 0, frustum)).toBe(601);
   });
 
+  it('also budgets the modular atlas path before computing instance offsets (#5715)', async () => {
+    const mock = makeMockDevice();
+    const pass = new FaunaPass();
+    await pass.init(mock.device, debugRing());
+    const batch = buildFaunaBatchFromItems(
+      'debug-ring',
+      Array.from({ length: 600 }, () => ({
+        s: 20,
+        u: 0,
+        h: 2,
+        yawRad: 0,
+        speedMps: 3,
+        bodyPlan: 'grazer' as const,
+      })),
+    );
+    pass.setFaunaBatch({
+      ...batch,
+      species: batch.species.map((spec) => ({
+        ...spec,
+        morphology: createSampleMorphologyGenome('grazer', 101, { gravityG: 0.35 }),
+      })),
+    });
+    pass.encode(makeCtx(mock.rpEncoder));
+    expect(pass.modularAtlasStats?.activeSlots).toBe(1);
+    expect(pass.stats.lastVisibleCount).toBe(512);
+    expect(mock.rpEncoder.draw).toHaveBeenCalledWith(6, 64, 0, 0);
+    expect(mock.rpEncoder.drawIndexed.mock.calls.map((args) => [args[1], args[4]])).toEqual([
+      [16, 0],
+      [48, 16],
+      [448, 64],
+    ]);
+    pass.destroy();
+  });
+
   it('auto-discovers behind ?flags=fauna and builds f32/f16 WGSL variants', () => {
     const all = [{ id: 'fauna', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'fauna');

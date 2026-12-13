@@ -1,6 +1,7 @@
 // Zero-allocation floating-origin culling, bucket sorting, and procedural preview helpers
 // for `FaunaPass` (`#1304`, `?flags=fauna`).
 import { floorMod, type RingKey, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { FaunaLodBudget } from './lod-budget.ts';
 import {
   FAUNA_BODY_PLANS,
   FAUNA_DRAW_DISTANCE_M,
@@ -20,13 +21,6 @@ import { packFaunaBatchIntoWasm } from './wasm.ts';
 
 export { FAUNA_LOD_COUNT, FAUNA_LOD_DISTANCES_M, type FaunaLodLevel };
 
-// Cumulative automatic draw limits. Overflow steps down in detail before any
-// animals are dropped; the live simulation (192 animals) always fits the last tier.
-const MAX_FULL_DETAIL = 16;
-const MAX_WITH_CONTACT = 64;
-const MAX_AUTO_DRAWN = 512;
-const DISTANCE_BINS = FAUNA_DRAW_DISTANCE_M * 2 + 1;
-
 /** Reusable scratch buffers for allocation-free per-frame GPU instance packing and LOD bucketing. */
 export interface FaunaPackScratch {
   readonly buckets: Int32Array[];
@@ -41,9 +35,7 @@ export interface FaunaPackScratch {
   readonly lodLens: Int32Array;
   /** Distance-LOD-partitioned 64-byte GPU instances (same layout as `outInstances`). */
   readonly lodInstances: Float32Array;
-  readonly instanceLod: Int8Array;
-  readonly distanceBin: Uint16Array;
-  readonly distanceRanks: Int32Array;
+  readonly budget: FaunaLodBudget;
   totalPacked: number;
 }
 
@@ -62,9 +54,7 @@ export function createFaunaPackScratch(maxVisible = MAX_VISIBLE_FAUNA): FaunaPac
     lodOffsets: new Int32Array(FAUNA_PLAN_COUNT * FAUNA_LOD_COUNT),
     lodLens: new Int32Array(FAUNA_PLAN_COUNT * FAUNA_LOD_COUNT),
     lodInstances: new Float32Array(cap * FAUNA_INSTANCE_FLOATS),
-    instanceLod: new Int8Array(cap),
-    distanceBin: new Uint16Array(cap),
-    distanceRanks: new Int32Array(DISTANCE_BINS),
+    budget: new FaunaLodBudget(cap),
     totalPacked: 0,
   };
 }
@@ -120,11 +110,10 @@ export function partitionFaunaInstancesByLod(
   const fwdU = useFrustum ? frustum.fwdU : 0;
   const tanHalfFovX = useFrustum ? frustum.tanHalfFovX : 0;
 
-  // Classify once, before splitting by plan. Rank visible candidates globally
-  // in metre bins, breaking ties in stable packed order (no sort or heap churn).
-  const { instanceLod, distanceBin, distanceRanks } = scratch;
-  const rank = !hasForced && total > MAX_FULL_DETAIL;
-  if (rank) distanceRanks.fill(0);
+  // Classify once, before splitting by plan, so the nearest animals win globally.
+  const { budget } = scratch;
+  const instanceLod = budget.lod;
+  budget.reset();
   for (let i = 0; i < total; i++) {
     const base = i * FAUNA_INSTANCE_FLOATS;
     const ds = src[base] ?? 0;
@@ -144,21 +133,9 @@ export function partitionFaunaInstancesByLod(
     }
     const dh = (src[base + 2] ?? 0) - safeCamH;
     const distSq = ds * ds + du * du + dh * dh;
-    instanceLod[i] = distSq < d0Sq ? 0 : distSq < d1Sq ? 1 : 2;
-    if (rank) {
-      const bin = Math.min(DISTANCE_BINS - 1, Math.floor(Math.sqrt(distSq)));
-      distanceBin[i] = bin;
-      distanceRanks[bin] = (distanceRanks[bin] ?? 0) + 1;
-    }
+    budget.add(i, distSq < d0Sq ? 0 : distSq < d1Sq ? 1 : 2, distSq);
   }
-  if (rank) {
-    let closer = 0;
-    for (let bin = 0; bin < DISTANCE_BINS; bin++) {
-      const count = distanceRanks[bin] ?? 0;
-      distanceRanks[bin] = closer;
-      closer += count;
-    }
-  }
+  if (!hasForced) budget.apply(total);
 
   let writeCursor = 0;
   for (let planId = 0; planId < FAUNA_PLAN_COUNT; planId++) {
@@ -180,21 +157,8 @@ export function partitionFaunaInstancesByLod(
     let c1 = 0;
     let c2 = 0;
     for (let j = 0; j < planLen; j++) {
-      const i = planOffset + j;
-      let lod = instanceLod[i] ?? -1;
+      const lod = instanceLod[planOffset + j] ?? -1;
       if (lod < 0) continue;
-      if (rank) {
-        const bin = distanceBin[i] ?? 0;
-        const index = distanceRanks[bin] ?? 0;
-        distanceRanks[bin] = index + 1;
-        if (index >= MAX_AUTO_DRAWN) {
-          instanceLod[i] = -1;
-          continue;
-        }
-        if (index >= MAX_WITH_CONTACT) lod = 2;
-        else if (index >= MAX_FULL_DETAIL && lod === 0) lod = 1;
-        instanceLod[i] = lod;
-      }
       if (lod === 0) c0++;
       else if (lod === 1) c1++;
       else c2++;
