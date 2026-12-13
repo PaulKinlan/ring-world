@@ -12,14 +12,12 @@ import {
   type TransitLatticeLayout,
   transitSegmentState,
 } from './lattice.ts';
-import { resolveTransitOptionBBandPairs } from './option-b.ts';
 import type {
   TransitHop,
   TransitRoute,
   TransitRouteOptions,
   TransitSegmentState,
 } from './types.ts';
-import { fillAnchorArraysWasm, solveTransitRouteWasm, transitStateFromCode } from './wasm/index.ts';
 
 const MIN_RIDE_S = 8;
 const RIDE_SPAN_S = 14; // 8..22 s across all ring scales
@@ -40,15 +38,12 @@ function getAnchorArrays(ctx: RingContext, layout: TransitLatticeLayout): Anchor
   const total = cols * rows;
   const anchorS = new Float64Array(total);
   const anchorU = new Float64Array(total);
-  const useWasmAnchors = resolveTransitOptionBBandPairs(ctx.spec) === 0;
-  if (!useWasmAnchors || !fillAnchorArraysWasm(ctx, layout, anchorS, anchorU)) {
-    for (let c = 0; c < cols; c++) {
-      for (let r = 0; r < rows; r++) {
-        const a = stationAnchorSU(ctx, layout, c, r);
-        const idx = c * rows + r;
-        anchorS[idx] = a.absS;
-        anchorU[idx] = a.u;
-      }
+  for (let c = 0; c < cols; c++) {
+    for (let r = 0; r < rows; r++) {
+      const a = stationAnchorSU(ctx, layout, c, r);
+      const idx = c * rows + r;
+      anchorS[idx] = a.absS;
+      anchorU[idx] = a.u;
     }
   }
   const arrays: AnchorArrays = { anchorS, anchorU };
@@ -181,7 +176,6 @@ function buildTransitRoute(
   layout: TransitLatticeLayout,
   nodes: ArrayLike<number>,
   lines: ArrayLike<number>,
-  stateCodes: Uint8Array | null,
   stationCount: number,
 ): TransitRoute {
   const rows = layout.rowCount;
@@ -213,16 +207,11 @@ function buildTransitRoute(
     rawDists[i] = dist;
     totalDistM += dist;
 
-    let state: TransitSegmentState;
-    if (stateCodes !== null) {
-      state = transitStateFromCode(stateCodes[i] as number);
-    } else {
-      const idxA = nodes[i] as number;
-      const idxB = nodes[i + 1] as number;
-      const colA = Math.floor(idxA / rows);
-      const colB = Math.floor(idxB / rows);
-      state = transitSegmentState(layout, colA, idxA - colA * rows, colB, idxB - colB * rows);
-    }
+    const idxA = nodes[i] as number;
+    const idxB = nodes[i + 1] as number;
+    const colA = Math.floor(idxA / rows);
+    const colB = Math.floor(idxB / rows);
+    const state = transitSegmentState(layout, colA, idxA - colA * rows, colB, idxB - colB * rows);
     hopStates[i] = state;
     if (state === 'broken') brokenHops++;
     hopLines[i] = lines[i] as number;
@@ -298,21 +287,6 @@ export function findTransitRoute(
   const rows = layout.rowCount;
   const startIdx = start.col * rows + start.rowIdx;
   const goalIdx = goal.col * rows + goal.rowIdx;
-
-  if (resolveTransitOptionBBandPairs(ctx.spec) === 0) {
-    const wasmRes = solveTransitRouteWasm(ctx, layout, startIdx, goalIdx, allowBroken);
-    if (wasmRes.status === 'unreachable') return null;
-    if (wasmRes.status === 'found') {
-      return buildTransitRoute(
-        ctx,
-        layout,
-        wasmRes.nodes,
-        wasmRes.lines,
-        wasmRes.states,
-        wasmRes.nodeCount,
-      );
-    }
-  }
 
   const totalNodes = cols * rows;
   const circ = ctx.spec.circumferenceM;
@@ -437,5 +411,5 @@ export function findTransitRoute(
   for (let i = 0; i < stationCount - 1; i++) {
     forwardLines[i] = revLines[stationCount - 2 - i] as number;
   }
-  return buildTransitRoute(ctx, layout, forwardNodes, forwardLines, null, stationCount);
+  return buildTransitRoute(ctx, layout, forwardNodes, forwardLines, stationCount);
 }

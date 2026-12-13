@@ -51,7 +51,7 @@
 ;;   145408 ..149632 : OUT_MAT[4225] (u8)
 
 (module
-  (memory (export "mem") 3)
+  (memory (export "mem") 3 3)
 
   ;; xxHash32 lane update matching packages/noise/src/hash.ts bit-for-bit.
   (func $hashLane (param $h i32) (param $v i32) (result i32)
