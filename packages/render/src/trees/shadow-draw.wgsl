@@ -38,10 +38,6 @@ struct VIn {
 
 @vertex
 fn vsShadow(in: VIn, @builtin(instance_index) instIdx: u32) -> @builtin(position) vec4<f32> {
-  let base = counters[SHADOW_BASE_OFFSET + bucket.ids.x];
-  let inst = visibleInstances[base + instIdx];
-  let scale = inst.posScale.w;
-
   // Seasonal leaf thinning for deciduous shadow casters (#5208): bare trees collapse leaf lobes
   // off-screen so only trunks/branches cast shadows; partial leaf fall narrows leaf crown shadows
   // while keeping depth-only (fragment: undefined) 2x Metal 3 shadow rasterization.
@@ -58,6 +54,9 @@ fn vsShadow(in: VIn, @builtin(instance_index) instIdx: u32) -> @builtin(position
   }
 
   // Matches trees.wgsl orientation-preserving Y-up -> ring Z-up mapping and precomputed yaw.
+  let base = counters[SHADOW_BASE_OFFSET + bucket.ids.x];
+  let inst = visibleInstances[base + instIdx];
+  let scale = inst.posScale.w;
   let hx = modelX * scale;
   let hy = -modelZ * scale;
   let lh = in.position.y * scale;

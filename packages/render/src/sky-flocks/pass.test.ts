@@ -595,4 +595,72 @@ describe('SkyFlocksPass (Node)', () => {
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
   });
+
+  it('skips 0 draws on setSerenityGain(<= 0.005) and uploads distinct ring-native uniform tints per ring seed', async () => {
+    const fake = makeFakeDevice();
+    const uniformWrites: Float32Array[] = [];
+    fake.device.createBuffer = ((desc: GPUBufferDescriptor) => ({
+      size: desc.size,
+      usage: desc.usage,
+      destroy() {},
+    })) as unknown as GPUDevice['createBuffer'];
+    (
+      fake.device.queue as unknown as {
+        writeBuffer: (buf: { usage?: number }, off: number, data: ArrayBufferView) => void;
+      }
+    ).writeBuffer = (buf: { usage?: number }, _off: number, data: ArrayBufferView) => {
+      if ((buf.usage ?? 0) & 0x40) {
+        uniformWrites.push(
+          new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)),
+        );
+      }
+    };
+    const ringA: RingSpec = { ...debugRing(), seed: 101n };
+    const ringB: RingSpec = {
+      ...ringA,
+      seed: 999991n,
+      star: { ...ringA.star, colorRGB: [1.18, 0.78, 0.56] },
+    };
+    const pass = new SkyFlocksPass({ groundSampler: () => 25.0 });
+    pass.setDebugOverride({ sunVisible: 0.9 });
+    await pass.init(fake.device, ringA);
+    const view = { ...emptyViewState(), h: 160, fovRad: 1.2 };
+    const mkCtx = (ring: RingSpec): HifiFrameContext => ({
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 10,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    });
+
+    pass.setSerenityGain(0, 0);
+    pass.encode(mkCtx(ringA));
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(uniformWrites.length).toBe(0);
+
+    pass.setSerenityGain(1, 1);
+    pass.encode(mkCtx(ringA));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    pass.setRing(ringB);
+    pass.encode(mkCtx(ringB));
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(uniformWrites.length).toBeGreaterThanOrEqual(2);
+    const first = uniformWrites[0];
+    const last = uniformWrites[uniformWrites.length - 1];
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+    expect(
+      Boolean(first && last && first.some((v, idx) => Math.abs(v - (last[idx] ?? v)) > 1e-4)),
+    ).toBe(true);
+    pass.destroy();
+  });
 });

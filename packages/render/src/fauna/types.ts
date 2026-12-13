@@ -25,6 +25,104 @@ export type FaunaBodyPlan = (typeof FAUNA_BODY_PLANS)[number];
 
 export type FaunaSurface = 'fur' | 'scale' | 'chitin' | 'feather' | 'ceramic';
 
+/**
+ * Structural render-side contract for `#5671` (`@arcward/worldgen` `MorphologyGenome`).
+ * `@arcward/render` (layer 6) avoids importing `@arcward/worldgen` at runtime to keep the render
+ * worker isolated; exact bidirectional assignability with `@arcward/worldgen` is verified at
+ * compile time and runtime in `apps/web/src/fauna/modular-worldgen-integration.test.ts`.
+ */
+export type TailTipKind = 'whip' | 'fluke' | 'plume' | 'club' | 'bifurcated';
+export type LegStance = 'columnar' | 'digitigrade' | 'sprawled' | 'fin' | 'hover-strut';
+export type WingOrFinKind =
+  | 'none'
+  | 'feathered-pinion'
+  | 'membrane-sail'
+  | 'double-vane'
+  | 'pectoral-foil'
+  | 'ring-thruster';
+export type SkullShape = 'beaked' | 'snouted' | 'domed' | 'crested' | 'sensor-pod';
+export type HeadCrestKind =
+  | 'none'
+  | 'frill'
+  | 'antler'
+  | 'horn-pair'
+  | 'fin-ridge'
+  | 'antenna-array';
+export type DorsalOrnamentKind =
+  | 'none'
+  | 'spine-plates'
+  | 'sail-fin'
+  | 'shell-carapace'
+  | 'plume-tufts'
+  | 'sensor-mast';
+export type FaunaPatternKind = 'dappled' | 'striped' | 'banded' | 'circuit' | 'spotted';
+
+export interface MorphologySpineProfile {
+  /** Head-neck, chest, waist, pelvis and tail as fractions of axial length. */
+  readonly stationLengths: readonly [number, number, number, number, number];
+  readonly dorsalArch: number;
+  readonly chestDepth: number;
+  readonly pelvisWidth: number;
+  /** Tail length relative to the pre-tail body. */
+  readonly tailRatio: number;
+  readonly tailTipKind: TailTipKind;
+  readonly ribSuperExp: number;
+}
+
+export interface MorphologyLimbTopology {
+  readonly limbPairs: 0 | 1 | 2 | 3 | 4;
+  readonly legStance: LegStance;
+  /** Segment lengths in units of body length, not fractions of the leg. */
+  readonly upperRatio: number;
+  readonly lowerRatio: number;
+  readonly footSpread: number;
+  readonly limbThickness: number;
+}
+
+export interface MorphologyWingOrFin {
+  readonly kind: WingOrFinKind;
+  readonly spanRatio: number;
+  readonly aspectRatio: number;
+  readonly sweepDeg: number;
+  readonly dihedralDeg: number;
+}
+
+export interface MorphologyHeadProfile {
+  readonly skullShape: SkullShape;
+  readonly neckRatio: number;
+  readonly headScale: number;
+  readonly eyeSize: number;
+  readonly eyeCount: 2 | 4 | 6;
+  readonly crestKind: HeadCrestKind;
+  readonly crestScale: number;
+}
+
+export interface MorphologyDorsalOrnament {
+  readonly kind: DorsalOrnamentKind;
+  readonly segmentCount: number;
+  readonly ridgeHeight: number;
+}
+
+export interface MorphologySurfaceMaterial {
+  readonly surface: FaunaSurface;
+  readonly biolumIntensity: number;
+  readonly biolumRgb: Rgb;
+  readonly patternKind: FaunaPatternKind;
+  readonly patternScale: number;
+}
+
+export interface MorphologyGenome {
+  /** Deterministic non-zero uint32 fingerprint keying compiled GPU mesh caches. */
+  readonly genomeHash: number;
+  readonly bodyPlan: FaunaBodyPlan;
+  readonly spineProfile: MorphologySpineProfile;
+  readonly limbTopology: MorphologyLimbTopology;
+  readonly wingOrFin: MorphologyWingOrFin;
+  readonly headProfile: MorphologyHeadProfile;
+  readonly dorsalOrnament: MorphologyDorsalOrnament;
+  readonly surfaceMaterial: MorphologySurfaceMaterial;
+}
+
 /** Compact integer body-plan index (`0..4`) used for mesh bucket sorting and shader gait switch. */
 export const FAUNA_PLAN_ID: Record<FaunaBodyPlan, number> = {
   grazer: 0,
@@ -75,6 +173,7 @@ export const FAUNA_INSTANCE_BYTES = FAUNA_INSTANCE_FLOATS * 4;
 export interface FaunaSpeciesRenderSpec {
   readonly id: number;
   readonly bodyPlan: FaunaBodyPlan;
+  readonly morphology?: MorphologyGenome;
   readonly bodyLengthM: number;
   readonly shoulderHeightM: number;
   readonly cruiseSpeedMps: number;

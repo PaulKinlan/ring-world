@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkModels, MODEL_CHECK_LIMITS } from './models.ts';
+import { checkFaunaModels, checkModels, MODEL_CHECK_LIMITS } from './models.ts';
 
 function makeMinimalRuntimeGlb(opts: { lod0Tris: number; padBytes?: number }): Uint8Array {
   const gltf = {
@@ -245,6 +245,119 @@ describe('checkModels repo gate (#1112)', () => {
       writeFileSync(join(modelsDir, 'manifest.json'), JSON.stringify({ version: 1, models: [] }));
       const errors = checkModels(tmp);
       expect(errors.some((e) => e.includes('missing POSITION accessor'))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('validates assets/models/fauna/ and catches embedded materials, missing provenance, or bad skin digests (#5648)', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../..');
+    expect(checkFaunaModels(repoRoot)).toEqual([]);
+
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-fauna-'));
+    try {
+      const modelsDir = join(tmp, 'assets', 'models');
+      const grazerDir = join(modelsDir, 'fauna', 'grazer');
+      mkdirSync(grazerDir, { recursive: true });
+      writeFileSync(join(modelsDir, 'manifest.json'), JSON.stringify({ version: 1, models: [] }));
+
+      const goodGlb = makeMinimalRuntimeGlb({ lod0Tris: 20 });
+      const hash8 = createHash('sha256').update(goodGlb).digest('hex').slice(0, 8);
+      const glbName = `grazer.${hash8}.glb`;
+      writeFileSync(join(grazerDir, glbName), goodGlb);
+      const fakeKtx = new Uint8Array([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0, 0, 0, 0]);
+      const fakePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+      const ktxSha = createHash('sha256').update(fakeKtx).digest('hex');
+      const pngSha = createHash('sha256').update(fakePng).digest('hex');
+      writeFileSync(join(grazerDir, 'grazer.skin.normal.ktx2'), fakeKtx);
+      writeFileSync(join(grazerDir, 'grazer.skin.mr.ktx2'), fakeKtx);
+      writeFileSync(join(grazerDir, 'grazer.skin.normal.png'), fakePng);
+      writeFileSync(join(grazerDir, 'grazer.skin.mr.png'), fakePng);
+      writeFileSync(
+        join(grazerDir, 'SOURCE.md'),
+        '- Id: fauna/grazer\n- Plan: grazer\n- Source: Nano Banana 3\n- Licence: CC0-1.0\n- Command: node tools/models/src/fauna-skins.ts\n',
+      );
+      writeFileSync(
+        join(grazerDir, 'prompt.json'),
+        JSON.stringify({ id: 'fauna/grazer', prompt: 'relief', sourceSha256: ktxSha }),
+      );
+      const manifest = {
+        version: 1,
+        models: [
+          {
+            id: 'fauna/grazer',
+            plan: 'grazer',
+            file: `grazer/${glbName}`,
+            bytes: goodGlb.byteLength,
+            vertexCount: 12,
+            skin: {
+              normalBc: {
+                file: 'grazer/grazer.skin.normal.ktx2',
+                bytes: fakeKtx.byteLength,
+                sha256: ktxSha,
+              },
+              mrBc: {
+                file: 'grazer/grazer.skin.mr.ktx2',
+                bytes: fakeKtx.byteLength,
+                sha256: ktxSha,
+              },
+              normalFallback: {
+                file: 'grazer/grazer.skin.normal.png',
+                bytes: fakePng.byteLength,
+                sha256: pngSha,
+              },
+              mrFallback: {
+                file: 'grazer/grazer.skin.mr.png',
+                bytes: fakePng.byteLength,
+                sha256: pngSha,
+              },
+            },
+          },
+        ],
+      };
+      writeFileSync(join(modelsDir, 'fauna', 'manifest.json'), JSON.stringify(manifest));
+      expect(checkModels(tmp)).toEqual([]);
+
+      // Tamper with skin SHA-256, drop prompt.json & SOURCE.md -> must fail cleanly.
+      const m0 = manifest.models[0];
+      if (!m0) throw new Error('expected fauna manifest entry');
+      m0.skin.normalBc.sha256 = '0'.repeat(64);
+      writeFileSync(join(modelsDir, 'fauna', 'manifest.json'), JSON.stringify(manifest));
+      rmSync(join(grazerDir, 'prompt.json'));
+      rmSync(join(grazerDir, 'SOURCE.md'));
+      const errs = checkFaunaModels(tmp);
+      expect(errs.some((e) => e.includes('SHA-256 mismatch'))).toBe(true);
+      expect(errs.some((e) => e.includes('missing prompt.json'))).toBe(true);
+      expect(errs.some((e) => e.includes('missing SOURCE.md'))).toBe(true);
+
+      // Embedded materials in fauna GLB must also be rejected.
+      const matGltf = {
+        asset: { version: '2.0' },
+        materials: [{ name: 'forbidden-baked-color' }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+        accessors: [{ count: 3, min: [0, 0, 0], max: [1, 1, 1] }, { count: 3 }],
+      };
+      const mj = new TextEncoder().encode(JSON.stringify(matGltf));
+      const mp = (mj.byteLength + 3) & ~3;
+      const matGlb = new Uint8Array(28 + mp + 4);
+      const mdv = new DataView(matGlb.buffer);
+      mdv.setUint32(0, 0x46546c67, true);
+      mdv.setUint32(4, 2, true);
+      mdv.setUint32(8, matGlb.byteLength, true);
+      mdv.setUint32(12, mp, true);
+      mdv.setUint32(16, 0x4e4f534a, true);
+      matGlb.set(mj, 20);
+      matGlb.fill(0x20, 20 + mj.byteLength, 20 + mp);
+      mdv.setUint32(20 + mp, 4, true);
+      mdv.setUint32(24 + mp, 0x004e4942, true);
+      const mHash = createHash('sha256').update(matGlb).digest('hex').slice(0, 8);
+      writeFileSync(join(grazerDir, `grazer.${mHash}.glb`), matGlb);
+      m0.file = `grazer/grazer.${mHash}.glb`;
+      m0.bytes = matGlb.byteLength;
+      writeFileSync(join(modelsDir, 'fauna', 'manifest.json'), JSON.stringify(manifest));
+      expect(
+        checkFaunaModels(tmp).some((e) => e.includes("forbidden glTF section 'materials'")),
+      ).toBe(true);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

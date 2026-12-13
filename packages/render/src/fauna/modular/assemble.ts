@@ -1,0 +1,415 @@
+// Deterministic 3-LOD modular fauna mesh assembler driven by `MorphologyGenome` (`#5675`).
+// Compiles exact `FAUNA_VERTEX_FLOATS = 12` (48 B) interleaved buffers across LOD0/LOD1/LOD2
+// in <= 1.2 ms per species with outward CW winding, grounded feet, and Wave 39 UV layout.
+import {
+  FAUNA_LOD_COUNT,
+  FAUNA_PLAN_ID,
+  FAUNA_VERTEX_BYTES,
+  FAUNA_VERTEX_FLOATS,
+  type FaunaBodyPlan,
+  type FaunaLodLevel,
+  type FaunaMeshRange,
+  type MorphologyGenome,
+} from '../types.ts';
+import { buildBodySpine, type LodBudget } from './parts-body.ts';
+import { buildHeadAndSensors } from './parts-head.ts';
+import { buildLimbsAndFoils } from './parts-limbs.ts';
+import { clamp, SplineMeshBuilder } from './spline-kit.ts';
+
+/** Per-LOD triangle count envelopes specified in Design 72 §3.2 / `#5675`. */
+export const MODULAR_FAUNA_LOD_TRI_LIMITS = [
+  { min: 900, max: 2600 },
+  { min: 300, max: 550 },
+  { min: 110, max: 190 },
+] as const;
+
+export interface ModularFaunaBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+}
+
+/** Compiled 3-LOD species mesh matching `FaunaPlanOverrideMesh` layout (`48 B` vertex stride). */
+export interface ModularFaunaMesh {
+  readonly genomeHash: number;
+  readonly bodyPlan: FaunaBodyPlan;
+  readonly planId: number;
+  readonly vertices: Float32Array;
+  readonly indices: Uint32Array;
+  readonly lodRanges: readonly [FaunaMeshRange, FaunaMeshRange, FaunaMeshRange];
+  readonly triCounts: readonly [number, number, number];
+  readonly bounds: ModularFaunaBounds;
+  readonly vertexBytes: number;
+}
+
+/** Closed-form estimate of non-torso triangles for adaptive torso tessellation budgeting. */
+function estimateAppendageTris(
+  genome: MorphologyGenome,
+  spec: Omit<LodBudget, 'torsoSides' | 'torsoSubdiv' | 'torsoDomeRings' | 'torsoStationCount'>,
+): number {
+  const {
+    bodyPlan,
+    spineProfile,
+    limbTopology,
+    wingOrFin,
+    headProfile,
+    dorsalOrnament,
+    surfaceMaterial,
+  } = genome;
+  let tris = 0;
+
+  // Neck loft (omitted at LOD2 or very short necks).
+  const neckLen = clamp(
+    headProfile.neckRatio * 0.52 + clamp(spineProfile.stationLengths[0], 0.08, 0.3) * 0.18,
+    0.05,
+    0.28,
+  );
+  if (neckLen >= 0.08 && spec.lod < 2) {
+    const neckStations = spec.lod === 0 ? 5 : 3;
+    tris += 2 * Math.max(5, Math.floor((spec.lod === 0 ? 12 : 8) * 0.7)) * neckStations;
+  }
+
+  // Tail loft + tail tip.
+  const tailCtrl = spec.lod === 2 ? 2 : 4;
+  const tailDome = spec.lod === 0 ? 1 : 0;
+  tris += 2 * spec.tailSides * ((tailCtrl - 1) * spec.tailSubdiv + 1 + tailDome);
+  if (spec.includeTailTip) {
+    const cSegs = spec.lod === 0 ? 3 : 2;
+    if (spineProfile.tailTipKind === 'fluke') tris += 2 * (4 * cSegs * 2);
+    else if (spineProfile.tailTipKind === 'plume') tris += (spec.lod === 0 ? 3 : 1) * 12;
+    else if (spineProfile.tailTipKind === 'club') tris += 2 * (spec.lod === 0 ? 8 * 4 : 5 * 2);
+    else if (spineProfile.tailTipKind === 'bifurcated')
+      tris += 2 * (2 * Math.max(4, spec.tailSides - 1) * 3);
+  }
+
+  // Dorsal ornaments.
+  if (dorsalOrnament.kind !== 'none' && spec.maxOrnaments > 0) {
+    const cnt = Math.min(Math.max(1, dorsalOrnament.segmentCount), spec.maxOrnaments);
+    if (dorsalOrnament.kind === 'sail-fin') tris += 4 * (spec.lod === 0 ? 4 : 2) * 2;
+    else if (dorsalOrnament.kind === 'sensor-mast')
+      tris += 2 * (spec.lod === 0 ? 6 : 4) * 2 + 2 * (spec.lod === 0 ? 6 : 4) * 2;
+    else if (dorsalOrnament.kind === 'shell-carapace')
+      tris += cnt * (2 * (spec.lod === 0 ? 8 : 5) * 2);
+    else tris += cnt * 12;
+  }
+
+  // Flank bioluminescent sacs.
+  if (surfaceMaterial.biolumIntensity > 0.12 && spec.maxBiolumNodes > 0) {
+    const pairs = Math.max(1, Math.min(3, Math.floor(spec.maxBiolumNodes / 2)));
+    tris += pairs * 2 * (2 * (spec.lod === 0 ? 6 : 4) * 2);
+  }
+
+  // Limbs.
+  const pairs = Math.min(limbTopology.limbPairs, spec.maxLimbPairs);
+  if (pairs > 0) {
+    if (limbTopology.legStance === 'fin') {
+      tris += pairs * 2 * (4 * Math.max(2, spec.wingChordSegs - 1) * 2);
+    } else {
+      const legCtrl = spec.lod === 2 ? 2 : spec.lod === 1 ? 3 : 4;
+      const legDome = spec.lod === 0 ? 1 : 0;
+      const perLeg = 2 * spec.limbSides * ((legCtrl - 1) * spec.limbSubdiv + 1 + legDome);
+      const hoverEmissive = limbTopology.legStance === 'hover-strut' && spec.lod === 0 ? 24 : 0;
+      tris += pairs * 2 * (perLeg + hoverEmissive);
+    }
+  }
+
+  // Wings / fins / ring-thruster.
+  if (wingOrFin.kind === 'ring-thruster') {
+    tris += 2 * spec.ringMajorSegs * spec.ringMinorSegs + (spec.lod === 0 ? 4 * 24 : 0);
+  } else if (wingOrFin.kind !== 'none') {
+    const wingPairs = wingOrFin.kind === 'double-vane' && spec.includeSecondaryWings ? 2 : 1;
+    const stCount = (spec.wingStations - 1) * spec.wingSpanSubdiv + 1;
+    const isSail = wingOrFin.kind === 'membrane-sail' || wingOrFin.kind === 'double-vane';
+    const sparTris = isSail && spec.lod === 0 ? 2 * 5 * 3 : 0;
+    tris += wingPairs * 2 * (4 * spec.wingChordSegs * stCount + sparTris);
+  }
+
+  // Head + facial feature + eyes + crest.
+  tris += 2 * spec.headSegU * (spec.headSegV - 1);
+  if (headProfile.skullShape === 'beaked')
+    tris += 2 * Math.max(4, Math.floor(spec.headSegU * 0.6)) * 3;
+  else if (headProfile.skullShape === 'snouted')
+    tris += 2 * Math.max(5, Math.floor(spec.headSegU * 0.7)) * (spec.lod === 0 ? 3 : 2);
+  else if (headProfile.skullShape === 'crested' && spec.lod < 2) tris += 12;
+  else if (headProfile.skullShape === 'sensor-pod') {
+    tris +=
+      2 * Math.max(5, spec.eyeSegU) * (Math.max(3, spec.eyeSegV) - 1) + (spec.lod < 2 ? 24 : 0);
+  }
+  if (spec.includeEyes && headProfile.skullShape !== 'sensor-pod') {
+    const eyePairs = Math.max(1, Math.min(3, Math.floor(headProfile.eyeCount / 2)));
+    tris += eyePairs * 2 * (2 * spec.eyeSegU * (spec.eyeSegV - 1));
+  }
+  if (spec.includeCrest && headProfile.crestKind !== 'none') {
+    if (headProfile.crestKind === 'frill') tris += (spec.lod === 0 ? 5 : 3) * 12;
+    else if (headProfile.crestKind === 'fin-ridge') tris += 12;
+    else if (headProfile.crestKind === 'horn-pair' || headProfile.crestKind === 'antler') {
+      tris +=
+        2 * (2 * (spec.lod === 0 ? 5 : 4) * 3) +
+        (headProfile.crestKind === 'antler' && spec.lod === 0 ? 24 : 0);
+    } else if (headProfile.crestKind === 'antenna-array') {
+      const bulb =
+        surfaceMaterial.biolumIntensity > 0.15 && spec.lod < 2 ? 2 * (spec.lod === 0 ? 24 : 16) : 0;
+      tris += 2 * (2 * 4 * 3) + bulb;
+    }
+  }
+  if (
+    surfaceMaterial.biolumIntensity > 0.45 &&
+    spec.lod === 0 &&
+    headProfile.skullShape !== 'sensor-pod'
+  ) {
+    tris += 24;
+  }
+  void bodyPlan;
+  return tris;
+}
+
+/**
+ * Computes a deterministic adaptive LOD tessellation plan guaranteeing all genomes stay
+ * cleanly inside `[900..2600]` (LOD0), `[300..550]` (LOD1), and `[110..190]` (LOD2).
+ */
+export function computeLodBudget(genome: MorphologyGenome, lod: FaunaLodLevel): LodBudget {
+  const { limbTopology, wingOrFin, dorsalOrnament } = genome;
+  const heavyAppendages =
+    limbTopology.limbPairs >= 3 ||
+    wingOrFin.kind === 'double-vane' ||
+    (limbTopology.limbPairs >= 2 && wingOrFin.kind !== 'none');
+
+  if (lod === 0) {
+    const base = {
+      lod,
+      tailSides: heavyAppendages ? 8 : 10,
+      tailSubdiv: heavyAppendages ? 2 : 3,
+      limbSides: limbTopology.limbPairs >= 4 ? 7 : 9,
+      limbSubdiv: limbTopology.limbPairs >= 3 ? 1 : 2,
+      maxLimbPairs: 4,
+      wingChordSegs: wingOrFin.kind === 'double-vane' ? 3 : 5,
+      wingSpanSubdiv: wingOrFin.kind === 'double-vane' ? 1 : 2,
+      wingStations: 4 as const,
+      includeSecondaryWings: true,
+      ringMajorSegs: 18,
+      ringMinorSegs: 6,
+      headSegU: heavyAppendages ? 10 : 12,
+      headSegV: heavyAppendages ? 6 : 7,
+      eyeSegU: 6,
+      eyeSegV: 4,
+      includeEyes: true,
+      includeCrest: true,
+      maxOrnaments: dorsalOrnament.kind === 'shell-carapace' ? 5 : 8,
+      maxBiolumNodes: 6,
+      includeTailTip: true,
+    };
+    const appTris = estimateAppendageTris(genome, base);
+    // Target ~1,650 tris total (safely centered in [900..2600]).
+    const wantTorso = clamp(1650 - appTris, 220, 1200);
+    const torsoSubdiv = wantTorso > 580 ? 3 : 2;
+    const torsoDomeRings = wantTorso > 420 ? 2 : 1;
+    const stations = 4 * torsoSubdiv + 1 + 2 * torsoDomeRings;
+    const torsoSides = clamp(Math.round(wantTorso / (2 * stations)), 8, 28);
+    return {
+      ...base,
+      torsoSides,
+      torsoSubdiv,
+      torsoDomeRings,
+      torsoStationCount: 5,
+    };
+  }
+
+  if (lod === 1) {
+    const base = {
+      lod,
+      tailSides: 5,
+      tailSubdiv: 1,
+      limbSides: limbTopology.limbPairs >= 4 ? 3 : 4,
+      limbSubdiv: 1,
+      maxLimbPairs: limbTopology.limbPairs >= 4 && wingOrFin.kind !== 'none' ? 3 : 4,
+      wingChordSegs: 2,
+      wingSpanSubdiv: 1,
+      wingStations: (wingOrFin.kind === 'double-vane' ? 2 : 3) as 2 | 3,
+      includeSecondaryWings: limbTopology.limbPairs <= 2,
+      ringMajorSegs: 10,
+      ringMinorSegs: 4,
+      headSegU: 6,
+      headSegV: 4,
+      eyeSegU: 4,
+      eyeSegV: 3,
+      includeEyes: limbTopology.limbPairs <= 2 && wingOrFin.kind !== 'double-vane',
+      includeCrest: true,
+      maxOrnaments: dorsalOrnament.kind === 'shell-carapace' ? 2 : 3,
+      maxBiolumNodes: heavyAppendages || wingOrFin.kind !== 'none' ? 0 : 2,
+      includeTailTip: !heavyAppendages && wingOrFin.kind !== 'ring-thruster',
+    };
+    const appTris = estimateAppendageTris(genome, base);
+    // Target ~395 tris total (safely centered in [300..550]).
+    const wantTorso = clamp(395 - appTris, 60, 320);
+    const torsoSubdiv = wantTorso > 180 ? 2 : 1;
+    const torsoDomeRings = wantTorso > 240 ? 1 : 0;
+    const stations = 4 * torsoSubdiv + 1 + 2 * torsoDomeRings;
+    const torsoSides = clamp(Math.round(wantTorso / (2 * stations)), 5, 16);
+    return {
+      ...base,
+      torsoSides,
+      torsoSubdiv,
+      torsoDomeRings,
+      torsoStationCount: 5,
+    };
+  }
+
+  // LOD2 (> 90 m): crisp silhouette target ~148 tris (strictly inside [110..190]).
+  const base = {
+    lod,
+    tailSides: 3,
+    tailSubdiv: 1,
+    limbSides: 3,
+    limbSubdiv: 1,
+    maxLimbPairs:
+      wingOrFin.kind !== 'none'
+        ? Math.min(1, limbTopology.limbPairs)
+        : Math.min(2, limbTopology.limbPairs),
+    wingChordSegs: 2,
+    wingSpanSubdiv: 1,
+    wingStations: 2 as const,
+    includeSecondaryWings: false,
+    ringMajorSegs: 6,
+    ringMinorSegs: 4,
+    headSegU: 5,
+    headSegV: 3,
+    eyeSegU: 4,
+    eyeSegV: 3,
+    includeEyes: false,
+    includeCrest: limbTopology.limbPairs <= 1 && wingOrFin.kind === 'none',
+    maxOrnaments: limbTopology.limbPairs <= 1 && wingOrFin.kind === 'none' ? 1 : 0,
+    maxBiolumNodes: 0,
+    includeTailTip: false,
+  };
+  const appTris = estimateAppendageTris(genome, base);
+  const wantTorso = clamp(148 - appTris, 32, 128);
+  const torsoStationCount: 4 | 5 = wantTorso < 50 ? 4 : 5;
+  const torsoSubdiv = wantTorso > 96 ? 2 : 1;
+  const stations = (torsoStationCount - 1) * torsoSubdiv + 1;
+  const torsoSides = clamp(Math.round(wantTorso / (2 * stations)), 4, 12);
+  return {
+    ...base,
+    torsoSides,
+    torsoSubdiv,
+    torsoDomeRings: 0,
+    torsoStationCount,
+  };
+}
+
+function measureVertBounds(
+  verts: Float32Array,
+  startVert: number,
+  endVert: number,
+): ModularFaunaBounds {
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+  for (let v = startVert; v < endVert; v++) {
+    const b = v * FAUNA_VERTEX_FLOATS;
+    const x = verts[b] as number;
+    const y = verts[b + 1] as number;
+    const z = verts[b + 2] as number;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return { minX, maxX, minY, maxY, minZ, maxZ };
+}
+
+function scaleAndCenterLod(
+  verts: Float32Array,
+  startVert: number,
+  endVert: number,
+  scale: number,
+  xCenter: number,
+): void {
+  for (let v = startVert; v < endVert; v++) {
+    const b = v * FAUNA_VERTEX_FLOATS;
+    verts[b] = ((verts[b] as number) - xCenter) * scale;
+    verts[b + 1] = (verts[b + 1] as number) * scale;
+    verts[b + 2] = (verts[b + 2] as number) * scale;
+  }
+}
+
+/** Reusable scratch builder keeping steady-state 3-LOD compile free of intermediate GC churn. */
+const sharedBuilder = new SplineMeshBuilder();
+
+/**
+ * Deterministically compiles all 3 LODs of a modular creature driven by `MorphologyGenome`
+ * into a single 48 B-stride vertex buffer + uint32 index buffer.
+ */
+export function assembleModularFaunaMesh(genome: MorphologyGenome): ModularFaunaMesh {
+  const b = sharedBuilder;
+  b.reset();
+  const planId = FAUNA_PLAN_ID[genome.bodyPlan];
+  const isGround = genome.bodyPlan === 'grazer' || genome.bodyPlan === 'burrower';
+  const groundAo = genome.bodyPlan === 'grazer' ? 0.34 : genome.bodyPlan === 'burrower' ? 0.42 : 0;
+
+  const ranges: FaunaMeshRange[] = [];
+  const triCounts: number[] = [];
+  let normScale = 1;
+  let normCenterX = 0;
+  let lod0Bounds: ModularFaunaBounds = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+
+  for (let lodIdx = 0; lodIdx < FAUNA_LOD_COUNT; lodIdx++) {
+    const lod = lodIdx as FaunaLodLevel;
+    const firstIndex = b.indexCount;
+    const startVert = b.vertexCount;
+    b.beginLod();
+
+    const budget = computeLodBudget(genome, lod);
+    const mounts = buildBodySpine(b, genome, budget);
+    buildLimbsAndFoils(b, genome, mounts, budget);
+    buildHeadAndSensors(b, genome, mounts, budget);
+
+    const endVert = b.vertexCount;
+    if (lod === 0 && endVert > startVert) {
+      const rawBounds = measureVertBounds(b.verts, startVert, endVert);
+      const rawLen = Math.max(0.25, rawBounds.maxX - rawBounds.minX);
+      normScale = 1.0 / rawLen;
+      normCenterX = (rawBounds.minX + rawBounds.maxX) * 0.5;
+    }
+    scaleAndCenterLod(b.verts, startVert, endVert, normScale, normCenterX);
+    b.finishLod(groundAo, isGround);
+
+    if (lod === 0) {
+      lod0Bounds = measureVertBounds(b.verts, startVert, endVert);
+    }
+
+    const indexCount = b.indexCount - firstIndex;
+    ranges.push({
+      planId,
+      lod,
+      firstIndex,
+      indexCount,
+      baseVertex: 0,
+      vertexCount: endVert - startVert,
+    });
+    triCounts.push(indexCount / 3);
+  }
+
+  return {
+    genomeHash: genome.genomeHash,
+    bodyPlan: genome.bodyPlan,
+    planId,
+    vertices: b.verts.slice(0, b.vertFloatCount),
+    indices: b.indices.slice(0, b.indexCount),
+    lodRanges: [
+      ranges[0] as FaunaMeshRange,
+      ranges[1] as FaunaMeshRange,
+      ranges[2] as FaunaMeshRange,
+    ],
+    triCounts: [triCounts[0] ?? 0, triCounts[1] ?? 0, triCounts[2] ?? 0],
+    bounds: lod0Bounds,
+    vertexBytes: FAUNA_VERTEX_BYTES,
+  };
+}

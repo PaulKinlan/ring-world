@@ -20,6 +20,22 @@ import {
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import {
+  buildMicroEcologyF16Aliases,
+  clamp01,
+  DEFAULT_BIOLUM_RGB,
+  DEFAULT_NICHE_PALETTE,
+  microEcologyDeviceHasF16,
+  RING_NICHE_UNIFORM_FLOATS,
+  smoothstep01 as smoothstep,
+  writeRingNicheUniforms,
+} from '../micro-ecology/pass-helpers.ts';
+import {
+  createSerenityPassState,
+  deriveRingMicroEcologyProfile,
+  type RingMicroEcologyProfile,
+  updateSerenityPassState,
+} from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
@@ -45,57 +61,23 @@ import {
 /** Feature flag gating daytime lowland meadow & cloud-forest fluttering butterfly swarms. */
 export const flag = MEADOW_BUTTERFLIES_FLAG;
 
-const MB_F32_ALIASES = [
-  'alias mbf16 = f32;',
-  'alias mbvec2 = vec2<f32>;',
-  'alias mbvec3 = vec3<f32>;',
-  'alias mbvec4 = vec4<f32>;',
-].join('\n');
-
-const MB_F16_ALIASES = [
-  'enable f16;',
-  'alias mbf16 = f16;',
-  'alias mbvec2 = vec2<f16>;',
-  'alias mbvec3 = vec3<f16>;',
-  'alias mbvec4 = vec4<f16>;',
-].join('\n');
-
-/**
- * Composes WGSL for `MeadowButterfliesPass`, enabling `shader-f16` packed varyings when supported
- * by the adapter (`f32` fallback for SwiftShader / non-f16).
- */
 export function buildMeadowButterfliesShaderWgsl(useF16 = false): string {
   return composeWgsl(
-    useF16 ? MB_F16_ALIASES : MB_F32_ALIASES,
+    buildMicroEcologyF16Aliases('mb', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     meadowButterfliesBodyWgsl,
   );
 }
-
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const MEADOW_BUTTERFLIES_SHADER_WGSL = buildMeadowButterfliesShaderWgsl(false);
-
-/** Full composed WGSL shader source with `enable f16;` packed varyings. */
 export const MEADOW_BUTTERFLIES_SHADER_F16_WGSL = buildMeadowButterfliesShaderWgsl(true);
+export const deviceHasShaderF16 = microEcologyDeviceHasF16;
 
-/** Returns true when `device` advertises `shader-f16` support. */
-export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
-  try {
-    return Boolean(device?.features?.has('shader-f16'));
-  } catch {
-    return false;
-  }
-}
-
-const MB_PARAMS_FLOATS = 12;
+const MB_PARAMS_FLOATS = 12 + RING_NICHE_UNIFORM_FLOATS;
 const MB_PARAMS_BYTES = MB_PARAMS_FLOATS * 4;
 const MB_TIME_WRAP_S = 8192;
-/** Minimum sun visibility / elevation (`sin(0.08 rad) ~= 0.0799`) for daytime butterflies. */
 export const MEADOW_BUTTERFLIES_MIN_SUN_VISIBLE = 0.06;
 export const MEADOW_BUTTERFLIES_MIN_SUN_ELEV_RAD = 0.08;
-
-// Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
 const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
@@ -112,15 +94,6 @@ export interface MeadowButterfliesPassOptions {
   readonly reducedMotion?: boolean;
   readonly heightSampler?: MeadowButterfliesHeightSampler | null;
   readonly debugOverride?: MeadowButterfliesDebugOverride | null;
-}
-
-function clamp01(v: number): number {
-  return Math.min(1, Math.max(0, v));
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
 }
 
 export class MeadowButterfliesPass implements RenderPass {
@@ -150,6 +123,8 @@ export class MeadowButterfliesPass implements RenderPass {
   #destroyed = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #profile: RingMicroEcologyProfile | null = null;
+  readonly #serenity = createSerenityPassState(MEADOW_BUTTERFLIES_MAX_INSTANCES);
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #instanceBuffer: GPUBuffer | null = null;
@@ -218,12 +193,17 @@ export class MeadowButterfliesPass implements RenderPass {
     this.#debugOverride = override;
   }
 
+  setSerenityGain(gain: number, densityScale: number): void {
+    updateSerenityPassState(this.#serenity, gain, densityScale, MEADOW_BUTTERFLIES_MAX_INSTANCES);
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
     this.#uploadedParamsValid = false;
@@ -382,6 +362,7 @@ export class MeadowButterfliesPass implements RenderPass {
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
   }
@@ -436,7 +417,10 @@ export class MeadowButterfliesPass implements RenderPass {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
-    const staticSkip = meadowButterfliesStaticSkipReason(ring, this.#enabled);
+    const staticSkip = meadowButterfliesStaticSkipReason(
+      ring,
+      this.#enabled && this.#serenity.active,
+    );
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
       return;
@@ -509,7 +493,8 @@ export class MeadowButterfliesPass implements RenderPass {
     );
     this.stats.lastCacheHit = packed.cacheHit;
 
-    if (packed.visibleCount <= 0) {
+    const visibleCount = Math.min(packed.visibleCount, this.#serenity.effectiveMax);
+    if (visibleCount <= 0) {
       this.stats.lastSkippedReason = packed.skipReason;
       return;
     }
@@ -525,6 +510,7 @@ export class MeadowButterfliesPass implements RenderPass {
     const sr = Number.isFinite(starRgb?.[0]) ? (starRgb?.[0] ?? 1.0) : 1.0;
     const sg = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.96) : 0.96;
     const sb = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
+    const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
 
     const p = this.#paramsData;
     p[0] = simTimeS;
@@ -539,8 +525,18 @@ export class MeadowButterfliesPass implements RenderPass {
     p[9] = sg;
     p[10] = sb;
     p[11] = 0;
+    writeRingNicheUniforms(
+      p,
+      12,
+      prof.palettes.pollinator ?? DEFAULT_NICHE_PALETTE,
+      prof.biolumRgb ?? DEFAULT_BIOLUM_RGB,
+      prof.splitWingFactor,
+      prof.flapRateMul,
+      this.#serenity.alpha,
+      prof.biolumGain,
+    );
 
-    // Upload only changed params (48 B) and changed visible instances (0 B steady-state).
+    // Upload only changed params and changed visible instances (0 B steady-state).
     let uploadedBytes = 0;
     let paramsDirty = !this.#uploadedParamsValid;
     if (!paramsDirty) {
@@ -564,8 +560,8 @@ export class MeadowButterfliesPass implements RenderPass {
       uploadedBytes += MB_PARAMS_BYTES;
     }
 
-    const floatCount = packed.visibleCount * MEADOW_BUTTERFLIES_INSTANCE_FLOATS;
-    let instancesDirty = this.#uploadedInstancesCount !== packed.visibleCount;
+    const floatCount = visibleCount * MEADOW_BUTTERFLIES_INSTANCE_FLOATS;
+    let instancesDirty = this.#uploadedInstancesCount !== visibleCount;
     if (!instancesDirty) {
       const src = this.#scratch.packed;
       const dst = this.#uploadedInstances;
@@ -577,7 +573,7 @@ export class MeadowButterfliesPass implements RenderPass {
       }
     }
     if (instancesDirty) {
-      const uploadBytes = packed.visibleCount * MEADOW_BUTTERFLIES_INSTANCE_BYTES;
+      const uploadBytes = visibleCount * MEADOW_BUTTERFLIES_INSTANCE_BYTES;
       this.#device.queue.writeBuffer(
         this.#instanceBuffer,
         0,
@@ -586,7 +582,7 @@ export class MeadowButterfliesPass implements RenderPass {
         uploadBytes,
       );
       this.#uploadedInstances.set(this.#scratch.packed.subarray(0, floatCount));
-      this.#uploadedInstancesCount = packed.visibleCount;
+      this.#uploadedInstancesCount = visibleCount;
       uploadedBytes += uploadBytes;
     }
     this.stats.lastUploadedBytes = uploadedBytes;
@@ -615,7 +611,7 @@ export class MeadowButterfliesPass implements RenderPass {
       );
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(6, packed.visibleCount, 0, 0);
+      shared.encoder.draw(6, visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
       let pass: GPURenderPassEncoder | null = null;
@@ -632,7 +628,7 @@ export class MeadowButterfliesPass implements RenderPass {
         );
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, this.#bindGroup);
-        pass.draw(6, packed.visibleCount, 0, 0);
+        pass.draw(6, visibleCount, 0, 0);
       } finally {
         try {
           pass?.end();
@@ -644,7 +640,7 @@ export class MeadowButterfliesPass implements RenderPass {
       this.stats.lastCoalesced = false;
     }
 
-    this.stats.lastVisibleCount = packed.visibleCount;
+    this.stats.lastVisibleCount = visibleCount;
     this.stats.lastDrawCalls = 1;
     this.stats.lastSkippedReason = 'none';
   }

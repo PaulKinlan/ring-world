@@ -10,6 +10,48 @@ export {
 } from '../visual/runner.ts';
 export { type BenchCliArgs, parseBenchArgs, USAGE } from './args.ts';
 export {
+  buildPerfDashboardSnapshot,
+  escapeHtml,
+  type PerfDashboardSnapshot,
+  renderPerfDashboardHtml,
+  serializeJsonForScript,
+  writePerfDashboardHtml,
+} from './auto-research/dashboard.ts';
+export {
+  type DistBundleAuditReport,
+  type DistWasmDuplicationEntry,
+  formatDistAuditMarkdown,
+  scanBuiltDistWasmDuplication,
+} from './auto-research/dist-scanner.ts';
+export {
+  computeWasmBreakEven,
+  formatRepoWasmLifecycleMarkdown,
+  inspectWasmBinary,
+  type JsColdCostProfile,
+  profileJsModuleLifecycle,
+  profileWasmColdCost,
+  type RepoWasmLifecycleReport,
+  type RuntimeThreadRealm,
+  type ScannedWasmLifecycleEntry,
+  scanRepoWasmLifecycle,
+  type WasmBinaryInspection,
+  type WasmColdCostProfile,
+  type WasmResidencyClass,
+  type WasmSimdTier,
+} from './auto-research/lifecycle.ts';
+export {
+  inspectWasmCodeCapabilities,
+  type WasmCodeCapabilities,
+} from './auto-research/wasm-simd.ts';
+export {
+  buildWatVsTsReport,
+  classifyWatVsTsCandidate,
+  formatWatVsTsMarkdown,
+  type WatVsTsCandidateInput,
+  type WatVsTsDecision,
+  type WatVsTsReport,
+} from './auto-research/wat-vs-ts.ts';
+export {
   compareReports,
   formatAdapter,
   formatGpuCheckMarkdown,
@@ -54,6 +96,20 @@ export {
   WCAG_RED_SAT_RATIO,
   WCAG_RED_THRESHOLD,
 } from './flash.ts';
+export {
+  appendLedgerEntry,
+  DEFAULT_MIN_ABS_DELTA_MS,
+  DEFAULT_REGRESSION_THRESHOLD_PCT,
+  detectLedgerRegressions,
+  findRegressionWindow,
+  formatLedgerDiffMarkdown,
+  type LedgerRegression,
+  type PassTiming,
+  type PerfLedgerEntry,
+  type PerfLedgerLifecycleSummary,
+  readLedger,
+  validateLedgerEntry,
+} from './ledger/index.ts';
 export { BENCH_PRESET_PACKS, MACBOOK_RETINA_SCENES, MACBOOK_RETINA_VIEWPORT } from './presets.ts';
 export {
   assertHealthySceneReport,

@@ -32,6 +32,19 @@ function isFlagDisabled(flags: ReadonlySet<string>, flagName: string): boolean {
   return flags.has(`no-${flagName}`) || flags.has(`-${flagName}`);
 }
 
+// URL pins influence scoring, not the eager boot set. The renderer admits these
+// flags only as the post-first-view director requests their chunks.
+export const MANAGED_MICRO_ECOLOGY_IDS = [
+  'kelp-forest',
+  'reef-shoals',
+  'meadow-fireflies',
+  'meadow-butterflies',
+  'river-dragonflies',
+  'canyon-swifts',
+  'sky-flocks',
+  'thermal-eagles',
+] as const;
+
 export interface PassMeta {
   /** The pass runs only when this flag is set. */
   readonly flag?: string;
