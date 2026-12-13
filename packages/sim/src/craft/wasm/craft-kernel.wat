@@ -12,7 +12,7 @@
 ;;             airDensity, effectiveG, altAglM, discontinuity, hoverTrim, prevYaw, hasPrevYaw, prevAscend, hopCd]
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (global $Z f64 (f64.const 0.0))
   (global $ONE f64 (f64.const 1.0))

@@ -24,7 +24,7 @@
 ;;   118784..123008 OUT_MAT[4225] (u8 65x65 materials)
 
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   (func $highWord (param $x f64) (result i32)
     (i32.wrap_i64 (i64.shr_u (i64.reinterpret_f64 (local.get $x)) (i64.const 32)))
