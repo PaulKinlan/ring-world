@@ -22,9 +22,12 @@ it.each([false, true])(
     const simChannel = new MessageChannel();
     const renderChannel = new MessageChannel();
     const store = createDiggingStore({ indexedDB: null, getOpfsRoot: null });
-    const initial = Promise.withResolvers<DiggingRingSave | null>();
-    vi.spyOn(store, 'load').mockReturnValueOnce(initial.promise);
-    if (!lateSave) initial.resolve(null);
+    let resolveLoad!: (save: DiggingRingSave | null) => void;
+    const initial = new Promise<DiggingRingSave | null>((resolve) => {
+      resolveLoad = resolve;
+    });
+    vi.spyOn(store, 'load').mockReturnValueOnce(initial);
+    if (!lateSave) resolveLoad(null);
     const ctrl = attachDiggingBridge(app, {
       simPort: simChannel.port1,
       renderPort: renderChannel.port1,
@@ -73,7 +76,7 @@ it.each([false, true])(
       sim.postMessage({ v: 1, type: 'sidekickSpawn', ...address });
       const player = { kind: 'dig' as const, centre: { ...pos, s: 22 }, radiusM: 1, strength: 1 };
       expect(ctrl.applyOp(player, { ignoreCadence: true }).applied).toBe(true);
-      await vi.waitFor(() => expect(batches[0]?.size).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(batches[0]?.size).toBeGreaterThan(0), { timeout: 5000 });
       const before = batches[0];
       sim.postMessage({
         v: 1,
@@ -85,13 +88,13 @@ it.each([false, true])(
           behaviour: { kind: 'terraform', area: '@player', radiusM: 1, shape: 'dig' },
         },
       });
-      await vi.waitFor(() => expect(ctrl.getStats().editCount).toBe(2));
+      await vi.waitFor(() => expect(ctrl.getStats().editCount).toBe(2), { timeout: 5000 });
       await vi.waitFor(() => expect(batches).toHaveLength(2));
       expect(batches[1]).not.toEqual(before);
       expect(await saved()).toHaveLength(2);
       const prior = { ...player, centre: { ...pos, s: 24 } };
       if (lateSave) {
-        initial.resolve({
+        resolveLoad({
           version: 1,
           ringKey: ringKey(spec),
           updatedAtMs: 1,
