@@ -345,15 +345,19 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
         gt_f(1.0),
       );
     }
+    if (slices == 1u) {
+      visSum = f32(sliceVis);
+      break;
+    }
     let projNLen = projNLen2 * invProjN;
     visSum = visSum + f32(projNLen * sliceVis);
     weightSum = weightSum + f32(projNLen);
   }
 
   let rawAo = select(
-    1.0,
-    clamp(visSum / max(weightSum, 1e-4), 0.0, 1.0),
-    weightSum > 1e-4,
+    select(1.0, clamp(visSum / max(weightSum, 1e-4), 0.0, 1.0), weightSum > 1e-4),
+    clamp(visSum, 0.0, 1.0),
+    slices == 1u,
   );
   let fadeEndSafe = max(fadeEnd, fadeStart + 1.0);
   let distFade = smoothstep(fadeStart, fadeEndSafe, linZ);
@@ -367,38 +371,17 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   textureStore(packedOut, vec2<i32>(gid.xy), vec4<u32>(packAoDepth(ao, linZ), 0u, 0u, 0u));
 }
 
-// 18x10 unpacked shared tile (16x8 workgroup + 1-texel apron) reduces apron amplification
-// from 1.56x to 1.41x and doubles horizontal coalescing (720 B when shader-f16 is active).
-var<workgroup> tileAoZ: array<bilat_v2, 180>;
-
+// Lock-free L1-cached 3x3 Gaussian-bilateral + temporal variance clamp (zero workgroupBarrier,
+// 1-load exit on sky/far pixels).
 @compute @workgroup_size(16, 8)
-fn csTemporalBilateral(
-  @builtin(global_invocation_id) gid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(local_invocation_index) lidx: u32,
-  @builtin(workgroup_id) wid: vec3<u32>,
-) {
-  let halfSizeI = vec2<i32>(i32(cfg.dims.x), i32(cfg.dims.y));
-  let maxHalf = max(halfSizeI - vec2<i32>(1), vec2<i32>(0));
-  let tileOrigin = vec2<i32>(wid.xy * vec2<u32>(16u, 8u)) - vec2<i32>(1);
-
-  // Uniform cooperative load + unpack of all 180 texels before barrier (no divergent early exit).
-  for (var slot: u32 = lidx; slot < 180u; slot = slot + 128u) {
-    let ty = i32(slot / 18u);
-    let tx = i32(slot % 18u);
-    let sc = clamp(tileOrigin + vec2<i32>(tx, ty), vec2<i32>(0), maxHalf);
-    tileAoZ[slot] = bilat_v2(unpack2x16float(textureLoad(auxIn, sc, 0).r));
-  }
-  workgroupBarrier();
-
+fn csTemporalBilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= cfg.dims.x || gid.y >= cfg.dims.y) {
     return;
   }
+  let halfSizeI = vec2<i32>(i32(cfg.dims.x), i32(cfg.dims.y));
+  let maxHalf = max(halfSizeI - vec2<i32>(1), vec2<i32>(0));
   let coord = vec2<i32>(gid.xy);
-  let lx = i32(lid.x) + 1;
-  let ly = i32(lid.y) + 1;
-  let rowC = ly * 18 + lx;
-  let center = tileAoZ[rowC];
+  let center = bilat_v2(unpack2x16float(textureLoad(auxIn, coord, 0).r));
   let centerAo = gt_f(center.x);
   let centerZ = f32(center.y);
 
@@ -408,17 +391,21 @@ fn csTemporalBilateral(
   }
 
   // Depth-aware 3x3 Gaussian-bilateral spatial denoise + variance bounds for temporal clamping.
+  let x0 = max(coord.x - 1, 0);
+  let y0 = max(coord.y - 1, 0);
+  let x1 = min(coord.x + 1, maxHalf.x);
+  let y1 = min(coord.y + 1, maxHalf.y);
+  let n0 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(coord.x, y0), 0).r));
+  let n1 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x0, coord.y), 0).r));
+  let n2 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x1, coord.y), 0).r));
+  let n3 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(coord.x, y1), 0).r));
+  let d0 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x0, y0), 0).r));
+  let d1 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x1, y0), 0).r));
+  let d2 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x0, y1), 0).r));
+  let d3 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x1, y1), 0).r));
   let depthSigma = max(0.12, centerZ * 0.05);
   let depthK = -INV_LN2 / (depthSigma * depthSigma);
   let maxDiffZ = 2.2 * depthSigma;
-  let n0 = tileAoZ[rowC - 18];
-  let n1 = tileAoZ[rowC - 1];
-  let n2 = tileAoZ[rowC + 1];
-  let n3 = tileAoZ[rowC + 18];
-  let d0 = tileAoZ[rowC - 19];
-  let d1 = tileAoZ[rowC - 17];
-  let d2 = tileAoZ[rowC + 17];
-  let d3 = tileAoZ[rowC + 19];
   let axAo = gt_v4(gt_f(n0.x), gt_f(n1.x), gt_f(n2.x), gt_f(n3.x));
   let axDz = abs(vec4<f32>(f32(n0.y), f32(n1.y), f32(n2.y), f32(n3.y)) - centerZ);
   let diAo = gt_v4(gt_f(d0.x), gt_f(d1.x), gt_f(d2.x), gt_f(d3.x));
