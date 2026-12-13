@@ -5,16 +5,16 @@
 import type { FieldGuideDiscoveryUpdate } from './live-discoveries.ts';
 
 /** Maximum sanitized character length for dynamic experience/specimen labels. */
-export const MAX_EXPERIENCE_LABEL_CHARS = 80;
+const MAX_EXPERIENCE_LABEL_CHARS = 80;
 
-export type ExperienceKindKey =
+type ExperienceKindKey =
   | 'monolith-sanctuary'
   | 'biolum-bloom-valley'
   | 'tidal-mirror-basin'
   | 'geothermal-updraft-spire'
   | 'migration-corridor';
 
-export interface ExperienceFieldGuideMeta {
+interface ExperienceFieldGuideMeta {
   readonly kind: ExperienceKindKey;
   readonly shortTitle: string;
   readonly physicalNote: string;

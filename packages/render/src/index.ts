@@ -203,6 +203,7 @@ export {
   computeHorizonCueGoldenGain,
   computeHorizonCueTwilightGain,
   createHorizonCuesScratch,
+  type HorizonCuesScratch,
   horizonCueOptionBBandPairs,
   horizonCuesSkipReason,
   isBiologicalExperienceKind,
