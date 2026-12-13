@@ -2,7 +2,7 @@
 // (`30-accessibility.md`), runtime guard, and Rule-9 budget tests for
 // `packages/audio/src/rim-ascender/` (Refs #173 Mechanic #3).
 import { measureBudget } from '@arcward/perfkit';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { RimAscenderSynth } from './synth.ts';
 import {
   classifyRimAscenderRegime,
@@ -16,7 +16,6 @@ import {
   type RimAscenderSample,
   sanitizeRimAscenderSample,
 } from './types.ts';
-import { resetRimAscenderWasmForTests } from './wasm/index.ts';
 
 function rmsOf(buf: Float32Array): number {
   let sum = 0;
@@ -52,10 +51,6 @@ function renderBlocks(
 }
 
 describe('audio/rim-ascender — procedural rim-wall vacuum sky-track & spill-mountain ascender (#173)', () => {
-  afterEach(() => {
-    resetRimAscenderWasmForTests();
-  });
-
   it('sanitizes prototype-polluted, nullish, -0, NaN, and Infinity inputs cleanly', () => {
     const proto = {
       speedMps: 900,
