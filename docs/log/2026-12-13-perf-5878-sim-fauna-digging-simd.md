@@ -32,9 +32,12 @@
 | `rayAabbBatch(1024)` WASM Scalar -> `v128` SIMD | `3.14 us` | `0.57 us` | **5.47x** | Yes | 0-ULP |
 | `sampleChunkSdfBatch(1024)` TS -> `v128` SIMD | `10.04 us` `[9.76..10.07]` | `2.03 us` `[1.99..2.08]` | **4.94x** | Yes | 0-ULP |
 | `sampleChunkSdfBatch(1024)` WASM Scalar -> `v128` SIMD | `5.04 us` | `2.01 us` | **2.51x** | Yes | 0-ULP |
-| `digRaycastView` (468 edited chunks, ground-miss) `raycastVolume` -> coarse AABB skip | `44.34 us` `[42.16..48.85]` | `22.35 us` `[18.51..25.70]` | **1.98x** | Yes (`0` `listEditedChunks` calls) | Exact |
-| `digRaycastView` (468 edited chunks, sky-miss) `raycastVolume` -> coarse AABB skip | `46.14 us` `[45.23..50.42]` | `21.37 us` `[20.39..22.55]` | **2.16x** | Yes (`0` `listEditedChunks` calls) | Exact |
-| `fauna stepCreatures(192)` TS -> `v128` SIMD | `59.1 us` | `24.8 us` | **2.38x** | Yes | 0-ULP (incl. partial `n < 192`) |
+| `digRaycastView` (468 edited chunks, ground-miss) `raycastVolume` -> coarse AABB skip | `44.34 us` `[42.16..48.85]` | `22.35 us` `[18.51..25.70]` | **1.98x** (just under the 2x target) | Yes (`0` `listEditedChunks` calls) | Same hit/material, `distM` within `1e-4` |
+| `digRaycastView` (468 edited chunks, sky-miss) `raycastVolume` -> coarse AABB skip | `46.14 us` `[45.23..50.42]` | `21.37 us` `[20.39..22.55]` | **2.16x** | Yes (`0` `listEditedChunks` calls) | Same hit/material, `distM` within `1e-4` |
+
+Notes on the table:
+- The two `digRaycastView` rows compare against the unguarded `raycastVolume` call. On a miss, the skip path runs `raycastGround` instead of `raycastVolume`'s internal ground segment, so the parity test asserts the same `hit` and `material` and `distM` within `1e-4`, not bit-identical output.
+- **Fauna: no new speedup is claimed.** `stepCreatures(192)` runs `0.0248 ms/tick` WASM vs `0.0591 ms/tick` TS (`2.38x`), but that comes from the existing, unchanged `fauna-kernel.wasm` and is context only. The partial-slice marshaling change in `fauna/wasm/index.ts` and the `queryNearbyFauna` pre-pass were checked for 0-ULP/identical output but not benchmarked on their own.
 
 ## Verification
 - `node packages/sim/src/digging/wasm/build.ts --check` — PASS (`dig-sdf-kernel.wasm`: `2,768 B <= 4,096 B`)
