@@ -19,7 +19,10 @@ const sea = { ...meadow, ground: -10 };
 
 it('caps even fading slots over 1000 changing vistas per mode', () => {
   let seed = 5672;
-  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
   for (const mode of ['minimal', 'serene', 'rich'] as const) {
     const d = new MicroEcologySerenityDirector(mode);
     for (let i = 0; i < 1000; i++) {
