@@ -2138,21 +2138,34 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(latest?.u32[0]).toBe(2);
     // Header layout: [0..3]=meta, [4..7]=unionSU, [8..11]=unionH, [12+i*8..]=boxes[i].{su,h}.
     // Chunk 0 (s=0 -> ds=-8, dual [-8.5, 7.5], h=[0, 32] -> dual [-0.5, 31.5]):
-    // outer -s inset (+0.55 -> -7.95), shared +s seam exact 7.5, outer h insets [0.05, 30.95].
+    // outer -s inset (+0.55 -> -7.95); +s keeps outer inset (6.95) because neighbor 1,0,0 only
+    // covers h=[0,16] and leaves h=[16,32] uncovered; outer h insets [0.05, 30.95].
     expect(latest?.f32[12]).toBeCloseTo(-7.95, 4);
-    expect(latest?.f32[14]).toBeCloseTo(7.5, 4);
+    expect(latest?.f32[14]).toBeCloseTo(6.95, 4);
     expect(latest?.f32[16]).toBeCloseTo(0.05, 4);
     expect(latest?.f32[17]).toBeCloseTo(30.95, 4);
     // Chunk 1 (s=16 -> ds=+8, dual [7.5, 23.5], h=[0, 16] -> dual [-0.5, 15.5]):
-    // shared -s seam exact 7.5, outer +s inset (-0.55 -> 22.95), outer h insets [0.05, 14.95].
+    // shared -s seam exact 7.5 (fully covered by Chunk 0's h=[0,32]), outer +s inset (22.95),
+    // outer h insets [0.05, 14.95].
     expect(latest?.f32[20]).toBeCloseTo(7.5, 4);
     expect(latest?.f32[22]).toBeCloseTo(22.95, 4);
     expect(latest?.f32[24]).toBeCloseTo(0.05, 4);
     expect(latest?.f32[25]).toBeCloseTo(14.95, 4);
 
+    // Adding 1,0,1 completes full-height coverage so BOTH boxes stitch at exact shared seam 7.5.
+    pass.setDigCutouts([
+      ...mixed,
+      { key: '1,0,1', origin: { ts0: 0, s: 16, u: 0, h: 16 }, spanM: 16 },
+    ]);
+    pass.prepass(mkCtx(3), passEnc);
+    const fullAdj = cutoutUploads[cutoutUploads.length - 1];
+    expect(fullAdj?.u32[0]).toBe(2);
+    expect(fullAdj?.f32[14]).toBeCloseTo(7.5, 4);
+    expect(fullAdj?.f32[20]).toBeCloseTo(7.5, 4);
+
     // 3. Steady-state frame at identical camera skips re-uploading the uniform buffer.
     const uploadsBeforeSteady = cutoutUploads.length;
-    pass.prepass(mkCtx(3), passEnc);
+    pass.prepass(mkCtx(4), passEnc);
     expect(cutoutUploads.length).toBe(uploadsBeforeSteady);
 
     // 4. Overflow > 256 footprints keeps nearest 256 to the camera.
