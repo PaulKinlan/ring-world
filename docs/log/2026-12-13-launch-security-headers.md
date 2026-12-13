@@ -52,9 +52,26 @@ logged"), not as an error. Measurement script was a throwaway and is not committ
 report-only Trusted Types violations before the `disposition === 'report'` filter, passed
 after.
 
+## Branch preview (f3d99fc, https://2c0719c5-arcward.kinlan-test.workers.dev)
+
+- `curl -sI /`: `content-security-policy` unchanged (enforced),
+  `content-security-policy-report-only: require-trusted-types-for 'script'; trusted-types
+  arcward default; report-to default`, and the full `permissions-policy` exactly as pinned.
+  With `Sec-GPC: 1` the report-only header is absent.
+- Loaded `/` in Chromium 158 with default flags for 15 s: HUD and onboarding drawn, canvas
+  1280x720, 0 console errors, 0 console warnings, 0 page errors, 9 report-only Trusted
+  Types violations (the same 9 as locally). The 3D view is black here because the
+  container has only a software GPU; a real-GPU look is not needed for a header change.
+
+## `pnpm check`
+
+On f3d99fc (latest `main` merged): every step passed except collector Node tests, where
+1 of 511 failed: `src/sidekick-do/sidekick-do.worker.test.ts` (DO alarm task still active
+after 15 s). It fails the same way on a clean `origin/main` (786593b) in this container,
+so it is not from this change: #5922.
+
 ## Not done here
 
-- The branch preview check (`curl -sI` and loading the game): see the PR for the result.
 - Moving Trusted Types to enforce: after #5918 and a week of clean reports (follow-up task).
 - Ticking the launch checklist item: the checklist is owned by the launch-readiness task;
   it can link `docs/ops/security-headers.md`.
