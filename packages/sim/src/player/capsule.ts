@@ -454,6 +454,13 @@ export function stepCapsule(
       maybeRebase(state, circumferenceM);
       return;
     }
+    // Preserve upward depenetration if terrain rose/steepened underneath a stationary capsule.
+    if (probe && isFiniteRingPos(probe.pos)) {
+      ringPosToLocal(origin, probe.pos, circumferenceM, scratchHitLocal);
+      if (scratchHitLocal[2] > state.localH + SKIN_WIDTH_M * 2) {
+        state.localH = scratchHitLocal[2] + SKIN_WIDTH_M;
+      }
+    }
     // Support vanished or became too steep: transition to airborne and fall this tick.
     state.grounded = false;
   }
@@ -645,6 +652,7 @@ export function stepCapsule(
     curH = state.localH;
     startS = curS;
     startU = curU;
+    const startH = curH;
 
     // Sweep-and-slide loop against Ground.
     let steppedUpThisTick = false;
@@ -693,9 +701,14 @@ export function stepCapsule(
       if (startedGrounded && remH < 0) remH = 0;
 
       // Step slightly off the hit plane along its outward normal so the next sweep does not re-hit at t=0.
+      // Never allow a ceiling/overhang normal (`nh < WALL_NORMAL_MIN_H`) to push a grounded capsule
+      // downward below its starting floor elevation.
       curS = hitS + ns * SKIN_WIDTH_M;
       curU = hitU + nu * SKIN_WIDTH_M;
-      curH = hitH + nh * SKIN_WIDTH_M;
+      curH =
+        startedGrounded && !jumped && nh < WALL_NORMAL_MIN_H
+          ? Math.max(startH, hitH)
+          : hitH + nh * SKIN_WIDTH_M;
 
       if (nh >= MIN_WALKABLE_NORMAL_H) {
         // Walkable surface (<= 45 deg).
@@ -734,6 +747,8 @@ export function stepCapsule(
           remU -= dot * nu;
           remH -= dot * nh;
         }
+        // Never allow ceiling/overhang deflection to drive a grounded player downward into the floor.
+        if (startedGrounded && remH < 0) remH = 0;
         const vDot = state.velS * ns + state.velU * nu + state.velH * nh;
         if (vDot < 0) state.velH -= vDot * nh;
       } else {
