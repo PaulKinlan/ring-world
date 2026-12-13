@@ -284,6 +284,13 @@ export function resolveChangedBrowserNames(
     changedBrowserSet.add('@arcward/render');
     changedBrowserSet.add('@arcward/web');
   }
+  // Web's Vite tests use report-only CSP. Also exercise its bundle through the collector.
+  if (
+    changedBrowserSet.has('@arcward/web') &&
+    readPackageMeta('apps/collector', repoRoot)?.hasBrowserTest
+  ) {
+    changedBrowserSet.add('@arcward/collector');
+  }
   return [...changedBrowserSet].sort();
 }
 

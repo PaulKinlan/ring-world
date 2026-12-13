@@ -341,6 +341,14 @@ export function writeStaticHeadersFile(distDir, opts = {}) {
   return text;
 }
 
+export function prepareWebAssets(distDir) {
+  const movedMaps = relocateSourceMaps(distDir);
+  const meta = writeBuildMeta(distDir);
+  const { links } = writeEarlyHintsManifest(distDir);
+  writeStaticHeadersFile(distDir);
+  return { movedMaps, meta, links };
+}
+
 /** Runs pnpm through Corepack when pnpm itself is not on PATH. */
 function pnpm(args, cwd) {
   const tries = [
@@ -370,10 +378,7 @@ if (isDirectRun) {
   pnpm(['--filter', '@arcward/web', 'run', '--if-present', 'build'], repoRoot);
 
   if (existsSync(join(webDist, 'index.html'))) {
-    const movedMaps = relocateSourceMaps(webDist);
-    const meta = writeBuildMeta(webDist);
-    const { links } = writeEarlyHintsManifest(webDist);
-    writeStaticHeadersFile(webDist);
+    const { movedMaps, meta, links } = prepareWebAssets(webDist);
     console.log(
       `build-for-deploy: serving the web app build from apps/web/dist (${movedMaps} source maps relocated to /${PRIVATE_SOURCEMAP_DIR}/, ${links.length} early hints, commit=${meta.shortCommit ?? 'unknown'})`,
     );
