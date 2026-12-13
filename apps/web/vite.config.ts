@@ -273,6 +273,10 @@ export default defineConfig(({ command }) => {
           phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
         },
         output: {
+          // Shared client chunks can import each other (e.g. ecology grid and
+          // worldgen-shared). Preserve module order so top-level initializers
+          // never read uninitialized bindings (#5587).
+          strictExecutionOrder: true,
           codeSplitting: createRolldownChunkConfig('main'),
         },
       },
