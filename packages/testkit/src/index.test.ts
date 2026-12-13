@@ -200,11 +200,20 @@ describe('browserTest', () => {
     vi.stubEnv(BROWSER_WS_ENDPOINT_ENV, 'ws://127.0.0.1:43210/shared');
     const isolatedCfg = browserTest();
     const copyCfg = browserTest({ isolated: false });
-    const customCacheCfg = browserTest({ cacheDir: 'node_modules/.vite-custom' });
+    const customCacheCfg = browserTest({ cacheDir: '/tmp/arcward-custom-vite-cache' });
 
-    expect(isolatedCfg.cacheDir).toBe('node_modules/.vite-vitest-isolated');
-    expect(copyCfg.cacheDir).toBe('node_modules/.vite-vitest-copy');
-    expect(customCacheCfg.cacheDir).toBe('node_modules/.vite-custom');
+    expect(isolatedCfg.cacheDir).toBeTruthy();
+    expect(copyCfg.cacheDir).toBeTruthy();
+    expect(isolatedCfg.cacheDir).not.toContain('node_modules');
+    expect(copyCfg.cacheDir).not.toContain('node_modules');
+    expect(isolatedCfg.cacheDir).not.toBe(copyCfg.cacheDir);
+    expect(
+      isolatedCfg.cacheDir?.endsWith('/isolated') || isolatedCfg.cacheDir?.endsWith('\\isolated'),
+    ).toBe(true);
+    expect(copyCfg.cacheDir?.endsWith('/copy') || copyCfg.cacheDir?.endsWith('\\copy')).toBe(true);
+    expect(customCacheCfg.cacheDir).toBe('/tmp/arcward-custom-vite-cache');
+    expect(isolatedCfg.test?.fsModuleCachePath).toBeTruthy();
+    expect(isolatedCfg.test?.fsModuleCachePath).not.toContain('node_modules');
     expect(isolatedCfg.optimizeDeps?.holdUntilCrawlEnd).toBe(false);
 
     const browserProject = (isolatedCfg.test?.projects ?? [])[1] as {
