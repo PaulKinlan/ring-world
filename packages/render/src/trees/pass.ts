@@ -269,6 +269,15 @@ struct TreePrepassOut {
 
 @vertex
 fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassVOut {
+  let spIdx = min(bucket.ids.y, 63u);
+  let isLeaf = clamp(in.attrs.x, 0.0, 1.0);
+  let isDeciduous = palette.entries[spIdx].autumn.a;
+  let leafKeepThresh = select(1.0, seasonLeaf(), isDeciduous > 0.5 && isLeaf > 0.5);
+  var out: TreeMeshPrepassVOut;
+  if (leafKeepThresh <= 0.01) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
   let g = computeTreeMeshGeom(in, instIdx);
   let sway = g.sway;
   let prevWindT = treeParams.wind.z;
@@ -303,16 +312,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
   }
   let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
   let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
-  let spIdx = min(bucket.ids.y, 63u);
-  let isLeaf = clamp(in.attrs.x, 0.0, 1.0);
-  let isDeciduous = palette.entries[spIdx].autumn.a;
-  let leafKeepThresh = select(1.0, seasonLeaf(), isDeciduous > 0.5 && isLeaf > 0.5);
-  var out: TreeMeshPrepassVOut;
-  out.clipPos = select(
-    frame.viewProj * vec4<f32>(g.camRelPos, 1.0),
-    vec4<f32>(2.0, 2.0, 2.0, 1.0),
-    leafKeepThresh <= 0.01,
-  );
+  out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.worldNormal = g.worldNormal;
   out.prevUvNum = vec3<f32>(
     prevClip.x * 0.5 + prevClip.w * pBias.x,
@@ -465,12 +465,7 @@ fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
   if (albedoSample.a < 0.45) {
     discard;
   }
-  if (!impostorSeasonKeep(
-    albedoSample.rgb / max(albedoSample.a, 0.45),
-    in.quadUv,
-    in.instPhase,
-    palette.entries[min(bucket.ids.y, 63u)],
-  )) {
+  if (!impostorSeasonKeep(albedoSample, in.quadUv, in.instPhase)) {
     discard;
   }
   var encN = in.farOct;
