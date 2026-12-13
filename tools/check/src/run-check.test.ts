@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withRenderSlot } from './render-slot.ts';
 import {
   changedBrowserPackageDirs,
@@ -29,46 +29,88 @@ function writeRepoFile(root: string, rel: string, contents: string): void {
 }
 
 describe('shared browser admission', () => {
-  it.each([false, true])('drops idle Chromium on contention (renderOnly=%s)', async (renderOnly) => {
-    const dir = mkdtempSync(join(tmpdir(), 'arcward-browser-'));
-    const closed: string[] = [];
-    let launches = 0;
-    const session = createBrowserSession(true, async () => {
-      const wsEndpoint = `ws://${++launches}`;
-      return { handle: { wsEndpoint, async close() { closed.push(wsEndpoint); } } };
-    });
-    const run = () => session.run(renderOnly, { dir }, async env => env.ARCWARD_BROWSER_WS_ENDPOINT);
-    try {
-      session.warm();
-      expect(launches).toBe(1);
-      for (const n of [1, 2]) {
-        // Block first at the gate, or (for render) draining an active peer.
-        const pending = await withRenderSlot(!renderOnly, { dir }, async () => {
-          const result = run();
-          await vi.waitFor(() => expect(closed).toContain(`ws://${n}`));
-          expect(launches).toBe(n);
-          return { result };
-        });
-        expect(await pending.result).toBe(`ws://${n + 1}`);
-        expect(await run()).toBe(`ws://${n + 1}`);
-      }
-    } finally {
-      await session.close();
-      rmSync(dir, { recursive: true, force: true });
-    }
-    expect(closed).toEqual(['ws://1', 'ws://2', 'ws://3']);
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'arcward-browser-'));
+    vi.stubEnv('ARCWARD_BROWSER_WS_ENDPOINT', undefined);
   });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('leaves external endpoints inherited and disabled sharing untouched', async () => {
+    const start = vi.fn(async () => ({ handle: null }));
+    for (const enabled of [false, true]) {
+      if (enabled) vi.stubEnv('ARCWARD_BROWSER_WS_ENDPOINT', 'ws://external');
+      const session = createBrowserSession(enabled, start);
+      session.warm();
+      expect(await session.run(true, { dir }, async (env) => env)).toEqual({
+        ARCWARD_BROWSER_WORKERS: '1',
+      });
+      await session.close();
+    }
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'drops idle Chromium on contention (renderOnly=%s)',
+    async (renderOnly) => {
+      vi.useFakeTimers();
+      const closed: string[] = [];
+      let launches = 0;
+      const session = createBrowserSession(true, async () => {
+        const wsEndpoint = `ws://${++launches}`;
+        return {
+          handle: {
+            wsEndpoint,
+            async close() {
+              closed.push(wsEndpoint);
+            },
+          },
+        };
+      });
+      const run = () =>
+        session.run(renderOnly, { dir }, async (env) => env.ARCWARD_BROWSER_WS_ENDPOINT);
+      try {
+        session.warm();
+        expect(launches).toBe(1);
+        for (const n of [1, 2]) {
+          // Block first at the gate, or (for render) draining an active peer.
+          const pending = await withRenderSlot(!renderOnly, { dir }, async () => {
+            const result = run();
+            await vi.advanceTimersByTimeAsync(0);
+            expect(closed).toContain(`ws://${n}`);
+            expect(launches).toBe(n);
+            return { result };
+          });
+          await vi.runOnlyPendingTimersAsync();
+          expect(await pending.result).toBe(`ws://${n + 1}`);
+          expect(await run()).toBe(`ws://${n + 1}`);
+        }
+      } finally {
+        vi.useRealTimers();
+        await session.close();
+      }
+      expect(closed).toEqual(['ws://1', 'ws://2', 'ws://3']);
+    },
+  );
 
   it('shares cancellation cleanup with a pending launch and never runs after abort', async () => {
     const close = vi.fn(async () => {});
     let cancelled = false;
+    let cleanup: Promise<unknown> | undefined;
     const session = createBrowserSession(true, async () => {
-      cancelled = true;
+      queueMicrotask(() => {
+        cancelled = true;
+        cleanup = Promise.all([session.close(), session.close()]);
+      });
       return { handle: { wsEndpoint: 'ws://managed', close } };
     });
     const run = vi.fn(async () => {});
-    await expect(session.run(false, { shouldAbort: () => cancelled }, run)).rejects.toThrow(/abort/i);
-    await Promise.all([session.close(), session.close()]);
+    const result = session.run(false, { dir, shouldAbort: () => cancelled }, run);
+    await expect(result).rejects.toThrow(/abort/i);
+    await cleanup;
     expect(run).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
   });
@@ -202,9 +244,9 @@ describe('run-check smart browser filtering', () => {
 
   it('pre-warms shared Chromium server before Phase 2a with cleanup in finally', () => {
     const src = readFileSync(join(REPO_ROOT, 'tools/check/src/run-check.ts'), 'utf8');
-    const prewarmIdx = src.indexOf('sharedBrowserPromise = startSharedBrowserServer()');
+    const prewarmIdx = src.indexOf('void session.warm()');
     const mainIdx = src.indexOf('const mainRes = await runStreaming(');
-    const cleanupIdx = src.indexOf('await cleanupSharedBrowser()');
+    const cleanupIdx = src.indexOf('await session.close()');
     expect(prewarmIdx).toBeGreaterThan(-1);
     expect(mainIdx).toBeGreaterThan(prewarmIdx);
     expect(cleanupIdx).toBeGreaterThan(mainIdx);
@@ -213,7 +255,7 @@ describe('run-check smart browser filtering', () => {
   it('acquires Phase 2a check slot before Chromium pre-warm, releases it before Phase 2b, and handles signals', () => {
     const src = readFileSync(join(REPO_ROOT, 'tools/check/src/run-check.ts'), 'utf8');
     const slotAcquireIdx = src.indexOf('checkLease = await acquireCheckSlot(');
-    const prewarmIdx = src.indexOf('sharedBrowserPromise = startSharedBrowserServer()');
+    const prewarmIdx = src.indexOf('void session.warm()');
     const mainIdx = src.indexOf('const mainRes = await runStreaming(');
     const releaseBeforeBrowserIdx = src.indexOf('releaseCheckLease();', mainIdx);
     const phase2bIdx = src.indexOf('if (willRunBrowser && slotReady && !cancelled)');
