@@ -357,5 +357,31 @@ describe('Chrome performance capabilities Slice 1 (#4797)', () => {
       expect(mounted).toEqual(['ok']);
       expect(caught).toHaveLength(1);
     });
+
+    it('createBudgetedYieldQueue runs priority:"high" tasks ahead of queued normal tasks while preserving FIFO within each tier (#5620)', async () => {
+      const order: string[] = [];
+      let releaseYield!: () => void;
+      const q = createBudgetedYieldQueue({
+        alwaysYieldBeforeJob: true,
+        yieldFn: () =>
+          new Promise<void>((resolve) => {
+            releaseYield = resolve;
+          }),
+      });
+
+      q.enqueue(() => order.push('normal-1'));
+      q.enqueue(() => order.push('normal-2'));
+      q.enqueue(() => order.push('high-1'), { priority: 'high' });
+      q.enqueue(() => order.push('normal-3'));
+      q.enqueue(() => order.push('high-2'), { priority: 'high' });
+
+      expect(order).toEqual([]);
+      for (let i = 0; i < 5; i++) {
+        releaseYield();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      expect(order).toEqual(['high-1', 'high-2', 'normal-1', 'normal-2', 'normal-3']);
+    });
   });
 });

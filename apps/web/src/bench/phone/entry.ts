@@ -4,6 +4,10 @@
 //   ?address=/r/...  another place to start (a ring link with ?phone-report=1 lands here)
 //   ?benchDuration=s a shorter run, for tests and quick looks
 import { resolveWebBuildInfo } from '../../build-info.ts';
+import {
+  needsOptInConfigurePreload,
+  preloadOptInConfigureFlags,
+} from '../../skeleton/flag-manifest.ts';
 import { startSkeleton } from '../../skeleton/wire.ts';
 import { acquirePhoneLocks } from './locks.ts';
 import { attachPhoneProbe } from './run.ts';
@@ -30,6 +34,9 @@ target.searchParams.set('flags', flags.join(','));
 
 const canvas = document.getElementById('game') as HTMLCanvasElement;
 const message = document.getElementById('boot-message') as HTMLElement;
+if (needsOptInConfigurePreload(target.search)) {
+  await preloadOptInConfigureFlags(target.search);
+}
 const { app } = startSkeleton({
   canvas,
   message,

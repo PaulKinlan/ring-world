@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { HourlyEchoRateLimiter } from '../echo-stones/store.ts';
 import { ECHO_STONE_MAX_AUDIO_BYTES } from '../echo-stones/validate.ts';
 import type { Env, R2Bucket, R2ObjectBody } from '../env.ts';
+import { cookieFrom, testSession } from '../identity/fixtures.ts';
 import { handleEchoStones, isEchoStonesPath } from './echo-stones.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -243,7 +244,11 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
       const secondPut = await handleEchoStones(
         new Request('https://arcward.app/_/w/amber-hollow/echo-stones/audio', {
           method: 'PUT',
-          headers: { 'Content-Type': 'audio/ogg', 'X-Arcward-Author-Id': 'tester-2' },
+          headers: {
+            'Content-Type': 'audio/ogg',
+            Cookie: cookieFrom(putRes),
+            'X-Arcward-Author-Id': 'tester-2',
+          },
           body: makeOgg(32, 12),
         }),
         env,
@@ -254,7 +259,11 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
       const thirdPut = await handleEchoStones(
         new Request('https://arcward.app/_/w/amber-hollow/echo-stones/audio', {
           method: 'PUT',
-          headers: { 'Content-Type': 'audio/ogg', 'X-Arcward-Author-Id': 'tester-2' },
+          headers: {
+            'Content-Type': 'audio/ogg',
+            Cookie: cookieFrom(putRes),
+            'X-Arcward-Author-Id': 'rotated',
+          },
           body: makeOgg(32, 13),
         }),
         env,
@@ -331,7 +340,7 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
       const replayRes = await handleEchoStones(
         new Request('https://arcward.app/_/w/amber-hollow/echo-stones', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Cookie: cookieFrom(createdRes) },
           body: JSON.stringify(body),
         }),
         env,
@@ -382,7 +391,7 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
       const hiddenForRep = await handleEchoStones(
         new Request(
           `https://arcward.app/_/w/amber-hollow/echo-stones/${rs}/${ru}?viewerId=reporter-1`,
-          { method: 'GET' },
+          { method: 'GET', headers: { Cookie: cookieFrom(repRes) } },
         ),
         env,
       );
@@ -442,7 +451,8 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
       } as RequestInit);
       expect((await handleEchoStones(brokenAudioReq, env)).status).toBe(400);
 
-      // Mixed-case Agent: prefix still receives the tighter agent (4/hr) audio limit (#5277)
+      // A delegated agent cannot bypass its 4/hr limit with a human header (#5277).
+      const { agent } = await testSession(env);
       const audioLimiter = new HourlyEchoRateLimiter();
       for (let i = 1; i <= 5; i++) {
         const res = await handleEchoStones(
@@ -451,6 +461,7 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
             headers: {
               'Content-Type': 'audio/ogg',
               'CF-Connecting-IP': `198.51.100.${110 + i}`,
+              ...agent,
               'X-Arcward-Author-Id': 'Agent:bot:1',
               'X-Arcward-Author-Kind': 'human',
             },

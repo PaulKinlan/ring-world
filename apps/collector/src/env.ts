@@ -65,11 +65,11 @@ export interface Env {
   /** Optional comma-separated Bearer tokens guarding `POST /mcp` Remote Headless MCP tool calls. */
   MCP_API_TOKENS?: string;
   /**
-   * Comma-separated Bearer tokens that may call the remote MCP WRITE tools (`place_cairn`,
-   * `place_echo_stone`, `submit_shared_edit`). Worker secret. Unset outside `ENV=dev` means
-   * write tools are refused (fail closed) until server-issued identity exists (#4859).
+   * Bootstrap keys for POST /_/mcp/token only. Never valid as write capabilities.
    */
   MCP_WRITE_TOKENS?: string;
+  /** Comma-separated server agent ids denied issuance and use. */
+  MCP_REVOKED_AGENTS?: string;
   /**
    * The Web Push signing key (VAPID): a P-256 private key as JWK text. Worker secret, set
    * through the Cloudflare connector, never in the repo. Unset means nothing is sent and
