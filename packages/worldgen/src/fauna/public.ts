@@ -1,4 +1,5 @@
 // Public exports for packages/worldgen/src/fauna (#1495, #2049).
+
 export {
   type ActivityCycle,
   FAUNA_CELL_CAP,
@@ -21,3 +22,4 @@ export {
   resolveFaunaProfileForSpec,
   resolveGeneratorFaunaProfile,
 } from './index.ts';
+export * from './morphology-genome.ts';

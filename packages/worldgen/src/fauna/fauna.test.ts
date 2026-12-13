@@ -108,7 +108,13 @@ function assertHerdTileStructure(tile: HerdTile, catalog: FaunaCatalog): void {
 
 describe('worldgen-fauna', () => {
   it('pins morphology by ring class and strangeness (0.1, 0.5, 0.9)', () => {
-    expect(morphologyFingerprints()).toEqual([]);
+    expect(morphologyFingerprints()).toEqual([
+      ['230f27ef45c2a672', '3caf4a3664aa4b5a', '36c16f4620d4a40e'], // bishop
+      ['e373fe4119253a9f', 'bfe802edbef3e907', '0ae51f1678ed2285'], // small
+      ['c6762f05c45bdd76', '69a1dadf90fdbb48', '16822c0a406baf3e'], // tuned
+      ['94ffc8b36e2f7b41', '37589238d181e310', '36715c11c6f1b8e4'], // orbital
+      ['117146af3b6d9bf2', '1f2faca14b359558', '3b27d287b03c63b9'], // great
+    ]);
   });
 
   it('exposes FAUNA_FLAG and generates valid deterministic catalogs across all 5 presets and custom class ids (zero string branching)', () => {

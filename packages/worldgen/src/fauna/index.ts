@@ -1,5 +1,6 @@
 // Public exports for `@arcward/worldgen` procedural fauna (`docs/tasks/worldgen-fauna.md`).
 export { generateFaunaCatalog } from './catalog.ts';
+export * from './morphology-genome.ts';
 export { placeFaunaCell } from './place.ts';
 export {
   type GeneratorFaunaProfile,
