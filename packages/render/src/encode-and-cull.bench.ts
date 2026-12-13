@@ -358,14 +358,15 @@ test('render-cpu: models/cull-pack (27 pg, 4096 instances) & atmosphere-hifi/lut
     frameSeq,
     prepassRan: false,
   };
+  const nextCtx = (): HifiFrameContext => ({ ...ctx, frameSeq: ++frameSeq });
   let visTs = 0;
   let visWasm = 0;
   try {
     setModelsCullPackWasmFallbackForTesting(true);
-    pass.encode({ ...ctx, frameSeq: ++frameSeq });
+    pass.encode(nextCtx());
     visTs = pass.stats.visible;
     setModelsCullPackWasmFallbackForTesting(false);
-    pass.encode({ ...ctx, frameSeq: ++frameSeq });
+    pass.encode(nextCtx());
     visWasm = pass.stats.visible;
   } finally {
     setModelsCullPackWasmFallbackForTesting(false);
@@ -377,7 +378,7 @@ test('render-cpu: models/cull-pack (27 pg, 4096 instances) & atmosphere-hifi/lut
     try {
       setModelsCullPackWasmFallbackForTesting(fallback);
       drawCalls = 0;
-      pass.encode({ ...ctx, frameSeq: ++frameSeq });
+      pass.encode(nextCtx());
       sink += drawCalls + pass.stats.visible;
     } finally {
       setModelsCullPackWasmFallbackForTesting(false);
