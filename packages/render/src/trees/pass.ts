@@ -122,12 +122,6 @@ import {
   treeOneillBandPairCount,
 } from './residency.ts';
 import { TreeShadowCaster, type TreeShadowSources } from './shadow-caster.ts';
-import {
-  applyTreeCullSubgroupsWgsl,
-  buildWgslEnablePrefix,
-  compileCullStagePipelines,
-  compileCullVariantPipelines,
-} from './subgroups.ts';
 import treesWgsl from './trees.wgsl?raw';
 
 export const flag = 'render-trees';
@@ -688,13 +682,10 @@ export function buildTreeImpostorShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Composes cull.wgsl with optional `shader-f16` and hardware `subgroups` wave compaction. */
-export function buildTreeCullShaderWgsl(useShaderF16 = false, useSubgroups = false): string {
-  let body = useShaderF16 ? cullWgsl.replace('alias cf16 = f32;', 'alias cf16 = f16;') : cullWgsl;
-  if (useSubgroups) {
-    body = applyTreeCullSubgroupsWgsl(body);
-  }
-  return `${buildWgslEnablePrefix(useShaderF16, useSubgroups)}${composeWgsl(
+/** Composes cull.wgsl with optional `shader-f16` fade/tint/wind-amplitude precision (`f32` fallback). */
+export function buildTreeCullShaderWgsl(useShaderF16 = false): string {
+  const body = useShaderF16 ? cullWgsl.replace('alias cf16 = f32;', 'alias cf16 = f16;') : cullWgsl;
+  return `${useShaderF16 ? 'enable f16;\n' : ''}${composeWgsl(
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     HIZ_OCCLUSION_WGSL,
@@ -706,10 +697,8 @@ export function buildTreeCullShaderWgsl(useShaderF16 = false, useSubgroups = fal
 export type { TreeHiZSource };
 
 /** Compiled shader source exports so browser smoke tests can inspect them directly. */
-export const TREE_CULL_SHADER_WGSL = buildTreeCullShaderWgsl(false, false);
-export const TREE_CULL_SHADER_F16_WGSL = buildTreeCullShaderWgsl(true, false);
-export const TREE_CULL_SHADER_SUBGROUP_WGSL = buildTreeCullShaderWgsl(false, true);
-export const TREE_CULL_SHADER_F16_SUBGROUP_WGSL = buildTreeCullShaderWgsl(true, true);
+export const TREE_CULL_SHADER_WGSL = buildTreeCullShaderWgsl(false);
+export const TREE_CULL_SHADER_F16_WGSL = buildTreeCullShaderWgsl(true);
 export const TREE_MESH_SHADER_WGSL = buildTreeMeshShaderWgsl(false);
 export const TREE_MESH_SHADER_F16_WGSL = buildTreeMeshShaderWgsl(true);
 export const TREE_IMPOSTOR_SHADER_WGSL = buildTreeImpostorShaderWgsl(false);
@@ -736,8 +725,6 @@ export interface TreePassOptions {
   windStrength?: number;
   /** Initial `prefers-reduced-motion` state freezing foliage wind sway & leaf flutter cleanly. */
   reducedMotion?: boolean;
-  /** Enable hardware `subgroups` wave compaction in cull compute passes when supported (default `true`). */
-  cullSubgroups?: boolean;
 }
 
 export interface TreePassStats {
@@ -848,7 +835,6 @@ export class TreePass implements RenderPass {
   #reducedMotion: boolean;
   #usingF16 = false;
   #cullUsingF16 = false;
-  #cullUsingSubgroups = false;
   #pendingPipelines = 0;
   #initPromise: Promise<void> | null = null;
   #bakeViewsPerFrame: number;
@@ -1105,11 +1091,6 @@ export class TreePass implements RenderPass {
   /** True when active cull compute pipelines compiled with hardware `shader-f16`. */
   get cullUsingF16(): boolean {
     return this.#cullUsingF16;
-  }
-
-  /** True when active cull compute pipelines use subgroup bucket compaction. */
-  get cullUsingSubgroups(): boolean {
-    return this.#cullUsingSubgroups;
   }
 
   /** Byte count uploaded to the tree params uniform buffer on the most recent distinct frame (`0` when deduplicated). */
@@ -1625,12 +1606,9 @@ export class TreePass implements RenderPass {
           return impostors;
         },
       );
-      const allowSubgroups = this.#opts.cullSubgroups ?? true;
-      const shadowCasterPromise = TreeShadowCaster.create(
-        device,
-        { syncForShadow: (ctx) => this.#syncForShadow(ctx) },
-        allowSubgroups,
-      ).then((shadowCaster) => {
+      const shadowCasterPromise = TreeShadowCaster.create(device, {
+        syncForShadow: (ctx) => this.#syncForShadow(ctx),
+      }).then((shadowCaster) => {
         if (gen !== this.#initGen) {
           shadowCaster.destroy();
           return null;
@@ -1639,32 +1617,54 @@ export class TreePass implements RenderPass {
         return shadowCaster;
       });
 
-      const buildCullPipelines = (useF16: boolean, useSubgroups: boolean) =>
-        compileCullStagePipelines(
-          device,
-          `trees cull${useSubgroups ? '.subgroups' : ''}${useF16 ? '.f16' : ''}`,
-          useSubgroups
-            ? useF16
-              ? TREE_CULL_SHADER_F16_SUBGROUP_WGSL
-              : TREE_CULL_SHADER_SUBGROUP_WGSL
-            : useF16
-              ? TREE_CULL_SHADER_F16_WGSL
-              : TREE_CULL_SHADER_WGSL,
-          cullLayout,
-          ['csClear', 'csCount', 'csPrefixSum', 'csScatter'],
-          ['trees cull clear', 'trees cull count', 'trees cull prefix', 'trees cull scatter'],
-        );
+      const buildCullPipelines = (useF16: boolean) => {
+        const cullModule = device.createShaderModule({
+          label: useF16 ? 'trees cull.f16' : 'trees cull',
+          code: useF16 ? TREE_CULL_SHADER_F16_WGSL : TREE_CULL_SHADER_WGSL,
+        });
+        return Promise.all([
+          device.createComputePipelineAsync({
+            label: 'trees cull clear',
+            layout: cullLayout,
+            compute: { module: cullModule, entryPoint: 'csClear' },
+          }),
+          device.createComputePipelineAsync({
+            label: 'trees cull count',
+            layout: cullLayout,
+            compute: { module: cullModule, entryPoint: 'csCount' },
+          }),
+          device.createComputePipelineAsync({
+            label: 'trees cull prefix',
+            layout: cullLayout,
+            compute: { module: cullModule, entryPoint: 'csPrefixSum' },
+          }),
+          device.createComputePipelineAsync({
+            label: 'trees cull scatter',
+            layout: cullLayout,
+            compute: { module: cullModule, entryPoint: 'csScatter' },
+          }),
+        ]);
+      };
+
+      const compileCullPipelines = async (): Promise<{
+        usedF16: boolean;
+        pipelines: Awaited<ReturnType<typeof buildCullPipelines>>;
+      }> => {
+        if (!hasF16) {
+          return { usedF16: false, pipelines: await buildCullPipelines(false) };
+        }
+        try {
+          return { usedF16: true, pipelines: await buildCullPipelines(true) };
+        } catch (err) {
+          if (gen !== this.#initGen) throw err;
+          return { usedF16: false, pipelines: await buildCullPipelines(false) };
+        }
+      };
 
       const [impostors, shadowCaster, cullRes, drawRes] = await Promise.all([
         impostorsPromise,
         shadowCasterPromise,
-        compileCullVariantPipelines(
-          device,
-          hasF16,
-          () => gen !== this.#initGen,
-          buildCullPipelines,
-          allowSubgroups,
-        ),
+        compileCullPipelines(),
         compileDrawPipelines(),
       ]);
 
@@ -1696,7 +1696,6 @@ export class TreePass implements RenderPass {
       this.#impostorPrepassFarPipeline = impostorPreFarP;
       this.#usingF16 = drawRes.usedF16;
       this.#cullUsingF16 = cullRes.usedF16;
-      this.#cullUsingSubgroups = cullRes.usedSubgroups;
       this.#variantsDirty = true;
       if (this.#shadowCaster) {
         this.#unregisterShadowCaster = registerShadowCaster(device, this.#shadowCaster);
@@ -2330,7 +2329,6 @@ export class TreePass implements RenderPass {
     this.#unsubscribeGroves = null;
     this.#usingF16 = false;
     this.#cullUsingF16 = false;
-    this.#cullUsingSubgroups = false;
     this.#pendingPipelines = 0;
     this.#initPromise = null;
     this.#unregisterShadowCaster?.();

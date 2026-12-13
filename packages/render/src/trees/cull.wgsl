@@ -647,7 +647,6 @@ fn csPrefixSum(@builtin(local_invocation_id) localId: vec3<u32>) {
   }
 }
 
-// @TREE_SCATTER_COMPACT_BEGIN
 fn emitTree(bucket: u32, tree: VisibleTree) -> i32 {
   let limit = atomicLoad(&counters[bucket]);
   let slot = atomicAdd(&counters[CURSOR_OFFSET + bucket], 1u);

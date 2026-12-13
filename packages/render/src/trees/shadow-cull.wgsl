@@ -361,7 +361,6 @@ fn csShadowPrefix(@builtin(local_invocation_id) localId: vec3<u32>) {
   indirectArgs[ao + 4u] = 0u;
 }
 
-// @SHADOW_SCATTER_COMPACT_BEGIN
 @compute @workgroup_size(64)
 fn csShadowScatter(
   @builtin(workgroup_id) wid: vec3<u32>,

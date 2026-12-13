@@ -239,14 +239,13 @@ fn shadeTreeLit(
   );
   let albH = tvec3(safeAlb);
 
-  let rawNdotL = dot(tvec3(N), tvec3(L));
-  // Subtle wrap diffuse and warm backlit transmission for foliage clusters in native tf16.
-  let ndotlH = max(rawNdotL, tf16(0.0));
-  let wrapLeafH = clamp((rawNdotL + tf16(0.35)) * tf16(1.0 / 1.35), tf16(0.0), tf16(1.0));
-  let litTermH = mix(ndotlH, wrapLeafH, tf16(isLeaf) * tf16(0.55));
-  let litTerm = f32(litTermH);
+  let rawNdotL = dot(N, L);
+  // Subtle wrap diffuse and warm backlit transmission for foliage clusters.
+  let ndotl = max(rawNdotL, 0.0);
+  let wrapLeaf = clamp((rawNdotL + 0.35) * (1.0 / 1.35), 0.0, 1.0);
+  let litTerm = mix(ndotl, wrapLeaf, isLeaf * 0.55);
 
-  let skyOcc = tf16(0.52) + tf16(0.48) * litTermH;
+  let skyOcc = tf16(0.52 + 0.48 * litTerm);
   let skyFill = tvec3(tf16(0.15), tf16(0.22), tf16(0.34)) * (tf16(0.12) + tf16(0.88) * sunVisH) * skyOcc;
   let sunWarmth = clamp(sunColH, tvec3(tf16(0.45)), tvec3(tf16(1.6)));
   let groundFill =
@@ -257,7 +256,7 @@ fn shadeTreeLit(
 
   // Star-tinted sunlit upper-crown rim highlight on foliage crowns (strictly 0 at night and on bark).
   let crownUp = clamp(tf16(N.z), tf16(0.0), tf16(1.0));
-  let crownRim = crownUp * smoothstep(tf16(0.02), tf16(0.75), litTermH) * tf16(isLeaf) * sunVisH;
+  let crownRim = crownUp * smoothstep(tf16(0.02), tf16(0.75), tf16(litTerm)) * tf16(isLeaf) * sunVisH;
   let rimAdd = vec3<f32>(mix(albH, sunColH, tf16(0.42)) * sunColH * (crownRim * tf16(0.28)));
 
   return treeHdrClamp(shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2))) + rimAdd);
