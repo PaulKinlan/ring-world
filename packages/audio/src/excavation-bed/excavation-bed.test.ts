@@ -146,6 +146,79 @@ describe('packages/audio/src/excavation-bed (M5 Excavation, Stratum Fracture & O
     expect(normBlockMs).toBeLessThan(0.4);
   });
 
+  it('produces subtle, click-free, non-clipping organic dig bursts that decay cleanly to exact silence across all strata (#5781)', () => {
+    const L = new Float32Array(128);
+    const R = new Float32Array(128);
+
+    for (const stratum of EXCAVATION_STRATA) {
+      const eng = new ExcavationBedEngine(48_000, {
+        stratum,
+        digIntensity: 0,
+        airDensity: 1,
+        gain: 0.72,
+        seed: 0x2468_ace0,
+      });
+      expect(eng.triggerFractureBurst(stratum, 0.85, 0)).toBe(true);
+
+      let peak = 0;
+      let firstSampleAbs = 0;
+      let earlyRms = 0;
+      let tailRms = 0;
+      const totalBlocks = 560; // ~1.49 s at 48 kHz (full decay past 10*tau to SILENT_EPS)
+      for (let b = 0; b < totalBlocks; b++) {
+        eng.render(L, R);
+        for (let i = 0; i < 128; i++) {
+          const sL = L[i] ?? 0;
+          const sR = R[i] ?? 0;
+          expect(Number.isFinite(sL)).toBe(true);
+          expect(Number.isFinite(sR)).toBe(true);
+          const a = Math.max(Math.abs(sL), Math.abs(sR));
+          if (a > peak) peak = a;
+        }
+        if (b === 0) {
+          firstSampleAbs = Math.max(Math.abs(L[0] ?? 0), Math.abs(R[0] ?? 0));
+        }
+        if (b === 4) {
+          earlyRms = rms(L);
+        }
+        if (b === totalBlocks - 1) {
+          tailRms = Math.max(rms(L), rms(R));
+        }
+      }
+
+      // Click-free smooth attack (no sample-0 step impulse), subtle non-clipping peak, clean decay.
+      expect(firstSampleAbs).toBeLessThan(0.02);
+      expect(peak).toBeGreaterThan(0.04);
+      expect(peak).toBeLessThan(0.65);
+      expect(earlyRms).toBeGreaterThan(0.01);
+      expect(tailRms).toBeLessThan(1e-4);
+      expect(eng.stats().activeVoices).toBe(0);
+
+      // Next block hits exact 0.0000 silent fast-path.
+      eng.render(L, R);
+      expect(rms(L)).toBe(0);
+      expect(rms(R)).toBe(0);
+    }
+
+    // Option B glass-guard ping also attacks smoothly without clipping and decays to silence.
+    const guardEng = new ExcavationBedEngine(48_000, { digIntensity: 0, gain: 0.72 });
+    expect(guardEng.triggerGlassGuardPing(0.85, 0)).toBe(true);
+    let guardPeak = 0;
+    let guardFirst = 0;
+    for (let b = 0; b < 900; b++) {
+      guardEng.render(L, R);
+      if (b === 0) guardFirst = Math.max(Math.abs(L[0] ?? 0), Math.abs(R[0] ?? 0));
+      for (let i = 0; i < 128; i++) {
+        const a = Math.max(Math.abs(L[i] ?? 0), Math.abs(R[i] ?? 0));
+        if (a > guardPeak) guardPeak = a;
+      }
+    }
+    expect(guardFirst).toBeLessThan(0.02);
+    expect(guardPeak).toBeGreaterThan(0.05);
+    expect(guardPeak).toBeLessThan(0.5);
+    expect(guardEng.stats().activeVoices).toBe(0);
+  });
+
   it('hosts startExcavationBed cleanly (evicts rejected addModule, posts burst & glass-guard, resolves pending stats on idempotent stop, never closes ctx)', async () => {
     const posted: unknown[] = [];
     const disconnect = vi.fn();

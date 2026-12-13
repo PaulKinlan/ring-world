@@ -50,7 +50,7 @@ dialog.aw-tooldock-dialog {
   margin: auto;
   padding: 0.95rem 1.1rem;
   border-radius: 0.85em;
-  border: 1px solid #75b4de;
+  border: 1px solid var(--aw-control-line);
   background: #0d1320;
   color: #f4f7fc;
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
@@ -58,29 +58,45 @@ dialog.aw-tooldock-dialog {
   overscroll-behavior: contain;
   font-size: calc(0.86rem * clamp(0.75, var(--aw-scale, 1), 2));
 }
+dialog.aw-tooldock-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
 /* dialog.aw-tooldock-dialog opens via showModal() in the top layer with max-height: calc(100dvh - 36px),
    so it must not shrink by 196-328px for underlying canvas-layer toasts, captions, or banner pills. */
 dialog.aw-tooldock-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
 }
 .aw-tooldock-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
   margin-bottom: 0.65rem;
 }
-.aw-tooldock-title {
+.aw-tooldock-close { flex: none; }
+.aw-tooldock-head .aw-tooldock-title {
   margin: 0;
-  font-size: 1.06em;
-  font-weight: 700;
-  color: #f4f7fc;
+  font-size: 1.08em;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  color: var(--aw-text);
+  overflow-wrap: anywhere;
+}
+.aw-tooldock-position {
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-size: max(0.86em, 0.6875rem);
+  color: var(--aw-dim);
 }
 .aw-tooldock-search {
+  flex: none;
   box-sizing: border-box;
   width: 100%;
   min-height: 36px;
-  margin-bottom: 0.75rem;
+  margin-bottom: 1rem;
   padding: 0.45rem 0.7rem;
   border-radius: 0.5em;
   border: 1px solid #486285;
@@ -91,11 +107,16 @@ dialog.aw-tooldock-dialog::backdrop {
 .aw-tooldock-search::placeholder {
   color: #9db0cb;
 }
+/* Only results scroll. Leave room for the focus outline on all four edges. */
 .aw-tooldock-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
+  min-height: 44px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: -5px;
+  padding: 5px;
+  scroll-padding: 5px;
 }
+.aw-tooldock-group + .aw-tooldock-group { margin-top: 0.65rem; }
 .aw-tooldock-group {
   display: flex;
   flex-direction: column;
@@ -103,7 +124,7 @@ dialog.aw-tooldock-dialog::backdrop {
 }
 .aw-tooldock-group-title {
   margin: 0;
-  font-size: 0.76em;
+  font-size: max(0.8em, 0.6875rem);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -127,11 +148,19 @@ button.aw-tooldock-item {
   cursor: pointer;
 }
 .aw-ui button.aw-tooldock-item:hover:not(:disabled),
-button.aw-tooldock-item:hover:not(:disabled),
+button.aw-tooldock-item:hover:not(:disabled) {
+  background: var(--aw-control-hover);
+}
 .aw-ui button.aw-tooldock-item[data-selected="true"],
 button.aw-tooldock-item[data-selected="true"] {
-  background: #1d2a42;
-  border-color: #93e5ff;
+  background: var(--aw-accent-bg);
+  border-color: var(--aw-accent);
+  box-shadow: inset 4px 0 var(--aw-accent);
+}
+.aw-tooldock-item-meta kbd {
+  overflow-wrap: anywhere;
+  font-size: max(0.84em, 0.6875rem);
+  color: var(--aw-dim);
 }
 .aw-tooldock-item-main {
   display: flex;
@@ -161,16 +190,16 @@ button.aw-tooldock-item[data-selected="true"] {
 .aw-tooldock-badge {
   padding: 0.14em 0.52em;
   border-radius: 999px;
-  font-size: 0.76em;
+  font-size: max(0.8em, 0.6875rem);
   font-weight: 600;
   background: #1d2a42;
   color: #c7e8ff;
   border: 1px solid #4d7ea8;
 }
 .aw-tooldock-badge[data-active="true"] {
-  background: #ffc872;
+  background: var(--aw-accent);
   color: #0a0d14;
-  border-color: #ffc872;
+  border-color: var(--aw-accent);
 }
 .aw-tooldock-empty {
   margin: 0.5rem 0;
@@ -184,10 +213,13 @@ button.aw-tooldock-item[data-selected="true"] {
 .aw-ui button.aw-tooldock-item:focus-visible,
 .aw-tooldock-dialog button:focus-visible,
 .aw-tooldock-search:focus-visible {
-  outline: 2px solid #9be6ff;
+  outline: 2px solid var(--aw-accent);
   outline-offset: 2px;
 }
 @media (max-width: 520px) {
+  .aw-tooldock-position { display: none; }
+  .aw-tooldock-head .aw-tooldock-title { font-size: 1em; }
+  .aw-ui button.aw-tooldock-close { padding-inline: 0.5em; }
   dialog.aw-tooldock-dialog {
     width: calc(100dvw - 16px);
     padding: 0.75rem 0.85rem;
@@ -217,7 +249,9 @@ button.aw-tooldock-item[data-selected="true"] {
 }
 ${
   /*#__PURE__*/ progressiveDialogCss('dialog.aw-tooldock-dialog', [
-    { selector: '.aw-ui button.aw-tooldock-item, button.aw-tooldock-item', intrinsicHeightPx: 52 },
+    // Lay out wrapped buttons together. Per-row height estimates move the selected
+    // button out of view when its neighbours become visible after a keyboard jump.
+    { selector: '.aw-tooldock-group', intrinsicHeightPx: 400 },
   ])
 }
 @media (prefers-reduced-motion: reduce) {
@@ -268,6 +302,7 @@ ${
     color: ButtonText;
     border-color: ButtonText;
   }
+  .aw-tooldock-item-meta kbd,
   .aw-tooldock-item-label,
   .aw-tooldock-item-desc {
     color: inherit;

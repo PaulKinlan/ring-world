@@ -1,13 +1,13 @@
 // Page renderers for the Homepage (`docs/index.html`) and Architecture (`docs/architecture/index.html`).
 import {
   bentoArchSvg,
-  bentoDecisionsSvg,
+  bentoChangelogSvg,
   bentoResearchSvg,
   edgeTiersSvg,
   webgpuPipelineSvg,
   workerTopologySvg,
 } from './diagrams.ts';
-import type { ChangelogEntry, DecisionsSummary, DesignDocEntry } from './parse-docs.ts';
+import type { ChangelogEntry, DesignDocEntry } from './parse-docs.ts';
 import {
   APP_ORIGIN,
   escapeAttr,
@@ -18,7 +18,6 @@ import {
 } from './templates.ts';
 
 interface HomePageInput {
-  readonly decisions: DecisionsSummary;
   readonly designDocs: readonly DesignDocEntry[];
   readonly changelog: readonly ChangelogEntry[];
 }
@@ -206,19 +205,19 @@ export function renderHomePage(input: HomePageInput): string {
             </div>
 
             <div class="bento-wrap">
-              <a class="bento-card" href="./decisions/">
+              <a class="bento-card" href="./changelog/">
                 <div class="bento-top">
                   <div>
-                    <h2>Design Decisions &amp; Changelog</h2>
+                    <h2>Player Changelog</h2>
                     <p class="bento-desc">
-                      Every accepted architectural choice recorded in the repo alongside plain-English player release notes.
+                      Plain-English release highlights for explorers visiting arcward.app, paired with live WebGPU deep links.
                     </p>
                   </div>
-                  ${bentoDecisionsSvg()}
+                  ${bentoChangelogSvg()}
                 </div>
                 <div class="bento-foot">
-                  <span class="num">03 / ${escapeHtml(String(input.decisions.accepted.length))} Accepted Decisions &middot; Releases</span>
-                  <span>Browse &rarr;</span>
+                  <span class="num">03 / ${escapeHtml(String(input.changelog.length))} Shipped Releases &middot; Live Links</span>
+                  <span>Read &rarr;</span>
                 </div>
               </a>
             </div>
@@ -340,7 +339,7 @@ export function renderHomePage(input: HomePageInput): string {
               <p class="eyebrow">Living Engineering Record</p>
               <h2>Canonical blueprints &amp; latest milestone</h2>
               <p class="lead">
-                Parsed straight from <span class="mono">docs/design/README.md</span> and <span class="mono">docs/decisions/</span> so this homepage stays anchored to the repository.
+                Parsed straight from <span class="mono">docs/design/README.md</span> and <span class="mono">docs/changelog/</span> so this homepage stays anchored to the repository.
               </p>
             </div>
             <a class="btn btn-secondary" href="./research/">LLM-WASM &amp; Benchmarks &rarr;</a>
@@ -354,7 +353,7 @@ export function renderHomePage(input: HomePageInput): string {
   return renderLayout({
     title: 'Arcward — Procedural Orbital Rings in WebGPU',
     description:
-      'Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and design decisions.',
+      'Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and player changelog.',
     activeNav: 'home',
     depth: 0,
     canonicalSubpath: '',

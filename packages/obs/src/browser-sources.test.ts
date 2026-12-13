@@ -245,19 +245,138 @@ describe('observePerformance loaf events', () => {
       expect(scripts[0]).toEqual({ src: '/b.js', invoker: 'B', ms: 40 });
     }
 
-    // observePageErrors isolates throwing removeEventListener('error') so unhandledrejection still detaches.
-    const removed: string[] = [];
+    // observePageErrors isolates throwing removeEventListener('error') so capture + unhandledrejection still detach.
+    const removed: Array<{ type: string; capture: boolean }> = [];
     const stubTarget = {
       addEventListener() {},
-      removeEventListener(type: string) {
-        removed.push(type);
+      removeEventListener(
+        type: string,
+        _fn: EventListenerOrEventListenerObject,
+        capture?: boolean,
+      ) {
+        removed.push({ type, capture: Boolean(capture) });
         if (type === 'error') throw new Error('remove error failed');
       },
     } as unknown as EventTarget;
     const { observePageErrors } = await import('./browser-sources.ts');
     const stopErrs = observePageErrors(stubTarget);
     expect(() => stopErrs()).not.toThrow();
-    expect(removed).toEqual(['error', 'unhandledrejection']);
+    expect(removed).toEqual([
+      { type: 'error', capture: false },
+      { type: 'error', capture: true },
+      { type: 'unhandledrejection', capture: false },
+    ]);
+  });
+
+  it('wires capture-phase DOM resource errors in observePageErrors and HTTP >= 400 in single resource PerformanceObserver (#5506)', async () => {
+    const listeners: Array<{
+      type: string;
+      fn: (ev: Event) => void;
+      capture: boolean;
+    }> = [];
+    const removed: Array<{ type: string; fn: unknown; capture: boolean }> = [];
+    const target = {
+      addEventListener(type: string, fn: (ev: Event) => void, capture?: boolean) {
+        listeners.push({ type, fn, capture: Boolean(capture) });
+      },
+      removeEventListener(type: string, fn: unknown, capture?: boolean) {
+        removed.push({ type, fn, capture: Boolean(capture) });
+      },
+    } as unknown as EventTarget;
+
+    const callbacks = new Map<string, PerfCallback>();
+    let resourceObserverCount = 0;
+    class SingleResourcePO {
+      static readonly supportedEntryTypes = ['resource'];
+      readonly #cb: PerfCallback;
+      constructor(cb: PerfCallback) {
+        this.#cb = cb;
+      }
+      observe(options: PerformanceObserverInit): void {
+        if (options.type === 'resource') resourceObserverCount++;
+        if (options.type) callbacks.set(options.type, this.#cb);
+      }
+      disconnect(): void {}
+    }
+
+    vi.stubGlobal('PerformanceObserver', SingleResourcePO);
+    vi.stubGlobal('location', { origin: 'https://arcward.app', search: '' });
+    initObs({ thread: 'main', dev: false });
+    const got: ObsRecord[] = [];
+    attachLocal((rs) => got.push(...rs));
+
+    const { observePageErrors } = await import('./browser-sources.ts');
+    const stopErrors = observePageErrors(target);
+    const stopPerf = observePerformance();
+
+    expect(resourceObserverCount).toBe(1);
+    const captureListener = listeners.find((l) => l.type === 'error' && l.capture);
+    const bubbleListener = listeners.find((l) => l.type === 'error' && !l.capture);
+    expect(captureListener).toBeDefined();
+    expect(bubbleListener).toBeDefined();
+
+    // Capture-phase element load failure produces resource.load_error only.
+    captureListener?.fn({
+      target: { tagName: 'SCRIPT', src: 'https://arcward.app/assets/missing.js?tok=1' },
+    } as unknown as Event);
+
+    // Script ErrorEvent at bubble phase fires uncaught error, ignored by capture handler.
+    const scriptErrEvent = {
+      target: globalThis,
+      message: 'boom',
+      lineno: 7,
+      colno: 3,
+      filename: 'https://arcward.app/assets/main.js?tok=2',
+      error: new Error('boom'),
+    } as unknown as Event;
+    captureListener?.fn(scriptErrEvent);
+    bubbleListener?.fn(scriptErrEvent);
+
+    // Same-origin HTTP >= 400 flows through the single 'resource' PerformanceObserver while /_/obs stays excluded.
+    callbacks.get('resource')?.({
+      getEntries: () => [
+        {
+          name: 'https://arcward.app/api/missing?token=abc',
+          entryType: 'resource',
+          startTime: 10,
+          duration: 33.4,
+          transferSize: 0,
+          initiatorType: 'fetch',
+          responseStatus: 404,
+          toJSON: () => ({}),
+        } as unknown as PerformanceEntry,
+        {
+          name: 'https://arcward.app/_/obs',
+          entryType: 'resource',
+          startTime: 20,
+          duration: 15,
+          transferSize: 0,
+          initiatorType: 'fetch',
+          responseStatus: 500,
+          toJSON: () => ({}),
+        } as unknown as PerformanceEntry,
+      ],
+    });
+
+    flushObs();
+    stopErrors();
+    stopPerf();
+
+    expect(removed).toContainEqual({
+      type: 'error',
+      fn: captureListener?.fn,
+      capture: true,
+    });
+    expect(got.filter((r) => r.k === 'event' && r.n === 'resource.load_error')).toHaveLength(1);
+    expect(got.filter((r) => r.k === 'error')).toHaveLength(1);
+    const httpErrors = got.filter((r) => r.k === 'event' && r.n === 'resource.http_error');
+    expect(httpErrors).toHaveLength(1);
+    expect(httpErrors[0]?.k === 'event' ? httpErrors[0].d : undefined).toEqual({
+      status: 404,
+      path: '/api/missing',
+      initiator: 'fetch',
+      ms: 33,
+    });
   });
 
   it('captures LoAF styleDuration, forcedStyleDuration, styleAndLayoutStart, histograms, and same-origin script sanitization (#4796)', () => {
