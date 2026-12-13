@@ -5,7 +5,7 @@
 import { formatAdapter, isSoftwareAdapter } from '../compare.ts';
 import type { AdapterInfo } from '../types.ts';
 
-const FRAME_DROP_THRESHOLD_MS = 16.6;
+const FRAME_DROP_THRESHOLD_MS = 20.0;
 const LAPTOP_GPU_BUDGET_MS = 8.0;
 const HERO_GPU_BUDGET_MS = 12.0;
 
@@ -339,7 +339,7 @@ export function formatSidekickContentionMarkdown(report: SidekickGpuContentionRe
     '',
     '## Paired Measurements (Matched Idle vs Active Bursts)',
     '',
-    '| Tier | Resolution | Mode | Capture | Plans | Idle `frame p50 / p95` (ms) | Active Window `frame p50 / p95 / max` (ms) | `Δp50 / Δp95` (ms) | Active `>16.6ms` Rate | Window `gpu.frame p50 / p95` (ms) | Capture (`ms` / `B`) |',
+    '| Tier | Resolution | Mode | Capture | Plans | Idle `frame p50 / p95` (ms) | Active Window `frame p50 / p95 / max` (ms) | `Δp50 / Δp95` (ms) | Active `>20ms` Drop Rate | Window `gpu.frame p50 / p95` (ms) | Capture (`ms` / `B`) |',
     '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
   ];
 

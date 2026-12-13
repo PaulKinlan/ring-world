@@ -94,10 +94,10 @@ function makeActiveRun(overrides: Partial<ContentionArmRun> = {}): ContentionArm
 }
 
 describe('sidekick GPU contention statistics & safety guards (#4882)', () => {
-  it('computes exact frame percentiles and >16.6ms rates', () => {
-    const stats = summarizeIntervalStats([10, 12, 16.6, 16.7, 25]);
+  it('computes exact frame percentiles and >20ms drop rates cleanly above 60Hz VSync', () => {
+    const stats = summarizeIntervalStats([10, 12, 16.67, 21.4, 25]);
     expect(stats.count).toBe(5);
-    expect(stats.p50Ms).toBe(16.6);
+    expect(stats.p50Ms).toBe(16.67);
     expect(stats.p95Ms).toBe(25);
     expect(stats.maxMs).toBe(25);
     expect(stats.over16msCount).toBe(2);

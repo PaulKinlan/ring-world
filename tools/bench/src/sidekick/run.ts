@@ -108,13 +108,13 @@ function parseAdapterText(raw: string): AdapterInfo {
 async function installContentionProbe(page: Page): Promise<void> {
   await page.addInitScript(() => {
     interface ProbeState {
-      adapterText: string;
+      adapterInfo: { vendor: string; architecture: string; description: string } | null;
       firstFramePromise: Promise<number> | null;
       hists: Record<string, ProbeHistogram>;
       fatal: string;
     }
     const state: ProbeState = {
-      adapterText: '',
+      adapterInfo: null,
       firstFramePromise: null,
       hists: {},
       fatal: '',
@@ -129,19 +129,27 @@ async function installContentionProbe(page: Page): Promise<void> {
       set(sk: {
         app?: {
           firstFrame?: Promise<number>;
+          render?: {
+            on(
+              t: string,
+              f: (m: {
+                adapter?: { vendor: string; architecture: string; description: string };
+                reason?: string;
+              }) => void,
+            ): void;
+          };
           hub?: {
             addSink(s: {
-              write(batch: {
-                readonly records: ReadonlyArray<{
+              name: string;
+              write(
+                records: ReadonlyArray<{
                   readonly k?: string;
                   readonly n?: string;
                   readonly p50?: number;
                   readonly p95?: number;
                   readonly count?: number;
-                  readonly adapter?: string;
-                  readonly msg?: string;
-                }>;
-              }): void;
+                }>,
+              ): void;
             }): void;
           };
         };
@@ -150,15 +158,19 @@ async function installContentionProbe(page: Page): Promise<void> {
         const app = sk?.app;
         if (!app) return;
         state.firstFramePromise = app.firstFrame ?? null;
+        app.render?.on('ready', (m) => {
+          if (m.adapter) state.adapterInfo = m.adapter;
+        });
+        app.render?.on('fatal', (m) => {
+          state.fatal = m.reason ?? 'render fatal';
+        });
         app.hub?.addSink({
-          write(batch) {
-            for (const r of batch.records) {
+          name: 'sidekick-gpu-contention',
+          write(records) {
+            if (!Array.isArray(records)) return;
+            for (const r of records) {
               if (r.k === 'hist' && r.n && typeof r.p50 === 'number' && typeof r.p95 === 'number') {
                 state.hists[r.n] = { count: r.count ?? 0, p50: r.p50, p95: r.p95 };
-              } else if (r.k === 'event' && r.n === 'boot.webgpu' && r.adapter) {
-                state.adapterText = r.adapter;
-              } else if (r.k === 'event' && r.n === 'boot.fatal' && r.msg) {
-                state.fatal = r.msg;
               }
             }
           },
@@ -176,7 +188,7 @@ async function runBrowserArm(
   const raw = await page.evaluate(
     async ({ armMode, maxDim }: { armMode: ContentionArmMode; maxDim: number | null }) => {
       interface ProbeRef {
-        adapterText: string;
+        adapterInfo: { vendor: string; architecture: string; description: string } | null;
         hists: Record<string, { count: number; p50: number; p95: number }>;
         fatal: string;
       }
@@ -319,7 +331,7 @@ async function runBrowserArm(
       active = false;
       const gpuHist = probe.hists['gpu.frame'];
       return {
-        adapterText: probe.adapterText,
+        adapterInfo: probe.adapterInfo,
         timestampsAvailable: Boolean(gpuHist && gpuHist.count > 0),
         modelStatus,
         frames,
@@ -332,7 +344,7 @@ async function runBrowserArm(
   );
 
   return {
-    adapter: parseAdapterText(raw.adapterText),
+    adapter: raw.adapterInfo ?? parseAdapterText('unknown'),
     timestampsAvailable: raw.timestampsAvailable,
     modelStatus: raw.modelStatus,
     frames: raw.frames,
@@ -368,21 +380,29 @@ async function runCli(): Promise<void> {
       });
       await installContentionProbe(page);
       const joinChar = cfg.address.includes('?') ? '&' : '?';
-      const url = `${server.url}${cfg.address}${joinChar}q=${quality}&flags=no-first-light,no-app-sector-link-landing,no-onboarding-overlay&telemetry=off`;
+      const url = `${server.url}${cfg.address}${joinChar}q=${quality}&flags=sidekick,no-first-light,no-app-sector-link-landing,no-onboarding-overlay&telemetry=off`;
       await page.goto(url, { waitUntil: 'domcontentloaded' });
       await page.waitForFunction(
         async () => {
           const p = (
-            globalThis as { __sidekickProbe?: { firstFramePromise: Promise<number> | null } }
+            globalThis as {
+              __sidekickProbe?: {
+                firstFramePromise: Promise<number> | null;
+                adapterInfo: unknown;
+                fatal: string;
+              };
+            }
           ).__sidekickProbe;
-          if (!p?.firstFramePromise) return false;
+          if (!p) return false;
+          if (p.fatal) return true;
+          if (!p.firstFramePromise || !p.adapterInfo) return false;
           await p.firstFramePromise;
           return true;
         },
         undefined,
         { timeout: 60_000 },
       );
-      await page.waitForTimeout(2_000);
+      await page.waitForTimeout(5_500);
 
       const idleRaw = await runBrowserArm(page, 'idle', null);
       observedAdapter = idleRaw.adapter;
