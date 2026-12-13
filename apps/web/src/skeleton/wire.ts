@@ -439,26 +439,22 @@ export function startSkeleton(
         }
         if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
           const modelsPort = openRenderPort('__arcwardModelsPort');
+          const closePort = () => {
+            try {
+              modelsPort?.close();
+            } catch {
+              // Ignore closed port errors during teardown.
+            }
+          };
           if (modelsPort) {
             void import('../craft/craft-models.ts')
               .then(({ attachCraftModels }) => {
-                if (stopped) {
-                  try {
-                    modelsPort.close();
-                  } catch {
-                    // Ignore closed port errors during teardown.
-                  }
-                  return;
-                }
+                if (stopped) return closePort();
                 const ctrl = attachCraftModels(app, { renderPort: modelsPort });
                 stops.push(() => ctrl.stop());
               })
               .catch((err: unknown) => {
-                try {
-                  modelsPort.close();
-                } catch {
-                  // Ignore closed port errors during teardown.
-                }
+                closePort();
                 reportLazy(err, 'craft.models.load');
               });
           }
