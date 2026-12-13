@@ -133,7 +133,7 @@ afterEach(async () => {
   await page.viewport(1440, 900);
 });
 
-async function bootRoute(search: string): Promise<Skeleton> {
+async function bootRoute(search: string, { settle = true } = {}): Promise<Skeleton> {
   const canvas = document.createElement('canvas');
   const message = document.createElement('div');
   document.body.append(canvas, message);
@@ -168,7 +168,7 @@ async function bootRoute(search: string): Promise<Skeleton> {
     { interval: 10, timeout: 15_000 },
   );
   // Allow deferred lazy flag microtasks/timers to finish settling.
-  await new Promise((r) => setTimeout(r, 80));
+  if (settle) await new Promise((r) => setTimeout(r, 80));
   return skeleton;
 }
 
@@ -316,16 +316,30 @@ describe('minimal default HUD on bare / (#5224)', () => {
     // Verify demoted secondary panels (`world-lab`, `ring-minimap`, `sound-mixer`) stay off on bare /
     // and activate cleanly when opted in via `?flags=world-lab,ring-minimap,sound-mixer`.
     sk.stop();
-    sk = await bootRoute('?flags=world-lab,ring-minimap,sound-mixer&telemetry=off');
+    // Open as soon as Tools is available, without a head start for the bridge import.
+    sk = await bootRoute('?flags=world-lab,ring-minimap,sound-mixer&telemetry=off', {
+      settle: false,
+    });
     const openWorldLab = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
       cancelable: true,
       detail: { id: 'world-lab', flag: 'world-lab' },
     });
-    expect(document.dispatchEvent(openWorldLab)).toBe(false);
+    // The dock consumes open-tool even if no World Lab listener accepted its request.
+    const requests: Event[] = [];
+    const capture = (event: Event) => requests.push(event);
+    document.addEventListener('arcward:open-world-lab', capture);
+    try {
+      expect(document.dispatchEvent(openWorldLab)).toBe(false);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.defaultPrevented).toBe(true);
+    } finally {
+      document.removeEventListener('arcward:open-world-lab', capture);
+    }
     await vi.waitFor(
       () => {
         const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog');
-        if (!dlg?.open) throw new Error('waiting for opt-in world-lab dialog open');
+        if (!dlg) throw new Error('waiting for opt-in world-lab dialog mount');
+        if (!dlg.open) throw new Error('waiting for mounted world-lab dialog to open');
       },
       { interval: 10, timeout: 10_000 },
     );
