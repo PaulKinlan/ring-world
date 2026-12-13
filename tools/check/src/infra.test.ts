@@ -48,81 +48,70 @@ function gitInitCommit(dir: string): void {
   run(['commit', '-m', 'init']);
 }
 
-describe('turbo.json & workspace script architecture', () => {
-  it('scopes asset dependencies out of root turbo.json and onto asset-reading packages', () => {
-    const readTurbo = (rel: string) =>
-      JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {
-        globalDependencies?: string[];
-        globalPassThroughEnv?: string[];
-        tasks: Record<string, { inputs?: string[] }>;
-      };
+describe('workspace-tasks.json & workspace script architecture', () => {
+  type TaskDef = { inputs?: string[]; dependsOn?: string[]; env?: string[] };
+  const readWorkspaceTasks = () =>
+    JSON.parse(readFileSync(join(REPO_ROOT, 'workspace-tasks.json'), 'utf8')) as {
+      tasks: Record<string, TaskDef>;
+      packages: Record<string, Record<string, TaskDef>>;
+    };
 
-    const rootTurbo = readTurbo('turbo.json');
-    expect(rootTurbo.globalDependencies ?? []).not.toContain('assets/surfaces/**');
-    expect(rootTurbo.globalDependencies ?? []).not.toContain('assets/models/**');
-    expect(rootTurbo.globalPassThroughEnv).toContain('ARCWARD_BROWSER_WS_ENDPOINT');
-    expect(Object.keys(rootTurbo.tasks)).toEqual(
+  it('scopes asset dependencies out of root tasks and onto asset-reading packages', () => {
+    const manifest = readWorkspaceTasks();
+    expect(existsSync(join(REPO_ROOT, 'turbo.json'))).toBe(false);
+    expect(Object.keys(manifest.tasks)).toEqual(
       expect.arrayContaining(['typecheck', 'lint', 'test', 'test:node', 'test:browser', 'build']),
     );
+    for (const task of Object.values(manifest.tasks)) {
+      expect(task.inputs ?? []).not.toContain('$ROOT$/assets/surfaces/**');
+      expect(task.inputs ?? []).not.toContain('$ROOT$/assets/models/**');
+    }
 
-    const webTurbo = readTurbo('apps/web/turbo.json');
+    const webTasks = manifest.packages['@arcward/web'];
     for (const task of ['test', 'test:node', 'test:browser', 'build']) {
-      expect(webTurbo.tasks[task]?.inputs).toEqual(
-        expect.arrayContaining([
-          '$TURBO_ROOT$/assets/surfaces/**',
-          '$TURBO_ROOT$/assets/models/**',
-        ]),
+      expect(webTasks?.[task]?.inputs).toEqual(
+        expect.arrayContaining(['$ROOT$/assets/surfaces/**', '$ROOT$/assets/models/**']),
       );
     }
 
-    const renderTurbo = readTurbo('packages/render/turbo.json');
+    const renderTasks = manifest.packages['@arcward/render'];
     for (const task of ['test', 'test:node', 'test:browser']) {
-      expect(renderTurbo.tasks[task]?.inputs).toEqual(
-        expect.arrayContaining([
-          '$TURBO_ROOT$/assets/surfaces/**',
-          '$TURBO_ROOT$/assets/models/**',
-        ]),
+      expect(renderTasks?.[task]?.inputs).toEqual(
+        expect.arrayContaining(['$ROOT$/assets/surfaces/**', '$ROOT$/assets/models/**']),
       );
     }
   });
 
   it('hashes the Chromium selector for browser-capable tests, including the bench override', () => {
-    const tasks = (path: string) =>
-      JSON.parse(readFileSync(join(REPO_ROOT, path), 'utf8')).tasks as Record<
-        string,
-        { env?: string[] }
-      >;
-    const root = tasks('turbo.json');
-    expect(root.test?.env).toContain('ARCWARD_CHROMIUM');
-    expect(root['test:browser']?.env).toContain('ARCWARD_CHROMIUM');
-    expect(root['test:node']?.env ?? []).not.toContain('ARCWARD_CHROMIUM');
-    expect(tasks('tools/bench/turbo.json')['test:browser']?.env).toEqual(
-      expect.arrayContaining(['$TURBO_EXTENDS$', 'ARCWARD_WEBGPU_SOFTWARE', 'VK_DRIVER_FILES']),
+    const manifest = readWorkspaceTasks();
+    expect(manifest.tasks.test?.env).toContain('ARCWARD_CHROMIUM');
+    expect(manifest.tasks['test:browser']?.env).toContain('ARCWARD_CHROMIUM');
+    expect(manifest.tasks['test:node']?.env ?? []).not.toContain('ARCWARD_CHROMIUM');
+    expect(manifest.packages['@arcward/tool-bench']?.['test:browser']?.env).toEqual(
+      expect.arrayContaining(['$EXTENDS$', 'ARCWARD_WEBGPU_SOFTWARE', 'VK_DRIVER_FILES']),
     );
   });
 
-  it('closes all 8 package turbo.json false-cache-hit holes', () => {
-    const readJson = (rel: string) =>
-      JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {
-        tasks: Record<string, { inputs?: string[]; dependsOn?: string[] }>;
-      };
+  it('closes all 8 package workspace-tasks.json false-cache-hit holes', () => {
+    const { packages } = readWorkspaceTasks();
 
-    expect(readJson('tools/models/turbo.json').tasks['test:node']?.inputs).toContain('generate/**');
-    expect(readJson('tools/bench/turbo.json').tasks['test:node']?.inputs).toEqual(
+    expect(packages['@arcward/tool-models']?.['test:node']?.inputs).toContain('generate/**');
+    expect(packages['@arcward/tool-bench']?.['test:node']?.inputs).toEqual(
       expect.arrayContaining(['visual/**', 'gpu-checks/**', 'scenes/**']),
     );
-    expect(readJson('packages/detmath/turbo.json').tasks['test:node']?.inputs).toEqual(
+    expect(packages['@arcward/detmath']?.['test:node']?.inputs).toEqual(
       expect.arrayContaining(['wasm/**', 'test-support/**']),
     );
-    expect(readJson('packages/noise/turbo.json').tasks['test:node']?.inputs).toContain('wasm/**');
-    expect(readJson('apps/collector/turbo.json').tasks['test:node']?.inputs).toEqual(
+    expect(packages['@arcward/noise']?.['test:node']?.inputs).toContain('wasm/**');
+    expect(packages['@arcward/collector']?.['test:node']?.inputs).toEqual(
       expect.arrayContaining(['scripts/**', 'wrangler.preview-migrations.jsonc']),
     );
-    expect(readJson('apps/collector/turbo.json').tasks.build?.dependsOn).toContain(
-      '@arcward/web#build',
-    );
-    expect(readJson('apps/web/turbo.json').tasks['test:node']?.inputs).toEqual(
+    expect(packages['@arcward/collector']?.build?.dependsOn).toContain('@arcward/web#build');
+    expect(packages['@arcward/web']?.['test:node']?.inputs).toEqual(
       expect.arrayContaining(['public/**', 'bench/**', 'dev/**']),
+    );
+    expect(packages['@arcward/tool-surfaces']?.['test:node']?.inputs).toContain(
+      '$ROOT$/assets/surfaces/**',
     );
   });
 
@@ -164,7 +153,7 @@ describe('turbo.json & workspace script architecture', () => {
 
 describe('run-check root inputs & split-task timing parser', () => {
   it('treats assets/models, assets/surfaces, and .githooks as global root inputs', () => {
-    expect(isRootInputChanged(['turbo.json'])).toBe(true);
+    expect(isRootInputChanged(['workspace-tasks.json'])).toBe(true);
     expect(isRootInputChanged(['assets/models/manifest.json'])).toBe(true);
     expect(isRootInputChanged(['assets/surfaces/1k/bc/rock.ktx2'])).toBe(true);
     expect(isRootInputChanged(['.githooks/pre-push'])).toBe(true);

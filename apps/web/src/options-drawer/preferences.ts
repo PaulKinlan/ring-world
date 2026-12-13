@@ -692,6 +692,7 @@ export interface OptionsPreferences {
   readonly audioMuted: boolean;
   /** Resting horizontal camera FOV in degrees at 16:9 (`50..110`, default `80`, #4857). */
   readonly fovDeg: number;
+  readonly lifeDensity?: import('./life-density.ts').LifeDensityMode;
 }
 
 export const DEFAULT_OPTIONS_PREFERENCES: OptionsPreferences = Object.freeze({
@@ -699,6 +700,7 @@ export const DEFAULT_OPTIONS_PREFERENCES: OptionsPreferences = Object.freeze({
   flagOverrides: Object.freeze({}),
   audioMuted: false,
   fovDeg: DEFAULT_CAMERA_FOV_DEG,
+  lifeDensity: 'serene',
 });
 
 /** Normalizes untrusted or partial stored preferences safely (zero prototype pollution). */
@@ -722,12 +724,14 @@ export function normalizeOptionsPreferences(raw: unknown): OptionsPreferences {
     plainOverrides[k] = Boolean(flagOverrides[k]);
   }
   const rawAudioMuted = Object.hasOwn(obj, 'audioMuted') ? obj.audioMuted : undefined;
+  const density = Object.hasOwn(obj, 'lifeDensity') ? obj.lifeDensity : undefined;
   const rawFovDeg = Object.hasOwn(obj, 'fovDeg') ? obj.fovDeg : undefined;
   return Object.freeze({
     version: 1,
     flagOverrides: Object.freeze(plainOverrides),
     audioMuted: rawAudioMuted === true,
     fovDeg: clampCameraFovDeg(rawFovDeg),
+    lifeDensity: density === 'minimal' || density === 'rich' ? density : 'serene',
   });
 }
 
@@ -759,6 +763,7 @@ const DRAWER_PREFERENCE_KEYS: ReadonlySet<string> = new Set([
   'flagOverrides',
   'audioMuted',
   'fovDeg',
+  'lifeDensity',
 ]);
 /** Same cap as the ⚙ Options panel uses for this key; larger blobs are treated as corrupt. */
 const MAX_SHARED_OPTIONS_BYTES = 16 * 1024;

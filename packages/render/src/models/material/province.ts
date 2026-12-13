@@ -30,7 +30,7 @@ function mix(a: Rgb, b: Rgb, t: number): Rgb {
 function coverFor(set: ProvinceSurfaceSet): CoverKind {
   const flat = set.layers[0];
   if (flat === 'ice' || set.snowLineM < 500) return 'snow';
-  if (flat === 'moss') return 'moss';
+  if (flat === 'moss' || flat === 'xenomoss-lattice') return 'moss';
   if (flat === 'sand' || flat === 'salt-crust' || flat === 'dry-soil') return 'drift';
   return 'none';
 }

@@ -61,6 +61,8 @@
 
   (func $floor_mod (param $x f64) (param $m f64) (result f64)
     (local $r f64)
+    (if (i32.and (f64.ge (local.get $x) (global.get $Z)) (f64.lt (local.get $x) (local.get $m)))
+      (then (return (select (global.get $Z) (local.get $x) (f64.eq (local.get $x) (global.get $Z))))))
     (if (f64.eq (local.tee $r (call $frem (local.get $x) (local.get $m))) (global.get $Z))
       (then (return (global.get $Z))))
     (if (f64.lt (local.get $r) (global.get $Z))
@@ -72,11 +74,16 @@
 
   (func $wrap_pi (param $a f64) (result f64)
     (local $d f64)
-    (if (i32.eqz (call $is_fin (local.get $a))) (then (return (global.get $Z))))
-    (if (f64.ge (local.tee $d (call $frem (local.get $a) (global.get $TWO_PI))) (global.get $PI))
-      (then (local.set $d (f64.sub (local.get $d) (global.get $TWO_PI)))))
-    (if (f64.lt (local.get $d) (f64.neg (global.get $PI)))
-      (then (local.set $d (f64.add (local.get $d) (global.get $TWO_PI)))))
+    (if (f64.lt (f64.abs (local.get $a)) (global.get $TWO_PI))
+      (then (local.set $d (f64.add (local.get $a) (global.get $Z))))
+      (else
+        (if (i32.eqz (call $is_fin (local.get $a))) (then (return (global.get $Z))))
+        (local.set $d (call $frem (local.get $a) (global.get $TWO_PI)))))
+    (if (f64.ge (local.get $d) (global.get $PI))
+      (then (local.set $d (f64.sub (local.get $d) (global.get $TWO_PI))))
+      (else
+        (if (f64.lt (local.get $d) (f64.neg (global.get $PI)))
+          (then (local.set $d (f64.add (local.get $d) (global.get $TWO_PI)))))))
     (select (local.get $d) (global.get $Z) (call $is_fin (local.get $d))))
 
   (func $norm_tile_s (param $i i32) (param $rawS f64) (param $tilesAround0 f64)
@@ -127,15 +134,18 @@
     (local.set $ay (f64.div (local.get $ay) (local.get $m)))
     (f64.mul (local.get $m) (f64.sqrt (f64.add (f64.mul (local.get $ax) (local.get $ax)) (f64.mul (local.get $ay) (local.get $ay))))))
 
-  ;; Exact Cody-Waite trig matching det-trig.ts (0-ULP).
-  (func $det_trig (param $xIn f64) (param $isCos i32) (result f64)
+  ;; Exact single-reduction Cody-Waite (sin, cos) matching det-trig.ts:faunaSinCos (0-ULP).
+  (func $det_sincos (param $xIn f64) (result f64 f64)
     (local $x f64)
     (local $q f64)
     (local $r f64)
     (local $quad i32)
     (local $z f64)
-    (local $v f64)
-    (if (i32.eqz (call $is_fin (local.get $xIn))) (then (return (global.get $Z))))
+    (local $sPoly f64)
+    (local $cPoly f64)
+    (local $vSin f64)
+    (local $vCos f64)
+    (if (i32.eqz (call $is_fin (local.get $xIn))) (then (return (global.get $Z) (global.get $Z))))
     (if (f64.gt (f64.abs (local.tee $x (local.get $xIn))) (f64.promote_f32 (f32.const 10000000.0)))
       (then (local.set $x (call $floor_mod (local.get $x) (global.get $TWO_PI)))))
     (local.set $q (f64.floor (f64.add (f64.mul (local.get $x) (f64.const 0.6366197723675814)) (global.get $HALF))))
@@ -143,30 +153,31 @@
       (f64.sub
         (f64.sub (local.get $x) (f64.mul (local.get $q) (f64.const 1.5707963267341256)))
         (f64.mul (local.get $q) (f64.const 6.077100506506192e-11))))
-    (local.set $quad (i32.and (i32.add (i32.trunc_f64_s (local.get $q)) (local.get $isCos)) (i32.const 3)))
+    (local.set $quad (i32.and (i32.trunc_f64_s (local.get $q)) (i32.const 3)))
     (local.set $z (f64.mul (local.get $r) (local.get $r)))
-    (local.set $v
-      (if (result f64) (i32.eqz (i32.and (local.get $quad) (i32.const 1)))
-        (then
-          (f64.add (local.get $r)
-            (f64.mul (f64.mul (local.get $r) (local.get $z))
-              (f64.add (f64.const -0.16666666666666632)
+    (local.set $sPoly
+      (f64.add (local.get $r)
+        (f64.mul (f64.mul (local.get $r) (local.get $z))
+          (f64.add (f64.const -0.16666666666666632)
+            (f64.mul (local.get $z)
+              (f64.add (f64.const 0.00833333333332249)
                 (f64.mul (local.get $z)
-                  (f64.add (f64.const 0.00833333333332249)
-                    (f64.mul (local.get $z)
-                      (f64.add (f64.const -0.0001984126982985795)
-                        (f64.mul (local.get $z) (f64.const 0.0000027557313707070068))))))))))
-        (else
-          (f64.add
-            (f64.sub (global.get $ONE) (f64.mul (global.get $HALF) (local.get $z)))
-            (f64.mul (f64.mul (local.get $z) (local.get $z))
-              (f64.add (f64.const 0.0416666666666666)
+                  (f64.add (f64.const -0.0001984126982985795)
+                    (f64.mul (local.get $z) (f64.const 0.0000027557313707070068))))))))))
+    (local.set $cPoly
+      (f64.add
+        (f64.sub (global.get $ONE) (f64.mul (global.get $HALF) (local.get $z)))
+        (f64.mul (f64.mul (local.get $z) (local.get $z))
+          (f64.add (f64.const 0.0416666666666666)
+            (f64.mul (local.get $z)
+              (f64.add (f64.const -0.001388888888887411)
                 (f64.mul (local.get $z)
-                  (f64.add (f64.const -0.001388888888887411)
-                    (f64.mul (local.get $z)
-                      (f64.add (f64.const 0.00002480158728947673)
-                        (f64.mul (local.get $z) (f64.const -2.7557314351390663e-7))))))))))))
-    (select (f64.neg (local.get $v)) (local.get $v) (i32.and (local.get $quad) (i32.const 2))))
+                  (f64.add (f64.const 0.00002480158728947673)
+                    (f64.mul (local.get $z) (f64.const -2.7557314351390663e-7))))))))))
+    (local.set $vSin (select (local.get $cPoly) (local.get $sPoly) (i32.and (local.get $quad) (i32.const 1))))
+    (local.set $vCos (select (local.get $sPoly) (local.get $cPoly) (i32.and (local.get $quad) (i32.const 1))))
+    (select (f64.neg (local.get $vSin)) (local.get $vSin) (i32.and (local.get $quad) (i32.const 2)))
+    (select (f64.neg (local.get $vCos)) (local.get $vCos) (i32.and (i32.add (local.get $quad) (i32.const 1)) (i32.const 2))))
 
   ;; Exact atan2 matching det-trig.ts (0-ULP).
   (func $det_atan2 (param $y f64) (param $x f64) (result f64)
@@ -217,7 +228,7 @@
       (then (local.set $a (f64.neg (local.get $a)))))
     (select (global.get $Z) (local.get $a) (f64.eq (local.get $a) (global.get $Z))))
 
-  ;; Matches @arcward/core:deltaPosS.
+  ;; Fast-path 0-ULP deltaPosS matching @arcward/core:deltaPosS.
   (func $delta_pos_s
     (param $aTs0 f64) (param $aS f64) (param $bTs0 f64) (param $bS f64) (param $c f64) (result f64)
     (local $tiles f64)
@@ -228,13 +239,19 @@
     (local.set $tiles (f64.div (local.get $c) (global.get $C64)))
     (local.set $halfC (f64.mul (local.get $c) (global.get $HALF)))
     (local.set $halfTiles (f64.mul (local.get $tiles) (global.get $HALF)))
-    (local.set $dt (call $frem (f64.sub (local.get $bTs0) (local.get $aTs0)) (local.get $tiles)))
+    (if (f64.ge (f64.abs (local.tee $dt (f64.sub (local.get $bTs0) (local.get $aTs0)))) (local.get $tiles))
+      (then (local.set $dt (call $frem (local.get $dt) (local.get $tiles)))))
     (if (f64.gt (local.get $dt) (local.get $halfTiles))
       (then (local.set $dt (f64.sub (local.get $dt) (local.get $tiles))))
       (else
         (if (f64.lt (local.get $dt) (f64.neg (local.get $halfTiles)))
           (then (local.set $dt (f64.add (local.get $dt) (local.get $tiles)))))))
-    (local.set $d (call $frem (f64.add (f64.mul (local.get $dt) (global.get $C64)) (f64.sub (local.get $bS) (local.get $aS))) (local.get $c)))
+    (if
+      (f64.ge
+        (f64.abs
+          (local.tee $d (f64.add (f64.mul (local.get $dt) (global.get $C64)) (f64.sub (local.get $bS) (local.get $aS)))))
+        (local.get $c))
+      (then (local.set $d (call $frem (local.get $d) (local.get $c)))))
     (if (f64.gt (local.get $d) (local.get $halfC))
       (then (local.set $d (f64.sub (local.get $d) (local.get $c))))
       (else
@@ -316,7 +333,7 @@
       (call $score_eco_idx (i32.load16_u offset=6784 (i32.add (local.get $p) (i32.const 2))) (i32.load16_u offset=7360 (i32.add (local.get $p) (i32.const 2))) (local.get $hasGuild))))
 
   ;; Export 1: advanceHerds(hCount, spCount)
-  (func (export "advanceHerds") (param $hCount i32) (param $spCount i32)
+  (func $advance_herds (export "advanceHerds") (param $hCount i32) (param $spCount i32)
     (local $h i32)
     (local $off4 i32)
     (local $off8 i32)
@@ -327,6 +344,8 @@
     (local $boundU f64)
     (local $drift f64)
     (local $hd f64)
+    (local $sinV f64)
+    (local $cosV f64)
     (local $nextS f64)
     (local $nextU f64)
 
@@ -350,14 +369,17 @@
           (local.set $drift
             (select (f64.mul (local.get $drift) (f64.const 0.12)) (global.get $Z) (call $is_fin (local.get $drift))))
           (local.set $hd (call $fin_or_z (f64.promote_f32 (f32.load offset=1440 (local.get $off4)))))
+          (call $det_sincos (local.get $hd))
+          (local.set $cosV)
+          (local.set $sinV)
           (local.set $nextS
             (f64.add
               (f64.promote_f32 (f32.load offset=576 (local.get $off4)))
-              (f64.mul (f64.mul (call $det_trig (local.get $hd) (i32.const 1)) (local.get $drift)) (local.get $dtS))))
+              (f64.mul (f64.mul (local.get $cosV) (local.get $drift)) (local.get $dtS))))
           (call $norm_tile_s (local.get $h) (local.get $nextS) (local.get $tiles))
           (local.set $nextU
             (f64.add (call $fin_or_z (f64.load offset=864 (local.get $off8)))
-              (f64.mul (f64.mul (call $det_trig (local.get $hd) (i32.const 0)) (local.get $drift)) (local.get $dtS))))
+              (f64.mul (f64.mul (local.get $sinV) (local.get $drift)) (local.get $dtS))))
           (if (i32.eqz (call $is_fin (local.get $nextU)))
             (then
               (f64.store offset=864 (local.get $off8) (global.get $Z))
@@ -449,7 +471,7 @@
     (i32.load (local.get $uCountPtr)))
 
   ;; Export 3: steerHerds(hCount, spCount, hasEco)
-  (func (export "steerHerds") (param $hCount i32) (param $spCount i32) (param $hasEco i32)
+  (func $steer_herds (export "steerHerds") (param $hCount i32) (param $spCount i32) (param $hasEco i32)
     (local $h i32)
     (local $off4 i32)
     (local $off8 i32)
@@ -476,6 +498,8 @@
     (local $curU f64)
     (local $uNorm f64)
     (local $spPhase f64)
+    (local $sinV f64)
+    (local $cosV f64)
     (local $targetS f64)
     (local $targetU f64)
     (local $ecoSlot i32)
@@ -565,9 +589,11 @@
               (f64.sub (f64.mul (f64.div (f64.convert_i32_u (i32.and (i32.load offset=2464 (local.get $off4)) (i32.const 255))) (f64.const 255.0)) (f64.const 2.0))
                 (global.get $ONE))
               (f64.const 0.22))))
-        (local.set $targetS (call $det_trig (local.get $spPhase) (i32.const 1)))
+        (call $det_sincos (local.get $spPhase))
+        (local.set $targetS)
+        (local.set $sinV)
         (local.set $targetU
-          (f64.sub (f64.mul (call $det_trig (local.get $spPhase) (i32.const 0)) (f64.const 0.65))
+          (f64.sub (f64.mul (local.get $sinV) (f64.const 0.65))
             (f64.mul (local.get $uNorm) (f64.const 0.45))))
 
         (if (local.get $hasEco)
@@ -642,12 +668,20 @@
             (local.get $dtS)))
         (if (f64.gt (f64.abs (local.get $extraStepM)) (f64.const 1e-5))
           (then
+            (call $det_sincos (local.get $nextHeading))
+            (local.set $cosV)
+            (local.set $sinV)
             (call $try_step_anchor (local.get $h) (local.get $curTs0)
-              (f64.add (local.get $curS) (f64.mul (call $det_trig (local.get $nextHeading) (i32.const 1)) (local.get $extraStepM)))
+              (f64.add (local.get $curS) (f64.mul (local.get $cosV) (local.get $extraStepM)))
               (call $clamp
-                (f64.add (local.get $curU) (f64.mul (call $det_trig (local.get $nextHeading) (i32.const 0)) (local.get $extraStepM)))
+                (f64.add (local.get $curU) (f64.mul (local.get $sinV) (local.get $extraStepM)))
                 (f64.neg (local.get $boundU)) (local.get $boundU))
               (local.get $bodyPlan) (local.get $c) (local.get $tiles) (local.get $optBPairs)))))
 
       (br_if $steer_loop (i32.lt_s (local.tee $h (i32.add (local.get $h) (i32.const 1))) (local.get $hCount)))))
+
+  ;; Export 4: fused steerAndAdvance(hCount, spCount, hasEco) eliminating the 2nd JS-WASM marshaling pass in stepFauna.
+  (func (export "steerAndAdvance") (param $hCount i32) (param $spCount i32) (param $hasEco i32)
+    (call $steer_herds (local.get $hCount) (local.get $spCount) (local.get $hasEco))
+    (call $advance_herds (local.get $hCount) (local.get $spCount)))
 )

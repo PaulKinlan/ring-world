@@ -1,6 +1,7 @@
 import type { PlantLeaf } from '@arcward/content';
 import { dcos, dsin, dsqrt } from '@arcward/detmath';
 import type { Pcg32 } from '@arcward/rng';
+import { FROND_CARD_IDS, type FrondCardId } from '../tree-of-life/flora-grammar.ts';
 import {
   add3,
   cross3,
@@ -26,6 +27,13 @@ export interface LeafSite {
   readonly archDrop: number;
   readonly flattenY: number;
   readonly widthScale: number;
+  /** Optional `0..3` colour-free frond alpha-relief card layer hint (Design 72 §4.1). */
+  readonly frondCardIndex?: number;
+}
+
+/** Maps a `FrondCardId` to its deterministic `0..3` `texture_2d_array` layer index. */
+export function frondCardIndexFor(cardId: FrondCardId): number {
+  return Math.max(0, FROND_CARD_IDS.indexOf(cardId));
 }
 
 const PYRAMID3_TRIS = [0, 1, 4, 1, 2, 4, 2, 0, 4, 1, 0, 3, 2, 1, 3, 0, 2, 3];
@@ -419,6 +427,7 @@ export function mergeLeafSitesForLod1(
 
       const inv = 1 / count;
       const scaleBoost = leafKind === 'frond' ? 1.38 : count >= 4 ? 1.88 : count === 3 ? 1.7 : 1.5;
+      const frondCardIndex = (sites[start] as LeafSite).frondCardIndex;
       merged.push({
         pos: v3(px * inv, py * inv, pz * inv),
         dir: norm3(v3(dx, dy, dz)),
@@ -429,6 +438,7 @@ export function mergeLeafSitesForLod1(
         archDrop: dropSum * inv,
         flattenY: flatSum * inv,
         widthScale: widthSum * inv,
+        ...(frondCardIndex !== undefined ? { frondCardIndex } : {}),
       });
     }
 

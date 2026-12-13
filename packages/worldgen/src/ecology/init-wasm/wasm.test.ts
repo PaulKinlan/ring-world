@@ -11,6 +11,7 @@ import { buildFoodWeb } from '../food-web.ts';
 import { createEcologyGrid, createEcologyGridTs } from '../grid.ts';
 import { computeEcologyLayout } from '../layout.ts';
 import {
+  disposeEcologyInitWasmInstance,
   fillEcologyGridCellsWasm,
   getEcologyInitWasmBytes,
   getEcologyInitWasmModule,
@@ -309,5 +310,21 @@ describe('ecology-init WAT/WASM kernel (#5298)', () => {
     );
     // Shared-runner CI ceiling (10x of < 50 ms real budget).
     expect(mCustomWasm.normalisedMs).toBeLessThan(500);
+  });
+
+  it('disposes linear WASM memory cleanly and matches bit-for-bit after re-instantiation', () => {
+    const { spec } = ringSpecFromName('ecology-dispose-test', presets.small);
+    const ctx = ringContext(spec);
+    const tree = generateTreeOfLife(spec);
+
+    const g1 = createEcologyGrid(ctx, tree, { maxCells: 256, warmupSteps: 0 });
+    disposeEcologyInitWasmInstance();
+    expect(isEcologyInitWasmAvailable()).toBe(true);
+
+    const g2 = createEcologyGrid(ctx, tree, { maxCells: 256, warmupSteps: 0 });
+    expect(g2.baseTempC).toEqual(g1.baseTempC);
+    expect(g2.baseWetnessQ16).toEqual(g1.baseWetnessQ16);
+    expect(g2.suitabilityQ16).toEqual(g1.suitabilityQ16);
+    expect(g2.current).toEqual(g1.current);
   });
 });

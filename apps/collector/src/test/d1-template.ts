@@ -42,15 +42,37 @@ export function isTransientWranglerError(err: unknown): boolean {
   return TRANSIENT_WRANGLER_RE.test(errorText(err));
 }
 
+const LOOPBACK_CONNECT_RE = /\bconnect\s+(ETIMEDOUT|ECONNREFUSED)\b/i;
+
+/**
+ * True only when a `fetch` failure happened before a loopback TCP socket connected (`ETIMEDOUT` /
+ * `ECONNREFUSED`), never mid-response (`ECONNRESET`), so non-idempotent POST retries stay safe.
+ */
+export function isTransientLoopbackConnectError(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
+    const e = cur as {
+      readonly code?: unknown;
+      readonly message?: unknown;
+      readonly cause?: unknown;
+    };
+    if (e.code === 'ETIMEDOUT' || e.code === 'ECONNREFUSED') return true;
+    if (typeof e.message === 'string' && LOOPBACK_CONNECT_RE.test(e.message)) return true;
+    cur = e.cause;
+  }
+  return false;
+}
+
 export interface RetryOptions {
   readonly maxAttempts?: number;
   readonly baseDelayMs?: number;
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly shouldRetry?: (err: unknown) => boolean;
 }
 
 /**
- * Runs `fn` and retries with linear/exponential backoff ONLY on transient local socket/startup
- * failures (`ETIMEDOUT`, `ECONNREFUSED`, `EADDRINUSE`, etc.). Real SQL/config errors fail fast.
+ * Runs `fn` and retries with linear backoff ONLY on transient local socket/startup
+ * failures (`shouldRetry`, defaulting to `isTransientWranglerError`). Real errors fail fast.
  */
 export async function runWithTransientRetry<T>(
   fn: () => Promise<T>,
@@ -59,6 +81,7 @@ export async function runWithTransientRetry<T>(
   const maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? 3));
   const baseDelayMs = Math.max(0, opts.baseDelayMs ?? 400);
   const sleep = opts.sleep ?? defaultSleep;
+  const shouldRetry = opts.shouldRetry ?? isTransientWranglerError;
 
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -66,7 +89,7 @@ export async function runWithTransientRetry<T>(
       return await fn();
     } catch (err) {
       lastErr = err;
-      if (attempt >= maxAttempts || !isTransientWranglerError(err)) {
+      if (attempt >= maxAttempts || !shouldRetry(err)) {
         throw err;
       }
       await sleep(baseDelayMs * attempt);
@@ -206,4 +229,102 @@ export function createAsyncSerializer(): <T>(fn: () => Promise<T>) => Promise<T>
     );
     return next;
   };
+}
+
+interface SignalProcessLike {
+  on(event: 'exit' | 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
+  off(event: 'exit' | 'SIGINT' | 'SIGTERM', listener: () => void): unknown;
+  listenerCount(event: 'exit' | 'SIGINT' | 'SIGTERM'): number;
+}
+
+interface TempDirRegistry {
+  /** Tracks `dir` for automatic cleanup on exit/SIGINT/SIGTERM and returns an idempotent cleanup callback. */
+  register(dir: string): () => void;
+  /** Synchronously removes all tracked directories and detaches process listeners. */
+  cleanupAll(): void;
+  /** Number of currently tracked temp directories. */
+  size(): number;
+}
+
+/**
+ * Tracks ephemeral `os.tmpdir()` state directories so interrupted collector test runs
+ * (`SIGINT`/`SIGTERM`/`exit`) still delete SQLite/Miniflare temp dirs without swallowing signals.
+ */
+export function createTempDirRegistry(
+  proc: SignalProcessLike = process,
+  onUnhandledSignal: (sig: 'SIGINT' | 'SIGTERM') => void = (sig) => {
+    process.kill(process.pid, sig);
+  },
+): TempDirRegistry {
+  const dirs = new Set<string>();
+  let installed = false;
+
+  const detach = (): void => {
+    if (!installed) return;
+    installed = false;
+    proc.off('exit', onExit);
+    proc.off('SIGINT', onSigInt);
+    proc.off('SIGTERM', onSigTerm);
+  };
+
+  const cleanupAll = (): void => {
+    const snapshot = [...dirs];
+    dirs.clear();
+    detach();
+    for (const dir of snapshot) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup during exit or signal teardown.
+      }
+    }
+  };
+
+  const onExit = (): void => {
+    cleanupAll();
+  };
+  const onSigInt = (): void => {
+    cleanupAll();
+    if (proc.listenerCount('SIGINT') === 0) onUnhandledSignal('SIGINT');
+  };
+  const onSigTerm = (): void => {
+    cleanupAll();
+    if (proc.listenerCount('SIGTERM') === 0) onUnhandledSignal('SIGTERM');
+  };
+
+  const attach = (): void => {
+    if (installed) return;
+    installed = true;
+    proc.on('exit', onExit);
+    proc.on('SIGINT', onSigInt);
+    proc.on('SIGTERM', onSigTerm);
+  };
+
+  return {
+    register(dir: string): () => void {
+      dirs.add(dir);
+      attach();
+      let cleaned = false;
+      return () => {
+        if (cleaned) return;
+        cleaned = true;
+        dirs.delete(dir);
+        if (dirs.size === 0) detach();
+        try {
+          rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Already removed or racing with process exit hook.
+        }
+      };
+    },
+    cleanupAll,
+    size: () => dirs.size,
+  };
+}
+
+const defaultTempDirRegistry = createTempDirRegistry();
+
+/** Tracks an ephemeral collector test temp directory for cleanup on exit, SIGINT, and SIGTERM. */
+export function registerEphemeralTempDir(dir: string): () => void {
+  return defaultTempDirRegistry.register(dir);
 }

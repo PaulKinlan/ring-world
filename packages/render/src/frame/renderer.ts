@@ -88,7 +88,7 @@ import {
   type PassMeta,
   type PassModule,
 } from './pass-filter.ts';
-import { discoverLazyPasses } from './passes-lazy.ts';
+import { discoverLazyPasses, LazyEcology, lazySlot } from './passes-lazy.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
 import { FrameUniformWriter, type UniformInputs } from './uniforms.ts';
@@ -287,6 +287,7 @@ export class Renderer {
   /** Last known good camera, after interpolation and look prediction. */
   readonly view: ViewState = emptyViewState();
   readonly #opts: RendererOptions;
+  readonly #ecology: LazyEcology;
   #slots: PassSlot[] | null;
   readonly #mountedSlots = new Map<RenderPass, PassSlot>();
   readonly #droppedSlots = new Set<PassSlot>();
@@ -379,6 +380,7 @@ export class Renderer {
 
   constructor(opts: RendererOptions) {
     this.#opts = opts;
+    this.#ecology = new LazyEcology(opts.flags);
     this.#quality = opts.quality;
     this.#preset = resolveQualityPreset(opts.quality, opts.preset);
     this.#wantedRange = resolveOutputRange(opts.outputRange);
@@ -395,15 +397,7 @@ export class Renderer {
           load: null,
           loadPromise: null,
         }))
-      : opts.lazyPasses
-        ? opts.lazyPasses.map((e) => ({
-            id: e.id,
-            meta: e.meta,
-            module: null,
-            load: e.load,
-            loadPromise: null,
-          }))
-        : null;
+      : (opts.lazyPasses?.map(lazySlot) ?? null);
     this.#hifiActive = opts.flags.has('render-hifi');
     this.#capInternalPixels = !opts.flags.has(NO_INTERNAL_PIXEL_CAP_FLAG);
     if (opts.artDials) this.setArtDials(opts.artDials);
@@ -974,6 +968,11 @@ export class Renderer {
       if (ring) {
         ctx.ring = ring;
         const passes = this.#passes;
+        if (this.#firstFrameMs >= 0 && !this.#initPassesInFlight) {
+          const pending = this.#ecology.frame(ctx, passes, this.#ensureSlots());
+          if (pending)
+            void this.#mountAdditionalPasses(pending, ring, this.#setupGen, this.#reconcileGen);
+        }
         this.#nextGen.prepareFrame(device, passEncoder, ctx, width, height, passes);
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as FrameHookPass;
@@ -1061,7 +1060,7 @@ export class Renderer {
           }
           timer.beginSegment(i);
           try {
-            p.encode(ctx);
+            if (this.#ecology.allow(p)) p.encode(ctx);
           } catch (e) {
             coalescer.abandon();
             timer.abort();
@@ -1190,6 +1189,7 @@ export class Renderer {
   /** Releases everything. The renderer cannot be used again. */
   destroy(): void {
     this.#destroyed = true;
+    this.#ecology.destroy();
     this.#recoveryToken++;
     this.#cancelRecoveryWait?.();
     const gpu = this.#gpu;
@@ -1216,21 +1216,13 @@ export class Renderer {
   }
 
   #ensureSlots(): readonly PassSlot[] {
-    if (this.#slots === null) {
-      this.#slots = discoverLazyPasses().map((e) => ({
-        id: e.id,
-        meta: e.meta,
-        module: null,
-        load: e.load,
-        loadPromise: null,
-      }));
-    }
+    this.#slots ??= discoverLazyPasses().map(lazySlot);
     return this.#slots;
   }
 
   #candidateSlots(ring: RingSpec | null): PassSlot[] {
     const all = this.#ensureSlots();
-    const flags = this.#opts.flags;
+    const flags = this.#ecology.flags;
     return all.filter((s) => s.meta === undefined || isPassEnabled(s.meta, flags, ring));
   }
 
@@ -1400,7 +1392,7 @@ export class Renderer {
     try {
       const mod = slot.module ?? (await (preloaded ?? this.#loadSlot(slot)));
       if (this.#destroyed || isStale?.() || this.#lostDevice === device) return null;
-      if (!isPassEnabled(mod, this.#opts.flags, ring)) return null;
+      if (!isPassEnabled(mod, this.#ecology.flags, ring)) return null;
       p = mod.default();
       const pass = p;
       await gpuErrorScope(device, `pass.init.${pass.name}`, () => pass.init(device, ring));
@@ -1555,7 +1547,7 @@ export class Renderer {
     for (const { slot, pass } of made) {
       if (
         !activeSet.has(slot) ||
-        (slot.module !== null && !isPassEnabled(slot.module, this.#opts.flags, activeRing)) ||
+        (slot.module !== null && !isPassEnabled(slot.module, this.#ecology.flags, activeRing)) ||
         alreadyMounted.has(slot) ||
         this.#droppedSlots.has(slot)
       ) {

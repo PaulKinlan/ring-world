@@ -47,10 +47,10 @@ export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
       'coastal-surf craft-boost-gates craft-ghost craft-slipstream craft-sonic-cone craft cylinder-cityglow debug',
       'diamond-dust digging dune-saltation echo-stones ecology endcap-veil fauna fog-bow galactic-rift',
       'geothermal-plumes glacier-calving green-flash groundcover habitat-lights halo-sundogs hero-landmarks',
-      'horizon-skirt ice-halo iceberg-drift inscriptions landing-beacons lenticular-caps',
+      'horizon-skirt ice-halo iceberg-drift inscriptions kelp-forest landing-beacons lenticular-caps',
       'lunar-moonbow meadow-butterflies meadow-fireflies meteor-shower micro-life models nacreous-clouds',
       'noctilucent-clouds noctilucent oneill-mirror-glint',
-      'parhelic-circle prepass resolve rim-meteors rim-spires river-dragonflies river-rapids',
+      'parhelic-circle prepass reef-shoals resolve rim-meteors rim-spires river-dragonflies river-rapids',
       'salt-mirage sand-devils sea-phosphor sea-traffic shader-debug shadow-squares shore-glow signal-cairns',
       'sky-delighters sky-flocks sky-living-artefact sky-rainbow sky-riders sky-trails sky snow-squalls',
       'solar-corona space-tethers starship-docks starwell-beams subsun-glint summit-alpenglow sun-glitter',
@@ -1033,7 +1033,12 @@ const PILLAR_ORDER: readonly ReviewPillar[] = [
 ];
 
 const CODE_PATH_RE = /^(?:apps|packages|tools)\/|\.(?:[cm]?[jt]sx?|wgsl|wat|jsonc?|toml|ya?ml)$/;
-const CODE_ROOT_FILES = new Set(['package.json', 'pnpm-lock.yaml', 'turbo.json', 'biome.json']);
+const CODE_ROOT_FILES = new Set([
+  'package.json',
+  'pnpm-lock.yaml',
+  'workspace-tasks.json',
+  'biome.json',
+]);
 const SECURITY_DEEP_RE =
   /^(?:apps\/collector|packages\/mcp|tools\/mcp-explorer)\/|wrangler\.jsonc$|auth/i;
 

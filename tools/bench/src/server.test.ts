@@ -120,6 +120,19 @@ describe('startBenchServer /assets/surfaces/ middleware (#733)', () => {
       expect(spaRes.headers.get('content-type')).toContain('text/html');
       expect(spaRes.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
 
+      // All 3 virtual flag-manifest modules resolve cleanly in Vite dev transform (#5701).
+      for (const [id, token] of [
+        ['virtual:arcward-flag-manifest', 'BOOT_FLAG_DESCRIPTORS'],
+        ['virtual:arcward-default-flags-lazy', 'DEFAULT_APPLY_FLAGS'],
+        ['virtual:arcward-optin-flags-lazy', 'OPTIN_LAZY_FLAGS'],
+      ] as const) {
+        const res = await fetch(`${srv.url}/@id/__x00__${id}`);
+        expect(res.status, id).toBe(200);
+        expect(res.headers.get('content-type'), id).toContain('javascript');
+        const js = await res.text();
+        expect(js, id).toContain(token);
+      }
+
       const elapsedMs = Date.now() - startedAt;
       console.info(
         `[bench/server] HTTP surface rejection + SPA fallback suite: ${elapsedMs} ms (budget ${BENCH_SURFACES_HTTP_BUDGET_MS} ms, 10x guard ${BENCH_SURFACES_HTTP_TIMEOUT_MS} ms)`,

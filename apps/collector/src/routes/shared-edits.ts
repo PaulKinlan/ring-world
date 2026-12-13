@@ -8,6 +8,7 @@
 // `forbidden_owner` / `forbidden`, `409` `conflict`, `413`, `415`, `429` `rate_limited`), and JSON payloads
 // consumed by `apps/web/src/shared-edits/client.ts` (`?flags=shared-edits`).
 import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { IDENTITY_COOKIE_NAME, resolveServerIdentity } from '../day-atlas/identity.ts';
 import type { Env } from '../env.ts';
 import { attributed, type WorldActor, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
@@ -30,6 +31,7 @@ import { parseAuthorId, parseRegionCoord, parseRingKey } from './world-validate.
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 const MAX_RING_CIRCUMFERENCE_CACHE = 32;
+const IDENTITY_COOKIE_PRESENT_RE = new RegExp(`(?:^|;\\s*)${IDENTITY_COOKIE_NAME}=`);
 
 /** Isolate-scoped hourly edit quota bucket (`256 ops/hr` human, `128 ops/hr` agent) + IP cap (`1024/hr`). */
 const defaultHourlyLimiter = new HourlyEditRateLimiter();
@@ -206,7 +208,20 @@ async function handleEditsPost(
   );
 }
 
+/**
+ * Resolves the verified same-origin viewer `playerId` from an existing signed `arcward_id`
+ * cookie on chunk reads. Never mints a cookie on GET, never accepts query parameters, and
+ * never exposes cookie signatures.
+ */
+async function resolveChunkViewerAuthorId(request: Request, env: Env): Promise<string | null> {
+  const cookie = request.headers.get('Cookie');
+  if (!cookie || !IDENTITY_COOKIE_PRESENT_RE.test(cookie)) return null;
+  const owner = await resolveServerIdentity(request, env);
+  return owner.ok && !owner.setCookie ? owner.playerId : null;
+}
+
 async function handleChunkEditsGet(
+  request: Request,
   url: URL,
   ringKey: string,
   chunkX: number,
@@ -228,20 +243,26 @@ async function handleChunkEditsGet(
   const hideAgents = hideAgentsParam === '1' || hideAgentsParam === 'true';
 
   const chunk = { chunkX, chunkY, chunkZ };
-  const result = await queryChunkEdits(worldDb(env), ringKey, chunk, {
-    since,
-    limit,
-    hideAgents,
-  });
+  const [result, viewerAuthorId] = await Promise.all([
+    queryChunkEdits(worldDb(env), ringKey, chunk, {
+      since,
+      limit,
+      hideAgents,
+    }),
+    resolveChunkViewerAuthorId(request, env),
+  ]);
 
-  return noStoreJson({
+  const res = noStoreJson({
     ringKey,
     chunk,
     since,
     nextSeq: result.nextSeq,
     snapshot: result.snapshot,
     ops: result.ops,
+    viewerAuthorId,
   });
+  res.headers.set('Vary', 'Cookie');
+  return res;
 }
 
 /**
@@ -307,7 +328,7 @@ export async function handleSharedEdits(
         400,
       );
     }
-    return handleChunkEditsGet(url, ringKey, chunkX, chunkY, chunkZ, env);
+    return handleChunkEditsGet(request, url, ringKey, chunkX, chunkY, chunkZ, env);
   }
 
   return noStoreJson({ ok: false, error: 'not found' }, 404);
