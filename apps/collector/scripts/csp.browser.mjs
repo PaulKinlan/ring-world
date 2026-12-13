@@ -1,16 +1,36 @@
-// Run after `node apps/collector/scripts/build-for-deploy.mjs`: node apps/collector/scripts/csp.browser.mjs
+// pnpm turbo run test:browser --filter=@arcward/collector
 // Exercise the bundled game through the collector, not Vite's injected dev scripts.
 import assert from 'node:assert/strict';
-import { access } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { unstable_startWorker } from 'wrangler';
+import { prepareWebAssets } from './build-for-deploy.mjs';
 
 test('bundled game reaches its first frame without CSP violations', async (t) => {
-  // The deploy build adds COEP to worker scripts; a plain Vite build lacks it.
-  await access(new URL('../../web/dist/_headers', import.meta.url));
-  const worker = await unstable_startWorker({
+  // Add deploy headers (notably worker COEP) without mutating Turbo's web build.
+  const assets = await mkdtemp(join(tmpdir(), 'arcward-csp-'));
+  let worker;
+  let browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      try {
+        await worker?.dispose();
+      } finally {
+        await rm(assets, { recursive: true, force: true });
+      }
+    }
+  });
+  await cp(new URL('../../web/dist/', import.meta.url), assets, { recursive: true });
+  prepareWebAssets(assets);
+  worker = await unstable_startWorker({
+    assets,
     config: fileURLToPath(new URL('../wrangler.jsonc', import.meta.url)),
     dev: {
       persist: false,
@@ -19,14 +39,6 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
       logLevel: 'error',
       watch: false,
     },
-  });
-  let browser;
-  t.after(async () => {
-    try {
-      await browser?.close();
-    } finally {
-      await worker.dispose();
-    }
   });
   await worker.ready;
   browser = await chromium.launch({
@@ -37,6 +49,9 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
         : ['--enable-unsafe-webgpu'],
   });
   const page = await browser.newPage({ viewport: { width: 480, height: 320 } });
+  page.on('response', (response) => {
+    if (response.status() >= 500) t.diagnostic(`${response.status()} ${response.url()}`);
+  });
   const violations = [];
   page.on('pageerror', (error) => t.diagnostic(error.message));
   page.on('console', (msg) => {
@@ -63,15 +78,26 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
   // A nonce on the day rewrite changes how Chromium authorizes speculation rules.
   for (const path of ['/', '/day/today']) {
     const response = await page.goto(new URL(`${path}?telemetry=off`, await worker.url).href);
-    assert.match(response.headers()['content-security-policy'], /script-src 'self'/);
+    const policy = response.headers()['content-security-policy'];
+    assert.match(policy, /script-src 'self'/);
     try {
       await page.waitForFunction(() => window.firstFrameSeen, null, { timeout: 60_000 });
+      // Hash the exact buildSpeculationRulesJson() bytes inserted by the bundled app.
+      const rules = await page.locator('script[type="speculationrules"]').textContent();
+      const digest = createHash('sha256').update(rules).digest('base64');
+      const scriptSrc = policy
+        .split(/;\s*/)
+        .find((directive) => directive.startsWith('script-src '));
+      assert.ok(
+        scriptSrc?.split(' ').includes(`'sha256-${digest}'`),
+        `Expected sha256-${digest} in ${scriptSrc}`,
+      );
       if (path === '/day/today') assert.match(page.url(), /\/r\/.*#day=/);
     } catch (error) {
       t.diagnostic(`${page.url()}: ${(await page.locator('body').textContent())?.slice(0, 500)}`);
+      for (const violation of violations) t.diagnostic(violation);
       throw error;
-    } finally {
-      assert.deepEqual(violations, []);
     }
+    assert.deepEqual(violations, []);
   }
 });

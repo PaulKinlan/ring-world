@@ -319,4 +319,44 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
       ] as unknown as Float64Array),
     ).not.toThrow();
   });
+
+  it('preserves 0-ULP parity across cold/warm packed cache hits, negative iu, wrap seams, and >24 entrance counts', () => {
+    const baseSpec = ringSpecFromName('caves-packed-cache', { ringClass: 'great' }).spec;
+    const karstSpec = { ...baseSpec, generator: 'karst-towers-v1' as const };
+    const ctxCold = ringContext({ ...karstSpec });
+    const ctxWarm = ringContext({ ...karstSpec });
+
+    // Warm ctxWarm with negative iu, positive iu, and seam-adjacent probes before re-querying.
+    const probes: RingPos[] = [
+      { ts0: 0, s: 12, u: -karstSpec.widthM * 0.35, h: 40 },
+      { ts0: ctxWarm.tilesAround0 - 2, s: 50, u: karstSpec.widthM * 0.35, h: 40 },
+      { ts0: 640, s: 27.5, u: 0, h: 40 },
+    ];
+    const tmpOut: NearbyCaveEntrance[] = [];
+    for (const p of probes) {
+      queryNearbyCaveEntrances(ctxWarm, p, 8000, tmpOut);
+    }
+
+    for (const p of probes) {
+      const a = queryNearbyCaveEntrances(ctxCold, p, 8000, []);
+      const b = queryNearbyCaveEntrances(ctxWarm, p, 8000, []);
+      expect(a.length).toBe(b.length);
+      expect(a.length).toBeGreaterThan(24);
+      for (let i = 0; i < a.length; i++) {
+        const ai = a[i];
+        const bi = b[i];
+        expect(ai).toBeDefined();
+        expect(bi).toBeDefined();
+        if (!ai || !bi) continue;
+        expect(ai.entrance.id).toBe(bi.entrance.id);
+        expect(Object.is(ai.distanceM, bi.distanceM)).toBe(true);
+        expect(Object.is(ai.bearingRad, bi.bearingRad)).toBe(true);
+        expect(Object.is(ai.verticalDeltaM, bi.verticalDeltaM)).toBe(true);
+        expect(Object.is(ai.entrance.radiusM, bi.entrance.radiusM)).toBe(true);
+      }
+      const nearCold = caveEntrancesNear(ctxCold, p, 8000);
+      const nearWarm = caveEntrancesNear(ctxWarm, p, 8000);
+      expect(nearCold.map((e) => e.id)).toEqual(nearWarm.map((e) => e.id));
+    }
+  });
 });
