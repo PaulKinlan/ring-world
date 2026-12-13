@@ -192,12 +192,12 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     expect(mock.rpEncoder.end).not.toHaveBeenCalled();
     pass.encode({ ...ctx, encoder, sharedColorPass: host } as HifiFrameContext);
     expect(pass.stats.lastCoalesced).toBe(true);
-    pass.setRenderFlags(new Set(['fauna-isolate']));
+    pass.setIsolatedTiming(true);
     pass.encode({ ...ctx, encoder, sharedColorPass: host } as HifiFrameContext);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(coalescer.currentSharedPass()).toBeUndefined();
     expect(mock.rpEncoder.end).toHaveBeenCalledTimes(2);
-    pass.setRenderFlags(new Set());
+    pass.setIsolatedTiming(false);
     pass.encode({ ...ctx, encoder });
     expect(coalescer.currentSharedPass()).toBeDefined();
     coalescer.flush();

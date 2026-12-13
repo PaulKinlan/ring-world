@@ -6,7 +6,6 @@ import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
-  RENDER_TARGETS,
   type RenderPass,
   type RenderPassFactory,
   type RingKey,
@@ -15,7 +14,6 @@ import {
 } from '@arcward/core';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
@@ -36,6 +34,7 @@ import {
   resetFaunaDrawContext,
 } from './modular/draw.ts';
 import { ModularFaunaAtlas, type ModularFaunaAtlasStats } from './modular-atlas.ts';
+import { compileFaunaPipelines } from './pipelines.ts';
 import {
   createFaunaSkinLibrary,
   type FaunaSkinLibrary,
@@ -49,7 +48,6 @@ import {
   FAUNA_LOD_DISTANCES_M,
   FAUNA_PASS_ORDER,
   FAUNA_PLAN_COUNT,
-  FAUNA_VERTEX_BYTES,
   type FaunaLodLevel,
   type FaunaMeshRange,
   type FaunaPassStats,
@@ -259,8 +257,8 @@ export class FaunaPass implements RenderPass {
   }
 
   /** Profiling only: keep downstream draws (notably sky) out of gpu.fauna. */
-  setRenderFlags(flags: ReadonlySet<string>): void {
-    this.#isolate = flags.has('fauna-isolate');
+  setIsolatedTiming(enabled: boolean): void {
+    this.#isolate = enabled;
   }
 
   /** True when per-species modular `MorphologyGenome` assembly is enabled (`?flags=no-modular-fauna` disables it). */
@@ -453,128 +451,13 @@ export class FaunaPass implements RenderPass {
         label: 'fauna-prepass',
         bindGroupLayouts: [layout],
       });
-      const compilePipelines = async (useF16: boolean) => {
-        const module = device.createShaderModule({
-          label: 'fauna',
-          code: useF16 ? FAUNA_SHADER_F16_WGSL : FAUNA_SHADER_WGSL,
-        });
-        const bodyVertex: GPUVertexState = {
-          module,
-          entryPoint: 'vsFauna',
-          buffers: [
-            {
-              arrayStride: FAUNA_VERTEX_BYTES,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-                { shaderLocation: 2, offset: 32, format: 'float32x4' },
-              ],
-            },
-          ],
-        };
-        const bodyFragment: GPUFragmentState = {
-          module,
-          entryPoint: 'fsFauna',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        };
-        const bodyDesc: GPURenderPipelineDescriptor = {
-          label: 'fauna',
-          layout: pipelineLayout,
-          vertex: bodyVertex,
-          fragment: bodyFragment,
-          depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
-          primitive: {
-            topology: 'triangle-list',
-            cullMode: 'back',
-            frontFace: 'cw',
-          },
-        };
-        const farDesc: GPURenderPipelineDescriptor = {
-          ...bodyDesc,
-          label: 'fauna-far',
-          vertex: { ...bodyVertex, constants: { FAUNA_IS_FAR: 1 } },
-          fragment: { ...bodyFragment, constants: { FAUNA_IS_FAR: 1 } },
-        };
-        const shadowDesc: GPURenderPipelineDescriptor = {
-          label: 'fauna-contact-shadow',
-          layout: pipelineLayout,
-          vertex: {
-            module,
-            entryPoint: 'vsFaunaShadow',
-          },
-          fragment: {
-            module,
-            entryPoint: 'fsFaunaShadow',
-            targets: [
-              {
-                format: SCENE_COLOR_FORMAT,
-                blend: {
-                  color: {
-                    srcFactor: 'zero',
-                    dstFactor: 'one-minus-src-alpha',
-                    operation: 'add',
-                  },
-                  alpha: {
-                    srcFactor: 'zero',
-                    dstFactor: 'one',
-                    operation: 'add',
-                  },
-                },
-              },
-            ],
-          },
-          depthStencil: {
-            format: SCENE_DEPTH_FORMAT,
-            depthWriteEnabled: false,
-            depthCompare: 'greater-equal',
-          },
-          primitive: {
-            topology: 'triangle-list',
-            cullMode: 'none',
-          },
-        };
-        const depthFragment: GPUFragmentState = {
-          module,
-          entryPoint: 'fsFaunaPrepass',
-          targets: [
-            { format: RENDER_TARGETS.normalRoughness.format },
-            { format: RENDER_TARGETS.motion.format },
-          ],
-        };
-        const equalDepth: GPUDepthStencilState = {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        };
-        const compile = (desc: GPURenderPipelineDescriptor) =>
-          typeof device.createRenderPipelineAsync === 'function'
-            ? device.createRenderPipelineAsync(desc)
-            : device.createRenderPipeline(desc);
-        const [body, far, shadow, depth, depthFar, equal, equalFar] = await Promise.all([
-          compile(bodyDesc),
-          compile(farDesc),
-          compile(shadowDesc),
-          compile({
-            ...bodyDesc,
-            label: 'fauna-prepass',
-            layout: depthLayout,
-            fragment: depthFragment,
-          }),
-          compile({
-            ...farDesc,
-            label: 'fauna-prepass-far',
-            layout: depthLayout,
-            fragment: depthFragment,
-          }),
-          compile({ ...bodyDesc, label: 'fauna-equal', depthStencil: equalDepth }),
-          compile({ ...farDesc, label: 'fauna-equal-far', depthStencil: equalDepth }),
-        ]);
-        return { body, far, shadow, depth, depthFar, equal, equalFar };
-      };
+      const compilePipelines = (useF16: boolean) =>
+        compileFaunaPipelines(
+          device,
+          useF16 ? FAUNA_SHADER_F16_WGSL : FAUNA_SHADER_WGSL,
+          pipelineLayout,
+          depthLayout,
+        );
 
       let hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
       let compiled: Awaited<ReturnType<typeof compilePipelines>>;

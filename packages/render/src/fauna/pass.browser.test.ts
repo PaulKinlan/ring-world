@@ -307,7 +307,7 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(pass.stats.lastDrawCalls).toBe(3);
     expect(diffPixels(empty.rgba, shared.rgba)).toBeGreaterThan(100);
-    pass.setRenderFlags(new Set(['fauna-isolate']));
+    pass.setIsolatedTiming(true);
     const standalone = await captureFrame(r);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(diffPixels(shared.rgba, standalone.rgba)).toBeLessThan(10);
