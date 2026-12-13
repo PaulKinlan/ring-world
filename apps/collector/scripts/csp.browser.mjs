@@ -2,6 +2,7 @@
 // Exercise the bundled game through the collector, not Vite's injected dev scripts.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +29,19 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     }
   });
   await cp(new URL('../../web/dist/', import.meta.url), assets, { recursive: true });
+  // Real compiled /changelog (#5626) and /benchmarks (#5629) artifacts MUST exist in apps/web/dist.
+  assert.ok(
+    existsSync(join(assets, 'changelog', 'index.html')),
+    'Expected compiled apps/web/dist/changelog/index.html from changelogPlugin',
+  );
+  assert.ok(
+    existsSync(join(assets, 'benchmarks', 'index.html')),
+    'Expected compiled apps/web/dist/benchmarks/index.html from Vite benchmarks entry',
+  );
+  assert.ok(
+    existsSync(join(assets, 'benchmarks', 'data.json')),
+    'Expected compiled apps/web/dist/benchmarks/data.json from benchmarksDataPlugin',
+  );
   prepareWebAssets(assets);
   worker = await unstable_startWorker({
     assets,
@@ -99,5 +113,47 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
       throw error;
     }
     assert.deepEqual(violations, []);
+  }
+
+  // Standalone public pages (/changelog, /benchmarks) must serve 200 OK under enforced CSP
+  // (`script-src 'self'`, zero `'unsafe-inline'`), visible content, and zero CSP violations (#5630).
+  for (const publicPath of ['/changelog', '/benchmarks']) {
+    const response = await page.goto(new URL(publicPath, await worker.url).href, {
+      waitUntil: 'domcontentloaded',
+    });
+    assert.equal(response?.status(), 200, `Expected 200 OK for ${publicPath}`);
+    const headers = response.headers();
+    assert.match(headers['content-type'] ?? '', /^text\/html/i, `${publicPath} Content-Type`);
+    assert.equal(headers['x-content-type-options'], 'nosniff', `${publicPath} nosniff`);
+    assert.equal(headers['cache-control'], 'no-cache', `${publicPath} Cache-Control`);
+    const policy = headers['content-security-policy'] ?? '';
+    const scriptSrc = policy.split(/;\s*/).find((directive) => directive.startsWith('script-src '));
+    assert.ok(scriptSrc, `Expected script-src in CSP for ${publicPath}: ${policy}`);
+    assert.match(scriptSrc, /^script-src 'self'(?:\s|$)/, `${publicPath} script-src 'self'`);
+    assert.ok(
+      !scriptSrc.includes("'unsafe-inline'"),
+      `${publicPath} script-src must forbid 'unsafe-inline': ${scriptSrc}`,
+    );
+    const bodyText = ((await page.locator('body').textContent()) ?? '').trim();
+    assert.ok(bodyText.length > 0, `Expected visible content on ${publicPath}`);
+    assert.deepEqual(violations, [], `Expected 0 CSP violations on ${publicPath}`);
+  }
+
+  // Verify compiled /changelog.xml, /changelog.json, /benchmarks/data.json, and live /_/benchmarks/summary headers.
+  const baseUrl = await worker.url;
+  for (const [feedPath, expectedCt, expectedCorp] of [
+    ['/changelog.xml', 'application/rss+xml; charset=utf-8', 'cross-origin'],
+    ['/changelog.json', 'application/json; charset=utf-8', 'cross-origin'],
+    ['/benchmarks/data.json', 'application/json; charset=utf-8', 'same-origin'],
+    ['/_/benchmarks/summary', 'application/json; charset=utf-8', 'same-origin'],
+  ]) {
+    const res = await fetch(new URL(feedPath, baseUrl));
+    assert.equal(res.status, 200, `Expected 200 OK for ${feedPath}`);
+    assert.equal(res.headers.get('content-type'), expectedCt, `${feedPath} Content-Type`);
+    assert.equal(res.headers.get('cross-origin-resource-policy'), expectedCorp, `${feedPath} CORP`);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff', `${feedPath} nosniff`);
+    assert.equal(res.headers.get('vary'), null, `${feedPath} Vary must be omitted`);
+    assert.match(res.headers.get('cache-control') ?? '', /^public, max-age=300\b/);
+    await res.arrayBuffer();
   }
 });
