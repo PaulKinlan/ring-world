@@ -30,4 +30,6 @@
 
 ## 4. Verification
 
-- Phase-A Metal 3 checks complete on `1d59114ce`; final `/benchmarks` snapshot refresh (`docs/perf/public-benchmarks-snapshot.json`) + `pnpm check --strict` held in Draft until Wave 42 bounded-WASM (`#5829`–`#5832`) and M3 Options (`#5582`) land on `main`.
+- Phase-A Metal 3 checks complete on `1d59114ce`.
+- Synced `PR #5839` with `origin/main` `72f81bc7e` (all Wave 42 landings complete: `#5582`/`#5844`, `#5829`–`#5832`, `#5851`/`#5862`, `#5838`/`#5850`, `#5834`/`#5835`), verified `pnpm --filter @arcward/tool-bench export:public` reports **`0 / 164` unbounded WASM linear memories** (`36.75 MiB` single-instance cap across `588` initial pages), and linked Paul's accepted decision ([`2026-12-13-m3-living-ring-graduation.md`](../decisions/2026-12-13-m3-living-ring-graduation.md)) in [`2026-12-11-m3-living-ring-exit-gate.md`](../reviews/2026-12-11-m3-living-ring-exit-gate.md).
+- Final post-Wave-42 live Metal 3 re-capture + final `docs/perf/public-benchmarks-snapshot.json` refresh + `pnpm check --strict` held in Draft pending `#5854` (`bench:logic`) landing and `[chromium-slot]` turn.
