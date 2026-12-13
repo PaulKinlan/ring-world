@@ -449,7 +449,7 @@ fn surfaceHash4H(i0: vec2<i32>, i1: vec2<i32>) -> sm_v4 {
   var n = hx.xyxy + hy.xxyy;
   n = (n ^ (n >> vec4<u32>(13u))) * 1274126177u;
   n = n ^ (n >> vec4<u32>(16u));
-  return sm_v4(n & vec4<u32>(0x3fffu)) * sm_f(1.0 / 16384.0);
+  return sm_v4((n >> vec4<u32>(10u)) & vec4<u32>(0x3fffu)) * sm_f(1.0 / 16384.0);
 }
 
 // Periodic C2 value noise returning (value in [0, 1], dVal/dx, dVal/dy) wrapped cleanly on periodMask.
@@ -1303,10 +1303,11 @@ fn evaluateTerrainSurfaceGrad(
         } else {
           tapA = surfaceSamplePlanarTap(idA, posA, posDx, posDy, macroN, fineFade, macroFade, macroBlend, vA);
         }
-        // Exact height-blend early-skip (#5834): since `tapB.height <= 1.0`, `scB <= bB * 2.0`.
-        // Whenever `bB * 2.0 <= scA - c`, `surfaceHeightBlend` mathematically forces `rawWB == 0.0`
-        // for every possible `tapB` sample; when `bB * (1.0 - detailVis) <= 0.03` as well, skipping
-        // `tapB` saves 2 anisotropic `textureSampleGrad` fetches with bit-exact output inside `< 80 m`.
+        // Height-blend early-skip (#5834): since `tapB.height <= 1.0`, `scB <= bB * 2.0`, so whenever
+        // `bB * 2.0 <= scA - c` the height blend forces `rawWB == 0.0` for every possible `tapB`
+        // sample and `tapB` only survives through the residual `wB = bB / bSum * (1 - detailVis)`.
+        // When that residual is <= 0.03 as well, substitute the layer means (the tap's expected
+        // value, identical to the `vB <= 0.025` empty tap) and skip `tapB`'s texture fetches.
         let bA = select(select(select(baseW.x, baseW.y, iA == 1u), baseW.z, iA == 2u), baseW.w, iA == 3u);
         let bB = select(select(select(baseW.x, baseW.y, iB == 1u), baseW.z, iB == 2u), baseW.w, iB == 3u);
         let stA = surfaceMat.layerStats[min(idA, 31u)];

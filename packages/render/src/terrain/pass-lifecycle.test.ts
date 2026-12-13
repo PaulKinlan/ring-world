@@ -2821,16 +2821,19 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(buildPrepassLeanSpecConstants(32)).toEqual({ TER_HAS_WATER: 1 });
     expect(buildPrepassFarLeanSpecConstants(0)).toEqual({});
 
-    // Verify surfaceHash4H outputs uniform [0, 1) values across sample grid coordinates.
+    // Verify surfaceHash4H matches surfaceHash4 within 1/16384 (< 0.0001) across sample grid coordinates.
     for (let x = 0; x < 16; x++) {
       for (let y = 0; y < 16; y++) {
         let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) >>> 0;
         n = Math.imul((n ^ (n >>> 13)) >>> 0, 1274126177) >>> 0;
         n = (n ^ (n >>> 16)) >>> 0;
-        const fast = (n & 0x3fff) / 16384;
-        expect(fast).toBeGreaterThanOrEqual(0);
-        expect(fast).toBeLessThan(1);
+        const ref = (n & 0x00ffffff) / 16777216;
+        const fast = ((n >>> 10) & 0x3fff) / 16384;
+        expect(Math.abs(ref - fast)).toBeLessThan(1 / 16384 + 1e-7);
       }
+    }
+    for (const wgsl of [f32Wgsl, f16Wgsl]) {
+      expect(wgsl).toContain('(n >> vec4<u32>(10u)) & vec4<u32>(0x3fffu)');
     }
   });
 });
