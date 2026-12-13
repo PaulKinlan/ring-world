@@ -1,0 +1,441 @@
+// Flag-gated sim worker wiring tests for sidekick entity (#5761) & resolveRefs (#5762).
+import {
+  INPUT_SNAPSHOT_BYTES,
+  type MainToSim,
+  type RingPos,
+  type SidekickRef,
+  type SimToMain,
+  VIEW_SNAPSHOT_BYTES,
+  type WorkerScope,
+} from '@arcward/core';
+import { flushAll, stopObs } from '@arcward/obs';
+import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { discoverLazySystems } from '../core/systems-lazy.ts';
+import {
+  isSidekickPlaceSimMessage,
+  isSidekickSessionSimMessage,
+  type SimWorkerHandle,
+  startSimWorker,
+} from '../worker.ts';
+
+function fakeScope() {
+  const listeners = new Set<(ev: MessageEvent) => void>();
+  const posted: unknown[] = [];
+  const scope = {
+    crossOriginIsolated: true,
+    postMessage(data: unknown) {
+      posted.push(data);
+    },
+    addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+      if (type === 'message') listeners.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+      if (type === 'message') listeners.delete(fn);
+    },
+  } as unknown as WorkerScope;
+  return {
+    scope,
+    posted,
+    deliver(data: unknown) {
+      for (const fn of [...listeners]) fn({ data } as MessageEvent);
+    },
+  };
+}
+
+function fakePort(): MessagePort {
+  return {
+    postMessage() {},
+    addEventListener() {},
+    removeEventListener() {},
+    start() {},
+    close() {},
+  } as unknown as MessagePort;
+}
+
+function makeInit(flags: string[]): Extract<MainToSim, { type: 'init' }> {
+  return {
+    v: 1,
+    type: 'init',
+    flags,
+    snapshots: {
+      input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+      view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+    },
+    snapshotPort: fakePort(),
+    obs: fakePort(),
+  };
+}
+
+async function waitForReady(posted: unknown[]): Promise<void> {
+  await vi.waitFor(() => {
+    expect(
+      posted.some((m) => (m as { type?: string } | null)?.type === 'ready'),
+      'worker did not emit ready',
+    ).toBe(true);
+  });
+}
+
+describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
+  const handles: SimWorkerHandle[] = [];
+
+  afterEach(async () => {
+    while (handles.length > 0) handles.pop()?.stop();
+    await flushAll();
+    stopObs();
+  });
+
+  it('validates sideband session & place type guards strictly', () => {
+    expect(isSidekickSessionSimMessage({ __arcwardSidekickSession: true, ownerId: 'alice' })).toBe(
+      true,
+    );
+    expect(
+      isSidekickSessionSimMessage({
+        __arcwardSidekickSession: true,
+        ownerId: 'alice',
+        sidekick: 'alice:2',
+      }),
+    ).toBe(true);
+    expect(isSidekickSessionSimMessage({ __arcwardSidekickSession: true, ownerId: null })).toBe(
+      true,
+    );
+    expect(isSidekickSessionSimMessage({ __arcwardSidekickSession: true, ownerId: '' })).toBe(
+      false,
+    );
+    expect(
+      isSidekickSessionSimMessage({
+        __arcwardSidekickSession: true,
+        ownerId: 'alice',
+        sidekick: 'bob:1',
+      }),
+    ).toBe(false);
+
+    expect(
+      isSidekickPlaceSimMessage({
+        __arcwardSidekickPlace: true,
+        op: 'name',
+        name: 'Camp',
+        pos: { ts0: 0, s: 10, u: 0, h: 5 },
+      }),
+    ).toBe(true);
+    expect(isSidekickPlaceSimMessage({ __arcwardSidekickPlace: true, op: 'list', id: 7 })).toBe(
+      true,
+    );
+    expect(
+      isSidekickPlaceSimMessage({ __arcwardSidekickPlace: true, op: 'forget', name: '' }),
+    ).toBe(false);
+  });
+
+  it('stays completely dormant when sidekick flag is disabled (zero lazy load, zero replies)', async () => {
+    const spyLoad = vi.fn(async () => ({ system: { name: 'sidekick', order: 130, tick() {} } }));
+    const lazyEntries = discoverLazySystems().map((e) =>
+      e.id === 'sidekick' ? { ...e, load: spyLoad } : e,
+    );
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope, {
+      lazySystems: lazyEntries,
+      sidekickSession: { ownerId: 'alice', sidekick: 'alice:1' },
+    });
+    handles.push(handle);
+
+    deliver(makeInit([]));
+    await waitForReady(posted);
+
+    const { spec } = ringSpecFromName('delvor-furraszen', presets.small);
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec,
+      spawn: { ts0: 0, s: 0, u: 0, h: 0 },
+      look: [0, 0],
+    });
+    deliver({ v: 1, type: 'sidekickSpawn', ownerId: 'alice', sidekick: 'alice:1' });
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 1,
+      refs: ['@player'],
+    });
+    deliver({ __arcwardSidekickPlace: true, op: 'list', id: 1 });
+
+    expect(spyLoad).not.toHaveBeenCalled();
+    const sidekickReplies = posted.filter((m) => {
+      const t = (m as { type?: string; __arcwardSidekickPlaces?: boolean } | null)?.type;
+      return (
+        t === 'sidekickState' ||
+        t === 'sidekickEvent' ||
+        t === 'refsResolved' ||
+        Boolean((m as { __arcwardSidekickPlaces?: boolean } | null)?.__arcwardSidekickPlaces)
+      );
+    });
+    expect(sidekickReplies).toEqual([]);
+  });
+
+  it('rejects untrusted spawn/resolveRefs without a trusted session and refuses spoofed owners', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    handles.push(handle);
+
+    deliver(makeInit(['sidekick']));
+    await waitForReady(posted);
+
+    const { spec } = ringSpecFromName('delvor-furraszen', presets.small);
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec,
+      spawn: { ts0: 0, s: 0, u: 0, h: 0 },
+      look: [0, 0],
+    });
+
+    // No trusted session yet — worker must NEVER trust ownerId from sidekickSpawn or resolveRefs!
+    deliver({ v: 1, type: 'sidekickSpawn', ownerId: 'mallory', sidekick: 'mallory:1' });
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'mallory',
+      sidekick: 'mallory:1',
+      id: 9,
+      refs: ['@player'],
+    });
+    expect(
+      posted.filter((m) => {
+        const t = (m as { type?: string } | null)?.type;
+        return t === 'refsResolved' || t === 'sidekickState' || t === 'sidekickEvent';
+      }),
+    ).toEqual([]);
+
+    // Bind trusted private session for alice:1 — bob & alice:2 must still be rejected!
+    deliver({ __arcwardSidekickSession: true, ownerId: 'alice', sidekick: 'alice:1' });
+    deliver({ v: 1, type: 'sidekickSpawn', ownerId: 'bob', sidekick: 'bob:1' });
+    deliver({ v: 1, type: 'sidekickSpawn', ownerId: 'alice', sidekick: 'alice:2' });
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'bob',
+      sidekick: 'bob:1',
+      id: 10,
+      refs: ['@player'],
+    });
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:2',
+      id: 11,
+      refs: ['@player'],
+    });
+    expect(
+      posted.filter((m) => {
+        const t = (m as { type?: string } | null)?.type;
+        return t === 'refsResolved' || t === 'sidekickState' || t === 'sidekickEvent';
+      }),
+    ).toEqual([]);
+  });
+
+  it('handles trusted spawn, task/recall, overlapping resolveRefs ids, ring-local places, and null revocation', async () => {
+    const { scope, posted, deliver } = fakeScope();
+    const handle = startSimWorker(scope);
+    handles.push(handle);
+
+    deliver(makeInit(['sidekick']));
+    await waitForReady(posted);
+
+    const { spec: specA } = ringSpecFromName('delvor-furraszen', presets.small);
+    const { spec: specB } = ringSpecFromName('amber-hollow', presets.small);
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: specA,
+      spawn: { ts0: 0, s: 120, u: 0, h: 0 },
+      look: [0, 0],
+    });
+    deliver({ __arcwardSidekickSession: true, ownerId: 'alice', sidekick: 'alice:1' });
+
+    const campPos: RingPos = {
+      ts0: handle.world?.view.pos.ts0 ?? 0,
+      s: (handle.world?.view.pos.s ?? 120) + 1.5,
+      u: handle.world?.view.pos.u ?? 0,
+      h: handle.world?.view.pos.h ?? 0,
+    };
+    deliver({ __arcwardSidekickPlace: true, op: 'name', name: 'Camp', pos: campPos });
+    deliver({ __arcwardSidekickPlace: true, op: 'list', id: 1 });
+
+    const listReply = posted.find(
+      (m) => (m as { __arcwardSidekickPlaces?: boolean } | null)?.__arcwardSidekickPlaces === true,
+    ) as
+      | {
+          __arcwardSidekickPlaces: true;
+          id?: number;
+          ringKey: string;
+          places: Array<{ name: string; pos: RingPos }>;
+        }
+      | undefined;
+    expect(listReply?.id).toBe(1);
+    expect(listReply?.ringKey).toBe(ringKey(specA));
+    expect(listReply?.places.map((p) => p.name)).toEqual(['Camp']);
+
+    // Overlapping resolveRefs requests preserve independent ids and resolve @player + @place:Camp
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 101,
+      refs: ['@player', '@place:Camp'],
+    });
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 102,
+      refs: ['@target', 'feature:nearest'],
+    });
+    // > 6 refs must be rejected cleanly (null reply)
+    const tooManyRefs: SidekickRef[] = [
+      '@player',
+      '@target',
+      '@place:Camp',
+      '@place:A',
+      '@place:B',
+      '@place:C',
+      '@place:D',
+    ];
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 103,
+      refs: tooManyRefs,
+    });
+
+    const refReplies = posted.filter(
+      (m): m is Extract<SimToMain, { type: 'refsResolved' }> =>
+        (m as { type?: string } | null)?.type === 'refsResolved',
+    );
+    expect(refReplies.map((r) => r.id)).toEqual([101, 102]);
+    expect(refReplies[0]?.refs.map((r) => r.ref)).toEqual(['@player', '@place:Camp']);
+
+    // Spawn + queue wait & go_to @place:Camp + recall -> emits sidekickState & sidekickEvent!
+    deliver({ v: 1, type: 'sidekickSpawn', ownerId: 'alice', sidekick: 'alice:1' });
+    deliver({
+      v: 1,
+      type: 'sidekickTask',
+      task: {
+        id: 't-wait',
+        commandId: 'cmd-1',
+        ownerId: 'alice',
+        sidekick: 'alice:1',
+        behaviour: { kind: 'wait' },
+      },
+    });
+    deliver({
+      v: 1,
+      type: 'sidekickTask',
+      task: {
+        id: 't-camp',
+        commandId: 'cmd-2',
+        ownerId: 'alice',
+        sidekick: 'alice:1',
+        behaviour: { kind: 'go_to', to: '@place:Camp' },
+      },
+    });
+
+    await vi.waitFor(() => {
+      const events = posted.filter(
+        (m): m is Extract<SimToMain, { type: 'sidekickEvent' }> =>
+          (m as { type?: string } | null)?.type === 'sidekickEvent',
+      );
+      const waitDone = events.find((e) => e.taskId === 't-wait');
+      const campDone = events.find((e) => e.taskId === 't-camp');
+      expect(waitDone?.event).toBe('done');
+      expect(campDone?.event).toBe('done');
+      expect(posted.some((m) => (m as { type?: string } | null)?.type === 'sidekickState')).toBe(
+        true,
+      );
+    });
+
+    deliver({ v: 1, type: 'sidekickRecall', ownerId: 'alice', sidekick: 'alice:1' });
+
+    // Forgetting Camp removes it from specA place memory cleanly
+    deliver({ __arcwardSidekickPlace: true, op: 'forget', name: 'Camp' });
+    deliver({ __arcwardSidekickPlace: true, op: 'list', id: 2 });
+    const listAfterForget = posted.find(
+      (m) =>
+        (m as { __arcwardSidekickPlaces?: boolean; id?: number } | null)
+          ?.__arcwardSidekickPlaces === true && (m as { id?: number }).id === 2,
+    ) as { places: Array<{ name: string }> } | undefined;
+    expect(listAfterForget?.places).toEqual([]);
+    // Re-name Camp on specA to verify ring-local isolation against specB
+    deliver({ __arcwardSidekickPlace: true, op: 'name', name: 'Camp', pos: campPos });
+
+    // Switching ring keeps Camp isolated to specA (not visible on specB!)
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: specB,
+      spawn: { ts0: 0, s: 10, u: 0, h: 0 },
+      look: [0, 0],
+    });
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 201,
+      refs: ['@place:Camp', '@player'],
+    });
+    const replyB = posted.find(
+      (m): m is Extract<SimToMain, { type: 'refsResolved' }> =>
+        (m as { type?: string; id?: number } | null)?.type === 'refsResolved' &&
+        (m as { id?: number }).id === 201,
+    );
+    expect(replyB?.refs.map((r) => r.ref)).toEqual(['@player']);
+
+    // Revoking with ownerId: null drops active session & resolver cleanly
+    deliver({ __arcwardSidekickSession: true, ownerId: null });
+    const countBeforeRevoked = posted.length;
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'alice',
+      sidekick: 'alice:1',
+      id: 301,
+      refs: ['@player'],
+    });
+    deliver({ v: 1, type: 'sidekickSpawn', ownerId: 'alice', sidekick: 'alice:1' });
+    const afterRevoked = posted.slice(countBeforeRevoked).filter((m) => {
+      const t = (m as { type?: string } | null)?.type;
+      return t === 'refsResolved' || t === 'sidekickState' || t === 'sidekickEvent';
+    });
+    expect(afterRevoked).toEqual([]);
+
+    // Re-binding to a different owner (bob) creates a fresh resolver with zero inherited places!
+    deliver({
+      v: 1,
+      type: 'setRing',
+      spec: specA,
+      spawn: { ts0: 0, s: 120, u: 0, h: 0 },
+      look: [0, 0],
+    });
+    deliver({ __arcwardSidekickSession: true, ownerId: 'bob', sidekick: 'bob:1' });
+    deliver({
+      v: 1,
+      type: 'resolveRefs',
+      ownerId: 'bob',
+      sidekick: 'bob:1',
+      id: 401,
+      refs: ['@place:Camp', '@player'],
+    });
+    const replyBob = posted.find(
+      (m): m is Extract<SimToMain, { type: 'refsResolved' }> =>
+        (m as { type?: string; id?: number } | null)?.type === 'refsResolved' &&
+        (m as { id?: number }).id === 401,
+    );
+    expect(replyBob?.refs.map((r) => r.ref)).toEqual(['@player']);
+  });
+});
