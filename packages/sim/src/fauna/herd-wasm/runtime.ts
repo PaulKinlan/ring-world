@@ -138,6 +138,8 @@ export interface FaunaHerdWasmKernel {
     beckonTs0: number,
     beckonS: number,
     beckonU: number,
+    alsoAdvanceDtS?: number,
+    halfWidthM?: number,
   ): boolean;
 }
 
@@ -155,6 +157,7 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
       advanceHerds: (hCount: number, spCount: number) => void;
       mapEcoCells: (hCount: number) => number;
       steerHerds: (hCount: number, spCount: number, hasEco: number) => void;
+      steerAndAdvance: (hCount: number, spCount: number, hasEco: number) => void;
     };
 
     const mem = exports.mem.buffer;
@@ -389,10 +392,13 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
         beckonTs0,
         beckonS,
         beckonU,
+        alsoAdvanceDtS,
+        halfWidthM,
       ) {
         const hCount = herds.count;
         const spLen = catalog.species.length;
         if (hCount <= 0) return true;
+        const doAdvance = alsoAdvanceDtS !== undefined;
         if (
           hCount > MAX_HERDS ||
           spLen <= 0 ||
@@ -404,6 +410,7 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
           !Number.isFinite(tilesAround0) ||
           tilesAround0 <= 0 ||
           !Number.isFinite(dtS) ||
+          (doAdvance && !Number.isFinite(alsoAdvanceDtS)) ||
           !Number.isFinite(seasonPhase) ||
           !Number.isFinite(migBiasRad) ||
           !Number.isFinite(lastBiomeTempC) ||
@@ -415,6 +422,14 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
 
         const hasBeckonArr = herds.beckonTimerS !== undefined;
         const std = syncHerdsIn(herds, hCount, hasBeckonArr);
+        if (doAdvance) {
+          for (let h = 0; h < hCount; h++) {
+            const ts0 = herdAnchorTs0[h] as number;
+            if (!(ts0 >= 0 && ts0 < tilesAround0)) {
+              herdAnchorTs0[h] = Number.isFinite(ts0) ? floorMod(ts0, tilesAround0) : 0;
+            }
+          }
+        }
 
         const ecoCols = ecology ? ecology.layout.cols : 0;
         const ecoRows = ecology ? ecology.layout.rows : 0;
@@ -477,15 +492,19 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
           if (uCount < 0 || uCount > MAX_UNIQUE_CELLS) return false;
           const current = ecology.current;
           const damageQ16 = ecology.damageQ16;
+          const ecoCells = ecoCols * ecoRows;
+          if (current.length < ecoCells * ecoSpCount || damageQ16.length < ecoCells) {
+            return false;
+          }
           for (let u = 0; u < uCount; u++) {
             const cell = uniqueCellId[u] as number;
             const base = cell * ecoSpCount;
-            let totalBio = 0;
+            let totalBioQ16 = 0;
             for (let s = 0; s < ecoSpCount; s++) {
-              totalBio += (current[base + s] ?? 0) / ECOLOGY_Q_MAX;
+              totalBioQ16 += current[base + s] as number;
             }
-            ecoCellTotalBio[u] = totalBio;
-            ecoCellDmgQ16[u] = damageQ16[cell] ?? 0;
+            ecoCellTotalBio[u] = totalBioQ16 / ECOLOGY_Q_MAX;
+            ecoCellDmgQ16[u] = damageQ16[cell] as number;
           }
           for (let h = 0; h < hCount; h++) {
             const spId = herdSpeciesId[h] as number;
@@ -493,21 +512,31 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
             const ecoSlot = spEcoSlot[spId] as number;
             if (ecoSlot < 0 || ecoSlot >= ecoSpCount) continue;
             const hBase = h << 2;
-            const u0 = herdNbrUIdx[hBase] as number;
-            const u1 = herdNbrUIdx[hBase + 1] as number;
-            const u2 = herdNbrUIdx[hBase + 2] as number;
-            const u3 = herdNbrUIdx[hBase + 3] as number;
-            herdGuildQ16[hBase] = current[(uniqueCellId[u0] as number) * ecoSpCount + ecoSlot] ?? 0;
-            herdGuildQ16[hBase + 1] =
-              current[(uniqueCellId[u1] as number) * ecoSpCount + ecoSlot] ?? 0;
-            herdGuildQ16[hBase + 2] =
-              current[(uniqueCellId[u2] as number) * ecoSpCount + ecoSlot] ?? 0;
-            herdGuildQ16[hBase + 3] =
-              current[(uniqueCellId[u3] as number) * ecoSpCount + ecoSlot] ?? 0;
+            herdGuildQ16[hBase] = current[
+              (uniqueCellId[herdNbrUIdx[hBase] as number] as number) * ecoSpCount + ecoSlot
+            ] as number;
+            herdGuildQ16[hBase + 1] = current[
+              (uniqueCellId[herdNbrUIdx[hBase + 1] as number] as number) * ecoSpCount + ecoSlot
+            ] as number;
+            herdGuildQ16[hBase + 2] = current[
+              (uniqueCellId[herdNbrUIdx[hBase + 2] as number] as number) * ecoSpCount + ecoSlot
+            ] as number;
+            herdGuildQ16[hBase + 3] = current[
+              (uniqueCellId[herdNbrUIdx[hBase + 3] as number] as number) * ecoSpCount + ecoSlot
+            ] as number;
           }
         }
 
-        exports.steerHerds(hCount, spLen, hasEco ? 1 : 0);
+        if (doAdvance) {
+          params[21] = alsoAdvanceDtS;
+          params[22] =
+            halfWidthM !== undefined && Number.isFinite(halfWidthM)
+              ? Math.max(0, halfWidthM - 8)
+              : 1e6;
+          exports.steerAndAdvance(hCount, spLen, hasEco ? 1 : 0);
+        } else {
+          exports.steerHerds(hCount, spLen, hasEco ? 1 : 0);
+        }
 
         if (std) {
           ensureSliceViews(hCount);
@@ -515,6 +544,9 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
           herds.anchorS.set(slS);
           herds.anchorU.set(slU);
           herds.headingRad.set(slHeading);
+          if (doAdvance) {
+            herds.fleeTimerS.set(slFlee);
+          }
           if (herds.beckonTimerS) {
             herds.beckonTimerS.set(slBeckon);
           }
@@ -524,6 +556,9 @@ function initHerdWasmKernel(): FaunaHerdWasmKernel | null {
             herds.anchorS[h] = herdAnchorS[h] as number;
             herds.anchorU[h] = herdAnchorU[h] as number;
             herds.headingRad[h] = herdHeading[h] as number;
+            if (doAdvance) {
+              herds.fleeTimerS[h] = herdFleeTimer[h] as number;
+            }
             if (herds.beckonTimerS) {
               herds.beckonTimerS[h] = herdBeckonTimer[h] as number;
             }
