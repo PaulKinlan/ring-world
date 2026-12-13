@@ -1,8 +1,8 @@
 # 75. Survival mode: what it feels like, and how it fits the ring
 
-Status: **draft for Paul's review, 2026-12-13.** Choices SM1 to SM5 are decided
+Status: **accepted by Paul, 2026-12-13** (card, 23:35 UTC). Choices SM1 to SM5 are decided
 (`docs/decisions/2026-12-13-survival-mode-design.md`, Paul, all five recommended options).
-No code until Paul accepts the design as a whole. Written by Claude Code (Opus 5.5) in the
+Build tasks are issues #5958 to #5967. Written by Claude Code (Opus 5.5) in the
 project thread "Design survival mode and its tone". It turns the outline in 27 into a
 design, and records what is already built behind `?flags=survival` and what has to change.
 
@@ -228,21 +228,20 @@ Playtest goals, at Expedition on the first ring:
 
 ## 13. Work
 
-Ten task files in `docs/tasks/` (waves 47 to 50). Issues are opened once Paul accepts this
-design. Telemetry events (section 12) are part of each sim task.
+Ten task files in `docs/tasks/` (waves 47 to 50), one issue each (#5958 to #5967). Telemetry events (section 12) are part of each sim task.
 
 | Task | Package | Wave | Size | What |
 | --- | --- | --- | --- | --- |
-| `worldgen-survival-profile` | `packages/worldgen` | 47 | M | Per-ring survival profile and per-sector danger rating from condition, class, climate |
-| `worldgen-edible-life` | `packages/worldgen` | 47 | M | Edibility and water safety from the tree of life |
-| `content-survival-items` | `packages/content` | 47 | S | Items and recipes as content files with a schema |
-| `sim-survival-pacing` | `packages/sim` | 48 | S | Play-time pacing, empty-need health fall, profile input, cue thresholds |
-| `sim-survival-camps` | `packages/sim` | 48 | M | Camps as wake points and stores; safe stop; time to dawn |
-| `ui-survival-cues` | `packages/ui` | 48 | M | Cue layer, black-out screen and the "Check yourself" view |
-| `render-survival-cues` | `packages/render` | 48 | S | Frost and vignette, within budget, reduced-motion aware |
-| `sim-survival-death` | `packages/sim` | 49 | M | Black out, wake at camp, one dropped pack with marker |
-| `sim-survival-ladder` | `packages/sim` | 49 | M | The six-step ladder, native food, crafting from content, station repair |
-| `web-survival-start` | `apps/web` | 50 | M | New survival save, per-player switch in `/w/`, hints, wiring, playtest log |
+| `worldgen-survival-profile` (#5958) | `packages/worldgen` | 47 | M | Per-ring survival profile and per-sector danger rating from condition, class, climate |
+| `worldgen-edible-life` (#5959) | `packages/worldgen` | 47 | M | Edibility and water safety from the tree of life |
+| `content-survival-items` (#5960) | `packages/content` | 47 | S | Items and recipes as content files with a schema |
+| `sim-survival-pacing` (#5961) | `packages/sim` | 48 | S | Play-time pacing, empty-need health fall, profile input, cue thresholds |
+| `sim-survival-camps` (#5962) | `packages/sim` | 48 | M | Camps as wake points and stores; safe stop; time to dawn |
+| `ui-survival-cues` (#5963) | `packages/ui` | 48 | M | Cue layer, black-out screen and the "Check yourself" view |
+| `render-survival-cues` (#5964) | `packages/render` | 48 | S | Frost and vignette, within budget, reduced-motion aware |
+| `sim-survival-death` (#5965) | `packages/sim` | 49 | M | Black out, wake at camp, one dropped pack with marker |
+| `sim-survival-ladder` (#5966) | `packages/sim` | 49 | M | The six-step ladder, native food, crafting from content, station repair |
+| `web-survival-start` (#5967) | `apps/web` | 50 | M | New survival save, per-player switch in `/w/`, hints, wiring, playtest log |
 
 Creatures as danger (SM5 b or c) and presets (SM1 c) are later, separate work.
 

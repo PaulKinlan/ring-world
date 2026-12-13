@@ -33,3 +33,6 @@ worlds; building always costs materials) follow design 27's recommendations.
   ring's tree of life, items and recipes as content files.
 - Each ring gets a generated survival profile and per-sector danger rating.
 - Presets and creature danger are later, separate work, each needing its own decision.
+
+Paul accepted design 75 as a whole on a card at 23:35 UTC the same day; the ten build tasks are
+issues #5958 to #5967.
