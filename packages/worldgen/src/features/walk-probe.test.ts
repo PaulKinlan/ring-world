@@ -2,11 +2,7 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { createCarveSet, gatherRegion } from '../water/carve/valley.ts';
-import {
-  probeAdjacentWaterM,
-  probeStandableAbs,
-  snapToStandableNear,
-} from './probe.ts';
+import { probeAdjacentWaterM, probeStandableAbs, snapToStandableNear } from './probe.ts';
 import {
   probeAdjacentWaterInSet,
   probeStandableInSet,
