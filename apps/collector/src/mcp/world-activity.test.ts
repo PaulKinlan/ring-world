@@ -660,7 +660,7 @@ describe('Remote MCP v5 — list_world_activity tool, activity resource & join-l
 
     // Curated render flags cover newest 26/26 generators cleanly.
     expect(recommendRenderFlagsForSpec('bioluminescent-fjords-v1', 'rim', 0)).toContain(
-      'kelp-forest',
+      'sea-phosphor',
     );
     expect(recommendRenderFlagsForSpec('redwood-calderas-v1', 'rim', 0)).toContain('canopy-mist');
 

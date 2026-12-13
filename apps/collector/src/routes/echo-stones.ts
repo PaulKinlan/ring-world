@@ -18,13 +18,13 @@ import {
   ECHO_STONE_MAX_BODY_BYTES,
   ECHO_STONE_PROTECTED_ZONE_M,
   type ProtectedZoneAnchor,
-  parseAuthorId,
   parseEchoAudioKey,
   parseEchoObjectId,
   parseRegionCoord,
   parseRingKey,
 } from '../echo-stones/validate.ts';
 import type { Env } from '../env.ts';
+import { attributed, viewer, type WorldActor, withWorldActor } from '../identity/world.ts';
 import {
   json,
   methodNotAllowed,
@@ -35,7 +35,6 @@ import {
 } from '../lib/body.ts';
 import { checkDualRateLimit, clientIpRateKey, hourlyQuota } from '../lib/rate-limit.ts';
 import { WORLD_ENDPOINT_PREFIX } from './world.ts';
-import type { WorldAuthorKind } from './world-validate.ts';
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
@@ -132,19 +131,8 @@ export function isEchoStonesPath(pathname: string): boolean {
   return segs.length >= 2 && segs[0] !== '' && segs[1] === 'echo-stones';
 }
 
-function resolveAudioUploader(
-  request: Request,
-  ipKey: string,
-): { id: string; kind: WorldAuthorKind } {
-  const headerAuthor = parseAuthorId(request.headers.get('X-Arcward-Author-Id'));
-  const rawKind = (request.headers.get('X-Arcward-Author-Kind') ?? '').trim().toLowerCase();
-  const kind: WorldAuthorKind =
-    rawKind === 'agent' || headerAuthor?.toLowerCase().startsWith('agent:') ? 'agent' : 'human';
-  if (headerAuthor) return { id: `author:${headerAuthor}`, kind };
-  return { id: `anon:${ipKey}`, kind };
-}
-
 async function handleAudioPut(
+  actor: WorldActor,
   request: Request,
   env: Env,
   opts: EchoStonesHandlerOptions,
@@ -183,7 +171,7 @@ async function handleAudioPut(
   const ipLimiter = opts.audioIpLimiter ?? defaultAudioIpLimiter;
   const nowMs = Math.floor((opts.now ?? Date.now)());
   const ipKey = clientIpRateKey(request);
-  const uploader = resolveAudioUploader(request, ipKey);
+  const uploader = { id: `author:${actor.authorId}`, kind: actor.authorKind };
   const rl = await checkDualRateLimit({
     identityMemory: hourlyQuota(idLimiter, uploader.id, uploader.kind, nowMs),
     ipMemory: hourlyQuota(ipLimiter, ipKey, uploader.kind, nowMs),
@@ -250,6 +238,7 @@ async function handleAudioGet(request: Request, rawAudioKey: string, env: Env): 
 }
 
 async function handleStonePost(
+  actor: WorldActor,
   request: Request,
   ringKey: string,
   env: Env,
@@ -290,7 +279,7 @@ async function handleStonePost(
 
   let result: Awaited<ReturnType<typeof placeEchoStone>>;
   try {
-    result = await placeEchoStone(worldDb(env), ringKey, raw, {
+    result = await placeEchoStone(worldDb(env), ringKey, attributed(raw, actor), {
       circumferenceM,
       protectedZones,
       limiter,
@@ -326,6 +315,7 @@ async function handleStonePost(
 }
 
 async function handleRegionGet(
+  request: Request,
   url: URL,
   ringKey: string,
   rs: number,
@@ -342,17 +332,7 @@ async function handleRegionGet(
   }
   const limit = Math.max(1, Math.min(MAX_LIMIT, rawLimit));
 
-  const rawViewerId = url.searchParams.get('viewerId');
-  let viewerId: string | null = null;
-  if (rawViewerId !== null && rawViewerId.trim() !== '') {
-    viewerId = parseAuthorId(rawViewerId);
-    if (!viewerId) {
-      return noStoreJson(
-        { ok: false, code: 'invalid_input', error: 'invalid viewerId parameter' },
-        400,
-      );
-    }
-  }
+  const viewerId = await viewer(request, env);
 
   const hideAgentsParam = (url.searchParams.get('hideAgents') ?? '').trim().toLowerCase();
   const hideAgents = hideAgentsParam === '1' || hideAgentsParam === 'true';
@@ -375,6 +355,7 @@ async function handleRegionGet(
 }
 
 async function handleReportPost(
+  actor: WorldActor,
   request: Request,
   ringKey: string,
   rawObjectId: string,
@@ -413,6 +394,8 @@ async function handleReportPost(
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
   }
 
+  if (raw && typeof raw === 'object' && !Array.isArray(raw))
+    raw = { ...raw, reporterId: actor.authorId };
   const result = await reportEchoStone(worldDb(env), ringKey, objectId, raw, {
     limiter: opts.reportLimiter ?? defaultReportLimiter,
     ipLimiter: opts.reportIpLimiter ?? defaultReportIpLimiter,
@@ -471,13 +454,15 @@ export async function handleEchoStones(
   // `POST /_/w/:ringKey/echo-stones`
   if (segs.length === 2) {
     if (request.method !== 'POST') return methodNotAllowed('POST');
-    return handleStonePost(request, ringKey, env, opts);
+    return withWorldActor(request, env, (actor) =>
+      handleStonePost(actor, request, ringKey, env, opts),
+    );
   }
 
   // `PUT /_/w/:ringKey/echo-stones/audio`
   if (segs.length === 3 && segs[2] === 'audio') {
     if (request.method !== 'PUT') return methodNotAllowed('PUT');
-    return handleAudioPut(request, env, opts);
+    return withWorldActor(request, env, (actor) => handleAudioPut(actor, request, env, opts));
   }
 
   // `GET /_/w/:ringKey/echo-stones/audio/:audioKey`
@@ -503,7 +488,9 @@ export async function handleEchoStones(
     } catch {
       return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid objectId' }, 400);
     }
-    return handleReportPost(request, ringKey, decodedId, env, opts);
+    return withWorldActor(request, env, (actor) =>
+      handleReportPost(actor, request, ringKey, decodedId, env, opts),
+    );
   }
 
   // `GET /_/w/:ringKey/echo-stones/:rs/:ru`
@@ -519,7 +506,7 @@ export async function handleEchoStones(
         400,
       );
     }
-    const res = await handleRegionGet(url, ringKey, rs, ru, env);
+    const res = await handleRegionGet(request, url, ringKey, rs, ru, env);
     if (request.method === 'HEAD') {
       return new Response(null, { status: res.status, headers: res.headers });
     }
