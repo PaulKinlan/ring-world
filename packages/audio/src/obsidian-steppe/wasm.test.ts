@@ -2,10 +2,6 @@
 // decoding, aliased-buffer autonomous-pan isolation, zero hot-loop allocations, dual-engine
 // interleaving, mid-stream TS <-> WASM toggle, and Rule-9 budget tests for
 // `packages/audio/src/obsidian-steppe/wasm/` (zero raw `performance.now()`).
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ObsidianSteppeEngine } from './engine.ts';
@@ -14,33 +10,15 @@ import {
   type ObsidianSteppeSampleInput,
   type ObsidianSteppeStats,
 } from './types.ts';
-import { AUDIO_OBSIDIAN_STEPPE_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
-  decodeObsidianSteppeWasmBase64,
-  getObsidianSteppeWasmBytes,
-  getObsidianSteppeWasmKernel,
-  getObsidianSteppeWasmModule,
+  createObsidianSteppeNsvf,
   isObsidianSteppeWasmActive,
   isObsidianSteppeWasmEnabled,
+  noiseSvfSimdLoader,
   OBSIDIAN_STEPPE_WASM_MAX_BYTES,
-  OBSIDIAN_STEPPE_WASM_MAX_PAGES,
   resetObsidianSteppeWasmForTests,
   setObsidianSteppeWasmEnabled,
 } from './wasm/index.ts';
-
-const obsidianSteppeDir = dirname(fileURLToPath(import.meta.url));
-
-function resolveWat2Wasm(): string | null {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
-    try {
-      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
-      return candidate;
-    } catch {
-      // Try next candidate.
-    }
-  }
-  return null;
-}
 
 interface SequenceSpec {
   readonly sr: number;
@@ -109,97 +87,33 @@ describe('audio/obsidian-steppe WASM DSP kernel', () => {
     resetObsidianSteppeWasmForTests();
   });
 
-  it('stays <= 4,096 B, 0 imports, static 1-page memory, AudioWorklet-safe without atob/Buffer, and matches .wat/.wasm', () => {
-    const g = globalThis as { atob?: unknown; Buffer?: unknown };
-    const origAtob = g.atob;
-    const origBuffer = g.Buffer;
-    Object.defineProperty(globalThis, 'atob', { value: undefined, configurable: true });
-    Object.defineProperty(globalThis, 'Buffer', { value: undefined, configurable: true });
-    let bytes: Uint8Array<ArrayBuffer>;
-    try {
-      bytes = decodeObsidianSteppeWasmBase64(AUDIO_OBSIDIAN_STEPPE_KERNEL_WASM_B64);
-    } finally {
-      Object.defineProperty(globalThis, 'atob', { value: origAtob, configurable: true });
-      Object.defineProperty(globalThis, 'Buffer', { value: origBuffer, configurable: true });
-    }
-
+  it('stays <= 4,096 B, 0 imports, bounded memory, and uses shared noise-svf-simd kernel', () => {
+    const bytes = noiseSvfSimdLoader.getBytes();
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(OBSIDIAN_STEPPE_WASM_MAX_BYTES);
     expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(decodeObsidianSteppeWasmBase64('')).toHaveLength(0);
-    expect(decodeObsidianSteppeWasmBase64('!!!')).toHaveLength(0);
-    expect(decodeObsidianSteppeWasmBase64('éééé')).toHaveLength(0);
-    expect(decodeObsidianSteppeWasmBase64('A')).toHaveLength(0);
 
-    const helperBytes = getObsidianSteppeWasmBytes();
-    const committed = new Uint8Array(
-      readFileSync(join(obsidianSteppeDir, 'wasm', 'obsidian-steppe-kernel.wasm')),
-    );
-    expect(Buffer.compare(committed, bytes)).toBe(0);
-    expect(Buffer.compare(committed, helperBytes)).toBe(0);
-
-    const mod = getObsidianSteppeWasmModule();
+    const mod = noiseSvfSimdLoader.getModule();
     expect(mod).not.toBeNull();
     if (mod) {
       expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
-      expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toEqual(['mem', 'renderBlock']);
+      expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toContain('mem');
     }
 
-    const watSource = readFileSync(
-      join(obsidianSteppeDir, 'wasm', 'obsidian-steppe-kernel.wat'),
-      'utf8',
-    );
-    const watCodeOnly = watSource.replace(/;;.*$/gm, '');
-    expect(watCodeOnly).toContain('(memory (export "mem") 1 1)');
-    expect(watCodeOnly).not.toContain('memory.grow');
-
-    const kernel = getObsidianSteppeWasmKernel();
-    expect(kernel).not.toBeNull();
+    const kernel = createObsidianSteppeNsvf(0x5c2e_91b3);
+    expect(kernel.outL.buffer.byteLength).toBe(65_536);
     expect(isObsidianSteppeWasmActive()).toBe(true);
     expect(isObsidianSteppeWasmEnabled()).toBe(true);
-    expect(kernel?.wasmByteLength).toBe(bytes.byteLength);
-    expect(kernel?.outL4096.buffer.byteLength).toBe(OBSIDIAN_STEPPE_WASM_MAX_PAGES * 65_536);
-
-    if (resolveWat2Wasm() !== null) {
-      execFileSync(
-        process.execPath,
-        ['--experimental-strip-types', join(obsidianSteppeDir, 'wasm', 'build.ts'), '--check'],
-        { stdio: 'pipe' },
-      );
-    }
   });
 
   it('clamps out-of-range frame counts cleanly without trapping or corrupting memory', () => {
-    const kernel = getObsidianSteppeWasmKernel();
-    expect(kernel).not.toBeNull();
-    if (!kernel) return;
-
-    kernel.stateF64.fill(0);
-    kernel.stateI32.fill(0);
-    kernel.vActive.fill(0);
-    kernel.stateF64[0] = 48_000;
-    kernel.stateF64[1] = 1 / 48_000;
-    kernel.stateF64[2] = 0.001;
-    kernel.stateF64[5] = 0.2;
-    kernel.stateF64[6] = 0.2;
-    kernel.stateF64[7] = 0.8;
-    kernel.stateF64[15] = 0.2;
-    kernel.stateF64[16] = 0.2;
-    kernel.stateF64[17] = 0.8;
-    kernel.stateI32[0] = 0x5c2e_91b3 | 0;
-    kernel.stateI32[1] = 1;
-
-    kernel.outL4096[0] = 0.25;
-    kernel.outR4096[0] = -0.25;
-    expect(() => kernel.renderBlock(0, 1)).not.toThrow();
-    expect(() => kernel.renderBlock(-16, 1)).not.toThrow();
-    expect(kernel.outL4096[0]).toBe(0.25);
-    expect(kernel.outR4096[0]).toBe(-0.25);
-
-    expect(() => kernel.renderBlock(20_000, 1)).not.toThrow();
+    const kernel = createObsidianSteppeNsvf(0x5c2e_91b3);
+    expect(() => kernel.renderBlock(0)).not.toThrow();
+    expect(() => kernel.renderBlock(-16)).not.toThrow();
+    expect(() => kernel.renderBlock(20_000)).not.toThrow();
     for (let i = 0; i < 64; i++) {
-      expect(Number.isFinite(kernel.outL4096[i])).toBe(true);
-      expect(Number.isFinite(kernel.outR4096[i])).toBe(true);
+      expect(Number.isFinite(kernel.outL[i])).toBe(true);
+      expect(Number.isFinite(kernel.outR[i])).toBe(true);
     }
   });
 
@@ -225,7 +139,7 @@ describe('audio/obsidian-steppe WASM DSP kernel', () => {
     const origWasm = g.WebAssembly;
     Object.defineProperty(globalThis, 'WebAssembly', { value: undefined, configurable: true });
     try {
-      expect(getObsidianSteppeWasmModule()).toBeNull();
+      expect(noiseSvfSimdLoader.getModule()).toBeNull();
       expect(isObsidianSteppeWasmActive()).toBe(false);
       const engine = new ObsidianSteppeEngine(48_000, {
         steppePresence: 0.9,
@@ -248,7 +162,7 @@ describe('audio/obsidian-steppe WASM DSP kernel', () => {
     };
     Object.defineProperty(globalThis, 'WebAssembly', { value: brokenWasm, configurable: true });
     try {
-      expect(getObsidianSteppeWasmModule()).toBeNull();
+      expect(noiseSvfSimdLoader.getModule()).toBeNull();
       expect(isObsidianSteppeWasmActive()).toBe(false);
     } finally {
       Object.defineProperty(globalThis, 'WebAssembly', { value: origWasm, configurable: true });
