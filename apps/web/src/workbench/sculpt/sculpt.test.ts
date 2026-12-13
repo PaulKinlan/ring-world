@@ -83,6 +83,74 @@ describe('/wb/sculpt/ core modules (off-GPU)', () => {
     expect(stats.rawGlbBytes).toBe(glb.byteLength);
   });
 
+  it('rejects GLB files with truncated bufferViews, out-of-span accessors, or OOB indices', () => {
+    const { mesh, masks } = generateProceduralRecipe('lathe-artifact', 0.35);
+    const glb = encodeSculptGlb(mesh, masks, [{ firstIndex: 0, indexCount: mesh.indices.length }]);
+
+    const mutateJson = (mutator: (doc: Record<string, unknown>) => void): Uint8Array => {
+      const src = new Uint8Array(glb);
+      const dv = new DataView(src.buffer, src.byteOffset, src.byteLength);
+      const jsonLen = dv.getUint32(12, true);
+      const doc = JSON.parse(new TextDecoder().decode(src.subarray(20, 20 + jsonLen))) as Record<
+        string,
+        unknown
+      >;
+      mutator(doc);
+      const rawJson = new TextEncoder().encode(JSON.stringify(doc));
+      const padJsonLen = (rawJson.byteLength + 3) & ~3;
+      const binStart = 20 + jsonLen;
+      const binLen = dv.getUint32(binStart, true);
+      const binChunk = src.subarray(binStart + 8, binStart + 8 + binLen);
+      const out = new Uint8Array(20 + padJsonLen + 8 + binLen);
+      const odv = new DataView(out.buffer);
+      odv.setUint32(0, 0x46546c67, true);
+      odv.setUint32(4, 2, true);
+      odv.setUint32(8, out.byteLength, true);
+      odv.setUint32(12, padJsonLen, true);
+      odv.setUint32(16, 0x4e4f534a, true);
+      out.fill(0x20, 20, 20 + padJsonLen);
+      out.set(rawJson, 20);
+      odv.setUint32(20 + padJsonLen, binLen, true);
+      odv.setUint32(20 + padJsonLen + 4, 0x004e4942, true);
+      out.set(binChunk, 20 + padJsonLen + 8);
+      return out;
+    };
+
+    const badBv = mutateJson((doc) => {
+      const bvs = doc.bufferViews as { byteLength: number }[];
+      if (bvs[0]) bvs[0].byteLength = 4;
+    });
+    expect(() => decodeSculptGlb(badBv)).toThrow(/exceeds bufferView bounds/);
+
+    const badAccOffset = mutateJson((doc) => {
+      const accs = doc.accessors as { byteOffset?: number }[];
+      if (accs[1]) accs[1].byteOffset = 10_000_000;
+    });
+    expect(() => decodeSculptGlb(badAccOffset)).toThrow(/exceeds bufferView bounds/);
+
+    const badNormalCount = mutateJson((doc) => {
+      const accs = doc.accessors as { count: number }[];
+      if (accs[1]) accs[1].count = 1;
+    });
+    expect(() => decodeSculptGlb(badNormalCount)).toThrow(/invalid accessor/);
+
+    const oobIndex = new Uint8Array(glb);
+    const oobDv = new DataView(oobIndex.buffer, oobIndex.byteOffset, oobIndex.byteLength);
+    const jsonLen = oobDv.getUint32(12, true);
+    const binDoc = JSON.parse(new TextDecoder().decode(oobIndex.subarray(20, 20 + jsonLen))) as {
+      accessors: { bufferView: number; byteOffset?: number; componentType: number }[];
+      bufferViews: { byteOffset?: number }[];
+    };
+    const idxAcc = binDoc.accessors[4];
+    const idxBv = idxAcc ? binDoc.bufferViews[idxAcc.bufferView] : undefined;
+    if (idxAcc && idxBv) {
+      const firstIdxOff = 20 + jsonLen + 8 + (idxBv.byteOffset ?? 0) + (idxAcc.byteOffset ?? 0);
+      if (idxAcc.componentType === 5125) oobDv.setUint32(firstIdxOff, 999_999, true);
+      else oobDv.setUint16(firstIdxOff, 65_000, true);
+    }
+    expect(() => decodeSculptGlb(oobIndex)).toThrow(/out of vertex bounds/);
+  });
+
   it('splits normals at crisp crease angle 10° and blends smoothly at 95°', () => {
     const mesh: SourceMesh = {
       positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]),

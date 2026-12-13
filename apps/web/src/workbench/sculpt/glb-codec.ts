@@ -15,6 +15,8 @@ const CHUNK_BIN = 0x004e4942;
 const MODE_TRIANGLES = 4;
 const SNORM16_MAX = 32767;
 const MAX_GLB_BYTES = 64 * 1024 * 1024;
+const COMP_UBYTE = 5121;
+const COMP_USHORT = 5123;
 const COMP_UINT = 5125;
 
 const utf8Decoder = new TextDecoder();
@@ -156,7 +158,9 @@ export function decodeSculptGlb(input: ArrayBuffer | Uint8Array): DecodedModel {
   const doc = JSON.parse(utf8Decoder.decode(new Uint8Array(bytes, 20, jsonLen))) as GlbJson;
   if (doc.asset?.version !== '2.0') throw new Error('sculpt glb: expected glTF asset version 2.0');
   if (Array.isArray(doc.extensionsRequired) && doc.extensionsRequired.length > 0) {
-    throw new Error(`sculpt glb: unsupported required extensions`);
+    throw new Error(
+      `sculpt glb: unsupported required extensions (${doc.extensionsRequired.map(String).join(', ')})`,
+    );
   }
   const mesh0 = doc.meshes?.[0];
   const prim0 = mesh0?.primitives?.[0];
@@ -175,30 +179,61 @@ export function decodeSculptGlb(input: ArrayBuffer | Uint8Array): DecodedModel {
     throw new Error('sculpt glb: model must use Arcward MODEL_VERTEX_LAYOUT');
   }
 
-  const resolve = (accId: number) => {
+  const resolve = (accId: number, elemBytes: number, minCount = 0) => {
     const acc = accessors[accId];
-    if (!acc || acc.bufferView === undefined || acc.count === undefined) {
+    if (
+      !acc ||
+      acc.bufferView === undefined ||
+      acc.count === undefined ||
+      !Number.isInteger(acc.count) ||
+      acc.count < minCount
+    ) {
       throw new Error(`sculpt glb: invalid accessor ${accId}`);
     }
     const bv = bufferViews[acc.bufferView];
     if (!bv) throw new Error(`sculpt glb: missing bufferView ${acc.bufferView}`);
     const bvOffset = bv.byteOffset ?? 0;
+    const bvByteLength = bv.byteLength ?? 0;
     const accOffset = acc.byteOffset ?? 0;
+    const stride = bv.byteStride ?? 0;
+    const effectiveStride = stride === 0 ? elemBytes : stride;
+    if (
+      !Number.isInteger(bvOffset) ||
+      bvOffset < 0 ||
+      !Number.isInteger(bvByteLength) ||
+      bvByteLength < 0 ||
+      !Number.isInteger(accOffset) ||
+      accOffset < 0 ||
+      !Number.isInteger(stride) ||
+      stride < 0 ||
+      effectiveStride < elemBytes
+    ) {
+      throw new Error(`sculpt glb: invalid bufferView/accessor layout for accessor ${accId}`);
+    }
+    if (
+      bvOffset + bvByteLength > binLen ||
+      binOffset + bvOffset + bvByteLength > bytes.byteLength
+    ) {
+      throw new Error(`sculpt glb: bufferView ${acc.bufferView} exceeds BIN chunk bounds`);
+    }
+    const requiredBytes = acc.count === 0 ? 0 : (acc.count - 1) * effectiveStride + elemBytes;
+    if (accOffset + requiredBytes > bvByteLength) {
+      throw new Error(`sculpt glb: accessor ${accId} span exceeds bufferView bounds`);
+    }
     return {
       acc,
       absOffset: binOffset + bvOffset + accOffset,
       bvAbsOffset: binOffset + bvOffset,
-      bvByteLength: bv.byteLength ?? 0,
-      byteStride: bv.byteStride ?? 0,
+      bvByteLength,
+      byteStride: stride,
     };
   };
 
-  const posSpan = resolve(posId);
-  const nrmSpan = resolve(nrmId);
-  const uvSpan = resolve(uvId);
-  const maskSpan = resolve(maskId);
+  const posSpan = resolve(posId, 12, 1);
   const vertexCount = posSpan.acc.count ?? 0;
-  if (vertexCount === 0) throw new Error('sculpt glb: mesh has zero vertices');
+  const nrmSpan = resolve(nrmId, 4, vertexCount);
+  const uvSpan = resolve(uvId, 4, vertexCount);
+  const maskSpan = resolve(maskId, MODEL_MASK_BYTES, vertexCount);
 
   const positions = new Float32Array(vertexCount * 3);
   const normalsOct = new Int16Array(vertexCount * 2);
@@ -232,9 +267,25 @@ export function decodeSculptGlb(input: ArrayBuffer | Uint8Array): DecodedModel {
   }
 
   if (prim0.indices === undefined) throw new Error('sculpt glb: primitive missing indices');
-  const idxSpan = resolve(prim0.indices);
-  const isU32 = idxSpan.acc.componentType === COMP_UINT;
-  const elemBytes = isU32 ? 4 : 2;
+  const rawIdxAcc = accessors[prim0.indices];
+  const idxComp = rawIdxAcc?.componentType;
+  if (idxComp !== COMP_UINT && idxComp !== COMP_USHORT && idxComp !== COMP_UBYTE) {
+    throw new Error(`sculpt glb: unsupported index componentType ${String(idxComp)}`);
+  }
+  const isU32 = idxComp === COMP_UINT;
+  const elemBytes = isU32 ? 4 : idxComp === COMP_USHORT ? 2 : 1;
+  const idxSpan = resolve(prim0.indices, elemBytes, 0);
+  const readIndexAt = (at: number): number => {
+    const val = isU32
+      ? dv.getUint32(at, true)
+      : idxComp === COMP_USHORT
+        ? dv.getUint16(at, true)
+        : dv.getUint8(at);
+    if (val >= vertexCount) {
+      throw new Error(`sculpt glb: index ${val} out of vertex bounds (${vertexCount})`);
+    }
+    return val;
+  };
   const rawArcwardLods = mesh0?.extras?.arcward?.lods;
   let indices: Uint16Array | Uint32Array;
   let lods: ModelLodRange[];
@@ -243,13 +294,19 @@ export function decodeSculptGlb(input: ArrayBuffer | Uint8Array): DecodedModel {
     const totalCount = Math.floor(idxSpan.bvByteLength / elemBytes);
     indices = isU32 ? new Uint32Array(totalCount) : new Uint16Array(totalCount);
     for (let i = 0; i < totalCount; i++) {
-      const at = idxSpan.bvAbsOffset + i * elemBytes;
-      indices[i] = isU32 ? dv.getUint32(at, true) : dv.getUint16(at, true);
+      indices[i] = readIndexAt(idxSpan.bvAbsOffset + i * elemBytes);
     }
     lods = rawArcwardLods.map((entry, idx) => {
       const firstIndex = Number(entry?.firstIndex ?? 0);
       const indexCount = Number(entry?.indexCount ?? 0);
-      if (indexCount <= 0 || firstIndex < 0 || firstIndex + indexCount > totalCount) {
+      if (
+        !Number.isInteger(firstIndex) ||
+        !Number.isInteger(indexCount) ||
+        indexCount <= 0 ||
+        indexCount % 3 !== 0 ||
+        firstIndex < 0 ||
+        firstIndex + indexCount > totalCount
+      ) {
         throw new Error(`sculpt glb: invalid LOD range at ${idx}`);
       }
       return { firstIndex, indexCount };
@@ -258,8 +315,7 @@ export function decodeSculptGlb(input: ArrayBuffer | Uint8Array): DecodedModel {
     const count = idxSpan.acc.count ?? 0;
     indices = isU32 ? new Uint32Array(count) : new Uint16Array(count);
     for (let i = 0; i < count; i++) {
-      const at = idxSpan.absOffset + i * elemBytes;
-      indices[i] = isU32 ? dv.getUint32(at, true) : dv.getUint16(at, true);
+      indices[i] = readIndexAt(idxSpan.absOffset + i * elemBytes);
     }
     lods = [{ firstIndex: 0, indexCount: count }];
   }
