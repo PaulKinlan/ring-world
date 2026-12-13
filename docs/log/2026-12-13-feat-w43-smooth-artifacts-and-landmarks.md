@@ -24,9 +24,11 @@
 | Artifacts (`buildArtifactMesh`) | `198` verts, `288` indices (`96` tris), `6,912` B (`6,336` B V + `576` B I) | `1,002` verts, `4,680` indices (`1,560` tris), `41,424` B (`32,064` B V + `9,360` B I) | **16.25x** triangle detail; `Uint16` limit `65,535` safe |
 | Hero Landmarks (`buildAllHeroLandmarkMeshes`) | `2,040` verts, `2,040` indices (`680` tris: `232`/`216`/`232`), `77,536` B total static + 64-inst VRAM | `2,537` verts, `7,824` indices (`2,608` tris: `896`/`768`/`944`), `116,576` B (`81,184` B V + `31,296` B I + `4,096` B inst) | **3.84x** triangle detail for `1.24x` vertices; **`14,496` B** headroom under `131,072` B (`128 KiB`) |
 
-## Off-GPU Verification & Next Browser Step
+## Off-GPU & Apple Metal 3 Verification
 
 - `biome check` on all 5 touched `.ts` files passed (`Checked 5 files in 12ms`, 0 errors / 0 warnings).
 - `pnpm --filter @arcward/render exec vitest run --project node src/artifacts/pass.test.ts src/hero-landmarks/pass.test.ts`: `2/2` files, `15/15` tests passed (`packVisibleArtifactsInto(96 -> 64) = 0.01045 ms/frame`; `[hero-landmarks] CPU pack: ms=0.0673 normalised=0.0644`).
-- Full off-GPU `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` receipt recorded on `PR #5858`.
-- **Pending `[chromium-slot]` (Part-2):** Real Metal 3 Chromium/WebGPU browser tests (`src/artifacts/pass.browser.test.ts`, `src/hero-landmarks/pass.browser.test.ts`) + p50 pass timings after `#5843` (`main-red`) clears and `@coordinator` assigns a GPU slot.
+- **Apple Metal 3 (`@arcward/render:test:browser` `src/artifacts/pass.browser.test.ts` + `src/hero-landmarks/pass.browser.test.ts` — `2/2` files, `8/8` tests passed in `1.41 s`, `0` WebGPU errors):**
+  - `ArtifactsPass` (`3/3` in `62 ms`): `f16=true`, `showcaseRgb=213326`, `frozenDiff=0`, `optionBFiltered=2`, `occRgb=0`; worst-case **64 instances** `best=0.100 ms`, `norm=0.100 ms` (`factor=1.00`, `sw=false`, cap `3 ms`, target `< 0.30 ms`).
+  - `HeroLandmarksPass` (`5/5` in `241 ms`, 1080p high): `gpu.hero-landmarks` (`f16=true`, `sw=false`, `drawn=17`, `calls=6`): **`p50=0.0665 ms`**, **`p95=0.0697 ms`** (`n=16`, strictly `< 0.25 ms` budget).
+- Full `pnpm check --strict` (after syncing `origin/main` `2ad964969`) recorded on `PR #5858`.
