@@ -378,3 +378,15 @@ record it as `proposed` and say so in your pull request.
      reference views, and real-GPU numbers through `pnpm bench --gpu-check`.
    - Placeholder looks are allowed behind a flag only, with a follow-up issue that
      brings them to the bar.
+12. **As few third-party dependencies as possible.** (decision
+    `2026-12-13-minimize-third-party-dependencies`,
+    `docs/design/73-lean-zero-dep-build-and-worktree-architecture.md`): Keep **zero
+    third-party runtime dependencies** across workspace packages and apps, and
+    aggressively minimize third-party dev/build dependencies too. Prefer Node/Web
+    platform built-ins and small, audited, zero-dependency internal helpers over
+    installing a package — third-party deps expand supply-chain attack surface, bloat
+    `node_modules` across worktrees, and are often slower and harder to optimize than
+    focused in-repo code. Before adding any new dependency, justify why built-ins or a
+    small internal helper won't do, use a dedicated small `dependencies` PR respecting
+    Rule 10 (24-day minimum release age), and actively look for safe opportunities to
+    remove slow, redundant, or risky existing third-party deps.
