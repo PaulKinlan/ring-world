@@ -21,13 +21,27 @@ import {
   generateScalarMipChain,
   reconstructNormalZByte,
 } from './bc5.ts';
-import { SURFACE_CATALOG, type SurfaceCatalogEntry } from './catalog.ts';
+import { loadSurfaceCatalog, SURFACE_CATALOG, type SurfaceCatalogEntry } from './catalog.ts';
+import { convertRgbPlateToSurfacePlanes, decodeRgb24ViaFfmpeg } from './from-height.ts';
 import { KTX_SS_ZLIB, parseKtx2, VK_FORMAT_BC5_UNORM_BLOCK, writeKtx2 } from './ktx2.ts';
 import { verifyPng, writeRgbPng } from './png.ts';
 
-/** Decimal size limits from docs/tasks/assets-surface-library.md (12 MB @ 1K, 40 MB @ 2K). */
+/** Decimal size limits: 12/40 MB for 13 terrestrial scans; 16/56 MB once alien pack brings total > 13. */
 export const BUDGET_1K_MAX_BYTES = 12_000_000;
 export const BUDGET_2K_MAX_BYTES = 40_000_000;
+export const BUDGET_1K_EXTENDED_MAX_BYTES = 16_000_000;
+export const BUDGET_2K_EXTENDED_MAX_BYTES = 56_000_000;
+export const BUDGET_1K_PER_SURFACE_MAX_BYTES = 850_000;
+export const BUDGET_2K_PER_SURFACE_MAX_BYTES = 3_200_000;
+
+export function libraryBudgetsForCount(surfaceCount: number): {
+  max1kBytes: number;
+  max2kBytes: number;
+} {
+  return surfaceCount > SURFACE_CATALOG.length
+    ? { max1kBytes: BUDGET_1K_EXTENDED_MAX_BYTES, max2kBytes: BUDGET_2K_EXTENDED_MAX_BYTES }
+    : { max1kBytes: BUDGET_1K_MAX_BYTES, max2kBytes: BUDGET_2K_MAX_BYTES };
+}
 /** Safety cap on a single downloaded upstream CC0 source file or archive (256 MiB). */
 export const MAX_SURFACE_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 /** Default network timeout for upstream CC0 source downloads (60 s). */
@@ -301,38 +315,19 @@ export function packSurfacePlanes(
   const fb2kHrDim = size >> 2;
   const fb1kHrDim = Math.max(1, size >> 3);
 
-  const bc2kNormal = writeKtx2({
-    width: bc2kNormalDim,
-    height: bc2kNormalDim,
-    vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
-    levels: mips2kNormal,
-    supercompression: KTX_SS_ZLIB,
-    metadata: { ArcwardSurfaceId: id, ArcwardChannels: 'normal.xy' },
-  });
-  const bc1kNormal = writeKtx2({
-    width: bc1kNormalDim,
-    height: bc1kNormalDim,
-    vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
-    levels: mips1kNormal,
-    supercompression: KTX_SS_ZLIB,
-    metadata: { ArcwardSurfaceId: id, ArcwardChannels: 'normal.xy' },
-  });
-  const bc2kHr = writeKtx2({
-    width: bc2kHrDim,
-    height: bc2kHrDim,
-    vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
-    levels: mips2kHr,
-    supercompression: KTX_SS_ZLIB,
-    metadata: { ArcwardSurfaceId: id, ArcwardChannels: 'height,roughness' },
-  });
-  const bc1kHr = writeKtx2({
-    width: bc1kHrDim,
-    height: bc1kHrDim,
-    vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
-    levels: mips1kHr,
-    supercompression: KTX_SS_ZLIB,
-    metadata: { ArcwardSurfaceId: id, ArcwardChannels: 'height,roughness' },
-  });
+  const mkKtx = (dim: number, levels: readonly Uint8Array[], channels: string) =>
+    writeKtx2({
+      width: dim,
+      height: dim,
+      vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+      levels,
+      supercompression: KTX_SS_ZLIB,
+      metadata: { ArcwardSurfaceId: id, ArcwardChannels: channels },
+    });
+  const bc2kNormal = mkKtx(bc2kNormalDim, mips2kNormal, 'normal.xy');
+  const bc1kNormal = mkKtx(bc1kNormalDim, mips1kNormal, 'normal.xy');
+  const bc2kHr = mkKtx(bc2kHrDim, mips2kHr, 'height,roughness');
+  const bc1kHr = mkKtx(bc1kHrDim, mips1kHr, 'height,roughness');
 
   const fb2kNorMip = normalMips[1] as { width: number; nx: Uint8Array; ny: Uint8Array };
   const fb1kNorMip = normalMips[2] as { width: number; nx: Uint8Array; ny: Uint8Array };
@@ -420,27 +415,8 @@ function decodeNormalRGViaFfmpeg(
   filePath: string,
   size: number,
 ): { nx: Uint8Array; ny: Uint8Array } {
-  const rgb = execFileSync(
-    'ffmpeg',
-    [
-      '-v',
-      'error',
-      '-i',
-      filePath,
-      '-vf',
-      `scale=${size}:${size}:flags=area`,
-      '-f',
-      'rawvideo',
-      '-pix_fmt',
-      'rgb24',
-      '-',
-    ],
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
+  const rgb = decodeRgb24ViaFfmpeg(filePath, size);
   const total = size * size;
-  if (rgb.byteLength !== total * 3) {
-    throw new Error(`ffmpeg rgb24 decode failed for ${filePath}: got ${rgb.byteLength} bytes`);
-  }
   const nx = new Uint8Array(total);
   const ny = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
@@ -472,18 +448,16 @@ function resolveCachedSourcePaths(
       roughnessPath: join(dir, 'rough.png'),
     };
   }
+  if (entry.source.kind === 'local-height') {
+    throw new RangeError(`local-height surface "${entry.id}" does not use remote cache paths`);
+  }
   const heightPath = resolveContainedPath(dir, entry.source.heightFile);
   const normalPath = resolveContainedPath(dir, entry.source.normalFile);
   const roughnessPath = resolveContainedPath(dir, entry.source.roughnessFile);
   if (!heightPath || !normalPath || !roughnessPath) {
     throw new RangeError(`Unsafe cached source file path for surface "${entry.id}"`);
   }
-  return {
-    dir,
-    heightPath,
-    normalPath,
-    roughnessPath,
-  };
+  return { dir, heightPath, normalPath, roughnessPath };
 }
 
 function md5Hex(bytes: Uint8Array): string {
@@ -506,8 +480,78 @@ function assertFileDigest(
   }
 }
 
-/** Validate all three cached input maps for `entry` against their pinned catalog digests. */
-export function verifyCachedSourceInputs(cacheDir: string, entry: SurfaceCatalogEntry): void {
+function resolveLocalHeightFiles(
+  repoRoot: string,
+  entry: SurfaceCatalogEntry,
+): { sourceFull: string; promptFull: string; roughnessFull?: string } {
+  if (entry.source.kind !== 'local-height') {
+    throw new TypeError(`Expected local-height source for "${entry.id}"`);
+  }
+  const sourceFull = resolveContainedPath(repoRoot, entry.source.sourcePath);
+  if (!sourceFull) {
+    throw new RangeError(
+      `Unsafe local-height sourcePath for "${entry.id}": ${entry.source.sourcePath}`,
+    );
+  }
+  const promptFull = resolveContainedPath(repoRoot, entry.source.promptFile);
+  if (!promptFull) {
+    throw new RangeError(
+      `Unsafe local-height promptFile for "${entry.id}": ${entry.source.promptFile}`,
+    );
+  }
+  let roughnessFull: string | undefined;
+  if (entry.source.roughnessPath !== undefined) {
+    const resolvedRough = resolveContainedPath(repoRoot, entry.source.roughnessPath);
+    if (!resolvedRough) {
+      throw new RangeError(
+        `Unsafe local-height roughnessPath for "${entry.id}": ${entry.source.roughnessPath}`,
+      );
+    }
+    if (!entry.source.roughnessSha256) {
+      throw new RangeError(`Missing roughnessSha256 for "${entry.id}"`);
+    }
+    roughnessFull = resolvedRough;
+  }
+  return { sourceFull, promptFull, roughnessFull };
+}
+
+/** Validate all cached or local-height input maps for `entry` against their pinned catalog digests. */
+export function verifyCachedSourceInputs(
+  cacheDir: string,
+  entry: SurfaceCatalogEntry,
+  repoRoot = resolve(import.meta.dirname, '../..'),
+): void {
+  if (entry.source.kind === 'local-height') {
+    const { sourceFull, promptFull, roughnessFull } = resolveLocalHeightFiles(repoRoot, entry);
+    if (!existsSync(sourceFull)) {
+      throw new Error(`Missing local-height source ${sourceFull} for surface "${entry.id}"`);
+    }
+    if (!existsSync(promptFull)) {
+      throw new Error(`Missing local-height promptFile ${promptFull} for surface "${entry.id}"`);
+    }
+    assertFileDigest(sourceFull, entry.source.sourceSha256, 'sha256', `${entry.id} local-height`);
+    try {
+      JSON.parse(readFileSync(promptFull, 'utf8'));
+    } catch (err) {
+      throw new Error(
+        `Invalid promptFile JSON (${promptFull}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (roughnessFull && entry.source.roughnessSha256) {
+      if (!existsSync(roughnessFull)) {
+        throw new Error(
+          `Missing local-height roughness ${roughnessFull} for surface "${entry.id}"`,
+        );
+      }
+      assertFileDigest(
+        roughnessFull,
+        entry.source.roughnessSha256,
+        'sha256',
+        `${entry.id} roughness`,
+      );
+    }
+    return;
+  }
   const paths = resolveCachedSourcePaths(cacheDir, entry);
   for (const p of [paths.heightPath, paths.normalPath, paths.roughnessPath]) {
     if (!existsSync(p)) {
@@ -657,7 +701,15 @@ export async function downloadBoundedBytes(
   return buf;
 }
 
-async function ensureSourceDownloaded(cacheDir: string, entry: SurfaceCatalogEntry): Promise<void> {
+async function ensureSourceDownloaded(
+  cacheDir: string,
+  entry: SurfaceCatalogEntry,
+  repoRoot: string,
+): Promise<void> {
+  if (entry.source.kind === 'local-height') {
+    verifyCachedSourceInputs(cacheDir, entry, repoRoot);
+    return;
+  }
   const paths = resolveCachedSourcePaths(cacheDir, entry);
   if (
     existsSync(paths.heightPath) &&
@@ -730,12 +782,14 @@ function writeAndRef(
   };
 }
 
-/** Pack every surface in `SURFACE_CATALOG` into `outDir` and write `manifest.json`. */
+/** Pack every surface in the catalog into `outDir` and write `manifest.json`. */
 export async function packLibrary(opts: {
   cacheDir: string;
   outDir: string;
   download: boolean;
   size?: number;
+  catalog?: readonly SurfaceCatalogEntry[];
+  repoRoot?: string;
 }): Promise<SurfaceManifest> {
   if (!isPlainRecord(opts)) {
     throw new TypeError('packLibrary: options must be a plain object');
@@ -747,95 +801,74 @@ export async function packLibrary(opts: {
     throw new RangeError('packLibrary: outDir must be a non-empty string');
   }
   const size = opts.size ?? 2048;
+  const catalog = opts.catalog ?? (await loadSurfaceCatalog());
+  const repoRoot = opts.repoRoot ?? resolve(import.meta.dirname, '../..');
+  const budgets = libraryBudgetsForCount(catalog.length);
   const entries: SurfaceManifestEntry[] = [];
   let bc1kBytes = 0;
   let bc2kBytes = 0;
   let fallback1kBytes = 0;
   let fallback2kBytes = 0;
 
-  for (const item of SURFACE_CATALOG) {
+  for (const item of catalog) {
     if (opts.download) {
-      await ensureSourceDownloaded(opts.cacheDir, item);
+      await ensureSourceDownloaded(opts.cacheDir, item, repoRoot);
     } else {
-      verifyCachedSourceInputs(opts.cacheDir, item);
+      verifyCachedSourceInputs(opts.cacheDir, item, repoRoot);
     }
-    const paths = resolveCachedSourcePaths(opts.cacheDir, item);
+    let rawPlanes: RawSurfacePlanes;
+    if (item.source.kind === 'local-height') {
+      const { sourceFull, roughnessFull } = resolveLocalHeightFiles(repoRoot, item);
+      const rgb24 = decodeRgb24ViaFfmpeg(sourceFull, size);
+      const hintRgb = roughnessFull ? decodeRgb24ViaFfmpeg(roughnessFull, size) : undefined;
+      rawPlanes = convertRgbPlateToSurfacePlanes(rgb24, {
+        size,
+        normalStrength: item.source.normalStrength,
+        heightInvert: item.source.heightInvert,
+        repairSeam: item.source.repairSeam,
+        roughnessProfile: item.source.roughnessProfile,
+        roughnessHintRgb24: hintRgb,
+      }).planes;
+    } else {
+      const paths = resolveCachedSourcePaths(opts.cacheDir, item);
+      const height = decodeGrayViaFfmpeg(paths.heightPath, size);
+      const roughness = decodeGrayViaFfmpeg(paths.roughnessPath, size);
+      const { nx, ny } = decodeNormalRGViaFfmpeg(paths.normalPath, size);
+      rawPlanes = { size, height, roughness, normalX: nx, normalY: ny };
+    }
+    const packed = packSurfacePlanes(item.id, rawPlanes);
 
-    const height = decodeGrayViaFfmpeg(paths.heightPath, size);
-    const roughness = decodeGrayViaFfmpeg(paths.roughnessPath, size);
-    const { nx, ny } = decodeNormalRGViaFfmpeg(paths.normalPath, size);
-    const packed = packSurfacePlanes(item.id, {
-      size,
-      height,
-      roughness,
-      normalX: nx,
-      normalY: ny,
-    });
-
-    const bc1kNormalRef = writeAndRef(
-      opts.outDir,
+    const wRef = (rel: string, buf: Uint8Array, dim: number, mips: number) =>
+      writeAndRef(opts.outDir, rel, buf, dim, dim, mips);
+    const { files: pf, dims: pd } = packed;
+    const bc1kNormalRef = wRef(
       `1k/bc/${item.id}.normal.ktx2`,
-      packed.files.bc1kNormal,
-      packed.dims.bc1kNormal,
-      packed.dims.bc1kNormal,
-      packed.dims.mips1kNormal,
+      pf.bc1kNormal,
+      pd.bc1kNormal,
+      pd.mips1kNormal,
     );
-    const bc1kHrRef = writeAndRef(
-      opts.outDir,
-      `1k/bc/${item.id}.hr.ktx2`,
-      packed.files.bc1kHr,
-      packed.dims.bc1kHr,
-      packed.dims.bc1kHr,
-      packed.dims.mips1kHr,
-    );
-    const bc2kNormalRef = writeAndRef(
-      opts.outDir,
+    const bc1kHrRef = wRef(`1k/bc/${item.id}.hr.ktx2`, pf.bc1kHr, pd.bc1kHr, pd.mips1kHr);
+    const bc2kNormalRef = wRef(
       `2k/bc/${item.id}.normal.ktx2`,
-      packed.files.bc2kNormal,
-      packed.dims.bc2kNormal,
-      packed.dims.bc2kNormal,
-      packed.dims.mips2kNormal,
+      pf.bc2kNormal,
+      pd.bc2kNormal,
+      pd.mips2kNormal,
     );
-    const bc2kHrRef = writeAndRef(
-      opts.outDir,
-      `2k/bc/${item.id}.hr.ktx2`,
-      packed.files.bc2kHr,
-      packed.dims.bc2kHr,
-      packed.dims.bc2kHr,
-      packed.dims.mips2kHr,
-    );
-    const fb1kNormalRef = writeAndRef(
-      opts.outDir,
+    const bc2kHrRef = wRef(`2k/bc/${item.id}.hr.ktx2`, pf.bc2kHr, pd.bc2kHr, pd.mips2kHr);
+    const fb1kNormalRef = wRef(
       `1k/fallback/${item.id}.normal.png`,
-      packed.files.fb1kNormal,
-      packed.dims.fb1kNormal,
-      packed.dims.fb1kNormal,
+      pf.fb1kNormal,
+      pd.fb1kNormal,
       1,
     );
-    const fb1kHrRef = writeAndRef(
-      opts.outDir,
-      `1k/fallback/${item.id}.hr.png`,
-      packed.files.fb1kHr,
-      packed.dims.fb1kHr,
-      packed.dims.fb1kHr,
-      1,
-    );
-    const fb2kNormalRef = writeAndRef(
-      opts.outDir,
+    const fb1kHrRef = wRef(`1k/fallback/${item.id}.hr.png`, pf.fb1kHr, pd.fb1kHr, 1);
+    const fb2kNormalRef = wRef(
       `2k/fallback/${item.id}.normal.png`,
-      packed.files.fb2kNormal,
-      packed.dims.fb2kNormal,
-      packed.dims.fb2kNormal,
+      pf.fb2kNormal,
+      pd.fb2kNormal,
       1,
     );
-    const fb2kHrRef = writeAndRef(
-      opts.outDir,
-      `2k/fallback/${item.id}.hr.png`,
-      packed.files.fb2kHr,
-      packed.dims.fb2kHr,
-      packed.dims.fb2kHr,
-      1,
-    );
+    const fb2kHrRef = wRef(`2k/fallback/${item.id}.hr.png`, pf.fb2kHr, pd.fb2kHr, 1);
 
     bc1kBytes += bc1kNormalRef.bytes + bc1kHrRef.bytes;
     bc2kBytes += bc2kNormalRef.bytes + bc2kHrRef.bytes;
@@ -899,10 +932,10 @@ export async function packLibrary(opts: {
       },
     },
     budgets: {
-      bc1kMaxBytes: BUDGET_1K_MAX_BYTES,
-      bc2kMaxBytes: BUDGET_2K_MAX_BYTES,
-      fallback1kMaxBytes: BUDGET_1K_MAX_BYTES,
-      fallback2kMaxBytes: BUDGET_2K_MAX_BYTES,
+      bc1kMaxBytes: budgets.max1kBytes,
+      bc2kMaxBytes: budgets.max2kBytes,
+      fallback1kMaxBytes: budgets.max1kBytes,
+      fallback2kMaxBytes: budgets.max2kBytes,
     },
     totals: {
       bc1kBytes,
@@ -917,7 +950,7 @@ export async function packLibrary(opts: {
   writeFileSync(join(opts.outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 
   console.log(
-    `[pack] TOTALS: 1K-BC=${(bc1kBytes / 1e6).toFixed(2)} MB (limit 12.00 MB) | 2K-BC=${(bc2kBytes / 1e6).toFixed(2)} MB (limit 40.00 MB) | 1K-FB=${(fallback1kBytes / 1e6).toFixed(2)} MB | 2K-FB=${(fallback2kBytes / 1e6).toFixed(2)} MB`,
+    `[pack] TOTALS: 1K-BC=${(bc1kBytes / 1e6).toFixed(2)} MB (limit ${(budgets.max1kBytes / 1e6).toFixed(2)} MB) | 2K-BC=${(bc2kBytes / 1e6).toFixed(2)} MB (limit ${(budgets.max2kBytes / 1e6).toFixed(2)} MB) | 1K-FB=${(fallback1kBytes / 1e6).toFixed(2)} MB | 2K-FB=${(fallback2kBytes / 1e6).toFixed(2)} MB`,
   );
 
   return manifest;
@@ -934,15 +967,14 @@ function resolveContainedPath(rootDir: string, relPath: unknown): string | null 
 }
 
 /** Verify every committed output file referenced by `manifest.json` on disk. */
-export function verifyPackedLibrary(outDir: string): string[] {
-  if (typeof outDir !== 'string' || outDir.trim() === '') {
-    return ['Invalid output directory'];
-  }
+export function verifyPackedLibrary(
+  outDir: string,
+  catalog: readonly SurfaceCatalogEntry[] = SURFACE_CATALOG,
+): string[] {
+  if (typeof outDir !== 'string' || outDir.trim() === '') return ['Invalid output directory'];
   const errors: string[] = [];
   const manifestPath = join(outDir, 'manifest.json');
-  if (!existsSync(manifestPath)) {
-    return [`Missing manifest: ${manifestPath}`];
-  }
+  if (!existsSync(manifestPath)) return [`Missing manifest: ${manifestPath}`];
   let rawManifest: unknown;
   try {
     rawManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
@@ -955,32 +987,50 @@ export function verifyPackedLibrary(outDir: string): string[] {
   if (!isPlainRecord(rawManifest) || !Array.isArray(rawSurfaces)) {
     return [`Invalid manifest structure (${manifestPath}): missing surfaces array`];
   }
-  const expectedIds = new Set(SURFACE_CATALOG.map((c) => c.id));
+  const catalogById = new Map(catalog.map((c) => [c.id, c]));
   const seenIds = new Set<string>();
-  if (rawSurfaces.length !== SURFACE_CATALOG.length) {
-    errors.push(
-      `Expected ${SURFACE_CATALOG.length} surfaces in manifest, found ${rawSurfaces.length}`,
-    );
+  if (rawSurfaces.length !== catalog.length) {
+    errors.push(`Expected ${catalog.length} surfaces in manifest, found ${rawSurfaces.length}`);
   }
 
-  let bc1kSum = 0;
-  let bc2kSum = 0;
-  let fb1kSum = 0;
-  let fb2kSum = 0;
-
-  const getRef = (
-    tiers: unknown,
-    tier: '1k' | '2k',
-    group: 'bc' | 'fallback',
-    kind: 'normal' | 'hr',
-  ): Record<string, unknown> | null => {
-    if (!isPlainRecord(tiers)) return null;
-    const tierObj = ownProp(tiers, tier);
-    if (!isPlainRecord(tierObj)) return null;
-    const groupObj = ownProp(tierObj, group);
-    if (!isPlainRecord(groupObj)) return null;
-    const refObj = ownProp(groupObj, kind);
-    return isPlainRecord(refObj) ? refObj : null;
+  let [bc1kSum, bc2kSum, fb1kSum, fb2kSum] = [0, 0, 0, 0];
+  const getRef = (t: unknown, tier: '1k' | '2k', grp: 'bc' | 'fallback', k: 'normal' | 'hr') => {
+    const a = isPlainRecord(t) ? ownProp(t, tier) : undefined;
+    const b = isPlainRecord(a) ? ownProp(a, grp) : undefined;
+    const c = isPlainRecord(b) ? ownProp(b, k) : undefined;
+    return isPlainRecord(c) ? c : null;
+  };
+  const readVerifiedRef = (sid: string, ref: Record<string, unknown> | null, slot: string) => {
+    if (!ref) {
+      errors.push(`${sid}: missing manifest ref ${slot}`);
+      return null;
+    }
+    const refPath = ownProp(ref, 'path');
+    const full = resolveContainedPath(outDir, refPath);
+    if (!full) {
+      errors.push(`${sid}: unsafe or invalid path for ${slot}: ${String(refPath)}`);
+      return null;
+    }
+    if (!existsSync(full)) {
+      errors.push(`Missing file: ${String(refPath)}`);
+      return null;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(readFileSync(full));
+    } catch (err) {
+      errors.push(
+        `${String(refPath)}: unreadable file (${err instanceof Error ? err.message : String(err)})`,
+      );
+      return null;
+    }
+    const refBytes = ownProp(ref, 'bytes');
+    if (bytes.byteLength !== refBytes) {
+      errors.push(`${String(refPath)}: size ${bytes.byteLength} != manifest ${String(refBytes)}`);
+    }
+    if (sha256Hex(bytes) !== ownProp(ref, 'sha256'))
+      errors.push(`${String(refPath)}: sha256 mismatch`);
+    return { ref, refPath: String(refPath), bytes };
   };
 
   for (const s of rawSurfaces) {
@@ -991,146 +1041,100 @@ export function verifyPackedLibrary(outDir: string): string[] {
     }
     if (seenIds.has(sid)) errors.push(`Duplicate surface id in manifest: ${sid}`);
     seenIds.add(sid);
-    if (!expectedIds.has(sid)) errors.push(`Unexpected surface id in manifest: ${sid}`);
+    const catalogEntry = catalogById.get(sid);
+    if (!catalogEntry) errors.push(`Unexpected surface id in manifest: ${sid}`);
     const licence = ownProp(s, 'licence');
-    if (licence !== 'CC0-1.0') {
-      errors.push(`${sid}: non-CC0 licence ${String(licence)}`);
-    }
+    if (licence !== 'CC0-1.0') errors.push(`${sid}: non-CC0 licence ${String(licence)}`);
     const tiers = ownProp(s, 'tiers');
-    const bcRefs: readonly [Record<string, unknown> | null, '1k' | '2k', string][] = [
-      [getRef(tiers, '1k', 'bc', 'normal'), '1k', '1k.bc.normal'],
-      [getRef(tiers, '1k', 'bc', 'hr'), '1k', '1k.bc.hr'],
-      [getRef(tiers, '2k', 'bc', 'normal'), '2k', '2k.bc.normal'],
-      [getRef(tiers, '2k', 'bc', 'hr'), '2k', '2k.bc.hr'],
-    ];
-    for (const [ref, tier, slot] of bcRefs) {
-      if (!ref) {
-        errors.push(`${sid}: missing manifest ref ${slot}`);
-        continue;
-      }
-      const refPath = ownProp(ref, 'path');
-      const full = resolveContainedPath(outDir, refPath);
-      if (!full) {
-        errors.push(`${sid}: unsafe or invalid path for ${slot}: ${String(refPath)}`);
-        continue;
-      }
-      if (!existsSync(full)) {
-        errors.push(`Missing file: ${String(refPath)}`);
-        continue;
-      }
-      let bytes: Uint8Array;
-      try {
-        bytes = new Uint8Array(readFileSync(full));
-      } catch (err) {
-        errors.push(
-          `${String(refPath)}: unreadable file (${err instanceof Error ? err.message : String(err)})`,
-        );
-        continue;
-      }
-      const refBytes = ownProp(ref, 'bytes');
-      if (bytes.byteLength !== refBytes) {
-        errors.push(`${String(refPath)}: size ${bytes.byteLength} != manifest ${String(refBytes)}`);
-      }
-      const hash = sha256Hex(bytes);
-      if (hash !== ownProp(ref, 'sha256')) {
-        errors.push(`${String(refPath)}: sha256 mismatch`);
-      }
-      let parsed: ReturnType<typeof parseKtx2>;
-      try {
-        parsed = parseKtx2(bytes);
-      } catch (err) {
-        errors.push(
-          `${String(refPath)}: invalid KTX2 (${err instanceof Error ? err.message : String(err)})`,
-        );
-        continue;
-      }
-      if (parsed.vkFormat !== VK_FORMAT_BC5_UNORM_BLOCK) {
-        errors.push(`${String(refPath)}: vkFormat ${parsed.vkFormat} != BC5`);
-      }
-      if (
-        parsed.pixelWidth !== ownProp(ref, 'width') ||
-        parsed.pixelHeight !== ownProp(ref, 'height')
-      ) {
-        errors.push(
-          `${String(refPath)}: dims ${parsed.pixelWidth}x${parsed.pixelHeight} != manifest`,
-        );
-      }
-      if (parsed.levelCount !== ownProp(ref, 'mipCount')) {
-        errors.push(
-          `${String(refPath)}: mipCount ${parsed.levelCount} != manifest ${String(ownProp(ref, 'mipCount'))}`,
-        );
-      }
-      if (parsed.supercompressionScheme === KTX_SS_ZLIB) {
-        for (let i = 1; i < parsed.levels.length; i++) {
-          const smaller = parsed.levels[i];
-          const larger = parsed.levels[i - 1];
-          if (smaller && larger && larger.byteOffset !== smaller.byteOffset + smaller.byteLength) {
-            errors.push(`${String(refPath)}: non-contiguous ZLIB mip levels ${i} -> ${i - 1}`);
+    let [sBc1, sBc2, sFb1, sFb2] = [0, 0, 0, 0];
+
+    for (const [tier, kind] of [
+      ['1k', 'normal'],
+      ['1k', 'hr'],
+      ['2k', 'normal'],
+      ['2k', 'hr'],
+    ] as const) {
+      const bc = readVerifiedRef(sid, getRef(tiers, tier, 'bc', kind), `${tier}.bc.${kind}`);
+      if (bc) {
+        try {
+          const parsed = parseKtx2(bc.bytes);
+          if (parsed.vkFormat !== VK_FORMAT_BC5_UNORM_BLOCK) {
+            errors.push(`${bc.refPath}: vkFormat ${parsed.vkFormat} != BC5`);
           }
+          if (
+            parsed.pixelWidth !== ownProp(bc.ref, 'width') ||
+            parsed.pixelHeight !== ownProp(bc.ref, 'height')
+          ) {
+            errors.push(
+              `${bc.refPath}: dims ${parsed.pixelWidth}x${parsed.pixelHeight} != manifest`,
+            );
+          }
+          if (parsed.levelCount !== ownProp(bc.ref, 'mipCount')) {
+            errors.push(
+              `${bc.refPath}: mipCount ${parsed.levelCount} != manifest ${String(ownProp(bc.ref, 'mipCount'))}`,
+            );
+          }
+          if (parsed.supercompressionScheme === KTX_SS_ZLIB) {
+            for (let i = 1; i < parsed.levels.length; i++) {
+              const sm = parsed.levels[i];
+              const lg = parsed.levels[i - 1];
+              if (sm && lg && lg.byteOffset !== sm.byteOffset + sm.byteLength) {
+                errors.push(`${bc.refPath}: non-contiguous ZLIB mip levels ${i} -> ${i - 1}`);
+              }
+            }
+          }
+          if (tier === '1k') sBc1 += bc.bytes.byteLength;
+          else sBc2 += bc.bytes.byteLength;
+        } catch (err) {
+          errors.push(
+            `${bc.refPath}: invalid KTX2 (${err instanceof Error ? err.message : String(err)})`,
+          );
         }
       }
-      if (tier === '1k') bc1kSum += bytes.byteLength;
-      else bc2kSum += bytes.byteLength;
+      const fb = readVerifiedRef(
+        sid,
+        getRef(tiers, tier, 'fallback', kind),
+        `${tier}.fallback.${kind}`,
+      );
+      if (fb) {
+        try {
+          const hdr = verifyPng(fb.bytes);
+          if (
+            hdr.width !== ownProp(fb.ref, 'width') ||
+            hdr.height !== ownProp(fb.ref, 'height') ||
+            hdr.colorType !== 2
+          ) {
+            errors.push(
+              `${fb.refPath}: PNG header mismatch (${hdr.width}x${hdr.height}, ct=${hdr.colorType})`,
+            );
+          }
+          if (tier === '1k') sFb1 += fb.bytes.byteLength;
+          else sFb2 += fb.bytes.byteLength;
+        } catch (err) {
+          errors.push(
+            `${fb.refPath}: invalid PNG (${err instanceof Error ? err.message : String(err)})`,
+          );
+        }
+      }
     }
+    bc1kSum += sBc1;
+    bc2kSum += sBc2;
+    fb1kSum += sFb1;
+    fb2kSum += sFb2;
 
-    const fbRefs: readonly [Record<string, unknown> | null, '1k' | '2k', string][] = [
-      [getRef(tiers, '1k', 'fallback', 'normal'), '1k', '1k.fallback.normal'],
-      [getRef(tiers, '1k', 'fallback', 'hr'), '1k', '1k.fallback.hr'],
-      [getRef(tiers, '2k', 'fallback', 'normal'), '2k', '2k.fallback.normal'],
-      [getRef(tiers, '2k', 'fallback', 'hr'), '2k', '2k.fallback.hr'],
-    ];
-    for (const [ref, tier, slot] of fbRefs) {
-      if (!ref) {
-        errors.push(`${sid}: missing manifest ref ${slot}`);
-        continue;
+    if (
+      ownProp(s, 'provider') === 'Arcward Nano Banana 3' ||
+      catalogEntry?.source.kind === 'local-height'
+    ) {
+      for (const [label, sz, cap] of [
+        ['1K BC', sBc1, BUDGET_1K_PER_SURFACE_MAX_BYTES],
+        ['2K BC', sBc2, BUDGET_2K_PER_SURFACE_MAX_BYTES],
+        ['1K fallback', sFb1, BUDGET_1K_PER_SURFACE_MAX_BYTES],
+        ['2K fallback', sFb2, BUDGET_2K_PER_SURFACE_MAX_BYTES],
+      ] as const) {
+        if (sz > cap)
+          errors.push(`${sid}: ${label} ${sz} bytes exceeds per-surface budget (${cap})`);
       }
-      const refPath = ownProp(ref, 'path');
-      const full = resolveContainedPath(outDir, refPath);
-      if (!full) {
-        errors.push(`${sid}: unsafe or invalid path for ${slot}: ${String(refPath)}`);
-        continue;
-      }
-      if (!existsSync(full)) {
-        errors.push(`Missing file: ${String(refPath)}`);
-        continue;
-      }
-      let bytes: Uint8Array;
-      try {
-        bytes = new Uint8Array(readFileSync(full));
-      } catch (err) {
-        errors.push(
-          `${String(refPath)}: unreadable file (${err instanceof Error ? err.message : String(err)})`,
-        );
-        continue;
-      }
-      const refBytes = ownProp(ref, 'bytes');
-      if (bytes.byteLength !== refBytes) {
-        errors.push(`${String(refPath)}: size ${bytes.byteLength} != manifest ${String(refBytes)}`);
-      }
-      const hash = sha256Hex(bytes);
-      if (hash !== ownProp(ref, 'sha256')) {
-        errors.push(`${String(refPath)}: sha256 mismatch`);
-      }
-      let hdr: ReturnType<typeof verifyPng>;
-      try {
-        hdr = verifyPng(bytes);
-      } catch (err) {
-        errors.push(
-          `${String(refPath)}: invalid PNG (${err instanceof Error ? err.message : String(err)})`,
-        );
-        continue;
-      }
-      if (
-        hdr.width !== ownProp(ref, 'width') ||
-        hdr.height !== ownProp(ref, 'height') ||
-        hdr.colorType !== 2
-      ) {
-        errors.push(
-          `${String(refPath)}: PNG header mismatch (${hdr.width}x${hdr.height}, ct=${hdr.colorType})`,
-        );
-      }
-      if (tier === '1k') fb1kSum += bytes.byteLength;
-      else fb2kSum += bytes.byteLength;
     }
   }
 
@@ -1140,26 +1144,21 @@ export function verifyPackedLibrary(outDir: string): string[] {
   } else {
     if (bc1kSum !== ownProp(rawTotals, 'bc1kBytes')) errors.push('totals.bc1kBytes mismatch');
     if (bc2kSum !== ownProp(rawTotals, 'bc2kBytes')) errors.push('totals.bc2kBytes mismatch');
-    if (fb1kSum !== ownProp(rawTotals, 'fallback1kBytes')) {
+    if (fb1kSum !== ownProp(rawTotals, 'fallback1kBytes'))
       errors.push('totals.fallback1kBytes mismatch');
-    }
-    if (fb2kSum !== ownProp(rawTotals, 'fallback2kBytes')) {
+    if (fb2kSum !== ownProp(rawTotals, 'fallback2kBytes'))
       errors.push('totals.fallback2kBytes mismatch');
-    }
   }
 
-  if (bc1kSum >= BUDGET_1K_MAX_BYTES) {
-    errors.push(`1K BC total ${bc1kSum} bytes exceeds 12 MB budget (${BUDGET_1K_MAX_BYTES})`);
-  }
-  if (bc2kSum >= BUDGET_2K_MAX_BYTES) {
-    errors.push(`2K BC total ${bc2kSum} bytes exceeds 40 MB budget (${BUDGET_2K_MAX_BYTES})`);
-  }
-  if (fb1kSum >= BUDGET_1K_MAX_BYTES) {
-    errors.push(`1K fallback total ${fb1kSum} bytes exceeds 12 MB budget (${BUDGET_1K_MAX_BYTES})`);
-  }
-  if (fb2kSum >= BUDGET_2K_MAX_BYTES) {
-    errors.push(`2K fallback total ${fb2kSum} bytes exceeds 40 MB budget (${BUDGET_2K_MAX_BYTES})`);
-  }
+  const { max1kBytes, max2kBytes } = libraryBudgetsForCount(catalog.length);
+  if (bc1kSum >= max1kBytes)
+    errors.push(`1K BC total ${bc1kSum} bytes exceeds budget (${max1kBytes})`);
+  if (bc2kSum >= max2kBytes)
+    errors.push(`2K BC total ${bc2kSum} bytes exceeds budget (${max2kBytes})`);
+  if (fb1kSum >= max1kBytes)
+    errors.push(`1K fallback total ${fb1kSum} bytes exceeds budget (${max1kBytes})`);
+  if (fb2kSum >= max2kBytes)
+    errors.push(`2K fallback total ${fb2kSum} bytes exceeds budget (${max2kBytes})`);
 
   return errors;
 }
@@ -1207,20 +1206,19 @@ if (import.meta.main) {
     process.argv.slice(2),
     repoRoot,
   );
+  const catalog = await loadSurfaceCatalog();
 
   if (verifyOnly) {
-    const errs = verifyPackedLibrary(outDir);
+    const errs = verifyPackedLibrary(outDir, catalog);
     if (errs.length > 0) {
       console.error(`verify failed (${errs.length}):`);
       for (const e of errs) console.error(`  ${e}`);
       process.exit(1);
     }
-    console.log(
-      `verify passed: all ${SURFACE_CATALOG.length} CC0 surfaces valid and within budgets.`,
-    );
+    console.log(`verify passed: all ${catalog.length} CC0 surfaces valid and within budgets.`);
   } else {
-    await packLibrary({ cacheDir, outDir, download });
-    const errs = verifyPackedLibrary(outDir);
+    await packLibrary({ cacheDir, outDir, download, catalog, repoRoot });
+    const errs = verifyPackedLibrary(outDir, catalog);
     if (errs.length > 0) {
       console.error(`post-pack verification failed (${errs.length}):`);
       for (const e of errs) console.error(`  ${e}`);
