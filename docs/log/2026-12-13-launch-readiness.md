@@ -32,3 +32,16 @@ settings (#4857) and persistent storage (#4858).
 
 Preliminary web search recorded in `docs/reviews/2026-12-13-arcward-name-search.md`;
 a register search is still owed.
+
+## Built here: launch-fov-in-options (#5896)
+
+`apps/web/src/options-drawer/fov-options.ts` adds a Field of View row (50 to 110
+degrees, reset to 80) to every `dialog.aw-opt-dialog` without one, right after Look
+Sensitivity in Controls (or a Camera section when there is no Controls section). It
+skips the options drawer, which has its own slider. It reuses `fovDeg` in
+`arcward.options.v1` through `saveOptionsPreferences`, which keeps the other writers'
+keys, so there is no new storage and no `SAVE_SPECS` change. Changes call
+`app.setFov` and send `arcward:camera-fov`; the row also follows that event from the
+drawer. Attached in `skeleton/wire.ts` beside the bindings editor (HUD pages only).
+Same branch and pull request as the docs because this thread can push to only one
+branch. Tests: `fov-options.browser.test.ts`, 4 of 4 passed in Chromium.

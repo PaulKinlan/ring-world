@@ -6,7 +6,7 @@ wave: 31
 package: apps/web
 owns:
   - apps/web/src/options-drawer/fov-options.ts
-  - apps/web/src/options-drawer/fov-options.test.ts
+  - apps/web/src/options-drawer/fov-options.browser.test.ts
   - apps/web/src/skeleton/wire.ts            # one attachOption call beside bindings-editor
 depends_on: []
 critical_path: false
