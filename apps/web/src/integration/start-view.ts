@@ -126,7 +126,10 @@ export function createSectorFeatureWorkerPool(
   );
   const jobsCh = new MessageChannel();
   const obsCh = new MessageChannel();
-  const pool = new JobPool<GenJob, GenResult>([jobsCh.port1], { maxInFlightPerWorker: 1 });
+  const pool = new JobPool<GenJob, GenResult>([jobsCh.port1], {
+    maxInFlightPerWorker: 1,
+    onError: (err) => obs.errorFrom(err, { kind: 'transport', channel: 'start-view' }),
+  });
   let disposed = false;
   const dispose = () => {
     if (disposed) return;

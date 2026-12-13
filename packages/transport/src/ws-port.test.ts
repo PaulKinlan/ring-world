@@ -1,7 +1,7 @@
 // Deterministic tests for `WebSocketPort` with `Channel<In, Out>`, binary 44-byte pose frames,
 // connect queueing, Cloudflare `workerd` `accept()` / Hibernation `deliverMessage()`, and teardown.
 import { PROTOCOL_VERSION } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Channel } from './channel.ts';
 import { RemoteError } from './port.ts';
 import { decodePosePacket, encodePosePacket, POSE_PACKET_BYTES } from './presence-wire.ts';
@@ -267,5 +267,20 @@ describe('WebSocketPort adapter', () => {
     expect(new TextEncoder().encode(closedReason ?? '').byteLength).toBeLessThanOrEqual(123);
     const lastUnit = (closedReason ?? '').charCodeAt((closedReason ?? '').length - 1);
     expect(lastUnit < 0xd800 || lastUnit > 0xdbff).toBe(true);
+  });
+
+  it('stays silent (no console.error) when onError is omitted (#5505)', () => {
+    const ws = new MockWebSocket(WS_READY_OPEN);
+    const port = new WebSocketPort(ws, { maxMessageBytes: 16 });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      port.deliverMessage('{bad-json');
+      port.deliverMessage('x'.repeat(32));
+      ws.emit('error', new Error('socket boom'));
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+      port.dispose();
+    }
   });
 });
