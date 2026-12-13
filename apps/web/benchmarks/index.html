@@ -1,0 +1,847 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Arcward Benchmarks — Metal 3 GPU, JS/TS vs WASM &amp; Community Hardware</title>
+    <meta
+      name="description"
+      content="Public performance ledger for Arcward: verified Apple Metal 3 GPU pass trends, apples-to-apples pure JS/TS vs WASM lifecycle and memory residency scorecard, cold-boot JS bundle diet, and k>=5 anonymized community hardware tiers."
+    />
+    <link rel="canonical" href="https://arcward.app/benchmarks" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://arcward.app/benchmarks" />
+    <meta property="og:title" content="Arcward Public Benchmarks" />
+    <meta
+      property="og:description"
+      content="Verified Apple Metal 3 GPU passes, full-game pure JS/TS vs WASM lifecycle &amp; memory residency scorecard, cold-boot diet, and k>=5 anonymized community hardware tiers."
+    />
+    <meta property="og:image" content="https://arcward.app/og/home.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Arcward Public Benchmarks" />
+    <meta
+      name="twitter:description"
+      content="Verified Apple Metal 3 GPU passes, pure JS/TS vs WASM scorecard, cold-boot bundle diet, and anonymized community hardware benchmarks."
+    />
+    <meta name="twitter:image" content="https://arcward.app/og/home.jpg" />
+    <style>
+      :root {
+        color-scheme: dark;
+        --aw-bg: rgb(10 13 20 / 0.84);
+        --aw-bg-strong: rgb(10 13 20 / 0.96);
+        --aw-page-bg: #070a11;
+        --aw-surface-hi: rgb(255 255 255 / 0.05);
+        --aw-line: rgb(255 255 255 / 0.18);
+        --aw-control-line: rgb(255 255 255 / 0.28);
+        --aw-control-bg: rgb(255 255 255 / 0.08);
+        --aw-control-hover: rgb(255 255 255 / 0.16);
+        --aw-text: #f3f6fb;
+        --aw-dim: #c3ccdc;
+        --aw-accent: #ffc872;
+        --aw-accent-ink: #0b1220;
+        --aw-accent-bg: rgb(255 200 114 / 0.22);
+        --aw-good: #86e0a2;
+        --aw-warn: #ffb866;
+        --aw-bad: #ff8f8f;
+        --aw-radius: 12px;
+        --aw-control-radius: 8px;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html {
+        background: var(--aw-page-bg);
+        color: var(--aw-text);
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        font-size: 16px;
+        line-height: 1.5;
+        font-variant-numeric: tabular-nums;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background:
+          radial-gradient(900px 420px at 85% -5%, rgb(255 200 114 / 0.12), transparent 60%),
+          radial-gradient(700px 380px at 10% 0%, rgb(134 224 162 / 0.08), transparent 65%),
+          var(--aw-page-bg);
+        color: var(--aw-text);
+        padding:
+          max(16px, env(safe-area-inset-top))
+          max(16px, env(safe-area-inset-right))
+          max(32px, env(safe-area-inset-bottom))
+          max(16px, env(safe-area-inset-left));
+      }
+
+      a {
+        color: var(--aw-accent);
+        text-underline-offset: 3px;
+      }
+
+      a:hover {
+        color: #ffe0aa;
+      }
+
+      :focus-visible {
+        outline: 2px solid var(--aw-accent);
+        outline-offset: 2px;
+      }
+
+      .skip-link {
+        position: absolute;
+        left: -9999px;
+        top: 12px;
+        padding: 10px 16px;
+        border-radius: var(--aw-control-radius);
+        background: var(--aw-accent);
+        color: var(--aw-accent-ink);
+        font-weight: 700;
+        text-decoration: none;
+      }
+
+      .skip-link:focus-visible {
+        left: 16px;
+        z-index: 50;
+      }
+
+      .bench-shell {
+        width: 100%;
+        max-width: 1240px;
+        min-width: 0;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      .bench-card {
+        width: 100%;
+        min-width: 0;
+        background: linear-gradient(180deg, var(--aw-surface-hi), transparent 45%), var(--aw-bg);
+        border: 1px solid var(--aw-line);
+        border-radius: var(--aw-radius);
+        padding: 20px 22px;
+      }
+
+      .bench-nav {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--aw-line);
+      }
+
+      .bench-nav-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .bench-nav-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: 36px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--aw-control-line);
+        background: var(--aw-control-bg);
+        color: var(--aw-text);
+        text-decoration: none;
+        font-size: 0.9rem;
+        font-weight: 500;
+        transition: background-color 140ms ease, border-color 140ms ease;
+      }
+
+      .bench-nav-link:hover {
+        background: var(--aw-control-hover);
+        color: var(--aw-text);
+      }
+
+      .bench-nav-link[aria-current='page'] {
+        border-color: var(--aw-accent);
+        background: var(--aw-accent-bg);
+        color: var(--aw-text);
+        font-weight: 600;
+      }
+
+      .bench-meta {
+        font-size: 0.85rem;
+        color: var(--aw-dim);
+      }
+
+      .bench-hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr);
+        gap: 20px;
+        align-items: center;
+        padding-top: 16px;
+      }
+
+      .bench-hero > * {
+        min-width: 0;
+      }
+
+      .bench-hero h1 {
+        margin: 0 0 8px;
+        font-size: clamp(1.5rem, 2.8vw, 2.15rem);
+        line-height: 1.2;
+        letter-spacing: -0.01em;
+      }
+
+      .bench-lead {
+        margin: 0;
+        color: var(--aw-dim);
+        font-size: 0.97rem;
+        max-width: 68ch;
+      }
+
+      .bench-cta-box {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 16px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-accent);
+        background: rgb(255 200 114 / 0.08);
+      }
+
+      .bench-cta {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 10px 18px;
+        border-radius: var(--aw-control-radius);
+        background: var(--aw-accent);
+        color: var(--aw-accent-ink);
+        font-weight: 700;
+        font-size: 0.96rem;
+        text-decoration: none;
+        text-align: center;
+        border: 1px solid transparent;
+        transition: filter 140ms ease, transform 140ms ease;
+      }
+
+      .bench-cta:hover {
+        color: var(--aw-accent-ink);
+        filter: brightness(1.06);
+      }
+
+      .bench-cta-note {
+        margin: 0;
+        font-size: 0.82rem;
+        color: var(--aw-dim);
+        line-height: 1.4;
+      }
+
+      .bench-section-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+
+      .bench-section-head h2 {
+        margin: 0;
+        font-size: 1.15rem;
+        font-weight: 650;
+        letter-spacing: 0.01em;
+      }
+
+      .bench-section-sub {
+        margin: 4px 0 0;
+        font-size: 0.9rem;
+        color: var(--aw-dim);
+      }
+
+      .bench-kpis {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+      }
+
+      .bench-kpi {
+        padding: 14px 16px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-line);
+        background: var(--aw-bg-strong);
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .bench-kpi-label {
+        font-size: 0.78rem;
+        text-transform: uppercase;
+        letter-spacing: 0.07em;
+        color: var(--aw-dim);
+        font-weight: 600;
+      }
+
+      .bench-kpi-value {
+        font-size: 1.45rem;
+        font-weight: 700;
+        line-height: 1.2;
+      }
+
+      .bench-kpi-detail {
+        font-size: 0.84rem;
+        color: var(--aw-dim);
+      }
+
+      .bench-controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 18px;
+        align-items: center;
+        margin-bottom: 14px;
+      }
+
+      .bench-control-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .bench-control-label {
+        font-size: 0.82rem;
+        color: var(--aw-dim);
+        font-weight: 600;
+        margin-right: 4px;
+      }
+
+      .bench-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 36px;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--aw-control-line);
+        background: var(--aw-control-bg);
+        color: var(--aw-text);
+        font: inherit;
+        font-size: 0.86rem;
+        cursor: pointer;
+        transition: background-color 120ms ease, border-color 120ms ease;
+      }
+
+      .bench-chip:hover {
+        background: var(--aw-control-hover);
+      }
+
+      .bench-chip[data-aw-kind='choice']::before {
+        content: '';
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        border: 1.5px solid var(--aw-dim);
+        flex: 0 0 auto;
+      }
+
+      .bench-chip[aria-checked='true'],
+      .bench-chip[aria-pressed='true'] {
+        border-color: var(--aw-accent);
+        background: var(--aw-accent-bg);
+        font-weight: 600;
+      }
+
+      .bench-chip[data-aw-kind='choice'][aria-checked='true']::before,
+      .bench-chip[data-aw-kind='choice'][aria-pressed='true']::before {
+        border-color: var(--aw-accent);
+        background: radial-gradient(circle, var(--aw-accent) 48%, transparent 52%);
+      }
+
+      .bench-select {
+        min-height: 36px;
+        padding: 6px 10px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-control-line);
+        background: var(--aw-bg-strong);
+        color: var(--aw-text);
+        font: inherit;
+        font-size: 0.86rem;
+      }
+
+      .bench-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: max(0.75rem, 11px);
+        font-weight: 700;
+        line-height: 1.25;
+        white-space: nowrap;
+        border: 1px solid var(--aw-line);
+      }
+
+      .bench-badge[data-status='pass'] {
+        color: var(--aw-good);
+        border-color: var(--aw-good);
+        border-style: solid;
+        background: rgb(134 224 162 / 0.14);
+      }
+
+      .bench-badge[data-status='warn'] {
+        color: var(--aw-warn);
+        border-color: var(--aw-warn);
+        border-style: dashed;
+        background: rgb(255 184 102 / 0.14);
+      }
+
+      .bench-badge[data-status='over'] {
+        color: var(--aw-bad);
+        border-color: var(--aw-bad);
+        border-width: 1.5px;
+        border-style: dashed;
+        background: rgb(255 143 143 / 0.16);
+      }
+
+      .bench-badge[data-status='unknown'] {
+        color: var(--aw-dim);
+        border-color: var(--aw-control-line);
+        border-style: dotted;
+        background: rgb(255 255 255 / 0.06);
+      }
+
+      .bench-badge[data-mode='pure-ts'] {
+        color: #c8e6ff;
+        border-color: #7ab8f5;
+        border-style: solid;
+        background: rgb(122 184 245 / 0.14);
+      }
+
+      .bench-badge[data-mode='wasm+ts-fallback'] {
+        color: var(--aw-accent);
+        border-color: var(--aw-accent);
+        border-style: solid;
+        background: rgb(255 200 114 / 0.14);
+      }
+
+      .bench-badge[data-mode='wgsl-gpu'] {
+        color: var(--aw-good);
+        border-color: var(--aw-good);
+        border-style: double;
+        border-width: 2px;
+        background: rgb(134 224 162 / 0.14);
+      }
+
+      .bench-tier-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        gap: 10px;
+        margin-bottom: 16px;
+      }
+
+      .bench-tier-card {
+        padding: 10px 12px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-line);
+        background: rgb(255 255 255 / 0.03);
+        font-size: 0.85rem;
+      }
+
+      .bench-tier-card strong {
+        display: block;
+        text-transform: capitalize;
+        margin-bottom: 2px;
+      }
+
+      .bench-chart-wrap {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        overflow-x: auto;
+        margin: 12px 0 16px;
+        padding: 10px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-line);
+        background: var(--aw-bg-strong);
+      }
+
+      .bench-chart-wrap svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        min-width: 520px;
+      }
+
+      .bench-meter {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 12px 14px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-line);
+        background: var(--aw-bg-strong);
+        margin-bottom: 14px;
+      }
+
+      .bench-meter-bar {
+        height: 10px;
+        border-radius: 999px;
+        background: rgb(255 255 255 / 0.1);
+        overflow: hidden;
+      }
+
+      .bench-meter-fill {
+        height: 100%;
+        background: var(--aw-accent);
+        border-radius: 999px;
+      }
+
+      .bench-fleet-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+        padding: 10px 14px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-line);
+        background: rgb(255 255 255 / 0.03);
+        margin-bottom: 14px;
+        font-size: 0.86rem;
+      }
+
+      .bench-formula {
+        margin-bottom: 14px;
+        padding: 10px 14px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-line);
+        background: rgb(255 255 255 / 0.03);
+        font-size: 0.86rem;
+      }
+
+      .bench-formula summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: var(--aw-text);
+      }
+
+      .bench-formula ul {
+        margin: 10px 0 0;
+        padding-left: 18px;
+        color: var(--aw-dim);
+      }
+
+      .bench-formula li + li {
+        margin-top: 4px;
+      }
+
+      .bench-table-wrap {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        overflow-x: auto;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-line);
+        background: var(--aw-bg-strong);
+      }
+
+      table.bench-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.86rem;
+        text-align: left;
+      }
+
+      .bench-table th,
+      .bench-table td {
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--aw-line);
+        vertical-align: top;
+      }
+
+      .bench-table th {
+        font-size: 0.78rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--aw-dim);
+        background: rgb(255 255 255 / 0.04);
+        white-space: nowrap;
+      }
+
+      .bench-table tr:last-child td {
+        border-bottom: none;
+      }
+
+      .bench-num {
+        text-align: right;
+        white-space: nowrap;
+      }
+
+      .bench-subtext {
+        display: block;
+        margin-top: 3px;
+        font-size: 0.79rem;
+        color: var(--aw-dim);
+      }
+
+      .bench-stack {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        align-items: center;
+      }
+
+      .bench-callout {
+        padding: 16px;
+        border-radius: var(--aw-control-radius);
+        border: 1px dashed var(--aw-control-line);
+        background: var(--aw-bg-strong);
+        color: var(--aw-dim);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .bench-callout strong {
+        color: var(--aw-text);
+      }
+
+      .bench-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 36px;
+        padding: 6px 14px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-control-line);
+        background: var(--aw-control-bg);
+        color: var(--aw-text);
+        font: inherit;
+        font-size: 0.88rem;
+        font-weight: 600;
+        cursor: pointer;
+        align-self: flex-start;
+      }
+
+      .bench-button:hover {
+        background: var(--aw-control-hover);
+      }
+
+      .bench-footer {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 0.84rem;
+        color: var(--aw-dim);
+        padding: 8px 4px;
+      }
+
+      @media (max-width: 820px) {
+        .bench-hero {
+          grid-template-columns: 1fr;
+        }
+        .bench-card {
+          padding: 16px;
+        }
+      }
+
+      @media (pointer: coarse) {
+        .bench-nav-link,
+        .bench-chip,
+        .bench-select,
+        .bench-button,
+        .bench-cta {
+          min-height: 44px;
+          min-width: 44px;
+        }
+      }
+
+      @media (prefers-contrast: more) {
+        :root {
+          --aw-bg: rgb(6 8 12 / 0.96);
+          --aw-bg-strong: #06080c;
+          --aw-surface-hi: transparent;
+          --aw-line: rgb(255 255 255 / 0.65);
+          --aw-control-line: rgb(255 255 255 / 0.85);
+          --aw-control-bg: rgb(255 255 255 / 0.14);
+          --aw-control-hover: rgb(255 255 255 / 0.28);
+          --aw-text: #ffffff;
+          --aw-dim: #e4eaf5;
+          --aw-accent: #ffd98a;
+        }
+        :focus-visible {
+          outline-width: 3px;
+        }
+      }
+
+      @media (prefers-reduced-transparency: reduce) {
+        :root {
+          --aw-bg: var(--aw-bg-strong);
+          --aw-surface-hi: transparent;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms;
+          animation-duration: 0.01ms;
+        }
+      }
+
+      @media (forced-colors: active) {
+        :root {
+          --aw-bg: Canvas;
+          --aw-bg-strong: Canvas;
+          --aw-page-bg: Canvas;
+          --aw-surface-hi: transparent;
+          --aw-line: CanvasText;
+          --aw-control-line: ButtonText;
+          --aw-control-bg: ButtonFace;
+          --aw-control-hover: ButtonFace;
+          --aw-text: CanvasText;
+          --aw-dim: CanvasText;
+          --aw-accent: Highlight;
+          --aw-accent-ink: HighlightText;
+          --aw-accent-bg: Highlight;
+          --aw-good: Highlight;
+          --aw-warn: Highlight;
+          --aw-bad: Highlight;
+        }
+        :focus-visible {
+          outline: 2px solid Highlight;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to benchmark results</a>
+    <div id="bench-app" class="bench-shell">
+      <header class="bench-card">
+        <nav class="bench-nav" aria-label="Arcward public navigation">
+          <div class="bench-nav-links">
+            <a class="bench-nav-link" href="/">Play Arcward</a>
+            <a class="bench-nav-link" href="/changelog">Changelog</a>
+            <a class="bench-nav-link" href="/benchmarks" aria-current="page">Benchmarks</a>
+          </div>
+          <div id="bench-meta" class="bench-meta" role="status" aria-live="polite">
+            Loading verified snapshot…
+          </div>
+        </nav>
+
+        <div class="bench-hero">
+          <div>
+            <h1>Arcward Public Performance Ledger</h1>
+            <p class="bench-lead">
+              Verified Apple Metal 3 GPU frame and pass budgets, an honest full-game Pure JS/TS vs.
+              WASM lifecycle and memory-residency scorecard across every package, cold-boot JS
+              bundle diet history, and k&nbsp;&ge;&nbsp;5 anonymized community device tiers.
+            </p>
+          </div>
+          <div class="bench-cta-box">
+            <a class="bench-cta" data-bench-cta="phone" href="/bench/phone/">
+              Run benchmark on your device
+            </a>
+            <p class="bench-cta-note">
+              Runs a short scripted walk on your GPU. Respects Global Privacy Control &amp;
+              telemetry opt-out; public tiers only publish when k&nbsp;&ge;&nbsp;5 anonymous runs
+              match a coarse GPU vendor bucket.
+            </p>
+          </div>
+        </div>
+      </header>
+
+      <main id="main-content" tabindex="-1" class="bench-shell">
+        <section id="section-kpis" class="bench-card" aria-labelledby="heading-kpis">
+          <div class="bench-section-head">
+            <h2 id="heading-kpis">Executive Scorecards</h2>
+          </div>
+          <div id="bench-kpis-body" class="bench-callout" role="status">
+            Loading verified performance metrics…
+          </div>
+        </section>
+
+        <section id="section-gpu" class="bench-card" aria-labelledby="heading-gpu">
+          <div class="bench-section-head">
+            <div>
+              <h2 id="heading-gpu">Verified Apple Metal 3 GPU Frame &amp; Pass Breakdown</h2>
+              <p class="bench-section-sub">
+                Real hardware GPU timestamp captures against the 16.67 ms (60 fps) frame budget and
+                hardware-tier ceilings. Software adapters are strictly excluded.
+              </p>
+            </div>
+          </div>
+          <div id="bench-gpu-body" class="bench-callout" role="status">
+            Loading verified Metal 3 GPU pass data…
+          </div>
+        </section>
+
+        <section id="section-subsystems" class="bench-card" aria-labelledby="heading-subsystems">
+          <div class="bench-section-head">
+            <div>
+              <h2 id="heading-subsystems">
+                Full-Game Logic Coverage &amp; Pure JS/TS vs. WASM Decision Scorecard
+              </h2>
+              <p class="bench-section-sub">
+                Every pure JS/TS package and app side by side with WASM-accelerated subsystems: wire
+                size, cold overhead, steady-state latency, amortized break-even calls, linear memory
+                residency, and honest CI benchmark coverage.
+              </p>
+            </div>
+          </div>
+          <div id="bench-subsystems-body" class="bench-callout" role="status">
+            Loading full-game subsystem inventory…
+          </div>
+        </section>
+
+        <section id="section-cold-boot" class="bench-card" aria-labelledby="heading-cold-boot">
+          <div class="bench-section-head">
+            <div>
+              <h2 id="heading-cold-boot">Cold-Boot &amp; JS Bundle Diet Timeline</h2>
+              <p class="bench-section-sub">
+                Tracks bare <code>/</code> initial HTML + preload gzip weight against the 170 kB
+                ceiling and <code>onboarding-boot</code> against the 90 kB ceiling.
+              </p>
+            </div>
+          </div>
+          <div id="bench-cold-boot-body" class="bench-callout" role="status">
+            Loading cold-boot bundle timeline…
+          </div>
+        </section>
+
+        <section id="section-community" class="bench-card" aria-labelledby="heading-community">
+          <div class="bench-section-head">
+            <div>
+              <h2 id="heading-community">Live Community GPU-Tier Summary (k &ge; 5 Anonymized)</h2>
+              <p class="bench-section-sub">
+                Aggregated from voluntary <code>/bench/phone/</code> runs and coarse telemetry
+                histograms with strict k&nbsp;&ge;&nbsp;5 bucket suppression and zero session IDs,
+                IPs, or world addresses.
+              </p>
+            </div>
+          </div>
+          <div id="bench-community-body" class="bench-callout" role="status">
+            Checking live anonymized community summary…
+          </div>
+        </section>
+      </main>
+
+      <footer class="bench-footer">
+        <span>
+          Standalone public ledger &middot; +0 B on bare <code>/</code> cold boot &middot; strict
+          CSP
+        </span>
+        <span>
+          <a href="/">Play Arcward</a> &middot; <a href="/changelog">Changelog</a> &middot;
+          <a href="/bench/phone/">Run device benchmark</a>
+        </span>
+      </footer>
+    </div>
+    <script type="module" src="/src/benchmarks/entry.ts"></script>
+  </body>
+</html>
