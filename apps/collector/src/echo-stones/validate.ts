@@ -59,7 +59,8 @@ export type EchoStoneAudioContentType = (typeof ECHO_STONE_AUDIO_CONTENT_TYPES)[
 const TIMBRE_SET = new Set<string>(ECHO_STONE_TIMBRES);
 const CADENCE_SET = new Set<string>(ECHO_STONE_CADENCES);
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
-const AGENT_ID_RE = /^agent:[a-z0-9][a-z0-9_-]{0,23}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+const AGENT_ID_RE =
+  /^agent:(?:p_[0-9a-f]{32}|[a-z0-9][a-z0-9_-]{0,23}):[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
 const AUDIO_KEY_RE = /^[0-9a-f]{64}$/;
 const INT32_MIN = -0x80000000;
 const INT32_MAX = 0x7fffffff;

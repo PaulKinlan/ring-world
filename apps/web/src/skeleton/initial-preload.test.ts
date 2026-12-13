@@ -5,16 +5,27 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { appendKeptQueryExtras as transformAppendKeptQueryExtras } from '../instant-class-switch/transform.ts';
 import { BARE_ROOT_LAZY_WORKER_FLAGS } from './bare-launcher-flags.ts';
 import { BARE_ROOT_LAZY_WORKER_FLAGS as LAUNCHERS_BARE_FLAGS } from './bare-launchers.ts';
+import { DEFAULT_FLAGS_BY_GROUP, defaultEntries, defaultFlagsByGroup } from './default-flags.ts';
+import {
+  bootFlagPlaceholders,
+  needsOptInConfigurePreload,
+  preloadOptInConfigureFlags,
+  resolveActiveLazyFlags,
+} from './flag-manifest.ts';
+import { allFlags } from './flags.ts';
 import { seedWorkerIfReady } from './lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './query-extras.ts';
 import { startSkeleton, BARE_ROOT_LAZY_WORKER_FLAGS as WIRE_BARE_FLAGS } from './wire.ts';
 
 const RAW_SOURCES = {
-  ...import.meta.glob(['../app.ts', './wire.ts', './bare-launchers.ts'], {
-    eager: true,
-    query: '?raw',
-    import: 'default',
-  }),
+  ...import.meta.glob(
+    ['../app.ts', './wire.ts', './bare-launchers.ts', './default-flags.ts', './flag-manifest.ts'],
+    {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    },
+  ),
   ...import.meta.glob(
     [
       '../../../../packages/light/src/clock.ts',
@@ -81,10 +92,22 @@ describe('initial HTML preload diet (#5374)', () => {
     }
 
     const wireImports = extractStaticValueImports(readSource('./wire.ts'));
-    for (const forbidden of ['./bare-launchers.ts', '../world.ts', '../craft/bridge.ts']) {
+    for (const forbidden of [
+      './bare-launchers.ts',
+      '../world.ts',
+      '../craft/bridge.ts',
+      './flags.ts',
+    ]) {
       expect(wireImports, `wire.ts must not statically import ${forbidden}`).not.toContain(
         forbidden,
       );
+    }
+
+    for (const rel of ['./default-flags.ts', './flag-manifest.ts']) {
+      const imports = extractStaticValueImports(readSource(rel));
+      expect(imports, `${rel} must not statically import ./flags.ts`).not.toContain('./flags.ts');
+      expect(imports).not.toContain('virtual:arcward-default-flags-lazy');
+      expect(imports).not.toContain('virtual:arcward-optin-flags-lazy');
     }
 
     const launcherImports = extractStaticValueImports(readSource('./bare-launchers.ts'));
@@ -248,5 +271,43 @@ describe('initial HTML preload diet (#5374)', () => {
     expect(parseFlags('?flags=ui-onboarding-and-privacy').has('ui-onboarding-and-privacy')).toBe(
       true,
     );
+  });
+
+  it('keeps virtual flag manifest 100% consistent with allFlags() and lazily preloads opt-in configure flags (#5374)', async () => {
+    const liveFlags = allFlags();
+    expect(DEFAULT_FLAGS_BY_GROUP).toEqual(defaultFlagsByGroup(defaultEntries(liveFlags)));
+
+    const placeholders = bootFlagPlaceholders();
+    expect(placeholders.map((f) => f.name)).toEqual(liveFlags.map((f) => f.name));
+    expect(placeholders.filter((f) => f.defaultEnabled === true).map((f) => f.name)).toEqual(
+      liveFlags.filter((f) => f.defaultEnabled === true).map((f) => f.name),
+    );
+    expect(placeholders.filter((f) => f.replacesSkeletonHud === true).map((f) => f.name)).toEqual(
+      liveFlags.filter((f) => f.replacesSkeletonHud === true).map((f) => f.name),
+    );
+
+    expect(needsOptInConfigurePreload('')).toBe(false);
+    expect(needsOptInConfigurePreload('?class=small&t=0.4')).toBe(false);
+    expect(needsOptInConfigurePreload('?flags=debug-grid')).toBe(false);
+    expect(needsOptInConfigurePreload('?flags=copy-snapshots,keyboard-look')).toBe(false);
+    expect(needsOptInConfigurePreload('?flags=no-ringworld-flight')).toBe(false);
+    expect(needsOptInConfigurePreload('?flags=ringworld-flight')).toBe(true);
+    const copyPlaceholder = placeholders.find((f) => f.name === 'copy-snapshots');
+    expect(typeof copyPlaceholder?.configure).toBe('function');
+
+    // Resolving a default apply()-only flag (craft) must not require loading opt-in configure flags:
+    const craftStub = placeholders.find((f) => f.name === 'craft');
+    expect(craftStub).toBeDefined();
+    if (craftStub) {
+      const [resolvedCraft] = await resolveActiveLazyFlags([craftStub]);
+      expect(resolvedCraft?.name).toBe('craft');
+      expect(typeof resolvedCraft?.apply).toBe('function');
+    }
+    expect(needsOptInConfigurePreload('?flags=ringworld-flight')).toBe(true);
+
+    await preloadOptInConfigureFlags('?flags=ringworld-flight');
+    expect(needsOptInConfigurePreload('?flags=ringworld-flight')).toBe(false);
+    const flightFlag = bootFlagPlaceholders().find((f) => f.name === 'ringworld-flight');
+    expect(typeof flightFlag?.configure).toBe('function');
   });
 });

@@ -118,6 +118,7 @@ export interface McpExecutionOptions {
   readonly protectedZones?: readonly ProtectedZoneAnchor[];
   readonly clientIpKey?: string;
   readonly skipHandlerIpLimit?: boolean;
+  readonly verifiedAgent?: boolean;
   readonly onAgentPose?: (event: McpAgentPresenceEvent) => void | Promise<void>;
   readonly now?: () => number;
 }
@@ -196,7 +197,7 @@ async function persistAgentWorldOp(
   // Idempotent duplicate check (mirrors routes/world.ts exact semantics).
   const existing = await db
     .prepare(
-      `SELECT seq, kind, action, entity_id, payload_json
+      `SELECT seq, kind, action, entity_id, author_id, payload_json
        FROM world_ops
        WHERE ring_key = ?1 AND client_op_id = ?2`,
     )
@@ -206,11 +207,13 @@ async function persistAgentWorldOp(
       kind: string;
       action: string;
       entity_id: string;
+      author_id: string;
       payload_json: string;
     }>();
 
   if (existing) {
     if (
+      existing.author_id !== identity.authorId ||
       existing.kind !== op.kind ||
       existing.action !== op.action ||
       existing.entity_id !== op.entityId ||
@@ -267,7 +270,10 @@ async function persistAgentWorldOp(
       `INSERT INTO world_ops (
          ring_key, rs, ru, kind, action, entity_id, client_op_id,
          author_id, author_kind, sim_time_s, created_at, hidden, payload_json
-       ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12)
+       ) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12
+       WHERE ?8 = COALESCE((SELECT author_id FROM world_ops
+         WHERE ring_key = ?1 AND kind = ?4 AND entity_id = ?6 AND action = ?5 AND hidden = 0
+         ORDER BY seq DESC LIMIT 1), ?8)
        RETURNING seq`,
     )
     .bind(
@@ -286,10 +292,12 @@ async function persistAgentWorldOp(
     )
     .first<{ seq: number }>();
 
+  if (!inserted)
+    return { ok: false, error: { kind: 'forbidden', message: 'entity belongs to another author' } };
   return okResult({
     ok: true,
     duplicate: false,
-    seq: inserted?.seq ?? 0,
+    seq: inserted.seq,
     ringKey,
     region: { rs: op.rs, ru: op.ru, edgeM: WORLD_REGION_EDGE_M },
     kind: op.kind,
@@ -298,6 +306,12 @@ async function persistAgentWorldOp(
     authorId: identity.authorId,
     authorKind: 'agent',
   });
+}
+
+// The presence wire still caps the provider at 24 characters (#5570). Preserve every
+// owner bit by moving the final ten hex digits into the slug, never into stored ops.
+function presenceId(authorId: string): string {
+  return authorId.replace(/^agent:(p_[a-f0-9]{22})([a-f0-9]{10}):(\d+)$/, 'agent:$1:$2-$3');
 }
 
 function parseHabitatOverrides(args: Record<string, unknown>): RingHabitatOverrides | undefined {
@@ -1273,11 +1287,11 @@ const handlers: Record<McpToolName, Handler> = {
         maxItems: finiteOpt(args.maxItems),
       });
       const habitat = describeHabitatGeometry(session.runtime.spec, surroundings.pose.pos);
-      if (classifyWorldAccess(args) === 'shared') {
+      if (opts.verifiedAgent && classifyWorldAccess(args) === 'shared') {
         await emitAgentPresencePose(
           {
             ringKey,
-            authorId: identity.authorId,
+            authorId: presenceId(identity.authorId),
             mode: 'walk',
             pos: surroundings.pose.pos,
             yawRad: (surroundings.pose.yawDeg * Math.PI) / 180,
@@ -1473,11 +1487,11 @@ const handlers: Record<McpToolName, Handler> = {
       },
       1 / 20, // 20 Hz headless steps keep Worker CPU < 10 ms even for full 20 s walks
     );
-    if (classifyWorldAccess(args) === 'shared') {
+    if (opts.verifiedAgent && classifyWorldAccess(args) === 'shared') {
       await emitAgentPresencePose(
         {
           ringKey,
-          authorId: identity.authorId,
+          authorId: presenceId(identity.authorId),
           mode,
           pos: runResult.finalPos,
           yawRad: (runResult.surroundings.pose.yawDeg * Math.PI) / 180,

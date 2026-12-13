@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { browserTest } from '@arcward/testkit';
+import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
 import { surfaces } from './dev/surfaces.ts';
 
@@ -20,7 +21,7 @@ const config = browserTest({
 });
 export default {
   ...config,
-  plugins: [...(config.plugins ?? []), surfaces(repo), models(repo)],
+  plugins: [...(config.plugins ?? []), surfaces(repo), models(repo), flagManifest(repo)],
   test: {
     ...config.test,
     testTimeout: 30_000,
