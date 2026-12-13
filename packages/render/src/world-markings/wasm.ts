@@ -222,12 +222,60 @@ interface AtlasWasmExports {
   bakeStampAtlas(safeSize: number): void;
 }
 
-function initAtlasWasmKernel(): AtlasWasmExports | null {
+const WORLD_MARKINGS_IDLE_RELEASE_MS = 250;
+
+let cachedModule: WebAssembly.Module | null | undefined;
+let cachedKernel: AtlasWasmExports | null | undefined;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearWorldMarkingsIdleTimer(): void {
+  if (idleReleaseTimer !== null) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+/** Releases the 22-page linear WASM instance while keeping the compiled Module cached. */
+export function disposeWorldMarkingsWasmInstance(): void {
+  clearWorldMarkingsIdleTimer();
+  cachedKernel = undefined;
+}
+
+function scheduleWorldMarkingsIdleRelease(): void {
+  clearWorldMarkingsIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(() => {
+    idleReleaseTimer = null;
+    cachedKernel = undefined;
+  }, WORLD_MARKINGS_IDLE_RELEASE_MS);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+  idleReleaseTimer = timer;
+}
+
+function getAtlasWasmModule(): WebAssembly.Module | null {
+  if (cachedModule !== undefined) return cachedModule;
   try {
+    if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+      cachedModule = null;
+      return null;
+    }
     const wasmBytes = getWorldMarkingsWasmBytes();
     const copy = new Uint8Array(wasmBytes.byteLength);
     copy.set(wasmBytes);
-    const mod = new WebAssembly.Module(copy);
+    cachedModule = new WebAssembly.Module(copy);
+    return cachedModule;
+  } catch {
+    cachedModule = null;
+    return null;
+  }
+}
+
+function initAtlasWasmKernel(): AtlasWasmExports | null {
+  const mod = getAtlasWasmModule();
+  if (!mod) return null;
+  try {
     const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as Partial<AtlasWasmExports>;
     if (!exports.mem || typeof exports.bakeStampAtlas !== 'function') {
@@ -263,18 +311,18 @@ function initAtlasWasmKernel(): AtlasWasmExports | null {
   }
 }
 
-let cachedKernel: AtlasWasmExports | null | undefined;
-
 function getAtlasWasmKernel(): AtlasWasmExports | null {
   if (cachedKernel === undefined) {
     cachedKernel = initAtlasWasmKernel();
   }
+  if (cachedKernel !== null) scheduleWorldMarkingsIdleRelease();
   return cachedKernel;
 }
 
-/** Clears the cached synchronous WASM instance so runtime fallback can be exercised in tests. */
+/** Clears the cached synchronous WASM module and instance so runtime fallback can be exercised in tests. */
 export function resetWorldMarkingsWasmCacheForTests(): void {
-  cachedKernel = undefined;
+  cachedModule = undefined;
+  disposeWorldMarkingsWasmInstance();
 }
 
 /**

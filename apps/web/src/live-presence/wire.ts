@@ -1,7 +1,19 @@
-// Phase-2 live-presence 44-byte binary pose codec & WebSocket transport adapter.
-// Mirrors `docs/design/37-mcp-webmcp-and-shared-worlds.md` and `@arcward/transport`
-// `presence-wire.ts` (`POSE_PACKET_BYTES = 44`, little-endian, naturally aligned).
+// Phase-2 live-presence 44-byte binary pose codec & `@arcward/transport` `WebSocketDoAdapter` bridge.
+// Mirrors `docs/design/37-mcp-webmcp-and-shared-worlds.md`, `docs/design/65-client-first-layering-and-transport.md`,
+// and `@arcward/transport` `presence-wire.ts` (`POSE_PACKET_BYTES = 44`, little-endian, naturally aligned).
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import {
+  createWebSocketDoAdapter,
+  type LinkQualityOptions,
+  type LinkQualityTracker,
+  type ReconnectBackoff,
+  type ReconnectBackoffConfig,
+  type TransportAdapter,
+  type WebSocketLike as TransportWebSocketLike,
+  type WebSocketDoAdapterOptions,
+  WS_READY_CONNECTING,
+  WS_READY_OPEN,
+} from '@arcward/transport';
 import { SHARED_WORLD_REGION_EDGE_M, type SharedWorldRegionCoord } from '../shared-world/types.ts';
 
 export const POSE_PACKET_BYTES = 44;
@@ -57,14 +69,9 @@ const I16_MAX = 32_767;
 const I32_MIN = -0x80000000;
 const I32_MAX = 0x7fffffff;
 const F32_MAX = 3.4028234663852886e38;
-const UTF8_ENCODER = new TextEncoder();
 
 function own(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function utf8ByteLength(text: string): number {
-  return UTF8_ENCODER.encode(text).byteLength;
 }
 
 function quantizeI16(value: number, scale: number): number {
@@ -478,11 +485,12 @@ export interface WebSocketLike {
 
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
-export const WS_CONNECTING = 0;
-export const WS_OPEN = 1;
+export const WS_CONNECTING = WS_READY_CONNECTING;
+export const WS_OPEN = WS_READY_OPEN;
 
 export interface ManagedSocket {
   readonly url: string;
+  readonly adapter: TransportAdapter;
   readonly isOpen: () => boolean;
   sendJson(payload: unknown): void;
   sendBinary(bytes: Uint8Array): void;
@@ -490,187 +498,148 @@ export interface ManagedSocket {
 }
 
 export interface ManagedSocketHandlers {
-  readonly onOpen?: () => void;
+  readonly onOpen?: (socket: ManagedSocket) => void;
   readonly onJson?: (msg: unknown) => void;
   readonly onBinary?: (bytes: Uint8Array) => void;
   readonly onClose?: () => void;
+  readonly onReconnecting?: () => void;
+  readonly onError?: (err: Error) => void;
+  readonly readOnly?: boolean;
+  readonly autoReconnect?: boolean;
+  readonly reconnectBackoff?: ReconnectBackoff | ReconnectBackoffConfig;
+  readonly linkQuality?: LinkQualityTracker | LinkQualityOptions;
+  readonly maxControlQueued?: number;
+  readonly maxDatagramQueued?: number;
+  readonly congestionBytes?: number;
 }
 
-const MAX_PENDING_FRAMES = 32;
-
 /**
- * Thin WebSocket adapter mirroring `WebSocketPort`: sets `binaryType = 'arraybuffer'`,
- * buffers frames (with defensive `.slice()` on binary buffers) while `CONNECTING`,
- * enforces the `64 KiB` payload cap, isolates malformed JSON, and removes all listeners on close.
+ * Opens a managed WebSocket backed by `@arcward/transport`'s canonical `WebSocketDoAdapter`:
+ * routes JSON control messages through `adapter.control`, binary `44 B` poses through
+ * `adapter.datagrams` (with bounded drop-oldest queueing and `bytes.slice()` alias protection),
+ * enforces the `64 KiB` UTF-8 & binary cap, and detaches listeners cleanly on close.
  */
 export function openManagedSocket(
   url: string,
   createSocket: WebSocketFactory,
-  handlers: ManagedSocketHandlers,
+  handlers: ManagedSocketHandlers = {},
 ): ManagedSocket {
   const safeHandlers: ManagedSocketHandlers =
     handlers && typeof handlers === 'object' && !Array.isArray(handlers) ? handlers : {};
-  const ws = createSocket(url);
-  try {
-    ws.binaryType = 'arraybuffer';
-  } catch {
-    // Ignore read-only stub sockets.
-  }
 
-  let closed = false;
-  const queue: (string | Uint8Array)[] = [];
+  let clientClosed = false;
+  let notifiedClose = false;
+  let syncFactoryFailed = false;
+  let syncFactoryError: unknown;
 
-  const flush = (): void => {
-    if (closed || ws.readyState !== WS_OPEN) return;
-    while (queue.length > 0 && !closed && ws.readyState === WS_OPEN) {
-      const next = queue.shift();
-      if (next === undefined) break;
-      try {
-        ws.send(next);
-      } catch {
-        break;
-      }
-    }
-  };
-
-  const onOpen = (): void => {
-    if (closed) return;
-    flush();
-    try {
-      safeHandlers.onOpen?.();
-    } catch {
-      // Isolate callback throws.
-    }
-  };
-
-  const onMessage = (ev: unknown): void => {
-    if (closed) return;
-    const data = (ev as { data?: unknown } | null)?.data;
-    if (data instanceof ArrayBuffer) {
-      if (data.byteLength > MAX_WS_PAYLOAD_BYTES) return;
-      try {
-        safeHandlers.onBinary?.(new Uint8Array(data));
-      } catch {
-        // Isolate binary handler throws.
-      }
-      return;
-    }
-    if (ArrayBuffer.isView(data)) {
-      if (data.byteLength > MAX_WS_PAYLOAD_BYTES) return;
-      try {
-        safeHandlers.onBinary?.(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-      } catch {
-        // Isolate binary handler throws.
-      }
-      return;
-    }
-    if (typeof data === 'string') {
-      if (data.length > MAX_WS_PAYLOAD_BYTES || utf8ByteLength(data) > MAX_WS_PAYLOAD_BYTES) return;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(data);
-      } catch {
-        return;
-      }
-      try {
-        safeHandlers.onJson?.(parsed);
-      } catch {
-        // Isolate JSON handler throws.
-      }
-    }
-  };
-
-  const onClose = (): void => {
-    if (closed) return;
-    closed = true;
-    queue.length = 0;
-    cleanupListeners();
-    try {
-      safeHandlers.onClose?.();
-    } catch {
-      // Isolate close handler throws.
-    }
-  };
-
-  const onError = (): void => {
-    // Errors are followed by close; isolate unhandled error events cleanly.
-  };
-
-  const cleanupListeners = (): void => {
-    try {
-      ws.removeEventListener('open', onOpen);
-      ws.removeEventListener('message', onMessage);
-      ws.removeEventListener('close', onClose);
-      ws.removeEventListener('error', onError);
-    } catch {
-      // Ignore teardown errors on already-closed stubs.
-    }
-  };
-
-  try {
-    ws.addEventListener('open', onOpen);
-    ws.addEventListener('message', onMessage);
-    ws.addEventListener('close', onClose);
-    ws.addEventListener('error', onError);
-  } catch {
-    // Isolate listener attach errors on minimal stubs.
-  }
-
-  const enqueue = (frame: string | Uint8Array): void => {
-    if (closed) return;
-    if (ws.readyState === WS_OPEN) {
-      try {
-        ws.send(frame);
-      } catch {
-        // Ignore transient write failures; close handler manages reconnect.
-      }
-      return;
-    }
-    if (ws.readyState === WS_CONNECTING) {
-      if (queue.length >= MAX_PENDING_FRAMES) {
-        queue.shift();
-      }
-      queue.push(frame);
-    }
-  };
-
-  return {
+  const adapterOpts: WebSocketDoAdapterOptions = {
     url,
-    isOpen: () => !closed && ws.readyState === WS_OPEN,
-    sendJson(payload: unknown): void {
-      if (closed) return;
-      let text: string;
+    ...(safeHandlers.readOnly ? { endpoint: { origin: url, path: '/', readOnly: true } } : {}),
+    maxMessageBytes: MAX_WS_PAYLOAD_BYTES,
+    autoReconnect: safeHandlers.autoReconnect === true,
+    ...(safeHandlers.reconnectBackoff !== undefined
+      ? { reconnectBackoff: safeHandlers.reconnectBackoff }
+      : {}),
+    ...(safeHandlers.linkQuality !== undefined ? { linkQuality: safeHandlers.linkQuality } : {}),
+    ...(safeHandlers.maxControlQueued !== undefined
+      ? { maxControlQueued: safeHandlers.maxControlQueued }
+      : {}),
+    ...(safeHandlers.maxDatagramQueued !== undefined
+      ? { maxDatagramQueued: safeHandlers.maxDatagramQueued }
+      : {}),
+    ...(safeHandlers.congestionBytes !== undefined
+      ? { congestionBytes: safeHandlers.congestionBytes }
+      : {}),
+    socketFactory: (targetUrl) => {
       try {
-        text = JSON.stringify(payload);
+        return createSocket(targetUrl) as unknown as TransportWebSocketLike;
+      } catch (err) {
+        syncFactoryFailed = true;
+        syncFactoryError = err;
+        throw err;
+      }
+    },
+  };
+
+  const adapter = createWebSocketDoAdapter(adapterOpts);
+  let cleanupSubs = (): void => {};
+
+  const managed: ManagedSocket = {
+    url,
+    adapter,
+    isOpen: () => !clientClosed && adapter.state() === 'open',
+    sendJson(payload: unknown): void {
+      if (clientClosed) return;
+      try {
+        adapter.control.postMessage(payload);
       } catch {
-        return;
+        // Silently drop oversized (>64 KiB UTF-8), non-JSON, full-queue, or closed frames.
       }
-      if (
-        typeof text !== 'string' ||
-        text.length > MAX_WS_PAYLOAD_BYTES ||
-        utf8ByteLength(text) > MAX_WS_PAYLOAD_BYTES
-      ) {
-        return;
-      }
-      enqueue(text);
     },
     sendBinary(bytes: Uint8Array): void {
-      if (closed || !(bytes instanceof Uint8Array) || bytes.byteLength > MAX_WS_PAYLOAD_BYTES) {
-        return;
-      }
-      // Defensive copy when buffering so callers reusing a scratch Uint8Array never alias queued frames.
-      enqueue(ws.readyState === WS_OPEN ? bytes : bytes.slice());
+      if (clientClosed) return;
+      adapter.datagrams.send(bytes);
     },
     close(): void {
-      if (closed) return;
-      closed = true;
-      queue.length = 0;
-      cleanupListeners();
-      try {
-        ws.close(1000, 'client-close');
-      } catch {
-        // Ignore close errors.
-      }
+      if (clientClosed) return;
+      clientClosed = true;
+      cleanupSubs();
+      adapter.close(1000, 'client-close');
     },
   };
+
+  const unsubControl = adapter.onControl((msg) => {
+    if (clientClosed) return;
+    safeHandlers.onJson?.(msg);
+  });
+  const unsubDatagram = adapter.onDatagram((bytes) => {
+    if (clientClosed) return;
+    safeHandlers.onBinary?.(bytes);
+  });
+  const unsubError = adapter.onError((err) => {
+    if (clientClosed) return;
+    safeHandlers.onError?.(err);
+  });
+  const unsubState = adapter.onStateChange((state) => {
+    if (clientClosed) return;
+    if (state === 'open') {
+      safeHandlers.onOpen?.(managed);
+      return;
+    }
+    if (state === 'reconnecting') {
+      safeHandlers.onReconnecting?.();
+      return;
+    }
+    if (state === 'closed' && !notifiedClose) {
+      notifiedClose = true;
+      cleanupSubs();
+      safeHandlers.onClose?.();
+    }
+  });
+
+  cleanupSubs = (): void => {
+    unsubControl();
+    unsubDatagram();
+    unsubState();
+    unsubError();
+  };
+
+  const connectPromise = adapter.connect();
+  connectPromise.catch(() => {
+    if (syncFactoryFailed || clientClosed || notifiedClose) return;
+    if (adapter.state() !== 'reconnecting') {
+      notifiedClose = true;
+      cleanupSubs();
+      adapter.close(1006, 'connect-failed');
+      safeHandlers.onClose?.();
+    }
+  });
+
+  if (syncFactoryFailed) {
+    cleanupSubs();
+    adapter.close(1006, 'ctor-failed');
+    throw syncFactoryError;
+  }
+
+  return managed;
 }
