@@ -2,7 +2,7 @@
 // groves, journeys, overview, hull, telescope, and transit subsystems (#5637, Design 70).
 //
 // Specifically surfaces ROI on `pass2-batch` (5-kernel memory), `plants-kernel`, `overview-kernel`,
-// `cylinder-overview-kernel`, `hull-kernel`, `telescope-*-kernel`, and `transit-kernel` (5 MiB).
+// `cylinder-overview-kernel`, `hull-kernel`, and `telescope-*-kernel` (with `transit` pure-TS).
 import { BUDGETS, PLANT_TILE_LEVEL, type RingSpec } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { expect, test } from 'vitest';
@@ -35,7 +35,6 @@ import { telescopeView } from '../telescope/view.ts';
 import { setForceTelescopeWasmFallback } from '../telescope/wasm/runtime.ts';
 import { getTransitLayout } from '../transit/lattice.ts';
 import { findTransitRoute } from '../transit/route.ts';
-import { setForceTransitTsFallback } from '../transit/wasm/runtime.ts';
 import { placePlants } from './placement/place.ts';
 import { setPass2BatchWasmDisabledForTest } from './placement/wasm/pass2-batch/runtime.ts';
 import { setPlacementWasmDisabledForTest } from './placement/wasm/runtime.ts';
@@ -299,12 +298,6 @@ test('overview, plants-overlay, hull, telescope & transit (pure-ts FIRST vs wasm
         sink += v.heights.length + p.heights.length;
       }),
       bench('transit(route-orbital) pure-ts', () => {
-        setForceTransitTsFallback(true);
-        const rt = findTransitRoute(orbitalCtx, st0, st1);
-        sink += rt ? rt.hops.length : 0;
-      }),
-      bench('transit(route-orbital) wasm', () => {
-        setForceTransitTsFallback(false);
         const rt = findTransitRoute(orbitalCtx, st0, st1);
         sink += rt ? rt.hops.length : 0;
       }),
@@ -353,18 +346,14 @@ test('overview, plants-overlay, hull, telescope & transit (pure-ts FIRST vs wasm
       'tel-base+compose',
       'far-zoom',
     );
-    printLifeRow(
-      'transit/route(orbital)',
-      r.get('transit(route-orbital) pure-ts').latency.mean * 1000,
-      r.get('transit(route-orbital) wasm').latency.mean * 1000,
-      'transit-5MiB',
-      'a-star-route',
+    const transitUs = r.get('transit(route-orbital) pure-ts').latency.mean * 1000;
+    console.log(
+      `worldgen-life\t${'transit/route(orbital)'.padEnd(28)}\tts ${transitUs.toFixed(1).padStart(8)} us\t${'a-star-route'.padEnd(14)}\t-> TS_ONLY`,
     );
     expect(Number.isFinite(sink)).toBe(true);
   } finally {
     setCylinderOverviewWasmDisabledForTest(false);
     setInlandWaterWasmFallbackForTest(false);
     setForceTelescopeWasmFallback(false);
-    setForceTransitTsFallback(false);
   }
 });

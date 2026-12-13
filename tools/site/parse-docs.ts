@@ -276,6 +276,22 @@ export function parseDesignIndex(repoRoot: string): readonly DesignDocEntry[] {
 
 const FALLBACK_CHANGELOG: readonly ChangelogEntry[] = [
   {
+    id: '2026-12-13-living-uniqueness-and-metal3-speedups',
+    date: '2026-12-13',
+    title: 'Modular fauna, alien canopies, diegetic horizon cues & Metal 3 pass budgets',
+    summary:
+      'Every ring now evolves its own Spore-style articulated fauna, 5 procedural alien canopy archetypes with PBR frond cards, 8 ring-native micro-ecologies governed by a Serenity Director, and horizon exploration cues — alongside major 1440p WebGPU, v128 SIMD, and cold-boot speedups.',
+    category: 'world',
+    tryUrl: '/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&t=0.38',
+    tryLabel: 'Explore the updated ring',
+    highlights: [
+      'Modular fauna anatomy & Nano Banana 3 UV skins + 6 alien surfaces and 4 frond cards',
+      'Serenity Director & Options Life Density cap ambient micro-ecologies at <= 2 per vista (0.206 ms Metal 3)',
+      '1440p Metal 3 coalescing (-97.5% hero landmarks to 0.064 ms, -63.6% cave lighting to 0.263 ms) & -79.6% cold-load JS URLs',
+    ],
+    milestone: 'Waves 38–41 / M3',
+  },
+  {
     id: '2026-12-12-serene-skies-and-lighter-graphics',
     date: '2026-12-12',
     title: 'Calmer skies and automatic lighter graphics',

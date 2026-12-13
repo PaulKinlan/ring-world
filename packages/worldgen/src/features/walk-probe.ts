@@ -34,7 +34,6 @@ import {
   snapToStandableNearTs,
 } from './probe.ts';
 import { isFeatureInOneillOptionBWindow, resolveFeatureOptionBBandPairs } from './profiles.ts';
-import { evalWalkBase5Wasm } from './walk-wasm/index.ts';
 import { snapFindBaseCandidateWasm } from './wasm/runtime.ts';
 
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -46,7 +45,6 @@ const MAX_U_MARGIN_M = 2.0;
 const scratchWater: WaterInfo = emptyWaterInfo();
 const scratchBlend = createProvinceBlend();
 const snapCoordsScratch = new Float64Array(2);
-const base5Scratch = new Float64Array(7);
 const normOut = { ts0: 0, s: 0 };
 
 let lastCenterH = Number.NaN;
@@ -82,22 +80,6 @@ function normaliseTsSInto(ctx: RingContext, ts0: number, s: number): void {
   }
   normOut.ts0 = nTs0;
   normOut.s = nS;
-}
-
-function carveNormInSet(
-  ctx: RingContext,
-  regionSet: CarveSet,
-  ts0: number,
-  s: number,
-  u: number,
-  base: number,
-  info: WaterInfo | null,
-): number {
-  normaliseTsSInto(ctx, ts0, s);
-  const nTs0 = normOut.ts0;
-  const nS = normOut.s;
-  const uSafe = Number.isFinite(u) ? u : 0;
-  return carveInSet(regionSet, nTs0 * TILE_BASE_M + nS, uSafe, base, true, info);
 }
 
 function evalCarvedInSetAt(
@@ -212,83 +194,26 @@ export function probeStandableInSet(
     };
   }
 
-  const isDryRegion = regionSet.provinces.length === 0 && !regionSet.fineGrid;
-  const b5Status = evalWalkBase5Wasm(
-    ctx,
-    pos.ts0,
-    pos.s,
-    pos.u,
-    ctx.waterLevelM + DRY_CLEARANCE_M,
-    isDryRegion,
-    base5Scratch,
-  );
-  if (b5Status === 2 || b5Status === 3) {
-    lastCenterH = base5Scratch[0] as number;
+  const h = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s, pos.u, scratchWater);
+  lastCenterH = h;
+  if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
+  if (scratchWater.kind !== 0 && scratchWater.surfaceM > h + 0.01) return null;
+
+  const hPS = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s + SLOPE_EPS_M, pos.u, null);
+  const hMS = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s - SLOPE_EPS_M, pos.u, null);
+  const dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
+  if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
     return null;
   }
 
-  let h: number;
-  let dhds: number;
-  let dhdu: number;
-  let maxAmpM: number;
-  let ridgeWeight: number;
-
-  if (b5Status === 1) {
-    const bC = base5Scratch[0] as number;
-    const bPS = base5Scratch[1] as number;
-    const bMS = base5Scratch[2] as number;
-    const bPU = base5Scratch[3] as number;
-    const bMU = base5Scratch[4] as number;
-    maxAmpM = base5Scratch[5] as number;
-    ridgeWeight = base5Scratch[6] as number;
-    if (isDryRegion) {
-      h = bC;
-      lastCenterH = h;
-      if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
-      scratchWater.kind = WATER_KIND_IDS.none;
-      scratchWater.surfaceM = Number.NaN;
-      dhds = (bPS - bMS) * INV_TWO_SLOPE_EPS;
-      if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
-        return null;
-      }
-      dhdu = (bPU - bMU) * INV_TWO_SLOPE_EPS;
-    } else {
-      h = carveNormInSet(ctx, regionSet, pos.ts0, pos.s, pos.u, bC, scratchWater);
-      lastCenterH = h;
-      if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
-      if (scratchWater.kind !== 0 && scratchWater.surfaceM > h + 0.01) return null;
-      const hPS = carveNormInSet(ctx, regionSet, pos.ts0, pos.s + SLOPE_EPS_M, pos.u, bPS, null);
-      const hMS = carveNormInSet(ctx, regionSet, pos.ts0, pos.s - SLOPE_EPS_M, pos.u, bMS, null);
-      dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
-      if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
-        return null;
-      }
-      const hPU = carveNormInSet(ctx, regionSet, pos.ts0, pos.s, pos.u + SLOPE_EPS_M, bPU, null);
-      const hMU = carveNormInSet(ctx, regionSet, pos.ts0, pos.s, pos.u - SLOPE_EPS_M, bMU, null);
-      dhdu = (hPU - hMU) * INV_TWO_SLOPE_EPS;
-    }
-  } else {
-    h = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s, pos.u, scratchWater);
-    lastCenterH = h;
-    if (!Number.isFinite(h) || h <= ctx.waterLevelM + DRY_CLEARANCE_M) return null;
-    if (scratchWater.kind !== 0 && scratchWater.surfaceM > h + 0.01) return null;
-
-    const hPS = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s + SLOPE_EPS_M, pos.u, null);
-    const hMS = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s - SLOPE_EPS_M, pos.u, null);
-    dhds = (hPS - hMS) * INV_TWO_SLOPE_EPS;
-    if (!Number.isFinite(dhds) || dhds > MAX_STANDABLE_SLOPE || dhds < -MAX_STANDABLE_SLOPE) {
-      return null;
-    }
-
-    const hPU = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s, pos.u + SLOPE_EPS_M, null);
-    const hMU = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s, pos.u - SLOPE_EPS_M, null);
-    dhdu = (hPU - hMU) * INV_TWO_SLOPE_EPS;
-    let sNorm = (pos.ts0 + pos.s * INV_TILE_BASE) * ctx.invTilesAround0;
-    if (sNorm >= 1) sNorm = 0;
-    sampleProvinceInto(ctx, sNorm, u * ctx.invHalfWidthM, scratchBlend);
-    maxAmpM = scratchBlend.heightAmplitudeM;
-    ridgeWeight = scratchBlend.ridgeWeight;
-  }
+  const hPU = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s, pos.u + SLOPE_EPS_M, null);
+  const hMU = evalCarvedInSetAt(ctx, regionSet, pos.ts0, pos.s, pos.u - SLOPE_EPS_M, null);
+  const dhdu = (hPU - hMU) * INV_TWO_SLOPE_EPS;
+  let sNorm = (pos.ts0 + pos.s * INV_TILE_BASE) * ctx.invTilesAround0;
+  if (sNorm >= 1) sNorm = 0;
+  sampleProvinceInto(ctx, sNorm, u * ctx.invHalfWidthM, scratchBlend);
+  const maxAmpM = scratchBlend.heightAmplitudeM;
+  const ridgeWeight = scratchBlend.ridgeWeight;
 
   const slopeSq = dhds * dhds + dhdu * dhdu;
   if (!Number.isFinite(slopeSq) || slopeSq > MAX_STANDABLE_SLOPE * MAX_STANDABLE_SLOPE) return null;
