@@ -44,7 +44,7 @@ function clampPositive(v: number, fallback: number): number {
 }
 
 /** Pre-allocated CPU scratch for zero-allocation modular fauna packing & draw dispatch. */
-export interface ModularFaunaDrawScratch {
+interface ModularFaunaDrawScratch {
   readonly candIdx: Int32Array;
   readonly candSlot: Uint8Array;
   readonly candDs: Float32Array;
@@ -275,13 +275,13 @@ export function packModularFaunaInto(
   return accepted;
 }
 
-export interface LegacyFaunaOverrideView {
+interface LegacyFaunaOverrideView {
   readonly vertexBuffer: GPUBuffer;
   readonly indexBuffer: GPUBuffer;
   readonly lodRanges: readonly [FaunaMeshRange, FaunaMeshRange, FaunaMeshRange];
 }
 
-export interface FaunaDrawContext {
+interface FaunaDrawContext {
   pass: GPURenderPassEncoder | null;
   pipeline: GPURenderPipeline | null;
   farPipeline: GPURenderPipeline | null;
