@@ -31,6 +31,7 @@ import {
   FramePacingController,
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
+import { dispatchWorkerSidekickState, enqueueRenderWorkerEarly } from './frame/pass-targets.ts';
 import { Renderer } from './frame/renderer.ts';
 import { renderGroves } from './groves/index.ts';
 import { outputRangeFor } from './hdr/range.ts';
@@ -253,38 +254,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   const early: MainToRender[] = [];
 
   const enqueueEarly = (msg: MainToRender): void => {
-    if (isCoalescableEarly(msg)) {
-      for (let i = early.length - 1; i >= 0; i--) {
-        const prev = early[i];
-        if (!prev) continue;
-        if (
-          prev.type === msg.type ||
-          (msg.type === 'setRing' &&
-            (prev.type === 'setArtificialRepairs' || prev.type === 'setSidekickState'))
-        ) {
-          early.splice(i, 1);
-        }
-      }
-    } else if (msg.type === 'setSidekickState') {
-      const clearAll = msg.state === null && msg.sidekick === undefined;
-      const targetId = msg.state ? msg.state.sidekick : msg.sidekick;
-      for (let i = early.length - 1; i >= 0; i--) {
-        const prev = early[i];
-        if (prev?.type !== 'setSidekickState') continue;
-        if (clearAll) {
-          early.splice(i, 1);
-        } else {
-          const prevId = prev.state ? prev.state.sidekick : prev.sidekick;
-          if (targetId !== undefined && prevId === targetId) {
-            early.splice(i, 1);
-          }
-        }
-      }
-      if (early.length >= MAX_EARLY_MESSAGES) early.shift();
-    } else if (early.length >= MAX_EARLY_MESSAGES) {
-      early.shift();
-    }
-    early.push(msg);
+    enqueueRenderWorkerEarly(early, msg, MAX_EARLY_MESSAGES, isCoalescableEarly);
   };
 
   const safeDestroyRenderer = (target: Renderer | null): void => {
@@ -545,13 +515,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           r.setCraftState(m);
           break;
         case 'setSidekickState':
-          if (m.state === null) {
-            r.setSidekickState(
-              m.sidekick !== undefined ? { state: null, sidekick: m.sidekick } : { state: null },
-            );
-          } else if (m.state) {
-            r.setSidekickState({ state: m.state });
-          }
+          dispatchWorkerSidekickState(r, m);
           break;
         case 'setPlantings':
           renderGroves.set(m);

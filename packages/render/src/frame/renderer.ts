@@ -12,7 +12,6 @@
 // command buffer) are the only exceptions.
 import {
   ART_DIAL_DEFAULTS,
-  CRAFT_FLAG,
   type CraftTelemetry,
   createSeasonLook,
   emptyInputState,
@@ -20,7 +19,6 @@ import {
   FRAME_UNIFORMS_BYTES,
   frameMetric,
   type InputState,
-  MAX_RENDER_SIDEKICKS,
   type OutputRange,
   PASS_ORDER,
   QUALITY_LEVEL_OF,
@@ -38,7 +36,6 @@ import {
   type ShaderDebugMode,
   type ShaderDebugProbe,
   SIM_TICK_MS,
-  type SidekickRenderState,
   type SidekickRenderUpdate,
   type SnapshotViews,
   sanitizeSeasonLook,
@@ -92,6 +89,13 @@ import {
   type PassMeta,
   type PassModule,
 } from './pass-filter.ts';
+import {
+  applyCraftStateToPasses,
+  applyRenderFlagsToPasses,
+  applyShaderDebugToPasses,
+  probeShaderDebugInPasses,
+  SidekickStateRouter,
+} from './pass-targets.ts';
 import { discoverLazyPasses, LazyEcology, lazySlot } from './passes-lazy.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
@@ -196,28 +200,6 @@ interface Hists {
   frame: Hist;
 }
 
-interface CraftLookaheadTarget {
-  setCraftLookaheadState(state: CraftTelemetry, enabled: boolean): void;
-}
-
-interface CraftPassTarget {
-  setCraftState(state: CraftTelemetry): void;
-}
-
-interface SidekickPassTarget {
-  setSidekickState(update: SidekickRenderUpdate): void;
-}
-
-interface ShaderDebugPassTarget {
-  setMode(mode: ShaderDebugMode): void;
-  setSplitX(splitX: number): void;
-  requestProbe(normX: number, normY: number): Promise<ShaderDebugProbe | null>;
-}
-
-/**
- * Per-frame pass gate exposed structurally by `HullPass` (`#4953`, `#5174`) so `Renderer` can
- * skip passes suppressed outside the ring without eagerly importing the lazy `hull` pass module.
- */
 interface FramePassGate {
   readonly outside: boolean;
   setOutside(outside: boolean, passes: readonly RenderPass[]): boolean;
@@ -236,55 +218,6 @@ interface PassSlot {
   readonly load: (() => Promise<PassModule>) | null;
   loadPromise: Promise<PassModule> | null;
 }
-
-/**
- * A pass whose behaviour depends on render flags beyond its own creation flag (for example the sky
- * pass under `cylinder-light-sources`). The Renderer calls `setRenderFlags` with the worker's flags
- * once each time the pass is mounted, before its first `encode`.
- */
-interface RenderFlagsTarget {
-  setRenderFlags(flags: ReadonlySet<string>): void;
-}
-
-const takesRenderFlags = (p: RenderPass | undefined): p is RenderPass & RenderFlagsTarget =>
-  Boolean(p && typeof (p as Partial<RenderFlagsTarget>).setRenderFlags === 'function');
-
-const takesCraftLookahead = (p: RenderPass): p is RenderPass & CraftLookaheadTarget =>
-  typeof (p as Partial<CraftLookaheadTarget>).setCraftLookaheadState === 'function';
-
-const isCraftPass = (p: RenderPass | undefined): p is RenderPass & CraftPassTarget =>
-  Boolean(
-    p && p.name === 'craft' && typeof (p as Partial<CraftPassTarget>).setCraftState === 'function',
-  );
-
-const isSidekickPass = (p: RenderPass | undefined): p is RenderPass & SidekickPassTarget =>
-  Boolean(
-    p &&
-      p.name === 'sidekick' &&
-      typeof (p as Partial<SidekickPassTarget>).setSidekickState === 'function',
-  );
-
-function isValidSidekickState(state: SidekickRenderState | null | undefined): boolean {
-  if (!state || typeof state !== 'object' || !state.sidekick) return false;
-  const { pos, look } = state.pose ?? {};
-  return (
-    !!pos &&
-    !!look &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h) &&
-    Number.isFinite(look.yaw)
-  );
-}
-
-const isShaderDebugPass = (p: RenderPass | undefined): p is RenderPass & ShaderDebugPassTarget =>
-  Boolean(
-    p &&
-      typeof (p as Partial<ShaderDebugPassTarget>).setMode === 'function' &&
-      typeof (p as Partial<ShaderDebugPassTarget>).setSplitX === 'function' &&
-      typeof (p as Partial<ShaderDebugPassTarget>).requestProbe === 'function',
-  );
 
 const isFrameGatePass = (p: RenderPass | undefined): p is FrameGatePass => {
   if (!p) return false;
@@ -410,7 +343,7 @@ export class Renderer {
   #shaderDebugSplitX: number | undefined;
   #hasCraftState = false;
   readonly #craftState: MutableCraftTelemetry = defaultCraftTelemetry();
-  readonly #sidekickStates = new Map<string, SidekickRenderState>();
+  readonly #sidekick = new SidekickStateRouter();
 
   constructor(opts: RendererOptions) {
     this.#opts = opts;
@@ -518,18 +451,11 @@ export class Renderer {
   }
 
   setRing(ring: RingSpec): void {
-    const prev = this.#ring;
-    const first = prev === null;
-    if (!first && prev !== ring) {
+    const first = this.#ring === null;
+    if (!first && this.#ring !== ring) {
       this.#pendingHistoryReset = true;
-      if (
-        prev.seed !== ring.seed ||
-        prev.circumferenceM !== ring.circumferenceM ||
-        prev.ends !== ring.ends
-      ) {
-        this.#sidekickStates.clear();
-      }
     }
+    this.#sidekick.syncRing(ring);
     this.#ring = ring;
     if (!this.#gpu) return;
     if (first) {
@@ -633,48 +559,14 @@ export class Renderer {
    * preserving pre-init updates and GPU device recovery seamlessly (#5766).
    */
   setSidekickState(update: SidekickRenderUpdate): void {
-    if (this.#destroyed || !update || typeof update !== 'object') return;
-    let normalized: SidekickRenderUpdate;
-    if (update.state === null) {
-      if (typeof update.sidekick === 'string' && update.sidekick.length > 0) {
-        this.#sidekickStates.delete(update.sidekick);
-        normalized = { state: null, sidekick: update.sidekick };
-      } else {
-        this.#sidekickStates.clear();
-        normalized = { state: null };
-      }
-    } else if (isValidSidekickState(update.state)) {
-      const s = update.state;
-      if (
-        !this.#sidekickStates.has(s.sidekick) &&
-        this.#sidekickStates.size >= MAX_RENDER_SIDEKICKS
-      ) {
-        const oldestKey = this.#sidekickStates.keys().next().value;
-        if (oldestKey !== undefined) this.#sidekickStates.delete(oldestKey);
-      }
-      this.#sidekickStates.set(s.sidekick, s);
-      normalized = { state: s };
-    } else {
-      return;
-    }
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (isSidekickPass(p)) {
-        p.setSidekickState(normalized);
-      }
-    }
+    if (!this.#destroyed) this.#sidekick.update(update, this.#passes);
   }
 
   /** Requests a 1x1 on-demand depth/normal probe from an active `ShaderDebugPass` (#265). */
   probeShaderDebug(normX: number, normY: number): Promise<ShaderDebugProbe | null> {
-    if (this.#destroyed) return Promise.resolve(null);
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (isShaderDebugPass(p)) {
-        return p.requestProbe(normX, normY);
-      }
-    }
-    return Promise.resolve(null);
+    return this.#destroyed
+      ? Promise.resolve(null)
+      : probeShaderDebugInPasses(this.#passes, normX, normY);
   }
 
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
@@ -1271,7 +1163,7 @@ export class Renderer {
   /** Releases everything. The renderer cannot be used again. */
   destroy(): void {
     this.#destroyed = true;
-    this.#sidekickStates.clear();
+    this.#sidekick.clear();
     this.#ecology.destroy();
     this.#recoveryToken++;
     this.#cancelRecoveryWait?.();
@@ -1650,14 +1542,7 @@ export class Renderer {
     this.#applyRenderFlags();
     this.#applyShaderDebugState();
     if (this.#hasCraftState) this.#applyCraftState();
-    if (this.#sidekickStates.size > 0) {
-      for (let i = 0; i < made.length; i++) {
-        const item = made[i];
-        if (item && this.#mountedSlots.has(item.pass) && isSidekickPass(item.pass)) {
-          this.#syncSidekickStatesToPass(item.pass);
-        }
-      }
-    }
+    this.#sidekick.syncPasses(this.#passes);
     this.#syncSegments();
     this.#notifyOnPasses(activeRing);
   }
@@ -1694,14 +1579,7 @@ export class Renderer {
     this.#applyRenderFlags();
     this.#applyShaderDebugState();
     if (this.#hasCraftState) this.#applyCraftState();
-    if (this.#sidekickStates.size > 0) {
-      for (let i = 0; i < this.#passes.length; i++) {
-        const p = this.#passes[i];
-        if (isSidekickPass(p)) {
-          this.#syncSidekickStatesToPass(p);
-        }
-      }
-    }
+    this.#sidekick.syncPasses(this.#passes);
     const activeRing = this.#ring;
     if (activeRing && activeRing !== ring) {
       this.#reconcilePassesForRing(activeRing, true);
@@ -1736,43 +1614,16 @@ export class Renderer {
   }
 
   #applyRenderFlags(): void {
-    const flags = this.#opts.flags;
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (takesRenderFlags(p)) p.setRenderFlags(flags);
-    }
+    applyRenderFlagsToPasses(this.#passes, this.#opts.flags);
     this.#nextGen.applyToPasses(this.#passes);
   }
 
   #applyShaderDebugState(): void {
-    const mode = this.#shaderDebugMode;
-    const splitX = this.#shaderDebugSplitX;
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (isShaderDebugPass(p)) {
-        if (mode !== null) p.setMode(mode);
-        if (splitX !== undefined) p.setSplitX(splitX);
-      }
-    }
+    applyShaderDebugToPasses(this.#passes, this.#shaderDebugMode, this.#shaderDebugSplitX);
   }
 
   #applyCraftState(): void {
-    const craftEnabled = this.#opts.flags.has(CRAFT_FLAG);
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (isCraftPass(p)) {
-        p.setCraftState(this.#craftState);
-      }
-      if (p && takesCraftLookahead(p)) {
-        p.setCraftLookaheadState(this.#craftState, craftEnabled);
-      }
-    }
-  }
-
-  #syncSidekickStatesToPass(pass: RenderPass & SidekickPassTarget): void {
-    for (const state of this.#sidekickStates.values()) {
-      pass.setSidekickState({ state });
-    }
+    applyCraftStateToPasses(this.#passes, this.#craftState, this.#opts.flags);
   }
 
   #dropPass(p: RenderPass, err: unknown, phase: string): void {
