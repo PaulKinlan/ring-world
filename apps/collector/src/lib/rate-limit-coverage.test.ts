@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { handleDayAtlas } from '../day-atlas/route.ts';
 import type { Env } from '../env.ts';
+import { issueAgentToken } from '../identity/agent.ts';
+import { testSession } from '../identity/fixtures.ts';
 import { handleMcp, MCP_WRITE_TOOL_NAMES } from '../mcp/handler.ts';
 import { handlePush } from '../push/route.ts';
 import { handleRingRepairs } from '../ring-repairs/route.ts';
@@ -389,7 +391,9 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
             }),
           });
         expect((await handleWorld(makeOpReq('walker-ops', 's2-op-1'), s.env)).status).toBe(201);
-        expect(s.rlWorldId.calls).toEqual(['wops:id:human:walker-ops']);
+        expect(s.rlWorldId.calls).toEqual([
+          expect.stringMatching(/^wops:id:human:p_[a-f0-9]{32}$/),
+        ]);
         expect(s.rlWorldIp.calls).toEqual(['wops:ip:ip:203.0.113.30']);
 
         expect(
@@ -431,7 +435,9 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
         expect((await handleSharedEdits(makeEditReq('walker-ed', 's2-ed-1'), s.env)).status).toBe(
           201,
         );
-        expect(s.rlWorldId.calls).toEqual(['edits:id:human:walker-ed']);
+        expect(s.rlWorldId.calls).toEqual([
+          expect.stringMatching(/^edits:id:human:p_[a-f0-9]{32}$/),
+        ]);
         expect(s.rlWorldIp.calls).toEqual(['edits:ip:ip:203.0.113.40']);
 
         expect(
@@ -474,7 +480,9 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
         expect((await handleEchoStones(makeStoneReq('walker-ec', 's2-ec-1'), s.env)).status).toBe(
           201,
         );
-        expect(s.rlWorldId.calls).toEqual(['echo:id:human:walker-ec']);
+        expect(s.rlWorldId.calls).toEqual([
+          expect.stringMatching(/^echo:id:human:p_[a-f0-9]{32}$/),
+        ]);
         expect(s.rlWorldIp.calls).toEqual(['echo:ip:ip:203.0.113.50']);
 
         expect(
@@ -509,7 +517,9 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
             body: makeOgg(),
           });
         expect((await handleEchoStones(makeAudioReq('walker-au'), s.env)).status).toBe(201);
-        expect(s.rlWorldId.calls).toEqual(['echo-audio:id:author:walker-au']);
+        expect(s.rlWorldId.calls).toEqual([
+          expect.stringMatching(/^echo-audio:id:author:p_[a-f0-9]{32}$/),
+        ]);
         expect(s.rlWorldIp.calls).toEqual(['echo-audio:ip:ip:203.0.113.60']);
 
         expect(
@@ -540,7 +550,9 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
             body: JSON.stringify({ reporterId, reason: 'spam' }),
           });
         expect((await handleEchoStones(makeReportStoneReq('rep-s2-1'), s.env)).status).toBe(200);
-        expect(s.rlWorldId.calls).toEqual(['echo-report:id:rep-s2-1']);
+        expect(s.rlWorldId.calls).toEqual([
+          expect.stringMatching(/^echo-report:id:p_[a-f0-9]{32}$/),
+        ]);
         expect(s.rlWorldIp.calls).toEqual(['echo-report:ip:ip:203.0.113.70']);
 
         // Blocked by identity or IP does NOT increment report_count in D1
@@ -595,15 +607,36 @@ describe('wrangler.jsonc ratelimits configuration & Threat Model S2 coverage (#4
       };
       expect(Object.keys(mcpWritePayloads).sort()).toEqual([...MCP_WRITE_TOOL_NAMES].sort());
 
+      for (const denied of [{}, { denyWorldIp: 'delegate:ip:' }, { denyWorldId: 'delegate:id:' }]) {
+        const s = makeSpyEnv(db, denied);
+        const response = await issueAgentToken(
+          new Request('https://arcward.app/_/mcp/token', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer test-write-token',
+              'CF-Connecting-IP': '203.0.113.77',
+            },
+          }),
+          s.env,
+        );
+        expect(response.status).toBe(Object.keys(denied).length ? 429 : 200);
+        if (response.ok) {
+          expect(s.rlWorldId.calls).toEqual([
+            expect.stringMatching(/^delegate:id:p_[a-f0-9]{32}$/),
+          ]);
+          expect(s.rlWorldIp.calls).toEqual(['delegate:ip:ip:203.0.113.77']);
+        }
+      }
       for (const toolName of MCP_WRITE_TOOL_NAMES) {
         const s = makeSpyEnv(db);
-        const agentId = `agent:s2:${toolName}`;
+        const { agentId, agent } = await testSession(makeSpyEnv(db).env);
         const makeMcpReq = (idHeader: string) =>
           new Request('https://arcward.app/mcp', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              Authorization: 'Bearer test-write-token',
+              ...agent,
               'X-Arcward-Agent-Id': idHeader,
               'CF-Connecting-IP': '203.0.113.80',
             },

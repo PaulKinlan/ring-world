@@ -9,6 +9,7 @@
 // consumed by `apps/web/src/shared-edits/client.ts` (`?flags=shared-edits`).
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import type { Env } from '../env.ts';
+import { attributed, type WorldActor, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
 import { clientIpRateKey, type RateLimiter } from '../lib/rate-limit.ts';
 import {
@@ -115,6 +116,7 @@ async function handleEditsPost(
   ringKey: string,
   env: Env,
   opts: SharedEditsHandlerOptions,
+  actor: WorldActor,
 ): Promise<Response> {
   const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
   if (ct !== 'application/json') {
@@ -152,7 +154,7 @@ async function handleEditsPost(
 
   let result: Awaited<ReturnType<typeof submitSharedEditOp>>;
   try {
-    result = await submitSharedEditOp(db, ringKey, raw, {
+    result = await submitSharedEditOp(db, ringKey, attributed(raw, actor), {
       circumferenceM,
       protectedZones,
       limiter,
@@ -275,7 +277,9 @@ export async function handleSharedEdits(
 
   if (segs.length === 2 && segs[1] === 'edits') {
     if (request.method !== 'POST') return methodNotAllowed('POST');
-    return handleEditsPost(request, ringKey, env, opts);
+    return withWorldActor(request, env, (actor) =>
+      handleEditsPost(request, ringKey, env, opts, actor),
+    );
   }
 
   if (segs.length === 3 && segs[1] === 'edits' && segs[2] === 'rollback') {
