@@ -20,6 +20,7 @@ export interface FaunaPackScratchLike {
 }
 
 const WASM_PAGE_BYTES = 65_536;
+const MAX_WASM_MEMORY_BYTES = 512 * WASM_PAGE_BYTES;
 const CFG_HEADER_BYTES = 256;
 const LENS_BYTES = 20;
 const SPECIES_FLOATS = 12;
@@ -217,6 +218,13 @@ function createRunner(): FaunaWasmRunner | null {
     let memU16 = new Uint16Array(0);
 
     const ensureMemory = (neededBytes: number): boolean => {
+      if (
+        !Number.isSafeInteger(neededBytes) ||
+        neededBytes < 0 ||
+        neededBytes > MAX_WASM_MEMORY_BYTES
+      ) {
+        return false;
+      }
       let buf = memory.buffer;
       if (neededBytes > buf.byteLength) {
         const deltaBytes = neededBytes - buf.byteLength;

@@ -232,6 +232,16 @@ describe('waterfalls WASM mist packer', () => {
     }
   });
 
+  it('bounds linear memory statically at 4 pages and rejects growth (#5830)', () => {
+    const bytes = getWaterfallsMistWasmBytes();
+    expect(bytes).not.toBeNull();
+    const mod = new WebAssembly.Module(bytes as BufferSource);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(4 * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+  });
+
   it('packs 768 billboards across 64 waterfalls within Rule-9 normalised CPU budget', async () => {
     const visible: VisibleWaterfall[] = [];
     for (let i = 0; i < 64; i++) {
