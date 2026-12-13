@@ -82,9 +82,11 @@ it('delivers the last committed seq and ignores the rate-limited tail', async ()
 });
 
 it('notifies both subscribers only for fresh commits in their region, respecting hideAgents', async () => {
-  const all = await listen('0/0/ws');
-  const humans = await listen('0/0/ws?hideAgents=1&readOnly=1');
-  const other = await listen('0/1/ws');
+  const [all, humans, other] = await Promise.all([
+    listen('0/0/ws'),
+    listen('0/0/ws?hideAgents=1&readOnly=1'),
+    listen('0/1/ws'),
+  ]);
   const { human, agent } = await testSession(worker);
   const pos = { ts0: 0, s: 96, u: 128, h: 12 };
   const expected = [];
@@ -104,7 +106,6 @@ it('notifies both subscribers only for fresh commits in their region, respecting
       },
     ],
   ] as const) {
-    const start = performance.now();
     const res = await post(route, body, human);
     expect(res.status).toBe(201);
     const result = (await res.json()) as { seq?: number; op: { seq: number } };
@@ -116,7 +117,6 @@ it('notifies both subscribers only for fresh commits in their region, respecting
       seq: result.seq ?? result.op.seq,
     });
     await expect.poll(() => humans.length, { timeout: 3000 }).toBe(expected.length);
-    console.log(store, 'second socket ms', performance.now() - start);
     expect((await post(route, body, human)).status).toBe(200);
   }
   expect((await post('ops', {}, human)).status).toBe(400);
@@ -133,9 +133,11 @@ it('notifies both subscribers only for fresh commits in their region, respecting
 });
 
 it('routes a dig to its derived region, once even after replay', async () => {
-  const all = await listen('0/-1/ws');
-  const other = await listen('0/0/ws');
-  const humans = await listen('0/-1/ws?hideAgents=1');
+  const [all, humans, other] = await Promise.all([
+    listen('0/-1/ws'),
+    listen('0/-1/ws?hideAgents=1'),
+    listen('0/0/ws'),
+  ]);
   const { human } = await testSession(worker);
   const body = {
     kind: 'dig',
