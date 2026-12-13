@@ -299,7 +299,8 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       case 'restore': {
         // Disk IO may finish after a task has started. Replay live edits last,
         // retaining attribution only from this worker, never from the port.
-        const live = msg.prepend ? getDiggingState(world).log.entries : [];
+        const rt = getDiggingState(world);
+        const live = msg.prepend && rt.ring === world.ring ? rt.log.entries : [];
         setWorldDigging(world, false);
         setWorldDigging(world, true);
         const limit = Math.min(msg.ops.length, MAX_DIG_SIM_RESTORE_OPS);

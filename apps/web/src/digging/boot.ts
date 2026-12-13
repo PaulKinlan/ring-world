@@ -1567,8 +1567,10 @@ export function attachDiggingBridge(
       renderSender?.clear(prevKey);
       simSender?.clear(prevKey);
     }
-    cursor.command = 0;
-    cursor.revision = 0;
+    if (prevKey !== activeRingKey) {
+      cursor.command = 0;
+      cursor.revision = 0;
+    }
     const myGen = ++loadGen;
     if (!next.spec) {
       setWorldDigging(world, false);
