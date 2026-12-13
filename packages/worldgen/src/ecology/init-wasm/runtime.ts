@@ -215,12 +215,11 @@ function getRuntime(): EcologyInitWasmRuntime | null {
     const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as unknown as EcologyInitKernelExports;
     const { buffer } = exports.mem;
-    const gx = new Float64Array(buffer, 0, GRADIENTS);
-    const gy = new Float64Array(buffer, 2048, GRADIENTS);
+    const gxy = new Float64Array(buffer, 0, GRADIENTS * 2);
     for (let i = 0; i < GRADIENTS; i++) {
       const a = (i * 2 * Math.PI) / GRADIENTS;
-      gx[i] = dcos(a) * Math.SQRT2;
-      gy[i] = dsin(a) * Math.SQRT2;
+      gxy[i * 2] = dcos(a) * Math.SQRT2;
+      gxy[i * 2 + 1] = dsin(a) * Math.SQRT2;
     }
     runtime = {
       exports,
