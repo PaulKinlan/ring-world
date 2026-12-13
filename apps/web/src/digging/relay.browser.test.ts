@@ -1,0 +1,96 @@
+import { INPUT_SNAPSHOT_BYTES, VIEW_SNAPSHOT_BYTES } from '@arcward/core';
+import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { heightAt, ringContext } from '@arcward/worldgen';
+import { expect, it, vi } from 'vitest';
+import type { App } from '../app.ts';
+import { attachDiggingBridge } from './boot.ts';
+import type { DiggingDensityViewLike } from './render-bridge.ts';
+
+it('mirrors a worker task once and restores render-pass buffers and saved strokes on undo', async () => {
+  const sim = new Worker(new URL('../workers/sim.ts', import.meta.url), { type: 'module' });
+  const render = new Worker(new URL('./relay-render.fixture.ts', import.meta.url), {
+    type: 'module',
+  });
+  const { spec } = ringSpecFromName('terraform-test-ring', presets.small);
+  const pos = { ts0: 1, s: 20, u: -2000, h: heightAt(ringContext(spec), 1, 20, -2000) };
+  const app = { spec, readCurrentView: () => ({ pos, look: [0, 0] }) } as unknown as App;
+  const mesh = new Map<string, DiggingDensityViewLike>();
+  render.onmessage = ({ data: { key, chunk } }) => {
+    if (chunk) mesh.set(key, chunk);
+    else mesh.delete(key);
+  };
+  const simChannel = new MessageChannel();
+  const renderChannel = new MessageChannel();
+  const ctrl = attachDiggingBridge(app, {
+    simPort: simChannel.port1,
+    renderPort: renderChannel.port1,
+    mountHud: false,
+    indexedDB: null,
+    getOpfsRoot: null,
+  });
+  const snapshotPort = new MessageChannel();
+  const obs = new MessageChannel();
+  const saved = async () => {
+    await ctrl.store.flush();
+    return (await ctrl.store.load(ringKey(spec)))?.entries.map((e) => e.op);
+  };
+  try {
+    const ready = new Promise<void>((resolve, reject) => {
+      sim.onerror = reject;
+      sim.onmessage = ({ data }) => {
+        if (data.type === 'ready') resolve();
+      };
+    });
+    sim.postMessage(
+      {
+        v: 1,
+        type: 'init',
+        flags: ['sidekick', 'digging'],
+        snapshots: {
+          input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+          view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+        },
+        snapshotPort: snapshotPort.port2,
+        obs: obs.port2,
+      },
+      [snapshotPort.port2, obs.port2],
+    );
+    await Promise.all([ready, ctrl.ready]);
+    sim.postMessage({ __arcwardDiggingSimPort: true, port: simChannel.port2 }, [simChannel.port2]);
+    render.postMessage({ __arcwardDiggingRenderPort: true, port: renderChannel.port2, spec }, [
+      renderChannel.port2,
+    ]);
+    sim.postMessage({ v: 1, type: 'setRing', spec, spawn: { ...pos, s: 120 }, look: [0, 0] });
+    sim.postMessage({ v: 1, type: 'teleport', pos, look: [0, 0] });
+    const address = { ownerId: 'alice', sidekick: 'alice:1' };
+    sim.postMessage({ __arcwardSidekickSession: true, ...address });
+    sim.postMessage({ v: 1, type: 'sidekickSpawn', ...address });
+    const player = { kind: 'dig' as const, centre: { ...pos, s: 22 }, radiusM: 1, strength: 1 };
+    expect(ctrl.applyOp(player, { ignoreCadence: true }).applied).toBe(true);
+    await vi.waitFor(() => expect(mesh.size).toBeGreaterThan(0));
+    const before = new Map(mesh);
+    sim.postMessage({
+      v: 1,
+      type: 'sidekickTask',
+      task: {
+        ...address,
+        id: 'terrain',
+        commandId: 'cmd',
+        behaviour: { kind: 'terraform', area: '@player', radiusM: 1, shape: 'dig' },
+      },
+    });
+    await vi.waitFor(() => expect(ctrl.getStats().editCount).toBe(2));
+    await vi.waitFor(() => expect(mesh).not.toEqual(before));
+    expect(await saved()).toHaveLength(2);
+    sim.postMessage({ v: 1, type: 'sidekickUndo', ...address, taskId: 'terrain' });
+    await vi.waitFor(() => expect(ctrl.getStats().editCount).toBe(1));
+    await vi.waitFor(() => expect(mesh).toEqual(before));
+    expect(await saved()).toEqual([player]);
+  } finally {
+    ctrl.stop();
+    sim.terminate();
+    render.terminate();
+    snapshotPort.port1.close();
+    obs.port1.close();
+  }
+});
