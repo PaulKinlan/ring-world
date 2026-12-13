@@ -10,8 +10,8 @@ import {
 } from './avatars.ts';
 
 export const AVATAR_3D_MAX_DIST_M = 120;
-export const AVATAR_3D_FADE_START_M = 112;
-export const AVATAR_LOD_MAX_DISTANCES_M = [35, 75, 120] as const;
+const AVATAR_3D_FADE_START_M = 112;
+const AVATAR_LOD_MAX_DISTANCES_M = [35, 75, 120] as const;
 export const AVATAR_SUIT_STORAGE_FLOATS = AVATAR_MAX_COUNT * AVATAR_INSTANCE_FLOATS;
 export const AVATAR_SUIT_STORAGE_BYTES = AVATAR_SUIT_STORAGE_FLOATS * 4;
 
