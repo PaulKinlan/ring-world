@@ -7,7 +7,7 @@
 ## What was built
 
 1. **Diegetic Horizon Pull Render Pass (`packages/render/src/horizon-cues/` & `packages/render/src/frame/passes-lazy.ts`):**
-   - `types.ts` (`141` LOC), `placement.ts` (`450` LOC), `horizon-cues.wgsl` (`245` LOC), `pass.ts` (`546` LOC), `pass.test.ts`, and `pass.browser.test.ts` (all new non-test `.ts` files strictly `<= 600` LOC).
+   - `types.ts` (`141` LOC), `placement.ts` (`450` LOC), `horizon-cues.wgsl` (`245` LOC), `pass.ts` (`546` LOC), `index.ts` (`47` LOC barrel keeping `packages/render/src/index.ts` `560 <= 600` LOC after `#5704` merged), `pass.test.ts`, and `pass.browser.test.ts` (all new non-test `.ts` files strictly `<= 600` LOC).
    - Registered behind opt-in `?flags=horizon-cues` (`0` new default-on flags; `MAX_DEFAULT_ON_FLAGS` stays `<= 69`) at verified-unused execution order `PASS_ORDER.clouds + 83 = 393` in `packages/render/src/frame/passes-lazy.ts` and exported cleanly via `packages/render/src/index.ts`.
    - Implements `#5672` `MicroEcologyPassControl` (`setSerenityGain(gain, densityScale)`) explicitly on `HorizonCuesPass` and honors `LifeDensityMode` in `LazyEcology.allow` (`minimal` -> `(0, 0)` `0`-draw early skip, `serene` -> `(1, 0.75)`, `rich` -> `(1, 1)`).
    - Preserves Layer-6 package isolation with `HorizonCueSiteInput` structurally matching `@arcward/worldgen`'s `WorldExperienceSite` (`#5674`).
