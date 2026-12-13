@@ -45,10 +45,10 @@ export function bentoResearchSvg(): string {
 </svg>`;
 }
 
-/** Bento preview diagram 03: arc elevation and decision timeline ticks. */
-export function bentoDecisionsSvg(): string {
+/** Bento preview diagram 03: orbital arc sightlines and milestone ticks. */
+export function bentoChangelogSvg(): string {
   return `<svg class="bento-svg" viewBox="0 0 160 110" width="160" height="110" role="img" aria-label="Orbital arc sightlines and milestone ticks">
-  <title>Design decisions and changelog arc</title>
+  <title>Player changelog milestones arc</title>
   <g fill="none" stroke-linecap="round">
     <path d="M 32 94 A 72 72 0 0 1 134 22" stroke="rgba(125,211,252,0.55)" stroke-width="1.5" />
     <path d="M 46 94 A 58 58 0 0 1 134 36" stroke="rgba(125,211,252,0.24)" stroke-width="1" stroke-dasharray="3 3" />
