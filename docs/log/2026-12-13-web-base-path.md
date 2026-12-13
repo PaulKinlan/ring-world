@@ -13,3 +13,4 @@ Ported deployment sub-path (`import.meta.env.BASE_URL`) URL parsing, formatting,
 ## Verification
 - Verified `git diff --name-only upstream/main` contains zero `.github/workflows/*.yml`, `packages/core`, `vite.config.ts`, `env.d.ts`, or `build-pages` files.
 - Verified `apps/web/src/base-path.test.ts`, `@arcward/web` production build (`bundle-budget`), all 22 repo checks, and full `pnpm check`.
+- Merged latest `PaulKinlan/ring-world:main` (`a9f2fa9e7`) and added `base-path` to `MAIN_BOOT_SHELL_RE` in `apps/web/vite.config.ts` (with unit assertion in `apps/web/vite.config.test.ts`) so `base-path.ts` stays in `boot-shell` rather than pulling `lazy-shared` after `#5664`/`#5751`.
