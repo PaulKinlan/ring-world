@@ -9,5 +9,12 @@ export {
   warp2Batch,
   warp2Tile,
 } from './batch.ts';
-export { fbm2, type Octaves, ridged2, warp2 } from './fractal.ts';
+export {
+  DEFAULT_SMOOTH_RIDGE_K,
+  fbm2,
+  type Octaves,
+  ridged2,
+  smoothRidged2,
+  warp2,
+} from './fractal.ts';
 export { gradient2, gradient2d, type Periodic2, value2 } from './lattice.ts';

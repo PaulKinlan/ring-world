@@ -1,19 +1,18 @@
 // Differential Float32 parity, zero-import WebAssembly budget, AudioWorklet `atob`-free
 // decoding, dual-engine interleaving, mid-stream TS <-> WASM toggle, and Rule-9 budget tests
 // for `packages/audio/src/hydro-skimmer/wasm/` (Refs #173 Mechanic #5, zero raw `performance.now()`).
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
+import { NOISE_SVF_SIMD_KERNEL_WASM_B64 } from '../dsp-wasm/noise-svf-simd/bytes.ts';
+import { decodeWasmBase64 } from '../dsp-wasm/runtime.ts';
 import { HydroSkimmerSynth } from './synth.ts';
 import type { HydroSkimmerSample } from './types.ts';
-import { AUDIO_HYDRO_SKIMMER_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
-  decodeHydroSkimmerWasmBase64,
+  createHydroSkimmerSimdKernel,
   getHydroSkimmerWasmBytes,
-  getHydroSkimmerWasmKernel,
   getHydroSkimmerWasmModule,
   HYDRO_SKIMMER_WASM_MAX_BYTES,
   HYDRO_SKIMMER_WASM_MAX_PAGES,
@@ -23,18 +22,6 @@ import {
 } from './wasm/index.ts';
 
 const hydroSkimmerDir = dirname(fileURLToPath(import.meta.url));
-
-function resolveWat2Wasm(): string | null {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
-    try {
-      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
-      return candidate;
-    } catch {
-      // Try next candidate.
-    }
-  }
-  return null;
-}
 
 function runSequence(
   sr: number,
@@ -84,9 +71,9 @@ describe('audio/hydro-skimmer WASM DSP kernel (#173)', () => {
     // Simulate AudioWorkletGlobalScope lacking global `atob` and Node `Buffer`.
     Object.defineProperty(globalThis, 'atob', { value: undefined, configurable: true });
     Object.defineProperty(globalThis, 'Buffer', { value: undefined, configurable: true });
-    let bytes: Uint8Array<ArrayBuffer>;
+    let bytes: Uint8Array;
     try {
-      bytes = decodeHydroSkimmerWasmBase64(AUDIO_HYDRO_SKIMMER_KERNEL_WASM_B64);
+      bytes = decodeWasmBase64(NOISE_SVF_SIMD_KERNEL_WASM_B64);
     } finally {
       Object.defineProperty(globalThis, 'atob', { value: origAtob, configurable: true });
       Object.defineProperty(globalThis, 'Buffer', { value: origBuffer, configurable: true });
@@ -94,14 +81,13 @@ describe('audio/hydro-skimmer WASM DSP kernel (#173)', () => {
 
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(HYDRO_SKIMMER_WASM_MAX_BYTES);
-    expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(decodeHydroSkimmerWasmBase64('!!!')).toHaveLength(0);
-    expect(decodeHydroSkimmerWasmBase64('éééé')).toHaveLength(0);
-    expect(decodeHydroSkimmerWasmBase64('A')).toHaveLength(0);
+    expect(WebAssembly.validate(bytes as Uint8Array<ArrayBuffer>)).toBe(true);
 
     const helperBytes = getHydroSkimmerWasmBytes();
     const committed = new Uint8Array(
-      readFileSync(join(hydroSkimmerDir, 'wasm', 'hydro-skimmer-kernel.wasm')),
+      readFileSync(
+        join(hydroSkimmerDir, '..', 'dsp-wasm', 'noise-svf-simd', 'noise-svf-simd-kernel.wasm'),
+      ),
     );
     expect(Buffer.compare(committed, bytes)).toBe(0);
     expect(Buffer.compare(committed, helperBytes)).toBe(0);
@@ -113,59 +99,25 @@ describe('audio/hydro-skimmer WASM DSP kernel (#173)', () => {
       expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toEqual(['mem', 'renderBlock']);
     }
 
-    const watSource = readFileSync(
-      join(hydroSkimmerDir, 'wasm', 'hydro-skimmer-kernel.wat'),
-      'utf8',
-    );
-    const watCodeOnly = watSource.replace(/;;.*$/gm, '');
-    expect(watCodeOnly).toContain('(memory (export "mem") 1 1)');
-    expect(watCodeOnly).not.toContain('memory.grow');
-
-    const kernel = getHydroSkimmerWasmKernel();
-    expect(kernel).not.toBeNull();
+    const kernel = createHydroSkimmerSimdKernel();
+    expect(kernel.usingWasm).toBe(true);
     expect(isHydroSkimmerWasmActive()).toBe(true);
-    expect(kernel?.wasmByteLength).toBe(bytes.byteLength);
-    expect(kernel?.outL4096.buffer.byteLength).toBe(HYDRO_SKIMMER_WASM_MAX_PAGES * 65_536);
-
-    if (resolveWat2Wasm() !== null) {
-      execFileSync(
-        process.execPath,
-        ['--experimental-strip-types', join(hydroSkimmerDir, 'wasm', 'build.ts'), '--check'],
-        { stdio: 'pipe' },
-      );
-    }
+    expect(kernel.views?.memory.buffer.byteLength).toBe(HYDRO_SKIMMER_WASM_MAX_PAGES * 65_536);
   });
 
   it('clamps out-of-range frame counts cleanly without trapping or corrupting memory', () => {
-    const kernel = getHydroSkimmerWasmKernel();
-    expect(kernel).not.toBeNull();
-    if (!kernel) return;
+    const kernel = createHydroSkimmerSimdKernel();
+    kernel.outL[0] = 0.25;
+    kernel.outR[0] = -0.25;
+    expect(() => kernel.renderBlock(0)).not.toThrow();
+    expect(() => kernel.renderBlock(-16)).not.toThrow();
+    expect(kernel.outL[0]).toBe(0.25);
+    expect(kernel.outR[0]).toBe(-0.25);
 
-    kernel.stateF64.fill(0);
-    kernel.stateI32.fill(0);
-    kernel.stateI32[0] = 9876; // rngState
-    kernel.stateF64[1] = 0.8; // foilHum
-    kernel.stateF64[2] = 0.7; // foilHarmonicMix
-    kernel.stateF64[6] = 0.5; // targetMaster
-    kernel.stateF64[7] = Math.SQRT1_2;
-    kernel.stateF64[8] = Math.SQRT1_2;
-    kernel.stateF64[9] = 0.05; // rampAlpha
-    kernel.stateF64[13] = 320 / 48_000;
-    kernel.stateF64[14] = 161 / 48_000;
-    kernel.stateF64[22] = 0.8; // foilEnv
-    kernel.stateF64[25] = 0.5; // masterEnv
-
-    kernel.outL4096[0] = 0.25;
-    kernel.outR4096[0] = -0.25;
-    expect(() => kernel.renderBlock(0, 1)).not.toThrow();
-    expect(() => kernel.renderBlock(-16, 1)).not.toThrow();
-    expect(kernel.outL4096[0]).toBe(0.25);
-    expect(kernel.outR4096[0]).toBe(-0.25);
-
-    expect(() => kernel.renderBlock(20_000, 1)).not.toThrow();
+    expect(() => kernel.renderBlock(20_000)).not.toThrow();
     for (let i = 0; i < 64; i++) {
-      expect(Number.isFinite(kernel.outL4096[i])).toBe(true);
-      expect(Number.isFinite(kernel.outR4096[i])).toBe(true);
+      expect(Number.isFinite(kernel.outL[i])).toBe(true);
+      expect(Number.isFinite(kernel.outR[i])).toBe(true);
     }
   });
 

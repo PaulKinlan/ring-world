@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CAVE_REVERB_MAX_BYTES, CaveReverb } from '../reverb.ts';
-import { REVERB_KERNEL_WASM_B64 } from './bytes.ts';
 import {
+  fdnSimdLoader,
   getCaveReverbWasmByteLength,
   isCaveReverbWasmActive,
   REVERB_WASM_MAX_BYTES,
@@ -16,7 +16,8 @@ import {
 
 const RATE = 48_000;
 const wasmDir = dirname(fileURLToPath(import.meta.url));
-const wasmPath = join(wasmDir, 'reverb-kernel.wasm');
+const fdnSimdDir = join(wasmDir, '..', '..', 'dsp-wasm', 'fdn-simd');
+const wasmPath = join(fdnSimdDir, 'fdn-simd-kernel.wasm');
 
 function resolveWat2Wasm(): string | null {
   for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
@@ -40,9 +41,7 @@ describe('audio/soundscape CaveReverb WAT/WASM DSP kernel', () => {
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(REVERB_WASM_MAX_BYTES);
     expect(WebAssembly.validate(bytes)).toBe(true);
-
-    const decoded = Uint8Array.from(atob(REVERB_KERNEL_WASM_B64), (ch) => ch.charCodeAt(0));
-    expect(Buffer.compare(bytes, decoded)).toBe(0);
+    expect(Buffer.compare(bytes, fdnSimdLoader.getBytes())).toBe(0);
 
     const mod = new WebAssembly.Module(bytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
@@ -51,7 +50,7 @@ describe('audio/soundscape CaveReverb WAT/WASM DSP kernel', () => {
     expect(getCaveReverbWasmByteLength()).toBe(bytes.byteLength);
 
     if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+      execFileSync(process.execPath, [join(fdnSimdDir, 'build.ts'), '--check'], { stdio: 'pipe' });
     }
 
     setCaveReverbWasmDisabledForTest(true);

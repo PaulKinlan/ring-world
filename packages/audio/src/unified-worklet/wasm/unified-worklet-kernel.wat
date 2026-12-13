@@ -1,31 +1,18 @@
-;; Zero-import <= 4,096 B WAT/WASM DSP kernel for @arcward/audio `unified-worklet`.
+;; Zero-import <= 4,096 B Fixed-Width v128 SIMD WAT/WASM DSP kernel for @arcward/audio `unified-worklet`.
 ;; Fixed 1-page static linear memory (65,536 B), 0 imports, synchronous compilation.
 ;;
 ;; Memory map (65,536 B):
-;;   0..247       stateF64[31]  (invSr, alpha, fastRel, padIncA/B, breathInc, gustInc,
-;;                               12 smoothers, pink0..2, windLpL/R, waterLp/Bp, 4 phases, peakAbs)
+;;   0..247       stateF64[31]
 ;;   256..267     ctrlI32[3]    (rng u32, activeCount i32, mono i32)
-;;   512..607     targetF64[12] (master, windStr, windGain, ambGain, wProx, wFlow, wPan, wGain,
-;;                               airScale, shelter, submerged, duckScale)
-;;   1024..1087   vActive       (u8[64])
-;;   1088..1151   vKind         (u8[64])
-;;   1152..1215   vReleasing    (u8[64])
-;;   1280..1791   vPhase        (f64[64])
-;;   1792..2303   vPhase2       (f64[64])
-;;   2304..2559   vFreq         (f32[64])
-;;   2560..2815   vEnv          (f32[64])
-;;   2816..3071   vDecayMul     (f32[64])
-;;   3072..3327   vGainL        (f32[64])
-;;   3328..3583   vGainR        (f32[64])
-;;   3584..3839   vPriority     (f32[64])
-;;   3840..4095   vAge          (u32[64])
+;;   512..607     targetF64[12]
+;;   1024..4095   64-voice pool SoA
 ;;   4096..20479  outL[4096]    (f32)
 ;;   20480..36863 outR[4096]    (f32)
 
 (module
   (memory (export "mem") 1 1)
 
-  ;; Accurate f64 sin(x) in radians via 2*pi reduction (skipped when already in [0, 2*pi)) + deg-11 Taylor (< 6e-8 error).
+  ;; Accurate f64 sin(x) in radians for scalar continuous beds & odd frame tails.
   (func $sin (param $x f64) (result f64)
     (local $s f64) (local $u f64)
     (if (i32.or (f64.lt (local.get $x) (f64.const 0.0)) (f64.ge (local.get $x) (f64.const 6.283185307179586)))
@@ -71,6 +58,30 @@
                           (f64.mul (local.get $u) (f64.const -2.505210838544172e-8)))))))))))))
   )
 
+  ;; Branchless f32x4 sin(rad) (< 1e-7 error over all finite phases).
+  (func $sin4_rad (param $rad v128) (result v128)
+    (local $t v128) (local $half v128) (local $u v128) (local $x v128) (local $z v128) (local $p v128)
+    (local.set $t (f32x4.mul (local.get $rad) (f32x4.splat (f32.const 0.15915494))))
+    (local.set $t (f32x4.sub (local.get $t) (f32x4.nearest (local.get $t))))
+    (local.set $half
+      (v128.or
+        (f32x4.splat (f32.const 0.5))
+        (v128.and (local.get $t) (v128.const i32x4 0x80000000 0x80000000 0x80000000 0x80000000))))
+    (local.set $u
+      (v128.bitselect
+        (f32x4.sub (local.get $half) (local.get $t))
+        (local.get $t)
+        (f32x4.gt (f32x4.abs (local.get $t)) (f32x4.splat (f32.const 0.25)))))
+    (local.set $x (f32x4.mul (local.get $u) (f32x4.splat (f32.const 6.2831855))))
+    (local.set $z (f32x4.mul (local.get $x) (local.get $x)))
+    (local.set $p (f32x4.splat (f32.const -2.5052108e-8)))
+    (local.set $p (f32x4.add (f32x4.splat (f32.const 2.7557319e-6)) (f32x4.mul (local.get $z) (local.get $p))))
+    (local.set $p (f32x4.add (f32x4.splat (f32.const -1.984127e-4)) (f32x4.mul (local.get $z) (local.get $p))))
+    (local.set $p (f32x4.add (f32x4.splat (f32.const 8.333333e-3)) (f32x4.mul (local.get $z) (local.get $p))))
+    (local.set $p (f32x4.add (f32x4.splat (f32.const -1.6666667e-1)) (f32x4.mul (local.get $z) (local.get $p))))
+    (f32x4.mul (local.get $x) (f32x4.add (f32x4.splat (f32.const 1.0)) (f32x4.mul (local.get $z) (local.get $p))))
+  )
+
   (func $sanitize_sample (param $x f64) (result f64)
     (local $ax f64)
     (local.set $ax (f64.abs (local.get $x)))
@@ -86,18 +97,38 @@
     (if (f64.le (local.get $abs) (f64.const 0.72)) (then (return (local.get $s))))
     (local.set $excess (f64.div (f64.sub (local.get $abs) (f64.const 0.72)) (f64.const 0.21999999999999997)))
     (local.set $limited
-      (f64.add
-        (f64.const 0.72)
-        (f64.mul
-          (f64.const 0.21999999999999997)
-          (f64.div (local.get $excess) (f64.add (f64.const 1.0) (local.get $excess))))))
+      (f64.add (f64.const 0.72) (f64.mul (f64.const 0.21999999999999997) (f64.div (local.get $excess) (f64.add (f64.const 1.0) (local.get $excess))))))
     (if (result f64) (f64.lt (local.get $s) (f64.const 0.0))
       (then (f64.neg (local.get $limited)))
       (else (local.get $limited)))
   )
 
-  ;; Renders `frames` (1..4096) continuous beds + polyphonic pool + soft-knee limiter.
-  ;; Returns new `activeCount`.
+  (func $soft_limit4 (param $x v128) (result v128)
+    (local $ax v128) (local $clean v128) (local $excess v128) (local $lim v128) (local $signed v128) (local $zero v128)
+    (local.set $zero (f32x4.splat (f32.const 0.0)))
+    (local.set $ax (f32x4.abs (local.get $x)))
+    (local.set $clean
+      (v128.bitselect
+        (local.get $x)
+        (local.get $zero)
+        (v128.and (f32x4.ge (local.get $ax) (f32x4.splat (f32.const 1e-18))) (f32x4.lt (local.get $ax) (f32x4.splat (f32.const 1e20))))))
+    (local.set $ax (f32x4.abs (local.get $clean)))
+    (local.set $excess (f32x4.div (f32x4.sub (local.get $ax) (f32x4.splat (f32.const 0.72))) (f32x4.splat (f32.const 0.22))))
+    (local.set $lim
+      (f32x4.add
+        (f32x4.splat (f32.const 0.72))
+        (f32x4.mul (f32x4.splat (f32.const 0.22)) (f32x4.div (local.get $excess) (f32x4.add (f32x4.splat (f32.const 1.0)) (local.get $excess))))))
+    (local.set $signed (v128.or (local.get $lim) (v128.and (local.get $clean) (v128.const i32x4 0x80000000 0x80000000 0x80000000 0x80000000))))
+    (v128.bitselect (local.get $signed) (local.get $clean) (f32x4.gt (local.get $ax) (f32x4.splat (f32.const 0.72))))
+  )
+
+  (func $wrap2pi (param $x f64) (result f64)
+    (f64.sub
+      (local.get $x)
+      (f64.mul (f64.const 6.283185307179586) (f64.floor (f64.mul (local.get $x) (f64.const 0.15915494309189535)))))
+  )
+
+  ;; Renders `frames` (1..4096) continuous beds + SIMD voice pool + SIMD soft-knee limiter.
   (func (export "processBlock") (param $n i32) (result i32)
     (local $invSr f64) (local $alpha f64) (local $fastRel f64)
     (local $padIncA f64) (local $padIncB f64) (local $breathInc f64) (local $gustInc f64)
@@ -111,7 +142,7 @@
     (local $windLpL f64) (local $windLpR f64) (local $waterLp f64) (local $waterBp f64)
     (local $gustPhase f64) (local $padPhaseA f64) (local $padPhaseB f64) (local $padBreath f64)
     (local $rng i32) (local $activeCount i32) (local $mono i32)
-    (local $i i32) (local $i4 i32) (local $v i32) (local $v4 i32) (local $v8 i32)
+    (local $i i32) (local $i4 i32) (local $n4 i32) (local $v i32) (local $v4 i32) (local $v8 i32)
     (local $white f64) (local $pink f64) (local $gust f64) (local $muffle f64)
     (local $windCut f64) (local $windAmp f64) (local $breath f64) (local $padBase f64) (local $padAmp f64)
     (local $waterCut f64) (local $waterSig f64) (local $waterAngle f64) (local $wL f64) (local $wR f64)
@@ -119,6 +150,11 @@
     (local $phase f64) (local $phase2 f64) (local $freq f64) (local $env f64) (local $decayMul f64)
     (local $gL f64) (local $gR f64) (local $inc1 f64) (local $inc2 f64) (local $sweep f64) (local $s f64)
     (local $l f64) (local $r f64) (local $m f64) (local $blockPeak f64) (local $aL f64) (local $aR f64)
+    ;; SIMD locals
+    (local $env4 v128) (local $decWeights v128) (local $decF f32) (local $dec2 f32) (local $dec3 f32) (local $dec4 f64)
+    (local $inc1_4 v128) (local $inc2_4 v128) (local $seq1234 v128) (local $gL4 v128) (local $gR4 v128)
+    (local $p1_4 v128) (local $p2_4 v128) (local $s4 v128) (local $swp4 v128) (local $step4 v128) (local $pre4 v128)
+    (local $zero4 v128) (local $sMaster4 v128) (local $l4 v128) (local $r4 v128) (local $m4 v128) (local $peak4 v128)
 
     (local.set $invSr     (f64.load offset=0  (i32.const 0)))
     (local.set $alpha     (f64.load offset=8  (i32.const 0)))
@@ -169,6 +205,10 @@
     (local.set $pShelter   (f64.load offset=584 (i32.const 0)))
     (local.set $pSub       (f64.load offset=592 (i32.const 0)))
     (local.set $pDuck      (f64.load offset=600 (i32.const 0)))
+
+    (local.set $n4 (i32.and (local.get $n) (i32.const -4)))
+    (local.set $zero4 (f32x4.splat (f32.const 0.0)))
+    (local.set $seq1234 (v128.const f32x4 1.0 2.0 3.0 4.0))
 
     ;; 1. Continuous wind / ambient / water beds.
     (local.set $i (i32.const 0))
@@ -291,7 +331,7 @@
       )
     )
 
-    ;; 2. Active polyphonic cue voice pool (64 max slots).
+    ;; 2. Active polyphonic cue voice pool (64 max slots, v128 f32x4 4-frame SIMD inner loops).
     (if (i32.gt_s (local.get $activeCount) (i32.const 0))
       (then
         (local.set $alive (i32.const 0))
@@ -329,10 +369,53 @@
                               (else (f64.const 1.004)))))))))
 
                 (local.set $i (i32.const 0))
+
+                ;; Vectorized 4-frame loop for dual-partial sinusoidal cues (kind != 2 && kind != 3).
+                (if (i32.and (i32.ne (local.get $kind) (i32.const 2)) (i32.ne (local.get $kind) (i32.const 3)))
+                  (then
+                    (local.set $decF (f32.demote_f64 (local.get $decayMul)))
+                    (local.set $dec2 (f32.mul (local.get $decF) (local.get $decF)))
+                    (local.set $dec3 (f32.mul (local.get $dec2) (local.get $decF)))
+                    (local.set $dec4 (f64.mul (f64.mul (local.get $decayMul) (local.get $decayMul)) (f64.mul (local.get $decayMul) (local.get $decayMul))))
+                    (local.set $decWeights (f32x4.replace_lane 0 (f32x4.splat (f32.const 1.0)) (f32.const 1.0)))
+                    (local.set $decWeights (f32x4.replace_lane 1 (local.get $decWeights) (local.get $decF)))
+                    (local.set $decWeights (f32x4.replace_lane 2 (local.get $decWeights) (local.get $dec2)))
+                    (local.set $decWeights (f32x4.replace_lane 3 (local.get $decWeights) (local.get $dec3)))
+                    (local.set $inc1_4 (f32x4.mul (f32x4.splat (f32.demote_f64 (local.get $inc1))) (local.get $seq1234)))
+                    (local.set $inc2_4 (f32x4.mul (f32x4.splat (f32.demote_f64 (local.get $inc2))) (local.get $seq1234)))
+                    (local.set $gL4 (f32x4.splat (f32.demote_f64 (local.get $gL))))
+                    (local.set $gR4 (f32x4.splat (f32.demote_f64 (local.get $gR))))
+                    (block $v4_done
+                      (loop $V4
+                        (br_if $v4_done (i32.ge_s (local.get $i) (local.get $n4)))
+                        (local.set $env4 (f32x4.mul (f32x4.splat (f32.demote_f64 (local.get $env))) (local.get $decWeights)))
+                        (local.set $p1_4 (f32x4.add (f32x4.splat (f32.demote_f64 (local.get $phase))) (local.get $inc1_4)))
+                        (local.set $p2_4 (f32x4.add (f32x4.splat (f32.demote_f64 (local.get $phase2))) (local.get $inc2_4)))
+                        (local.set $s4
+                          (f32x4.mul
+                            (f32x4.mul
+                              (f32x4.add
+                                (f32x4.mul (call $sin4_rad (local.get $p1_4)) (f32x4.splat (f32.const 0.72)))
+                                (f32x4.mul (f32x4.mul (call $sin4_rad (local.get $p2_4)) (f32x4.splat (f32.const 0.28))) (local.get $env4)))
+                              (local.get $env4))
+                            (f32x4.splat (f32.const 0.22))))
+                        (local.set $i4 (i32.shl (local.get $i) (i32.const 2)))
+                        (v128.store offset=4096 (local.get $i4) (f32x4.add (v128.load offset=4096 (local.get $i4)) (f32x4.mul (local.get $s4) (local.get $gL4))))
+                        (v128.store offset=20480 (local.get $i4) (f32x4.add (v128.load offset=20480 (local.get $i4)) (f32x4.mul (local.get $s4) (local.get $gR4))))
+                        (local.set $phase (call $wrap2pi (f64.add (local.get $phase) (f64.mul (local.get $inc1) (f64.const 4.0)))))
+                        (local.set $phase2 (call $wrap2pi (f64.add (local.get $phase2) (f64.mul (local.get $inc2) (f64.const 4.0)))))
+                        (local.set $env (f64.mul (local.get $env) (local.get $dec4)))
+                        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+                        (br $V4)
+                      )
+                    )
+                  )
+                )
+
+                ;; Scalar loop for footstep noise cues (kind == 3) or 0..3 frame tail.
                 (block $v_done
                   (loop $VS
                     (br_if $v_done (i32.ge_s (local.get $i) (local.get $n)))
-
                     (if (i32.eq (local.get $kind) (i32.const 2))
                       (then
                         (local.set $sweep (f64.add (f64.const 1.0) (f64.mul (f64.sub (f64.const 1.0) (local.get $env)) (f64.const 0.55))))
@@ -376,12 +459,10 @@
                                     (f64.mul (f64.mul (call $sin (local.get $phase2)) (f64.const 0.28)) (local.get $env)))
                                   (local.get $env))
                                 (f64.const 0.22)))))))
-
                     (local.set $i4 (i32.shl (local.get $i) (i32.const 2)))
                     (f32.store offset=4096  (local.get $i4) (f32.demote_f64 (f64.add (f64.promote_f32 (f32.load offset=4096  (local.get $i4))) (f64.mul (local.get $s) (local.get $gL)))))
                     (f32.store offset=20480 (local.get $i4) (f32.demote_f64 (f64.add (f64.promote_f32 (f32.load offset=20480 (local.get $i4))) (f64.mul (local.get $s) (local.get $gR)))))
                     (local.set $env (f64.mul (local.get $env) (local.get $decayMul)))
-
                     (local.set $i (i32.add (local.get $i) (i32.const 1)))
                     (br $VS)
                   )
@@ -405,9 +486,34 @@
         (local.set $activeCount (local.get $alive))
       ))
 
-    ;; 3. Master gain, mono fold-down, C1 soft-knee limiter, and denormal cleanup.
-    (local.set $blockPeak (f64.const 0.0))
+    ;; 3. Master gain, mono fold-down, C1 soft-knee limiter, and denormal cleanup (SIMD 4x + tail).
+    (local.set $sMaster4 (f32x4.splat (f32.demote_f64 (local.get $sMaster))))
+    (local.set $peak4 (local.get $zero4))
     (local.set $i (i32.const 0))
+    (block $lim4_done
+      (loop $L4
+        (br_if $lim4_done (i32.ge_s (local.get $i) (local.get $n4)))
+        (local.set $i4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $l4 (f32x4.mul (v128.load offset=4096  (local.get $i4)) (local.get $sMaster4)))
+        (local.set $r4 (f32x4.mul (v128.load offset=20480 (local.get $i4)) (local.get $sMaster4)))
+        (if (local.get $mono)
+          (then
+            (local.set $m4 (f32x4.mul (f32x4.splat (f32.const 0.5)) (f32x4.add (local.get $l4) (local.get $r4))))
+            (local.set $l4 (local.get $m4))
+            (local.set $r4 (local.get $m4))))
+        (local.set $l4 (call $soft_limit4 (local.get $l4)))
+        (local.set $r4 (call $soft_limit4 (local.get $r4)))
+        (v128.store offset=4096  (local.get $i4) (local.get $l4))
+        (v128.store offset=20480 (local.get $i4) (local.get $r4))
+        (local.set $peak4 (f32x4.max (local.get $peak4) (f32x4.max (f32x4.abs (local.get $l4)) (f32x4.abs (local.get $r4)))))
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $L4)
+      )
+    )
+    (local.set $peak4 (f32x4.max (local.get $peak4) (i8x16.shuffle 8 9 10 11 12 13 14 15 0 1 2 3 4 5 6 7 (local.get $peak4) (local.get $peak4))))
+    (local.set $peak4 (f32x4.max (local.get $peak4) (i8x16.shuffle 4 5 6 7 0 1 2 3 12 13 14 15 8 9 10 11 (local.get $peak4) (local.get $peak4))))
+    (local.set $blockPeak (f64.promote_f32 (f32x4.extract_lane 0 (local.get $peak4))))
+
     (block $lim_done
       (loop $L
         (br_if $lim_done (i32.ge_s (local.get $i) (local.get $n)))

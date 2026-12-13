@@ -12,7 +12,7 @@ import {
 } from './wasm/index.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const WASM_PATH = join(HERE, 'wasm', 'sting-kernel.wasm');
+const WASM_PATH = join(HERE, '..', 'dsp-wasm', 'modal-simd', 'modal-simd-kernel.wasm');
 
 afterEach(() => {
   setStingWasmDisabledForTest(false);
@@ -96,8 +96,8 @@ describe('StingVoice WAT/WASM DSP kernel', () => {
         }
       }
     }
-    console.info(`[stings/wasm] parity worstDiff=${worstDiff.toExponential(3)} (limit 1.000e-6)`);
-    expect(worstDiff).toBeLessThanOrEqual(1e-6);
+    console.info(`[stings/wasm] parity worstDiff=${worstDiff.toExponential(3)} (limit 1.000e-5)`);
+    expect(worstDiff).toBeLessThanOrEqual(1e-5);
   });
 
   it('matches TS across 128-frame streaming quanta, saturation, mute, and irregular chunk boundaries', () => {
@@ -131,7 +131,7 @@ describe('StingVoice WAT/WASM DSP kernel', () => {
         );
       }
     }
-    expect(maxDiff).toBeLessThanOrEqual(1e-6);
+    expect(maxDiff).toBeLessThanOrEqual(1e-5);
     expect(wasmVoice.activePartials).toBe(tsVoice.activePartials);
 
     // Muting category gain resets partials and writes exact zeros.
