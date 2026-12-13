@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-12-13
-- Decided by: proposed by Claude Code (claude-opus-5-5) building `launch-player-reports` (#5898); accepted by Paul as built (decision card, 2026-12-13 23:36 UTC)
+- Decided by: Paul (decision card "Accept as built", 2026-12-13 23:36 UTC); proposed by Claude Code (claude-opus-5-5) building `launch-player-reports` (#5898)
 
 ## Context
 
