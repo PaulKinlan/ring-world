@@ -1,0 +1,375 @@
+// Repository `.wasm` importer graph, thread-realm fan-out, and memory residency scanner (#5376).
+// Layer 8: Node built-ins only (zero `@arcward/*` workspace imports).
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { REPO_ROOT } from '../discover.ts';
+import {
+  buildWorkspaceEntryMap,
+  collectRealmSeeds,
+  type ParsedFileLinks,
+  parseFileLinks,
+  toPosix,
+  WORLDGEN_WORKER_POOL_SIZE,
+} from './import-graph.ts';
+import {
+  inspectWasmBinary,
+  type JsColdCostProfile,
+  profileJsModuleLifecycle,
+  profileWasmColdCost,
+  type WasmBinaryInspection,
+  type WasmColdCostProfile,
+} from './lifecycle.ts';
+
+export { WORLDGEN_WORKER_POOL_SIZE };
+
+export type WasmResidencyClass =
+  | 'eager-boot-resident'
+  | 'lazy-resident'
+  | 'ephemeral'
+  | 'demo-only';
+
+export type RuntimeThreadRealm =
+  | 'main'
+  | 'worldgen'
+  | 'sim'
+  | 'render'
+  | 'audio-worklet'
+  | 'collector';
+
+export interface ScannedWasmLifecycleEntry {
+  readonly wasmPath: string;
+  readonly watPath: string | null;
+  readonly bytesTsPath: string | null;
+  readonly packageName: string;
+  readonly binary: WasmBinaryInspection;
+  readonly coldCost: WasmColdCostProfile;
+  readonly jsPairedCost: JsColdCostProfile | null;
+  readonly importerPaths: readonly string[];
+  readonly residencyClass: WasmResidencyClass;
+  readonly threadRealms: readonly RuntimeThreadRealm[];
+  readonly threadFanOut: number;
+  readonly estimatedResidentRamBytes: number;
+}
+
+export interface RepoWasmLifecycleReport {
+  readonly generatedAt: string;
+  readonly repoRoot: string;
+  readonly totalWasmModules: number;
+  readonly totalRawWasmBytes: number;
+  readonly totalGzipWasmBytes: number;
+  readonly totalEstimatedResidentRamBytes: number;
+  readonly totalColdBootMs: number;
+  readonly byResidency: Readonly<Record<WasmResidencyClass, number>>;
+  readonly byRealm: Readonly<Record<RuntimeThreadRealm, number>>;
+  readonly modules: readonly ScannedWasmLifecycleEntry[];
+}
+
+interface ReachInfo {
+  eager: boolean;
+  lazy: boolean;
+  ephemeral: boolean;
+  workers: number;
+}
+
+function walkFiles(dir: string, predicate: (name: string) => boolean, out: string[]): void {
+  if (!existsSync(dir)) return;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (
+      entry.name === 'node_modules' ||
+      entry.name === 'dist' ||
+      entry.name === '.turbo' ||
+      entry.name === 'fixtures'
+    ) {
+      continue;
+    }
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkFiles(full, predicate, out);
+    else if (predicate(entry.name)) out.push(full);
+  }
+}
+
+function buildFileReachability(
+  repoRoot: string,
+  tsFiles: readonly string[],
+  getParsed: (abs: string) => ParsedFileLinks,
+): Map<string, Map<RuntimeThreadRealm, ReachInfo>> {
+  const fileReach = new Map<string, Map<RuntimeThreadRealm, ReachInfo>>();
+  const exportsSymbolCache = new Map<string, boolean>();
+  const exportsSymbol = (abs: string, sym: string, visiting = new Set<string>()): boolean => {
+    const key = `${abs}::${sym}`;
+    const cached = exportsSymbolCache.get(key);
+    if (cached !== undefined) return cached;
+    if (visiting.has(key)) return false;
+    visiting.add(key);
+    const l = getParsed(abs);
+    let found = l.definedExports.has(sym) || l.reexports.has(sym);
+    if (!found) {
+      for (const r of l.reexports.get('*') ?? []) {
+        if (exportsSymbol(r.target, sym, visiting)) {
+          found = true;
+          break;
+        }
+      }
+    }
+    exportsSymbolCache.set(key, found);
+    return found;
+  };
+
+  for (const seed of collectRealmSeeds(repoRoot, tsFiles)) {
+    const startAbs = join(repoRoot, seed.entryRel);
+    if (!existsSync(startAbs)) continue;
+    const queue: { abs: string; mode: 'eager' | 'lazy' | 'ephemeral'; sym: string | '*' }[] = [
+      { abs: startAbs, mode: seed.mode, sym: '*' },
+    ];
+    const seen = new Set<string>();
+    while (queue.length > 0) {
+      const item = queue.shift();
+      if (!item) continue;
+      const visitKey = `${item.abs}::${item.mode}::${item.sym}`;
+      if (seen.has(visitKey)) continue;
+      seen.add(visitKey);
+
+      const links = getParsed(item.abs);
+      if (item.sym !== '*' && !exportsSymbol(item.abs, item.sym)) continue;
+
+      let realmMap = fileReach.get(item.abs);
+      if (!realmMap) {
+        realmMap = new Map();
+        fileReach.set(item.abs, realmMap);
+      }
+      const prev = realmMap.get(seed.realm) ?? {
+        eager: false,
+        lazy: false,
+        ephemeral: false,
+        workers: 0,
+      };
+      realmMap.set(seed.realm, {
+        eager: prev.eager || item.mode === 'eager',
+        lazy: prev.lazy || item.mode === 'lazy',
+        ephemeral: prev.ephemeral || item.mode === 'ephemeral',
+        workers: Math.max(prev.workers, seed.workers),
+      });
+
+      const isBarrel = item.abs.endsWith('/index.ts') || item.abs.endsWith('/public.ts');
+      const pushStatic = (): void => {
+        for (const [t, syms] of links.staticEdges) {
+          for (const s of syms === '*' ? ['*'] : syms) {
+            queue.push({ abs: t, mode: item.mode, sym: s });
+          }
+        }
+      };
+      if (isBarrel && item.sym !== '*') {
+        if (links.definedExports.has(item.sym)) pushStatic();
+        for (const r of links.reexports.get(item.sym) ?? []) {
+          for (const s of r.names === '*' ? ['*'] : r.names) {
+            queue.push({ abs: r.target, mode: item.mode, sym: s });
+          }
+        }
+        for (const r of links.reexports.get('*') ?? []) {
+          queue.push({ abs: r.target, mode: item.mode, sym: item.sym });
+        }
+      } else {
+        pushStatic();
+        for (const list of links.reexports.values()) {
+          for (const r of list) {
+            for (const s of r.names === '*' ? ['*'] : r.names) {
+              queue.push({ abs: r.target, mode: item.mode, sym: s });
+            }
+          }
+        }
+      }
+      for (const dyn of links.dynamicTargets) {
+        queue.push({ abs: dyn, mode: item.mode === 'ephemeral' ? 'ephemeral' : 'lazy', sym: '*' });
+      }
+    }
+  }
+  return fileReach;
+}
+
+/**
+ * Scans all repo `.wasm` binaries, inspects WASM sections, times cold V8 startup + paired
+ * `bytes*.ts` JS parse costs, and traces multi-thread residency across `apps/` & `packages/`.
+ */
+export function scanRepoWasmLifecycle(opts?: {
+  readonly repoRoot?: string;
+  readonly samples?: number;
+  readonly timestamp?: string;
+}): RepoWasmLifecycleReport {
+  const repoRoot = opts?.repoRoot ?? REPO_ROOT;
+  const samples = Math.max(1, opts?.samples ?? 3);
+  const wasmAbs: string[] = [];
+  const tsFiles: string[] = [];
+  const walkWasm = (n: string): boolean => n.endsWith('.wasm');
+  const walkTs = (n: string): boolean =>
+    (n.endsWith('.ts') || n.endsWith('.mts')) &&
+    !n.endsWith('.test.ts') &&
+    !n.endsWith('.bench.ts') &&
+    !n.endsWith('.d.ts');
+  for (const dir of ['packages', 'apps']) {
+    walkFiles(join(repoRoot, dir), walkWasm, wasmAbs);
+    walkFiles(join(repoRoot, dir), walkTs, tsFiles);
+  }
+  wasmAbs.sort();
+
+  const pkgMap = buildWorkspaceEntryMap(repoRoot);
+  const parsedCache = new Map<string, ParsedFileLinks>();
+  const getParsed = (abs: string): ParsedFileLinks => {
+    let hit = parsedCache.get(abs);
+    if (!hit) {
+      hit = parseFileLinks(abs, pkgMap);
+      parsedCache.set(abs, hit);
+    }
+    return hit;
+  };
+
+  const bytesContents = new Map<string, { rel: string; text: string }>();
+  for (const bf of tsFiles.filter((f) => /bytes(?:-[^/]+)?\.ts$/.test(toPosix(f)))) {
+    bytesContents.set(bf, { rel: toPosix(relative(repoRoot, bf)), text: readFileSync(bf, 'utf8') });
+  }
+
+  const fileReach = buildFileReachability(repoRoot, tsFiles, getParsed);
+  const reverseImporters = new Map<string, string[]>();
+  for (const abs of tsFiles) {
+    const links = getParsed(abs);
+    for (const target of [...links.staticEdges.keys(), ...links.dynamicTargets]) {
+      const list = reverseImporters.get(target) ?? [];
+      list.push(abs);
+      reverseImporters.set(target, list);
+    }
+  }
+
+  const byResidency: Record<WasmResidencyClass, number> = {
+    'eager-boot-resident': 0,
+    'lazy-resident': 0,
+    ephemeral: 0,
+    'demo-only': 0,
+  };
+  const byRealm: Record<RuntimeThreadRealm, number> = {
+    main: 0,
+    worldgen: 0,
+    sim: 0,
+    render: 0,
+    'audio-worklet': 0,
+    collector: 0,
+  };
+
+  let totalRawWasmBytes = 0;
+  let totalGzipWasmBytes = 0;
+  let totalEstimatedResidentRamBytes = 0;
+  let totalColdBootMs = 0;
+  const modules: ScannedWasmLifecycleEntry[] = [];
+
+  for (const absWasm of wasmAbs) {
+    const wasmPath = toPosix(relative(repoRoot, absWasm));
+    const packageName = wasmPath.match(/^((?:packages|apps)\/[^/]+)/)?.[1] ?? 'root';
+    const absWat = absWasm.replace(/\.wasm$/, '.wat');
+    const bytes = new Uint8Array(readFileSync(absWasm));
+    const binary = inspectWasmBinary(bytes);
+    const coldCost = profileWasmColdCost(bytes, { samples });
+
+    const fullB64 = Buffer.from(bytes).toString('base64');
+    const sigHead = fullB64.slice(8, 64);
+    const sigTail = fullB64.slice(-24);
+    let bytesAbs: string | null = null;
+    for (const [bf, info] of bytesContents) {
+      if (
+        info.rel.startsWith(`${packageName}/`) &&
+        sigHead.length >= 12 &&
+        info.text.includes(sigHead) &&
+        info.text.includes(sigTail)
+      ) {
+        bytesAbs = bf;
+        break;
+      }
+    }
+    const bytesTsPath = bytesAbs ? toPosix(relative(repoRoot, bytesAbs)) : null;
+    const jsPairedCost = bytesAbs
+      ? profileJsModuleLifecycle({
+          code: bytesContents.get(bytesAbs)?.text ?? '',
+          filename: bytesAbs,
+          samples,
+        })
+      : null;
+
+    const importerAbs = bytesAbs ? (reverseImporters.get(bytesAbs) ?? []) : [];
+    const importerPaths = importerAbs.map((p) => toPosix(relative(repoRoot, p))).sort();
+    const reach = new Map<RuntimeThreadRealm, ReachInfo>();
+    for (const target of [bytesAbs, ...importerAbs].filter((x): x is string => Boolean(x))) {
+      const rMap = fileReach.get(target);
+      if (!rMap) continue;
+      for (const [realm, info] of rMap) {
+        const prev = reach.get(realm) ?? {
+          eager: false,
+          lazy: false,
+          ephemeral: false,
+          workers: 0,
+        };
+        reach.set(realm, {
+          eager: prev.eager || info.eager,
+          lazy: prev.lazy || info.lazy,
+          ephemeral: prev.ephemeral || info.ephemeral,
+          workers: Math.max(prev.workers, info.workers),
+        });
+      }
+    }
+
+    const threadRealms = [...reach.keys()].sort();
+    let threadFanOut = 0;
+    let hasEager = false;
+    let hasLazy = false;
+    let hasEphemeral = false;
+    for (const [realm, info] of reach) {
+      threadFanOut += info.workers;
+      byRealm[realm]++;
+      hasEager ||= info.eager;
+      hasLazy ||= info.lazy;
+      hasEphemeral ||= info.ephemeral;
+    }
+
+    const residencyClass: WasmResidencyClass =
+      threadRealms.length === 0
+        ? 'demo-only'
+        : hasEager
+          ? 'eager-boot-resident'
+          : hasLazy
+            ? 'lazy-resident'
+            : hasEphemeral
+              ? 'ephemeral'
+              : 'demo-only';
+    const estimatedResidentRamBytes = binary.memory.initialBytes * threadFanOut;
+
+    byResidency[residencyClass]++;
+    totalRawWasmBytes += binary.byteLength;
+    totalGzipWasmBytes += binary.gzipBytes;
+    totalEstimatedResidentRamBytes += estimatedResidentRamBytes;
+    totalColdBootMs += coldCost.totalMs * Math.max(1, threadFanOut);
+
+    modules.push({
+      wasmPath,
+      watPath: existsSync(absWat) ? toPosix(relative(repoRoot, absWat)) : null,
+      bytesTsPath,
+      packageName,
+      binary,
+      coldCost,
+      jsPairedCost,
+      importerPaths,
+      residencyClass,
+      threadRealms,
+      threadFanOut,
+      estimatedResidentRamBytes,
+    });
+  }
+
+  return {
+    generatedAt: opts?.timestamp ?? new Date().toISOString(),
+    repoRoot,
+    totalWasmModules: modules.length,
+    totalRawWasmBytes,
+    totalGzipWasmBytes,
+    totalEstimatedResidentRamBytes,
+    totalColdBootMs,
+    byResidency,
+    byRealm,
+    modules,
+  };
+}
