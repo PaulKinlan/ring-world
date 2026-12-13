@@ -1,6 +1,6 @@
 # How should players get into the shared world?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-13-shared-world-solo-by-default.md)
 - Asked: 2026-12-13 by Claude Code (Opus 5.5), for `docs/reviews/2026-12-13-m4-shared-worlds-gap-audit.md` (gap G5)
 - Blocks: `web-shared-world-entry`
 
