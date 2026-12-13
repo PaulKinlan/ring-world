@@ -23,7 +23,7 @@ Pull request #5914.
   (mounts only on `/w/`; also mounted by the `shared-edits` flag, so it comes with shared worlds
   without breaking the default-on ceiling of 69). `shared-edits/client.ts` drops a build when a moderator
   `remove` op arrives. No browser storage, so no `SAVE_SPECS` entry.
-- **Docs**: `docs/ops/moderation.md`; proposed decision `2026-12-13-player-reports-shape.md`.
+- **Docs**: `docs/ops/moderation.md`; decision `2026-12-13-player-reports-shape.md` (accepted by Paul 2026-12-13).
 
 ## Tests
 

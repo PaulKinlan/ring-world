@@ -1,8 +1,8 @@
 # Player reports: what counts as a name, how removal reaches clients, and where the API lives
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-13
-- Decided by: Claude Code (claude-opus-5-5), building task `launch-player-reports` (#5898); for Paul to accept
+- Decided by: proposed by Claude Code (claude-opus-5-5) building `launch-player-reports` (#5898); accepted by Paul as built (decision card, 2026-12-13 23:36 UTC)
 
 ## Context
 
