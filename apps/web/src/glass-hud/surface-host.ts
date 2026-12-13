@@ -194,12 +194,18 @@ export function uploadPanelDirectGpu(
     } catch {
       // Ignore already-destroyed GPU texture.
     }
-    const texture = device.createTexture({
-      label: `glass-hud:${panel.id}`,
-      size: { width: w, height: h },
-      format: 'rgba8unorm',
-      usage: DIRECT_TEX_USAGE,
-    });
+    let texture: GPUTexture;
+    try {
+      texture = device.createTexture({
+        label: `glass-hud:${panel.id}`,
+        size: { width: w, height: h },
+        format: 'rgba8unorm',
+        usage: DIRECT_TEX_USAGE,
+      });
+    } catch {
+      directTextures.delete(panel.id);
+      return 'texture-allocation-failed';
+    }
     entry = { texture, widthPx: w, heightPx: h, version };
     directTextures.set(panel.id, entry);
   }

@@ -204,8 +204,10 @@ export interface CaveContext {
   readonly provinceProfiles: readonly ProvinceCaveProfile[];
   readonly generatorProfile: GeneratorCaveProfile;
   readonly maxSinkholeU32: number;
-  readonly entranceCache: Map<string, CaveEntrance | null>;
-  readonly starwellCache: Map<string, CaveEntrance | null>;
+  readonly entranceCache: Map<number, CaveEntrance | null>;
+  readonly starwellCache: Map<number, CaveEntrance | null>;
+  readonly entranceOverflowCache: Map<string, CaveEntrance | null>;
+  readonly starwellOverflowCache: Map<string, CaveEntrance | null>;
 }
 
 const caveContextCache = new WeakMap<RingContext, CaveContext>();
@@ -242,6 +244,8 @@ export function getCaveContext(ctx: RingContext): CaveContext {
     maxSinkholeU32,
     entranceCache: new Map(),
     starwellCache: new Map(),
+    entranceOverflowCache: new Map(),
+    starwellOverflowCache: new Map(),
   };
   caveContextCache.set(ctx, built);
   return built;

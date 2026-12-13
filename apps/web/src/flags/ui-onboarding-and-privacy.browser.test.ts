@@ -330,7 +330,13 @@ describe('walking-skeleton HUD suppression when @arcward/ui flag is active (#245
       console.info(`perf-hud mounted ${Date.now() - t0} ms after first frame (dev: ${dev})`);
       expect(hud).not.toBeNull();
       expect(hud?.hidden).toBe(expectedHidden);
+      const removeSink = vi.spyOn(sk.app.hub, 'removeSink');
       sk.stop();
+      expect(document.querySelector('#arcward-ui')).toBeNull();
+      expect(removeSink.mock.calls.filter(([sink]) => sink.name === 'ui-perf-report')).toHaveLength(
+        1,
+      );
+      removeSink.mockRestore();
       sk = undefined;
       document.body.replaceChildren();
     };
