@@ -1,41 +1,30 @@
-import { DEFAULT_RING_BANDS, DEFAULT_RING_ENDS, type RingSpec, type SidekickSnapshot, type SidekickTask } from '@arcward/core';
-import { createRingContext, createVolumeStore } from '@arcward/worldgen';
+import type { RingSpec, SidekickSnapshot, SidekickTask } from '@arcward/core';
+import { ringSpecFromSeed } from '@arcward/ringspec';
+import { createVolumeStore, groundFor, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import { createSidekickHandoffController } from './controller.ts';
 import { dedupeAndOrderReplayOps, formatSidekickHandoffReport } from './report.ts';
 import type { HandoffTransport, SidekickLease, SidekickRecordedOp } from './types.ts';
 import {
-  bytesToBase64,
   base64ToArrayBuffer,
+  bytesToBase64,
+  encodeHandoffRequestBody,
   exportAreaEditsForTasks,
   packAreaEditsBinary,
   unpackAreaEditsBinary,
 } from './wire.ts';
 
-function makeSpec(): RingSpec {
-  return {
-    v: 1,
-    seed: 42n,
-    radiusM: 64,
-    circumferenceM: 402,
-    widthM: 64,
-    generator: 'banded',
-    lightScheme: 'C',
-    condition: 'nominal',
-    gravityG: 1,
-    bands: DEFAULT_RING_BANDS,
-    ends: DEFAULT_RING_ENDS,
-    baseRGB: [14, 18, 22],
-  };
+function makeSpec(seed = 42n): RingSpec {
+  return ringSpecFromSeed(seed, 'handoff-test').spec;
 }
 
-function makeTask(id: string, kind: 'flatten' | 'dig' = 'flatten'): SidekickTask {
+function makeTask(id: string, shape: 'flatten' | 'dig' = 'flatten'): SidekickTask {
   return {
     ownerId: 'p_1234',
     sidekick: 'p_1234:1',
     id,
     commandId: `cmd-${id}`,
-    behaviour: { kind: 'terraform', area: '@target', radiusM: 6, shape: kind },
+    behaviour: { kind: 'terraform', area: '@target', radiusM: 6, shape },
   };
 }
 
@@ -64,10 +53,7 @@ function makeRecordedOp(seq: number, taskId: string): SidekickRecordedOp {
     authorKind: 'agent',
     op: {
       kind: 'flatten',
-      ts0: 0,
-      s: 10,
-      u: 0,
-      h: 0,
+      centre: { ts0: 0, s: 10, u: 0, h: 0 },
       radiusM: 4,
       targetHM: 0,
     },
@@ -79,13 +65,22 @@ function makeRecordedOp(seq: number, taskId: string): SidekickRecordedOp {
 describe('sidekick handoff wire codecs & area-scoped edit filtering (#4879)', () => {
   it('round-trips AKED v1 binary chunks and filters volume edits strictly to task area + margin', () => {
     const spec = makeSpec();
-    const ctx = createRingContext(spec);
+    const ctx = ringContext(spec);
+    const ground = groundFor(ctx);
     const store = createVolumeStore(ctx);
 
-    // Edit inside task target area (s = 10, u = 0)
-    store.applyBrush({ kind: 'dig', ts0: 0, s: 10, u: 0, h: 0, radiusM: 3 });
-    // Edit far outside task bounding circle (s = 160, u = 0)
-    store.applyBrush({ kind: 'dig', ts0: 0, s: 160, u: 0, h: 0, radiusM: 3 });
+    const hNear = ground.heightAt(0, 10, 0);
+    const hFar = ground.heightAt(0, 160, 0);
+    store.applyBrush({
+      kind: 'dig',
+      centre: { ts0: 0, s: 10, u: 0, h: hNear },
+      radiusM: 4,
+    });
+    store.applyBrush({
+      kind: 'dig',
+      centre: { ts0: 0, s: 160, u: 0, h: hFar },
+      radiusM: 4,
+    });
 
     const allKeys = store.listEditedChunks();
     expect(allKeys.length).toBeGreaterThanOrEqual(2);
@@ -95,8 +90,8 @@ describe('sidekick handoff wire codecs & area-scoped edit filtering (#4879)', ()
       store,
       ctx,
       [task],
-      { '@target': { ts0: 0, s: 10, u: 0, h: 0 } },
-      { ts0: 0, s: 10, u: 0, h: 0 },
+      { '@target': { ts0: 0, s: 10, u: 0, h: hNear } },
+      { ts0: 0, s: 10, u: 0, h: hNear },
       16,
     );
     const unpacked = unpackAreaEditsBinary(packed);
@@ -106,10 +101,23 @@ describe('sidekick handoff wire codecs & area-scoped edit filtering (#4879)', ()
     const b64 = bytesToBase64(packed);
     const decodedBuf = base64ToArrayBuffer(b64);
     expect(decodedBuf.byteLength).toBe(packed.byteLength);
+
+    const wireJson = encodeHandoffRequestBody({
+      worldScope: 'private',
+      leaseVersion: 0,
+      snapshot: makeSnapshot([task]),
+      resolvedRefs: { '@target': { ts0: 0, s: 10, u: 0, h: 0 } },
+    });
+    expect(JSON.parse(wireJson).snapshot.spec.seed).toBe('42');
   });
 
   it('orders & deduplicates replay ops monotonically across duplicate take-back deliveries', () => {
-    const ops = [makeRecordedOp(3, 't2'), makeRecordedOp(1, 't1'), makeRecordedOp(2, 't1'), makeRecordedOp(2, 't1')];
+    const ops = [
+      makeRecordedOp(3, 't2'),
+      makeRecordedOp(1, 't1'),
+      makeRecordedOp(2, 't1'),
+      makeRecordedOp(2, 't1'),
+    ];
     const firstBatch = dedupeAndOrderReplayOps(ops, 0);
     expect(firstBatch.unseen.map((o) => o.seq)).toEqual([1, 2, 3]);
     expect(firstBatch.nextCursorSeq).toBe(3);
@@ -124,10 +132,38 @@ describe('sidekick handoff wire codecs & area-scoped edit filtering (#4879)', ()
       makeSnapshot([makeTask('t4')]).state,
       [makeRecordedOp(1, 't1'), makeRecordedOp(2, 't2'), makeRecordedOp(3, 't3')],
       [
-        { ownerId: 'p_1234', sidekick: 'p_1234:1', taskId: 't1', commandId: 'c1', event: 'done', reason: 'completed' },
-        { ownerId: 'p_1234', sidekick: 'p_1234:1', taskId: 't2', commandId: 'c2', event: 'done', reason: 'completed' },
-        { ownerId: 'p_1234', sidekick: 'p_1234:1', taskId: 't3', commandId: 'c3', event: 'done', reason: 'completed' },
-        { ownerId: 'p_1234', sidekick: 'p_1234:1', taskId: 't4', commandId: 'c4', event: 'stuck', reason: 'unreachable' },
+        {
+          ownerId: 'p_1234',
+          sidekick: 'p_1234:1',
+          taskId: 't1',
+          commandId: 'c1',
+          event: 'done',
+          reason: 'completed',
+        },
+        {
+          ownerId: 'p_1234',
+          sidekick: 'p_1234:1',
+          taskId: 't2',
+          commandId: 'c2',
+          event: 'done',
+          reason: 'completed',
+        },
+        {
+          ownerId: 'p_1234',
+          sidekick: 'p_1234:1',
+          taskId: 't3',
+          commandId: 'c3',
+          event: 'done',
+          reason: 'completed',
+        },
+        {
+          ownerId: 'p_1234',
+          sidekick: 'p_1234:1',
+          taskId: 't4',
+          commandId: 'c4',
+          event: 'stuck',
+          reason: 'unreachable',
+        },
       ],
       'stuck',
       4,
@@ -139,25 +175,27 @@ describe('sidekick handoff wire codecs & area-scoped edit filtering (#4879)', ()
 });
 
 describe('sidekick handoff controller lifecycle, opt-in gate & single-runner invariant (#4879)', () => {
-  it('uploads nothing on private /r/ when opt-in switch is off or hide lasts < 1 minute', async () => {
+  it('uploads nothing when opt-in is off, worldScope is shared, auth is missing, or hide < 60s', async () => {
     let nowMs = 1_000;
+    let scheduledFn: (() => void) | null = null;
     const handoffCalls: unknown[] = [];
+
     const transport: HandoffTransport = {
       handoff: vi.fn(async (_id, body) => {
         handoffCalls.push(body);
         return {
-          ok: true,
-          lease: { holder: 'server', version: 1, ownerId: 'p_1234', updatedAtMs: nowMs },
+          ok: true as const,
+          lease: { holder: 'server' as const, version: 1, ownerId: 'p_1234', updatedAtMs: nowMs },
           active: true,
           acceptedTasks: 1,
         };
       }),
-      status: vi.fn(async () => ({ ok: true, empty: true, active: false })),
-      takeBack: vi.fn(async () => ({ ok: false, status: 404, code: 'no_handoff' })),
-      ack: vi.fn(async () => ({ ok: true, purged: true })),
+      status: vi.fn(async () => ({ ok: true as const, empty: true, active: false })),
+      takeBack: vi.fn(async () => ({ ok: false as const, status: 404, code: 'no_handoff' })),
+      ack: vi.fn(async () => ({ ok: true as const, purged: true })),
     };
 
-    const ctrlOff = createSidekickHandoffController({
+    const ctrl = createSidekickHandoffController({
       worldScope: 'private',
       optInEnabled: false,
       ownerAuth: { authenticated: true, ownerId: 'p_1234' },
@@ -165,26 +203,60 @@ describe('sidekick handoff controller lifecycle, opt-in gate & single-runner inv
       snapshotProvider: async () => ({ ...makeSnapshot(), resolvedRefs: {} }),
       simBridge: { pauseClientRunner: vi.fn(), resumeClientRunner: vi.fn() },
       transport,
+      leaseStorage: null,
       now: () => nowMs,
+      setTimer: (fn) => {
+        scheduledFn = fn;
+        return 1;
+      },
+      clearTimer: () => {
+        scheduledFn = null;
+      },
     });
 
-    const explicitDenied = await ctrlOff.handOffNow('manual');
-    expect(explicitDenied.ok).toBe(false);
-    await ctrlOff.handlePageHide();
+    expect(await ctrl.handOffNow('manual')).toEqual({ ok: false, reason: 'opt_in_required' });
+    await ctrl.handlePageHide();
     expect(handoffCalls).toHaveLength(0);
 
-    // Enable opt-in: short hide (< 60 s) followed by visible must cancel upload.
-    ctrlOff.setOptInEnabled(true);
-    ctrlOff.handleVisibilityChange(true);
+    ctrl.setOptInEnabled(true);
+    ctrl.setWorldScope('shared');
+    expect(await ctrl.handOffNow('manual')).toEqual({
+      ok: false,
+      reason: 'shared_world_unsupported',
+    });
+
+    ctrl.setWorldScope('private');
+    ctrl.setOwnerAuth({ authenticated: false, ownerId: null });
+    expect(await ctrl.handOffNow('manual')).toEqual({ ok: false, reason: 'owner_auth_required' });
+
+    // Authenticated + opt-in on: short hide (< 60 s) followed by visible cancels upload.
+    ctrl.setOwnerAuth({ authenticated: true, ownerId: 'p_1234' });
+    ctrl.handleVisibilityChange(true);
+    expect(scheduledFn).not.toBeNull();
     nowMs += 30_000;
-    ctrlOff.handleVisibilityChange(false);
+    ctrl.handleVisibilityChange(false);
+    expect(scheduledFn).toBeNull();
     expect(handoffCalls).toHaveLength(0);
-    ctrlOff.dispose();
+
+    // Long hide (> 60 s) fires handoff automatically; ring change also cancels pending timers.
+    ctrl.handleVisibilityChange(true);
+    expect(scheduledFn).not.toBeNull();
+    ctrl.onRingChange();
+    expect(scheduledFn).toBeNull();
+
+    ctrl.handleVisibilityChange(true);
+    (scheduledFn as (() => void) | null)?.();
+    await vi.waitFor(() => expect(handoffCalls).toHaveLength(1));
+    ctrl.dispose();
   });
 
-  it('prevents double runners across handoff -> reopen -> take-back -> replay -> ack', async () => {
-    let nowMs = 10_000;
-    let serverRecord: { lease: SidekickLease; snapshot: SidekickSnapshot; ops: SidekickRecordedOp[] } | null = null;
+  it('prevents double runners across handoff -> reopen -> stale lease reconcile -> replay -> ack', async () => {
+    const nowMs = 10_000;
+    let serverRecord: {
+      lease: SidekickLease;
+      snapshot: SidekickSnapshot;
+      ops: SidekickRecordedOp[];
+    } | null = null;
     const sharedStorage = new Map<string, string>();
     const storageLike = {
       getItem: (k: string) => sharedStorage.get(k) ?? null,
@@ -195,7 +267,12 @@ describe('sidekick handoff controller lifecycle, opt-in gate & single-runner inv
     const transport: HandoffTransport = {
       handoff: vi.fn(async (_id, body) => {
         if (serverRecord && body.leaseVersion < serverRecord.lease.version) {
-          return { ok: false, status: 409, code: 'stale_lease', lease: serverRecord.lease };
+          return {
+            ok: false as const,
+            status: 409,
+            code: 'stale_lease',
+            lease: serverRecord.lease,
+          };
         }
         const nextLease: SidekickLease = {
           holder: 'server',
@@ -208,25 +285,30 @@ describe('sidekick handoff controller lifecycle, opt-in gate & single-runner inv
           snapshot: body.snapshot,
           ops: [makeRecordedOp(1, 't1'), makeRecordedOp(2, 't1')],
         };
-        return { ok: true, lease: nextLease, active: true, acceptedTasks: 1 };
+        return { ok: true as const, lease: nextLease, active: true, acceptedTasks: 1 };
       }),
       status: vi.fn(async () =>
         serverRecord
           ? {
-              ok: true,
+              ok: true as const,
               empty: false,
               active: true,
               lease: serverRecord.lease,
-              stopReason: 'completed',
+              stopReason: 'completed' as const,
               pendingTasks: 0,
               completedOps: serverRecord.ops.length,
             }
-          : { ok: true, empty: true, active: false },
+          : { ok: true as const, empty: true, active: false },
       ),
       takeBack: vi.fn(async (_id, expectedLeaseVersion) => {
-        if (!serverRecord) return { ok: false, status: 404, code: 'no_handoff' };
+        if (!serverRecord) return { ok: false as const, status: 404, code: 'no_handoff' };
         if (expectedLeaseVersion !== serverRecord.lease.version) {
-          return { ok: false, status: 409, code: 'stale_lease', lease: serverRecord.lease };
+          return {
+            ok: false as const,
+            status: 409,
+            code: 'stale_lease',
+            lease: serverRecord.lease,
+          };
         }
         const nextLease: SidekickLease = {
           holder: 'client',
@@ -236,28 +318,36 @@ describe('sidekick handoff controller lifecycle, opt-in gate & single-runner inv
         };
         serverRecord.lease = nextLease;
         return {
-          ok: true,
+          ok: true as const,
           lease: nextLease,
-          stopReason: 'completed',
+          stopReason: 'completed' as const,
           specSeed: '42',
-          state: { ...serverRecord.snapshot.state, queue: [], status: 'idle' },
+          state: { ...serverRecord.snapshot.state, queue: [], status: 'idle' as const },
           ops: serverRecord.ops,
-          events: [{ ownerId: 'p_1234', sidekick: 'p_1234:1', taskId: 't1', commandId: 'cmd-t1', event: 'done', reason: 'completed' }],
+          events: [
+            {
+              ownerId: 'p_1234',
+              sidekick: 'p_1234:1',
+              taskId: 't1',
+              commandId: 'cmd-t1',
+              event: 'done' as const,
+              reason: 'completed' as const,
+            },
+          ],
           finalAreaEdits: serverRecord.snapshot.areaEdits,
         };
       }),
-      ack: vi.fn(async () => ({ ok: true, purged: true })),
+      ack: vi.fn(async () => ({ ok: true as const, purged: true })),
     };
 
     const pausedA = vi.fn();
-    const resumedA = vi.fn();
     const tabA = createSidekickHandoffController({
       worldScope: 'private',
       optInEnabled: true,
       ownerAuth: { authenticated: true, ownerId: 'p_1234' },
       sidekick: { ownerId: 'p_1234', sidekick: 'p_1234:1' },
       snapshotProvider: async () => ({ ...makeSnapshot([makeTask('t1')]), resolvedRefs: {} }),
-      simBridge: { pauseClientRunner: pausedA, resumeClientRunner: resumedA },
+      simBridge: { pauseClientRunner: pausedA, resumeClientRunner: vi.fn() },
       transport,
       leaseStorage: storageLike,
       tabId: 'tab-A',
@@ -268,12 +358,9 @@ describe('sidekick handoff controller lifecycle, opt-in gate & single-runner inv
     expect(handoffRes.ok).toBe(true);
     expect(pausedA).toHaveBeenCalledTimes(1);
     expect(tabA.mode).toBe('server');
-
-    // Tab A disposed (closed) and Tab B reopens later.
     tabA.dispose();
 
     const reports: string[] = [];
-    const pausedB = vi.fn();
     const resumedB = vi.fn();
     const tabB = createSidekickHandoffController({
       worldScope: 'private',
@@ -281,7 +368,7 @@ describe('sidekick handoff controller lifecycle, opt-in gate & single-runner inv
       ownerAuth: { authenticated: true, ownerId: 'p_1234' },
       sidekick: { ownerId: 'p_1234', sidekick: 'p_1234:1' },
       snapshotProvider: async () => ({ ...makeSnapshot([]), resolvedRefs: {} }),
-      simBridge: { pauseClientRunner: pausedB, resumeClientRunner: resumedB },
+      simBridge: { pauseClientRunner: vi.fn(), resumeClientRunner: resumedB },
       transport,
       leaseStorage: storageLike,
       tabId: 'tab-B',
@@ -298,10 +385,46 @@ describe('sidekick handoff controller lifecycle, opt-in gate & single-runner inv
     expect(transport.ack).toHaveBeenCalledWith('p_1234:1', 2, expect.any(Object));
     expect(reports[0]).toContain('Flattened 1 of 1 area');
 
-    // Second call to takeBackIfNeeded must be a safe no-op (zero duplicate replay).
+    // Repeat take-back call must be a safe no-op (zero duplicate replay).
     const secondTakeBack = await tabB.takeBackIfNeeded();
-    expect(secondTakeBack.ok).toBe(true);
+    expect(secondTakeBack).toEqual({ ok: true, restored: false, report: null, opsApplied: 0 });
     expect(resumedB).toHaveBeenCalledTimes(1);
     tabB.dispose();
+  });
+
+  it('recovers cleanly to client mode when uncertain unload beacon was dropped before reaching DO', async () => {
+    const resumed = vi.fn();
+    const transport: HandoffTransport = {
+      handoff: vi.fn(async () => ({
+        ok: true as const,
+        active: true,
+        acceptedTasks: 1,
+        queuedViaBeacon: true,
+      })),
+      status: vi.fn(async () => ({ ok: true as const, empty: true, active: false })),
+      takeBack: vi.fn(async () => ({ ok: false as const, status: 404, code: 'no_handoff' })),
+      ack: vi.fn(async () => ({ ok: true as const, purged: true })),
+    };
+
+    const ctrl = createSidekickHandoffController({
+      worldScope: 'private',
+      optInEnabled: true,
+      ownerAuth: { authenticated: true, ownerId: 'p_1234' },
+      sidekick: { ownerId: 'p_1234', sidekick: 'p_1234:1' },
+      snapshotProvider: async () => ({ ...makeSnapshot([makeTask('t1')]), resolvedRefs: {} }),
+      simBridge: { pauseClientRunner: vi.fn(), resumeClientRunner: resumed },
+      transport,
+      leaseStorage: null,
+    });
+
+    await ctrl.stageSnapshot();
+    await ctrl.handlePageHide();
+    expect(ctrl.mode).toBe('server');
+
+    const res = await ctrl.takeBackIfNeeded();
+    expect(res).toEqual({ ok: true, restored: false, report: null, opsApplied: 0 });
+    expect(ctrl.mode).toBe('client');
+    expect(resumed).toHaveBeenCalledWith(null, []);
+    ctrl.dispose();
   });
 });
