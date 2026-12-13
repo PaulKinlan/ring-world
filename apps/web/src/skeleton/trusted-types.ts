@@ -9,7 +9,7 @@ const MAX_SPECULATION_SCRIPT_CHARS = 16_384;
 const SENTINEL_ORIGIN = 'https://arcward.invalid';
 const ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
 const CLOSING_TAG_RE = /<\//;
-const GLOBAL_POLICY_SYM = Symbol.for('arcward.trustedTypesPolicy');
+const GLOBAL_POLICY_SYM = Symbol.for('__arcwardTrustedTypesPolicy');
 
 function hasControlChar(s: string): boolean {
   for (let i = 0; i < s.length; i++) {
