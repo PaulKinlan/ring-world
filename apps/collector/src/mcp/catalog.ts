@@ -59,7 +59,7 @@ export const CURATED_MCP_GENERATOR_PROFILES: Readonly<
     id: 'archipelago-v1',
     archetype: 'oceanic-islands',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'ocean-dolphins', 'lagoon-manta'],
+    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'sun-glitter'],
   },
   'canyon-rift-v1': {
     id: 'canyon-rift-v1',
@@ -89,7 +89,7 @@ export const CURATED_MCP_GENERATOR_PROFILES: Readonly<
     id: 'coral-atoll-v1',
     archetype: 'tropical-atoll',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'ocean-dolphins', 'lagoon-manta'],
+    recommendedRenderFlags: ['living-explore', 'lagoon-shafts', 'water-caustics'],
   },
   'desert-dunes-v1': {
     id: 'desert-dunes-v1',
@@ -161,7 +161,7 @@ export const CURATED_MCP_GENERATOR_PROFILES: Readonly<
     id: 'sea-stacks-v1',
     archetype: 'coastal-stacks',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'kelp-forest'],
+    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'cliff-spray'],
   },
   'limestone-cenotes-v1': {
     id: 'limestone-cenotes-v1',
@@ -185,7 +185,7 @@ export const CURATED_MCP_GENERATOR_PROFILES: Readonly<
     id: 'bioluminescent-fjords-v1',
     archetype: 'bioluminescent-fjord',
     wasmAccelerated: true,
-    recommendedRenderFlags: ['living-explore', 'coastal-surf', 'kelp-forest'],
+    recommendedRenderFlags: ['living-explore', 'sea-phosphor', 'shore-glow'],
   },
   'redwood-calderas-v1': {
     id: 'redwood-calderas-v1',

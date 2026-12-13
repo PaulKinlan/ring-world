@@ -322,6 +322,17 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
 
   const entries = resolveMountEntries(safeOptions.panels, api.dev);
 
+  let initialFlushed = false;
+  const renderPanel = (m: Mounted, all: boolean): void => {
+    if (m.el.hidden) return;
+    m.dirty = false;
+    try {
+      m.inst.render?.(all ? ALL : changed);
+    } catch (err) {
+      obs.error(err, { where: 'ui.panel.render', panel: m.panel.id });
+    }
+  };
+
   const mounted: Mounted[] = [];
   const createLazyHandlers = (m: Mounted, el: HTMLElement, id: string): LazySlotHandlers => {
     const dropFailed = (where: string, err: unknown) => {
@@ -336,7 +347,11 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
         m.panel = panel;
         m.inst = inst;
         m.dirty = true;
-        schedule();
+        if (initialFlushed && !cleanView && !m.el.hidden) {
+          renderPanel(m, true);
+        } else {
+          schedule();
+        }
       },
       onLoadError: (err) => dropFailed('ui.panel.load', err),
       onMountError: (err) => dropFailed('ui.panel.mount', err),
@@ -504,13 +519,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     const any = changed.size > 0;
     for (const m of mounted) {
       if (!(m.dirty || any) || m.el.hidden) continue;
-      const all = m.dirty;
-      m.dirty = false;
-      try {
-        m.inst.render?.(all ? ALL : changed);
-      } catch (err) {
-        obs.error(err, { where: 'ui.panel.render', panel: m.panel.id });
-      }
+      renderPanel(m, m.dirty);
     }
     changed.clear();
     updateHist.add(Math.max(0, performance.now() - t0));
@@ -731,6 +740,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
 
   if (api.dev) applyHud(true, false);
   flush();
+  initialFlushed = true;
 
   return {
     update,
