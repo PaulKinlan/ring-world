@@ -13,13 +13,13 @@ import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { handleAdminActivity } from './admin-activity.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
-import { handleAdminReports, isAdminReportsPath } from './admin-reports.ts';
 import {
   ADMIN_PERF_CENTER_API_PATH,
   ADMIN_PERF_PATH,
   handleAdminPerfApi,
   renderAdminPerfPage,
 } from './admin-perf.ts';
+import { handleAdminReports, isAdminReportsPath } from './admin-reports.ts';
 import { handleAdminWorldSummary } from './shared-directory.ts';
 import { handleAdminSharedEditsRollback } from './shared-edits.ts';
 import { handleAdminWorldRollback } from './world.ts';

@@ -1,6 +1,7 @@
 // Player reports web model and the moderated-removal sync (task launch-player-reports, #5898).
 import { describe, expect, it } from 'vitest';
-import { createSharedEditsClient, MODERATION_AUTHOR_ID } from '../shared-edits/client.ts';
+import { createSharedEditsClient } from '../shared-edits/client.ts';
+import { MODERATION_AUTHOR_ID } from '../shared-edits/moderation.ts';
 import {
   isValidTarget,
   MAX_BUILD_CANDIDATES,
@@ -42,14 +43,41 @@ describe('ReportCandidates', () => {
     c.onSharedEditDelta(place('wall-1'));
     c.onSharedEditDelta(place('wall-mine', 'p_me'));
     c.onSharedEditDelta(place('pillar-2', 'agent:x', { authorKind: 'agent' }));
-    c.onSharedEditDelta({ reason: 'confirmed', ringKey: 'amber-hollow', op: { kind: 'build', action: 'place', entityId: 'wall-ack' } });
-    c.onSharedEditDelta({ reason: 'remote', ringKey: 'amber-hollow', op: { kind: 'dig', action: 'carve', entityId: 'd1' } });
+    c.onSharedEditDelta({
+      reason: 'confirmed',
+      ringKey: 'amber-hollow',
+      op: { kind: 'build', action: 'place', entityId: 'wall-ack' },
+    });
+    c.onSharedEditDelta({
+      reason: 'remote',
+      ringKey: 'amber-hollow',
+      op: { kind: 'dig', action: 'carve', entityId: 'd1' },
+    });
     expect(c.list('amber-hollow')).toEqual([
-      { kind: 'build', ringKey: 'amber-hollow', targetId: 'pillar-2', label: 'A stone wall placed by an AI agent' },
-      { kind: 'build', ringKey: 'amber-hollow', targetId: 'wall-1', label: 'A stone wall placed by another explorer' },
-      { kind: 'name', ringKey: 'amber-hollow', targetId: 'amber-hollow', label: 'This world\'s name, "amber-hollow"' },
+      {
+        kind: 'build',
+        ringKey: 'amber-hollow',
+        targetId: 'pillar-2',
+        label: 'A stone wall placed by an AI agent',
+      },
+      {
+        kind: 'build',
+        ringKey: 'amber-hollow',
+        targetId: 'wall-1',
+        label: 'A stone wall placed by another explorer',
+      },
+      {
+        kind: 'name',
+        ringKey: 'amber-hollow',
+        targetId: 'amber-hollow',
+        label: 'This world\'s name, "amber-hollow"',
+      },
     ]);
-    c.onSharedEditDelta({ reason: 'rollback', ringKey: 'amber-hollow', op: { kind: 'build', action: 'place', entityId: 'wall-1' } });
+    c.onSharedEditDelta({
+      reason: 'rollback',
+      ringKey: 'amber-hollow',
+      op: { kind: 'build', action: 'place', entityId: 'wall-1' },
+    });
     expect(c.list(null).map((t) => t.targetId)).toEqual(['pillar-2']);
     for (let i = 0; i < MAX_BUILD_CANDIDATES + 5; i++) c.onSharedEditDelta(place(`w-${i}`));
     expect(c.list(null)).toHaveLength(MAX_BUILD_CANDIDATES);
@@ -59,7 +87,12 @@ describe('ReportCandidates', () => {
     const c = new ReportCandidates();
     c.onEchoStones({ nearest: { id: 'stone-9', label: 'Welcome' } }, 'amber-hollow');
     expect(c.list(null)).toEqual([
-      { kind: 'echo-stone', ringKey: 'amber-hollow', targetId: 'stone-9', label: 'The nearest echo stone ("Welcome")' },
+      {
+        kind: 'echo-stone',
+        ringKey: 'amber-hollow',
+        targetId: 'stone-9',
+        label: 'The nearest echo stone ("Welcome")',
+      },
     ]);
     c.onEchoStones({ nearest: { id: 'ancient:3', label: 'Old' } }, 'amber-hollow');
     expect(c.list(null)).toEqual([]);
@@ -72,12 +105,19 @@ describe('ReportCandidates', () => {
     expect(isValidTarget({ kind: 'build', ringKey: 'a', targetId: 'w-1', label: 'x' })).toBe(true);
     expect(isValidTarget({ kind: 'build', ringKey: 'A', targetId: 'w-1', label: 'x' })).toBe(false);
     expect(isValidTarget({ kind: 'chat', ringKey: 'a', targetId: 'w-1', label: 'x' })).toBe(false);
-    expect(isValidTarget({ kind: 'name', ringKey: 'a', targetId: 'Bad Name', label: 'x' })).toBe(false);
+    expect(isValidTarget({ kind: 'name', ringKey: 'a', targetId: 'Bad Name', label: 'x' })).toBe(
+      false,
+    );
   });
 });
 
 describe('sendReport', () => {
-  const target = { kind: 'build', ringKey: 'amber-hollow', targetId: 'wall-1', label: 'A wall' } as const;
+  const target = {
+    kind: 'build',
+    ringKey: 'amber-hollow',
+    targetId: 'wall-1',
+    label: 'A wall',
+  } as const;
 
   it('posts only kind, ring, id, reason and a trimmed note, and says what happens next', async () => {
     let sent: { url: string; init: RequestInit } | undefined;
@@ -101,7 +141,9 @@ describe('sendReport', () => {
   it('explains duplicates, limits, missing things and network failures', async () => {
     const reply = (status: number, body: unknown) =>
       (async () => Response.json(body, { status })) as unknown as typeof fetch;
-    expect(await sendReport(target, 'spam', '', reply(200, { ok: true, duplicate: true }))).toMatchObject({ ok: true, message: REPORT_DUPLICATE_MESSAGE });
+    expect(
+      await sendReport(target, 'spam', '', reply(200, { ok: true, duplicate: true })),
+    ).toMatchObject({ ok: true, message: REPORT_DUPLICATE_MESSAGE });
     expect((await sendReport(target, 'spam', '', reply(429, {}))).message).toMatch(/later/);
     expect((await sendReport(target, 'spam', '', reply(404, {}))).message).toMatch(/gone/);
     const offline = (async () => {
@@ -144,9 +186,19 @@ describe('shared-edits client applies a moderator removal on delta sync', () => 
     client.setPosition(pos);
     const chunk = { chunkX: 3, chunkY: 0, chunkZ: 0 };
     await client.pullChunk(chunk);
-    expect(client.activeOps().map((o) => o.entityId).sort()).toEqual(['a-fine', 'a-rude', 'b-wall']);
+    expect(
+      client
+        .activeOps()
+        .map((o) => o.entityId)
+        .sort(),
+    ).toEqual(['a-fine', 'a-rude', 'b-wall']);
     await client.pullChunk(chunk);
-    expect(client.activeOps().map((o) => o.entityId).sort()).toEqual(['a-fine', 'b-wall']);
+    expect(
+      client
+        .activeOps()
+        .map((o) => o.entityId)
+        .sort(),
+    ).toEqual(['a-fine', 'b-wall']);
     expect(reasons).toContain('rollback:a-rude:moderated');
     client.stop();
   });

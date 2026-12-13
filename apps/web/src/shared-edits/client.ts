@@ -12,6 +12,7 @@ import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
+import { keepOp } from './moderation.ts';
 import {
   type AuthorOwnershipState,
   applySyncViewerAuthor,
@@ -55,9 +56,6 @@ function addBoundedSeq(set: Set<number>, seq: number): void {
   }
   set.add(seq);
 }
-
-/** Author id the server writes on a moderator's `remove` op (collector `admin-reports.ts`). */
-export const MODERATION_AUTHOR_ID = 'moderation';
 
 export interface SharedEditsClientOptions {
   readonly origin?: string;
@@ -988,23 +986,7 @@ export class SharedEditsClient {
             : this.#now(),
       };
       if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
-      if (
-        entry.kind === 'build' &&
-        entry.action === 'remove' &&
-        entry.authorId === MODERATION_AUTHOR_ID
-      ) {
-        // A moderator removed a reported build (docs/ops/moderation.md): drop every entry for
-        // that part, as the server's snapshot does, so delta-synced clients stop showing it.
-        for (const [id, op] of this.#confirmed) {
-          if (op.kind !== 'build' || op.entityId !== entry.entityId) continue;
-          this.#confirmed.delete(id);
-          applied += 1;
-          this.#emitDelta({ reason: 'rollback', op, code: 'moderated', message: 'Removed by a moderator.' });
-        }
-        continue;
-      }
-      this.#optimistic.delete(entry.clientOpId);
-      this.#confirmed.set(entry.clientOpId, entry);
+      if (!keepOp(entry, this.#confirmed, this.#optimistic, (d) => this.#emitDelta(d))) continue;
       if (!this.#hideAgents || entry.authorKind !== 'agent') {
         applied += 1;
         this.#emitDelta({ reason: 'remote', op: entry });

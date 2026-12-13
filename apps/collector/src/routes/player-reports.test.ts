@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
+import { createReportsD1, insertBuildOp, type ReportsTestD1 } from './player-reports.test-d1.ts';
 import {
   checkPlayerReportInput,
   cleanReportNote,
@@ -10,7 +11,6 @@ import {
   PLAYER_REPORT_NOTE_MAX,
   type PlayerReportHandlerOptions,
 } from './player-reports.ts';
-import { createReportsD1, insertBuildOp, type ReportsTestD1 } from './player-reports.test-d1.ts';
 
 let d1: ReportsTestD1;
 let env: Env;
@@ -53,7 +53,9 @@ describe('checkPlayerReportInput', () => {
     ).toBe(false);
     expect(checkPlayerReportInput([build]).ok).toBe(false);
     // A name report names a ring name, so it must be a valid ring key.
-    expect(checkPlayerReportInput({ ...build, kind: 'name', targetId: 'Rude Name' }).ok).toBe(false);
+    expect(checkPlayerReportInput({ ...build, kind: 'name', targetId: 'Rude Name' }).ok).toBe(
+      false,
+    );
     expect(checkPlayerReportInput({ ...build, kind: 'name', targetId: 'rude-name' }).ok).toBe(true);
   });
 
@@ -136,8 +138,12 @@ describe('POST /_/report', () => {
     const ip = { 'CF-Connecting-IP': '198.51.100.7' };
     const x = await testSession(env);
     const y = await testSession(env);
-    expect((await post({ ...build, targetId: 'wall-b' }, { ...x.human, ...ip }, { ipLimiter })).status).toBe(201);
-    expect((await post({ ...build, targetId: 'wall-b' }, { ...y.human, ...ip }, { ipLimiter })).status).toBe(429);
+    expect(
+      (await post({ ...build, targetId: 'wall-b' }, { ...x.human, ...ip }, { ipLimiter })).status,
+    ).toBe(201);
+    expect(
+      (await post({ ...build, targetId: 'wall-b' }, { ...y.human, ...ip }, { ipLimiter })).status,
+    ).toBe(429);
   });
 
   it('answers 404 for a thing that does not exist and accepts any name', async () => {

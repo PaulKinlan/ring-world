@@ -20,7 +20,8 @@ Pull request #5914.
   the API index, linked from `/admin`.
 - **Directory**: `shared-directory.ts` leaves out names in `moderation_hidden_names`.
 - **Web**: `apps/web/src/player-reports/` (model, panel, boot) and `flags/player-reports.ts`
-  (default on, mounts only on `/w/`). `shared-edits/client.ts` drops a build when a moderator
+  (mounts only on `/w/`; also mounted by the `shared-edits` flag, so it comes with shared worlds
+  without breaking the default-on ceiling of 69). `shared-edits/client.ts` drops a build when a moderator
   `remove` op arrives. No browser storage, so no `SAVE_SPECS` entry.
 - **Docs**: `docs/ops/moderation.md`; proposed decision `2026-12-13-player-reports-shape.md`.
 
@@ -45,12 +46,12 @@ Pull request #5914.
 - "Names" are ring names; player names are generated today.
 - Files changed outside the task's `owns`, all small wiring: `router.ts`, `admin.ts`,
   `admin-api.ts`, `admin-page.ts`, `shared-directory.ts`, `rate-limit-coverage.test.ts`,
-  `apps/web/src/shared-edits/client.ts`, `apps/web/src/flags/player-reports.ts`, `README.md`
+  `apps/web/src/shared-edits/client.ts` (+ new `moderation.ts`), `apps/web/src/flags/shared-edits.ts`, `apps/web/src/flags/player-reports.ts`, `README.md`
   (generated flags table). Plus `player-reports.test-d1.ts` and `player-reports.worker.test.ts`.
 
 ## Left for later
 
-- Hide reported things for the reporter at once (design 22).
-- Echo stone / world op removal reaching delta-synced clients without a reload.
-- Scheduled purge of resolved reports after a year.
-- Hidden names in link previews and the ring-of-the-day gallery.
+- Hide reported things for the reporter at once (design 22): #5926.
+- Echo stone / world op removal reaching delta-synced clients without a reload: #5927.
+- Scheduled purge of resolved reports after a year: #5928.
+- Hidden names in link previews and the ring-of-the-day gallery: #5929.

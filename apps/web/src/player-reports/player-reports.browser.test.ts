@@ -4,7 +4,11 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import { SHARED_EDITS_DELTA_EVENT } from '../shared-edits/types.ts';
-import { attachPlayerReports, PLAYER_REPORT_OPEN_EVENT, type PlayerReportsController } from './boot.ts';
+import {
+  attachPlayerReports,
+  PLAYER_REPORT_OPEN_EVENT,
+  type PlayerReportsController,
+} from './boot.ts';
 import { REPORT_SENT_MESSAGE } from './model.ts';
 
 const active: PlayerReportsController[] = [];
@@ -42,7 +46,13 @@ describe('player report panel', () => {
         detail: {
           reason: 'remote',
           ringKey: 'amber-hollow',
-          op: { kind: 'build', action: 'place', entityId: 'wall-7', authorId: 'p_x', payload: { partKind: 'wall', material: 'glass' } },
+          op: {
+            kind: 'build',
+            action: 'place',
+            entityId: 'wall-7',
+            authorId: 'p_x',
+            payload: { partKind: 'wall', material: 'glass' },
+          },
         },
       }),
     );
@@ -52,7 +62,9 @@ describe('player report panel', () => {
     await userEvent.keyboard('{Enter}');
     const dialog = ctrl.panel?.dialog as HTMLDialogElement;
     expect(dialog.open).toBe(true);
-    const targets = [...dialog.querySelectorAll<HTMLInputElement>('input[name="aw-report-target"]')];
+    const targets = [
+      ...dialog.querySelectorAll<HTMLInputElement>('input[name="aw-report-target"]'),
+    ];
     expect(targets.map((t) => t.parentElement?.textContent)).toEqual([
       'A glass wall placed by another explorer',
       'This world\'s name, "amber-hollow"',
@@ -71,9 +83,17 @@ describe('player report panel', () => {
     expect(offensive?.checked).toBe(true);
     await userEvent.type(dialog.querySelector('textarea') as HTMLTextAreaElement, 'rude word');
     await userEvent.click(dialog.querySelector('.aw-report-send') as HTMLButtonElement);
-    await expect.poll(() => dialog.querySelector('.aw-report-status')?.textContent).toBe(REPORT_SENT_MESSAGE);
+    await expect
+      .poll(() => dialog.querySelector('.aw-report-status')?.textContent)
+      .toBe(REPORT_SENT_MESSAGE);
     expect(sent).toEqual([
-      { kind: 'build', ringKey: 'amber-hollow', targetId: 'wall-7', reason: 'offensive', note: 'rude word' },
+      {
+        kind: 'build',
+        ringKey: 'amber-hollow',
+        targetId: 'wall-7',
+        reason: 'offensive',
+        note: 'rude word',
+      },
     ]);
     await userEvent.keyboard('{Escape}');
     expect(dialog.open).toBe(false);
@@ -83,12 +103,19 @@ describe('player report panel', () => {
     const ctrl = attach([]);
     document.dispatchEvent(
       new CustomEvent(PLAYER_REPORT_OPEN_EVENT, {
-        detail: { kind: 'echo-stone', ringKey: 'amber-hollow', targetId: 'stone-1', label: 'An echo stone' },
+        detail: {
+          kind: 'echo-stone',
+          ringKey: 'amber-hollow',
+          targetId: 'stone-1',
+          label: 'An echo stone',
+        },
       }),
     );
     const dialog = ctrl.panel?.dialog as HTMLDialogElement;
     expect(dialog.open).toBe(true);
-    const checked = dialog.querySelector<HTMLInputElement>('input[name="aw-report-target"]:checked');
+    const checked = dialog.querySelector<HTMLInputElement>(
+      'input[name="aw-report-target"]:checked',
+    );
     expect(checked?.parentElement?.textContent).toBe('An echo stone');
   });
 

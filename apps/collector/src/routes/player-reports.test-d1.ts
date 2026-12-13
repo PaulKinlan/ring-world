@@ -81,6 +81,11 @@ export function insertBuildOp(
     op.authorId,
     op.action === 'remove'
       ? '{}'
-      : JSON.stringify({ pos: { ts0: 6, s: 64, u: 96, h: 1 }, partKind: 'wall', material: 'stone', yawDeg: 0 }),
+      : JSON.stringify({
+          pos: { ts0: 6, s: 64, u: 96, h: 1 },
+          partKind: 'wall',
+          material: 'stone',
+          yawDeg: 0,
+        }),
   );
 }

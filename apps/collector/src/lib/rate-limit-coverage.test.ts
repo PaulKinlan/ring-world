@@ -1079,7 +1079,10 @@ describe('POST /_/report (player reports, #5898) consults both bindings', () => 
           ...(deny === 'id' ? { denyWorldId: 'player-report:id:' } : {}),
           ...(deny === 'ip' ? { denyWorldIp: 'player-report:ip:' } : {}),
         });
-        const res = await report(spy.env, `203.0.113.${deny === undefined ? 1 : deny === 'id' ? 2 : 3}`);
+        const res = await report(
+          spy.env,
+          `203.0.113.${deny === undefined ? 1 : deny === 'id' ? 2 : 3}`,
+        );
         expect(spy.rlWorldId.calls.some((k) => k.startsWith('player-report:id:p_'))).toBe(true);
         expect(spy.rlWorldIp.calls.some((k) => k.startsWith('player-report:ip:'))).toBe(true);
         expect(res.status).toBe(deny === undefined ? 201 : 429);

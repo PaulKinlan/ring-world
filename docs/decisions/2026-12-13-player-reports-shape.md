@@ -30,6 +30,9 @@ sync. Three things in the code did not fit the spec as written:
 4. The in-game entry point is one Report button and dialog on `/w/` pages, fed by the events
    the shared-edits and echo-stones features already send, rather than a button inside each
    feature's own panel. Other panels can open it on one thing with `arcward:player-report-open`.
+5. "On by default wherever shared worlds are on" is met by the `shared-edits` flag (on in every
+   join link) also mounting the report panel on `/w/` pages, rather than a new default-on flag:
+   the default-on ceiling (`MAX_DEFAULT_ON_FLAGS = 69`, #5445) is full.
 
 ## Consequences
 

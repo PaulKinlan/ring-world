@@ -22,20 +22,20 @@ import { parseRingKey } from './world-validate.ts';
 
 export const PLAYER_REPORT_ENDPOINT = '/_/report';
 
-export const PLAYER_REPORT_KINDS = ['build', 'echo-stone', 'name'] as const;
+const PLAYER_REPORT_KINDS = ['build', 'echo-stone', 'name'] as const;
 export type PlayerReportKind = (typeof PLAYER_REPORT_KINDS)[number];
 
 export const PLAYER_REPORT_REASONS = ['offensive', 'spam', 'griefing', 'other'] as const;
-export type PlayerReportReason = (typeof PLAYER_REPORT_REASONS)[number];
+type PlayerReportReason = (typeof PLAYER_REPORT_REASONS)[number];
 
 /** Longest optional note, in characters. Plain text only. */
 export const PLAYER_REPORT_NOTE_MAX = 280;
 /** Largest accepted request body. */
-export const PLAYER_REPORT_MAX_BODY_BYTES = 2048;
+const PLAYER_REPORT_MAX_BODY_BYTES = 2048;
 /** Reports per hour: humans 20, agents 5; per IP 60. */
-export const PLAYER_REPORT_HOURLY_HUMAN = 20;
-export const PLAYER_REPORT_HOURLY_AGENT = 5;
-export const PLAYER_REPORT_HOURLY_IP = 60;
+const PLAYER_REPORT_HOURLY_HUMAN = 20;
+const PLAYER_REPORT_HOURLY_AGENT = 5;
+const PLAYER_REPORT_HOURLY_IP = 60;
 
 const TARGET_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$/;
 
@@ -45,7 +45,7 @@ const defaultLimiter = new HourlyQuotaLimiter(
 );
 const defaultIpLimiter = new HourlyQuotaLimiter(PLAYER_REPORT_HOURLY_IP, PLAYER_REPORT_HOURLY_IP);
 
-export interface PlayerReportInput {
+interface PlayerReportInput {
   readonly kind: PlayerReportKind;
   readonly ringKey: string;
   readonly targetId: string;
@@ -63,7 +63,7 @@ export function isPlayerReportKind(raw: unknown): raw is PlayerReportKind {
   return typeof raw === 'string' && (PLAYER_REPORT_KINDS as readonly string[]).includes(raw);
 }
 
-export function isPlayerReportReason(raw: unknown): raw is PlayerReportReason {
+function isPlayerReportReason(raw: unknown): raw is PlayerReportReason {
   return typeof raw === 'string' && (PLAYER_REPORT_REASONS as readonly string[]).includes(raw);
 }
 
@@ -97,7 +97,7 @@ function own(rec: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(rec, key) ? rec[key] : undefined;
 }
 
-export type CheckedReport =
+type CheckedReport =
   | { readonly ok: true; readonly value: PlayerReportInput }
   | { readonly ok: false; readonly error: string };
 
@@ -116,7 +116,11 @@ export function checkPlayerReportInput(raw: unknown): CheckedReport {
   const reason = own(rec, 'reason');
   if (!isPlayerReportReason(reason)) return { ok: false, error: 'reason invalid' };
   const note = cleanReportNote(own(rec, 'note'));
-  if (note === null) return { ok: false, error: `note must be text of at most ${PLAYER_REPORT_NOTE_MAX} characters` };
+  if (note === null)
+    return {
+      ok: false,
+      error: `note must be text of at most ${PLAYER_REPORT_NOTE_MAX} characters`,
+    };
   return { ok: true, value: { kind, ringKey, targetId, reason, note } };
 }
 
@@ -131,7 +135,7 @@ function noStoreJson(body: unknown, status = 200): Response {
 }
 
 /** True when the reported thing exists (a name always exists: any text can be a ring name). */
-export async function reportTargetExists(
+async function reportTargetExists(
   db: D1Database,
   kind: PlayerReportKind,
   ringKey: string,
@@ -147,7 +151,7 @@ export async function reportTargetExists(
   return Boolean(row);
 }
 
-export type SubmitPlayerReportResult =
+type SubmitPlayerReportResult =
   | { readonly ok: true; readonly reportId: number; readonly duplicate: boolean }
   | {
       readonly ok: false;
@@ -156,7 +160,7 @@ export type SubmitPlayerReportResult =
       readonly error: string;
     };
 
-export interface SubmitPlayerReportOptions {
+interface SubmitPlayerReportOptions {
   readonly limiter?: HourlyQuotaLimiter;
   readonly ipLimiter?: HourlyQuotaLimiter;
   readonly ipKey?: string;
@@ -166,7 +170,7 @@ export interface SubmitPlayerReportOptions {
 }
 
 /** Stores one report from the verified `actor`. Duplicates cost no quota. */
-export async function submitPlayerReport(
+async function submitPlayerReport(
   db: D1Database,
   input: PlayerReportInput,
   actor: WorldActor,
@@ -193,7 +197,9 @@ export async function submitPlayerReport(
     identityMemory: hourlyQuota(limiter, reporterId, actor.authorKind, nowMs),
     ipMemory: hourlyQuota(ipLimiter, ipKey, actor.authorKind, nowMs),
     ...(opts.identityBinding
-      ? { identityBinding: { binding: opts.identityBinding, key: `player-report:id:${reporterId}` } }
+      ? {
+          identityBinding: { binding: opts.identityBinding, key: `player-report:id:${reporterId}` },
+        }
       : {}),
     ...(opts.ipBinding
       ? { ipBinding: { binding: opts.ipBinding, key: `player-report:ip:${ipKey}` } }
@@ -248,7 +254,10 @@ async function handleReportPost(
     text = await readLimited(request, PLAYER_REPORT_MAX_BODY_BYTES);
   } catch (e) {
     if (e instanceof TooLarge) {
-      return noStoreJson({ ok: false, code: 'payload_too_large', error: 'report body over 2 KB' }, 413);
+      return noStoreJson(
+        { ok: false, code: 'payload_too_large', error: 'report body over 2 KB' },
+        413,
+      );
     }
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
   }

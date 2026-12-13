@@ -8,8 +8,8 @@
 
 export const PLAYER_REPORT_ENDPOINT = '/_/report';
 
-export const REPORT_KINDS = ['build', 'echo-stone', 'name'] as const;
-export type ReportKind = (typeof REPORT_KINDS)[number];
+const REPORT_KINDS = ['build', 'echo-stone', 'name'] as const;
+type ReportKind = (typeof REPORT_KINDS)[number];
 
 export const REPORT_REASONS = [
   { value: 'offensive', label: 'Offensive or hateful' },
@@ -60,9 +60,7 @@ export function isValidTarget(t: unknown): t is ReportTarget {
   if (normalizeRingKey(r.ringKey) !== r.ringKey) return false;
   if (typeof r.targetId !== 'string') return false;
   const idOk =
-    r.kind === 'name'
-      ? normalizeRingKey(r.targetId) === r.targetId
-      : TARGET_ID_RE.test(r.targetId);
+    r.kind === 'name' ? normalizeRingKey(r.targetId) === r.targetId : TARGET_ID_RE.test(r.targetId);
   return idOk && typeof r.label === 'string';
 }
 
@@ -101,7 +99,7 @@ export class ReportCandidates {
     if (!detail || typeof detail !== 'object') return;
     const d = detail as { reason?: unknown; ringKey?: unknown; op?: DeltaOp | null };
     const op = d.op;
-    if (!op || op.kind !== 'build' || typeof op.entityId !== 'string') return;
+    if (op?.kind !== 'build' || typeof op.entityId !== 'string') return;
     const ringKey = normalizeRingKey(d.ringKey);
     if (!ringKey || !TARGET_ID_RE.test(op.entityId)) return;
     const key = `${ringKey}\u0000${op.entityId}`;
@@ -141,7 +139,8 @@ export class ReportCandidates {
       this.#nearestStone = null;
       return;
     }
-    const words = typeof n.label === 'string' && n.label.trim() ? ` ("${n.label.trim().slice(0, 60)}")` : '';
+    const words =
+      typeof n.label === 'string' && n.label.trim() ? ` ("${n.label.trim().slice(0, 60)}")` : '';
     this.#nearestStone = {
       kind: 'echo-stone',
       ringKey: ring,
@@ -156,7 +155,13 @@ export class ReportCandidates {
     if (this.#nearestStone) out.push(this.#nearestStone);
     out.push(...[...this.#builds.values()].reverse());
     const ring = normalizeRingKey(ringName);
-    if (ring) out.push({ kind: 'name', ringKey: ring, targetId: ring, label: `This world's name, "${ring}"` });
+    if (ring)
+      out.push({
+        kind: 'name',
+        ringKey: ring,
+        targetId: ring,
+        label: `This world's name, "${ring}"`,
+      });
     return out;
   }
 }
@@ -168,7 +173,8 @@ export type ReportOutcome =
 /** What the player is told after sending (docs/ops/moderation.md "What the player is told"). */
 export const REPORT_SENT_MESSAGE =
   'Thanks. Your report went to the moderators, who review every one. You will not hear back, but anything that breaks the rules is removed for everyone.';
-export const REPORT_DUPLICATE_MESSAGE = 'You already reported this. One report is enough; the moderators have it.';
+export const REPORT_DUPLICATE_MESSAGE =
+  'You already reported this. One report is enough; the moderators have it.';
 
 /** Sends one report. Never throws; the identity comes from the page's own cookie. */
 export async function sendReport(
@@ -194,7 +200,10 @@ export async function sendReport(
       }),
     });
   } catch {
-    return { ok: false, message: 'Could not reach the server. Check your connection and try again.' };
+    return {
+      ok: false,
+      message: 'Could not reach the server. Check your connection and try again.',
+    };
   }
   let body: { duplicate?: unknown } = {};
   try {
@@ -204,10 +213,17 @@ export async function sendReport(
   }
   if (res.ok) {
     const duplicate = body.duplicate === true;
-    return { ok: true, duplicate, message: duplicate ? REPORT_DUPLICATE_MESSAGE : REPORT_SENT_MESSAGE };
+    return {
+      ok: true,
+      duplicate,
+      message: duplicate ? REPORT_DUPLICATE_MESSAGE : REPORT_SENT_MESSAGE,
+    };
   }
   if (res.status === 429) {
-    return { ok: false, message: 'You have sent a lot of reports this hour. Please try again later.' };
+    return {
+      ok: false,
+      message: 'You have sent a lot of reports this hour. Please try again later.',
+    };
   }
   if (res.status === 404) {
     return { ok: false, message: 'That is already gone.' };

@@ -19,8 +19,9 @@ Clean View). It opens a dialog listing what can be reported right now:
 The player picks one, a reason from a fixed list (offensive, spam, griefing, other) and may add
 a note of up to 280 characters of plain text. Other panels can open the dialog on one thing
 with the `arcward:player-report-open` document event (`detail: { kind, ringKey, targetId,
-label }`). The feature is the flag `player-reports`, on by default, mounted only on `/w/`
-pages; opt out with `?flags=no-player-reports`.
+label }`). The feature is the flag `player-reports`. It comes on with shared worlds: the
+`shared-edits` flag (carried by every "join this world" link) mounts it too, and it mounts only
+on `/w/` pages. It is not a separate default-on flag, because of the default-on ceiling (#5445).
 
 Player display names are generated today ("Explorer #id"), so there is no player-chosen name
 to report yet. When typed player names, discovery names or signs arrive they become new

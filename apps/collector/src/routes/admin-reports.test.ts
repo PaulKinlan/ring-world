@@ -3,15 +3,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { queryChunkEdits } from '../shared-edits/store.ts';
 import { handleAdmin } from './admin.ts';
-import { handleSharedDirectory } from './shared-directory.ts';
 import {
   applyModerationAction,
   handleAdminReports,
   listReportGroups,
   MODERATION_AUTHOR_ID,
-  renderAdminReportsPage,
 } from './admin-reports.ts';
+import { renderAdminReportsPage } from './admin-reports-page.ts';
 import { createReportsD1, insertBuildOp, type ReportsTestD1 } from './player-reports.test-d1.ts';
+import { handleSharedDirectory } from './shared-directory.ts';
 
 const A = 'p_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const B = 'p_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -82,8 +82,16 @@ describe('listReportGroups', () => {
     const [b, s, n] = groups;
     expect(b?.reasons).toEqual({ offensive: 1, griefing: 1 });
     expect(b?.notes).toEqual(['<b>slur</b>']);
-    expect(b?.preview).toMatchObject({ exists: true, visible: true, authorId: A, summary: 'stone wall' });
-    expect(s?.preview).toMatchObject({ authorId: B, summary: '"Welcome, traveller" (crystal, welcome)' });
+    expect(b?.preview).toMatchObject({
+      exists: true,
+      visible: true,
+      authorId: A,
+      summary: 'stone wall',
+    });
+    expect(s?.preview).toMatchObject({
+      authorId: B,
+      summary: '"Welcome, traveller" (crystal, welcome)',
+    });
     expect(n?.preview).toMatchObject({ visible: true });
   });
 });
@@ -91,7 +99,13 @@ describe('listReportGroups', () => {
 describe('applyModerationAction', () => {
   it('dismiss closes the reports, changes nothing in the world and logs who acted', async () => {
     report('build', 'wall-a1', 'p_r1');
-    const r = await applyModerationAction(d1.db, 'dismiss', { kind: 'build', ringKey: RING, targetId: 'wall-a1' }, 'paul@example.com', 5);
+    const r = await applyModerationAction(
+      d1.db,
+      'dismiss',
+      { kind: 'build', ringKey: RING, targetId: 'wall-a1' },
+      'paul@example.com',
+      5,
+    );
     expect(r).toMatchObject({ ok: true, reportsClosed: 1, authorId: A });
     expect(visibleBuilds()).toEqual(['wall-a1', 'wall-a2', 'wall-b1']);
     expect(d1.rows('SELECT status, resolved_by FROM player_reports')).toEqual([
@@ -108,32 +122,76 @@ describe('applyModerationAction', () => {
       RING,
     );
     report('build', 'wall-a1', 'p_r1');
-    const r = await applyModerationAction(d1.db, 'remove', { kind: 'build', ringKey: RING, targetId: 'wall-a1' }, 'paul@example.com', 9);
-    expect(r).toMatchObject({ ok: true, reportsClosed: 1, detail: { hiddenCount: 1, tombstoned: true } });
+    const r = await applyModerationAction(
+      d1.db,
+      'remove',
+      { kind: 'build', ringKey: RING, targetId: 'wall-a1' },
+      'paul@example.com',
+      9,
+    );
+    expect(r).toMatchObject({
+      ok: true,
+      reportsClosed: 1,
+      detail: { hiddenCount: 1, tombstoned: true },
+    });
     expect(visibleBuilds()).toEqual(['wall-a2', 'wall-b1']);
     expect(visibleBuilds('blue-shelf')).toEqual(['wall-a-elsewhere']);
     expect(d1.rows('SELECT * FROM shared_chunk_snapshots')).toEqual([]);
     // A delta-syncing client gets the moderator's remove op after its cursor.
-    const delta = await queryChunkEdits(d1.db, RING, { chunkX: 1, chunkY: 2, chunkZ: 0 }, { since: 3 });
+    const delta = await queryChunkEdits(
+      d1.db,
+      RING,
+      { chunkX: 1, chunkY: 2, chunkZ: 0 },
+      { since: 3 },
+    );
     expect(delta.ops.map((o) => [o.action, o.entityId, o.authorId])).toEqual([
       ['remove', 'wall-a1', MODERATION_AUTHOR_ID],
     ]);
     // A fresh client sees B's wall and no trace of A's.
-    const fresh = await queryChunkEdits(d1.db, RING, { chunkX: 1, chunkY: 2, chunkZ: 0 }, { since: 0 });
-    expect(fresh.ops.filter((o) => o.action === 'place').map((o) => o.entityId)).toEqual(['wall-b1']);
+    const fresh = await queryChunkEdits(
+      d1.db,
+      RING,
+      { chunkX: 1, chunkY: 2, chunkZ: 0 },
+      { since: 0 },
+    );
+    expect(fresh.ops.filter((o) => o.action === 'place').map((o) => o.entityId)).toEqual([
+      'wall-b1',
+    ]);
     expect(d1.rows('SELECT status FROM player_reports')).toEqual([{ status: 'removed' }]);
     // Removing again is harmless.
-    const again = await applyModerationAction(d1.db, 'remove', { kind: 'build', ringKey: RING, targetId: 'wall-a1' }, 'paul@example.com', 10);
-    expect(again).toMatchObject({ ok: true, reportsClosed: 0, detail: { hiddenCount: 1, tombstoned: false } });
+    const again = await applyModerationAction(
+      d1.db,
+      'remove',
+      { kind: 'build', ringKey: RING, targetId: 'wall-a1' },
+      'paul@example.com',
+      10,
+    );
+    expect(again).toMatchObject({
+      ok: true,
+      reportsClosed: 0,
+      detail: { hiddenCount: 1, tombstoned: false },
+    });
   });
 
   it('remove hides one echo stone, or a name from public lists', async () => {
-    await applyModerationAction(d1.db, 'remove', { kind: 'echo-stone', ringKey: RING, targetId: 'stone-a' }, 'paul', 1);
+    await applyModerationAction(
+      d1.db,
+      'remove',
+      { kind: 'echo-stone', ringKey: RING, targetId: 'stone-a' },
+      'paul',
+      1,
+    );
     expect(d1.rows('SELECT object_id, hidden FROM echo_stones ORDER BY object_id')).toEqual([
       { object_id: 'stone-a', hidden: 1 },
       { object_id: 'stone-b', hidden: 0 },
     ]);
-    await applyModerationAction(d1.db, 'remove', { kind: 'name', ringKey: RING, targetId: RING }, 'paul', 1);
+    await applyModerationAction(
+      d1.db,
+      'remove',
+      { kind: 'name', ringKey: RING, targetId: RING },
+      'paul',
+      1,
+    );
     expect(d1.rows('SELECT ring_key, name, hidden_by FROM moderation_hidden_names')).toEqual([
       { ring_key: RING, name: RING, hidden_by: 'paul' },
     ]);
@@ -141,28 +199,64 @@ describe('applyModerationAction', () => {
 
   it('a removed ring name leaves the public shared-world directory', async () => {
     const listed = async () => {
-      const res = await handleSharedDirectory(new Request('https://arcward.app/_/w/directory'), env);
+      const res = await handleSharedDirectory(
+        new Request('https://arcward.app/_/w/directory'),
+        env,
+      );
       const body = (await res.json()) as { worlds: { ringKey: string }[] };
       return body.worlds.map((w) => w.ringKey).sort();
     };
     expect(await listed()).toEqual(['amber-hollow', 'blue-shelf']);
-    await applyModerationAction(d1.db, 'remove', { kind: 'name', ringKey: 'blue-shelf', targetId: 'blue-shelf' }, 'paul', 1);
+    await applyModerationAction(
+      d1.db,
+      'remove',
+      { kind: 'name', ringKey: 'blue-shelf', targetId: 'blue-shelf' },
+      'paul',
+      1,
+    );
     expect(await listed()).toEqual(['amber-hollow']);
   });
 
   it('rollback-author removes everything that author made, everywhere, and nothing else', async () => {
     report('echo-stone', 'stone-a', 'p_r1');
-    const r = await applyModerationAction(d1.db, 'rollback-author', { kind: 'echo-stone', ringKey: RING, targetId: 'stone-a' }, 'paul', 1);
-    expect(r).toMatchObject({ ok: true, authorId: A, reportsClosed: 1, detail: { buildsRemoved: 3, echoStonesHidden: 1 } });
+    const r = await applyModerationAction(
+      d1.db,
+      'rollback-author',
+      { kind: 'echo-stone', ringKey: RING, targetId: 'stone-a' },
+      'paul',
+      1,
+    );
+    expect(r).toMatchObject({
+      ok: true,
+      authorId: A,
+      reportsClosed: 1,
+      detail: { buildsRemoved: 3, echoStonesHidden: 1 },
+    });
     expect(visibleBuilds()).toEqual(['wall-b1']);
     expect(visibleBuilds('blue-shelf')).toEqual([]);
-    expect(d1.rows('SELECT object_id FROM echo_stones WHERE hidden = 0')).toEqual([{ object_id: 'stone-b' }]);
+    expect(d1.rows('SELECT object_id FROM echo_stones WHERE hidden = 0')).toEqual([
+      { object_id: 'stone-b' },
+    ]);
     expect(d1.rows('SELECT status FROM player_reports')).toEqual([{ status: 'rolled-back' }]);
   });
 
   it('refuses rollback of a name and remove of a missing thing', async () => {
-    expect(await applyModerationAction(d1.db, 'rollback-author', { kind: 'name', ringKey: RING, targetId: RING }, 'paul')).toMatchObject({ ok: false, status: 400 });
-    expect(await applyModerationAction(d1.db, 'remove', { kind: 'build', ringKey: RING, targetId: 'nope' }, 'paul')).toMatchObject({ ok: false, status: 404 });
+    expect(
+      await applyModerationAction(
+        d1.db,
+        'rollback-author',
+        { kind: 'name', ringKey: RING, targetId: RING },
+        'paul',
+      ),
+    ).toMatchObject({ ok: false, status: 400 });
+    expect(
+      await applyModerationAction(
+        d1.db,
+        'remove',
+        { kind: 'build', ringKey: RING, targetId: 'nope' },
+        'paul',
+      ),
+    ).toMatchObject({ ok: false, status: 404 });
   });
 });
 
@@ -195,7 +289,10 @@ describe('admin routes', () => {
 
   it('is absent without Cloudflare Access outside dev', async () => {
     const prod = { ...env, ENV: 'prod' } as Env;
-    const res = await handleAdmin(new Request('https://arcward.app/admin/api/player-reports'), prod);
+    const res = await handleAdmin(
+      new Request('https://arcward.app/admin/api/player-reports'),
+      prod,
+    );
     expect(res.status).toBe(404);
   });
 

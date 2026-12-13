@@ -10,11 +10,15 @@ import {
   type ReportTarget,
 } from './model.ts';
 
-export interface ReportPanelOptions {
+interface ReportPanelOptions {
   readonly doc: Document;
   /** Lists what can be reported right now, freshest first. */
   readonly candidates: () => readonly ReportTarget[];
-  readonly send: (target: ReportTarget, reason: ReportReason, note: string) => Promise<ReportOutcome>;
+  readonly send: (
+    target: ReportTarget,
+    reason: ReportReason,
+    note: string,
+  ) => Promise<ReportOutcome>;
 }
 
 export interface ReportPanel {
@@ -25,7 +29,7 @@ export interface ReportPanel {
   destroy(): void;
 }
 
-const CSS = `.aw-report-trigger{position:fixed;left:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:40;min-height:44px;min-width:44px;padding:0 14px;border-radius:22px;border:1px solid rgba(255,255,255,.35);background:rgba(16,20,28,.72);color:#f2f4f8;font:600 14px/1 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(6px)}
+const CSS = `.aw-report-trigger{position:fixed;left:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:var(--aw-z-hud-pill, 15);min-height:44px;min-width:44px;padding:0 14px;border-radius:22px;border:1px solid rgba(255,255,255,.35);background:rgba(16,20,28,.72);color:#f2f4f8;font:600 14px/1 system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(6px)}
 .aw-report-trigger:focus-visible,.aw-report-dialog :focus-visible{outline:3px solid #8ab4ff;outline-offset:2px}
 .aw-report-dialog{max-width:min(30rem,calc(100vw - 24px));border:1px solid #3a4150;border-radius:12px;background:#11151d;color:#eef1f6;font:15px/1.45 system-ui,sans-serif;padding:16px 18px}
 .aw-report-dialog::backdrop{background:rgba(0,0,0,.55)}
@@ -35,7 +39,7 @@ const CSS = `.aw-report-trigger{position:fixed;left:12px;bottom:calc(12px + env(
 .aw-report-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:12px}.aw-report-actions button{min-height:44px;padding:0 16px;border-radius:8px;border:1px solid #3a4150;background:#1d2330;color:inherit;font:inherit;cursor:pointer}
 .aw-report-actions button.aw-report-send{background:#2b4b8a;border-color:#4a6fb8}.aw-report-status{min-height:1.4em;margin:8px 0 0}.aw-report-empty{color:#aab3c2}
 @media (prefers-reduced-motion:no-preference){.aw-report-trigger{transition:background .15s}}
-html.aw-clean .aw-report-trigger,body.aw-clean .aw-report-trigger,body:has(.aw-ui.aw-clean) .aw-report-trigger,.aw-clean .aw-report-trigger{display: none !important}`;
+html.aw-clean .aw-report-trigger,body.aw-clean .aw-report-trigger,body:has(.aw-ui.aw-clean) .aw-report-trigger,.aw-clean .aw-report-trigger{display:none}`;
 
 function el<K extends keyof HTMLElementTagNameMap>(
   doc: Document,
@@ -58,14 +62,22 @@ export function mountReportPanel(opts: ReportPanelOptions): ReportPanel {
   style.textContent = CSS;
   doc.head.append(style);
 
-  const trigger = el(doc, 'button', {
-    type: 'button',
-    class: 'aw-report-trigger',
-    'aria-haspopup': 'dialog',
-    'aria-label': 'Report a build, echo stone or name',
-  }, 'Report');
+  const trigger = el(
+    doc,
+    'button',
+    {
+      type: 'button',
+      class: 'aw-report-trigger',
+      'aria-haspopup': 'dialog',
+      'aria-label': 'Report a build, echo stone or name',
+    },
+    'Report',
+  );
 
-  const dialog = el(doc, 'dialog', { class: 'aw-report-dialog', 'aria-labelledby': 'aw-report-title' });
+  const dialog = el(doc, 'dialog', {
+    class: 'aw-report-dialog',
+    'aria-labelledby': 'aw-report-title',
+  });
   const form = el(doc, 'form', { method: 'dialog' });
   const title = el(doc, 'h2', { id: 'aw-report-title' }, 'Report something');
   const intro = el(doc, 'p', {}, 'Tell the moderators about something another player made here.');
@@ -82,8 +94,17 @@ export function mountReportPanel(opts: ReportPanelOptions): ReportPanel {
     label.append(input, el(doc, 'span', {}, r.label));
     whySet.append(label);
   });
-  const noteLabel = el(doc, 'label', { for: 'aw-report-note' }, `Anything else? (optional, ${REPORT_NOTE_MAX} characters)`);
-  const note = el(doc, 'textarea', { id: 'aw-report-note', maxlength: String(REPORT_NOTE_MAX), rows: '2' });
+  const noteLabel = el(
+    doc,
+    'label',
+    { for: 'aw-report-note' },
+    `Anything else? (optional, ${REPORT_NOTE_MAX} characters)`,
+  );
+  const note = el(doc, 'textarea', {
+    id: 'aw-report-note',
+    maxlength: String(REPORT_NOTE_MAX),
+    rows: '2',
+  });
   const status = el(doc, 'p', { class: 'aw-report-status', role: 'status', 'aria-live': 'polite' });
   const actions = el(doc, 'div', { class: 'aw-report-actions' });
   const cancel = el(doc, 'button', { type: 'button', value: 'cancel' }, 'Cancel');
@@ -120,7 +141,8 @@ export function mountReportPanel(opts: ReportPanelOptions): ReportPanel {
   const open = (target?: ReportTarget) => {
     status.textContent = '';
     note.value = '';
-    for (const r of form.querySelectorAll<HTMLInputElement>('input[name="aw-report-reason"]')) r.checked = false;
+    for (const r of form.querySelectorAll<HTMLInputElement>('input[name="aw-report-reason"]'))
+      r.checked = false;
     renderTargets(target);
     if (!dialog.open) {
       if (typeof dialog.showModal === 'function') dialog.showModal();

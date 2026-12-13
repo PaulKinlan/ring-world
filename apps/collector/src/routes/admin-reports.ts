@@ -13,6 +13,7 @@
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
 import { rollbackSharedEditsByAuthor } from '../shared-edits/store.ts';
+import { renderAdminReportsPage } from './admin-reports-page.ts';
 import {
   isPlayerReportKind,
   PLAYER_REPORT_REASONS,
@@ -22,15 +23,15 @@ import {
 import { rollbackAuthorOps } from './world.ts';
 import { parseRingKey } from './world-validate.ts';
 
-export const ADMIN_REPORTS_PAGE_PATH = '/admin/player-reports';
-export const ADMIN_REPORTS_API_PATH = '/admin/api/player-reports';
-export const ADMIN_REPORTS_ACTION_PATH = '/admin/api/player-reports/action';
+const ADMIN_REPORTS_PAGE_PATH = '/admin/player-reports';
+const ADMIN_REPORTS_API_PATH = '/admin/api/player-reports';
+const ADMIN_REPORTS_ACTION_PATH = '/admin/api/player-reports/action';
 
 /** Author id written on moderator tombstone ops. */
 export const MODERATION_AUTHOR_ID = 'moderation';
 
-export const MODERATION_ACTIONS = ['dismiss', 'remove', 'rollback-author'] as const;
-export type ModerationAction = (typeof MODERATION_ACTIONS)[number];
+const MODERATION_ACTIONS = ['dismiss', 'remove', 'rollback-author'] as const;
+type ModerationAction = (typeof MODERATION_ACTIONS)[number];
 
 const DEFAULT_GROUP_LIMIT = 50;
 const MAX_GROUP_LIMIT = 200;
@@ -55,13 +56,13 @@ function decodeObj(raw: unknown): Record<string, unknown> {
   }
 }
 
-export interface ReportTargetRef {
+interface ReportTargetRef {
   readonly kind: PlayerReportKind;
   readonly ringKey: string;
   readonly targetId: string;
 }
 
-export interface ReportPreview {
+interface ReportPreview {
   readonly exists: boolean;
   /** Whether other players can still see it. */
   readonly visible: boolean;
@@ -74,7 +75,7 @@ export interface ReportPreview {
 }
 
 /** What the moderator sees of a reported thing, read live from its own table. */
-export async function previewReportTarget(
+async function previewReportTarget(
   db: D1Database,
   target: ReportTargetRef,
 ): Promise<ReportPreview> {
@@ -163,7 +164,7 @@ export async function previewReportTarget(
   };
 }
 
-export interface ReportGroup extends ReportTargetRef {
+interface ReportGroup extends ReportTargetRef {
   readonly status: string;
   readonly reportCount: number;
   readonly reasons: Record<string, number>;
@@ -182,7 +183,11 @@ export async function listReportGroups(
   limit = DEFAULT_GROUP_LIMIT,
 ): Promise<ReportGroup[]> {
   const where =
-    status === 'open' ? "WHERE status = 'open'" : status === 'resolved' ? "WHERE status != 'open'" : '';
+    status === 'open'
+      ? "WHERE status = 'open'"
+      : status === 'resolved'
+        ? "WHERE status != 'open'"
+        : '';
   const safeLimit = Math.max(1, Math.min(MAX_GROUP_LIMIT, Math.floor(limit)));
   const groups = await db
     .prepare(
@@ -248,7 +253,7 @@ export async function listReportGroups(
  * Hides every op of one build entity, drops affected chunk snapshots and appends a moderator
  * `remove` op per entity so delta-syncing clients drop it too. Other entities are untouched.
  */
-export async function removeBuildEntity(
+async function removeBuildEntity(
   db: D1Database,
   ringKey: string,
   entityId: string,
@@ -324,7 +329,7 @@ export async function removeBuildEntity(
   return { hiddenCount: Number(hid.meta?.changes ?? 0), tombstoned };
 }
 
-export interface ModerationResult {
+interface ModerationResult {
   readonly ok: true;
   readonly action: ModerationAction;
   readonly target: ReportTargetRef;
@@ -333,7 +338,7 @@ export interface ModerationResult {
   readonly detail: Record<string, unknown>;
 }
 
-export type ModerationOutcome =
+type ModerationOutcome =
   | ModerationResult
   | { readonly ok: false; readonly status: number; readonly error: string };
 
@@ -356,7 +361,9 @@ export async function applyModerationAction(
     status = 'removed';
     if (target.kind === 'build') {
       if (!preview.exists) return { ok: false, status: 404, error: 'build not found' };
-      detail = { ...(await removeBuildEntity(db, target.ringKey, target.targetId, nowMs, String(nowMs))) };
+      detail = {
+        ...(await removeBuildEntity(db, target.ringKey, target.targetId, nowMs, String(nowMs))),
+      };
     } else if (target.kind === 'echo-stone') {
       if (!preview.exists) return { ok: false, status: 404, error: 'echo stone not found' };
       const res = await db
@@ -443,6 +450,26 @@ export async function applyModerationAction(
   };
 }
 
+/** Drops ring names a moderator removed (`moderation_hidden_names`) from a public list. */
+export async function withoutHiddenNames<T extends { readonly ringKey: string }>(
+  db: D1Database,
+  entries: T[],
+): Promise<T[]> {
+  let rows: { ring_key: string }[] = [];
+  try {
+    const res = await db
+      .prepare('SELECT ring_key FROM moderation_hidden_names WHERE name = ring_key')
+      .all<{ ring_key: string }>();
+    rows = res.results ?? [];
+  } catch (err) {
+    // Before the migration is applied the table is missing: nothing is hidden yet.
+    if (!/no such table/i.test(err instanceof Error ? err.message : String(err))) throw err;
+  }
+  if (rows.length === 0) return entries;
+  const hidden = new Set(rows.map((r) => r.ring_key));
+  return entries.filter((e) => !hidden.has(e.ringKey));
+}
+
 function noStore(res: Response): Response {
   res.headers.set('Cache-Control', 'no-store');
   return res;
@@ -452,8 +479,7 @@ async function handleList(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed();
   const url = parseRequestUrl(request);
   const rawStatus = url?.searchParams.get('status') ?? 'open';
-  const status: StatusFilter =
-    rawStatus === 'resolved' || rawStatus === 'all' ? rawStatus : 'open';
+  const status: StatusFilter = rawStatus === 'resolved' || rawStatus === 'all' ? rawStatus : 'open';
   const rawLimit = Number(url?.searchParams.get('limit') ?? DEFAULT_GROUP_LIMIT);
   const limit = Number.isFinite(rawLimit) ? rawLimit : DEFAULT_GROUP_LIMIT;
   const db = worldDb(env);
@@ -563,64 +589,4 @@ export function isAdminReportsPath(pathname: string): boolean {
     pathname === ADMIN_REPORTS_PAGE_PATH ||
     pathname === `${ADMIN_REPORTS_PAGE_PATH}/`
   );
-}
-
-function esc(s: string): string {
-  return s.replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c,
-  );
-}
-
-const styles = `body{font:14px/1.45 system-ui,sans-serif;margin:0;background:#0f1115;color:#e6e6e6}
-header{display:flex;gap:1rem;align-items:center;padding:.75rem 1rem;background:#171a21;border-bottom:1px solid #2a2f3a}
-header span{color:#9aa4b2}a{color:#8ab4ff}main{padding:1rem;max-width:72rem}
-.controls{display:flex;gap:.5rem;margin-bottom:1rem}select,button{font:inherit;padding:.35rem .6rem;border-radius:6px;border:1px solid #3a4150;background:#1d212a;color:inherit}
-button{cursor:pointer}button:focus-visible,select:focus-visible{outline:2px solid #8ab4ff;outline-offset:2px}
-button.danger{border-color:#a33;background:#3a1717}.card{border:1px solid #2a2f3a;border-radius:8px;padding:.75rem 1rem;margin:.75rem 0;background:#151821}
-.card h3{margin:0 0 .25rem;font-size:15px}.meta{color:#9aa4b2}.notes{margin:.5rem 0;padding-left:1.2rem}.actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.5rem}
-.gone{color:#e0a14a}.empty{color:#9aa4b2}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:.25rem .5rem;border-bottom:1px solid #2a2f3a;vertical-align:top}`;
-
-// The page builds every value with textContent: report notes and names are player text.
-const script = `const $=(s)=>document.querySelector(s);
-const list=$('#groups'),log=$('#log'),status=$('#status'),msg=$('#msg');
-const el=(t,c,txt)=>{const e=document.createElement(t);if(c)e.className=c;if(txt!==undefined)e.textContent=txt;return e;};
-const when=(ms)=>ms?new Date(ms).toISOString().replace('T',' ').slice(0,16)+' UTC':'';
-async function act(g,action,btn){
-  if(action!=='dismiss'&&!confirm(action==='remove'?'Remove this for everyone?':'Roll back everything '+(g.preview.authorId||'this author')+' made, everywhere?'))return;
-  btn.disabled=true;
-  const r=await fetch('/admin/api/player-reports/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,kind:g.kind,ringKey:g.ringKey,targetId:g.targetId})});
-  const j=await r.json().catch(()=>({}));
-  msg.textContent=r.ok?(action+' done: '+j.reportsClosed+' report(s) closed'):('Failed: '+(j.error||r.status));
-  load();
-}
-function card(g){
-  const c=el('article','card');
-  c.append(el('h3','',g.kind+' · '+g.targetId+' · /w/'+g.ringKey));
-  c.append(el('div','',g.preview.summary));
-  const meta=el('div','meta',g.reportCount+' report(s) · '+Object.entries(g.reasons).map(([k,v])=>k+' '+v).join(', ')+' · last '+when(g.lastAt)+' · '+g.status);
-  c.append(meta);
-  if(g.preview.authorId)c.append(el('div','meta','By '+g.preview.authorId+' ('+(g.preview.authorKind||'')+') '+when(g.preview.createdAt)));
-  if(!g.preview.visible)c.append(el('div','gone','Not visible to players now'));
-  if(g.notes.length){const ul=el('ul','notes');for(const n of g.notes)ul.append(el('li','',n));c.append(ul);}
-  if(g.status==='open'){
-    const a=el('div','actions');
-    const mk=(label,action,cls)=>{const b=el('button',cls||'',label);b.type='button';b.addEventListener('click',()=>act(g,action,b));a.append(b);};
-    mk('Dismiss','dismiss');mk('Remove this','remove','danger');
-    if(g.kind!=='name'&&g.preview.authorId)mk('Roll back this author','rollback-author','danger');
-    c.append(a);
-  }
-  return c;
-}
-async function load(){
-  const r=await fetch('/admin/api/player-reports?status='+status.value);
-  const j=await r.json();
-  list.replaceChildren(...(j.groups.length?j.groups.map(card):[el('p','empty','No reports.')]));
-  const rows=j.actions.map((a)=>{const tr=el('tr');for(const v of [when(a.at),a.action,a.kind+' '+a.targetId,a.ringKey,a.authorId||'',a.actor])tr.append(el('td','',String(v)));return tr;});
-  log.replaceChildren(...rows);
-}
-status.addEventListener('change',load);$('#refresh').addEventListener('click',load);load();`;
-
-export function renderAdminReportsPage(who: string, envName: Env['ENV'], nonce?: string): string {
-  return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>arcward player reports · ${esc(String(envName))}</title><style>${styles}</style><body><header><b>Player reports</b><span>${esc(String(envName))} · ${esc(who)}</span><a href="/admin">Back to /admin</a><a href="https://github.com/PaulKinlan/ring-world/blob/main/docs/ops/moderation.md">How to review</a></header><main><div class="controls"><label>Show <select id="status"><option value="open" selected>Open</option><option value="resolved">Resolved</option><option value="all">All</option></select></label><button id="refresh" type="button">Refresh</button></div><p id="msg" role="status" aria-live="polite"></p><section id="groups" aria-label="Reported things"></section><h2>Recent moderator actions</h2><table><thead><tr><th>When</th><th>Action</th><th>Target</th><th>Ring</th><th>Author</th><th>By</th></tr></thead><tbody id="log"></tbody></table></main><script type="module"${nonce ? ` nonce="${esc(nonce)}"` : ''}>${script}</script></body></html>`;
 }

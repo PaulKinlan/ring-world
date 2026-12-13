@@ -5,7 +5,13 @@
 import { ringKey as specRingKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { SHARED_EDITS_DELTA_EVENT, SHARED_EDITS_STATUS_EVENT } from '../shared-edits/types.ts';
-import { ReportCandidates, ringKeyFromPathname, type ReportTarget, isValidTarget, sendReport } from './model.ts';
+import {
+  isValidTarget,
+  ReportCandidates,
+  type ReportTarget,
+  ringKeyFromPathname,
+  sendReport,
+} from './model.ts';
 import { mountReportPanel, type ReportPanel } from './panel.ts';
 
 /** `document` event other panels may dispatch to open the report dialog on one thing. */
@@ -13,7 +19,7 @@ export const PLAYER_REPORT_OPEN_EVENT = 'arcward:player-report-open';
 /** The echo-stones panel event (`@arcward/ui` `ECHO_STONES_EVENT`), named here to keep `ui` out. */
 const ECHO_STONES_EVENT = 'arcward:echo-stones';
 
-export interface PlayerReportsOptions {
+interface PlayerReportsOptions {
   readonly doc?: Document;
   readonly pathname?: string;
   readonly fetchFn?: typeof fetch;
@@ -31,7 +37,9 @@ export function attachPlayerReports(
   const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const pathname = opts.pathname ?? (typeof location !== 'undefined' ? location.pathname : '');
   const ringName = ringKeyFromPathname(pathname);
-  if (!doc || !ringName) return { panel: null, stop() {} };
+  // One panel per page, whichever flag asked first.
+  if (!doc || !ringName || doc.querySelector('.aw-report-trigger'))
+    return { panel: null, stop() {} };
   const fetchFn = opts.fetchFn ?? globalThis.fetch.bind(globalThis);
   const candidates = new ReportCandidates();
 

@@ -26,7 +26,10 @@ class Client {
   cookie = '';
   cursor = 0;
   readonly seen = new Map<string, string>();
-  constructor(readonly ip: string) {}
+  readonly ip: string;
+  constructor(ip: string) {
+    this.ip = ip;
+  }
 
   headers(): Record<string, string> {
     return {
@@ -36,7 +39,10 @@ class Client {
     };
   }
 
-  async build(entityId: string, dx: number): Promise<{ chunkX: number; chunkY: number; chunkZ: number }> {
+  async build(
+    entityId: string,
+    dx: number,
+  ): Promise<{ chunkX: number; chunkY: number; chunkZ: number }> {
     const res = await w.fetch(`/_/w/${RING}/edits`, {
       method: 'POST',
       headers: this.headers(),
@@ -51,7 +57,9 @@ class Client {
     });
     expect(res.status).toBe(201);
     if (!this.cookie) this.cookie = cookieFrom(res);
-    return ((await res.json()) as { op: { chunk: { chunkX: number; chunkY: number; chunkZ: number } } }).op.chunk;
+    return (
+      (await res.json()) as { op: { chunk: { chunkX: number; chunkY: number; chunkZ: number } } }
+    ).op.chunk;
   }
 
   /** Delta sync the way the game does: from the last cursor, applying removes. */
@@ -102,13 +110,22 @@ describe('player reports end to end', () => {
     const again = await w.fetch('/_/report', {
       method: 'POST',
       headers: b.headers(),
-      body: JSON.stringify({ kind: 'build', ringKey: RING, targetId: 'a-wall-rude', reason: 'spam' }),
+      body: JSON.stringify({
+        kind: 'build',
+        ringKey: RING,
+        targetId: 'a-wall-rude',
+        reason: 'spam',
+      }),
     });
     expect(again.status).toBe(200);
 
     // The moderator sees it in the queue with a preview, and removes it.
     const queue = (await (await w.fetch('/admin/api/player-reports')).json()) as {
-      groups: { targetId: string; reportCount: number; preview: { authorId: string; visible: boolean } }[];
+      groups: {
+        targetId: string;
+        reportCount: number;
+        preview: { authorId: string; visible: boolean };
+      }[];
     };
     const aId = a.cookie.slice('arcward_id='.length).split('.')[0];
     expect(queue.groups).toHaveLength(1);
@@ -120,7 +137,12 @@ describe('player reports end to end', () => {
     const removeRes = await w.fetch('/admin/api/player-reports/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'remove', kind: 'build', ringKey: RING, targetId: 'a-wall-rude' }),
+      body: JSON.stringify({
+        action: 'remove',
+        kind: 'build',
+        ringKey: RING,
+        targetId: 'a-wall-rude',
+      }),
     });
     expect(removeRes.status).toBe(200);
     expect(await removeRes.json()).toMatchObject({ ok: true, reportsClosed: 1 });
