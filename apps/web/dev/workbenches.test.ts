@@ -301,4 +301,35 @@ describe('workbench discovery', () => {
       rmSync(cacheDir, { recursive: true, force: true });
     }
   });
+
+  it('discovers and serves apps/web/workbench/<name>/index.html at /wb/<name>/ (#5860)', () => {
+    const appRepo = mkdtempSync(join(tmpdir(), 'arcward-app-wb-'));
+    const cacheDir = mkdtempSync(join(tmpdir(), 'arcward-app-wb-cache-'));
+    try {
+      mkdirSync(join(appRepo, 'apps/web/workbench/sculpt'), { recursive: true });
+      writeFileSync(
+        join(appRepo, 'apps/web/workbench/sculpt/index.html'),
+        '<!doctype html><title>Sculpt</title>',
+      );
+      writeFileSync(join(appRepo, 'apps/web/workbench/sculpt/extra.js'), 'export {};');
+
+      expect(findWorkbenches(appRepo)).toEqual([{ pkg: 'sculpt', file: 'index.html' }]);
+      expect(workbenchTarget(appRepo, '/wb/sculpt/extra.js')).toBe(
+        `/@fs${join(appRepo, 'apps/web/workbench/sculpt/extra.js')}`,
+      );
+      expect(workbenchTarget(appRepo, '/wb/sculpt/%2e%2e/package.json')).toBeUndefined();
+
+      const mw = extractMiddleware(appRepo, cacheDir);
+      const req = { url: '/wb/sculpt/' };
+      let nextCalled = false;
+      mw(req, { statusCode: 200, setHeader: () => {}, end: () => {} }, () => {
+        nextCalled = true;
+      });
+      expect(nextCalled).toBe(true);
+      expect(req.url).toBe(`/@fs${join(appRepo, 'apps/web/workbench/sculpt/index.html')}`);
+    } finally {
+      rmSync(appRepo, { recursive: true, force: true });
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
+  });
 });
