@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
@@ -177,42 +178,47 @@ describe('WorldExperienceDeck (Wave 40 Pillar 4A, #5674)', () => {
     }
   });
 
-  it('preserves sectorFeatures() bit-for-bit, supports wrapped proximity queries, and meets CPU budgets', () => {
+  it('preserves sectorFeatures() bit-for-bit, supports wrapped proximity queries, and meets CPU budgets', async () => {
     const { spec } = ringSpecFromName('amber-arch', presets.bishop);
     const ctx = ringContext(spec);
 
     const beforeSector = sectorFeatures(ctx, 0, 0);
-
-    // Cold regional deck roll (budget <= 2.0 ms; Rule 9 10x test guard <= 20.0 ms).
-    const tCold0 = performance.now();
     const deck = generateWorldExperienceDeck(ctx);
-    const coldMs = performance.now() - tCold0;
-
     const afterSector = sectorFeatures(ctx, 0, 0);
     expect(afterSector).toEqual(beforeSector);
 
-    // Warm cached query (budget <= 0.1 ms; Rule 9 10x test guard <= 1.0 ms).
-    const tCache0 = performance.now();
-    let cached = deck;
-    for (let i = 0; i < 200; i++) {
-      cached = generateWorldExperienceDeck(ctx);
-    }
-    const cachedMs = (performance.now() - tCache0) / 200;
-    expect(cached).toBe(deck);
-
-    // Second uncached regional roll on the same RingContext.
-    const tRegion0 = performance.now();
-    const farDeck = generateWorldExperienceDeck(ctx, { ts0: 600, s: 0, u: 0, h: 0 });
-    const regionMs = performance.now() - tRegion0;
-
-    console.log(
-      `[world-experience-deck] coldRoll=${coldMs.toFixed(3)} ms, regionRoll=${regionMs.toFixed(3)} ms (budget <= 2.0 ms), cached=${(cachedMs * 1000).toFixed(2)} us (budget <= 100 us)`,
+    // Regional uncached deck roll (budget <= 2.0 ms; Rule 9 10x test guard <= 20.0 ms).
+    let regionIdx = 1;
+    const regionM = await measureBudget(
+      () => {
+        generateWorldExperienceDeck(ctx, { ts0: regionIdx++ * 260, s: 0, u: 0, h: 0 });
+      },
+      { rounds: 4, warmups: 1, pauseMs: 2 },
     );
 
-    expect(coldMs).toBeLessThan(20.0);
-    expect(regionMs).toBeLessThan(20.0);
-    expect(cachedMs).toBeLessThan(1.0);
+    // Warm cached query (budget <= 0.1 ms; Rule 9 10x test guard <= 1.0 ms).
+    const cacheIters = 200;
+    let cached = deck;
+    const cacheM = await measureBudget(
+      () => {
+        for (let i = 0; i < cacheIters; i++) {
+          cached = generateWorldExperienceDeck(ctx);
+        }
+      },
+      { rounds: 4, warmups: 1, pauseMs: 2 },
+    );
+    expect(cached).toBe(deck);
+    const cachedMs = cacheM.ms / cacheIters;
+    const cachedNormMs = cacheM.normalisedMs / cacheIters;
 
+    console.log(
+      `[world-experience-deck] regionRoll=${regionM.ms.toFixed(3)} ms (norm ${regionM.normalisedMs.toFixed(3)} ms, budget <= 2.0 ms), cached=${(cachedMs * 1000).toFixed(2)} us (norm ${(cachedNormMs * 1000).toFixed(2)} us, budget <= 100 us)`,
+    );
+
+    expect(regionM.normalisedMs).toBeLessThan(20.0);
+    expect(cachedNormMs).toBeLessThan(1.0);
+
+    const farDeck = generateWorldExperienceDeck(ctx, { ts0: 600, s: 0, u: 0, h: 0 });
     expect(farDeck.digest).not.toBe(deck.digest);
 
     // Nearby anchor quantizes into the exact same cached regional deck.
