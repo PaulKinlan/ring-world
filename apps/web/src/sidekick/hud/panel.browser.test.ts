@@ -1,6 +1,10 @@
 import { afterEach, assert, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import { mountSidekickPanel, type SidekickPanelInput } from './index.ts';
+import {
+  mountSidekickPanel,
+  type SidekickPanelInput,
+  type SidekickPanelOptions,
+} from './index.ts';
 
 const address = { ownerId: 'pilot', sidekick: 'pilot:1' };
 const edit = {
@@ -26,7 +30,15 @@ function mount() {
     'position:fixed;top:12px;right:12px;display:flex;flex-direction:column;align-items:flex-end;max-height:calc(100dvh - 24px);';
   rail.append(opener);
   document.body.append(rail);
-  const hud = mountSidekickPanel({ rail, opener, initial, onRecall, onUndo, onHandoffChange });
+  const options: SidekickPanelOptions = {
+    rail,
+    opener,
+    initial,
+    onRecall,
+    onUndo,
+    onHandoffChange,
+  };
+  const hud = mountSidekickPanel(options);
   afterEachCleanup.push(hud.dispose);
   return hud;
 }
