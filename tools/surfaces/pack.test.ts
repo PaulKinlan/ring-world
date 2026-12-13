@@ -19,7 +19,9 @@ import {
   generateScalarMipChain,
   reconstructNormalZByte,
 } from './bc5.ts';
-import { SURFACE_CATALOG } from './catalog.ts';
+import { loadSurfaceCatalog, SURFACE_CATALOG, type SurfaceCatalogEntry } from './catalog.ts';
+import { DEFAULT_ROUGHNESS_PROFILE } from './from-height.ts';
+import './from-height.test.ts';
 import {
   KHR_DF_MODEL_BC5,
   KTX_SS_NONE,
@@ -30,10 +32,15 @@ import {
   writeKtx2,
 } from './ktx2.ts';
 import {
+  BUDGET_1K_EXTENDED_MAX_BYTES,
   BUDGET_1K_MAX_BYTES,
+  BUDGET_1K_PER_SURFACE_MAX_BYTES,
+  BUDGET_2K_EXTENDED_MAX_BYTES,
   BUDGET_2K_MAX_BYTES,
+  BUDGET_2K_PER_SURFACE_MAX_BYTES,
   computeChannelStats,
   downloadBoundedBytes,
+  libraryBudgetsForCount,
   packLibrary,
   packSurfacePlanes,
   parsePackCliArgs,
@@ -779,6 +786,154 @@ describe('Committed assets/surfaces library', () => {
       assert.ok(readme.includes(s.id), `README missing surface id ${s.id}`);
       assert.ok(readme.includes(s.assetId), `README missing assetId ${s.assetId}`);
       assert.ok(readme.includes('CC0'), 'README must record CC0 licence');
+    }
+  });
+});
+
+describe('Local-height catalog composition, packing, and per-surface budgets', () => {
+  it('scales library budgets cleanly and composes optional alien-catalog.ts via loadSurfaceCatalog', async () => {
+    assert.deepEqual(libraryBudgetsForCount(13), {
+      max1kBytes: BUDGET_1K_MAX_BYTES,
+      max2kBytes: BUDGET_2K_MAX_BYTES,
+    });
+    assert.deepEqual(libraryBudgetsForCount(19), {
+      max1kBytes: BUDGET_1K_EXTENDED_MAX_BYTES,
+      max2kBytes: BUDGET_2K_EXTENDED_MAX_BYTES,
+    });
+    assert.equal(BUDGET_1K_PER_SURFACE_MAX_BYTES, 850_000);
+    assert.equal(BUDGET_2K_PER_SURFACE_MAX_BYTES, 3_200_000);
+
+    const defaultCatalog = await loadSurfaceCatalog();
+    assert.equal(defaultCatalog.length, SURFACE_CATALOG.length);
+
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-alien-cat-'));
+    try {
+      const missing = await loadSurfaceCatalog(join(tmp, 'does-not-exist.ts'));
+      assert.equal(missing.length, SURFACE_CATALOG.length);
+
+      const customMod = join(tmp, 'alien-catalog.mjs');
+      writeFileSync(
+        customMod,
+        `export const ALIEN_SURFACE_CATALOG = [{ id: 'test-xenomoss', title: 'Test', category: 'moss', provider: 'Arcward Nano Banana 3', assetId: 'test-xenomoss', sourceName: 'Test', authors: ['Arcward'], licence: 'CC0-1.0', licenceUrl: 'https://creativecommons.org/publicdomain/zero/1.0/', pageUrl: 'https://arcward.app', originalResolution: [64, 64], defaultTileSizeM: 1.8, provinces: ['Redwold'], whyChosen: 'Test', source: { kind: 'local-height', sourcePath: 'a.png', sourceSha256: '${'a'.repeat(64)}', promptFile: 'p.json', generatorModel: 'nano-banana-3', normalStrength: 3.2, roughnessProfile: ${JSON.stringify(DEFAULT_ROUGHNESS_PROFILE)} } }];\n`,
+      );
+      const composed = await loadSurfaceCatalog(customMod);
+      assert.equal(composed.length, SURFACE_CATALOG.length + 1);
+      assert.equal(composed[composed.length - 1]?.id, 'test-xenomoss');
+
+      const dupMod = join(tmp, 'dup-catalog.mjs');
+      writeFileSync(dupMod, `export const ALIEN_SURFACE_CATALOG = [{ id: 'rock-layered' }];\n`);
+      await assert.rejects(() => loadSurfaceCatalog(dupMod), /Duplicate surface id/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('packs and verifies a local-height catalog entry end-to-end and enforces per-surface byte caps', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-local-height-pack-'));
+    try {
+      const size = 64;
+      const rgb = new Uint8Array(size * size * 3);
+      const roughRgb = new Uint8Array(size * size * 3);
+      for (let y = 0; y < size; y++) {
+        const v = (y / size) * Math.PI * 2;
+        for (let x = 0; x < size; x++) {
+          const u = (x / size) * Math.PI * 2;
+          const h =
+            0.5 +
+            0.18 * Math.sin(u * 3 + 0.4) * Math.cos(v * 2 + 0.3) +
+            0.1 * Math.cos(u * 5 - v * 4 + 0.7);
+          const b = Math.max(8, Math.min(247, Math.round(h * 255)));
+          const i = (y * size + x) * 3;
+          rgb[i] = b;
+          rgb[i + 1] = b;
+          rgb[i + 2] = b;
+          roughRgb[i] = 140;
+          roughRgb[i + 1] = 140;
+          roughRgb[i + 2] = 140;
+        }
+      }
+      const platePng = writeRgbPng(rgb, size, size);
+      const roughPng = writeRgbPng(roughRgb, size, size);
+      const srcDir = join(tmp, 'assets/surfaces/sources/builder-alloy-test');
+      mkdirSync(srcDir, { recursive: true });
+      writeFileSync(join(srcDir, 'plate.png'), platePng);
+      writeFileSync(join(srcDir, 'rough.png'), roughPng);
+      writeFileSync(
+        join(srcDir, 'prompt.json'),
+        JSON.stringify({ id: 'builder-alloy-test', generatorModel: 'nano-banana-3' }),
+      );
+
+      const entry: SurfaceCatalogEntry = {
+        id: 'builder-alloy-test',
+        title: 'Builder alloy test',
+        category: 'alloy',
+        provider: 'Arcward Nano Banana 3',
+        assetId: 'builder-alloy-test',
+        sourceName: 'Builder Alloy Test',
+        authors: ['Arcward'],
+        licence: 'CC0-1.0',
+        licenceUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',
+        pageUrl: 'https://arcward.app',
+        originalResolution: [size, size],
+        defaultTileSizeM: 3.0,
+        provinces: ['Machine coast'],
+        whyChosen: 'End-to-end local-height packer test.',
+        source: {
+          kind: 'local-height',
+          sourcePath: 'assets/surfaces/sources/builder-alloy-test/plate.png',
+          sourceSha256: sha256Hex(platePng),
+          roughnessPath: 'assets/surfaces/sources/builder-alloy-test/rough.png',
+          roughnessSha256: sha256Hex(roughPng),
+          promptFile: 'assets/surfaces/sources/builder-alloy-test/prompt.json',
+          generatorModel: 'nano-banana-3',
+          normalStrength: 3.2,
+          roughnessProfile: DEFAULT_ROUGHNESS_PROFILE,
+        },
+      };
+
+      const outDir = join(tmp, 'out');
+      const manifest = await packLibrary({
+        cacheDir: join(tmp, 'cache'),
+        outDir,
+        download: true,
+        size,
+        catalog: [entry],
+        repoRoot: tmp,
+      });
+      assert.equal(manifest.surfaces.length, 1);
+      assert.deepEqual(verifyPackedLibrary(outDir, [entry]), []);
+
+      // Oversized 1K BC file triggers per-surface byte budget error for Arcward Nano Banana 3 entries.
+      const bigNormalPath = join(outDir, '1k/bc/builder-alloy-test.normal.ktx2');
+      const origNormal = new Uint8Array(readFileSync(bigNormalPath));
+      const padManifest = JSON.parse(
+        readFileSync(join(outDir, 'manifest.json'), 'utf8'),
+      ) as SurfaceManifest;
+      // Inflate 1K normal with huge KVD metadata payload (> 850 KB) to keep KTX2 valid while exceeding per-surface cap.
+      const parsed = parseKtx2(origNormal);
+      const hugeKtx = writeKtx2({
+        width: parsed.pixelWidth,
+        height: parsed.pixelHeight,
+        vkFormat: VK_FORMAT_BC5_UNORM_BLOCK,
+        levels: parsed.levels.map((l) => l.data),
+        supercompression: KTX_SS_ZLIB,
+        metadata: { Pad: 'x'.repeat(BUDGET_1K_PER_SURFACE_MAX_BYTES + 1024) },
+      });
+      writeFileSync(bigNormalPath, hugeKtx);
+      const s0 = padManifest.surfaces[0];
+      assert.ok(s0);
+      const delta = hugeKtx.byteLength - s0.tiers['1k'].bc.normal.bytes;
+      s0.tiers['1k'].bc.normal.bytes = hugeKtx.byteLength;
+      s0.tiers['1k'].bc.normal.sha256 = sha256Hex(hugeKtx);
+      padManifest.totals.bc1kBytes += delta;
+      writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(padManifest, null, 2));
+      const budgetErrs = verifyPackedLibrary(outDir, [entry]);
+      assert.ok(
+        budgetErrs.some((e) => /1K BC .* exceeds per-surface budget/.test(e)),
+        `expected per-surface budget error, got: ${JSON.stringify(budgetErrs)}`,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
