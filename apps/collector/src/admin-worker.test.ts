@@ -213,7 +213,13 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
     // A real player on a hardware GPU.
     await post(
       [
-        { k: 'event', n: 'obs.start', th: 'main', t: 1000, d: { telemetry: true, automated: false } },
+        {
+          k: 'event',
+          n: 'obs.start',
+          th: 'main',
+          t: 1000,
+          d: { telemetry: true, automated: false },
+        },
         { k: 'event', n: 'perf.device', th: 'render', t: 1100, d: { arch: 'apple-m3' } },
         { k: 'event', n: 'loaf', th: 'main', t: 2000, d: { ms: 90, start: 1900 } },
         { ...hist, p50: 16, p95: 18, p99: 20, max: 22 },
@@ -224,7 +230,13 @@ describe('players=1 leaves out automated and software-GPU sessions (#5921)', () 
     // An agent's Playwright run: navigator.webdriver was true.
     await post(
       [
-        { k: 'event', n: 'obs.start', th: 'main', t: 1000, d: { telemetry: true, automated: true } },
+        {
+          k: 'event',
+          n: 'obs.start',
+          th: 'main',
+          t: 1000,
+          d: { telemetry: true, automated: true },
+        },
         { k: 'event', n: 'loaf', th: 'main', t: 2000, d: { ms: 900, start: 1900 } },
         { ...hist, p50: 300, p95: 400, p99: 450, max: 500 },
         { k: 'error', t: 2500, msg: 'agent boom', th: 'render' },

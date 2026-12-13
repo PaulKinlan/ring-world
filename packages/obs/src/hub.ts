@@ -392,7 +392,7 @@ export function startHub(opts: HubOptions): Hub {
   };
 }
 
-/** True when the browser is driven by automation (WebDriver, Playwright, Puppeteer). */
+/** True when the browser is driven by automation (`navigator.webdriver`, set by WebDriver tools). */
 export function isAutomated(): boolean {
   try {
     return (globalThis.navigator as { webdriver?: boolean } | undefined)?.webdriver === true;

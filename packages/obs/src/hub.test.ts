@@ -630,7 +630,14 @@ describe('obs.start automation flag (#5921)', () => {
 
   async function startData(): Promise<Record<string, unknown> | undefined> {
     initObs({ thread: 'main', dev: false });
-    hub = startHub({ endpoint: '/_/obs', ctx, ports: [], flushMs: 60000, telemetry: false, observePage: false });
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [],
+      flushMs: 60000,
+      telemetry: false,
+      observePage: false,
+    });
     let data: Record<string, unknown> | undefined;
     hub.addSink({
       name: 'start',
