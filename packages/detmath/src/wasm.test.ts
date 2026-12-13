@@ -54,6 +54,22 @@ describe('detmath WebAssembly modules (node)', () => {
       const onDisk = new Uint8Array(readFileSync(join(wasmDir, file)));
       expect(bytes, `${file} matches src/wasm/bytes.ts`).toEqual(onDisk);
     }
+
+    // All three memory-owning modules enforce an explicit 2-page upper bound (`grow(1)` throws).
+    for (const bytes of [getElemWasmBytes(), getPowWasmBytes(), getRempio2WasmBytes()]) {
+      const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));
+      const mem = inst.exports.mem as WebAssembly.Memory;
+      expect(mem.buffer.byteLength).toBe(2 * 65_536);
+      expect(() => mem.grow(1)).toThrow(RangeError);
+    }
+    const remInst = new WebAssembly.Instance(new WebAssembly.Module(getRempio2WasmBytes()));
+    const trigInst = new WebAssembly.Instance(new WebAssembly.Module(getTrigWasmBytes()), {
+      rem: {
+        mem: remInst.exports.mem as WebAssembly.Memory,
+        rempio2: remInst.exports.rempio2 as WebAssembly.ExportValue,
+      },
+    });
+    expect(typeof trigInst.exports.dsin).toBe('function');
   });
 
   it('match the TypeScript fdlibm reference bit-for-bit across all golden vectors', () => {
