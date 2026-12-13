@@ -70,18 +70,18 @@ transit ride on a real GPU stay in Paul's try at the exit gate.
 
 | Task | Closes | Size | Depends on |
 | --- | --- | --- | --- |
-| [`collector-world-key-canonical`](../tasks/collector-world-key-canonical.md) | G1 | S | none |
-| [`web-shared-viewer-identity`](../tasks/web-shared-viewer-identity.md) | G2 | S | none |
-| [`collector-region-change-push`](../tasks/collector-region-change-push.md) | G3 server | M | none |
-| [`web-shared-world-live-refresh`](../tasks/web-shared-world-live-refresh.md) | G3 client | M | collector-region-change-push |
-| [`web-shared-worlds-bundle`](../tasks/web-shared-worlds-bundle.md) | G4 | M | collector-world-key-canonical, web-shared-viewer-identity |
-| [`web-shared-world-entry`](../tasks/web-shared-world-entry.md) | G5 | M | web-shared-worlds-bundle; question `2026-12-13-shared-world-entry` |
-| [`web-presence-default-visibility`](../tasks/web-presence-default-visibility.md) | G6 | S | question `2026-12-13-presence-default-visibility` |
-| [`tools-two-player-smoke`](../tasks/tools-two-player-smoke.md) | G7 | S | none |
-| [`web-across-the-ring-defaults`](../tasks/web-across-the-ring-defaults.md) | G8 | M | none (real-GPU numbers required) |
-| [`review-m4-exit-gate`](../tasks/review-m4-exit-gate.md) | G9 | S | all of the above |
+| [`collector-world-key-canonical`](../tasks/collector-world-key-canonical.md) ([#5901](https://github.com/PaulKinlan/ring-world/issues/5901)) | G1 | S | none |
+| [`web-shared-viewer-identity`](../tasks/web-shared-viewer-identity.md) ([#5902](https://github.com/PaulKinlan/ring-world/issues/5902)) | G2 | S | none |
+| [`collector-region-change-push`](../tasks/collector-region-change-push.md) ([#5903](https://github.com/PaulKinlan/ring-world/issues/5903)) | G3 server | M | none |
+| [`web-shared-world-live-refresh`](../tasks/web-shared-world-live-refresh.md) ([#5906](https://github.com/PaulKinlan/ring-world/issues/5906)) | G3 client | M | collector-region-change-push |
+| [`web-shared-worlds-bundle`](../tasks/web-shared-worlds-bundle.md) ([#5907](https://github.com/PaulKinlan/ring-world/issues/5907)) | G4 | M | collector-world-key-canonical, web-shared-viewer-identity |
+| [`web-shared-world-entry`](../tasks/web-shared-world-entry.md) ([#5909](https://github.com/PaulKinlan/ring-world/issues/5909)) | G5 | M | web-shared-worlds-bundle; question `2026-12-13-shared-world-entry` |
+| [`web-presence-default-visibility`](../tasks/web-presence-default-visibility.md) ([#5908](https://github.com/PaulKinlan/ring-world/issues/5908)) | G6 | S | question `2026-12-13-presence-default-visibility` |
+| [`tools-two-player-smoke`](../tasks/tools-two-player-smoke.md) ([#5904](https://github.com/PaulKinlan/ring-world/issues/5904)) | G7 | S | none |
+| [`web-across-the-ring-defaults`](../tasks/web-across-the-ring-defaults.md) ([#5905](https://github.com/PaulKinlan/ring-world/issues/5905)) | G8 | M | none (real-GPU numbers required) |
+| [`review-m4-exit-gate`](../tasks/review-m4-exit-gate.md) ([#5910](https://github.com/PaulKinlan/ring-world/issues/5910)) | G9 | S | all of the above |
 
-G10 is filed as a `found` bug, not a task.
+G10 is filed as a `found` bug, [#5911](https://github.com/PaulKinlan/ring-world/issues/5911), not a task.
 
 ## Questions for Paul
 
