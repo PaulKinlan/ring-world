@@ -34,6 +34,7 @@ import { PERF_HUD_CHANGE_EVENT, type PerfHudChangeDetail } from '../perf-profile
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import { timeForT } from '../world.ts';
+import { renderLifeDensityControl } from './life-density.ts';
 import {
   buildFieldPackOverrides,
   buildOptionsReloadFlagList,
@@ -1101,9 +1102,11 @@ export function attachOptionsDrawer(
     return url;
   };
 
+  let resetDensity: (() => void) | undefined;
   const resetDefaults = (): void => {
     prefs = DEFAULT_OPTIONS_PREFERENCES;
-    saveOptionsPreferences(prefs, storage);
+    if (resetDensity) resetDensity();
+    else saveOptionsPreferences(prefs, storage);
     safeCall(() => app?.setFov?.(DEFAULT_CAMERA_FOV_DEG));
     dispatchDocEvent(doc, CAMERA_FOV_CHANGE_EVENT, { fovDeg: DEFAULT_CAMERA_FOV_DEG });
     for (const flagName of [...liveStops.keys()]) {
@@ -1461,7 +1464,6 @@ export function attachOptionsDrawer(
     reloadBtnEl = bannerBtn;
     dialog.appendChild(banner);
 
-    // Quick World & Visuals: Habitat Preset Selector (`Open Ring`, `Closed Habitat`, `3-Land / 3-Window`).
     const quickWorld = doc.createElement('section');
     quickWorld.className = 'aw-opt-section';
     const worldHeading = doc.createElement('h3');
@@ -1481,9 +1483,7 @@ export function attachOptionsDrawer(
       btn.dataset.habitat = hDef.id;
       btn.setAttribute('aria-pressed', hDef.id === currentHabitat ? 'true' : 'false');
       btn.textContent = hDef.label;
-      const onClick = () => {
-        void selectHabitat(hDef.id);
-      };
+      const onClick = () => void selectHabitat(hDef.id);
       btn.addEventListener('click', onClick);
       removers.push(() => btn.removeEventListener('click', onClick));
       habitatButtons.set(hDef.id, btn);
@@ -1512,10 +1512,13 @@ export function attachOptionsDrawer(
     quickWorld.appendChild(worldHeading);
     quickWorld.appendChild(habRow);
     quickWorld.appendChild(qualRow);
+    resetDensity = renderLifeDensityControl(doc, quickWorld, prefs, removers, (mode, save) => {
+      prefs = { ...prefs, lifeDensity: mode };
+      if (save) saveOptionsPreferences(prefs, storage);
+    });
     quickWorldBoxEl = quickWorld;
     dialog.appendChild(quickWorld);
 
-    // Quick Audio & Captions controls synced live with `arcward.a11y.v1`.
     const quickAudio = doc.createElement('section');
     quickAudio.className = 'aw-opt-section';
     const audioHeading = doc.createElement('h3');
@@ -1726,9 +1729,7 @@ export function attachOptionsDrawer(
     fovResetBtn.setAttribute('aria-label', `Reset Field of View to ${DEFAULT_CAMERA_FOV_DEG}°`);
     fovResetBtn.textContent = 'Reset';
     fovResetBtn.disabled = prefs.fovDeg === DEFAULT_CAMERA_FOV_DEG;
-    const onFovReset = () => {
-      setFovDeg(DEFAULT_CAMERA_FOV_DEG);
-    };
+    const onFovReset = () => setFovDeg(DEFAULT_CAMERA_FOV_DEG);
     fovResetBtn.addEventListener('click', onFovReset);
     removers.push(() => fovResetBtn.removeEventListener('click', onFovReset));
     fovRight.appendChild(fovVal);

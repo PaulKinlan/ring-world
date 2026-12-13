@@ -8,7 +8,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { type FaunaCatalog, type FaunaSpecies, generateFaunaCatalog } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
-import { faunaAtan2, faunaCos, faunaSin } from '../det-trig.ts';
+import { faunaAtan2, faunaCos, faunaSin, faunaSinCos } from '../det-trig.ts';
 import {
   createFaunaGroundCache,
   type FaunaGroundCache,
@@ -648,5 +648,128 @@ describe('sim/fauna/wasm steering kernel', () => {
     expectBuffersBitExact(wasmBuf, tsBuf, wasmCache, tsCache);
     // Initial sample for each of 32 slots + occasional creature drift > 0.8 m; never 20 * 32 = 640 probes.
     expect(wasmHeightCalls).toBeLessThan(activeN * 4);
+  });
+
+  it('enforces Fixed-Width v128 SIMD only (zero Relaxed SIMD, bounded 1/1 static memory) and 0-ULP faunaSinCos + boundary wrap parity', () => {
+    const watCode = readFileSync(join(wasmDir, 'fauna-kernel.wat'), 'utf8').replace(/;;.*$/gm, '');
+    // Strict determinism policy: Relaxed SIMD is banned in @arcward/sim.
+    expect(watCode).not.toMatch(/\brelaxed_/i);
+    expect(watCode).toContain('(memory (export "mem") 1 1)');
+    expect(watCode).not.toContain('memory.grow');
+
+    // faunaSinCos matches (faunaSin, faunaCos) to 0-ULP across edges and sweeps.
+    const scOut = new Float64Array(2);
+    const edgeAngles = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -0,
+      0,
+      -Math.PI,
+      -Math.PI * 0.5,
+      Math.PI * 0.5,
+      Math.PI,
+      1e8 + 0.12345,
+      -1e8 - 0.98765,
+    ];
+    for (let k = -200; k <= 200; k++) {
+      edgeAngles.push(k * 0.1732050807568877);
+    }
+    const scratch = new Float64Array(2);
+    const scBits = new BigUint64Array(scOut.buffer);
+    const refBits = new BigUint64Array(scratch.buffer);
+    for (const a of edgeAngles) {
+      faunaSinCos(a, scOut);
+      scratch[0] = faunaSin(a);
+      scratch[1] = faunaCos(a);
+      expect(scBits[0]).toBe(refBits[0]);
+      expect(scBits[1]).toBe(refBits[1]);
+    }
+
+    // Explicit 32 m grid edge-column wrap test (cgx in {0, 1, 14, 15}) verifying both interior
+    // row-coalesced SIMD path and boundary-wrap dx loop stay 0-ULP vs pure-TS fallback.
+    const spec = ringSpecFromName('fauna-row-wrap-parity', presets.small).spec;
+    const catalog = generateFaunaCatalog(spec);
+    const tilesCount = tilesAround(0, spec.circumferenceM);
+    const playerPos: RingPos = { ts0: 64, s: 16, u: 0, h: 12 };
+    const edgeRelS = [
+      -400 + 2,
+      -400 + 34,
+      -400 + 14 * 32 + 5,
+      -400 + 15 * 32 + 28,
+      -400 + 16 * 32 + 1,
+    ];
+    const bufWasm = makeCreatureBuffer();
+    const herdsWasm = makeHerdBuffer();
+    herdsWasm.count = 4;
+    for (let h = 0; h < 4; h++) {
+      herdsWasm.anchorTs0[h] = 64;
+      herdsWasm.anchorS[h] = 16;
+      herdsWasm.anchorU[h] = 0;
+      herdsWasm.baseH[h] = 12;
+      herdsWasm.speciesId[h] = h % catalog.species.length;
+    }
+    bufWasm.count = 60;
+    for (let i = 0; i < 60; i++) {
+      const baseRel = edgeRelS[i % edgeRelS.length] as number;
+      const absS = playerPos.ts0 * TILE_BASE_M + playerPos.s + baseRel + ((i % 7) - 3) * 1.1;
+      const ts0 = floorMod(Math.floor(absS / TILE_BASE_M), tilesCount);
+      bufWasm.ts0[i] = ts0;
+      bufWasm.s[i] = Math.fround(absS - Math.floor(absS / TILE_BASE_M) * TILE_BASE_M);
+      bufWasm.u[i] = ((i % 5) - 2) * 14 + (i % 3) * 1.5;
+      bufWasm.h[i] = 12;
+      bufWasm.velS[i] = (i % 5) - 2;
+      bufWasm.velU[i] = ((i + 2) % 5) - 2;
+      bufWasm.speciesId[i] = i % 3;
+      bufWasm.herdIndex[i] = i % 4;
+      bufWasm.seed[i] = (i + 1) * 0x9e3779b9;
+    }
+    const bufFallback = cloneCreatureBuffer(bufWasm);
+    const herdsFallback = cloneHerdBuffer(herdsWasm);
+    const cacheWasm = createFaunaGroundCache();
+    const cacheFallback = createFaunaGroundCache();
+
+    for (let step = 0; step < 10; step++) {
+      stepCreaturesInPlace(
+        bufWasm,
+        herdsWasm,
+        catalog,
+        playerPos,
+        0.5,
+        0.5,
+        0,
+        spec.widthM * 0.5,
+        spec.circumferenceM,
+        tilesCount,
+        step,
+        1 / 60,
+        null,
+        cacheWasm,
+      );
+    }
+    setFaunaWasmDisabledForTest(true);
+    try {
+      for (let step = 0; step < 10; step++) {
+        stepCreaturesInPlace(
+          bufFallback,
+          herdsFallback,
+          catalog,
+          playerPos,
+          0.5,
+          0.5,
+          0,
+          spec.widthM * 0.5,
+          spec.circumferenceM,
+          tilesCount,
+          step,
+          1 / 60,
+          null,
+          cacheFallback,
+        );
+      }
+    } finally {
+      setFaunaWasmDisabledForTest(false);
+    }
+    expectBuffersBitExact(bufWasm, bufFallback, cacheWasm, cacheFallback);
   });
 });

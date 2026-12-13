@@ -1,6 +1,6 @@
 // Node tests for the render-worker side of the year scrub (#4950).
-import type { RenderPass, RingSpec } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { createSeasonLook, type RenderPass, type RingSpec, type SeasonLook } from '@arcward/core';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveBridgePathForPortMessage } from '../workers/render-bridges-lazy.ts';
 import { keyframeOffsets } from './model.ts';
 import {
@@ -160,5 +160,32 @@ describe('year-scrub render bridge', () => {
       growthScale: f.growthScale,
       wetnessScale: f.wetnessScale,
     });
+  });
+
+  it('does not forward seasonLook during dial preview when seasonLookEnabled is false (#5717)', () => {
+    const { eco, wx, send, hooks } = setup();
+    const setSeasonLook = vi.fn((_look: SeasonLook | null) => {});
+    hooks.onSeasonLook?.({ setSeasonLook });
+
+    const winterLook: SeasonLook = { ...createSeasonLook(), leaf: 0.1, snow: 0.9, dry: 0.4 };
+    const withSeasonFrames: YearKeyframe[] = frames().map((f) => ({
+      ...f,
+      seasonLook: winterLook,
+    }));
+
+    // Disabled (`?flags=no-season-look`): ecology & weather still scrub, seasonLook stays untouched.
+    send({ type: 'keyframes', frames: withSeasonFrames, seasonLookEnabled: false });
+    send({ type: 'show', offsetDeg: 90, reducedMotion: false });
+    expect(eco.state?.seasonPhaseDeg).toBeCloseTo(130, 6);
+    expect(wx.sample).not.toBeNull();
+    expect(setSeasonLook).not.toHaveBeenCalled();
+    send({ type: 'leave' });
+    expect(setSeasonLook).not.toHaveBeenCalled();
+
+    // Enabled (default): seasonLook updates cleanly during dial preview.
+    send({ type: 'keyframes', frames: withSeasonFrames, seasonLookEnabled: true });
+    send({ type: 'show', offsetDeg: 90, reducedMotion: false });
+    expect(setSeasonLook).toHaveBeenCalled();
+    expect(setSeasonLook.mock.calls.at(-1)?.[0]?.snow).toBeCloseTo(0.9, 6);
   });
 });
