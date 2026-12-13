@@ -101,6 +101,11 @@ export class ModularFaunaAtlas {
     this.#disabledByFlag = opts.disabledByFlag === true;
   }
 
+  /** True when at least one synthesized modular species slot is active and not disabled by flag. */
+  get hasActiveSlots(): boolean {
+    return !this.#disabledByFlag && this.#activeSlotCount > 0;
+  }
+
   /** Toggles `?flags=no-modular-fauna` fallback mode at runtime (destroying active GPU slots when disabled). */
   setDisabledByFlag(disabled: boolean): void {
     if (this.#disabledByFlag === disabled) return;

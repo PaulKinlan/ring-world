@@ -1,10 +1,14 @@
-# 2026-12-13 — Wave 40 Pillar 1B: Parametric Spline-Kit Modular Fauna Assembler & Atlas (Refs `#5675`)
+# 2026-12-13 — Wave 40 Pillar 1B: Parametric Spline-Kit Modular Fauna Assembler & `FaunaPass` Integration (Closes `#5675`)
 
-Author: `[antigravity gemini-4-neon]` (initial staging) -> `[antigravity gemini-4-neon-high]` (un-mirroring & live `#5671` integration)
+Author: `[antigravity gemini-4-neon]` (initial staging) -> `[antigravity gemini-4-neon-high]` (un-mirroring against live `#5671` & `FaunaPass` + Wave 39 `#5648` `@group(3)` skin wiring)
 
-## What changed (Un-mirrored Against Live `#5671` — Zero Overlap with `#5648`)
+## What changed (Wired into `FaunaPass` Alongside Live `#5671` & `#5648`)
 
-Deleted the temporary `genome-mirror.ts` shim after merging `#5671` (`worldgen-fauna-morphology-genome`) from `origin/main`, promoted the verified `#5671` `MorphologyGenome` contract directly onto `packages/render/src/fauna/types.ts` (including optional `morphology?: MorphologyGenome` on `FaunaSpeciesRenderSpec`), kept `packages/render` layer-6 isolated (zero runtime `@arcward/worldgen` dependency and zero `pnpm-lock.yaml` edits), and verified end-to-end live `@arcward/worldgen` `generateFaunaCatalog(...)` -> `ModularFaunaAtlas` compilation across low-g, high-g, M-class, and G-class rings. Kept `meshes.ts`, `batch.ts`, `pass.ts`, `fauna.wgsl`, `skins.ts`, `glb-override.ts`, and `packages/core/**` untouched while `#5648` (`PR #5696`) finishes:
+Merged landed `#5671` (`worldgen-fauna-morphology-genome`) and `#5648` (`models-fauna-nano-banana-skins` `@group(3)` derivative-TBN UV skins), deleted the temporary `genome-mirror.ts` shim, promoted the verified `#5671` `MorphologyGenome` contract directly onto `packages/render/src/fauna/types.ts`, and wired `ModularFaunaAtlas` cleanly into `FaunaPass` (`packages/render/src/fauna/pass.ts <= 956` LOC, `meshes.ts` & `batch.ts` untouched, zero `@arcward/core` edits, zero per-frame allocations in `encode()`):
+
+- **`packages/render/src/fauna/modular/draw.ts`** (`<= 600` LOC): Zero-allocation species-bucketed packing (`packModularFaunaInto`) and GPU draw dispatch (`encodeModularFaunaDraws` + extracted `encodeLegacyFaunaDraws`) routing each species carrying `morphology` to its unique `ModularSpeciesSlot` vertex/index buffers across LOD0/LOD1 (`#pipeline`) and LOD2 (`#farPipeline`), falling back seamlessly to legacy 5-plan / `.glb` overrides for species without `morphology`, preserving grounded contact shadows (`grazer`/`burrower`/`construct`) and Wave 39 `#5648` `@group(3)` UV skins (`skinLayer = planId`).
+- **`packages/render/src/fauna/pass.ts`** (`<= 956` LOC): Instantiates `ModularFaunaAtlas`, lazily synchronizes species slots on `(ringKey, species)` changes (zero steady-state CPU overhead), exposes `modularFaunaEnabled` / `setModularFaunaEnabled(enabled)` (`?flags=no-modular-fauna` runtime fallback destroying modular buffers cleanly) and `modularAtlasStats`, clears GPU slots on ring hops (`setRing` / `ringKey` change), and destroys all modular GPU buffers on `destroy()`.
+- **`packages/render/src/fauna/pass.test.ts` & `pass.browser.test.ts`**: Added Node unit test verifying distinct per-species modular GPU buffer bindings alongside `@group(3)` skins, warm-frame zero-recompile / zero-upload deduplication, `?flags=no-modular-fauna` fallback buffer destruction, and ring-switch VRAM cleanup, plus a real WebGPU browser test comparing modular vs legacy silhouettes with zero GPU errors.
 
 - **`packages/render/src/fauna/types.ts`**: Added canonical `#5671` `MorphologyGenome` & trait union/profile interfaces alongside `FaunaBodyPlan`/`FaunaSurface` and extended `FaunaSpeciesRenderSpec` with `readonly morphology?: MorphologyGenome`.
 - **`packages/render/src/fauna/modular/sample-genomes.ts`**: Test/workbench-only synthetic genome generator (`createSampleMorphologyGenome`, `hashMorphologyGenome`, trait arrays) importing `MorphologyGenome` from `../types.ts`; deleted `packages/render/src/fauna/modular/genome-mirror.ts`.
@@ -42,7 +46,7 @@ Deleted the temporary `genome-mirror.ts` shim after merging `#5671` (`worldgen-f
 - `apps/web/src/fauna/modular-worldgen-integration.test.ts`: PASS (`2/2` tests — live `generateFaunaCatalog` species across low-g, high-g, M-class red dwarf, and G-class rings compiled through `ModularFaunaAtlas`)
 - `node tools/check/src/cli.ts --skip-bundle-budget`: PASS (all `22` repo checks green, including `layers`, `imports`, `dead-code`, `ip-hygiene`, `test-hygiene`, `pr-quality-guards`, `ratchets`)
 
-## Next Steps (Once `#5648` Merges to `main`)
+## Next Steps
 
-1. Merge `origin/main` with landed `#5648` (`PR #5696`) and wire `ModularFaunaAtlas` into `FaunaPass` (`pass.ts <= 956` LOC net `<= 0` delta) alongside Wave 39 `#5648` `@group(3)` tintable UV skins, plus pass `sp.morphology` in `apps/web/src/fauna/boot.ts` `buildRenderSpecs`.
-2. Run browser fauna tests under `[chromium-slot]`, capture workbench gallery screenshots, and flip PR from draft (`Refs #5675`) to Ready (`Closes #5675`).
+1. Run real WebGPU Metal 3 browser tests (`packages/render/src/fauna/pass.browser.test.ts`) & `pnpm check --strict` when `[chromium-slot]` is granted, then flip `PR #5698` Ready (`Closes #5675`, keeping `needs-gpu-check` for standalone `pnpm bench --gpu-check` / workbench screenshots).
+2. Follow-up `found` issue tracks forwarding `sp.morphology` through `apps/web/src/fauna/boot.ts` `buildRenderSpecs` + `?flags=no-modular-fauna` flag wiring (outside `#5675` `owns`).
