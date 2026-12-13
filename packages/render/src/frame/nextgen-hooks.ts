@@ -1,9 +1,11 @@
 // Opt-in next-gen GPU plumbing for Renderer (#5376, #5374):
-// - `hizOcclusion`: builds a multi-mip reversed-Z conservative `min` Hi-Z pyramid after PrepassPass
-//   and delivers `ctx.hizPyramid` + `setHiZPyramid()` to occlusion-aware passes.
-// - `reactiveMask`: owns an internal-res `r8unorm` reactive mask cleared to 0 each frame, exposed as
-//   `ctx.reactiveView` and bound into `ResolvePass.setReactiveMaskView()`.
-// - `rcasSharpness`: forwards `[0, 1]` Karis-normalized 5-tap RCAS strength to `PostPass`.
+// - `hizOcclusion` (`?flags=hiz-cull`): builds a multi-mip reversed-Z conservative `min` Hi-Z
+//   pyramid after PrepassPass and feeds `ctx.hizPyramid` + `setHiZPyramid()` to `TreePass` & `GroundCoverPass`.
+// - `reactiveMask` (`?flags=taau-reactive`): owns an internal-res `r8unorm` reactive mask cleared
+//   to 0 each frame, exposed as `ctx.reactiveView` and bound into `ResolvePass.setReactiveMaskView()`.
+// - `rcasSharpness` (`?flags=taau-reactive` -> 0.55): forwards `[0, 1]` RCAS strength to `PostPass`.
+// - `froxelVolumetrics` (`?flags=froxel-volumetrics`): activates `AtmoHifiPass` volumetric froxel
+//   temporal ping-pong & cloud-shadow coupling (`CloudsPass.shadowMap` -> `ctx.cloudShadowView`).
 // When omitted / disabled (default), allocates zero GPU textures/pipelines and adds zero CPU/GPU passes.
 import type { Quality, RenderPass, RingSpec, ViewState } from '@arcward/core';
 import { PASS_ORDER } from '@arcward/core';
@@ -12,6 +14,11 @@ import { clampRcasSharpness } from '../post/rcas.ts';
 import { createReactiveMaskTarget } from '../resolve/reactive.ts';
 import type { ColorPassCoalescer } from './coalesce.ts';
 import type { HifiFrameContext } from './hifi-hooks.ts';
+
+export const NEXTGEN_HIZ_CULL_FLAG = 'hiz-cull';
+export const NEXTGEN_TAAU_REACTIVE_FLAG = 'taau-reactive';
+export const NEXTGEN_FROXEL_VOLUMETRICS_FLAG = 'froxel-volumetrics';
+export const NEXTGEN_DEFAULT_RCAS_SHARPNESS = 0.55;
 
 export interface HiZPyramidSnapshot {
   readonly texture: GPUTexture | null;
@@ -28,6 +35,20 @@ interface HiZPyramidTargetPass {
   setHiZPyramid(source: HiZPyramidSnapshot | null): void;
 }
 
+interface GroundCoverHiZTargetPass {
+  setHiZPyramid(
+    view: GPUTextureView | null,
+    mip0Width?: number,
+    mip0Height?: number,
+    mipCount?: number,
+    usePrevViewProj?: boolean,
+  ): void;
+}
+
+interface HiZCullToggleTarget {
+  setHiZCullEnabled(enabled: boolean): void;
+}
+
 interface ReactiveMaskTargetPass {
   setReactiveMaskView(view: GPUTextureView | null): void;
 }
@@ -36,11 +57,28 @@ interface RcasPostTargetPass {
   setRcasSharpness(sharpness: number): void;
 }
 
+interface FroxelVolumetricsTargetPass {
+  setVolumetricsEnabled(enabled: boolean): void;
+}
+
+interface CloudShadowSourcePass {
+  readonly shadowMap: {
+    readonly view: GPUTextureView | null;
+    readonly matrix: Float32Array;
+  } | null;
+}
+
 export interface NextGenFrameContext extends HifiFrameContext {
   /** Reversed-Z conservative `min` Hi-Z pyramid snapshot, populated after `PrepassPass` when `hizOcclusion` is on. */
   hizPyramid?: HiZPyramidSnapshot;
   /** Internal-resolution `r8unorm` reactive mask view cleared to `0`, when `reactiveMask` is on. */
   reactiveView?: GPUTextureView;
+  /** Optional cloud shadow transmittance texture view coupled into `AtmoHifiPass` froxels. */
+  cloudShadowView?: GPUTextureView;
+  /** Optional 4x4 column-major cloud shadow projection matrix matching `cloudShadowView`. */
+  cloudShadowMatrix?: Float32Array;
+  /** Optional runtime enable override for froxel cloud-shadow sampling. */
+  cloudShadowEnabled?: boolean;
 }
 
 export interface NextGenRendererOptions {
@@ -50,6 +88,19 @@ export interface NextGenRendererOptions {
   readonly reactiveMask?: boolean;
   /** Fused 5-tap RCAS contrast-adaptive sharpening `[0, 1]` forwarded to `PostPass` (default `0`). */
   readonly rcasSharpness?: number;
+  /** Enable `AtmoHifiPass` volumetric froxel temporal ping-pong & cloud-shadow shafts (default `false`). */
+  readonly froxelVolumetrics?: boolean;
+}
+
+/** Maps runtime render flag tokens to opt-in `NextGenRendererOptions` (all off by default). */
+export function nextGenOptionsFromFlags(flags: ReadonlySet<string>): NextGenRendererOptions {
+  const taauReactive = flags.has(NEXTGEN_TAAU_REACTIVE_FLAG);
+  return {
+    hizOcclusion: flags.has(NEXTGEN_HIZ_CULL_FLAG),
+    reactiveMask: taauReactive,
+    ...(taauReactive ? { rcasSharpness: NEXTGEN_DEFAULT_RCAS_SHARPNESS } : {}),
+    froxelVolumetrics: flags.has(NEXTGEN_FROXEL_VOLUMETRICS_FLAG),
+  };
 }
 
 interface MutableHiZPyramidSnapshot {
@@ -75,6 +126,37 @@ function isReactiveTargetPass(p: RenderPass | undefined): p is RenderPass & Reac
 
 function isRcasTargetPass(p: RenderPass | undefined): p is RenderPass & RcasPostTargetPass {
   return Boolean(p && typeof (p as Partial<RcasPostTargetPass>).setRcasSharpness === 'function');
+}
+
+function isFroxelVolumetricsTarget(
+  p: RenderPass | undefined,
+): p is RenderPass & FroxelVolumetricsTargetPass {
+  return Boolean(
+    p && typeof (p as Partial<FroxelVolumetricsTargetPass>).setVolumetricsEnabled === 'function',
+  );
+}
+
+function applyHiZToTarget(target: RenderPass, snap: HiZPyramidSnapshot | null): void {
+  const toggle = target as Partial<HiZCullToggleTarget>;
+  if (typeof toggle.setHiZCullEnabled === 'function') {
+    toggle.setHiZCullEnabled(snap !== null);
+  }
+  if (target.name === 'groundcover') {
+    const gc = target as unknown as GroundCoverHiZTargetPass;
+    if (snap) {
+      gc.setHiZPyramid(
+        snap.textureView,
+        snap.mip0Width,
+        snap.mip0Height,
+        snap.mipCount,
+        snap.usePrevViewProj,
+      );
+    } else {
+      gc.setHiZPyramid(null, 0, 0, 0, false);
+    }
+    return;
+  }
+  (target as unknown as HiZPyramidTargetPass).setHiZPyramid(snap);
 }
 
 /** Allocates `Renderer`'s reusable per-frame context object once during construction. */
@@ -112,15 +194,20 @@ export function createInitialFrameContext(
     artDials,
     hizPyramid: undefined,
     reactiveView: undefined,
+    cloudShadowView: undefined,
+    cloudShadowMatrix: undefined,
+    cloudShadowEnabled: undefined,
   };
 }
 
-/** Coordinates opt-in Hi-Z pyramid, reactive-mask target, and RCAS state with zero steady-state allocations. */
+/** Coordinates opt-in Hi-Z pyramid, reactive-mask target, RCAS, and froxel volumetric state with zero steady-state allocations. */
 export class NextGenFramePlumbing {
   #hizEnabled: boolean;
   #reactiveEnabled: boolean;
   #rcasSharpness: number;
   #rcasConfigured: boolean;
+  #froxelEnabled: boolean;
+  #froxelConfigured: boolean;
 
   #hiz: HiZPyramid | null = null;
   #reactiveTarget: ReturnType<typeof createReactiveMaskTarget> | null = null;
@@ -153,6 +240,8 @@ export class NextGenFramePlumbing {
     this.#reactiveEnabled = Boolean(opts.reactiveMask);
     this.#rcasConfigured = opts.rcasSharpness !== undefined;
     this.#rcasSharpness = clampRcasSharpness(opts.rcasSharpness);
+    this.#froxelConfigured = opts.froxelVolumetrics !== undefined;
+    this.#froxelEnabled = Boolean(opts.froxelVolumetrics);
   }
 
   get hizOcclusion(): boolean {
@@ -165,6 +254,10 @@ export class NextGenFramePlumbing {
 
   get rcasSharpness(): number {
     return this.#rcasSharpness;
+  }
+
+  get froxelVolumetrics(): boolean {
+    return this.#froxelEnabled;
   }
 
   /** Active `HiZPyramid` instance when `hizOcclusion` has run at least one prepass frame. */
@@ -203,6 +296,14 @@ export class NextGenFramePlumbing {
     if (passes) this.applyToPasses(passes);
   }
 
+  setFroxelVolumetrics(enabled: boolean, passes?: readonly RenderPass[]): void {
+    const next = Boolean(enabled);
+    if (this.#froxelConfigured && this.#froxelEnabled === next) return;
+    this.#froxelConfigured = true;
+    this.#froxelEnabled = next;
+    if (passes) this.applyToPasses(passes);
+  }
+
   /** Syncs current opt-in state onto mounted passes whenever passes load or settings change. */
   applyToPasses(passes: readonly RenderPass[]): void {
     for (let i = 0; i < passes.length; i++) {
@@ -211,11 +312,14 @@ export class NextGenFramePlumbing {
       if (this.#rcasConfigured && isRcasTargetPass(p)) {
         p.setRcasSharpness(this.#rcasSharpness);
       }
+      if (this.#froxelConfigured && isFroxelVolumetricsTarget(p)) {
+        p.setVolumetricsEnabled(this.#froxelEnabled);
+      }
       if (!this.#reactiveEnabled && this.#reactiveBoundToPass && isReactiveTargetPass(p)) {
         p.setReactiveMaskView(null);
       }
       if (!this.#hizEnabled && this.#hizBoundToPass && isHiZTargetPass(p)) {
-        p.setHiZPyramid(null);
+        applyHiZToTarget(p, null);
       }
     }
     if (!this.#reactiveEnabled) this.#reactiveBoundToPass = false;
@@ -233,6 +337,9 @@ export class NextGenFramePlumbing {
   ): void {
     ctx.hizPyramid = undefined;
     ctx.reactiveView = undefined;
+    ctx.cloudShadowView = undefined;
+    ctx.cloudShadowMatrix = undefined;
+    ctx.cloudShadowEnabled = undefined;
     if (!this.#reactiveEnabled) return;
 
     if (!this.#reactiveTarget) {
@@ -256,6 +363,22 @@ export class NextGenFramePlumbing {
         p.setReactiveMaskView(view);
         this.#reactiveBoundToPass = true;
       }
+    }
+  }
+
+  /** Forwards live cloud-shadow transmittance view/matrix from `CloudsPass` into `ctx` for froxels. */
+  afterPrepareShadows(ctx: NextGenFrameContext, passes: readonly RenderPass[]): void {
+    if (!this.#froxelEnabled) return;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i];
+      if (p?.name !== 'clouds') continue;
+      const sm = (p as Partial<CloudShadowSourcePass>).shadowMap;
+      if (sm?.view) {
+        ctx.cloudShadowView = sm.view;
+        ctx.cloudShadowMatrix = sm.matrix;
+        ctx.cloudShadowEnabled = true;
+      }
+      return;
     }
   }
 
@@ -291,13 +414,15 @@ export class NextGenFramePlumbing {
     snap.mip0Height = this.#hiz.mip0Height;
     snap.srcWidth = this.#hiz.srcWidth;
     snap.srcHeight = this.#hiz.srcHeight;
-    snap.usePrevViewProj = false;
+    // TreePass & GroundCoverPass consume Hi-Z in preparePrepass() ahead of PrepassPass,
+    // so downstream passes read the previous frame's pyramid and project with prevViewProj.
+    snap.usePrevViewProj = true;
 
     ctx.hizPyramid = snap;
     for (let i = 0; i < passes.length; i++) {
       const target = passes[i];
       if (isHiZTargetPass(target)) {
-        target.setHiZPyramid(snap);
+        applyHiZToTarget(target, snap);
         this.#hizBoundToPass = true;
       }
     }
@@ -307,6 +432,9 @@ export class NextGenFramePlumbing {
   finishFrame(ctx: NextGenFrameContext): void {
     ctx.hizPyramid = undefined;
     ctx.reactiveView = undefined;
+    ctx.cloudShadowView = undefined;
+    ctx.cloudShadowMatrix = undefined;
+    ctx.cloudShadowEnabled = undefined;
   }
 
   /** Destroys GPU targets safely on `Renderer.destroy()` or GPU device loss. */

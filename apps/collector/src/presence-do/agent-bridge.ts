@@ -10,7 +10,7 @@ import {
   type PoseEmote,
   type PoseMode,
   PRESENCE_REGION_EDGE_M,
-  validatePresenceAuthor,
+  validateTrustedAgentAuthor,
 } from './types.ts';
 
 /** Idle TTL (15 seconds) before a silent headless MCP agent is swept with `peer_left`. */
@@ -178,9 +178,12 @@ export function validateHeadlessAgentPoseInput(raw: unknown): Check<ValidatedHea
   if (rawActorKind !== undefined && rawActorKind !== 'agent') {
     return { ok: false, error: 'headless agent pose requires actorKind "agent"' };
   }
-  const author = validatePresenceAuthor(own(raw, 'authorId'), 'agent');
+  const author = validateTrustedAgentAuthor(own(raw, 'authorId'));
   if (!author) {
-    return { ok: false, error: 'authorId must match agent:<provider>:<slug>' };
+    return {
+      ok: false,
+      error: 'authorId must match agent:<provider>:<slug> or agent:p_<32 hex>:<slot>',
+    };
   }
 
   const form = own(raw, 'form');

@@ -1,0 +1,535 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#070b14" />
+    <title>Technical Architecture — Arcward</title>
+    <meta name="description" content="Arcward orbital physics scale, 4-worker + AudioWorklet topology, raw WebGPU forward+compute pipeline, HTML-in-Canvas Glass HUD, and Tier 0/1/2 Cloudflare Edge architecture." />
+    <link rel="canonical" href="https://paulkinlan.github.io/ring-world/architecture/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Arcward" />
+    <meta property="og:title" content="Technical Architecture — Arcward" />
+    <meta property="og:description" content="Arcward orbital physics scale, 4-worker + AudioWorklet topology, raw WebGPU forward+compute pipeline, HTML-in-Canvas Glass HUD, and Tier 0/1/2 Cloudflare Edge architecture." />
+    <meta property="og:url" content="https://paulkinlan.github.io/ring-world/architecture/" />
+    <meta property="og:image" content="https://paulkinlan.github.io/ring-world/site-assets/architecture-plate.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Technical Architecture — Arcward" />
+    <meta name="twitter:description" content="Arcward orbital physics scale, 4-worker + AudioWorklet topology, raw WebGPU forward+compute pipeline, HTML-in-Canvas Glass HUD, and Tier 0/1/2 Cloudflare Edge architecture." />
+    <meta name="twitter:image" content="https://paulkinlan.github.io/ring-world/site-assets/architecture-plate.jpg" />
+    <link rel="stylesheet" href="../site.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="../">
+          <svg class="brand-mark" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true" focusable="false">
+  <circle cx="14" cy="14" r="10.5" fill="none" stroke="rgba(125,211,252,0.38)" stroke-width="1.25" />
+  <path d="M5.5 18.5 A11 11 0 0 1 20.8 6.4" fill="none" stroke="#e8b86d" stroke-width="2" stroke-linecap="round" />
+  <circle cx="20.8" cy="6.4" r="2" fill="#e8b86d" />
+</svg>
+          <span class="brand-name">Arcward</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a class="nav-link" href="../#goals">Goals</a>
+          <a class="nav-link" href="../architecture/" aria-current="page">Architecture</a>
+          <a class="nav-link" href="../research/">Benchmarks</a>
+          <a class="nav-link" href="../decisions/">Decisions</a>
+          <a class="nav-link" href="../changelog/">Changelog</a>
+          <a class="nav-link nav-ext" href="https://github.com/PaulKinlan/ring-world" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+
+      <section class="chapter-hero">
+        <div class="container">
+          <div class="chapter-head">
+            <p class="eyebrow">01 / Technical Architecture</p>
+            <h1>Built like a distributed simulator inside one browser tab</h1>
+            <p class="chapter-lead">Arcward separates DOM input, fixed-tick simulation, stateless worldgen workers, raw WebGPU rendering, and 128-frame procedural audio so the main thread stays under 2 ms and solo exploration never touches a server.</p>
+            <div class="hero-actions"><a class="btn btn-primary" href="https://arcward.app/" target="_blank" rel="noopener noreferrer">Launch on arcward.app &rarr;</a>
+              <a class="btn btn-secondary" href="../research/">Read Performance Research &rarr;</a></div>
+          </div>
+      <figure class="chapter-plate">
+        <img
+          src="../site-assets/architecture-plate.jpg"
+          alt="Observatory cutaway technical illustration of a spinning orbital habitat showing atmospheric scattering bands, terrain silhouettes, and orbital geometry sightlines"
+          width="1344"
+          height="756"
+          fetchpriority="high"
+          decoding="async"
+        />
+      </figure>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Physics &amp; Scale (Design 01)</p>
+              <h2>Four orbital classes from one parametric RingSpec</h2>
+              <p class="lead">
+                Every physical number in Arcward derives from spin speed <span class="mono">v = sqrt(g &middot; r)</span>, rotation period <span class="mono">T = 2&pi;r / v</span>, rim height <span class="mono">&ge; 12 H</span>, and forward rise <span class="mono">d&sup2; / (2r)</span> at 1 g.
+              </p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ring Class (1 g)</th>
+                  <th>Radius</th>
+                  <th>Width</th>
+                  <th>Spin Speed</th>
+                  <th>Rotation Period</th>
+                  <th>Surface Area</th>
+                  <th>Rise @ 100 km</th>
+                  <th>Overhead Arch</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Great Ring</strong></td>
+                  <td class="num">153,000,000 km</td>
+                  <td class="num">1,600,000 km</td>
+                  <td class="num">1,225 km/s</td>
+                  <td class="num">9.1 days</td>
+                  <td class="num">3,000,000 Earths</td>
+                  <td class="num">3 cm</td>
+                  <td class="num">0.3&deg;</td>
+                </tr>
+                <tr>
+                  <td><strong>Orbital Habitat</strong></td>
+                  <td class="num">1,860,000 km</td>
+                  <td class="num">6,000 km</td>
+                  <td class="num">135 km/s</td>
+                  <td class="num">24 hours</td>
+                  <td class="num">137 Earths</td>
+                  <td class="num">2.7 m</td>
+                  <td class="num">0.1&deg;</td>
+                </tr>
+                <tr>
+                  <td><strong>Small Ring</strong></td>
+                  <td class="num">5,000 km</td>
+                  <td class="num">320 km</td>
+                  <td class="num">7.0 km/s</td>
+                  <td class="num">75 minutes</td>
+                  <td class="num">2% of Earth</td>
+                  <td class="num">1.0 km</td>
+                  <td class="num">1.8&deg;</td>
+                </tr>
+                <tr>
+                  <td><strong>Bishop Ring</strong></td>
+                  <td class="num">1,000 km</td>
+                  <td class="num">500 km</td>
+                  <td class="num">3.13 km/s</td>
+                  <td class="num">33.4 minutes</td>
+                  <td class="num">0.6% of Earth</td>
+                  <td class="num">5.0 km</td>
+                  <td class="num">14.0&deg;</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Threads &amp; Isolation (Design 14)</p>
+              <h2>Four-worker + AudioWorklet topology</h2>
+              <p class="lead">
+                Cross-origin isolation (<span class="mono">COOP: same-origin</span>, <span class="mono">COEP: require-corp</span>) unlocks lock-free <span class="mono">SharedArrayBuffer</span> camera and input snapshots with automatic MessagePort fallback.
+              </p>
+            </div>
+          </div>
+          <div class="diagram-frame"><svg class="arch-diagram" viewBox="0 0 920 330" role="img" aria-label="Arcward 4-worker and AudioWorklet thread topology">
+  <title>Arcward 4-Worker and AudioWorklet Thread Topology</title>
+  <defs>
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#7dd3fc" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#e8b86d" />
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="918" height="328" rx="14" fill="#0b1120" stroke="rgba(203,213,225,0.16)" />
+
+  <g font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <!-- Main Thread -->
+    <rect x="34" y="34" width="210" height="106" rx="10" fill="#111a2e" stroke="rgba(232,184,109,0.5)" stroke-width="1.2" />
+    <text x="50" y="60" fill="#e8b86d" font-size="11" font-weight="600" letter-spacing="1.2">MAIN THREAD (&lt; 2 MS)</text>
+    <text x="50" y="84" fill="#eef2f8" font-size="15" font-weight="600">DOM, Input &amp; SPA Shell</text>
+    <text x="50" y="106" fill="#9fb0c8" font-size="12">Pointer lock, accessible HUD,</text>
+    <text x="50" y="124" fill="#9fb0c8" font-size="12">URL routing, channel wiring</text>
+
+    <!-- Sim Worker -->
+    <rect x="354" y="34" width="212" height="106" rx="10" fill="#111a2e" stroke="rgba(125,211,252,0.45)" stroke-width="1.2" />
+    <text x="370" y="60" fill="#7dd3fc" font-size="11" font-weight="600" letter-spacing="1.2">SIM WORKER (&lt;= 2.0 MS)</text>
+    <text x="370" y="84" fill="#eef2f8" font-size="15" font-weight="600">Fixed-Tick Local Server</text>
+    <text x="370" y="106" fill="#9fb0c8" font-size="12">Physics, flight, fauna, ecology,</text>
+    <text x="370" y="124" fill="#9fb0c8" font-size="12">edits &amp; local saves</text>
+
+    <!-- Render Worker -->
+    <rect x="674" y="34" width="212" height="106" rx="10" fill="#111a2e" stroke="rgba(232,184,109,0.5)" stroke-width="1.2" />
+    <text x="690" y="60" fill="#e8b86d" font-size="11" font-weight="600" letter-spacing="1.2">RENDER WORKER (&lt;= 3 MS CPU)</text>
+    <text x="690" y="84" fill="#eef2f8" font-size="15" font-weight="600">OffscreenCanvas WebGPU</text>
+    <text x="690" y="106" fill="#9fb0c8" font-size="12">Prepass, Hi-Z, PBR terrain,</text>
+    <text x="690" y="124" fill="#9fb0c8" font-size="12">froxels, TAAU &amp; post RCAS</text>
+
+    <!-- Worldgen Pool -->
+    <rect x="194" y="196" width="256" height="104" rx="10" fill="#111a2e" stroke="rgba(110,231,183,0.45)" stroke-width="1.2" />
+    <text x="210" y="222" fill="#6ee7b7" font-size="11" font-weight="600" letter-spacing="1.2">WORLDGEN POOL (N WORKERS)</text>
+    <text x="210" y="246" fill="#eef2f8" font-size="15" font-weight="600">Stateless Tile &amp; Mesh Jobs</text>
+    <text x="210" y="268" fill="#9fb0c8" font-size="12">71 WASM kernels + OPFS packfile</text>
+    <text x="210" y="286" fill="#9fb0c8" font-size="12">Zero-copy ArrayBuffer transfer</text>
+
+    <!-- AudioWorklet -->
+    <rect x="520" y="196" width="256" height="104" rx="10" fill="#111a2e" stroke="rgba(125,211,252,0.45)" stroke-width="1.2" />
+    <text x="536" y="222" fill="#7dd3fc" font-size="11" font-weight="600" letter-spacing="1.2">AUDIOWORKLET THREAD</text>
+    <text x="536" y="246" fill="#eef2f8" font-size="15" font-weight="600">128-Frame Procedural DSP</text>
+    <text x="536" y="268" fill="#9fb0c8" font-size="12">41 GC-free WASM voice modules</text>
+    <text x="536" y="286" fill="#9fb0c8" font-size="12">Never stalls behind GPU frames</text>
+
+    <!-- Connections -->
+    <line x1="244" y1="86" x2="348" y2="86" stroke="#e8b86d" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+    <text x="296" y="75" text-anchor="middle" fill="#b4c0d4" font-size="11">Input SAB</text>
+
+    <line x1="566" y1="86" x2="668" y2="86" stroke="#e8b86d" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+    <text x="617" y="75" text-anchor="middle" fill="#b4c0d4" font-size="11">Pose SAB</text>
+
+    <path d="M 412 140 L 348 192" stroke="#7dd3fc" stroke-width="1.4" fill="none" marker-end="url(#arrow-cyan)" />
+    <text x="330" y="170" text-anchor="end" fill="#9fb0c8" font-size="11">Job Ports</text>
+
+    <path d="M 450 232 L 736 144" stroke="#7dd3fc" stroke-width="1.4" stroke-dasharray="5 4" fill="none" marker-end="url(#arrow-cyan)" />
+    <text x="618" y="182" text-anchor="middle" fill="#9fb0c8" font-size="11">Transferred Meshes</text>
+
+    <path d="M 518 140 L 604 192" stroke="#7dd3fc" stroke-width="1.4" fill="none" marker-end="url(#arrow-cyan)" />
+    <text x="598" y="164" fill="#9fb0c8" font-size="11">Audio Ring</text>
+  </g>
+</svg></div>
+          <div class="grid-3">
+            <article class="panel">
+              <h3>SharedArrayBuffer Snapshots</h3>
+              <p>Single-writer, multi-reader camera poses, input states, and audio rings coordinated via <span class="mono">Atomics</span> so the main thread never blocks.</p>
+            </article>
+            <article class="panel">
+              <h3>Zero-Copy Mesh Transfers</h3>
+              <p>Worldgen workers pack terrain clipmaps, cave meshes, and plant buffers into transferable <span class="mono">ArrayBuffer</span>s sent straight to the Render Worker.</p>
+            </article>
+            <article class="panel">
+              <h3>Server-Shaped Local Sim</h3>
+              <p>Every solo session talks to its in-browser Sim Worker over <span class="mono">@arcward/transport</span> — the same seam used for shared <span class="mono">/w/*</span> worlds.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">WebGPU Pipeline (Design 34 &amp; 66)</p>
+              <h2>Forward + compute HDR frame graph</h2>
+              <p class="lead">
+                A unified physical atmosphere (transmittance, multi-scattering, sky-view LUTs, and 3D aerial-perspective froxels) lights terrain, clouds, water reflections, and the orbital arch within 8 ms laptop and 12 ms Retina GPU budgets.
+              </p>
+            </div>
+          </div>
+          <div class="diagram-frame"><svg class="arch-diagram" viewBox="0 0 920 176" role="img" aria-label="WebGPU frame pass sequence from Prepass through Post RCAS">
+  <title>WebGPU Forward and Compute Pass Sequence</title>
+  <rect x="1" y="1" width="918" height="174" rx="14" fill="#0b1120" stroke="rgba(203,213,225,0.16)" />
+  <g font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <text x="20" y="24" fill="#9fb0c8" font-size="11" letter-spacing="1">RGBA16FLOAT HDR TARGETS · REVERSED-Z DEPTH32FLOAT · 8 MS LAPTOP / 12 MS RETINA GPU BUDGET</text>
+    
+    <g>
+      <rect x="18" y="38" width="116" height="96" rx="9" fill="#111a2e" stroke="#7dd3fc" stroke-opacity="0.45" stroke-width="1.2" />
+      <text x="28" y="58" fill="#7dd3fc" font-size="10" font-weight="600" letter-spacing="0.8">ORDER 20–50</text>
+      <text x="28" y="84" fill="#eef2f8" font-size="13" font-weight="600">Prepare & CSM</text>
+      <text x="28" y="106" fill="#9fb0c8" font-size="10.5">Sky LUTs · Shadows</text>
+    </g><line x1="134" y1="86" x2="144" y2="86" stroke="rgba(203,213,225,0.45)" stroke-width="1.4" />
+    <g>
+      <rect x="146" y="38" width="116" height="96" rx="9" fill="#111a2e" stroke="#7dd3fc" stroke-opacity="0.45" stroke-width="1.2" />
+      <text x="156" y="58" fill="#7dd3fc" font-size="10" font-weight="600" letter-spacing="0.8">ORDER 150</text>
+      <text x="156" y="84" fill="#eef2f8" font-size="13" font-weight="600">Prepass</text>
+      <text x="156" y="106" fill="#9fb0c8" font-size="10.5">Rev-Z Depth · Motion</text>
+    </g><line x1="262" y1="86" x2="272" y2="86" stroke="rgba(203,213,225,0.45)" stroke-width="1.4" />
+    <g>
+      <rect x="274" y="38" width="116" height="96" rx="9" fill="#111a2e" stroke="#6ee7b7" stroke-opacity="0.45" stroke-width="1.2" />
+      <text x="284" y="58" fill="#6ee7b7" font-size="10" font-weight="600" letter-spacing="0.8">ORDER 155–160</text>
+      <text x="284" y="84" fill="#eef2f8" font-size="13" font-weight="600">Hi-Z & GTAO</text>
+      <text x="284" y="106" fill="#9fb0c8" font-size="10.5">Occlusion Pyramid</text>
+    </g><line x1="390" y1="86" x2="400" y2="86" stroke="rgba(203,213,225,0.45)" stroke-width="1.4" />
+    <g>
+      <rect x="402" y="38" width="116" height="96" rx="9" fill="#111a2e" stroke="#e8b86d" stroke-opacity="0.45" stroke-width="1.2" />
+      <text x="412" y="58" fill="#e8b86d" font-size="10" font-weight="600" letter-spacing="0.8">ORDER 200–280</text>
+      <text x="412" y="84" fill="#eef2f8" font-size="13" font-weight="600">Opaque & Water</text>
+      <text x="412" y="106" fill="#9fb0c8" font-size="10.5">Terrain · Trees · SSR</text>
+    </g><line x1="518" y1="86" x2="528" y2="86" stroke="rgba(203,213,225,0.45)" stroke-width="1.4" />
+    <g>
+      <rect x="530" y="38" width="116" height="96" rx="9" fill="#111a2e" stroke="#7dd3fc" stroke-opacity="0.45" stroke-width="1.2" />
+      <text x="540" y="58" fill="#7dd3fc" font-size="10" font-weight="600" letter-spacing="0.8">ORDER 300–310</text>
+      <text x="540" y="84" fill="#eef2f8" font-size="13" font-weight="600">Volumetrics</text>
+      <text x="540" y="106" fill="#9fb0c8" font-size="10.5">Froxels · 1/4 Clouds</text>
+    </g><line x1="646" y1="86" x2="656" y2="86" stroke="rgba(203,213,225,0.45)" stroke-width="1.4" />
+    <g>
+      <rect x="658" y="38" width="116" height="96" rx="9" fill="#111a2e" stroke="#e8b86d" stroke-opacity="0.45" stroke-width="1.2" />
+      <text x="668" y="58" fill="#e8b86d" font-size="10" font-weight="600" letter-spacing="0.8">ORDER 800</text>
+      <text x="668" y="84" fill="#eef2f8" font-size="13" font-weight="600">TAAU Reactive</text>
+      <text x="668" y="106" fill="#9fb0c8" font-size="10.5">0.67x–1.0x Upscale</text>
+    </g><line x1="774" y1="86" x2="784" y2="86" stroke="rgba(203,213,225,0.45)" stroke-width="1.4" />
+    <g>
+      <rect x="786" y="38" width="116" height="96" rx="9" fill="#111a2e" stroke="#e8b86d" stroke-opacity="0.45" stroke-width="1.2" />
+      <text x="796" y="58" fill="#e8b86d" font-size="10" font-weight="600" letter-spacing="0.8">ORDER 850</text>
+      <text x="796" y="84" fill="#eef2f8" font-size="13" font-weight="600">Post RCAS</text>
+      <text x="796" y="106" fill="#9fb0c8" font-size="10.5">Histogram · Grade</text>
+    </g>
+    <text x="20" y="158" fill="#8a99b2" font-size="11">Single unified physical atmosphere lights terrain, clouds, water reflections, and the overhead arch.</text>
+  </g>
+</svg></div>
+          <div class="grid-3">
+            <article class="panel">
+              <h3>Depth Prepass, Hi-Z &amp; TAAU Reactive</h3>
+              <p>
+                Reversed-Z <span class="mono">depth32float</span> prepass feeds a compute Hi-Z occlusion pyramid so hidden terrain tiles and foliage submit zero fragment work. Dynamic internal scale (<span class="mono">0.67&times;&ndash;1.0&times;</span>) resolves via reactive TAAU and RCAS sharpening.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Toroidal Terrain Material Clipmap</h3>
+              <p>
+                A 4-level amortized compute clipmap bakes PBR surface albedo, roughness, and octahedral normals into <span class="mono">&le; 8</span> dirty <span class="mono">64&times;64</span> blocks/frame (<span class="mono">0.059 ms</span>), cutting <span class="mono">gpu.terrain</span> by <strong>&minus;52.5%</strong> on steep cliffs and <strong>&minus;30.1%</strong> on coastal flights with <span class="mono">17/17</span> visual parity.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>HTML-in-Canvas Frosted Glass HUD (Design 66)</h3>
+              <p>
+                Real accessible DOM panels stay on the main thread with automatic WCAG AA adaptive scrims and optional shader-composited frosted glass inside WebGPU under a strict <span class="mono">&lt;= 0.15 ms</span> active GPU ceiling.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Living Uniqueness &amp; Lean Tooling (Design 72 &amp; 73)</p>
+              <h2>Spore-style procedural diversity &amp; zero-dep build architecture</h2>
+              <p class="lead">
+                Every ring synthesizes anatomically distinct life from its own physics while keeping the runtime bundle under <span class="mono">115 kB</span> gzip and eliminating third-party build bloat.
+              </p>
+            </div>
+          </div>
+          <div class="grid-3">
+            <article class="panel">
+              <h3>Deterministic MorphologyGenome (Design 72)</h3>
+              <p>
+                Each ring&rsquo;s phylogeny, gravity (<span class="mono">g</span>), air density, and star spectrum derive a deterministic <span class="mono">MorphologyGenome</span> — taller digitigrade striders in low-g, broad high-aspect sails in thin air, and spectrum-contrasting bioluminescence under red dwarfs.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Virtual Flag Manifest Cold-Boot Diet</h3>
+              <p>
+                Compile-time virtual flag modules strip dormant opt-in features out of the initial preload graph, dropping bare <span class="mono">/</span> cold-boot gzip from <span class="mono">159.6 kB</span> to <strong>110.7 kB</strong> (&minus;52.7 kB gz manifest win) with <span class="mono">+0 B</span> client JS from this static docs site.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Lean Zero-Dep Build &amp; Worktrees (Design 73)</h3>
+              <p>
+                Wave 41 replaces external build bloat with shared bounded caches, deduplicated <span class="mono">workerd</span> stores, zero-dep YAML parsing, a native topological DAG runner, and direct Vite dev proxying — targeting <strong>0 third-party runtime dependencies</strong> repo-wide.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Client-First Edge Layering (Design 65)</p>
+              <h2>Tier 0 offline core, Tier 1 edge durability, Tier 2 DO hibernation</h2>
+              <p class="lead">
+                Multiplayer and persistence stay strictly additive outside the critical boot path so solo rings require zero server compute and unvisited shared worlds hibernate at $0 idle cost.
+              </p>
+            </div>
+          </div>
+          <div class="diagram-frame"><svg class="arch-diagram" viewBox="0 0 920 220" role="img" aria-label="Tier 0 Offline Client, Tier 1 Edge Persistence, and Tier 2 Durable Object Hibernation architecture">
+  <title>Tier 0, Tier 1, and Tier 2 Client-First Edge Architecture</title>
+  <rect x="1" y="1" width="918" height="218" rx="14" fill="#0b1120" stroke="rgba(203,213,225,0.16)" />
+  <g font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <rect x="24" y="28" width="276" height="164" rx="10" fill="#111a2e" stroke="rgba(110,231,183,0.52)" stroke-width="1.3" />
+    <text x="42" y="54" fill="#6ee7b7" font-size="11" font-weight="600" letter-spacing="1.1">TIER 0 · 100% OFFLINE CLIENT</text>
+    <text x="42" y="78" fill="#eef2f8" font-size="15" font-weight="600">Solo Rings (/ &amp; /r/*)</text>
+    <text x="42" y="102" fill="#9fb0c8" font-size="12">Zero server round-trips after boot.</text>
+    <text x="42" y="122" fill="#9fb0c8" font-size="12">WebGPU + Worldgen + Sim + Audio,</text>
+    <text x="42" y="142" fill="#9fb0c8" font-size="12">OPFS tile cache &amp; .arcward saves.</text>
+    <text x="42" y="172" fill="#6ee7b7" font-size="11">Idle server cost: $0</text>
+
+    <rect x="322" y="28" width="276" height="164" rx="10" fill="#111a2e" stroke="rgba(125,211,252,0.48)" stroke-width="1.3" />
+    <text x="340" y="54" fill="#7dd3fc" font-size="11" font-weight="600" letter-spacing="1.1">TIER 1 · THIN EDGE PERSISTENCE</text>
+    <text x="340" y="78" fill="#eef2f8" font-size="15" font-weight="600">Cloudflare Workers + D1 + R2</text>
+    <text x="340" y="102" fill="#9fb0c8" font-size="12">Stateless async queues for shared</text>
+    <text x="340" y="122" fill="#9fb0c8" font-size="12">ops, Ring of the Day surveys,</text>
+    <text x="340" y="142" fill="#9fb0c8" font-size="12">echo-stone audio &amp; postcards.</text>
+    <text x="340" y="172" fill="#7dd3fc" font-size="11">Zero boot-path blocking</text>
+
+    <rect x="620" y="28" width="276" height="164" rx="10" fill="#111a2e" stroke="rgba(232,184,109,0.52)" stroke-width="1.3" />
+    <text x="638" y="54" fill="#e8b86d" font-size="11" font-weight="600" letter-spacing="1.1">TIER 2 · REAL-TIME TRANSPORT</text>
+    <text x="638" y="78" fill="#eef2f8" font-size="15" font-weight="600">DO Hibernation &amp; UDP Overlay</text>
+    <text x="638" y="102" fill="#9fb0c8" font-size="12">Level-5 2,048 m RegionShardDOs</text>
+    <text x="638" y="122" fill="#9fb0c8" font-size="12">hibernate when empty; 44 B binary</text>
+    <text x="638" y="142" fill="#9fb0c8" font-size="12">PosePackets + optional WebRTC.</text>
+    <text x="638" y="172" fill="#e8b86d" font-size="11">Spawned strictly on /w/* routes</text>
+
+    <line x1="300" y1="110" x2="320" y2="110" stroke="#7dd3fc" stroke-width="1.6" />
+    <line x1="598" y1="110" x2="618" y2="110" stroke="#e8b86d" stroke-width="1.6" />
+  </g>
+</svg></div>
+          <div class="grid-4 mt-md">
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/01-physics-and-scale.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 01</span></div>
+                <p>Ring physics, the numbers, and what you would actually see</p>
+              </div>
+              <span class="card-cta">Open 01-physics-and-scale.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/04-rendering.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 04</span></div>
+                <p>How to draw something this large in WebGPU</p>
+              </div>
+              <span class="card-cta">Open 04-rendering.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/05-architecture.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 05</span></div>
+                <p>Code structure that leaves room for survival, multiplayer and travel</p>
+              </div>
+              <span class="card-cta">Open 05-architecture.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/14-threads-and-workers.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 14</span></div>
+                <p>Which thread does what, how threads talk, and what shared memory requires</p>
+              </div>
+              <span class="card-cta">Open 14-threads-and-workers.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/34-rendering-pipeline.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 34</span></div>
+                <p>The M1.5 frame: passes, targets, techniques per pillar, quality tiers and GPU budgets</p>
+              </div>
+              <span class="card-cta">Open 34-rendering-pipeline.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/65-client-first-layering-and-transport.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 65</span></div>
+                <p>Client-first / server-offload layering (Tier 0 offline client, Tier 1 edge persistence, Tier 2 pluggable real-time transport over @arcward/transport)</p>
+              </div>
+              <span class="card-cta">Open 65-client-first-layering-and-transport.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/66-html-in-canvas-glass-hud.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 66</span></div>
+                <p>Shader-composited HTML-in-Canvas frosted-glass HUD (#5378): progressive enhancement over real DOM with adaptive WCAG AA scrims and &lt;= 0.15 ms active GPU budget</p>
+              </div>
+              <span class="card-cta">Open 66-html-in-canvas-glass-hud.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/68-r2-media-and-sourcemaps.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 68</span></div>
+                <p>R2 public media offload (assets.arcward.app, COEP/CORP headers) and private 30-day sourcemaps loader (#5451, #5421)</p>
+              </div>
+              <span class="card-cta">Open 68-r2-media-and-sourcemaps.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/70-llm-wasm-decision-framework.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 70</span></div>
+                <p>Objective LLM WebAssembly vs. JS/TS decision framework: full-lifecycle fetch/parse/compile/residency model, N_amortize break-even, 176-module empirical case study, and Wave 38 full-game benchmark plan</p>
+              </div>
+              <span class="card-cta">Open 70-llm-wasm-decision-framework.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/71-offline-nano-banana-pbr-asset-forge.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 71</span></div>
+                <p>Offline Nano Banana 3 PBR Asset Forge (Wave 39, accepted): colour-free height/relief-to-BC5 KTX2 terrain surfaces (13 -&gt; 19), tintable Meshopt fauna UV skins, and Rule 5 provenance</p>
+              </div>
+              <span class="card-cta">Open 71-offline-nano-banana-pbr-asset-forge.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/72-spore-procedural-uniqueness-and-world-experiences.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 72</span></div>
+                <p>Wave 40 (accepted): Spore-style modular creature synthesis (MorphologyGenome + spline-kit assembler), procedural alien flora &amp; ring-seeded province mutations, core-integrated ring-native micro-ecologies &amp; Serenity Director (Life Density), and Signature World Experiences with diegetic horizon pull</p>
+              </div>
+              <span class="card-cta">Open 72-spore-procedural-uniqueness-and-world-experiences.md &rarr;</span>
+            </a>
+            <a class="link-card" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/73-lean-zero-dep-build-and-worktree-architecture.md" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="card-meta"><span class="mono">DESIGN 73</span></div>
+                <p>Wave 41 (Tier 1 + Tier 2 accepted, Tier 3 RFC): worktree disk/cache relief (shared bounded &lt;= 512 MB Vitest/Vite cache, pnpm clean:caches, ephemeral collector test state, enableGlobalVirtualStore, workerd/miniflare dedupe) and 3P tooling removal (yaml -&gt; 0 runtime deps, native DAG runner replacing turbo, direct dev proxy replacing @cloudflare/vite-plugin); Tier 3 node:test + raw CDP RFC</p>
+              </div>
+              <span class="card-cta">Open 73-lean-zero-dep-build-and-worktree-architecture.md &rarr;</span>
+            </a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          <div class="footer-title">
+            <svg class="brand-mark" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true" focusable="false">
+  <circle cx="14" cy="14" r="10.5" fill="none" stroke="rgba(125,211,252,0.38)" stroke-width="1.25" />
+  <path d="M5.5 18.5 A11 11 0 0 1 20.8 6.4" fill="none" stroke="#e8b86d" stroke-width="2" stroke-linecap="round" />
+  <circle cx="20.8" cy="6.4" r="2" fill="#e8b86d" />
+</svg>
+            <span>Arcward</span>
+          </div>
+          <p class="footer-copy">
+            Procedural orbital rings and closed spinning habitats rendered in raw WebGPU.
+            Client-first, deterministic, and open source.
+          </p>
+        </div>
+        <div class="footer-cols">
+          <div class="footer-col">
+            <h2>Explore</h2>
+            <ul>
+              <li><a href="https://arcward.app/" target="_blank" rel="noopener noreferrer">Launch on arcward.app</a></li>
+              <li><a href="https://arcward.app/day/today" target="_blank" rel="noopener noreferrer">Ring of the Day</a></li>
+              <li><a href="https://arcward.app/bench/phone/" target="_blank" rel="noopener noreferrer">Device Benchmark</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <h2>Engineering</h2>
+            <ul>
+              <li><a href="../architecture/">Technical Architecture</a></li>
+              <li><a href="../research/">Benchmarks &amp; LLM-WASM</a></li>
+              <li><a href="../decisions/">Design Decisions</a></li>
+              <li><a href="../changelog/">Player Changelog</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <h2>Repository</h2>
+            <ul>
+              <li><a href="https://github.com/PaulKinlan/ring-world" target="_blank" rel="noopener noreferrer">PaulKinlan/ring-world</a></li>
+              <li><a href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/README.md" target="_blank" rel="noopener noreferrer">Living Design Docs</a></li>
+              <li><a href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/64-perf-dashboard-and-hill-climbing.md" target="_blank" rel="noopener noreferrer">Design 64 Perf Engine</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="footer-bar">
+        <span>Static GitHub Pages build from canonical repository docs &middot; 0 B client JavaScript</span>
+        <a href="https://github.com/PaulKinlan/ring-world/blob/main/docs/site-assets/README.md" target="_blank" rel="noopener noreferrer">Editorial Visual Provenance</a>
+      </div>
+    </footer>
+  </body>
+</html>

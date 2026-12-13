@@ -8,7 +8,9 @@
 // Attaching timestamps to real passes (rather than standalone empty compute-pass markers)
 // prevents Apple Metal 3's command-buffer optimizer from eliding them (#209), requires no
 // changes to RenderPass / FrameContext, and sums multi-pass segments (e.g. LUT compute +
-// render pass) into one histogram sample per segment.
+// render pass) into one histogram sample per segment. Segments that begin no timed GPU pass
+// in a frame are omitted from their per-pass histogram rather than recording a 0 ms sample
+// (#5608), while `gpu.frame` still records the full frame sum.
 //
 // One frame in TIME_EVERY is timed. Readback uses a small ring of mappable buffers. If
 // every buffer is still waiting to be mapped, that frame is not timed (counted as
@@ -48,6 +50,7 @@ interface Readback {
   writeCount: number;
   segmentCount: number;
   segmentIds: Uint8Array;
+  segmentWrites: Uint16Array;
   totals: Float64Array;
   hists: (Hist | undefined)[];
   onMapped: () => void;
@@ -87,6 +90,7 @@ export class GpuTimer {
       const slot = this.#writeCount;
       const pass = encoder.beginRenderPass({ ...descriptor, timestampWrites: this.#writes[slot] });
       rb.segmentIds[slot] = seg;
+      rb.segmentWrites[seg] = (rb.segmentWrites[seg] ?? 0) + 1;
       this.#writeCount = slot + 1;
       return pass;
     }
@@ -109,6 +113,7 @@ export class GpuTimer {
       const desc = descriptor ? { ...descriptor, timestampWrites: tw } : { timestampWrites: tw };
       const pass = encoder.beginComputePass(desc);
       rb.segmentIds[slot] = seg;
+      rb.segmentWrites[seg] = (rb.segmentWrites[seg] ?? 0) + 1;
       this.#writeCount = slot + 1;
       return pass;
     }
@@ -172,6 +177,7 @@ export class GpuTimer {
           writeCount: 0,
           segmentCount: 0,
           segmentIds: new Uint8Array(MAX_PASS_WRITES),
+          segmentWrites: new Uint16Array(MAX_SEGMENTS),
           totals: new Float64Array(MAX_SEGMENTS),
           hists: [],
           onMapped: () => this.#read(rb),
@@ -224,6 +230,7 @@ export class GpuTimer {
     for (let i = 0; i < this.#ring.length; i++) {
       const rb = this.#ring[i] as Readback;
       if (rb.state === 0) {
+        rb.segmentWrites.fill(0);
         this.#current = rb;
         this.#encoder = encoder;
         return this.#proxy;
@@ -329,6 +336,7 @@ export class GpuTimer {
         }
       }
       for (let s = 0; s < rb.segmentCount; s++) {
+        if ((rb.segmentWrites[s] ?? 0) === 0) continue;
         const segMs = rb.totals[s] ?? 0;
         rb.hists[s]?.add(segMs);
         frameTotalMs += segMs;

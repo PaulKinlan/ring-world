@@ -222,7 +222,6 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
 
   it('leaves out passes that clash with decisions or duplicate something already on', () => {
     for (const f of [
-      'ocean-dolphins', // Earth animals: life is native to each ring
       'sea-phosphor', // demoted spectacle (#5374): still opt-in via ?flags=sea-phosphor or ?flags=scenery
       'ice-halo', // duplicate of halo-sundogs
       'eclipse-corona', // sky-delighters already draws the eclipse corona

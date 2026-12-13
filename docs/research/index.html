@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#070b14" />
+    <title>Benchmarks &amp; LLM-WASM Framework — Arcward</title>
+    <meta name="description" content="Design 64 ABBAABBA auto-research hill-climbing scoreboard with verified wins and honest reverts, plus Arcward’s LLM When-to-WASM lifecycle decision framework." />
+    <link rel="canonical" href="https://paulkinlan.github.io/ring-world/research/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Arcward" />
+    <meta property="og:title" content="Benchmarks &amp; LLM-WASM Framework — Arcward" />
+    <meta property="og:description" content="Design 64 ABBAABBA auto-research hill-climbing scoreboard with verified wins and honest reverts, plus Arcward’s LLM When-to-WASM lifecycle decision framework." />
+    <meta property="og:url" content="https://paulkinlan.github.io/ring-world/research/" />
+    <meta property="og:image" content="https://paulkinlan.github.io/ring-world/site-assets/research-lattice.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Benchmarks &amp; LLM-WASM Framework — Arcward" />
+    <meta name="twitter:description" content="Design 64 ABBAABBA auto-research hill-climbing scoreboard with verified wins and honest reverts, plus Arcward’s LLM When-to-WASM lifecycle decision framework." />
+    <meta name="twitter:image" content="https://paulkinlan.github.io/ring-world/site-assets/research-lattice.jpg" />
+    <link rel="stylesheet" href="../site.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="../">
+          <svg class="brand-mark" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true" focusable="false">
+  <circle cx="14" cy="14" r="10.5" fill="none" stroke="rgba(125,211,252,0.38)" stroke-width="1.25" />
+  <path d="M5.5 18.5 A11 11 0 0 1 20.8 6.4" fill="none" stroke="#e8b86d" stroke-width="2" stroke-linecap="round" />
+  <circle cx="20.8" cy="6.4" r="2" fill="#e8b86d" />
+</svg>
+          <span class="brand-name">Arcward</span>
+        </a>
+        <nav class="site-nav" aria-label="Primary">
+          <a class="nav-link" href="../#goals">Goals</a>
+          <a class="nav-link" href="../architecture/">Architecture</a>
+          <a class="nav-link" href="../research/" aria-current="page">Benchmarks</a>
+          <a class="nav-link" href="../decisions/">Decisions</a>
+          <a class="nav-link" href="../changelog/">Changelog</a>
+          <a class="nav-link nav-ext" href="https://github.com/PaulKinlan/ring-world" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+
+      <section class="chapter-hero">
+        <div class="container">
+          <div class="chapter-head">
+            <p class="eyebrow">02 / Performance Engineering &amp; Research</p>
+            <h1>Auto-research hill-climbing &amp; when to WASM (or not)</h1>
+            <p class="chapter-lead">Every optimization in Arcward clears 0-ULP or pixel parity, interleaved ABBAABBA statistics against DVFS drift, and full lifecycle memory accounting — and we publish honest reverts alongside our wins.</p>
+            <div class="hero-actions"><a class="btn btn-primary" href="https://arcward.app/bench/phone/" target="_blank" rel="noopener noreferrer">Run benchmark on your device &rarr;</a>
+              <a class="btn btn-secondary" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/69-public-changelog-and-benchmarks.md" target="_blank" rel="noopener noreferrer">Read Public Benchmarks Spec &rarr;</a></div>
+          </div>
+      <figure class="chapter-plate">
+        <img
+          src="../site-assets/research-lattice.jpg"
+          alt="Procedural golden terrain elevation wireframe transitioning into translucent cyan volumetric froxels and multi-resolution clipmap tiles on deep obsidian"
+          width="1344"
+          height="756"
+          fetchpriority="high"
+          decoding="async"
+        />
+      </figure>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="grid-4">
+            <article class="kpi-card">
+              <span class="kpi-label">60 fps Frame Budget</span>
+              <span class="kpi-value">16.6 ms</span>
+              <span class="kpi-note">8 ms GPU laptop / mobile &middot; 12 ms desktop / Retina</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Bare / Cold-Boot Gzip</span>
+              <span class="kpi-value">110.7 kB</span>
+              <span class="kpi-note">Down from 159.6 kB (&le; 115 kB ratchet; +0 B from docs)</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">WASM Kernel Fleet</span>
+              <span class="kpi-value">176 mods</span>
+              <span class="kpi-note">516.2 kB raw / 277.7 kB gz &middot; every binary &le; 4,096 B</span>
+            </article>
+            <article class="kpi-card">
+              <span class="kpi-label">Linear Memory Footprint</span>
+              <span class="kpi-value">39.75 MiB</span>
+              <span class="kpi-note">636 initial 64 KiB pages (114.3+ MiB worst-case across pool)</span>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Design 64 Auto-Research Engine</p>
+              <h2>Verified hill-climbing scoreboard: real wins &amp; honest reverts</h2>
+              <p class="lead">
+                Contiguous AAAA&hellip;BBBB benchmarks lie under Apple Silicon thermal ramp and DVFS scaling. Our hill-climber runs interleaved <span class="mono">ABBAABBA</span> paired blocks with non-overlapping IQR gates (<span class="mono">cand Q3 &lt; base Q1</span>) and records failed ideas so agents never retry dead ends.
+              </p>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/64-perf-dashboard-and-hill-climbing.md" target="_blank" rel="noopener noreferrer">Design 64 Spec &rarr;</a>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Target Subsystem</th>
+                  <th>Track</th>
+                  <th>Hypothesis &amp; Mechanism</th>
+                  <th>Measured (ABBAABBA)</th>
+                  <th>Delta</th>
+                  <th>Verdict</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>gpu.terrain Toroidal Clipmap (2429×1518)</strong></td>
+                  <td><span class="mono">GPU Metal 3</span></td>
+                  <td>4-level amortized compute clipmap (&lt;= 8 64×64 blocks/frame, 0.059 ms) + 2-texel fsClipmap; 17/17 parity</td>
+                  <td class="num">3.35 → 1.59 ms into-the-ground; 3.51 → 2.46 ms coastal</td>
+                  <td class="num"><strong>-52.5% / -30.1% (-44.2% DVFS)</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>Bare / Cold-Boot Preload Graph</strong></td>
+                  <td><span class="mono">CPU Pure TS</span></td>
+                  <td>Compile-time virtual flag manifest (#5560) + Rolldown chunk consolidation (#5587)</td>
+                  <td class="num">159.6 kB → 110.7 kB gz (strictly under 115 kB ratchet)</td>
+                  <td class="num"><strong>-52.7 kB manifest / -30.6% net</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>gpu.terrain (Retina 2429×1518)</strong></td>
+                  <td><span class="mono">GPU Metal 3</span></td>
+                  <td>H3+H4+H5 shader &amp; pipeline specialization; 17/17 visual parity</td>
+                  <td class="num">3.947 → 3.042 ms (frame 7.15 → 5.88 ms)</td>
+                  <td class="num"><strong>-22.95% raw / -9.45% DVFS</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>gpu.water (Retina 2429×1518)</strong></td>
+                  <td><span class="mono">GPU Metal 3</span></td>
+                  <td>Single-pipeline stride LOD + distance SSR/refract gates + season specialization</td>
+                  <td class="num">0.530 → 0.442 ms coastal; 0.428 → 0.343 ms canyon</td>
+                  <td class="num"><strong>-16.5% to -19.9%</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>gpu.ambient GTAO (2560×1440)</strong></td>
+                  <td><span class="mono">GPU Metal 3</span></td>
+                  <td>Branchless slices==1 bypass + lock-free L1 temporal bilateral filter</td>
+                  <td class="num">0.207 → 0.185 ms lockstep; 0.895 → 0.875 ms orbit</td>
+                  <td class="num"><strong>-10.7% lockstep</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>sim/ecology (60 Hz tick)</strong></td>
+                  <td><span class="mono">CPU Pure TS</span></td>
+                  <td>ALGO_TS_FIRST: exact-pose, cell-gradient &amp; ring-invariant local-cache.ts (0-ULP)</td>
+                  <td class="num">3.742 → 0.089 µs stationary; 3.626 → 0.298 µs moving</td>
+                  <td class="num"><strong>-97.6% / -91.8%</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>worldgen/water/carve (64 m seams)</strong></td>
+                  <td><span class="mono">CPU Pure TS</span></td>
+                  <td>ALGO_TS_FIRST: direct-mapped 4×4 sliding-window point-cache.ts (0-ULP)</td>
+                  <td class="num">4.855 → 0.352 ms (2000× seam carvePoint)</td>
+                  <td class="num"><strong>-92.8% (13.8×)</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>worldgen/features (walk-probe)</strong></td>
+                  <td><span class="mono">CPU WAT/WASM</span></td>
+                  <td>Lazy gatherRegion + zero-import walk-base5-kernel.wasm (3,823 B, 0-ULP)</td>
+                  <td class="num">8.782 → 2.697 ms small cold; 13.13 → 6.44 ms warm</td>
+                  <td class="num"><strong>-69.3% / -50.9%</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>render/shadows (32 Metal 3 runs)</strong></td>
+                  <td><span class="mono">GPU Metal 3</span></td>
+                  <td>3 uniform &amp; div-free shadow projection hypotheses across ABBAABBA blocks</td>
+                  <td class="num">Failed &gt;= 2% + non-overlapping IQR gate</td>
+                  <td class="num"><strong>Pareto frontier</strong></td>
+                  <td><span class="tag tag-revert">REVERT</span></td>
+                </tr>
+                <tr>
+                  <td><strong>render/ambient (H1/H3/H4)</strong></td>
+                  <td><span class="mono">GPU Metal 3</span></td>
+                  <td>SIMT early-exit branches, subgroupAll collectives, and f16 tap dot products</td>
+                  <td class="num">Regressed +1.1% to +8.3% on Metal 3 waves</td>
+                  <td class="num"><strong>+1.1% to +8.3%</strong></td>
+                  <td><span class="tag tag-revert">REVERT</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section id="llm-wasm" class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Design 70 &middot; The LLM &ldquo;When to WASM or Not&rdquo; Framework</p>
+              <h2>Measuring full lifecycle cost instead of micro-benchmark folklore</h2>
+              <p class="lead">
+                Coding agents systematically over-prescribe WebAssembly due to steady-state tunnel vision, worker memory-quantum fan-out, base64 bundler duplication, and skipping <span class="mono">ALGO_TS_FIRST</span>. Design 70 replaces intuition with a machine-readable contract (<span class="mono">WAT_KEEP</span>, <span class="mono">WAT_CONSOLIDATE_SHARED_MODULE</span>, <span class="mono">ALGO_TS_FIRST</span>, <span class="mono">JS_WINS_REVERT</span>).
+              </p>
+            </div>
+            <a class="btn btn-secondary" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/70-llm-wasm-decision-framework.md" target="_blank" rel="noopener noreferrer">Read Design 70 Spec &rarr;</a>
+          </div>
+
+          <div class="formula-box" role="region" aria-label="WASM lifecycle amortization formulas">
+            <div><strong>Cold Overhead Delta:</strong> T_cold_delta = [T_fetch(wasm_gz) + T_decode + T_compile + T_init] &minus; [T_fetch(ts_gz) + T_js_parse_eval]</div>
+            <div><strong>Break-Even Calls:</strong>    N_amortize = ceil(T_cold_delta / (T_ts_call &minus; T_wasm_call))  &nbsp;(or &infin; when T_ts_call &le; T_wasm_call)</div>
+            <div><strong>Memory Residency:</strong>    ResidentLinearKiB = initialPages &times; 64 KiB &times; residentThreads &nbsp;(flagging unbounded memories without max)</div>
+          </div>
+
+          <div class="diagram-frame"><svg class="arch-diagram" viewBox="0 0 920 268" role="img" aria-label="Amortized WASM vs Pure TypeScript lifecycle cost and break-even call count diagram">
+  <title>LLM When-to-WASM Lifecycle Cost and Break-Even Diagram</title>
+  <rect x="1" y="1" width="918" height="266" rx="14" fill="#0b1120" stroke="rgba(203,213,225,0.16)" />
+  <g font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <text x="28" y="34" fill="#e8b86d" font-size="11" font-weight="600" letter-spacing="1.1">TOTAL SESSION COST = T_COLD (FETCH + COMPILE + INIT) + N × T_CALL</text>
+
+    <!-- Axes -->
+    <line x1="68" y1="216" x2="540" y2="216" stroke="rgba(203,213,225,0.34)" stroke-width="1.2" />
+    <line x1="68" y1="56" x2="68" y2="216" stroke="rgba(203,213,225,0.34)" stroke-width="1.2" />
+    <text x="536" y="238" text-anchor="end" fill="#9fb0c8" font-size="11">Session Calls (N)</text>
+    <text x="26" y="138" fill="#9fb0c8" font-size="11" transform="rotate(-90 26 138)" text-anchor="middle">Cumulative ms</text>
+
+    <!-- Pure TS line (low cold start, steeper slope on dense SoA math) -->
+    <line x1="68" y1="202" x2="520" y2="74" stroke="#7dd3fc" stroke-width="2" />
+    <text x="412" y="92" fill="#7dd3fc" font-size="11.5" font-weight="600">Pure JS/TS (Dense SoA Math)</text>
+
+    <!-- WASM line (higher cold intercept, shallow slope on dense SoA math) -->
+    <line x1="68" y1="162" x2="520" y2="140" stroke="#e8b86d" stroke-width="2" />
+    <text x="364" y="132" fill="#e8b86d" font-size="11.5" font-weight="600">WAT/WASM (&lt;= 4 KiB, 18×–55×)</text>
+
+    <!-- Break-even intersection -->
+    <line x1="244" y1="153" x2="244" y2="216" stroke="rgba(110,231,183,0.7)" stroke-width="1.2" stroke-dasharray="4 3" />
+    <circle cx="244" cy="153" r="5" fill="#0b1120" stroke="#6ee7b7" stroke-width="2" />
+    <text x="244" y="236" text-anchor="middle" fill="#6ee7b7" font-size="11.5" font-weight="600">N_amortize</text>
+
+    <!-- Cold delta annotation -->
+    <line x1="82" y1="162" x2="82" y2="202" stroke="#e8b86d" stroke-width="1.3" />
+    <text x="92" y="186" fill="#e8b86d" font-size="11">T_cold_delta</text>
+
+    <!-- Decision Panel on right -->
+    <rect x="576" y="48" width="316" height="186" rx="10" fill="#111a2e" stroke="rgba(203,213,225,0.16)" />
+    <text x="594" y="74" fill="#eef2f8" font-size="13" font-weight="600">Three-Bucket Verdict</text>
+
+    <text x="594" y="102" fill="#e8b86d" font-size="11.5" font-weight="600">1. WAT_RECOMMENDED</text>
+    <text x="594" y="118" fill="#9fb0c8" font-size="11">Dense SoA loops, 0 allocs, N_session &gt;&gt; N_amortize</text>
+
+    <text x="594" y="148" fill="#6ee7b7" font-size="11.5" font-weight="600">2. ALGO_TS_FIRST</text>
+    <text x="594" y="164" fill="#9fb0c8" font-size="11">Cache thrash, Map/Set keys, or JS tails dominate</text>
+
+    <text x="594" y="194" fill="#7dd3fc" font-size="11.5" font-weight="600">3. PURE_TS (N_amortize = ∞)</text>
+    <text x="594" y="210" fill="#9fb0c8" font-size="11">DOM, WebGPU/SAB host APIs, strings, scalar PRNG</text>
+  </g>
+</svg></div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Subsystem</th>
+                  <th>Classification</th>
+                  <th>Steady-State Evidence</th>
+                  <th>Break-Even</th>
+                  <th>Memory Residency</th>
+                  <th>Engineering Rationale</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>worldgen/generators (71 .wasm)</strong></td>
+                  <td><span class="tag tag-wasm">WAT_RECOMMENDED</span></td>
+                  <td class="num">17.51 → 0.34 ms (51.6×); O’Neill 203.5 → 3.72 ms (54.7×)</td>
+                  <td class="num">1 call</td>
+                  <td class="num">364 pages × 4 workers (91 MiB max)</td>
+                  <td>Dense SoA 65×65 height/hash loops with 0 heap allocations amortize on first tile.</td>
+                </tr>
+                <tr>
+                  <td><strong>noise/wasm SIMD (3 .wasm)</strong></td>
+                  <td><span class="tag tag-wasm">WAT_RECOMMENDED</span></td>
+                  <td class="num">fbm2Tile 65×65: 3.19 → 0.071 ms (45.2× v128)</td>
+                  <td class="num">1 tile</td>
+                  <td class="num">11 pages × 6 threads (4.13 MiB)</td>
+                  <td>Contiguous Float32/Float64 tiles exploit v128 SIMD with tiny 4.6 kB gz footprint.</td>
+                </tr>
+                <tr>
+                  <td><strong>audio/worklets (41 .wasm)</strong></td>
+                  <td><span class="tag tag-wasm">WAT_RECOMMENDED</span></td>
+                  <td class="num">footsteps 128f: 146 → 13.4 µs (11.0×)</td>
+                  <td class="num">1 audio block (2.67 ms)</td>
+                  <td class="num">43 pages (2.69 MiB)</td>
+                  <td>Zero-GC linear voice tables guarantee glitch-free real-time AudioWorklet rendering.</td>
+                </tr>
+                <tr>
+                  <td><strong>sim/ecology &amp; water/carve</strong></td>
+                  <td><span class="tag tag-keep">ALGO_TS_FIRST</span></td>
+                  <td class="num">-97.6% ecology &amp; -92.8% seam cache in pure TS</td>
+                  <td class="num">Algorithm beat WASM</td>
+                  <td class="num">0 new WASM pages</td>
+                  <td>Cache thrash, host callbacks, and Map/Set tails must be fixed before writing WAT.</td>
+                </tr>
+                <tr>
+                  <td><strong>packages/rng &amp; address</strong></td>
+                  <td><span class="tag tag-ts">PURE_TS</span></td>
+                  <td class="num">Sub-ns TurboFan scalar PRNG &amp; &lt; 10 µs URL parse</td>
+                  <td class="num">∞ (JS/TS wins)</td>
+                  <td class="num">0 WASM pages</td>
+                  <td>Scalar JS→WASM boundary crossings and UTF-8 string marshaling erase compute gain.</td>
+                </tr>
+                <tr>
+                  <td><strong>transport, ui, obs &amp; collector</strong></td>
+                  <td><span class="tag tag-ts">PURE_TS</span></td>
+                  <td class="num">&lt; 0.05 ms SAB swap; 0.11 ms ui.update p50</td>
+                  <td class="num">∞ (host API bound)</td>
+                  <td class="num">0 WASM pages</td>
+                  <td>DOM, WebGPU, Atomics/SAB, and Cloudflare workerd I/O live on host APIs.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="grid-3 mt-md">
+            <article class="panel">
+              <h3>Fixed-Width v128 SIMD vs. Relaxed SIMD (Design 70 &sect;2.6)</h3>
+              <p>
+                Every numeric hotspot runs a 3-way <span class="mono">ABBAABBA</span> comparison: <strong>Stage-0 Pure TS</strong> vs. <strong>Scalar WASM</strong> vs. <strong>Fixed-Width <span class="mono">v128</span> SIMD</strong>. Relaxed SIMD is explicitly banned so IEEE-754 rounding stays <strong>0-ULP identical</strong> across V8, SpiderMonkey, and JSC.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>The Hidden Cost of the 4 KiB Sync Cap</h3>
+              <p>
+                Keeping every <span class="mono">.wasm</span> binary <span class="mono">&le; 4,096 B</span> unlocks synchronous <span class="mono">new WebAssembly.Module(bytes)</span> inside AudioWorklets — yet splitting a 516 kB numeric fleet into 176 modules exposed <strong>94 unbounded linear memories</strong>, now tracked and bounded with explicit page ceilings.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Wave 38 Empirical Suites &amp; Phone Benchmarks</h3>
+              <p>
+                Wave 38 expanded automated JS/TS vs. WASM suites across <span class="mono">sim</span>, <span class="mono">audio</span>, <span class="mono">render</span>, <span class="mono">math/light/ringspec</span>, and <span class="mono">collector</span> alongside Apple Metal 3 GPU checks. Compare your own hardware via the privacy-first (<span class="mono">k &ge; 5</span>) <a href="https://arcward.app/bench/phone/" target="_blank" rel="noopener noreferrer">device benchmark harness</a>.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          <div class="footer-title">
+            <svg class="brand-mark" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true" focusable="false">
+  <circle cx="14" cy="14" r="10.5" fill="none" stroke="rgba(125,211,252,0.38)" stroke-width="1.25" />
+  <path d="M5.5 18.5 A11 11 0 0 1 20.8 6.4" fill="none" stroke="#e8b86d" stroke-width="2" stroke-linecap="round" />
+  <circle cx="20.8" cy="6.4" r="2" fill="#e8b86d" />
+</svg>
+            <span>Arcward</span>
+          </div>
+          <p class="footer-copy">
+            Procedural orbital rings and closed spinning habitats rendered in raw WebGPU.
+            Client-first, deterministic, and open source.
+          </p>
+        </div>
+        <div class="footer-cols">
+          <div class="footer-col">
+            <h2>Explore</h2>
+            <ul>
+              <li><a href="https://arcward.app/" target="_blank" rel="noopener noreferrer">Launch on arcward.app</a></li>
+              <li><a href="https://arcward.app/day/today" target="_blank" rel="noopener noreferrer">Ring of the Day</a></li>
+              <li><a href="https://arcward.app/bench/phone/" target="_blank" rel="noopener noreferrer">Device Benchmark</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <h2>Engineering</h2>
+            <ul>
+              <li><a href="../architecture/">Technical Architecture</a></li>
+              <li><a href="../research/">Benchmarks &amp; LLM-WASM</a></li>
+              <li><a href="../decisions/">Design Decisions</a></li>
+              <li><a href="../changelog/">Player Changelog</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <h2>Repository</h2>
+            <ul>
+              <li><a href="https://github.com/PaulKinlan/ring-world" target="_blank" rel="noopener noreferrer">PaulKinlan/ring-world</a></li>
+              <li><a href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/README.md" target="_blank" rel="noopener noreferrer">Living Design Docs</a></li>
+              <li><a href="https://github.com/PaulKinlan/ring-world/blob/main/docs/design/64-perf-dashboard-and-hill-climbing.md" target="_blank" rel="noopener noreferrer">Design 64 Perf Engine</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="footer-bar">
+        <span>Static GitHub Pages build from canonical repository docs &middot; 0 B client JavaScript</span>
+        <a href="https://github.com/PaulKinlan/ring-world/blob/main/docs/site-assets/README.md" target="_blank" rel="noopener noreferrer">Editorial Visual Provenance</a>
+      </div>
+    </footer>
+  </body>
+</html>

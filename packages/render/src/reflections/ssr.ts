@@ -20,6 +20,27 @@ import { OCTAHEDRAL_WGSL } from '../wgsl/octahedral.ts';
 import hizWgsl from './hiz.wgsl?raw';
 import { PROBE_MIPS } from './probe.ts';
 import ssrBodyWgsl from './ssr.wgsl?raw';
+import {
+  buildSsrClassifyWgsl,
+  SSR_CLASSIFY_SUBGROUP_WGSL,
+  SSR_CLASSIFY_WGSL,
+} from './ssr-classify-wgsl.ts';
+import {
+  buildSsrResolveWgsl,
+  OPAQUE_COMPOSITE_WGSL,
+  SSR_RESOLVE_F16_WGSL,
+  SSR_RESOLVE_WGSL,
+} from './ssr-resolve-wgsl.ts';
+
+export {
+  buildSsrClassifyWgsl,
+  buildSsrResolveWgsl,
+  OPAQUE_COMPOSITE_WGSL,
+  SSR_CLASSIFY_SUBGROUP_WGSL,
+  SSR_CLASSIFY_WGSL,
+  SSR_RESOLVE_F16_WGSL,
+  SSR_RESOLVE_WGSL,
+};
 
 const REFLECTION_FORMAT = RENDER_TARGETS.reflection.format;
 
@@ -61,12 +82,14 @@ const SSR_STORAGE_DECL = 'var rawOut: texture_storage_2d<rgba16float, write>;';
 
 /**
  * Returns the SSR compute WGSL module, optionally enabling half-precision (`shader-f16`) on
- * HDR probe/color blending while keeping ray marching, depth, and fade math in `f32`, and
- * optionally switching `rawOut` to `rg11b10ufloat` (`-50%` VRAM & bandwidth on RGB-only wet opaque).
+ * HDR probe/color blending while keeping ray marching, depth, and fade math in `f32`,
+ * optionally switching `rawOut` to `rg11b10ufloat` (`-50%` VRAM & bandwidth on RGB-only wet opaque),
+ * and optionally enabling `subgroups` to coalesce `csWetOpaqueSsr` `wetFlag` atomic checks.
  */
 export function buildSsrWgsl(
   useShaderF16: boolean,
   storageFormat: HdrRgbStorageFormat = 'rgba16float',
+  useSubgroups = false,
 ): string {
   const applyFormat = (src: string): string => {
     if (storageFormat !== 'rg11b10ufloat') return src;
@@ -79,7 +102,36 @@ export function buildSsrWgsl(
       'var rawOut: texture_storage_2d<rg11b10ufloat, write>;',
     ).replaceAll('65504.0', MAX_RG11B10_FLOAT.toFixed(1));
   };
-  if (!useShaderF16) return applyFormat(SSR_WGSL);
+  const applySubgroups = (src: string): string => {
+    if (!useSubgroups) return src;
+    let sg = `enable subgroups;\n${src}`;
+    if (sg.startsWith('enable subgroups;\nenable f16;\n')) {
+      sg = `enable f16;\nenable subgroups;\n${sg.slice('enable subgroups;\nenable f16;\n'.length)}`;
+    }
+    sg = replaceExactOnce(
+      sg,
+      `fn csWetOpaqueSsr(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+)`,
+      `fn csWetOpaqueSsr(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(subgroup_invocation_id) sgId: u32,
+)`,
+    );
+    sg = replaceExactOnce(
+      sg,
+      `  if (threadWet && atomicLoad(&wetFlag) == 0u) {
+    atomicStore(&wetFlag, 1u);
+  }`,
+      `  if (subgroupAny(threadWet) && sgId == 0u && atomicLoad(&wetFlag) == 0u) {
+    atomicStore(&wetFlag, 1u);
+  }`,
+    );
+    return sg;
+  };
+  if (!useShaderF16) return applySubgroups(applyFormat(SSR_WGSL));
   let code = `enable f16;\n${SSR_WGSL}`;
   code = replaceExactOnce(
     code,
@@ -117,12 +169,12 @@ export function buildSsrWgsl(
   );
   code = replaceExactOnce(
     code,
-    `  if (originDist < 0.0) {
+    `  if (originDist < 0.0 || baseWeight <= 0.002) {
     let probeCol = sampleProbe(reflDir, roughness);
     textureStore(rawOut, outPx, vec4<f32>(probeCol, 0.0));
     return;
   }`,
-    `  if (originDist < 0.0) {
+    `  if (originDist < 0.0 || baseWeight <= 0.002) {
     let probeCol = sampleProbe(reflDir, roughness);
     textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(probeCol), 0.0));
     return;
@@ -188,733 +240,8 @@ export function buildSsrWgsl(
           textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(col), 1.0));
           if (col.x + col.y + col.z > 1e-5h) {`,
   );
-  return applyFormat(code);
+  return applySubgroups(applyFormat(code));
 }
-
-const SSR_CLASSIFY_HEADER_WGSL = /* wgsl */ `
-struct SsrClassifyParams {
-  reflSize: vec4<f32>,
-  sceneSize: vec4<f32>,
-  water: vec4<f32>,
-  trace: vec4<f32>,
-  flags: vec4<f32>,
-  hiz: vec4<f32>,
-  tile: vec4<f32>,
-  wetSize: vec4<f32>,
-};
-
-@group(0) @binding(0) var<uniform> sp: SsrClassifyParams;
-@group(0) @binding(1) var waterSurface: texture_2d<f32>;
-@group(0) @binding(2) var normalRoughness: texture_2d<f32>;
-@group(0) @binding(3) var<storage, read_write> indirect: array<atomic<u32>>;
-@group(0) @binding(4) var<storage, read_write> tileState: array<u32>;
-@group(0) @binding(5) var<storage, read_write> waterTiles: array<u32>;
-@group(0) @binding(6) var<storage, read_write> clearWaterTiles: array<u32>;
-@group(0) @binding(7) var<storage, read_write> wetTiles: array<u32>;
-@group(0) @binding(8) var<storage, read_write> clearWetTiles: array<u32>;
-@group(0) @binding(9) var nearestSampler: sampler;
-`;
-
-const SSR_CLASSIFY_COMMIT_WGSL = /* wgsl */ `
-    let tileIdx = ty * tilesX + tx;
-    let prev = tileState[tileIdx];
-    let prevW = prev & 3u;
-    let curW = (flags & 1u) != 0u;
-    let allW = curW && ((flags & 4u) == 0u);
-    let packed = (ty << 16u) | tx;
-    let packedWater = packed | select(0u, 0x80000000u, allW);
-    let quarter = sp.tile.z > 0.5;
-    let wStep = select(4u, 1u, quarter);
-    if (!wetOnly) {
-      if (curW) {
-        let rOld = atomicAdd(&indirect[4], wStep);
-        waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
-      } else if (prevW != 0u) {
-        let cOld = atomicAdd(&indirect[12], wStep);
-        clearWaterTiles[select(cOld >> 2u, cOld, quarter)] = packed;
-      }
-    }
-
-    let prevWet = (prev >> 2u) & 1u;
-    let curWet = (flags & 2u) != 0u;
-    let wetStep = select(1u, 4u, scaleWetHalf);
-    if (curWet) {
-      let wOld = atomicAdd(&indirect[16], wetStep);
-      wetTiles[select(wOld, wOld >> 2u, scaleWetHalf)] = packed;
-      let _dOld = atomicAdd(&indirect[25], 1u);
-    } else if (prevWet != 0u) {
-      let cwOld = atomicAdd(&indirect[20], wetStep);
-      clearWetTiles[select(cwOld, cwOld >> 2u, scaleWetHalf)] = packed;
-    }
-
-    if ((curW || curWet) && sp.hiz.w > 0.5) {
-      let hizWgX = (u32(sp.hiz.x) + 7u) >> 3u;
-      atomicStore(&indirect[0], hizWgX);
-    }
-
-    let nextW = ((prevW & 1u) << 1u) | select(0u, 1u, curW);
-    let nextWet = select(0u, 4u, curWet);
-    tileState[tileIdx] = nextW | nextWet;
-`;
-
-/**
- * Builds the 16x16 active/transition tile classifier WGSL (`csClassifyTiles`).
- * When `useSubgroups` is true (requires `subgroups` with `subgroupMinSize >= 32`, Refs #4798),
- * packs two independent 32-lane 16x16 tiles into each `(64, 1, 1)` workgroup (halving dispatch
- * count along X), pipelines both vertical `textureGather` quads (ILP=2), and reduces `localBits`
- * via `subgroupOr` / `subgroupShuffleXor` with zero `var<workgroup>`, zero `workgroupBarrier()`,
- * and zero workgroup atomics.
- */
-export function buildSsrClassifyWgsl(useSubgroups = false): string {
-  if (!useSubgroups) {
-    return /* wgsl */ `${SSR_CLASSIFY_HEADER_WGSL}
-var<workgroup> wgFlags: atomic<u32>;
-
-@compute @workgroup_size(8, 8, 1)
-fn csClassifyTiles(
-  @builtin(workgroup_id) wid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(local_invocation_index) lidx: u32,
-) {
-  if (lidx == 0u) {
-    atomicStore(&wgFlags, 0u);
-  }
-  workgroupBarrier();
-
-  let tx = wid.x;
-  let ty = wid.y;
-  let tilesX = u32(sp.tile.x);
-  let tilesY = u32(sp.tile.y);
-  let outW = u32(sp.reflSize.x);
-  let outH = u32(sp.reflSize.y);
-  let sceneW = u32(sp.sceneSize.x);
-  let sceneH = u32(sp.sceneSize.y);
-  let maxScenePx = vec2<i32>(i32(sceneW) - 1, i32(sceneH) - 1);
-  let wetW = u32(sp.wetSize.x);
-  let wetH = u32(sp.wetSize.y);
-  let scaleWetHalf = wetW > tilesX * 8u;
-
-  var foundW = false;
-  var foundWet = false;
-  var hasDry = false;
-  let wantWet = sp.tile.w > 0.5;
-  let wetOnly = sp.tile.w > 1.5;
-
-  if (tx < tilesX && ty < tilesY) {
-    if (!wetOnly) {
-      let bx = tx * 16u + lid.x * 2u;
-      let by = ty * 16u + lid.y * 2u;
-      if (outW == sceneW && outH == sceneH && bx + 1u < outW && by + 1u < outH) {
-        let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * sp.sceneSize.zw;
-        let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
-        let hit4 = wsA > vec4<f32>(0.001);
-        foundW = any(hit4);
-        hasDry = !all(hit4);
-      } else {
-        if (bx + 1u >= outW || by + 1u >= outH) {
-          hasDry = true;
-        }
-        for (var dy = 0u; dy < 2u; dy++) {
-          let py = by + dy;
-          if (py >= outH) {
-            continue;
-          }
-          for (var dx = 0u; dx < 2u; dx++) {
-            let px = bx + dx;
-            if (px >= outW) {
-              continue;
-            }
-            let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * sp.reflSize.zw;
-            let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-            if (textureLoad(waterSurface, scenePx, 0).a > 0.001) {
-              foundW = true;
-            } else {
-              hasDry = true;
-            }
-          }
-        }
-      }
-    }
-
-    if (wantWet) {
-      if (!scaleWetHalf) {
-        let wetPx = vec2<u32>(tx * 8u + lid.x, ty * 8u + lid.y);
-        if (wetPx.x < wetW && wetPx.y < wetH) {
-          let uv = (vec2<f32>(wetPx) + vec2<f32>(0.5)) * sp.wetSize.zw;
-          let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-          let nr = textureLoad(normalRoughness, scenePx, 0);
-          if (nr.a > 0.01 && nr.b <= sp.trace.z) {
-            foundWet = true;
-          }
-        }
-      } else {
-        let wbx = tx * 16u + lid.x * 2u;
-        let wby = ty * 16u + lid.y * 2u;
-        for (var dy = 0u; dy < 2u; dy++) {
-          let wy = wby + dy;
-          if (wy >= wetH) {
-            continue;
-          }
-          for (var dx = 0u; dx < 2u; dx++) {
-            let wx = wbx + dx;
-            if (wx >= wetW) {
-              continue;
-            }
-            let uv = (vec2<f32>(f32(wx), f32(wy)) + vec2<f32>(0.5)) * sp.wetSize.zw;
-            let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-            let nr = textureLoad(normalRoughness, scenePx, 0);
-            if (nr.a > 0.01 && nr.b <= sp.trace.z) {
-              foundWet = true;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  let localBits = u32(foundW) | (u32(foundWet) << 1u) | (u32(hasDry) << 2u);
-  if (localBits != 0u) {
-    atomicOr(&wgFlags, localBits);
-  }
-  workgroupBarrier();
-
-  if (lidx == 0u && tx < tilesX && ty < tilesY) {
-    let flags = atomicLoad(&wgFlags);${SSR_CLASSIFY_COMMIT_WGSL}
-  }
-}
-`;
-  }
-
-  return /* wgsl */ `enable subgroups;
-${SSR_CLASSIFY_HEADER_WGSL}
-// Two-tile-per-workgroup SIMD32+ classifier (64 threads = 2 independent 32-lane 16x16 tiles):
-// halves threadgroup dispatch count (7,220 vs 14,440 WGs at Retina 2429x1518), pipelines both
-// vertical textureGather quads per lane (ILP=2), and reduces via subgroupOr (SIMD32) or
-// 5-step subgroupShuffleXor (Wave64+) with zero shared memory and zero barrier stalls.
-@compute @workgroup_size(64, 1, 1)
-fn csClassifyTiles(
-  @builtin(workgroup_id) wid: vec3<u32>,
-  @builtin(local_invocation_index) lidx: u32,
-  @builtin(subgroup_invocation_id) sgId: u32,
-  @builtin(subgroup_size) sgSize: u32,
-) {
-  let sg = select(min(subgroupBroadcastFirst(lidx) >> 5u, 1u), sgId >> 5u, sgSize >= 64u);
-  let lane = sgId & 31u;
-  let lx = lane & 7u;
-  let ly = lane >> 3u;
-  let tx = wid.x * 2u + sg;
-  let ty = wid.y;
-  let tilesX = u32(sp.tile.x);
-  let tilesY = u32(sp.tile.y);
-  let outW = u32(sp.reflSize.x);
-  let outH = u32(sp.reflSize.y);
-  let sceneW = u32(sp.sceneSize.x);
-  let sceneH = u32(sp.sceneSize.y);
-  let maxScenePx = vec2<i32>(i32(sceneW) - 1, i32(sceneH) - 1);
-  let wetW = u32(sp.wetSize.x);
-  let wetH = u32(sp.wetSize.y);
-  let scaleWetHalf = wetW > tilesX * 8u;
-
-  var foundW = false;
-  var foundWet = false;
-  var hasDry = false;
-  let wantWet = sp.tile.w > 0.5;
-  let wetOnly = sp.tile.w > 1.5;
-
-  if (tx < tilesX && ty < tilesY) {
-    let bx = tx * 16u + lx * 2u;
-    let row0 = ly * 2u;
-    let row1 = row0 + 1u;
-    if (!wetOnly) {
-      let by0 = ty * 16u + row0 * 2u;
-      let by1 = ty * 16u + row1 * 2u;
-      if (outW == sceneW && outH == sceneH && bx + 1u < outW && by1 + 1u < outH) {
-        let gUv0 = vec2<f32>(f32(bx + 1u), f32(by0 + 1u)) * sp.sceneSize.zw;
-        let gUv1 = vec2<f32>(f32(bx + 1u), f32(by1 + 1u)) * sp.sceneSize.zw;
-        let wsA0 = textureGather(3, waterSurface, nearestSampler, gUv0);
-        let wsA1 = textureGather(3, waterSurface, nearestSampler, gUv1);
-        let hit0 = wsA0 > vec4<f32>(0.001);
-        let hit1 = wsA1 > vec4<f32>(0.001);
-        foundW = any(hit0) || any(hit1);
-        hasDry = !all(hit0) || !all(hit1);
-      } else {
-        for (var subY = 0u; subY < 2u; subY++) {
-          let by = ty * 16u + (row0 + subY) * 2u;
-          if (bx + 1u >= outW || by + 1u >= outH) {
-            hasDry = true;
-          }
-          for (var dy = 0u; dy < 2u; dy++) {
-            let py = by + dy;
-            if (py >= outH) {
-              continue;
-            }
-            for (var dx = 0u; dx < 2u; dx++) {
-              let px = bx + dx;
-              if (px >= outW) {
-                continue;
-              }
-              let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * sp.reflSize.zw;
-              let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-              if (textureLoad(waterSurface, scenePx, 0).a > 0.001) {
-                foundW = true;
-              } else {
-                hasDry = true;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    if (wantWet) {
-      if (!scaleWetHalf) {
-        let wx = tx * 8u + lx;
-        let wy0 = ty * 8u + row0;
-        let wy1 = ty * 8u + row1;
-        if (wx < wetW && wy0 < wetH) {
-          let uv0 = (vec2<f32>(f32(wx), f32(wy0)) + vec2<f32>(0.5)) * sp.wetSize.zw;
-          let scenePx0 = clamp(vec2<i32>(uv0 * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-          let nr0 = textureLoad(normalRoughness, scenePx0, 0);
-          if (nr0.a > 0.01 && nr0.b <= sp.trace.z) {
-            foundWet = true;
-          }
-        }
-        if (wx < wetW && wy1 < wetH) {
-          let uv1 = (vec2<f32>(f32(wx), f32(wy1)) + vec2<f32>(0.5)) * sp.wetSize.zw;
-          let scenePx1 = clamp(vec2<i32>(uv1 * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-          let nr1 = textureLoad(normalRoughness, scenePx1, 0);
-          if (nr1.a > 0.01 && nr1.b <= sp.trace.z) {
-            foundWet = true;
-          }
-        }
-      } else {
-        for (var subY = 0u; subY < 2u; subY++) {
-          let wby = ty * 16u + (row0 + subY) * 2u;
-          for (var dy = 0u; dy < 2u; dy++) {
-            let wy = wby + dy;
-            if (wy >= wetH) {
-              continue;
-            }
-            for (var dx = 0u; dx < 2u; dx++) {
-              let wx = bx + dx;
-              if (wx >= wetW) {
-                continue;
-              }
-              let uv = (vec2<f32>(f32(wx), f32(wy)) + vec2<f32>(0.5)) * sp.wetSize.zw;
-              let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
-              let nr = textureLoad(normalRoughness, scenePx, 0);
-              if (nr.a > 0.01 && nr.b <= sp.trace.z) {
-                foundWet = true;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  let localBits = u32(foundW) | (u32(foundWet) << 1u) | (u32(hasDry) << 2u);
-  var flags: u32 = 0u;
-  if (sgSize == 32u) {
-    flags = subgroupOr(localBits);
-  } else {
-    var b = localBits;
-    b = b | subgroupShuffleXor(b, 1u);
-    b = b | subgroupShuffleXor(b, 2u);
-    b = b | subgroupShuffleXor(b, 4u);
-    b = b | subgroupShuffleXor(b, 8u);
-    b = b | subgroupShuffleXor(b, 16u);
-    flags = b;
-  }
-
-  if (lane == 0u && tx < tilesX && ty < tilesY) {${SSR_CLASSIFY_COMMIT_WGSL}
-  }
-}
-`;
-}
-
-/** Tile classifier building compact 16x16 active & transition-clear lists for indirect dispatch. */
-export const SSR_CLASSIFY_WGSL = buildSsrClassifyWgsl(false);
-/** Zero-barrier SIMD32+ subgroup tile classifier (`enable subgroups;`, Refs #4798). */
-export const SSR_CLASSIFY_SUBGROUP_WGSL = buildSsrClassifyWgsl(true);
-
-/** 5-tap cross neighborhood-clamped temporal reflection resolver (runs over active 16x16 tiles). */
-const SSR_RESOLVE_BODY_WGSL = /* wgsl */ `
-alias sr_hf = f32;
-alias sr_hvec3 = vec3<f32>;
-alias sr_hvec4 = vec4<f32>;
-
-struct ResolveParams {
-  width: u32,
-  height: u32,
-  alpha: f32,
-  quarterTrace: f32,
-  sceneW: u32,
-  sceneH: u32,
-  invSceneW: f32,
-  invSceneH: f32,
-};
-
-@group(0) @binding(0) var<uniform> rp: ResolveParams;
-@group(0) @binding(1) var curTex: texture_2d<f32>;
-@group(0) @binding(2) var prevTex: texture_2d<f32>;
-@group(0) @binding(3) var motionTex: texture_2d<f32>;
-@group(0) @binding(4) var linSampler: sampler;
-@group(0) @binding(5) var dstTex: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(6) var waterSurface: texture_2d<f32>;
-@group(0) @binding(7) var nearestSampler: sampler;
-
-@group(1) @binding(0) var<storage, read> waterTiles: array<u32>;
-@group(1) @binding(1) var<storage, read> clearWaterTiles: array<u32>;
-
-@compute @workgroup_size(8, 8, 1)
-fn csClearResolveTiles(
-  @builtin(workgroup_id) wid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-) {
-  let quarter = rp.quarterTrace > 0.5;
-  let packed = clearWaterTiles[select(wid.x >> 2u, wid.x, quarter)];
-  let tx = packed & 0xffffu;
-  let ty = (packed >> 16u) & 0x7fffu;
-  if (quarter) {
-    let bx = tx * 16u + lid.x * 2u;
-    let by = ty * 16u + lid.y * 2u;
-    for (var dy = 0u; dy < 2u; dy++) {
-      let py = by + dy;
-      if (py >= rp.height) {
-        continue;
-      }
-      for (var dx = 0u; dx < 2u; dx++) {
-        let px = bx + dx;
-        if (px < rp.width) {
-          textureStore(dstTex, vec2<i32>(i32(px), i32(py)), vec4<f32>(0.0));
-        }
-      }
-    }
-    return;
-  }
-  let sub = wid.x & 3u;
-  let px = vec2<u32>(
-    tx * 16u + (sub & 1u) * 8u + lid.x,
-    ty * 16u + (sub >> 1u) * 8u + lid.y,
-  );
-  if (px.x < rp.width && px.y < rp.height) {
-    textureStore(dstTex, vec2<i32>(px), vec4<f32>(0.0));
-  }
-}
-
-@compute @workgroup_size(8, 8, 1)
-fn csResolve(
-  @builtin(workgroup_id) wid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-) {
-  let packed = waterTiles[wid.x >> 2u];
-  let tx = packed & 0xffffu;
-  let ty = (packed >> 16u) & 0x7fffu;
-  let allWater = (packed & 0x80000000u) != 0u;
-  let sub = wid.x & 3u;
-  let pxU = vec2<u32>(
-    tx * 16u + (sub & 1u) * 8u + lid.x,
-    ty * 16u + (sub >> 1u) * 8u + lid.y,
-  );
-  if (pxU.x >= rp.width || pxU.y >= rp.height) {
-    return;
-  }
-  let px = vec2<i32>(pxU);
-  let uv = (vec2<f32>(pxU) + vec2<f32>(0.5)) / vec2<f32>(f32(rp.width), f32(rp.height));
-  if (!allWater) {
-    let maxScenePx = vec2<i32>(i32(rp.sceneW) - 1, i32(rp.sceneH) - 1);
-    let scenePx = clamp(vec2<i32>(uv * vec2<f32>(f32(rp.sceneW), f32(rp.sceneH))), vec2<i32>(0), maxScenePx);
-    if (textureLoad(waterSurface, scenePx, 0).a <= 0.001) {
-      textureStore(dstTex, px, vec4<f32>(0.0));
-      return;
-    }
-  }
-
-  let curMax = vec2<i32>(i32(rp.width) - 1, i32(rp.height) - 1);
-  let cur = sr_hvec4(textureLoad(curTex, px, 0));
-  if (cur.r + cur.g + cur.b + cur.a <= sr_hf(0.0) || rp.alpha <= 0.001) {
-    textureStore(dstTex, px, vec4<f32>(cur));
-    return;
-  }
-  let motion = textureSampleLevel(motionTex, linSampler, uv, 0.0).xy;
-  let prevUv = uv - motion;
-  if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
-    textureStore(dstTex, px, vec4<f32>(cur));
-    return;
-  }
-  let rawL = sr_hvec4(textureLoad(curTex, vec2<i32>(max(px.x - 1, 0), px.y), 0));
-  let rawR = sr_hvec4(textureLoad(curTex, vec2<i32>(min(px.x + 1, curMax.x), px.y), 0));
-  let rawU = sr_hvec4(textureLoad(curTex, vec2<i32>(px.x, max(px.y - 1, 0)), 0));
-  let rawD = sr_hvec4(textureLoad(curTex, vec2<i32>(px.x, min(px.y + 1, curMax.y)), 0));
-  let nL = select(cur.rgb, rawL.rgb, rawL.r + rawL.g + rawL.b + rawL.a > sr_hf(0.0));
-  let nR = select(cur.rgb, rawR.rgb, rawR.r + rawR.g + rawR.b + rawR.a > sr_hf(0.0));
-  let nU = select(cur.rgb, rawU.rgb, rawU.r + rawU.g + rawU.b + rawU.a > sr_hf(0.0));
-  let nD = select(cur.rgb, rawD.rgb, rawD.r + rawD.g + rawD.b + rawD.a > sr_hf(0.0));
-  let boxMin = min(cur.rgb, min(min(nL, nR), min(nU, nD)));
-  let boxMax = max(cur.rgb, max(max(nL, nR), max(nU, nD)));
-  let prev = sr_hvec4(textureSampleLevel(prevTex, linSampler, prevUv, 0.0));
-  let clampedRgb = clamp(prev.rgb, boxMin, boxMax);
-  let blend = sr_hf(clamp(rp.alpha, 0.0, 0.95));
-  let outRgb = mix(cur.rgb, clampedRgb, blend);
-  let outConf = mix(cur.a, prev.a, blend);
-  textureStore(dstTex, px, vec4<f32>(sr_hvec4(outRgb, outConf)));
-}
-
-// Quarter-trace resolve: one thread per 2x2 output block. The 5-tap cross is read straight from
-// curTex (no workgroup staging + barrier: Metal 3 measured -10%..-14% at 1440p, bit-exact), blocks
-// with no traced neighbour store their four zeros early, and fully interior temporal blocks resolve
-// all four texels in one unrolled step (per-texel uv / prevUv / water test identical to the loop).
-@compute @workgroup_size(8, 8, 1)
-fn csResolveQuarter(
-  @builtin(workgroup_id) wid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-) {
-  let packed = waterTiles[wid.x];
-  let tx = packed & 0xffffu;
-  let ty = (packed >> 16u) & 0x7fffu;
-  let allWater = (packed & 0x80000000u) != 0u;
-  let bx = tx * 16u + lid.x * 2u;
-  let by = ty * 16u + lid.y * 2u;
-  if (bx >= rp.width || by >= rp.height) {
-    return;
-  }
-
-  let curMax = vec2<i32>(
-    i32((rp.width + 1u) >> 1u) - 1,
-    i32((rp.height + 1u) >> 1u) - 1,
-  );
-  let cq = vec2<i32>(i32(tx * 8u + lid.x), i32(ty * 8u + lid.y));
-  let cqClamped = min(cq, curMax);
-  var cur = sr_hvec4(textureLoad(curTex, cqClamped, 0));
-  var curHas = cur.r + cur.g + cur.b + cur.a > sr_hf(0.0);
-  let rawL = sr_hvec4(textureLoad(curTex, vec2<i32>(max(cqClamped.x - 1, 0), cqClamped.y), 0));
-  let rawR = sr_hvec4(textureLoad(curTex, vec2<i32>(min(cqClamped.x + 1, curMax.x), cqClamped.y), 0));
-  let rawU = sr_hvec4(textureLoad(curTex, vec2<i32>(cqClamped.x, max(cqClamped.y - 1, 0)), 0));
-  let rawD = sr_hvec4(textureLoad(curTex, vec2<i32>(cqClamped.x, min(cqClamped.y + 1, curMax.y)), 0));
-  let hasL = rawL.r + rawL.g + rawL.b + rawL.a > sr_hf(0.0);
-  let hasR = rawR.r + rawR.g + rawR.b + rawR.a > sr_hf(0.0);
-  let hasU = rawU.r + rawU.g + rawU.b + rawU.a > sr_hf(0.0);
-  let hasD = rawD.r + rawD.g + rawD.b + rawD.a > sr_hf(0.0);
-  if (!curHas) {
-    var sum = vec4<f32>(0.0);
-    var cnt = 0.0;
-    if (hasL) { sum += vec4<f32>(rawL); cnt += 1.0; }
-    if (hasR) { sum += vec4<f32>(rawR); cnt += 1.0; }
-    if (hasU) { sum += vec4<f32>(rawU); cnt += 1.0; }
-    if (hasD) { sum += vec4<f32>(rawD); cnt += 1.0; }
-    if (cnt > 0.0) {
-      cur = sr_hvec4(sum / cnt);
-      curHas = true;
-    }
-  }
-  let interior = (bx + 1u < rp.width) && (by + 1u < rp.height);
-  if (!curHas && interior) {
-    let ibx = i32(bx);
-    let iby = i32(by);
-    textureStore(dstTex, vec2<i32>(ibx, iby), vec4<f32>(0.0));
-    textureStore(dstTex, vec2<i32>(ibx + 1, iby), vec4<f32>(0.0));
-    textureStore(dstTex, vec2<i32>(ibx, iby + 1), vec4<f32>(0.0));
-    textureStore(dstTex, vec2<i32>(ibx + 1, iby + 1), vec4<f32>(0.0));
-    return;
-  }
-
-  let doTemp = curHas && rp.alpha > 0.001;
-  var boxMin = cur.rgb;
-  var boxMax = cur.rgb;
-  var motion = vec2<f32>(0.0);
-  let reflSz = vec2<f32>(f32(rp.width), f32(rp.height));
-  let invRefl = vec2<f32>(1.0) / reflSz;
-  if (doTemp) {
-    let nL = select(cur.rgb, rawL.rgb, hasL);
-    let nR = select(cur.rgb, rawR.rgb, hasR);
-    let nU = select(cur.rgb, rawU.rgb, hasU);
-    let nD = select(cur.rgb, rawD.rgb, hasD);
-    boxMin = min(cur.rgb, min(min(nL, nR), min(nU, nD)));
-    boxMax = max(cur.rgb, max(max(nL, nR), max(nU, nD)));
-    let qUv = clamp((vec2<f32>(f32(bx), f32(by)) + vec2<f32>(1.0)) * invRefl, vec2<f32>(0.0), vec2<f32>(1.0));
-    motion = textureSampleLevel(motionTex, linSampler, qUv, 0.0).xy;
-  }
-  let blend = sr_hf(clamp(rp.alpha, 0.0, 0.95));
-  let sceneSz = vec2<f32>(f32(rp.sceneW), f32(rp.sceneH));
-  let maxScenePx = vec2<i32>(i32(rp.sceneW) - 1, i32(rp.sceneH) - 1);
-  let sameSize = rp.width == rp.sceneW && rp.height == rp.sceneH;
-
-  if (interior && doTemp) {
-    let ibx = i32(bx);
-    let iby = i32(by);
-    let p00 = vec2<i32>(ibx, iby);
-    let p10 = vec2<i32>(ibx + 1, iby);
-    let p01 = vec2<i32>(ibx, iby + 1);
-    let p11 = vec2<i32>(ibx + 1, iby + 1);
-    let uv00 = (vec2<f32>(f32(bx), f32(by)) + vec2<f32>(0.5)) * invRefl;
-    let uv10 = (vec2<f32>(f32(bx + 1u), f32(by)) + vec2<f32>(0.5)) * invRefl;
-    let uv01 = (vec2<f32>(f32(bx), f32(by + 1u)) + vec2<f32>(0.5)) * invRefl;
-    let uv11 = (vec2<f32>(f32(bx + 1u), f32(by + 1u)) + vec2<f32>(0.5)) * invRefl;
-    let puv00 = uv00 - motion;
-    let puv10 = uv10 - motion;
-    let puv01 = uv01 - motion;
-    let puv11 = uv11 - motion;
-
-    if (allWater) {
-      if (all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))) {
-        let prev00 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv00, 0.0));
-        let prev10 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv10, 0.0));
-        let prev01 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv01, 0.0));
-        let prev11 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv11, 0.0));
-        let o00 = sr_hvec4(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
-        let o10 = sr_hvec4(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
-        let o01 = sr_hvec4(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
-        let o11 = sr_hvec4(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
-        textureStore(dstTex, p00, vec4<f32>(o00));
-        textureStore(dstTex, p10, vec4<f32>(o10));
-        textureStore(dstTex, p01, vec4<f32>(o01));
-        textureStore(dstTex, p11, vec4<f32>(o11));
-        return;
-      }
-    } else {
-      var w00 = true;
-      var w10 = true;
-      var w01 = true;
-      var w11 = true;
-      if (sameSize) {
-        let gUv = vec2<f32>(f32(bx + 1u), f32(by + 1u)) * invRefl;
-        let wsA = textureGather(3, waterSurface, nearestSampler, gUv);
-        w00 = wsA.w > 0.001;
-        w10 = wsA.z > 0.001;
-        w01 = wsA.x > 0.001;
-        w11 = wsA.y > 0.001;
-      } else {
-        w00 = textureLoad(waterSurface, clamp(vec2<i32>(uv00 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
-        w10 = textureLoad(waterSurface, clamp(vec2<i32>(uv10 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
-        w01 = textureLoad(waterSurface, clamp(vec2<i32>(uv01 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
-        w11 = textureLoad(waterSurface, clamp(vec2<i32>(uv11 * sceneSz), vec2<i32>(0), maxScenePx), 0).a > 0.001;
-      }
-      if (!(w00 || w10 || w01 || w11)) {
-        textureStore(dstTex, p00, vec4<f32>(0.0));
-        textureStore(dstTex, p10, vec4<f32>(0.0));
-        textureStore(dstTex, p01, vec4<f32>(0.0));
-        textureStore(dstTex, p11, vec4<f32>(0.0));
-        return;
-      }
-      if (all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))) {
-        let prev00 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv00, 0.0));
-        let prev10 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv10, 0.0));
-        let prev01 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv01, 0.0));
-        let prev11 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv11, 0.0));
-        let o00 = sr_hvec4(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
-        let o10 = sr_hvec4(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
-        let o01 = sr_hvec4(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
-        let o11 = sr_hvec4(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
-        textureStore(dstTex, p00, select(vec4<f32>(0.0), vec4<f32>(o00), w00));
-        textureStore(dstTex, p10, select(vec4<f32>(0.0), vec4<f32>(o10), w10));
-        textureStore(dstTex, p01, select(vec4<f32>(0.0), vec4<f32>(o01), w01));
-        textureStore(dstTex, p11, select(vec4<f32>(0.0), vec4<f32>(o11), w11));
-        return;
-      }
-    }
-  }
-
-  for (var dy = 0u; dy < 2u; dy++) {
-    let py = by + dy;
-    if (py >= rp.height) {
-      continue;
-    }
-    for (var dx = 0u; dx < 2u; dx++) {
-      let px = bx + dx;
-      if (px >= rp.width) {
-        continue;
-      }
-      let pxi = vec2<i32>(i32(px), i32(py));
-      let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * invRefl;
-      if (!allWater) {
-        let scenePx = clamp(vec2<i32>(uv * sceneSz), vec2<i32>(0), maxScenePx);
-        if (textureLoad(waterSurface, scenePx, 0).a <= 0.001) {
-          textureStore(dstTex, pxi, vec4<f32>(0.0));
-          continue;
-        }
-      }
-      if (!doTemp) {
-        textureStore(dstTex, pxi, vec4<f32>(cur));
-        continue;
-      }
-      let prevUv = uv - motion;
-      if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
-        textureStore(dstTex, pxi, vec4<f32>(cur));
-        continue;
-      }
-      let prev = sr_hvec4(textureSampleLevel(prevTex, linSampler, prevUv, 0.0));
-      let clampedRgb = clamp(prev.rgb, boxMin, boxMax);
-      let outRgb = mix(cur.rgb, clampedRgb, blend);
-      let outConf = mix(cur.a, prev.a, blend);
-      textureStore(dstTex, pxi, vec4<f32>(sr_hvec4(outRgb, outConf)));
-    }
-  }
-}
-`;
-
-/** Builds the SSR temporal resolve WGSL shader with optional `shader-f16` color/confidence math. */
-export function buildSsrResolveWgsl(useShaderF16: boolean): string {
-  if (!useShaderF16) return SSR_RESOLVE_BODY_WGSL;
-  return `enable f16;\n${SSR_RESOLVE_BODY_WGSL.replace('alias sr_hf = f32;', 'alias sr_hf = f16;')
-    .replace('alias sr_hvec3 = vec3<f32>;', 'alias sr_hvec3 = vec3<f16>;')
-    .replace('alias sr_hvec4 = vec4<f32>;', 'alias sr_hvec4 = vec4<f16>;')}`;
-}
-
-export const SSR_RESOLVE_WGSL = buildSsrResolveWgsl(false);
-export const SSR_RESOLVE_F16_WGSL = buildSsrResolveWgsl(true);
-
-export const OPAQUE_COMPOSITE_WGSL = /* wgsl */ `
-struct CompParams {
-  reflSize: vec4<f32>,
-};
-
-@group(0) @binding(0) var wetTex: texture_2d<f32>;
-@group(0) @binding(1) var wetSampler: sampler;
-@group(0) @binding(2) var<uniform> cp: CompParams;
-
-struct VOut {
-  @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vsFull(@builtin(vertex_index) vi: u32) -> VOut {
-  let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
-  var o: VOut;
-  o.pos = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-  o.uv = vec2<f32>(p.x, 1.0 - p.y);
-  return o;
-}
-
-@vertex
-fn vsWetTile(@builtin(vertex_index) vi: u32, @location(0) packed: u32) -> VOut {
-  let tx = packed & 0xffffu;
-  let ty = (packed >> 16u) & 0x7fffu;
-  let u0 = f32(tx * 16u) * cp.reflSize.z;
-  let v0 = f32(ty * 16u) * cp.reflSize.w;
-  let u1 = min(f32((tx + 1u) * 16u) * cp.reflSize.z, 1.0);
-  let v1 = min(f32((ty + 1u) * 16u) * cp.reflSize.w, 1.0);
-  var c = vec2<f32>(u0, v0);
-  if (vi == 1u || vi == 4u) {
-    c = vec2<f32>(u1, v0);
-  } else if (vi == 2u || vi == 3u) {
-    c = vec2<f32>(u0, v1);
-  } else if (vi == 5u) {
-    c = vec2<f32>(u1, v1);
-  }
-  var o: VOut;
-  o.pos = vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
-  o.uv = c;
-  return o;
-}
-
-@fragment
-fn fsAdd(in: VOut) -> @location(0) vec4<f32> {
-  let c = textureSampleLevel(wetTex, wetSampler, in.uv, 0.0).rgb;
-  return vec4<f32>(c, 0.0);
-}
-`;
 
 export interface HiZMipSize {
   readonly width: number;
@@ -1259,6 +586,7 @@ export class SsrEngine {
   #lastUploadedBytes = 0;
   #usingF16 = false;
   #usingSubgroupClassify = false;
+  #usingSubgroupSsr = false;
   readonly #wetFlagBuf: GPUBuffer;
   readonly #wetFlagStaging: GPUBuffer;
   readonly #indirectBuf: GPUBuffer;
@@ -1563,10 +891,10 @@ export class SsrEngine {
       });
       this.#ssrPipeLayout = ssrPipeLayout;
 
-      const buildSsrPipelines = (useF16: boolean) => {
+      const buildSsrPipelines = (useF16: boolean, useSubgroups: boolean) => {
         const mod = device.createShaderModule({
           label: 'reflections.ssr',
-          code: buildSsrWgsl(useF16),
+          code: buildSsrWgsl(useF16, 'rgba16float', useSubgroups),
         });
         const waterPipe = device.createComputePipeline({
           label: 'reflections.water',
@@ -1611,19 +939,42 @@ export class SsrEngine {
 
       const hasShaderF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const wantsSubgroupSsr = wantsSubgroupClassify;
       let usingF16 = hasShaderF16;
+      let usingSubgroupSsr = wantsSubgroupSsr;
       let built: ReturnType<typeof buildSsrPipelines>;
-      if (hasShaderF16) {
+      if (hasShaderF16 && wantsSubgroupSsr) {
         try {
-          built = buildSsrPipelines(true);
+          built = buildSsrPipelines(true, true);
+        } catch {
+          try {
+            usingSubgroupSsr = false;
+            built = buildSsrPipelines(true, false);
+          } catch {
+            usingF16 = false;
+            usingSubgroupSsr = false;
+            built = buildSsrPipelines(false, false);
+          }
+        }
+      } else if (hasShaderF16) {
+        try {
+          built = buildSsrPipelines(true, false);
         } catch {
           usingF16 = false;
-          built = buildSsrPipelines(false);
+          built = buildSsrPipelines(false, false);
+        }
+      } else if (wantsSubgroupSsr) {
+        try {
+          built = buildSsrPipelines(false, true);
+        } catch {
+          usingSubgroupSsr = false;
+          built = buildSsrPipelines(false, false);
         }
       } else {
-        built = buildSsrPipelines(false);
+        built = buildSsrPipelines(false, false);
       }
       this.#usingF16 = usingF16;
+      this.#usingSubgroupSsr = usingSubgroupSsr;
       this.#ssrMod = built.mod;
       this.#waterPipe = built.waterPipe;
       this.#waterQuarterPipe = built.waterQuarterPipe;
@@ -1669,7 +1020,7 @@ export class SsrEngine {
           });
           const wetMod = device.createShaderModule({
             label: 'reflections.wetOpaque',
-            code: buildSsrWgsl(usingF16, 'rg11b10ufloat'),
+            code: buildSsrWgsl(usingF16, 'rg11b10ufloat', usingSubgroupSsr),
           });
           builtWet = buildWetPipelines('rg11b10ufloat', wetLayout, wetPipeLayout, wetMod);
         } catch {
@@ -2098,6 +1449,11 @@ export class SsrEngine {
     return this.#usingSubgroupClassify;
   }
 
+  /** True when `csWetOpaqueSsr` uses SIMD32 subgroup-coalesced `wetFlag` atomics (`enable subgroups;`). */
+  get usingSubgroupSsr(): boolean {
+    return this.#usingSubgroupSsr;
+  }
+
   /** Total uniform bytes uploaded by the most recent `prepare()` call (`0` when bit-identical). */
   get lastUploadedBytes(): number {
     return this.#lastUploadedBytes;
@@ -2233,8 +1589,8 @@ export class SsrEngine {
     this.#resolveParamsF32[3] = quarterTrace ? 1 : 0;
     this.#resolveParamsU32[4] = sceneW;
     this.#resolveParamsU32[5] = sceneH;
-    this.#resolveParamsF32[6] = 1 / sceneW;
-    this.#resolveParamsF32[7] = 1 / sceneH;
+    this.#resolveParamsF32[6] = 1 / reflW;
+    this.#resolveParamsF32[7] = 1 / reflH;
     const resU32 = this.#resolveParamsU32;
     const prevResU32 = this.#lastUploadedResolveU32;
     let resChanged = !this.#hasUploadedResolveParams;
@@ -2784,6 +2140,7 @@ export class SsrEngine {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#usingF16 = false;
+    this.#usingSubgroupSsr = false;
     this.#hasUploadedSsrParams = false;
     this.#hasUploadedResolveParams = false;
     this.#lastUploadedBytes = 0;
