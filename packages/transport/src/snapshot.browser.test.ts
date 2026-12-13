@@ -8,7 +8,7 @@ import {
   VIEW_SNAPSHOT_BYTES,
   writeView,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSnapshotBuffer, isShared, SnapshotReader, SnapshotWriter } from './index.ts';
 import { STRESS_BYTES, STRESS_COUNT, STRESS_FIRST, type ToWriter } from './test-workers/types.ts';
 
@@ -60,26 +60,44 @@ describe(`snapshots (crossOriginIsolated: ${globalThis.crossOriginIsolated})`, (
     expect(r.sequence()).toBe(2);
   });
 
-  it('ignores copies in shared mode and copies of the wrong size', () => {
+  it('ignores copies in shared mode and copies of the wrong size and reports via onError (#5505)', () => {
     const sab = globalThis.crossOriginIsolated ? new SharedArrayBuffer(64) : null;
-    const r = new SnapshotReader(sab, { name: 'view', bytes: 64 });
-    const copy = new ArrayBuffer(64);
-    new Uint8Array(copy).fill(1);
-    r.receive({ v: 1, type: 'snapshot', name: 'view', buffer: copy });
-    expect(new Uint8Array(r.views.buffer)[10]).toBe(sab ? 0 : 1);
-    const before = r.received;
-    expect(r.receive({ v: 1, type: 'snapshot', name: 'view', buffer: new ArrayBuffer(32) })).toBe(
-      !!sab,
-    );
-    expect(r.received).toBe(before);
-    // Mismatched protocol versions are always rejected, even in shared mode (#2110).
-    expect(r.receive({ v: 99 as 1, type: 'snapshot', name: 'view', buffer: copy })).toBe(false);
-    expect(r.received).toBe(before);
-    // Non-buffer source throws RangeError; plain ArrayBuffer is accepted with shared === false (#2110).
-    expect(
-      () => new SnapshotReader({} as unknown as SharedArrayBuffer, { name: 'view', bytes: 64 }),
-    ).toThrow(RangeError);
-    expect(new SnapshotReader(copy, { name: 'view', bytes: 64 }).shared).toBe(false);
+    const errors: Error[] = [];
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const r = new SnapshotReader(sab, {
+        name: 'view',
+        bytes: 64,
+        onError(err) {
+          errors.push(err);
+        },
+      });
+      const copy = new ArrayBuffer(64);
+      new Uint8Array(copy).fill(1);
+      r.receive({ v: 1, type: 'snapshot', name: 'view', buffer: copy });
+      expect(new Uint8Array(r.views.buffer)[10]).toBe(sab ? 0 : 1);
+      const before = r.received;
+      expect(r.receive({ v: 1, type: 'snapshot', name: 'view', buffer: new ArrayBuffer(32) })).toBe(
+        !!sab,
+      );
+      expect(r.received).toBe(before);
+      // Mismatched protocol versions are always rejected, even in shared mode (#2110).
+      expect(r.receive({ v: 99 as 1, type: 'snapshot', name: 'view', buffer: copy })).toBe(false);
+      expect(r.received).toBe(before);
+      expect(errors.map((e) => e.message)).toEqual(
+        sab
+          ? ['snapshot copy without v: 1']
+          : ['snapshot copy of the wrong size', 'snapshot copy without v: 1'],
+      );
+      expect(errSpy).not.toHaveBeenCalled();
+      // Non-buffer source throws RangeError; plain ArrayBuffer is accepted with shared === false (#2110).
+      expect(
+        () => new SnapshotReader({} as unknown as SharedArrayBuffer, { name: 'view', bytes: 64 }),
+      ).toThrow(RangeError);
+      expect(new SnapshotReader(copy, { name: 'view', bytes: 64 }).shared).toBe(false);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 
   it('never shows a torn write under a writer running flat out in a worker', async () => {

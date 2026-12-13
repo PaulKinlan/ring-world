@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CancelledError, JobPool } from './index.ts';
 import type { ReleaseGate, SpinJob, SpinResult } from './test-workers/types.ts';
 
@@ -107,5 +107,32 @@ describe('JobPool', () => {
     await expect(b.result).rejects.toBeInstanceOf(CancelledError);
     await expect(c.result).rejects.toBeInstanceOf(CancelledError);
     expect(pool.stats()).toMatchObject({ inFlight: 0, queued: 0, cancelled: 3 });
+  });
+
+  it('invokes onError on malformed worker frames without calling console.error (#5505)', async () => {
+    const { port1, port2 } = new MessageChannel();
+    const errors: Error[] = [];
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const pool = new JobPool<SpinJob, SpinResult>([port1], {
+      maxInFlightPerWorker: 1,
+      onError(err) {
+        errors.push(err);
+      },
+    });
+    try {
+      port2.postMessage({ v: 99, type: 'jobDone', job: 1, result: null });
+      port2.postMessage({ v: 1, type: 'unknownType' });
+      await new Promise((r) => setTimeout(r, 25));
+      expect(errors.map((e) => e.message)).toEqual([
+        'job pool: message without v: 1',
+        'job pool: unknown message',
+      ]);
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+      pool.close();
+      port1.close();
+      port2.close();
+    }
   });
 });
