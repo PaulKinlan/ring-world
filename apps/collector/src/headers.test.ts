@@ -9,6 +9,7 @@ import {
   staticAssetHeaders,
   withHeaders,
 } from './headers.ts';
+import worker from './worker.ts';
 
 const env = { ISOLATION_MODE: 'enforce', ENV: 'dev' } as Env;
 
@@ -56,6 +57,32 @@ describe('document CSP', () => {
       { ...env, CSP_MODE: mode },
     ).headers;
   }
+
+  it.each(['/admin', '/admin/perf', '/day/today'])(
+    'authorizes the intended inline script on %s with a fresh nonce',
+    async (path) => {
+      const deployment = {
+        ...env,
+        CSP_MODE: 'enforce',
+        ASSETS: {
+          fetch: async () =>
+            new Response('<head></head>', { headers: { 'Content-Type': 'text/html' } }),
+        },
+      } as Env;
+      async function load() {
+        const res = await worker.fetch(new Request(`https://a.test${path}`), deployment);
+        const policy = res.headers.get('Content-Security-Policy');
+        const nonce = (await res.text()).match(/<script[^>]* nonce="([\w-]+)"/u)?.[1];
+        expect(nonce).toBeTruthy();
+        expect(policy?.split('; ').find((d) => d.startsWith('script-src '))).toContain(
+          `'nonce-${nonce}'`,
+        );
+        return nonce;
+      }
+      const [first, second] = await Promise.all([load(), load()]);
+      expect(second).not.toBe(first);
+    },
+  );
 
   it.each(['prod', 'preview'] as const)(
     'enforces by default on %s without changing binary CSP',
