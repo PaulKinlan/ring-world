@@ -7,7 +7,7 @@
 ;; - `prepare_dx(s1)`: emits `2*s1` interleaved `(s+1, s-1)` coords + provinces (reusing
 ;;   single-province interior promotion with 0 Voronoi math).
 ;; - `prepare_dy(s2)`: emits `2*s2` interleaved `(u+1, u-1)` coords + phases + rim + provinces.
-;; - Strictly <= 4,096 bytes, 0 imports, static 16-page linear memory (0 `memory.grow`).
+;; - Strictly <= 4,096 bytes, 0 imports, static 14-page linear memory (0 `memory.grow`).
 ;;
 ;; Memory layout (16 pages = 1,048,576 bytes, CHUNK_CAP = 2,048, MAX_PTS = 4,096):
 ;;   0       ..    127 : RING_CFG (invHalfW=0, invTiles0=8, tiles0=16, localPer=24,
@@ -54,7 +54,7 @@
 ;;   876544  .. 892927 : S_UABS[2048] (f64)
 
 (module
-  (memory (export "mem") 16)
+  (memory (export "mem") 14 14)
 
   (func $rim_scale (param $uAbs f64) (result f64)
     (local $t f64)

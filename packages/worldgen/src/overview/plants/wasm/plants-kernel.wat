@@ -10,7 +10,7 @@
 ;;   576..831 : activeWG    (f64[32])
 ;;   832..1087: activeWB    (f64[32])
 (module
-  (memory (export "mem") 12)
+  (memory (export "mem") 12 4096)
 
   ;; Accumulates `[totalWeight, sumR, sumG, sumB]` for one ecology row `r` across `cols`.
   (func (export "fillStripRow")

@@ -198,6 +198,15 @@ function own(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
+function isNavigatorOnline(): boolean {
+  try {
+    const nav = (globalThis as { navigator?: { onLine?: unknown } }).navigator;
+    return nav?.onLine !== false;
+  } catch {
+    return true;
+  }
+}
+
 function createWorkerBackedLivePresenceClient(
   host: NetWorkerHost,
   safeOpts: Partial<LivePresenceClientOptions>,
@@ -450,6 +459,8 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     safeOpts.initialVisibility === 'public' ? 'public' : 'stealth';
   let hideAgents = safeOpts.initialHideAgents === true;
   let stopped = false;
+  let browserOffline = false;
+  const isOffline = (): boolean => browserOffline || !isNavigatorOnline();
 
   let activeRegion: SharedWorldRegionCoord | null = null;
   let neighborRegions: SharedWorldRegionCoord[] = [];
@@ -481,62 +492,45 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   const fallback = new PresenceFallbackTracker(
     safeOpts.maxConnectFailures ?? DEFAULT_MAX_CONNECT_FAILURES,
   );
-  const presenceBackoff = new ReconnectBackoff(backoffConfig);
-  const shardBackoffs = new Map<string, ReconnectBackoff>();
-  let presenceReconnectAtMs: number | null = null;
-  let presenceReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  const shardReconnectAtMs = new Map<string, number>();
-  const shardReconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const reconnectBackoffs = new Map<string, ReconnectBackoff>();
+  const reconnectAtMs = new Map<string, number>();
+  const reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  const getShardBackoff = (key: string): ReconnectBackoff => {
-    let backoff = shardBackoffs.get(key);
+  const getBackoff = (key: string): ReconnectBackoff => {
+    let backoff = reconnectBackoffs.get(key);
     if (!backoff) {
-      backoff = new ReconnectBackoff({
-        ...backoffConfig,
-        seed: (Math.trunc(baseSeed) ^ hashString32(key)) >>> 0,
-      });
-      shardBackoffs.set(key, backoff);
+      backoff = new ReconnectBackoff(
+        key === PRESENCE_KEY
+          ? backoffConfig
+          : { ...backoffConfig, seed: (Math.trunc(baseSeed) ^ hashString32(key)) >>> 0 },
+      );
+      reconnectBackoffs.set(key, backoff);
     }
     return backoff;
   };
 
-  const clearPresenceReconnect = (): void => {
-    presenceReconnectAtMs = null;
-    if (presenceReconnectTimer !== null) {
-      clearTimeout(presenceReconnectTimer);
-      presenceReconnectTimer = null;
-    }
-  };
-
-  const clearShardReconnect = (key: string): void => {
-    shardReconnectAtMs.delete(key);
-    const timer = shardReconnectTimers.get(key);
+  const clearReconnect = (key: string): void => {
+    reconnectAtMs.delete(key);
+    const timer = reconnectTimers.get(key);
     if (timer !== undefined) {
       clearTimeout(timer);
-      shardReconnectTimers.delete(key);
+      reconnectTimers.delete(key);
     }
   };
 
   const clearAllReconnectState = (resetBackoffs: boolean): void => {
-    clearPresenceReconnect();
-    for (const timer of shardReconnectTimers.values()) {
-      clearTimeout(timer);
-    }
-    shardReconnectTimers.clear();
-    shardReconnectAtMs.clear();
+    for (const timer of reconnectTimers.values()) clearTimeout(timer);
+    reconnectTimers.clear();
+    reconnectAtMs.clear();
     lastCountdownBucket = null;
     if (resetBackoffs) {
-      presenceBackoff.reset();
-      shardBackoffs.clear();
+      reconnectBackoffs.clear();
       fallback.reset();
     }
   };
 
   const hasPendingOrOpenSockets = (): boolean =>
-    presenceSocket !== null ||
-    shards.size > 0 ||
-    presenceReconnectAtMs !== null ||
-    shardReconnectAtMs.size > 0;
+    presenceSocket !== null || shards.size > 0 || reconnectAtMs.size > 0;
 
   const hasAnyOpenSocket = (): boolean => {
     if (presenceSocket?.isOpen()) return true;
@@ -551,18 +545,16 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   };
 
   const earliestReconnectDeadline = (): number | null => {
-    let earliest: number | null = presenceReconnectAtMs;
-    for (const deadline of shardReconnectAtMs.values()) {
-      if (earliest === null || deadline < earliest) {
-        earliest = deadline;
-      }
+    let earliest: number | null = null;
+    for (const deadline of reconnectAtMs.values()) {
+      if (earliest === null || deadline < earliest) earliest = deadline;
     }
     return earliest;
   };
 
   const maxReconnectAttempt = (): number => {
-    let maxAttempt = presenceBackoff.attempts;
-    for (const backoff of shardBackoffs.values()) {
+    let maxAttempt = 0;
+    for (const backoff of reconnectBackoffs.values()) {
       if (backoff.attempts > maxAttempt) maxAttempt = backoff.attempts;
     }
     return maxAttempt;
@@ -764,49 +756,66 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     }
   };
 
+  const scheduleReconnect = (key: string, retryFn: (now: number) => void): void => {
+    if (stopped || !sharedMode || !ringKey || isOffline() || fallback.isKeyPaused(key)) return;
+    const delayMs = clampReconnectDelayMs(getBackoff(key).nextDelayMs());
+    reconnectAtMs.set(key, nowMs() + delayMs);
+    const prev = reconnectTimers.get(key);
+    if (prev !== undefined) clearTimeout(prev);
+    reconnectTimers.set(
+      key,
+      setTimeout(() => {
+        reconnectTimers.delete(key);
+        if (stopped || !sharedMode || !ringKey || isOffline()) return;
+        const currentNow = nowMs();
+        const deadline = reconnectAtMs.get(key);
+        if (deadline === undefined || currentNow < deadline) return;
+        reconnectAtMs.delete(key);
+        retryFn(currentNow);
+        emitStatus();
+      }, delayMs),
+    );
+  };
+
+  const handleSocketFailure = (
+    key: string,
+    wasOpened: boolean,
+    retryFn: (now: number) => void,
+  ): void => {
+    syncLinkConnected();
+    const fb = fallback.recordFailure(key, wasOpened, hasPendingOrOpenSockets());
+    if (fb.becameUnavailable) clearAllReconnectState(false);
+    else if (!fb.pausedKey) scheduleReconnect(key, retryFn);
+    emitStatus();
+  };
+
   const ensurePresenceSocket = (now: number): void => {
-    if (stopped || !sharedMode || !ringKey || !createSocket) return;
+    if (stopped || !sharedMode || !ringKey || !createSocket || isOffline()) return;
     if (presenceSocket || fallback.isKeyPaused(PRESENCE_KEY)) return;
-    if (presenceReconnectAtMs !== null) {
-      if (now < presenceReconnectAtMs) return;
-      clearPresenceReconnect();
+    const retryAt = reconnectAtMs.get(PRESENCE_KEY);
+    if (retryAt !== undefined) {
+      if (now < retryAt) return;
+      clearReconnect(PRESENCE_KEY);
     }
     const url = buildRingPresenceWsUrl(origin, ringKey);
-    const schedulePresenceBackoff = (): void => {
-      if (stopped || !sharedMode || !ringKey || fallback.isKeyPaused(PRESENCE_KEY)) return;
-      const delayMs = clampReconnectDelayMs(presenceBackoff.nextDelayMs());
-      presenceReconnectAtMs = nowMs() + delayMs;
-      if (presenceReconnectTimer !== null) clearTimeout(presenceReconnectTimer);
-      presenceReconnectTimer = setTimeout(() => {
-        presenceReconnectTimer = null;
-        if (stopped || !sharedMode || !ringKey) return;
-        const currentNow = nowMs();
-        if (presenceReconnectAtMs === null || currentNow < presenceReconnectAtMs) return;
-        clearPresenceReconnect();
-        ensurePresenceSocket(currentNow);
-        emitStatus();
-      }, delayMs);
-    };
-    const handlePresenceFail = (wasOpened: boolean): void => {
+    const onPresenceFail = (wasOpened: boolean): void => {
       presenceSocket = null;
       if (pendingPing?.source === 'presence') pendingPing = null;
       pendingHeartbeatSentMs = null;
-      syncLinkConnected();
-      const fb = fallback.recordFailure(PRESENCE_KEY, wasOpened, hasPendingOrOpenSockets());
-      if (fb.becameUnavailable) clearAllReconnectState(false);
-      else if (!fb.pausedKey) schedulePresenceBackoff();
-      emitStatus();
+      handleSocketFailure(PRESENCE_KEY, wasOpened, ensurePresenceSocket);
     };
     let opened = false;
     try {
       presenceSocket = openManagedSocket(url, createSocket, {
-        onOpen: () => {
+        reconnectBackoff: getBackoff(PRESENCE_KEY),
+        onOpen: (sock) => {
           opened = true;
-          clearPresenceReconnect();
-          presenceBackoff.reset();
+          presenceSocket = sock;
+          clearReconnect(PRESENCE_KEY);
+          getBackoff(PRESENCE_KEY).reset();
           fallback.recordOpen(PRESENCE_KEY);
           syncLinkConnected();
-          presenceSocket?.sendJson({
+          sock.sendJson({
             type: 'hello',
             entityId: localEntityId,
             actorKind: 'human',
@@ -816,55 +825,34 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
           emitStatus();
         },
         onJson: handlePresenceJson,
-        onClose: () => handlePresenceFail(opened),
+        onClose: () => onPresenceFail(opened),
       });
     } catch {
-      handlePresenceFail(false);
+      onPresenceFail(false);
     }
   };
 
   const openShard = (coord: SharedWorldRegionCoord, readOnly: boolean): ShardConnection | null => {
-    if (stopped || !sharedMode || !ringKey || !createSocket) return null;
+    if (stopped || !sharedMode || !ringKey || !createSocket || isOffline()) return null;
     const key = regionKey(coord);
     if (fallback.isKeyPaused(key)) return null;
     const url = buildRegionShardWsUrl(origin, ringKey, coord, { readOnly, hideAgents });
-    const scheduleShardBackoff = (): void => {
-      if (stopped || !sharedMode || !ringKey || fallback.isKeyPaused(key)) return;
-      const backoff = getShardBackoff(key);
-      const delayMs = clampReconnectDelayMs(backoff.nextDelayMs());
-      shardReconnectAtMs.set(key, nowMs() + delayMs);
-      const prevTimer = shardReconnectTimers.get(key);
-      if (prevTimer !== undefined) clearTimeout(prevTimer);
-      const timer = setTimeout(() => {
-        shardReconnectTimers.delete(key);
-        if (stopped || !sharedMode || !ringKey || !lastKnownPos) return;
-        const currentNow = nowMs();
-        const deadline = shardReconnectAtMs.get(key);
-        if (deadline === undefined || currentNow < deadline) return;
-        shardReconnectAtMs.delete(key);
-        syncRegionSockets(lastKnownPos, currentNow);
-        emitStatus();
-      }, delayMs);
-      shardReconnectTimers.set(key, timer);
-    };
-    const handleShardFail = (wasOpened: boolean): void => {
-      syncLinkConnected();
-      const fb = fallback.recordFailure(key, wasOpened, hasPendingOrOpenSockets());
-      if (fb.becameUnavailable) clearAllReconnectState(false);
-      else if (!fb.pausedKey) scheduleShardBackoff();
-      emitStatus();
+    const retryShard = (currentNow: number): void => {
+      if (lastKnownPos) syncRegionSockets(lastKnownPos, currentNow);
     };
     let opened = false;
     let socket: ManagedSocket;
     try {
       socket = openManagedSocket(url, createSocket, {
-        onOpen: () => {
+        reconnectBackoff: getBackoff(key),
+        onOpen: (sock) => {
           opened = true;
-          clearShardReconnect(key);
-          shardBackoffs.get(key)?.reset();
+          clearReconnect(key);
+          getBackoff(key).reset();
           fallback.recordOpen(key);
+          if (!shards.has(key)) shards.set(key, { key, coord, readOnly, socket: sock });
           syncLinkConnected();
-          socket.sendJson({
+          sock.sendJson({
             type: 'subscribe',
             entityId: localEntityId,
             actorKind: 'human',
@@ -878,9 +866,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
             lastPoseSentMs = -1;
             const latest =
               lastLocalSample ?? (lastKnownPos ? { pos: lastKnownPos, yaw: 0, pitch: 0 } : null);
-            if (latest) {
-              maybeSendPose(latest, nowMs());
-            }
+            if (latest) maybeSendPose(latest, nowMs());
           }
           emitStatus();
         },
@@ -895,12 +881,12 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
             if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
               pendingPing = null;
             }
-            handleShardFail(opened);
+            handleSocketFailure(key, opened, retryShard);
           }
         },
       });
     } catch {
-      handleShardFail(false);
+      handleSocketFailure(key, false, retryShard);
       return null;
     }
     const conn: ShardConnection = { key, coord, readOnly, socket };
@@ -909,7 +895,9 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   };
 
   const syncRegionSockets = (pos: RingPos, now: number): void => {
-    if (stopped || !sharedMode || !ringKey || circumferenceM <= 0 || !createSocket) return;
+    if (stopped || !sharedMode || !ringKey || circumferenceM <= 0 || !createSocket || isOffline()) {
+      return;
+    }
     if (fallback.unavailable) return;
     const active = regionCoordForPos(pos, circumferenceM);
     const all = neighborRegionCoords(pos, circumferenceM, borderMarginM);
@@ -927,8 +915,8 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     for (const [key, conn] of shards) {
       if (!desiredKeys.has(key)) {
         shards.delete(key);
-        clearShardReconnect(key);
-        shardBackoffs.delete(key);
+        clearReconnect(key);
+        reconnectBackoffs.delete(key);
         fallback.clearKey(key);
         if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
           pendingPing = null;
@@ -936,10 +924,10 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         conn.socket.close();
       }
     }
-    for (const key of [...shardReconnectAtMs.keys()]) {
-      if (!desiredKeys.has(key)) {
-        clearShardReconnect(key);
-        shardBackoffs.delete(key);
+    for (const key of [...reconnectAtMs.keys()]) {
+      if (key !== PRESENCE_KEY && !desiredKeys.has(key)) {
+        clearReconnect(key);
+        reconnectBackoffs.delete(key);
         fallback.clearKey(key);
       }
     }
@@ -951,10 +939,10 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       const existing = shards.get(k);
       if (!existing) {
         if (fallback.isKeyPaused(k)) continue;
-        const retryAt = shardReconnectAtMs.get(k);
+        const retryAt = reconnectAtMs.get(k);
         if (retryAt !== undefined) {
           if (now < retryAt) continue;
-          clearShardReconnect(k);
+          clearReconnect(k);
         }
         openShard(c, wantReadOnly);
       } else if (existing.readOnly !== wantReadOnly) {
@@ -1212,6 +1200,8 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
 
     handleWakeup(): void {
       if (stopped || !sharedMode || !ringKey || circumferenceM <= 0) return;
+      if (!isNavigatorOnline()) return;
+      browserOffline = false;
       const now = nowMs();
       clearAllReconnectState(true);
       pendingPing = null;
@@ -1228,8 +1218,11 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
 
     handleOffline(): void {
       if (stopped || !sharedMode) return;
+      browserOffline = true;
+      clearAllReconnectState(false);
       pendingPing = null;
       pendingHeartbeatSentMs = null;
+      closeAllSockets();
       linkTracker.setConnected(false);
       emitStatus();
     },
