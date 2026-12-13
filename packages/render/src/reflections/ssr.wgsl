@@ -180,24 +180,18 @@ fn refineSsrHit(
 }
 
 // Returns vec4(hitUv.x, hitUv.y, confidence, 1 if hit else 0).
+// Callers pre-compute baseWeight = roughFade * facingFade and filter <= 0.002 / probeOnly.
 fn traceSsr(
   originPos: vec3<f32>,
   originDist: f32,
-  viewRay: vec3<f32>,
   reflDir: vec3<f32>,
-  roughness: f32,
+  baseWeight: f32,
   pxCoord: vec2<f32>,
   maxStepsCap: i32,
   binStepsCap: i32,
   minStartT: f32,
   useJitter: bool,
 ) -> vec4<f32> {
-  let roughFade = calcRoughFade(roughness, sp.trace.z);
-  let facingFade = 1.0 - smoothstep(0.65, 0.95, max(dot(-viewRay, reflDir), 0.0));
-  let baseWeight = roughFade * facingFade;
-  if ((SSR_USE_SPEC && SSR_PROBE_ONLY) || sp.flags.y > 0.5 || baseWeight <= 0.002) {
-    return vec4<f32>(0.0);
-  }
 
   let steps = clamp(i32(sp.trace.x), 1, maxStepsCap);
   let binSteps = clamp(i32(sp.trace.y), 0, binStepsCap);
@@ -553,7 +547,9 @@ fn evalWaterSsrSample(
   reflDir.z = max(reflDir.z, 0.004);
   reflDir = normalize(reflDir);
 
-  if (originDist < 0.0) {
+  let facingFade = 1.0 - smoothstep(0.65, 0.95, max(dot(-viewRay, reflDir), 0.0));
+  let baseWeight = roughFade * facingFade;
+  if (originDist < 0.0 || baseWeight <= 0.002) {
     let probeCol = sampleProbe(reflDir, roughness);
     textureStore(rawOut, outPx, vec4<f32>(probeCol, 0.0));
     return;
@@ -567,9 +563,8 @@ fn evalWaterSsrSample(
   let hit = traceSsr(
     originPos,
     originDist,
-    viewRay,
     reflDir,
-    roughness,
+    baseWeight,
     pxF,
     waterMaxSteps,
     waterBinSteps,
@@ -822,11 +817,13 @@ fn csWetOpaqueSsr(
           let reflDir = normalize(reflect(viewRay, nrm));
           let roughFade = calcRoughFade(roughness, sp.trace.z);
           let facingFade = 1.0 - smoothstep(0.65, 0.95, max(dot(-viewRay, reflDir), 0.0));
+          let baseWeight = roughFade * facingFade;
           var reflCol: vec3<f32>;
           if (
             (SSR_USE_SPEC && SSR_PROBE_ONLY)
             || sp.flags.y > 0.5
-            || scale * roughFade * facingFade <= 0.025
+            || baseWeight <= 0.002
+            || scale * baseWeight <= 0.025
           ) {
             reflCol = sampleProbe(reflDir, roughness);
           } else {
@@ -837,9 +834,8 @@ fn csWetOpaqueSsr(
             let hit = traceSsr(
               biasedOrigin,
               originDist,
-              viewRay,
               reflDir,
-              roughness,
+              baseWeight,
               pxF,
               wetSteps,
               2,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { unprojectReversedZ } from '../wgsl/depth.ts';
+import { REFLECTION_AT_WGSL } from './pass.ts';
 import { PROBE_WGSL } from './probe.ts';
 import {
   buildSsrResolveWgsl,
@@ -275,5 +276,38 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
     expect(buildSsrWgsl(true)).toContain(
       'textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(probeCol), 0.0));',
     );
+  });
+
+  it('culls out-of-bounds SSR reads in reflection-sample.wgsl, hoists baseWeight into traceSsr, culls dry !allWater quads before curTex in csResolveQuarter, and gates wetFlag subgroups cleanly', () => {
+    const reflAtBody = REFLECTION_AT_WGSL.slice(REFLECTION_AT_WGSL.indexOf('fn reflectionAt('));
+    const earlyBoundsIdx = reflAtBody.indexOf('if (inBounds <= 0.0)');
+    const reflFetchIdx = reflAtBody.indexOf('textureSampleLevel(reflectionTex');
+    expect(earlyBoundsIdx).toBeGreaterThan(-1);
+    expect(reflFetchIdx).toBeGreaterThan(earlyBoundsIdx);
+
+    const traceBody = SSR_WGSL.slice(
+      SSR_WGSL.indexOf('fn traceSsr('),
+      SSR_WGSL.indexOf('fn evalWaterSsrSample('),
+    );
+    expect(traceBody).not.toContain('calcRoughFade(');
+    expect(SSR_WGSL).toContain('if (originDist < 0.0 || baseWeight <= 0.002)');
+
+    const sgOnly = buildSsrWgsl(false, 'rgba16float', true);
+    expect(sgOnly.startsWith('enable subgroups;\n')).toBe(true);
+    expect(sgOnly).toContain('subgroupAny(threadWet) && sgId == 0u');
+    expect(sgOnly).not.toContain('enable f16;');
+
+    const f16Sg = buildSsrWgsl(true, 'rgba16float', true);
+    expect(f16Sg.startsWith('enable f16;\nenable subgroups;\n')).toBe(true);
+    expect(f16Sg).toContain('subgroupAny(threadWet) && sgId == 0u');
+    expect(f16Sg).toContain('vec3<f16>(sanitizeSsrRgb(');
+
+    const quarter = SSR_RESOLVE_WGSL.slice(SSR_RESOLVE_WGSL.indexOf('fn csResolveQuarter('));
+    const earlyGatherIdx = quarter.indexOf('if (!allWater && interior && sameSize)');
+    const curTexLoadIdx = quarter.indexOf('textureLoad(curTex');
+    expect(earlyGatherIdx).toBeGreaterThan(-1);
+    expect(curTexLoadIdx).toBeGreaterThan(earlyGatherIdx);
+    expect(quarter).toContain('let invRefl = vec2<f32>(rp.invReflX, rp.invReflY);');
+    expect(quarter).toContain('if (!anyNeighbor)');
   });
 });
