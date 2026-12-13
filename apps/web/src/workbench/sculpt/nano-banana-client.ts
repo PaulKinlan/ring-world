@@ -13,7 +13,21 @@ interface NanoBananaGenerateResult {
   readonly ok: boolean;
   readonly mode: NanoBananaMode;
   readonly imageDataUrl?: string;
+  readonly alreadyTangentNormal?: boolean;
+  readonly mrDataUrl?: string;
+  readonly seamlessSummary?: string;
+  readonly offline?: boolean;
   readonly error?: string;
+}
+
+export interface NanoBananaGenerateOptions {
+  readonly prompt?: string;
+  readonly subject?: string;
+  readonly mode: NanoBananaMode;
+  readonly offlinePlateBase64?: string;
+  readonly offlinePlateMimeType?: string;
+  readonly repairSeam?: boolean;
+  readonly size?: number;
 }
 
 const NANO_BANANA_STATUS_URL = '/_/sculpt/nano-banana/status';
@@ -40,26 +54,62 @@ export async function fetchNanoBananaStatus(
   }
 }
 
-/** Calls `POST /_/sculpt/nano-banana` cleanly without leaking any secrets client-side. */
+function toPngDataUrl(b64: string | undefined, mime = 'image/png'): string | undefined {
+  if (!b64) return undefined;
+  return b64.startsWith('data:') ? b64 : `data:${mime};base64,${b64}`;
+}
+
+/** Calls `POST /_/sculpt/nano-banana` supporting full `#5859` blueprint, PBR-relief & stamp payloads. */
 export async function requestNanoBananaImage(
-  prompt: string,
-  mode: NanoBananaMode,
+  promptOrOptions: string | NanoBananaGenerateOptions,
+  modeArg?: NanoBananaMode,
   fetchImpl: typeof fetch = fetch,
 ): Promise<NanoBananaGenerateResult> {
-  const cleanPrompt = prompt.trim();
-  if (!cleanPrompt) {
-    return { ok: false, mode, error: 'Prompt cannot be empty.' };
+  const reqObj: NanoBananaGenerateOptions =
+    typeof promptOrOptions === 'string'
+      ? { prompt: promptOrOptions, mode: modeArg ?? 'blueprint' }
+      : promptOrOptions;
+  const mode = reqObj.mode;
+  const cleanPrompt = reqObj.prompt?.trim() ?? '';
+  const hasOfflinePlate = Boolean(reqObj.offlinePlateBase64?.trim());
+  if (!cleanPrompt && !reqObj.subject?.trim() && !hasOfflinePlate) {
+    return { ok: false, mode, error: 'Prompt or offline image plate required.' };
   }
   try {
     const res = await fetchImpl(NANO_BANANA_GENERATE_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: cleanPrompt, mode }),
+      body: JSON.stringify({
+        mode,
+        ...(cleanPrompt ? { prompt: cleanPrompt } : {}),
+        ...(reqObj.subject?.trim() ? { subject: reqObj.subject.trim() } : {}),
+        ...(hasOfflinePlate ? { offlinePlateBase64: reqObj.offlinePlateBase64 } : {}),
+        ...(reqObj.offlinePlateMimeType
+          ? { offlinePlateMimeType: reqObj.offlinePlateMimeType }
+          : {}),
+        ...(reqObj.repairSeam !== undefined
+          ? { repairSeam: reqObj.repairSeam }
+          : mode === 'pbr-relief'
+            ? { repairSeam: true }
+            : {}),
+        ...(typeof reqObj.size === 'number' ? { size: reqObj.size } : {}),
+      }),
     });
     const json = (await res.json()) as {
+      ok?: boolean;
+      offline?: boolean;
       imageDataUrl?: string;
       imageBase64?: string;
+      rawImageBase64?: string;
       mimeType?: string;
+      pbrRelief?: {
+        normalPngBase64?: string;
+        mrPngBase64?: string;
+        seamless?: { seamRatioH?: number; seamRatioV?: number };
+      };
+      reliefStamp?: {
+        stampPngBase64?: string;
+      };
       error?: string;
     };
     if (!res.ok) {
@@ -69,15 +119,49 @@ export async function requestNanoBananaImage(
         error: json.error ?? `HTTP ${res.status}`,
       };
     }
+
+    const mime = json.mimeType ?? 'image/png';
+    if (mode === 'pbr-relief' && json.pbrRelief?.normalPngBase64) {
+      const s = json.pbrRelief.seamless;
+      const seamlessSummary =
+        s && typeof s.seamRatioH === 'number' && typeof s.seamRatioV === 'number'
+          ? `seam ${s.seamRatioH.toFixed(2)}/${s.seamRatioV.toFixed(2)}`
+          : undefined;
+      return {
+        ok: true,
+        mode,
+        imageDataUrl: toPngDataUrl(json.pbrRelief.normalPngBase64, 'image/png'),
+        alreadyTangentNormal: true,
+        mrDataUrl: toPngDataUrl(json.pbrRelief.mrPngBase64, 'image/png'),
+        seamlessSummary,
+        offline: json.offline,
+      };
+    }
+
+    if (mode === 'relief-stamp' && json.reliefStamp?.stampPngBase64) {
+      return {
+        ok: true,
+        mode,
+        imageDataUrl: toPngDataUrl(json.reliefStamp.stampPngBase64, 'image/png'),
+        alreadyTangentNormal: false,
+        offline: json.offline,
+      };
+    }
+
     const dataUrl =
       json.imageDataUrl ??
-      (json.imageBase64
-        ? `data:${json.mimeType ?? 'image/png'};base64,${json.imageBase64}`
-        : undefined);
+      toPngDataUrl(json.imageBase64, mime) ??
+      toPngDataUrl(json.rawImageBase64, mime);
     if (!dataUrl) {
       return { ok: false, mode, error: json.error ?? 'Bridge returned no image payload' };
     }
-    return { ok: true, mode, imageDataUrl: dataUrl };
+    return {
+      ok: true,
+      mode,
+      imageDataUrl: dataUrl,
+      alreadyTangentNormal: false,
+      offline: json.offline,
+    };
   } catch (err) {
     return { ok: false, mode, error: err instanceof Error ? err.message : String(err) };
   }

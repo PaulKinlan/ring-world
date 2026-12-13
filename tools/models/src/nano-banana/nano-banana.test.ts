@@ -1,7 +1,8 @@
 // Zero-network unit tests for Gemini Nano Banana 3 studio bridge (`#5859`).
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { writeRgbPng } from '../fauna-skin-codec.ts';
@@ -339,5 +340,52 @@ describe('Rule 5 provenance & Gemini Nano Banana 3 mocked client', () => {
     const cliStatus = await runNanoBananaCli(['status']);
     expect(cliStatus.code).toBe(0);
     expect(JSON.parse(cliStatus.stdout).offlineFallback).toBe(true);
+  });
+
+  it('flushes >64 KiB JSON stdout over a subprocess pipe without truncating (#5953)', async () => {
+    const plate = makeSeamlessReliefPng(64);
+    const cliPath = resolve(import.meta.dirname, 'cli.ts');
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (resolveRun, rejectRun) => {
+        const child = spawn(
+          process.execPath,
+          ['--experimental-strip-types', cliPath, '--json-stdin'],
+          { stdio: ['pipe', 'pipe', 'pipe'] },
+        );
+        const out: Buffer[] = [];
+        const err: Buffer[] = [];
+        child.stdout.on('data', (c: Buffer) => out.push(c));
+        child.stderr.on('data', (c: Buffer) => err.push(c));
+        child.on('error', rejectRun);
+        child.on('close', (code) => {
+          resolveRun({
+            code,
+            stdout: Buffer.concat(out).toString('utf8'),
+            stderr: Buffer.concat(err).toString('utf8'),
+          });
+        });
+        child.stdin.end(
+          JSON.stringify({
+            mode: 'pbr-relief',
+            subject: 'pipe flush regression panel',
+            size: 256,
+            repairSeam: true,
+            offlinePlateBase64: Buffer.from(plate).toString('base64'),
+          }),
+        );
+      },
+    );
+
+    expect(result.code, `${result.stderr}\n${result.stdout.slice(0, 400)}`).toBe(0);
+    expect(result.stdout.length).toBeGreaterThan(65_536);
+    const parsed = JSON.parse(result.stdout.trim()) as {
+      ok: boolean;
+      mode: string;
+      pbrRelief?: { normalPngBase64?: string; mrPngBase64?: string };
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.mode).toBe('pbr-relief');
+    expect(parsed.pbrRelief?.normalPngBase64?.length).toBeGreaterThan(10_000);
+    expect(parsed.pbrRelief?.mrPngBase64?.length).toBeGreaterThan(10_000);
   });
 });
