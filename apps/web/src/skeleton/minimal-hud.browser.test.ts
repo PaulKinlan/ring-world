@@ -321,11 +321,22 @@ describe('minimal default HUD on bare / (#5224)', () => {
       cancelable: true,
       detail: { id: 'world-lab', flag: 'world-lab' },
     });
-    expect(document.dispatchEvent(openWorldLab)).toBe(false);
+    // The dock consumes open-tool even if no World Lab listener accepted its request.
+    const requests: Event[] = [];
+    const capture = (event: Event) => requests.push(event);
+    document.addEventListener('arcward:open-world-lab', capture);
+    try {
+      expect(document.dispatchEvent(openWorldLab)).toBe(false);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.defaultPrevented).toBe(true);
+    } finally {
+      document.removeEventListener('arcward:open-world-lab', capture);
+    }
     await vi.waitFor(
       () => {
         const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog');
-        if (!dlg?.open) throw new Error('waiting for opt-in world-lab dialog open');
+        if (!dlg) throw new Error('waiting for opt-in world-lab dialog mount');
+        if (!dlg.open) throw new Error('waiting for mounted world-lab dialog to open');
       },
       { interval: 10, timeout: 10_000 },
     );
