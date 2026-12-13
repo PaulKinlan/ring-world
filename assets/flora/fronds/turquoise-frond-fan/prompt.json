@@ -1,0 +1,35 @@
+{
+  "id": "turquoise-frond-fan",
+  "kind": "flora-frond",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "targetSpecies": [
+    "turquoise-frond",
+    "scarlet-fern"
+  ],
+  "prompt": "Pinnate alien fern-palm fan of crisp serrated sub-leaflets with raised rachis midribs against pure black background. Strictly top-down 90-degree orthographic macro botanical view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like tonal relief with zero painted colours isolated cleanly against a pure solid black background with generous clean margins on all four sides, ultra-crisp raised branching vein micro-detail, zero perspective distortion, zero text, zero watermarks.",
+  "sourceSha256": "3ca178b6b10af0dba57a021608a2fcef72358f6c702f139acf06c124359d8a00",
+  "resolution": [
+    512,
+    512
+  ],
+  "fallbackResolution": [
+    256,
+    256
+  ],
+  "converter": {
+    "tool": "tools/surfaces/flora-fronds.ts",
+    "normalStrength": 3.8,
+    "alphaThreshold": 0.08,
+    "sdfRadiusPx": 12,
+    "transmissionBase": 0.76
+  },
+  "metrics": {
+    "coverageFraction": 0.3078,
+    "meanTransmission": 0.5233,
+    "normalPsnrDb": 31.077,
+    "atPsnrDb": 35.4589,
+    "totalBytes": 291624
+  }
+}

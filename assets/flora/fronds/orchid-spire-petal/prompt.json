@@ -1,0 +1,35 @@
+{
+  "id": "orchid-spire-petal",
+  "kind": "flora-frond",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "targetSpecies": [
+    "orchid-spire",
+    "meadow-bloom"
+  ],
+  "prompt": "Elongated translucent fluted alien spire-frond bracts arranged in a radial fan with fine parallel venation against pure black background. Strictly top-down 90-degree orthographic macro botanical view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like tonal relief with zero painted colours isolated cleanly against a pure solid black background with generous clean margins on all four sides, ultra-crisp raised branching vein micro-detail, zero perspective distortion, zero text, zero watermarks.",
+  "sourceSha256": "7ac68332d3fa6515d54541177a34a1cc251f8d5f341c6b2478e57e0a649323c2",
+  "resolution": [
+    512,
+    512
+  ],
+  "fallbackResolution": [
+    256,
+    256
+  ],
+  "converter": {
+    "tool": "tools/surfaces/flora-fronds.ts",
+    "normalStrength": 3.2,
+    "alphaThreshold": 0.08,
+    "sdfRadiusPx": 14,
+    "transmissionBase": 0.84
+  },
+  "metrics": {
+    "coverageFraction": 0.2597,
+    "meanTransmission": 0.6527,
+    "normalPsnrDb": 35.0456,
+    "atPsnrDb": 38.1801,
+    "totalBytes": 183360
+  }
+}

@@ -18,6 +18,7 @@ import {
   TILE_LAYER_FLAG_WATER,
   TILE_LAYER_FLAG_WET,
 } from './cache.ts';
+import { SURFACE_INDEX } from './materials/manifest.ts';
 import {
   buildTerrainShaderWgsl,
   MAX_TERRAIN_DIG_CUTOUTS,
@@ -1203,6 +1204,18 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(TERRAIN_SHADER_F16_WGSL).toContain('const TERRAIN_HDR_CAP: f32 = 32.0;');
     expect(TERRAIN_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
     expect(TERRAIN_SHADER_F16_WGSL).toContain('min(outPeak, TERRAIN_HDR_CAP)');
+    // Far surface-helpers.wgsl sandOverride must exclude salt-crust (11u), not bark-smooth (9u) (#5728).
+    const expectedSandOverride = `let sandOverride = materialId == 1u && surfaceMat.layerIds.x != ${SURFACE_INDEX.sand}u && surfaceMat.layerIds.x != ${SURFACE_INDEX['salt-crust']}u;`;
+    const wrongBarkOverride = `surfaceMat.layerIds.x != ${SURFACE_INDEX['bark-smooth']}u`;
+    for (const wgsl of [TERRAIN_SHADER_WGSL, TERRAIN_SHADER_F16_WGSL]) {
+      const fnStart = wgsl.indexOf('fn evaluateTerrainSurfaceFar(');
+      const fnBodyEnd = wgsl.indexOf('let snowMask =', fnStart);
+      expect(fnStart).toBeGreaterThan(-1);
+      expect(fnBodyEnd).toBeGreaterThan(fnStart);
+      const farPreamble = wgsl.slice(fnStart, fnBodyEnd);
+      expect(farPreamble).toContain(expectedSandOverride);
+      expect(farPreamble).not.toContain(wrongBarkOverride);
+    }
 
     const { device } = makeMockDevice();
     (device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
