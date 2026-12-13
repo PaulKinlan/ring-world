@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { packMigrationFlocksInto } from '../model.ts';
 import {
   createMigrationFlocksPackResult,
@@ -370,5 +370,25 @@ describe('render/migration-flocks WAT/WASM 60 Hz kernel', () => {
     );
     // Real 60 Hz migration-flocks pack budget: < 150 us/frame (10x Rule-9 CI ceiling 1500 us).
     expect(usWasm).toBeLessThan(1500);
+  });
+
+  it('defers base64 decode and LUT build lazily until first WASM use (#5645)', async () => {
+    vi.resetModules();
+    const fillSpy = vi.spyOn(Int16Array.prototype, 'fill');
+    const modSpy = vi.spyOn(WebAssembly, 'Module');
+    try {
+      const rt = await import('./runtime.ts');
+      expect(fillSpy).not.toHaveBeenCalled();
+      expect(modSpy).not.toHaveBeenCalled();
+      expect(rt.FLOCKS_KERNEL_WASM_BYTE_LENGTH).toBeGreaterThan(0);
+      expect(fillSpy).not.toHaveBeenCalled();
+
+      expect(rt.isMigrationFlocksWasmAvailable()).toBe(true);
+      expect(fillSpy).toHaveBeenCalledTimes(1);
+      expect(modSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fillSpy.mockRestore();
+      modSpy.mockRestore();
+    }
   });
 });

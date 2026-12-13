@@ -6,17 +6,17 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#070b14" />
     <title>Design Decisions — Arcward</title>
-    <meta name="description" content="Browsable archive of Arcward&#39;s 151 accepted architectural decisions compiled directly from docs/decisions/*.md." />
+    <meta name="description" content="Browsable archive of Arcward&#39;s 154 accepted architectural decisions compiled directly from docs/decisions/*.md." />
     <link rel="canonical" href="https://paulkinlan.github.io/ring-world/decisions/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Arcward" />
     <meta property="og:title" content="Design Decisions — Arcward" />
-    <meta property="og:description" content="Browsable archive of Arcward&#39;s 151 accepted architectural decisions compiled directly from docs/decisions/*.md." />
+    <meta property="og:description" content="Browsable archive of Arcward&#39;s 154 accepted architectural decisions compiled directly from docs/decisions/*.md." />
     <meta property="og:url" content="https://paulkinlan.github.io/ring-world/decisions/" />
     <meta property="og:image" content="https://paulkinlan.github.io/ring-world/site-assets/hero-ringworld.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Design Decisions — Arcward" />
-    <meta name="twitter:description" content="Browsable archive of Arcward&#39;s 151 accepted architectural decisions compiled directly from docs/decisions/*.md." />
+    <meta name="twitter:description" content="Browsable archive of Arcward&#39;s 154 accepted architectural decisions compiled directly from docs/decisions/*.md." />
     <meta name="twitter:image" content="https://paulkinlan.github.io/ring-world/site-assets/hero-ringworld.jpg" />
     <link rel="stylesheet" href="../site.css" />
   </head>
@@ -48,7 +48,7 @@
         <div class="container">
           <div class="chapter-head">
             <p class="eyebrow">03 / Architectural Decision Archive</p>
-            <h1>151 accepted decisions — written in the repo</h1>
+            <h1>154 accepted decisions — written in the repo</h1>
             <p class="chapter-lead">Nothing important in Arcward lives only in a chat thread. Every constraint accepted by Paul is committed under docs/decisions/ and compiled directly into this browsable archive with zero JavaScript.</p>
             <div class="hero-actions"><a class="btn btn-secondary" href="https://github.com/PaulKinlan/ring-world/tree/main/docs/decisions" target="_blank" rel="noopener noreferrer">Browse docs/decisions/ on GitHub &rarr;</a>
               <a class="btn btn-ghost" href="../changelog/">View Player Changelog &rarr;</a></div>
@@ -61,12 +61,12 @@
           <div class="grid-4">
             <article class="kpi-card">
               <span class="kpi-label">Accepted Decisions</span>
-              <span class="kpi-value">151</span>
+              <span class="kpi-value">154</span>
               <span class="kpi-note">Paul-approved constraints live in code</span>
             </article>
             <article class="kpi-card">
               <span class="kpi-label">Proposed Records</span>
-              <span class="kpi-value">27</span>
+              <span class="kpi-value">29</span>
               <span class="kpi-note">Reversible explorations awaiting review</span>
             </article>
             <article class="kpi-card">
@@ -76,7 +76,7 @@
             </article>
             <article class="kpi-card">
               <span class="kpi-label">Total Logged</span>
-              <span class="kpi-value">182</span>
+              <span class="kpi-value">187</span>
               <span class="kpi-note">Enforced by tools/check/src/decisions.ts</span>
             </article>
           </div>
@@ -160,21 +160,30 @@
                 Jump directly to a domain below. Expand any section to inspect titles, dates, summaries, and direct GitHub source links.
               </p>
               <nav class="anchor-pills" aria-label="Decision categories">
-            <a class="anchor-pill" href="#cat-rendering"><span>Rendering &amp; Visual Direction</span><span class="num">(28)</span></a>
-            <a class="anchor-pill" href="#cat-worldgen"><span>Worldgen, Physics &amp; Living Ring</span><span class="num">(27)</span></a>
+            <a class="anchor-pill" href="#cat-rendering"><span>Rendering &amp; Visual Direction</span><span class="num">(29)</span></a>
+            <a class="anchor-pill" href="#cat-worldgen"><span>Worldgen, Physics &amp; Living Ring</span><span class="num">(28)</span></a>
             <a class="anchor-pill" href="#cat-performance"><span>Performance, Determinism &amp; WASM</span><span class="num">(10)</span></a>
             <a class="anchor-pill" href="#cat-architecture"><span>Architecture, Workers &amp; Edge</span><span class="num">(17)</span></a>
             <a class="anchor-pill" href="#cat-experience"><span>Discovery, Audio &amp; Accessibility</span><span class="num">(11)</span></a>
-            <a class="anchor-pill" href="#cat-process"><span>Parallel Development &amp; Governance</span><span class="num">(58)</span></a>
+            <a class="anchor-pill" href="#cat-process"><span>Parallel Development &amp; Governance</span><span class="num">(59)</span></a>
               </nav>
             </div>
           </div>
           <details id="cat-rendering" class="decision-group" open>
             <summary>
               <span>Rendering &amp; Visual Direction</span>
-              <span class="num">28 records</span>
+              <span class="num">29 records</span>
             </summary>
             <div class="decision-list">
+              <article class="decision-card">
+                <div class="card-meta">
+                  <time class="num" datetime="2026-12-13">2026-12-13</time>
+                  <span class="tag tag-keep">accepted</span>
+                </div>
+                <h3>Offline Nano Banana 3 PBR Asset Forge (Wave 39)</h3>
+                <p>Paul approved building the Offline Nano Banana 3 PBR Asset Forge first under Design 71 (docs/design/71-offline-nano-banana-pbr-asset-forge.md):</p>
+                <a class="decision-link mono" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/decisions/2026-12-13-offline-nano-banana-pbr-asset-forge.md" target="_blank" rel="noopener noreferrer">2026-12-13-offline-nano-banana-pbr-asset-forge.md &rarr;</a>
+              </article>
               <article class="decision-card">
                 <div class="card-meta">
                   <time class="num" datetime="2026-12-12">2026-12-12</time>
@@ -432,9 +441,18 @@
           <details id="cat-worldgen" class="decision-group" open>
             <summary>
               <span>Worldgen, Physics &amp; Living Ring</span>
-              <span class="num">27 records</span>
+              <span class="num">28 records</span>
             </summary>
             <div class="decision-list">
+              <article class="decision-card">
+                <div class="card-meta">
+                  <time class="num" datetime="2026-12-13">2026-12-13</time>
+                  <span class="tag tag-keep">accepted</span>
+                </div>
+                <h3>Wave 40: Spore-Style Procedural Uniqueness, Ring-Native Micro-Ecologies &amp; Signature World Experiences</h3>
+                <p>Paul Kinlan approved launching Wave 40 under Design 72 (docs/design/72-spore-procedural-uniqueness-and-world-experiences.md) across all four pillars, sharded into 8 strictly disjoint parallel tasks…</p>
+                <a class="decision-link mono" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/decisions/2026-12-13-wave-40-procedural-uniqueness-and-living-diversity.md" target="_blank" rel="noopener noreferrer">2026-12-13-wave-40-procedural-uniqueness-and-living-diversity.md &rarr;</a>
+              </article>
               <article class="decision-card">
                 <div class="card-meta">
                   <time class="num" datetime="2026-12-12">2026-12-12</time>
@@ -1049,9 +1067,18 @@
           <details id="cat-process" class="decision-group">
             <summary>
               <span>Parallel Development &amp; Governance</span>
-              <span class="num">58 records</span>
+              <span class="num">59 records</span>
             </summary>
             <div class="decision-list">
+              <article class="decision-card">
+                <div class="card-meta">
+                  <time class="num" datetime="2026-12-13">2026-12-13</time>
+                  <span class="tag tag-keep">accepted</span>
+                </div>
+                <h3>Wave 41: Lean Zero-Dep Build, Worktree Cache Relief &amp; Third-Party Dependency Removal</h3>
+                <p>Paul Kinlan approved Option 1 (A1) — Wave 41 / Design 73 (docs/design/73-lean-zero-dep-build-and-worktree-architecture.md):</p>
+                <a class="decision-link mono" href="https://github.com/PaulKinlan/ring-world/blob/main/docs/decisions/2026-12-13-lean-zero-dep-build-and-worktree-architecture.md" target="_blank" rel="noopener noreferrer">2026-12-13-lean-zero-dep-build-and-worktree-architecture.md &rarr;</a>
+              </article>
               <article class="decision-card">
                 <div class="card-meta">
                   <time class="num" datetime="2026-12-12">2026-12-12</time>

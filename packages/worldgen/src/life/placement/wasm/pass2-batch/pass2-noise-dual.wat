@@ -11,7 +11,7 @@
 ;; Memory layout identical to `pass2-noise-single.wat` (13 pages = 851,968 bytes).
 
 (module
-  (memory (export "mem") 13)
+  (memory (export "mem") 13 13)
   (global $tileGen (mut i32) (i32.const 0))
 
   (func $hash_seed (param $seed i32) (result i32)

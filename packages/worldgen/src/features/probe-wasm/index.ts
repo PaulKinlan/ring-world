@@ -60,13 +60,43 @@ export interface ProbeWaterfallWasmRuntime {
   readonly outIdx: Int32Array;
 }
 
+const PROBE_WATERFALL_IDLE_RELEASE_MS = 250;
+
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
+let cachedModule: WebAssembly.Module | null | undefined;
 let cachedRuntime: ProbeWaterfallWasmRuntime | null | undefined;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let forceTsFallback = false;
 
 /** Toggle pure-TS waterfall fallback (used by parity tests). */
 export function setForceProbeWaterfallTsFallback(fallback: boolean): void {
   forceTsFallback = fallback;
+}
+
+function clearIdleReleaseTimer(): void {
+  if (idleReleaseTimer !== null) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+/** Releases the 2-page waterfall filter WASM instance while keeping the compiled Module cached. */
+export function disposeProbeWaterfallWasmInstance(): void {
+  clearIdleReleaseTimer();
+  cachedRuntime = undefined;
+}
+
+function scheduleIdleRelease(): void {
+  clearIdleReleaseTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(() => {
+    idleReleaseTimer = null;
+    cachedRuntime = undefined;
+  }, PROBE_WATERFALL_IDLE_RELEASE_MS);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+  idleReleaseTimer = timer;
 }
 
 export function getProbeWaterfallKernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -76,12 +106,25 @@ export function getProbeWaterfallKernelWasmBytes(): Uint8Array<ArrayBuffer> {
   return cachedBytes;
 }
 
-function initRuntime(): ProbeWaterfallWasmRuntime | null {
+function getProbeWaterfallModule(): WebAssembly.Module | null {
+  if (cachedModule !== undefined) return cachedModule;
   if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+    cachedModule = null;
     return null;
   }
   try {
-    const mod = new WebAssembly.Module(getProbeWaterfallKernelWasmBytes());
+    cachedModule = new WebAssembly.Module(getProbeWaterfallKernelWasmBytes());
+    return cachedModule;
+  } catch {
+    cachedModule = null;
+    return null;
+  }
+}
+
+function initRuntime(): ProbeWaterfallWasmRuntime | null {
+  const mod = getProbeWaterfallModule();
+  if (!mod) return null;
+  try {
     const inst = new WebAssembly.Instance(mod);
     const exports = inst.exports as unknown as ProbeWaterfallKernelExports;
     const buf = exports.mem.buffer;
@@ -100,10 +143,7 @@ function initRuntime(): ProbeWaterfallWasmRuntime | null {
 
 export function isProbeWaterfallWasmAvailable(): boolean {
   if (forceTsFallback) return false;
-  if (cachedRuntime === undefined) {
-    cachedRuntime = initRuntime();
-  }
-  return cachedRuntime !== null;
+  return getProbeWaterfallModule() !== null;
 }
 
 /**
@@ -115,5 +155,7 @@ export function getProbeWaterfallWasmRuntime(): ProbeWaterfallWasmRuntime | null
   if (cachedRuntime === undefined) {
     cachedRuntime = initRuntime();
   }
+  if (!cachedRuntime) return null;
+  scheduleIdleRelease();
   return cachedRuntime;
 }

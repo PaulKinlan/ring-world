@@ -1,0 +1,402 @@
+// Provides Vite/Rolldown virtual flag-manifest modules (`virtual:arcward-flag-manifest`,
+// `virtual:arcward-default-flags-lazy`, `virtual:arcward-optin-flags-lazy`) for `startBenchServer`
+// and `startPrebundledBenchServer`, mirroring `apps/web/dev/flag-manifest.ts` while obeying
+// layer-8 / package-boundary import rules (`tools/check/src/imports.ts`).
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+import { type Plugin, parseAst, transformWithOxc } from 'vite';
+
+const FLAG_MANIFEST_VIRTUAL_ID = 'virtual:arcward-flag-manifest';
+const FLAG_DEFAULT_LAZY_VIRTUAL_ID = 'virtual:arcward-default-flags-lazy';
+const FLAG_OPTIN_LAZY_VIRTUAL_ID = 'virtual:arcward-optin-flags-lazy';
+const RESOLVED_FLAG_MANIFEST_ID = `\0${FLAG_MANIFEST_VIRTUAL_ID}`;
+const RESOLVED_FLAG_DEFAULT_LAZY_ID = `\0${FLAG_DEFAULT_LAZY_VIRTUAL_ID}`;
+const RESOLVED_FLAG_OPTIN_LAZY_ID = `\0${FLAG_OPTIN_LAZY_VIRTUAL_ID}`;
+const FLAG_NAME_RE = /^[a-z0-9-]+$/;
+
+interface AstNode {
+  readonly type: string;
+  readonly [key: string]: unknown;
+}
+
+interface DiscoveredFlagEntry {
+  readonly name: string;
+  readonly absPath: string;
+  readonly defaults?: { readonly group: string; readonly order: number };
+  readonly defaultEnabled: boolean;
+  readonly replacesSkeletonHud: boolean;
+  readonly hasConfigure: boolean;
+  readonly hasApply: boolean;
+}
+
+function isObjectNode(v: unknown): v is AstNode {
+  return typeof v === 'object' && v !== null && typeof (v as AstNode).type === 'string';
+}
+
+function propKeyName(prop: AstNode): string | null {
+  if (prop.type !== 'Property' || prop.computed) return null;
+  const key = prop.key as AstNode | undefined;
+  if (!key) return null;
+  if (key.type === 'Identifier' && typeof key.name === 'string') return key.name;
+  if (key.type === 'Literal' && typeof key.value === 'string') return key.value;
+  return null;
+}
+
+function resolveImportFile(repoRoot: string, fromFile: string, spec: string): string | null {
+  if (spec.startsWith('.')) {
+    const base = resolve(join(fromFile, '..'), spec);
+    for (const candidate of [base, `${base}.ts`, join(base, 'index.ts')]) {
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+    }
+    return null;
+  }
+  if (spec.startsWith('@arcward/')) {
+    const pkg = spec.slice('@arcward/'.length).split('/')[0];
+    if (!pkg) return null;
+    const entry = join(repoRoot, 'packages', pkg, 'src', 'index.ts');
+    if (existsSync(entry) && statSync(entry).isFile()) return entry;
+  }
+  return null;
+}
+
+async function loadModuleAst(
+  filePath: string,
+  cache: Map<string, AstNode>,
+): Promise<AstNode | null> {
+  const norm = resolve(filePath);
+  const cached = cache.get(norm);
+  if (cached) return cached;
+  if (!existsSync(norm)) return null;
+  const raw = readFileSync(norm, 'utf8');
+  const transformed = await transformWithOxc(raw, norm, { lang: 'ts' });
+  const ast = parseAst(transformed.code) as unknown as AstNode;
+  cache.set(norm, ast);
+  return ast;
+}
+
+function literalValue(node: unknown): string | number | boolean | undefined {
+  if (!isObjectNode(node)) return undefined;
+  if (node.type === 'Literal') {
+    const v = node.value;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return v;
+    return undefined;
+  }
+  if (
+    node.type === 'UnaryExpression' &&
+    node.operator === '-' &&
+    isObjectNode(node.argument) &&
+    node.argument.type === 'Literal' &&
+    typeof node.argument.value === 'number'
+  ) {
+    return -node.argument.value;
+  }
+  return undefined;
+}
+
+async function resolveIdentifierValue(
+  repoRoot: string,
+  filePath: string,
+  ident: string,
+  cache: Map<string, AstNode>,
+  depth = 0,
+): Promise<string | number | boolean | undefined> {
+  if (depth > 5) return undefined;
+  const ast = await loadModuleAst(filePath, cache);
+  const body = Array.isArray(ast?.body) ? (ast.body as AstNode[]) : [];
+
+  for (const node of body) {
+    if (node.type === 'VariableDeclaration' && Array.isArray(node.declarations)) {
+      for (const decl of node.declarations as AstNode[]) {
+        if (isObjectNode(decl.id) && decl.id.name === ident) {
+          const direct = literalValue(decl.init);
+          if (direct !== undefined) return direct;
+        }
+      }
+    }
+    if (node.type === 'ExportNamedDeclaration') {
+      if (isObjectNode(node.declaration) && node.declaration.type === 'VariableDeclaration') {
+        const decls = Array.isArray(node.declaration.declarations)
+          ? (node.declaration.declarations as AstNode[])
+          : [];
+        for (const decl of decls) {
+          if (isObjectNode(decl.id) && decl.id.name === ident) {
+            const direct = literalValue(decl.init);
+            if (direct !== undefined) return direct;
+          }
+        }
+      }
+      if (
+        isObjectNode(node.source) &&
+        typeof node.source.value === 'string' &&
+        Array.isArray(node.specifiers)
+      ) {
+        for (const spec of node.specifiers as AstNode[]) {
+          if (isObjectNode(spec.exported) && spec.exported.name === ident) {
+            const local =
+              isObjectNode(spec.local) && typeof spec.local.name === 'string'
+                ? spec.local.name
+                : ident;
+            const target = resolveImportFile(repoRoot, filePath, node.source.value);
+            if (target) {
+              const found = await resolveIdentifierValue(repoRoot, target, local, cache, depth + 1);
+              if (found !== undefined) return found;
+            }
+          }
+        }
+      }
+    }
+    if (
+      node.type === 'ImportDeclaration' &&
+      isObjectNode(node.source) &&
+      typeof node.source.value === 'string' &&
+      Array.isArray(node.specifiers)
+    ) {
+      for (const spec of node.specifiers as AstNode[]) {
+        if (isObjectNode(spec.local) && spec.local.name === ident) {
+          const imported =
+            isObjectNode(spec.imported) && typeof spec.imported.name === 'string'
+              ? spec.imported.name
+              : ident;
+          const target = resolveImportFile(repoRoot, filePath, node.source.value);
+          if (target) {
+            const found = await resolveIdentifierValue(
+              repoRoot,
+              target,
+              imported,
+              cache,
+              depth + 1,
+            );
+            if (found !== undefined) return found;
+          }
+        }
+      }
+    }
+  }
+
+  for (const node of body) {
+    if (
+      node.type === 'ExportAllDeclaration' &&
+      isObjectNode(node.source) &&
+      typeof node.source.value === 'string'
+    ) {
+      const target = resolveImportFile(repoRoot, filePath, node.source.value);
+      if (target) {
+        const found = await resolveIdentifierValue(repoRoot, target, ident, cache, depth + 1);
+        if (found !== undefined) return found;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+async function evalNodeValue(
+  repoRoot: string,
+  filePath: string,
+  node: unknown,
+  cache: Map<string, AstNode>,
+): Promise<string | number | boolean | undefined> {
+  const direct = literalValue(node);
+  if (direct !== undefined) return direct;
+  if (isObjectNode(node) && node.type === 'Identifier' && typeof node.name === 'string') {
+    return resolveIdentifierValue(repoRoot, filePath, node.name, cache);
+  }
+  return undefined;
+}
+
+function findDefaultObject(ast: AstNode): AstNode | null {
+  const body = Array.isArray(ast.body) ? (ast.body as AstNode[]) : [];
+  const localObjects = new Map<string, AstNode>();
+  for (const node of body) {
+    if (node.type === 'VariableDeclaration' && Array.isArray(node.declarations)) {
+      for (const decl of node.declarations as AstNode[]) {
+        if (
+          isObjectNode(decl.id) &&
+          typeof decl.id.name === 'string' &&
+          isObjectNode(decl.init) &&
+          decl.init.type === 'ObjectExpression'
+        ) {
+          localObjects.set(decl.id.name, decl.init);
+        }
+      }
+    } else if (node.type === 'ExportDefaultDeclaration' && isObjectNode(node.declaration)) {
+      if (node.declaration.type === 'ObjectExpression') return node.declaration;
+      if (node.declaration.type === 'Identifier' && typeof node.declaration.name === 'string') {
+        return localObjects.get(node.declaration.name) ?? null;
+      }
+    }
+  }
+  return null;
+}
+
+async function collectFlagManifestEntries(
+  repoRoot: string,
+): Promise<readonly DiscoveredFlagEntry[]> {
+  const flagsDir = join(repoRoot, 'apps', 'web', 'src', 'flags');
+  if (!existsSync(flagsDir)) return [];
+
+  const files = readdirSync(flagsDir)
+    .filter(
+      (f) =>
+        f.endsWith('.ts') &&
+        !f.endsWith('.test.ts') &&
+        !f.endsWith('.bench.ts') &&
+        !f.endsWith('.d.ts'),
+    )
+    .sort();
+
+  const astCache = new Map<string, AstNode>();
+  const byName = new Map<string, string>();
+  const entries: DiscoveredFlagEntry[] = [];
+
+  for (const file of files) {
+    const absPath = join(flagsDir, file);
+    const ast = await loadModuleAst(absPath, astCache);
+    const obj = ast ? findDefaultObject(ast) : null;
+    if (!obj || !Array.isArray(obj.properties)) {
+      throw new TypeError(`${file}: a flag file must default-export a FeatureFlag object`);
+    }
+
+    const props = new Map<string, unknown>();
+    for (const prop of obj.properties as AstNode[]) {
+      const key = propKeyName(prop);
+      if (key !== null) props.set(key, prop.value);
+    }
+
+    const name = await evalNodeValue(repoRoot, absPath, props.get('name'), astCache);
+    if (typeof name !== 'string' || !FLAG_NAME_RE.test(name)) {
+      throw new TypeError(`${file}: bad flag name "${String(name)}"`);
+    }
+    const existing = byName.get(name);
+    if (existing) {
+      throw new TypeError(`${file}: flag "${name}" is already defined by ${existing}`);
+    }
+    byName.set(name, file);
+
+    const defaultEnabled =
+      (await evalNodeValue(repoRoot, absPath, props.get('defaultEnabled'), astCache)) === true;
+    const replacesSkeletonHud =
+      (await evalNodeValue(repoRoot, absPath, props.get('replacesSkeletonHud'), astCache)) === true;
+
+    let defaults: DiscoveredFlagEntry['defaults'];
+    const rawDefaults = props.get('defaults');
+    if (rawDefaults !== undefined) {
+      if (!isObjectNode(rawDefaults) || rawDefaults.type !== 'ObjectExpression') {
+        throw new TypeError(`${file}: defaults must be a static { group, order } object literal`);
+      }
+      let group: unknown;
+      let order: unknown;
+      for (const sp of (rawDefaults.properties as AstNode[]) ?? []) {
+        const sk = propKeyName(sp);
+        if (sk === 'group') group = await evalNodeValue(repoRoot, absPath, sp.value, astCache);
+        if (sk === 'order') order = await evalNodeValue(repoRoot, absPath, sp.value, astCache);
+      }
+      if (typeof group !== 'string' || typeof order !== 'number' || !Number.isFinite(order)) {
+        throw new TypeError(`${file}: defaults must define literal group string and finite order`);
+      }
+      defaults = { group, order };
+    }
+
+    entries.push({
+      name,
+      absPath: absPath.split(sep).join('/'),
+      ...(defaults ? { defaults } : {}),
+      defaultEnabled,
+      replacesSkeletonHud,
+      hasConfigure: props.has('configure'),
+      hasApply: props.has('apply'),
+    });
+  }
+
+  return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+function isDefaultFlag(entry: DiscoveredFlagEntry): boolean {
+  return entry.defaultEnabled || entry.defaults !== undefined;
+}
+
+function isEagerBootConfigure(entry: DiscoveredFlagEntry): boolean {
+  return entry.hasConfigure && (isDefaultFlag(entry) || !entry.hasApply);
+}
+
+function renderFlagListModule(entries: readonly DiscoveredFlagEntry[], exportName: string): string {
+  const imports = entries
+    .map((e, i) => `import _f${i} from ${JSON.stringify(e.absPath)};`)
+    .join('\n');
+  const refs = entries.map((_, i) => `_f${i}`).join(', ');
+  return `${imports}\nexport const ${exportName} = [${refs}];\n`;
+}
+
+function renderManifestModule(entries: readonly DiscoveredFlagEntry[]): string {
+  const eager = entries.filter(isEagerBootConfigure);
+  const defaultEntries = entries
+    .filter((e) => e.defaults !== undefined)
+    .map((e) => ({ name: e.name, defaults: e.defaults }));
+  const descriptors = entries.map((e) => ({
+    name: e.name,
+    ...(e.defaultEnabled ? { defaultEnabled: true } : {}),
+    ...(e.defaults !== undefined ? { isDefault: true } : {}),
+    ...(e.replacesSkeletonHud ? { replacesSkeletonHud: true } : {}),
+    ...(e.hasConfigure ? { configure: true } : {}),
+    ...(e.hasApply ? { apply: true } : {}),
+  }));
+
+  return [
+    renderFlagListModule(eager, 'EAGER_DEFAULT_CONFIGURE_FLAGS'),
+    `export const DEFAULT_FLAG_ENTRIES = ${JSON.stringify(defaultEntries)};`,
+    `export const BOOT_FLAG_DESCRIPTORS = ${JSON.stringify(descriptors)};`,
+  ].join('\n');
+}
+
+/** Vite/Rolldown plugin providing `virtual:arcward-*-flags*` manifests for `apps/web` bench runs. */
+export function benchFlagManifestPlugin(repoRoot: string): Plugin {
+  const flagsDir = join(resolve(repoRoot), 'apps', 'web', 'src', 'flags');
+  return {
+    name: 'arcward-bench-flag-manifest',
+    resolveId(id) {
+      if (id === FLAG_MANIFEST_VIRTUAL_ID) return RESOLVED_FLAG_MANIFEST_ID;
+      if (id === FLAG_DEFAULT_LAZY_VIRTUAL_ID) return RESOLVED_FLAG_DEFAULT_LAZY_ID;
+      if (id === FLAG_OPTIN_LAZY_VIRTUAL_ID) return RESOLVED_FLAG_OPTIN_LAZY_ID;
+      return undefined;
+    },
+    async load(id) {
+      if (
+        id !== RESOLVED_FLAG_MANIFEST_ID &&
+        id !== RESOLVED_FLAG_DEFAULT_LAZY_ID &&
+        id !== RESOLVED_FLAG_OPTIN_LAZY_ID
+      ) {
+        return undefined;
+      }
+      const entries = await collectFlagManifestEntries(repoRoot);
+      if (id === RESOLVED_FLAG_MANIFEST_ID) return renderManifestModule(entries);
+      if (id === RESOLVED_FLAG_DEFAULT_LAZY_ID) {
+        return renderFlagListModule(
+          entries.filter((e) => !isEagerBootConfigure(e) && isDefaultFlag(e) && e.hasApply),
+          'DEFAULT_APPLY_FLAGS',
+        );
+      }
+      return renderFlagListModule(
+        entries.filter(
+          (e) => !isEagerBootConfigure(e) && !isDefaultFlag(e) && (e.hasConfigure || e.hasApply),
+        ),
+        'OPTIN_LAZY_FLAGS',
+      );
+    },
+    configureServer(server) {
+      const invalidateIfFlag = (changedPath: string) => {
+        if (!resolve(changedPath).startsWith(`${flagsDir}${sep}`)) return;
+        for (const virtualId of [
+          RESOLVED_FLAG_MANIFEST_ID,
+          RESOLVED_FLAG_DEFAULT_LAZY_ID,
+          RESOLVED_FLAG_OPTIN_LAZY_ID,
+        ]) {
+          const mod = server.moduleGraph.getModuleById(virtualId);
+          if (mod) server.moduleGraph.invalidateModule(mod);
+        }
+      };
+      server.watcher.on('add', invalidateIfFlag);
+      server.watcher.on('unlink', invalidateIfFlag);
+      server.watcher.on('change', invalidateIfFlag);
+    },
+  };
+}
