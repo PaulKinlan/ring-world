@@ -28,6 +28,14 @@ struct ReefShoalsParams {
   timing: vec4<f32>,
   // xyz: sunlit lagoon tint (linear), w: unused
   lighting: vec4<f32>,
+  // xyz: ring aquaticShoal primary RGB, w: wingAspectMul [0.85, 1.55]
+  ringPrimary: vec4<f32>,
+  // xyz: ring aquaticShoal secondary RGB, w: tailForkFactor [0, 1]
+  ringSecondary: vec4<f32>,
+  // xyz: ring aquaticShoal accent RGB, w: serenityAlpha [0, 1]
+  ringAccent: vec4<f32>,
+  // xyz: ring dusk biolum RGB, w: biolumGain [0.55, 2.0]
+  ringBiolum: vec4<f32>,
 }
 
 struct ReefShoalInstance {
@@ -98,15 +106,18 @@ fn vsReefShoal(
   }
 
   let radius = inst.posDepth.w;
+  let aspectMul = clamp(rsParams.ringPrimary.w, 0.85, 1.55);
+  let lateralRadius = radius * mix(1.0, aspectMul, 0.35 + 0.65 * kind);
   // quadUv.y = forward (+1 nose, -1 tail), quadUv.x = wing/lateral (-1..+1).
-  let dsVert = dsCenter + (fwdS * quadUv.y + rightS * quadUv.x) * radius;
-  let duVert = duCenter + (fwdU * quadUv.y + rightU * quadUv.x) * radius;
+  let dsVert = dsCenter + fwdS * quadUv.y * radius + rightS * quadUv.x * lateralRadius;
+  let duVert = duCenter + fwdU * quadUv.y * radius + rightU * quadUv.x * lateralRadius;
   let swimDepth = inst.posDepth.z;
 
   let centerPos = cylinderCamRelPos(dsCenter, duCenter, swimDepth, frame.cameraRing.z, frame.ring.x);
   let dist = length(centerPos);
   let farFade = 1.0 - smoothstep(145.0, 216.0, dist);
   let nearFade = smoothstep(0.8, 3.0, dist);
+  let serenityAlpha = clamp(rsParams.ringAccent.w, 0.0, 1.0);
 
   let vertPos = cylinderCamRelPos(dsVert, duVert, swimDepth, frame.cameraRing.z, frame.ring.x);
   out.clipPos = frame.viewProj * vec4<f32>(vertPos, 1.0);
@@ -117,7 +128,7 @@ fn vsReefShoal(
     clamp(kind, 0.0, 1.0),
     clamp(hueSeed, 0.0, 1.0),
     clamp(phase, 0.0, 6.2831855),
-    clamp(clarity * farFade * nearFade, 0.0, 1.0),
+    clamp(clarity * farFade * nearFade * serenityAlpha, 0.0, 1.0),
   ));
   return out;
 }
@@ -140,17 +151,24 @@ fn fsReefShoal(in: VsOut) -> @location(0) vec4<f32> {
   let daylight = clamp(rsParams.timing.z, 0.0, 1.0);
   let sunTint = clamp(rsParams.lighting.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let lightLevel = 0.22 + 0.78 * daylight;
+  let duskWeight = 1.0 - smoothstep(0.18, 0.72, daylight);
+  let ringPrimary = clamp(rsParams.ringPrimary.xyz, vec3<f32>(0.0), vec3<f32>(4.0));
+  let ringSecondary = clamp(rsParams.ringSecondary.xyz, vec3<f32>(0.0), vec3<f32>(4.0));
+  let ringAccent = clamp(rsParams.ringAccent.xyz, vec3<f32>(0.0), vec3<f32>(4.0));
+  let tailFork = clamp(rsParams.ringSecondary.w, 0.0, 1.0);
+  let biolumGain = clamp(rsParams.ringBiolum.w, 0.55, 2.0);
+  let biolumCol = clamp(rsParams.ringBiolum.xyz, vec3<f32>(0.0), vec3<f32>(4.0)) * biolumGain;
 
   if (kind >= 0.5) {
-    // Gliding giant manta ray silhouette: swept diamond wings + gentle wingtip undulation + whip tail.
+    // Gliding pelagic manta/ray silhouette: swept wings + wingtip wave + strangeness tail fork.
     let ax = abs(uv.x);
     let y = uv.y;
     let wingWave = sin(swimPhase - ax * 2.8) * 0.055 * ax;
     let wy = y + wingWave;
 
     // Swept pectoral wing diamond boundary: broadest near y = 0.12, tapering toward nose & tail base.
-    let frontEdge = 0.52 - ax * 0.56;
-    let backEdge = -0.34 + ax * 0.36;
+    let frontEdge = 0.52 - ax * (0.56 - 0.08 * tailFork);
+    let backEdge = -0.34 + ax * (0.36 + 0.08 * tailFork);
     let inWingY = smoothstep(backEdge - 0.08, backEdge + 0.05, wy) *
       (1.0 - smoothstep(frontEdge - 0.06, frontEdge + 0.06, wy));
     let inWingX = 1.0 - smoothstep(0.84, 0.96, ax);
@@ -161,25 +179,33 @@ fn fsReefShoal(in: VsOut) -> @location(0) vec4<f32> {
     let lobeDy = (y - 0.56) * 5.8;
     let lobeMask = 1.0 - smoothstep(0.55, 1.0, lobeDx * lobeDx + lobeDy * lobeDy);
 
-    // Slender whip tail trailing behind (-0.30 down to -0.94) with gentle sinusoidal sway.
+    // Slender trailing tail (splits cleanly into twin tail streamers on high-strangeness rings).
     let tailSway = sin(swimPhase * 1.15 - y * 4.0) * 0.045 * clamp(-y - 0.25, 0.0, 1.0);
-    let tailMask =
-      (1.0 - smoothstep(0.014, 0.042, abs(uv.x - tailSway))) *
+    let forkSep = tailFork * 0.095 * clamp(-y - 0.45, 0.0, 1.0);
+    let tailCore =
+      (1.0 - smoothstep(0.014, 0.042, abs(uv.x - tailSway - forkSep))) *
       smoothstep(-0.96, -0.84, y) *
       (1.0 - smoothstep(-0.34, -0.22, y));
+    let tailTwin =
+      (1.0 - smoothstep(0.012, 0.036, abs(uv.x - tailSway + forkSep))) *
+      smoothstep(-0.96, -0.84, y) *
+      (1.0 - smoothstep(-0.44, -0.30, y)) *
+      smoothstep(0.15, 0.55, tailFork);
+    let tailMask = max(tailCore, tailTwin);
 
     let bodyMask = max(max(wingMask, lobeMask * 0.85), tailMask * 0.8);
     if (bodyMask <= 0.02) {
       return vec4<f32>(0.0);
     }
 
-    // Deep slate-indigo pelagic back with subtle turquoise shoulder markings & sunlit water shimmer.
+    // Ring-native pelagic dorsal tone + star-tinted shoulder markings + dusk bioluminescent nodes.
     let shoulder = (1.0 - smoothstep(0.06, 0.26, abs(ax - 0.24))) *
       (1.0 - smoothstep(0.06, 0.24, abs(wy - 0.18)));
-    let baseDark = vec3<f32>(0.04, 0.13, 0.21) * lightLevel;
-    let causticRim = vec3<f32>(0.16, 0.56, 0.62) * sunTint * lightLevel;
+    let baseDark = mix(vec3<f32>(0.04, 0.13, 0.21), ringPrimary * 0.65, 0.75) * lightLevel;
+    let causticRim = mix(vec3<f32>(0.16, 0.56, 0.62), ringAccent * 1.25, 0.72) * sunTint * lightLevel;
+    let shoulderGlow = biolumCol * duskWeight * shoulder * 0.55;
     let rgb = clampReefShoalHdr(
-      mix(baseDark, causticRim, clamp(shoulder * 0.45 + 0.15 * daylight, 0.0, 0.72)),
+      mix(baseDark, causticRim, clamp(shoulder * 0.45 + 0.15 * daylight, 0.0, 0.72)) + shoulderGlow,
       rsParams.timing.w,
     );
     let alpha = clamp(bodyMask * vis * 0.64, 0.0, 0.68);
@@ -218,11 +244,12 @@ fn fsReefShoal(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Deep teal-cobalt underwater fish silhouettes with sunlit silver-turquoise dorsal flashes.
-  let shoalDark = mix(vec3<f32>(0.05, 0.18, 0.26), vec3<f32>(0.07, 0.24, 0.30), hueSeed) * lightLevel;
-  let silverGlint = vec3<f32>(0.46, 0.84, 0.86) * sunTint * lightLevel;
+  // Ring-native shallow-lagoon sea-lineage silhouettes with star-tinted dorsal flashes & dusk biolum.
+  let shoalDark = mix(ringPrimary, ringSecondary, hueSeed) * 0.78 * lightLevel;
+  let silverGlint = mix(vec3<f32>(0.46, 0.84, 0.86), ringAccent * 1.35, 0.72) * sunTint * lightLevel;
+  let duskFlash = biolumCol * duskWeight * glintMask * 0.48;
   let rgb = clampReefShoalHdr(
-    mix(shoalDark, silverGlint, clamp(glintMask * (0.35 + 0.55 * daylight), 0.0, 0.85)),
+    mix(shoalDark, silverGlint, clamp(glintMask * (0.35 + 0.55 * daylight), 0.0, 0.85)) + duskFlash,
     rsParams.timing.w,
   );
   let alpha = clamp(fishMask * vis * 0.62, 0.0, 0.66);

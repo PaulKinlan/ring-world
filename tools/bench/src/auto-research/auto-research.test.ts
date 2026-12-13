@@ -333,6 +333,9 @@ describe('self-contained Performance Dashboard HTML generator (#5376)', () => {
       expect(html).toContain('id="tier-select"');
       expect(html).toContain('id="gpu-pass-chart"');
       expect(html).toContain('id="wat-chart"');
+      expect(html).toContain('id="lifecycle-cards"');
+      expect(html).toContain('id="lifecycle-body"');
+      expect(html).toContain('Size / N_amortize');
       expect(html).toContain('id="ledger-chart"');
       // Escaped JSON must never allow premature </script> breakout.
       expect(html).not.toContain('</script><img');

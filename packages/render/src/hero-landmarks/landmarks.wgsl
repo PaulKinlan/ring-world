@@ -1,15 +1,16 @@
 // Instanced sculpted 3D hero landmarks & dusk waypoint beacons (`?flags=hero-landmarks`, order 234).
-// Prepended by `pass.ts` with f16/f32 type aliases (`hlf16`, `hlvec2..hlvec4`), FRAME_UNIFORMS_WGSL,
-// CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
+// Prepended by `pipelines.ts` with f16/f32 type aliases (`hlf16`, `hlvec2..hlvec4`), FRAME_UNIFORMS_WGSL,
+// CYLINDER_MATH_WGSL, OCTAHEDRAL_WGSL, shadowAtWgsl(1, useF16), and ambientSampleWgsl(2).
 //
 // Design invariants:
 // - ZERO scale shrinking with distance: landmarks retain full true physical dimensions across
 //   their entire 4.5 km draw range; outer 3.5..4.5 km horizon fade uses interleaved gradient noise
-//   (IGN) screen-door dithering only when `distFade < 0.995`.
+//   (IGN) screen-door dithering only on fade-band pipelines (`fsHeroLandmarkFade` / `fsHeroLandmarkPrepassFade`),
+//   while solid and prepass-equal pipelines are strictly discard-free for hardware Early-Z / HSR.
 // - Restrained twilight/night beacon shimmer (`0.22 Hz <= 0.35 Hz`), `sunVis`-gated, frozen cleanly
 //   when `reducedMotion` sets `params.config.y = 0.0` (0-px frame delta).
-// - Reversed-Z depth-tested (`depthCompare: 'greater'`, `depthWriteEnabled: true`), coalesced into
-//   `sharedColorPass` (zero extra render passes), zero `pow(0.0, ...)` calls.
+// - Reversed-Z depth-tested (`depthCompare: 'equal'` after M1.5 prepass or `'greater'` standalone),
+//   coalesced into `sharedColorPass` (zero extra render passes), zero `pow(0.0, ...)` calls.
 
 struct HeroLandmarksParams {
   // x: animTimeS (wrapped), y: motionScale (0 when reducedMotion, 1 otherwise), z: drawDistanceM, w: reserved
@@ -57,9 +58,10 @@ fn ignDither(fragXY: vec2<f32>) -> f32 {
   return fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715))));
 }
 
-// Hue-preserving NaN-safe HDR clamp at the single opaque landmark fragment exit.
+// Hue-preserving NaN/Inf-safe HDR clamp at the opaque landmark fragment exit (Metal 3 -ffast-math safe).
 fn clampLandmarkHdr(rgb: vec3<f32>) -> vec3<f32> {
-  let finite = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let valid = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let finite = select(vec3<f32>(0.0), rgb, valid);
   let peak = max(finite.x, max(finite.y, finite.z));
   if (peak <= HERO_LANDMARKS_HDR_CAP) {
     return finite;
@@ -167,16 +169,59 @@ fn vsHeroLandmark(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   return out;
 }
 
+struct HeroLandmarkPrepassOut {
+  @location(0) normalRoughness: vec4<f32>,
+  @location(1) motion: vec2<f32>,
+};
+
+fn evalHeroLandmarkPrepass(in: VOut) -> HeroLandmarkPrepassOut {
+  let nRaw = vec3<f32>(in.normMat.xyz);
+  let nLenSq = dot(nRaw, nRaw);
+  let N = select(vec3<f32>(0.0, 0.0, 1.0), nRaw * inverseSqrt(max(nLenSq, 1e-12)), nLenSq > 1e-12);
+  let matZone = f32(in.normMat.w);
+  let isMetal = smoothstep(0.38, 0.66, matZone) * (1.0 - smoothstep(0.78, 0.92, matZone));
+  let roughness = mix(clamp(f32(in.localRough.w), 0.55, 0.95), 0.28, isMetal);
+
+  let invSize = select(
+    frame.viewport.zw,
+    frame.internalSize.zw,
+    frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5,
+  );
+  let curUv =
+    in.clipPos.xy * invSize - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  let prevClip = frame.prevViewProj * vec4<f32>(in.camRelPos, 1.0);
+  var motionUv = vec2<f32>(2.0, 2.0);
+  if (prevClip.w > 1e-6) {
+    let prevNdc = prevClip.xy / prevClip.w;
+    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+    motionUv = curUv - prevUv;
+  }
+
+  var out: HeroLandmarkPrepassOut;
+  out.normalRoughness = vec4<f32>(octEncode(N), roughness, 1.0 / 255.0);
+  out.motion = motionUv;
+  return out;
+}
+
+// Discard-free opaque prepass entry (Phase (a) before terrain -> full hardware Early-Z / HSR).
 @fragment
-fn fsHeroLandmark(in: VOut) -> @location(0) vec4<f32> {
-  // Smooth outer-range (3.5..4.5 km) horizon dither dissolve with zero physical scale shrinking.
+fn fsHeroLandmarkPrepass(in: VOut) -> HeroLandmarkPrepassOut {
+  return evalHeroLandmarkPrepass(in);
+}
+
+// Outer-range (3.5..4.5 km) horizon dither prepass entry (Phase (c) after terrain Hi-Z).
+@fragment
+fn fsHeroLandmarkPrepassFade(in: VOut) -> HeroLandmarkPrepassOut {
   let distFade = f32(in.beaconFade.w);
   if (distFade < 0.995) {
     if (ignDither(in.clipPos.xy) > distFade) {
       discard;
     }
   }
+  return evalHeroLandmarkPrepass(in);
+}
 
+fn shadeHeroLandmark(in: VOut) -> vec4<f32> {
   let nRaw = vec3<f32>(in.normMat.xyz);
   let nLenSq = dot(nRaw, nRaw);
   let N = select(vec3<f32>(0.0, 0.0, 1.0), nRaw * inverseSqrt(max(nLenSq, 1e-12)), nLenSq > 1e-12);
@@ -286,4 +331,22 @@ fn fsHeroLandmark(in: VOut) -> @location(0) vec4<f32> {
 
   let color = direct + indirectDiff + indirectSpec + emissive;
   return vec4<f32>(clampLandmarkHdr(color), 1.0);
+}
+
+// Discard-free lit fragment entry (used by prepass-equal coalesced path and solid standalone draws).
+@fragment
+fn fsHeroLandmark(in: VOut) -> @location(0) vec4<f32> {
+  return shadeHeroLandmark(in);
+}
+
+// Dithered lit fragment entry (used only for outer 3.5..4.5 km fade band when prepass did not run).
+@fragment
+fn fsHeroLandmarkFade(in: VOut) -> @location(0) vec4<f32> {
+  let distFade = f32(in.beaconFade.w);
+  if (distFade < 0.995) {
+    if (ignDither(in.clipPos.xy) > distFade) {
+      discard;
+    }
+  }
+  return shadeHeroLandmark(in);
 }

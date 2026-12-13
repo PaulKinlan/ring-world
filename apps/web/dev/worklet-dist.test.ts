@@ -199,9 +199,68 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
         }
 
         const totalMs = Date.now() - startedAt;
+
+        // Cold-load JS module count & consolidated boot-chunk budget (#5607):
+        // Prevents regressions back toward 46 index preloads / 329 cold-load JS requests.
+        const indexHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
+        const preloadJs = [
+          ...new Set(
+            [
+              ...indexHtml.matchAll(
+                /<(?:script|link)\b[^>]*(?:src|href)="\/?assets\/([^"?#]+\.js)"/gi,
+              ),
+            ]
+              .map((m) => m[1])
+              .filter((f): f is string => Boolean(f)),
+          ),
+        ];
+        expect(preloadJs.length).toBeLessThanOrEqual(10);
+
+        for (const singletonPrefix of [
+          'boot-shell-',
+          'boot-features-',
+          'default-passes-',
+          'default-render-bridges-',
+          'default-lazy-systems-',
+        ]) {
+          expect(
+            jsAssets.filter((file) => file.startsWith(singletonPrefix)),
+            `expected exactly one ${singletonPrefix}*.js chunk`,
+          ).toHaveLength(1);
+        }
+
+        const staticDeps = new Map<string, string[]>();
+        for (const file of jsAssets) {
+          const code = readFileSync(join(assetsDir, file), 'utf8');
+          const deps = new Set<string>();
+          for (const m of code.matchAll(/\b(?:from|import)\s*['"]\.\/([^'"]+\.js)['"]/g)) {
+            if (m[1]) deps.add(m[1]);
+          }
+          staticDeps.set(file, [...deps]);
+        }
+        const bootClosureRoots = [
+          ...preloadJs,
+          ...jsAssets.filter((f) =>
+            /^(?:boot-features|onboarding-boot|render-boot|default-passes|default-render-bridges|sim-boot|default-lazy-systems|worldgen-boot|start-view-worker|site-worker-boot|world-probe-worldgen-boot)-/.test(
+              f,
+            ),
+          ),
+        ];
+        const bootClosure = new Set<string>();
+        const queue = [...bootClosureRoots];
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          if (!cur || bootClosure.has(cur)) continue;
+          bootClosure.add(cur);
+          for (const dep of staticDeps.get(cur) ?? []) queue.push(dep);
+        }
+
         console.info(
-          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length}`,
+          `[worklet-dist] build=${buildMs}ms total=${totalMs}ms budget=${PRODUCTION_BUILD_BUDGET_MS}ms timeout=${PRODUCTION_BUILD_TIMEOUT_MS}ms worklets=${workletJsFiles.length} jsAssets=${jsAssets.length} preloads=${preloadJs.length} bootClosure=${bootClosure.size}`,
         );
+
+        expect(bootClosure.size).toBeLessThanOrEqual(80);
+        expect(jsAssets.length).toBeLessThanOrEqual(800);
 
         // Tree-shaking `@arcward/audio` keeps all 34 AudioWorklets imported by `apps/web` self-contained
         // while omitting the 3 unreferenced package worklets (`salar-saltflats`, `unified-worklet`, `wind`).
