@@ -24,10 +24,13 @@ fn sampleReflectionProbe(reflectDir: vec3<f32>, roughness: f32) -> vec3<f32> {
 // distortion when desired), smoothly blending into the pre-filtered sky-and-arch probe near edges
 // or where SSR confidence drops to zero.
 fn reflectionAt(uv: vec2<f32>, reflectDir: vec3<f32>, roughness: f32) -> vec3<f32> {
-  let clampedUv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
-  let ssr = textureSampleLevel(reflectionTex, reflectionSampler, clampedUv, 0.0);
   let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)) * 2.0;
   let inBounds = 1.0 - smoothstep(0.92, 1.0, edge);
+  if (inBounds <= 0.0) {
+    return sampleReflectionProbe(reflectDir, roughness);
+  }
+  let clampedUv = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+  let ssr = textureSampleLevel(reflectionTex, reflectionSampler, clampedUv, 0.0);
   let weight = clamp(ssr.a, 0.0, 1.0) * inBounds;
   if (weight >= 0.999) {
     return ssr.rgb;
