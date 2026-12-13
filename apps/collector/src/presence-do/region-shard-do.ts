@@ -53,6 +53,7 @@ import {
   SHARD_RATE_KICK_PER_SEC,
   SHARD_RATE_WARN_PER_SEC,
   validatePresenceAuthor,
+  validateTrustedAgentAuthor,
 } from './types.ts';
 
 export { regionShardDoId, type ShardSocketAttachment };
@@ -499,7 +500,7 @@ export class RegionShardDO {
 
   /** Explicitly disconnects an active headless virtual agent and emits `peer_left`. */
   removeVirtualAgent(rawAuthorId: unknown): boolean {
-    const valid = validatePresenceAuthor(rawAuthorId, 'agent');
+    const valid = validateTrustedAgentAuthor(rawAuthorId);
     if (!valid) return false;
     const existing = this.#virtualAgents.get(valid.authorId);
     if (!existing) return false;
@@ -601,10 +602,14 @@ export class RegionShardDO {
       );
     }
     const authorId = (raw as Record<string, unknown>).authorId;
-    const valid = validatePresenceAuthor(authorId, 'agent');
+    const valid = validateTrustedAgentAuthor(authorId);
     if (!valid) {
       return noStoreJson(
-        { ok: false, code: 'invalid_input', error: 'authorId must match agent:<provider>:<slug>' },
+        {
+          ok: false,
+          code: 'invalid_input',
+          error: 'authorId must match agent:<provider>:<slug> or agent:p_<32 hex>:<slot>',
+        },
         400,
       );
     }
