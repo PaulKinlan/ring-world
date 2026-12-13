@@ -10,7 +10,7 @@ import { type AcquireCheckSlotOptions, acquireCheckSlot } from './check-slots.ts
  */
 export async function withRenderSlot<T>(
   renderOnly: boolean,
-  options: Pick<AcquireCheckSlotOptions, 'dir' | 'shouldAbort' | 'waitTimeoutMs'>,
+  options: Pick<AcquireCheckSlotOptions, 'dir' | 'shouldAbort' | 'waitTimeoutMs' | 'onWait'>,
   run: (workers: NodeJS.ProcessEnv) => Promise<T>,
 ): Promise<T> {
   // Allow a long drain + full suite, but don't block the host indefinitely

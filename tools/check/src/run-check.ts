@@ -393,9 +393,6 @@ interface SharedBrowserStartResult {
  * spawning Chromium per package. Gracefully returns `handle: null` if unavailable (e.g. sandbox).
  */
 async function startSharedBrowserServer(): Promise<SharedBrowserStartResult> {
-  if (process.env.ARCWARD_BROWSER_WS_ENDPOINT) {
-    return { handle: null };
-  }
   try {
     const pw = await import('playwright');
     const executablePath = process.env.ARCWARD_CHROMIUM?.trim();
@@ -438,6 +435,52 @@ async function startSharedBrowserServer(): Promise<SharedBrowserStartResult> {
       skippedReason: msg.split('\n')[0] ?? 'unavailable',
     };
   }
+}
+
+/** Serial browser commands share a launch until admission actually has to wait. */
+export function createBrowserSession(enabled: boolean, start = startSharedBrowserServer) {
+  let launch: Promise<SharedBrowserHandle | null> | undefined;
+  let closing: Promise<void> | undefined;
+  const warm = () => {
+    if (!enabled || process.env.ARCWARD_BROWSER_WS_ENDPOINT) return;
+    launch ??= start().then(({ handle, skippedReason }) => {
+      if (skippedReason) {
+        console.log(
+          `  [shared-browser] skipped shared Chromium server (${skippedReason}); packages will launch directly.`,
+        );
+      }
+      return handle;
+    });
+    return launch;
+  };
+  // Signals and finally must await the same close, even mid-launch or mid-eviction.
+  const close = async () => {
+    if (launch) {
+      closing = launch.then((handle) => handle?.close());
+      launch = undefined;
+    }
+    await closing;
+  };
+  function run<T>(
+    renderOnly: boolean,
+    admission: Parameters<typeof withRenderSlot>[1],
+    command: (env: NodeJS.ProcessEnv) => Promise<T>,
+  ) {
+    return withRenderSlot(renderOnly, { ...admission, onWait: close }, async (workers) => {
+      const handle = await warm();
+      if (admission.shouldAbort?.()) throw new Error('Aborted browser command');
+      if (!handle) return command(workers);
+      const existing = process.env.NO_PROXY ?? process.env.no_proxy;
+      const loopback = existing ? `${existing},127.0.0.1,localhost` : '127.0.0.1,localhost';
+      return command({
+        ...workers,
+        ARCWARD_BROWSER_WS_ENDPOINT: handle.wsEndpoint,
+        NO_PROXY: loopback,
+        no_proxy: loopback,
+      });
+    });
+  }
+  return { warm, close, run };
 }
 
 async function main() {
@@ -518,36 +561,16 @@ async function main() {
   // (`test:browser`) so check and browser locks can never nest or deadlock (#5389).
   let cancelled = false;
   let checkLease: CheckSlotLease | null = null;
-  let sharedBrowser: SharedBrowserHandle | null = null;
-  let sharedBrowserPromise: Promise<SharedBrowserStartResult> | null = null;
+  const session = createBrowserSession(willRunBrowser && !noSharedBrowser);
   const releaseCheckLease = () => {
     const lease = checkLease;
     checkLease = null;
     lease?.release();
   };
-  const finishSharedBrowserStart = async () => {
-    const result = await sharedBrowserPromise;
-    if (result?.skippedReason) {
-      console.log(
-        `  [shared-browser] skipped shared Chromium server (${result.skippedReason}); packages will launch directly.`,
-      );
-    }
-    return result?.handle ?? null;
-  };
-  const cleanupSharedBrowser = async () => {
-    let handle = sharedBrowser;
-    if (!handle && sharedBrowserPromise) {
-      const res = await sharedBrowserPromise.catch(() => ({ handle: null }));
-      handle = res.handle;
-    }
-    sharedBrowser = null;
-    sharedBrowserPromise = null;
-    await handle?.close();
-  };
   const onSignal = () => {
     cancelled = true;
     releaseCheckLease();
-    void cleanupSharedBrowser().finally(() => process.exit(130));
+    void session.close().finally(() => process.exit(130));
   };
 
   process.once('SIGINT', onSignal);
@@ -567,16 +590,7 @@ async function main() {
         if (slotReady) {
           // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
           // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
-          if (willRunBrowser && !noSharedBrowser) {
-            sharedBrowserPromise = startSharedBrowserServer().then(async (res) => {
-              if (cancelled) {
-                await res.handle?.close();
-                return { handle: null };
-              }
-              sharedBrowser = res.handle;
-              return res;
-            });
-          }
+          void session.warm();
 
           // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
           // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
@@ -609,20 +623,6 @@ async function main() {
     // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
     // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
     if (willRunBrowser && slotReady && !cancelled) {
-      sharedBrowser = await finishSharedBrowserStart();
-      const existingNoProxy = process.env.NO_PROXY ?? process.env.no_proxy ?? '';
-      const loopbackNoProxy = existingNoProxy
-        ? `${existingNoProxy},127.0.0.1,localhost`
-        : '127.0.0.1,localhost';
-      const turboEnv: NodeJS.ProcessEnv = sharedBrowser
-        ? {
-            ...env,
-            ARCWARD_BROWSER_WS_ENDPOINT: sharedBrowser.wsEndpoint,
-            NO_PROXY: loopbackNoProxy,
-            no_proxy: loopbackNoProxy,
-          }
-        : env;
-
       const schedule = buildPhase2bBrowserSchedule({
         browser,
         runAllBrowser,
@@ -642,8 +642,8 @@ async function main() {
       for (const line of schedule.logs) console.log(line);
       for (const cmd of schedule.commands) {
         if (cancelled) break;
-        const browserRes = await withRenderSlot(cmd.renderOnly, admission, (workers) =>
-          runStreaming(cmd.label, 'pnpm', cmd.args, { ...turboEnv, ...workers }),
+        const browserRes = await session.run(cmd.renderOnly, admission, (browserEnv) =>
+          runStreaming(cmd.label, 'pnpm', cmd.args, { ...env, ...browserEnv }),
         );
         ok = browserRes.ok && ok;
         outputs.push(browserRes.output);
@@ -657,7 +657,7 @@ async function main() {
     releaseCheckLease();
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
-    await cleanupSharedBrowser();
+    await session.close();
   }
 
   const times = outputs.flatMap(parseFileTimes).sort((a, b) => b.seconds - a.seconds);
