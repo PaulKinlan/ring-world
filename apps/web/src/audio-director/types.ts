@@ -2,84 +2,198 @@
 // (`apps/web/src/audio-director/`, Concept Sweep Lens 3 #1c).
 import type {
   AcousticCue,
-  AlpineGlacierHandle,
-  AmbientMusicController,
-  AudioDirector,
-  AudioMixState,
-  AuroraChoirHandle,
-  BeaconChimesHandle,
-  BiomeAmbienceHandle,
-  BuildersGateHandle,
   CaveAcousticTheme,
-  CaveDripHandle,
   CaveDripSample,
-  CoralLagoonHandle,
-  CylinderResonanceHandle,
-  DesertCanyonHandle,
-  ExcavationBedHandle,
-  HabitatAcousticsHandle,
-  MusicBloomKind,
-  ObsidianSteppeHandle,
-  RedwoodCanopyHandle,
-  RingMusicProfile,
   RingMusicSeedInput,
-  ShelterHearthHandle,
-  SoaringWindHandle,
-  StormFrontAudioHandle,
-  TidalEstuaryHandle,
-  TransitMaglevHandle,
-  TraversalAudioHandle,
-  VolcanicGeothermalHandle,
-  WaterAcousticsHandle,
 } from '@arcward/audio';
 import type { Condition, RingSpec } from '@arcward/core';
-import type { AudioDirectorAuroraChoirStatus } from './model/aurora-choir.ts';
-import type { AudioDirectorBeaconStatus } from './model/beacons.ts';
-import type { AudioDirectorBiomeStatus } from './model/biome.ts';
-import type { AudioDirectorBuildersGateStatus } from './model/builders-gate.ts';
-import type { AudioDirectorCaveDripStatus, BuildCaveDripSampleInput } from './model/cave-drip.ts';
-import type { AudioDirectorCoralLagoonStatus } from './model/coral-lagoon.ts';
-import type { AudioDirectorCylinderStatus } from './model/cylinder.ts';
-import type { AudioDirectorDesertStatus } from './model/desert.ts';
-import type { AudioDirectorExcavationStatus } from './model/excavation.ts';
-import type { AudioDirectorGlacierStatus } from './model/glacier.ts';
-import type { AudioDirectorHabitatStatus } from './model/habitat.ts';
-import type { AudioDirectorMaglevStatus } from './model/maglev.ts';
-import type { AudioDirectorObsidianSteppeStatus } from './model/obsidian-steppe.ts';
-import type { AudioDirectorRedwoodCanopyStatus } from './model/redwood-canopy.ts';
+import type { BuildCaveDripSampleInput } from './model/cave-drip.ts';
 import { clamp01, isPoseInOptionBWindow, ringSpecSeedUint32 } from './model/shared.ts';
-import type { AudioDirectorShelterStatus } from './model/shelter.ts';
-import type { AudioDirectorSoaringWindStatus } from './model/soaring-wind.ts';
-import type { AudioDirectorStormStatus } from './model/storm.ts';
 import { CAVE_DRIP_VACUUM_DENSITY } from './model/thresholds.ts';
-import type { AudioDirectorTidalEstuaryStatus } from './model/tidal-estuary.ts';
-import type { AudioDirectorTraversalStatus } from './model/traversal.ts';
-import type { AudioDirectorVolcanicStatus } from './model/volcanic.ts';
-import type { AudioDirectorWaterStatus } from './model/water.ts';
 
-export * from './model/aurora-choir.ts';
-export * from './model/beacons.ts';
-export * from './model/biome.ts';
-export * from './model/builders-gate.ts';
-export * from './model/cave-drip.ts';
-export * from './model/coral-lagoon.ts';
-export * from './model/cylinder.ts';
-export * from './model/desert.ts';
-export * from './model/excavation.ts';
-export * from './model/glacier.ts';
-export * from './model/habitat.ts';
-export * from './model/maglev.ts';
-export * from './model/obsidian-steppe.ts';
-export * from './model/redwood-canopy.ts';
+export {
+  AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN,
+  AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS,
+  type AudioDirectorAuroraChoirStatus,
+  type BuildAuroraChoirSampleInput,
+  buildAuroraChoirSample,
+  formatAudioDirectorAuroraChoirStatus,
+  resolveAudioDirectorAuroraChoirStatus,
+  resolveAuroraChoirMode,
+} from './model/aurora-choir.ts';
+export {
+  AUDIO_DIRECTOR_BEACON_BASE_GAIN,
+  AUDIO_DIRECTOR_BEACON_CELL_M,
+  type AudioDirectorBeaconStatus,
+  type BeaconLandmarkCandidate,
+  type BuildBeaconChimeParamsInput,
+  buildBeaconChimeParams,
+  generateDeterministicBeaconCandidates,
+  resolveAudioDirectorBeaconStatus,
+  resolveNearbyBeaconChimeSources,
+} from './model/beacons.ts';
+export {
+  AUDIO_DIRECTOR_BIOME_BASE_GAIN,
+  type AudioDirectorBiomeStatus,
+  type BuildBiomeAmbienceInput,
+  buildBiomeAmbienceSample,
+  formatAudioDirectorBiomeStatus,
+  resolveAudioDirectorBiomeStatus,
+} from './model/biome.ts';
+export {
+  AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
+  type AudioDirectorBuildersGateStatus,
+  type BuildBuildersGateInput,
+  buildBuildersGateSample,
+  formatAudioDirectorBuildersGateStatus,
+  resolveAudioDirectorBuildersGateStatus,
+} from './model/builders-gate.ts';
+export {
+  AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN,
+  type AudioDirectorCaveDripStatus,
+  type BuildCaveDripSampleInput,
+  formatAudioDirectorCaveDripStatus,
+  resolveAudioDirectorCaveDripStatus,
+} from './model/cave-drip.ts';
+export {
+  AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
+  AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS,
+  type AudioDirectorCoralLagoonStatus,
+  type BuildCoralLagoonSampleInput,
+  buildCoralLagoonSample,
+  formatAudioDirectorCoralLagoonStatus,
+  resolveAudioDirectorCoralLagoonStatus,
+  resolveCoralLagoonMode,
+} from './model/coral-lagoon.ts';
+export {
+  AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
+  type AudioDirectorCylinderStatus,
+  type BuildCylinderResonanceInput,
+  buildCylinderResonanceSample,
+  formatAudioDirectorCylinderStatus,
+  resolveAudioDirectorCylinderStatus,
+} from './model/cylinder.ts';
+export {
+  AUDIO_DIRECTOR_DESERT_BASE_GAIN,
+  type AudioDirectorDesertStatus,
+  type BuildDesertCanyonInput,
+  buildDesertCanyonSample,
+  formatAudioDirectorDesertStatus,
+  resolveAudioDirectorDesertStatus,
+} from './model/desert.ts';
+export type { AudioDirectorController, AudioDirectorStatus } from './model/director.ts';
+export {
+  AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
+  type AudioDirectorExcavationStatus,
+  type BuildExcavationBedSampleInput,
+  buildExcavationBedSample,
+  EXCAVATION_ACTIVITY_DECAY_MS,
+  formatAudioDirectorExcavationStatus,
+  normalizeDigStratum,
+  resolveAudioDirectorExcavationStatus,
+} from './model/excavation.ts';
+export {
+  AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
+  type AudioDirectorGlacierStatus,
+  type BuildAlpineGlacierInput,
+  buildAlpineGlacierSample,
+  formatAudioDirectorGlacierStatus,
+  resolveAudioDirectorGlacierStatus,
+} from './model/glacier.ts';
+export {
+  AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
+  type AudioDirectorHabitatStatus,
+  deriveHabitatBiomeMix,
+  ringSpecToHabitatRing,
+} from './model/habitat.ts';
+export {
+  AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
+  type AudioDirectorMaglevStatus,
+  type BuildTransitMaglevInput,
+  buildTransitMaglevSample,
+  formatAudioDirectorMaglevStatus,
+  resolveAudioDirectorMaglevStatus,
+} from './model/maglev.ts';
+export {
+  AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS,
+  AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
+  type AudioDirectorObsidianSteppeStatus,
+  type BuildObsidianSteppeSampleInput,
+  buildObsidianSteppeSample,
+  formatAudioDirectorObsidianSteppeStatus,
+  resolveAudioDirectorObsidianSteppeStatus,
+  resolveObsidianSteppeMode,
+} from './model/obsidian-steppe.ts';
+export {
+  AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
+  AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS,
+  type AudioDirectorRedwoodCanopyStatus,
+  type BuildRedwoodCanopySampleInput,
+  buildRedwoodCanopySample,
+  formatAudioDirectorRedwoodCanopyStatus,
+  resolveAudioDirectorRedwoodCanopyStatus,
+  resolveRedwoodCanopyMode,
+} from './model/redwood-canopy.ts';
 export { clamp01, isPoseInOptionBWindow, isWorldSInOptionBWindow } from './model/shared.ts';
-export * from './model/shelter.ts';
-export * from './model/soaring-wind.ts';
-export * from './model/storm.ts';
+export {
+  AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
+  type AudioDirectorShelterStatus,
+  type BuildShelterHearthInput,
+  buildShelterHearthSample,
+  formatAudioDirectorShelterStatus,
+  resolveAudioDirectorShelterStatus,
+} from './model/shelter.ts';
+export {
+  AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
+  type AudioDirectorSoaringWindStatus,
+  type BuildSoaringWindSampleInput,
+  buildSoaringWindSample,
+  formatAudioDirectorSoaringWindStatus,
+  resolveAudioDirectorSoaringWindStatus,
+} from './model/soaring-wind.ts';
+export {
+  AUDIO_DIRECTOR_STORM_BASE_GAIN,
+  AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
+  type AudioDirectorStormStatus,
+  extractStormWeatherSample,
+  type StormWeatherSnapshot,
+  weatherDetailToStormIntensity,
+} from './model/storm.ts';
 export { AUDIO_DIRECTOR_THRESHOLD_MIRRORS } from './model/thresholds.ts';
-export * from './model/tidal-estuary.ts';
-export * from './model/traversal.ts';
-export * from './model/volcanic.ts';
-export * from './model/water.ts';
+export {
+  AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS,
+  AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN,
+  type AudioDirectorTidalEstuaryStatus,
+  type BuildTidalEstuarySampleInput,
+  buildTidalEstuarySample,
+  formatAudioDirectorTidalEstuaryStatus,
+  resolveAudioDirectorTidalEstuaryStatus,
+  resolveTidalEstuaryMode,
+} from './model/tidal-estuary.ts';
+export {
+  AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
+  type AudioDirectorTraversalStatus,
+  classifyTraversalMode,
+  resolveTraversalSurfaceForPose,
+} from './model/traversal.ts';
+export {
+  AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN,
+  type AudioDirectorVolcanicStatus,
+  type BuildVolcanicGeothermalInput,
+  buildVolcanicGeothermalSample,
+  formatAudioDirectorVolcanicStatus,
+  resolveAudioDirectorVolcanicStatus,
+} from './model/volcanic.ts';
+export {
+  AUDIO_DIRECTOR_WATER_BASE_GAIN,
+  type AudioDirectorWaterStatus,
+  type BuildWaterAcousticsInput,
+  buildWaterAcousticsSample,
+  formatAudioDirectorWaterStatus,
+  type GeneratorWaterProfile,
+  resolveAudioDirectorWaterStatus,
+  resolveGeneratorWaterProfile,
+} from './model/water.ts';
 
 function isCaveAcousticTheme(v: unknown): v is CaveAcousticTheme {
   return (
@@ -126,78 +240,6 @@ export interface AudioCaptionDetail {
   readonly pan: number;
   readonly intensity: number;
   readonly tsMs: number;
-}
-
-/** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
-export interface AudioDirectorStatus {
-  readonly active: boolean;
-  readonly unlocked: boolean;
-  readonly muted: boolean;
-  readonly mono: boolean;
-  readonly mix: AudioMixState;
-  readonly musicProfile: RingMusicProfile;
-  readonly lastBloom: MusicBloomKind | null;
-  readonly windIntensity: number;
-  readonly enclosure: number;
-  readonly daylight: number;
-  readonly eclipse: number;
-  readonly habitat: AudioDirectorHabitatStatus;
-  readonly traversal: AudioDirectorTraversalStatus;
-  readonly storm: AudioDirectorStormStatus;
-  readonly biome: AudioDirectorBiomeStatus;
-  readonly beacons: AudioDirectorBeaconStatus;
-  readonly water: AudioDirectorWaterStatus;
-  readonly cylinder: AudioDirectorCylinderStatus;
-  readonly volcanic: AudioDirectorVolcanicStatus;
-  readonly glacier: AudioDirectorGlacierStatus;
-  readonly desert: AudioDirectorDesertStatus;
-  readonly shelter: AudioDirectorShelterStatus;
-  readonly buildersGate: AudioDirectorBuildersGateStatus;
-  readonly maglev: AudioDirectorMaglevStatus;
-  readonly soaringWind: AudioDirectorSoaringWindStatus;
-  readonly excavation: AudioDirectorExcavationStatus;
-  readonly caveDrip: AudioDirectorCaveDripStatus;
-  readonly auroraChoir: AudioDirectorAuroraChoirStatus;
-  readonly tidalEstuary: AudioDirectorTidalEstuaryStatus;
-  readonly redwoodCanopy: AudioDirectorRedwoodCanopyStatus;
-  readonly obsidianSteppe: AudioDirectorObsidianSteppeStatus;
-  readonly coralLagoon: AudioDirectorCoralLagoonStatus;
-}
-
-/** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
-export interface AudioDirectorController {
-  readonly director: AudioDirector;
-  readonly music: AmbientMusicController;
-  readonly habitat: HabitatAcousticsHandle | null;
-  readonly traversal: TraversalAudioHandle | null;
-  readonly storm: StormFrontAudioHandle | null;
-  readonly biome: BiomeAmbienceHandle | null;
-  readonly beacons: BeaconChimesHandle | null;
-  readonly water: WaterAcousticsHandle | null;
-  readonly cylinder: CylinderResonanceHandle | null;
-  readonly volcanic: VolcanicGeothermalHandle | null;
-  readonly glacier: AlpineGlacierHandle | null;
-  readonly desert: DesertCanyonHandle | null;
-  readonly shelter: ShelterHearthHandle | null;
-  readonly buildersGate: BuildersGateHandle | null;
-  readonly maglev: TransitMaglevHandle | null;
-  readonly soaringWind: SoaringWindHandle | null;
-  readonly excavation: ExcavationBedHandle | null;
-  readonly caveDrip: CaveDripHandle | null;
-  readonly auroraChoir: AuroraChoirHandle | null;
-  readonly tidalEstuary: TidalEstuaryHandle | null;
-  readonly redwoodCanopy: RedwoodCanopyHandle | null;
-  readonly obsidianSteppe: ObsidianSteppeHandle | null;
-  readonly coralLagoon: CoralLagoonHandle | null;
-  readonly muted: boolean;
-  readonly unlocked: boolean;
-  getStatus(): AudioDirectorStatus;
-  setMuted(muted: boolean): void;
-  toggleMute(): boolean;
-  triggerBloom(kind: MusicBloomKind): boolean;
-  sampleNow(): void;
-  unlock(): void;
-  stop(): void;
 }
 
 /** Deterministic tracker for detecting sunlit -> shadow-square eclipse onset transitions. */
