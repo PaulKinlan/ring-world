@@ -1275,4 +1275,57 @@ describe('SidekickDO server continuation (#4878)', () => {
       sqlite.close();
     }
   });
+
+  it('guarantees at least one runner slice when snapshot decode triggers a 25 ms host pause (#5938)', async () => {
+    const env = makeTestEnv();
+    const alice = await testSession(env);
+    const storage = createFakeDoStorage();
+    let wallNow = Date.UTC(2026, 11, 13, 22, 0, 0);
+    let cpuTick = 0;
+    const cpuPausing = () => {
+      cpuTick += 30;
+      return cpuTick;
+    };
+
+    const doInstance = new SidekickDO(createFakeDoState(storage), {
+      env,
+      now: () => wallNow,
+      cpuNow: cpuPausing,
+      sliceMaxCpuMs: 25,
+      sliceMaxOps: 4,
+      dailyCpuMs: 30_000,
+    });
+    const tasks: SidekickTask[] = [
+      {
+        ownerId: alice.playerId,
+        sidekick: `${alice.playerId}:1`,
+        id: 'pause-flatten-1',
+        commandId: 'pause-cmd-1',
+        behaviour: { kind: 'terraform', area: '@target', radiusM: 2.0, shape: 'flatten' },
+      },
+    ];
+    const handoffRes = await doInstance.fetch(
+      new Request('https://sidekick.internal/handoff', {
+        method: 'POST',
+        headers: { ...alice.human, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          worldScope: 'private',
+          leaseVersion: 0,
+          snapshot: encodeSidekickSnapshotWire(makeTestSnapshot(alice.playerId, tasks)),
+          resolvedRefs: { '@target': { ts0: 0, s: 1_024, u: 0, h: 42 } },
+        }),
+      }),
+    );
+    expect(handoffRes.status).toBe(200);
+
+    wallNow += 500;
+    await doInstance.alarm();
+    const status = (await (
+      await doInstance.fetch(
+        new Request('https://sidekick.internal/status', { headers: alice.human }),
+      )
+    ).json()) as { metrics: { alarms: number }; completedOps: number };
+    expect(status.metrics.alarms).toBe(1);
+    expect(status.completedOps).toBeGreaterThan(0);
+  });
 });
