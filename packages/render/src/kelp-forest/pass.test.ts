@@ -642,4 +642,80 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
   });
+
+  it('skips 0 draws on setSerenityGain(<= 0.005) and uploads distinct ring-native uniform tints per ring seed', async () => {
+    const ringA: RingSpec = { ...debugRing(), seed: 101n };
+    const ringB: RingSpec = {
+      ...debugRing(),
+      seed: 999991n,
+      star: { ...debugRing().star, colorRGB: [1.18, 0.78, 0.56] },
+    };
+    const uniformWrites: Float32Array[] = [];
+    const writeBuffer = vi.fn((_buf: GPUBuffer, _off: number, data: ArrayBufferView) => {
+      if (data.byteLength === 128) {
+        uniformWrites.push(
+          new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)),
+        );
+      }
+    });
+    const device = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+    const enc = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {},
+    };
+    const mkCtx = (ring: RingSpec) =>
+      ({
+        ring,
+        view: { ...emptyViewState(), h: 16, timeS: 10 },
+        width: 1280,
+        height: 720,
+        timeS: 10,
+        frameUniforms: {} as GPUBuffer,
+        sharedColorPass: { hasDepth: true, encoder: enc },
+      }) as unknown as Parameters<typeof pass.encode>[0];
+
+    const pass = createKelpForestPass({ heightSampler: () => -6.5 });
+    await pass.init(device, ringA);
+    pass.setSerenityGain(0, 0);
+    pass.encode(mkCtx(ringA));
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('inactive');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.setSerenityGain(0.005, 1);
+    pass.encode(mkCtx(ringA));
+    expect(pass.stats.drawCalls).toBe(0);
+
+    pass.setSerenityGain(1, 1);
+    pass.encode(mkCtx(ringA));
+    expect(pass.stats.drawCalls).toBe(1);
+
+    pass.setRing(ringB);
+    pass.encode(mkCtx(ringB));
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(uniformWrites.length).toBeGreaterThanOrEqual(2);
+    const first = uniformWrites[0];
+    const last = uniformWrites[uniformWrites.length - 1];
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+    const diff = Boolean(
+      first &&
+        last &&
+        first.slice(16, 28).some((v, idx) => Math.abs(v - (last[16 + idx] ?? v)) > 1e-4),
+    );
+    expect(diff).toBe(true);
+    pass.destroy();
+  });
 });

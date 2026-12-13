@@ -19,7 +19,8 @@
     "flags:doc": "vitest run -u --project node src/skeleton/flags-doc.test.ts",
     "dev": "node dev/serve.ts",
     "wb": "node dev/serve.ts --wb",
-    "build": "vite build"
+    "build": "vite build",
+    "bench:lifecycle": "NODE_OPTIONS=\"${NODE_OPTIONS:+$NODE_OPTIONS }--experimental-vm-modules\" vitest bench --run --project \"node (bench)\" src/bench/boot-lifecycle.bench.ts"
   },
   "dependencies": {
     "@arcward/capabilities": "workspace:*",

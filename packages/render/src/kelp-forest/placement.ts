@@ -11,6 +11,12 @@ import {
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
+import {
+  DEFAULT_BIOLUM_RGB,
+  DEFAULT_NICHE_PALETTE,
+  writeRingNicheUniforms,
+} from '../micro-ecology/pass-helpers.ts';
+import type { RingMicroEcologyProfile } from '../micro-ecology/ring-native-profile.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -35,8 +41,8 @@ export const KELP_FOREST_VERTS_PER_INSTANCE = 2 * KELP_FOREST_SEGMENTS * 6 + 6; 
 /** 3 x vec4<f32> = 48 bytes per packed kelp cluster instance. */
 export const KELP_FOREST_INSTANCE_FLOATS = 12;
 export const KELP_FOREST_INSTANCE_BYTES = KELP_FOREST_INSTANCE_FLOATS * 4;
-/** 4 x vec4<f32> = 64 bytes per uniform block. */
-export const KELP_FOREST_UNIFORM_FLOATS = 16;
+/** 4 base vec4 + 4 ring-native vec4 = 8 x vec4<f32> = 128 bytes per uniform block. */
+export const KELP_FOREST_UNIFORM_FLOATS = 32;
 export const KELP_FOREST_UNIFORM_BYTES = KELP_FOREST_UNIFORM_FLOATS * 4;
 /** Minimum atmospheric density below which no liquid-ocean kelp forest can survive. */
 const KELP_FOREST_MIN_DENSITY = 0.02;
@@ -451,4 +457,46 @@ export function packKelpForestInto(
   resultOut.cacheHit = hit;
   resultOut.probes = probes;
   return count;
+}
+
+/** Packs kelp-forest base + ring-native aquaticFlora uniforms into `out` (`>= 32` floats, 0 allocs). */
+export function writeKelpForestUniforms(
+  out: Float32Array,
+  animTimeS: number,
+  sunVis: number,
+  skyLight: number,
+  starRgb: readonly [number, number, number] | undefined,
+  prof: RingMicroEcologyProfile,
+  serenityAlpha: number,
+): void {
+  const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.6, 1.4) : 1;
+  const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.6, 1.4) : 1;
+  const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.6, 1.4) : 1;
+  const flora = prof.palettes.aquaticFlora ?? DEFAULT_NICHE_PALETTE;
+  out[0] = animTimeS;
+  out[1] = clamp(sunVis, 0, 1);
+  out[2] = clamp(0.2 + 0.8 * skyLight, 0.16, 1);
+  out[3] = 0;
+  out[4] = flora.primaryRgb[0] * starR;
+  out[5] = flora.primaryRgb[1] * starG;
+  out[6] = flora.primaryRgb[2] * starB;
+  out[7] = 0;
+  out[8] = flora.secondaryRgb[0] * starR;
+  out[9] = flora.secondaryRgb[1] * starG;
+  out[10] = flora.secondaryRgb[2] * starB;
+  out[11] = 0;
+  out[12] = flora.accentRgb[0];
+  out[13] = flora.accentRgb[1];
+  out[14] = flora.accentRgb[2];
+  out[15] = 0;
+  writeRingNicheUniforms(
+    out,
+    16,
+    flora,
+    prof.biolumRgb ?? DEFAULT_BIOLUM_RGB,
+    prof.frondWidthMul,
+    prof.kelpSwayStiffness,
+    serenityAlpha,
+    prof.biolumGain,
+  );
 }

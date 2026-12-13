@@ -293,6 +293,23 @@ describe('from-height toroidal seamlessness gate and seam repair', () => {
     assert.ok(periodicMetrics.seamRatioV <= SEAM_RATIO_MAX);
     assert.ok(periodicMetrics.crossEnergyRatio <= CROSS_ENERGY_RATIO_MAX);
 
+    // Periodic rectilinear grooves (strong legitimate u=0/v=0 spectral axes) still pass.
+    const grid = new Float32Array(size * size);
+    for (let y = 0; y < size; y++) {
+      const v = (y / size) * Math.PI * 2;
+      for (let x = 0; x < size; x++) {
+        const u = (x / size) * Math.PI * 2;
+        grid[y * size + x] = 0.5 + 0.16 * Math.cos(u * 12) + 0.14 * Math.cos(v * 16);
+      }
+    }
+    const gridMetrics = verifySeamlessness(grid, size);
+    assert.equal(
+      gridMetrics.passed,
+      true,
+      `periodic rectilinear relief should pass: ${JSON.stringify(gridMetrics)}`,
+    );
+    assert.ok(gridMetrics.crossEnergyRatio <= CROSS_ENERGY_RATIO_MAX);
+
     // Step-discontinuous ramp fails both wrap ratio and spectral cross-energy.
     const ramp = new Float32Array(size * size);
     for (let y = 0; y < size; y++) {
