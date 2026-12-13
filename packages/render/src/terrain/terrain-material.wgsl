@@ -55,7 +55,7 @@ struct SurfaceMaterialUniforms {
   layerTint2: vec4<f32>,
   layerTint3: vec4<f32>,
   // Per-surface colour-free stats (x: invTileSizeM, y: meanHeight, z: meanRoughness, w: resident)
-  layerStats: array<vec4<f32>, 16>,
+  layerStats: array<vec4<f32>, 32>,
   // rgb: primary province canopy linear RGB, a: far-forest canopy strength [0, 1]
   canopyColorA: vec4<f32>,
   // rgb: secondary province grove/crown accent linear RGB, a: treeline ceiling (m)
@@ -882,7 +882,7 @@ fn surfaceSampleLayer(
   macroBlend: f32,
   activeWeight: f32,
 ) -> SurfaceTap {
-  let clampedId = min(layerId, 15u);
+  let clampedId = min(layerId, 31u);
   let st = surfaceMat.layerStats[clampedId];
   let invTile = st.x;
   let meanH = st.y;
@@ -1004,7 +1004,7 @@ fn surfaceSamplePlanarTap(
   macroBlend: f32,
   activeWeight: f32,
 ) -> SurfaceTap {
-  let clampedId = min(layerId, 15u);
+  let clampedId = min(layerId, 31u);
   let stats = surfaceMat.layerStats[clampedId];
   let invTile = stats.x;
   let meanH = stats.y;
@@ -1109,10 +1109,14 @@ fn evaluateTerrainSurfaceGrad(
   let tintBlend = clamp(surfaceMat.strataColorB.a, 0.0, 1.0);
   let safeBase = max(baseAlbedo, vec3<f32>(0.0));
   // Preserve warm sandy beaches & coastal sand textures when the active province's flat layer is
-  // moss/soil/ice rather than sand (layer 4) or salt-crust (layer 9).
+  // moss/soil/ice rather than sand (layer 4) or salt-crust (layer 11), and route Builder foundation
+  // exposures (`materialId == 5u`) to `builder-alloy-plate` (layer 13) when resident (Design 71 §3.1).
   let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 9u;
-  let flatLayerId = select(surfaceMat.layerIds.x, 4u, sandOverride);
-  let flatTintBlend = select(tintBlend, tintBlend * 0.12, sandOverride);
+  let foundationOverride = materialId == 5u && surfaceMat.layerStats[13].w > 0.5;
+  let flatLayerId = select(select(surfaceMat.layerIds.x, 4u, sandOverride), 13u, foundationOverride);
+  let cliffLayerId = select(surfaceMat.layerIds.z, 13u, foundationOverride);
+  let flatTintBlend = select(tintBlend, tintBlend * 0.12, sandOverride || foundationOverride);
+  let cliffTintBlend = select(tintBlend, tintBlend * 0.12, foundationOverride);
 
   // Include snow coverage in the per-pixel layer cap (<= 2 laptop, <= 4 hero) before sampling,
   // and skip all base layer fetches when snow completely covers the pixel.
@@ -1177,13 +1181,13 @@ fn evaluateTerrainSurfaceGrad(
       let safeBaseH = sm_v3(safeBase);
       let col0 = mix(safeBaseH, sm_v3(surfaceMat.layerTint0.rgb), sm_f(flatTintBlend));
       let col1 = mix(safeBaseH, sm_v3(surfaceMat.layerTint1.rgb), sm_f(tintBlend));
-      let col2 = mix(safeBaseH, sm_v3(surfaceMat.layerTint2.rgb), sm_f(tintBlend));
+      let col2 = mix(safeBaseH, sm_v3(surfaceMat.layerTint2.rgb), sm_f(cliffTintBlend));
       let col3 = mix(safeBaseH, sm_v3(surfaceMat.layerTint3.rgb), sm_f(tintBlend));
       let bw = sm_v4(baseW);
       albedo = col0 * bw.x + col1 * bw.y + col2 * bw.z + col3 * bw.w;
-      let r0 = clamp(sm_f(select(surfaceMat.layerTint0.a, 0.90, sandOverride)), sm_f(0.06), sm_f(0.98));
+      let r0 = clamp(sm_f(select(select(surfaceMat.layerTint0.a, 0.90, sandOverride), 0.35, foundationOverride)), sm_f(0.06), sm_f(0.98));
       let r1 = clamp(sm_f(surfaceMat.layerTint1.a), sm_f(0.06), sm_f(0.98));
-      let r2 = clamp(sm_f(surfaceMat.layerTint2.a), sm_f(0.06), sm_f(0.98));
+      let r2 = clamp(sm_f(select(surfaceMat.layerTint2.a, 0.35, foundationOverride)), sm_f(0.06), sm_f(0.98));
       let r3 = clamp(sm_f(surfaceMat.layerTint3.a), sm_f(0.06), sm_f(0.98));
       roughness = r0 * bw.x + r1 * bw.y + r2 * bw.z + r3 * bw.w;
       localN = macroH;
@@ -1273,12 +1277,12 @@ fn evaluateTerrainSurfaceGrad(
           }
         }
         let idA = select(
-          select(select(flatLayerId, surfaceMat.layerIds.y, iA == 1u), surfaceMat.layerIds.z, iA == 2u),
+          select(select(flatLayerId, surfaceMat.layerIds.y, iA == 1u), cliffLayerId, iA == 2u),
           surfaceMat.layerIds.w,
           iA == 3u,
         );
         let idB = select(
-          select(select(flatLayerId, surfaceMat.layerIds.y, iB == 1u), surfaceMat.layerIds.z, iB == 2u),
+          select(select(flatLayerId, surfaceMat.layerIds.y, iB == 1u), cliffLayerId, iB == 2u),
           surfaceMat.layerIds.w,
           iB == 3u,
         );
@@ -1311,8 +1315,8 @@ fn evaluateTerrainSurfaceGrad(
         let wAH = sm_f(wA);
         let wBH = sm_f(wB);
 
-        let stA = surfaceMat.layerStats[min(idA, 15u)];
-        let stB = surfaceMat.layerStats[min(idB, 15u)];
+        let stA = surfaceMat.layerStats[min(idA, 31u)];
+        let stB = surfaceMat.layerStats[min(idB, 31u)];
         let cavFlat = select(2.0, 0.92, isOrganicMeadow) * detailVis;
         let cavRock = 2.75 * detailVis;
         let isRockA = iA == 1u || iA == 2u;
@@ -1335,12 +1339,14 @@ fn evaluateTerrainSurfaceGrad(
           surfaceMat.layerTint3,
           iB == 3u,
         );
-        let colA = mix(safeBaseH, sm_v3(tintA.rgb), sm_f(select(tintBlend, flatTintBlend, iA == 0u))) * cA;
-        let colB = mix(safeBaseH, sm_v3(tintB.rgb), sm_f(select(tintBlend, flatTintBlend, iB == 0u))) * cB;
+        let blendA = select(select(tintBlend, cliffTintBlend, iA == 2u), flatTintBlend, iA == 0u);
+        let blendB = select(select(tintBlend, cliffTintBlend, iB == 2u), flatTintBlend, iB == 0u);
+        let colA = mix(safeBaseH, sm_v3(tintA.rgb), sm_f(blendA)) * cA;
+        let colB = mix(safeBaseH, sm_v3(tintB.rgb), sm_f(blendB)) * cB;
         albedo = colA * wAH + colB * wBH;
         let roughBoostH = sm_f(2.2 * detailVis);
-        let baseRA = select(tintA.a, 0.90, sandOverride && iA == 0u);
-        let baseRB = select(tintB.a, 0.90, sandOverride && iB == 0u);
+        let baseRA = select(select(tintA.a, 0.90, sandOverride && iA == 0u), 0.35, foundationOverride && (iA == 0u || iA == 2u));
+        let baseRB = select(select(tintB.a, 0.90, sandOverride && iB == 0u), 0.35, foundationOverride && (iB == 0u || iB == 2u));
         let rAVal = clamp(sm_f(baseRA) + (tapA.roughness - sm_f(stA.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
         let rBVal = clamp(sm_f(baseRB) + (tapB.roughness - sm_f(stB.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
         roughness = rAVal * wAH + rBVal * wBH;
@@ -1395,7 +1401,7 @@ fn evaluateTerrainSurfaceGrad(
           domW = sampleW.y;
         } else if (sampleW.z >= domCutoff) {
           domSlot = 2u;
-          domId = surfaceMat.layerIds.z;
+          domId = cliffLayerId;
           domW = sampleW.z;
         } else if (TER_HAS_WET && sampleW.w >= domCutoff) {
           domSlot = 3u;
@@ -1414,7 +1420,7 @@ fn evaluateTerrainSurfaceGrad(
         s1 = surfaceSamplePlanarTap(surfaceMat.layerIds.y, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.y);
       }
       if (domSlot != 2u) {
-        s2 = surfaceSamplePlanarTap(surfaceMat.layerIds.z, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.z);
+        s2 = surfaceSamplePlanarTap(cliffLayerId, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.z);
       }
       if (TER_HAS_WET && domSlot != 3u) {
         s3 = surfaceSamplePlanarTap(surfaceMat.layerIds.w, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.w);
@@ -1444,10 +1450,10 @@ fn evaluateTerrainSurfaceGrad(
       let w = mix(baseW, rawW, detailVis);
       let wH = sm_v4(w);
 
-      let st0 = surfaceMat.layerStats[min(flatLayerId, 15u)];
-      let st1 = surfaceMat.layerStats[min(surfaceMat.layerIds.y, 15u)];
-      let st2 = surfaceMat.layerStats[min(surfaceMat.layerIds.z, 15u)];
-      let st3 = surfaceMat.layerStats[min(surfaceMat.layerIds.w, 15u)];
+      let st0 = surfaceMat.layerStats[min(flatLayerId, 31u)];
+      let st1 = surfaceMat.layerStats[min(surfaceMat.layerIds.y, 31u)];
+      let st2 = surfaceMat.layerStats[min(cliffLayerId, 31u)];
+      let st3 = surfaceMat.layerStats[min(surfaceMat.layerIds.w, 31u)];
 
       // Tactile ambient-cavity shading driven by each layer's zero-mean micro-height relief.
       // Soft meadow/grass cover uses gentle organic micro-relief so 1.5 m cushion-moss scans do
@@ -1467,16 +1473,17 @@ fn evaluateTerrainSurfaceGrad(
       let safeBaseH = sm_v3(safeBase);
       let col0 = mix(safeBaseH, sm_v3(surfaceMat.layerTint0.rgb), sm_f(flatTintBlend)) * c0;
       let col1 = mix(safeBaseH, sm_v3(surfaceMat.layerTint1.rgb), sm_f(tintBlend)) * c1;
-      let col2 = mix(safeBaseH, sm_v3(surfaceMat.layerTint2.rgb), sm_f(tintBlend)) * c2;
+      let col2 = mix(safeBaseH, sm_v3(surfaceMat.layerTint2.rgb), sm_f(cliffTintBlend)) * c2;
       let col3 = mix(safeBaseH, sm_v3(surfaceMat.layerTint3.rgb), sm_f(tintBlend)) * c3;
 
       albedo = col0 * wH.x + col1 * wH.y + col2 * wH.z + col3 * wH.w;
       // Calibrate each colour-free scanned roughness map around the province slot's target roughness.
       let roughBoostH = sm_f(2.2 * detailVis);
-      let baseR0 = select(surfaceMat.layerTint0.a, 0.90, sandOverride);
+      let baseR0 = select(select(surfaceMat.layerTint0.a, 0.90, sandOverride), 0.35, foundationOverride);
+      let baseR2 = select(surfaceMat.layerTint2.a, 0.35, foundationOverride);
       let r0 = clamp(sm_f(baseR0) + (s0.roughness - sm_f(st0.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
       let r1 = clamp(sm_f(surfaceMat.layerTint1.a) + (s1.roughness - sm_f(st1.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
-      let r2 = clamp(sm_f(surfaceMat.layerTint2.a) + (s2.roughness - sm_f(st2.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
+      let r2 = clamp(sm_f(baseR2) + (s2.roughness - sm_f(st2.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
       let r3 = clamp(sm_f(surfaceMat.layerTint3.a) + (s3.roughness - sm_f(st3.z)) * roughBoostH, sm_f(0.06), sm_f(0.98));
       roughness = r0 * wH.x + r1 * wH.y + r2 * wH.z + r3 * wH.w;
       localN = surfaceSafeNormalizeH(
@@ -1634,7 +1641,7 @@ fn evaluateTerrainSurfaceGrad(
 
   // Optional frost / snow cap blend on `materialId == 4u` or high elevations above `snowLineM`.
   if (TER_HAS_SNOW && snowMask > 0.005) {
-    let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 15.0));
+    let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 31.0));
     let snowSt = surfaceMat.layerStats[snowId];
     var sSnow: SurfaceTap;
     if (TER_HAS_FINE && TER_HAS_TRIPLANAR && triFactor * 0.5 > 0.004 && snowSampleW >= 0.18) {
@@ -1730,7 +1737,7 @@ fn surfaceSampleFineNormalPlanar(
   fineFade: f32,
   activeWeight: f32,
 ) -> sm_v3 {
-  let clampedId = min(layerId, 15u);
+  let clampedId = min(layerId, 31u);
   let st = surfaceMat.layerStats[clampedId];
   let invTile = st.x;
   let resident = st.w;
@@ -1846,13 +1853,16 @@ fn evaluateTerrainSurfacePrepassGrad(
         vB = sampleW.w;
       }
     }
+    let preFoundation = materialId == 5u && surfaceMat.layerStats[13].w > 0.5;
+    let preFlatId = select(surfaceMat.layerIds.x, 13u, preFoundation);
+    let preCliffId = select(surfaceMat.layerIds.z, 13u, preFoundation);
     let idA = select(
-      select(select(surfaceMat.layerIds.x, surfaceMat.layerIds.y, iA == 1u), surfaceMat.layerIds.z, iA == 2u),
+      select(select(preFlatId, surfaceMat.layerIds.y, iA == 1u), preCliffId, iA == 2u),
       surfaceMat.layerIds.w,
       iA == 3u,
     );
     let idB = select(
-      select(select(surfaceMat.layerIds.x, surfaceMat.layerIds.y, iB == 1u), surfaceMat.layerIds.z, iB == 2u),
+      select(select(preFlatId, surfaceMat.layerIds.y, iB == 1u), preCliffId, iB == 2u),
       surfaceMat.layerIds.w,
       iB == 3u,
     );
@@ -1879,7 +1889,7 @@ fn evaluateTerrainSurfacePrepassGrad(
   }
 
   if (TER_HAS_SNOW && snowMask > 0.005) {
-    let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 15.0));
+    let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 31.0));
     let snowN = surfaceSampleFineNormalPlanar(
       snowId,
       detailPosM.xy,
