@@ -182,8 +182,115 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'zodiacal-band': { flag: 'zodiacal-band' },
 };
 
-const PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
-  import.meta.glob<PassModule>('../*/pass.ts');
+/**
+ * Default-on bare `/` pass ids bundled into a single lazy chunk (`./default-passes.ts`) so cold
+ * boot fetches 1 chunk instead of 36 staggered per-pass chunks (`#5607`), while keeping all ~126
+ * opt-in and demoted scenery passes split on demand.
+ */
+export const DEFAULT_BOOT_PASS_IDS: readonly string[] = [
+  'ambient',
+  'arch-optics',
+  'atmo-hifi-apply',
+  'atmosphere-hifi',
+  'building',
+  'caves-lighting',
+  'clouds',
+  'contact-shadows',
+  'craft',
+  'digging',
+  'echo-stones',
+  'ecology',
+  'fauna',
+  'groundcover',
+  'habitat-lights',
+  'hero-landmarks',
+  'hifi-sky',
+  'horizon-skirt',
+  'micro-life',
+  'models',
+  'post',
+  'prepass',
+  'reflections',
+  'resolve',
+  'scene-copy',
+  'shadows',
+  'sky-delighters',
+  'surfaces',
+  'terrain',
+  'trees',
+  'underground-caves',
+  'water',
+  'waterfalls',
+  'weather',
+  'world-markings',
+  'world-screens',
+];
+
+let defaultPassesBundlePromise: Promise<typeof import('./default-passes.ts')> | null = null;
+
+function loadDefaultPassesBundle(): Promise<typeof import('./default-passes.ts')> {
+  defaultPassesBundlePromise ??= import('./default-passes.ts');
+  return defaultPassesBundlePromise;
+}
+
+// Negative globs exclude the 36 bundled default-on passes so Vite emits zero
+// `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings and zero 100-byte facade chunks while still
+// auto-discovering every opt-in and future `src/*/pass.ts` folder.
+const OPT_IN_PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> =
+  import.meta.glob<PassModule>([
+    '../*/pass.ts',
+    '!../ambient/pass.ts',
+    '!../arch-optics/pass.ts',
+    '!../atmo-hifi-apply/pass.ts',
+    '!../atmosphere-hifi/pass.ts',
+    '!../building/pass.ts',
+    '!../caves-lighting/pass.ts',
+    '!../clouds/pass.ts',
+    '!../contact-shadows/pass.ts',
+    '!../craft/pass.ts',
+    '!../digging/pass.ts',
+    '!../echo-stones/pass.ts',
+    '!../ecology/pass.ts',
+    '!../fauna/pass.ts',
+    '!../groundcover/pass.ts',
+    '!../habitat-lights/pass.ts',
+    '!../hero-landmarks/pass.ts',
+    '!../hifi-sky/pass.ts',
+    '!../horizon-skirt/pass.ts',
+    '!../micro-life/pass.ts',
+    '!../models/pass.ts',
+    '!../post/pass.ts',
+    '!../prepass/pass.ts',
+    '!../reflections/pass.ts',
+    '!../resolve/pass.ts',
+    '!../scene-copy/pass.ts',
+    '!../shadows/pass.ts',
+    '!../sky-delighters/pass.ts',
+    '!../surfaces/pass.ts',
+    '!../terrain/pass.ts',
+    '!../trees/pass.ts',
+    '!../underground-caves/pass.ts',
+    '!../water/pass.ts',
+    '!../waterfalls/pass.ts',
+    '!../weather/pass.ts',
+    '!../world-markings/pass.ts',
+    '!../world-screens/pass.ts',
+  ]);
+
+const PASS_LOADERS: Readonly<Record<string, () => Promise<PassModule>>> = {
+  ...OPT_IN_PASS_LOADERS,
+  ...Object.fromEntries(
+    DEFAULT_BOOT_PASS_IDS.map((id) => [
+      `../${id}/pass.ts`,
+      async (): Promise<PassModule> => {
+        const { DEFAULT_PASS_MODULES } = await loadDefaultPassesBundle();
+        const mod = DEFAULT_PASS_MODULES[id];
+        if (!mod) throw new Error(`missing default pass module "${id}"`);
+        return mod;
+      },
+    ]),
+  ),
+};
 
 /**
  * Returns sorted lightweight pass descriptors for every `src/<id>/pass.ts` in this package

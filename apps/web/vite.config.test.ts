@@ -60,7 +60,7 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     ).toBe(true);
   });
 
-  it('configures minSize >= 4096, shared layers group, and preserves lazy boundaries', () => {
+  it('configures minSize >= 4096, shared layers and boot groups, and preserves opt-in lazy boundaries', () => {
     for (const target of ['main', 'worker'] as const) {
       const { cfg, groups, matchesGroup } = collectGroupTests(target);
       expect(cfg.minSize).toBeGreaterThanOrEqual(4096);
@@ -77,13 +77,14 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         true,
       );
 
-      // Lazy dynamic-import boundaries must never be captured into shared utility groups
-      const lazyModules = [
-        '/repo/apps/web/src/flags/living-explore.ts',
+      // Opt-in lazy dynamic-import boundaries and worklets must never be captured into boot or
+      // shared utility groups (#5442, #5607).
+      const optInLazyModules = [
         '/repo/apps/web/src/onboarding/onboarding-boot.ts',
         '/repo/apps/web/bench/phone/entry.ts',
-        '/repo/apps/web/src/echo-stones/boot.ts',
-        '/repo/apps/web/src/echo-stones/render-bridge.ts',
+        '/repo/apps/web/src/world-lab/boot.ts',
+        '/repo/apps/web/src/ring-minimap/boot.ts',
+        '/repo/apps/web/src/audio-director/engines/volcanic.ts',
         '/repo/packages/render/src/bloom/pass.ts',
         '/repo/packages/render/src/boot.ts',
         '/repo/packages/sim/src/boot.ts',
@@ -93,7 +94,7 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         '/repo/packages/audio/src/soundscape/worklet.ts',
         '/repo/packages/audio/src/worklet/wind.ts',
       ];
-      for (const mod of lazyModules) {
+      for (const mod of optInLazyModules) {
         for (const group of groups) {
           expect(matchesGroup(String(group.name), mod), `${target}:${group.name} -> ${mod}`).toBe(
             false,
@@ -109,11 +110,42 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(
       workerOnly.matchesGroup('audio-light-shared', '/repo/packages/audio/src/soundscape/dsp.ts'),
     ).toBe(true);
+    expect(
+      workerOnly.groups.some((g) =>
+        workerOnly.matchesGroup(String(g.name), '/repo/apps/web/src/echo-stones/render-bridge.ts'),
+      ),
+    ).toBe(false);
 
-    // Main keeps cold-boot core/audio modules out of shared lazy groups to avoid cold-boot bloat
+    // Main consolidates always-loaded bare `/` boot modules while keeping lazy-only onboarding
+    // helpers and opt-in audio/light/core payloads off the initial preload shell (#5607).
     const mainOnly = collectGroupTests('main');
     expect(mainOnly.groups.some((g) => g.name === 'core-shared')).toBe(false);
     expect(mainOnly.groups.some((g) => g.name === 'audio-light-shared')).toBe(false);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/flags/living-explore.ts')).toBe(
+      true,
+    );
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/skeleton/wire.ts')).toBe(true);
+    expect(
+      mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/skeleton/bare-launchers.ts'),
+    ).toBe(false);
+    expect(
+      mainOnly.matchesGroup(
+        'boot-shell',
+        '/repo/apps/web/src/flags/ui-onboarding-and-privacy/view.ts',
+      ),
+    ).toBe(false);
+    expect(mainOnly.matchesGroup('boot-features', '/repo/apps/web/src/echo-stones/boot.ts')).toBe(
+      true,
+    );
+    expect(
+      mainOnly.matchesGroup('boot-features', '/repo/packages/ui/src/panels/flag-hub/panel.ts'),
+    ).toBe(true);
+    expect(
+      mainOnly.matchesGroup(
+        'boot-features',
+        '/repo/apps/web/src/audio-director/engines/volcanic.ts',
+      ),
+    ).toBe(false);
   });
 
   it('preserves cloudflareDevOptions(true) Vitest isolation defaults', () => {
