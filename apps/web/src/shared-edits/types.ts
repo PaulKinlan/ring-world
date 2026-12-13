@@ -125,7 +125,8 @@ export type BuildPartKind = (typeof BUILD_PART_KINDS)[number];
 export const BUILD_MATERIALS = ['stone', 'timber', 'basalt', 'glass', 'alloy'] as const;
 export type BuildMaterial = (typeof BUILD_MATERIALS)[number];
 
-const DIG_ACTION_SET = new Set<string>(DIG_EDIT_ACTIONS);
+// Like the collector, accept smooth only as input; D1 stores flatten + targetHM.
+const DIG_ACTION_SET = new Set<string>([...DIG_EDIT_ACTIONS, 'smooth']);
 const BUILD_ACTION_SET = new Set<string>(BUILD_EDIT_ACTIONS);
 const BUILD_PART_SET = new Set<string>(BUILD_PART_KINDS);
 const BUILD_MATERIAL_SET = new Set<string>(BUILD_MATERIALS);
@@ -142,6 +143,7 @@ export interface DigEditPayload {
   readonly pos: RingPos;
   readonly radiusM: number;
   readonly strength: number;
+  readonly targetHM?: number;
 }
 
 export interface BuildPlaceEditPayload {
@@ -155,7 +157,7 @@ export type SharedEditPayload = DigEditPayload | BuildPlaceEditPayload | Record<
 
 export interface SharedEditOpInput {
   readonly kind: SharedEditKind;
-  readonly action: SharedEditAction;
+  readonly action: SharedEditAction | 'smooth';
   readonly entityId: string;
   readonly clientOpId?: string;
   readonly authorId?: string;
@@ -630,7 +632,7 @@ export function validateClientSharedEditOp(
   const action = own(raw, 'action');
   if (kind === 'dig') {
     if (typeof action !== 'string' || !DIG_ACTION_SET.has(action)) {
-      return { ok: false, error: 'dig action must be carve, fill, or flatten' };
+      return { ok: false, error: 'dig action must be carve, fill, flatten, or smooth' };
     }
   } else if (typeof action !== 'string' || !BUILD_ACTION_SET.has(action)) {
     return { ok: false, error: 'build action must be place or remove' };
@@ -695,10 +697,21 @@ export function validateClientSharedEditOp(
     ) {
       return { ok: false, error: 'dig strength must be within [0.05, 1.0]' };
     }
+    const rawTargetHM = own(rawPayload, 'targetHM');
+    const targetHM = rawTargetHM === undefined && action === 'smooth' ? pos.h : rawTargetHM;
+    if (
+      targetHM !== undefined &&
+      (typeof targetHM !== 'number' || !Number.isFinite(targetHM) || Math.abs(targetHM) > 1e7)
+    ) {
+      return { ok: false, error: 'dig targetHM must be a finite number within ±1e7 m' };
+    }
     payload = {
       pos,
       radiusM: Math.round(radiusM * 1_000) / 1_000,
       strength: Math.round(strengthRaw * 1_000) / 1_000,
+      ...(targetHM !== undefined
+        ? { targetHM: normZero(Math.round(targetHM * 1_000) / 1_000) }
+        : {}),
     };
     posForChunk = pos;
   } else if (action === 'place') {
@@ -784,7 +797,7 @@ export function validateClientSharedEditOp(
       rs,
       ru,
       kind,
-      action: action as SharedEditAction,
+      action: (action === 'smooth' ? 'flatten' : action) as SharedEditAction,
       entityId,
       clientOpId,
       authorId,
