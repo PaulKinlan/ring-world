@@ -2,6 +2,7 @@
 // of arcward.app/admin; this checks its token again so the same paths on hostnames
 // Access does not cover answer 404. Local dev (ENV=dev) is open.
 import type { Env } from '../env.ts';
+import { scriptNonce } from '../headers.ts';
 import {
   ACCESS_JWT_HEADER,
   AccessDenied,
@@ -121,13 +122,16 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
         },
       });
     } else {
-      res = new Response(renderAdminPerfPage(who.email || who.serviceToken, env.ENV), {
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store',
-          'X-Content-Type-Options': 'nosniff',
+      res = new Response(
+        renderAdminPerfPage(who.email || who.serviceToken, env.ENV, scriptNonce(request)),
+        {
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          },
         },
-      });
+      );
     }
   } else if (pathname === ADMIN_PREFIX || pathname === `${ADMIN_PREFIX}/`) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -142,7 +146,7 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
         },
       });
     } else {
-      res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
+      res = new Response(adminPage(who.email || who.serviceToken, env.ENV, scriptNonce(request)), {
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',

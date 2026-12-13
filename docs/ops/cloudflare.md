@@ -54,7 +54,7 @@ Workers Builds settings (the same for production and previews except the last co
 
 ## Static Asset Routing, `_headers`, and 103 Early Hints (`#5419`)
 
-- `wrangler.jsonc` configures `assets.run_worker_first` with an explicit dynamic/HTML route allowlist (`/`, `/r/*`, `/w/*`, `/day/*`, `/_/*`, `/admin`, `/admin/*`, `/mcp`, `/mcp/*`, `/health`, `/__*`, `/*.map`, `/assets/models/*.md`) and `not_found_handling: "none"`.
+- `wrangler.jsonc` configures `assets.run_worker_first` with an explicit dynamic/HTML route allowlist (`/`, `/bench/phone/*`, `/r/*`, `/w/*`, `/day/*`, `/_/*`, `/admin`, `/admin/*`, `/mcp`, `/mcp/*`, `/health`, `/__*`, `/*.map`, `/assets/models/*.md`) and `not_found_handling: "none"`.
 - Existing static files under `/assets/*`, `/og/*`, PNG app icons, `/icon.svg`, `/manifest.webmanifest`, and `/sw.js` are served directly from Cloudflare Workers Static Assets with zero Worker invocations, while internal artifacts (`/__build-meta.json`, `/__early-hints.json`, `/__sourcemaps__/*`), blocked `.map` URLs, and missing `/assets/*` or `/og/*` paths still hit the Worker and return `404 JSON`.
 - `apps/collector/scripts/build-for-deploy.mjs` emits:
   - `apps/web/dist/_headers`: applies `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy` (`same-origin` for app assets/`/sw.js`, `cross-origin` for `/og/*` & PNG icons), `X-Content-Type-Options: nosniff`, immutable/revalidation `Cache-Control`, and RFC 9842 `Use-As-Dictionary` rules for core boot/worker JS and WASM chunks (capped safely under Cloudflare's 100-rule `_headers` limit).

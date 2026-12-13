@@ -205,7 +205,7 @@ export function buildCrashTagRows(
   return rows;
 }
 
-export function adminPage(who: string, env: string): string {
+export function adminPage(who: string, env: string, nonce?: string): string {
   return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -316,7 +316,7 @@ export function adminPage(who: string, env: string): string {
   </div>
 </header>
 <main id="main"></main>
-<script type="module">
+<script type="module"${nonce ? ` nonce="${nonce}"` : ''}>
 const API = '/admin/api';
 const TABS = [
   ['summary', 'Summary'], ['capabilities', 'Capabilities'], ['errors', 'Errors'], ['reports', 'Reports and crashes'], ['events', 'Events'],

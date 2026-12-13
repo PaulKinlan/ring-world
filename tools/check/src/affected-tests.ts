@@ -464,6 +464,7 @@ export function planAffectedBrowserTests(
 
 export interface Phase2bBrowserCommand {
   readonly label: string;
+  readonly renderOnly: boolean;
   readonly args: string[];
 }
 
@@ -494,29 +495,38 @@ export function buildPhase2bBrowserSchedule(opts: {
   readonly repoRoot?: string;
 }): Phase2bBrowserSchedule {
   const concurrencyFlag = opts.concurrencyFlag ?? '--concurrency=1';
+  const render = '@arcward/render';
+  const commands: Phase2bBrowserCommand[] = [];
+  function addFullRuns(names: readonly string[]) {
+    for (const renderOnly of [true, false]) {
+      const group = names.filter((name) => (name === render) === renderOnly);
+      if (!opts.runAllBrowser && !group.length) continue;
+      // Turbo intersects --affected with package filters. Keep the same scope on both halves.
+      const filters = opts.runAllBrowser
+        ? [...opts.coreScope, `--filter=${renderOnly ? '' : '!'}${render}`]
+        : group.map((name) => `--filter=${name}`);
+      const scope = opts.runAllBrowser
+        ? renderOnly
+          ? render
+          : 'excluding render'
+        : group.join(', ');
+      commands.push({
+        label: `browser tests (full: ${scope})`,
+        renderOnly,
+        args: [
+          ...opts.turboPrefix,
+          'test:browser',
+          ...filters,
+          ...opts.cacheArgs,
+          ...opts.quiet,
+          concurrencyFlag,
+        ],
+      });
+    }
+  }
   if (opts.runAllBrowser || opts.browser === 'changed' || opts.fullTests || !opts.base) {
-    const browserFilters = opts.runAllBrowser
-      ? opts.coreScope
-      : opts.changedBrowserNames.map((n) => `--filter=${n}`);
-    const label = opts.runAllBrowser
-      ? 'browser tests (all affected)'
-      : `browser tests (${opts.changedBrowserNames.join(', ')})`;
-    return {
-      logs: [],
-      commands: [
-        {
-          label,
-          args: [
-            ...opts.turboPrefix,
-            'test:browser',
-            ...browserFilters,
-            ...opts.cacheArgs,
-            ...opts.quiet,
-            concurrencyFlag,
-          ],
-        },
-      ],
-    };
+    addFullRuns(opts.changedBrowserNames);
+    return { logs: [], commands };
   }
 
   const repoRoot = opts.repoRoot ?? process.cwd();
@@ -545,28 +555,17 @@ export function buildPhase2bBrowserSchedule(opts: {
     }
   }
 
-  const commands: Phase2bBrowserCommand[] = [];
-  if (fullNames.length > 0) {
-    commands.push({
-      label: `browser tests (full: ${fullNames.join(', ')})`,
-      args: [
-        ...opts.turboPrefix,
-        'test:browser',
-        ...fullNames.map((n) => `--filter=${n}`),
-        ...opts.cacheArgs,
-        ...opts.quiet,
-        concurrencyFlag,
-      ],
-    });
-  }
+  addFullRuns(fullNames);
 
   for (const { pkgName, plan } of targetedRuns) {
     commands.push({
+      renderOnly: pkgName === render,
       label: `browser tests (targeted: ${pkgName}, ${plan.reason})`,
       args: ['--filter', pkgName, 'exec', 'vitest', 'run', ...plan.vitestArgs],
     });
     if (plan.copyVitestArgs.length > 0) {
       commands.push({
+        renderOnly: pkgName === render,
         label: `browser tests (targeted copy fallback: ${pkgName})`,
         args: ['--filter', pkgName, 'exec', 'vitest', 'run', ...plan.copyVitestArgs],
       });
