@@ -37,7 +37,11 @@ function parseSidekickPath(
   if (action !== 'handoff' && action !== 'take-back' && action !== 'ack' && action !== 'status') {
     return null;
   }
-  return { rawSidekickId: decodeURIComponent(segs[0]), action };
+  try {
+    return { rawSidekickId: decodeURIComponent(segs[0]), action };
+  } catch {
+    return null;
+  }
 }
 
 /** True when `pathname` targets a SidekickDO gateway endpoint (`/_/sidekick/...`). */

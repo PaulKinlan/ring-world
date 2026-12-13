@@ -169,6 +169,13 @@ describe('SidekickDO server continuation (#4878)', () => {
 
     expect(isSidekickDoPath('/_/sidekick/p_1234/handoff')).toBe(true);
     expect(isSidekickDoPath('/_/sidekick/p_1234/other')).toBe(false);
+    expect(isSidekickDoPath('/_/sidekick/%ZZ/status')).toBe(false);
+    const badPathRes = await handleSidekickDoRequest(
+      new Request('https://arcward.app/_/sidekick/%ZZ/status', { headers: alice.human }),
+      env,
+      { namespace: ns },
+    );
+    expect(badPathRes.status).toBe(404);
 
     const snap = makeTestSnapshot(alice.playerId, []);
     const handoffPayload = JSON.stringify({
