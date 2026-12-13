@@ -13,6 +13,7 @@ import {
 } from '../probe.ts';
 import { resolveWat2Wasm, validateWasmBytes } from './build.ts';
 import {
+  disposeProbeWaterfallWasmInstance,
   getProbeWaterfallKernelWasmBytes,
   getProbeWaterfallWasmRuntime,
   isProbeWaterfallWasmAvailable,
@@ -211,5 +212,23 @@ describe('worldgen probe waterfall WAT/WASM kernel', () => {
 
     // Real budget: <= 0.1 ms for 4,096 segments; fail only at 10x (Rule 9).
     expect(wasmM.normalisedMs).toBeLessThan(1.0);
+  });
+
+  it('disposes linear WASM memory cleanly and restores bit-exact output after re-instantiation', () => {
+    const pc = makeSyntheticCarve(512, 512, 19);
+    const out1: WaterfallCandidate[] = [];
+    collectBlockWaterfalls(pc, 1_000_000, 0, 100_000, -10_000, 10_000, out1);
+    const rt1 = getProbeWaterfallWasmRuntime();
+    expect(rt1).not.toBeNull();
+
+    disposeProbeWaterfallWasmInstance();
+    expect(isProbeWaterfallWasmAvailable()).toBe(true);
+
+    const out2: WaterfallCandidate[] = [];
+    collectBlockWaterfalls(pc, 1_000_000, 0, 100_000, -10_000, 10_000, out2);
+    const rt2 = getProbeWaterfallWasmRuntime();
+    expect(rt2).not.toBeNull();
+    expect(rt2).not.toBe(rt1);
+    expect(out2).toEqual(out1);
   });
 });
