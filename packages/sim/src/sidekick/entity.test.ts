@@ -1,7 +1,8 @@
 import { deltaPosS, type SidekickBehaviour, type SidekickTask } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { expect, it } from 'vitest';
-import { testRing } from '../core/test-fixtures.ts';
+import { stepWorld } from '../core/sim.ts';
+import { input, testRing } from '../core/test-fixtures.ts';
 import { TICK_S } from '../core/tick-hz.ts';
 import { createWorld, setRing } from '../core/world.ts';
 import { createHeightFieldGround, EYE_HEIGHT_M } from '../player/capsule.ts';
@@ -20,10 +21,17 @@ function setup(enabled = true) {
   const ring = testRing();
   setRing(world, ring, start, [0, 0]);
   world.view.mode = 'walk';
-  setPlayerGround(world, createHeightFieldGround(() => 0, ring.circumferenceM));
-  bindSidekick(world, 'pilot', ref => ref === go.to ? { ...start, h: 0, u: 12 } : null);
+  setPlayerGround(
+    world,
+    createHeightFieldGround(() => 0, ring.circumferenceM),
+  );
+  bindSidekick(world, 'pilot', (ref) => (ref === go.to ? { ...start, h: 0, u: 12 } : null));
   const send = (behaviour: SidekickBehaviour, id = 'a', override: Partial<SidekickTask> = {}) =>
-    handleSidekick(world, { v: 1, type: 'sidekickTask', task: { ...address, id, commandId: `cmd:${id}`, behaviour, ...override } });
+    handleSidekick(world, {
+      v: 1,
+      type: 'sidekickTask',
+      task: { ...address, id, commandId: `cmd:${id}`, behaviour, ...override },
+    });
   function tick(n = 1) {
     for (let i = 0; i < n; i++) system.tick(world, TICK_S);
     const last = world.outbox.at(-1);
@@ -44,7 +52,7 @@ it('requires flag, ring-bound trusted session and matching owner and drone on ev
   expect(send(go, 'wrong', { sidekick: 'pilot:2' })).toBe(false);
   expect(send(follow)).toBe(true);
   expect(handleSidekick(world, { ...recall, ownerId: 'other' })).toBe(false);
-  expect(tick().queue.map(t => t.id)).toEqual(['a']);
+  expect(tick().queue.map((t) => t.id)).toEqual(['a']);
   world.outbox.length = 0;
   setRing(world, testRing(), start, [0, 0]);
   system.tick(world, TICK_S);
@@ -70,7 +78,12 @@ it('keeps distance across the seam, tracks flight, jumps after fast travel and l
   const air = tick();
   expect(air.mode).toBe('fly');
   expect(air.pose.pos.h).toBeCloseTo(25, 0);
-  expect(Math.hypot(deltaPosS(air.pose.pos, world.view.pos, ring.circumferenceM), air.pose.pos.u - world.view.pos.u)).toBeCloseTo(3, 0);
+  expect(
+    Math.hypot(
+      deltaPosS(air.pose.pos, world.view.pos, ring.circumferenceM),
+      air.pose.pos.u - world.view.pos.u,
+    ),
+  ).toBeCloseTo(3, 0);
   world.view.pos.ts0 = 400;
   expect(deltaPosS(tick().pose.pos, world.view.pos, ring.circumferenceM)).toBeCloseTo(3);
   world.view.mode = 'walk';
@@ -88,10 +101,12 @@ it('replays FIFO navigation, wait and return identically without touching owner 
     send({ kind: 'return' }, 'c');
     const first = tick();
     expect(tick(400).status).toBe('idle');
-    expect(first.queue.map(t => t.id)).toEqual(['a', 'b', 'c']);
-    const events = world.outbox.filter(m => m.type === 'sidekickEvent');
-    expect(events.map(m => [m.commandId, m.event])).toEqual(['a', 'b', 'c'].map(id => [`cmd:${id}`, 'done']));
-    expect(world.outbox.some(m => m.type === 'sidekickState' && m.pose.pos.u > 10)).toBe(true);
+    expect(first.queue.map((t) => t.id)).toEqual(['a', 'b', 'c']);
+    const events = world.outbox.filter((m) => m.type === 'sidekickEvent');
+    expect(events.map((m) => [m.commandId, m.event])).toEqual(
+      ['a', 'b', 'c'].map((id) => [`cmd:${id}`, 'done']),
+    );
+    expect(world.outbox.some((m) => m.type === 'sidekickState' && m.pose.pos.u > 10)).toBe(true);
     expect([world.view, world.input]).toEqual(before);
     return world.outbox;
   }
@@ -104,7 +119,9 @@ it('refuses malformed tasks and blocks unresolved references without moving', ()
   expect(send({ ...follow, keepDistM: Number.NaN })).toBe(false);
   send({ ...go, to: '@target' }, 'lost');
   expect(tick().status).toBe('blocked');
-  expect(world.outbox).toContainEqual(expect.objectContaining({ type: 'sidekickEvent', taskId: 'lost', reason: 'unresolved' }));
+  expect(world.outbox).toContainEqual(
+    expect.objectContaining({ type: 'sidekickEvent', taskId: 'lost', reason: 'unresolved' }),
+  );
 });
 
 it('recall clears active navigation and pending tasks and turns back within one tick', () => {
@@ -118,6 +135,58 @@ it('recall clears active navigation and pending tasks and turns back within one 
   expect(back.queue).toHaveLength(0);
   expect(back.pose.pos.u).toBeLessThan(away.pose.pos.u);
   expect(tick(100).status).toBe('idle');
+});
+
+it('bounds the FIFO, rejects duplicate ids and lets recall preempt a full queue', () => {
+  const { world, send, tick } = setup();
+  handleSidekick(world, spawn);
+  for (let i = 0; i < 16; i++) expect(send(go, String(i))).toBe(true);
+  expect(send(go, '0')).toBe(false);
+  expect(send(go, 'extra')).toBe(false);
+  expect(world.outbox.at(-1)).toMatchObject({ event: 'refused', reason: 'budget' });
+  handleSidekick(world, recall);
+  expect(tick().queue).toEqual([]);
+});
+
+it('binds the target once, reports autopilot timeout and continues with the next task', () => {
+  const { world, send, tick } = setup();
+  let resolutions = 0;
+  bindSidekick(world, address.ownerId, () => {
+    resolutions++;
+    return { ...start, u: 10000 };
+  });
+  handleSidekick(world, spawn);
+  send(go);
+  send({ kind: 'wait' }, 'stop');
+  for (let i = 0; i < 2000; i++) {
+    if (tick().status === 'stuck') break;
+    world.outbox.length = 0;
+  }
+  expect(resolutions).toBe(1);
+  expect(world.outbox[0]).toMatchObject({
+    type: 'sidekickEvent',
+    event: 'stuck',
+    reason: 'unreachable',
+  });
+  expect(tick().status).toBe('idle');
+});
+
+it('flies a navigation task in the fixed tick and stops until another command', () => {
+  const { world, send, tick } = setup();
+  world.view.mode = 'fly';
+  world.view.pos.h = 10;
+  handleSidekick(world, spawn);
+  send(go);
+  send({ kind: 'wait' }, 'stop');
+  for (let i = 0; i < 60; i++) stepWorld(world, [system], input(), { x: 0, y: 0 });
+  const stopped = tick();
+  expect(world.tick).toBe(60);
+  expect(stopped).toMatchObject({ mode: 'fly', status: 'idle', queue: [] });
+  expect(stopped.pose.pos.u).toBeGreaterThan(10);
+  world.view.pos.u = 1000;
+  expect(tick(10).pose).toEqual(stopped.pose);
+  bindSidekick(world, null);
+  expect(handleSidekick(world, recall)).toBe(false);
 });
 
 it('budgets one active drone including snapshots', async () => {
