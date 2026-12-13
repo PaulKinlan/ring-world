@@ -2,7 +2,7 @@
 
 - **Agent:** `[antigravity gemini-4-hydrogen]` (`render-taa`)
 - **Branch:** `antigravity/perf-5714-caves-lighting-metal3-budget` (from `origin/main` at `bd8f4fe2a`)
-- **Owned Scope:** `packages/render/src/caves-lighting/{caves-lighting.wgsl,composite.wgsl,pass.ts,caves-lighting.test.ts,pass.browser.test.ts}` and this log (`0` edits outside `caves-lighting/`).
+- **Owned Scope:** `packages/render/src/caves-lighting/{caves-lighting.wgsl,composite.wgsl,gpu-uniforms.ts,half-res.ts,pass.ts,caves-lighting.test.ts,pass.browser.test.ts}` and this log (`0` edits outside `caves-lighting/`).
 
 ## Root Cause (`#5714`)
 
