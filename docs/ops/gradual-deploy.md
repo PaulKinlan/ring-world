@@ -32,7 +32,13 @@ Run an immediate live-edge check to confirm COOP/COEP/CORP, cache headers, and `
 
 ```bash
 pnpm logs smoke --url https://arcward.app
+curl -sS -o /dev/null -D - https://arcward.app/bench/phone/
 ```
+
+Repeat the curl check on the version preview to target the canary directly.
+Expect `200` HTML with the same nonce-free `Content-Security-Policy` as `/`,
+`Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy: same-origin`
+and `X-Content-Type-Options: nosniff`.
 
 ## Step 3 — Run the automated telemetry watchdog
 

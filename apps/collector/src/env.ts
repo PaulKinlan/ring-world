@@ -47,6 +47,8 @@ export interface Env {
   RL_MCP_READ_IP?: RateLimit;
   /** `enforce` sends COOP/COEP; `report-only` sends their -Report-Only forms. */
   ISOLATION_MODE: 'enforce' | 'report-only';
+  /** Document CSP rollout is independent of cross-origin isolation. */
+  CSP_MODE?: 'enforce' | 'report-only';
   ENV: 'dev' | 'preview' | 'prod';
   /** Production only: the preview database, read by the admin dashboard. */
   OBS_DB_PREVIEW?: D1Database;
