@@ -1,32 +1,39 @@
-# 2026-12-13 — Wave 41 Tier 2B (Staged): Zero-Dep Native Topological DAG Runner & Bounded LRU Cache (`Refs #5694`)
+# 2026-12-13 — Wave 41 Tier 2B: Replace `turbo` with Zero-Dep Native Topological DAG Runner & Bounded 1 GiB LRU Cache (`Closes #5694`)
 
 ## Summary
 
-Staged the complete zero-dependency native topological DAG runner and bounded `<= 1 GiB` shared host LRU receipt cache under `tools/check/src/dag/` in parallel with `#5691` and `#5692`. Per Wave 41 staging discipline, `package.json`, `pnpm-lock.yaml`, `turbo.json`, and `tools/check/src/run-check.ts` remain untouched in this draft PR so zero merge conflicts occur while `#5691`, `#5692`, and `#5693` land. Once `#5691` and `#5692` merge to `main`, the follow-up wiring commit will migrate `run-check.ts` / `pkg-run.ts` / `package.json` (`"build"`), delete `turbo` and the 9 `turbo.json` files, regenerate `pnpm-lock.yaml`, and flip to `Closes #5694`.
+Completely removed `turbo@2.11.12` and all `@turbo/*` native platform binaries (`-116` lines from `pnpm-lock.yaml`, `-35–48 MB` native binary per install, eliminating unbounded `~22 GiB` `.turbo/cache` tarballing `~234 MB` `apps/web/dist/**`), replacing all 9 `turbo.json` files with `workspace-tasks.json` and a zero-dependency native topological DAG runner under `tools/check/src/dag/`.
 
-## Changes (`tools/check/src/dag/`)
+## Changes
 
-1. **`tools/check/src/dag/graph.ts` (`466` LOC):**
-   - Discovers all workspace packages (`apps/*`, `packages/*`, `tools/*`) via `readWorkspace(root)` + `package.json` `scripts`.
-   - Loads task rules from `workspace-tasks.json` when present, falling back seamlessly to root `turbo.json` + per-package `<pkg>/turbo.json` overrides (honoring `$TURBO_EXTENDS$` / `$EXTENDS$` and `$TURBO_ROOT$/` / `$ROOT$/`).
-   - Builds the concrete task execution graph (supporting `transit`/`^transit`, `^<task>`, intra-package deps, and explicit cross-package edges like `@arcward/web#build` -> `@arcward/collector#build` & `@arcward/collector#test:browser`), sorts deterministically with Kahn's algorithm, and rejects dependency cycles with clear error diagnostics.
-   - Implements `--affected` transitive reverse-dependency expansion (plus global root inputs/assets) and `--filter=<pkg>`, `--filter=!<pkg>`, and `--filter=...[base]` selectors.
-2. **`tools/check/src/dag/cache.ts` (`522` LOC):**
-   - Resolves the external host DAG cache directory outside the worktree (`--cache-dir` -> `ARCWARD_DAG_CACHE_DIR` -> `ARCWARD_TURBO_CACHE_DIR` -> `<ARCWARD_CACHE_DIR>/dag` -> `<XDG_CACHE_HOME>/arcward/dag` -> POSIX `/tmp/arcward-cache-<uid>/dag` or `<tmpdir>/arcward-cache/dag` on Windows), rejecting relative paths, `..`, control chars, and prototype-inherited keys.
-   - Computes deterministic SHA-256 task keys over schema version, package/task/script, Node major.minor, `pnpm-lock.yaml` hash, memoized matched input file hashes (via zero-dep `matchGlob`), declared `env` vars, upstream `transit` workspace package hashes, and upstream explicit task hashes.
-   - **Never tarballs `apps/web/dist/**` or any `dist/**` directory:** writes only compact atomic JSON pass receipts (`~350 B–64 KiB` log tail). For artifact-producing tasks (`outputs`), records a lightweight local output manifest (file count, total bytes, `dist/index.html` SHA-256) and requires local verification before accepting a cache hit so fresh worktrees without `dist/` always run `vite build`.
-   - Enforces a hard `<= 1 GiB` (`DEFAULT_DAG_CACHE_MAX_BYTES`) deterministic oldest-mtime-first LRU cap (`evictDagCacheLru`) with a 10-minute mtime safety margin and symlink safety.
-3. **`tools/check/src/dag/runner.ts` (`457` LOC):**
-   - `turbo run`-compatible CLI (`run <tasks...>`, `--affected`, `--filter=...`, `--concurrency=N`, `--continue`, `--output-logs=full|new-only|errors-only`, `--cache-dir=<dir>`, `--force`, `--base=<ref>`, honoring `ARCWARD_DAG_FORCE` and legacy `TURBO_FORCE`).
-   - Bounded-concurrency topological scheduler with `<pkg>:<task>: ` line-prefixed streaming (compatible with `parseFileTimes()` in `run-check.ts` and `didWebBuildSucceed()` in `ratchets/bundle-budget.ts`), `<pkg>#<task>` failure markers, clean `SIGINT`/`SIGTERM` child teardown, and best-effort post-run LRU eviction.
-4. **`tools/check/src/dag/dag.test.ts` (`505` LOC):**
-   - Verifies topological ordering, cycle rejection, `--affected` / `--filter` selection, CLI parsing, glob matching, SHA-256 invalidation (source, upstream transit, declared vs undeclared env), zero `dist/**` tarballing + local output verification, bounded LRU eviction + symlink/safety-margin guards, bounded concurrency, `TURBO_FORCE` bypass, `parseFileTimes`/`didWebBuildSucceed` compatibility, and 100% parity against all 9 live `turbo.json` configs across all 29 workspace packages.
+1. **Zero-dep native topological DAG runner & bounded `<= 1 GiB` LRU cache (`tools/check/src/dag/`):**
+   - `tools/check/src/dag/graph.ts` (`466` LOC): discovers all 29 workspace packages via `readWorkspace(root)` + `package.json` `scripts`; loads `workspace-tasks.json` (with `$ROOT$/` and `$EXTENDS$` support); builds the concrete task DAG (including `transit`/`^transit`, `^<task>`, and explicit cross-package edges such as `@arcward/web#build` -> `@arcward/collector#build` & `@arcward/collector#test:browser`); performs deterministic Kahn topological sort with cycle rejection; implements `--affected` reverse-dependency expansion and `--filter` (`@arcward/pkg`, `!@arcward/pkg`, `...[base]`).
+   - `tools/check/src/dag/cache.ts` (`524` LOC): resolves a validated external host DAG cache directory (`--cache-dir` -> `ARCWARD_DAG_CACHE_DIR` -> `ARCWARD_TURBO_CACHE_DIR` -> `<ARCWARD_CACHE_DIR>/dag` -> `$XDG_CACHE_HOME/arcward/dag` -> POSIX `/tmp/arcward-cache-<uid>/dag` or `<tmpdir>/arcward-cache/dag` on Windows); computes deterministic SHA-256 task hashes over matched input files + `pnpm-lock.yaml` + Node minor + declared `env` + upstream `transit` & explicit task hashes; writes **compact JSON receipts only (never tarballs `dist/**`)**; validates local `dist/index.html` + output manifest before accepting build cache hits; enforces a hard `<= 1 GiB` symlink-safe LRU cap (`10m` mtime safety margin).
+   - `tools/check/src/dag/runner.ts` (`457` LOC): bounded-concurrency topological scheduler with `<pkg>:<task>: ` streaming output (compatible with `parseFileTimes()` and `didWebBuildSucceed()`), `ARCWARD_DAG_FORCE` / `TURBO_FORCE` bypass, clean `SIGINT`/`SIGTERM` child teardown, and post-run LRU eviction.
+   - `tools/check/src/dag/dag.test.ts` (`506` LOC): unit tests + live-repo parity checks across all 29 workspace packages and all 8 false-cache-hit contracts.
+2. **Consolidated task manifest & `turbo` removal:**
+   - Added `workspace-tasks.json` consolidating 100% of root `turbo.json` + all 8 package `turbo.json` overrides (`@arcward/{collector,web,detmath,noise,render,tool-bench,tool-models,tool-surfaces}`).
+   - Deleted all 9 `turbo.json` files.
+   - Updated `package.json`: removed `"turbo": "2.11.12"` from `devDependencies`, switched `"build"` to `"node tools/check/src/dag/runner.ts run build"`, and added `"clean:caches": "node tools/check/src/cache-prune.ts"`.
+   - Regenerated `pnpm-lock.yaml` via `CI=true pnpm install --no-frozen-lockfile`: `-116` lines (`2,544 -> 2,428` lines), **0** `turbo` or `@turbo/*` entries remaining, all remaining Darwin/Linux optional binary pairs preserved cleanly under `enableGlobalVirtualStore: true`.
+3. **Check & tooling wiring + test updates:**
+   - `tools/check/src/run-check.ts` (`652/700` LOC): invokes `node tools/check/src/dag/runner.ts run ...` for Phase 2a and full Phase 2b runs; replaces `'turbo.json'` with `'workspace-tasks.json'` in `ROOT_INPUTS`.
+   - `tools/check/src/pkg-run.ts`: delegates `pnpm test` / `test:node` / `test:browser` / `golden:update` to `node tools/check/src/dag/runner.ts run ...`.
+   - `tools/check/src/affected-tests.ts`: supports `ARCWARD_DAG_CACHE_DIR` alongside `ARCWARD_TURBO_CACHE_DIR` and sets `cmd: 'node'` for DAG runner Phase 2b commands.
+   - `tools/check/src/lockfile.ts`: removed `['@turbo/darwin-arm64', '@turbo/linux-64']` from `REQUIRED_LINUX_OPTIONAL_PAIRS`.
+   - `tools/check/src/pr-quality-guards.ts`: replaced `'turbo.json'` with `'workspace-tasks.json'` in `CODE_ROOT_FILES`.
+   - `tools/check/src/cache-prune.ts`: includes `<sharedCacheRoot>/dag` in the bounded 1 GiB bucket.
+   - Updated `tools/check/src/infra.test.ts`, `tools/bench/src/turbo-inputs.test.ts`, and `apps/web/vitest.config.test.ts` to assert all 8 false-cache-hit contracts against `workspace-tasks.json`.
 
 ## Verification & Measurements (Part-1 Off-GPU, Zero Chromium)
 
-- `@arcward/tool-check`: `typecheck` (`0` errors) + `lint` (`75` files clean, `32 ms`) + `test:node` (`23/23` files, `183/183` tests PASS, `src/dag/dag.test.ts` `9/9` in `243 ms`).
-- `node tools/check/src/cli.ts --skip-bundle-budget`: **22/22 repo checks PASS** (including `dead-code`, `max-loc`, `layers`, `pr-quality-guards`).
-- Live CLI smoke benchmark (`node tools/check/src/dag/runner.ts run lint typecheck --filter=@arcward/core --filter=@arcward/rng`):
-  - Cold run: `4/4` tasks executed in **`0.82 s`** (`0` cached).
-  - Warm run: `4/4` cache hits in **`0.03 s`** (`4` cached).
-  - Receipt disk size: `4` compact JSON files totaling **`1.46 KiB`** (`354–376 B` each; `0` tarballs).
+- **Lockfile audit:** `grep -i turbo pnpm-lock.yaml` -> **0 matches** (`-116` lines, `2,544 -> 2,428` lines); `checkLockfile` PASS.
+- **`pnpm build` (native DAG runner, zero `turbo`):**
+  - Cold: `@arcward/web:build` (`1.83 s`) -> `@arcward/collector:build` (`2.0 s`), **`5.91 s`** total (`0/2` cached).
+  - Warm: **`1.06 s`** total (`2/2` cached, verifying `234 MB` local `apps/web/dist` manifest without tarballing).
+- **`pnpm test:node core` (`pkg-run.ts`):** `23/23` files, `160/160` tests PASS in **`0.74 s`**.
+- **`pnpm clean:caches --dry-run`:** PASS (`0.0 MiB` pruned).
+- **Full 28-package off-GPU check (native DAG runner, zero `turbo`):**
+  - Cold (`TURBO_FORCE=true pnpm check --browser=none`): **`86/86` uncached tasks across 28 packages PASS in `125 s`** (`22/22` repo checks `2.3 s`, DAG `122.61 s`, `bundle-budget: passed`).
+  - Warm (`pnpm check --browser=none`): **`86/86` tasks PASS in `7 s`** (DAG `3.96 s`, `bundle-budget: passed`).
+  - **DAG cache disk footprint:** **`760 KiB`** total across all 86 tasks (`0` `.turbo/` directory created; `0` `dist/**` tarballs vs `~22 GiB` legacy `.turbo/cache`).

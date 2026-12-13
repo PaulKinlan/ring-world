@@ -455,9 +455,10 @@ describe('DAG runner execution, concurrency, cache hits, and run-check compatibi
     expect(didWebBuildSucceed(failedRun.output)).toBe(false);
   });
 
-  it('maintains 100% parity with live repository turbo.json task configs across all 29 packages', () => {
+  it('maintains 100% parity with live repository workspace-tasks.json across all 29 packages', () => {
     const graph = loadWorkspaceGraph(REPO_ROOT);
     expect(graph.packages.length).toBeGreaterThanOrEqual(28);
+    expect(existsSync(join(REPO_ROOT, 'turbo.json'))).toBe(false);
 
     // All 4 core tasks form an acyclic DAG across the entire live repository.
     const allNames = new Set(graph.packages.map((p) => p.name));
@@ -465,7 +466,7 @@ describe('DAG runner execution, concurrency, cache hits, and run-check compatibi
     const ids = coreDag.map((n) => n.id);
     expect(ids.indexOf('@arcward/web#build')).toBeLessThan(ids.indexOf('@arcward/collector#build'));
 
-    // Verify all 8 false-cache-hit contracts from turbo.json are faithfully loaded.
+    // Verify all 8 false-cache-hit contracts from workspace-tasks.json are faithfully loaded.
     expect(resolveTaskRule(graph, '@arcward/tool-models', 'test:node').inputs).toContain(
       'generate/**',
     );
@@ -480,7 +481,7 @@ describe('DAG runner execution, concurrency, cache hits, and run-check compatibi
     );
     expect(resolveTaskRule(graph, '@arcward/noise', 'test:node').inputs).toContain('wasm/**');
     expect(resolveTaskRule(graph, '@arcward/render', 'test:node').inputs).toEqual(
-      expect.arrayContaining(['$TURBO_ROOT$/assets/surfaces/**', '$TURBO_ROOT$/assets/models/**']),
+      expect.arrayContaining(['$ROOT$/assets/surfaces/**', '$ROOT$/assets/models/**']),
     );
     expect(resolveTaskRule(graph, '@arcward/collector', 'test:node').inputs).toEqual(
       expect.arrayContaining(['scripts/**', 'wrangler.preview-migrations.jsonc']),
@@ -492,14 +493,14 @@ describe('DAG runner execution, concurrency, cache hits, and run-check compatibi
       expect.arrayContaining(['public/**', 'bench/**', 'dev/**', '*.config.test.ts']),
     );
     expect(resolveTaskRule(graph, '@arcward/tool-surfaces', 'test:node').inputs).toContain(
-      '$TURBO_ROOT$/assets/surfaces/**',
+      '$ROOT$/assets/surfaces/**',
     );
 
-    // Ensure raw root turbo.json exists and its default tasks match.
-    const rawTurbo = JSON.parse(readFileSync(join(REPO_ROOT, 'turbo.json'), 'utf8')) as {
+    // Ensure workspace-tasks.json exists and every default task is loaded.
+    const rawTasks = JSON.parse(readFileSync(join(REPO_ROOT, 'workspace-tasks.json'), 'utf8')) as {
       tasks: Record<string, unknown>;
     };
-    for (const key of Object.keys(rawTurbo.tasks)) {
+    for (const key of Object.keys(rawTasks.tasks)) {
       expect(graph.defaultTasks.has(key)).toBe(true);
     }
   });

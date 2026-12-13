@@ -374,7 +374,9 @@ export function captureOutputManifest(
     }
   }
   const anchorRel =
-    relFiles.find((f) => f === 'dist/index.html' || f.endsWith('/index.html')) ?? relFiles[0];
+    relFiles.find((f) => f === 'dist/index.html') ??
+    relFiles.find((f) => f.endsWith('/index.html')) ??
+    relFiles[0];
   let anchorSha256: string | undefined;
   if (anchorRel) {
     anchorSha256 = createHash('sha256')
