@@ -164,6 +164,7 @@ export {
   type WingOrFinKind,
 } from './fauna/types.ts';
 export { NEAR_M } from './frame/camera.ts';
+export type { LifeDensityMode, MicroEcologyPassControl } from './frame/micro-ecology-director.ts';
 // HDR output (42-hdr-sky): the canvas that can switch range, and the by-eye test pattern.
 export { CanvasOutput } from './frame/output.ts';
 export {
@@ -235,6 +236,7 @@ export {
 } from './glass-hud/index.ts';
 export { type GroveChange, GroveStore, renderGroves } from './groves/index.ts';
 export { HdrTestPattern } from './hdr/test-pattern.ts';
+export * from './horizon-cues/index.ts';
 export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';
 export {
   decodeHullPatchRelief,

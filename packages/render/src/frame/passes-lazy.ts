@@ -93,7 +93,17 @@ export class LazyEcology {
   }
 
   allow(pass: RenderPass & MicroEcologyPassControl): boolean {
-    return this.#director?.allow(pass) ?? true;
+    if (!this.#director) return true;
+    if (pass.name === 'horizon-cues') {
+      const mode = this.#director.mode;
+      if (mode === 'minimal') {
+        pass.setSerenityGain?.(0, 0);
+        return false;
+      }
+      pass.setSerenityGain?.(1, mode === 'rich' ? 1 : 0.75);
+      return true;
+    }
+    return this.#director.allow(pass);
   }
 
   destroy(): void {
@@ -172,6 +182,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'halo-sundogs': { flag: 'halo-sundogs' },
   'hero-landmarks': { flag: 'hero-landmarks' },
   'hifi-sky': { flag: 'atmo-hifi' },
+  'horizon-cues': { flag: 'horizon-cues' },
   'horizon-skirt': { flag: 'overview-skirt' },
   hull: { flag: 'hull-walk' },
   'ice-halo': { flag: 'ice-halo' },
