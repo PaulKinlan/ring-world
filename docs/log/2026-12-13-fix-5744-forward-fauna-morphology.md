@@ -10,8 +10,9 @@ Wired live `@arcward/worldgen` `#5671` `MorphologyGenome` species payloads and t
   - Added optional `readonly morphology?: MorphologyGenome` to `FaunaSpeciesRenderSpec` (matching `@arcward/render`'s `FaunaSpeciesRenderSpec`) and exported `NO_MODULAR_FAUNA_FLAG = 'no-modular-fauna'`.
   - Extended `FaunaPortPayload` (`{ type: 'setModularEnabled', enabled: boolean }`), `FaunaRenderSender` (`setModularEnabled?(enabled: boolean)`), and `FaunaPassTaker` (`setModularFaunaEnabled?(enabled: boolean)`).
   - Updated `attachFaunaRenderBridge` to track `modularEnabled`, apply incoming `setModularEnabled` updates immediately to active passes, replay `modularEnabled` before `latestBatch` inside `onPasses` / `onRing` (preventing unwanted modular mesh compilation when `?flags=no-modular-fauna` arrives before `onPasses` registers `FaunaPass`), and inspect `init.flags` in `onInit` as a worker-init fallback.
-- **`apps/web/src/fauna/boot.ts`**:
-  - Forwarded `...(sp.morphology ? { morphology: sp.morphology } : {})` inside `buildRenderSpecs(catalog)`.
+- **`apps/web/src/fauna/modular-flag.ts` & `apps/web/src/fauna/boot.ts`**:
+  - Extracted `buildFaunaRenderSpecs`, `NO_MODULAR_FAUNA_FLAG`, `hasNoModularFaunaFlag`, and `hasNoModularFaunaInitFlag` into `modular-flag.ts` (`<= 600` LOC cap cleanly maintained across `render-bridge.ts` `596 <= 600` LOC and `boot.ts` `837 <= 839` LOC).
+  - Forwarded `...(sp.morphology ? { morphology: sp.morphology } : {})` inside `buildFaunaRenderSpecs(catalog)`.
   - Added `modularFaunaEnabled?: boolean` to `AttachFaunaOptions` and resolved `hasNoModularFaunaFlag(app, opts.win)` across `app.flags`, `app.address?.flags`, and `location.search` (`parseFlags`), dispatching `sender?.setModularEnabled?.(...)` prior to the initial `stepNow()` batch.
 - **`apps/web/src/flag-hub/flag-registry-single-source.test.ts`**:
   - Updated the `'no-modular-fauna'` `NOT_A_SETTING` documentation string (`A/B` rollback switch under `?flags=fauna` while `#5445` `MAX_DEFAULT_ON_FLAGS` sits at `69/69`).

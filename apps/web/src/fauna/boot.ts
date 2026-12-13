@@ -11,7 +11,7 @@ import {
   type FaunaCueEvent,
   type FaunaWorldAudioInput,
 } from '@arcward/audio';
-import { deltaPosS, parseFlags, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
@@ -64,12 +64,12 @@ import {
   type FaunaGuideStorageLike,
 } from './guide.ts';
 import { resolveFaunaHabitatContext } from './habitat-flavor.ts';
+import { buildFaunaRenderSpecs, hasNoModularFaunaFlag } from './modular-flag.ts';
 import {
   createFaunaBatchPacker,
   createFaunaRenderSender,
   type FaunaRenderSender,
   type FaunaSpeciesRenderSpec,
-  NO_MODULAR_FAUNA_FLAG,
 } from './render-bridge.ts';
 
 /** CustomEvent name dispatched on `window` whenever `?flags=fauna` steps a frame. */
@@ -207,37 +207,6 @@ function safeCall(fn: (() => void) | undefined): void {
 
 function clamp01(x: number): number {
   return x > 0 ? Math.min(x, 1) : 0;
-}
-
-function buildRenderSpecs(catalog: FaunaCatalog): FaunaSpeciesRenderSpec[] {
-  return catalog.species.map((sp) => ({
-    id: sp.id,
-    bodyPlan: sp.bodyPlan,
-    ...(sp.morphology ? { morphology: sp.morphology } : {}),
-    bodyLengthM: sp.bodyLengthM,
-    shoulderHeightM: sp.shoulderHeightM,
-    cruiseSpeedMps: sp.cruiseSpeedMps,
-    baseRgb: sp.baseRgb,
-    accentRgb: sp.accentRgb,
-  }));
-}
-
-function hasNoModularFaunaFlag(
-  app: {
-    readonly flags?: readonly string[];
-    readonly address?: { readonly flags?: readonly string[] };
-  },
-  win?: Pick<Window, 'location'> | Window,
-): boolean {
-  if (Array.isArray(app.flags) && app.flags.includes(NO_MODULAR_FAUNA_FLAG)) return true;
-  if (Array.isArray(app.address?.flags) && app.address.flags.includes(NO_MODULAR_FAUNA_FLAG)) {
-    return true;
-  }
-  const winSearch = win && typeof win === 'object' ? win.location?.search : undefined;
-  const globalSearch =
-    typeof globalThis.location?.search === 'string' ? globalThis.location.search : '';
-  const search = typeof winSearch === 'string' ? winSearch : globalSearch;
-  return search.includes(NO_MODULAR_FAUNA_FLAG) && parseFlags(search).has(NO_MODULAR_FAUNA_FLAG);
 }
 
 /**
@@ -642,7 +611,7 @@ export function attachFaunaExperience(
     if (!state?.catalog) return lastSnapshot;
     if (lastCatalog !== state.catalog) {
       lastCatalog = state.catalog;
-      cachedRenderSpecs = buildRenderSpecs(state.catalog);
+      cachedRenderSpecs = buildFaunaRenderSpecs(state.catalog);
     }
 
     const daylight = clamp01(Number.isFinite(state.sunDotUp) ? state.sunDotUp : 0.75);

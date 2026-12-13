@@ -15,9 +15,9 @@ import {
   optionBFaunaWindowPairCount,
   sNormToTileCoords,
 } from './calls.ts';
+import { hasNoModularFaunaInitFlag, NO_MODULAR_FAUNA_FLAG } from './modular-flag.ts';
 
-/** Flag opt-out disabling procedural modular `MorphologyGenome` spline-kit fauna meshes (#5675, #5744). */
-export const NO_MODULAR_FAUNA_FLAG = 'no-modular-fauna';
+export { NO_MODULAR_FAUNA_FLAG };
 
 export interface FaunaSpeciesRenderSpec {
   readonly id: number;
@@ -423,29 +423,23 @@ export function attachFaunaRenderBridge(
   const cachedSpeciesByRing = new Map<RingKey, readonly FaunaSpeciesRenderSpec[]>();
   let takers: FaunaPassTaker[] = [];
 
-  const pushModularEnabledToTakers = (enabled: boolean): void => {
-    for (let i = 0; i < takers.length; i++) {
-      const taker = takers[i];
-      if (!taker || typeof taker.setModularFaunaEnabled !== 'function') continue;
-      try {
-        taker.setModularFaunaEnabled(enabled);
-      } catch (err) {
-        safeObsError(err, { kind: 'render.fauna.setModularEnabled' });
-      }
-    }
-  };
-
-  const pushToTakers = (batch: FaunaRenderBatch | null): void => {
+  const notifyTakers = (errorKind: string, fn: (taker: FaunaPassTaker) => void): void => {
     for (let i = 0; i < takers.length; i++) {
       const taker = takers[i];
       if (!taker) continue;
       try {
-        taker.setFaunaBatch(batch);
+        fn(taker);
       } catch (err) {
-        safeObsError(err, { kind: 'render.fauna.setBatch' });
+        safeObsError(err, { kind: errorKind });
       }
     }
   };
+
+  const pushModularEnabledToTakers = (enabled: boolean): void =>
+    notifyTakers('render.fauna.setModularEnabled', (t) => t.setModularFaunaEnabled?.(enabled));
+
+  const pushToTakers = (batch: FaunaRenderBatch | null): void =>
+    notifyTakers('render.fauna.setBatch', (t) => t.setFaunaBatch(batch));
 
   const replayActive = (): void => {
     if (takers.length === 0) return;
@@ -565,13 +559,7 @@ export function attachFaunaRenderBridge(
 
   return {
     onInit(init) {
-      if (
-        modularEnabled === null &&
-        init &&
-        typeof init === 'object' &&
-        Array.isArray((init as { readonly flags?: unknown }).flags) &&
-        (init as { readonly flags: readonly unknown[] }).flags.includes(NO_MODULAR_FAUNA_FLAG)
-      ) {
+      if (modularEnabled === null && hasNoModularFaunaInitFlag(init)) {
         modularEnabled = false;
         pushModularEnabledToTakers(false);
       }
