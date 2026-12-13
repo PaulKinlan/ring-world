@@ -93,7 +93,19 @@ interface ScheduledController {
   readonly cron: string;
 }
 
+/** Cloudflare Email Routing message given to `email()` (subset used by src/email/inbound.ts). */
+interface ForwardableEmailMessage {
+  readonly from: string;
+  readonly to: string;
+  readonly headers: Headers;
+  readonly raw: ReadableStream<Uint8Array>;
+  readonly rawSize: number;
+  setReject(reason: string): void;
+  forward(rcptTo: string, headers?: Headers): Promise<unknown>;
+}
+
 interface ExportedHandler<E = unknown> {
   fetch?(request: Request, env: E, ctx: ExecutionContext): Response | Promise<Response>;
   scheduled?(controller: ScheduledController, env: E, ctx: ExecutionContext): void | Promise<void>;
+  email?(message: ForwardableEmailMessage, env: E, ctx: ExecutionContext): void | Promise<void>;
 }

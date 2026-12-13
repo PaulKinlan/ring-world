@@ -75,6 +75,21 @@ describe('dev', () => {
     expect(body).toContain('Arcward');
   });
 
+  it('serves the email page and stores a forwarding address in the real database', async () => {
+    const page = await get(dev, '/admin/email');
+    expect(page.res.status).toBe(200);
+    expect(page.res.headers.get('content-type')).toContain('text/html');
+    const res = await dev.fetch('/admin/api/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ address: 'paul@arcward.app', destination: 'dest@example.net' }),
+    });
+    expect(res.status).toBe(200);
+    expect(
+      dev.query('SELECT destination FROM email_routes WHERE address = ?', 'paul@arcward.app'),
+    ).toEqual([{ destination: 'dest@example.net' }]);
+  });
+
   it('describes the API', async () => {
     const { body } = await get(dev, '/admin/api');
     expect(Object.keys(body.endpoints)).toContain('/admin/api/errors');

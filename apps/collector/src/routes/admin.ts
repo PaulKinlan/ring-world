@@ -12,6 +12,12 @@ import {
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { handleAdminActivity } from './admin-activity.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
+import {
+  ADMIN_EMAIL_API_PATH,
+  ADMIN_EMAIL_PATH,
+  handleAdminEmailApi,
+  renderAdminEmailPage,
+} from './admin-email.ts';
 import { adminPage } from './admin-page.ts';
 import {
   ADMIN_PERF_CENTER_API_PATH,
@@ -101,6 +107,29 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
       res = await handleAdminActivity(request, env);
     } catch (e) {
       res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === ADMIN_EMAIL_API_PATH) {
+    try {
+      res = await handleAdminEmailApi(request, env, who.email || who.serviceToken);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === ADMIN_EMAIL_PATH || pathname === `${ADMIN_EMAIL_PATH}/`) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      res = methodNotAllowed();
+    } else {
+      res = new Response(
+        request.method === 'HEAD'
+          ? null
+          : renderAdminEmailPage(who.email || who.serviceToken, env.ENV, scriptNonce(request)),
+        {
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        },
+      );
     }
   } else if (pathname === API_PREFIX || pathname.startsWith(`${API_PREFIX}/`)) {
     try {

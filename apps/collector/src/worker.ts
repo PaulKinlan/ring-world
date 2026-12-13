@@ -1,5 +1,6 @@
 // The Worker entry (wrangler.jsonc `main`). A Workers module may export only handlers and
 // Durable Object classes, so the package's public API lives in index.ts instead.
+import { handleInboundEmail } from './email/inbound.ts';
 import type { Env } from './env.ts';
 import { withHeaders } from './headers.ts';
 import { json } from './lib/body.ts';
@@ -20,6 +21,11 @@ export default {
       response = json({ error: 'internal error' }, 500);
     }
     return withHeaders(response, request, env);
+  },
+  // Inbound mail for arcward.app: Email Routing's catch-all sends it here, and each
+  // address forwards to the destination set at /admin/email (src/email/inbound.ts).
+  async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+    await handleInboundEmail(message, env.OBS_DB);
   },
   // Two schedules (wrangler.jsonc `triggers.crons`), told apart by `controller.cron`:
   //   - `*/5 * * * *`: send the timed notifications that are due (src/push/sender.ts, #4906, #5419);
