@@ -115,6 +115,15 @@ describe('build-for-deploy _headers, Early Hints, and selective run_worker_first
       expect(headersText).toContain('/sw.js\n  Cross-Origin-Embedder-Policy: require-corp');
       expect(headersText).toContain('/og/*\n  Cross-Origin-Resource-Policy: cross-origin');
       expect(headersText).toContain(
+        '/changelog.xml\n  Content-Type: application/rss+xml; charset=utf-8\n  Cross-Origin-Resource-Policy: cross-origin\n  X-Content-Type-Options: nosniff\n  Cache-Control: public, max-age=300',
+      );
+      expect(headersText).toContain(
+        '/changelog.json\n  Content-Type: application/json; charset=utf-8\n  Cross-Origin-Resource-Policy: cross-origin\n  X-Content-Type-Options: nosniff\n  Cache-Control: public, max-age=300',
+      );
+      expect(headersText).toContain(
+        '/benchmarks/data.json\n  Content-Type: application/json; charset=utf-8\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: same-origin\n  X-Content-Type-Options: nosniff\n  Cache-Control: public, max-age=300',
+      );
+      expect(headersText).toContain(
         '/assets/rolldown-runtime-*.js\n  Use-As-Dictionary: match="/assets/rolldown-runtime-*.js", match-dest=("script" "worker")',
       );
       expect(headersText).toContain(
@@ -149,6 +158,13 @@ describe('build-for-deploy _headers, Early Hints, and selective run_worker_first
       '/',
       '/bench/phone/',
       '/bench/phone/index.html',
+      '/changelog',
+      '/changelog/',
+      '/changelog.xml',
+      '/changelog.json',
+      '/benchmarks',
+      '/benchmarks/',
+      '/_/benchmarks/summary',
       '/r/amber-hollow/tavu-mirel/1,2',
       '/r/amber-hollow/fires',
       '/r/amber-hollow/repairs',
@@ -191,6 +207,7 @@ describe('build-for-deploy _headers, Early Hints, and selective run_worker_first
       '/icon.svg',
       '/manifest.webmanifest',
       '/sw.js',
+      '/benchmarks/data.json',
     ]) {
       expect(hitsWorker(staticPath), `${staticPath} -> Static Assets`).toBe(false);
     }

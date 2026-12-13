@@ -687,4 +687,64 @@ describe('player system', () => {
     expect(getWaterState(world).mode).toBe('wade');
     expect(steadySpd).toBeCloseTo(expectedWadeSpd, 1);
   });
+
+  it('recovers a Walk capsule that ends up underneath default terrain and prevents grounded ceiling pushdown (#5785)', () => {
+    const { spec } = ringSpecFromName('under-terrain-guard', presets.small);
+    const world = createWorld([]);
+    const systems = discoverSystems();
+    const startH = defaultGroundForRing(spec).heightAt(0, 16, 0);
+    setRing(world, spec, { ts0: 0, s: 16, u: 0, h: startH + EYE_HEIGHT_M }, [0, 0]);
+    stepWorld(world, systems, input({}), { x: 0, y: 0 }, 1 / 60);
+
+    // Force capsule 5 m below default heightfield terrain: next Walk tick must lift cleanly onto surface.
+    const cap = getPlayerState(world) as {
+      localH: number;
+      velH: number;
+      grounded: boolean;
+    } | null;
+    expect(cap).not.toBeNull();
+    if (!cap) return;
+    cap.localH -= 5;
+    cap.velH = -12;
+    cap.grounded = false;
+    stepWorld(world, systems, input({}), { x: 0, y: 0 }, 1 / 60);
+
+    const groundH = defaultGroundForRing(spec).heightAt(
+      world.view.pos.ts0,
+      world.view.pos.s,
+      world.view.pos.u,
+    );
+    expect(world.view.pos.h - EYE_HEIGHT_M).toBeGreaterThanOrEqual(groundH - 0.05);
+    expect(cap.velH).toBeGreaterThanOrEqual(0);
+    expect(cap.grounded).toBe(true);
+
+    // Grounded walk into a downward-sloping ceiling/overhang must never push capsule feet
+    // downward through a thin floor shell at h = 0.
+    const overhangWorld = createWorld([]);
+    setRing(overhangWorld, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(overhangWorld, {
+      heightAt: () => 0,
+      sweepCapsule: (from, to) => {
+        if (to.s > 10.01) {
+          return {
+            pos: { ts0: from.ts0, s: from.s, u: from.u, h: from.h },
+            hitNormal: [-0.4, 0, -0.92],
+          };
+        }
+        if (from.h >= -1e-3 && to.h <= 0) {
+          return {
+            pos: { ts0: to.ts0, s: to.s, u: to.u, h: 0 },
+            hitNormal: [0, 0, 1],
+          };
+        }
+        return { pos: to };
+      },
+    });
+    stepWorld(overhangWorld, systems, input({}), { x: 0, y: 0 }, 1 / 60);
+    const beforeH = overhangWorld.view.pos.h;
+    for (let t = 0; t < 20; t++) {
+      stepWorld(overhangWorld, systems, input({ moveY: 1 }), { x: 0, y: 0 }, 1 / 60);
+    }
+    expect(overhangWorld.view.pos.h).toBeGreaterThanOrEqual(beforeH - 1e-3);
+  });
 });

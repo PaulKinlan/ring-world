@@ -55,13 +55,21 @@ struct TileInstance {
   tileInfo: vec4<u32>,
 };
 
+struct DigCutoutBox {
+  // xy: rect (dsMin, duMin), zw: rect (dsMax, duMax) in camera-relative metres
+  su: vec4<f32>,
+  // x: hMin (world m), y: hMax (world m), zw: unused
+  h: vec4<f32>,
+};
+
 struct DigCutoutBuffer {
   // x: active cutout count (0..256), yzw: unused
   header: vec4<u32>,
   // xy: union (dsMin, duMin), zw: union (dsMax, duMax) in camera-relative metres
   bounds: vec4<f32>,
-  // xy: rect (dsMin, duMin), zw: rect (dsMax, duMax) in camera-relative metres
-  rects: array<vec4<f32>, 256>,
+  // x: union hMin (world m), y: union hMax (world m), zw: unused
+  hBounds: vec4<f32>,
+  boxes: array<DigCutoutBox, 256>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -98,18 +106,23 @@ struct VOut {
   @location(7) rimState: vec4<f32>,
 };
 
-fn isInDigCutout(su: vec2<f32>) -> bool {
+fn isInDigCutout(su: vec2<f32>, h: f32) -> bool {
   let count = digCutouts.header.x;
   if (count == 0u) {
     return false;
   }
   let b = digCutouts.bounds;
-  if (su.x < b.x || su.x > b.z || su.y < b.y || su.y > b.w) {
+  let hb = digCutouts.hBounds;
+  if (su.x < b.x || su.x > b.z || su.y < b.y || su.y > b.w || h < hb.x || h > hb.y) {
     return false;
   }
   for (var i: u32 = 0u; i < count; i++) {
-    let r = digCutouts.rects[i];
-    if (su.x >= r.x && su.x <= r.z && su.y >= r.y && su.y <= r.w) {
+    let box = digCutouts.boxes[i];
+    if (
+      su.x >= box.su.x && su.x <= box.su.z &&
+      su.y >= box.su.y && su.y <= box.su.w &&
+      h >= box.h.x && h <= box.h.y
+    ) {
       return true;
     }
   }
@@ -1058,7 +1071,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       discard;
     }
   }
-  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
+  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU, in.rimState.z)) {
     discard;
   }
 

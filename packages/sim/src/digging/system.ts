@@ -21,6 +21,7 @@ import {
 } from './edit-log.ts';
 import { isDigPosOnOptionBWindow, wrapDigDeltaS } from './excavation.ts';
 import { DIG_ANCHOR_OFFSET_M, type DigRayHit, digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
+import { createDigWalkRecovery } from './recovery.ts';
 import {
   diggingEnabled,
   ensureDigStore,
@@ -76,8 +77,11 @@ function syncPlayerGround(world: World): void {
   if (active) {
     const base = world.ring ? defaultGroundForRing(world.ring) : undefined;
     const targetGround = getOrCreateVolumeGround(rt, active.ctx, active.store, base);
+    if (!rt.walkRecovery) {
+      rt.walkRecovery = createDigWalkRecovery(active.ctx, active.store, targetGround);
+    }
     if (rt.attachedGround !== targetGround) {
-      setPlayerGround(world, targetGround);
+      setPlayerGround(world, targetGround, rt.walkRecovery);
       rt.attachedGround = targetGround;
     }
     return;

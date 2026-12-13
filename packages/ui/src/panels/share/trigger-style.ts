@@ -32,13 +32,63 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
   display: none;
 }
 .aw-panel.aw-p-share:has(.aw-link:not([hidden])) .aw-share-bar {
+  flex-wrap: wrap;
   gap: 0.4em;
+  max-width: 100%;
+}
+.aw-ui.aw-phone .aw-sheet-body > .aw-panel.aw-p-share {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0.55em 0.65em;
+  border-radius: var(--aw-radius);
+}
+.aw-ui.aw-phone .aw-sheet-body .aw-p-share .aw-share-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0.4em;
+  width: 100%;
+  max-width: 100%;
+}
+.aw-ui.aw-phone .aw-sheet-body .aw-p-share .aw-share-sep {
+  display: none;
+}
+.aw-ui.aw-phone .aw-sheet-body > .aw-panel.aw-p-share .aw-share-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0.35em 0.65em;
+  border: 1px solid var(--aw-control-line);
+  border-radius: var(--aw-control-radius);
+  background: var(--aw-control-bg);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+.aw-ui.aw-phone .aw-sheet-body .aw-p-share .aw-share-compact-label {
+  display: inline;
+}
+.aw-ui.aw-phone .aw-sheet-body .aw-p-share .aw-link {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 .aw-p-share .aw-bm-drawer[hidden] { display: none; }
 .aw-p-share button:focus-visible,
 .aw-p-share input:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .aw-p-share .aw-share-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-p-share,
@@ -50,14 +100,18 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
 }
 @media (forced-colors: active) {
   .aw-p-share button,
-  .aw-p-share button:hover:not(:disabled) {
+  .aw-p-share button:hover:not(:disabled),
+  .aw-ui.aw-phone .aw-sheet-body > .aw-panel.aw-p-share .aw-share-btn,
+  .aw-ui.aw-phone .aw-sheet-body > .aw-panel.aw-p-share .aw-share-btn:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
   .aw-p-share .aw-share-live[aria-pressed="true"],
-  .aw-p-share .aw-share-live[aria-pressed="true"]:hover:not(:disabled) {
+  .aw-p-share .aw-share-live[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui.aw-phone .aw-sheet-body > .aw-panel.aw-p-share .aw-share-btn.aw-share-live[aria-pressed="true"],
+  .aw-ui.aw-phone .aw-sheet-body > .aw-panel.aw-p-share .aw-share-btn.aw-share-live[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;

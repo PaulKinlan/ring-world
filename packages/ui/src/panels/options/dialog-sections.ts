@@ -482,7 +482,32 @@ export function buildOptionsDialogDom(opts: {
     controlsSection,
     launchersSection,
   );
-  const footerEl = h('footer', { class: 'aw-opt-footer' }, statusLine, resetBtn);
+  const publicLinks = h(
+    'nav',
+    { class: 'aw-opt-group aw-opt-status', 'aria-label': 'Public pages' },
+    h(
+      'a',
+      {
+        href: '/benchmarks',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'data-opt-link': 'benchmarks',
+      },
+      'Benchmarks',
+    ),
+    h('span', { 'aria-hidden': 'true' }, '·'),
+    h(
+      'a',
+      {
+        href: '/changelog',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'data-opt-link': 'changelog',
+      },
+      'Changelog',
+    ),
+  );
+  const footerEl = h('footer', { class: 'aw-opt-footer' }, statusLine, publicLinks, resetBtn);
 
   return {
     closeBtn,

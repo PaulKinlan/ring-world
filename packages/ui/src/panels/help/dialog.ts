@@ -103,6 +103,28 @@ export function hydrateHelpDialog(opts: {
     },
     '/health',
   );
+  const changelogLink = h(
+    'a',
+    {
+      class: 'aw-help-health-link',
+      href: '/changelog',
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      'data-help-link': 'changelog',
+    },
+    'Changelog',
+  );
+  const benchmarksLink = h(
+    'a',
+    {
+      class: 'aw-help-health-link',
+      href: '/benchmarks',
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      'data-help-link': 'benchmarks',
+    },
+    'Benchmarks',
+  );
 
   const renderBuildSlot = (meta: HelpBuildMetadata): void => {
     while (commitSlot.firstChild) commitSlot.firstChild.remove();
@@ -131,7 +153,15 @@ export function hydrateHelpDialog(opts: {
     'footer',
     { class: 'aw-help-footer' },
     h('div', { class: 'aw-help-build-group' }, buildPrefix, commitSlot),
-    healthLink,
+    h(
+      'nav',
+      { class: 'aw-help-build-group', 'aria-label': 'Release notes, benchmarks, and status' },
+      healthLink,
+      h('span', { 'aria-hidden': 'true' }, '·'),
+      changelogLink,
+      h('span', { 'aria-hidden': 'true' }, '·'),
+      benchmarksLink,
+    ),
   );
 
   const existingTitle =
