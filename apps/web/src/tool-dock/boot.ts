@@ -13,6 +13,7 @@ import {
   type ToolDockItem,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import {
   attachDiscoveryGoals,
   buildFlagEnableUrl,
@@ -587,11 +588,7 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
           // Isolate caller-supplied navigate hook throws.
         }
       } else {
-        try {
-          window.location.assign(nextUrl);
-        } catch {
-          // Ignore synthetic navigation throws.
-        }
+        navigateRingUrl(nextUrl, { app, win: window });
       }
     }
   };
