@@ -497,6 +497,7 @@ export type DiggingSimPortPayload =
   | { readonly type: 'clear'; readonly ringKey?: string }
   | {
       readonly type: 'restore';
+      readonly prepend?: boolean;
       readonly ringKey?: string;
       readonly ops: readonly VolumeBrushOp[];
     };
@@ -554,7 +555,12 @@ export function createDiggingSimSender(
     },
     restore(ops: readonly VolumeBrushOp[], rk?: string): void {
       const safeOps = Array.isArray(ops) ? ops.slice() : [];
-      post(rk ? { type: 'restore', ringKey: rk, ops: safeOps } : { type: 'restore', ops: safeOps });
+      post({
+        type: 'restore',
+        ...(rk ? { ringKey: rk } : {}),
+        ops: safeOps,
+        ...(cursor ? { prepend: true } : {}),
+      });
     },
     close(): void {
       if (closed) return;
@@ -1142,7 +1148,9 @@ export function attachDiggingBridge(
     syncDirtyChunks();
     if (persistedEntries.length > 0) {
       simSender?.restore(
-        persistedEntries.map((e) => e.op),
+        // The worker still owns early strokes and their authenticated task IDs.
+        // Send only the historical prefix, not a second copy of the live edits.
+        (ownsSimSender ? saved.entries : persistedEntries).map((e) => e.op),
         activeRingKey,
       );
     }

@@ -59,6 +59,7 @@ export type DiggingSimPortPayload = { readonly command?: number; readonly revisi
   | { readonly type: 'clear'; readonly ringKey?: string }
   | {
       readonly type: 'restore';
+      readonly prepend?: boolean;
       readonly ringKey?: string;
       readonly ops: readonly VolumeBrushOp[];
     }
@@ -196,7 +197,12 @@ export function sanitizeDigSimPayload(raw: unknown): DiggingSimPortPayload | nul
   if (type === 'restore') {
     const ops = ownProp(raw, 'ops');
     if (!Array.isArray(ops)) return null;
-    return { type: 'restore', ...ringKeyOpt, ops: ops as VolumeBrushOp[] };
+    return {
+      type: 'restore',
+      ...ringKeyOpt,
+      ops: ops as VolumeBrushOp[],
+      ...(ownProp(raw, 'prepend') === true ? { prepend: true } : {}),
+    };
   }
   return null;
 }

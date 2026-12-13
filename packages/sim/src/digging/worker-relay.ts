@@ -15,15 +15,12 @@ export class DiggingWorkerRelay {
   sync(world: World, port: MessagePort, ringKey: string, main?: DiggingSimPortPayload): void {
     const dirty = drainDirtyChunks(world);
     if (!main && !dirty.length) return;
-    const current = getDiggingState(world).log.entries;
-    const reset = main?.type === 'restore' || main?.type === 'clear';
-    if (reset) {
-      this.offset = 0;
-      this.revision = main.revision ?? 0;
-    }
-    // At capacity an append evicts the oldest undo record, not its terrain.
-    const skipped = !reset && current[0] ? Math.max(0, this.previous.indexOf(current[0])) : 0;
-    this.offset += skipped;
+    const log = getDiggingState(world).log;
+    const current = log.entries;
+    const reset = main?.type === 'clear' || (main?.type === 'restore' && !main.prepend);
+    if (reset) this.revision = main.revision ?? 0;
+    const skipped = log.evictedCount - this.offset;
+    this.offset = log.evictedCount;
     let common = 0;
     while (common < current.length && current[common] === this.previous[common + skipped]) common++;
     this.previous = current;

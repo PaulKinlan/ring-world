@@ -98,7 +98,8 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
-import { diggingEnabled, setWorldDigging } from './digging/state.ts';
+import type { DigEditAuthorOptions } from './digging/edit-log.ts';
+import { diggingEnabled, getDiggingState, setWorldDigging } from './digging/state.ts';
 import { applyDigOp, undoWorldDig } from './digging/system.ts';
 import { DiggingWorkerRelay } from './digging/worker-relay.ts';
 import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
@@ -240,7 +241,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   };
 
-  function applyDigOpToLiveWorld(world: World, op: VolumeBrushOp): void {
+  function applyDigOpToLiveWorld(
+    world: World,
+    op: VolumeBrushOp,
+    author?: DigEditAuthorOptions,
+  ): void {
     if (!world.ring || !isFullRingSpec(world.ring)) return;
     const centre = op?.centre;
     if (
@@ -269,7 +274,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     pos.u = centre.u;
     pos.h = centre.h;
     try {
-      applyDigOp(world, op, { ignoreCadence: true });
+      applyDigOp(world, op, { ...author, ignoreCadence: true });
     } finally {
       pos.ts0 = savedTs0;
       pos.s = savedS;
@@ -309,6 +314,9 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         setWorldDigging(world, true);
         break;
       case 'restore': {
+        // Disk IO may finish after a task has started. Replay live edits last,
+        // retaining attribution only from this worker, never from the port.
+        const live = msg.prepend ? getDiggingState(world).log.entries : [];
         setWorldDigging(world, false);
         setWorldDigging(world, true);
         const limit = Math.min(msg.ops.length, MAX_DIG_SIM_RESTORE_OPS);
@@ -316,6 +324,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
           const op = msg.ops[i];
           if (op) applyDigOpToLiveWorld(world, op);
         }
+        for (const entry of live) applyDigOpToLiveWorld(world, entry.op, entry);
         break;
       }
     }
