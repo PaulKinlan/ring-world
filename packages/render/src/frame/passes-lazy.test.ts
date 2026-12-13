@@ -20,6 +20,7 @@ import {
   type PassModule,
 } from './passes.ts';
 import {
+  DEFAULT_BOOT_PASS_IDS,
   discoverLazyPasses,
   LazyEcology,
   loadEnabledPasses,
@@ -150,6 +151,18 @@ it('defers pins until first view, admits once, and silences mounted passes on gl
     gate.frame(ctx, [], slots);
     expect(gate.allow(pass)).toBe(false);
     expect(pass.setSerenityGain).toHaveBeenLastCalledWith(0, 0);
+
+    // Horizon Pull cues honor #5672 LifeDensityMode directly without occupying micro-ecology slots.
+    const cuesPass = { ...makeStubPass('horizon-cues', 393), setSerenityGain: vi.fn() };
+    expect(gate.allow(cuesPass)).toBe(false);
+    expect(cuesPass.setSerenityGain).toHaveBeenLastCalledWith(0, 0);
+    await gate.setMode('serene');
+    expect(gate.allow(cuesPass)).toBe(true);
+    expect(cuesPass.setSerenityGain).toHaveBeenLastCalledWith(1, 0.75);
+    await gate.setMode('rich');
+    expect(gate.allow(cuesPass)).toBe(true);
+    expect(cuesPass.setSerenityGain).toHaveBeenLastCalledWith(1, 1);
+
     expect(gate.allow(makeStubPass('terrain', 200))).toBe(true);
   } finally {
     gate.destroy();
@@ -280,6 +293,37 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
       'utf8',
     );
     expect(hifiSkySrc).not.toMatch(/['"]\.\.\/sky\/pass\.ts['"]/);
+  });
+
+  it('bundles only default-on bare / passes in DEFAULT_BOOT_PASS_IDS while leaving opt-in and superseded passes split (#5607)', async () => {
+    const idSet = new Set(DEFAULT_BOOT_PASS_IDS);
+    expect(idSet.size).toBe(DEFAULT_BOOT_PASS_IDS.length);
+    for (const id of DEFAULT_BOOT_PASS_IDS) {
+      expect(Object.hasOwn(PASS_METADATA, id), `default boot pass "${id}" in PASS_METADATA`).toBe(
+        true,
+      );
+    }
+    for (const excluded of [
+      'sky',
+      'atmosphere',
+      'debug',
+      'shader-debug',
+      'airglow-limb',
+      'rim-aurora',
+      'endcap-veil',
+    ]) {
+      expect(idSet.has(excluded), `${excluded} must stay outside default boot pass bundle`).toBe(
+        false,
+      );
+    }
+
+    const loaded = await loadEnabledPasses(
+      new Set(['render-terrain', 'render-hifi', 'atmo-hifi']),
+      { ends: 'rim', bands: 1 },
+    );
+    expect(loaded.map((e) => e.id)).toContain('terrain');
+    expect(loaded.map((e) => e.id)).toContain('prepass');
+    expect(loaded.map((e) => e.id)).toContain('hifi-sky');
   });
 });
 

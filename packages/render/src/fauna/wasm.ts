@@ -44,7 +44,11 @@ function decodeBase64Bytes(b64: string): Uint8Array<ArrayBuffer> {
     }
     return out;
   }
-  const buf = Buffer.from(b64, 'base64');
+  const B = (globalThis as { Buffer?: { from(s: string, enc: string): Uint8Array } }).Buffer;
+  if (!B) {
+    throw new Error('Cannot decode fauna WASM bytes: neither atob nor Buffer is available');
+  }
+  const buf = B.from(b64, 'base64');
   const out = new Uint8Array(new ArrayBuffer(buf.byteLength));
   out.set(buf);
   return out;

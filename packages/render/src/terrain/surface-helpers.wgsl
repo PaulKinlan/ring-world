@@ -85,7 +85,7 @@ fn evaluateTerrainSurfaceFar(
   let d = max(distM, 0.0);
   let tintBlend = sm_f(clamp(surfaceMat.strataColorB.a, 0.0, 1.0));
   let safeBase = max(sm_v3(baseAlbedo), sm_v3(0.0));
-  let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 9u;
+  let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 11u;
   let flatTintBlend = select(tintBlend, tintBlend * sm_f(0.12), sandOverride);
 
   let snowMask = select(
