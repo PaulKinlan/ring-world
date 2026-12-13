@@ -44,6 +44,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   #pipelineLayout: GPUPipelineLayout | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
+  #altBindGroup: GPUBindGroup | null = null;
+  #altFroxelView: GPUTextureView | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundParamsBuffer: GPUBuffer | null = null;
   #boundDepthView: GPUTextureView | null = null;
@@ -269,33 +271,51 @@ export class AtmosphereHifiApplyPass implements RenderPass {
         rcF32 > 0;
     }
 
-    if (
+    const sharedInvalid =
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundParamsBuffer !== res.paramsBuffer ||
       this.#boundDepthView !== ctx.depthView ||
-      this.#boundFroxelView !== res.froxelView ||
       this.#boundSkyView !== res.skyView ||
-      this.#boundLutSampler !== res.lutSampler
-    ) {
-      this.#bindGroup = device.createBindGroup({
-        label: 'atmo-hifi apply',
-        layout,
-        entries: [
-          { binding: 0, resource: { buffer: ctx.frameUniforms } },
-          { binding: 1, resource: { buffer: res.paramsBuffer } },
-          { binding: 2, resource: ctx.depthView },
-          { binding: 3, resource: res.froxelView },
-          { binding: 4, resource: res.skyView },
-          { binding: 5, resource: res.lutSampler },
-        ],
-      });
-      this.#boundFrameUniforms = ctx.frameUniforms;
-      this.#boundParamsBuffer = res.paramsBuffer;
-      this.#boundDepthView = ctx.depthView;
-      this.#boundFroxelView = res.froxelView;
-      this.#boundSkyView = res.skyView;
-      this.#boundLutSampler = res.lutSampler;
+      this.#boundLutSampler !== res.lutSampler;
+
+    if (sharedInvalid) {
+      this.#altBindGroup = null;
+      this.#altFroxelView = null;
+    }
+
+    if (sharedInvalid || this.#boundFroxelView !== res.froxelView) {
+      if (!sharedInvalid && this.#altBindGroup && this.#altFroxelView === res.froxelView) {
+        const prevBg = this.#bindGroup;
+        const prevView = this.#boundFroxelView;
+        this.#bindGroup = this.#altBindGroup;
+        this.#boundFroxelView = this.#altFroxelView;
+        this.#altBindGroup = prevBg;
+        this.#altFroxelView = prevView;
+      } else {
+        if (!sharedInvalid && this.#bindGroup && this.#boundFroxelView) {
+          this.#altBindGroup = this.#bindGroup;
+          this.#altFroxelView = this.#boundFroxelView;
+        }
+        this.#bindGroup = device.createBindGroup({
+          label: 'atmo-hifi apply',
+          layout,
+          entries: [
+            { binding: 0, resource: { buffer: ctx.frameUniforms } },
+            { binding: 1, resource: { buffer: res.paramsBuffer } },
+            { binding: 2, resource: ctx.depthView },
+            { binding: 3, resource: res.froxelView },
+            { binding: 4, resource: res.skyView },
+            { binding: 5, resource: res.lutSampler },
+          ],
+        });
+        this.#boundFrameUniforms = ctx.frameUniforms;
+        this.#boundParamsBuffer = res.paramsBuffer;
+        this.#boundDepthView = ctx.depthView;
+        this.#boundFroxelView = res.froxelView;
+        this.#boundSkyView = res.skyView;
+        this.#boundLutSampler = res.lutSampler;
+      }
     }
 
     const pipeline = insideAir ? pipelineInsideAir : pipelineGeneral;
@@ -353,6 +373,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#layout = null;
     this.#bindGroup = null;
+    this.#altBindGroup = null;
+    this.#altFroxelView = null;
     this.#boundFrameUniforms = null;
     this.#boundParamsBuffer = null;
     this.#boundDepthView = null;

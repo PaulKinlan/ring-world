@@ -1,5 +1,5 @@
 import { waterLookFor } from '@arcward/content';
-import type { RingSpec } from '@arcward/core';
+import { createSeasonLook, emptyViewState, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createWaterPass,
@@ -1419,7 +1419,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       const pass = createWaterPass({ initialQuality: 'low', cacheCapacity: 4 });
       await pass.init(syncDevice, ring);
       expect(syncDescs.length).toBe(5);
-      expect(syncDescs[0]?.vertex.constants).toEqual({ W_IS_HERO: 0 });
+      expect(syncDescs[0]?.vertex.constants).toEqual({ W_IS_HERO: 0, W_HAS_ICE: 1 });
       expect(syncDescs[0]?.fragment?.constants).toEqual({
         W_IS_HERO: 0,
         W_HAS_EMISSIVE: 0,
@@ -1429,6 +1429,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_HAS_MICRO: 1,
         W_HAS_ONEILL_LIT: 1,
         W_HAS_FAR_LIT: 1,
+        W_HAS_ICE: 1,
         W_HW_DEPTH: 0,
       });
       expect(syncDescs[1]?.fragment?.constants).toEqual({
@@ -1440,6 +1441,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_HAS_MICRO: 1,
         W_HAS_ONEILL_LIT: 1,
         W_HAS_FAR_LIT: 1,
+        W_HAS_ICE: 1,
         W_HW_DEPTH: 1,
       });
       expect(syncDescs[1]?.depthStencil).toEqual({
@@ -1447,13 +1449,14 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         depthWriteEnabled: false,
         depthCompare: 'greater',
       });
-      expect(syncDescs[2]?.vertex.constants).toEqual({ W_IS_HERO: 1 });
+      expect(syncDescs[2]?.vertex.constants).toEqual({ W_IS_HERO: 1, W_HAS_ICE: 1 });
       expect(syncDescs[2]?.fragment?.constants).toEqual({
         W_CAN_FLY: 1,
         W_HAS_MICRO: 1,
         W_HAS_ONEILL_PREPASS: 1,
         W_HAS_FAR_PREPASS: 1,
         W_PREPASS_DISCARD: 1,
+        W_HAS_ICE: 1,
       });
 
       pass.setUnderwaterDepth(0);
@@ -1501,6 +1504,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_HW_DEPTH: 1,
         W_HAS_ONEILL_LIT: 0,
         W_HAS_FAR_LIT: 0,
+        W_HAS_ICE: 1,
       });
       pass.encode(baseCtx);
       expect(syncDescs.length).toBe(6);
@@ -1527,6 +1531,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_HW_DEPTH: 1,
         W_HAS_ONEILL_LIT: 0,
         W_HAS_FAR_LIT: 0,
+        W_HAS_ICE: 1,
       });
       pass.encode(heroCtx);
       expect(syncDescs.length).toBe(7);
@@ -1556,6 +1561,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_HAS_ONEILL_PREPASS: 0,
         W_HAS_FAR_PREPASS: 0,
         W_PREPASS_DISCARD: 1,
+        W_HAS_ICE: 1,
       });
       pass.encode(flyCtx);
       expect(syncDescs.length).toBe(9);
@@ -1569,6 +1575,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
         W_HW_DEPTH: 1,
         W_HAS_ONEILL_LIT: 0,
         W_HAS_FAR_LIT: 0,
+        W_HAS_ICE: 1,
       });
 
       pass.destroy();
@@ -2260,6 +2267,92 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       expect(src).toContain('kindId == 2u && frame.season.z > WATER_ICE_SNOW_LO');
       expect(src).toContain('kindIdFs == 2u && frame.season.z > WATER_ICE_SNOW_LO');
       expect(src).toContain('iceCover < 0.999');
+    }
+  });
+
+  it('specializes W_HAS_ICE via SeasonLook in prepass and single-pipeline lit passes (#5376)', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 0x04, COPY_DST: 0x02 });
+    try {
+      const descs: GPURenderPipelineDescriptor[] = [];
+      const device = {
+        limits: { maxTextureArrayLayers: 16 },
+        features: new Set<string>(),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          descs.push(desc);
+          return {} as GPURenderPipeline;
+        }),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: vi.fn(() => ({}) as GPUTextureView),
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+        queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({ initialQuality: 'high' });
+      await pass.init(device, ring);
+      pass.setUnderwaterDepth(0);
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'r:n', { level: 0, ts: 0, tu: 0 }, 'river-bend'),
+      );
+      pass.prepareFrameUniforms(ring, emptyViewState(), 1, 'high', {
+        season: { ...createSeasonLook(), snow: 0 },
+      });
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+      const ctx = {
+        encoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        reflectionView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high' as const,
+        timeS: 1,
+        ring,
+        origin: { absS: 0, u: 0, h: 12 },
+        view: { ts0: 0, s: 10, u: 32, h: 12, yaw: 0, pitch: 0, fovRad: 1.4 },
+      } as unknown as WaterFrameContext;
+
+      const startNonWinter = descs.length;
+      pass.encode(ctx);
+      expect(descs.length - startNonWinter).toBe(1);
+      expect(descs[startNonWinter]?.vertex.constants).toMatchObject({ W_HAS_ICE: 0 });
+      expect(descs[startNonWinter]?.fragment?.constants).toMatchObject({ W_HAS_ICE: 0 });
+
+      pass.setSeasonLook({ ...createSeasonLook(), snow: 0.9 });
+      const startWinter = descs.length;
+      pass.encode({ ...ctx, frameSeq: 2 } as unknown as WaterFrameContext);
+      expect(descs.length - startWinter).toBe(1);
+      expect(descs[startWinter]?.vertex.constants).toMatchObject({ W_HAS_ICE: 1 });
+      expect(descs[startWinter]?.fragment?.constants).toMatchObject({ W_HAS_ICE: 1 });
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

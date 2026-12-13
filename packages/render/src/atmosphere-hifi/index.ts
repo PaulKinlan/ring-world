@@ -1,5 +1,10 @@
 // Public barrel for render-atmosphere-hifi (docs/tasks/render-atmosphere-hifi.md).
 export { AtmosphereHifiApplyPass, HIFI_APPLY_SHADER_WGSL } from './apply-pass.ts';
+export type {
+  FroxelCloudShadowContext,
+  FroxelCloudShadowInput,
+  FroxelVolumetricOptions,
+} from './froxel-temporal.ts';
 export { HIFI_SKY_SHADER_WGSL, HifiSkyPass } from './hifi-sky-pass.ts';
 export {
   type AtmosFroxelVolumeCpu,

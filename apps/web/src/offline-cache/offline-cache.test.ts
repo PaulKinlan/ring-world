@@ -1395,4 +1395,66 @@ describe('offline-cache Escape and modal/IME/clean hygiene', () => {
     ctrlB.stop();
     expect(domB.byId.has('aw-offline-cache-style')).toBe(false);
   });
+
+  it('isolates the 32 MiB prewarm slice inside arcward-immutable-v1 without evicting SW Tier-1 chunks (#5377 Phase A.2)', async () => {
+    const { api, buckets } = createFakeCacheStorage();
+    const bucket = await api.open('arcward-immutable-v1');
+    // Seed SW Tier-1 chunks/models exceeding prewarm budgetBytes (1000 B here) directly into bucket.
+    await bucket.put(
+      'https://arcward.app/assets/sw-runtime-chunk-1.js',
+      new Response(new Uint8Array(900), { status: 200, headers: { 'content-length': '900' } }),
+    );
+    await bucket.put(
+      'https://arcward.app/assets/sw-runtime-chunk-2.wasm',
+      new Response(new Uint8Array(900), { status: 200, headers: { 'content-length': '900' } }),
+    );
+
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      return new Response(new Uint8Array(400), {
+        status: 200,
+        headers: { 'content-length': '400', 'x-url': u },
+      });
+    }) as unknown as typeof fetch;
+
+    const mgr = createOfflineCacheManager({
+      origin: 'https://arcward.app',
+      budgetBytes: 1000,
+      caches: api,
+      fetchFn,
+      storage: null,
+    });
+
+    // sync() inspects SW Tier-1 chunks (entryCount = 2) without adopting them into the 32 MiB prewarm eviction ledger!
+    const afterSync = await mgr.sync();
+    expect(afterSync.entryCount).toBe(2);
+    expect(afterSync.totalBytes).toBe(0);
+    expect(afterSync.evictions).toBe(0);
+    expect(
+      buckets.get('arcward-immutable-v1')?.has('https://arcward.app/assets/sw-runtime-chunk-1.js'),
+    ).toBe(true);
+    expect(
+      buckets
+        .get('arcward-immutable-v1')
+        ?.has('https://arcward.app/assets/sw-runtime-chunk-2.wasm'),
+    ).toBe(true);
+
+    // Fetching an SW-cached asset hits CacheStorage without invading the prewarm byte budget.
+    const swHit = await mgr.getOrFetch('/assets/sw-runtime-chunk-1.js');
+    expect(swHit.status).toBe('hit');
+    expect(mgr.getStats().entryCount).toBe(2);
+    expect(mgr.getStats().totalBytes).toBe(0);
+
+    // Prewarming 3 x 400 B assets evicts only prewarm-managed /models/a.glb, never SW chunks!
+    await mgr.prewarm(['/models/a.glb', '/models/b.glb', '/models/c.glb']);
+    expect(mgr.getStats().evictions).toBe(1);
+    expect(mgr.getStats().totalBytes).toBe(800);
+    expect(mgr.getStats().entryCount).toBe(4);
+    const liveKeys = buckets.get('arcward-immutable-v1');
+    expect(liveKeys?.has('https://arcward.app/models/a.glb')).toBe(false);
+    expect(liveKeys?.has('https://arcward.app/models/b.glb')).toBe(true);
+    expect(liveKeys?.has('https://arcward.app/models/c.glb')).toBe(true);
+    expect(liveKeys?.has('https://arcward.app/assets/sw-runtime-chunk-1.js')).toBe(true);
+    expect(liveKeys?.has('https://arcward.app/assets/sw-runtime-chunk-2.wasm')).toBe(true);
+  });
 });

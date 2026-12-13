@@ -27,6 +27,8 @@ struct GroundCoverParams {
   // O'Neill Option B transparent window strips (0 on open rings & Option A continuous land):
   // x: bandPairs, y: bandPairs / circumferenceM, z: camera strip phase [0, 1), w: reserved
   oneillWindow: vec4<f32>,
+  // Reversed-Z Hi-Z occlusion culling: x mode (0 off, 1 viewProj, 2 prevViewProj), y mip0W, z mip0H, w mipCount
+  hizConfig: vec4<f32>,
 };
 
 struct ClumpInstance {
@@ -65,6 +67,7 @@ struct DrawIndexedIndirectArgs {
 @group(0) @binding(7) var<storage, read_write> indirect: DrawIndexedIndirectArgs;
 @group(0) @binding(8) var<storage, read_write> outRocks: array<RockInstance>;
 @group(0) @binding(9) var<storage, read_write> rockIndirect: DrawIndexedIndirectArgs;
+@group(0) @binding(10) var hizTex: texture_2d<f32>;
 
 const CELL_SIZE_M: f32 = 0.5;
 const CELL_WRAP_COUNT: u32 = 524288u;
@@ -230,6 +233,19 @@ fn classifyMaterial(matSample: gcvec4) -> u32 {
   return bestId;
 }
 
+fn ringCamRelPos(toRoot: vec2<f32>, groundH: f32, dh: f32) -> vec3<f32> {
+  let theta = toRoot.x / max(1000.0, frame.ring.x);
+  let s1 = 1.0 - theta * theta * (1.0 / 6.0);
+  let halfTheta = 0.5 * theta;
+  let s2 = 1.0 - halfTheta * halfTheta * (1.0 / 6.0);
+  let sinHalf = halfTheta * s2;
+  return vec3<f32>(
+    toRoot.x * s1 - groundH * (theta * s1),
+    toRoot.y,
+    dh + toRoot.x * (s2 * sinHalf) - 2.0 * groundH * (sinHalf * sinHalf),
+  );
+}
+
 // True when a sphere of `radiusM` round a cell root lies wholly outside the view: behind the
 // camera or past a side, top or bottom plane of `frame.viewProj` (reversed-Z infinite far, so
 // there is no far plane). The azimuth cone in evalScatterCell ignores pitch; this also drops
@@ -242,16 +258,7 @@ fn sphereOutsideView(toRoot: vec2<f32>, groundH: f32, dh: f32, radiusM: f32) -> 
   if (dot(row3, row3) < 0.5) {
     return false;
   }
-  let theta = toRoot.x / max(1000.0, frame.ring.x);
-  let s1 = 1.0 - theta * theta * (1.0 / 6.0);
-  let halfTheta = 0.5 * theta;
-  let s2 = 1.0 - halfTheta * halfTheta * (1.0 / 6.0);
-  let sinHalf = halfTheta * s2;
-  let p = vec3<f32>(
-    toRoot.x * s1 - groundH * (theta * s1),
-    toRoot.y,
-    dh + toRoot.x * (s2 * sinHalf) - 2.0 * groundH * (sinHalf * sinHalf),
-  );
+  let p = ringCamRelPos(toRoot, groundH, dh);
   let clip = vp * vec4<f32>(p, 1.0);
   let row0 = vec3<f32>(vp[0].x, vp[1].x, vp[2].x);
   let row1 = vec3<f32>(vp[0].y, vp[1].y, vp[2].y);
@@ -260,6 +267,52 @@ fn sphereOutsideView(toRoot: vec2<f32>, groundH: f32, dh: f32, radiusM: f32) -> 
     clip.w - clip.x < -radiusM * length(row3 - row0) ||
     clip.w + clip.y < -radiusM * length(row3 + row1) ||
     clip.w - clip.y < -radiusM * length(row3 - row1);
+}
+
+fn boxOccludedByHiZ(
+  toRoot: vec2<f32>,
+  groundH: f32,
+  dh: f32,
+  halfXY: f32,
+  padDown: f32,
+  padUp: f32,
+) -> bool {
+  if (params.hizConfig.x < 0.5 || params.hizConfig.w < 1.0) {
+    return false;
+  }
+  let usePrev = params.hizConfig.x > 1.5;
+  var vp = frame.viewProj;
+  if (usePrev) {
+    vp = frame.prevViewProj;
+  }
+  let row3 = vec3<f32>(vp[0].w, vp[1].w, vp[2].w);
+  if (dot(row3, row3) < 0.5) {
+    return false;
+  }
+  let p = ringCamRelPos(toRoot, groundH, dh);
+  if (usePrev) {
+    let centerClip = vp * vec4<f32>(p, 1.0);
+    if (centerClip.w <= 1e-4 || max(abs(centerClip.x), abs(centerClip.y)) > 0.98 * centerClip.w) {
+      return false;
+    }
+  }
+  return isAabbOccludedByHiZ(
+    p - vec3<f32>(halfXY, halfXY, padDown),
+    p + vec3<f32>(halfXY, halfXY, padUp),
+    vp,
+    hizTex,
+    params.hizConfig.yz,
+    u32(round(params.hizConfig.w)),
+    5e-4,
+  );
+}
+
+fn clumpOccludedByHiZ(toRoot: vec2<f32>, groundH: f32, dh: f32, cellHeightM: f32, slopeTan: f32) -> bool {
+  let sClamp = min(max(slopeTan, 0.0), 4.0);
+  let padXY = 0.45 + 0.75 * max(cellHeightM, 0.0) + sClamp * 0.35;
+  let padDown = 0.35 + sClamp * 0.35;
+  let padUp = max(cellHeightM, 0.0) * 1.25 + 0.35;
+  return boxOccludedByHiZ(toRoot, groundH, dh, padXY, padDown, padUp);
 }
 
 fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bool {
@@ -504,7 +557,18 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         radiusM = baseRad * fade * sizeFade;
       }
       // Bound of the sculpted, stretched (<= 1.32) and flattened shell round its root.
-      if (radiusM >= minRockRad && !sphereOutsideView(toRoot, groundH, dh, radiusM * 1.6 + 0.25)) {
+      if (
+        radiusM >= minRockRad &&
+        !sphereOutsideView(toRoot, groundH, dh, radiusM * 1.6 + 0.25) &&
+        !boxOccludedByHiZ(
+          toRoot,
+          groundH,
+          dh,
+          radiusM * 1.6 + 0.25,
+          radiusM * 1.6 + 0.25,
+          radiusM * 1.6 + 0.25,
+        )
+      ) {
         let rIdx = atomicAdd(&rockIndirect.instanceCount, 1u);
         if (rIdx < MAX_ROCK_INSTANCES) {
           let toneUH = gcf16(hashToUnit(hashCell2D(cs, cu, 241u)));
@@ -656,7 +720,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
           localSnow <= 1e-5,
         );
         let cellHeightM = rawCellHeightM * snowVis;
-        if (cellHeightM >= 0.015 && !sphereOutsideView(toRoot, groundH, dh, 1.6 + 2.0 * cellHeightM)) {
+        if (
+          cellHeightM >= 0.015 &&
+          !sphereOutsideView(toRoot, groundH, dh, 1.6 + 2.0 * cellHeightM) &&
+          !clumpOccludedByHiZ(toRoot, groundH, dh, cellHeightM, slopeTan)
+        ) {
           let tintUH = gcf16(hashToUnit(hashCell2D(cs, cu, 83u)));
           let rawTintH = clamp(mix(tintUH, driftH, gcf16(0.62)), gcf16(0.0), gcf16(1.0));
           let leafAH = gcvec3(sp.leafA.rgb);
@@ -743,7 +811,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         localSnow <= 1e-5,
       );
       let reedH = mix(0.42, 1.06, mHeightU * mHeightU) * (0.75 + 0.35 * f32(reedPatchH)) * nearFieldFade * fade * reedSnowVis;
-      if (reedH >= 0.04 && !sphereOutsideView(toRoot, groundH, dh, 1.4 + 1.8 * reedH)) {
+      if (
+        reedH >= 0.04 &&
+        !sphereOutsideView(toRoot, groundH, dh, 1.4 + 1.8 * reedH) &&
+        !clumpOccludedByHiZ(toRoot, groundH, dh, reedH, slopeTan)
+      ) {
         let reedW = (0.015 + 0.008 * mWidthU) * (0.55 + 0.45 * nearFieldFade);
         let rootColH = mix(
           matRgbH * gcf16(0.55),
@@ -788,7 +860,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         localSnow <= 1e-5,
       );
       let litterH = mix(0.032, 0.085, mHeightU) * nearFieldFade * fade * litterSnowVis;
-      if (litterH >= 0.012 && !sphereOutsideView(toRoot, groundH, dh, 0.8 + 2.0 * litterH)) {
+      if (
+        litterH >= 0.012 &&
+        !sphereOutsideView(toRoot, groundH, dh, 0.8 + 2.0 * litterH) &&
+        !clumpOccludedByHiZ(toRoot, groundH, dh, litterH, slopeTan)
+      ) {
         let litterW = (0.036 + 0.024 * mWidthU) * (0.60 + 0.40 * nearFieldFade);
         let amberLeaf = gcvec3(gcf16(0.29), gcf16(0.17), gcf16(0.07));
         let russetLeaf = gcvec3(gcf16(0.20), gcf16(0.10), gcf16(0.055));
@@ -838,7 +914,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
     if (pollenFade > 0.05) {
       let hoverH = mix(0.45, 2.05, mHeightU);
       let fleckR = mix(0.011, 0.019, mWidthU) * pollenFade;
-      if (!sphereOutsideView(toRoot, groundH + hoverH * 0.5, dh + hoverH * 0.5, hoverH * 0.6 + 0.9)) {
+      let pollenPad = hoverH * 0.6 + 0.45;
+      if (
+        !sphereOutsideView(toRoot, groundH + hoverH * 0.5, dh + hoverH * 0.5, hoverH * 0.6 + 0.9) &&
+        !boxOccludedByHiZ(toRoot, groundH + hoverH * 0.5, dh + hoverH * 0.5, pollenPad, pollenPad, pollenPad)
+      ) {
         let pollenColH = mix(
           gcvec3(gcf16(0.98), gcf16(0.88), gcf16(0.56)),
           gcvec3(gcf16(0.94), gcf16(0.96), gcf16(0.76)),
