@@ -145,7 +145,7 @@ const MAIN_BOOT_FEATURES_GROUP = {
 /**
  * Small cross-feature helpers statically imported by bare `/` default-on features (`#5751`).
  * Keeping them in `boot-shared` prevents `boot-features` from pulling `lazy-shared` (and with
- * it dormant opt-in chunks such as `ringworld-flight` and all 128 opt-in flag modules).
+ * it dormant opt-in flight-bundle chunks and all 128 opt-in flag modules).
  */
 const MAIN_BOOT_SHARED_GROUP = {
   name: 'boot-shared',
