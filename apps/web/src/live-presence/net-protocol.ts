@@ -28,6 +28,7 @@ import type {
   LocalExplorerSample,
   RemoteExplorerActor,
 } from './client.ts';
+import type { WsChannelKind } from './ws-telemetry.ts';
 
 export interface NetLivePresenceInitConfig {
   readonly ringKey: string;
@@ -237,6 +238,14 @@ export type NetWorkerOutMessage =
       readonly actors: readonly RemoteExplorerActor[];
       /** True when the net worker already fed these poses directly to the Render Worker. */
       readonly fedDirectToRender: boolean;
+    }
+  | {
+      readonly type: 'lp:wsError';
+      readonly id: number;
+      readonly channel: WsChannelKind;
+      readonly code: number;
+      readonly wasClean: boolean;
+      readonly retries: number;
     }
   // ─── Avatars -> Main ───────────────────────────────────────────────────────
   | {
