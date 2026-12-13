@@ -14,7 +14,12 @@ import {
 import { describe, expect, it } from 'vitest';
 import type { FeatureSource } from '../atlas/state.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
-import { DEFAULT_MAX_EDIT_HISTORY, DigEditLog, replayEdits } from '../digging/edit-log.ts';
+import {
+  DEFAULT_MAX_EDIT_HISTORY,
+  DIG_MAX_AUTHOR_LEN,
+  DigEditLog,
+  replayEdits,
+} from '../digging/edit-log.ts';
 import {
   DIGGING_FLAG,
   drainDirtyChunks,
@@ -174,6 +179,14 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
     expect(formatSidekickAuthor('owner-1', 'owner-2:1')).toBeNull();
     expect(formatSidekickAuthor('owner-1', 'owner-1:abc')).toBeNull();
     expect(formatSidekickAuthor('owner-1', 'owner-1:')).toBeNull();
+
+    // Reject overlong ownerIds whose `agent:sidekick:<owner>:<n>` would truncate at DIG_MAX_AUTHOR_LEN.
+    const maxSafeOwner = 'o'.repeat(DIG_MAX_AUTHOR_LEN - 'agent:sidekick::1'.length);
+    expect(formatSidekickAuthor(maxSafeOwner, `${maxSafeOwner}:1`)?.author.length).toBe(
+      DIG_MAX_AUTHOR_LEN,
+    );
+    const overlongOwner = `${maxSafeOwner}x`;
+    expect(formatSidekickAuthor(overlongOwner, `${overlongOwner}:1`)).toBeNull();
 
     const pos: RingPos = { ts0: 1, s: 10, u: 0, h: 42 };
     const walkState: SidekickState = {

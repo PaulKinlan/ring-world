@@ -1,5 +1,6 @@
 // Sidekick author identity validation and authenticated task-scoped `sidekickUndo` (#4876, #5774).
 import type { World } from '../core/types.ts';
+import { DIG_MAX_AUTHOR_LEN } from '../digging/edit-log.ts';
 import { diggingEnabled } from '../digging/state.ts';
 import { rollbackWorldDigByTask } from '../digging/system.ts';
 import { isFullRingSpec } from '../player/system.ts';
@@ -43,7 +44,7 @@ export function formatSidekickAuthor(
   const droneNum = Number.parseInt(suffix, 10);
   if (!Number.isSafeInteger(droneNum) || droneNum < 0) return null;
   const author = `agent:sidekick:${ownerId}:${droneNum}`;
-  if (author.length > MAX_ID_LEN) return null;
+  if (author.length > DIG_MAX_AUTHOR_LEN) return null;
   return {
     ownerId,
     droneNum,
