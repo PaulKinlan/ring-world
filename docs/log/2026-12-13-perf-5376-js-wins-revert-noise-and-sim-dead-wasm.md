@@ -19,7 +19,7 @@ Acting on Wave 38 empirical Design 70 lifecycle & `ABBA` V8 ground-truth benchma
 4. **`@arcward/sim/survival` (`survival-kernel.wasm` removed: `1` page, unbounded `maxPages`):**
    - Removed `runSurvivalHorizonWasm` from `packages/sim/src/survival/model.ts`, added `stepSurvivalHorizon` multi-step parity coverage in `packages/sim/src/survival/survival.test.ts`, and deleted `packages/sim/src/survival/wasm/**`.
 5. **`@arcward/sim` benchmarks (`sim-tick.bench.ts`, `living-systems.bench.ts`, `movement-and-world.bench.ts`):**
-   - Updated WASM counts (`26 -> 23` checked-in kernels; `39 -> 35` pages / `2.19 MiB`; `treeShaken: 4 -> 1`; `unbounded: 8 -> 7`; `eagerTopLevelDecode: 6 -> 5`) and pure-TS baselines.
+   - Updated WASM counts (`26 -> 23` checked-in kernels; `39 -> 35` pages / `2.19 MiB`; `treeShaken: 4 -> 1`; `unbounded: 8 -> 7`; removed `soaring-kernel.wasm` eager top-level decode — post-`#5660` merge `eagerTopLevelDecode=1`) and pure-TS baselines.
 6. **Repo Guard Updates (`tools/check/src/{wasm-simd-fallback.test.ts,wasm-budget.ts}`, coordinator-approved `#13731`):**
    - Updated `SHIPPED_SIMD_KERNELS` (`8 -> 6`) & `PROBE_SCRIPT` to drop the removed `noise` WASMs, swapped `SCALAR_CONTROL_KERNELS` to `packages/detmath/wasm/detmath-elem.wasm` + `pass2-prep-prov.wasm`, and removed `'packages/noise/wasm/noise-tile.wasm'` from `LEGACY_ALLOWED_WASM_IMPORTS` (`@arcward/tool-check`: `22/22` files / `174/174` tests passed in `22.48 s`).
 
@@ -33,5 +33,5 @@ Acting on Wave 38 empirical Design 70 lifecycle & `ABBA` V8 ground-truth benchma
 - **`@arcward/sim` (`lint`, `typecheck`, `test:node`, `bench`):**
   - `tsc --noEmit`: `0` errors; `biome check`: `423` files clean.
   - `test:node`: `100 passed | 1 skipped (101)` files / `799 passed | 1 skipped (800)` tests (pre-existing `water/capture.test.ts` skip).
-  - `pnpm --filter @arcward/sim bench`: `3/3` files / `18/18` tests passed in `10.99 s` (`23` sim WASMs `35 pg / 2.19 MiB`; `ecology/batch-64` `11.30 us`, `survival` `single-ts 0.107 us` / `horizon60 1.57 us`, `soaring/glideReach` `0.29 us`).
-- **Off-GPU Strict Check (`--browser=none`):** executed before Draft PR Part-1 audit; full browser strict check queued for `[chromium-slot]`.
+  - `pnpm --filter @arcward/sim bench` (re-verified post-`fab391671` merge): `3/3` files / `18/18` tests passed in `9.59 s` (`23` sim WASMs `35 pg / 2.19 MiB`, `unbounded=7`, `eagerTopLevelDecode=1`, `treeShaken=1`, `coldSum=0.73 ms`).
+- **Off-GPU Strict Check (`--browser=none`, pre-merge `712ddf038`):** `22/22` repo checks + `20/20` uncached Turbo tasks PASS in `246 s`; final exact-head full `--strict` (including Chromium) recorded on the PR comment.
