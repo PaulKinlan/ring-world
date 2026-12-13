@@ -252,24 +252,16 @@ function page(q: Query, rows: Record<string, unknown>[], timeCol: string, keyCol
 
 // --- endpoints ------------------------------------------------------------------------
 
+const withErrorData = (r: Record<string, unknown>) => ({ ...r, data: parseJson(r.data_json) });
+const ERR_Q =
+  "(message LIKE ? ESCAPE '\\' OR stack LIKE ? ESCAPE '\\' OR resolved_stack LIKE ? ESCAPE '\\' OR data_json LIKE ? ESCAPE '\\')";
+
 async function errors(db: D1Database, q: Query) {
-  const w = where(q, 'last_seen', { thread: true, build: true }, [
-    ...(q.q
-      ? [
-          [
-            "(message LIKE ? ESCAPE '\\' OR stack LIKE ? ESCAPE '\\' OR resolved_stack LIKE ? ESCAPE '\\')",
-            likeText(q.q),
-            likeText(q.q),
-            likeText(q.q),
-          ] as [string, ...Param[]],
-        ]
-      : []),
-  ]);
-  const rows = await all(
-    db,
-    `SELECT * FROM errors${w.sql} ORDER BY last_seen DESC, id DESC LIMIT ?`,
-    [...w.params, q.limit],
-  );
+  const like = q.q ? likeText(q.q) : '';
+  const extra: [string, ...Param[]][] = q.q ? [[ERR_Q, like, like, like, like]] : [];
+  const w = where(q, 'last_seen', { thread: true, build: true }, extra);
+  const sql = `SELECT * FROM errors${w.sql} ORDER BY last_seen DESC, id DESC LIMIT ?`;
+  const rows = (await all(db, sql, [...w.params, q.limit])).map(withErrorData);
   return page(q, rows, 'last_seen');
 }
 
@@ -748,7 +740,7 @@ async function sessionDetail(db: D1Database, q: Query, id: string, params: URLSe
     spans: out.spans,
     hists: out.hists,
     counts: out.counts,
-    errors: out.errors,
+    errors: (out.errors ?? []).map(withErrorData),
     reports: (out.reports ?? []).map(({ body_json, ...r }) => ({
       ...r,
       body: parseJson(body_json),
