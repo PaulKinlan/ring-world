@@ -1,7 +1,7 @@
 import { TILE_BASE_M } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { computeReconnectDelayMs } from '@arcward/transport';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   parseBuildingEnclosureActivity,
@@ -63,6 +63,7 @@ import {
 class MockWebSocket implements WebSocketLike {
   readyState = WS_CONNECTING;
   binaryType = 'blob';
+  bufferedAmount = 0;
   readonly sentText: string[] = [];
   readonly sentBinary: Uint8Array[] = [];
   closed = false;
@@ -71,6 +72,10 @@ class MockWebSocket implements WebSocketLike {
 
   constructor(url: string) {
     this.url = url;
+  }
+
+  listenerCount(type: string): number {
+    return this.#listeners.get(type)?.size ?? 0;
   }
 
   addEventListener(type: string, listener: (ev: unknown) => void): void {
@@ -102,11 +107,11 @@ class MockWebSocket implements WebSocketLike {
     this.readyState = 3;
   }
 
-  simulateDisconnect(): void {
+  simulateDisconnect(code?: number): void {
     if (this.closed) return;
     this.closed = true;
     this.readyState = 3;
-    this.#emit('close', {});
+    this.#emit('close', code !== undefined ? { code, reason: '' } : {});
   }
 
   open(): void {
@@ -2158,5 +2163,241 @@ describe('web/live-presence — graceful unavailable fallback on repeated upgrad
     expect(visBtn?.disabled).toBe(true);
 
     ctrl.stop();
+  });
+});
+
+describe('web/live-presence — @arcward/transport WebSocketDoAdapter unification (#5377 Phase B.3)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function makeTestPose(simTick: number, entityId = 19): Uint8Array {
+    return encodePosePacket({
+      actorKind: 'human',
+      mode: 'walk',
+      emote: 'none',
+      entityId,
+      simTick,
+      rs: 0,
+      ru: 0,
+      sRegionM: simTick * 2,
+      uRegionM: 16,
+      h: 8,
+      yaw: 0.4,
+      pitch: -0.1,
+      vx: 3,
+      vy: 0,
+      vz: 0,
+    });
+  }
+
+  it('routes JSON control and 44 B binary poses via WebSocketDoAdapter, enforces readOnly, drops stale datagrams under congestion, and cleans up on close()', () => {
+    const sockets: MockWebSocket[] = [];
+    const ctrlSeen: unknown[] = [];
+    const binSeen: Uint8Array[] = [];
+    let closedCalls = 0;
+
+    const managed = openManagedSocket(
+      'wss://arcward.app/_/w/amber-hollow/shard/0/0/ws',
+      (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      {
+        maxDatagramQueued: 2,
+        congestionBytes: 1024,
+        onJson: (m) => ctrlSeen.push(m),
+        onBinary: (b) => binSeen.push(b),
+        onClose: () => {
+          closedCalls += 1;
+        },
+      },
+    );
+
+    const ws = sockets[0] as MockWebSocket;
+    expect(ws).toBeDefined();
+    expect(managed.adapter.kind).toBe('do-websocket');
+    expect(managed.adapter.capabilities.hibernatable).toBe(true);
+    expect(managed.adapter.state()).toBe('connecting');
+
+    // Control plane queues before open; binary scratch buffer copies cleanly and drops oldest past maxDatagramQueued.
+    managed.sendJson({ type: 'hello', seq: 1 });
+    const scratch = new Uint8Array(POSE_PACKET_BYTES);
+    for (const tick of [10, 11, 12]) {
+      scratch.set(makeTestPose(tick));
+      managed.sendBinary(scratch);
+    }
+    expect(managed.adapter.datagrams.queued).toBe(2);
+    expect(managed.adapter.datagrams.dropped).toBe(1);
+
+    ws.open();
+    expect(managed.isOpen()).toBe(true);
+    expect(managed.adapter.state()).toBe('open');
+    expect(ws.sentText.map((t) => JSON.parse(t))).toEqual([{ type: 'hello', seq: 1 }]);
+    expect(ws.sentBinary.map((b) => decodePosePacket(b)?.simTick)).toEqual([11, 12]);
+
+    // Congestion drops oldest queued binary frame without losing newest pose on drain.
+    ws.bufferedAmount = 4096;
+    managed.sendBinary(makeTestPose(20));
+    managed.sendBinary(makeTestPose(21));
+    managed.sendBinary(makeTestPose(22));
+    expect(managed.adapter.datagrams.queued).toBe(2);
+    ws.bufferedAmount = 0;
+    managed.sendBinary(makeTestPose(23));
+    expect(ws.sentBinary.slice(-3).map((b) => decodePosePacket(b)?.simTick)).toEqual([21, 22, 23]);
+
+    // Strict lane separation on receive: binary -> onBinary only; JSON -> onJson only.
+    ws.receiveBinary(makeTestPose(99, 88));
+    ws.receiveJson({ type: 'pong', ts: 42 });
+    expect(binSeen).toHaveLength(1);
+    expect(decodePosePacket(binSeen[0] as Uint8Array)?.entityId).toBe(88);
+    expect(ctrlSeen).toEqual([{ type: 'pong', ts: 42 }]);
+
+    // Intentional close() removes all WS listeners, sets closed state, and never invokes failure onClose().
+    managed.close();
+    expect(managed.isOpen()).toBe(false);
+    expect(managed.adapter.state()).toBe('closed');
+    expect(closedCalls).toBe(0);
+    expect(ws.listenerCount('open')).toBe(0);
+    expect(ws.listenerCount('message')).toBe(0);
+    expect(ws.listenerCount('close')).toBe(0);
+    expect(ws.listenerCount('error')).toBe(0);
+
+    // Read-only adapter blocks outbound datagrams at transport layer while forwarding JSON subscribe control.
+    const roSockets: MockWebSocket[] = [];
+    const roManaged = openManagedSocket(
+      'wss://arcward.app/_/w/amber-hollow/shard/1/0/ws?ro=1',
+      (url) => {
+        const s = new MockWebSocket(url);
+        roSockets.push(s);
+        return s;
+      },
+      { readOnly: true },
+    );
+    const roWs = roSockets[0] as MockWebSocket;
+    roWs.open();
+    expect(roManaged.adapter.datagrams.send(makeTestPose(1))).toBe(false);
+    roManaged.sendJson({ type: 'subscribe', readOnly: true });
+    expect(roWs.sentText).toHaveLength(1);
+    expect(roWs.sentBinary).toHaveLength(0);
+    roManaged.close();
+  });
+
+  it('drives deterministic reconnect backoff through WebSocketDoAdapter and cancels timers cleanly on close()', async () => {
+    vi.useFakeTimers();
+    const sockets: MockWebSocket[] = [];
+    const states: string[] = [];
+
+    const managed = openManagedSocket(
+      'wss://arcward.app/_/w/amber-hollow/presence/ws',
+      (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      {
+        autoReconnect: true,
+        reconnectBackoff: { baseMs: 250, maxMs: 1000, jitterFraction: 0 },
+        onOpen: () => states.push('open'),
+        onReconnecting: () => states.push('reconnecting'),
+        onClose: () => states.push('closed'),
+      },
+    );
+
+    expect(sockets).toHaveLength(1);
+    sockets[0]?.open();
+    expect(states).toEqual(['open']);
+
+    // Abnormal disconnect schedules exact 250 ms reconnect attempt via WebSocketDoAdapter.
+    sockets[0]?.simulateDisconnect(1006);
+    expect(managed.adapter.state()).toBe('reconnecting');
+    expect(states).toEqual(['open', 'reconnecting']);
+
+    await vi.advanceTimersByTimeAsync(249);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+
+    sockets[1]?.open();
+    expect(managed.adapter.state()).toBe('open');
+    expect(states).toEqual(['open', 'reconnecting', 'open']);
+
+    // Closing while reconnecting cancels pending reconnect timer and prevents zombie dials.
+    sockets[1]?.simulateDisconnect(1006);
+    expect(managed.adapter.state()).toBe('reconnecting');
+    managed.close();
+    expect(managed.adapter.state()).toBe('closed');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sockets).toHaveLength(2);
+    expect(states).toEqual(['open', 'reconnecting', 'open', 'reconnecting']);
+  });
+
+  it('enforces offline resilience when navigator.onLine is false and recovers cleanly on wakeup', () => {
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const sockets: MockWebSocket[] = [];
+    let now = 80_000;
+    let online = false;
+    vi.stubGlobal('navigator', {
+      get onLine() {
+        return online;
+      },
+    });
+
+    const client = createLivePresenceClient({
+      ringKey: ringKey(spec),
+      circumferenceM: spec.circumferenceM,
+      sharedMode: true,
+      origin: 'https://arcward.app',
+      localEntityId: 33,
+      reconnectBackoff: { baseMs: 500, maxMs: 2000, jitterFraction: 0 },
+      nowMs: () => now,
+      createSocket: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const sampleA = { pos: { ts0: 16, s: 0, u: 1024, h: 10 }, yaw: 0, pitch: 0 };
+    // Starting offline produces zero WebSocket dials and zero spurious unavailable fallback churn.
+    client.tick(sampleA);
+    now += 2_000;
+    client.tick(sampleA);
+    expect(sockets).toHaveLength(0);
+    expect(client.status().unavailable).toBe(false);
+    expect(client.status().reconnecting).toBe(false);
+    expect(client.status().linkQuality.state).toBe('offline');
+
+    // Coming back online + wakeup connects presence and shard immediately.
+    online = true;
+    client.handleWakeup();
+    expect(sockets).toHaveLength(2);
+    for (const s of sockets) s.open();
+    expect(client.status().presenceConnected).toBe(true);
+    expect(client.status().connectedShards).toBe(1);
+
+    // Dropping offline mid-session closes active sockets cleanly and rejects subsequent offline ticks.
+    online = false;
+    client.handleOffline();
+    expect(sockets.every((s) => s.closed)).toBe(true);
+    expect(client.status().presenceConnected).toBe(false);
+    expect(client.status().connectedShards).toBe(0);
+    expect(client.status().reconnecting).toBe(false);
+
+    // Solo movement while offline updates lastKnownPos safely without opening WebSockets.
+    const movedPos = { ts0: 80, s: 0, u: 1024, h: 10 };
+    client.tick({ pos: movedPos, yaw: 0, pitch: 0 });
+    expect(sockets).toHaveLength(2);
+
+    // Coming online + wakeup connects straight to the explorer's latest region shard.
+    online = true;
+    client.handleWakeup();
+    expect(sockets).toHaveLength(4);
+    for (const s of sockets.slice(2)) s.open();
+    expect(client.status().activeRegion).toEqual({ rs: 2, ru: 0 });
+
+    client.stop();
   });
 });
