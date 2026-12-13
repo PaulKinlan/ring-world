@@ -1,4 +1,4 @@
-// Pure Node completeness, seam continuity, and WASM/TS parity tests for packages/noise/workbench/
+// Pure Node completeness, seam continuity, and tiled batch parity tests for packages/noise/workbench/
 // (0 raw performance.now(), 0 innerHTML).
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -12,7 +12,6 @@ import {
   fbm2Tile,
   gradient2,
   gradient2d,
-  isNoiseWasmAvailable,
   type Octaves,
   ridged2,
   ridged2Tile,
@@ -115,40 +114,38 @@ describe('packages/noise/workbench completeness & seam/mode verification', () =>
     const dy = span / h;
     const y0 = 0.5 * dy;
 
-    if (isNoiseWasmAvailable()) {
-      const fbmLeft = new Float64Array(w * h);
-      const fbmRight = new Float64Array(w * h);
-      fbm2Tile(seed, 4 - span + 0.5 * dx, y0, dx, dy, w, h, octaves, fbmLeft, 0, octaves.octaves);
-      fbm2Tile(seed, 0.5 * dx, y0, dx, dy, w, h, octaves, fbmRight, 0, octaves.octaves);
+    const fbmLeft = new Float64Array(w * h);
+    const fbmRight = new Float64Array(w * h);
+    fbm2Tile(seed, 4 - span + 0.5 * dx, y0, dx, dy, w, h, octaves, fbmLeft, 0, octaves.octaves);
+    fbm2Tile(seed, 0.5 * dx, y0, dx, dy, w, h, octaves, fbmRight, 0, octaves.octaves);
 
-      const ridgeLeft = new Float64Array(w * h);
-      const ridgeRight = new Float64Array(w * h);
-      ridged2Tile(
-        seed,
-        4 - span + 0.5 * dx,
-        y0,
-        dx,
-        dy,
-        w,
-        h,
-        octaves,
-        ridgeLeft,
-        0,
-        octaves.octaves,
-      );
-      ridged2Tile(seed, 0.5 * dx, y0, dx, dy, w, h, octaves, ridgeRight, 0, octaves.octaves);
+    const ridgeLeft = new Float64Array(w * h);
+    const ridgeRight = new Float64Array(w * h);
+    ridged2Tile(
+      seed,
+      4 - span + 0.5 * dx,
+      y0,
+      dx,
+      dy,
+      w,
+      h,
+      octaves,
+      ridgeLeft,
+      0,
+      octaves.octaves,
+    );
+    ridged2Tile(seed, 0.5 * dx, y0, dx, dy, w, h, octaves, ridgeRight, 0, octaves.octaves);
 
-      // Exact seam evaluation at x = period vs x = 0 & exact parity against scalar fbm2/ridged2.
-      for (let j = 0; j < h; j++) {
-        const y = y0 + j * dy;
-        expect(fbmLeft[j * w + (w - 1)]).toBeCloseTo(fbm2(seed, 4 - 0.5 * dx, y, octaves), 12);
-        expect(fbmRight[j * w]).toBeCloseTo(fbm2(seed, 0.5 * dx, y, octaves), 12);
-        expect(ridgeLeft[j * w + (w - 1)]).toBeCloseTo(ridged2(seed, 4 - 0.5 * dx, y, octaves), 12);
-        expect(fbm2(seed, 4, y, octaves)).toBe(fbm2(seed, 0, y, octaves));
-        expect(ridged2(seed, 4, y, octaves)).toBe(ridged2(seed, 0, y, octaves));
-        // Toroidal Y periodicity check: y = 4 matches y = 0 identically.
-        expect(fbm2(seed, 0.5 * dx, y + 4, octaves)).toBe(fbm2(seed, 0.5 * dx, y, octaves));
-      }
+    // Exact seam evaluation at x = period vs x = 0 & exact parity against scalar fbm2/ridged2.
+    for (let j = 0; j < h; j++) {
+      const y = y0 + j * dy;
+      expect(fbmLeft[j * w + (w - 1)]).toBeCloseTo(fbm2(seed, 4 - 0.5 * dx, y, octaves), 12);
+      expect(fbmRight[j * w]).toBeCloseTo(fbm2(seed, 0.5 * dx, y, octaves), 12);
+      expect(ridgeLeft[j * w + (w - 1)]).toBeCloseTo(ridged2(seed, 4 - 0.5 * dx, y, octaves), 12);
+      expect(fbm2(seed, 4, y, octaves)).toBe(fbm2(seed, 0, y, octaves));
+      expect(ridged2(seed, 4, y, octaves)).toBe(ridged2(seed, 0, y, octaves));
+      // Toroidal Y periodicity check: y = 4 matches y = 0 identically.
+      expect(fbm2(seed, 0.5 * dx, y + 4, octaves)).toBe(fbm2(seed, 0.5 * dx, y, octaves));
     }
 
     // Scalar warp2, gradient2, gradient2d (slope), value2, and periodic Worley seam identity at x=period vs x=0.
