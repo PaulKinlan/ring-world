@@ -19,7 +19,7 @@ import { ringKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
-import { toTrustedScriptUrl } from '../skeleton/trusted-types.ts';
+import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import {
   appendCraftModelInstance,
   MODELS_DRAW_DISTANCE_M,
@@ -297,12 +297,7 @@ export function attachModels(
       const w =
         typeof safeOpts.createSiteWorker === 'function'
           ? safeOpts.createSiteWorker()
-          : seedWorkerDetmath(
-              new Worker(toTrustedScriptUrl(siteWorkerUrl) as unknown as string, {
-                type: 'module',
-                name: 'model-sites',
-              }),
-            );
+          : seedWorkerDetmath(createTrustedModuleWorker(siteWorkerUrl, 'model-sites'));
       const onMessage = (ev: MessageEvent) => {
         if (stopped) return;
         const msg = ev?.data as Partial<ModelSiteWorkerResponse> | null | undefined;

@@ -4,7 +4,7 @@
 // single-flight backpressure, stationary deadband, and zero-allocation 14-Float64 decoding.
 import { deltaPosS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
-import { toTrustedScriptUrl } from '../skeleton/trusted-types.ts';
+import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import type { WorldAcousticProbe } from './world-probe.ts';
 import worldProbeWorkerUrl from './world-probe.worker.ts?worker&url';
 import type { FallbackAcousticProber } from './world-probe-fallback.ts';
@@ -46,10 +46,7 @@ export interface CreateAudioWorldProbeClientOptions {
 }
 
 function defaultCreateWorker(): Worker {
-  return new Worker(toTrustedScriptUrl(worldProbeWorkerUrl) as unknown as string, {
-    type: 'module',
-    name: 'audio-world-probe',
-  });
+  return createTrustedModuleWorker(worldProbeWorkerUrl, 'audio-world-probe');
 }
 
 export function createAudioWorldProbeClient(

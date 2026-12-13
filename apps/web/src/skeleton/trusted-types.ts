@@ -247,3 +247,18 @@ export function toTrustedSpeculationScript(
   const policy = getArcwardTrustedTypesPolicy(opts);
   return policy ? policy.createScript(validated) : validated;
 }
+
+/**
+ * Instantiates an ES-module `Worker` after validating and wrapping `url` through the
+ * `arcward` Trusted Types policy.
+ */
+export function createTrustedModuleWorker(
+  url: string | URL,
+  name: string,
+  opts: TrustedTypesPolicyOptions = {},
+): Worker {
+  return new Worker(toTrustedScriptUrl(url, opts) as unknown as string, {
+    type: 'module',
+    name,
+  });
+}

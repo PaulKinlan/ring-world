@@ -37,7 +37,7 @@ import {
   ringContext,
   sectorFeatures,
 } from '@arcward/worldgen';
-import { toTrustedScriptUrl } from '../skeleton/trusted-types.ts';
+import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import worldgenWorkerUrl from '../workers/worldgen.ts?worker&url';
 import { type Place, sectorOf } from '../world.ts';
 import { seedWorkerDetmath } from './detmath-seed.ts';
@@ -121,10 +121,7 @@ export function createSectorFeatureWorkerPool(
 ): SectorFeatureWorkerPool | null {
   if (typeof Worker === 'undefined') return null;
   const worker = seedWorkerDetmath(
-    new Worker(toTrustedScriptUrl(worldgenWorkerUrl) as unknown as string, {
-      type: 'module',
-      name: 'sector-landing-gen',
-    }),
+    createTrustedModuleWorker(worldgenWorkerUrl, 'sector-landing-gen'),
   );
   const jobsCh = new MessageChannel();
   const obsCh = new MessageChannel();

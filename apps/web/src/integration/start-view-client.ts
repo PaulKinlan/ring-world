@@ -4,7 +4,7 @@
 // without evaluating worldgen or building province water networks on the main thread.
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { toTrustedScriptUrl } from '../skeleton/trusted-types.ts';
+import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import startViewWorkerUrl from '../workers/start-view.ts?worker&url';
 import type { Place } from '../world.ts';
 import { seedWorkerDetmath } from './detmath-seed.ts';
@@ -33,10 +33,7 @@ function runInWorker(spec: RingSpec, from: RingPos, signal?: AbortSignal): Promi
     let busyMs = 0;
     let worker: Worker;
     try {
-      worker = new Worker(toTrustedScriptUrl(startViewWorkerUrl) as unknown as string, {
-        type: 'module',
-        name: 'start-view',
-      });
+      worker = createTrustedModuleWorker(startViewWorkerUrl, 'start-view');
     } catch {
       resolve({ ok: false, fallback: true });
       return;

@@ -10,7 +10,7 @@ import {
   needsOptInConfigurePreload,
   preloadOptInConfigureFlags,
 } from '../skeleton/flag-manifest.ts';
-import { toTrustedScriptUrl } from '../skeleton/trusted-types.ts';
+import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
 import worldgenWorkerUrl from '../workers/worldgen.ts?worker&url';
 import { isSoftwareAdapterInfo } from './collect.ts';
@@ -35,8 +35,7 @@ const BENCH_WORKER_URLS: Record<'render' | 'sim' | 'worldgen', string> = {
 
 const benchWorkers: WorkerFactory = (kind, index) => {
   const name = kind === 'worldgen' ? `gen${index}` : kind;
-  const url = toTrustedScriptUrl(BENCH_WORKER_URLS[kind]) as unknown as string;
-  return seedWorkerDetmath(new Worker(url, { type: 'module', name }));
+  return seedWorkerDetmath(createTrustedModuleWorker(BENCH_WORKER_URLS[kind], name));
 };
 
 function targetLocation(search: string): { pathname: string; search: string; hash: string } {

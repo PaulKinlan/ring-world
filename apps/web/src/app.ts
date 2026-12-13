@@ -61,7 +61,7 @@ import {
 } from './quality.ts';
 import { seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
-import { toTrustedScriptUrl } from './skeleton/trusted-types.ts';
+import { createTrustedModuleWorker } from './skeleton/trusted-types.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import renderWorkerUrl from './workers/render.ts?worker&url';
 import simWorkerUrl from './workers/sim.ts?worker&url';
@@ -95,8 +95,7 @@ const WORKER_URLS: Record<WorkerKind, string> = {
 
 export const defaultWorkers: WorkerFactory = (kind, index) => {
   const name = kind === 'worldgen' ? `gen${index}` : kind;
-  const url = toTrustedScriptUrl(WORKER_URLS[kind]) as unknown as string;
-  return seedWorkerIfReady(new Worker(url, { type: 'module', name }));
+  return seedWorkerIfReady(createTrustedModuleWorker(WORKER_URLS[kind], name));
 };
 
 /** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */
