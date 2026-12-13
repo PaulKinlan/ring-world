@@ -12,9 +12,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
 }
 .aw-p-share .aw-share-bar {
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
-  max-width: 100%;
 }
 .aw-p-share .aw-share-live[aria-pressed="true"] {
   color: #8bf7be;
@@ -34,7 +32,9 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
   display: none;
 }
 .aw-panel.aw-p-share:has(.aw-link:not([hidden])) .aw-share-bar {
+  flex-wrap: wrap;
   gap: 0.4em;
+  max-width: 100%;
 }
 .aw-ui.aw-phone .aw-sheet-body > .aw-panel.aw-p-share {
   min-width: 0;
