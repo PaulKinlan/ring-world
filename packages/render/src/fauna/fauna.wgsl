@@ -4,7 +4,7 @@
 // Prepended by `pass.ts` with f16/f32 type aliases (`ff16`, `fvec2..fvec4`), FRAME_UNIFORMS_WGSL,
 // CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
 
-// Pipeline-specialized LOD2 (>= 90 m) fast path: statically folds out procedural micro-detail
+// Pipeline-specialized LOD2 (>= 90 m or crowded herd) folds out procedural micro-detail
 // (already faded to 0 beyond 58 m), eye pinpoint catchlight, screen-space GTAO tap, and fine
 // multi-joint vertex trig while keeping silhouette motion & lighting visually indistinguishable.
 override FAUNA_IS_FAR: bool = false;
@@ -63,7 +63,7 @@ struct VIn {
 };
 
 struct VOut {
-  @builtin(position) clipPos: vec4<f32>,
+  @builtin(position) @invariant clipPos: vec4<f32>,
   // xyz: worldNormal, w: baked anatomical vertex AO [0..1]
   @location(0) normRough: fvec4,
   @location(1) camRelPos: vec3<f32>,
@@ -162,7 +162,7 @@ fn animateLocalPos(
   let amp = min(1.0, 0.25 + 0.75 * speedNorm);
 
   if (FAUNA_IS_FAR) {
-    // Lightweight single-wave silhouette animation for LOD2 (>= 90 m).
+    // Lightweight single-wave silhouette animation for LOD2.
     if (planId == 0) {
       if (partId >= 1 && partId <= 4) {
         let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
@@ -403,6 +403,21 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   out.accentPulse = fvec4(fvec3(safeAccentRgb), ff16(bioPulse));
   out.uvPlanMat = fvec4(ff16(in.uvAoMat.x), ff16(in.uvAoMat.y), ff16(f32(planId)), ff16(matId));
   return out;
+}
+
+struct FaunaPrepassOut {
+  @location(0) normalRoughness: vec4<f32>,
+  @location(1) motion: vec2<f32>,
+}
+
+// Use the exact same animated vertex entry and far specialization as the lit draw.
+@fragment
+fn fsFaunaPrepass(in: VOut) -> FaunaPrepassOut {
+  let n = vec3<f32>(in.normRough.xyz);
+  let normal = select(vec3<f32>(0.0, 0.0, 1.0), n, dot(n,n) > 1e-8);
+  // No previous pose in the instance stream. Ask resolve to reproject from
+  // camera depth rather than inheriting motion from terrain behind the body.
+  return FaunaPrepassOut(vec4<f32>(octEncode(normal), 0.56, 0.0), vec2<f32>(2.0));
 }
 
 @fragment
