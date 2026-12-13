@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 import type { RingSpec, SidekickSnapshot, SidekickTask } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromSeed } from '@arcward/ringspec';
@@ -5,6 +9,10 @@ import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
+import { RegionShardDO } from '../presence-do/region-shard-do.ts';
+import type { DoStateLike, DoStorageLike, DoWebSocketLike } from '../presence-do/types.ts';
+import { queryChunkEdits } from '../shared-edits/store.ts';
+import { chunkAndRegionForPos } from '../shared-edits/validate.ts';
 import {
   base64ToArrayBuffer,
   decodeSidekickSnapshotWire,
@@ -893,5 +901,379 @@ describe('SidekickDO server continuation (#4878)', () => {
       `sidekick.do slice (2 ops): best ${m.ms.toFixed(2)} ms, normalised ${m.normalisedMs.toFixed(2)} ms (factor ${m.runnerFactor.toFixed(2)})`,
     );
     expect(m.normalisedMs).toBeLessThan(250);
+  });
+
+  it('runs shared-world /w/ handoffs, alarm dispatch to RegionShardDO, restart persistence, protected-zone refusal, and concurrent take-back safety (#5808)', async () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const sql = readFileSync(
+      join(here, '..', '..', 'migrations', '2026-12-09-shared-edits.sql'),
+      'utf8',
+    );
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(sql);
+    const wrap = (query: string, params: unknown[]): D1PreparedStatement =>
+      ({
+        bind: (...next: unknown[]) => wrap(query, next),
+        first: async <T = unknown>() =>
+          (sqlite.prepare(query).get(...(params as never[])) as T | undefined) ?? null,
+        all: async <T = unknown>() => {
+          const results = sqlite.prepare(query).all(...(params as never[])) as T[];
+          return {
+            results,
+            success: true,
+            meta: {
+              changed_db: false,
+              changes: 0,
+              duration: 0,
+              last_row_id: 0,
+              rows_read: results.length,
+              rows_written: 0,
+              size_after: 0,
+            },
+          };
+        },
+        run: async () => {
+          const info = sqlite.prepare(query).run(...(params as never[]));
+          return {
+            results: [],
+            success: true,
+            meta: {
+              changed_db: Number(info.changes) > 0,
+              changes: Number(info.changes),
+              duration: 0,
+              last_row_id: Number(info.lastInsertRowid),
+              rows_read: 0,
+              rows_written: Number(info.changes),
+              size_after: 0,
+            },
+          };
+        },
+      }) as unknown as D1PreparedStatement;
+    const db = { prepare: (q: string) => wrap(q, []) } as unknown as D1Database;
+
+    class MockShardWs implements DoWebSocketLike {
+      attachment: unknown = null;
+      readonly sentText: string[] = [];
+      send(message: string | ArrayBuffer | ArrayBufferView): void {
+        if (typeof message === 'string') this.sentText.push(message);
+      }
+      close(): void {}
+      serializeAttachment(value: unknown): void {
+        this.attachment = structuredClone(value);
+      }
+      deserializeAttachment(): unknown {
+        return structuredClone(this.attachment);
+      }
+    }
+
+    try {
+      const env = makeTestEnv({ OBS_DB: db });
+      const alice = await testSession(env);
+      const spec = ringSpecFromSeed(9292n, 'amber-hollow', { ringClass: 'small' }).spec;
+      let wallNow = 50_000;
+      const shards = new Map<string, RegionShardDO>();
+      const visibleWs = new MockShardWs();
+      const hiddenWs = new MockShardWs();
+      const resolveShard = (shardId: string) => {
+        let shard = shards.get(shardId);
+        if (!shard) {
+          const kv = new Map<string, unknown>();
+          const storage: DoStorageLike = {
+            get: async <T = unknown>(k: string) => kv.get(k) as T | undefined,
+            put: async (k: string, v: unknown) => {
+              kv.set(k, structuredClone(v));
+            },
+            delete: async (k: string) => kv.delete(k),
+            setAlarm: async () => {},
+          };
+          const sockets: DoWebSocketLike[] = [];
+          const shardState: DoStateLike = {
+            storage,
+            acceptWebSocket(ws) {
+              sockets.push(ws);
+            },
+            getWebSockets: () => sockets,
+          };
+          shard = new RegionShardDO(shardState, { env, now: () => wallNow });
+          shard.attachSocket(visibleWs, {
+            authorId: 'guest:visible',
+            actorKind: 'human',
+            hideAgents: false,
+            readOnly: false,
+          });
+          shard.attachSocket(hiddenWs, {
+            authorId: 'guest:hidden',
+            actorKind: 'human',
+            hideAgents: true,
+            readOnly: false,
+          });
+          shards.set(shardId, shard);
+        }
+        return shard;
+      };
+
+      const doState = createFakeDoState();
+      const sidekickDo = new SidekickDO(doState, { env, resolveShard, now: () => wallNow });
+
+      const workPos = { ts0: 6, s: 10, u: 128, h: 16 };
+      const snap = makeTestSnapshot(
+        alice.playerId,
+        [
+          {
+            ownerId: alice.playerId,
+            sidekick: `${alice.playerId}:1`,
+            id: 'shared-dig-1',
+            commandId: 'cmd-shared-1',
+            behaviour: { kind: 'terraform', area: '@target', radiusM: 1.5, shape: 'dig' },
+          },
+          {
+            ownerId: alice.playerId,
+            sidekick: `${alice.playerId}:1`,
+            id: 'shared-flatten-2',
+            commandId: 'cmd-shared-2',
+            behaviour: { kind: 'terraform', area: '@target', radiusM: 1.5, shape: 'flatten' },
+          },
+          {
+            ownerId: alice.playerId,
+            sidekick: `${alice.playerId}:1`,
+            id: 'shared-smooth-3',
+            commandId: 'cmd-shared-3',
+            behaviour: { kind: 'terraform', area: '@target', radiusM: 1.5, shape: 'smooth' },
+          },
+        ],
+        spec,
+        workPos,
+      );
+
+      // 1. Shared handoff missing/invalid ringKey fails cleanly
+      const missingRing = await sidekickDo.fetch(
+        new Request('https://sidekick.internal/handoff', {
+          method: 'POST',
+          headers: { ...alice.human, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            worldScope: 'shared',
+            leaseVersion: 0,
+            snapshot: encodeSidekickSnapshotWire(snap),
+            resolvedRefs: { '@target': workPos },
+          }),
+        }),
+      );
+      expect(missingRing.status).toBe(403);
+
+      const badRing = await sidekickDo.fetch(
+        new Request('https://sidekick.internal/handoff', {
+          method: 'POST',
+          headers: { ...alice.human, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            worldScope: 'shared',
+            ringKey: '../bad-ring',
+            leaseVersion: 0,
+            snapshot: encodeSidekickSnapshotWire(snap),
+            resolvedRefs: { '@target': workPos },
+          }),
+        }),
+      );
+      expect(badRing.status).toBe(400);
+
+      // 2. Valid shared /w/ handoff accepts lease, survives DO restart, and dispatches ops via alarm
+      const okHandoff = await sidekickDo.fetch(
+        new Request('https://sidekick.internal/handoff', {
+          method: 'POST',
+          headers: { ...alice.human, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            worldScope: 'shared',
+            ringKey: 'amber-hollow',
+            leaseVersion: 0,
+            snapshot: encodeSidekickSnapshotWire(snap),
+            resolvedRefs: { '@target': workPos },
+          }),
+        }),
+      );
+      expect(okHandoff.status).toBe(200);
+      expect(await okHandoff.json()).toMatchObject({
+        ok: true,
+        worldScope: 'shared',
+        ringKey: 'amber-hollow',
+      });
+
+      const restartedDo = new SidekickDO(doState, {
+        env,
+        resolveShard,
+        now: () => wallNow,
+        alarmIntervalMs: 10,
+      });
+      for (let i = 0; i < 16; i++) {
+        wallNow += 200;
+        await restartedDo.alarm();
+        const st = (await (
+          await restartedDo.fetch(
+            new Request('https://sidekick.internal/status', { headers: alice.human }),
+          )
+        ).json()) as {
+          active: boolean;
+          stopReason: string;
+          completedOps: number;
+          worldScope: string;
+        };
+        expect(st.worldScope).toBe('shared');
+        if (!st.active) {
+          expect(st.stopReason).toBe('completed');
+          expect(st.completedOps).toBe(3);
+          break;
+        }
+      }
+
+      interface SharedBroadcastEvent {
+        type: string;
+        op?: { chunk: { chunkX: number; chunkY: number; chunkZ: number } };
+        sidekickMeta?: { originalBrushKind?: string; targetHM?: number };
+      }
+      const visibleEdits = visibleWs.sentText
+        .map((s) => JSON.parse(s) as SharedBroadcastEvent)
+        .filter((m) => m.type === 'shared_edit_accepted');
+      const hiddenEdits = hiddenWs.sentText
+        .map((s) => JSON.parse(s) as SharedBroadcastEvent)
+        .filter((m) => m.type === 'shared_edit_accepted');
+      expect(visibleEdits).toHaveLength(3);
+      expect(hiddenEdits).toHaveLength(0);
+      const [ev0, ev1, ev2] = visibleEdits;
+      expect(ev0?.type).toBe('shared_edit_accepted');
+      expect(ev0?.sidekickMeta?.originalBrushKind).toBe('dig');
+      expect(ev1?.sidekickMeta?.originalBrushKind).toBe('flatten');
+      expect(typeof ev1?.sidekickMeta?.targetHM).toBe('number');
+      expect(ev2?.sidekickMeta?.originalBrushKind).toBe('smooth');
+      expect(typeof ev2?.sidekickMeta?.targetHM).toBe('number');
+
+      const actualChunk =
+        ev0?.op?.chunk ?? chunkAndRegionForPos(workPos, spec.circumferenceM).chunk;
+      const stored = await queryChunkEdits(db, 'amber-hollow', actualChunk);
+      expect(stored.ops).toHaveLength(3);
+      expect(stored.ops[0]?.authorId).toBe(`agent:${alice.playerId}:1`);
+      expect(stored.ops[0]?.action).toBe('carve');
+      expect(stored.ops[1]?.action).toBe('flatten');
+      expect(stored.ops[2]?.action).toBe('flatten');
+
+      // 3. Shared task targeting 35 m spawn protected zone stops cleanly with stopReason 'blocked'
+      const spawnPos = { ts0: 0, s: 5, u: 0, h: 12 };
+      const blockedState = createFakeDoState();
+      const blockedDo = new SidekickDO(blockedState, { env, resolveShard, now: () => wallNow });
+      const blockedSnap = makeTestSnapshot(
+        alice.playerId,
+        [
+          {
+            ownerId: alice.playerId,
+            sidekick: `${alice.playerId}:1`,
+            id: 'shared-prot-1',
+            commandId: 'cmd-prot-1',
+            behaviour: { kind: 'terraform', area: '@target', radiusM: 2.0, shape: 'dig' },
+          },
+        ],
+        spec,
+        spawnPos,
+      );
+      const handoffBlocked = await blockedDo.fetch(
+        new Request('https://sidekick.internal/handoff', {
+          method: 'POST',
+          headers: { ...alice.human, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            worldScope: 'shared',
+            ringKey: 'amber-hollow',
+            leaseVersion: 0,
+            snapshot: encodeSidekickSnapshotWire(blockedSnap),
+            resolvedRefs: { '@target': spawnPos },
+          }),
+        }),
+      );
+      expect(handoffBlocked.status).toBe(200);
+      wallNow += 200;
+      await blockedDo.alarm();
+      const blockedStatus = (await (
+        await blockedDo.fetch(
+          new Request('https://sidekick.internal/status', { headers: alice.human }),
+        )
+      ).json()) as { active: boolean; stopReason: string; completedOps: number };
+      expect(blockedStatus.active).toBe(false);
+      expect(blockedStatus.stopReason).toBe('blocked');
+      expect(blockedStatus.completedOps).toBe(0);
+
+      // 4. Concurrent /take-back during async shard RPC prevents alarm from restoring server lease
+      let releaseRpc!: () => void;
+      const rpcGate = new Promise<void>((resolve) => {
+        releaseRpc = resolve;
+      });
+      let rpcStartedResolve!: () => void;
+      const rpcStarted = new Promise<void>((resolve) => {
+        rpcStartedResolve = resolve;
+      });
+      const racingState = createFakeDoState();
+      const racingDo = new SidekickDO(racingState, {
+        env,
+        now: () => wallNow,
+        resolveShard: (shardId) => ({
+          fetch: async (req) => {
+            rpcStartedResolve();
+            await rpcGate;
+            return resolveShard(shardId).fetch(req);
+          },
+        }),
+      });
+      const racePos = { ts0: 9, s: 20, u: 160, h: 14 };
+      const raceSnap = makeTestSnapshot(
+        alice.playerId,
+        [
+          {
+            ownerId: alice.playerId,
+            sidekick: `${alice.playerId}:1`,
+            id: 'shared-race-1',
+            commandId: 'cmd-race-1',
+            behaviour: { kind: 'terraform', area: '@target', radiusM: 2.0, shape: 'dig' },
+          },
+        ],
+        spec,
+        racePos,
+      );
+      expect(
+        (
+          await racingDo.fetch(
+            new Request('https://sidekick.internal/handoff', {
+              method: 'POST',
+              headers: { ...alice.human, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                worldScope: 'shared',
+                ringKey: 'amber-hollow',
+                leaseVersion: 0,
+                snapshot: encodeSidekickSnapshotWire(raceSnap),
+                resolvedRefs: { '@target': racePos },
+              }),
+            }),
+          )
+        ).status,
+      ).toBe(200);
+
+      wallNow += 200;
+      const alarmPromise = racingDo.alarm();
+      await rpcStarted;
+      const takeBackDuringRpc = await racingDo.fetch(
+        new Request('https://sidekick.internal/take-back', {
+          method: 'POST',
+          headers: { ...alice.human, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ expectedLeaseVersion: 1 }),
+        }),
+      );
+      expect(takeBackDuringRpc.status).toBe(200);
+      releaseRpc();
+      await alarmPromise;
+
+      const postRaceStatus = (await (
+        await racingDo.fetch(
+          new Request('https://sidekick.internal/status', { headers: alice.human }),
+        )
+      ).json()) as { active: boolean; lease: { holder: string; version: number } };
+      expect(postRaceStatus.active).toBe(false);
+      expect(postRaceStatus.lease.holder).toBe('client');
+      expect(postRaceStatus.lease.version).toBe(2);
+    } finally {
+      sqlite.close();
+    }
   });
 });

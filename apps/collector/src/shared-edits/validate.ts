@@ -34,7 +34,7 @@ export const SHARED_EDIT_HOURLY_LIMIT_AGENT = 128;
 export const SHARED_EDIT_KINDS = ['dig', 'build'] as const;
 export type SharedEditKind = (typeof SHARED_EDIT_KINDS)[number];
 
-export const DIG_EDIT_ACTIONS = ['carve', 'fill', 'flatten'] as const;
+export const DIG_EDIT_ACTIONS = ['carve', 'fill', 'flatten', 'smooth'] as const;
 export type DigEditAction = (typeof DIG_EDIT_ACTIONS)[number];
 
 export const BUILD_EDIT_ACTIONS = ['place', 'remove'] as const;
@@ -85,6 +85,7 @@ export interface ValidatedDigPayload {
   readonly pos: RingPos;
   readonly radiusM: number;
   readonly strength: number;
+  readonly targetHM?: number;
 }
 
 export interface ValidatedBuildPlacePayload {
@@ -236,7 +237,7 @@ export function checkSharedEditOpInput(
   const action = own(raw, 'action');
   if (kind === 'dig') {
     if (typeof action !== 'string' || !DIG_ACTION_SET.has(action)) {
-      return { ok: false, error: 'dig action must be carve, fill, or flatten' };
+      return { ok: false, error: 'dig action must be carve, fill, flatten, or smooth' };
     }
   } else if (typeof action !== 'string' || !BUILD_ACTION_SET.has(action)) {
     return { ok: false, error: 'build action must be place or remove' };
@@ -299,10 +300,23 @@ export function checkSharedEditOpInput(
     ) {
       return { ok: false, error: 'dig payload.strength must be within [0.05, 1.0]' };
     }
+    const rawTargetHM = own(rawPayload, 'targetHM');
+    let targetHM: number | undefined;
+    if (rawTargetHM !== undefined) {
+      if (
+        typeof rawTargetHM !== 'number' ||
+        !Number.isFinite(rawTargetHM) ||
+        Math.abs(rawTargetHM) > 1e7
+      ) {
+        return { ok: false, error: 'dig payload.targetHM must be a finite number' };
+      }
+      targetHM = normZero(Math.round(rawTargetHM * 1_000) / 1_000);
+    }
     payload = {
       pos,
       radiusM: Math.round(radiusM * 1_000) / 1_000,
       strength: Math.round(strengthRaw * 1_000) / 1_000,
+      ...(targetHM !== undefined ? { targetHM } : {}),
     };
     posForProtection = pos;
   } else if (action === 'place') {
