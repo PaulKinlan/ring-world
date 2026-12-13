@@ -153,7 +153,7 @@ describe('SidekickDO Miniflare Durable Object integration (#4878)', () => {
           completedOps: number;
         };
         if (!statusBody.active && statusBody.completedOps > 0) break;
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 300));
       }
       expect(statusBody?.active).toBe(false);
       expect(statusBody?.stopReason).toBe('completed');
