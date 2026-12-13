@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { gzipSync } from 'node:zlib';
+import type { MeasuredSubsystemMetrics } from './logic-ledger.ts';
 import {
   type CoverageSuite,
   computeAmortizeCalls,
@@ -439,6 +440,7 @@ export function buildSubsystemScorecard(
   repoRoot: string,
   coverage: BenchmarkCoverageInventory,
   wasmFleet: WasmFleetScanResult,
+  measuredBySubsystem?: ReadonlyMap<string, MeasuredSubsystemMetrics> | null,
 ): readonly SubsystemScorecardEntry[] {
   const suiteSet = new Set(coverage.suites.map((s) => s.package));
   const allIds = [...coverage.packageIds, 'apps/web', 'apps/collector'];
@@ -479,12 +481,15 @@ export function buildSubsystemScorecard(
     const coldWasmTotalMs = wasmFetchWifiMs + wasmDecodeCompileInitMs;
     const coldTsTotalMs = computeColdFetchMs(tsSize.gzipBytes, FAST_WIFI_MBPS) + jsParseEvalMs;
 
-    const amortizeCalls = computeAmortizeCalls(
-      coldWasmTotalMs,
-      coldTsTotalMs,
-      spec.pureTsUs,
-      spec.wasmUs,
-    );
+    const measured = measuredBySubsystem?.get(id);
+    const pureTsUs = measured ? measured.pureTsUs : spec.pureTsUs;
+    const wasmUs = measured ? measured.wasmUs : spec.wasmUs;
+    const benchmarkLabel =
+      measured && measured.benchmarkLabel.trim().length > 0
+        ? measured.benchmarkLabel
+        : spec.benchmarkLabel;
+
+    const amortizeCalls = computeAmortizeCalls(coldWasmTotalMs, coldTsTotalMs, pureTsUs, wasmUs);
     const amortizesInSession =
       amortizeCalls === null
         ? spec.runtimeMode === 'pure-ts'
@@ -495,9 +500,7 @@ export function buildSubsystemScorecard(
           : spec.typicalSessionCalls >= amortizeCalls;
 
     const speedupX =
-      spec.pureTsUs !== null && spec.wasmUs !== null && spec.wasmUs > 0
-        ? round3(spec.pureTsUs / spec.wasmUs)
-        : null;
+      pureTsUs !== null && wasmUs !== null && wasmUs > 0 ? round3(pureTsUs / wasmUs) : null;
 
     const wasmLinearPages = wasmPkg?.initialPages ?? 0;
     const totalResidentLinearKiB = computeTotalResidentLinearKiB(
@@ -525,9 +528,9 @@ export function buildSubsystemScorecard(
         wasmDecodeCompileInitMs,
       },
       steadyState: {
-        benchmarkLabel: spec.benchmarkLabel,
-        pureTsUs: spec.pureTsUs,
-        wasmUs: spec.wasmUs,
+        benchmarkLabel,
+        pureTsUs,
+        wasmUs,
         speedupX,
         budgetLabel: spec.budgetLabel,
       },
