@@ -2,7 +2,7 @@
 ;; Fits strictly <= 4,096 bytes so synchronous `new WebAssembly.Module` succeeds in AudioWorklet,
 ;; Web Workers, browser main thread, and Node with zero allocations in `renderBlock`.
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; Constants
   ;; TWO_PI      = 6.283185307179586
