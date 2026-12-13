@@ -12,11 +12,16 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
-import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import cavesLightingBodyWgsl from './caves-lighting.wgsl?raw';
+import cavesLightingCompositeWgsl from './composite.wgsl?raw';
 import {
   CAVES_LIGHTING_FLAG,
   CAVES_LIGHTING_PASS_ORDER,
@@ -60,8 +65,15 @@ const CAVE_TIME_WRAP_S = 3600;
 // Numeric WebGPU spec bitflags so headless / Node callers without WebGPU globals run cleanly.
 const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_TEXTURE_BINDING = 0x04;
 const GPU_USAGE_COPY_DST = 0x8;
+const GPU_USAGE_RENDER_ATTACHMENT = 0x10;
 const GPU_USAGE_UNIFORM = 0x40;
+const HALF_RES_AREA_THRESHOLD = 1280 * 720;
+
+function clampF16Max(v: number, maxVal: number): number {
+  return Number.isFinite(v) && v > 0 ? Math.min(v, maxVal) : 0;
+}
 
 /**
  * Overflow-safe along-ring arc coordinate wrapped into `[0, circ)` using `TILE_BASE_M` modular
@@ -121,6 +133,9 @@ export const CAVES_LIGHTING_SHADER_WGSL = buildCavesLightingShaderWgsl(false);
 /** Exported composed `shader-f16` WGSL source for hardware f16 diagnostics. */
 export const CAVES_LIGHTING_SHADER_F16_WGSL = buildCavesLightingShaderWgsl(true);
 
+/** Exported bilateral depth-aware upsample WGSL source for standalone >720p frames. */
+export const CAVES_LIGHTING_COMPOSITE_SHADER_WGSL = cavesLightingCompositeWgsl;
+
 export { CAVES_LIGHTING_PASS_ORDER };
 
 export interface CavesLightingPassOptions {
@@ -167,6 +182,10 @@ export class CavesLightingPass implements RenderPass {
     null,
   );
   readonly #specPending: boolean[] = new Array(CAVE_SPEC_SLOT_COUNT).fill(false);
+  readonly #roSpecPipelines: Array<GPURenderPipeline | null> = new Array(CAVE_SPEC_SLOT_COUNT).fill(
+    null,
+  );
+  readonly #roSpecPending: boolean[] = new Array(CAVE_SPEC_SLOT_COUNT).fill(false);
   readonly #pendingSpecPromises = new Set<Promise<void>>();
   #destroyWaiter: Promise<void> | null = null;
   #resolveDestroyWaiter: (() => void) | null = null;
@@ -175,6 +194,17 @@ export class CavesLightingPass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #boundDepthView: GPUTextureView | null = null;
+  #compLayout: GPUBindGroupLayout | null = null;
+  #compPipeLayout: GPUPipelineLayout | null = null;
+  #compModule: GPUShaderModule | null = null;
+  #compPipeline: GPURenderPipeline | null = null;
+  #compBindGroup: GPUBindGroup | null = null;
+  #boundCompDepthView: GPUTextureView | null = null;
+  #boundCompHalfView: GPUTextureView | null = null;
+  #halfTex: GPUTexture | null = null;
+  #halfView: GPUTextureView | null = null;
+  #halfW = 0;
+  #halfH = 0;
   #ring: RingSpec | null = null;
   #initGen = 0;
   #usingF16 = false;
@@ -216,7 +246,14 @@ export class CavesLightingPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #halfAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    clearValue: { r: 0, g: 0, b: 0, a: 0 },
+    loadOp: 'clear',
+    storeOp: 'store',
+  };
   readonly #passDesc: GPURenderPassDescriptor;
+  readonly #halfPassDesc: GPURenderPassDescriptor;
 
   /** True when the last encoded frame emitted draw calls; false when fast-path skipped. */
   lastActive = false;
@@ -225,6 +262,7 @@ export class CavesLightingPass implements RenderPass {
   lastActiveShafts = 0;
   lastActivePointLights = 0;
   lastCoalesced = false;
+  lastHalfRes = false;
   lastUploadedBytes = 0;
 
   constructor(opts: CavesLightingPassOptions = {}) {
@@ -251,6 +289,10 @@ export class CavesLightingPass implements RenderPass {
     this.#passDesc = {
       label: 'caves-lighting',
       colorAttachments: [this.#colorAttachment],
+    };
+    this.#halfPassDesc = {
+      label: 'caves-lighting-half',
+      colorAttachments: [this.#halfAttachment],
     };
   }
 
@@ -322,7 +364,11 @@ export class CavesLightingPass implements RenderPass {
           visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
@@ -418,21 +464,25 @@ export class CavesLightingPass implements RenderPass {
     shaftMode: 0 | 1 | 2,
     hasBounce: boolean,
     hasStarwell: boolean,
+    readOnlyDepth: boolean,
   ): GPURenderPipeline | null {
     const base = this.#pipeline;
     const sw = shaftMode > 0 && hasStarwell ? 1 : 0;
     const slot = ((((hasPoints ? 1 : 0) * 3 + shaftMode) * 2 + (hasBounce ? 1 : 0)) << 1) | sw;
-    const cached = this.#specPipelines[slot];
+    const cache = readOnlyDepth ? this.#roSpecPipelines : this.#specPipelines;
+    const pending = readOnlyDepth ? this.#roSpecPending : this.#specPending;
+    const cached = cache[slot];
     if (cached) return cached;
 
     const device = this.#device;
     const mod = this.#module;
     const pipeLayout = this.#pipeLayout;
-    if (device && mod && pipeLayout && !this.#specPending[slot]) {
-      this.#specPending[slot] = true;
+    if (device && mod && pipeLayout && !pending[slot]) {
+      pending[slot] = true;
       const gen = this.#initGen;
+      const suffix = readOnlyDepth ? '-ro' : '';
       const desc: GPURenderPipelineDescriptor = {
-        label: `caves-lighting-${hasPoints ? 1 : 0}-${shaftMode}-${hasBounce ? 1 : 0}-${sw}`,
+        label: `caves-lighting-${hasPoints ? 1 : 0}-${shaftMode}-${hasBounce ? 1 : 0}-${sw}${suffix}`,
         layout: pipeLayout,
         vertex: { module: mod, entryPoint: 'vs' },
         fragment: {
@@ -456,32 +506,116 @@ export class CavesLightingPass implements RenderPass {
           ],
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
+        ...(readOnlyDepth ? { depthStencil: READ_ONLY_DEPTH_STENCIL } : {}),
       };
       if (typeof device.createRenderPipelineAsync === 'function') {
         const specPromise: Promise<void> = device.createRenderPipelineAsync(desc).then(
           (pipe) => {
             this.#pendingSpecPromises.delete(specPromise);
             if (this.#initGen === gen) {
-              this.#specPipelines[slot] = pipe;
-              this.#specPending[slot] = false;
+              cache[slot] = pipe;
+              pending[slot] = false;
             }
           },
           () => {
             this.#pendingSpecPromises.delete(specPromise);
             if (this.#initGen === gen) {
-              this.#specPending[slot] = false;
+              pending[slot] = false;
             }
-            // Retain base fallback pipeline safely if async specialization fails.
+            // Retain base / standalone fallback safely if async specialization fails.
           },
         );
         this.#pendingSpecPromises.add(specPromise);
       } else {
-        this.#specPipelines[slot] = device.createRenderPipeline(desc);
-        this.#specPending[slot] = false;
-        return this.#specPipelines[slot];
+        cache[slot] = device.createRenderPipeline(desc);
+        pending[slot] = false;
+        return cache[slot];
       }
     }
-    return base;
+    return readOnlyDepth ? null : base;
+  }
+
+  #ensureCompositePipeline(device: GPUDevice): GPURenderPipeline | null {
+    if (this.#compPipeline) return this.#compPipeline;
+    if (typeof device.createRenderPipeline !== 'function') return null;
+    try {
+      const compLayout =
+        this.#compLayout ??
+        device.createBindGroupLayout({
+          label: 'caves-lighting-composite',
+          entries: [
+            { binding: 0, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
+            { binding: 1, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
+          ],
+        });
+      const compPipeLayout =
+        this.#compPipeLayout ?? device.createPipelineLayout({ bindGroupLayouts: [compLayout] });
+      const compModule =
+        this.#compModule ??
+        device.createShaderModule({
+          label: 'caves-lighting-composite',
+          code: CAVES_LIGHTING_COMPOSITE_SHADER_WGSL,
+        });
+      const compPipeline = device.createRenderPipeline({
+        label: 'caves-lighting-composite',
+        layout: compPipeLayout,
+        vertex: { module: compModule, entryPoint: 'vs' },
+        fragment: {
+          module: compModule,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      });
+      this.#compLayout = compLayout;
+      this.#compPipeLayout = compPipeLayout;
+      this.#compModule = compModule;
+      this.#compPipeline = compPipeline;
+      return compPipeline;
+    } catch {
+      return null;
+    }
+  }
+
+  #ensureHalfTarget(device: GPUDevice, halfW: number, halfH: number): GPUTextureView | null {
+    if (this.#halfTex && this.#halfView && this.#halfW === halfW && this.#halfH === halfH) {
+      return this.#halfView;
+    }
+    try {
+      this.#halfTex?.destroy();
+    } catch {
+      // Ignore lost-device cleanup error.
+    }
+    this.#halfTex = null;
+    this.#halfView = null;
+    this.#halfW = 0;
+    this.#halfH = 0;
+    this.#compBindGroup = null;
+    this.#boundCompHalfView = null;
+    try {
+      const tex = device.createTexture({
+        label: 'caves-lighting-half',
+        size: { width: halfW, height: halfH, depthOrArrayLayers: 1 },
+        format: SCENE_COLOR_FORMAT,
+        usage: GPU_USAGE_TEXTURE_BINDING | GPU_USAGE_RENDER_ATTACHMENT,
+      });
+      const view = tex.createView();
+      this.#halfTex = tex;
+      this.#halfView = view;
+      this.#halfW = halfW;
+      this.#halfH = halfH;
+      return view;
+    } catch {
+      return null;
+    }
   }
 
   setRing(ring: RingSpec): void {
@@ -493,6 +627,7 @@ export class CavesLightingPass implements RenderPass {
     this.lastActiveShafts = 0;
     this.lastActivePointLights = 0;
     this.lastCoalesced = false;
+    this.lastHalfRes = false;
     this.lastUploadedBytes = 0;
 
     const device = this.#device;
@@ -593,7 +728,21 @@ export class CavesLightingPass implements RenderPass {
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
-    const useShared = Boolean(shared?.encoder && !shared.hasDepth);
+    const shaftMode: 0 | 1 | 2 = activeShafts === 0 ? 0 : activeShafts <= 4 ? 1 : 2;
+    const sharedHasEncoder = Boolean(shared?.encoder);
+    const sharedNeedsRo = Boolean(shared?.hasDepth && shared.hasReadOnlyDepth);
+    const sharedCanCoalesce = Boolean(sharedHasEncoder && (!shared?.hasDepth || sharedNeedsRo));
+    let roPipeline: GPURenderPipeline | null = null;
+    if (sharedCanCoalesce && sharedNeedsRo) {
+      roPipeline = this.#selectPipeline(
+        activePoints > 0,
+        shaftMode,
+        hasBounce,
+        activeStarwells > 0,
+        true,
+      );
+    }
+    const useShared = Boolean(sharedCanCoalesce && (!sharedNeedsRo || roPipeline));
     if (
       !ctx.frameUniforms ||
       !ctx.depthView ||
@@ -604,12 +753,50 @@ export class CavesLightingPass implements RenderPass {
     }
 
     const activePipeline =
-      this.#selectPipeline(
-        activePoints > 0,
-        activeShafts === 0 ? 0 : activeShafts <= 4 ? 1 : 2,
-        hasBounce,
-        activeStarwells > 0,
-      ) ?? pipeline;
+      (sharedNeedsRo && useShared
+        ? roPipeline
+        : this.#selectPipeline(
+            activePoints > 0,
+            shaftMode,
+            hasBounce,
+            activeStarwells > 0,
+            false,
+          )) ?? pipeline;
+
+    const targets = hifiCtx.targets;
+    const rawInternalW = targets?.internalWidth;
+    const rawInternalH = targets?.internalHeight;
+    const targetW =
+      rawInternalW !== undefined && Number.isFinite(rawInternalW) && rawInternalW >= 1
+        ? Math.floor(rawInternalW)
+        : Number.isFinite(ctx.width) && ctx.width >= 1
+          ? Math.floor(ctx.width)
+          : 0;
+    const targetH =
+      rawInternalH !== undefined && Number.isFinite(rawInternalH) && rawInternalH >= 1
+        ? Math.floor(rawInternalH)
+        : Number.isFinite(ctx.height) && ctx.height >= 1
+          ? Math.floor(ctx.height)
+          : 0;
+
+    let compPipeline: GPURenderPipeline | null = null;
+    let halfView: GPUTextureView | null = null;
+    let halfW = 0;
+    let halfH = 0;
+    if (
+      !useShared &&
+      targetW * targetH > HALF_RES_AREA_THRESHOLD &&
+      typeof device.createTexture === 'function'
+    ) {
+      compPipeline = this.#ensureCompositePipeline(device);
+      if (compPipeline) {
+        halfW = Math.max(1, (targetW + 1) >> 1);
+        halfH = Math.max(1, (targetH + 1) >> 1);
+        halfView = this.#ensureHalfTarget(device, halfW, halfH);
+      }
+    }
+    const useHalfRes = Boolean(compPipeline && halfView);
+    this.#uniforms[SOA_VEIL_OFFSET + 3] = useHalfRes ? 2 : 1;
 
     let uniformDirty = !this.#uploadedUniformValid;
     if (!uniformDirty) {
@@ -646,8 +833,6 @@ export class CavesLightingPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const targets = hifiCtx.targets;
-
     if (useShared && shared) {
       applySharedColorViewport(
         shared.encoder,
@@ -663,6 +848,69 @@ export class CavesLightingPass implements RenderPass {
       this.lastActiveShafts = activeShafts;
       this.lastActivePointLights = activePoints;
       this.lastCoalesced = true;
+      return;
+    }
+
+    if (useHalfRes && compPipeline && halfView && this.#compLayout) {
+      if (
+        !this.#compBindGroup ||
+        this.#boundCompDepthView !== ctx.depthView ||
+        this.#boundCompHalfView !== halfView
+      ) {
+        this.#compBindGroup = device.createBindGroup({
+          label: 'caves-lighting-composite',
+          layout: this.#compLayout,
+          entries: [
+            { binding: 0, resource: ctx.depthView },
+            { binding: 1, resource: halfView },
+          ],
+        });
+        this.#boundCompDepthView = ctx.depthView;
+        this.#boundCompHalfView = halfView;
+      }
+
+      let halfRp: GPURenderPassEncoder | null = null;
+      try {
+        this.#halfAttachment.view = halfView;
+        halfRp = ctx.encoder.beginRenderPass(this.#halfPassDesc);
+        applySharedColorViewport(halfRp, halfW, halfH, halfW, halfH);
+        halfRp.setPipeline(activePipeline);
+        halfRp.setBindGroup(0, this.#bindGroup);
+        halfRp.draw(3);
+      } finally {
+        try {
+          halfRp?.end();
+        } finally {
+          this.#halfAttachment.view = undefined as unknown as GPUTextureView;
+        }
+      }
+
+      let compRp: GPURenderPassEncoder | null = null;
+      try {
+        this.#colorAttachment.view = ctx.colorView;
+        compRp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          compRp,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        compRp.setPipeline(compPipeline);
+        compRp.setBindGroup(0, this.#compBindGroup);
+        compRp.draw(3);
+      } finally {
+        try {
+          compRp?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        }
+      }
+
+      this.lastActive = true;
+      this.lastActiveShafts = activeShafts;
+      this.lastActivePointLights = activePoints;
+      this.lastHalfRes = true;
       return;
     }
 
@@ -768,11 +1016,11 @@ export class CavesLightingPass implements RenderPass {
       this.#pointScratch[sBase + 1] = py;
       this.#pointScratch[sBase + 2] = pz;
       this.#pointScratch[sBase + 3] = invR2;
-      this.#pointScratch[sBase + 4] = (src[cBase] ?? 0) * pulse;
-      this.#pointScratch[sBase + 5] = (src[cBase + 1] ?? 0) * pulse;
-      this.#pointScratch[sBase + 6] = (src[cBase + 2] ?? 0) * pulse;
+      this.#pointScratch[sBase + 4] = clampF16Max((src[cBase] ?? 0) * pulse, 1024);
+      this.#pointScratch[sBase + 5] = clampF16Max((src[cBase + 1] ?? 0) * pulse, 1024);
+      this.#pointScratch[sBase + 6] = clampF16Max((src[cBase + 2] ?? 0) * pulse, 1024);
       this.#pointScratch[sBase + 7] = minDist;
-      this.#pointScratch[sBase + 8] = isHeadlamp ? headlampFocus : 0;
+      this.#pointScratch[sBase + 8] = clampF16Max(isHeadlamp ? headlampFocus : 0, 1);
       this.#pointDist[keptPoints] = minDist;
       this.#orderScratch[keptPoints] = keptPoints;
       keptPoints++;
@@ -849,7 +1097,7 @@ export class CavesLightingPass implements RenderPass {
       this.#shaftScratch[sBase + 4] = radiusM;
       this.#shaftScratch[sBase + 5] = 1 / decayM;
       this.#shaftScratch[sBase + 6] = -LOG2_E / decayM;
-      this.#shaftScratch[sBase + 7] = gain;
+      this.#shaftScratch[sBase + 7] = clampF16Max(gain, 1024);
       const isStarwell = (src[mBase + 2] ?? 0) > 0.5 ? 1 : 0;
       activeStarwells += isStarwell;
       this.#shaftScratch[sBase + 8] = isStarwell;
@@ -914,7 +1162,7 @@ export class CavesLightingPass implements RenderPass {
     dst[SOA_VEIL_OFFSET] = enclosure;
     dst[SOA_VEIL_OFFSET + 1] = computeSubterraneanSkyVeil(enclosure, depthBelowM);
     dst[SOA_VEIL_OFFSET + 2] = depthBelowM;
-    dst[SOA_VEIL_OFFSET + 3] = 0;
+    dst[SOA_VEIL_OFFSET + 3] = 1;
 
     this.#prepResult.activeShafts = keptShafts;
     this.#prepResult.activePoints = keptPoints;
@@ -933,17 +1181,36 @@ export class CavesLightingPass implements RenderPass {
     } catch {
       // Ignore lost-device destroy errors so remaining handles still clear.
     }
+    try {
+      this.#halfTex?.destroy();
+    } catch {
+      // Ignore lost-device destroy errors so remaining handles still clear.
+    }
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#module = null;
     this.#pipeLayout = null;
     this.#specPipelines.fill(null);
     this.#specPending.fill(false);
+    this.#roSpecPipelines.fill(null);
+    this.#roSpecPending.fill(false);
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
+    this.#compLayout = null;
+    this.#compPipeLayout = null;
+    this.#compModule = null;
+    this.#compPipeline = null;
+    this.#compBindGroup = null;
+    this.#boundCompDepthView = null;
+    this.#boundCompHalfView = null;
+    this.#halfTex = null;
+    this.#halfView = null;
+    this.#halfW = 0;
+    this.#halfH = 0;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#halfAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
     this.#uploadedUniformValid = false;
@@ -951,6 +1218,7 @@ export class CavesLightingPass implements RenderPass {
     this.lastActiveShafts = 0;
     this.lastActivePointLights = 0;
     this.lastCoalesced = false;
+    this.lastHalfRes = false;
     this.lastUploadedBytes = 0;
   }
 }

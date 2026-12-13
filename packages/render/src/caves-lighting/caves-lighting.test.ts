@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
+  CAVES_LIGHTING_COMPOSITE_SHADER_WGSL,
   CAVES_LIGHTING_PASS_ORDER,
   CAVES_LIGHTING_SHADER_F16_WGSL,
   CAVES_LIGHTING_SHADER_WGSL,
@@ -1255,10 +1256,10 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
       expect(src, `${label} uniform quad derivatives`).toContain('dpdxFine(pCQuad)');
       expect(src, `${label} uniform quad derivatives`).toContain('dpdyFine(pCQuad)');
       expect(src, `${label} normalized beam smoothstep`).toContain(
-        'let uBeam = clv4(min(sqrt(beamPerp2) / b.radiusM, vec4<f32>(4.0)));',
+        'let uBeam = min(sqrt(clv4(min(beamPerp2 * invR2, vec4<f32>(16.0)))), clv4(clf(4.0)));',
       );
       expect(src, `${label} normalized spot smoothstep`).toContain(
-        'let uSpot = clv4(min(sqrt(horiz2) / expandR, vec4<f32>(4.0)));',
+        'sqrt(clv4(min(horiz2 * invR2, vec4<f32>(64.0)))) / clv4(expandScale)',
       );
       expect(src, `${label} per-lane dist + fwd mask`).toContain('distMask & fwdOrInside');
       expect(src, `${label} runtime starwell beam guard`).toContain(
@@ -1320,5 +1321,188 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     // b0.minSurfDist.x sits at SOA_BATCH0_OFFSET (40) + 36 = 76.
     expect(u[76]).toBeCloseTo(34, 2);
     pass.destroy();
+  });
+
+  it('coalesces into readOnlyDepth sharedColorPass once ro pipeline compiles while falling back cleanly on writable depth (#5714)', async () => {
+    const { device, raw, rpEncoder } = makeMockDevice();
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    (
+      raw as unknown as {
+        createRenderPipelineAsync: (
+          desc: GPURenderPipelineDescriptor,
+        ) => Promise<GPURenderPipeline>;
+      }
+    ).createRenderPipelineAsync = vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      return { tag: desc.label } as unknown as GPURenderPipeline;
+    });
+    const sharedRp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const ring = debugRing(11);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+    pass.setCaveContext(35, 0.9);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 32, intensity: 1.8 });
+
+    const roSharedCtx = {
+      device,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: -20, yaw: 0, pitch: 0, fovRad: 1.1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedRp, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext;
+
+    // Frame 1 triggers async -ro compilation and falls back to standalone (never mismatches depth-stencil).
+    pass.encode(roSharedCtx);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(rpEncoder.draw).toHaveBeenCalledTimes(1);
+    const roDesc = pipelineDescs.find((d) => d.label?.includes('-ro'));
+    expect(roDesc).toBeDefined();
+    expect(roDesc?.depthStencil?.depthWriteEnabled).toBe(false);
+
+    // Once ro pipeline settles, subsequent hasReadOnlyDepth frames coalesce directly into sharedColorPass.
+    await pass.waitForPendingPipelines();
+    pass.encode(roSharedCtx);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedRp.draw).toHaveBeenCalledTimes(1);
+
+    // Writable depth (hasReadOnlyDepth = false) must still decline coalescing and use standalone pass.
+    pass.encode({
+      ...roSharedCtx,
+      sharedColorPass: { encoder: sharedRp, hasDepth: true, hasReadOnlyDepth: false },
+    } as unknown as HifiFrameContext);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(rpEncoder.draw).toHaveBeenCalledTimes(2);
+    pass.destroy();
+  });
+
+  it('uses pooled half-resolution lighting + bilateral composite on standalone >720p frames with zero steady-state allocations and clean resize/destroy (#5714)', async () => {
+    expect(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL).toContain('textureLoad(halfLitTex');
+    expect(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL).toContain('sameSurf');
+    expect(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL).toContain('discard;');
+    expect(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL).not.toMatch(/\b\d+\.\d+h\b/);
+
+    const writes: Float32Array[] = [];
+    const passDescs: GPURenderPassDescriptor[] = [];
+    const destroyedTextures: string[] = [];
+    const createdTextures: Array<{
+      width: number;
+      height: number;
+      destroy: ReturnType<typeof vi.fn>;
+    }> = [];
+    const compRp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const { device, raw } = makeMockDevice();
+    raw.queue.writeBuffer = vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+      writes.push(new Float32Array(data));
+    });
+    (
+      raw as unknown as {
+        createRenderPipeline: (desc: GPURenderPipelineDescriptor) => GPURenderPipeline;
+        createTexture: (desc: { size: { width: number; height: number } }) => GPUTexture;
+      }
+    ).createRenderPipeline = vi.fn(
+      (desc: GPURenderPipelineDescriptor) => ({ tag: desc.label }) as unknown as GPURenderPipeline,
+    );
+    (
+      raw as unknown as {
+        createTexture: (desc: { size: { width: number; height: number } }) => GPUTexture;
+      }
+    ).createTexture = vi.fn((desc: { size: { width: number; height: number } }) => {
+      const idx = createdTextures.length;
+      const entry = {
+        width: desc.size.width,
+        height: desc.size.height,
+        destroy: vi.fn(() => {
+          destroyedTextures.push(`${entry.width}x${entry.height}#${idx}`);
+        }),
+      };
+      createdTextures.push(entry);
+      return {
+        createView: vi.fn(() => ({ texIdx: idx })),
+        destroy: entry.destroy,
+      } as unknown as GPUTexture;
+    });
+
+    const ring = debugRing(13);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+    pass.setCaveContext(35, 0.92);
+    pass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 2.0 });
+
+    const depthView = {} as GPUTextureView;
+    const colorView = {} as GPUTextureView;
+    const frameUniforms = {} as GPUBuffer;
+    const makeCtx = (width: number, height: number, timeS: number): HifiFrameContext =>
+      ({
+        device,
+        timeS,
+        width,
+        height,
+        quality: 'high',
+        ring,
+        view: { ts0: 0, s: 0, u: 0, h: -20, yaw: 0, pitch: 0, fovRad: 1.1 },
+        flags: new Set([flag]),
+        encoder: {
+          beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+            passDescs.push(desc);
+            return compRp;
+          }),
+        } as unknown as GPUCommandEncoder,
+        colorView,
+        depthView,
+        frameUniforms,
+      }) as unknown as HifiFrameContext;
+
+    // 1. Standalone 2560x1440 uses 1280x720 half-res clear pass + 2560x1440 composite pass.
+    pass.encode(makeCtx(2560, 1440, 10));
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastHalfRes).toBe(true);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(createdTextures.map((t) => `${t.width}x${t.height}`)).toEqual(['1280x720']);
+    expect(passDescs.map((d) => d.label)).toEqual(['caves-lighting-half', 'caves-lighting']);
+    expect(compRp.setViewport).toHaveBeenNthCalledWith(1, 0, 0, 1280, 720, 0, 1);
+    expect(compRp.setViewport).toHaveBeenNthCalledWith(2, 0, 0, 2560, 1440, 0, 1);
+    expect(writes[0]?.[147]).toBe(2);
+
+    // 2. Steady-state 2560x1440 reuses halfTex & compBindGroup with zero extra allocations.
+    const bgCallsAfterF1 = raw.createBindGroup.mock.calls.length;
+    pass.encode(makeCtx(2560, 1440, 10.1));
+    expect(createdTextures).toHaveLength(1);
+    expect(raw.createBindGroup.mock.calls.length).toBe(bgCallsAfterF1);
+
+    // 3. Resize to 1920x1080 destroys old 1280x720 texture and creates 960x540.
+    pass.encode(makeCtx(1920, 1080, 10.2));
+    expect(pass.lastHalfRes).toBe(true);
+    expect(destroyedTextures).toEqual(['1280x720#0']);
+    expect(createdTextures.map((t) => `${t.width}x${t.height}`)).toEqual(['1280x720', '960x540']);
+
+    // 4. destroy() cleans up pooled 960x540 texture.
+    pass.destroy();
+    expect(destroyedTextures).toEqual(['1280x720#0', '960x540#1']);
   });
 });

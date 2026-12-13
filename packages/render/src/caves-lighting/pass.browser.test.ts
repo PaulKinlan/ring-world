@@ -339,4 +339,92 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
     const headlampWall = sumRgb((await captureFrame(rSunlitWall)).rgba);
     expect(headlampWall).toBeGreaterThan(darkCavernWall + 200);
   });
+
+  it('coalesces into readOnlyDepth sharedColorPass and renders half-res bilateral composite cleanly above 720p (#5714)', async () => {
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set(
+      {
+        ts0: 0,
+        s: 64,
+        u: 0,
+        h: -20,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.1,
+        timeS: 200,
+      },
+      true,
+    );
+
+    // 1. Read-only depth sharedColorPass host (like AtmospherePass at order 300).
+    const roHost = (): RenderPass => ({
+      name: 'test-ro-depth-host',
+      order: PASS_ORDER.clouds,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          label: 'ro-depth-host',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: {
+            view: ctx.depthView,
+            depthReadOnly: true,
+          },
+        });
+        rp.end();
+      },
+      destroy() {},
+    });
+    const roPass = createCavesLightingPass() as CavesLightingPass;
+    const rRoCoal = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-cave-depth-wall', module: { default: () => flatDepthPass(0.25) } },
+        { id: 'test-ro-depth-host', module: { default: roHost } },
+        { id: 'caves-lighting', module: { default: () => roPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rRoCoal);
+    rRoCoal.setRing(ring);
+    await rRoCoal.start();
+    roPass.setCaveContext(35, 0.9);
+    roPass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 1.8 });
+    await captureFrame(rRoCoal);
+    await roPass.waitForPendingPipelines();
+    const roFrame = await captureFrame(rRoCoal);
+    expect(roPass.lastCoalesced).toBe(true);
+    expect(sumRgb(roFrame.rgba)).toBeGreaterThan(150);
+
+    // 2. Standalone >720p (1600x900) activates half-res lighting + bilateral composite cleanly.
+    const halfPass = createCavesLightingPass() as CavesLightingPass;
+    const rHalf = new Renderer({
+      size: { width: 1600, height: 900 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'test-cave-depth-wall', module: { default: () => flatDepthPass(0.25) } },
+        { id: 'caves-lighting', module: { default: () => halfPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(rHalf);
+    rHalf.setRing(ring);
+    await rHalf.start();
+    halfPass.setCaveContext(35, 0.92);
+    halfPass.setSuitHeadlamp({ enabled: true, radiusM: 35, intensity: 2.0, focus: 0.4 });
+    halfPass.setShafts([
+      { kind: 'sinkhole', absS: 70, u: 0, surfaceH: 35, floorH: -40, radiusM: 18 },
+      { kind: 'starwell', absS: 78, u: 6, surfaceH: 35, floorH: -30, radiusM: 14 },
+    ]);
+    await captureFrame(rHalf);
+    await halfPass.waitForPendingPipelines();
+    const halfFrame = await captureFrame(rHalf);
+    expect(halfPass.lastActive).toBe(true);
+    expect(halfPass.lastHalfRes).toBe(true);
+    expect(sumRgb(halfFrame.rgba)).toBeGreaterThan(100_000);
+  });
 });
