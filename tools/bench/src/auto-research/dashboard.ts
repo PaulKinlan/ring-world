@@ -5,7 +5,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { SCOREBOARD_FRAME_BUDGET_MS, SCOREBOARD_PASS_BUDGETS_MS } from '../scoreboard.ts';
+import { LIFECYCLE_CLIENT_SCRIPT, LIFECYCLE_PANEL_HTML } from './dashboard-lifecycle.ts';
 import type { LedgerSummary } from './hillclimb.ts';
+import type { RepoWasmLifecycleReport } from './lifecycle.ts';
 import type { WatVsTsReport } from './wat-vs-ts.ts';
 
 export type HardwareTier = 'mobile' | 'laptop' | 'desktop' | 'retina';
@@ -53,6 +55,7 @@ export interface PerfDashboardSnapshot {
   readonly bootAndBundle: ColdBootAndBundleMetrics;
   readonly watVsTs: WatVsTsReport;
   readonly ledger: LedgerSummary;
+  readonly lifecycle?: RepoWasmLifecycleReport;
 }
 
 function buildRetinaPassBudgets(): Record<string, number> {
@@ -142,6 +145,7 @@ export function buildPerfDashboardSnapshot(opts: {
   readonly bootAndBundle: ColdBootAndBundleMetrics;
   readonly watVsTs: WatVsTsReport;
   readonly ledger: LedgerSummary;
+  readonly lifecycle?: RepoWasmLifecycleReport;
   readonly generatedAt?: string;
 }): PerfDashboardSnapshot {
   return {
@@ -156,6 +160,7 @@ export function buildPerfDashboardSnapshot(opts: {
     bootAndBundle: opts.bootAndBundle,
     watVsTs: opts.watVsTs,
     ledger: opts.ledger,
+    ...(opts.lifecycle ? { lifecycle: opts.lifecycle } : {}),
   };
 }
 
@@ -336,7 +341,8 @@ const CLIENT_SCRIPT = `
       tr.appendChild(el('td', 'num', d.pureTsMs.toFixed(3) + ' ms'));
       tr.appendChild(el('td', 'num', d.wasmMs !== null ? d.wasmMs.toFixed(3) + ' ms' : '—'));
       tr.appendChild(el('td', 'num', d.speedupRatio.toFixed(2) + 'x'));
-      tr.appendChild(el('td', 'num', d.estimatedWasmBytes + ' B'));
+      const nAmort = Number.isFinite(d.breakEvenCalls) ? Math.ceil(d.breakEvenCalls) : 'inf';
+      tr.appendChild(el('td', 'num', d.estimatedWasmBytes + ' B / N=' + nAmort));
       const vCls = d.verdict === 'WAT_RECOMMENDED' ? 'badge good' : d.verdict === 'ALGO_TS_FIRST' ? 'badge warn' : 'badge neutral';
       tr.appendChild(el('td', vCls, d.verdict));
       tbody.appendChild(tr);
@@ -416,12 +422,15 @@ const CLIENT_SCRIPT = `
     chart.appendChild(svg);
   }
 
+  ${LIFECYCLE_CLIENT_SCRIPT}
+
   function renderAll() {
     renderHeader();
     renderSummaryCards();
     renderGpuPasses();
     renderWatVsTs();
     renderBootAndVram();
+    renderLifecycle();
     renderLedger();
   }
 
@@ -520,12 +529,7 @@ export function renderPerfDashboardHtml(snapshot: PerfDashboardSnapshot): string
       </div>
       <div class="controls">
         <label for="tier-select">Hardware Tier</label>
-        <select id="tier-select">
-          <option value="mobile">Mobile WebGPU (960x540)</option>
-          <option value="laptop">Laptop iGPU (1080p)</option>
-          <option value="desktop">Desktop GPU (1440p)</option>
-          <option value="retina">Apple Metal 3 Retina (2429x1518)</option>
-        </select>
+        <select id="tier-select"><option value="mobile">Mobile WebGPU (960x540)</option><option value="laptop">Laptop iGPU (1080p)</option><option value="desktop">Desktop GPU (1440p)</option><option value="retina">Apple Metal 3 Retina (2429x1518)</option></select>
       </div>
     </header>
 
@@ -551,10 +555,11 @@ export function renderPerfDashboardHtml(snapshot: PerfDashboardSnapshot): string
       <h2>WAT/WASM vs JS/TS Decision Harness</h2>
       <div id="wat-chart"></div>
       <table>
-        <thead><tr><th>Kernel / Hotspot</th><th>Package</th><th class="num">Pure TS</th><th class="num">WAT/WASM</th><th class="num">Speedup</th><th class="num">Size</th><th>Verdict</th></tr></thead>
+        <thead><tr><th>Kernel / Hotspot</th><th>Package</th><th class="num">Pure TS</th><th class="num">WAT/WASM</th><th class="num">Speedup</th><th class="num">Size / N_amortize</th><th>Verdict</th></tr></thead>
         <tbody id="wat-body"></tbody>
       </table>
     </section>
+    ${LIFECYCLE_PANEL_HTML}
 
     <section class="panel">
       <div class="panel-head">
