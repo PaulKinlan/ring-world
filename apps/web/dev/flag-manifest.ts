@@ -321,8 +321,14 @@ function isDefaultFlag(entry: DiscoveredFlagEntry): boolean {
   return entry.defaultEnabled || entry.defaults !== undefined;
 }
 
-function isEagerDefaultConfigure(entry: DiscoveredFlagEntry): boolean {
-  return isDefaultFlag(entry) && entry.hasConfigure;
+/**
+ * Flags whose synchronous `configure()` hook must exist on tick 0 without preloading:
+ * - all default-active flags declaring `configure()`, and
+ * - pure `configure()`-only opt-in flags (`!hasApply`, such as `copy-snapshots` and
+ *   `keyboard-look`) so direct `startSkeleton()` callers honor them synchronously.
+ */
+function isEagerBootConfigure(entry: DiscoveredFlagEntry): boolean {
+  return entry.hasConfigure && (isDefaultFlag(entry) || !entry.hasApply);
 }
 
 function renderFlagListModule(entries: readonly DiscoveredFlagEntry[], exportName: string): string {
@@ -334,7 +340,7 @@ function renderFlagListModule(entries: readonly DiscoveredFlagEntry[], exportNam
 }
 
 function renderManifestModule(entries: readonly DiscoveredFlagEntry[]): string {
-  const eager = entries.filter(isEagerDefaultConfigure);
+  const eager = entries.filter(isEagerBootConfigure);
   const defaultEntries = entries
     .filter((e) => e.defaults !== undefined)
     .map((e) => ({ name: e.name, defaults: e.defaults }));
@@ -377,12 +383,14 @@ export function flagManifest(repoRoot: string): Plugin {
       if (id === RESOLVED_FLAG_MANIFEST_ID) return renderManifestModule(entries);
       if (id === RESOLVED_FLAG_DEFAULT_LAZY_ID) {
         return renderFlagListModule(
-          entries.filter((e) => isDefaultFlag(e) && !e.hasConfigure && e.hasApply),
+          entries.filter((e) => !isEagerBootConfigure(e) && isDefaultFlag(e) && e.hasApply),
           'DEFAULT_APPLY_FLAGS',
         );
       }
       return renderFlagListModule(
-        entries.filter((e) => !isDefaultFlag(e) && (e.hasConfigure || e.hasApply)),
+        entries.filter(
+          (e) => !isEagerBootConfigure(e) && !isDefaultFlag(e) && (e.hasConfigure || e.hasApply),
+        ),
         'OPTIN_LAZY_FLAGS',
       );
     },

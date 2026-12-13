@@ -1,7 +1,7 @@
 // Runtime flag manifest + lazy chunk loader (#5374).
-// Eagerly bundles only the default-active flags that define synchronous `configure()` hooks;
-// `apply()`-only default flags load in one background chunk during boot, and opt-in flags load
-// only when requested in `?flags=`.
+// Eagerly bundles default-active flags with synchronous `configure()` hooks plus pure
+// `configure()`-only boot flags; `apply()`-only default flags load in one background chunk
+// during boot, and stateful opt-in flags load only when requested in `?flags=`.
 
 import {
   BOOT_FLAG_DESCRIPTORS,

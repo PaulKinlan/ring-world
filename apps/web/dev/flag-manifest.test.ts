@@ -85,6 +85,8 @@ describe('vite flag-manifest plugin (#5374)', () => {
     expect(code).not.toContain('flags/ringworld-flight.ts');
     expect(code).not.toContain('flags/craft.ts');
     expect(code).toContain('flags/atmo-hifi.ts');
+    expect(code).toContain('flags/walking-skeleton.ts');
+    expect(code).toContain('flags/keyboard-look.ts');
 
     const defaultLazyId = resolveId(FLAG_DEFAULT_LAZY_VIRTUAL_ID);
     expect(defaultLazyId).toBeDefined();
@@ -99,6 +101,8 @@ describe('vite flag-manifest plugin (#5374)', () => {
     const optInLazyCode = await load(optInLazyId as string);
     expect(optInLazyCode).toContain('OPTIN_LAZY_FLAGS');
     expect(optInLazyCode).toContain('flags/living-explore.ts');
+    expect(optInLazyCode).not.toContain('flags/walking-skeleton.ts');
+    expect(optInLazyCode).not.toContain('flags/keyboard-look.ts');
     expect(optInLazyCode).not.toContain('flags/craft.ts');
     expect(optInLazyCode).not.toContain('flags/atmo-hifi.ts');
   });

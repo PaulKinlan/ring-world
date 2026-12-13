@@ -289,8 +289,11 @@ describe('initial HTML preload diet (#5374)', () => {
     expect(needsOptInConfigurePreload('')).toBe(false);
     expect(needsOptInConfigurePreload('?class=small&t=0.4')).toBe(false);
     expect(needsOptInConfigurePreload('?flags=debug-grid')).toBe(false);
+    expect(needsOptInConfigurePreload('?flags=copy-snapshots,keyboard-look')).toBe(false);
     expect(needsOptInConfigurePreload('?flags=no-ringworld-flight')).toBe(false);
     expect(needsOptInConfigurePreload('?flags=ringworld-flight')).toBe(true);
+    const copyPlaceholder = placeholders.find((f) => f.name === 'copy-snapshots');
+    expect(typeof copyPlaceholder?.configure).toBe('function');
 
     // Resolving a default apply()-only flag (craft) must not require loading opt-in configure flags:
     const craftStub = placeholders.find((f) => f.name === 'craft');
