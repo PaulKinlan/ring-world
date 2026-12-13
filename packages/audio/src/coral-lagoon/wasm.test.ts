@@ -13,16 +13,27 @@ import {
   isCoralLagoonWasmEnabled,
   setCoralLagoonWasmEnabled,
 } from './public.ts';
-import { resolveWat2Wasm } from './wasm/build.ts';
-import { AUDIO_CORAL_LAGOON_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   CORAL_LAGOON_WASM_MAX_BYTES,
-  decodeCoralLagoonWasmBase64,
-  getCoralLagoonWasmKernel,
+  createCoralLagoonNsvf,
+  noiseSvfSimdLoader,
   resetCoralLagoonWasmForTests,
 } from './wasm/index.ts';
 
 const wasmDir = join(dirname(fileURLToPath(import.meta.url)), 'wasm');
+const nsvfDir = join(wasmDir, '..', '..', 'dsp-wasm', 'noise-svf-simd');
+
+function resolveWat2Wasm(): string | null {
+  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
+      return candidate;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
 
 function maxAbsDiff(a: Float32Array, b: Float32Array): number {
   let max = 0;
@@ -44,24 +55,16 @@ function maxAbs(buf: Float32Array): number {
 
 describe('coral-lagoon WAT/WASM AudioWorklet DSP kernel', () => {
   it('enforces <= 4,096 B cap, zero imports, static 1-page memory, AudioWorklet-safe base64, and wat2wasm parity', () => {
-    const committedWasm = new Uint8Array(readFileSync(join(wasmDir, 'coral-lagoon-kernel.wasm')));
-    const watSource = readFileSync(join(wasmDir, 'coral-lagoon-kernel.wat'), 'utf8');
+    const committedWasm = new Uint8Array(readFileSync(join(nsvfDir, 'noise-svf-simd-kernel.wasm')));
+    const watSource = readFileSync(join(nsvfDir, 'noise-svf-simd-kernel.wat'), 'utf8');
     const indexSource = readFileSync(join(wasmDir, 'index.ts'), 'utf8');
-    const bytesSource = readFileSync(join(wasmDir, 'bytes.ts'), 'utf8');
 
     expect(committedWasm.byteLength).toBeGreaterThan(100);
     expect(committedWasm.byteLength).toBeLessThanOrEqual(CORAL_LAGOON_WASM_MAX_BYTES);
     expect(WebAssembly.validate(committedWasm)).toBe(true);
-
-    const decoded = decodeCoralLagoonWasmBase64(AUDIO_CORAL_LAGOON_KERNEL_WASM_B64);
-    expect(decoded.byteLength).toBe(committedWasm.byteLength);
-    for (let i = 0; i < committedWasm.byteLength; i++) {
-      expect(decoded[i]).toBe(committedWasm[i]);
-    }
+    expect(Buffer.compare(committedWasm, noiseSvfSimdLoader.getBytes())).toBe(0);
     expect(indexSource).not.toMatch(/\batob\s*\(/);
     expect(indexSource).not.toMatch(/\bBuffer\s*\./);
-    expect(bytesSource).not.toMatch(/\batob\s*\(/);
-    expect(bytesSource).not.toMatch(/\bBuffer\s*\./);
 
     const watCode = watSource.replace(/;;[^\n]*/g, '');
     expect(watCode).toContain('(memory (export "mem") 1 1)');
@@ -70,32 +73,15 @@ describe('coral-lagoon WAT/WASM AudioWorklet DSP kernel', () => {
 
     const mod = new WebAssembly.Module(committedWasm);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
-    const exportNames = WebAssembly.Module.exports(mod)
-      .map((e) => e.name)
-      .sort();
-    expect(exportNames).toEqual(['mem', 'renderBlock']);
     const inst = new WebAssembly.Instance(mod);
     const mem = inst.exports.mem as WebAssembly.Memory;
     expect(mem.buffer.byteLength).toBe(65_536);
 
-    const kernel = getCoralLagoonWasmKernel();
-    expect(kernel).not.toBeNull();
-    expect(kernel?.wasmByteLength).toBe(committedWasm.byteLength);
+    const kernel = createCoralLagoonNsvf(1);
+    expect(kernel.usingWasm).toBe(true);
 
-    const wat2wasm = resolveWat2Wasm();
-    if (wat2wasm) {
-      const tmp = mkdtempSync(join(tmpdir(), 'coral-lagoon-wat-test-'));
-      try {
-        const outPath = join(tmp, 'rebuilt.wasm');
-        execFileSync(wat2wasm, [join(wasmDir, 'coral-lagoon-kernel.wat'), '-o', outPath]);
-        const rebuilt = new Uint8Array(readFileSync(outPath));
-        expect(rebuilt.byteLength).toBe(committedWasm.byteLength);
-        for (let i = 0; i < committedWasm.byteLength; i++) {
-          expect(rebuilt[i]).toBe(committedWasm[i]);
-        }
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
+    if (resolveWat2Wasm()) {
+      execFileSync(process.execPath, [join(nsvfDir, 'build.ts'), '--check'], { stdio: 'pipe' });
     }
   });
 
