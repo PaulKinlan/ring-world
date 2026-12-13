@@ -47,6 +47,12 @@ import {
   ringPosToRegionLocal,
   type WebSocketFactory,
 } from './wire.ts';
+import {
+  createWsErrorReporter,
+  dispatchWsFailure,
+  type WsChannelKind,
+  type WsFailureRecord,
+} from './ws-telemetry.ts';
 
 export type LivePresenceVisibility = 'stealth' | 'public';
 
@@ -158,6 +164,8 @@ export interface LivePresenceClientOptions {
   readonly useWorker?: boolean;
   /** Optional `NetWorkerHost` injection for deterministic worker tests. */
   readonly netHost?: NetWorkerHost | null;
+  /** Optional hook receiving scrubbed WebSocket failure telemetry (`net.ws_error`). */
+  readonly onSocketError?: (rec: WsFailureRecord) => void;
 }
 
 export interface LivePresenceClient {
@@ -252,8 +260,13 @@ function createWorkerBackedLivePresenceClient(
     unavailable: false,
   };
 
+  const wsTelemetry = createWsErrorReporter();
   const unsub = host.subscribe((msg: NetWorkerOutMessage) => {
     if (stopped) return;
+    if (msg.type === 'lp:wsError' && msg.id === id) {
+      dispatchWsFailure(wsTelemetry, msg, safeOpts.onSocketError);
+      return;
+    }
     if (msg.type === 'lp:status' && msg.id === id) {
       cachedStatus = msg.status;
       if (safeOpts.onStatusChange) {
@@ -405,31 +418,14 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     typeof safeOpts.createSocket === 'function' ? safeOpts.createSocket : defaultSocketFactory();
   const origin = typeof safeOpts.origin === 'string' ? safeOpts.origin : defaultOrigin();
   const sharedMode = safeOpts.sharedMode === true;
-  const borderMarginM =
-    typeof safeOpts.borderMarginM === 'number' && Number.isFinite(safeOpts.borderMarginM)
-      ? Math.max(0, safeOpts.borderMarginM)
-      : SHARED_WORLD_BORDER_MARGIN_M;
-  const stalePeerMs =
-    typeof safeOpts.stalePeerMs === 'number' && Number.isFinite(safeOpts.stalePeerMs)
-      ? Math.max(1_000, safeOpts.stalePeerMs)
-      : DEFAULT_STALE_PEER_MS;
-  const heartbeatIntervalMs =
-    typeof safeOpts.heartbeatIntervalMs === 'number' &&
-    Number.isFinite(safeOpts.heartbeatIntervalMs)
-      ? Math.max(5_000, safeOpts.heartbeatIntervalMs)
-      : DEFAULT_HEARTBEAT_MS;
-  const idleThresholdMs =
-    typeof safeOpts.idleThresholdMs === 'number' && Number.isFinite(safeOpts.idleThresholdMs)
-      ? Math.max(250, safeOpts.idleThresholdMs)
-      : DEFAULT_IDLE_THRESHOLD_MS;
-  const pingIntervalMs =
-    typeof safeOpts.pingIntervalMs === 'number' && Number.isFinite(safeOpts.pingIntervalMs)
-      ? Math.max(500, safeOpts.pingIntervalMs)
-      : DEFAULT_PING_INTERVAL_MS;
-  const pingTimeoutMs =
-    typeof safeOpts.pingTimeoutMs === 'number' && Number.isFinite(safeOpts.pingTimeoutMs)
-      ? Math.max(250, safeOpts.pingTimeoutMs)
-      : DEFAULT_PING_TIMEOUT_MS;
+  const optMs = (v: unknown, min: number, def: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(min, v) : def;
+  const borderMarginM = optMs(safeOpts.borderMarginM, 0, SHARED_WORLD_BORDER_MARGIN_M);
+  const stalePeerMs = optMs(safeOpts.stalePeerMs, 1_000, DEFAULT_STALE_PEER_MS);
+  const heartbeatIntervalMs = optMs(safeOpts.heartbeatIntervalMs, 5_000, DEFAULT_HEARTBEAT_MS);
+  const idleThresholdMs = optMs(safeOpts.idleThresholdMs, 250, DEFAULT_IDLE_THRESHOLD_MS);
+  const pingIntervalMs = optMs(safeOpts.pingIntervalMs, 500, DEFAULT_PING_INTERVAL_MS);
+  const pingTimeoutMs = optMs(safeOpts.pingTimeoutMs, 250, DEFAULT_PING_TIMEOUT_MS);
   const backoffConfig: ReconnectBackoffConfig =
     safeOpts.reconnectBackoff &&
     typeof safeOpts.reconnectBackoff === 'object' &&
@@ -495,6 +491,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   const reconnectBackoffs = new Map<string, ReconnectBackoff>();
   const reconnectAtMs = new Map<string, number>();
   const reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const wsTelemetry = createWsErrorReporter({ nowMs, emit: safeOpts.onSocketError });
 
   const getBackoff = (key: string): ReconnectBackoff => {
     let backoff = reconnectBackoffs.get(key);
@@ -789,6 +786,17 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     emitStatus();
   };
 
+  const reportWsFailure = (
+    ch: WsChannelKind,
+    info?: { code: number; wasClean: boolean },
+    key = PRESENCE_KEY,
+  ) => {
+    if (stopped || isOffline()) return;
+    const retries = getBackoff(key).attempts;
+    if (info) wsTelemetry.reportClose(ch, info.code, info.wasClean, retries);
+    else wsTelemetry.reportError(ch, retries);
+  };
+
   const ensurePresenceSocket = (now: number): void => {
     if (stopped || !sharedMode || !ringKey || !createSocket || isOffline()) return;
     if (presenceSocket || fallback.isKeyPaused(PRESENCE_KEY)) return;
@@ -825,9 +833,14 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
           emitStatus();
         },
         onJson: handlePresenceJson,
-        onClose: () => onPresenceFail(opened),
+        onError: () => reportWsFailure('presence'),
+        onClose: (info) => {
+          reportWsFailure('presence', info);
+          onPresenceFail(opened);
+        },
       });
     } catch {
+      reportWsFailure('presence', { code: 1006, wasClean: false });
       onPresenceFail(false);
     }
   };
@@ -874,10 +887,12 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
           ingestRemotePacket(decodePosePacket(bytes));
         },
         onJson: handleShardJson,
-        onClose: () => {
+        onError: () => reportWsFailure('shard', undefined, key),
+        onClose: (info) => {
           const current = shards.get(key);
           if (current?.socket === socket) {
             shards.delete(key);
+            reportWsFailure('shard', info, key);
             if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
               pendingPing = null;
             }
@@ -886,6 +901,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         },
       });
     } catch {
+      reportWsFailure('shard', { code: 1006, wasClean: false }, key);
       handleSocketFailure(key, false, retryShard);
       return null;
     }
