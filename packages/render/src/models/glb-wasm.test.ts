@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUDGETS, MODEL_VERTEX_LAYOUT } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readModelGlb, readModelGlbWithLayout } from './glb.ts';
 import { decodeRuntimeGlb } from './glb-decoder.ts';
 import { GLB_WASM_BASE64 } from './glb-wasm/bytes.ts';
@@ -17,6 +17,124 @@ import {
   unpackInterleavedGlbVertices,
   verifyGlbIndicesRange,
 } from './glb-wasm.ts';
+
+function readWasmU8(bytes: Uint8Array, st: { pos: number }): number {
+  const b = bytes[st.pos];
+  if (b === undefined) throw new Error(`Unexpected WASM EOF at ${st.pos}`);
+  st.pos++;
+  return b;
+}
+
+function readWasmU32(bytes: Uint8Array, st: { pos: number }): number {
+  let val = 0;
+  let shift = 0;
+  for (;;) {
+    const b = readWasmU8(bytes, st);
+    val |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return val >>> 0;
+    shift += 7;
+  }
+}
+
+function skipWasmSignedLeb(bytes: Uint8Array, st: { pos: number }): void {
+  while ((readWasmU8(bytes, st) & 0x80) !== 0) {}
+}
+
+function assertBoundedMemoryAndFixedWidthSimd(
+  bytes: Uint8Array,
+  expectedPages: number,
+): { simdCount: number; codeBodies: number } {
+  const st = { pos: 8 };
+  let memChecked = false;
+  let simdCount = 0;
+  let codeBodies = 0;
+  const skipMemArg = () => {
+    readWasmU32(bytes, st);
+    readWasmU32(bytes, st);
+  };
+  while (st.pos < bytes.byteLength) {
+    const id = readWasmU8(bytes, st);
+    const size = readWasmU32(bytes, st);
+    const secEnd = st.pos + size;
+    if (id === 5) {
+      expect(readWasmU32(bytes, st)).toBe(1);
+      const flags = readWasmU32(bytes, st);
+      const min = readWasmU32(bytes, st);
+      const max = (flags & 1) !== 0 ? readWasmU32(bytes, st) : undefined;
+      expect(flags & 1).toBe(1);
+      expect(min).toBe(expectedPages);
+      expect(max).toBe(expectedPages);
+      memChecked = true;
+    } else if (id === 10) {
+      const funcCount = readWasmU32(bytes, st);
+      for (let f = 0; f < funcCount; f++) {
+        const bodySize = readWasmU32(bytes, st);
+        const bodyEnd = st.pos + bodySize;
+        const localDecls = readWasmU32(bytes, st);
+        for (let d = 0; d < localDecls; d++) {
+          readWasmU32(bytes, st);
+          readWasmU8(bytes, st);
+        }
+        while (st.pos < bodyEnd) {
+          const op = readWasmU8(bytes, st);
+          if (op === 0x02 || op === 0x03 || op === 0x04) {
+            const first = bytes[st.pos];
+            if (first !== undefined && (first === 0x40 || (first >= 0x70 && first <= 0x7f))) {
+              st.pos++;
+            } else {
+              skipWasmSignedLeb(bytes, st);
+            }
+          } else if (op === 0x0c || op === 0x0d || op === 0x10 || (op >= 0x20 && op <= 0x24)) {
+            readWasmU32(bytes, st);
+          } else if (op === 0x0e) {
+            const count = readWasmU32(bytes, st);
+            for (let k = 0; k <= count; k++) readWasmU32(bytes, st);
+          } else if (op === 0x11) {
+            readWasmU32(bytes, st);
+            readWasmU32(bytes, st);
+          } else if (op >= 0x28 && op <= 0x3e) {
+            skipMemArg();
+          } else if (op === 0x3f || op === 0x40) {
+            readWasmU8(bytes, st);
+          } else if (op === 0x41 || op === 0x42) {
+            skipWasmSignedLeb(bytes, st);
+          } else if (op === 0x43) {
+            st.pos += 4;
+          } else if (op === 0x44) {
+            st.pos += 8;
+          } else if (op === 0xfc) {
+            const sub = readWasmU32(bytes, st);
+            if (sub === 8 || sub === 12 || sub === 14) {
+              readWasmU32(bytes, st);
+              readWasmU8(bytes, st);
+            } else if (sub === 10) {
+              st.pos += 2;
+            } else if (sub === 11) {
+              st.pos += 1;
+            } else if (sub === 9 || sub === 13) {
+              readWasmU32(bytes, st);
+            }
+          } else if (op === 0xfd) {
+            const sub = readWasmU32(bytes, st);
+            expect(sub).toBeLessThan(0x100);
+            simdCount++;
+            if (sub <= 11 || sub === 92 || sub === 93) skipMemArg();
+            else if (sub >= 84 && sub <= 91) {
+              skipMemArg();
+              st.pos++;
+            } else if (sub === 12 || sub === 13) st.pos += 16;
+            else if (sub >= 21 && sub <= 34) st.pos += 1;
+          }
+        }
+        expect(st.pos).toBe(bodyEnd);
+        codeBodies++;
+      }
+    }
+    st.pos = secEnd;
+  }
+  expect(memChecked).toBe(true);
+  return { simdCount, codeBodies };
+}
 
 function collectGlbFiles(rootDir: string): string[] {
   const out: string[] = [];
@@ -142,9 +260,12 @@ function buildInterleavedGlb(
 }
 
 describe('render-models GLB WAT/WASM kernel (#1963)', () => {
-  it('stays <= 4,096 B with zero external imports and activates synchronously', () => {
+  it('stays <= 4,096 B, bounded memory, fixed-width SIMD only, zero imports, and activates synchronously', () => {
     const raw = decodeGlbWasmBase64(GLB_WASM_BASE64);
     expect(raw.byteLength).toBeLessThanOrEqual(4096);
+    const wasmStats = assertBoundedMemoryAndFixedWidthSimd(raw, 16);
+    expect(wasmStats.simdCount).toBeGreaterThan(0);
+    expect(wasmStats.codeBodies).toBeGreaterThan(0);
     const mod = new WebAssembly.Module(raw);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
     expect(isGlbWasmSupported()).toBe(true);
@@ -315,5 +436,39 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
     expect(second.model.normalsOct).toEqual(first.model.normalsOct);
     expect(second.model.uvs).toEqual(first.model.uvs);
     expect(second.model.masks).toEqual(first.model.masks);
+  });
+
+  it('degrades cleanly to TS fallback when WebAssembly.Module throws CompileError (no v128 SIMD)', async () => {
+    vi.resetModules();
+    const RealWebAssembly = globalThis.WebAssembly;
+    const FailingModule = () => {
+      throw new RealWebAssembly.CompileError('v128 SIMD unsupported');
+    };
+    vi.stubGlobal('WebAssembly', {
+      ...RealWebAssembly,
+      Module: FailingModule,
+    });
+    try {
+      const mod = await import('./glb-wasm.ts');
+      const dec = await import('./glb-decoder.ts');
+      expect(mod.isGlbWasmSupported()).toBe(false);
+
+      const bytes = buildInterleavedGlb(
+        4,
+        (i) => ({ pos: [i, 1, 2], nrm: [100, -100], uv: [0, 1], msk: [1, 2, 3, 4] }),
+        new Uint16Array([0, 1, 2, 0, 2, 3]),
+      );
+      const out = dec.decodeRuntimeGlb(bytes);
+      expect(out.model.positions).toEqual(new Float32Array([0, 1, 2, 1, 1, 2, 2, 1, 2, 3, 1, 2]));
+      expect(out.model.boundsM.min).toEqual([0, 1, 2]);
+      expect(out.model.boundsM.max).toEqual([3, 1, 2]);
+      expect(mod.scanTightGlbPositionBounds(out.model.positions).min).toEqual([0, 1, 2]);
+      expect(() => mod.verifyGlbIndicesRange(new Uint16Array([0, 1, 5]), 4)).toThrow(
+        'vertex index 5 out of range (vertexCount=4)',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 });
