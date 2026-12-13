@@ -10,6 +10,16 @@ export function isSurfacesEnabled(flags: ReadonlySet<string>): boolean {
   return flags.has(SURFACES_FLAG);
 }
 
+/** Six ring-native colour-free alien & Builder surfaces appended at indices `13..18` (Design 71 §3.1). */
+export const ALIEN_SURFACE_IDS = [
+  'builder-alloy-plate',
+  'xenomoss-lattice',
+  'columnar-basalt',
+  'monolith-relief',
+  'chitin-strata',
+  'alien-bark-plated',
+] as const;
+
 /** Stable layer index table matching the order in `assets/surfaces/manifest.json`. */
 export const SURFACE_IDS = [
   'rock-layered',
@@ -25,15 +35,19 @@ export const SURFACE_IDS = [
   'ice',
   'salt-crust',
   'pebbles',
+  ...ALIEN_SURFACE_IDS,
 ] as const;
 
 export type SurfaceId = (typeof SURFACE_IDS)[number];
 
-/** Number of packed surfaces in the texture array (padded to 16 in GPU uniform arrays). */
+/** Foundation structural alloy surface layer (`materialId == 5u`, layer index 13). */
+export const FOUNDATION_SURFACE_ID: SurfaceId = 'builder-alloy-plate';
+
+/** Number of packed surfaces in the texture array (padded to 32 in GPU uniform arrays). */
 export const SURFACE_COUNT = SURFACE_IDS.length;
 
 /** Padded uniform metadata array slot count (power-of-two bound for WGSL clamping). */
-export const SURFACE_META_SLOTS = 16;
+export const SURFACE_META_SLOTS = 32;
 
 export const SURFACE_INDEX: Readonly<Record<SurfaceId, number>> = {
   'rock-layered': 0,
@@ -49,6 +63,12 @@ export const SURFACE_INDEX: Readonly<Record<SurfaceId, number>> = {
   ice: 10,
   'salt-crust': 11,
   pebbles: 12,
+  'builder-alloy-plate': 13,
+  'xenomoss-lattice': 14,
+  'columnar-basalt': 15,
+  'monolith-relief': 16,
+  'chitin-strata': 17,
+  'alien-bark-plated': 18,
 };
 
 export type SurfaceTier = '1k' | '2k';
@@ -78,6 +98,12 @@ export const SURFACE_DEFAULTS: Readonly<Record<SurfaceId, SurfaceStats>> = {
   ice: { defaultTileSizeM: 3.0, meanHeight: 0.9107, meanRoughness: 0.1399 },
   'salt-crust': { defaultTileSizeM: 2.5, meanHeight: 0.4837, meanRoughness: 0.7861 },
   pebbles: { defaultTileSizeM: 1.5, meanHeight: 0.5579, meanRoughness: 0.7705 },
+  'builder-alloy-plate': { defaultTileSizeM: 3.0, meanHeight: 0.626, meanRoughness: 0.3497 },
+  'xenomoss-lattice': { defaultTileSizeM: 1.8, meanHeight: 0.4225, meanRoughness: 0.7833 },
+  'columnar-basalt': { defaultTileSizeM: 3.5, meanHeight: 0.6104, meanRoughness: 0.6656 },
+  'monolith-relief': { defaultTileSizeM: 2.5, meanHeight: 0.5929, meanRoughness: 0.5498 },
+  'chitin-strata': { defaultTileSizeM: 3.0, meanHeight: 0.6234, meanRoughness: 0.4214 },
+  'alien-bark-plated': { defaultTileSizeM: 1.5, meanHeight: 0.5297, meanRoughness: 0.8097 },
 };
 
 export interface SurfaceAssetFile {

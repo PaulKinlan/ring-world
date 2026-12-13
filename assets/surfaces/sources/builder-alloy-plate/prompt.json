@@ -1,0 +1,51 @@
+{
+  "id": "builder-alloy-plate",
+  "title": "Builder alloy plate",
+  "category": "alloy",
+  "provider": "Arcward Nano Banana 3",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "designDoc": "docs/design/71-offline-nano-banana-pbr-asset-forge.md",
+  "sourceResolution": [
+    1024,
+    1024
+  ],
+  "packedResolution": [
+    2048,
+    2048
+  ],
+  "sourceSha256": "ad18950cd89c25604add3d5dff09a63a615fc1d44497b90876e30b808c5988f5",
+  "prompt": "Interlocking precision-machined megastructure hull armor plates made of ancient structural alloy, large asymmetrical bevelled hexagonal and rectangular panels separated by recessed thermal expansion channels, micro-milled brushed surface grain, flush recessed circular inspection ports and countersunk structural rivets along panel perimeters, subtle micro-pitting from millennia of exposure.",
+  "globalTechnicalSuffix": "Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "fullPrompt": "Interlocking precision-machined megastructure hull armor plates made of ancient structural alloy, large asymmetrical bevelled hexagonal and rectangular panels separated by recessed thermal expansion channels, micro-milled brushed surface grain, flush recessed circular inspection ports and countersunk structural rivets along panel perimeters, subtle micro-pitting from millennia of exposure. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "conversion": {
+    "normalStrength": 3.2,
+    "heightInvert": false,
+    "repairSeam": true,
+    "roughnessProfile": {
+      "baseRoughness": 0.28,
+      "cavityBoost": 0.38,
+      "slopeRoughen": 0.14,
+      "microDetailWeight": 0.06,
+      "minRoughness": 0.18,
+      "maxRoughness": 0.72
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.2824,
+    "seamRatioV": 0.2211,
+    "crossEnergyRatio": 1.2353,
+    "tiltMagnitude": 0.0031,
+    "passed": true
+  },
+  "normalStats": {
+    "meanNx": -0.0001,
+    "meanNy": -0.0013,
+    "steepFraction": 0
+  },
+  "repaired": true,
+  "rawTilt": 0.0179,
+  "postTilt": 0.0031,
+  "command": "node tools/surfaces/from-height.ts --in .cache/surfaces-raw/builder-alloy-plate.png --out .cache/surfaces-out/builder-alloy-plate --size 2048 --strength 3.2 --repair-seam"
+}

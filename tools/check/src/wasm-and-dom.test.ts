@@ -3,9 +3,23 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkNoInnerHtml } from './no-innerhtml.ts';
-import { checkWasmBudget, MAX_SYNC_WASM_BYTES, parseWasmHeaderAndImports } from './wasm-budget.ts';
+import {
+  checkWasmBudget,
+  DETERMINISTIC_WASM_PACKAGES,
+  isDeterministicWasmPath,
+  MAX_SYNC_WASM_BYTES,
+  parseWasmHeaderAndImports,
+  RELAXED_SIMD_MAX_OPCODE,
+  RELAXED_SIMD_MIN_OPCODE,
+  RELAXED_SIMD_OPCODE_NAMES,
+  scanWasmSimdOpcodes,
+  scanWatRelaxedSimd,
+} from './wasm-budget.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
+const Wasm = (
+  globalThis as unknown as { readonly WebAssembly: { validate(bytes: Uint8Array): boolean } }
+).WebAssembly;
 
 function encodeVarUint(n: number): number[] {
   const out: number[] = [];
@@ -47,6 +61,43 @@ function makeMinimalWasm(
     sections.push(0x00, ...encodeVarUint(payload.length), ...payload);
   }
   return Uint8Array.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, ...sections]);
+}
+
+function makeFuncWasm(
+  params: readonly number[],
+  results: readonly number[],
+  bodyInstrs: readonly number[],
+): Uint8Array {
+  const typePayload = [
+    ...encodeVarUint(1),
+    0x60,
+    ...encodeVarUint(params.length),
+    ...params,
+    ...encodeVarUint(results.length),
+    ...results,
+  ];
+  const funcPayload = [...encodeVarUint(1), ...encodeVarUint(0)];
+  const body = [0x00, ...bodyInstrs, 0x0b]; // 0 local decls, instructions, end
+  const codePayload = [...encodeVarUint(1), ...encodeVarUint(body.length), ...body];
+  return Uint8Array.from([
+    0x00,
+    0x61,
+    0x73,
+    0x6d,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x01,
+    ...encodeVarUint(typePayload.length),
+    ...typePayload,
+    0x03,
+    ...encodeVarUint(funcPayload.length),
+    ...funcPayload,
+    0x0a,
+    ...encodeVarUint(codePayload.length),
+    ...codePayload,
+  ]);
 }
 
 describe('checkWasmBudget', () => {
@@ -116,6 +167,154 @@ describe('checkWasmBudget', () => {
       0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x10,
     ]);
     expect(parseWasmHeaderAndImports(badLeb)).toContain('truncated size');
+  });
+
+  it('bans Relaxed SIMD (0xfd 0x100..0x114) on deterministic packages while allowing Fixed-Width v128 SIMD', () => {
+    // Valid Relaxed SIMD binary containing f32x4.relaxed_madd (0xfd 0x105).
+    const relaxedMaddBin = makeFuncWasm(
+      [0x7b, 0x7b, 0x7b],
+      [0x7b],
+      [0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xfd, ...encodeVarUint(0x105)],
+    );
+    expect(Wasm.validate(relaxedMaddBin)).toBe(true);
+    expect(scanWasmSimdOpcodes(relaxedMaddBin)).toEqual({
+      hasFixedWidthSimd: false,
+      relaxedSimdOpcodes: [0x105],
+      relaxedSimdMnemonics: ['f32x4.relaxed_madd'],
+    });
+    expect(RELAXED_SIMD_MIN_OPCODE).toBe(0x100);
+    expect(RELAXED_SIMD_MAX_OPCODE).toBe(0x114);
+    expect(RELAXED_SIMD_OPCODE_NAMES[0x105]).toBe('f32x4.relaxed_madd');
+
+    // Valid Fixed-Width v128 SIMD binary with f32x4.add (0xfd 0xe4), i32x4.mul (0xfd 0xb5),
+    // and a v128.const payload whose raw bytes mimic `0xfd 0x85 0x02` (must NOT false-positive).
+    const fixedWidthSimdBin = makeFuncWasm(
+      [0x7b, 0x7b],
+      [0x7b],
+      [
+        0x20,
+        0x00,
+        0x20,
+        0x01,
+        0xfd,
+        ...encodeVarUint(0xe4), // f32x4.add
+        0xfd,
+        0x0c, // v128.const + 16 immediate bytes containing decoy 0xfd 0x105 / 0x100 / 0x114
+        0xfd,
+        0x85,
+        0x02,
+        0xfd,
+        0x80,
+        0x02,
+        0xfd,
+        0x94,
+        0x02,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0xfd,
+        ...encodeVarUint(0xb5), // i32x4.mul
+      ],
+    );
+    expect(Wasm.validate(fixedWidthSimdBin)).toBe(true);
+    expect(scanWasmSimdOpcodes(fixedWidthSimdBin)).toEqual({
+      hasFixedWidthSimd: true,
+      relaxedSimdOpcodes: [],
+      relaxedSimdMnemonics: [],
+    });
+
+    const tmp = mkdtempSync(join(tmpdir(), 'wasm-relaxed-simd-'));
+    try {
+      // Every deterministic package must reject Relaxed SIMD and accept Fixed-Width v128 SIMD.
+      for (const pkg of DETERMINISTIC_WASM_PACKAGES) {
+        expect(isDeterministicWasmPath(`${pkg}/wasm/k.wasm`)).toBe(true);
+      }
+      const detNoiseDir = join(tmp, 'packages', 'noise', 'wasm');
+      const detSimDir = join(tmp, 'packages', 'sim', 'src', 'wasm');
+      const detWorldgenDir = join(tmp, 'packages', 'worldgen', 'src', 'wasm');
+      const nonDetRenderDir = join(tmp, 'packages', 'render', 'src', 'wasm');
+      mkdirSync(detNoiseDir, { recursive: true });
+      mkdirSync(detSimDir, { recursive: true });
+      mkdirSync(detWorldgenDir, { recursive: true });
+      mkdirSync(nonDetRenderDir, { recursive: true });
+
+      // 1. Positive: Relaxed SIMD binary + WAT in deterministic package -> REJECTED
+      writeFileSync(
+        join(detNoiseDir, 'bad-relaxed.wat'),
+        '(module (func (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2))))',
+      );
+      writeFileSync(join(detNoiseDir, 'bad-relaxed.wasm'), relaxedMaddBin);
+
+      // 2. Positive: Relaxed SIMD mnemonic in deterministic .wat alone -> REJECTED
+      writeFileSync(
+        join(detSimDir, 'bad-wat-only.wat'),
+        '(module (func (param v128) (result v128) (i32x4.relaxed_trunc_f32x4_s (local.get 0))))',
+      );
+      writeFileSync(join(detSimDir, 'bad-wat-only.wasm'), makeMinimalWasm());
+
+      // 3. Negative: Fixed-Width v128 SIMD (f32x4.add + i32x4.mul) in deterministic package -> ACCEPTED
+      writeFileSync(
+        join(detWorldgenDir, 'good-v128.wat'),
+        ';; Fixed-Width SIMD; never use f32x4.relaxed_madd\n(; nested (; f64x2.relaxed_madd ;) ;)\n(module (func $relaxed_helper (param v128 v128) (result v128) (i32x4.mul (f32x4.add (local.get 0) (local.get 1)) (v128.const i32x4 1 2 3 4))))',
+      );
+      writeFileSync(join(detWorldgenDir, 'good-v128.wasm'), fixedWidthSimdBin);
+
+      // 4. Non-deterministic package (render): Relaxed SIMD is outside the deterministic ban list
+      expect(isDeterministicWasmPath('packages/render/src/wasm/opt.wasm')).toBe(false);
+      writeFileSync(
+        join(nonDetRenderDir, 'opt.wat'),
+        '(module (func (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2))))',
+      );
+      writeFileSync(join(nonDetRenderDir, 'opt.wasm'), relaxedMaddBin);
+
+      const errors = checkWasmBudget(tmp);
+      expect(
+        errors.some(
+          (e) =>
+            e.includes('packages/noise/wasm/bad-relaxed.wasm') &&
+            e.includes('f32x4.relaxed_madd') &&
+            e.includes('0xfd 0x105'),
+        ),
+      ).toBe(true);
+      expect(
+        errors.some(
+          (e) =>
+            e.includes('packages/noise/wasm/bad-relaxed.wat') && e.includes('f32x4.relaxed_madd'),
+        ),
+      ).toBe(true);
+      expect(
+        errors.some(
+          (e) =>
+            e.includes('packages/sim/src/wasm/bad-wat-only.wat') &&
+            e.includes('i32x4.relaxed_trunc_f32x4_s'),
+        ),
+      ).toBe(true);
+      expect(errors.some((e) => e.includes('good-v128'))).toBe(false);
+      expect(errors.some((e) => e.includes('packages/render/src/wasm/opt'))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('scans WAT Relaxed SIMD mnemonics while ignoring comments, strings, and $identifiers', () => {
+    const src = [
+      ';; line comment: f32x4.relaxed_madd',
+      '(; block (; nested f64x2.relaxed_nmadd ;) i8x16.relaxed_swizzle ;)',
+      '(module',
+      '  (func $relaxed_ok (export "f32x4.relaxed_min")',
+      '    (drop (f32x4.add (v128.const f32x4 1 2 3 4) (v128.const f32x4 1 2 3 4)))',
+      '  )',
+      ')',
+    ].join('\n');
+    expect(scanWatRelaxedSimd(src)).toEqual([]);
+
+    const badSrc =
+      '(module (func (param v128 v128 v128) (result v128) (f64x2.relaxed_madd (local.get 0) (local.get 1) (local.get 2))))';
+    expect(scanWatRelaxedSimd(badSrc)).toEqual(['f64x2.relaxed_madd']);
   });
 });
 

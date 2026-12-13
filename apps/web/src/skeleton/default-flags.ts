@@ -1,6 +1,13 @@
-// The default-on flag lists, derived from the flag definitions. A page flag file says in its own `defaults` field which group it belongs to and where it sits in it (`flags.ts`); this module reads those through `allFlags()` and adds the names that have no page file. `wire.ts` resolves them for a page start.
-import { allFlags, type DefaultGroup, type FeatureFlag } from './flags.ts';
+// The default-on flag lists, derived from the flag definitions. A page flag file says in its own `defaults` field which group it belongs to and where it sits in it (`flags.ts`); this module reads those through `virtual:arcward-flag-manifest` and adds the names that have no page file. `wire.ts` resolves them for a page start.
+import { DEFAULT_FLAG_ENTRIES } from 'virtual:arcward-flag-manifest';
+import type { DefaultGroup, FlagDefaults } from './flag-helpers.ts';
 import { SCENERY_DEFAULT_FLAGS } from './scenery-defaults.ts';
+
+/** Structural minimal descriptor accepted by `defaultEntries`. */
+export interface FlagDefaultSource {
+  readonly name: string;
+  readonly defaults?: FlagDefaults;
+}
 
 /** The umbrella opt-out for the `scenery` group: `?flags=no-scenery`. */
 export const SCENERY_UMBRELLA = 'scenery';
@@ -85,7 +92,7 @@ export const RENDER_ONLY_DEFAULTS: readonly DefaultEntry[] = [
 
 /** Every default-on entry: the page flags' `defaults`, the render-only names and the scenery names. */
 export function defaultEntries(
-  flags: readonly FeatureFlag[],
+  flags: readonly FlagDefaultSource[],
   renderOnly: readonly DefaultEntry[] = RENDER_ONLY_DEFAULTS,
   scenery: readonly string[] = SCENERY_DEFAULT_FLAGS,
 ): readonly DefaultEntry[] {
@@ -137,4 +144,4 @@ export function defaultFlagsByGroup(
 
 /** The default-on names of each group, derived once from the flag files. */
 export const DEFAULT_FLAGS_BY_GROUP: Readonly<Record<DefaultGroup, readonly string[]>> =
-  defaultFlagsByGroup(defaultEntries(allFlags()));
+  defaultFlagsByGroup(defaultEntries(DEFAULT_FLAG_ENTRIES));

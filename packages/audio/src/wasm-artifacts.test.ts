@@ -85,14 +85,51 @@ function unguardedCheckOffsets(source: string): number[] {
 
 const kernels = listKernelDirs();
 
+function readU32Leb(bytes: Uint8Array, offset: number): { value: number; next: number } {
+  let value = 0;
+  let shift = 0;
+  let pos = offset;
+  while (pos < bytes.length) {
+    const byte = bytes[pos++] ?? 0;
+    value |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) break;
+    shift += 7;
+  }
+  return { value, next: pos };
+}
+
+/** Verifies every declared memory in a WASM binary sets `flags & 1` (finite `maximum` pages). */
+function hasBoundedMemories(bytes: Uint8Array): boolean {
+  let pos = 8; // skip magic + version (validated separately by WebAssembly.validate)
+  while (pos < bytes.length) {
+    const secId = bytes[pos++] ?? 0;
+    const size = readU32Leb(bytes, pos);
+    pos = size.next;
+    const secEnd = pos + size.value;
+    if (secId === 5) {
+      const count = readU32Leb(bytes, pos);
+      let cursor = count.next;
+      for (let i = 0; i < count.value; i++) {
+        const flags = bytes[cursor++] ?? 0;
+        if ((flags & 1) === 0) return false;
+        cursor = readU32Leb(bytes, cursor).next; // initial
+        cursor = readU32Leb(bytes, cursor).next; // maximum
+      }
+      return count.value > 0;
+    }
+    pos = secEnd;
+  }
+  return false;
+}
+
 describe('audio WAT/WASM kernels: committed artifacts (no wat2wasm needed, #5141)', () => {
   it('finds every kernel folder', () => {
-    // 41 kernels on 2026-12-11; a sudden drop means discovery broke, not that kernels left.
-    expect(kernels.length).toBeGreaterThanOrEqual(40);
+    // 38 kernels after #5376 Design 70 JS_WINS_REVERT of rim-ascender, worklet/wind, soundscape/voice.
+    expect(kernels.length).toBeGreaterThanOrEqual(38);
   });
 
   it.each(kernels.map((k) => [k.rel, k] as const))(
-    '%s: bytes.ts encodes exactly the committed .wasm, which is valid, <= 4,096 B and import-free',
+    '%s: bytes.ts encodes exactly the committed .wasm, which is valid, <= 4,096 B, bounded and import-free',
     async (_rel, kernel) => {
       const files = readdirSync(kernel.dir);
       const wasmFiles = files.filter((f) => f.endsWith('.wasm'));
@@ -104,6 +141,7 @@ describe('audio WAT/WASM kernels: committed artifacts (no wat2wasm needed, #5141
       expect(committed.byteLength).toBeGreaterThan(0);
       expect(committed.byteLength).toBeLessThanOrEqual(MAX_SYNC_WASM_BYTES);
       expect(WebAssembly.validate(committed)).toBe(true);
+      expect(hasBoundedMemories(committed)).toBe(true);
       expect(WebAssembly.Module.imports(new WebAssembly.Module(committed))).toEqual([]);
 
       const mod = (await import(pathToFileURL(join(kernel.dir, 'bytes.ts')).href)) as Record<

@@ -19,7 +19,12 @@ import {
   type LoreConceptId,
 } from './types.ts';
 import { ATLAS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
-import { ATLAS_WASM_MAX_STROKES, hasAtlasWasmRuntime, setForceAtlasWasmFallback } from './wasm.ts';
+import {
+  ATLAS_WASM_MAX_STROKES,
+  disposeInscriptionsWasmInstance,
+  hasAtlasWasmRuntime,
+  setForceAtlasWasmFallback,
+} from './wasm.ts';
 
 const wasmPath = join(dirname(fileURLToPath(import.meta.url)), 'wasm', 'atlas-kernel.wasm');
 
@@ -146,5 +151,24 @@ describe('render/inscriptions WAT/WASM SDF atlas kernel (#1840)', () => {
     );
     // Real budget: <= 8.0 ms; 10x Rule-9 CI ceiling.
     expect(stats.normalisedMs).toBeLessThan(80);
+  });
+
+  it('bounds WASM memory to 8 pages and matches bit-for-bit after dispose/re-instantiation', () => {
+    const fileBytes = new Uint8Array(readFileSync(wasmPath));
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(fileBytes));
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(8 * 65536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+
+    const script = buildFallbackGlyphScript(99n);
+    const out1 = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
+    const out2 = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
+
+    rasterizeGlyphAtlasInto(script.glyphs, out1);
+    disposeInscriptionsWasmInstance();
+    expect(hasAtlasWasmRuntime()).toBe(true);
+
+    rasterizeGlyphAtlasInto(script.glyphs, out2);
+    expect(out2).toEqual(out1);
   });
 });

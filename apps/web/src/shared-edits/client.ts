@@ -13,6 +13,18 @@ import {
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
 import {
+  type AuthorOwnershipState,
+  applySyncViewerAuthor,
+  applyVerifiedWriteAck,
+  DEFAULT_LOCAL_AUTHOR_ID,
+  isTrustedSameOrigin,
+  normalizeOrigin,
+  ownProp,
+  type PendingQueueItem,
+  syncAuthorOwnershipFromWorker,
+  syncOverlayAndQueueFromWorker,
+} from './ownership.ts';
+import {
   type CanonicalSharedEditOp,
   chunkAndRegionForPos,
   chunkKey,
@@ -34,10 +46,6 @@ const DEFAULT_MAX_ATTEMPTS = 6;
 const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
 const MAX_SEEN_SEQS = 10_000;
-
-function own(obj: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
 
 function addBoundedSeq(set: Set<number>, seq: number): void {
   if (set.has(seq)) return;
@@ -90,13 +98,6 @@ export type SubmitEditClientResult =
     }
   | { readonly ok: false; readonly error: string };
 
-interface PendingQueueItem {
-  readonly ringKey: string;
-  readonly entry: SharedEditOverlayEntry;
-  attempts: number;
-  nextAttemptMs: number;
-}
-
 function safeCall(fn: (() => void) | null | undefined): void {
   if (typeof fn !== 'function') return;
   try {
@@ -112,30 +113,6 @@ function safeObsCount(name: string, n: number): void {
   } catch {
     // Isolate telemetry errors.
   }
-}
-
-function normalizeOrigin(raw: string | undefined): string {
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim().replace(/\/+$/, '');
-    if (!trimmed || trimmed === 'null') return '';
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
-    } catch {
-      // Reject non-http(s) origin strings.
-    }
-    return '';
-  }
-  try {
-    const o = globalThis.location?.origin;
-    if (typeof o === 'string' && o !== 'null') {
-      const parsed = new URL(o);
-      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
-    }
-  } catch {
-    return '';
-  }
-  return '';
 }
 
 function isPermanentRejectStatus(status: number): boolean {
@@ -196,6 +173,7 @@ export class SharedEditsClient {
   readonly #maxAttempts: number;
   readonly #baseBackoffMs: number;
   readonly #fetchFn: typeof fetch | null;
+  readonly #hasCustomFetch: boolean;
   readonly #now: () => number;
   readonly #readPos?: () => Readonly<RingPos> | null | undefined;
   readonly #doc: Pick<
@@ -219,7 +197,7 @@ export class SharedEditsClient {
   #ends: 'rim' | 'caps';
   #bands: number | undefined;
   #generator: string | undefined;
-  #authorId: string;
+  readonly #ownership: AuthorOwnershipState;
   #sharedMode: boolean;
   #hideAgents: boolean;
   #activeChunk: SharedEditChunkCoord | null = null;
@@ -297,10 +275,15 @@ export class SharedEditsClient {
       typeof safeOpts.generator === 'string' && safeOpts.generator.trim().length > 0
         ? safeOpts.generator.trim()
         : undefined;
-    this.#authorId =
+    const initialAuthorId =
       typeof safeOpts.authorId === 'string' && safeOpts.authorId.trim().length > 0
         ? safeOpts.authorId.trim()
-        : 'explorer-local';
+        : DEFAULT_LOCAL_AUTHOR_ID;
+    this.#ownership = {
+      initialAuthorId,
+      authorId: initialAuthorId,
+      serverAuthorReconciled: false,
+    };
     this.#sharedMode = Boolean(safeOpts.sharedMode);
     this.#allowOnUntouched = Boolean(safeOpts.allowOnUntouched);
     this.#hideAgents = Boolean(safeOpts.hideAgents);
@@ -326,12 +309,12 @@ export class SharedEditsClient {
       safeOpts.baseBackoffMs >= 10
         ? Math.min(MAX_BACKOFF_MS, Math.floor(safeOpts.baseBackoffMs))
         : DEFAULT_BASE_BACKOFF_MS;
-    this.#fetchFn =
-      typeof safeOpts.fetchFn === 'function'
-        ? safeOpts.fetchFn
-        : typeof globalThis.fetch === 'function'
-          ? globalThis.fetch.bind(globalThis)
-          : null;
+    this.#hasCustomFetch = typeof safeOpts.fetchFn === 'function';
+    this.#fetchFn = this.#hasCustomFetch
+      ? (safeOpts.fetchFn as typeof fetch)
+      : typeof globalThis.fetch === 'function'
+        ? globalThis.fetch.bind(globalThis)
+        : null;
     this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
     this.#readPos = typeof safeOpts.readPos === 'function' ? safeOpts.readPos : undefined;
     this.#doc = safeOpts.doc !== undefined ? safeOpts.doc : (globalThis.document ?? null);
@@ -348,15 +331,14 @@ export class SharedEditsClient {
   }
 
   #syncOverlayFromWorker(ops: readonly SharedEditOverlayEntry[]): void {
-    this.#optimistic.clear();
-    this.#confirmed.clear();
-    for (const op of ops) {
-      if (op.state === 'pending') {
-        this.#optimistic.set(op.clientOpId, op);
-      } else {
-        this.#confirmed.set(op.clientOpId, op);
-      }
-    }
+    syncOverlayAndQueueFromWorker(
+      ops,
+      this.#optimistic,
+      this.#confirmed,
+      this.#pendingQueue,
+      this.#ringKey,
+      this.#now(),
+    );
   }
 
   #ensureWorker(): NetWorkerHost | null {
@@ -377,6 +359,7 @@ export class SharedEditsClient {
       if (this.#stopped) return;
       if (msg.type === 'se:status' && msg.id === this.#netClientId) {
         this.#syncOverlayFromWorker(msg.activeOps);
+        syncAuthorOwnershipFromWorker(this.#ownership, msg.status.authorId);
         this.#rolledBackCount = msg.status.rolledBackCount;
         this.#lastNotice = msg.status.lastNotice;
         this.#emitStatus();
@@ -384,6 +367,9 @@ export class SharedEditsClient {
       }
       if (msg.type === 'se:delta' && msg.id === this.#netClientId) {
         this.#syncOverlayFromWorker(msg.activeOps);
+        if (msg.detail.reason === 'confirmed' && msg.detail.op) {
+          syncAuthorOwnershipFromWorker(this.#ownership, msg.detail.op.authorId);
+        }
         if (msg.detail.message !== undefined) this.#lastNotice = msg.detail.message;
         if (this.#onDelta) {
           try {
@@ -403,6 +389,7 @@ export class SharedEditsClient {
       }
     });
 
+    const initialPending = [...this.#pendingQueue];
     host.post({
       type: 'se:init',
       id: this.#netClientId,
@@ -413,7 +400,7 @@ export class SharedEditsClient {
         ends: this.#ends,
         bands: this.#bands,
         generator: this.#generator,
-        authorId: this.#authorId,
+        authorId: this.#ownership.authorId,
         sharedMode: this.#sharedMode,
         allowOnUntouched: this.#allowOnUntouched,
         hideAgents: this.#hideAgents,
@@ -436,7 +423,7 @@ export class SharedEditsClient {
         },
       });
     }
-    for (const item of this.#pendingQueue) {
+    for (const item of initialPending) {
       host.post({
         type: 'se:submitOp',
         id: this.#netClientId,
@@ -498,7 +485,7 @@ export class SharedEditsClient {
       active: !this.#stopped,
       sharedMode: this.#sharedMode,
       ringKey: this.#ringKey,
-      authorId: this.#authorId,
+      authorId: this.#ownership.authorId,
       activeChunk: this.#activeChunk,
       hideAgents: this.#hideAgents,
       pendingCount: this.#optimistic.size,
@@ -612,7 +599,7 @@ export class SharedEditsClient {
     if (this.#stopped) return { ok: false, error: 'shared-edits client is stopped' };
     const generatedId = `ed-${this.#now().toString(36)}-${this.#opCounter++}`;
     const validated = validateClientSharedEditOp(input, this.#circumferenceM, {
-      authorId: this.#authorId,
+      authorId: this.#ownership.authorId,
       clientOpId: generatedId,
       simTimeS: 0,
       fallbackChunk: this.#activeChunk,
@@ -744,6 +731,7 @@ export class SharedEditsClient {
         try {
           const res = await fetchFn(url, {
             method: 'POST',
+            credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           });
@@ -752,30 +740,28 @@ export class SharedEditsClient {
           if (idx === -1) continue;
 
           if (res.ok) {
-            let seq: number | null = null;
+            let rawAck: unknown = null;
             try {
-              const json: unknown = await res.json();
-              if (json && typeof json === 'object' && !Array.isArray(json)) {
-                const rawSeq = own(json as Record<string, unknown>, 'seq');
-                if (typeof rawSeq === 'number' && Number.isSafeInteger(rawSeq)) {
-                  seq = rawSeq;
-                }
-              }
+              rawAck = await res.json();
             } catch {
               // Tolerate minimal 200 responses.
             }
             if (this.#stopped || this.#ringKey !== item.ringKey) break;
             const liveIdx = this.#pendingQueue.indexOf(item);
             if (liveIdx === -1) continue;
-            if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
             this.#pendingQueue.splice(liveIdx, 1);
             this.#optimistic.delete(item.entry.clientOpId);
-            const confirmed: SharedEditOverlayEntry = {
-              ...item.entry,
-              state: 'confirmed',
-              seq,
-            };
-            this.#confirmed.set(confirmed.clientOpId, confirmed);
+            const { confirmed, seq, authorChanged } = applyVerifiedWriteAck(
+              item.entry,
+              rawAck,
+              this.#hasCustomFetch || isTrustedSameOrigin(this.#origin),
+              this.#ownership,
+              this.#pendingQueue,
+              this.#optimistic,
+              this.#confirmed,
+            );
+            if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
+            if (authorChanged) this.#emitStatus();
             this.#lastNotice = null;
             sent += 1;
             safeObsCount('shared_edits.confirmed', 1);
@@ -789,8 +775,8 @@ export class SharedEditsClient {
             const errJson: unknown = await res.json();
             if (errJson && typeof errJson === 'object' && !Array.isArray(errJson)) {
               const rec = errJson as Record<string, unknown>;
-              const rawCode = own(rec, 'code');
-              const rawError = own(rec, 'error');
+              const rawCode = ownProp(rec, 'code');
+              const rawError = ownProp(rec, 'error');
               if (typeof rawCode === 'string') code = rawCode;
               if (typeof rawError === 'string') errMsg = rawError;
             }
@@ -911,7 +897,7 @@ export class SharedEditsClient {
 
     let res: Response;
     try {
-      res = await fetchFn(url, { method: 'GET' });
+      res = await fetchFn(url, { method: 'GET', credentials: 'same-origin' });
     } catch (err) {
       this.#lastNotice = err instanceof Error ? err.message : 'network error';
       this.#emitStatus();
@@ -944,25 +930,38 @@ export class SharedEditsClient {
       return { applied: 0, nextSeq: cursor };
     }
 
+    if (
+      applySyncViewerAuthor(
+        dataObj,
+        this.#hasCustomFetch || isTrustedSameOrigin(this.#origin),
+        this.#ownership,
+        this.#pendingQueue,
+        this.#optimistic,
+        this.#confirmed,
+      )
+    ) {
+      this.#emitStatus();
+    }
+
     let applied = 0;
     let nextCursor = cursor;
-    const rawOps = own(dataObj, 'ops');
+    const rawOps = ownProp(dataObj, 'ops');
     const ops = Array.isArray(rawOps) ? rawOps : [];
     for (const raw of ops) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
       const rec = raw as Record<string, unknown>;
-      const rawSeq = own(rec, 'seq');
+      const rawSeq = ownProp(rec, 'seq');
       const seq = typeof rawSeq === 'number' && Number.isSafeInteger(rawSeq) ? rawSeq : null;
       if (seq !== null && seq > nextCursor) nextCursor = seq;
       if (seq !== null && this.#seenSeqs.has(seq)) continue;
-      const rawClientOpId = own(rec, 'clientOpId');
+      const rawClientOpId = ownProp(rec, 'clientOpId');
       const clientOpId = typeof rawClientOpId === 'string' ? rawClientOpId : '';
       if (!clientOpId) continue;
-      const rawAuthorId = own(rec, 'authorId');
-      const rawSimTimeS = own(rec, 'simTimeS');
-      const rawRs = own(rec, 'rs');
-      const rawRu = own(rec, 'ru');
-      const rawCreatedAt = own(rec, 'createdAt');
+      const rawAuthorId = ownProp(rec, 'authorId');
+      const rawSimTimeS = ownProp(rec, 'simTimeS');
+      const rawRs = ownProp(rec, 'rs');
+      const rawRu = ownProp(rec, 'ru');
+      const rawCreatedAt = ownProp(rec, 'createdAt');
       const validated = validateClientSharedEditOp(
         rec as unknown as SharedEditOpInput,
         this.#circumferenceM,
@@ -994,7 +993,7 @@ export class SharedEditsClient {
       }
     }
 
-    const rawNextSeq = own(dataObj, 'nextSeq');
+    const rawNextSeq = ownProp(dataObj, 'nextSeq');
     if (typeof rawNextSeq === 'number' && Number.isSafeInteger(rawNextSeq)) {
       nextCursor = Math.max(nextCursor, rawNextSeq);
     }
@@ -1009,13 +1008,10 @@ export class SharedEditsClient {
    */
   undoLastLocalOp(): SharedEditOverlayEntry | null {
     if (this.#stopped) return null;
-    if (this.#netHost) {
-      this.#netHost.post({ type: 'se:undoLast', id: this.#netClientId });
-    }
     // Prefer undoing the newest pending optimistic edit first.
     for (let i = this.#pendingQueue.length - 1; i >= 0; i--) {
       const item = this.#pendingQueue[i];
-      if (item && item.entry.authorId === this.#authorId) {
+      if (item && item.entry.authorId === this.#ownership.authorId) {
         this.#pendingQueue.splice(i, 1);
         this.#optimistic.delete(item.entry.clientOpId);
         this.#rolledBackCount += 1;
@@ -1027,6 +1023,7 @@ export class SharedEditsClient {
           message: this.#lastNotice,
         });
         this.#emitStatus();
+        this.#netHost?.post({ type: 'se:undoLast', id: this.#netClientId });
         return item.entry;
       }
     }
@@ -1034,7 +1031,7 @@ export class SharedEditsClient {
     // Otherwise undo the most recent confirmed local edit by this author.
     let newest: SharedEditOverlayEntry | null = null;
     for (const op of this.#confirmed.values()) {
-      if (op.authorId !== this.#authorId) continue;
+      if (op.authorId !== this.#ownership.authorId) continue;
       if (!newest || op.createdAt >= newest.createdAt) newest = op;
     }
     if (!newest) return null;
@@ -1049,6 +1046,7 @@ export class SharedEditsClient {
       message: this.#lastNotice,
     });
     this.#emitStatus();
+    this.#netHost?.post({ type: 'se:undoLast', id: this.#netClientId });
     return newest;
   }
 
@@ -1057,7 +1055,7 @@ export class SharedEditsClient {
    * and notifies `POST /_/w/:ringKey/edits/rollback` when on a `/w/<ring>` shared world.
    */
   async rollbackAuthorEdits(
-    authorId = this.#authorId,
+    authorId = this.#ownership.authorId,
   ): Promise<{ readonly removedLocal: number; readonly serverSynced: boolean }> {
     if (this.#stopped || typeof authorId !== 'string') {
       return { removedLocal: 0, serverSynced: false };
@@ -1096,6 +1094,7 @@ export class SharedEditsClient {
       try {
         const res = await this.#fetchFn(url, {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ authorId: target }),
         });
