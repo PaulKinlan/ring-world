@@ -3,6 +3,7 @@ import { emptyViewState, FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass } fro
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
@@ -587,12 +588,11 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
               origin: { absS: 64, u: 0, h: -20 },
               ring,
               timeS: 200,
-              dtS: 1 / 60,
               quality: 'high',
               width,
               height,
               sharedColorPass: { encoder: noopRp, hasDepth: true, hasReadOnlyDepth: true },
-            });
+            } as HifiFrameContext);
             warmEnc.finish();
             await pass.waitForPendingPipelines();
           }
@@ -676,14 +676,13 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
               origin: { absS: 64, u: 0, h: -20 },
               ring,
               timeS: vs.timeS,
-              dtS: 1 / 60,
               quality: 'high',
               width,
               height,
               ...(hostPass
                 ? { sharedColorPass: { encoder: hostPass, hasDepth: true, hasReadOnlyDepth: true } }
                 : {}),
-            });
+            } as HifiFrameContext);
             hostPass?.end();
             await pass.waitForPendingPipelines();
 
