@@ -16,4 +16,7 @@ Tint/Dawn on Apple Metal 3 WebGPU rejects `select(falseVal, trueVal, cond)` when
 
 ## Verification
 
-- Pending full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` (updating right after run).
+- `pnpm install --frozen-lockfile --prefer-offline && ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict` (`0` browser suites affected, `0` Chromium needed):
+  - `repo checks: passed in 4.0 s` (`21/21` checks incl. `wgsl`)
+  - `@arcward/tool-check`: `lint` (`67` files, `40 ms`), `tsc --noEmit`, `test:node` **`20/20` files / `158/158` tests in `6.92 s`** (`src/wgsl.test.ts` **`8/8`** passing on all live repo shaders with `0` false positives)
+  - Preceding commit check: `pnpm check passed on b59f2afe4 in 14 s` (followed by log-only update verified with `pnpm check --strict`).
