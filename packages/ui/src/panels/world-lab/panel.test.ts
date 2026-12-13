@@ -197,7 +197,8 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(filterWorldLabShowcaseCards('arid-volcanic', 'hoodoo').map((c) => c.id)).toEqual([
       'painted-badlands-hoodoos',
     ]);
-    expect(filterWorldLabShowcaseCards('oceans-ice', 'kelp-forest').map((c) => c.id)).toEqual([
+    expect(filterWorldLabShowcaseCards('oceans-ice', 'cliff-spray').map((c) => c.id)).toEqual([
+      'basalt-columns',
       'sea-stack-headlands',
     ]);
     expect(filterWorldLabShowcaseCards('lush-wetlands', 'lagoon-shafts').map((c) => c.id)).toEqual([

@@ -273,6 +273,23 @@ describe('Slice 2a: dormant default-on flags defer heavy boot chunks off bare / 
     stopEx3?.();
   });
 
+  it('accepts a World Lab open while the explicit flag import is pending (#5592)', async () => {
+    const { app } = makeApp(['world-lab']);
+    attachWorldLabSpy.mockReturnValue(vi.fn());
+    const stop = worldLabFlag.apply?.(app);
+    const open = () => new CustomEvent('arcward:open-world-lab', { cancelable: true });
+    try {
+      const accepted = !host.doc.dispatchEvent(open());
+      await vi.dynamicImportSettled();
+      expect(accepted).toBe(true);
+      expect(attachWorldLabSpy).toHaveBeenCalledExactlyOnceWith(app, { openOnStart: true });
+      // The mock bridge has no listeners: the temporary handler must be gone.
+      expect(host.doc.dispatchEvent(open())).toBe(true);
+    } finally {
+      stop?.();
+    }
+  });
+
   it('wakes world-lab on Alt+Shift+0, arcward:open-world-lab, and replays arcward:world-lab-apply', async () => {
     const detachSpy = vi.fn();
     attachWorldLabSpy.mockReturnValue(detachSpy);

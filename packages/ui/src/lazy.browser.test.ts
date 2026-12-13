@@ -206,4 +206,55 @@ describe('mountUi lazy dormant panels (Chromium, #4765)', () => {
       { timeout: 5_000, interval: 10 },
     );
   });
+
+  it('renders newly-mounted lazy mobile-menu immediately without waiting for the 250ms UI_UPDATE_MS timer (#5620)', async () => {
+    const { page } = await import('vitest/browser');
+    const origMatchMedia = window.matchMedia;
+    await page.viewport(390, 844);
+    window.matchMedia = ((query: string) => {
+      if (query.replace(/\s/g, '') === '(pointer:coarse)') {
+        const fake = new EventTarget() as MediaQueryList;
+        Object.defineProperties(fake, {
+          matches: { get: () => true },
+          media: { value: query },
+        });
+        return fake;
+      }
+      return origMatchMedia.call(window, query);
+    }) as typeof window.matchMedia;
+
+    // Warm the module import outside fake timers, then freeze only setTimeout/clearTimeout so
+    // the 250 ms UI_UPDATE_MS flush timer cannot fire while real dynamic import tasks complete.
+    await import('./panels/mobile-menu/panel.ts');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const root = document.createElement('div');
+      root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+      document.body.append(root);
+      const ui = mountUi(root, fakeApi({ dev: false, mobileLayout: true }));
+      cleanups.push(() => {
+        ui.destroy();
+        root.remove();
+      });
+
+      const yieldTask = () =>
+        new Promise<void>((resolve) => {
+          const ch = new MessageChannel();
+          ch.port1.onmessage = () => {
+            ch.port1.close();
+            resolve();
+          };
+          ch.port2.postMessage(0);
+        });
+      for (let i = 0; i < 50; i++) {
+        if (root.querySelector('.aw-ui.aw-phone .aw-menu-btn')) break;
+        await yieldTask();
+      }
+      expect(root.querySelector('.aw-ui.aw-phone .aw-menu-btn')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+      window.matchMedia = origMatchMedia;
+      await page.viewport(1280, 720);
+    }
+  });
 });

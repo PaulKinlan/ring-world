@@ -64,9 +64,9 @@ describe('passSummary', () => {
   it('keeps the first sentence of the header comment without boilerplate', () => {
     expect(
       passSummary(
-        '// Auto-discovered breaching coastal dolphin pods pass\n// (`?flags=ocean-dolphins`, order 372).\nimport x',
+        '// Auto-discovered coastal breaking surf pass\n// (`?flags=coastal-surf`, order 284).\nimport x',
       ),
-    ).toBe('Breaching coastal dolphin pods');
+    ).toBe('Coastal breaking surf');
     expect(
       passSummary('// Trees render pass (order 220, behind `?flags=render-trees`): more\n'),
     ).toBe('Trees');

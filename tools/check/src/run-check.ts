@@ -20,6 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildPhase2bBrowserSchedule, resolveSharedTurboCacheArgs } from './affected-tests.ts';
+import { pruneBuildCaches } from './cache-prune.ts';
 import {
   acquireCheckSlot,
   type CheckSlotLease,
@@ -30,6 +31,7 @@ import { stripNonImportCode } from './imports.ts';
 import { runPostBuildBundleBudget } from './ratchets/bundle-budget.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 import { withRenderSlot } from './render-slot.ts';
+import { type SharedBrowserHandle, startSharedBrowserServer } from './shared-browser.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
@@ -377,66 +379,6 @@ function runStreaming(
   });
 }
 
-interface SharedBrowserHandle {
-  readonly wsEndpoint: string;
-  close(): Promise<void>;
-}
-
-interface SharedBrowserStartResult {
-  readonly handle: SharedBrowserHandle | null;
-  readonly skippedReason?: string;
-}
-
-/**
- * Starts one shared Playwright Chromium server (`ARCWARD_BROWSER_WS_ENDPOINT`) so multiple
- * workspace packages running `test:browser` reuse one browser + GPU process instead of
- * spawning Chromium per package. Gracefully returns `handle: null` if unavailable (e.g. sandbox).
- */
-async function startSharedBrowserServer(): Promise<SharedBrowserStartResult> {
-  try {
-    const pw = await import('playwright');
-    const executablePath = process.env.ARCWARD_CHROMIUM?.trim();
-    const args =
-      process.platform === 'linux'
-        ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
-        : ['--enable-unsafe-webgpu'];
-    const server = await pw.chromium.launchServer({
-      // Bind IPv4 loopback explicitly: Playwright's default `::1` bind stalls Vitest browser
-      // connect/openPage for 5–30 s per package on macOS.
-      host: '127.0.0.1',
-      headless: true,
-      ...(executablePath
-        ? { executablePath }
-        : process.platform === 'darwin'
-          ? { channel: 'chromium' as const }
-          : {}),
-      args,
-    });
-    const wsEndpoint = server.wsEndpoint();
-    let closed = false;
-    return {
-      handle: {
-        wsEndpoint,
-        async close() {
-          if (closed) return;
-          closed = true;
-          try {
-            await server.close();
-          } catch {
-            // Best-effort browser server shutdown.
-          }
-        },
-      },
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      handle: null,
-      skippedReason: msg.split('\n')[0] ?? 'unavailable',
-    };
-  }
-}
-
 /** Serial browser commands share a launch until admission actually has to wait. */
 export function createBrowserSession(enabled: boolean, start = startSharedBrowserServer) {
   let launch: Promise<SharedBrowserHandle | null> | undefined;
@@ -687,6 +629,18 @@ async function main() {
       durationSec: Number(total.toFixed(2)),
       timestamp: new Date().toISOString(),
     });
+  }
+
+  try {
+    const pruned = pruneBuildCaches({ repoRoot: ROOT, sharedTurboCacheDir: sharedCache.cacheDir });
+    if (pruned.totalDeletedFiles > 0) {
+      const mib = (pruned.totalReclaimedBytes / (1024 * 1024)).toFixed(1);
+      console.log(
+        `  [cache-prune] reclaimed ${mib} MiB (${pruned.totalDeletedFiles} stale cache files)`,
+      );
+    }
+  } catch (err) {
+    console.warn(`  [cache-prune] skipped (${err instanceof Error ? err.message : String(err)})`);
   }
 
   console.log(`\npnpm check ${ok ? 'passed' : 'FAILED'} on ${head} in ${total.toFixed(0)} s`);

@@ -83,7 +83,7 @@ describe('living-explore v7 browser UI', () => {
     }
   });
 
-  it('renders 4 Preset Packs, 7 Spectacle Themes, 73 zero-HUD spectacles, Copy Link, HUD yield, WCAG 2.2 AA contrast & Escape guard', async () => {
+  it('renders 4 Preset Packs, 7 Spectacle Themes, 66 zero-HUD spectacles, Copy Link, HUD yield, WCAG 2.2 AA contrast & Escape guard', async () => {
     await page.viewport(1440, 900);
     const app = makeFakeApp();
     const navigated: string[] = [];
@@ -237,7 +237,6 @@ describe('living-explore v7 browser UI', () => {
       'cloud-glory',
       'sky-rainbow',
       'cloud-virga',
-      'reef-shoals',
       'airglow-limb',
       'wingtip-trails',
       'water-caustics',
@@ -246,8 +245,6 @@ describe('living-explore v7 browser UI', () => {
       'iceberg-drift',
       'lenticular-caps',
       'cylinder-cityglow',
-      'ocean-spouts',
-      'kelp-forest',
       'sun-glitter',
       'fog-bow',
       'canopy-mist',
@@ -266,13 +263,11 @@ describe('living-explore v7 browser UI', () => {
       'dune-saltation',
       'oneill-mirror-glint',
       'solar-corona',
-      'ocean-dolphins',
       'glacier-calving',
       'arch-earthshine',
       'endcap-veil',
       'subsun-glint',
       'green-flash',
-      'lagoon-manta',
       'canyon-swifts',
       'alpine-spindrift',
       'axial-beams',
@@ -286,8 +281,6 @@ describe('living-explore v7 browser UI', () => {
       'gegenschein',
       'eclipse-corona',
       'brash-ice',
-      'reef-jellyfish',
-      'lagoon-turtles',
       'builders-gate',
       'rim-launch-plumes',
       'orbital-relays',
@@ -327,8 +320,7 @@ describe('living-explore v7 browser UI', () => {
       ?.click();
     expect(navigated.at(-1)).toContain('living-explore');
     expect(navigated.at(-1)).not.toContain('no-lagoon-shafts');
-    expect(navigated.at(-1)).not.toContain('no-reef-jellyfish');
-    expect(navigated.at(-1)).not.toContain('no-lagoon-turtles');
+    expect(navigated.at(-1)).not.toContain('no-water-caustics');
     expect(navigated.at(-1)).not.toContain('no-canopy-spores');
     expect(navigated.at(-1)).toContain('no-gegenschein');
 
@@ -365,18 +357,18 @@ describe('living-explore v7 browser UI', () => {
     oceanPill?.click();
     expect(activeCtrl.activeGroup).toBe('ocean-coast');
     expect(oceanPill?.getAttribute('aria-pressed')).toBe('true');
-    expect(statusEl?.textContent).toContain('Ocean & Coast: 18/18 ON');
+    expect(statusEl?.textContent).toContain('Ocean & Coast: 11/11 ON');
     expect(groupToggleBtn?.hidden).toBe(false);
     expect(groupToggleBtn?.textContent).toBe('Mute Group');
     expect(
-      document.querySelector<HTMLButtonElement>('button[data-flag="kelp-forest"]')?.hidden,
+      document.querySelector<HTMLButtonElement>('button[data-flag="water-caustics"]')?.hidden,
     ).toBe(false);
     expect(
       document.querySelector<HTMLButtonElement>('button[data-flag="sky-rainbow"]')?.hidden,
     ).toBe(true);
 
     groupToggleBtn?.click();
-    expect(navigated.at(-1)).toContain('no-kelp-forest');
+    expect(navigated.at(-1)).toContain('no-water-caustics');
     expect(navigated.at(-1)).toContain('no-sun-glitter');
 
     // Return to All categories and verify Debug switch still works.
