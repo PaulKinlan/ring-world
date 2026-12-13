@@ -37,6 +37,10 @@ export interface BenchCliArgs {
   preset?: string;
   /** Run repository-wide WASM/JS lifecycle, residency, and WAT-vs-TS decision audit (`pnpm bench --lifecycle`, #5376). */
   lifecycle?: boolean;
+  /** Built dist directory for `--lifecycle` bundler duplication & JS parse audit (defaults to `apps/web/dist`). */
+  distDir?: string;
+  /** Cold profiling iterations per module for `--lifecycle` (defaults to 5). */
+  coldRuns?: number;
   /** List available scenes and GPU check specs and exit. */
   list: boolean;
   /** Print raw JSON report to stdout instead of the formatted table. */
@@ -50,7 +54,7 @@ export const USAGE = `Usage:
   pnpm bench --gpu-check <task-id> [options]
   pnpm bench --flash-check [scene...] [options]
   pnpm bench --visual [visual-options]
-  pnpm bench --lifecycle [--json] [--out <file>]
+  pnpm bench --lifecycle [--dist <dir>] [--cold-runs <n>] [--json] [--out <file>]
 
 Options:
   --compare <name|file>          Compare against .logs/bench/<name>.json or a JSON file
@@ -69,6 +73,8 @@ Options:
   --flash-check                  Verify WCAG 2.2 SC 2.3.1 <= 3 Hz flash threshold across selected scenes (#184)
   --visual                       Run reference-view visual comparison (forwards remaining flags to visual/cli.ts; --visual --help)
   --lifecycle                    Audit all repo .wasm modules for cold startup, residency, and WAT-vs-TS ROI (#5376)
+  --dist <dir>                   Built dist directory to audit with --lifecycle (default apps/web/dist)
+  --cold-runs <n>                Samples per module for --lifecycle cold profiling (default 5)
   --preset <name>                Run a named scene preset pack (e.g. macbook)
   --list                         List discovered benchmark scenes and gpu-check specs
   --json                         Print JSON report to stdout
@@ -217,6 +223,18 @@ export function parseBenchArgs(
       case '--lifecycle':
         args.lifecycle = true;
         break;
+      case '--dist':
+        args.distDir = takeValue('--dist', true);
+        break;
+      case '--cold-runs': {
+        const raw = takeValue('--cold-runs', true);
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 1 || n > 100) {
+          throw new Error(`--cold-runs expects an integer between 1 and 100, got "${raw}"`);
+        }
+        args.coldRuns = n;
+        break;
+      }
       case '--preset':
         args.preset = takeValue('--preset');
         break;

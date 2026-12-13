@@ -155,4 +155,39 @@ describe('perf commit ledger (#5449)', () => {
 
     expect(findRegressionWindow(history, 'gpu.clouds.p50')).toBeNull();
   });
+
+  it('validates optional lifecycle fields while preserving v1 backward compatibility (#5636)', () => {
+    const enriched = validateLedgerEntry(
+      makeEntry({
+        lifecycle: {
+          wasmCount: 175,
+          wasmResidentDesktopMiB: 14.5,
+          wasmResidentMobileMiB: 7.25,
+          wasmColdCompileMs: 6.4,
+          wasmDistDuplicationFactor: 1.8,
+          jsDistParseMs: 12.3,
+          benchCoverageWorkspaces: 4,
+        },
+      }),
+    );
+    expect(enriched.lifecycle?.wasmCount).toBe(175);
+    expect(enriched.lifecycle?.wasmDistDuplicationFactor).toBe(1.8);
+
+    const legacy = validateLedgerEntry(makeEntry());
+    expect('lifecycle' in legacy).toBe(false);
+
+    expect(() =>
+      validateLedgerEntry({
+        ...makeEntry(),
+        lifecycle: {
+          wasmCount: 1.5,
+          wasmResidentDesktopMiB: 1,
+          wasmResidentMobileMiB: 1,
+          wasmColdCompileMs: 1,
+          wasmDistDuplicationFactor: 1,
+          jsDistParseMs: 1,
+        },
+      }),
+    ).toThrow(/non-negative integer/);
+  });
 });
