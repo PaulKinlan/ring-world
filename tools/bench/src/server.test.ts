@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { REPO_ROOT } from './discover.ts';
+import { benchFlagManifestPlugin } from './flag-manifest.ts';
 import { type BenchServer, startBenchServer, startPrebundledBenchServer } from './server.ts';
 import {
   BENCH_SURFACES_MANIFEST_CACHE,
@@ -215,5 +216,22 @@ describe('startPrebundledBenchServer (#11886)', () => {
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it('resolves and loads virtual:arcward-flag-hub-catalog in benchFlagManifestPlugin (#5779)', async () => {
+    const plugin = benchFlagManifestPlugin(REPO_ROOT);
+    const resolveId =
+      typeof plugin.resolveId === 'function' ? plugin.resolveId : plugin.resolveId?.handler;
+    const load = typeof plugin.load === 'function' ? plugin.load : plugin.load?.handler;
+    const resolved = await resolveId?.call(
+      {} as never,
+      'virtual:arcward-flag-hub-catalog',
+      undefined,
+      { attributes: {}, isEntry: false },
+    );
+    expect(resolved).toBe('\0virtual:arcward-flag-hub-catalog');
+    const source = await load?.call({} as never, String(resolved));
+    expect(typeof source).toBe('string');
+    expect(source).toContain('export const FLAG_HUB_CATALOG = [');
   });
 });
