@@ -304,6 +304,7 @@ export function adminPage(who: string, env: string, nonce?: string): string {
 <header>
   <h1><span>Arcward</span> admin</h1>
   <nav id="tabs"></nav>
+  <a href="/admin/player-reports">Player reports</a>
   <div class="controls">
     <label>Data <select id="db"><option value="prod">production</option><option value="preview">previews</option></select></label>
     <label>Since <select id="since">

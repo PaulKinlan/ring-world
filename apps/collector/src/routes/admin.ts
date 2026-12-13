@@ -13,6 +13,7 @@ import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { handleAdminActivity } from './admin-activity.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
+import { handleAdminReports, isAdminReportsPath } from './admin-reports.ts';
 import {
   ADMIN_PERF_CENTER_API_PATH,
   ADMIN_PERF_PATH,
@@ -93,6 +94,18 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   } else if (pathname === ADMIN_PERF_CENTER_API_PATH) {
     try {
       res = await handleAdminPerfApi(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (isAdminReportsPath(pathname)) {
+    try {
+      res = await handleAdminReports(
+        request,
+        env,
+        who.email || who.serviceToken,
+        env.ENV,
+        scriptNonce(request),
+      );
     } catch (e) {
       res = json({ error: String(e) }, 500);
     }

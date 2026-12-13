@@ -538,7 +538,13 @@ async function queryDirectoryEntries(db: D1Database): Promise<SharedDirectoryWor
     }
   }
 
-  const entries = [...merged.values()];
+  // Ring names a moderator removed (player reports, docs/ops/moderation.md) stay out of public lists.
+  const hiddenRows = await safeAll<{ ring_key: string }>(
+    db,
+    'SELECT ring_key FROM moderation_hidden_names WHERE name = ring_key',
+  );
+  const hiddenNames = new Set(hiddenRows.map((r) => String(r.ring_key)));
+  const entries = [...merged.values()].filter((e) => !hiddenNames.has(e.ringKey));
   entries.sort(
     (a, b) =>
       b.lastActivityMs - a.lastActivityMs ||

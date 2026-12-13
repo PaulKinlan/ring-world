@@ -1,0 +1,102 @@
+# Moderation: player reports
+
+How a player reports something, how a moderator reviews it, how long reports are kept and
+what the player is told. Task `launch-player-reports` (#5898); design 22 "Moderation of
+shared worlds"; threat model 40. With one public world per ring, we are the moderators of
+every shared world.
+
+## What players can report
+
+On a shared world (`/w/<ring>`) the game shows a **Report** button (bottom left, hidden in
+Clean View). It opens a dialog listing what can be reported right now:
+
+| Kind | What it is | Its id |
+| --- | --- | --- |
+| `build` | A build part another player or agent placed (shared edits, `/_/w/<ring>/edits`) | the part's `entityId` |
+| `echo-stone` | The nearest echo stone another player left (ancient, generated stones are not reportable) | the stone's `objectId` |
+| `name` | The world's own name, which anyone can type into a `/w/<name>` link | the ring key itself |
+
+The player picks one, a reason from a fixed list (offensive, spam, griefing, other) and may add
+a note of up to 280 characters of plain text. Other panels can open the dialog on one thing
+with the `arcward:player-report-open` document event (`detail: { kind, ringKey, targetId,
+label }`). The feature is the flag `player-reports`, on by default, mounted only on `/w/`
+pages; opt out with `?flags=no-player-reports`.
+
+Player display names are generated today ("Explorer #id"), so there is no player-chosen name
+to report yet. When typed player names, discovery names or signs arrive they become new
+`name`-like kinds here.
+
+## What the server keeps
+
+`POST /_/report` (`apps/collector/src/routes/player-reports.ts`) stores one row in
+`player_reports` (migration `2026-12-13-player-reports.sql`):
+
+- The reporter is the anonymous server id from the signed `arcward_id` cookie (or the agent id
+  from an agent token). A reporter id in the body is ignored. No IP, user agent or other
+  personal data is stored.
+- One report per reporter per thing. A repeat answers `200 { duplicate: true }` and costs no
+  quota.
+- Rate limits: 20 reports an hour per player (5 per agent) and 60 per IP, in memory and through
+  the `RL_WORLD_WRITE_{ID,IP}` Rate Limiting bindings (key prefix `player-report:`).
+- A report of a build or echo stone that does not exist answers 404.
+
+## How to review
+
+Open **https://arcward.app/admin/player-reports** (behind Cloudflare Access like the rest of
+`/admin`; there is a "Player reports" link at the top of `/admin`). Agents with an Access
+service token can use the JSON API:
+
+- `GET /admin/api/player-reports?status=open|resolved|all&limit=50`: reports grouped by thing,
+  most reported first, with reason counts, the latest notes and a live preview (what it is,
+  who made it, when, and whether players can still see it), plus the last 20 moderator actions.
+- `POST /admin/api/player-reports/action` with JSON `{ action, kind, ringKey, targetId }`.
+
+For each reported thing choose one action. Every action closes all its open reports and is
+written to `moderation_actions` with who acted (the Access email or service token id).
+
+| Action | What it does |
+| --- | --- |
+| **Dismiss** | Nothing changes in the world. Use it when the thing breaks no rule. |
+| **Remove this** | Build: hides all its ops, drops the chunk's compacted snapshot and appends one `remove` op by author `moderation`, so clients syncing deltas drop it too. Echo stone: hidden. Name: added to `moderation_hidden_names`, so it leaves the public shared-world directory. Other players' things, and the same author's other things, are untouched. |
+| **Roll back this author** | Everything that author made, everywhere: their standing builds get a moderator `remove` op, all their shared edits and world ops are hidden (the existing rollbacks), and their echo stones are hidden. Not offered for names. |
+
+Guidance:
+
+- Read the preview, not only the notes: notes are player text and can themselves be abuse.
+- Prefer **Remove this** for one bad thing. Use **Roll back** for a player who is clearly
+  griefing (many reports, many things), or whose one thing is a slur.
+- When in doubt, leave it open and ask Paul.
+
+## How long reports are kept
+
+- Open reports stay until a moderator acts on them.
+- Resolved reports and moderator actions are kept for **one year** from when they were
+  resolved, so repeat offenders can be recognised, then deleted. Until the scheduled purge
+  exists (follow-up issue), a moderator deletes them by hand:
+
+  ```sql
+  DELETE FROM player_reports WHERE status != 'open' AND resolved_at < strftime('%s','now','-365 days') * 1000;
+  DELETE FROM moderation_actions WHERE created_at < strftime('%s','now','-365 days') * 1000;
+  ```
+
+- Hidden content (ops, stones, names) is kept hidden rather than deleted, so a mistaken removal
+  can be undone in the database.
+
+## What the player is told
+
+- After sending: "Thanks. Your report went to the moderators, who review every one. You will
+  not hear back, but anything that breaks the rules is removed for everyone."
+- A repeat: "You already reported this. One report is enough; the moderators have it."
+- Too many: "You have sent a lot of reports this hour. Please try again later."
+- The author of removed content is not told who reported it. Removed builds simply disappear on
+  the next sync for everyone, including the author.
+
+## Known gaps
+
+- A reported thing stays visible to the reporter until a moderator acts (design 22 asks for
+  "hidden for the reporter at once"; echo stones already do this through their own report
+  route). Follow-up issue.
+- Echo stones and world ops sync by delta, so a removed echo stone disappears for a client only
+  on its next full region load. Builds are handled (moderator `remove` op).
+- Typed ring names also appear in link previews and the ring-of-the-day gallery; only the
+  public shared-world directory honours `moderation_hidden_names` so far.
