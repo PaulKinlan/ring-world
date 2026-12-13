@@ -1,14 +1,12 @@
 // Shared procedural smooth-lathe, cubic-Bezier profile, chamfered-prism, and crease-aware
-// normal-welding geometry builder for Ringworld physical artifacts & hero landmarks (#5856).
+// normal-welding geometry builder for Arcward physical artifacts & hero landmarks (#5856).
 // Emits 8-float vertices `(x, y, z, tagA, nx, ny, nz, tagB)` with strict outward CW winding
 // (`dot(cross(B - A, C - A), outward) > 0`, matching `frontFace: 'cw', cullMode: 'back'`).
 
 const TWO_PI = Math.PI * 2;
 const DEG_TO_RAD = Math.PI / 180;
 
-export type Vec3 = readonly [number, number, number];
-
-export interface BezierProfileSegment {
+interface BezierProfileSegment {
   readonly r0: number;
   readonly z0: number;
   readonly r1: number;
@@ -22,7 +20,7 @@ export interface BezierProfileSegment {
   readonly creaseEnd?: boolean;
 }
 
-export interface ProfileRingStation {
+interface ProfileRingStation {
   readonly r: number;
   readonly z: number;
   /** Optional explicit hard-crease break after this ring. */
@@ -262,7 +260,7 @@ export function sampleBezierProfile(
   return out;
 }
 
-export interface LatheOptions {
+interface LatheOptions {
   readonly cx?: number;
   readonly cy?: number;
   readonly sides: number;
@@ -384,7 +382,7 @@ export function addLatheSurface(mb: SmoothMeshBuilder, opts: LatheOptions): void
   }
 }
 
-export interface ChamferedPrismOptions {
+interface ChamferedPrismOptions {
   readonly cx?: number;
   readonly cy?: number;
   readonly z0: number;

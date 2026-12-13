@@ -1,6 +1,6 @@
 // Sculpted procedural 3D hero landmark meshes shared by HeroLandmarksPass (`?flags=hero-landmarks`):
 //   0 = Builder Obelisk Monolith (~34 m stepped chamfered plinth + fluted beveled shaft + floating crown)
-//   1 = Ringworld Transit Portal Arch (~28 m span x 30 m tall chamfered twin piers + smooth 24-seg arch)
+//   1 = Arcward Transit Portal Arch (~28 m span x 30 m tall chamfered twin piers + smooth 24-seg arch)
 //   2 = Trailhead Waypoint Beacon Spire (~37 m tall beveled plinth + curved tower + gallery + lantern dome)
 //
 // Coordinates are Z-up metres centered at (0, 0, 0) with bases embedded -2.0 m below ground so
@@ -324,7 +324,7 @@ function buildPortalArchAperture(mb: SmoothMeshBuilder): void {
   if (lastRing) capRing(lastRing, 1, aEnd);
 }
 
-/** Archetype 1: Ringworld Transit Portal Arch (twin beveled piers + smooth 24-seg chamfered ring). */
+/** Archetype 1: Arcward Transit Portal Arch (twin beveled piers + smooth 24-seg chamfered ring). */
 function buildPortalArch(verts: number[], inds: number[]): void {
   const mb = new SmoothMeshBuilder();
 
