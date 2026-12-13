@@ -343,7 +343,7 @@
             <article class="panel">
               <h3>Lean Zero-Dep Build &amp; Worktrees (Design 73)</h3>
               <p>
-                Wave 41 replaces external build bloat with shared bounded caches, deduplicated <span class="mono">workerd</span> stores, zero-dep YAML parsing, a native topological DAG runner, and direct Vite dev proxying — targeting <strong>0 third-party runtime dependencies</strong> repo-wide.
+                Wave 41 shipped <strong>0 third-party runtime dependencies</strong> repo-wide: <span class="mono">yaml</span>, <span class="mono">turbo</span>, and <span class="mono">@cloudflare/vite-plugin</span> deleted in favor of a <span class="mono">760 KiB</span> native DAG cache (vs. <span class="mono">~22 GiB</span>), <span class="mono">41 ms</span> Vite dev boot, and <span class="mono">168 KiB</span> per-worktree GVS <span class="mono">node_modules</span> with reader-writer install locking.
               </p>
             </article>
           </div>
