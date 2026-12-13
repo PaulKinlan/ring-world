@@ -20,6 +20,7 @@
    - `apps/web/src/experiences/{types.ts,harmonic-cue.ts,field-guide-bridge.ts,controller.ts,index.ts,experiences.test.ts}` (every non-test file `<= 230` LOC; lazy-loaded post-first-view, `+0 B` cold boot on bare `/`).
    - Evaluates proximity at `2 Hz` (`500 ms` interval), emits non-blocking `arcward:experience-harmonic` cues within `1,200 m` of monolith sanctuaries and geothermal spires, persists discovered experiences under `arcward.experiences.v1` (`<= 16 KB` cap, prototype-pollution safe), and dispatches `arcward:world-experience` and `arcward:ring-specimen` (unique ring fauna morphology & alien flora lineages) with shareable `/r/<ring>?s=...&u=...` links.
    - `apps/web/src/field-guide/experience-entries.ts` (`233` LOC) + `experience-entries.test.ts` wired via `apps/web/src/field-guide/live-discoveries.ts` (`442` LOC, `<= 600` LOC cap) — leaving frozen `boot.ts` (`1735/1735` LOC) and `entries.ts` (`876/876` LOC) untouched.
+   - Registered `arcward.experiences.v1` in `apps/web/src/save-registry/stores.ts` (`16 KiB` cap) and `['horizon-cues', 'horizon-cues']` in `apps/web/src/flag-hub/render-pass-flags.ts` (`1:1` parity with `PASS_METADATA`).
    - Synced `README.md` generated flags table (`275 flags, 66 on by default`) via `pnpm --filter @arcward/web flags:doc`.
 
 ## Local-mirror staging note
@@ -28,4 +29,7 @@
 
 ## Verification (Part-1 — Node, Typecheck, Lint, Build, Repo Checks; Zero Chromium)
 
-- Pending Part-1 command output recorded on draft PR before requesting `[chromium-slot]`.
+- `@arcward/render`: `typecheck`, `lint`, `test:node` (including `horizon-cues/pass.test.ts` 6/6 & `passes-lazy.test.ts` 7/7) passed.
+- `@arcward/web`: `typecheck`, `lint`, `build`, `test:node` (406 test files, 2,369 tests including `experiences.test.ts`, `experience-entries.test.ts`, `field-guide.test.ts`, `save-registry/stores.test.ts`, `skeleton/wire.test.ts`, `flags-doc.test.ts`) passed.
+- `bundle-budget` ratchet: passed (`+0 B` cold boot on bare `/`).
+- `pnpm check --strict --browser=none`: verified on clean HEAD (awaiting `[chromium-slot]` for WebGPU/browser suite).
