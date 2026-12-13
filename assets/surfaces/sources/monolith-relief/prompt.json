@@ -1,0 +1,51 @@
+{
+  "id": "monolith-relief",
+  "title": "Monolith relief",
+  "category": "ruin",
+  "provider": "Arcward Nano Banana 3",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "designDoc": "docs/design/71-offline-nano-banana-pbr-asset-forge.md",
+  "sourceResolution": [
+    1024,
+    1024
+  ],
+  "packedResolution": [
+    2048,
+    2048
+  ],
+  "sourceSha256": "e106d0fbb9941f7e9050cd09d9820751504a3ee07b3d5f7cd8748610169b2a8b",
+  "prompt": "Weathered ancient monolithic architectural masonry carved with fine geometric non-linguistic relief friezes, recessed concentric astronomical arc grooves, precision stepped bevel channels, mathematical tick-marks, and subtly eroded stone-ceramic slab joints with hairline age fissures.",
+  "globalTechnicalSuffix": "Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "fullPrompt": "Weathered ancient monolithic architectural masonry carved with fine geometric non-linguistic relief friezes, recessed concentric astronomical arc grooves, precision stepped bevel channels, mathematical tick-marks, and subtly eroded stone-ceramic slab joints with hairline age fissures. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "conversion": {
+    "normalStrength": 3.6,
+    "heightInvert": false,
+    "repairSeam": true,
+    "roughnessProfile": {
+      "baseRoughness": 0.44,
+      "cavityBoost": 0.36,
+      "slopeRoughen": 0.14,
+      "microDetailWeight": 0.06,
+      "minRoughness": 0.3,
+      "maxRoughness": 0.86
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.5164,
+    "seamRatioV": 0.3617,
+    "crossEnergyRatio": 0.8707,
+    "tiltMagnitude": 0.0021,
+    "passed": true
+  },
+  "normalStats": {
+    "meanNx": 0,
+    "meanNy": -0.0016,
+    "steepFraction": 0
+  },
+  "repaired": true,
+  "rawTilt": 0.0011,
+  "postTilt": 0.0021,
+  "command": "node tools/surfaces/from-height.ts --in .cache/surfaces-raw/monolith-relief.png --out .cache/surfaces-out/monolith-relief --size 2048 --strength 3.6 --repair-seam"
+}
