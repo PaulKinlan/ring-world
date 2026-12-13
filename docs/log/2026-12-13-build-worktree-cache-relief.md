@@ -1,3 +1,8 @@
 # Build worktree cache relief (#5691)
 
 [fleet gh-5691 gpt-6.3-astra] Wave 41 Tier 1A. Fresh checkout baseline (`du -sh`): no root Vitest transform or Vite test caches, collector `.wrangler/state`, or shared `vite` / `vitest-fs` directories. Goal: keep local writes at zero and bound the combined shared caches.
+
+- Routed both testkit builders and ten standalone configs to host paths. Standalone configs opt in to transforms; no new dependencies or cross-package imports. #5713 tracks passing custom cache variables through Turbo's strict allowlist (outside this task); direct package runs see them already.
+- Added `pnpm clean:caches` and an end-of-check sweep. Vitest transforms are individual LRU entries; Vite prebundle directories stay intact so metadata cannot outlive a referenced chunk. `--all` includes stale collector roots, not developer Wrangler state. `--all-worktrees` explicitly expands local pruning to Git worktrees.
+- Tracked active collector roots until disposal or process exit. Child processes verified exit, SIGINT and SIGTERM; a real worker start and disposal left the Wrangler state snapshot unchanged.
+- Node suites: testkit 47, tool-check 177, collector 463 passed. After the suites, `pnpm clean:caches --dry-run --max-mb=512` counted 386,360 shared file bytes and no stray local caches. Legacy cache paths and collector `.wrangler/state` still absent (0 B). A dry run with `--max-mb=0 --all --all-worktrees` projected 0 B without deleting anything. With three 256 MiB sparse files timestamped in order under `mkdtempSync`, default `evictCacheLru` removed only the oldest (805,306,368 → 536,870,912 bytes). No real GPU or page change. Final strict check recorded on PR #5702.
