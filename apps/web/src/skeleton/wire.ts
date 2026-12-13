@@ -24,7 +24,8 @@ import {
   LIVING_RING_UMBRELLA,
   SCENERY_UMBRELLA,
 } from './default-flags.ts';
-import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
+import { applyFlagsStaggered, type FeatureFlag, flagsOn } from './flag-helpers.ts';
+import { bootFlagPlaceholders, resolveActiveLazyFlags } from './flag-manifest.ts';
 import { yieldAnimationFrame } from './frame-yield.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
 import {
@@ -252,10 +253,7 @@ export function resolveSkeletonWorkerFlags(opts: {
   return { lazyWorkerFlags, sceneryGateFlags, craftNeedsModelsPass, workerFlags };
 }
 
-export function startSkeleton(
-  opts: SkeletonOptions,
-  flags: readonly FeatureFlag[] = allFlags(),
-): Skeleton {
+export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFlag[]): Skeleton {
   const loc = opts.location ?? globalThis.location;
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
@@ -263,7 +261,7 @@ export function startSkeleton(
     ...(opts.quality !== undefined ? { quality: opts.quality } : {}),
     ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
   });
-  const on = flagsOn([...requested, ...defaults], flags);
+  const on = flagsOn([...requested, ...defaults], flags ?? bootFlagPlaceholders());
   const {
     lazyWorkerFlags,
     craftNeedsModelsPass,
@@ -354,8 +352,14 @@ export function startSkeleton(
     opts.hud !== false && on.some((f) => f.name === 'ui-onboarding-and-privacy');
   const activeFlagNames = new Set(on.map((f) => f.name));
   const explicitFlagNames = new Set(Array.isArray(app.address?.flags) ? app.address.flags : []);
+  const reportLazy = (err: unknown, kind: string): void => {
+    if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
+  };
+  const lazyFlagsPromise = flags
+    ? null
+    : resolveActiveLazyFlags(on, (err, f) => reportLazy(err, `flag.load:${f.name}`));
   const applied = app.started.then(
-    (ok) => {
+    async (ok) => {
       if (!ok || stopped) return false;
       stops.push(attachSkeletonCrashReportTags(app, on.length));
       stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
@@ -364,19 +368,14 @@ export function startSkeleton(
           statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
         );
       }
-      const reportLazy = (err: unknown, kind: string): void => {
-        if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
-      };
-      const appliedResult = applyFlagsStaggered(on, app, {
+      const loadedFlags = lazyFlagsPromise ? await lazyFlagsPromise : on;
+      if (stopped) return false;
+      const appliedResult = applyFlagsStaggered(loadedFlags, app, {
         immediateNames: new Set(defaults),
         isStopped: () => stopped,
         onStop: (off) => stops.push(off),
         // One broken flag must not take the page down with it.
-        onError: (e, f) => {
-          if (!staleChunk.handleError(e, `flag.apply:${f.name}`)) {
-            obs.error(e, { kind: 'flag.apply', flag: f.name });
-          }
-        },
+        onError: (e, f) => reportLazy(e, `flag.apply:${f.name}`),
       });
       // Schedule secondary HUD/options/launcher enhancements after core immediate flags so
       // `ui-onboarding-and-privacy` (and phone Menu/touch controls) never queue behind them (#5620).

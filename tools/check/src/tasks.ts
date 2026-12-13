@@ -1,7 +1,7 @@
 // Lints docs/tasks/*.md front matter (format in docs/tasks/README.md) and builds the board.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse } from 'yaml';
+import { parseFrontmatter } from './yaml-lite.ts';
 
 export interface Task {
   id: string;
@@ -38,7 +38,7 @@ export function readTasks(root: string): { tasks: Task[]; errors: string[] } {
     }
     let fm: Record<string, unknown>;
     try {
-      fm = parse(m[1] ?? '') as Record<string, unknown>;
+      fm = parseFrontmatter(m[1] ?? '') as Record<string, unknown>;
     } catch (e) {
       errors.push(
         `${where}: front matter is not valid YAML: ${(e as Error).message.split('\n')[0]}`,
