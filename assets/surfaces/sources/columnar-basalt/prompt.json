@@ -1,0 +1,51 @@
+{
+  "id": "columnar-basalt",
+  "title": "Columnar basalt",
+  "category": "rock",
+  "provider": "Arcward Nano Banana 3",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "designDoc": "docs/design/71-offline-nano-banana-pbr-asset-forge.md",
+  "sourceResolution": [
+    1024,
+    1024
+  ],
+  "packedResolution": [
+    2048,
+    2048
+  ],
+  "sourceSha256": "9b842315bb54f5c65e348147df714f758b1b37be07ecb17cbf2b7438ff851923",
+  "prompt": "Tightly packed fractured pentagonal and hexagonal basaltic rock columns viewed straight on, sharp stepped cleavage planes at varied fracture heights, crisp vertical cooling joints and crystalline micro-fractures across flat broken column faces, angular volcanic mineral grain and shallow splintered crevices.",
+  "globalTechnicalSuffix": "Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "fullPrompt": "Tightly packed fractured pentagonal and hexagonal basaltic rock columns viewed straight on, sharp stepped cleavage planes at varied fracture heights, crisp vertical cooling joints and crystalline micro-fractures across flat broken column faces, angular volcanic mineral grain and shallow splintered crevices. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "conversion": {
+    "normalStrength": 4.4,
+    "heightInvert": false,
+    "repairSeam": true,
+    "roughnessProfile": {
+      "baseRoughness": 0.6,
+      "cavityBoost": 0.3,
+      "slopeRoughen": 0.16,
+      "microDetailWeight": 0.06,
+      "minRoughness": 0.42,
+      "maxRoughness": 0.92
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.5635,
+    "seamRatioV": 0.5282,
+    "crossEnergyRatio": 1.3497,
+    "tiltMagnitude": 0.0034,
+    "passed": true
+  },
+  "normalStats": {
+    "meanNx": 0.0002,
+    "meanNy": -0.0001,
+    "steepFraction": 0
+  },
+  "repaired": true,
+  "rawTilt": 0.0087,
+  "postTilt": 0.0034,
+  "command": "node tools/surfaces/from-height.ts --in .cache/surfaces-raw/columnar-basalt.png --out .cache/surfaces-out/columnar-basalt --size 2048 --strength 4.4 --repair-seam"
+}

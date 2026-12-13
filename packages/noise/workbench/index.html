@@ -223,8 +223,8 @@
             </select>
           </label>
           <label class="inline">
-            <input type="checkbox" name="useWasm" checked />
-            Use WASM tile kernel (fbm2Tile / ridged2Tile)
+            <input type="checkbox" name="useTile" checked />
+            Use tiled batch kernel (fbm2Tile / ridged2Tile)
           </label>
         </fieldset>
         <fieldset>
@@ -255,7 +255,7 @@
         <h1>Periodic Ring Noise &amp; Seam Inspector</h1>
         <p class="subtitle">
           Interactive showcase for <code>@arcward/noise</code> (<code>fbm2</code>, <code>ridged2</code>,
-          <code>warp2</code>, <code>gradient2</code>, <code>value2</code>, WASM tiles &amp; periodic Worley).
+          <code>warp2</code>, <code>gradient2</code>, <code>value2</code>, tiled grids &amp; periodic Worley).
         </p>
         <div class="tiles" id="tiles" data-seam-line="true">
           <div class="tile">

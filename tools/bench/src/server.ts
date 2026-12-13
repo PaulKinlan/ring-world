@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
 import { build, createServer as createViteServer, type Plugin, type ViteDevServer } from 'vite';
 import { REPO_ROOT } from './discover.ts';
+import { benchFlagManifestPlugin } from './flag-manifest.ts';
 import { BENCH_MODELS_URL_PREFIX, benchModelsPlugin, resolveBenchModelAsset } from './models.ts';
 import {
   BENCH_SURFACES_URL_PREFIX,
@@ -146,6 +147,7 @@ export async function startPrebundledBenchServer(
       logLevel: 'error',
       define: { 'import.meta.env.ARCWARD_BUILD': JSON.stringify('bench') },
       worker: { format: 'es' },
+      plugins: [benchFlagManifestPlugin(repoRoot)],
       build: {
         outDir,
         emptyOutDir: true,
@@ -260,7 +262,12 @@ export async function startBenchServer(repoRoot = REPO_ROOT): Promise<BenchServe
       strictPort: false,
       fs: { allow: [repoRoot] },
     },
-    plugins: [isolationAndSpaPlugin(), benchSurfacesPlugin(repoRoot), benchModelsPlugin(repoRoot)],
+    plugins: [
+      isolationAndSpaPlugin(),
+      benchFlagManifestPlugin(repoRoot),
+      benchSurfacesPlugin(repoRoot),
+      benchModelsPlugin(repoRoot),
+    ],
   });
   try {
     await server.listen();
