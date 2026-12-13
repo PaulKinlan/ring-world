@@ -1,8 +1,32 @@
 // Bind-group layout creation and specialized render pipeline resolution for TerrainClipmapAdapter (#5376, #4722).
+import {
+  TILE_LAYER_FLAG_CANOPY,
+  TILE_LAYER_FLAG_WATER,
+  TILE_LAYER_FLAG_WET,
+} from '../terrain/cache.ts';
 import { SURFACE_UNIFORMS_BYTES } from '../terrain/materials/index.ts';
 
 const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
 const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+const BAND_FLAG_SNOW = 1 << 6;
+const BAND_FLAG_RIM_EDGE = 1 << 7;
+
+export const CLIPMAP_COLOR_TARGETS: GPUColorTargetState[] = [{ format: 'rgba16float' }];
+export const CLIPMAP_PRIMITIVE_STATE: GPUPrimitiveState = {
+  topology: 'triangle-list',
+  cullMode: 'back',
+  frontFace: 'cw',
+};
+export const CLIPMAP_DEPTH_GREATER: GPUDepthStencilState = {
+  format: 'depth32float',
+  depthWriteEnabled: true,
+  depthCompare: 'greater',
+};
+export const CLIPMAP_DEPTH_EQUAL: GPUDepthStencilState = {
+  format: 'depth32float',
+  depthWriteEnabled: false,
+  depthCompare: 'equal',
+};
 
 export interface TerrainClipmapInitDeps {
   readonly device: GPUDevice;
@@ -13,33 +37,17 @@ export interface TerrainClipmapInitDeps {
   readonly ambientLayout: GPUBindGroupLayout;
   readonly surfaceUniformBuffer: GPUBuffer;
   readonly vertexState: GPUVertexState;
-  readonly colorTargets: GPUColorTargetState[];
-  readonly primitiveState: GPUPrimitiveState;
-  readonly depthGreater: GPUDepthStencilState;
-  readonly depthEqual: GPUDepthStencilState;
   readonly pendingSpecPromises: Set<Promise<void>>;
   readonly isAlive: () => boolean;
 }
 
 export interface TerrainClipmapResolveBucketsArgs {
   readonly useEqual: boolean;
-  readonly surfacesEnabled: boolean;
-  readonly detailEnabled: boolean;
-  readonly hasAo: boolean;
-  readonly hasSuppress: boolean;
-  readonly hasStrata: boolean;
-  readonly hasCanopy: boolean;
-  readonly hasCutout: boolean;
-  readonly hasDigCutout: boolean;
+  readonly flagsMask: number;
   readonly fineCounts: Uint16Array;
   readonly coarseCounts: Uint16Array;
   readonly bucketMetaFlags: Uint8Array;
   readonly colorBucketPipes: (GPURenderPipeline | null)[];
-  readonly waterFlag: number;
-  readonly snowFlag: number;
-  readonly wetFlag: number;
-  readonly canopyFlag: number;
-  readonly rimFlag: number;
 }
 
 export function createClipmapBakeBgl(device: GPUDevice): GPUBindGroupLayout {
@@ -208,12 +216,7 @@ export class TerrainClipmapPipelineCache {
     deps: TerrainClipmapInitDeps,
     shaderMod: GPUShaderModule,
     renderLayout: GPUPipelineLayout,
-    pipes: readonly [
-      GPURenderPipeline,
-      GPURenderPipeline,
-      GPURenderPipeline,
-      GPURenderPipeline,
-    ],
+    pipes: readonly [GPURenderPipeline, GPURenderPipeline, GPURenderPipeline, GPURenderPipeline],
   ): void {
     this.#destroyed = false;
     this.#deps = deps;
@@ -244,29 +247,38 @@ export class TerrainClipmapPipelineCache {
     activePipeline: GPURenderPipeline;
     useBucketPipes: boolean;
   } {
-    const useEqual = args.useEqual;
+    const { useEqual, flagsMask } = args;
+    const surfacesEnabled = (flagsMask & 1) !== 0;
+    const detailEnabled = (flagsMask & 2) !== 0;
+    const hasAo = (flagsMask & 4) !== 0;
+    const hasSuppress = (flagsMask & 8) !== 0;
+    const hasStrata = (flagsMask & 16) !== 0;
+    const hasCanopy = (flagsMask & 32) !== 0;
+    const hasCutout = (flagsMask & 64) !== 0;
+    const hasDigCutout = (flagsMask & 128) !== 0;
+
     const nearFallback = (useEqual ? this.#pipeNearEqual : this.#pipeNear) as GPURenderPipeline;
     const farFallback = (useEqual ? this.#pipeFarEqual : this.#pipeFar) as GPURenderPipeline;
     const equalNearBit = useEqual ? 1024 : 0;
     const equalFarBit = useEqual ? 64 : 0;
-    const surfActiveBit = args.surfacesEnabled ? 256 : 0;
-    const detailBit = !args.surfacesEnabled && args.detailEnabled ? 512 : 0;
-    const cutoutBit = args.hasCutout ? 8 : 0;
-    const digBit = args.hasDigCutout ? 32 : 0;
+    const surfActiveBit = surfacesEnabled ? 256 : 0;
+    const detailBit = !surfacesEnabled && detailEnabled ? 512 : 0;
+    const cutoutBit = hasCutout ? 8 : 0;
+    const digBit = hasDigCutout ? 32 : 0;
 
-    if (!args.surfacesEnabled) {
+    if (!surfacesEnabled) {
       let allFlags = 0;
       for (let b = 0; b < args.bucketMetaFlags.length; b++) {
         allFlags |= args.bucketMetaFlags[b] ?? 0;
       }
-      const mWater = (allFlags & args.waterFlag) !== 0;
+      const mWater = (allFlags & TILE_LAYER_FLAG_WATER) !== 0;
       const key =
-        (args.hasAo ? 1 : 0) |
-        (args.hasSuppress && mWater ? 2 : 0) |
+        (hasAo ? 1 : 0) |
+        (hasSuppress && mWater ? 2 : 0) |
         cutoutBit |
         (mWater ? 16 : 0) |
         digBit |
-        ((allFlags & args.rimFlag) !== 0 ? 64 : 0) |
+        ((allFlags & BAND_FLAG_RIM_EDGE) !== 0 ? 64 : 0) |
         128 |
         detailBit |
         equalNearBit;
@@ -288,10 +300,10 @@ export class TerrainClipmapPipelineCache {
     const fineCounts = args.fineCounts;
     const coarseCounts = args.coarseCounts;
     const flagsArr = args.bucketMetaFlags;
-    const strataBit = args.hasStrata ? 2 : 0;
-    const canopyBit = args.hasCanopy ? 4 : 0;
-    const farCutoutBit = args.hasCutout ? 32 : 0;
-    const farDigBit = args.hasDigCutout ? 256 : 0;
+    const strataBit = hasStrata ? 2 : 0;
+    const canopyBit = hasCanopy ? 4 : 0;
+    const farCutoutBit = hasCutout ? 32 : 0;
+    const farDigBit = hasDigCutout ? 256 : 0;
 
     let firstActive: GPURenderPipeline | null = null;
     for (let b = 0; b < bucketPipes.length; b++) {
@@ -302,13 +314,13 @@ export class TerrainClipmapPipelineCache {
         continue;
       }
       const f = flagsArr[b] ?? 0;
-      const hasWater = (f & args.waterFlag) !== 0;
-      const hasSup = args.hasSuppress && hasWater;
-      const hasWet = (f & args.wetFlag) !== 0;
-      const hasRim = (f & args.rimFlag) !== 0;
+      const hasWater = (f & TILE_LAYER_FLAG_WATER) !== 0;
+      const hasSup = hasSuppress && hasWater;
+      const hasWet = (f & TILE_LAYER_FLAG_WET) !== 0;
+      const hasRim = (f & BAND_FLAG_RIM_EDGE) !== 0;
       if (!isFarBucket) {
         const key =
-          (b < 4 && args.hasAo ? 1 : 0) |
+          (b < 4 && hasAo ? 1 : 0) |
           (hasSup ? 2 : 0) |
           (hasWet ? 4 : 0) |
           cutoutBit |
@@ -335,8 +347,8 @@ export class TerrainClipmapPipelineCache {
         const key =
           (hasSup ? 1 : 0) |
           strataBit |
-          ((f & args.canopyFlag) !== 0 ? canopyBit : 0) |
-          ((f & args.snowFlag) !== 0 ? 8 : 0) |
+          ((f & TILE_LAYER_FLAG_CANOPY) !== 0 ? canopyBit : 0) |
+          ((f & BAND_FLAG_SNOW) !== 0 ? 8 : 0) |
           ((b & 1) !== 0 ? 16 : 0) |
           farCutoutBit |
           equalFarBit |
@@ -392,11 +404,11 @@ export class TerrainClipmapPipelineCache {
           fragment: {
             module: this.#shaderMod,
             entryPoint,
-            targets: deps.colorTargets,
+            targets: CLIPMAP_COLOR_TARGETS,
             constants: buildConstants(key),
           },
-          primitive: deps.primitiveState,
-          depthStencil: useEqual ? deps.depthEqual : deps.depthGreater,
+          primitive: CLIPMAP_PRIMITIVE_STATE,
+          depthStencil: useEqual ? CLIPMAP_DEPTH_EQUAL : CLIPMAP_DEPTH_GREATER,
         })
         .then(
           (compiled) => {

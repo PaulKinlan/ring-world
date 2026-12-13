@@ -128,6 +128,7 @@ import {
   TileStreamer,
   type TileStreamStats,
 } from './stream.ts';
+import TERRAIN_SURFACE_HELPERS_WGSL from './surface-helpers.wgsl?raw';
 import terrainWgsl from './terrain.wgsl?raw';
 
 export const flag = 'render-terrain';
@@ -354,303 +355,6 @@ const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '  }',
   '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
 ].join('\n');
-
-const TERRAIN_SURFACE_HELPERS_WGSL = /* wgsl */ `
-override TER_HAS_AO: bool = true;
-override TER_HAS_NEAR_SHADOW: bool = true;
-override TER_SURFACES_ACTIVE: bool = true;
-
-fn classifyTerrainSurfaceId(
-  shoreWater: f32,
-  albedo: vec3<f32>,
-  roughness: f32,
-  localNz: f32,
-) -> u32 {
-  if (shoreWater > 0.5) {
-    return 0u;
-  }
-  if (roughness < 0.72 && min(albedo.r, min(albedo.g, albedo.b)) > 0.55) {
-    return 4u;
-  }
-  if (roughness < 0.50) {
-    return 5u;
-  }
-  if (1.0 - localNz > 0.16) {
-    return 3u;
-  }
-  if (roughness >= 0.85 && albedo.r - albedo.g > 0.03) {
-    return 1u;
-  }
-  if (
-    roughness >= 0.82 &&
-    abs(albedo.r - albedo.g) <= 0.045 &&
-    albedo.g <= albedo.r + 0.025 &&
-    max(albedo.r, albedo.b) < 0.45
-  ) {
-    return 3u;
-  }
-  return 2u;
-}
-
-fn terrainSurfaceMoisture(heightAboveWaterM: f32, localNz: f32) -> f32 {
-  if (!TER_HAS_WET || heightAboveWaterM >= 12.0 || localNz <= 0.65) {
-    return 0.0;
-  }
-  let nearShore = 1.0 - smoothstep(0.0, 12.0, heightAboveWaterM);
-  let flatEnough = 1.0 - smoothstep(0.12, 0.35, 1.0 - localNz);
-  return clamp(nearShore, 0.0, 1.0) * flatEnough;
-}
-
-// Analytical surface shading for >= 530 m tiles where fine (<= 220 m), triplanar (<= 260 m),
-// and macro (<= 520 m) textures have faded to zero. Matches evaluateTerrainSurfaceGrad verbatim
-// with zero @group(3) texture fetches or screen-space derivatives.
-fn evaluateTerrainSurfaceFar(
-  detailPosM: vec3<f32>,
-  macroNormal: vec3<f32>,
-  baseAlbedo: vec3<f32>,
-  baseRoughness: f32,
-  moisture: f32,
-  materialId: u32,
-  distM: f32,
-  cylCosSin: vec2<f32>,
-) -> SurfaceMaterialResult {
-  let macroN = surfaceSafeNormalize(macroNormal, vec3<f32>(0.0, 0.0, 1.0));
-  let isWater = materialId == 0u;
-  let flagByte = select(1.0 / 255.0, 2.0 / 255.0, isWater);
-  let enabledMix = clamp(surfaceMat.flags.x, 0.0, 1.0);
-  if (enabledMix <= 0.0 || isWater) {
-    let worldN = vec3<f32>(
-      macroN.x * cylCosSin.x - macroN.z * cylCosSin.y,
-      macroN.y,
-      macroN.x * cylCosSin.y + macroN.z * cylCosSin.x,
-    );
-    let rClamp = clamp(baseRoughness, 0.04, 1.0);
-    var passOut: SurfaceMaterialResult;
-    passOut.albedo = max(baseAlbedo, vec3<f32>(0.0));
-    passOut.normal = worldN;
-    passOut.localNormal = macroN;
-    passOut.roughness = rClamp;
-    passOut.normalRoughness = select(
-      vec4<f32>(0.0),
-      vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte),
-      TER_HAS_NORMAL_ROUGHNESS,
-    );
-    return passOut;
-  }
-
-  let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
-  let maxLayers = surfaceMat.flags.y;
-  let d = max(distM, 0.0);
-  let tintBlend = sm_f(clamp(surfaceMat.strataColorB.a, 0.0, 1.0));
-  let safeBase = max(sm_v3(baseAlbedo), sm_v3(0.0));
-  let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 9u;
-  let flatTintBlend = select(tintBlend, tintBlend * sm_f(0.12), sandOverride);
-
-  let snowMask = select(
-    0.0,
-    surfaceSnowFactor(detailPosM.z, slope, materialId, surfaceMat.strata.w),
-    TER_HAS_SNOW,
-  );
-  let snowFull = TER_HAS_SNOW && snowMask >= 0.995;
-  var albedo = safeBase;
-  var roughness = sm_f(clamp(baseRoughness, 0.04, 1.0));
-  let macroH = sm_v3(macroN);
-  var localN = macroH;
-
-  if (!snowFull) {
-    let baseW = sm_v4(surfaceLayerWeights(slope, detailPosM.z, moisture, materialId, maxLayers));
-    let col0 = mix(safeBase, sm_v3(surfaceMat.layerTint0.rgb), flatTintBlend);
-    let col1 = mix(safeBase, sm_v3(surfaceMat.layerTint1.rgb), tintBlend);
-    let col2 = mix(safeBase, sm_v3(surfaceMat.layerTint2.rgb), tintBlend);
-    let col3 = mix(safeBase, sm_v3(surfaceMat.layerTint3.rgb), tintBlend);
-    albedo = col0 * baseW.x + col1 * baseW.y + col2 * baseW.z + col3 * baseW.w;
-    let r0 = sm_f(clamp(select(surfaceMat.layerTint0.a, 0.90, sandOverride), 0.06, 0.98));
-    let r1 = sm_f(clamp(surfaceMat.layerTint1.a, 0.06, 0.98));
-    let r2 = sm_f(clamp(surfaceMat.layerTint2.a, 0.06, 0.98));
-    let r3 = sm_f(clamp(surfaceMat.layerTint3.a, 0.06, 0.98));
-    roughness = r0 * baseW.x + r1 * baseW.y + r2 * baseW.z + r3 * baseW.w;
-
-    if (TER_HAS_STRATA && surfaceMat.strata.x > 0.0 && surfaceMat.strata.y > 0.0) {
-      let rockExposure = clamp(f32(baseW.z) + f32(baseW.y) * 0.45 + 0.15 * smoothstep(0.05, 0.25, slope), 0.0, 1.0);
-      if (rockExposure > 0.001) {
-        let strataFade = 1.0 - smoothstep(1800.0, 6000.0, d) * 0.45;
-        let strataMod = surfaceStrataTint(
-          detailPosM.xy,
-          detailPosM.z,
-          surfaceMat.strata.x * rockExposure * strataFade,
-          surfaceMat.strata.y,
-          surfaceMat.strataColorA.rgb,
-          surfaceMat.strataColorB.rgb,
-        );
-        albedo = clamp(albedo * strataMod, sm_v3(0.0), sm_v3(1.5));
-      }
-    }
-
-    var hasFarMassif = false;
-    var farMassifX = sm_f(0.5);
-    if (d < 24000.0) {
-      let geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
-      if (geoVis > 0.005) {
-        let rockness = clamp(f32(baseW.z) + f32(baseW.y) * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
-        let tonalAmp = sm_f(mix(0.48, 1.0, rockness) * geoVis);
-        let farNoiseUv = vec2<f32>(
-          detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
-          detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
-        );
-        if (d < 16000.0) {
-          let midGradFade = 1.0 - smoothstep(1600.0, 6000.0, d);
-          var gMidX = sm_f(0.0);
-          var gMidGrad = sm_v2(0.0, 0.0);
-          if (midGradFade > 0.001) {
-            let gMid = surfaceNoiseGradH(detailPosM.xy * 0.03125, 127);
-            gMidX = gMid.x;
-            gMidGrad = gMid.yz;
-          } else {
-            gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
-          }
-          let gFar = surfaceNoiseGradH(farNoiseUv, 31);
-          let gMassif = surfaceNoiseGradH(detailPosM.xy * 0.00390625, 15);
-          hasFarMassif = true;
-          farMassifX = gMassif.x;
-          let tonalDelta =
-            (gMidX - sm_f(0.5)) * sm_f(0.28) +
-            (gFar.x - sm_f(0.5)) * sm_f(0.36) +
-            (gMassif.x - sm_f(0.5)) * sm_f(0.26);
-          albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
-          let cragSlope =
-            (gMidGrad * sm_f(0.14 * midGradFade) +
-              gFar.yz * sm_f(0.13) +
-              gMassif.yz * sm_f(0.09)) *
-            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
-          localN = surfaceSafeNormalizeH(
-            sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
-            macroH,
-          );
-        } else {
-          let gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
-          let gFarX = surfaceNoiseValH(farNoiseUv, 31);
-          let gMassifX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
-          hasFarMassif = true;
-          farMassifX = gMassifX;
-          let tonalDelta =
-            (gMidX - sm_f(0.5)) * sm_f(0.28) +
-            (gFarX - sm_f(0.5)) * sm_f(0.36) +
-            (gMassifX - sm_f(0.5)) * sm_f(0.26);
-          albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
-        }
-      }
-    }
-
-    // Talus/scree foothill transition & steep cliff geological strata/crevices (matching evaluateTerrainSurfaceGrad).
-    if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0 && materialId != 0u && snowMask < 0.95) {
-      if (slope < 0.50 && d < 1200.0) {
-        let talusRes = applyTalusScreeTransition(
-          detailPosM,
-          macroN,
-          albedo,
-          roughness,
-          localN,
-          slope,
-          materialId,
-          snowMask,
-          d,
-        );
-        albedo = talusRes.albedo;
-        roughness = talusRes.roughness;
-        localN = talusRes.localNormal;
-      }
-      if (slope > 0.42) {
-        let cliffRes = applyCliffGeology(
-          detailPosM,
-          macroN,
-          albedo,
-          roughness,
-          localN,
-          slope,
-          materialId,
-          snowMask,
-          d,
-        );
-        albedo = cliffRes.albedo;
-        roughness = cliffRes.roughness;
-        localN = cliffRes.localNormal;
-      }
-    }
-
-    // Seasonal dry-grass straw tint (#5210, matching evaluateTerrainSurfaceGrad).
-    albedo = surfaceApplyDryGrass(albedo, slope, materialId);
-
-    // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
-    if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95) {
-      let canopyRes = applyFarForestCanopyCore(
-        detailPosM,
-        macroN,
-        albedo,
-        roughness,
-        localN,
-        slope,
-        materialId,
-        snowMask,
-        d,
-        hasFarMassif,
-        farMassifX,
-      );
-      albedo = canopyRes.albedo;
-      roughness = canopyRes.roughness;
-      localN = canopyRes.localNormal;
-    }
-  }
-
-  if (TER_HAS_SNOW && snowMask > 0.005) {
-    let rawSnowAlb = mix(safeBase, sm_v3(surfaceMat.snowColor.rgb), tintBlend);
-    let rawSnowR = sm_f(clamp(surfaceMat.strataColorA.a, 0.08, 0.96));
-    let sastrugi = applyAlpineSnowSastrugi(
-      detailPosM,
-      macroN,
-      rawSnowAlb,
-      rawSnowR,
-      macroH,
-      slope,
-      d,
-    );
-    let snowAlb = sastrugi.albedo;
-    let snowR = sastrugi.roughness;
-    let snowN = sastrugi.localNormal;
-    let snowH = sm_f(snowMask);
-    if (snowFull) {
-      albedo = snowAlb;
-      roughness = snowR;
-      localN = snowN;
-    } else {
-      albedo = mix(albedo, snowAlb, snowH);
-      roughness = mix(roughness, snowR, snowH);
-      localN = surfaceSafeNormalizeH(mix(localN, snowN, snowH), macroH);
-    }
-  }
-
-  let enabledH = sm_f(enabledMix);
-  let finalAlbedo = vec3<f32>(mix(safeBase, albedo, enabledH));
-  let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-  let finalLocalN = surfaceSafeNormalize(mix(macroN, vec3<f32>(localN), enabledMix), macroN);
-  let worldN = vec3<f32>(
-    finalLocalN.x * cylCosSin.x - finalLocalN.z * cylCosSin.y,
-    finalLocalN.y,
-    finalLocalN.x * cylCosSin.y + finalLocalN.z * cylCosSin.x,
-  );
-
-  var out: SurfaceMaterialResult;
-  out.albedo = finalAlbedo;
-  out.normal = worldN;
-  out.localNormal = finalLocalN;
-  out.roughness = finalRough;
-  out.normalRoughness = select(
-    vec4<f32>(0.0),
-    vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte),
-    TER_HAS_NORMAL_ROUGHNESS,
-  );
-  return out;
-}
-`;
 
 const TERRAIN_PREPASS_WGSL = /* wgsl */ `
 struct PrepassVOut {
@@ -1559,8 +1263,12 @@ export class TerrainPass implements RenderPass {
     this.#clipmap?.invalidateAll();
   }
 
-  get materialClipmapEnabled(): boolean { return this.#materialClipmapEnabled; }
-  get clipmapStats(): TerrainClipmapAdapterStats | null { return this.#clipmap?.stats() ?? null; }
+  get materialClipmapEnabled(): boolean {
+    return this.#materialClipmapEnabled;
+  }
+  get clipmapStats(): TerrainClipmapAdapterStats | null {
+    return this.#clipmap?.stats() ?? null;
+  }
   setMaterialClipmap(enabled: boolean): void {
     if (this.#materialClipmapEnabled === enabled) return;
     this.#materialClipmapEnabled = enabled;
@@ -2208,8 +1916,35 @@ export class TerrainPass implements RenderPass {
     let useBucketPipes = false;
     const clip = this.#materialClipmapEnabled && this.#clipmap?.ready ? this.#clipmap : null;
     if (clip && this.#surfaces && this.#sampler) {
-      clip.updateAndEncode(ctx, cache, this.#ringKey, this.#surfaces, this.#paramsData, this.#seasonLook, this.#surfacesEnabled, hasSuppress, this.#sampler, this.#camPos);
-      const r = clip.resolveBuckets({ useEqual, surfacesEnabled: this.#surfacesEnabled, detailEnabled: hasDetail, hasAo, hasSuppress, hasStrata, hasCanopy, hasCutout, hasDigCutout, fineCounts: this.#fineBucketCounts, coarseCounts: this.#coarseBucketCounts, bucketMetaFlags: this.#bucketMetaFlags, colorBucketPipes: this.#colorBucketPipes, waterFlag: TILE_LAYER_FLAG_WATER, snowFlag: TILE_BAND_FLAG_SNOW, wetFlag: TILE_LAYER_FLAG_WET, canopyFlag: TILE_LAYER_FLAG_CANOPY, rimFlag: TILE_BAND_FLAG_RIM_EDGE });
+      clip.updateAndEncode(
+        ctx,
+        cache,
+        this.#ringKey,
+        this.#surfaces,
+        this.#paramsData,
+        this.#seasonLook,
+        this.#surfacesEnabled,
+        hasSuppress,
+        this.#sampler,
+        this.#camPos,
+      );
+      const flagsMask =
+        (this.#surfacesEnabled ? 1 : 0) |
+        (hasDetail ? 2 : 0) |
+        (hasAo ? 4 : 0) |
+        (hasSuppress ? 8 : 0) |
+        (hasStrata ? 16 : 0) |
+        (hasCanopy ? 32 : 0) |
+        (hasCutout ? 64 : 0) |
+        (hasDigCutout ? 128 : 0);
+      const r = clip.resolveBuckets({
+        useEqual,
+        flagsMask,
+        fineCounts: this.#fineBucketCounts,
+        coarseCounts: this.#coarseBucketCounts,
+        bucketMetaFlags: this.#bucketMetaFlags,
+        colorBucketPipes: this.#colorBucketPipes,
+      });
       activePipeline = r.activePipeline;
       useBucketPipes = r.useBucketPipes;
     } else if (this.#surfacesEnabled) {
@@ -2580,7 +2315,10 @@ export class TerrainPass implements RenderPass {
       AMBIENT_BIND_GROUP,
       isPrepass ? ambient.fallbackBindGroup : ambient.bindGroup,
     );
-    pass.setBindGroup(3, !isPrepass && clipSampleBindGroup ? clipSampleBindGroup : surfaces.bindGroup);
+    pass.setBindGroup(
+      3,
+      !isPrepass && clipSampleBindGroup ? clipSampleBindGroup : surfaces.bindGroup,
+    );
     pass.setVertexBuffer(0, vertexBuffer);
 
     const fineCount = this.#preparedFineCount;
@@ -3212,10 +2950,35 @@ export class TerrainPass implements RenderPass {
   }
 
   #initClipmap(token: number): Promise<void> {
-    if (!this.#device || !this.#bindGroupLayout || !this.#shadows || !this.#ambient || !this.#surfaces || !this.#vertexState) return Promise.resolve();
-    const adapter = this.#clipmap ?? new TerrainClipmapAdapter(this.#quality, this.#opts.clipmapBlocksPerFrame);
+    if (
+      !this.#device ||
+      !this.#bindGroupLayout ||
+      !this.#shadows ||
+      !this.#ambient ||
+      !this.#surfaces ||
+      !this.#vertexState
+    ) {
+      return Promise.resolve();
+    }
+    const adapter =
+      this.#clipmap ?? new TerrainClipmapAdapter(this.#quality, this.#opts.clipmapBlocksPerFrame);
     this.#clipmap = adapter;
-    const p = adapter.init({ device: this.#device, quality: this.#quality, useShaderF16: this.#useShaderF16, terrainBindGroupLayout: this.#bindGroupLayout, shadowLayout: this.#shadows.layout, ambientLayout: this.#ambient.layout, surfaceUniformBuffer: this.#surfaces.uniformBuffer, vertexState: this.#vertexState, colorTargets: TERRAIN_COLOR_TARGETS, primitiveState: TERRAIN_PRIMITIVE_STATE, depthGreater: TERRAIN_DEPTH_GREATER, depthEqual: TERRAIN_DEPTH_EQUAL, pendingSpecPromises: this.#pendingSpecPromises, isAlive: () => token === this.#initToken }).finally(() => { this.#pendingSpecPromises.delete(p); });
+    const p = adapter
+      .init({
+        device: this.#device,
+        quality: this.#quality,
+        useShaderF16: this.#useShaderF16,
+        terrainBindGroupLayout: this.#bindGroupLayout,
+        shadowLayout: this.#shadows.layout,
+        ambientLayout: this.#ambient.layout,
+        surfaceUniformBuffer: this.#surfaces.uniformBuffer,
+        vertexState: this.#vertexState,
+        pendingSpecPromises: this.#pendingSpecPromises,
+        isAlive: () => token === this.#initToken,
+      })
+      .finally(() => {
+        this.#pendingSpecPromises.delete(p);
+      });
     this.#pendingSpecPromises.add(p);
     return p;
   }

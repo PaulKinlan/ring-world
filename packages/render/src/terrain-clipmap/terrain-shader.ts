@@ -4,8 +4,8 @@ import { FRAME_UNIFORMS_WGSL } from '@arcward/core';
 import { AMBIENT_BIND_GROUP, ambientSampleWgsl } from '../ambient/resources.ts';
 import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
-import terrainMaterialRaw from '../terrain/terrain-material.wgsl?raw';
 import terrainWgsl from '../terrain/terrain.wgsl?raw';
+import terrainMaterialRaw from '../terrain/terrain-material.wgsl?raw';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import terrainBakerBodyWgsl from './terrain-baker.wgsl?raw';
 import terrainClipmapFsHelpersWgsl from './terrain-clipmap-fs.wgsl?raw';
@@ -24,10 +24,14 @@ const TERRAIN_FS_ANCHOR = '@fragment\nfn fs(in: VOut) -> @location(0) vec4<f32> 
 const TERRAIN_TAIL_ANCHOR = "  // Option B O'Neill cylinder window-strip cutout:";
 const TERRAIN_LIT_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
 
-const F16_MATERIAL_ALIASES = 'alias sm_f = f32;\nalias sm_v2 = vec2<f32>;\nalias sm_v3 = vec3<f32>;\nalias sm_v4 = vec4<f32>;';
-const F16_MATERIAL_ALIASES_ENABLED = 'alias sm_f = f16;\nalias sm_v2 = vec2<f16>;\nalias sm_v3 = vec3<f16>;\nalias sm_v4 = vec4<f16>;';
-const F16_TERRAIN_ALIASES = 'alias tf = f32;\nalias tv2 = vec2<f32>;\nalias tv3 = vec3<f32>;\nalias tv4 = vec4<f32>;';
-const F16_TERRAIN_ALIASES_ENABLED = 'alias tf = f16;\nalias tv2 = vec2<f16>;\nalias tv3 = vec3<f16>;\nalias tv4 = vec4<f16>;';
+const F16_MATERIAL_ALIASES =
+  'alias sm_f = f32;\nalias sm_v2 = vec2<f32>;\nalias sm_v3 = vec3<f32>;\nalias sm_v4 = vec4<f32>;';
+const F16_MATERIAL_ALIASES_ENABLED =
+  'alias sm_f = f16;\nalias sm_v2 = vec2<f16>;\nalias sm_v3 = vec3<f16>;\nalias sm_v4 = vec4<f16>;';
+const F16_TERRAIN_ALIASES =
+  'alias tf = f32;\nalias tv2 = vec2<f32>;\nalias tv3 = vec3<f32>;\nalias tv4 = vec4<f32>;';
+const F16_TERRAIN_ALIASES_ENABLED =
+  'alias tf = f16;\nalias tv2 = vec2<f16>;\nalias tv3 = vec3<f16>;\nalias tv4 = vec4<f16>;';
 
 const TERRAIN_LIT_CLIPMAP_NEAR = /* wgsl */ `  var ao: tf = tf(1.0);
   if (TER_HAS_AO) {
@@ -173,7 +177,13 @@ ${fallbackMiss}
 /** Composes the compute shader WGSL for TerrainClipmapBaker (`@group(0)` tile cache, `@group(1)` surfaces). */
 export function buildTerrainClipmapBakerWgsl(): string {
   const mat1 = terrainMaterialRaw.replace(/@group\(3\)\s+@binding\(/g, '@group(1) @binding(');
-  return composeWgsl(FRAME_UNIFORMS_WGSL, SEASON_LOOK_WGSL, OCTAHEDRAL_WGSL, mat1, terrainBakerBodyWgsl);
+  return composeWgsl(
+    FRAME_UNIFORMS_WGSL,
+    SEASON_LOOK_WGSL,
+    OCTAHEDRAL_WGSL,
+    mat1,
+    terrainBakerBodyWgsl,
+  );
 }
 
 /** Composes the TerrainPass fragment+vertex WGSL module for `materialClipmap: true`. */
@@ -183,7 +193,9 @@ export function buildTerrainClipmapShaderWgsl(useShaderF16 = false): string {
   if (fsIdx < 0 || tailIdx < 0) {
     throw new Error('terrain.wgsl clipmap slice anchors not found');
   }
-  const vertAndBase = terrainWgsl.slice(0, fsIdx).replace(TERRAIN_POS_ANCHOR, TERRAIN_POS_INVARIANT);
+  const vertAndBase = terrainWgsl
+    .slice(0, fsIdx)
+    .replace(TERRAIN_POS_ANCHOR, TERRAIN_POS_INVARIANT);
   const commonTail = terrainWgsl.slice(tailIdx);
   if (!commonTail.includes(TERRAIN_LIT_ANCHOR)) {
     throw new Error('terrain.wgsl lighting hook anchor not found');

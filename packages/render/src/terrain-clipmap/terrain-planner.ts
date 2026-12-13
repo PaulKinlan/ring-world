@@ -135,7 +135,7 @@ export class TerrainClipmapPlanner {
       if (lvl > (LEVEL_TARGET_TILE[l] ?? 3)) continue;
       const slotLvl = this.state.levels[l];
       const resArr = this.bakedResLevel[l];
-      if (!slotLvl || !slotLvl.hasWindow || !resArr) continue;
+      if (!slotLvl?.hasWindow || !resArr) continue;
       const bM = slotLvl.blockWorldM;
       const n = slotLvl.blocksPerSide;
       const bx0 = Math.max(slotLvl.minBlockX, Math.floor(tileMinS / bM));

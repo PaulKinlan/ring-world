@@ -46,9 +46,9 @@ export {
   TerrainClipmapAdapter,
   type TerrainClipmapAdapterStats,
 } from './terrain-bridge.ts';
-export {
-  type TerrainClipmapInitDeps,
-  type TerrainClipmapResolveBucketsArgs,
+export type {
+  TerrainClipmapInitDeps,
+  TerrainClipmapResolveBucketsArgs,
 } from './terrain-pipelines.ts';
 export { TerrainClipmapPlanner } from './terrain-planner.ts';
 export {

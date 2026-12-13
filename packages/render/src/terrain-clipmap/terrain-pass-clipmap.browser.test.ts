@@ -11,7 +11,11 @@ async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
 }
 
-function measureDiffRatio(a: Uint8Array, b: Uint8Array, channelTol = 26): { diffRatio: number; meanAbsDiff: number } {
+function measureDiffRatio(
+  a: Uint8Array,
+  b: Uint8Array,
+  channelTol = 26,
+): { diffRatio: number; meanAbsDiff: number } {
   let diffPx = 0;
   let sumAbs = 0;
   const pxCount = a.length / 4;
@@ -72,7 +76,7 @@ describe('TerrainPass toroidal material clipmap integration (WebGPU, Prototype #
         size: { width: 160, height: 96 },
         flags: new Set(),
         quality: 'low',
-        passes: [terrain],
+        passes: [{ id: 'terrain', module: { default: () => terrain } }],
         view,
         input: null,
         onDevice: (gpu) => {
@@ -80,21 +84,22 @@ describe('TerrainPass toroidal material clipmap integration (WebGPU, Prototype #
         },
       });
       try {
-        await renderer.ready;
+        await renderer.start();
+        renderer.setRing(ring);
         const dev = gpuDevice as GPUDevice | null;
         if (!dev) throw new Error('missing device');
         dev.pushErrorScope('validation');
         seedAllLevels(terrain);
 
-        for (let f = 0; f < warmupFrames; f++) {
-          renderer.renderOnce(f * 0.016);
+        let shot = (await captureFrame(renderer)).rgba.slice();
+        for (let f = 1; f < warmupFrames; f++) {
           await terrain.waitForPendingPipelines();
+          shot = (await captureFrame(renderer)).rgba.slice();
         }
-        const shot = await captureFrame(renderer, { timeS: warmupFrames * 0.016 });
         const stats = terrain.clipmapStats;
         const err = await dev.popErrorScope();
         expect(err?.message ?? null).toBeNull();
-        return { shot, stats, terrain, renderer, dev };
+        return { rgba: shot, stats, terrain, renderer, dev };
       } catch (e) {
         renderer.destroy();
         throw e;
@@ -105,7 +110,7 @@ describe('TerrainPass toroidal material clipmap integration (WebGPU, Prototype #
     const baseline = await runScenario(false, 4);
     expect(baseline.stats).toBeNull();
     expect(baseline.terrain.materialClipmapEnabled).toBe(false);
-    expect(hasAnyLitPixel(baseline.shot.pixels)).toBe(true);
+    expect(hasAnyLitPixel(baseline.rgba)).toBe(true);
     baseline.renderer.destroy();
 
     // 2. materialClipmap=true converges amortized <=8 blocks/frame, hits stationary 0 work, and holds visual parity
@@ -115,20 +120,20 @@ describe('TerrainPass toroidal material clipmap integration (WebGPU, Prototype #
     expect(clip.stats?.totalBlocksBaked ?? 0).toBeGreaterThan(0);
     expect(clip.stats?.lastFrameBlocksBaked ?? 99).toBeLessThanOrEqual(8);
     expect(clip.stats?.stationarySkips ?? 0).toBeGreaterThan(0);
-    expect(hasAnyLitPixel(clip.shot.pixels)).toBe(true);
+    expect(hasAnyLitPixel(clip.rgba)).toBe(true);
 
-    const diff = measureDiffRatio(baseline.shot.pixels, clip.shot.pixels);
+    const diff = measureDiffRatio(baseline.rgba, clip.rgba);
     expect(diff.meanAbsDiff).toBeLessThan(12);
     expect(diff.diffRatio).toBeLessThan(0.08);
 
     // 3. Runtime toggle off -> on still validates cleanly with 0 GPU errors
     clip.dev.pushErrorScope('validation');
     clip.terrain.setMaterialClipmap(false);
-    clip.renderer.renderOnce(1.0);
+    await captureFrame(clip.renderer);
     clip.terrain.setMaterialClipmap(true);
     await clip.terrain.waitForPendingPipelines();
-    const toggleShot = await captureFrame(clip.renderer, { timeS: 1.016 });
-    expect(hasAnyLitPixel(toggleShot.pixels)).toBe(true);
+    const toggleShot = await captureFrame(clip.renderer);
+    expect(hasAnyLitPixel(toggleShot.rgba)).toBe(true);
     const toggleErr = await clip.dev.popErrorScope();
     expect(toggleErr?.message ?? null).toBeNull();
     clip.renderer.destroy();

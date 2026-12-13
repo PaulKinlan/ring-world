@@ -12,7 +12,14 @@ import {
   TerrainClipmapPlanner,
 } from './index.ts';
 
-function seedTile(pool: TileLayerPool, ring: RingSpec, ringKey: string, level: number, ts: number, tu: number): TileData {
+function seedTile(
+  pool: TileLayerPool,
+  ring: RingSpec,
+  ringKey: string,
+  level: number,
+  ts: number,
+  tu: number,
+): TileData {
   const data = generateSyntheticTile(ring, ringKey, { level, ts, tu });
   pool.allocate(data, 1);
   return data;
@@ -39,7 +46,19 @@ describe('TerrainClipmapPlanner & WGSL composition (Prototype #1 Slice 1B, #5376
     expect(Math.abs(o0.camClipS)).toBeLessThan(8192);
 
     const params = new Float32Array(16);
-    const baked = planner.planAndPackBlocks(pool, greatRing, rk, o0.camClipS, o0.camClipU, 1, 0, 8, params, true, false);
+    const baked = planner.planAndPackBlocks(
+      pool,
+      greatRing,
+      rk,
+      o0.camClipS,
+      o0.camClipU,
+      1,
+      0,
+      8,
+      params,
+      true,
+      false,
+    );
     expect(baked).toBeGreaterThan(0);
     expect(baked).toBeLessThanOrEqual(8);
 
@@ -86,7 +105,19 @@ describe('TerrainClipmapPlanner & WGSL composition (Prototype #1 Slice 1B, #5376
 
     let total = 0;
     for (let f = 0; f < 64; f++) {
-      const n = planner.planAndPackBlocks(pool, ring, rk, camClipS, camClipU, 1, 0, 8, params, true, false);
+      const n = planner.planAndPackBlocks(
+        pool,
+        ring,
+        rk,
+        camClipS,
+        camClipU,
+        1,
+        0,
+        8,
+        params,
+        true,
+        false,
+      );
       expect(n).toBeLessThanOrEqual(8);
       total += n;
       if (n === 0 && planner.pendingDirtyCount === 0) break;
@@ -94,7 +125,19 @@ describe('TerrainClipmapPlanner & WGSL composition (Prototype #1 Slice 1B, #5376
     expect(total).toBeGreaterThan(0);
 
     // Stationary frame after convergence produces 0 baked blocks
-    const stat = planner.planAndPackBlocks(pool, ring, rk, camClipS, camClipU, 1, 0, 8, params, true, false);
+    const stat = planner.planAndPackBlocks(
+      pool,
+      ring,
+      rk,
+      camClipS,
+      camClipU,
+      1,
+      0,
+      8,
+      params,
+      true,
+      false,
+    );
     expect(stat).toBe(0);
     expect(planner.pendingDirtyCount).toBe(0);
   });
@@ -102,17 +145,23 @@ describe('TerrainClipmapPlanner & WGSL composition (Prototype #1 Slice 1B, #5376
   it('composes compute baker and f32/f16 clipmap render WGSL cleanly without surface texture fetches in fsClipmap', () => {
     const bakerWgsl = buildTerrainClipmapBakerWgsl();
     expect(bakerWgsl).toContain('@group(0) @binding(0) var<uniform> frame: FrameUniforms;');
-    expect(bakerWgsl).toContain('@group(1) @binding(0) var<uniform> surfaceMat: SurfaceMaterialUniforms;');
+    expect(bakerWgsl).toContain(
+      '@group(1) @binding(0) var<uniform> surfaceMat: SurfaceMaterialUniforms;',
+    );
     expect(bakerWgsl).toContain('evaluateTerrainSurfaceGrad(');
     expect(bakerWgsl).toContain('textureStore(');
 
     const analytical = buildAnalyticalSurfaceMaterialWgsl(3, 4);
-    expect(analytical).toContain('@group(3) @binding(4) var<uniform> surfaceMat: SurfaceMaterialUniforms;');
+    expect(analytical).toContain(
+      '@group(3) @binding(4) var<uniform> surfaceMat: SurfaceMaterialUniforms;',
+    );
     expect(analytical).not.toContain('surfaceNormalTex');
 
     const renderF32 = buildTerrainClipmapShaderWgsl(false);
     expect(renderF32).toContain('@group(3) @binding(0) var<uniform> cmInfo: TerrainClipmapInfo;');
-    expect(renderF32).toContain('@group(3) @binding(4) var<uniform> surfaceMat: SurfaceMaterialUniforms;');
+    expect(renderF32).toContain(
+      '@group(3) @binding(4) var<uniform> surfaceMat: SurfaceMaterialUniforms;',
+    );
     expect(renderF32).toContain('fn fsClipmap(');
     expect(renderF32).toContain('fn fsClipmapFar(');
     expect(renderF32).toContain('sampleTerrainClipmapPass(');
