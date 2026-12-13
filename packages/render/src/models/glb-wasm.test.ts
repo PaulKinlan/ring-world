@@ -5,6 +5,7 @@ import { BUDGETS, MODEL_VERTEX_LAYOUT } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { readModelGlb, readModelGlbWithLayout } from './glb.ts';
+import { decodeRuntimeGlb } from './glb-decoder.ts';
 import { GLB_WASM_BASE64 } from './glb-wasm/bytes.ts';
 import {
   decodeGlbWasmBase64,
@@ -163,10 +164,10 @@ describe('render-models GLB WAT/WASM kernel (#1963)', () => {
         );
 
         setGlbWasmDisabled(false);
-        const wasmOut = readModelGlbWithLayout(ab);
+        const wasmOut = decodeRuntimeGlb(ab);
 
         setGlbWasmDisabled(true);
-        const tsOut = readModelGlbWithLayout(ab);
+        const tsOut = decodeRuntimeGlb(ab);
 
         expect(wasmOut.model.positions).toEqual(tsOut.model.positions);
         expect(wasmOut.model.normalsOct).toEqual(tsOut.model.normalsOct);
