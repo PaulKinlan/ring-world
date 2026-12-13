@@ -11,7 +11,7 @@
 ;;   0x0C00 .. 0x0E87 : batch[7] static 92-byte templates (stride 92 B, offset 3072)
 
 (module
-  (memory (export "memory") 1)
+  (memory (export "memory") 1 1)
 
   ;; batch 0: fc_dust (land, ow <= 0.5)
   (data (i32.const 3072) "\0b\00\00\00\1d\00\00\00\00\00\00\00\00\00\80\3f\7b\14\2e\3f\8f\c2\75\3e\ec\51\38\3f\8f\c2\75\3d\ec\51\78\bf\8f\c2\f5\3c\29\5c\0f\3e\29\5c\0f\3d\ec\51\38\3e\0a\d7\23\3d\b6\f3\7d\3d\00\00\10\41\a6\9b\44\3c\42\60\65\3c\ae\47\61\3f\8f\c2\75\3e\1f\85\eb\3e\00\00\40\3f\00\00\80\3f")
