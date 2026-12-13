@@ -22,7 +22,7 @@ import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 export const GLACIER_CALVING_FLAG = 'glacier-calving';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 63 = 373` (strictly after `ocean-dolphins` `372`
+ * Pass order: unused slot `PASS_ORDER.clouds + 63 = 373` (strictly after `372`
  * and strictly before `PASS_ORDER.resolve` `800`).
  */
 export const GLACIER_CALVING_PASS_ORDER = PASS_ORDER.clouds + 63; // 373
