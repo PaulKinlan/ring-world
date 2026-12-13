@@ -62,8 +62,17 @@ optional query parameters in canonical override order (`class`, `radius`, `width
 - **`?bands=<1 | even 2..12>`**: selects continuous (`1`, omitted as default) or even strip count
   (`2, 4, 6, 8, 10, 12`). Odd, non-integer, negative, zero, or out-of-range (`> 12`) values are
   dropped on parse and omitted on format.
-- Example canonical link: `/r/island-three?ends=caps&bands=6`. Parsed overrides flow straight
+- Example canonical link: `/r/glasshouse?ends=caps&bands=6`. Parsed overrides flow straight
   through `buildRing` -> `ringSpecFromName` so URL links regenerate matching cylinders reliably.
+- **What a capped link gets (task `ringspec-capped-link-defaults`):** its size is drawn from the
+  name inside the cylinder ranges, like any ring. Unless the overrides say otherwise it gets the
+  generator its strips need (`oneill-banded-v1` with window strips, `oneill-habitat-v1` without),
+  the class's built (`artificial`) light, so its day is a mirror or lamp cycle rather than one spin,
+  and `lightSources` from its strips (`cylinderLightSourcesFor` in `@arcward/ringspec`, the same
+  rule the preset switcher uses).
+- **Preset switcher links** (`?flags=oneill-cylinder`) pick a reference preset by name, for
+  example `/r/glasshouse?cylinder=banded-cylinder&flags=oneill-cylinder,cylinder-light-sources`
+  (`closed-cylinder`, `banded-cylinder`, `deep-cylinder`, `topopolis`, `open`).
 
 ## Rendering and worldgen integration
 
@@ -78,4 +87,13 @@ optional query parameters in canonical override order (`class`, `radius`, `width
    (`packages/worldgen/src/weather/profiles.ts`), and dedicated render passes such as end-cap veil
    and mirror glint.
 3. **Frame budgets:** All cylinder rendering uses raw WebGPU and respects the frame budgets
-   defined in `@arcward/core` (`08-performance-and-observability.md`).
+   defined in `@arcward/core` (`08-performance-and-observability.md`). What only a cylinder draws
+   has its own lines, `CYLINDER_GPU_BUDGETS_MS` (task `contract-cylinder-gpu-budgets`):
+
+   | Tier | End caps (share of `sky`) | Window strips (share of `terrain`) | Cylinder effects | Paid by |
+   | --- | --- | --- | --- | --- |
+   | laptop | 0.15 ms | 0.1 ms | 0.2 ms | frame headroom |
+   | hero | 0.2 ms | 0.15 ms | 0.4 ms | `clouds` (1.4 -> 1.0 ms) |
+
+   Provisional until measured on real GPUs (task `cylinder-gpu-measure`); both cylinder flags stay
+   off by default until they hold.
