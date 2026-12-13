@@ -17,7 +17,7 @@ export {
 
 export const WASM_PAGE_BYTES = 65_536;
 
-export interface WasmMemoryInspection {
+interface WasmMemoryInspection {
   readonly hasMemory: boolean;
   readonly imported: boolean;
   readonly initialPages: number;
@@ -54,7 +54,7 @@ export interface JsColdCostProfile {
   readonly compileOk: boolean;
 }
 
-export interface WasmBreakEvenInput {
+interface WasmBreakEvenInput {
   readonly decodeMs: number;
   readonly compileMs: number;
   readonly instantiateMs: number;
@@ -65,7 +65,7 @@ export interface WasmBreakEvenInput {
   readonly compiledPerWorker?: boolean;
 }
 
-export interface WasmBreakEvenResult {
+interface WasmBreakEvenResult {
   readonly coldOverheadMs: number;
   readonly breakEvenCalls: number;
   readonly amortizedNetMs: number | null;

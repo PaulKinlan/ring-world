@@ -16,7 +16,7 @@ export interface ParsedFileLinks {
   readonly definedExports: ReadonlySet<string>;
 }
 
-export interface RealmSeed {
+interface RealmSeed {
   readonly realm: RuntimeThreadRealm;
   readonly entryRel: string;
   readonly mode: 'eager' | 'lazy' | 'ephemeral';
