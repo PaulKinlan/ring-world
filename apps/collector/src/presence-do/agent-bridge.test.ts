@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { Env } from '../env.ts';
+import { emitAgentPresencePose } from '../mcp/presence-hook.ts';
 import {
   HEADLESS_AGENT_MIN_INTERVAL_MS,
   HEADLESS_AGENT_TTL_MS,
@@ -10,7 +12,14 @@ import {
 } from './agent-bridge.ts';
 import { decodePosePacket, POSE_PACKET_BYTES, POSE_PACKET_VERSION } from './codec.ts';
 import { RegionShardDO } from './region-shard-do.ts';
-import type { DoStateLike, DoStorageLike, DoWebSocketLike } from './types.ts';
+import { isValidAttachment, isValidPersistedVirtualAgent } from './shard-helpers.ts';
+import {
+  type DoStateLike,
+  type DoStorageLike,
+  type DoWebSocketLike,
+  validatePresenceAuthor,
+  validateTrustedAgentAuthor,
+} from './types.ts';
 
 function createMemoryStorage(): DoStorageLike & { nextAlarm: number | null } {
   const kv = new Map<string, unknown>();
@@ -709,6 +718,201 @@ describe('RegionShardDO hibernation & int32/float32 bounds regressions', () => {
       humans: 2,
       agents: 0,
       readOnlySubscribers: 0,
+    });
+  });
+});
+
+describe('Server-minted agent owner validation in trusted agent bridge (#5570)', () => {
+  const VALID_SERVER_MINTED = 'agent:p_0123456789abcdef0123456789abcdef:1';
+  const VALID_SLOT_12 = 'agent:p_fedcba9876543210fedcba9876543210:12';
+
+  it('accepts agent:p_<32 lowercase hex>:<slot> only in trusted agent validation and rejects forged/malformed variants', () => {
+    expect(validateTrustedAgentAuthor(VALID_SERVER_MINTED)).toEqual({
+      authorId: VALID_SERVER_MINTED,
+      actorKind: 'agent',
+    });
+    expect(validateTrustedAgentAuthor(VALID_SLOT_12)).toEqual({
+      authorId: VALID_SLOT_12,
+      actorKind: 'agent',
+    });
+    expect(
+      validatePresenceAuthor(VALID_SERVER_MINTED, 'agent', { allowServerMintedAgent: true }),
+    ).toEqual({
+      authorId: VALID_SERVER_MINTED,
+      actorKind: 'agent',
+    });
+
+    // Default validatePresenceAuthor and human paths must ALWAYS reject server-minted agent IDs.
+    expect(validatePresenceAuthor(VALID_SERVER_MINTED, 'agent')).toBeNull();
+    expect(validatePresenceAuthor(VALID_SERVER_MINTED, 'human')).toBeNull();
+    expect(
+      validatePresenceAuthor(VALID_SERVER_MINTED, 'human', { allowServerMintedAgent: true }),
+    ).toBeNull();
+
+    // Public human author bounds (1..64 chars) remain unchanged.
+    expect(validatePresenceAuthor('p_0123456789abcdef0123456789abcdef', 'human')).toEqual({
+      authorId: 'p_0123456789abcdef0123456789abcdef',
+      actorKind: 'human',
+    });
+    expect(validatePresenceAuthor('a'.repeat(64), 'human')).toEqual({
+      authorId: 'a'.repeat(64),
+      actorKind: 'human',
+    });
+    expect(validatePresenceAuthor('a'.repeat(65), 'human')).toBeNull();
+
+    // Forged / malformed server-minted agent owners must be rejected even on the trusted bridge.
+    const invalidIds = [
+      'agent:p_0123456789abcdef0123456789abcdef:0', // slot 0
+      'agent:p_0123456789abcdef0123456789abcdef:01', // leading zero
+      'agent:p_0123456789abcdef0123456789abcdef:-1', // negative slot
+      'agent:p_0123456789abcdef0123456789abcdef:scout', // non-numeric slot
+      'agent:p_0123456789abcdef0123456789abcdef:1:extra', // extra colon
+      'agent:p_0123456789ABCDEF0123456789abcdef:1', // uppercase hex
+      'agent:p_0123456789abcdef0123456789abcde:1', // 31 hex chars
+      'agent:p_0123456789abcdef0123456789abcdef0:1', // 33 hex chars
+      'agent:p_0123456789abcdef0123456789abcdeg:1', // non-hex char
+      'agent:q_0123456789abcdef0123456789abcdef:1', // wrong prefix
+      'agent:p-0123456789abcdef0123456789abcdef:1', // hyphen instead of underscore
+      'agent:p_0123456789abcdef0123456789abcdef:1234567', // > 6 digits
+      'agent:arbitrary_provider_longer_than_24c:1', // non-p_ provider > 24 chars
+      'AGENT:p_0123456789abcdef0123456789abcdef:1', // uppercase prefix
+      'p_0123456789abcdef0123456789abcdef:1', // missing agent: prefix
+    ];
+    for (const badId of invalidIds) {
+      expect(validateTrustedAgentAuthor(badId), badId).toBeNull();
+      expect(
+        validateHeadlessAgentPoseInput({
+          authorId: badId,
+          form: 'explorer',
+          pos: { ts0: 0, s: 10, u: 10, h: 5 },
+          yawRad: 0,
+          pitchRad: 0,
+        }).ok,
+        badId,
+      ).toBe(false);
+    }
+
+    // WS socket attachments do not permit server-minted agent IDs (bridge-only).
+    expect(
+      isValidAttachment({
+        entityId: 1,
+        authorId: VALID_SERVER_MINTED,
+        actorKind: 'agent',
+        readOnly: false,
+        hideAgents: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('supports server-minted agent owners end-to-end across emitAgentPresencePose, DO hibernation, and /internal/agent-leave', async () => {
+    let nowMs = 1_700_000_000_000;
+    const state = createFakeDoState();
+    const shard = new RegionShardDO(state, { now: () => nowMs });
+
+    const visibleViewer = new FakeWebSocket();
+    const hiddenViewer = new FakeWebSocket();
+    shard.attachSocket(visibleViewer, {
+      authorId: 'explorer-ada',
+      actorKind: 'human',
+      hideAgents: false,
+    });
+    shard.attachSocket(hiddenViewer, {
+      authorId: 'explorer-quiet',
+      actorKind: 'human',
+      hideAgents: true,
+    });
+
+    // Forward through MCP presence-hook (emitAgentPresencePose) -> POST /internal/agent-pose.
+    const fakeEnv = {
+      REGION_SHARD_DO: {
+        idFromName: (name: string) =>
+          ({ name, toString: () => name }) as unknown as DurableObjectId,
+        get: () => shard as unknown as DurableObjectStub,
+      },
+    } as unknown as Env;
+    const emitted = await emitAgentPresencePose(
+      {
+        ringKey: 'amber-hollow',
+        authorId: VALID_SERVER_MINTED,
+        mode: 'flycycle',
+        pos: { ts0: 1, s: 40, u: 25, h: 18 },
+        yawRad: 0.5,
+        pitchRad: -0.05,
+        circumferenceM: 262_144,
+      },
+      fakeEnv,
+    );
+    expect(emitted.emitted).toBe(true);
+    expect(visibleViewer.sentBinary).toHaveLength(1);
+    expect(hiddenViewer.sentBinary).toHaveLength(0);
+    const decoded = decodePosePacket(visibleViewer.sentBinary[0] as Uint8Array);
+    expect(decoded?.actorKind).toBe('agent');
+    expect(decoded?.mode).toBe('flycycle');
+    expect(shard.getVirtualAgentCount()).toBe(1);
+
+    // Persisted virtual agent record preserves full 42-char server-minted authorId and passes hydration guard.
+    const persisted = await state.storage.get<{ agents: unknown[] }>('presence:virtualAgents:v1');
+    expect(persisted?.agents).toHaveLength(1);
+    const persistedAgent = persisted?.agents[0];
+    expect(isValidPersistedVirtualAgent(persistedAgent)).toBe(true);
+    expect((persistedAgent as { authorId?: string } | undefined)?.authorId).toBe(
+      VALID_SERVER_MINTED,
+    );
+
+    // Cold wake on a new RegionShardDO instance preserves entityId and 10 Hz rate limit.
+    nowMs += 40;
+    const wokenShard = new RegionShardDO(state, { now: () => nowMs });
+    const rateLimited = await pushAgentPoseToShard(wokenShard, {
+      authorId: VALID_SERVER_MINTED,
+      form: 'flycycle',
+      pos: { ts0: 1, s: 41, u: 25, h: 18 },
+      yawRad: 0.5,
+      pitchRad: -0.05,
+    });
+    expect(rateLimited).toMatchObject({ ok: false, status: 429, code: 'rate_limited' });
+
+    nowMs += HEADLESS_AGENT_MIN_INTERVAL_MS;
+    const updated = await pushAgentPoseToShard(wokenShard, {
+      authorId: VALID_SERVER_MINTED,
+      form: 'flycycle',
+      pos: { ts0: 1, s: 45, u: 25, h: 18 },
+      yawRad: 0.6,
+      pitchRad: 0,
+    });
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.authorId).toBe(VALID_SERVER_MINTED);
+    expect(updated.entityId).toBe(decoded?.entityId);
+
+    // Forged server-minted ID is rejected with 400 on /internal/agent-leave.
+    const badLeave = await wokenShard.fetch(
+      new Request(`https://region-shard.internal${INTERNAL_AGENT_LEAVE_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ authorId: 'agent:p_0123456789ABCDEF0123456789abcdef:1' }),
+      }),
+    );
+    expect(badLeave.status).toBe(400);
+
+    // Valid /internal/agent-leave removes the server-minted virtual agent and broadcasts peer_left.
+    visibleViewer.sentText.length = 0;
+    const leaveRes = await wokenShard.fetch(
+      new Request(`https://region-shard.internal${INTERNAL_AGENT_LEAVE_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ authorId: VALID_SERVER_MINTED }),
+      }),
+    );
+    expect(leaveRes.status).toBe(200);
+    expect(await leaveRes.json()).toEqual({
+      ok: true,
+      authorId: VALID_SERVER_MINTED,
+      removed: true,
+    });
+    expect(wokenShard.getVirtualAgentCount()).toBe(0);
+    expect(visibleViewer.sentText.map((s) => JSON.parse(s))).toContainEqual({
+      type: 'peer_left',
+      entityId: updated.entityId,
     });
   });
 });
