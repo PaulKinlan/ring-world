@@ -3,6 +3,7 @@
 //
 // `survival-kernel.wasm` is strictly <= 4,096 B with zero imports so
 // `new WebAssembly.Module(bytes)` compiles synchronously in AudioWorklet, Worker, and Node.
+import { decodeWasmBase64 } from '../../dsp-wasm/runtime.ts';
 import { SURVIVAL_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const SURVIVAL_WASM_MAX_CHUNK = 4096;
@@ -39,32 +40,9 @@ export interface SurvivalWasmRuntime {
   cueTableReady: boolean;
 }
 
-const B64_LUT = (() => {
-  const lut = new Uint8Array(128).fill(255);
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  for (let i = 0; i < chars.length; i++) lut[chars.charCodeAt(i)] = i;
-  return lut;
-})();
-
 /** Pure-JS base64 decoder (`atob`-free, safe inside `AudioWorkletGlobalScope`). */
 export function decodeSurvivalWasmBase64(b64: string): Uint8Array<ArrayBuffer> {
-  let pad = 0;
-  if (b64.endsWith('==')) pad = 2;
-  else if (b64.endsWith('=')) pad = 1;
-  const len = (b64.length >> 2) * 3 - pad;
-  const out = new Uint8Array(new ArrayBuffer(len));
-  let o = 0;
-  for (let i = 0; i < b64.length; i += 4) {
-    const a = B64_LUT[b64.charCodeAt(i) & 127] ?? 0;
-    const b = B64_LUT[b64.charCodeAt(i + 1) & 127] ?? 0;
-    const c = B64_LUT[b64.charCodeAt(i + 2) & 127] ?? 0;
-    const d = B64_LUT[b64.charCodeAt(i + 3) & 127] ?? 0;
-    const n = (a << 18) | (b << 12) | (c << 6) | d;
-    if (o < len) out[o++] = (n >>> 16) & 0xff;
-    if (o < len) out[o++] = (n >>> 8) & 0xff;
-    if (o < len) out[o++] = n & 0xff;
-  }
-  return out;
+  return decodeWasmBase64(b64);
 }
 
 let cachedRuntime: SurvivalWasmRuntime | null | undefined;
