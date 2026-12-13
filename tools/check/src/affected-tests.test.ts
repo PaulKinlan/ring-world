@@ -381,6 +381,63 @@ describe('planAffectedBrowserTests', () => {
     expect(webShared.mode).toBe('full');
   });
 
+  it('isolates render in targeted, full, changed and workspace-wide schedules (#5307)', () => {
+    const root = makeTempRepo();
+    seedSyntheticWorkspace(root);
+    const opts = {
+      browser: 'affected' as const,
+      runAllBrowser: false,
+      fullTests: false,
+      base: 'origin/main',
+      all: false,
+      rootChanged: false,
+      changedFiles: ['packages/render/src/glass-hud/tonemap.wgsl', 'apps/web/src/leaf/widget.ts'],
+      changedBrowserNames: ['@arcward/render', '@arcward/web'],
+      coreScope: ['--affected'],
+      turboPrefix: ['exec', 'turbo', 'run'],
+      cacheArgs: [],
+      quiet: ['--continue'],
+      repoRoot: root,
+    };
+    const targeted = buildPhase2bBrowserSchedule(opts).commands;
+    expect(targeted.filter((c) => c.renderOnly)).toHaveLength(1);
+    expect(targeted.find((c) => c.renderOnly)?.args).toContain(
+      'src/glass-hud/glass-hud-pass.browser.test.ts',
+    );
+    for (const overrides of [
+      { fullTests: true },
+      { browser: 'changed' as const },
+      { rootChanged: true },
+    ]) {
+      const commands = buildPhase2bBrowserSchedule({ ...opts, ...overrides }).commands;
+      expect(commands).toHaveLength(2);
+      expect(
+        commands.find((c) => c.renderOnly)?.args.filter((a) => a.startsWith('--filter')),
+      ).toEqual(['--filter=@arcward/render']);
+      expect(
+        commands.find((c) => !c.renderOnly)?.args.filter((a) => a.startsWith('--filter')),
+      ).toEqual(['--filter=@arcward/web']);
+    }
+    for (const coreScope of [[], ['--affected']]) {
+      const commands = buildPhase2bBrowserSchedule({
+        ...opts,
+        runAllBrowser: true,
+        coreScope,
+      }).commands;
+      expect(commands).toHaveLength(2);
+      for (const cmd of commands) {
+        expect(cmd.args).toEqual([
+          ...opts.turboPrefix,
+          'test:browser',
+          ...coreScope,
+          cmd.renderOnly ? '--filter=@arcward/render' : '--filter=!@arcward/render',
+          '--continue',
+          '--concurrency=1',
+        ]);
+      }
+    }
+  });
+
   it('builds serialized Phase 2b schedules with cacheArgs for full runs and direct vitest for targeted runs', () => {
     const root = makeTempRepo();
     seedSyntheticWorkspace(root);
