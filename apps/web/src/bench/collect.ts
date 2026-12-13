@@ -7,6 +7,12 @@ import {
   type Quality,
 } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
+import {
+  COALESCED_GPU_PASSES_EVENT,
+  type CoalescedGpuGroups,
+  cloneCoalescedGroups,
+  parseCoalescedGpuEvent,
+} from '../shared/coalesced-gpu.ts';
 import type {
   BenchAdapterInfo,
   BenchHistSummary,
@@ -160,6 +166,7 @@ export class BenchCollector implements Sink {
   #timestamps = false;
   #firstFrameMs: number | null = null;
   #renderSize: BenchRenderSizeSummary | undefined;
+  #coalescedGpuPasses: CoalescedGpuGroups = {};
 
   /** Worker threads (non-main) that have delivered at least one record so far. */
   get workerThreads(): ReadonlySet<string> {
@@ -280,6 +287,9 @@ export class BenchCollector implements Sink {
           if (timestamps === true) this.#timestamps = true;
         } else if (r.n === 'render.fatal') {
           this.recordError(`[render] fatal: ${String(dField(r.d, 'reason'))}`);
+        } else if (r.n === COALESCED_GPU_PASSES_EVENT) {
+          const parsed = parseCoalescedGpuEvent(r.d);
+          if (parsed !== undefined) this.#coalescedGpuPasses = parsed;
         } else if (r.n === 'render.size' && r.d && typeof r.d === 'object' && !Array.isArray(r.d)) {
           const ow = dField(r.d, 'ow');
           const oh = dField(r.d, 'oh');
@@ -371,6 +381,9 @@ export class BenchCollector implements Sink {
       }
     }
 
+    const coalescedGpuPasses = cloneCoalescedGroups(this.#coalescedGpuPasses);
+    const hasCoalesced = Object.keys(coalescedGpuPasses).length > 0;
+
     return {
       scene: meta.scene,
       address: meta.address,
@@ -388,6 +401,7 @@ export class BenchCollector implements Sink {
       errors: [...this.#errors],
       ...(hasGpu ? { gpuSumP50Ms: round3(gpuSumP50), gpuSumP95Ms: round3(gpuSumP95) } : {}),
       ...(this.#renderSize ? { renderSize: { ...this.#renderSize } } : {}),
+      ...(hasCoalesced ? { coalescedGpuPasses } : {}),
     };
   }
 }

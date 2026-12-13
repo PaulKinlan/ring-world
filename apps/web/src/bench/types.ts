@@ -59,6 +59,8 @@ export interface BenchResult {
   gpuSumP50Ms?: number;
   gpuSumP95Ms?: number;
   renderSize?: BenchRenderSizeSummary;
+  /** Downstream passes whose draws coalesced into each host pass's `gpu.<host>` render pass (#5746). */
+  coalescedGpuPasses?: Record<string, string[]>;
 }
 
 /** Running benchmark handle returned by `runBench` / `attachBench`. */

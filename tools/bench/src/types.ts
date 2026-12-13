@@ -94,6 +94,8 @@ export interface SceneReport {
   gpuSumP50Ms?: number;
   gpuSumP95Ms?: number;
   renderSize?: BenchRenderSizeSummary;
+  /** Downstream passes whose draws coalesced into each host pass's `gpu.<host>` render pass (#5746). */
+  coalescedGpuPasses?: Record<string, string[]>;
 }
 
 /** Compact per-metric statistics stored inside `BenchJsonSummary` (#286). */
