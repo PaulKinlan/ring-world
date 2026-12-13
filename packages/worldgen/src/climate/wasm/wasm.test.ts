@@ -1,6 +1,5 @@
-import { dexp } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
-import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { climateInto, createClimateSample, ringClimate } from '../climate.ts';
@@ -9,22 +8,28 @@ import {
   getClimateKernelWasmModule,
   isClimateWasmAvailable,
   setClimateWasmDisabledForTest,
+  tryMarchAndBlurClimateWasm,
   trySampleClimateWasm,
 } from './index.ts';
 
-describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
-  it('ships a valid <= 4,096 B synchronous WebAssembly module', () => {
+describe('worldgen/climate WAT/WASM kernel (#1479, #5376)', () => {
+  it('ships a valid <= 4,096 B zero-import bounded-memory Fixed-Width v128 WebAssembly module', () => {
     const bytes = getClimateKernelWasmBytes();
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
     expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(getClimateKernelWasmModule()).not.toBeNull();
+    const mod = getClimateKernelWasmModule();
+    expect(mod).not.toBeNull();
     expect(isClimateWasmAvailable()).toBe(true);
-    // Initializing climate-kernel.wasm must prime detmath's lazy `dexp` binding so `env.dexp`
-    // links directly to the raw WebAssembly export (native code, zero JS trampoline).
-    expect(Function.prototype.toString.call(dexp)).toContain('[native code]');
+    // Zero external imports: fdlibm dexp is inlined for 0-ULP standalone execution.
+    expect(WebAssembly.Module.imports(mod as WebAssembly.Module)).toEqual([]);
+    // Strictly bounded 4-page linear memory (256 KiB, maxPages = 4).
+    const inst = new WebAssembly.Instance(mod as WebAssembly.Module);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(4 * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
   });
 
-  it('matches pure-TypeScript heightM, rain grids, and climateInto samples bit-for-bit across presets and rim/seam edges', () => {
+  it('matches pure-TypeScript heightM, rain grids, and climateInto samples bit-for-bit (0-ULP Object.is) across presets and rim/seam edges', () => {
     for (const [name, overrides] of Object.entries(presets)) {
       const spec = ringSpecFromName(`climate-wasm-${name}`, overrides).spec;
       setClimateWasmDisabledForTest(false);
@@ -43,23 +48,25 @@ describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
         expect(gW.windSign).toBe(gT.windSign);
 
         for (let i = 0; i < gW.heightM.length; i++) {
-          if (gW.heightM[i] !== gT.heightM[i]) {
+          if (!Object.is(gW.heightM[i], gT.heightM[i])) {
             throw new Error(
               `heightM mismatch preset=${name} idx=${i}: wasm=${gW.heightM[i]} ts=${gT.heightM[i]}`,
             );
           }
         }
         for (let i = 0; i < gW.rain.length; i++) {
-          if (gW.rain[i] !== gT.rain[i]) {
+          if (!Object.is(gW.rain[i], gT.rain[i])) {
             throw new Error(
               `rain mismatch preset=${name} idx=${i}: wasm=${gW.rain[i]} ts=${gT.rain[i]}`,
             );
           }
         }
 
-        // Cover random points plus exact rim boundaries (u = +-1) and seam wraps (s < 0, s >= 1).
+        // Cover random points plus exact rim boundaries (u = +-1), signed zero, and seam wraps.
         const edgeCoords: Array<readonly [number, number, number | undefined]> = [
           [0, -1, undefined],
+          [-0, -0, undefined],
+          [-0, 0, -0],
           [0.5, 1, undefined],
           [1 - 1e-12, 1, 2400],
           [-1e-6, -0.95, 0],
@@ -74,14 +81,89 @@ describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
           climateInto(ctxW, s, u, sampleW, groundM);
           setClimateWasmDisabledForTest(true);
           climateInto(ctxT, s, u, sampleT, groundM);
-          expect(sampleW.rainMm).toBe(sampleT.rainMm);
-          expect(sampleW.tempC).toBe(sampleT.tempC);
-          expect(sampleW.wetness).toBe(sampleT.wetness);
+          expect(Object.is(sampleW.rainMm, sampleT.rainMm)).toBe(true);
+          expect(Object.is(sampleW.tempC, sampleT.tempC)).toBe(true);
+          expect(Object.is(sampleW.wetness, sampleT.wetness)).toBe(true);
         }
       } finally {
         setClimateWasmDisabledForTest(false);
       }
     }
+  });
+
+  it('matches pure-TS bit-for-bit on custom generators and O-Neill Option B via tryMarchAndBlurClimateWasm without aliasing', () => {
+    const customSpecs = [
+      ringSpecFromName('climate-custom-mangrove', {
+        ...presets.small,
+        generator: 'mangrove-deltas-v1',
+      }).spec,
+      {
+        ...ringSpecFromName('climate-custom-oneill', cylinderPresets.islandThree).spec,
+        ends: 'caps' as const,
+        bands: 6,
+        generator: 'oneill-banded-v1' as const,
+      },
+    ];
+    for (const spec of customSpecs) {
+      setClimateWasmDisabledForTest(false);
+      const ctxW = ringContext(spec);
+      const gW = ringClimate(ctxW);
+
+      setClimateWasmDisabledForTest(true);
+      const ctxT = ringContext(spec);
+      const gT = ringClimate(ctxT);
+      setClimateWasmDisabledForTest(false);
+
+      for (let i = 0; i < gW.rain.length; i++) {
+        if (!Object.is(gW.rain[i], gT.rain[i])) {
+          throw new Error(`custom rain mismatch idx=${i}: wasm=${gW.rain[i]} ts=${gT.rain[i]}`);
+        }
+      }
+    }
+
+    // Verify tryMarchAndBlurClimateWasm rejects malformed inputs and invalidates activeGridRef.
+    const ctxRef = ringContext(ringSpecFromName('climate-march-alias', presets.small).spec);
+    const refSampleBefore = createClimateSample();
+    climateInto(ctxRef, 0.37, 0.25, refSampleBefore);
+
+    const kDummy = {
+      landKeep: 0.9,
+      seaKeep: 0.9,
+      landMeanK: 0.95,
+      seaMeanK: 0.95,
+      perLength: 1,
+    };
+    expect(
+      tryMarchAndBlurClimateWasm(null as unknown as Float32Array, 256, 25, 1, 0, kDummy, kDummy),
+    ).toBeNull();
+    expect(
+      tryMarchAndBlurClimateWasm(new Float32Array(16), 256, 25, 1, 0, kDummy, kDummy),
+    ).toBeNull();
+    expect(
+      tryMarchAndBlurClimateWasm(
+        new Float32Array(256 * 25),
+        256,
+        25,
+        1,
+        Number.NaN,
+        kDummy,
+        kDummy,
+      ),
+    ).toBeNull();
+    const marched = tryMarchAndBlurClimateWasm(
+      new Float32Array(256 * 25).fill(500),
+      256,
+      25,
+      1,
+      0,
+      kDummy,
+      kDummy,
+    );
+    expect(marched).toBeInstanceOf(Float32Array);
+
+    const refSampleAfter = createClimateSample();
+    climateInto(ctxRef, 0.37, 0.25, refSampleAfter);
+    expect(refSampleAfter).toEqual(refSampleBefore);
   });
 
   it('accelerates ringClimate and climateInto over pure-TS cleanly via @arcward/perfkit', async () => {

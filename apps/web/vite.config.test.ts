@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import viteConfig, {
-  cloudflareDevOptions,
+  collectorProxyOptions,
   createRolldownChunkConfig,
   createServiceWorkerBuildConfig,
 } from './vite.config.ts';
@@ -116,12 +116,12 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(mainOnly.groups.some((g) => g.name === 'audio-light-shared')).toBe(false);
   });
 
-  it('preserves cloudflareDevOptions(true) Vitest isolation defaults', () => {
-    expect(cloudflareDevOptions(true)).toEqual({
+  it('preserves collectorProxyOptions(true) Vitest isolation defaults without @cloudflare/vite-plugin', () => {
+    expect(collectorProxyOptions(true)).toEqual({
       persistState: false,
       inspectorPort: false,
     });
-    expect(cloudflareDevOptions(false)).toEqual({
+    expect(collectorProxyOptions(false)).toEqual({
       persistState: { path: expect.stringContaining('apps/collector/.wrangler/state') },
     });
   });
