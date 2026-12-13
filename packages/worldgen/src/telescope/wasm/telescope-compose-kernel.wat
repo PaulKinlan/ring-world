@@ -31,7 +31,7 @@
 ;;   106496 .. 110591 : OUT_CLOUD[4,096] (u8)
 
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   ;; Exact JS `Math.round(clamp(v, 0, 1) * 255)` for `v` (NaN maps to 0).
   (func $packChannel (param $v f64) (result i32)

@@ -7,7 +7,7 @@
   ;;   0 .. 191  : inputs (f64[0..23])
   ;;   256 .. 383: scalar outputs (f64[32..47])
   ;;   512 .. 2559: 32 arc samples x 64 bytes (8 x f64: ts0, s, u, h, velS, velU, velH, effG)
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; Canonical floorMod(x, m) matching @arcward/core (handles boundary rounding & -0).
   (func $floor_mod (param $x f64) (param $m f64) (result f64)

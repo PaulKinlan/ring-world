@@ -3,7 +3,7 @@
 ;; Strictly <= 4,096 bytes with zero external imports for synchronous compilation.
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (global $pcg_s (mut i64) (i64.const 0))
   (global $pcg_inc (mut i64) (i64.const 1))
