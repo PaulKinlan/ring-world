@@ -30,6 +30,7 @@ import { stripNonImportCode } from './imports.ts';
 import { runPostBuildBundleBudget } from './ratchets/bundle-budget.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
 import { withRenderSlot } from './render-slot.ts';
+import { type SharedBrowserHandle, startSharedBrowserServer } from './shared-browser.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
@@ -276,15 +277,15 @@ export function resolveChangedBrowserNames(
   repoRoot: string = ROOT,
 ): string[] {
   if (browser !== 'changed') return [];
-  const metas = changedBrowserPackageDirs(files, repoRoot)
-    .map((dir) => readPackageMeta(dir, repoRoot))
-    .filter((m): m is PackageMeta => !!m);
-  const changedBrowserSet = new Set(metas.filter((m) => m.hasBrowserTest).map((m) => m.name));
+  const dirs = new Set(changedBrowserPackageDirs(files, repoRoot));
   if (files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))) {
-    changedBrowserSet.add('@arcward/render');
-    changedBrowserSet.add('@arcward/web');
+    dirs.add('packages/render');
+    dirs.add('apps/web');
   }
-  return [...changedBrowserSet].sort();
+  // Web's Vite tests use report-only CSP. Also exercise its bundle through the collector.
+  if (dirs.has('apps/web')) dirs.add('apps/collector');
+  const metas = [...dirs].map((dir) => readPackageMeta(dir, repoRoot));
+  return metas.flatMap((m) => (m?.hasBrowserTest ? [m.name] : [])).sort();
 }
 
 function changedFiles(base: string): string[] {
@@ -375,66 +376,6 @@ function runStreaming(
       resolve({ ok, output: chunks.join(''), seconds });
     });
   });
-}
-
-interface SharedBrowserHandle {
-  readonly wsEndpoint: string;
-  close(): Promise<void>;
-}
-
-interface SharedBrowserStartResult {
-  readonly handle: SharedBrowserHandle | null;
-  readonly skippedReason?: string;
-}
-
-/**
- * Starts one shared Playwright Chromium server (`ARCWARD_BROWSER_WS_ENDPOINT`) so multiple
- * workspace packages running `test:browser` reuse one browser + GPU process instead of
- * spawning Chromium per package. Gracefully returns `handle: null` if unavailable (e.g. sandbox).
- */
-async function startSharedBrowserServer(): Promise<SharedBrowserStartResult> {
-  try {
-    const pw = await import('playwright');
-    const executablePath = process.env.ARCWARD_CHROMIUM?.trim();
-    const args =
-      process.platform === 'linux'
-        ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
-        : ['--enable-unsafe-webgpu'];
-    const server = await pw.chromium.launchServer({
-      // Bind IPv4 loopback explicitly: Playwright's default `::1` bind stalls Vitest browser
-      // connect/openPage for 5–30 s per package on macOS.
-      host: '127.0.0.1',
-      headless: true,
-      ...(executablePath
-        ? { executablePath }
-        : process.platform === 'darwin'
-          ? { channel: 'chromium' as const }
-          : {}),
-      args,
-    });
-    const wsEndpoint = server.wsEndpoint();
-    let closed = false;
-    return {
-      handle: {
-        wsEndpoint,
-        async close() {
-          if (closed) return;
-          closed = true;
-          try {
-            await server.close();
-          } catch {
-            // Best-effort browser server shutdown.
-          }
-        },
-      },
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      handle: null,
-      skippedReason: msg.split('\n')[0] ?? 'unavailable',
-    };
-  }
 }
 
 /** Serial browser commands share a launch until admission actually has to wait. */

@@ -33,6 +33,7 @@ const flag: FeatureFlag = {
   apply(app) {
     let stopped = false;
     let loading = false;
+    let openOnStart = false;
     let detach: (() => void) | undefined;
     let stubAttached = false;
     const doc = typeof document !== 'undefined' ? document : undefined;
@@ -49,8 +50,11 @@ const flag: FeatureFlag = {
       }
     };
 
-    const load = (openOnStart: boolean, replayApplyDetail?: unknown): void => {
-      if (stopped || loading || detach) return;
+    const load = (open: boolean, replayApplyDetail?: unknown): void => {
+      if (stopped || detach) return;
+      // Tools can dispatch an open before the explicit flag's import resolves.
+      openOnStart ||= open;
+      if (loading) return;
       loading = true;
       void import('../world-lab/boot.ts').then(
         ({ attachWorldLab }) => {
@@ -78,6 +82,7 @@ const flag: FeatureFlag = {
         },
         () => {
           loading = false;
+          openOnStart = false;
           // Optional experimental switcher; dynamic load failure never interrupts boot.
         },
       );
@@ -105,9 +110,7 @@ const flag: FeatureFlag = {
       load(false, (ev as CustomEvent<unknown>).detail);
     }
 
-    if (isExplicitFlag(app, WORLD_LAB_FLAG)) {
-      load(false);
-    } else if (doc && typeof doc.addEventListener === 'function') {
+    if (doc && typeof doc.addEventListener === 'function') {
       stubAttached = true;
       try {
         doc.addEventListener('keydown', onStubKeyDown);
@@ -117,6 +120,8 @@ const flag: FeatureFlag = {
         stubAttached = false;
       }
     }
+
+    if (isExplicitFlag(app, WORLD_LAB_FLAG)) load(false);
 
     return () => {
       stopped = true;

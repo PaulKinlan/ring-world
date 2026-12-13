@@ -743,6 +743,38 @@ describe('app-sector-link-landing (#472)', () => {
     expect(sectorLandingFlag.task).toBe('app-sector-link-landing');
   });
 
+  it('reuses resolvedStartPlace on bare ring links without spawning a duplicate start-view worker (#5620)', async () => {
+    const { spec, ctx } = ring('small');
+    const from = fromAbsS(0, spec.circumferenceM, 0, 0);
+    const start = openStartForRing(spec, from);
+    const bareAddress: WorldAddress = { ring: 'amber-hollow', overrides: {}, flags: [] };
+    const resolvedStartPlace = { pos: { ...start.pos, h: 0 }, look: start.look };
+    let workerSpawns = 0;
+    class GuardWorker {
+      constructor() {
+        workerSpawns++;
+        throw new Error('unexpected duplicate start-view worker spawn');
+      }
+    }
+    const origWorker = globalThis.Worker;
+    globalThis.Worker = GuardWorker as unknown as typeof Worker;
+    try {
+      const landed = await findSectorLandingPlace(
+        spec,
+        bareAddress,
+        { pos: from, look: [0, 0] },
+        {
+          resolvedStartPlace,
+          fetchFeatures: (_s, i, j) => sectorFeatures(ctx, i, j),
+        },
+      );
+      expect(workerSpawns).toBe(0);
+      expect(landed.place.pos).toBeDefined();
+    } finally {
+      globalThis.Worker = origWorker;
+    }
+  });
+
   it('rejects occluded downhill sightlines, allows downward pitch, and rejects inland submerged beds', () => {
     const { spec, ctx } = ring('small');
     const c = spec.circumferenceM;
