@@ -13,6 +13,7 @@ import {
 } from '../ecology/index.ts';
 import { generateTreeOfLife, gravityHeightScale } from '../life/tree-of-life/index.ts';
 import { heightAt } from '../terrain/layers.ts';
+import { morphologyFingerprints } from './golden-cases.ts';
 import {
   FAUNA_CELL_SIZE_M,
   FAUNA_FLAG,
@@ -106,6 +107,10 @@ function assertHerdTileStructure(tile: HerdTile, catalog: FaunaCatalog): void {
 }
 
 describe('worldgen-fauna', () => {
+  it('pins morphology by ring class and strangeness (0.1, 0.5, 0.9)', () => {
+    expect(morphologyFingerprints()).toEqual([]);
+  });
+
   it('exposes FAUNA_FLAG and generates valid deterministic catalogs across all 5 presets and custom class ids (zero string branching)', () => {
     expect(FAUNA_FLAG).toBe('fauna');
 
