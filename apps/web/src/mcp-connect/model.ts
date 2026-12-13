@@ -1,8 +1,10 @@
 // Pure snippet generators, shared-world URL builder, WebMCP status detector, and
 // collision-free `Alt+Shift+N` hotkey guard for `?flags=mcp-connect`.
 // Zero DOM construction and zero heavy package imports.
+import { REMOTE_MCP_TOOL_NAMES } from '@arcward/capabilities';
 import { absS, type RingPos, type RingSpec } from '@arcward/core';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { webMcpCatalog } from '../webmcp/catalog.ts';
 
 export const MCP_CONNECT_FLAG = 'mcp-connect';
 
@@ -22,52 +24,9 @@ export const WEBMCP_SHARED_FLAGS = [
 
 export const SHARED_WORLD_CORE_FLAGS = ['shared-edits', 'live-presence'] as const;
 
-export const WEBMCP_TOOL_NAMES = [
-  'arcward_observe_surroundings',
-  'arcward_sample_local_grid',
-  'arcward_scout_for',
-  'arcward_move_to',
-  'arcward_set_locomotion',
-  'arcward_capture_view',
-  'arcward_probe_reticle',
-  'arcward_list_world_generators',
-  'arcward_plan_route',
-  'arcward_get_environment_telemetry',
-  'arcward_preview_world_generator',
-  'arcward_get_world_catalog',
-  'arcward_navigate_habitat',
-  'arcward_compare_generators',
-  'arcward_get_expedition_brief',
-  'arcward_plan_scenic_circuit',
-  'arcward_find_landmark_vista',
-  'arcward_get_terrain_profile',
-  'arcward_plan_orbital_launch',
-  'arcward_get_transit_and_caves',
-  'arcward_get_session_capabilities',
-] as const;
+export const WEBMCP_TOOL_NAMES = webMcpCatalog.map(({ wireName }) => wireName);
 
-export const REMOTE_MCP_TOOL_NAMES = [
-  'observe_surroundings',
-  'sample_local_grid',
-  'move_to',
-  'scout_for',
-  'place_cairn',
-  'place_echo_stone',
-  'render_topo_card',
-  'list_nearby_landmarks',
-  'plan_route',
-  'get_shared_world_activity',
-  'list_world_generators',
-  'submit_shared_edit',
-  'preview_world_generator',
-  'get_habitat_profile',
-  'list_world_activity',
-  'compare_world_generators',
-  'plan_scenic_circuit',
-  'find_landmark_vista',
-  'plan_orbital_launch',
-  'list_active_shared_worlds',
-] as const;
+export { REMOTE_MCP_TOOL_NAMES };
 
 export interface McpResourceDirectoryEntry {
   readonly uri: string;

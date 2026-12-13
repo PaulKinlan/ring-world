@@ -963,4 +963,66 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       snapCh.port2.close();
     }
   });
+
+  it('wires ?flags=hiz-cull, taau-reactive, and froxel-volumetrics into Renderer.nextGen inside startRenderWorker (#5376)', async () => {
+    const runWithFlags = async (flags: string[]) => {
+      const scope = makeFakeScope();
+      const startSpy = vi.spyOn(Renderer.prototype, 'start').mockResolvedValueOnce({
+        adapter: { info: {} },
+        device: {},
+        info: { vendor: 'test', architecture: 'test', device: 'test', description: 'test' },
+        features: ['shader-f16'],
+        timestamps: true,
+      } as unknown as Awaited<ReturnType<Renderer['start']>>);
+      const destroySpy = vi.spyOn(Renderer.prototype, 'destroy').mockImplementation(() => {});
+      const snapCh = new MessageChannel();
+      const obsCh = new MessageChannel();
+      const handle = startRenderWorker(scope as unknown as WorkerScope);
+      try {
+        scope.dispatch('message', {
+          data: {
+            v: PROTOCOL_VERSION,
+            type: 'init',
+            canvas: {} as OffscreenCanvas,
+            quality: 'high',
+            flags,
+            dpr: 1,
+            snapshots: { input: null, view: null },
+            worldgen: [],
+            snapshotPort: snapCh.port2,
+            obs: obsCh.port2,
+          },
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        expect(handle.renderer).not.toBeNull();
+        return {
+          hizOcclusion: handle.renderer?.nextGen.hizOcclusion,
+          reactiveMask: handle.renderer?.nextGen.reactiveMask,
+          rcasSharpness: handle.renderer?.nextGen.rcasSharpness,
+          froxelVolumetrics: handle.renderer?.nextGen.froxelVolumetrics,
+        };
+      } finally {
+        handle.stop();
+        startSpy.mockRestore();
+        destroySpy.mockRestore();
+        obsCh.port1.close();
+        obsCh.port2.close();
+        snapCh.port1.close();
+        snapCh.port2.close();
+      }
+    };
+
+    expect(await runWithFlags([])).toEqual({
+      hizOcclusion: false,
+      reactiveMask: false,
+      rcasSharpness: 0,
+      froxelVolumetrics: false,
+    });
+
+    const enabled = await runWithFlags(['hiz-cull', 'taau-reactive', 'froxel-volumetrics']);
+    expect(enabled.hizOcclusion).toBe(true);
+    expect(enabled.reactiveMask).toBe(true);
+    expect(enabled.rcasSharpness).toBeCloseTo(0.55, 6);
+    expect(enabled.froxelVolumetrics).toBe(true);
+  });
 });

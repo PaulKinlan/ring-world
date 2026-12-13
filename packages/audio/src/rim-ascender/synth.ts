@@ -9,8 +9,7 @@
 //   3. Spill-mountain reentry aero-brake rush (2-stage dynamic-pressure lowpass roar +
 //      high-Mach thermal shock SVF bandpass + stereo buffeting envelope; 0.0 in vacuum).
 //
-// Delegates the hot per-sample DSP loop to the zero-import hand-written WAT/WASM kernel
-// (`wasm/rim-ascender-kernel.wat`) with an exact pure-TS fallback (< 1e-6 float32 parity).
+// Pure TypeScript DSP path (reverted the tree-shaken WAT/WASM kernel per Design 70 / #5639).
 import {
   computeRimAscenderTargets,
   DEFAULT_RIM_ASCENDER_SAMPLE,
@@ -22,11 +21,6 @@ import {
   type RimAscenderTargets,
   sanitizeRimAscenderSample,
 } from './types.ts';
-import {
-  getRimAscenderWasmKernel,
-  RIM_ASCENDER_WASM_MAX_FRAMES,
-  type RimAscenderWasmKernel,
-} from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
 const DEFAULT_SAMPLE_RATE = 48_000;
@@ -238,7 +232,7 @@ export class RimAscenderSynth {
       outL.fill(0, 0, frames);
       outR.fill(0, 0, frames);
       this.#lastPeakAbs = 0;
-      this.#lastUsedWasm = getRimAscenderWasmKernel() !== null;
+      this.#lastUsedWasm = false;
       this.#blocksProcessed++;
       return;
     }
@@ -270,42 +264,6 @@ export class RimAscenderSynth {
     const buffetIncL = t.reentryBuffetHz * invSr;
     const buffetIncR = t.reentryBuffetHz * 1.17 * invSr;
 
-    const kernel = getRimAscenderWasmKernel();
-    if (kernel !== null) {
-      this.#processBlockWasm(
-        kernel,
-        outL,
-        outR,
-        frames,
-        tRail,
-        t.maglevHarmonicMix,
-        t.sleeperPulseMix,
-        t.cabinPressurizeMix,
-        tAir,
-        tReentry,
-        t.reentryTurbulence,
-        tMaster,
-        panL,
-        panR,
-        railPhaseInc,
-        railSubInc,
-        sleeperInc,
-        cabinInc,
-        airF,
-        airLfoIncL,
-        airLfoIncR,
-        reentryLpCoeff,
-        reentryShockF,
-        buffetIncL,
-        buffetIncR,
-        t.monoAudio,
-        t.reducedMotion,
-      );
-      this.#lastUsedWasm = true;
-      this.#blocksProcessed++;
-      return;
-    }
-
     this.#processBlockTs(
       outL,
       outR,
@@ -336,130 +294,6 @@ export class RimAscenderSynth {
     );
     this.#lastUsedWasm = false;
     this.#blocksProcessed++;
-  }
-
-  #processBlockWasm(
-    kernel: RimAscenderWasmKernel,
-    outL: Float32Array,
-    outR: Float32Array,
-    frames: number,
-    tRail: number,
-    tHarm: number,
-    tSleeper: number,
-    tCabin: number,
-    tAir: number,
-    tReentry: number,
-    tTurb: number,
-    tMaster: number,
-    panL: number,
-    panR: number,
-    railPhaseInc: number,
-    railSubInc: number,
-    sleeperInc: number,
-    cabinInc: number,
-    airF: number,
-    airLfoIncL: number,
-    airLfoIncR: number,
-    reentryLpCoeff: number,
-    reentryShockF: number,
-    buffetIncL: number,
-    buffetIncR: number,
-    mono: boolean,
-    reducedMotion: boolean,
-  ): void {
-    const s = kernel.stateF64;
-    const si = kernel.stateI32;
-
-    s[0] = tRail;
-    s[1] = tHarm;
-    s[2] = tSleeper;
-    s[3] = tCabin;
-    s[4] = tAir;
-    s[5] = tReentry;
-    s[6] = tTurb;
-    s[7] = tMaster;
-    s[8] = panL;
-    s[9] = panR;
-    s[10] = this.#rampAlpha;
-    s[11] = railPhaseInc;
-    s[12] = railSubInc;
-    s[13] = sleeperInc;
-    s[14] = cabinInc;
-    s[15] = airF;
-    s[16] = airLfoIncL;
-    s[17] = airLfoIncR;
-    s[18] = reentryLpCoeff;
-    s[19] = reentryShockF;
-    s[20] = buffetIncL;
-    s[21] = buffetIncR;
-
-    s[23] = this.#railEnv;
-    s[24] = this.#airEnv;
-    s[25] = this.#reentryEnv;
-    s[26] = this.#masterEnv;
-    s[27] = this.#railPhase;
-    s[28] = this.#railSubPhase;
-    s[29] = this.#sleeperPhase;
-    s[30] = this.#cabinPhase;
-    s[31] = this.#airLowL;
-    s[32] = this.#airBandL;
-    s[33] = this.#airLowR;
-    s[34] = this.#airBandR;
-    s[35] = this.#airLfoL;
-    s[36] = this.#airLfoR;
-    s[37] = this.#reentryLpL1;
-    s[38] = this.#reentryLpL2;
-    s[39] = this.#reentryLpR1;
-    s[40] = this.#reentryLpR2;
-    s[41] = this.#shockLowL;
-    s[42] = this.#shockBandL;
-    s[43] = this.#shockLowR;
-    s[44] = this.#shockBandR;
-    s[45] = this.#buffetL;
-    s[46] = this.#buffetR;
-
-    si[0] = this.#rngState | 0;
-    si[1] = mono ? 1 : 0;
-    si[2] = reducedMotion ? 1 : 0;
-
-    let peak = 0;
-    let offset = 0;
-    while (offset < frames) {
-      const chunk = Math.min(RIM_ASCENDER_WASM_MAX_FRAMES, frames - offset);
-      const isLast = offset + chunk >= frames ? 1 : 0;
-      kernel.renderBlock(chunk, isLast);
-      kernel.copyOutputs(outL, outR, offset, chunk);
-      const chunkPeak = s[22] ?? 0;
-      if (chunkPeak > peak) peak = chunkPeak;
-      offset += chunk;
-    }
-
-    this.#lastPeakAbs = peak;
-    this.#rngState = (si[0] ?? 1) >>> 0 || 1;
-    this.#railEnv = s[23] ?? 0;
-    this.#airEnv = s[24] ?? 0;
-    this.#reentryEnv = s[25] ?? 0;
-    this.#masterEnv = s[26] ?? 0;
-    this.#railPhase = s[27] ?? 0;
-    this.#railSubPhase = s[28] ?? 0;
-    this.#sleeperPhase = s[29] ?? 0;
-    this.#cabinPhase = s[30] ?? 0;
-    this.#airLowL = s[31] ?? 0;
-    this.#airBandL = s[32] ?? 0;
-    this.#airLowR = s[33] ?? 0;
-    this.#airBandR = s[34] ?? 0;
-    this.#airLfoL = s[35] ?? 0;
-    this.#airLfoR = s[36] ?? 0;
-    this.#reentryLpL1 = s[37] ?? 0;
-    this.#reentryLpL2 = s[38] ?? 0;
-    this.#reentryLpR1 = s[39] ?? 0;
-    this.#reentryLpR2 = s[40] ?? 0;
-    this.#shockLowL = s[41] ?? 0;
-    this.#shockBandL = s[42] ?? 0;
-    this.#shockLowR = s[43] ?? 0;
-    this.#shockBandR = s[44] ?? 0;
-    this.#buffetL = s[45] ?? 0;
-    this.#buffetR = s[46] ?? 0;
   }
 
   #processBlockTs(

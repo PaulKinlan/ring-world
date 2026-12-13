@@ -20,6 +20,23 @@ interface HillClimbRow {
 
 const HILL_CLIMB_ROWS: readonly HillClimbRow[] = [
   {
+    target: 'gpu.terrain Toroidal Clipmap (2429×1518)',
+    track: 'GPU Metal 3',
+    mechanism:
+      '4-level amortized compute clipmap (<= 8 64×64 blocks/frame, 0.059 ms) + 2-texel fsClipmap; 17/17 parity',
+    measured: '3.35 → 1.59 ms into-the-ground; 3.51 → 2.46 ms coastal',
+    delta: '-52.5% / -30.1% (-44.2% DVFS)',
+    verdict: 'KEEP',
+  },
+  {
+    target: 'Bare / Cold-Boot Preload Graph',
+    track: 'CPU Pure TS',
+    mechanism: 'Compile-time virtual flag manifest (#5560) + Rolldown chunk consolidation (#5587)',
+    measured: '159.6 kB → 110.7 kB gz (strictly under 115 kB ratchet)',
+    delta: '-52.7 kB manifest / -30.6% net',
+    verdict: 'KEEP',
+  },
+  {
     target: 'gpu.terrain (Retina 2429×1518)',
     track: 'GPU Metal 3',
     mechanism: 'H3+H4+H5 shader & pipeline specialization; 17/17 visual parity',
@@ -200,8 +217,8 @@ export function renderResearchPage(): string {
             </article>
             <article class="kpi-card">
               <span class="kpi-label">Bare / Cold-Boot Gzip</span>
-              <span class="kpi-value">159.6 kB</span>
-              <span class="kpi-note">Strictly under 170 kB ratchet cap (+0 B from docs)</span>
+              <span class="kpi-value">110.7 kB</span>
+              <span class="kpi-note">Down from 159.6 kB (&le; 115 kB ratchet; +0 B from docs)</span>
             </article>
             <article class="kpi-card">
               <span class="kpi-label">WASM Kernel Fleet</span>
@@ -286,17 +303,23 @@ export function renderResearchPage(): string {
             </table>
           </div>
 
-          <div class="grid-2 mt-md">
+          <div class="grid-3 mt-md">
             <article class="panel">
-              <h3>The Hidden Cost of the 4 KiB Sync Cap</h3>
+              <h3>Fixed-Width v128 SIMD vs. Relaxed SIMD (Design 70 &sect;2.6)</h3>
               <p>
-                Keeping every <span class="mono">.wasm</span> binary <span class="mono">&le; 4,096 B</span> unlocks synchronous <span class="mono">new WebAssembly.Module(bytes)</span> inside AudioWorklets without turning APIs async — yet splitting a 516 kB numeric fleet into 176 separate modules created <strong>94 unbounded linear memories</strong> reserving gigabytes of virtual guard space on 64-bit V8 until bounded and pooled.
+                Every numeric hotspot runs a 3-way <span class="mono">ABBAABBA</span> comparison: <strong>Stage-0 Pure TS</strong> vs. <strong>Scalar WASM</strong> vs. <strong>Fixed-Width <span class="mono">v128</span> SIMD</strong>. Relaxed SIMD is explicitly banned so IEEE-754 rounding stays <strong>0-ULP identical</strong> across V8, SpiderMonkey, and JSC.
               </p>
             </article>
             <article class="panel">
-              <h3>Honest Coverage &amp; Live Phone Benchmarks</h3>
+              <h3>The Hidden Cost of the 4 KiB Sync Cap</h3>
               <p>
-                Today only <strong>4 of 19</strong> workspace packages run automated CI micro-benchmarks (<span class="mono">detmath</span>, <span class="mono">noise</span>, <span class="mono">rng</span>, <span class="mono">transport</span>) while GPU passes verify on Apple Metal 3. Help expand real-world hardware telemetry via the privacy-first (<span class="mono">k &ge; 5</span> anonymous) <a href="${escapeAttr(APP_ORIGIN)}/bench/phone/" target="_blank" rel="noopener noreferrer">device benchmark harness</a>.
+                Keeping every <span class="mono">.wasm</span> binary <span class="mono">&le; 4,096 B</span> unlocks synchronous <span class="mono">new WebAssembly.Module(bytes)</span> inside AudioWorklets — yet splitting a 516 kB numeric fleet into 176 modules exposed <strong>94 unbounded linear memories</strong>, now tracked and bounded with explicit page ceilings.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Wave 38 Empirical Suites &amp; Phone Benchmarks</h3>
+              <p>
+                Wave 38 expanded automated JS/TS vs. WASM suites across <span class="mono">sim</span>, <span class="mono">audio</span>, <span class="mono">render</span>, <span class="mono">math/light/ringspec</span>, and <span class="mono">collector</span> alongside Apple Metal 3 GPU checks. Compare your own hardware via the privacy-first (<span class="mono">k &ge; 5</span>) <a href="${escapeAttr(APP_ORIGIN)}/bench/phone/" target="_blank" rel="noopener noreferrer">device benchmark harness</a>.
               </p>
             </article>
           </div>
