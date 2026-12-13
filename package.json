@@ -13,7 +13,8 @@
     "test": "node tools/check/src/pkg-run.ts test",
     "test:node": "node tools/check/src/pkg-run.ts test:node",
     "test:browser": "node tools/check/src/pkg-run.ts test:browser",
-    "build": "turbo run build",
+    "build": "node tools/check/src/dag/runner.ts run build",
+    "clean:caches": "node tools/check/src/cache-prune.ts",
     "hooks:install": "node tools/check/src/hooks-install.ts",
     "pr:merge": "node tools/check/src/merge-pr.ts",
     "wb": "pnpm --filter @arcward/web run wb",
@@ -36,7 +37,6 @@
     "@vitest/browser-playwright": "5.1.1",
     "@webgpu/types": "0.1.74",
     "playwright": "1.65.1",
-    "turbo": "2.11.12",
     "typescript": "7.0.2",
     "vite": "8.3.8",
     "vitest": "5.1.1",
@@ -44,7 +44,9 @@
   },
   "pnpm": {
     "overrides": {
-      "ws@>=8.0.0 <8.23.0": "8.23.0"
+      "ws@>=8.0.0 <8.23.0": "8.23.0",
+      "workerd": "1.20261117.1",
+      "miniflare": "5.20261117.0-beta"
     }
   }
 }

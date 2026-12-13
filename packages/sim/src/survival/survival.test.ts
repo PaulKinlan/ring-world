@@ -28,6 +28,7 @@ import {
   survivalEnabled,
   system as survivalSystem,
 } from './index.ts';
+import { stepSurvivalHorizon } from './model.ts';
 
 function makeRing() {
   const small = presets.small;
@@ -682,5 +683,33 @@ describe('sim/survival (#1329)', () => {
     setRing(wHugeTs0, validSpec, { ts0: 1e307, s: 12, u: 0, h: 10 }, [0, 0]);
     survivalSystem.tick(wHugeTs0, 1 / 60);
     expect(Number.isFinite(getSurvivalState(wHugeTs0).ambientTempC)).toBe(true);
+
+    // 6. stepSurvivalHorizon advances N pure-TS steps bit-identically to looping stepSurvivalState.
+    const hA = createSurvivalState(true);
+    const hB = createSurvivalState(true);
+    const hIn = {
+      altitudeM: 1200,
+      exerting: true,
+      inWater: false,
+      inFreshwater: false,
+      sheltered: false,
+      pressurized: false,
+      airDensity: 0.85,
+      sunVisible: 0.5,
+      biomeHeatC: -5,
+      precipCooling: 0.3,
+      windMps: 8,
+      stalledPlate: false,
+      breachProximity: 0,
+      landingSpeedMps: 0,
+      fallDampingFactor: 0,
+      crouchDrink: false,
+    };
+    stepSurvivalHorizon(hA, hIn, 0.5, 10);
+    for (let i = 0; i < 10; i++) stepSurvivalState(hB, hIn, 0.5);
+    expect(hA).toEqual(hB);
+    stepSurvivalHorizon(hA, hIn, 0.5, Number.NaN);
+    stepSurvivalHorizon(hA, hIn, 0.5, 0);
+    expect(hA).toEqual(hB);
   });
 });

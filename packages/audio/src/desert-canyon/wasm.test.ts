@@ -69,8 +69,10 @@ describe('audio/desert-canyon WASM DSP kernel', () => {
     renderBlock(20_000);
     expect(mem.buffer.byteLength).toBe(65_536);
 
+    expect(() => mem.grow(1)).toThrow();
+
     const watSrc = readFileSync(join(dir, 'wasm/desert-canyon-kernel.wat'), 'utf8');
-    expect(watSrc).toContain('(memory (export "mem") 1)');
+    expect(watSrc).toContain('(memory (export "mem") 1 1)');
     expect(watSrc).not.toContain('memory.grow');
 
     const runtimeSrc = readFileSync(join(dir, 'wasm/runtime.ts'), 'utf8');

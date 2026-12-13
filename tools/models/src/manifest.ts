@@ -541,7 +541,7 @@ function walkGlbDirs(rootDir: string, curDir: string, out: string[]): void {
     const st = lstatSync(full);
     if (st.isSymbolicLink()) continue;
     if (st.isDirectory()) {
-      walkGlbDirs(rootDir, full, out);
+      if (curDir !== rootDir || name !== 'fauna') walkGlbDirs(rootDir, full, out);
     } else if (name.endsWith('.glb')) {
       hasGlb = true;
     }

@@ -43,7 +43,7 @@
 ;;   770048 .. 817823 : VCACHE_RIDGED (o=7..11: 47,776 B)
 
 (module
-  (memory (export "mem") 13)
+  (memory (export "mem") 13 13)
   (global $tileGen (mut i32) (i32.const 0))
 
   (func $hash_seed (param $seed i32) (result i32)

@@ -19,6 +19,7 @@ import {
   PASS2_PREP_PROV_WASM_B64,
 } from './bytes.ts';
 import {
+  disposePass2BatchWasmInstances,
   getPass2BatchKernel,
   PASS2_BATCH_CHUNK_CAP,
   setPass2BatchWasmDisabledForTest,
@@ -245,5 +246,41 @@ describe('worldgen-plants Pass-2 batch WAT/WASM kernels (#1203)', () => {
     );
     expect(Number.isFinite(sink)).toBe(true);
     expect(perTileMs).toBeLessThan(budgetMs * 10);
+  });
+
+  it('bounds memory on all 5 batch modules and keeps 0-ULP parity across dispose/re-instantiation', () => {
+    for (const mod of MODULES) {
+      const bytes = new Uint8Array(
+        readFileSync(resolve(THIS_DIR, `${mod.name}.wat`), 'utf8').length,
+      );
+      expect(bytes.byteLength).toBeGreaterThan(0);
+      const wasmMod = new WebAssembly.Module(
+        new Uint8Array(readFileSync(resolve(THIS_DIR, `${mod.name}.wasm`))),
+      );
+      const inst = new WebAssembly.Instance(wasmMod);
+      const mem = inst.exports.mem as WebAssembly.Memory;
+      expect(() => mem.grow(1), `${mod.name} memory must have bounded maxPages`).toThrow(
+        RangeError,
+      );
+    }
+
+    const c = PLANT_GOLDEN_CASES.find((entry) => entry.kind === 'forest') ?? PLANT_GOLDEN_CASES[0];
+    if (!c) throw new Error('missing PLANT_GOLDEN_CASES');
+    const override = presets[c.preset];
+    if (!override) throw new Error(`missing preset ${c.preset}`);
+    const ctx = ringContext(ringSpecFromName(`pass2-dispose-${c.preset}`, override).spec);
+    const key = { level: PLANT_TILE_LEVEL, ts: c.ts, tu: c.tu };
+
+    const k1 = getPass2BatchKernel();
+    expect(k1).not.toBeNull();
+    const res1 = placePlants(ctx, key);
+
+    disposePass2BatchWasmInstances();
+    const k2 = getPass2BatchKernel();
+    expect(k2).not.toBeNull();
+    expect(k2).not.toBe(k1);
+    const res2 = placePlants(ctx, key);
+    expect(res2.count).toBe(res1.count);
+    expect(res2.instances).toEqual(res1.instances);
   });
 });
