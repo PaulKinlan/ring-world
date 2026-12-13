@@ -41,7 +41,7 @@ export const ROOT_INPUTS = [
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
-  'turbo.json',
+  'workspace-tasks.json',
   'tsconfig.base.json',
   'biome.json',
   '.nvmrc',
@@ -472,7 +472,7 @@ async function main() {
   }
 
   const base = all ? undefined : findBase();
-  const env: NodeJS.ProcessEnv = base ? { TURBO_SCM_BASE: base } : {};
+  const env: NodeJS.ProcessEnv = base ? { ARCWARD_SCM_BASE: base, TURBO_SCM_BASE: base } : {};
   if (!all && !base) console.log('No origin/main to compare with: checking everything.');
 
   const files = base ? changedFiles(base) : [];
@@ -485,7 +485,7 @@ async function main() {
     runAllBrowser ||
     ((browser === 'changed' || browser === 'affected') && changedBrowserNames.length > 0);
 
-  const turboPrefix = ['exec', 'turbo', 'run'];
+  const dagPrefix = ['tools/check/src/dag/runner.ts', 'run'];
   const quiet = ['--output-logs=new-only', '--continue'];
   // Bound Turbo package concurrency across active Phase 2a check slots so concurrent worktrees
   // never multiply into host-wide CPU/RAM/swap oversubscription (#5389).
@@ -542,9 +542,9 @@ async function main() {
               : 'typecheck, lint, Node tests, and build (affected)';
           const mainRes = await runStreaming(
             mainLabel,
-            'pnpm',
+            'node',
             [
-              ...turboPrefix,
+              ...dagPrefix,
               ...coreTasks,
               ...coreScope,
               ...sharedCache.args,
@@ -575,7 +575,7 @@ async function main() {
         changedFiles: files,
         changedBrowserNames,
         coreScope,
-        turboPrefix,
+        turboPrefix: dagPrefix,
         cacheArgs: sharedCache.args,
         quiet,
         concurrencyFlag: '--concurrency=1',
@@ -585,7 +585,7 @@ async function main() {
       for (const cmd of schedule.commands) {
         if (cancelled) break;
         const browserRes = await session.run(cmd.renderOnly, admission, (browserEnv) =>
-          runStreaming(cmd.label, 'pnpm', cmd.args, { ...env, ...browserEnv }),
+          runStreaming(cmd.label, cmd.cmd ?? 'pnpm', cmd.args, { ...env, ...browserEnv }),
         );
         ok = browserRes.ok && ok;
         outputs.push(browserRes.output);

@@ -1,0 +1,428 @@
+{
+  "tasks": {
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
+    "typecheck": {
+      "inputs": [
+        "src/**",
+        "workbench/**",
+        "tsconfig.json",
+        "package.json",
+        "$ROOT$/tsconfig.base.json"
+      ],
+      "outputs": [],
+      "dependsOn": ["transit"]
+    },
+    "lint": {
+      "inputs": ["src/**", "workbench/**", "*.json", "*.ts", "$ROOT$/biome.json"],
+      "outputs": []
+    },
+    "test": {
+      "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
+      "outputs": [],
+      "dependsOn": ["transit"],
+      "env": ["ARCWARD_CHROMIUM", "ARCWARD_NODE_ONLY"]
+    },
+    "test:node": {
+      "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
+      "outputs": [],
+      "dependsOn": ["transit"]
+    },
+    "test:browser": {
+      "env": ["ARCWARD_CHROMIUM"],
+      "inputs": ["src/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"],
+      "outputs": [],
+      "dependsOn": ["transit"]
+    },
+    "build": {
+      "inputs": [
+        "src/**",
+        "public/**",
+        "index.html",
+        "dev/**",
+        "scripts/**",
+        "wrangler.jsonc",
+        "*.config.ts",
+        "tsconfig*.json",
+        "package.json",
+        "$ROOT$/tsconfig.base.json"
+      ],
+      "outputs": ["dist/**"],
+      "dependsOn": ["transit"]
+    },
+    "golden:update": {
+      "cache": false
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    }
+  },
+  "packages": {
+    "@arcward/collector": {
+      "typecheck": {
+        "inputs": [
+          "src/**",
+          "scripts/**",
+          "wrangler.jsonc",
+          "wrangler.preview-migrations.jsonc",
+          "tsconfig.json",
+          "package.json",
+          "$ROOT$/tsconfig.base.json"
+        ]
+      },
+      "lint": {
+        "inputs": ["src/**", "scripts/**", "*.json", "*.jsonc", "*.ts", "$ROOT$/biome.json"]
+      },
+      "test": {
+        "inputs": [
+          "src/**",
+          "scripts/**",
+          "fixtures/**",
+          "migrations/**",
+          "wrangler.jsonc",
+          "wrangler.preview-migrations.jsonc",
+          "*.config.ts",
+          "package.json"
+        ]
+      },
+      "test:node": {
+        "inputs": [
+          "src/**",
+          "scripts/**",
+          "fixtures/**",
+          "migrations/**",
+          "wrangler.jsonc",
+          "wrangler.preview-migrations.jsonc",
+          "*.config.ts",
+          "package.json"
+        ]
+      },
+      "test:browser": {
+        "inputs": ["src/**", "scripts/**", "wrangler.jsonc", "package.json"],
+        "dependsOn": ["transit", "@arcward/web#build"]
+      },
+      "build": {
+        "inputs": [
+          "src/**",
+          "scripts/**",
+          "fixtures/**",
+          "migrations/**",
+          "wrangler.jsonc",
+          "wrangler.preview-migrations.jsonc",
+          "tsconfig.json",
+          "package.json",
+          "$ROOT$/tools/check/src/collector-build.ts"
+        ],
+        "outputs": [],
+        "dependsOn": ["transit", "@arcward/web#build"]
+      }
+    },
+    "@arcward/web": {
+      "typecheck": {
+        "inputs": [
+          "src/**",
+          "dev/**",
+          "bench/**",
+          "public/**",
+          "*.config.ts",
+          "*.config.test.ts",
+          "tsconfig.json",
+          "tsconfig.node.json",
+          "package.json",
+          "$ROOT$/tsconfig.base.json"
+        ]
+      },
+      "lint": {
+        "inputs": [
+          "src/**",
+          "dev/**",
+          "bench/**",
+          "public/**",
+          "index.html",
+          "*.json",
+          "*.ts",
+          "$ROOT$/biome.json"
+        ]
+      },
+      "test": {
+        "inputs": [
+          "src/**",
+          "dev/**",
+          "bench/**",
+          "public/**",
+          "index.html",
+          "*.config.ts",
+          "*.config.test.ts",
+          "package.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/models/**",
+          "$ROOT$/apps/collector/src/**",
+          "$ROOT$/apps/collector/wrangler.jsonc"
+        ]
+      },
+      "test:node": {
+        "inputs": [
+          "src/**",
+          "dev/**",
+          "bench/**",
+          "public/**",
+          "index.html",
+          "*.config.ts",
+          "*.config.test.ts",
+          "package.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/models/**",
+          "$ROOT$/apps/collector/src/**",
+          "$ROOT$/apps/collector/wrangler.jsonc"
+        ]
+      },
+      "test:browser": {
+        "inputs": [
+          "src/**",
+          "dev/**",
+          "bench/**",
+          "public/**",
+          "index.html",
+          "*.config.ts",
+          "package.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/models/**",
+          "$ROOT$/apps/collector/src/**",
+          "$ROOT$/apps/collector/wrangler.jsonc"
+        ]
+      },
+      "build": {
+        "inputs": [
+          "src/**",
+          "dev/**",
+          "bench/**",
+          "public/**",
+          "index.html",
+          "*.config.ts",
+          "tsconfig.json",
+          "tsconfig.node.json",
+          "package.json",
+          "$ROOT$/tsconfig.base.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/models/**",
+          "$ROOT$/apps/collector/src/**",
+          "$ROOT$/apps/collector/wrangler.jsonc"
+        ],
+        "outputs": ["dist/**"]
+      }
+    },
+    "@arcward/detmath": {
+      "typecheck": {
+        "inputs": [
+          "src/**",
+          "wasm/**",
+          "test-support/**",
+          "bench/**",
+          "tsconfig.json",
+          "package.json",
+          "$ROOT$/tsconfig.base.json"
+        ]
+      },
+      "lint": {
+        "inputs": [
+          "src/**",
+          "wasm/**",
+          "test-support/**",
+          "bench/**",
+          "*.json",
+          "*.ts",
+          "$ROOT$/biome.json"
+        ]
+      },
+      "test": {
+        "inputs": [
+          "src/**",
+          "wasm/**",
+          "test-support/**",
+          "golden/**",
+          "fixtures/**",
+          "*.config.ts",
+          "package.json"
+        ]
+      },
+      "test:node": {
+        "inputs": [
+          "src/**",
+          "wasm/**",
+          "test-support/**",
+          "golden/**",
+          "fixtures/**",
+          "*.config.ts",
+          "package.json"
+        ]
+      },
+      "test:browser": {
+        "inputs": [
+          "src/**",
+          "wasm/**",
+          "test-support/**",
+          "golden/**",
+          "fixtures/**",
+          "*.config.ts",
+          "package.json"
+        ]
+      }
+    },
+    "@arcward/noise": {
+      "typecheck": {
+        "inputs": [
+          "src/**",
+          "wasm/**",
+          "workbench/**",
+          "tsconfig.json",
+          "package.json",
+          "$ROOT$/tsconfig.base.json"
+        ]
+      },
+      "lint": {
+        "inputs": ["src/**", "wasm/**", "workbench/**", "*.json", "*.ts", "$ROOT$/biome.json"]
+      },
+      "test": {
+        "inputs": ["src/**", "wasm/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"]
+      },
+      "test:node": {
+        "inputs": ["src/**", "wasm/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"]
+      },
+      "test:browser": {
+        "inputs": ["src/**", "wasm/**", "golden/**", "fixtures/**", "*.config.ts", "package.json"]
+      }
+    },
+    "@arcward/render": {
+      "test": {
+        "inputs": [
+          "src/**",
+          "golden/**",
+          "fixtures/**",
+          "*.config.ts",
+          "package.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/models/**"
+        ]
+      },
+      "test:node": {
+        "inputs": [
+          "src/**",
+          "golden/**",
+          "fixtures/**",
+          "*.config.ts",
+          "package.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/models/**"
+        ]
+      },
+      "test:browser": {
+        "inputs": [
+          "src/**",
+          "golden/**",
+          "fixtures/**",
+          "*.config.ts",
+          "package.json",
+          "$ROOT$/assets/surfaces/**",
+          "$ROOT$/assets/models/**"
+        ]
+      }
+    },
+    "@arcward/tool-bench": {
+      "typecheck": {
+        "inputs": [
+          "src/**",
+          "visual/**",
+          "gpu-checks/**",
+          "scenes/**",
+          "tsconfig.json",
+          "package.json",
+          "$ROOT$/tsconfig.base.json"
+        ]
+      },
+      "lint": {
+        "inputs": [
+          "src/**",
+          "visual/**",
+          "gpu-checks/**",
+          "scenes/**",
+          "*.json",
+          "*.ts",
+          "$ROOT$/biome.json"
+        ]
+      },
+      "test": {
+        "inputs": [
+          "src/**",
+          "visual/**",
+          "gpu-checks/**",
+          "scenes/**",
+          "*.config.ts",
+          "package.json",
+          "$ROOT$/assets/models/**",
+          "$ROOT$/assets/surfaces/**"
+        ]
+      },
+      "test:node": {
+        "inputs": [
+          "src/**",
+          "visual/**",
+          "gpu-checks/**",
+          "scenes/**",
+          "*.config.ts",
+          "package.json",
+          "$ROOT$/assets/models/**",
+          "$ROOT$/assets/surfaces/**"
+        ]
+      },
+      "test:browser": {
+        "env": ["$EXTENDS$", "ARCWARD_WEBGPU_SOFTWARE", "VK_DRIVER_FILES"],
+        "inputs": [
+          "src/**",
+          "visual/**",
+          "gpu-checks/**",
+          "scenes/**",
+          "*.config.ts",
+          "package.json",
+          "$ROOT$/assets/models/**",
+          "$ROOT$/assets/surfaces/**"
+        ]
+      }
+    },
+    "@arcward/tool-models": {
+      "typecheck": {
+        "inputs": [
+          "src/**",
+          "generate/**",
+          "tsconfig.json",
+          "package.json",
+          "$ROOT$/tsconfig.base.json"
+        ]
+      },
+      "lint": {
+        "inputs": ["src/**", "generate/**", "*.json", "*.ts", "$ROOT$/biome.json"]
+      },
+      "test": {
+        "inputs": ["src/**", "generate/**", "*.config.ts", "package.json"]
+      },
+      "test:node": {
+        "inputs": ["src/**", "generate/**", "*.config.ts", "package.json"]
+      }
+    },
+    "@arcward/tool-surfaces": {
+      "typecheck": {
+        "inputs": ["*.ts", "src/**", "tsconfig.json", "package.json", "$ROOT$/tsconfig.base.json"]
+      },
+      "lint": {
+        "inputs": ["*.ts", "src/**", "*.json", "$ROOT$/biome.json"]
+      },
+      "test": {
+        "inputs": ["*.ts", "src/**", "package.json", "$ROOT$/assets/surfaces/**"]
+      },
+      "test:node": {
+        "inputs": ["*.ts", "src/**", "package.json", "$ROOT$/assets/surfaces/**"]
+      }
+    }
+  }
+}
