@@ -14,25 +14,20 @@ import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
-import { groundAndWaterAt } from '../terrain/layers.ts';
-import { createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
+import { type CarveSet, createCarveSet, gatherRegion } from '../water/carve/valley.ts';
 import {
   analyseStencil,
   computeNameSeed,
   evalStencilHeightsInto,
   evalVistaEye17,
   findCellWaterfall,
-  makeNormPos,
   normaliseRingPos,
   posToAbsS,
-  probeAdjacentWaterM,
-  probeStandableAbs,
   SECTOR_ID_OFFSET,
   type StandableProbe,
   scoreShoreFeature,
   scoreWaterfallFeature,
   shortestDeltaS,
-  snapToStandableNear,
   WALK_CELL_M,
   WALK_ROW_STRIDE,
   type WaterfallCandidate,
@@ -42,6 +37,12 @@ import {
   resolveFeatureOptionBBandPairs,
 } from './profiles.ts';
 import { sectorBoundsFor, sectorFeatures } from './sector.ts';
+import {
+  getLastWalkProbeCenterH,
+  probeAdjacentWaterInSet,
+  probeStandableInSet,
+  snapToStandableNearInSet,
+} from './walk-probe.ts';
 
 const WALK_SCORE_FLOOR = 0.08;
 const WALK_SPAN_M = 64;
@@ -49,6 +50,7 @@ const WALK_OCTAVES = 5;
 const WALK_CACHE_LIMIT = 4096;
 const DEEP_SEA_SKIP_M = -140;
 const INV_4096 = 1 / 4096;
+const MAX_DISK_GATHER_SPAN_M = 16384;
 
 interface WalkSeeds {
   readonly anchorSeed: number;
@@ -64,8 +66,8 @@ interface WalkCache {
 }
 
 const walkCaches = new WeakMap<RingContext, WalkCache>();
-const walkWaterScratch = emptyWaterInfo();
 const walkCarveSet = createCarveSet();
+const diskCarveSet = createCarveSet();
 const walkStencilScratch = new Float64Array(8);
 
 function maxSectorJ(widthM: number, halfWidthM: number, S: number): number {
@@ -128,9 +130,17 @@ function walkingFeatureId(
   return SECTOR_ID_OFFSET + localCu * WALK_ROW_STRIDE + localCs;
 }
 
+const ALT_OFFSETS = [
+  [0.18, 0.18],
+  [0.82, 0.18],
+  [0.18, 0.82],
+  [0.82, 0.82],
+] as const;
+
 function pickCellCandidate(
   ctx: RingContext,
   cache: WalkCache,
+  regionSet: CarveSet | null,
   wx: number,
   cy: number,
   sStart: number,
@@ -144,33 +154,23 @@ function pickCellCandidate(
 
   const s0 = sStart + jx * WALK_CELL_M;
   const u0 = clamp(uStart + jy * WALK_CELL_M, uLo, uHi);
-  const direct = probeStandableAbs(ctx, s0, u0);
+  const direct = probeStandableInSet(ctx, regionSet, s0, u0);
   if (direct) return direct;
 
-  // Quick check if primary point sits over deep abyss far from shore/rim.
-  const n0 = makeNormPos(ctx, s0, u0, 0);
-  const customGen = resolveNonDefaultGenerator(ctx.spec);
-  const hCenter = customGen
-    ? customGen.heightAt(ctx, n0.ts0, n0.s, n0.u)
-    : groundAndWaterAt(ctx, n0.ts0, n0.s, n0.u, walkWaterScratch);
+  // Quick check if primary point sits over deep abyss far from shore/rim (reuses centerH from probe).
+  const hCenter = getLastWalkProbeCenterH();
   if (hCenter <= DEEP_SEA_SKIP_M && Math.abs(u0) < ctx.halfWidthM * 0.85) {
     return null;
   }
 
   // Deterministic quadrant fallback inside the same 256 m cell for coastlines and steep ridges.
-  const altOffsets = [
-    [0.18, 0.18],
-    [0.82, 0.18],
-    [0.18, 0.82],
-    [0.82, 0.82],
-  ] as const;
   const sSafeMin = sStart + 1;
   const sSafeMax = sStart + WALK_CELL_M - 1;
-  for (let k = 0; k < altOffsets.length; k++) {
-    const off = altOffsets[k] as readonly [number, number];
+  for (let k = 0; k < ALT_OFFSETS.length; k++) {
+    const off = ALT_OFFSETS[k] as readonly [number, number];
     const as = sStart + off[0] * WALK_CELL_M;
     const au = clamp(uStart + off[1] * WALK_CELL_M, uLo, uHi);
-    const hit = snapToStandableNear(ctx, as, au, sSafeMin, sSafeMax, uLo, uHi, 18);
+    const hit = snapToStandableNearInSet(ctx, regionSet, as, au, sSafeMin, sSafeMax, uLo, uHi, 18);
     if (hit) return hit;
   }
   return null;
@@ -181,10 +181,18 @@ function getWalkCellFeature(
   cache: WalkCache,
   wx: number,
   cy: number,
+  preSet: CarveSet | null,
+  preHasWater: boolean,
 ): Feature | null {
   const key = walkCacheKey(cache, wx, cy);
   const existing = cache.cells.get(key);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) {
+    if (cache.cells.size > WALK_CACHE_LIMIT >> 1) {
+      cache.cells.delete(key);
+      cache.cells.set(key, existing);
+    }
+    return existing;
+  }
 
   const halfSafe = ctx.halfWidthM - 2;
   const cellUMin = cy * WALK_CELL_M;
@@ -211,18 +219,36 @@ function getWalkCellFeature(
   let wfCand: WaterfallCandidate | null = null;
   let wfMetric = -1;
   let hasInlandWater = false;
+  let activeSet: CarveSet | null = preSet;
   if (customGen === null) {
-    gatherRegion(ctx, sStart + WALK_CELL_M * 0.5, WALK_CELL_M * 0.5, uLo, uHi, walkCarveSet);
-    for (let pIdx = 0; pIdx < walkCarveSet.provinces.length; pIdx++) {
-      const p = walkCarveSet.provinces[pIdx];
-      if (!p) continue;
-      if (p.count > 0 || p.lakeLevel.length > 0) hasInlandWater = true;
-      const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
-      if (hit) {
-        const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
-        if (m > wfMetric) {
-          wfMetric = m;
-          wfCand = hit;
+    if (activeSet === null) {
+      gatherRegion(ctx, sStart + WALK_CELL_M * 0.5, WALK_CELL_M * 0.5, uLo, uHi, walkCarveSet);
+      activeSet = walkCarveSet;
+      for (let pIdx = 0; pIdx < activeSet.provinces.length; pIdx++) {
+        const p = activeSet.provinces[pIdx];
+        if (!p) continue;
+        if (p.count > 0 || p.lakeLevel.length > 0) hasInlandWater = true;
+        const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
+        if (hit) {
+          const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
+          if (m > wfMetric) {
+            wfMetric = m;
+            wfCand = hit;
+          }
+        }
+      }
+    } else if (preHasWater) {
+      hasInlandWater = true;
+      for (let pIdx = 0; pIdx < activeSet.provinces.length; pIdx++) {
+        const p = activeSet.provinces[pIdx];
+        if (!p || p.count === 0) continue;
+        const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
+        if (hit) {
+          const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
+          if (m > wfMetric) {
+            wfMetric = m;
+            wfCand = hit;
+          }
         }
       }
     }
@@ -230,8 +256,9 @@ function getWalkCellFeature(
 
   if (wfCand) {
     const wfProbe =
-      snapToStandableNear(
+      snapToStandableNearInSet(
         ctx,
+        activeSet,
         wfCand.absS,
         clamp(wfCand.u, uLo, uHi),
         sStart + 1,
@@ -239,7 +266,7 @@ function getWalkCellFeature(
         uLo,
         uHi,
         Math.min(110, WALK_CELL_M * 0.45),
-      ) ?? pickCellCandidate(ctx, cache, wx, cy, sStart, uLo, uHi);
+      ) ?? pickCellCandidate(ctx, cache, activeSet, wx, cy, sStart, uLo, uHi);
     if (wfProbe) {
       const vistaScore = evalVistaEye17(ctx, wfProbe.absS, wfProbe.pos.u, wfProbe.pos.h, false);
       const score = scoreWaterfallFeature(wfCand.dropM, wfCand.dischargeM3s, vistaScore, false);
@@ -259,7 +286,7 @@ function getWalkCellFeature(
     }
   }
 
-  const probe = pickCellCandidate(ctx, cache, wx, cy, sStart, uLo, uHi);
+  const probe = pickCellCandidate(ctx, cache, activeSet, wx, cy, sStart, uLo, uHi);
   if (!probe) {
     storeWalkCell(cache, key, null);
     return null;
@@ -322,7 +349,7 @@ function getWalkCellFeature(
       ctx.waterLevelM,
     );
   } else if (hasInlandWater || (customGen !== null && probe.pos.h <= ctx.waterLevelM + 35)) {
-    const adjWaterM = probeAdjacentWaterM(ctx, ps, pu, 28);
+    const adjWaterM = probeAdjacentWaterInSet(ctx, activeSet, ps, pu, 28);
     if (Number.isFinite(adjWaterM) && probe.pos.h - adjWaterM <= 30) {
       finalKind = 'shore';
       finalScore = scoreShoreFeature(
@@ -363,16 +390,6 @@ function storeWalkCell(cache: WalkCache, key: number | string, value: Feature | 
     if (firstKey !== undefined) cache.cells.delete(firstKey);
   }
   cache.cells.set(key, value);
-}
-
-function cellMinDistSq(absS: number, u: number, cs: number, cy: number): number {
-  const s0 = cs * WALK_CELL_M;
-  const s1 = s0 + WALK_CELL_M;
-  const u0 = cy * WALK_CELL_M;
-  const u1 = u0 + WALK_CELL_M;
-  const ds = absS < s0 ? s0 - absS : absS > s1 ? absS - s1 : 0;
-  const du = u < u0 ? u0 - u : u > u1 ? u - u1 : 0;
-  return ds * ds + du * du;
 }
 
 /**
@@ -417,7 +434,6 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   const rSq = radiusM * radiusM;
 
   const results: Feature[] = [];
-  const seenSectorRefs = new Set<string>();
 
   // 1. Sector-scale features from sector(s) overlapping [pos - radiusM, pos + radiusM],
   // splitting at actual circumference boundaries [0, C) so shorter remainder sectors still bridge to sector 0.
@@ -464,17 +480,14 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
         const ds = shortestDeltaS(absPos, fAbsS, C);
         const du = f.pos.u - u;
         if (ds * ds + du * du <= rSq + 1e-6) {
-          const refKey = `${si}/${sj}/${f.id}`;
-          if (!seenSectorRefs.has(refKey)) {
-            seenSectorRefs.add(refKey);
-            results.push(f);
-          }
+          results.push(f);
         }
       }
     }
   }
 
-  // 2. Walking-scale grid cells overlapping the search disk (dedupe by wrapped ring cell key `(wx, cy)`).
+  // 2. Walking-scale grid cells overlapping the search disk (dedupe by wrapped ring cell key `(wx, cy)`
+  // only when the span can wrap onto the same cell). Lazy disk-wide CarveSet gather runs on first miss.
   const cellsAround = cache.cellsAroundS;
   const maxSpanCs = Math.ceil(radiusM / WALK_CELL_M);
   const fullRingWalk = !Number.isFinite(maxSpanCs) || maxSpanCs * 2 + 1 >= cellsAround;
@@ -491,16 +504,80 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   const maxBoundCu = Math.floor((ctx.halfWidthM - 2) / WALK_CELL_M);
   const minCu = Math.max(minBoundCu, Math.floor((u - radiusM) / WALK_CELL_M));
   const maxCu = Math.min(maxBoundCu, Math.floor((u + radiusM) / WALK_CELL_M));
-  const seenWalkKeys = new Set<number | string>();
+  const needDedupe = fullRingWalk || maxCs - minCs >= cellsAround;
+  const seenWalkKeys = needDedupe ? new Set<number | string>() : null;
 
+  const sSpanM = (maxCs - minCs + 1) * WALK_CELL_M;
+  const halfSafe = ctx.halfWidthM - 2;
+  const diskU0 = Math.max(-halfSafe, minCu * WALK_CELL_M);
+  const diskU1 = Math.min(halfSafe, (maxCu + 1) * WALK_CELL_M);
+  const canPreGather =
+    !fullRingWalk &&
+    minCs >= 0 &&
+    maxCs < cellsAround &&
+    sSpanM > 0 &&
+    sSpanM <= MAX_DISK_GATHER_SPAN_M &&
+    diskU1 > diskU0 &&
+    diskU1 - diskU0 <= MAX_DISK_GATHER_SPAN_M &&
+    resolveNonDefaultGenerator(ctx.spec) === null;
+  let diskGathered = false;
+  let diskHasWater = false;
+
+  const noWrap = minCs >= 0 && maxCs < cellsAround;
   for (let cy = minCu; cy <= maxCu; cy++) {
+    const u0 = cy * WALK_CELL_M;
+    const u1 = u0 + WALK_CELL_M;
+    const du = u < u0 ? u0 - u : u > u1 ? u - u1 : 0;
+    const duSq = du * du;
+    if (!fullRingWalk && duSq > rSq) continue;
     for (let cs = minCs; cs <= maxCs; cs++) {
-      if (!fullRingWalk && cellMinDistSq(absPos, u, cs, cy) > rSq) continue;
-      const wx = floorMod(cs, cellsAround);
+      if (!fullRingWalk) {
+        const s0 = cs * WALK_CELL_M;
+        const s1 = s0 + WALK_CELL_M;
+        const ds = absPos < s0 ? s0 - absPos : absPos > s1 ? absPos - s1 : 0;
+        if (ds * ds + duSq > rSq) continue;
+      }
+      const wx = noWrap ? cs : floorMod(cs, cellsAround);
       const cellKey = walkCacheKey(cache, wx, cy);
-      if (seenWalkKeys.has(cellKey)) continue;
-      seenWalkKeys.add(cellKey);
-      const feat = getWalkCellFeature(ctx, cache, wx, cy);
+      if (seenWalkKeys !== null) {
+        if (seenWalkKeys.has(cellKey)) continue;
+        seenWalkKeys.add(cellKey);
+      }
+      let feat = cache.cells.get(cellKey);
+      if (feat !== undefined) {
+        if (cache.cells.size > WALK_CACHE_LIMIT >> 1) {
+          cache.cells.delete(cellKey);
+          cache.cells.set(cellKey, feat);
+        }
+      } else {
+        if (canPreGather && !diskGathered) {
+          const sMid = (minCs + maxCs + 1) * 0.5 * WALK_CELL_M;
+          gatherRegion(
+            ctx,
+            sMid,
+            sSpanM * 0.5 + 32,
+            Math.max(-halfSafe, diskU0 - 32),
+            Math.min(halfSafe, diskU1 + 32),
+            diskCarveSet,
+          );
+          for (let pi = 0; pi < diskCarveSet.provinces.length; pi++) {
+            const p = diskCarveSet.provinces[pi];
+            if (p && (p.count > 0 || p.lakeLevel.length > 0)) {
+              diskHasWater = true;
+              break;
+            }
+          }
+          diskGathered = true;
+        }
+        feat = getWalkCellFeature(
+          ctx,
+          cache,
+          wx,
+          cy,
+          canPreGather ? diskCarveSet : null,
+          diskHasWater,
+        );
+      }
       if (!feat) continue;
       const fAbsS = feat.pos.ts0 * TILE_BASE_M + feat.pos.s;
       const ds = shortestDeltaS(absPos, fAbsS, C);

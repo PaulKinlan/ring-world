@@ -28,7 +28,6 @@ const PREVIEW_CODE = 'Minus';
 const flag: FeatureFlag = {
   name: CORIOLIS_HOPS_FLAG,
   task: 'sim-coriolis-hops',
-  defaultEnabled: true,
   turnsOn:
     'Coriolis hop physics preview & rotating-frame effective-gravity gauge (Alt+Shift+\\ toggle, Alt+Shift+- hop preview)',
   apply(app) {

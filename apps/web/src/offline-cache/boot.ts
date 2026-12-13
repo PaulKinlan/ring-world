@@ -6,6 +6,7 @@
 import { PROTOCOL_VERSION } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { installSpaPopstateSync, navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import {
   createOfflineCacheManager,
   discoverPrewarmUrls,
@@ -626,11 +627,8 @@ export function attachOfflineCache(
       // Isolate telemetry errors.
     }
     try {
-      if (typeof safeOpts.onNavigate === 'function') {
-        safeOpts.onNavigate(safePath);
-      } else if (win?.location && typeof win.location.assign === 'function') {
-        win.location.assign(safePath);
-      }
+      if (typeof safeOpts.onNavigate === 'function') safeOpts.onNavigate(safePath);
+      else navigateRingUrl(safePath, { app, win });
     } catch {
       return false;
     }
@@ -942,6 +940,7 @@ export function attachOfflineCache(
     offRing = undefined;
   }
 
+  const offPopstate = installSpaPopstateSync(app, win);
   // Sync existing Cache Storage metadata on boot and optionally run a gentle deferred pre-warm.
   void cache
     .sync()
@@ -988,6 +987,7 @@ export function attachOfflineCache(
         clearTimeout(prewarmTimer);
         prewarmTimer = undefined;
       }
+      safeCall(offPopstate);
       safeCall(offView);
       safeCall(offRing);
       safeCall(() => tracker.stop());

@@ -8,7 +8,7 @@ import {
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AtmospherePass } from '../atmosphere/pass.ts';
 import { AtmosphereHifiApplyPass } from '../atmosphere-hifi/apply-pass.ts';
 import { HifiSkyPass } from '../atmosphere-hifi/hifi-sky-pass.ts';
@@ -785,10 +785,11 @@ describe('OverviewSkirtPass (WebGPU)', () => {
         onFatal: (reason) => errors.push(reason),
       });
       try {
+        // With the ring set up front, start() awaits the entire pass batch, even on slow GPUs.
+        renderer.setRing(spec);
         await renderer.start();
         renderer.uniforms.lightFill = skyLightFill;
-        renderer.setRing(spec);
-        await vi.waitFor(() => expect(renderer.stats.passes.length).toBe(5));
+        expect(renderer.stats.passes).toHaveLength(5);
         skirt.uploadOverview(overview);
         hifiSky.uploadOverview(overview);
         view.set(highPose, true);
@@ -835,10 +836,10 @@ describe('OverviewSkirtPass (WebGPU)', () => {
         onFatal: (reason) => errors.push(reason),
       });
       try {
+        renderer.setRing(spec);
         await renderer.start();
         renderer.uniforms.lightFill = skyLightFill;
-        renderer.setRing(spec);
-        await vi.waitFor(() => expect(renderer.stats.passes.length).toBe(3));
+        expect(renderer.stats.passes).toHaveLength(3);
         skirt.uploadOverview(landOverview);
         sky.uploadOverview(landOverview);
         view.set(highPose, true);

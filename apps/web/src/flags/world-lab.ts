@@ -28,7 +28,6 @@ const flag: FeatureFlag = {
     description:
       'World Lab v8 switcher for Open Rings, Closed Cylinders, Deep Cylinders, 26+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
   },
-  defaultEnabled: true,
   turnsOn:
     'World Lab (Alt+Shift+W): 1-click switcher for Open Ring, Closed Cylinder, Deep Cylinder & worldgen profiles',
   apply(app) {
