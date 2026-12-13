@@ -1,0 +1,51 @@
+{
+  "id": "xenomoss-lattice",
+  "title": "Xenomoss lattice",
+  "category": "moss",
+  "provider": "Arcward Nano Banana 3",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "designDoc": "docs/design/71-offline-nano-banana-pbr-asset-forge.md",
+  "sourceResolution": [
+    1024,
+    1024
+  ],
+  "packedResolution": [
+    2048,
+    2048
+  ],
+  "sourceSha256": "413b857fd26a6ad134248621f5f2e1aae7b6cd8c1e059cf6c2cff56cebe799b1",
+  "prompt": "Dense alien botanical ground-cover carpet formed of interlocking fibrous cellular moss cushions and delicate branching mycelial latticework, organic hexagonal-voronoi sponge pores surrounded by velvety raised spore-tuft ridges, multi-scale tangled tendrils filling shallow hollows, completely non-terrestrial botanical micro-topography.",
+  "globalTechnicalSuffix": "Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "fullPrompt": "Dense alien botanical ground-cover carpet formed of interlocking fibrous cellular moss cushions and delicate branching mycelial latticework, organic hexagonal-voronoi sponge pores surrounded by velvety raised spore-tuft ridges, multi-scale tangled tendrils filling shallow hollows, completely non-terrestrial botanical micro-topography. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "conversion": {
+    "normalStrength": 2.2,
+    "heightInvert": false,
+    "repairSeam": true,
+    "roughnessProfile": {
+      "baseRoughness": 0.68,
+      "cavityBoost": 0.24,
+      "slopeRoughen": 0.1,
+      "microDetailWeight": 0.06,
+      "minRoughness": 0.52,
+      "maxRoughness": 0.94
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.6595,
+    "seamRatioV": 0.635,
+    "crossEnergyRatio": 0.891,
+    "tiltMagnitude": 0.0011,
+    "passed": true
+  },
+  "normalStats": {
+    "meanNx": 0,
+    "meanNy": 0.0005,
+    "steepFraction": 0
+  },
+  "repaired": true,
+  "rawTilt": 0.0025,
+  "postTilt": 0.0011,
+  "command": "node tools/surfaces/from-height.ts --in .cache/surfaces-raw/xenomoss-lattice.png --out .cache/surfaces-out/xenomoss-lattice --size 2048 --strength 2.2 --repair-seam"
+}

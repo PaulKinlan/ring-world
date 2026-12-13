@@ -128,13 +128,18 @@ describe('meshopt compression', () => {
   it('produces a non-destructive read-only audit of redundant 2K fallback surface assets', () => {
     const surfacesDir = join(process.cwd(), '../../assets/surfaces');
     expect(existsSync(surfacesDir)).toBe(true);
+    const manifest = JSON.parse(readFileSync(join(surfacesDir, 'manifest.json'), 'utf8')) as {
+      surfaces: readonly unknown[];
+    };
+    const expectedFallbackFiles = manifest.surfaces.length * 2;
     const report: SurfaceAuditReport = auditSurfaceFallbackAssets(surfacesDir);
     const first: SurfaceFallbackEntry | undefined = report.redundantFallback2kFiles[0];
     expect(first?.hasBc2kPeer).toBe(true);
-    expect(report.fallback2kFiles).toBe(26);
+    expect(expectedFallbackFiles).toBeGreaterThanOrEqual(26);
+    expect(report.fallback2kFiles).toBe(expectedFallbackFiles);
     expect(report.fallback2kBytes).toBeGreaterThan(30_000_000);
-    expect(report.redundantFallback2kFiles.length).toBe(26);
+    expect(report.redundantFallback2kFiles.length).toBe(expectedFallbackFiles);
     expect(report.potentialSavingsBytes).toBe(report.fallback2kBytes);
-    expect(report.fallback1kFiles).toBe(26);
+    expect(report.fallback1kFiles).toBe(expectedFallbackFiles);
   });
 });
