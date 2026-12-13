@@ -12,6 +12,7 @@ const TEXTURE_USAGE_TEXTURE_BINDING = 0x04;
 const TEXTURE_USAGE_COPY_DST = 0x02;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_COPY_DST = 0x0008;
+const SHADER_STAGE_VERTEX = 0x1;
 const SHADER_STAGE_FRAGMENT = 0x2;
 
 export interface FrondManifestFileRef {
@@ -49,6 +50,7 @@ export interface FrondCardLibrary {
   readonly sampler: GPUSampler;
   readonly uniformBuffer: GPUBuffer;
   readonly format: 'bc' | 'fallback';
+  readonly generation: number;
   state(): FrondCardLibraryState;
   uploadBc5Card(id: FrondCardId, normalKtx2: Uint8Array, atKtx2: Uint8Array): Promise<boolean>;
   uploadFallbackRgbaCard(
@@ -216,8 +218,8 @@ export function createFrondCardLibrary(
     magFilter: 'linear',
     minFilter: 'linear',
     mipmapFilter: 'linear',
-    addressModeU: 'clamp-to-edge',
-    addressModeV: 'clamp-to-edge',
+    addressModeU: 'repeat',
+    addressModeV: 'repeat',
   });
   const uniformBuffer = device.createBuffer({
     label: 'flora-fronds-uniforms',
@@ -255,6 +257,7 @@ export function createFrondCardLibrary(
   let texWidth = dim;
   let texHeight = dim;
   let texMips = 1;
+  let texGeneration = 0;
   let destroyed = false;
 
   const ensureSizedTextures = (w: number, h: number, mips: number): void => {
@@ -290,6 +293,7 @@ export function createFrondCardLibrary(
     texWidth = w;
     texHeight = h;
     texMips = mips;
+    texGeneration++;
     residency.fill(0);
   };
 
@@ -309,6 +313,9 @@ export function createFrondCardLibrary(
     sampler,
     uniformBuffer,
     format,
+    get generation() {
+      return texGeneration;
+    },
     state(): FrondCardLibraryState {
       let loaded = 0;
       for (let i = 0; i < FROND_CARD_COUNT; i++) if ((residency[i] ?? 0) > 0.5) loaded++;
@@ -410,7 +417,7 @@ export function createFrondCardLibrary(
   };
 }
 
-/** Creates the `@group(2)` bind group layout used by LOD0 frond relief card sampling. */
+/** Creates the standalone bind group layout for LOD0 frond relief card sampling. */
 export function createFrondCardBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
   return device.createBindGroupLayout({
     label: 'flora-fronds-layout',
@@ -423,10 +430,104 @@ export function createFrondCardBindGroupLayout(device: GPUDevice): GPUBindGroupL
   });
 }
 
+/** Creates `@group(0)` bind group layout for `TreePass` mesh shaders + LOD0 frond relief cards. */
+export function createTreeMeshBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
+  return device.createBindGroupLayout({
+    label: 'trees mesh',
+    entries: [
+      {
+        binding: 0,
+        visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+        buffer: { type: 'uniform' },
+      },
+      { binding: 1, visibility: SHADER_STAGE_VERTEX, buffer: { type: 'uniform' } },
+      { binding: 2, visibility: SHADER_STAGE_VERTEX, buffer: { type: 'uniform' } },
+      { binding: 3, visibility: SHADER_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 4, visibility: SHADER_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: SHADER_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 6, visibility: SHADER_STAGE_FRAGMENT, texture: { viewDimension: '2d-array' } },
+      { binding: 7, visibility: SHADER_STAGE_FRAGMENT, texture: { viewDimension: '2d-array' } },
+      { binding: 8, visibility: SHADER_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 9, visibility: SHADER_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 10, visibility: SHADER_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+    ],
+  });
+}
+
+/** Binds `@group(0)` for `TreePass` mesh pipelines, including colour-free LOD0 frond cards. */
+export function createTreeMeshBindGroup(
+  device: GPUDevice,
+  layout: GPUBindGroupLayout,
+  res: {
+    readonly frameUniforms: GPUBuffer;
+    readonly treeParams: GPUBuffer;
+    readonly speciesPalette: GPUBuffer;
+    readonly counters: GPUBuffer;
+    readonly visibleInstances: GPUBuffer;
+    readonly visibleAux: GPUBuffer;
+    readonly frondCards: FrondCardLibrary;
+    readonly frondMetaBuffer: GPUBuffer;
+  },
+): GPUBindGroup {
+  return device.createBindGroup({
+    label: 'trees mesh',
+    layout,
+    entries: [
+      { binding: 0, resource: { buffer: res.frameUniforms } },
+      { binding: 1, resource: { buffer: res.treeParams } },
+      { binding: 2, resource: { buffer: res.speciesPalette } },
+      { binding: 3, resource: { buffer: res.counters } },
+      { binding: 4, resource: { buffer: res.visibleInstances } },
+      { binding: 5, resource: { buffer: res.visibleAux } },
+      { binding: 6, resource: res.frondCards.normalView },
+      { binding: 7, resource: res.frondCards.atView },
+      { binding: 8, resource: res.frondCards.sampler },
+      { binding: 9, resource: { buffer: res.frondCards.uniformBuffer } },
+      { binding: 10, resource: { buffer: res.frondMetaBuffer } },
+    ],
+  });
+}
+
+/** Lazily fetches & uploads colour-free frond relief cards post-first-view, failing silently offline. */
+export function startFrondCardStreaming(
+  lib: FrondCardLibrary,
+  baseUrl = FROND_ASSETS_BASE_PATH,
+  fetchFn: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined,
+): AbortController {
+  const ac = new AbortController();
+  if (!fetchFn) return ac;
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  void (async () => {
+    try {
+      const mRes = await fetchFn(`${cleanBase}/manifest.json`, { signal: ac.signal });
+      if (!mRes.ok || ac.signal.aborted) return;
+      const manifest = parseFrondManifest(await mRes.json());
+      if (!manifest || ac.signal.aborted || lib.format !== 'bc') return;
+      for (const card of manifest.cards) {
+        if (ac.signal.aborted) return;
+        const nUrl = resolveSafeFrondCardUrl(cleanBase, card.bc.normal.path);
+        const aUrl = resolveSafeFrondCardUrl(cleanBase, card.bc.at.path);
+        if (!nUrl || !aUrl) continue;
+        const [nRes, aRes] = await Promise.all([
+          fetchFn(nUrl, { signal: ac.signal }),
+          fetchFn(aUrl, { signal: ac.signal }),
+        ]);
+        if (!nRes.ok || !aRes.ok || ac.signal.aborted) continue;
+        const [nBuf, aBuf] = await Promise.all([nRes.arrayBuffer(), aRes.arrayBuffer()]);
+        if (!ac.signal.aborted)
+          await lib.uploadBc5Card(card.id, new Uint8Array(nBuf), new Uint8Array(aBuf));
+      }
+    } catch {
+      // Offline / aborted / test harness without static assets keeps neutral placeholders cleanly.
+    }
+  })();
+  return ac;
+}
+
 /**
  * WebGPU-uniformity-compliant WGSL helper for close-range Band 0 (LOD0) colour-free frond cards.
- * Band 1 (LOD1) and impostor pipelines intentionally do NOT include this block so they preserve
- * the discard-free `fsOpaque` early-Z path (`0` texture taps, `0.00 ms` distant overhead).
+ * Band 1 (LOD1) and impostor pipelines intentionally do NOT execute `sampleFrondCardLod0` so they
+ * keep the discard-free `fsOpaque` early-Z path (`0` texture taps, `0.00 ms` distant overhead).
  */
 export const FROND_CARD_LOD0_WGSL = /* wgsl */ `
 struct FrondCardUniforms {
@@ -434,10 +535,16 @@ struct FrondCardUniforms {
   residency: vec4<f32>,
 }
 
-@group(2) @binding(0) var frondNormalTex: texture_2d_array<f32>;
-@group(2) @binding(1) var frondAtTex: texture_2d_array<f32>;
-@group(2) @binding(2) var frondSampler: sampler;
-@group(2) @binding(3) var<uniform> frondUniforms: FrondCardUniforms;
+struct SpeciesFrondMeta {
+  // x: frondCardLayer (0..3), y: cutoutThreshold, z: transmissionScale, w: duskGlowStrength
+  entries: array<vec4<f32>, 64>,
+}
+
+@group(0) @binding(6) var frondNormalTex: texture_2d_array<f32>;
+@group(0) @binding(7) var frondAtTex: texture_2d_array<f32>;
+@group(0) @binding(8) var frondSampler: sampler;
+@group(0) @binding(9) var<uniform> frondUniforms: FrondCardUniforms;
+@group(0) @binding(10) var<uniform> frondMeta: SpeciesFrondMeta;
 
 struct FrondSampleResult {
   keep: bool,

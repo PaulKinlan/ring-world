@@ -63,7 +63,22 @@ import {
   treeBandDistances,
   treeBandDistancesInto,
 } from './bands.ts';
+import {
+  buildTreeLightingWgsl,
+  type FloraGrammarInput,
+  SPECIES_FROND_META_BYTES,
+  SPECIES_FROND_META_FLOATS,
+  syncTreeSpeciesPalettes,
+} from './canopy-archetypes.ts';
 import cullWgsl from './cull.wgsl?raw';
+import {
+  createFrondCardLibrary,
+  createTreeMeshBindGroup,
+  createTreeMeshBindGroupLayout,
+  FROND_CARD_LOD0_WGSL,
+  type FrondCardLibrary,
+  startFrondCardStreaming,
+} from './frond-cards.ts';
 import {
   createFallbackHiZTexture,
   createTreeCullBindGroup,
@@ -80,12 +95,7 @@ import {
   ImpostorAtlas,
   impostorBoundingSphere,
 } from './impostors.ts';
-import {
-  TREE_F16_ALIASES_WGSL,
-  TREE_F32_ALIASES_WGSL,
-  TREE_HDR_CAP,
-  TREE_LIGHTING_WGSL,
-} from './lighting.ts';
+import { TREE_F16_ALIASES_WGSL, TREE_F32_ALIASES_WGSL, TREE_HDR_CAP } from './lighting.ts';
 
 export { advanceSmoothedAglM, isTreePosInOneillWindow, TREE_HDR_CAP, treeOneillBandPairCount };
 
@@ -99,7 +109,6 @@ import {
 import {
   defaultPlantSpecies,
   MAX_TREE_SPECIES,
-  packSpeciesPalette,
   SPECIES_COLOR_FLOATS,
   SPECIES_PALETTE_BYTES,
 } from './palette.ts';
@@ -174,75 +183,6 @@ const WIND_PERIOD_S = 1024;
 const PERIODIC_ANCHOR_M = 4096;
 const TILES_PER_WIND_PERIOD = WIND_PERIOD_M / TILE_BASE_M;
 
-const TREE_LIGHT_LIT_SIG_ANCHOR = [
-  'fn shadeTreeLit(',
-  '  shadedAlbedo: vec3<f32>,',
-  '  worldN: vec3<f32>,',
-  '  isLeaf: f32,',
-  '  backScatter: f32,',
-  ') -> vec3<f32> {',
-].join('\n');
-const TREE_LIGHT_LIT_SIG_HOOKED = [
-  'fn shadeTreeLit(',
-  '  shadedAlbedo: vec3<f32>,',
-  '  worldN: vec3<f32>,',
-  '  isLeaf: f32,',
-  '  backScatter: f32,',
-  '  viewDir: vec3<f32>,',
-  '  distM: f32,',
-  '  camRelPos: vec3<f32>,',
-  '  screenUv: vec2<f32>,',
-  '  invLinZ: f32,',
-  ') -> vec3<f32> {',
-].join('\n');
-const TREE_LIGHT_SIG_ANCHOR = [
-  'fn shadeTreeSurface(',
-  '  albedo: vec3<f32>,',
-  '  worldN: vec3<f32>,',
-  '  viewDir: vec3<f32>,',
-  '  distM: f32,',
-  '  isLeaf: f32,',
-  ') -> vec3<f32> {',
-].join('\n');
-const TREE_LIGHT_SIG_HOOKED = [
-  'fn shadeTreeSurface(',
-  '  albedo: vec3<f32>,',
-  '  worldN: vec3<f32>,',
-  '  viewDir: vec3<f32>,',
-  '  distM: f32,',
-  '  isLeaf: f32,',
-  '  camRelPos: vec3<f32>,',
-  '  screenUv: vec2<f32>,',
-  ') -> vec3<f32> {',
-].join('\n');
-const TREE_LIGHT_SURFACE_RET_ANCHOR =
-  '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter);';
-const TREE_LIGHT_SURFACE_RET_HOOKED =
-  '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter, viewDir, distM, camRelPos, screenUv, 1.0 / max(distM, 1e-4));';
-const TREE_LIGHT_RET_ANCHOR =
-  '  return treeHdrClamp(shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2))) + rimAdd);';
-const TREE_LIGHT_RET_HOOKED = [
-  '  var ao = 1.0;',
-  '  // AmbientPass fades GTAO smoothly to 1.0 by 220 m linear depth; skip the 4-tap bilateral fetch past 240 m.',
-  '  if (invLinZ > (1.0 / 240.0)) {',
-  '    ao = ambientAt(screenUv, 1.0, distM);',
-  '  }',
-  '  let ambLit = shadedAlbedo * hemi * ao;',
-  '  if (sunVis <= 1e-5) {',
-  '    return treeHdrClamp(ambLit);',
-  '  }',
-  '  let sh = shadowAt(camRelPos, N);',
-  '  if (sh <= 0.0) {',
-  '    return treeHdrClamp(ambLit);',
-  '  }',
-  '  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2) * sh;',
-  '  let baseLit = ambLit + direct + rimAdd * sh;',
-  '  if (isLeaf <= 0.0) {',
-  '    return treeHdrClamp(baseLit);',
-  '  }',
-  '  let thickness = mix(1.0, 0.35, isLeaf);',
-  '  return treeHdrClamp(shadeFoliage(baseLit, shadedAlbedo, N, viewDir, L, sunCol * sunVis, thickness, sh));',
-].join('\n');
 const TREE_PARAMS_WIND_ANCHOR = '  wind: vec4<f32>,';
 const TREE_PARAMS_WIND_HOOKED = '  wind: vec4<f32>,\n  windOrigin: vec4<f32>,';
 const TREE_POS_ANCHOR = '  @builtin(position) clipPos: vec4<f32>,';
@@ -273,13 +213,13 @@ const TREE_MESH_OUT_HOOKED = [
   '  out.camRelPos = camRelPos;',
 ].join('\n');
 const TREE_MESH_CALL_ANCHOR =
-  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);';
+  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack) + duskBoost, 1.0);';
 const TREE_MESH_CALL_HOOKED = [
   '  let distSq = dot(in.camRelPos, in.camRelPos);',
   '  let invDist = inverseSqrt(max(distSq, 1e-8));',
   '  let distM = select(240.0, distSq * invDist, in.clipPos.w > (1.0 / 240.0));',
   '  let viewDir = -in.camRelPos * invDist;',
-  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w), 1.0);',
+  '  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack, viewDir, distM, in.camRelPos, in.clipPos.xy * frame.internalSize.zw, in.clipPos.w) + duskBoost, 1.0);',
 ].join('\n');
 const TREE_IMP_VOUT_ANCHOR = '  @location(3) @interpolate(flat) lightParams: vec2<f32>,';
 const TREE_IMP_VOUT_HOOKED = [
@@ -420,7 +360,13 @@ fn fsPrepassOpaque(in: TreeMeshPrepassVOut) -> TreePrepassOut {
 
 @fragment
 fn fsPrepassFade(in: TreeMeshPrepassVOut) -> TreePrepassOut {
-  if (!treeDitherKeep(in.clipPos.xy, in.prepassMeta.x)) {
+  var frondKeep = true;
+  if ((bucket.ids.x & 64u) == 0u) {
+    let fm = frondMeta.entries[min(bucket.ids.y, 63u)];
+    let fr = sampleFrondCardLod0(in.leafCellAndKeep.xy * 0.45, u32(clamp(fm.x + 0.5, 0.0, 3.0)), in.worldNormal, fm.y, fm.z, in.prepassMeta.y);
+    frondKeep = fr.keep;
+  }
+  if (!frondKeep || !treeDitherKeep(in.clipPos.xy, in.prepassMeta.x)) {
     discard;
   }
   if (!treeLeafThinKeep(in.leafCellAndKeep.xyz, in.leafCellAndKeep.w)) {
@@ -569,28 +515,6 @@ function replaceAllAnchor(src: string, anchor: string, replacement: string, labe
   return src.replaceAll(anchor, replacement);
 }
 
-function buildTreeLightingWgsl(): string {
-  let hooked = replaceAnchor(
-    TREE_LIGHTING_WGSL,
-    TREE_LIGHT_LIT_SIG_ANCHOR,
-    TREE_LIGHT_LIT_SIG_HOOKED,
-    'trees/lighting.ts shadeTreeLit signature',
-  );
-  hooked = replaceAnchor(hooked, TREE_LIGHT_RET_ANCHOR, TREE_LIGHT_RET_HOOKED, 'trees/lighting.ts');
-  hooked = replaceAnchor(
-    hooked,
-    TREE_LIGHT_SIG_ANCHOR,
-    TREE_LIGHT_SIG_HOOKED,
-    'trees/lighting.ts shadeTreeSurface signature',
-  );
-  return replaceAnchor(
-    hooked,
-    TREE_LIGHT_SURFACE_RET_ANCHOR,
-    TREE_LIGHT_SURFACE_RET_HOOKED,
-    'trees/lighting.ts shadeTreeSurface call',
-  );
-}
-
 /** Trees bind @group(0)=pass, @group(1)=bucket, @group(2)=shadows, leaving @group(3) for ambient within maxBindGroups=4. */
 const TREE_AMBIENT_BIND_GROUP = 3;
 
@@ -623,6 +547,7 @@ export function buildTreeMeshShaderWgsl(useF16 = false): string {
     foliageWgsl,
     windWgsl,
     buildTreeLightingWgsl(),
+    FROND_CARD_LOD0_WGSL,
     hooked,
     TREE_MESH_PREPASS_WGSL,
   );
@@ -725,6 +650,13 @@ export interface TreePassOptions {
   windStrength?: number;
   /** Initial `prefers-reduced-motion` state freezing foliage wind sway & leaf flutter cleanly. */
   reducedMotion?: boolean;
+  /** Optional ring-seeded `FloraGrammar` overrides for pigments, frond card layers, and dusk glow. */
+  floraGrammars?:
+    | ReadonlyMap<string, FloraGrammarInput>
+    | Readonly<Record<string, FloraGrammarInput>>
+    | null;
+  /** Lazily stream colour-free frond relief cards post-first-view (default `true`). */
+  frondStreaming?: boolean;
 }
 
 export interface TreePassStats {
@@ -753,6 +685,11 @@ export class TreePass implements RenderPass {
   readonly #selectScratch = createPlantSelectScratch(MAX_CULL_TILES);
   readonly #packScratch = new Uint32Array(MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_U32S);
   readonly #speciesPaletteData = new Float32Array(MAX_TREE_SPECIES * SPECIES_COLOR_FLOATS);
+  readonly #speciesFrondMetaData = new Float32Array(MAX_TREE_SPECIES * SPECIES_FROND_META_FLOATS);
+  #floraGrammars:
+    | ReadonlyMap<string, FloraGrammarInput>
+    | Readonly<Record<string, FloraGrammarInput>>
+    | null = null;
   readonly #cullConfigBuf = new ArrayBuffer(CULL_CONFIG_BYTES);
   readonly #cullConfigF32 = new Float32Array(this.#cullConfigBuf);
   readonly #cullConfigU32 = new Uint32Array(this.#cullConfigBuf);
@@ -877,6 +814,10 @@ export class TreePass implements RenderPass {
   #visibleInstancesBuffer: GPUBuffer | null = null;
   #visibleAuxBuffer: GPUBuffer | null = null;
   #speciesPaletteBuffer: GPUBuffer | null = null;
+  #speciesFrondMetaBuffer: GPUBuffer | null = null;
+  #frondCards: FrondCardLibrary | null = null;
+  #frondStreamAc: AbortController | null = null;
+  #boundFrondGen = -1;
   #treeParamsBuffer: GPUBuffer | null = null;
   #bucketUniformBuffer: GPUBuffer | null = null;
   #sampler: GPUSampler | null = null;
@@ -991,7 +932,13 @@ export class TreePass implements RenderPass {
   constructor(opts: TreePassOptions = {}) {
     this.#opts = opts;
     this.#species = opts.species ?? defaultPlantSpecies();
-    packSpeciesPalette(this.#species, this.#speciesPaletteData);
+    this.#floraGrammars = opts.floraGrammars ?? null;
+    syncTreeSpeciesPalettes(
+      this.#species,
+      this.#floraGrammars,
+      this.#speciesPaletteData,
+      this.#speciesFrondMetaData,
+    );
     this.#poolClient = opts.pool ?? null;
     this.#explicitRingKey = opts.ringKey;
     this.#quality = opts.initialQuality ?? 'low';
@@ -1045,7 +992,23 @@ export class TreePass implements RenderPass {
   /** Replaces the linear bark/leaf colour table (e.g. for custom biome presets in tests). */
   setSpecies(species: readonly PlantSpecies[]): void {
     this.#species = species;
-    packSpeciesPalette(species, this.#speciesPaletteData);
+    this.setFloraGrammars(this.#floraGrammars);
+  }
+
+  /** Applies per-ring star-spectrum `FloraGrammar` overrides & frond card assignments (#5677). */
+  setFloraGrammars(
+    grammars:
+      | ReadonlyMap<string, FloraGrammarInput>
+      | Readonly<Record<string, FloraGrammarInput>>
+      | null,
+  ): void {
+    this.#floraGrammars = grammars;
+    syncTreeSpeciesPalettes(
+      this.#species,
+      grammars,
+      this.#speciesPaletteData,
+      this.#speciesFrondMetaData,
+    );
     this.#paletteDirty = true;
     this.#variantsDirty = true;
     this.#shadowCaster?.markVariantsDirty();
@@ -1252,6 +1215,13 @@ export class TreePass implements RenderPass {
         usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#speciesPaletteBuffer, 0, this.#speciesPaletteData);
+      this.#speciesFrondMetaBuffer = device.createBuffer({
+        label: 'trees frond meta',
+        size: SPECIES_FROND_META_BYTES,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
+      });
+      device.queue.writeBuffer(this.#speciesFrondMetaBuffer, 0, this.#speciesFrondMetaData);
+      this.#frondCards = createFrondCardLibrary(device);
       this.#paletteDirty = false;
 
       this.#meshes = new TreeMeshCache(device, this.#poolClient, this.#ringKey);
@@ -1345,21 +1315,7 @@ export class TreePass implements RenderPass {
           },
         ],
       });
-      this.#meshBgl = device.createBindGroupLayout({
-        label: 'trees mesh',
-        entries: [
-          {
-            binding: 0,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-            buffer: { type: 'uniform' },
-          },
-          { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
-          { binding: 3, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 4, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 5, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
-        ],
-      });
+      this.#meshBgl = createTreeMeshBindGroupLayout(device);
       this.#impostorBgl = device.createBindGroupLayout({
         label: 'trees impostor',
         entries: [
@@ -1769,9 +1725,8 @@ export class TreePass implements RenderPass {
       return;
     }
     const thinningActive = this.#seasonLook.leaf < 0.999;
-    // When deciduous leaves are partially thinned, defer opaque mesh buckets to prepass() Phase (c)
-    // using the discard-capable #meshFadePrepassPipeline so object-space leaf thinning writes exact depth.
-    if (thinningActive) return;
+    // Defer opaque mesh buckets to prepass() Phase (c) when leaf thinning or LOD0 frond cutouts are active.
+    if (thinningActive || (this.#frondCards?.state().loadedLayers ?? 0) > 0) return;
     const impPrepass =
       this.#preparedImpSkipCloseNormal && this.#impostorPrepassFarPipeline
         ? this.#impostorPrepassFarPipeline
@@ -1928,6 +1883,14 @@ export class TreePass implements RenderPass {
 
     const t0 = performance.now();
     this.#frame++;
+    if (
+      !this.#frondStreamAc &&
+      this.#frame > 1 &&
+      this.#frondCards &&
+      this.#opts.frondStreaming !== false
+    ) {
+      this.#frondStreamAc = startFrondCardStreaming(this.#frondCards);
+    }
     this.#flushRetiredPool();
 
     if (ctx.quality !== this.#quality) {
@@ -1947,6 +1910,9 @@ export class TreePass implements RenderPass {
 
     if (this.#paletteDirty) {
       device.queue.writeBuffer(this.#speciesPaletteBuffer, 0, this.#speciesPaletteData);
+      if (this.#speciesFrondMetaBuffer) {
+        device.queue.writeBuffer(this.#speciesFrondMetaBuffer, 0, this.#speciesFrondMetaData);
+      }
       this.#paletteDirty = false;
       // Re-bake existing variant impostors so atlas albedo matches the updated palette.
       impostors.reset();
@@ -2238,9 +2204,10 @@ export class TreePass implements RenderPass {
       rpass.setIndexBuffer(meshes.indexBuffer, 'uint32');
 
       if (drawOpaque) {
-        // Opaque non-fading meshes first (no `discard` -> hardware HSR + early-Z fill depth buffer).
-        rpass.setPipeline(opaquePipeline);
+        const frondCutoutFull =
+          opaquePipeline !== fadePipeline && (this.#frondCards?.state().loadedLayers ?? 0) > 0;
         if ((frameBandMask & BAND_BIT_FULL) !== 0) {
+          rpass.setPipeline(frondCutoutFull ? fadePipeline : opaquePipeline);
           for (let v = 0; v < variantCount; v++) {
             if (!this.#variantActive(v, fullMaskLo, fullMaskHi)) continue;
             const alloc = slots[v];
@@ -2251,6 +2218,8 @@ export class TreePass implements RenderPass {
           }
         }
         if ((frameBandMask & BAND_BIT_SIMPLE) !== 0) {
+          // Opaque Band 1 (LOD1) always stays on the discard-free opaquePipeline (`0` frond taps).
+          rpass.setPipeline(opaquePipeline);
           for (let v = 0; v < variantCount; v++) {
             if (!this.#variantActive(v, simpleMaskLo, simpleMaskHi)) continue;
             const alloc = slots[v];
@@ -2369,6 +2338,13 @@ export class TreePass implements RenderPass {
     this.#visibleAuxBuffer = null;
     this.#speciesPaletteBuffer?.destroy();
     this.#speciesPaletteBuffer = null;
+    this.#speciesFrondMetaBuffer?.destroy();
+    this.#speciesFrondMetaBuffer = null;
+    this.#frondStreamAc?.abort();
+    this.#frondStreamAc = null;
+    this.#frondCards?.destroy();
+    this.#frondCards = null;
+    this.#boundFrondGen = -1;
     this.#treeParamsBuffer?.destroy();
     this.#treeParamsBuffer = null;
     this.#bucketUniformBuffer?.destroy();
@@ -2668,7 +2644,17 @@ export class TreePass implements RenderPass {
       (this.#hizCullEnabled && this.#hizSource ? this.#hizSource.textureView : null) ??
       this.#fallbackHiZView;
     const hizChanged = this.#boundHiZView !== hizView;
-    if (!uniformsChanged && !poolChanged && !atlasChanged && !hizChanged && this.#cullBindGroup)
+    const frondCards = this.#frondCards;
+    const frondChanged = this.#boundFrondGen !== (frondCards?.generation ?? -1);
+    if (
+      !uniformsChanged &&
+      !poolChanged &&
+      !atlasChanged &&
+      !hizChanged &&
+      !frondChanged &&
+      this.#cullBindGroup &&
+      this.#meshBindGroup
+    )
       return;
 
     if (
@@ -2704,26 +2690,27 @@ export class TreePass implements RenderPass {
     }
 
     if (
-      (uniformsChanged || !this.#meshBindGroup) &&
+      (uniformsChanged || frondChanged || !this.#meshBindGroup) &&
       this.#meshBgl &&
       this.#treeParamsBuffer &&
       this.#speciesPaletteBuffer &&
       this.#countersBuffer &&
       this.#visibleInstancesBuffer &&
-      this.#visibleAuxBuffer
+      this.#visibleAuxBuffer &&
+      frondCards &&
+      this.#speciesFrondMetaBuffer
     ) {
-      this.#meshBindGroup = device.createBindGroup({
-        label: 'trees mesh',
-        layout: this.#meshBgl,
-        entries: [
-          { binding: 0, resource: { buffer: frameUniforms } },
-          { binding: 1, resource: { buffer: this.#treeParamsBuffer } },
-          { binding: 2, resource: { buffer: this.#speciesPaletteBuffer } },
-          { binding: 3, resource: { buffer: this.#countersBuffer } },
-          { binding: 4, resource: { buffer: this.#visibleInstancesBuffer } },
-          { binding: 5, resource: { buffer: this.#visibleAuxBuffer } },
-        ],
+      this.#meshBindGroup = createTreeMeshBindGroup(device, this.#meshBgl, {
+        frameUniforms,
+        treeParams: this.#treeParamsBuffer,
+        speciesPalette: this.#speciesPaletteBuffer,
+        counters: this.#countersBuffer,
+        visibleInstances: this.#visibleInstancesBuffer,
+        visibleAux: this.#visibleAuxBuffer,
+        frondCards,
+        frondMetaBuffer: this.#speciesFrondMetaBuffer,
       });
+      this.#boundFrondGen = frondCards.generation;
     }
 
     if (

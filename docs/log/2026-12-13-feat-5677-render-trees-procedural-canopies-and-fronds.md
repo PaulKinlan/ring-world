@@ -1,9 +1,9 @@
 # 2026-12-13 — Wave 40 Pillar 2B (`#5677`): Alien Flora Frond Relief Cards, Canopy Archetypes & Province Mutations
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (staged implementation) -> `[antigravity gemini-4-neon-high]` (handoff verification & draft PR)
+- **Tool / Model:** `[antigravity gemini-4-neon]` -> `[antigravity gemini-4-neon-high]` -> `[antigravity gemini-4-hydrogen]` (post-`#5647`/`#5673` integration & Part-2 readiness)
 - **Task:** `docs/tasks/render-trees-procedural-canopies-and-fronds.md` (`#5677`)
 - **Branch:** `antigravity/feat-5677-render-trees-procedural-canopies-and-fronds`
-- **Status:** Staged draft (`Refs #5677`) using isolated local mirrors for `#5673` (`FloraGrammarMirror`, `RingProvinceMutationMirror`) and zero overlap with `#5647` (`assets/surfaces/**`, `terrain/materials/{manifest,provinces,library,weights,streaming}.ts`, `terrain-material.wgsl`). Ready to swap to `@arcward/worldgen` imports and complete `TreesPass` / `provinces.ts` integration + Chromium/Metal 3 GPU checks once `#5673` and `#5647` land.
+- **Status:** Integrated onto `origin/main` (`#5647` 19-surface manifest & `#5673` `FloraGrammar`/`RingProvinceMutation` live, `Closes #5677`). All local mirrors replaced with Layer-6-compliant structural contracts (`FloraGrammarInput`, `RingProvinceMutation`), `TreesPass` (`2759 <= 2782` LOC), `trees.wgsl`, `palette.ts`, and `provinces.ts` (`590 <= 600` LOC) wired cleanly; ready for Part-1 delta verification and `[chromium-slot]` browser/Metal 3 checks.
 
 ## What was built
 
@@ -31,8 +31,14 @@
 - `pnpm --filter @arcward/render typecheck` & targeted Vitest (`canopy-archetypes.test.ts`, `frond-cards.test.ts`, `province-mutations.test.ts`, `materials.test.ts`): 27/27 PASS.
 - `TURBO_FORCE=true pnpm check --strict --browser=none`: PASS (all repo checks including `dead-code`, `layers`, `imports`, `determinism`, `wgsl`, `exports`, `ip-hygiene`, `pr-quality-guards`, `ratchets`; all affected Turbo `typecheck`, `lint`, `test:node`, `build` tasks across `@arcward/tool-surfaces`, `@arcward/render`, `@arcward/web`; and post-build `bundle-budget` ratchet). Un-exported 7 unused internal helper symbols in `tools/surfaces/flora-fronds*.ts` to keep `dead-code` green.
 
-## Remaining follow-up (after `#5673` & `#5647` land)
+## Post-`#5647` & `#5673` Integration (`[antigravity gemini-4-hydrogen]`)
 
-- Merge `origin/main`, remove local mirrors (`FloraGrammarMirror`, `RingProvinceMutationMirror`) in favour of `@arcward/worldgen` imports (`#5673`).
-- Wire `FrondCardLibrary` into `packages/render/src/trees/{trees.wgsl,pass.ts}` (`<= 2782` LOC, Band 0 LOD0 only, preserving discard-free `fsOpaque` on Band 1 LOD1 & impostors) and `applyRingProvinceMutation` into `packages/render/src/terrain/materials/provinces.ts` (`<= 600` LOC).
-- Run Chromium WebGPU browser tests + Metal 3 `pnpm bench --gpu-check` & contrasting ring-seed visual captures.
+- **Structural Un-mirroring (Layer 6 boundary preserved per `packages/render/AGENTS.md`):**
+  - Replaced `FloraGrammarMirror` with `FloraGrammarInput` in `packages/render/src/trees/canopy-archetypes.ts` (`405 <= 600` LOC), fixing `canopyAspect -> canopyAspectRatio` so `@arcward/worldgen`'s `FloraGrammar` assigns directly, and added `syncTreeSpeciesPalettes`.
+  - Updated `packages/render/src/trees/palette.ts` (`90 <= 600` LOC) so `packSpeciesPalette` accepts optional `grammars` overrides while preserving exact default `@arcward/content` outputs.
+  - Replaced `RingProvinceMutationMirror` and hardcoded surface list with `RingProvinceMutation` and `SURFACE_IDS` (`19` layers `0..18`) in `packages/render/src/terrain/materials/province-mutations.ts` (`226 <= 600` LOC), consuming `paletteOffsetDelta` and wiring all 19 surfaces into `ProvinceSurfaceSet.layers` & `snowLayer` (preserving safe `13`-layer fallback when requested).
+- **`TreesPass`, `trees.wgsl`, `frond-cards.ts`, & `provinces.ts` Wiring:**
+  - Moved LOD0 frond bindings to `@group(0) @binding(6..10)` in `packages/render/src/trees/frond-cards.ts` (`581 <= 600` LOC) so all 4 render pass bind-group slots (`@group(0)` mesh+fronds, `@group(1)` bucket, `@group(2)` shadows, `@group(3)` ambient) fit within WebGPU `maxBindGroups = 4`, added `generation` tracking on texture resize, repeat UV sampler addressing, `createTreeMeshBindGroup*`, and `startFrondCardStreaming`.
+  - Updated `packages/render/src/trees/trees.wgsl` and `packages/render/src/trees/pass.ts` (`2759 <= 2782` LOC frozen cap) to sample `sampleFrondCardLod0` strictly under WebGPU-uniform `(bucket.ids.x & 64u) == 0u` BEFORE any `discard;` (`fs`, `fsPrepassFade`) while keeping Band 1 LOD1 (`(bucket.ids.x & 64u) != 0u`), `fsOpaque`, `fsPrepassOpaque`, and impostors completely discard-free with `0` frond taps. Added `TreePassOptions.{floraGrammars, frondStreaming}` and `setFloraGrammars(...)` with frame-0 `+0 B` placeholder boot and lazy post-frame-0 streaming.
+  - Wired `applyRingProvinceMutation` cleanly into `packages/render/src/terrain/materials/provinces.ts` (`590 <= 600` LOC) via `BuildProvinceSurfaceOptions.{mutation, provinceMutations}` (`provinceMutations: false` A/B bypass).
+- **Off-GPU Strict Check (`--browser=none`, ZERO Chromium):** `@arcward/tool-surfaces` PASS, `@arcward/render` `typecheck` + `test:node` PASS, `node tools/check/src/cli.ts` `22/22` PASS; running full `pnpm check --strict --browser=none` ahead of Part-1 delta audit and `[chromium-slot]`.

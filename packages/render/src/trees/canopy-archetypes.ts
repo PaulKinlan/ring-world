@@ -1,7 +1,7 @@
 // Ring-seeded alien canopy archetypes, star-spectrum flora palette packing, and frond-card mapping
 // for Wave 40 Pillar 2B (`render-trees-procedural-canopies-and-fronds`, #5677).
-// Contains an isolated local mirror of `#5673` `FloraGrammar` / `AlienCanopyArchetype`; swap to
-// `@arcward/worldgen` imports once `#5673` lands on `main`.
+// Structural interface matches `@arcward/worldgen` `FloraGrammar` (#5673) cleanly across the
+// `@arcward/render` Layer 6 boundary.
 import {
   autumnColourOf,
   DEFAULT_AUTUMN_COLOUR,
@@ -9,7 +9,8 @@ import {
   type PlantSpecies,
 } from '@arcward/content';
 import type { Rgb } from '@arcward/core';
-import { MAX_TREE_SPECIES, SPECIES_COLOR_FLOATS } from './palette.ts';
+import { TREE_LIGHTING_WGSL } from './lighting.ts';
+import { MAX_TREE_SPECIES, packSpeciesPalette, SPECIES_COLOR_FLOATS } from './palette.ts';
 
 /** Canonical 5 ring-native alien canopy archetypes mirrored from `#5673` (`FloraGrammar`). */
 export const ALIEN_CANOPY_ARCHETYPES = [
@@ -42,17 +43,18 @@ export const FROND_CARD_INDEX: Readonly<Record<FrondCardId, number>> = Object.fr
 export const FROND_CARD_COUNT = FROND_CARD_IDS.length;
 
 /**
- * Local mirror of `#5673` `FloraGrammar` consumed by `TreesPass` palette & frond card binding.
- * Structurally compatible with `@arcward/worldgen`'s `FloraGrammar` once `#5673` merges.
+ * Ring-seeded botanical grammar consumed by `TreesPass` palette & frond card binding.
+ * Structurally matches `@arcward/worldgen`'s `FloraGrammar` (#5673) with optional geometry fields.
  */
-export interface FloraGrammarMirror {
+export interface FloraGrammarInput {
   readonly archetype: AlienCanopyArchetype;
   readonly frondCardId: FrondCardId;
-  readonly trunkTwistRadPerM: number;
-  readonly phyllotaxisDeg: number;
-  readonly branchSymmetry: number;
-  readonly tierCount: number;
-  readonly canopyAspect: number;
+  readonly trunkTwistRadPerM?: number;
+  readonly phyllotaxisDeg?: number;
+  readonly branchSymmetry?: number;
+  readonly tierCount?: number;
+  readonly canopyAspectRatio?: number;
+  readonly gravityScale?: number;
   readonly barkColour: Rgb;
   readonly leafColours: readonly [Rgb, Rgb];
   readonly autumnColour?: Rgb;
@@ -152,7 +154,7 @@ function clampRgb(rgb: Rgb, fallback: Rgb): Rgb {
 /** Resolves the colour-free frond card layer index (`0..3`) for any content or procedural species. */
 export function resolveFrondCardIndexForSpecies(
   species: Pick<PlantSpecies, 'id' | 'kind'> & { readonly shape?: { readonly leaf?: string } },
-  grammar?: FloraGrammarMirror | null,
+  grammar?: FloraGrammarInput | null,
 ): number {
   if (grammar && Object.hasOwn(FROND_CARD_INDEX, grammar.frondCardId)) {
     return FROND_CARD_INDEX[grammar.frondCardId];
@@ -177,6 +179,22 @@ export function resolveFrondCardIndexForSpecies(
 export const SPECIES_FROND_META_FLOATS = 4;
 export const SPECIES_FROND_META_BYTES = MAX_TREE_SPECIES * SPECIES_FROND_META_FLOATS * 4;
 
+function lookupGrammar(
+  grammars:
+    | ReadonlyMap<string, FloraGrammarInput>
+    | Readonly<Record<string, FloraGrammarInput>>
+    | null
+    | undefined,
+  id: string,
+): FloraGrammarInput | undefined {
+  if (!grammars) return undefined;
+  if (grammars instanceof Map) return grammars.get(id);
+  const mapLike = grammars as ReadonlyMap<string, FloraGrammarInput>;
+  if (typeof mapLike.get === 'function') return mapLike.get(id);
+  const rec = grammars as Readonly<Record<string, FloraGrammarInput>>;
+  return Object.hasOwn(rec, id) ? rec[id] : undefined;
+}
+
 /**
  * Packs species colours (overridden cleanly by per-ring `FloraGrammar` star-spectrum pigments when
  * present) into `paletteOut` (`64 * 16` floats) and matching frond/dusk-glow traits into `metaOut`
@@ -184,7 +202,11 @@ export const SPECIES_FROND_META_BYTES = MAX_TREE_SPECIES * SPECIES_FROND_META_FL
  */
 export function packFloraGrammarPalette(
   species: readonly PlantSpecies[],
-  grammars: ReadonlyMap<string, FloraGrammarMirror> | null | undefined,
+  grammars:
+    | ReadonlyMap<string, FloraGrammarInput>
+    | Readonly<Record<string, FloraGrammarInput>>
+    | null
+    | undefined,
   paletteOut: Float32Array,
   metaOut?: Float32Array,
 ): void {
@@ -195,7 +217,7 @@ export function packFloraGrammarPalette(
 
   for (let i = 0; i < count; i++) {
     const sp = species[i];
-    const gr = sp && grammars ? grammars.get(sp.id) : undefined;
+    const gr = sp ? lookupGrammar(grammars, sp.id) : undefined;
     const bark = gr
       ? clampRgb(gr.barkColour, fallbackBark)
       : sp
@@ -252,4 +274,132 @@ export function packFloraGrammarPalette(
       metaOut[mo + 3] = duskGlow;
     }
   }
+}
+
+const SCRATCH_PALETTE_UNUSED = new Float32Array(MAX_TREE_SPECIES * SPECIES_COLOR_FLOATS);
+
+/** Packs both `speciesPaletteData` (preserving exact `@arcward/content` defaults) and `frondMetaData`. */
+export function syncTreeSpeciesPalettes(
+  species: readonly PlantSpecies[],
+  grammars:
+    | ReadonlyMap<string, FloraGrammarInput>
+    | Readonly<Record<string, FloraGrammarInput>>
+    | null,
+  paletteOut: Float32Array,
+  metaOut: Float32Array,
+): void {
+  if (grammars) {
+    packFloraGrammarPalette(species, grammars, paletteOut, metaOut);
+    return;
+  }
+  packSpeciesPalette(species, paletteOut);
+  packFloraGrammarPalette(species, null, SCRATCH_PALETTE_UNUSED, metaOut);
+}
+
+const TREE_LIGHT_LIT_SIG_ANCHOR = [
+  'fn shadeTreeLit(',
+  '  shadedAlbedo: vec3<f32>,',
+  '  worldN: vec3<f32>,',
+  '  isLeaf: f32,',
+  '  backScatter: f32,',
+  ') -> vec3<f32> {',
+].join('\n');
+const TREE_LIGHT_LIT_SIG_HOOKED = [
+  'fn shadeTreeLit(',
+  '  shadedAlbedo: vec3<f32>,',
+  '  worldN: vec3<f32>,',
+  '  isLeaf: f32,',
+  '  backScatter: f32,',
+  '  viewDir: vec3<f32>,',
+  '  distM: f32,',
+  '  camRelPos: vec3<f32>,',
+  '  screenUv: vec2<f32>,',
+  '  invLinZ: f32,',
+  ') -> vec3<f32> {',
+].join('\n');
+const TREE_LIGHT_SIG_ANCHOR = [
+  'fn shadeTreeSurface(',
+  '  albedo: vec3<f32>,',
+  '  worldN: vec3<f32>,',
+  '  viewDir: vec3<f32>,',
+  '  distM: f32,',
+  '  isLeaf: f32,',
+  ') -> vec3<f32> {',
+].join('\n');
+const TREE_LIGHT_SIG_HOOKED = [
+  'fn shadeTreeSurface(',
+  '  albedo: vec3<f32>,',
+  '  worldN: vec3<f32>,',
+  '  viewDir: vec3<f32>,',
+  '  distM: f32,',
+  '  isLeaf: f32,',
+  '  camRelPos: vec3<f32>,',
+  '  screenUv: vec2<f32>,',
+  ') -> vec3<f32> {',
+].join('\n');
+const TREE_LIGHT_SURFACE_RET_ANCHOR =
+  '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter);';
+const TREE_LIGHT_SURFACE_RET_HOOKED =
+  '  return shadeTreeLit(calmedAlbedo * brightTrim, worldN, isLeaf, backScatter, viewDir, distM, camRelPos, screenUv, 1.0 / max(distM, 1e-4));';
+const TREE_LIGHT_RET_ANCHOR =
+  '  return treeHdrClamp(shadedAlbedo * (hemi + sunCol * ((litTerm + backScatter) * (sunVis * 2.2))) + rimAdd);';
+const TREE_LIGHT_RET_HOOKED = [
+  '  var ao = 1.0;',
+  '  // AmbientPass fades GTAO smoothly to 1.0 by 220 m linear depth; skip the 4-tap bilateral fetch past 240 m.',
+  '  if (invLinZ > (1.0 / 240.0)) {',
+  '    ao = ambientAt(screenUv, 1.0, distM);',
+  '  }',
+  '  let ambLit = shadedAlbedo * hemi * ao;',
+  '  if (sunVis <= 1e-5) {',
+  '    return treeHdrClamp(ambLit);',
+  '  }',
+  '  let sh = shadowAt(camRelPos, N);',
+  '  if (sh <= 0.0) {',
+  '    return treeHdrClamp(ambLit);',
+  '  }',
+  '  let direct = shadedAlbedo * sunCol * ((litTerm + backScatter) * sunVis * 2.2) * sh;',
+  '  let baseLit = ambLit + direct + rimAdd * sh;',
+  '  if (isLeaf <= 0.0) {',
+  '    return treeHdrClamp(baseLit);',
+  '  }',
+  '  let thickness = mix(1.0, 0.35, isLeaf);',
+  '  return treeHdrClamp(shadeFoliage(baseLit, shadedAlbedo, N, viewDir, L, sunCol * sunVis, thickness, sh));',
+].join('\n');
+
+function replaceTreeAnchor(
+  src: string,
+  anchor: string,
+  replacement: string,
+  label: string,
+): string {
+  if (!src.includes(anchor)) throw new Error(`${label} anchor not found`);
+  return src.replace(anchor, replacement);
+}
+
+/** Hooks shared M1.5 shadow/ambient/foliage samplers into `TREE_LIGHTING_WGSL`. */
+export function buildTreeLightingWgsl(): string {
+  let hooked = replaceTreeAnchor(
+    TREE_LIGHTING_WGSL,
+    TREE_LIGHT_LIT_SIG_ANCHOR,
+    TREE_LIGHT_LIT_SIG_HOOKED,
+    'trees/lighting.ts shadeTreeLit signature',
+  );
+  hooked = replaceTreeAnchor(
+    hooked,
+    TREE_LIGHT_RET_ANCHOR,
+    TREE_LIGHT_RET_HOOKED,
+    'trees/lighting.ts',
+  );
+  hooked = replaceTreeAnchor(
+    hooked,
+    TREE_LIGHT_SIG_ANCHOR,
+    TREE_LIGHT_SIG_HOOKED,
+    'trees/lighting.ts shadeTreeSurface signature',
+  );
+  return replaceTreeAnchor(
+    hooked,
+    TREE_LIGHT_SURFACE_RET_ANCHOR,
+    TREE_LIGHT_SURFACE_RET_HOOKED,
+    'trees/lighting.ts shadeTreeSurface call',
+  );
 }

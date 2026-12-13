@@ -1,38 +1,14 @@
 // Continuous ring-seeded province mutations across all 19 PBR terrain surfaces (`0..18`), strata,
 // wetness, roughness, canopy macro-albedo, and province fog hue shifts (Wave 40 Pillar 2B #5677).
-// Strictly sibling module with ZERO edits to `#5647`'s `manifest.ts`/`provinces.ts`/`library.ts`/
-// `streaming.ts`/`weights.ts`/`terrain-material.wgsl` until `#5647` lands on `main`.
-// Isolated local mirror of `#5673` `RingProvinceMutation`; swap to `@arcward/worldgen` imports once `#5673` lands.
+// Structural interface matches `@arcward/worldgen` `RingProvinceMutation` (#5673) cleanly across
+// `@arcward/render`'s Layer 6 boundary, resolving all 19 `#5647` surfaces (`SURFACE_IDS`).
 import type { Rgb } from '@arcward/core';
+import { SURFACE_COUNT, SURFACE_IDS, type SurfaceId } from './manifest.ts';
 import type { ProvinceSurfaceSet } from './provinces.ts';
 
-/**
- * Full 19-surface catalog IDs combining the 13 terrestrial scans (`0..12`) and Wave 39 `#5647`'s
- * 6 ring-native alien surfaces (`13..18`, Design 71 §3.1).
- */
-export const EXTENDED_SURFACE_IDS_19 = [
-  'rock-layered',
-  'rock-broken',
-  'rock-smooth',
-  'scree',
-  'sand',
-  'dry-soil',
-  'wet-mud',
-  'moss',
-  'bark-furrowed',
-  'bark-smooth',
-  'ice',
-  'salt-crust',
-  'pebbles',
-  'builder-alloy-plate',
-  'xenomoss-lattice',
-  'columnar-basalt',
-  'monolith-relief',
-  'chitin-strata',
-  'alien-bark-plated',
-] as const;
-
-export type ExtendedSurfaceId19 = (typeof EXTENDED_SURFACE_IDS_19)[number];
+/** Canonical 19-surface catalog IDs (`SURFACE_IDS`, 13 terrestrial + 6 Wave 39 alien). */
+export const EXTENDED_SURFACE_IDS_19 = SURFACE_IDS;
+export type ExtendedSurfaceId19 = SurfaceId;
 
 /** Safe terrestrial fallback layer index for each Wave 39 alien surface (`13..18`) when `< 19` layers are resident. */
 const ALIEN_TO_TERRESTRIAL_FALLBACK: Readonly<Record<number, number>> = Object.freeze({
@@ -45,10 +21,10 @@ const ALIEN_TO_TERRESTRIAL_FALLBACK: Readonly<Record<number, number>> = Object.f
 });
 
 /**
- * Local mirror of `#5673` `RingProvinceMutation` describing continuous per-ring surface, strata,
- * wetness, roughness, canopy, and fog hue mutations for one province style.
+ * Per-ring province surface mutation consumed by `applyRingProvinceMutation` & `provinces.ts`.
+ * Structurally matches `@arcward/worldgen`'s `RingProvinceMutation` (#5673).
  */
-export interface RingProvinceMutationMirror {
+export interface RingProvinceMutation {
   readonly styleId: string;
   /** Four remixed surface layer indices across `[0..18]`: `[flat, slope, cliff, wetMargin]`. */
   readonly layerIndices: readonly [number, number, number, number];
@@ -61,14 +37,16 @@ export interface RingProvinceMutationMirror {
   /** Optional mutated sedimentary strata tints. */
   readonly strataColorA?: Rgb;
   readonly strataColorB?: Rgb;
-  /** Additive wetness/specular sheen bias (`[-0.25, +0.35]`, reduces roughness when positive). */
+  /** Additive wetness/specular sheen bias (`[-0.35, +0.45]`, reduces roughness when positive). */
   readonly wetnessBias: number;
   /** Additive baseline roughness shift (`[-0.22, +0.22]`). */
   readonly roughnessOffset: number;
-  /** Multiplicative tile scale modulation (`[0.7, 1.45]`). */
+  /** Multiplicative tile scale modulation (`[0.65, 1.45]`). */
   readonly tileScaleMul: number;
   /** Subtle per-province linear RGB aerial/fog hue shift (`[-0.18, +0.18]` per channel). */
   readonly fogHueShiftRgb: Rgb;
+  /** Uniform ring-wide palette RGB offset delta (`[-0.18, +0.18]`) from `@arcward/worldgen` (#5673). */
+  readonly paletteOffsetDelta?: readonly [number, number, number];
   /** Optional per-slot linear RGB tint offset deltas (`[flat, slope, cliff, wetMargin]`). */
   readonly tintDeltas?: readonly [Rgb, Rgb, Rgb, Rgb];
   /** Optional star-spectrum-synced far-forest canopy macro albedos. */
@@ -137,31 +115,31 @@ export function resolveMutatedSurfaceIndex(rawIndex: number, availableSurfaceCou
 }
 
 /**
- * Applies a deterministic per-ring `RingProvinceMutationMirror` onto `baseSet`, producing a
- * mutated province surface set across all 19 PBR surfaces (`0..18`), strata, wetness, roughness,
+ * Applies a deterministic per-ring `RingProvinceMutation` onto `baseSet`, producing a mutated
+ * province surface set across all 19 PBR surfaces (`0..18`), strata, wetness, roughness,
  * tile scale, far-forest canopy colour, and province fog hue shift.
  */
 export function applyRingProvinceMutation(
   baseSet: ProvinceSurfaceSet,
-  mutation: RingProvinceMutationMirror | null | undefined,
+  mutation: RingProvinceMutation | null | undefined,
   opts: ApplyProvinceMutationOptions = {},
 ): MutatedProvinceSurfaceSet {
-  const availCount = opts.availableSurfaceCount ?? EXTENDED_SURFACE_IDS_19.length;
+  const availCount = opts.availableSurfaceCount ?? SURFACE_COUNT;
   const baseIndices: [number, number, number, number] = [
-    Math.max(0, EXTENDED_SURFACE_IDS_19.indexOf(baseSet.layers[0])),
-    Math.max(0, EXTENDED_SURFACE_IDS_19.indexOf(baseSet.layers[1])),
-    Math.max(0, EXTENDED_SURFACE_IDS_19.indexOf(baseSet.layers[2])),
-    Math.max(0, EXTENDED_SURFACE_IDS_19.indexOf(baseSet.layers[3])),
+    Math.max(0, SURFACE_IDS.indexOf(baseSet.layers[0])),
+    Math.max(0, SURFACE_IDS.indexOf(baseSet.layers[1])),
+    Math.max(0, SURFACE_IDS.indexOf(baseSet.layers[2])),
+    Math.max(0, SURFACE_IDS.indexOf(baseSet.layers[3])),
   ];
 
   if (!mutation || opts.enabled === false) {
     return {
       ...baseSet,
       extendedLayers: [
-        EXTENDED_SURFACE_IDS_19[baseIndices[0]] ?? 'dry-soil',
-        EXTENDED_SURFACE_IDS_19[baseIndices[1]] ?? 'scree',
-        EXTENDED_SURFACE_IDS_19[baseIndices[2]] ?? 'rock-layered',
-        EXTENDED_SURFACE_IDS_19[baseIndices[3]] ?? 'wet-mud',
+        SURFACE_IDS[baseIndices[0]] ?? 'dry-soil',
+        SURFACE_IDS[baseIndices[1]] ?? 'scree',
+        SURFACE_IDS[baseIndices[2]] ?? 'rock-layered',
+        SURFACE_IDS[baseIndices[3]] ?? 'wet-mud',
       ],
       resolvedLayerIndices: baseIndices,
       wetnessBias: 0,
@@ -175,12 +153,7 @@ export function applyRingProvinceMutation(
   const i2 = resolveMutatedSurfaceIndex(mutation.layerIndices[2], availCount);
   const i3 = resolveMutatedSurfaceIndex(mutation.layerIndices[3], availCount);
 
-  const t0 = resolveMutatedSurfaceIndex(i0, 13);
-  const t1 = resolveMutatedSurfaceIndex(i1, 13);
-  const t2 = resolveMutatedSurfaceIndex(i2, 13);
-  const t3 = resolveMutatedSurfaceIndex(i3, 13);
-
-  const wetness = clamp(mutation.wetnessBias, -0.25, 0.35);
+  const wetness = clamp(mutation.wetnessBias, -0.35, 0.45);
   const roughOff = clamp(mutation.roughnessOffset, -0.22, 0.22);
   const wetRoughShift = -wetness * 0.28;
 
@@ -191,11 +164,12 @@ export function applyRingProvinceMutation(
     clamp(baseSet.roughness[3] + roughOff + wetRoughShift, 0.08, 0.94),
   ];
 
+  const palOff = mutation.paletteOffsetDelta;
   const mutatedTints: [Rgb, Rgb, Rgb, Rgb] = [
-    addRgbDelta(baseSet.tints[0], mutation.tintDeltas?.[0]),
-    addRgbDelta(baseSet.tints[1], mutation.tintDeltas?.[1]),
-    addRgbDelta(baseSet.tints[2], mutation.tintDeltas?.[2]),
-    addRgbDelta(baseSet.tints[3], mutation.tintDeltas?.[3]),
+    addRgbDelta(baseSet.tints[0], mutation.tintDeltas?.[0] ?? palOff),
+    addRgbDelta(baseSet.tints[1], mutation.tintDeltas?.[1] ?? palOff),
+    addRgbDelta(baseSet.tints[2], mutation.tintDeltas?.[2] ?? palOff),
+    addRgbDelta(baseSet.tints[3], mutation.tintDeltas?.[3] ?? palOff),
   ];
 
   const strataStepMul = clamp(mutation.strataStepMul, 0.5, 2.2);
@@ -205,7 +179,7 @@ export function applyRingProvinceMutation(
     0.95,
   );
   const tileScaleMul = clamp(
-    baseSet.tileScaleMul * clamp(mutation.tileScaleMul, 0.7, 1.45),
+    baseSet.tileScaleMul * clamp(mutation.tileScaleMul, 0.65, 1.45),
     0.45,
     2.5,
   );
@@ -215,20 +189,20 @@ export function applyRingProvinceMutation(
     clamp(mutation.fogHueShiftRgb?.[2] ?? 0, -0.18, 0.18),
   ];
 
-  const snowIdx13 =
+  const snowIdx =
     mutation.snowLayerIndex !== undefined
-      ? resolveMutatedSurfaceIndex(mutation.snowLayerIndex, 13)
-      : Math.max(0, EXTENDED_SURFACE_IDS_19.indexOf(baseSet.snowLayer));
+      ? resolveMutatedSurfaceIndex(mutation.snowLayerIndex, availCount)
+      : Math.max(0, SURFACE_IDS.indexOf(baseSet.snowLayer));
 
   return {
     ...baseSet,
     layers: [
-      EXTENDED_SURFACE_IDS_19[t0] as ProvinceSurfaceSet['layers'][0],
-      EXTENDED_SURFACE_IDS_19[t1] as ProvinceSurfaceSet['layers'][1],
-      EXTENDED_SURFACE_IDS_19[t2] as ProvinceSurfaceSet['layers'][2],
-      EXTENDED_SURFACE_IDS_19[t3] as ProvinceSurfaceSet['layers'][3],
+      SURFACE_IDS[i0] ?? 'dry-soil',
+      SURFACE_IDS[i1] ?? 'scree',
+      SURFACE_IDS[i2] ?? 'rock-layered',
+      SURFACE_IDS[i3] ?? 'wet-mud',
     ],
-    snowLayer: EXTENDED_SURFACE_IDS_19[snowIdx13] as ProvinceSurfaceSet['snowLayer'],
+    snowLayer: SURFACE_IDS[snowIdx] ?? baseSet.snowLayer,
     tints: mutatedTints,
     roughness: mutatedRoughness,
     tileScaleMul,
@@ -239,10 +213,10 @@ export function applyRingProvinceMutation(
     ...(mutation.canopyColorA ? { canopyColorA: clampRgb(mutation.canopyColorA) } : {}),
     ...(mutation.canopyColorB ? { canopyColorB: clampRgb(mutation.canopyColorB) } : {}),
     extendedLayers: [
-      EXTENDED_SURFACE_IDS_19[i0] ?? 'dry-soil',
-      EXTENDED_SURFACE_IDS_19[i1] ?? 'scree',
-      EXTENDED_SURFACE_IDS_19[i2] ?? 'rock-layered',
-      EXTENDED_SURFACE_IDS_19[i3] ?? 'wet-mud',
+      SURFACE_IDS[i0] ?? 'dry-soil',
+      SURFACE_IDS[i1] ?? 'scree',
+      SURFACE_IDS[i2] ?? 'rock-layered',
+      SURFACE_IDS[i3] ?? 'wet-mud',
     ],
     resolvedLayerIndices: [i0, i1, i2, i3],
     wetnessBias: wetness,

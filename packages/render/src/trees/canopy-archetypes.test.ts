@@ -3,13 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   ALIEN_CANOPY_ARCHETYPES,
   CANOPY_ARCHETYPE_PROFILES,
-  type FloraGrammarMirror,
+  type FloraGrammarInput,
   FROND_CARD_COUNT,
   FROND_CARD_IDS,
   FROND_CARD_INDEX,
   packFloraGrammarPalette,
   resolveFrondCardIndexForSpecies,
   SPECIES_FROND_META_FLOATS,
+  syncTreeSpeciesPalettes,
 } from './canopy-archetypes.ts';
 import { MAX_TREE_SPECIES, packSpeciesPalette, SPECIES_COLOR_FLOATS } from './palette.ts';
 
@@ -51,14 +52,14 @@ describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5
     const first = species[0];
     expect(first).toBeDefined();
     if (!first) return;
-    const overrideGrammar: FloraGrammarMirror = {
+    const overrideGrammar: FloraGrammarInput = {
       archetype: 'crystal-reed-cluster',
       frondCardId: 'mirror-willow-ribbon',
       trunkTwistRadPerM: 0.4,
       phyllotaxisDeg: 137.5,
       branchSymmetry: 5,
       tierCount: 3,
-      canopyAspect: 0.72,
+      canopyAspectRatio: 0.72,
       barkColour: [0.3, 0.25, 0.2],
       leafColours: [
         [0.6, 0.12, 0.25],
@@ -88,7 +89,7 @@ describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5
     expect(first).toBeDefined();
     if (!first) return;
 
-    const grammars = new Map<string, FloraGrammarMirror>([
+    const grammars = new Map<string, FloraGrammarInput>([
       [
         first.id,
         {
@@ -98,7 +99,7 @@ describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5
           phyllotaxisDeg: 137.5,
           branchSymmetry: 4,
           tierCount: 4,
-          canopyAspect: 1.15,
+          canopyAspectRatio: 1.15,
           barkColour: [0.18, 0.14, 0.22],
           leafColours: [
             [0.72, 0.16, 0.44],
@@ -132,5 +133,16 @@ describe('alien canopy archetypes & ring-seeded FloraGrammar palette packing (#5
       0.9 * CANOPY_ARCHETYPE_PROFILES['lantern-bough'].duskGlowWeight,
       4,
     );
+
+    // packSpeciesPalette & syncTreeSpeciesPalettes preserve defaults when null and apply grammars cleanly.
+    const syncedDefault = new Float32Array(MAX_TREE_SPECIES * SPECIES_COLOR_FLOATS);
+    const syncedMeta = new Float32Array(MAX_TREE_SPECIES * SPECIES_FROND_META_FLOATS);
+    syncTreeSpeciesPalettes(species, null, syncedDefault, syncedMeta);
+    expect(syncedDefault).toEqual(refBuf);
+
+    const directPal = new Float32Array(MAX_TREE_SPECIES * SPECIES_COLOR_FLOATS);
+    packSpeciesPalette(species, directPal, grammars);
+    expect(directPal[4]).toBeCloseTo(0.72, 4);
+    expect(directPal[8]).toBeCloseTo(0.91, 4);
   });
 });

@@ -426,7 +426,7 @@ export {
   EXTENDED_SURFACE_IDS_19,
   type ExtendedSurfaceId19,
   type MutatedProvinceSurfaceSet,
-  type RingProvinceMutationMirror,
+  type RingProvinceMutation,
   resolveMutatedSurfaceIndex,
 } from './terrain/materials/province-mutations.ts';
 export type { TerrainTileSource } from './terrain/pass.ts';
@@ -435,7 +435,7 @@ export {
   type AlienCanopyArchetype,
   CANOPY_ARCHETYPE_PROFILES,
   type CanopyArchetypeRenderProfile,
-  type FloraGrammarMirror,
+  type FloraGrammarInput,
   FROND_CARD_COUNT,
   FROND_CARD_IDS,
   FROND_CARD_INDEX,
@@ -448,6 +448,8 @@ export {
 export {
   createFrondCardBindGroupLayout,
   createFrondCardLibrary,
+  createTreeMeshBindGroup,
+  createTreeMeshBindGroupLayout,
   FROND_ASSETS_BASE_PATH,
   FROND_CARD_LOD0_WGSL,
   FROND_UNIFORMS_BYTES,
@@ -458,6 +460,7 @@ export {
   type ParsedFrondManifest,
   parseFrondManifest,
   resolveSafeFrondCardUrl,
+  startFrondCardStreaming,
 } from './trees/frond-cards.ts';
 export { type RenderWorker, type RenderWorkerHooks, startRenderWorker } from './worker.ts';
 export { buildStampAtlasTexture, evaluateStampSdf } from './world-markings/atlas.ts';

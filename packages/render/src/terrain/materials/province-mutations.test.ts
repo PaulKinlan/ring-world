@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   applyRingProvinceMutation,
   EXTENDED_SURFACE_IDS_19,
-  type RingProvinceMutationMirror,
+  type RingProvinceMutation,
   resolveMutatedSurfaceIndex,
 } from './province-mutations.ts';
-import { buildProvinceSurfaceSet } from './provinces.ts';
+import { buildProvinceSurfaceSet, resolveProvinceSurfaceSet } from './provinces.ts';
 
 function firstBaseProvinceSet() {
   const style = provinceStyles[0];
@@ -38,9 +38,10 @@ describe('ring-seeded province surface mutations across 19 PBR surfaces (#5677)'
   it('remixes 19-surface layers, strata, wetness, roughness, tile scale, canopy, and fog hue cleanly', () => {
     const base = firstBaseProvinceSet();
 
-    const mutation: RingProvinceMutationMirror = {
+    const mutation: RingProvinceMutation = {
       styleId: base.id,
       layerIndices: [14, 17, 15, 13], // xenomoss-lattice, chitin-strata, columnar-basalt, builder-alloy-plate
+      snowLayerIndex: 16, // monolith-relief
       strataStepMul: 1.5,
       strataStrengthDelta: 0.25,
       strataColorA: [0.42, 0.22, 0.34],
@@ -49,6 +50,7 @@ describe('ring-seeded province surface mutations across 19 PBR surfaces (#5677)'
       roughnessOffset: -0.1,
       tileScaleMul: 1.25,
       fogHueShiftRgb: [0.09, -0.04, 0.12],
+      paletteOffsetDelta: [0.06, -0.02, 0.04],
       tintDeltas: [
         [0.12, -0.05, 0.04],
         [0.05, 0.02, -0.03],
@@ -61,6 +63,13 @@ describe('ring-seeded province surface mutations across 19 PBR surfaces (#5677)'
 
     const res19 = applyRingProvinceMutation(base, mutation, { availableSurfaceCount: 19 });
     expect(res19.mutationApplied).toBe(true);
+    expect(res19.layers).toEqual([
+      'xenomoss-lattice',
+      'chitin-strata',
+      'columnar-basalt',
+      'builder-alloy-plate',
+    ]);
+    expect(res19.snowLayer).toBe('monolith-relief');
     expect(res19.resolvedLayerIndices).toEqual([14, 17, 15, 13]);
     expect(res19.extendedLayers).toEqual([
       'xenomoss-lattice',
@@ -68,6 +77,14 @@ describe('ring-seeded province surface mutations across 19 PBR surfaces (#5677)'
       'columnar-basalt',
       'builder-alloy-plate',
     ]);
+    // resolveProvinceSurfaceSet wires mutation cleanly + supports provinceMutations: false A/B bypass.
+    const wired = resolveProvinceSurfaceSet(base.id, { mutation });
+    expect(wired.layers).toEqual(res19.layers);
+    const abDisabled = resolveProvinceSurfaceSet(base.id, {
+      mutation,
+      provinceMutations: false,
+    });
+    expect(abDisabled.layers).toEqual(resolveProvinceSurfaceSet(base.id).layers);
     expect(res19.strataStepM).toBeCloseTo(base.strataStepM * 1.5, 4);
     expect(res19.strataStrength).toBeGreaterThanOrEqual(0);
     expect(res19.strataStrength).toBeLessThanOrEqual(1);

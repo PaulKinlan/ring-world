@@ -6,11 +6,13 @@ import { FROND_CARD_COUNT, FROND_CARD_IDS, FROND_CARD_INDEX } from './canopy-arc
 import {
   createFrondCardBindGroupLayout,
   createFrondCardLibrary,
+  createTreeMeshBindGroupLayout,
   FROND_ASSETS_BASE_PATH,
   FROND_CARD_LOD0_WGSL,
   parseFrondManifest,
   resolveSafeFrondCardUrl,
 } from './frond-cards.ts';
+import { TREE_MESH_SHADER_F16_WGSL, TREE_MESH_SHADER_WGSL } from './pass.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const COMMITTED_FRONDS_DIR = resolve(HERE, '../../../../assets/flora/fronds');
@@ -199,5 +201,26 @@ describe('FrondCardLibrary colour-free 4-layer GPU loader & LOD0 WGSL (#5677)', 
     expect(FROND_CARD_LOD0_WGSL).toContain('textureSample(frondAtTex');
     expect(FROND_CARD_LOD0_WGSL).not.toMatch(/\bdiscard\b/);
     expect(FROND_CARD_LOD0_WGSL).not.toMatch(/\bpow\s*\(/);
+
+    const rec = createMockGpuDevice(true);
+    const meshBgl = createTreeMeshBindGroupLayout(rec.device);
+    expect(meshBgl).toBeDefined();
+    expect(rec.bglLayouts[0]?.entries).toHaveLength(11);
+
+    // Composed mesh shaders guard Band 0 frond taps uniformly before any discard and keep fsOpaque discard-free.
+    for (const wgsl of [TREE_MESH_SHADER_WGSL, TREE_MESH_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn sampleFrondCardLod0');
+      const fsOpaqueBody = wgsl.slice(wgsl.indexOf('fn fsOpaque('), wgsl.indexOf('fn fs('));
+      expect(fsOpaqueBody).toContain('(bucket.ids.x & 64u) == 0u');
+      expect(fsOpaqueBody).not.toMatch(/\bdiscard\b/);
+      const fsBody = wgsl.slice(wgsl.indexOf('fn fs('), wgsl.indexOf('struct TreeMeshPrepassVOut'));
+      expect(fsBody.indexOf('sampleFrondCardLod0')).toBeGreaterThan(-1);
+      expect(fsBody.indexOf('sampleFrondCardLod0')).toBeLessThan(fsBody.indexOf('discard;'));
+      const preFadeBody = wgsl.slice(wgsl.indexOf('fn fsPrepassFade('));
+      expect(preFadeBody.indexOf('sampleFrondCardLod0')).toBeGreaterThan(-1);
+      expect(preFadeBody.indexOf('sampleFrondCardLod0')).toBeLessThan(
+        preFadeBody.indexOf('discard;'),
+      );
+    }
   });
 });

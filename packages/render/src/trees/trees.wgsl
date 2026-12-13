@@ -239,17 +239,53 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 // Discard-free entry point for non-fading trees so hardware HSR and early-Z stay enabled.
 @fragment
 fn fsOpaque(in: VOut) -> @location(0) vec4<f32> {
-  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
+  var frondN = in.worldNormal;
+  var frondBack = in.shadeData.y;
+  var duskBoost = vec3<f32>(0.0);
+  if ((bucket.ids.x & 64u) == 0u) {
+    let fm = frondMeta.entries[min(bucket.ids.y, 63u)];
+    let fr = sampleFrondCardLod0(
+      in.leafCellAndKeep.xy * 0.45,
+      u32(clamp(fm.x + 0.5, 0.0, 3.0)),
+      in.worldNormal,
+      fm.y,
+      fm.z,
+      in.shadeData.x,
+    );
+    frondN = fr.normalPerturbed;
+    frondBack += fr.transmission * 0.25;
+    duskBoost = in.shadedAlbedo * (fm.w * in.shadeData.x * mix(0.95, 0.22, clamp(frame.sunDir.w, 0.0, 1.0)));
+  }
+  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack) + duskBoost, 1.0);
 }
 
 // Dithered cross-fade & seasonal leaf-thinning entry point.
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  if (!treeDitherKeep(in.clipPos.xy, in.fadeCode)) {
+  var frondN = in.worldNormal;
+  var frondBack = in.shadeData.y;
+  var frondKeep = true;
+  var duskBoost = vec3<f32>(0.0);
+  if ((bucket.ids.x & 64u) == 0u) {
+    let fm = frondMeta.entries[min(bucket.ids.y, 63u)];
+    let fr = sampleFrondCardLod0(
+      in.leafCellAndKeep.xy * 0.45,
+      u32(clamp(fm.x + 0.5, 0.0, 3.0)),
+      in.worldNormal,
+      fm.y,
+      fm.z,
+      in.shadeData.x,
+    );
+    frondN = fr.normalPerturbed;
+    frondBack += fr.transmission * 0.25;
+    frondKeep = fr.keep;
+    duskBoost = in.shadedAlbedo * (fm.w * in.shadeData.x * mix(0.95, 0.22, clamp(frame.sunDir.w, 0.0, 1.0)));
+  }
+  if (!frondKeep || !treeDitherKeep(in.clipPos.xy, in.fadeCode)) {
     discard;
   }
   if (!treeLeafThinKeep(in.leafCellAndKeep.xyz, in.leafCellAndKeep.w)) {
     discard;
   }
-  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, in.worldNormal, in.shadeData.x, in.shadeData.y), 1.0);
+  return vec4<f32>(shadeTreeLit(in.shadedAlbedo, frondN, in.shadeData.x, frondBack) + duskBoost, 1.0);
 }
