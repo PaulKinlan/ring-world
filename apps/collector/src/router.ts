@@ -7,6 +7,7 @@ import {
   resolveEarlyHintLinkValues,
 } from './early-hints.ts';
 import type { Env } from './env.ts';
+import { scriptNonce } from './headers.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
 import { type DayPrebootRewrite, injectOgMeta } from './og/html.ts';
@@ -349,6 +350,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
   }
   // Streamable HTTP Remote Headless MCP endpoint (`POST /mcp` JSON-RPC 2.0, `GET /mcp` discovery).
   // Lazily loaded so normal page/API requests and Vite dev-server startup don't pull @arcward/worldgen + @arcward/sim.
+  if (pathname === '/_/mcp/token') {
+    const { issueAgentToken } = await import('./identity/agent.ts');
+    return issueAgentToken(request, env);
+  }
   if (pathname === MCP_ENDPOINT) {
     const { handleMcp } = await import('./mcp/handler.ts');
     return handleMcp(request, env);
@@ -430,7 +435,26 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),
   // and inject verified Open Graph / Twitter Card metadata (#175, #4823).
   if (pathname.startsWith('/r/') || pathname.startsWith('/w/')) {
-    return serveHtmlWithOgMeta(request, buildOgMeta(parsedUrl), parsedUrl.origin, env);
+    const page = await serveHtmlWithOgMeta(request, buildOgMeta(parsedUrl), parsedUrl.origin, env);
+    if (
+      pathname.startsWith('/w/') &&
+      // Cross-site navigations omit Strict cookies; never overwrite a returning owner.
+      request.headers.get('Sec-Fetch-Site') !== 'cross-site' &&
+      (env.ENV === 'dev' || parsedUrl.protocol === 'https:') &&
+      request.method === 'GET' &&
+      page.ok &&
+      !request.headers.get('Cookie')?.includes('arcward_id=')
+    ) {
+      const { resolveServerIdentity } = await import('./day-atlas/identity.ts');
+      const owner = await resolveServerIdentity(request, env);
+      if (owner.ok && owner.setCookie) {
+        const headers = new Headers(page.headers);
+        headers.set('Cache-Control', 'private, no-store');
+        headers.append('Set-Cookie', owner.setCookie);
+        return new Response(page.body, { status: page.status, headers });
+      }
+    }
+    return page;
   }
   // Ring of the Day shared atlas API (`/day/:date/atlas`, `/day/:date/survey`, `/day/:date/postcard*`, #4922).
   // Lazily loaded so normal page/API requests don't pull @arcward/worldgen.
@@ -448,7 +472,11 @@ export async function route(request: Request, env: Env): Promise<Response> {
     const day = buildDayOgMeta(parsedUrl);
     return serveHtmlWithOgMeta(request, day.meta, parsedUrl.origin, env, {
       cacheControl: day.dependsOnToday ? 'no-store' : 'no-cache',
-      dayPreboot: { targetPathAndSearch: day.targetPathAndSearch, date: day.date },
+      dayPreboot: {
+        targetPathAndSearch: day.targetPathAndSearch,
+        date: day.date,
+        nonce: scriptNonce(request),
+      },
     });
   }
   // Everything else: serve matching static asset if present, or index.html on clean non-asset

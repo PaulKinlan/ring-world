@@ -6,6 +6,7 @@
 //   - `GET  /_/w/:ringKey/echo-stones/:rs/:ru?since=&viewerId=&hideAgents=1`
 //   - `POST /_/w/:ringKey/echo-stones/:objectId/report` (per-viewer hide + >= 3 global hide)
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cookieFrom, testSession } from '../identity/fixtures.ts';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
 
 let w: TestWorker;
@@ -119,7 +120,7 @@ describe('M4 Echo-Stones HTTP routes in live workerd + D1 (#193)', () => {
 
     const replayRes = await w.fetch('/_/w/amber-hollow/echo-stones', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie: cookieFrom(createRes) },
       body: JSON.stringify(stoneBody),
     });
     expect(replayRes.status).toBe(200);
@@ -135,7 +136,7 @@ describe('M4 Echo-Stones HTTP routes in live workerd + D1 (#193)', () => {
     // 6. Place an agent Echo-Stone in the same region -> 201
     const agentRes = await w.fetch('/_/w/amber-hollow/echo-stones', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(await testSession(w)).agent },
       body: JSON.stringify({
         objectId: 'e2e-echo-agent-1',
         authorId: 'agent:claude:guide',
@@ -176,7 +177,9 @@ describe('M4 Echo-Stones HTTP routes in live workerd + D1 (#193)', () => {
       hiddenGlobally: false,
     });
 
-    const rep1View = await w.fetch(`/_/w/amber-hollow/echo-stones/${rs}/${ru}?viewerId=e2e-rep-1`);
+    const rep1View = await w.fetch(`/_/w/amber-hollow/echo-stones/${rs}/${ru}?viewerId=e2e-rep-1`, {
+      headers: { Cookie: cookieFrom(rep1) },
+    });
     expect(
       ((await rep1View.json()) as { stones: { objectId: string }[] }).stones.map((s) => s.objectId),
     ).toEqual(['e2e-echo-agent-1']);

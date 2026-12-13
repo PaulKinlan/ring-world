@@ -40,6 +40,10 @@
         "package.json"
       ]
     },
+    "test:browser": {
+      "inputs": ["src/**", "scripts/**", "wrangler.jsonc", "package.json"],
+      "dependsOn": ["transit", "@arcward/web#build"]
+    },
     "build": {
       "inputs": [
         "src/**",
