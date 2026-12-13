@@ -3,20 +3,12 @@
 // into `ctx.sharedColorPass`, reads `depthTex` for reversed-Z occlusion, supports client-side
 // `hideAgents` filtering, allocates zero objects in `encode()`, and emits zero GPU draws when
 // dormant or when 0 visible avatars remain.
-import {
-  FRAME_UNIFORMS_WGSL,
-  type FrameContext,
-  type RenderPass,
-  type RenderPassFactory,
-  type RingSpec,
-} from '@arcward/core';
+import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import {
   applySharedColorViewport,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import {
   AVATAR_HDR_CAP,
   AVATAR_INSTANCE_FLOATS,
@@ -33,11 +25,21 @@ import {
   isAvatarPosInOneillWindow,
   packExplorerAvatarsInto,
 } from './avatars.ts';
-import avatarsBodyWgsl from './avatars.wgsl?raw';
+import {
+  buildExplorerAvatarsShaderWgsl,
+  createBillboardPipelines,
+  EXPLORER_AVATARS_SHADER_F16_WGSL,
+  EXPLORER_AVATARS_SHADER_WGSL,
+} from './billboard-pipelines.ts';
+import { createExplorerSuitRig, type ExplorerSuitRig } from './explorer-suit.ts';
+import {
+  createExplorerPartitionScratch,
+  type ExplorerPartitionResult,
+  type ExplorerPartitionScratch,
+  partitionExplorerInstances,
+  writeDirtyF32,
+} from './suit-partition.ts';
 
-// Standard WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
-const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
-const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
 const GPU_USAGE_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
 const GPU_USAGE_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
 const GPU_USAGE_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x80;
@@ -55,31 +57,12 @@ export {
   AVATAR_HDR_CAP,
   AVATAR_ONEILL_SEAM_MARGIN,
   avatarOneillBandPairCount,
+  buildExplorerAvatarsShaderWgsl,
   EXPLORER_AVATARS_PASS_ORDER,
+  EXPLORER_AVATARS_SHADER_F16_WGSL,
+  EXPLORER_AVATARS_SHADER_WGSL,
   isAvatarPosInOneillWindow,
 };
-
-const AVATAR_F32_ALIASES = [
-  'alias avf16 = f32;',
-  'alias avvec2 = vec2<f32>;',
-  'alias avvec3 = vec3<f32>;',
-  'alias avvec4 = vec4<f32>;',
-].join('\n');
-const AVATAR_F16_ALIASES = [
-  'enable f16;',
-  'alias avf16 = f16;',
-  'alias avvec2 = vec2<f16>;',
-  'alias avvec3 = vec3<f16>;',
-  'alias avvec4 = vec4<f16>;',
-].join('\n');
-
-/** Builds composed `ExplorerAvatarsPass` WGSL with optional hardware `shader-f16` ALU. */
-export function buildExplorerAvatarsShaderWgsl(useF16 = false): string {
-  return `${useF16 ? AVATAR_F16_ALIASES : AVATAR_F32_ALIASES}\n${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${avatarsBodyWgsl}`;
-}
-
-export const EXPLORER_AVATARS_SHADER_WGSL = buildExplorerAvatarsShaderWgsl(false);
-export const EXPLORER_AVATARS_SHADER_F16_WGSL = buildExplorerAvatarsShaderWgsl(true);
 
 export interface ExplorerAvatarsPassOptions {
   readonly active?: boolean;
@@ -92,15 +75,6 @@ export type ExplorerAvatarsPassSkipReason =
   | 'uninitialized'
   | 'inactive'
   | 'zero-viewport';
-
-function compileAvatarPipeline(
-  device: GPUDevice,
-  desc: GPURenderPipelineDescriptor,
-): Promise<GPURenderPipeline> {
-  return typeof device.createRenderPipelineAsync === 'function'
-    ? device.createRenderPipelineAsync(desc)
-    : Promise.resolve(device.createRenderPipeline(desc));
-}
 
 export class ExplorerAvatarsPass implements RenderPass {
   readonly name = 'explorer-avatars';
@@ -136,12 +110,25 @@ export class ExplorerAvatarsPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #suitDepthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthLoadOp: 'load',
+    depthStoreOp: 'store',
+  };
   readonly #passDesc: GPURenderPassDescriptor;
+  readonly #suitPassDesc: GPURenderPassDescriptor;
+  #suitRig: ExplorerSuitRig | null = null;
+  #suitScratch: ExplorerPartitionScratch | null = null;
+  #lastPart: ExplorerPartitionResult | null = null;
+  #preparedSeq = -1;
+  #preparedHasSuit = false;
 
   lastInstanceCount = 0;
   lastHumanCount = 0;
   lastAgentCount = 0;
   lastAgentEmblemCount = 0;
+  last3dSuitCount = 0;
+  lastBillboardCount = 0;
   lastUploadedBytes = 0;
   lastCoalesced = false;
   lastActive = false;
@@ -154,6 +141,11 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.#passDesc = {
       label: 'explorer-avatars',
       colorAttachments: [this.#colorAttachment],
+    };
+    this.#suitPassDesc = {
+      label: 'explorer-avatars-3d',
+      colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#suitDepthAttachment,
     };
   }
 
@@ -204,88 +196,7 @@ export class ExplorerAvatarsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
-    const layout = device.createBindGroupLayout({
-      label: 'explorer-avatars',
-      entries: [
-        { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
-        {
-          binding: 3,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'depth' },
-        },
-      ],
-    });
-
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const targets: GPUColorTargetState[] = [
-      {
-        format: SCENE_COLOR_FORMAT,
-        blend: {
-          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-        },
-      },
-    ];
-
-    const compilePair = async (
-      tryF16: boolean,
-    ): Promise<[GPURenderPipeline, GPURenderPipeline]> => {
-      const module = device.createShaderModule({
-        label: tryF16 ? 'explorer-avatars.f16' : 'explorer-avatars',
-        code: tryF16 ? EXPLORER_AVATARS_SHADER_F16_WGSL : EXPLORER_AVATARS_SHADER_WGSL,
-      });
-      const depthlessDesc: GPURenderPipelineDescriptor = {
-        label: tryF16 ? 'explorer-avatars.f16' : 'explorer-avatars',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 0 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { AV_HW_DEPTH: 0 },
-          targets,
-        },
-        primitive: { topology: 'triangle-strip', cullMode: 'none' },
-      };
-      const roDesc: GPURenderPipelineDescriptor = {
-        ...depthlessDesc,
-        label: tryF16
-          ? 'explorer-avatars.f16 (ro-depth, hw-z)'
-          : 'explorer-avatars (ro-depth, hw-z)',
-        vertex: { module, entryPoint: 'vs', constants: { AV_HW_DEPTH: 1 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { AV_HW_DEPTH: 1 },
-          targets,
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      };
-      return await Promise.all([
-        compileAvatarPipeline(device, depthlessDesc),
-        compileAvatarPipeline(device, roDesc),
-      ]);
-    };
-
-    let useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-    let depthless: GPURenderPipeline;
-    let readOnlyDepth: GPURenderPipeline;
-    try {
-      [depthless, readOnlyDepth] = await compilePair(useF16);
-    } catch (err) {
-      if (!useF16 || this.#initToken !== token) throw err;
-      useF16 = false;
-      [depthless, readOnlyDepth] = await compilePair(false);
-    }
+    const { layout, depthless, readOnlyDepth, useF16 } = await createBillboardPipelines(device);
     if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
@@ -316,6 +227,79 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.#storageBuffer = storageBuffer;
     this.#pipeline = depthless;
     this.#readOnlyDepthPipeline = readOnlyDepth;
+
+    if (typeof device.createTexture === 'function' && typeof device.createSampler === 'function') {
+      let rig: ExplorerSuitRig | null = null;
+      try {
+        rig = await createExplorerSuitRig(device, useF16);
+      } catch (err) {
+        if (!useF16 || this.#initToken !== token) throw err;
+        rig = await createExplorerSuitRig(device, false);
+      }
+      if (this.#initToken !== token) {
+        rig.destroy();
+        return;
+      }
+      this.#suitRig = rig;
+      this.#suitScratch = createExplorerPartitionScratch();
+    }
+  }
+
+  get hasPrepassWork(): boolean {
+    return this.#preparedHasSuit;
+  }
+
+  preparePrepass(ctx: FrameContext): void {
+    const hifi = ctx as HifiFrameContext;
+    const seq = hifi.frameSeq ?? -1;
+    const ring = ctx?.ring ?? this.#ring;
+    if (!this.#active || !this.#suitRig || !this.#suitScratch || !ring || !ctx?.view) {
+      this.#preparedHasSuit = false;
+      this.#lastPart = null;
+      this.#preparedSeq = seq;
+      return;
+    }
+    const packed = packExplorerAvatarsInto(
+      this.#uniforms,
+      this.#storage,
+      this.#avatars,
+      ring,
+      ctx.view,
+      ctx.timeS,
+      { reducedMotion: this.#reducedMotion, hideAgents: this.#hideAgents },
+    );
+    if (packed.instances <= 0) {
+      this.#preparedHasSuit = false;
+      this.#lastPart = null;
+      this.#preparedSeq = seq;
+      return;
+    }
+    const part = partitionExplorerInstances(
+      this.#storage,
+      packed.instances,
+      this.#avatars,
+      ctx.view.h,
+      ring.radiusM,
+      ctx.timeS,
+      this.#reducedMotion,
+      this.#hideAgents,
+      this.#suitScratch,
+    );
+    this.#lastPart = part;
+    this.#preparedSeq = seq;
+    this.#preparedHasSuit = part.suitInstances > 0;
+  }
+
+  prepass(ctx: FrameContext, rp: GPURenderPassEncoder): void {
+    const rig = this.#suitRig;
+    const scratch = this.#suitScratch;
+    const hifi = ctx as HifiFrameContext;
+    if (!this.#active || !rig || !scratch) return;
+    if (this.#preparedSeq !== (hifi.frameSeq ?? -2)) this.preparePrepass(ctx);
+    const part = this.#lastPart;
+    if (!part || part.suitInstances <= 0 || !this.#device) return;
+    rig.uploadIfDirty(this.#device, scratch, part.suitInstances);
+    rig.encodePrepass(rp, hifi, part);
   }
 
   setRing(ring: RingSpec): void {
@@ -327,6 +311,8 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.lastHumanCount = 0;
     this.lastAgentCount = 0;
     this.lastAgentEmblemCount = 0;
+    this.last3dSuitCount = 0;
+    this.lastBillboardCount = 0;
     this.lastUploadedBytes = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
@@ -383,7 +369,6 @@ export class ExplorerAvatarsPass implements RenderPass {
       this.lastSkipReason = packed.reason;
       return;
     }
-
     if (!this.#layout) return;
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
@@ -394,113 +379,144 @@ export class ExplorerAvatarsPass implements RenderPass {
       return;
     }
 
-    let uploadedBytes = 0;
-    let uniformsDirty = !this.#uniformsUploaded;
-    if (!uniformsDirty) {
-      for (let i = 0; i < AVATAR_UNIFORM_FLOATS; i++) {
-        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
-          uniformsDirty = true;
-          break;
-        }
-      }
-    }
-    if (uniformsDirty) {
-      device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
-      this.#lastUploadedUniforms.set(this.#uniforms);
-      this.#uniformsUploaded = true;
-      uploadedBytes += AVATAR_UNIFORM_BYTES;
-    }
+    const rig = this.#suitRig;
+    const scratch = this.#suitScratch;
+    const part =
+      rig && scratch
+        ? partitionExplorerInstances(
+            this.#storage,
+            packed.instances,
+            this.#avatars,
+            ctx.view.h,
+            ring.radiusM,
+            ctx.timeS,
+            this.#reducedMotion,
+            this.#hideAgents,
+            scratch,
+          )
+        : null;
+    const suitCount = part?.suitInstances ?? 0;
+    const bbCount = part ? part.billboardInstances : packed.instances;
+    const bbSrc =
+      part && suitCount > 0 ? (scratch?.billboardStorage ?? this.#storage) : this.#storage;
+    if (part && suitCount > 0) this.#uniforms[0] = bbCount;
 
-    const storageFloats = packed.instances * AVATAR_INSTANCE_FLOATS;
-    let storageDirty = storageFloats !== this.#lastUploadedStorageFloats;
-    if (!storageDirty) {
-      for (let i = 0; i < storageFloats; i++) {
-        if (this.#storage[i] !== this.#lastUploadedStorage[i]) {
-          storageDirty = true;
-          break;
-        }
-      }
+    let uploadedBytes = 0;
+    if (rig && scratch && part && suitCount > 0) {
+      uploadedBytes += rig.uploadIfDirty(device, scratch, suitCount);
     }
-    if (storageDirty) {
-      const storageBytes = storageFloats * 4;
-      device.queue.writeBuffer(
-        storageBuffer,
-        0,
-        this.#storage.buffer,
-        this.#storage.byteOffset,
-        storageBytes,
+    if (bbCount > 0) {
+      uploadedBytes += writeDirtyF32(
+        device,
+        uniformBuffer,
+        this.#uniforms,
+        this.#lastUploadedUniforms,
+        AVATAR_UNIFORM_FLOATS,
+        !this.#uniformsUploaded,
       );
-      this.#lastUploadedStorage.set(this.#storage.subarray(0, storageFloats), 0);
-      this.#lastUploadedStorageFloats = storageFloats;
-      uploadedBytes += storageBytes;
+      this.#uniformsUploaded = true;
+      const bbFloats = bbCount * AVATAR_INSTANCE_FLOATS;
+      uploadedBytes += writeDirtyF32(
+        device,
+        storageBuffer,
+        bbSrc,
+        this.#lastUploadedStorage,
+        bbFloats,
+        bbFloats !== this.#lastUploadedStorageFloats,
+      );
+      this.#lastUploadedStorageFloats = bbFloats;
+      if (
+        !this.#bindGroup ||
+        this.#boundFrameUniforms !== ctx.frameUniforms ||
+        this.#boundDepthView !== ctx.depthView
+      ) {
+        this.#bindGroup = device.createBindGroup({
+          label: 'explorer-avatars',
+          layout: this.#layout,
+          entries: [
+            { binding: 0, resource: { buffer: ctx.frameUniforms } },
+            { binding: 1, resource: { buffer: uniformBuffer } },
+            { binding: 2, resource: { buffer: storageBuffer } },
+            { binding: 3, resource: ctx.depthView },
+          ],
+        });
+        this.#boundFrameUniforms = ctx.frameUniforms;
+        this.#boundDepthView = ctx.depthView;
+      }
     }
     this.lastUploadedBytes = uploadedBytes;
 
-    if (
-      !this.#bindGroup ||
-      this.#boundFrameUniforms !== ctx.frameUniforms ||
-      this.#boundDepthView !== ctx.depthView
-    ) {
-      this.#bindGroup = device.createBindGroup({
-        label: 'explorer-avatars',
-        layout: this.#layout,
-        entries: [
-          { binding: 0, resource: { buffer: ctx.frameUniforms } },
-          { binding: 1, resource: { buffer: uniformBuffer } },
-          { binding: 2, resource: { buffer: storageBuffer } },
-          { binding: 3, resource: ctx.depthView },
-        ],
-      });
-      this.#boundFrameUniforms = ctx.frameUniforms;
-      this.#boundDepthView = ctx.depthView;
-    }
-
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
-      shared.encoder.setPipeline(sharedPipe);
-      shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(4, packed.instances);
-      this.lastInstanceCount = packed.instances;
-      this.lastHumanCount = packed.humanCount;
-      this.lastAgentCount = packed.agentCount;
-      this.lastAgentEmblemCount = packed.agentEmblems;
+      if (rig && part && suitCount > 0) {
+        rig.encodeColor(shared.encoder, ctx.frameUniforms, shared.hasDepth, shared.hasDepth, part);
+      }
+      if (bbCount > 0 && this.#bindGroup) {
+        shared.encoder.setPipeline(sharedPipe);
+        shared.encoder.setBindGroup(0, this.#bindGroup);
+        shared.encoder.draw(4, bbCount);
+      }
       this.lastCoalesced = true;
-      this.lastActive = true;
-      this.lastSkipReason = 'ok';
-      return;
+    } else {
+      if (!colorView) {
+        this.lastSkipReason = 'uninitialized';
+        return;
+      }
+      if (rig && part && suitCount > 0) {
+        this.#runStandalonePass(ctx.encoder, this.#suitPassDesc, colorView, ctx.depthView, (rp) => {
+          applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
+          rig.encodeColor(rp, ctx.frameUniforms, false, true, part);
+        });
+      }
+      if (bbCount > 0 && this.#bindGroup) {
+        const bg = this.#bindGroup;
+        this.#runStandalonePass(ctx.encoder, this.#passDesc, colorView, undefined, (rp) => {
+          applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
+          rp.setPipeline(pipeline);
+          rp.setBindGroup(0, bg);
+          rp.draw(4, bbCount);
+        });
+      }
+      this.lastCoalesced = false;
     }
 
-    if (!colorView) {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
+    this.lastInstanceCount = packed.instances;
+    this.lastHumanCount = packed.humanCount;
+    this.lastAgentCount = packed.agentCount;
+    this.lastAgentEmblemCount = packed.agentEmblems;
+    this.last3dSuitCount = suitCount;
+    this.lastBillboardCount = bbCount;
+    this.lastActive = true;
+    this.lastSkipReason = 'ok';
+  }
+
+  #runStandalonePass(
+    encoder: GPUCommandEncoder,
+    desc: GPURenderPassDescriptor,
+    colorView: GPUTextureView,
+    depthView: GPUTextureView | undefined,
+    drawFn: (rp: GPURenderPassEncoder) => void,
+  ): void {
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = colorView;
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
-      rp.setPipeline(pipeline);
-      rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(4, packed.instances);
+      if (depthView) this.#suitDepthAttachment.view = depthView;
+      rp = encoder.beginRenderPass(desc);
+      drawFn(rp);
     } finally {
       try {
         rp?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#suitDepthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
-    this.lastInstanceCount = packed.instances;
-    this.lastHumanCount = packed.humanCount;
-    this.lastAgentCount = packed.agentCount;
-    this.lastAgentEmblemCount = packed.agentEmblems;
-    this.lastCoalesced = false;
-    this.lastActive = true;
-    this.lastSkipReason = 'ok';
   }
 
   destroy(): void {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
+    const suitRig = this.#suitRig;
     this.#initToken++;
     this.#usingF16 = false;
     this.#lastUsedF16 = false;
@@ -514,18 +530,27 @@ export class ExplorerAvatarsPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
+    this.#suitRig = null;
+    this.#suitScratch = null;
+    this.#lastPart = null;
+    this.#preparedSeq = -1;
+    this.#preparedHasSuit = false;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#suitDepthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.lastInstanceCount = 0;
     this.lastHumanCount = 0;
     this.lastAgentCount = 0;
     this.lastAgentEmblemCount = 0;
+    this.last3dSuitCount = 0;
+    this.lastBillboardCount = 0;
     this.lastUploadedBytes = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
+    suitRig?.destroy();
   }
 }
 
