@@ -80,7 +80,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
 
   if (args.lifecycle) {
-    const lifecycle = scanRepoWasmLifecycle();
+    const lifecycle = scanRepoWasmLifecycle({
+      ...(args.distDir ? { distDir: args.distDir } : {}),
+      ...(args.coldRuns !== undefined ? { samples: args.coldRuns } : {}),
+    });
     const watVsTs = buildWatVsTsReport({ lifecycleReport: lifecycle });
     const payload = { lifecycle, watVsTs };
     if (args.out) {
