@@ -4,7 +4,7 @@
 ;; AudioWorkletGlobalScope, browsers, Web Workers, and Node with static 1-page memory (0 memory.grow).
 ;;
 ;; Static 1-page (64 KiB) linear memory layout (initial=1, max=1):
-;;   0..271       f64 S[0..33]:
+;;   0..479       f64 S[0..59]:
 ;;                  [0..4]   targets (surfaceCrunch, airborneDust, solidConduct, alloyShimmer, masterGain)
 ;;                  [5]      smoothAlpha
 ;;                  [6..8]   crunch TPT SVF coeffs (a1Cr, a2Cr, a3Cr)
@@ -16,13 +16,20 @@
 ;;                  [26..29] dust SVF state        (duL1, duL2, duR1, duR2)
 ;;                  [30..32] oscillator phases     (solidPhase, alPhase1, alPhase2)
 ;;                  [33]     peakAbs
+;;                  [34..35] bed granular envelopes (gritL, gritR)
+;;                  [36..39] voice attackEnv[0..3]
+;;                  [40..43] voice attackAlpha[0..3]
+;;                  [44..47] voice bodyEnv[0..3]
+;;                  [48..51] voice bodyDecay[0..3]
+;;                  [52..55] voice minInc[0..3]
+;;                  [56..59] voice gritEnv[0..3]
 ;;   512..527     i32 I[0..3]:
 ;;                  [0] rngL (u32 xorshift32), [1] rngR (u32 xorshift32), [2] mono, [3] anyVoice
 ;;   544..575     i32 VI[0..7] (4 voices * 2 i32 = 8 B/voice):
 ;;                  [v*2+0] active, [v*2+1] isGlassPing
 ;;   576..1023    f64 VF[0..55] (4 voices * 14 f64 = 112 B/voice):
 ;;                  +0 env, +8 decayPerSample, +16 phase1, +24 phase2, +32 inc1, +40 inc2,
-;;                  +48 noiseMix, +56 panL, +64 panR, +72 ic1, +80 ic2, +88 a1, +96 a2, +104 a3
+;;                  +48 toneMix, +56 panL, +64 panR, +72 ic1, +80 ic2, +88 a1, +96 a2, +104 a3
 ;;   1024..17407  f32 outL[0..4095]
 ;;   17408..33791 f32 outR[0..4095]
 
@@ -166,12 +173,14 @@
     (local $solidInc f64)
     (local $alloyInc1 f64)
     (local $alloyInc2 f64)
-    ;; Persistent envelopes, SVF states, phases, peak.
+    ;; Persistent envelopes, SVF states, phases, granular state, peak.
     (local $crEnv f64)
     (local $duEnv f64)
     (local $soEnv f64)
     (local $alEnv f64)
     (local $gEnv f64)
+    (local $gritL f64)
+    (local $gritR f64)
     (local $crL1 f64)
     (local $crL2 f64)
     (local $crR1 f64)
@@ -199,11 +208,18 @@
     (local $vIdx i32)
     (local $viOff i32)
     (local $vfOff i32)
+    (local $vSOff i32)
     (local $vPhase1 f64)
     (local $vPhase2 f64)
+    (local $vInc1 f64)
+    (local $vMinInc f64)
+    (local $vAttack f64)
+    (local $vBodyEnv f64)
+    (local $vGrit f64)
+    (local $vThud f64)
+    (local $vScrape f64)
     (local $vTone f64)
-    (local $vSample f64)
-    (local $vNoiseMix f64)
+    (local $vToneMix f64)
     (local $vIc1 f64)
     (local $vIc2 f64)
     (local $vEnv f64)
@@ -258,6 +274,8 @@
     (local.set $alPhase1 (f64.load (i32.const 248)))
     (local.set $alPhase2 (f64.load (i32.const 256)))
     (local.set $peak (f64.load (i32.const 264)))
+    (local.set $gritL (f64.load (i32.const 272)))
+    (local.set $gritR (f64.load (i32.const 280)))
 
     (local.set $i (i32.const 0))
     (loop $sample_loop
@@ -303,10 +321,29 @@
         )
       )
 
+      ;; Granular soil/gravel micro-texture envelope.
+      (local.set $gritL
+        (f64.add
+          (local.get $gritL)
+          (f64.mul (f64.sub (f64.mul (local.get $nL) (local.get $nL)) (local.get $gritL)) (f64.const 0.006))
+        )
+      )
+      (if (local.get $mono)
+        (then (local.set $gritR (local.get $gritL)))
+        (else
+          (local.set $gritR
+            (f64.add
+              (local.get $gritR)
+              (f64.mul (f64.sub (f64.mul (local.get $nR) (local.get $nR)) (local.get $gritR)) (f64.const 0.006))
+            )
+          )
+        )
+      )
+
       (local.set $sigL (f64.const 0.0))
       (local.set $sigR (f64.const 0.0))
 
-      ;; 1. Stratum surface crunch bandpass.
+      ;; 1. Warm damped granular soil/rock surface crunch.
       (if (f64.gt (local.get $crEnv) (f64.const 1e-5))
         (then
           (local.set $v3 (f64.sub (local.get $nL) (local.get $crL2)))
@@ -314,18 +351,30 @@
           (local.set $v2 (f64.add (f64.add (local.get $crL2) (f64.mul (local.get $a2Cr) (local.get $crL1))) (f64.mul (local.get $a3Cr) (local.get $v3))))
           (local.set $crL1 (f64.sub (f64.mul (f64.const 2.0) (local.get $v1)) (local.get $crL1)))
           (local.set $crL2 (f64.sub (f64.mul (f64.const 2.0) (local.get $v2)) (local.get $crL2)))
-          (local.set $sigL (f64.add (local.get $sigL) (f64.mul (f64.mul (f64.mul (local.get $v1) (local.get $crEnv)) (local.get $panL)) (f64.const 0.45))))
+          (local.set $tmp
+            (f64.mul
+              (f64.add (f64.mul (local.get $v1) (f64.const 0.55)) (f64.mul (local.get $v2) (f64.const 0.45)))
+              (f64.add (f64.const 0.45) (f64.mul (f64.const 1.35) (local.get $gritL)))
+            )
+          )
+          (local.set $sigL (f64.add (local.get $sigL) (f64.mul (f64.mul (f64.mul (local.get $tmp) (local.get $crEnv)) (local.get $panL)) (f64.const 0.17))))
 
           (local.set $v3 (f64.sub (local.get $nR) (local.get $crR2)))
           (local.set $v1 (f64.add (f64.mul (local.get $a1Cr) (local.get $crR1)) (f64.mul (local.get $a2Cr) (local.get $v3))))
           (local.set $v2 (f64.add (f64.add (local.get $crR2) (f64.mul (local.get $a2Cr) (local.get $crR1))) (f64.mul (local.get $a3Cr) (local.get $v3))))
           (local.set $crR1 (f64.sub (f64.mul (f64.const 2.0) (local.get $v1)) (local.get $crR1)))
           (local.set $crR2 (f64.sub (f64.mul (f64.const 2.0) (local.get $v2)) (local.get $crR2)))
-          (local.set $sigR (f64.add (local.get $sigR) (f64.mul (f64.mul (f64.mul (local.get $v1) (local.get $crEnv)) (local.get $panR)) (f64.const 0.45))))
+          (local.set $tmp
+            (f64.mul
+              (f64.add (f64.mul (local.get $v1) (f64.const 0.55)) (f64.mul (local.get $v2) (f64.const 0.45)))
+              (f64.add (f64.const 0.45) (f64.mul (f64.const 1.35) (local.get $gritR)))
+            )
+          )
+          (local.set $sigR (f64.add (local.get $sigR) (f64.mul (f64.mul (f64.mul (local.get $tmp) (local.get $crEnv)) (local.get $panR)) (f64.const 0.17))))
         )
       )
 
-      ;; 2. Airborne dust scatter (strictly 0 in vacuum).
+      ;; 2. Subtle settling grit / airborne dust scatter (strictly 0 in vacuum).
       (if (f64.gt (local.get $duEnv) (f64.const 1e-5))
         (then
           (local.set $v3 (f64.sub (local.get $nL) (local.get $duL2)))
@@ -333,31 +382,53 @@
           (local.set $v2 (f64.add (f64.add (local.get $duL2) (f64.mul (local.get $a2Du) (local.get $duL1))) (f64.mul (local.get $a3Du) (local.get $v3))))
           (local.set $duL1 (f64.sub (f64.mul (f64.const 2.0) (local.get $v1)) (local.get $duL1)))
           (local.set $duL2 (f64.sub (f64.mul (f64.const 2.0) (local.get $v2)) (local.get $duL2)))
-          (local.set $sigL (f64.add (local.get $sigL) (f64.mul (f64.mul (local.get $v1) (local.get $duEnv)) (f64.const 0.28))))
+          (local.set $sigL
+            (f64.add
+              (local.get $sigL)
+              (f64.mul
+                (f64.mul
+                  (f64.mul (local.get $v1) (f64.add (f64.const 0.35) (f64.mul (f64.const 1.65) (local.get $gritL))))
+                  (local.get $duEnv)
+                )
+                (f64.const 0.09)
+              )
+            )
+          )
 
           (local.set $v3 (f64.sub (local.get $nR) (local.get $duR2)))
           (local.set $v1 (f64.add (f64.mul (local.get $a1Du) (local.get $duR1)) (f64.mul (local.get $a2Du) (local.get $v3))))
           (local.set $v2 (f64.add (f64.add (local.get $duR2) (f64.mul (local.get $a2Du) (local.get $duR1))) (f64.mul (local.get $a3Du) (local.get $v3))))
           (local.set $duR1 (f64.sub (f64.mul (f64.const 2.0) (local.get $v1)) (local.get $duR1)))
           (local.set $duR2 (f64.sub (f64.mul (f64.const 2.0) (local.get $v2)) (local.get $duR2)))
-          (local.set $sigR (f64.add (local.get $sigR) (f64.mul (f64.mul (local.get $v1) (local.get $duEnv)) (f64.const 0.28))))
+          (local.set $sigR
+            (f64.add
+              (local.get $sigR)
+              (f64.mul
+                (f64.mul
+                  (f64.mul (local.get $v1) (f64.add (f64.const 0.35) (f64.mul (f64.const 1.65) (local.get $gritR))))
+                  (local.get $duEnv)
+                )
+                (f64.const 0.09)
+              )
+            )
+          )
         )
       )
 
-      ;; 3. Solid-conducted tool vibration.
+      ;; 3. Subtle solid-conducted low tool body.
       (if (f64.gt (local.get $soEnv) (f64.const 1e-5))
         (then
           (local.set $solidPhase (f64.add (local.get $solidPhase) (local.get $solidInc)))
           (if (f64.ge (local.get $solidPhase) (f64.const 6.283185307179586))
             (then (local.set $solidPhase (f64.sub (local.get $solidPhase) (f64.const 6.283185307179586))))
           )
-          (local.set $tmp (f64.mul (f64.mul (call $sinRad (local.get $solidPhase)) (local.get $soEnv)) (f64.const 0.24)))
+          (local.set $tmp (f64.mul (f64.mul (call $sinRad (local.get $solidPhase)) (local.get $soEnv)) (f64.const 0.06)))
           (local.set $sigL (f64.add (local.get $sigL) (f64.mul (local.get $tmp) (local.get $panL))))
           (local.set $sigR (f64.add (local.get $sigR) (f64.mul (local.get $tmp) (local.get $panR))))
         )
       )
 
-      ;; 4. Builder-alloy harmonic shimmer (perfect fifth overtone).
+      ;; 4. Delicate builder-alloy harmonic shimmer (perfect fifth overtone).
       (if (f64.gt (local.get $alEnv) (f64.const 1e-5))
         (then
           (local.set $alPhase1 (f64.add (local.get $alPhase1) (local.get $alloyInc1)))
@@ -372,12 +443,12 @@
             (f64.mul
               (f64.mul
                 (f64.add
-                  (f64.mul (f64.const 0.65) (call $sinRad (local.get $alPhase1)))
-                  (f64.mul (f64.const 0.35) (call $sinRad (local.get $alPhase2)))
+                  (f64.mul (f64.const 0.68) (call $sinRad (local.get $alPhase1)))
+                  (f64.mul (f64.const 0.32) (call $sinRad (local.get $alPhase2)))
                 )
                 (local.get $alEnv)
               )
-              (f64.const 0.26)
+              (f64.const 0.085)
             )
           )
           (local.set $sigL (f64.add (local.get $sigL) (f64.mul (local.get $tmp) (local.get $panL))))
@@ -385,41 +456,89 @@
         )
       )
 
-      ;; 5. Fixed 4-voice fracture burst & Option B glass-bay guard ping pool.
+      ;; 5. Fixed 4-voice organic dig burst & Option B glass-bay guard ping pool.
       (if (local.get $anyVoice)
         (then
           (local.set $vIdx (i32.const 0))
           (local.set $viOff (i32.const 544))
           (local.set $vfOff (i32.const 576))
+          (local.set $vSOff (i32.const 0))
           (loop $voice_loop
             (if (i32.load (local.get $viOff))
               (then
-                (local.set $vPhase1 (f64.add (f64.load offset=16 (local.get $vfOff)) (f64.load offset=32 (local.get $vfOff))))
-                (if (f64.ge (local.get $vPhase1) (f64.const 6.283185307179586))
-                  (then (local.set $vPhase1 (f64.sub (local.get $vPhase1) (f64.const 6.283185307179586))))
-                )
-                (f64.store offset=16 (local.get $vfOff) (local.get $vPhase1))
-
-                (local.set $vPhase2 (f64.add (f64.load offset=24 (local.get $vfOff)) (f64.load offset=40 (local.get $vfOff))))
-                (if (f64.ge (local.get $vPhase2) (f64.const 6.283185307179586))
-                  (then (local.set $vPhase2 (f64.sub (local.get $vPhase2) (f64.const 6.283185307179586))))
-                )
-                (f64.store offset=24 (local.get $vfOff) (local.get $vPhase2))
-
-                (local.set $vTone
+                ;; Smooth click-free attack ramp: S[36+v] += (1 - S[36+v]) * S[40+v].
+                (local.set $vAttack (f64.load offset=288 (local.get $vSOff)))
+                (local.set $vAttack
                   (f64.add
-                    (f64.mul (f64.const 0.65) (call $sinRad (local.get $vPhase1)))
-                    (f64.mul (f64.const 0.35) (call $sinRad (local.get $vPhase2)))
+                    (local.get $vAttack)
+                    (f64.mul (f64.sub (f64.const 1.0) (local.get $vAttack)) (f64.load offset=320 (local.get $vSOff)))
                   )
                 )
-                (local.set $vSample (local.get $vTone))
-                (local.set $vNoiseMix (f64.load offset=48 (local.get $vfOff)))
-                (if
-                  (i32.and
-                    (i32.eqz (i32.load offset=4 (local.get $viOff)))
-                    (f64.gt (local.get $vNoiseMix) (f64.const 0.01))
-                  )
+                (f64.store offset=288 (local.get $vSOff) (local.get $vAttack))
+
+                (if (i32.load offset=4 (local.get $viOff))
                   (then
+                    ;; Option B glass-bay guard crystalline ping.
+                    (local.set $vPhase1 (f64.add (f64.load offset=16 (local.get $vfOff)) (f64.load offset=32 (local.get $vfOff))))
+                    (if (f64.ge (local.get $vPhase1) (f64.const 6.283185307179586))
+                      (then (local.set $vPhase1 (f64.sub (local.get $vPhase1) (f64.const 6.283185307179586))))
+                    )
+                    (f64.store offset=16 (local.get $vfOff) (local.get $vPhase1))
+
+                    (local.set $vPhase2 (f64.add (f64.load offset=24 (local.get $vfOff)) (f64.load offset=40 (local.get $vfOff))))
+                    (if (f64.ge (local.get $vPhase2) (f64.const 6.283185307179586))
+                      (then (local.set $vPhase2 (f64.sub (local.get $vPhase2) (f64.const 6.283185307179586))))
+                    )
+                    (f64.store offset=24 (local.get $vfOff) (local.get $vPhase2))
+
+                    (local.set $vEnv (f64.load (local.get $vfOff)))
+                    (local.set $tmp
+                      (f64.mul
+                        (f64.mul
+                          (f64.add
+                            (f64.mul (f64.const 0.68) (call $sinRad (local.get $vPhase1)))
+                            (f64.mul (f64.const 0.32) (call $sinRad (local.get $vPhase2)))
+                          )
+                          (local.get $vEnv)
+                        )
+                        (local.get $vAttack)
+                      )
+                    )
+
+                    (local.set $vEnv (f64.mul (local.get $vEnv) (f64.load offset=8 (local.get $vfOff))))
+                    (if (f64.lt (local.get $vEnv) (f64.const 1e-5))
+                      (then
+                        (i32.store (local.get $viOff) (i32.const 0))
+                        (f64.store (local.get $vfOff) (f64.const 0.0))
+                        (f64.store offset=288 (local.get $vSOff) (f64.const 0.0))
+                        (f64.store offset=72 (local.get $vfOff) (f64.const 0.0))
+                        (f64.store offset=80 (local.get $vfOff) (f64.const 0.0))
+                      )
+                      (else
+                        (f64.store (local.get $vfOff) (local.get $vEnv))
+                      )
+                    )
+                  )
+                  (else
+                    ;; Soft damped pitch-dropping earth thud.
+                    (local.set $vInc1 (f64.load offset=32 (local.get $vfOff)))
+                    (local.set $vPhase1 (f64.add (f64.load offset=16 (local.get $vfOff)) (local.get $vInc1)))
+                    (if (f64.ge (local.get $vPhase1) (f64.const 6.283185307179586))
+                      (then (local.set $vPhase1 (f64.sub (local.get $vPhase1) (f64.const 6.283185307179586))))
+                    )
+                    (f64.store offset=16 (local.get $vfOff) (local.get $vPhase1))
+                    (local.set $vMinInc (f64.load offset=416 (local.get $vSOff)))
+                    (local.set $vInc1 (f64.mul (local.get $vInc1) (f64.const 0.99925)))
+                    (if (f64.lt (local.get $vInc1) (local.get $vMinInc))
+                      (then (local.set $vInc1 (local.get $vMinInc)))
+                    )
+                    (f64.store offset=32 (local.get $vfOff) (local.get $vInc1))
+
+                    (local.set $vBodyEnv (f64.load offset=352 (local.get $vSOff)))
+                    (local.set $vThud (f64.mul (f64.mul (call $sinRad (local.get $vPhase1)) (local.get $vBodyEnv)) (f64.const 0.48)))
+                    (local.set $vBodyEnv (f64.mul (local.get $vBodyEnv) (f64.load offset=384 (local.get $vSOff))))
+
+                    ;; Band-limited granular soil/gravel/rock scrape + settling grit tail.
                     (local.set $vIc1 (f64.load offset=72 (local.get $vfOff)))
                     (local.set $vIc2 (f64.load offset=80 (local.get $vfOff)))
                     (local.set $v3 (f64.sub (local.get $nL) (local.get $vIc2)))
@@ -440,37 +559,80 @@
                     )
                     (f64.store offset=72 (local.get $vfOff) (f64.sub (f64.mul (f64.const 2.0) (local.get $v1)) (local.get $vIc1)))
                     (f64.store offset=80 (local.get $vfOff) (f64.sub (f64.mul (f64.const 2.0) (local.get $v2)) (local.get $vIc2)))
-                    (local.set $vSample
+
+                    (local.set $vGrit (f64.load offset=448 (local.get $vSOff)))
+                    (local.set $vGrit
                       (f64.add
-                        (f64.mul (local.get $vTone) (f64.sub (f64.const 1.0) (local.get $vNoiseMix)))
-                        (f64.mul (local.get $v1) (local.get $vNoiseMix))
+                        (local.get $vGrit)
+                        (f64.mul (f64.sub (f64.mul (local.get $nR) (local.get $nR)) (local.get $vGrit)) (f64.const 0.008))
+                      )
+                    )
+                    (f64.store offset=448 (local.get $vSOff) (local.get $vGrit))
+                    (local.set $vScrape
+                      (f64.mul
+                        (f64.add (f64.mul (local.get $v1) (f64.const 0.56)) (f64.mul (local.get $v2) (f64.const 0.44)))
+                        (f64.add (f64.const 0.5) (f64.mul (f64.const 1.35) (local.get $vGrit)))
+                      )
+                    )
+
+                    (local.set $vTone (f64.const 0.0))
+                    (local.set $vToneMix (f64.load offset=48 (local.get $vfOff)))
+                    (if (f64.gt (local.get $vToneMix) (f64.const 0.001))
+                      (then
+                        (local.set $vPhase2 (f64.add (f64.load offset=24 (local.get $vfOff)) (f64.load offset=40 (local.get $vfOff))))
+                        (if (f64.ge (local.get $vPhase2) (f64.const 6.283185307179586))
+                          (then (local.set $vPhase2 (f64.sub (local.get $vPhase2) (f64.const 6.283185307179586))))
+                        )
+                        (f64.store offset=24 (local.get $vfOff) (local.get $vPhase2))
+                        (local.set $vTone (f64.mul (f64.mul (call $sinRad (local.get $vPhase2)) (local.get $vToneMix)) (f64.const 0.3)))
+                      )
+                    )
+
+                    (local.set $vEnv (f64.load (local.get $vfOff)))
+                    (local.set $tmp
+                      (f64.mul
+                        (f64.add
+                          (local.get $vThud)
+                          (f64.mul
+                            (f64.add (f64.mul (local.get $vScrape) (f64.const 0.85)) (local.get $vTone))
+                            (local.get $vEnv)
+                          )
+                        )
+                        (local.get $vAttack)
+                      )
+                    )
+
+                    (local.set $vEnv (f64.mul (local.get $vEnv) (f64.load offset=8 (local.get $vfOff))))
+                    (if
+                      (i32.and
+                        (f64.lt (local.get $vEnv) (f64.const 1e-5))
+                        (f64.lt (local.get $vBodyEnv) (f64.const 1e-5))
+                      )
+                      (then
+                        (i32.store (local.get $viOff) (i32.const 0))
+                        (f64.store (local.get $vfOff) (f64.const 0.0))
+                        (f64.store offset=352 (local.get $vSOff) (f64.const 0.0))
+                        (f64.store offset=288 (local.get $vSOff) (f64.const 0.0))
+                        (f64.store offset=448 (local.get $vSOff) (f64.const 0.0))
+                        (f64.store offset=72 (local.get $vfOff) (f64.const 0.0))
+                        (f64.store offset=80 (local.get $vfOff) (f64.const 0.0))
+                      )
+                      (else
+                        (f64.store (local.get $vfOff) (local.get $vEnv))
+                        (f64.store offset=352 (local.get $vSOff) (local.get $vBodyEnv))
                       )
                     )
                   )
                 )
 
-                (local.set $vEnv (f64.load (local.get $vfOff)))
-                (local.set $tmp (f64.mul (local.get $vSample) (local.get $vEnv)))
                 (local.set $sigL (f64.add (local.get $sigL) (f64.mul (local.get $tmp) (f64.load offset=56 (local.get $vfOff)))))
                 (local.set $sigR (f64.add (local.get $sigR) (f64.mul (local.get $tmp) (f64.load offset=64 (local.get $vfOff)))))
-
-                (local.set $vEnv (f64.mul (local.get $vEnv) (f64.load offset=8 (local.get $vfOff))))
-                (if (f64.lt (local.get $vEnv) (f64.const 1e-5))
-                  (then
-                    (i32.store (local.get $viOff) (i32.const 0))
-                    (f64.store (local.get $vfOff) (f64.const 0.0))
-                    (f64.store offset=72 (local.get $vfOff) (f64.const 0.0))
-                    (f64.store offset=80 (local.get $vfOff) (f64.const 0.0))
-                  )
-                  (else
-                    (f64.store (local.get $vfOff) (local.get $vEnv))
-                  )
-                )
               )
             )
             (local.set $vIdx (i32.add (local.get $vIdx) (i32.const 1)))
             (local.set $viOff (i32.add (local.get $viOff) (i32.const 8)))
             (local.set $vfOff (i32.add (local.get $vfOff) (i32.const 112)))
+            (local.set $vSOff (i32.add (local.get $vSOff) (i32.const 8)))
             (br_if $voice_loop (i32.lt_s (local.get $vIdx) (i32.const 4)))
           )
         )
@@ -512,6 +674,8 @@
         (local.set $soEnv (call $flushDenormal (local.get $soEnv)))
         (local.set $alEnv (call $flushDenormal (local.get $alEnv)))
         (local.set $gEnv (call $flushDenormal (local.get $gEnv)))
+        (local.set $gritL (call $flushDenormal (local.get $gritL)))
+        (local.set $gritR (call $flushDenormal (local.get $gritR)))
         (local.set $crL1 (call $flushDenormal (local.get $crL1)))
         (local.set $crL2 (call $flushDenormal (local.get $crL2)))
         (local.set $crR1 (call $flushDenormal (local.get $crR1)))
@@ -541,6 +705,8 @@
     (f64.store (i32.const 248) (local.get $alPhase1))
     (f64.store (i32.const 256) (local.get $alPhase2))
     (f64.store (i32.const 264) (local.get $peak))
+    (f64.store (i32.const 272) (local.get $gritL))
+    (f64.store (i32.const 280) (local.get $gritR))
     (i32.store (i32.const 512) (local.get $rngL))
     (i32.store (i32.const 516) (local.get $rngR))
   )
