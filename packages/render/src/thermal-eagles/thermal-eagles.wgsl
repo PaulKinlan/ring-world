@@ -27,6 +27,14 @@ struct ThermalEaglesParams {
   sunDir: vec4<f32>,
   // xyz = starColorRGB, w = unused
   starRgb: vec4<f32>,
+  // xyz = ring thermalSoarer primary RGB, w = soarSpanMul [0.7, 1.8]
+  ringPrimary: vec4<f32>,
+  // xyz = ring thermalSoarer secondary RGB, w = soarRadiusMul [0.75, 1.65]
+  ringSecondary: vec4<f32>,
+  // xyz = ring thermalSoarer accent RGB, w = serenityAlpha [0, 1]
+  ringAccent: vec4<f32>,
+  // xyz = ring biolum RGB, w = tailForkFactor [0, 1]
+  ringBiolum: vec4<f32>,
 };
 
 struct ThermalEagleInstance {
@@ -95,15 +103,17 @@ fn vsMain(
   let cosT = cos(theta);
   let sinT = sin(theta);
 
-  // Wide smooth circular thermal spiral + slow helical climb-and-glide modulation
-  let offS = cosT * orbitR;
-  let offU = sinT * orbitR;
+  // Wide smooth circular thermal spiral scaled by ring soarRadiusMul
+  let radiusMul = clamp(params.ringSecondary.w, 0.75, 1.65);
+  let effOrbitR = orbitR * radiusMul;
+  let offS = cosT * effOrbitR;
+  let offU = sinT * effOrbitR;
   let climbWave = 0.5 + 0.5 * sin(theta * 0.35 + pRad * 1.7);
   let climbZ = climbSpan * climbWave;
 
   // Instantaneous 3D soaring tangent vector
-  let vx = -sinT * orbitR * omega;
-  let vy = cosT * orbitR * omega;
+  let vx = -sinT * effOrbitR * omega;
+  let vy = cosT * effOrbitR * omega;
   let vz = climbSpan * 0.175 * cos(theta * 0.35 + pRad * 1.7) * omega;
 
   let eagleCamRel = cylinderCamRelPos(
@@ -153,9 +163,10 @@ fn vsMain(
   let rawQuadFwd = mix(fwd, camBillboardUp, tiltBlend * 0.85);
   let quadFwd = rawQuadFwd / max(1e-4, length(rawQuadFwd));
 
-  // Broad majestic scale readable from 30..650 m when soaring alongside the player
+  // Broad majestic scale scaled by ring gravity/air-density soarSpanMul
+  let spanMul = clamp(params.ringPrimary.w, 0.7, 1.8);
   let distScale = 1.0 + smoothstep(40.0, 420.0, distCam) * 2.1;
-  let halfSpan = wingSpan * 0.5 * distScale;
+  let halfSpan = wingSpan * 0.5 * spanMul * distScale;
   let halfLen = wingSpan * 0.44 * distScale;
 
   // Characteristic steady soaring dihedral V with rare gentle wingtip thermal-correction flex
@@ -241,26 +252,26 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let wingMask = insideSpan * belowLead * aboveTrail;
 
   let silhouette = clamp(max(max(bodyMask, tailMask), wingMask), 0.0, 1.0);
-  let alpha = clamp(silhouette * distFade * (0.84 + 0.12 * daylight), 0.0, 0.94);
+  let serenityAlpha = clamp(params.ringAccent.w, 0.0, 1.0);
+  let alpha = clamp(silhouette * distFade * serenityAlpha * (0.84 + 0.12 * daylight), 0.0, 0.94);
   if (alpha <= 0.015) {
     return vec4<f32>(0.0);
   }
 
-  // Warm sunlit leading-edge wing rim & golden-eagle nape/wing-bar accents
+  // Warm sunlit leading-edge wing rim & ring-native wing-covert accents
   let leadEdge = (1.0 - smoothstep(0.01, 0.10, abs(y - leadY))) * wingMask;
   let bankSunBias = clamp(0.5 + 0.5 * bankSign * sign(x), 0.0, 1.0);
   let rimGlow = leadEdge * (0.45 + 0.55 * bankSunBias) * (0.35 + 0.65 * sunRim);
 
-  // Subtle lighter golden-ochre wing-covert bar & eagle crown
   let covertBar = (1.0 - smoothstep(0.02, 0.13, abs(y - (leadY - baseChord * 0.42)))) * wingMask * (1.0 - inTip);
   let crownPatch = smoothstep(0.32, 0.54, y) * bodyMask;
 
-  // Plumage: rich warm umber golden eagle <-> dark obsidian-slate ridge condor
-  let eagleUmber = vec3<f32>(0.22, 0.14, 0.09);
-  let condorSlate = vec3<f32>(0.12, 0.11, 0.12);
-  let basePlumage = mix(eagleUmber, condorSlate, variant);
-  let accentOchre = mix(vec3<f32>(0.46, 0.34, 0.18), vec3<f32>(0.42, 0.42, 0.44), variant);
-  let plumage = mix(basePlumage, accentOchre, clamp(covertBar * 0.38 + crownPatch * 0.55, 0.0, 0.65));
+  // Ring-native thermal soarer plumage driven by TreeOfLife niche hues
+  let soarerA = clamp(params.ringPrimary.xyz * 0.72, vec3<f32>(0.04), vec3<f32>(0.72));
+  let soarerB = clamp(params.ringSecondary.xyz * 0.72, vec3<f32>(0.04), vec3<f32>(0.72));
+  let basePlumage = mix(soarerA, soarerB, variant);
+  let accentTint = clamp(params.ringAccent.xyz * 1.15, vec3<f32>(0.08), vec3<f32>(0.85));
+  let plumage = mix(basePlumage, accentTint, clamp(covertBar * 0.38 + crownPatch * 0.55, 0.0, 0.65));
 
   let safeStarRgb = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let sunTint = mix(vec3<f32>(1.0, 0.95, 0.86), vec3<f32>(1.0, 0.78, 0.48), goldenFactor)
