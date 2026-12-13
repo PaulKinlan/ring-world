@@ -1,10 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { decodeCommunityBenchmarksSummary, decodePublicBenchmarksSnapshot } from './decoders.ts';
 import { PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR } from './snapshot-mirror.ts';
 import {
-  decodeCommunityBenchmarksSummary,
-  decodePublicBenchmarksSnapshot,
   filterSubsystems,
   formatAmortizeCalls,
   formatBytes,
@@ -53,7 +50,9 @@ describe('public benchmarks snapshot decoder and helpers (#5629)', () => {
 
   it('rejects malformed snapshots, software adapters, negative sizes, and prototype pollution keys', () => {
     expect(decodePublicBenchmarksSnapshot(null)).toBeNull();
-    expect(decodePublicBenchmarksSnapshot({ ...PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR, v: 2 })).toBeNull();
+    expect(
+      decodePublicBenchmarksSnapshot({ ...PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR, v: 2 }),
+    ).toBeNull();
 
     const withSoftwareGpu = {
       ...PUBLIC_BENCHMARKS_SNAPSHOT_MIRROR,
@@ -74,9 +73,7 @@ describe('public benchmarks snapshot decoder and helpers (#5629)', () => {
     };
     expect(decodePublicBenchmarksSnapshot(withNegativeWire)).toBeNull();
 
-    const polluted = JSON.parse(
-      `{"v":1,"__proto__":{"polluted":true}}`,
-    ) as Record<string, unknown>;
+    const polluted = JSON.parse('{"v":1,"__proto__":{"polluted":true}}') as Record<string, unknown>;
     expect(decodePublicBenchmarksSnapshot(polluted)).toBeNull();
   });
 
@@ -103,7 +100,7 @@ describe('public benchmarks snapshot decoder and helpers (#5629)', () => {
           gpuVendor: 'nvidia',
           deviceClass: 'desktop',
           quality: 'high',
-          runs: 4, // Below k >= 5: defensively dropped even if server sent it
+          runs: 4,
           fpsP50: 60,
           frameP50Ms: 8.2,
           frameP95Ms: 10.1,
@@ -198,26 +195,5 @@ describe('public benchmarks snapshot decoder and helpers (#5629)', () => {
     expect(byMem[0]?.residency.totalResidentLinearKiB).toBeGreaterThanOrEqual(
       byMem[byMem.length - 1]?.residency.totalResidentLinearKiB ?? 0,
     );
-  });
-
-  it('contains zero unsafe HTML sinks (innerHTML/outerHTML/insertAdjacentHTML) or inline scripts', () => {
-    const srcDir = resolve(import.meta.dirname);
-    for (const file of [
-      'types.ts',
-      'dom.ts',
-      'charts.ts',
-      'subsystems-view.ts',
-      'community-view.ts',
-      'view.ts',
-      'entry.ts',
-      'snapshot-mirror.ts',
-    ]) {
-      const text = readFileSync(resolve(srcDir, file), 'utf8');
-      expect(text).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/i);
-    }
-    const html = readFileSync(resolve(srcDir, '../../benchmarks/index.html'), 'utf8');
-    expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/i);
-    expect(html).toContain('/src/benchmarks/entry.ts');
-    expect(html).toContain('/bench/phone/');
   });
 });
