@@ -17,7 +17,6 @@ const flag: FeatureFlag = {
     description:
       'Live Naturalist & Astrophysics Field Guide with contextual habitat physics cards & auto-discovery milestones (Alt+Shift+3).',
   },
-  defaultEnabled: true,
   turnsOn:
     'Live naturalist & astrophysics field guide with contextual world phenomena and auto-discovery checklist (Alt+Shift+3)',
   apply(app) {

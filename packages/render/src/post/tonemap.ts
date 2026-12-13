@@ -7,6 +7,12 @@ import { encodeCanvas, HDR_ENCODE_WGSL } from '../hdr/encode.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { luminanceRec709 } from './exposure.ts';
 import { hdrGain } from './hdr-gain.ts';
+import {
+  clampRcasSharpness,
+  grainHashCpu,
+  linearToSrgbChannel,
+  srgbToLinearChannel,
+} from './rcas.ts';
 import tonemapBodyWgsl from './tonemap.wgsl?raw';
 
 const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
@@ -269,21 +275,6 @@ export function acesFitted(rgb: Rgb): [number, number, number] {
   ];
 }
 
-function grainHashCpu(x: number, y: number): number {
-  const v = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
-  return v - Math.floor(v);
-}
-
-function linearToSrgbChannel(c: number): number {
-  const x = clamp(c, 0, 1);
-  return x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055;
-}
-
-function srgbToLinearChannel(c: number): number {
-  const x = clamp(c, 0, 1);
-  return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
-}
-
 /** Direct transcription of `fsFinal` from `demos/proof-of-look/src/wgsl-passes.js` (lines 1002–1018). */
 export function demoPostReference(opts: {
   readonly hdr: Rgb;
@@ -505,6 +496,8 @@ export interface PackTonemapInputs {
   readonly useFrameExposureComp?: boolean;
   /** HDR gain limit 0..1 (`areaLimit * flashLimit`, post/hdr-gain.ts). Left out: 0, no gain. */
   readonly hdrLimit?: number;
+  /** Fused 5-tap RCAS contrast-adaptive sharpening strength `[0, 1]` (default `0`). */
+  readonly rcasSharpness?: number;
 }
 
 /** Writes `TonemapParams` (32 floats / 128 bytes) into `out` with zero allocations. */
@@ -562,7 +555,7 @@ export function packTonemapParams(out: Float32Array, input: PackTonemapInputs): 
 
   out[28] = input?.useFrameExposureComp ? 1 : 0;
   out[29] = finiteClamp(d.eclipsePenumbraTint ?? 1, 0, 2, 1);
-  out[30] = 0;
+  out[30] = clampRcasSharpness(input?.rcasSharpness);
   out[31] = finiteClamp(input?.hdrLimit, 0, 1, 0);
 }
 

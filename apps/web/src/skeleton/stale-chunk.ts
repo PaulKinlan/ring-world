@@ -3,6 +3,7 @@
 // `import(...)` failures when online, emits one deduplicated `web.stale-chunk` telemetry event
 // (instead of spamming `obs.error`), and surfaces a gentle non-blocking reload notice.
 import { obs } from '@arcward/obs';
+import { type ChunkReloadStorage, tryGuardedStaleChunkReload } from './chunk-reload.ts';
 
 const STYLE_ID = 'aw-stale-chunk-style';
 const NOTICE_CLASS = 'aw-stale-chunk-notice';
@@ -84,6 +85,45 @@ const DYNAMIC_IMPORT_PATTERNS: readonly RegExp[] = [
   /error loading dynamically imported module/i,
   /importing a module script failed/i,
   /unable to preload css for/i,
+  /failed to load module script/i,
+];
+
+const NON_STALE_ERROR_NAMES: ReadonlySet<string> = new Set([
+  'ReferenceError',
+  'SyntaxError',
+  'RangeError',
+  'EvalError',
+  'URIError',
+]);
+
+const RUNTIME_EVALUATION_PATTERNS: readonly RegExp[] = [
+  /^(?:ReferenceError|SyntaxError|RangeError|EvalError|URIError)\b/,
+  /cannot read propert(?:y|ies) of (?:undefined|null)/i,
+  /cannot set propert(?:y|ies) of (?:undefined|null)/i,
+  /cannot destructure property/i,
+  /cannot access [^\n]{1,120} before initialization/i,
+  /(?:undefined|null) is not an object/i,
+  /can't access property/i,
+  /\bis not a (?:function|constructor|iterable)\b/i,
+  /\bis (?:undefined|null)\b/i,
+  /assignment to constant variable/i,
+];
+
+const PRELOAD_EVENT_PATTERNS: readonly RegExp[] = [
+  /unable to preload/i,
+  /\bpreload\b(?:\s+(?:failed|error|reset|aborted|timed?\s*out))/i,
+  /\b(?:failed|error|reset|aborted|timed?\s*out|network)(?:\s+\w+){0,3}\s+preload\b/i,
+  /failed to fetch\b/i,
+  /network\s*error/i,
+  /^load failed\b/i,
+  /\b(?:chunk|module|script|css|asset|preload)\s+load failed\b/i,
+  /failed to load (?:resource|script|chunk|stylesheet)/i,
+  /error loading\b/i,
+  /loading (?:css )?chunk\b/i,
+  /cannot load script\b/i,
+  /not a valid javascript mime type/i,
+  /responded with a mime type of/i,
+  /(?:^|[\s(:])404(?=$|[\s):,;!]|\.(?:\s|$))/,
 ];
 
 const CHUNK_FILE_RE = /\/assets\/([A-Za-z0-9._-]+\.(?:m?js|css))\b/i;
@@ -98,6 +138,14 @@ export interface StaleChunkRecoveryOptions {
   readonly doc?: Document | null;
   readonly isOnline?: () => boolean;
   readonly onReload?: () => void;
+  /** Enables once-per-60s guarded reload via `tryGuardedStaleChunkReload` (defaults to false in tests). */
+  readonly autoReload?: boolean;
+  /** True for the early `main.ts` fallback handler so `wire.ts` overrides/restores it cleanly. */
+  readonly isBootFallback?: boolean;
+  /** Optional `sessionStorage` override passed through to `tryGuardedStaleChunkReload` in tests. */
+  readonly reloadStorage?: ChunkReloadStorage | null;
+  /** Optional clock override (`Date.now`) for `autoReload` cooldown testing. */
+  readonly now?: () => number;
 }
 
 export interface StaleChunkRecoveryHandle {
@@ -120,6 +168,45 @@ function errorMessage(err: unknown): string {
   return '';
 }
 
+function errorName(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const name = (err as { name?: unknown }).name;
+    if (typeof name === 'string') return name;
+  }
+  return '';
+}
+
+function isJsRuntimeErrorClass(err: unknown): boolean {
+  if (
+    err instanceof ReferenceError ||
+    err instanceof SyntaxError ||
+    err instanceof RangeError ||
+    err instanceof EvalError ||
+    err instanceof URIError
+  ) {
+    return true;
+  }
+  const name = errorName(err);
+  return name.length > 0 && NON_STALE_ERROR_NAMES.has(name);
+}
+
+function isRuntimeEvaluationMessage(msg: string): boolean {
+  for (let i = 0; i < RUNTIME_EVALUATION_PATTERNS.length; i++) {
+    if ((RUNTIME_EVALUATION_PATTERNS[i] as RegExp).test(msg)) return true;
+  }
+  return false;
+}
+
+function isPreloadErrorEvent(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof Error) return false;
+  const rec = err as { type?: unknown; message?: unknown; name?: unknown; error?: unknown };
+  if (typeof rec.message === 'string' || typeof rec.name === 'string' || rec.error !== undefined) {
+    return false;
+  }
+  return rec.type === 'error';
+}
+
 function defaultIsOnline(): boolean {
   try {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
@@ -140,20 +227,40 @@ export function extractChunkName(err: unknown): string | undefined {
 /**
  * Returns `true` when `err` looks like a stale hashed-asset dynamic import / Vite preload failure
  * caused by a newer deploy replacing previous build chunks while the browser is online.
+ *
+ * Even when `opts.fromPreloadEvent` is `true`, JS module evaluation errors (e.g. `TypeError`
+ * property-access crashes, `ReferenceError` TDZ errors, `SyntaxError`, `RangeError`) forwarded
+ * by Vite's `__vitePreload` via `baseModule().catch(handlePreloadError)` return `false` so real
+ * runtime crashes are never swallowed or turned into reload loops (#5621).
  */
 export function isStaleChunkError(err: unknown, opts: StaleChunkMatchOptions = {}): boolean {
   const online = opts.online ?? defaultIsOnline();
   if (!online) return false;
-  if (opts.fromPreloadEvent) return true;
+  if (isJsRuntimeErrorClass(err)) return false;
+
+  const fromPreloadEvent = opts.fromPreloadEvent === true;
+  if (fromPreloadEvent && isPreloadErrorEvent(err)) return true;
+
   const msg = errorMessage(err);
-  if (!msg) return false;
+  if (!msg) {
+    return fromPreloadEvent && errorName(err) === 'NetworkError';
+  }
+  if (isRuntimeEvaluationMessage(msg)) return false;
+
   for (let i = 0; i < DYNAMIC_IMPORT_PATTERNS.length; i++) {
     if ((DYNAMIC_IMPORT_PATTERNS[i] as RegExp).test(msg)) return true;
+  }
+  if (!fromPreloadEvent) return false;
+
+  if (errorName(err) === 'NetworkError') return true;
+  for (let i = 0; i < PRELOAD_EVENT_PATTERNS.length; i++) {
+    if ((PRELOAD_EVENT_PATTERNS[i] as RegExp).test(msg)) return true;
   }
   return false;
 }
 
 let activeHandler: StaleChunkRecoveryHandle | null = null;
+let bootFallbackHandler: StaleChunkRecoveryHandle | null = null;
 let styleRefCount = 0;
 
 function acquireStyle(doc: Document): boolean {
@@ -222,6 +329,9 @@ export function installStaleChunkRecovery(
       }
     });
 
+  const isBootFallback = opts.isBootFallback === true;
+  const useAutoReload =
+    opts.autoReload ?? (!isBootFallback && opts.win === undefined && bootFallbackHandler !== null);
   let stopped = false;
   let reported = false;
   let interceptedCount = 0;
@@ -284,9 +394,25 @@ export function installStaleChunkRecovery(
       seenPreloadErrors.add(err);
     }
     interceptedCount++;
+    const chunk = extractChunkName(err);
+    if (useAutoReload) {
+      const outcome = tryGuardedStaleChunkReload({
+        source,
+        ...(chunk ? { chunk } : {}),
+        isOnline: checkOnline,
+        ...(opts.reloadStorage !== undefined ? { storage: opts.reloadStorage } : {}),
+        ...(opts.now !== undefined ? { now: opts.now } : {}),
+        onReload: doReload,
+      });
+      if (outcome === 'reloaded') {
+        return true;
+      }
+      if (outcome === 'offline') {
+        return false;
+      }
+    }
     if (!reported) {
       reported = true;
-      const chunk = extractChunkName(err);
       try {
         obs.event('web.stale-chunk', chunk ? { source, chunk } : { source });
       } catch {
@@ -298,16 +424,21 @@ export function installStaleChunkRecovery(
   };
 
   const onPreloadError = (ev: Event): void => {
+    if (isBootFallback && activeHandler !== handle) return;
+    const preloadEv = ev as Event & { payload?: unknown; detail?: unknown };
     const payload =
-      (ev as Event & { payload?: unknown; detail?: unknown }).payload ??
-      (ev as CustomEvent).detail ??
-      ev;
+      'payload' in preloadEv
+        ? preloadEv.payload
+        : 'detail' in preloadEv
+          ? preloadEv.detail
+          : undefined;
     // Do NOT call ev.preventDefault(): Vite's __vitePreload checks `if (!e.defaultPrevented) throw err`
     // and otherwise resolves dynamic `import()` to `undefined`, crashing destructuring callers (#5286).
     handleError(payload, 'vite-preload', true);
   };
 
   const onUnhandledRejection = (ev: Event): void => {
+    if (isBootFallback && activeHandler !== handle) return;
     const reason = (ev as PromiseRejectionEvent).reason;
     if (handleError(reason, 'unhandledrejection', false)) {
       ev.preventDefault();
@@ -330,7 +461,12 @@ export function installStaleChunkRecovery(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (activeHandler === handle) activeHandler = null;
+      if (isBootFallback && bootFallbackHandler === handle) {
+        bootFallbackHandler = null;
+      }
+      if (activeHandler === handle) {
+        activeHandler = isBootFallback ? null : bootFallbackHandler;
+      }
       if (win && typeof win.removeEventListener === 'function') {
         try {
           win.removeEventListener('vite:preloadError', onPreloadError);
@@ -352,6 +488,11 @@ export function installStaleChunkRecovery(
     },
   };
 
-  activeHandler = handle;
+  if (isBootFallback) {
+    bootFallbackHandler = handle;
+    if (!activeHandler) activeHandler = handle;
+  } else {
+    activeHandler = handle;
+  }
   return handle;
 }

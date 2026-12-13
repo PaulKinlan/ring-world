@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 import { TOUR_STORAGE_KEY } from './tour.ts';
@@ -74,7 +74,7 @@ describe('ring-picker', () => {
     expect(body?.hidden).toBe(true);
   });
 
-  it('toggles guided tour controls, steps presets cleanly, toggles Ground/Arch, and sets time bookmarks in-place', () => {
+  it('toggles guided tour controls, steps presets cleanly, toggles Ground/Arch, and sets time bookmarks in-place', async () => {
     const { panel, api, ui } = mountFake({
       presets: [
         { id: 'great', name: 'Great' },
@@ -100,7 +100,9 @@ describe('ring-picker', () => {
     tourBtn?.click();
     expect(tourBtn?.getAttribute('aria-expanded')).toBe('true');
     expect(tourBar?.hidden).toBe(false);
-    expect(el.querySelector('[data-tour-step]')?.textContent).toBe('1/5 · Great · Ground');
+    await vi.waitFor(() =>
+      expect(el.querySelector('[data-tour-step]')?.textContent).toBe('1/5 · Great · Ground'),
+    );
 
     // Step forward from Great -> Orbital preserving tour=1 and current view/time.
     el.querySelector<HTMLButtonElement>('button[aria-label="Next preset"]')?.click();
@@ -128,7 +130,7 @@ describe('ring-picker', () => {
     expect(sessionStorage.getItem(TOUR_STORAGE_KEY)).toBeNull();
   });
 
-  it('toggles the Pocket Orrery SVG diagram and updates sightline & phase in place (#177)', () => {
+  it('toggles the Pocket Orrery SVG diagram and updates sightline & phase in place (#177)', async () => {
     const { panel, ui } = mountFake();
     const el = panel('ring-picker');
     const btn = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Orrery');
@@ -140,6 +142,7 @@ describe('ring-picker', () => {
     btn?.click();
     expect(btn?.getAttribute('aria-expanded')).toBe('true');
     expect(box?.hidden).toBe(false);
+    await vi.waitFor(() => expect(el.querySelector('[data-orrery="ray"]')).not.toBeNull());
     expect(getComputedStyle(box as HTMLElement).display).not.toBe('none');
     const summaryEl = el.querySelector<HTMLElement>('[data-orrery="summary"]');
     const ray = el.querySelector<SVGLineElement>('[data-orrery="ray"]');

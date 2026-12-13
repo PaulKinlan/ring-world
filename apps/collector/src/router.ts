@@ -7,6 +7,7 @@ import {
   resolveEarlyHintLinkValues,
 } from './early-hints.ts';
 import type { Env } from './env.ts';
+import { scriptNonce } from './headers.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
 import { type DayPrebootRewrite, injectOgMeta } from './og/html.ts';
@@ -18,6 +19,7 @@ import {
   type OgCardMeta,
 } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
+import { handlePresenceDo, isPresenceDoPath } from './presence-do/route.ts';
 import { handlePush, isPushPath } from './push/route.ts';
 import { isRingRepairsPath } from './ring-repairs/path.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
@@ -363,6 +365,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     if (isEchoStonesPath(pathname)) {
       return handleEchoStones(request, env);
     }
+    if (isPresenceDoPath(pathname)) {
+      return handlePresenceDo(request, env);
+    }
     if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
       return handleWorld(request, env);
     }
@@ -444,7 +449,11 @@ export async function route(request: Request, env: Env): Promise<Response> {
     const day = buildDayOgMeta(parsedUrl);
     return serveHtmlWithOgMeta(request, day.meta, parsedUrl.origin, env, {
       cacheControl: day.dependsOnToday ? 'no-store' : 'no-cache',
-      dayPreboot: { targetPathAndSearch: day.targetPathAndSearch, date: day.date },
+      dayPreboot: {
+        targetPathAndSearch: day.targetPathAndSearch,
+        date: day.date,
+        nonce: scriptNonce(request),
+      },
     });
   }
   // Everything else: serve matching static asset if present, or index.html on clean non-asset

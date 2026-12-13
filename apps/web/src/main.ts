@@ -1,12 +1,14 @@
 // The page entry (index.html). The walking skeleton starts the real page with the
 // feature flags in ?flags= (src/skeleton/wire.ts); startApp does the boot.
 import { publishBuildInfoToDocument } from './build-info.ts';
+import { installBootChunkReloadHandler } from './skeleton/chunk-reload.ts';
 import { reportCpuPerformance } from './skeleton/cpu-performance.ts';
 import { injectSpeculationRules } from './skeleton/speculation-rules.ts';
 import { startSkeleton } from './skeleton/wire.ts';
 import { registerServiceWorker } from './sw-register.ts';
 
 publishBuildInfoToDocument(document);
+installBootChunkReloadHandler();
 
 // `?phone-report=1` on any ring link opens the phone report page at that place
 // (task bench-phone-report): src/bench/phone/.

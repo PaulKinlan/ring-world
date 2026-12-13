@@ -24,6 +24,8 @@ import fieldGuideFlag from '../flags/field-guide.ts';
 import fieldJournalFlag from '../flags/field-journal.ts';
 import flagHubFlag from '../flags/flag-hub.ts';
 import flightAutopilotFlag from '../flags/flight-autopilot.ts';
+import habitatLightsFlag from '../flags/habitat-lights.ts';
+import heroLandmarksFlag from '../flags/hero-landmarks.ts';
 import livePresenceFlag from '../flags/live-presence.ts';
 import physicalArtifactsFlag from '../flags/physical-artifacts.ts';
 import ringAtlasFlag from '../flags/ring-atlas.ts';
@@ -32,6 +34,9 @@ import sharedEditsFlag from '../flags/shared-edits.ts';
 import signalCairnsFlag from '../flags/signal-cairns.ts';
 import soundMixerFlag from '../flags/sound-mixer.ts';
 import uiFlag from '../flags/ui-onboarding-and-privacy.ts';
+import firstLapFlag from '../flags/web-first-lap.ts';
+import seasonLookFlag from '../flags/web-season-look.ts';
+import vistaHuntsFlag from '../flags/web-vista-hunts.ts';
 import worldLabFlag from '../flags/world-lab.ts';
 import { type Skeleton, startSkeleton } from './wire.ts';
 
@@ -103,6 +108,11 @@ const BARE_HUD_FLAGS = [
   physicalArtifactsFlag,
   echoStonesFlag,
   faunaFlag,
+  heroLandmarksFlag,
+  habitatLightsFlag,
+  seasonLookFlag,
+  vistaHuntsFlag,
+  firstLapFlag,
   worldLabFlag,
 ] as const;
 
@@ -260,25 +270,25 @@ describe('minimal default HUD on bare / (#5224)', () => {
     }
   });
 
-  it('opens tucked secondary panels cleanly via Tools and Options arcward:open-tool without page reload', async () => {
+  it('opens tucked bare-core & lazy panels cleanly via Tools and Options arcward:open-tool without page reload', async () => {
     sk = await bootRoute('?telemetry=off');
 
-    // Open World Lab via Options quick launcher event (`arcward:open-tool`) cleanly without reload.
-    const openWorldLab = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
+    // Open lazy-launched Flight Autopilot via Options quick launcher event (`arcward:open-tool`) cleanly without reload.
+    const openAutopilot = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
       cancelable: true,
-      detail: { id: 'world-lab', flag: 'world-lab' },
+      detail: { id: 'flight-autopilot', flag: 'flight-autopilot' },
     });
-    expect(document.dispatchEvent(openWorldLab)).toBe(false);
+    expect(document.dispatchEvent(openAutopilot)).toBe(false);
     await vi.waitFor(
       () => {
-        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog');
-        if (!dlg?.open) throw new Error('waiting for world-lab dialog open');
+        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-fa-dialog');
+        if (!dlg?.open) throw new Error('waiting for flight-autopilot dialog open');
       },
       { interval: 10, timeout: 10_000 },
     );
-    document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog')?.close();
+    document.querySelector<HTMLDialogElement>('dialog.aw-fa-dialog')?.close();
 
-    // Open Sound Mixer & Controls Guide via Tools dock buttons without page reload.
+    // Open Flag Hub via Tools dock button cleanly without page reload.
     const tdTrigger = document.querySelector<HTMLButtonElement>(
       '[data-panel="tool-dock"] .aw-tooldock-open',
     );
@@ -291,21 +301,36 @@ describe('minimal default HUD on bare / (#5224)', () => {
       },
       { interval: 10, timeout: 5_000 },
     );
-    const mixerBtn = tdDialog.querySelector<HTMLButtonElement>(
-      'button[data-tool-id="sound-mixer"]',
-    );
-    expect(mixerBtn).not.toBeNull();
-    mixerBtn?.click();
+    const flagHubBtn = tdDialog.querySelector<HTMLButtonElement>('button[data-tool-id="flag-hub"]');
+    expect(flagHubBtn).not.toBeNull();
+    flagHubBtn?.click();
     await vi.waitFor(
       () => {
-        const panel = document.querySelector<HTMLElement>('.aw-sm-panel');
-        if (!panel || panel.hidden) throw new Error('waiting for sound mixer panel open');
+        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog');
+        if (!dlg?.open) throw new Error('waiting for flag-hub dialog open');
       },
       { interval: 10, timeout: 5_000 },
     );
-    document.querySelector<HTMLButtonElement>('.aw-sm-panel .aw-sm-head button')?.click();
+    document.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog')?.close();
 
-    // Open Ring Minimap via `arcward:open-tool` and verify it mounts & opens without resting pill.
+    // Verify demoted secondary panels (`world-lab`, `ring-minimap`, `sound-mixer`) stay off on bare /
+    // and activate cleanly when opted in via `?flags=world-lab,ring-minimap,sound-mixer`.
+    sk.stop();
+    sk = await bootRoute('?flags=world-lab,ring-minimap,sound-mixer&telemetry=off');
+    const openWorldLab = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
+      cancelable: true,
+      detail: { id: 'world-lab', flag: 'world-lab' },
+    });
+    expect(document.dispatchEvent(openWorldLab)).toBe(false);
+    await vi.waitFor(
+      () => {
+        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog');
+        if (!dlg?.open) throw new Error('waiting for opt-in world-lab dialog open');
+      },
+      { interval: 10, timeout: 10_000 },
+    );
+    document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog')?.close();
+
     const openMap = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
       cancelable: true,
       detail: { id: 'ring-minimap', flag: 'ring-minimap' },
@@ -314,11 +339,10 @@ describe('minimal default HUD on bare / (#5224)', () => {
     await vi.waitFor(
       () => {
         const card = document.querySelector<HTMLElement>('.aw-rm-card');
-        if (!card || card.hidden) throw new Error('waiting for ring-minimap card open');
+        if (!card || card.hidden) throw new Error('waiting for opt-in ring-minimap card open');
       },
       { interval: 10, timeout: 5_000 },
     );
-    expect(document.querySelector('.aw-rm-trigger')).toBeNull();
   });
 
   it('preserves visible standalone triggers when flags are explicitly listed in ?flags=<name>', async () => {
@@ -334,6 +358,98 @@ describe('minimal default HUD on bare / (#5224)', () => {
         expect(visibleRect(document.querySelector('.aw-cap-mute'))).not.toBeNull();
       },
       { interval: 10, timeout: 15_000 },
+    );
+  });
+
+  it('graduates vista-hunts & first-lap on bare / tucked inside Discovery & Goals in Tools and Clean-View safe (#5375)', async () => {
+    sk = await bootRoute('?telemetry=off');
+
+    await vi.waitFor(
+      () => {
+        const names = new Set(sk?.flags.map((f) => f.name));
+        expect(names.has('hero-landmarks')).toBe(true);
+        expect(names.has('habitat-lights')).toBe(true);
+        expect(names.has('season-look')).toBe(true);
+        expect(names.has('vista-hunts')).toBe(true);
+        expect(names.has('first-lap')).toBe(true);
+        expect(names.has('arch-telescope')).toBe(false);
+      },
+      { interval: 10, timeout: 10_000 },
+    );
+
+    // At rest on bare /, vista-hunts, first-lap, and post-first-light banner stay tucked off screen.
+    expect(visibleRect(document.querySelector('.aw-vista-hunt'))).toBeNull();
+    expect(visibleRect(document.querySelector('.aw-fl-host'))).toBeNull();
+    expect(visibleRect(document.querySelector('.aw-fl-next'))).toBeNull();
+
+    // Opening Tools shows Discovery & Goals collapsed by default, then opens Vista Hunt cleanly.
+    document
+      .querySelector<HTMLButtonElement>('[data-panel="tool-dock"] .aw-tooldock-open')
+      ?.click();
+    const details = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLDetailsElement>(
+          'dialog.aw-tooldock-dialog details.aw-tooldock-discovery',
+        );
+        if (!el) throw new Error('waiting for Discovery & Goals details inside Tools');
+        return el;
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+    expect(details.open).toBe(false);
+    details.querySelector('summary')?.click();
+    expect(details.open).toBe(true);
+
+    const vistaBtn = details.querySelector<HTMLButtonElement>('button[data-tool-id="vista-hunts"]');
+    expect(vistaBtn).not.toBeNull();
+    vistaBtn?.click();
+    await vi.waitFor(
+      () => {
+        expect(visibleRect(document.querySelector('.aw-vista-hunt'))).not.toBeNull();
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+
+    // Clean view hides revealed vista-hunts, first-lap, and post-first-light continuation prompt.
+    document.dispatchEvent(new CustomEvent('arcward:open-first-lap', { cancelable: true }));
+    window.dispatchEvent(
+      new CustomEvent('first-light:next', {
+        detail: {
+          ringName: 'amber-reach',
+          pos: { ts0: 0, s: 0, u: 0, h: 0 },
+          target: null,
+          discoveredName: 'Monolith',
+          suggestions: ['vista-hunts', 'first-lap', 'lore-decoder'],
+        },
+      }),
+    );
+    const nextPrompt = await vi.waitFor(
+      () => {
+        const el = document.querySelector<HTMLElement>('.aw-fl-next');
+        if (!el) throw new Error('waiting for .aw-fl-next prompt');
+        return el;
+      },
+      { interval: 10, timeout: 5_000 },
+    );
+    document.documentElement.classList.add('aw-clean');
+    const vistaRoot = document.querySelector('.aw-vista-hunt');
+    expect(vistaRoot).not.toBeNull();
+    expect(getComputedStyle(vistaRoot as Element).display).toBe('none');
+    expect(getComputedStyle(nextPrompt).display).toBe('none');
+    const lapHost = document.querySelector('.aw-fl-host');
+    if (lapHost) {
+      expect(getComputedStyle(lapHost).display).toBe('none');
+    }
+    document.documentElement.classList.remove('aw-clean');
+  });
+
+  it('preserves visible standalone vista-hunts trigger when explicitly requested via ?flags=vista-hunts', async () => {
+    sk = await bootRoute('?flags=vista-hunts&telemetry=off');
+    await vi.waitFor(
+      () => {
+        expect(visibleRect(document.querySelector('.aw-vista-hunt'))).not.toBeNull();
+      },
+      { interval: 10, timeout: 10_000 },
     );
   });
 });

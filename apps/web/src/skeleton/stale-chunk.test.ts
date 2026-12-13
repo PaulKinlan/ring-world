@@ -1,5 +1,6 @@
 import { flushObs, initObs, stopObs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mountLazyFlag } from './frame-yield.ts';
 import {
   extractChunkName,
   installStaleChunkRecovery,
@@ -113,20 +114,40 @@ describe('stale-chunk deploy recovery (#5233)', () => {
     );
     const safariErr = new TypeError('Importing a module script failed.');
     const cssErr = new Error('Unable to preload CSS for /assets/style-Ab12Cd.css');
+    const mimeErr = new TypeError(
+      'Failed to load module script: Expected a JavaScript module script but the server responded with a MIME type of "text/html".',
+    );
     const regularErr = new TypeError('Cannot read properties of undefined');
+    const preloadFetchErr = new TypeError('Failed to fetch');
+    const preloadLoadFailed = new TypeError('Load failed');
+    const preloadNetErr = new TypeError('NetworkError when attempting to fetch resource.');
+    const preload404Err = new Error('GET https://arcward.app/assets/boot-Ab12Cd34.js 404');
+    const linkErrEvent = { type: 'error', target: { tagName: 'LINK' } };
 
     expect(isStaleChunkError(chromeErr, { online: true })).toBe(true);
     expect(isStaleChunkError(ffErr, { online: true })).toBe(true);
     expect(isStaleChunkError(safariErr, { online: true })).toBe(true);
     expect(isStaleChunkError(cssErr, { online: true })).toBe(true);
+    expect(isStaleChunkError(mimeErr, { online: true })).toBe(true);
     expect(isStaleChunkError(regularErr, { online: true })).toBe(false);
     expect(isStaleChunkError(chromeErr, { online: false })).toBe(false);
-    expect(isStaleChunkError(new Error('network'), { online: true, fromPreloadEvent: true })).toBe(
-      true,
-    );
-    expect(isStaleChunkError(new Error('network'), { online: false, fromPreloadEvent: true })).toBe(
+
+    // Preload-specific network/fetch/404/<link> errors match only when online + fromPreloadEvent.
+    expect(isStaleChunkError(preloadFetchErr, { online: true })).toBe(false);
+    expect(isStaleChunkError(preloadFetchErr, { online: true, fromPreloadEvent: true })).toBe(true);
+    expect(isStaleChunkError(preloadFetchErr, { online: false, fromPreloadEvent: true })).toBe(
       false,
     );
+    expect(isStaleChunkError(preloadLoadFailed, { online: true })).toBe(false);
+    expect(isStaleChunkError(preloadLoadFailed, { online: true, fromPreloadEvent: true })).toBe(
+      true,
+    );
+    expect(isStaleChunkError(preloadNetErr, { online: true })).toBe(false);
+    expect(isStaleChunkError(preloadNetErr, { online: true, fromPreloadEvent: true })).toBe(true);
+    expect(isStaleChunkError(preload404Err, { online: true })).toBe(false);
+    expect(isStaleChunkError(preload404Err, { online: true, fromPreloadEvent: true })).toBe(true);
+    expect(isStaleChunkError(linkErrEvent, { online: true })).toBe(false);
+    expect(isStaleChunkError(linkErrEvent, { online: true, fromPreloadEvent: true })).toBe(true);
 
     expect(extractChunkName(chromeErr)).toBe('boot-B-3QJg8Y.js');
     expect(extractChunkName(cssErr)).toBe('style-Ab12Cd.css');
@@ -271,6 +292,243 @@ describe('stale-chunk deploy recovery (#5233)', () => {
       expect(records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk')).toHaveLength(1);
       expect(records.filter((r) => r.k === 'error')).toHaveLength(0);
       expect(dom.bodyChildren).toHaveLength(1);
+    } finally {
+      recovery.stop();
+    }
+  });
+
+  it('auto-reloads once per 60 s via reloadStorage, falls back to calm notice on cooldown, and suppresses mountLazyFlag obs.error (#5516)', async () => {
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    initObs({
+      thread: 'main',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const r of batch?.records ?? []) records.push(r);
+        },
+      } as unknown as MessagePort,
+    });
+
+    const store = new Map<string, string>();
+    const dom = makeFakeDom();
+    const onReload = vi.fn();
+    let nowMs = 1_700_000_000_000;
+
+    const boot = installStaleChunkRecovery({
+      win: dom.win as unknown as Window,
+      doc: dom.doc,
+      isOnline: () => true,
+      autoReload: true,
+      isBootFallback: true,
+      reloadStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => {
+          store.set(k, v);
+        },
+      },
+      now: () => nowMs,
+      onReload,
+    });
+    const session = installStaleChunkRecovery({
+      win: dom.win as unknown as Window,
+      doc: dom.doc,
+      isOnline: () => true,
+      autoReload: true,
+      reloadStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => {
+          store.set(k, v);
+        },
+      },
+      now: () => nowMs,
+      onReload,
+    });
+
+    try {
+      const offerErr = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/offer-ABCD1234.js',
+      );
+      // 1st hit: boot handler stays passive because session is active -> exactly 1 reload.
+      dom.win.dispatch('vite:preloadError', { payload: offerErr });
+      expect(onReload).toHaveBeenCalledTimes(1);
+      expect(dom.bodyChildren).toHaveLength(0);
+
+      // 2nd hit within 60 s inside mountLazyFlag (`stings-*.js`, `boot-*.js`):
+      // no reload loop, no onError spam, and calm reload notice surfaces.
+      nowMs += 5_000;
+      const flagOnError = vi.fn();
+      const stingsErr = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/stings-EF567890.js',
+      );
+      mountLazyFlag(
+        () => Promise.reject(stingsErr),
+        () => {},
+        { onError: flagOnError },
+      );
+      const realBug = new Error('real init error');
+      mountLazyFlag(
+        () => Promise.reject(realBug),
+        () => {},
+        { onError: flagOnError },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(onReload).toHaveBeenCalledTimes(1);
+      expect(flagOnError).toHaveBeenCalledTimes(1);
+      expect(flagOnError).toHaveBeenCalledWith(realBug);
+      expect(dom.bodyChildren).toHaveLength(1);
+
+      flushObs();
+      expect(
+        records.filter((r) => r.k === 'event' && r.n === 'app.stale_chunk_reload'),
+      ).toHaveLength(1);
+      expect(records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk')).toHaveLength(1);
+      expect(records.filter((r) => r.k === 'error')).toHaveLength(0);
+
+      // Stopping session restores boot fallback handler cleanly without removing boot protection.
+      session.stop();
+      nowMs += 60_000;
+      const bootErr = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/boot-99887766.js',
+      );
+      dom.win.dispatch('vite:preloadError', { payload: bootErr });
+      expect(onReload).toHaveBeenCalledTimes(2);
+    } finally {
+      session.stop();
+      boot.stop();
+    }
+  });
+
+  it('never misclassifies JS runtime evaluation crashes from vite:preloadError as stale chunks (#5621)', async () => {
+    const producerCrash = new TypeError("Cannot read properties of undefined (reading 'producer')");
+    const tdzCrash = new ReferenceError("Cannot access 'x' before initialization");
+    const syntaxCrash = new SyntaxError(
+      "The requested module '/assets/grid-Ab12Cd34.js' does not provide an export named 'producer'",
+    );
+    const rangeCrash = new RangeError('Maximum call stack size exceeded');
+    const evalCrash = new EvalError('eval failed');
+    const uriCrash = new URIError('URI malformed');
+    const notFnCrash = new TypeError('attachFieldGuide is not a function');
+    const nullObjCrash = new TypeError("null is not an object (evaluating 'state.producer')");
+    const prop404Crash = new TypeError("Cannot read properties of undefined (reading '404')");
+    const hash404Crash = new Error('Unexpected chunk state in /assets/grid-404.js');
+    const plainBug = new Error('invariant violated during module eval');
+
+    for (const err of [
+      producerCrash,
+      tdzCrash,
+      syntaxCrash,
+      rangeCrash,
+      evalCrash,
+      uriCrash,
+      notFnCrash,
+      nullObjCrash,
+      prop404Crash,
+      hash404Crash,
+      plainBug,
+      undefined,
+      null,
+      '',
+      {},
+    ]) {
+      expect(isStaleChunkError(err, { online: true, fromPreloadEvent: true })).toBe(false);
+      expect(isStaleChunkError(err, { online: true, fromPreloadEvent: false })).toBe(false);
+    }
+
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    initObs({
+      thread: 'main',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const r of batch?.records ?? []) records.push(r);
+        },
+      } as unknown as MessagePort,
+    });
+
+    const store = new Map<string, string>();
+    const dom = makeFakeDom();
+    const onReload = vi.fn();
+    let nowMs = 1_700_000_000_000;
+    const recovery = installStaleChunkRecovery({
+      win: dom.win as unknown as Window,
+      doc: dom.doc,
+      isOnline: () => true,
+      autoReload: true,
+      reloadStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => {
+          store.set(k, v);
+        },
+      },
+      now: () => nowMs,
+      onReload,
+    });
+
+    try {
+      // Exact #5587 production crash forwarded through Vite's __vitePreload:
+      // must NOT preventDefault, must NOT reload, must NOT show notice, must NOT emit web.stale-chunk,
+      // and must reach obs.error on unhandledrejection / reportLazyImportError / mountLazyFlag.
+      expect(dom.win.dispatch('vite:preloadError', { payload: producerCrash })).toBe(false);
+      expect(dom.win.dispatch('unhandledrejection', { reason: producerCrash })).toBe(false);
+      expect(dom.win.dispatch('vite:preloadError', { payload: tdzCrash })).toBe(false);
+      expect(dom.win.dispatch('unhandledrejection', { reason: tdzCrash })).toBe(false);
+      expect(dom.win.dispatch('vite:preloadError', { payload: syntaxCrash })).toBe(false);
+      expect(dom.win.dispatch('vite:preloadError', { payload: undefined })).toBe(false);
+      expect(dom.win.dispatch('vite:preloadError', {})).toBe(false);
+
+      expect(onReload).not.toHaveBeenCalled();
+      expect(store.size).toBe(0);
+      expect(recovery.interceptedCount).toBe(0);
+      expect(recovery.reported).toBe(false);
+      expect(dom.bodyChildren).toHaveLength(0);
+
+      reportLazyImportError(producerCrash, 'grid-chunk');
+      const flagOnError = vi.fn();
+      mountLazyFlag(
+        () => Promise.reject(tdzCrash),
+        () => {},
+        { onError: flagOnError },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(flagOnError).toHaveBeenCalledTimes(1);
+      expect(flagOnError).toHaveBeenCalledWith(tdzCrash);
+
+      flushObs();
+      expect(records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk')).toHaveLength(0);
+      expect(
+        records.filter((r) => r.k === 'event' && r.n === 'app.stale_chunk_reload'),
+      ).toHaveLength(0);
+      expect(records.filter((r) => r.k === 'error')).toHaveLength(1);
+
+      // Genuine stale JS & CSS chunk failures via vite:preloadError still recover cleanly.
+      const realStaleJs = new TypeError(
+        'Failed to fetch dynamically imported module: https://arcward.app/assets/boot-Ab12Cd34.js',
+      );
+      const realStaleCss = new Error('Unable to preload CSS for /assets/style-Ab12Cd34.css');
+      expect(dom.win.dispatch('vite:preloadError', { payload: realStaleJs })).toBe(false);
+      expect(onReload).toHaveBeenCalledTimes(1);
+      expect(recovery.interceptedCount).toBe(1);
+
+      nowMs += 5_000;
+      expect(dom.win.dispatch('vite:preloadError', { payload: realStaleCss })).toBe(false);
+      expect(dom.win.dispatch('unhandledrejection', { reason: realStaleCss })).toBe(true);
+      expect(onReload).toHaveBeenCalledTimes(1);
+      expect(dom.bodyChildren).toHaveLength(1);
+
+      flushObs();
+      const staleEvents = records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk');
+      expect(staleEvents).toHaveLength(1);
+      expect(staleEvents[0]?.d).toEqual({ source: 'vite-preload', chunk: 'style-Ab12Cd34.css' });
+      expect(
+        records.filter((r) => r.k === 'event' && r.n === 'app.stale_chunk_reload'),
+      ).toHaveLength(1);
+      expect(records.filter((r) => r.k === 'error')).toHaveLength(1);
     } finally {
       recovery.stop();
     }

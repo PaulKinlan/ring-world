@@ -10,12 +10,12 @@
 //   - Read-only neighbor-region subscriptions (rejects pose writes on read-only sockets).
 //   - Velocity-envelope anti-cheat clamp (`clampPoseVelocityEnvelope`).
 //   - Per-actor sliding 1-second rate buckets (`<= 20/s` ok, `21..40/s` warn+drop, `> 40/s` kick `1008`).
-import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
+import type { Env } from '../env.ts';
+import { readLimited, TooLarge } from '../lib/body.ts';
 import {
   HEADLESS_AGENT_MAX_BODY_BYTES,
   HEADLESS_AGENT_MIN_INTERVAL_MS,
   HEADLESS_AGENT_TTL_MS,
-  type HeadlessAgentForm,
   INTERNAL_AGENT_LEAVE_PATH,
   INTERNAL_AGENT_POSE_PATH,
   type PushAgentPoseResult,
@@ -31,6 +31,19 @@ import {
   selectInterestTiers,
 } from './codec.ts';
 import {
+  isValidAttachment,
+  isValidEntityId,
+  isValidPersistedVirtualAgent,
+  noStoreJson,
+  noStoreMethodNotAllowed,
+  parseBoolParam,
+  type ShardSocketAttachment,
+  safeClose,
+  safeSend,
+  utf8ByteLength,
+  type VirtualAgentSession,
+} from './shard-helpers.ts';
+import {
   type DoStateLike,
   type DoWebSocketLike,
   MAX_SHARD_ACTORS,
@@ -40,18 +53,10 @@ import {
   SHARD_RATE_KICK_PER_SEC,
   SHARD_RATE_WARN_PER_SEC,
   validatePresenceAuthor,
+  validateTrustedAgentAuthor,
 } from './types.ts';
 
-export { regionShardDoId };
-
-/** Serializable per-WebSocket session state persisted across DO hibernation. */
-export interface ShardSocketAttachment {
-  readonly entityId: number;
-  readonly authorId: string;
-  readonly actorKind: PresenceActorKind;
-  readonly readOnly: boolean;
-  hideAgents: boolean;
-}
+export { regionShardDoId, type ShardSocketAttachment };
 
 interface ActorRuntimeState {
   pose: PosePacket | null;
@@ -62,81 +67,10 @@ interface ActorRuntimeState {
   lastSentBySender: Map<number, number>;
 }
 
-interface VirtualAgentSession {
-  readonly entityId: number;
-  readonly authorId: string;
-  form: HeadlessAgentForm;
-  pose: PosePacket;
-  lastPoseAtMs: number;
-  expiresAtMs: number;
-  simTick: number;
-}
-
 export interface RegionShardDoOptions {
   readonly now?: () => number;
   /** Optional custom WebSocket pair factory for Node tests (defaults to `workerd` `WebSocketPair`). */
   readonly createSocketPair?: () => { client: unknown; server: DoWebSocketLike };
-}
-
-const UTF8_ENCODER = new TextEncoder();
-
-function noStoreJson(body: unknown, status = 200): Response {
-  const res = json(body, status);
-  res.headers.set('Cache-Control', 'no-store');
-  res.headers.set('X-Content-Type-Options', 'nosniff');
-  return res;
-}
-
-function noStoreMethodNotAllowed(allow: string): Response {
-  const res = methodNotAllowed(allow);
-  res.headers.set('Cache-Control', 'no-store');
-  res.headers.set('X-Content-Type-Options', 'nosniff');
-  return res;
-}
-
-function parseBoolParam(raw: string | null): boolean {
-  const v = (raw ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true';
-}
-
-function utf8ByteLength(str: string): number {
-  return UTF8_ENCODER.encode(str).byteLength;
-}
-
-function isValidAttachment(raw: unknown): raw is ShardSocketAttachment {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
-  const a = raw as Record<string, unknown>;
-  if (
-    typeof a.entityId !== 'number' ||
-    !Number.isSafeInteger(a.entityId) ||
-    a.entityId < 1 ||
-    a.entityId > 0xffff ||
-    typeof a.readOnly !== 'boolean' ||
-    typeof a.hideAgents !== 'boolean'
-  ) {
-    return false;
-  }
-  const author = validatePresenceAuthor(a.authorId, a.actorKind);
-  return author !== null && author.authorId === a.authorId;
-}
-
-function safeSend(ws: DoWebSocketLike, payload: string | Uint8Array): boolean {
-  try {
-    ws.send(payload);
-    return true;
-  } catch {
-    // Isolate closed/broken socket send errors.
-    return false;
-  }
-}
-
-function safeClose(ws: DoWebSocketLike, code: number, reason: string): void {
-  const safeCode = code === 1000 || (code >= 1008 && code <= 4999) ? code : 1008;
-  try {
-    ws.close(safeCode, reason);
-  } catch {
-    // Isolate already-closed or broken socket close errors.
-  }
 }
 
 const VIRTUAL_AGENTS_STORAGE_KEY = 'presence:virtualAgents:v1';
@@ -154,38 +88,6 @@ type OptionalAlarmDeleteStorage = NonNullable<DoStateLike['storage']> & {
 type OptionalBlockConcurrencyState = DoStateLike & {
   blockConcurrencyWhile?: <T>(callback: () => Promise<T>) => Promise<T>;
 };
-
-function isValidEntityId(v: unknown): v is number {
-  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 1 && v <= 0xffff;
-}
-
-function isValidPersistedVirtualAgent(raw: unknown): raw is VirtualAgentSession {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
-  const r = raw as Record<string, unknown>;
-  if (!isValidEntityId(r.entityId)) return false;
-  const validAuthor = validatePresenceAuthor(r.authorId, 'agent');
-  if (!validAuthor || validAuthor.authorId !== r.authorId) return false;
-  if (r.form !== 'explorer' && r.form !== 'flycycle' && r.form !== 'ship') return false;
-  if (typeof r.lastPoseAtMs !== 'number' || !Number.isFinite(r.lastPoseAtMs)) return false;
-  if (typeof r.expiresAtMs !== 'number' || !Number.isFinite(r.expiresAtMs)) return false;
-  if (
-    typeof r.simTick !== 'number' ||
-    !Number.isSafeInteger(r.simTick) ||
-    r.simTick < 0 ||
-    r.simTick > 0xffffffff
-  ) {
-    return false;
-  }
-  if (typeof r.pose !== 'object' || r.pose === null || Array.isArray(r.pose)) return false;
-  const p = r.pose as PosePacket;
-  if (p.actorKind !== 'agent' || p.entityId !== r.entityId) return false;
-  try {
-    encodePosePacket(p);
-  } catch {
-    return false;
-  }
-  return true;
-}
 
 /**
  * Durable Object owning one seam-free Level-5 (`2,048 m × 2,048 m`) shared-world shard
@@ -206,12 +108,16 @@ export class RegionShardDO {
   #persistChain: Promise<void> = Promise.resolve();
   #alarmArmed = false;
 
-  constructor(state: DoStateLike, opts: RegionShardDoOptions = {}) {
-    const safeOpts: RegionShardDoOptions =
-      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  constructor(state: DoStateLike, opts: RegionShardDoOptions | Env = {}) {
+    const safeOpts =
+      opts && typeof opts === 'object' && !Array.isArray(opts)
+        ? (opts as Partial<RegionShardDoOptions>)
+        : {};
     this.#state = state;
-    this.#now = safeOpts.now ?? (() => Date.now());
-    if (safeOpts.createSocketPair) this.#createSocketPair = safeOpts.createSocketPair;
+    this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
+    if (typeof safeOpts.createSocketPair === 'function') {
+      this.#createSocketPair = safeOpts.createSocketPair;
+    }
     const blockConcurrency = (this.#state as OptionalBlockConcurrencyState).blockConcurrencyWhile;
     if (typeof blockConcurrency === 'function') {
       void blockConcurrency.call(this.#state, () => this.#ensureHydrated());
@@ -380,7 +286,7 @@ export class RegionShardDO {
       );
     }
     const hideAgents = parseBoolParam(url.searchParams.get('hideAgents'));
-    const readOnly = parseBoolParam(url.searchParams.get('readOnly'));
+    const readOnly = parseBoolParam(url.searchParams.get('readOnly') ?? url.searchParams.get('ro'));
 
     let client: unknown;
     let server: DoWebSocketLike;
@@ -594,7 +500,7 @@ export class RegionShardDO {
 
   /** Explicitly disconnects an active headless virtual agent and emits `peer_left`. */
   removeVirtualAgent(rawAuthorId: unknown): boolean {
-    const valid = validatePresenceAuthor(rawAuthorId, 'agent');
+    const valid = validateTrustedAgentAuthor(rawAuthorId);
     if (!valid) return false;
     const existing = this.#virtualAgents.get(valid.authorId);
     if (!existing) return false;
@@ -696,10 +602,14 @@ export class RegionShardDO {
       );
     }
     const authorId = (raw as Record<string, unknown>).authorId;
-    const valid = validatePresenceAuthor(authorId, 'agent');
+    const valid = validateTrustedAgentAuthor(authorId);
     if (!valid) {
       return noStoreJson(
-        { ok: false, code: 'invalid_input', error: 'authorId must match agent:<provider>:<slug>' },
+        {
+          ok: false,
+          code: 'invalid_input',
+          error: 'authorId must match agent:<provider>:<slug> or agent:p_<32 hex>:<slot>',
+        },
         400,
       );
     }
@@ -841,9 +751,11 @@ export class RegionShardDO {
     this.#broadcastPose(att, encoded, nowMs);
   }
 
-  /** Cloudflare Hibernation API close handler. */
-  webSocketClose(ws: DoWebSocketLike): void {
+  /** Cloudflare Hibernation API close handler (echoes RFC 6455 close frame so clients close immediately). */
+  webSocketClose(ws: DoWebSocketLike, code = 1000, reason = ''): void {
     const att = this.#readAttachment(ws);
+    const echoCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : 1000;
+    safeClose(ws, echoCode, reason);
     if (!att) return;
     this.#cleanupActor(att.entityId, ws);
   }
@@ -896,6 +808,58 @@ export class RegionShardDO {
       return;
     }
 
+    if (msgType === 'subscribe') {
+      const rawRo = Object.hasOwn(msg, 'readOnly') ? msg.readOnly : undefined;
+      const rawHide = Object.hasOwn(msg, 'hideAgents') ? msg.hideAgents : undefined;
+      if (rawRo !== undefined && typeof rawRo !== 'boolean') {
+        safeSend(ws, JSON.stringify({ type: 'warn', code: 'invalid_control' }));
+        return;
+      }
+      if (rawHide !== undefined && typeof rawHide !== 'boolean') {
+        safeSend(ws, JSON.stringify({ type: 'warn', code: 'invalid_control' }));
+        return;
+      }
+      const wasHidden = att.hideAgents;
+      if (typeof rawRo === 'boolean') att.readOnly = rawRo;
+      if (typeof rawHide === 'boolean') att.hideAgents = rawHide;
+      try {
+        ws.serializeAttachment(att);
+      } catch {
+        return;
+      }
+      safeSend(
+        ws,
+        JSON.stringify({
+          type: 'subscribe_ack',
+          entityId: att.entityId,
+          readOnly: att.readOnly,
+          hideAgents: att.hideAgents,
+        }),
+      );
+      if (typeof rawHide === 'boolean') {
+        this.#syncHideAgentsTransition(ws, att, wasHidden);
+      }
+      return;
+    }
+
+    if (msgType === 'visibility') {
+      const rawVis = Object.hasOwn(msg, 'visibility') ? msg.visibility : undefined;
+      if (rawVis !== 'stealth' && rawVis !== 'public') {
+        safeSend(ws, JSON.stringify({ type: 'warn', code: 'invalid_control' }));
+        return;
+      }
+      safeSend(ws, JSON.stringify({ type: 'visibility_ack', visibility: rawVis }));
+      if (rawVis === 'stealth') {
+        const st = this.#actors.get(att.entityId);
+        if (st) st.pose = null;
+        const leftMsg = JSON.stringify({ type: 'peer_left', entityId: att.entityId });
+        for (const peerWs of this.#state.getWebSockets()) {
+          if (peerWs !== ws) safeSend(peerWs, leftMsg);
+        }
+      }
+      return;
+    }
+
     if (
       msgType === 'set_hide_agents' &&
       Object.hasOwn(msg, 'hideAgents') &&
@@ -909,40 +873,48 @@ export class RegionShardDO {
         return;
       }
       safeSend(ws, JSON.stringify({ type: 'hide_agents_ack', hideAgents: att.hideAgents }));
-      if (!wasHidden && att.hideAgents) {
-        // Human sovereignty: immediately remove every visible AI agent avatar on this viewer.
-        const agentIds = new Set<number>();
-        for (const peerWs of this.#state.getWebSockets()) {
-          const peerAtt = this.#readAttachment(peerWs);
-          if (peerAtt && peerAtt.entityId !== att.entityId && peerAtt.actorKind === 'agent') {
-            agentIds.add(peerAtt.entityId);
-          }
-        }
-        for (const virtualAgent of this.#virtualAgents.values()) {
-          agentIds.add(virtualAgent.entityId);
-        }
-        const viewerState = this.#actorState(att.entityId);
-        for (const agentEntityId of agentIds) {
-          viewerState.lastSentBySender.delete(agentEntityId);
-          safeSend(ws, JSON.stringify({ type: 'peer_left', entityId: agentEntityId }));
-        }
-      } else if (wasHidden && !att.hideAgents) {
-        // Clear stale throttle timestamps so agents reappear promptly when un-hidden.
-        const viewerState = this.#actorState(att.entityId);
-        for (const peerWs of this.#state.getWebSockets()) {
-          const peerAtt = this.#readAttachment(peerWs);
-          if (peerAtt && peerAtt.actorKind === 'agent') {
-            viewerState.lastSentBySender.delete(peerAtt.entityId);
-          }
-        }
-        for (const virtualAgent of this.#virtualAgents.values()) {
-          viewerState.lastSentBySender.delete(virtualAgent.entityId);
-        }
-      }
+      this.#syncHideAgentsTransition(ws, att, wasHidden);
       return;
     }
 
     safeSend(ws, JSON.stringify({ type: 'warn', code: 'invalid_control' }));
+  }
+
+  #syncHideAgentsTransition(
+    ws: DoWebSocketLike,
+    att: ShardSocketAttachment,
+    wasHidden: boolean,
+  ): void {
+    if (!wasHidden && att.hideAgents) {
+      // Human sovereignty: immediately remove every visible AI agent avatar on this viewer.
+      const agentIds = new Set<number>();
+      for (const peerWs of this.#state.getWebSockets()) {
+        const peerAtt = this.#readAttachment(peerWs);
+        if (peerAtt && peerAtt.entityId !== att.entityId && peerAtt.actorKind === 'agent') {
+          agentIds.add(peerAtt.entityId);
+        }
+      }
+      for (const virtualAgent of this.#virtualAgents.values()) {
+        agentIds.add(virtualAgent.entityId);
+      }
+      const viewerState = this.#actorState(att.entityId);
+      for (const agentEntityId of agentIds) {
+        viewerState.lastSentBySender.delete(agentEntityId);
+        safeSend(ws, JSON.stringify({ type: 'peer_left', entityId: agentEntityId }));
+      }
+    } else if (wasHidden && !att.hideAgents) {
+      // Clear stale throttle timestamps so agents reappear promptly when un-hidden.
+      const viewerState = this.#actorState(att.entityId);
+      for (const peerWs of this.#state.getWebSockets()) {
+        const peerAtt = this.#readAttachment(peerWs);
+        if (peerAtt && peerAtt.actorKind === 'agent') {
+          viewerState.lastSentBySender.delete(peerAtt.entityId);
+        }
+      }
+      for (const virtualAgent of this.#virtualAgents.values()) {
+        viewerState.lastSentBySender.delete(virtualAgent.entityId);
+      }
+    }
   }
 
   #broadcastPose(

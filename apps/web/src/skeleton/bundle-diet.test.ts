@@ -56,7 +56,11 @@ const FORBIDDEN_EAGER_PACKAGES = new Set([
   '@arcward/worldgen',
 ]);
 
-/** Heavy relative feature modules that must stay behind dynamic `import()` in `src/flags/*.ts` (#4765). */
+/**
+ * Heavy relative feature modules (canonical paths relative to `apps/web/src/skeleton/`) that must
+ * stay behind dynamic `import()` in `src/flags/*.ts` and any nested `src/flags/<flag>/` helpers
+ * statically reachable from them (#4765, #5576).
+ */
 const FORBIDDEN_EAGER_FLAG_REL_IMPORTS = new Set([
   '../audio/a11y-bridge.ts',
   '../audio/soundscape-params.ts',
@@ -77,19 +81,21 @@ const FORBIDDEN_EAGER_FLAG_REL_IMPORTS = new Set([
 ]);
 
 /**
- * Extracts static value-import module specifiers (ignoring `import type ...` and comments) from a
- * TypeScript source file so eagerly-globbed `src/flags/*.ts` modules cannot accidentally pull
- * heavy packages onto the cold-boot main thread.
+ * Extracts static value-import module specifiers (ignoring `import type ...`, `export type ...`,
+ * dynamic `import(...)`, and comments) from a TypeScript source file so eagerly-globbed
+ * `src/flags/*.ts` modules and their statically reachable helpers cannot accidentally pull heavy
+ * packages onto the cold-boot main thread.
  */
 function findStaticValueImports(source: string): string[] {
   // Strip single-line and block comments so JSDoc examples do not trigger false positives.
   const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const specs: string[] = [];
-  const re = /^\s*(?:import|export)\s+(?!type\b)([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;/gm;
-  for (const match of stripped.matchAll(re)) {
+  const fromRe =
+    /^\s*(?:import|export)\s+(?!type(?:\s*\{|\s+\*|\s+(?!from\b)[\w$]))(?!(?:const|let|var|function|class|interface|enum|default|async|abstract|declare)\b)([^;=()]*?)\s+from\s+['"]([^'"]+)['"]\s*;?/gm;
+  for (const match of stripped.matchAll(fromRe)) {
     const clause = match[1]?.trim() ?? '';
     const spec = match[2] ?? '';
-    // Skip named imports where every individual binding is explicitly `type Foo`.
+    // Skip named imports/re-exports where every individual binding is explicitly `type Foo`.
     if (clause.startsWith('{') && clause.endsWith('}')) {
       const bindings = clause
         .slice(1, -1)
@@ -102,7 +108,141 @@ function findStaticValueImports(source: string): string[] {
     }
     specs.push(spec);
   }
+  // Side-effect-only static imports (`import './helper.ts';` or `import '@arcward/ui';`).
+  const sideEffectRe = /^\s*import\s+['"]([^'"]+)['"]\s*;?/gm;
+  for (const match of stripped.matchAll(sideEffectRe)) {
+    const spec = match[1];
+    if (spec) specs.push(spec);
+  }
   return specs;
+}
+
+function isForbiddenEagerPackage(spec: string): boolean {
+  if (FORBIDDEN_EAGER_PACKAGES.has(spec)) return true;
+  for (const pkg of FORBIDDEN_EAGER_PACKAGES) {
+    if (spec.startsWith(`${pkg}/`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves a relative module specifier (`./...` or `../...`) against `fromFile` (using POSIX
+ * path normalization relative to `apps/web/src/skeleton/`). Returns `null` for bare specifiers.
+ */
+function resolveRelativeModule(fromFile: string, specifier: string): string | null {
+  if (!specifier.startsWith('./') && !specifier.startsWith('../')) return null;
+  const cleanSpec = specifier.split(/[?#]/, 1)[0] ?? specifier;
+  const parts = fromFile.split('/');
+  parts.pop();
+  for (const seg of cleanSpec.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') {
+        parts.pop();
+      } else {
+        parts.push('..');
+      }
+    } else {
+      parts.push(seg);
+    }
+  }
+  return parts.join('/');
+}
+
+function moduleResolutionCandidates(resolved: string): string[] {
+  const candidates = [resolved];
+  if (resolved.endsWith('.js')) {
+    candidates.push(`${resolved.slice(0, -3)}.ts`);
+  } else if (!resolved.endsWith('.ts') && !resolved.endsWith('.tsx')) {
+    candidates.push(`${resolved}.ts`, `${resolved}/index.ts`);
+  }
+  return candidates;
+}
+
+function matchForbiddenFlagRelativeModule(resolved: string): string | null {
+  for (const candidate of moduleResolutionCandidates(resolved)) {
+    if (FORBIDDEN_EAGER_FLAG_REL_IMPORTS.has(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function matchSourceKey(
+  resolved: string,
+  sources: Readonly<Record<string, string>>,
+): string | null {
+  for (const candidate of moduleResolutionCandidates(resolved)) {
+    if (Object.hasOwn(sources, candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Walks static value imports/re-exports transitively from `entryFiles` (the eagerly-globbed
+ * `src/flags/*.ts` hubs) into any statically reachable nested helper modules under `src/flags/`,
+ * checking each reachable module against `FORBIDDEN_EAGER_PACKAGES` and
+ * `FORBIDDEN_EAGER_FLAG_REL_IMPORTS` without flagging lazy-only modules behind dynamic `import()`.
+ */
+function collectEagerImportViolations(params: {
+  readonly entryFiles: readonly string[];
+  readonly allFlagSources: Readonly<Record<string, string>>;
+  readonly extraEntries?: Readonly<Record<string, string>>;
+}): { readonly violations: string[]; readonly visitedFlags: Set<string> } {
+  const violations: string[] = [];
+  const visitedFlags = new Set<string>();
+  const queue: Array<{ readonly file: string; readonly chain: readonly string[] }> = [];
+
+  for (const entry of [...params.entryFiles].sort()) {
+    if (!Object.hasOwn(params.allFlagSources, entry) || visitedFlags.has(entry)) continue;
+    visitedFlags.add(entry);
+    queue.push({ file: entry, chain: [entry] });
+  }
+
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
+    if (!item) continue;
+    const src = params.allFlagSources[item.file] ?? '';
+    const label = item.chain.join(' -> ');
+    for (const spec of findStaticValueImports(src)) {
+      if (isForbiddenEagerPackage(spec)) {
+        violations.push(`${label} statically imports ${spec}`);
+        continue;
+      }
+      const resolved = resolveRelativeModule(item.file, spec);
+      if (!resolved) continue;
+
+      const forbiddenRel = matchForbiddenFlagRelativeModule(resolved);
+      if (forbiddenRel) {
+        violations.push(
+          forbiddenRel === spec
+            ? `${label} statically imports heavy feature module ${spec}`
+            : `${label} statically imports heavy feature module ${forbiddenRel} via ${spec}`,
+        );
+        continue;
+      }
+
+      const nextFlagFile = matchSourceKey(resolved, params.allFlagSources);
+      if (nextFlagFile && !visitedFlags.has(nextFlagFile)) {
+        visitedFlags.add(nextFlagFile);
+        queue.push({ file: nextFlagFile, chain: [...item.chain, nextFlagFile] });
+      }
+    }
+  }
+
+  if (params.extraEntries) {
+    for (const [file, src] of Object.entries(params.extraEntries)) {
+      for (const spec of findStaticValueImports(src)) {
+        if (isForbiddenEagerPackage(spec)) {
+          violations.push(`${file} statically imports ${spec}`);
+        }
+      }
+    }
+  }
+
+  return { violations, visitedFlags };
 }
 
 describe('cold-boot bundle diet guards', () => {
@@ -129,33 +269,122 @@ describe('cold-boot bundle diet guards', () => {
     expect(CLASS_ATMOSPHERE_FLAG).toBe(RINGSPEC_CLASS_ATMOSPHERE_FLAG);
   });
 
-  it('forbids eager static value imports of heavy workspace packages and feature modules in src/flags/*.ts and explore-api.ts', () => {
-    const sources: Record<string, string> = {
-      ...import.meta.glob<string>(['../flags/*.ts', '!../flags/*.test.ts'], {
-        eager: true,
-        query: '?raw',
-        import: 'default',
-      }),
-      ...import.meta.glob<string>('../integration/explore-api.ts', {
-        eager: true,
-        query: '?raw',
-        import: 'default',
-      }),
-    };
+  it('forbids eager static value imports of heavy workspace packages and feature modules in src/flags/*.ts, nested reachable flag helpers, and explore-api.ts', () => {
+    const flagHubSources = import.meta.glob<string>(
+      ['../flags/*.ts', '!../flags/*.test.ts', '!../flags/*.browser.test.ts', '!../flags/*.d.ts'],
+      { eager: true, query: '?raw', import: 'default' },
+    );
+    const allFlagSources = import.meta.glob<string>(
+      [
+        '../flags/**/*.ts',
+        '!../flags/**/*.test.ts',
+        '!../flags/**/*.browser.test.ts',
+        '!../flags/**/*.d.ts',
+      ],
+      { eager: true, query: '?raw', import: 'default' },
+    );
+    const exploreApiSources = import.meta.glob<string>('../integration/explore-api.ts', {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    });
 
-    expect(Object.keys(sources).length).toBeGreaterThan(20);
-    const violations: string[] = [];
-    for (const [file, src] of Object.entries(sources)) {
-      for (const spec of findStaticValueImports(src)) {
-        if (FORBIDDEN_EAGER_PACKAGES.has(spec)) {
-          violations.push(`${file} statically imports ${spec}`);
-        } else if (file.includes('/flags/') && FORBIDDEN_EAGER_FLAG_REL_IMPORTS.has(spec)) {
-          violations.push(`${file} statically imports heavy feature module ${spec}`);
-        }
-      }
-    }
+    expect(Object.keys(flagHubSources).length).toBeGreaterThan(20);
+    const { violations, visitedFlags } = collectEagerImportViolations({
+      entryFiles: Object.keys(flagHubSources),
+      allFlagSources,
+      extraEntries: exploreApiSources,
+    });
+
+    // Confirm nested eager helpers under src/flags/ui-onboarding-and-privacy/ are actively scanned,
+    // while lazy-only helpers reachable solely via onboarding-boot.ts are not falsely scanned.
+    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/mount.ts')).toBe(true);
+    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/navigation.ts')).toBe(true);
+    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/quality.ts')).toBe(true);
+    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/speed.ts')).toBe(true);
+    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/view.ts')).toBe(false);
+    expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/performance.ts')).toBe(false);
 
     expect(violations).toEqual([]);
+  });
+
+  it('catches transitive forbidden static imports in nested src/flags/<flag>/ helpers while allowing dynamic import() and type-only imports (#5576)', () => {
+    const syntheticSources: Record<string, string> = {
+      '../flags/clean-hub.ts': `
+        import type { UiHandle } from '@arcward/ui';
+        import { mountClean } from './clean-hub/mount.ts';
+        export { helperValue } from './clean-hub/sub/helper.ts';
+        export const flag = mountClean;
+      `,
+      '../flags/clean-hub/mount.ts': `
+        import { type RingSpec } from '@arcward/ringspec';
+        export function mountClean() {
+          return Promise.all([
+            import('./lazy-only.ts'),
+            import('../../ui/onboarding-boot.ts'),
+          ]);
+        }
+      `,
+      '../flags/clean-hub/sub/helper.ts': `
+        import type { App } from '../../../app.ts';
+        export const helperValue = 42;
+      `,
+      // Lazy-only sibling: statically imports heavy modules, but is only dynamically imported.
+      '../flags/clean-hub/lazy-only.ts': `
+        import { dayFractionAt } from '@arcward/light';
+        import { FrameProfilerRing } from '../../perf-profiler/model.ts';
+        export { dayFractionAt, FrameProfilerRing };
+      `,
+      '../flags/leaky-hub.ts': `
+        import { mountLeaky } from './leaky-hub/mount.ts';
+        export * from './leaky-hub/reexport.ts';
+        export const flag = mountLeaky;
+      `,
+      '../flags/leaky-hub/mount.ts': `
+        import { deepStep } from './nested/deep.ts';
+        import { ping } from './cycle-a.ts';
+        export const mountLeaky = () => [deepStep, ping];
+      `,
+      '../flags/leaky-hub/nested/deep.ts': `
+        import { dayLengthS } from '@arcward/light';
+        import { mountOnboardingUi } from '../../../ui/onboarding-boot.ts';
+        export const deepStep = [dayLengthS, mountOnboardingUi];
+      `,
+      '../flags/leaky-hub/reexport.ts': `
+        import '@arcward/ui';
+        export const reexported = true;
+      `,
+      // Cyclic nested helpers must terminate cleanly and still flag forbidden imports.
+      '../flags/leaky-hub/cycle-a.ts': `
+        import { pong } from './cycle-b.ts';
+        export const ping = pong;
+      `,
+      '../flags/leaky-hub/cycle-b.ts': `
+        import { ping } from './cycle-a.ts';
+        import { FrameProfilerRing } from '../../perf-profiler/model.ts';
+        export const pong = [ping, FrameProfilerRing];
+      `,
+    };
+
+    const cleanResult = collectEagerImportViolations({
+      entryFiles: ['../flags/clean-hub.ts'],
+      allFlagSources: syntheticSources,
+    });
+    expect(cleanResult.violations).toEqual([]);
+    expect(cleanResult.visitedFlags.has('../flags/clean-hub/mount.ts')).toBe(true);
+    expect(cleanResult.visitedFlags.has('../flags/clean-hub/sub/helper.ts')).toBe(true);
+    expect(cleanResult.visitedFlags.has('../flags/clean-hub/lazy-only.ts')).toBe(false);
+
+    const leakyResult = collectEagerImportViolations({
+      entryFiles: ['../flags/leaky-hub.ts'],
+      allFlagSources: syntheticSources,
+    });
+    expect(leakyResult.violations).toEqual([
+      '../flags/leaky-hub.ts -> ../flags/leaky-hub/reexport.ts statically imports @arcward/ui',
+      '../flags/leaky-hub.ts -> ../flags/leaky-hub/mount.ts -> ../flags/leaky-hub/nested/deep.ts statically imports @arcward/light',
+      '../flags/leaky-hub.ts -> ../flags/leaky-hub/mount.ts -> ../flags/leaky-hub/nested/deep.ts statically imports heavy feature module ../ui/onboarding-boot.ts via ../../../ui/onboarding-boot.ts',
+      '../flags/leaky-hub.ts -> ../flags/leaky-hub/mount.ts -> ../flags/leaky-hub/cycle-a.ts -> ../flags/leaky-hub/cycle-b.ts statically imports heavy feature module ../perf-profiler/model.ts via ../../perf-profiler/model.ts',
+    ]);
   });
 
   it('unlocks AudioContext synchronously on first user gesture and closes unclaimed contexts on dispose', () => {

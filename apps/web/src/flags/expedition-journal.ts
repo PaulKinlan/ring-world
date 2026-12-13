@@ -16,7 +16,6 @@ const flag: FeatureFlag = {
     description:
       'Expedition Journal v4: searchbox, habitat/bookmark filters, 26+-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
   },
-  defaultEnabled: true,
   turnsOn:
     'Live Explorer Odometer, per-ring Journey Milestones persisted in localStorage & 1-click Markdown Travelogue export (Alt+Shift+1)',
   apply(app) {

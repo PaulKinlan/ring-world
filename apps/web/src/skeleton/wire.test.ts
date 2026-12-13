@@ -13,12 +13,16 @@ import {
   isFlagDisabled,
   LIVING_RING_DEFAULT_FLAGS,
   M15_HIFI_VISUAL_FLAGS,
+  resolveBareRootWorkerFlags,
+  resolveBrowserDefaultFlags,
   resolveSkeletonDefaultFlags,
   resolveSkeletonWorkerFlags,
   SCENERY_DEFAULT_FLAGS,
+  SCENERY_EXTRAS_FLAGS,
   SKELETON_DEFAULT_FLAGS,
   statusText,
   viewSpeedMps,
+  WORLD_OBJECTS_DEFAULT_FLAGS,
 } from './wire.ts';
 
 describe('default M1.5 visual stack & render-hifi umbrella', () => {
@@ -192,14 +196,26 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
     }
   });
 
-  it('go off one at a time, all at once with no-scenery, and with the M1.5 stack', () => {
-    const one = resolveSkeletonDefaultFlags(new Set(['no-green-flash']));
-    expect(one).not.toContain('green-flash');
-    expect(one).toContain('sky-rainbow');
+  it('keeps arch-optics on and demotes the 50 noisy scenery passes to opt-in / ?flags=scenery (#5374)', () => {
+    expect(SCENERY_DEFAULT_FLAGS).toEqual(['arch-optics']);
+    expect(SCENERY_EXTRAS_FLAGS).toHaveLength(50);
+
+    const bare = resolveSkeletonDefaultFlags(new Set());
+    expect(bare).toContain('arch-optics');
+    for (const f of SCENERY_EXTRAS_FLAGS) {
+      expect(bare).not.toContain(f);
+    }
+
+    expect(resolveSkeletonDefaultFlags(new Set(['no-arch-optics']))).not.toContain('arch-optics');
     for (const umbrella of ['no-scenery', '-scenery', 'no-render-hifi']) {
       const on = resolveSkeletonDefaultFlags(new Set([umbrella]));
       for (const f of SCENERY_DEFAULT_FLAGS) expect(on).not.toContain(f);
     }
+    // ?flags=scenery expands all 50 opt-in scenery extras while still honoring no-<name> opt-outs.
+    const sceneryBundle = resolveSkeletonDefaultFlags(new Set(['scenery', 'no-green-flash']));
+    expect(sceneryBundle).not.toContain('green-flash');
+    expect(sceneryBundle).toContain('sky-rainbow');
+    expect(sceneryBundle).toContain('valley-mist');
     // The living ring has its own switch.
     expect(resolveSkeletonDefaultFlags(new Set(['no-scenery']))).toContain('fauna');
   });
@@ -207,7 +223,7 @@ describe('scenery defaults (decision 2026-12-11-scenery-extras-on)', () => {
   it('leaves out passes that clash with decisions or duplicate something already on', () => {
     for (const f of [
       'ocean-dolphins', // Earth animals: life is native to each ring
-      'habitat-lights', // settlements: nobody has decided the ring is inhabited
+      'sea-phosphor', // demoted spectacle (#5374): still opt-in via ?flags=sea-phosphor or ?flags=scenery
       'ice-halo', // duplicate of halo-sundogs
       'eclipse-corona', // sky-delighters already draws the eclipse corona
       'cloud-virga', // disabled by default (#5223); still opt-in via ?flags=cloud-virga
@@ -295,10 +311,11 @@ describe('default Craft 3D model pass wiring across quality tiers (#4854)', () =
   });
 });
 
-describe('tool-docked default flags & traversal-feel parity (#5006)', () => {
-  it('enables all five tool-docked defaults and traversal-feel on bare High links and skips the five on lowStart', () => {
+describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () => {
+  it('keeps a11y-settings, serene baseline, and lazy M2 launchers on bare / while demoting gear, system-space, transit, lore-decoder, signal-cairns, and rim-ascender to opt-in', () => {
     const bare = resolveSkeletonDefaultFlags(new Set());
     const low = resolveSkeletonDefaultFlags(new Set(), { lowStart: true });
+    expect(DOCKED_TOOLS_DEFAULT_FLAGS).toEqual(['a11y-settings']);
     for (const flag of DOCKED_TOOLS_DEFAULT_FLAGS) {
       expect(SKELETON_DEFAULT_FLAGS).toContain(flag);
       expect(bare).toContain(flag);
@@ -306,10 +323,135 @@ describe('tool-docked default flags & traversal-feel parity (#5006)', () => {
       expect(resolveSkeletonDefaultFlags(new Set([`no-${flag}`]))).not.toContain(flag);
       expect(resolveSkeletonDefaultFlags(new Set([`-${flag}`]))).not.toContain(flag);
     }
+
+    // Serene baseline and M2 lazy bare-dock launchers remain active on bare /.
+    for (const kept of [
+      'micro-life',
+      'sky-delighters',
+      'render-waterfalls',
+      'fauna',
+      'models',
+      'echo-stones',
+      'weather',
+      'underground-caves',
+    ]) {
+      expect(bare).toContain(kept);
+    }
+    const lazyBare = resolveBareRootWorkerFlags(new Set());
+    for (const launcher of ['craft', 'digging', 'world-markings', 'building']) {
+      expect(lazyBare).toContain(launcher);
+    }
+
+    // Demoted tools and secondary flags stay off on bare / and activate cleanly via ?flags=<name>.
+    const registered = allFlags();
+    const bareFlagNames = new Set(flagsOn(bare, registered).map((f) => f.name));
+    for (const demoted of [
+      'gear',
+      'system-space',
+      'transit',
+      'lore-decoder',
+      'signal-cairns',
+      'rim-ascender',
+      'chord-drive',
+      'coriolis-hops',
+      'expedition-journal',
+      'field-guide',
+      'field-journal',
+      'flight-autopilot',
+      'hydro-skimmer',
+      'migration-flocks',
+      'overview-plants',
+      'physical-artifacts',
+      'ring-atlas',
+      'ring-minimap',
+      'ring-thermals',
+      'shared-edits',
+      'shared-world-sync',
+      'sky-living-artefact-signals',
+      'sound-mixer',
+      'terminator-weather',
+      'world-lab',
+    ]) {
+      expect(SKELETON_DEFAULT_FLAGS).not.toContain(demoted);
+      expect(bare).not.toContain(demoted);
+      expect(bareFlagNames.has(demoted)).toBe(false);
+      const explicitOn = new Set(flagsOn([demoted], registered).map((f) => f.name));
+      expect(explicitOn.has(demoted)).toBe(true);
+    }
+
+    // Active `#5375` / `#5490` / `#5378` bare `/` guardrails stay ON by default.
+    expect(bareFlagNames.has('live-presence')).toBe(true);
+    expect(bareFlagNames.has('echo-stones')).toBe(true);
+    expect(bareFlagNames.has('world-screens')).toBe(true);
+
     expect(SKELETON_DEFAULT_FLAGS).toContain('traversal-feel');
     expect(bare).toContain('traversal-feel');
     expect(resolveSkeletonDefaultFlags(new Set(['no-traversal-feel']))).not.toContain(
       'traversal-feel',
     );
+  });
+
+  it('graduates hero-landmarks, habitat-lights, season-look, vista-hunts, and first-lap onto bare / while keeping lowStart and opt-out gates clean (#5375, #4853)', () => {
+    const registered = allFlags();
+    for (const renderName of ['hero-landmarks', 'habitat-lights', 'season-look'] as const) {
+      expect(LIVING_RING_DEFAULT_FLAGS).toContain(renderName);
+      expect(SKELETON_DEFAULT_FLAGS).toContain(renderName);
+
+      expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: false })).toContain(renderName);
+      expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: true })).not.toContain(renderName);
+      expect(resolveBrowserDefaultFlags(new Set(), '?q=low')).not.toContain(renderName);
+      expect(resolveBrowserDefaultFlags(new Set(), '')).toContain(renderName);
+
+      expect(resolveSkeletonDefaultFlags(parseFlags(`?flags=no-${renderName}`))).not.toContain(
+        renderName,
+      );
+      expect(resolveSkeletonDefaultFlags(parseFlags(`?flags=-${renderName}`))).not.toContain(
+        renderName,
+      );
+    }
+
+    const defaultActive = new Set(flagsOn([], registered).map((f) => f.name));
+    for (const uiName of ['vista-hunts', 'first-lap'] as const) {
+      expect(SKELETON_DEFAULT_FLAGS).not.toContain(uiName);
+      expect(defaultActive.has(uiName)).toBe(true);
+      expect(flagsOn([`no-${uiName}`], registered).some((f) => f.name === uiName)).toBe(false);
+      expect(flagsOn([`-${uiName}`], registered).some((f) => f.name === uiName)).toBe(false);
+    }
+
+    expect(defaultActive.has('arch-telescope')).toBe(false);
+    expect(SKELETON_DEFAULT_FLAGS).not.toContain('arch-telescope');
+    expect(flagsOn(['arch-telescope'], registered).some((f) => f.name === 'arch-telescope')).toBe(
+      true,
+    );
+    expect(DOCKED_TOOLS_DEFAULT_FLAGS).toEqual(['a11y-settings']);
+  });
+
+  it('graduates world-screens with lowStart bypass and keeps glass-hud opt-in (#5378)', () => {
+    const registered = allFlags();
+    expect(WORLD_OBJECTS_DEFAULT_FLAGS).toContain('world-screens');
+    expect(SKELETON_DEFAULT_FLAGS).toContain('world-screens');
+    expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: false })).toContain('world-screens');
+    expect(resolveSkeletonDefaultFlags(new Set(), { lowStart: true })).not.toContain(
+      'world-screens',
+    );
+    expect(resolveBrowserDefaultFlags(new Set(), '?q=low')).not.toContain('world-screens');
+    expect(resolveBrowserDefaultFlags(new Set(), '')).toContain('world-screens');
+    expect(resolveSkeletonDefaultFlags(parseFlags('?flags=no-world-screens'))).not.toContain(
+      'world-screens',
+    );
+    expect(resolveSkeletonDefaultFlags(parseFlags('?flags=-world-screens'))).not.toContain(
+      'world-screens',
+    );
+
+    const skeletonActive = new Set(
+      flagsOn(resolveSkeletonDefaultFlags(new Set()), registered).map((f) => f.name),
+    );
+    expect(skeletonActive.has('world-screens')).toBe(true);
+    expect(skeletonActive.has('glass-hud')).toBe(false);
+    expect(flagsOn([], registered).some((f) => f.name === 'glass-hud')).toBe(false);
+    expect(SKELETON_DEFAULT_FLAGS).not.toContain('glass-hud');
+    expect(PASS_METADATA['glass-hud']).toEqual({ flag: 'glass-hud' });
+    expect(RENDER_PASS_FLAGS).toContainEqual(['glass-hud', 'glass-hud']);
+    expect(flagsOn(['glass-hud'], registered).some((f) => f.name === 'glass-hud')).toBe(true);
   });
 });
