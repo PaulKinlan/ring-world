@@ -4,6 +4,7 @@
 // Tests read the database the way `pnpm logs` will: straight from the SQLite file.
 import { execFile } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,6 +14,8 @@ import { unstable_startWorker } from 'wrangler';
 import {
   createAsyncSerializer,
   ensureMigratedD1Template,
+  isTransientLoopbackConnectError,
+  type RetryOptions,
   registerEphemeralTempDir,
   runWithTransientRetry,
 } from './d1-template.ts';
@@ -146,6 +149,7 @@ export async function startTestWorker(
       }),
     );
     const base = await worker.url;
+    await waitForLoopbackTcp(base);
 
     const dbDir = join(state, 'v3', 'd1', 'miniflare-D1DatabaseObject');
     const file = readdirSync(dbDir).find((f) => f.endsWith('.sqlite') && f !== 'metadata.sqlite');
@@ -155,7 +159,7 @@ export async function startTestWorker(
 
     return {
       url: base,
-      fetch: (path, init) => fetch(new URL(path, base), { redirect: 'manual', ...init }),
+      fetch: (path, init) => fetchWithLoopbackRetry(new URL(path, base), init),
       query: <T>(sql: string, ...params: (string | number)[]) =>
         db.prepare(sql).all(...params) as T[],
       async dispose() {
@@ -169,4 +173,58 @@ export async function startTestWorker(
     cleanupRoot();
     throw err;
   }
+}
+
+function probeLoopbackTcp(host: string, port: number, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection({ host, port });
+    const finish = (err?: Error) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      if (err) reject(err);
+      else resolve();
+    };
+    socket.setTimeout(timeoutMs, () => {
+      const err = new Error(`connect ETIMEDOUT ${host}:${port}`) as NodeJS.ErrnoException;
+      err.code = 'ETIMEDOUT';
+      finish(err);
+    });
+    socket.once('connect', () => finish());
+    socket.once('error', (err) => finish(err));
+  });
+}
+
+/** Confirms a loopback TCP listener accepts connections before `startTestWorker` resolves. */
+export async function waitForLoopbackTcp(
+  base: URL,
+  timeoutMs = 5_000,
+  retryOpts?: RetryOptions,
+): Promise<void> {
+  const port = Number(base.port || (base.protocol === 'https:' ? 443 : 80));
+  const host = base.hostname || '127.0.0.1';
+  await runWithTransientRetry(() => probeLoopbackTcp(host, port, timeoutMs), {
+    maxAttempts: 4,
+    baseDelayMs: 150,
+    shouldRetry: isTransientLoopbackConnectError,
+    ...retryOpts,
+  });
+}
+
+/** Retries `fetch` ONLY on pre-connection loopback failures (`ETIMEDOUT` / `ECONNREFUSED`). */
+export function fetchWithLoopbackRetry(
+  target: URL,
+  init?: RequestInit,
+  fetchFn: typeof fetch = fetch,
+  retryOpts?: RetryOptions,
+): Promise<Response> {
+  const reqInit: RequestInit = { redirect: 'manual', ...init };
+  if (reqInit.body instanceof ReadableStream) {
+    return fetchFn(target, reqInit);
+  }
+  return runWithTransientRetry(() => fetchFn(target, reqInit), {
+    maxAttempts: 4,
+    baseDelayMs: 200,
+    shouldRetry: isTransientLoopbackConnectError,
+    ...retryOpts,
+  });
 }
