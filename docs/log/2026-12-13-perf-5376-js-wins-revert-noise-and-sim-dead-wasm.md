@@ -20,6 +20,8 @@ Acting on Wave 38 empirical Design 70 lifecycle & `ABBA` V8 ground-truth benchma
    - Removed `runSurvivalHorizonWasm` from `packages/sim/src/survival/model.ts`, added `stepSurvivalHorizon` multi-step parity coverage in `packages/sim/src/survival/survival.test.ts`, and deleted `packages/sim/src/survival/wasm/**`.
 5. **`@arcward/sim` benchmarks (`sim-tick.bench.ts`, `living-systems.bench.ts`, `movement-and-world.bench.ts`):**
    - Updated WASM counts (`26 -> 23` checked-in kernels; `39 -> 35` pages / `2.19 MiB`; `treeShaken: 4 -> 1`; `unbounded: 8 -> 7`; `eagerTopLevelDecode: 6 -> 5`) and pure-TS baselines.
+6. **Repo Guard Updates (`tools/check/src/{wasm-simd-fallback.test.ts,wasm-budget.ts}`, coordinator-approved `#13731`):**
+   - Updated `SHIPPED_SIMD_KERNELS` (`8 -> 6`) & `PROBE_SCRIPT` to drop the removed `noise` WASMs, swapped `SCALAR_CONTROL_KERNELS` to `packages/detmath/wasm/detmath-elem.wasm` + `pass2-prep-prov.wasm`, and removed `'packages/noise/wasm/noise-tile.wasm'` from `LEGACY_ALLOWED_WASM_IMPORTS` (`@arcward/tool-check`: `22/22` files / `174/174` tests passed in `22.48 s`).
 
 ## Verification & Measurements
 
