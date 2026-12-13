@@ -4,6 +4,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { resolveServerIdentity } from '../day-atlas/identity.ts';
 import type { Env } from '../env.ts';
 import { testSession } from '../identity/fixtures.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
@@ -713,5 +714,70 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
       ringKey: 'amber-hollow',
       hiddenCount: 1,
     });
+  });
+
+  it('reports verified viewerAuthorId on chunk GET from signed cookies across two jars without minting or leaking signatures (#5571)', async () => {
+    const { db } = makeSqliteD1();
+    const env = makeEnv(db);
+    const mintReq = () => new Request('https://arcward.app/w/amber-hollow');
+    const idA = await resolveServerIdentity(mintReq(), env);
+    const idB = await resolveServerIdentity(mintReq(), env);
+    expect(idA.ok && idA.setCookie).toBeTruthy();
+    expect(idB.ok && idB.setCookie).toBeTruthy();
+    if (!idA.ok || !idA.setCookie || !idB.ok || !idB.setCookie) return;
+
+    const cookiePairA = idA.setCookie.split(';')[0] ?? '';
+    const cookiePairB = idB.setCookie.split(';')[0] ?? '';
+    const sigA = cookiePairA.split('.')[1] ?? '';
+    const sigB = cookiePairB.split('.')[1] ?? '';
+    expect(sigA).toMatch(/^[0-9a-f]{64}$/);
+    expect(sigB).toMatch(/^[0-9a-f]{64}$/);
+    expect(idA.playerId).not.toBe(idB.playerId);
+
+    const chunkUrl = 'https://arcward.app/_/w/amber-hollow/edits/1/0/0?since=0';
+
+    // Jar A gets its verified playerId with no Set-Cookie and zero signature leakage.
+    const resA = await handleSharedEdits(
+      new Request(chunkUrl, { headers: { Cookie: cookiePairA } }),
+      env,
+    );
+    expect(resA.status).toBe(200);
+    expect(resA.headers.get('Cache-Control')).toBe('no-store');
+    expect(resA.headers.get('Vary')).toBe('Cookie');
+    expect(resA.headers.get('Set-Cookie')).toBeNull();
+    const textA = await resA.text();
+    expect(textA).not.toContain(sigA);
+    expect(textA).not.toContain('arcward_id=');
+    expect((JSON.parse(textA) as { viewerAuthorId: string | null }).viewerAuthorId).toBe(
+      idA.playerId,
+    );
+
+    // Jar B gets its distinct verified playerId with zero signature leakage.
+    const resB = await handleSharedEdits(
+      new Request(chunkUrl, { headers: { Cookie: cookiePairB } }),
+      env,
+    );
+    expect(resB.status).toBe(200);
+    expect(resB.headers.get('Set-Cookie')).toBeNull();
+    const textB = await resB.text();
+    expect(textB).not.toContain(sigB);
+    expect((JSON.parse(textB) as { viewerAuthorId: string | null }).viewerAuthorId).toBe(
+      idB.playerId,
+    );
+
+    // Anonymous, unrelated-cookie, tampered-signature, and spoofed query-string GETs return null without minting.
+    for (const req of [
+      new Request(chunkUrl),
+      new Request(chunkUrl, { headers: { Cookie: 'theme=dark; other_arcward_id=ignored' } }),
+      new Request(chunkUrl, {
+        headers: { Cookie: `arcward_id=${idA.playerId}.${'0'.repeat(64)}` },
+      }),
+      new Request(`${chunkUrl}&viewerAuthorId=${idA.playerId}&viewerId=${idB.playerId}`),
+    ]) {
+      const res = await handleSharedEdits(req, env);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Set-Cookie')).toBeNull();
+      expect(((await res.json()) as { viewerAuthorId: string | null }).viewerAuthorId).toBeNull();
+    }
   });
 });

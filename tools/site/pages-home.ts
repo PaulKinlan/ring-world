@@ -23,7 +23,19 @@ interface HomePageInput {
   readonly changelog: readonly ChangelogEntry[];
 }
 
-const FEATURED_DESIGN_NUMBERS = new Set(['01', '04', '14', '34', '64', '65', '66', '69', '70']);
+const FEATURED_DESIGN_NUMBERS = new Set([
+  '01',
+  '04',
+  '14',
+  '34',
+  '64',
+  '65',
+  '66',
+  '70',
+  '71',
+  '72',
+  '73',
+]);
 
 const PLAYABLE_VISTAS: ReadonlyArray<{
   readonly tag: string;
@@ -187,7 +199,7 @@ export function renderHomePage(input: HomePageInput): string {
                   ${bentoResearchSvg()}
                 </div>
                 <div class="bento-foot">
-                  <span>02 / 60 fps Budgets &middot; 176 WASM Kernels</span>
+                  <span>02 / 60 fps Budgets &middot; v128 SIMD &middot; Wave 38 Suites</span>
                   <span>Read &rarr;</span>
                 </div>
               </a>
@@ -309,7 +321,7 @@ export function renderHomePage(input: HomePageInput): string {
 /** Renders `docs/architecture/index.html`. */
 export function renderArchitecturePage(designDocs: readonly DesignDocEntry[]): string {
   const archDocs = designDocs.filter((d) =>
-    ['01', '04', '05', '14', '34', '65', '66', '68'].includes(d.number),
+    ['01', '04', '05', '14', '34', '65', '66', '68', '70', '71', '72', '73'].includes(d.number),
   );
   const archLinks = archDocs
     .map(
@@ -448,7 +460,7 @@ export function renderArchitecturePage(designDocs: readonly DesignDocEntry[]): s
             </div>
           </div>
           <div class="diagram-frame">${webgpuPipelineSvg()}</div>
-          <div class="grid-2">
+          <div class="grid-3">
             <article class="panel">
               <h3>Depth Prepass, Hi-Z &amp; TAAU Reactive</h3>
               <p>
@@ -456,9 +468,49 @@ export function renderArchitecturePage(designDocs: readonly DesignDocEntry[]): s
               </p>
             </article>
             <article class="panel">
+              <h3>Toroidal Terrain Material Clipmap</h3>
+              <p>
+                A 4-level amortized compute clipmap bakes PBR surface albedo, roughness, and octahedral normals into <span class="mono">&le; 8</span> dirty <span class="mono">64&times;64</span> blocks/frame (<span class="mono">0.059 ms</span>), cutting <span class="mono">gpu.terrain</span> by <strong>&minus;52.5%</strong> on steep cliffs and <strong>&minus;30.1%</strong> on coastal flights with <span class="mono">17/17</span> visual parity.
+              </p>
+            </article>
+            <article class="panel">
               <h3>HTML-in-Canvas Frosted Glass HUD (Design 66)</h3>
               <p>
                 Real accessible DOM panels stay on the main thread with automatic WCAG AA adaptive scrims and optional shader-composited frosted glass inside WebGPU under a strict <span class="mono">&lt;= 0.15 ms</span> active GPU ceiling.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Living Uniqueness &amp; Lean Tooling (Design 72 &amp; 73)</p>
+              <h2>Spore-style procedural diversity &amp; zero-dep build architecture</h2>
+              <p class="lead">
+                Every ring synthesizes anatomically distinct life from its own physics while keeping the runtime bundle under <span class="mono">115 kB</span> gzip and eliminating third-party build bloat.
+              </p>
+            </div>
+          </div>
+          <div class="grid-3">
+            <article class="panel">
+              <h3>Deterministic MorphologyGenome (Design 72)</h3>
+              <p>
+                Each ring&rsquo;s phylogeny, gravity (<span class="mono">g</span>), air density, and star spectrum derive a deterministic <span class="mono">MorphologyGenome</span> — taller digitigrade striders in low-g, broad high-aspect sails in thin air, and spectrum-contrasting bioluminescence under red dwarfs.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Virtual Flag Manifest Cold-Boot Diet</h3>
+              <p>
+                Compile-time virtual flag modules strip dormant opt-in features out of the initial preload graph, dropping bare <span class="mono">/</span> cold-boot gzip from <span class="mono">159.6 kB</span> to <strong>110.7 kB</strong> (&minus;52.7 kB gz manifest win) with <span class="mono">+0 B</span> client JS from this static docs site.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Lean Zero-Dep Build &amp; Worktrees (Design 73)</h3>
+              <p>
+                Wave 41 replaces external build bloat with shared bounded caches, deduplicated <span class="mono">workerd</span> stores, zero-dep YAML parsing, a native topological DAG runner, and direct Vite dev proxying — targeting <strong>0 third-party runtime dependencies</strong> repo-wide.
               </p>
             </article>
           </div>
