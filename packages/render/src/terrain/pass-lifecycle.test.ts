@@ -822,16 +822,14 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(specCalls.length).toBe(1);
     expect(usedSpecs[0]).toEqual(specCalls[0]?.constants);
 
-    // Prepass ALWAYS compiles macro-only TER_SURFACES_ACTIVE: 0 (even with surfaces enabled, #4722)
-    // and fences stale resolutions across destroy().
+    // Prepass ALWAYS compiles macro-only shading (even with surfaces enabled, #4722); with no window,
+    // dig, or rim-edge features it uses the lean entry point, which reads no fragment overrides (#5834).
+    // Stale resolutions stay fenced across destroy().
     deferNext = true;
     pass.prepass(frameCtx(3), enc);
     expect(specCalls.length).toBe(2);
-    expect(specCalls[1]?.constants).toEqual({
-      TER_SURFACES_ACTIVE: 0,
-      TER_HAS_WINDOW_CUTOUT: 0,
-      TER_HAS_DIG_CUTOUT: 0,
-    });
+    expect(specCalls[1]?.entryPoint).toBe('fsPrepassLean');
+    expect(specCalls[1]?.constants).toEqual({});
     expect(pass.pendingSpecializedPipelineCount).toBe(1);
 
     // waitForPendingPipelines() stays pending while compilation is in flight and resolves immediately on destroy() (#3014).
@@ -1601,8 +1599,11 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     // Dry open ring tiles specialize all prepass & color vertex stages with WATER=0, SUPPRESS=0, WINDOW=0.
     pass.prepass(baseCtx, passEnc);
     pass.encode(baseCtx);
-    const vsPre = specCalls.find((c) => c.vertexEntry === 'vsPrepass');
-    const vsPreFar = specCalls.find((c) => c.vertexEntry === 'vsPrepassFar');
+    // Dry open ring tiles without cutouts or rim-edge tiles take the lean prepass entry points (#5834).
+    const vsPre = specCalls.find((c) => c.vertexEntry === 'vsPrepassLean');
+    const vsPreFar = specCalls.find(
+      (c) => c.vertexEntry === 'vsPrepassFarLean' || c.vertexEntry === 'vsPrepassFar',
+    );
     const vsColor = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fs');
     const vsFar = specCalls.find(
       (c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fsSurfacesFar',
@@ -2107,7 +2108,12 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(cutoutUploads.length).toBe(uploadsAfterInit);
     expect(specCalls.length).toBeGreaterThan(0);
     for (const call of specCalls) {
-      expect(call.constants?.TER_HAS_DIG_CUTOUT).toBe(0);
+      // Lean prepass fragments (#5834) read no overrides, so they cannot carry TER_HAS_DIG_CUTOUT.
+      if (call.entryPoint.endsWith('Lean')) {
+        expect(call.constants?.TER_HAS_DIG_CUTOUT).toBeUndefined();
+      } else {
+        expect(call.constants?.TER_HAS_DIG_CUTOUT).toBe(0);
+      }
     }
 
     // 2. Register 2 adjacent horizontal chunks + 1 vertical stack duplicate + invalid entries.

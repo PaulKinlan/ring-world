@@ -1013,7 +1013,9 @@ describe('SidekickDO server continuation (#4878)', () => {
       };
 
       const doState = createFakeDoState();
-      const sidekickDo = new SidekickDO(doState, { env, resolveShard, now: () => wallNow });
+      // A host pause during snapshot decoding can exhaust the slice before the first shard RPC.
+      const options = { env, resolveShard, now: () => wallNow, cpuNow: () => 0 };
+      const sidekickDo = new SidekickDO(doState, options);
 
       const workPos = { ts0: 6, s: 10, u: 128, h: 16 };
       const snap = makeTestSnapshot(
@@ -1097,9 +1099,7 @@ describe('SidekickDO server continuation (#4878)', () => {
       });
 
       const restartedDo = new SidekickDO(doState, {
-        env,
-        resolveShard,
-        now: () => wallNow,
+        ...options,
         alarmIntervalMs: 10,
       });
       for (let i = 0; i < 16; i++) {
@@ -1156,7 +1156,7 @@ describe('SidekickDO server continuation (#4878)', () => {
       // 3. Shared task targeting 35 m spawn protected zone stops cleanly with stopReason 'blocked'
       const spawnPos = { ts0: 0, s: 5, u: 0, h: 12 };
       const blockedState = createFakeDoState();
-      const blockedDo = new SidekickDO(blockedState, { env, resolveShard, now: () => wallNow });
+      const blockedDo = new SidekickDO(blockedState, options);
       const blockedSnap = makeTestSnapshot(
         alice.playerId,
         [
@@ -1207,8 +1207,7 @@ describe('SidekickDO server continuation (#4878)', () => {
       });
       const racingState = createFakeDoState();
       const racingDo = new SidekickDO(racingState, {
-        env,
-        now: () => wallNow,
+        ...options,
         resolveShard: (shardId) => ({
           fetch: async (req) => {
             rpcStartedResolve();

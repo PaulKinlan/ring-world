@@ -298,6 +298,16 @@ describe('waterfalls culling & ribbon WASM kernel', () => {
     spy.mockRestore();
   });
 
+  it('bounds linear memory statically at 2 pages and rejects growth (#5830)', () => {
+    const bytes = getWaterfallsWasmBytes();
+    expect(bytes).not.toBeNull();
+    const mod = new WebAssembly.Module(bytes as BufferSource);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(2 * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+  });
+
   it('meets Rule-9 normalised CPU budgets for batch culling and ribbon mesh generation', async () => {
     const baseCat = buildWaterfallPreset('cataract-300m', tuned).features[0];
     if (!baseCat) throw new Error('missing cataract-300m');
