@@ -51,6 +51,7 @@ import {
   subscribeAudioMutePreference,
 } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { sharedWorldRing } from '../shared-world/ring-spec-header.ts';
 import {
   DEFAULT_ANCIENT_ECHO_STONE_COUNT,
   ECHO_STONE_AUTHOR_ANCIENT,
@@ -107,10 +108,7 @@ export interface EchoStonesController {
   playStone(id: string): boolean;
   /** Stops any active Echo-Stone playback immediately. */
   stopPlayback(): void;
-  /**
-   * Immediately hides an Echo-Stone locally, stops it if playing, and submits an idempotent
-   * moderation report on `/w/` shared worlds (zero network on `/r/`). Never throws.
-   */
+  /** Hides a stone locally, stops it, and reports it on `/w/` (no network on `/r/`). Never throws. */
   reportStone(objectId: string, reason?: string): Promise<ReportRemoteEchoStoneResult>;
   /** Immediately mutes all Echo-Stones by `authorId` from audible playback & visible list. */
   muteAuthor(authorId: string): boolean;
@@ -167,10 +165,7 @@ function monotonicNowMs(): number {
     : Date.now();
 }
 
-/**
- * Returns true when `KeyN` must be ignored because a modal dialog is open, an editable input
- * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
- */
+/** True when `KeyN` must be ignored: modal open, editable focus, modifiers/repeat, or `.aw-clean`. */
 export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
@@ -380,6 +375,7 @@ export function attachEchoStones(
     createSharedEchoStonesClient({
       origin: opts.remoteOrigin,
       ringKey: activeRingKey,
+      ringSpecHeader: sharedWorldRing(activeSpec)?.specHeader,
       circumferenceM: activeSpec?.circumferenceM ?? 0,
       authorId: opts.authorId,
       sharedMode: initialSharedMode,
@@ -988,6 +984,7 @@ export function attachEchoStones(
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
     const nextShared = detectSharedEchoWorld(app, opts.pathname, win);
+    remote.setRingSpecHeader?.(sharedWorldRing(next.spec)?.specHeader ?? '');
     remote.setRing(ringKey(next.spec), next.spec.circumferenceM, nextShared);
     if (isFinitePos(next.spawn)) {
       remote.setPosition(next.spawn);
