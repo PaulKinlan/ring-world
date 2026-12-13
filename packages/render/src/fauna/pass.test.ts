@@ -1,6 +1,7 @@
 import { PASS_ORDER } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { ColorPassCoalescer } from '../frame/coalesce.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
@@ -11,6 +12,7 @@ import {
   packFaunaBatchInto,
   partitionFaunaInstancesByLod,
 } from './batch.ts';
+import { createSampleMorphologyGenome } from './modular/sample-genomes.ts';
 import * as localPassModule from './pass.ts';
 import createFaunaPass, {
   buildFaunaShaderWgsl,
@@ -77,6 +79,7 @@ function makeMockDevice(options: { useF16?: boolean; failAsyncPipeline?: boolean
     createBuffer: vi.fn((desc: { label?: string }) => {
       const label = desc.label ?? `buf-${++bufSeq}`;
       return {
+        label,
         destroy: vi.fn(() => {
           destroyedBuffers.push(label);
         }),
@@ -170,6 +173,126 @@ function makeCtx(
 describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle', () => {
   beforeEach(() => stubWebGpuGlobals());
   afterEach(() => vi.unstubAllGlobals());
+
+  it('isolates the fauna timestamp from downstream shared draws only when profiling (#5715)', async () => {
+    const mock = makeMockDevice();
+    const pass = new FaunaPass();
+    await pass.init(mock.device, debugRing());
+    pass.setFaunaBatch(makeBatch('debug-ring'));
+    const ctx = makeCtx(mock.rpEncoder, { prepassRan: true });
+    const coalescer = new ColorPassCoalescer();
+    const raw = Object.assign(ctx.encoder, { insertDebugMarker: vi.fn() });
+    const encoder = coalescer.begin(raw, ctx.colorView, ctx.depthView);
+    coalescer.setEligible(true);
+    pass.encode({ ...ctx, encoder });
+    // The sky fullscreen triangle can still land inside the host's timestamp pair.
+    const host = coalescer.currentSharedPass();
+    expect(host?.hasReadOnlyDepth).toBe(false);
+    host?.encoder.draw(3);
+    expect(mock.rpEncoder.end).not.toHaveBeenCalled();
+    pass.encode({ ...ctx, encoder, sharedColorPass: host } as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    pass.setIsolatedTiming(true);
+    pass.encode({ ...ctx, encoder, sharedColorPass: host } as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(coalescer.currentSharedPass()).toBeUndefined();
+    expect(mock.rpEncoder.end).toHaveBeenCalledTimes(2);
+    pass.setIsolatedTiming(false);
+    pass.encode({ ...ctx, encoder });
+    expect(coalescer.currentSharedPass()).toBeDefined();
+    coalescer.flush();
+    pass.destroy();
+  });
+
+  it('only reuses depth from this frame, with one upload and no prepass contacts (#5715)', async () => {
+    const mock = makeMockDevice();
+    const pass = new FaunaPass();
+    await pass.init(mock.device, debugRing());
+    pass.setFaunaBatch(makeBatch('debug-ring'));
+    const ctx = makeCtx(mock.rpEncoder, {
+      frameSeq: 10,
+      sharedColorPass: {
+        encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    });
+    pass.prepass(ctx, mock.rpEncoder as unknown as GPURenderPassEncoder);
+    expect(mock.rpEncoder.drawIndexed).toHaveBeenCalledTimes(1);
+    expect(mock.rpEncoder.draw).not.toHaveBeenCalled();
+    // Shared shadow uniforms may flush in the lit phase. Neither fauna buffer may.
+    const uploads = mock.raw.queue.writeBuffer.mock.calls.slice(-2).map((args) => args[0]);
+    mock.raw.queue.writeBuffer.mockClear();
+    ctx.prepassRan = true;
+    pass.encode(ctx);
+    for (const args of mock.raw.queue.writeBuffer.mock.calls)
+      expect(uploads).not.toContain(args[0]);
+    expect(pass.stats.lastUploadedBytes).toBe(80);
+    expect(mock.sharedEncoder.draw).toHaveBeenCalledTimes(1);
+    expect(mock.sharedEncoder.drawIndexed).toHaveBeenCalledTimes(1);
+    expect(ctx.encoder.beginRenderPass).not.toHaveBeenCalled();
+    pass.prepass(ctx, mock.rpEncoder as unknown as GPURenderPassEncoder);
+    ctx.frameSeq = 11;
+    pass.encode(ctx);
+    expect(ctx.encoder.beginRenderPass).toHaveBeenCalledTimes(1);
+    pass.destroy();
+  });
+
+  it('budgets dense herds globally after culling, prioritizing close animals across plans (#5715)', () => {
+    const cam = { ts0: 0, s: 0, u: 0, h: 2 };
+    const animal = { u: 0, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' } as const;
+    const batch = buildFaunaBatchFromItems('debug-ring', [
+      ...Array.from({ length: 520 }, () => ({ ...animal, s: 150 })),
+      ...Array.from({ length: 80 }, () => ({ ...animal, s: 25 })),
+      ...Array.from({ length: 16 }, () => ({ ...animal, s: 1, u: 20 })),
+      { ...animal, s: 5, bodyPlan: 'construct' },
+    ]);
+    const scratch = createFaunaPackScratch();
+    const repack = () => packFaunaBatchInto(batch, cam, 0, debugRing(), scratch);
+    const frustum = { fwdS: 1, fwdU: 0, tanHalfFovX: 1 };
+    repack();
+    expect(partitionFaunaInstancesByLod(scratch, 2, 35, 90, null, frustum)).toBe(512);
+    expect(Array.from(scratch.lodLens.slice(0, 3))).toEqual([15, 48, 448]);
+    expect(scratch.lodLens[12]).toBe(1);
+    expect(scratch.bucketOffsets[4]).toBe(511);
+    expect(scratch.lodInstances[511 * 16]).toBe(5);
+    repack();
+    expect(partitionFaunaInstancesByLod(scratch, 2, 35, 90, 0, frustum)).toBe(601);
+  });
+
+  it('also budgets the modular atlas path before computing instance offsets (#5715)', async () => {
+    const mock = makeMockDevice();
+    const pass = new FaunaPass();
+    await pass.init(mock.device, debugRing());
+    const batch = buildFaunaBatchFromItems(
+      'debug-ring',
+      Array.from({ length: 600 }, () => ({
+        s: 20,
+        u: 0,
+        h: 2,
+        yawRad: 0,
+        speedMps: 3,
+        bodyPlan: 'grazer' as const,
+      })),
+    );
+    pass.setFaunaBatch({
+      ...batch,
+      species: batch.species.map((spec) => ({
+        ...spec,
+        morphology: createSampleMorphologyGenome('grazer', 101, { gravityG: 0.35 }),
+      })),
+    });
+    pass.encode(makeCtx(mock.rpEncoder));
+    expect(pass.modularAtlasStats?.activeSlots).toBe(1);
+    expect(pass.stats.lastVisibleCount).toBe(512);
+    expect(mock.rpEncoder.draw).toHaveBeenCalledWith(6, 64, 0, 0);
+    expect(mock.rpEncoder.drawIndexed.mock.calls.map((args) => [args[1], args[4]])).toEqual([
+      [16, 0],
+      [48, 16],
+      [448, 64],
+    ]);
+    pass.destroy();
+  });
 
   it('auto-discovers behind ?flags=fauna and builds f32/f16 WGSL variants', () => {
     const all = [{ id: 'fauna', module: localPassModule }] satisfies PassEntry[];
@@ -290,7 +413,11 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     await expect(failPass.init(failMock.device, debugRing())).rejects.toThrow(
       'simulated pipeline compile error',
     );
-    expect(failMock.destroyedBuffers).toEqual(['shadow uniforms', 'ambient sample params']);
+    expect(failMock.destroyedBuffers).toEqual([
+      'shadow uniforms',
+      'ambient sample params',
+      'fauna-skin-params',
+    ]);
     failPass.encode(makeCtx(failMock.rpEncoder));
     expect(failPass.stats.lastDrawCalls).toBe(0);
 
@@ -339,6 +466,7 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
       'fauna-params',
       'shadow uniforms',
       'ambient sample params',
+      'fauna-skin-params',
     ]);
   });
 
@@ -363,8 +491,8 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
       const pass = new FaunaPass({ reducedMotion: true });
       await pass.init(devWithF16, debugRing());
       expect(pass.usingF16).toBe(false);
-      // 3 pipelines compiled in parallel per attempt (body + far + shadow): f16 rejects -> f32 succeeds.
-      expect(attempts).toBe(6);
+      // Near/far × (standalone, prepass, equal) + shadow, first f16 then f32.
+      expect(attempts).toBe(14);
       expect(pass.stats.lastUploadedBytes).toBe(0);
 
       pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));
@@ -523,5 +651,116 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     expect(FAUNA_SHADER_WGSL).toContain('override FAUNA_IS_FAR: bool = false;');
     expect(FAUNA_SHADER_F16_WGSL).toContain('alias sh_f = f16;');
     pass.destroy();
+  });
+
+  it('compiles and draws per-species modular MorphologyGenome meshes alongside @group(3) skins, deduplicates warm frames, and supports no-modular-fauna fallback + ring-switch VRAM cleanup (#5675)', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice({ useF16: true });
+    mock.raw.createRenderPipelineAsync.mockImplementation(
+      async (desc?: GPURenderPipelineDescriptor) =>
+        ({ label: desc?.label }) as unknown as GPURenderPipeline,
+    );
+    const pass = new FaunaPass();
+    await pass.init(mock.device, ring);
+
+    const makeModularBatch = (ringKey: string): FaunaRenderBatch => ({
+      ringKey: ringKey as FaunaRenderBatch['ringKey'],
+      count: 3,
+      ts0: new Float64Array([0, 0, 0]),
+      s: new Float64Array([20, 22, 130]),
+      u: new Float64Array([-2, 2, 0]),
+      h: new Float32Array([2, 2, 2]),
+      yawRad: new Float32Array([0, 0.2, 0]),
+      speedMps: new Float32Array([3, 2, 4]),
+      speciesId: new Uint16Array([0, 1, 2]),
+      species: [
+        {
+          id: 0,
+          bodyPlan: 'grazer',
+          morphology: createSampleMorphologyGenome('grazer', 101, { gravityG: 0.35 }),
+          bodyLengthM: 2.8,
+          shoulderHeightM: 2.1,
+          cruiseSpeedMps: 4,
+          baseRgb: [0.32, 0.28, 0.22],
+          accentRgb: [0.18, 0.48, 0.42],
+        },
+        {
+          id: 1,
+          bodyPlan: 'grazer',
+          morphology: createSampleMorphologyGenome('grazer', 202, { gravityG: 1.8 }),
+          bodyLengthM: 3.1,
+          shoulderHeightM: 1.6,
+          cruiseSpeedMps: 3,
+          baseRgb: [0.24, 0.22, 0.26],
+          accentRgb: [0.52, 0.26, 0.14],
+        },
+        {
+          id: 2,
+          bodyPlan: 'glider',
+          bodyLengthM: 2.4,
+          shoulderHeightM: 0.9,
+          cruiseSpeedMps: 8,
+          baseRgb: [0.22, 0.34, 0.44],
+          accentRgb: [0.45, 0.52, 0.3],
+        },
+      ],
+    });
+
+    const batchA = makeModularBatch('ring-a');
+    pass.setFaunaBatch(batchA);
+    const statsA = pass.modularAtlasStats;
+    expect(statsA?.activeSlots).toBe(2);
+    expect(statsA?.totalCompiles).toBe(2);
+    expect(statsA?.totalGpuBytes).toBeGreaterThan(0);
+
+    const ctx = makeCtx(mock.rpEncoder, {
+      sharedColorPass: {
+        encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+      },
+    });
+    pass.encode(ctx);
+    expect(pass.stats.lastVisibleCount).toBe(3);
+    // 2 contact shadow draws (species 0 + species 1 grazers) + 2 LOD0 modular draws + 1 LOD2 legacy glider far draw = 5 draws.
+    expect(pass.stats.lastDrawCalls).toBe(5);
+    const boundVbs = mock.sharedEncoder.setVertexBuffer.mock.calls.map(
+      (c) => (c[1] as { label?: string }).label ?? '',
+    );
+    expect(boundVbs.some((l) => l.startsWith('fauna-modular-vb-s0-'))).toBe(true);
+    expect(boundVbs.some((l) => l.startsWith('fauna-modular-vb-s1-'))).toBe(true);
+    expect(boundVbs).toContain('fauna-vertices');
+    // @group(3) Wave 39 fauna skin bindGroup remains bound across modular + fallback draws.
+    const boundGroups = mock.sharedEncoder.setBindGroup.mock.calls.map((c) => c[0]);
+    expect(boundGroups).toContain(3);
+
+    // Warm second frame: 0 recompiles and 0 redundant GPU instance/param uploads!
+    pass.encode(ctx);
+    expect(pass.modularAtlasStats?.totalCompiles).toBe(2);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+
+    // ?flags=no-modular-fauna fallback destroys modular buffers and falls back to legacy 5-plan draws.
+    pass.setModularFaunaEnabled(false);
+    expect(pass.modularFaunaEnabled).toBe(false);
+    expect(pass.modularAtlasStats?.activeSlots).toBe(0);
+    expect(mock.destroyedBuffers.some((l) => l.startsWith('fauna-modular-vb-s0-'))).toBe(true);
+    mock.sharedEncoder.setVertexBuffer.mockClear();
+    pass.encode(ctx);
+    const fallbackVbs = mock.sharedEncoder.setVertexBuffer.mock.calls.map(
+      (c) => (c[1] as { label?: string }).label ?? '',
+    );
+    expect(fallbackVbs).toEqual(['fauna-vertices']);
+
+    // Re-enabling modular fauna + ring hop destroys prior ring buffers cleanly with 0 leaks.
+    pass.setModularFaunaEnabled(true);
+    pass.encode(ctx);
+    expect(pass.modularAtlasStats?.activeSlots).toBe(2);
+    const destroyedBeforeHop = mock.destroyedBuffers.length;
+    pass.setFaunaBatch(makeModularBatch('ring-b'));
+    expect(mock.destroyedBuffers.length).toBeGreaterThan(destroyedBeforeHop);
+    expect(pass.modularAtlasStats?.activeRingKey).toBe('ring-b');
+    expect(pass.modularAtlasStats?.activeSlots).toBe(2);
+
+    pass.destroy();
+    expect(pass.modularAtlasStats).toBeNull();
   });
 });

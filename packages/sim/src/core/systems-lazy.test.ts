@@ -15,6 +15,7 @@ import { stepWorld } from './sim.ts';
 import { discoverSystems } from './systems.ts';
 import {
   CORE_SYSTEM_IDS,
+  DEFAULT_BOOT_LAZY_SYSTEM_IDS,
   discoverCoreSystems,
   discoverLazySystems,
   enabledLazySystems,
@@ -101,6 +102,19 @@ describe('lazy sim system discovery & partition parity (#4765)', () => {
     expect(bareSelected).toEqual(['building', 'markings']);
     expect(lazyEntries.length - bareSelected.length).toBeGreaterThanOrEqual(13);
 
+    // Default-on lazy systems bundle excludes core systems and opt-in systems (#5607).
+    const defaultSet = new Set(DEFAULT_BOOT_LAZY_SYSTEM_IDS);
+    expect(defaultSet.size).toBe(DEFAULT_BOOT_LAZY_SYSTEM_IDS.length);
+    for (const id of DEFAULT_BOOT_LAZY_SYSTEM_IDS) {
+      expect(Object.hasOwn(LAZY_SYSTEM_METADATA, id), `default lazy system "${id}"`).toBe(true);
+      expect(CORE_SYSTEM_IDS).not.toContain(id);
+    }
+    for (const optIn of ['cairns', 'sidekick', 'survival', 'transit', 'thermals', 'artifacts']) {
+      expect(defaultSet.has(optIn), `${optIn} must stay outside default lazy systems bundle`).toBe(
+        false,
+      );
+    }
+
     expect(enabledLazySystems(lazyEntries, new Set())).toEqual([]);
 
     // Spy entries verify dormant loaders are never called and unlisted fallback entries are loaded.
@@ -125,11 +139,12 @@ describe('lazy sim system discovery & partition parity (#4765)', () => {
     expect(counts.has('opt-off')).toBe(false);
   });
 
-  it('keeps packages/sim/src/worker.ts free of eager discoverSystems() and replay/index.ts static imports', () => {
+  it('keeps packages/sim/src/worker.ts free of eager discoverSystems(), replay/index.ts, and sidekick static imports', () => {
     const coreDir = dirname(fileURLToPath(import.meta.url));
     const workerSrc = readFileSync(join(dirname(coreDir), 'worker.ts'), 'utf8');
     expect(workerSrc).not.toMatch(/from\s+['"]\.\/core\/systems\.ts['"]/);
     expect(workerSrc).not.toMatch(/from\s+['"]\.\/replay\/index\.ts['"]/);
+    expect(workerSrc).not.toMatch(/from\s+['"]\.\/sidekick(?:|-refs)\//);
   });
 });
 

@@ -42,6 +42,10 @@ import {
   MIN_CAMERA_FOV_DEG,
 } from '../options-drawer/preferences.ts';
 import { SHARED_WORLD_SYNC_FLAG as SHARED_WORLD_TYPES_FLAG } from '../shared-world/types.ts';
+import {
+  collectRenderWorkerBridgeLoaders,
+  DEFAULT_BOOT_BRIDGE_PATHS,
+} from '../workers/render-bridges-lazy.ts';
 
 const FORBIDDEN_EAGER_PACKAGES = new Set([
   '@arcward/audio',
@@ -58,13 +62,28 @@ const FORBIDDEN_EAGER_PACKAGES = new Set([
 
 /**
  * Heavy relative feature modules (canonical paths relative to `apps/web/src/skeleton/`) that must
- * stay behind dynamic `import()` in `src/flags/*.ts` and any nested `src/flags/<flag>/` helpers
- * statically reachable from them (#4765, #5576).
+ * stay behind dynamic `import()` in flags, stubs and statically reachable helpers (#4765, #5576).
  */
 const FORBIDDEN_EAGER_FLAG_REL_IMPORTS = new Set([
   '../audio/a11y-bridge.ts',
   '../audio/soundscape-params.ts',
   '../audio/world-probe.ts',
+  '../audio/soundscape-boot.ts',
+  '../chord-drive/boot.ts',
+  '../coriolis-hops/boot.ts',
+  '../craft/audio.ts',
+  '../craft/controller.ts',
+  '../flight-autopilot/boot.ts',
+  '../hydro-skimmer/boot.ts',
+  '../journal/boot.ts',
+  '../living-explore/boot.ts',
+  '../rim-ascender/boot.ts',
+  '../ring-minimap/boot.ts',
+  '../ringworld-flight/boot.ts',
+  '../shared-world/boot.ts',
+  '../thermals/boot.ts',
+  '../underground-caves/boot.ts',
+  '../world-lab/boot.ts',
   '../living-explore/compose.ts',
   '../mobile/quality/apply-tier.ts',
   '../mobile/quality/governor.ts',
@@ -82,8 +101,8 @@ const FORBIDDEN_EAGER_FLAG_REL_IMPORTS = new Set([
 
 /**
  * Extracts static value-import module specifiers (ignoring `import type ...`, `export type ...`,
- * dynamic `import(...)`, and comments) from a TypeScript source file so eagerly-globbed
- * `src/flags/*.ts` modules and their statically reachable helpers cannot accidentally pull heavy
+ * dynamic `import(...)`, and comments) from a TypeScript source file so flag modules,
+ * stubs and their statically reachable helpers cannot accidentally pull heavy
  * packages onto the cold-boot main thread.
  */
 function findStaticValueImports(source: string): string[] {
@@ -181,15 +200,13 @@ function matchSourceKey(
 }
 
 /**
- * Walks static value imports/re-exports transitively from `entryFiles` (the eagerly-globbed
- * `src/flags/*.ts` hubs) into any statically reachable nested helper modules under `src/flags/`,
+ * Walks static imports/re-exports from flag hubs and cold stubs across feature directories,
  * checking each reachable module against `FORBIDDEN_EAGER_PACKAGES` and
  * `FORBIDDEN_EAGER_FLAG_REL_IMPORTS` without flagging lazy-only modules behind dynamic `import()`.
  */
 function collectEagerImportViolations(params: {
   readonly entryFiles: readonly string[];
   readonly allFlagSources: Readonly<Record<string, string>>;
-  readonly extraEntries?: Readonly<Record<string, string>>;
 }): { readonly violations: string[]; readonly visitedFlags: Set<string> } {
   const violations: string[] = [];
   const visitedFlags = new Set<string>();
@@ -207,6 +224,13 @@ function collectEagerImportViolations(params: {
     const src = params.allFlagSources[item.file] ?? '';
     const label = item.chain.join(' -> ');
     for (const spec of findStaticValueImports(src)) {
+      // App startup already needs the ring and clock synchronously to decode the URL.
+      if (
+        item.file === '../world.ts' &&
+        (spec === '@arcward/light' || spec === '@arcward/ringspec')
+      ) {
+        continue;
+      }
       if (isForbiddenEagerPackage(spec)) {
         violations.push(`${label} statically imports ${spec}`);
         continue;
@@ -228,16 +252,6 @@ function collectEagerImportViolations(params: {
       if (nextFlagFile && !visitedFlags.has(nextFlagFile)) {
         visitedFlags.add(nextFlagFile);
         queue.push({ file: nextFlagFile, chain: [...item.chain, nextFlagFile] });
-      }
-    }
-  }
-
-  if (params.extraEntries) {
-    for (const [file, src] of Object.entries(params.extraEntries)) {
-      for (const spec of findStaticValueImports(src)) {
-        if (isForbiddenEagerPackage(spec)) {
-          violations.push(`${file} statically imports ${spec}`);
-        }
       }
     }
   }
@@ -269,32 +283,23 @@ describe('cold-boot bundle diet guards', () => {
     expect(CLASS_ATMOSPHERE_FLAG).toBe(RINGSPEC_CLASS_ATMOSPHERE_FLAG);
   });
 
-  it('forbids eager static value imports of heavy workspace packages and feature modules in src/flags/*.ts, nested reachable flag helpers, and explore-api.ts', () => {
-    const flagHubSources = import.meta.glob<string>(
-      ['../flags/*.ts', '!../flags/*.test.ts', '!../flags/*.browser.test.ts', '!../flags/*.d.ts'],
-      { eager: true, query: '?raw', import: 'default' },
-    );
-    const allFlagSources = import.meta.glob<string>(
-      [
-        '../flags/**/*.ts',
-        '!../flags/**/*.test.ts',
-        '!../flags/**/*.browser.test.ts',
-        '!../flags/**/*.d.ts',
-      ],
-      { eager: true, query: '?raw', import: 'default' },
-    );
-    const exploreApiSources = import.meta.glob<string>('../integration/explore-api.ts', {
-      eager: true,
-      query: '?raw',
-      import: 'default',
-    });
+  const webSources = import.meta.glob<string>(
+    ['../**/*.ts', '!../**/*.test.ts', '!../**/*.browser.test.ts', '!../**/*.d.ts'],
+    { eager: true, query: '?raw', import: 'default' },
+  );
 
-    expect(Object.keys(flagHubSources).length).toBeGreaterThan(20);
+  it('keeps heavy packages and feature modules out of flags, cold stubs and explore-api.ts', () => {
+    const entryFiles = Object.keys(webSources).filter(
+      (file) => /^\.\.\/flags\/[^/]+\.ts$/.test(file) || file.endsWith('/stub.ts'),
+    );
+    expect(entryFiles.length).toBeGreaterThan(20);
     const { violations, visitedFlags } = collectEagerImportViolations({
-      entryFiles: Object.keys(flagHubSources),
-      allFlagSources,
-      extraEntries: exploreApiSources,
+      entryFiles: [...entryFiles, '../integration/explore-api.ts'],
+      allFlagSources: webSources,
     });
+    expect(visitedFlags.has('../integration/explore-api.ts')).toBe(true);
+    expect(visitedFlags.has('../journal/stub.ts')).toBe(true);
+    expect(visitedFlags.has('../journal/boot.ts')).toBe(false);
 
     // Confirm nested eager helpers under src/flags/ui-onboarding-and-privacy/ are actively scanned,
     // while lazy-only helpers reachable solely via onboarding-boot.ts are not falsely scanned.
@@ -306,6 +311,27 @@ describe('cold-boot bundle diet guards', () => {
     expect(visitedFlags.has('../flags/ui-onboarding-and-privacy/performance.ts')).toBe(false);
 
     expect(violations).toEqual([]);
+  });
+
+  it('follows a cold stub outside flags through re-exports without traversing dynamic imports', () => {
+    const result = collectEagerImportViolations({
+      entryFiles: ['../journal/stub.ts'],
+      allFlagSources: {
+        '../journal/stub.ts': `
+          export { hint } from './hint.ts';
+          export const open = () => import('./boot.ts');
+        `,
+        '../journal/hint.ts': `
+          import '@arcward/sim';
+          export { hint } from './boot.ts';
+        `,
+        '../journal/boot.ts': `import '@arcward/worldgen';`,
+      },
+    });
+    expect(result.violations).toEqual([
+      '../journal/stub.ts -> ../journal/hint.ts statically imports heavy feature module ../journal/boot.ts via ./boot.ts',
+      '../journal/stub.ts -> ../journal/hint.ts statically imports @arcward/sim',
+    ]);
   });
 
   it('catches transitive forbidden static imports in nested src/flags/<flag>/ helpers while allowing dynamic import() and type-only imports (#5576)', () => {
@@ -499,11 +525,6 @@ describe('cold-boot bundle diet guards', () => {
   });
 
   it('keeps lazy heavy workspace package dynamic imports behind narrow re-export shims (#4765)', () => {
-    const webSources = import.meta.glob<string>(
-      ['../**/*.ts', '!../**/*.test.ts', '!../**/*.browser.test.ts', '!../**/*.d.ts'],
-      { eager: true, query: '?raw', import: 'default' },
-    );
-
     expect(Object.keys(webSources).length).toBeGreaterThan(100);
     const bareNamespaceRe =
       /\bimport\s*\(\s*['"]@arcward\/(?:audio|light|render|sim|ui|worldgen)['"]\s*\)/g;
@@ -517,5 +538,21 @@ describe('cold-boot bundle diet guards', () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it('keeps default-on Render Worker bridges consolidated while leaving opt-in bridges split (#5607)', () => {
+    const discoveredPaths = new Set(collectRenderWorkerBridgeLoaders().map(([p]) => p));
+    expect(DEFAULT_BOOT_BRIDGE_PATHS.length).toBeGreaterThanOrEqual(8);
+    for (const path of DEFAULT_BOOT_BRIDGE_PATHS) {
+      expect(discoveredPaths.has(path), `default bridge ${path} must exist`).toBe(true);
+    }
+    for (const optIn of [
+      '../rim-aurora/render-bridge.ts',
+      '../sky-trails/render-bridge.ts',
+      '../system-space/render-bridge.ts',
+      '../transit/render-bridge.ts',
+    ]) {
+      expect(DEFAULT_BOOT_BRIDGE_PATHS).not.toContain(optIn);
+    }
   });
 });

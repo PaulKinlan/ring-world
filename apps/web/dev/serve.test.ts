@@ -2,7 +2,7 @@
 import { resolve } from 'node:path';
 import { createServer, type UserConfig, type ViteDevServer } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import webViteConfig, { COLLECTOR_STATE, cloudflareDevOptions } from '../vite.config.ts';
+import webViteConfig, { COLLECTOR_STATE, collectorProxyOptions } from '../vite.config.ts';
 
 const web = resolve(import.meta.dirname, '..');
 
@@ -15,6 +15,83 @@ const SERVE_SETUP_TIMEOUT_MS = SERVE_SETUP_BUDGET_MS * 10;
 const SERVE_TEARDOWN_TIMEOUT_MS = 30_000;
 const ROUTE_TEST_BUDGET_MS = 6_000;
 const ROUTE_TEST_TIMEOUT_MS = ROUTE_TEST_BUDGET_MS * 10;
+const ROUTE_ATTEMPT_TIMEOUT_MS = 15_000;
+const LOOPBACK_RETRY_DELAY_MS = 50;
+const LOOPBACK_MAX_ATTEMPTS = 4;
+const TRANSIENT_LOOPBACK_CODES = new Set([
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+const TRANSIENT_LOOPBACK_RE =
+  /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT)\b/;
+
+function isTransientLoopbackError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
+    if (seen.has(cur)) break;
+    seen.add(cur);
+    const rec = cur as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
+    if (rec.name === 'TimeoutError') return true;
+    if (typeof rec.code === 'string' && TRANSIENT_LOOPBACK_CODES.has(rec.code)) return true;
+    if (typeof rec.message === 'string' && TRANSIENT_LOOPBACK_RE.test(rec.message)) return true;
+    cur = rec.cause;
+  }
+  return false;
+}
+
+interface LoopbackFetchOptions {
+  readonly fetchFn?: typeof fetch;
+  readonly maxAttempts?: number;
+  readonly retryDelayMs?: number;
+  readonly attemptTimeoutMs?: number;
+}
+
+async function fetchLoopback(
+  url: string,
+  init: RequestInit = {},
+  opts: LoopbackFetchOptions = {},
+): Promise<Response> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  const maxAttempts = Math.max(1, opts.maxAttempts ?? LOOPBACK_MAX_ATTEMPTS);
+  const retryDelayMs = Math.max(0, opts.retryDelayMs ?? LOOPBACK_RETRY_DELAY_MS);
+  const attemptTimeoutMs = Math.max(1, opts.attemptTimeoutMs ?? ROUTE_ATTEMPT_TIMEOUT_MS);
+  const method = (init.method ?? 'GET').toUpperCase();
+  const canRetry =
+    (method === 'GET' || method === 'HEAD') &&
+    !(typeof ReadableStream !== 'undefined' && init.body instanceof ReadableStream);
+
+  const headers = new Headers(init.headers);
+  if (!headers.has('connection') && !headers.has('upgrade')) {
+    headers.set('connection', 'close');
+  }
+
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (init.signal?.aborted) {
+      return await fetchFn(url, { ...init, headers });
+    }
+    const timeoutSignal = AbortSignal.timeout(attemptTimeoutMs);
+    const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
+    try {
+      return await fetchFn(url, { ...init, headers, signal });
+    } catch (err) {
+      lastErr = err;
+      const shouldRetry =
+        canRetry && !init.signal?.aborted && attempt < maxAttempts && isTransientLoopbackError(err);
+      if (!shouldRetry) throw err;
+      const delayMs = retryDelayMs * attempt;
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+  throw lastErr;
+}
 
 async function resolveDevServeConfig(): Promise<UserConfig> {
   if (typeof webViteConfig === 'function') {
@@ -35,7 +112,7 @@ describe('pnpm dev', () => {
   async function get(
     path: string,
   ): Promise<{ status: number; headers: Record<string, string | undefined>; body: string }> {
-    const r = await fetch(`${base}${path}`, {
+    const r = await fetchLoopback(`${base}${path}`, {
       headers: { accept: 'text/html,*/*' },
       redirect: 'manual',
     });
@@ -172,12 +249,14 @@ describe('pnpm dev', () => {
         for (const src of srcs) {
           const resolved = new URL(src, `${base}${page}`).toString();
           moduleFetches.push(
-            fetch(resolved, { headers: { referer: `${base}${page}` } }).then(async (mr) => ({
-              page,
-              src,
-              status: mr.status,
-              ct: mr.headers.get('content-type') ?? '',
-            })),
+            fetchLoopback(resolved, { headers: { referer: `${base}${page}` } }).then(
+              async (mr) => ({
+                page,
+                src,
+                status: mr.status,
+                ct: mr.headers.get('content-type') ?? '',
+              }),
+            ),
           );
         }
       }
@@ -185,7 +264,7 @@ describe('pnpm dev', () => {
       // Also verify direct /wb/src/... resolution with Referer and post.html's workbench module.
       const [modules, refererRes] = await Promise.all([
         Promise.all(moduleFetches),
-        fetch(`${base}/wb/src/post/workbench.ts`, {
+        fetchLoopback(`${base}/wb/src/post/workbench.ts`, {
           headers: { referer: `${base}/wb/render/post.html` },
         }),
       ]);
@@ -205,9 +284,9 @@ describe('pnpm dev', () => {
     async () => {
       const [manifest, ktxRes, pngRes, headRes, readmeRes, missingRes] = await Promise.all([
         get('/assets/surfaces/manifest.json'),
-        fetch(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`),
-        fetch(`${base}/assets/surfaces/1k/fallback/rock-layered.normal.png`),
-        fetch(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`, { method: 'HEAD' }),
+        fetchLoopback(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`),
+        fetchLoopback(`${base}/assets/surfaces/1k/fallback/rock-layered.normal.png`),
+        fetchLoopback(`${base}/assets/surfaces/1k/bc/rock-layered.normal.ktx2`, { method: 'HEAD' }),
         get('/assets/surfaces/README.md'),
         get('/assets/surfaces/1k/bc/missing.normal.ktx2'),
       ]);
@@ -241,16 +320,116 @@ describe('pnpm dev', () => {
   );
 });
 
-describe('cloudflareDevOptions (#5200)', () => {
-  it('disables inspectorPort and persists ephemerally under Vitest while preserving collector state in pnpm dev (#5200)', () => {
-    expect(cloudflareDevOptions(true)).toEqual({
+describe('collectorProxyOptions (#5200, #5695)', () => {
+  it('disables inspectorPort and persists ephemerally under Vitest while preserving collector state in pnpm dev', () => {
+    expect(collectorProxyOptions(true)).toEqual({
       persistState: false,
       inspectorPort: false,
     });
-    const devOpts = cloudflareDevOptions(false);
+    const devOpts = collectorProxyOptions(false);
     expect(devOpts).toEqual({
       persistState: { path: COLLECTOR_STATE },
     });
     expect('inspectorPort' in devOpts).toBe(false);
+  });
+});
+
+describe('fetchLoopback (#5812)', () => {
+  it('injects connection: close + timeout signal and retries transient loopback errors on GET/HEAD', async () => {
+    let calls = 0;
+    const seenHeaders: Headers[] = [];
+    const seenSignals: AbortSignal[] = [];
+    const mockFetch: typeof fetch = async (_input, init) => {
+      calls++;
+      seenHeaders.push(new Headers(init?.headers));
+      if (init?.signal) seenSignals.push(init.signal);
+      if (calls === 1) {
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('connect ETIMEDOUT 127.0.0.1:59830'), {
+            code: 'ETIMEDOUT',
+          }),
+        });
+      }
+      if (calls === 2) {
+        throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+      }
+      if (calls === 3) {
+        const timeoutErr = new Error('The operation timed out');
+        timeoutErr.name = 'TimeoutError';
+        throw timeoutErr;
+      }
+      return new Response('ok', { status: 200 });
+    };
+
+    const res = await fetchLoopback(
+      'http://127.0.0.1:1234/wb/render/post.html',
+      {},
+      {
+        fetchFn: mockFetch,
+        maxAttempts: 4,
+        retryDelayMs: 0,
+        attemptTimeoutMs: 5000,
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(calls).toBe(4);
+    expect(seenHeaders[0]?.get('connection')).toBe('close');
+    expect(seenSignals).toHaveLength(4);
+  });
+
+  it('fails fast on POST, non-transient errors, caller aborts, and HTTP error statuses', async () => {
+    let postCalls = 0;
+    await expect(
+      fetchLoopback(
+        'http://127.0.0.1:1234/_/obs',
+        { method: 'POST', body: '{}' },
+        {
+          fetchFn: async () => {
+            postCalls++;
+            throw Object.assign(new Error('connect ETIMEDOUT 127.0.0.1:1234'), {
+              code: 'ETIMEDOUT',
+            });
+          },
+          maxAttempts: 4,
+          retryDelayMs: 0,
+        },
+      ),
+    ).rejects.toThrow('ETIMEDOUT');
+    expect(postCalls).toBe(1);
+
+    let errStatusCalls = 0;
+    const notFound = await fetchLoopback(
+      'http://127.0.0.1:1234/missing',
+      { method: 'HEAD' },
+      {
+        fetchFn: async () => {
+          errStatusCalls++;
+          return new Response(null, { status: 404 });
+        },
+        maxAttempts: 4,
+        retryDelayMs: 0,
+      },
+    );
+    expect(notFound.status).toBe(404);
+    expect(errStatusCalls).toBe(1);
+
+    const controller = new AbortController();
+    controller.abort(new Error('caller cancelled'));
+    let abortedCalls = 0;
+    await expect(
+      fetchLoopback(
+        'http://127.0.0.1:1234/',
+        { signal: controller.signal },
+        {
+          fetchFn: async (_u, init) => {
+            abortedCalls++;
+            throw init?.signal?.reason ?? new Error('aborted');
+          },
+          maxAttempts: 4,
+          retryDelayMs: 0,
+        },
+      ),
+    ).rejects.toThrow('caller cancelled');
+    expect(abortedCalls).toBe(1);
   });
 });

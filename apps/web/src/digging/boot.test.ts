@@ -1,6 +1,6 @@
 // Deterministic unit, OPFS/IDB/memory persistence, hotkey guard, and measureBudget tests
 // for `?flags=digging` runtime controller and lazy FeatureFlag (`apps/web/src/flags/digging.ts`).
-import type { RingSpec } from '@arcward/core';
+import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { MAX_DIG_RADIUS_M, MIN_DIG_RADIUS_M } from '@arcward/sim';
@@ -13,12 +13,14 @@ import {
   DEFAULT_WEB_DIG_RADIUS_M,
   DEFAULT_WEB_DIG_STRENGTH,
   DIG_HOTKEY_CODE,
+  DIG_MISS_LABEL,
   DIGGING_STATE_EVENT,
   type DiggingRenderSyncBatch,
   isDiggingSimPortMessage,
+  resolveDigAimHit,
   shouldIgnoreDiggingHotkey,
 } from './boot.ts';
-import { isDiggingRenderPortMessage } from './render-bridge.ts';
+import { hasSdfSurfaceCrossing, isDiggingRenderPortMessage } from './render-bridge.ts';
 import {
   createDiggingStore,
   DIG_EDIT_LOG_STORE_VERSION,
@@ -794,5 +796,128 @@ describe('digging flag & boot bridge (#516)', () => {
     await memStore.flush();
     expect((await memStore.load(rk))?.version).toBe(DIG_EDIT_LOG_STORE_VERSION);
     memStore.dispose();
+  });
+
+  it('carves 3 consecutive holes (inside & adjacent to hole 1), avoids post-OPFS tick lockout, fixes nearby slope/pit raycast misses, opens HUD on direct Q, and skips 0-crossing ghost cutouts (#5781)', async () => {
+    const { spec } = ringSpecFromName('rakar-heza', { ringClass: 'bishop' });
+    const rk = ringKey(spec);
+    const ctx = ringContext(spec);
+    // Start pose from live rakar-heza playtest (downhill slope around yaw=-140 deg).
+    const startH = heightAt(ctx, 0, 16.09, -374.03);
+    const eyePos: RingPos = { ts0: 0, s: 16.09, u: -374.03, h: startH + 1.7 };
+
+    const opfs = makeMockOpfs();
+    // Seed OPFS with a prior edit recorded at a large historical tick (e.g. 50,000 ticks from a
+    // previous 14-minute session) to prove post-restore digging never locks out on `cadence`.
+    const priorCenter: RingPos = {
+      ts0: 0,
+      s: 40,
+      u: -374.03,
+      h: heightAt(ctx, 0, 40, -374.03),
+    };
+    opfs.files.set(
+      `arcward-digging/${diggingFileNameForRingKey(rk)}`,
+      JSON.stringify({
+        version: DIG_EDIT_LOG_STORE_VERSION,
+        ringKey: rk,
+        updatedAtMs: 500_000,
+        entries: [
+          {
+            seq: 1,
+            tick: 50_000,
+            op: { kind: 'dig', centre: priorCenter, radiusM: 2.0, strength: 1.0 },
+          },
+        ],
+      }),
+    );
+
+    const fake = makeFakeApp(spec);
+    fake.setPose(eyePos, [0, -0.55]);
+    const env = makeStubEnv({ withDom: true });
+    let clockMs = 1_000;
+    const batches: DiggingRenderSyncBatch[] = [];
+    const store = createDiggingStore({
+      debounceMs: 0,
+      getOpfsRoot: opfs.getOpfsRoot,
+      indexedDB: null,
+      eventTarget: null,
+    });
+
+    const ctrl = attachDiggingBridge(fake.app, {
+      store,
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      nowMs: () => clockMs,
+      onRenderSync: (b) => batches.push(b),
+    });
+    await ctrl.ready;
+    expect(ctrl.getStats().editCount).toBe(1);
+    expect(ctrl.panelOpen).toBe(false);
+
+    // 1. Direct unshifted `Q` without opening any menu first opens HUD + carves Hole #1 immediately
+    //    (proving historical tick 50,000 did NOT freeze world.tick / cadence!).
+    const keyQ1 = env.win.dispatchKey({ code: 'KeyQ', shiftKey: false });
+    expect(keyQ1.defaultPrevented).toBe(true);
+    expect(ctrl.panelOpen).toBe(true);
+    expect(ctrl.getStats().editCount).toBe(2);
+
+    // Verify 0-crossing all-solid / all-air ghost chunks are NEVER upserted in syncDirtyChunks.
+    const hole1Batch = batches.at(-1);
+    expect(hole1Batch).toBeDefined();
+    expect(hole1Batch?.upserts.length).toBeGreaterThanOrEqual(1);
+    for (const chunk of hole1Batch?.upserts ?? []) {
+      expect(hasSdfSurfaceCrossing(chunk.sdf)).toBe(true);
+    }
+
+    // 2. Hole #2 INSIDE Hole #1 (same gaze -> hits deeper carved pit wall/floor after cadence).
+    clockMs += 200;
+    const aimInsidePit = ctrl.getAimStatus();
+    expect(aimInsidePit.hit).toBe(true);
+    expect(aimInsidePit.state).toBe('hit');
+    const dig2 = ctrl.digAtView();
+    expect(dig2.applied).toBe(true);
+    expect(ctrl.getStats().editCount).toBe(3);
+
+    // 3. Hole #3 ADJACENT to Hole #1 (shifted yaw, plus steep downward pitch -1.15).
+    clockMs += 200;
+    fake.setPose(eyePos, [0.55, -1.15]);
+    const aimAdjacent = ctrl.getAimStatus();
+    expect(aimAdjacent.hit).toBe(true);
+    expect(aimAdjacent.state).toBe('hit');
+    const dig3 = ctrl.digAtView();
+    expect(dig3.applied).toBe(true);
+    expect(ctrl.getStats().editCount).toBe(4);
+
+    // 4. Downhill slope look on rakar-heza (yaw=-140 deg, pitch=-0.45 rad ~ -26 deg) must NOT
+    //    falsely show `Too far · aim at ground within 16 m` when ground is right in front of feet.
+    clockMs += 200;
+    const downhillYaw = (-140 * Math.PI) / 180;
+    fake.setPose(eyePos, [downhillYaw, -0.45]);
+    const downhillAim = ctrl.getAimStatus();
+    expect(downhillAim.hit).toBe(true);
+    expect(downhillAim.label).not.toBe(DIG_MISS_LABEL);
+    const digDownhill = ctrl.digAtView();
+    expect(digDownhill.applied).toBe(true);
+    expect(ctrl.getStats().editCount).toBe(5);
+
+    // 5. Looking up at the sky or horizontally out over a valley still cleanly reports DIG_MISS_LABEL.
+    const skyResolved = resolveDigAimHit(ctx, null, { pos: eyePos, yaw: downhillYaw, pitch: 0.4 });
+    expect(skyResolved.hit.hit).toBe(false);
+    const horizonResolved = resolveDigAimHit(ctx, null, {
+      pos: eyePos,
+      yaw: downhillYaw,
+      pitch: 0,
+    });
+    expect(horizonResolved.hit.hit).toBe(false);
+    fake.setPose(eyePos, [downhillYaw, 0.4]);
+    expect(ctrl.getAimStatus().label).toBe(DIG_MISS_LABEL);
+
+    // 6. Escape cleanly closes the HUD opened by direct Q.
+    const escEv = env.win.dispatchKey({ key: 'Escape', code: 'Escape' });
+    expect(escEv.defaultPrevented).toBe(true);
+    expect(ctrl.panelOpen).toBe(false);
+
+    ctrl.stop();
+    store.dispose();
   });
 });

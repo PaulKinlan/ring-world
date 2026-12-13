@@ -22,6 +22,7 @@ import {
   type FlashSceneCheckResult,
   type RgbaFlashFrame,
 } from './flash.ts';
+import { headlessGpuArgs } from './headless-gpu.ts';
 import { type BenchServer, startBenchServer, startPrebundledBenchServer } from './server.ts';
 import { buildBenchSummary, formatResolution } from './summary.ts';
 import type {
@@ -35,20 +36,7 @@ import type {
   SceneReport,
 } from './types.ts';
 
-/**
- * Headless Chromium WebGPU flags per host OS (matching `@arcward/testkit` `webgpuLaunchArgs`):
- * - Linux uses ANGLE on Vulkan (SwiftShader when no hardware GPU exists, issue #24/#259);
- *   passing `--use-vulkan=swiftshader --use-webgpu-adapter=swiftshader` drops the adapter on
- *   newer Linux Chromium builds (`chromium-1243`, issue #259).
- * - macOS and other non-Linux hosts use their native backend (`--enable-unsafe-webgpu` only,
- *   issue #141).
- */
-export function headlessGpuArgs(platform: string = process.platform): string[] {
-  if (platform === 'linux') {
-    return ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
-  }
-  return ['--enable-unsafe-webgpu'];
-}
+export { headlessGpuArgs };
 
 /** WebGPU launch flags for headless Chrome on the current platform. */
 export const HEADLESS_GPU_ARGS: readonly string[] = headlessGpuArgs();
@@ -88,7 +76,7 @@ export function browserLaunchOptions(
 ): LaunchOptions {
   const opts: LaunchOptions = {
     headless,
-    args: [...(headless ? headlessGpuArgs(platform) : HEADED_GPU_ARGS), ...extraArgs],
+    args: [...(headless ? headlessGpuArgs(platform, extraArgs) : HEADED_GPU_ARGS), ...extraArgs],
   };
   const trimmedChannel = typeof channel === 'string' ? channel.trim() : '';
   const trimmedExecutable = typeof executablePath === 'string' ? executablePath.trim() : '';

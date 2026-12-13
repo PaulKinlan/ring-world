@@ -2,18 +2,11 @@
 // at any point on the ring, as a pure function of the RingSpec. Weather (23) varies around
 // these means with time; water (35), plants and survival read them directly.
 // Only exact arithmetic and @arcward/detmath: no Math.exp/log/pow (plan section 3).
-import { floorMod } from '@arcward/core';
-import { clamp, dexp, smoothstep } from '@arcward/detmath';
-import { fbm2, type Octaves } from '@arcward/noise';
+import { clamp, dexp } from '@arcward/detmath';
+import type { Octaves } from '@arcward/noise';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
-import {
-  BUILDER_HEIGHT_SCALE_M,
-  evalBuilderRaw,
-  PROVINCE_U_CELLS,
-  type RingContext,
-} from '../context/ring-context.ts';
+import type { RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
-import { evalRimHeight } from '../terrain/layers.ts';
 import {
   isOneillOptionBClimateWindow,
   ONEILL_CLIMATE_WINDOW_RAIN_DAMP,
@@ -21,9 +14,15 @@ import {
   resolveGeneratorClimateProfile,
 } from './profiles.ts';
 import {
+  fillCoarseHeightGridTsFast,
+  marchAcrossGridTsFast,
+  sampleClimateTsFast,
+} from './ts-fast.ts';
+import {
   markActiveClimateGridWasm,
+  sampleClimateWasmTrusted,
   tryBuildClimateGridWasm,
-  trySampleClimateWasm,
+  tryMarchAndBlurClimateWasm,
 } from './wasm/index.ts';
 
 /** Climate at one point: annual means. */
@@ -66,10 +65,6 @@ export const LAPSE_C_PER_M = 0.0065;
 export const BASE_SEA_LEVEL_TEMP_C = 14;
 /** Onshore flow across the ring is weaker than the prevailing wind along it. */
 const ACROSS_WEIGHT = 0.45;
-/** Province-scale rain variety: rain x e^(RAIN_NOISE x noise), noise in [-1, 1]. */
-const RAIN_NOISE = 1.1;
-/** Rain rises about 6% for every °C (warm air carries more water). */
-const RAIN_PER_C = 0.06;
 
 /** Climate grid size: cells around the ring per builder period, and rows across it. */
 const GRID_CELLS_PER_BUILDER = 4;
@@ -95,21 +90,8 @@ export interface RingClimate {
 }
 
 const climates = new WeakMap<RingContext, RingClimate>();
-
-/** Coarse ground height (builder layout plus rim spill, no local terrain), metres. */
-function coarseHeightAt(ctx: RingContext, sNorm: number, uNorm: number, uAbs: number): number {
-  const raw = evalBuilderRaw(
-    ctx.builderSeed,
-    ctx.builderPeriodS,
-    ctx.builderSkew,
-    ctx.builderBandPhase,
-    ctx.builderBandAmp,
-    ctx.builderOctaves,
-    sNorm,
-    uNorm,
-  );
-  return (raw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M + evalRimHeight(uAbs, raw);
-}
+let qCentreScratch = new Float64Array(GRID_MAX_S);
+let blurTmpScratch = new Float32Array(GRID_MAX_S * GRID_U);
 
 /** Mean sea-level temperature: a seeded offset around the builders' target, less for dim light. */
 function ringSeaLevelTemp(ctx: RingContext, paramSeed: number): number {
@@ -462,19 +444,17 @@ export function ringClimate(ctx: RingContext): RingClimate {
         colIsWindow[i] = isOneillOptionBClimateWindow(ctx.spec, i / ns) ? 1 : 0;
       }
     }
-    for (let j = 0; j < nu; j++) {
-      const uNorm = -1 + (2 * j) / (nu - 1);
-      const uAbs = uNorm < 0 ? -uNorm : uNorm;
-      const rowOff = j * ns;
-      for (let i = 0; i < ns; i++) {
-        const sNorm = i / ns;
-        if (customGen !== null) {
-          const h = customGen.sampleCoarse(ctx, sNorm, uNorm).heightM;
+    if (customGen !== null) {
+      for (let j = 0; j < nu; j++) {
+        const uNorm = -1 + (2 * j) / (nu - 1);
+        const rowOff = j * ns;
+        for (let i = 0; i < ns; i++) {
+          const h = customGen.sampleCoarse(ctx, i / ns, uNorm).heightM;
           heightM[rowOff + i] = Number.isFinite(h) ? h : 0;
-        } else {
-          heightM[rowOff + i] = coarseHeightAt(ctx, sNorm, uNorm, uAbs);
         }
       }
+    } else {
+      fillCoarseHeightGridTsFast(ctx, ns, nu, heightM);
     }
 
     // On O'Neill Option B cylinders, recessed -8 m glass window strips are dry structural
@@ -493,56 +473,46 @@ export function ringClimate(ctx: RingContext): RingClimate {
       }
     }
 
-    rain = new Float32Array(ns * nu);
-    const centre = (nu - 1) >> 1;
-    const qCentre = new Float64Array(ns);
-    for (let j = 0; j < nu; j++) {
-      marchRowAt(
+    const wasmRain = !isCanonicalRingV1
+      ? tryMarchAndBlurClimateWasm(marchHeights, ns, nu, windSign, ctx.waterLevelM, kRow, kU)
+      : null;
+    if (wasmRain) {
+      rain = wasmRain;
+    } else {
+      const count = ns * nu;
+      rain = new Float32Array(count);
+      const centre = (nu - 1) >> 1;
+      if (qCentreScratch.length < ns) qCentreScratch = new Float64Array(ns);
+      const qCentre = qCentreScratch;
+      for (let j = 0; j < nu; j++) {
+        marchRowAt(
+          marchHeights,
+          windSign,
+          ctx.waterLevelM,
+          kRow,
+          rain,
+          j === centre ? qCentre : undefined,
+          j * ns,
+          ns,
+        );
+      }
+      // Across the ring: each cell keeps the wetter of the two moisture sources.
+      marchAcrossGridTsFast(
         marchHeights,
-        windSign,
-        ctx.waterLevelM,
-        kRow,
-        rain,
-        j === centre ? qCentre : undefined,
-        j * ns,
-        ns,
-      );
-    }
-    // Across the ring: each cell keeps the wetter of the two moisture sources.
-    for (let i = 0; i < ns; i++) {
-      const qC = qCentre[i] as number;
-      marchColumnDir(
-        marchHeights,
-        i,
+        qCentre,
         ns,
         nu,
-        -1,
-        qC,
         ctx.waterLevelM,
         kU,
         rain,
         ACROSS_WEIGHT,
-        true,
       );
-      marchColumnDir(
-        marchHeights,
-        i,
-        ns,
-        nu,
-        1,
-        qC,
-        ctx.waterLevelM,
-        kU,
-        rain,
-        ACROSS_WEIGHT,
-        true,
-      );
-    }
 
-    // Air mixes across the ring's width too: blur rows [1, 2, 1] twice (rows clamp at the rims).
-    const tmp = new Float32Array(ns * nu);
-    blurRowsOnce(rain, tmp, ns, nu);
-    blurRowsOnce(tmp, rain, ns, nu);
+      // Air mixes across the ring's width too: blur rows [1, 2, 1] twice (rows clamp at the rims).
+      if (blurTmpScratch.length < count) blurTmpScratch = new Float32Array(count);
+      blurRowsOnce(rain, blurTmpScratch, ns, nu);
+      blurRowsOnce(blurTmpScratch, rain, ns, nu);
+    }
 
     if (!isCanonicalRingV1) {
       for (let j = 0; j < nu; j++) {
@@ -584,23 +554,6 @@ export function ringClimate(ctx: RingContext): RingClimate {
   return out;
 }
 
-/** Bilinear read of a grid (wrapping in s, clamped in u). */
-function readGrid(g: RingClimate, grid: Float32Array, sNorm: number, uNorm: number): number {
-  const x = sNorm * g.ns;
-  const y = (clamp(uNorm, -1, 1) + 1) * 0.5 * (g.nu - 1);
-  const i0 = Math.floor(x);
-  const j0 = Math.max(0, Math.min(g.nu - 2, Math.floor(y)));
-  const fx = x - i0;
-  const fy = y - j0;
-  const ia = floorMod(i0, g.ns);
-  const ib = ia + 1 === g.ns ? 0 : ia + 1;
-  const r0 = j0 * g.ns;
-  const r1 = r0 + g.ns;
-  const top = (grid[r0 + ia] as number) * (1 - fx) + (grid[r0 + ib] as number) * fx;
-  const bot = (grid[r1 + ia] as number) * (1 - fx) + (grid[r1 + ib] as number) * fx;
-  return top * (1 - fy) + bot * fy;
-}
-
 /**
  * Climate at (sNorm in [0, 1) around the ring, uNorm in [-1, 1] across it), written into
  * `out`. `groundM` is the ground height there if the caller knows it (temperature follows
@@ -614,16 +567,6 @@ export function climateInto(
   out: ClimateSample,
   groundM?: number,
 ): ClimateSample {
-  if (
-    !ctx ||
-    typeof ctx !== 'object' ||
-    Array.isArray(ctx) ||
-    !ctx.spec ||
-    typeof ctx.spec !== 'object' ||
-    Array.isArray(ctx.spec)
-  ) {
-    throw new RangeError('climateInto: ctx and ctx.spec are required');
-  }
   if (!out || typeof out !== 'object' || Array.isArray(out)) {
     throw new RangeError('climateInto: out sample object is required');
   }
@@ -633,40 +576,12 @@ export function climateInto(
   if (groundM !== undefined && !Number.isFinite(groundM)) {
     throw new RangeError(`climateInto: groundM (${groundM}) must be finite`);
   }
-  const g = ringClimate(ctx);
-  if (trySampleClimateWasm(g, ctx.waterLevelM, sNorm, uNorm, out, groundM)) {
+  let g = climates.get(ctx);
+  if (g === undefined) g = ringClimate(ctx);
+  if (sampleClimateWasmTrusted(g, ctx.waterLevelM, sNorm, uNorm, out, groundM)) {
     return out;
   }
-  const s = sNorm >= 0 && sNorm < 1 ? sNorm : floorMod(sNorm, 1);
-  const u = clamp(uNorm, -1, 1);
-  const uAbs = u < 0 ? -u : u;
-  const h = groundM ?? readGrid(g, g.heightM, s, u);
-
-  // Province-scale variety (each province has its own weather character, 03).
-  const n = fbm2(
-    g.noiseSeed,
-    s * g.noiseOctaves.firstPeriodX,
-    u * PROVINCE_U_CELLS * 0.5,
-    g.noiseOctaves,
-  );
-
-  // Temperature: sea-level mean, cooled with height, colder still under the rim walls (03).
-  const above = h > ctx.waterLevelM ? h - ctx.waterLevelM : 0;
-  const tempC = g.seaLevelTempC - LAPSE_C_PER_M * above - 4 * smoothstep(0.8, 1, uAbs) + 1.5 * n;
-
-  const warm = clamp(RAIN_PER_C * (tempC - BASE_SEA_LEVEL_TEMP_C), -1.6, 0.9);
-  const rainMm = clamp(
-    BASE_RAIN_MM * readGrid(g, g.rain, s, u) * dexp(RAIN_NOISE * n + warm),
-    MIN_RAIN_MM,
-    MAX_RAIN_MM,
-  );
-  // Evaporative demand: a crude Thornthwaite-like line, mm a year.
-  const demand = 350 + 45 * Math.max(tempC, 0);
-
-  out.rainMm = rainMm;
-  out.tempC = tempC;
-  out.wetness = rainMm / (rainMm + demand);
-  return out;
+  return sampleClimateTsFast(g, ctx.waterLevelM, sNorm, uNorm, out, groundM);
 }
 
 /** Allocating convenience form of {@link climateInto}. */

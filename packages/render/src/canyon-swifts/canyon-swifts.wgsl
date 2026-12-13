@@ -26,6 +26,14 @@ struct CanyonSwiftsParams {
   sunDir: vec4<f32>,
   // xyz = starColorRGB, w = unused
   starRgb: vec4<f32>,
+  // xyz = ring cliffDart primary RGB, w = tailForkFactor [0, 1]
+  ringPrimary: vec4<f32>,
+  // xyz = ring cliffDart secondary RGB, w = flapRateMul [0.55, 2.0]
+  ringSecondary: vec4<f32>,
+  // xyz = ring cliffDart accent RGB, w = serenityAlpha [0, 1]
+  ringAccent: vec4<f32>,
+  // xyz = ring biolum RGB, w = biolumGain
+  ringBiolum: vec4<f32>,
 };
 
 struct CanyonSwiftInstance {
@@ -172,9 +180,10 @@ fn vsMain(
   let halfSpan = wingSpan * 0.5 * distScale;
   let halfLen = wingSpan * 0.48 * distScale;
 
-  // Rapid scything wingbeats alternating with taut crescent glides
-  let glideWindow = 0.32 + 0.68 * smoothstep(-0.25, 0.55, sin(simT * 1.45 + pRad * 1.3));
-  let flapFreq = 9.2 + variant * 3.4;
+  // Rapid scything wingbeats scaled by ring gravity/air-density flapRateMul
+  let flapMul = clamp(params.ringSecondary.w, 0.55, 2.0);
+  let glideWindow = 0.32 + 0.68 * smoothstep(-0.25, 0.55, sin(simT * 1.45 * flapMul + pRad * 1.3));
+  let flapFreq = (9.2 + variant * 3.4) * flapMul;
   let flapAmp = clamp(sin(simT * flapFreq + pRad * 3.0) * glideWindow, -1.0, 1.0);
   // Subtle physical wingtip heave in 3D during downstroke/upstroke
   let tipHeave = abs(corner.x) * flapAmp * halfSpan * 0.24;
@@ -233,20 +242,19 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     * smoothstep(-0.75, -0.52, y)
     * headCap;
 
-  // Deep forked tail feathers extending toward y in [-0.94, -0.45]
+  // Forked tail feathers modulated by ring strangeness tailForkFactor
+  let tailFork = clamp(params.ringPrimary.w, 0.0, 1.0);
   let tailFrac = clamp((-y - 0.42) / 0.50, 0.0, 1.0);
-  let forkSpread = 0.05 + 0.14 * tailFrac;
+  let forkSpread = 0.04 + (0.10 + 0.14 * tailFork) * tailFrac;
   let forkFeatherDist = abs(ax - forkSpread);
   let tailMask = (1.0 - smoothstep(0.022, 0.068, forkFeatherDist))
     * smoothstep(-0.96, -0.80, y)
     * (1.0 - smoothstep(-0.46, -0.32, y));
 
-  // 2. Iconic long swept-back scythe/crescent swift wings
-  // Leading edge sweeps smoothly backward with wingtip flex driven by flap amplitude.
+  // 2. Long swept-back cliff-dart wings
   let spanT = clamp((ax - 0.05) / 0.92, 0.0, 1.0);
-  let sweepBack = spanT * spanT * (0.48 + 0.10 * flap) + spanT * 0.08;
+  let sweepBack = spanT * spanT * (0.44 + 0.14 * tailFork + 0.10 * flap) + spanT * 0.08;
   let wingLeadY = 0.34 - sweepBack + flap * 0.07 * spanT;
-  // Trailing edge tapers sharply to crisp pointed scythe tips
   let chord = (0.37 * (1.0 - spanT * 0.82)) * (1.0 - 0.12 * abs(flap));
   let wingTrailY = wingLeadY - chord;
 
@@ -256,7 +264,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let wingMask = insideSpan * belowLead * aboveTrail;
 
   let silhouette = clamp(max(max(bodyMask, tailMask), wingMask), 0.0, 1.0);
-  let alpha = clamp(silhouette * distFade * (0.78 + 0.18 * daylight), 0.0, 0.92);
+  let serenityAlpha = clamp(params.ringAccent.w, 0.0, 1.0);
+  let alpha = clamp(silhouette * distFade * serenityAlpha * (0.78 + 0.18 * daylight), 0.0, 0.92);
   if (alpha <= 0.015) {
     return vec4<f32>(0.0);
   }
@@ -267,16 +276,17 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let bankGlint = clamp(0.5 + 0.5 * bankNorm * sign(x), 0.0, 1.0);
   let edgeSpec = leadEdgeRim * (0.45 + 0.55 * bankGlint) * (0.35 + 0.65 * sunRim);
 
-  // Plumage: rich obsidian-slate / bronze-umber swift back with warm sunlit amber-cream rim
-  let slatePlumage = vec3<f32>(0.11, 0.12, 0.15);
-  let umberPlumage = vec3<f32>(0.18, 0.14, 0.11);
-  let basePlumage = mix(slatePlumage, umberPlumage, variant);
+  // Ring-native cliff-dart lineage plumage driven by TreeOfLife niche hues
+  let dartA = clamp(params.ringPrimary.xyz * 0.65, vec3<f32>(0.04), vec3<f32>(0.65));
+  let dartB = clamp(params.ringSecondary.xyz * 0.65, vec3<f32>(0.04), vec3<f32>(0.65));
+  let basePlumage = mix(dartA, dartB, variant);
 
   let safeStarRgb = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let sunTint = mix(vec3<f32>(0.98, 0.95, 0.88), vec3<f32>(1.0, 0.78, 0.52), goldenFactor)
     * safeStarRgb;
+  let rimCol = mix(sunTint, params.ringAccent.xyz * 1.4, 0.35);
   let dorsalLift = basePlumage * (0.55 + 0.65 * dorsalSun) + sunTint * (dorsalSun * 0.10);
-  let wingEdgeGlow = sunTint * (edgeSpec * (0.36 + 0.24 * goldenFactor));
+  let wingEdgeGlow = rimCol * (edgeSpec * (0.36 + 0.24 * goldenFactor));
 
   let rawRgb = (dorsalLift + wingEdgeGlow) * (0.35 + 0.65 * daylight);
   let clampedRgb = clampCanyonSwiftsHdr(rawRgb, hdrCap);

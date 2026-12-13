@@ -144,15 +144,6 @@ export async function planBatch(
         }
         break;
       case 'event': {
-        let dataJson: string | null = null;
-        if (r.d !== undefined) {
-          const scrubbed = await scrubJsonValue(r.d, '', 0, MAX_DATA);
-          const candidate = tryBoundedJson(scrubbed, MAX_DATA);
-          dataJson =
-            candidate.overflow && r.n === 'loaf'
-              ? boundedJson(compactOversizedLoafEvent(scrubbed, MAX_DATA), MAX_DATA)
-              : candidate.json;
-        }
         rows.push({
           table: 'events',
           values: {
@@ -162,7 +153,7 @@ export async function planBatch(
             thread: r.th,
             name: r.n,
             t: r.t,
-            data_json: dataJson,
+            data_json: await scrubBoundedDataJson(r.d, MAX_DATA, r.n === 'loaf'),
           },
         });
         break;
@@ -170,6 +161,7 @@ export async function planBatch(
       case 'error': {
         const message = await scrubFreeText(r.msg, MAX_MESSAGE);
         const stack = r.stack === undefined ? null : await scrubFreeText(r.stack, MAX_STACK);
+        const dataJson = await scrubBoundedDataJson(r.d, MAX_DATA);
         let resolvedStack: string | null = null;
         let fingerprintStack = r.stack;
         if (r.stack !== undefined && mapStore) {
@@ -194,6 +186,7 @@ export async function planBatch(
             message,
             stack,
             resolved_stack: resolvedStack,
+            data_json: dataJson,
             build: ctx.build,
             gen: ctx.gen,
             address,
@@ -263,6 +256,19 @@ const ALLOWED_TABLES = new Set<string>(['errors', 'events', 'spans', 'hists', 'c
 const ACCEPTED_OBS_TYPES = new Set<string>(['', 'application/json', 'text/plain']);
 const IDENTIFIER_RE = /^[a-z_][a-z0-9_]*$/;
 
+async function scrubBoundedDataJson(
+  data: unknown,
+  maxBytes: number,
+  isLoaf = false,
+): Promise<string | null> {
+  if (data === undefined) return null;
+  const scrubbed = await scrubJsonValue(data, '', 0, maxBytes);
+  const candidate = tryBoundedJson(scrubbed, maxBytes);
+  return candidate.overflow && isLoaf
+    ? boundedJson(compactOversizedLoafEvent(scrubbed, maxBytes), maxBytes)
+    : candidate.json;
+}
+
 export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
   if (!row || typeof row !== 'object' || !ALLOWED_TABLES.has(row.table)) {
     throw new RangeError(`insertStatement: unknown table "${String(row?.table)}"`);
@@ -287,6 +293,7 @@ export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
       ' count = errors.count + 1, build = excluded.build, gen = excluded.gen,' +
       ' address = excluded.address, gpu = excluded.gpu, stack = excluded.stack,' +
       ' resolved_stack = COALESCE(excluded.resolved_stack, errors.resolved_stack),' +
+      ' data_json = COALESCE(excluded.data_json, errors.data_json),' +
       ' session = excluded.session, thread = excluded.thread';
   }
   return db

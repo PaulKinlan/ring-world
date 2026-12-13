@@ -17,7 +17,7 @@
   ;;   688..847: FQ[0..19] (20 f64s)
   ;;   848..927: IQ[0..19] (20 i32s)
   ;;   4096..:   caller bulk Float64Array buffers
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   ;; 2/pi in 24-bit chunks (66 i32s at offset 0)
   (data (i32.const 0)

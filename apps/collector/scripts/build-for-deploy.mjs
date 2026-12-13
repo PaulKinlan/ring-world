@@ -281,8 +281,18 @@ export function buildStaticHeadersText(distDir, opts = {}) {
     ].join('\n'),
     ['/assets/surfaces/*.ktx2', '  Content-Type: image/ktx2'].join('\n'),
     ['/assets/models/*.glb', '  Content-Type: model/gltf-binary'].join('\n'),
-    ['/assets/surfaces/manifest.json', '  Cache-Control: public, max-age=300'].join('\n'),
-    ['/assets/models/manifest.json', '  Cache-Control: public, max-age=300'].join('\n'),
+    ...[
+      '/assets/surfaces/manifest.json',
+      '/assets/models/manifest.json',
+      '/assets/models/fauna/manifest.json',
+      '/assets/flora/fronds/manifest.json',
+    ].map((manifestPath) =>
+      [
+        manifestPath,
+        '  ! Cache-Control',
+        '  Cache-Control: public, max-age=300, must-revalidate',
+      ].join('\n'),
+    ),
     [
       '/sw.js',
       `  Cross-Origin-Embedder-Policy${suffix}: require-corp`,
@@ -307,6 +317,28 @@ export function buildStaticHeadersText(distDir, opts = {}) {
       '  Cross-Origin-Resource-Policy: cross-origin',
       '  X-Content-Type-Options: nosniff',
       '  Cache-Control: public, max-age=31536000, immutable',
+    ].join('\n'),
+    [
+      '/changelog.xml',
+      '  Content-Type: application/rss+xml; charset=utf-8',
+      '  Cross-Origin-Resource-Policy: cross-origin',
+      '  X-Content-Type-Options: nosniff',
+      '  Cache-Control: public, max-age=300',
+    ].join('\n'),
+    [
+      '/changelog.json',
+      '  Content-Type: application/json; charset=utf-8',
+      '  Cross-Origin-Resource-Policy: cross-origin',
+      '  X-Content-Type-Options: nosniff',
+      '  Cache-Control: public, max-age=300',
+    ].join('\n'),
+    [
+      '/benchmarks/data.json',
+      '  Content-Type: application/json; charset=utf-8',
+      `  Cross-Origin-Embedder-Policy${suffix}: require-corp`,
+      '  Cross-Origin-Resource-Policy: same-origin',
+      '  X-Content-Type-Options: nosniff',
+      '  Cache-Control: public, max-age=300',
     ].join('\n'),
   ];
 

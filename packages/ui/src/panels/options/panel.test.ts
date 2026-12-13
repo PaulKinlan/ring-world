@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fakeApi } from '../../testing.ts';
 import { DEFAULT_A11Y_PREFERENCES } from '../a11y-settings/types.ts';
+import { buildOptionsDialogDom } from './dialog-sections.ts';
 import {
   applyOptionsAudioToDirector,
   applyOptionsToRuntime,
@@ -431,5 +432,78 @@ describe('options panel pure model & guards', () => {
           (e.detail as { muted?: unknown })?.muted === false,
       ),
     ).toBe(true);
+  });
+
+  it('renders calm Benchmarks and Changelog links in the lazy Options dialog footer (#5630)', () => {
+    interface FakeEl {
+      tag: string;
+      attrs: Map<string, string>;
+      children: Array<FakeEl | string>;
+      tabIndex: number;
+      textContent: string;
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      append(...nodes: Array<FakeEl | string>): void;
+      addEventListener(): void;
+      removeEventListener(): void;
+    }
+    const makeEl = (tag: string): FakeEl => ({
+      tag,
+      attrs: new Map(),
+      children: [],
+      tabIndex: 0,
+      get textContent() {
+        return this.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+      },
+      setAttribute(k, v) {
+        this.attrs.set(k, v);
+      },
+      getAttribute(k) {
+        return this.attrs.get(k) ?? null;
+      },
+      append(...nodes) {
+        this.children.push(...nodes);
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => makeEl(tag),
+    } as unknown as Document);
+    try {
+      const dom = buildOptionsDialogDom({
+        api: fakeApi(),
+        win: null,
+        titleId: 'aw-opt-test',
+        settings: DEFAULT_OPTIONS_SETTINGS,
+        captionsEnabled: false,
+        telemetryOn: false,
+        fourTierEnabled: false,
+      });
+
+      const anchors: FakeEl[] = [];
+      const walk = (node: FakeEl | string) => {
+        if (typeof node === 'string') return;
+        if (node.tag === 'a') anchors.push(node);
+        for (const c of node.children) walk(c);
+      };
+      walk(dom.footerEl as unknown as FakeEl);
+
+      const benchmarks = anchors.find((a) => a.getAttribute('href') === '/benchmarks');
+      const changelog = anchors.find((a) => a.getAttribute('href') === '/changelog');
+      expect(benchmarks?.textContent).toBe('Benchmarks');
+      expect(benchmarks?.getAttribute('target')).toBe('_blank');
+      expect(benchmarks?.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(changelog?.textContent).toBe('Changelog');
+      expect(changelog?.getAttribute('target')).toBe('_blank');
+      expect(changelog?.getAttribute('rel')).toBe('noopener noreferrer');
+
+      dom.qualityGroup.destroy();
+      dom.scaleGroup.destroy();
+      dom.modeGroup.destroy();
+      dom.presetGroup.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

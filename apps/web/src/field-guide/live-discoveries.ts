@@ -1,8 +1,11 @@
 // Pure, zero-DOM M3/M4/M5/M6 passive live field-discovery parsers for `?flags=field-guide` (v3).
+import { parseRingSpecimenDiscovery, parseWorldExperienceDiscovery } from './experience-entries.ts';
 
 export const FIELD_GUIDE_FAUNA_EVENT = 'arcward:fauna-call';
 export const FIELD_GUIDE_ECOLOGY_EVENT = 'arcward:ecology';
 export const FIELD_GUIDE_TRANSIT_EVENT = 'arcward:transit-relay-repaired';
+export const FIELD_GUIDE_EXPERIENCE_EVENT = 'arcward:world-experience';
+export const FIELD_GUIDE_SPECIMEN_EVENT = 'arcward:ring-specimen';
 export const FIELD_GUIDE_SHELTER_EVENT = 'arcward:building-enclosure';
 export const FIELD_GUIDE_SALVAGE_EVENT = 'arcward:dig-salvage-yield';
 export const FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
@@ -12,6 +15,8 @@ export const FIELD_GUIDE_LIVE_DISCOVERY_EVENTS = [
   FIELD_GUIDE_FAUNA_EVENT,
   FIELD_GUIDE_ECOLOGY_EVENT,
   FIELD_GUIDE_TRANSIT_EVENT,
+  FIELD_GUIDE_EXPERIENCE_EVENT,
+  FIELD_GUIDE_SPECIMEN_EVENT,
   FIELD_GUIDE_SHELTER_EVENT,
   FIELD_GUIDE_SALVAGE_EVENT,
   FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT,
@@ -22,6 +27,8 @@ export type FieldGuideDiscoveryKind =
   | 'fauna'
   | 'ecology'
   | 'transit'
+  | 'experience'
+  | 'specimen'
   | 'shelter'
   | 'salvage'
   | 'flight'
@@ -390,6 +397,14 @@ export function parseFieldGuideLiveDiscovery(
     };
   }
 
+  if (eventType === FIELD_GUIDE_EXPERIENCE_EVENT) {
+    return parseWorldExperienceDiscovery(rawDetail);
+  }
+
+  if (eventType === FIELD_GUIDE_SPECIMEN_EVENT) {
+    return parseRingSpecimenDiscovery(rawDetail);
+  }
+
   return null;
 }
 
@@ -397,10 +412,12 @@ const DISCOVERY_ORDER: Record<FieldGuideDiscoveryKind, number> = {
   fauna: 0,
   ecology: 1,
   transit: 2,
-  shelter: 3,
-  salvage: 4,
-  flight: 5,
-  space: 6,
+  experience: 3,
+  specimen: 4,
+  shelter: 5,
+  salvage: 6,
+  flight: 7,
+  space: 8,
 };
 
 /** Applies a live discovery update cleanly in deterministic M3 -> M4 -> M5 -> M6 order. */

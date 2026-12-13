@@ -36,7 +36,6 @@
           <a class="nav-link" href="../#goals">Goals</a>
           <a class="nav-link" href="../architecture/">Architecture</a>
           <a class="nav-link" href="../research/" aria-current="page">Benchmarks</a>
-          <a class="nav-link" href="../decisions/">Decisions</a>
           <a class="nav-link" href="../changelog/">Changelog</a>
           <a class="nav-link nav-ext" href="https://github.com/PaulKinlan/ring-world" target="_blank" rel="noopener noreferrer">GitHub</a>
         </nav>
@@ -76,18 +75,18 @@
             </article>
             <article class="kpi-card">
               <span class="kpi-label">Bare / Cold-Boot Gzip</span>
-              <span class="kpi-value">159.6 kB</span>
-              <span class="kpi-note">Strictly under 170 kB ratchet cap (+0 B from docs)</span>
+              <span class="kpi-value">110.7 kB</span>
+              <span class="kpi-note">&minus;79.6% cold-load URLs (329 &rarr; 67) &middot; +0 B from docs</span>
             </article>
             <article class="kpi-card">
               <span class="kpi-label">WASM Kernel Fleet</span>
-              <span class="kpi-value">176 mods</span>
-              <span class="kpi-note">516.2 kB raw / 277.7 kB gz &middot; every binary &le; 4,096 B</span>
+              <span class="kpi-value">166 mods</span>
+              <span class="kpi-note">493.1 kB raw / 269.6 kB gz &middot; every binary &le; 4,096 B</span>
             </article>
             <article class="kpi-card">
-              <span class="kpi-label">Linear Memory Footprint</span>
-              <span class="kpi-value">39.75 MiB</span>
-              <span class="kpi-note">636 initial 64 KiB pages (114.3+ MiB worst-case across pool)</span>
+              <span class="kpi-label">Linear Memory Fleet</span>
+              <span class="kpi-value">37.88 MiB</span>
+              <span class="kpi-note">606 initial pages &middot; &minus;57.63 MiB steady RAM reclaimed</span>
             </article>
           </div>
         </div>
@@ -119,27 +118,59 @@
               </thead>
               <tbody>
                 <tr>
-                  <td><strong>gpu.terrain (Retina 2429×1518)</strong></td>
+                  <td><strong>gpu.hero-landmarks (2560×1440)</strong></td>
                   <td><span class="mono">GPU Metal 3</span></td>
-                  <td>H3+H4+H5 shader &amp; pipeline specialization; 17/17 visual parity</td>
-                  <td class="num">3.947 → 3.042 ms (frame 7.15 → 5.88 ms)</td>
-                  <td class="num"><strong>-22.95% raw / -9.45% DVFS</strong></td>
+                  <td>M1.5 PrepassPass participation + discard-free sharedColorPass TBDR coalescing (#5716)</td>
+                  <td class="num">2.566 → 0.064 ms p50 (0 standalone render passes)</td>
+                  <td class="num"><strong>-97.5%</strong></td>
                   <td><span class="tag tag-keep">KEEP</span></td>
                 </tr>
                 <tr>
-                  <td><strong>gpu.water (Retina 2429×1518)</strong></td>
+                  <td><strong>gpu.caves-lighting (2560×1440)</strong></td>
                   <td><span class="mono">GPU Metal 3</span></td>
-                  <td>Single-pipeline stride LOD + distance SSR/refract gates + season specialization</td>
-                  <td class="num">0.530 → 0.442 ms coastal; 0.428 → 0.343 ms canyon</td>
-                  <td class="num"><strong>-16.5% to -19.9%</strong></td>
+                  <td>Uniform depth-gradient 1-tap composite.wgsl + bilateral edge fallback (#5714)</td>
+                  <td class="num">0.723 → 0.263 ms sky_shafts_1440p; 0.611 → 0.462 ms wall_mixed</td>
+                  <td class="num"><strong>-63.6% / -24.4%</strong></td>
                   <td><span class="tag tag-keep">KEEP</span></td>
                 </tr>
                 <tr>
-                  <td><strong>gpu.ambient GTAO (2560×1440)</strong></td>
+                  <td><strong>gpu.terrain Toroidal Clipmap (2429×1518)</strong></td>
                   <td><span class="mono">GPU Metal 3</span></td>
-                  <td>Branchless slices==1 bypass + lock-free L1 temporal bilateral filter</td>
-                  <td class="num">0.207 → 0.185 ms lockstep; 0.895 → 0.875 ms orbit</td>
-                  <td class="num"><strong>-10.7% lockstep</strong></td>
+                  <td>4-level amortized compute clipmap (&lt;= 8 64×64 blocks/frame, 0.059 ms) + 2-texel fsClipmap; 17/17 parity</td>
+                  <td class="num">3.35 → 1.59 ms into-the-ground; 3.51 → 2.46 ms coastal</td>
+                  <td class="num"><strong>-52.5% / -30.1% (-44.2% DVFS)</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>Bare / Cold-Boot &amp; JS Waterfall</strong></td>
+                  <td><span class="mono">CPU Pure TS</span></td>
+                  <td>Virtual flag manifest (#5560) + Rolldown chunk trim + lazy bridges (#5607)</td>
+                  <td class="num">159.6 → 110.7 kB gz; cold-load JS URLs 329 → 67</td>
+                  <td class="num"><strong>-52.7 kB gz / -79.6% URLs</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>worldgen/volume (v128 f64x2 SIMD)</strong></td>
+                  <td><span class="mono">CPU WAT/WASM</span></td>
+                  <td>Iter #10 fillPaddedVoxels/fillPaddedChunk f64x2 SIMD (3,333 B, mem 8/8, 0-ULP)</td>
+                  <td class="num">950.5 → 50.4 us fillPaddedChunk 34^3; 180.1 → 36.7 us voxels</td>
+                  <td class="num"><strong>-94.7% (18.86×) / -79.6%</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>worldgen/climate &amp; terrain (v128 SIMD)</strong></td>
+                  <td><span class="mono">CPU WAT/WASM</span></td>
+                  <td>Iter #7+#9 v128 hashY/f64x2 LUT + bounded linear memory (mem 4/4, 1/1)</td>
+                  <td class="num">climate 1.760 → 0.784 ms; terrain L0 15.61 → 0.386 ms</td>
+                  <td class="num"><strong>-55.5% (2.24×) / 40.42×</strong></td>
+                  <td><span class="tag tag-keep">KEEP</span></td>
+                </tr>
+                <tr>
+                  <td><strong>sim/fauna (192 boids + 72 herds)</strong></td>
+                  <td><span class="mono">CPU WAT/WASM</span></td>
+                  <td>Iter #8 32 m spatial hash, row-coalesced f64x2/i64x2 SIMD + fused steerAndAdvance</td>
+                  <td class="num">WASM 48.49 → 37.09 us 8flocks; TS 91.01 → 63.00 us</td>
+                  <td class="num"><strong>-23.5% WASM / -30.8% TS</strong></td>
                   <td><span class="tag tag-keep">KEEP</span></td>
                 </tr>
                 <tr>
@@ -159,12 +190,12 @@
                   <td><span class="tag tag-keep">KEEP</span></td>
                 </tr>
                 <tr>
-                  <td><strong>worldgen/features (walk-probe)</strong></td>
-                  <td><span class="mono">CPU WAT/WASM</span></td>
-                  <td>Lazy gatherRegion + zero-import walk-base5-kernel.wasm (3,823 B, 0-ULP)</td>
-                  <td class="num">8.782 → 2.697 ms small cold; 13.13 → 6.44 ms warm</td>
-                  <td class="num"><strong>-69.3% / -50.9%</strong></td>
-                  <td><span class="tag tag-keep">KEEP</span></td>
+                  <td><strong>probe-waterfall &amp; slow WASM wrappers</strong></td>
+                  <td><span class="mono">CPU Pure TS</span></td>
+                  <td>Wave 38 Design 70 audit: JS_WINS_REVERT where marshaling erases WASM gain</td>
+                  <td class="num">probe-waterfall 2.5 us TS vs 2.8 us WASM (0.89×); -57.63 MiB steady RAM</td>
+                  <td class="num"><strong>0.89× (reverted -57.63 MiB)</strong></td>
+                  <td><span class="tag tag-revert">REVERT</span></td>
                 </tr>
                 <tr>
                   <td><strong>render/shadows (32 Metal 3 runs)</strong></td>
@@ -267,9 +298,9 @@
                 <tr>
                   <td><strong>worldgen/generators (71 .wasm)</strong></td>
                   <td><span class="tag tag-wasm">WAT_RECOMMENDED</span></td>
-                  <td class="num">17.51 → 0.34 ms (51.6×); O’Neill 203.5 → 3.72 ms (54.7×)</td>
+                  <td class="num">187.40× alpine-fjord; 176.60× O’Neill; terrain L0 40.42×</td>
                   <td class="num">1 call</td>
-                  <td class="num">364 pages × 4 workers (91 MiB max)</td>
+                  <td class="num">362 pages × worker pool</td>
                   <td>Dense SoA 65×65 height/hash loops with 0 heap allocations amortize on first tile.</td>
                 </tr>
                 <tr>
@@ -283,9 +314,9 @@
                 <tr>
                   <td><strong>audio/worklets (41 .wasm)</strong></td>
                   <td><span class="tag tag-wasm">WAT_RECOMMENDED</span></td>
-                  <td class="num">footsteps 128f: 146 → 13.4 µs (11.0×)</td>
+                  <td class="num">Ambience 3.95×; CaveReverb 14.35×; soundscape 1.69×</td>
                   <td class="num">1 audio block (2.67 ms)</td>
-                  <td class="num">43 pages (2.69 MiB)</td>
+                  <td class="num">Fixed small page tables (0 GC)</td>
                   <td>Zero-GC linear voice tables guarantee glitch-free real-time AudioWorklet rendering.</td>
                 </tr>
                 <tr>
@@ -316,17 +347,23 @@
             </table>
           </div>
 
-          <div class="grid-2 mt-md">
+          <div class="grid-3 mt-md">
             <article class="panel">
-              <h3>The Hidden Cost of the 4 KiB Sync Cap</h3>
+              <h3>Fixed-Width v128 SIMD vs. Relaxed SIMD (Design 70 &sect;2.6)</h3>
               <p>
-                Keeping every <span class="mono">.wasm</span> binary <span class="mono">&le; 4,096 B</span> unlocks synchronous <span class="mono">new WebAssembly.Module(bytes)</span> inside AudioWorklets without turning APIs async — yet splitting a 516 kB numeric fleet into 176 separate modules created <strong>94 unbounded linear memories</strong> reserving gigabytes of virtual guard space on 64-bit V8 until bounded and pooled.
+                Every numeric hotspot runs a 3-way <span class="mono">ABBAABBA</span> comparison: <strong>Stage-0 Pure TS</strong> vs. <strong>Scalar WASM</strong> vs. <strong>Fixed-Width <span class="mono">v128</span> SIMD</strong>. Relaxed SIMD is explicitly banned so IEEE-754 rounding stays <strong>0-ULP identical</strong> across V8, SpiderMonkey, and JSC.
               </p>
             </article>
             <article class="panel">
-              <h3>Honest Coverage &amp; Live Phone Benchmarks</h3>
+              <h3>The Hidden Cost of the 4 KiB Sync Cap</h3>
               <p>
-                Today only <strong>4 of 19</strong> workspace packages run automated CI micro-benchmarks (<span class="mono">detmath</span>, <span class="mono">noise</span>, <span class="mono">rng</span>, <span class="mono">transport</span>) while GPU passes verify on Apple Metal 3. Help expand real-world hardware telemetry via the privacy-first (<span class="mono">k &ge; 5</span> anonymous) <a href="https://arcward.app/bench/phone/" target="_blank" rel="noopener noreferrer">device benchmark harness</a>.
+                Keeping every <span class="mono">.wasm</span> binary <span class="mono">&le; 4,096 B</span> unlocks synchronous <span class="mono">new WebAssembly.Module(bytes)</span> inside AudioWorklets — yet bundling across worker chunks caused a <strong>3.238&times;</strong> base64 duplication factor (<span class="mono">518</span> blobs for <span class="mono">160</span> hashes), now surfaced by our automated <span class="mono">dist/</span> scanner alongside <span class="mono">57</span> remaining unbounded linear memories.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Wave 38 Suites (10/10) &amp; Phone Benchmarks</h3>
+              <p>
+                Wave 38 completed automated JS/TS vs. WASM suites across <span class="mono">worldgen</span>, <span class="mono">sim</span>, <span class="mono">audio</span>, <span class="mono">render</span>, <span class="mono">math/light/ringspec</span>, <span class="mono">collector</span>, and <span class="mono">web</span> alongside Apple Metal 3 GPU checks. Compare your own hardware via the privacy-first (<span class="mono">k &ge; 5</span>) <a href="https://arcward.app/bench/phone/" target="_blank" rel="noopener noreferrer">device benchmark harness</a>.
               </p>
             </article>
           </div>
@@ -363,7 +400,6 @@
             <ul>
               <li><a href="../architecture/">Technical Architecture</a></li>
               <li><a href="../research/">Benchmarks &amp; LLM-WASM</a></li>
-              <li><a href="../decisions/">Design Decisions</a></li>
               <li><a href="../changelog/">Player Changelog</a></li>
             </ul>
           </div>

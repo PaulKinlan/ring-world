@@ -30,6 +30,143 @@ function isCoalesceableDescriptor(
   return true;
 }
 
+interface CoalescedGroupSlot {
+  host: string;
+  joined: string[];
+  joinedCount: number;
+}
+
+function createRenderPassProxy(
+  getTarget: () => GPURenderPassEncoder,
+  onDraw: (() => void) | undefined,
+  onPushDebug: () => void,
+  onPopDebug: () => void,
+  onEnd: () => void,
+): GPURenderPassEncoder {
+  return {
+    get label(): string {
+      return getTarget().label;
+    },
+    set label(v: string) {
+      getTarget().label = v;
+    },
+    setPipeline: (pipeline: GPURenderPipeline) => {
+      getTarget().setPipeline(pipeline);
+    },
+    setBindGroup: (
+      index: GPUIndex32,
+      bindGroup: GPUBindGroup | null,
+      dynamicOffsetsData?: Uint32Array | Iterable<GPUBufferDynamicOffset>,
+      dynamicOffsetsDataStart?: GPUSize64,
+      dynamicOffsetsDataLength?: GPUSize32,
+    ) => {
+      const p = getTarget();
+      if (dynamicOffsetsDataStart !== undefined && dynamicOffsetsDataLength !== undefined) {
+        p.setBindGroup(
+          index,
+          bindGroup,
+          dynamicOffsetsData as Uint32Array,
+          dynamicOffsetsDataStart,
+          dynamicOffsetsDataLength,
+        );
+      } else if (dynamicOffsetsData !== undefined) {
+        p.setBindGroup(index, bindGroup, dynamicOffsetsData as Iterable<GPUBufferDynamicOffset>);
+      } else {
+        p.setBindGroup(index, bindGroup);
+      }
+    },
+    setVertexBuffer: (
+      slot: GPUIndex32,
+      buffer: GPUBuffer | null,
+      offset?: GPUSize64,
+      size?: GPUSize64,
+    ) => {
+      getTarget().setVertexBuffer(slot, buffer, offset, size);
+    },
+    setIndexBuffer: (
+      buffer: GPUBuffer,
+      indexFormat: GPUIndexFormat,
+      offset?: GPUSize64,
+      size?: GPUSize64,
+    ) => {
+      getTarget().setIndexBuffer(buffer, indexFormat, offset, size);
+    },
+    draw: (
+      vertexCount: GPUSize32,
+      instanceCount?: GPUSize32,
+      firstVertex?: GPUSize32,
+      firstInstance?: GPUSize32,
+    ) => {
+      onDraw?.();
+      getTarget().draw(vertexCount, instanceCount, firstVertex, firstInstance);
+    },
+    drawIndexed: (
+      indexCount: GPUSize32,
+      instanceCount?: GPUSize32,
+      firstIndex?: GPUSize32,
+      baseVertex?: GPUSignedOffset32,
+      firstInstance?: GPUSize32,
+    ) => {
+      onDraw?.();
+      getTarget().drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    },
+    drawIndirect: (indirectBuffer: GPUBuffer, indirectOffset: GPUSize64) => {
+      onDraw?.();
+      getTarget().drawIndirect(indirectBuffer, indirectOffset);
+    },
+    drawIndexedIndirect: (indirectBuffer: GPUBuffer, indirectOffset: GPUSize64) => {
+      onDraw?.();
+      getTarget().drawIndexedIndirect(indirectBuffer, indirectOffset);
+    },
+    setViewport: (
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      minDepth: number,
+      maxDepth: number,
+    ) => {
+      getTarget().setViewport(x, y, width, height, minDepth, maxDepth);
+    },
+    setScissorRect: (
+      x: GPUIntegerCoordinate,
+      y: GPUIntegerCoordinate,
+      width: GPUIntegerCoordinate,
+      height: GPUIntegerCoordinate,
+    ) => {
+      getTarget().setScissorRect(x, y, width, height);
+    },
+    setBlendConstant: (color: GPUColor) => {
+      getTarget().setBlendConstant(color);
+    },
+    setStencilReference: (reference: GPUStencilValue) => {
+      getTarget().setStencilReference(reference);
+    },
+    beginOcclusionQuery: (queryIndex: GPUSize32) => {
+      getTarget().beginOcclusionQuery(queryIndex);
+    },
+    endOcclusionQuery: () => {
+      getTarget().endOcclusionQuery();
+    },
+    executeBundles: (bundles: Iterable<GPURenderBundle>) => {
+      onDraw?.();
+      getTarget().executeBundles(bundles);
+    },
+    pushDebugGroup: (groupLabel: string) => {
+      getTarget().pushDebugGroup(groupLabel);
+      onPushDebug();
+    },
+    popDebugGroup: () => {
+      getTarget().popDebugGroup();
+      onPopDebug();
+    },
+    insertDebugMarker: (markerLabel: string) => {
+      getTarget().insertDebugMarker(markerLabel);
+    },
+    end: onEnd,
+  } as GPURenderPassEncoder;
+}
+
 /**
  * Zero-per-frame-allocation command-encoder wrapper that keeps eligible `ctx.colorView`
  * render passes open across adjacent passes until a non-coalesceable encoder command or
@@ -45,6 +182,14 @@ export class ColorPassCoalescer {
   #activeHasDepth = false;
   #activeReadOnlyDepth = false;
   #debugGroupDepth = 0;
+  #currentPassName = '';
+  #hostPassName = '';
+  #hostSupportsTimer = false;
+  readonly #joinedNames: string[] = [];
+  #joinedCount = 0;
+  #sharedDrawRecorded = false;
+  readonly #frameGroups: CoalescedGroupSlot[] = [];
+  #frameGroupCount = 0;
   readonly #sharedSlot: {
     encoder: GPURenderPassEncoder;
     hasDepth: boolean;
@@ -55,137 +200,55 @@ export class ColorPassCoalescer {
     hasReadOnlyDepth: false,
   };
   readonly #passProxy: GPURenderPassEncoder;
+  readonly #sharedPassProxy: GPURenderPassEncoder;
   readonly #encoderWrapper: GPUCommandEncoder;
 
   constructor() {
-    this.#passProxy = {
-      get label(): string {
-        return passTarget().label;
-      },
-      set label(v: string) {
-        passTarget().label = v;
-      },
-      setPipeline: (pipeline: GPURenderPipeline) => {
-        passTarget().setPipeline(pipeline);
-      },
-      setBindGroup: (
-        index: GPUIndex32,
-        bindGroup: GPUBindGroup | null,
-        dynamicOffsetsData?: Uint32Array | Iterable<GPUBufferDynamicOffset>,
-        dynamicOffsetsDataStart?: GPUSize64,
-        dynamicOffsetsDataLength?: GPUSize32,
-      ) => {
-        const p = passTarget();
-        if (dynamicOffsetsDataStart !== undefined && dynamicOffsetsDataLength !== undefined) {
-          p.setBindGroup(
-            index,
-            bindGroup,
-            dynamicOffsetsData as Uint32Array,
-            dynamicOffsetsDataStart,
-            dynamicOffsetsDataLength,
-          );
-        } else if (dynamicOffsetsData !== undefined) {
-          p.setBindGroup(index, bindGroup, dynamicOffsetsData as Iterable<GPUBufferDynamicOffset>);
-        } else {
-          p.setBindGroup(index, bindGroup);
-        }
-      },
-      setVertexBuffer: (
-        slot: GPUIndex32,
-        buffer: GPUBuffer | null,
-        offset?: GPUSize64,
-        size?: GPUSize64,
-      ) => {
-        passTarget().setVertexBuffer(slot, buffer, offset, size);
-      },
-      setIndexBuffer: (
-        buffer: GPUBuffer,
-        indexFormat: GPUIndexFormat,
-        offset?: GPUSize64,
-        size?: GPUSize64,
-      ) => {
-        passTarget().setIndexBuffer(buffer, indexFormat, offset, size);
-      },
-      draw: (
-        vertexCount: GPUSize32,
-        instanceCount?: GPUSize32,
-        firstVertex?: GPUSize32,
-        firstInstance?: GPUSize32,
-      ) => {
-        passTarget().draw(vertexCount, instanceCount, firstVertex, firstInstance);
-      },
-      drawIndexed: (
-        indexCount: GPUSize32,
-        instanceCount?: GPUSize32,
-        firstIndex?: GPUSize32,
-        baseVertex?: GPUSignedOffset32,
-        firstInstance?: GPUSize32,
-      ) => {
-        passTarget().drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
-      },
-      drawIndirect: (indirectBuffer: GPUBuffer, indirectOffset: GPUSize64) => {
-        passTarget().drawIndirect(indirectBuffer, indirectOffset);
-      },
-      drawIndexedIndirect: (indirectBuffer: GPUBuffer, indirectOffset: GPUSize64) => {
-        passTarget().drawIndexedIndirect(indirectBuffer, indirectOffset);
-      },
-      setViewport: (
-        x: number,
-        y: number,
-        width: number,
-        height: number,
-        minDepth: number,
-        maxDepth: number,
-      ) => {
-        passTarget().setViewport(x, y, width, height, minDepth, maxDepth);
-      },
-      setScissorRect: (
-        x: GPUIntegerCoordinate,
-        y: GPUIntegerCoordinate,
-        width: GPUIntegerCoordinate,
-        height: GPUIntegerCoordinate,
-      ) => {
-        passTarget().setScissorRect(x, y, width, height);
-      },
-      setBlendConstant: (color: GPUColor) => {
-        passTarget().setBlendConstant(color);
-      },
-      setStencilReference: (reference: GPUStencilValue) => {
-        passTarget().setStencilReference(reference);
-      },
-      beginOcclusionQuery: (queryIndex: GPUSize32) => {
-        passTarget().beginOcclusionQuery(queryIndex);
-      },
-      endOcclusionQuery: () => {
-        passTarget().endOcclusionQuery();
-      },
-      executeBundles: (bundles: Iterable<GPURenderBundle>) => {
-        passTarget().executeBundles(bundles);
-      },
-      pushDebugGroup: (groupLabel: string) => {
-        passTarget().pushDebugGroup(groupLabel);
-        this.#debugGroupDepth++;
-      },
-      popDebugGroup: () => {
-        passTarget().popDebugGroup();
-        if (this.#debugGroupDepth > 0) this.#debugGroupDepth--;
-      },
-      insertDebugMarker: (markerLabel: string) => {
-        passTarget().insertDebugMarker(markerLabel);
-      },
-      end: () => {
-        if (this.#activePass && !this.#activeEnded) {
-          this.#activeEnded = true;
-        }
-      },
-    } as GPURenderPassEncoder;
-
     const passTarget = (): GPURenderPassEncoder => {
       if (!this.#activePass || this.#activeEnded) {
         throw new Error('ColorPassCoalescer pass proxy used after render pass ended');
       }
       return this.#activePass;
     };
+
+    const sharedTarget = (): GPURenderPassEncoder => {
+      if (!this.#activePass || !this.#activeEnded) {
+        throw new Error('ColorPassCoalescer shared pass proxy used outside an active shared pass');
+      }
+      return this.#activePass;
+    };
+
+    const recordSharedDraw = (): void => {
+      if (this.#sharedDrawRecorded) return;
+      this.#sharedDrawRecorded = true;
+      const host = this.#hostPassName;
+      const member = this.#currentPassName;
+      if (!this.#hostSupportsTimer || !host || !member || member === host) return;
+      for (let i = 0; i < this.#joinedCount; i++) {
+        if (this.#joinedNames[i] === member) return;
+      }
+      this.#joinedNames[this.#joinedCount++] = member;
+    };
+
+    const pushDebug = (): void => {
+      this.#debugGroupDepth++;
+    };
+    const popDebug = (): void => {
+      if (this.#debugGroupDepth > 0) this.#debugGroupDepth--;
+    };
+
+    this.#passProxy = createRenderPassProxy(passTarget, undefined, pushDebug, popDebug, () => {
+      if (this.#activePass && !this.#activeEnded) {
+        this.#activeEnded = true;
+      }
+    });
+    this.#sharedPassProxy = createRenderPassProxy(
+      sharedTarget,
+      recordSharedDraw,
+      pushDebug,
+      popDebug,
+      () => {},
+    );
 
     const rawEncoder = (): GPUCommandEncoder => {
       const enc = this.#rawEncoder;
@@ -224,6 +287,10 @@ export class ColorPassCoalescer {
           this.#activeHasDepth = descriptor.depthStencilAttachment != null;
           this.#activeReadOnlyDepth = descriptor.depthStencilAttachment?.depthReadOnly === true;
           this.#debugGroupDepth = 0;
+          this.#hostPassName = this.#currentPassName;
+          this.#hostSupportsTimer = descriptor.timestampWrites == null;
+          this.#joinedCount = 0;
+          this.#sharedDrawRecorded = false;
           return this.#passProxy;
         }
         return enc.beginRenderPass(descriptor);
@@ -323,10 +390,41 @@ export class ColorPassCoalescer {
     this.#activeHasDepth = false;
     this.#activeReadOnlyDepth = false;
     this.#debugGroupDepth = 0;
+    this.#currentPassName = '';
+    this.#hostPassName = '';
+    this.#hostSupportsTimer = false;
+    this.#joinedCount = 0;
+    this.#sharedDrawRecorded = false;
+    this.#frameGroupCount = 0;
     this.#sharedSlot.encoder = undefined as unknown as GPURenderPassEncoder;
     this.#sharedSlot.hasDepth = false;
     this.#sharedSlot.hasReadOnlyDepth = false;
     return this.#encoderWrapper;
+  }
+
+  /** Sets the active logical render-pass name before encoding into `ctx.encoder` / `ctx.sharedColorPass`. */
+  setActivePassName(name: string): void {
+    this.#currentPassName = name;
+  }
+
+  /** Number of coalesced host groups recorded so far in the current frame. */
+  get activeGroupCount(): number {
+    return this.#frameGroupCount;
+  }
+
+  /** Host pass name at `index` in `[0, activeGroupCount)`. */
+  groupHostAt(index: number): string {
+    return this.#frameGroups[index]?.host ?? '';
+  }
+
+  /** Number of joined downstream passes for the host group at `index`. */
+  groupJoinedCountAt(index: number): number {
+    return this.#frameGroups[index]?.joinedCount ?? 0;
+  }
+
+  /** Joined downstream pass name at `(groupIndex, memberIndex)`. */
+  groupJoinedAt(groupIndex: number, memberIndex: number): string {
+    return this.#frameGroups[groupIndex]?.joined[memberIndex] ?? '';
   }
 
   /** Marks whether `beginRenderPass` calls during the upcoming pass may remain open after `end()`. */
@@ -345,14 +443,56 @@ export class ColorPassCoalescer {
       this.flush();
       return undefined;
     }
-    this.#sharedSlot.encoder = this.#activePass;
+    this.#sharedDrawRecorded = false;
+    this.#sharedSlot.encoder = this.#sharedPassProxy;
     this.#sharedSlot.hasDepth = this.#activeHasDepth;
     this.#sharedSlot.hasReadOnlyDepth = this.#activeReadOnlyDepth;
     return this.#sharedSlot;
   }
 
+  #commitOpenHostGroup(): void {
+    const host = this.#hostPassName;
+    const joinedCount = this.#joinedCount;
+    const supportsTimer = this.#hostSupportsTimer;
+    this.#hostPassName = '';
+    this.#hostSupportsTimer = false;
+    this.#joinedCount = 0;
+    this.#sharedDrawRecorded = false;
+    if (!supportsTimer || !host || joinedCount <= 0) return;
+
+    let slot: CoalescedGroupSlot | undefined;
+    for (let i = 0; i < this.#frameGroupCount; i++) {
+      const candidate = this.#frameGroups[i];
+      if (candidate && candidate.host === host) {
+        slot = candidate;
+        break;
+      }
+    }
+    if (!slot) {
+      if (this.#frameGroupCount >= this.#frameGroups.length) {
+        this.#frameGroups.push({ host: '', joined: [], joinedCount: 0 });
+      }
+      slot = this.#frameGroups[this.#frameGroupCount++] as CoalescedGroupSlot;
+      slot.host = host;
+      slot.joinedCount = 0;
+    }
+    for (let j = 0; j < joinedCount; j++) {
+      const member = this.#joinedNames[j] ?? '';
+      if (!member) continue;
+      let seen = false;
+      for (let k = 0; k < slot.joinedCount; k++) {
+        if (slot.joined[k] === member) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen) slot.joined[slot.joinedCount++] = member;
+    }
+  }
+
   /** Ends any deferred `GPURenderPassEncoder` immediately. Safe when idle. */
   flush(): void {
+    this.#commitOpenHostGroup();
     const p = this.#activePass;
     this.#activePass = null;
     this.#activeEnded = false;
@@ -374,6 +514,12 @@ export class ColorPassCoalescer {
     this.#activeReadOnlyDepth = false;
     this.#debugGroupDepth = 0;
     this.#deferEligible = false;
+    this.#currentPassName = '';
+    this.#hostPassName = '';
+    this.#hostSupportsTimer = false;
+    this.#joinedCount = 0;
+    this.#sharedDrawRecorded = false;
+    this.#frameGroupCount = 0;
     this.#rawEncoder = null;
     this.#colorView = null;
     this.#depthView = null;

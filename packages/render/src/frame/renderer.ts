@@ -12,7 +12,6 @@
 // command buffer) are the only exceptions.
 import {
   ART_DIAL_DEFAULTS,
-  CRAFT_FLAG,
   type CraftTelemetry,
   createSeasonLook,
   emptyInputState,
@@ -37,6 +36,7 @@ import {
   type ShaderDebugMode,
   type ShaderDebugProbe,
   SIM_TICK_MS,
+  type SidekickRenderUpdate,
   type SnapshotViews,
   sanitizeSeasonLook,
   type ViewState,
@@ -56,6 +56,7 @@ import {
   unpackReadbackRows,
 } from './capture.ts';
 import { ColorPassCoalescer } from './coalesce.ts';
+import { type CoalescedGpuGroups, CoalescedGpuTelemetry } from './coalesce-telemetry.ts';
 import {
   beginPostPassContext,
   clearPostOverlayContext,
@@ -88,7 +89,14 @@ import {
   type PassMeta,
   type PassModule,
 } from './pass-filter.ts';
-import { discoverLazyPasses } from './passes-lazy.ts';
+import {
+  applyCraftStateToPasses,
+  applyRenderFlagsToPasses,
+  applyShaderDebugToPasses,
+  probeShaderDebugInPasses,
+  SidekickStateRouter,
+} from './pass-targets.ts';
+import { discoverLazyPasses, LazyEcology, lazySlot } from './passes-lazy.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
 import { FrameUniformWriter, type UniformInputs } from './uniforms.ts';
@@ -180,6 +188,8 @@ export interface RendererStats {
   /** Final presented output resolution in px. */
   outputWidth: number;
   outputHeight: number;
+  /** Downstream passes whose draws coalesced into each host pass's open color render pass (#5746). */
+  coalescedGpuPasses?: CoalescedGpuGroups;
 }
 
 interface Hists {
@@ -190,24 +200,6 @@ interface Hists {
   frame: Hist;
 }
 
-interface CraftLookaheadTarget {
-  setCraftLookaheadState(state: CraftTelemetry, enabled: boolean): void;
-}
-
-interface CraftPassTarget {
-  setCraftState(state: CraftTelemetry): void;
-}
-
-interface ShaderDebugPassTarget {
-  setMode(mode: ShaderDebugMode): void;
-  setSplitX(splitX: number): void;
-  requestProbe(normX: number, normY: number): Promise<ShaderDebugProbe | null>;
-}
-
-/**
- * Per-frame pass gate exposed structurally by `HullPass` (`#4953`, `#5174`) so `Renderer` can
- * skip passes suppressed outside the ring without eagerly importing the lazy `hull` pass module.
- */
 interface FramePassGate {
   readonly outside: boolean;
   setOutside(outside: boolean, passes: readonly RenderPass[]): boolean;
@@ -226,34 +218,6 @@ interface PassSlot {
   readonly load: (() => Promise<PassModule>) | null;
   loadPromise: Promise<PassModule> | null;
 }
-
-/**
- * A pass whose behaviour depends on render flags beyond its own creation flag (for example the sky
- * pass under `cylinder-light-sources`). The Renderer calls `setRenderFlags` with the worker's flags
- * once each time the pass is mounted, before its first `encode`.
- */
-interface RenderFlagsTarget {
-  setRenderFlags(flags: ReadonlySet<string>): void;
-}
-
-const takesRenderFlags = (p: RenderPass | undefined): p is RenderPass & RenderFlagsTarget =>
-  Boolean(p && typeof (p as Partial<RenderFlagsTarget>).setRenderFlags === 'function');
-
-const takesCraftLookahead = (p: RenderPass): p is RenderPass & CraftLookaheadTarget =>
-  typeof (p as Partial<CraftLookaheadTarget>).setCraftLookaheadState === 'function';
-
-const isCraftPass = (p: RenderPass | undefined): p is RenderPass & CraftPassTarget =>
-  Boolean(
-    p && p.name === 'craft' && typeof (p as Partial<CraftPassTarget>).setCraftState === 'function',
-  );
-
-const isShaderDebugPass = (p: RenderPass | undefined): p is RenderPass & ShaderDebugPassTarget =>
-  Boolean(
-    p &&
-      typeof (p as Partial<ShaderDebugPassTarget>).setMode === 'function' &&
-      typeof (p as Partial<ShaderDebugPassTarget>).setSplitX === 'function' &&
-      typeof (p as Partial<ShaderDebugPassTarget>).requestProbe === 'function',
-  );
 
 const isFrameGatePass = (p: RenderPass | undefined): p is FrameGatePass => {
   if (!p) return false;
@@ -279,6 +243,7 @@ export class Renderer {
     internalHeight: 0,
     outputWidth: 0,
     outputHeight: 0,
+    coalescedGpuPasses: {},
   };
   readonly uniforms = new FrameUniformWriter();
   readonly origin = emptyOrigin();
@@ -287,11 +252,13 @@ export class Renderer {
   /** Last known good camera, after interpolation and look prediction. */
   readonly view: ViewState = emptyViewState();
   readonly #opts: RendererOptions;
+  readonly #ecology: LazyEcology;
   #slots: PassSlot[] | null;
   readonly #mountedSlots = new Map<RenderPass, PassSlot>();
   readonly #droppedSlots = new Set<PassSlot>();
   readonly #targets = new SceneTargets();
   readonly #coalescer = new ColorPassCoalescer();
+  readonly #coalesceTelemetry = new CoalescedGpuTelemetry();
   #latestGpuTotalMs = -1;
   readonly #internalSize = new Int32Array(2);
   readonly #jitterScratch = new Float32Array(2);
@@ -376,9 +343,11 @@ export class Renderer {
   #shaderDebugSplitX: number | undefined;
   #hasCraftState = false;
   readonly #craftState: MutableCraftTelemetry = defaultCraftTelemetry();
+  readonly #sidekick = new SidekickStateRouter();
 
   constructor(opts: RendererOptions) {
     this.#opts = opts;
+    this.#ecology = new LazyEcology(opts.flags);
     this.#quality = opts.quality;
     this.#preset = resolveQualityPreset(opts.quality, opts.preset);
     this.#wantedRange = resolveOutputRange(opts.outputRange);
@@ -395,15 +364,7 @@ export class Renderer {
           load: null,
           loadPromise: null,
         }))
-      : opts.lazyPasses
-        ? opts.lazyPasses.map((e) => ({
-            id: e.id,
-            meta: e.meta,
-            module: null,
-            load: e.load,
-            loadPromise: null,
-          }))
-        : null;
+      : (opts.lazyPasses?.map(lazySlot) ?? null);
     this.#hifiActive = opts.flags.has('render-hifi');
     this.#capInternalPixels = !opts.flags.has(NO_INTERNAL_PIXEL_CAP_FLAG);
     if (opts.artDials) this.setArtDials(opts.artDials);
@@ -494,6 +455,7 @@ export class Renderer {
     if (!first && this.#ring !== ring) {
       this.#pendingHistoryReset = true;
     }
+    this.#sidekick.syncRing(ring);
     this.#ring = ring;
     if (!this.#gpu) return;
     if (first) {
@@ -592,16 +554,19 @@ export class Renderer {
     this.#applyCraftState();
   }
 
+  /**
+   * Routes additive `?flags=sidekick` drone render updates without statically importing `sidekick`,
+   * preserving pre-init updates and GPU device recovery seamlessly (#5766).
+   */
+  setSidekickState(update: SidekickRenderUpdate): void {
+    if (!this.#destroyed) this.#sidekick.update(update, this.#passes);
+  }
+
   /** Requests a 1x1 on-demand depth/normal probe from an active `ShaderDebugPass` (#265). */
   probeShaderDebug(normX: number, normY: number): Promise<ShaderDebugProbe | null> {
-    if (this.#destroyed) return Promise.resolve(null);
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (isShaderDebugPass(p)) {
-        return p.requestProbe(normX, normY);
-      }
-    }
-    return Promise.resolve(null);
+    return this.#destroyed
+      ? Promise.resolve(null)
+      : probeShaderDebugInPasses(this.#passes, normX, normY);
   }
 
   /** Sets the drawing buffer size from CSS pixels and device pixel ratio. */
@@ -974,6 +939,11 @@ export class Renderer {
       if (ring) {
         ctx.ring = ring;
         const passes = this.#passes;
+        if (this.#firstFrameMs >= 0 && !this.#initPassesInFlight) {
+          const pending = this.#ecology.frame(ctx, passes, this.#ensureSlots());
+          if (pending)
+            void this.#mountAdditionalPasses(pending, ring, this.#setupGen, this.#reconcileGen);
+        }
         this.#nextGen.prepareFrame(device, passEncoder, ctx, width, height, passes);
         for (let i = 0; i < passes.length; i++) {
           const p = passes[i] as FrameHookPass;
@@ -1060,8 +1030,9 @@ export class Renderer {
             ctx.prepassPreparedSeq = ctx.frameSeq;
           }
           timer.beginSegment(i);
+          coalescer.setActivePassName(p.name);
           try {
-            p.encode(ctx);
+            if (this.#ecology.allow(p)) p.encode(ctx);
           } catch (e) {
             coalescer.abandon();
             timer.abort();
@@ -1079,7 +1050,9 @@ export class Renderer {
           }
         }
         finishPostOverlayFrame(this.#hooks, ctx, passEncoder, postEncoded);
+        coalescer.setActivePassName('');
         coalescer.flush();
+        this.#coalesceTelemetry.update(coalescer, this.stats.frames, this.stats);
         coalescer.setEligible(false);
         ctx.sharedColorPass = undefined;
         if (!postEncoded) timer.beginSegment(passes.length);
@@ -1190,6 +1163,8 @@ export class Renderer {
   /** Releases everything. The renderer cannot be used again. */
   destroy(): void {
     this.#destroyed = true;
+    this.#sidekick.clear();
+    this.#ecology.destroy();
     this.#recoveryToken++;
     this.#cancelRecoveryWait?.();
     const gpu = this.#gpu;
@@ -1216,21 +1191,13 @@ export class Renderer {
   }
 
   #ensureSlots(): readonly PassSlot[] {
-    if (this.#slots === null) {
-      this.#slots = discoverLazyPasses().map((e) => ({
-        id: e.id,
-        meta: e.meta,
-        module: null,
-        load: e.load,
-        loadPromise: null,
-      }));
-    }
+    this.#slots ??= discoverLazyPasses().map(lazySlot);
     return this.#slots;
   }
 
   #candidateSlots(ring: RingSpec | null): PassSlot[] {
     const all = this.#ensureSlots();
-    const flags = this.#opts.flags;
+    const flags = this.#ecology.flags;
     return all.filter((s) => s.meta === undefined || isPassEnabled(s.meta, flags, ring));
   }
 
@@ -1400,7 +1367,7 @@ export class Renderer {
     try {
       const mod = slot.module ?? (await (preloaded ?? this.#loadSlot(slot)));
       if (this.#destroyed || isStale?.() || this.#lostDevice === device) return null;
-      if (!isPassEnabled(mod, this.#opts.flags, ring)) return null;
+      if (!isPassEnabled(mod, this.#ecology.flags, ring)) return null;
       p = mod.default();
       const pass = p;
       await gpuErrorScope(device, `pass.init.${pass.name}`, () => pass.init(device, ring));
@@ -1555,7 +1522,7 @@ export class Renderer {
     for (const { slot, pass } of made) {
       if (
         !activeSet.has(slot) ||
-        (slot.module !== null && !isPassEnabled(slot.module, this.#opts.flags, activeRing)) ||
+        (slot.module !== null && !isPassEnabled(slot.module, this.#ecology.flags, activeRing)) ||
         alreadyMounted.has(slot) ||
         this.#droppedSlots.has(slot)
       ) {
@@ -1575,6 +1542,7 @@ export class Renderer {
     this.#applyRenderFlags();
     this.#applyShaderDebugState();
     if (this.#hasCraftState) this.#applyCraftState();
+    this.#sidekick.syncPasses(this.#passes);
     this.#syncSegments();
     this.#notifyOnPasses(activeRing);
   }
@@ -1611,6 +1579,7 @@ export class Renderer {
     this.#applyRenderFlags();
     this.#applyShaderDebugState();
     if (this.#hasCraftState) this.#applyCraftState();
+    this.#sidekick.syncPasses(this.#passes);
     const activeRing = this.#ring;
     if (activeRing && activeRing !== ring) {
       this.#reconcilePassesForRing(activeRing, true);
@@ -1645,37 +1614,16 @@ export class Renderer {
   }
 
   #applyRenderFlags(): void {
-    const flags = this.#opts.flags;
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (takesRenderFlags(p)) p.setRenderFlags(flags);
-    }
+    applyRenderFlagsToPasses(this.#passes, this.#opts.flags);
     this.#nextGen.applyToPasses(this.#passes);
   }
 
   #applyShaderDebugState(): void {
-    const mode = this.#shaderDebugMode;
-    const splitX = this.#shaderDebugSplitX;
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (isShaderDebugPass(p)) {
-        if (mode !== null) p.setMode(mode);
-        if (splitX !== undefined) p.setSplitX(splitX);
-      }
-    }
+    applyShaderDebugToPasses(this.#passes, this.#shaderDebugMode, this.#shaderDebugSplitX);
   }
 
   #applyCraftState(): void {
-    const craftEnabled = this.#opts.flags.has(CRAFT_FLAG);
-    for (let i = 0; i < this.#passes.length; i++) {
-      const p = this.#passes[i];
-      if (isCraftPass(p)) {
-        p.setCraftState(this.#craftState);
-      }
-      if (p && takesCraftLookahead(p)) {
-        p.setCraftLookaheadState(this.#craftState, craftEnabled);
-      }
-    }
+    applyCraftStateToPasses(this.#passes, this.#craftState, this.#opts.flags);
   }
 
   #dropPass(p: RenderPass, err: unknown, phase: string): void {
@@ -1703,6 +1651,7 @@ export class Renderer {
 
   #teardown(): void {
     this.#coalescer.abandon();
+    this.#coalesceTelemetry.reset(this.stats);
     this.#nextGen.finishFrame(this.#ctx);
     this.#nextGen.teardown();
     this.#ctx.sharedColorPass = undefined;

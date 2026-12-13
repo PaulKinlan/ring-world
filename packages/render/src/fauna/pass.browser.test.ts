@@ -6,14 +6,16 @@ import { emptyViewState, FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass } fro
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { PrepassPass } from '../prepass/pass.ts';
 import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { buildFaunaBatchFromItems, generateProceduralFaunaBatch } from './batch.ts';
+import { createSampleMorphologyGenome } from './modular/sample-genomes.ts';
 import * as localPassModule from './pass.ts';
 import createFaunaPass, { type FaunaPass, flag } from './pass.ts';
 import { FAUNA_FLAG } from './types.ts';
@@ -254,6 +256,64 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     }
   });
 
+  it('shares read-only opaque depth after prepass without losing animated or far bodies (#5715)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 100, u: 0, h: 3, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 0 }, true);
+    const pass = createFaunaPass() as FaunaPass;
+    const host: RenderPass = {
+      name: 'opaque',
+      order: PASS_ORDER.terrain,
+      async init() {},
+      setRing() {},
+      destroy() {},
+      encode(ctx) {
+        ctx.encoder
+          .beginRenderPass({
+            colorAttachments: [{ view: ctx.colorView, loadOp: 'clear', storeOp: 'store' }],
+            depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+          })
+          .end();
+      },
+    };
+    const errors: string[] = [];
+    const r = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      quality: 'high',
+      flags: new Set([flag, HIFI_FLAG]),
+      passes: [
+        { id: 'prepass', module: { default: () => new PrepassPass(), flag: HIFI_FLAG } },
+        { id: 'opaque', module: { default: () => host } },
+        { id: 'fauna', module: { default: () => pass, flag } },
+      ],
+      onFatal: (message) => errors.push(message),
+    });
+    renderers.push(r);
+    r.setRing(debugRing());
+    await r.start();
+    await waitForPassInit(
+      () => r.stats.passes.includes('fauna') && r.stats.passes.includes('prepass'),
+    );
+    const empty = await captureFrame(r);
+    pass.setFaunaBatch(
+      buildFaunaBatchFromItems('debug-ring', [
+        { bodyPlan: 'grazer', s: 110, u: -2, h: 2, yawRad: 1, speedMps: 3, bodyLengthM: 3 },
+        { bodyPlan: 'glider', s: 210, u: 25, h: 3, yawRad: 1, speedMps: 3, bodyLengthM: 18 },
+      ]),
+    );
+    pass.setReducedMotion(true);
+    const shared = await captureFrame(r);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(3);
+    expect(diffPixels(empty.rgba, shared.rgba)).toBeGreaterThan(100);
+    pass.setIsolatedTiming(true);
+    const standalone = await captureFrame(r);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(diffPixels(shared.rgba, standalone.rgba)).toBeLessThan(10);
+    expect(errors).toEqual([]);
+  });
+
   it('measures standalone gpu.fauna pass time at laptop (1080p) and hero (1440p) with zero validation errors', async (t) => {
     if (!navigator.gpu) return t.skip();
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -310,6 +370,14 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
           frames: adapterTier.software ? 6 : 24,
           count: 1024,
         },
+        {
+          // Live sim capacity, all in front and within the two expensive LODs.
+          label: 'hero-dense',
+          width: adapterTier.hero.width,
+          height: adapterTier.hero.height,
+          frames: adapterTier.software ? 1 : 24,
+          count: 192,
+        },
       ] as const) {
         const colorTex = device.createTexture({
           size: [tier.width, tier.height],
@@ -325,13 +393,14 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
         const depthView = depthTex.createView();
 
         try {
+          const dense = tier.label === 'hero-dense';
           pass.setFaunaBatch(
             generateProceduralFaunaBatch(
               ring,
               'debug-ring',
-              { ts0: 0, s: 100, u: 0, h: 2.5 },
+              { ts0: 0, s: dense ? 130 : 100, u: 0, h: 2.5 },
               tier.count,
-              320,
+              dense ? 14 : 320,
             ),
           );
           const samplesMs: number[] = [];
@@ -453,6 +522,7 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
               `[render-fauna #1304] gpu.fauna ${tier.label} (${tier.width}x${tier.height}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): timestamps unsupported on adapter`,
             );
           }
+          if (dense) expect(pass.stats.lastVisibleCount).toBe(192);
           expect(pass.stats.lastVisibleCount).toBeGreaterThan(150);
           expect(pass.stats.lastCoalesced).toBe(false);
         } finally {
@@ -554,5 +624,78 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.05, fovRad: 1.0, timeS: 3.2 }, true);
     const rm2 = (await captureFrame(r)).rgba.slice();
     expect(diffPixels(rm1, rm2)).toBe(0);
+  });
+
+  it('renders distinct modular MorphologyGenome silhouettes on WebGPU and toggles cleanly via no-modular-fauna (#5675)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.06, fovRad: 1.0, timeS: 1.0 }, true);
+
+    const fatalErrors: string[] = [];
+    const faunaPass = createFaunaPass() as FaunaPass;
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      flags: new Set([FAUNA_FLAG]),
+      quality: 'high',
+      passes: [
+        { id: 'backdrop', module: { default: () => backdropWithDepthPass() } },
+        { id: 'fauna', module: { default: () => faunaPass, flag } },
+      ],
+      view,
+      input: null,
+      onFatal: (m) => fatalErrors.push(m),
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('fauna'));
+
+    const modBatch = {
+      ringKey: 'modular-webgpu-test' as const,
+      count: 2,
+      ts0: new Float64Array([0, 0]),
+      s: new Float64Array([7.5, 7.5]),
+      u: new Float64Array([-1.6, 1.6]),
+      h: new Float32Array([10.0, 10.0]),
+      yawRad: new Float32Array([Math.PI * 0.45, Math.PI * 0.55]),
+      speedMps: new Float32Array([2.0, 1.5]),
+      speciesId: new Uint16Array([0, 1]),
+      species: [
+        {
+          id: 0,
+          bodyPlan: 'grazer' as const,
+          morphology: createSampleMorphologyGenome('grazer', 101, { gravityG: 0.35 }),
+          bodyLengthM: 3.2,
+          shoulderHeightM: 2.3,
+          cruiseSpeedMps: 4,
+          baseRgb: [0.36, 0.3, 0.24] as const,
+          accentRgb: [0.2, 0.52, 0.48] as const,
+        },
+        {
+          id: 1,
+          bodyPlan: 'grazer' as const,
+          morphology: createSampleMorphologyGenome('grazer', 202, { gravityG: 1.8 }),
+          bodyLengthM: 3.2,
+          shoulderHeightM: 1.6,
+          cruiseSpeedMps: 3,
+          baseRgb: [0.28, 0.24, 0.3] as const,
+          accentRgb: [0.55, 0.28, 0.16] as const,
+        },
+      ],
+    };
+
+    faunaPass.setFaunaBatch(modBatch);
+    const modularFrame = (await captureFrame(r)).rgba.slice();
+    expect(faunaPass.modularAtlasStats?.activeSlots).toBe(2);
+    expect(faunaPass.stats.lastVisibleCount).toBe(2);
+    expect(faunaPass.stats.lastDrawCalls).toBeGreaterThanOrEqual(2);
+
+    // Toggling ?flags=no-modular-fauna restores the 5 legacy plans with visibly different silhouette.
+    faunaPass.setModularFaunaEnabled(false);
+    const legacyFrame = (await captureFrame(r)).rgba.slice();
+    expect(faunaPass.modularAtlasStats?.activeSlots).toBe(0);
+    expect(diffPixels(modularFrame, legacyFrame)).toBeGreaterThan(25);
+    expect(fatalErrors).toEqual([]);
   });
 });

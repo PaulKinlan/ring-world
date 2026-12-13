@@ -1,21 +1,21 @@
 // Public exports for packages/sim/src/player (#1495, #2049).
+export { createHeightFieldGround } from './capsule.ts';
 export {
   createFlatGround,
-  createHeightFieldGround,
   EYE_HEIGHT_M,
   RUN_SPEED_MPS,
   WALK_SPEED_MPS,
   wrapPlayerAbsS,
   wrapPlayerDeltaS,
-} from './capsule.ts';
+} from './geom.ts';
 export {
   type PlacementResult,
   resolvePlacement,
   type SafePlacementOptions,
   safePlacement,
 } from './place.ts';
+export { defaultGroundForRing } from './ring-ground.ts';
 export {
-  defaultGroundForRing,
   getPlayerState,
   getTraversalFeelState,
   placePlayer,

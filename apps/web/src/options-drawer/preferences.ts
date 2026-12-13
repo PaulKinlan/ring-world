@@ -2,9 +2,52 @@
 // & Field Exploration Pack (#2330, decision 2026-12-09-graduate-flags-to-core-with-options).
 // Pure, SSR/private-browsing safe, zero eager heavy-package imports.
 import { parseFlags } from '@arcward/core';
+import {
+  FIELD_EXPLORATION_PACK_FLAGS,
+  GRADUATED_CORE_FLAGS,
+  LIVING_RING_OPTION_FLAGS,
+  LIVING_RING_OPTION_SET,
+  RING_TRAVEL_PACK_FLAGS,
+  WAVE1_GRADUATED_CORE_FLAGS,
+  WAVE2_GRADUATED_CORE_FLAGS,
+  WAVE3_GRADUATED_CORE_FLAGS,
+} from './packs.ts';
+import {
+  CAMERA_FOV_CHANGE_EVENT,
+  clampCameraFovDeg,
+  DEFAULT_CAMERA_FOV_DEG,
+  DEFAULT_OPTIONS_PREFERENCES,
+  loadOptionsPreferences,
+  MAX_CAMERA_FOV_DEG,
+  MIN_CAMERA_FOV_DEG,
+  normalizeOptionsPreferences,
+  OPTIONS_STORAGE_KEY,
+  type OptionsPreferences,
+  saveOptionsPreferences,
+} from './storage.ts';
+
+export {
+  CAMERA_FOV_CHANGE_EVENT,
+  clampCameraFovDeg,
+  DEFAULT_CAMERA_FOV_DEG,
+  DEFAULT_OPTIONS_PREFERENCES,
+  FIELD_EXPLORATION_PACK_FLAGS,
+  GRADUATED_CORE_FLAGS,
+  LIVING_RING_OPTION_FLAGS,
+  loadOptionsPreferences,
+  MAX_CAMERA_FOV_DEG,
+  MIN_CAMERA_FOV_DEG,
+  normalizeOptionsPreferences,
+  OPTIONS_STORAGE_KEY,
+  type OptionsPreferences,
+  RING_TRAVEL_PACK_FLAGS,
+  saveOptionsPreferences,
+  WAVE1_GRADUATED_CORE_FLAGS,
+  WAVE2_GRADUATED_CORE_FLAGS,
+  WAVE3_GRADUATED_CORE_FLAGS,
+};
 
 export const OPTIONS_DRAWER_FLAG = 'options-drawer';
-export const OPTIONS_STORAGE_KEY = 'arcward.options.v1';
 
 export type OptionCategoryId =
   | 'world-visuals'
@@ -53,66 +96,6 @@ export interface OptionToggleDefinition {
   readonly applyMode: OptionApplyMode;
   readonly shortcut?: string;
 }
-
-/**
- * Wave 1 graduated exploration & UI core defaults (`defaultOn: true` in Options Drawer):
- * low-overhead, zero-clutter features providing clean controls help, contextual HUD decluttering,
- * contrast-adaptive scrims, accessible comfort settings, survey callouts, and instant class switching.
- */
-export const WAVE1_GRADUATED_CORE_FLAGS: readonly string[] = Object.freeze([
-  'contextual-hud',
-  'ui-adaptive-scrim',
-  'controls-guide',
-  'a11y-settings',
-  'ui-survey-callouts',
-  'instant-class-switch',
-]);
-
-/**
- * Wave 2 graduated craft core default (`defaultOn: true` in Options Drawer & core).
- * Field Guide, Expedition Journal, Ring Mini-Map & Flight Autopilot demoted to opt-in under `#5374`.
- */
-export const WAVE2_GRADUATED_CORE_FLAGS: readonly string[] = Object.freeze(['craft']);
-
-/**
- * Wave 3 graduated audio core defaults (`defaultOn: true` in Options Drawer).
- * Field Journal & Ring Thermals demoted to opt-in under `#5374`.
- */
-export const WAVE3_GRADUATED_CORE_FLAGS: readonly string[] = Object.freeze([
-  'audio-ambience',
-  'audio-stings',
-]);
-
-/** Union of all Wave 1–3 graduated core flags activated cleanly in the Options Drawer. */
-export const GRADUATED_CORE_FLAGS: readonly string[] = Object.freeze([
-  ...WAVE1_GRADUATED_CORE_FLAGS,
-  ...WAVE2_GRADUATED_CORE_FLAGS,
-  ...WAVE3_GRADUATED_CORE_FLAGS,
-]);
-
-/** All 10 opt-in Field Exploration Pack instruments (`#2330`), toggled together or individually. */
-export const FIELD_EXPLORATION_PACK_FLAGS: readonly string[] = Object.freeze([
-  'waypoints',
-  'eclipse-watch',
-  'star-compass',
-  'biome-scanner',
-  'outpost-radio',
-  'thermal-radar',
-  'arch-lens',
-  'ring-codex',
-  'flythrough-tours',
-  'ambient-mixer',
-]);
-
-/** All 6 Ring-Native Travel Mechanics (`#173`), toggled together or individually. */
-export const RING_TRAVEL_PACK_FLAGS = Object.freeze([
-  'chord-drive',
-  'coriolis-hops',
-  'rim-ascender',
-  'ring-thermals',
-  'hydro-skimmer',
-  'craft',
-] as const);
 
 const WAVE1_CORE_SET = new Set<string>(WAVE1_GRADUATED_CORE_FLAGS);
 const GRADUATED_CORE_SET = new Set<string>(GRADUATED_CORE_FLAGS);
@@ -186,6 +169,35 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Precipitation & Storm Barometer',
         description:
           'GPU rain, snow and dust sheets, wet-surface sheen & synoptic barometer readout.',
+        category: 'world-visuals',
+        defaultOn: true,
+        applyMode: 'reload',
+      },
+      {
+        id: 'fauna',
+        flag: 'fauna',
+        label: 'Ring-Native Wildlife (Fauna)',
+        description:
+          'Procedural boid herds, local terrain steering (< 400 m) & spatial wildlife calls.',
+        category: 'world-visuals',
+        defaultOn: true,
+        applyMode: 'reload',
+      },
+      {
+        id: 'season-look',
+        flag: 'season-look',
+        label: 'Seasonal Surface Look',
+        description: 'Year-round seasonal colour progression across trees, grass, ground & water.',
+        category: 'world-visuals',
+        defaultOn: true,
+        applyMode: 'reload',
+      },
+      {
+        id: 'caves-lighting',
+        flag: 'caves-lighting',
+        label: 'Caves Lighting & Starwell Shafts',
+        description:
+          'Skylight/starwell shafts inside caves, subterranean enclosure lighting & suit headlamp (Shift+C).',
         category: 'world-visuals',
         defaultOn: true,
         applyMode: 'reload',
@@ -670,165 +682,51 @@ const SEARCH_HAYSTACK = new Map(
     `${item.label} ${item.description} ${item.flag} ${item.category} ${item.shortcut ?? ''}`.toLowerCase(),
   ]),
 );
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const VALID_FLAG_RE = /^[a-z0-9-]+$/;
-
-export const DEFAULT_CAMERA_FOV_DEG = 80;
-export const MIN_CAMERA_FOV_DEG = 50;
-export const MAX_CAMERA_FOV_DEG = 110;
-export const CAMERA_FOV_CHANGE_EVENT = 'arcward:camera-fov';
-
-/** Clamps a horizontal camera field of view (degrees) into `[50, 110]` (fallback `80`). */
-export function clampCameraFovDeg(raw: unknown): number {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_CAMERA_FOV_DEG;
-  return Math.round(Math.min(MAX_CAMERA_FOV_DEG, Math.max(MIN_CAMERA_FOV_DEG, raw)));
-}
-
-export interface OptionsPreferences {
-  readonly version: 1;
-  /** Per-flag user overrides (`true` = enabled by user, `false` = disabled by user). */
-  readonly flagOverrides: Readonly<Record<string, boolean>>;
-  /** Quick master audio mute managed alongside `arcward.a11y.v1` gain sliders. */
-  readonly audioMuted: boolean;
-  /** Resting horizontal camera FOV in degrees at 16:9 (`50..110`, default `80`, #4857). */
-  readonly fovDeg: number;
-}
-
-export const DEFAULT_OPTIONS_PREFERENCES: OptionsPreferences = Object.freeze({
-  version: 1,
-  flagOverrides: Object.freeze({}),
-  audioMuted: false,
-  fovDeg: DEFAULT_CAMERA_FOV_DEG,
-});
-
-/** Normalizes untrusted or partial stored preferences safely (zero prototype pollution). */
-export function normalizeOptionsPreferences(raw: unknown): OptionsPreferences {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return DEFAULT_OPTIONS_PREFERENCES;
-  }
-  const obj = raw as Record<string, unknown>;
-  const flagOverrides: Record<string, boolean> = Object.create(null) as Record<string, boolean>;
-  const rawOverrides = Object.hasOwn(obj, 'flagOverrides') ? obj.flagOverrides : undefined;
-  if (rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)) {
-    for (const [key, val] of Object.entries(rawOverrides as Record<string, unknown>)) {
-      const clean = key.trim().toLowerCase();
-      if (FORBIDDEN_KEYS.has(key) || FORBIDDEN_KEYS.has(clean)) continue;
-      if (!VALID_FLAG_RE.test(clean) || typeof val !== 'boolean') continue;
-      flagOverrides[clean] = val;
-    }
-  }
-  const plainOverrides: Record<string, boolean> = {};
-  for (const k of Object.keys(flagOverrides).sort()) {
-    plainOverrides[k] = Boolean(flagOverrides[k]);
-  }
-  const rawAudioMuted = Object.hasOwn(obj, 'audioMuted') ? obj.audioMuted : undefined;
-  const rawFovDeg = Object.hasOwn(obj, 'fovDeg') ? obj.fovDeg : undefined;
-  return Object.freeze({
-    version: 1,
-    flagOverrides: Object.freeze(plainOverrides),
-    audioMuted: rawAudioMuted === true,
-    fovDeg: clampCameraFovDeg(rawFovDeg),
-  });
-}
-
-/** Reads persisted `arcward.options.v1` preferences safely (never throws in SSR / private browsing). */
-export function loadOptionsPreferences(
-  storage?: Pick<Storage, 'getItem'> | null,
-): OptionsPreferences {
-  let target = storage;
-  if (target === undefined) {
-    try {
-      target = typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
-    } catch {
-      target = null;
-    }
-  }
-  if (!target || typeof target.getItem !== 'function') return DEFAULT_OPTIONS_PREFERENCES;
-  try {
-    const raw = target.getItem(OPTIONS_STORAGE_KEY);
-    if (!raw) return DEFAULT_OPTIONS_PREFERENCES;
-    return normalizeOptionsPreferences(JSON.parse(raw));
-  } catch {
-    return DEFAULT_OPTIONS_PREFERENCES;
-  }
-}
-
-/** Keys the Drawer owns inside the shared `arcward.options.v1` object. */
-const DRAWER_PREFERENCE_KEYS: ReadonlySet<string> = new Set([
-  'version',
-  'flagOverrides',
-  'audioMuted',
-  'fovDeg',
-]);
-/** Same cap as the ⚙ Options panel uses for this key; larger blobs are treated as corrupt. */
-const MAX_SHARED_OPTIONS_BYTES = 16 * 1024;
-
-/**
- * Keys other writers keep in `arcward.options.v1` (the ⚙ Options panel stores quality, UI
- * scale, FPS counter and audio there). Read back so a Drawer save never erases them (#4741).
- */
-function readForeignOptionKeys(target: Partial<Pick<Storage, 'getItem'>>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  if (typeof target.getItem !== 'function') return out;
-  try {
-    const raw = target.getItem(OPTIONS_STORAGE_KEY);
-    if (!raw || raw.length > MAX_SHARED_OPTIONS_BYTES) return out;
-    const prev: unknown = JSON.parse(raw);
-    if (!prev || typeof prev !== 'object' || Array.isArray(prev)) return out;
-    for (const [key, value] of Object.entries(prev as Record<string, unknown>)) {
-      if (FORBIDDEN_KEYS.has(key) || DRAWER_PREFERENCE_KEYS.has(key)) continue;
-      out[key] = value;
-    }
-  } catch {
-    // Corrupt shared data: drop it and write the Drawer's own keys only.
-  }
-  return out;
-}
-
-/**
- * Writes normalized preferences safely to storage, keeping keys owned by the ⚙ Options panel.
- * Returns false if storage rejects.
- */
-export function saveOptionsPreferences(
-  prefs: OptionsPreferences,
-  storage?: (Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>>) | null,
-): boolean {
-  let target = storage;
-  if (target === undefined) {
-    try {
-      target = typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
-    } catch {
-      target = null;
-    }
-  }
-  if (!target || typeof target.setItem !== 'function') return false;
-  try {
-    const merged = Object.assign(readForeignOptionKeys(target), normalizeOptionsPreferences(prefs));
-    target.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(merged));
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
 export function isOptionOptedOut(requested: ReadonlySet<string>, flag: string): boolean {
   return requested.has(`no-${flag}`) || requested.has(`-${flag}`);
 }
 
+/** True when `flag` is an M3 Living Ring default suppressed by `?flags=no-living-ring` or `no-render-hifi`. */
+export function isLivingRingOptedOutByUmbrella(
+  requested: ReadonlySet<string>,
+  flag: string,
+): boolean {
+  if (!LIVING_RING_OPTION_SET.has(flag)) return false;
+  if (isOptionOptedOut(requested, 'living-ring')) return true;
+  return !requested.has('render-hifi') && isOptionOptedOut(requested, 'render-hifi');
+}
+
+export interface ResolveEffectiveOptionOptions {
+  readonly lowStart?: boolean;
+  readonly pendingReloadFlags?: ReadonlySet<string>;
+}
+
 /**
- * Resolves the effective boolean state for a catalog flag, honoring URL overrides first
- * (`?flags=name` or `?flags=no-name` / `-name`), then persisted `localStorage` overrides,
- * then `app.flags` runtime state, and finally the catalog's `defaultOn`.
+ * Resolves the effective boolean state for a catalog flag, honoring explicit URL overrides first
+ * (`?flags=name` or `?flags=no-name` / `-name`), umbrella opt-outs (`no-living-ring`) & low-start
+ * skips (`?q=low`), then persisted `localStorage` overrides, `app.flags`, and catalog `defaultOn`.
  */
 export function resolveEffectiveOptionEnabled(
   flag: string,
   prefs: OptionsPreferences,
   urlRequested: ReadonlySet<string>,
   activeAppFlags: ReadonlySet<string>,
+  options?: ResolveEffectiveOptionOptions,
 ): boolean {
   if (urlRequested.has(flag)) return true;
   if (isOptionOptedOut(urlRequested, flag)) return false;
+  const skippedByBootContext =
+    isLivingRingOptedOutByUmbrella(urlRequested, flag) ||
+    (options?.lowStart === true && LIVING_RING_OPTION_SET.has(flag));
+  if (
+    skippedByBootContext &&
+    !activeAppFlags.has(flag) &&
+    !options?.pendingReloadFlags?.has(flag)
+  ) {
+    return false;
+  }
   const override = Object.hasOwn(prefs.flagOverrides, flag) ? prefs.flagOverrides[flag] : undefined;
   if (typeof override === 'boolean') return override;
   if (activeAppFlags.has(flag)) return true;
@@ -1035,6 +933,11 @@ export function isRingTravelPackEnabled(
   );
 }
 
+export interface BuildOptionsReloadFlagListOptions {
+  readonly lowStart?: boolean;
+  readonly pendingReloadFlags?: ReadonlySet<string>;
+}
+
 /**
  * Computes the target `?flags=` token list for a reload-required option change while
  * preserving active flags not managed by the Options Drawer and setting explicit `no-<flag>`
@@ -1044,8 +947,10 @@ export function buildOptionsReloadFlagList(
   currentSearch: string,
   activeAppFlags: readonly string[],
   prefs: OptionsPreferences,
+  options?: BuildOptionsReloadFlagListOptions,
 ): string[] {
   const urlRequested = parseFlags(currentSearch);
+  const activeSet = new Set(activeAppFlags);
   const next = new Set<string>();
 
   for (const raw of urlRequested) {
@@ -1067,13 +972,26 @@ export function buildOptionsReloadFlagList(
 
   for (const [flag, enabled] of Object.entries(prefs.flagOverrides)) {
     const entry = CATALOG_BY_FLAG.get(flag);
+    const skippedLivingRing =
+      options !== undefined &&
+      LIVING_RING_OPTION_SET.has(flag) &&
+      (options.lowStart === true || isLivingRingOptedOutByUmbrella(urlRequested, flag));
     if (enabled) {
+      // Preserve ?q=low or ?flags=no-living-ring skips unless this flag was active or toggled in-session.
+      if (
+        skippedLivingRing &&
+        !urlRequested.has(flag) &&
+        !activeSet.has(flag) &&
+        !options.pendingReloadFlags?.has(flag)
+      ) {
+        continue;
+      }
       next.delete(`no-${flag}`);
       next.delete(`-${flag}`);
       next.add(flag);
     } else {
       next.delete(flag);
-      if (entry?.defaultOn) {
+      if (entry?.defaultOn && !skippedLivingRing) {
         next.add(`no-${flag}`);
       }
     }

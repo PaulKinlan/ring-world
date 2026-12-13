@@ -5,7 +5,7 @@ import type { Quality } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { parseKtx2Bc5 } from './ktx2.ts';
 import {
-  parseSurfaceManifest,
+  fetchSurfaceManifest,
   resolveSurfaceUrl,
   SURFACE_COUNT,
   SURFACE_DEFAULTS,
@@ -23,11 +23,17 @@ import {
 import {
   type ProvinceSurfaceSet,
   packSurfaceUniforms,
-  prioritizedSurfaceIds,
   resolveProvinceSurfaceSet,
   SURFACE_META_BYTE_OFFSET,
   SURFACE_UNIFORMS_BYTES,
 } from './provinces.ts';
+import {
+  hasUnresidentProvinceSurfaces,
+  isScopeResident,
+  type SurfaceStreamScope,
+  selectStreamQueue,
+  targetSurfaceIdsForScope,
+} from './streaming.ts';
 
 export type SurfaceLibraryState = 'idle' | 'streaming' | 'ready' | 'error';
 
@@ -54,6 +60,10 @@ export interface SurfaceLibraryOptions {
   readonly enabled?: boolean;
   /** Initial province style or id driving colour-free surface tinting and priority order. */
   readonly province?: string | ProvinceStyleData | ProvinceSurfaceSet;
+  /** Streaming scope (`'province'` lazy-loads active province layers first; `'all'` streams every layer). */
+  readonly streamScope?: SurfaceStreamScope;
+  /** Whether to resolve ring-native alien surface slots (default `true`; `false` for `?flags=no-alien-surfaces`). */
+  readonly alienSurfaces?: boolean;
   /** Base URL serving `manifest.json` and `1k/` / `2k/` subtrees (default `/assets/surfaces/`). */
   readonly baseUrl?: string;
   /** Maximum concurrent surface pair fetches during streaming (default `3`). */
@@ -177,28 +187,18 @@ export function generateRgbaMipChain(
 async function defaultDecodePng(bytes: Uint8Array): Promise<SurfacePngPixels> {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  const blob = new Blob([copy], { type: 'image/png' });
-  const bitmap = await createImageBitmap(blob, {
+  const bitmap = await createImageBitmap(new Blob([copy], { type: 'image/png' }), {
     colorSpaceConversion: 'none',
     premultiplyAlpha: 'none',
   });
   try {
     const { width, height } = bitmap;
-    if (typeof OffscreenCanvas !== 'undefined') {
-      const canvas = new OffscreenCanvas(width, height);
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) throw new Error('surface library: OffscreenCanvas 2d context unavailable');
-      ctx.drawImage(bitmap, 0, 0);
-      const img = ctx.getImageData(0, 0, width, height);
-      const out = new Uint8Array(img.data.byteLength);
-      out.set(img.data);
-      return { width, height, data: out };
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    const canvas =
+      typeof OffscreenCanvas !== 'undefined'
+        ? new OffscreenCanvas(width, height)
+        : Object.assign(document.createElement('canvas'), { width, height });
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) throw new Error('surface library: canvas 2d context unavailable');
+    if (!ctx) throw new Error('surface library: 2d canvas context unavailable');
     ctx.drawImage(bitmap, 0, 0);
     const img = ctx.getImageData(0, 0, width, height);
     const out = new Uint8Array(img.data.byteLength);
@@ -325,7 +325,9 @@ export function createSurfaceLibrary(
   let tier: SurfaceTier = surfaceTierForQuality(quality);
   const format: SurfaceFormat = options.formatOverride ?? selectSurfaceFormat(device.features);
   let enabled = options.enabled ?? false;
-  let province: ProvinceSurfaceSet = resolveProvinceSurfaceSet(options.province);
+  const streamScope: SurfaceStreamScope = options.streamScope ?? 'province';
+  const alienSurfaces = options.alienSurfaces ?? true;
+  let province: ProvinceSurfaceSet = resolveProvinceSurfaceSet(options.province, { alienSurfaces });
   const baseUrl = options.baseUrl ?? `${import.meta.env.BASE_URL}assets/surfaces/`;
   const rawConcurrency = options.maxConcurrency;
   const maxConcurrency =
@@ -604,13 +606,116 @@ export function createSurfaceLibrary(
     }
   }
 
+  const activeTargets = (priorityIds?: readonly SurfaceId[]) =>
+    targetSurfaceIdsForScope(province, streamScope, priorityIds);
+
   function abort(): void {
     generation++;
     controller?.abort();
     controller = null;
     if (state === 'streaming') {
-      state = readyCount === SURFACE_COUNT ? 'ready' : 'idle';
+      state = isScopeResident(activeTargets(), residentMask) ? 'ready' : 'idle';
     }
+  }
+
+  async function startStreaming(priorityIds?: readonly SurfaceId[]): Promise<SurfaceStreamReport> {
+    const startMs = performance.now();
+    if (destroyed) {
+      return { tier, format, loaded: 0, failed: [], aborted: true, elapsedMs: 0 };
+    }
+    const targets = activeTargets(priorityIds);
+    if (loadedTier === tier && isScopeResident(targets, residentMask)) {
+      state = 'ready';
+      return { tier, format, loaded: readyCount, failed: [], aborted: false, elapsedMs: 0 };
+    }
+    abort();
+    const targetTier = tier;
+    const gen = generation;
+    controller = new AbortController();
+    const { signal } = controller;
+    state = 'streaming';
+
+    const abortedReport = (): SurfaceStreamReport => ({
+      tier: targetTier,
+      format,
+      loaded: readyCount,
+      failed: [],
+      aborted: true,
+      elapsedMs: performance.now() - startMs,
+    });
+
+    try {
+      if (!cachedManifest) {
+        const manifestUrl = resolveSurfaceUrl(baseUrl, 'manifest.json');
+        const parsed = await fetchSurfaceManifest(fetchFn, manifestUrl, signal);
+        if (destroyed || gen !== generation || signal.aborted) return abortedReport();
+        cachedManifest = parsed;
+        const nextStats: Partial<Record<SurfaceId, SurfaceStats>> = {};
+        for (const entry of parsed.surfaces) {
+          nextStats[entry.id] = {
+            defaultTileSizeM: entry.defaultTileSizeM,
+            meanHeight: entry.stats.meanHeight,
+            meanRoughness: entry.stats.meanRoughness,
+          };
+        }
+        manifestStats = nextStats;
+      }
+      if (loadedTier !== targetTier) allocateTierArrays(cachedManifest, targetTier);
+    } catch (err) {
+      if (destroyed || gen !== generation || signal.aborted) return abortedReport();
+      state = 'error';
+      obs.error(err, { kind: 'render.surface.manifest', tier: targetTier, format });
+      return {
+        tier: targetTier,
+        format,
+        loaded: 0,
+        failed: [...targets],
+        aborted: false,
+        elapsedMs: performance.now() - startMs,
+      };
+    }
+
+    const [targetNormal, targetHr] = [normalTex, hrTex];
+    const entryById = new Map(cachedManifest.surfaces.map((e) => [e.id, e]));
+    const queue = selectStreamQueue(activeTargets(priorityIds), residentMask);
+    const failed: SurfaceId[] = [];
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < queue.length) {
+        if (destroyed || gen !== generation || signal.aborted) return;
+        const id = queue[cursor++] as SurfaceId;
+        const entry = entryById.get(id);
+        if (!entry) continue;
+        try {
+          await loadSurfacePair(entry, targetTier, targetNormal, targetHr, gen, signal);
+        } catch (err) {
+          if (destroyed || gen !== generation || signal.aborted) return;
+          failed.push(id);
+          obs.error(err, { kind: 'render.surface.layer', surfaceId: id, tier: targetTier, format });
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(maxConcurrency, queue.length) }, () => worker()),
+    );
+
+    const aborted = destroyed || gen !== generation || signal.aborted;
+    if (!aborted) {
+      state =
+        failed.length === 0 && isScopeResident(activeTargets(priorityIds), residentMask)
+          ? 'ready'
+          : 'error';
+    }
+    return {
+      tier: targetTier,
+      format,
+      loaded: readyCount,
+      failed,
+      aborted,
+      elapsedMs: performance.now() - startMs,
+    };
   }
 
   return {
@@ -661,131 +766,21 @@ export function createSurfaceLibrary(
       flushUniforms();
     },
     setProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void {
-      const next = resolveProvinceSurfaceSet(styleOrId);
+      const next = resolveProvinceSurfaceSet(styleOrId, { alienSurfaces });
       if (next === province) return;
       province = next;
       flushUniforms();
+      if (
+        !destroyed &&
+        streamScope === 'province' &&
+        cachedManifest &&
+        loadedTier === tier &&
+        hasUnresidentProvinceSurfaces(province, residentMask)
+      ) {
+        void startStreaming();
+      }
     },
-    async startStreaming(priorityIds?: readonly SurfaceId[]): Promise<SurfaceStreamReport> {
-      const startMs = performance.now();
-      if (destroyed) {
-        return { tier, format, loaded: 0, failed: [], aborted: true, elapsedMs: 0 };
-      }
-      if (loadedTier === tier && readyCount === SURFACE_COUNT) {
-        state = 'ready';
-        return { tier, format, loaded: SURFACE_COUNT, failed: [], aborted: false, elapsedMs: 0 };
-      }
-      abort();
-      const targetTier = tier;
-      const gen = generation;
-      controller = new AbortController();
-      const { signal } = controller;
-      state = 'streaming';
-
-      try {
-        if (!cachedManifest) {
-          const manifestUrl = resolveSurfaceUrl(baseUrl, 'manifest.json');
-          const res = await fetchFn(manifestUrl, { signal });
-          if (!res.ok) {
-            await res.body?.cancel().catch(() => {});
-            throw new Error(`surface manifest fetch failed (${res.status}) for ${manifestUrl}`);
-          }
-          const parsed = parseSurfaceManifest(await res.json());
-          if (destroyed || gen !== generation || signal.aborted) {
-            return {
-              tier: targetTier,
-              format,
-              loaded: readyCount,
-              failed: [],
-              aborted: true,
-              elapsedMs: performance.now() - startMs,
-            };
-          }
-          cachedManifest = parsed;
-          const nextStats: Partial<Record<SurfaceId, SurfaceStats>> = {};
-          for (const entry of parsed.surfaces) {
-            nextStats[entry.id] = {
-              defaultTileSizeM: entry.defaultTileSizeM,
-              meanHeight: entry.stats.meanHeight,
-              meanRoughness: entry.stats.meanRoughness,
-            };
-          }
-          manifestStats = nextStats;
-        }
-        if (loadedTier !== targetTier) {
-          allocateTierArrays(cachedManifest, targetTier);
-        }
-      } catch (err) {
-        if (destroyed || gen !== generation || signal.aborted) {
-          return {
-            tier: targetTier,
-            format,
-            loaded: readyCount,
-            failed: [],
-            aborted: true,
-            elapsedMs: performance.now() - startMs,
-          };
-        }
-        state = 'error';
-        obs.error(err, { kind: 'render.surface.manifest', tier: targetTier, format });
-        return {
-          tier: targetTier,
-          format,
-          loaded: 0,
-          failed: [...SURFACE_IDS],
-          aborted: false,
-          elapsedMs: performance.now() - startMs,
-        };
-      }
-
-      const targetNormal = normalTex;
-      const targetHr = hrTex;
-      const entryById = new Map(cachedManifest.surfaces.map((e) => [e.id, e]));
-      const order = priorityIds
-        ? [...new Set([...priorityIds, ...prioritizedSurfaceIds(province)])]
-        : prioritizedSurfaceIds(province);
-      const queue = order.filter((id) => !residentMask[SURFACE_INDEX[id]]);
-      const failed: SurfaceId[] = [];
-      let cursor = 0;
-
-      const worker = async () => {
-        while (cursor < queue.length) {
-          if (destroyed || gen !== generation || signal.aborted) return;
-          const id = queue[cursor++] as SurfaceId;
-          const entry = entryById.get(id);
-          if (!entry) continue;
-          try {
-            await loadSurfacePair(entry, targetTier, targetNormal, targetHr, gen, signal);
-          } catch (err) {
-            if (destroyed || gen !== generation || signal.aborted) return;
-            failed.push(id);
-            obs.error(err, {
-              kind: 'render.surface.layer',
-              surfaceId: id,
-              tier: targetTier,
-              format,
-            });
-          }
-        }
-      };
-
-      await Promise.all(
-        Array.from({ length: Math.min(maxConcurrency, queue.length) }, () => worker()),
-      );
-
-      const aborted = destroyed || gen !== generation || signal.aborted;
-      if (!aborted) {
-        state = failed.length === 0 && readyCount === SURFACE_COUNT ? 'ready' : 'error';
-      }
-      return {
-        tier: targetTier,
-        format,
-        loaded: readyCount,
-        failed,
-        aborted,
-        elapsedMs: performance.now() - startMs,
-      };
-    },
+    startStreaming,
     flushRetired,
     abort,
     destroy(): void {

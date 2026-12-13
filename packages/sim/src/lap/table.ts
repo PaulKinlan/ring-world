@@ -5,7 +5,7 @@ import {
   SHIP_MIN_SPEED_CAP_MPS,
   SHIP_SPIN_SPEED_CAP_FACTOR,
 } from '../craft/tuning.ts';
-import { RUN_SPEED_MPS, WALK_SPEED_MPS } from '../player/capsule.ts';
+import { RUN_SPEED_MPS, WALK_SPEED_MPS } from '../player/geom.ts';
 import { DEFAULT_GLIDER_CRUISE_MPS } from '../soaring/computer.ts';
 import type { LapMode } from './types.ts';
 

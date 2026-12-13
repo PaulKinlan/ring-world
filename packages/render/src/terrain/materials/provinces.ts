@@ -19,15 +19,31 @@ import {
   type SurfaceStats,
   surfaceMaxLayersForQuality,
 } from './manifest.ts';
+import { applyRingProvinceMutation, type RingProvinceMutation } from './province-mutations.ts';
 
-/** Byte length of `SurfaceMaterialUniforms` in `terrain-material.wgsl` (29 x vec4 = 464 bytes). */
-export const SURFACE_UNIFORMS_BYTES = 29 * 16;
+/** Byte length of `SurfaceMaterialUniforms` in `terrain-material.wgsl` (45 x vec4 = 720 bytes). */
+export const SURFACE_UNIFORMS_BYTES = 45 * 16;
 
 /** Float/uint32 lane count of `SurfaceMaterialUniforms`. */
-export const SURFACE_UNIFORMS_WORDS = 29 * 4;
+export const SURFACE_UNIFORMS_WORDS = 45 * 4;
 
-/** Byte offset of the 16-entry `surfaceMeta` table inside `SurfaceMaterialUniforms`. */
+/** Byte offset of the 32-entry `surfaceMeta` table inside `SurfaceMaterialUniforms`. */
 export const SURFACE_META_BYTE_OFFSET = 11 * 16;
+
+/** Float32 word offset of `canopyColorA` (vec4 43) inside `SurfaceMaterialUniforms`. */
+export const SURFACE_CANOPY_A_WORD = (11 + SURFACE_META_SLOTS) * 4;
+
+/** Float32 word offset of `canopyColorB` (vec4 44) inside `SurfaceMaterialUniforms`. */
+export const SURFACE_CANOPY_B_WORD = SURFACE_CANOPY_A_WORD + 4;
+
+export interface BuildProvinceSurfaceOptions {
+  /** Use the ring-native Nano Banana 3 alien surface slots (default `true`; `false` for `?flags=no-alien-surfaces` A/B fallback). */
+  readonly alienSurfaces?: boolean;
+  /** Optional continuous ring-seeded province mutation (`@arcward/worldgen` `deriveRingProvinceMutations`). */
+  readonly mutation?: RingProvinceMutation | null;
+  /** Enable ring-seeded province mutations (default `true`; `false` for `?flags=no-province-mutations` A/B bypass). */
+  readonly provinceMutations?: boolean;
+}
 
 export interface ProvinceSurfaceSet {
   readonly id: string;
@@ -206,24 +222,35 @@ function deriveProvinceCanopy(
 }
 
 /** Builds a colour-free surface layer assignment tinted directly from a `ProvinceStyleData`. */
-export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfaceSet {
+export function buildProvinceSurfaceSet(
+  style: ProvinceStyleData,
+  opts?: BuildProvinceSurfaceOptions,
+): ProvinceSurfaceSet {
+  const useAlien = opts?.alienSurfaces ?? true;
   const sand = tintedMaterialRgb(style, 'sand', [0.55, 0.45, 0.3]);
   const grass = tintedMaterialRgb(style, 'grass', [0.1, 0.28, 0.06]);
   const rock = tintedMaterialRgb(style, 'rock', [0.22, 0.2, 0.19]);
   const snow = tintedMaterialRgb(style, 'snow', [0.85, 0.88, 0.92]);
-  const withCanopy = (set: ProvinceSurfaceSet): ProvinceSurfaceSet => ({
-    ...set,
-    ...deriveProvinceCanopy(style.id, grass, set.snowLineM),
-  });
+  const withCanopy = (set: ProvinceSurfaceSet): ProvinceSurfaceSet =>
+    maybeApplyMutation(
+      {
+        ...set,
+        ...deriveProvinceCanopy(style.id, grass, set.snowLineM),
+      },
+      opts,
+    );
 
   switch (style.id) {
     case 'banded-reach':
+    case 'amber-erg':
       return withCanopy({
         id: style.id,
-        layers: ['sand', 'scree', 'rock-layered', 'pebbles'],
+        layers: useAlien
+          ? ['sand', 'chitin-strata', 'rock-layered', 'pebbles']
+          : ['sand', 'scree', 'rock-layered', 'pebbles'],
         snowLayer: 'salt-crust',
         tints: [sand, mixRgb(sand, rock, 0.55), rock, scaleRgb(sand, 0.72, 0.68, 0.66)],
-        roughness: [0.92, 0.84, 0.86, 0.62],
+        roughness: useAlien ? [0.92, 0.44, 0.86, 0.62] : [0.92, 0.84, 0.86, 0.62],
         snowTint: mixRgb(sand, snow, 0.55),
         snowRoughness: 0.76,
         tileScaleMul: 1.0,
@@ -235,12 +262,15 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         snowLineM: 1450,
       });
     case 'redwold':
+    case 'glow-fen':
       return withCanopy({
         id: style.id,
-        layers: ['moss', 'dry-soil', 'rock-broken', 'wet-mud'],
+        layers: useAlien
+          ? ['xenomoss-lattice', 'alien-bark-plated', 'rock-broken', 'wet-mud']
+          : ['moss', 'dry-soil', 'rock-broken', 'wet-mud'],
         snowLayer: 'ice',
         tints: [grass, mixRgb(grass, sand, 0.52), rock, scaleRgb(sand, 0.45, 0.4, 0.36)],
-        roughness: [0.72, 0.91, 0.82, 0.38],
+        roughness: useAlien ? [0.76, 0.82, 0.82, 0.38] : [0.72, 0.91, 0.82, 0.38],
         snowTint: mixRgb(snow, grass, 0.12),
         snowRoughness: 0.52,
         tileScaleMul: 1.0,
@@ -274,9 +304,12 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         snowLineM: 420,
       });
     case 'needle-sea':
+    case 'ember-breach':
       return withCanopy({
         id: style.id,
-        layers: ['sand', 'rock-broken', 'rock-layered', 'pebbles'],
+        layers: useAlien
+          ? ['sand', 'rock-broken', 'columnar-basalt', 'pebbles']
+          : ['sand', 'rock-broken', 'rock-layered', 'pebbles'],
         snowLayer: 'ice',
         tints: [
           mixRgb(sand, grass, 0.38),
@@ -284,7 +317,7 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
           scaleRgb(rock, 0.88, 0.92, 0.96),
           scaleRgb(sand, 0.76, 0.78, 0.74),
         ],
-        roughness: [0.88, 0.81, 0.84, 0.58],
+        roughness: useAlien ? [0.88, 0.81, 0.68, 0.58] : [0.88, 0.81, 0.84, 0.58],
         snowTint: snow,
         snowRoughness: 0.48,
         tileScaleMul: 0.95,
@@ -298,7 +331,9 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
     case 'stillwater-pans':
       return withCanopy({
         id: style.id,
-        layers: ['salt-crust', 'sand', 'rock-smooth', 'wet-mud'],
+        layers: useAlien
+          ? ['salt-crust', 'sand', 'monolith-relief', 'wet-mud']
+          : ['salt-crust', 'sand', 'rock-smooth', 'wet-mud'],
         snowLayer: 'salt-crust',
         tints: [
           sand,
@@ -306,7 +341,7 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
           mixRgb(rock, sand, 0.4),
           scaleRgb(sand, 0.68, 0.72, 0.76),
         ],
-        roughness: [0.68, 0.89, 0.58, 0.26],
+        roughness: useAlien ? [0.68, 0.89, 0.52, 0.26] : [0.68, 0.89, 0.58, 0.26],
         snowTint: mixRgb(sand, snow, 0.6),
         snowRoughness: 0.6,
         tileScaleMul: 1.15,
@@ -316,6 +351,25 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
         strataColorB: [1, 1, 1],
         heightContrast: 0.22,
         snowLineM: 1800,
+      });
+    case 'machine-coast':
+      return withCanopy({
+        id: style.id,
+        layers: useAlien
+          ? ['builder-alloy-plate', 'monolith-relief', 'rock-smooth', 'pebbles']
+          : ['rock-smooth', 'scree', 'rock-broken', 'pebbles'],
+        snowLayer: 'ice',
+        tints: [rock, mixRgb(rock, sand, 0.32), scaleRgb(rock, 0.85, 0.88, 0.92), sand],
+        roughness: useAlien ? [0.36, 0.52, 0.56, 0.62] : [0.54, 0.82, 0.8, 0.62],
+        snowTint: snow,
+        snowRoughness: 0.44,
+        tileScaleMul: 1.0,
+        strataStepM: 0,
+        strataStrength: 0.0,
+        strataColorA: [1, 1, 1],
+        strataColorB: [1, 1, 1],
+        heightContrast: 0.16,
+        snowLineM: 1350,
       });
     default: {
       // Covers `bloom-downs` and any future province JSON style generically from its offsets.
@@ -346,33 +400,56 @@ export function buildProvinceSurfaceSet(style: ProvinceStyleData): ProvinceSurfa
   }
 }
 
-const DEFAULT_PROVINCE_SET: ProvinceSurfaceSet = buildProvinceSurfaceSet(
-  STYLE_BY_ID.get('bloom-downs') ?? {
-    id: 'bloom-downs',
-    name: 'Bloom downs',
-    concept: '',
-    drawWeight: 1,
-    heightAmplitudeM: 250,
-    ridgeWeight: 0.05,
-    terraceStepM: 0,
-    paletteOffsets: {},
-  },
-);
+const FALLBACK_BLOOM_STYLE: ProvinceStyleData = STYLE_BY_ID.get('bloom-downs') ?? {
+  id: 'bloom-downs',
+  name: 'Bloom downs',
+  concept: '',
+  drawWeight: 1,
+  heightAmplitudeM: 250,
+  ridgeWeight: 0.05,
+  terraceStepM: 0,
+  paletteOffsets: {},
+};
+const DEFAULT_PROVINCE_SET: ProvinceSurfaceSet = buildProvinceSurfaceSet(FALLBACK_BLOOM_STYLE);
+const DEFAULT_TERRESTRIAL_SET: ProvinceSurfaceSet = buildProvinceSurfaceSet(FALLBACK_BLOOM_STYLE, {
+  alienSurfaces: false,
+});
 
 const PROVINCE_CACHE = new Map<string, ProvinceSurfaceSet>(
   contentProvinceStyles.map((s) => [s.id, buildProvinceSurfaceSet(s)]),
 );
+const PROVINCE_TERRESTRIAL_CACHE = new Map<string, ProvinceSurfaceSet>(
+  contentProvinceStyles.map((s) => [s.id, buildProvinceSurfaceSet(s, { alienSurfaces: false })]),
+);
+
+function maybeApplyMutation(
+  set: ProvinceSurfaceSet,
+  opts?: BuildProvinceSurfaceOptions,
+): ProvinceSurfaceSet {
+  if (!opts?.mutation && opts?.provinceMutations !== false) return set;
+  return applyRingProvinceMutation(set, opts.mutation, {
+    enabled: opts.provinceMutations ?? true,
+    availableSurfaceCount: opts.alienSurfaces === false ? 13 : SURFACE_COUNT,
+  });
+}
 
 /** Resolves the tinted `ProvinceSurfaceSet` for a province surface set, style object, or id string. */
 export function resolveProvinceSurfaceSet(
   styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet,
+  opts?: BuildProvinceSurfaceOptions,
 ): ProvinceSurfaceSet {
-  if (!styleOrId) return DEFAULT_PROVINCE_SET;
+  const useAlien = opts?.alienSurfaces ?? true;
+  if (!styleOrId)
+    return maybeApplyMutation(useAlien ? DEFAULT_PROVINCE_SET : DEFAULT_TERRESTRIAL_SET, opts);
   if (typeof styleOrId === 'string') {
-    return PROVINCE_CACHE.get(styleOrId) ?? DEFAULT_PROVINCE_SET;
+    const cache = useAlien ? PROVINCE_CACHE : PROVINCE_TERRESTRIAL_CACHE;
+    return maybeApplyMutation(
+      cache.get(styleOrId) ?? (useAlien ? DEFAULT_PROVINCE_SET : DEFAULT_TERRESTRIAL_SET),
+      opts,
+    );
   }
-  if ('layers' in styleOrId) return styleOrId;
-  return buildProvinceSurfaceSet(styleOrId);
+  if ('layers' in styleOrId) return maybeApplyMutation(styleOrId, opts);
+  return maybeApplyMutation(buildProvinceSurfaceSet(styleOrId, opts), opts);
 }
 
 /** Returns unique surface ids ordered with the province's active slots first for streaming priority. */
@@ -403,7 +480,7 @@ export interface PackSurfaceUniformsOptions {
   readonly macroFadeEndM?: number;
 }
 
-/** Packs `SurfaceMaterialUniforms` (432 bytes) into `out` (matching `terrain-material.wgsl`). */
+/** Packs `SurfaceMaterialUniforms` (720 bytes) into `out` (matching `terrain-material.wgsl`). */
 export function packSurfaceUniforms(
   opts: PackSurfaceUniformsOptions,
   out: ArrayBuffer = new ArrayBuffer(SURFACE_UNIFORMS_BYTES),
@@ -472,7 +549,7 @@ export function packSurfaceUniforms(
     f32[base + 3] = clamp01(p.roughness[i] ?? 0.8);
   }
 
-  // vec4 11..26: surfaceMeta[16] (invTileSizeM, meanHeight, meanRoughness, resident)
+  // vec4 11..42: surfaceMeta[32] (invTileSizeM, meanHeight, meanRoughness, resident)
   const tileMul = Math.max(0.1, p.tileScaleMul);
   for (let i = 0; i < SURFACE_META_SLOTS; i++) {
     const base = 44 + i * 4;
@@ -492,22 +569,22 @@ export function packSurfaceUniforms(
     }
   }
 
-  // vec4 27: canopyColorA (rgb: primary canopy tone, a: canopyStrength in [0, 1])
+  // vec4 43: canopyColorA (rgb: primary canopy tone, a: canopyStrength in [0, 1])
   const canopyA = p.canopyColorA ?? p.tints[0];
   const canopyB = p.canopyColorB ?? p.tints[1];
   const canopyStrength = clamp01(p.canopyStrength ?? 0);
   const canopyMaxAltM = Number.isFinite(p.canopyMaxAltM)
     ? Math.max(0, p.canopyMaxAltM as number)
     : Math.min(p.snowLineM, 800);
-  f32[108] = canopyA[0];
-  f32[109] = canopyA[1];
-  f32[110] = canopyA[2];
-  f32[111] = canopyStrength;
+  f32[SURFACE_CANOPY_A_WORD] = canopyA[0];
+  f32[SURFACE_CANOPY_A_WORD + 1] = canopyA[1];
+  f32[SURFACE_CANOPY_A_WORD + 2] = canopyA[2];
+  f32[SURFACE_CANOPY_A_WORD + 3] = canopyStrength;
 
-  // vec4 28: canopyColorB (rgb: secondary grove/crown tone, a: canopyMaxAltM)
-  f32[112] = canopyB[0];
-  f32[113] = canopyB[1];
-  f32[114] = canopyB[2];
-  f32[115] = canopyMaxAltM;
+  // vec4 44: canopyColorB (rgb: secondary grove/crown tone, a: canopyMaxAltM)
+  f32[SURFACE_CANOPY_B_WORD] = canopyB[0];
+  f32[SURFACE_CANOPY_B_WORD + 1] = canopyB[1];
+  f32[SURFACE_CANOPY_B_WORD + 2] = canopyB[2];
+  f32[SURFACE_CANOPY_B_WORD + 3] = canopyMaxAltM;
   return out;
 }

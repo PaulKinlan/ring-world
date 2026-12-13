@@ -171,6 +171,14 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
       '/health',
       '/obs',
       '/bench/phone/',
+      '/changelog',
+      '/changelog/',
+      '/changelog.xml',
+      '/changelog.json',
+      '/benchmarks',
+      '/benchmarks/',
+      '/benchmarks/data.json',
+      '/_/benchmarks/summary',
       '/sw.js',
       '/r/dawn-arc/fires',
       '/r/dawn-arc/fires/fire-1/feed',
@@ -217,6 +225,14 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
       '/r/dawn-arc',
       '/w/ring',
       '/bench/phone/',
+      '/changelog',
+      '/changelog/',
+      '/changelog.xml',
+      '/changelog.json',
+      '/benchmarks',
+      '/benchmarks/',
+      '/benchmarks/data.json',
+      '/_/benchmarks/summary',
       '/sw.js',
       '/_/',
       '/_/obs',
@@ -263,7 +279,12 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
       expect(classifySwRequest(new Request(`${origin}${path}`), origin), path).toBe('immutable');
     }
 
-    const manifestPaths = ['/assets/models/manifest.json', '/assets/surfaces/manifest.json'];
+    const manifestPaths = [
+      '/assets/models/manifest.json',
+      '/assets/surfaces/manifest.json',
+      '/assets/models/fauna/manifest.json',
+      '/assets/flora/fronds/manifest.json',
+    ];
     for (const path of manifestPaths) {
       expect(classifySwPathname(path), path).toBe('manifest');
       expect(classifySwRequest(new Request(`${origin}${path}`), origin), path).toBe('manifest');
@@ -439,10 +460,14 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
     expect(quota.buckets.get(SW_IMMUTABLE_CACHE_NAME)?.has(urlA)).toBe(true);
   });
 
-  it('serves Tier 2 manifests Stale-While-Revalidate and refreshes in the background', async () => {
+  it('serves Tier 2 manifests Network-First with cache: no-cache and falls back offline (#5759)', async () => {
     const { api } = createMemoryCaches();
     let version = 1;
-    const fetchFn = vi.fn(async () => {
+    let offline = false;
+    const seenInits: Array<RequestInit | undefined> = [];
+    const fetchFn = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenInits.push(init);
+      if (offline) throw new TypeError('network down');
       return new Response(JSON.stringify({ version }), {
         status: 200,
         headers: {
@@ -456,29 +481,34 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
     const onFetch = createSwFetchHandler({ origin, caches: api, fetchFn, isolated: true });
     const manifestUrl = `${origin}/assets/models/manifest.json`;
 
-    // 1. Cold miss fetches v1 and caches it.
+    // 1. Cold miss fetches v1 with cache: 'no-cache' and caches it.
     const ev1 = makeFetchEvent(new Request(manifestUrl));
     expect(onFetch(ev1.event)).toBe(true);
     const res1 = await ev1.getResponse();
     await ev1.drain();
     expect(await res1?.json()).toEqual({ version: 1 });
     expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(seenInits[0]?.cache).toBe('no-cache');
 
-    // 2. Server updates to v2; warm SWR returns cached v1 immediately and updates cache to v2!
+    // 2. Server updates to v2; Network-First immediately returns fresh v2 (never stale v1) and refreshes cache (#5759).
     version = 2;
     const ev2 = makeFetchEvent(new Request(manifestUrl));
     expect(onFetch(ev2.event)).toBe(true);
     const res2 = await ev2.getResponse();
-    expect(await res2?.json()).toEqual({ version: 1 });
     await ev2.drain();
+    expect(await res2?.json()).toEqual({ version: 2 });
     expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(seenInits[1]?.cache).toBe('no-cache');
 
-    // 3. Subsequent request now immediately serves refreshed v2!
+    // 3. When offline / network fails, falls back cleanly to the latest cached v2 manifest.
+    offline = true;
     const ev3 = makeFetchEvent(new Request(manifestUrl));
     onFetch(ev3.event);
     const res3 = await ev3.getResponse();
     await ev3.drain();
     expect(await res3?.json()).toEqual({ version: 2 });
+    expect(res3?.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(res3?.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
   });
 
   it('purges old build-keyed caches and legacy arcward-assets-v1 on activate while preserving immutable & manifest caches', async () => {
@@ -860,6 +890,110 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
     const evColdOffline = makeFetchEvent(makeNavRequest('/'));
     expect(onFetch(evColdOffline.event)).toBe(true);
     await expect(evColdOffline.getResponse()).rejects.toThrow('Failed to fetch');
+  });
+
+  it('evicts stale cached navigation HTML when a hashed /assets/*.js fetch returns 404 or text/html fallback (#5828)', async () => {
+    const { api, buckets } = createMemoryCaches();
+    const buildId = 'buildnew1';
+    const shellBucket = buildCacheNameFor(buildId);
+    const staleBucket = buildCacheNameFor('buildold0');
+    const cachedHtml = () =>
+      new Response('<!doctype html><html><body>old-shell</body></html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        },
+      });
+
+    // Seed current + stale build navigation shells plus valid immutable GLB and manifest caches.
+    await (await api.open(shellBucket)).put(`${origin}/`, cachedHtml());
+    await (await api.open(staleBucket)).put(`${origin}/`, cachedHtml());
+    await (await api.open(SW_IMMUTABLE_CACHE_NAME)).put(
+      `${origin}/assets/models/plinth.1234abcd.glb`,
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'model/gltf-binary',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        },
+      }),
+    );
+    await (await api.open(SW_MANIFEST_CACHE_NAME)).put(
+      `${origin}/assets/models/manifest.json`,
+      new Response('{"version":1}', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        },
+      }),
+    );
+
+    let mode: '404' | 'html-fallback' | '500' = '404';
+    const fetchFn = vi.fn(async () => {
+      if (mode === '404') {
+        return new Response('Not Found', {
+          status: 404,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+      if (mode === 'html-fallback') {
+        return new Response('<!doctype html><html><body>spa-fallback</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('Server Error', { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const onFetch = createSwFetchHandler({
+      origin,
+      caches: api,
+      fetchFn,
+      isolated: true,
+      buildId,
+    });
+
+    // 1. Transient 500 does NOT evict cached navigation shell.
+    mode = '500';
+    const ev500 = makeFetchEvent(new Request(`${origin}/assets/render-boot-BEjsw7QK.js`));
+    expect(onFetch(ev500.event)).toBe(true);
+    expect((await ev500.getResponse())?.status).toBe(500);
+    await ev500.drain();
+    expect(buckets.get(shellBucket)?.size).toBe(1);
+
+    // 2. 404 on hashed JS chunk evicts current & old build HTML shells while keeping GLB/manifests.
+    mode = '404';
+    const ev404 = makeFetchEvent(new Request(`${origin}/assets/render-boot-BEjsw7QK.js`));
+    expect(onFetch(ev404.event)).toBe(true);
+    expect((await ev404.getResponse())?.status).toBe(404);
+    await ev404.drain();
+    expect(buckets.get(shellBucket)?.size ?? 0).toBe(0);
+    expect(buckets.has(staleBucket)).toBe(false);
+    expect(
+      buckets.get(SW_IMMUTABLE_CACHE_NAME)?.has(`${origin}/assets/models/plinth.1234abcd.glb`),
+    ).toBe(true);
+    expect(buckets.get(SW_MANIFEST_CACHE_NAME)?.has(`${origin}/assets/models/manifest.json`)).toBe(
+      true,
+    );
+
+    // 3. 200 text/html SPA fallback on hashed JS chunk also evicts cached HTML & is never stored in immutable cache.
+    await (await api.open(shellBucket)).put(`${origin}/`, cachedHtml());
+    mode = 'html-fallback';
+    const evHtml = makeFetchEvent(new Request(`${origin}/assets/boot-shell-Ab12Cd34.js`));
+    expect(onFetch(evHtml.event)).toBe(true);
+    const htmlRes = await evHtml.getResponse();
+    await evHtml.drain();
+    expect(htmlRes?.headers.get('Content-Type')).toContain('text/html');
+    expect(buckets.get(shellBucket)?.size ?? 0).toBe(0);
+    expect(
+      buckets.get(SW_IMMUTABLE_CACHE_NAME)?.has(`${origin}/assets/boot-shell-Ab12Cd34.js`),
+    ).toBe(false);
   });
 });
 

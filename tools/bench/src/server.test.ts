@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { REPO_ROOT } from './discover.ts';
+import { benchFlagManifestPlugin } from './flag-manifest.ts';
 import { type BenchServer, startBenchServer, startPrebundledBenchServer } from './server.ts';
 import {
   BENCH_SURFACES_MANIFEST_CACHE,
@@ -120,6 +121,19 @@ describe('startBenchServer /assets/surfaces/ middleware (#733)', () => {
       expect(spaRes.headers.get('content-type')).toContain('text/html');
       expect(spaRes.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
 
+      // All 3 virtual flag-manifest modules resolve cleanly in Vite dev transform (#5701).
+      for (const [id, token] of [
+        ['virtual:arcward-flag-manifest', 'BOOT_FLAG_DESCRIPTORS'],
+        ['virtual:arcward-default-flags-lazy', 'DEFAULT_APPLY_FLAGS'],
+        ['virtual:arcward-optin-flags-lazy', 'OPTIN_LAZY_FLAGS'],
+      ] as const) {
+        const res = await fetch(`${srv.url}/@id/__x00__${id}`);
+        expect(res.status, id).toBe(200);
+        expect(res.headers.get('content-type'), id).toContain('javascript');
+        const js = await res.text();
+        expect(js, id).toContain(token);
+      }
+
       const elapsedMs = Date.now() - startedAt;
       console.info(
         `[bench/server] HTTP surface rejection + SPA fallback suite: ${elapsedMs} ms (budget ${BENCH_SURFACES_HTTP_BUDGET_MS} ms, 10x guard ${BENCH_SURFACES_HTTP_TIMEOUT_MS} ms)`,
@@ -202,5 +216,22 @@ describe('startPrebundledBenchServer (#11886)', () => {
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it('resolves and loads virtual:arcward-flag-hub-catalog in benchFlagManifestPlugin (#5779)', async () => {
+    const plugin = benchFlagManifestPlugin(REPO_ROOT);
+    const resolveId =
+      typeof plugin.resolveId === 'function' ? plugin.resolveId : plugin.resolveId?.handler;
+    const load = typeof plugin.load === 'function' ? plugin.load : plugin.load?.handler;
+    const resolved = await resolveId?.call(
+      {} as never,
+      'virtual:arcward-flag-hub-catalog',
+      undefined,
+      { attributes: {}, isEntry: false },
+    );
+    expect(resolved).toBe('\0virtual:arcward-flag-hub-catalog');
+    const source = await load?.call({} as never, String(resolved));
+    expect(typeof source).toBe('string');
+    expect(source).toContain('export const FLAG_HUB_CATALOG = [');
   });
 });

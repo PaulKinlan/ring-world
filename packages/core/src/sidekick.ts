@@ -60,6 +60,44 @@ export interface ResolvedSidekickRef {
   featureKind?: FeatureKind;
 }
 
+/** Maximum sidekick drones carried in a bounded render state projection. */
+export const MAX_RENDER_SIDEKICKS = 8;
+
+/** Closed-vocabulary active work indicator for rendering the SK4 drone (39 §3). */
+export const SIDEKICK_RENDER_WORKS = ['idle', 'travel', 'dig', 'survey'] as const;
+
+export type SidekickRenderWork = (typeof SIDEKICK_RENDER_WORKS)[number];
+
+/** Runtime guard validating a closed-vocabulary `SidekickRenderWork` tag. */
+export function isSidekickRenderWork(value: unknown): value is SidekickRenderWork {
+  return value === 'idle' || value === 'travel' || value === 'dig' || value === 'survey';
+}
+
+/**
+ * Bounded render-only projection of a sidekick (`MainToRender`).
+ * Excludes `ownerId`, session credentials, task queues, command ids, and ref strings.
+ */
+export interface SidekickRenderState {
+  readonly sidekick: SidekickId;
+  readonly pose: { readonly pos: RingPos; readonly look: Orientation };
+  readonly mode: SidekickState['mode'];
+  readonly work: SidekickRenderWork;
+  readonly status?: SidekickState['status'];
+  /** Optional active work focus in ring coordinates for dig/survey effects. */
+  readonly workPos?: RingPos;
+  /** Forwarded accessibility hint when driving particle sparks and beacon pulses. */
+  readonly reducedMotion?: boolean;
+}
+
+/**
+ * Additive `MainToRender` update or removal signal for sidekick drone rendering:
+ * pass `{ state }` to upsert by `state.sidekick`, `{ state: null, sidekick }` to
+ * remove one drone by id, or `{ state: null }` to clear all drones.
+ */
+export type SidekickRenderUpdate =
+  | { readonly state: SidekickRenderState; readonly sidekick?: never }
+  | { readonly state: null; readonly sidekick?: SidekickId };
+
 /** One runner's hand-off (39 §7). Session credentials and lease stay outside worker state. */
 export interface SidekickSnapshot {
   spec: RingSpec;

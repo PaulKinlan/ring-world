@@ -453,4 +453,171 @@ describe('fauna/boot & render-bridge (#1356)', () => {
       ch.port2.close();
     }
   });
+
+  it('forwards worldgen sp.morphology and ?flags=no-modular-fauna end-to-end into FaunaPass (#5744)', async () => {
+    const { app, swapRing } = makeFakeApp('verdant-halo');
+    const createWorkerHarness = () => {
+      const listeners = new Set<(ev: MessageEvent) => void>();
+      const batches: Array<FaunaRenderBatch | null> = [];
+      const modularStates: boolean[] = [];
+      const callOrder: string[] = [];
+      const fakeScope = {
+        addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+          if (type === 'message') listeners.add(fn);
+        },
+      } as unknown as Pick<WorkerScope, 'addEventListener'>;
+      const fakePass: RenderPass & {
+        setFaunaBatch(b: FaunaRenderBatch | null): void;
+        setModularFaunaEnabled(enabled: boolean): void;
+      } = {
+        name: 'fauna',
+        order: 250,
+        setFaunaBatch(batch) {
+          batches.push(batch);
+          callOrder.push(`batch:${batch ? batch.ringKey : 'null'}`);
+        },
+        setModularFaunaEnabled(enabled) {
+          modularStates.push(enabled);
+          callOrder.push(`modular:${enabled}`);
+        },
+        async init() {},
+        setRing() {},
+        encode() {},
+        destroy() {},
+      };
+      const hooks = attachFaunaRenderBridge(fakeScope);
+      const bindPort = (port: MessagePort): void => {
+        for (const fn of listeners) {
+          fn({ data: { __arcwardFaunaPort: true, port } } as MessageEvent);
+        }
+      };
+      return { batches, modularStates, callOrder, fakePass, hooks, bindPort };
+    };
+    if (!app.spec) throw new Error('expected ring spec');
+
+    // 1. Default flags enable modular fauna and deliver full sp.morphology across ring swaps.
+    const h1 = createWorkerHarness();
+    const ch1 = new MessageChannel();
+    h1.bindPort(ch1.port2);
+    h1.hooks.onPasses?.([h1.fakePass], app.spec);
+    const ctrl1 = attachFaunaExperience(app, {
+      renderPort: ch1.port1,
+      intervalMs: 60_000,
+    });
+    try {
+      await vi.waitFor(
+        () =>
+          expect(
+            h1.modularStates.length >= 1 &&
+              h1.batches.some((b) => b !== null && b.species.length > 0),
+          ).toBe(true),
+        { interval: 1, timeout: 5_000 },
+      );
+      expect(h1.modularStates[0]).toBe(true);
+      const enableIdx = h1.callOrder.indexOf('modular:true');
+      const firstNonNullIdx = h1.callOrder.findIndex(
+        (entry) => entry.startsWith('batch:') && entry !== 'batch:null',
+      );
+      expect(enableIdx).toBeGreaterThanOrEqual(0);
+      expect(firstNonNullIdx).toBeGreaterThan(enableIdx);
+      const firstBatch = h1.batches.find((b): b is FaunaRenderBatch => b !== null);
+      expect(firstBatch).toBeDefined();
+      for (const sp of firstBatch?.species ?? []) {
+        expect(sp.morphology).toBeDefined();
+        expect(sp.morphology?.genomeHash).toBeGreaterThan(0);
+        expect(sp.morphology?.bodyPlan).toBe(sp.bodyPlan);
+        expect(sp.morphology?.spineProfile.stationLengths).toHaveLength(5);
+      }
+
+      swapRing('amber-arc');
+      h1.hooks.onRing?.(app.spec);
+      ctrl1.stepNow();
+      await vi.waitFor(
+        () =>
+          expect(
+            h1.batches.some(
+              (b) => b !== null && b.ringKey !== firstBatch?.ringKey && b.species.length > 0,
+            ),
+          ).toBe(true),
+        { interval: 1, timeout: 5_000 },
+      );
+      const swappedBatch = [...h1.batches]
+        .reverse()
+        .find((b): b is FaunaRenderBatch => b !== null && b.ringKey !== firstBatch?.ringKey);
+      expect(swappedBatch?.species[0]?.morphology?.genomeHash).toBeGreaterThan(0);
+    } finally {
+      ctrl1.stop();
+      ch1.port1.close();
+      ch1.port2.close();
+    }
+
+    // 2. ?flags=no-modular-fauna (via address.flags / app.flags) disables modular assembly even
+    // when MessagePort delivers setModularEnabled BEFORE onPasses registers FaunaPass.
+    const h2 = createWorkerHarness();
+    const ch2 = new MessageChannel();
+    let ch2Messages = 0;
+    const onCh2Msg = (): void => {
+      ch2Messages += 1;
+    };
+    ch2.port2.addEventListener('message', onCh2Msg);
+    h2.bindPort(ch2.port2);
+    const disabledApp = {
+      ...app,
+      flags: ['fauna', 'no-modular-fauna'],
+      address: { ring: 'verdant-halo', overrides: {}, flags: ['no-modular-fauna'] },
+    };
+    const ctrl2 = attachFaunaExperience(disabledApp, {
+      renderPort: ch2.port1,
+      intervalMs: 60_000,
+    });
+    try {
+      // Wait for both early port messages (setModularEnabled + setBatchPacked) BEFORE onPasses registers FaunaPass.
+      await vi.waitFor(() => expect(ch2Messages).toBeGreaterThanOrEqual(2), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      h2.hooks.onPasses?.([h2.fakePass], app.spec as NonNullable<typeof app.spec>);
+      expect(h2.modularStates).toEqual([false]);
+      expect(h2.callOrder[0]).toBe('modular:false');
+      expect(h2.callOrder[1]).toMatch(/^batch:(?!null$).+/);
+    } finally {
+      ch2.port2.removeEventListener('message', onCh2Msg);
+      ctrl2.stop();
+      ch2.port1.close();
+      ch2.port2.close();
+    }
+
+    // 3. Location query string `?flags=no-modular-fauna` without app.flags and onInit flags fallback.
+    const h3 = createWorkerHarness();
+    const ch3 = new MessageChannel();
+    h3.hooks.onInit?.({ v: 1, type: 'init', flags: ['no-modular-fauna'] } as never);
+    h3.hooks.onPasses?.([h3.fakePass], app.spec);
+    expect(h3.modularStates).toEqual([false]);
+    const ctrl3 = attachFaunaExperience(app, {
+      renderPort: ch3.port1,
+      intervalMs: 60_000,
+      win: {
+        location: { search: '?flags=fauna,no-modular-fauna' },
+        setInterval: () => 1 as unknown as ReturnType<typeof setInterval>,
+        clearInterval: () => {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return true;
+        },
+      } as unknown as Window,
+    });
+    try {
+      h3.bindPort(ch3.port2);
+      await vi.waitFor(() => expect(h3.modularStates.length).toBeGreaterThanOrEqual(2), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(h3.modularStates.every((v) => v === false)).toBe(true);
+    } finally {
+      ctrl3.stop();
+      ch3.port1.close();
+      ch3.port2.close();
+    }
+  });
 });
