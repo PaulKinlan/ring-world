@@ -199,8 +199,11 @@ describe('web-boot-lifecycle snapshot analyzer (#5643)', () => {
     expect(classifySwPathname('/api/health')).toBe('bypass');
 
     const parsed = parseAddress('https://arcward.app/r/amber-arc?flags=caves-lighting,weather');
-    expect(parsed.ring).toBe('amber-arc');
-    expect(formatAddress(parsed)).toContain('/r/amber-arc');
+    expect('error' in parsed).toBe(false);
+    if (!('error' in parsed)) {
+      expect(parsed.ring).toBe('amber-arc');
+      expect(formatAddress(parsed)).toContain('/r/amber-arc');
+    }
 
     expect(isDetmathSeedMessage({ __arcwardDetmathSeed: true, modules: {} })).toBe(false);
   });

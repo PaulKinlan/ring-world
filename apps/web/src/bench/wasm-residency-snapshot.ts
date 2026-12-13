@@ -15,7 +15,7 @@ export const WEB_BOOT_GRAPH_IDS: readonly WebBootGraphId[] = [
   'audio',
 ] as const;
 
-export interface WebBootChunkInfo {
+interface WebBootChunkInfo {
   readonly path: string;
   readonly rawBytes: number;
   readonly gzipBytes: number;
@@ -24,7 +24,7 @@ export interface WebBootChunkInfo {
   readonly wasmHashes: readonly string[];
 }
 
-export interface WebBootGraphSummary {
+interface WebBootGraphSummary {
   readonly id: WebBootGraphId;
   readonly entryPath: string | null;
   readonly chunkCount: number;
@@ -36,7 +36,7 @@ export interface WebBootGraphSummary {
   readonly coldParseMs: number | null;
 }
 
-export interface WebBootWasmDuplicateEntry {
+interface WebBootWasmDuplicateEntry {
   readonly hash: string;
   readonly count: number;
   readonly base64Bytes: number;
@@ -44,7 +44,7 @@ export interface WebBootWasmDuplicateEntry {
   readonly chunkPaths: readonly string[];
 }
 
-export interface WebBootWasmDuplicationSummary {
+interface WebBootWasmDuplicationSummary {
   readonly uniqueHashes: number;
   readonly totalBlobs: number;
   readonly duplicationFactor: number;
@@ -63,13 +63,10 @@ export interface WebBootLifecycleSnapshot {
   readonly workerColdParseMsSum: number | null;
   readonly graphs: Readonly<Record<WebBootGraphId, WebBootGraphSummary>>;
   readonly wasmDuplication: WebBootWasmDuplicationSummary;
-  readonly budgets: {
-    readonly firstViewMs: number;
-    readonly mainThreadBlockMs: number;
-  };
+  readonly budgets: { readonly firstViewMs: number; readonly mainThreadBlockMs: number };
 }
 
-export interface ChunkGraphAnalyzeOptions {
+interface ChunkGraphAnalyzeOptions {
   readonly indexHtml?: string;
   readonly chunks: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   readonly distDir?: string | null;
@@ -95,11 +92,7 @@ interface BuiltinFs {
   readdirSync(
     path: string,
     opts: { withFileTypes: true },
-  ): Array<{
-    name: string;
-    isDirectory(): boolean;
-    isFile(): boolean;
-  }>;
+  ): Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>;
   readFileSync(path: string, encoding: 'utf8'): string;
 }
 
@@ -226,7 +219,7 @@ export function extractEmbeddedWasmBase64Blobs(source: string): string[] {
 }
 
 /** Computes a deterministic decoded byte count from a base64 string without requiring Node `Buffer`. */
-export function decodedBase64ByteLength(b64: string): number {
+function decodedBase64ByteLength(b64: string): number {
   const len = b64.length;
   if (len === 0) return 0;
   let pad = 0;
@@ -271,8 +264,27 @@ export function computeStaticClosure(
   return [...visited].sort();
 }
 
+const WORKER_ENTRY_PATTERNS: Readonly<Record<Exclude<WebBootGraphId, 'index'>, readonly RegExp[]>> =
+  {
+    worldgen: [
+      /^assets\/worldgen-boot-/i,
+      /worldgen.*worker/i,
+      /^assets\/worldgen-[^-]+\.js$/i,
+      /worldgen/i,
+    ],
+    sim: [/^assets\/sim-boot-/i, /sim.*worker/i, /^assets\/sim-[^-]+\.js$/i, /\/sim-/i],
+    render: [
+      /^assets\/render-boot-/i,
+      /render.*worker/i,
+      /^assets\/render-[^-]+\.js$/i,
+      /\/render-/i,
+    ],
+    net: [/^assets\/net-[^-]+\.js$/i, /^assets\/net-boot-/i, /net.*worker/i, /\/net-/i],
+    audio: [/^assets\/audio-[^-]+\.js$/i, /worklet/i, /audio.*worker/i, /\/audio-/i],
+  };
+
 /** Detects eager entry and worker/worklet entry paths from `index.html` and built asset paths. */
-export function detectEntryPaths(
+function detectEntryPaths(
   indexHtml: string,
   assetPaths: readonly string[],
   overrides?: Partial<Record<WebBootGraphId, string | null>>,
@@ -310,43 +322,17 @@ export function detectEntryPaths(
     worldgen:
       overrides?.worldgen !== undefined
         ? overrides.worldgen
-        : pickByPatterns([
-            /^assets\/worldgen-boot-/i,
-            /worldgen.*worker/i,
-            /^assets\/worldgen-[^-]+\.js$/i,
-            /worldgen/i,
-          ]),
-    sim:
-      overrides?.sim !== undefined
-        ? overrides.sim
-        : pickByPatterns([
-            /^assets\/sim-boot-/i,
-            /sim.*worker/i,
-            /^assets\/sim-[^-]+\.js$/i,
-            /\/sim-/i,
-          ]),
+        : pickByPatterns(WORKER_ENTRY_PATTERNS.worldgen),
+    sim: overrides?.sim !== undefined ? overrides.sim : pickByPatterns(WORKER_ENTRY_PATTERNS.sim),
     render:
       overrides?.render !== undefined
         ? overrides.render
-        : pickByPatterns([
-            /^assets\/render-boot-/i,
-            /render.*worker/i,
-            /^assets\/render-[^-]+\.js$/i,
-            /\/render-/i,
-          ]),
-    net:
-      overrides?.net !== undefined
-        ? overrides.net
-        : pickByPatterns([
-            /^assets\/net-[^-]+\.js$/i,
-            /^assets\/net-boot-/i,
-            /net.*worker/i,
-            /\/net-/i,
-          ]),
+        : pickByPatterns(WORKER_ENTRY_PATTERNS.render),
+    net: overrides?.net !== undefined ? overrides.net : pickByPatterns(WORKER_ENTRY_PATTERNS.net),
     audio:
       overrides?.audio !== undefined
         ? overrides.audio
-        : pickByPatterns([/^assets\/audio-[^-]+\.js$/i, /worklet/i, /audio.*worker/i, /\/audio-/i]),
+        : pickByPatterns(WORKER_ENTRY_PATTERNS.audio),
   };
 }
 
@@ -547,11 +533,9 @@ export function readBuiltDistChunks(distDirOverride?: string): {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, ent.name);
       const rel = `${relPrefix}/${ent.name}`;
-      if (ent.isDirectory()) {
-        walk(full, rel);
-      } else if (ent.isFile() && ent.name.endsWith('.js')) {
+      if (ent.isDirectory()) walk(full, rel);
+      else if (ent.isFile() && ent.name.endsWith('.js'))
         chunks.set(rel, fs.readFileSync(full, 'utf8'));
-      }
     }
   };
   walk(assetsDir, 'assets');
@@ -564,14 +548,11 @@ export function parseEsmModuleCold(chunkPath: string, code: string, runId: numbe
   const STM = vm?.SourceTextModule;
   const ScriptCtor = vm?.Script;
   const canTime = typeof performance !== 'undefined' && typeof performance.now === 'function';
-  if (!canTime || (typeof STM !== 'function' && typeof ScriptCtor !== 'function')) {
-    return null;
-  }
+  if (!canTime || (typeof STM !== 'function' && typeof ScriptCtor !== 'function')) return null;
   const id = `boot-lifecycle://${chunkPath}?run=${runId}`;
   const t0 = performance.now();
-  if (typeof STM === 'function') {
-    void new STM(code, { identifier: id });
-  } else if (typeof ScriptCtor === 'function') {
+  if (typeof STM === 'function') void new STM(code, { identifier: id });
+  else if (typeof ScriptCtor === 'function') {
     try {
       void new ScriptCtor(code, { filename: id });
     } catch {

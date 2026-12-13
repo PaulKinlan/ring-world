@@ -121,7 +121,7 @@ const SW_REQUESTS = [
     method: 'GET',
     url: 'https://arcward.app/api/health',
     mode: 'cors',
-    destination: 'empty',
+    destination: '' as RequestDestination,
     headers: new Headers(),
   },
 ] as const;
@@ -236,7 +236,7 @@ describe('@arcward/web boot & cache lifecycle (#5643)', () => {
         const url = new URL(raw);
         const req = new Set((url.searchParams.get('flags') ?? '').split(',').filter(Boolean));
         const flags = effectiveFlags(req, MOCK_DEFAULTS);
-        const formatted = formatAddress(addr);
+        const formatted = 'error' in addr ? '' : formatAddress(addr);
         seedWorkerDetmath(noopWorker);
         sink = (sink + flags.length + formatted.length) | 0;
       }),
@@ -264,16 +264,20 @@ describe('@arcward/web boot & cache lifecycle (#5643)', () => {
     const PARSE_OPTS = { time: 200, warmupTime: 40, iterations: 4, warmupIterations: 1 };
     await bench.compare(
       bench(`index eager closure (${distSnap.graphs.index.chunkCount} chunks)`, () => {
-        parseGraph('index', (seq += 100));
+        seq += 100;
+        parseGraph('index', seq);
       }),
       bench(`worldgen-boot closure (${distSnap.graphs.worldgen.chunkCount} chunks)`, () => {
-        parseGraph('worldgen', (seq += 100));
+        seq += 100;
+        parseGraph('worldgen', seq);
       }),
       bench(`sim-boot closure (${distSnap.graphs.sim.chunkCount} chunks)`, () => {
-        parseGraph('sim', (seq += 100));
+        seq += 100;
+        parseGraph('sim', seq);
       }),
       bench(`render-boot closure (${distSnap.graphs.render.chunkCount} chunks)`, () => {
-        parseGraph('render', (seq += 100));
+        seq += 100;
+        parseGraph('render', seq);
       }),
       PARSE_OPTS,
     );
@@ -307,8 +311,9 @@ describe('@arcward/web boot & cache lifecycle (#5643)', () => {
         const url = new URL(raw);
         const req = new Set((url.searchParams.get('flags') ?? '').split(',').filter(Boolean));
         const flags = effectiveFlags(req, MOCK_DEFAULTS);
+        const formatted = 'error' in addr ? '' : formatAddress(addr);
         seedWorkerDetmath(noopWorker);
-        sink = (sink + flags.length + formatAddress(addr).length) | 0;
+        sink = (sink + flags.length + formatted.length) | 0;
       }),
     ];
     console.log(lines.join('\n'));
