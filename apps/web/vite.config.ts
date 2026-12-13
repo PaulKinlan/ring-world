@@ -273,6 +273,9 @@ export default defineConfig(({ command }) => {
           phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
         },
         output: {
+          // The ecology grid and worldgen-shared chunks import each other.
+          // Initialize role constants before the grid reads them (#5587).
+          strictExecutionOrder: true,
           codeSplitting: createRolldownChunkConfig('main'),
         },
       },

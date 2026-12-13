@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { type PluginOption, type UserConfig, build as viteBuild } from 'vite';
+import { type Manifest, type PluginOption, type UserConfig, build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
 import webViteConfig from '../vite.config.ts';
 
@@ -66,9 +66,9 @@ function collectRelativeFiles(rootDir: string, prefix = ''): string[] {
   return out;
 }
 
-describe('production dist worker and AudioWorklet build output (#4780, #5565)', () => {
+describe('production dist client, worker and AudioWorklet output (#4780, #5565, #5587)', () => {
   it(
-    'initializes worker boot modules and emits self-contained worklets without raw TS or video URIs',
+    'initializes client and worker entries and emits self-contained worklets without raw TS or video URIs',
     async () => {
       const startedAt = Date.now();
       const outDir = mkdtempSync(join(tmpdir(), 'arcward-worklet-dist-'));
@@ -99,6 +99,7 @@ describe('production dist worker and AudioWorklet build output (#4780, #5565)', 
             outDir,
             emptyOutDir: true,
             sourcemap: false,
+            manifest: true,
             reportCompressedSize: false,
           },
         });
@@ -126,6 +127,31 @@ describe('production dist worker and AudioWorklet build output (#4780, #5565)', 
               `./${entries[0]}`,
             ],
             { cwd: assetsDir, stdio: 'pipe' },
+          );
+        }
+
+        // Each client feature can be the first to load the ecology grid (#5587).
+        // Use the manifest to distinguish same-named boot chunks and stub only
+        // Vite's modulepreload support probe; don't start the game.
+        const manifest: Manifest = JSON.parse(
+          readFileSync(join(outDir, '.vite/manifest.json'), 'utf8'),
+        );
+        for (const source of [
+          'src/integration/start-view.ts',
+          'src/world-lab/boot.ts',
+          'src/ring-minimap/boot.ts',
+        ]) {
+          const entry = manifest[source];
+          expect.assert(entry, source);
+          execFileSync(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              'globalThis.document = { createElement: () => ({ relList: { supports: () => true } }) }; await import(process.argv[1]);',
+              `./${entry.file}`,
+            ],
+            { cwd: outDir, stdio: 'pipe' },
           );
         }
 
