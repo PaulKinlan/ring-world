@@ -162,6 +162,8 @@ describe('controls-hint/panel (#1955)', () => {
     expect(CONTROLS_HINT_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-controls-hint');
     expect(CONTROLS_HINT_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-controls-hint');
     expect(CONTROLS_HINT_CSS).toContain('.aw-clean .aw-panel.aw-p-controls-hint');
+    expect(CONTROLS_HINT_CSS).toContain('max-width: min(27.5em, calc(100dvw - 24px));');
+    expect(CONTROLS_HINT_CSS).toContain('line-height: 1.35;');
     expect(CONTROLS_HINT_CSS).toContain('overflow-wrap: anywhere');
     expect(CONTROLS_HINT_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = CONTROLS_HINT_CSS.slice(

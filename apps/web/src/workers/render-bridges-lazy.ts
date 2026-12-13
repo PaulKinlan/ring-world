@@ -45,6 +45,7 @@ export const PORT_FLAG_TO_BRIDGE_PATH: Readonly<Record<string, string>> = {
   __arcwardExplorerAvatarsPort: '../avatars/render-bridge.ts',
   __arcwardFaunaPort: '../fauna/render-bridge.ts',
   __arcwardGearPort: '../gear/render-bridge.ts',
+  __arcwardGlassHudPort: '../glass-hud/render-bridge.ts',
   __arcwardLandingBeaconsPort: '../landing-beacons/render-bridge.ts',
   __arcwardLoreInscriptionsPort: '../lore-decoder/render-bridge.ts',
   __arcwardMeteorShowerPort: '../meteor-shower/render-bridge.ts',

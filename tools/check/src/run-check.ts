@@ -1,25 +1,25 @@
 // `pnpm check`: the local merge gate every agent and contributor runs (decision 2026-12-10-agents-run-the-check).
+//   1. Repo checks (`tools/check/src/cli.ts --skip-bundle-budget`) using a shared file snapshot;
+//   2. Turbo DAG (`typecheck`, `lint`, `test:node`, `build`) + post-build `bundle-budget` ratchet (#5477),
+//      followed by serialized `test:browser` (`--concurrency=1`, #4620) with shared Playwright Chromium;
+//   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass for pre-push / `pnpm pr:merge`.
 //
-// It does only what the change needs, as fast as possible:
-//   1. Repo checks (`tools/check/src/cli.ts`) using a shared file snapshot;
-//   2. Turbo DAG (`typecheck`, `lint`, `test:node`, `build`) for affected packages, followed by
-//      serialized `test:browser` (`--concurrency=1`, #4620)
-//      for packages whose own files changed (using one shared Playwright Chromium server when
-//      available via `ARCWARD_BROWSER_WS_ENDPOINT`);
-//   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass so `.githooks/pre-push` and
-//      `pnpm pr:merge <pr>` can verify the exact commit was checked.
-//
-//   pnpm check                 the gate
+//   pnpm check                 the gate (leaf-targeted browser tests + smoke by default)
 //   pnpm check --strict        also fail if working tree is dirty or origin/main is not merged
 //   pnpm check --all           every package, every test (Node + Browser + Build)
+//   pnpm check --full-tests    force full-package browser suites for affected packages
+//   pnpm check --browser=affected  targeted leaf browser tests + core smoke (default)
+//   pnpm check --browser=changed   full-package browser tests for changed browser packages
 //   pnpm check --browser=all   browser tests in every affected package
 //   pnpm check --browser=none  Node tests + build only
 //   pnpm check --no-build      skip build tasks during fast local iteration
 //   pnpm check --no-shared-browser  disable shared Chromium server reuse
+//   ARCWARD_TURBO_CACHE_DIR=/abs/dir  opt-in shared cross-worktree Turbo cache
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildPhase2bBrowserSchedule, resolveSharedTurboCacheArgs } from './affected-tests.ts';
 import {
   acquireCheckSlot,
   type CheckSlotLease,
@@ -27,7 +27,10 @@ import {
   resolveCheckSlots,
 } from './check-slots.ts';
 import { stripNonImportCode } from './imports.ts';
+import { runPostBuildBundleBudget } from './ratchets/bundle-budget.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
+import { withRenderSlot } from './render-slot.ts';
+import { type SharedBrowserHandle, startSharedBrowserServer } from './shared-browser.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
@@ -46,7 +49,7 @@ export const ROOT_INPUTS = [
 // Repo-wide asset/hook directories whose edits should trigger broad verification.
 export const ROOT_INPUT_PREFIXES = ['assets/models/', 'assets/surfaces/', '.githooks/'] as const;
 
-export type BrowserMode = 'changed' | 'all' | 'none';
+export type BrowserMode = 'changed' | 'affected' | 'all' | 'none';
 
 function git(args: string[]): string | undefined {
   const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8' });
@@ -274,15 +277,15 @@ export function resolveChangedBrowserNames(
   repoRoot: string = ROOT,
 ): string[] {
   if (browser !== 'changed') return [];
-  const metas = changedBrowserPackageDirs(files, repoRoot)
-    .map((dir) => readPackageMeta(dir, repoRoot))
-    .filter((m): m is PackageMeta => !!m);
-  const changedBrowserSet = new Set(metas.filter((m) => m.hasBrowserTest).map((m) => m.name));
+  const dirs = new Set(changedBrowserPackageDirs(files, repoRoot));
   if (files.some((f) => f.startsWith('assets/models/') || f.startsWith('assets/surfaces/'))) {
-    changedBrowserSet.add('@arcward/render');
-    changedBrowserSet.add('@arcward/web');
+    dirs.add('packages/render');
+    dirs.add('apps/web');
   }
-  return [...changedBrowserSet].sort();
+  // Web's Vite tests use report-only CSP. Also exercise its bundle through the collector.
+  if (dirs.has('apps/web')) dirs.add('apps/collector');
+  const metas = [...dirs].map((dir) => readPackageMeta(dir, repoRoot));
+  return metas.flatMap((m) => (m?.hasBrowserTest ? [m.name] : [])).sort();
 }
 
 function changedFiles(base: string): string[] {
@@ -375,67 +378,50 @@ function runStreaming(
   });
 }
 
-interface SharedBrowserHandle {
-  readonly wsEndpoint: string;
-  close(): Promise<void>;
-}
-
-interface SharedBrowserStartResult {
-  readonly handle: SharedBrowserHandle | null;
-  readonly skippedReason?: string;
-}
-
-/**
- * Starts one shared Playwright Chromium server (`ARCWARD_BROWSER_WS_ENDPOINT`) so multiple
- * workspace packages running `test:browser` reuse one browser + GPU process instead of
- * spawning Chromium per package. Gracefully returns `handle: null` if unavailable (e.g. sandbox).
- */
-async function startSharedBrowserServer(): Promise<SharedBrowserStartResult> {
-  if (process.env.ARCWARD_BROWSER_WS_ENDPOINT) {
-    return { handle: null };
-  }
-  try {
-    const pw = await import('playwright');
-    const executablePath = process.env.ARCWARD_CHROMIUM?.trim();
-    const args =
-      process.platform === 'linux'
-        ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
-        : ['--enable-unsafe-webgpu'];
-    const server = await pw.chromium.launchServer({
-      // Bind IPv4 loopback explicitly: Playwright's default `::1` bind stalls Vitest browser
-      // connect/openPage for 5–30 s per package on macOS.
-      host: '127.0.0.1',
-      headless: true,
-      ...(executablePath
-        ? { executablePath }
-        : process.platform === 'darwin'
-          ? { channel: 'chromium' as const }
-          : {}),
-      args,
+/** Serial browser commands share a launch until admission actually has to wait. */
+export function createBrowserSession(enabled: boolean, start = startSharedBrowserServer) {
+  let launch: Promise<SharedBrowserHandle | null> | undefined;
+  let closing: Promise<void> | undefined;
+  const warm = () => {
+    if (!enabled || process.env.ARCWARD_BROWSER_WS_ENDPOINT) return;
+    launch ??= start().then(({ handle, skippedReason }) => {
+      if (skippedReason) {
+        console.log(
+          `  [shared-browser] skipped shared Chromium server (${skippedReason}); packages will launch directly.`,
+        );
+      }
+      return handle;
     });
-    const wsEndpoint = server.wsEndpoint();
-    let closed = false;
-    return {
-      handle: {
-        wsEndpoint,
-        async close() {
-          if (closed) return;
-          closed = true;
-          try {
-            await server.close();
-          } catch {
-            // Best-effort browser server shutdown.
-          }
-        },
-      },
-    };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      handle: null,
-      skippedReason: msg.split('\n')[0] ?? 'unavailable',
-    };
+    return launch;
+  };
+  // Signals and finally must await the same close, even mid-launch or mid-eviction.
+  const close = async () => {
+    if (launch) {
+      closing = launch.then((handle) => handle?.close());
+      launch = undefined;
+    }
+    await closing;
+  };
+  function run<T>(
+    renderOnly: boolean,
+    admission: Parameters<typeof withRenderSlot>[1],
+    command: (env: NodeJS.ProcessEnv) => Promise<T>,
+  ) {
+    return withRenderSlot(renderOnly, { ...admission, onWait: close }, async (workers) => {
+      const handle = await warm();
+      if (admission.shouldAbort?.()) throw new Error('Aborted browser command');
+      if (!handle) return command(workers);
+      const existing = process.env.NO_PROXY ?? process.env.no_proxy;
+      const loopback = existing ? `${existing},127.0.0.1,localhost` : '127.0.0.1,localhost';
+      return command({
+        ...workers,
+        ARCWARD_BROWSER_WS_ENDPOINT: handle.wsEndpoint,
+        NO_PROXY: loopback,
+        no_proxy: loopback,
+      });
+    });
   }
+  return { warm, close, run };
 }
 
 async function main() {
@@ -444,9 +430,19 @@ async function main() {
   const strict = args.includes('--strict');
   const noBuild = args.includes('--no-build');
   const noSharedBrowser = args.includes('--no-shared-browser');
+  const fullTests = args.includes('--full-tests');
   const browserArg = args.find((a) => a.startsWith('--browser='))?.split('=')[1];
   const browser: BrowserMode =
-    browserArg === 'all' || browserArg === 'none' ? browserArg : all ? 'all' : 'changed';
+    browserArg === 'all' ||
+    browserArg === 'none' ||
+    browserArg === 'changed' ||
+    browserArg === 'affected'
+      ? browserArg
+      : all
+        ? 'all'
+        : fullTests
+          ? 'changed'
+          : 'affected';
   const start = performance.now();
 
   const gitState = readGitState(ROOT);
@@ -467,16 +463,26 @@ async function main() {
     console.warn(`⚠ ${msg}`);
   }
 
+  const sharedCache = resolveSharedTurboCacheArgs(process.env);
+  if (sharedCache.warning) {
+    console.warn(`⚠ ${sharedCache.warning}`);
+  } else if (sharedCache.cacheDir) {
+    console.log(`  [turbo-cache] using shared cache dir: ${sharedCache.cacheDir}`);
+  }
+
   const base = all ? undefined : findBase();
   const env: NodeJS.ProcessEnv = base ? { TURBO_SCM_BASE: base } : {};
   if (!all && !base) console.log('No origin/main to compare with: checking everything.');
 
   const files = base ? changedFiles(base) : [];
   const rootChanged = base ? isRootInputChanged(files) : true;
-  const changedBrowserNames = base ? resolveChangedBrowserNames(files, browser, ROOT) : [];
+  const lookupBrowser: 'changed' | 'all' | 'none' = browser === 'affected' ? 'changed' : browser;
+  const changedBrowserNames = base ? resolveChangedBrowserNames(files, lookupBrowser, ROOT) : [];
 
   const runAllBrowser = browser === 'all' || (!base && browser !== 'none');
-  const willRunBrowser = runAllBrowser || (browser === 'changed' && changedBrowserNames.length > 0);
+  const willRunBrowser =
+    runAllBrowser ||
+    ((browser === 'changed' || browser === 'affected') && changedBrowserNames.length > 0);
 
   const turboPrefix = ['exec', 'turbo', 'run'];
   const quiet = ['--output-logs=new-only', '--continue'];
@@ -487,137 +493,112 @@ async function main() {
   const coreTasks = ['typecheck', 'lint', 'test:node', ...(noBuild ? [] : ['build'])];
   const recordedTasks = ['repo-checks', ...coreTasks, ...(willRunBrowser ? ['test:browser'] : [])];
 
-  // Phase 1: fast repository static checks (~1-2 s with shared RepoSnapshot).
-  const repoRes = await runStreaming('repo checks', 'node', ['tools/check/src/cli.ts']);
+  // Phase 1: fast repository static checks (defer bundle-budget until after Phase 2a web:build, #5477).
+  const cliArgs = ['tools/check/src/cli.ts', '--skip-bundle-budget'];
+  const repoRes = await runStreaming('repo checks', 'node', cliArgs);
   let ok = repoRes.ok;
 
   // Phase 2: acquire cross-worktree Phase 2a slot, run Node DAG, release slot BEFORE Phase 2b
   // (`test:browser`) so check and browser locks can never nest or deadlock (#5389).
   let cancelled = false;
   let checkLease: CheckSlotLease | null = null;
-  let sharedBrowser: SharedBrowserHandle | null = null;
-  let sharedBrowserPromise: Promise<SharedBrowserStartResult> | null = null;
+  const session = createBrowserSession(willRunBrowser && !noSharedBrowser);
   const releaseCheckLease = () => {
     const lease = checkLease;
     checkLease = null;
     lease?.release();
   };
-  const cleanupSharedBrowser = async () => {
-    let handle = sharedBrowser;
-    if (!handle && sharedBrowserPromise) {
-      const res = await sharedBrowserPromise.catch(() => ({ handle: null }));
-      handle = res.handle;
-    }
-    sharedBrowser = null;
-    sharedBrowserPromise = null;
-    await handle?.close();
-  };
   const onSignal = () => {
     cancelled = true;
     releaseCheckLease();
-    void cleanupSharedBrowser().finally(() => process.exit(130));
+    void session.close().finally(() => process.exit(130));
   };
 
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
 
+  const admission = { shouldAbort: () => cancelled };
   const outputs: string[] = [];
   try {
     const coreScope = !base || rootChanged ? [] : ['--affected'];
 
     let slotReady = false;
-    try {
+    // Wait outside the Phase 2a pool so a long render cannot exhaust its leases.
+    await withRenderSlot(false, admission, async () => {
       try {
-        checkLease = await acquireCheckSlot({
-          slots: checkSlots,
-          prefix: 'check',
-          shouldAbort: () => cancelled,
-        });
+        checkLease = await acquireCheckSlot({ slots: checkSlots, ...admission });
         slotReady = !cancelled;
-      } catch (err) {
-        ok = false;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`  Phase 2a check slot error: ${msg}`);
-      }
+        if (slotReady) {
+          // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
+          // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
+          void session.warm();
 
-      if (slotReady) {
-        // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
-        // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
-        if (willRunBrowser && !noSharedBrowser) {
-          sharedBrowserPromise = startSharedBrowserServer().then(async (res) => {
-            if (cancelled) {
-              await res.handle?.close();
-              return { handle: null };
-            }
-            sharedBrowser = res.handle;
-            return res;
-          });
+          // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
+          // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
+          const mainLabel =
+            !base || rootChanged || all
+              ? 'typecheck, lint, Node tests, and build (all packages)'
+              : 'typecheck, lint, Node tests, and build (affected)';
+          const mainRes = await runStreaming(
+            mainLabel,
+            'pnpm',
+            [
+              ...turboPrefix,
+              ...coreTasks,
+              ...coreScope,
+              ...sharedCache.args,
+              ...quiet,
+              `--concurrency=${dagConcurrency}`,
+            ],
+            env,
+          );
+          ok = mainRes.ok && ok;
+          outputs.push(mainRes.output);
+          if (!runPostBuildBundleBudget(ROOT, mainRes.output, noBuild)) ok = false;
         }
-
-        // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
-        // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
-        const mainLabel =
-          !base || rootChanged || all
-            ? 'typecheck, lint, Node tests, and build (all packages)'
-            : 'typecheck, lint, Node tests, and build (affected)';
-        const mainRes = await runStreaming(
-          mainLabel,
-          'pnpm',
-          [...turboPrefix, ...coreTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
-          env,
-        );
-        ok = mainRes.ok && ok;
-        outputs.push(mainRes.output);
+      } finally {
+        releaseCheckLease();
       }
-    } finally {
-      releaseCheckLease();
-    }
+    });
 
     // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
     // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
     if (willRunBrowser && slotReady && !cancelled) {
-      if (sharedBrowserPromise) {
-        const startRes = await sharedBrowserPromise;
-        sharedBrowser = startRes.handle;
-        if (startRes.skippedReason) {
-          console.log(
-            `  [shared-browser] skipped shared Chromium server (${startRes.skippedReason}); packages will launch directly.`,
-          );
-        }
+      const schedule = buildPhase2bBrowserSchedule({
+        browser,
+        runAllBrowser,
+        fullTests,
+        base,
+        all,
+        rootChanged,
+        changedFiles: files,
+        changedBrowserNames,
+        coreScope,
+        turboPrefix,
+        cacheArgs: sharedCache.args,
+        quiet,
+        concurrencyFlag: '--concurrency=1',
+        repoRoot: ROOT,
+      });
+      for (const line of schedule.logs) console.log(line);
+      for (const cmd of schedule.commands) {
+        if (cancelled) break;
+        const browserRes = await session.run(cmd.renderOnly, admission, (browserEnv) =>
+          runStreaming(cmd.label, 'pnpm', cmd.args, { ...env, ...browserEnv }),
+        );
+        ok = browserRes.ok && ok;
+        outputs.push(browserRes.output);
       }
-      const existingNoProxy = process.env.NO_PROXY ?? process.env.no_proxy ?? '';
-      const loopbackNoProxy = existingNoProxy
-        ? `${existingNoProxy},127.0.0.1,localhost`
-        : '127.0.0.1,localhost';
-      const turboEnv: NodeJS.ProcessEnv = sharedBrowser
-        ? {
-            ...env,
-            ARCWARD_BROWSER_WS_ENDPOINT: sharedBrowser.wsEndpoint,
-            NO_PROXY: loopbackNoProxy,
-            no_proxy: loopbackNoProxy,
-          }
-        : env;
-      const browserFilters = runAllBrowser
-        ? coreScope
-        : changedBrowserNames.map((n) => `--filter=${n}`);
-      const browserLabel = runAllBrowser
-        ? 'browser tests (all affected)'
-        : `browser tests (${changedBrowserNames.join(', ')})`;
-      const browserRes = await runStreaming(
-        browserLabel,
-        'pnpm',
-        [...turboPrefix, 'test:browser', ...browserFilters, ...quiet, '--concurrency=1'],
-        turboEnv,
-      );
-      ok = browserRes.ok && ok;
-      outputs.push(browserRes.output);
     }
+  } catch (err) {
+    ok = false;
+    console.error('  Package checks failed:', err);
   } finally {
     cancelled = true;
     releaseCheckLease();
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
-    await cleanupSharedBrowser();
+    await session.close();
   }
 
   const times = outputs.flatMap(parseFileTimes).sort((a, b) => b.seconds - a.seconds);
@@ -642,7 +623,7 @@ async function main() {
       originMainMerged: finalState.originMainMerged,
       dirty: finalState.dirty,
       mode: !base || all ? 'all' : 'affected',
-      browser,
+      browser: browser === 'affected' ? 'changed' : browser,
       tasks: recordedTasks,
       durationSec: Number(total.toFixed(2)),
       timestamp: new Date().toISOString(),

@@ -18,18 +18,25 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { unstable_startWorker } from 'wrangler';
-import { ensureMigratedD1Template, runWithTransientRetry } from './d1-template.ts';
+import {
+  createAsyncSerializer,
+  ensureMigratedD1Template,
+  runWithTransientRetry,
+} from './d1-template.ts';
 import { D1_TEMPLATE_ROOT_ENV } from './global-setup.ts';
 
 const run = promisify(execFile);
+const serializeWorkerStart = createAsyncSerializer();
 const here = dirname(fileURLToPath(import.meta.url));
 export const packageDir = join(here, '..', '..');
 const config = join(packageDir, 'wrangler.jsonc');
 const wranglerBin = join(packageDir, '..', '..', 'node_modules', '.bin', 'wrangler');
 
-export const INDEX_HTML = '<!doctype html><title>arcward test index</title>';
+export const INDEX_HTML =
+  '<!doctype html><head><title>arcward test index</title><link rel="modulepreload" crossorigin href="/assets/main-Ab12Cd34.js"></head><body></body>';
 
 export interface TestWorker {
+  readonly url: URL;
   fetch(path: string, init?: RequestInit): Promise<Response>;
   /** Runs a read-only query against the local D1 file. */
   query<T = Record<string, unknown>>(sql: string, ...params: (string | number)[]): T[];
@@ -96,6 +103,17 @@ export async function startTestWorker(
     );
     writeFileSync(join(assets, 'assets', 'models', 'README.md'), '# models');
 
+    const deployBuild = (await import(
+      new URL('../../scripts/build-for-deploy.mjs', import.meta.url).href
+    )) as {
+      writeEarlyHintsManifest: (dir: string) => { links: readonly unknown[] };
+      writeStaticHeadersFile: (dir: string, opts?: { isolationMode?: string }) => string;
+    };
+    deployBuild.writeEarlyHintsManifest(assets);
+    deployBuild.writeStaticHeadersFile(assets, {
+      isolationMode: vars.ISOLATION_MODE === 'report-only' ? 'report-only' : 'enforce',
+    });
+
     const templateRoot = process.env[D1_TEMPLATE_ROOT_ENV];
     if (templateRoot && existsSync(templateRoot)) {
       const templateState = await ensureMigratedD1Template(templateRoot, applyLocalD1Migrations);
@@ -110,19 +128,29 @@ export async function startTestWorker(
     for (const [k, v] of Object.entries({ ENV: 'dev', ...vars })) {
       if (v !== undefined) bindings[k] = { type: 'plain_text', value: v };
     }
-    worker = await unstable_startWorker({
-      config,
-      assets,
-      bindings,
-      dev: {
-        persist: state,
-        server: { hostname: '127.0.0.1', port: 0 },
-        inspector: false,
-        logLevel: 'error',
-        watch: false,
-      },
-    });
-    await worker.ready;
+    worker = await serializeWorkerStart(() =>
+      runWithTransientRetry(async () => {
+        const candidate = await unstable_startWorker({
+          config,
+          assets,
+          bindings,
+          dev: {
+            persist: state,
+            server: { hostname: '127.0.0.1', port: 0 },
+            inspector: false,
+            logLevel: 'error',
+            watch: false,
+          },
+        });
+        try {
+          await candidate.ready;
+          return candidate;
+        } catch (err) {
+          await candidate.dispose().catch(() => {});
+          throw err;
+        }
+      }),
+    );
     const base = await worker.url;
 
     const dbDir = join(state, 'v3', 'd1', 'miniflare-D1DatabaseObject');
@@ -132,6 +160,7 @@ export async function startTestWorker(
     const activeWorker = worker;
 
     return {
+      url: base,
       fetch: (path, init) => fetch(new URL(path, base), { redirect: 'manual', ...init }),
       query: <T>(sql: string, ...params: (string | number)[]) =>
         db.prepare(sql).all(...params) as T[],

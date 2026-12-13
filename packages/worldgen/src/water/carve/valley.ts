@@ -33,6 +33,7 @@ import {
   type ProvinceLatticeBounds,
   provinceLatticeBoundsInto,
 } from '../network/tree.ts';
+import { createPointBlockCache, POINT_BLOCK_M } from './point-cache.ts';
 import {
   bankPlateauM,
   gatherRadiusM,
@@ -649,6 +650,21 @@ export function carveInSet(
   const np = provinces.length;
   const fg = set.fineGrid;
 
+  if (np === 0 && !fg) {
+    if (info) {
+      if (base < ctx.waterLevelM) {
+        info.kind = WATER_KIND_IDS.sea;
+        info.surfaceM = ctx.waterLevelM;
+      } else {
+        info.kind = WATER_KIND_IDS.none;
+        info.surfaceM = Number.NaN;
+      }
+      info.flowS = 0;
+      info.flowU = 0;
+    }
+    return base;
+  }
+
   // Gullies first: they follow the flow direction of the lattice cell the place is in.
   let b = base;
   if (gullies) {
@@ -940,36 +956,9 @@ function lakeNearEdge(p: ProvinceCarve, i0: number, j0: number): number {
   return 0;
 }
 
-// ---- single places: a set per 64 m block, kept while queries stay in the block ----------
+// ---- single places: a 4x4 (16-slot) cache of 64 m blocks, preventing seam thrash ------
 
-const pointSet = createCarveSet();
-let pointCtx: RingContext | null = null;
-let pointTs0 = Number.NaN;
-let pointUb = Number.NaN;
-
-/** Block size for single-place queries: one level-0 tile. */
-const BLOCK_M = 64;
-
-function pointSetFor(ctx: RingContext, ts0: number, u: number): CarveSet {
-  const ub = Math.floor(u / BLOCK_M);
-  if (pointCtx !== ctx || pointTs0 !== ts0 || pointUb !== ub) {
-    // Clear cache key before mutating pointSet so an exception inside gatherRegion never leaves
-    // the previous (pointCtx, pointTs0, pointUb) aliasing a wiped or partial pointSet.
-    pointCtx = null;
-    gatherRegion(
-      ctx,
-      ts0 * BLOCK_M + BLOCK_M * 0.5,
-      BLOCK_M * 0.5,
-      ub * BLOCK_M,
-      (ub + 1) * BLOCK_M,
-      pointSet,
-    );
-    pointCtx = ctx;
-    pointTs0 = ts0;
-    pointUb = ub;
-  }
-  return pointSet;
-}
+const pointBlockCache = createPointBlockCache(createCarveSet, gatherRegion);
 
 /** Carved ground at a normalised place (`ts0` whole tile, `0 <= s < 64`). */
 export function carvePoint(
@@ -981,7 +970,7 @@ export function carvePoint(
   gullies: boolean,
   info: WaterInfo | null,
 ): number {
-  const sAbs = ts0 * BLOCK_M + s;
+  const sAbs = ts0 * POINT_BLOCK_M + s;
   if (
     !ctx ||
     typeof ctx !== 'object' ||
@@ -999,11 +988,11 @@ export function carvePoint(
     }
     return base;
   }
-  const set = pointSetFor(ctx, ts0, u);
+  const set = pointBlockCache.get(ctx, ts0, u);
   return carveInSet(set, sAbs, u, base, gullies, info);
 }
 
-/** Forget the cached block (tests). */
+/** Forget all cached 64 m blocks (tests). */
 export function resetPointCache(): void {
-  pointCtx = null;
+  pointBlockCache.reset();
 }

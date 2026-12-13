@@ -2,6 +2,7 @@
 // of arcward.app/admin; this checks its token again so the same paths on hostnames
 // Access does not cover answer 404. Local dev (ENV=dev) is open.
 import type { Env } from '../env.ts';
+import { scriptNonce } from '../headers.ts';
 import {
   ACCESS_JWT_HEADER,
   AccessDenied,
@@ -12,6 +13,12 @@ import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { handleAdminActivity } from './admin-activity.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
+import {
+  ADMIN_PERF_CENTER_API_PATH,
+  ADMIN_PERF_PATH,
+  handleAdminPerfApi,
+  renderAdminPerfPage,
+} from './admin-perf.ts';
 import { handleAdminWorldSummary } from './shared-directory.ts';
 import { handleAdminSharedEditsRollback } from './shared-edits.ts';
 import { handleAdminWorldRollback } from './world.ts';
@@ -83,6 +90,12 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
     } catch (e) {
       res = json({ error: String(e) }, 500);
     }
+  } else if (pathname === ADMIN_PERF_CENTER_API_PATH) {
+    try {
+      res = await handleAdminPerfApi(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
   } else if (pathname === `${API_PREFIX}/activity`) {
     try {
       res = await handleAdminActivity(request, env);
@@ -95,6 +108,30 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
     } catch (e) {
       // Agents get the database's message: the caller is already trusted.
       res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === ADMIN_PERF_PATH || pathname === `${ADMIN_PERF_PATH}/`) {
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      res = methodNotAllowed();
+    } else if (request.method === 'HEAD') {
+      res = new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    } else {
+      res = new Response(
+        renderAdminPerfPage(who.email || who.serviceToken, env.ENV, scriptNonce(request)),
+        {
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        },
+      );
     }
   } else if (pathname === ADMIN_PREFIX || pathname === `${ADMIN_PREFIX}/`) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -109,7 +146,7 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
         },
       });
     } else {
-      res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
+      res = new Response(adminPage(who.email || who.serviceToken, env.ENV, scriptNonce(request)), {
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',

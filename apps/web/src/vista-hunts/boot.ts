@@ -32,7 +32,12 @@ import {
   vistaListRows,
 } from './model.ts';
 import { drawVistaStamp, vistaPostcardFilename } from './stamp.ts';
-import { createVistaCard, type VistaCardHandle, type VistaCardView } from './ui.ts';
+import {
+  createVistaCard,
+  VISTA_HUNTS_OPEN_EVENT,
+  type VistaCardHandle,
+  type VistaCardView,
+} from './ui.ts';
 
 const DAY_MS = 86_400_000;
 /** The game camera's vertical field of view (`scale-guide/math.ts` `DEFAULT_FOV_Y_RAD`). */
@@ -336,6 +341,8 @@ export interface AttachVistaHuntsOptions {
   readonly whenIdle?: (work: () => void) => () => void;
   readonly capture?: WorkerFrameCaptureHandle;
   readonly mountCard?: boolean;
+  /** Initial card visibility (false tucks bare `/` until opened from Tools / post-first-light). */
+  readonly initialVisible?: boolean;
 }
 
 /** Mounts vista hunts on the running page. */
@@ -419,6 +426,7 @@ export function attachVistaHunts(
     render: (view) => card?.sync(view),
   });
   if (opts.mountCard !== false) {
+    const initialVisible = opts.initialVisible !== false;
     card = createVistaCard(doc, {
       onTakePhoto: () => void controller.takePhoto(),
       onSelect: (date) => controller.select(date),
@@ -429,6 +437,8 @@ export function attachVistaHunts(
           // Telemetry never gets in the way of the hunt.
         }
       },
+      initialVisible,
+      ...(initialVisible ? {} : { onClose: () => card?.setVisible(false) }),
     });
     card.sync(controller.view);
   }
@@ -484,9 +494,16 @@ export function attachVistaHunts(
   const onPhotoSaved = (): void => {
     controller.commitPhoto();
   };
+  const onOpenCard = (ev: Event): void => {
+    if (!card) return;
+    ev.preventDefault();
+    card.setVisible(true);
+    card.setOpen(true);
+  };
   doc.addEventListener(PHOTO_MODE_EVENT, onPhotoMode);
   doc.addEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);
   doc.addEventListener(PHOTO_SAVED_EVENT, onPhotoSaved);
+  doc.addEventListener(VISTA_HUNTS_OPEN_EVENT, onOpenCard);
 
   return {
     controller,
@@ -495,6 +512,7 @@ export function attachVistaHunts(
       doc.removeEventListener(PHOTO_MODE_EVENT, onPhotoMode);
       doc.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onPhotoBeforeCompose);
       doc.removeEventListener(PHOTO_SAVED_EVENT, onPhotoSaved);
+      doc.removeEventListener(VISTA_HUNTS_OPEN_EVENT, onOpenCard);
       try {
         offView?.();
         offRing?.();

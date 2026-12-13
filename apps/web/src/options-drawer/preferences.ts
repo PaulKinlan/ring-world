@@ -69,26 +69,18 @@ export const WAVE1_GRADUATED_CORE_FLAGS: readonly string[] = Object.freeze([
 ]);
 
 /**
- * Wave 2 graduated craft & exploration core defaults (`defaultOn: true` in Options Drawer & core):
- * personal craft tiers, field guide, expedition journal, orbital/cylinder radar, and autopilot cruise.
+ * Wave 2 graduated craft core default (`defaultOn: true` in Options Drawer & core).
+ * Field Guide, Expedition Journal, Ring Mini-Map & Flight Autopilot demoted to opt-in under `#5374`.
  */
-export const WAVE2_GRADUATED_CORE_FLAGS: readonly string[] = Object.freeze([
-  'craft',
-  'field-guide',
-  'expedition-journal',
-  'ring-minimap',
-  'flight-autopilot',
-]);
+export const WAVE2_GRADUATED_CORE_FLAGS: readonly string[] = Object.freeze(['craft']);
 
 /**
- * Wave 3 graduated audio & field exploration defaults (`defaultOn: true` in Options Drawer):
- * procedural wind/surf ambience, discovery stings, field survey logbook, and ring thermals.
+ * Wave 3 graduated audio core defaults (`defaultOn: true` in Options Drawer).
+ * Field Journal & Ring Thermals demoted to opt-in under `#5374`.
  */
 export const WAVE3_GRADUATED_CORE_FLAGS: readonly string[] = Object.freeze([
   'audio-ambience',
   'audio-stings',
-  'field-journal',
-  'ring-thermals',
 ]);
 
 /** Union of all Wave 1–3 graduated core flags activated cleanly in the Options Drawer. */
@@ -174,7 +166,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'World Lab (24+ Biomes)',
         description: 'Switch terrain generators, ring scales, sun phases & cylinder bands live.',
         category: 'world-visuals',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'Alt+Shift+L',
       },
@@ -256,7 +248,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Distance odometer, milestone badges, custom stamps & Markdown travelogue export.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'Alt+Shift+1',
       },
@@ -266,7 +258,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Orbital & Cylinder Mini-Map',
         description: 'Live top-down/cross-section ring radar showing terminator & 0g height.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'Alt+Shift+5',
       },
@@ -276,7 +268,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Field Guide Encyclopedia',
         description: 'In-world reference cards for ring physics, biomes, optics & craft.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'Alt+Shift+3',
       },
@@ -286,7 +278,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Flight Autopilot & Cruise',
         description: 'Auto-level cruise, ridge follow & waypoint flight corridor assist.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'Alt+Shift+=',
       },
@@ -296,7 +288,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Ring Thermals & Variometer',
         description: 'Terminator surfing, spire uplifts, rim cascades & lift-variometer HUD.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'L',
       },
@@ -308,7 +300,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Ballistic high-altitude chord targeting & pulse launch above the atmospheric slab.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'G / H',
       },
@@ -319,7 +311,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Rotating-frame hop preview, spinward/anti-spinward drift & effective-gravity gauge.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'Alt+Shift+\\',
       },
@@ -330,7 +322,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Rim-wall barometric climb, vacuum sky-track cruise & controlled re-entry telemetry.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: "Alt+Shift+'",
       },
@@ -340,7 +332,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'River Hydro-Skimmer & Cascade',
         description: 'Hydrofoil river skimming, current boost & rim-cascade launch telemetry.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'Alt+Shift+Home',
       },
@@ -350,7 +342,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Field Photo-Survey Logbook',
         description: 'Private expedition logbook with local photo-survey entries & coordinates.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'J',
       },
@@ -438,7 +430,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Builders’ Script & Lore',
         description: 'Decode ring inscriptions, histories & cross-ring mystery glyphs.',
         category: 'craft-exploration',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'reload',
         shortcut: 'Shift+L',
       },
@@ -591,7 +583,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Soundscape Stem Mixer',
         description: 'Visual per-stem level meters & live acoustic environment inspection.',
         category: 'audio-captions',
-        defaultOn: true,
+        defaultOn: false,
         applyMode: 'live',
         shortcut: 'Alt+Shift+4',
       },

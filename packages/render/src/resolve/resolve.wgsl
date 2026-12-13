@@ -62,6 +62,7 @@ struct ResolveParams {
 @group(0) @binding(5) var historyTex: texture_2d<f32>;
 @group(0) @binding(6) var linearClamp: sampler;
 @group(0) @binding(10) var depthSampler: sampler;
+@group(0) @binding(11) var reactiveTex: texture_2d<f32>;
 
 // A motion value at or above this in x means "no pass wrote a motion vector here".
 const MOTION_UNWRITTEN_MIN: f32 = 1.5;
@@ -252,6 +253,7 @@ fn resolvePrepare(
   m2: hvec3,
   lo: hvec3,
   hi: hvec3,
+  reactive: f32,
 ) -> ResolveStep {
   let prevUv = uv - motionIn;
   let onScreen = inFront && all(prevUv >= vec2<f32>(0.0)) && all(prevUv <= vec2<f32>(1.0));
@@ -286,8 +288,9 @@ fn resolvePrepare(
       }
     }
     let safeHa = select(0.0, clamp(h.a, 0.0, 1.0), h.a >= 0.0 && h.a <= 1.0);
-    weight = min(safeHa * wStore, wMax);
-    let width = hf(mix(params.tune.z, params.tune.w, moving));
+    let rAtten = select(1.0, 1.0 - 0.65 * reactive, reactive > 0.001);
+    weight = min(safeHa * wStore, wMax) * rAtten;
+    let width = hf(mix(params.tune.z, params.tune.w, moving) * rAtten);
     let boxLo = max(lo, mean - sigma * width);
     let boxHi = min(hi, mean + sigma * width);
     hist = clamp(toWorkFast(h.rgb, expNow, expInvKnee), boxLo, boxHi);
@@ -307,7 +310,10 @@ fn resolvePrepare(
   // its history cannot outstay its welcome just because this frame's sample fell far
   // from the pixel centre. What the sample itself does not cover comes from the
   // bilinear image: softer, but of this frame and in the right place.
-  let alpha = max(alphaSample, hf(moving / max(params.mode.w, 1.0)));
+  var alpha = max(alphaSample, hf(moving / max(params.mode.w, 1.0)));
+  if (reactive > 0.001) {
+    alpha = max(alpha, hf(0.85 * reactive));
+  }
   let result = mix(hist, centre, alpha);
   let trust = hf(clamp(weight, 0.0, 1.0));
   let fromSample = alphaSample * trust;
@@ -361,6 +367,7 @@ fn resolveFinish(
   m2: hvec3,
   lo: hvec3,
   hi: hvec3,
+  reactive: f32,
 ) -> vec4<f32> {
   let step = resolvePrepare(
     outCoord,
@@ -381,6 +388,7 @@ fn resolveFinish(
     m2,
     lo,
     hi,
+    reactive,
   );
   var soft = centre;
   if (step.needSoft) {
@@ -464,6 +472,12 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
 
   let reproj = mat4x4<f32>(v.reproj0, v.reproj1, v.reproj2, v.reproj3);
   let surf = resolveSurfaceMotion(nearTexel, nearDepth, jitterPx, invInSize, reproj);
+  let reactDim = max(vec2<i32>(textureDimensions(reactiveTex)), vec2<i32>(1));
+  var reactive = 0.0;
+  if (reactDim.x > 1 || reactDim.y > 1) {
+    let rCoord = clamp(texel, vec2<i32>(0), reactDim - vec2<i32>(1));
+    reactive = clamp(textureLoad(reactiveTex, rCoord, 0).r, 0.0, 1.0);
+  }
   return resolveFinish(
     vec2<i32>(v.pos.xy),
     outSize,
@@ -484,6 +498,7 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
     m2 * hf(1.0 / 9.0),
     lo,
     hi,
+    reactive,
   );
 }
 

@@ -4,6 +4,7 @@
 // badges, Start a New Shared World form, collision-free `Alt+Shift+7`, capture-phase `Escape`,
 // and idempotent `stop()` teardown.
 import type { App } from '../app.ts';
+import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import {
   buildJoinSharedWorldUrl,
   buildMcpJoinCliCommand,
@@ -668,15 +669,7 @@ export function attachSharedDirectory(
   const navigateFn =
     typeof safeOpts.navigate === 'function'
       ? safeOpts.navigate
-      : (url: string) => {
-          try {
-            if (win?.location && typeof win.location.assign === 'function') {
-              win.location.assign(url);
-            }
-          } catch {
-            // Isolate navigation errors.
-          }
-        };
+      : (url: string) => navigateRingUrl(url, { app, win });
 
   function dispatchStatus(): void {
     if (!doc || typeof doc.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {

@@ -1,4 +1,4 @@
-export { OPTIONS_CSS } from './panel.ts';
+export { OPTIONS_CSS } from './css.ts';
 export {
   applyOptionsAudioToDirector,
   applyOptionsToRuntime,

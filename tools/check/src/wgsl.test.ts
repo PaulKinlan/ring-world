@@ -1,4 +1,6 @@
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkWgsl, extractInlineWgsl, lintWgslSource, stripWgslComments } from './wgsl.ts';
 
@@ -181,6 +183,75 @@ struct TileInstance {
     const errs = lintWgslSource(badStruct, 'terrain.wgsl');
     expect(errs).toHaveLength(1);
     expect(errs[0]).toContain("'meta' is a reserved WGSL keyword");
+  });
+
+  it('catches invalid WGSL select() on matrices while allowing vectors, scalars, and comments', () => {
+    const badMembers = `
+struct Cfg {
+  cloudMatrix: mat4x4<f32>,
+  tint: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+@group(0) @binding(1) var<uniform> vcfg: Cfg;
+fn sampleCloud(useCloud: bool, alt: mat3x3<f16>, b: mat3x3f) -> mat4x4<f32> {
+  let m = select(frame.cloudShadow, vcfg.cloudMatrix, useCloud);
+  let inferred = vcfg.cloudMatrix;
+  let m2 = select(inferred, frame.prevViewProj, 1u < 2u);
+  let m3 = select(alt, b, useCloud);
+  let m4 = select(mat2x2<f32>(1.0, 0.0, 0.0, 1.0), mat2x2f(2.0, 0.0, 0.0, 2.0), useCloud);
+  return m + m2;
+}
+`;
+    const memberErrs = lintWgslSource(badMembers, 'froxel.wgsl');
+    expect(memberErrs).toHaveLength(4);
+    expect(memberErrs[0]).toContain('froxel.wgsl:9: select() on matrix type is invalid');
+    expect(memberErrs[0]).toContain(
+      'var m = frame.cloudShadow; if (useCloud) { m = vcfg.cloudMatrix; }',
+    );
+    expect(memberErrs[1]).toContain('froxel.wgsl:11:');
+    expect(memberErrs[2]).toContain('froxel.wgsl:12:');
+    expect(memberErrs[3]).toContain('froxel.wgsl:13:');
+
+    const okCases = `
+@group(0) @binding(0) var<uniform> frame: FrameUniforms;
+fn helper1() -> f32 {
+  let m: mat4x4<f32> = frame.viewProj;
+  return m[0].x;
+}
+fn helper2(flag: bool, a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+  // select(frame.viewProj, frame.prevViewProj, flag)  <-- comment must be ignored
+  let m: f32 = 1.0;
+  let s = select(m, 2.0, flag);
+  let col = select(frame.cloudShadow[0], frame.viewProj[1], flag);
+  let v = select(a, b, flag);
+  return col + v + vec4<f32>(s);
+}
+`;
+    expect(lintWgslSource(okCases, 'ok.wgsl')).toEqual([]);
+
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'wgsl-select-mat-'));
+    try {
+      const pkgDir = join(tmpRoot, 'packages/render/src');
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(
+        join(pkgDir, 'header.ts'),
+        'export const H = /* wgsl */ `struct CustomCfg { cullMat: mat4x4<f32>, };`;\n',
+      );
+      writeFileSync(
+        join(pkgDir, 'cull.wgsl'),
+        [
+          '@group(0) @binding(1) var<uniform> cfg: CustomCfg;',
+          'fn pick(usePrev: bool) -> mat4x4<f32> {',
+          '  return select(cfg.cullMat, cfg.cullMat, usePrev);',
+          '}',
+        ].join('\n'),
+      );
+      const crossErrs = checkWgsl(tmpRoot, ['packages']);
+      expect(crossErrs).toHaveLength(1);
+      expect(crossErrs[0]).toContain('cull.wgsl:3: select() on matrix type is invalid');
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 
   it('accepts every WGSL shader currently in this repository', () => {
