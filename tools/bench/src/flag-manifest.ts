@@ -9,9 +9,11 @@ import { type Plugin, parseAst, transformWithOxc } from 'vite';
 const FLAG_MANIFEST_VIRTUAL_ID = 'virtual:arcward-flag-manifest';
 const FLAG_DEFAULT_LAZY_VIRTUAL_ID = 'virtual:arcward-default-flags-lazy';
 const FLAG_OPTIN_LAZY_VIRTUAL_ID = 'virtual:arcward-optin-flags-lazy';
+const FLAG_HUB_CATALOG_VIRTUAL_ID = 'virtual:arcward-flag-hub-catalog';
 const RESOLVED_FLAG_MANIFEST_ID = `\0${FLAG_MANIFEST_VIRTUAL_ID}`;
 const RESOLVED_FLAG_DEFAULT_LAZY_ID = `\0${FLAG_DEFAULT_LAZY_VIRTUAL_ID}`;
 const RESOLVED_FLAG_OPTIN_LAZY_ID = `\0${FLAG_OPTIN_LAZY_VIRTUAL_ID}`;
+const RESOLVED_FLAG_HUB_CATALOG_ID = `\0${FLAG_HUB_CATALOG_VIRTUAL_ID}`;
 const FLAG_NAME_RE = /^[a-z0-9-]+$/;
 
 interface AstNode {
@@ -19,10 +21,20 @@ interface AstNode {
   readonly [key: string]: unknown;
 }
 
+interface DiscoveredFlagHubListing {
+  readonly label: string;
+  readonly milestone: string;
+  readonly description?: string;
+  readonly implies?: readonly string[];
+}
+
 interface DiscoveredFlagEntry {
   readonly name: string;
+  readonly task: string;
+  readonly turnsOn: string;
   readonly absPath: string;
   readonly defaults?: { readonly group: string; readonly order: number };
+  readonly hub?: DiscoveredFlagHubListing;
   readonly defaultEnabled: boolean;
   readonly replacesSkeletonHud: boolean;
   readonly hasConfigure: boolean;
@@ -198,10 +210,51 @@ async function evalNodeValue(
 ): Promise<string | number | boolean | undefined> {
   const direct = literalValue(node);
   if (direct !== undefined) return direct;
-  if (isObjectNode(node) && node.type === 'Identifier' && typeof node.name === 'string') {
+  if (!isObjectNode(node)) return undefined;
+  if (node.type === 'Identifier' && typeof node.name === 'string') {
     return resolveIdentifierValue(repoRoot, filePath, node.name, cache);
   }
+  if (node.type === 'TemplateLiteral' && Array.isArray(node.quasis)) {
+    const quasis = node.quasis as AstNode[];
+    const exprs = Array.isArray(node.expressions) ? (node.expressions as AstNode[]) : [];
+    let out = '';
+    for (let i = 0; i < quasis.length; i++) {
+      const val = quasis[i]?.value as
+        | { readonly cooked?: string; readonly raw?: string }
+        | undefined;
+      out += val?.cooked ?? val?.raw ?? '';
+      if (i < exprs.length) {
+        const evaluated = await evalNodeValue(repoRoot, filePath, exprs[i], cache);
+        if (evaluated === undefined) return undefined;
+        out += String(evaluated);
+      }
+    }
+    return out;
+  }
+  if (node.type === 'BinaryExpression' && node.operator === '+') {
+    const left = await evalNodeValue(repoRoot, filePath, node.left, cache);
+    const right = await evalNodeValue(repoRoot, filePath, node.right, cache);
+    if (typeof left === 'string' && typeof right === 'string') return left + right;
+  }
   return undefined;
+}
+
+async function evalStringArray(
+  repoRoot: string,
+  filePath: string,
+  node: unknown,
+  cache: Map<string, AstNode>,
+): Promise<readonly string[] | undefined> {
+  if (!isObjectNode(node) || node.type !== 'ArrayExpression' || !Array.isArray(node.elements)) {
+    return undefined;
+  }
+  const out: string[] = [];
+  for (const el of node.elements) {
+    const v = await evalNodeValue(repoRoot, filePath, el, cache);
+    if (typeof v !== 'string') return undefined;
+    out.push(v);
+  }
+  return out;
 }
 
 function findDefaultObject(ast: AstNode): AstNode | null {
@@ -273,10 +326,48 @@ async function collectFlagManifestEntries(
     }
     byName.set(name, file);
 
+    const taskRaw = await evalNodeValue(repoRoot, absPath, props.get('task'), astCache);
+    const turnsOnRaw = await evalNodeValue(repoRoot, absPath, props.get('turnsOn'), astCache);
+    const task = typeof taskRaw === 'string' ? taskRaw : '';
+    const turnsOn = typeof turnsOnRaw === 'string' ? turnsOnRaw : '';
+
     const defaultEnabled =
       (await evalNodeValue(repoRoot, absPath, props.get('defaultEnabled'), astCache)) === true;
     const replacesSkeletonHud =
       (await evalNodeValue(repoRoot, absPath, props.get('replacesSkeletonHud'), astCache)) === true;
+
+    let hub: DiscoveredFlagHubListing | undefined;
+    const rawHub = props.get('hub');
+    if (rawHub !== undefined) {
+      if (!isObjectNode(rawHub) || rawHub.type !== 'ObjectExpression') {
+        throw new TypeError(`${file}: hub must be a static object literal`);
+      }
+      let label: unknown;
+      let milestone: unknown;
+      let description: unknown;
+      let implies: readonly string[] | undefined;
+      for (const sp of (rawHub.properties as AstNode[]) ?? []) {
+        const sk = propKeyName(sp);
+        if (sk === 'label') label = await evalNodeValue(repoRoot, absPath, sp.value, astCache);
+        if (sk === 'milestone') {
+          milestone = await evalNodeValue(repoRoot, absPath, sp.value, astCache);
+        }
+        if (sk === 'description') {
+          description = await evalNodeValue(repoRoot, absPath, sp.value, astCache);
+        }
+        if (sk === 'implies') {
+          implies = await evalStringArray(repoRoot, absPath, sp.value, astCache);
+        }
+      }
+      if (typeof label === 'string' && typeof milestone === 'string') {
+        hub = {
+          label,
+          milestone,
+          ...(typeof description === 'string' ? { description } : {}),
+          ...(implies ? { implies } : {}),
+        };
+      }
+    }
 
     let defaults: DiscoveredFlagEntry['defaults'];
     const rawDefaults = props.get('defaults');
@@ -299,8 +390,11 @@ async function collectFlagManifestEntries(
 
     entries.push({
       name,
+      task,
+      turnsOn,
       absPath: absPath.split(sep).join('/'),
       ...(defaults ? { defaults } : {}),
+      ...(hub ? { hub } : {}),
       defaultEnabled,
       replacesSkeletonHud,
       hasConfigure: props.has('configure'),
@@ -348,7 +442,18 @@ function renderManifestModule(entries: readonly DiscoveredFlagEntry[]): string {
   ].join('\n');
 }
 
-/** Vite/Rolldown plugin providing `virtual:arcward-*-flags*` manifests for `apps/web` bench runs. */
+function renderFlagHubCatalogModule(entries: readonly DiscoveredFlagEntry[]): string {
+  const catalog = entries.map((e) => ({
+    name: e.name,
+    task: e.task,
+    turnsOn: e.turnsOn,
+    ...(e.defaultEnabled ? { defaultEnabled: true } : {}),
+    ...(e.hub ? { hub: e.hub } : {}),
+  }));
+  return `export const FLAG_HUB_CATALOG = ${JSON.stringify(catalog)};\n`;
+}
+
+/** Vite/Rolldown plugin providing `virtual:arcward-*-flags*` and `virtual:arcward-flag-hub-catalog` for `apps/web` bench runs. */
 export function benchFlagManifestPlugin(repoRoot: string): Plugin {
   const flagsDir = join(resolve(repoRoot), 'apps', 'web', 'src', 'flags');
   return {
@@ -357,18 +462,21 @@ export function benchFlagManifestPlugin(repoRoot: string): Plugin {
       if (id === FLAG_MANIFEST_VIRTUAL_ID) return RESOLVED_FLAG_MANIFEST_ID;
       if (id === FLAG_DEFAULT_LAZY_VIRTUAL_ID) return RESOLVED_FLAG_DEFAULT_LAZY_ID;
       if (id === FLAG_OPTIN_LAZY_VIRTUAL_ID) return RESOLVED_FLAG_OPTIN_LAZY_ID;
+      if (id === FLAG_HUB_CATALOG_VIRTUAL_ID) return RESOLVED_FLAG_HUB_CATALOG_ID;
       return undefined;
     },
     async load(id) {
       if (
         id !== RESOLVED_FLAG_MANIFEST_ID &&
         id !== RESOLVED_FLAG_DEFAULT_LAZY_ID &&
-        id !== RESOLVED_FLAG_OPTIN_LAZY_ID
+        id !== RESOLVED_FLAG_OPTIN_LAZY_ID &&
+        id !== RESOLVED_FLAG_HUB_CATALOG_ID
       ) {
         return undefined;
       }
       const entries = await collectFlagManifestEntries(repoRoot);
       if (id === RESOLVED_FLAG_MANIFEST_ID) return renderManifestModule(entries);
+      if (id === RESOLVED_FLAG_HUB_CATALOG_ID) return renderFlagHubCatalogModule(entries);
       if (id === RESOLVED_FLAG_DEFAULT_LAZY_ID) {
         return renderFlagListModule(
           entries.filter((e) => !isEagerBootConfigure(e) && isDefaultFlag(e) && e.hasApply),
@@ -389,6 +497,7 @@ export function benchFlagManifestPlugin(repoRoot: string): Plugin {
           RESOLVED_FLAG_MANIFEST_ID,
           RESOLVED_FLAG_DEFAULT_LAZY_ID,
           RESOLVED_FLAG_OPTIN_LAZY_ID,
+          RESOLVED_FLAG_HUB_CATALOG_ID,
         ]) {
           const mod = server.moduleGraph.getModuleById(virtualId);
           if (mod) server.moduleGraph.invalidateModule(mod);
