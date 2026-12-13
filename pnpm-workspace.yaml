@@ -2,6 +2,9 @@ packages:
   - apps/*
   - packages/*
   - tools/*
+# Share a single host-wide virtual store across local git worktrees instead of
+# materializing per-worktree copies of native binaries (docs/design/73).
+enableGlobalVirtualStore: true
 onlyBuiltDependencies:
   - esbuild
   - workerd
