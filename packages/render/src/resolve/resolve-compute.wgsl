@@ -68,6 +68,13 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
     hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
   }
 
+  let reactDim = max(vec2<i32>(textureDimensions(reactiveTex)), vec2<i32>(1));
+  var reactive = 0.0;
+  if (reactDim.x > 1 || reactDim.y > 1) {
+    let rCoord = clamp(texel, vec2<i32>(0), reactDim - vec2<i32>(1));
+    reactive = clamp(textureLoad(reactiveTex, rCoord, 0).r, 0.0, 1.0);
+  }
+
   let centre = toWorkFast(rawC, expNow, expInvKnee);
   var sum1 = centre;
   var sum2 = centre * centre;
@@ -109,6 +116,7 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
     m2,
     lo,
     hi,
+    reactive,
   );
 }
 

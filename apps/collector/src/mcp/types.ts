@@ -1,5 +1,6 @@
 // Streamable HTTP Remote Headless MCP server contracts (`docs/design/37-mcp-webmcp-and-shared-worlds.md`).
 // JSON-RPC 2.0 protocol types, scoped `agent:` identity enforcement, and closed tool schemas.
+import type { RemoteMcpToolName } from '@arcward/capabilities';
 import type { RingPos } from '@arcward/core';
 
 /** Public Streamable HTTP endpoint for Remote Headless MCP explorers. */
@@ -66,30 +67,8 @@ export interface McpToolDefinition {
   readonly annotations?: McpToolAnnotations;
 }
 
-export const MCP_TOOL_NAMES = [
-  'observe_surroundings',
-  'sample_local_grid',
-  'move_to',
-  'scout_for',
-  'place_cairn',
-  'place_echo_stone',
-  'render_topo_card',
-  'list_nearby_landmarks',
-  'plan_route',
-  'get_shared_world_activity',
-  'list_world_generators',
-  'submit_shared_edit',
-  'preview_world_generator',
-  'get_habitat_profile',
-  'list_world_activity',
-  'compare_world_generators',
-  'plan_scenic_circuit',
-  'find_landmark_vista',
-  'plan_orbital_launch',
-  'list_active_shared_worlds',
-] as const;
-
-export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
+export { REMOTE_MCP_TOOL_NAMES as MCP_TOOL_NAMES } from '@arcward/capabilities';
+export type McpToolName = RemoteMcpToolName;
 
 /** Authenticated scoped AI explorer identity (`agent:<provider>:<slug>`). */
 export interface McpAgentIdentity {

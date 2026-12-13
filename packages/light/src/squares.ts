@@ -5,6 +5,7 @@
 
 import type { LightSample, RingSpec, ShadowPlates } from '@arcward/core';
 import { clamp, datan2, dcos, dsin, dsqrt, floorMod, smoothstep } from '@arcward/detmath';
+import { squaresDayFractionAt, squaresDayLengthS, squaresTimeForDayFraction } from './clock.ts';
 import {
   HALF_PI,
   LIGHT_KIND_SQUARES,
@@ -27,47 +28,7 @@ import {
 } from './sanitize.ts';
 import { evalSquaresLightWasmInto } from './wasm/runtime.ts';
 
-/** Length of one local day-night cycle in seconds: one plate passes per day. */
-export function squaresDayLengthS(plates: ShadowPlates): number {
-  if (
-    !Number.isFinite(plates.periodS) ||
-    plates.periodS <= 0 ||
-    !Number.isFinite(plates.count) ||
-    plates.count <= 0
-  ) {
-    return 0;
-  }
-  return safeRatio(plates.periodS, plates.count, 0);
-}
-
-/** Local day fraction in [0, 1): 0 = midnight (plate centre overhead), 0.5 = noon. */
-export function squaresDayFractionAt(plates: ShadowPlates, sNorm: number, timeS: number): number {
-  const dayS = squaresDayLengthS(plates);
-  const safeS = safeFinite(sNorm, 0);
-  const safePhase = safeFinite(plates.phase, 0);
-  if (dayS <= 0) {
-    return safeFract(safePhase / TWO_PI);
-  }
-  const slotPhase0 = safeFract((plates.count * safePhase) / TWO_PI + safeFinite(timeS, 0) / dayS);
-  return safeFract(slotPhase0 - plates.count * safeS);
-}
-
-/** Time in [0, dayLengthS) that puts the local clock at `fraction` (0 = midnight, 0.5 = noon). */
-export function squaresTimeForDayFraction(
-  plates: ShadowPlates,
-  sNorm: number,
-  fraction: number,
-): number {
-  const dayS = squaresDayLengthS(plates);
-  if (dayS <= 0) return 0;
-  const count = safePositive(plates.count, 1);
-  const cycleFrac = safeFract(
-    safeFinite(fraction, 0) +
-      count * safeFinite(sNorm, 0) -
-      (count * safeFinite(plates.phase, 0)) / TWO_PI,
-  );
-  return cycleFrac * dayS;
-}
+export { squaresDayFractionAt, squaresDayLengthS, squaresTimeForDayFraction };
 
 /**
  * Exact apparent angle (rad) of a plate edge at relative azimuth `phi` on the plate ring

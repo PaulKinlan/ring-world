@@ -37,9 +37,10 @@ export const FIRST_LAP_CSS = `
   font: 13px/1.4 system-ui, -apple-system, 'Segoe UI', sans-serif;
   pointer-events: auto;
 }
-.${FIRST_LAP_HOST_CLASS}[hidden] { display: none; }
+.${FIRST_LAP_HOST_CLASS}[hidden],
 html.aw-clean .${FIRST_LAP_HOST_CLASS},
 body.aw-clean .${FIRST_LAP_HOST_CLASS},
+.aw-clean .${FIRST_LAP_HOST_CLASS},
 body:has(.aw-ui.aw-clean) .${FIRST_LAP_HOST_CLASS} { display: none; }
 .aw-fl-title {
   margin: 0 0 2px;
@@ -87,17 +88,24 @@ body:has(.aw-ui.aw-clean) .${FIRST_LAP_HOST_CLASS} { display: none; }
 }
 `;
 
+export const FIRST_LAP_OPEN_EVENT = 'arcward:open-first-lap';
+
 export interface FirstLapUiHandlers {
   onStart(): void;
   onAbandon(): void;
   onDismiss(): void;
   /** Absent when no postcard feature is on the page. */
   onPostcard?: (() => void) | undefined;
+  /** Initial card visibility (false tucks bare `/` offer until opened from Tools or active lap). */
+  readonly initialVisible?: boolean;
+  /** Optional hide handler shown on idle/unavailable states in tucked bare-`/` mode. */
+  onClose?: (() => void) | undefined;
 }
 
 export interface FirstLapUi {
   readonly host: HTMLElement;
   render(state: FirstLapState): void;
+  setVisible(visible: boolean): void;
   remove(): void;
 }
 
@@ -177,23 +185,43 @@ export function mountFirstLapUi(doc: Document, handlers: FirstLapUiHandlers): Fi
   const pct = el(doc, 'div', 'aw-fl-pct');
   const left = el(doc, 'p', 'aw-fl-line');
   const how = el(doc, 'p', 'aw-fl-line');
+  let revealed = handlers.initialVisible !== false;
+  if (!revealed) host.hidden = true;
+  let latestState: FirstLapState | null = null;
   let drawnPhase = '';
   let drawnKey = '';
+
+  const syncVisibility = (state: FirstLapState): void => {
+    if (state.phase === 'active' || state.phase === 'complete') {
+      revealed = true;
+      host.hidden = false;
+      return;
+    }
+    if (state.phase === 'unavailable') {
+      host.hidden = !revealed || state.reason === 'no-ring';
+      return;
+    }
+    host.hidden = !revealed;
+  };
 
   const rebuild = (state: FirstLapState): void => {
     host.replaceChildren();
     host.dataset.phase = state.phase;
     host.removeAttribute('role');
+    syncVisibility(state);
     if (state.phase === 'unavailable') {
-      host.hidden = state.reason === 'no-ring';
       host.append(
         el(doc, 'h2', 'aw-fl-title', 'Lap'),
         el(doc, 'p', 'aw-fl-line', 'This world is too far round for a lap, even by ship.'),
         el(doc, 'p', 'aw-fl-line', 'Try a cylinder world or a small ring.'),
       );
+      if (handlers.onClose && state.reason !== 'no-ring') {
+        const actions = el(doc, 'div', 'aw-fl-actions');
+        actions.append(button(doc, 'Close', 'quiet', handlers.onClose));
+        host.append(actions);
+      }
       return;
     }
-    host.hidden = false;
     if (state.phase === 'idle') {
       host.append(
         el(doc, 'h2', 'aw-fl-title', state.lapsDone > 0 ? 'Another lap' : 'First lap'),
@@ -209,6 +237,9 @@ export function mountFirstLapUi(doc: Document, handlers: FirstLapUiHandlers): Fi
       );
       const actions = el(doc, 'div', 'aw-fl-actions');
       actions.append(button(doc, 'Start a lap here', 'primary', handlers.onStart));
+      if (handlers.onClose) {
+        actions.append(button(doc, 'Not now', 'quiet', handlers.onClose));
+      }
       host.append(actions);
       return;
     }
@@ -256,6 +287,7 @@ export function mountFirstLapUi(doc: Document, handlers: FirstLapUiHandlers): Fi
   return {
     host,
     render(state) {
+      latestState = state;
       const key =
         state.phase === 'idle'
           ? `${state.nearCairnId ?? ''}|${state.lapsDone}|${state.estimate.circumferenceM}`
@@ -266,6 +298,8 @@ export function mountFirstLapUi(doc: Document, handlers: FirstLapUiHandlers): Fi
         drawnPhase = state.phase;
         drawnKey = key;
         rebuild(state);
+      } else {
+        syncVisibility(state);
       }
       if (state.phase === 'active') {
         const p = state.progress;
@@ -277,6 +311,11 @@ export function mountFirstLapUi(doc: Document, handlers: FirstLapUiHandlers): Fi
             ? 'Set off either way round.'
             : `Heading ${p.direction}, ${lapModeLabel(p.mode)}.`;
       }
+    },
+    setVisible(visible) {
+      revealed = visible;
+      if (latestState) syncVisibility(latestState);
+      else host.hidden = !visible;
     },
     remove() {
       host.remove();

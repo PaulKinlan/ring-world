@@ -29,7 +29,6 @@ const PREVIEW_CODE = 'Slash';
 const flag: FeatureFlag = {
   name: HYDRO_SKIMMER_FLAG,
   task: 'sim-hydro-skimmer',
-  defaultEnabled: true,
   turnsOn:
     'River hydro-skimmer hydrofoil lift physics, rim-cascade glider handoff preview & foil audio cues (Alt+Shift+Home toggle, Alt+Shift+/ skim preview)',
   apply(app) {

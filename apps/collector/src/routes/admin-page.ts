@@ -1,6 +1,7 @@
 // The admin page: one HTML document with no build step that reads /admin/api. Every
 // value from the database is put on the page with textContent, never as HTML.
 import { isValidAdminRingKey } from './admin-activity.ts';
+import { buildAdminReplayClientScript } from './admin-replay-link.ts';
 
 export { buildActivityAgentCliJoinCommand, buildActivityVisitUrl } from './admin-activity.ts';
 
@@ -399,6 +400,7 @@ function errorStack(r) {
   if (!raw || raw === resolved) return long(resolved);
   return [long(resolved), el('details', {}, el('summary', {}, 'raw stack'), el('pre', {}, raw))];
 }
+${buildAdminReplayClientScript()}
 
 /** cols: [key, label, kind] where kind is time | num | session | address | long | text */
 function table(rows, cols, rowClass) {
@@ -623,34 +625,21 @@ const views = {
   async errors({ since, q }) {
     return paged('/errors', { since, q }, [
       ['last_seen', 'Last seen', 'time'], ['count', 'Hits', 'num'], ['message', 'Message', 'long'], [errorStack, 'Stack'],
-      ['thread', 'Thread'], ['build', 'Build'], ['gpu', 'GPU'], ['address', 'Where', 'address'], ['session', 'Session', 'session'],
+      [replayCell, 'Replay'], ['thread', 'Thread'], ['build', 'Build'], ['gpu', 'GPU'], ['address', 'Where', 'address'], ['session', 'Session', 'session'],
       ['first_seen', 'First seen', 'time']]);
   },
   async reports({ since, q, tag }) {
-    const tagInput = el('input', {
-      type: 'search',
-      name: 'tag',
-      value: tag || '',
-      placeholder: 'key or key:value',
-      size: '24',
-      'aria-label': 'Filter browser reports by window.crashReport tag',
-    });
+    const tagInput = el('input', { type: 'search', name: 'tag', value: tag || '', placeholder: 'key or key:value', size: '24', 'aria-label': 'Filter browser reports by window.crashReport tag' });
     const filterBar = el('form', {
-      class: 'filter-banner',
-      'data-reports-tag-filter': '',
-      onsubmit: (ev) => {
-        ev.preventDefault();
-        go('reports', { tag: tagInput.value.trim() });
-      },
+      class: 'filter-banner', 'data-reports-tag-filter': '',
+      onsubmit: (ev) => { ev.preventDefault(); go('reports', { tag: tagInput.value.trim() }); },
     },
-      el('label', {}, 'Tag filter (?tag=)', tagInput),
-      el('button', { type: 'submit' }, 'Filter tag'),
+      el('label', {}, 'Tag filter (?tag=)', tagInput), el('button', { type: 'submit' }, 'Filter tag'),
       tag ? el('button', { type: 'button', onclick: () => go('reports', { tag: '' }) }, 'Clear tag') : null,
-      tag ? el('span', { class: 'note' }, 'Active ?tag=' + tag) : null,
-    );
+      tag ? el('span', { class: 'note' }, 'Active ?tag=' + tag) : null);
     const list = await paged('/reports', { since, q, tag }, [
       ['received_at', 'Received', 'time'], ['type', 'Type'], [(r) => crashTagPills(r.crashReport), 'Crash tags'],
-      ['url', 'Page'], ['user_agent_class', 'Browser'], ['body', 'Body', 'long'], ['build', 'Build'], ['session', 'Session', 'session']],
+      ['url', 'Page'], ['user_agent_class', 'Browser'], ['body', 'Body', 'long'], [replayCell, 'Replay'], ['build', 'Build'], ['session', 'Session', 'session']],
       (r) => r.type === 'crash' ? 'bad' : '');
     return [filterBar, list];
   },

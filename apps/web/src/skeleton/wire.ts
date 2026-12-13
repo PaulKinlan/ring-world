@@ -7,14 +7,15 @@
 import { deltaPosS, floorMod, parseFlags, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, defaultWorkers, startApp } from '../app.ts';
-import { addressFromView } from '../world.ts';
+import type { addressFromView } from '../world.ts';
 import {
-  attachBareRootLaunchers,
+  BARE_LAUNCHER_IDS,
   BARE_ROOT_LAZY_WORKER_FLAGS,
   type BareLauncherId,
   type BareRenderPortToken,
   type BareSimPortToken,
-} from './bare-launchers.ts';
+} from './bare-launcher-flags.ts';
+import type { BareLaunchersController } from './bare-launchers.ts';
 import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import {
   DEFAULT_FLAGS_BY_GROUP,
@@ -307,15 +308,12 @@ export function startSkeleton(
       target.postMessage({ [token]: true, port: channel.port2 }, [channel.port2]);
       return channel.port1;
     } catch {
-      try {
-        channel.port1.close();
-      } catch {
-        // Ignore port close errors.
-      }
-      try {
-        channel.port2.close();
-      } catch {
-        // Ignore port close errors.
+      for (const p of [channel.port1, channel.port2]) {
+        try {
+          p.close();
+        } catch {
+          // Ignore port close errors.
+        }
       }
       return null;
     }
@@ -363,62 +361,64 @@ export function startSkeleton(
           statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
         );
       }
+      const reportLazy = (err: unknown, kind: string): void => {
+        if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
+      };
       if (opts.hud !== false) {
         void import('../save-registry/persistence-ui.ts')
           .then(({ attachStoragePersistenceOptions }) => {
-            if (stopped) return;
-            stops.push(attachStoragePersistenceOptions());
+            if (!stopped) stops.push(attachStoragePersistenceOptions());
           })
-          .catch((err: unknown) => {
-            if (!staleChunk.handleError(err, 'storage-persistence.load')) {
-              obs.error(err, { kind: 'storage-persistence.load' });
-            }
-          });
+          .catch((err: unknown) => reportLazy(err, 'storage-persistence.load'));
         void import('../options-drawer/bindings-editor.ts')
           .then(({ attachBindingsEditorOptions }) => {
-            if (stopped) return;
-            stops.push(attachBindingsEditorOptions({ input: app.input }));
+            if (!stopped) stops.push(attachBindingsEditorOptions({ input: app.input }));
           })
-          .catch((err: unknown) => {
-            if (!staleChunk.handleError(err, 'bindings-editor.load')) {
-              obs.error(err, { kind: 'bindings-editor.load' });
-            }
-          });
+          .catch((err: unknown) => reportLazy(err, 'bindings-editor.load'));
+        void import('../glass-hud/options-toggle.ts')
+          .then((m) => {
+            if (!stopped) stops.push(m.attachGlassHudOptionsToggle({ activeFlags: app.flags }));
+          })
+          .catch((e: unknown) => staleChunk.handleError(e, 'glass-hud-options.load'));
       }
       if (enableBareLaunchers) {
-        const launchers = attachBareRootLaunchers(app, {
-          openRenderPort,
-          openSimPort,
-          activeFlagNames: explicitFlagNames,
-          injectDomUi: false,
-        });
-        stops.push(() => launchers.stop());
+        let launchersCtrl: BareLaunchersController | undefined;
+        const launchersLoad = import('./bare-launchers.ts').then(
+          ({ attachBareRootLaunchers }) => {
+            if (stopped) return undefined;
+            launchersCtrl = attachBareRootLaunchers(app, {
+              openRenderPort,
+              openSimPort,
+              activeFlagNames: explicitFlagNames,
+              injectDomUi: false,
+            });
+            stops.push(() => launchersCtrl?.stop());
+            return launchersCtrl;
+          },
+          (err: unknown) => {
+            reportLazy(err, 'bare-launchers.load');
+            return undefined;
+          },
+        );
         if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
-          const lazyIds: readonly BareLauncherId[] = [
-            'flight-autopilot',
-            'craft',
-            'digging',
-            'world-markings',
-            'building',
-          ];
           const lazyLaunchers = Object.fromEntries(
-            lazyIds.map((id) => [id, () => launchers.launch(id)]),
+            BARE_LAUNCHER_IDS.map((id) => [
+              id,
+              () => launchersLoad.then((c) => (c ? c.launch(id) : false)),
+            ]),
           );
           void import('../tool-dock/boot.ts')
             .then(({ attachToolDock }) => {
               if (stopped) return;
-              const detachDock = attachToolDock(app, {
-                lazyLaunchers,
-                isLazyLoaded: (id) => launchers.isLoaded(id as BareLauncherId),
-                activeFlagNames,
-              });
-              stops.push(detachDock);
+              stops.push(
+                attachToolDock(app, {
+                  lazyLaunchers,
+                  isLazyLoaded: (id) => launchersCtrl?.isLoaded(id as BareLauncherId) ?? false,
+                  activeFlagNames,
+                }),
+              );
             })
-            .catch((err: unknown) => {
-              if (!staleChunk.handleError(err, 'bare-launcher.tool-dock')) {
-                obs.error(err, { kind: 'bare-launcher.tool-dock' });
-              }
-            });
+            .catch((err: unknown) => reportLazy(err, 'bare-launcher.tool-dock'));
         }
       }
       if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
@@ -443,9 +443,7 @@ export function startSkeleton(
               } catch {
                 // Ignore closed port errors during teardown.
               }
-              if (!staleChunk.handleError(err, 'craft.models.load')) {
-                obs.error(err, { kind: 'craft.models.load' });
-              }
+              reportLazy(err, 'craft.models.load');
             });
         }
       }
@@ -632,6 +630,13 @@ function statusLine(app: App, parent: HTMLElement): () => void {
   parent.append(el);
   let last: { pos: RingPos; t: number } | undefined;
   let speed = 0;
+  let addrFromView: typeof addressFromView | undefined;
+  void import('../world.ts').then(
+    (m) => {
+      addrFromView = m.addressFromView;
+    },
+    () => {},
+  );
   const off = app.sim?.on('view', (m) => {
     if (!m?.pos) return;
     const t = performance.now();
@@ -648,9 +653,9 @@ function statusLine(app: App, parent: HTMLElement): () => void {
       last = cur;
     }
     let a = app.address;
-    if (app.spec && finitePos) {
+    if (app.spec && finitePos && addrFromView) {
       try {
-        a = addressFromView(app.spec, app.address, m);
+        a = addrFromView(app.spec, app.address, m);
       } catch {
         a = app.address;
       }

@@ -138,6 +138,26 @@ function safeObsError(err: unknown, fields: Record<string, unknown>): void {
   }
 }
 
+function safeObsCount(name: string, n = 1): void {
+  try {
+    obs.count(name, n);
+  } catch {
+    // Isolate telemetry failures.
+  }
+}
+
+function isNavigatorOffline(): boolean {
+  try {
+    return typeof globalThis.navigator !== 'undefined' && globalThis.navigator.onLine === false;
+  } catch {
+    return false;
+  }
+}
+
+function isOfflineManifestError(err: unknown): boolean {
+  return isNavigatorOffline() || err instanceof TypeError;
+}
+
 function safeCall(fn: (() => void) | null | undefined): void {
   if (typeof fn !== 'function') return;
   try {
@@ -148,12 +168,16 @@ function safeCall(fn: (() => void) | null | undefined): void {
 }
 
 async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | null> {
-  if (typeof fetch !== 'function') return null;
+  if (typeof fetch !== 'function') {
+    if (isNavigatorOffline()) safeObsCount('asset.manifest.offline', 1);
+    return null;
+  }
   const url = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}manifest.json`;
   try {
     const res = await fetch(url);
     if (!res.ok) {
       void res.body?.cancel?.().catch(() => {});
+      if (isNavigatorOffline()) safeObsCount('asset.manifest.offline', 1);
       return null;
     }
     const ct = res.headers?.get?.('content-type') ?? '';
@@ -164,7 +188,11 @@ async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | nu
     const json: unknown = await res.json();
     return isValidManifest(json) ? json : null;
   } catch (err) {
-    safeObsError(err, { kind: 'models.manifest.fetch', url });
+    if (isOfflineManifestError(err)) {
+      safeObsCount('asset.manifest.offline', 1);
+    } else {
+      safeObsError(err, { kind: 'models.manifest.fetch', url });
+    }
     return null;
   }
 }
@@ -520,7 +548,11 @@ export function attachModels(
       refresh();
     })
     .catch((err) => {
-      safeObsError(err, { kind: 'models.manifest.load', baseUrl });
+      if (isOfflineManifestError(err)) {
+        safeObsCount('asset.manifest.offline', 1);
+      } else {
+        safeObsError(err, { kind: 'models.manifest.load', baseUrl });
+      }
     });
 
   return {

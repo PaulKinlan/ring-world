@@ -1,31 +1,26 @@
 // Ring picker: switch class preset, start a new world with a random name, and the ring's facts.
+// Lazy-hydrates Guided Tour (`tour-ui.ts`), Pocket Orrery SVG (`orrery-ui.ts`), and extended CSS
+// (`css.ts`) on first activation to keep cold-boot `@arcward/ui` lean (#5374).
 import { formatAddress, randomRingName } from '@arcward/address';
 import type { WorldAddress } from '@arcward/core';
 import { collapsibleHeader, h, setText, uid } from '../../dom.ts';
 import { formatDuration, formatGravity, formatLength } from '../../format.ts';
 import type { Panel, UiApi } from '../../types.ts';
+import type { HydratedOrrery } from './orrery-ui.ts';
+import type { HydratedTourUi } from './tour-ui.ts';
 import {
-  computeOrreryGeometry,
-  ORRERY_CENTER,
-  ORRERY_PHASE_R,
-  ORRERY_RING_R,
-  ORRERY_SIZE,
-} from './orrery.ts';
-import {
-  activeTourTimeId,
-  adjacentTourPreset,
-  detectTourView,
-  formatTourPath,
-  isTourInSearch,
-  isTourStored,
-  setTourStored,
-  TOUR_TIMES,
-  TOUR_VIEWS,
-  tourStepLabel,
-} from './tour.ts';
+  acquireRingPickerStyle,
+  RING_PICKER_STYLE_ID,
+  releaseRingPickerStyle,
+  upgradeRingPickerStyle,
+} from './trigger-style.ts';
+
+export { RING_PICKER_STYLE_ID };
 
 /** Maximum number of preset options rendered in the ring class selector. */
 export const MAX_RING_PICKER_PRESETS = 64;
+const TOUR_STORAGE_KEY_LOCAL = 'arcward.ui.tour';
+const MAX_TOUR_SEARCH_LEN = 4096;
 
 function own(obj: unknown, key: string): unknown {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
@@ -40,6 +35,35 @@ function safeFlags(flags: unknown): string[] {
   return Array.isArray(flags) ? flags.filter((f): f is string => typeof f === 'string') : [];
 }
 
+function hasTourInSearch(search: string): boolean {
+  if (typeof search !== 'string' || search.length === 0 || search.length > MAX_TOUR_SEARCH_LEN) {
+    return false;
+  }
+  if (!search.includes('tour=')) return false;
+  try {
+    return new URLSearchParams(search).get('tour') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readTourStored(): boolean {
+  try {
+    return globalThis.sessionStorage?.getItem(TOUR_STORAGE_KEY_LOCAL) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeTourStored(active: boolean): void {
+  try {
+    if (active) globalThis.sessionStorage?.setItem(TOUR_STORAGE_KEY_LOCAL, '1');
+    else globalThis.sessionStorage?.removeItem(TOUR_STORAGE_KEY_LOCAL);
+  } catch {
+    // Ignore blocked storage.
+  }
+}
+
 function go(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   const path = formatAddress(a);
   try {
@@ -48,214 +72,6 @@ function go(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   } catch {
     // ignore host navigation failures
   }
-}
-
-function goTour(api: UiApi, a: WorldAddress, win: Window | null = null): void {
-  setTourStored(true);
-  const path = formatTourPath(a);
-  try {
-    if (api.navigate) api.navigate(path);
-    else (win ?? globalThis).location?.assign(path);
-  } catch {
-    // ignore host tour navigation failures
-  }
-}
-
-export const RING_PICKER_STYLE_ID = 'aw-ring-picker-style';
-
-export const RING_PICKER_CSS = `
-.aw-panel.aw-p-ring-picker[hidden],
-html.aw-clean .aw-panel.aw-p-ring-picker,
-body.aw-clean .aw-panel.aw-p-ring-picker,
-body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
-.aw-ui.aw-clean .aw-panel.aw-p-ring-picker,
-.aw-clean .aw-panel.aw-p-ring-picker {
-  display: none;
-}
-.aw-p-ring-picker .aw-keep-view-row {
-  gap: 0.35em;
-  align-items: center;
-}
-.aw-p-ring-picker .aw-keep-view-row[hidden] {
-  display: none;
-}
-.aw-p-ring-picker .aw-habitat-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.35em;
-  margin-top: 0.35em;
-}
-.aw-p-ring-picker .aw-habitat-row[hidden] {
-  display: none;
-}
-.aw-p-ring-picker .aw-habitat-label {
-  font-size: 0.85em;
-  opacity: 0.85;
-  margin-right: 0.15em;
-}
-.aw-p-ring-picker button.aw-habitat-btn {
-  padding: 0.16em 0.55em;
-  min-height: 24px;
-  font-size: 0.82em;
-}
-.aw-p-ring-picker button.aw-habitat-btn[aria-pressed="true"] {
-  background: var(--aw-accent);
-  color: #0d111a;
-  border-color: var(--aw-accent);
-  font-weight: 700;
-}
-.aw-p-ring-picker input.aw-keep-view {
-  -webkit-appearance: none;
-  appearance: none;
-  position: relative;
-  flex: 0 0 auto;
-  display: inline-grid;
-  place-content: center;
-  width: max(24px, 1.85em);
-  height: max(24px, 1.85em);
-  margin: 0;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-.aw-p-ring-picker input.aw-keep-view::before {
-  content: "";
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  background: var(--aw-control-bg);
-  border: 1px solid var(--aw-control-line);
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-}
-.aw-p-ring-picker input.aw-keep-view:hover:not(:disabled)::before {
-  background: var(--aw-control-hover);
-  border-color: rgb(255 255 255 / 0.42);
-}
-.aw-p-ring-picker input.aw-keep-view:checked::before {
-  background: var(--aw-accent);
-  border-color: var(--aw-accent);
-}
-.aw-p-ring-picker input.aw-keep-view:checked::after {
-  content: "";
-  position: absolute;
-  width: 4.5px;
-  height: 8.5px;
-  border-right: 2px solid #0d111a;
-  border-bottom: 2px solid #0d111a;
-  transform: translateY(-1px) rotate(45deg);
-}
-.aw-p-ring-picker button:focus-visible,
-.aw-p-ring-picker select:focus-visible,
-.aw-p-ring-picker input.aw-keep-view:focus-visible {
-  outline: 2px solid #9be6ff;
-  outline-offset: 2px;
-}
-@supports (reading-flow: flex-visual) {
-  .aw-p-ring-picker .aw-habitat-row {
-    reading-flow: flex-visual;
-  }
-}
-@supports (text-box: trim-both cap alphabetic) {
-  .aw-p-ring-picker button.aw-habitat-btn {
-    text-box: trim-both cap alphabetic;
-  }
-}
-@supports (color: contrast-color(red)) {
-  .aw-p-ring-picker button.aw-habitat-btn[aria-pressed="true"] {
-    color: contrast-color(#ffc872);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .aw-p-ring-picker,
-  .aw-p-ring-picker *,
-  .aw-p-ring-picker input.aw-keep-view::before {
-    transition: none;
-    animation: none;
-    scroll-behavior: auto;
-  }
-}
-@media (forced-colors: active) {
-  .aw-panel.aw-p-ring-picker {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border-color: CanvasText;
-  }
-  .aw-p-ring-picker button,
-  .aw-p-ring-picker button:hover:not(:disabled),
-  .aw-p-ring-picker button.aw-habitat-btn,
-  .aw-p-ring-picker button.aw-habitat-btn:hover:not(:disabled) {
-    forced-color-adjust: auto;
-    border: 1px solid ButtonText;
-    background: ButtonFace;
-    color: ButtonText;
-  }
-  .aw-p-ring-picker select {
-    forced-color-adjust: auto;
-    border: 1px solid FieldText;
-    background: Field;
-    color: FieldText;
-  }
-  .aw-p-ring-picker button[aria-pressed="true"],
-  .aw-p-ring-picker button[aria-pressed="true"]:hover:not(:disabled),
-  .aw-p-ring-picker button.aw-habitat-btn[aria-pressed="true"],
-  .aw-p-ring-picker button.aw-habitat-btn[aria-pressed="true"]:hover:not(:disabled) {
-    border: 2px solid Highlight;
-    background: Highlight;
-    color: HighlightText;
-  }
-  .aw-p-ring-picker button:disabled,
-  .aw-p-ring-picker select:disabled {
-    background: ButtonFace;
-    color: GrayText;
-    border-color: GrayText;
-    opacity: 1;
-  }
-  .aw-p-ring-picker input.aw-keep-view::before,
-  .aw-p-ring-picker input.aw-keep-view:hover:not(:disabled)::before {
-    background: Canvas;
-    border-color: ButtonText;
-  }
-  .aw-p-ring-picker input.aw-keep-view:checked::before {
-    background: Highlight;
-    border-color: Highlight;
-  }
-  .aw-p-ring-picker input.aw-keep-view:checked::after {
-    border-color: HighlightText;
-  }
-  .aw-p-ring-picker button:focus-visible,
-  .aw-p-ring-picker select:focus-visible,
-  .aw-p-ring-picker input.aw-keep-view:focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-  }
-}
-`;
-
-const styleUsersByDoc = new WeakMap<Document, number>();
-
-function acquireStyle(doc: Document): void {
-  const prev = styleUsersByDoc.get(doc) ?? 0;
-  styleUsersByDoc.set(doc, prev + 1);
-  const host = doc.head ?? doc.documentElement;
-  if (!host || doc.getElementById(RING_PICKER_STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = RING_PICKER_STYLE_ID;
-  style.textContent = RING_PICKER_CSS;
-  host.append(style);
-}
-
-function releaseStyle(doc: Document): void {
-  const prev = styleUsersByDoc.get(doc) ?? 0;
-  const next = Math.max(0, prev - 1);
-  if (next === 0) {
-    styleUsersByDoc.delete(doc);
-    doc.getElementById(RING_PICKER_STYLE_ID)?.remove();
-    return;
-  }
-  styleUsersByDoc.set(doc, next);
 }
 
 function releaseControlsForOverlay(api: UiApi, doc: Document): void {
@@ -283,7 +99,22 @@ const panel: Panel = {
     const doc = el.ownerDocument;
     const win = doc.defaultView;
     let styleAcquired = true;
-    acquireStyle(doc);
+    let styleUpgraded = false;
+    acquireRingPickerStyle(doc);
+
+    const ensureFullStyle = () => {
+      if (styleUpgraded || destroyed) return;
+      styleUpgraded = true;
+      void import('./css.ts').then(
+        ({ RING_PICKER_CSS }) => {
+          if (!destroyed) upgradeRingPickerStyle(doc, RING_PICKER_CSS);
+        },
+        () => {
+          styleUpgraded = false;
+        },
+      );
+    };
+
     const title = h('div', { class: 'aw-title' });
     const selectId = uid('class');
     const select = h('select', { id: selectId, class: 'aw-grow' });
@@ -444,8 +275,8 @@ const panel: Panel = {
     }
 
     const locSearch = win?.location?.search ?? '';
-    if (isTourInSearch(locSearch)) setTourStored(true);
-    let tourOpen = isTourInSearch(locSearch) || isTourStored();
+    if (hasTourInSearch(locSearch)) writeTourStored(true);
+    let tourOpen = hasTourInSearch(locSearch) || readTourStored();
     const tourBarId = uid('tour');
     const tourBtn = h(
       'button',
@@ -457,93 +288,16 @@ const panel: Panel = {
       },
       'Tour',
     );
-
-    const tourStepEl = h('span', {
-      class: 'aw-grow',
-      'data-tour-step': '1',
-      style: 'font-weight:600;text-align:center',
+    const tourBox = h('div', {
+      id: tourBarId,
+      role: 'region',
+      'aria-label': 'Guided ring tour',
+      'data-tour': 'bar',
+      style: 'margin-top:0.65em;padding-top:0.55em;border-top:1px solid var(--aw-line)',
     });
-    const prevBtn = h('button', { type: 'button', 'aria-label': 'Previous preset' }, '< Prev');
-    const nextBtn = h('button', { type: 'button', 'aria-label': 'Next preset' }, 'Next >');
-    const exitBtn = h('button', { type: 'button', 'aria-label': 'Exit guided tour' }, 'Exit');
-
-    let destroyed = false;
-    const viewButtons = new Map<string, HTMLButtonElement>();
-    const viewRow = h('div', { class: 'aw-row', style: 'flex-wrap:wrap;gap:0.4em' });
-    for (const v of TOUR_VIEWS) {
-      const btn = h(
-        'button',
-        { type: 'button', 'data-tour-view': v.id, 'aria-pressed': 'false' },
-        v.label,
-      );
-      btn.addEventListener('click', () => {
-        if (destroyed) return;
-        const addr = state.address;
-        goTour(
-          api,
-          {
-            ring: state.ring.name,
-            ...(addr?.shared ? { shared: true } : {}),
-            ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
-            overrides: { ...(addr?.overrides ?? {}), ringClass: state.ring.ringClass },
-            look: [...v.look],
-            t: state.dayFraction,
-            flags: safeFlags(addr?.flags),
-          },
-          win,
-        );
-      });
-      viewButtons.set(v.id, btn);
-      viewRow.append(btn);
-    }
-
-    const timeButtons = new Map<string, HTMLButtonElement>();
-    const timeRow = h('div', { class: 'aw-row', style: 'flex-wrap:wrap;gap:0.4em' });
-    for (const tb of TOUR_TIMES) {
-      const btn = h(
-        'button',
-        { type: 'button', 'data-tour-time': tb.id, 'aria-pressed': 'false' },
-        tb.label,
-      );
-      btn.addEventListener('click', () => {
-        if (destroyed) return;
-        try {
-          api.setTimeOfDay(tb.fraction);
-        } catch {
-          // ignore host time-of-day callback failures
-        }
-        try {
-          set({ dayFraction: tb.fraction });
-        } catch {
-          // ignore state update callback failures
-        }
-      });
-      timeButtons.set(tb.id, btn);
-      timeRow.append(btn);
-    }
-
-    const tourBox = h(
-      'div',
-      {
-        id: tourBarId,
-        role: 'region',
-        'aria-label': 'Guided ring tour',
-        'data-tour': 'bar',
-        style: 'margin-top:0.65em;padding-top:0.55em;border-top:1px solid var(--aw-line)',
-      },
-      h(
-        'div',
-        { class: 'aw-row', style: 'flex-wrap:wrap;gap:0.4em' },
-        prevBtn,
-        tourStepEl,
-        nextBtn,
-        exitBtn,
-      ),
-      viewRow,
-      timeRow,
-    );
     tourBox.hidden = !tourOpen;
 
+    let destroyed = false;
     let orreryOpen = false;
     const orreryPanelId = uid('orrery');
     const orreryBtn = h(
@@ -558,102 +312,13 @@ const panel: Panel = {
       },
       'Orrery',
     );
-    const SVG_NS = 'http://www.w3.org/2000/svg';
-    const svgEl = <K extends keyof SVGElementTagNameMap>(
-      tag: K,
-      attrs: Record<string, string>,
-    ): SVGElementTagNameMap[K] => {
-      const node = doc.createElementNS(SVG_NS, tag);
-      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-      return node;
-    };
-    const orrerySvg = svgEl('svg', {
-      viewBox: `0 0 ${ORRERY_SIZE} ${ORRERY_SIZE}`,
-      width: `${ORRERY_SIZE}`,
-      height: `${ORRERY_SIZE}`,
-      role: 'img',
-      'aria-label': 'Ring cross-section orrery',
-      style: 'flex:none;display:block',
+    const orreryBox = h('div', {
+      id: orreryPanelId,
+      role: 'region',
+      'aria-label': 'Pocket Orrery',
+      'data-orrery': 'panel',
+      style: 'margin-top:0.55em;padding-top:0.5em;border-top:1px solid var(--aw-line)',
     });
-    const ringCircle = svgEl('circle', {
-      cx: `${ORRERY_CENTER}`,
-      cy: `${ORRERY_CENTER}`,
-      r: `${ORRERY_RING_R}`,
-      fill: 'none',
-      stroke: 'var(--aw-line)',
-      'stroke-width': '2',
-    });
-    const phaseOrbit = svgEl('circle', {
-      cx: `${ORRERY_CENTER}`,
-      cy: `${ORRERY_CENTER}`,
-      r: `${ORRERY_PHASE_R}`,
-      fill: 'none',
-      stroke: 'var(--aw-line)',
-      'stroke-dasharray': '2 3',
-      'stroke-width': '1',
-    });
-    const starDot = svgEl('circle', {
-      cx: `${ORRERY_CENTER}`,
-      cy: `${ORRERY_CENTER}`,
-      r: '3',
-      fill: 'currentColor',
-      opacity: '0.7',
-    });
-    const sightRay = svgEl('line', {
-      'data-orrery': 'ray',
-      x1: `${ORRERY_CENTER}`,
-      y1: `${ORRERY_CENTER + ORRERY_RING_R}`,
-      x2: `${ORRERY_CENTER}`,
-      y2: `${ORRERY_CENTER + ORRERY_RING_R}`,
-      stroke: 'var(--aw-accent)',
-      'stroke-width': '1.6',
-      'stroke-linecap': 'round',
-    });
-    const targetDot = svgEl('circle', {
-      'data-orrery': 'target',
-      cx: `${ORRERY_CENTER}`,
-      cy: `${ORRERY_CENTER}`,
-      r: '2.8',
-      fill: 'var(--aw-accent)',
-    });
-    const phaseDot = svgEl('circle', {
-      'data-orrery': 'phase',
-      cx: `${ORRERY_CENTER}`,
-      cy: `${ORRERY_CENTER + ORRERY_PHASE_R}`,
-      r: '2.8',
-      fill: 'currentColor',
-    });
-    const observerDot = svgEl('circle', {
-      'data-orrery': 'observer',
-      cx: `${ORRERY_CENTER}`,
-      cy: `${ORRERY_CENTER + ORRERY_RING_R}`,
-      r: '3.2',
-      fill: 'var(--aw-accent)',
-      stroke: 'var(--aw-text)',
-      'stroke-width': '1',
-    });
-    orrerySvg.append(ringCircle, phaseOrbit, starDot, sightRay, targetDot, phaseDot, observerDot);
-    const orrerySummary = h('div', {
-      class: 'aw-grow',
-      'data-orrery': 'summary',
-      style: 'font-size:0.85em;font-variant-numeric:tabular-nums;line-height:1.35',
-    });
-    const orreryBox = h(
-      'div',
-      {
-        id: orreryPanelId,
-        role: 'region',
-        'aria-label': 'Pocket Orrery',
-        'data-orrery': 'panel',
-        style: 'margin-top:0.55em;padding-top:0.5em;border-top:1px solid var(--aw-line)',
-      },
-      h(
-        'div',
-        { class: 'aw-row', style: 'align-items:center;gap:0.6em' },
-        orrerySvg,
-        orrerySummary,
-      ),
-    );
     orreryBox.hidden = true;
 
     const facts = {
@@ -762,6 +427,7 @@ const panel: Panel = {
     // it once before expanding & focusing controls); still release held game keys cleanly.
     header.button.addEventListener('click', () => {
       if (destroyed || !header.isExpanded()) return;
+      ensureFullStyle();
       try {
         api.releaseGameInput?.();
       } catch {
@@ -778,6 +444,7 @@ const panel: Panel = {
       if (destroyed) return;
       habitatOpen = !habitatOpen;
       if (habitatOpen) {
+        ensureFullStyle();
         releaseControlsForOverlay(api, doc);
         if (!header.isExpanded()) header.setExpanded(true);
       }
@@ -792,47 +459,53 @@ const panel: Panel = {
       if (canFocus(habitatBtn)) habitatBtn.focus();
     });
 
+    let returnTourFocusEl: HTMLElement | null = null;
+    const canFocus = (node: HTMLElement | null): node is HTMLElement =>
+      Boolean(node?.isConnected && typeof node.focus === 'function' && !el.hidden);
+
+    let tourUi: HydratedTourUi | null = null;
+    let tourPromise: Promise<HydratedTourUi | null> | null = null;
+    const ensureTourUi = (): Promise<HydratedTourUi | null> => {
+      if (tourUi) return Promise.resolve(tourUi);
+      if (!tourPromise) {
+        tourPromise = import('./tour-ui.ts').then(
+          ({ hydrateTourUi }) => {
+            if (destroyed) return null;
+            styleUpgraded = true;
+            tourUi = hydrateTourUi({
+              api,
+              doc,
+              win,
+              tourBox,
+              getState: () => state,
+              set,
+              safeFlags,
+              isDestroyed: () => destroyed,
+              onExit: () => setTourOpen(false),
+            });
+            return tourUi;
+          },
+          () => {
+            tourPromise = null;
+            return null;
+          },
+        );
+      }
+      return tourPromise;
+    };
+
     const syncTourUi = () => {
       tourBtn.setAttribute('aria-expanded', tourOpen ? 'true' : 'false');
       tourBox.hidden = !tourOpen;
       if (!tourOpen) return;
-      const look = state.address?.look;
-      setText(tourStepEl, tourStepLabel(api.presets, state.ring.ringClass, look));
-      const activeView = detectTourView(look);
-      for (const [id, btn] of viewButtons) {
-        btn.setAttribute('aria-pressed', id === activeView ? 'true' : 'false');
+      if (tourUi) {
+        tourUi.sync(state);
+        return;
       }
-      const activeTime = activeTourTimeId(state.dayFraction);
-      for (const [id, btn] of timeButtons) {
-        btn.setAttribute('aria-pressed', id === activeTime ? 'true' : 'false');
-      }
+      void ensureTourUi().then((ui) => {
+        if (ui && !destroyed && tourOpen) ui.sync(state);
+      });
     };
-
-    const stepPreset = (delta: -1 | 1) => {
-      if (destroyed) return;
-      const next = adjacentTourPreset(api.presets, state.ring.ringClass, delta);
-      if (!next) return;
-      const addr = state.address;
-      goTour(
-        api,
-        {
-          ring: state.ring.name,
-          ...(addr?.shared ? { shared: true } : {}),
-          ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
-          overrides: { ringClass: next.id },
-          look: addr?.look ?? [0, 40],
-          t: state.dayFraction,
-          flags: safeFlags(addr?.flags),
-        },
-        win,
-      );
-    };
-    prevBtn.addEventListener('click', () => stepPreset(-1));
-    nextBtn.addEventListener('click', () => stepPreset(1));
-
-    let returnTourFocusEl: HTMLElement | null = null;
-    const canFocus = (node: HTMLElement | null): node is HTMLElement =>
-      Boolean(node?.isConnected && typeof node.focus === 'function' && !el.hidden);
 
     const setTourOpen = (next: boolean) => {
       if (destroyed) return;
@@ -844,7 +517,7 @@ const panel: Panel = {
         releaseControlsForOverlay(api, doc);
       }
       tourOpen = next;
-      setTourStored(next);
+      writeTourStored(next);
       syncTourUi();
       if (!next && hadFocusInside) {
         const target = canFocus(returnTourFocusEl) ? returnTourFocusEl : tourBtn;
@@ -854,39 +527,60 @@ const panel: Panel = {
         returnTourFocusEl = null;
       }
     };
+    tourBtn.addEventListener('pointerenter', () => {
+      if (!destroyed) void ensureTourUi();
+    });
+    tourBtn.addEventListener('focus', () => {
+      if (!destroyed) void ensureTourUi();
+    });
     tourBtn.addEventListener('click', () => setTourOpen(!tourOpen));
-    exitBtn.addEventListener('click', () => setTourOpen(false));
     tourBox.addEventListener('keydown', (e) => {
       if (destroyed || !tourOpen || isComposingKey(e) || e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
       setTourOpen(false);
     });
+    if (tourOpen) syncTourUi();
+
+    let orreryUi: HydratedOrrery | null = null;
+    let orreryPromise: Promise<HydratedOrrery | null> | null = null;
+    const ensureOrrery = (): Promise<HydratedOrrery | null> => {
+      if (orreryUi) return Promise.resolve(orreryUi);
+      if (!orreryPromise) {
+        orreryPromise = import('./orrery-ui.ts').then(
+          ({ hydrateOrrery }) => {
+            if (destroyed) return null;
+            styleUpgraded = true;
+            orreryUi = hydrateOrrery(doc, orreryBox);
+            return orreryUi;
+          },
+          () => {
+            orreryPromise = null;
+            return null;
+          },
+        );
+      }
+      return orreryPromise;
+    };
 
     const syncOrrery = () => {
       orreryBtn.setAttribute('aria-expanded', orreryOpen ? 'true' : 'false');
       orreryBox.hidden = !orreryOpen;
       if (!orreryOpen) return;
-      const g = computeOrreryGeometry(
-        state.ring,
-        state.dayFraction,
-        state.address?.look,
-        formatLength,
-      );
-      sightRay.setAttribute('x1', g.observerX.toFixed(1));
-      sightRay.setAttribute('y1', g.observerY.toFixed(1));
-      sightRay.setAttribute('x2', g.rayEndX.toFixed(1));
-      sightRay.setAttribute('y2', g.rayEndY.toFixed(1));
-      sightRay.setAttribute('stroke-dasharray', g.hitsArch ? 'none' : '3 2');
-      targetDot.setAttribute('cx', g.rayEndX.toFixed(1));
-      targetDot.setAttribute('cy', g.rayEndY.toFixed(1));
-      targetDot.style.display = g.hitsArch ? '' : 'none';
-      phaseDot.setAttribute('cx', g.phaseX.toFixed(1));
-      phaseDot.setAttribute('cy', g.phaseY.toFixed(1));
-      phaseDot.setAttribute('opacity', (0.35 + 0.65 * g.daylight).toFixed(2));
-      orrerySvg.setAttribute('aria-label', `Pocket Orrery: ${g.summary}`);
-      setText(orrerySummary, g.summary);
+      if (orreryUi) {
+        orreryUi.sync(state);
+        return;
+      }
+      void ensureOrrery().then((ui) => {
+        if (ui && !destroyed && orreryOpen) ui.sync(state);
+      });
     };
+    orreryBtn.addEventListener('pointerenter', () => {
+      if (!destroyed) void ensureOrrery();
+    });
+    orreryBtn.addEventListener('focus', () => {
+      if (!destroyed) void ensureOrrery();
+    });
     orreryBtn.addEventListener('click', () => {
       if (destroyed) return;
       orreryOpen = !orreryOpen;
@@ -1012,7 +706,7 @@ const panel: Panel = {
         }
         if (styleAcquired) {
           styleAcquired = false;
-          releaseStyle(doc);
+          releaseRingPickerStyle(doc);
         }
       },
     };

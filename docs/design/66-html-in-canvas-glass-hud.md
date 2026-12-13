@@ -1,6 +1,6 @@
 # 66. Shader-Composited HTML-in-Canvas Frosted-Glass HUD (`#5378`)
 
-Status: **proposed design (Slice 1 `packages/render/src/glass-hud/**` implemented; Slice 2 wires `?flags=glass-hud` and `@arcward/ui` bridge).**
+Status: **implemented (`?flags=glass-hud` opt-in wired end-to-end across `@arcward/render`, `@arcward/web`, Options toggle & Flag Hub; 3D `world-screens` graduated to `world-objects` core defaults with `lowStart` bypass).**
 Parent deep sweep: `#5374`. Related: `#5378`, `#4897`–`#4901` (`docs/design/44-screens-in-the-world.md`), decision `2026-12-07-ui-html-in-canvas`.
 
 ## 1. Goal & Principles

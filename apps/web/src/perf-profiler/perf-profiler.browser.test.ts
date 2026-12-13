@@ -271,6 +271,14 @@ describe('perf-profiler v2 browser HUD & JSON export', () => {
     try {
       ui.flush();
       root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      await expect
+        .poll(
+          () => root.querySelector<HTMLButtonElement>('button[data-opt-toggle="showPerfHud"]'),
+          {
+            timeout: 5000,
+          },
+        )
+        .not.toBeNull();
       const chip = root.querySelector<HTMLButtonElement>('button[data-opt-toggle="showPerfHud"]');
       expect(chip?.title).toBe(`FPS counter (${formatShortcut('Alt+Shift+O')})`);
       expect(chip?.getAttribute('aria-keyshortcuts')).toBe('Alt+Shift+O');

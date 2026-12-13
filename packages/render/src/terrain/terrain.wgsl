@@ -18,6 +18,9 @@ override TER_HAS_SUPPRESS: bool = true;
 override TER_HAS_WINDOW_CUTOUT: bool = true;
 override TER_HAS_DIG_CUTOUT: bool = true;
 override TER_HAS_WATER: bool = true;
+override TER_HAS_RIM_FACE: bool = true;
+override TER_HAS_FAR_OCEAN_REFL: bool = true;
+override TER_HAS_MAT_FOOTPRINT: bool = true;
 
 const TERRAIN_HDR_CAP: f32 = 32.0;
 
@@ -90,6 +93,9 @@ struct VOut {
   @location(5) @interpolate(flat) layerInfo: vec2<u32>,
   // Camera-relative tangent (ds, du) in metres for exact digging cutout discard (DCE'd when !TER_HAS_DIG_CUTOUT)
   @location(6) digSU: vec2<f32>,
+  // x: rimFaceSign (+1 North rim skirt bottom, -1 South rim skirt bottom, 0 elsewhere),
+  // y: finalH (m), z: terrain crest height h (m), w: rimSlabDepthM (m)
+  @location(7) rimState: vec4<f32>,
 };
 
 fn isInDigCutout(su: vec2<f32>) -> bool {
@@ -511,6 +517,155 @@ fn periodicNoiseGrad(p: vec2<f32>, periodMask: i32) -> vec3<f32> {
   );
 }
 
+struct RimFaceShading {
+  albedo: vec3<f32>,
+  roughness: f32,
+  localN: vec3<f32>,
+  ao: f32,
+  emit: vec3<f32>,
+};
+
+fn rimFaceHash2(a: f32, b: f32) -> f32 {
+  var h = bitcast<u32>(i32(floor(a))) * 0x9e3779b1u;
+  h = (h ^ (bitcast<u32>(i32(floor(b))) * 0x85ebca77u)) * 0xc2b2ae3du;
+  h = h ^ (h >> 15u);
+  h = h * 0x2c1b3c6du;
+  h = h ^ (h >> 12u);
+  return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+
+fn rimFaceBandAA(coord: f32, period: f32, bandW: f32, fw: f32) -> f32 {
+  let rel = abs(coord - period * floor(coord / period + 0.5));
+  let halfW = 0.5 * bandW;
+  let edge = max(fw * 1.15, 0.08);
+  let cov = 1.0 - smoothstep(halfW - edge, halfW + edge, rel);
+  let fade = 1.0 - smoothstep(period * 0.25, period * 0.70, fw);
+  return mix(bandW / period, cov, fade);
+}
+
+fn rimFaceBevelSlope(coord: f32, period: f32, topHalfW: f32, bevelW: f32, fw: f32) -> vec2<f32> {
+  let rel = coord - period * floor(coord / period + 0.5);
+  let a = abs(rel);
+  let fade = 1.0 - smoothstep(period * 0.22, period * 0.62, fw);
+  let outer = topHalfW + bevelW;
+  let fwSafe = max(fw * 0.9, 0.08);
+  let mask = (1.0 - smoothstep(outer - fwSafe, outer + fwSafe, a)) * fade;
+  let onBevel = smoothstep(topHalfW - fwSafe, topHalfW + fwSafe, a) * mask;
+  let slope = select(-1.0, 1.0, rel >= 0.0) * onBevel;
+  return vec2<f32>(mask, slope);
+}
+
+// Multi-scale linear-PBR rim-edge retaining cliff + megastructure foundation wall (#5487).
+// Runs strictly on pixels belonging to the vertical rim-boundary skirt (abs(rimState.x) > 1e-4).
+fn evalTerrainRimFace(
+  sWorld: f32,
+  elevM: f32,
+  crestM: f32,
+  slabDepthM: f32,
+  rimSign: f32,
+  fwS: f32,
+  fwH: f32,
+  topAlbedo: vec3<f32>,
+) -> RimFaceShading {
+  let depthBelowCrest = max(crestM - elevM, 0.0);
+  let slabD = max(slabDepthM, 120.0);
+
+  // Bedrock cliff thickness adapts to mountain height above datum: thick (~300 m) under tall
+  // alpine rim spill mountains, tapering cleanly down to 0 on low coastal rims.
+  let strataWarp = (periodicNoiseGrad(vec2<f32>(sWorld * 0.004, elevM * 0.002), 255).x - 0.5) * 48.0;
+  let bedrockThickM = clamp((crestM - 24.0) * 0.42, 0.0, 320.0);
+  let collarCenterM = max(48.0, crestM - bedrockThickM) + strataWarp * 0.35;
+  let bedrockMask = smoothstep(collarCenterM - 22.0, collarCenterM + 34.0, elevM) * smoothstep(28.0, 90.0, crestM);
+
+  // --- Zone 1: Stratified retaining bedrock cliff + alpine snow cornice lip ---
+  let strataNoise = periodicNoiseGrad(vec2<f32>(sWorld * 0.015625, (elevM + strataWarp) * 0.0625), 511);
+  let rockMicro = periodicNoiseGrad(vec2<f32>(sWorld * 0.0625, elevM * 0.125), 1023);
+  let band1 = 0.5 + 0.5 * sin((elevM + strataWarp) * 0.16 + strataNoise.x * 2.4);
+  let band2 = 0.5 + 0.5 * sin((elevM + strataWarp * 0.6) * 0.42 - rockMicro.x * 1.8);
+  let strataMix = clamp(band1 * 0.62 + band2 * 0.38, 0.0, 1.0);
+  var rockCol = mix(vec3<f32>(0.11, 0.115, 0.13), vec3<f32>(0.28, 0.26, 0.235), strataMix);
+  let crevice = smoothstep(0.68, 0.92, rockMicro.x);
+  rockCol *= 1.0 - crevice * 0.48;
+
+  // Soft snow/frost cornice lip right below high snowy terrain crests so terrain never looks sliced.
+  let snowCrest = smoothstep(320.0, 520.0, crestM) * (1.0 - smoothstep(4.0, 28.0 + strataNoise.x * 20.0, depthBelowCrest));
+  let snowFrostStreak = smoothstep(360.0, 620.0, crestM) * smoothstep(0.58, 0.86, strataNoise.x) * (1.0 - smoothstep(20.0, 160.0, depthBelowCrest)) * 0.45;
+  let lipCol = mix(vec3<f32>(0.64, 0.68, 0.75), max(topAlbedo, vec3<f32>(0.50)), 0.50);
+  rockCol = mix(rockCol, lipCol, clamp(snowCrest + snowFrostStreak, 0.0, 0.92));
+
+  let rockNormal = normalize(vec3<f32>(
+    (strataNoise.y * 0.52 + rockMicro.y * 0.34),
+    rimSign,
+    (strataNoise.z * 0.62 + (band2 - 0.5) * 0.38),
+  ));
+
+  // --- Zone 2 & 3: Monumental weathered megastructure alloy wall with buttresses & galleries ---
+  let pier = rimFaceBevelSlope(sWorld, 256.0, 13.0, 9.0, fwS);
+  let rib = rimFaceBevelSlope(sWorld, 64.0, 2.6, 2.0, fwS);
+  let vSeam = rimFaceBandAA(sWorld, 32.0, 0.70, fwS);
+  let hGallery = rimFaceBevelSlope(elevM + 24.0, 96.0, 7.0, 5.5, fwH);
+  let hSeam = rimFaceBandAA(elevM, 24.0, 0.55, fwH);
+
+  let rowIdx = floor(elevM / 24.0);
+  let colIdx = floor((sWorld + (rowIdx - 2.0 * floor(rowIdx * 0.5)) * 16.0) / 32.0);
+  let cellFade = 1.0 - smoothstep(12.0, 48.0, max(fwS, fwH));
+  let pHash = rimFaceHash2(colIdx, rowIdx);
+  let panelTone = mix(1.0, 0.78 + 0.44 * pHash, cellFade);
+  let weatheredPatch = select(0.0, 1.0, pHash > 0.82) * cellFade;
+
+  var hullCol = vec3<f32>(0.18, 0.195, 0.218) * panelTone;
+  hullCol = mix(hullCol, vec3<f32>(0.27, 0.25, 0.225), weatheredPatch * 0.65);
+  let pierMask = pier.x;
+  let ribMask = rib.x * (1.0 - pierMask * 0.8);
+  hullCol = mix(hullCol, vec3<f32>(0.275, 0.29, 0.315), pierMask * 0.78);
+  hullCol = mix(hullCol, vec3<f32>(0.23, 0.245, 0.268), ribMask * 0.55);
+  var hullRough = mix(mix(0.46, 0.64, pHash * cellFade), 0.34, max(pierMask * 0.75, ribMask * 0.45));
+
+  // Chamfered retaining coping collar locking the bedrock cliff onto the megastructure wall.
+  let collarDist = abs(elevM - collarCenterM);
+  let collarBand = (1.0 - smoothstep(14.0, 26.0, collarDist)) * smoothstep(28.0, 90.0, crestM);
+  let collarBevel = clamp((elevM - collarCenterM) / 14.0, -1.0, 1.0) * collarBand;
+  hullCol = mix(hullCol, vec3<f32>(0.31, 0.325, 0.35), collarBand * 0.85);
+  hullRough = mix(hullRough, 0.34, collarBand * 0.8);
+
+  let sTilt = pier.y * 0.65 + rib.y * 0.36 * (1.0 - pierMask);
+  let hTilt = hGallery.y * 0.50 * (1.0 - pierMask * 0.55) + collarBevel * 0.62;
+  let hullNormal = normalize(vec3<f32>(sTilt, rimSign, hTilt));
+
+  let galleryTrough = hGallery.x * (1.0 - pierMask * 0.75);
+  let pierEdgeCrevice =
+    rimFaceBandAA(sWorld - 24.0, 256.0, 5.0, fwS) + rimFaceBandAA(sWorld + 24.0, 256.0, 5.0, fwS);
+  var hullAo =
+    (1.0 - max(vSeam * 0.42, hSeam * 0.44)) *
+    (1.0 - galleryTrough * 0.64) *
+    (1.0 - clamp(pierEdgeCrevice, 0.0, 1.0) * 0.38);
+  // Shadow directly under the bedrock-to-megastructure coping collar.
+  let underCollarShadow = smoothstep(collarCenterM - 48.0, collarCenterM - 16.0, elevM) * (1.0 - smoothstep(collarCenterM - 16.0, collarCenterM - 4.0, elevM)) * smoothstep(28.0, 90.0, crestM);
+  hullAo *= 1.0 - underCollarShadow * 0.52;
+
+  // Sparse recessed maintenance gallery warm light slits between 256 m buttresses.
+  let bayMask = (1.0 - pierMask) * smoothstep(0.30, 0.82, galleryTrough) * (1.0 - bedrockMask);
+  let slit = rimFaceBandAA(sWorld + 128.0, 256.0, 18.0, fwS) * rimFaceBandAA(elevM + 24.0, 96.0, 2.8, fwH);
+  let bayHash = rimFaceHash2(floor((sWorld + 128.0) / 256.0), floor((elevM + 24.0) / 96.0));
+  let litBay = select(0.0, 1.0, bayHash > 0.54);
+  let slitFade = 1.0 - smoothstep(24.0, 120.0, max(fwS, fwH));
+  let emit = vec3<f32>(1.05, 0.60, 0.24) * (bayMask * slit * litBay * slitFade * 0.42);
+
+  // Progressive darkened keel transition near the bottom of the foundation slab.
+  let keelFrac = clamp(-elevM / slabD, 0.0, 1.0);
+  let keelAo = 1.0 - smoothstep(0.65, 1.0, keelFrac) * 0.56;
+
+  // Combine bedrock strata (upper) and megastructure hull (lower).
+  let rockAo = 1.0 - crevice * 0.28;
+  var out: RimFaceShading;
+  out.albedo = mix(hullCol, rockCol, bedrockMask * (1.0 - collarBand));
+  out.roughness = mix(hullRough, mix(0.88, 0.46, snowCrest), bedrockMask * (1.0 - collarBand));
+  out.localN = normalize(mix(hullNormal, rockNormal, bedrockMask * (1.0 - collarBand)));
+  out.ao = mix(hullAo, rockAo, bedrockMask * (1.0 - collarBand)) * keelAo;
+  out.emit = emit;
+  return out;
+}
+
 fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let tile = tiles[instIdx];
   let tileOriginS = tile.originAndEdge.x;
@@ -634,7 +789,15 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let h = surface.x;
 
   // Edge skirt hangs outward (-h) to cover any residual height step between LOD levels.
-  let finalH = h - in.gridPos.z * skirtDepthM;
+  // On true rim-boundary edges (|u| == widthM/2), extend the outer skirt solidly down to the
+  // megastructure foundation keel (-rimSlabDepthM) so elevated terrain never exposes hollow space (#5487).
+  let rimSlabDepthM = clamp(frame.ring.y * 0.0025, 220.0, 1400.0);
+  let isNorthRimSkirt = in.gridPos.z > 0.5 && in.gridPos.y >= 63.5 && duUnclamped >= terrain.world.y - 0.5;
+  let isSouthRimSkirt = in.gridPos.z > 0.5 && in.gridPos.y <= 0.5 && duUnclamped <= terrain.world.x + 0.5;
+  let isRimSkirt = isNorthRimSkirt || isSouthRimSkirt;
+  let rimBottomH = min(h - skirtDepthM, -rimSlabDepthM);
+  let finalH = select(h - in.gridPos.z * skirtDepthM, rimBottomH, isRimSkirt);
+  let rimFaceSign = select(0.0, select(-1.0, 1.0, isNorthRimSkirt), isRimSkirt);
 
   // Exact cancellation-free inner-cylinder placement in camera-relative coordinates:
   //   X = (R - h) * sin(theta) = ds * sinc(theta) - h * sin(theta)
@@ -667,6 +830,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   out.waterState = vec4<f32>(h - waterLevel, surface.y, surface.z - waterLevel, sBandCoord);
   out.layerInfo = vec2<u32>(layer, packedParent);
   out.digSU = vec2<f32>(ds, du);
+  out.rimState = vec4<f32>(rimFaceSign, finalH, h, rimSlabDepthM);
   return out;
 }
 
@@ -681,8 +845,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let minUv = vec2<f32>(MAT_UV_MIN);
   let maxUv = vec2<f32>(MAT_UV_MAX);
   let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
-  let uvDx = dpdx(matUv);
-  let uvDy = dpdy(matUv);
+  var uvDx: vec2<f32> = vec2<f32>(0.0);
+  var uvDy: vec2<f32> = vec2<f32>(0.0);
+  if (TER_HAS_MAT_FOOTPRINT) {
+    uvDx = dpdx(matUv);
+    uvDy = dpdy(matUv);
+  }
+  var rimFwS: f32 = 0.12;
+  var rimFwH: f32 = 0.12;
+  if (TER_HAS_RIM_FACE) {
+    rimFwS = max(fwidth(in.detailCoord.x), 0.12);
+    rimFwH = max(fwidth(in.rimState.y), 0.12);
+  }
   var rawSignedFw: f32 = 0.04;
   if (TER_HAS_WATER) {
     rawSignedFw = max(fwidth(in.waterState.z), 0.04);
@@ -722,7 +896,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     mat = terrain.waterMaterial;
     slope = vec2<f32>(0.0);
   } else {
-    mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
+    if (TER_HAS_MAT_FOOTPRINT) {
+      mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
+    } else {
+      mat = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
+    }
     slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
 
     if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
@@ -865,7 +1043,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
   let cosTheta = in.cylAndMorph.x;
   let sinTheta = in.cylAndMorph.y;
-  let N = normalize(vec3<f32>(
+  var N = normalize(vec3<f32>(
     localN.x * cosTheta - localN.z * sinTheta,
     localN.y,
     localN.x * sinTheta + localN.z * cosTheta,
@@ -882,6 +1060,32 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
     discard;
+  }
+
+  var rimFaceAo: tf = tf(1.0);
+  var rimFaceEmit: tv3 = tv3(0.0);
+  if (TER_HAS_RIM_FACE && abs(in.rimState.x) > 0.0001) {
+    let rimSign = select(-1.0, 1.0, in.rimState.x > 0.0);
+    let rf = evalTerrainRimFace(
+      in.detailCoord.x,
+      in.rimState.y,
+      in.rimState.z,
+      in.rimState.w,
+      rimSign,
+      rimFwS,
+      rimFwH,
+      vec3<f32>(albedo),
+    );
+    albedo = tv3(rf.albedo);
+    roughness = tf(rf.roughness);
+    N = normalize(vec3<f32>(
+      rf.localN.x * cosTheta - rf.localN.z * sinTheta,
+      rf.localN.y,
+      rf.localN.x * sinTheta + rf.localN.z * cosTheta,
+    ));
+    shoreWater = 0.0;
+    rimFaceAo = tf(rf.ao);
+    rimFaceEmit = tv3(rf.emit);
   }
 
   let L = normalize(frame.sunDir.xyz);
@@ -950,22 +1154,30 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let distCalm = tf(clamp((distM - 500.0) / 3500.0, 0.0, 0.22) * (1.0 - shoreWater));
   let calmedAlbedo = mix(albedo, tv3(rawLuma), distCalm);
   let brightTrim = mix(tf(1.0), tf(0.70), smoothstep(tf(0.28), tf(0.52), rawLuma));
-  let shadedAlbedo = calmedAlbedo * brightTrim;
+  let shadedAlbedo = calmedAlbedo * brightTrim * rimFaceAo;
 
   // Hemisphere ambient scaled by star visibility and subtle self-occlusion on away-facing slopes.
   let skyOcc = tf(0.50) + tf(0.50) * ndotlH;
   let skyFill = tv3(0.15, 0.22, 0.34) * (tf(0.12) + tf(0.88) * sunVisH) * skyOcc;
   let groundFill = tv3(0.04, 0.035, 0.03) * (tf(0.15) + tf(0.85) * sunVisH);
-  let hemi = mix(groundFill, skyFill, tf(0.5) + tf(0.5) * Nh.z);
+  // Overhead ring arch + grazing rim sky bounce keeps shadowed vertical rim cliffs & megastructure
+  // plating crisply legible in cool blue-slate ambient rather than crushing to black (#5487).
+  let isRimFrag = TER_HAS_RIM_FACE && abs(in.rimState.x) > 0.0001;
+  let rimArchFill = tv3(0.24, 0.32, 0.46) * (tf(0.16) + tf(0.84) * sunVisH) * (tf(0.55) + tf(0.45) * clamp(Nh.z + tf(0.35), tf(0.0), tf(1.0)));
+  let hemi = select(
+    mix(groundFill, skyFill, tf(0.5) + tf(0.5) * Nh.z),
+    mix(groundFill * tf(1.4), rimArchFill, tf(0.55) + tf(0.45) * Nh.z),
+    isRimFrag,
+  );
 
   let diffuse = shadedAlbedo * sunCol * (ndotlH * sunVisH * tf(2.2));
   let color = shadedAlbedo * hemi + diffuse + spec;
-  var outColor: tv3 = color;
+  var outColor: tv3 = color + rimFaceEmit;
   // Match WaterPass grazing Schlick Fresnel sky reflection on distant TerrainPass ocean
   // when M1.5 water suppression is active (`terrain.detail.y > 0`) so the 14..16.1 km WaterPass
   // fade-out and 16..40 km mid-field ocean transition seamlessly into the horizon (#1319).
   // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
-  if (TER_HAS_WATER && TER_HAS_SUPPRESS) {
+  if (TER_HAS_FAR_OCEAN_REFL && TER_HAS_WATER && TER_HAS_SUPPRESS) {
     if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
       let Vwh = tv3(-in.camRelPos * invDist);
       let nwh = tv3(tf(-sinTheta), tf(0.0), tf(cosTheta));

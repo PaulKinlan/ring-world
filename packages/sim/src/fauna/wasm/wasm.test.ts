@@ -558,4 +558,95 @@ describe('sim/fauna/wasm steering kernel', () => {
     // Real budget: 0.40 ms/tick (Rule 9: CI limit is strictly 10x = 4.0 ms).
     expect(perTickWasmMs).toBeLessThan(4.0);
   });
+
+  it('keeps stationary creature ground caches invariant under 150 m/s player motion at 0-ULP WASM/TS parity', () => {
+    const spec = ringSpecFromName('fauna-wasm-moving-player', presets.small).spec;
+    const catalog = generateFaunaCatalog(spec);
+    const tilesCount = tilesAround(0, spec.circumferenceM);
+    const activeN = 32;
+    const { creatures: baseBuf, herds: baseHerds } = seedDenseFlocks(
+      catalog,
+      spec.circumferenceM,
+      tilesCount,
+      activeN,
+    );
+    for (let i = 0; i < activeN; i++) {
+      baseBuf.velS[i] = 0;
+      baseBuf.velU[i] = 0;
+      baseBuf.ts0[i] = 20;
+      baseBuf.s[i] = Math.fround(16 + (i % 8));
+      baseBuf.u[i] = (Math.floor(i / 8) - 2) * 4;
+      baseHerds.anchorTs0[baseBuf.herdIndex[i] as number] = 20;
+      baseHerds.anchorS[baseBuf.herdIndex[i] as number] = Math.fround(baseBuf.s[i] as number);
+      baseHerds.anchorU[baseBuf.herdIndex[i] as number] = baseBuf.u[i] as number;
+    }
+
+    let wasmHeightCalls = 0;
+    const countedGround: Ground = {
+      heightAt: (ts0: number, s: number, u: number) => {
+        wasmHeightCalls++;
+        return 14 + Math.sin(ts0 * 0.1 + s * 0.05) * 2 + Math.cos(u * 0.04);
+      },
+      sweepCapsule: () => ({
+        hit: false,
+        fraction: 1,
+        pos: { ts0: 0, s: 0, u: 0, h: 14 },
+        normal: [0, 0, 1],
+        surface: 'terrain',
+      }),
+    } as unknown as Ground;
+    const tsGround: Ground = {
+      ...countedGround,
+      heightAt: (ts0: number, s: number, u: number) =>
+        14 + Math.sin(ts0 * 0.1 + s * 0.05) * 2 + Math.cos(u * 0.04),
+    };
+
+    const wasmBuf = cloneCreatureBuffer(baseBuf);
+    const wasmHerds = cloneHerdBuffer(baseHerds);
+    const wasmCache = createFaunaGroundCache();
+    const tsBuf = cloneCreatureBuffer(baseBuf);
+    const tsHerds = cloneHerdBuffer(baseHerds);
+    const tsCache = cloneCache(wasmCache);
+
+    for (let tick = 0; tick < 20; tick++) {
+      // Player flies far overhead at 150 m/s (+2.5 m/tick) without startling stationary ground creatures.
+      const pPos: RingPos = { ts0: 19, s: (tick * 2.5) % TILE_BASE_M, u: 120, h: 80 };
+      stepCreaturesInPlace(
+        wasmBuf,
+        wasmHerds,
+        catalog,
+        pPos,
+        150,
+        0.5,
+        0,
+        spec.widthM * 0.5,
+        spec.circumferenceM,
+        tilesCount,
+        tick,
+        1 / 60,
+        countedGround,
+        wasmCache,
+      );
+      stepCreaturesInPlaceTs(
+        tsBuf,
+        tsHerds,
+        catalog,
+        pPos,
+        150,
+        0.5,
+        0,
+        spec.widthM * 0.5,
+        spec.circumferenceM,
+        tilesCount,
+        tick,
+        1 / 60,
+        tsGround,
+        tsCache,
+      );
+    }
+
+    expectBuffersBitExact(wasmBuf, tsBuf, wasmCache, tsCache);
+    // Initial sample for each of 32 slots + occasional creature drift > 0.8 m; never 20 * 32 = 640 probes.
+    expect(wasmHeightCalls).toBeLessThan(activeN * 4);
+  });
 });
