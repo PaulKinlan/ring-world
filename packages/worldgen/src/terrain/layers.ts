@@ -142,8 +142,8 @@ export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLe
   // Carving to the water changes the ground with slope at most 1 in the base height, so it
   // keeps this bound, except the gullies, which only fine levels draw.
   const gullyMargin = start < GULLY_MIN_OCTAVES && end >= GULLY_MIN_OCTAVES ? GULLY_DEPTH_M : 0;
-  const envScale = resolveTerrainVersion(ctx) === 2 ? 1.15 : 1;
-  return maxAmp * envScale * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin + gullyMargin;
+  const norm = (resolveTerrainVersion(ctx) === 2 ? 1.15 : 1) * (omitted / TOTAL_OCTAVE_NORM);
+  return maxAmp * norm + terraceMargin + gullyMargin;
 }
 
 /** Row-invariant quadratic rim blend weight for `|uNorm|`. */
@@ -238,21 +238,18 @@ export function evalHeightNormalised(
 }
 
 const scratchProvV2 = {
-  get amp(): number {
-    return scratchBlend.heightAmplitudeM;
-  },
-  get ridgeW(): number {
-    return scratchBlend.ridgeWeight;
-  },
-  get count(): number {
-    return scratchBlend.count;
-  },
+  amp: 0,
+  ridgeW: 0,
+  count: 0,
   weights: scratchBlend.weights,
   styleIndices: scratchBlend.styleIndices,
 };
 
 function sampleProvinceV2(ctx: RingContext, sNorm: number, uNorm: number): typeof scratchProvV2 {
   sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
+  scratchProvV2.amp = scratchBlend.heightAmplitudeM;
+  scratchProvV2.ridgeW = scratchBlend.ridgeWeight;
+  scratchProvV2.count = scratchBlend.count;
   return scratchProvV2;
 }
 

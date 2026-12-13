@@ -78,7 +78,7 @@ describe('worldgen WASM linear memory bounds (#5829)', () => {
       { relWasm: 'water/network/wasm/flood-kernel.wasm', expectedMaxPages: 256 },
       { relWasm: 'water/network/wasm/network-kernel.wasm', expectedMaxPages: 256 },
       { relWasm: 'weather/wasm/weather-band-kernel.wasm', expectedMaxPages: 256 },
-      { relWasm: 'terrain/wasm/terrain-v2-kernel.wasm', expectedMaxPages: 5 },
+      { relWasm: 'terrain/wasm/terrain-v2-kernel.wasm', expectedMaxPages: 14 },
     ];
 
     for (const tc of cases) {

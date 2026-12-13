@@ -2,9 +2,9 @@
 ;; for @arcward/worldgen (Wave 45-A, #5876).
 ;;
 ;; Strictly <= 4,096 bytes compiled so `new WebAssembly.Module(bytes)` compiles synchronously.
-;; Bounded linear memory (5 pages = 327,680 B, maxPages = 5 bounded, zero memory.grow).
+;; Bounded linear memory (14 pages = 917,504 B, maxPages = 14 bounded, zero memory.grow).
 ;;
-;; Memory layout (5 pages = 327,680 B):
+;; Memory layout (14 pages = 917,504 B):
 ;;   0      ..  4095 : GXY[256] interleaved (gx, gy) (f64x2, 16B aligned)
 ;;   4096   ..  4111 : OCT_H0_BUILDER[4] (i32)
 ;;   4112   ..  4175 : OCT_H0_FBM[16] (i32; [14]=warpHx, [15]=warpHy)
@@ -39,17 +39,19 @@
 ;;   106496 ..146823 : BUF_RIDGED[5041] (f64; wY then octaves 2..octaveEnd smoothRidged)
 ;;   147456 ..187783 : BUF_AMP_ENV[5041] (f64; holds amp * env)
 ;;   188416 ..228743 : BUF_RIDGE_W[5041] (f64)
-;;   270336 ..290499 : TALUS_A[5041] (f32, 284B/row; inner 67x67 at [2..68][2..68] is final output)
+;;   270336 ..290499 : TALUS_A[5041] (f32, 284B/row; inner 67x67 at [2..68][2..68])
 ;;   290816 ..310979 : TALUS_B[5041] (f32, 284B/row)
+;;   327680 ..509155 : TERR_PACKED[45369] (i32: (stOff << 16) | addr)
+;;   509160 ..872111 : TERR_W[45369] (f64)
 
 (module
-  (import "env" "dsin" (func $dsin (param f64) (result f64)))
-  (memory (export "mem") 5 5)
+  (memory (export "mem") 14 14)
 
   (global $prevIx (mut i32) (i32.const -1))
   (global $prevIy (mut i32) (i32.const -1))
   (global $pCount (mut i32) (i32.const 0))
   (global $pInvSumW (mut f64) (f64.const 1.0))
+  (global $anyRidge (mut i32) (i32.const 0))
 
   (func $hashLane (param $h i32) (param $v i32) (result i32)
     (i32.mul
@@ -394,7 +396,7 @@
   (func $talusPass (param $src i32) (param $dst i32) (param $rStart i32) (param $thresh f32)
     (local $r i32) (local $c i32) (local $cc i32) (local $rEnd i32) (local $cLast i32) (local $rBase i32)
     (local $bOff i32) (local $delta i32)
-    (local $thresh4 v128) (local $zero4 v128)
+    (local $thresh4 v128)
     (local $vc v128) (local $vn v128) (local $vs v128) (local $vw v128) (local $ve v128)
     (local $fluxSum v128) (local $avg4 v128) (local $crest v128)
 
@@ -402,7 +404,6 @@
     (local.set $cLast (i32.sub (i32.const 67) (local.get $rStart)))
     (local.set $delta (i32.add (i32.sub (local.get $dst) (local.get $src)) (i32.const 284)))
     (local.set $thresh4 (f32x4.splat (local.get $thresh)))
-    (local.set $zero4 (i32x4.splat (i32.const 0)))
 
     (local.set $rBase (i32.add (local.get $src) (i32.mul (i32.sub (local.get $rStart) (i32.const 1)) (i32.const 284))))
     (local.set $r (local.get $rStart))
@@ -432,7 +433,7 @@
             (local.set $avg4
               (f32x4.mul (f32x4.splat (f32.const 0.25))
                 (f32x4.add (f32x4.add (local.get $vn) (local.get $vs)) (f32x4.add (local.get $vw) (local.get $ve)))))
-            (local.set $crest (f32x4.max (f32x4.sub (local.get $vc) (local.get $avg4)) (local.get $zero4)))
+            (local.set $crest (f32x4.max (f32x4.sub (local.get $vc) (local.get $avg4)) (i32x4.splat (i32.const 0))))
             (v128.store (i32.add (local.get $bOff) (local.get $delta))
               (f32x4.sub
                 (f32x4.sub (local.get $vc) (f32x4.mul (f32x4.splat (f32.const 0.16)) (local.get $fluxSum)))
@@ -449,19 +450,22 @@
       (local.get $accBase) (i32.const 7552) (i32.const 9856) (local.get $h0Base)
       (local.get $pS) (f64.const 0.54) (local.get $sO) (local.get $eO) (local.get $sr)))
 
-  ;; Main exported entrypoint: fills TALUS_A[2..68][2..68] (stride 71 f32) for v2 tiles.
+  ;; Main exported entrypoint: fills OUT_BASE_H[0..4488] (67x67 f64).
+  ;; phase=0 runs steps 1..3; returns tCount>0 if JS terrace dsin is needed before phase=1,
+  ;; or finishes steps 4..6 and returns 0 when tCount=0.
   (func (export "fillTileBaseHeightsV2")
     (param $builderPeriodS f64) (param $builderSeaOffset f64)
     (param $provincePeriodS i32) (param $pSeedH0 i32) (param $styleCount i32)
     (param $localPeriodS f64) (param $octaveEnd i32) (param $localNorm f64) (param $thresh f32)
+    (param $phase i32) (result i32)
 
     (local $row i32) (local $col i32) (local $idx i32) (local $addr i32)
     (local $bands f64) (local $rimScale f64) (local $builderRaw f64)
     (local $yP f64) (local $i i32) (local $stOff i32) (local $w f64)
-    (local $amp f64) (local $ridgeW f64) (local $tStep f64) (local $anyRidge i32) (local $cellTerrace i32)
+    (local $amp f64) (local $ridgeW f64) (local $tOff4 i32) (local $cellTerrace i32)
     (local $h0F0 i32) (local $h0R0 i32) (local $h0F1 i32) (local $h0R1 i32)
     (local $wx f64) (local $wy f64) (local $mix f64) (local $tEnv f64) (local $env f64) (local $ampEnv f64)
-    (local $baseH f64) (local $terraceDelta f64) (local $p2 f64) (local $nSr f64)
+    (local $baseH f64) (local $oct1Delta f64) (local $p2 f64) (local $nSr f64)
     (local $fZero f64) (local $fOne f64) (local $fTwo f64) (local $fWarp f64) (local $yL f64)
 
     (local.set $fZero (f64.const 0.0))
@@ -469,7 +473,10 @@
     (local.set $fTwo (f64.const 2.0))
     (local.set $fWarp (f64.const 0.24))
 
-    ;; 1. Builder + rim across 71x71 stencil.
+    (if (i32.eqz (local.get $phase))
+      (then
+        (global.set $anyRidge (i32.const 0))
+        ;; 1. Builder + rim across 71x71 stencil.
     (call $accumOctaves71
       (i32.const 24576) (i32.const 6976) (i32.const 8128) (i32.const 4096)
       (local.get $builderPeriodS) (f64.const 0.5) (i32.const 0) (i32.const 3) (i32.const 0))
@@ -479,17 +486,16 @@
         (br_if $bRowDone (i32.ge_u (local.get $row) (i32.const 568)))
         (local.set $bands (f64.load offset=8704 (local.get $row)))
         (local.set $rimScale (f64.load offset=9280 (local.get $row)))
-        (local.set $col (i32.const 0))
+        (local.set $col (i32.add (local.get $idx) (i32.const 568)))
         (block $bColDone
           (loop $bColLp
-            (br_if $bColDone (i32.ge_s (local.get $col) (i32.const 71)))
+            (br_if $bColDone (i32.ge_u (local.get $idx) (local.get $col)))
             (local.set $builderRaw (f64.add (call $clampUnit (f64.div (f64.load offset=24576 (local.get $idx)) (f64.const 1.75))) (local.get $bands)))
             (f64.store offset=24576 (local.get $idx)
               (f64.add
                 (f64.mul (f64.sub (local.get $builderRaw) (local.get $builderSeaOffset)) (f64.const 900.0))
                 (f64.mul (local.get $rimScale) (f64.add (f64.const 2600.0) (f64.mul (f64.const 600.0) (call $clampUnit (local.get $builderRaw)))))))
             (local.set $idx (i32.add (local.get $idx) (i32.const 8)))
-            (local.set $col (i32.add (local.get $col) (i32.const 1)))
             (br $bColLp)))
         (local.set $row (i32.add (local.get $row) (i32.const 8)))
         (br $bRowLp)))
@@ -542,7 +548,7 @@
                     (local.set $i (i32.add (local.get $i) (i32.const 1)))
                     (br $bLp)))
                 (f64.store offset=188416 (local.get $addr) (local.get $ridgeW))
-                (local.set $anyRidge (i32.or (local.get $anyRidge) (f64.gt (local.get $ridgeW) (local.get $fZero))))
+                (global.set $anyRidge (i32.or (global.get $anyRidge) (f64.gt (local.get $ridgeW) (local.get $fZero))))
 
                 (local.set $wx
                   (f64.add (f64.load offset=7552 (local.get $col))
@@ -559,36 +565,34 @@
                 (f64.store offset=147456 (local.get $addr) (local.tee $ampEnv (f64.mul (local.get $amp) (local.get $env))))
 
                 (local.set $baseH (f64.add (f64.load offset=24576 (local.get $addr)) (f64.mul (local.get $amp) (f64.div (local.get $mix) (local.get $localNorm)))))
-                (if (local.get $cellTerrace)
-                  (then
-                    (local.set $terraceDelta (local.get $fZero))
-                    (local.set $i (i32.const 0))
-                    (block $tsDone
-                      (loop $tsLp
-                        (br_if $tsDone (i32.ge_s (local.get $i) (global.get $pCount)))
-                        (local.set $stOff (i32.load offset=13064 (i32.shl (local.get $i) (i32.const 2))))
-                        (local.set $tStep (f64.load offset=5776 (local.get $stOff)))
-                        (if (f64.gt (local.get $tStep) (local.get $fZero))
-                          (then
-                            (local.set $w (f64.mul (f64.load offset=12992 (i32.shl (local.get $i) (i32.const 3))) (global.get $pInvSumW)))
-                            (local.set $terraceDelta
-                              (f64.add (local.get $terraceDelta)
-                                (f64.mul (local.get $w)
-                                  (f64.mul (f64.mul (f64.const -0.1193662073189215) (local.get $tStep))
-                                    (call $dsin (f64.div (f64.mul (f64.const 6.283185307179586) (local.get $baseH)) (local.get $tStep)))))))))
-                        (local.set $i (i32.add (local.get $i) (i32.const 1)))
-                        (br $tsLp)))
-                    (local.set $baseH (f64.add (local.get $baseH) (local.get $terraceDelta)))))
-
+                (local.set $oct1Delta (local.get $fZero))
                 (if (i32.gt_s (local.get $octaveEnd) (i32.const 1))
                   (then
                     (local.set $mix (call $evalMixAt (local.get $h0F1) (local.get $h0R1)
                       (f64.mul (local.get $wx) (local.get $fTwo)) (f64.mul (local.get $wy) (local.get $fTwo))
                       (local.get $p2) (local.get $ridgeW) (i32.const 13840)))
-                    (local.set $baseH
-                      (f64.add (local.get $baseH)
-                        (f64.mul (local.get $ampEnv)
-                          (f64.div (f64.mul (f64.const 0.54) (local.get $mix)) (local.get $localNorm)))))))
+                    (local.set $oct1Delta
+                      (f64.mul (local.get $ampEnv)
+                        (f64.div (f64.mul (f64.const 0.54) (local.get $mix)) (local.get $localNorm))))))
+                (if (local.get $cellTerrace)
+                  (then
+                    (local.set $i (i32.const 0))
+                    (block $tsDone
+                      (loop $tsLp
+                        (br_if $tsDone (i32.ge_s (local.get $i) (global.get $pCount)))
+                        (local.set $stOff (i32.load offset=13064 (i32.shl (local.get $i) (i32.const 2))))
+                        (if (f64.gt (f64.load offset=5776 (local.get $stOff)) (local.get $fZero))
+                          (then
+                            (i32.store offset=327680 (local.get $tOff4)
+                              (i32.or (i32.shl (local.get $stOff) (i32.const 16)) (local.get $addr)))
+                            (f64.store offset=509160 (i32.shl (local.get $tOff4) (i32.const 1))
+                              (f64.mul (f64.load offset=12992 (i32.shl (local.get $i) (i32.const 3))) (global.get $pInvSumW)))
+                            (local.set $tOff4 (i32.add (local.get $tOff4) (i32.const 4)))))
+                        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                        (br $tsLp)))
+                    (f64.store offset=65536 (local.get $addr) (local.get $oct1Delta)))
+                  (else
+                    (local.set $baseH (f64.add (local.get $baseH) (local.get $oct1Delta)))))
 
                 (f64.store offset=24576 (local.get $addr) (local.get $baseH))
                 (local.set $addr (i32.add (local.get $addr) (i32.const 8)))
@@ -596,12 +600,13 @@
                 (br $pColLp)))
             (local.set $row (i32.add (local.get $row) (i32.const 8)))
             (br $pRowLp)))
+        (if (local.get $tOff4) (then (return (i32.shr_u (local.get $tOff4) (i32.const 2)))))))))
 
         ;; 4. Fine octaves [2, octaveEnd) weighted by amp * env.
         (if (i32.gt_s (local.get $octaveEnd) (i32.const 2))
           (then
             (call $accumLocal71 (i32.const 65536) (i32.const 4112) (local.get $localPeriodS) (i32.const 2) (local.get $octaveEnd) (i32.const 0))
-            (if (local.get $anyRidge)
+            (if (global.get $anyRidge)
               (then
                 (call $accumLocal71 (i32.const 106496) (i32.const 4176) (local.get $localPeriodS) (i32.const 2) (local.get $octaveEnd) (i32.const 1))))
             (local.set $addr (i32.const 0))
@@ -618,7 +623,7 @@
                   (f64.add (f64.load offset=24576 (local.get $addr))
                     (f64.mul (f64.load offset=147456 (local.get $addr)) (local.get $mix))))
                 (local.set $addr (i32.add (local.get $addr) (i32.const 8)))
-                (br $cLp)))))))
+                (br $cLp)))))
 
     ;; 5. Flat copy 71x71 OUT_BASE_H -> TALUS_A (f32, stride 71), run 2 SIMD passes -> TALUS_A (67x67).
     (local.set $idx (i32.const 24576))
@@ -648,5 +653,6 @@
           (then
             (local.set $col (i32.const 0))
             (local.set $addr (i32.add (local.get $addr) (i32.const 16)))))
-        (br $outLp))))
+        (br $outLp)))
+    (i32.const 0))
 )

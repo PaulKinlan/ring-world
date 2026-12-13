@@ -13,6 +13,7 @@ import {
   type TileKey,
   tilesAround,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
@@ -139,8 +140,8 @@ describe('terrain v2 organic smooth generator (#5876)', () => {
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
     const limits = readWasmMemoryLimits(bytes);
-    expect(limits.minPages).toBe(5);
-    expect(limits.maxPages).toBe(5);
+    expect(limits.minPages).toBe(14);
+    expect(limits.maxPages).toBe(14);
     const greatCtx = ringContext({
       ...ringSpecFromName('v2-great-wasm', presets.great).spec,
       terrainVersion: 2,
@@ -310,50 +311,42 @@ describe('terrain v2 organic smooth generator (#5876)', () => {
     expect(maxSlopeV2).toBeLessThan(maxSlopeRawV2);
   });
 
-  it('adds < 0.15 ms incremental L0 tile cost over v1 in Node WASM (ABBA)', () => {
+  it('adds < 0.15 ms incremental L0 tile cost over v1 in Node WASM (measureBudget)', async () => {
     const { spec } = ringSpecFromName('v2-perf', presets.small);
     const ctxV1 = ringContext({ ...spec, terrainVersion: 1 });
     const ctxV2 = ringContext({ ...spec, terrainVersion: 2 });
+    let sink = 0;
 
-    // Warm up both WASM runtimes.
     for (let i = 0; i < 64; i++) {
-      generateTile(ctxV1, { level: 0, ts: i, tu: 0 });
-      generateTile(ctxV2, { level: 0, ts: i, tu: 0 });
+      sink += generateTile(ctxV1, { level: 0, ts: i, tu: 0 }).minH;
+      sink += generateTile(ctxV2, { level: 0, ts: i, tu: 0 }).minH;
     }
 
-    const rounds = 6;
-    const batch = 250;
-    const deltas: number[] = [];
-    for (let r = 0; r < rounds; r++) {
-      const a1s = performance.now();
-      for (let i = 0; i < batch; i++) {
-        generateTile(ctxV1, { level: 0, ts: (i * 13 + r) % 4096, tu: (i % 5) - 2 });
-      }
-      const a1 = (performance.now() - a1s) / batch;
+    const batch = 200;
+    const m1 = await measureBudget(
+      () => {
+        for (let i = 0; i < batch; i++) {
+          sink += generateTile(ctxV1, { level: 0, ts: (i * 13) % 4096, tu: (i % 5) - 2 }).maxH;
+        }
+      },
+      { rounds: 9, warmups: 2, pauseMs: 0 },
+    );
+    const m2 = await measureBudget(
+      () => {
+        for (let i = 0; i < batch; i++) {
+          sink += generateTile(ctxV2, { level: 0, ts: (i * 13) % 4096, tu: (i % 5) - 2 }).maxH;
+        }
+      },
+      { rounds: 9, warmups: 2, pauseMs: 0 },
+    );
 
-      const b1s = performance.now();
-      for (let i = 0; i < batch; i++) {
-        generateTile(ctxV2, { level: 0, ts: (i * 13 + r) % 4096, tu: (i % 5) - 2 });
-      }
-      const b1 = (performance.now() - b1s) / batch;
-
-      const b2s = performance.now();
-      for (let i = 0; i < batch; i++) {
-        generateTile(ctxV2, { level: 0, ts: (i * 13 + r) % 4096, tu: (i % 5) - 2 });
-      }
-      const b2 = (performance.now() - b2s) / batch;
-
-      const a2s = performance.now();
-      for (let i = 0; i < batch; i++) {
-        generateTile(ctxV1, { level: 0, ts: (i * 13 + r) % 4096, tu: (i % 5) - 2 });
-      }
-      const a2 = (performance.now() - a2s) / batch;
-
-      deltas.push((b1 + b2 - a1 - a2) * 0.5);
-    }
-
-    deltas.sort((a, b) => a - b);
-    const medDeltaMs = deltas[Math.floor(rounds / 2)] ?? Number.POSITIVE_INFINITY;
-    expect(medDeltaMs, `ABBA median delta=${medDeltaMs.toFixed(4)}ms`).toBeLessThan(0.15);
+    expect(Number.isFinite(sink)).toBe(true);
+    const sharedFactor = (m1.runnerFactor + m2.runnerFactor) * 0.5;
+    const deltaRawMs = (m2.ms - m1.ms) / batch;
+    const deltaNormMs = deltaRawMs / sharedFactor;
+    expect(
+      deltaNormMs,
+      `delta norm=${deltaNormMs.toFixed(4)}ms (raw=${deltaRawMs.toFixed(4)}ms, factor=${sharedFactor.toFixed(2)}, v1=${(m1.ms / batch).toFixed(4)}ms, v2=${(m2.ms / batch).toFixed(4)}ms)`,
+    ).toBeLessThan(0.15);
   });
 });

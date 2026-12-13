@@ -22,16 +22,15 @@ import {
   wrapPos,
 } from './wasm/shared.ts';
 
-export type TerrainVersion = 1 | 2;
+type TerrainVersion = 1 | 2;
 
 export const SMOOTH_RIDGE_K = 0.14;
 export const SMOOTH_RIDGE_K2 = SMOOTH_RIDGE_K * SMOOTH_RIDGE_K;
 export const V2_WARP_STRENGTH = 0.24;
-export const V2_WARP_OCTAVES_END = 2;
 export const V2_TALUS_SLOPE = 0.72;
 export const V2_TALUS_RATE = 0.16;
 export const V2_CREST_RATE = 0.12;
-export const V2_TALUS_PASSES = 2;
+const V2_TALUS_PASSES = 2;
 export const V2_STENCIL_PAD = V2_TALUS_PASSES;
 export const V2_GRID_SAMPLES = 67 + 2 * V2_STENCIL_PAD; // 71x71 -> 69x69 -> 67x67
 
@@ -62,12 +61,12 @@ export function resolveTerrainVersion(ctx: RingContext | null | undefined): Terr
 }
 
 /** Deterministic 32-bit warp seed X derived from `fbmSeed`. */
-export function v2WarpSeedX(fbmSeed: number): number {
+function v2WarpSeedX(fbmSeed: number): number {
   return (fbmSeed ^ WARP_X_SEED_SALT) | 0;
 }
 
 /** Deterministic 32-bit warp seed Y derived from `ridgedSeed`. */
-export function v2WarpSeedY(ridgedSeed: number): number {
+function v2WarpSeedY(ridgedSeed: number): number {
   return (ridgedSeed ^ WARP_Y_SEED_SALT) | 0;
 }
 

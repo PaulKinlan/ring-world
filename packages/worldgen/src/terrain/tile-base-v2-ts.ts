@@ -1,28 +1,29 @@
 // Pure-TypeScript reference implementation for terrain v2 (Wave 45-A, #5876):
 // 71x71 domain-warped C2 smooth-abs multifractal base + 2-pass 69x69->67x67 thermal talus
 // & curvature crest-rounding filter, kept 0-ULP bit-exact with `terrain-v2-kernel.wat`.
-import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES } from '@arcward/core';
+import { TILE_HEIGHT_SAMPLES } from '@arcward/core';
 import { dsin } from '@arcward/detmath';
 import {
   BUILDER_HEIGHT_SCALE_M,
-  evalBuilderRowTerms,
-  LOCAL_CELL0_M,
   LOCAL_GAIN,
-  LOCAL_TILES_PER_CELL0,
   type RingContext,
   TERRACE_STRENGTH,
   TERRAIN_OCTAVES,
 } from '../context/ring-context.ts';
-import { evalRimScale } from './layers.ts';
+import {
+  evalProvinceAtCached,
+  prepareTileAxesV2Ts,
+  provSi,
+  provW,
+  runTalusPassTs,
+} from './tile-base-v2-talus-ts.ts';
 import {
   evalGradOctavePair,
   evalV2OctaveEnvelope,
   SMOOTH_RIDGE_K,
   SMOOTH_RIDGE_K2,
-  V2_CREST_RATE,
   V2_GRID_SAMPLES,
   V2_STENCIL_PAD,
-  V2_TALUS_RATE,
   V2_TALUS_SLOPE,
   V2_WARP_STRENGTH,
   v2WarpStartH0,
@@ -46,16 +47,8 @@ const G = V2_GRID_SAMPLES; // 71
 const G2 = G * G; // 5041
 const TALUS_STRIDE = G; // 71 (tightly packed 284B/row)
 const TALUS_BUF_LEN = G2; // 5041
-const INV_TILE_BASE = 1 / TILE_BASE_M;
-const INV_LOCAL_TILES = 1 / LOCAL_TILES_PER_CELL0;
-const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
-const PROVINCE_BLEND_WIDTH = 0.18;
-const INV_BLEND_WIDTH = 1 / PROVINCE_BLEND_WIDTH;
-const JITTER_SCALE = 1 / 2048;
-const STYLE_SCALE = 1 / 4096;
-const MAX_COORD_U = 1e9;
 
 // Ring & coordinate scratch (71-wide).
 let cachedCtx: RingContext | null = null;
@@ -68,8 +61,6 @@ const styleAmp = new Float64Array(MAX_PROVINCE_STYLES);
 const styleRidge = new Float64Array(MAX_PROVINCE_STYLES);
 const styleTerrace = new Float64Array(MAX_PROVINCE_STYLES);
 
-const v2ColTs0 = new Float64Array(G);
-const v2ColS = new Float64Array(G);
 const colSNorm = new Float64Array(G);
 const colXB = new Float64Array(G);
 const colXL = new Float64Array(G);
@@ -77,7 +68,6 @@ const rowYB = new Float64Array(G);
 const rowBands = new Float64Array(G);
 const rowRimScale = new Float64Array(G);
 const rowYL = new Float64Array(G);
-const rowBuilderScratch = { yB: 0, bands: 0 };
 
 const scrX = new Float64Array(G);
 const scrTx = new Float64Array(G);
@@ -88,13 +78,6 @@ const scrHx0R = new Int32Array(G);
 const scrHx1R = new Int32Array(G);
 const rowGradsF = new Float64Array(G * 8);
 const rowGradsR = new Float64Array(G * 8);
-
-const provSx = new Float64Array(9);
-const provSy = new Float64Array(9);
-const provD2 = new Float64Array(9);
-const provSt = new Int32Array(9);
-const provW = new Float64Array(9);
-const provSi = new Int32Array(9);
 
 const gridMacroH = new Float64Array(G2);
 const bufFbm = new Float64Array(G2);
@@ -108,14 +91,6 @@ const talusA = new Float32Array(TALUS_BUF_LEN);
 const talusB = new Float32Array(TALUS_BUF_LEN);
 const outBaseH = new Float64Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
 const pairScratch: [number, number] = [0, 0];
-
-function pickStyle(cdf: Float64Array, styleCount: number, u: number): number {
-  const lim = styleCount - 1;
-  for (let i = 0; i < lim; i++) {
-    if (u < (cdf[i] as number)) return i;
-  }
-  return lim;
-}
 
 function fillRowGradCache71(
   dst: Float64Array,
@@ -275,120 +250,6 @@ function accumOctavesV2Ts(
   }
 }
 
-function evalProvinceAtCached(
-  col: number,
-  yP: number,
-  provincePeriodS: number,
-  pSeedH0: number,
-  styleCount: number,
-  prevIx: number,
-  prevIy: number,
-): { ix: number; iy: number; count: number; invSumW: number } {
-  let xP = (colSNorm[col] as number) * provincePeriodS;
-  if (xP >= provincePeriodS) xP = 0;
-  const ix = Math.floor(xP) | 0;
-  const iy = Math.floor(yP) | 0;
-
-  if (ix !== prevIx || iy !== prevIy) {
-    let k = 0;
-    for (let dy = -1; dy <= 1; dy++) {
-      const cy = iy + dy;
-      for (let dx = -1; dx <= 1; dx++) {
-        const cx = ix + dx;
-        let wx = cx;
-        if (wx < 0) wx += provincePeriodS;
-        else if (wx >= provincePeriodS) wx -= provincePeriodS;
-        const h = hashY32(hashLane32(pSeedH0, wx), cy);
-        provSx[k] = cx + 0.25 + (h & 0x3ff) * JITTER_SCALE;
-        provSy[k] = cy + 0.25 + ((h >>> 10) & 0x3ff) * JITTER_SCALE;
-        provSt[k] = pickStyle(provCdfBuf, styleCount, (h >>> 20) * STYLE_SCALE);
-        k++;
-      }
-    }
-  }
-
-  let d2Min = Number.POSITIVE_INFINITY;
-  let bestK = 0;
-  for (let k = 0; k < 9; k++) {
-    const ddx = xP - (provSx[k] as number);
-    const ddy = yP - (provSy[k] as number);
-    const d2 = ddx * ddx + ddy * ddy;
-    provD2[k] = d2;
-    if (d2 < d2Min) {
-      d2Min = d2;
-      bestK = k;
-    }
-  }
-
-  const dMin = Math.sqrt(d2Min);
-  const dMax = dMin + PROVINCE_BLEND_WIDTH;
-  const d2Max = dMax * dMax;
-  let sumW = 0;
-  let count = 0;
-  for (let i = 0; i < 9; i++) {
-    const d2 = provD2[i] as number;
-    if (d2 < d2Max) {
-      const d = i === bestK ? dMin : Math.sqrt(d2);
-      const diff = d - dMin;
-      if (diff < PROVINCE_BLEND_WIDTH) {
-        const t = 1 - diff * INV_BLEND_WIDTH;
-        const w = t * t * (3 - 2 * t);
-        provW[count] = w;
-        provSi[count] = provSt[i] as number;
-        sumW += w;
-        count++;
-      }
-    }
-  }
-  return { ix, iy, count, invSumW: 1 / sumW };
-}
-
-function f32Flux(diff: number, threshold: number): number {
-  const absDiff = Math.fround(diff < 0 ? -diff : diff);
-  const excess = Math.fround(absDiff - threshold);
-  if (!(excess > 0)) return 0;
-  return diff < 0 ? Math.fround(-excess) : excess;
-}
-
-function runTalusPassTs(
-  src: Float32Array,
-  dst: Float32Array,
-  rStart: number,
-  rEnd: number,
-  threshold: number,
-): void {
-  const rate = Math.fround(V2_TALUS_RATE);
-  const crestRate = Math.fround(V2_CREST_RATE);
-  const quarter = Math.fround(0.25);
-  const threshF = Math.fround(threshold);
-
-  for (let r = rStart; r <= rEnd; r++) {
-    const rowOff = r * TALUS_STRIDE;
-    for (let c = rStart; c <= rEnd; c++) {
-      const idx = rowOff + c;
-      const center = src[idx] as number;
-      const n = src[idx - TALUS_STRIDE] as number;
-      const s = src[idx + TALUS_STRIDE] as number;
-      const w = src[idx - 1] as number;
-      const e = src[idx + 1] as number;
-
-      const fluxN = f32Flux(Math.fround(center - n), threshF);
-      const fluxS = f32Flux(Math.fround(center - s), threshF);
-      const fluxW = f32Flux(Math.fround(center - w), threshF);
-      const fluxE = f32Flux(Math.fround(center - e), threshF);
-      const fluxSum = Math.fround(Math.fround(fluxN + fluxS) + Math.fround(fluxW + fluxE));
-
-      const avg4 = Math.fround(quarter * Math.fround(Math.fround(n + s) + Math.fround(w + e)));
-      const rawCrest = Math.fround(center - avg4);
-      const crest = Math.max(rawCrest, 0);
-
-      const talusDelta = Math.fround(rate * fluxSum);
-      const crestDelta = Math.fround(crestRate * crest);
-      dst[idx] = Math.fround(Math.fround(center - talusDelta) - crestDelta);
-    }
-  }
-}
-
 /**
  * Pure-TS reference for terrain v2 tile base + 2-pass thermal talus + crest rounding.
  * Computes exact 67x67 `Float64Array` output matching `fillTileBaseHeightsV2Wasm` bit-for-bit.
@@ -427,16 +288,11 @@ export function fillTileBaseHeightsV2Ts(
     cachedCtx = ctx;
   }
 
-  const tilesAround0 = ctx.tilesAround0;
-  const invTilesAround0 = ctx.invTilesAround0;
-  const builderPeriodS = ctx.builderPeriodS;
-  const localPeriodS = ctx.localPeriodS;
-  const invHalfW = ctx.invHalfWidthM;
   if (
-    !Number.isFinite(tilesAround0) ||
-    tilesAround0 <= 0 ||
-    !Number.isInteger(localPeriodS) ||
-    localPeriodS <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isInteger(ctx.localPeriodS) ||
+    ctx.localPeriodS <= 0 ||
     !Number.isInteger(ctx.provincePeriodS) ||
     ctx.provincePeriodS <= 0 ||
     ctx.provincePeriodS > MAX_PROVINCE_PERIOD_S
@@ -444,41 +300,26 @@ export function fillTileBaseHeightsV2Ts(
     return null;
   }
 
-  for (let col = 0; col < G; col++) {
-    const offsetM = (col - 3) * step;
-    const carry = Math.floor(offsetM / TILE_BASE_M);
-    const rawTs = baseTs0 + carry;
-    const ts0c = rawTs >= 0 && rawTs < tilesAround0 ? rawTs : floorMod(rawTs, tilesAround0);
-    const sc = offsetM - carry * TILE_BASE_M;
-    v2ColTs0[col] = ts0c;
-    v2ColS[col] = sc;
-    const tilePosS = ts0c + sc * INV_TILE_BASE;
-    let sNorm = tilePosS * invTilesAround0;
-    if (!Number.isFinite(sNorm)) return null;
-    if (sNorm >= 1) sNorm = 0;
-    colSNorm[col] = sNorm;
-    colXB[col] = sNorm * builderPeriodS;
-    let xL = tilePosS * INV_LOCAL_TILES;
-    if (xL >= localPeriodS) xL = 0;
-    colXL[col] = xL;
+  if (
+    !prepareTileAxesV2Ts(
+      ctx,
+      baseTs0,
+      baseTuVert,
+      step,
+      colSNorm,
+      colXB,
+      colXL,
+      rowYB,
+      rowBands,
+      rowRimScale,
+      rowYL,
+    )
+  ) {
+    return null;
   }
-
-  for (let row = 0; row < G; row++) {
-    const u = (baseTuVert + (row - 3)) * step;
-    if (!Number.isFinite(u) || Math.abs(u) >= MAX_COORD_U) return null;
-    const uNorm = u * invHalfW;
-    evalBuilderRowTerms(
-      ctx.builderSkew,
-      ctx.builderBandPhase,
-      ctx.builderBandAmp,
-      uNorm,
-      rowBuilderScratch,
-    );
-    rowYB[row] = rowBuilderScratch.yB;
-    rowBands[row] = rowBuilderScratch.bands;
-    rowRimScale[row] = evalRimScale(uNorm < 0 ? -uNorm : uNorm);
-    rowYL[row] = u * INV_LOCAL_CELL0;
-  }
+  const builderPeriodS = ctx.builderPeriodS;
+  const localPeriodS = ctx.localPeriodS;
+  const invHalfW = ctx.invHalfWidthM;
 
   const { gx, gy } = getLatticeGradTables();
 
@@ -538,6 +379,8 @@ export function fillTileBaseHeightsV2Ts(
           styleCount,
           prevIx,
           prevIy,
+          colSNorm,
+          provCdfBuf,
         );
         prevIx = res.ix;
         prevIy = res.iy;
@@ -640,6 +483,8 @@ export function fillTileBaseHeightsV2Ts(
             styleCount,
             prevIx,
             prevIy,
+            colSNorm,
+            provCdfBuf,
           );
           prevIx = res.ix;
           prevIy = res.iy;

@@ -1,12 +1,13 @@
 // Lazy synchronous WebAssembly runtime for terrain v2 (`terrain-v2-kernel.wat`, #5876).
-// Strictly <= 4,096 B (4,082 B) with 5 bounded linear-memory pages (maxPages = 5).
+// Strictly <= 4,096 B with 14 bounded linear-memory pages (maxPages = 14) and 0 WASM imports.
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES } from '@arcward/core';
-import { dsin } from '@arcward/detmath';
+import { dsinBatch } from '@arcward/detmath';
 import {
   evalBuilderRowTerms,
   LOCAL_CELL0_M,
   LOCAL_TILES_PER_CELL0,
   type RingContext,
+  TERRACE_STRENGTH,
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
 import { evalRimScale } from '../layers.ts';
@@ -27,6 +28,9 @@ const INV_LOCAL_TILES = 1 / LOCAL_TILES_PER_CELL0;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
 const MAX_COORD_U = 1e9;
 
+const TWO_PI = Math.PI * 2;
+const TERRACE_FACTOR = -(TERRACE_STRENGTH / TWO_PI);
+
 interface TerrainV2KernelExports {
   mem: WebAssembly.Memory;
   fillTileBaseHeightsV2(
@@ -39,7 +43,8 @@ interface TerrainV2KernelExports {
     octaveEnd: number,
     localNorm: number,
     thresh: number,
-  ): void;
+    phase: number,
+  ): number;
 }
 
 interface TerrainV2Runtime {
@@ -59,6 +64,12 @@ interface TerrainV2Runtime {
   readonly rowRimScale: Float64Array;
   readonly rowYL: Float64Array;
   readonly rowYP: Float64Array;
+  readonly outBaseHFull: Float64Array;
+  readonly bufFbm: Float64Array;
+  readonly terrPacked: Int32Array;
+  readonly terrW: Float64Array;
+  readonly terrSinIn: Float64Array;
+  readonly terrSinOut: Float64Array;
   readonly outBaseH: Float64Array;
   lastCtx: RingContext | null;
 }
@@ -86,8 +97,7 @@ function getRuntime(): TerrainV2Runtime | null {
     if (cachedModule === null) {
       cachedModule = new WebAssembly.Module(getTerrainV2KernelWasmBytes());
     }
-    dsin(0);
-    const instance = new WebAssembly.Instance(cachedModule, { env: { dsin } });
+    const instance = new WebAssembly.Instance(cachedModule, {});
     const exports = instance.exports as unknown as TerrainV2KernelExports;
     const { buffer } = exports.mem;
     populateInterleavedGradTables(new Float64Array(buffer, 0, 512));
@@ -109,6 +119,12 @@ function getRuntime(): TerrainV2Runtime | null {
       rowRimScale: new Float64Array(buffer, 9280, G),
       rowYL: new Float64Array(buffer, 9856, G),
       rowYP: new Float64Array(buffer, 13104, G),
+      outBaseHFull: new Float64Array(buffer, 24576, G * G),
+      bufFbm: new Float64Array(buffer, 65536, G * G),
+      terrPacked: new Int32Array(buffer, 327680, 45369),
+      terrW: new Float64Array(buffer, 509160, 45369),
+      terrSinIn: new Float64Array(45369),
+      terrSinOut: new Float64Array(45369),
       outBaseH: new Float64Array(buffer, 24576, TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES),
       lastCtx: null,
     };
@@ -229,18 +245,59 @@ export function fillTileBaseHeightsV2Wasm(
     rowYL[row] = u * INV_LOCAL_CELL0;
   }
 
+  const pSeedH0 = ((ctx.provinceSeed | 0) + 374761401) | 0;
+  const styleLim8 = ctx.provinceStyles.length > 0 ? (ctx.provinceStyles.length - 1) << 3 : 0;
+  const thresh = Math.fround(V2_TALUS_SLOPE * step);
   try {
-    rt.exports.fillTileBaseHeightsV2(
+    const tCount = rt.exports.fillTileBaseHeightsV2(
       builderPeriodS,
       ctx.builderSeaOffset,
       ctx.provincePeriodS,
-      ((ctx.provinceSeed | 0) + 374761401) | 0,
-      ctx.provinceStyles.length > 0 ? (ctx.provinceStyles.length - 1) << 3 : 0,
+      pSeedH0,
+      styleLim8,
       localPeriodS,
       octaveEnd,
       LOCAL_OCTAVE_NORM,
-      Math.fround(V2_TALUS_SLOPE * step),
+      thresh,
+      0,
     );
+    if (tCount > 0) {
+      const { terrPacked, terrW, styleTerrace, outBaseHFull, bufFbm, terrSinIn, terrSinOut } = rt;
+      for (let i = 0; i < tCount; i++) {
+        const packed = terrPacked[i] ?? 0;
+        const baseH = outBaseHFull[(packed & 0xffff) >> 3] ?? 0;
+        const tStep = styleTerrace[(packed >>> 16) >> 3] ?? 0;
+        terrSinIn[i] = (TWO_PI * baseH) / tStep;
+      }
+      dsinBatch(terrSinIn.subarray(0, tCount), terrSinOut.subarray(0, tCount));
+      let i = 0;
+      while (i < tCount) {
+        const packed0 = terrPacked[i] ?? 0;
+        const addrIdx = (packed0 & 0xffff) >> 3;
+        const baseH = outBaseHFull[addrIdx] ?? 0;
+        let td = 0;
+        do {
+          const packed = terrPacked[i] ?? 0;
+          const tStep = styleTerrace[(packed >>> 16) >> 3] ?? 0;
+          const w = terrW[i] ?? 0;
+          td += w * (TERRACE_FACTOR * tStep * (terrSinOut[i] ?? 0));
+          i++;
+        } while (i < tCount && ((terrPacked[i] ?? 0) & 0xffff) >> 3 === addrIdx);
+        outBaseHFull[addrIdx] = baseH + td + (bufFbm[addrIdx] ?? 0);
+      }
+      rt.exports.fillTileBaseHeightsV2(
+        builderPeriodS,
+        ctx.builderSeaOffset,
+        ctx.provincePeriodS,
+        pSeedH0,
+        styleLim8,
+        localPeriodS,
+        octaveEnd,
+        LOCAL_OCTAVE_NORM,
+        thresh,
+        1,
+      );
+    }
   } catch {
     rt.lastCtx = null;
     return null;
