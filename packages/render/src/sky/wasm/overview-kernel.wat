@@ -5,7 +5,7 @@
 ;; zero imports on main threads, Web Workers, and Node (with TS fallback when WASM is blocked).
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 512)
 
   (func $clamp01 (param $x f64) (result f64)
     (if (f64.gt (local.get $x) (f64.const 0.0))
