@@ -4,7 +4,42 @@
 // Colour maps are deliberately excluded: colour always comes from province generation
 // (docs/design/15-province-themes.md, 33-visual-target.md). Every source is CC0 1.0.
 
-export type SurfaceProvider = 'Poly Haven' | 'ambientCG';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export type SurfaceProvider = 'Poly Haven' | 'ambientCG' | 'Arcward Nano Banana 3';
+
+export interface RoughnessProfile {
+  /** Baseline linear roughness on flat raised surfaces [0.08, 0.98]. */
+  readonly baseRoughness: number;
+  /** Additional roughness added inside concave cavities / recessed seams [-0.3, 0.6]. */
+  readonly cavityBoost: number;
+  /** Additional roughness along steep micro-slopes / fractured edges [0, 0.5]. */
+  readonly slopeRoughen: number;
+  /** Subtle high-frequency micro-roughness variation amplitude [0, 0.2]. */
+  readonly microDetailWeight: number;
+  /** Hard output clamp range [minRoughness, maxRoughness]. */
+  readonly minRoughness: number;
+  readonly maxRoughness: number;
+}
+
+export interface LocalHeightSource {
+  readonly kind: 'local-height';
+  /** Repo-relative path to raw or cached height/relief source plate (verified via SHA-256). */
+  readonly sourcePath: string;
+  readonly sourceSha256: string;
+  /** Optional paired linear roughness plate path & SHA-256. */
+  readonly roughnessPath?: string;
+  readonly roughnessSha256?: string;
+  /** Repo-relative path to Rule 5 prompt provenance JSON (`assets/surfaces/sources/<id>/prompt.json`). */
+  readonly promptFile: string;
+  readonly generatorModel: string;
+  readonly normalStrength: number;
+  readonly heightInvert?: boolean;
+  readonly repairSeam?: boolean;
+  readonly roughnessProfile: RoughnessProfile;
+}
 
 export interface PolyHavenSource {
   kind: 'polyhaven';
@@ -45,7 +80,7 @@ export interface SurfaceCatalogEntry {
   defaultTileSizeM: number;
   provinces: readonly string[];
   whyChosen: string;
-  source: PolyHavenSource | AmbientCgSource;
+  source: PolyHavenSource | AmbientCgSource | LocalHeightSource;
 }
 
 const CC0_URL = 'https://creativecommons.org/publicdomain/zero/1.0/';
@@ -427,3 +462,42 @@ export const SURFACE_CATALOG: readonly SurfaceCatalogEntry[] = [
     },
   },
 ];
+
+/**
+ * Load the full surface catalog by composing the 13 terrestrial CC0 entries in
+ * `SURFACE_CATALOG` with optional `tools/surfaces/alien-catalog.ts` (when present)
+ * via runtime `pathToFileURL` resolution so TypeScript builds cleanly before Slice 2
+ * adds `alien-catalog.ts`.
+ */
+export async function loadSurfaceCatalog(
+  alienCatalogPath = join(import.meta.dirname, 'alien-catalog.ts'),
+): Promise<readonly SurfaceCatalogEntry[]> {
+  if (!existsSync(alienCatalogPath)) {
+    return [...SURFACE_CATALOG];
+  }
+  const mod = (await import(pathToFileURL(alienCatalogPath).href)) as {
+    readonly ALIEN_SURFACE_CATALOG?: unknown;
+  };
+  if (mod.ALIEN_SURFACE_CATALOG === undefined) {
+    return [...SURFACE_CATALOG];
+  }
+  if (!Array.isArray(mod.ALIEN_SURFACE_CATALOG)) {
+    throw new TypeError(
+      `Expected ALIEN_SURFACE_CATALOG in ${alienCatalogPath} to be an array of SurfaceCatalogEntry`,
+    );
+  }
+  const seen = new Set(SURFACE_CATALOG.map((e) => e.id));
+  const extra: SurfaceCatalogEntry[] = [];
+  for (const raw of mod.ALIEN_SURFACE_CATALOG) {
+    if (!raw || typeof raw !== 'object' || typeof (raw as SurfaceCatalogEntry).id !== 'string') {
+      throw new TypeError(`Invalid entry in ALIEN_SURFACE_CATALOG (${alienCatalogPath})`);
+    }
+    const entry = raw as SurfaceCatalogEntry;
+    if (seen.has(entry.id)) {
+      throw new Error(`Duplicate surface id "${entry.id}" in ${alienCatalogPath}`);
+    }
+    seen.add(entry.id);
+    extra.push(entry);
+  }
+  return [...SURFACE_CATALOG, ...extra];
+}

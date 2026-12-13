@@ -424,21 +424,21 @@ export class Renderer {
     );
   }
 
-  /** Accessor for opt-in next-gen Hi-Z, reactive mask, and RCAS plumbing. */
+  /** Accessor for opt-in next-gen Hi-Z, reactive mask, RCAS, and froxel plumbing. */
   get nextGen(): NextGenFramePlumbing {
     return this.#nextGen;
   }
-
   setHiZOcclusion(enabled: boolean): void {
     this.#nextGen.setHizOcclusion(enabled, this.#passes);
   }
-
   setReactiveMask(enabled: boolean): void {
     this.#nextGen.setReactiveMask(enabled, this.#passes);
   }
-
   setRcasSharpness(sharpness: number): void {
     this.#nextGen.setRcasSharpness(sharpness, this.#passes);
+  }
+  setFroxelVolumetrics(enabled: boolean): void {
+    this.#nextGen.setFroxelVolumetrics(enabled, this.#passes);
   }
 
   /** Creates the device and everything on it. Rejects with NoWebGpuError when there is no WebGPU. */
@@ -989,6 +989,7 @@ export class Renderer {
             return;
           }
         }
+        this.#nextGen.afterPrepareShadows(ctx, passes);
         const postIdx = this.#postPassIndex;
         const hasPostOverlay = hasPostOverlayPass(passes);
         let hidUnpopulatedMotion = false;

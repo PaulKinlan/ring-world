@@ -34,7 +34,7 @@ export function wrapSunGlitterAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: numbe
 }
 
 export const SUN_GLITTER_FLAG = 'sun-glitter';
-export const SUN_GLITTER_PASS_ORDER = PASS_ORDER.water + 9; // 289: cleanly after ocean-spouts (288), before shore-glow (290)
+export const SUN_GLITTER_PASS_ORDER = PASS_ORDER.water + 9; // 289: cleanly after water+8 (288), before shore-glow (290)
 
 export const SUN_GLITTER_MAX_BED_M = -0.5;
 export const SUN_GLITTER_MIN_AIR_DENSITY = 0.02;
