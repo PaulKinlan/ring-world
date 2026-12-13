@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS shared_edit_ops (
   rs           INTEGER NOT NULL,
   ru           INTEGER NOT NULL,
   kind         TEXT    NOT NULL CHECK (kind IN ('dig', 'build')),
-  action       TEXT    NOT NULL CHECK (action IN ('carve', 'fill', 'flatten', 'place', 'remove')),
+  action       TEXT    NOT NULL CHECK (action IN ('carve', 'fill', 'flatten', 'smooth', 'place', 'remove')),
   entity_id    TEXT    NOT NULL,
   client_op_id TEXT    NOT NULL,
   author_id    TEXT    NOT NULL,

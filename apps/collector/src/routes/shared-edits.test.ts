@@ -24,6 +24,10 @@ const sharedEditsMigrationSql = readFileSync(
   join(here, '..', '..', 'migrations', '2026-12-09-shared-edits.sql'),
   'utf8',
 );
+const sharedEditsSmoothMigrationSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-13-shared-edits-smooth-action.sql'),
+  'utf8',
+);
 const sharedWorldMigrationSql = readFileSync(
   join(here, '..', '..', 'migrations', '2026-12-09-shared-world.sql'),
   'utf8',
@@ -35,6 +39,7 @@ function makeSqliteD1(): { db: D1Database; raw: DatabaseSync } {
   const raw = new DatabaseSync(':memory:');
   raw.exec(sharedWorldMigrationSql);
   raw.exec(sharedEditsMigrationSql);
+  raw.exec(sharedEditsSmoothMigrationSql);
 
   const makeStatement = (sql: string, params: SQLInputValue[] = []): D1PreparedStatement =>
     ({

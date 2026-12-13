@@ -192,5 +192,46 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
       .map((r) => r.detail)
       .join(' ');
     expect(plan).toContain('idx_shared_edit_ops_ring_kind_entity');
+
+    // 10. Literal 'smooth' dig ops persist through live wrangler-migrated D1 and roundtrip on chunk GET (#5823)
+    const smoothPos = { ts0: 6, s: 12, u: 96, h: 19.5 };
+    const smoothRes = await w.fetch('/_/w/amber-hollow/edits', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'dig',
+        action: 'smooth',
+        entityId: 'e2e-smooth-1',
+        clientOpId: 'e2e-op-smooth-1',
+        authorId: 'e2e-human-1',
+        authorKind: 'human',
+        simTimeS: 14.0,
+        payload: { pos: smoothPos, radiusM: 1.5, strength: 0.65 },
+      }),
+    });
+    expect(smoothRes.status).toBe(201);
+    const smoothBody = (await smoothRes.json()) as {
+      ok: boolean;
+      seq: number;
+      op: {
+        action: string;
+        chunk: { chunkX: number; chunkY: number; chunkZ: number };
+        payload: { targetHM?: number };
+      };
+    };
+    expect(smoothBody.ok).toBe(true);
+    expect(smoothBody.op.action).toBe('smooth');
+    expect(smoothBody.op.payload.targetHM).toBe(19.5);
+
+    const smoothReadRes = await w.fetch(
+      `/_/w/amber-hollow/edits/${smoothBody.op.chunk.chunkX}/${smoothBody.op.chunk.chunkY}/${smoothBody.op.chunk.chunkZ}?since=${smoothBody.seq - 1}`,
+    );
+    expect(smoothReadRes.status).toBe(200);
+    const smoothChunk = (await smoothReadRes.json()) as {
+      ops: { action: string; payload: { targetHM?: number } }[];
+    };
+    expect(smoothChunk.ops).toHaveLength(1);
+    expect(smoothChunk.ops[0]?.action).toBe('smooth');
+    expect(smoothChunk.ops[0]?.payload.targetHM).toBe(19.5);
   });
 });

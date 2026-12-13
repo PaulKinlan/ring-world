@@ -34,7 +34,10 @@ export const SHARED_EDIT_HOURLY_LIMIT_AGENT = 128;
 export const SHARED_EDIT_KINDS = ['dig', 'build'] as const;
 export type SharedEditKind = (typeof SHARED_EDIT_KINDS)[number];
 
-export const DIG_EDIT_ACTIONS = ['carve', 'fill', 'flatten'] as const;
+/** Frozen MCP `submit_shared_edit` dig enum preserving the verified `tools/list` SHA-256 catalog. */
+export const MCP_DIG_EDIT_ACTIONS = ['carve', 'fill', 'flatten'] as const;
+
+export const DIG_EDIT_ACTIONS = ['carve', 'fill', 'flatten', 'smooth'] as const;
 export type DigEditAction = (typeof DIG_EDIT_ACTIONS)[number];
 
 export const BUILD_EDIT_ACTIONS = ['place', 'remove'] as const;
@@ -59,8 +62,7 @@ export type BuildPartKind = (typeof BUILD_PART_KINDS)[number];
 export const BUILD_MATERIALS = ['stone', 'timber', 'basalt', 'glass', 'alloy'] as const;
 export type BuildMaterial = (typeof BUILD_MATERIALS)[number];
 
-// Preserve canonical D1/MCP DIG_EDIT_ACTIONS while accepting SidekickRunner `'smooth'` brush input.
-const DIG_ACTION_SET = new Set<string>([...DIG_EDIT_ACTIONS, 'smooth']);
+const DIG_ACTION_SET = new Set<string>(DIG_EDIT_ACTIONS);
 const BUILD_ACTION_SET = new Set<string>(BUILD_EDIT_ACTIONS);
 const BUILD_PART_SET = new Set<string>(BUILD_PART_KINDS);
 const BUILD_MATERIAL_SET = new Set<string>(BUILD_MATERIALS);
@@ -394,7 +396,7 @@ export function checkSharedEditOpInput(
       rs,
       ru,
       kind,
-      action: (action === 'smooth' ? 'flatten' : action) as SharedEditAction,
+      action: action as SharedEditAction,
       entityId,
       clientOpId,
       authorId,

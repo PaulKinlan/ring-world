@@ -14,6 +14,7 @@ import {
 import {
   checkSharedEditOpInput,
   DIG_EDIT_ACTIONS,
+  MCP_DIG_EDIT_ACTIONS,
   SHARED_EDIT_COMPACTION_THRESHOLD,
   SHARED_EDIT_HOURLY_LIMIT_AGENT,
   SHARED_EDIT_HOURLY_LIMIT_HUMAN,
@@ -25,12 +26,21 @@ const migrationSql = readFileSync(
   join(here, '..', '..', 'migrations', '2026-12-09-shared-edits.sql'),
   'utf8',
 );
+const smoothMigrationSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-13-shared-edits-smooth-action.sql'),
+  'utf8',
+);
 
 const SMALL_CIRC_M = 262_144;
 
-function createSqliteD1(): { db: D1Database; close: () => void } {
+function createSqliteD1(applySmoothMigration = true): {
+  db: D1Database;
+  sqlite: DatabaseSync;
+  close: () => void;
+} {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migrationSql);
+  if (applySmoothMigration) sqlite.exec(smoothMigrationSql);
 
   const wrap = (sql: string, params: unknown[]): D1PreparedStatement =>
     ({
@@ -81,7 +91,7 @@ function createSqliteD1(): { db: D1Database; close: () => void } {
     },
   } as unknown as D1Database;
 
-  return { db, close: () => sqlite.close() };
+  return { db, sqlite, close: () => sqlite.close() };
 }
 
 describe('Phase-3 authoritative shared digging & building edits (D1 migration + store)', () => {
@@ -556,8 +566,9 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
     }
   });
 
-  it('accepts dig smooth input (canonicalized to flatten + targetHM) and validates optional finite targetHM (#5808)', async () => {
-    expect(DIG_EDIT_ACTIONS).toEqual(['carve', 'fill', 'flatten']);
+  it('persists literal dig smooth ops (with optional/defaulted targetHM), migrates existing rows safely, and keeps MCP catalog frozen (#5823)', async () => {
+    expect(DIG_EDIT_ACTIONS).toEqual(['carve', 'fill', 'flatten', 'smooth']);
+    expect(MCP_DIG_EDIT_ACTIONS).toEqual(['carve', 'fill', 'flatten']);
     const pos = { ts0: 4, s: 12, u: 96, h: 18.25 };
 
     const smoothChecked = checkSharedEditOpInput(
@@ -575,16 +586,53 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
     );
     expect(smoothChecked.ok).toBe(true);
     if (smoothChecked.ok) {
-      expect(smoothChecked.value.action).toBe('flatten');
+      expect(smoothChecked.value.action).toBe('smooth');
       expect('targetHM' in smoothChecked.value.payload).toBe(true);
       if ('targetHM' in smoothChecked.value.payload) {
         expect(smoothChecked.value.payload.targetHM).toBe(18.125);
       }
     }
 
-    // Also persists through real SQLite D1 CHECK constraint cleanly when targetHM omitted.
-    const { db, close } = createSqliteD1();
+    // Seed pre-migration DB, verify old CHECK rejects 'smooth', run 2026-12-13-shared-edits-smooth-action.sql,
+    // and assert existing rows, monotonic AUTOINCREMENT seq, indexes, and literal 'smooth' persistence all hold.
+    const { db, sqlite, close } = createSqliteD1(false);
     try {
+      const legacyCarve = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'dig',
+          action: 'carve',
+          entityId: 'legacy-dig-1',
+          clientOpId: 'legacy-carve-1',
+          authorId: 'guest:alice',
+          authorKind: 'human',
+          simTimeS: 1.0,
+          payload: { pos, radiusM: 1.2, strength: 0.5 },
+        },
+        { circumferenceM: SMALL_CIRC_M },
+      );
+      expect(legacyCarve.ok).toBe(true);
+      await expect(
+        submitSharedEditOp(
+          db,
+          'amber-hollow',
+          {
+            kind: 'dig',
+            action: 'smooth',
+            entityId: 'pre-mig-smooth',
+            clientOpId: 'pre-mig-smooth-1',
+            authorId: 'agent:p_0123456789abcdef0123456789abcdef:1',
+            authorKind: 'agent',
+            simTimeS: 1.5,
+            payload: { pos, radiusM: 1.5, strength: 0.65 },
+          },
+          { circumferenceM: SMALL_CIRC_M },
+        ),
+      ).rejects.toThrow(/CHECK constraint/i);
+
+      sqlite.exec(smoothMigrationSql);
+
       const persistedSmooth = await submitSharedEditOp(
         db,
         'amber-hollow',
@@ -602,8 +650,58 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
       );
       expect(persistedSmooth.ok).toBe(true);
       if (persistedSmooth.ok) {
-        expect(persistedSmooth.op.action).toBe('flatten');
+        expect(persistedSmooth.seq).toBe(2);
+        expect(persistedSmooth.op.action).toBe('smooth');
         expect(persistedSmooth.op.payload.targetHM).toBe(18.25);
+
+        const queried = await queryChunkEdits(db, 'amber-hollow', persistedSmooth.op.chunk);
+        expect(queried.ops.map((o) => [o.seq, o.action])).toEqual([
+          [1, 'carve'],
+          [2, 'smooth'],
+        ]);
+
+        // Reusing clientOpId with 'flatten' instead of 'smooth' conflicts (409).
+        const conflict = await submitSharedEditOp(
+          db,
+          'amber-hollow',
+          {
+            kind: 'dig',
+            action: 'flatten',
+            entityId: 'sidekick-1-smooth-d1',
+            clientOpId: 'sk-smooth-d1-1',
+            authorId: 'agent:p_0123456789abcdef0123456789abcdef:1',
+            authorKind: 'agent',
+            simTimeS: 2.0,
+            payload: { pos, radiusM: 1.5, strength: 0.65, targetHM: 18.25 },
+          },
+          { circumferenceM: SMALL_CIRC_M },
+        );
+        expect(conflict).toMatchObject({ ok: false, status: 409, code: 'conflict' });
+
+        // All 6 indexes survive rebuild and 1-action rollback hides the 'smooth' op cleanly.
+        const idxNames = (
+          sqlite
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'shared_edit_ops'",
+            )
+            .all() as { name: string }[]
+        ).map((r) => r.name);
+        for (const expectedIdx of [
+          'idx_shared_edit_ops_chunk',
+          'idx_shared_edit_ops_region',
+          'idx_shared_edit_ops_author',
+          'idx_shared_edit_ops_ring_kind_entity',
+          'idx_shared_edit_ops_hidden_created_seq',
+          'idx_shared_edit_ops_hidden_ring_created',
+        ]) {
+          expect(idxNames).toContain(expectedIdx);
+        }
+        const rb = await rollbackSharedEditsByAuthor(
+          db,
+          'agent:p_0123456789abcdef0123456789abcdef:1',
+          'amber-hollow',
+        );
+        expect(rb.hiddenCount).toBe(1);
       }
     } finally {
       close();

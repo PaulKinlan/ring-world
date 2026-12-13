@@ -6,6 +6,7 @@ import { attachSharedEdits } from './boot.ts';
 import { createSharedEditsClient } from './client.ts';
 import {
   chunkAndRegionForPos,
+  DIG_EDIT_ACTIONS,
   isSharedWorldPathname,
   parseSharedWorldSyncFeedback,
   resolveOptionBStripCount,
@@ -652,5 +653,95 @@ describe('apps/web/src/shared-edits', () => {
       serverSynced: false,
     });
     nullClient.stop();
+  });
+
+  it('validates and replays literal smooth dig actions with optional finite targetHM (#5823)', async () => {
+    expect(DIG_EDIT_ACTIONS).toEqual(['carve', 'fill', 'flatten', 'smooth']);
+    const pos: RingPos = { ts0: 0, s: 120, u: 20, h: 14.25 };
+    const defaults = { authorId: 'explorer-1', clientOpId: 'op-smooth-1', simTimeS: 4 };
+
+    const defaulted = validateClientSharedEditOp(
+      {
+        kind: 'dig',
+        action: 'smooth',
+        entityId: 'smooth-1',
+        payload: { pos, radiusM: 1.5, strength: 0.65 },
+      },
+      262_144,
+      defaults,
+    );
+    expect(defaulted.ok).toBe(true);
+    if (defaulted.ok) {
+      expect(defaulted.value.action).toBe('smooth');
+      expect('targetHM' in defaulted.value.payload && defaulted.value.payload.targetHM).toBe(14.25);
+    }
+
+    const explicit = validateClientSharedEditOp(
+      {
+        kind: 'dig',
+        action: 'smooth',
+        entityId: 'smooth-2',
+        authorId: 'agent:p_0123456789abcdef0123456789abcdef:1',
+        authorKind: 'agent',
+        payload: { pos, radiusM: 1.5, strength: 0.75, targetHM: 13.3336 },
+      },
+      262_144,
+      defaults,
+    );
+    expect(explicit.ok).toBe(true);
+    if (explicit.ok && 'targetHM' in explicit.value.payload) {
+      expect(explicit.value.payload.targetHM).toBe(13.334);
+    }
+
+    for (const badTargetHM of [Number.NaN, Number.POSITIVE_INFINITY, 2e7, 'bad']) {
+      expect(
+        validateClientSharedEditOp(
+          {
+            kind: 'dig',
+            action: 'smooth',
+            entityId: 'smooth-bad',
+            payload: { pos, radiusM: 1.5, targetHM: badTargetHM },
+          },
+          262_144,
+          defaults,
+        ).ok,
+      ).toBe(false);
+    }
+
+    const client = createSharedEditsClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      sharedMode: true,
+      circumferenceM: 262_144,
+      fetchFn: (async () =>
+        new Response(
+          JSON.stringify({
+            ops: [
+              {
+                seq: 41,
+                kind: 'dig',
+                action: 'smooth',
+                entityId: 'remote-smooth-1',
+                clientOpId: 'sk-smooth-41',
+                authorId: 'agent:p_0123456789abcdef0123456789abcdef:1',
+                authorKind: 'agent',
+                simTimeS: 8.5,
+                createdAt: 10_000,
+                payload: { pos, radiusM: 1.5, strength: 0.65, targetHM: 14.25 },
+              },
+            ],
+            nextSeq: 41,
+          }),
+          { status: 200 },
+        )) as unknown as typeof fetch,
+    });
+    const pulled = await client.pullChunk({ chunkX: 3, chunkY: 0, chunkZ: 0 });
+    expect(pulled).toEqual({ applied: 1, nextSeq: 41 });
+    expect(client.activeOps()[0]).toMatchObject({
+      action: 'smooth',
+      entityId: 'remote-smooth-1',
+      payload: { targetHM: 14.25 },
+    });
+    client.stop();
   });
 });
