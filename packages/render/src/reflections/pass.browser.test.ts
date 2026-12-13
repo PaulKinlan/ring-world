@@ -22,6 +22,7 @@ import {
   HIZ_WGSL,
   OPAQUE_COMPOSITE_WGSL,
   projectCamRel,
+  SSR_CLASSIFY_SUBGROUP_WGSL,
   SSR_CLASSIFY_WGSL,
   SSR_RESOLVE_F16_WGSL,
   SSR_RESOLVE_WGSL,
@@ -144,8 +145,19 @@ describe('render-reflections (WebGPU)', () => {
       ['wet-composite', OPAQUE_COMPOSITE_WGSL],
       ['reflection-at', reflectionAtHarness],
     ];
-    if (gpu.device.features.has('shader-f16')) {
+    const hasF16 = gpu.device.features.has('shader-f16');
+    const hasSubgroups = gpu.device.features.has('subgroups');
+    if (hasF16) {
       modules.push(['ssr-f16', buildSsrWgsl(true)], ['ssr-resolve-f16', SSR_RESOLVE_F16_WGSL]);
+    }
+    if (hasSubgroups) {
+      modules.push(
+        ['ssr-classify-subgroups', SSR_CLASSIFY_SUBGROUP_WGSL],
+        ['ssr-subgroups', buildSsrWgsl(false, 'rgba16float', true)],
+      );
+      if (hasF16) {
+        modules.push(['ssr-f16-subgroups', buildSsrWgsl(true, 'rgba16float', true)]);
+      }
     }
     for (const [label, code] of modules) {
       const mod = gpu.device.createShaderModule({ label, code });
