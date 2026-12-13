@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { mountUi } from '../../mount.ts';
 import { mountFake } from '../../test-mount.ts';
+import { fakeApi } from '../../testing.ts';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -262,10 +264,17 @@ describe('share', () => {
     expect(liveBtn).not.toBeNull();
     expect(liveBtn?.getAttribute('aria-pressed')).toBe('false');
 
-    // Verify 0px horizontal overlap between top-right Share pill and center compass / top-left panels at 1440x900.
+    // Verify 0px horizontal overlap between top-right Share pill and center compass / top-left panels at 1440x900,
+    // and verify the wide desktop pill keeps all four action buttons on one horizontal strip.
     const shareRect = shareEl.getBoundingClientRect();
     expect(shareRect.right).toBeLessThanOrEqual(1440);
     expect(shareRect.width).toBeGreaterThan(100);
+    const desktopBtns = [...shareEl.querySelectorAll<HTMLButtonElement>('.aw-share-btn')];
+    expect(desktopBtns).toHaveLength(4);
+    const firstTop = desktopBtns[0]?.getBoundingClientRect().top ?? 0;
+    for (const btn of desktopBtns) {
+      expect(Math.abs(btn.getBoundingClientRect().top - firstTop)).toBeLessThanOrEqual(2);
+    }
     for (const peer of root.querySelectorAll<HTMLElement>('.aw-panel')) {
       if (peer === shareEl || peer.hidden) continue;
       const r = peer.getBoundingClientRect();
@@ -306,5 +315,141 @@ describe('share', () => {
     const compactLabel = photoBtn?.querySelector<HTMLElement>('.aw-share-compact-label');
     expect(compactLabel ? getComputedStyle(compactLabel).display : '').toBe('none');
     await page.viewport(1440, 900);
+  });
+
+  it('reflows Share toolbar and Saved Vistas inside the phone menu at 390x844 scale=2 and 844x390 100% without horizontal overflow (#5796)', async () => {
+    const realMatchMedia = window.matchMedia.bind(window);
+    const coarseMatchMedia = (query: string): MediaQueryList => {
+      if (query.replace(/\s/g, '') === '(pointer:coarse)') {
+        const fake = new EventTarget() as MediaQueryList;
+        Object.defineProperties(fake, {
+          matches: { get: () => true },
+          media: { value: query },
+        });
+        return fake;
+      }
+      return realMatchMedia(query);
+    };
+
+    const assertContained = (container: HTMLElement, el: HTMLElement, label: string) => {
+      const cRect = container.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      expect(r.left, `${label} left`).toBeGreaterThanOrEqual(cRect.left - 1);
+      expect(r.right, `${label} right`).toBeLessThanOrEqual(cRect.right + 1);
+    };
+
+    const assertPhoneScenario = async (width: number, height: number, scale: number) => {
+      await page.viewport(width, height);
+      const root = document.createElement('div');
+      root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+      document.body.append(root);
+      const storeMap = new Map<string, string>();
+      const api = fakeApi({
+        dev: false,
+        mobileLayout: true,
+        storage: {
+          getItem: (k: string) => storeMap.get(k) ?? null,
+          setItem: (k: string, v: string) => void storeMap.set(k, v),
+        },
+      });
+      const ui = mountUi(root, api);
+      try {
+        const host = root.querySelector<HTMLElement>('.aw-ui');
+        expect(host).not.toBeNull();
+        host?.style.setProperty('--aw-scale', String(scale));
+
+        await vi.waitFor(() => {
+          expect(root.querySelector('.aw-menu-btn')).not.toBeNull();
+          expect(root.querySelector('dialog.aw-sheet')).not.toBeNull();
+        });
+        const menuBtn = root.querySelector<HTMLButtonElement>('.aw-menu-btn') as HTMLButtonElement;
+        const sheet = root.querySelector<HTMLDialogElement>('dialog.aw-sheet') as HTMLDialogElement;
+        const sheetBody = root.querySelector<HTMLElement>('.aw-sheet-body') as HTMLElement;
+        menuBtn.click();
+        await vi.waitFor(() => expect(sheet.open).toBe(true));
+
+        const shareEl = sheetBody.querySelector<HTMLElement>('.aw-p-share') as HTMLElement;
+        expect(shareEl).not.toBeNull();
+
+        // 1. Initial (cold-boot trigger-style) collapsed toolbar state: 0px horizontal overflow,
+        // all four action buttons labelled and >= 44px touch targets.
+        expect(shareEl.scrollWidth).toBeLessThanOrEqual(shareEl.clientWidth + 1);
+        expect(sheetBody.scrollWidth).toBeLessThanOrEqual(sheetBody.clientWidth + 1);
+        const actionBtns = [...shareEl.querySelectorAll<HTMLButtonElement>('.aw-share-btn')];
+        expect(actionBtns).toHaveLength(4);
+        for (const btn of actionBtns) {
+          const rect = btn.getBoundingClientRect();
+          expect(rect.width).toBeGreaterThanOrEqual(44);
+          expect(rect.height).toBeGreaterThanOrEqual(44);
+          assertContained(shareEl, btn, `cold ${btn.textContent}`);
+        }
+        for (const lbl of shareEl.querySelectorAll<HTMLElement>('.aw-share-compact-label')) {
+          expect(getComputedStyle(lbl).display).not.toBe('none');
+        }
+
+        // 2. Hydrated state: open Saved Vistas drawer, save a bookmark so "Saved (1)" appears,
+        // and verify wrapped export/save controls stay inside bounds with >= 44px targets.
+        const toggle = shareEl.querySelector<HTMLButtonElement>(
+          '.aw-bm-toggle',
+        ) as HTMLButtonElement;
+        toggle.click();
+        const drawer = shareEl.querySelector<HTMLElement>('.aw-bm-drawer') as HTMLElement;
+        await vi.waitFor(() => {
+          expect(drawer.hidden).toBe(false);
+          expect(document.getElementById('aw-share-style')?.textContent).toContain('.aw-bm-head');
+        });
+
+        const noteInput = shareEl.querySelector<HTMLInputElement>(
+          '.aw-bm-note',
+        ) as HTMLInputElement;
+        const saveBtn = shareEl.querySelector<HTMLButtonElement>(
+          '.aw-bm-save',
+        ) as HTMLButtonElement;
+        noteInput.value = 'High ridge overlook';
+        saveBtn.click();
+        await vi.waitFor(() => expect(toggle.textContent).toBe('Saved (1)'));
+
+        expect(shareEl.scrollWidth).toBeLessThanOrEqual(shareEl.clientWidth + 1);
+        expect(drawer.scrollWidth).toBeLessThanOrEqual(drawer.clientWidth + 1);
+        expect(sheetBody.scrollWidth).toBeLessThanOrEqual(sheetBody.clientWidth + 1);
+
+        const mdBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-md') as HTMLButtonElement;
+        const jsonBtn = shareEl.querySelector<HTMLButtonElement>(
+          '.aw-bm-json',
+        ) as HTMLButtonElement;
+        const jumpBtn = shareEl.querySelector<HTMLButtonElement>(
+          '.aw-bm-jump',
+        ) as HTMLButtonElement;
+        const delBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-del') as HTMLButtonElement;
+        for (const btn of [...actionBtns, mdBtn, jsonBtn, saveBtn, jumpBtn, delBtn]) {
+          const rect = btn.getBoundingClientRect();
+          expect(rect.width).toBeGreaterThanOrEqual(44);
+          expect(rect.height).toBeGreaterThanOrEqual(44);
+          assertContained(shareEl, btn, `hydrated ${btn.className}`);
+        }
+        assertContained(shareEl, noteInput, 'hydrated .aw-bm-note');
+
+        // 3. Collapsed hydrated toolbar with "Saved (1)" count still fits with 0px overflow.
+        toggle.click();
+        await vi.waitFor(() => expect(drawer.hidden).toBe(true));
+        expect(shareEl.scrollWidth).toBeLessThanOrEqual(shareEl.clientWidth + 1);
+        expect(sheetBody.scrollWidth).toBeLessThanOrEqual(sheetBody.clientWidth + 1);
+        for (const btn of actionBtns) {
+          assertContained(shareEl, btn, `collapsed-count ${btn.textContent}`);
+        }
+      } finally {
+        ui.destroy();
+        root.remove();
+      }
+    };
+
+    window.matchMedia = coarseMatchMedia as typeof window.matchMedia;
+    try {
+      await assertPhoneScenario(390, 844, 2);
+      await assertPhoneScenario(844, 390, 1);
+    } finally {
+      window.matchMedia = realMatchMedia;
+      await page.viewport(1440, 900);
+    }
   });
 });
