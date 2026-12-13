@@ -127,18 +127,19 @@ describe('ui-onboarding-and-privacy four-tier quality bridge (#4603)', () => {
     };
     vi.stubGlobal('window', mockWin);
 
-    const app = {
-      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
-      flags: [],
-      spec: initialSpec,
+    const appState = {
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] } as App['address'],
+      flags: [] as string[],
+      spec: initialSpec as App['spec'],
       hub: { telemetry: false },
       readCurrentView: () => null,
       updateRing: (next: AppRingUpdate) => {
         updates.push(next);
-        app.spec = next.spec;
-        app.address = next.address;
+        appState.spec = next.spec;
+        appState.address = next.address;
       },
-    } as unknown as App;
+    };
+    const app = appState as unknown as App;
 
     const cleanups: Array<() => void> = [];
     const navigate = mountNavigation(app, cleanups);

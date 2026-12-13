@@ -1,6 +1,5 @@
 import type { AppOptions } from '../../app.ts';
 import { parseQualityParam } from '../../quality.ts';
-import { parseTerrainVersionParam } from './terrain-version.ts';
 
 export const FRESH_NAV_KEY = 'arcward.ui.freshNav';
 
@@ -23,6 +22,14 @@ const NEW_WORLD_DISQUALIFYING_PARAMS = [
   'look',
   'alt',
 ] as const;
+
+export function parseTerrainVersionQuery(raw: string | null | undefined): 1 | 2 | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '1') return 1;
+  if (trimmed === '2') return 2;
+  return undefined;
+}
 
 /**
  * True when an in-app navigation points at a freshly rolled `/r/<new-ring>` ("New world" button
@@ -64,7 +71,7 @@ export function buildNavigationUrl(path: string, currentSearch: string, origin: 
   if (params.get('tour') === '1' && !dest.searchParams.has('tour')) {
     dest.searchParams.set('tour', '1');
   }
-  const keptTerrainVersion = parseTerrainVersionParam(params.get('terrainVersion'));
+  const keptTerrainVersion = parseTerrainVersionQuery(params.get('terrainVersion'));
   if (keptTerrainVersion !== undefined && !dest.searchParams.has('terrainVersion')) {
     dest.searchParams.set('terrainVersion', String(keptTerrainVersion));
   }

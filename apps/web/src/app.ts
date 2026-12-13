@@ -32,12 +32,6 @@ import { defaultBindings, type InputHandle, type InputOptions, startInput } from
 import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import {
-  formatAppLink,
-  parseTerrainVersionParam,
-  resolveBootRingConfig,
-  resolveUpdateRingTerrainVersion,
-} from './flags/ui-onboarding-and-privacy/terrain-version.ts';
-import {
   classifyRenderFatal,
   GPU_HELP_NOTE,
   gpuHelpPlatform,
@@ -66,6 +60,7 @@ import {
   scaledCanvasSizeForPreset,
 } from './quality.ts';
 import { seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
+import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
   addressFromView,
@@ -448,12 +443,13 @@ export function startApp(opts: AppOptions): App {
   }
   // If the setting could not be stored (cookies blocked), the parameter stays in the
   // link, or the next reload would turn telemetry back on.
-  const keptTelemetry = new URLSearchParams(search).get('telemetry');
-  const keptTour = new URLSearchParams(search).get('tour') === '1';
-  let keptTerrainVersion = parseTerrainVersionParam(
-    new URLSearchParams(search).get('terrainVersion'),
-  );
-  const explicitTerrainVersion = keptTerrainVersion;
+  const sp = new URLSearchParams(search);
+  const keptTelemetry = sp.get('telemetry');
+  const keptTour = sp.get('tour') === '1';
+  const tvRaw = sp.get('terrainVersion')?.trim();
+  const explicitTerrainVersion: 1 | 2 | undefined =
+    tvRaw === '1' ? 1 : tvRaw === '2' ? 2 : undefined;
+  let keptTerrainVersion: 1 | 2 | undefined = explicitTerrainVersion;
   const initialQuality = resolveQualityPresetStart(search, readBrowserSmartQualityEnv(), {
     ...(opts.preset !== undefined ? { override: opts.preset } : {}),
     ...(opts.quality !== undefined ? { legacyOverride: opts.quality } : {}),
@@ -461,14 +457,21 @@ export function startApp(opts: AppOptions): App {
   });
   let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
   const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
-  const link = (a: WorldAddress): string =>
-    formatAppLink(a, {
+  const link = (a: WorldAddress): string => {
+    const base = appendKeptQueryExtras(formatAddress(a), {
       telemetry: keptTelemetry,
-      quality: keptQuality,
+      quality: keptQuality === 'low' || keptQuality === 'high' ? keptQuality : undefined,
       tour: keptTour,
       hash: loc.hash,
-      terrainVersion: keptTerrainVersion,
     });
+    const q = keptQuality === 'medium' || keptQuality === 'ultra' ? `q=${keptQuality}` : '';
+    const tv = keptTerrainVersion ? `terrainVersion=${keptTerrainVersion}` : '';
+    const extra = q && tv ? `${q}&${tv}` : q || tv;
+    if (!extra) return base;
+    const h = base.indexOf('#');
+    const p = h >= 0 ? base.slice(0, h) : base;
+    return `${p}${p.includes('?') ? '&' : '?'}${extra}${h >= 0 ? base.slice(h) : ''}`;
+  };
   const hubOpts: Parameters<typeof startHub>[0] = {
     endpoint: OBS_ENDPOINT,
     ctx: {
@@ -645,16 +648,8 @@ export function startApp(opts: AppOptions): App {
     readLiveView(): LiveViewPose | null {
       if (stopped || !viewReader) return null;
       if (!readView(viewReader, viewScratch) || viewScratch.tick === 0) return null;
-      return {
-        tick: viewScratch.tick,
-        pos: {
-          ts0: viewScratch.ts0,
-          s: viewScratch.s,
-          u: viewScratch.u,
-          h: viewScratch.h,
-        },
-        look: [viewScratch.yaw, viewScratch.pitch],
-      };
+      const { ts0, s, u, h, yaw, pitch } = viewScratch;
+      return { tick: viewScratch.tick, pos: { ts0, s, u, h }, look: [yaw, pitch] };
     },
     readCurrentView(): AppViewSnapshot | null {
       if (stopped || !app.spec) return null;
@@ -664,18 +659,14 @@ export function startApp(opts: AppOptions): App {
         viewScratch.tick !== 0 &&
         viewScratch.tick !== lastLiveSwapTick
       ) {
-        const livePos: RingPos = {
-          ts0: viewScratch.ts0,
-          s: viewScratch.s,
-          u: viewScratch.u,
-          h: viewScratch.h,
-        };
+        const { ts0, s, u, h, yaw, pitch, timeS, mode } = viewScratch;
+        const livePos: RingPos = { ts0, s, u, h };
         if (!isSwapSnapshotPending(livePos)) {
           return {
             pos: livePos,
-            look: [viewScratch.yaw, viewScratch.pitch],
-            timeS: viewScratch.timeS,
-            mode: viewScratch.mode === VIEW_MODE.fly ? 'fly' : 'walk',
+            look: [yaw, pitch],
+            timeS,
+            mode: mode === VIEW_MODE.fly ? 'fly' : 'walk',
           };
         }
       }
@@ -705,7 +696,13 @@ export function startApp(opts: AppOptions): App {
       abortStartView = undefined;
       app.spec = next.spec;
       app.address = next.address;
-      keptTerrainVersion = resolveUpdateRingTerrainVersion(next.spec, keptTerrainVersion);
+      const liveTv =
+        typeof globalThis.location?.search === 'string'
+          ? new URLSearchParams(globalThis.location.search).get('terrainVersion')?.trim()
+          : undefined;
+      keptTerrainVersion =
+        next.spec.terrainVersion ??
+        (liveTv === '1' ? 1 : liveTv === '2' ? 2 : keptTerrainVersion === 1 ? 1 : undefined);
       clearPendingUrlSync?.();
       safeReplaceState(hist, link(next.address));
       hub.setContext({ address: formatAddress(next.address) });
@@ -820,15 +817,28 @@ export function startApp(opts: AppOptions): App {
     const linkFlags = address.flags.length > 0 ? address.flags : [...parseFlags(search)];
     const resolvedFlags = [...new Set([...linkFlags, ...(opts.workerFlags ?? [])])];
     const classAtmosphere = resolvedFlags.includes(CLASS_ATMOSPHERE_FLAG);
-    const { terrainVersion, ringOverrides, ringOptions } = resolveBootRingConfig({
-      pathname: loc.pathname,
-      hadError: error !== undefined,
-      address,
-      explicitTerrainVersion,
-      classAtmosphere,
-    });
-    keptTerrainVersion = terrainVersion;
-    const { spec, corrected } = buildRing(address.ring, ringOverrides, ringOptions);
+    // Forward pluggable `?gen=` world generator IDs (`archipelago-v1`, etc.) vs numeric schema versions (`2`).
+    const urlGen =
+      address.overrides.generator === undefined &&
+      typeof address.gen === 'string' &&
+      /^[a-z][a-z0-9-]*$/i.test(address.gen)
+        ? address.gen.toLowerCase()
+        : undefined;
+    const isFresh =
+      typeof loc.pathname !== 'string' ||
+      loc.pathname === '/' ||
+      loc.pathname === '' ||
+      error !== undefined;
+    keptTerrainVersion =
+      explicitTerrainVersion ?? (address.shared ? undefined : isFresh ? 2 : undefined);
+    const { spec, corrected } = buildRing(
+      address.ring,
+      urlGen ? { ...address.overrides, generator: urlGen } : address.overrides,
+      {
+        ...(classAtmosphere && { classAtmosphere: true }),
+        ...(keptTerrainVersion === 2 && { terrainVersion: 2 }),
+      },
+    );
     let a: WorldAddress = { ...address, overrides: corrected };
     if (a.gen === spec.gen || a.gen === 'ring-v1') delete a.gen;
     let p = placeFromAddress(spec, a);
@@ -1309,25 +1319,16 @@ function watchSize(
   let observed = false;
 
   const emit = (): void => {
-    if (!observed) {
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const { width, height, dpr } = scaledCanvasSizeForPreset(
-        rect.width,
-        rect.height,
-        readDpr(),
-        getPreset(),
-      );
-      fn(width, height, dpr);
-      return;
-    }
-    if (lastCssWidth <= 0 || lastCssHeight <= 0) return;
+    const css = observed
+      ? { width: lastCssWidth, height: lastCssHeight }
+      : canvas.getBoundingClientRect();
+    if (css.width <= 0 || css.height <= 0) return;
     const { width, height, dpr } = scaledCanvasSizeForPreset(
-      lastCssWidth,
-      lastCssHeight,
+      css.width,
+      css.height,
       readDpr(),
       getPreset(),
-      useDeviceBox ? lastBox : undefined,
+      observed && useDeviceBox ? lastBox : undefined,
     );
     fn(width, height, dpr);
   };

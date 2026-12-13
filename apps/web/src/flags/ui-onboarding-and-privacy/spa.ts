@@ -5,11 +5,15 @@ import {
   navigateRingUrl,
   type SpaNavAppLike,
 } from '../../skeleton/spa-ring-nav.ts';
-import { buildNavigationUrl, FRESH_NAV_KEY, isFreshNewWorldNavigation } from './navigation.ts';
-import { parseTerrainVersionParam } from './terrain-version.ts';
+import {
+  buildNavigationUrl,
+  FRESH_NAV_KEY,
+  isFreshNewWorldNavigation,
+  parseTerrainVersionQuery,
+} from './navigation.ts';
 
 function applySearchTerrainVersion(next: AppRingUpdate, search: string): AppRingUpdate {
-  const tv = parseTerrainVersionParam(new URLSearchParams(search).get('terrainVersion'));
+  const tv = parseTerrainVersionQuery(new URLSearchParams(search).get('terrainVersion'));
   if (tv === 2 && next.spec.terrainVersion !== 2) {
     return { ...next, spec: { ...next.spec, terrainVersion: 2 } };
   }
