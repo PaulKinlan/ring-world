@@ -32,6 +32,7 @@ import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../k
 import { PERF_PROFILER_FLAG } from '../perf-profiler/model.ts';
 import { PERF_HUD_CHANGE_EVENT, type PerfHudChangeDetail } from '../perf-profiler/toggle.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import { timeForT } from '../world.ts';
 import {
   buildFieldPackOverrides,
@@ -1096,9 +1097,7 @@ export function attachOptionsDrawer(
     });
     if (typeof safeOpts.navigate === 'function') {
       safeOpts.navigate(url);
-    } else if (win?.location && typeof win.location.assign === 'function') {
-      win.location.assign(url);
-    }
+    } else navigateRingUrl(url, { app, win });
     return url;
   };
 
@@ -1504,7 +1503,7 @@ export function attachOptionsDrawer(
         u.searchParams.set('q', q);
         const rel = `${u.pathname}${u.search}${u.hash}`;
         if (typeof safeOpts.navigate === 'function') safeOpts.navigate(rel);
-        else if (typeof win.location.assign === 'function') win.location.assign(rel);
+        else navigateRingUrl(rel, { app, win });
       };
       btn.addEventListener('click', onQual);
       removers.push(() => btn.removeEventListener('click', onQual));
