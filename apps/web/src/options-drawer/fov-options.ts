@@ -12,7 +12,7 @@ import {
   saveOptionsPreferences,
 } from './storage.ts';
 
-export const FOV_OPTIONS_DIALOG_SELECTOR = 'dialog.aw-opt-dialog';
+const FOV_OPTIONS_DIALOG_SELECTOR = 'dialog.aw-opt-dialog';
 /** Marks the row this module adds, so it is never added twice. */
 export const FOV_OPTIONS_ROW_ATTR = 'data-opt-fov-row';
 /** The options drawer already has its own FOV slider; never add a second one there. */
@@ -21,17 +21,17 @@ const DRAWER_DIALOG_ID = 'aw-options-drawer-dialog';
 
 type FovStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
-export interface FovOptionsApp {
+interface FovOptionsApp {
   setFov?(fovDeg: number): void;
 }
 
-export interface FovOptionsBootOptions {
+interface FovOptionsBootOptions {
   readonly app?: FovOptionsApp | null;
   readonly doc?: Document | null;
   readonly storage?: FovStorage | null;
 }
 
-export interface FovRowHandle {
+interface FovRowHandle {
   readonly row: HTMLElement;
   sync(fovDeg: number): void;
   stop(): void;
@@ -46,12 +46,12 @@ function defaultStorage(): FovStorage | null {
 }
 
 /** Reads the saved FOV (degrees), or the default when absent or unreadable. */
-export function readFovDeg(storage: FovStorage | null): number {
+function readFovDeg(storage: FovStorage | null): number {
   return loadOptionsPreferences(storage).fovDeg;
 }
 
 /** Writes `fovDeg` into `arcward.options.v1`, keeping every other key. Returns the clamped value. */
-export function writeFovDeg(storage: FovStorage | null, fovDeg: number): number {
+function writeFovDeg(storage: FovStorage | null, fovDeg: number): number {
   const clamped = clampCameraFovDeg(fovDeg);
   if (storage) {
     saveOptionsPreferences({ ...loadOptionsPreferences(storage), fovDeg: clamped }, storage);
@@ -62,7 +62,7 @@ export function writeFovDeg(storage: FovStorage | null, fovDeg: number): number 
 let rowSeq = 0;
 
 /** Builds the slider row (DOM APIs only) and inserts it after `after`, or appends to `host`. */
-export function mountFovRow(opts: {
+function mountFovRow(opts: {
   readonly doc: Document;
   readonly host: HTMLElement;
   readonly after?: Element | null;
