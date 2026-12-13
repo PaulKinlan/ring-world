@@ -9,10 +9,10 @@
 export const TELEMETRY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Rows deleted per statement. Small enough to stay well inside D1's per-query limits. */
-export const TELEMETRY_PURGE_BATCH = 5_000;
+const TELEMETRY_PURGE_BATCH = 5_000;
 
 /** Statements per table per run, so a large backlog drains over several runs, not one. */
-export const TELEMETRY_PURGE_MAX_BATCHES = 20;
+const TELEMETRY_PURGE_MAX_BATCHES = 20;
 
 /**
  * The raw telemetry tables and the indexed millisecond timestamp each is aged by. Fixed list:
@@ -29,16 +29,16 @@ export const RAW_TELEMETRY_TABLES = [
   { table: 'errors', column: 'last_seen' },
 ] as const;
 
-export type RawTelemetryTable = (typeof RAW_TELEMETRY_TABLES)[number]['table'];
+type RawTelemetryTable = (typeof RAW_TELEMETRY_TABLES)[number]['table'];
 
-export interface TelemetryPurgeOptions {
+interface TelemetryPurgeOptions {
   /** Rows per DELETE statement (default `TELEMETRY_PURGE_BATCH`). */
   readonly batchSize?: number;
   /** DELETE statements per table per run (default `TELEMETRY_PURGE_MAX_BATCHES`). */
   readonly maxBatches?: number;
 }
 
-export interface TelemetryPurgeResult {
+interface TelemetryPurgeResult {
   /** Rows with a timestamp strictly before this were eligible for deletion. */
   readonly cutoffMs: number;
   /** Rows deleted per table this run. */
