@@ -57,18 +57,64 @@ export function decodeGlbWasmBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+const GLB_WASM_IDLE_RELEASE_MS = 250;
+
+let cachedModule: WebAssembly.Module | null | undefined;
 let cachedKernel: GlbWasmKernel | null | undefined;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let forcedFallbackForTesting = false;
+
+function clearGlbIdleTimer(): void {
+  if (idleReleaseTimer !== null) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+/** Releases the 16-page linear WASM instance while keeping the compiled Module cached. */
+export function disposeGlbWasmInstance(): void {
+  clearGlbIdleTimer();
+  cachedKernel = undefined;
+}
+
+function scheduleGlbIdleRelease(): void {
+  clearGlbIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(() => {
+    idleReleaseTimer = null;
+    cachedKernel = undefined;
+  }, GLB_WASM_IDLE_RELEASE_MS);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+  idleReleaseTimer = timer;
+}
+
+function getGlbWasmModule(): WebAssembly.Module | null {
+  if (forcedFallbackForTesting) return null;
+  if (cachedModule !== undefined) return cachedModule;
+  try {
+    if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
+      cachedModule = null;
+      return null;
+    }
+    cachedModule = new WebAssembly.Module(decodeGlbWasmBase64(GLB_WASM_BASE64));
+    return cachedModule;
+  } catch {
+    cachedModule = null;
+    return null;
+  }
+}
 
 function tryGetGlbWasmKernel(): GlbWasmKernel | null {
   if (forcedFallbackForTesting) return null;
-  if (cachedKernel !== undefined) return cachedKernel;
+  if (cachedKernel !== undefined) {
+    if (cachedKernel !== null) scheduleGlbIdleRelease();
+    return cachedKernel;
+  }
+  const mod = getGlbWasmModule();
+  if (!mod) return null;
   try {
-    if (typeof WebAssembly !== 'object' || typeof WebAssembly.Module !== 'function') {
-      cachedKernel = null;
-      return null;
-    }
-    const mod = new WebAssembly.Module(decodeGlbWasmBase64(GLB_WASM_BASE64));
     const instance = new WebAssembly.Instance(mod);
     const exports = instance.exports as unknown as RawGlbKernelExports;
     const buf = exports.memory.buffer;
@@ -80,6 +126,7 @@ function tryGetGlbWasmKernel(): GlbWasmKernel | null {
       memF64: new Float64Array(buf),
       exports,
     };
+    scheduleGlbIdleRelease();
     return cachedKernel;
   } catch {
     cachedKernel = null;
@@ -87,9 +134,9 @@ function tryGetGlbWasmKernel(): GlbWasmKernel | null {
   }
 }
 
-/** Returns true when synchronous GLB WAT/WASM acceleration is compiled and active. */
+/** Returns true when synchronous GLB WAT/WASM acceleration is compiled and supported. */
 export function isGlbWasmSupported(): boolean {
-  return tryGetGlbWasmKernel() !== null;
+  return getGlbWasmModule() !== null;
 }
 
 /** Forces TS fallback execution in tests to verify parity and `workerd`-style fallback. */
