@@ -21,6 +21,8 @@ export {
   type SurfaceStreamReport,
 } from './library.ts';
 export {
+  ALIEN_SURFACE_IDS,
+  FOUNDATION_SURFACE_ID,
   isSurfaceId,
   isSurfacesEnabled,
   parseSurfaceManifest,
@@ -45,12 +47,15 @@ export {
   surfaceTierForQuality,
 } from './manifest.ts';
 export {
+  type BuildProvinceSurfaceOptions,
   buildProvinceSurfaceSet,
   type PackSurfaceUniformsOptions,
   type ProvinceSurfaceSet,
   packSurfaceUniforms,
   prioritizedSurfaceIds,
   resolveProvinceSurfaceSet,
+  SURFACE_CANOPY_A_WORD,
+  SURFACE_CANOPY_B_WORD,
   SURFACE_META_BYTE_OFFSET,
   SURFACE_UNIFORMS_BYTES,
   SURFACE_UNIFORMS_WORDS,
@@ -60,6 +65,17 @@ export {
   TERRAIN_MATERIAL_WGSL,
   terrainMaterialWgsl,
 } from './shader.ts';
+export {
+  ACTIVE_PROVINCE_1K_MAX_BYTES,
+  ACTIVE_PROVINCE_2K_MAX_BYTES,
+  activeProvinceSurfaceIds,
+  computeSurfaceTransferBytes,
+  hasUnresidentProvinceSurfaces,
+  isScopeResident,
+  type SurfaceStreamScope,
+  selectStreamQueue,
+  targetSurfaceIdsForScope,
+} from './streaming.ts';
 export {
   applySeasonDryGrass,
   computeDetailFade,
