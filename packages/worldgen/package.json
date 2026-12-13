@@ -17,6 +17,7 @@
     "test": "vitest run --passWithNoTests",
     "test:node": "vitest run --project node --passWithNoTests",
     "test:browser": "vitest run --project chromium-isolated --passWithNoTests",
+    "bench": "vitest bench --run --project \"node (bench)\"",
     "golden:update": "GOLDEN_UPDATE=1 vitest run --project node src/terrain/golden.test.ts src/overview/golden.test.ts src/climate/golden.test.ts && biome format --write golden"
   },
   "dependencies": {
