@@ -8,6 +8,7 @@
 // `clientOpId` deduplication, per-author rate limits, per-region density caps, and
 // 1-action moderator rollback-by-author.
 import type { Env } from '../env.ts';
+import { attributed, type WorldActor, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
 import {
   checkDualRateLimit,
@@ -247,6 +248,7 @@ async function handleOpsPost(
   ringKey: string,
   env: Env,
   opts: WorldHandlerOptions,
+  actor: WorldActor,
 ): Promise<Response> {
   const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
   if (ct !== 'application/json') {
@@ -265,7 +267,7 @@ async function handleOpsPost(
   } catch {
     return noStoreJson({ error: 'body is not JSON' }, 400);
   }
-  const checked = checkWorldOpInput(raw);
+  const checked = checkWorldOpInput(attributed(raw, actor));
   if (!checked.ok) return noStoreJson({ error: checked.error }, 400);
   const op = checked.value;
 
@@ -345,27 +347,18 @@ async function handleOpsPost(
         );
       }
     }
-  } else if (op.action === REMOVE_ACTIONS[op.kind]) {
-    const ownerRes = await db
-      .prepare(
-        'SELECT author_id FROM world_ops ' +
-          'WHERE ring_key = ? AND kind = ? AND entity_id = ? AND action = ? AND hidden = 0 ' +
-          'ORDER BY seq DESC LIMIT 1',
-      )
-      .bind(ringKey, op.kind, op.entityId, CREATE_ACTIONS[op.kind])
-      .all<{ author_id: string }>();
-    const owner = ownerRes.results?.[0]?.author_id;
-    if (owner !== undefined && owner !== op.authorId) {
-      return noStoreJson({ error: 'cannot remove another author entity' }, 403);
-    }
   }
 
+  // A new placement cannot steal an existing id. Check in the same statement as the write.
   const payloadJson = JSON.stringify(op.payload);
   const insertRes = await db
     .prepare(
       'INSERT OR IGNORE INTO world_ops ' +
         '(ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, payload_json) ' +
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         WHERE ? = COALESCE((SELECT author_id FROM world_ops
+           WHERE ring_key = ? AND kind = ? AND entity_id = ? AND action = ? AND hidden = 0
+           ORDER BY seq DESC LIMIT 1), ?)`,
     )
     .bind(
       ringKey,
@@ -380,6 +373,12 @@ async function handleOpsPost(
       op.simTimeS,
       now,
       payloadJson,
+      op.authorId,
+      ringKey,
+      op.kind,
+      op.entityId,
+      CREATE_ACTIONS[op.kind],
+      op.action === CREATE_ACTIONS[op.kind] ? op.authorId : null,
     )
     .run();
 
@@ -393,7 +392,7 @@ async function handleOpsPost(
     .all<WorldOpDbRow>();
   const stored = storedRes.results?.[0];
   if (!stored) {
-    return noStoreJson({ error: 'failed to persist world op' }, 500);
+    return noStoreJson({ error: 'cannot modify entity without ownership' }, 403);
   }
   const inserted = Number(insertRes.meta?.changes ?? 0) > 0;
   if (
@@ -430,7 +429,9 @@ export async function handleWorld(
 
   if (segs.length === 2 && segs[1] === 'ops') {
     if (request.method !== 'POST') return methodNotAllowed('POST');
-    return handleOpsPost(request, ringKey, env, opts);
+    return withWorldActor(request, env, (actor) =>
+      handleOpsPost(request, ringKey, env, opts, actor),
+    );
   }
 
   if (segs.length === 4 && segs[1] === 'region') {
@@ -458,20 +459,21 @@ export async function rollbackAuthorOps(
 ): Promise<number> {
   const safeAuthor = parseAuthorId(authorId);
   if (!safeAuthor) throw new RangeError('rollbackAuthorOps: invalid authorId');
+  const agent = /^p_[0-9a-f]{32}$/.test(safeAuthor) ? `agent:${safeAuthor}:1` : safeAuthor;
   if (ringKey !== undefined) {
     const safeRing = parseRingKey(ringKey);
     if (!safeRing) throw new RangeError('rollbackAuthorOps: invalid ringKey');
     const res = await db
       .prepare(
-        'UPDATE world_ops SET hidden = 1 WHERE author_id = ? AND ring_key = ? AND hidden = 0',
+        'UPDATE world_ops SET hidden = 1 WHERE author_id IN (?,?) AND ring_key = ? AND hidden = 0',
       )
-      .bind(safeAuthor, safeRing)
+      .bind(safeAuthor, agent, safeRing)
       .run();
     return Number(res.meta?.changes ?? 0);
   }
   const res = await db
-    .prepare('UPDATE world_ops SET hidden = 1 WHERE author_id = ? AND hidden = 0')
-    .bind(safeAuthor)
+    .prepare('UPDATE world_ops SET hidden = 1 WHERE author_id IN (?,?) AND hidden = 0')
+    .bind(safeAuthor, agent)
     .run();
   return Number(res.meta?.changes ?? 0);
 }
