@@ -87,7 +87,7 @@ describe('options-drawer Living Ring browser behavior (#5582)', () => {
     expect(reloadBtn?.textContent).toBe('Apply & Reload (2)');
     reloadBtn?.click();
     expect(navigations).toHaveLength(1);
-    const reloadedSearch = new URL(navigations[0] ?? '').search;
+    const reloadedSearch = new URL(navigations[0] ?? '', window.location.origin).search;
     const reloadedFlags = parseFlags(reloadedSearch);
     expect(reloadedFlags.has('no-fauna')).toBe(true);
     expect(reloadedFlags.has('no-season-look')).toBe(true);
@@ -117,7 +117,7 @@ describe('options-drawer Living Ring browser behavior (#5582)', () => {
 
     document.querySelector<HTMLButtonElement>('button[data-option-toggle="fauna"]')?.click();
     document.querySelector<HTMLButtonElement>('button[data-role="apply-reload"]')?.click();
-    const reenabledFlags = parseFlags(new URL(navigations[1] ?? '').search);
+    const reenabledFlags = parseFlags(new URL(navigations[1] ?? '', window.location.origin).search);
     expect(reenabledFlags.has('fauna')).toBe(true);
     expect(reenabledFlags.has('no-fauna')).toBe(false);
     expect(reenabledFlags.has('no-season-look')).toBe(true);
@@ -186,7 +186,7 @@ describe('options-drawer Living Ring browser behavior (#5582)', () => {
       ?.click();
     document.querySelector<HTMLButtonElement>('button[data-role="apply-reload"]')?.click();
     expect(lowNavs).toHaveLength(1);
-    const lowUrl = new URL(lowNavs[0] ?? '');
+    const lowUrl = new URL(lowNavs[0] ?? '', window.location.origin);
     expect(lowUrl.searchParams.get('q')).toBe('low');
     const lowFlags = parseFlags(lowUrl.search);
     expect(lowFlags.has('no-render-shadows')).toBe(true);

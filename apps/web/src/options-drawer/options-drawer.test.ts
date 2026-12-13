@@ -1540,7 +1540,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(findToggle('caves-lighting')?.getAttribute('aria-pressed')).toBe('false');
     expect(ctrl1.pendingReloadCount).toBe(2);
     const reloadOffUrl = ctrl1.applyReload();
-    const reloadOffFlags = parseFlags(new URL(reloadOffUrl).search);
+    const reloadOffFlags = parseFlags(new URL(reloadOffUrl, 'https://arcward.app').search);
     expect(reloadOffFlags.has('no-fauna')).toBe(true);
     expect(reloadOffFlags.has('no-caves-lighting')).toBe(true);
     expect(reloadOffFlags.has('season-look')).toBe(true);
@@ -1550,7 +1550,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     ctrl1.stop();
 
     // Reloaded session keeps `fauna` & `caves-lighting` OFF; toggling `fauna` back ON drops `no-fauna`.
-    env.win.location.search = new URL(reloadOffUrl).search;
+    env.win.location.search = new URL(reloadOffUrl, 'https://arcward.app').search;
     const ctrl2 = attachOptionsDrawer(
       makeApp(['options-drawer', 'season-look', 'weather-coupled', 'weather-precip']),
       {
@@ -1567,7 +1567,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(findToggle('season-look')?.getAttribute('aria-pressed')).toBe('true');
     findToggle('fauna')?.click();
     const reloadOnUrl = ctrl2.applyReload();
-    const reloadOnFlags = parseFlags(new URL(reloadOnUrl).search);
+    const reloadOnFlags = parseFlags(new URL(reloadOnUrl, 'https://arcward.app').search);
     expect(reloadOnFlags.has('fauna')).toBe(true);
     expect(reloadOnFlags.has('no-fauna')).toBe(false);
     expect(reloadOnFlags.has('no-caves-lighting')).toBe(true);
@@ -1588,7 +1588,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       expect(findToggle(flag)?.getAttribute('aria-pressed'), `low:${flag}`).toBe('false');
     }
     findToggle('render-shadows')?.click();
-    const lowReloadUrl = new URL(ctrlLow.applyReload());
+    const lowReloadUrl = new URL(ctrlLow.applyReload(), 'https://arcward.app');
     expect(lowReloadUrl.searchParams.get('q')).toBe('low');
     const lowReloadFlags = parseFlags(lowReloadUrl.search);
     expect(lowReloadFlags.has('no-render-shadows')).toBe(true);
