@@ -42,6 +42,7 @@ export function mountPlayerReports(app: App): () => void {
 
 const flag: FeatureFlag = {
   name: PLAYER_REPORTS_FLAG,
+  stage: 'opt-in',
   task: 'launch-player-reports',
   hub: {
     label: 'Player Reports',
