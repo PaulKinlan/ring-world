@@ -152,11 +152,19 @@ export function isSidekickPlaceSimMessage(value: unknown): value is SidekickPlac
   if (op !== 'name') return false;
   const pos = ownProp(value, 'pos');
   if (!isPlainRecord(pos)) return false;
+  const ts0 = ownProp(pos, 'ts0');
+  const s = ownProp(pos, 's');
+  const u = ownProp(pos, 'u');
+  const h = ownProp(pos, 'h');
   return (
-    typeof ownProp(pos, 'ts0') === 'number' &&
-    typeof ownProp(pos, 's') === 'number' &&
-    typeof ownProp(pos, 'u') === 'number' &&
-    typeof ownProp(pos, 'h') === 'number'
+    typeof ts0 === 'number' &&
+    Number.isFinite(ts0) &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    typeof h === 'number' &&
+    Number.isFinite(h)
   );
 }
 

@@ -124,6 +124,14 @@ describe('sim worker sidekick & resolveRefs wiring (#5761, #5762)', () => {
     expect(
       isSidekickPlaceSimMessage({ __arcwardSidekickPlace: true, op: 'forget', name: '' }),
     ).toBe(false);
+    expect(
+      isSidekickPlaceSimMessage({
+        __arcwardSidekickPlace: true,
+        op: 'name',
+        name: 'Bad',
+        pos: { ts0: 0, s: Number.NaN, u: 0, h: 0 },
+      }),
+    ).toBe(false);
   });
 
   it('stays completely dormant when sidekick flag is disabled (zero lazy load, zero replies)', async () => {
