@@ -141,6 +141,8 @@ export interface BudgetedYieldQueueOptions {
 export interface EnqueueTaskOptions {
   readonly isCanceled?: () => boolean;
   readonly onError?: (err: unknown) => void;
+  /** Optional queue priority: `'high'` runs ahead of `'normal'` queued tasks (e.g. core UI overlay). */
+  readonly priority?: 'high' | 'normal';
 }
 
 export interface BudgetedYieldQueue {
@@ -151,6 +153,7 @@ export interface BudgetedYieldQueue {
 
 type QueuedYieldJob = {
   run: () => void;
+  priority: 'high' | 'normal';
   isCanceled?: () => boolean;
   onError?: (err: unknown) => void;
 };
@@ -280,8 +283,10 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
   return {
     enqueue(task, taskOpts = {}) {
       if (typeof task !== 'function') return;
+      const priority: 'high' | 'normal' = taskOpts.priority === 'high' ? 'high' : 'normal';
       const job: QueuedYieldJob = {
         run: task,
+        priority,
         isCanceled: taskOpts.isCanceled,
         onError: taskOpts.onError,
       };
@@ -300,7 +305,13 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
         return;
       }
 
-      queue.push(job);
+      if (priority === 'high') {
+        const insertAt = queue.findIndex((queued) => queued.priority !== 'high');
+        if (insertAt === -1) queue.push(job);
+        else queue.splice(insertAt, 0, job);
+      } else {
+        queue.push(job);
+      }
       if (!draining) {
         void drain();
       }
@@ -328,6 +339,7 @@ export function enqueueFlagMount(task: () => void, opts: EnqueueTaskOptions = {}
 export interface MountLazyFlagOptions {
   readonly isStopped?: () => boolean;
   readonly onError?: (err: unknown) => void;
+  readonly priority?: 'high' | 'normal';
 }
 
 /**
@@ -354,7 +366,11 @@ export function mountLazyFlag<TMod>(
           if (isStopped()) return;
           mount(mod);
         },
-        { isCanceled: isStopped, onError: opts.onError },
+        {
+          isCanceled: isStopped,
+          onError: opts.onError,
+          ...(opts.priority !== undefined ? { priority: opts.priority } : {}),
+        },
       );
     })
     .catch((err: unknown) => {

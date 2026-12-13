@@ -3,15 +3,7 @@
 // fresh local D1 database migrated with `wrangler d1 migrations apply --local`.
 // Tests read the database the way `pnpm logs` will: straight from the SQLite file.
 import { execFile } from 'node:child_process';
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -21,6 +13,7 @@ import { unstable_startWorker } from 'wrangler';
 import {
   createAsyncSerializer,
   ensureMigratedD1Template,
+  registerEphemeralTempDir,
   runWithTransientRetry,
 } from './d1-template.ts';
 import { D1_TEMPLATE_ROOT_ENV } from './global-setup.ts';
@@ -63,6 +56,7 @@ export async function startTestWorker(
   vars: Record<string, string | undefined> = {},
 ): Promise<TestWorker> {
   const root = mkdtempSync(join(tmpdir(), 'arcward-collector-'));
+  const cleanupRoot = registerEphemeralTempDir(root);
   let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
   try {
     const assets = join(root, 'dist');
@@ -167,12 +161,12 @@ export async function startTestWorker(
       async dispose() {
         db.close();
         await activeWorker.dispose();
-        rmSync(root, { recursive: true, force: true });
+        cleanupRoot();
       },
     };
   } catch (err) {
     await worker?.dispose().catch(() => {});
-    rmSync(root, { recursive: true, force: true });
+    cleanupRoot();
     throw err;
   }
 }

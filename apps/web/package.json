@@ -22,6 +22,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@arcward/capabilities": "workspace:*",
     "@arcward/core": "workspace:*",
     "@arcward/detmath": "workspace:*",
     "@arcward/transport": "workspace:*",

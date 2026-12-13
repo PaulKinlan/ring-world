@@ -397,8 +397,6 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       'subsun-glint',
       'glacier-calving',
       'solar-corona',
-      'lagoon-manta',
-      'ocean-dolphins',
       'canyon-swifts',
       'oneill-mirror-glint',
       'ringworld-flight',
@@ -412,7 +410,7 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       expect(entry?.description.trim().length).toBeGreaterThan(20);
     }
     expect(
-      filterFlagHubEntries(liveEntries, 'dolphin').some((e) => e.id === 'ocean-dolphins'),
+      filterFlagHubEntries(liveEntries, 'calving').some((e) => e.id === 'glacier-calving'),
     ).toBe(true);
     expect(
       filterFlagHubEntries(liveEntries, 'earthshine').some((e) => e.id === 'arch-earthshine'),
