@@ -1033,7 +1033,12 @@ const PILLAR_ORDER: readonly ReviewPillar[] = [
 ];
 
 const CODE_PATH_RE = /^(?:apps|packages|tools)\/|\.(?:[cm]?[jt]sx?|wgsl|wat|jsonc?|toml|ya?ml)$/;
-const CODE_ROOT_FILES = new Set(['package.json', 'pnpm-lock.yaml', 'turbo.json', 'biome.json']);
+const CODE_ROOT_FILES = new Set([
+  'package.json',
+  'pnpm-lock.yaml',
+  'workspace-tasks.json',
+  'biome.json',
+]);
 const SECURITY_DEEP_RE =
   /^(?:apps\/collector|packages\/mcp|tools\/mcp-explorer)\/|wrangler\.jsonc$|auth/i;
 

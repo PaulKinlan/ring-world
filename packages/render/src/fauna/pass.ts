@@ -26,6 +26,11 @@ import {
 import faunaBodyWgsl from './fauna.wgsl?raw';
 import { buildAllFaunaMeshes } from './meshes.ts';
 import {
+  createFaunaSkinLibrary,
+  type FaunaSkinLibrary,
+  type FaunaSkinUploadInput,
+} from './skins.ts';
+import {
   FAUNA_DRAW_DISTANCE_M,
   FAUNA_FLAG,
   FAUNA_INSTANCE_BYTES,
@@ -115,6 +120,12 @@ const GPU_BUFFER_USAGE_VERTEX = 0x20;
 const GPU_BUFFER_USAGE_UNIFORM = 0x40;
 const GPU_BUFFER_USAGE_STORAGE = 0x80;
 
+function safeDispose(fn?: () => void): void {
+  try {
+    fn?.();
+  } catch {}
+}
+
 function gpuShaderStageBits(): { VERTEX: number; FRAGMENT: number } {
   const s = (globalThis as { GPUShaderStage?: { VERTEX?: number; FRAGMENT?: number } })
     .GPUShaderStage;
@@ -124,24 +135,8 @@ function gpuShaderStageBits(): { VERTEX: number; FRAGMENT: number } {
   };
 }
 
-function gpuBufferUsageBits(): {
-  VERTEX: number;
-  INDEX: number;
-  STORAGE: number;
-  UNIFORM: number;
-  COPY_DST: number;
-} {
-  const u = (
-    globalThis as {
-      GPUBufferUsage?: {
-        VERTEX?: number;
-        INDEX?: number;
-        STORAGE?: number;
-        UNIFORM?: number;
-        COPY_DST?: number;
-      };
-    }
-  ).GPUBufferUsage;
+function gpuBufferUsageBits() {
+  const u = (globalThis as { GPUBufferUsage?: Partial<typeof GPUBufferUsage> }).GPUBufferUsage;
   return {
     VERTEX: u?.VERTEX ?? GPU_BUFFER_USAGE_VERTEX,
     INDEX: u?.INDEX ?? GPU_BUFFER_USAGE_INDEX,
@@ -179,9 +174,11 @@ export class FaunaPass implements RenderPass {
   #lodRanges: readonly (readonly FaunaMeshRange[])[] = [];
   readonly #pendingOverrides = new Map<number, FaunaPlanOverrideMesh>();
   readonly #gpuOverrides = new Map<number, UploadedPlanOverride>();
+  readonly #pendingSkins = new Map<number, FaunaSkinUploadInput>();
 
   #shadows: ShadowResources | null = null;
   #ambient: AmbientResources | null = null;
+  #skins: FaunaSkinLibrary | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
 
@@ -276,6 +273,26 @@ export class FaunaPass implements RenderPass {
     return this.#contactShadowsEnabled;
   }
 
+  /** True when the active GPU supports `bc5-rg-unorm` fauna UV detail skins. */
+  get supportsBc5Skins(): boolean {
+    return this.#skins?.supportsBc5 === true;
+  }
+
+  /** Uploads or clears a colour-free UV skin pair for `planId` (`0..4`, safe before/after `init`). */
+  async setPlanSkin(planId: number, skin: FaunaSkinUploadInput | null): Promise<boolean> {
+    if (!Number.isInteger(planId) || planId < 0 || planId >= FAUNA_PLAN_COUNT) return false;
+    if (!skin) {
+      this.#pendingSkins.delete(planId);
+      this.#skins?.clearPlanSkin(planId);
+      return true;
+    }
+    this.#pendingSkins.set(planId, skin);
+    if (this.#skins && !this.#destroyed) {
+      return this.#skins.uploadPlanSkin(planId, skin);
+    }
+    return false;
+  }
+
   /**
    * Registers or clears a runtime `.glb` mesh override (`#5230`) for `planId` (`0..4`).
    * Safe to call before or after `init()`; `null` restores the procedural v2 mesh cleanly.
@@ -284,12 +301,8 @@ export class FaunaPass implements RenderPass {
     if (!Number.isInteger(planId) || planId < 0 || planId >= FAUNA_PLAN_COUNT) return;
     const prevGpu = this.#gpuOverrides.get(planId);
     if (prevGpu) {
-      try {
-        prevGpu.vertexBuffer.destroy();
-      } catch {}
-      try {
-        prevGpu.indexBuffer.destroy();
-      } catch {}
+      safeDispose(() => prevGpu.vertexBuffer.destroy());
+      safeDispose(() => prevGpu.indexBuffer.destroy());
       this.#gpuOverrides.delete(planId);
     }
     if (!override) {
@@ -336,6 +349,7 @@ export class FaunaPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
     let shadows: ShadowResources | null = null;
     let ambient: AmbientResources | null = null;
+    let skins: FaunaSkinLibrary | null = null;
 
     try {
       const atlas = buildAllFaunaMeshes();
@@ -346,29 +360,18 @@ export class FaunaPass implements RenderPass {
       const layout = device.createBindGroupLayout({
         label: 'fauna',
         entries: [
-          {
-            binding: 0,
-            visibility: vfStage,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 1,
-            visibility: vfStage,
-            buffer: { type: 'uniform' },
-          },
-          {
-            binding: 2,
-            visibility: stage.VERTEX,
-            buffer: { type: 'read-only-storage' },
-          },
+          { binding: 0, visibility: vfStage, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: vfStage, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: stage.VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
 
       shadows = ShadowResources.acquire(device);
       ambient = AmbientResources.acquire(device);
+      skins = createFaunaSkinLibrary(device);
       const pipelineLayout = device.createPipelineLayout({
         label: 'fauna',
-        bindGroupLayouts: [layout, shadows.layout, ambient.layout],
+        bindGroupLayouts: [layout, shadows.layout, ambient.layout, skins.layout],
       });
 
       const compilePipelines = async (
@@ -493,6 +496,7 @@ export class FaunaPass implements RenderPass {
       if (this.#destroyed || token !== this.#initToken) {
         shadows.release();
         ambient.release();
+        skins.destroy();
         return;
       }
 
@@ -529,6 +533,7 @@ export class FaunaPass implements RenderPass {
         paramsBuffer.destroy();
         shadows.release();
         ambient.release();
+        skins.destroy();
         return;
       }
 
@@ -549,30 +554,23 @@ export class FaunaPass implements RenderPass {
       }
       this.#shadows = shadows;
       this.#ambient = ambient;
+      this.#skins = skins;
+      for (const [planId, sk] of this.#pendingSkins) {
+        void skins.uploadPlanSkin(planId, sk).catch(() => {});
+      }
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
       this.#uploadedInstanceCount = -1;
       this.stats.lastUploadedBytes = 0;
     } catch (err) {
-      try {
-        vertexBuffer?.destroy();
-      } catch {}
-      try {
-        indexBuffer?.destroy();
-      } catch {}
-      try {
-        instanceBuffer?.destroy();
-      } catch {}
-      try {
-        paramsBuffer?.destroy();
-      } catch {}
-      try {
-        shadows?.release();
-      } catch {}
-      try {
-        ambient?.release();
-      } catch {}
+      safeDispose(() => vertexBuffer?.destroy());
+      safeDispose(() => indexBuffer?.destroy());
+      safeDispose(() => instanceBuffer?.destroy());
+      safeDispose(() => paramsBuffer?.destroy());
+      safeDispose(() => shadows?.release());
+      safeDispose(() => ambient?.release());
+      safeDispose(() => skins?.destroy());
       if (token === this.#initToken) {
         this.#destroyed = true;
       }
@@ -604,6 +602,7 @@ export class FaunaPass implements RenderPass {
       !this.#paramsBuffer ||
       !this.#shadows ||
       !this.#ambient ||
+      !this.#skins ||
       !ring ||
       !ctx.frameUniforms ||
       !ctx.view ||
@@ -766,9 +765,11 @@ export class FaunaPass implements RenderPass {
         );
       }
 
+      this.#skins.flushRetired();
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
       pass.setBindGroup(2, this.#ambient.bindGroup);
+      pass.setBindGroup(3, this.#skins.bindGroup);
 
       // 1. Grounded contact AO / shadow discs beneath grounded (`grazer`, `burrower`) and
       // low-hovering (`construct`) fauna, drawn before opaque creature bodies so hooves & limbs
@@ -911,40 +912,26 @@ export class FaunaPass implements RenderPass {
     this.#lodRanges = [];
 
     for (const ov of this.#gpuOverrides.values()) {
-      try {
-        ov.vertexBuffer.destroy();
-      } catch {}
-      try {
-        ov.indexBuffer.destroy();
-      } catch {}
+      safeDispose(() => ov.vertexBuffer.destroy());
+      safeDispose(() => ov.indexBuffer.destroy());
     }
     this.#gpuOverrides.clear();
 
-    try {
-      this.#vertexBuffer?.destroy();
-    } catch {}
+    safeDispose(() => this.#vertexBuffer?.destroy());
     this.#vertexBuffer = null;
-    try {
-      this.#indexBuffer?.destroy();
-    } catch {}
+    safeDispose(() => this.#indexBuffer?.destroy());
     this.#indexBuffer = null;
-    try {
-      this.#instanceBuffer?.destroy();
-    } catch {}
+    safeDispose(() => this.#instanceBuffer?.destroy());
     this.#instanceBuffer = null;
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {}
+    safeDispose(() => this.#paramsBuffer?.destroy());
     this.#paramsBuffer = null;
 
-    try {
-      this.#shadows?.release();
-    } catch {}
+    safeDispose(() => this.#shadows?.release());
     this.#shadows = null;
-    try {
-      this.#ambient?.release();
-    } catch {}
+    safeDispose(() => this.#ambient?.release());
     this.#ambient = null;
+    safeDispose(() => this.#skins?.destroy());
+    this.#skins = null;
     this.#uploadedInstanceCount = -1;
     this.stats.lastUploadedBytes = 0;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;

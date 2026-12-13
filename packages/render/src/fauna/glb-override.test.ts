@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { MODEL_MASK, MODEL_MASK_BYTES, MODEL_VERTEX_LAYOUT } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { octEncode } from '../wgsl/octahedral.ts';
 import {
@@ -9,7 +12,17 @@ import {
   FAUNA_OVERRIDE_VERTEX_FLOATS,
   type FaunaGlbOverrideMesh,
 } from './glb-override.ts';
-import { FAUNA_PLAN_ID, type FaunaMeshRange } from './types.ts';
+import {
+  buildFaunaRgbaMips,
+  createFaunaSkinLibrary,
+  decodeFaunaSkinPng,
+  FAUNA_SKIN_UNIFORMS_BYTES,
+  type FaunaSkinLibrary,
+  type FaunaSkinLibraryOptions,
+  type FaunaSkinRgbaPixels,
+  type FaunaSkinUploadInput,
+} from './skins.ts';
+import { FAUNA_PLAN_ID, type FaunaBodyPlan, type FaunaMeshRange } from './types.ts';
 
 interface TestRuntimeGlbInput {
   readonly positions: Float32Array;
@@ -359,5 +372,124 @@ describe('createFaunaOverrideStore', () => {
     setPlanOverride.mockClear();
     store.applyToPass({ setPlanOverride });
     expect(setPlanOverride).toHaveBeenCalledWith(1, null);
+  });
+});
+
+describe('Meshopt fauna GLB decoding & FaunaSkinLibrary (#5648)', () => {
+  const repoRoot = resolve(import.meta.dirname, '../../../..');
+  const faunaDir = join(repoRoot, 'assets', 'models', 'fauna');
+
+  it('decodes all 5 committed EXT_meshopt_compression fauna GLBs within 10x 8 ms budget', async () => {
+    const manifest = JSON.parse(readFileSync(join(faunaDir, 'manifest.json'), 'utf8')) as {
+      models: Array<{ plan: FaunaBodyPlan; file: string; vertexCount: number }>;
+    };
+    expect(manifest.models).toHaveLength(5);
+
+    for (const entry of manifest.models) {
+      const bytes = new Uint8Array(readFileSync(join(faunaDir, entry.file)));
+      let mesh: FaunaGlbOverrideMesh | undefined;
+      const m = await measureBudget(
+        () => {
+          mesh = decodeFaunaGlbOverride(bytes, { plan: entry.plan });
+        },
+        { rounds: 3, warmups: 1 },
+      );
+      // Budget: 8 ms (`BUDGETS.modelLoadMs`, Rule 9: assert at 10x ceiling via perfkit).
+      console.info(
+        `[fauna glb-override] ${entry.plan} Meshopt decode: ${m.ms.toFixed(2)} ms (${m.normalisedMs.toFixed(2)} ms norm)`,
+      );
+      expect(m.normalisedMs).toBeLessThan(80);
+      expect(mesh?.vertexCount).toBe(entry.vertexCount);
+      expect(mesh?.lodRanges).toHaveLength(3);
+      expect(mesh?.vertexFloats).toBe(12);
+    }
+  });
+
+  it('initializes 1x1 neutral placeholders on frame 0 and uploads BC5 KTX2 + RGBA8 skins cleanly', async () => {
+    expect(FAUNA_SKIN_UNIFORMS_BYTES).toBe(32);
+    const createdTextures: Array<{
+      format: string;
+      width: number;
+      destroy: ReturnType<typeof vi.fn>;
+    }> = [];
+    const writeTexture = vi.fn();
+    const writeBuffer = vi.fn();
+    const mockDevice = {
+      features: new Set<string>(['texture-compression-bc']),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      createSampler: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createTexture: vi.fn((desc: { format: string; size: { width: number } }) => {
+        const tex = {
+          format: desc.format,
+          width: desc.size.width,
+          createView: () => ({}),
+          destroy: vi.fn(),
+        };
+        createdTextures.push(tex);
+        return tex;
+      }),
+      queue: { writeBuffer, writeTexture },
+    } as unknown as GPUDevice;
+
+    const opts: FaunaSkinLibraryOptions = { preferBc5: true };
+    const lib: FaunaSkinLibrary = createFaunaSkinLibrary(mockDevice, opts);
+    expect(lib.supportsBc5).toBe(true);
+    expect(lib.residentCount).toBe(0);
+    expect(lib.isPlanResident(0)).toBe(false);
+    // Frame 0 placeholder textures are 1x1 rgba8unorm (2 textures: normal + mr).
+    expect(createdTextures).toHaveLength(2);
+    expect(createdTextures[0]?.width).toBe(1);
+
+    // Upload real committed 512x512 BC5 KTX2 skin for grazer (plan 0).
+    const normalBytes = new Uint8Array(
+      readFileSync(join(faunaDir, 'grazer/grazer.skin.normal.ktx2')),
+    );
+    const mrBytes = new Uint8Array(readFileSync(join(faunaDir, 'grazer/grazer.skin.mr.ktx2')));
+    const bcPayload: FaunaSkinUploadInput = { format: 'bc5', normalBytes, mrBytes };
+    expect(await lib.uploadPlanSkin(0, bcPayload)).toBe(true);
+    expect(lib.residentCount).toBe(1);
+    expect(lib.isPlanResident(0)).toBe(true);
+    expect(createdTextures.some((t) => t.format === 'bc5-rg-unorm' && t.width === 512)).toBe(true);
+
+    lib.flushRetired();
+    expect(createdTextures[0]?.destroy).toHaveBeenCalledTimes(1);
+    lib.clearPlanSkin(0);
+    expect(lib.residentCount).toBe(0);
+    lib.destroy();
+
+    // RGBA8 fallback + 3D normal mip renormalization check.
+    const rgba = new Uint8Array(4 * 4 * 4);
+    for (let i = 0; i < 16; i++) {
+      rgba[i * 4] = 128;
+      rgba[i * 4 + 1] = 128;
+      rgba[i * 4 + 2] = 255;
+      rgba[i * 4 + 3] = 255;
+    }
+    const mips = buildFaunaRgbaMips(4, 4, rgba, true);
+    expect(mips).toHaveLength(3);
+    expect(mips[2]?.data[2]).toBe(255);
+
+    const pngDecodeMock: (b: Uint8Array) => Promise<FaunaSkinRgbaPixels> = async () => ({
+      width: 4,
+      height: 4,
+      data: rgba,
+    });
+    const fbLib = createFaunaSkinLibrary(mockDevice, {
+      preferBc5: false,
+      decodePngFn: pngDecodeMock,
+    });
+    expect(fbLib.supportsBc5).toBe(false);
+    expect(
+      await fbLib.uploadPlanSkin(1, {
+        format: 'png',
+        normalBytes: new Uint8Array(8),
+        mrBytes: new Uint8Array(8),
+      }),
+    ).toBe(true);
+    expect(fbLib.isPlanResident(1)).toBe(true);
+    fbLib.destroy();
+    await expect(decodeFaunaSkinPng(new Uint8Array(4))).rejects.toThrow();
   });
 });
