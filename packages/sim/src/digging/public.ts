@@ -76,5 +76,6 @@ export {
   exportWorldDigSnapshot,
   importWorldDigSnapshot,
   rollbackWorldDigByAuthor,
+  rollbackWorldDigByTask,
   undoWorldDig,
 } from './system.ts';

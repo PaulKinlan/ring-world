@@ -49,6 +49,7 @@ import {
   exportWorldDigSnapshot,
   importWorldDigSnapshot,
   rollbackWorldDigByAuthor,
+  rollbackWorldDigByTask,
   undoWorldDig,
 } from './system.ts';
 
@@ -1130,6 +1131,67 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
     const undone = log.undoLastEdit(store);
     expect(undone?.entry.seq).toBe(2);
     expect(store.editedChunkCount).toBe(0);
+  });
+
+  it('rolls back a long task without losing overlapping human or same-drone edits', () => {
+    const ctx = sharedRingContext(ringSpecFromName('dig-author-test', presets.small).spec);
+    const store = createVolumeStore(ctx);
+    const log = new DigEditLog();
+    const author = 'agent:sidekick:owner:1';
+    const centre = { ts0: 2, s: 16, u: 16, h: heightAt(ctx, 2, 16, 16) - 0.5 };
+    const dig = { kind: 'dig' as const, centre, radiusM: 1.5 };
+    const fill = { ...dig, kind: 'fill' as const, material: ctx.materialIds.rock };
+    for (let i = 0; i < 130; i++) {
+      log.applyEdit(ctx, store, i % 2 ? fill : dig, i, {
+        author,
+        authorKind: 'agent',
+        taskId: 'a',
+        opId: `a:${i}`,
+      });
+      if (i === 0)
+        log.applyEdit(ctx, store, { ...fill, radiusM: 1 }, i, { author: 'human', taskId: 'a' });
+    }
+    log.applyEdit(ctx, store, dig, 130, { author, authorKind: 'agent', taskId: 'b', opId: 'b:0' });
+    const kept = log.entries.filter((e) => e.author !== author || e.taskId !== 'a');
+    expect(log.rollbackByTask(ctx, store, author, 'missing').removedCount).toBe(0);
+    const result = log.rollbackByTask(ctx, store, author, 'a');
+    expect(result.removedCount).toBe(130);
+    expect(result.removed[0]?.opId).toBe('a:0');
+    expect(log.entries.map((e) => [e.seq, e.taskId, e.opId])).toEqual([
+      [2, 'a', undefined],
+      [132, 'b', 'b:0'],
+    ]);
+    const expected = replayEdits(ctx, kept);
+    expect(store.listEditedChunks()).toEqual(expected.listEditedChunks());
+    for (const key of store.listEditedChunks()) {
+      expect(new Uint8Array(store.packChunk(key))).toEqual(new Uint8Array(expected.packChunk(key)));
+    }
+    expect(log.rollbackByTask(ctx, store, author, 'a').touched).toEqual([]);
+    expect(log.rollbackByTask(ctx, store, author, 'b').removedCount).toBe(1);
+    expect(log.undoLastEdit(store)?.entry.author).toBe('human');
+    expect(store.editedChunkCount).toBe(0);
+  });
+
+  it('uses actor reach instead of camera reach and syncs task rollback to the world', () => {
+    const spec = ringSpecFromName('dig-author-world', presets.small).spec;
+    const ctx = sharedRingContext(spec);
+    const centre = { ts0: 2, s: 16, u: 16, h: heightAt(ctx, 2, 16, 16) - 0.5 };
+    const far = { ...centre, u: 200 };
+    const w = createWorld([DIGGING_FLAG]);
+    setRing(w, spec, centre, [0, -0.5]);
+    const op = { kind: 'dig' as const, centre, radiusM: 2 };
+    for (const reachOrigin of [far, { ...centre, h: Number.NaN }]) {
+      expect(applyDigOp(w, op, { reachOrigin }).reason).toBe('out-of-reach');
+    }
+    setRing(w, spec, far, [0, -0.5]);
+    expect(applyDigOp(w, op).reason).toBe('out-of-reach');
+    const opts = { author: 'agent:helper', authorKind: 'agent' as const, taskId: 'a', opId: 'a:1' };
+    expect(applyDigOp(w, op, { ...opts, reachOrigin: centre }).entry).toMatchObject(opts);
+    drainDirtyChunks(w);
+    const rb = rollbackWorldDigByTask(w, opts.author, opts.taskId);
+    expect(rb?.removedCount).toBe(1);
+    expect(rb?.dirtyChunks.length).toBeGreaterThan(0);
+    expect(getActiveDigVolume(w)).toBeNull();
   });
 
   it('forwards author options through applyDigOp and supports rollbackWorldDigByAuthor', () => {

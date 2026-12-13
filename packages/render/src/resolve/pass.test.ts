@@ -826,6 +826,7 @@ describe('frame hooks', () => {
     expect(RESOLVE_COMPUTE_WGSL).toContain('override R_USE_SPEC: bool = false;');
     expect(RESOLVE_COMPUTE_WGSL).toContain('override R_NEED_RESET: bool = false;');
     expect(RESOLVE_COMPUTE_WGSL).toContain('override R_SCALE_ONE: bool = false;');
+    expect(RESOLVE_COMPUTE_WGSL).toContain('override R_HAS_REACTIVE: bool = true;');
     expect(RESOLVE_COMPUTE_WGSL).toContain('if (params.mode.y <= 0.5)');
     const motionIdx = RESOLVE_COMPUTE_WGSL.indexOf('textureLoad(motionTex');
     const workIdx = RESOLVE_COMPUTE_WGSL.indexOf('let centre = toWorkFast(');
@@ -913,13 +914,14 @@ describe('frame hooks', () => {
       run(640, 640, false);
       expect(asyncDescs).toHaveLength(0);
 
-      // Frame 1 steady state (no motion, 1:1 scale): kicks off async specialization.
+      // Frame 1 steady state (no motion, 1:1 scale, no reactive mask): kicks off async specialization.
       run(640, 640, false);
       expect(asyncDescs).toHaveLength(1);
       expect(asyncDescs[0]?.constants).toEqual({
         R_USE_SPEC: 1,
         R_NEED_RESET: 0,
         R_SCALE_ONE: 1,
+        R_HAS_REACTIVE: 0,
       });
       expect(asyncDescs[0]?.moduleLabel).toBe('resolve compute');
 
@@ -943,7 +945,19 @@ describe('frame hooks', () => {
         R_USE_SPEC: 1,
         R_NEED_RESET: 0,
         R_SCALE_ONE: 0,
+        R_HAS_REACTIVE: 0,
       });
+      // Binding a reactive mask specializes a separate pipeline with R_HAS_REACTIVE = 1.
+      pass.setReactiveMaskView({} as GPUTextureView);
+      run(480, 640, true);
+      expect(asyncDescs).toHaveLength(3);
+      expect(asyncDescs[2]?.constants).toEqual({
+        R_USE_SPEC: 1,
+        R_NEED_RESET: 0,
+        R_SCALE_ONE: 0,
+        R_HAS_REACTIVE: 1,
+      });
+      pass.setReactiveMaskView(null);
       const motionMod = modules.find((m) => m.label === 'resolve compute motion');
       const csBody = motionMod?.code.slice(motionMod.code.indexOf('fn resolveAt')) ?? '';
       expect(csBody).toContain('if (true)');
