@@ -1707,12 +1707,27 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(wgsl).toContain('fn seasonTurnTint(');
       expect(wgsl).toContain('fn seasonSnowOnFlat(');
       expect(wgsl).toContain('fn treeLeafThinKeep(');
-      expect(wgsl).toContain('leafKeepThresh <= 0.01');
+      for (const entry of ['vs', 'vsPrepass']) {
+        const vertex = wgsl.slice(wgsl.indexOf(`fn ${entry}(`));
+        expect(vertex).toMatch(
+          /if \(leafKeepThresh <= 0\.01\) \{\s*out\.clipPos = vec4<f32>\(2\.0, 2\.0, 2\.0, 1\.0\);\s*return out;\s*\}/,
+        );
+        expect(vertex.indexOf('return out;')).toBeLessThan(vertex.indexOf('computeTreeMeshGeom('));
+      }
     }
     for (const wgsl of [TREE_IMPOSTOR_SHADER_WGSL, TREE_IMPOSTOR_SHADER_F16_WGSL]) {
       expect(wgsl).toContain('@group(0) @binding(8) var<uniform> palette: SpeciesPalette;');
       expect(wgsl).toContain('fn impostorLeafWeight(');
-      expect(wgsl).toContain('fn impostorSeasonKeep(');
+      const keep = wgsl.slice(
+        wgsl.indexOf('fn impostorSeasonKeep('),
+        wgsl.indexOf('fn shadeImpostorSample('),
+      );
+      expect(keep).toMatch(/leaf >= 0\.999[\s\S]*return true;[\s\S]*palette\.entries/);
+      expect(keep).toMatch(
+        /colors\.autumn\.a <= 0\.5[\s\S]*return true;[\s\S]*albedoSample\.rgb \//,
+      );
+      // Both alpha-tested entry points must use the same coverage test.
+      expect(wgsl.match(/!impostorSeasonKeep\(albedoSample,/g)).toHaveLength(2);
       expect(wgsl).toContain('seasonTurnTint(');
       expect(wgsl).toContain('seasonSnowOnFlat(');
     }
