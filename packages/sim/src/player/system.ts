@@ -30,8 +30,9 @@ import {
 import { isFiniteRingPos, isValidCircumference, wrapPlayerDeltaS } from './geom.ts';
 import { type PlacementResult, resolvePlacement, type SafePlacementOptions } from './place.ts';
 import { defaultGroundForRing, isFullRingSpec } from './ring-ground.ts';
+import { enforceWalkUnderTerrainSafety, type WalkUnderTerrainRecovery } from './safety.ts';
 
-export { defaultGroundForRing, isFullRingSpec };
+export { defaultGroundForRing, isFullRingSpec, type WalkUnderTerrainRecovery };
 
 import {
   applyTraversalStepSmoothing,
@@ -47,14 +48,6 @@ import {
   type TraversalFeelState,
   type TraversalFeelStepOut,
 } from './traversal-feel.ts';
-
-/**
- * Optional per-world Walk-mode under-terrain safety hook (registered by `digging/system.ts`
- * when a carved volume is attached). Returns a safe recovery foot elevation (metres) if the
- * capsule fell below the solid foundation shell or became trapped inside solid terrain, or
- * `null` when standing/moving cleanly in open air (including carved pits, shafts, and tunnels).
- */
-export type WalkUnderTerrainRecovery = (foot: Readonly<RingPos>) => number | null;
 
 interface PlayerRuntime {
   capsule: CapsuleState;
@@ -311,56 +304,7 @@ function keepClearOfSpinAxis(capsule: CapsuleState, radiusM: number, circumferen
   }
 }
 const SPIN_AXIS_CLEARANCE_M = 2;
-const WALK_UNDER_TERRAIN_TOLERANCE_M = 0.45;
 const scratchAxisFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-const scratchSafetyFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
-
-/**
- * Hard Walk-mode safety invariant: ensures the capsule can never fall underneath the terrain
- * shell into the underside void or remain trapped inside solid ground after excavation, undo,
- * fill, or steep-slope contact, while allowing free traversal inside carved pits and tunnels.
- */
-function enforceWalkUnderTerrainSafety(
-  rt: PlayerRuntime,
-  ground: Ground,
-  circumferenceM: number,
-): void {
-  const foot = getFootPos(rt.capsule, circumferenceM, scratchSafetyFoot);
-  if (!isFiniteRingPos(foot)) return;
-
-  let recoveryH: number | null = null;
-  if (rt.walkRecovery !== null) {
-    try {
-      recoveryH = rt.walkRecovery(foot);
-    } catch {
-      recoveryH = null;
-    }
-  } else if (rt.customGround === null) {
-    // Untouched ring default ground is a single-valued heightfield (no caves/tunnels).
-    let groundH = Number.NaN;
-    try {
-      groundH = ground.heightAt(foot.ts0, foot.s, foot.u);
-    } catch {
-      groundH = Number.NaN;
-    }
-    if (Number.isFinite(groundH) && foot.h < groundH - WALK_UNDER_TERRAIN_TOLERANCE_M) {
-      recoveryH = groundH;
-    }
-  }
-
-  if (recoveryH !== null && Number.isFinite(recoveryH)) {
-    const deltaH = recoveryH - foot.h;
-    if (Number.isFinite(deltaH) && deltaH > 0) {
-      rt.capsule.localH += deltaH;
-    }
-    if (rt.capsule.velH < 0) rt.capsule.velH = 0;
-    rt.capsule.grounded = true;
-    rt.capsule.onSteepSlope = false;
-    rt.capsule.groundNormal[0] = 0;
-    rt.capsule.groundNormal[1] = 0;
-    rt.capsule.groundNormal[2] = 1;
-  }
-}
 
 function resetRuntimeOnRingDetach(world: World): void {
   if (!isWorldObject(world)) return;
@@ -577,7 +521,13 @@ export const system: System = {
         spinFrame,
       );
       if (spinFrame !== undefined) keepClearOfSpinAxis(rt.capsule, ring.radiusM, C);
-      enforceWalkUnderTerrainSafety(rt, ground, C);
+      enforceWalkUnderTerrainSafety(
+        rt.capsule,
+        ground,
+        C,
+        rt.walkRecovery,
+        rt.customGround === null,
+      );
       if (feelEnabled && wasGroundedBeforeStep && rt.capsule.grounded && !effectiveJumpPressed) {
         const footHAfterStep = rt.capsule.origin.h + rt.capsule.localH;
         applyTraversalStepSmoothing(rt.feel, footHAfterStep - footHBeforeStep, reducedMotion);

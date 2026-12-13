@@ -697,7 +697,11 @@ describe('player system', () => {
     stepWorld(world, systems, input({}), { x: 0, y: 0 }, 1 / 60);
 
     // Force capsule 5 m below default heightfield terrain: next Walk tick must lift cleanly onto surface.
-    const cap = getPlayerState(world);
+    const cap = getPlayerState(world) as {
+      localH: number;
+      velH: number;
+      grounded: boolean;
+    } | null;
     expect(cap).not.toBeNull();
     if (!cap) return;
     cap.localH -= 5;
@@ -733,7 +737,7 @@ describe('player system', () => {
             hitNormal: [0, 0, 1],
           };
         }
-        return { pos: to, hitNormal: null };
+        return { pos: to };
       },
     });
     stepWorld(overhangWorld, systems, input({}), { x: 0, y: 0 }, 1 / 60);
