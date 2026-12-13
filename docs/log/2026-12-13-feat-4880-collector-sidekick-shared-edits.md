@@ -4,7 +4,9 @@
 - **Branch:** `antigravity/feat-4880-collector-sidekick-shared-edits`
 - **Issue:** `#4880` (`docs/tasks/collector-sidekick-shared-edits.md`)
 - **PR:** `#5809` (`Closes #4880`)
-- **Follow-up `found` issue:** `#5808` (wire `SidekickDO` `worldScope: 'shared'` hook in `sidekick-do.ts`, `RegionShardDO` `/internal/agent-edit` handler in `region-shard-do.ts`, and `targetHM`/`smooth` in `shared-edits/validate.ts`)
+- **Follow-up `found` issues:**
+  - `#5808` (wire `SidekickDO` `worldScope: 'shared'` hook in `sidekick-do.ts`, `RegionShardDO` `/internal/agent-edit` handler in `region-shard-do.ts`, and `targetHM`/`smooth` in `shared-edits/validate.ts`)
+  - `#5813` (`GET /_/sidekick/:id/status` shares `writeOwnerLimiter(20, 0.5)` and can flake `429` in `sidekick-do.worker.test.ts` under concurrent load)
 - **Design:** `docs/design/39-ai-sidekicks.md` (§7 & §9), `docs/design/37-mcp-webmcp-and-shared-worlds.md` (§4)
 
 ## Completed & Verified
