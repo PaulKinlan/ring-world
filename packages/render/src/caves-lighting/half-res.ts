@@ -8,12 +8,12 @@ const GPU_USAGE_TEXTURE_BINDING = 0x04;
 const GPU_USAGE_RENDER_ATTACHMENT = 0x10;
 
 /** Minimum target pixel area above which standalone `CavesLightingPass` renders half-res (`> 720p`). */
-export const HALF_RES_AREA_THRESHOLD = 1280 * 720;
+const HALF_RES_AREA_THRESHOLD = 1280 * 720;
 
 /** Exported bilateral depth-aware upsample WGSL source for standalone >720p frames. */
 export const CAVES_LIGHTING_COMPOSITE_SHADER_WGSL = cavesLightingCompositeWgsl;
 
-export interface HalfResTargetsInfo {
+interface HalfResTargetsInfo {
   readonly view: GPUTextureView;
   readonly compPipeline: GPURenderPipeline;
   readonly compLayout: GPUBindGroupLayout;

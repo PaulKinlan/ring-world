@@ -30,7 +30,7 @@ function clampF16Max(v: number, maxVal: number): number {
   return Number.isFinite(v) && v > 0 ? Math.min(v, maxVal) : 0;
 }
 
-export interface CaveGpuUniformPrepScratch {
+interface CaveGpuUniformPrepScratch {
   readonly pointScratch: Float32Array;
   readonly pointDist: Float32Array;
   readonly shaftScratch: Float32Array;
