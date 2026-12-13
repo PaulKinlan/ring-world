@@ -1,24 +1,7 @@
 ;; Synchronous zero-import WAT/WASM kernel for per-frame fauna culling,
 ;; body-plan bucketing (0..4), and 64-byte GPU instance packing (<= 4,096 B).
 (module
-  (memory (export "memory") 4)
-
-  ;; IEEE-754 finite check: abs(x) < +inf returns 1 for finite floats, 0 for NaN/+-Inf.
-  (func $is_finite_f64 (param $x f64) (result i32)
-    (f64.lt (f64.abs (local.get $x)) (f64.const inf))
-  )
-
-  (func $is_finite_f32 (param $x f32) (result i32)
-    (f32.lt (f32.abs (local.get $x)) (f32.const inf))
-  )
-
-  ;; JavaScript truncated remainder parity: a % b = a - trunc(a / b) * b
-  (func $fmod_f64 (param $a f64) (param $b f64) (result f64)
-    (f64.sub
-      (local.get $a)
-      (f64.mul (f64.trunc (f64.div (local.get $a) (local.get $b))) (local.get $b))
-    )
-  )
+  (memory (export "memory") 4 512)
 
   ;; Executes Pass 1 (cull + record survivors into candPtr + count buckets[0..4]),
   ;; prefix sums bucketOffsets[0..4], and Pass 2 (scatter 64-byte GPU instances).
@@ -26,8 +9,10 @@
   (func (export "pack_fauna") (param $cfg i32) (result i32)
     (local $circ f64)
     (local $halfCirc f64)
+    (local $negHalfCirc f64)
     (local $tiles f64)
     (local $halfTiles f64)
+    (local $negHalfTiles f64)
     (local $camTs0 f64)
     (local $camS f64)
     (local $camU f64)
@@ -64,6 +49,8 @@
     (local $cursPtr i32)
 
     (local $i i32)
+    (local $off4 i32)
+    (local $off8 i32)
     (local $accepted i32)
     (local $spIdx i32)
     (local $spBase i32)
@@ -80,6 +67,7 @@
     (local $distSq f64)
     (local $behindPad f64)
     (local $cBase i32)
+    (local $addr i32)
 
     (local $p i32)
     (local $cursor i32)
@@ -102,8 +90,10 @@
     ;; Load f64 header params
     (local.set $circ (f64.load offset=0 (local.get $cfg)))
     (local.set $halfCirc (f64.load offset=8 (local.get $cfg)))
+    (local.set $negHalfCirc (f64.neg (local.get $halfCirc)))
     (local.set $tiles (f64.load offset=16 (local.get $cfg)))
     (local.set $halfTiles (f64.load offset=24 (local.get $cfg)))
+    (local.set $negHalfTiles (f64.neg (local.get $halfTiles)))
     (local.set $camTs0 (f64.load offset=32 (local.get $cfg)))
     (local.set $camS (f64.load offset=40 (local.get $cfg)))
     (local.set $camU (f64.load offset=48 (local.get $cfg)))
@@ -147,6 +137,7 @@
     ;; Pass 1: Cull creatures around camera, wrap seam, count per bodyPlan.
     (local.set $i (i32.const 0))
     (local.set $accepted (i32.const 0))
+    (local.set $cBase (local.get $candPtr))
     (block $done_p1
       (loop $loop_p1
         (br_if $done_p1 (i32.ge_s (local.get $i) (local.get $limit)))
@@ -163,51 +154,48 @@
           (local.set $spBase
             (i32.add (local.get $speciesPtr) (i32.mul (local.get $spIdx) (i32.const 48)))
           )
-          ;; Check valid flag at +44
           (br_if $skip_p1 (f32.eq (f32.load offset=44 (local.get $spBase)) (f32.const 0.0)))
 
-          ;; Load ts0 (or 0.0) & finite guard
+          (local.set $off8 (i32.shl (local.get $i) (i32.const 3)))
+
+          ;; Early reject on cross-ring u (catches NaN, +-Inf, and |du|^2 > maxDistSq before ts0/s/h loads or seam wrap)
+          (local.set $rawU (f64.load (i32.add (local.get $uPtr) (local.get $off8))))
+          (br_if $skip_p1 (i32.eqz (f64.lt (f64.abs (local.get $rawU)) (f64.const inf))))
+          (local.set $du (f64.sub (local.get $rawU) (local.get $camU)))
+          (br_if $skip_p1 (i32.eqz (f64.le (f64.mul (local.get $du) (local.get $du)) (local.get $maxDistSq))))
+
+          ;; Load ts0 (or 0.0) & rawS with finite guards
           (if (i32.lt_s (local.get $i) (local.get $ts0Len))
             (then
-              (local.set $ts0
-                (f64.load (i32.add (local.get $ts0Ptr) (i32.shl (local.get $i) (i32.const 3))))
-              )
-              (br_if $skip_p1 (i32.eqz (call $is_finite_f64 (local.get $ts0))))
+              (local.set $ts0 (f64.load (i32.add (local.get $ts0Ptr) (local.get $off8))))
+              (br_if $skip_p1 (i32.eqz (f64.lt (f64.abs (local.get $ts0)) (f64.const inf))))
             )
             (else
               (local.set $ts0 (f64.const 0.0))
             )
           )
 
-          (local.set $rawS
-            (f64.load (i32.add (local.get $sPtr) (i32.shl (local.get $i) (i32.const 3))))
-          )
-          (br_if $skip_p1 (i32.eqz (call $is_finite_f64 (local.get $rawS))))
-
-          (local.set $rawU
-            (f64.load (i32.add (local.get $uPtr) (i32.shl (local.get $i) (i32.const 3))))
-          )
-          (br_if $skip_p1 (i32.eqz (call $is_finite_f64 (local.get $rawU))))
-
-          (local.set $rawH32
-            (f32.load (i32.add (local.get $hPtr) (i32.shl (local.get $i) (i32.const 2))))
-          )
-          (br_if $skip_p1 (i32.eqz (call $is_finite_f32 (local.get $rawH32))))
-          (local.set $rawH (f64.promote_f32 (local.get $rawH32)))
+          (local.set $rawS (f64.load (i32.add (local.get $sPtr) (local.get $off8))))
+          (br_if $skip_p1 (i32.eqz (f64.lt (f64.abs (local.get $rawS)) (f64.const inf))))
 
           ;; Seam-safe tile wrap
           (local.set $dt (f64.sub (local.get $ts0) (local.get $camTs0)))
           (if
             (i32.or
               (f64.gt (local.get $dt) (local.get $halfTiles))
-              (f64.lt (local.get $dt) (f64.neg (local.get $halfTiles)))
+              (f64.lt (local.get $dt) (local.get $negHalfTiles))
             )
             (then
-              (local.set $dt (call $fmod_f64 (local.get $dt) (local.get $tiles)))
+              (local.set $dt
+                (f64.sub
+                  (local.get $dt)
+                  (f64.mul (f64.trunc (f64.div (local.get $dt) (local.get $tiles))) (local.get $tiles))
+                )
+              )
               (if (f64.gt (local.get $dt) (local.get $halfTiles))
                 (then (local.set $dt (f64.sub (local.get $dt) (local.get $tiles))))
                 (else
-                  (if (f64.lt (local.get $dt) (f64.neg (local.get $halfTiles)))
+                  (if (f64.lt (local.get $dt) (local.get $negHalfTiles))
                     (then (local.set $dt (f64.add (local.get $dt) (local.get $tiles))))
                   )
                 )
@@ -225,14 +213,19 @@
           (if
             (i32.or
               (f64.gt (local.get $ds) (local.get $halfCirc))
-              (f64.le (local.get $ds) (f64.neg (local.get $halfCirc)))
+              (f64.le (local.get $ds) (local.get $negHalfCirc))
             )
             (then
-              (local.set $ds (call $fmod_f64 (local.get $ds) (local.get $circ)))
+              (local.set $ds
+                (f64.sub
+                  (local.get $ds)
+                  (f64.mul (f64.trunc (f64.div (local.get $ds) (local.get $circ))) (local.get $circ))
+                )
+              )
               (if (f64.gt (local.get $ds) (local.get $halfCirc))
                 (then (local.set $ds (f64.sub (local.get $ds) (local.get $circ))))
                 (else
-                  (if (f64.le (local.get $ds) (f64.neg (local.get $halfCirc)))
+                  (if (f64.le (local.get $ds) (local.get $negHalfCirc))
                     (then (local.set $ds (f64.add (local.get $ds) (local.get $circ))))
                   )
                 )
@@ -240,21 +233,10 @@
             )
           )
 
-          (local.set $du (f64.sub (local.get $rawU) (local.get $camU)))
-          (local.set $dh (f64.sub (local.get $rawH) (local.get $camH)))
-          (local.set $distSq
-            (f64.add
-              (f64.add
-                (f64.mul (local.get $ds) (local.get $ds))
-                (f64.mul (local.get $du) (local.get $du))
-              )
-              (f64.mul (local.get $dh) (local.get $dh))
-            )
-          )
-          ;; Skip if distSq > maxDistSq or NaN
+          ;; Reject behind-camera and out-of-2D-radius before loading hPtr[i]
+          (local.set $distSq (f64.add (f64.mul (local.get $ds) (local.get $ds)) (f64.mul (local.get $du) (local.get $du))))
           (br_if $skip_p1 (i32.eqz (f64.le (local.get $distSq) (local.get $maxDistSq))))
 
-          ;; Behind-camera cull
           (local.set $behindPad (f64.promote_f32 (f32.load offset=8 (local.get $spBase))))
           (br_if $skip_p1
             (f64.lt
@@ -266,10 +248,19 @@
             )
           )
 
-          ;; Extract planId (0..4) & check bucket overflow against cap (always safe since accepted < cap)
-          (local.set $planId
-            (i32.trunc_f32_s (f32.load offset=0 (local.get $spBase)))
+          (local.set $rawH32 (f32.load (i32.add (local.get $hPtr) (i32.shl (local.get $i) (i32.const 2)))))
+          (br_if $skip_p1 (i32.eqz (f32.lt (f32.abs (local.get $rawH32)) (f32.const inf))))
+          (local.set $dh (f64.sub (f64.promote_f32 (local.get $rawH32)) (local.get $camH)))
+          (br_if $skip_p1
+            (i32.eqz
+              (f64.le
+                (f64.add (local.get $distSq) (f64.mul (local.get $dh) (local.get $dh)))
+                (local.get $maxDistSq)
+              )
+            )
           )
+
+          (local.set $planId (i32.trunc_f32_s (f32.load offset=0 (local.get $spBase))))
           (if (i32.lt_s (local.get $planId) (i32.const 0))
             (then (local.set $planId (i32.const 0)))
           )
@@ -278,24 +269,15 @@
           )
 
           ;; Record candidate `{ i, planId, ds32, du32 }` (16 B)
-          (local.set $cBase
-            (i32.add (local.get $candPtr) (i32.shl (local.get $accepted) (i32.const 4)))
-          )
           (i32.store offset=0 (local.get $cBase) (local.get $i))
-          (i32.store offset=4 (local.get $cBase) (local.get $planId))
+          (i32.store offset=4 (local.get $cBase) (i32.or (i32.shl (local.get $spIdx) (i32.const 3)) (local.get $planId)))
           (f32.store offset=8 (local.get $cBase) (f32.demote_f64 (local.get $ds)))
           (f32.store offset=12 (local.get $cBase) (f32.demote_f64 (local.get $du)))
+          (local.set $cBase (i32.add (local.get $cBase) (i32.const 16)))
 
           ;; lens[planId]++
-          (i32.store
-            (i32.add (local.get $lensPtr) (i32.shl (local.get $planId) (i32.const 2)))
-            (i32.add
-              (i32.load
-                (i32.add (local.get $lensPtr) (i32.shl (local.get $planId) (i32.const 2)))
-              )
-              (i32.const 1)
-            )
-          )
+          (local.set $addr (i32.add (local.get $lensPtr) (i32.shl (local.get $planId) (i32.const 2))))
+          (i32.store (local.get $addr) (i32.add (i32.load (local.get $addr)) (i32.const 1)))
           (local.set $accepted (i32.add (local.get $accepted) (i32.const 1)))
         )
 
@@ -314,17 +296,10 @@
     (block $done_pref
       (loop $loop_pref
         (br_if $done_pref (i32.ge_s (local.get $p) (i32.const 5)))
-        (i32.store
-          (i32.add (local.get $offsPtr) (i32.shl (local.get $p) (i32.const 2)))
-          (local.get $cursor)
-        )
-        (i32.store
-          (i32.add (local.get $cursPtr) (i32.shl (local.get $p) (i32.const 2)))
-          (local.get $cursor)
-        )
-        (local.set $bLen
-          (i32.load (i32.add (local.get $lensPtr) (i32.shl (local.get $p) (i32.const 2))))
-        )
+        (local.set $off4 (i32.shl (local.get $p) (i32.const 2)))
+        (i32.store (i32.add (local.get $offsPtr) (local.get $off4)) (local.get $cursor))
+        (i32.store (i32.add (local.get $cursPtr) (local.get $off4)) (local.get $cursor))
+        (local.set $bLen (i32.load (i32.add (local.get $lensPtr) (local.get $off4))))
         (local.set $cursor (i32.add (local.get $cursor) (local.get $bLen)))
         (local.set $p (i32.add (local.get $p) (i32.const 1)))
         (br $loop_pref)
@@ -333,36 +308,28 @@
 
     ;; Pass 2: Stream survivors into bucket-ordered 64-byte GPU instances.
     (local.set $p (i32.const 0))
+    (local.set $cBase (local.get $candPtr))
     (block $done_p2
       (loop $loop_p2
         (br_if $done_p2 (i32.ge_s (local.get $p) (local.get $accepted)))
 
-        (local.set $cBase
-          (i32.add (local.get $candPtr) (i32.shl (local.get $p) (i32.const 4)))
-        )
         (local.set $i (i32.load offset=0 (local.get $cBase)))
-        (local.set $planId (i32.load offset=4 (local.get $cBase)))
+        (local.set $spIdx (i32.load offset=4 (local.get $cBase)))
+        (local.set $planId (i32.and (local.get $spIdx) (i32.const 7)))
+        (local.set $spIdx (i32.shr_u (local.get $spIdx) (i32.const 3)))
         (local.set $candDs (f32.load offset=8 (local.get $cBase)))
         (local.set $candDu (f32.load offset=12 (local.get $cBase)))
+        (local.set $cBase (i32.add (local.get $cBase) (i32.const 16)))
 
         ;; slot = cursors[planId]++
-        (local.set $slot
-          (i32.load (i32.add (local.get $cursPtr) (i32.shl (local.get $planId) (i32.const 2))))
-        )
-        (i32.store
-          (i32.add (local.get $cursPtr) (i32.shl (local.get $planId) (i32.const 2)))
-          (i32.add (local.get $slot) (i32.const 1))
-        )
-        (local.set $oBase
-          (i32.add (local.get $outPtr) (i32.shl (local.get $slot) (i32.const 6)))
-        )
+        (local.set $addr (i32.add (local.get $cursPtr) (i32.shl (local.get $planId) (i32.const 2))))
+        (local.set $slot (i32.load (local.get $addr)))
+        (i32.store (local.get $addr) (i32.add (local.get $slot) (i32.const 1)))
+        (local.set $oBase (i32.add (local.get $outPtr) (i32.shl (local.get $slot) (i32.const 6))))
 
-        ;; Species record base
-        (local.set $spIdx
-          (i32.load16_u
-            (i32.add (local.get $spIdPtr) (i32.shl (local.get $i) (i32.const 1)))
-          )
-        )
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+
+        ;; Species record base (spIdx unpacked from cand)
         (local.set $spBase
           (i32.add (local.get $speciesPtr) (i32.mul (local.get $spIdx) (i32.const 48)))
         )
@@ -370,26 +337,20 @@
         ;; posScale: (ds, du, absH, scaleM)
         (f32.store offset=0 (local.get $oBase) (local.get $candDs))
         (f32.store offset=4 (local.get $oBase) (local.get $candDu))
-        (f32.store offset=8 (local.get $oBase)
-          (f32.load (i32.add (local.get $hPtr) (i32.shl (local.get $i) (i32.const 2))))
-        )
+        (f32.store offset=8 (local.get $oBase) (f32.load (i32.add (local.get $hPtr) (local.get $off4))))
         (f32.store offset=12 (local.get $oBase) (f32.load offset=4 (local.get $spBase)))
 
         ;; yawRad
-        (local.set $yaw
-          (f32.load (i32.add (local.get $yawPtr) (i32.shl (local.get $i) (i32.const 2))))
-        )
-        (if (i32.eqz (call $is_finite_f32 (local.get $yaw)))
+        (local.set $yaw (f32.load (i32.add (local.get $yawPtr) (local.get $off4))))
+        (if (i32.eqz (f32.lt (f32.abs (local.get $yaw)) (f32.const inf)))
           (then (local.set $yaw (f32.const 0.0)))
         )
 
         ;; pitchRad
         (if (i32.lt_s (local.get $i) (local.get $pitchLen))
           (then
-            (local.set $pitch
-              (f32.load (i32.add (local.get $pitchPtr) (i32.shl (local.get $i) (i32.const 2))))
-            )
-            (if (i32.eqz (call $is_finite_f32 (local.get $pitch)))
+            (local.set $pitch (f32.load (i32.add (local.get $pitchPtr) (local.get $off4))))
+            (if (i32.eqz (f32.lt (f32.abs (local.get $pitch)) (f32.const inf)))
               (then (local.set $pitch (f32.const 0.0)))
             )
           )
@@ -402,10 +363,8 @@
         (local.set $speed (f64.const 0.0))
         (if (i32.lt_s (local.get $i) (local.get $speedLen))
           (then
-            (local.set $rawH32
-              (f32.load (i32.add (local.get $speedPtr) (i32.shl (local.get $i) (i32.const 2))))
-            )
-            (if (call $is_finite_f32 (local.get $rawH32))
+            (local.set $rawH32 (f32.load (i32.add (local.get $speedPtr) (local.get $off4))))
+            (if (f32.lt (f32.abs (local.get $rawH32)) (f32.const inf))
               (then
                 (local.set $speed (f64.max (f64.const 0.0) (f64.promote_f32 (local.get $rawH32))))
               )
@@ -414,16 +373,12 @@
           (else
             (if (i32.lt_s (local.get $i) (local.get $velLen))
               (then
-                (local.set $rawH32
-                  (f32.load (i32.add (local.get $velSPtr) (i32.shl (local.get $i) (i32.const 2))))
-                )
-                (local.set $phase32
-                  (f32.load (i32.add (local.get $velUPtr) (i32.shl (local.get $i) (i32.const 2))))
-                )
+                (local.set $rawH32 (f32.load (i32.add (local.get $velSPtr) (local.get $off4))))
+                (local.set $phase32 (f32.load (i32.add (local.get $velUPtr) (local.get $off4))))
                 (if
                   (i32.and
-                    (call $is_finite_f32 (local.get $rawH32))
-                    (call $is_finite_f32 (local.get $phase32))
+                    (f32.lt (f32.abs (local.get $rawH32)) (f32.const inf))
+                    (f32.lt (f32.abs (local.get $phase32)) (f32.const inf))
                   )
                   (then
                     (local.set $vs (f64.promote_f32 (local.get $rawH32)))
@@ -452,29 +407,37 @@
         (local.set $phase32 (f32.const 0.0))
         (if (i32.lt_s (local.get $i) (local.get $phaseLen))
           (then
-            (local.set $phase32
-              (f32.load (i32.add (local.get $phasePtr) (i32.shl (local.get $i) (i32.const 2))))
-            )
-            (if (i32.eqz (call $is_finite_f32 (local.get $phase32)))
+            (local.set $phase32 (f32.load (i32.add (local.get $phasePtr) (local.get $off4))))
+            (if (i32.eqz (f32.lt (f32.abs (local.get $phase32)) (f32.const inf)))
               (then
-                (local.set $phaseMod
-                  (call $fmod_f64
-                    (f64.mul (f64.convert_i32_s (local.get $i)) (f64.const 0.73))
-                    (f64.const 6.283185307179586)
+                (local.set $phaseMod (f64.mul (f64.convert_i32_s (local.get $i)) (f64.const 0.73)))
+                (local.set $phase32
+                  (f32.demote_f64
+                    (f64.sub
+                      (local.get $phaseMod)
+                      (f64.mul
+                        (f64.trunc (f64.div (local.get $phaseMod) (f64.const 6.283185307179586)))
+                        (f64.const 6.283185307179586)
+                      )
+                    )
                   )
                 )
-                (local.set $phase32 (f32.demote_f64 (local.get $phaseMod)))
               )
             )
           )
           (else
-            (local.set $phaseMod
-              (call $fmod_f64
-                (f64.mul (f64.convert_i32_s (local.get $i)) (f64.const 0.73))
-                (f64.const 6.283185307179586)
+            (local.set $phaseMod (f64.mul (f64.convert_i32_s (local.get $i)) (f64.const 0.73)))
+            (local.set $phase32
+              (f32.demote_f64
+                (f64.sub
+                  (local.get $phaseMod)
+                  (f64.mul
+                    (f64.trunc (f64.div (local.get $phaseMod) (f64.const 6.283185307179586)))
+                    (f64.const 6.283185307179586)
+                  )
+                )
               )
             )
-            (local.set $phase32 (f32.demote_f64 (local.get $phaseMod)))
           )
         )
 
@@ -484,15 +447,11 @@
         (f32.store offset=24 (local.get $oBase) (local.get $speedNorm))
         (f32.store offset=28 (local.get $oBase) (local.get $phase32))
 
-        ;; baseAlbedoRough: (r, g, b, heightAspect)
-        (f32.store offset=32 (local.get $oBase) (f32.load offset=20 (local.get $spBase)))
-        (f32.store offset=36 (local.get $oBase) (f32.load offset=24 (local.get $spBase)))
+        ;; baseAlbedoRough + accentPlan (64-bit loads)
+        (i64.store offset=32 (local.get $oBase) (i64.load offset=20 align=4 (local.get $spBase)))
         (f32.store offset=40 (local.get $oBase) (f32.load offset=28 (local.get $spBase)))
         (f32.store offset=44 (local.get $oBase) (f32.load offset=12 (local.get $spBase)))
-
-        ;; accentPlan: (accentR, accentG, accentB, planId)
-        (f32.store offset=48 (local.get $oBase) (f32.load offset=32 (local.get $spBase)))
-        (f32.store offset=52 (local.get $oBase) (f32.load offset=36 (local.get $spBase)))
+        (i64.store offset=48 (local.get $oBase) (i64.load offset=32 align=8 (local.get $spBase)))
         (f32.store offset=56 (local.get $oBase) (f32.load offset=40 (local.get $spBase)))
         (f32.store offset=60 (local.get $oBase) (f32.convert_i32_s (local.get $planId)))
 
