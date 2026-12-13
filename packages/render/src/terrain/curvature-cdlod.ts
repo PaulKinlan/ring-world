@@ -138,18 +138,14 @@ export class CurvatureBiasScratch {
 const _defaultCurvScratch = new CurvatureBiasScratch();
 
 function tileMetrics(
+  input: CurvatureSelectionInput,
   level: number,
   ts: number,
   tu: number,
-  camTs0: number,
-  camS: number,
-  camU: number,
   dz: number,
-  C: number,
   fwdX: number,
   fwdY: number,
   fwdZ: number,
-  focalPx: number,
 ): {
   readonly minDist: number;
   readonly maxCornerDist: number;
@@ -157,16 +153,18 @@ function tileMetrics(
   readonly viewDot: number;
   readonly screenPx: number;
 } {
+  const { cam, ring, focalPx } = input;
+  const C = ring.circumferenceM;
   const edgeM = tileEdgeM(level);
   const scale0 = 1 << level;
   const tileTs0 = ts * scale0;
   const centerTs0 = level === 0 ? tileTs0 : tileTs0 + (scale0 >> 1);
   const centerS = level === 0 ? TILE_BASE_M * 0.5 : 0;
-  const dsCenter = deltaAlong(camTs0, camS, centerTs0, centerS, C);
+  const dsCenter = deltaAlong(cam.ts0, cam.s, centerTs0, centerS, C);
   const halfEdge = edgeM * 0.5;
   const ds0 = dsCenter - halfEdge;
   const ds1 = dsCenter + halfEdge;
-  const du0 = tu * edgeM - camU;
+  const du0 = tu * edgeM - cam.u;
   const du1 = du0 + edgeM;
   const clampS = ds0 > 0 ? ds0 : Math.min(0, ds1);
   const clampU = du0 > 0 ? du0 : Math.min(0, du1);
@@ -200,7 +198,7 @@ function hasFinerNeighborForChild(
   // Check the 4 outer edges (2 sub-edges each at childLevel).
   const wTs = floorMod(cts - 1, nChild);
   const eTs = floorMod(cts + 2, nChild);
-  if (
+  return (
     scratch.lookup(childLevel, wTs, ctu) >= 0 ||
     scratch.lookup(childLevel, wTs, ctu + 1) >= 0 ||
     scratch.lookup(childLevel, eTs, ctu) >= 0 ||
@@ -209,10 +207,7 @@ function hasFinerNeighborForChild(
     scratch.lookup(childLevel, cts + 1, ctu - 1) >= 0 ||
     scratch.lookup(childLevel, cts, ctu + 2) >= 0 ||
     scratch.lookup(childLevel, cts + 1, ctu + 2) >= 0
-  ) {
-    return true;
-  }
-  return false;
+  );
 }
 
 function hasCoarserNeighbor(
@@ -235,6 +230,72 @@ function hasCoarserNeighbor(
   if ((tu & 1) === 0 && scratch.lookup(pLevel, pTs, pTu - 1) >= 0) return true;
   if ((tu & 1) === 1 && scratch.lookup(pLevel, pTs, pTu + 1) >= 0) return true;
   return false;
+}
+
+function isFlatSibling(
+  input: CurvatureSelectionInput,
+  work: CurvatureBiasScratch,
+  sib: CurvatureTileSlot,
+  level: number,
+  pMinDist: number,
+): boolean {
+  const errM = input.tileCurvature(level, sib.key.ts, sib.key.tu);
+  if (errM === null || errM > FLAT_MERGE_MAX_ERR_M) return false;
+  if ((errM * input.focalPx) / Math.max(1, pMinDist) > FLAT_MERGE_MAX_SCREEN_PX) return false;
+  return !hasFinerNeighborForChild(work, level, sib.key.ts, sib.key.tu, input.ring.circumferenceM);
+}
+
+function hasBlockingFinerNeighbor(
+  work: CurvatureBiasScratch,
+  tiles: CurvatureTileSlot[],
+  level: number,
+  ots: number,
+  otu: number,
+  C: number,
+  pMinDist: number,
+): boolean {
+  const nbIdx = work.lookup(level, ots, otu);
+  return (
+    nbIdx >= 0 &&
+    hasFinerNeighborForChild(work, level, ots, otu, C) &&
+    pMinDist < (tiles[nbIdx] as CurvatureTileSlot).morphEnd
+  );
+}
+
+function isQuadSafeToMerge(
+  input: CurvatureSelectionInput,
+  work: CurvatureBiasScratch,
+  tiles: CurvatureTileSlot[],
+  t: CurvatureTileSlot,
+  t10: CurvatureTileSlot,
+  t01: CurvatureTileSlot,
+  t11: CurvatureTileSlot,
+  level: number,
+  ts1: number,
+  pMinDist: number,
+): boolean {
+  if (
+    !isFlatSibling(input, work, t, level, pMinDist) ||
+    !isFlatSibling(input, work, t10, level, pMinDist) ||
+    !isFlatSibling(input, work, t01, level, pMinDist) ||
+    !isFlatSibling(input, work, t11, level, pMinDist)
+  ) {
+    return false;
+  }
+  const C = input.ring.circumferenceM;
+  const nAtL = tilesAround(level, C);
+  const tsPrev = floorMod(t.key.ts - 1, nAtL);
+  const tsNext2 = floorMod(t.key.ts + 2, nAtL);
+  return !(
+    hasBlockingFinerNeighbor(work, tiles, level, tsPrev, t.key.tu, C, pMinDist) ||
+    hasBlockingFinerNeighbor(work, tiles, level, tsPrev, t.key.tu + 1, C, pMinDist) ||
+    hasBlockingFinerNeighbor(work, tiles, level, tsNext2, t.key.tu, C, pMinDist) ||
+    hasBlockingFinerNeighbor(work, tiles, level, tsNext2, t.key.tu + 1, C, pMinDist) ||
+    hasBlockingFinerNeighbor(work, tiles, level, t.key.ts, t.key.tu - 1, C, pMinDist) ||
+    hasBlockingFinerNeighbor(work, tiles, level, ts1, t.key.tu - 1, C, pMinDist) ||
+    hasBlockingFinerNeighbor(work, tiles, level, t.key.ts, t.key.tu + 2, C, pMinDist) ||
+    hasBlockingFinerNeighbor(work, tiles, level, ts1, t.key.tu + 2, C, pMinDist)
+  );
 }
 
 function writeTileSlot(
@@ -326,67 +387,24 @@ export function applyCurvatureBiasInto(
     const pu0 = pTu * pEdge;
     if (pu0 < -halfW || pu0 + pEdge > halfW) continue;
 
-    const m = tileMetrics(
-      level + 1,
-      pTs,
-      pTu,
-      cam.ts0,
-      cam.s,
-      cam.u,
-      dz,
-      C,
-      fwdX,
-      fwdY,
-      fwdZ,
-      focalPx,
-    );
+    const m = tileMetrics(input, level + 1, pTs, pTu, dz, fwdX, fwdY, fwdZ);
     if (m.minDist < FLAT_MERGE_MIN_DIST_FACTOR * pEdge) continue;
 
-    const sibs = [i, s10, s01, s11] as const;
-    let allFlat = true;
-    for (let k = 0; k < 4; k++) {
-      const sib = tiles[sibs[k] as number] as CurvatureTileSlot;
-      const errM = input.tileCurvature(level, sib.key.ts, sib.key.tu);
-      if (errM === null || errM > FLAT_MERGE_MAX_ERR_M) {
-        allFlat = false;
-        break;
-      }
-      if ((errM * focalPx) / Math.max(1, m.minDist) > FLAT_MERGE_MAX_SCREEN_PX) {
-        allFlat = false;
-        break;
-      }
-      if (hasFinerNeighborForChild(work, level, sib.key.ts, sib.key.tu, C)) {
-        allFlat = false;
-        break;
-      }
+    const t10 = tiles[s10] as CurvatureTileSlot;
+    const t01 = tiles[s01] as CurvatureTileSlot;
+    const t11 = tiles[s11] as CurvatureTileSlot;
+    if (
+      totalWrite >= work.tileActive.length ||
+      !isQuadSafeToMerge(input, work, tiles, t, t10, t01, t11, level, ts1, m.minDist)
+    ) {
+      continue;
     }
-    // Never shrink an outer `L` neighbor's morphStart below any `(L - 1)` neighbor's corners.
-    const nAtL = tilesAround(level, C);
-    let touchesFinerChain = false;
-    for (const [ots, otu] of [
-      [floorMod(t.key.ts - 1, nAtL), t.key.tu],
-      [floorMod(t.key.ts - 1, nAtL), t.key.tu + 1],
-      [floorMod(t.key.ts + 2, nAtL), t.key.tu],
-      [floorMod(t.key.ts + 2, nAtL), t.key.tu + 1],
-      [t.key.ts, t.key.tu - 1],
-      [ts1, t.key.tu - 1],
-      [t.key.ts, t.key.tu + 2],
-      [ts1, t.key.tu + 2],
-    ] as const) {
-      const nbIdx = work.lookup(level, ots, otu);
-      if (nbIdx >= 0 && hasFinerNeighborForChild(work, level, ots, otu, C)) {
-        const nb = tiles[nbIdx] as CurvatureTileSlot;
-        if (m.minDist < nb.morphEnd) {
-          touchesFinerChain = true;
-          break;
-        }
-      }
-    }
-    if (touchesFinerChain) continue;
-    if (!allFlat || totalWrite >= work.tileActive.length) continue;
 
     // Deactivate siblings immediately so outer neighbors stay consistent during Pass 1.
-    for (let k = 0; k < 4; k++) work.tileActive[sibs[k] as number] = 0;
+    work.tileActive[i] = 0;
+    work.tileActive[s10] = 0;
+    work.tileActive[s01] = 0;
+    work.tileActive[s11] = 0;
     const pSlot = allocSlot(tiles, totalWrite);
     const pMorphEnd = baseLodC * pEdge;
     writeTileSlot(
@@ -459,31 +477,19 @@ export function applyCurvatureBiasInto(
     // Ensure splitting keeps every child's farthest corner <= every adjacent L neighbor's morphStart.
     const nAtL = tilesAround(level, C);
     let minAdjLMorphStart = Number.POSITIVE_INFINITY;
-    for (const nbIdx of [
-      work.lookup(level, floorMod(t.key.ts - 1, nAtL), t.key.tu),
-      work.lookup(level, floorMod(t.key.ts + 1, nAtL), t.key.tu),
-      work.lookup(level, t.key.ts, t.key.tu - 1),
-      work.lookup(level, t.key.ts, t.key.tu + 1),
-    ]) {
-      if (nbIdx >= 0) {
-        const ms = (tiles[nbIdx] as CurvatureTileSlot).morphStart;
-        if (ms < minAdjLMorphStart) minAdjLMorphStart = ms;
-      }
-    }
-    const parentMetrics = tileMetrics(
-      level,
-      t.key.ts,
-      t.key.tu,
-      cam.ts0,
-      cam.s,
-      cam.u,
-      dz,
-      C,
-      fwdX,
-      fwdY,
-      fwdZ,
-      focalPx,
-    );
+    const nbW = work.lookup(level, floorMod(t.key.ts - 1, nAtL), t.key.tu);
+    if (nbW >= 0)
+      minAdjLMorphStart = Math.min(minAdjLMorphStart, (tiles[nbW] as CurvatureTileSlot).morphStart);
+    const nbE = work.lookup(level, floorMod(t.key.ts + 1, nAtL), t.key.tu);
+    if (nbE >= 0)
+      minAdjLMorphStart = Math.min(minAdjLMorphStart, (tiles[nbE] as CurvatureTileSlot).morphStart);
+    const nbS = work.lookup(level, t.key.ts, t.key.tu - 1);
+    if (nbS >= 0)
+      minAdjLMorphStart = Math.min(minAdjLMorphStart, (tiles[nbS] as CurvatureTileSlot).morphStart);
+    const nbN = work.lookup(level, t.key.ts, t.key.tu + 1);
+    if (nbN >= 0)
+      minAdjLMorphStart = Math.min(minAdjLMorphStart, (tiles[nbN] as CurvatureTileSlot).morphStart);
+    const parentMetrics = tileMetrics(input, level, t.key.ts, t.key.tu, dz, fwdX, fwdY, fwdZ);
     if (parentMetrics.maxCornerDist > minAdjLMorphStart) {
       continue;
     }
@@ -495,20 +501,7 @@ export function applyCurvatureBiasInto(
       if (u0 + cEdge <= -halfW || u0 >= halfW) continue;
       for (let ds = 0; ds < 2; ds++) {
         const nts = cts + ds;
-        const m = tileMetrics(
-          cLevel,
-          nts,
-          ntu,
-          cam.ts0,
-          cam.s,
-          cam.u,
-          dz,
-          C,
-          fwdX,
-          fwdY,
-          fwdZ,
-          focalPx,
-        );
+        const m = tileMetrics(input, cLevel, nts, ntu, dz, fwdX, fwdY, fwdZ);
         const cSlot = allocSlot(tiles, totalWrite);
         const cMorphEnd = baseLodC * cEdge;
         writeTileSlot(
