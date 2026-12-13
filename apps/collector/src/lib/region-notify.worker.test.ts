@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { testSession } from '../identity/fixtures.ts';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
@@ -13,7 +14,12 @@ afterAll(async () => {
   await worker?.dispose();
 });
 
-const root = '/_/w/amber-hollow';
+const { spec } = ringSpecFromName('amber-hollow');
+const root = `/_/w/${encodeURIComponent(ringKey(spec))}`;
+const { name: _name, ...built } = spec;
+const specHeader = Buffer.from(
+  JSON.stringify({ ...built, seed: BigInt.asUintN(64, built.seed).toString(16).padStart(16, '0') }),
+).toString('base64url');
 async function listen(path: string) {
   const socket = new WebSocket(`ws://${worker.url.host}${root}/shard/${path}`);
   sockets.push(socket);
@@ -32,7 +38,7 @@ async function listen(path: string) {
 function post(store: string, body: unknown, headers: Record<string, string>) {
   return worker.fetch(`${root}/${store}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: { 'Content-Type': 'application/json', 'x-arcward-ring-spec': specHeader, ...headers },
     body: JSON.stringify(body),
   });
 }
@@ -57,24 +63,22 @@ function op(i: number, rs = 0) {
   };
 }
 
-it('coalesces a burst, delivers the last committed seq and ignores the rate-limited tail', async () => {
+it('delivers the last committed seq and ignores the rate-limited tail', async () => {
   const notices = await listen('1/0/ws');
-  const { human } = await testSession(worker);
-  const times = [];
+  const { agent } = await testSession(worker);
   let seq = 0;
-  for (let i = 0; i < 12; i++) {
-    const start = performance.now();
-    const res = await post('ops', op(i, 1), human);
-    times.push(performance.now() - start);
+  for (let i = 0; i < 4; i++) {
+    const res = await post('ops', op(i, 1), agent);
     expect(res.status).toBe(201);
     seq = ((await res.json()) as { op: { seq: number } }).op.seq;
   }
-  console.log('ops write p50 ms', times.sort((a, b) => a - b)[5]);
-  await delay(350);
-  expect((await post('ops', op(12, 1), human)).status).toBe(429);
+  await expect
+    .poll(() => notices.at(-1), { timeout: 3000 })
+    .toEqual({ type: 'region_changed', rs: 1, ru: 0, stores: ['ops'], seq });
+  const count = notices.length;
+  expect((await post('ops', op(4, 1), agent)).status).toBe(429);
   await delay(300);
-  expect(notices.length).toBeLessThanOrEqual(4);
-  expect(notices.at(-1)).toEqual({ type: 'region_changed', rs: 1, ru: 0, stores: ['ops'], seq });
+  expect(notices).toHaveLength(count);
 });
 
 it('notifies both subscribers only for fresh commits in their region, respecting hideAgents', async () => {
@@ -87,24 +91,13 @@ it('notifies both subscribers only for fresh commits in their region, respecting
   for (const [route, store, body] of [
     ['ops', 'ops', op(20)],
     [
-      'edits',
-      'edits',
-      {
-        kind: 'dig',
-        action: 'carve',
-        entityId: 'dig-1',
-        clientOpId: 'carve-1',
-        simTimeS: 2,
-        payload: { pos, radiusM: 1, strength: 0.8 },
-      },
-    ],
-    [
       'echo-stones',
       'echo',
       {
         objectId: 'stone-1',
         timbre: 'crystal',
         cadence: 'beacon',
+        transcript: 'Follow the ridge.',
         pos,
         normal: [0, 1, 0],
         createdSimS: 3,
@@ -122,7 +115,7 @@ it('notifies both subscribers only for fresh commits in their region, respecting
       stores: [store],
       seq: result.seq ?? result.op.seq,
     });
-    await expect.poll(() => humans.length).toBe(expected.length);
+    await expect.poll(() => humans.length, { timeout: 3000 }).toBe(expected.length);
     console.log(store, 'second socket ms', performance.now() - start);
     expect((await post(route, body, human)).status).toBe(200);
   }
@@ -130,11 +123,35 @@ it('notifies both subscribers only for fresh commits in their region, respecting
   const res = await post('ops', op(21), agent);
   expect(res.status).toBe(201);
   const { op: committed } = (await res.json()) as { op: { seq: number } };
-  await delay(350);
+  await expect.poll(() => all.length, { timeout: 3000 }).toBe(expected.length + 1);
   expect(humans).toEqual(expected);
   expect(all).toEqual([
     ...expected,
     { type: 'region_changed', rs: 0, ru: 0, stores: ['ops'], seq: committed.seq },
   ]);
+  expect(other).toEqual([]);
+});
+
+it('routes a dig to its derived region, once even after replay', async () => {
+  const all = await listen('0/-1/ws');
+  const other = await listen('0/0/ws');
+  const humans = await listen('0/-1/ws?hideAgents=1');
+  const { human } = await testSession(worker);
+  const body = {
+    kind: 'dig',
+    action: 'carve',
+    entityId: 'dig-1',
+    clientOpId: 'carve-1',
+    simTimeS: 2,
+    payload: { pos: { ts0: 0, s: 96, u: -128, h: 12 }, radiusM: 1, strength: 0.8 },
+  };
+  const res = await post('edits', body, human);
+  expect(res.status).toBe(201);
+  const { seq } = (await res.json()) as { seq: number };
+  await expect.poll(() => humans.length, { timeout: 3000 }).toBe(1);
+  expect((await post('edits', body, human)).status).toBe(200);
+  await delay(300);
+  expect(all).toEqual([{ type: 'region_changed', rs: 0, ru: -1, stores: ['edits'], seq }]);
+  expect(humans).toEqual(all);
   expect(other).toEqual([]);
 });

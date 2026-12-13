@@ -12,7 +12,7 @@
 //   - Per-actor sliding 1-second rate buckets (`<= 20/s` ok, `21..40/s` warn+drop, `> 40/s` kick `1008`).
 import type { Env } from '../env.ts';
 import { readLimited, TooLarge } from '../lib/body.ts';
-import { REGION_CHANGE_PATH, type RegionChange, type RegionStore } from '../lib/region-notify.ts';
+import { createRegionNotifier, REGION_CHANGE_PATH } from '../lib/region-notify.ts';
 import {
   createSidekickSharedShardEndpoint,
   INTERNAL_AGENT_EDIT_PATH,
@@ -122,10 +122,7 @@ export class RegionShardDO {
   readonly #removedWhileUnhydrated = new Set<string>();
   #persistChain: Promise<void> = Promise.resolve();
   #alarmArmed = false;
-  #nextNoticeMs = 0;
-  #pendingNotice?: Promise<void>;
-  readonly #changes = new Map<RegionStore, number>();
-  readonly #humanChanges = new Map<RegionStore, number>();
+  readonly #notify: ReturnType<typeof createRegionNotifier>;
 
   constructor(state: DoStateLike, opts: RegionShardDoOptions | Env = {}) {
     const safeOpts =
@@ -134,6 +131,7 @@ export class RegionShardDO {
         : {};
     this.#state = state;
     this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
+    this.#notify = createRegionNotifier(state, this.#now, (ws) => this.#readAttachment(ws));
     if (typeof safeOpts.createSocketPair === 'function') {
       this.#createSocketPair = safeOpts.createSocketPair;
     }
@@ -286,24 +284,7 @@ export class RegionShardDO {
     } catch {
       return noStoreJson({ error: 'invalid url' }, 400);
     }
-    if (url.pathname === REGION_CHANGE_PATH) {
-      if (request.method !== 'POST') return noStoreMethodNotAllowed('POST');
-      // Only the Worker can reach this path. No agent hydration or storage I/O required.
-      const change = (await request.json()) as RegionChange;
-      if (
-        !change ||
-        !Number.isSafeInteger(change.rs) ||
-        !Number.isSafeInteger(change.ru) ||
-        !Number.isSafeInteger(change.seq) ||
-        change.seq <= 0 ||
-        typeof change.agent !== 'boolean' ||
-        !['ops', 'edits', 'echo'].includes(change.store)
-      ) {
-        return noStoreJson({ error: 'invalid change' }, 400);
-      }
-      await this.#queueChange(change);
-      return new Response(null, { status: 204 });
-    }
+    if (url.pathname === REGION_CHANGE_PATH) return this.#notify(request);
     await this.#ensureHydrated();
     if (url.pathname === INTERNAL_AGENT_EDIT_PATH) {
       if (request.method !== 'POST') return noStoreMethodNotAllowed('POST');
@@ -416,43 +397,6 @@ export class RegionShardDO {
       }),
     );
     return attachment;
-  }
-
-  // Leading edge plus one trailing flush, shared by all writes during the cooldown.
-  // The internal fetch stays open until delivery; no periodic timer or idle alarm.
-  #queueChange({ rs, ru, store, seq, agent }: RegionChange): Promise<void> | void {
-    this.#changes.set(store, Math.max(seq, this.#changes.get(store) ?? 0));
-    if (!agent) this.#humanChanges.set(store, Math.max(seq, this.#humanChanges.get(store) ?? 0));
-    if (this.#pendingNotice) return this.#pendingNotice;
-    const flush = () => {
-      this.#pendingNotice = undefined;
-      this.#nextNoticeMs = this.#now() + 250;
-      // seq is a hint, not a shared read cursor: each store has its own sequence.
-      const encode = (changes: Map<RegionStore, number>) =>
-        changes.size
-          ? JSON.stringify({
-              type: 'region_changed',
-              rs,
-              ru,
-              stores: [...changes.keys()],
-              seq: Math.max(...changes.values()),
-            })
-          : null;
-      const all = encode(this.#changes);
-      const humans = encode(this.#humanChanges);
-      this.#changes.clear();
-      this.#humanChanges.clear();
-      for (const ws of this.#state.getWebSockets()) {
-        const attachment = this.#readAttachment(ws);
-        if (!attachment) continue;
-        const notice = attachment.hideAgents ? humans : all;
-        if (notice) safeSend(ws, notice);
-      }
-    };
-    const delay = this.#nextNoticeMs - this.#now();
-    if (delay <= 0) return flush();
-    this.#pendingNotice = new Promise<void>((resolve) => setTimeout(resolve, delay)).then(flush);
-    return this.#pendingNotice;
   }
 
   /** Returns live shard occupancy snapshot (hibernation-safe via `getWebSockets()` + active virtual agents). */
