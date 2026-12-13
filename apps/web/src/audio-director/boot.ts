@@ -5,60 +5,28 @@
 // a lightweight status/mute hook (`window.__arcwardAudioDirector` + `Alt+Shift+D`).
 import {
   type AlpineGlacierHandle,
-  type AlpineGlacierSample,
-  type AlpineGlacierTargets,
   type AmbientMusicController,
   type AudioDirector,
   type AuroraChoirHandle,
-  type AuroraChoirSample,
-  type AuroraChoirTargets,
-  type BeaconChimeParams,
   type BeaconChimesHandle,
   type BiomeAmbienceHandle,
-  type BiomeAmbienceSample,
-  type BiomeAmbienceTargets,
   type BuildersGateHandle,
-  type BuildersGatePhase,
-  type BuildersGateSample,
-  type BuildersGateTargets,
   type CaveDripHandle,
-  type CaveDripSample,
-  type CaveDripTargets,
   type CoralLagoonHandle,
-  type CoralLagoonSample,
-  type CoralLagoonTargets,
   type CylinderResonanceHandle,
-  type CylinderResonanceSample,
-  type CylinderResonanceTargets,
   createAmbientMusicController,
   type DesertCanyonHandle,
-  type DesertCanyonSample,
-  type DesertCanyonTargets,
   type ExcavationBedHandle,
-  type ExcavationBedSample,
-  type ExcavationBedTargets,
-  type ExcavationStratum,
   getSharedAudioDirector,
-  type HabitatAcousticProfile,
   type HabitatAcousticsHandle,
-  type HabitatAcousticsParams,
   habitatProfileFromRing,
   type MusicBloomKind,
   type MusicCaptionEvent,
   type ObsidianSteppeHandle,
-  type ObsidianSteppeSample,
-  type ObsidianSteppeTargets,
-  type PrecipitationKind,
   type RedwoodCanopyHandle,
-  type RedwoodCanopySample,
-  type RedwoodCanopyTargets,
   type ShelterHearthHandle,
-  type ShelterHearthSample,
-  type ShelterHearthTargets,
   type ShelterMaterialKind,
   type SoaringWindHandle,
-  type SoaringWindSample,
-  type SoaringWindTargets,
   type StartAlpineGlacierOptions,
   type StartAuroraChoirOptions,
   type StartBeaconChimesOptions,
@@ -82,23 +50,10 @@ import {
   type StartWaterAcousticsOptions,
   type StormFrontAudioHandle,
   type TidalEstuaryHandle,
-  type TidalEstuarySample,
-  type TidalEstuaryTargets,
   type TransitMaglevHandle,
-  type TransitMaglevLineMode,
-  type TransitMaglevSample,
-  type TransitMaglevTargets,
   type TraversalAudioHandle,
-  type TraversalAudioParams,
-  type TraversalMode,
-  type TraversalSurface,
   type VolcanicGeothermalHandle,
-  type VolcanicGeothermalSample,
-  type VolcanicGeothermalTargets,
   type WaterAcousticsHandle,
-  type WaterAcousticsSample,
-  type WaterAcousticsTargets,
-  type WeatherAudioParams,
 } from '@arcward/audio';
 import { absS, deltaPosS, type LightSample, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
@@ -125,96 +80,56 @@ import {
   createEarnedMomentTracker,
   evaluateEarnedMoment,
 } from '../audio/moments.ts';
+import type { AudioDirectorEngineLoaders } from './engines/loaders.ts';
+import { createAuroraChoirEngine } from './runtime/aurora-choir.ts';
+import { createBeaconsEngine } from './runtime/beacons.ts';
+import { createBiomeEngine } from './runtime/biome.ts';
+import { createBuildersGateEngine } from './runtime/builders-gate.ts';
+import { createCaveDripEngine } from './runtime/cave-drip.ts';
 import {
-  type AudioDirectorEngineLoaders,
-  DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS,
-} from './engines/loaders.ts';
+  createEngineLauncher,
+  type EngineContext,
+  type EngineInputs,
+  safeCall,
+} from './runtime/context.ts';
+import { createCoralLagoonEngine } from './runtime/coral-lagoon.ts';
+import { createCylinderEngine } from './runtime/cylinder.ts';
+import { createDesertEngine } from './runtime/desert.ts';
+import { createExcavationEngine } from './runtime/excavation.ts';
+import { createGlacierEngine } from './runtime/glacier.ts';
+import { createHabitatEngine } from './runtime/habitat.ts';
+import { createMaglevEngine } from './runtime/maglev.ts';
+import { createObsidianSteppeEngine } from './runtime/obsidian-steppe.ts';
+import { createRedwoodCanopyEngine } from './runtime/redwood-canopy.ts';
+import { createShelterEngine } from './runtime/shelter.ts';
+import { createSoaringWindEngine } from './runtime/soaring-wind.ts';
+import { createStormEngine } from './runtime/storm.ts';
+import { createTidalEstuaryEngine } from './runtime/tidal-estuary.ts';
+import { createTraversalEngine } from './runtime/traversal.ts';
+import { createVolcanicEngine } from './runtime/volcanic.ts';
+import { createWaterEngine } from './runtime/water.ts';
 import {
-  AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN,
-  AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS,
-  AUDIO_DIRECTOR_BEACON_BASE_GAIN,
-  AUDIO_DIRECTOR_BIOME_BASE_GAIN,
-  AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
-  AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN,
-  AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN,
-  AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS,
-  AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
-  AUDIO_DIRECTOR_DESERT_BASE_GAIN,
-  AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
-  AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
-  AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
-  AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
-  AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS,
-  AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
-  AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN,
-  AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS,
-  AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
-  AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
   AUDIO_DIRECTOR_STATUS_EVENT,
-  AUDIO_DIRECTOR_STORM_BASE_GAIN,
   AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
-  AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS,
-  AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN,
-  AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN,
-  AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN,
-  AUDIO_DIRECTOR_WATER_BASE_GAIN,
   type AudioDirectorController,
   type AudioDirectorStatus,
   acousticCueToCaptionDetail,
   type BeaconLandmarkCandidate,
-  buildAlpineGlacierSample,
-  buildAuroraChoirSample,
-  buildBeaconChimeParams,
-  buildBiomeAmbienceSample,
-  buildBuildersGateSample,
-  buildCaveDripSample,
-  buildCoralLagoonSample,
-  buildCylinderResonanceSample,
-  buildDesertCanyonSample,
-  buildExcavationBedSample,
-  buildObsidianSteppeSample,
-  buildRedwoodCanopySample,
-  buildShelterHearthSample,
-  buildSoaringWindSample,
-  buildTidalEstuarySample,
-  buildTransitMaglevSample,
-  buildVolcanicGeothermalSample,
-  buildWaterAcousticsSample,
   clamp01,
   classifyTraversalMode,
   createEclipseTracker,
-  deriveHabitatBiomeMix,
   detectEclipseTransition,
   EXCAVATION_ACTIVITY_DECAY_MS,
   extractStormWeatherSample,
-  formatAudioDirectorAuroraChoirStatus,
-  formatAudioDirectorBiomeStatus,
-  formatAudioDirectorBuildersGateStatus,
-  formatAudioDirectorCaveDripStatus,
-  formatAudioDirectorCoralLagoonStatus,
-  formatAudioDirectorCylinderStatus,
-  formatAudioDirectorDesertStatus,
-  formatAudioDirectorExcavationStatus,
-  formatAudioDirectorGlacierStatus,
-  formatAudioDirectorMaglevStatus,
-  formatAudioDirectorObsidianSteppeStatus,
-  formatAudioDirectorRedwoodCanopyStatus,
-  formatAudioDirectorShelterStatus,
-  formatAudioDirectorSoaringWindStatus,
-  formatAudioDirectorTidalEstuaryStatus,
-  formatAudioDirectorVolcanicStatus,
-  formatAudioDirectorWaterStatus,
   isPoseInOptionBWindow,
   normalizeDigStratum,
-  resolveAudioDirectorBeaconStatus,
   resolveTraversalSurfaceForPose,
   ringSpecToHabitatRing,
   ringSpecToMusicSeed,
   shouldToggleAudioDirectorMute,
-  WIND_INTENSITY_FULL_MPS,
   weatherDetailToStormIntensity,
   windSpeedToIntensity,
 } from './types.ts';
@@ -479,23 +394,6 @@ export interface AttachAudioDirectorOptions {
   readonly initialGestureUnlocked?: boolean;
 }
 
-function hasAudioWorkletSupport(ctx: BaseAudioContext): boolean {
-  return (
-    Boolean(ctx.audioWorklet) &&
-    typeof ctx.audioWorklet.addModule === 'function' &&
-    typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode === 'function'
-  );
-}
-
-function safeCall(fn: (() => void) | undefined): void {
-  if (typeof fn !== 'function') return;
-  try {
-    fn();
-  } catch {
-    // Isolate listener or teardown errors.
-  }
-}
-
 function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): void {
   if (!doc || typeof doc.dispatchEvent !== 'function') return;
   try {
@@ -545,202 +443,141 @@ export function attachAudioDirector(
       : AUDIO_DIRECTOR_POLL_MS;
 
   const director = opts.director ?? getSharedAudioDirector({ nowMs });
-  let disposed = false;
-  let unlocked = false;
+  const inputs: EngineInputs = {
+    disposed: false,
+    unlocked: false,
+    windIntensity: 0.2,
+    stormIntensity: 0,
+    enclosure: 0,
+    caveEnclosure: 0,
+    caveDepthM: 0,
+    caveWetness: 0.4,
+    caveThemeOverride: null,
+    caveKindOverride: null,
+    caveFlooded: false,
+    shelterEnclosure: 0,
+    shelterHearthLit: false,
+    shelterHearthWarmth: 0,
+    shelterMaterial: 'timber',
+    shelterBeaconLit: false,
+    shelterPressurized: false,
+    buildersGatePhase: null,
+    craftMounted: false,
+    craftRegime: null,
+    craftSpeedMps: 0,
+    craftAirDensity: null,
+    craftRcsAuthority: 0,
+    craftOrbitalHandoffReady: false,
+    buildersGateCabinPressurized: false,
+    buildersGateProximity: 0,
+    buildersGatePan: 0,
+    buildersGateRailCharge: 0,
+    buildersGateOrbitalHush: 0,
+    maglevLineMode: 'under-floor-tube',
+    maglevSpeedMps: 0,
+    maglevBraking: 0,
+    maglevCabinPressurized: true,
+    soaringThermalOverride: null,
+    soaringCloudOverride: null,
+    soaringBankOverride: null,
+    excavationStratum: 'soil',
+    excavationDigIntensity: 0,
+    excavationDepthM: 0,
+    daylight: 0.85,
+    eclipse: 0,
+    lastAglM: 2,
+    lastGroundH: 12,
+    lastHeightM: 14,
+    reducedMotion: (() => {
+      try {
+        const store = opts.storage !== undefined ? opts.storage : win?.localStorage;
+        const raw = store?.getItem?.(AUDIO_A11Y_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          if (typeof parsed?.reducedMotion === 'boolean') return parsed.reducedMotion;
+        }
+      } catch {
+        // Ignore storage read/parse failures.
+      }
+      try {
+        return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+      } catch {
+        return false;
+      }
+    })(),
+    habitatProfile: habitatProfileFromRing(ringSpecToHabitatRing(app.spec)),
+    traversalMode: 'walk',
+    traversalSurface: 'grass',
+    traversalGrounded: true,
+    traversalSpeedMps: 0,
+    traversalVerticalMps: 0,
+    traversalBankRad: 0,
+    stormPrecipitation: 'rain',
+    stormPrecipIntensity: 0,
+    stormWindMps: 0,
+    stormCellDistM: 50_000,
+    stormAirDensity:
+      typeof app.spec?.atmosphere?.density === 'number' &&
+      Number.isFinite(app.spec.atmosphere.density)
+        ? Math.max(0, Math.min(4, app.spec.atmosphere.density))
+        : 1,
+    auroraGateApproach01: 0,
+    prevAuroraStrength: 0,
+    lastAuroraGlintMs: Number.NEGATIVE_INFINITY,
+    prevWetlandPresence: 0,
+    lastTidalBubbleMs: Number.NEGATIVE_INFINITY,
+    prevCanopyDensity: 0,
+    lastRedwoodDripMs: Number.NEGATIVE_INFINITY,
+    prevSteppePresence: 0,
+    lastObsidianShardMs: Number.NEGATIVE_INFINITY,
+    prevLagoonPresence: 0,
+    lastCoralShrimpMs: Number.NEGATIVE_INFINITY,
+    listenerVelS: 0,
+    listenerVelU: 0,
+    listenerVelH: 0,
+    lastPos: (() => {
+      const live = app.readLiveView?.();
+      return live?.pos ?? app.readCurrentView?.()?.pos ?? null;
+    })(),
+    listenerYawRad: 0,
+  };
   let lastBloom: MusicBloomKind | null = null;
-  let windIntensity = 0.2;
   let stormDuck = 0;
-  let stormIntensity = 0;
-  let enclosure = 0;
-  let caveEnclosure = 0;
-  let caveDepthM = 0;
-  let caveWetness = 0.4;
-  let caveThemeOverride: unknown = null;
-  let caveKindOverride: unknown = null;
-  let caveFlooded = false;
   let hasUndergroundCaveAcoustics = false;
   let lastHandledCaveAcousticsEv: Event | null = null;
   let lastHandledCavesHudEv: Event | null = null;
-  let shelterEnclosure = 0;
-  let shelterHearthLit = false;
-  let shelterHearthWarmth = 0;
-  let shelterMaterial: ShelterMaterialKind = 'timber';
-  let shelterBeaconLit = false;
-  let shelterPressurized = false;
   let lastHandledShelterEv: Event | null = null;
   let lastHandledBeaconEv: Event | null = null;
-  let buildersGatePhase: BuildersGatePhase | null = null;
-  let craftMounted = false;
-  let craftRegime: string | null = null;
-  let craftSpeedMps = 0;
-  let craftAirDensity: number | null = null;
-  let craftRcsAuthority = 0;
-  let craftOrbitalHandoffReady = false;
-  let buildersGateCabinPressurized = false;
-  let buildersGateProximity = 0;
-  let buildersGatePan = 0;
-  let buildersGateRailCharge = 0;
-  let buildersGateOrbitalHush = 0;
   let lastHandledCraftEnvEv: Event | null = null;
   let lastHandledSystemSpaceEv: Event | null = null;
-  let maglevLineMode: TransitMaglevLineMode = 'under-floor-tube';
-  let maglevSpeedMps = 0;
-  let maglevBraking = 0;
-  let maglevCabinPressurized = true;
   let maglevWasArrived = false;
   let maglevWasMoving = false;
   let lastHandledTransitRideEv: Event | null = null;
   let lastHandledTransitRelayEv: Event | null = null;
-  let soaringThermalOverride: number | null = null;
-  let soaringCloudOverride: number | null = null;
-  let soaringBankOverride: number | null = null;
   let soaringWasInThermal = false;
   let soaringWasInCloud = false;
-  let excavationStratum: ExcavationStratum = 'soil';
-  let excavationDigIntensity = 0;
-  let excavationDepthM = 0;
   let excavationLastDigMs = Number.NEGATIVE_INFINITY;
   let lastDigPanelOpen: boolean | undefined;
   let lastHandledDigYieldEv: Event | null = null;
   let lastHandledDigStateEv: Event | null = null;
-  let daylight = 0.85;
-  let eclipse = 0;
-  let lastAglM = 2;
-  let lastGroundH = 12;
-  let lastHeightM = 14;
-  let reducedMotion = (() => {
-    try {
-      const store = opts.storage !== undefined ? opts.storage : win?.localStorage;
-      const raw = store?.getItem?.(AUDIO_A11Y_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (typeof parsed?.reducedMotion === 'boolean') return parsed.reducedMotion;
-      }
-    } catch {
-      // Ignore storage read/parse failures.
-    }
-    try {
-      return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-    } catch {
-      return false;
-    }
-  })();
-  let habitatHandle: HabitatAcousticsHandle | null = null;
-  let habitatActive = false;
-  let habitatProfile: HabitatAcousticProfile = habitatProfileFromRing(
-    ringSpecToHabitatRing(app.spec),
-  );
-  let traversalHandle: TraversalAudioHandle | null = null;
-  let traversalActive = false;
-  let traversalMode: TraversalMode = 'walk';
-  let traversalSurface: TraversalSurface = 'grass';
-  let traversalGrounded = true;
-  let traversalSpeedMps = 0;
-  let traversalVerticalMps = 0;
-  let traversalBankRad = 0;
-  let stormHandle: StormFrontAudioHandle | null = null;
-  let stormActive = false;
-  let stormPrecipitation: PrecipitationKind = 'rain';
-  let stormPrecipIntensity = 0;
-  let stormWindMps = 0;
-  let stormCellDistM = 50_000;
-  let stormAirDensity =
-    typeof app.spec?.atmosphere?.density === 'number' &&
-    Number.isFinite(app.spec.atmosphere.density)
-      ? Math.max(0, Math.min(4, app.spec.atmosphere.density))
-      : 1;
   let lastAutoThunderMs = Number.NEGATIVE_INFINITY;
   let lastHandledWeatherEv: Event | null = null;
   let lastHandledFlashEv: Event | null = null;
-  let biomeHandle: BiomeAmbienceHandle | null = null;
-  let biomeActive = false;
-  let lastBiomeTargets: BiomeAmbienceTargets | null = null;
   let lastBiomeOptionB = false;
   let lastBiomeSubmerged = false;
-  let beaconsHandle: BeaconChimesHandle | null = null;
-  let beaconsActive = false;
-  let lastBeaconParams: BeaconChimeParams | null = null;
-  let waterHandle: WaterAcousticsHandle | null = null;
-  let waterActive = false;
-  let lastWaterTargets: WaterAcousticsTargets | null = null;
-  let cylinderHandle: CylinderResonanceHandle | null = null;
-  let cylinderActive = false;
-  let lastCylinderTargets: CylinderResonanceTargets | null = null;
-  let volcanicHandle: VolcanicGeothermalHandle | null = null;
-  let volcanicActive = false;
-  let lastVolcanicTargets: VolcanicGeothermalTargets | null = null;
-  let glacierHandle: AlpineGlacierHandle | null = null;
-  let glacierActive = false;
-  let lastGlacierTargets: AlpineGlacierTargets | null = null;
-  let desertHandle: DesertCanyonHandle | null = null;
-  let desertActive = false;
-  let lastDesertTargets: DesertCanyonTargets | null = null;
-  let shelterHandle: ShelterHearthHandle | null = null;
-  let shelterActive = false;
-  let lastShelterTargets: ShelterHearthTargets | null = null;
-  let buildersGateHandle: BuildersGateHandle | null = null;
-  let buildersGateActive = false;
-  let lastBuildersGateTargets: BuildersGateTargets | null = null;
-  let maglevHandle: TransitMaglevHandle | null = null;
-  let maglevActive = false;
-  let lastMaglevTargets: TransitMaglevTargets | null = null;
-  let soaringWindHandle: SoaringWindHandle | null = null;
-  let soaringWindActive = false;
-  let lastSoaringWindTargets: SoaringWindTargets | null = null;
-  let excavationHandle: ExcavationBedHandle | null = null;
-  let excavationActive = false;
-  let lastExcavationTargets: ExcavationBedTargets | null = null;
-  let caveDripHandle: CaveDripHandle | null = null;
-  let caveDripActive = false;
-  let lastCaveDripTargets: CaveDripTargets | null = null;
-  let auroraChoirHandle: AuroraChoirHandle | null = null;
-  let auroraChoirActive = false;
-  let lastAuroraChoirTargets: AuroraChoirTargets | null = null;
-  let auroraGateApproach01 = 0;
-  let prevAuroraStrength = 0;
-  let lastAuroraGlintMs = Number.NEGATIVE_INFINITY;
-  let tidalEstuaryHandle: TidalEstuaryHandle | null = null;
-  let tidalEstuaryActive = false;
-  let lastTidalEstuaryTargets: TidalEstuaryTargets | null = null;
-  let prevWetlandPresence = 0;
-  let lastTidalBubbleMs = Number.NEGATIVE_INFINITY;
-  let redwoodCanopyHandle: RedwoodCanopyHandle | null = null;
-  let redwoodCanopyActive = false;
-  let lastRedwoodCanopyTargets: RedwoodCanopyTargets | null = null;
-  let prevCanopyDensity = 0;
-  let lastRedwoodDripMs = Number.NEGATIVE_INFINITY;
-  let obsidianSteppeHandle: ObsidianSteppeHandle | null = null;
-  let obsidianSteppeActive = false;
-  let lastObsidianSteppeTargets: ObsidianSteppeTargets | null = null;
-  let prevSteppePresence = 0;
-  let lastObsidianShardMs = Number.NEGATIVE_INFINITY;
-  let coralLagoonHandle: CoralLagoonHandle | null = null;
-  let coralLagoonActive = false;
-  let lastCoralLagoonTargets: CoralLagoonTargets | null = null;
-  let prevLagoonPresence = 0;
-  let lastCoralShrimpMs = Number.NEGATIVE_INFINITY;
-  let listenerVelS = 0;
-  let listenerVelU = 0;
-  let listenerVelH = 0;
-  let lastPos: RingPos | null = (() => {
-    const live = app.readLiveView?.();
-    return live?.pos ?? app.readCurrentView?.()?.pos ?? null;
-  })();
   let prevViewPos: RingPos | null = null;
   let prevViewYawRad: number | null = null;
   let prevViewTimeMs: number | null = null;
-
   let lastTimeS = (() => {
     const cur = app.readCurrentView?.();
     return cur && Number.isFinite(cur.timeS) ? cur.timeS : 0;
   })();
-  let hasSimTime = false;
-  let repairedMask = 0;
-  let listenerYawRad = (() => {
+  inputs.listenerYawRad = (() => {
     const live = app.readLiveView?.();
     return live && Number.isFinite(live.look[0]) ? live.look[0] : 0;
   })();
-
+  let hasSimTime = false;
+  let repairedMask = 0;
   let momentTracker = createEarnedMomentTracker();
   let eclipseTracker = createEclipseTracker();
 
@@ -751,59 +588,13 @@ export function attachAudioDirector(
   let cachedWorldCtx: RingContext | null = null;
   let pollTimer: ReturnType<typeof setInterval> | undefined;
 
-  const engineLoaders: AudioDirectorEngineLoaders = opts.engineLoaders
-    ? { ...DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS, ...opts.engineLoaders }
-    : DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS;
-  const loadingEngines = new Set<keyof AudioDirectorEngineLoaders>();
-  const failedEngines = new Set<keyof AudioDirectorEngineLoaders>();
-
-  const launchEngine = <K extends keyof AudioDirectorEngineLoaders>(
-    key: K,
-    customFactory: Awaited<ReturnType<AudioDirectorEngineLoaders[K]>> | null | undefined,
-    isAlreadyStarted: () => boolean,
-    shouldActivate: (() => boolean) | null,
-    mount: (
-      ctx: BaseAudioContext,
-      factory: Awaited<ReturnType<AudioDirectorEngineLoaders[K]>>,
-      isCustom: boolean,
-    ) => void,
-  ): void => {
-    if (disposed || isAlreadyStarted() || customFactory === null) return;
-    const ctx = director.context;
-    if (!ctx) return;
-    if (typeof customFactory === 'function') {
-      mount(ctx, customFactory, true);
-      return;
-    }
-    if (!hasAudioWorkletSupport(ctx)) return;
-    if (loadingEngines.has(key) || failedEngines.has(key)) return;
-    if (shouldActivate && !shouldActivate()) return;
-    loadingEngines.add(key);
-    const load = engineLoaders[key] as () => Promise<
-      Awaited<ReturnType<AudioDirectorEngineLoaders[K]>>
-    >;
-    let pending: Promise<Awaited<ReturnType<AudioDirectorEngineLoaders[K]>>>;
-    try {
-      pending = Promise.resolve(load());
-    } catch {
-      loadingEngines.delete(key);
-      failedEngines.add(key);
-      return;
-    }
-    void pending
-      .then((factory) => {
-        loadingEngines.delete(key);
-        if (disposed || isAlreadyStarted() || director.context !== ctx) return;
-        mount(ctx, factory, false);
-      })
-      .catch(() => {
-        loadingEngines.delete(key);
-        failedEngines.add(key);
-      });
-  };
-
+  const { launchEngine, loadingEngines, failedEngines } = createEngineLauncher(
+    opts,
+    director,
+    inputs,
+  );
   const handleMusicCaption = (ev: MusicCaptionEvent): void => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     director.emitCue({
       id: `music-${ev.kind}`,
       kind: 'chime',
@@ -815,7 +606,7 @@ export function attachAudioDirector(
 
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
-      if (disposed) return;
+      if (inputs.disposed) return;
       syncA11yToDirector(director, prefs);
       syncMusicMix(prefs);
       emitStatus();
@@ -829,7 +620,7 @@ export function attachAudioDirector(
   let broadcastingMute = false;
   const muteSub = subscribeAudioMutePreference(
     (muted) => {
-      if (disposed || broadcastingMute) return;
+      if (inputs.disposed || broadcastingMute) return;
       applyMutedState(muted, false);
     },
     { doc, storage: opts.storage },
@@ -846,10 +637,10 @@ export function attachAudioDirector(
           gain: director.getMixState().muted
             ? 0
             : AUDIO_DIRECTOR_MUSIC_BASE_GAIN * initialA11y.ambienceGain,
-          daylight,
-          eclipse,
-          windIntensity,
-          enclosure,
+          daylight: inputs.daylight,
+          eclipse: inputs.eclipse,
+          windIntensity: inputs.windIntensity,
+          enclosure: inputs.enclosure,
           duck: stormDuck,
           mono: initialA11y.monoAudio,
         },
@@ -857,2025 +648,47 @@ export function attachAudioDirector(
         nowMs,
       });
 
-  const syncHabitatParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !habitatHandle) return;
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_HABITAT_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    const biomeMix = deriveHabitatBiomeMix(lastGroundH, lastAglM, app.spec?.oceanFraction);
-    const airDensity =
-      typeof app.spec?.atmosphere?.density === 'number' &&
-      Number.isFinite(app.spec.atmosphere.density)
-        ? app.spec.atmosphere.density
-        : 1;
-    const patch: Partial<HabitatAcousticsParams> = {
-      gain: effectiveGain,
-      biome: biomeMix.biome,
-      forestCanopy: biomeMix.forestCanopy,
-      meadowOpenness: biomeMix.meadowOpenness,
-      coastProximity: biomeMix.coastProximity,
-      aglM: lastAglM,
-      heightM: lastHeightM,
-      daylight,
-      stormIntensity,
-      airDensity,
-      reducedMotion,
-      mono: mix.mono,
-    };
-    try {
-      habitatHandle.setParams(patch);
-    } catch {
-      // Isolate worklet param port errors.
-    }
+  const engineContext: EngineContext = {
+    app,
+    opts,
+    inputs,
+    director,
+    nowMs,
+    a11ySub,
+    music,
+    failedEngines,
+    launchEngine,
+    emitStatus: () => emitStatus(),
   };
-
-  const ensureHabitatStarted = (): void => {
-    launchEngine(
-      'habitat',
-      opts.startHabitat,
-      () => habitatHandle !== null,
-      null,
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const prefs = a11ySub.get();
-        const mix = director.getMixState();
-        const biomeMix = deriveHabitatBiomeMix(lastGroundH, lastAglM, app.spec?.oceanFraction);
-        const airDensity =
-          typeof app.spec?.atmosphere?.density === 'number' &&
-          Number.isFinite(app.spec.atmosphere.density)
-            ? app.spec.atmosphere.density
-            : 1;
-        try {
-          const created = factory(ctx, dest, {
-            ring: ringSpecToHabitatRing(app.spec),
-            initialParams: {
-              gain: mix.muted
-                ? 0
-                : AUDIO_DIRECTOR_HABITAT_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience,
-              biome: biomeMix.biome,
-              forestCanopy: biomeMix.forestCanopy,
-              meadowOpenness: biomeMix.meadowOpenness,
-              coastProximity: biomeMix.coastProximity,
-              aglM: lastAglM,
-              heightM: lastHeightM,
-              daylight,
-              stormIntensity,
-              airDensity,
-              reducedMotion,
-              mono: mix.mono,
-            },
-          });
-          habitatHandle = created;
-          habitatProfile = created.profile;
-          habitatActive = true;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (habitatHandle === created) {
-                habitatActive = true;
-                syncHabitatParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load (incognito/headless/CSP).
-              if (!isCustom) failedEngines.add('habitat');
-              if (habitatHandle === created) {
-                habitatHandle = null;
-                habitatActive = false;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('habitat');
-          habitatHandle = null;
-          habitatActive = false;
-        }
-      },
-    );
-  };
-
-  const syncTraversalParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !traversalHandle) return;
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps;
-    const airDensity =
-      typeof app.spec?.atmosphere?.density === 'number' &&
-      Number.isFinite(app.spec.atmosphere.density)
-        ? app.spec.atmosphere.density
-        : 1;
-    const totalSpeedMps =
-      traversalMode === 'fly' || traversalMode === 'glider' || !traversalGrounded
-        ? Math.hypot(traversalSpeedMps, traversalVerticalMps)
-        : traversalSpeedMps;
-    const patch: Partial<TraversalAudioParams> = {
-      airDensity,
-      mode: traversalMode,
-      surface: traversalSurface,
-      grounded: traversalGrounded,
-      speedMps: totalSpeedMps,
-      verticalSpeedMps: traversalVerticalMps,
-      bankRad: traversalBankRad,
-      gain: effectiveGain,
-      reducedMotion,
-      mono: mix.mono,
-    };
-    try {
-      traversalHandle.setParams(patch);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureTraversalStarted = (): void => {
-    launchEngine(
-      'traversal',
-      opts.startTraversal,
-      () => traversalHandle !== null,
-      null,
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
-        const prefs = a11ySub.get();
-        const mix = director.getMixState();
-        const airDensity =
-          typeof app.spec?.atmosphere?.density === 'number' &&
-          Number.isFinite(app.spec.atmosphere.density)
-            ? app.spec.atmosphere.density
-            : 1;
-        try {
-          const created = factory(ctx, dest, {
-            initialParams: {
-              airDensity,
-              mode: traversalMode,
-              surface: traversalSurface,
-              grounded: traversalGrounded,
-              speedMps: traversalSpeedMps,
-              verticalSpeedMps: traversalVerticalMps,
-              bankRad: traversalBankRad,
-              gain: mix.muted
-                ? 0
-                : AUDIO_DIRECTOR_TRAVERSAL_BASE_GAIN *
-                  prefs.effectsGain *
-                  mix.duckFactors.footsteps,
-              reducedMotion,
-              mono: mix.mono,
-            },
-          });
-          traversalHandle = created;
-          traversalActive = true;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (traversalHandle === created) {
-                traversalActive = true;
-                syncTraversalParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('traversal');
-              if (traversalHandle === created) {
-                traversalHandle = null;
-                traversalActive = false;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('traversal');
-          traversalHandle = null;
-          traversalActive = false;
-        }
-      },
-    );
-  };
-
-  const getSpecAirDensity = (): number => {
-    const raw = app.spec?.atmosphere?.density;
-    return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(4, raw)) : 1;
-  };
-
-  const shouldActivateStorm = (): boolean => {
-    const specDensity = getSpecAirDensity();
-    const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
-    return (
-      effectiveAirDensity > 0.01 &&
-      (stormPrecipIntensity > 0 ||
-        stormIntensity > 0.01 ||
-        stormWindMps > 0.5 ||
-        stormCellDistM < 20_000)
-    );
-  };
-
-  const syncStormParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!stormHandle) {
-      if (unlocked) ensureStormStarted();
-      return;
-    }
-    const mix = director.getMixState();
-    const specDensity = getSpecAirDensity();
-    const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_STORM_BASE_GAIN * prefs.effectsGain * mix.duckFactors.weather;
-    const patch: Partial<WeatherAudioParams> = {
-      precipitation: stormPrecipitation,
-      intensity: effectiveAirDensity <= 0.01 ? 0 : stormPrecipIntensity,
-      windSpeedMps: stormWindMps,
-      airDensity: effectiveAirDensity,
-      shelter: enclosure,
-      gain: effectiveGain,
-      reducedMotion,
-      mono: mix.mono,
-    };
-    try {
-      stormHandle.setParams(patch);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureStormStarted = (force = false): void => {
-    launchEngine(
-      'storm',
-      opts.startStorm,
-      () => stormHandle !== null,
-      force ? null : shouldActivateStorm,
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('weather') ?? director.masterOutput ?? null;
-        const prefs = a11ySub.get();
-        const mix = director.getMixState();
-        const specDensity = getSpecAirDensity();
-        const effectiveAirDensity = specDensity <= 0.01 ? 0 : stormAirDensity;
-        try {
-          const created = factory(ctx, dest, {
-            initialParams: {
-              precipitation: stormPrecipitation,
-              intensity: effectiveAirDensity <= 0.01 ? 0 : stormPrecipIntensity,
-              windSpeedMps: stormWindMps,
-              airDensity: effectiveAirDensity,
-              shelter: enclosure,
-              gain: mix.muted
-                ? 0
-                : AUDIO_DIRECTOR_STORM_BASE_GAIN * prefs.effectsGain * mix.duckFactors.weather,
-              reducedMotion,
-              mono: mix.mono,
-            },
-          });
-          stormHandle = created;
-          stormActive = true;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (stormHandle === created) {
-                stormActive = true;
-                syncStormParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('storm');
-              if (stormHandle === created) {
-                stormHandle = null;
-                stormActive = false;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('storm');
-          stormHandle = null;
-          stormActive = false;
-        }
-      },
-    );
-  };
-
-  const computeCurrentBiomeSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): BiomeAmbienceSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_BIOME_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.soundscape;
-    const effectiveWindMps =
-      stormWindMps > 0 ? stormWindMps : windIntensity * WIND_INTENSITY_FULL_MPS;
-    return buildBiomeAmbienceSample({
-      spec: app.spec,
-      pos: lastPos,
-      altitudeM: lastHeightM,
-      groundH: lastGroundH,
-      windSpeedMps: effectiveWindMps,
-      daylight,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const syncBiomeParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed || !biomeHandle) return;
-    const sample = computeCurrentBiomeSample(prefs);
-    try {
-      lastBiomeTargets = biomeHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureBiomeStarted = (): void => {
-    launchEngine(
-      'biome',
-      opts.startBiome,
-      () => biomeHandle !== null,
-      null,
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('soundscape') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentBiomeSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          biomeHandle = created;
-          biomeActive = true;
-          lastBiomeTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (biomeHandle === created) {
-                biomeActive = true;
-                syncBiomeParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('biome');
-              if (biomeHandle === created) {
-                biomeHandle = null;
-                biomeActive = false;
-                lastBiomeTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('biome');
-          biomeHandle = null;
-          biomeActive = false;
-          lastBiomeTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentBeaconParams = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): BeaconChimeParams => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_BEACON_BASE_GAIN * prefs.uiGain * mix.duckFactors.ui;
-    const candidates =
-      typeof opts.resolveBeaconCandidates === 'function'
-        ? opts.resolveBeaconCandidates(app.spec, lastPos)
-        : undefined;
-    return buildBeaconChimeParams({
-      spec: app.spec,
-      pos: lastPos,
-      listenerYawRad,
-      velS: listenerVelS,
-      velU: listenerVelU,
-      velH: listenerVelH,
-      gain: effectiveGain,
-      baseRootHz: music.profile.rootHz,
-      reducedMotion,
-      monoAudio: mix.mono,
-      candidates,
-    });
-  };
-
-  const syncBeaconParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    const params = computeCurrentBeaconParams(prefs);
-    lastBeaconParams = params;
-    if (!beaconsHandle) {
-      if (unlocked && params.airDensity > 0 && params.sources.length > 0) {
-        ensureBeaconsStarted();
-      }
-      return;
-    }
-    try {
-      beaconsHandle.setParams(params);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureBeaconsStarted = (): void => {
-    launchEngine(
-      'beacons',
-      opts.startBeacons,
-      () => beaconsHandle !== null,
-      () => {
-        const params = computeCurrentBeaconParams();
-        lastBeaconParams = params;
-        return params.airDensity > 0 && params.sources.length > 0;
-      },
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ui') ?? director.masterOutput ?? null;
-        const initialParams = computeCurrentBeaconParams();
-        lastBeaconParams = initialParams;
-        try {
-          const created = factory(ctx, dest, { initialParams });
-          beaconsHandle = created;
-          beaconsActive = true;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (beaconsHandle === created) {
-                beaconsActive = true;
-                syncBeaconParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('beacons');
-              if (beaconsHandle === created) {
-                beaconsHandle = null;
-                beaconsActive = false;
-                lastBeaconParams = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('beacons');
-          beaconsHandle = null;
-          beaconsActive = false;
-          lastBeaconParams = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentWaterSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): WaterAcousticsSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_WATER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildWaterAcousticsSample({
-      spec: app.spec,
-      pos: lastPos,
-      altitudeM: lastHeightM,
-      groundH: lastGroundH,
-      windIntensity,
-      stormIntensity,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isWaterSampleActive = (sample: WaterAcousticsSample): boolean =>
-    sample.airDensity > 0 &&
-    !sample.wrecked &&
-    !sample.inOptionBWindow &&
-    (sample.submerged || sample.shoreProximity > 0 || sample.cascadeProximity > 0);
-
-  const syncWaterParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!waterHandle) {
-      if (unlocked) ensureWaterStarted();
-      return;
-    }
-    const sample = computeCurrentWaterSample(prefs);
-    try {
-      lastWaterTargets = waterHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureWaterStarted = (): void => {
-    launchEngine(
-      'water',
-      opts.startWater,
-      () => waterHandle !== null,
-      () => isWaterSampleActive(computeCurrentWaterSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentWaterSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          waterHandle = created;
-          waterActive = true;
-          lastWaterTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (waterHandle === created) {
-                waterActive = true;
-                syncWaterParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('water');
-              if (waterHandle === created) {
-                waterHandle = null;
-                waterActive = false;
-                lastWaterTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('water');
-          waterHandle = null;
-          waterActive = false;
-          lastWaterTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentCylinderSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): CylinderResonanceSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_CYLINDER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildCylinderResonanceSample({
-      spec: app.spec,
-      pos: lastPos,
-      altitudeM: lastHeightM,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isCylinderSampleActive = (sample: CylinderResonanceSample): boolean =>
-    sample.ends === 'caps' && sample.airDensity > 0 && !sample.wrecked;
-
-  const syncCylinderParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!cylinderHandle) {
-      if (unlocked) ensureCylinderStarted();
-      return;
-    }
-    const sample = computeCurrentCylinderSample(prefs);
-    try {
-      lastCylinderTargets = cylinderHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureCylinderStarted = (): void => {
-    launchEngine(
-      'cylinder',
-      opts.startCylinder,
-      () => cylinderHandle !== null,
-      () => isCylinderSampleActive(computeCurrentCylinderSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentCylinderSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          cylinderHandle = created;
-          cylinderActive = true;
-          lastCylinderTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (cylinderHandle === created) {
-                cylinderActive = true;
-                syncCylinderParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('cylinder');
-              if (cylinderHandle === created) {
-                cylinderHandle = null;
-                cylinderActive = false;
-                lastCylinderTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('cylinder');
-          cylinderHandle = null;
-          cylinderActive = false;
-          lastCylinderTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentVolcanicSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): VolcanicGeothermalSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_VOLCANIC_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildVolcanicGeothermalSample({
-      spec: app.spec,
-      pos: lastPos,
-      altitudeM: lastHeightM,
-      groundH: lastGroundH,
-      windIntensity,
-      stormIntensity,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isVolcanicSampleActive = (sample: VolcanicGeothermalSample): boolean =>
-    sample.airDensity > 0 &&
-    !sample.wrecked &&
-    !sample.inOptionBWindow &&
-    !sample.submerged &&
-    (sample.ventProximity > 0 || sample.springProximity > 0 || sample.calderaActivity > 0);
-
-  const syncVolcanicParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!volcanicHandle) {
-      if (unlocked) ensureVolcanicStarted();
-      return;
-    }
-    const sample = computeCurrentVolcanicSample(prefs);
-    try {
-      lastVolcanicTargets = volcanicHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureVolcanicStarted = (): void => {
-    launchEngine(
-      'volcanic',
-      opts.startVolcanic,
-      () => volcanicHandle !== null,
-      () => isVolcanicSampleActive(computeCurrentVolcanicSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentVolcanicSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          volcanicHandle = created;
-          volcanicActive = true;
-          lastVolcanicTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (volcanicHandle === created) {
-                volcanicActive = true;
-                syncVolcanicParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('volcanic');
-              if (volcanicHandle === created) {
-                volcanicHandle = null;
-                volcanicActive = false;
-                lastVolcanicTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('volcanic');
-          volcanicHandle = null;
-          volcanicActive = false;
-          lastVolcanicTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentGlacierSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): AlpineGlacierSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_GLACIER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    const effectiveWindMps =
-      stormWindMps > 0 ? stormWindMps : windIntensity * WIND_INTENSITY_FULL_MPS;
-    return buildAlpineGlacierSample({
-      spec: app.spec,
-      pos: lastPos,
-      altitudeM: lastHeightM,
-      groundH: lastGroundH,
-      windSpeedMps: effectiveWindMps,
-      daylight,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isGlacierSampleActive = (sample: AlpineGlacierSample): boolean =>
-    sample.airDensity > 0 &&
-    !sample.wrecked &&
-    !sample.inOptionBWindow &&
-    !sample.submerged &&
-    (sample.iceCoverage > 0 || sample.calvingProximity > 0);
-
-  const syncGlacierParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!glacierHandle) {
-      if (unlocked) ensureGlacierStarted();
-      return;
-    }
-    const sample = computeCurrentGlacierSample(prefs);
-    try {
-      lastGlacierTargets = glacierHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureGlacierStarted = (): void => {
-    launchEngine(
-      'glacier',
-      opts.startGlacier,
-      () => glacierHandle !== null,
-      () => isGlacierSampleActive(computeCurrentGlacierSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentGlacierSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          glacierHandle = created;
-          glacierActive = true;
-          lastGlacierTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (glacierHandle === created) {
-                glacierActive = true;
-                syncGlacierParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('glacier');
-              if (glacierHandle === created) {
-                glacierHandle = null;
-                glacierActive = false;
-                lastGlacierTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('glacier');
-          glacierHandle = null;
-          glacierActive = false;
-          lastGlacierTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentDesertSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): DesertCanyonSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_DESERT_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    const effectiveWindMps =
-      stormWindMps > 0 ? stormWindMps : windIntensity * WIND_INTENSITY_FULL_MPS;
-    return buildDesertCanyonSample({
-      spec: app.spec,
-      pos: lastPos,
-      altitudeM: lastHeightM,
-      groundH: lastGroundH,
-      windSpeedMps: effectiveWindMps,
-      daylight,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isDesertSampleActive = (sample: DesertCanyonSample): boolean =>
-    sample.airDensity > 0 &&
-    !sample.wrecked &&
-    !sample.inOptionBWindow &&
-    !sample.submerged &&
-    (sample.duneProximity > 0 || sample.slotEnclosure > 0);
-
-  const syncDesertParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!desertHandle) {
-      if (unlocked) ensureDesertStarted();
-      return;
-    }
-    const sample = computeCurrentDesertSample(prefs);
-    try {
-      lastDesertTargets = desertHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureDesertStarted = (): void => {
-    launchEngine(
-      'desert',
-      opts.startDesert,
-      () => desertHandle !== null,
-      () => isDesertSampleActive(computeCurrentDesertSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentDesertSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          desertHandle = created;
-          desertActive = true;
-          lastDesertTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (desertHandle === created) {
-                desertActive = true;
-                syncDesertParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('desert');
-              if (desertHandle === created) {
-                desertHandle = null;
-                desertActive = false;
-                lastDesertTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('desert');
-          desertHandle = null;
-          desertActive = false;
-          lastDesertTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentShelterSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): ShelterHearthSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_SHELTER_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildShelterHearthSample({
-      spec: app.spec,
-      pos: lastPos,
-      altitudeM: lastHeightM,
-      enclosure: shelterEnclosure,
-      hearthLit: shelterHearthLit,
-      hearthWarmth: shelterHearthWarmth,
-      material: shelterMaterial,
-      beaconLit: shelterBeaconLit,
-      pressurized: shelterPressurized,
-      exteriorWindMps: Math.max(stormWindMps, windIntensity * WIND_INTENSITY_FULL_MPS),
-      exteriorRain: stormPrecipIntensity,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isShelterSampleActive = (sample: ShelterHearthSample): boolean =>
-    !sample.wrecked &&
-    !sample.inOptionBWindow &&
-    !sample.submerged &&
-    (sample.enclosure > 0 || sample.hearthLit || sample.hearthWarmth > 0 || sample.beaconLit) &&
-    (sample.airDensity > 0 || sample.pressurized);
-
-  const syncShelterParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!shelterHandle) {
-      if (unlocked) ensureShelterStarted();
-      return;
-    }
-    const sample = computeCurrentShelterSample(prefs);
-    try {
-      lastShelterTargets = shelterHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureShelterStarted = (): void => {
-    launchEngine(
-      'shelter',
-      opts.startShelter,
-      () => shelterHandle !== null,
-      () => isShelterSampleActive(computeCurrentShelterSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentShelterSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          shelterHandle = created;
-          shelterActive = true;
-          lastShelterTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (shelterHandle === created) {
-                shelterActive = true;
-                syncShelterParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('shelter');
-              if (shelterHandle === created) {
-                shelterHandle = null;
-                shelterActive = false;
-                lastShelterTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('shelter');
-          shelterHandle = null;
-          shelterActive = false;
-          lastShelterTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentBuildersGateSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): BuildersGateSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildBuildersGateSample({
-      spec: app.spec,
-      altitudeM: lastHeightM,
-      phase: buildersGatePhase,
-      craftMounted,
-      craftRegime,
-      craftSpeedMps,
-      craftAirDensity,
-      rcsAuthority: craftRcsAuthority,
-      orbitalHandoffReady: craftOrbitalHandoffReady,
-      cabinPressurized: buildersGateCabinPressurized,
-      gateProximity: buildersGateProximity,
-      gatePan: buildersGatePan,
-      railCharge: buildersGateRailCharge,
-      orbitalHush: buildersGateOrbitalHush,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isBuildersGateSampleActive = (sample: BuildersGateSample): boolean =>
-    sample.phase !== 'on-ring' ||
-    sample.gateProximity > 0 ||
-    sample.railCharge > 0 ||
-    sample.orbitalHush > 0 ||
-    craftMounted;
-
-  const syncBuildersGateParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!buildersGateHandle) {
-      if (unlocked) ensureBuildersGateStarted();
-      return;
-    }
-    const sample = computeCurrentBuildersGateSample(prefs);
-    try {
-      lastBuildersGateTargets = buildersGateHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureBuildersGateStarted = (): void => {
-    launchEngine(
-      'buildersGate',
-      opts.startBuildersGate,
-      () => buildersGateHandle !== null,
-      () => isBuildersGateSampleActive(computeCurrentBuildersGateSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentBuildersGateSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          buildersGateHandle = created;
-          buildersGateActive = true;
-          lastBuildersGateTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (buildersGateHandle === created) {
-                buildersGateActive = true;
-                syncBuildersGateParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('buildersGate');
-              if (buildersGateHandle === created) {
-                buildersGateHandle = null;
-                buildersGateActive = false;
-                lastBuildersGateTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('buildersGate');
-          buildersGateHandle = null;
-          buildersGateActive = false;
-          lastBuildersGateTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentMaglevSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): TransitMaglevSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_MAGLEV_BASE_GAIN * prefs.effectsGain * mix.duckFactors.craft;
-    return buildTransitMaglevSample({
-      spec: app.spec,
-      lineMode: maglevLineMode,
-      speedMps: maglevSpeedMps,
-      braking: maglevBraking,
-      cabinPressurized: maglevCabinPressurized,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isMaglevSampleActive = (sample: TransitMaglevSample): boolean =>
-    sample.speedMps > 0 || sample.braking > 0;
-
-  const syncMaglevParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!maglevHandle) {
-      if (unlocked) ensureMaglevStarted();
-      return;
-    }
-    const sample = computeCurrentMaglevSample(prefs);
-    try {
-      lastMaglevTargets = maglevHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureMaglevStarted = (): void => {
-    launchEngine(
-      'maglev',
-      opts.startMaglev,
-      () => maglevHandle !== null,
-      () => isMaglevSampleActive(computeCurrentMaglevSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentMaglevSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          maglevHandle = created;
-          maglevActive = true;
-          lastMaglevTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (maglevHandle === created) {
-                maglevActive = true;
-                syncMaglevParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('maglev');
-              if (maglevHandle === created) {
-                maglevHandle = null;
-                maglevActive = false;
-                lastMaglevTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('maglev');
-          maglevHandle = null;
-          maglevActive = false;
-          lastMaglevTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentSoaringWindSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): SoaringWindSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN * prefs.effectsGain * mix.duckFactors.craft;
-    const airborne = craftMounted || (!traversalGrounded && traversalMode !== 'walk');
-    const airspeedMps = craftMounted ? craftSpeedMps : airborne ? traversalSpeedMps : 0;
-    const bankRad = soaringBankOverride !== null ? soaringBankOverride : traversalBankRad;
-    return buildSoaringWindSample({
-      spec: app.spec,
-      airborne,
-      airspeedMps,
-      altitudeM: lastHeightM,
-      craftAirDensity,
-      verticalSpeedMps: traversalVerticalMps,
-      daylight,
-      stormIntensity,
-      explicitThermalLift: soaringThermalOverride,
-      explicitCloudMoisture: soaringCloudOverride,
-      bankRad,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isSoaringWindSampleActive = (sample: SoaringWindSample): boolean =>
-    sample.airDensity > 0 &&
-    (sample.airspeedMps > 0 || sample.thermalLift > 0 || sample.cloudMoisture > 0);
-
-  const syncSoaringWindParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!soaringWindHandle) {
-      if (unlocked) ensureSoaringWindStarted();
-      return;
-    }
-    const sample = computeCurrentSoaringWindSample(prefs);
-    try {
-      lastSoaringWindTargets = soaringWindHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureSoaringWindStarted = (): void => {
-    launchEngine(
-      'soaringWind',
-      opts.startSoaringWind,
-      () => soaringWindHandle !== null,
-      () => isSoaringWindSampleActive(computeCurrentSoaringWindSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentSoaringWindSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          soaringWindHandle = created;
-          soaringWindActive = true;
-          lastSoaringWindTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (soaringWindHandle === created) {
-                soaringWindActive = true;
-                syncSoaringWindParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('soaringWind');
-              if (soaringWindHandle === created) {
-                soaringWindHandle = null;
-                soaringWindActive = false;
-                lastSoaringWindTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('soaringWind');
-          soaringWindHandle = null;
-          soaringWindActive = false;
-          lastSoaringWindTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentExcavationSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): ExcavationBedSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN * prefs.effectsGain * mix.duckFactors.footsteps;
-    return buildExcavationBedSample({
-      spec: app.spec,
-      stratum: excavationStratum,
-      digIntensity: excavationDigIntensity,
-      depthM: excavationDepthM,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isExcavationSampleActive = (sample: ExcavationBedSample): boolean =>
-    sample.digIntensity > 0;
-
-  const syncExcavationParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!excavationHandle) {
-      if (unlocked) ensureExcavationStarted();
-      return;
-    }
-    const sample = computeCurrentExcavationSample(prefs);
-    try {
-      lastExcavationTargets = excavationHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureExcavationStarted = (force = false): void => {
-    launchEngine(
-      'excavation',
-      opts.startExcavation,
-      () => excavationHandle !== null,
-      force ? null : () => isExcavationSampleActive(computeCurrentExcavationSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('footsteps') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentExcavationSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          excavationHandle = created;
-          excavationActive = true;
-          lastExcavationTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (excavationHandle === created) {
-                excavationActive = true;
-                syncExcavationParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('excavation');
-              if (excavationHandle === created) {
-                excavationHandle = null;
-                excavationActive = false;
-                lastExcavationTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('excavation');
-          excavationHandle = null;
-          excavationActive = false;
-          lastExcavationTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentCaveDripSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): CaveDripSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildCaveDripSample({
-      spec: app.spec,
-      pos: lastPos,
-      enclosure: caveEnclosure,
-      depthM: caveDepthM,
-      wetness: caveWetness,
-      flooded: caveFlooded,
-      caveTheme: caveThemeOverride,
-      caveKind: caveKindOverride,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isCaveDripSampleActive = (sample: CaveDripSample): boolean =>
-    sample.enclosure > 0 && sample.airDensity > 0 && !sample.inOptionBWindow;
-
-  const syncCaveDripParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!caveDripHandle) {
-      if (unlocked) ensureCaveDripStarted();
-      return;
-    }
-    const sample = computeCurrentCaveDripSample(prefs);
-    try {
-      lastCaveDripTargets = caveDripHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-  };
-
-  const ensureCaveDripStarted = (): void => {
-    launchEngine(
-      'caveDrip',
-      opts.startCaveDrip,
-      () => caveDripHandle !== null,
-      () => isCaveDripSampleActive(computeCurrentCaveDripSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentCaveDripSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          caveDripHandle = created;
-          caveDripActive = true;
-          lastCaveDripTargets = created.targets;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (caveDripHandle === created) {
-                caveDripActive = true;
-                syncCaveDripParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('caveDrip');
-              if (caveDripHandle === created) {
-                caveDripHandle = null;
-                caveDripActive = false;
-                lastCaveDripTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('caveDrip');
-          caveDripHandle = null;
-          caveDripActive = false;
-          lastCaveDripTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentAuroraChoirSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): AuroraChoirSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildAuroraChoirSample({
-      spec: app.spec,
-      pos: lastPos,
-      daylight,
-      eclipse,
-      altitudeM: lastHeightM,
-      caveEnclosure,
-      buildersGateProximity: Math.max(buildersGateProximity, auroraGateApproach01),
-      buildersGatePhase,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isAuroraChoirSampleActive = (sample: AuroraChoirSample): boolean =>
-    sample.airDensity > 0 &&
-    !sample.wrecked &&
-    (sample.auroraIntensity > 0 || sample.eclipseDepth > 0);
-
-  const syncAuroraChoirParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!auroraChoirHandle) {
-      if (unlocked) ensureAuroraChoirStarted();
-      return;
-    }
-    const sample = computeCurrentAuroraChoirSample(prefs);
-    const strength = Math.max(sample.auroraIntensity, sample.eclipseDepth);
-    const prev = prevAuroraStrength;
-    prevAuroraStrength = strength;
-    try {
-      lastAuroraChoirTargets = auroraChoirHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-    if (
-      prev < 0.45 &&
-      strength >= 0.55 &&
-      !director.getMixState().muted &&
-      !sample.wrecked &&
-      sample.airDensity > 0
-    ) {
-      const now = nowMs();
-      if (Number.isFinite(lastAuroraGlintMs) && now < lastAuroraGlintMs) {
-        lastAuroraGlintMs = now - AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS;
-      }
-      if (now - lastAuroraGlintMs >= AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS) {
-        lastAuroraGlintMs = now;
-        try {
-          auroraChoirHandle.triggerCoronaGlint(reducedMotion ? 0.45 : 0.78, 0, 1);
-        } catch {
-          // Isolate glint port errors.
-        }
-      }
-    }
-  };
-
-  const ensureAuroraChoirStarted = (): void => {
-    launchEngine(
-      'auroraChoir',
-      opts.startAuroraChoir,
-      () => auroraChoirHandle !== null,
-      () => isAuroraChoirSampleActive(computeCurrentAuroraChoirSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentAuroraChoirSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          auroraChoirHandle = created;
-          auroraChoirActive = true;
-          lastAuroraChoirTargets = created.targets;
-          prevAuroraStrength = Math.max(initialSample.auroraIntensity, initialSample.eclipseDepth);
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (auroraChoirHandle === created) {
-                auroraChoirActive = true;
-                syncAuroraChoirParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('auroraChoir');
-              if (auroraChoirHandle === created) {
-                auroraChoirHandle = null;
-                auroraChoirActive = false;
-                lastAuroraChoirTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('auroraChoir');
-          auroraChoirHandle = null;
-          auroraChoirActive = false;
-          lastAuroraChoirTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentTidalEstuarySample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): TidalEstuarySample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_TIDAL_ESTUARY_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildTidalEstuarySample({
-      spec: app.spec,
-      pos: lastPos,
-      groundH: lastGroundH,
-      aglM: lastAglM,
-      heightM: lastHeightM,
-      daylight,
-      windSpeedMps: stormWindMps,
-      stormIntensity,
-      caveEnclosure,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isTidalEstuarySampleActive = (sample: TidalEstuarySample): boolean =>
-    sample.wetlandPresence > 0 &&
-    sample.airDensity > 0 &&
-    !sample.wrecked &&
-    !sample.inOptionBWindow;
-
-  const syncTidalEstuaryParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!tidalEstuaryHandle) {
-      if (unlocked) ensureTidalEstuaryStarted();
-      return;
-    }
-    const sample = computeCurrentTidalEstuarySample(prefs);
-    const prev = prevWetlandPresence;
-    prevWetlandPresence = sample.wetlandPresence;
-    try {
-      lastTidalEstuaryTargets = tidalEstuaryHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-    if (
-      prev < 0.35 &&
-      sample.wetlandPresence >= 0.55 &&
-      !director.getMixState().muted &&
-      !sample.wrecked &&
-      !sample.inOptionBWindow &&
-      sample.airDensity > 0
-    ) {
-      const now = nowMs();
-      if (Number.isFinite(lastTidalBubbleMs) && now < lastTidalBubbleMs) {
-        lastTidalBubbleMs = now - AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS;
-      }
-      if (now - lastTidalBubbleMs >= AUDIO_DIRECTOR_TIDAL_BUBBLE_COOLDOWN_MS) {
-        lastTidalBubbleMs = now;
-        try {
-          tidalEstuaryHandle.triggerMudBubble(reducedMotion ? 0.45 : 0.75, 0, 1);
-        } catch {
-          // Isolate mud-bubble port errors.
-        }
-      }
-    }
-  };
-
-  const ensureTidalEstuaryStarted = (): void => {
-    launchEngine(
-      'tidalEstuary',
-      opts.startTidalEstuary,
-      () => tidalEstuaryHandle !== null,
-      () => isTidalEstuarySampleActive(computeCurrentTidalEstuarySample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentTidalEstuarySample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          tidalEstuaryHandle = created;
-          tidalEstuaryActive = true;
-          lastTidalEstuaryTargets = created.targets;
-          prevWetlandPresence = initialSample.wetlandPresence;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (tidalEstuaryHandle === created) {
-                tidalEstuaryActive = true;
-                syncTidalEstuaryParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('tidalEstuary');
-              if (tidalEstuaryHandle === created) {
-                tidalEstuaryHandle = null;
-                tidalEstuaryActive = false;
-                lastTidalEstuaryTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('tidalEstuary');
-          tidalEstuaryHandle = null;
-          tidalEstuaryActive = false;
-          lastTidalEstuaryTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentRedwoodCanopySample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): RedwoodCanopySample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_REDWOOD_CANOPY_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildRedwoodCanopySample({
-      spec: app.spec,
-      pos: lastPos,
-      groundH: lastGroundH,
-      aglM: lastAglM,
-      heightM: lastHeightM,
-      daylight,
-      windSpeedMps: stormWindMps,
-      stormIntensity,
-      caveEnclosure,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isRedwoodCanopySampleActive = (sample: RedwoodCanopySample): boolean =>
-    sample.canopyDensity > 0 && sample.airDensity > 0 && !sample.wrecked && !sample.inOptionBWindow;
-
-  const syncRedwoodCanopyParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!redwoodCanopyHandle) {
-      if (unlocked) ensureRedwoodCanopyStarted();
-      return;
-    }
-    const sample = computeCurrentRedwoodCanopySample(prefs);
-    const prev = prevCanopyDensity;
-    prevCanopyDensity = sample.canopyDensity;
-    try {
-      lastRedwoodCanopyTargets = redwoodCanopyHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-    if (
-      prev < 0.35 &&
-      sample.canopyDensity >= 0.55 &&
-      !director.getMixState().muted &&
-      !sample.wrecked &&
-      !sample.inOptionBWindow &&
-      sample.airDensity > 0
-    ) {
-      const now = nowMs();
-      if (Number.isFinite(lastRedwoodDripMs) && now < lastRedwoodDripMs) {
-        lastRedwoodDripMs = now - AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS;
-      }
-      if (now - lastRedwoodDripMs >= AUDIO_DIRECTOR_REDWOOD_DRIP_COOLDOWN_MS) {
-        lastRedwoodDripMs = now;
-        try {
-          redwoodCanopyHandle.triggerNeedleDrip(reducedMotion ? 0.45 : 0.72, 0, 1);
-        } catch {
-          // Isolate drip port errors.
-        }
-      }
-    }
-  };
-
-  const ensureRedwoodCanopyStarted = (): void => {
-    launchEngine(
-      'redwoodCanopy',
-      opts.startRedwoodCanopy,
-      () => redwoodCanopyHandle !== null,
-      () => isRedwoodCanopySampleActive(computeCurrentRedwoodCanopySample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentRedwoodCanopySample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          redwoodCanopyHandle = created;
-          redwoodCanopyActive = true;
-          lastRedwoodCanopyTargets = created.targets;
-          prevCanopyDensity = initialSample.canopyDensity;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (redwoodCanopyHandle === created) {
-                redwoodCanopyActive = true;
-                syncRedwoodCanopyParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('redwoodCanopy');
-              if (redwoodCanopyHandle === created) {
-                redwoodCanopyHandle = null;
-                redwoodCanopyActive = false;
-                lastRedwoodCanopyTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('redwoodCanopy');
-          redwoodCanopyHandle = null;
-          redwoodCanopyActive = false;
-          lastRedwoodCanopyTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentObsidianSteppeSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): ObsidianSteppeSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_OBSIDIAN_STEPPE_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildObsidianSteppeSample({
-      spec: app.spec,
-      pos: lastPos,
-      groundH: lastGroundH,
-      aglM: lastAglM,
-      heightM: lastHeightM,
-      daylight,
-      windSpeedMps: stormWindMps,
-      stormIntensity,
-      caveEnclosure,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isObsidianSteppeSampleActive = (sample: ObsidianSteppeSample): boolean =>
-    sample.steppePresence > 0 &&
-    sample.airDensity > 0 &&
-    !sample.wrecked &&
-    !sample.inOptionBWindow;
-
-  const syncObsidianSteppeParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!obsidianSteppeHandle) {
-      if (unlocked) ensureObsidianSteppeStarted();
-      return;
-    }
-    const sample = computeCurrentObsidianSteppeSample(prefs);
-    const prev = prevSteppePresence;
-    prevSteppePresence = sample.steppePresence;
-    try {
-      lastObsidianSteppeTargets = obsidianSteppeHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-    if (
-      prev < 0.35 &&
-      sample.steppePresence >= 0.55 &&
-      !director.getMixState().muted &&
-      !sample.wrecked &&
-      !sample.inOptionBWindow &&
-      sample.airDensity > 0
-    ) {
-      const now = nowMs();
-      if (Number.isFinite(lastObsidianShardMs) && now < lastObsidianShardMs) {
-        lastObsidianShardMs = now - AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS;
-      }
-      if (now - lastObsidianShardMs >= AUDIO_DIRECTOR_OBSIDIAN_SHARD_COOLDOWN_MS) {
-        lastObsidianShardMs = now;
-        try {
-          obsidianSteppeHandle.triggerShardClink(reducedMotion ? 0.45 : 0.72, 0, 1);
-        } catch {
-          // Isolate shard-clink port errors.
-        }
-      }
-    }
-  };
-
-  const ensureObsidianSteppeStarted = (): void => {
-    launchEngine(
-      'obsidianSteppe',
-      opts.startObsidianSteppe,
-      () => obsidianSteppeHandle !== null,
-      () => isObsidianSteppeSampleActive(computeCurrentObsidianSteppeSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentObsidianSteppeSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          obsidianSteppeHandle = created;
-          obsidianSteppeActive = true;
-          lastObsidianSteppeTargets = created.targets;
-          prevSteppePresence = initialSample.steppePresence;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (obsidianSteppeHandle === created) {
-                obsidianSteppeActive = true;
-                syncObsidianSteppeParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('obsidianSteppe');
-              if (obsidianSteppeHandle === created) {
-                obsidianSteppeHandle = null;
-                obsidianSteppeActive = false;
-                lastObsidianSteppeTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('obsidianSteppe');
-          obsidianSteppeHandle = null;
-          obsidianSteppeActive = false;
-          lastObsidianSteppeTargets = null;
-        }
-      },
-    );
-  };
-
-  const computeCurrentCoralLagoonSample = (
-    prefs: AudioA11yPreferences = a11ySub.get(),
-  ): CoralLagoonSample => {
-    const mix = director.getMixState();
-    const effectiveGain = mix.muted
-      ? 0
-      : AUDIO_DIRECTOR_CORAL_LAGOON_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
-    return buildCoralLagoonSample({
-      spec: app.spec,
-      pos: lastPos,
-      groundH: lastGroundH,
-      aglM: lastAglM,
-      heightM: lastHeightM,
-      daylight,
-      windSpeedMps: stormWindMps,
-      stormIntensity,
-      caveEnclosure,
-      gain: effectiveGain,
-      reducedMotion,
-      monoAudio: mix.mono,
-    });
-  };
-
-  const isCoralLagoonSampleActive = (sample: CoralLagoonSample): boolean =>
-    sample.lagoonPresence > 0 &&
-    sample.airDensity > 0 &&
-    !sample.wrecked &&
-    !sample.inOptionBWindow;
-
-  const syncCoralLagoonParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
-    if (!coralLagoonHandle) {
-      if (unlocked) ensureCoralLagoonStarted();
-      return;
-    }
-    const sample = computeCurrentCoralLagoonSample(prefs);
-    const prev = prevLagoonPresence;
-    prevLagoonPresence = sample.lagoonPresence;
-    try {
-      lastCoralLagoonTargets = coralLagoonHandle.setSample(sample);
-    } catch {
-      // Isolate worklet param port errors.
-    }
-    if (
-      prev < 0.35 &&
-      sample.lagoonPresence >= 0.55 &&
-      !director.getMixState().muted &&
-      !sample.wrecked &&
-      !sample.inOptionBWindow &&
-      sample.airDensity > 0
-    ) {
-      const now = nowMs();
-      if (Number.isFinite(lastCoralShrimpMs) && now < lastCoralShrimpMs) {
-        lastCoralShrimpMs = now - AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS;
-      }
-      if (now - lastCoralShrimpMs >= AUDIO_DIRECTOR_CORAL_SHRIMP_COOLDOWN_MS) {
-        lastCoralShrimpMs = now;
-        try {
-          coralLagoonHandle.triggerShrimpSnap(reducedMotion ? 0.45 : 0.72, 0, 1);
-        } catch {
-          // Isolate shrimp-snap port errors.
-        }
-      }
-    }
-  };
-
-  const ensureCoralLagoonStarted = (): void => {
-    launchEngine(
-      'coralLagoon',
-      opts.startCoralLagoon,
-      () => coralLagoonHandle !== null,
-      () => isCoralLagoonSampleActive(computeCurrentCoralLagoonSample()),
-      (ctx, factory, isCustom) => {
-        const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
-        const initialSample = computeCurrentCoralLagoonSample();
-        try {
-          const created = factory(ctx, dest, { initialSample });
-          coralLagoonHandle = created;
-          coralLagoonActive = true;
-          lastCoralLagoonTargets = created.targets;
-          prevLagoonPresence = initialSample.lagoonPresence;
-          void Promise.resolve(created.ready)
-            .then(() => {
-              if (disposed) {
-                safeCall(() => created.stop());
-                return;
-              }
-              if (coralLagoonHandle === created) {
-                coralLagoonActive = true;
-                syncCoralLagoonParams();
-                emitStatus();
-              }
-            })
-            .catch(() => {
-              // Graceful fallback when AudioWorklet fails to load.
-              if (!isCustom) failedEngines.add('coralLagoon');
-              if (coralLagoonHandle === created) {
-                coralLagoonHandle = null;
-                coralLagoonActive = false;
-                lastCoralLagoonTargets = null;
-                emitStatus();
-              }
-              safeCall(() => created.stop());
-            });
-        } catch {
-          if (!isCustom) failedEngines.add('coralLagoon');
-          coralLagoonHandle = null;
-          coralLagoonActive = false;
-          lastCoralLagoonTargets = null;
-        }
-      },
-    );
-  };
+  // Construct only per-attachment controllers here; worklet imports wait for launchEngine.
+  // Insertion order preserves the original synchronous unlock, sync and teardown sequence.
+  const engines = {
+    habitat: createHabitatEngine(engineContext),
+    traversal: createTraversalEngine(engineContext),
+    storm: createStormEngine(engineContext),
+    biome: createBiomeEngine(engineContext),
+    beacons: createBeaconsEngine(engineContext),
+    water: createWaterEngine(engineContext),
+    cylinder: createCylinderEngine(engineContext),
+    volcanic: createVolcanicEngine(engineContext),
+    glacier: createGlacierEngine(engineContext),
+    desert: createDesertEngine(engineContext),
+    shelter: createShelterEngine(engineContext),
+    buildersGate: createBuildersGateEngine(engineContext),
+    maglev: createMaglevEngine(engineContext),
+    soaringWind: createSoaringWindEngine(engineContext),
+    excavation: createExcavationEngine(engineContext),
+    caveDrip: createCaveDripEngine(engineContext),
+    auroraChoir: createAuroraChoirEngine(engineContext),
+    tidalEstuary: createTidalEstuaryEngine(engineContext),
+    redwoodCanopy: createRedwoodCanopyEngine(engineContext),
+    obsidianSteppe: createObsidianSteppeEngine(engineContext),
+    coralLagoon: createCoralLagoonEngine(engineContext),
+  } satisfies Record<keyof AudioDirectorEngineLoaders, unknown>;
+  const allEngines = Object.values(engines);
 
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     const mix = director.getMixState();
     const effectiveGain = mix.muted
       ? 0
@@ -2883,201 +696,89 @@ export function attachAudioDirector(
     music.setParams({
       gain: effectiveGain,
       mono: mix.mono,
-      windIntensity,
-      enclosure,
-      daylight,
-      eclipse,
+      windIntensity: inputs.windIntensity,
+      enclosure: inputs.enclosure,
+      daylight: inputs.daylight,
+      eclipse: inputs.eclipse,
       duck: stormDuck,
     });
-    syncHabitatParams(prefs);
-    syncTraversalParams(prefs);
-    syncStormParams(prefs);
-    syncBiomeParams(prefs);
-    syncBeaconParams(prefs);
-    syncWaterParams(prefs);
-    syncCylinderParams(prefs);
-    syncVolcanicParams(prefs);
-    syncGlacierParams(prefs);
-    syncDesertParams(prefs);
-    syncShelterParams(prefs);
-    syncBuildersGateParams(prefs);
-    syncMaglevParams(prefs);
-    syncSoaringWindParams(prefs);
-    syncExcavationParams(prefs);
-    syncCaveDripParams(prefs);
-    syncAuroraChoirParams(prefs);
-    syncTidalEstuaryParams(prefs);
-    syncRedwoodCanopyParams(prefs);
-    syncObsidianSteppeParams(prefs);
-    syncCoralLagoonParams(prefs);
+    for (const engine of allEngines) engine.sync(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
     const mix = director.getMixState();
     return {
-      active: !disposed,
-      unlocked: unlocked && !disposed,
+      active: !inputs.disposed,
+      unlocked: inputs.unlocked && !inputs.disposed,
       muted: mix.muted,
       mono: mix.mono,
       mix,
       musicProfile: music.profile,
       lastBloom,
-      windIntensity,
-      enclosure,
-      daylight,
-      eclipse,
-      habitat: {
-        active: habitatActive && !disposed,
-        isEnclosedCylinder: habitatProfile.isEnclosedCylinder,
-        rt60S: habitatProfile.rt60S,
-        aglM: lastAglM,
-        stormIntensity,
-        reducedMotion,
-      },
-      traversal: {
-        active: traversalActive && !disposed,
-        mode: traversalMode,
-        surface: traversalSurface,
-        grounded: traversalGrounded,
-        speedMps: traversalSpeedMps,
-        verticalSpeedMps: traversalVerticalMps,
-      },
-      storm: {
-        active: stormActive && !disposed,
-        precipitation: stormPrecipitation,
-        intensity: stormAirDensity <= 0.01 ? 0 : stormPrecipIntensity,
-        windSpeedMps: stormWindMps,
-        stormCellDistM,
-        airDensity: getSpecAirDensity() <= 0.01 ? 0 : stormAirDensity,
-      },
-      biome: formatAudioDirectorBiomeStatus(
-        biomeActive && !disposed,
-        computeCurrentBiomeSample(),
-        lastBiomeTargets,
-      ),
-      beacons: resolveAudioDirectorBeaconStatus(
-        beaconsActive && !disposed,
-        lastBeaconParams ?? computeCurrentBeaconParams(),
-      ),
-      water: formatAudioDirectorWaterStatus(
-        waterActive && !disposed,
-        computeCurrentWaterSample(),
-        lastWaterTargets,
-      ),
-      cylinder: formatAudioDirectorCylinderStatus(
-        cylinderActive && !disposed,
-        computeCurrentCylinderSample(),
-        lastCylinderTargets,
-      ),
-      volcanic: formatAudioDirectorVolcanicStatus(
-        volcanicActive && !disposed,
-        computeCurrentVolcanicSample(),
-        lastVolcanicTargets,
-      ),
-      glacier: formatAudioDirectorGlacierStatus(
-        glacierActive && !disposed,
-        computeCurrentGlacierSample(),
-        lastGlacierTargets,
-      ),
-      desert: formatAudioDirectorDesertStatus(
-        desertActive && !disposed,
-        computeCurrentDesertSample(),
-        lastDesertTargets,
-      ),
-      shelter: formatAudioDirectorShelterStatus(
-        shelterActive && !disposed,
-        computeCurrentShelterSample(),
-        lastShelterTargets,
-      ),
-      buildersGate: formatAudioDirectorBuildersGateStatus(
-        buildersGateActive && !disposed,
-        computeCurrentBuildersGateSample(),
-        lastBuildersGateTargets,
-      ),
-      maglev: formatAudioDirectorMaglevStatus(
-        maglevActive && !disposed,
-        computeCurrentMaglevSample(),
-        lastMaglevTargets,
-      ),
-      soaringWind: formatAudioDirectorSoaringWindStatus(
-        soaringWindActive && !disposed,
-        computeCurrentSoaringWindSample(),
-        lastSoaringWindTargets,
-      ),
-      excavation: formatAudioDirectorExcavationStatus(
-        excavationActive && !disposed,
-        computeCurrentExcavationSample(),
-        lastExcavationTargets,
-      ),
-      caveDrip: formatAudioDirectorCaveDripStatus(
-        caveDripActive && !disposed,
-        computeCurrentCaveDripSample(),
-        lastCaveDripTargets,
-      ),
-      auroraChoir: formatAudioDirectorAuroraChoirStatus(
-        auroraChoirActive && !disposed,
-        computeCurrentAuroraChoirSample(),
-        lastAuroraChoirTargets,
-      ),
-      tidalEstuary: formatAudioDirectorTidalEstuaryStatus(
-        tidalEstuaryActive && !disposed,
-        computeCurrentTidalEstuarySample(),
-        lastTidalEstuaryTargets,
-      ),
-      redwoodCanopy: formatAudioDirectorRedwoodCanopyStatus(
-        redwoodCanopyActive && !disposed,
-        computeCurrentRedwoodCanopySample(),
-        lastRedwoodCanopyTargets,
-      ),
-      obsidianSteppe: formatAudioDirectorObsidianSteppeStatus(
-        obsidianSteppeActive && !disposed,
-        computeCurrentObsidianSteppeSample(),
-        lastObsidianSteppeTargets,
-      ),
-      coralLagoon: formatAudioDirectorCoralLagoonStatus(
-        coralLagoonActive && !disposed,
-        computeCurrentCoralLagoonSample(),
-        lastCoralLagoonTargets,
-      ),
+      windIntensity: inputs.windIntensity,
+      enclosure: inputs.enclosure,
+      daylight: inputs.daylight,
+      eclipse: inputs.eclipse,
+      habitat: engines.habitat.status(),
+      traversal: engines.traversal.status(),
+      storm: engines.storm.status(),
+      biome: engines.biome.status(),
+      beacons: engines.beacons.status(),
+      water: engines.water.status(),
+      cylinder: engines.cylinder.status(),
+      volcanic: engines.volcanic.status(),
+      glacier: engines.glacier.status(),
+      desert: engines.desert.status(),
+      shelter: engines.shelter.status(),
+      buildersGate: engines.buildersGate.status(),
+      maglev: engines.maglev.status(),
+      soaringWind: engines.soaringWind.status(),
+      excavation: engines.excavation.status(),
+      caveDrip: engines.caveDrip.status(),
+      auroraChoir: engines.auroraChoir.status(),
+      tidalEstuary: engines.tidalEstuary.status(),
+      redwoodCanopy: engines.redwoodCanopy.status(),
+      obsidianSteppe: engines.obsidianSteppe.status(),
+      coralLagoon: engines.coralLagoon.status(),
     };
   };
 
   const emitStatus = (): void => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     dispatchDocEvent(doc, AUDIO_DIRECTOR_STATUS_EVENT, getStatus());
   };
 
   // Forward every AcousticCue emitted on the shared bus straight to WCAG 2.2 AA directional captions.
   const offCues = director.cues.subscribe((cue) => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     const live = app.readLiveView?.();
     if (live && Number.isFinite(live.look[0])) {
-      listenerYawRad = live.look[0];
+      inputs.listenerYawRad = live.look[0];
     }
-    const detail = acousticCueToCaptionDetail(cue, listenerYawRad);
+    const detail = acousticCueToCaptionDetail(cue, inputs.listenerYawRad);
     dispatchDocEvent(doc, AUDIO_CAPTIONS_CUE_EVENT, detail);
   });
 
   const triggerBloom = (kind: MusicBloomKind): boolean => {
-    if (disposed) return false;
+    if (inputs.disposed) return false;
     const fired = music.triggerBloom(kind);
     if (fired) {
       lastBloom = kind;
-      if (kind === 'eclipse' && !auroraChoirHandle && unlocked) {
-        ensureAuroraChoirStarted();
+      if (kind === 'eclipse' && !engines.auroraChoir.handle && inputs.unlocked) {
+        engines.auroraChoir.ensureStarted();
       }
-      if (kind === 'eclipse' && auroraChoirHandle && !director.getMixState().muted) {
-        const curAurora = computeCurrentAuroraChoirSample();
+      if (kind === 'eclipse' && engines.auroraChoir.handle && !director.getMixState().muted) {
+        const curAurora = engines.auroraChoir.sample();
         if (!curAurora.wrecked && curAurora.airDensity > 0) {
           try {
-            auroraChoirHandle.triggerEclipseChime(reducedMotion ? 0.45 : 0.82, 0);
+            engines.auroraChoir.handle.triggerEclipseChime(inputs.reducedMotion ? 0.45 : 0.82, 0);
           } catch {
             // Isolate eclipse chime port errors.
           }
         }
       }
-      if (kind === 'dawn' && tidalEstuaryHandle && !director.getMixState().muted) {
-        const curTidal = computeCurrentTidalEstuarySample();
+      if (kind === 'dawn' && engines.tidalEstuary.handle && !director.getMixState().muted) {
+        const curTidal = engines.tidalEstuary.sample();
         if (
           !curTidal.wrecked &&
           !curTidal.inOptionBWindow &&
@@ -3085,14 +786,14 @@ export function attachAudioDirector(
           curTidal.wetlandPresence >= 0.25
         ) {
           try {
-            tidalEstuaryHandle.triggerMarshCall(reducedMotion ? 0.45 : 0.78, 0, 1);
+            engines.tidalEstuary.handle.triggerMarshCall(inputs.reducedMotion ? 0.45 : 0.78, 0, 1);
           } catch {
             // Isolate marsh-call port errors.
           }
         }
       }
-      if (kind === 'dawn' && redwoodCanopyHandle && !director.getMixState().muted) {
-        const curCanopy = computeCurrentRedwoodCanopySample();
+      if (kind === 'dawn' && engines.redwoodCanopy.handle && !director.getMixState().muted) {
+        const curCanopy = engines.redwoodCanopy.sample();
         if (
           !curCanopy.wrecked &&
           !curCanopy.inOptionBWindow &&
@@ -3100,7 +801,11 @@ export function attachAudioDirector(
           curCanopy.canopyDensity >= 0.25
         ) {
           try {
-            redwoodCanopyHandle.triggerCanopyCall(reducedMotion ? 0.45 : 0.75, 0, 1);
+            engines.redwoodCanopy.handle.triggerCanopyCall(
+              inputs.reducedMotion ? 0.45 : 0.75,
+              0,
+              1,
+            );
           } catch {
             // Isolate canopy-call port errors.
           }
@@ -3108,10 +813,10 @@ export function attachAudioDirector(
       }
       if (
         (kind === 'arch-rise' || kind === 'overlook') &&
-        obsidianSteppeHandle &&
+        engines.obsidianSteppe.handle &&
         !director.getMixState().muted
       ) {
-        const curSteppe = computeCurrentObsidianSteppeSample();
+        const curSteppe = engines.obsidianSteppe.sample();
         if (
           !curSteppe.wrecked &&
           !curSteppe.inOptionBWindow &&
@@ -3119,7 +824,11 @@ export function attachAudioDirector(
           curSteppe.steppePresence >= 0.25
         ) {
           try {
-            obsidianSteppeHandle.triggerColumnResonance(reducedMotion ? 0.45 : 0.74, 0, 1);
+            engines.obsidianSteppe.handle.triggerColumnResonance(
+              inputs.reducedMotion ? 0.45 : 0.74,
+              0,
+              1,
+            );
           } catch {
             // Isolate column-resonance port errors.
           }
@@ -3127,10 +836,10 @@ export function attachAudioDirector(
       }
       if (
         (kind === 'arch-rise' || kind === 'overlook' || kind === 'dawn') &&
-        coralLagoonHandle &&
+        engines.coralLagoon.handle &&
         !director.getMixState().muted
       ) {
-        const curLagoon = computeCurrentCoralLagoonSample();
+        const curLagoon = engines.coralLagoon.sample();
         if (
           !curLagoon.wrecked &&
           !curLagoon.inOptionBWindow &&
@@ -3138,7 +847,7 @@ export function attachAudioDirector(
           curLagoon.lagoonPresence >= 0.25
         ) {
           try {
-            coralLagoonHandle.triggerReefBubble(reducedMotion ? 0.45 : 0.74, 0, 1);
+            engines.coralLagoon.handle.triggerReefBubble(inputs.reducedMotion ? 0.45 : 0.74, 0, 1);
           } catch {
             // Isolate reef-bubble port errors.
           }
@@ -3150,84 +859,64 @@ export function attachAudioDirector(
   };
 
   const runUnlockAttempt = (ev?: Event): Promise<boolean> | boolean => {
-    if (disposed) return true;
-    const firstUnlock = !unlocked;
-    unlocked = true;
+    if (inputs.disposed) return true;
+    const firstUnlock = !inputs.unlocked;
+    inputs.unlocked = true;
     const resumePromise = director.resume();
     const syncImmediately =
       !ev || Boolean(opts.createMusic) || typeof AudioWorkletNode !== 'function';
     const startSubsystems = () => {
-      if (disposed) return;
+      if (inputs.disposed) return;
       music.unlock();
       if (!firstUnlock) return;
       if (syncImmediately) {
-        ensureHabitatStarted();
-        ensureTraversalStarted();
-        ensureStormStarted();
-        ensureBiomeStarted();
-        ensureBeaconsStarted();
-        ensureWaterStarted();
-        ensureCylinderStarted();
-        ensureVolcanicStarted();
-        ensureGlacierStarted();
-        ensureDesertStarted();
-        ensureShelterStarted();
-        ensureBuildersGateStarted();
-        ensureMaglevStarted();
-        ensureSoaringWindStarted();
-        ensureExcavationStarted();
-        ensureCaveDripStarted();
-        ensureAuroraChoirStarted();
-        ensureTidalEstuaryStarted();
-        ensureRedwoodCanopyStarted();
-        ensureObsidianSteppeStarted();
-        ensureCoralLagoonStarted();
+        for (const engine of allEngines) engine.ensureStarted();
         syncMusicMix();
         emitStatus();
         return;
       }
       const waves: ReadonlyArray<() => void> = [
         () => {
-          ensureHabitatStarted();
-          ensureTraversalStarted();
-          ensureBiomeStarted();
-          ensureBeaconsStarted();
+          engines.habitat.ensureStarted();
+          engines.traversal.ensureStarted();
+          engines.biome.ensureStarted();
+          engines.beacons.ensureStarted();
         },
         () => {
-          ensureWaterStarted();
-          ensureStormStarted();
-          ensureShelterStarted();
-          ensureSoaringWindStarted();
+          engines.water.ensureStarted();
+          engines.storm.ensureStarted();
+          engines.shelter.ensureStarted();
+          engines.soaringWind.ensureStarted();
         },
         () => {
-          ensureCylinderStarted();
-          ensureVolcanicStarted();
-          ensureGlacierStarted();
-          ensureDesertStarted();
+          engines.cylinder.ensureStarted();
+          engines.volcanic.ensureStarted();
+          engines.glacier.ensureStarted();
+          engines.desert.ensureStarted();
         },
         () => {
-          ensureBuildersGateStarted();
-          ensureMaglevStarted();
-          ensureExcavationStarted();
-          ensureCaveDripStarted();
+          engines.buildersGate.ensureStarted();
+          engines.maglev.ensureStarted();
+          engines.excavation.ensureStarted();
+          engines.caveDrip.ensureStarted();
         },
         () => {
-          ensureAuroraChoirStarted();
-          ensureTidalEstuaryStarted();
-          ensureRedwoodCanopyStarted();
-          ensureObsidianSteppeStarted();
-          ensureCoralLagoonStarted();
+          engines.auroraChoir.ensureStarted();
+          engines.tidalEstuary.ensureStarted();
+          engines.redwoodCanopy.ensureStarted();
+          engines.obsidianSteppe.ensureStarted();
+          engines.coralLagoon.ensureStarted();
           syncMusicMix();
           emitStatus();
         },
       ];
       for (const runWave of waves) {
-        enqueueAudioPostUnlock(runWave, { isDisposed: () => disposed });
+        enqueueAudioPostUnlock(runWave, { isDisposed: () => inputs.disposed });
       }
     };
     runAudioPostUnlock(ev, startSubsystems, {
       forceSync: Boolean(opts.createMusic),
-      isDisposed: () => disposed,
+      isDisposed: () => inputs.disposed,
     });
     if (director.context === null) return true;
     return resumePromise;
@@ -3235,29 +924,29 @@ export function attachAudioDirector(
 
   const syncAllEngineGains = (): void => {
     syncMusicMix();
-    syncHabitatParams();
-    syncBiomeParams();
-    syncBeaconParams();
-    syncWaterParams();
-    syncCylinderParams();
-    syncVolcanicParams();
-    syncGlacierParams();
-    syncDesertParams();
-    syncShelterParams();
-    syncBuildersGateParams();
-    syncMaglevParams();
-    syncSoaringWindParams();
-    syncExcavationParams();
-    syncCaveDripParams();
-    syncAuroraChoirParams();
-    syncTidalEstuaryParams();
-    syncRedwoodCanopyParams();
-    syncObsidianSteppeParams();
-    syncCoralLagoonParams();
+    engines.habitat.sync();
+    engines.biome.sync();
+    engines.beacons.sync();
+    engines.water.sync();
+    engines.cylinder.sync();
+    engines.volcanic.sync();
+    engines.glacier.sync();
+    engines.desert.sync();
+    engines.shelter.sync();
+    engines.buildersGate.sync();
+    engines.maglev.sync();
+    engines.soaringWind.sync();
+    engines.excavation.sync();
+    engines.caveDrip.sync();
+    engines.auroraChoir.sync();
+    engines.tidalEstuary.sync();
+    engines.redwoodCanopy.sync();
+    engines.obsidianSteppe.sync();
+    engines.coralLagoon.sync();
   };
 
   function applyMutedState(muted: boolean, broadcast: boolean): void {
-    if (disposed) return;
+    if (inputs.disposed) return;
     const next = Boolean(muted);
     director.setMuted(next);
     syncAllEngineGains();
@@ -3310,7 +999,7 @@ export function attachAudioDirector(
   };
 
   const onKeyDown = (ev: Event): void => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     const keyEv = ev as KeyboardEvent;
     if (!shouldToggleAudioDirectorMute(keyEv, doc)) return;
     keyEv.preventDefault?.();
@@ -3319,16 +1008,16 @@ export function attachAudioDirector(
   win?.addEventListener?.('keydown', onKeyDown);
 
   const onWeather = (ev: Event): void => {
-    if (disposed || ev === lastHandledWeatherEv) return;
+    if (inputs.disposed || ev === lastHandledWeatherEv) return;
     lastHandledWeatherEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    const snap = extractStormWeatherSample(detail, getSpecAirDensity());
+    const snap = extractStormWeatherSample(detail, engines.storm.getSpecAirDensity());
     let changed = false;
     const nextWind = windSpeedToIntensity(snap.windSpeedMps);
     if (snap.windSpeedMps > 0 || typeof detail.windSpeedMps === 'number') {
-      if (Math.abs(nextWind - windIntensity) >= 0.005) {
-        windIntensity = nextWind;
+      if (Math.abs(nextWind - inputs.windIntensity) >= 0.005) {
+        inputs.windIntensity = nextWind;
         changed = true;
       }
     }
@@ -3354,76 +1043,80 @@ export function attachAudioDirector(
       changed = true;
     }
     const nextStorm = weatherDetailToStormIntensity(detail) ?? snap.intensity;
-    if (Math.abs(nextStorm - stormIntensity) >= 0.005) {
-      stormIntensity = nextStorm;
+    if (Math.abs(nextStorm - inputs.stormIntensity) >= 0.005) {
+      inputs.stormIntensity = nextStorm;
       changed = true;
     }
     const stormChanged =
-      snap.precipitation !== stormPrecipitation ||
-      Math.abs(snap.intensity - stormPrecipIntensity) >= 0.005 ||
-      Math.abs(snap.windSpeedMps - stormWindMps) >= 0.1 ||
-      Math.abs(snap.stormCellDistM - stormCellDistM) >= 50 ||
-      Math.abs(snap.airDensity - stormAirDensity) >= 0.005;
+      snap.precipitation !== inputs.stormPrecipitation ||
+      Math.abs(snap.intensity - inputs.stormPrecipIntensity) >= 0.005 ||
+      Math.abs(snap.windSpeedMps - inputs.stormWindMps) >= 0.1 ||
+      Math.abs(snap.stormCellDistM - inputs.stormCellDistM) >= 50 ||
+      Math.abs(snap.airDensity - inputs.stormAirDensity) >= 0.005;
     if (stormChanged) {
-      stormPrecipitation = snap.precipitation;
-      stormPrecipIntensity = snap.intensity;
-      stormWindMps = snap.windSpeedMps;
-      stormCellDistM = snap.stormCellDistM;
-      stormAirDensity = snap.airDensity;
-      syncStormParams();
+      inputs.stormPrecipitation = snap.precipitation;
+      inputs.stormPrecipIntensity = snap.intensity;
+      inputs.stormWindMps = snap.windSpeedMps;
+      inputs.stormCellDistM = snap.stormCellDistM;
+      inputs.stormAirDensity = snap.airDensity;
+      engines.storm.sync();
     }
     // Coupled storm cells (< 8 km) trigger periodic distance-delayed rolling thunder when active.
     if (
-      stormHandle &&
+      engines.storm.handle &&
       !director.getMixState().muted &&
       snap.airDensity > 0.01 &&
       snap.stormCellDistM < 8_000 &&
       snap.intensity >= 0.35
     ) {
       const now = nowMs();
-      const cooldownMs = reducedMotion
+      const cooldownMs = inputs.reducedMotion
         ? AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS * 2
         : AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS;
       if (now < lastAutoThunderMs || now - lastAutoThunderMs >= cooldownMs) {
         lastAutoThunderMs = now;
-        const relAz = snap.stormAzRad !== null ? snap.stormAzRad - listenerYawRad : 0;
+        const relAz = snap.stormAzRad !== null ? snap.stormAzRad - inputs.listenerYawRad : 0;
         const thunderStrength = clamp01(
-          (0.45 + 0.55 * snap.intensity) * (reducedMotion ? 0.55 : 1),
+          (0.45 + 0.55 * snap.intensity) * (inputs.reducedMotion ? 0.55 : 1),
         );
         try {
-          stormHandle.triggerThunder(snap.stormCellDistM, relAz, thunderStrength);
+          engines.storm.handle.triggerThunder(snap.stormCellDistM, relAz, thunderStrength);
         } catch {
           // Isolate thunder port errors.
         }
       }
     }
     if (changed) {
-      music.setParams({ windIntensity, duck: stormDuck });
-      syncHabitatParams();
-      syncBiomeParams();
-      syncWaterParams();
-      syncVolcanicParams();
-      syncGlacierParams();
-      syncDesertParams();
-      syncShelterParams();
-      syncBuildersGateParams();
-      syncMaglevParams();
-      syncSoaringWindParams();
-      syncTidalEstuaryParams();
-      syncRedwoodCanopyParams();
-      syncObsidianSteppeParams();
-      syncCoralLagoonParams();
+      music.setParams({ windIntensity: inputs.windIntensity, duck: stormDuck });
+      engines.habitat.sync();
+      engines.biome.sync();
+      engines.water.sync();
+      engines.volcanic.sync();
+      engines.glacier.sync();
+      engines.desert.sync();
+      engines.shelter.sync();
+      engines.buildersGate.sync();
+      engines.maglev.sync();
+      engines.soaringWind.sync();
+      engines.tidalEstuary.sync();
+      engines.redwoodCanopy.sync();
+      engines.obsidianSteppe.sync();
+      engines.coralLagoon.sync();
     }
   };
 
   const onWeatherFlash = (ev: Event): void => {
-    if (disposed || ev === lastHandledFlashEv) return;
+    if (inputs.disposed || ev === lastHandledFlashEv) return;
     lastHandledFlashEv = ev;
-    if (director.getMixState().muted || getSpecAirDensity() <= 0.01 || stormAirDensity <= 0.01) {
+    if (
+      director.getMixState().muted ||
+      engines.storm.getSpecAirDensity() <= 0.01 ||
+      inputs.stormAirDensity <= 0.01
+    ) {
       return;
     }
-    if (!stormHandle) {
-      if (unlocked) ensureStormStarted(true);
+    if (!engines.storm.handle) {
+      if (inputs.unlocked) engines.storm.ensureStarted(true);
       return;
     }
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
@@ -3431,7 +1124,7 @@ export function attachAudioDirector(
     const distanceM =
       typeof detail.distanceM === 'number' && Number.isFinite(detail.distanceM)
         ? Math.max(0, detail.distanceM)
-        : stormCellDistM;
+        : inputs.stormCellDistM;
     const azimuthRad =
       typeof detail.azimuthRad === 'number' && Number.isFinite(detail.azimuthRad)
         ? detail.azimuthRad
@@ -3442,42 +1135,25 @@ export function attachAudioDirector(
       typeof detail.intensity === 'number' && Number.isFinite(detail.intensity)
         ? clamp01(detail.intensity)
         : 0.85;
-    const intensity = clamp01(rawIntensity * (reducedMotion ? 0.55 : 1));
+    const intensity = clamp01(rawIntensity * (inputs.reducedMotion ? 0.55 : 1));
     lastAutoThunderMs = nowMs();
     try {
-      stormHandle.triggerThunder(distanceM, azimuthRad, intensity);
+      engines.storm.handle.triggerThunder(distanceM, azimuthRad, intensity);
     } catch {
       // Isolate thunder port errors.
     }
   };
 
   const onA11yReducedMotion = (ev: Event): void => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    if (typeof detail.reducedMotion === 'boolean' && detail.reducedMotion !== reducedMotion) {
-      reducedMotion = detail.reducedMotion;
-      syncHabitatParams();
-      syncTraversalParams();
-      syncStormParams();
-      syncBiomeParams();
-      syncBeaconParams();
-      syncWaterParams();
-      syncCylinderParams();
-      syncVolcanicParams();
-      syncGlacierParams();
-      syncDesertParams();
-      syncShelterParams();
-      syncBuildersGateParams();
-      syncMaglevParams();
-      syncSoaringWindParams();
-      syncExcavationParams();
-      syncCaveDripParams();
-      syncAuroraChoirParams();
-      syncTidalEstuaryParams();
-      syncRedwoodCanopyParams();
-      syncObsidianSteppeParams();
-      syncCoralLagoonParams();
+    if (
+      typeof detail.reducedMotion === 'boolean' &&
+      detail.reducedMotion !== inputs.reducedMotion
+    ) {
+      inputs.reducedMotion = detail.reducedMotion;
+      for (const engine of allEngines) engine.sync();
       emitStatus();
     }
   };
@@ -3490,31 +1166,11 @@ export function attachAudioDirector(
     }
   })();
   const onReducedMotionMedia = (ev: MediaQueryListEvent): void => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     const next = Boolean(ev?.matches);
-    if (next !== reducedMotion) {
-      reducedMotion = next;
-      syncHabitatParams();
-      syncTraversalParams();
-      syncStormParams();
-      syncBiomeParams();
-      syncBeaconParams();
-      syncWaterParams();
-      syncCylinderParams();
-      syncVolcanicParams();
-      syncGlacierParams();
-      syncDesertParams();
-      syncShelterParams();
-      syncBuildersGateParams();
-      syncMaglevParams();
-      syncSoaringWindParams();
-      syncExcavationParams();
-      syncCaveDripParams();
-      syncAuroraChoirParams();
-      syncTidalEstuaryParams();
-      syncRedwoodCanopyParams();
-      syncObsidianSteppeParams();
-      syncCoralLagoonParams();
+    if (next !== inputs.reducedMotion) {
+      inputs.reducedMotion = next;
+      for (const engine of allEngines) engine.sync();
       emitStatus();
     }
   };
@@ -3525,45 +1181,50 @@ export function attachAudioDirector(
   }
 
   const onCaveAcoustics = (ev: Event): void => {
-    if (disposed || ev === lastHandledCaveAcousticsEv) return;
+    if (inputs.disposed || ev === lastHandledCaveAcousticsEv) return;
     lastHandledCaveAcousticsEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
     hasUndergroundCaveAcoustics = true;
-    const prevFlooded = caveFlooded;
+    const prevFlooded = inputs.caveFlooded;
     if (typeof detail.enclosure === 'number' && Number.isFinite(detail.enclosure)) {
-      caveEnclosure = clamp01(detail.enclosure);
-      const nextEnc = Math.max(caveEnclosure, shelterEnclosure);
-      if (Math.abs(nextEnc - enclosure) >= 0.005) {
-        enclosure = nextEnc;
-        music.setParams({ enclosure });
-        syncStormParams();
+      inputs.caveEnclosure = clamp01(detail.enclosure);
+      const nextEnc = Math.max(inputs.caveEnclosure, inputs.shelterEnclosure);
+      if (Math.abs(nextEnc - inputs.enclosure) >= 0.005) {
+        inputs.enclosure = nextEnc;
+        music.setParams({ enclosure: inputs.enclosure });
+        engines.storm.sync();
       }
     }
     if (typeof detail.depthBelowM === 'number' && Number.isFinite(detail.depthBelowM)) {
-      caveDepthM = Math.max(0, Math.min(300, detail.depthBelowM));
+      inputs.caveDepthM = Math.max(0, Math.min(300, detail.depthBelowM));
     }
     if (typeof detail.dripActivity === 'number' && Number.isFinite(detail.dripActivity)) {
-      caveWetness = clamp01(detail.dripActivity);
+      inputs.caveWetness = clamp01(detail.dripActivity);
     }
     if (typeof detail.caveTheme === 'string' && detail.caveTheme.length > 0) {
-      caveThemeOverride = detail.caveTheme;
+      inputs.caveThemeOverride = detail.caveTheme;
     }
     if (typeof detail.caveKind === 'string' && detail.caveKind.length > 0) {
-      caveKindOverride = detail.caveKind;
+      inputs.caveKindOverride = detail.caveKind;
     }
     if (typeof detail.flooded === 'boolean') {
-      caveFlooded = detail.flooded;
+      inputs.caveFlooded = detail.flooded;
     }
-    syncCaveDripParams();
-    syncAuroraChoirParams();
-    syncTidalEstuaryParams();
-    syncRedwoodCanopyParams();
-    syncObsidianSteppeParams();
-    syncCoralLagoonParams();
-    if (!prevFlooded && caveFlooded && caveDripHandle && !director.getMixState().muted) {
+    engines.caveDrip.sync();
+    engines.auroraChoir.sync();
+    engines.tidalEstuary.sync();
+    engines.redwoodCanopy.sync();
+    engines.obsidianSteppe.sync();
+    engines.coralLagoon.sync();
+    if (
+      !prevFlooded &&
+      inputs.caveFlooded &&
+      engines.caveDrip.handle &&
+      !director.getMixState().muted
+    ) {
       try {
-        caveDripHandle.triggerCaveDrip(reducedMotion ? 0.5 : 0.85, 0, 0.9);
+        engines.caveDrip.handle.triggerCaveDrip(inputs.reducedMotion ? 0.5 : 0.85, 0, 0.9);
       } catch {
         // Isolate drip port errors.
       }
@@ -3572,63 +1233,68 @@ export function attachAudioDirector(
   };
 
   const onCavesHud = (ev: Event): void => {
-    if (disposed || ev === lastHandledCavesHudEv) return;
+    if (inputs.disposed || ev === lastHandledCavesHudEv) return;
     lastHandledCavesHudEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
     if (detail.active === false) {
       if (!hasUndergroundCaveAcoustics) {
-        caveEnclosure = 0;
-        caveDepthM = 0;
-        caveFlooded = false;
-        const nextEnc = Math.max(caveEnclosure, shelterEnclosure);
-        if (Math.abs(nextEnc - enclosure) >= 0.005) {
-          enclosure = nextEnc;
-          music.setParams({ enclosure });
-          syncStormParams();
+        inputs.caveEnclosure = 0;
+        inputs.caveDepthM = 0;
+        inputs.caveFlooded = false;
+        const nextEnc = Math.max(inputs.caveEnclosure, inputs.shelterEnclosure);
+        if (Math.abs(nextEnc - inputs.enclosure) >= 0.005) {
+          inputs.enclosure = nextEnc;
+          music.setParams({ enclosure: inputs.enclosure });
+          engines.storm.sync();
         }
-        syncCaveDripParams();
-        syncAuroraChoirParams();
-        syncTidalEstuaryParams();
-        syncRedwoodCanopyParams();
-        syncObsidianSteppeParams();
-        syncCoralLagoonParams();
+        engines.caveDrip.sync();
+        engines.auroraChoir.sync();
+        engines.tidalEstuary.sync();
+        engines.redwoodCanopy.sync();
+        engines.obsidianSteppe.sync();
+        engines.coralLagoon.sync();
         emitStatus();
       }
       return;
     }
-    const prevFlooded = caveFlooded;
+    const prevFlooded = inputs.caveFlooded;
     if (typeof detail.enclosure === 'number' && Number.isFinite(detail.enclosure)) {
-      caveEnclosure = clamp01(detail.enclosure);
-      const nextEnc = Math.max(caveEnclosure, shelterEnclosure);
-      if (Math.abs(nextEnc - enclosure) >= 0.005) {
-        enclosure = nextEnc;
-        music.setParams({ enclosure });
-        syncStormParams();
+      inputs.caveEnclosure = clamp01(detail.enclosure);
+      const nextEnc = Math.max(inputs.caveEnclosure, inputs.shelterEnclosure);
+      if (Math.abs(nextEnc - inputs.enclosure) >= 0.005) {
+        inputs.enclosure = nextEnc;
+        music.setParams({ enclosure: inputs.enclosure });
+        engines.storm.sync();
       }
     }
     if (typeof detail.depthBelowM === 'number' && Number.isFinite(detail.depthBelowM)) {
-      caveDepthM = Math.max(0, Math.min(300, detail.depthBelowM));
+      inputs.caveDepthM = Math.max(0, Math.min(300, detail.depthBelowM));
     }
     if (typeof detail.flooded === 'boolean') {
-      caveFlooded = detail.flooded;
+      inputs.caveFlooded = detail.flooded;
     }
     if (
       !hasUndergroundCaveAcoustics &&
       typeof detail.waterDepthM === 'number' &&
       Number.isFinite(detail.waterDepthM)
     ) {
-      caveWetness = clamp01(0.35 + detail.waterDepthM * 0.25);
+      inputs.caveWetness = clamp01(0.35 + detail.waterDepthM * 0.25);
     }
-    syncCaveDripParams();
-    syncAuroraChoirParams();
-    syncTidalEstuaryParams();
-    syncRedwoodCanopyParams();
-    syncObsidianSteppeParams();
-    syncCoralLagoonParams();
-    if (!prevFlooded && caveFlooded && caveDripHandle && !director.getMixState().muted) {
+    engines.caveDrip.sync();
+    engines.auroraChoir.sync();
+    engines.tidalEstuary.sync();
+    engines.redwoodCanopy.sync();
+    engines.obsidianSteppe.sync();
+    engines.coralLagoon.sync();
+    if (
+      !prevFlooded &&
+      inputs.caveFlooded &&
+      engines.caveDrip.handle &&
+      !director.getMixState().muted
+    ) {
       try {
-        caveDripHandle.triggerCaveDrip(reducedMotion ? 0.5 : 0.85, 0, 0.9);
+        engines.caveDrip.handle.triggerCaveDrip(inputs.reducedMotion ? 0.5 : 0.85, 0, 0.9);
       } catch {
         // Isolate drip port errors.
       }
@@ -3637,7 +1303,7 @@ export function attachAudioDirector(
   };
 
   const onBuildingEnclosure = (ev: Event): void => {
-    if (disposed || ev === lastHandledShelterEv) return;
+    if (inputs.disposed || ev === lastHandledShelterEv) return;
     lastHandledShelterEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
@@ -3657,99 +1323,99 @@ export function attachAudioDirector(
     const nextMat: ShelterMaterialKind =
       rawMat === 'stone' || rawMat === 'composite' || rawMat === 'timber'
         ? rawMat
-        : shelterMaterial;
+        : inputs.shelterMaterial;
     const nextBeaconLit =
-      typeof detail.beaconLit === 'boolean' ? detail.beaconLit : shelterBeaconLit;
+      typeof detail.beaconLit === 'boolean' ? detail.beaconLit : inputs.shelterBeaconLit;
     const nextPressurized =
-      typeof detail.pressurized === 'boolean' ? detail.pressurized : shelterPressurized;
+      typeof detail.pressurized === 'boolean' ? detail.pressurized : inputs.shelterPressurized;
 
-    shelterEnclosure = nextShelterEnc;
-    shelterHearthWarmth = nextWarmth;
-    shelterHearthLit = nextHearthLit;
-    shelterMaterial = nextMat;
-    shelterBeaconLit = nextBeaconLit;
-    shelterPressurized = nextPressurized;
+    inputs.shelterEnclosure = nextShelterEnc;
+    inputs.shelterHearthWarmth = nextWarmth;
+    inputs.shelterHearthLit = nextHearthLit;
+    inputs.shelterMaterial = nextMat;
+    inputs.shelterBeaconLit = nextBeaconLit;
+    inputs.shelterPressurized = nextPressurized;
 
-    const nextEnc = Math.max(caveEnclosure, shelterEnclosure);
-    if (Math.abs(nextEnc - enclosure) >= 0.005) {
-      enclosure = nextEnc;
-      music.setParams({ enclosure });
-      syncStormParams();
+    const nextEnc = Math.max(inputs.caveEnclosure, inputs.shelterEnclosure);
+    if (Math.abs(nextEnc - inputs.enclosure) >= 0.005) {
+      inputs.enclosure = nextEnc;
+      music.setParams({ enclosure: inputs.enclosure });
+      engines.storm.sync();
     }
-    syncShelterParams();
+    engines.shelter.sync();
     emitStatus();
   };
 
   const onGearBeaconDeployed = (ev: Event): void => {
-    if (disposed || ev === lastHandledBeaconEv) return;
+    if (inputs.disposed || ev === lastHandledBeaconEv) return;
     lastHandledBeaconEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     const nextLit =
       detail && typeof detail === 'object' && typeof detail.active === 'boolean'
         ? detail.active
         : true;
-    if (nextLit !== shelterBeaconLit) {
-      shelterBeaconLit = nextLit;
-      syncShelterParams();
+    if (nextLit !== inputs.shelterBeaconLit) {
+      inputs.shelterBeaconLit = nextLit;
+      engines.shelter.sync();
       emitStatus();
     }
   };
 
   const onCraftFlightEnvelope = (ev: Event): void => {
-    if (disposed || ev === lastHandledCraftEnvEv) return;
+    if (inputs.disposed || ev === lastHandledCraftEnvEv) return;
     lastHandledCraftEnvEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    const wasHandoff = craftOrbitalHandoffReady;
-    if (typeof detail.mounted === 'boolean') craftMounted = detail.mounted;
-    if (typeof detail.regime === 'string') craftRegime = detail.regime;
+    const wasHandoff = inputs.craftOrbitalHandoffReady;
+    if (typeof detail.mounted === 'boolean') inputs.craftMounted = detail.mounted;
+    if (typeof detail.regime === 'string') inputs.craftRegime = detail.regime;
     if (typeof detail.speedMps === 'number' && Number.isFinite(detail.speedMps)) {
-      craftSpeedMps = Math.max(0, detail.speedMps);
+      inputs.craftSpeedMps = Math.max(0, detail.speedMps);
     }
     if (typeof detail.airDensity === 'number' && Number.isFinite(detail.airDensity)) {
-      craftAirDensity = Math.max(0, Math.min(4, detail.airDensity));
+      inputs.craftAirDensity = Math.max(0, Math.min(4, detail.airDensity));
     }
     if (typeof detail.rcsAuthority === 'number' && Number.isFinite(detail.rcsAuthority)) {
-      craftRcsAuthority = clamp01(detail.rcsAuthority);
+      inputs.craftRcsAuthority = clamp01(detail.rcsAuthority);
     }
     if (typeof detail.orbitalHandoffReady === 'boolean') {
-      craftOrbitalHandoffReady = detail.orbitalHandoffReady;
+      inputs.craftOrbitalHandoffReady = detail.orbitalHandoffReady;
     }
     if (typeof detail.altitudeM === 'number' && Number.isFinite(detail.altitudeM)) {
-      lastHeightM = detail.altitudeM;
+      inputs.lastHeightM = detail.altitudeM;
     }
     if (detail.mounted === false) {
-      soaringThermalOverride = null;
-      soaringCloudOverride = null;
-      soaringBankOverride = null;
+      inputs.soaringThermalOverride = null;
+      inputs.soaringCloudOverride = null;
+      inputs.soaringBankOverride = null;
     } else {
       if (typeof detail.thermalLift === 'number' && Number.isFinite(detail.thermalLift)) {
-        soaringThermalOverride = clamp01(detail.thermalLift);
+        inputs.soaringThermalOverride = clamp01(detail.thermalLift);
       }
       if (typeof detail.cloudMoisture === 'number' && Number.isFinite(detail.cloudMoisture)) {
-        soaringCloudOverride = clamp01(detail.cloudMoisture);
+        inputs.soaringCloudOverride = clamp01(detail.cloudMoisture);
       }
       if (typeof detail.bankRad === 'number' && Number.isFinite(detail.bankRad)) {
-        soaringBankOverride = Math.max(-1.4, Math.min(1.4, detail.bankRad));
+        inputs.soaringBankOverride = Math.max(-1.4, Math.min(1.4, detail.bankRad));
       }
     }
-    syncBuildersGateParams();
-    syncSoaringWindParams();
-    const soaringSample = computeCurrentSoaringWindSample();
-    const soaringTargets = lastSoaringWindTargets;
+    engines.buildersGate.sync();
+    engines.soaringWind.sync();
+    const soaringSample = engines.soaringWind.sample();
+    const soaringTargets = engines.soaringWind.targets;
     const soaringHasAir = !soaringTargets?.vacuumSilent && soaringSample.airDensity > 0.005;
     const inThermal = soaringHasAir && soaringSample.thermalLift >= 0.45;
     const inCloud = soaringHasAir && soaringSample.cloudMoisture >= 0.5;
     if (
       ((inThermal && !soaringWasInThermal) || (inCloud && !soaringWasInCloud)) &&
-      soaringWindHandle &&
+      engines.soaringWind.handle &&
       !director.getMixState().muted
     ) {
       try {
-        const strength = reducedMotion
+        const strength = inputs.reducedMotion
           ? 0.5
           : Math.max(0.65, soaringSample.thermalLift, soaringSample.cloudMoisture);
-        soaringWindHandle.triggerThermalGust(strength, soaringTargets?.bankPan ?? 0);
+        engines.soaringWind.handle.triggerThermalGust(strength, soaringTargets?.bankPan ?? 0);
       } catch {
         // Isolate gust port errors.
       }
@@ -3758,12 +1424,15 @@ export function attachAudioDirector(
     soaringWasInCloud = inCloud;
     if (
       !wasHandoff &&
-      craftOrbitalHandoffReady &&
-      buildersGateHandle &&
+      inputs.craftOrbitalHandoffReady &&
+      engines.buildersGate.handle &&
       !director.getMixState().muted
     ) {
       try {
-        buildersGateHandle.triggerHarmonicSurge(reducedMotion ? 0.55 : 0.85, buildersGatePan);
+        engines.buildersGate.handle.triggerHarmonicSurge(
+          inputs.reducedMotion ? 0.55 : 0.85,
+          inputs.buildersGatePan,
+        );
       } catch {
         // Isolate surge port errors.
       }
@@ -3772,11 +1441,11 @@ export function attachAudioDirector(
   };
 
   const onSystemSpaceRender = (ev: Event): void => {
-    if (disposed || ev === lastHandledSystemSpaceEv) return;
+    if (inputs.disposed || ev === lastHandledSystemSpaceEv) return;
     lastHandledSystemSpaceEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    const prevProx = buildersGateProximity;
+    const prevProx = inputs.buildersGateProximity;
     if (
       detail.phase === 'on-ring' ||
       detail.phase === 'rim-port' ||
@@ -3784,41 +1453,44 @@ export function attachAudioDirector(
       detail.phase === 'orbital' ||
       detail.phase === 'gate-transit'
     ) {
-      buildersGatePhase = detail.phase;
+      inputs.buildersGatePhase = detail.phase;
     }
     if (typeof detail.cabinPressurized === 'boolean') {
-      buildersGateCabinPressurized = detail.cabinPressurized;
+      inputs.buildersGateCabinPressurized = detail.cabinPressurized;
     }
     if (typeof detail.gateProximity === 'number' && Number.isFinite(detail.gateProximity)) {
-      buildersGateProximity = clamp01(detail.gateProximity);
+      inputs.buildersGateProximity = clamp01(detail.gateProximity);
     }
     if (typeof detail.gatePan === 'number' && Number.isFinite(detail.gatePan)) {
-      buildersGatePan = Math.max(-1, Math.min(1, detail.gatePan));
+      inputs.buildersGatePan = Math.max(-1, Math.min(1, detail.gatePan));
     }
     if (typeof detail.railCharge === 'number' && Number.isFinite(detail.railCharge)) {
-      buildersGateRailCharge = clamp01(detail.railCharge);
+      inputs.buildersGateRailCharge = clamp01(detail.railCharge);
     }
     if (typeof detail.orbitalHush === 'number' && Number.isFinite(detail.orbitalHush)) {
-      buildersGateOrbitalHush = clamp01(detail.orbitalHush);
+      inputs.buildersGateOrbitalHush = clamp01(detail.orbitalHush);
     }
     if (detail.active === false) {
-      auroraGateApproach01 = 0;
+      inputs.auroraGateApproach01 = 0;
     } else if (
       typeof detail.gateApproach01 === 'number' &&
       Number.isFinite(detail.gateApproach01)
     ) {
-      auroraGateApproach01 = clamp01(detail.gateApproach01);
+      inputs.auroraGateApproach01 = clamp01(detail.gateApproach01);
     }
-    syncBuildersGateParams();
-    syncAuroraChoirParams();
+    engines.buildersGate.sync();
+    engines.auroraChoir.sync();
     if (
       prevProx < 0.65 &&
-      buildersGateProximity >= 0.65 &&
-      buildersGateHandle &&
+      inputs.buildersGateProximity >= 0.65 &&
+      engines.buildersGate.handle &&
       !director.getMixState().muted
     ) {
       try {
-        buildersGateHandle.triggerHarmonicSurge(reducedMotion ? 0.55 : 0.9, buildersGatePan);
+        engines.buildersGate.handle.triggerHarmonicSurge(
+          inputs.reducedMotion ? 0.55 : 0.9,
+          inputs.buildersGatePan,
+        );
       } catch {
         // Isolate surge port errors.
       }
@@ -3827,7 +1499,7 @@ export function attachAudioDirector(
   };
 
   const onTransitRide = (ev: Event): void => {
-    if (disposed || ev === lastHandledTransitRideEv) return;
+    if (inputs.disposed || ev === lastHandledTransitRideEv) return;
     lastHandledTransitRideEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
@@ -3838,14 +1510,14 @@ export function attachAudioDirector(
         : null;
     if (!active || !ride) {
       const fireArrivalOnStop = maglevWasMoving && !maglevWasArrived;
-      maglevSpeedMps = 0;
-      maglevBraking = 0;
+      inputs.maglevSpeedMps = 0;
+      inputs.maglevBraking = 0;
       maglevWasMoving = false;
       maglevWasArrived = false;
-      syncMaglevParams();
-      if (fireArrivalOnStop && maglevHandle && !director.getMixState().muted) {
+      engines.maglev.sync();
+      if (fireArrivalOnStop && engines.maglev.handle && !director.getMixState().muted) {
         try {
-          maglevHandle.triggerStationDetent(reducedMotion ? 0.55 : 0.9, 0);
+          engines.maglev.handle.triggerStationDetent(inputs.reducedMotion ? 0.55 : 0.9, 0);
         } catch {
           // Isolate detent port errors.
         }
@@ -3856,7 +1528,7 @@ export function attachAudioDirector(
 
     const phase = typeof ride.phase === 'string' ? ride.phase.toLowerCase() : '';
     const rimWeightless = Boolean(ride.rimWeightless);
-    maglevLineMode =
+    inputs.maglevLineMode =
       rimWeightless || phase === 'rim-ascend' || phase === 'rim-cruise'
         ? 'rim-wall'
         : 'under-floor-tube';
@@ -3867,26 +1539,26 @@ export function attachAudioDirector(
           ? ride.speedKms * 1_000
           : 0;
     const isIdleOrBoarding = phase === 'idle' || phase === 'boarding' || phase === 'arrived';
-    maglevSpeedMps = isIdleOrBoarding ? 0 : Math.max(0, rawSpeedMps);
+    inputs.maglevSpeedMps = isIdleOrBoarding ? 0 : Math.max(0, rawSpeedMps);
     const progress =
       typeof ride.progress === 'number' && Number.isFinite(ride.progress)
         ? clamp01(ride.progress)
         : 0;
     const isBrakingPhase = phase === 'arriving' || phase === 'braking' || phase === 'decelerating';
-    maglevBraking = isBrakingPhase ? Math.max(0.55, progress) : 0;
-    maglevCabinPressurized =
+    inputs.maglevBraking = isBrakingPhase ? Math.max(0.55, progress) : 0;
+    inputs.maglevCabinPressurized =
       typeof ride.cabinPressurized === 'boolean' ? ride.cabinPressurized : true;
 
     const isArrivalPhase = phase === 'arriving' || phase === 'arrived';
     const fireOnIdleStop = phase === 'idle' && maglevWasMoving && !maglevWasArrived;
-    syncMaglevParams();
+    engines.maglev.sync();
     if (
       ((isArrivalPhase && !maglevWasArrived) || fireOnIdleStop) &&
-      maglevHandle &&
+      engines.maglev.handle &&
       !director.getMixState().muted
     ) {
       try {
-        maglevHandle.triggerStationDetent(reducedMotion ? 0.55 : 0.9, 0);
+        engines.maglev.handle.triggerStationDetent(inputs.reducedMotion ? 0.55 : 0.9, 0);
       } catch {
         // Isolate detent port errors.
       }
@@ -3897,7 +1569,7 @@ export function attachAudioDirector(
     } else if (phase === 'idle' || phase === 'boarding') {
       maglevWasArrived = false;
       maglevWasMoving = false;
-    } else if (maglevSpeedMps > 0.25) {
+    } else if (inputs.maglevSpeedMps > 0.25) {
       maglevWasArrived = false;
       maglevWasMoving = true;
     }
@@ -3905,7 +1577,7 @@ export function attachAudioDirector(
   };
 
   const onTransitRelayRepaired = (ev: Event): void => {
-    if (disposed || ev === lastHandledTransitRelayEv) return;
+    if (inputs.disposed || ev === lastHandledTransitRelayEv) return;
     lastHandledTransitRelayEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
@@ -3916,9 +1588,9 @@ export function attachAudioDirector(
           ? detail.stage.toLowerCase()
           : 'online';
     if (status === 'damaged' || status === 'offline' || status === 'broken') return;
-    if (maglevHandle && !director.getMixState().muted) {
+    if (engines.maglev.handle && !director.getMixState().muted) {
       try {
-        maglevHandle.triggerStationDetent(reducedMotion ? 0.5 : 0.78, 0);
+        engines.maglev.handle.triggerStationDetent(inputs.reducedMotion ? 0.5 : 0.78, 0);
       } catch {
         // Isolate detent port errors.
       }
@@ -3926,36 +1598,36 @@ export function attachAudioDirector(
   };
 
   const onDigSalvageYield = (ev: Event): void => {
-    if (disposed || ev === lastHandledDigYieldEv) return;
+    if (inputs.disposed || ev === lastHandledDigYieldEv) return;
     lastHandledDigYieldEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    excavationStratum = normalizeDigStratum(detail.stratum);
+    inputs.excavationStratum = normalizeDigStratum(detail.stratum);
     if (
       typeof detail.depthBelowSurfaceM === 'number' &&
       Number.isFinite(detail.depthBelowSurfaceM)
     ) {
-      excavationDepthM = Math.max(0, Math.min(200, detail.depthBelowSurfaceM));
+      inputs.excavationDepthM = Math.max(0, Math.min(200, detail.depthBelowSurfaceM));
     }
     const vol =
       typeof detail.excavatedVolumeM3 === 'number' && Number.isFinite(detail.excavatedVolumeM3)
         ? Math.max(0, detail.excavatedVolumeM3)
         : 1.5;
-    excavationDigIntensity = clamp01(0.35 + vol * 0.14);
+    inputs.excavationDigIntensity = clamp01(0.35 + vol * 0.14);
     excavationLastDigMs = nowMs();
-    syncExcavationParams();
-    if (excavationHandle && !director.getMixState().muted) {
+    engines.excavation.sync();
+    if (engines.excavation.handle && !director.getMixState().muted) {
       try {
-        const strength = reducedMotion ? 0.5 : Math.max(0.55, excavationDigIntensity);
-        excavationHandle.triggerFractureBurst(excavationStratum, strength, 0);
+        const strength = inputs.reducedMotion ? 0.5 : Math.max(0.55, inputs.excavationDigIntensity);
+        engines.excavation.handle.triggerFractureBurst(inputs.excavationStratum, strength, 0);
       } catch {
         // Isolate fracture port errors.
       }
     }
-    if (caveEnclosure > 0.25 && caveDripHandle && !director.getMixState().muted) {
+    if (inputs.caveEnclosure > 0.25 && engines.caveDrip.handle && !director.getMixState().muted) {
       try {
-        caveDripHandle.triggerRockfallRumble(
-          reducedMotion ? 0.4 : Math.max(0.45, excavationDigIntensity * 0.75),
+        engines.caveDrip.handle.triggerRockfallRumble(
+          inputs.reducedMotion ? 0.4 : Math.max(0.45, inputs.excavationDigIntensity * 0.75),
           0,
         );
       } catch {
@@ -3966,7 +1638,7 @@ export function attachAudioDirector(
   };
 
   const onDiggingState = (ev: Event): void => {
-    if (disposed || ev === lastHandledDigStateEv) return;
+    if (inputs.disposed || ev === lastHandledDigStateEv) return;
     lastHandledDigStateEv = ev;
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
@@ -3991,11 +1663,11 @@ export function attachAudioDirector(
       ) {
         return;
       }
-      if (!excavationHandle) {
-        if (unlocked) ensureExcavationStarted(true);
+      if (!engines.excavation.handle) {
+        if (inputs.unlocked) engines.excavation.ensureStarted(true);
       } else if (!director.getMixState().muted) {
         try {
-          excavationHandle.triggerGlassGuardPing(reducedMotion ? 0.5 : 0.85, 0);
+          engines.excavation.handle.triggerGlassGuardPing(inputs.reducedMotion ? 0.5 : 0.85, 0);
         } catch {
           // Isolate glass-guard port errors.
         }
@@ -4067,18 +1739,18 @@ export function attachAudioDirector(
   doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion);
 
   const offView = app.sim?.on('view', (m) => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     if (Number.isFinite(m.timeS)) {
       lastTimeS = m.timeS;
       hasSimTime = true;
     }
     if (Array.isArray(m.look) && Number.isFinite(m.look[0])) {
-      listenerYawRad = m.look[0];
+      inputs.listenerYawRad = m.look[0];
     }
     if (m.pos && Number.isFinite(m.pos.h)) {
-      const prevHeightM = lastHeightM;
-      lastPos = m.pos;
-      lastHeightM = m.pos.h;
+      const prevHeightM = inputs.lastHeightM;
+      inputs.lastPos = m.pos;
+      inputs.lastHeightM = m.pos.h;
       const now = nowMs();
       const simMode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
 
@@ -4095,7 +1767,7 @@ export function attachAudioDirector(
         if (cachedWorldCtx) {
           try {
             const h = worldgenMod.heightAt(cachedWorldCtx, m.pos.ts0, m.pos.s, m.pos.u);
-            if (Number.isFinite(h)) lastGroundH = h;
+            if (Number.isFinite(h)) inputs.lastGroundH = h;
           } catch {
             // Keep previous groundH on height query error.
           }
@@ -4105,54 +1777,54 @@ export function attachAudioDirector(
       // Always keep terrain elevation fresh (including during flight) so AGL stays exact
       // when crossing valleys, seas, or mountains (#5013).
       refreshGroundH();
-      const computeAgl = () => Math.max(0, m.pos.h - lastGroundH);
+      const computeAgl = () => Math.max(0, m.pos.h - inputs.lastGroundH);
       let nextAgl = computeAgl();
       const nextOptB = isPoseInOptionBWindow(app.spec, m.pos);
       const nextSubmerged = (app.spec?.oceanFraction ?? 0.4) > 0.02 && m.pos.h < -0.25;
-      if (Math.abs(nextAgl - lastAglM) >= 2) {
-        lastAglM = nextAgl;
+      if (Math.abs(nextAgl - inputs.lastAglM) >= 2) {
+        inputs.lastAglM = nextAgl;
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
-        syncHabitatParams();
-        syncBiomeParams();
-        syncWaterParams();
-        syncCylinderParams();
-        syncVolcanicParams();
-        syncGlacierParams();
-        syncDesertParams();
-        syncShelterParams();
-        syncBuildersGateParams();
-        syncTidalEstuaryParams();
-        syncRedwoodCanopyParams();
-        syncObsidianSteppeParams();
-        syncCoralLagoonParams();
+        engines.habitat.sync();
+        engines.biome.sync();
+        engines.water.sync();
+        engines.cylinder.sync();
+        engines.volcanic.sync();
+        engines.glacier.sync();
+        engines.desert.sync();
+        engines.shelter.sync();
+        engines.buildersGate.sync();
+        engines.tidalEstuary.sync();
+        engines.redwoodCanopy.sync();
+        engines.obsidianSteppe.sync();
+        engines.coralLagoon.sync();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
-        syncBiomeParams();
-        syncWaterParams();
-        syncCylinderParams();
-        syncVolcanicParams();
-        syncGlacierParams();
-        syncDesertParams();
-        syncShelterParams();
-        syncBuildersGateParams();
-        syncTidalEstuaryParams();
-        syncRedwoodCanopyParams();
-        syncObsidianSteppeParams();
-        syncCoralLagoonParams();
+        engines.biome.sync();
+        engines.water.sync();
+        engines.cylinder.sync();
+        engines.volcanic.sync();
+        engines.glacier.sync();
+        engines.desert.sync();
+        engines.shelter.sync();
+        engines.buildersGate.sync();
+        engines.tidalEstuary.sync();
+        engines.redwoodCanopy.sync();
+        engines.obsidianSteppe.sync();
+        engines.coralLagoon.sync();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
-        syncWaterParams();
-        syncCylinderParams();
-        syncVolcanicParams();
-        syncGlacierParams();
-        syncDesertParams();
-        syncShelterParams();
-        syncBuildersGateParams();
-        syncTidalEstuaryParams();
-        syncRedwoodCanopyParams();
-        syncObsidianSteppeParams();
-        syncCoralLagoonParams();
+        engines.water.sync();
+        engines.cylinder.sync();
+        engines.volcanic.sync();
+        engines.glacier.sync();
+        engines.desert.sync();
+        engines.shelter.sync();
+        engines.buildersGate.sync();
+        engines.tidalEstuary.sync();
+        engines.redwoodCanopy.sync();
+        engines.obsidianSteppe.sync();
+        engines.coralLagoon.sync();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -4163,7 +1835,12 @@ export function attachAudioDirector(
           refreshGroundH();
           nextAgl = computeAgl();
           const grounded = simMode !== 'fly' && nextAgl <= 2.15;
-          const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
+          const surface = resolveTraversalSurfaceForPose(
+            app.spec,
+            m.pos,
+            inputs.lastGroundH,
+            nextAgl,
+          );
           const circ = app.spec?.circumferenceM ?? 0;
           const ds =
             circ > 0
@@ -4174,39 +1851,41 @@ export function attachAudioDirector(
           const horizDist = Math.hypot(ds, du);
           // Treat instant jumps > 500 m as teleports (never spike speed or landing thuds).
           if (horizDist <= 500 && Math.abs(dh) <= 500) {
-            traversalSpeedMps = horizDist / dtS;
-            traversalVerticalMps = dh / dtS;
-            listenerVelS = ds / dtS;
-            listenerVelU = du / dtS;
-            listenerVelH = dh / dtS;
+            inputs.traversalSpeedMps = horizDist / dtS;
+            inputs.traversalVerticalMps = dh / dtS;
+            inputs.listenerVelS = ds / dtS;
+            inputs.listenerVelU = du / dtS;
+            inputs.listenerVelH = dh / dtS;
             const curYaw =
-              Array.isArray(m.look) && Number.isFinite(m.look[0]) ? m.look[0] : listenerYawRad;
+              Array.isArray(m.look) && Number.isFinite(m.look[0])
+                ? m.look[0]
+                : inputs.listenerYawRad;
             if (prevViewYawRad !== null) {
               const dYaw = Math.atan2(
                 Math.sin(curYaw - prevViewYawRad),
                 Math.cos(curYaw - prevViewYawRad),
               );
-              traversalBankRad = Math.max(-1.1, Math.min(1.1, (dYaw / dtS) * 0.35));
+              inputs.traversalBankRad = Math.max(-1.1, Math.min(1.1, (dYaw / dtS) * 0.35));
             }
-            traversalGrounded = grounded;
-            traversalSurface = surface;
-            traversalMode = classifyTraversalMode(
+            inputs.traversalGrounded = grounded;
+            inputs.traversalSurface = surface;
+            inputs.traversalMode = classifyTraversalMode(
               simMode,
               grounded,
-              traversalSpeedMps,
-              traversalVerticalMps,
+              inputs.traversalSpeedMps,
+              inputs.traversalVerticalMps,
             );
-            syncTraversalParams();
-            syncBeaconParams();
-            if (!grounded && traversalMode !== 'walk') {
-              syncSoaringWindParams();
+            engines.traversal.sync();
+            engines.beacons.sync();
+            if (!grounded && inputs.traversalMode !== 'walk') {
+              engines.soaringWind.sync();
             }
-            if (traversalHandle) {
+            if (engines.traversal.handle) {
               try {
-                traversalHandle.advanceCadence({
+                engines.traversal.handle.advanceCadence({
                   dtS,
-                  horizontalSpeedMps: traversalSpeedMps,
-                  verticalSpeedMps: traversalVerticalMps,
+                  horizontalSpeedMps: inputs.traversalSpeedMps,
+                  verticalSpeedMps: inputs.traversalVerticalMps,
                   grounded,
                   surface,
                 });
@@ -4215,67 +1894,72 @@ export function attachAudioDirector(
               }
             }
           } else {
-            traversalSpeedMps = 0;
-            traversalVerticalMps = 0;
-            traversalBankRad = 0;
-            listenerVelS = 0;
-            listenerVelU = 0;
-            listenerVelH = 0;
-            syncBeaconParams();
+            inputs.traversalSpeedMps = 0;
+            inputs.traversalVerticalMps = 0;
+            inputs.traversalBankRad = 0;
+            inputs.listenerVelS = 0;
+            inputs.listenerVelU = 0;
+            inputs.listenerVelH = 0;
+            engines.beacons.sync();
           }
           prevViewPos = m.pos;
-          prevViewYawRad = listenerYawRad;
+          prevViewYawRad = inputs.listenerYawRad;
           prevViewTimeMs = now;
         } else if (dtS > 2.0) {
-          traversalSpeedMps = 0;
-          traversalVerticalMps = 0;
-          traversalBankRad = 0;
-          listenerVelS = 0;
-          listenerVelU = 0;
-          listenerVelH = 0;
+          inputs.traversalSpeedMps = 0;
+          inputs.traversalVerticalMps = 0;
+          inputs.traversalBankRad = 0;
+          inputs.listenerVelS = 0;
+          inputs.listenerVelU = 0;
+          inputs.listenerVelH = 0;
           prevViewPos = m.pos;
-          prevViewYawRad = listenerYawRad;
+          prevViewYawRad = inputs.listenerYawRad;
           prevViewTimeMs = now;
-          syncBeaconParams();
+          engines.beacons.sync();
         }
       } else {
         refreshGroundH();
         nextAgl = computeAgl();
         const grounded = simMode !== 'fly' && nextAgl <= 2.15;
-        const surface = resolveTraversalSurfaceForPose(app.spec, m.pos, lastGroundH, nextAgl);
-        traversalGrounded = grounded;
-        traversalSurface = surface;
-        traversalMode = classifyTraversalMode(simMode, grounded, 0, 0);
+        const surface = resolveTraversalSurfaceForPose(
+          app.spec,
+          m.pos,
+          inputs.lastGroundH,
+          nextAgl,
+        );
+        inputs.traversalGrounded = grounded;
+        inputs.traversalSurface = surface;
+        inputs.traversalMode = classifyTraversalMode(simMode, grounded, 0, 0);
         prevViewPos = m.pos;
-        prevViewYawRad = listenerYawRad;
+        prevViewYawRad = inputs.listenerYawRad;
         prevViewTimeMs = now;
-        syncTraversalParams();
-        syncBeaconParams();
+        engines.traversal.sync();
+        engines.beacons.sync();
       }
     }
   });
 
   const offRepairs = app.sim?.on('artificialRepairs', (m) => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     repairedMask = m.repairedMask >>> 0;
   });
 
   const offDiscovery = app.sim?.on('discovery', () => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     if (claimDiscoveryMoment(momentTracker, nowMs())) {
       triggerBloom('overlook');
     }
   });
 
   const offSurvey = app.sim?.on('survey', () => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     if (claimDiscoveryMoment(momentTracker, nowMs())) {
       triggerBloom('horizon');
     }
   });
 
   const offRing = app.onRingChange?.((next) => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     momentTracker = createEarnedMomentTracker();
     eclipseTracker = createEclipseTracker();
     lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
@@ -4286,62 +1970,41 @@ export function attachAudioDirector(
     prevViewPos = null;
     prevViewYawRad = null;
     prevViewTimeMs = null;
-    traversalSpeedMps = 0;
-    traversalVerticalMps = 0;
-    traversalBankRad = 0;
-    if (traversalHandle) {
-      try {
-        traversalHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncTraversalParams();
-    }
-    stormIntensity = 0;
-    stormPrecipIntensity = 0;
-    stormWindMps = 0;
-    stormCellDistM = 50_000;
+    inputs.traversalSpeedMps = 0;
+    inputs.traversalVerticalMps = 0;
+    inputs.traversalBankRad = 0;
+    engines.traversal.reset();
+    inputs.stormIntensity = 0;
+    inputs.stormPrecipIntensity = 0;
+    inputs.stormWindMps = 0;
+    inputs.stormCellDistM = 50_000;
     stormDuck = 0;
     lastAutoThunderMs = Number.NEGATIVE_INFINITY;
-    stormAirDensity = getSpecAirDensity();
-    if (stormHandle) {
-      try {
-        stormHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncStormParams();
-    }
-    lastPos = null;
-    lastAglM = 2;
-    lastGroundH = 12;
-    lastHeightM = 14;
+    inputs.stormAirDensity = engines.storm.getSpecAirDensity();
+    engines.storm.reset();
+    inputs.lastPos = null;
+    inputs.lastAglM = 2;
+    inputs.lastGroundH = 12;
+    inputs.lastHeightM = 14;
     lastBiomeOptionB = false;
     lastBiomeSubmerged = false;
-    listenerVelS = 0;
-    listenerVelU = 0;
-    listenerVelH = 0;
-    lastBeaconParams = null;
-    if (biomeHandle) {
-      try {
-        biomeHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncBiomeParams();
-    }
+    inputs.listenerVelS = 0;
+    inputs.listenerVelU = 0;
+    inputs.listenerVelH = 0;
+    engines.beacons.clearParams();
+    engines.biome.reset();
     if (next.spec) {
       const nextProfile = music.setRing(ringSpecToMusicSeed(next.spec));
       const habitatRing = ringSpecToHabitatRing(next.spec);
-      if (habitatHandle) {
+      if (engines.habitat.handle) {
         try {
-          habitatProfile = habitatHandle.setRing(habitatRing);
+          inputs.habitatProfile = engines.habitat.handle.setRing(habitatRing);
         } catch {
-          habitatProfile = habitatProfileFromRing(habitatRing);
+          inputs.habitatProfile = habitatProfileFromRing(habitatRing);
         }
-        syncHabitatParams();
+        engines.habitat.sync();
       } else {
-        habitatProfile = habitatProfileFromRing(habitatRing);
+        inputs.habitatProfile = habitatProfileFromRing(habitatRing);
       }
       try {
         obs.event('audio.director.ring', {
@@ -4353,236 +2016,101 @@ export function attachAudioDirector(
         // Isolate telemetry errors.
       }
     }
-    if (beaconsHandle) {
-      try {
-        beaconsHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncBeaconParams();
-    }
-    if (waterHandle) {
-      lastWaterTargets = null;
-      try {
-        waterHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncWaterParams();
-    }
-    if (cylinderHandle) {
-      lastCylinderTargets = null;
-      try {
-        cylinderHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncCylinderParams();
-    }
-    if (volcanicHandle) {
-      lastVolcanicTargets = null;
-      try {
-        volcanicHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncVolcanicParams();
-    }
-    if (glacierHandle) {
-      lastGlacierTargets = null;
-      try {
-        glacierHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncGlacierParams();
-    }
-    if (desertHandle) {
-      lastDesertTargets = null;
-      try {
-        desertHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncDesertParams();
-    }
-    shelterEnclosure = 0;
-    shelterHearthLit = false;
-    shelterHearthWarmth = 0;
-    shelterMaterial = 'timber';
-    shelterBeaconLit = false;
-    shelterPressurized = false;
-    enclosure = caveEnclosure;
-    if (shelterHandle) {
-      lastShelterTargets = null;
-      try {
-        shelterHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncShelterParams();
-    }
-    buildersGatePhase = null;
-    craftMounted = false;
-    craftRegime = null;
-    craftSpeedMps = 0;
-    craftAirDensity = null;
-    craftRcsAuthority = 0;
-    craftOrbitalHandoffReady = false;
-    buildersGateCabinPressurized = false;
-    buildersGateProximity = 0;
-    buildersGatePan = 0;
-    buildersGateRailCharge = 0;
-    buildersGateOrbitalHush = 0;
-    if (buildersGateHandle) {
-      lastBuildersGateTargets = null;
-      try {
-        buildersGateHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncBuildersGateParams();
-    }
-    maglevLineMode = 'under-floor-tube';
-    maglevSpeedMps = 0;
-    maglevBraking = 0;
-    maglevCabinPressurized = true;
+    engines.beacons.reset();
+    engines.water.reset();
+    engines.cylinder.reset();
+    engines.volcanic.reset();
+    engines.glacier.reset();
+    engines.desert.reset();
+    inputs.shelterEnclosure = 0;
+    inputs.shelterHearthLit = false;
+    inputs.shelterHearthWarmth = 0;
+    inputs.shelterMaterial = 'timber';
+    inputs.shelterBeaconLit = false;
+    inputs.shelterPressurized = false;
+    inputs.enclosure = inputs.caveEnclosure;
+    engines.shelter.reset();
+    inputs.buildersGatePhase = null;
+    inputs.craftMounted = false;
+    inputs.craftRegime = null;
+    inputs.craftSpeedMps = 0;
+    inputs.craftAirDensity = null;
+    inputs.craftRcsAuthority = 0;
+    inputs.craftOrbitalHandoffReady = false;
+    inputs.buildersGateCabinPressurized = false;
+    inputs.buildersGateProximity = 0;
+    inputs.buildersGatePan = 0;
+    inputs.buildersGateRailCharge = 0;
+    inputs.buildersGateOrbitalHush = 0;
+    engines.buildersGate.reset();
+    inputs.maglevLineMode = 'under-floor-tube';
+    inputs.maglevSpeedMps = 0;
+    inputs.maglevBraking = 0;
+    inputs.maglevCabinPressurized = true;
     maglevWasArrived = false;
     maglevWasMoving = false;
-    if (maglevHandle) {
-      lastMaglevTargets = null;
-      try {
-        maglevHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncMaglevParams();
-    }
-    soaringThermalOverride = null;
-    soaringCloudOverride = null;
-    soaringBankOverride = null;
+    engines.maglev.reset();
+    inputs.soaringThermalOverride = null;
+    inputs.soaringCloudOverride = null;
+    inputs.soaringBankOverride = null;
     soaringWasInThermal = false;
     soaringWasInCloud = false;
-    if (soaringWindHandle) {
-      lastSoaringWindTargets = null;
-      try {
-        soaringWindHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncSoaringWindParams();
-    }
-    excavationStratum = 'soil';
-    excavationDigIntensity = 0;
-    excavationDepthM = 0;
+    engines.soaringWind.reset();
+    inputs.excavationStratum = 'soil';
+    inputs.excavationDigIntensity = 0;
+    inputs.excavationDepthM = 0;
     excavationLastDigMs = Number.NEGATIVE_INFINITY;
     lastDigPanelOpen = undefined;
-    if (excavationHandle) {
-      lastExcavationTargets = null;
-      try {
-        excavationHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncExcavationParams();
-    }
-    caveEnclosure = 0;
-    caveDepthM = 0;
-    caveWetness = 0.4;
-    caveThemeOverride = null;
-    caveKindOverride = null;
-    caveFlooded = false;
+    engines.excavation.reset();
+    inputs.caveEnclosure = 0;
+    inputs.caveDepthM = 0;
+    inputs.caveWetness = 0.4;
+    inputs.caveThemeOverride = null;
+    inputs.caveKindOverride = null;
+    inputs.caveFlooded = false;
     hasUndergroundCaveAcoustics = false;
-    enclosure = shelterEnclosure;
-    if (caveDripHandle) {
-      lastCaveDripTargets = null;
-      try {
-        caveDripHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncCaveDripParams();
-    }
-    auroraGateApproach01 = 0;
-    prevAuroraStrength = 0;
-    lastAuroraGlintMs = Number.NEGATIVE_INFINITY;
-    if (auroraChoirHandle) {
-      lastAuroraChoirTargets = null;
-      try {
-        auroraChoirHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncAuroraChoirParams();
-    }
-    prevWetlandPresence = 0;
-    lastTidalBubbleMs = Number.NEGATIVE_INFINITY;
-    if (tidalEstuaryHandle) {
-      lastTidalEstuaryTargets = null;
-      try {
-        tidalEstuaryHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncTidalEstuaryParams();
-    }
-    prevCanopyDensity = 0;
-    lastRedwoodDripMs = Number.NEGATIVE_INFINITY;
-    if (redwoodCanopyHandle) {
-      lastRedwoodCanopyTargets = null;
-      try {
-        redwoodCanopyHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncRedwoodCanopyParams();
-    }
-    prevSteppePresence = 0;
-    lastObsidianShardMs = Number.NEGATIVE_INFINITY;
-    if (obsidianSteppeHandle) {
-      lastObsidianSteppeTargets = null;
-      try {
-        obsidianSteppeHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncObsidianSteppeParams();
-    }
-    prevLagoonPresence = 0;
-    lastCoralShrimpMs = Number.NEGATIVE_INFINITY;
-    if (coralLagoonHandle) {
-      lastCoralLagoonTargets = null;
-      try {
-        coralLagoonHandle.reset();
-      } catch {
-        // Isolate reset port errors.
-      }
-      syncCoralLagoonParams();
-    }
-    if (unlocked) {
-      ensureWaterStarted();
-      ensureCylinderStarted();
-      ensureVolcanicStarted();
-      ensureGlacierStarted();
-      ensureDesertStarted();
-      ensureAuroraChoirStarted();
-      ensureTidalEstuaryStarted();
-      ensureRedwoodCanopyStarted();
-      ensureObsidianSteppeStarted();
-      ensureCoralLagoonStarted();
-      ensureBeaconsStarted();
+    inputs.enclosure = inputs.shelterEnclosure;
+    engines.caveDrip.reset();
+    inputs.auroraGateApproach01 = 0;
+    inputs.prevAuroraStrength = 0;
+    inputs.lastAuroraGlintMs = Number.NEGATIVE_INFINITY;
+    engines.auroraChoir.reset();
+    inputs.prevWetlandPresence = 0;
+    inputs.lastTidalBubbleMs = Number.NEGATIVE_INFINITY;
+    engines.tidalEstuary.reset();
+    inputs.prevCanopyDensity = 0;
+    inputs.lastRedwoodDripMs = Number.NEGATIVE_INFINITY;
+    engines.redwoodCanopy.reset();
+    inputs.prevSteppePresence = 0;
+    inputs.lastObsidianShardMs = Number.NEGATIVE_INFINITY;
+    engines.obsidianSteppe.reset();
+    inputs.prevLagoonPresence = 0;
+    inputs.lastCoralShrimpMs = Number.NEGATIVE_INFINITY;
+    engines.coralLagoon.reset();
+    if (inputs.unlocked) {
+      engines.water.ensureStarted();
+      engines.cylinder.ensureStarted();
+      engines.volcanic.ensureStarted();
+      engines.glacier.ensureStarted();
+      engines.desert.ensureStarted();
+      engines.auroraChoir.ensureStarted();
+      engines.tidalEstuary.ensureStarted();
+      engines.redwoodCanopy.ensureStarted();
+      engines.obsidianSteppe.ensureStarted();
+      engines.coralLagoon.ensureStarted();
+      engines.beacons.ensureStarted();
     }
     emitStatus();
   });
 
   const pollWorldState = (): void => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     if (
-      excavationDigIntensity > 0 &&
+      inputs.excavationDigIntensity > 0 &&
       nowMs() - excavationLastDigMs >= EXCAVATION_ACTIVITY_DECAY_MS
     ) {
-      excavationDigIntensity = 0;
-      syncExcavationParams();
+      inputs.excavationDigIntensity = 0;
+      engines.excavation.sync();
     }
     if (!lightMod || !lightScratch) return;
     const spec = app.spec;
@@ -4598,7 +2126,7 @@ export function attachAudioDirector(
       return;
     }
     if (Number.isFinite(live.look[0])) {
-      listenerYawRad = live.look[0];
+      inputs.listenerYawRad = live.look[0];
     }
 
     const curView = hasSimTime ? null : app.readCurrentView?.();
@@ -4607,9 +2135,9 @@ export function attachAudioDirector(
 
     const sunVis = Number.isFinite(lightScratch.sunVisible) ? clamp01(lightScratch.sunVisible) : 1;
     const skyLit = Number.isFinite(lightScratch.skyLight) ? clamp01(lightScratch.skyLight) : 1;
-    daylight = clamp01(0.75 * sunVis + 0.25 * skyLit);
-    eclipse = skyLit >= ECLIPSE_SKY_MIN_FOR_PARAM ? clamp01(1 - sunVis) : 0;
-    music.setParams({ daylight, eclipse });
+    inputs.daylight = clamp01(0.75 * sunVis + 0.25 * skyLit);
+    inputs.eclipse = skyLit >= ECLIPSE_SKY_MIN_FOR_PARAM ? clamp01(1 - sunVis) : 0;
+    music.setParams({ daylight: inputs.daylight, eclipse: inputs.eclipse });
 
     let groundH = 0;
     if (worldgenMod) {
@@ -4632,29 +2160,29 @@ export function attachAudioDirector(
     }
 
     const aglM = Math.max(0, live.pos.h - groundH);
-    lastPos = live.pos;
-    lastGroundH = groundH;
-    lastHeightM = live.pos.h;
-    lastAglM = aglM;
-    syncHabitatParams();
-    syncBiomeParams();
-    syncBeaconParams();
-    syncWaterParams();
-    syncCylinderParams();
-    syncVolcanicParams();
-    syncGlacierParams();
-    syncDesertParams();
-    syncShelterParams();
-    syncBuildersGateParams();
-    syncMaglevParams();
-    syncSoaringWindParams();
-    syncExcavationParams();
-    syncCaveDripParams();
-    syncAuroraChoirParams();
-    syncTidalEstuaryParams();
-    syncRedwoodCanopyParams();
-    syncObsidianSteppeParams();
-    syncCoralLagoonParams();
+    inputs.lastPos = live.pos;
+    inputs.lastGroundH = groundH;
+    inputs.lastHeightM = live.pos.h;
+    inputs.lastAglM = aglM;
+    engines.habitat.sync();
+    engines.biome.sync();
+    engines.beacons.sync();
+    engines.water.sync();
+    engines.cylinder.sync();
+    engines.volcanic.sync();
+    engines.glacier.sync();
+    engines.desert.sync();
+    engines.shelter.sync();
+    engines.buildersGate.sync();
+    engines.maglev.sync();
+    engines.soaringWind.sync();
+    engines.excavation.sync();
+    engines.caveDrip.sync();
+    engines.auroraChoir.sync();
+    engines.tidalEstuary.sync();
+    engines.redwoodCanopy.sync();
+    engines.obsidianSteppe.sync();
+    engines.coralLagoon.sync();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -4664,7 +2192,7 @@ export function attachAudioDirector(
 
     const pitchRad = Number.isFinite(live.look[1]) ? live.look[1] : 0;
     const moment = evaluateEarnedMoment(momentTracker, {
-      daylight,
+      daylight: inputs.daylight,
       aglM,
       groundH,
       pitchRad,
@@ -4678,7 +2206,7 @@ export function attachAudioDirector(
   };
 
   const startPolling = (): void => {
-    if (disposed) return;
+    if (inputs.disposed) return;
     pollWorldState();
     if (pollMs > 0 && pollTimer === undefined) {
       pollTimer = setInterval(pollWorldState, pollMs);
@@ -4695,14 +2223,14 @@ export function attachAudioDirector(
         : Promise.resolve(opts.worldgenMod),
     ])
       .then(([l, w]) => {
-        if (disposed) return;
+        if (inputs.disposed) return;
         lightMod = l;
         lightScratch = l.createLightSample();
         worldgenMod = w;
         startPolling();
       })
       .catch((err: unknown) => {
-        if (!disposed) obs.error(err, { where: 'audio-director.init' });
+        if (!inputs.disposed) obs.error(err, { where: 'audio-director.init' });
       });
   }
 
@@ -4710,73 +2238,73 @@ export function attachAudioDirector(
     director,
     music,
     get habitat(): HabitatAcousticsHandle | null {
-      return disposed ? null : habitatHandle;
+      return inputs.disposed ? null : engines.habitat.handle;
     },
     get traversal(): TraversalAudioHandle | null {
-      return disposed ? null : traversalHandle;
+      return inputs.disposed ? null : engines.traversal.handle;
     },
     get storm(): StormFrontAudioHandle | null {
-      return disposed ? null : stormHandle;
+      return inputs.disposed ? null : engines.storm.handle;
     },
     get biome(): BiomeAmbienceHandle | null {
-      return disposed ? null : biomeHandle;
+      return inputs.disposed ? null : engines.biome.handle;
     },
     get beacons(): BeaconChimesHandle | null {
-      return disposed ? null : beaconsHandle;
+      return inputs.disposed ? null : engines.beacons.handle;
     },
     get water(): WaterAcousticsHandle | null {
-      return disposed ? null : waterHandle;
+      return inputs.disposed ? null : engines.water.handle;
     },
     get cylinder(): CylinderResonanceHandle | null {
-      return disposed ? null : cylinderHandle;
+      return inputs.disposed ? null : engines.cylinder.handle;
     },
     get volcanic(): VolcanicGeothermalHandle | null {
-      return disposed ? null : volcanicHandle;
+      return inputs.disposed ? null : engines.volcanic.handle;
     },
     get glacier(): AlpineGlacierHandle | null {
-      return disposed ? null : glacierHandle;
+      return inputs.disposed ? null : engines.glacier.handle;
     },
     get desert(): DesertCanyonHandle | null {
-      return disposed ? null : desertHandle;
+      return inputs.disposed ? null : engines.desert.handle;
     },
     get shelter(): ShelterHearthHandle | null {
-      return disposed ? null : shelterHandle;
+      return inputs.disposed ? null : engines.shelter.handle;
     },
     get buildersGate(): BuildersGateHandle | null {
-      return disposed ? null : buildersGateHandle;
+      return inputs.disposed ? null : engines.buildersGate.handle;
     },
     get maglev(): TransitMaglevHandle | null {
-      return disposed ? null : maglevHandle;
+      return inputs.disposed ? null : engines.maglev.handle;
     },
     get soaringWind(): SoaringWindHandle | null {
-      return disposed ? null : soaringWindHandle;
+      return inputs.disposed ? null : engines.soaringWind.handle;
     },
     get excavation(): ExcavationBedHandle | null {
-      return disposed ? null : excavationHandle;
+      return inputs.disposed ? null : engines.excavation.handle;
     },
     get caveDrip(): CaveDripHandle | null {
-      return disposed ? null : caveDripHandle;
+      return inputs.disposed ? null : engines.caveDrip.handle;
     },
     get auroraChoir(): AuroraChoirHandle | null {
-      return disposed ? null : auroraChoirHandle;
+      return inputs.disposed ? null : engines.auroraChoir.handle;
     },
     get tidalEstuary(): TidalEstuaryHandle | null {
-      return disposed ? null : tidalEstuaryHandle;
+      return inputs.disposed ? null : engines.tidalEstuary.handle;
     },
     get redwoodCanopy(): RedwoodCanopyHandle | null {
-      return disposed ? null : redwoodCanopyHandle;
+      return inputs.disposed ? null : engines.redwoodCanopy.handle;
     },
     get obsidianSteppe(): ObsidianSteppeHandle | null {
-      return disposed ? null : obsidianSteppeHandle;
+      return inputs.disposed ? null : engines.obsidianSteppe.handle;
     },
     get coralLagoon(): CoralLagoonHandle | null {
-      return disposed ? null : coralLagoonHandle;
+      return inputs.disposed ? null : engines.coralLagoon.handle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
     },
     get unlocked(): boolean {
-      return unlocked && !disposed;
+      return inputs.unlocked && !inputs.disposed;
     },
     getStatus,
     setMuted,
@@ -4785,8 +2313,8 @@ export function attachAudioDirector(
     sampleNow: pollWorldState,
     unlock,
     stop(): void {
-      if (disposed) return;
-      disposed = true;
+      if (inputs.disposed) return;
+      inputs.disposed = true;
       loadingEngines.clear();
       failedEngines.clear();
       if (pollTimer !== undefined) {
@@ -4812,150 +2340,7 @@ export function attachAudioDirector(
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion));
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion));
       safeCall(() => reducedMotionMql?.removeEventListener?.('change', onReducedMotionMedia));
-      if (habitatHandle) {
-        const toStop = habitatHandle;
-        habitatHandle = null;
-        habitatActive = false;
-        safeCall(() => toStop.stop());
-      }
-      if (traversalHandle) {
-        const toStop = traversalHandle;
-        traversalHandle = null;
-        traversalActive = false;
-        safeCall(() => toStop.stop());
-      }
-      if (stormHandle) {
-        const toStop = stormHandle;
-        stormHandle = null;
-        stormActive = false;
-        safeCall(() => toStop.stop());
-      }
-      if (biomeHandle) {
-        const toStop = biomeHandle;
-        biomeHandle = null;
-        biomeActive = false;
-        lastBiomeTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (beaconsHandle) {
-        const toStop = beaconsHandle;
-        beaconsHandle = null;
-        beaconsActive = false;
-        lastBeaconParams = null;
-        safeCall(() => toStop.stop());
-      }
-      if (waterHandle) {
-        const toStop = waterHandle;
-        waterHandle = null;
-        waterActive = false;
-        lastWaterTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (cylinderHandle) {
-        const toStop = cylinderHandle;
-        cylinderHandle = null;
-        cylinderActive = false;
-        lastCylinderTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (volcanicHandle) {
-        const toStop = volcanicHandle;
-        volcanicHandle = null;
-        volcanicActive = false;
-        lastVolcanicTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (glacierHandle) {
-        const toStop = glacierHandle;
-        glacierHandle = null;
-        glacierActive = false;
-        lastGlacierTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (desertHandle) {
-        const toStop = desertHandle;
-        desertHandle = null;
-        desertActive = false;
-        lastDesertTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (shelterHandle) {
-        const toStop = shelterHandle;
-        shelterHandle = null;
-        shelterActive = false;
-        lastShelterTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (buildersGateHandle) {
-        const toStop = buildersGateHandle;
-        buildersGateHandle = null;
-        buildersGateActive = false;
-        lastBuildersGateTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (maglevHandle) {
-        const toStop = maglevHandle;
-        maglevHandle = null;
-        maglevActive = false;
-        lastMaglevTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (soaringWindHandle) {
-        const toStop = soaringWindHandle;
-        soaringWindHandle = null;
-        soaringWindActive = false;
-        lastSoaringWindTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (excavationHandle) {
-        const toStop = excavationHandle;
-        excavationHandle = null;
-        excavationActive = false;
-        lastExcavationTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (caveDripHandle) {
-        const toStop = caveDripHandle;
-        caveDripHandle = null;
-        caveDripActive = false;
-        lastCaveDripTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (auroraChoirHandle) {
-        const toStop = auroraChoirHandle;
-        auroraChoirHandle = null;
-        auroraChoirActive = false;
-        lastAuroraChoirTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (tidalEstuaryHandle) {
-        const toStop = tidalEstuaryHandle;
-        tidalEstuaryHandle = null;
-        tidalEstuaryActive = false;
-        lastTidalEstuaryTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (redwoodCanopyHandle) {
-        const toStop = redwoodCanopyHandle;
-        redwoodCanopyHandle = null;
-        redwoodCanopyActive = false;
-        lastRedwoodCanopyTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (obsidianSteppeHandle) {
-        const toStop = obsidianSteppeHandle;
-        obsidianSteppeHandle = null;
-        obsidianSteppeActive = false;
-        lastObsidianSteppeTargets = null;
-        safeCall(() => toStop.stop());
-      }
-      if (coralLagoonHandle) {
-        const toStop = coralLagoonHandle;
-        coralLagoonHandle = null;
-        coralLagoonActive = false;
-        lastCoralLagoonTargets = null;
-        safeCall(() => toStop.stop());
-      }
+      for (const engine of allEngines) engine.stop();
       cachedSpec = undefined;
       cachedWorldCtx = null;
       music.stop();
