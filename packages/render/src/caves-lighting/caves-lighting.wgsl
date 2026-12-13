@@ -336,7 +336,7 @@ fn evalShaftBatch(
         );
         let blen2 = horiz2 + dz * dz;
         let invB =
-          inverseSqrt(clv4(clamp(blen2 * 0.01, vec4<f32>(1e-6), vec4<f32>(65000.0)))) * clf(0.1);
+          inverseSqrt(clv4(clamp(blen2 * 0.01, vec4<f32>(1e-4), vec4<f32>(65000.0)))) * clf(0.1);
         let safeNdB = select(
           clv4(clf(nC.z)),
           clv4(-hx * nC.x - hy * nC.y + dz * nC.z) * invB,
@@ -475,7 +475,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (any(cut > vec4<f32>(0.0))) {
       let cutH = clv4(cut);
       let invD =
-        inverseSqrt(clv4(clamp(d2 * 0.01, vec4<f32>(1e-6), vec4<f32>(65000.0)))) * clf(0.1);
+        inverseSqrt(clv4(clamp(d2 * 0.01, vec4<f32>(1e-4), vec4<f32>(65000.0)))) * clf(0.1);
       let atten = clamp(
         (cutH * cutH) / (clv4(clf(1.0)) + clv4(min(d2 * 0.08, vec4<f32>(65000.0)))),
         clv4(clf(0.0)),
