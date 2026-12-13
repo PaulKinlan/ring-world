@@ -20,7 +20,7 @@ import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 export const RIVER_RAPIDS_FLAG = 'river-rapids';
 
 /**
- * Pass order: unused slot `PASS_ORDER.clouds + 59 = 369` (strictly after `lagoon-manta` `368`
+ * Pass order: unused slot `PASS_ORDER.clouds + 59 = 369` (strictly after `368`
  * and strictly before `PASS_ORDER.resolve` `800`).
  */
 export const RIVER_RAPIDS_PASS_ORDER = PASS_ORDER.clouds + 59; // 369

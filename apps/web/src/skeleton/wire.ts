@@ -7,14 +7,15 @@
 import { deltaPosS, floorMod, parseFlags, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { type App, type AppOptions, defaultWorkers, startApp } from '../app.ts';
-import { addressFromView } from '../world.ts';
+import type { addressFromView } from '../world.ts';
 import {
-  attachBareRootLaunchers,
+  BARE_LAUNCHER_IDS,
   BARE_ROOT_LAZY_WORKER_FLAGS,
   type BareLauncherId,
   type BareRenderPortToken,
   type BareSimPortToken,
-} from './bare-launchers.ts';
+} from './bare-launcher-flags.ts';
+import type { BareLaunchersController } from './bare-launchers.ts';
 import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import {
   DEFAULT_FLAGS_BY_GROUP,
@@ -24,14 +25,20 @@ import {
   SCENERY_UMBRELLA,
 } from './default-flags.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
+import { yieldAnimationFrame } from './frame-yield.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
-import { resolveSceneryLowQualityGateFlags, SCENERY_DEFAULT_FLAGS } from './scenery-defaults.ts';
+import {
+  resolveSceneryLowQualityGateFlags,
+  SCENERY_DEFAULT_FLAGS,
+  SCENERY_EXTRAS_FLAGS,
+} from './scenery-defaults.ts';
 import { installStaleChunkRecovery } from './stale-chunk.ts';
 
 export {
   BARE_ROOT_LAZY_WORKER_FLAGS,
   LIVING_RING_UMBRELLA,
   SCENERY_DEFAULT_FLAGS,
+  SCENERY_EXTRAS_FLAGS,
   SCENERY_UMBRELLA,
 };
 
@@ -45,16 +52,8 @@ export {
 export const M15_HIFI_VISUAL_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['m15-hifi'];
 
 /**
- * M3 "The Living Ring", on by default since 2026-12-11 (decision
- * `2026-12-11-flags-on-as-much-as-possible`, issue #4853): wildlife, the seasonal ecology
- * field, weather with rain and snow, plants on the arch, caves and their lighting, and the
- * terminator's dawn and dusk weather. Each has a page file and a render pass, so the names
- * must reach the workers; that is why each declares a default group in its own file (`defaults`) and is not `defaultEnabled`.
- *
- * Not on where the page starts on low quality (phones, `?q=low`, a remembered lighter
- * choice: `low-start.ts`), because their frame cost has only been measured piecemeal on a
- * real GPU. `?flags=<name>` switches any of them on anywhere; `?flags=no-<name>` off, and
- * `?flags=no-living-ring` switches the whole set off at once.
+ * M3 "The Living Ring" default passes (`2026-12-11-flags-on-as-much-as-possible`, #4853).
+ * Off on low-quality starts (`low-start.ts`); toggle with `?flags=no-living-ring` or `?flags=<name>`.
  */
 export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['living-ring'];
 
@@ -69,12 +68,7 @@ export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GRO
 export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] =
   DEFAULT_FLAGS_BY_GROUP['world-objects'];
 
-/**
- * Later-milestone HUD panels & world systems whose resting launchers live inside the right-side
- * Tools dock (`/` + hotkeys Z, Shift+L, Shift+G, Shift+U) so the left HUD column stays clear
- * (#5006). Left off on a low-quality start like the living ring and world objects;
- * `?flags=no-<name>` switches any of them off individually.
- */
+/** Default-on docked tool flags kept off low-quality starts (#5006, #5374). */
 export const DOCKED_TOOLS_DEFAULT_FLAGS: readonly string[] = DEFAULT_FLAGS_BY_GROUP['docked-tools'];
 
 /**
@@ -147,11 +141,12 @@ export function resolveSkeletonDefaultFlags(
       add(f);
     }
   }
-  if (hifiRequested) {
-    for (const f of M15_HIFI_VISUAL_FLAGS) {
-      if (isFlagDisabled(safeReq, f)) continue;
-      add(f);
-    }
+  const extras = [
+    ...(hifiRequested ? M15_HIFI_VISUAL_FLAGS : []),
+    ...(safeReq.has(SCENERY_UMBRELLA) ? SCENERY_EXTRAS_FLAGS : []),
+  ];
+  for (const f of extras) {
+    if (!isFlagDisabled(safeReq, f)) add(f);
   }
   return out;
 }
@@ -307,6 +302,13 @@ export function startSkeleton(
       return worker;
     };
   }
+  const closePort = (port: MessagePort): void => {
+    try {
+      port.close();
+    } catch {
+      // Ignore closed port errors during teardown.
+    }
+  };
   const openWorkerPort = (target: Worker | null, token: string): MessagePort | null => {
     if (stopped || !target || typeof MessageChannel !== 'function') return null;
     const channel = new MessageChannel();
@@ -314,16 +316,8 @@ export function startSkeleton(
       target.postMessage({ [token]: true, port: channel.port2 }, [channel.port2]);
       return channel.port1;
     } catch {
-      try {
-        channel.port1.close();
-      } catch {
-        // Ignore port close errors.
-      }
-      try {
-        channel.port2.close();
-      } catch {
-        // Ignore port close errors.
-      }
+      closePort(channel.port1);
+      closePort(channel.port2);
       return null;
     }
   };
@@ -370,93 +364,10 @@ export function startSkeleton(
           statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
         );
       }
-      if (opts.hud !== false) {
-        void import('../save-registry/persistence-ui.ts')
-          .then(({ attachStoragePersistenceOptions }) => {
-            if (stopped) return;
-            stops.push(attachStoragePersistenceOptions());
-          })
-          .catch((err: unknown) => {
-            if (!staleChunk.handleError(err, 'storage-persistence.load')) {
-              obs.error(err, { kind: 'storage-persistence.load' });
-            }
-          });
-        void import('../options-drawer/bindings-editor.ts')
-          .then(({ attachBindingsEditorOptions }) => {
-            if (stopped) return;
-            stops.push(attachBindingsEditorOptions({ input: app.input }));
-          })
-          .catch((err: unknown) => {
-            if (!staleChunk.handleError(err, 'bindings-editor.load')) {
-              obs.error(err, { kind: 'bindings-editor.load' });
-            }
-          });
-      }
-      if (enableBareLaunchers) {
-        const launchers = attachBareRootLaunchers(app, {
-          openRenderPort,
-          openSimPort,
-          activeFlagNames: explicitFlagNames,
-          injectDomUi: false,
-        });
-        stops.push(() => launchers.stop());
-        if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
-          const lazyIds: readonly BareLauncherId[] = [
-            'flight-autopilot',
-            'craft',
-            'digging',
-            'world-markings',
-            'building',
-          ];
-          const lazyLaunchers = Object.fromEntries(
-            lazyIds.map((id) => [id, () => launchers.launch(id)]),
-          );
-          void import('../tool-dock/boot.ts')
-            .then(({ attachToolDock }) => {
-              if (stopped) return;
-              const detachDock = attachToolDock(app, {
-                lazyLaunchers,
-                isLazyLoaded: (id) => launchers.isLoaded(id as BareLauncherId),
-                activeFlagNames,
-              });
-              stops.push(detachDock);
-            })
-            .catch((err: unknown) => {
-              if (!staleChunk.handleError(err, 'bare-launcher.tool-dock')) {
-                obs.error(err, { kind: 'bare-launcher.tool-dock' });
-              }
-            });
-        }
-      }
-      if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
-        const modelsPort = openRenderPort('__arcwardModelsPort');
-        if (modelsPort) {
-          void import('../craft/craft-models.ts')
-            .then(({ attachCraftModels }) => {
-              if (stopped) {
-                try {
-                  modelsPort.close();
-                } catch {
-                  // Ignore closed port errors during teardown.
-                }
-                return;
-              }
-              const ctrl = attachCraftModels(app, { renderPort: modelsPort });
-              stops.push(() => ctrl.stop());
-            })
-            .catch((err: unknown) => {
-              try {
-                modelsPort.close();
-              } catch {
-                // Ignore closed port errors during teardown.
-              }
-              if (!staleChunk.handleError(err, 'craft.models.load')) {
-                obs.error(err, { kind: 'craft.models.load' });
-              }
-            });
-        }
-      }
-      return applyFlagsStaggered(on, app, {
+      const reportLazy = (err: unknown, kind: string): void => {
+        if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
+      };
+      const appliedResult = applyFlagsStaggered(on, app, {
         immediateNames: new Set(defaults),
         isStopped: () => stopped,
         onStop: (off) => stops.push(off),
@@ -467,6 +378,84 @@ export function startSkeleton(
           }
         },
       });
+      // Schedule secondary HUD/options/launcher enhancements after core immediate flags so
+      // `ui-onboarding-and-privacy` (and phone Menu/touch controls) never queue behind them (#5620).
+      void yieldAnimationFrame().then(() => {
+        if (stopped) return;
+        if (opts.hud !== false) {
+          void import('../save-registry/persistence-ui.ts')
+            .then(({ attachStoragePersistenceOptions }) => {
+              if (!stopped) stops.push(attachStoragePersistenceOptions());
+            })
+            .catch((err: unknown) => reportLazy(err, 'storage-persistence.load'));
+          void import('../options-drawer/bindings-editor.ts')
+            .then(({ attachBindingsEditorOptions }) => {
+              if (!stopped) stops.push(attachBindingsEditorOptions({ input: app.input }));
+            })
+            .catch((err: unknown) => reportLazy(err, 'bindings-editor.load'));
+          void import('../glass-hud/options-toggle.ts')
+            .then((m) => {
+              if (!stopped) stops.push(m.attachGlassHudOptionsToggle({ activeFlags: app.flags }));
+            })
+            .catch((e: unknown) => staleChunk.handleError(e, 'glass-hud-options.load'));
+        }
+        if (enableBareLaunchers) {
+          let launchersCtrl: BareLaunchersController | undefined;
+          const launchersLoad = import('./bare-launchers.ts').then(
+            ({ attachBareRootLaunchers }) => {
+              if (stopped) return undefined;
+              launchersCtrl = attachBareRootLaunchers(app, {
+                openRenderPort,
+                openSimPort,
+                activeFlagNames: explicitFlagNames,
+                injectDomUi: false,
+              });
+              stops.push(() => launchersCtrl?.stop());
+              return launchersCtrl;
+            },
+            (err: unknown) => {
+              reportLazy(err, 'bare-launchers.load');
+              return undefined;
+            },
+          );
+          if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
+            const lazyLaunchers = Object.fromEntries(
+              BARE_LAUNCHER_IDS.map((id) => [
+                id,
+                () => launchersLoad.then((c) => (c ? c.launch(id) : false)),
+              ]),
+            );
+            void import('../tool-dock/boot.ts')
+              .then(({ attachToolDock }) => {
+                if (stopped) return;
+                stops.push(
+                  attachToolDock(app, {
+                    lazyLaunchers,
+                    isLazyLoaded: (id) => launchersCtrl?.isLoaded(id as BareLauncherId) ?? false,
+                    activeFlagNames,
+                  }),
+                );
+              })
+              .catch((err: unknown) => reportLazy(err, 'bare-launcher.tool-dock'));
+          }
+        }
+        if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
+          const modelsPort = openRenderPort('__arcwardModelsPort');
+          if (modelsPort) {
+            void import('../craft/craft-models.ts')
+              .then(({ attachCraftModels }) => {
+                if (stopped) return closePort(modelsPort);
+                const ctrl = attachCraftModels(app, { renderPort: modelsPort });
+                stops.push(() => ctrl.stop());
+              })
+              .catch((err: unknown) => {
+                closePort(modelsPort);
+                reportLazy(err, 'craft.models.load');
+              });
+          }
+        }
+      });
+      return appliedResult;
     },
     () => false,
   );
@@ -639,6 +628,13 @@ function statusLine(app: App, parent: HTMLElement): () => void {
   parent.append(el);
   let last: { pos: RingPos; t: number } | undefined;
   let speed = 0;
+  let addrFromView: typeof addressFromView | undefined;
+  void import('../world.ts').then(
+    (m) => {
+      addrFromView = m.addressFromView;
+    },
+    () => {},
+  );
   const off = app.sim?.on('view', (m) => {
     if (!m?.pos) return;
     const t = performance.now();
@@ -655,9 +651,9 @@ function statusLine(app: App, parent: HTMLElement): () => void {
       last = cur;
     }
     let a = app.address;
-    if (app.spec && finitePos) {
+    if (app.spec && finitePos && addrFromView) {
       try {
-        a = addressFromView(app.spec, app.address, m);
+        a = addrFromView(app.spec, app.address, m);
       } catch {
         a = app.address;
       }

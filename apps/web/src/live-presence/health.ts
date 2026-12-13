@@ -22,6 +22,7 @@ export interface LivePresenceHealthInput {
   readonly reconnecting: boolean;
   readonly reconnectInMs: number | null;
   readonly reconnectAttempt: number;
+  readonly unavailable?: boolean;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -76,6 +77,14 @@ export function formatLivePresenceHealth(
       text: '',
       tone: 'offline',
       title: 'Solo /r/ mode — offline',
+    };
+  }
+
+  if (own(safeInput, 'unavailable') === true) {
+    return {
+      text: 'Live presence unavailable — exploring solo',
+      tone: 'offline',
+      title: 'Live presence unavailable — exploring solo',
     };
   }
 

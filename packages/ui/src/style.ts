@@ -151,7 +151,7 @@ export const UI_CSS = `
   background: rgb(255 255 255 / 0.10);
   border-color: var(--aw-line);
 }
-.aw-head-label { flex: 0 0 auto; }
+.aw-head-label { flex: 0 0 auto; white-space: nowrap; }
 .aw-head-summary {
   flex: 1 1 auto;
   max-width: 16em;
@@ -189,7 +189,7 @@ export const UI_CSS = `
   background: var(--aw-control-bg);
   border: 1px solid var(--aw-control-line);
   border-radius: var(--aw-control-radius);
-  padding: 0.3em 0.78em;
+  line-height: 1.25; padding: 0.3em 0.78em;
   min-height: max(28px, 2.15em);
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease;
@@ -479,7 +479,7 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
 .aw-ui:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) { --aw-lh-ring: 262px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden]) [data-tour="bar"]:not([hidden])) { --aw-lh-tour: 120px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden]) [data-orrery="panel"]:not([hidden])) { --aw-lh-orrery: 118px; }
-.aw-ui:has(.aw-p-controls-hint:not([hidden])) { --aw-lh-controls: 100px; }
+.aw-ui:has(.aw-p-controls-hint:not([hidden])) { --aw-lh-controls: 124px; }
 .aw-ui:has(.aw-top-left > .aw-p-presence:not([hidden])) { --aw-lh-presence: 52px; }
 .aw-ui:has(.aw-top-left > .aw-rotd:not([hidden])) { --aw-lh-rotd: 112px; }
 @media (min-width: 641px) {
@@ -640,12 +640,9 @@ button.aw-opt-chip:is([aria-pressed="true"], [aria-checked="true"]) { --aw-kind-
   /* On shorter desktop windows (1280x720, #4980), tighten left-column card rhythm and
      wrap single-button launcher pills onto compact horizontal rows so Time + all pills
      fit cleanly below controls-hint and Today's Ring without clipping. */
-  .aw-ui .aw-top-left {
-    gap: 6px;
-  }
-  .aw-ui .aw-top-left > .aw-panel {
-    padding: 0.58em 0.8em;
-  }
+  .aw-ui:has(.aw-p-controls-hint:not([hidden])) { --aw-lh-controls: 112px; }
+  .aw-ui .aw-top-left { gap: 6px; }
+  .aw-ui .aw-top-left > .aw-panel { padding: 0.58em 0.8em; }
   .aw-ui
     .aw-bottom-left:has(
       > :is(

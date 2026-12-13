@@ -1,5 +1,5 @@
-// The once-a-minute run (task collector-push-schedule, #4906): send what is due, delete it,
-// forget subscriptions the browser has dropped.
+// The 5-minute push schedule (task collector-push-schedule, #4906, #5419): send what is due,
+// delete it, and forget subscriptions the browser has dropped.
 import type { Env } from '../env.ts';
 import {
   claimAlert,
@@ -12,7 +12,7 @@ import { buildPushLine } from './templates.ts';
 import { base64UrlDecode, importVapidKeys, sendPush, type VapidKeys } from './webpush.ts';
 
 /** The schedule that runs `runDuePush` (wrangler.jsonc `triggers.crons`). */
-export const PUSH_CRON = '* * * * *';
+export const PUSH_CRON = '*/5 * * * *';
 
 /** Alerts handled in one run; the rest wait a minute. Keeps a run well inside request limits. */
 export const MAX_SENDS_PER_RUN = 20;

@@ -76,13 +76,17 @@ afterEach(async () => {
   }
 });
 
-// Cold first swap lazily imports `instant-class-switch/swap.ts` and `@arcward/worldgen`
-// plus builds two `ringContext` ground samplers; give every swap wait the same 10 s budget
-// used in the live-worker test instead of Vitest's 1 s default (#4756).
-const SWAP_WAIT = { timeout: 10_000, interval: 5 } as const;
-const UI_WAIT = { timeout: 4_000, interval: 5 } as const;
+// Cold first mount (`ui-onboarding-and-privacy` lazy `import('../ui/onboarding-boot.ts')`)
+// and first swap (`instant-class-switch/swap.ts` + `@arcward/worldgen` + ground samplers)
+// both cross Vite's dynamic module pipeline under parallel Chromium load; give every UI,
+// selector, and swap wait generous 15 s headroom instead of 4 s–10 s (#4756, #5465).
+const SWAP_WAIT = { timeout: 15_000, interval: 5 } as const;
+const UI_WAIT = { timeout: 15_000, interval: 5 } as const;
 
-async function waitForSelector<T extends Element>(selector: string, ms = 4_000): Promise<T> {
+async function waitForSelector<T extends Element>(
+  selector: string,
+  ms: number = UI_WAIT.timeout,
+): Promise<T> {
   return await vi.waitFor(
     () => {
       const el = document.querySelector<T>(selector);
@@ -251,24 +255,18 @@ describe('instant-class-switch integration (#179)', () => {
       expect(await sk.applied).toBe(true);
       await sk.app.firstFrame;
 
-      const select = await waitForSelector<HTMLSelectElement>(
-        '[data-panel="ring-picker"] select',
-        8_000,
-      );
+      const select = await waitForSelector<HTMLSelectElement>('[data-panel="ring-picker"] select');
       expect(select.value).toBe('great');
 
       // Enter fly mode above terrain so elevation above ground & upward look pitch stay verifiable.
       sk.app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: 'fly' });
       sk.app.sim?.send({ v: PROTOCOL_VERSION, type: 'debugHop', kind: 'offset', dh: 250 });
-      await vi.waitFor(
-        () => {
-          const v = sk?.app.readCurrentView?.();
-          if (v?.mode !== 'fly' || v.pos.h <= 200) {
-            throw new Error('waiting for fly mode after debugHop');
-          }
-        },
-        { timeout: 6_000, interval: 5 },
-      );
+      await vi.waitFor(() => {
+        const v = sk?.app.readCurrentView?.();
+        if (v?.mode !== 'fly' || v.pos.h <= 200) {
+          throw new Error('waiting for fly mode after debugHop');
+        }
+      }, SWAP_WAIT);
 
       // Consecutive swaps: 1 (great) -> 5 (bishop) -> 3 (tuned).
       document.body.dispatchEvent(
@@ -294,16 +292,13 @@ describe('instant-class-switch integration (#179)', () => {
       expect(urls.at(-1)).toContain('class=tuned');
 
       // Poll until the post-swap sim/render view is settled in fly mode at +40 deg pitch (#807).
-      const finalView = await vi.waitFor(
-        () => {
-          const v = sk?.app.readCurrentView?.();
-          if (v?.mode !== 'fly' || Math.abs(v.look[1] - (40 * Math.PI) / 180) > 0.02) {
-            throw new Error(`waiting for settled fly view (got ${v?.mode})`);
-          }
-          return v;
-        },
-        { timeout: 6_000, interval: 5 },
-      );
+      const finalView = await vi.waitFor(() => {
+        const v = sk?.app.readCurrentView?.();
+        if (v?.mode !== 'fly' || Math.abs(v.look[1] - (40 * Math.PI) / 180) > 0.02) {
+          throw new Error(`waiting for settled fly view (got ${v?.mode})`);
+        }
+        return v;
+      }, SWAP_WAIT);
       expect(finalView.mode).toBe('fly');
       expect(finalView.look[1]).toBeCloseTo((40 * Math.PI) / 180, 2);
       expect(obsErrors).toEqual([]);

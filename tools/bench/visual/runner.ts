@@ -7,7 +7,7 @@ import { discoverScenes, REPO_ROOT } from '../src/discover.ts';
 import { browserLaunchOptions, type ShotReadyResult } from '../src/runner.ts';
 import { type BenchServer, startBenchServer } from '../src/server.ts';
 import type { BenchQuality, BenchScene } from '../src/types.ts';
-import { compareRgba, decodePng, encodePng } from './png.ts';
+import { assertNonUniformCapture, compareRgba, decodePng, encodePng } from './png.ts';
 import { buildComparisonHtml, type VisualRunReport, type VisualViewReport } from './report.ts';
 import { startVisualServer } from './server.ts';
 
@@ -585,7 +585,7 @@ async function captureSceneOnPage(
     wroteCurrent = true;
     const actual = decodePng(pngBytes);
     const adapterLabel = formatAdapter(ready.adapter);
-
+    assertNonUniformCapture(actual, p.scene.id, adapterLabel);
     if (p.updateBaselines) {
       await mkdir(dirname(baselineRepoPath), { recursive: true });
       await writeFile(baselineRepoPath, pngBytes);

@@ -31,6 +31,10 @@ export interface Env {
   ECHO_AUDIO_BUCKET?: R2Bucket;
   /** Optional R2 bucket for Ring of the Day offered postcards; falls back to D1 `day_atlas_postcard_blobs.blob`. */
   DAY_POSTCARDS_BUCKET?: R2Bucket;
+  /** Optional Durable Object namespace owning Level-5 (`2,048 m`) live-presence WebSocket shards (`#5490`). */
+  REGION_SHARD_DO?: DurableObjectNamespace;
+  /** Optional Durable Object namespace owning per-ring coarse presence & `/presence/ws` (`#5490`). */
+  RING_PRESENCE_DO?: DurableObjectNamespace;
   /** Worker secret signing server-issued anonymous player identity cookies (`arcward_id`, Threat Model 40 §6, #4859). */
   IDENTITY_SECRET?: string;
   OBS_AE?: AnalyticsEngineDataset;
@@ -43,6 +47,8 @@ export interface Env {
   RL_MCP_READ_IP?: RateLimit;
   /** `enforce` sends COOP/COEP; `report-only` sends their -Report-Only forms. */
   ISOLATION_MODE: 'enforce' | 'report-only';
+  /** Document CSP rollout is independent of cross-origin isolation. */
+  CSP_MODE?: 'enforce' | 'report-only';
   ENV: 'dev' | 'preview' | 'prod';
   /** Production only: the preview database, read by the admin dashboard. */
   OBS_DB_PREVIEW?: D1Database;

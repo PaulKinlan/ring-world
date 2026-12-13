@@ -20,7 +20,7 @@ Actions deploy nothing and GitHub holds no Cloudflare token or secret.
 | D1, previews | `arcward_obs_preview` | `f9347cd7-3ad6-4ebb-adb7-461386e479a4` | Shared by every preview. Bound as `OBS_DB` under `previews`. |
 | Analytics Engine | `arcward_obs`, `arcward_obs_preview` | | Created by the first write. Bound as `OBS_AE`. |
 | Builds connection | `arcward` to `PaulKinlan/ring-world` (GitHub repo id `1487664091`) | repo connection `7d316e4d-7b2b-4da9-a14c-524d4423e9e2` | Production branch `main`, previews on. |
-| Schedules | `* * * * *` and `0 * * * *` on `arcward` | | Production only (`wrangler.jsonc` `triggers`); `scheduled()` in `src/worker.ts` tells them apart by cron. Every minute: send the timed notifications that are due (`src/push/sender.ts`, design 46). On the hour: clear burnt-out signal fires (#4927). |
+| Schedules | `*/5 * * * *` and `0 * * * *` on `arcward` | | Production only (`wrangler.jsonc` `triggers`); `scheduled()` in `src/worker.ts` tells them apart by cron. Every 5 minutes: send the timed notifications that are due (`src/push/sender.ts`, design 46). On the hour: clear burnt-out signal fires (#4927). |
 | Secret | `PUSH_VAPID_PRIVATE_KEY` on `arcward` | | The Web Push signing key, a P-256 private key as JWK text. Made and set through the Cloudflare connector; never in the repo or in GitHub. Unset: nothing is sent. Replacing it makes every stored push subscription useless (browsers subscribe again). |
 | Build token | "wordle-like build token" (reused) | `791f2d5b-0d02-4c88-9153-895fdb6e99e3` | Shared with the `wordle-like` Worker: deleting or rotating it breaks both. Paul chose reuse, see the decision below. |
 
@@ -47,9 +47,18 @@ Workers Builds settings (the same for production and previews except the last co
   `npx wrangler d1 migrations apply OBS_DB --remote -c wrangler.preview-migrations.jsonc && npx wrangler preview`
   (`wrangler d1 migrations apply` reads only top-level databases, so the preview
   database is named at the top level of a second, migrations-only config file.)
-- Watch paths: include `*`; exclude `docs/*`, `assets/*`, `demos/*`, `*.md`. A push
-  that changes only those starts no build.
+- Watch paths: include `*`; exclude `docs/*`, `assets/*`, `demos/*`, `*.md`, `tools/*`, `**/*.test.ts`. A push
+  that changes only those starts no build (skipping pure tooling or test-only PRs).
+- Build cache: keep the root pnpm store cached across Workers Builds runs when enabled in Cloudflare Workers & Pages build settings so `--frozen-lockfile` avoids re-downloading workspace tarballs on unchanged lockfiles.
 - Pull requests from forks are not built.
+
+## Static Asset Routing, `_headers`, and 103 Early Hints (`#5419`)
+
+- `wrangler.jsonc` configures `assets.run_worker_first` with an explicit dynamic/HTML route allowlist (`/`, `/bench/phone/*`, `/r/*`, `/w/*`, `/day/*`, `/_/*`, `/admin`, `/admin/*`, `/mcp`, `/mcp/*`, `/health`, `/__*`, `/*.map`, `/assets/models/*.md`) and `not_found_handling: "none"`.
+- Existing static files under `/assets/*`, `/og/*`, PNG app icons, `/icon.svg`, `/manifest.webmanifest`, and `/sw.js` are served directly from Cloudflare Workers Static Assets with zero Worker invocations, while internal artifacts (`/__build-meta.json`, `/__early-hints.json`, `/__sourcemaps__/*`), blocked `.map` URLs, and missing `/assets/*` or `/og/*` paths still hit the Worker and return `404 JSON`.
+- `apps/collector/scripts/build-for-deploy.mjs` emits:
+  - `apps/web/dist/_headers`: applies `Cross-Origin-Embedder-Policy: require-corp`, `Cross-Origin-Resource-Policy` (`same-origin` for app assets/`/sw.js`, `cross-origin` for `/og/*` & PNG icons), `X-Content-Type-Options: nosniff`, immutable/revalidation `Cache-Control`, and RFC 9842 `Use-As-Dictionary` rules for core boot/worker JS and WASM chunks (capped safely under Cloudflare's 100-rule `_headers` limit).
+  - `apps/web/dist/__early-hints.json`: lists critical `<link rel="modulepreload">` / stylesheet `/assets/*` URLs parsed from `dist/index.html`; `src/router.ts` caches it per isolate and emits `Link` headers on `/` and `/r/*` HTML responses so Cloudflare dispatches **103 Early Hints** while OG metadata is injected.
 
 What each deployment gets (`wrangler.jsonc`): production has `ENV=prod`, `arcward_obs`
 and the `arcward_obs` dataset; previews have `ENV=preview`, `arcward_obs_preview` and the
@@ -70,6 +79,41 @@ has a unique deployment URL, printed at the end of its log. On the pull request,
 check run "Workers Builds: arcward" links to the build, and Cloudflare's app comments
 the URL when it posts one. `GET /_/health` on any deployment answers with its `env`
 (`preview` or `prod`) and isolation mode.
+
+### Reproducing a report after merge
+
+Treat previews as review links, not archives. Record the PR, **Git commit**
+(`commit` in `/_/health`), exact path and query, and the resulting ring URL if
+`/` picked a random ring. The deployment hostname prefix is not a Git SHA.
+[Cloudflare's Preview limits](https://developers.cloudflare.com/workers/previews/#limits)
+are count-based, not a guaranteed number of days: 100 Previews per Worker on
+Free or 500 on paid plans, and 100 deployments per Preview. At capacity the
+least recently deployed Preview or the oldest deployment in that Preview
+is removed, respectively. A link can stop working sooner (see #5618).
+
+If the page fails, compare `/_/health` and the reported path on that host and
+on a current preview. If only the old host returns Cloudflare 1101 even on
+health, save the UTC time and Ray ID. Check `arcward` → Previews for the
+branch and deployment, then its logs and bindings if still present. **1101
+alone does not prove expiration.** If the current preview also fails, investigate
+that deployment rather than dismissing the error as an old link.
+
+For a client-side repro, fetch the original PR head and verify it matches the
+recorded commit before running it locally. For example, from the repo root:
+
+```sh
+git fetch origin refs/pull/5601/head
+git rev-parse FETCH_HEAD  # expect a3a93e4b4b7e7e4be521165d0985c82b9cfc21e6
+git worktree add --detach ../repro-5601 FETCH_HEAD
+cd ../repro-5601
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Open `/?flags=world-screens` on the printed local origin for #5604. If the
+PR advanced, use the recorded commit instead of `FETCH_HEAD`. Local dev does
+not reproduce Cloudflare bindings or routing; use a fresh branch preview for
+those checks and record its actual commit.
 
 ## Seeing browser reports and errors from a preview
 
@@ -123,8 +167,8 @@ A rollback does not undo D1 migrations (see below).
 
 ## Deleting old previews
 
-Each branch keeps one preview, updated on each push. Merged branches leave theirs
-behind. To delete one: dashboard > `arcward` > Previews > delete, or
+Each branch has one preview, updated on each preview build. If a preview is
+still listed after merge, you can delete it: dashboard > `arcward` > Previews > delete, or
 `npx wrangler preview delete --name <branch>` in `apps/collector`, signed in. All
 previews share `arcward_obs_preview`, so deleting a preview leaves its rows; to clear
 them, run these against `arcward_obs_preview` through the connector

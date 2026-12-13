@@ -1,7 +1,8 @@
 // ?flags=season-look (task web-season-look, #5211, design 62): samples the season look at
 // the camera's place and displayed time at most once a second, eases smoothly, and sends it
-// to the render worker so trees, grass, ground, and water change through the year. Off by
-// default until Paul tries it. Heavy code stays behind a dynamic import.
+// to the render worker so trees, grass, ground, and water change through the year. Active by
+// default on high start (`living-ring`), skipped cleanly on `lowStart`, and toggleable via
+// `?flags=no-season-look`. Heavy code stays behind a dynamic import.
 import { defaultWorkers } from '../app.ts';
 import type { SeasonLookController } from '../season-look/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -27,7 +28,14 @@ function closeQuietly(port: MessagePort | null | undefined): void {
 
 const flag: FeatureFlag = {
   name: SEASON_LOOK_FLAG,
+  stage: 'core',
+  defaults: { group: 'living-ring', order: 12 },
   task: 'web-season-look',
+  hub: {
+    label: 'Season Look',
+    milestone: 'm3-living-ring',
+    description: 'Year-round seasonal colour progression across trees, grass, ground & water.',
+  },
   turnsOn:
     'The land through the year: samples the season look at the camera place and sends it to the renderer so trees, grass, ground, and water change with the seasons',
   configure(opts) {

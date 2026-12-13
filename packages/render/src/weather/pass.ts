@@ -63,7 +63,9 @@ export const WEATHER_SHADER_F16_WGSL = buildWeatherShaderWgsl(true);
 
 export { WEATHER_PASS_ORDER };
 
+const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_STAGE_VERTEX_FRAGMENT = GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
@@ -98,8 +100,8 @@ export class WeatherPass implements RenderPass {
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
   #baseDesc: GPURenderPipelineDescriptor | null = null;
-  readonly #specPipes: Array<GPURenderPipeline | null> = new Array(32).fill(null);
-  readonly #specPending: boolean[] = new Array(32).fill(false);
+  readonly #specPipes: Array<GPURenderPipeline | null> = new Array(128).fill(null);
+  readonly #specPending: boolean[] = new Array(128).fill(false);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -211,8 +213,8 @@ export class WeatherPass implements RenderPass {
     const layout = device.createBindGroupLayout({
       label: 'weather',
       entries: [
-        { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPU_STAGE_VERTEX_FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_VERTEX_FRAGMENT, buffer: { type: 'uniform' } },
         { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
@@ -446,22 +448,23 @@ export class WeatherPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const rate = this.#uniforms[1] ?? 0;
-    const rawKind = this.#uniforms[0] ?? 0;
-    const specKind = rate > 1e-4 ? Math.min(3, Math.max(0, Math.round(rawKind))) : 0;
+    const specKind =
+      (this.#uniforms[1] ?? 0) > 1e-4
+        ? Math.min(3, Math.max(0, Math.round(this.#uniforms[0] ?? 0)))
+        : 0;
     const hasWet = (this.#uniforms[2] ?? 0) > 1e-4;
     const hasFlash = (this.#uniforms[3] ?? 0) > 1e-4;
+    const hasCoupled = (this.#uniforms[20] ?? 0) > 1e-4;
+    const baseSpecKey =
+      (ctx.quality === 'low' ? 32 : 0) |
+      (hasCoupled ? 16 : 0) |
+      ((specKind & 3) << 2) |
+      (hasWet ? 2 : 0) |
+      (hasFlash ? 1 : 0);
 
     if (useShared && shared && sharedPipe) {
       const isRoDepth = shared.hasDepth && shared.hasReadOnlyDepth === true;
-      const activePipe = this.#pipelineFor(
-        device,
-        specKind,
-        hasWet,
-        hasFlash,
-        isRoDepth,
-        sharedPipe,
-      );
+      const activePipe = this.#pipelineFor(device, baseSpecKey | (isRoDepth ? 64 : 0), sharedPipe);
       applySharedColorViewport(
         shared.encoder,
         hifi.targets?.internalWidth,
@@ -478,7 +481,7 @@ export class WeatherPass implements RenderPass {
       return;
     }
 
-    const activePipe = this.#pipelineFor(device, specKind, hasWet, hasFlash, false, pipeline);
+    const activePipe = this.#pipelineFor(device, baseSpecKey, pipeline);
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
@@ -504,16 +507,7 @@ export class WeatherPass implements RenderPass {
     this.#syncPostFlash(hifi, hasFlash && this.lastDrawn);
   }
 
-  #pipelineFor(
-    device: GPUDevice,
-    kind: number,
-    hasWet: boolean,
-    hasFlash: boolean,
-    isReadOnlyDepth: boolean,
-    fallback: GPURenderPipeline,
-  ): GPURenderPipeline {
-    const key =
-      (isReadOnlyDepth ? 16 : 0) | ((kind & 3) << 2) | (hasWet ? 2 : 0) | (hasFlash ? 1 : 0);
+  #pipelineFor(device: GPUDevice, key: number, fallback: GPURenderPipeline): GPURenderPipeline {
     const cached = this.#specPipes[key];
     if (cached) return cached;
     const baseDesc = this.#baseDesc;
@@ -525,6 +519,7 @@ export class WeatherPass implements RenderPass {
       this.#specPending[key] = true;
       this.#pendingSpecCount++;
       const token = this.#initToken;
+      const isReadOnlyDepth = (key & 64) !== 0;
       const desc: GPURenderPipelineDescriptor = {
         ...baseDesc,
         label: isReadOnlyDepth ? 'weather (ro-depth)' : 'weather',
@@ -533,9 +528,11 @@ export class WeatherPass implements RenderPass {
           ...baseDesc.fragment,
           constants: {
             W_USE_SPEC: 1,
-            W_KIND: kind,
-            W_HAS_WET: hasWet ? 1 : 0,
-            W_HAS_FLASH: hasFlash ? 1 : 0,
+            W_KIND: (key >> 2) & 3,
+            W_HAS_WET: (key & 2) !== 0 ? 1 : 0,
+            W_HAS_FLASH: (key & 1) !== 0 ? 1 : 0,
+            W_COUPLED: (key & 16) !== 0 ? 1 : 0,
+            W_LOW_QUALITY: (key & 32) !== 0 ? 1 : 0,
           },
         },
       };

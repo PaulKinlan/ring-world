@@ -5,14 +5,10 @@ import { obs } from '@arcward/obs';
 import { RELEASE_GAME_INPUT_EVENT } from './dom.ts';
 import { formatModifierKey } from './key-labels.ts';
 import {
-  CONDITIONAL_PANEL_SPECS,
-  type ConditionalPanelSpec,
-  DORMANT_PANEL_SPECS,
-  type DormantPanelSpec,
-  EAGER_PANELS,
   installConditionalStub,
   installDormantStub,
   type LazySlotHandlers,
+  resolveMountEntries,
 } from './lazy.ts';
 import { craftTierLabel, defaultCraftTelemetry, nextCraftTier } from './panels/craft/format.ts';
 import { orderedTourPresets } from './panels/ring-picker/tour.ts';
@@ -277,6 +273,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     timer = setTimeout(flush, wait);
   };
 
+  let hudShown = Boolean(api.dev);
   const pendingConditionals = new Set<() => boolean>();
   const probeConditionals = () => {
     for (const check of pendingConditionals) {
@@ -323,80 +320,43 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     },
   });
 
-  type MountEntry =
-    | { readonly kind: 'eager'; readonly panel: Panel }
-    | {
-        readonly kind: 'dormant';
-        readonly spec: DormantPanelSpec;
-        readonly id: string;
-        readonly area: PanelArea;
-        readonly order: number;
-        readonly devOnly?: boolean;
-        readonly toggled?: boolean;
-      }
-    | {
-        readonly kind: 'conditional';
-        readonly spec: ConditionalPanelSpec;
-        readonly id: string;
-        readonly area: PanelArea;
-        readonly order: number;
-        readonly devOnly?: boolean;
-      };
+  const entries = resolveMountEntries(safeOptions.panels, api.dev);
 
-  const entries: MountEntry[] = safeOptions.panels
-    ? safeOptions.panels
-        .filter((p) => api.dev || !p.devOnly)
-        .map((panel) => ({ kind: 'eager' as const, panel }))
-    : [
-        ...EAGER_PANELS.filter((p) => api.dev || !p.devOnly).map((panel) => ({
-          kind: 'eager' as const,
-          panel,
-        })),
-        ...DORMANT_PANEL_SPECS.map((spec) => ({
-          kind: 'dormant' as const,
-          spec,
-          id: spec.id,
-          area: spec.area,
-          order: spec.order,
-        })),
-        ...CONDITIONAL_PANEL_SPECS.filter((spec) => api.dev || !spec.devOnly).map((spec) => ({
-          kind: 'conditional' as const,
-          spec,
-          id: spec.id,
-          area: spec.area,
-          order: spec.order,
-          devOnly: spec.devOnly,
-        })),
-      ].sort((a, b) => {
-        const orderA = a.kind === 'eager' ? a.panel.order : a.order;
-        const orderB = b.kind === 'eager' ? b.panel.order : b.order;
-        const idA = a.kind === 'eager' ? a.panel.id : a.id;
-        const idB = b.kind === 'eager' ? b.panel.id : b.id;
-        return orderA - orderB || idA.localeCompare(idB);
-      });
+  let initialFlushed = false;
+  const renderPanel = (m: Mounted, all: boolean): void => {
+    if (m.el.hidden) return;
+    m.dirty = false;
+    try {
+      m.inst.render?.(all ? ALL : changed);
+    } catch (err) {
+      obs.error(err, { where: 'ui.panel.render', panel: m.panel.id });
+    }
+  };
 
   const mounted: Mounted[] = [];
-  const createLazyHandlers = (m: Mounted, el: HTMLElement, id: string): LazySlotHandlers => ({
-    isDestroyed: () => destroyed,
-    onMounted(panel, inst) {
-      m.panel = panel;
-      m.inst = inst;
-      m.dirty = true;
-      schedule();
-    },
-    onLoadError(err) {
+  const createLazyHandlers = (m: Mounted, el: HTMLElement, id: string): LazySlotHandlers => {
+    const dropFailed = (where: string, err: unknown) => {
       el.remove();
       const idx = mounted.indexOf(m);
       if (idx >= 0) mounted.splice(idx, 1);
-      obs.error(err, { where: 'ui.panel.load', panel: id });
-    },
-    onMountError(err) {
-      el.remove();
-      const idx = mounted.indexOf(m);
-      if (idx >= 0) mounted.splice(idx, 1);
-      obs.error(err, { where: 'ui.panel.mount', panel: id });
-    },
-  });
+      obs.error(err, { where, panel: id });
+    };
+    return {
+      isDestroyed: () => destroyed,
+      onMounted(panel, inst) {
+        m.panel = panel;
+        m.inst = inst;
+        m.dirty = true;
+        if (initialFlushed && !cleanView && !m.el.hidden) {
+          renderPanel(m, true);
+        } else {
+          schedule();
+        }
+      },
+      onLoadError: (err) => dropFailed('ui.panel.load', err),
+      onMountError: (err) => dropFailed('ui.panel.mount', err),
+    };
+  };
 
   for (const entry of entries) {
     const meta: Panel =
@@ -407,6 +367,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
             area: entry.area,
             order: entry.order,
             devOnly: entry.devOnly,
+            toggled: entry.toggled,
             mount: () => ({}),
           };
     const el = doc.createElement('section');
@@ -432,7 +393,10 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       continue;
     }
     if (entry.kind === 'conditional') {
-      const slot = installConditionalStub(entry.spec, ctx, createLazyHandlers(m, el, meta.id));
+      const slot = installConditionalStub(entry.spec, ctx, createLazyHandlers(m, el, meta.id), {
+        getHudShown: () => hudShown,
+        onTriggerProbe: probeConditionals,
+      });
       m.inst = slot.panelInst;
       mounted.push(m);
       pendingConditionals.add(slot.check);
@@ -449,7 +413,6 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   }
   probeConditionals();
 
-  let hudShown = false;
   let cleanView = false;
   let pointerLocked = false;
   let lockHintTimer: ReturnType<typeof setTimeout> | undefined;
@@ -556,13 +519,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     const any = changed.size > 0;
     for (const m of mounted) {
       if (!(m.dirty || any) || m.el.hidden) continue;
-      const all = m.dirty;
-      m.dirty = false;
-      try {
-        m.inst.render?.(all ? ALL : changed);
-      } catch (err) {
-        obs.error(err, { where: 'ui.panel.render', panel: m.panel.id });
-      }
+      renderPanel(m, m.dirty);
     }
     changed.clear();
     updateHist.add(Math.max(0, performance.now() - t0));
@@ -581,6 +538,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       }
       if (show) m.dirty = true;
     }
+    if (show) probeConditionals();
     if (doSchedule && show && !cleanView) schedule();
   };
   const toggleHud = (show = !hudShown) => applyHud(show, true);
@@ -782,6 +740,7 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
 
   if (api.dev) applyHud(true, false);
   flush();
+  initialFlushed = true;
 
   return {
     update,

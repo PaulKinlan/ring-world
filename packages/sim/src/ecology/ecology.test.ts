@@ -639,4 +639,86 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
     expect(afterGrad?.migrationGradS ?? 0).toBeLessThan(0);
     expect(Math.abs(afterGrad?.migrationGradU ?? 0)).toBeLessThanOrEqual(1);
   });
+
+  it('preserves 0-ULP stationary/moving parity and immediately invalidates localSample cache across mutations', () => {
+    const { world, ring } = makeEnabledWorld('amber-arc');
+    setEcologySimOptions(world, { maxCells: 256, warmupSteps: 2, colsPerTick: 8, stepGameS: 60 });
+    stepEcologySim(world);
+
+    const grid = getEcologyGrid(world);
+    expect(grid).not.toBeNull();
+    if (!grid) return;
+
+    // 1. Stationary ticks: cached getLocalEcologySample() matches uncached sampleLocalEcologyAt() bit-for-bit.
+    for (let t = 0; t < 4; t++) {
+      world.clock.timeS += 1 / 60;
+      stepEcologySim(world);
+    }
+    const stationaryCached = getLocalEcologySample(world);
+    const stationaryDirect = sampleLocalEcologyAt(world, world.view.pos);
+    expect(stationaryCached).not.toBeNull();
+    expect(stationaryDirect).not.toBeNull();
+    if (!stationaryCached || !stationaryDirect) return;
+    expect(Object.is(stationaryCached.totalBiomass, stationaryDirect.totalBiomass)).toBe(true);
+    expect(Object.is(stationaryCached.migrationGradS, stationaryDirect.migrationGradS)).toBe(true);
+    expect(Object.is(stationaryCached.migrationGradU, stationaryDirect.migrationGradU)).toBe(true);
+    expect(
+      Object.is(stationaryCached.seedMigrationBiasRad, stationaryDirect.seedMigrationBiasRad),
+    ).toBe(true);
+    expect(Array.from(stationaryCached.densities)).toEqual(Array.from(stationaryDirect.densities));
+
+    // 2. Immediate queueEcologyDelta & queueEcologyDamage at step boundary invalidate pose cache.
+    const { cols, rows } = grid.layout;
+    const sNorm = floorMod(
+      world.view.pos.ts0 * TILE_BASE_M + world.view.pos.s,
+      ring.circumferenceM,
+    );
+    const col = Math.min(cols - 1, Math.floor((sNorm / ring.circumferenceM) * cols));
+    const row = Math.floor(rows * 0.5);
+    const snap = exportEcologySnapshot(world);
+    expect(snap).not.toBeNull();
+    if (!snap) return;
+
+    const beforeDelta = stationaryCached.totalProducer;
+    expect(queueEcologyDelta(world, col, row, 0, 20_000)).toBe(true);
+    stepEcologySim(world);
+    const afterDelta = getLocalEcologySample(world);
+    expect(afterDelta).not.toBeNull();
+    expect(afterDelta?.totalProducer).toBeGreaterThan(beforeDelta);
+
+    expect(queueEcologyDamage(world, col, row, 50_000)).toBe(true);
+    stepEcologySim(world);
+    const afterDamage = getLocalEcologySample(world);
+    expect(afterDamage).not.toBeNull();
+    expect(afterDamage?.damage ?? 0).toBeGreaterThan(0.5);
+
+    // 3. Moving view pose & snapshot import invalidate/refresh localSample with 0-ULP accuracy.
+    const origS = world.view.pos.s;
+    world.view.pos.s += 9.5;
+    stepEcologySim(world);
+    const movedCached = getLocalEcologySample(world);
+    const movedDirect = sampleLocalEcologyAt(world, world.view.pos);
+    expect(movedCached).not.toBeNull();
+    expect(movedDirect).not.toBeNull();
+    expect(Object.is(movedCached?.totalBiomass, movedDirect?.totalBiomass)).toBe(true);
+
+    world.view.pos.s = origS;
+    expect(importEcologySnapshot(world, snap)).toBe(true);
+    const restored = getLocalEcologySample(world);
+    expect(Object.is(restored?.totalProducer, beforeDelta)).toBe(true);
+    expect(Object.is(restored?.damage, stationaryDirect.damage)).toBe(true);
+
+    // 4. Commit step invalidates cache and refreshes localSample at new stepIndex.
+    const prevStep = grid.stepIndex;
+    world.clock.timeS += 60;
+    const neededTicks = Math.ceil(cols / 8) + 1;
+    for (let i = 0; i < neededTicks; i++) {
+      stepEcologySim(world);
+    }
+    expect(grid.stepIndex).toBe(prevStep + 1);
+    const afterCommit = getLocalEcologySample(world);
+    const afterCommitDirect = sampleLocalEcologyAt(world, world.view.pos);
+    expect(afterCommit?.stepIndex).toBe(grid.stepIndex);
+    expect(Object.is(afterCommit?.totalBiomass, afterCommitDirect?.totalBiomass)).toBe(true);
+  });
 });

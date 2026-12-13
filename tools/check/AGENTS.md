@@ -20,6 +20,19 @@ pnpm test tool-check
 
 or, from this folder, `pnpm vitest run`.
 
+## Check slots (cross-worktree)
+
+The Node/build phase of `pnpm check` takes one of `2` cross-worktree slots (`src/check-slots.ts`,
+d59090cc6 #5393; CI uses `1`). It waits up to `10` min for a free slot and holds a `15` min
+lease, so a re-run can block even when Turbo's cache would make it fast. Overrides:
+`ARCWARD_CHECK_SLOTS`, `ARCWARD_CHECK_CONCURRENCY`, `ARCWARD_CHECK_SLOT_DIR`.
+
+Separately, `src/render-slot.ts` coordinates package work across checks sharing
+`ARCWARD_CHECK_SLOT_DIR`, even when the Node slot limit is off. Render browser tests
+wait for admitted Node/build and browser work to finish, then run with one Chromium
+worker. Each gate or peer acquisition waits up to `30` min; a dead PID or a lease
+older than `60` min can be reclaimed. Standalone Vitest runs do not use this gate.
+
 ## Budgets
 
 See `@arcward/core` `budgets.ts` and plan sections 7 to 13. Record measurements in your

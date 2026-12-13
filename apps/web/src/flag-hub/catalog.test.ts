@@ -131,9 +131,10 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     const items = latestDetail?.availableFlags ?? [];
     const itemByName = new Map(items.map((item) => [item.name, item]));
     expect(itemByName.size).toBe(items.length);
-    // A render-only pass is listed, and one that is on by default shows as on.
+    // A render-only pass is listed, demoted scenery stays off, and core scenery/default passes stay on.
     expect(itemByName.get('ice-halo')?.active).toBe(false);
-    expect(itemByName.get('green-flash')?.active).toBe(true);
+    expect(itemByName.get('green-flash')?.active).toBe(false);
+    expect(itemByName.get('arch-optics')?.active).toBe(true);
     expect(itemByName.get('render-post')?.active).toBe(true);
     const defaultsOn = new Set(resolveSkeletonDefaultFlags(new Set()));
 
@@ -396,8 +397,6 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       'subsun-glint',
       'glacier-calving',
       'solar-corona',
-      'lagoon-manta',
-      'ocean-dolphins',
       'canyon-swifts',
       'oneill-mirror-glint',
       'ringworld-flight',
@@ -411,7 +410,7 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
       expect(entry?.description.trim().length).toBeGreaterThan(20);
     }
     expect(
-      filterFlagHubEntries(liveEntries, 'dolphin').some((e) => e.id === 'ocean-dolphins'),
+      filterFlagHubEntries(liveEntries, 'calving').some((e) => e.id === 'glacier-calving'),
     ).toBe(true);
     expect(
       filterFlagHubEntries(liveEntries, 'earthshine').some((e) => e.id === 'arch-earthshine'),

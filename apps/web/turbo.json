@@ -9,6 +9,7 @@
         "bench/**",
         "public/**",
         "*.config.ts",
+        "*.config.test.ts",
         "tsconfig.json",
         "tsconfig.node.json",
         "package.json",
@@ -35,7 +36,10 @@
         "public/**",
         "index.html",
         "*.config.ts",
+        "*.config.test.ts",
         "package.json",
+        "$TURBO_ROOT$/assets/surfaces/**",
+        "$TURBO_ROOT$/assets/models/**",
         "$TURBO_ROOT$/apps/collector/src/**",
         "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
       ]
@@ -48,7 +52,10 @@
         "public/**",
         "index.html",
         "*.config.ts",
+        "*.config.test.ts",
         "package.json",
+        "$TURBO_ROOT$/assets/surfaces/**",
+        "$TURBO_ROOT$/assets/models/**",
         "$TURBO_ROOT$/apps/collector/src/**",
         "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
       ]
@@ -62,6 +69,8 @@
         "index.html",
         "*.config.ts",
         "package.json",
+        "$TURBO_ROOT$/assets/surfaces/**",
+        "$TURBO_ROOT$/assets/models/**",
         "$TURBO_ROOT$/apps/collector/src/**",
         "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
       ]
@@ -78,6 +87,8 @@
         "tsconfig.node.json",
         "package.json",
         "$TURBO_ROOT$/tsconfig.base.json",
+        "$TURBO_ROOT$/assets/surfaces/**",
+        "$TURBO_ROOT$/assets/models/**",
         "$TURBO_ROOT$/apps/collector/src/**",
         "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
       ],

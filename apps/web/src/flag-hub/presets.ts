@@ -256,20 +256,6 @@ export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
       'Tidewater glacier ice-cliff calving mist clouds and drifting brash-ice sea plumes.',
   },
   {
-    id: 'lagoon-manta',
-    label: 'Lagoon Manta Rays',
-    milestone: 'm3-living-ring',
-    description:
-      'Gliding subsurface shallow-lagoon manta ray squadrons and sunlit turquoise reef schools.',
-  },
-  {
-    id: 'ocean-dolphins',
-    label: 'Coastal Dolphin Pods',
-    milestone: 'm3-living-ring',
-    description:
-      'Breaching coastal dolphin pods leaping in sunlit silver splash arcs across open swells.',
-  },
-  {
     id: 'canyon-swifts',
     label: 'Canyon Swift Flocks',
     milestone: 'm3-living-ring',

@@ -303,4 +303,47 @@ describe('skeleton/flags staggered multi-flag apply (#1578)', () => {
     expect(applied).toEqual(names);
     expect(yields).toBe(1);
   });
+
+  it('runs CORE_IMMEDIATE_FLAGS ahead of alphabetically earlier non-core immediate flags (#5620)', async () => {
+    const applied: string[] = [];
+    // Alphabetical order (matching `allFlags()`): non-core `app-*` and `audio-*` precede `ui-*`.
+    const names = [
+      'app-atlas-store',
+      'app-sector-link-landing',
+      'audio-ambience',
+      'audio-director',
+      'audio-soundscape',
+      'mobile-quality-tier',
+      'mobile-shell',
+      'ui-onboarding-and-privacy',
+    ];
+    const flags: FeatureFlag[] = names.map((name) => ({
+      name,
+      task: 't',
+      turnsOn: name,
+      apply() {
+        applied.push(name);
+        return undefined;
+      },
+    }));
+
+    const promise = applyFlagsStaggered(flags, fakeApp(), {
+      immediateNames: new Set(names),
+      sliceSize: 1,
+      yieldFrame: async () => {},
+    });
+
+    // Core immediate flags run first on tick 0, followed by up to 4 non-core immediate flags.
+    expect(applied).toEqual([
+      'mobile-quality-tier',
+      'mobile-shell',
+      'ui-onboarding-and-privacy',
+      'app-atlas-store',
+      'app-sector-link-landing',
+      'audio-ambience',
+      'audio-director',
+    ]);
+    expect(await promise).toBe(true);
+    expect(applied).toContain('audio-soundscape');
+  });
 });

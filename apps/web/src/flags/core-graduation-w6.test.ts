@@ -12,31 +12,30 @@ const FLAG_SOURCES = import.meta.glob<string>('./*.ts', {
   eager: true,
 });
 
-const WAVE_6_FLAGS = [
-  'controls-guide',
+const WAVE_6_FLAGS = ['controls-guide'] as const;
+const WAVE_6_DEMOTED_OPT_IN_FLAGS = [
   'ring-atlas',
   'shared-edits',
   'sound-mixer',
   'world-lab',
 ] as const;
 
-describe('flag graduation wave 6: controls guide, atlas, shared edits, sound mixer & world lab defaults', () => {
+describe('flag graduation wave 6: controls guide core default + Slice 2B-1 demotions (#5374)', () => {
   afterEach(async () => {
     // Drain lazy boot imports before environment teardown under nodeIsolate: false (#4723, #4662).
     await vi.dynamicImportSettled();
     vi.unstubAllGlobals();
   });
 
-  it('marks all 5 Wave 6 flags defaultEnabled: true with configure() undefined, lazy dynamic import(), slim SKELETON_DEFAULT_FLAGS, and keeps ui-tool-dock wired via wire.ts', () => {
+  it('keeps controls-guide defaultEnabled: true, demotes ring-atlas/shared-edits/sound-mixer/world-lab to opt-in, and keeps ui-tool-dock wired via wire.ts', () => {
     const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
 
     // ui-tool-dock is wired on bare `/` by skeleton/wire.ts with lazyLaunchers and must not set defaultEnabled: true.
     expect(byName.get('ui-tool-dock')?.defaultEnabled).toBeUndefined();
 
-    for (const name of WAVE_6_FLAGS) {
+    for (const name of [...WAVE_6_FLAGS, ...WAVE_6_DEMOTED_OPT_IN_FLAGS]) {
       const flag = byName.get(name);
       expect(flag, `${name} must be registered by allFlags()`).toBeDefined();
-      expect(flag?.defaultEnabled, `${name} should be defaultEnabled: true`).toBe(true);
       expect(flag?.configure, `${name} should stay apply()-only`).toBeUndefined();
       expect(typeof flag?.apply, `${name} should define apply()`).toBe('function');
       expect(SKELETON_DEFAULT_FLAGS).not.toContain(name);
@@ -50,9 +49,16 @@ describe('flag graduation wave 6: controls guide, atlas, shared edits, sound mix
         /^\s*import\s+(?!type\b)[^;\n]*['"]@arcward\/(render|sim|worldgen|ui|audio|light)['"]/m,
       );
     }
+
+    for (const name of WAVE_6_FLAGS) {
+      expect(byName.get(name)?.defaultEnabled, `${name} should be defaultEnabled: true`).toBe(true);
+    }
+    for (const name of WAVE_6_DEMOTED_OPT_IN_FLAGS) {
+      expect(byName.get(name)?.defaultEnabled, `${name} should be opt-in`).toBeUndefined();
+    }
   });
 
-  it('activates all 5 Wave 6 flags on bare boot and honors independent no-<name> and -<name> opt-outs', () => {
+  it('activates controls-guide on bare boot, keeps demoted flags opt-in, and honors no-<name> / -<name>', () => {
     const flags = allFlags();
     const defaultActive = new Set(flagsOn([], flags).map((flag) => flag.name));
 
@@ -64,11 +70,12 @@ describe('flag graduation wave 6: controls guide, atlas, shared edits, sound mix
           flagsOn([`${prefix}${name}`], flags).map((flag) => flag.name),
         );
         expect(activeAfterOptOut.has(name)).toBe(false);
-        for (const sibling of WAVE_6_FLAGS) {
-          if (sibling === name) continue;
-          expect(activeAfterOptOut.has(sibling)).toBe(true);
-        }
       }
+    }
+
+    for (const name of WAVE_6_DEMOTED_OPT_IN_FLAGS) {
+      expect(defaultActive.has(name)).toBe(false);
+      expect(new Set(flagsOn([name], flags).map((flag) => flag.name)).has(name)).toBe(true);
     }
   });
 
@@ -78,7 +85,7 @@ describe('flag graduation wave 6: controls guide, atlas, shared edits, sound mix
     try {
       const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
       const fakeApp = {
-        flags: [...WAVE_6_FLAGS],
+        flags: [...WAVE_6_FLAGS, ...WAVE_6_DEMOTED_OPT_IN_FLAGS],
         address: { ring: 'tessaly-dawn', overrides: {}, flags: [] },
         spec: undefined,
         started: Promise.resolve(true),
@@ -88,7 +95,7 @@ describe('flag graduation wave 6: controls guide, atlas, shared edits, sound mix
       } as unknown as App;
 
       const cleanups: Array<() => void> = [];
-      for (const name of WAVE_6_FLAGS) {
+      for (const name of [...WAVE_6_FLAGS, ...WAVE_6_DEMOTED_OPT_IN_FLAGS]) {
         const cleanup = byName.get(name)?.apply?.(fakeApp);
         if (typeof cleanup === 'function') cleanups.push(cleanup);
       }

@@ -146,4 +146,115 @@ describe('mountUi lazy dormant panels (Chromium, #4765)', () => {
     expect(root2.querySelector('.aw-ui')).toBeNull();
     root2.remove();
   });
+
+  it('keeps conditional perf-hud & touch-controls empty on boot, relays first touch/records, and upgrades dialog CSS lazily (#5374)', async () => {
+    const { root, ui } = mountDefault(false);
+
+    // Conditional panels start unloaded (0 child nodes) in default desktop release mode.
+    const perfEl = root.querySelector<HTMLElement>('[data-panel="perf-hud"]') as HTMLElement;
+    expect(perfEl.hidden).toBe(true);
+    expect(perfEl.childElementCount).toBe(0);
+
+    // Push a perf metric before HUD opens, then toggleHud(true) -> lazy load mounts & replays it.
+    ui.sink.write([{ k: 'count', t: Date.now(), th: 'main', n: 'frames', v: 1 }]);
+    ui.toggleHud(true);
+    await vi.waitFor(
+      () => {
+        expect(perfEl.hidden).toBe(false);
+        expect(perfEl.childElementCount).toBeGreaterThan(0);
+      },
+      { timeout: 5_000, interval: 10 },
+    );
+    ui.toggleHud(false);
+    expect(perfEl.hidden).toBe(true);
+
+    // First touch pointerdown when setVirtualAction is wired loads touch-controls and replays awTouchSeen.
+    const touchRoot = document.createElement('div');
+    touchRoot.style.cssText = 'position:relative;width:1280px;height:720px';
+    document.body.append(touchRoot);
+    const touchUi = mountUi(touchRoot, fakeApi({ dev: false, setVirtualAction: () => {} }));
+    cleanups.push(() => {
+      touchUi.destroy();
+      touchRoot.remove();
+    });
+    const touchEl = touchRoot.querySelector<HTMLElement>(
+      '[data-panel="touch-controls"]',
+    ) as HTMLElement;
+    expect(touchEl.hidden).toBe(true);
+    expect(touchEl.childElementCount).toBe(0);
+    document.dispatchEvent(
+      new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }),
+    );
+    await vi.waitFor(
+      () => {
+        expect(touchEl.childElementCount).toBeGreaterThan(0);
+        expect(touchEl.hidden).toBe(false);
+      },
+      { timeout: 5_000, interval: 10 },
+    );
+
+    // Opening Help lazily upgrades #aw-help-style from compact trigger CSS to full modal rules.
+    const helpStyle = document.getElementById('aw-help-style') as HTMLStyleElement;
+    const initialHelpCssLen = helpStyle.textContent?.length ?? 0;
+    root.querySelector<HTMLButtonElement>('[data-panel="help"] .aw-help-trigger')?.click();
+    await vi.waitFor(
+      () => {
+        const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-help-dialog');
+        expect(dialog?.open).toBe(true);
+        expect((helpStyle.textContent?.length ?? 0) > initialHelpCssLen).toBe(true);
+      },
+      { timeout: 5_000, interval: 10 },
+    );
+  });
+
+  it('renders newly-mounted lazy mobile-menu immediately without waiting for the 250ms UI_UPDATE_MS timer (#5620)', async () => {
+    const { page } = await import('vitest/browser');
+    const origMatchMedia = window.matchMedia;
+    await page.viewport(390, 844);
+    window.matchMedia = ((query: string) => {
+      if (query.replace(/\s/g, '') === '(pointer:coarse)') {
+        const fake = new EventTarget() as MediaQueryList;
+        Object.defineProperties(fake, {
+          matches: { get: () => true },
+          media: { value: query },
+        });
+        return fake;
+      }
+      return origMatchMedia.call(window, query);
+    }) as typeof window.matchMedia;
+
+    // Warm the module import outside fake timers, then freeze only setTimeout/clearTimeout so
+    // the 250 ms UI_UPDATE_MS flush timer cannot fire while real dynamic import tasks complete.
+    await import('./panels/mobile-menu/panel.ts');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const root = document.createElement('div');
+      root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+      document.body.append(root);
+      const ui = mountUi(root, fakeApi({ dev: false, mobileLayout: true }));
+      cleanups.push(() => {
+        ui.destroy();
+        root.remove();
+      });
+
+      const yieldTask = () =>
+        new Promise<void>((resolve) => {
+          const ch = new MessageChannel();
+          ch.port1.onmessage = () => {
+            ch.port1.close();
+            resolve();
+          };
+          ch.port2.postMessage(0);
+        });
+      for (let i = 0; i < 50; i++) {
+        if (root.querySelector('.aw-ui.aw-phone .aw-menu-btn')) break;
+        await yieldTask();
+      }
+      expect(root.querySelector('.aw-ui.aw-phone .aw-menu-btn')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+      window.matchMedia = origMatchMedia;
+      await page.viewport(1280, 720);
+    }
+  });
 });

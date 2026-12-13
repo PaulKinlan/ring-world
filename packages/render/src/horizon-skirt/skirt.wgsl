@@ -69,6 +69,8 @@ struct VOut {
   @location(4) slopeSU: vec2<f32>,
   @location(5) sBandCoord: f32,
   @location(6) edgeT: f32,
+  // Signed rim-edge drop factor: +0..1 on North (+W/2) outer rim drop, -0..1 on South (-W/2), 0 interior.
+  @location(7) rimEdgeDrop: f32,
 };
 
 struct PrepassVOut {
@@ -78,6 +80,7 @@ struct PrepassVOut {
   @location(2) cylCosSin: vec2<f32>,
   @location(3) prevUvW: vec3<f32>,
   @location(4) sBandCoord: f32,
+  @location(5) rimEdgeDrop: f32,
 };
 
 struct SkirtPrepassOut {
@@ -163,7 +166,13 @@ fn computeSkirtVert(vid: u32) -> VOut {
   let ds = cos(angle) * r;
   let uLo = min(skirt.cam.z, skirt.cam.w);
   let uHi = max(skirt.cam.z, skirt.cam.w);
-  let du = clamp(sin(angle) * r, uLo, uHi);
+  let duRaw = sin(angle) * r;
+  let du = clamp(duRaw, uLo, uHi);
+  let rimOverPos = max(duRaw - uHi, 0.0);
+  let rimOverNeg = max(uLo - duRaw, 0.0);
+  let rimStepM = max(r * (SKIRT_TWO_PI / f32(ANGULAR_SEGS)), 64.0);
+  let rimDropMag = clamp((max(rimOverPos, rimOverNeg) - rimStepM * 0.25) / max(rimStepM * 0.75, 1.0), 0.0, 1.0);
+  let rimEdgeDrop = select(-rimDropMag, rimDropMag, rimOverPos >= rimOverNeg) * select(0.0, 1.0, rimDropMag > 0.0);
 
   let sUnwrapped = skirt.cam.x + ds * skirt.ring.x;
   let sNorm = fract(sUnwrapped);
@@ -198,6 +207,12 @@ fn computeSkirtVert(vid: u32) -> VOut {
   let archStart = max(skirt.arch.x, 1.0);
   let archEnd = max(skirt.arch.y, archStart + 1.0);
   let edgeT = smoothstep(archStart, archEnd, r);
+  // Drop rim-clamped outer skirt vertices cleanly to the megastructure foundation keel
+  // (-rimSlabDepthM) instead of pinching a bright floating ribbon along u = +-W/2 (#5487).
+  let rimSlabDepthM = clamp(frame.ring.y * 0.0025, 220.0, 1400.0);
+  if (rimDropMag > 0.0) {
+    finalH = mix(finalH, min(finalH, -rimSlabDepthM), rimDropMag);
+  }
   finalH = mix(finalH, 0.0, edgeT);
 
   let invRingR = 1.0 / max(1000.0, frame.ring.x);
@@ -225,6 +240,7 @@ fn computeSkirtVert(vid: u32) -> VOut {
   out.slopeSU = vec2<f32>(0.0, 0.0);
   out.sBandCoord = sUnwrapped * skirt.band.x;
   out.edgeT = edgeT;
+  out.rimEdgeDrop = rimEdgeDrop * (1.0 - edgeT);
   return out;
 }
 
@@ -251,6 +267,7 @@ fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
     pc.w,
   );
   out.sBandCoord = base.sBandCoord;
+  out.rimEdgeDrop = base.rimEdgeDrop;
   return out;
 }
 
@@ -272,8 +289,11 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
   // Horizon skirt sits >= 256 m (well beyond GTAO 220 m and contact-shadow 45 m fades),
   // so cylinder-up normal avoids 4 overviewHeights fetches per fragment (#794); `cylCosSin`
   // is unit `(cosTheta, sinTheta)` directly, encoded in skf16/skvec3 (#736).
-  let nH = skvec3(skf16(-in.cylCosSin.y), skf16(0.0), skf16(in.cylCosSin.x));
-  let roughnessH = mix(skf16(0.88), skf16(0.20), skf16(waterWeight));
+  let cylNH = skvec3(skf16(-in.cylCosSin.y), skf16(0.0), skf16(in.cylCosSin.x));
+  let isRimEdge = abs(in.rimEdgeDrop) > 0.05;
+  let rimNH = skvec3(skf16(0.0), skf16(select(-1.0, 1.0, in.rimEdgeDrop > 0.0)), skf16(0.0));
+  let nH = select(cylNH, rimNH, isRimEdge);
+  let roughnessH = select(mix(skf16(0.88), skf16(0.20), skf16(waterWeight)), skf16(0.52), isRimEdge);
 
   // Unjittered screen UV (jitter bias is baked into prevUvW.xy in vsPrepass).
   var motionUv = vec2<f32>(2.0, 2.0);
@@ -414,6 +434,29 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let waterDiffuseH = landColorH * skf16(0.72);
     let waterColorH = mix(waterDiffuseH, skyReflH, clamp(fresnelH * skf16(0.86), skf16(0.0), skf16(0.88))) + waterGlintH;
     colourH = mix(landColorH, waterColorH, waterWeightH);
+  }
+
+  // Far-field megastructure rim-edge slab shading along u = +-W/2 (#5487): replaces pinched
+  // bright snow/overview strips with weathered alloy hull plating, repeating buttress rhythm,
+  // and shadowed keel depth matching TerrainPass and RimEdgeRenderer.
+  let rimAbs = abs(in.rimEdgeDrop);
+  if (rimAbs > 0.005) {
+    let rimSign = select(-1.0, 1.0, in.rimEdgeDrop > 0.0);
+    let rimN = skvec3(skf16(0.0), skf16(rimSign), skf16(0.0));
+    let sArc = in.uv.x / max(skirt.ring.x, 1e-12);
+    let buttress = 0.5 + 0.5 * cos(sArc * (SKIRT_TWO_PI / 256.0));
+    let course = 0.5 + 0.5 * cos(rimAbs * 18.849556);
+    let rimAlbH = mix(
+      skvec3(skf16(0.115), skf16(0.125), skf16(0.140)),
+      skvec3(skf16(0.190), skf16(0.200), skf16(0.218)),
+      skf16(buttress * 0.65 + course * 0.35),
+    );
+    let keelOccH = skf16(1.0 - smoothstep(0.55, 1.0, rimAbs) * 0.48);
+    let rimNdlH = max(dot(rimN, sunDirH), skf16(0.0));
+    let rimSunH = sunColLitH * (sunVisH * (skf16(0.10) + skf16(0.90) * rimNdlH) * skf16(1.15));
+    let rimSkyH = tintH * (skyLightH * skf16(0.12) * hasAirH);
+    let rimLitH = rimAlbH * (rimSunH + rimSkyH + nightFillH) * keelOccH;
+    colourH = mix(colourH, rimLitH, skf16(smoothstep(0.005, 0.25, rimAbs)));
   }
 
   // Smoothly converge outer skirt radiance toward the pre-atmosphere HifiSkyPass / SkyPass

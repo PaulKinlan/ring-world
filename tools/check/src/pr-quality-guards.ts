@@ -26,134 +26,41 @@ export const LEGACY_CLOUD_OFFSET_COLLISIONS: Readonly<Record<number, readonly st
   53: ['cloud-lightning', 'sun-pillars'],
 };
 
+function buildRenderPassAllowlist(
+  featuresText: string,
+  overrides: Readonly<Record<string, number>> = {},
+): Readonly<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const feat of featuresText.trim().split(/\s+/)) {
+    out[`packages/render/src/${feat}/pass.ts`] = overrides[feat] ?? 1;
+  }
+  return out;
+}
+
 /** Pre-existing `packages/render/src/<feature>/pass.ts` standalone `beginRenderPass(` blocks lacking `applySharedColorViewport(`. */
-export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> = {
-  'packages/render/src/airglow-limb/pass.ts': 1,
-  'packages/render/src/alpine-spindrift/pass.ts': 1,
-  'packages/render/src/ambient/pass.ts': 1,
-  'packages/render/src/anticrepuscular-rays/pass.ts': 1,
-  'packages/render/src/arch-earthshine/pass.ts': 1,
-  'packages/render/src/arch-optics/pass.ts': 1,
-  'packages/render/src/arch-sunbeams/pass.ts': 1,
-  'packages/render/src/atmosphere/pass.ts': 3,
-  'packages/render/src/avatars/pass.ts': 1,
-  'packages/render/src/axial-beams/pass.ts': 1,
-  'packages/render/src/banner-clouds/pass.ts': 1,
-  'packages/render/src/blossom-drift/pass.ts': 1,
-  'packages/render/src/building/pass.ts': 1,
-  'packages/render/src/caldera-glow/pass.ts': 1,
-  'packages/render/src/canopy-mist/pass.ts': 1,
-  'packages/render/src/canyon-swifts/pass.ts': 1,
-  'packages/render/src/caves-lighting/pass.ts': 1,
-  'packages/render/src/chord-arc/pass.ts': 1,
-  'packages/render/src/circumzenithal-arc/pass.ts': 1,
-  'packages/render/src/cirrus-wisps/pass.ts': 1,
-  'packages/render/src/cliff-spray/pass.ts': 1,
-  'packages/render/src/cloud-lightning/pass.ts': 1,
-  'packages/render/src/cloud-virga/pass.ts': 1,
-  'packages/render/src/clouds/pass.ts': 1,
-  'packages/render/src/coastal-surf/pass.ts': 1,
-  'packages/render/src/craft-boost-gates/pass.ts': 1,
-  'packages/render/src/craft-ghost/pass.ts': 1,
-  'packages/render/src/craft-slipstream/pass.ts': 1,
-  'packages/render/src/craft-sonic-cone/pass.ts': 1,
-  'packages/render/src/craft/pass.ts': 1,
-  'packages/render/src/cylinder-cityglow/pass.ts': 1,
-  'packages/render/src/debug/pass.ts': 1,
-  'packages/render/src/diamond-dust/pass.ts': 1,
-  'packages/render/src/digging/pass.ts': 1,
-  'packages/render/src/dune-saltation/pass.ts': 1,
-  'packages/render/src/echo-stones/pass.ts': 1,
-  'packages/render/src/ecology/pass.ts': 1,
-  'packages/render/src/endcap-veil/pass.ts': 1,
-  'packages/render/src/fauna/pass.ts': 1,
-  'packages/render/src/fog-bow/pass.ts': 1,
-  'packages/render/src/galactic-rift/pass.ts': 1,
-  'packages/render/src/geothermal-plumes/pass.ts': 1,
-  'packages/render/src/glacier-calving/pass.ts': 1,
-  'packages/render/src/green-flash/pass.ts': 1,
-  'packages/render/src/groundcover/pass.ts': 1,
-  'packages/render/src/habitat-lights/pass.ts': 1,
-  'packages/render/src/halo-sundogs/pass.ts': 1,
-  'packages/render/src/hero-landmarks/pass.ts': 1,
-  'packages/render/src/horizon-skirt/pass.ts': 1,
-  'packages/render/src/ice-halo/pass.ts': 1,
-  'packages/render/src/iceberg-drift/pass.ts': 1,
-  'packages/render/src/inscriptions/pass.ts': 1,
-  'packages/render/src/kelp-forest/pass.ts': 1,
-  'packages/render/src/lagoon-manta/pass.ts': 1,
-  'packages/render/src/landing-beacons/pass.ts': 1,
-  'packages/render/src/lenticular-caps/pass.ts': 1,
-  'packages/render/src/lunar-moonbow/pass.ts': 1,
-  'packages/render/src/meadow-butterflies/pass.ts': 1,
-  'packages/render/src/meadow-fireflies/pass.ts': 1,
-  'packages/render/src/meteor-shower/pass.ts': 1,
-  'packages/render/src/micro-life/pass.ts': 1,
-  'packages/render/src/models/pass.ts': 1,
-  'packages/render/src/nacreous-clouds/pass.ts': 1,
-  'packages/render/src/noctilucent-clouds/pass.ts': 1,
-  'packages/render/src/noctilucent/pass.ts': 1,
-  'packages/render/src/ocean-albatross/pass.ts': 1,
-  'packages/render/src/ocean-dolphins/pass.ts': 1,
-  'packages/render/src/ocean-spouts/pass.ts': 1,
-  'packages/render/src/oneill-mirror-glint/pass.ts': 1,
-  'packages/render/src/parhelic-circle/pass.ts': 1,
-  'packages/render/src/prepass/pass.ts': 3,
-  'packages/render/src/reef-shoals/pass.ts': 1,
-  'packages/render/src/resolve/pass.ts': 1,
-  'packages/render/src/rim-meteors/pass.ts': 1,
-  'packages/render/src/rim-spires/pass.ts': 1,
-  'packages/render/src/river-dragonflies/pass.ts': 1,
-  'packages/render/src/river-rapids/pass.ts': 1,
-  'packages/render/src/salt-mirage/pass.ts': 1,
-  'packages/render/src/sand-devils/pass.ts': 1,
-  'packages/render/src/sea-phosphor/pass.ts': 1,
-  'packages/render/src/sea-traffic/pass.ts': 1,
-  'packages/render/src/shader-debug/pass.ts': 1,
-  'packages/render/src/shadow-squares/pass.ts': 1,
-  'packages/render/src/shore-glow/pass.ts': 1,
-  'packages/render/src/signal-cairns/pass.ts': 1,
-  'packages/render/src/sky-delighters/pass.ts': 1,
-  'packages/render/src/sky-flocks/pass.ts': 1,
-  'packages/render/src/sky-living-artefact/pass.ts': 1,
-  'packages/render/src/sky-rainbow/pass.ts': 1,
-  'packages/render/src/sky-riders/pass.ts': 1,
-  'packages/render/src/sky-trails/pass.ts': 1,
-  'packages/render/src/sky/pass.ts': 1,
-  'packages/render/src/snow-squalls/pass.ts': 1,
-  'packages/render/src/solar-corona/pass.ts': 1,
-  'packages/render/src/space-tethers/pass.ts': 1,
-  'packages/render/src/starship-docks/pass.ts': 1,
-  'packages/render/src/starwell-beams/pass.ts': 1,
-  'packages/render/src/subsun-glint/pass.ts': 1,
-  'packages/render/src/summit-alpenglow/pass.ts': 1,
-  'packages/render/src/sun-glitter/pass.ts': 1,
-  'packages/render/src/sun-pillars/pass.ts': 1,
-  'packages/render/src/sun-shafts/pass.ts': 1,
-  'packages/render/src/survey-lens/pass.ts': 1,
-  'packages/render/src/system-space/pass.ts': 1,
-  'packages/render/src/tangent-halo/pass.ts': 1,
-  'packages/render/src/terrain/pass.ts': 1,
-  'packages/render/src/thermal-eagles/pass.ts': 1,
-  'packages/render/src/thermal-plumes/pass.ts': 1,
-  'packages/render/src/transit-ride/pass.ts': 1,
-  'packages/render/src/trees/pass.ts': 1,
-  'packages/render/src/twilight-arch/pass.ts': 1,
-  'packages/render/src/underground-caves/pass.ts': 1,
-  'packages/render/src/valley-inversion/pass.ts': 1,
-  'packages/render/src/valley-mist/pass.ts': 1,
-  'packages/render/src/volcanic-embers/pass.ts': 1,
-  'packages/render/src/warp-streaks/pass.ts': 1,
-  'packages/render/src/water-caustics/pass.ts': 1,
-  'packages/render/src/water/pass.ts': 2,
-  'packages/render/src/waterfalls/pass.ts': 1,
-  'packages/render/src/weather-terminator/pass.ts': 1,
-  'packages/render/src/weather/pass.ts': 1,
-  'packages/render/src/wind-ribbons/pass.ts': 1,
-  'packages/render/src/wingtip-trails/pass.ts': 1,
-  'packages/render/src/world-markings/pass.ts': 1,
-  'packages/render/src/zodiacal-band/pass.ts': 1,
-};
+export const LEGACY_MISSING_VIEWPORT_PASSES: Readonly<Record<string, number>> =
+  buildRenderPassAllowlist(
+    [
+      'airglow-limb alpine-spindrift ambient anticrepuscular-rays arch-earthshine arch-optics arch-sunbeams',
+      'atmosphere avatars axial-beams banner-clouds blossom-drift building caldera-glow canopy-mist canyon-swifts',
+      'caves-lighting chord-arc circumzenithal-arc cirrus-wisps cliff-spray cloud-lightning cloud-virga clouds',
+      'coastal-surf craft-boost-gates craft-ghost craft-slipstream craft-sonic-cone craft cylinder-cityglow debug',
+      'diamond-dust digging dune-saltation echo-stones ecology endcap-veil fauna fog-bow galactic-rift',
+      'geothermal-plumes glacier-calving green-flash groundcover habitat-lights halo-sundogs hero-landmarks',
+      'horizon-skirt ice-halo iceberg-drift inscriptions landing-beacons lenticular-caps',
+      'lunar-moonbow meadow-butterflies meadow-fireflies meteor-shower micro-life models nacreous-clouds',
+      'noctilucent-clouds noctilucent oneill-mirror-glint',
+      'parhelic-circle prepass resolve rim-meteors rim-spires river-dragonflies river-rapids',
+      'salt-mirage sand-devils sea-phosphor sea-traffic shader-debug shadow-squares shore-glow signal-cairns',
+      'sky-delighters sky-flocks sky-living-artefact sky-rainbow sky-riders sky-trails sky snow-squalls',
+      'solar-corona space-tethers starship-docks starwell-beams subsun-glint summit-alpenglow sun-glitter',
+      'sun-pillars sun-shafts survey-lens system-space tangent-halo terrain thermal-eagles thermal-plumes',
+      'transit-ride trees twilight-arch underground-caves valley-inversion valley-mist volcanic-embers',
+      'warp-streaks water-caustics water waterfalls weather-terminator weather wind-ribbons wingtip-trails',
+      'world-markings zodiacal-band',
+    ].join(' '),
+    { atmosphere: 3, prepass: 3, water: 2 },
+  );
 
 /** Pre-existing `performance.now()` calls inside `encode()` on `origin/main` (strictly capped). */
 export const LEGACY_ENCODE_PERF_NOW_ALLOWLIST: Readonly<Record<string, number>> = {
@@ -1106,4 +1013,90 @@ export function checkPrQualityGuards(
       states: true,
     }),
   ];
+}
+
+export type ReviewPillar =
+  | 'correctness'
+  | 'performance'
+  | 'security'
+  | 'visual-fidelity'
+  | 'a11y-mobile'
+  | 'architecture-bloat';
+
+const PILLAR_ORDER: readonly ReviewPillar[] = [
+  'correctness',
+  'performance',
+  'security',
+  'visual-fidelity',
+  'a11y-mobile',
+  'architecture-bloat',
+];
+
+const CODE_PATH_RE = /^(?:apps|packages|tools)\/|\.(?:[cm]?[jt]sx?|wgsl|wat|jsonc?|toml|ya?ml)$/;
+const CODE_ROOT_FILES = new Set(['package.json', 'pnpm-lock.yaml', 'turbo.json', 'biome.json']);
+const SECURITY_DEEP_RE =
+  /^(?:apps\/collector|packages\/mcp|tools\/mcp-explorer)\/|wrangler\.jsonc$|auth/i;
+
+function normalizeRepoPath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+}
+
+/** Deterministic path-triggered review matrix (`#5447`), never suppressing baseline `#5351` verdicts. */
+export function pillarsForPaths(paths: readonly string[]): ReviewPillar[] {
+  const active = new Set<ReviewPillar>(['correctness', 'performance', 'security']);
+  for (const raw of paths) {
+    const p = normalizeRepoPath(raw);
+    if (!p) continue;
+    if (
+      p.startsWith('packages/render/') ||
+      p.startsWith('assets/') ||
+      p.endsWith('.wgsl') ||
+      p === 'docs/design/33-visual-target.md' ||
+      p === 'docs/design/34-rendering-architecture.md'
+    ) {
+      active.add('visual-fidelity');
+      active.add('performance');
+    }
+    if (
+      p.startsWith('packages/ui/') ||
+      p.startsWith('apps/web/src/') ||
+      p === 'apps/web/index.html' ||
+      p === 'docs/design/30-accessibility.md'
+    ) {
+      active.add('a11y-mobile');
+    }
+    if (CODE_PATH_RE.test(p) || CODE_ROOT_FILES.has(p)) {
+      active.add('architecture-bloat');
+    }
+  }
+  return PILLAR_ORDER.filter((pillar) => active.has(pillar));
+}
+
+/** Emits a compact deduplicated Markdown review checklist for `paths` (`#5447`). */
+export function formatReviewMatrixPrompt(paths: readonly string[]): string {
+  const normalized = paths.map(normalizeRepoPath).filter(Boolean);
+  const pillars = pillarsForPaths(normalized);
+  const hasRender = pillars.includes('visual-fidelity');
+  const hasCollectorSecurity = normalized.some(
+    (p) => SECURITY_DEEP_RE.test(p) || p === 'docs/design/40-security-and-agent-threat-model.md',
+  );
+
+  const sections: Record<ReviewPillar, string> = {
+    correctness:
+      '### 1. Correctness\n- Verify edge cases, deterministic state/seeds, error isolation, and real regression tests.',
+    performance: hasRender
+      ? '### 2. Performance\n- Verify GPU frame/pass timing budgets, hot-path zero-alloc discipline, lazy `import()` boundaries, and cold-boot gzip impact.'
+      : '### 2. Performance\n- Check hot-path allocations, cold-boot/bundle budgets, and uncached check/test timings.',
+    security: hasCollectorSecurity
+      ? '### 3. Security\n- Audit trust-boundary input validation, Access/CORS/COEP headers, XSS safety, and cross-player agent/MCP isolation.'
+      : '### 3. Security\n- Verify trust-boundary validation, XSS safety (`textContent`/`createElement`), and zero leaked secrets or bypasses.',
+    'visual-fidelity':
+      '### 4. Visual Fidelity & Subtlety\n- Confirm serene-world palette/tone restraint (subtle, zero garish clutter/seams), light continuity, and PNG inspection on reference vantages.',
+    'a11y-mobile':
+      '### 5. Accessibility & Mobile Ergonomics\n- Check `>= 44x44` tap targets, `0.875rem` base HUD type, `390x844` above-the-fold layout, forced-colors (`ButtonFace`/`ButtonText` + `:focus-visible` `Highlight`), `prefers-reduced-motion`, and keyboard/AT parity.',
+    'architecture-bloat':
+      '### 6. Architecture & Anti-Bloat\n- Keep modules single-purpose (`<= 600` LOC / no legacy growth), avoid duplicated registries, keep lazy boundaries intact, and leave zero dead exports.',
+  };
+
+  return pillars.map((p) => sections[p]).join('\n\n');
 }

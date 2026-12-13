@@ -3,10 +3,12 @@
 // 30 s scripted walk, shows the frame times and sends them as a `bench.phone` event.
 //   ?address=/r/...  another place to start (a ring link with ?phone-report=1 lands here)
 //   ?benchDuration=s a shorter run, for tests and quick looks
+import { resolveWebBuildInfo } from '../../build-info.ts';
 import { startSkeleton } from '../../skeleton/wire.ts';
 import { acquirePhoneLocks } from './locks.ts';
 import { attachPhoneProbe } from './run.ts';
 import { PHONE_DEFAULT_ADDRESS, type PhoneReport } from './summary.ts';
+import { submitPhonePerfRun } from './upload.ts';
 import { createPhoneView } from './view.ts';
 
 const params = new URLSearchParams(location.search);
@@ -60,8 +62,24 @@ const start = async (): Promise<void> => {
   } finally {
     await locks.release();
   }
-  if (outcome.ok) view.showReport(outcome.report, app.hub.telemetry, again);
-  else view.showError(outcome.message, again);
+  if (outcome.ok) {
+    view.showReport(outcome.report, app.hub.telemetry, again);
+    const buildInfo = resolveWebBuildInfo();
+    void submitPhonePerfRun(outcome.report, {
+      telemetryAllowed: app.hub.telemetry,
+      build: buildInfo.commit || buildInfo.buildId,
+    }).then((res) => {
+      if (res.ok) {
+        view.setUploadStatus('Uploaded to /_/perf-run');
+      } else if (res.skippedReason === 'telemetry-off') {
+        view.setUploadStatus('Local only (telemetry off)');
+      } else if (res.skippedReason === 'endpoint-unavailable') {
+        view.setUploadStatus('Saved locally (/_/perf-run unavailable)');
+      } else {
+        view.setUploadStatus('Saved locally (upload failed)');
+      }
+    });
+  } else view.showError(outcome.message, again);
 };
 const again = () => view.showStart(durationS, () => void start());
 view.showStart(durationS, () => void start());
