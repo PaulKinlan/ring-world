@@ -129,26 +129,51 @@ export function regionShardDoId(
 
 const AUTHOR_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
 const AGENT_ID_RE = /^agent:[a-z0-9][a-z0-9_-]{0,23}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+const SERVER_MINTED_AGENT_ID_RE = /^agent:p_[0-9a-f]{32}:[1-9][0-9]{0,5}$/;
 const SECTOR_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+
+export interface ValidatePresenceAuthorOptions {
+  /**
+   * Permits server-minted delegated agent owner IDs (`agent:p_<32 lowercase hex>:<slot>`).
+   * Enable ONLY on trusted internal agent-bridge paths, never on public human routes.
+   */
+  readonly allowServerMintedAgent?: boolean;
+}
 
 /** Validates author identity + mandatory `agent:` prefix discipline (zero spoofing). */
 export function validatePresenceAuthor(
   rawAuthorId: unknown,
   rawActorKind: unknown,
+  opts?: ValidatePresenceAuthorOptions,
 ): { authorId: string; actorKind: PresenceActorKind } | null {
   if (typeof rawAuthorId !== 'string') return null;
   const authorId = rawAuthorId.trim();
   if (!AUTHOR_ID_RE.test(authorId)) return null;
-  const actorKind: PresenceActorKind =
-    rawActorKind === 'agent' ? 'agent' : rawActorKind === 'human' ? 'human' : 'human';
   if (rawActorKind !== 'human' && rawActorKind !== 'agent') return null;
+  const actorKind: PresenceActorKind = rawActorKind;
   if (actorKind === 'agent') {
-    if (!AGENT_ID_RE.test(authorId)) return null;
+    const allowed =
+      AGENT_ID_RE.test(authorId) ||
+      (opts?.allowServerMintedAgent === true && SERVER_MINTED_AGENT_ID_RE.test(authorId));
+    if (!allowed) return null;
   } else if (authorId.toLowerCase().startsWith('agent:')) {
     // Reject human ops attempting to spoof the reserved agent: namespace.
     return null;
   }
   return { authorId, actorKind };
+}
+
+/**
+ * Validates an agent author ID on trusted internal server-to-DO bridge paths,
+ * permitting both `agent:<provider>:<slug>` and server-minted `agent:p_<32 lowercase hex>:<slot>`.
+ */
+export function validateTrustedAgentAuthor(
+  rawAuthorId: unknown,
+): { authorId: string; actorKind: 'agent' } | null {
+  const checked = validatePresenceAuthor(rawAuthorId, 'agent', { allowServerMintedAgent: true });
+  return checked && checked.actorKind === 'agent'
+    ? { authorId: checked.authorId, actorKind: 'agent' }
+    : null;
 }
 
 export function parseSectorKey(raw: unknown): string | null {

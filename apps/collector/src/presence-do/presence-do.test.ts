@@ -846,4 +846,50 @@ describe('Presence DO & Codec hardening (malformed frames, UTF-8 byte caps, boun
     const recovered = await flakyPresence.getConstellations(false);
     expect(recovered.totalHumans).toBe(1);
   });
+
+  it('rejects server-minted agent owner names on RingPresenceDO heartbeats/WS and RegionShardDO WS upgrades (#5570)', async () => {
+    const serverMinted = 'agent:p_0123456789abcdef0123456789abcdef:1';
+    const presState = createFakeDoState();
+    const presence = new RingPresenceDO(presState, {
+      ringKey: 'amber-hollow',
+      now: () => 1_000_000,
+      limiter: new RateLimiter(20, 10),
+    });
+
+    for (const actorKind of ['human', 'agent'] as const) {
+      const hbRes = await presence.fetch(
+        new Request('https://do.internal/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            authorId: serverMinted,
+            actorKind,
+            visibility: 'public',
+            sectorKey: 'tavu-mirel',
+            activity: 'exploring',
+          }),
+        }),
+      );
+      expect(hbRes.status, `RingPresenceDO POST /heartbeat ${actorKind}`).toBe(400);
+
+      const wsRes = await presence.fetch(
+        new Request(
+          `https://do.internal/ws?authorId=${encodeURIComponent(serverMinted)}&actorKind=${actorKind}`,
+          { headers: { Upgrade: 'websocket' } },
+        ),
+      );
+      expect(wsRes.status, `RingPresenceDO GET /ws ${actorKind}`).toBe(400);
+    }
+
+    const shard = new RegionShardDO(createFakeDoState(), { now: () => 1_000_000 });
+    for (const actorKind of ['human', 'agent'] as const) {
+      const wsRes = await shard.fetch(
+        new Request(
+          `https://do.internal/ws?authorId=${encodeURIComponent(serverMinted)}&actorKind=${actorKind}`,
+          { headers: { Upgrade: 'websocket' } },
+        ),
+      );
+      expect(wsRes.status, `RegionShardDO GET /ws ${actorKind}`).toBe(400);
+    }
+  });
 });

@@ -3,6 +3,7 @@ import type { OgCardMeta } from './moderate.ts';
 
 export interface DayPrebootRewrite {
   readonly targetPathAndSearch: string;
+  readonly nonce?: string;
   readonly date: string;
 }
 
@@ -24,7 +25,8 @@ function buildDayPrebootScriptHtml(dayPreboot: DayPrebootRewrite | undefined): s
   // Runs synchronously before `<script type="module" src="/src/main.ts">` so `/day/<date>` opens
   // the daily ring without needing `?flags=ring-of-the-day`, while yielding to `?flags=ring-of-the-day`
   // when that flag is active so client-side refusal banners still render.
-  return `<script>(function(){try{var s=location.search||'';var fl=new URLSearchParams(s).getAll('flags').join(',').split(',');if(fl.indexOf('ring-of-the-day')>=0)return;var u=new URL(${safeTarget},location.origin);new URLSearchParams(s).forEach(function(v,k){if(!u.searchParams.has(k))u.searchParams.append(k,v);});var q=u.search.replace(/%2C/gi,',');var raw=(location.hash||'').replace(/^#/,'');var parts=raw?raw.split('&').filter(function(x){return x&&x!=='day'&&x.indexOf('day=')!==0;}):[];parts.push('day='+${safeDate});history.replaceState(history.state,'',u.pathname+q+'#'+parts.join('&'));}catch(e){}})();</script>`;
+  const nonce = dayPreboot.nonce ? ` nonce="${escapeHtml(dayPreboot.nonce)}"` : '';
+  return `<script${nonce}>(function(){try{var s=location.search||'';var fl=new URLSearchParams(s).getAll('flags').join(',').split(',');if(fl.indexOf('ring-of-the-day')>=0)return;var u=new URL(${safeTarget},location.origin);new URLSearchParams(s).forEach(function(v,k){if(!u.searchParams.has(k))u.searchParams.append(k,v);});var q=u.search.replace(/%2C/gi,',');var raw=(location.hash||'').replace(/^#/,'');var parts=raw?raw.split('&').filter(function(x){return x&&x!=='day'&&x.indexOf('day=')!==0;}):[];parts.push('day='+${safeDate});history.replaceState(history.state,'',u.pathname+q+'#'+parts.join('&'));}catch(e){}})();</script>`;
 }
 
 /** Escapes attribute and text content against HTML breakout and control bytes. */

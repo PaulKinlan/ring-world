@@ -20,6 +20,10 @@ pnpm test core
 
 or, from this folder, `pnpm vitest run`.
 
+Vitest runs Node tests in a fork pool with up to 3 workers locally or 2 in CI
+(`bbc66f09e`). Set `ARCWARD_NODE_WORKERS` to a positive integer to override the
+default. Both defaults and overrides are capped at `availableParallelism()`.
+
 ## Budgets
 
 See `@arcward/core` `budgets.ts` and plan sections 7 to 13. Record measurements in your
