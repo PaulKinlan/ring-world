@@ -4,6 +4,7 @@
 // Strictly <= 4,096 B with zero external WASM imports and an `atob`-free pure-JS base64 decoder
 // so `new WebAssembly.Module` instantiates synchronously inside `AudioWorkletGlobalScope`,
 // `workerd`, Chromium, and Node without touching disallowed host globals.
+import { decodeWasmBase64 } from '../../dsp-wasm/runtime.ts';
 import { clampFinite, flushDenormal, TWO_PI } from '../../soundscape/dsp.ts';
 import { AUDIO_SYSTEM_SPACE_KERNEL_WASM_B64 } from './bytes.ts';
 
@@ -48,40 +49,9 @@ const FLAG_HAS_EVENTS = 8;
 const FLAG_PAN_MONO = 16;
 const FLAG_COLLAPSE_MONO = 32;
 
-const B64_LUT = new Int16Array(128).fill(-1);
-{
-  const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  for (let i = 0; i < alpha.length; i++) {
-    B64_LUT[alpha.charCodeAt(i)] = i;
-  }
-}
-
 /** Pure-JS `atob`-free base64 decoder safe inside `AudioWorkletGlobalScope` and minimal workers. */
 export function decodeSystemSpaceWasmBase64(b64: string): Uint8Array<ArrayBuffer> {
-  let cleanLen = 0;
-  for (let i = 0; i < b64.length; i++) {
-    const c = b64.charCodeAt(i);
-    if (c < 128 && (B64_LUT[c] ?? -1) >= 0) cleanLen++;
-  }
-  const fullQuads = cleanLen >> 2;
-  const rem = cleanLen & 3;
-  const byteLen = fullQuads * 3 + (rem >= 2 ? rem - 1 : 0);
-  const out = new Uint8Array(new ArrayBuffer(byteLen));
-  let acc = 0;
-  let bits = 0;
-  let w = 0;
-  for (let i = 0; i < b64.length; i++) {
-    const c = b64.charCodeAt(i);
-    const val = c < 128 ? (B64_LUT[c] ?? -1) : -1;
-    if (val < 0) continue;
-    acc = (acc << 6) | val;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      out[w++] = (acc >>> bits) & 0xff;
-    }
-  }
-  return out;
+  return decodeWasmBase64(b64);
 }
 
 interface SystemSpaceWasmExports {

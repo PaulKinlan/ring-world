@@ -28,19 +28,24 @@ import {
   type ProceduralRecipeId,
   serializeSculptRecipe,
 } from './procedural-recipes.ts';
-import { attachCanvasAndMediaHandlers } from './sculpt-interactions.ts';
+import { applyStudioImageUrl, attachCanvasAndMediaHandlers } from './sculpt-interactions.ts';
 import {
+  bindParamControls,
   blobToBase64,
   buildSculptStudioUi,
   createUiEl,
   populateSourceSelect,
   renderPinsList,
-  type SliderHandle,
   syncPinOverlay,
   triggerDownload,
 } from './sculpt-ui.ts';
 import { canvasToPngBlob, composeTurnaroundSheetCanvas } from './turnaround.ts';
 import { SculptGpuViewport, type SculptInspectMode } from './viewport-gpu.ts';
+import {
+  buildWave44PresetModel,
+  fetchWave44Presets,
+  type Wave44PresetMeta,
+} from './wave44-models-client.ts';
 
 interface SculptWorkbenchControl {
   setState(opts: {
@@ -105,6 +110,7 @@ if (!root) throw new Error('Missing #sculpt-app mount container');
 let viewport: SculptGpuViewport | null = null;
 let fatalMessage = '';
 let manifestEntries: ModelManifest['models'] = [];
+let wave44Presets: readonly Wave44PresetMeta[] = [];
 let active: ActiveModelState | null = null;
 let camera: SculptCameraState = frameCameraForBounds({
   min: [-1, 0, -1],
@@ -115,6 +121,8 @@ let params: SculptOpsParams = { ...DEFAULT_SCULPT_PARAMS };
 let pins: FeedbackPin[] = [];
 let pinPlacementMode = false;
 let pointerDown = false;
+let userCustomRelief = false;
+let wave44BuildSeq = 0;
 let dayFrac = 0.52;
 const cachedGlbBytes = new Map<string, ArrayBuffer>();
 
@@ -153,8 +161,41 @@ function updateBudgetUi(): void {
   ].join('\n');
 }
 
+async function maybeAutoApplyExplorerRelief(sourceId: string, reliefUrl?: string): Promise<void> {
+  if (userCustomRelief || !viewport) return;
+  const targetUrl =
+    reliefUrl ??
+    (sourceId === 'explorer/explorer-suit'
+      ? '/_/sculpt/models/relief?presetId=explorer%2Fexplorer-suit'
+      : undefined);
+  if (!targetUrl) return;
+  try {
+    await applyStudioImageUrl(ui, viewport, 'relief', targetUrl, true);
+  } catch {
+    // Relief normal map optional outside dev/asset server.
+  }
+}
+
+async function rebuildWave44Preset(presetId: string, resetCamera: boolean): Promise<boolean> {
+  const seq = ++wave44BuildSeq;
+  const built = await buildWave44PresetModel({
+    presetId,
+    sdfBlend: params.sdfBlend,
+    subdivideLevel: params.subdivideLevel,
+    taubinIterations: params.taubinIterations,
+    creaseDeg: params.creaseDeg,
+  });
+  if (seq !== wave44BuildSeq || !built.ok || !built.glbBytes) return false;
+  await applyDecodedGlb(presetId, decodeSculptGlb(built.glbBytes), resetCamera, built.reliefUrl);
+  return true;
+}
+
 async function rebuildGeometryFromBase(): Promise<void> {
   if (!active) return;
+  if (active.sourceId.startsWith('wave44/')) {
+    const ok = await rebuildWave44Preset(active.sourceId, false);
+    if (ok) return;
+  }
   if (active.sourceKind === 'recipe') {
     const rid = active.sourceId.replace(/^recipe\//, '') as ProceduralRecipeId;
     const gen = generateProceduralRecipe(rid, params.sdfBlend);
@@ -179,7 +220,13 @@ async function rebuildGeometryFromBase(): Promise<void> {
   updateBudgetUi();
 }
 
-async function applyDecodedGlb(sourceId: string, decoded: DecodedModel): Promise<void> {
+async function applyDecodedGlb(
+  sourceId: string,
+  decoded: DecodedModel,
+  resetCamera = true,
+  reliefUrl?: string,
+): Promise<void> {
+  const prevLod = Number(ui.selLod.value) || 0;
   ui.selLod.textContent = '';
   for (let l = 0; l < decoded.lods.length; l++) {
     const opt = createUiEl(
@@ -190,7 +237,9 @@ async function applyDecodedGlb(sourceId: string, decoded: DecodedModel): Promise
     opt.value = String(l);
     ui.selLod.append(opt);
   }
-  const base = decodedModelToSourceMesh(decoded, 0);
+  const lodToUse = Math.max(0, Math.min(decoded.lods.length - 1, resetCamera ? 0 : prevLod));
+  ui.selLod.value = String(lodToUse);
+  const base = decodedModelToSourceMesh(decoded, lodToUse);
   const proc = processSculptMesh(base.mesh, base.masks, params);
   const glbOut = encodeSculptGlb(proc.mesh, proc.masks, proc.decoded.lods);
   active = {
@@ -207,11 +256,16 @@ async function applyDecodedGlb(sourceId: string, decoded: DecodedModel): Promise
     gzipBytes: await estimateGzipBytes(glbOut),
   };
   viewport?.setModel(active.decoded, active.edgeIndices);
-  camera = frameCameraForBounds(active.decoded.boundsM, 'three-quarter');
+  if (resetCamera) camera = frameCameraForBounds(active.decoded.boundsM, 'three-quarter');
   updateBudgetUi();
+  void maybeAutoApplyExplorerRelief(sourceId, reliefUrl);
 }
 
 async function selectSource(sourceId: string, resetCamera = true): Promise<void> {
+  if (sourceId.startsWith('wave44/')) {
+    const ok = await rebuildWave44Preset(sourceId, resetCamera);
+    if (ok) return;
+  }
   if (sourceId.startsWith('recipe/')) {
     const rid = sourceId.replace(/^recipe\//, '') as ProceduralRecipeId;
     const meta = PROCEDURAL_RECIPES.find((r) => r.id === rid) ?? PROCEDURAL_RECIPES[0];
@@ -251,11 +305,11 @@ async function selectSource(sourceId: string, resetCamera = true): Promise<void>
     buf = await res.arrayBuffer();
     cachedGlbBytes.set(entry.id, buf);
   }
-  await applyDecodedGlb(entry.id, decodeSculptGlb(buf));
+  await applyDecodedGlb(entry.id, decodeSculptGlb(buf), resetCamera);
 }
 
 function populateSourceDropdown(filterText = ''): void {
-  populateSourceSelect(ui.selSource, manifestEntries, filterText);
+  populateSourceSelect(ui.selSource, manifestEntries, filterText, wave44Presets);
 }
 
 function renderPinsPanel(): void {
@@ -304,47 +358,14 @@ ui.selSource.addEventListener('change', () => void selectSource(ui.selSource.val
 ui.inputFilter.addEventListener('input', () => populateSourceDropdown(ui.inputFilter.value));
 ui.selLod.addEventListener('change', () => void rebuildGeometryFromBase());
 
-const bindSlider = (
-  s: SliderHandle,
-  suffix: string,
-  apply: (v: number) => void,
-  rebuild = true,
-) => {
-  s.input.addEventListener('input', () => {
-    const val = Number(s.input.value);
-    s.valEl.textContent = `${val}${suffix}`;
-    apply(val);
-    if (rebuild) void rebuildGeometryFromBase();
-  });
-};
-bindSlider(ui.sCrease, '°', (v) => {
-  params = { ...params, creaseDeg: v };
-});
-bindSlider(ui.sSubdiv, '', (v) => {
-  params = { ...params, subdivideLevel: v === 1 || v === 2 ? v : 0 };
-});
-bindSlider(ui.sTaubin, '', (v) => {
-  params = { ...params, taubinIterations: v };
-});
-bindSlider(ui.sSdf, '', (v) => {
-  params = { ...params, sdfBlend: v };
-});
-bindSlider(ui.sFrontOp, '', () => {}, false);
-bindSlider(ui.sSideOp, '', () => {}, false);
-bindSlider(ui.sReliefAmt, '', () => {}, false);
-
-ui.btnResetParams.addEventListener('click', () => {
-  params = { ...DEFAULT_SCULPT_PARAMS };
-  ui.sCrease.input.value = String(params.creaseDeg);
-  ui.sCrease.valEl.textContent = `${params.creaseDeg}°`;
-  ui.sSubdiv.input.value = String(params.subdivideLevel);
-  ui.sSubdiv.valEl.textContent = String(params.subdivideLevel);
-  ui.sTaubin.input.value = String(params.taubinIterations);
-  ui.sTaubin.valEl.textContent = String(params.taubinIterations);
-  ui.sSdf.input.value = String(params.sdfBlend);
-  ui.sSdf.valEl.textContent = String(params.sdfBlend);
-  void rebuildGeometryFromBase();
-});
+bindParamControls(
+  ui,
+  () => params,
+  (next) => {
+    params = next;
+  },
+  () => void rebuildGeometryFromBase(),
+);
 
 ui.btnDropPinMode.addEventListener('click', () => {
   pinPlacementMode = !pinPlacementMode;
@@ -415,6 +436,9 @@ attachCanvasAndMediaHandlers(ui, {
     renderPinsPanel();
   },
   onLocalGlbLoaded: (name, decoded) => applyDecodedGlb(`local/${name}`, decoded),
+  onCustomReliefStateChanged: (isCustom) => {
+    userCustomRelief = isCustom;
+  },
 });
 
 let prevTime = performance.now();
@@ -440,16 +464,22 @@ async function boot(): Promise<void> {
   void fetchNanoBananaStatus().then((st: NanoBananaStatus) => {
     ui.nanoStatusLine.textContent = st.configured
       ? `Nano Banana 3 READY (${st.model ?? 'dev bridge'})`
-      : 'Offline Fallback Mode (no API key — PNG/JPG drop active)';
+      : st.available
+        ? `Dev Bridge Active (${st.model ?? 'offline plate'} — drop PNG or set API key)`
+        : 'Offline Fallback Mode (no API key — PNG/JPG drop active)';
   });
   try {
-    const manRes = await fetch('/assets/models/manifest.json');
+    const [w44, manRes] = await Promise.all([
+      fetchWave44Presets(),
+      fetch('/assets/models/manifest.json'),
+    ]);
+    wave44Presets = w44;
     if (manRes.ok) {
       const man = (await manRes.json()) as ModelManifest;
       if (Array.isArray(man?.models)) manifestEntries = man.models;
     }
   } catch {
-    // Manifest optional when serving recipes standalone.
+    wave44Presets = await fetchWave44Presets();
   }
   populateSourceDropdown();
 
@@ -463,10 +493,15 @@ async function boot(): Promise<void> {
     ui.errorBox.classList.remove('sculpt-hidden');
   }
 
-  const initialSource = urlParams.get('model') || 'recipe/explorer-suit';
+  const defaultSource =
+    wave44Presets.find((p) => p.id === 'wave44/explorer-suit')?.id ??
+    (manifestEntries.some((m) => m.id === 'explorer/explorer-suit')
+      ? 'explorer/explorer-suit'
+      : 'recipe/explorer-suit');
+  const initialSource = urlParams.get('model') || defaultSource;
   const targetId = [...ui.selSource.options].some((o) => o.value === initialSource)
     ? initialSource
-    : 'recipe/explorer-suit';
+    : defaultSource;
   ui.selSource.value = targetId;
   await selectSource(targetId, true);
   requestAnimationFrame(loop);
