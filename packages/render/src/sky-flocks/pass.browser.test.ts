@@ -11,10 +11,11 @@ import {
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import { LazyEcology } from '../frame/passes-lazy.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
@@ -309,14 +310,21 @@ describe('SkyFlocksPass (WebGPU, ?flags=sky-flocks)', () => {
     await waitForPassInit(
       () => r.stats.passes.includes('sky-flocks') && r.stats.passes.includes('prepass'),
     );
-    pass.setSerenityGain(0, 1);
+    // In the worker it is allow(), not the caller, that sets the current frame's gain.
+    let gain = 0;
+    const gate = vi.spyOn(LazyEcology.prototype, 'allow').mockImplementation((p) => {
+      if (p !== pass) return true;
+      pass.setSerenityGain(gain, 1);
+      return gain > 0;
+    });
+    t.onTestFinished(() => gate.mockRestore());
     const empty = await captureFrame(r);
-    pass.setSerenityGain(1, 1);
+    gain = 1;
     const full = await captureFrame(r);
     expect(pass.stats.lastCoalesced).toBe(true);
     const count = diffPixels(empty.rgba, full.rgba, 4);
     expect(count).toBeGreaterThan(20);
-    pass.setSerenityGain(0.5, 1);
+    gain = 0.5;
     const faded = await captureFrame(r);
     expect(pass.stats.lastCoalesced).toBe(true);
     const remaining = diffPixels(empty.rgba, faded.rgba, 4);
