@@ -16,6 +16,7 @@ import {
   type DigBrushKind,
   type DigBrushPatch,
   type DigBrushTool,
+  drainDirtyChunks,
   getActiveDigVolume,
   getDiggingState,
   MAX_DIG_RADIUS_M,
@@ -957,7 +958,10 @@ export function attachDiggingBridge(
     store.save(record);
   };
 
-  const syncDirtyChunks = (dirtyChunks: readonly VolumeChunkKey[]): void => {
+  const syncDirtyChunks = (): void => {
+    // recordDirtyChunks only reports newly queued keys; consume each batch so a
+    // second edit or undo in the very same chunk invalidates the mesh again.
+    const dirtyChunks = drainDirtyChunks(world);
     if (stopped || !activeSpec || activeRingKey.length === 0 || dirtyChunks.length === 0) return;
     const ctx = getContext(activeSpec);
     if (!ctx) return;
@@ -1024,14 +1028,12 @@ export function attachDiggingBridge(
       ops.push(op);
     }
     cursor.revision = data.revision;
-    const dirty: VolumeChunkKey[] = [];
     const rt = getDiggingState(world);
     const lastEditTick = rt.lastEditTick;
     while (persistedEntries.length > data.keep) {
       const undone = undoWorldDig(world);
       if (!undone) return;
       persistedEntries.pop();
-      dirty.push(...undone.dirtyChunks);
     }
     for (const op of ops) {
       const outcome = applyDigOp(world, op, { ignoreCadence: true, reachOrigin: op.centre });
@@ -1041,11 +1043,10 @@ export function attachDiggingBridge(
         tick: outcome.entry.tick,
         op: outcome.entry.op,
       });
-      dirty.push(...outcome.dirtyChunks);
     }
     rt.lastEditTick = lastEditTick;
     persistCurrentRing();
-    syncDirtyChunks(dirty);
+    syncDirtyChunks();
     refreshUi();
   };
   if (ownsSimSender) {
@@ -1108,7 +1109,6 @@ export function attachDiggingBridge(
     persistedEntries = [];
     nextPersistedSeq = 1;
 
-    const allDirty: VolumeChunkKey[] = [];
     const ctx = getContext(spec);
     for (let i = 0; i < combinedOps.length; i++) {
       const item = combinedOps[i];
@@ -1124,10 +1124,6 @@ export function attachDiggingBridge(
           tick: outcome.entry.tick,
           op: outcome.entry.op,
         });
-        for (let j = 0; j < outcome.dirtyChunks.length; j++) {
-          const dk = outcome.dirtyChunks[j];
-          if (dk) allDirty.push(dk);
-        }
       }
     }
     const sessionNow = elapsedSessionTicks();
@@ -1143,9 +1139,7 @@ export function attachDiggingBridge(
       dirtyPersistence = false;
     }
 
-    if (allDirty.length > 0) {
-      syncDirtyChunks(allDirty);
-    }
+    syncDirtyChunks();
     if (persistedEntries.length > 0) {
       simSender?.restore(
         persistedEntries.map((e) => e.op),
@@ -1179,7 +1173,7 @@ export function attachDiggingBridge(
         op: outcome.entry.op,
       });
       persistCurrentRing();
-      syncDirtyChunks(outcome.dirtyChunks);
+      syncDirtyChunks();
       simSender?.applyOp(outcome.entry.op, activeRingKey);
       triggerReticleFlash();
       const vol = getActiveDigVolume(world);
@@ -1325,7 +1319,7 @@ export function attachDiggingBridge(
       persistedEntries.pop();
     }
     persistCurrentRing();
-    syncDirtyChunks(undone.dirtyChunks);
+    syncDirtyChunks();
     simSender?.undo(activeRingKey);
     obs.event('dig.web.undo', {
       dirtyChunks: undone.dirtyChunks.length,
