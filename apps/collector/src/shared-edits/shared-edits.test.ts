@@ -556,8 +556,8 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
     }
   });
 
-  it('supports dig smooth action and validates optional finite targetHM payload (#5808)', () => {
-    expect(DIG_EDIT_ACTIONS).toContain('smooth');
+  it('accepts dig smooth input (canonicalized to flatten + targetHM) and validates optional finite targetHM (#5808)', async () => {
+    expect(DIG_EDIT_ACTIONS).toEqual(['carve', 'fill', 'flatten']);
     const pos = { ts0: 4, s: 12, u: 96, h: 18.25 };
 
     const smoothChecked = checkSharedEditOpInput(
@@ -575,11 +575,38 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
     );
     expect(smoothChecked.ok).toBe(true);
     if (smoothChecked.ok) {
-      expect(smoothChecked.value.action).toBe('smooth');
+      expect(smoothChecked.value.action).toBe('flatten');
       expect('targetHM' in smoothChecked.value.payload).toBe(true);
       if ('targetHM' in smoothChecked.value.payload) {
         expect(smoothChecked.value.payload.targetHM).toBe(18.125);
       }
+    }
+
+    // Also persists through real SQLite D1 CHECK constraint cleanly when targetHM omitted.
+    const { db, close } = createSqliteD1();
+    try {
+      const persistedSmooth = await submitSharedEditOp(
+        db,
+        'amber-hollow',
+        {
+          kind: 'dig',
+          action: 'smooth',
+          entityId: 'sidekick-1-smooth-d1',
+          clientOpId: 'sk-smooth-d1-1',
+          authorId: 'agent:p_0123456789abcdef0123456789abcdef:1',
+          authorKind: 'agent',
+          simTimeS: 2.0,
+          payload: { pos, radiusM: 1.5, strength: 0.65 },
+        },
+        { circumferenceM: SMALL_CIRC_M },
+      );
+      expect(persistedSmooth.ok).toBe(true);
+      if (persistedSmooth.ok) {
+        expect(persistedSmooth.op.action).toBe('flatten');
+        expect(persistedSmooth.op.payload.targetHM).toBe(18.25);
+      }
+    } finally {
+      close();
     }
 
     const noTargetChecked = checkSharedEditOpInput(

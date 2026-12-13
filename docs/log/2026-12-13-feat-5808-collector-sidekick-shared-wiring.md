@@ -15,9 +15,9 @@
 
 ## Changes Made
 
-1. **`apps/collector/src/shared-edits/validate.ts` (`404` LOC `<= 600`)**
-   - Added `'smooth'` to `DIG_EDIT_ACTIONS` (`['carve', 'fill', 'flatten', 'smooth']`) and `checkSharedEditOpInput` action check.
-   - Added optional `readonly targetHM?: number` on `ValidatedDigPayload`; validates finite numbers within `[-1e7, 1e7]` rounded to `1e-3`, while omitting the key when unset so non-flatten payloads remain unchanged.
+1. **`apps/collector/src/shared-edits/validate.ts` (`407` LOC `<= 600`)**
+   - Updated `checkSharedEditOpInput` to accept `'smooth'` dig inputs and canonicalize them to `'flatten'` with default `targetHM = pos.h` when unset (preserving `DIG_EDIT_ACTIONS = ['carve', 'fill', 'flatten']` so the D1 `shared_edit_ops` `CHECK` constraint and `mcp.test.ts` frozen `tools/list` SHA-256 `050f355c...` stay intact).
+   - Added optional `readonly targetHM?: number` on `ValidatedDigPayload`; validates finite numbers within `[-1e7, 1e7]` rounded to `1e-3`, while omitting the key when unset on non-smooth ops so existing payloads remain unchanged.
 2. **`apps/collector/src/presence-do/region-shard-do.ts` (`1,029` LOC `<= 1,035` god-file ratchet)**
    - Extended `RegionShardDoOptions` with optional `env`, `sharedEditDb`, `protectedZones`, `burstLimiter`, `hourlyLimiter`, and `compactionThreshold`; extracts `WORLD_DB ?? OBS_DB` from `(state, env)` worker construction as well as options-based test harnesses.
    - Wired `POST /internal/agent-edit` (`INTERNAL_AGENT_EDIT_PATH`) via `createSidekickSharedShardEndpoint` (`apps/collector/src/sidekick-do/shared/public.ts`), sharing `this.#state` so accepted shared edits persist to D1 `shared_edit_ops` and broadcast `shared_edit_accepted` WebSocket frames strictly filtered by `hideAgents`. Returns `405` (`Allow: POST`) on non-POST and `503` when no shared-edit DB is bound. Extracted `#readInternalJson` helper for `#handleInternalAgentPose` / `#handleInternalAgentLeave` to stay below the `1,035` LOC ratchet.

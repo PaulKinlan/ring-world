@@ -34,7 +34,7 @@ export const SHARED_EDIT_HOURLY_LIMIT_AGENT = 128;
 export const SHARED_EDIT_KINDS = ['dig', 'build'] as const;
 export type SharedEditKind = (typeof SHARED_EDIT_KINDS)[number];
 
-export const DIG_EDIT_ACTIONS = ['carve', 'fill', 'flatten', 'smooth'] as const;
+export const DIG_EDIT_ACTIONS = ['carve', 'fill', 'flatten'] as const;
 export type DigEditAction = (typeof DIG_EDIT_ACTIONS)[number];
 
 export const BUILD_EDIT_ACTIONS = ['place', 'remove'] as const;
@@ -59,7 +59,8 @@ export type BuildPartKind = (typeof BUILD_PART_KINDS)[number];
 export const BUILD_MATERIALS = ['stone', 'timber', 'basalt', 'glass', 'alloy'] as const;
 export type BuildMaterial = (typeof BUILD_MATERIALS)[number];
 
-const DIG_ACTION_SET = new Set<string>(DIG_EDIT_ACTIONS);
+// Preserve canonical D1/MCP DIG_EDIT_ACTIONS while accepting SidekickRunner `'smooth'` brush input.
+const DIG_ACTION_SET = new Set<string>([...DIG_EDIT_ACTIONS, 'smooth']);
 const BUILD_ACTION_SET = new Set<string>(BUILD_EDIT_ACTIONS);
 const BUILD_PART_SET = new Set<string>(BUILD_PART_KINDS);
 const BUILD_MATERIAL_SET = new Set<string>(BUILD_MATERIALS);
@@ -311,6 +312,8 @@ export function checkSharedEditOpInput(
         return { ok: false, error: 'dig payload.targetHM must be a finite number' };
       }
       targetHM = normZero(Math.round(rawTargetHM * 1_000) / 1_000);
+    } else if (action === 'smooth') {
+      targetHM = normZero(Math.round(pos.h * 1_000) / 1_000);
     }
     payload = {
       pos,
@@ -391,7 +394,7 @@ export function checkSharedEditOpInput(
       rs,
       ru,
       kind,
-      action: action as SharedEditAction,
+      action: (action === 'smooth' ? 'flatten' : action) as SharedEditAction,
       entityId,
       clientOpId,
       authorId,
