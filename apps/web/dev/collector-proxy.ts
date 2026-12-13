@@ -201,6 +201,11 @@ export async function startLocalCollectorWorker(opts: {
   readonly persistState: false | { readonly path: string };
   readonly inspectorPort?: false;
 }): Promise<LocalCollectorWorkerHandle> {
+  // Wrangler's background metrics dispatcher ignores `res.body`, so proxy-closed HTTP responses in
+  // test containers trigger `undici` `Parser3.finish` (`assert(!this.paused)`) mid-suite (#5933).
+  if ((process.env.VITEST || process.env.CI) && process.env.WRANGLER_SEND_METRICS === undefined) {
+    process.env.WRANGLER_SEND_METRICS = 'false';
+  }
   const { unstable_startWorker } = await import('wrangler');
   const tempAssets = mkdtempSync(join(tmpdir(), 'arcward-dev-collector-assets-'));
   writeFileSync(join(tempAssets, 'index.html'), '<!doctype html><title>arcward-dev</title>');
@@ -238,6 +243,7 @@ export async function startLocalCollectorWorker(opts: {
 }
 
 function sendCollectorUnavailable(res: ServerResponse): void {
+  if (res.destroyed || res.writableEnded) return;
   if (res.headersSent) {
     res.end();
     return;
@@ -258,8 +264,15 @@ function proxyHttpRequest(req: IncomingMessage, res: ServerResponse, target: URL
 
   const requester = upstreamUrl.protocol === 'https:' ? httpsRequest : httpRequest;
   const upstreamReq = requester(upstreamUrl, { method: req.method, headers }, (upstreamRes) => {
+    if (res.destroyed || res.writableEnded) {
+      upstreamRes.resume();
+      return;
+    }
     res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
     upstreamRes.pipe(res);
+  });
+  res.once('close', () => {
+    if (!res.writableFinished) upstreamReq.destroy();
   });
   upstreamReq.on('error', () => sendCollectorUnavailable(res));
   req.pipe(upstreamReq);
@@ -292,6 +305,7 @@ function proxyWebSocketUpgrade(
 export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
   let lazyHandle: LocalCollectorWorkerHandle | null = null;
   let lazyBoot: Promise<URL | null> | null = null;
+  let cleanupPromise: Promise<void> | null = null;
   let disposed = false;
 
   const resolveUpstream = async (): Promise<URL | null> => {
@@ -329,12 +343,21 @@ export function collectorProxy(options: CollectorProxyOptions = {}): Plugin {
     return lazyBoot;
   };
 
-  const cleanup = async (): Promise<void> => {
+  const cleanup = (): Promise<void> => {
     disposed = true;
-    const handle = lazyHandle;
-    lazyHandle = null;
-    lazyBoot = null;
-    if (handle) await handle.dispose().catch(() => {});
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      const handle = lazyHandle;
+      const boot = lazyBoot;
+      lazyHandle = null;
+      lazyBoot = null;
+      if (handle) {
+        await handle.dispose().catch(() => {});
+        return;
+      }
+      if (boot) await boot.catch(() => null);
+    })();
+    return cleanupPromise;
   };
 
   return {
