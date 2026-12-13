@@ -187,6 +187,7 @@ export class FaunaPass implements RenderPass {
   #usingF16 = false;
   #drawDistanceM = FAUNA_DRAW_DISTANCE_M;
   #forcedLod: FaunaLodLevel | null = null;
+  #isolate = false;
   #contactShadowsEnabled = true;
 
   // Pre-allocated CPU scratch (zero heap allocations in encode()).
@@ -226,6 +227,11 @@ export class FaunaPass implements RenderPass {
   /** True when `prefers-reduced-motion` freezes fauna locomotion and bioluminescent pulse. */
   get reducedMotion(): boolean {
     return this.#reducedMotion;
+  }
+
+  /** Profiling only: keep downstream draws (notably sky) out of gpu.fauna. */
+  setRenderFlags(flags: ReadonlySet<string>): void {
+    this.#isolate = flags.has('fauna-isolate');
   }
 
   /** Supplies the active creature SoA batch rendered by `FaunaPass` (`null` resets to 0 draws). */
@@ -623,12 +629,11 @@ export class FaunaPass implements RenderPass {
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
-    // When M1.5 prepass ran, the coalesced opaque color pass (Terrain/Trees/GroundCover)
-    // is opened with `depthReadOnly: true`. FaunaPass does not write prepass depth and needs
-    // `depthWriteEnabled: true` for self-occlusion and downstream water/SSR depth, so it must
-    // open its own writable-depth pass (flushing the read-only shared pass) rather than binding
-    // a depth-writing pipeline into a read-only-depth sharedColorPass.
-    const coalesced = Boolean(shared?.hasDepth && shared.encoder && hifiCtx.prepassRan !== true);
+    // Terrain uses read-only prepass depth, but a later host may already have
+    // reopened it writable. Trust the actual attachment, falling back to the
+    // prepass hint only for hosts without depth access metadata.
+    const readOnly = shared?.hasReadOnlyDepth ?? hifiCtx.prepassRan;
+    const coalesced = Boolean(!this.#isolate && shared?.hasDepth && shared.encoder && !readOnly);
     if (
       !coalesced &&
       (!ctx.encoder ||
@@ -892,6 +897,10 @@ export class FaunaPass implements RenderPass {
       }
     }
 
+    // The coalescer defers end() until the next command-encoder operation.
+    // Force that boundary only in diagnostic runs: splitting in production
+    // would add a full HDR/depth store and reload on tile GPUs.
+    if (this.#isolate) ctx.encoder.insertDebugMarker('fauna-isolate:end');
     this.stats.lastVisibleCount = visible;
     this.stats.lastDrawCalls = draws;
     this.stats.lastCoalesced = coalesced;

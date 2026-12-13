@@ -310,6 +310,14 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
           frames: adapterTier.software ? 6 : 24,
           count: 1024,
         },
+        {
+          // Live sim capacity, all in front and within the two expensive LODs.
+          label: 'hero-dense',
+          width: adapterTier.hero.width,
+          height: adapterTier.hero.height,
+          frames: adapterTier.software ? 1 : 24,
+          count: 192,
+        },
       ] as const) {
         const colorTex = device.createTexture({
           size: [tier.width, tier.height],
@@ -325,13 +333,14 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
         const depthView = depthTex.createView();
 
         try {
+          const dense = tier.label === 'hero-dense';
           pass.setFaunaBatch(
             generateProceduralFaunaBatch(
               ring,
               'debug-ring',
-              { ts0: 0, s: 100, u: 0, h: 2.5 },
+              { ts0: 0, s: dense ? 130 : 100, u: 0, h: 2.5 },
               tier.count,
-              320,
+              dense ? 14 : 320,
             ),
           );
           const samplesMs: number[] = [];
@@ -453,6 +462,7 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
               `[render-fauna #1304] gpu.fauna ${tier.label} (${tier.width}x${tier.height}, drawn=${pass.stats.lastVisibleCount}, calls=${pass.stats.lastDrawCalls}): timestamps unsupported on adapter`,
             );
           }
+          if (dense) expect(pass.stats.lastVisibleCount).toBe(192);
           expect(pass.stats.lastVisibleCount).toBeGreaterThan(150);
           expect(pass.stats.lastCoalesced).toBe(false);
         } finally {
