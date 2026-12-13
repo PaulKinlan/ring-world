@@ -260,6 +260,14 @@ describe('render/craft WASM particles kernel (#1792)', () => {
     expect(res.trailCount).toBeGreaterThan(0);
   });
 
+  it('bounds linear memory statically at 1 page and rejects growth (#5830)', () => {
+    const mod = new WebAssembly.Module(decodeCraftWasmBase64(CRAFT_PARTICLES_KERNEL_WASM_B64));
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.memory as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+  });
+
   it('executes hero-tier ship simulation cleanly within budget', async () => {
     const st = createCraftVisualState();
     const tel = mkTelemetry({
