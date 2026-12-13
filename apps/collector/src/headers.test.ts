@@ -48,6 +48,50 @@ describe('securityHeaders', () => {
   });
 });
 
+describe('document CSP', () => {
+  function documentHeaders(mode: 'enforce' | 'report-only', headers = {}) {
+    return withHeaders(
+      new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+      new Request('https://a.test/', { headers }),
+      { ...env, CSP_MODE: mode },
+    ).headers;
+  }
+
+  it('limits scripts, workers and connections without allowing arbitrary inline JS or eval', () => {
+    const h = documentHeaders('enforce');
+    const directives = h.get('Content-Security-Policy')?.split('; ');
+    expect(directives).toEqual(
+      expect.arrayContaining([
+        "default-src 'self'",
+        "script-src 'self' 'wasm-unsafe-eval' 'inline-speculation-rules'",
+        "worker-src 'self'",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+        'report-to default',
+      ]),
+    );
+    expect(h.has('Content-Security-Policy-Report-Only')).toBe(false);
+    expect(h.get('Reporting-Endpoints')).toBe('default="https://a.test/_/reports"');
+  });
+
+  it('can stage reporting without weakening isolation and respects telemetry opt-out', () => {
+    const h = documentHeaders('report-only');
+    expect(h.get('Content-Security-Policy-Report-Only')).toBe(
+      documentHeaders('enforce').get('Content-Security-Policy'),
+    );
+    expect(h.has('Content-Security-Policy')).toBe(false);
+    expect(h.get('Cross-Origin-Embedder-Policy')).toContain('require-corp');
+    for (const optOut of [{ 'Sec-GPC': '1' }, { Cookie: 'arcward_telemetry=off' }]) {
+      const optedOut = documentHeaders('enforce', optOut);
+      expect(optedOut.get('Content-Security-Policy')).toContain("default-src 'self'");
+      expect(optedOut.get('Content-Security-Policy')).not.toContain('report-to');
+      expect(optedOut.has('Reporting-Endpoints')).toBe(false);
+    }
+  });
+});
+
 describe('hasOptedOut', () => {
   const req = (headers: Record<string, string>) => new Request('https://a.test/', { headers });
   it('reads the cookie and Sec-GPC', () => {

@@ -45,6 +45,23 @@ const obsPost = (body: unknown, headers: Record<string, string> = {}) =>
   });
 
 describe('headers on every response', () => {
+  it.each(['/admin', '/admin/perf', '/day/today'])(
+    'authorizes only the intended inline script on %s',
+    async (path) => {
+      const nonces = new Set<string>();
+      for (let i = 0; i < 2; i++) {
+        const res = await w.fetch(path);
+        const policy = res.headers.get('Content-Security-Policy-Report-Only');
+        const nonce = (await res.text()).match(/<script[^>]* nonce="([\w-]+)"/u)?.[1];
+        expect(nonce).toBeTruthy();
+        expect(policy?.split('; ').find((d) => d.startsWith('script-src '))).toContain(
+          `'nonce-${nonce}'`,
+        );
+        if (nonce) nonces.add(nonce);
+      }
+      expect(nonces.size).toBe(2);
+    },
+  );
   it.each([
     ['/', 200],
     ['/health', 200],
