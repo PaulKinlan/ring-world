@@ -114,7 +114,7 @@ export class SculptGpuViewport {
     const makeUniform = (size: number) =>
       dev.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 
-    this.#meshUniformBuf = makeUniform(256);
+    this.#meshUniformBuf = makeUniform(272);
     this.#wireUniformBuf = makeUniform(80);
     this.#gridUniformBuf = makeUniform(80);
     this.#planeFrontUniformBuf = makeUniform(80);
@@ -383,7 +383,7 @@ export class SculptGpuViewport {
     const pal = buildSculptProvincePalette(params.provinceId);
     const light = computeSunLightUniforms(params.starClass, params.dayFrac, params.condition);
 
-    const meshU = new Float32Array(64);
+    const meshU = new Float32Array(68);
     meshU.set(vp, 0);
     meshU.set(
       [basis.eye[0], basis.eye[1], basis.eye[2], INSPECT_MODE_INDEX[params.inspectMode]],

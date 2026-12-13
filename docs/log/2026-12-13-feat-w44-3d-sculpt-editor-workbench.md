@@ -20,4 +20,8 @@
 ## Verification
 
 - **Off-GPU Checks:** `apps/web` TypeScript (`src` + `dev`), `tools/bench` TypeScript, Biome lint (`0` warnings/errors), Vitest off-GPU unit tests (`dev/workbenches.test.ts`, `vite.config.test.ts`, `src/workbench/sculpt/sculpt.test.ts`, `tools/bench/src/sculpt-shot/sculpt-shot.test.ts`), `@arcward/web` production build (`0 B` sculpt chunks/pages in `dist/`, `bundle-budget` clean), and `tools/check` strict off-GPU checks run on committed HEAD (exact SHA receipt posted in PR comments).
-- **Real GPU / Visual Verification:** Pending `[chromium-slot]` for headless Metal 3 `tools/bench/src/sculpt-shot/cli.ts` 6-view turnaround capture.
+- **Real GPU / Visual Verification (Apple Metal 3):**
+  - Fixed `SculptUniforms` buffer allocation in `apps/web/src/workbench/sculpt/viewport-gpu.ts` (`256 B` / `Float32Array(64)` -> `272 B` / `Float32Array(68)` to fit `mat4x4f + 5 vec4f + array<vec4f, 8>`).
+  - Verified headless Metal 3 turnaround capture (`node tools/bench/src/sculpt-shot/cli.ts --model recipe/explorer-suit --require-hardware --json`):
+    - Adapter: `apple · metal-3` (`isSoftwareAdapter: false`), `1687` verts / `1464` tris, `50412` B raw / `21555` B gz, `uncapturedErrors: 0`, `consoleErrors: []`.
+    - Visually inspected `turnaround-sheet.png` (6-view contact sheet), `wireframe-hero.png`, and `normals-hero.png`: clean geometry, grid, wireframe overlay, and octahedral world normals.
