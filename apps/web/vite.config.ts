@@ -11,6 +11,8 @@ import {
   type Plugin,
   build as viteBuild,
 } from 'vite';
+import { benchmarksDataPlugin } from './dev/benchmarks.ts';
+import { changelogPlugin } from './dev/changelog.ts';
 import { collectorProxy } from './dev/collector-proxy.ts';
 import { defaultBootBarrelPlugin } from './dev/default-boot-barrel.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
@@ -249,7 +251,7 @@ const MAIN_LIGHT_LAZY_SHARED_GROUP = {
 
 const MAIN_LAZY_SHARED_GROUP = {
   name: 'lazy-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|integration[\\/]start-view\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|integration[\\/]start-view\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -430,6 +432,7 @@ function serviceWorker(buildIdValue: string): Plugin {
 
 export default defineConfig(({ command }) => {
   const currentBuildId = buildId(command);
+  const publicPagesPlugins: Plugin[] = [changelogPlugin(repo), benchmarksDataPlugin(repo)];
   return {
     define: {
       'import.meta.env.ARCWARD_BUILD': JSON.stringify(currentBuildId),
@@ -451,11 +454,12 @@ export default defineConfig(({ command }) => {
     build: {
       target: 'es2023',
       sourcemap: 'hidden',
-      // The game, and the phone report page at /bench/phone/ (task bench-phone-report).
+      // The game, phone report (/bench/phone/), and standalone /benchmarks page (#5630).
       rolldownOptions: {
         input: {
           main: resolve(import.meta.dirname, 'index.html'),
           phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
+          benchmarks: resolve(import.meta.dirname, 'benchmarks/index.html'),
         },
         output: {
           // Shared client chunks can import each other (e.g. ecology grid and
@@ -482,6 +486,7 @@ export default defineConfig(({ command }) => {
             surfaces(repo),
             models(repo),
             flagManifest(repo),
+            ...publicPagesPlugins,
             serviceWorker(currentBuildId),
             workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
           ]
@@ -489,6 +494,7 @@ export default defineConfig(({ command }) => {
             surfaces(repo),
             models(repo),
             flagManifest(repo),
+            ...publicPagesPlugins,
             defaultBootBarrelPlugin(import.meta.dirname),
             serviceWorker(currentBuildId),
           ],

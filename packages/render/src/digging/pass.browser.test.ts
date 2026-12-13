@@ -607,4 +607,171 @@ describe('DiggingPass (WebGPU)', () => {
     }
     expect(restoredDiffs).toBe(0);
   }, 120_000);
+
+  it('never opens terrain void holes when turning 360 deg around sloped multi-ch digs, 0-tri ghost chunks, or materialClipmap (#5785)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const ring = debugRing();
+    const ringKey = 'dig-sloped-360-no-holes';
+    // Sloped terrain crossing the ch=11/ch=12 (h=192 m) vertical chunk boundary, mirroring rakar-heza.
+    const slopeH = (s: number, u: number) => 192.5 + 0.35 * (s - 8) + 0.45 * (u - 8);
+
+    const makeSlopedTile = (level: number, ts: number, tu: number): TileData => {
+      const edgeM = 64 * (1 << level);
+      const originS = ts * edgeM;
+      const originU = tu * edgeM;
+      const stepM = edgeM / 64;
+      const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+      let minH = Number.POSITIVE_INFINITY;
+      let maxH = Number.NEGATIVE_INFINITY;
+      for (let gy = 0; gy < TILE_HEIGHT_SAMPLES; gy++) {
+        const u = originU + (gy - 1) * stepM;
+        for (let gx = 0; gx < TILE_HEIGHT_SAMPLES; gx++) {
+          const s = originS + (gx - 1) * stepM;
+          const h = slopeH(s, u);
+          heights[gy * TILE_HEIGHT_SAMPLES + gx] = h;
+          if (h < minH) minH = h;
+          if (h > maxH) maxH = h;
+        }
+      }
+      const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+      material.fill(2); // Grass
+      return { key: { level, ts, tu }, ringKey, heights, material, minH, maxH };
+    };
+
+    const makeSlopedChunk = (
+      originS: number,
+      originU: number,
+      originH: number,
+      carveCenter?: readonly [number, number, number, number],
+    ): DensityChunkView =>
+      makeChunk(
+        16,
+        (ls, lu, lh) => {
+          const s = originS + ls;
+          const u = originU + lu;
+          const h = originH + lh;
+          const ground = slopeH(s, u) - h;
+          if (!carveCenter) return ground;
+          const [cs, cu, ch, rad] = carveCenter;
+          const crater = Math.hypot(s - cs, u - cu, h - ch) - rad;
+          return Math.min(ground, crater);
+        },
+        (ls, lu, lh) => (originH + lh >= slopeH(originS + ls, originU + lu) - 1.2 ? 2 : 3),
+      );
+
+    const W = 160;
+    const H = 96;
+    const view = new FakeView();
+    const camS = 8;
+    const camU = 8;
+    const camH = slopeH(camS, camU) + 3.2;
+    view.set({ ts0: 0, s: camS, u: camU, h: camH, yaw: 0, pitch: -0.65, fovRad: 1.1 }, true);
+    const prepass = new PrepassPass();
+    const terrain = new TerrainPass({
+      ringKey,
+      initialQuality: 'high',
+      surfaces: true,
+      surfaceAutoStream: false,
+      materialClipmap: true,
+    });
+    const digging = new DiggingPass({ maxUploadsPerFrame: 8, uploadSliceMs: 100 });
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([HIFI_FLAG, terrainFlag, DIG_FLAG]),
+      quality: 'high',
+      passes: [
+        { id: 'prepass', module: { default: () => prepass } },
+        { id: 'terrain', module: { default: () => terrain } },
+        { id: 'digging', module: { default: () => digging } },
+      ],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+
+    await r.start();
+    r.setRing(ring);
+    await waitFor(() => r.stats.passes.length === 3);
+
+    for (let tu = -2; tu <= 2; tu++) {
+      for (let ts = -2; ts <= 2; ts++) {
+        terrain.preloadTile(makeSlopedTile(0, ts, tu));
+        terrain.preloadTile(makeSlopedTile(1, ts, tu));
+      }
+    }
+
+    // Carve a pit right at (12, 8, slopeH(12, 8)) crossing ch=11 (176..192) and ch=12 (192..208),
+    // PLUS feed a 0-triangle all-solid ghost neighbour (-16, 0, 176) behind the camera, a partial-
+    // footprint sloped neighbour (0, -16, 192) whose surface drops below h=192 across most of the
+    // column, AND an extra un-enqueued cutout rect — none of them may ever punch a black void hole!
+    const pitCenter: readonly [number, number, number, number] = [12, 8, slopeH(12, 8), 3.2];
+    const chunkOrigins: Array<[string, number, number, number, boolean]> = [
+      ['0,0,11', 0, 0, 176, true],
+      ['0,0,12', 0, 0, 192, true],
+      // Partial-footprint sloped neighbour (surface crosses h=192 diagonally inside this chunk):
+      ['0,-1,12', 0, -16, 192, false],
+      // 0-triangle all-solid ghost chunk behind/beside camera where surface is higher in ch=12:
+      ['-1,0,11', -16, 0, 176, false],
+      ['1,0,11', 16, 0, 176, false],
+    ];
+    for (const [key, s, u, h, carved] of chunkOrigins) {
+      digging.enqueueDensityChunk(
+        key,
+        { ts0: 0, s, u, h },
+        makeSlopedChunk(s, u, h, carved ? pitCenter : undefined),
+      );
+    }
+    const allCutouts = [
+      ...chunkOrigins.map(([key, s, u, h]) => ({
+        key,
+        origin: { ts0: 0, s, u, h },
+        spanM: 16,
+      })),
+      // Extra cutout rect with NO matching DiggingPass chunk (simulates pending/dropped upload):
+      { key: '0,1,12', origin: { ts0: 0, s: 0, u: 16, h: 192 }, spanM: 16 },
+    ];
+
+    // Turn 360 deg in 90-degree increments looking down at the terrain:
+    // 1) ZERO terrain pixels may open into black (0,0,0) void holes relative to uncarved terrain.
+    // 2) Looking directly at the carved pit (yaw=0) must visibly differ from uncarved terrain.
+    let pitDiffPx = 0;
+    for (const yaw of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
+      view.set({ ts0: 0, s: camS, u: camU, h: camH, yaw, pitch: -0.78, fovRad: 1.1 }, true);
+      terrain.setDigCutouts([]);
+      r.frame();
+      await terrain.waitForPendingPipelines();
+      r.frame();
+      const baseShot = await captureFrame(r);
+
+      terrain.setDigCutouts(allCutouts);
+      r.frame();
+      await terrain.waitForPendingPipelines();
+      await digging.waitForPendingPipelines();
+      r.frame();
+      const shot = await captureFrame(r);
+
+      let newVoidPx = 0;
+      let totalGroundPx = 0;
+      let diffPx = 0;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          const br = baseShot.rgba[i] ?? 0;
+          const bg = baseShot.rgba[i + 1] ?? 0;
+          const bb = baseShot.rgba[i + 2] ?? 0;
+          if (br === 0 && bg === 0 && bb === 0) continue; // sky / outside preloaded tile edge
+          totalGroundPx++;
+          const cr = shot.rgba[i] ?? 0;
+          const cg = shot.rgba[i + 1] ?? 0;
+          const cb = shot.rgba[i + 2] ?? 0;
+          if (cr === 0 && cg === 0 && cb === 0) newVoidPx++;
+          if (Math.abs(cr - br) + Math.abs(cg - bg) + Math.abs(cb - bb) > 24) diffPx++;
+        }
+      }
+      if (yaw === 0) pitDiffPx = diffPx;
+      expect(totalGroundPx).toBeGreaterThan(5000);
+      expect(newVoidPx, `yaw=${yaw.toFixed(2)} must open 0 terrain void-hole pixels`).toBe(0);
+    }
+    expect(pitDiffPx).toBeGreaterThan(200);
+  }, 120_000);
 });

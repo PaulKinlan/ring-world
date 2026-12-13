@@ -1228,4 +1228,93 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
     expect(rb2?.removedCount).toBe(1);
     expect(getActiveDigVolume(w)).toBeNull();
   });
+
+  it('keeps Walk players above solid foundation and recovers from pinched ceilings, undo-in-pit, and under-terrain embed (#5785)', () => {
+    const spec = ringSpecFromName('rakar-heza', { ringClass: 'bishop' }).spec;
+    const ctx = sharedRingContext(spec);
+    const systems = discoverSystems();
+    const world = makeDigWorld(spec, true);
+    const spawn: RingPos = { ts0: 5, s: 32, u: 0, h: 0 };
+    const startH = heightAt(ctx, spawn.ts0, spawn.s, spawn.u);
+    setMode(world, 'walk');
+    teleport(
+      world,
+      { ts0: spawn.ts0, s: spawn.s, u: spawn.u, h: startH + EYE_HEIGHT_M },
+      [0, -0.7],
+    );
+    const input = emptyInputState();
+    const consumed = { x: 0, y: 0 };
+    for (let t = 0; t < 10; t++) stepWorld(world, systems, input, consumed, TICK_S);
+
+    // 1. Dig directly beneath feet twice, settle cleanly inside the carved pit (must NOT snap to rim).
+    const p0 = { ...world.view.pos };
+    expect(
+      applyDigOp(
+        world,
+        {
+          kind: 'dig',
+          centre: { ts0: p0.ts0, s: p0.s, u: p0.u, h: startH - 1.5 },
+          radiusM: 2.5,
+          strength: 1,
+        },
+        { ignoreCadence: true },
+      ).applied,
+    ).toBe(true);
+    for (let t = 0; t < 60; t++) stepWorld(world, systems, input, consumed, TICK_S);
+    const pitFootH = world.view.pos.h - EYE_HEIGHT_M;
+    expect(pitFootH).toBeLessThan(startH - 1.5);
+    expect(pitFootH).toBeGreaterThanOrEqual(foundationHeightAt(ctx, p0.ts0, p0.s, p0.u) - 0.05);
+
+    // 2. Pinched low roof filled directly over the standing player's head: recovery lifts cleanly out
+    //    of solid terrain on the very next tick instead of leaving the eye buried beneath terrain.
+    const activeVol = must(getActiveDigVolume(world), 'active volume');
+    expect(
+      applyDigOp(
+        world,
+        {
+          kind: 'fill',
+          centre: { ts0: p0.ts0, s: p0.s, u: p0.u, h: pitFootH + 2.6 },
+          radiusM: 2.0,
+          material: ctx.materialIds.rock,
+          strength: 1,
+        },
+        { ignoreCadence: true },
+      ).applied,
+    ).toBe(true);
+    stepWorld(world, systems, input, consumed, TICK_S);
+    const eyeSample: VolumeSample = { densityM: 0, material: 0 };
+    const footSample: VolumeSample = { densityM: 0, material: 0 };
+    const afterPinchPos = world.view.pos;
+    sampleVolumeInto(
+      ctx,
+      activeVol.store,
+      afterPinchPos.ts0,
+      afterPinchPos.s,
+      afterPinchPos.u,
+      afterPinchPos.h,
+      eyeSample,
+    );
+    sampleVolumeInto(
+      ctx,
+      activeVol.store,
+      afterPinchPos.ts0,
+      afterPinchPos.s,
+      afterPinchPos.u,
+      afterPinchPos.h - EYE_HEIGHT_M + 0.35,
+      footSample,
+    );
+    expect(eyeSample.densityM).toBeLessThanOrEqual(0.05);
+    expect(footSample.densityM).toBeLessThanOrEqual(0.05);
+
+    // 3. Undo back to untouched terrain while player was below surface -> cleanly lifted above ground.
+    expect(undoWorldDig(world)).not.toBeNull();
+    for (let t = 0; t < 40; t++) stepWorld(world, systems, input, consumed, TICK_S);
+    expect(world.view.pos.h - EYE_HEIGHT_M).toBeLessThan(startH - 1.5);
+    expect(undoWorldDig(world)).not.toBeNull();
+    expect(getActiveDigVolume(world)).toBeNull();
+    stepWorld(world, systems, input, consumed, TICK_S);
+    const recoveredFoot = world.view.pos.h - EYE_HEIGHT_M;
+    const surfaceH = heightAt(ctx, world.view.pos.ts0, world.view.pos.s, world.view.pos.u);
+    expect(recoveredFoot).toBeGreaterThanOrEqual(surfaceH - 0.1);
+  });
 });

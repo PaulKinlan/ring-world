@@ -3,6 +3,8 @@ import type { Env } from './env.ts';
 import {
   compressionDictionaryHeader,
   hasOptedOut,
+  isPublicFeedPath,
+  isPublicSameOriginJsonPath,
   isPublicSocialAssetPath,
   isStaticSubresourcePath,
   securityHeaders,
@@ -557,5 +559,128 @@ describe('compressionDictionaryHeader & RFC 9842 Use-As-Dictionary (Refs #4797)'
       env,
     );
     expect(explicit.headers.get('Use-As-Dictionary')).toBe('match="/assets/custom-*.js"');
+  });
+});
+
+describe('public /changelog and /benchmarks headers (#5630)', () => {
+  it('classifies public feeds and public same-origin JSON paths strictly', () => {
+    expect(isPublicFeedPath('/changelog.xml')).toBe(true);
+    expect(isPublicFeedPath('/changelog.json')).toBe(true);
+    expect(isPublicFeedPath('/changelog')).toBe(false);
+    expect(isPublicFeedPath('/benchmarks/data.json')).toBe(false);
+
+    expect(isPublicSameOriginJsonPath('/benchmarks/data.json')).toBe(true);
+    expect(isPublicSameOriginJsonPath('/_/benchmarks/summary')).toBe(true);
+    expect(isPublicSameOriginJsonPath('/benchmarks')).toBe(false);
+    expect(isPublicSameOriginJsonPath('/_/health')).toBe(false);
+  });
+
+  it('serves /changelog.xml and /changelog.json with CORP: cross-origin, nosniff, and no Vary', () => {
+    for (const [path, ct] of [
+      ['/changelog.xml', 'application/rss+xml; charset=utf-8'],
+      ['/changelog.json', 'application/json; charset=utf-8'],
+    ] as const) {
+      const out = withHeaders(
+        new Response('ok', { status: 200, headers: { 'Content-Type': ct } }),
+        new Request(`https://a.test${path}`, {
+          headers: { Cookie: 'arcward_telemetry=off', 'Sec-GPC': '1' },
+        }),
+        { ...env, ENV: 'prod' },
+      );
+      expect(out.headers.get('Cross-Origin-Resource-Policy'), path).toBe('cross-origin');
+      expect(out.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
+      expect(out.headers.get('Cache-Control'), path).toBe('public, max-age=300');
+      expect(out.headers.get('Vary'), path).toBeNull();
+      expect(out.headers.get('Cross-Origin-Opener-Policy'), path).toBeNull();
+      expect(out.headers.get('Reporting-Endpoints'), path).toBeNull();
+
+      // 404 or HTML fallback must never receive CORP: cross-origin.
+      const errOut = withHeaders(
+        new Response('{"error":"not found"}', {
+          status: 404,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }),
+        new Request(`https://a.test${path}`),
+        { ...env, ENV: 'prod' },
+      );
+      expect(errOut.headers.get('Cross-Origin-Resource-Policy'), `${path} 404`).toBe('same-origin');
+    }
+  });
+
+  it('serves /benchmarks/data.json and 200/304 /_/benchmarks/summary as cookie-independent same-origin JSON', () => {
+    const snapshot = withHeaders(
+      new Response('{"v":1}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      }),
+      new Request('https://a.test/benchmarks/data.json', {
+        headers: { Cookie: 'arcward_telemetry=off', 'Sec-GPC': '1' },
+      }),
+      { ...env, ENV: 'prod' },
+    );
+    expect(snapshot.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(snapshot.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(snapshot.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(snapshot.headers.get('Cache-Control')).toBe('public, max-age=300');
+    expect(snapshot.headers.get('Vary')).toBeNull();
+
+    const summary = withHeaders(
+      new Response('{"v":1,"communityTiers":[]}', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'public, max-age=300, stale-while-revalidate=60',
+        },
+      }),
+      new Request('https://a.test/_/benchmarks/summary?window=30d', {
+        headers: { Cookie: 'arcward_telemetry=off', 'Sec-GPC': '1' },
+      }),
+      { ...env, ENV: 'prod' },
+    );
+    expect(summary.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(summary.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(summary.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(summary.headers.get('Cache-Control')).toBe(
+      'public, max-age=300, stale-while-revalidate=60',
+    );
+    expect(summary.headers.get('Vary')).toBeNull();
+
+    // 429 rate-limited errors preserve no-store and do not bypass standard headers.
+    const limited = withHeaders(
+      new Response('{"error":"rate limited"}', {
+        status: 429,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      }),
+      new Request('https://a.test/_/benchmarks/summary'),
+      { ...env, ENV: 'prod' },
+    );
+    expect(limited.headers.get('Cache-Control')).toBe('no-store');
+    expect(limited.headers.get('Vary')).toBe('Cookie, Sec-GPC');
+  });
+
+  it('applies full enforced documentPolicy CSP (no unsafe-inline JS) and no-cache to /changelog and /benchmarks HTML', () => {
+    for (const path of ['/changelog', '/changelog/', '/benchmarks', '/benchmarks/']) {
+      const out = withHeaders(
+        new Response('<!doctype html><main>ok</main>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        }),
+        new Request(`https://a.test${path}`),
+        { ...env, ENV: 'prod' },
+      );
+      const csp = out.headers.get('Content-Security-Policy') ?? '';
+      const scriptSrc = csp.split('; ').find((d) => d.startsWith('script-src ')) ?? '';
+      expect(scriptSrc, path).toMatch(/^script-src 'self'(?:\s|$)/);
+      expect(scriptSrc, path).not.toContain("'unsafe-inline'");
+      expect(out.headers.get('X-Content-Type-Options'), path).toBe('nosniff');
+      expect(out.headers.get('Cross-Origin-Opener-Policy'), path).toContain('same-origin');
+      expect(out.headers.get('Cross-Origin-Embedder-Policy'), path).toContain('require-corp');
+      expect(out.headers.get('Cross-Origin-Resource-Policy'), path).toBe('same-origin');
+      expect(out.headers.get('Cache-Control'), path).toBe('no-cache');
+      expect(out.headers.get('Vary'), path).toBe('Cookie, Sec-GPC');
+    }
   });
 });
