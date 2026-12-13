@@ -1,6 +1,7 @@
 // Zero-allocation floating-origin culling, bucket sorting, and procedural preview helpers
 // for `FaunaPass` (`#1304`, `?flags=fauna`).
 import { floorMod, type RingKey, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { FaunaLodBudget } from './lod-budget.ts';
 import {
   FAUNA_BODY_PLANS,
   FAUNA_DRAW_DISTANCE_M,
@@ -34,6 +35,7 @@ export interface FaunaPackScratch {
   readonly lodLens: Int32Array;
   /** Distance-LOD-partitioned 64-byte GPU instances (same layout as `outInstances`). */
   readonly lodInstances: Float32Array;
+  readonly budget: FaunaLodBudget;
   totalPacked: number;
 }
 
@@ -52,6 +54,7 @@ export function createFaunaPackScratch(maxVisible = MAX_VISIBLE_FAUNA): FaunaPac
     lodOffsets: new Int32Array(FAUNA_PLAN_COUNT * FAUNA_LOD_COUNT),
     lodLens: new Int32Array(FAUNA_PLAN_COUNT * FAUNA_LOD_COUNT),
     lodInstances: new Float32Array(cap * FAUNA_INSTANCE_FLOATS),
+    budget: new FaunaLodBudget(cap),
     totalPacked: 0,
   };
 }
@@ -107,8 +110,34 @@ export function partitionFaunaInstancesByLod(
   const fwdU = useFrustum ? frustum.fwdU : 0;
   const tanHalfFovX = useFrustum ? frustum.tanHalfFovX : 0;
 
-  let writeCursor = 0;
+  // Classify once, before splitting by plan, so the nearest animals win globally.
+  const { budget } = scratch;
+  const instanceLod = budget.lod;
+  budget.reset();
+  for (let i = 0; i < total; i++) {
+    const base = i * FAUNA_INSTANCE_FLOATS;
+    const ds = src[base] ?? 0;
+    const du = src[base + 1] ?? 0;
+    if (useFrustum) {
+      const alongFwd = ds * fwdS + du * fwdU;
+      const lateral = Math.abs(-ds * fwdU + du * fwdS);
+      const padM = Math.max((src[base + 3] ?? 1.4) * 4, 14);
+      if (lateral > Math.max(alongFwd, 0) * tanHalfFovX + padM) {
+        instanceLod[i] = -1;
+        continue;
+      }
+    }
+    if (hasForced) {
+      instanceLod[i] = forcedLod;
+      continue;
+    }
+    const dh = (src[base + 2] ?? 0) - safeCamH;
+    const distSq = ds * ds + du * du + dh * dh;
+    budget.add(i, distSq < d0Sq ? 0 : distSq < d1Sq ? 1 : 2, distSq);
+  }
+  if (!hasForced) budget.apply(total);
 
+  let writeCursor = 0;
   for (let planId = 0; planId < FAUNA_PLAN_COUNT; planId++) {
     const planOffset = scratch.bucketOffsets[planId] ?? 0;
     const planLen = scratch.bucketLens[planId] ?? 0;
@@ -123,44 +152,16 @@ export function partitionFaunaInstancesByLod(
       continue;
     }
 
-    if (hasForced && !useFrustum) {
-      const srcStart = planOffset * FAUNA_INSTANCE_FLOATS;
-      const srcEnd = (planOffset + planLen) * FAUNA_INSTANCE_FLOATS;
-      dst.set(src.subarray(srcStart, srcEnd), writeCursor * FAUNA_INSTANCE_FLOATS);
-      for (let lod = 0; lod < FAUNA_LOD_COUNT; lod++) {
-        scratch.lodOffsets[slotBase + lod] = writeCursor;
-        scratch.lodLens[slotBase + lod] = lod === forcedLod ? planLen : 0;
-      }
-      writeCursor += planLen;
-      continue;
-    }
-
     // Pass 1: count surviving instances per LOD for this plan.
     let c0 = 0;
     let c1 = 0;
     let c2 = 0;
     for (let j = 0; j < planLen; j++) {
-      const base = (planOffset + j) * FAUNA_INSTANCE_FLOATS;
-      const ds = src[base + 0] ?? 0;
-      const du = src[base + 1] ?? 0;
-      if (useFrustum) {
-        const alongFwd = ds * fwdS + du * fwdU;
-        const lateral = Math.abs(-ds * fwdU + du * fwdS);
-        const scaleM = src[base + 3] ?? 1.4;
-        const padM = Math.max(scaleM * 4, 14);
-        if (lateral > Math.max(alongFwd, 0) * tanHalfFovX + padM) continue;
-      }
-      if (hasForced) {
-        if (forcedLod === 0) c0++;
-        else if (forcedLod === 1) c1++;
-        else c2++;
-      } else {
-        const dh = (src[base + 2] ?? 0) - safeCamH;
-        const distSq = ds * ds + du * du + dh * dh;
-        if (distSq < d0Sq) c0++;
-        else if (distSq < d1Sq) c1++;
-        else c2++;
-      }
+      const lod = instanceLod[planOffset + j] ?? -1;
+      if (lod < 0) continue;
+      if (lod === 0) c0++;
+      else if (lod === 1) c1++;
+      else c2++;
     }
 
     const kept = c0 + c1 + c2;
@@ -182,29 +183,9 @@ export function partitionFaunaInstancesByLod(
     let w2 = off2;
     for (let j = 0; j < planLen; j++) {
       const srcBase = (planOffset + j) * FAUNA_INSTANCE_FLOATS;
-      const ds = src[srcBase + 0] ?? 0;
-      const du = src[srcBase + 1] ?? 0;
-      if (useFrustum) {
-        const alongFwd = ds * fwdS + du * fwdU;
-        const lateral = Math.abs(-ds * fwdU + du * fwdS);
-        const scaleM = src[srcBase + 3] ?? 1.4;
-        const padM = Math.max(scaleM * 4, 14);
-        if (lateral > Math.max(alongFwd, 0) * tanHalfFovX + padM) continue;
-      }
-      let dstIdx: number;
-      if (hasForced) {
-        dstIdx = forcedLod === 0 ? w0++ : forcedLod === 1 ? w1++ : w2++;
-      } else {
-        const dh = (src[srcBase + 2] ?? 0) - safeCamH;
-        const distSq = ds * ds + du * du + dh * dh;
-        if (distSq < d0Sq) {
-          dstIdx = w0++;
-        } else if (distSq < d1Sq) {
-          dstIdx = w1++;
-        } else {
-          dstIdx = w2++;
-        }
-      }
+      const lod = instanceLod[planOffset + j] ?? -1;
+      if (lod < 0) continue;
+      const dstIdx = lod === 0 ? w0++ : lod === 1 ? w1++ : w2++;
       const dstBase = dstIdx * FAUNA_INSTANCE_FLOATS;
       for (let k = 0; k < FAUNA_INSTANCE_FLOATS; k++) {
         dst[dstBase + k] = src[srcBase + k] ?? 0;
