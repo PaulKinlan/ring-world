@@ -43,5 +43,5 @@ Measured via `scanRepoWasmLifecycle({ samples: 3 })` against built `apps/web/dis
 ## Verification
 
 - `pnpm --filter @arcward/tool-bench exec biome check --write src/`: passed (`53` files checked).
-- `pnpm --filter @arcward/tool-bench exec vitest run src/`: `17/17` test files passed (`101/101` tests).
-- Full repo `--strict --browser=none` check recorded on PR `#5636` commit comment.
+- `pnpm --filter @arcward/tool-bench test:node`: `18/18` test files passed (`103/103` tests).
+- Full repo `--strict` check (including Chromium browser suites) recorded on PR `#5719` (`Closes #5636`).
