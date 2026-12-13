@@ -12,7 +12,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BUDGETS, type RingSpec } from '@arcward/core';
-import { presets, ringSpecFromSeed } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { expect, test } from 'vitest';
 import {
   createProvinceBlend,
@@ -22,8 +22,11 @@ import {
 } from '../context/ring-context.ts';
 import { setForceContextTsFallback } from '../context/wasm/runtime.ts';
 import { setAlpineFjordWasmDisabledForTest } from '../generators/alpine-fjord-wasm/runtime.ts';
+import { registerAllWorldGenerators } from '../generators/registry.ts';
 import { setOneillWasmDisabledForTest } from '../generators/wasm/runtime.ts';
-import '../generators/registry.ts';
+
+registerAllWorldGenerators();
+
 import { groundFor } from './ground.ts';
 import { heightAt } from './layers.ts';
 import { generateTile, generateTileTs } from './tile.ts';
@@ -38,7 +41,11 @@ const FJORD_SPEC: RingSpec = ringSpecFromSeed(0x2026_5639n, 'small', {
   ...presets.small,
   generator: 'alpine-fjord-v1',
 }).spec;
-const ONEILL_SPEC: RingSpec = ringSpecFromSeed(0x2026_563an, 'orbital', presets.orbital).spec;
+const ONEILL_SPEC: RingSpec = ringSpecFromSeed(
+  0x2026_563an,
+  'orbital',
+  cylinderPresets.islandThreeBanded,
+).spec;
 
 let sink = 0;
 
@@ -397,6 +404,7 @@ test('generators: non-default biome dispatch (alpine-fjord-v1 & oneill-banded-v1
 }) => {
   const fjordCtx = ringContext(FJORD_SPEC);
   const oneillCtx = ringContext(ONEILL_SPEC);
+  const oneillLandTs = Math.floor(oneillCtx.spec.circumferenceM / 12 / 64);
 
   try {
     const r = await bench.compare(
@@ -412,12 +420,12 @@ test('generators: non-default biome dispatch (alpine-fjord-v1 & oneill-banded-v1
       }),
       bench('oneill-banded tile-L0 pure-ts', () => {
         setOneillWasmDisabledForTest(true);
-        const t = generateTile(oneillCtx, { level: 0, ts: 64, tu: 1 });
+        const t = generateTile(oneillCtx, { level: 0, ts: oneillLandTs, tu: 0 });
         sink += t.minH + t.maxH;
       }),
       bench('oneill-banded tile-L0 wasm', () => {
         setOneillWasmDisabledForTest(false);
-        const t = generateTile(oneillCtx, { level: 0, ts: 64, tu: 1 });
+        const t = generateTile(oneillCtx, { level: 0, ts: oneillLandTs, tu: 0 });
         sink += t.minH + t.maxH;
       }),
       BENCH_OPTS,

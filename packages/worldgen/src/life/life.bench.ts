@@ -4,7 +4,7 @@
 // Specifically surfaces ROI on `pass2-batch` (5-kernel memory), `plants-kernel`, `overview-kernel`,
 // `cylinder-overview-kernel`, `hull-kernel`, `telescope-*-kernel`, and `transit-kernel` (5 MiB).
 import { BUDGETS, PLANT_TILE_LEVEL, type RingSpec } from '@arcward/core';
-import { presets, ringSpecFromSeed } from '@arcward/ringspec';
+import { cylinderPresets, presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { expect, test } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import {
@@ -17,6 +17,7 @@ import {
 import { setForceEcologyInitWasmFallback } from '../ecology/init-wasm/runtime.ts';
 import { setForceMigrationTsFallback } from '../ecology/migration-wasm/runtime.ts';
 import { setCylinderOverviewWasmDisabledForTest } from '../generators/overview-wasm/runtime.ts';
+import { registerAllWorldGenerators } from '../generators/registry.ts';
 import { groveOverviewPatches } from '../groves/overview.ts';
 import { grovePlants } from '../groves/plants.ts';
 import type { Planting } from '../groves/types.ts';
@@ -32,7 +33,7 @@ import { setInlandWaterWasmFallbackForTest } from '../overview/preview/wasm/inde
 import { clearTelescopeCache, telescopePatch } from '../telescope/patch.ts';
 import { telescopeView } from '../telescope/view.ts';
 import { setForceTelescopeWasmFallback } from '../telescope/wasm/runtime.ts';
-import { getTransitLayout, stationsNear } from '../transit/lattice.ts';
+import { getTransitLayout } from '../transit/lattice.ts';
 import { findTransitRoute } from '../transit/route.ts';
 import { setForceTransitTsFallback } from '../transit/wasm/runtime.ts';
 import { placePlants } from './placement/place.ts';
@@ -43,9 +44,16 @@ import { setShapesWasmEnabled } from './shapes/wasm/runtime.ts';
 import { generateTreeOfLife } from './tree-of-life/assemblage.ts';
 import { setLifePass2WasmEnabled } from './wasm/runtime.ts';
 
+registerAllWorldGenerators();
+
 const BENCH_OPTS = { time: 40, warmupTime: 10 } as const;
 const SMALL_SPEC: RingSpec = ringSpecFromSeed(0x2026_5637n, 'small', presets.small).spec;
-const ONEILL_SPEC: RingSpec = ringSpecFromSeed(0x2026_5638n, 'orbital', presets.orbital).spec;
+const ORBITAL_SPEC: RingSpec = ringSpecFromSeed(0x2026_5639n, 'orbital', presets.orbital).spec;
+const ONEILL_SPEC: RingSpec = ringSpecFromSeed(
+  0x2026_5638n,
+  'orbital',
+  cylinderPresets.islandThreeBanded,
+).spec;
 
 let sink = 0;
 
@@ -230,9 +238,11 @@ test('overview, plants-overlay, hull, telescope & transit (pure-ts FIRST vs wasm
   const hullSample = createHullSurfaceSample();
   const hullPos = { ts0: Math.floor(ctx.tilesAround0 * 0.25), s: 12, u: 120 };
   const telPlace = { ts0: Math.floor(ctx.tilesAround0 * 0.25), s: 12, u: 0 };
-  const nearStations = stationsNear(ctx, { ...telPlace, h: 0 }, 200_000);
-  const st0 = nearStations[0]?.id ?? '';
-  const st1 = nearStations[Math.min(3, nearStations.length - 1)]?.id ?? st0;
+  const orbitalCtx = ringContext(ORBITAL_SPEC);
+  const oLayout = getTransitLayout(orbitalCtx);
+  const st0 = `st:1:${oLayout.cellU[0] ?? 0}`;
+  const st1 = `st:${Math.floor(oLayout.cellsS / 2)}:${oLayout.cellU[oLayout.rowCount - 1] ?? 0}`;
+  findTransitRoute(orbitalCtx, st0, st1);
 
   try {
     const r = await bench.compare(
@@ -288,19 +298,15 @@ test('overview, plants-overlay, hull, telescope & transit (pure-ts FIRST vs wasm
         const p = telescopePatch(ctx, telPlace, 24_000, 0);
         sink += v.heights.length + p.heights.length;
       }),
-      bench('transit(layout+route) pure-ts', () => {
+      bench('transit(route-orbital) pure-ts', () => {
         setForceTransitTsFallback(true);
-        const fresh = ringContext(SMALL_SPEC);
-        const lay = getTransitLayout(fresh);
-        const rt = st0 && st1 ? findTransitRoute(fresh, st0, st1) : null;
-        sink += lay.rowCount + (rt ? rt.hops.length : 0);
+        const rt = findTransitRoute(orbitalCtx, st0, st1);
+        sink += rt ? rt.hops.length : 0;
       }),
-      bench('transit(layout+route) wasm', () => {
+      bench('transit(route-orbital) wasm', () => {
         setForceTransitTsFallback(false);
-        const fresh = ringContext(SMALL_SPEC);
-        const lay = getTransitLayout(fresh);
-        const rt = st0 && st1 ? findTransitRoute(fresh, st0, st1) : null;
-        sink += lay.rowCount + (rt ? rt.hops.length : 0);
+        const rt = findTransitRoute(orbitalCtx, st0, st1);
+        sink += rt ? rt.hops.length : 0;
       }),
       BENCH_OPTS,
     );
@@ -348,11 +354,11 @@ test('overview, plants-overlay, hull, telescope & transit (pure-ts FIRST vs wasm
       'far-zoom',
     );
     printLifeRow(
-      'transit/layout+route',
-      r.get('transit(layout+route) pure-ts').latency.mean * 1000,
-      r.get('transit(layout+route) wasm').latency.mean * 1000,
+      'transit/route(orbital)',
+      r.get('transit(route-orbital) pure-ts').latency.mean * 1000,
+      r.get('transit(route-orbital) wasm').latency.mean * 1000,
       'transit-5MiB',
-      'lattice-init',
+      'a-star-route',
     );
     expect(Number.isFinite(sink)).toBe(true);
   } finally {

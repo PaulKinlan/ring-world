@@ -12,6 +12,11 @@ import { createCaveSample } from '../caves/types.ts';
 import { climateAt, climateInto, createClimateSample } from '../climate/climate.ts';
 import { setClimateWasmDisabledForTest } from '../climate/wasm/index.ts';
 import { ringContext } from '../context/ring-context.ts';
+import {
+  collectBlockWaterfalls,
+  collectBlockWaterfallsTs,
+  type WaterfallCandidate,
+} from '../features/probe.ts';
 import { setForceProbeWaterfallTsFallback } from '../features/probe-wasm/index.ts';
 import { sectorFeatures } from '../features/sector.ts';
 import { setForceWalkBase5TsFallback } from '../features/walk-wasm/index.ts';
@@ -20,6 +25,7 @@ import { baseDensityAt, sampleVolumeInto } from '../volume/field.ts';
 import { createVolumeStore } from '../volume/store.ts';
 import type { VolumeSample } from '../volume/types.ts';
 import { setForceVolumeTsFallback } from '../volume/wasm/runtime.ts';
+import { provinceCarve } from '../water/carve/prepare.ts';
 import { sampleWeatherBand, weatherAt } from '../weather/field.ts';
 import { setWeatherPointWasmDisabled } from '../weather/wasm/point-runtime.ts';
 import { setWeatherBandWasmDisabled } from '../weather/wasm/runtime.ts';
@@ -61,9 +67,38 @@ test('features & waterfalls: featuresNear (cold/warm), walk-base5 & probe-waterf
   const coldList = featuresNear(ctx, pos, 8000);
   const coldMs = (Number(process.hrtime.bigint()) - t0) / 1e6;
   sink += coldList.length;
+  const provCarve = provinceCarve(ctx, 1);
+  const wfOut: WaterfallCandidate[] = [];
 
   try {
     const r = await bench.compare(
+      bench('probeWaterfall(prov) pure-ts', () => {
+        wfOut.length = 0;
+        collectBlockWaterfallsTs(
+          provCarve,
+          ctx.spec.circumferenceM,
+          0,
+          ctx.spec.circumferenceM,
+          -ctx.halfWidthM,
+          ctx.halfWidthM,
+          wfOut,
+        );
+        sink += wfOut.length;
+      }),
+      bench('probeWaterfall(prov) wasm', () => {
+        setForceProbeWaterfallTsFallback(false);
+        wfOut.length = 0;
+        collectBlockWaterfalls(
+          provCarve,
+          ctx.spec.circumferenceM,
+          0,
+          ctx.spec.circumferenceM,
+          -ctx.halfWidthM,
+          ctx.halfWidthM,
+          wfOut,
+        );
+        sink += wfOut.length;
+      }),
       bench('featuresNear(warm) pure-ts', () => {
         setForceWalkBase5TsFallback(true);
         setForceProbeWaterfallTsFallback(true);
@@ -89,6 +124,13 @@ test('features & waterfalls: featuresNear (cold/warm), walk-base5 & probe-waterf
 
     console.log(
       `\nworldgen-feat\tfeaturesNear cold=${coldMs.toFixed(2)} ms | featureLookupUs budget=${BUDGETS.featureLookupUs} us | sectorFeaturesMs budget=${BUDGETS.sectorFeaturesMs} ms`,
+    );
+    printFeatureRow(
+      'features/probeWaterfall',
+      r.get('probeWaterfall(prov) pure-ts').latency.mean * 1000,
+      r.get('probeWaterfall(prov) wasm').latency.mean * 1000,
+      '230B/640KiB-probe',
+      'prov-waterfalls',
     );
     printFeatureRow(
       'features/featuresNear-warm',
