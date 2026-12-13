@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { GoldenFixture, GoldenLink } from './record.ts';
 
-export const GOLDEN_DIR = fileURLToPath(
+const GOLDEN_DIR = fileURLToPath(
   new URL('../../../packages/address/src/golden/', import.meta.url),
 );
 
