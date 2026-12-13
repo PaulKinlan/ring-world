@@ -29,6 +29,7 @@ import {
 import { stripNonImportCode } from './imports.ts';
 import { runPostBuildBundleBudget } from './ratchets/bundle-budget.ts';
 import { RECEIPT_VERSION, readGitState, writeCheckReceipt } from './receipt.ts';
+import { withRenderSlot } from './render-slot.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
@@ -524,6 +525,15 @@ async function main() {
     checkLease = null;
     lease?.release();
   };
+  const finishSharedBrowserStart = async () => {
+    const result = await sharedBrowserPromise;
+    if (result?.skippedReason) {
+      console.log(
+        `  [shared-browser] skipped shared Chromium server (${result.skippedReason}); packages will launch directly.`,
+      );
+    }
+    return result?.handle ?? null;
+  };
   const cleanupSharedBrowser = async () => {
     let handle = sharedBrowser;
     if (!handle && sharedBrowserPromise) {
@@ -543,61 +553,53 @@ async function main() {
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
 
+  const admission = { shouldAbort: () => cancelled };
   const outputs: string[] = [];
   try {
     const coreScope = !base || rootChanged ? [] : ['--affected'];
 
     let slotReady = false;
     try {
-      try {
-        checkLease = await acquireCheckSlot({
-          slots: checkSlots,
-          prefix: 'check',
-          shouldAbort: () => cancelled,
-        });
-        slotReady = !cancelled;
-      } catch (err) {
-        ok = false;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(`  Phase 2a check slot error: ${msg}`);
-      }
-
+      checkLease = await acquireCheckSlot({ slots: checkSlots, ...admission });
+      slotReady = !cancelled;
       if (slotReady) {
-        // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
-        // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
-        if (willRunBrowser && !noSharedBrowser) {
-          sharedBrowserPromise = startSharedBrowserServer().then(async (res) => {
-            if (cancelled) {
-              await res.handle?.close();
-              return { handle: null };
-            }
-            sharedBrowser = res.handle;
-            return res;
-          });
-        }
+        await withRenderSlot(false, admission, async () => {
+          // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
+          // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
+          if (willRunBrowser && !noSharedBrowser) {
+            sharedBrowserPromise = startSharedBrowserServer().then(async (res) => {
+              if (cancelled) {
+                await res.handle?.close();
+                return { handle: null };
+              }
+              sharedBrowser = res.handle;
+              return res;
+            });
+          }
 
-        // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
-        // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
-        const mainLabel =
-          !base || rootChanged || all
-            ? 'typecheck, lint, Node tests, and build (all packages)'
-            : 'typecheck, lint, Node tests, and build (affected)';
-        const mainRes = await runStreaming(
-          mainLabel,
-          'pnpm',
-          [
-            ...turboPrefix,
-            ...coreTasks,
-            ...coreScope,
-            ...sharedCache.args,
-            ...quiet,
-            `--concurrency=${dagConcurrency}`,
-          ],
-          env,
-        );
-        ok = mainRes.ok && ok;
-        outputs.push(mainRes.output);
-        if (!runPostBuildBundleBudget(ROOT, mainRes.output, noBuild)) ok = false;
+          // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
+          // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
+          const mainLabel =
+            !base || rootChanged || all
+              ? 'typecheck, lint, Node tests, and build (all packages)'
+              : 'typecheck, lint, Node tests, and build (affected)';
+          const mainRes = await runStreaming(
+            mainLabel,
+            'pnpm',
+            [
+              ...turboPrefix,
+              ...coreTasks,
+              ...coreScope,
+              ...sharedCache.args,
+              ...quiet,
+              `--concurrency=${dagConcurrency}`,
+            ],
+            env,
+          );
+          ok = mainRes.ok && ok;
+          outputs.push(mainRes.output);
+          if (!runPostBuildBundleBudget(ROOT, mainRes.output, noBuild)) ok = false;
+        });
       }
     } finally {
       releaseCheckLease();
@@ -606,15 +608,7 @@ async function main() {
     // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
     // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
     if (willRunBrowser && slotReady && !cancelled) {
-      if (sharedBrowserPromise) {
-        const startRes = await sharedBrowserPromise;
-        sharedBrowser = startRes.handle;
-        if (startRes.skippedReason) {
-          console.log(
-            `  [shared-browser] skipped shared Chromium server (${startRes.skippedReason}); packages will launch directly.`,
-          );
-        }
-      }
+      sharedBrowser = await finishSharedBrowserStart();
       const existingNoProxy = process.env.NO_PROXY ?? process.env.no_proxy ?? '';
       const loopbackNoProxy = existingNoProxy
         ? `${existingNoProxy},127.0.0.1,localhost`
@@ -647,11 +641,16 @@ async function main() {
       for (const line of schedule.logs) console.log(line);
       for (const cmd of schedule.commands) {
         if (cancelled) break;
-        const browserRes = await runStreaming(cmd.label, 'pnpm', cmd.args, turboEnv);
+        const browserRes = await withRenderSlot(cmd.renderOnly, admission, (workers) =>
+          runStreaming(cmd.label, 'pnpm', cmd.args, { ...turboEnv, ...workers }),
+        );
         ok = browserRes.ok && ok;
         outputs.push(browserRes.output);
       }
     }
+  } catch (err) {
+    ok = false;
+    console.error('  Package checks failed:', err);
   } finally {
     cancelled = true;
     releaseCheckLease();
