@@ -57,6 +57,25 @@ describe('document CSP', () => {
     ).headers;
   }
 
+  it.each(['prod', 'preview'] as const)(
+    'enforces by default on %s without changing binary CSP',
+    (ENV) => {
+      const request = new Request('https://a.test/');
+      const deployment = { ...env, ENV };
+      const html = new Response('', { headers: { 'Content-Type': 'text/html' } });
+      expect(
+        withHeaders(html, request, deployment).headers.get('Content-Security-Policy'),
+      ).toContain("script-src 'self'");
+      const sandbox = "default-src 'none'; sandbox";
+      const image = new Response('', {
+        headers: { 'Content-Type': 'image/png', 'Content-Security-Policy': sandbox },
+      });
+      expect(withHeaders(image, request, deployment).headers.get('Content-Security-Policy')).toBe(
+        sandbox,
+      );
+    },
+  );
+
   it('limits scripts, workers and connections without allowing arbitrary inline JS or eval', () => {
     const h = documentHeaders('enforce');
     const directives = h.get('Content-Security-Policy')?.split('; ');

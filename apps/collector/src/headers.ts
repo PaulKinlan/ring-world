@@ -290,7 +290,9 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
     else out.headers.set(name, value);
   }
   if (isHtml) {
-    const reportOnly = env.CSP_MODE !== 'enforce';
+    // Vite workbenches and the local collector fixture include inline scripts.
+    const reportOnly =
+      (env.CSP_MODE ?? (env.ENV === 'dev' ? 'report-only' : 'enforce')) === 'report-only';
     out.headers.append(
       reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy',
       documentPolicy(request, opts.optedOut),
