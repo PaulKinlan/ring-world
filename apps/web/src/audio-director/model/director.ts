@@ -46,6 +46,7 @@ import type { AudioDirectorStormStatus } from './storm.ts';
 import type { AudioDirectorTidalEstuaryStatus } from './tidal-estuary.ts';
 import type { AudioDirectorTraversalStatus } from './traversal.ts';
 import type { AudioDirectorVolcanicStatus } from './volcanic.ts';
+import type { AudioDirectorWaterStatus } from './water.ts';
 
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
