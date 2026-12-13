@@ -79,6 +79,7 @@ override R_USE_SPEC: bool = false;
 override R_NEED_RESET: bool = false;
 override R_SCALE_ONE: bool = false;
 override R_HAS_REACTIVE: bool = true;
+override R_LOW_QUALITY: bool = false;
 alias hf = f32;
 alias hvec3 = vec3<f32>;
 
@@ -282,6 +283,8 @@ fn resolvePrepare(
       let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
       let histCoord = clamp(outCoord, vec2<i32>(0), histDim - vec2<i32>(1));
       h = textureLoad(historyTex, histCoord, 0);
+    } else if (R_LOW_QUALITY) {
+      h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
     } else {
       let spread = hi - lo;
       let flatCutoff = hf(max(0.08, 0.06 * f32(centre.x)));
@@ -398,11 +401,15 @@ fn resolveFinish(
   );
   var soft = centre;
   if (step.needSoft) {
-    soft = toWorkFast(
-      textureSampleLevel(sceneColor, linearClamp, inPos * invInSize, 0.0).rgb,
-      expNow,
-      expInvKnee,
-    );
+    if (R_LOW_QUALITY) {
+      soft = m1;
+    } else {
+      soft = toWorkFast(
+        textureSampleLevel(sceneColor, linearClamp, inPos * invInSize, 0.0).rgb,
+        expNow,
+        expInvKnee,
+      );
+    }
   }
   return resolveFinalize(step, centre, soft, invExp);
 }
