@@ -10,14 +10,30 @@ import type {
 } from '@arcward/core';
 import type { System, World } from '../core/types.ts';
 import { isFiniteRingPos } from '../player/capsule.ts';
+import {
+  bindSidekickTerraform,
+  handleWorldSidekickUndo,
+  stepWorldSidekickTerraform,
+} from '../sidekick-terraform/session.ts';
+import {
+  type ActiveTerraformRuntime,
+  SIDEKICK_DIG_DOWN_MAX_DEPTH_M,
+  SIDEKICK_MAX_RADIUS_M,
+  SIDEKICK_MIN_RADIUS_M,
+} from '../sidekick-terraform/types.ts';
+import { isValidSidekickIdentifier } from '../sidekick-terraform/undo.ts';
 import { Motion } from './motion.ts';
 
-type Command = Extract<MainToSim, { type: 'sidekickSpawn' | 'sidekickTask' | 'sidekickRecall' }>;
+type Command = Extract<
+  MainToSim,
+  { type: 'sidekickSpawn' | 'sidekickTask' | 'sidekickRecall' | 'sidekickUndo' }
+>;
 type Resolve = (ref: SidekickRef) => RingPos | null;
 interface Drone {
   id: string;
   motion: Motion;
   queue: SidekickTask[];
+  terrain: ActiveTerraformRuntime | null;
   recalling: boolean;
   status: SidekickState['status'];
 }
@@ -36,8 +52,14 @@ function validId(id: string) {
 
 /** Worker-only: supply the authenticated private session, never the owner from a command.
  * Rebind on setRing/session change, pass null to revoke. No shared/server runner here. */
-export function bindSidekick(world: World, ownerId: string | null, resolve: Resolve = () => null) {
+export function bindSidekick(
+  world: World,
+  ownerId: string | null,
+  resolve: Resolve = () => null,
+  spawnAnchor: RingPos | null = null,
+) {
   sessions.delete(world);
+  bindSidekickTerraform(world, ownerId ? { ownerId, resolve, spawnAnchor } : null);
   if (world.flags.has('sidekick') && world.ring && ownerId && validId(ownerId)) {
     sessions.set(world, { ownerId, ring: world.ring, resolve });
   }
@@ -48,6 +70,12 @@ function sessionFor(world: World) {
   if (session && world.flags.has('sidekick') && session.ring === world.ring) return session;
   sessions.delete(world);
   return null;
+}
+
+function validRef(ref: SidekickRef) {
+  return (
+    validId(ref) && (ref === '@player' || ref === '@target' || /^(?:@place:|feature:).+$/.test(ref))
+  );
 }
 
 // Project onto the supported, bounded subset. Never echo arbitrary input fields to main.
@@ -61,9 +89,21 @@ function parseBehaviour(b: SidekickBehaviour): SidekickBehaviour | null {
         ? { kind: b.kind, keepDistM: b.keepDistM }
         : null;
     case 'go_to':
-      return validId(b.to) &&
-        (b.to === '@player' || b.to === '@target' || /^(?:@place:|feature:).+$/.test(b.to))
-        ? { kind: b.kind, to: b.to }
+      return validRef(b.to) ? { kind: b.kind, to: b.to } : null;
+    case 'terraform':
+      return validRef(b.area) &&
+        Number.isFinite(b.radiusM) &&
+        b.radiusM >= SIDEKICK_MIN_RADIUS_M &&
+        b.radiusM <= SIDEKICK_MAX_RADIUS_M &&
+        ['dig', 'fill', 'flatten', 'smooth'].includes(b.shape)
+        ? { kind: b.kind, area: b.area, radiusM: b.radiusM, shape: b.shape }
+        : null;
+    case 'dig_down':
+      return validRef(b.at) &&
+        Number.isFinite(b.depthM) &&
+        b.depthM > 0 &&
+        b.depthM <= SIDEKICK_DIG_DOWN_MAX_DEPTH_M
+        ? { kind: b.kind, at: b.at, depthM: b.depthM }
         : null;
     default:
       return null;
@@ -72,7 +112,7 @@ function parseBehaviour(b: SidekickBehaviour): SidekickBehaviour | null {
 
 function emit(
   world: World,
-  task: SidekickTask,
+  task: Omit<SidekickTask, 'behaviour'>,
   event: SidekickEvent['event'],
   reason: SidekickEvent['reason'],
 ) {
@@ -108,13 +148,33 @@ export function handleSidekick(world: World, message: Command): boolean {
       id: sidekick,
       motion: new Motion(world, session.ring),
       queue: [],
+      terrain: null,
       recalling: false,
       status: 'idle',
     };
     return true;
   }
   if (!drone || drone.id !== sidekick) return false;
+  if (message.type === 'sidekickUndo') {
+    const { taskId } = message;
+    if (!isValidSidekickIdentifier(taskId)) return false;
+    const { ok } = handleWorldSidekickUndo(world, message);
+    if (ok && drone.terrain?.task.id === taskId) {
+      drone.terrain = null;
+      drone.queue.shift();
+      drone.status = drone.queue.length ? 'running' : 'idle';
+    }
+    // sidekickUndo carries no commandId; correlate its receipt by taskId.
+    emit(
+      world,
+      { ownerId, sidekick, id: taskId, commandId: taskId },
+      ok ? 'done' : 'refused',
+      ok ? 'completed' : 'invalid',
+    );
+    return ok;
+  }
   if (message.type === 'sidekickRecall') {
+    drone.terrain = null;
     drone.queue.length = 0;
     drone.motion.stop();
     drone.recalling = true;
@@ -172,6 +232,26 @@ function advance(world: World, session: Session, drone: Drone, dt: number) {
         reason = 'unreachable';
       }
       break;
+    }
+    case 'terraform':
+    case 'dig_down': {
+      motion.stop();
+      const { runtime, outcome } = stepWorldSidekickTerraform(world, drone.terrain, task, {
+        pos: motion.pos,
+        grounded: motion.mode === 'walk',
+      });
+      drone.terrain = runtime;
+      if (runtime) return;
+      queue.shift();
+      drone.status =
+        outcome.status === 'blocked' || outcome.status === 'stuck'
+          ? outcome.status
+          : queue.length
+            ? 'running'
+            : 'idle';
+      // The terrain session emits terminal events except when digging is unavailable.
+      if (!outcome.event) emit(world, task, 'refused', 'invalid');
+      return;
     }
     case 'wait':
       break;

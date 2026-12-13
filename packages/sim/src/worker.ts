@@ -145,6 +145,7 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'sidekickSpawn',
   'sidekickTask',
   'sidekickRecall',
+  'sidekickUndo',
   'resolveRefs',
   'snapshot',
 ];
@@ -1160,6 +1161,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   });
   channel.on('sidekickTask', (m) => {
+    if (run?.world.flags.has(SIDEKICK_FLAG_NAME)) {
+      run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
+    }
+  });
+  channel.on('sidekickUndo', (m) => {
     if (run?.world.flags.has(SIDEKICK_FLAG_NAME)) {
       run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
     }
