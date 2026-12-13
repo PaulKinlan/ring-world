@@ -10,7 +10,7 @@
 ;;   1024..17407  f32 outL[0..4095]
 ;;   17408..33791 f32 outR[0..4095]
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (func $flush (param $x f64) (result f64)
     (if (result f64)
