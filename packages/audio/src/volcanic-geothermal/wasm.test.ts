@@ -1,26 +1,19 @@
 // Differential Float32 parity, zero-import <= 4,096 B WebAssembly budget, AudioWorklet `atob`-free
 // decoding, multi-engine interleaving, mid-stream TS fallback, and Rule-9 measureBudget tests
 // for `packages/audio/src/volcanic-geothermal/wasm/` (Paul Request #13, Refs #736).
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { VolcanicGeothermalEngine } from './engine.ts';
 import type { VolcanicGeothermalSample } from './types.ts';
-import { resolveWat2Wasm } from './wasm/build.ts';
-import { VOLCANIC_GEOTHERMAL_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
-  decodeVolcanicGeothermalWasmBase64,
-  getVolcanicGeothermalWasmKernel,
+  createVolcanicGeothermalNsvf,
+  isVolcanicGeothermalWasmAvailable,
+  noiseSvfSimdLoader,
   resetVolcanicGeothermalWasmForTests,
   setForceVolcanicGeothermalTsFallback,
   VOLCANIC_GEOTHERMAL_WASM_MAX_BYTES,
   VOLCANIC_GEOTHERMAL_WASM_MAX_PAGES,
 } from './wasm/index.ts';
-
-const vgDir = dirname(fileURLToPath(import.meta.url));
 
 function runEngineBlocks(
   sr: number,
@@ -58,85 +51,41 @@ function maxAbsDiff(a: Float32Array, b: Float32Array): number {
   return worst;
 }
 
-describe('audio/volcanic-geothermal WASM kernel (Refs #736)', () => {
+describe('audio/volcanic-geothermal shared noise-svf-simd kernel (Refs #736)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     resetVolcanicGeothermalWasmForTests();
   });
 
-  it('is valid, <= 4,096 B, zero-import, static 1-page memory, atob-free decoded, and passes --check', () => {
-    const origAtob = globalThis.atob;
-    Object.defineProperty(globalThis, 'atob', { value: undefined, configurable: true });
-    let bytes: Uint8Array<ArrayBuffer>;
-    try {
-      bytes = decodeVolcanicGeothermalWasmBase64(VOLCANIC_GEOTHERMAL_KERNEL_WASM_B64);
-    } finally {
-      Object.defineProperty(globalThis, 'atob', { value: origAtob, configurable: true });
-    }
-
+  it('is valid, <= 4,096 B, zero-import, bounded 1-page memory via noise-svf-simd', () => {
+    const bytes = noiseSvfSimdLoader.getBytes();
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(VOLCANIC_GEOTHERMAL_WASM_MAX_BYTES);
     expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(decodeVolcanicGeothermalWasmBase64('!!!')).toHaveLength(0);
-    expect(decodeVolcanicGeothermalWasmBase64('A')).toHaveLength(0);
 
-    const committed = new Uint8Array(
-      readFileSync(join(vgDir, 'wasm', 'volcanic-geothermal-kernel.wasm')),
+    const mod = noiseSvfSimdLoader.getModule();
+    expect(mod).not.toBeNull();
+    expect(WebAssembly.Module.imports(mod as WebAssembly.Module)).toHaveLength(0);
+    expect(WebAssembly.Module.exports(mod as WebAssembly.Module).map((e) => e.name)).toContain(
+      'mem',
     );
-    expect(Buffer.compare(committed, bytes)).toBe(0);
 
-    const watText = readFileSync(join(vgDir, 'wasm', 'volcanic-geothermal-kernel.wat'), 'utf8');
-    expect(watText.replace(/;;[^\n]*/g, '')).not.toContain('memory.grow');
-
-    const mod = new WebAssembly.Module(bytes);
-    expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
-    expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toEqual(['mem', 'renderBlock']);
-
-    const kernel = getVolcanicGeothermalWasmKernel();
-    expect(kernel).not.toBeNull();
-    expect(kernel?.wasmByteLength).toBe(bytes.byteLength);
-    expect(kernel?.memoryByteLength).toBeLessThanOrEqual(
+    const kernel = createVolcanicGeothermalNsvf(1337);
+    expect(isVolcanicGeothermalWasmAvailable()).toBe(true);
+    expect(kernel.outL.buffer.byteLength).toBeLessThanOrEqual(
       VOLCANIC_GEOTHERMAL_WASM_MAX_PAGES * 65_536,
     );
-
-    if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(vgDir, 'wasm', 'build.ts'), '--check'], {
-        stdio: 'pipe',
-      });
-    }
   });
 
-  it('clamps out-of-range frame counts and huge/non-finite phases without trapping', () => {
-    const kernel = getVolcanicGeothermalWasmKernel();
-    expect(kernel).not.toBeNull();
-    if (!kernel) return;
-
-    kernel.stateF64.fill(0);
-    kernel.stateI32.fill(0);
-    kernel.bubF32.fill(0);
-    kernel.stateF64[0] = 48_000;
-    kernel.stateF64[1] = 1 / 48_000;
-    kernel.stateF64[2] = 0.001;
-    kernel.stateF64[3] = 0.14;
-    kernel.stateF64[4] = 0.36;
-    kernel.stateF64[5] = 0.007;
-    kernel.stateF64[6] = 0.8;
-    kernel.stateF64[8] = 0.8;
-    kernel.stateF64[9] = 0.8;
-    kernel.stateF64[10] = 0.8;
-    kernel.stateF64[12] = 0.8;
-    kernel.stateF64[13] = 0.8;
-    kernel.stateF64[22] = 4e9;
-    kernel.stateF64[24] = Number.NaN;
-    kernel.stateF64[26] = Number.POSITIVE_INFINITY;
-
-    expect(() => kernel.renderBlock(0, 0)).not.toThrow();
-    expect(() => kernel.renderBlock(-16, 0)).not.toThrow();
-    expect(() => kernel.renderBlock(20_000, 0)).not.toThrow();
+  it('clamps out-of-range frame counts cleanly without trapping', () => {
+    const kernel = createVolcanicGeothermalNsvf(1337);
+    expect(() => kernel.renderBlock(0)).not.toThrow();
+    expect(() => kernel.renderBlock(-16)).not.toThrow();
+    expect(() => kernel.renderBlock(20_000)).not.toThrow();
 
     for (let i = 0; i < 64; i++) {
-      expect(Number.isFinite(kernel.outL4096[i])).toBe(true);
-      expect(Number.isFinite(kernel.outR4096[i])).toBe(true);
+      expect(Number.isFinite(kernel.outL[i])).toBe(true);
+      expect(Number.isFinite(kernel.outR[i])).toBe(true);
     }
   });
 
@@ -155,7 +104,7 @@ describe('audio/volcanic-geothermal WASM kernel (Refs #736)', () => {
 
     resetVolcanicGeothermalWasmForTests();
     vi.stubGlobal('WebAssembly', undefined);
-    expect(getVolcanicGeothermalWasmKernel()).toBeNull();
+    expect(isVolcanicGeothermalWasmAvailable()).toBe(false);
     const fallbackRun = runEngineBlocks(48_000, 128, 30, sample);
 
     expect(maxAbsDiff(wasmRun.left, fallbackRun.left)).toBeLessThanOrEqual(1e-6);

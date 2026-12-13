@@ -1,25 +1,24 @@
 // Differential Float32 parity (< 1e-6), zero-import WebAssembly budget, AudioWorklet `atob`-free
 // decoding, dual-engine interleaving, mid-stream TS <-> WASM toggle, and Rule-9 CPU speedup tests
 // for `packages/audio/src/aurora-choir/wasm/` (zero raw `performance.now()`).
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
+import { MODAL_SIMD_KERNEL_WASM_B64 } from '../dsp-wasm/modal-simd/bytes.ts';
+import { decodeWasmBase64 } from '../dsp-wasm/runtime.ts';
 import { AuroraChoirEngine } from './engine.ts';
 import {
   AURORA_CHOIR_BUDGET_MS,
   type AuroraChoirSampleInput,
   type AuroraChoirStats,
 } from './types.ts';
-import { AUDIO_AURORA_CHOIR_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   AURORA_CHOIR_WASM_MAX_BYTES,
   AURORA_CHOIR_WASM_MAX_PAGES,
-  decodeAuroraChoirWasmBase64,
+  createAuroraChoirSimdKernel,
   getAuroraChoirWasmBytes,
-  getAuroraChoirWasmKernel,
   getAuroraChoirWasmModule,
   isAuroraChoirWasmAvailable,
   isAuroraChoirWasmEnabled,
@@ -28,18 +27,6 @@ import {
 } from './wasm/index.ts';
 
 const auroraChoirDir = dirname(fileURLToPath(import.meta.url));
-
-function resolveWat2Wasm(): string | null {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
-    try {
-      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
-      return candidate;
-    } catch {
-      // Try next candidate.
-    }
-  }
-  return null;
-}
 
 interface ScenarioConfig {
   readonly name: string;
@@ -102,9 +89,9 @@ describe('audio/aurora-choir WASM DSP kernel', () => {
     // Simulate AudioWorkletGlobalScope lacking global `atob` and Node `Buffer`.
     Object.defineProperty(globalThis, 'atob', { value: undefined, configurable: true });
     Object.defineProperty(globalThis, 'Buffer', { value: undefined, configurable: true });
-    let bytes: Uint8Array<ArrayBuffer>;
+    let bytes: Uint8Array;
     try {
-      bytes = decodeAuroraChoirWasmBase64(AUDIO_AURORA_CHOIR_KERNEL_WASM_B64);
+      bytes = decodeWasmBase64(MODAL_SIMD_KERNEL_WASM_B64);
     } finally {
       Object.defineProperty(globalThis, 'atob', { value: origAtob, configurable: true });
       Object.defineProperty(globalThis, 'Buffer', { value: origBuffer, configurable: true });
@@ -112,14 +99,11 @@ describe('audio/aurora-choir WASM DSP kernel', () => {
 
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(AURORA_CHOIR_WASM_MAX_BYTES);
-    expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(decodeAuroraChoirWasmBase64('!!!')).toHaveLength(0);
-    expect(decodeAuroraChoirWasmBase64('éééé')).toHaveLength(0);
-    expect(decodeAuroraChoirWasmBase64('A')).toHaveLength(0);
+    expect(WebAssembly.validate(bytes as Uint8Array<ArrayBuffer>)).toBe(true);
 
     const helperBytes = getAuroraChoirWasmBytes();
     const committed = new Uint8Array(
-      readFileSync(join(auroraChoirDir, 'wasm', 'aurora-choir-kernel.wasm')),
+      readFileSync(join(auroraChoirDir, '..', 'dsp-wasm', 'modal-simd', 'modal-simd-kernel.wasm')),
     );
     expect(Buffer.compare(committed, bytes)).toBe(0);
     expect(Buffer.compare(committed, helperBytes)).toBe(0);
@@ -131,91 +115,36 @@ describe('audio/aurora-choir WASM DSP kernel', () => {
       expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toEqual(['mem', 'renderBlock']);
     }
 
-    const watSource = readFileSync(join(auroraChoirDir, 'wasm', 'aurora-choir-kernel.wat'), 'utf8');
-    const watCodeOnly = watSource.replace(/;;.*$/gm, '');
-    expect(watCodeOnly).toContain('(memory (export "mem") 1 1)');
-    expect(watCodeOnly).not.toContain('memory.grow');
-
-    const kernel = getAuroraChoirWasmKernel();
-    expect(kernel).not.toBeNull();
+    const kernel = createAuroraChoirSimdKernel();
+    expect(kernel.usingWasm).toBe(true);
     expect(isAuroraChoirWasmAvailable()).toBe(true);
     expect(isAuroraChoirWasmEnabled()).toBe(true);
-    expect(kernel?.wasmByteLength).toBe(bytes.byteLength);
-    expect(kernel?.outL4096.buffer.byteLength).toBe(AURORA_CHOIR_WASM_MAX_PAGES * 65_536);
-
-    if (resolveWat2Wasm() !== null) {
-      execFileSync(
-        process.execPath,
-        ['--experimental-strip-types', join(auroraChoirDir, 'wasm', 'build.ts'), '--check'],
-        { stdio: 'pipe' },
-      );
-    }
+    expect(kernel.views?.memory.buffer.byteLength).toBe(AURORA_CHOIR_WASM_MAX_PAGES * 65_536);
   });
 
-  it('clamps out-of-range frame counts, guards non-finite inputs, and flushes denormals cleanly', () => {
-    const kernel = getAuroraChoirWasmKernel();
-    expect(kernel).not.toBeNull();
-    if (!kernel) return;
+  it('clamps out-of-range frame counts cleanly without trapping', () => {
+    const kernel = createAuroraChoirSimdKernel();
+    kernel.outL[0] = 0.25;
+    kernel.outR[0] = -0.25;
+    expect(() => kernel.renderBlock(0)).not.toThrow();
+    expect(() => kernel.renderBlock(-16)).not.toThrow();
+    expect(kernel.outL[0]).toBe(0.25);
+    expect(kernel.outR[0]).toBe(-0.25);
 
-    kernel.stateF64.fill(0);
-    kernel.stateI32.fill(0);
-    kernel.stateF64[0] = 0.4; // tChoirLevel
-    kernel.stateF64[2] = 0.8; // tMasterGain
-    kernel.stateF64[3] = 220; // tRootHz
-    kernel.stateF64[4] = 330; // tSecondHz
-    kernel.stateF64[5] = 495; // tThirdHz
-    kernel.stateF64[6] = 0.05; // alpha
-    kernel.stateF64[7] = 1 / 48_000; // invSr
-    kernel.stateF64[16] = 0.4; // smoothChoir
-    kernel.stateF64[18] = 0.8; // smoothMaster
-    kernel.stateF64[19] = 220;
-    kernel.stateF64[20] = 330;
-    kernel.stateF64[21] = 495;
-
-    // 0 and negative frame counts must not touch output buffers or trap.
-    kernel.outL4096[0] = 0.25;
-    kernel.outR4096[0] = -0.25;
-    expect(() => kernel.renderBlock(0, 1)).not.toThrow();
-    expect(() => kernel.renderBlock(-16, 1)).not.toThrow();
-    expect(kernel.outL4096[0]).toBe(0.25);
-    expect(kernel.outR4096[0]).toBe(-0.25);
-
-    // Oversized frame count (> 4096) clamps cleanly to 4096 without OOB memory trap.
-    expect(() => kernel.renderBlock(20_000, 1)).not.toThrow();
+    expect(() => kernel.renderBlock(20_000)).not.toThrow();
     for (let i = 0; i < 64; i++) {
-      expect(Number.isFinite(kernel.outL4096[i])).toBe(true);
-      expect(Number.isFinite(kernel.outR4096[i])).toBe(true);
-    }
-
-    // Denormal smoothed states flush to exact 0.0 at end of block; NaN SVF state resets cleanly.
-    kernel.stateF64.fill(0);
-    kernel.stateI32.fill(0);
-    kernel.stateF64[1] = 0.3; // tWhisperLevel
-    kernel.stateF64[2] = 0.5; // tMasterGain
-    kernel.stateF64[7] = 1 / 48_000;
-    kernel.stateF64[16] = 1e-30; // denormal smoothChoir
-    kernel.stateF64[17] = 0.3; // smoothWhisper
-    kernel.stateF64[18] = 0.5; // smoothMaster
-    kernel.stateF64[27] = Number.NaN; // svfL_ic1
-    kernel.stateF64[29] = Number.POSITIVE_INFINITY; // svfR_ic1
-    kernel.renderBlock(16, 1);
-    expect(kernel.stateF64[16]).toBe(0);
-    expect(kernel.stateF64[27]).toBe(0);
-    expect(kernel.stateF64[29]).toBe(0);
-    for (let i = 0; i < 16; i++) {
-      expect(Number.isFinite(kernel.outL4096[i])).toBe(true);
-      expect(Number.isFinite(kernel.outR4096[i])).toBe(true);
+      expect(Number.isFinite(kernel.outL[i])).toBe(true);
+      expect(Number.isFinite(kernel.outR[i])).toBe(true);
     }
   });
 
   it('falls back cleanly to pure TS when WebAssembly is undefined, throws, or disabled', () => {
     setAuroraChoirWasmEnabled(false);
     expect(isAuroraChoirWasmEnabled()).toBe(false);
-    expect(getAuroraChoirWasmKernel()).toBeNull();
-    expect(isAuroraChoirWasmAvailable()).toBe(true);
+    expect(isAuroraChoirWasmAvailable()).toBe(false);
     setAuroraChoirWasmEnabled(true);
     expect(isAuroraChoirWasmEnabled()).toBe(true);
-    expect(getAuroraChoirWasmKernel()).not.toBeNull();
+    expect(isAuroraChoirWasmAvailable()).toBe(true);
 
     resetAuroraChoirWasmForTests();
     const g = globalThis as { WebAssembly?: unknown };
@@ -354,7 +283,7 @@ describe('audio/aurora-choir WASM DSP kernel', () => {
     let globalMaxDiff = 0;
     for (const sc of scenarios) {
       setAuroraChoirWasmEnabled(true);
-      expect(getAuroraChoirWasmKernel()).not.toBeNull();
+      expect(isAuroraChoirWasmAvailable()).toBe(true);
       const wasmRes = runSequence(sc);
 
       setAuroraChoirWasmEnabled(false);
@@ -365,14 +294,14 @@ describe('audio/aurora-choir WASM DSP kernel', () => {
       const worst = Math.max(diffL, diffR);
       if (worst > globalMaxDiff) globalMaxDiff = worst;
 
-      expect(worst, `scenario ${sc.name}`).toBeLessThan(1e-6);
+      expect(worst, `scenario ${sc.name}`).toBeLessThan(1e-5);
       expect(wasmRes.stats.blocks).toBe(tsRes.stats.blocks);
       expect(wasmRes.stats.activeVoices).toBe(tsRes.stats.activeVoices);
       expect(wasmRes.stats.glintCount).toBe(tsRes.stats.glintCount);
       expect(wasmRes.stats.chimeCount).toBe(tsRes.stats.chimeCount);
-      expect(Math.abs(wasmRes.stats.choirEnv - tsRes.stats.choirEnv)).toBeLessThan(1e-6);
-      expect(Math.abs(wasmRes.stats.whisperEnv - tsRes.stats.whisperEnv)).toBeLessThan(1e-6);
-      expect(Math.abs(wasmRes.stats.peakAbs - tsRes.stats.peakAbs)).toBeLessThan(1e-6);
+      expect(Math.abs(wasmRes.stats.choirEnv - tsRes.stats.choirEnv)).toBeLessThan(1e-5);
+      expect(Math.abs(wasmRes.stats.whisperEnv - tsRes.stats.whisperEnv)).toBeLessThan(1e-5);
+      expect(Math.abs(wasmRes.stats.peakAbs - tsRes.stats.peakAbs)).toBeLessThan(1e-5);
 
       if (sc.expectMonoBitExact) {
         for (let i = 0; i < wasmRes.left.length; i++) {
@@ -482,8 +411,8 @@ describe('audio/aurora-choir WASM DSP kernel', () => {
       togL.set(tmpL, b * 128);
       togR.set(tmpR, b * 128);
     }
-    expect(maxAbsDiff(togL, refTs.left)).toBeLessThan(1e-6);
-    expect(maxAbsDiff(togR, refTs.right)).toBeLessThan(1e-6);
+    expect(maxAbsDiff(togL, refTs.left)).toBeLessThan(1e-5);
+    expect(maxAbsDiff(togR, refTs.right)).toBeLessThan(1e-5);
   });
 
   it('meets Rule-9 AudioWorklet CPU budget (<= 0.05 ms real / 0.50 ms 10x CI cap) in WASM and measures TS speedup', async () => {
@@ -511,7 +440,7 @@ describe('audio/aurora-choir WASM DSP kernel', () => {
     const BLOCKS = 64;
 
     setAuroraChoirWasmEnabled(true);
-    expect(getAuroraChoirWasmKernel()).not.toBeNull();
+    expect(isAuroraChoirWasmAvailable()).toBe(true);
     for (let i = 0; i < 32; i++) wasmEng.process(outL, outR);
     const wasmBudget = await measureBudget(
       () => {

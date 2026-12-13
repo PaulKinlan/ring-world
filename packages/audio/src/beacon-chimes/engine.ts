@@ -1,10 +1,36 @@
 // Zero-asset, zero-allocation stereo procedural spatial landmark, portal & cairn harmonic
-// resonance synthesizer (`packages/audio/src/beacon-chimes/`).
+// resonance synthesizer (`packages/audio/src/beacon-chimes/`), backed by shared `dsp-wasm/modal-simd`.
+
+import { flushDenormal, nextXorshift32 } from '../dsp-wasm/dsp-shared.ts';
+import {
+  MODAL_ARR_ACTIVE,
+  MODAL_ARR_DECAY_MUL,
+  MODAL_ARR_DELAY,
+  MODAL_ARR_ENV,
+  MODAL_ARR_OVERTONE_AMP,
+  MODAL_ARR_OVERTONE_RATIO,
+  MODAL_ARR_PAN_L,
+  MODAL_ARR_PAN_R,
+  MODAL_ARR_PHASE,
+  MODAL_ARR_PHASE_INC,
+  MODAL_ARR_SHIMMER_DEPTH,
+  MODAL_ARR_SHIMMER_INC,
+  MODAL_ARR_SHIMMER_PHASE,
+  MODAL_ARR_TARGET_AMP,
+  MODAL_F32_CEIL,
+  MODAL_F32_KNEE,
+  MODAL_F32_MASTER_ALPHA,
+  MODAL_F32_MASTER_ENV,
+  MODAL_F32_MASTER_TGT,
+  MODAL_F32_PEAK,
+  MODAL_I32_MONO,
+  MODAL_I32_QUAD_COUNT,
+  type ModalSimdInstance,
+} from '../dsp-wasm/modal-simd/index.ts';
 import {
   BEACON_CHIMES_MAX_SOURCES,
   BEACON_CHIMES_VACUUM_DENSITY,
   type BeaconChimeParams,
-  type BeaconChimeResolvedVoice,
   type BeaconChimesStats,
   computeBeaconChimeVoice,
   emptyBeaconChimeParams,
@@ -13,77 +39,59 @@ import {
 } from './types.ts';
 import {
   BEACON_CHIMES_WASM_MAX_FRAMES,
-  type BeaconChimesKernelViews,
-  createBeaconChimesWasmViews,
-  F64_INV_SR,
-  F64_MASTER_ENV,
-  F64_PEAK_ABS,
-  F64_RAMP_ALPHA,
-  F64_SAMPLE_RATE,
-  F64_TARGET_MASTER,
-  F64_TWO_PI_INV_SR,
-  I32_MONO,
-  I32_REDUCED,
-  I32_RNG,
-  I32_SILENT_TARGET,
+  createBeaconChimesSimdViews,
   isBeaconChimesTsFallbackForced,
-  VO_F64_BED_AMP,
-  VO_F64_CHIME_DECAY,
-  VO_F64_CHIME_ENV,
-  VO_F64_FREQ_HZ,
-  VO_F64_GAIN_L,
-  VO_F64_GAIN_R,
-  VO_F64_PARTIAL2_AMP,
-  VO_F64_PARTIAL2_RATIO,
-  VO_F64_PARTIAL3_AMP,
-  VO_F64_PARTIAL3_RATIO,
-  VO_F64_PHASE1,
-  VO_F64_PHASE2,
-  VO_F64_PHASE3,
-  VO_F64_SHIFT,
-  VO_F64_SHIMMER_INC,
-  VO_F64_SHIMMER_PHASE,
-  VO_F64_TARGET_FREQ_HZ,
-  VO_F64_TARGET_GAIN_L,
-  VO_F64_TARGET_GAIN_R,
-  VO_I32_ACTIVE_TARGET,
-  VO_I32_CHIME_COUNTDOWN,
-  VO_I32_SHIFT,
 } from './wasm/runtime.ts';
 
-const TWO_PI = Math.PI * 2;
-const LIMITER_KNEE = 0.68;
-const LIMITER_CEIL = 0.9;
-const LIMITER_HEADROOM = LIMITER_CEIL - LIMITER_KNEE;
-
-function softLimit(x: number): number {
-  if (!Number.isFinite(x)) return 0;
-  const ax = Math.abs(x);
-  if (ax <= LIMITER_KNEE) return x;
-  const excess = (ax - LIMITER_KNEE) / LIMITER_HEADROOM;
-  const limited = LIMITER_KNEE + (LIMITER_HEADROOM * excess) / (1 + excess);
-  return x < 0 ? -limited : limited;
+interface SlotState {
+  activeTarget: boolean;
+  countdown: number;
+  gainL: number;
+  gainR: number;
+  targetGainL: number;
+  targetGainR: number;
+  freqHz: number;
+  targetFreqHz: number;
+  partial2Ratio: number;
+  partial3Ratio: number;
+  partial2Amp: number;
+  partial3Amp: number;
+  bedAmp: number;
+  chimeDecay: number;
+  shimmerIncTurns: number;
 }
 
-function flushDenormal(x: number): number {
-  return x > -1e-24 && x < 1e-24 ? 0 : x;
+function makeSlot(i: number): SlotState {
+  return {
+    activeTarget: false,
+    countdown: 400 + i * 1_600,
+    gainL: 0,
+    gainR: 0,
+    targetGainL: 0,
+    targetGainR: 0,
+    freqHz: 220,
+    targetFreqHz: 220,
+    partial2Ratio: 2,
+    partial3Ratio: 3,
+    partial2Amp: 0.3,
+    partial3Amp: 0.15,
+    bedAmp: 0.2,
+    chimeDecay: 0.9999,
+    shimmerIncTurns: 0,
+  };
 }
 
-/**
- * Deterministic, zero-allocation 4-voice spatial harmonic chime & resonance DSP engine.
- * Enforces exact `0.0000` airless silence (`airDensity <= 0.02`), smooth 45 ms per-sample
- * exponential ramps (zero zipper noise), constant-power azimuth panning with exact `monoAudio`
- * fold-down, gentle Doppler shift on flybys, WCAG `reducedMotion` calm mode, denormal flush,
- * and C1 soft-knee limiting (`0.68..0.90`).
- */
 export class BeaconChimesEngine {
   readonly #sampleRate: number;
   readonly #invSampleRate: number;
-  readonly #twoPiInvSr: number;
   readonly #rampAlpha: number;
   readonly #params: BeaconChimeParams;
-  readonly #v: BeaconChimesKernelViews;
+  readonly #k: ModalSimdInstance;
+  readonly #slots: readonly SlotState[];
 
+  #rng = 1;
+  #masterEnv = 0;
+  #peakAbs = 0;
   #blocks = 0;
 
   constructor(sampleRate = 48_000, initialParams?: Readonly<Partial<BeaconChimeParams>> | null) {
@@ -92,17 +100,10 @@ export class BeaconChimesEngine {
         ? sampleRate
         : 48_000;
     this.#invSampleRate = 1 / this.#sampleRate;
-    this.#twoPiInvSr = TWO_PI * this.#invSampleRate;
     this.#rampAlpha = 1 - Math.exp(-this.#invSampleRate / 0.045);
     this.#params = sanitizeBeaconChimeParams(initialParams, emptyBeaconChimeParams());
-    this.#v = createBeaconChimesWasmViews();
-
-    const v = this.#v;
-    v.scalF64[F64_SAMPLE_RATE] = this.#sampleRate;
-    v.scalF64[F64_INV_SR] = this.#invSampleRate;
-    v.scalF64[F64_TWO_PI_INV_SR] = this.#twoPiInvSr;
-    v.scalF64[F64_RAMP_ALPHA] = this.#rampAlpha;
-
+    this.#k = createBeaconChimesSimdViews();
+    this.#slots = [makeSlot(0), makeSlot(1), makeSlot(2), makeSlot(3)];
     this.reset();
   }
 
@@ -111,313 +112,266 @@ export class BeaconChimesEngine {
   }
 
   get usesWasm(): boolean {
-    return !isBeaconChimesTsFallbackForced() && this.#v.renderBlock !== null;
+    return !isBeaconChimesTsFallbackForced() && this.#k.usingWasm;
   }
 
   setParams(patch: Readonly<Partial<BeaconChimeParams>> | null | undefined): void {
     const prevSeed = this.#params.seed;
     mergeBeaconChimeParams(this.#params, patch);
     if (this.#params.seed !== prevSeed) {
-      this.#v.rngU32[I32_RNG] = this.#params.seed >>> 0;
+      this.#rng = this.#params.seed >>> 0 || 1;
     }
     this.#syncTargets(false);
   }
 
   reset(): void {
-    const v = this.#v;
-    v.rngU32[I32_RNG] = this.#params.seed >>> 0;
-    v.scalF64[F64_MASTER_ENV] = 0;
-    v.scalF64[F64_PEAK_ABS] = 0;
+    this.#rng = this.#params.seed >>> 0 || 1;
+    this.#masterEnv = 0;
+    this.#peakAbs = 0;
     this.#blocks = 0;
+    this.#k.reset();
+    this.#k.i32[MODAL_I32_QUAD_COUNT] = 4;
+    this.#k.f32[MODAL_F32_KNEE] = 0.68;
+    this.#k.f32[MODAL_F32_CEIL] = 0.9;
+    this.#k.f32[MODAL_F32_MASTER_ENV] = 0;
+    this.#k.f32[MODAL_F32_MASTER_ALPHA] = this.#rampAlpha;
+
     for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
-      const b32 = i << VO_I32_SHIFT;
-      const b64 = i << VO_F64_SHIFT;
-      v.slotF64[b64 + VO_F64_GAIN_L] = 0;
-      v.slotF64[b64 + VO_F64_GAIN_R] = 0;
-      v.slotF64[b64 + VO_F64_FREQ_HZ] = 220;
-      v.slotF64[b64 + VO_F64_TARGET_FREQ_HZ] = 220;
-      v.slotF64[b64 + VO_F64_PARTIAL2_RATIO] = 2;
-      v.slotF64[b64 + VO_F64_PARTIAL3_RATIO] = 3;
-      v.slotF64[b64 + VO_F64_PARTIAL2_AMP] = 0.3;
-      v.slotF64[b64 + VO_F64_PARTIAL3_AMP] = 0.15;
-      v.slotF64[b64 + VO_F64_BED_AMP] = 0.2;
-      v.slotF64[b64 + VO_F64_CHIME_DECAY] = 0.9999;
-      v.slotF64[b64 + VO_F64_SHIMMER_INC] = 0;
-      v.slotF64[b64 + VO_F64_CHIME_ENV] = 0;
-      v.slotF64[b64 + VO_F64_PHASE1] = i * 0.71;
-      v.slotF64[b64 + VO_F64_PHASE2] = i * 1.13;
-      v.slotF64[b64 + VO_F64_PHASE3] = i * 1.97;
-      v.slotF64[b64 + VO_F64_SHIMMER_PHASE] = i * 1.57;
-      v.slotI32[b32 + VO_I32_CHIME_COUNTDOWN] = 400 + i * 1_600;
+      const s = this.#slots[i]!;
+      s.activeTarget = false;
+      s.gainL = 0;
+      s.gainR = 0;
+      s.targetGainL = 0;
+      s.targetGainR = 0;
+      s.freqHz = 220;
+      s.targetFreqHz = 220;
+      s.partial2Ratio = 2;
+      s.partial3Ratio = 3;
+      s.partial2Amp = 0.3;
+      s.partial3Amp = 0.15;
+      s.bedAmp = 0.2;
+      s.chimeDecay = 0.9999;
+      s.shimmerIncTurns = 0;
+      s.countdown = 400 + i * 1_600;
+      const pTurns = (i * 0.71) / (Math.PI * 2);
+      const sTurns = (i * 1.57) / (Math.PI * 2);
+      this.#k.setSlot(i, {
+        active: false,
+        phaseTurns: pTurns,
+        shimmerPhaseTurns: sTurns,
+        targetAmp: 0,
+      });
+      this.#k.setSlot(4 + i, {
+        active: false,
+        phaseTurns: pTurns * 1.5,
+        shimmerPhaseTurns: sTurns,
+        targetAmp: 0,
+      });
+      this.#k.setSlot(8 + i, { active: false, phaseTurns: pTurns, targetAmp: -1 });
+      this.#k.setSlot(12 + i, { active: false, phaseTurns: pTurns * 1.5, targetAmp: -1 });
     }
     this.#syncTargets(true);
   }
 
   #nextUniform(): number {
-    let x = (this.#v.rngU32[I32_RNG] ?? 0) | 0;
-    x ^= x << 13;
-    x ^= x >>> 17;
-    x ^= x << 5;
-    const next = x >>> 0 || 1;
-    this.#v.rngU32[I32_RNG] = next;
-    return next / 4_294_967_296;
+    this.#rng = nextXorshift32(this.#rng);
+    return this.#rng / 4_294_967_296;
   }
 
   #syncTargets(snapFreq: boolean): void {
     const p = this.#params;
-    const v = this.#v;
     const silent = p.airDensity <= BEACON_CHIMES_VACUUM_DENSITY || p.gain <= 0;
     for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
-      const b32 = i << VO_I32_SHIFT;
-      const b64 = i << VO_F64_SHIFT;
+      const s = this.#slots[i]!;
       const src = p.sources[i];
       if (silent || !src) {
-        v.slotI32[b32 + VO_I32_ACTIVE_TARGET] = 0;
-        v.slotF64[b64 + VO_F64_TARGET_GAIN_L] = 0;
-        v.slotF64[b64 + VO_F64_TARGET_GAIN_R] = 0;
+        s.activeTarget = false;
+        s.targetGainL = 0;
+        s.targetGainR = 0;
         continue;
       }
-      const resolved: BeaconChimeResolvedVoice = computeBeaconChimeVoice(
-        src,
-        p.airDensity,
-        p.baseRootHz,
-        p.reducedMotion,
-      );
-      v.slotI32[b32 + VO_I32_ACTIVE_TARGET] = resolved.active ? 1 : 0;
-      v.slotF64[b64 + VO_F64_TARGET_GAIN_L] = resolved.gainL;
-      v.slotF64[b64 + VO_F64_TARGET_GAIN_R] = resolved.gainR;
-      v.slotF64[b64 + VO_F64_TARGET_FREQ_HZ] = resolved.rootHz;
-      if (
-        snapFreq ||
-        ((v.slotF64[b64 + VO_F64_GAIN_L] ?? 0) < 1e-5 &&
-          (v.slotF64[b64 + VO_F64_GAIN_R] ?? 0) < 1e-5)
-      ) {
-        v.slotF64[b64 + VO_F64_FREQ_HZ] = resolved.rootHz;
+      const resolved = computeBeaconChimeVoice(src, p.airDensity, p.baseRootHz, p.reducedMotion);
+      s.activeTarget = resolved.active;
+      s.targetGainL = resolved.gainL;
+      s.targetGainR = resolved.gainR;
+      s.targetFreqHz = resolved.rootHz;
+      if (snapFreq || (s.gainL < 1e-5 && s.gainR < 1e-5)) {
+        s.freqHz = resolved.rootHz;
       }
-      v.slotF64[b64 + VO_F64_PARTIAL2_RATIO] = resolved.partial2Ratio;
-      v.slotF64[b64 + VO_F64_PARTIAL3_RATIO] = resolved.partial3Ratio;
-      v.slotF64[b64 + VO_F64_PARTIAL2_AMP] = resolved.partial2Amp;
-      v.slotF64[b64 + VO_F64_PARTIAL3_AMP] = resolved.partial3Amp;
-      v.slotF64[b64 + VO_F64_BED_AMP] = resolved.bedAmp;
-      v.slotF64[b64 + VO_F64_CHIME_DECAY] = Math.exp(
-        -this.#invSampleRate / Math.max(0.2, resolved.chimeDecayS),
-      );
-      v.slotF64[b64 + VO_F64_SHIMMER_INC] = TWO_PI * resolved.shimmerRateHz * this.#invSampleRate;
+      s.partial2Ratio = resolved.partial2Ratio;
+      s.partial3Ratio = resolved.partial3Ratio;
+      s.partial2Amp = resolved.partial2Amp;
+      s.partial3Amp = resolved.partial3Amp;
+      s.bedAmp = resolved.bedAmp;
+      s.chimeDecay = Math.exp(-this.#invSampleRate / Math.max(0.2, resolved.chimeDecayS));
+      s.shimmerIncTurns = resolved.shimmerRateHz * this.#invSampleRate;
     }
   }
 
-  /** Renders one stereo audio quantum (typically 128 frames) into `outL`/`outR` with zero allocations. */
   processBlock(outL: Float32Array, outR: Float32Array): void {
     const frames = Math.min(outL.length, outR.length);
     if (frames <= 0) return;
     this.#blocks++;
 
-    const v = this.#v;
     const p = this.#params;
+    const k = this.#k;
     const silentTarget = p.airDensity <= BEACON_CHIMES_VACUUM_DENSITY || p.gain <= 0;
     const targetMaster = silentTarget ? 0 : p.gain * 0.42;
-    const masterEnv = v.scalF64[F64_MASTER_ENV] ?? 0;
 
-    let anyLive = targetMaster > 0;
-    if (!anyLive && masterEnv > 1e-6) anyLive = true;
     let anySlotActive = false;
-    for (let s = 0; s < BEACON_CHIMES_MAX_SOURCES; s++) {
-      const b32 = s << VO_I32_SHIFT;
-      const b64 = s << VO_F64_SHIFT;
-      if (
-        (v.slotI32[b32 + VO_I32_ACTIVE_TARGET] ?? 0) === 1 ||
-        (v.slotF64[b64 + VO_F64_GAIN_L] ?? 0) > 1e-6 ||
-        (v.slotF64[b64 + VO_F64_GAIN_R] ?? 0) > 1e-6 ||
-        (v.slotF64[b64 + VO_F64_CHIME_ENV] ?? 0) > 1e-6
-      ) {
+    for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
+      const s = this.#slots[i]!;
+      const cEnv = Math.max(k.f32[MODAL_ARR_ENV + 8 + i] ?? 0, k.f32[MODAL_ARR_ENV + 12 + i] ?? 0);
+      if (s.activeTarget || s.gainL > 1e-6 || s.gainR > 1e-6 || cEnv > 1e-6) {
         anySlotActive = true;
         break;
       }
     }
 
-    // Fast-path exact 0.0000 silence when airless, muted, or all sources off and settled.
-    if ((!anyLive || !anySlotActive) && masterEnv <= 1e-6) {
-      v.scalF64[F64_MASTER_ENV] = 0;
-      for (let s = 0; s < BEACON_CHIMES_MAX_SOURCES; s++) {
-        const b64 = s << VO_F64_SHIFT;
-        v.slotF64[b64 + VO_F64_GAIN_L] = 0;
-        v.slotF64[b64 + VO_F64_GAIN_R] = 0;
-        v.slotF64[b64 + VO_F64_CHIME_ENV] = 0;
+    if ((targetMaster <= 0 || !anySlotActive) && this.#masterEnv <= 1e-6) {
+      this.#masterEnv = 0;
+      k.f32[MODAL_F32_MASTER_ENV] = 0;
+      for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
+        const s = this.#slots[i]!;
+        s.gainL = 0;
+        s.gainR = 0;
+        k.i32[MODAL_ARR_ACTIVE + i] = 0;
+        k.i32[MODAL_ARR_ACTIVE + 4 + i] = 0;
+        k.i32[MODAL_ARR_ACTIVE + 8 + i] = 0;
+        k.i32[MODAL_ARR_ACTIVE + 12 + i] = 0;
+        k.f32[MODAL_ARR_ENV + i] = 0;
+        k.f32[MODAL_ARR_ENV + 4 + i] = 0;
+        k.f32[MODAL_ARR_ENV + 8 + i] = 0;
+        k.f32[MODAL_ARR_ENV + 12 + i] = 0;
       }
       outL.fill(0, 0, frames);
       outR.fill(0, 0, frames);
       return;
     }
 
-    const mono = p.monoAudio;
+    k.i32[MODAL_I32_MONO] = p.monoAudio ? 1 : 0;
+    k.f32[MODAL_F32_MASTER_TGT] = targetMaster;
     const reduced = p.reducedMotion;
 
-    v.scalI32[I32_SILENT_TARGET] = silentTarget ? 1 : 0;
-    v.scalI32[I32_MONO] = mono ? 1 : 0;
-    v.scalI32[I32_REDUCED] = reduced ? 1 : 0;
-    v.scalF64[F64_TARGET_MASTER] = targetMaster;
-
-    const useWasm = !isBeaconChimesTsFallbackForced() && v.renderBlock !== null;
     for (let offset = 0; offset < frames; offset += BEACON_CHIMES_WASM_MAX_FRAMES) {
       const chunk = Math.min(BEACON_CHIMES_WASM_MAX_FRAMES, frames - offset);
-      if (useWasm && v.renderBlock) {
-        v.renderBlock(chunk);
-        v.copyOutputs(outL, outR, offset, chunk);
-      } else {
-        this.#processChunkTs(outL, outR, offset, chunk, silentTarget, targetMaster, mono, reduced);
-      }
-    }
-  }
+      const blockAlpha = 1 - (1 - this.#rampAlpha) ** chunk;
 
-  /** Pure-TypeScript per-sample fallback used when `WebAssembly` is missing or disallowed. */
-  #processChunkTs(
-    outL: Float32Array,
-    outR: Float32Array,
-    offset: number,
-    chunk: number,
-    silentTarget: boolean,
-    targetMaster: number,
-    mono: boolean,
-    reduced: boolean,
-  ): void {
-    const v = this.#v;
-    const rampAlpha = this.#rampAlpha;
-    const twoPiInvSr = this.#twoPiInvSr;
-    const end = offset + chunk;
+      for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
+        const s = this.#slots[i]!;
+        const tGL = silentTarget ? 0 : s.targetGainL;
+        const tGR = silentTarget ? 0 : s.targetGainR;
+        s.gainL = flushDenormal(s.gainL + (tGL - s.gainL) * blockAlpha);
+        s.gainR = flushDenormal(s.gainR + (tGR - s.gainR) * blockAlpha);
+        s.freqHz = s.freqHz + (s.targetFreqHz - s.freqHz) * blockAlpha;
 
-    for (let i = offset; i < end; i++) {
-      outL[i] = 0;
-      outR[i] = 0;
-    }
+        const cEnv = k.f32[MODAL_ARR_ENV + 8 + i] ?? 0;
+        const bedOn = s.activeTarget || s.gainL > 1e-6 || s.gainR > 1e-6;
+        const inc = s.freqHz * this.#invSampleRate;
+        const bedTgt = bedOn && !silentTarget ? s.bedAmp * (reduced ? 0.85 : 0.72) : 0;
+        const shimDep = reduced ? 0 : 0.28 / 0.72;
 
-    for (let s = 0; s < BEACON_CHIMES_MAX_SOURCES; s++) {
-      const b32 = s << VO_I32_SHIFT;
-      const b64 = s << VO_F64_SHIFT;
-      const activeTarget = (v.slotI32[b32 + VO_I32_ACTIVE_TARGET] ?? 0) === 1;
-      let gL = v.slotF64[b64 + VO_F64_GAIN_L] ?? 0;
-      let gR = v.slotF64[b64 + VO_F64_GAIN_R] ?? 0;
-      let chimeEnv = v.slotF64[b64 + VO_F64_CHIME_ENV] ?? 0;
+        // Quad 0: continuous harmonic bed (fundamental + 0.55 * partial2)
+        k.i32[MODAL_ARR_ACTIVE + i] = bedOn ? -1 : 0;
+        k.f32[MODAL_ARR_PHASE_INC + i] = inc;
+        k.f32[MODAL_ARR_DECAY_MUL + i] = this.#rampAlpha;
+        k.f32[MODAL_ARR_TARGET_AMP + i] = bedTgt;
+        k.f32[MODAL_ARR_PAN_L + i] = s.gainL;
+        k.f32[MODAL_ARR_PAN_R + i] = s.gainR;
+        k.f32[MODAL_ARR_SHIMMER_INC + i] = s.shimmerIncTurns;
+        k.f32[MODAL_ARR_SHIMMER_DEPTH + i] = shimDep;
+        k.f32[MODAL_ARR_OVERTONE_RATIO + i] = s.partial2Ratio;
+        k.f32[MODAL_ARR_OVERTONE_AMP + i] = 0.55 * s.partial2Amp;
 
-      if (!activeTarget && gL <= 1e-6 && gR <= 1e-6 && chimeEnv <= 1e-6) {
-        v.slotF64[b64 + VO_F64_GAIN_L] = 0;
-        v.slotF64[b64 + VO_F64_GAIN_R] = 0;
-        v.slotF64[b64 + VO_F64_CHIME_ENV] = 0;
-        continue;
-      }
+        // Quad 1: continuous partial 3 bed
+        k.i32[MODAL_ARR_ACTIVE + 4 + i] = bedOn && s.partial3Amp > 0 ? -1 : 0;
+        k.f32[MODAL_ARR_PHASE_INC + 4 + i] = inc * s.partial3Ratio;
+        k.f32[MODAL_ARR_DECAY_MUL + 4 + i] = this.#rampAlpha;
+        k.f32[MODAL_ARR_TARGET_AMP + 4 + i] = bedTgt * s.partial3Amp;
+        k.f32[MODAL_ARR_PAN_L + 4 + i] = s.gainL;
+        k.f32[MODAL_ARR_PAN_R + 4 + i] = s.gainR;
+        k.f32[MODAL_ARR_SHIMMER_INC + 4 + i] = s.shimmerIncTurns;
+        k.f32[MODAL_ARR_SHIMMER_DEPTH + 4 + i] = shimDep;
 
-      const tGL = silentTarget ? 0 : (v.slotF64[b64 + VO_F64_TARGET_GAIN_L] ?? 0);
-      const tGR = silentTarget ? 0 : (v.slotF64[b64 + VO_F64_TARGET_GAIN_R] ?? 0);
-      const tFreq = v.slotF64[b64 + VO_F64_TARGET_FREQ_HZ] ?? 220;
-      const r2 = v.slotF64[b64 + VO_F64_PARTIAL2_RATIO] ?? 2;
-      const r3 = v.slotF64[b64 + VO_F64_PARTIAL3_RATIO] ?? 3;
-      const a2 = v.slotF64[b64 + VO_F64_PARTIAL2_AMP] ?? 0.3;
-      const a3 = v.slotF64[b64 + VO_F64_PARTIAL3_AMP] ?? 0.15;
-      const bedAmp = v.slotF64[b64 + VO_F64_BED_AMP] ?? 0.2;
-      const decay = v.slotF64[b64 + VO_F64_CHIME_DECAY] ?? 0.9999;
-      const shimInc = v.slotF64[b64 + VO_F64_SHIMMER_INC] ?? 0;
-
-      let freq = v.slotF64[b64 + VO_F64_FREQ_HZ] ?? 220;
-      let ph1 = v.slotF64[b64 + VO_F64_PHASE1] ?? 0;
-      let ph2 = v.slotF64[b64 + VO_F64_PHASE2] ?? 0;
-      let ph3 = v.slotF64[b64 + VO_F64_PHASE3] ?? 0;
-      let shimPh = v.slotF64[b64 + VO_F64_SHIMMER_PHASE] ?? 0;
-      let countdown = v.slotI32[b32 + VO_I32_CHIME_COUNTDOWN] ?? 0;
-
-      for (let i = offset; i < end; i++) {
-        gL += (tGL - gL) * rampAlpha;
-        gR += (tGR - gR) * rampAlpha;
-        freq += (tFreq - freq) * rampAlpha;
-
-        if (activeTarget && !silentTarget) {
-          countdown--;
-          if (countdown <= 0) {
-            chimeEnv = reduced ? 0.45 : 0.78;
+        // Quad 2 & 3: decaying crystalline chimes
+        if (s.activeTarget && !silentTarget) {
+          s.countdown -= chunk;
+          if (s.countdown <= 0) {
+            const delay = Math.max(0, Math.min(chunk - 1, s.countdown + chunk));
+            const amp = reduced ? 0.45 : 0.78;
             const minGapS = reduced ? 2.4 : 1.1;
             const spanS = reduced ? 2.8 : 1.8;
-            countdown = Math.floor((minGapS + this.#nextUniform() * spanS) * this.#sampleRate);
+            s.countdown = Math.floor((minGapS + this.#nextUniform() * spanS) * this.#sampleRate);
+            const ph = k.f32[MODAL_ARR_PHASE + i] ?? 0;
+            k.setSlot(8 + i, {
+              active: true,
+              delaySamples: delay,
+              phaseTurns: ph,
+              phaseIncTurns: inc,
+              env: amp * 0.55,
+              decayMul: s.chimeDecay,
+              targetAmp: -1,
+              panL: s.gainL,
+              panR: s.gainR,
+              overtoneRatio: s.partial2Ratio,
+              overtoneAmp: s.partial2Amp,
+            });
+            k.setSlot(12 + i, {
+              active: true,
+              delaySamples: delay,
+              phaseTurns: ph * s.partial3Ratio,
+              phaseIncTurns: inc * s.partial3Ratio,
+              env: amp * 0.55 * s.partial3Amp * 0.7,
+              decayMul: s.chimeDecay,
+              targetAmp: -1,
+              panL: s.gainL,
+              panR: s.gainR,
+            });
+          } else if (cEnv > 1e-6) {
+            k.f32[MODAL_ARR_PAN_L + 8 + i] = s.gainL;
+            k.f32[MODAL_ARR_PAN_R + 8 + i] = s.gainR;
+            k.f32[MODAL_ARR_PAN_L + 12 + i] = s.gainL;
+            k.f32[MODAL_ARR_PAN_R + 12 + i] = s.gainR;
           }
+        } else if (cEnv > 1e-6) {
+          k.f32[MODAL_ARR_PAN_L + 8 + i] = s.gainL;
+          k.f32[MODAL_ARR_PAN_R + 8 + i] = s.gainR;
+          k.f32[MODAL_ARR_PAN_L + 12 + i] = s.gainL;
+          k.f32[MODAL_ARR_PAN_R + 12 + i] = s.gainR;
         }
-
-        const inc = freq * twoPiInvSr;
-        ph1 += inc;
-        if (ph1 >= TWO_PI) ph1 -= TWO_PI;
-        ph2 += inc * r2;
-        if (ph2 >= TWO_PI) ph2 -= TWO_PI;
-        ph3 += inc * r3;
-        if (ph3 >= TWO_PI) ph3 -= TWO_PI;
-
-        shimPh += shimInc;
-        if (shimPh >= TWO_PI) shimPh -= TWO_PI;
-
-        const shimmerMod = reduced ? 0.85 : 0.72 + 0.28 * Math.sin(shimPh);
-        const s1 = Math.sin(ph1);
-        const s2 = Math.sin(ph2) * a2;
-        const s3 = Math.sin(ph3) * a3;
-
-        const bedSig = (s1 + s2 * 0.55) * bedAmp * shimmerMod;
-        const chimeSig = (s1 + s2 + s3 * (0.4 + 0.6 * chimeEnv)) * chimeEnv * 0.55;
-        const voiceSig = bedSig + chimeSig;
-
-        chimeEnv *= decay;
-
-        outL[i] = (outL[i] ?? 0) + voiceSig * gL;
-        outR[i] = (outR[i] ?? 0) + voiceSig * gR;
       }
 
-      v.slotF64[b64 + VO_F64_GAIN_L] = flushDenormal(gL);
-      v.slotF64[b64 + VO_F64_GAIN_R] = flushDenormal(gR);
-      v.slotF64[b64 + VO_F64_FREQ_HZ] = freq;
-      v.slotF64[b64 + VO_F64_PHASE1] = ph1;
-      v.slotF64[b64 + VO_F64_PHASE2] = ph2;
-      v.slotF64[b64 + VO_F64_PHASE3] = ph3;
-      v.slotF64[b64 + VO_F64_SHIMMER_PHASE] = shimPh;
-      v.slotF64[b64 + VO_F64_CHIME_ENV] = flushDenormal(chimeEnv < 1e-6 ? 0 : chimeEnv);
-      v.slotI32[b32 + VO_I32_CHIME_COUNTDOWN] = countdown;
+      k.renderBlock(chunk);
+      outL.set(k.outL.subarray(0, chunk), offset);
+      outR.set(k.outR.subarray(0, chunk), offset);
+      const bPeak = k.f32[MODAL_F32_PEAK] ?? 0;
+      if (bPeak > this.#peakAbs) this.#peakAbs = bPeak;
     }
-
-    let master = v.scalF64[F64_MASTER_ENV] ?? 0;
-    let blockPeak = 0;
-    for (let i = offset; i < end; i++) {
-      master += (targetMaster - master) * rampAlpha;
-      let l = (outL[i] ?? 0) * master;
-      let r = (outR[i] ?? 0) * master;
-      if (mono) {
-        const m = 0.5 * (l + r);
-        l = m;
-        r = m;
-      }
-      l = softLimit(l);
-      r = softLimit(r);
-      outL[i] = l;
-      outR[i] = r;
-      const a = Math.max(Math.abs(l), Math.abs(r));
-      if (a > blockPeak) blockPeak = a;
-    }
-    v.scalF64[F64_MASTER_ENV] = flushDenormal(master < 1e-6 && targetMaster === 0 ? 0 : master);
-    if (blockPeak > (v.scalF64[F64_PEAK_ABS] ?? 0)) v.scalF64[F64_PEAK_ABS] = blockPeak;
+    this.#masterEnv = flushDenormal(
+      (k.f32[MODAL_F32_MASTER_ENV] ?? 0) < 1e-6 && targetMaster === 0
+        ? 0
+        : (k.f32[MODAL_F32_MASTER_ENV] ?? 0),
+    );
+    k.f32[MODAL_F32_MASTER_ENV] = this.#masterEnv;
   }
 
   getStats(): BeaconChimesStats {
-    const v = this.#v;
     let activeSources = 0;
     let ringingChimes = 0;
     for (let i = 0; i < BEACON_CHIMES_MAX_SOURCES; i++) {
-      const b32 = i << VO_I32_SHIFT;
-      const b64 = i << VO_F64_SHIFT;
-      if (
-        (v.slotI32[b32 + VO_I32_ACTIVE_TARGET] ?? 0) === 1 ||
-        (v.slotF64[b64 + VO_F64_GAIN_L] ?? 0) > 1e-4 ||
-        (v.slotF64[b64 + VO_F64_GAIN_R] ?? 0) > 1e-4
-      ) {
+      const s = this.#slots[i]!;
+      if (s.activeTarget || s.gainL > 1e-4 || s.gainR > 1e-4) {
         activeSources++;
       }
-      if ((v.slotF64[b64 + VO_F64_CHIME_ENV] ?? 0) > 0.02) ringingChimes++;
+      if ((this.#k.f32[MODAL_ARR_ENV + 8 + i] ?? 0) > 0.01) {
+        ringingChimes++;
+      }
     }
     return {
       blocks: this.#blocks,
       activeSources,
       ringingChimes,
-      peakAbs: v.scalF64[F64_PEAK_ABS] ?? 0,
+      peakAbs: this.#peakAbs,
     };
   }
 }

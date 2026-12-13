@@ -28,7 +28,10 @@ import {
   snowLineForUAbs,
 } from './layers.ts';
 import { fillTileBaseHeightsTs } from './tile-base-ts.ts';
+import { fillTileBaseHeightsV2Ts } from './tile-base-v2-ts.ts';
+import { resolveTerrainVersion } from './v2.ts';
 import { classifyTileMaterialsWasm, fillTileBaseHeightsWasm } from './wasm/runtime.ts';
+import { fillTileBaseHeightsV2Wasm } from './wasm/v2-runtime.ts';
 
 // Reusable 67-element column coordinate scratch (overwritten per tile; Float64Array keeps
 // exact integer ts0 even at great-ring scale where ts0 ~ 7e10 < 2^53).
@@ -43,7 +46,7 @@ const EMPTY_WATER_SURFACE = new Float32Array(0);
 
 /** Non-dispatching canonical `ring-v1` tile generator (used by `ringV1Generator`). */
 export function generateRingV1Tile(ctx: RingContext, key: TileKey): TileData {
-  return generateTileImpl(ctx, key, true);
+  return generateTileImpl(ctx, key, true, false);
 }
 
 /** Generate one terrain tile at `key` with exact shared edges and borders. */
@@ -63,7 +66,7 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
   }
   const custom = resolveNonDefaultGenerator(ctx.spec);
   if (custom) return custom.generateTile(ctx, key);
-  return generateTileImpl(ctx, key, true);
+  return generateTileImpl(ctx, key, true, true);
 }
 
 /**
@@ -71,10 +74,15 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
  * for parity verification, speedup benchmarks, and environments without dynamic Wasm.
  */
 export function generateTileTs(ctx: RingContext, key: TileKey): TileData {
-  return generateTileImpl(ctx, key, false);
+  return generateTileImpl(ctx, key, false, true);
 }
 
-function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): TileData {
+function generateTileImpl(
+  ctx: RingContext,
+  key: TileKey,
+  useWasm: boolean,
+  allowV2: boolean,
+): TileData {
   if (
     !ctx ||
     typeof ctx !== 'object' ||
@@ -139,12 +147,18 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
   let minH = Number.POSITIVE_INFINITY;
   let maxH = Number.NEGATIVE_INFINITY;
   const baseTuVert = tu * TILE_QUADS;
+  const isV2 = allowV2 && resolveTerrainVersion(ctx) === 2;
 
   const wasmBaseH = useWasm
-    ? fillTileBaseHeightsWasm(ctx, colTs0, colS, baseTuVert, step, octaveEnd)
+    ? isV2
+      ? fillTileBaseHeightsV2Wasm(ctx, baseTs0, baseTuVert, step, octaveEnd)
+      : fillTileBaseHeightsWasm(ctx, colTs0, colS, baseTuVert, step, octaveEnd)
     : null;
   const baseHeights =
-    wasmBaseH ?? fillTileBaseHeightsTs(ctx, colTs0, colS, baseTuVert, step, octaveEnd);
+    wasmBaseH ??
+    (isV2
+      ? fillTileBaseHeightsV2Ts(ctx, baseTs0, baseTuVert, step, octaveEnd)
+      : fillTileBaseHeightsTs(ctx, colTs0, colS, baseTuVert, step, octaveEnd));
   if (baseHeights === null && coarseOnly) {
     // Rare boundary fallback when fast path rejects out-of-range coords.
     const invTileBase = 1 / TILE_BASE_M;
