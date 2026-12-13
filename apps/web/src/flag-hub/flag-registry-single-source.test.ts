@@ -38,6 +38,8 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
     'staged worker flag (`@arcward/render` `frame/nextgen-hooks.ts`, #5376); follow-up web flag PR removes this entry after #5557/#5560 land',
   'froxel-volumetrics':
     'staged worker flag (`@arcward/render` `frame/nextgen-hooks.ts`, #5376); follow-up web flag PR removes this entry after #5557/#5560 land',
+  'no-modular-fauna':
+    'staged modular-fauna opt-out flag (`@arcward/render` `fauna/modular-atlas.ts`, #5675); follow-up #5744 registers `modular-fauna` in Flag Hub and removes this entry',
 };
 
 function flagsReadInCode(): Map<string, string[]> {

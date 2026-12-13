@@ -245,15 +245,21 @@ fn impostorLeafWeight(albedo: vec3<f32>, bark: vec3<f32>, leafMid: vec3<f32>, qu
 
 // Stable billboard-UV-locked deciduous leaf thinning matching near-tree bare branches (zero TAA flicker).
 fn impostorSeasonKeep(
-  albedoRgb: vec3<f32>,
+  albedoSample: vec4<f32>,
   quadUv: vec2<f32>,
   instPhase: f32,
-  colors: SpeciesColor,
 ) -> bool {
+  // Full canopies need only the atlas alpha test. Keep the palette read and
+  // RGB unpremultiply behind uniform guards in both depth and standalone draws.
   let leaf = seasonLeaf();
-  if (leaf >= 0.999 || colors.autumn.a <= 0.5) {
+  if (leaf >= 0.999) {
     return true;
   }
+  let colors = palette.entries[min(bucket.ids.y, 63u)];
+  if (colors.autumn.a <= 0.5) {
+    return true;
+  }
+  let albedoRgb = albedoSample.rgb / max(albedoSample.a, 0.45);
   let leafMid = 0.5 * (colors.leafA.rgb + colors.leafB.rgb);
   let leafW = impostorLeafWeight(albedoRgb, colors.bark.rgb, leafMid, quadUv);
   if (leafW <= 0.45) {
@@ -367,12 +373,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (albedoSample.a < 0.45) {
     discard;
   }
-  if (!impostorSeasonKeep(
-    albedoSample.rgb / max(albedoSample.a, 0.45),
-    in.quadUv,
-    in.instPhase,
-    palette.entries[min(bucket.ids.y, 63u)],
-  )) {
+  if (!impostorSeasonKeep(albedoSample, in.quadUv, in.instPhase)) {
     discard;
   }
   return shadeImpostorSample(in, albedoSample, atlasUv, layer);
