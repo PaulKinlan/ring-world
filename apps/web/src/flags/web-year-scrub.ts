@@ -6,38 +6,10 @@
 import { defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import type { YearScrubController } from '../year-scrub/boot.ts';
+import { isSeasonLookPreviewAllowed } from '../year-scrub/model.ts';
 
 export const YEAR_SCRUB_FLAG = 'year-scrub';
-const SEASON_LOOK_FLAG = 'season-look';
-
-/**
- * Returns false when `season-look` is turned off via `?flags=no-season-look` / `-season-look`,
- * an umbrella opt-out (`no-living-ring`, `no-render-hifi`) without explicit `season-look`, or a
- * `lowStart` worker-flag resolution that dropped `season-look` (#5717).
- */
-export function isSeasonLookPreviewAllowed(
-  workerFlags: readonly string[] | undefined,
-  addressFlags: readonly string[] | undefined,
-): boolean {
-  const addr = Array.isArray(addressFlags) ? addressFlags : [];
-  if (addr.includes(`no-${SEASON_LOOK_FLAG}`) || addr.includes(`-${SEASON_LOOK_FLAG}`)) {
-    return false;
-  }
-  const explicitOn = addr.includes(SEASON_LOOK_FLAG);
-  if (
-    !explicitOn &&
-    (addr.includes('no-living-ring') ||
-      addr.includes('-living-ring') ||
-      addr.includes('no-render-hifi') ||
-      addr.includes('-render-hifi'))
-  ) {
-    return false;
-  }
-  if (Array.isArray(workerFlags)) {
-    return workerFlags.includes(SEASON_LOOK_FLAG) || explicitOn;
-  }
-  return true;
-}
+export { isSeasonLookPreviewAllowed };
 
 interface PendingBoot {
   readonly port1: MessagePort | null;

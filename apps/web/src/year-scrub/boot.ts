@@ -12,6 +12,7 @@ import type { App } from '../app.ts';
 import type { ClipCaptureCanvasLike, ClipCaptureSession } from '../clip-capture/types.ts';
 import {
   clipFrameOffset,
+  isSeasonLookPreviewAllowed,
   phaseAtOffset,
   snapForReducedMotion,
   stepAutoPlay,
@@ -105,18 +106,6 @@ function safeSlug(raw: string): string {
   return s.slice(0, 48) || 'ring';
 }
 
-function isSeasonLookDisabledByAddress(flags: readonly string[] | undefined): boolean {
-  if (!Array.isArray(flags)) return false;
-  if (flags.includes('no-season-look') || flags.includes('-season-look')) return true;
-  if (flags.includes('season-look')) return false;
-  return (
-    flags.includes('no-living-ring') ||
-    flags.includes('-living-ring') ||
-    flags.includes('no-render-hifi') ||
-    flags.includes('-render-hifi')
-  );
-}
-
 export function attachYearScrub(
   app: YearApp,
   opts: AttachYearScrubOptions = {},
@@ -126,7 +115,7 @@ export function attachYearScrub(
   const now = opts.now ?? (() => Date.now() / 1000);
   const reducedMotion = opts.reducedMotion ?? defaultReducedMotion(doc);
   const seasonLookEnabled =
-    opts.seasonLookEnabled ?? !isSeasonLookDisabledByAddress(app.address?.flags);
+    opts.seasonLookEnabled ?? isSeasonLookPreviewAllowed(undefined, app.address?.flags);
   const sender: YearScrubSender | null =
     opts.renderSender ?? (opts.renderPort ? createYearScrubSender(opts.renderPort) : null);
   const saveBlob = opts.saveBlob ?? saveBlobAsDownload(doc);
