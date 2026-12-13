@@ -115,11 +115,37 @@ Every push builds a Worker Preview: `https://<branch-slug>-arcward.kinlan-test.w
 
 ## Tests
 
-`apps/web/src/skeleton/skeleton.browser.test.ts` starts the page headless three ways
-(isolated, isolated with `copy-snapshots`, not isolated), sends keyboard, pointer and
-gamepad input, and checks that sim's view moves and turns and that a frame is presented.
-GitHub's runners cannot present WebGPU frames to a canvas, so there the presentation check
-is skipped with a warning; everything else runs.
+`apps/web/src/skeleton/skeleton-{shared,copy}.browser.test.ts` start the page headless
+three ways (isolated, isolated with `copy-snapshots`, not isolated), send keyboard,
+pointer and gamepad input, and check that sim's view moves and turns. When the browser
+can present WebGPU frames, the input tests also require the canvas screenshot to change.
+
+### Linux software rendering
+
+If the view turns but the screenshots stay identical, run with `DEBUG=pw:browser`.
+Repeated `Unable to initialize SkSurface` errors with a SwiftShader WebGPU adapter can
+mean that Chromium's Vulkan compositor cannot display the frames (#5589). A successful
+first frame in the worker does not rule this out. On a software-only host, select
+SwiftShader for Vulkan presentation too. Use the absolute path to the installed Playwright
+`chrome-headless-shell` from the debug launch line, not a different browser build:
+
+```sh
+(
+  wrapper=$(mktemp) || exit 1
+  trap 'rm -f "$wrapper"' EXIT
+  cat >"$wrapper" <<'SH'
+#!/bin/sh
+exec /absolute/path/to/chrome-headless-shell --use-vulkan=swiftshader "$@"
+SH
+  chmod +x "$wrapper"
+  export ARCWARD_CHROMIUM="$wrapper"
+  pnpm --filter @arcward/web exec vitest run --project chromium-isolated skeleton-copy.browser skeleton-shared.browser
+)
+```
+
+Both input tests should pass **without** a `frame presentation not checked` warning.
+For the full gate, run `pnpm check` inside the same subshell instead of Vitest so the
+shared browser server also gets the switch. Do not use this for hardware GPU checks.
 
 ## Real GPU
 
