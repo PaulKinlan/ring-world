@@ -368,4 +368,77 @@ describe('CascadeShadowPart per-layer clear tracking and activeCascadeMask', () 
     part.destroy();
     resources.release();
   });
+
+  it('reuses far cascade 1 on 2-cascade laptop (?q=low) with deltaCam re-anchoring and invalidates on same-length caster swap (#5838)', () => {
+    const mock = createMockDevice();
+    const resources = ShadowResources.acquire(mock.device);
+    const part = new CascadeShadowPart({
+      star: (_ctx, out) => {
+        out.x = 0.2;
+        out.y = 0;
+        out.z = 0.98;
+        out.visible = 1;
+        out.angularRadius = 0.0047;
+      },
+    });
+    part.init(mock.device, smallRing, resources);
+
+    const drawn: number[] = [];
+    const unregisterA = registerShadowCaster(mock.device, {
+      name: 'forest-a',
+      drawShadow(_pass, cascade) {
+        drawn.push(cascade);
+      },
+    });
+    const view = emptyViewState();
+    view.s = 100;
+    view.h = 5;
+    const ctx = {
+      device: mock.device,
+      encoder: createMockEncoder(),
+      view,
+      ring: smallRing,
+      quality: 'low' as const,
+      timeS: 0,
+      width: 1920,
+      height: 1080,
+    } as unknown as Parameters<CascadeShadowPart['encode']>[0];
+
+    // Frame 1: draws both laptop cascades (0 and 1).
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1]);
+
+    // Frames 2 & 3 with small walk: reuses cascade 1 (400 m) cleanly while re-anchoring its translation.
+    const prevTx1 = resources.uniformData[16 + 12] as number;
+    drawn.length = 0;
+    view.s += 0.05;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0]);
+    expect(resources.uniformData[16 + 12]).not.toBe(prevTx1);
+
+    drawn.length = 0;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0]);
+
+    // Frame 4: maxAge (2) reached -> refreshes cascade 1.
+    drawn.length = 0;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1]);
+
+    // Replacing a caster (same caster count = 1, different object) invalidates cascade 1 immediately.
+    unregisterA();
+    const unregisterB = registerShadowCaster(mock.device, {
+      name: 'forest-b',
+      drawShadow(_pass, cascade) {
+        drawn.push(cascade);
+      },
+    });
+    drawn.length = 0;
+    part.encode(ctx, resources);
+    expect(drawn).toEqual([0, 1]);
+
+    unregisterB();
+    part.destroy();
+    resources.release();
+  });
 });

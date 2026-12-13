@@ -19,7 +19,7 @@ import marchWgsl from './heightfield-march.wgsl?raw';
 import {
   HF_MAX_BLITS,
   HF_NO_DATA,
-  HF_ROWS_PER_FRAME,
+  HF_ROWS_PER_FRAME_BY_LEVEL,
   HF_TEXELS,
   type HfBlit,
   type HfLayerOf,
@@ -579,7 +579,8 @@ export class HeightfieldPart implements ShadowPart {
       return;
     }
     this.#frame++;
-    const count = HF_LEVELS[QUALITY_LEVEL_OF[ctx.quality]];
+    const level = QUALITY_LEVEL_OF[ctx.quality];
+    const count = HF_LEVELS[level];
     const camS = absS(ctx.view);
     const camU = ctx.view.u;
     const levels = this.#levels;
@@ -621,7 +622,9 @@ export class HeightfieldPart implements ShadowPart {
         if (this.#job < 0 && starValid) {
           this.#startJob(device, source, star, count, camS, camU, circ);
         }
-        if (this.#job >= 0) this.#stepJob(ctx, device, count, circ);
+        if (this.#job >= 0) {
+          this.#stepJob(ctx, device, count, circ, HF_ROWS_PER_FRAME_BY_LEVEL[level]);
+        }
       }
     }
 
@@ -665,29 +668,16 @@ export class HeightfieldPart implements ShadowPart {
     this.#paramBuffer?.destroy();
     this.#maxHBuffer?.destroy();
     this.#newMaxHBuffer?.destroy();
-    this.#heights = null;
-    this.#shadows = null;
-    this.#farShadows = null;
-    this.#newHeights = null;
-    this.#newShadow = null;
-    this.#newFarShadow = null;
+    this.#heights = this.#shadows = this.#farShadows = null;
+    this.#newHeights = this.#newShadow = this.#newFarShadow = null;
     this.#shadowsView = null;
-    this.#blitBuffer = null;
-    this.#paramBuffer = null;
-    this.#maxHBuffer = null;
-    this.#newMaxHBuffer = null;
-    this.#blitPipeline = null;
-    this.#blitLayout = null;
-    this.#blitPass = null;
-    this.#marchPipeline = null;
-    this.#maxPipeline = null;
-    this.#blitBind = null;
-    this.#marchBind = null;
-    this.#maxBind = null;
-    this.#sourceGeneration = -1;
+    this.#blitBuffer = this.#paramBuffer = this.#maxHBuffer = this.#newMaxHBuffer = null;
+    this.#blitPipeline = this.#blitLayout = this.#blitPass = null;
+    this.#marchPipeline = this.#maxPipeline = null;
+    this.#blitBind = this.#marchBind = this.#maxBind = null;
+    this.#sourceGeneration = this.#job = -1;
     this.#usingF16 = false;
     this.#device = null;
-    this.#job = -1;
     this.#copySrc.texture = undefined as unknown as GPUTexture;
     this.#copyDst.texture = undefined as unknown as GPUTexture;
     for (const l of this.#levels) l.valid = false;
@@ -811,9 +801,16 @@ export class HeightfieldPart implements ShadowPart {
   }
 
   /** Marches the next rows of the level being updated, and swaps it in when it is done. */
-  #stepJob(ctx: FrameContext, device: GPUDevice, count: number, circ: number): void {
+  #stepJob(
+    ctx: FrameContext,
+    device: GPUDevice,
+    count: number,
+    circ: number,
+    rowsPerFrame: number,
+  ): void {
     const job = this.#job;
     const levels = this.#levels;
+    const rows = Math.min(rowsPerFrame, HF_TEXELS - this.#jobRow);
     const p = this.#params;
     p[0] = this.#jobSunX;
     p[1] = this.#jobSunY;
@@ -824,7 +821,7 @@ export class HeightfieldPart implements ShadowPart {
         : 0;
     p[4] = job;
     p[5] = this.#jobRow;
-    p[6] = HF_ROWS_PER_FRAME;
+    p[6] = rows;
     p[7] = count;
     for (let i = 0; i < MAX_HF_LEVELS; i++) {
       const l = levels[i] as Level;
@@ -846,11 +843,11 @@ export class HeightfieldPart implements ShadowPart {
     try {
       pass.setPipeline(this.#marchPipeline as GPUComputePipeline);
       pass.setBindGroup(0, this.#marchBind);
-      pass.dispatchWorkgroups(HF_TEXELS / 16, HF_ROWS_PER_FRAME / 8);
+      pass.dispatchWorkgroups(HF_TEXELS / 16, rows / 8);
     } finally {
       pass.end();
     }
-    this.#jobRow += HF_ROWS_PER_FRAME;
+    this.#jobRow += rows;
     if (this.#jobRow < HF_TEXELS) return;
 
     // Done: the finished heights and shadow replace the live ones for this level.

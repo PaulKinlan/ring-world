@@ -20,7 +20,7 @@
 ;;   135168 .. 143359 : outEffG[1024] f64
 ;;   143360 .. 143487 : outScalars[16] f64 ([0]=bestDist, [1..12]=evalRideStep results)
 (module
-  (memory (export "mem") 3)
+  (memory (export "mem") 3 3)
 
   (func $isFinite (param $x f64) (result i32)
     (f64.lt (f64.abs (local.get $x)) (f64.const inf))

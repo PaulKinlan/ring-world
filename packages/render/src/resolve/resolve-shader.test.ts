@@ -61,15 +61,20 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       );
     }
     for (const src of [RESOLVE_COMPUTE_WGSL, RESOLVE_COMPUTE_F16_WGSL]) {
-      expect(src).toContain('let m1 = sum1 * hf(1.0 / 7.0);');
-      expect(src).toContain('let m2 = sum2 * hf(1.0 / 7.0);');
+      expect(src).toContain('let invN = select(hf(1.0 / 7.0), hf(1.0 / 5.0), R_LOW_QUALITY);');
+      expect(src).toContain('let m1 = sum1 * invN;');
+      expect(src).toContain('let m2 = sum2 * invN;');
     }
   });
 
-  it('specializes R_HAS_REACTIVE, skips sky motionTex loads, and guards flat-region soft bilinear fetch (#4722)', () => {
+  it('specializes R_HAS_REACTIVE and R_LOW_QUALITY, skips sky motionTex loads, and guards flat-region soft bilinear fetch (#4722, #5838)', () => {
     for (const src of [RESOLVE_COMPUTE_WGSL, RESOLVE_COMPUTE_F16_WGSL]) {
       const csBody = src.slice(src.indexOf('fn resolveAt('));
       expect(src).toContain('override R_HAS_REACTIVE: bool = true;');
+      expect(src).toContain('override R_LOW_QUALITY: bool = false;');
+      expect(csBody).toContain('if (!R_LOW_QUALITY) {');
+      expect(src).toContain('} else if (R_LOW_QUALITY) {');
+      expect(src).toContain('soft = m1;');
       expect(csBody).toContain('if (nearDepth > 0.0) {');
       expect(csBody).toContain('if (R_HAS_REACTIVE) {');
       expect(src).toContain('let useReactive = R_HAS_REACTIVE && reactive > 0.001;');

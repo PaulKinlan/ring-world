@@ -39,7 +39,7 @@
   ;;     +48  (4336): stormCellDistM
   ;;     +56  (4344): tempC
   ;;     +64  (4352): airDensity
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (func $clamp (param $x f64) (param $lo f64) (param $hi f64) (result f64)
     (local $t f64)

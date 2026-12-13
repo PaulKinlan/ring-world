@@ -15,7 +15,7 @@
   ;; 45056 .. 49151  inCS[1024]        i32
   ;; 49152 .. 53247  inCU[1024]        i32
   ;; 53248 .. 61439  outChance[1024]   f64
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; ---- xxHash32 helpers matching @arcward/rng bit-for-bit ----
 

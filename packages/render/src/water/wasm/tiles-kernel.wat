@@ -19,7 +19,7 @@
 ;;   124928       OUT_META         (16900 * u8  = 16,900 B)
 ;;   147456       OUT_RIPPLES      (mip0..mip8  = 349,524 B -> ends 496,980 <= 524,288)
 (module
-  (memory (export "mem") 8)
+  (memory (export "mem") 8 8)
   (data (i32.const 0) "\ff\00\01\ff\01\ff\00\01")
   (data (i32.const 8) "\ff\ff\ff\00\00\01\01\01")
 
