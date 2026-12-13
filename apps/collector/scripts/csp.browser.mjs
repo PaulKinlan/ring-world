@@ -20,16 +20,22 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
       watch: false,
     },
   });
-  t.after(() => worker.dispose());
+  let browser;
+  t.after(async () => {
+    try {
+      await browser?.close();
+    } finally {
+      await worker.dispose();
+    }
+  });
   await worker.ready;
-  const browser = await chromium.launch({
+  browser = await chromium.launch({
     executablePath: process.env.ARCWARD_CHROMIUM || undefined,
     args:
       process.platform === 'linux'
         ? ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan']
         : ['--enable-unsafe-webgpu'],
   });
-  t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 480, height: 320 } });
   const violations = [];
   page.on('pageerror', (error) => t.diagnostic(error.message));
