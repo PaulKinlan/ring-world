@@ -36,9 +36,7 @@ import {
   GPU_HELP_NOTE,
   gpuHelpPlatform,
   needsGpuHelp,
-} from './gpu-help/text.ts';
-import { appendKeptQueryExtras } from './instant-class-switch/transform.ts';
-import { seedWorkerDetmath } from './integration/detmath-seed.ts';
+} from './gpu-help/classify.ts';
 import {
   buildPerfDeviceInfo,
   formatPerfDeviceEventFields,
@@ -61,6 +59,8 @@ import {
   saveQualityPreset,
   scaledCanvasSizeForPreset,
 } from './quality.ts';
+import { seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
+import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
   addressFromView,
@@ -103,7 +103,7 @@ export const defaultWorkers: WorkerFactory = (kind, index) => {
       });
       break;
   }
-  return seedWorkerDetmath(worker);
+  return seedWorkerIfReady(worker);
 };
 
 /** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */

@@ -2,19 +2,28 @@
 // adapter or device (issue #4834). Pure text and classification: no DOM here, so it is easy
 // to test. Paul (2026-12-11): a warning that says how to fix it is enough, no code workaround.
 
-/** Why the renderer could not run, as `render.fatal` reports it in its `category` field. */
-export type RenderFatalCategory = 'no-adapter' | 'device-create' | 'device-lost' | 'other';
+import {
+  classifyRenderFatal,
+  GPU_HELP_NOTE,
+  GPU_HELP_PAGE,
+  GPU_HELP_TITLE,
+  type GpuHelpPlatform,
+  gpuHelpPlatform,
+  needsGpuHelp,
+  type RenderFatalCategory,
+} from './classify.ts';
 
-export type GpuHelpPlatform =
-  | 'linux'
-  | 'windows'
-  | 'mac'
-  | 'chromeos'
-  | 'android'
-  | 'ios'
-  | 'other';
+export {
+  classifyRenderFatal,
+  GPU_HELP_NOTE,
+  GPU_HELP_PAGE,
+  GPU_HELP_TITLE,
+  type GpuHelpPlatform,
+  gpuHelpPlatform,
+  needsGpuHelp,
+  type RenderFatalCategory,
+};
 
-export const GPU_HELP_PAGE = '/help/webgpu.html';
 export const WEBGPU_SAMPLE_URL = 'https://webgpu.github.io/webgpu-samples/?sample=helloTriangle';
 
 /**
@@ -32,40 +41,6 @@ export const LINUX_FLATPAK_COMMAND = [
 export const LINUX_CHROME_COMMAND =
   "DRI_PRIME=pci-0000_00_02_0 VK_LOADER_DRIVERS_SELECT='*intel*' google-chrome --ozone-platform=wayland";
 
-/**
- * Sorts the render worker's `fatal` reason. Only failures we recognise count as adapter or
- * device trouble: anything else (a bug of ours, say) stays `other` and keeps the plain error.
- * `adapter.requestDevice` rejects with the browser's own words, which name the call.
- */
-export function classifyRenderFatal(reason: unknown): RenderFatalCategory {
-  const text = typeof reason === 'string' ? reason : '';
-  // Check device-loss before adapter/device-create errors so a post-loss failure
-  // ("GPU device could not be recreated: no WebGPU adapter") is never misattributed
-  // to missing initial hardware/flags (#5315).
-  if (/device lost|could not be recreated|DXGI_ERROR_DEVICE_(?:REMOVED|HUNG|RESET)/i.test(text)) {
-    return 'device-lost';
-  }
-  if (/no WebGPU adapter|WebGPU is not available/i.test(text)) return 'no-adapter';
-  if (/no WebGPU device|requestDevice/i.test(text)) return 'device-create';
-  return 'other';
-}
-
-/** True for the failures the troubleshooting panel is for. */
-export function needsGpuHelp(category: RenderFatalCategory): boolean {
-  return category === 'no-adapter' || category === 'device-create';
-}
-
-export function gpuHelpPlatform(userAgent: unknown): GpuHelpPlatform {
-  const ua = typeof userAgent === 'string' ? userAgent : '';
-  if (/Android/i.test(ua)) return 'android';
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
-  if (/CrOS/.test(ua)) return 'chromeos';
-  if (/Windows/i.test(ua)) return 'windows';
-  if (/Mac OS X|Macintosh/i.test(ua)) return 'mac';
-  if (/Linux|X11/i.test(ua)) return 'linux';
-  return 'other';
-}
-
 export interface GpuHelpText {
   readonly title: string;
   readonly body: string;
@@ -75,10 +50,6 @@ export interface GpuHelpText {
   readonly platformNote?: string;
   readonly command?: string;
 }
-
-export const GPU_HELP_TITLE = "Your browser can't use the graphics card right now";
-/** The short note in the boot message, shown at once and kept if the panel cannot load. */
-export const GPU_HELP_NOTE = `${GPU_HELP_TITLE}. See ${GPU_HELP_PAGE} for how to fix it.`;
 
 export function gpuHelpText(category: RenderFatalCategory, platform: GpuHelpPlatform): GpuHelpText {
   if (category === 'device-lost') {

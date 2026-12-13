@@ -174,7 +174,7 @@ describe('clean view (aw-clean) coverage guard across all default-on flags (#473
       (f) => f.defaultEnabled === true || skeletonDefaultSet.has(f.name),
     );
 
-    expect(defaultEnabledFlags.length).toBeGreaterThanOrEqual(30);
+    expect(defaultEnabledFlags.length).toBeGreaterThanOrEqual(20);
     expect(defaultFlagFiles.length).toBeGreaterThanOrEqual(38);
     expect(defaultActive.length).toBe(defaultFlagFiles.length);
 

@@ -126,6 +126,8 @@ export interface HifiAtmosphereResources {
   readonly skyLightBuffer: GPUBuffer;
   readonly paramsBuffer: GPUBuffer;
   readonly tier: QualityLevel;
+  readonly froxelW?: number;
+  readonly froxelH?: number;
   readonly froxelSlices: number;
   readonly froxelMaxDistM: number;
   readonly archBrightness: number;

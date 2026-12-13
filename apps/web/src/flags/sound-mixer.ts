@@ -24,7 +24,6 @@ const flag: FeatureFlag = {
     description:
       'Sound Mixer v3: interactive category mixer, 5 acoustic presets & live habitat/Option B acoustic status (Alt+Shift+4).',
   },
-  defaultEnabled: true,
   turnsOn:
     'Interactive live soundscape & acoustic mixer with per-bus sliders, mono fold-down, 1-click mute & acoustic environment badge (Alt+Shift+4)',
   apply(app) {
