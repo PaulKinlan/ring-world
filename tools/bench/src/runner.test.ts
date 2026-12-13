@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readBaselineBeforeSave, resolveBaselinePath } from './cli.ts';
 import {
   assertHealthySceneReport,
@@ -152,7 +152,50 @@ describe('runner validation helpers', () => {
     }
   });
 
-  it('uses Vulkan ANGLE flags on Linux headless and native WebGPU flags on macOS (#259)', () => {
+  it('selects SwiftShader Vulkan only for GPU-less Linux without a driver override (#5616)', ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv('VK_DRIVER_FILES', ' ').stubEnv('VK_ICD_FILENAMES', undefined);
+    const exists = vi.spyOn(fs, 'existsSync').mockReturnValue(false);
+    const base = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
+    expect(browserLaunchOptions(true, [], '', 'linux').args).toEqual([
+      ...base,
+      '--use-vulkan=swiftshader',
+    ]);
+    expect(browserLaunchOptions(true, ['--use-vulkan=native'], '', 'linux').args).toEqual([
+      ...base,
+      '--use-vulkan=native',
+    ]);
+    for (const key of ['VK_DRIVER_FILES', 'VK_ICD_FILENAMES']) {
+      vi.stubEnv(key, '/driver.json');
+      expect(headlessGpuArgs('linux')).toEqual(base);
+      vi.stubEnv(key, undefined);
+    }
+    exists.mockImplementation((path) => path === '/dev/nvidiactl');
+    expect(headlessGpuArgs('linux')).toEqual(base);
+
+    exists.mockImplementation(
+      (path) => path === '/dev/dri' || path === '/sys/class/drm/renderD128/device/vendor',
+    );
+    const directory: { readdirSync(path: string): string[] } = fs;
+    vi.spyOn(directory, 'readdirSync').mockReturnValue(['card0', 'renderD128']);
+    const vendor = vi.spyOn(fs, 'readFileSync').mockReturnValue('0x1002\n');
+    expect(headlessGpuArgs('linux')).toEqual(base);
+    vendor.mockReturnValue('0x1af4\n');
+    expect(headlessGpuArgs('linux')).toEqual([...base, '--use-vulkan=swiftshader']);
+  });
+
+  it('uses Vulkan ANGLE flags on Linux headless and native WebGPU flags on macOS (#259)', ({
+    onTestFinished,
+  }) => {
+    vi.stubEnv('VK_DRIVER_FILES', '/driver.json');
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     expect(headlessGpuArgs('linux')).toEqual([
       '--enable-unsafe-webgpu',
       '--enable-features=Vulkan',
