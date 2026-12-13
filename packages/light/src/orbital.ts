@@ -5,6 +5,7 @@
 
 import type { LightSample, OrbitalLight, RingSpec } from '@arcward/core';
 import { datan2, dcos, dsin, dsqrt, smoothstep } from '@arcward/detmath';
+import { orbitalDayFractionAt, orbitalDayLengthS, orbitalTimeForDayFraction } from './clock.ts';
 import {
   LIGHT_KIND_ORBITAL,
   NIGHT_SKY_FLOOR,
@@ -12,40 +13,10 @@ import {
   ORBITAL_TWILIGHT_LO,
   TWO_PI,
 } from './constants.ts';
-import {
-  safeAlphaRad,
-  safeDayFrac,
-  safeFinite,
-  safeFract,
-  safeHalfWidthOverR,
-  safeNonNeg,
-} from './sanitize.ts';
+import { safeAlphaRad, safeDayFrac, safeFinite, safeHalfWidthOverR } from './sanitize.ts';
 import { evalOrbitalLightWasmInto } from './wasm/runtime.ts';
 
-/** One full rotation is one day. */
-export function orbitalDayLengthS(orbit: OrbitalLight): number {
-  return safeNonNeg(orbit.dayLengthS);
-}
-
-/** Local day fraction in [0, 1): 0 = midnight, 0.25 = sunrise, 0.5 = noon, 0.75 = sunset. */
-export function orbitalDayFractionAt(orbit: OrbitalLight, sNorm: number, timeS: number): number {
-  const spinFrac = safeDayFrac(timeS, orbit.dayLengthS, orbit.phase);
-  return safeFract(safeFinite(sNorm, 0) + spinFrac + 0.5);
-}
-
-/** Time in [0, dayLengthS) that puts the local clock at `fraction`. */
-export function orbitalTimeForDayFraction(
-  orbit: OrbitalLight,
-  sNorm: number,
-  fraction: number,
-): number {
-  const dayS = orbitalDayLengthS(orbit);
-  if (dayS <= 0) return 0;
-  const cycleFrac = safeFract(
-    safeFinite(fraction, 0) - safeFinite(sNorm, 0) - safeFinite(orbit.phase, 0) / TWO_PI - 0.5,
-  );
-  return cycleFrac * dayS;
-}
+export { orbitalDayFractionAt, orbitalDayLengthS, orbitalTimeForDayFraction };
 
 /**
  * Exact sunset (or sunrise) duration in seconds: time for the star's angular disc
