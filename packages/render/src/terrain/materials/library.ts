@@ -326,7 +326,7 @@ export function createSurfaceLibrary(
   const format: SurfaceFormat = options.formatOverride ?? selectSurfaceFormat(device.features);
   let enabled = options.enabled ?? false;
   let province: ProvinceSurfaceSet = resolveProvinceSurfaceSet(options.province);
-  const baseUrl = options.baseUrl ?? '/assets/surfaces/';
+  const baseUrl = options.baseUrl ?? `${import.meta.env.BASE_URL}assets/surfaces/`;
   const rawConcurrency = options.maxConcurrency;
   const maxConcurrency =
     rawConcurrency !== undefined && Number.isFinite(rawConcurrency)

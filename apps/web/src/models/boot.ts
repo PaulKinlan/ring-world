@@ -36,7 +36,7 @@ import {
   type ModelSiteTileCacheOptions,
 } from './tile-cache.ts';
 
-export const DEFAULT_MODELS_BASE_URL = '/assets/models/';
+export const DEFAULT_MODELS_BASE_URL = `${import.meta.env.BASE_URL}assets/models/`;
 
 export interface ModelsStats {
   readonly ringKey: string;

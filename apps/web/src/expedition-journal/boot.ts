@@ -1,9 +1,9 @@
 // Lazy-loaded Live Explorer Odometer, Journey Milestones, Auto-Stamped Field Log & Shareable Travelogue (`?flags=expedition-journal`, #3540, v2 #3927, v3).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
-import { formatAddress } from '@arcward/address';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { addressPath } from '../base-path.ts';
 import {
   attachJournalAiSummary,
   type ChromeCapsTriggerHandle,
@@ -1572,7 +1572,7 @@ export function attachExpeditionJournal(
           look: sample.look,
           timeS: sample.timeS,
         });
-        return `${origin}${formatAddress(addr)}`;
+        return `${origin}${addressPath(addr)}`;
       } catch {
         // Fall through to current window location.
       }
