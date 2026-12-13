@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
 import { mountFake, slide } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
 
@@ -114,6 +115,68 @@ describe('time', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(body?.hidden).toBe(true);
   });
+
+  it.each([
+    [320, 640, 2],
+    [390, 844, 2],
+    [844, 390, 1],
+  ])(
+    'keeps both sliders and jump buttons usable in a %i×%i phone menu at scale %i',
+    async (w, h, scale) => {
+      await page.viewport(w, h);
+      const matchMedia = window.matchMedia.bind(window);
+      const pointer = vi
+        .spyOn(window, 'matchMedia')
+        .mockImplementation((query) => matchMedia(query === '(pointer: coarse)' ? 'all' : query));
+      try {
+        const { panel, root, ui, api } = mountFake({ mobileLayout: true });
+        root.style.width = `${w}px`;
+        root.style.height = `${h}px`;
+        root.querySelector<HTMLElement>('.aw-ui')?.style.setProperty('--aw-scale', String(scale));
+        root.querySelector<HTMLButtonElement>('.aw-menu-btn')?.click();
+        const el = panel('time');
+        expect(el.closest('dialog[open]')).not.toBeNull();
+        const { toggle, speed, day, outs } = parts(el);
+        toggle.click();
+        speed.focus();
+        await userEvent.keyboard('{End}');
+        ui.flush();
+        expect(api.callsOf('setTimeScale')).toEqual([[100_000]]);
+        expect(outs[0]?.textContent).toBe('×100,000');
+        for (const slider of [speed, day]) {
+          expect(slider.clientWidth).toBeGreaterThanOrEqual(200);
+          expect(slider.clientHeight).toBeGreaterThanOrEqual(44);
+        }
+        expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+        ui.update({
+          ring: {
+            ...api.initial.ring,
+            spectacles: [
+              { kind: 'dawn', label: 'Dawn', dayFraction: 0.21 },
+              {
+                kind: 'eclipse',
+                label: 'A very long eclipse name that must wrap in the phone menu',
+                dayFraction: 0.79,
+              },
+            ],
+          },
+        });
+        ui.flush();
+        const jumps = el.querySelectorAll<HTMLButtonElement>('button[data-spectacle]');
+        expect(jumps).toHaveLength(2);
+        for (const jump of jumps) {
+          expect(jump.offsetWidth).toBeGreaterThanOrEqual(44);
+          expect(jump.offsetHeight).toBeGreaterThanOrEqual(44);
+        }
+        expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+        jumps[1]?.click();
+        expect(api.callsOf('setTimeOfDay')).toEqual([[0.79]]);
+      } finally {
+        pointer.mockRestore();
+        await page.viewport(1280, 720);
+      }
+    },
+  );
 
   it('renders scheme-native spectacle jump buttons inline, updates in place, and jumps time of day (#176)', () => {
     const { panel, api, ui } = mountFake();

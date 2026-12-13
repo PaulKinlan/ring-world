@@ -446,7 +446,7 @@ h3 {
 
 .deferred-section {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 420px;
+  contain-intrinsic-size: auto 420px;
 }
 
 .section-head {
@@ -510,7 +510,6 @@ h3 {
 .panel,
 .kpi-card,
 .link-card,
-.decision-card,
 .release-card {
   background: color-mix(in oklab, var(--bg-elevated) 72%, var(--bg-void));
   border: 1px solid var(--line-hair);
@@ -697,95 +696,6 @@ tbody tr:last-child td {
   color: var(--accent-cyan);
 }
 
-/* Decisions Archive & Native <details> Groups */
-.anchor-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.55rem;
-  margin-block: 1.25rem 0;
-}
-
-.anchor-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-height: 36px;
-  padding: 0.35rem 0.85rem;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line-hair);
-  background: var(--bg-deep);
-  color: var(--ink-secondary);
-  text-decoration: none;
-  font-size: 0.85rem;
-}
-
-.anchor-pill:hover {
-  border-color: var(--line-hover);
-  color: var(--ink-primary);
-}
-
-.decision-group {
-  margin-top: 1.5rem;
-  border: 1px solid var(--line-hair);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--bg-deep) 78%, var(--bg-void));
-}
-
-.decision-group > summary {
-  cursor: pointer;
-  list-style: none;
-  padding: 1.05rem 1.35rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  font-weight: 600;
-  font-size: 1.04rem;
-  color: var(--ink-primary);
-}
-
-.decision-group > summary::-webkit-details-marker {
-  display: none;
-}
-
-.decision-group[open] > summary {
-  border-bottom: 1px solid var(--line-hair);
-}
-
-.decision-list {
-  padding: 1.15rem 1.35rem 1.35rem;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.9rem;
-}
-
-.decision-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 1rem 1.1rem;
-}
-
-.decision-card h3 {
-  font-size: 0.98rem;
-  margin: 0;
-}
-
-.decision-card p {
-  margin: 0;
-  color: var(--ink-secondary);
-  font-size: 0.87rem;
-  line-height: 1.5;
-}
-
-.decision-link {
-  font-size: 0.8rem;
-  color: var(--accent-cyan);
-  text-decoration: none;
-  margin-top: auto;
-  padding-top: 0.25rem;
-}
-
 /* Changelog Cards */
 .release-stack {
   display: flex;
@@ -924,7 +834,6 @@ tbody tr:last-child td {
 
 @media (max-width: 720px) {
   .grid-2,
-  .decision-list,
   .footer-cols {
     grid-template-columns: 1fr;
   }
@@ -945,16 +854,10 @@ tbody tr:last-child td {
 }
 
 @media (pointer: coarse) {
-  .nav-link,
-  .anchor-pill,
-  .decision-group > summary {
+  .nav-link {
     min-height: 44px;
     display: inline-flex;
     align-items: center;
-  }
-
-  .decision-group > summary {
-    display: flex;
   }
 }
 
@@ -988,8 +891,7 @@ tbody tr:last-child td {
 @media (forced-colors: active) {
   .btn,
   .btn-primary,
-  .btn-secondary,
-  .anchor-pill {
+  .btn-secondary {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
@@ -998,8 +900,7 @@ tbody tr:last-child td {
 
   .btn:hover,
   .btn-primary:hover,
-  .btn-secondary:hover,
-  .anchor-pill:hover {
+  .btn-secondary:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -1009,9 +910,7 @@ tbody tr:last-child td {
   .panel,
   .kpi-card,
   .link-card,
-  .decision-card,
   .release-card,
-  .decision-group,
   .table-wrap {
     border: 1px solid CanvasText;
     background: Canvas;
@@ -1019,8 +918,7 @@ tbody tr:last-child td {
   }
 
   a:focus-visible,
-  .btn:focus-visible,
-  summary:focus-visible {
+  .btn:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
