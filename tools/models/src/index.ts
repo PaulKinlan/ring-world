@@ -64,3 +64,5 @@ export {
   parseSourceMd,
   sha256Prefix8,
 } from './manifest.ts';
+// tools-model-sculpt (#5873): WAT/WASM v128 subdivision, SDF Surface-Nets, Taubin, & GLB LODs.
+export * from './sculpt/index.ts';

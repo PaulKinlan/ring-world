@@ -8,7 +8,7 @@
 ;; on browser main threads, Web Workers, and Node without async init.
 
 (module
-  (import "rem" "mem" (memory 2))
+  (import "rem" "mem" (memory 2 2))
   (import "rem" "rempio2" (func $rempio2 (param f64) (result i32)))
 
   (func $high_word (param $x f64) (result i32)

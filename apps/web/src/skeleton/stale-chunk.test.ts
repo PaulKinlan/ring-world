@@ -7,6 +7,7 @@ import {
   isStaleChunkError,
   reportIfStaleChunk,
   reportLazyImportError,
+  reportWorkerError,
 } from './stale-chunk.ts';
 
 function makeFakeDom() {
@@ -532,5 +533,134 @@ describe('stale-chunk deploy recovery (#5233)', () => {
     } finally {
       recovery.stop();
     }
+  });
+
+  it('recovers from ErrorEvent worker/module chunk failures on window error and reportWorkerError without misclassifying runtime crashes (#5828)', () => {
+    const records: Array<{ k: string; n?: string; d?: Record<string, unknown> }> = [];
+    initObs({
+      thread: 'main',
+      dev: true,
+      port: {
+        postMessage(batch: {
+          records?: Array<{ k: string; n?: string; d?: Record<string, unknown> }>;
+        }) {
+          for (const r of batch?.records ?? []) records.push(r);
+        },
+      } as unknown as MessagePort,
+    });
+
+    const store = new Map<string, string>();
+    const dom = makeFakeDom();
+    const onReload = vi.fn();
+    let nowMs = 1_700_000_000_000;
+    const recovery = installStaleChunkRecovery({
+      win: dom.win as unknown as Window,
+      doc: dom.doc,
+      isOnline: () => true,
+      autoReload: true,
+      reloadStorage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => {
+          store.set(k, v);
+        },
+      },
+      now: () => nowMs,
+      onReload,
+    });
+
+    try {
+      // Real runtime errors on window 'error' (#5621) and plain DOM resource events must NOT recover.
+      expect(
+        dom.win.dispatch('error', {
+          error: new TypeError("Cannot read properties of undefined (reading 'producer')"),
+          message: "Uncaught TypeError: Cannot read properties of undefined (reading 'producer')",
+          filename: 'https://arcward.app/assets/render-boot-BEjsw7QK.js',
+        }),
+      ).toBe(false);
+      expect(
+        dom.win.dispatch('error', {
+          message: "Uncaught ReferenceError: Cannot access 'x' before initialization",
+          filename: 'https://arcward.app/assets/boot-Ab12Cd34.js',
+        }),
+      ).toBe(false);
+      expect(
+        dom.win.dispatch('error', {
+          error: new SyntaxError(
+            "The requested module '/assets/grid-Ab12Cd34.js' does not provide an export named 'producer'",
+          ),
+        }),
+      ).toBe(false);
+      expect(dom.win.dispatch('error', {})).toBe(false);
+      expect(
+        reportWorkerError({ error: new TypeError('attachFieldGuide is not a function') }, 'render'),
+      ).toBe(false);
+      expect(onReload).not.toHaveBeenCalled();
+      expect(recovery.interceptedCount).toBe(0);
+
+      // Genuine stale worker boot chunk ErrorEvent on window 'error' triggers once-per-60s reload.
+      const prodWindowErr = {
+        error: new TypeError(
+          'Failed to fetch dynamically imported module: https://arcward.app/assets/render-boot-BEjsw7QK.js',
+        ),
+        message:
+          'Uncaught TypeError: Failed to fetch dynamically imported module: https://arcward.app/assets/render-boot-BEjsw7QK.js',
+        filename: 'https://arcward.app/assets/render-11223344.js',
+      };
+      expect(dom.win.dispatch('error', prodWindowErr)).toBe(true);
+      expect(onReload).toHaveBeenCalledTimes(1);
+      expect(recovery.interceptedCount).toBe(1);
+
+      // Safari-style ErrorEvent (error: null, filename carries chunk) inside cooldown shows notice
+      // and attributes chunk cleanly via filename without triggering a second reload.
+      nowMs += 5_000;
+      const safariErr = {
+        error: null,
+        message: 'Uncaught TypeError: Importing a module script failed.',
+        filename: 'https://arcward.app/assets/render-boot-BEjsw7QK.js',
+      };
+      expect(dom.win.dispatch('error', safariErr)).toBe(true);
+      expect(onReload).toHaveBeenCalledTimes(1);
+      expect(recovery.interceptedCount).toBe(2);
+      expect(dom.bodyChildren).toHaveLength(1);
+
+      // Worker error hook recovers cleanly too.
+      nowMs += 60_000;
+      expect(
+        reportWorkerError(
+          {
+            message:
+              'Failed to load module script: Expected a JavaScript-or-Wasm module script but the server responded with a MIME type of "text/html".',
+            filename: 'https://arcward.app/assets/sim-Ab12Cd34.js',
+          },
+          'sim',
+        ),
+      ).toBe(true);
+      expect(onReload).toHaveBeenCalledTimes(2);
+
+      flushObs();
+      expect(
+        records.filter((r) => r.k === 'event' && r.n === 'app.stale_chunk_reload'),
+      ).toHaveLength(2);
+      expect(records[0]?.d).toEqual({
+        source: 'window-error',
+        chunk: 'render-boot-BEjsw7QK.js',
+      });
+      const staleEvents = records.filter((r) => r.k === 'event' && r.n === 'web.stale-chunk');
+      expect(staleEvents).toHaveLength(1);
+      expect(staleEvents[0]?.d).toEqual({
+        source: 'window-error',
+        chunk: 'render-boot-BEjsw7QK.js',
+      });
+    } finally {
+      recovery.stop();
+    }
+
+    // Listener is cleanly removed on stop().
+    expect(
+      dom.win.dispatch('error', {
+        message:
+          'Uncaught TypeError: Failed to fetch dynamically imported module: https://arcward.app/assets/render-boot-BEjsw7QK.js',
+      }),
+    ).toBe(false);
   });
 });

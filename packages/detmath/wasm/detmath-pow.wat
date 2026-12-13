@@ -6,8 +6,8 @@
 ;; on browser main threads, Web Workers, and Node without async init.
 
 (module
-  ;; 2 pages (128 KiB) for bulk Float64Array batches (up to 4096 f64s per buffer).
-  (memory (export "mem") 2)
+  ;; Bounded 2 pages (128 KiB static cap) for bulk Float64Array batches (up to 4096 f64s per buffer).
+  (memory (export "mem") 2 2)
 
   (func $high_word (param $x f64) (result i32)
     (i32.wrap_i64 (i64.shr_u (i64.reinterpret_f64 (local.get $x)) (i64.const 32)))

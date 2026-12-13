@@ -122,3 +122,12 @@ export function buildPrepassVertSpecConstants(key: number): Record<string, numbe
 export function buildPrepassFarVertSpecConstants(key: number): Record<string, number> {
   return buildVertSpecConstants((key & 2) !== 0, (key & 4) !== 0, (key & 1) !== 0);
 }
+
+/**
+ * Lean prepass fragment stages (`fsPrepassLean`, `fsPrepassFarLean`, #5834) read no pipeline
+ * overrides; their vertex stages still take `buildPrepassVertSpecConstants` /
+ * `buildPrepassFarVertSpecConstants`.
+ */
+export function buildPrepassLeanSpecConstants(_key: number): Record<string, number> {
+  return {};
+}

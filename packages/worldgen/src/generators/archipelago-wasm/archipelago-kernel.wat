@@ -44,7 +44,7 @@
 ;;   104448 ..108672 : OUT_MAT[4225] (u8)
 
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   ;; xxHash32 lane update matching @arcward/noise and @arcward/rng bit-for-bit.
   (func $hashLane (param $h i32) (param $v i32) (result i32)

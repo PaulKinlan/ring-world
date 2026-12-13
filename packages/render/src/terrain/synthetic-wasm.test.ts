@@ -161,6 +161,14 @@ describe('render/terrain/synthetic WAT/WASM kernel (#736)', () => {
     ).toBe(true);
   });
 
+  it('bounds linear memory statically at 1 page and rejects growth (#5830)', () => {
+    const mod = new WebAssembly.Module(Buffer.from(SYNTHETIC_KERNEL_WASM_B64, 'base64'));
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
+  });
+
   it('meets Rule-9 tile generation CPU ceiling via measureBudget', async () => {
     const ring = debugRing();
     const key = { level: 0, ts: 7, tu: -2 } as const;

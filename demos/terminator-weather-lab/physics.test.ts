@@ -30,6 +30,11 @@ describe('terminator-weather-lab WAT/WASM & physics', () => {
     expect(wasmDisk.length).toBe(TERMINATOR_WASM_BYTES);
     expect(Buffer.compare(Buffer.from(decoded), wasmDisk)).toBe(0);
     expect(isTerminatorWasmAvailable()).toBe(true);
+
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(decoded));
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(2 * 65_536);
+    expect(() => mem.grow(1023)).toThrow(RangeError);
   });
 
   it('maintains < 1e-5 parity between WASM and TypeScript across presets & inertia', () => {
