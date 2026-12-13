@@ -473,7 +473,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'coral-atoll-v1',
-    pairingFlags: ['lagoon-shafts', 'water-caustics', 'sun-glitter'],
+    pairingFlags: ['reef-shoals', 'lagoon-shafts', 'water-caustics'],
   },
   {
     id: 'polar-icecap',
@@ -517,7 +517,7 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     ends: 'rim',
     bands: 1,
     generator: 'sea-stacks-v1',
-    pairingFlags: ['cliff-spray', 'coastal-surf', 'sun-glitter'],
+    pairingFlags: ['cliff-spray', 'coastal-surf', 'kelp-forest'],
   },
   {
     id: 'bioluminescent-fjords',

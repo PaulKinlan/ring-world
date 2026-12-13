@@ -15,6 +15,14 @@ struct SkyFlocksParams {
   // x: animTimeS (wrapped), y: motionScale (0 when reducedMotion, 1 otherwise),
   // z: drawDistanceM, w: hdrCap (hue-preserving linear radiance cap)
   config: vec4<f32>,
+  // xyz: ring skyFlock primary RGB, w: wingAspectMul [0.85, 1.55]
+  ringPrimary: vec4<f32>,
+  // xyz: ring skyFlock secondary RGB, w: flapRateMul [0.55, 2.0]
+  ringSecondary: vec4<f32>,
+  // xyz: ring skyFlock accent RGB, w: serenityAlpha [0, 1]
+  ringAccent: vec4<f32>,
+  // xyz: ring biolum RGB, w: biolumGain
+  ringBiolum: vec4<f32>,
 };
 
 const SF_HDR_CAP: f32 = 2.2;
@@ -67,7 +75,8 @@ fn ignDither(fragXY: vec2<f32>) -> f32 {
 @vertex
 fn vsSkyBird(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let bird = sfBirds[instIdx];
-  let distFade = clamp(bird.orientFade.z, 0.0, 1.0);
+  let serenityAlpha = clamp(sfParams.ringAccent.w, 0.0, 1.0);
+  let distFade = clamp(bird.orientFade.z, 0.0, 1.0) * serenityAlpha;
 
   var out: VOut;
   if (distFade <= 0.015) {
@@ -79,7 +88,8 @@ fn vsSkyBird(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let yaw = bird.orientFade.x;
   let bankRoll = bird.orientFade.y;
   let wingPhase = bird.orientFade.w;
-  let flapRate = bird.plumageRate.w;
+  let flapMul = clamp(sfParams.ringSecondary.w, 0.55, 2.0);
+  let flapRate = bird.plumageRate.w * flapMul;
 
   let animTime = sfParams.config.x;
   let motionScale = clamp(sfParams.config.y, 0.0, 1.0);
@@ -93,6 +103,8 @@ fn vsSkyBird(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let flapWave = sin(beatAngle - wingMask * 0.75);
 
   var lp = in.posWing.xyz;
+  let aspectMul = clamp(sfParams.ringPrimary.w, 0.85, 1.55);
+  lp.y *= mix(1.0, aspectMul, wingMask);
   // Gentle upward dihedral when thermalling + smooth sinusoidal articulation during wingbeats.
   let dihedralZ = 0.065 * wingMask;
   let beatZ = (0.28 * wingMask * wingMask + 0.08 * wingMask) * flapWave * flapEnvelope;
@@ -152,10 +164,12 @@ fn vsSkyBird(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     nLenSq > 1e-12,
   );
 
-  // Darken primary wingtips & tail trailing edges cleanly for crisp readable sky silhouettes.
+  // Ring-native air-lineage plumage driven by TreeOfLife skyFlock hues + dark wingtip accent.
   let accent = clamp(in.normAccent.w, 0.0, 1.0);
-  let tipTint = bird.plumageRate.rgb * 0.36;
-  let albedo = mix(bird.plumageRate.rgb, tipTint, accent);
+  let ringBody = mix(sfParams.ringPrimary.xyz, sfParams.ringSecondary.xyz, fract(wingPhase * 3.7));
+  let nativePlumage = mix(bird.plumageRate.rgb, clamp(ringBody * 1.35, vec3<f32>(0.04), vec3<f32>(0.92)), 0.72);
+  let tipTint = mix(nativePlumage * 0.36, sfParams.ringAccent.xyz * 0.65, 0.35);
+  let albedo = mix(nativePlumage, tipTint, accent);
 
   // Every bird triangle has a uniform face normal and affine wingMask, so vertex-evaluated
   // directional + backlit + hemispherical lighting matches per-fragment evaluation while

@@ -20,6 +20,7 @@ import {
   shouldHandleOptionsDrawerEscape,
   shouldToggleOptionsDrawerKey,
 } from './boot.ts';
+import { connectLifeDensity } from './life-density.ts';
 import {
   buildFieldPackOverrides,
   buildOptionsReloadFlagList,
@@ -534,6 +535,18 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(dialog?.open).toBe(true);
     expect(dialog?.getAttribute('closedby')).toBe('any');
     expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+
+    const postMessage = vi.fn();
+    const disconnect = connectLifeDensity({ postMessage }, '', false);
+    const serene = env.doc.getElementById('life-density-serene');
+    const rich = env.doc.getElementById('life-density-rich');
+    expect(serene?.getAttribute('aria-checked')).toBe('true');
+    serene?.dispatch('keydown', { key: 'ArrowRight', preventDefault: vi.fn() });
+    expect(rich?.getAttribute('aria-checked')).toBe('true');
+    expect(rich?.focusCount).toBe(1);
+    expect(loadOptionsPreferences(env.storage).lifeDensity).toBe('rich');
+    expect(postMessage).toHaveBeenLastCalledWith({ __arcwardLifeDensity: 'rich' });
+    disconnect();
 
     // Find Mute button & High Contrast button inside rendered dialog.
     const findAllMatching = (root: FakeEl, pred: (e: FakeEl) => boolean): FakeEl[] => {

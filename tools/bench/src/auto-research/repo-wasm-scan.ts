@@ -3,6 +3,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { REPO_ROOT } from '../discover.ts';
+import { type DistBundleAuditReport, scanBuiltDistWasmDuplication } from './dist-scanner.ts';
 import {
   buildWorkspaceEntryMap,
   collectRealmSeeds,
@@ -48,7 +49,11 @@ export interface ScannedWasmLifecycleEntry {
   readonly residencyClass: WasmResidencyClass;
   readonly threadRealms: readonly RuntimeThreadRealm[];
   readonly threadFanOut: number;
+  readonly mobileThreadFanOut: number;
   readonly estimatedResidentRamBytes: number;
+  readonly estimatedMobileResidentRamBytes: number;
+  readonly ramToCodeRatio: number;
+  readonly distOccurrences: number;
 }
 
 export interface RepoWasmLifecycleReport {
@@ -58,7 +63,12 @@ export interface RepoWasmLifecycleReport {
   readonly totalRawWasmBytes: number;
   readonly totalGzipWasmBytes: number;
   readonly totalEstimatedResidentRamBytes: number;
+  readonly totalEstimatedMobileResidentRamBytes: number;
   readonly totalColdBootMs: number;
+  readonly unboundedMemoryCount: number;
+  readonly fixedWidthSimdCount: number;
+  readonly relaxedSimdViolationCount: number;
+  readonly distAudit: DistBundleAuditReport;
   readonly byResidency: Readonly<Record<WasmResidencyClass, number>>;
   readonly byRealm: Readonly<Record<RuntimeThreadRealm, number>>;
   readonly modules: readonly ScannedWasmLifecycleEntry[];
@@ -192,6 +202,7 @@ function buildFileReachability(
  */
 export function scanRepoWasmLifecycle(opts?: {
   readonly repoRoot?: string;
+  readonly distDir?: string;
   readonly samples?: number;
   readonly timestamp?: string;
 }): RepoWasmLifecycleReport {
@@ -256,8 +267,13 @@ export function scanRepoWasmLifecycle(opts?: {
   let totalRawWasmBytes = 0;
   let totalGzipWasmBytes = 0;
   let totalEstimatedResidentRamBytes = 0;
+  let totalEstimatedMobileResidentRamBytes = 0;
   let totalColdBootMs = 0;
-  const modules: ScannedWasmLifecycleEntry[] = [];
+  let unboundedMemoryCount = 0;
+  let fixedWidthSimdCount = 0;
+  let relaxedSimdViolationCount = 0;
+  const wasmPathBySha = new Map<string, string>();
+  const modules: Omit<ScannedWasmLifecycleEntry, 'distOccurrences'>[] = [];
 
   for (const absWasm of wasmAbs) {
     const wasmPath = toPosix(relative(repoRoot, absWasm));
@@ -315,11 +331,13 @@ export function scanRepoWasmLifecycle(opts?: {
 
     const threadRealms = [...reach.keys()].sort();
     let threadFanOut = 0;
+    let mobileThreadFanOut = 0;
     let hasEager = false;
     let hasLazy = false;
     let hasEphemeral = false;
     for (const [realm, info] of reach) {
       threadFanOut += info.workers;
+      mobileThreadFanOut += realm === 'worldgen' ? 1 : info.workers;
       byRealm[realm]++;
       hasEager ||= info.eager;
       hasLazy ||= info.lazy;
@@ -337,12 +355,20 @@ export function scanRepoWasmLifecycle(opts?: {
               ? 'ephemeral'
               : 'demo-only';
     const estimatedResidentRamBytes = binary.memory.initialBytes * threadFanOut;
+    const estimatedMobileResidentRamBytes = binary.memory.initialBytes * mobileThreadFanOut;
+    const ramToCodeRatio =
+      binary.byteLength > 0 ? Math.round(estimatedResidentRamBytes / binary.byteLength) : 0;
 
     byResidency[residencyClass]++;
     totalRawWasmBytes += binary.byteLength;
     totalGzipWasmBytes += binary.gzipBytes;
     totalEstimatedResidentRamBytes += estimatedResidentRamBytes;
+    totalEstimatedMobileResidentRamBytes += estimatedMobileResidentRamBytes;
     totalColdBootMs += coldCost.totalMs * Math.max(1, threadFanOut);
+    if (binary.unboundedMemory) unboundedMemoryCount++;
+    if (binary.simdTier === 'fixed-width-v128') fixedWidthSimdCount++;
+    if (binary.relaxedSimdOpcodes.length > 0) relaxedSimdViolationCount++;
+    wasmPathBySha.set(binary.sha256, wasmPath);
 
     modules.push({
       wasmPath,
@@ -356,20 +382,39 @@ export function scanRepoWasmLifecycle(opts?: {
       residencyClass,
       threadRealms,
       threadFanOut,
+      mobileThreadFanOut,
       estimatedResidentRamBytes,
+      estimatedMobileResidentRamBytes,
+      ramToCodeRatio,
     });
   }
 
+  const distAudit = scanBuiltDistWasmDuplication({
+    repoRoot,
+    ...(opts?.distDir ? { distDir: opts.distDir } : {}),
+    wasmPathBySha256: wasmPathBySha,
+    samples: 1,
+  });
+  const occBySha = new Map(distAudit.duplicates.map((d) => [d.sha256, d.occurrences]));
+
   return {
     generatedAt: opts?.timestamp ?? new Date().toISOString(),
-    repoRoot,
+    repoRoot: '.',
     totalWasmModules: modules.length,
     totalRawWasmBytes,
     totalGzipWasmBytes,
     totalEstimatedResidentRamBytes,
+    totalEstimatedMobileResidentRamBytes,
     totalColdBootMs,
+    unboundedMemoryCount,
+    fixedWidthSimdCount,
+    relaxedSimdViolationCount,
+    distAudit,
     byResidency,
     byRealm,
-    modules,
+    modules: modules.map((m) => ({
+      ...m,
+      distOccurrences: occBySha.get(m.binary.sha256) ?? 0,
+    })),
   };
 }

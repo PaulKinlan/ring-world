@@ -20,7 +20,7 @@ import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 export const WATER_CAUSTICS_FLAG = 'water-caustics';
-export const WATER_CAUSTICS_PASS_ORDER = PASS_ORDER.water + 3; // 283: after water (280), before coastal-surf (284)
+export const WATER_CAUSTICS_PASS_ORDER = PASS_ORDER.water + 3; // 283: after water (280), before coastal-surf (284) & reef-shoals (285)
 
 export const WATER_CAUSTICS_CELL_M = 24;
 export const WATER_CAUSTICS_GRID_RADIUS = 8; // 17x17 cells => +-192 m range

@@ -11,6 +11,7 @@ import {
   type ScannedWasmLifecycleEntry,
   WASM_PAGE_BYTES,
   type WasmResidencyClass,
+  type WasmSimdTier,
 } from './lifecycle.ts';
 
 export const SYNC_WASM_BYTE_CAP = 4_096;
@@ -69,6 +70,9 @@ export interface WatVsTsDecision extends WatVsTsCandidateInput {
   readonly amortizedNetMs: number | null;
   readonly threadFanOut: number;
   readonly estimatedResidentRamBytes: number;
+  readonly ramToCodeRatio: number;
+  readonly savedMsPerMiBResident: number;
+  readonly simdTier: WasmSimdTier;
   readonly fitsSyncCap: boolean;
   readonly zeroImports: boolean;
   readonly roiScore: number;
@@ -262,6 +266,12 @@ export function classifyWatVsTsCandidate(
     speedupRatio * (1 + impactWeight) * capHeadroomBonus * algoPenalty * 10,
   );
 
+  const ramToCodeRatio = actualBytes > 0 ? Math.round(estimatedResidentRamBytes / actualBytes) : 0;
+  const sessionSavedMs = savedMsPerCall * (input.sessionCalls ?? Math.max(1, callsPerFrame * 3600));
+  const residentMiB = estimatedResidentRamBytes / (1024 * 1024);
+  const savedMsPerMiBResident = residentMiB > 0 ? sessionSavedMs / residentMiB : 0;
+  const simdTier: WasmSimdTier = lifecycle?.binary.simdTier ?? 'scalar';
+
   return {
     ...input,
     estimatedWasmBytes: actualBytes,
@@ -274,6 +284,9 @@ export function classifyWatVsTsCandidate(
     amortizedNetMs,
     threadFanOut,
     estimatedResidentRamBytes,
+    ramToCodeRatio,
+    savedMsPerMiBResident,
+    simdTier,
     fitsSyncCap,
     zeroImports,
     roiScore,
@@ -470,7 +483,7 @@ export function buildWatVsTsReport(opts?: {
 
   return {
     generatedAt: opts?.timestamp ?? new Date().toISOString(),
-    repoRoot,
+    repoRoot: '.',
     scannedKernelCount: kernels.length,
     syncCapViolations: kernels.filter((k) => !k.withinSyncCap || !k.valid).length,
     nonZeroImportViolations: kernels.filter((k) => k.importsCount !== 0).length,

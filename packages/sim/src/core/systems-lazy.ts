@@ -78,9 +78,30 @@ export const LAZY_SYSTEM_METADATA: Readonly<Record<string, SystemMeta>> = {
   'weather-terminator': { flag: 'terminator-weather' },
 };
 
-// Negative globs exclude the 8 statically imported core systems so Vite emits zero
-// `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings while still auto-discovering any new system folder.
-const LAZY_SYSTEM_LOADERS: Readonly<Record<string, () => Promise<SystemModule>>> =
+/**
+ * Default-on bare `/` lazy sim system ids bundled into `./default-lazy-systems.ts` so bare `/`
+ * fetches 1 chunk instead of 5 staggered per-system chunks (`#5607`), while keeping all 10 opt-in
+ * systems split on demand.
+ */
+export const DEFAULT_BOOT_LAZY_SYSTEM_IDS: readonly string[] = [
+  'building',
+  'echo-stones',
+  'ecology',
+  'fauna',
+  'markings',
+];
+
+let defaultLazySystemsPromise: Promise<typeof import('./default-lazy-systems.ts')> | null = null;
+
+function loadDefaultLazySystemsBundle(): Promise<typeof import('./default-lazy-systems.ts')> {
+  defaultLazySystemsPromise ??= import('./default-lazy-systems.ts');
+  return defaultLazySystemsPromise;
+}
+
+// Negative globs exclude the 8 statically imported core systems and the 5 bundled default-on
+// lazy systems so Vite emits zero `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings and zero facade chunks
+// while still auto-discovering any opt-in or future system folder.
+const OPT_IN_SYSTEM_LOADERS: Readonly<Record<string, () => Promise<SystemModule>>> =
   import.meta.glob<SystemModule>([
     '../*/system.ts',
     '!../atlas/system.ts',
@@ -91,7 +112,27 @@ const LAZY_SYSTEM_LOADERS: Readonly<Record<string, () => Promise<SystemModule>>>
     '!../player/system.ts',
     '!../survey/system.ts',
     '!../water/system.ts',
+    '!../building/system.ts',
+    '!../echo-stones/system.ts',
+    '!../ecology/system.ts',
+    '!../fauna/system.ts',
+    '!../markings/system.ts',
   ]);
+
+const LAZY_SYSTEM_LOADERS: Readonly<Record<string, () => Promise<SystemModule>>> = {
+  ...OPT_IN_SYSTEM_LOADERS,
+  ...Object.fromEntries(
+    DEFAULT_BOOT_LAZY_SYSTEM_IDS.map((id) => [
+      `../${id}/system.ts`,
+      async (): Promise<SystemModule> => {
+        const { DEFAULT_LAZY_SYSTEM_MODULES } = await loadDefaultLazySystemsBundle();
+        const mod = DEFAULT_LAZY_SYSTEM_MODULES[id];
+        if (!mod) throw new Error(`missing default lazy sim system module "${id}"`);
+        return mod;
+      },
+    ]),
+  ),
+};
 
 /** Validates and orders a list of `System` objects by `order`, then `name`, rejecting duplicates. */
 export function sortSystems(systems: readonly System[]): System[] {

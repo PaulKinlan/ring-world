@@ -7,5 +7,10 @@ export {
   formatLedgerDiffMarkdown,
   type LedgerRegression,
 } from './regression.ts';
-export { type PassTiming, type PerfLedgerEntry, validateLedgerEntry } from './schema.ts';
+export {
+  type PassTiming,
+  type PerfLedgerEntry,
+  type PerfLedgerLifecycleSummary,
+  validateLedgerEntry,
+} from './schema.ts';
 export { appendLedgerEntry, readLedger } from './store.ts';

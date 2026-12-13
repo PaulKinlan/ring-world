@@ -42,6 +42,10 @@ import {
   MIN_CAMERA_FOV_DEG,
 } from '../options-drawer/preferences.ts';
 import { SHARED_WORLD_SYNC_FLAG as SHARED_WORLD_TYPES_FLAG } from '../shared-world/types.ts';
+import {
+  collectRenderWorkerBridgeLoaders,
+  DEFAULT_BOOT_BRIDGE_PATHS,
+} from '../workers/render-bridges-lazy.ts';
 
 const FORBIDDEN_EAGER_PACKAGES = new Set([
   '@arcward/audio',
@@ -517,5 +521,21 @@ describe('cold-boot bundle diet guards', () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it('keeps default-on Render Worker bridges consolidated while leaving opt-in bridges split (#5607)', () => {
+    const discoveredPaths = new Set(collectRenderWorkerBridgeLoaders().map(([p]) => p));
+    expect(DEFAULT_BOOT_BRIDGE_PATHS.length).toBeGreaterThanOrEqual(8);
+    for (const path of DEFAULT_BOOT_BRIDGE_PATHS) {
+      expect(discoveredPaths.has(path), `default bridge ${path} must exist`).toBe(true);
+    }
+    for (const optIn of [
+      '../rim-aurora/render-bridge.ts',
+      '../sky-trails/render-bridge.ts',
+      '../system-space/render-bridge.ts',
+      '../transit/render-bridge.ts',
+    ]) {
+      expect(DEFAULT_BOOT_BRIDGE_PATHS).not.toContain(optIn);
+    }
   });
 });

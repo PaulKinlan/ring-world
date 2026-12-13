@@ -92,7 +92,7 @@ export function decodeModelsWasmBase64(b64: string): Uint8Array<ArrayBuffer> {
     }
     return out;
   }
-  const B = (globalThis as { Buffer?: typeof Buffer }).Buffer;
+  const B = (globalThis as { Buffer?: { from(s: string, enc: string): Uint8Array } }).Buffer;
   if (!B) {
     throw new Error('Cannot decode models WASM bytes: neither atob nor Buffer is available');
   }

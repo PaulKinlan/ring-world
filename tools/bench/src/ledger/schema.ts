@@ -4,6 +4,16 @@ export interface PassTiming {
   readonly p95: number;
 }
 
+export interface PerfLedgerLifecycleSummary {
+  readonly wasmCount: number;
+  readonly wasmResidentDesktopMiB: number;
+  readonly wasmResidentMobileMiB: number;
+  readonly wasmColdCompileMs: number;
+  readonly wasmDistDuplicationFactor: number;
+  readonly jsDistParseMs: number;
+  readonly benchCoverageWorkspaces?: number;
+}
+
 export interface PerfLedgerEntry {
   readonly v: 1;
   readonly commit: string;
@@ -15,6 +25,7 @@ export interface PerfLedgerEntry {
   readonly frameTotalMs: Readonly<Record<string, PassTiming>>;
   readonly bundleGzipKb?: Readonly<Record<string, number>>;
   readonly watVsTsRatio?: Readonly<Record<string, number>>;
+  readonly lifecycle?: PerfLedgerLifecycleSummary;
 }
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -75,6 +86,40 @@ function readOptionalNumericMap(
   return out;
 }
 
+function readOptionalLifecycle(raw: unknown): PerfLedgerLifecycleSummary | undefined {
+  if (raw === undefined) return undefined;
+  const rec = assertPlainObject(raw, 'lifecycle');
+  const wasmCount = readFiniteNonNeg(rec.wasmCount, 'lifecycle.wasmCount');
+  if (!Number.isInteger(wasmCount)) {
+    throw new Error('lifecycle.wasmCount: expected non-negative integer');
+  }
+  const benchCoverageWorkspaces =
+    rec.benchCoverageWorkspaces === undefined
+      ? undefined
+      : readFiniteNonNeg(rec.benchCoverageWorkspaces, 'lifecycle.benchCoverageWorkspaces');
+  if (benchCoverageWorkspaces !== undefined && !Number.isInteger(benchCoverageWorkspaces)) {
+    throw new Error('lifecycle.benchCoverageWorkspaces: expected non-negative integer');
+  }
+  return {
+    wasmCount,
+    wasmResidentDesktopMiB: readFiniteNonNeg(
+      rec.wasmResidentDesktopMiB,
+      'lifecycle.wasmResidentDesktopMiB',
+    ),
+    wasmResidentMobileMiB: readFiniteNonNeg(
+      rec.wasmResidentMobileMiB,
+      'lifecycle.wasmResidentMobileMiB',
+    ),
+    wasmColdCompileMs: readFiniteNonNeg(rec.wasmColdCompileMs, 'lifecycle.wasmColdCompileMs'),
+    wasmDistDuplicationFactor: readFiniteNonNeg(
+      rec.wasmDistDuplicationFactor,
+      'lifecycle.wasmDistDuplicationFactor',
+    ),
+    jsDistParseMs: readFiniteNonNeg(rec.jsDistParseMs, 'lifecycle.jsDistParseMs'),
+    ...(benchCoverageWorkspaces !== undefined ? { benchCoverageWorkspaces } : {}),
+  };
+}
+
 /** Validates an untrusted object into a strict `PerfLedgerEntry` (`v === 1`). */
 export function validateLedgerEntry(raw: unknown): PerfLedgerEntry {
   const rec = assertPlainObject(raw, 'ledger entry');
@@ -87,6 +132,7 @@ export function validateLedgerEntry(raw: unknown): PerfLedgerEntry {
   }
   const bundleGzipKb = readOptionalNumericMap(rec.bundleGzipKb, 'bundleGzipKb');
   const watVsTsRatio = readOptionalNumericMap(rec.watVsTsRatio, 'watVsTsRatio');
+  const lifecycle = readOptionalLifecycle(rec.lifecycle);
 
   return {
     v: 1,
@@ -99,5 +145,6 @@ export function validateLedgerEntry(raw: unknown): PerfLedgerEntry {
     frameTotalMs: readTimingMap(rec.frameTotalMs, 'frameTotalMs'),
     ...(bundleGzipKb !== undefined ? { bundleGzipKb } : {}),
     ...(watVsTsRatio !== undefined ? { watVsTsRatio } : {}),
+    ...(lifecycle !== undefined ? { lifecycle } : {}),
   };
 }
