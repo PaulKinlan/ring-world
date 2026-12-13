@@ -1,4 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,6 +22,53 @@ import {
 } from './d1-template.ts';
 
 const createdDirs: string[] = [];
+
+describe('ephemeral collector state', () => {
+  it.each(['exit', 'SIGINT', 'SIGTERM'])('cleans up temporary roots on %s', (event) => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+      import setup, { D1_TEMPLATE_ROOT_ENV } from './src/test/global-setup.ts';
+      import { createCollectorTemp } from './src/test/d1-template.ts';
+      setup();
+      console.log(JSON.stringify([process.env[D1_TEMPLATE_ROOT_ENV],createCollectorTemp().root]));
+      if ('${event}' !== 'exit') {
+        setInterval(()=>{}, 1000);
+        process.kill(process.pid, '${event}');
+      }
+    `,
+      ],
+      { encoding: 'utf8', timeout: 10000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.signal ?? result.status, result.stderr).toBe(event === 'exit' ? 0 : event);
+    for (const dir of JSON.parse(result.stdout) as string[]) {
+      expect(dir.startsWith(join(tmpdir(), 'arcward-collector-'))).toBe(true);
+      expect(existsSync(dir)).toBe(false);
+    }
+  });
+  it('starts and disposes a real Worker without touching developer Wrangler state', async () => {
+    const { packageDir, startTestWorker } = await import('./worker.ts');
+    const dir = join(packageDir, '.wrangler/state');
+    const snapshot = () =>
+      existsSync(dir)
+        ? readdirSync(dir, { recursive: true, encoding: 'utf8' })
+            .sort()
+            .map((file) => [file, statSync(join(dir, file)).mtimeMs])
+        : [];
+    const before = snapshot();
+    const worker = await startTestWorker();
+    try {
+      expect(snapshot()).toEqual(before);
+    } finally {
+      await worker.dispose();
+    }
+    expect(snapshot()).toEqual(before);
+  });
+});
 
 function makeTempRoot(): string {
   const dir = mkdtempSync(join(tmpdir(), 'arcward-d1-template-test-'));
