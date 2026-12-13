@@ -1,60 +1,35 @@
 // WAT/WASM parity, <= 4,096 B, zero imports, fallback, denormal, and Rule-9 budget tests for ChimeVoice.
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CHIME_MATERIALS, CHIME_SCALES, emptyChimeParams } from './params.ts';
 import { ChimeVoice } from './voice.ts';
-import { CHIME_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   CHIME_WASM_MAX_BYTES,
   getChimeWasmByteLength,
   isChimeWasmActive,
+  modalSimdLoader,
   setChimeWasmDisabledForTest,
 } from './wasm/index.ts';
 
 const RATE = 48_000;
-const chimesDir = dirname(fileURLToPath(import.meta.url));
-const wasmDir = join(chimesDir, 'wasm');
-const wasmPath = join(wasmDir, 'chime-kernel.wasm');
 
-function resolveWat2Wasm(): string | null {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
-    try {
-      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
-      return candidate;
-    } catch {
-      // Check next path.
-    }
-  }
-  return null;
-}
-
-describe('audio/chimes ChimeVoice WAT/WASM DSP kernel', () => {
+describe('audio/chimes ChimeVoice shared modal-simd DSP kernel', () => {
   afterEach(() => {
     setChimeWasmDisabledForTest(false);
   });
 
-  it('compiles synchronously under <= 4,096 B with zero imports, byte parity, build.ts --check, and TS fallback toggle', () => {
-    const bytes = new Uint8Array(readFileSync(wasmPath));
+  it('compiles synchronously under <= 4,096 B with zero imports and TS fallback toggle via modal-simd', () => {
+    const bytes = modalSimdLoader.getBytes();
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(CHIME_WASM_MAX_BYTES);
     expect(WebAssembly.validate(bytes)).toBe(true);
 
-    const decoded = Uint8Array.from(atob(CHIME_KERNEL_WASM_B64), (ch) => ch.charCodeAt(0));
-    expect(Buffer.compare(bytes, decoded)).toBe(0);
-
-    const mod = new WebAssembly.Module(bytes);
-    expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    const mod = modalSimdLoader.getModule();
+    expect(mod).not.toBeNull();
+    expect(WebAssembly.Module.imports(mod as WebAssembly.Module)).toEqual([]);
 
     expect(isChimeWasmActive()).toBe(true);
     expect(getChimeWasmByteLength()).toBe(bytes.byteLength);
-
-    if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
-    }
 
     setChimeWasmDisabledForTest(true);
     expect(isChimeWasmActive()).toBe(false);

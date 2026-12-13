@@ -313,5 +313,20 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       expect(names, `${label} plugins`).toContain('arcward-changelog');
       expect(names, `${label} plugins`).toContain('arcward-benchmarks-data');
     }
+
+    const serveNames = (serveCfg.plugins ?? [])
+      .flat()
+      .map((p) => (p && typeof p === 'object' && 'name' in p ? String(p.name) : ''));
+    const buildNames = (buildCfg.plugins ?? [])
+      .flat()
+      .map((p) => (p && typeof p === 'object' && 'name' in p ? String(p.name) : ''));
+    const proxyIdx = serveNames.indexOf('arcward-collector-proxy');
+    expect(proxyIdx).toBeGreaterThan(-1);
+    for (const devPlugin of ['arcward-sculpt-nano-banana', 'arcward-sculpt-models']) {
+      const idx = serveNames.indexOf(devPlugin);
+      expect(idx, `${devPlugin} must register before collectorProxy in serve`).toBeGreaterThan(-1);
+      expect(idx, `${devPlugin} before collectorProxy`).toBeLessThan(proxyIdx);
+      expect(buildNames, `${devPlugin} must stay out of prod build`).not.toContain(devPlugin);
+    }
   });
 });

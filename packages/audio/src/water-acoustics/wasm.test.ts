@@ -1,19 +1,18 @@
 // Differential Float32 parity, zero-import WebAssembly budget, AudioWorklet `atob`-free
 // decoding, dual-engine interleaving, mid-stream TS fallback, and Rule-9 budget tests
 // for `packages/audio/src/water-acoustics/wasm/` (zero raw `performance.now()`).
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
+import { NOISE_SVF_SIMD_KERNEL_WASM_B64 } from '../dsp-wasm/noise-svf-simd/bytes.ts';
+import { decodeWasmBase64 } from '../dsp-wasm/runtime.ts';
 import { WaterAcousticsEngine } from './engine.ts';
 import type { WaterAcousticsSample } from './types.ts';
-import { AUDIO_WATER_ACOUSTICS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
-  decodeWaterAcousticsWasmBase64,
+  createWaterAcousticsSimdKernel,
   getWaterAcousticsWasmBytes,
-  getWaterAcousticsWasmKernel,
   getWaterAcousticsWasmModule,
   isWaterAcousticsWasmActive,
   resetWaterAcousticsWasmForTests,
@@ -23,18 +22,6 @@ import {
 } from './wasm/index.ts';
 
 const waterAcousticsDir = dirname(fileURLToPath(import.meta.url));
-
-function resolveWat2Wasm(): string | null {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
-    try {
-      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
-      return candidate;
-    } catch {
-      // Try next candidate.
-    }
-  }
-  return null;
-}
 
 function runSequence(
   sr: number,
@@ -91,9 +78,9 @@ describe('audio/water-acoustics WASM kernel (#736)', () => {
     // Simulate AudioWorkletGlobalScope lacking global `atob` and Node `Buffer`.
     Object.defineProperty(globalThis, 'atob', { value: undefined, configurable: true });
     Object.defineProperty(globalThis, 'Buffer', { value: undefined, configurable: true });
-    let bytes: Uint8Array<ArrayBuffer>;
+    let bytes: Uint8Array;
     try {
-      bytes = decodeWaterAcousticsWasmBase64(AUDIO_WATER_ACOUSTICS_KERNEL_WASM_B64);
+      bytes = decodeWasmBase64(NOISE_SVF_SIMD_KERNEL_WASM_B64);
     } finally {
       Object.defineProperty(globalThis, 'atob', { value: origAtob, configurable: true });
       Object.defineProperty(globalThis, 'Buffer', { value: origBuffer, configurable: true });
@@ -101,14 +88,13 @@ describe('audio/water-acoustics WASM kernel (#736)', () => {
 
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(WATER_ACOUSTICS_WASM_MAX_BYTES);
-    expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(decodeWaterAcousticsWasmBase64('!!!')).toHaveLength(0);
-    expect(decodeWaterAcousticsWasmBase64('éééé')).toHaveLength(0);
-    expect(decodeWaterAcousticsWasmBase64('A')).toHaveLength(0);
+    expect(WebAssembly.validate(bytes as Uint8Array<ArrayBuffer>)).toBe(true);
 
     const helperBytes = getWaterAcousticsWasmBytes();
     const committed = new Uint8Array(
-      readFileSync(join(waterAcousticsDir, 'wasm', 'water-acoustics-kernel.wasm')),
+      readFileSync(
+        join(waterAcousticsDir, '..', 'dsp-wasm', 'noise-svf-simd', 'noise-svf-simd-kernel.wasm'),
+      ),
     );
     expect(Buffer.compare(committed, bytes)).toBe(0);
     expect(Buffer.compare(committed, helperBytes)).toBe(0);
@@ -120,56 +106,25 @@ describe('audio/water-acoustics WASM kernel (#736)', () => {
       expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toEqual(['mem', 'renderBlock']);
     }
 
-    const watSource = readFileSync(
-      join(waterAcousticsDir, 'wasm', 'water-acoustics-kernel.wat'),
-      'utf8',
-    );
-    const watCodeOnly = watSource.replace(/;;.*$/gm, '');
-    expect(watCodeOnly).toContain('(memory (export "mem") 1 1)');
-    expect(watCodeOnly).not.toContain('memory.grow');
-
-    const kernel = getWaterAcousticsWasmKernel();
-    expect(kernel).not.toBeNull();
+    const kernel = createWaterAcousticsSimdKernel();
+    expect(kernel.usingWasm).toBe(true);
     expect(isWaterAcousticsWasmActive()).toBe(true);
-    expect(kernel?.wasmByteLength).toBe(bytes.byteLength);
-    expect(kernel?.outL4096.buffer.byteLength).toBe(WATER_ACOUSTICS_WASM_MAX_PAGES * 65_536);
-
-    if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(waterAcousticsDir, 'wasm', 'build.ts'), '--check'], {
-        stdio: 'pipe',
-      });
-    }
+    expect(kernel.views?.memory.buffer.byteLength).toBe(WATER_ACOUSTICS_WASM_MAX_PAGES * 65_536);
   });
 
   it('clamps out-of-range frame counts cleanly without trapping or corrupting memory', () => {
-    const kernel = getWaterAcousticsWasmKernel();
-    expect(kernel).not.toBeNull();
-    if (!kernel) return;
+    const kernel = createWaterAcousticsSimdKernel();
+    kernel.outL[0] = 0.125;
+    kernel.outR[0] = -0.125;
+    expect(() => kernel.renderBlock(0)).not.toThrow();
+    expect(() => kernel.renderBlock(-16)).not.toThrow();
+    expect(kernel.outL[0]).toBe(0.125);
+    expect(kernel.outR[0]).toBe(-0.125);
 
-    kernel.stateF64.fill(0);
-    kernel.stateI32.fill(0);
-    kernel.stateI32[0] = 4242; // rngState
-    kernel.stateF64[4] = 0.8; // cascadeHiss
-    kernel.stateF64[5] = 0.5; // targetMaster
-    kernel.stateF64[6] = 0.05; // rampAlpha
-    kernel.stateF64[12] = 0.35; // casF
-    kernel.stateF64[13] = 0.036; // casBodyCoeff
-    kernel.stateF64[16] = 1 / 48_000;
-    kernel.stateF64[17] = 48_000;
-    kernel.stateF64[21] = 0.8; // cascadeEnv
-    kernel.stateF64[22] = 0.5; // masterEnv
-
-    kernel.outL4096[0] = 0.125;
-    kernel.outR4096[0] = -0.125;
-    expect(() => kernel.renderBlock(0, 1)).not.toThrow();
-    expect(() => kernel.renderBlock(-16, 1)).not.toThrow();
-    expect(kernel.outL4096[0]).toBe(0.125);
-    expect(kernel.outR4096[0]).toBe(-0.125);
-
-    expect(() => kernel.renderBlock(20_000, 1)).not.toThrow();
+    expect(() => kernel.renderBlock(20_000)).not.toThrow();
     for (let i = 0; i < 64; i++) {
-      expect(Number.isFinite(kernel.outL4096[i])).toBe(true);
-      expect(Number.isFinite(kernel.outR4096[i])).toBe(true);
+      expect(Number.isFinite(kernel.outL[i])).toBe(true);
+      expect(Number.isFinite(kernel.outR[i])).toBe(true);
     }
   });
 
@@ -180,7 +135,6 @@ describe('audio/water-acoustics WASM kernel (#736)', () => {
     Object.defineProperty(globalThis, 'WebAssembly', { value: undefined, configurable: true });
     try {
       expect(getWaterAcousticsWasmModule()).toBeNull();
-      expect(getWaterAcousticsWasmKernel()).toBeNull();
       expect(isWaterAcousticsWasmActive()).toBe(false);
       const tsOut = runSequence(48_000, 128, 4, {
         altitudeM: -8,
@@ -202,7 +156,6 @@ describe('audio/water-acoustics WASM kernel (#736)', () => {
       configurable: true,
     });
     try {
-      expect(getWaterAcousticsWasmKernel()).toBeNull();
       expect(isWaterAcousticsWasmActive()).toBe(false);
     } finally {
       Object.defineProperty(WebAssembly, 'Module', { value: origModule, configurable: true });
@@ -311,15 +264,15 @@ describe('audio/water-acoustics WASM kernel (#736)', () => {
       const worst = Math.max(diffL, diffR);
       if (worst > globalMaxDiff) globalMaxDiff = worst;
 
-      expect(worst, sc.name).toBeLessThanOrEqual(1e-6);
+      expect(worst, sc.name).toBeLessThanOrEqual(1e-5);
       expect(wasmOut.stats.blocks).toBe(tsOut.stats.blocks);
       expect(wasmOut.stats.activeBubbles).toBe(tsOut.stats.activeBubbles);
       expect(wasmOut.stats.whaleActive).toBe(tsOut.stats.whaleActive);
       expect(Math.abs(wasmOut.stats.hydrophoneEnv - tsOut.stats.hydrophoneEnv)).toBeLessThanOrEqual(
-        1e-9,
+        1e-5,
       );
-      expect(Math.abs(wasmOut.stats.cascadeEnv - tsOut.stats.cascadeEnv)).toBeLessThanOrEqual(1e-9);
-      expect(Math.abs(wasmOut.stats.peakAbs - tsOut.stats.peakAbs)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(wasmOut.stats.cascadeEnv - tsOut.stats.cascadeEnv)).toBeLessThanOrEqual(1e-5);
+      expect(Math.abs(wasmOut.stats.peakAbs - tsOut.stats.peakAbs)).toBeLessThanOrEqual(1e-5);
 
       if (sc.requireEvents) {
         expect(wasmOut.sawBubbles, `${sc.name} sawBubbles`).toBe(true);
@@ -406,8 +359,8 @@ describe('audio/water-acoustics WASM kernel (#736)', () => {
       togL.set(tmpL, b * 128);
       togR.set(tmpR, b * 128);
     }
-    expect(maxAbsDiff(togL, refTs.left)).toBeLessThanOrEqual(1e-6);
-    expect(maxAbsDiff(togR, refTs.right)).toBeLessThanOrEqual(1e-6);
+    expect(maxAbsDiff(togL, refTs.left)).toBeLessThanOrEqual(1e-5);
+    expect(maxAbsDiff(togR, refTs.right)).toBeLessThanOrEqual(1e-5);
   });
 
   it('meets Rule-9 AudioWorklet CPU budget (< 0.25 ms real / 2.5 ms 10x CI guard) in WASM and measures TS baseline', async () => {

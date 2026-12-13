@@ -448,17 +448,31 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
     });
     const uniformWriter = new FrameUniformWriter();
     const toCamera = new Float64Array([64, 0, -20]);
-    const querySet = hasTs ? device.createQuerySet({ type: 'timestamp', count: 4 }) : null;
+    const { hero, software } = tierForAdapter(adapter);
+    // Apple GPUs ramp their clock (DVFS) only under sustained load. Timing frames one at a time with
+    // a readback after each lets the GPU idle between frames and stay at its low clock, so the same
+    // shader measured 0.34 ms or 0.73 ms run to run (#5889). Instead: keep the GPU busy for a few
+    // hundred frames first, then record every measured frame's timestamps back-to-back into one
+    // query set and read them all back once at the end.
+    const measuredFrames = software ? 4 : 32;
+    const clockWarmFrames = software ? 2 : 480;
+    const clockWarmBatch = 32;
+    // Up to 2 timed render passes per frame (half-res lighting + composite), 2 timestamps each.
+    const tsPerFrame = 4;
+    const tsCount = measuredFrames * tsPerFrame;
+    const querySet = hasTs ? device.createQuerySet({ type: 'timestamp', count: tsCount }) : null;
     const resolveBuf = hasTs
       ? device.createBuffer({
-          size: 32,
+          size: tsCount * 8,
           usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
         })
       : null;
     const readBuf = hasTs
-      ? device.createBuffer({ size: 32, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      ? device.createBuffer({
+          size: tsCount * 8,
+          usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        })
       : null;
-    const { hero, software } = tierForAdapter(adapter);
     const { width, height } = hero;
     const colorTex = device.createTexture({
       size: [width, height],
@@ -545,8 +559,6 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
       pass.setRing(ring);
       const colorView = colorTex.createView();
       const depthView = depthTex.createView();
-      const totalFrames = software ? 6 : 45;
-      const warmupFrames = software ? 2 : 20;
 
       for (const coalescedMode of [false, true]) {
         for (const sc of scenarios) {
@@ -597,8 +609,10 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
             await pass.waitForPendingPipelines();
           }
 
-          const samplesMs: number[] = [];
-          for (let f = 0; f < totalFrames; f++) {
+          // One frame: clear the scene targets, then run the pass. When `tsBase` is set, each render
+          // pass the pass opens (half-res lighting, composite; at most 2) gets begin/end timestamps
+          // at `tsBase..tsBase+3`. Returns how many passes were timed.
+          const encodeFrame = (f: number, tsBase: number | null): number => {
             const vs = emptyViewState();
             vs.s = 64;
             vs.h = -20;
@@ -639,8 +653,8 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
               get(target, prop) {
                 if (prop === 'beginRenderPass') {
                   return (desc: GPURenderPassDescriptor) => {
-                    if (querySet && passSlotsUsed < 2) {
-                      const base = passSlotsUsed * 2;
+                    if (querySet && tsBase !== null && passSlotsUsed < 2) {
+                      const base = tsBase + passSlotsUsed * 2;
                       passSlotsUsed++;
                       return target.beginRenderPass({
                         ...desc,
@@ -684,26 +698,46 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
                 : {}),
             } as HifiFrameContext);
             hostPass?.end();
-            await pass.waitForPendingPipelines();
+            device.queue.submit([encoder.finish()]);
+            return passSlotsUsed;
+          };
 
-            if (querySet && resolveBuf && readBuf && passSlotsUsed > 0 && f >= warmupFrames) {
-              const count = passSlotsUsed * 2;
-              encoder.resolveQuerySet(querySet, 0, count, resolveBuf, 0);
-              encoder.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, count * 8);
-              device.queue.submit([encoder.finish()]);
-              await readBuf.mapAsync(GPUMapMode.READ, 0, count * 8);
-              const ts = new BigUint64Array(readBuf.getMappedRange(0, count * 8));
+          // 1. Sustained load so the GPU clock is at its working frequency before timing starts.
+          for (let f = 0; f < clockWarmFrames; f++) {
+            encodeFrame(f, null);
+            if ((f + 1) % clockWarmBatch === 0) {
+              await device.queue.onSubmittedWorkDone();
+            }
+          }
+          await pass.waitForPendingPipelines();
+
+          // 2. Timed frames submitted back-to-back (no per-frame readback, so no idle gaps).
+          const slotsPerFrame: number[] = [];
+          for (let f = 0; f < measuredFrames; f++) {
+            slotsPerFrame.push(encodeFrame(clockWarmFrames + f, querySet ? f * tsPerFrame : null));
+          }
+
+          // 3. Read every timestamp back in one go.
+          const samplesMs: number[] = [];
+          if (querySet && resolveBuf && readBuf) {
+            const resolveEnc = device.createCommandEncoder();
+            resolveEnc.resolveQuerySet(querySet, 0, tsCount, resolveBuf, 0);
+            resolveEnc.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, tsCount * 8);
+            device.queue.submit([resolveEnc.finish()]);
+            await readBuf.mapAsync(GPUMapMode.READ, 0, tsCount * 8);
+            const ts = new BigUint64Array(readBuf.getMappedRange(0, tsCount * 8));
+            for (let f = 0; f < measuredFrames; f++) {
+              const used = slotsPerFrame[f] ?? 0;
+              if (used === 0) continue;
               let totalNs = 0n;
-              for (let p = 0; p < passSlotsUsed; p++) {
-                const sTs = ts[p * 2] ?? 0n;
-                const eTs = ts[p * 2 + 1] ?? 0n;
+              for (let p = 0; p < used; p++) {
+                const sTs = ts[f * tsPerFrame + p * 2] ?? 0n;
+                const eTs = ts[f * tsPerFrame + p * 2 + 1] ?? 0n;
                 if (eTs >= sTs) totalNs += eTs - sTs;
               }
-              readBuf.unmap();
               samplesMs.push(Number(totalNs) / 1e6);
-            } else {
-              device.queue.submit([encoder.finish()]);
             }
+            readBuf.unmap();
           }
 
           await device.queue.onSubmittedWorkDone();
@@ -717,7 +751,7 @@ describe('CavesLightingPass (WebGPU, #1312)', () => {
               samplesMs[Math.min(samplesMs.length - 1, Math.floor(samplesMs.length * 0.95))] ?? 0;
             const max = samplesMs[samplesMs.length - 1] ?? 0;
             console.log(
-              `[caves-lighting #5714] ${sc.label} (coalesced=${coalescedMode}, ${width}x${height}, f16=${pass.usingF16}, halfRes=${pass.lastHalfRes}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms max=${max.toFixed(4)} ms (n=${samplesMs.length})`,
+              `[caves-lighting #5714] ${sc.label} (coalesced=${coalescedMode}, ${width}x${height}, f16=${pass.usingF16}, halfRes=${pass.lastHalfRes}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms max=${max.toFixed(4)} ms (n=${samplesMs.length}, after ${clockWarmFrames} clock warm-up frames)`,
             );
             if (!software && !coalescedMode) {
               expect(p50).toBeLessThan(sc.budgetMs * 2);
