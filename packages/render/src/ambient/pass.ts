@@ -27,7 +27,6 @@ import {
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { supportsR8UnormStorage } from '../device/capabilities.ts';
-import { deviceHasSubgroups } from '../device/subgroups.ts';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { DEFAULT_GTAO_CONFIG, type GtaoConfig } from './gtao.ts';
 import {
@@ -80,7 +79,6 @@ export {
   buildGtaoShaderWgsl,
   GTAO_SHADER_F16_WGSL,
   GTAO_SHADER_WGSL,
-  type GtaoShaderOptions,
 } from './gtao-shader.ts';
 export {
   bakeHorizonOcclusionCpu,
@@ -117,10 +115,6 @@ export interface AmbientExternalInputs {
 export interface AmbientPassOptions {
   /** Freezes temporal R2 noise rotation under `prefers-reduced-motion` (`false` by default). */
   readonly reducedMotion?: boolean;
-  /** Enable WebGPU `'subgroups'` wave-uniform sky/far early exits when supported (`true` by default). */
-  readonly enableSubgroups?: boolean;
-  /** Use lock-free L1-cached `csTemporalBilateral` (no `workgroupBarrier` / `tileAoZ`). */
-  readonly directBilateral?: boolean;
 }
 
 export interface AmbientPassStats {
@@ -264,18 +258,13 @@ export class AmbientPass implements RenderPass {
   #frameIndex = 0;
   #skipR8Blit = false;
   #reducedMotion = false;
-  readonly #enableSubgroups: boolean;
-  readonly #directBilateral: boolean;
   #usingF16 = false;
-  #usingSubgroups = false;
   #pendingPipelines = 0;
   #initPromise: Promise<void> | null = null;
   #initGen = 0;
 
   constructor(opts: AmbientPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
-    this.#enableSubgroups = opts.enableSubgroups !== false;
-    this.#directBilateral = Boolean(opts.directBilateral);
   }
 
   /** True when active GTAO bilateral compute pipelines compiled with hardware `shader-f16`. */
@@ -286,11 +275,6 @@ export class AmbientPass implements RenderPass {
   /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
   get lastUsedF16(): boolean {
     return this.#usingF16;
-  }
-
-  /** True when active compute pipelines compiled with WebGPU `'subgroups'` wave early-outs. */
-  get usesSubgroups(): boolean {
-    return this.#usingSubgroups;
   }
 
   /** True when the device compiled the `texture-formats-tier1` fused direct `r8unorm` denoise pipeline (#4798). */
@@ -393,7 +377,6 @@ export class AmbientPass implements RenderPass {
       });
       const requestedF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const requestedSubgroups = this.#enableSubgroups && deviceHasSubgroups(device);
       const packBgl = device.createBindGroupLayout({
         label: 'ambient pack r8',
         entries: [
@@ -421,20 +404,11 @@ export class AmbientPass implements RenderPass {
       };
       const compileComputePair = async (
         useF16: boolean,
-        useSubgroups: boolean,
       ): Promise<[GPUComputePipeline, GPUComputePipeline]> => {
-        const directBilat = this.#directBilateral;
-        const code =
-          !useSubgroups && !directBilat
-            ? useF16
-              ? GTAO_SHADER_F16_WGSL
-              : GTAO_SHADER_WGSL
-            : buildGtaoShaderWgsl(useF16, false, {
-                subgroups: useSubgroups,
-                directBilateral: directBilat,
-              });
-        const label = `ambient gtao${useF16 ? '.f16' : ''}${useSubgroups ? '.subgroups' : ''}`;
-        const computeModule = device.createShaderModule({ label, code });
+        const computeModule = device.createShaderModule({
+          label: useF16 ? 'ambient gtao.f16' : 'ambient gtao',
+          code: useF16 ? GTAO_SHADER_F16_WGSL : GTAO_SHADER_WGSL,
+        });
         const gtaoDesc: GPUComputePipelineDescriptor = {
           label: 'ambient csGtao',
           layout: computeLayout,
@@ -457,27 +431,29 @@ export class AmbientPass implements RenderPass {
           ? device.createComputePipelineAsync(packDesc)
           : Promise.resolve(device.createComputePipeline(packDesc));
       let usingF16 = requestedF16;
-      let usingSubgroups = requestedSubgroups;
       let gtaoPipeline: GPUComputePipeline;
       let denoisePipeline: GPUComputePipeline;
-      const packP = createPackPipeline();
-      try {
-        [gtaoPipeline, denoisePipeline] = await compileComputePair(usingF16, usingSubgroups);
-      } catch {
-        if (usingSubgroups) {
-          usingSubgroups = false;
-          try {
-            [gtaoPipeline, denoisePipeline] = await compileComputePair(usingF16, false);
-          } catch {
-            usingF16 = false;
-            [gtaoPipeline, denoisePipeline] = await compileComputePair(false, false);
-          }
-        } else {
+      let packPipeline: GPUComputePipeline;
+      if (requestedF16) {
+        const packP = createPackPipeline();
+        try {
+          [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
+            compileComputePair(true),
+            packP,
+          ]);
+        } catch {
           usingF16 = false;
-          [gtaoPipeline, denoisePipeline] = await compileComputePair(false, false);
+          [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
+            compileComputePair(false),
+            packP,
+          ]);
         }
+      } else {
+        [[gtaoPipeline, denoisePipeline], packPipeline] = await Promise.all([
+          compileComputePair(false),
+          createPackPipeline(),
+        ]);
       }
-      const packPipeline = await packP;
       if (gen !== this.#initGen) return;
 
       let denoiseDirectBgl: GPUBindGroupLayout | null = null;
@@ -500,11 +476,8 @@ export class AmbientPass implements RenderPass {
             bindGroupLayouts: [directBgl],
           });
           const directMod = device.createShaderModule({
-            label: `ambient gtao${usingF16 ? '.f16' : ''}${usingSubgroups ? '.subgroups' : ''}.r8`,
-            code: buildGtaoShaderWgsl(usingF16, true, {
-              subgroups: usingSubgroups,
-              directBilateral: this.#directBilateral,
-            }),
+            label: usingF16 ? 'ambient gtao.f16.r8' : 'ambient gtao.r8',
+            code: buildGtaoShaderWgsl(usingF16, true),
           });
           const directDesc: GPUComputePipelineDescriptor = {
             label: 'ambient csTemporalBilateral.r8',
@@ -595,7 +568,6 @@ export class AmbientPass implements RenderPass {
       this.#uniformBuffer = uniformBuffer;
       this.#packParamsBuf = packParamsBuf;
       this.#usingF16 = usingF16;
-      this.#usingSubgroups = usingSubgroups;
       this.#hasUploadedUniforms = false;
       this.#lastUploadedBytes = 0;
       this.resetHistory();
@@ -1371,7 +1343,6 @@ export class AmbientPass implements RenderPass {
     const resources = this.#resources;
     this.#initGen++;
     this.#usingF16 = false;
-    this.#usingSubgroups = false;
     this.#hasUploadedUniforms = false;
     this.#lastUploadedBytes = 0;
     this.#pendingPipelines = 0;

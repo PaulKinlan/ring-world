@@ -123,7 +123,7 @@ fn evalGtaoTap(
   let hCos = gt_f(dot(diff, V) * invDist);
   let distM = dist2 * invDist;
   let invW = clamp(
-    gt_f(1.0) - gt_f(distM - startM) * gt_f(invFalloffSpan),
+    gt_f(1.0) - max(gt_f(0.0), gt_f(distM - startM) * gt_f(invFalloffSpan)),
     gt_f(0.0),
     gt_f(1.0),
   );
@@ -133,7 +133,6 @@ fn evalGtaoTap(
 
 // 8x32 workgroup (256 threads = 8 Apple SIMDgroups) raises latency occupancy over 8x8 by ~19-20%
 // on Metal 3 while remaining bit-exact (`gt=0, maxD=0`) and within baseline WebGPU limits (256).
-// @gtao-entry-begin
 @compute @workgroup_size(8, 32)
 fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= cfg.dims.x || gid.y >= cfg.dims.y) {
@@ -156,7 +155,6 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(packedOut, vec2<i32>(gid.xy), vec4<u32>(packAoDepth(1.0, linZ), 0u, 0u, 0u));
     return;
   }
-// @gtao-entry-end
 
   // Hoist unprojection affine transform once per thread (saves ~72 ALU ops across 9 taps).
   let invFull = vec2<f32>(
@@ -229,7 +227,6 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
     dRot = gt_v2(gt_f(cos(dPhi)), gt_f(sin(dPhi)));
   }
 
-  var singleRawAo: f32 = 1.0;
   var visSum: f32 = 0.0;
   var weightSum: f32 = 0.0;
 
@@ -349,7 +346,7 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
       );
     }
     if (slices == 1u) {
-      singleRawAo = clamp(f32(sliceVis), 0.0, 1.0);
+      visSum = f32(sliceVis);
       break;
     }
     let projNLen = projNLen2 * invProjN;
@@ -359,59 +356,32 @@ fn csGtao(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let rawAo = select(
     select(1.0, clamp(visSum / max(weightSum, 1e-4), 0.0, 1.0), weightSum > 1e-4),
-    singleRawAo,
+    clamp(visSum, 0.0, 1.0),
     slices == 1u,
   );
-  var ao: f32 = 1.0;
-  if (rawAo < 0.9999) {
-    let fadeEndSafe = max(fadeEnd, fadeStart + 1.0);
-    let distFade = smoothstep(fadeStart, fadeEndSafe, linZ);
-    var gradedAo = rawAo;
-    if (abs(cfg.grading.x - 1.0) >= 1e-3) {
-      if (rawAo > 1e-6) {
-        gradedAo = exp2(log2(max(rawAo, 1e-6)) * max(cfg.grading.x, 0.01));
-      } else {
-        gradedAo = 0.0;
-      }
-    }
-    ao = mix(gradedAo, 1.0, distFade);
-  }
+  let fadeEndSafe = max(fadeEnd, fadeStart + 1.0);
+  let distFade = smoothstep(fadeStart, fadeEndSafe, linZ);
+  let powAo = select(
+    0.0,
+    exp2(log2(max(rawAo, 1e-6)) * max(cfg.grading.x, 0.01)),
+    rawAo > 1e-6,
+  );
+  let gradedAo = select(powAo, rawAo, abs(cfg.grading.x - 1.0) < 1e-3 || rawAo >= 0.9999);
+  let ao = mix(gradedAo, 1.0, distFade);
   textureStore(packedOut, vec2<i32>(gid.xy), vec4<u32>(packAoDepth(ao, linZ), 0u, 0u, 0u));
 }
 
-// @gtao-bilat-begin
-// 18x10 unpacked shared tile (16x8 workgroup + 1-texel apron) reduces apron amplification
-// from 1.56x to 1.41x and doubles horizontal coalescing (720 B when shader-f16 is active).
-var<workgroup> tileAoZ: array<bilat_v2, 180>;
-
+// Lock-free L1-cached 3x3 Gaussian-bilateral + temporal variance clamp (zero workgroupBarrier,
+// 1-load exit on sky/far pixels).
 @compute @workgroup_size(16, 8)
-fn csTemporalBilateral(
-  @builtin(global_invocation_id) gid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(local_invocation_index) lidx: u32,
-  @builtin(workgroup_id) wid: vec3<u32>,
-) {
-  let halfSizeI = vec2<i32>(i32(cfg.dims.x), i32(cfg.dims.y));
-  let maxHalf = max(halfSizeI - vec2<i32>(1), vec2<i32>(0));
-  let tileOrigin = vec2<i32>(wid.xy * vec2<u32>(16u, 8u)) - vec2<i32>(1);
-
-  // Uniform cooperative load + unpack of all 180 texels before barrier (no divergent early exit).
-  for (var slot: u32 = lidx; slot < 180u; slot = slot + 128u) {
-    let ty = i32(slot / 18u);
-    let tx = i32(slot % 18u);
-    let sc = clamp(tileOrigin + vec2<i32>(tx, ty), vec2<i32>(0), maxHalf);
-    tileAoZ[slot] = bilat_v2(unpack2x16float(textureLoad(auxIn, sc, 0).r));
-  }
-  workgroupBarrier();
-
+fn csTemporalBilateral(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= cfg.dims.x || gid.y >= cfg.dims.y) {
     return;
   }
+  let halfSizeI = vec2<i32>(i32(cfg.dims.x), i32(cfg.dims.y));
+  let maxHalf = max(halfSizeI - vec2<i32>(1), vec2<i32>(0));
   let coord = vec2<i32>(gid.xy);
-  let lx = i32(lid.x) + 1;
-  let ly = i32(lid.y) + 1;
-  let rowC = ly * 18 + lx;
-  let center = tileAoZ[rowC];
+  let center = bilat_v2(unpack2x16float(textureLoad(auxIn, coord, 0).r));
   let centerAo = gt_f(center.x);
   let centerZ = f32(center.y);
 
@@ -420,28 +390,25 @@ fn csTemporalBilateral(
     return;
   }
 
-  let n0 = tileAoZ[rowC - 18];
-  let n1 = tileAoZ[rowC - 1];
-  let n2 = tileAoZ[rowC + 1];
-  let n3 = tileAoZ[rowC + 18];
-  let d0 = tileAoZ[rowC - 19];
-  let d1 = tileAoZ[rowC - 17];
-  let d2 = tileAoZ[rowC + 17];
-  let d3 = tileAoZ[rowC + 19];
-  let axAo = gt_v4(gt_f(n0.x), gt_f(n1.x), gt_f(n2.x), gt_f(n3.x));
-  let diAo = gt_v4(gt_f(d0.x), gt_f(d1.x), gt_f(d2.x), gt_f(d3.x));
-  let axMin = min(min(axAo.x, axAo.y), min(axAo.z, axAo.w));
-  let diMin = min(min(diAo.x, diAo.y), min(diAo.z, diAo.w));
-  if (centerAo >= gt_f(0.9999) && min(axMin, diMin) >= gt_f(0.9999)) {
-    textureStore(packedOut, coord, vec4<u32>(packAoDepth(1.0, centerZ), 0u, 0u, 0u));
-    return;
-  }
-
   // Depth-aware 3x3 Gaussian-bilateral spatial denoise + variance bounds for temporal clamping.
+  let x0 = max(coord.x - 1, 0);
+  let y0 = max(coord.y - 1, 0);
+  let x1 = min(coord.x + 1, maxHalf.x);
+  let y1 = min(coord.y + 1, maxHalf.y);
+  let n0 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(coord.x, y0), 0).r));
+  let n1 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x0, coord.y), 0).r));
+  let n2 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x1, coord.y), 0).r));
+  let n3 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(coord.x, y1), 0).r));
+  let d0 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x0, y0), 0).r));
+  let d1 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x1, y0), 0).r));
+  let d2 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x0, y1), 0).r));
+  let d3 = bilat_v2(unpack2x16float(textureLoad(auxIn, vec2<i32>(x1, y1), 0).r));
   let depthSigma = max(0.12, centerZ * 0.05);
   let depthK = -INV_LN2 / (depthSigma * depthSigma);
   let maxDiffZ = 2.2 * depthSigma;
+  let axAo = gt_v4(gt_f(n0.x), gt_f(n1.x), gt_f(n2.x), gt_f(n3.x));
   let axDz = abs(vec4<f32>(f32(n0.y), f32(n1.y), f32(n2.y), f32(n3.y)) - centerZ);
+  let diAo = gt_v4(gt_f(d0.x), gt_f(d1.x), gt_f(d2.x), gt_f(d3.x));
   let diDz = abs(vec4<f32>(f32(d0.y), f32(d1.y), f32(d2.y), f32(d3.y)) - centerZ);
   let axW = gt_v4(exp2((axDz * axDz) * depthK) * 0.5);
   let diW = gt_v4(exp2((diDz * diDz) * depthK) * 0.25);
@@ -502,4 +469,3 @@ fn csTemporalBilateral(
 
   textureStore(packedOut, coord, vec4<u32>(packAoDepth(f32(finalAo), centerZ), 0u, 0u, 0u));
 }
-// @gtao-bilat-end
