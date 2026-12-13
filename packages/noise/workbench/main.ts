@@ -1,4 +1,4 @@
-// Noise workbench: interactive fBm, ridged, domain-warp, periodic Worley, WASM tiles & ring-seam verifier.
+// Noise workbench: interactive fBm, ridged, domain-warp, periodic Worley, tiled grids & ring-seam verifier.
 import { floorMod, lerp } from '@arcward/detmath';
 import { hash2, seed32, seedFromName, toUnit } from '@arcward/rng';
 import {
@@ -6,7 +6,6 @@ import {
   fbm2Tile,
   gradient2,
   gradient2d,
-  isNoiseWasmAvailable,
   type Octaves,
   ridged2,
   ridged2Tile,
@@ -180,7 +179,7 @@ interface GridResult {
   readonly lo: number;
   readonly hi: number;
   readonly sum: number;
-  readonly usedWasm: boolean;
+  readonly usedTile: boolean;
 }
 
 function evalGrid(
@@ -194,19 +193,19 @@ function evalGrid(
   span: number,
   w: number,
   h: number,
-  useWasm: boolean,
+  useTile: boolean,
   grid: Float64Array,
 ): GridResult {
   const dx = span / w;
   const dy = span / h;
   const startX = x0 + 0.5 * dx;
   const startY = y0 + 0.5 * dy;
-  let usedWasm = false;
+  let usedTile = false;
 
-  if (useWasm && (fn === 'fbm2' || fn === 'ridged2') && isNoiseWasmAvailable()) {
+  if (useTile && (fn === 'fbm2' || fn === 'ridged2')) {
     if (fn === 'fbm2') fbm2Tile(seed, startX, startY, dx, dy, w, h, o, grid, start, o.octaves);
     else ridged2Tile(seed, startX, startY, dx, dy, w, h, o, grid, start, o.octaves);
-    usedWasm = true;
+    usedTile = true;
   } else {
     const period1: { periodX: number; periodY: number } = {
       periodX: o.firstPeriodX * 4,
@@ -247,7 +246,7 @@ function evalGrid(
     if (v > hi) hi = v;
     sum += v;
   }
-  return { lo, hi, sum, usedWasm };
+  return { lo, hi, sum, usedTile };
 }
 
 function paintCanvas(canvas: HTMLCanvasElement, grid: Float64Array, palette: PaletteId): void {
@@ -268,7 +267,7 @@ function paintCanvas(canvas: HTMLCanvasElement, grid: Float64Array, palette: Pal
 function render(): void {
   const fn = sel('fn') as NoiseFnId;
   const palette = sel('palette') as PaletteId;
-  const useWasm = checked('useWasm');
+  const useTile = checked('useTile');
   const octaves = num('octaves');
   const start = Math.min(num('start'), octaves - 1);
   const gain = num('gain');
@@ -311,7 +310,7 @@ function render(): void {
     span,
     left.width,
     left.height,
-    useWasm,
+    useTile,
     leftGrid,
   );
   const r2 = evalGrid(
@@ -325,7 +324,7 @@ function render(): void {
     span,
     right.width,
     right.height,
-    useWasm,
+    useTile,
     rightGrid,
   );
   const ms = performance.now() - t0;
@@ -348,8 +347,8 @@ function render(): void {
   const n = leftGrid.length + rightGrid.length;
   const mean = (r1.sum + r2.sum) / n;
   const kernelMode =
-    r1.usedWasm && r2.usedWasm
-      ? 'WASM tile kernel'
+    r1.usedTile && r2.usedTile
+      ? 'TS tiled kernel'
       : fn === 'fbm2' || fn === 'ridged2'
         ? 'TS reference'
         : fn.startsWith('worley')
@@ -358,7 +357,7 @@ function render(): void {
 
   stats.textContent =
     `${n} samples in ${ms.toFixed(1)} ms (${((ms * 1e6) / n).toFixed(0)} ns/sample)\n` +
-    `engine: ${kernelMode} (WASM ready: ${isNoiseWasmAvailable()})\n` +
+    `engine: ${kernelMode}\n` +
     `range: [${Math.min(r1.lo, r2.lo).toFixed(3)}, ${Math.max(r1.hi, r2.hi).toFixed(3)}] · mean ${mean.toFixed(3)}\n` +
     `seam delta (x=period | 0): max ${maxSeamJump.toFixed(4)} · mean ${meanSeamJump.toFixed(4)}`;
 }

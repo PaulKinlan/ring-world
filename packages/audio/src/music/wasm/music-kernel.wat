@@ -25,7 +25,7 @@
 ;;   17408..33791: outR[4096] (f32)
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; Matches TS `flushDenormal(x)`: zeros non-finite or |x| <= 1e-20.
   (func $flush (param $v f64) (result f64)
