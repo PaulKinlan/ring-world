@@ -90,10 +90,39 @@ function refreshViewsIfGrown(rt: PlantsKernelRuntime): void {
   rt.activeWB = fresh.activeWB;
 }
 
+const OVERVIEW_PLANTS_IDLE_RELEASE_MS = 250;
+
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
 let cachedModule: WebAssembly.Module | null = null;
 let runtime: PlantsKernelRuntime | null = null;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let wasmUnavailable = false;
+
+function clearIdleReleaseTimer(): void {
+  if (idleReleaseTimer !== null) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+/** Releases the 12+ page overview-plants WASM instance while keeping the compiled Module cached. */
+export function disposeOverviewPlantsWasmInstance(): void {
+  clearIdleReleaseTimer();
+  runtime = null;
+}
+
+function scheduleIdleRelease(): void {
+  clearIdleReleaseTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(() => {
+    idleReleaseTimer = null;
+    runtime = null;
+  }, OVERVIEW_PLANTS_IDLE_RELEASE_MS);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+  idleReleaseTimer = timer;
+}
 
 /** Returns the raw compiled `plants-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getOverviewPlantsKernelWasmBytes(): Uint8Array<ArrayBuffer> {
@@ -127,7 +156,10 @@ export function seedOverviewPlantsKernelWasmModule(mod: WebAssembly.Module): voi
 }
 
 function getRuntime(): PlantsKernelRuntime | null {
-  if (runtime !== null) return runtime;
+  if (runtime !== null) {
+    scheduleIdleRelease();
+    return runtime;
+  }
   if (wasmUnavailable) return null;
   const mod = getOverviewPlantsKernelWasmModule();
   if (mod === null) return null;
@@ -135,6 +167,7 @@ function getRuntime(): PlantsKernelRuntime | null {
     const instance = new WebAssembly.Instance(mod);
     const exports = instance.exports as unknown as PlantsKernelExports;
     runtime = bindViews(exports);
+    scheduleIdleRelease();
     return runtime;
   } catch {
     wasmUnavailable = true;
@@ -144,7 +177,7 @@ function getRuntime(): PlantsKernelRuntime | null {
 
 /** Returns true when the synchronous WAT overview plants kernel is available in this runtime. */
 export function isOverviewPlantsWasmAvailable(): boolean {
-  return getRuntime() !== null;
+  return getOverviewPlantsKernelWasmModule() !== null;
 }
 
 function align8(n: number): number {

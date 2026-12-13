@@ -17,8 +17,5 @@
     "test:node": "vitest run --passWithNoTests --exclude src/record.test.ts",
     "test:browser": "vitest run src/record.test.ts",
     "trace": "node src/cli.ts"
-  },
-  "devDependencies": {
-    "playwright": "1.65.1"
   }
 }
