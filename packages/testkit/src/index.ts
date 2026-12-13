@@ -1,4 +1,5 @@
 // @arcward/testkit: shared test set-up. Imported only from vitest.config.ts files and tests.
+
 export {
   BROWSER_CONNECT_TIMEOUT_MS,
   BROWSER_MAX_WORKERS,
@@ -36,6 +37,7 @@ export {
   MAX_BROWSER_SLOTS,
   type SlotLease,
 } from './browser-slots.ts';
+export * from './cache-dir.ts';
 export {
   CI_NODE_MAX_WORKERS,
   DEFAULT_NODE_MAX_WORKERS,

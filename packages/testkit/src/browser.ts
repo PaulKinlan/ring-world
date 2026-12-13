@@ -5,12 +5,14 @@
 //   export default browserTest({ include: ['src/**/*.browser.test.ts'] });
 //
 // Tests that need no browser stay as *.test.ts and run in Node from the default config.
+import { basename } from 'node:path';
 import { defineConfig, type ViteUserConfig } from 'vitest/config';
 import {
   detectLinuxHardwareRenderDevice,
   resolveBrowserParallelism,
 } from './browser-parallelism.ts';
 import { isCiEnv } from './browser-slots.ts';
+import { resolveVitestCacheConfig } from './cache-dir.ts';
 import { resolveNodeParallelism } from './node-parallelism.ts';
 import { resilientPlaywright } from './provider.ts';
 
@@ -225,8 +227,11 @@ export function nodeTest(options: NodeTestOptions = {}): ViteUserConfig {
     opts.hookTimeout > 0
       ? opts.hookTimeout
       : TEST_TIMEOUT_MS;
+  const { viteCacheDir, ...cache } = resolveVitestCacheConfig({ pkgKey: basename(process.cwd()) });
   return defineConfig({
+    cacheDir: viteCacheDir,
     test: {
+      ...cache,
       pool: 'forks',
       maxWorkers,
       isolate,
@@ -258,12 +263,11 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
   // ARCWARD_BROWSER_WS_ENDPOINT lets `pnpm check` share one warm Chromium BrowserServer across
   // packages instead of cold-launching Chromium + Metal GPU processes once per package.
   const wsEndpoint = resolveBrowserWsEndpoint(process.env);
-  const cacheDir =
-    typeof opts.cacheDir === 'string' && opts.cacheDir.trim().length > 0
-      ? opts.cacheDir.trim()
-      : isolated
-        ? 'node_modules/.vite-vitest-isolated'
-        : 'node_modules/.vite-vitest-copy';
+  const { viteCacheDir: cacheDir, ...cache } = resolveVitestCacheConfig({
+    pkgKey: basename(process.cwd()),
+    isolated,
+    ...(opts.cacheDir ? { explicitViteCacheDir: opts.cacheDir } : {}),
+  });
   const nodeIsolate = typeof opts.nodeIsolate === 'boolean' ? opts.nodeIsolate : true;
   // `pnpm check` sets ARCWARD_NODE_ONLY=1 for packages that only depend on a change, so
   // their Chromium tests are skipped there (decision 2026-12-10-agents-run-the-check).
@@ -278,6 +282,7 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
     },
     server: isolated ? { headers: { ...ISOLATION_HEADERS } } : {},
     test: {
+      ...cache,
       // Whole-workspace CI runs many packages at once on two cores, where a 1 s test has
       // taken over 5 s. Time limits fail only at about ten times the normal (AGENTS.md
       // rule 9), so a slow machine never turns `main` red; speed is held by `pnpm bench`.
