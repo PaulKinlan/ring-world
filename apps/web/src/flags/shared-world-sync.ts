@@ -14,7 +14,6 @@ export const SHARED_WORLD_SYNC_FLAG = 'shared-world-sync';
 const flag: FeatureFlag = {
   name: SHARED_WORLD_SYNC_FLAG,
   task: 'multiplayer-phase1-sync',
-  defaultEnabled: true,
   turnsOn:
     'Phase-1 shared-world async sync (/w/<ring>) for Cairns, Echo-Stones, World Markings, and Craft Ghosts with hideAgents toggle (silent on /r/)',
   apply(app) {

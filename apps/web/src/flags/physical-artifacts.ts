@@ -32,7 +32,6 @@ function closePortQuietly(port: MessagePort | null): void {
 
 const flag: FeatureFlag = {
   name: PHYSICAL_ARTIFACTS_FLAG,
-  defaults: { group: 'world-objects', order: 3 },
   task: 'physical-artifacts',
   hub: {
     label: 'Artifacts',
