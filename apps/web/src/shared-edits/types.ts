@@ -2,6 +2,9 @@
 // client-side validation (matching `apps/collector/src/shared-edits/validate.ts`),
 // and collision-free `Alt+Shift+X` hotkey guards (`?flags=shared-edits`).
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { validateDigPayload } from './dig-payload.ts';
+
+export { SHARED_EDIT_MAX_DIG_RADIUS_M, SHARED_EDIT_MIN_DIG_RADIUS_M } from './dig-payload.ts';
 
 /** Feature flag enabling Phase-3 shared-world digging/building sync (`?flags=shared-edits`). */
 export const SHARED_EDITS_FLAG = 'shared-edits';
@@ -37,10 +40,6 @@ function isSafeBoundedCoord(n: unknown): n is number {
     n <= SHARED_EDIT_MAX_REGION_COORD
   );
 }
-
-/** Allowed dig brush radius bounds in metres (`[0.2, 3.0] m`, matching collector validator). */
-export const SHARED_EDIT_MIN_DIG_RADIUS_M = 0.2;
-export const SHARED_EDIT_MAX_DIG_RADIUS_M = 3.0;
 
 /** Minimum clearance radius around spawn anchors and landmarks (`35 m`). */
 export const SHARED_EDIT_PROTECTED_ZONE_M = 35.0;
@@ -676,43 +675,15 @@ export function validateClientSharedEditOp(
   if (kind === 'dig') {
     const pos = parseRingPos(own(rawPayload, 'pos'));
     if (!pos) return { ok: false, error: 'dig payload.pos must be a valid RingPos' };
-    const radiusM = own(rawPayload, 'radiusM');
-    if (
-      typeof radiusM !== 'number' ||
-      !Number.isFinite(radiusM) ||
-      radiusM < SHARED_EDIT_MIN_DIG_RADIUS_M ||
-      radiusM > SHARED_EDIT_MAX_DIG_RADIUS_M
-    ) {
-      return {
-        ok: false,
-        error: `dig radius must be between ${SHARED_EDIT_MIN_DIG_RADIUS_M} and ${SHARED_EDIT_MAX_DIG_RADIUS_M} m`,
-      };
-    }
-    const strengthRaw = own(rawPayload, 'strength') ?? 1.0;
-    if (
-      typeof strengthRaw !== 'number' ||
-      !Number.isFinite(strengthRaw) ||
-      strengthRaw < 0.05 ||
-      strengthRaw > 1.0
-    ) {
-      return { ok: false, error: 'dig strength must be within [0.05, 1.0]' };
-    }
-    const rawTargetHM = own(rawPayload, 'targetHM');
-    const targetHM = rawTargetHM === undefined && action === 'smooth' ? pos.h : rawTargetHM;
-    if (
-      targetHM !== undefined &&
-      (typeof targetHM !== 'number' || !Number.isFinite(targetHM) || Math.abs(targetHM) > 1e7)
-    ) {
-      return { ok: false, error: 'dig targetHM must be a finite number within ±1e7 m' };
-    }
-    payload = {
+    const targetHM = own(rawPayload, 'targetHM');
+    const dig = validateDigPayload(
       pos,
-      radiusM: Math.round(radiusM * 1_000) / 1_000,
-      strength: Math.round(strengthRaw * 1_000) / 1_000,
-      ...(targetHM !== undefined
-        ? { targetHM: normZero(Math.round(targetHM * 1_000) / 1_000) }
-        : {}),
-    };
+      own(rawPayload, 'radiusM'),
+      own(rawPayload, 'strength') ?? 1,
+      targetHM === undefined && action === 'smooth' ? pos.h : targetHM,
+    );
+    if (!dig.ok) return dig;
+    payload = dig.value;
     posForChunk = pos;
   } else if (action === 'place') {
     const pos = parseRingPos(own(rawPayload, 'pos'));
