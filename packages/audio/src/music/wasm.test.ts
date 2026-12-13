@@ -7,19 +7,18 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MUSIC_BLOOM_KINDS, type MusicBloomKind, musicProfileFromRing } from './types.ts';
 import { AmbientMusicVoice, renderMusicBloomToBuffers } from './voice.ts';
-import { MUSIC_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
-  createMusicFallbackStateViews,
   getMusicWasmByteLength,
   isMusicWasmActive,
   MUSIC_WASM_MAX_BYTES,
+  modalSimdLoader,
   setMusicWasmDisabledForTest,
 } from './wasm/index.ts';
 
 const RATE = 48_000;
 const musicDir = dirname(fileURLToPath(import.meta.url));
-const wasmDir = join(musicDir, 'wasm');
-const wasmPath = join(wasmDir, 'music-kernel.wasm');
+const modalSimdDir = join(musicDir, '..', 'dsp-wasm', 'modal-simd');
+const wasmPath = join(modalSimdDir, 'modal-simd-kernel.wasm');
 
 function resolveWat2Wasm(): string | null {
   for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
@@ -43,9 +42,7 @@ describe('audio/music AmbientMusicVoice WAT/WASM DSP kernel', () => {
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(MUSIC_WASM_MAX_BYTES);
     expect(WebAssembly.validate(bytes)).toBe(true);
-
-    const decoded = Uint8Array.from(atob(MUSIC_KERNEL_WASM_B64), (ch) => ch.charCodeAt(0));
-    expect(Buffer.compare(bytes, decoded)).toBe(0);
+    expect(Buffer.compare(bytes, modalSimdLoader.getBytes())).toBe(0);
 
     const mod = new WebAssembly.Module(bytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
@@ -54,12 +51,10 @@ describe('audio/music AmbientMusicVoice WAT/WASM DSP kernel', () => {
     expect(getMusicWasmByteLength()).toBe(bytes.byteLength);
 
     if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });
+      execFileSync(process.execPath, [join(modalSimdDir, 'build.ts'), '--check'], {
+        stdio: 'pipe',
+      });
     }
-
-    const fb = createMusicFallbackStateViews();
-    expect(fb.padPhase.length).toBe(6);
-    expect(fb.mActive.length).toBe(8);
 
     setMusicWasmDisabledForTest(true);
     expect(isMusicWasmActive()).toBe(false);

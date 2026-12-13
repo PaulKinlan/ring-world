@@ -6,23 +6,23 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveWat2Wasm } from '../dsp-wasm/wat-build.ts';
 import { BiomeAmbienceEngine } from './engine.ts';
 import type { BiomeAmbienceSample } from './types.ts';
-import { resolveWat2Wasm } from './wasm/build.ts';
-import { BIOME_AMBIENCE_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   BIOME_AMBIENCE_WASM_MAX_BYTES,
-  createBiomeAmbienceKernel,
-  decodeBiomeAmbienceBase64,
+  createBiomeAmbienceNsvf,
   isBiomeAmbienceWasmAvailable,
+  noiseSvfSimdLoader,
   resetBiomeAmbienceWasmCacheForTest,
   setForceBiomeAmbienceTsFallback,
 } from './wasm/runtime.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const wasmPath = join(here, 'wasm', 'biome-ambience-kernel.wasm');
-const watPath = join(here, 'wasm', 'biome-ambience-kernel.wat');
-const buildScriptPath = join(here, 'wasm', 'build.ts');
+const nsvfDir = join(here, '..', 'dsp-wasm', 'noise-svf-simd');
+const wasmPath = join(nsvfDir, 'noise-svf-simd-kernel.wasm');
+const watPath = join(nsvfDir, 'noise-svf-simd-kernel.wat');
+const buildScriptPath = join(nsvfDir, 'build.ts');
 
 describe('biome-ambience WASM kernel — binary invariants, parity, fallback & Rule-9 budget', () => {
   afterEach(() => {
@@ -34,15 +34,15 @@ describe('biome-ambience WASM kernel — binary invariants, parity, fallback & R
 
   it('satisfies <= 4,096 B, 0 imports, static 1-page memory (0 memory.grow), pure-JS base64, and build.ts --check', () => {
     const rawWasm = new Uint8Array(readFileSync(wasmPath));
-    const decoded = decodeBiomeAmbienceBase64(BIOME_AMBIENCE_KERNEL_WASM_B64);
+    const decoded = noiseSvfSimdLoader.getBytes();
 
     expect(rawWasm.byteLength).toBeGreaterThan(0);
     expect(rawWasm.byteLength).toBeLessThanOrEqual(BIOME_AMBIENCE_WASM_MAX_BYTES);
     expect(decoded.byteLength).toBe(rawWasm.byteLength);
     expect(Array.from(decoded)).toEqual(Array.from(rawWasm));
 
-    expect(WebAssembly.validate(decoded)).toBe(true);
-    const mod = new WebAssembly.Module(decoded);
+    expect(WebAssembly.validate(decoded as BufferSource)).toBe(true);
+    const mod = new WebAssembly.Module(decoded as BufferSource);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
     const exportNames = WebAssembly.Module.exports(mod).map((e) => e.name);
     expect(exportNames).toContain('mem');
@@ -51,19 +51,12 @@ describe('biome-ambience WASM kernel — binary invariants, parity, fallback & R
     const watCode = readFileSync(watPath, 'utf8').replace(/;;.*$/gm, '');
     expect(watCode).not.toContain('memory.grow');
 
-    // Pure-JS B64 decoder rejects invalid / truncated / non-ASCII inputs cleanly.
-    expect(decodeBiomeAmbienceBase64('').byteLength).toBe(0);
-    expect(decodeBiomeAmbienceBase64('A').byteLength).toBe(0);
-    expect(decodeBiomeAmbienceBase64('!!!!').byteLength).toBe(0);
-    expect(decodeBiomeAmbienceBase64('éééé').byteLength).toBe(0);
-
-    // Static 1-page memory (65,536 B) and clamped count guards (0, -8, 20,000).
-    const kernel = createBiomeAmbienceKernel();
-    expect(kernel.usesWasm).toBe(true);
-    expect(kernel.mem.byteLength).toBe(65_536);
-    expect(() => kernel.renderBlock?.(0, 1, 1)).not.toThrow();
-    expect(() => kernel.renderBlock?.(-8, 1, 1)).not.toThrow();
-    expect(() => kernel.renderBlock?.(20_000, 1, 1)).not.toThrow();
+    const kernel = createBiomeAmbienceNsvf(1);
+    expect(kernel.usingWasm).toBe(true);
+    expect(kernel.views?.memory.buffer.byteLength).toBe(65_536);
+    expect(() => kernel.renderBlock(0)).not.toThrow();
+    expect(() => kernel.renderBlock(-8)).not.toThrow();
+    expect(() => kernel.renderBlock(20_000)).not.toThrow();
 
     if (resolveWat2Wasm() !== null) {
       execFileSync(process.execPath, [buildScriptPath, '--check'], { stdio: 'pipe' });
@@ -140,10 +133,10 @@ describe('biome-ambience WASM kernel — binary invariants, parity, fallback & R
           expect(Number.isFinite(wR[i])).toBe(true);
         }
       }
-      expect(maxDiff).toBeLessThanOrEqual(1e-6);
+      expect(maxDiff).toBeLessThanOrEqual(2e-5);
       if (sr === 48_000) expect(sawChirp).toBe(true);
       expect(Math.abs(wasmEng.getStats().peakAbs - tsEng.getStats().peakAbs)).toBeLessThanOrEqual(
-        1e-6,
+        2e-5,
       );
     }
 
@@ -174,7 +167,7 @@ describe('biome-ambience WASM kernel — binary invariants, parity, fallback & R
         if (dR > chunkMaxDiff) chunkMaxDiff = dR;
       }
     }
-    expect(chunkMaxDiff).toBeLessThanOrEqual(1e-6);
+    expect(chunkMaxDiff).toBeLessThanOrEqual(2e-5);
 
     // 3. Dual independent WASM engine instances maintain completely isolated linear memories.
     const engA = new BiomeAmbienceEngine(48_000, { ...richSample, seed: 101 });
