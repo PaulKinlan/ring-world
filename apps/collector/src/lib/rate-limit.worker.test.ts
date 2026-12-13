@@ -2,6 +2,7 @@
 // Proves the Workers Rate Limiting bindings configured in `apps/collector/wrangler.jsonc` are
 // wired cleanly into Miniflare/workerd and enforce 429 limits below the isolate's in-memory ceiling.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cookieFrom } from '../identity/fixtures.ts';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
 
 let w: TestWorker;
@@ -76,6 +77,13 @@ async function mapConcurrent<T>(
 
 let testRunSeq = 0;
 
+async function fetchSessionCookie(worker: TestWorker): Promise<string> {
+  const res = await worker.fetch('/w/amber-hollow');
+  const cookie = cookieFrom(res);
+  await res.arrayBuffer();
+  return cookie;
+}
+
 describe('Workers Rate Limiting bindings live in workerd + wrangler.jsonc (#4862)', () => {
   it('retries once with a fresh attempt index when a burst straddles a 60s wall-clock boundary (#5110)', async () => {
     const ticks = [59_900, 60_050, 60_060, 60_250];
@@ -114,15 +122,17 @@ describe('Workers Rate Limiting bindings live in workerd + wrangler.jsonc (#4862
   it('enforces RL_WORLD_WRITE_ID (30/60s) and RL_WORLD_WRITE_IP (60/60s) below isolate 256/1024 hourly caps', async () => {
     const run = ++testRunSeq;
 
-    // 1. Same authorId across distinct CF-Connecting-IPs hits RL_WORLD_WRITE_ID at request #31
+    // 1. Same signed player session across distinct CF-Connecting-IPs hits RL_WORLD_WRITE_ID at request #31
     // (long before the in-memory 256/hr isolate bucket could deny).
     const idStatuses = await runWithinSingleMinuteEpoch(async (attempt) => {
+      const cookie = await fetchSessionCookie(w);
       const ipOctet = ((run * 10 + attempt) % 240) + 1;
       const sendWrite = async (i: number): Promise<number> => {
         const res = await w.fetch('/_/w/amber-hollow/edits', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            Cookie: cookie,
             'CF-Connecting-IP': `198.51.${ipOctet}.${i}`,
           },
           body: editPayload(
@@ -190,12 +200,14 @@ describe('Workers Rate Limiting bindings live in workerd + wrangler.jsonc (#4862
     });
     expect(placeStone.status).toBe(201);
     const repStatuses = await runWithinSingleMinuteEpoch(async (attempt) => {
+      const cookie = await fetchSessionCookie(w);
       const ipOctet = ((run * 10 + attempt + 100) % 240) + 1;
       const sendReport = async (i: number): Promise<number> => {
         const rep = await w.fetch(`/_/w/amber-hollow/echo-stones/${stoneId}/report`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            Cookie: cookie,
             'CF-Connecting-IP': `198.51.${ipOctet}.${100 + i}`,
           },
           body: JSON.stringify({ reporterId: `rl-sybil-rep-r${run}-a${attempt}`, reason: 'spam' }),
