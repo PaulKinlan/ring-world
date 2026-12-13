@@ -23,7 +23,7 @@ Added three text-free `1344×756` (`16:9`) Gemini Nano Banana 3 visual plates op
 
 Implemented using Node built-ins only (`node:fs`, `node:path`, `node:url`, `node:test`, `node:assert/strict`) with zero root `package.json` or `pnpm-lock.yaml` changes, every non-test `.ts` file strictly `<= 495` LOC:
 
-- `tools/site/parse-docs.ts` (`454` LOC): Parses canonical `docs/decisions/*.md` (`150` accepted, `27` proposed, `4` superseded), `docs/design/README.md` (`67` design docs), and optional Wave 37 `docs/changelog/*.md` entries (with strict Design 69 `tryUrl` validation and milestone fallback until Wave 37 lands).
+- `tools/site/parse-docs.ts` (`454` LOC): Parses canonical `docs/decisions/*.md` (`151` accepted, `27` proposed, `4` superseded), `docs/design/README.md` (`68` design docs, including Design 70 LLM-WASM Decision Framework), and optional Wave 37 `docs/changelog/*.md` entries (with strict Design 69 `tryUrl` validation and milestone fallback until Wave 37 lands).
 - `tools/site/diagrams.ts` (`264` LOC): Accessible inline `<svg>` artwork for the orbital brand emblem, 3 bento preview diagrams, 4-worker + AudioWorklet topology, WebGPU pass graph (`Prepare -> Prepass -> Hi-Z -> Terrain/Trees/Water -> Froxels/Clouds -> TAAU Reactive -> Post RCAS`), Tier 0/1/2 edge layering, and the LLM "When to WASM or Not" lifecycle break-even diagram.
 - `tools/site/templates.ts` (`190` LOC): HTML/attribute escaping, semantic HTML5 shell with zero `<script>` tags, zero inline `style=` attributes, skip link, Open Graph metadata, and subpath-safe relative navigation (`./`, `../`).
 - `tools/site/site.css` (`19 kB` raw): Modern vanilla CSS with custom properties, `color-mix(in oklab, ...)`, `@container` size-aware bento and changelog cards, `content-visibility: auto` + `contain-intrinsic-size` on below-the-fold sections, `prefers-reduced-motion`, `prefers-contrast: more`, `forced-colors: active` (`ButtonFace`/`ButtonText` + `Highlight`), and `>= 44px` touch targets under `(pointer: coarse)`.
@@ -40,14 +40,14 @@ Implemented using Node built-ins only (`node:fs`, `node:path`, `node:url`, `node
 - `docs/index.html` (`25 kB`, `0 B` JS)
 - `docs/architecture/index.html` (`29 kB`, `0 B` JS)
 - `docs/research/index.html` (`23 kB`, `0 B` JS)
-- `docs/decisions/index.html` (`123 kB`, `0 B` JS, `150` accepted records)
+- `docs/decisions/index.html` (`124 kB`, `0 B` JS, `151` accepted records)
 - `docs/changelog/index.html` (`15 kB`, `0 B` JS)
 
 ---
 
 ## 2. Verification & Measurements
 
-- `node tools/site/build.ts` & `node tools/site/build.ts --check` — deterministic match across all `7` files (`150` accepted decisions, `67` design docs, `6` changelog entries).
+- `node tools/site/build.ts` & `node tools/site/build.ts --check` — deterministic match across all `7` files (`151` accepted decisions, `68` design docs, `6` changelog entries).
 - `node --test tools/site/build.test.ts` — `6/6` tests passed in `~200 ms`.
 - `./node_modules/.bin/biome check tools/site` — `0` errors, `0` warnings across all `9` files.
 - `./node_modules/.bin/tsc --noEmit --strict --noUncheckedIndexedAccess ... tools/site/build.ts tools/site/build.test.ts` — `0` errors.

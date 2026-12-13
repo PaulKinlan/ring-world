@@ -23,7 +23,7 @@ interface HomePageInput {
   readonly changelog: readonly ChangelogEntry[];
 }
 
-const FEATURED_DESIGN_NUMBERS = new Set(['01', '04', '14', '34', '64', '65', '66', '69']);
+const FEATURED_DESIGN_NUMBERS = new Set(['01', '04', '14', '34', '64', '65', '66', '69', '70']);
 
 const PLAYABLE_VISTAS: ReadonlyArray<{
   readonly tag: string;

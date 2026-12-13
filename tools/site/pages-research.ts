@@ -252,13 +252,13 @@ export function renderResearchPage(): string {
         <div class="container">
           <div class="section-head">
             <div class="section-intro">
-              <p class="eyebrow">The LLM &ldquo;When to WASM or Not&rdquo; Framework</p>
+              <p class="eyebrow">Design 70 &middot; The LLM &ldquo;When to WASM or Not&rdquo; Framework</p>
               <h2>Measuring full lifecycle cost instead of micro-benchmark folklore</h2>
               <p class="lead">
-                Coding agents often port hot loops to WebAssembly reflexively while ignoring download cost, synchronous compile time, JS&harr;WASM marshaling overhead, unported JS Amdahl tails, and per-module linear memory guard regions.
+                Coding agents systematically over-prescribe WebAssembly due to steady-state tunnel vision, worker memory-quantum fan-out, base64 bundler duplication, and skipping <span class="mono">ALGO_TS_FIRST</span>. Design 70 replaces intuition with a machine-readable contract (<span class="mono">WAT_KEEP</span>, <span class="mono">WAT_CONSOLIDATE_SHARED_MODULE</span>, <span class="mono">ALGO_TS_FIRST</span>, <span class="mono">JS_WINS_REVERT</span>).
               </p>
             </div>
-            <a class="btn btn-secondary" href="${escapeAttr(`${REPO_URL}/blob/main/docs/perf/2026-12-10-wat-wasm-uplift-and-marginal-kernels.md`)}" target="_blank" rel="noopener noreferrer">Read Full WASM Audit &rarr;</a>
+            <a class="btn btn-secondary" href="${escapeAttr(`${REPO_URL}/blob/main/docs/design/70-llm-wasm-decision-framework.md`)}" target="_blank" rel="noopener noreferrer">Read Design 70 Spec &rarr;</a>
           </div>
 
           <div class="formula-box" role="region" aria-label="WASM lifecycle amortization formulas">

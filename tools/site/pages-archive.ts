@@ -29,9 +29,9 @@ const CATEGORY_META: ReadonlyArray<{
 
 const SPOTLIGHT_SLUGS = new Set([
   '0002-webgpu',
-  '0004-ringspec',
   '2026-12-12-quiet-wonder-discovery-loop',
   '2026-12-12-observability-hardening-no-console-patch',
+  '2026-12-13-full-game-benchmark-coverage-and-wasm-lifecycle',
   '2026-12-13-public-changelog-and-benchmarks',
   '2026-12-13-github-pages-static-homepage',
 ]);
