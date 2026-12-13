@@ -18,12 +18,12 @@ export interface WsFailureRecord {
   readonly retries: number;
 }
 
-export interface WsErrorReporterOptions {
+interface WsErrorReporterOptions {
   readonly nowMs?: () => number;
   readonly emit?: (rec: WsFailureRecord) => void;
 }
 
-export interface WsErrorReporter {
+interface WsErrorReporter {
   reportClose(channel: WsChannelKind, code: number, wasClean: boolean, retries: number): boolean;
   reportError(channel: WsChannelKind, retries: number): boolean;
   reset(): void;
