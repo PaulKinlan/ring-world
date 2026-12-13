@@ -28,9 +28,14 @@ Created a standalone, zero-dependency terrain material clipmap engine under `pac
 
 ## Verification
 
+- **Apple Metal 3 Hardware WebGPU (`src/terrain-clipmap/clipmap.browser.test.ts`, `1/1` pass in `259 ms`, `0` validation errors):**
+  - Stationary `update()`: **`0` dirty blocks**, `stationary === true`, `0.0000 ms` GPU dispatch.
+  - Amortized moving (`High` `1024x1024`, `<= 8` `64x64` blocks/frame, `measureBudget` `N = 8`): **`0.0569 ms/frame`** (`< 0.10 ms` budget).
+  - Toroidal `[0, 1)` wrap boundary (`worldS = 64.0 m`): **`maxSeamJump = 1` byte** (`1` sRGB LSB, zero discontinuity).
+  - Analytical CPU-vs-GPU parity (`evalClipmapTerrainCpu` vs GPU `sampleTerrainClipmap`): **`maxAlbErr = 0.0027`** linear.
 - `pnpm exec biome check packages/render/src/terrain-clipmap/`: **PASS** (`0` warnings/errors).
 - `pnpm --filter @arcward/render exec tsc --noEmit`: **PASS** (`0` errors).
 - `node --experimental-strip-types tools/check/src/cli.ts`: **PASS** (`21/21` repo checks).
 - `pnpm --filter @arcward/render exec vitest run --project node src/terrain-clipmap/`: **PASS** (`1/1` file, `4/4` tests).
-- `TURBO_FORCE=true pnpm check --strict --browser=none`: pending run on synced commit before Draft PR.
-- Real Metal 3 GPU check (`src/terrain-clipmap/clipmap.browser.test.ts` + full strict `pnpm check`): queued behind `[chromium-slot]`.
+- `TURBO_FORCE=true pnpm check --strict --browser=none` (`b96eb578f`): `pnpm check passed on b96eb578f in 29 s`.
+- Full uncached `ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`: run on final commit synced with `origin/main`.
