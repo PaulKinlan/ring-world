@@ -29,7 +29,7 @@
 ;;   526336..542719 BATCH_OUT[2048] (f64)
 
 (module
-  (memory (export "mem") 9)
+  (memory (export "mem") 9 9)
 
   ;; ---- Config / state offsets ----
   ;; 0: builderSeaOffset (f64)   8: waterLevelM (f64)      16: foundationBandM (f64)
