@@ -7,7 +7,7 @@
 ;;   256..291  i32[9]   descriptors: transPtr, transW, transH, msPtr, msW, msH, outPtr, trans1DPtr, ms1DPtr
 ;;   512+      1D column LUTs (f32x4 * h) followed by packed RGBA f32 LUT buffers
 (module
-  (memory (export "mem") 6)
+  (memory (export "mem") 6 256)
 
   (func $clamp (param $x f64) (param $lo f64) (param $hi f64) (result f64)
     (if (result f64) (f64.ne (local.get $x) (local.get $x))

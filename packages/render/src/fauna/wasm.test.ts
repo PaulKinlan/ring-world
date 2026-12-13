@@ -19,6 +19,7 @@ import { FAUNA_BATCH_KERNEL_WASM_B64, FAUNA_BATCH_KERNEL_WASM_BYTES } from './wa
 import {
   getFaunaBatchWasmModule,
   isFaunaWasmSupported,
+  packFaunaBatchIntoWasm,
   setFaunaWasmEnabledForTests,
 } from './wasm.ts';
 
@@ -165,6 +166,25 @@ describe('packages/render/fauna WASM kernel', () => {
     } finally {
       setFaunaWasmEnabledForTests(true);
     }
+  });
+
+  it('bounds linear memory at 512 pages (32 MiB) and fails closed when cap exceeds budget (#5830)', () => {
+    const mod = getFaunaBatchWasmModule();
+    expect(mod).not.toBeNull();
+    if (mod) {
+      const inst = new WebAssembly.Instance(mod);
+      const mem = inst.exports.memory as WebAssembly.Memory;
+      expect(mem.buffer.byteLength).toBe(4 * 65_536);
+      expect(() => mem.grow(509)).toThrow(RangeError);
+    }
+
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    const cam = { ts0: 4, s: 10, u: 0, h: 8 };
+    const batch = generateProceduralFaunaBatch(small, 'mem-cap-test', cam, 4, 300);
+    const scratch = createFaunaPackScratch(4);
+    expect(
+      packFaunaBatchIntoWasm(batch, cam, 0, small.circumferenceM, 420, 500_000, 4, scratch),
+    ).toBe(-1);
   });
 
   it('meets normalized CPU packing budget for 2,048 creatures via measureBudget', async () => {
