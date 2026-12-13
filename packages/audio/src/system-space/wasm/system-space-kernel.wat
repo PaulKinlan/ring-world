@@ -202,6 +202,12 @@
     (local $pIdx i32)
     (local $ph f64)
     (local $glide f64)
+    (local $off4 i32)
+    (local $vX v128)
+    (local $vMin v128)
+    (local $vMax v128)
+    (local $vEps v128)
+    (local $f f32)
 
     (if (i32.le_s (local.get $n) (i32.const 0)) (then (return)))
     (if (i32.gt_s (local.get $n) (i32.const 4096)) (then (local.set $n (i32.const 4096))))
@@ -432,6 +438,54 @@
 
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $sampleLoop (i32.lt_s (local.get $i) (local.get $n)))
+    )
+
+    ;; Vectorized v128 f32x4 hard-clamp [-0.95, 0.95] + denormal flush post-pass
+    (local.set $vMin (f32x4.splat (f32.const -0.95)))
+    (local.set $vMax (f32x4.splat (f32.const 0.95)))
+    (local.set $vEps (f32x4.splat (f32.const 1e-20)))
+    (local.set $i (i32.const 0))
+    (block $simdDone
+      (loop $simdLoop
+        (br_if $simdDone (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $n)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $vX (v128.load (i32.add (i32.const 4096) (local.get $off4))))
+        (local.set $vX (f32x4.min (local.get $vMax) (f32x4.max (local.get $vMin) (local.get $vX))))
+        (local.set $vX (v128.and (local.get $vX) (f32x4.gt (f32x4.abs (local.get $vX)) (local.get $vEps))))
+        (v128.store (i32.add (i32.const 4096) (local.get $off4)) (local.get $vX))
+        (if (i32.eqz (local.get $collapseMono))
+          (then
+            (local.set $vX (v128.load (i32.add (i32.const 20480) (local.get $off4))))
+            (local.set $vX (f32x4.min (local.get $vMax) (f32x4.max (local.get $vMin) (local.get $vX))))
+            (local.set $vX (v128.and (local.get $vX) (f32x4.gt (f32x4.abs (local.get $vX)) (local.get $vEps))))
+            (v128.store (i32.add (i32.const 20480) (local.get $off4)) (local.get $vX))
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simdLoop)
+      )
+    )
+    (block $tailDone
+      (loop $tailLoop
+        (br_if $tailDone (i32.ge_s (local.get $i) (local.get $n)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $f (f32.load (i32.add (i32.const 4096) (local.get $off4))))
+        (if (f32.le (f32.abs (local.get $f)) (f32.const 1e-20))
+          (then (f32.store (i32.add (i32.const 4096) (local.get $off4)) (f32.const 0.0)))
+          (else (f32.store (i32.add (i32.const 4096) (local.get $off4)) (f32.min (f32.const 0.95) (f32.max (f32.const -0.95) (local.get $f)))))
+        )
+        (if (i32.eqz (local.get $collapseMono))
+          (then
+            (local.set $f (f32.load (i32.add (i32.const 20480) (local.get $off4))))
+            (if (f32.le (f32.abs (local.get $f)) (f32.const 1e-20))
+              (then (f32.store (i32.add (i32.const 20480) (local.get $off4)) (f32.const 0.0)))
+              (else (f32.store (i32.add (i32.const 20480) (local.get $off4)) (f32.min (f32.const 0.95) (f32.max (f32.const -0.95) (local.get $f)))))
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $tailLoop)
+      )
     )
 
     ;; Persist scalar phases & smoothers back into stateF64[0..9]
