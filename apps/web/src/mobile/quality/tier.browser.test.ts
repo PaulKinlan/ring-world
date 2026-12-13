@@ -261,9 +261,9 @@ describe('applyTier', () => {
       sink.write([hist(now, 33.3)], {} as never);
     }
     const resizes = sent.filter((m) => m.type === 'resize');
-    expect(resizes.map((m) => (m as { dpr: number }).dpr)).toEqual([1.4, 1.3, 1.2, 1.1]);
+    expect(resizes.map((m) => (m as { dpr: number }).dpr)).toEqual([1.2, 0.9, 0.7, 0.5]);
     expect((resizes[0] as { width: number }).width).toBe(400);
-    expect(boot.dpr).toBe(1.1);
+    expect(boot.dpr).toBe(0.5);
     // A paused window (few frames) is not counted as a measure.
     now = 25_000;
     sink.write([hist(now, 33.3, 3)], {} as never);
@@ -343,7 +343,7 @@ describe('applyTier', () => {
     now = 5000;
     sink.write([hist(now, 33.3)], {} as never);
     expect(sent).toHaveLength(1);
-    expect((sent[0] as { dpr: number }).dpr).toBe(1.4);
+    expect((sent[0] as { dpr: number }).dpr).toBe(1.2);
 
     // Backward timestamp resets recent windows instead of stepping immediately.
     now = 1000;
@@ -418,16 +418,16 @@ describe('applyTier', () => {
     now = 11000;
     sink.write([hist(now, 33.3)], {} as never);
     expect(sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr)).toEqual([
-      1.4,
+      1.2,
     ]);
-    expect(boot.dpr).toBe(1.4);
+    expect(boot.dpr).toBe(1.2);
 
     // Switching back to high restores boot.dpr, emits a resize at high's DPR cap (2x), and disarms.
     emitQualityChange('high');
     expect(boot.dpr).toBeUndefined();
     expect(Object.hasOwn(boot, 'dpr')).toBe(false);
     expect(sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr)).toEqual([
-      1.4, 2,
+      1.2, 2,
     ]);
 
     // Slow intervals while back on high do not re-engage or downgrade DPR.
@@ -436,14 +436,14 @@ describe('applyTier', () => {
     sink.write([hist(now, 33.3)], {} as never);
     expect(sent.filter((m) => m.type === 'resize')).toHaveLength(2);
 
-    // Re-entering low later re-arms from low's full 1.5 ceiling rather than stale 1.4.
+    // Re-entering low later re-arms from low's full 1.5 ceiling rather than stale 1.2.
     emitQualityChange('low');
     sink.write([{ ...lowHeavy, t: 17500 }], {} as never);
     sink.write([hist(18000, 33.3)], {} as never);
     now = 23000;
     sink.write([hist(now, 33.3)], {} as never);
     expect(sent.filter((m) => m.type === 'resize').map((m) => (m as { dpr: number }).dpr)).toEqual([
-      1.4, 2, 1.4,
+      1.2, 2, 1.2,
     ]);
 
     off?.();
