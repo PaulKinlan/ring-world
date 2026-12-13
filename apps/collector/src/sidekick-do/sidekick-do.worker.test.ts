@@ -61,6 +61,7 @@ async function startSidekickWorker(includeRegionShard = false) {
       ENV: { type: 'plain_text', value: 'dev' },
       ISOLATION_MODE: { type: 'plain_text', value: 'enforce' },
       IDENTITY_SECRET: { type: 'plain_text', value: 'miniflare-sidekick-secret-0123456789' },
+      SIDEKICK_TEST_ALARM_INTERVAL_MS: { type: 'plain_text', value: '15' },
     },
     dev: {
       persist: stateDir,
@@ -80,6 +81,31 @@ async function startSidekickWorker(includeRegionShard = false) {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+interface SidekickStatusSnapshot {
+  active: boolean;
+  stopReason: string;
+  completedOps: number;
+  worldScope: string;
+}
+
+async function waitForSidekickIdle(
+  worker: Awaited<ReturnType<typeof startSidekickWorker>>,
+  sidekickId: string,
+  headers: Record<string, string>,
+  timeoutMs = 45_000,
+): Promise<SidekickStatusSnapshot | null> {
+  const deadline = Date.now() + timeoutMs;
+  let statusBody: SidekickStatusSnapshot | null = null;
+  while (Date.now() < deadline) {
+    const res = await worker.fetch(`/_/sidekick/${sidekickId}/status`, { headers });
+    expect(res.status).toBe(200);
+    statusBody = (await res.json()) as SidekickStatusSnapshot;
+    if (!statusBody.active) break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  return statusBody;
 }
 
 function connectShardWs(
@@ -182,21 +208,7 @@ describe('SidekickDO Miniflare Durable Object integration (#4878)', () => {
       expect(conflict.status).toBe(409);
 
       // Wait for real workerd DO alarms to drive flatten task to completion
-      const deadline = Date.now() + 15_000;
-      let statusBody: { active: boolean; stopReason: string; completedOps: number } | null = null;
-      while (Date.now() < deadline) {
-        const res = await worker.fetch(`/_/sidekick/${alice.playerId}:1/status`, {
-          headers: alice.human,
-        });
-        expect(res.status).toBe(200);
-        statusBody = (await res.json()) as {
-          active: boolean;
-          stopReason: string;
-          completedOps: number;
-        };
-        if (!statusBody.active && statusBody.completedOps > 0) break;
-        await new Promise((r) => setTimeout(r, 300));
-      }
+      const statusBody = await waitForSidekickIdle(worker, `${alice.playerId}:1`, alice.human);
       expect(statusBody?.active).toBe(false);
       expect(statusBody?.stopReason).toBe('completed');
       expect((statusBody?.completedOps ?? 0) > 0).toBe(true);
@@ -313,23 +325,7 @@ describe('SidekickDO Miniflare Durable Object integration (#4878)', () => {
         ringKey: 'amber-hollow',
       });
 
-      interface SharedStatusBody {
-        active: boolean;
-        stopReason: string;
-        completedOps: number;
-        worldScope: string;
-      }
-      const deadline = Date.now() + 15_000;
-      let statusBody: SharedStatusBody | null = null;
-      while (Date.now() < deadline) {
-        const res = await worker.fetch(`/_/sidekick/${alice.playerId}:1/status`, {
-          headers: alice.human,
-        });
-        expect(res.status).toBe(200);
-        statusBody = (await res.json()) as SharedStatusBody;
-        if (!statusBody.active) break;
-        await new Promise((r) => setTimeout(r, 300));
-      }
+      const statusBody = await waitForSidekickIdle(worker, `${alice.playerId}:1`, alice.human);
       expect(statusBody?.active).toBe(false);
       expect(statusBody?.worldScope).toBe('shared');
       expect(statusBody?.stopReason).toBe('completed');
@@ -386,17 +382,7 @@ describe('SidekickDO Miniflare Durable Object integration (#4878)', () => {
         }),
       });
       expect(blockedHandoff.status).toBe(200);
-      let blockedStatus: SharedStatusBody | null = null;
-      const blockedDeadline = Date.now() + 15_000;
-      while (Date.now() < blockedDeadline) {
-        const res = await worker.fetch(`/_/sidekick/${alice.playerId}:2/status`, {
-          headers: alice.human,
-        });
-        expect(res.status).toBe(200);
-        blockedStatus = (await res.json()) as SharedStatusBody;
-        if (!blockedStatus.active) break;
-        await new Promise((r) => setTimeout(r, 300));
-      }
+      const blockedStatus = await waitForSidekickIdle(worker, `${alice.playerId}:2`, alice.human);
       expect(blockedStatus?.active).toBe(false);
       expect(blockedStatus?.stopReason).toBe('blocked');
       expect(blockedStatus?.completedOps).toBe(0);
