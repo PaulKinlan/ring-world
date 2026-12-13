@@ -342,7 +342,7 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
       expect(lazyBare).toContain(launcher);
     }
 
-    // Demoted tools and scenery extras stay off on bare / and activate cleanly via ?flags=<name>.
+    // Demoted tools and secondary flags stay off on bare / and activate cleanly via ?flags=<name>.
     const registered = allFlags();
     const bareFlagNames = new Set(flagsOn(bare, registered).map((f) => f.name));
     for (const demoted of [
@@ -352,6 +352,25 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
       'lore-decoder',
       'signal-cairns',
       'rim-ascender',
+      'chord-drive',
+      'coriolis-hops',
+      'expedition-journal',
+      'field-guide',
+      'field-journal',
+      'flight-autopilot',
+      'hydro-skimmer',
+      'migration-flocks',
+      'overview-plants',
+      'physical-artifacts',
+      'ring-atlas',
+      'ring-minimap',
+      'ring-thermals',
+      'shared-edits',
+      'shared-world-sync',
+      'sky-living-artefact-signals',
+      'sound-mixer',
+      'terminator-weather',
+      'world-lab',
     ]) {
       expect(SKELETON_DEFAULT_FLAGS).not.toContain(demoted);
       expect(bare).not.toContain(demoted);
@@ -359,6 +378,11 @@ describe('tool-docked default flags & traversal-feel parity (#5006, #5374)', () 
       const explicitOn = new Set(flagsOn([demoted], registered).map((f) => f.name));
       expect(explicitOn.has(demoted)).toBe(true);
     }
+
+    // Active `#5375` / `#5490` / `#5378` bare `/` guardrails stay ON by default.
+    expect(bareFlagNames.has('live-presence')).toBe(true);
+    expect(bareFlagNames.has('echo-stones')).toBe(true);
+    expect(bareFlagNames.has('world-screens')).toBe(true);
 
     expect(SKELETON_DEFAULT_FLAGS).toContain('traversal-feel');
     expect(bare).toContain('traversal-feel');

@@ -104,7 +104,7 @@ describe('flags/flight-autopilot (#331, #4765)', () => {
     const flags = allFlags({ './flight-autopilot.ts': flightAutopilotFlag });
     expect(flags).toHaveLength(1);
     expect(flags[0]?.name).toBe(FLIGHT_AUTOPILOT_FLAG);
-    expect(flags[0]?.defaultEnabled).toBe(true);
+    expect(flags[0]?.defaultEnabled).toBeUndefined();
 
     const { doc, win, headChildren, bodyChildren } = createFakeDom();
     vi.stubGlobal('document', doc);

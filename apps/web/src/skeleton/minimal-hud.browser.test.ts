@@ -270,25 +270,25 @@ describe('minimal default HUD on bare / (#5224)', () => {
     }
   });
 
-  it('opens tucked secondary panels cleanly via Tools and Options arcward:open-tool without page reload', async () => {
+  it('opens tucked bare-core & lazy panels cleanly via Tools and Options arcward:open-tool without page reload', async () => {
     sk = await bootRoute('?telemetry=off');
 
-    // Open World Lab via Options quick launcher event (`arcward:open-tool`) cleanly without reload.
-    const openWorldLab = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
+    // Open lazy-launched Flight Autopilot via Options quick launcher event (`arcward:open-tool`) cleanly without reload.
+    const openAutopilot = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
       cancelable: true,
-      detail: { id: 'world-lab', flag: 'world-lab' },
+      detail: { id: 'flight-autopilot', flag: 'flight-autopilot' },
     });
-    expect(document.dispatchEvent(openWorldLab)).toBe(false);
+    expect(document.dispatchEvent(openAutopilot)).toBe(false);
     await vi.waitFor(
       () => {
-        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog');
-        if (!dlg?.open) throw new Error('waiting for world-lab dialog open');
+        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-fa-dialog');
+        if (!dlg?.open) throw new Error('waiting for flight-autopilot dialog open');
       },
       { interval: 10, timeout: 10_000 },
     );
-    document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog')?.close();
+    document.querySelector<HTMLDialogElement>('dialog.aw-fa-dialog')?.close();
 
-    // Open Sound Mixer & Controls Guide via Tools dock buttons without page reload.
+    // Open Flag Hub via Tools dock button cleanly without page reload.
     const tdTrigger = document.querySelector<HTMLButtonElement>(
       '[data-panel="tool-dock"] .aw-tooldock-open',
     );
@@ -301,21 +301,36 @@ describe('minimal default HUD on bare / (#5224)', () => {
       },
       { interval: 10, timeout: 5_000 },
     );
-    const mixerBtn = tdDialog.querySelector<HTMLButtonElement>(
-      'button[data-tool-id="sound-mixer"]',
-    );
-    expect(mixerBtn).not.toBeNull();
-    mixerBtn?.click();
+    const flagHubBtn = tdDialog.querySelector<HTMLButtonElement>('button[data-tool-id="flag-hub"]');
+    expect(flagHubBtn).not.toBeNull();
+    flagHubBtn?.click();
     await vi.waitFor(
       () => {
-        const panel = document.querySelector<HTMLElement>('.aw-sm-panel');
-        if (!panel || panel.hidden) throw new Error('waiting for sound mixer panel open');
+        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog');
+        if (!dlg?.open) throw new Error('waiting for flag-hub dialog open');
       },
       { interval: 10, timeout: 5_000 },
     );
-    document.querySelector<HTMLButtonElement>('.aw-sm-panel .aw-sm-head button')?.click();
+    document.querySelector<HTMLDialogElement>('dialog.aw-flaghub-dialog')?.close();
 
-    // Open Ring Minimap via `arcward:open-tool` and verify it mounts & opens without resting pill.
+    // Verify demoted secondary panels (`world-lab`, `ring-minimap`, `sound-mixer`) stay off on bare /
+    // and activate cleanly when opted in via `?flags=world-lab,ring-minimap,sound-mixer`.
+    sk.stop();
+    sk = await bootRoute('?flags=world-lab,ring-minimap,sound-mixer&telemetry=off');
+    const openWorldLab = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
+      cancelable: true,
+      detail: { id: 'world-lab', flag: 'world-lab' },
+    });
+    expect(document.dispatchEvent(openWorldLab)).toBe(false);
+    await vi.waitFor(
+      () => {
+        const dlg = document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog');
+        if (!dlg?.open) throw new Error('waiting for opt-in world-lab dialog open');
+      },
+      { interval: 10, timeout: 10_000 },
+    );
+    document.querySelector<HTMLDialogElement>('dialog.aw-worldlab-dialog')?.close();
+
     const openMap = new CustomEvent(OPTIONS_OPEN_TOOL_EVENT, {
       cancelable: true,
       detail: { id: 'ring-minimap', flag: 'ring-minimap' },
@@ -324,11 +339,10 @@ describe('minimal default HUD on bare / (#5224)', () => {
     await vi.waitFor(
       () => {
         const card = document.querySelector<HTMLElement>('.aw-rm-card');
-        if (!card || card.hidden) throw new Error('waiting for ring-minimap card open');
+        if (!card || card.hidden) throw new Error('waiting for opt-in ring-minimap card open');
       },
       { interval: 10, timeout: 5_000 },
     );
-    expect(document.querySelector('.aw-rm-trigger')).toBeNull();
   });
 
   it('preserves visible standalone triggers when flags are explicitly listed in ?flags=<name>', async () => {

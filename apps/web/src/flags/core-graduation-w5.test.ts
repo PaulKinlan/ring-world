@@ -11,22 +11,16 @@ const FLAG_SOURCES = import.meta.glob<string>('./*.ts', {
   eager: true,
 });
 
-const WAVE_5_FLAGS = [
-  'app-atlas-store',
-  'chord-drive',
-  'crash-replay',
-  'live-presence',
-  'shared-world-sync',
-] as const;
+const WAVE_5_FLAGS = ['app-atlas-store', 'crash-replay', 'live-presence'] as const;
+const WAVE_5_DEMOTED_OPT_IN_FLAGS = ['chord-drive', 'shared-world-sync'] as const;
 
-describe('flag graduation wave 5: core persistence, chord drive, crash replay & shared-world defaults', () => {
-  it('marks all 5 Wave 5 flags defaultEnabled: true with configure() undefined, lazy dynamic import(), and slim SKELETON_DEFAULT_FLAGS', () => {
+describe('flag graduation wave 5: core persistence, crash replay & live-presence + Slice 2B-1 demotions (#5374)', () => {
+  it('keeps app-atlas-store, crash-replay & live-presence defaultEnabled: true and demotes chord-drive & shared-world-sync to opt-in', () => {
     const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
 
-    for (const name of WAVE_5_FLAGS) {
+    for (const name of [...WAVE_5_FLAGS, ...WAVE_5_DEMOTED_OPT_IN_FLAGS]) {
       const flag = byName.get(name);
       expect(flag, `${name} must be registered by allFlags()`).toBeDefined();
-      expect(flag?.defaultEnabled, `${name} should be defaultEnabled: true`).toBe(true);
       expect(flag?.configure, `${name} should stay apply()-only`).toBeUndefined();
       expect(typeof flag?.apply, `${name} should define apply()`).toBe('function');
       expect(SKELETON_DEFAULT_FLAGS).not.toContain(name);
@@ -40,9 +34,16 @@ describe('flag graduation wave 5: core persistence, chord drive, crash replay & 
         /^\s*import\s+(?!type\b)[^;\n]*['"]@arcward\/(render|sim|worldgen|ui|audio|light)['"]/m,
       );
     }
+
+    for (const name of WAVE_5_FLAGS) {
+      expect(byName.get(name)?.defaultEnabled, `${name} should be defaultEnabled: true`).toBe(true);
+    }
+    for (const name of WAVE_5_DEMOTED_OPT_IN_FLAGS) {
+      expect(byName.get(name)?.defaultEnabled, `${name} should be opt-in`).toBeUndefined();
+    }
   });
 
-  it('activates all 5 Wave 5 flags on bare boot and honors independent no-<name> and -<name> opt-outs', () => {
+  it('activates kept Wave 5 flags on bare boot, keeps demoted flags opt-in, and honors independent opt-outs', () => {
     const flags = allFlags();
     const defaultActive = new Set(flagsOn([], flags).map((flag) => flag.name));
 
@@ -59,6 +60,11 @@ describe('flag graduation wave 5: core persistence, chord drive, crash replay & 
           expect(activeAfterOptOut.has(sibling)).toBe(true);
         }
       }
+    }
+
+    for (const name of WAVE_5_DEMOTED_OPT_IN_FLAGS) {
+      expect(defaultActive.has(name)).toBe(false);
+      expect(new Set(flagsOn([name], flags).map((flag) => flag.name)).has(name)).toBe(true);
     }
   });
 });
