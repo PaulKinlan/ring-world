@@ -256,6 +256,9 @@ export default defineConfig(({ command }) => {
       format: 'es',
       rolldownOptions: {
         output: {
+          // Shared worker chunks can import each other. Preserve module order so
+          // top-level initializers never read uninitialized bindings (#5565).
+          strictExecutionOrder: true,
           codeSplitting: createRolldownChunkConfig('worker'),
         },
       },
