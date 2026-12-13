@@ -28,11 +28,6 @@ export interface NichePalette {
   readonly accentRgb: Rgb;
 }
 
-/** Optional duck-typed pass hook invoked by `MicroEcologySerenityDirector` (#5672). */
-export interface MicroEcologyPassControl {
-  setSerenityGain?(gain: number, densityScale: number): void;
-}
-
 /** Structural subset of `@arcward/worldgen`'s `Biosphere` accepted without a layer violation. */
 export interface BiosphereHint {
   readonly strangeness?: number;

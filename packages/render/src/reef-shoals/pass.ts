@@ -18,6 +18,7 @@ import {
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import type { MicroEcologyPassControl } from '../frame/micro-ecology-director.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import {
   buildMicroEcologyF16Aliases,
@@ -30,7 +31,6 @@ import {
 import {
   createSerenityPassState,
   deriveRingMicroEcologyProfile,
-  type MicroEcologyPassControl,
   type RingMicroEcologyProfile,
   type SerenityPassState,
   updateSerenityPassState,

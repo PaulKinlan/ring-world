@@ -1,7 +1,20 @@
 // Unit tests for `deriveRingMicroEcologyProfile` and `applySerenityPassGate` (#5676, Design 72 §5.3).
-import type { RingSpec } from '@arcward/core';
+import type { RenderPass, RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { CanyonSwiftsPass } from '../canyon-swifts/pass.ts';
 import { debugRing } from '../debug/ring.ts';
+import {
+  MANAGED_MICRO_ECOLOGY_IDS,
+  type MicroEcologyPassControl,
+  VistaEcology,
+} from '../frame/micro-ecology-director.ts';
+import { KelpForestPass } from '../kelp-forest/pass.ts';
+import { MeadowButterfliesPass } from '../meadow-butterflies/pass.ts';
+import { MeadowFirefliesPass } from '../meadow-fireflies/pass.ts';
+import { ReefShoalsPass } from '../reef-shoals/pass.ts';
+import { RiverDragonfliesPass } from '../river-dragonflies/pass.ts';
+import { SkyFlocksPass } from '../sky-flocks/pass.ts';
+import { ThermalEaglesPass } from '../thermal-eagles/pass.ts';
 import {
   applySerenityPassGate,
   type BiosphereHint,
@@ -192,5 +205,58 @@ describe('deriveRingMicroEcologyProfile (#5676)', () => {
     expect(state.active).toBe(true);
     expect(state.effectiveMax).toBe(96);
     expect(state.alpha).toBeCloseTo(0.8, 6);
+  });
+
+  it('wires all 8 micro-ecology passes cleanly to MicroEcologySerenityDirector (#5672 + #5676)', () => {
+    const passes: Array<RenderPass & MicroEcologyPassControl> = [
+      new KelpForestPass(),
+      new ReefShoalsPass(),
+      new MeadowFirefliesPass(),
+      new MeadowButterfliesPass(),
+      new RiverDragonfliesPass(),
+      new CanyonSwiftsPass(),
+      new SkyFlocksPass(),
+      new ThermalEaglesPass(),
+    ];
+    expect(passes.map((p) => p.name)).toEqual([...MANAGED_MICRO_ECOLOGY_IDS]);
+    for (const p of passes) {
+      expect(typeof p.setSerenityGain).toBe('function');
+    }
+
+    const minimal = new VistaEcology('minimal', new Set());
+    minimal.evaluate(
+      {
+        agl: 20,
+        ground: 0,
+        relief: 0.1,
+        cover: 0.9,
+        sunDirZ: 0.5,
+        duskResponse: 'gradual',
+        window: false,
+        airless: false,
+        wrecked: false,
+      },
+      0.5,
+    );
+    expect(passes.filter((p) => minimal.allow(p))).toHaveLength(0);
+
+    const serene = new VistaEcology('serene', new Set());
+    serene.evaluate(
+      {
+        agl: 24,
+        ground: 0,
+        relief: 0.05,
+        cover: 0.95,
+        sunDirZ: 0.6,
+        duskResponse: 'gradual',
+        window: false,
+        airless: false,
+        wrecked: false,
+      },
+      1.0,
+    );
+    const activeSerene = passes.filter((p) => serene.allow(p));
+    expect(activeSerene.length).toBeGreaterThanOrEqual(1);
+    expect(activeSerene.length).toBeLessThanOrEqual(2);
   });
 });
