@@ -8,7 +8,7 @@
 // twice the ground, so the stack reaches from the grass at your feet to ridges tens of
 // kilometres away. A map is addressed by position on the ring, so any pass can look a
 // point up without knowing which terrain tile it is on.
-import { floorMod, TILE_BASE_M, TILE_QUADS } from '@arcward/core';
+import { floorMod, type QualityLevel, TILE_BASE_M, TILE_QUADS } from '@arcward/core';
 
 /** Texels along one side of a level. */
 export const HF_TEXELS = 256;
@@ -29,8 +29,13 @@ export const HF_REACH_TEXELS = 96;
 export const HF_STEPS = HF_REACH_TEXELS;
 /** Height stored where no terrain tile was resident. Below any real ground. */
 export const HF_NO_DATA = -1e30;
-/** Rows of a level marched per frame, so one update is spread over HF_TEXELS / this frames. */
+/** Rows of a level marched per frame on hero, so one update is spread over HF_TEXELS / this frames. */
 export const HF_ROWS_PER_FRAME = 32;
+/** Rows marched per frame by quality tier (laptop halves per-frame compute work to 16 rows). */
+export const HF_ROWS_PER_FRAME_BY_LEVEL: Readonly<Record<QualityLevel, number>> = {
+  laptop: 16,
+  hero: HF_ROWS_PER_FRAME,
+};
 
 /** Size in metres of one texel of a level. */
 export function hfTexelM(level: number): number {
