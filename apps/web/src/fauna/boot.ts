@@ -11,7 +11,7 @@ import {
   type FaunaCueEvent,
   type FaunaWorldAudioInput,
 } from '@arcward/audio';
-import { deltaPosS, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, parseFlags, type RingKey, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import {
@@ -69,6 +69,7 @@ import {
   createFaunaRenderSender,
   type FaunaRenderSender,
   type FaunaSpeciesRenderSpec,
+  NO_MODULAR_FAUNA_FLAG,
 } from './render-bridge.ts';
 
 /** CustomEvent name dispatched on `window` whenever `?flags=fauna` steps a frame. */
@@ -134,6 +135,7 @@ export interface AttachFaunaOptions {
     readonly seed?: bigint | number;
   }) => FaunaAudioController;
   readonly showGuideTrigger?: boolean;
+  readonly modularFaunaEnabled?: boolean;
 }
 
 interface MutableWorldAudioInput {
@@ -211,6 +213,7 @@ function buildRenderSpecs(catalog: FaunaCatalog): FaunaSpeciesRenderSpec[] {
   return catalog.species.map((sp) => ({
     id: sp.id,
     bodyPlan: sp.bodyPlan,
+    ...(sp.morphology ? { morphology: sp.morphology } : {}),
     bodyLengthM: sp.bodyLengthM,
     shoulderHeightM: sp.shoulderHeightM,
     cruiseSpeedMps: sp.cruiseSpeedMps,
@@ -219,13 +222,34 @@ function buildRenderSpecs(catalog: FaunaCatalog): FaunaSpeciesRenderSpec[] {
   }));
 }
 
+function hasNoModularFaunaFlag(
+  app: {
+    readonly flags?: readonly string[];
+    readonly address?: { readonly flags?: readonly string[] };
+  },
+  win?: Pick<Window, 'location'> | Window,
+): boolean {
+  if (Array.isArray(app.flags) && app.flags.includes(NO_MODULAR_FAUNA_FLAG)) return true;
+  if (Array.isArray(app.address?.flags) && app.address.flags.includes(NO_MODULAR_FAUNA_FLAG)) {
+    return true;
+  }
+  const winSearch = win && typeof win === 'object' ? win.location?.search : undefined;
+  const globalSearch =
+    typeof globalThis.location?.search === 'string' ? globalThis.location.search : '';
+  const search = typeof winSearch === 'string' ? winSearch : globalSearch;
+  return search.includes(NO_MODULAR_FAUNA_FLAG) && parseFlags(search).has(NO_MODULAR_FAUNA_FLAG);
+}
+
 /**
  * Attaches the lazy `?flags=fauna` end-to-end simulation (`@arcward/sim`), render MessagePort
  * bridge (`render-fauna`), and gesture-gated audio + accessibility cue loop (`@arcward/audio`)
  * to `app`.
  */
 export function attachFaunaExperience(
-  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> & {
+    readonly flags?: readonly string[];
+    readonly address?: { readonly flags?: readonly string[] };
+  },
   opts: AttachFaunaOptions = {},
 ): FaunaController {
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
@@ -270,9 +294,14 @@ export function attachFaunaExperience(
     opts.dispatchSimCall ?? triggerFaunaCall;
 
   const packer = createFaunaBatchPacker(FAUNA_MAX_CREATURES);
+  const modularFaunaEnabled =
+    typeof opts.modularFaunaEnabled === 'boolean'
+      ? opts.modularFaunaEnabled
+      : !hasNoModularFaunaFlag(app, opts.win);
   const sender: FaunaRenderSender | null = opts.renderPort
     ? createFaunaRenderSender(opts.renderPort)
     : null;
+  sender?.setModularEnabled?.(modularFaunaEnabled);
 
   const emitCue = (cue: FaunaCueEvent): void => {
     if (stopped || typeof CustomEvent !== 'function') return;

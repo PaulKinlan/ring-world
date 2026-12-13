@@ -6,7 +6,7 @@ import type { RenderPass, Rgb, RingKey, RingPos, RingSpec, WorkerScope } from '@
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
-import type { FaunaBodyPlan } from '@arcward/worldgen';
+import type { FaunaBodyPlan, MorphologyGenome } from '@arcward/worldgen';
 import {
   clampSNormToOptionBLand,
   isLandBoundBodyPlan,
@@ -16,9 +16,13 @@ import {
   sNormToTileCoords,
 } from './calls.ts';
 
+/** Flag opt-out disabling procedural modular `MorphologyGenome` spline-kit fauna meshes (#5675, #5744). */
+export const NO_MODULAR_FAUNA_FLAG = 'no-modular-fauna';
+
 export interface FaunaSpeciesRenderSpec {
   readonly id: number;
   readonly bodyPlan: FaunaBodyPlan;
+  readonly morphology?: MorphologyGenome;
   readonly bodyLengthM: number;
   readonly shoulderHeightM: number;
   readonly cruiseSpeedMps: number;
@@ -66,15 +70,21 @@ export type FaunaPortPayload =
   | {
       readonly type: 'clear';
       readonly ringKey?: RingKey;
+    }
+  | {
+      readonly type: 'setModularEnabled';
+      readonly enabled: boolean;
     };
 
 export interface FaunaPassTaker {
   setFaunaBatch(batch: FaunaRenderBatch | null): void;
+  setModularFaunaEnabled?(enabled: boolean): void;
 }
 
 export interface FaunaRenderSender {
   send(batch: FaunaRenderBatch): void;
   clear(ringKey?: RingKey): void;
+  setModularEnabled?(enabled: boolean): void;
   close(): void;
 }
 
@@ -263,6 +273,10 @@ export function createFaunaRenderSender(port: MessagePort): FaunaRenderSender {
       }
       post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
     },
+    setModularEnabled(enabled: boolean): void {
+      if (typeof enabled !== 'boolean') return;
+      post({ type: 'setModularEnabled', enabled });
+    },
     close(): void {
       if (closed) return;
       closed = true;
@@ -405,8 +419,21 @@ export function attachFaunaRenderBridge(
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestBatch: FaunaRenderBatch | null = null;
+  let modularEnabled: boolean | null = null;
   const cachedSpeciesByRing = new Map<RingKey, readonly FaunaSpeciesRenderSpec[]>();
   let takers: FaunaPassTaker[] = [];
+
+  const pushModularEnabledToTakers = (enabled: boolean): void => {
+    for (let i = 0; i < takers.length; i++) {
+      const taker = takers[i];
+      if (!taker || typeof taker.setModularFaunaEnabled !== 'function') continue;
+      try {
+        taker.setModularFaunaEnabled(enabled);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.fauna.setModularEnabled' });
+      }
+    }
+  };
 
   const pushToTakers = (batch: FaunaRenderBatch | null): void => {
     for (let i = 0; i < takers.length; i++) {
@@ -422,6 +449,9 @@ export function attachFaunaRenderBridge(
 
   const replayActive = (): void => {
     if (takers.length === 0) return;
+    if (modularEnabled !== null) {
+      pushModularEnabledToTakers(modularEnabled);
+    }
     if (latestBatch !== null && (activeRingKey === null || latestBatch.ringKey === activeRingKey)) {
       pushToTakers(latestBatch);
     } else {
@@ -434,6 +464,13 @@ export function attachFaunaRenderBridge(
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
     const data = raw as Record<string, unknown>;
     const msgType = ownField(data, 'type');
+    if (msgType === 'setModularEnabled') {
+      const enabled = ownField(data, 'enabled');
+      if (typeof enabled !== 'boolean') return;
+      modularEnabled = enabled;
+      pushModularEnabledToTakers(enabled);
+      return;
+    }
     if (msgType === 'clear') {
       const rk = ownField(data, 'ringKey');
       if (rk !== undefined && !isValidRingKey(rk)) return;
@@ -528,6 +565,16 @@ export function attachFaunaRenderBridge(
 
   return {
     onInit(init) {
+      if (
+        modularEnabled === null &&
+        init &&
+        typeof init === 'object' &&
+        Array.isArray((init as { readonly flags?: unknown }).flags) &&
+        (init as { readonly flags: readonly unknown[] }).flags.includes(NO_MODULAR_FAUNA_FLAG)
+      ) {
+        modularEnabled = false;
+        pushModularEnabledToTakers(false);
+      }
       try {
         safeHooks.onInit?.(init);
       } catch (err) {
