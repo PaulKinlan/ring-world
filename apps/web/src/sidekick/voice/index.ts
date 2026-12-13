@@ -190,20 +190,27 @@ export function createPushToTalk({
       },
       { signal },
     );
-    if (control.parentNode !== panel) panel.prepend(control);
   }
 
-  async function probe() {
-    const speech = window as Window & {
-      SpeechRecognition?: RecognitionApi;
-      webkitSpeechRecognition?: RecognitionApi;
-    };
-    const Api = speech.SpeechRecognition ?? speech.webkitSpeechRecognition;
-    if (!Api?.available || !('processLocally' in new Api())) return;
-    const status = await Api.available(pack);
+  async function probe(Api: RecognitionApi) {
+    control.onclick = null;
+    control.ariaDisabled = 'true';
+    notice.textContent = `Checking on-device speech (${lang})…`;
+    let status: string;
+    try {
+      status = await Api.available(pack);
+    } catch {
+      status = 'unavailable';
+    }
     if (signal.aborted) return;
     if (status === 'available') return enable(Api);
-    if (!Api.install || (status !== 'downloadable' && status !== 'downloading')) return;
+    if (!Api.install || (status !== 'downloadable' && status !== 'downloading')) {
+      control.remove();
+      notice.textContent = `On-device speech unavailable (${lang}).`;
+      return;
+    }
+    control.ariaDisabled = 'false';
+    notice.textContent = 'Install the language pack to use voice input.';
     control.textContent = `Set up on-device speech (${lang})`;
     control.onclick = async () => {
       if (control.ariaDisabled === 'true') return;
@@ -222,13 +229,22 @@ export function createPushToTalk({
       notice.textContent = 'Setup failed. Retry to use voice input.';
       control.textContent = `Retry on-device speech setup (${lang})`;
     };
+  }
+
+  // Some hosts expose the API but terminate the renderer on available() (#5849).
+  // Inspect only the interface until the player explicitly requests voice input.
+  const speech = window as Window & {
+    SpeechRecognition?: RecognitionApi;
+    webkitSpeechRecognition?: RecognitionApi;
+  };
+  const Api = speech.SpeechRecognition ?? speech.webkitSpeechRecognition;
+  if (typeof Api?.available === 'function' && 'processLocally' in Api.prototype) {
+    control.textContent = `Check on-device speech (${lang})`;
+    control.onclick = () => probe(Api);
     panel.prepend(control);
   }
 
   return {
-    ready: probe().catch(() => {
-      /* A policy-blocked probe leaves captions available. */
-    }),
     reply(text: string) {
       if (signal.aborted) return;
       caption.textContent = text;
