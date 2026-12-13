@@ -1,5 +1,6 @@
 // Public types and constants for `worldgen-fauna` (docs/tasks/worldgen-fauna.md).
 import type { Condition, Rgb, RingKey, Seed } from '@arcward/core';
+import type { MorphologyGenome } from './morphology-genome.ts';
 
 /** Runtime URL flag gating activation of procedural fauna in downstream simulation/render passes. */
 export const FAUNA_FLAG = 'fauna';
@@ -30,6 +31,7 @@ export interface FaunaSpecies {
   /** Deterministic uint32 seed passed to `@arcward/address` in higher layers for ring-consistent names. */
   readonly nameSeed: number;
   readonly bodyPlan: FaunaBodyPlan;
+  readonly morphology: MorphologyGenome;
   readonly surface: FaunaSurface;
   readonly limbCount: 0 | 2 | 4 | 6 | 8;
   readonly bodyLengthM: number;
