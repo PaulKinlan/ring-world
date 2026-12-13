@@ -869,13 +869,17 @@ export class FaunaPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
-    if (!ctx || !this.#shadows || !this.#ambient || !this.#skins) return;
+    if (!ctx || !this.#shadows || !this.#ambient || !this.#skins) {
+      this.stats.lastUploadedBytes = 0;
+      return;
+    }
     const hifiCtx = ctx as HifiFrameContext;
     const equal =
       hifiCtx.prepassRan === true &&
       this.#depthEncoder === ctx.encoder &&
       this.#depthSeq === (hifiCtx.frameSeq ?? -1);
     this.#depthEncoder = null;
+    if (!equal) this.stats.lastUploadedBytes = 0;
     const shared = hifiCtx.sharedColorPass;
     const readOnly = shared?.hasReadOnlyDepth ?? hifiCtx.prepassRan;
     const coalesced = Boolean(

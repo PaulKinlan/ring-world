@@ -4,7 +4,7 @@
 // Prepended by `pass.ts` with f16/f32 type aliases (`ff16`, `fvec2..fvec4`), FRAME_UNIFORMS_WGSL,
 // CYLINDER_MATH_WGSL, shadowAtWgsl(1), and ambientSampleWgsl(2).
 
-// Pipeline-specialized LOD2 (>= 90 m) fast path: statically folds out procedural micro-detail
+// Pipeline-specialized LOD2 (>= 90 m or crowded herd) folds out procedural micro-detail
 // (already faded to 0 beyond 58 m), eye pinpoint catchlight, screen-space GTAO tap, and fine
 // multi-joint vertex trig while keeping silhouette motion & lighting visually indistinguishable.
 override FAUNA_IS_FAR: bool = false;
@@ -162,7 +162,7 @@ fn animateLocalPos(
   let amp = min(1.0, 0.25 + 0.75 * speedNorm);
 
   if (FAUNA_IS_FAR) {
-    // Lightweight single-wave silhouette animation for LOD2 (>= 90 m).
+    // Lightweight single-wave silhouette animation for LOD2.
     if (planId == 0) {
       if (partId >= 1 && partId <= 4) {
         let signFlip = select(1.0, -1.0, partId == 2 || partId == 3);
