@@ -14,12 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildSiteFiles, verifyCommittedSite } from './build.ts';
-import {
-  isSafeTryUrl,
-  parseChangelogEntries,
-  parseDecisionsDir,
-  stripMarkdownInline,
-} from './parse-docs.ts';
+import { isSafeTryUrl, parseChangelogEntries, stripMarkdownInline } from './parse-docs.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const LOCAL_PATH_LEAK_RE = new RegExp(
@@ -42,15 +37,10 @@ test('buildSiteFiles is deterministic and emits all expected pages', () => {
     'docs/index.html',
     'docs/architecture/index.html',
     'docs/research/index.html',
-    'docs/decisions/index.html',
     'docs/changelog/index.html',
   ];
 
   assert.deepEqual([...runA.files.keys()], expectedFiles);
-  assert.ok(
-    runA.acceptedDecisionCount >= 140,
-    `expected >= 140 accepted decisions, got ${runA.acceptedDecisionCount}`,
-  );
   assert.ok(runA.designDocCount >= 60, `expected >= 60 design docs, got ${runA.designDocCount}`);
   assert.ok(
     runA.changelogCount >= 5,
@@ -70,7 +60,7 @@ test('buildSiteFiles is deterministic and emits all expected pages', () => {
 test('every generated HTML page has zero scripts, zero inline styles, valid semantics, and zero broken relative links', () => {
   const { files } = buildSiteFiles(REPO_ROOT);
   const htmlFiles = [...files.entries()].filter(([rel]) => rel.endsWith('.html'));
-  assert.equal(htmlFiles.length, 5);
+  assert.equal(htmlFiles.length, 4);
 
   const attrRe = /\b(?:href|src)="([^"]+)"/g;
   const eventHandlerRe = /\bon[a-z]+\s*=/i;
@@ -94,6 +84,11 @@ test('every generated HTML page has zero scripts, zero inline styles, valid sema
     const pageDirAbs = dirname(join(REPO_ROOT, rel));
     for (const m of html.matchAll(attrRe)) {
       const target = m[1] ?? '';
+      assert.equal(
+        /(?:^|[/.])decisions\/?$/i.test(target),
+        false,
+        `${rel}: must not link to retired /decisions/ GitHub Pages route ('${target}')`,
+      );
       if (!target || target.startsWith('#') || target.startsWith('https://')) continue;
       assert.equal(
         target.startsWith('/'),
@@ -133,32 +128,32 @@ test('docs/site-assets images exist, stay under 450 kB, and are documented in RE
   }
 });
 
-test('decision parser reads real accepted decisions and excludes proposed/template files', () => {
-  const summary = parseDecisionsDir(REPO_ROOT);
-  assert.ok(summary.accepted.length >= 140);
-  assert.ok(summary.proposedCount >= 1);
-  assert.ok(
-    summary.accepted.some((d) => d.file === '2026-12-13-github-pages-static-homepage.md'),
-    'must include accepted static GitHub Pages decision record',
-  );
-  const ghPagesRec = summary.accepted.find(
-    (d) => d.file === '2026-12-13-github-pages-static-homepage.md',
+test('retired /decisions/ static page is absent while markdown ADRs and valid CSS remain intact', () => {
+  assert.equal(
+    existsSync(join(REPO_ROOT, 'docs', 'decisions', 'index.html')),
+    false,
+    'docs/decisions/index.html must not be published on GitHub Pages',
   );
   assert.ok(
-    ghPagesRec?.summary.includes('GitHub Pages'),
-    `expected parsed summary for static homepage decision, got: ${ghPagesRec?.summary}`,
+    existsSync(join(REPO_ROOT, 'docs', 'decisions', '2026-12-13-github-pages-static-homepage.md')),
+    'existing docs/decisions/*.md records must remain in git',
   );
-  const parsedCount = summary.accepted.filter(
-    (d) => !d.summary.startsWith('Accepted architectural decision recorded'),
-  ).length;
   assert.ok(
-    parsedCount >= Math.floor(summary.accepted.length * 0.95),
-    `expected >= 95% of decisions to extract real summaries (${parsedCount}/${summary.accepted.length})`,
+    existsSync(
+      join(REPO_ROOT, 'docs', 'decisions', '2026-12-13-drop-decisions-from-github-pages.md'),
+    ),
+    'accepted drop-decisions ADR must exist in docs/decisions/',
+  );
+
+  const css = readFileSync(join(REPO_ROOT, 'docs', 'site.css'), 'utf8');
+  assert.ok(
+    css.includes('contain-intrinsic-size: auto 420px;'),
+    'docs/site.css must use valid contain-intrinsic-size syntax',
   );
   assert.equal(
-    summary.accepted.some((d) => d.file === '0000-template.md'),
+    css.includes('contain-intrinsic-size: auto none'),
     false,
-    'must skip template file',
+    'docs/site.css must not contain invalid contain-intrinsic-size: auto none',
   );
   assert.equal(stripMarkdownInline('Use **WebGPU** in [`core`](foo.md)'), 'Use WebGPU in core');
 });
