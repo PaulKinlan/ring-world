@@ -304,7 +304,7 @@ export function inspectWasmBinary(bytes: Uint8Array): WasmBinaryInspection {
   }
 
   return {
-    valid: WebAssembly.validate(bytes),
+    valid: WebAssembly.validate(new Uint8Array(bytes)),
     byteLength,
     gzipBytes,
     memory,
