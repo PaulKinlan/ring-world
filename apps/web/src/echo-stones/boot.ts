@@ -136,11 +136,7 @@ export interface AttachEchoStonesOptions extends EchoStoneStoreOptions {
   readonly pathname?: string;
   /** Override collector origin for `/w/` shared-world Echo-Stones sync (tests). */
   readonly remoteOrigin?: string;
-  /**
-   * Local author id for `/w/` Echo-Stones object ids, optimistic records, and mutes. Default
-   * `'explorer-local'`. Never sent to the collector, which attributes reads and writes to the
-   * server-issued identity (#5902).
-   */
+  /** Local-only `/w/` Echo-Stones author id (default `'explorer-local'`); never sent (#5902). */
   readonly authorId?: string;
   /** Hide AI-agent Echo-Stones in `/w/` region sync & visible list. */
   readonly hideAgents?: boolean;
