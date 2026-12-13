@@ -84,6 +84,9 @@ importers:
       '@arcward/audio':
         specifier: workspace:*
         version: link:../../packages/audio
+      '@arcward/capabilities':
+        specifier: workspace:*
+        version: link:../../packages/capabilities
       '@arcward/core':
         specifier: workspace:*
         version: link:../../packages/core
