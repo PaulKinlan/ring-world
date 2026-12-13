@@ -2,6 +2,8 @@ import type { PlantSpecies, TreeSpecies } from '@arcward/content';
 import { TREE_VARIANTS, type TreeMesh } from '@arcward/core';
 import { clamp, dcos, dpow, dsin, dsqrt, lerp } from '@arcward/detmath';
 import { deriveSeed, Pcg32 } from '@arcward/rng';
+import type { FloraGrammar } from '../tree-of-life/flora-grammar.ts';
+import { growAlienCanopyMesh } from './alien-canopies.ts';
 import { emitFoliageSites, type LeafSite, mergeLeafSitesForLod1 } from './foliage.ts';
 import {
   add3,
@@ -765,6 +767,7 @@ export function growTree(
   speciesIndex: number,
   ringSeed: bigint,
   variant: number,
+  grammar?: FloraGrammar,
 ): TreeMesh {
   if (!species || typeof species !== 'object') {
     throw new RangeError('growTree: species must be an object');
@@ -797,6 +800,7 @@ export function growTree(
     shape: sanitizePlantShape(species.shape),
   };
   const seed = deriveSeed(ringSeed, 'tree', speciesIndex, variant);
+  if (grammar) return growAlienCanopyMesh(safeSpecies, grammar, variant, seed, speciesIndex);
   const rng = new Pcg32(seed);
   const targetHeightM = maxH > minH ? lerp(minH, maxH, 0.08 + 0.84 * rng.nextFloat()) : minH;
 

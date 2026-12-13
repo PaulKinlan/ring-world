@@ -3,6 +3,7 @@ import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { TileLayerPool } from '../terrain/cache.ts';
+import { SURFACE_INDEX } from '../terrain/materials/manifest.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile } from '../terrain/synthetic.ts';
 import {
@@ -171,6 +172,19 @@ describe('TerrainClipmapPlanner & WGSL composition (Prototype #1 Slice 1B, #5376
     expect(renderF16.startsWith('enable f16;')).toBe(true);
     expect(renderF16).toContain('alias tf = f16;');
     expect(renderF16).toContain('alias sm_f = f16;');
+  });
+
+  it('uses sand (4) and salt-crust (11), not bark-smooth (9), for sandOverride in clipmap fallback WGSL (#5732)', () => {
+    const expectedGuard = `materialId == 1u && surfaceMat.layerIds.x != ${SURFACE_INDEX.sand}u && surfaceMat.layerIds.x != ${SURFACE_INDEX['salt-crust']}u`;
+    const buggyGuard = `surfaceMat.layerIds.x != ${SURFACE_INDEX['bark-smooth']}u`;
+
+    for (const f16 of [false, true]) {
+      const shader = buildTerrainClipmapShaderWgsl(f16);
+      // Both tcEvaluateFarFallback and tcEvaluateNearTintFallback must guard against salt-crust (11u), not bark-smooth (9u).
+      const guardMatches = shader.split(expectedGuard).length - 1;
+      expect(guardMatches).toBe(2);
+      expect(shader).not.toContain(buggyGuard);
+    }
   });
 
   it('defaults TerrainPass.materialClipmapEnabled to false with zero clipmap allocation', () => {

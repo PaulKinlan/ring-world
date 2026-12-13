@@ -42,15 +42,37 @@ export function isTransientWranglerError(err: unknown): boolean {
   return TRANSIENT_WRANGLER_RE.test(errorText(err));
 }
 
+const LOOPBACK_CONNECT_RE = /\bconnect\s+(ETIMEDOUT|ECONNREFUSED)\b/i;
+
+/**
+ * True only when a `fetch` failure happened before a loopback TCP socket connected (`ETIMEDOUT` /
+ * `ECONNREFUSED`), never mid-response (`ECONNRESET`), so non-idempotent POST retries stay safe.
+ */
+export function isTransientLoopbackConnectError(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; cur && typeof cur === 'object' && depth < 8; depth++) {
+    const e = cur as {
+      readonly code?: unknown;
+      readonly message?: unknown;
+      readonly cause?: unknown;
+    };
+    if (e.code === 'ETIMEDOUT' || e.code === 'ECONNREFUSED') return true;
+    if (typeof e.message === 'string' && LOOPBACK_CONNECT_RE.test(e.message)) return true;
+    cur = e.cause;
+  }
+  return false;
+}
+
 export interface RetryOptions {
   readonly maxAttempts?: number;
   readonly baseDelayMs?: number;
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly shouldRetry?: (err: unknown) => boolean;
 }
 
 /**
- * Runs `fn` and retries with linear/exponential backoff ONLY on transient local socket/startup
- * failures (`ETIMEDOUT`, `ECONNREFUSED`, `EADDRINUSE`, etc.). Real SQL/config errors fail fast.
+ * Runs `fn` and retries with linear backoff ONLY on transient local socket/startup
+ * failures (`shouldRetry`, defaulting to `isTransientWranglerError`). Real errors fail fast.
  */
 export async function runWithTransientRetry<T>(
   fn: () => Promise<T>,
@@ -59,6 +81,7 @@ export async function runWithTransientRetry<T>(
   const maxAttempts = Math.max(1, Math.floor(opts.maxAttempts ?? 3));
   const baseDelayMs = Math.max(0, opts.baseDelayMs ?? 400);
   const sleep = opts.sleep ?? defaultSleep;
+  const shouldRetry = opts.shouldRetry ?? isTransientWranglerError;
 
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -66,7 +89,7 @@ export async function runWithTransientRetry<T>(
       return await fn();
     } catch (err) {
       lastErr = err;
-      if (attempt >= maxAttempts || !isTransientWranglerError(err)) {
+      if (attempt >= maxAttempts || !shouldRetry(err)) {
         throw err;
       }
       await sleep(baseDelayMs * attempt);

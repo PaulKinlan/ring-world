@@ -1,10 +1,9 @@
-// The game page's Vite config. `pnpm dev` serves it over plain HTTP with the collector Worker
-// (apps/collector) running in the local Workers runtime in front of every request, so the
-// page gets the same isolation and reporting headers as production, and telemetry lands
-// in the collector's local D1 database (apps/collector/.wrangler/state).
+// The game page's Vite config. `pnpm dev` serves it over plain HTTP with `collectorProxy`
+// applying production-parity COOP/COEP/CORP/Reporting-Endpoints/CSP-Report-Only headers and
+// proxying collector routes (`/_/*`, `/admin/*`, `/mcp`, `/api/*`, `/r/*/fires`, `/r/*/repairs`,
+// `/day/*/atlas`) to the local collector Worker (`apps/collector`, `#5695`).
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { cloudflare } from '@cloudflare/vite-plugin';
 import {
   type BuildOptions,
   defineConfig,
@@ -12,6 +11,7 @@ import {
   type Plugin,
   build as viteBuild,
 } from 'vite';
+import { collectorProxy } from './dev/collector-proxy.ts';
 import { defaultBootBarrelPlugin } from './dev/default-boot-barrel.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
@@ -24,11 +24,11 @@ export const COLLECTOR_STATE = resolve(repo, 'apps/collector/.wrangler/state');
 export const COLLECTOR_CONFIG = resolve(repo, 'apps/collector/wrangler.jsonc');
 
 /**
- * Shared Cloudflare Vite plugin options. Under Vitest (`VITEST` set), uses ephemeral Worker state
+ * Shared dev collector proxy options. Under Vitest (`VITEST` set), uses ephemeral Worker state
  * and disables the fixed `9229` inspector port so concurrent worktrees and parallel test runners
- * never contend on `SQLITE_BUSY` or `EADDRINUSE 127.0.0.1:9229` (#5200).
+ * never contend on `SQLITE_BUSY` or `EADDRINUSE 127.0.0.1:9229` (#5200, #5695).
  */
-export function cloudflareDevOptions(isVitest = Boolean(process.env.VITEST)): {
+export function collectorProxyOptions(isVitest = Boolean(process.env.VITEST)): {
   readonly persistState: false | { readonly path: string };
   readonly inspectorPort?: false;
 } {
@@ -394,22 +394,15 @@ export default defineConfig(({ command }) => {
     plugins:
       command === 'serve'
         ? [
+            collectorProxy({
+              configPath: COLLECTOR_CONFIG,
+              ...collectorProxyOptions(),
+            }),
             surfaces(repo),
             models(repo),
             flagManifest(repo),
             serviceWorker(currentBuildId),
             workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
-            cloudflare({
-              configPath: COLLECTOR_CONFIG,
-              // wrangler.jsonc's top level is production; local runs set ENV=dev themselves
-              // (docs/ops/cloudflare.md), which turns on /_/dev/recent, and route every Vite dev
-              // request through the collector Worker since `dist/_headers` only exists in builds (#5471).
-              config: (c) => ({
-                vars: { ...c.vars, ENV: 'dev' },
-                assets: { ...c.assets, run_worker_first: true },
-              }),
-              ...cloudflareDevOptions(),
-            }),
           ]
         : [
             surfaces(repo),

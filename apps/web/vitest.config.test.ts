@@ -24,11 +24,14 @@ describe('apps/web root config test discovery (#5482)', () => {
     expect(tsconfigNode.include).toContain('*.config.ts');
     expect(tsconfigNode.include).toContain('*.config.test.ts');
 
-    const turboJson = JSON.parse(readFileSync(resolve(WEB_ROOT, 'turbo.json'), 'utf8')) as {
-      tasks?: Record<string, { inputs?: string[] }>;
+    const workspaceTasks = JSON.parse(
+      readFileSync(resolve(WEB_ROOT, '../../workspace-tasks.json'), 'utf8'),
+    ) as {
+      packages?: Record<string, Record<string, { inputs?: string[] }>>;
     };
-    expect(turboJson.tasks?.typecheck?.inputs).toContain('*.config.test.ts');
-    expect(turboJson.tasks?.test?.inputs).toContain('*.config.test.ts');
-    expect(turboJson.tasks?.['test:node']?.inputs).toContain('*.config.test.ts');
+    const webTasks = workspaceTasks.packages?.['@arcward/web'];
+    expect(webTasks?.typecheck?.inputs).toContain('*.config.test.ts');
+    expect(webTasks?.test?.inputs).toContain('*.config.test.ts');
+    expect(webTasks?.['test:node']?.inputs).toContain('*.config.test.ts');
   });
 });

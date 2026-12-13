@@ -15,6 +15,8 @@ import {
   dequantiseSdf,
   normaliseSU,
   quantiseSdf,
+  tryPackChunkKey,
+  tryPackColumnKey,
   VOLUME_BAND_M,
   VOLUME_CHUNK_CELL_COUNT,
   VOLUME_CHUNK_VOXELS,
@@ -75,15 +77,24 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
   const totalVoxels = voxelsAround0(ctx);
   const foundationId = ctx.materialIds.foundation;
   const rockId = ctx.materialIds.rock;
-  const chunks = new Map<string, VolumeChunkRecord>();
-  const columns = new Map<string, VolumeColumnSpan>();
+  const numChunks = new Map<number, VolumeChunkRecord>();
+  const overflowChunks = new Map<string, VolumeChunkRecord>();
+  const numColumns = new Map<number, VolumeColumnSpan>();
+  const overflowColumns = new Map<string, VolumeColumnSpan>();
   let byteLength = 0;
 
+  function lookupRecord(cs: number, cu: number, ch: number): VolumeChunkRecord | undefined {
+    const nk = tryPackChunkKey(cs, cu, ch);
+    return nk >= 0 ? numChunks.get(nk) : overflowChunks.get(chunkKeyId(cs, cu, ch));
+  }
+
   function addColumnEntry(cs: number, cu: number, ch: number): void {
-    const cid = columnKeyId(cs, cu);
-    const span = columns.get(cid);
+    const nk = tryPackColumnKey(cs, cu);
+    const span = nk >= 0 ? numColumns.get(nk) : overflowColumns.get(columnKeyId(cs, cu));
     if (span === undefined) {
-      columns.set(cid, { minCh: ch, maxCh: ch, count: 1 });
+      const entry = { minCh: ch, maxCh: ch, count: 1 };
+      if (nk >= 0) numColumns.set(nk, entry);
+      else overflowColumns.set(columnKeyId(cs, cu), entry);
       return;
     }
     span.count += 1;
@@ -92,46 +103,59 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
   }
 
   function removeColumnEntry(cs: number, cu: number, ch: number): void {
-    const cid = columnKeyId(cs, cu);
-    const span = columns.get(cid);
+    const nk = tryPackColumnKey(cs, cu);
+    const cid = nk >= 0 ? '' : columnKeyId(cs, cu);
+    const span = nk >= 0 ? numColumns.get(nk) : overflowColumns.get(cid);
     if (span === undefined) return;
     span.count -= 1;
     if (span.count <= 0) {
-      columns.delete(cid);
+      if (nk >= 0) numColumns.delete(nk);
+      else overflowColumns.delete(cid);
       return;
     }
     if (ch !== span.minCh && ch !== span.maxCh) return;
     let minCh = Number.POSITIVE_INFINITY;
     let maxCh = Number.NEGATIVE_INFINITY;
-    for (const rec of chunks.values()) {
+    for (const rec of numChunks.values()) {
       if (rec.cs === cs && rec.cu === cu) {
-        minCh = Math.min(minCh, rec.ch);
-        maxCh = Math.max(maxCh, rec.ch);
+        if (rec.ch < minCh) minCh = rec.ch;
+        if (rec.ch > maxCh) maxCh = rec.ch;
+      }
+    }
+    for (const rec of overflowChunks.values()) {
+      if (rec.cs === cs && rec.cu === cu) {
+        if (rec.ch < minCh) minCh = rec.ch;
+        if (rec.ch > maxCh) maxCh = rec.ch;
       }
     }
     span.minCh = minCh;
     span.maxCh = maxCh;
   }
 
-  function insertRecord(id: string, rec: VolumeChunkRecord): void {
-    const prev = chunks.get(id);
+  function insertRecord(rec: VolumeChunkRecord): void {
+    const nk = tryPackChunkKey(rec.cs, rec.cu, rec.ch);
+    const prev =
+      nk >= 0 ? numChunks.get(nk) : overflowChunks.get(chunkKeyId(rec.cs, rec.cu, rec.ch));
     if (prev !== undefined) {
       byteLength -=
         VOLUME_CHUNK_CELL_COUNT + (prev.material !== null ? VOLUME_CHUNK_CELL_COUNT : 0);
     } else {
       addColumnEntry(rec.cs, rec.cu, rec.ch);
     }
-    chunks.set(id, rec);
+    if (nk >= 0) numChunks.set(nk, rec);
+    else overflowChunks.set(chunkKeyId(rec.cs, rec.cu, rec.ch), rec);
     byteLength += VOLUME_CHUNK_CELL_COUNT + (rec.material !== null ? VOLUME_CHUNK_CELL_COUNT : 0);
   }
 
-  function removeRecord(id: string, rec: VolumeChunkRecord): void {
-    chunks.delete(id);
+  function removeRecord(rec: VolumeChunkRecord): void {
+    const nk = tryPackChunkKey(rec.cs, rec.cu, rec.ch);
+    if (nk >= 0) numChunks.delete(nk);
+    else overflowChunks.delete(chunkKeyId(rec.cs, rec.cu, rec.ch));
     byteLength -= VOLUME_CHUNK_CELL_COUNT + (rec.material !== null ? VOLUME_CHUNK_CELL_COUNT : 0);
     removeColumnEntry(rec.cs, rec.cu, rec.ch);
   }
 
-  function materialiseChunk(cs: number, cu: number, ch: number, id: string): VolumeChunkRecord {
+  function materialiseChunk(cs: number, cu: number, ch: number): VolumeChunkRecord {
     const ground = getColumnSlice(ctx, cs, cu).ground;
     const sdf = new Int8Array(VOLUME_CHUNK_CELL_COUNT);
     const baseH = ch * VOLUME_CHUNK_VOXELS;
@@ -143,15 +167,11 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
       }
     }
     const rec: VolumeChunkRecord = { cs, cu, ch, sdf, material: null };
-    insertRecord(id, rec);
+    insertRecord(rec);
     return rec;
   }
 
-  function maybePruneChunk(
-    id: string,
-    rec: VolumeChunkRecord,
-    precomputedGround?: Float64Array,
-  ): void {
+  function maybePruneChunk(rec: VolumeChunkRecord, precomputedGround?: Float64Array): void {
     if (rec.material !== null) {
       let hasOverride = false;
       const mat = rec.material;
@@ -181,7 +201,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
         }
       }
     }
-    removeRecord(id, rec);
+    removeRecord(rec);
   }
 
   function readVoxelMetres(vs: number, vu: number, vh: number): number {
@@ -190,7 +210,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
     const ch = Math.floor(vh * INV_CHUNK_VOXELS);
     const ls = vs - cs * VOLUME_CHUNK_VOXELS;
     const lu = vu - cu * VOLUME_CHUNK_VOXELS;
-    const rec = chunks.get(chunkKeyId(cs, cu, ch));
+    const rec = lookupRecord(cs, cu, ch);
     if (rec !== undefined) {
       const lh = vh - ch * VOLUME_CHUNK_VOXELS;
       return dequantiseSdf(rec.sdf[voxelIndex(ls, lu, lh)] as number);
@@ -221,7 +241,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
 
   return {
     get editedChunkCount(): number {
-      return chunks.size;
+      return numChunks.size + overflowChunks.size;
     },
     get byteLength(): number {
       return byteLength;
@@ -230,12 +250,15 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
     hasChunk(key: VolumeChunkKey): boolean {
       const k = normaliseKey(key);
       if (k === null) return false;
-      return chunks.has(chunkKeyId(k.cs, k.cu, k.ch));
+      return lookupRecord(k.cs, k.cu, k.ch) !== undefined;
     },
 
     listEditedChunks(): VolumeChunkKey[] {
       const out: VolumeChunkKey[] = [];
-      for (const rec of chunks.values()) {
+      for (const rec of numChunks.values()) {
+        out.push({ cs: rec.cs, cu: rec.cu, ch: rec.ch });
+      }
+      for (const rec of overflowChunks.values()) {
         out.push({ cs: rec.cs, cu: rec.cu, ch: rec.ch });
       }
       return out;
@@ -322,7 +345,8 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
         }
       }
 
-      const dirty = new Map<string, VolumeChunkRecord>();
+      const dirty: VolumeChunkRecord[] = [];
+      const dirtyKeys = new Set<number | string>();
       let hitFoundation = false;
       let clampedVoxels = 0;
 
@@ -344,7 +368,6 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
           const colRow = iy * spanS;
 
           let cachedCs = -1;
-          let cachedId = '';
           let rec: VolumeChunkRecord | undefined;
 
           for (let ix = 0; ix < spanS; ix++) {
@@ -356,8 +379,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
             const cs = colCs[ix] as number;
             if (cs !== cachedCs) {
               cachedCs = cs;
-              cachedId = chunkKeyId(cs, cu, ch);
-              rec = chunks.get(cachedId);
+              rec = lookupRecord(cs, cu, ch);
             }
 
             const ls = colLs[ix] as number;
@@ -419,7 +441,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
             if (newQ === oldQ && newMat === oldMat) continue;
 
             if (rec === undefined) {
-              rec = materialiseChunk(cs, cu, ch, cachedId);
+              rec = materialiseChunk(cs, cu, ch);
             }
             rec.sdf[vIdx] = newQ;
             if (newMat !== oldMat) {
@@ -430,18 +452,24 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
               }
               rec.material[vIdx] = newMat;
             }
-            dirty.set(cachedId, rec);
+            const nk = tryPackChunkKey(cs, cu, ch);
+            const dk: number | string = nk >= 0 ? nk : chunkKeyId(cs, cu, ch);
+            if (!dirtyKeys.has(dk)) {
+              dirtyKeys.add(dk);
+              dirty.push(rec);
+            }
           }
         }
       }
 
-      if (dirty.size === 0) {
+      if (dirty.length === 0) {
         return hitFoundation ? { touched: [], hitFoundation, clampedVoxels } : EMPTY_EDIT;
       }
 
       const touched: VolumeChunkKey[] = [];
-      for (const [id, rec] of dirty) {
-        maybePruneChunk(id, rec);
+      for (let i = 0; i < dirty.length; i++) {
+        const rec = dirty[i] as VolumeChunkRecord;
+        maybePruneChunk(rec);
         touched.push({ cs: rec.cs, cu: rec.cu, ch: rec.ch });
       }
       return { touched, hitFoundation, clampedVoxels };
@@ -450,16 +478,17 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
     deleteChunk(key: VolumeChunkKey): boolean {
       const k = normaliseKey(key);
       if (k === null) return false;
-      const id = chunkKeyId(k.cs, k.cu, k.ch);
-      const rec = chunks.get(id);
+      const rec = lookupRecord(k.cs, k.cu, k.ch);
       if (rec === undefined) return false;
-      removeRecord(id, rec);
+      removeRecord(rec);
       return true;
     },
 
     clear(): void {
-      chunks.clear();
-      columns.clear();
+      numChunks.clear();
+      overflowChunks.clear();
+      numColumns.clear();
+      overflowColumns.clear();
       byteLength = 0;
     },
 
@@ -468,7 +497,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
       if (k === null) {
         throw new RangeError('packChunk: invalid or out-of-range chunk coordinate');
       }
-      const rec = chunks.get(chunkKeyId(k.cs, k.cu, k.ch));
+      const rec = lookupRecord(k.cs, k.cu, k.ch);
       if (rec === undefined) {
         throw new RangeError(`packChunk: chunk (${k.cs}, ${k.cu}, ${k.ch}) is not edited`);
       }
@@ -507,19 +536,20 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
         }
       }
 
-      const id = chunkKeyId(cs, cu, ch);
       const rec: VolumeChunkRecord = { cs, cu, ch, sdf: decoded.sdf, material: decoded.material };
-      insertRecord(id, rec);
-      maybePruneChunk(id, rec, ground);
+      insertRecord(rec);
+      maybePruneChunk(rec, ground);
       return { cs, cu, ch };
     },
 
     getRecord(cs: number, cu: number, ch: number): VolumeChunkRecord | undefined {
-      return chunks.get(chunkKeyId(cs, cu, ch));
+      const nk = tryPackChunkKey(cs, cu, ch);
+      return nk >= 0 ? numChunks.get(nk) : overflowChunks.get(chunkKeyId(cs, cu, ch));
     },
 
     getColumnSpan(cs: number, cu: number): VolumeColumnSpan | undefined {
-      return columns.get(columnKeyId(cs, cu));
+      const nk = tryPackColumnKey(cs, cu);
+      return nk >= 0 ? numColumns.get(nk) : overflowColumns.get(columnKeyId(cs, cu));
     },
   };
 }
