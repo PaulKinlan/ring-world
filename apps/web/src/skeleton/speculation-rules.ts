@@ -5,6 +5,8 @@
 // respects Data Saver (`navigator.connection.saveData`), skips `/admin`, and uses `textContent`
 // (zero `innerHTML`).
 
+import { toTrustedSpeculationScript } from './trusted-types.ts';
+
 export const SPECULATION_RULES_ATTR = 'data-arcward-speculation';
 export const SPECULATION_RULES_ID = 'ring-links';
 
@@ -158,7 +160,9 @@ export function injectSpeculationRules(opts: SpeculationRulesOptions = {}): bool
     const script = doc.createElement('script');
     script.type = 'speculationrules';
     script.setAttribute(SPECULATION_RULES_ATTR, SPECULATION_RULES_ID);
-    script.textContent = buildSpeculationRulesJson();
+    script.textContent = toTrustedSpeculationScript(
+      buildSpeculationRulesJson(),
+    ) as unknown as string;
     doc.head.appendChild(script);
     return true;
   } catch {
