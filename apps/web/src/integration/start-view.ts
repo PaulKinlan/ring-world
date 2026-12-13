@@ -176,6 +176,11 @@ export interface FindSectorLandingOptions {
   probeHeight?: HeightSample;
   /** Optional water level override when passing custom `ground` in tests. */
   waterLevelM?: number;
+  /**
+   * Optional already-resolved open-start place from `startApp` so bare ring links reuse it
+   * instead of spawning a duplicate `start-view` worker right after boot (#5620).
+   */
+  resolvedStartPlace?: Place;
 }
 
 const DEG = Math.PI / 180;
@@ -499,9 +504,13 @@ export async function findSectorLandingPlace(
   const linkHasLook = address.look !== undefined;
   let basePlace = place;
   if (address.sector === undefined) {
-    basePlace = await findStartPlace(spec, place, linkHasLook, { signal: opts.signal });
-    if (opts.signal?.aborted) throw createAbortError();
-    sliceStart = performance.now();
+    if (opts.resolvedStartPlace) {
+      basePlace = opts.resolvedStartPlace;
+    } else {
+      basePlace = await findStartPlace(spec, place, linkHasLook, { signal: opts.signal });
+      if (opts.signal?.aborted) throw createAbortError();
+      sliceStart = performance.now();
+    }
   }
 
   let ringCtx: RingContext | undefined;
