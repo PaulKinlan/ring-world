@@ -23,3 +23,9 @@ Tool: Claude Code (Opus 5.5), project thread "Design survival mode and its tone"
 ## Left unfinished
 - Waiting on Paul's answers to SM1 to SM5. After that: decision record, task files and issues
   from section 13 of 75.
+
+## Later the same session
+- Paul chose the recommended option on all five cards (22:27 to 22:28 UTC). Wrote decision
+  `docs/decisions/2026-12-13-survival-mode-design.md`, marked the question answered, and wrote
+  ten task files (waves 47 to 50, listed in 75 section 13). Waves 42 to 45 are used by designs
+  72 to 74 and 46 by a label, so survival starts at 47. Issues wait for Paul to accept design 75.

@@ -1,11 +1,10 @@
 # 75. Survival mode: what it feels like, and how it fits the ring
 
-Status: **draft for Paul's review, 2026-12-13.** No code until he accepts it. Written by
-Claude Code (Opus 5.5) in the project thread "Design survival mode and its tone". It turns
-the outline in 27 into a design, and records what is already built behind
-`?flags=survival` and what has to change. Choices SM1 to SM5 are open
-(`docs/questions/2026-12-13-survival-mode-design.md`); the text below follows the
-recommended option of each until Paul answers.
+Status: **draft for Paul's review, 2026-12-13.** Choices SM1 to SM5 are decided
+(`docs/decisions/2026-12-13-survival-mode-design.md`, Paul, all five recommended options).
+No code until Paul accepts the design as a whole. Written by Claude Code (Opus 5.5) in the
+project thread "Design survival mode and its tone". It turns the outline in 27 into a
+design, and records what is already built behind `?flags=survival` and what has to change.
 
 Already decided, and not reopened here:
 
@@ -227,30 +226,29 @@ Playtest goals, at Expedition on the first ring:
 - No death without a warning at least a minute before, except falls.
 - Explore mode frame time and bundle unchanged with the mode off.
 
-## 13. Work, once accepted
+## 13. Work
 
-To be written as task files and issues after Paul accepts this design. Sketch:
+Ten task files in `docs/tasks/` (waves 47 to 50). Issues are opened once Paul accepts this
+design. Telemetry events (section 12) are part of each sim task.
 
-| Task | Package | Size | What |
-| --- | --- | --- | --- |
-| `worldgen-survival-profile` | `packages/worldgen` | M | Per-ring survival profile and per-sector danger rating from condition, class, climate |
-| `worldgen-edible-life` | `packages/worldgen` | M | Edibility and water safety from the tree of life |
-| `content-survival-items` | `packages/content` | S | Items and recipes as content files with a schema |
-| `sim-survival-pacing` | `packages/sim` | S | Play-time pacing, empty-need health fall, profile input |
-| `sim-survival-camps` | `packages/sim` | M | Camps as wake points and stores; safe stop |
-| `sim-survival-death` | `packages/sim` | M | Black out, wake at camp, one dropped pack with marker |
-| `sim-survival-ladder` | `packages/sim` | M | The six-step ladder, moved out of `apps/web` |
-| `ui-survival-cues` | `packages/ui` | M | Cue layer and the "Check yourself" view, accessible forms |
-| `render-survival-cues` | `packages/render` | S | Frost and vignette, within budget, reduced-motion aware |
-| `web-survival-start` | `apps/web` | M | New survival save, per-player switch in `/w/`, first hints |
-| `obs-survival-telemetry` | `packages/obs` | S | The events in section 12 and an admin view |
-| `survival-playtest-run` | `tools` | S | Scripted sim run that checks the pacing numbers stay true |
+| Task | Package | Wave | Size | What |
+| --- | --- | --- | --- | --- |
+| `worldgen-survival-profile` | `packages/worldgen` | 47 | M | Per-ring survival profile and per-sector danger rating from condition, class, climate |
+| `worldgen-edible-life` | `packages/worldgen` | 47 | M | Edibility and water safety from the tree of life |
+| `content-survival-items` | `packages/content` | 47 | S | Items and recipes as content files with a schema |
+| `sim-survival-pacing` | `packages/sim` | 48 | S | Play-time pacing, empty-need health fall, profile input, cue thresholds |
+| `sim-survival-camps` | `packages/sim` | 48 | M | Camps as wake points and stores; safe stop; time to dawn |
+| `ui-survival-cues` | `packages/ui` | 48 | M | Cue layer, black-out screen and the "Check yourself" view |
+| `render-survival-cues` | `packages/render` | 48 | S | Frost and vignette, within budget, reduced-motion aware |
+| `sim-survival-death` | `packages/sim` | 49 | M | Black out, wake at camp, one dropped pack with marker |
+| `sim-survival-ladder` | `packages/sim` | 49 | M | The six-step ladder, native food, crafting from content, station repair |
+| `web-survival-start` | `apps/web` | 50 | M | New survival save, per-player switch in `/w/`, hints, wiring, playtest log |
 
 Creatures as danger (SM5 b or c) and presets (SM1 c) are later, separate work.
 
-## Open choices
+## Choices (decided 2026-12-13)
 
-Each has a question file entry and a card for Paul.
+Paul chose the recommended option of each (decision `2026-12-13-survival-mode-design`).
 
 - **SM1. Difficulty and tone.** (a) **One Expedition setting, made harder or easier by the
   ring's condition.** *Recommended.* (b) Cosy everywhere. (c) Expedition plus Gentle and

@@ -1,6 +1,6 @@
 # How should survival mode play: difficulty, death, needs, time away and creatures (SM1–SM5)?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-13-survival-mode-design.md`)
 - Asked: 2026-12-13 by Claude Code (Opus 5.5), for design `docs/design/75-survival-mode.md`
 - Blocks: survival task files and issues (design 75, section 13); no survival code changes until answered
 
