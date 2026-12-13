@@ -559,11 +559,12 @@ async function main() {
     const coreScope = !base || rootChanged ? [] : ['--affected'];
 
     let slotReady = false;
-    try {
-      checkLease = await acquireCheckSlot({ slots: checkSlots, ...admission });
-      slotReady = !cancelled;
-      if (slotReady) {
-        await withRenderSlot(false, admission, async () => {
+    // Wait outside the Phase 2a pool so a long render cannot exhaust its leases.
+    await withRenderSlot(false, admission, async () => {
+      try {
+        checkLease = await acquireCheckSlot({ slots: checkSlots, ...admission });
+        slotReady = !cancelled;
+        if (slotReady) {
           // Defer pre-warming the shared Playwright Chromium server until after the Phase 2a slot
           // is acquired so queued worktrees do not hold idle Chromium servers in memory (#5389).
           if (willRunBrowser && !noSharedBrowser) {
@@ -599,11 +600,11 @@ async function main() {
           ok = mainRes.ok && ok;
           outputs.push(mainRes.output);
           if (!runPostBuildBundleBudget(ROOT, mainRes.output, noBuild)) ok = false;
-        });
+        }
+      } finally {
+        releaseCheckLease();
       }
-    } finally {
-      releaseCheckLease();
-    }
+    });
 
     // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
     // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).

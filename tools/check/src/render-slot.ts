@@ -17,6 +17,9 @@ export async function withRenderSlot<T>(
   // malformed-file recovery, signal/exit cleanup and token checks are shared.
   const acquire = (prefix: string) =>
     acquireCheckSlot({
+      // A queued DAG plus a full software-rendered suite can exceed the
+      // normal ten-minute Phase 2a slot wait. Still fail closed on timeout.
+      waitTimeoutMs: 30 * 60_000,
       ...options,
       prefix,
       slots: 1,
