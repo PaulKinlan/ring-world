@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fakeApi } from '../../testing.ts';
+import { hydrateHelpDialog } from './dialog.ts';
 import { HELP_CSS } from './public.ts';
 import {
   HELP_CONTROL_SECTIONS,
@@ -238,5 +240,100 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
     const craft = HELP_CONTROL_SECTIONS.find((s) => s.id === 'craft');
     const tiers = craft?.items.find((item) => item.label === 'Craft Tiers');
     expect(tiers?.detail).toContain('hold Space at Suit apex to glide');
+  });
+
+  it('renders calm Changelog and Benchmarks links alongside /health in the lazy Help dialog footer (#5630)', () => {
+    interface FakeEl {
+      tag: string;
+      attrs: Map<string, string>;
+      children: Array<FakeEl | string>;
+      textContent: string;
+      firstChild: FakeEl | string | null;
+      setAttribute(k: string, v: string): void;
+      getAttribute(k: string): string | null;
+      append(...nodes: Array<FakeEl | string>): void;
+      replaceChildren(...nodes: Array<FakeEl | string>): void;
+      addEventListener(): void;
+      removeEventListener(): void;
+      remove(): void;
+      querySelector(): null;
+    }
+    const makeEl = (tag: string): FakeEl => {
+      const el: FakeEl = {
+        tag,
+        attrs: new Map(),
+        children: [],
+        get textContent() {
+          return this.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join('');
+        },
+        set textContent(v: string) {
+          this.children = v ? [v] : [];
+        },
+        get firstChild() {
+          return this.children[0] ?? null;
+        },
+        setAttribute(k, v) {
+          this.attrs.set(k, v);
+        },
+        getAttribute(k) {
+          return this.attrs.get(k) ?? null;
+        },
+        append(...nodes) {
+          this.children.push(...nodes);
+        },
+        replaceChildren(...nodes) {
+          this.children = [...nodes];
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        remove() {},
+        querySelector: () => null,
+      };
+      return el;
+    };
+    const fakeDoc = {
+      head: makeEl('head'),
+      documentElement: { dataset: {} },
+      createElement: (tag: string) => makeEl(tag),
+      getElementById: () => null,
+    } as unknown as Document;
+
+    vi.stubGlobal('document', fakeDoc);
+    try {
+      const dialog = makeEl('dialog');
+      const handle = hydrateHelpDialog({
+        api: fakeApi(),
+        doc: fakeDoc,
+        win: null,
+        dialog: dialog as unknown as HTMLDialogElement,
+        titleId: 'aw-help-test',
+        onRequestClose: () => {},
+        isDestroyed: () => false,
+      });
+
+      const anchors: FakeEl[] = [];
+      const walk = (node: FakeEl | string) => {
+        if (typeof node === 'string') return;
+        if (node.tag === 'a') anchors.push(node);
+        for (const c of node.children) walk(c);
+      };
+      walk(dialog);
+
+      const health = anchors.find((a) => a.getAttribute('class') === 'aw-help-health-link');
+      expect(health?.getAttribute('href')).toBe('/health');
+
+      const changelog = anchors.find((a) => a.getAttribute('href') === '/changelog');
+      const benchmarks = anchors.find((a) => a.getAttribute('href') === '/benchmarks');
+      expect(changelog?.textContent).toBe('Changelog');
+      expect(changelog?.getAttribute('target')).toBe('_blank');
+      expect(changelog?.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(benchmarks?.textContent).toBe('Benchmarks');
+      expect(benchmarks?.getAttribute('target')).toBe('_blank');
+      expect(benchmarks?.getAttribute('rel')).toBe('noopener noreferrer');
+
+      handle.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

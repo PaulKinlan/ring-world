@@ -114,6 +114,8 @@ const PUBLIC_PNG_ICON_PATHS = new Set([
   '/icon-512.png',
   '/favicon-32.png',
 ]);
+const PUBLIC_FEED_PATHS = new Set(['/changelog.xml', '/changelog.json']);
+const PUBLIC_SAME_ORIGIN_JSON_PATHS = new Set(['/benchmarks/data.json', '/_/benchmarks/summary']);
 
 /**
  * True when `pathname` is a public social-preview image or PNG app icon that crawlers and
@@ -123,6 +125,22 @@ export function isPublicSocialAssetPath(pathname: string): boolean {
   if (typeof pathname !== 'string') return false;
   if (pathname === OG_CARD_ENDPOINT || PUBLIC_PNG_ICON_PATHS.has(pathname)) return true;
   return pathname.startsWith('/og/') && !pathname.includes('..') && !pathname.includes('\\');
+}
+
+/**
+ * True when `pathname` is a public cookie-independent syndication feed (`/changelog.xml`,
+ * `/changelog.json`) served with `CORP: cross-origin` and without `Vary: Cookie, Sec-GPC`.
+ */
+export function isPublicFeedPath(pathname: string): boolean {
+  return typeof pathname === 'string' && PUBLIC_FEED_PATHS.has(pathname);
+}
+
+/**
+ * True when `pathname` is a public cookie-independent same-origin JSON endpoint
+ * (`/benchmarks/data.json`, `/_/benchmarks/summary`) cached cleanly without `Vary: Cookie, Sec-GPC`.
+ */
+export function isPublicSameOriginJsonPath(pathname: string): boolean {
+  return typeof pathname === 'string' && PUBLIC_SAME_ORIGIN_JSON_PATHS.has(pathname);
 }
 
 // Immutable hashed `/assets/<prefix>-<hash>.(js|wasm)` patterns for RFC 9842 Compression
@@ -260,8 +278,38 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
     }
     return out;
   }
+  if (isPublicFeedPath(url.pathname) && isOkOrNotModified && !isHtml) {
+    // Public, cookie-independent RSS/JSON feeds: allow cross-origin readers and CDN caching without Vary: Cookie, Sec-GPC.
+    const out = new Response(response.body, response);
+    out.headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    out.headers.set('X-Content-Type-Options', 'nosniff');
+    if (!out.headers.has('Cache-Control')) {
+      out.headers.set('Cache-Control', 'public, max-age=300');
+    }
+    return out;
+  }
   const mode: Env['ISOLATION_MODE'] =
     env.ISOLATION_MODE === 'report-only' ? 'report-only' : 'enforce';
+
+  // Public cookie-independent same-origin benchmark JSON (`/benchmarks/data.json`,
+  // `GET /_/benchmarks/summary` 200/304 JSON) omits Vary: Cookie, Sec-GPC for clean edge caching.
+  const isJsonOrNotModified =
+    ct.startsWith('application/json') || (response.status === 304 && ct === '');
+  if (
+    isPublicSameOriginJsonPath(url.pathname) &&
+    (response.status === 200 || response.status === 304) &&
+    isJsonOrNotModified &&
+    !hasDisallowedDictionaryCacheControl(response.headers.get('Cache-Control'))
+  ) {
+    const out = new Response(response.body, response);
+    for (const [name, value] of staticAssetHeaders(mode)) {
+      out.headers.set(name, value);
+    }
+    if (url.pathname === '/benchmarks/data.json' && !out.headers.has('Cache-Control')) {
+      out.headers.set('Cache-Control', 'public, max-age=300');
+    }
+    return out;
+  }
 
   // Successful static subresources & worker scripts stay cookie-independent so Cloudflare CDN
   // and browsers never fragment or bypass cache on Cookie / Sec-GPC.
