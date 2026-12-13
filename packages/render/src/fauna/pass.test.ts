@@ -204,6 +204,40 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
     pass.destroy();
   });
 
+  it('only reuses depth from this frame, with one upload and no prepass contacts (#5715)', async () => {
+    const mock = makeMockDevice();
+    const pass = new FaunaPass();
+    await pass.init(mock.device, debugRing());
+    pass.setFaunaBatch(makeBatch('debug-ring'));
+    const ctx = makeCtx(mock.rpEncoder, {
+      frameSeq: 10,
+      sharedColorPass: {
+        encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    });
+    pass.prepass(ctx, mock.rpEncoder as unknown as GPURenderPassEncoder);
+    expect(mock.rpEncoder.drawIndexed).toHaveBeenCalledTimes(1);
+    expect(mock.rpEncoder.draw).not.toHaveBeenCalled();
+    // Shared shadow uniforms may flush in the lit phase. Neither fauna buffer may.
+    const uploads = mock.raw.queue.writeBuffer.mock.calls.slice(-2).map((args) => args[0]);
+    mock.raw.queue.writeBuffer.mockClear();
+    ctx.prepassRan = true;
+    pass.encode(ctx);
+    for (const args of mock.raw.queue.writeBuffer.mock.calls)
+      expect(uploads).not.toContain(args[0]);
+    expect(pass.stats.lastUploadedBytes).toBe(80);
+    expect(mock.sharedEncoder.draw).toHaveBeenCalledTimes(1);
+    expect(mock.sharedEncoder.drawIndexed).toHaveBeenCalledTimes(1);
+    expect(ctx.encoder.beginRenderPass).not.toHaveBeenCalled();
+    pass.prepass(ctx, mock.rpEncoder as unknown as GPURenderPassEncoder);
+    ctx.frameSeq = 11;
+    pass.encode(ctx);
+    expect(ctx.encoder.beginRenderPass).toHaveBeenCalledTimes(1);
+    pass.destroy();
+  });
+
   it('budgets dense herds globally after culling, prioritizing close animals across plans (#5715)', () => {
     const cam = { ts0: 0, s: 0, u: 0, h: 2 };
     const animal = { u: 0, h: 2, yawRad: 0, speedMps: 3, bodyPlan: 'grazer' } as const;
@@ -457,8 +491,8 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
       const pass = new FaunaPass({ reducedMotion: true });
       await pass.init(devWithF16, debugRing());
       expect(pass.usingF16).toBe(false);
-      // 3 pipelines compiled in parallel per attempt (body + far + shadow): f16 rejects -> f32 succeeds.
-      expect(attempts).toBe(6);
+      // Near/far × (standalone, prepass, equal) + shadow, first f16 then f32.
+      expect(attempts).toBe(14);
       expect(pass.stats.lastUploadedBytes).toBe(0);
 
       pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));

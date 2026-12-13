@@ -6,12 +6,13 @@ import { emptyViewState, FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass } fro
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { PrepassPass } from '../prepass/pass.ts';
 import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { buildFaunaBatchFromItems, generateProceduralFaunaBatch } from './batch.ts';
 import { createSampleMorphologyGenome } from './modular/sample-genomes.ts';
@@ -253,6 +254,64 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
     if (!softwareGpu) {
       expect(budget.normalisedMs).toBeLessThan(8.0);
     }
+  });
+
+  it('shares read-only opaque depth after prepass without losing animated or far bodies (#5715)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 100, u: 0, h: 3, yaw: 0, pitch: 0, fovRad: 1.1, timeS: 0 }, true);
+    const pass = createFaunaPass() as FaunaPass;
+    const host: RenderPass = {
+      name: 'opaque',
+      order: PASS_ORDER.terrain,
+      async init() {},
+      setRing() {},
+      destroy() {},
+      encode(ctx) {
+        ctx.encoder
+          .beginRenderPass({
+            colorAttachments: [{ view: ctx.colorView, loadOp: 'clear', storeOp: 'store' }],
+            depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+          })
+          .end();
+      },
+    };
+    const errors: string[] = [];
+    const r = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      quality: 'high',
+      flags: new Set([flag, HIFI_FLAG]),
+      passes: [
+        { id: 'prepass', module: { default: () => new PrepassPass(), flag: HIFI_FLAG } },
+        { id: 'opaque', module: { default: () => host } },
+        { id: 'fauna', module: { default: () => pass, flag } },
+      ],
+      onFatal: (message) => errors.push(message),
+    });
+    renderers.push(r);
+    r.setRing(debugRing());
+    await r.start();
+    await waitForPassInit(
+      () => r.stats.passes.includes('fauna') && r.stats.passes.includes('prepass'),
+    );
+    const empty = await captureFrame(r);
+    pass.setFaunaBatch(
+      buildFaunaBatchFromItems('debug-ring', [
+        { bodyPlan: 'grazer', s: 110, u: -2, h: 2, yawRad: 1, speedMps: 3, bodyLengthM: 3 },
+        { bodyPlan: 'glider', s: 210, u: 25, h: 3, yawRad: 1, speedMps: 3, bodyLengthM: 18 },
+      ]),
+    );
+    pass.setReducedMotion(true);
+    const shared = await captureFrame(r);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(3);
+    expect(diffPixels(empty.rgba, shared.rgba)).toBeGreaterThan(100);
+    pass.setRenderFlags(new Set(['fauna-isolate']));
+    const standalone = await captureFrame(r);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(diffPixels(shared.rgba, standalone.rgba)).toBeLessThan(10);
+    expect(errors).toEqual([]);
   });
 
   it('measures standalone gpu.fauna pass time at laptop (1080p) and hero (1440p) with zero validation errors', async (t) => {

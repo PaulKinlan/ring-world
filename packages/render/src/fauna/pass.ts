@@ -6,6 +6,7 @@ import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
+  RENDER_TARGETS,
   type RenderPass,
   type RenderPassFactory,
   type RingKey,
@@ -17,7 +18,7 @@ import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-h
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
-import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
+import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   createFaunaPackScratch,
   type FaunaHorizontalFrustum,
@@ -84,6 +85,7 @@ export function buildFaunaShaderWgsl(useF16 = false): string {
     useF16 ? FAUNA_F16_ALIASES : FAUNA_F32_ALIASES,
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
+    OCTAHEDRAL_WGSL,
     shadowAtWgsl(1, useF16),
     ambientSampleWgsl(2),
     faunaBodyWgsl,
@@ -177,6 +179,13 @@ export class FaunaPass implements RenderPass {
   #pipeline: GPURenderPipeline | null = null;
   #farPipeline: GPURenderPipeline | null = null;
   #shadowPipeline: GPURenderPipeline | null = null;
+  #prepassPipeline: GPURenderPipeline | null = null;
+  #prepassFar: GPURenderPipeline | null = null;
+  #equalPipeline: GPURenderPipeline | null = null;
+  #equalFar: GPURenderPipeline | null = null;
+  #depthEncoder: GPUCommandEncoder | null = null;
+  #depthSeq = -1;
+  #depthVisible = 0;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -440,13 +449,11 @@ export class FaunaPass implements RenderPass {
         bindGroupLayouts: [layout, shadows.layout, ambient.layout, skins.layout],
       });
 
-      const compilePipelines = async (
-        useF16: boolean,
-      ): Promise<{
-        body: GPURenderPipeline;
-        far: GPURenderPipeline;
-        shadow: GPURenderPipeline;
-      }> => {
+      const depthLayout = device.createPipelineLayout({
+        label: 'fauna-prepass',
+        bindGroupLayouts: [layout],
+      });
+      const compilePipelines = async (useF16: boolean) => {
         const module = device.createShaderModule({
           label: 'fauna',
           code: useF16 ? FAUNA_SHADER_F16_WGSL : FAUNA_SHADER_WGSL,
@@ -530,27 +537,47 @@ export class FaunaPass implements RenderPass {
             cullMode: 'none',
           },
         };
-        if (typeof device.createRenderPipelineAsync === 'function') {
-          const [body, far, shadow] = await Promise.all([
-            device.createRenderPipelineAsync(bodyDesc),
-            device.createRenderPipelineAsync(farDesc),
-            device.createRenderPipelineAsync(shadowDesc),
-          ]);
-          return { body, far, shadow };
-        }
-        return {
-          body: device.createRenderPipeline(bodyDesc),
-          far: device.createRenderPipeline(farDesc),
-          shadow: device.createRenderPipeline(shadowDesc),
+        const depthFragment: GPUFragmentState = {
+          module,
+          entryPoint: 'fsFaunaPrepass',
+          targets: [
+            { format: RENDER_TARGETS.normalRoughness.format },
+            { format: RENDER_TARGETS.motion.format },
+          ],
         };
+        const equalDepth: GPUDepthStencilState = {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'equal',
+        };
+        const compile = (desc: GPURenderPipelineDescriptor) =>
+          typeof device.createRenderPipelineAsync === 'function'
+            ? device.createRenderPipelineAsync(desc)
+            : device.createRenderPipeline(desc);
+        const [body, far, shadow, depth, depthFar, equal, equalFar] = await Promise.all([
+          compile(bodyDesc),
+          compile(farDesc),
+          compile(shadowDesc),
+          compile({
+            ...bodyDesc,
+            label: 'fauna-prepass',
+            layout: depthLayout,
+            fragment: depthFragment,
+          }),
+          compile({
+            ...farDesc,
+            label: 'fauna-prepass-far',
+            layout: depthLayout,
+            fragment: depthFragment,
+          }),
+          compile({ ...bodyDesc, label: 'fauna-equal', depthStencil: equalDepth }),
+          compile({ ...farDesc, label: 'fauna-equal-far', depthStencil: equalDepth }),
+        ]);
+        return { body, far, shadow, depth, depthFar, equal, equalFar };
       };
 
       let hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      let compiled: {
-        body: GPURenderPipeline;
-        far: GPURenderPipeline;
-        shadow: GPURenderPipeline;
-      };
+      let compiled: Awaited<ReturnType<typeof compilePipelines>>;
       try {
         compiled = await compilePipelines(hasF16);
       } catch (err) {
@@ -608,6 +635,10 @@ export class FaunaPass implements RenderPass {
       this.#pipeline = compiled.body;
       this.#farPipeline = compiled.far;
       this.#shadowPipeline = compiled.shadow;
+      this.#prepassPipeline = compiled.depth;
+      this.#prepassFar = compiled.depthFar;
+      this.#equalPipeline = compiled.equal;
+      this.#equalFar = compiled.equalFar;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
@@ -663,13 +694,8 @@ export class FaunaPass implements RenderPass {
     this.#ring = ring;
   }
 
-  encode(ctx: FrameContext): void {
-    this.stats.lastVisibleCount = 0;
-    this.stats.lastDrawCalls = 0;
-    this.stats.lastCoalesced = false;
+  #prepare(ctx: FrameContext): number {
     this.stats.lastUploadedBytes = 0;
-
-    if (!ctx) return;
 
     const ring = this.#ring ?? ctx.ring;
     if (
@@ -690,7 +716,7 @@ export class FaunaPass implements RenderPass {
       !this.#batch ||
       this.#batch.count <= 0
     ) {
-      return;
+      return 0;
     }
 
     if (
@@ -699,24 +725,7 @@ export class FaunaPass implements RenderPass {
       ctx.width < 1 ||
       ctx.height < 1
     ) {
-      return;
-    }
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    // Terrain uses read-only prepass depth, but a later host may already have
-    // reopened it writable. Trust the actual attachment, falling back to the
-    // prepass hint only for hosts without depth access metadata.
-    const readOnly = shared?.hasReadOnlyDepth ?? hifiCtx.prepassRan;
-    const coalesced = Boolean(!this.#isolate && shared?.hasDepth && shared.encoder && !readOnly);
-    if (
-      !coalesced &&
-      (!ctx.encoder ||
-        typeof ctx.encoder.beginRenderPass !== 'function' ||
-        !ctx.colorView ||
-        !ctx.depthView)
-    ) {
-      return;
+      return 0;
     }
 
     this.#camPos.ts0 = ctx.view.ts0;
@@ -766,7 +775,7 @@ export class FaunaPass implements RenderPass {
         this.#drawDistanceM,
         MAX_VISIBLE_FAUNA,
       );
-      if (packed <= 0) return;
+      if (packed <= 0) return 0;
       visible = partitionFaunaInstancesByLod(
         this.#scratch,
         this.#camPos.h,
@@ -776,7 +785,7 @@ export class FaunaPass implements RenderPass {
         frustum,
       );
     }
-    if (visible <= 0) return;
+    if (visible <= 0) return 0;
 
     const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     // `#paramsData` is a Float32Array: compare against the f32-rounded values, and freeze
@@ -838,6 +847,50 @@ export class FaunaPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
+    return visible;
+  }
+
+  // Discard-free opaque hook. Keep the exact same instance order, animation
+  // uniforms and vertex specialization for the subsequent depth-equal draw.
+  prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
+    this.#depthEncoder = null;
+    if (this.#isolate || !this.#prepassPipeline || !this.#prepassFar) return;
+    const visible = this.#prepare(ctx);
+    if (visible && this.#bindGroup) {
+      pass.setBindGroup(0, this.#bindGroup);
+      this.#draw(pass, this.#prepassPipeline, this.#prepassFar, false);
+    }
+    this.#depthEncoder = ctx.encoder;
+    this.#depthSeq = (ctx as HifiFrameContext).frameSeq ?? -1;
+    this.#depthVisible = visible;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    if (!ctx || !this.#shadows || !this.#ambient || !this.#skins) return;
+    const hifiCtx = ctx as HifiFrameContext;
+    const equal =
+      hifiCtx.prepassRan === true &&
+      this.#depthEncoder === ctx.encoder &&
+      this.#depthSeq === (hifiCtx.frameSeq ?? -1);
+    this.#depthEncoder = null;
+    const shared = hifiCtx.sharedColorPass;
+    const readOnly = shared?.hasReadOnlyDepth ?? hifiCtx.prepassRan;
+    const coalesced = Boolean(
+      !this.#isolate && shared?.hasDepth && shared.encoder && (equal || !readOnly),
+    );
+    if (
+      !coalesced &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    )
+      return;
+    const visible = equal ? this.#depthVisible : this.#prepare(ctx);
+    if (!visible || !this.#bindGroup) return;
     const targets = hifiCtx.targets;
     this.#shadows.flush();
     let pass: GPURenderPassEncoder | null = null;
@@ -871,23 +924,13 @@ export class FaunaPass implements RenderPass {
       pass.setBindGroup(2, this.#ambient.bindGroup);
       pass.setBindGroup(3, this.#skins.bindGroup);
 
-      const drawCtx = this.#drawCtx;
-      drawCtx.pass = pass;
-      drawCtx.pipeline = this.#pipeline;
-      drawCtx.farPipeline = this.#farPipeline;
-      drawCtx.shadowPipeline = this.#shadowPipeline;
-      drawCtx.contactShadowsEnabled = this.#contactShadowsEnabled;
-      drawCtx.forcedLod = this.#forcedLod;
-      drawCtx.baseVertexBuffer = this.#vertexBuffer;
-      drawCtx.baseIndexBuffer = this.#indexBuffer;
-      drawCtx.meshRanges = this.#meshRanges;
-      drawCtx.lodRanges = this.#lodRanges;
-      draws =
-        useModular && atlas
-          ? encodeModularFaunaDraws(drawCtx, atlas, this.#modularScratch)
-          : encodeLegacyFaunaDraws(drawCtx, this.#scratch);
+      draws = this.#draw(
+        pass,
+        equal ? this.#equalPipeline : this.#pipeline,
+        equal ? this.#equalFar : this.#farPipeline,
+        this.#contactShadowsEnabled,
+      );
     } finally {
-      this.#drawCtx.pass = null;
       if (!coalesced) {
         try {
           pass?.end();
@@ -907,11 +950,43 @@ export class FaunaPass implements RenderPass {
     this.stats.lastCoalesced = coalesced;
   }
 
+  #draw(
+    pass: GPURenderPassEncoder,
+    pipeline: GPURenderPipeline | null,
+    far: GPURenderPipeline | null,
+    contacts: boolean,
+  ): number {
+    const drawCtx = this.#drawCtx;
+    drawCtx.pass = pass;
+    drawCtx.pipeline = pipeline;
+    drawCtx.farPipeline = far;
+    drawCtx.shadowPipeline = this.#shadowPipeline;
+    drawCtx.contactShadowsEnabled = contacts;
+    drawCtx.forcedLod = this.#forcedLod;
+    drawCtx.baseVertexBuffer = this.#vertexBuffer;
+    drawCtx.baseIndexBuffer = this.#indexBuffer;
+    drawCtx.meshRanges = this.#meshRanges;
+    drawCtx.lodRanges = this.#lodRanges;
+    const atlas = this.#modularAtlas;
+    try {
+      return atlas?.hasActiveSlots
+        ? encodeModularFaunaDraws(drawCtx, atlas, this.#modularScratch)
+        : encodeLegacyFaunaDraws(drawCtx, this.#scratch);
+    } finally {
+      drawCtx.pass = null;
+    }
+  }
+
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
     this.#usingF16 = false;
     this.#device = null;
+    this.#depthEncoder = null;
+    this.#prepassPipeline = null;
+    this.#prepassFar = null;
+    this.#equalPipeline = null;
+    this.#equalFar = null;
     this.#pipeline = null;
     this.#farPipeline = null;
     this.#shadowPipeline = null;

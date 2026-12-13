@@ -63,7 +63,7 @@ struct VIn {
 };
 
 struct VOut {
-  @builtin(position) clipPos: vec4<f32>,
+  @builtin(position) @invariant clipPos: vec4<f32>,
   // xyz: worldNormal, w: baked anatomical vertex AO [0..1]
   @location(0) normRough: fvec4,
   @location(1) camRelPos: vec3<f32>,
@@ -403,6 +403,21 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   out.accentPulse = fvec4(fvec3(safeAccentRgb), ff16(bioPulse));
   out.uvPlanMat = fvec4(ff16(in.uvAoMat.x), ff16(in.uvAoMat.y), ff16(f32(planId)), ff16(matId));
   return out;
+}
+
+struct FaunaPrepassOut {
+  @location(0) normalRoughness: vec4<f32>,
+  @location(1) motion: vec2<f32>,
+}
+
+// Use the exact same animated vertex entry and far specialization as the lit draw.
+@fragment
+fn fsFaunaPrepass(in: VOut) -> FaunaPrepassOut {
+  let n = vec3<f32>(in.normRough.xyz);
+  let normal = select(vec3<f32>(0.0, 0.0, 1.0), n, dot(n,n) > 1e-8);
+  // No previous pose in the instance stream. Ask resolve to reproject from
+  // camera depth rather than inheriting motion from terrain behind the body.
+  return FaunaPrepassOut(vec4<f32>(octEncode(normal), 0.56, 0.0), vec2<f32>(2.0));
 }
 
 @fragment
