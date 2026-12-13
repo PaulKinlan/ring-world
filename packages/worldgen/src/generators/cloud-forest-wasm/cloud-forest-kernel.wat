@@ -26,7 +26,7 @@
 ;;   119872..124096  OUT_MAT[4225] (u8 65x65 materials)
 
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   (global $rem0 (mut f64) (f64.const 0.0))
   (global $rem1 (mut f64) (f64.const 0.0))

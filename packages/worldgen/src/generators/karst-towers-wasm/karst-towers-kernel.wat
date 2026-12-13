@@ -26,7 +26,7 @@
 ;;      BUF_C at 84480..120391, OUT_HEIGHTS aliases BUF_A (12544..30499), OUT_MAT at 120448..124672 (< 131072!).
 
 (module
-  (memory (export "mem") 2)
+  (memory (export "mem") 2 2)
 
   (global $rem0 (mut f64) (f64.const 0.0))
   (global $rem1 (mut f64) (f64.const 0.0))
