@@ -130,7 +130,9 @@ export type SwFetchHandler = (event: SwFetchEvent) => boolean;
 
 const MODELS_PREFIX = '/assets/models/';
 const SURFACES_PREFIX = '/assets/surfaces/';
-const HASHED_VITE_ASSET_RE = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|png|webp|svg|woff2)$/;
+const HASHED_VITE_ASSET_RE =
+  /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.(?:m?js|css|wasm|png|webp|svg|woff2)$/;
+const HASHED_JS_ASSET_RE = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.m?js$/i;
 const HASHED_GLB_RE = /^\/assets\/models\/.+\.[0-9a-f]{8}\.glb$/;
 const SURFACE_TEXTURE_RE = /^\/assets\/surfaces\/(?:1k|2k)\/.+\.(?:ktx2|png)$/;
 const MANIFEST_PATHS = new Set([
@@ -577,6 +579,23 @@ export async function enforceCacheBudget(
   return evicted;
 }
 
+function isStaleHashedJsAssetResponse(
+  canonicalUrl: string,
+  origin: string,
+  response: Response,
+): boolean {
+  let pathname = '';
+  try {
+    pathname = new URL(canonicalUrl, origin).pathname;
+  } catch {
+    return false;
+  }
+  if (!HASHED_JS_ASSET_RE.test(pathname)) return false;
+  if (response.status === 404 || response.status === 410) return true;
+  const ct = (response.headers.get('content-type') ?? '').trim().toLowerCase();
+  return ct === 'text/html' || ct.startsWith('text/html;');
+}
+
 /**
  * Creates the Service Worker `fetch` event handler implementing strict bypasses, Tier 1
  * Cache-First bounded LRU (`arcward-immutable-v1`), Tier 2 Stale-While-Revalidate
@@ -698,6 +717,32 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
     }
   };
 
+  const evictStaleNavigationShells = async (): Promise<void> => {
+    try {
+      const names = await cachesApi.keys();
+      for (const name of names) {
+        if (!name.startsWith(SW_BUILD_CACHE_PREFIX)) continue;
+        if (name === shellCacheName) {
+          const buildCache = await cachesApi.open(name).catch(() => null);
+          if (buildCache) {
+            await buildCache.delete(shellCacheUrl).catch(() => {});
+          }
+        } else {
+          await cachesApi.delete(name).catch(() => {});
+        }
+      }
+      const currentShell = await cachesApi.open(shellCacheName).catch(() => null);
+      if (currentShell) {
+        const keys = await currentShell.keys();
+        for (const key of keys) {
+          await currentShell.delete(key).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore storage errors so stale-asset responses still propagate cleanly.
+    }
+  };
+
   const handleImmutable = async (
     request: Request,
     canonicalUrl: string,
@@ -724,6 +769,13 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
       const safeForCache = ensureIsolationHeaders(netRes.clone(), isolated);
       waitUntil(storeImmutable(cache, canonicalUrl, safeForCache).catch(() => {}));
       return ensureIsolationHeaders(netRes, isolated);
+    }
+    if (isStaleHashedJsAssetResponse(canonicalUrl, origin, netRes)) {
+      if (cache) {
+        await cache.delete(canonicalUrl).catch(() => {});
+        immutableSizes.delete(canonicalUrl);
+      }
+      await evictStaleNavigationShells();
     }
     return netRes;
   };

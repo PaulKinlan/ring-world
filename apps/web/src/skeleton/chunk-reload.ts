@@ -101,8 +101,9 @@ export function tryGuardedStaleChunkReload(
 let bootHandle: StaleChunkRecoveryHandle | null = null;
 
 /**
- * Installs early `vite:preloadError` and `unhandledrejection` chunk recovery at entry (`main.ts`)
- * with once-per-60s guarded auto-reload enabled. Safe to call repeatedly or alongside `wire.ts`.
+ * Installs early `vite:preloadError`, `unhandledrejection`, and `error` (`ErrorEvent`) chunk
+ * recovery at entry (`main.ts`) with once-per-60s guarded auto-reload enabled. Safe to call
+ * repeatedly or alongside `wire.ts`.
  */
 export function installBootChunkReloadHandler(): StaleChunkRecoveryHandle | null {
   if (typeof window === 'undefined') return null;

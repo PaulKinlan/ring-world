@@ -891,6 +891,110 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
     expect(onFetch(evColdOffline.event)).toBe(true);
     await expect(evColdOffline.getResponse()).rejects.toThrow('Failed to fetch');
   });
+
+  it('evicts stale cached navigation HTML when a hashed /assets/*.js fetch returns 404 or text/html fallback (#5828)', async () => {
+    const { api, buckets } = createMemoryCaches();
+    const buildId = 'buildnew1';
+    const shellBucket = buildCacheNameFor(buildId);
+    const staleBucket = buildCacheNameFor('buildold0');
+    const cachedHtml = () =>
+      new Response('<!doctype html><html><body>old-shell</body></html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        },
+      });
+
+    // Seed current + stale build navigation shells plus valid immutable GLB and manifest caches.
+    await (await api.open(shellBucket)).put(`${origin}/`, cachedHtml());
+    await (await api.open(staleBucket)).put(`${origin}/`, cachedHtml());
+    await (await api.open(SW_IMMUTABLE_CACHE_NAME)).put(
+      `${origin}/assets/models/plinth.1234abcd.glb`,
+      new Response(new Uint8Array([1, 2, 3]), {
+        status: 200,
+        headers: {
+          'Content-Type': 'model/gltf-binary',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        },
+      }),
+    );
+    await (await api.open(SW_MANIFEST_CACHE_NAME)).put(
+      `${origin}/assets/models/manifest.json`,
+      new Response('{"version":1}', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        },
+      }),
+    );
+
+    let mode: '404' | 'html-fallback' | '500' = '404';
+    const fetchFn = vi.fn(async () => {
+      if (mode === '404') {
+        return new Response('Not Found', {
+          status: 404,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+      if (mode === 'html-fallback') {
+        return new Response('<!doctype html><html><body>spa-fallback</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('Server Error', { status: 500 });
+    }) as unknown as typeof fetch;
+
+    const onFetch = createSwFetchHandler({
+      origin,
+      caches: api,
+      fetchFn,
+      isolated: true,
+      buildId,
+    });
+
+    // 1. Transient 500 does NOT evict cached navigation shell.
+    mode = '500';
+    const ev500 = makeFetchEvent(new Request(`${origin}/assets/render-boot-BEjsw7QK.js`));
+    expect(onFetch(ev500.event)).toBe(true);
+    expect((await ev500.getResponse())?.status).toBe(500);
+    await ev500.drain();
+    expect(buckets.get(shellBucket)?.size).toBe(1);
+
+    // 2. 404 on hashed JS chunk evicts current & old build HTML shells while keeping GLB/manifests.
+    mode = '404';
+    const ev404 = makeFetchEvent(new Request(`${origin}/assets/render-boot-BEjsw7QK.js`));
+    expect(onFetch(ev404.event)).toBe(true);
+    expect((await ev404.getResponse())?.status).toBe(404);
+    await ev404.drain();
+    expect(buckets.get(shellBucket)?.size ?? 0).toBe(0);
+    expect(buckets.has(staleBucket)).toBe(false);
+    expect(
+      buckets.get(SW_IMMUTABLE_CACHE_NAME)?.has(`${origin}/assets/models/plinth.1234abcd.glb`),
+    ).toBe(true);
+    expect(buckets.get(SW_MANIFEST_CACHE_NAME)?.has(`${origin}/assets/models/manifest.json`)).toBe(
+      true,
+    );
+
+    // 3. 200 text/html SPA fallback on hashed JS chunk also evicts cached HTML & is never stored in immutable cache.
+    await (await api.open(shellBucket)).put(`${origin}/`, cachedHtml());
+    mode = 'html-fallback';
+    const evHtml = makeFetchEvent(new Request(`${origin}/assets/boot-shell-Ab12Cd34.js`));
+    expect(onFetch(evHtml.event)).toBe(true);
+    const htmlRes = await evHtml.getResponse();
+    await evHtml.drain();
+    expect(htmlRes?.headers.get('Content-Type')).toContain('text/html');
+    expect(buckets.get(shellBucket)?.size ?? 0).toBe(0);
+    expect(
+      buckets.get(SW_IMMUTABLE_CACHE_NAME)?.has(`${origin}/assets/boot-shell-Ab12Cd34.js`),
+    ).toBe(false);
+  });
 });
 
 describe('Service Worker registration helper (apps/web/src/sw-register.ts)', () => {
