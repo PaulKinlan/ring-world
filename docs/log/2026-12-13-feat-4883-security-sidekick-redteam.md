@@ -20,4 +20,12 @@ Implemented the synthetic two-owner adversarial red-team security suite for AI s
 
 ## Verification
 
-- Pending off-GPU full strict `pnpm check --strict --browser=none` and full `[chromium-slot]` `pnpm check --strict` runs (recorded upon completion).
+- Exact suite coverage (`c7b83bb42` + off-GPU strict check):
+  - `packages/testkit/src/sidekick-redteam/corpus.test.ts` (`3` tests) — `@arcward/testkit:test:node` `8/8` files (`51/51` tests)
+  - `packages/sim/src/sidekick/redteam.test.ts` (`2` tests) & `packages/sim/src/sidekick-refs/redteam.test.ts` (`1` test) — `@arcward/sim:test:node` `108 passed | 1 skipped (109)` files (`827 passed | 1 skipped (828)` tests; pre-existing `water/capture.test.ts` skip)
+  - `packages/render/src/sidekick-capture/redteam.test.ts` (`2` tests) — `@arcward/render:test:node` `342/342` files (`2462/2462` tests)
+  - `apps/web/sidekick-redteam.config.test.ts` (`5` tests) — `@arcward/web:test:node` `424/424` files (`2477/2477` tests)
+  - `env -u CI pnpm check --strict --browser=none` on `c7b83bb42`: `pnpm check passed on c7b83bb42 in 138 s` (`22/22` repo checks `3.5 s`, `56/56` affected tasks `99.61 s`, `bundle-budget: passed`).
+- No product bugs were modified (`Out of scope: Fixing findings`); all red-team invariants passed cleanly across the existing sidekick boundaries.
+- Note: Full browser (`pnpm check --strict`) queued for `[chromium-slot]` once Part-1 review passes.
+
