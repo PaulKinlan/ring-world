@@ -97,7 +97,7 @@ const NON_STALE_ERROR_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const RUNTIME_EVALUATION_PATTERNS: readonly RegExp[] = [
-  /^(?:ReferenceError|SyntaxError|RangeError|EvalError|URIError)\b/,
+  /^(?:Uncaught\s+)?(?:ReferenceError|SyntaxError|RangeError|EvalError|URIError)\b/,
   /cannot read propert(?:y|ies) of (?:undefined|null)/i,
   /cannot set propert(?:y|ies) of (?:undefined|null)/i,
   /cannot destructure property/i,
@@ -216,12 +216,33 @@ function defaultIsOnline(): boolean {
   return true;
 }
 
+function unwrapErrorInput(err: unknown): { payload: unknown; filename?: string } {
+  if (err && typeof err === 'object' && !(err instanceof Error)) {
+    const rec = err as { error?: unknown; message?: unknown; filename?: unknown };
+    const filename = typeof rec.filename === 'string' ? rec.filename : undefined;
+    if (rec.error !== undefined && rec.error !== null) {
+      return { payload: rec.error, ...(filename ? { filename } : {}) };
+    }
+    if (typeof rec.message === 'string' && rec.message.length > 0) {
+      return { payload: rec.message, ...(filename ? { filename } : {}) };
+    }
+  }
+  return { payload: err };
+}
+
 /** Extracts just the hashed asset filename (e.g. `boot-B-3QJg8Y.js`) without origin or query. */
-export function extractChunkName(err: unknown): string | undefined {
-  const msg = errorMessage(err);
-  if (!msg) return undefined;
-  const m = CHUNK_FILE_RE.exec(msg);
-  return m?.[1];
+export function extractChunkName(err: unknown, fallbackUrl?: string): string | undefined {
+  const { payload, filename } = unwrapErrorInput(err);
+  const msg = errorMessage(payload);
+  if (msg) {
+    const m = CHUNK_FILE_RE.exec(msg);
+    if (m?.[1]) return m[1];
+  }
+  const url = filename ?? fallbackUrl;
+  if (typeof url === 'string' && url.length > 0) {
+    return CHUNK_FILE_RE.exec(url)?.[1];
+  }
+  return undefined;
 }
 
 /**
@@ -236,14 +257,15 @@ export function extractChunkName(err: unknown): string | undefined {
 export function isStaleChunkError(err: unknown, opts: StaleChunkMatchOptions = {}): boolean {
   const online = opts.online ?? defaultIsOnline();
   if (!online) return false;
-  if (isJsRuntimeErrorClass(err)) return false;
-
   const fromPreloadEvent = opts.fromPreloadEvent === true;
   if (fromPreloadEvent && isPreloadErrorEvent(err)) return true;
 
-  const msg = errorMessage(err);
+  const { payload } = unwrapErrorInput(err);
+  if (isJsRuntimeErrorClass(payload)) return false;
+
+  const msg = errorMessage(payload);
   if (!msg) {
-    return fromPreloadEvent && errorName(err) === 'NetworkError';
+    return fromPreloadEvent && errorName(payload) === 'NetworkError';
   }
   if (isRuntimeEvaluationMessage(msg)) return false;
 
@@ -252,7 +274,7 @@ export function isStaleChunkError(err: unknown, opts: StaleChunkMatchOptions = {
   }
   if (!fromPreloadEvent) return false;
 
-  if (errorName(err) === 'NetworkError') return true;
+  if (errorName(payload) === 'NetworkError') return true;
   for (let i = 0; i < PRELOAD_EVENT_PATTERNS.length; i++) {
     if ((PRELOAD_EVENT_PATTERNS[i] as RegExp).test(msg)) return true;
   }
@@ -290,6 +312,16 @@ function releaseStyle(doc: Document): void {
 export function reportIfStaleChunk(err: unknown, source?: string): boolean {
   if (!activeHandler) return false;
   return activeHandler.handleError(err, source, false);
+}
+
+/**
+ * Routes a Worker `'error'` `ErrorEvent` or rejected worker module-load error through the active
+ * stale-chunk recovery handler (`#5828`).
+ */
+export function reportWorkerError(errOrEvent: unknown, workerName?: string): boolean {
+  if (!activeHandler) return false;
+  const source = workerName ? `worker:${workerName}` : 'worker-error';
+  return activeHandler.handleError(errOrEvent, source, false);
 }
 
 /**
@@ -445,9 +477,24 @@ export function installStaleChunkRecovery(
     }
   };
 
+  const onWindowError = (ev: Event): void => {
+    if (isBootFallback && activeHandler !== handle) return;
+    const errEv = ev as Event & { error?: unknown; message?: unknown; filename?: unknown };
+    if (
+      errEv.error === undefined &&
+      (typeof errEv.message !== 'string' || errEv.message.length === 0)
+    ) {
+      return;
+    }
+    if (handleError(errEv, 'window-error', false)) {
+      ev.preventDefault?.();
+    }
+  };
+
   if (win && typeof win.addEventListener === 'function') {
     win.addEventListener('vite:preloadError', onPreloadError);
     win.addEventListener('unhandledrejection', onUnhandledRejection);
+    win.addEventListener('error', onWindowError);
   }
 
   const handle: StaleChunkRecoveryHandle = {
@@ -475,6 +522,11 @@ export function installStaleChunkRecovery(
         }
         try {
           win.removeEventListener('unhandledrejection', onUnhandledRejection);
+        } catch {
+          // Ignore teardown listener removal errors.
+        }
+        try {
+          win.removeEventListener('error', onWindowError);
         } catch {
           // Ignore teardown listener removal errors.
         }
