@@ -273,7 +273,13 @@ describe('headers on every response', () => {
       const res = await w.fetch(docPath);
       await res.arrayBuffer();
       expect(res.status, docPath).toBe(200);
-      expect(res.headers.get('cache-control'), docPath).toBe('no-cache');
+      if (docPath.startsWith('/w/')) {
+        expect(res.headers.get('cache-control'), docPath).toBe('private, no-store');
+        expect(res.headers.get('set-cookie')).toMatch(/^arcward_id=p_[0-9a-f]{32}\./);
+      } else {
+        expect(res.headers.get('cache-control'), docPath).toBe('no-cache');
+        expect(res.headers.has('set-cookie')).toBe(false);
+      }
       expect(res.headers.get('vary'), docPath).toContain('Cookie');
       expect(res.headers.get('link'), docPath).toContain(
         '</assets/main-Ab12Cd34.js>; rel=modulepreload; as=script; crossorigin',

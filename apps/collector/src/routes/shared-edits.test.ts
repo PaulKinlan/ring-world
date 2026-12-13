@@ -280,6 +280,13 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     const humanJson = (await getHumanOnly.json()) as { ops: { authorKind: string }[] };
     expect(humanJson.ops).toHaveLength(1);
     expect(humanJson.ops[0]?.authorKind).toBe('human');
+    const rollback = await handleAdminSharedEditsRollback(
+      postJson('https://arcward.app/admin/api/world/rollback-edits', {
+        authorId: session.playerId,
+      }),
+      env,
+    );
+    expect(await rollback.json()).toMatchObject({ hiddenCount: 2 });
   });
 
   it('enforces 35 m spawn protected zone (wrap-safe), build ownership (403), and hourly quota (429)', async () => {

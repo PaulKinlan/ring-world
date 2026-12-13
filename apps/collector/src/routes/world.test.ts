@@ -4,8 +4,14 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
+import { testSession } from '../identity/fixtures.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
-import { handleAdminWorldRollback, handleWorld, WORLD_REGION_EDGE_M } from './world.ts';
+import {
+  handleAdminWorldRollback,
+  handleWorld,
+  rollbackAuthorOps,
+  WORLD_REGION_EDGE_M,
+} from './world.ts';
 import { checkWorldOpInput, parseRegionCoord, parseRingKey } from './world-validate.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -58,8 +64,6 @@ function makeEnv(db: D1Database, useWorldDb = false): Env {
     ENV: 'dev',
   };
 }
-
-import { testSession } from '../identity/fixtures.ts';
 
 function postAs(headers: Record<string, string>) {
   return (ringKey: string, body: unknown, contentType = 'application/json'): Request => {
@@ -411,6 +415,8 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
         opts,
       );
       expect(hijackRemove.status).toBe(403);
+      // Rollback of the player includes their delegated slot, without granting it human ownership.
+      expect(await rollbackAuthorOps(db, session.playerId, 'amber-hollow')).toBe(4);
     } finally {
       raw.close();
     }
