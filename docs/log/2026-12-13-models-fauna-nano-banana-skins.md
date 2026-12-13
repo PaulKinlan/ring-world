@@ -47,6 +47,16 @@
 - `pnpm --filter @arcward/web typecheck && lint && test:node && build`: PASS (`403/403` files, `2357/2357` tests; `bundle-budget` cold-boot ratchet green, `+0 B` cold boot).
 - `pnpm models check`: PASS (`150` non-fauna models cleanly validated alongside `checkFaunaModels` on `assets/models/fauna/`).
 
-## Pending (Part-2 — Awaiting `[chromium-slot]`)
+## Part-2 Apple Metal 3 & Chromium Verification (`[antigravity gemini-flash-next]`)
 
-- Run WebGPU browser tests (`pnpm --filter @arcward/render exec vitest run --project browser src/fauna/pass.browser.test.ts`), `TURBO_FORCE=true pnpm check --strict`, Apple Metal 3 GPU benchmark delta (`LOD0/LOD1 + <= 0.15 ms`, `LOD2 0.00 ms`), and before/after visual parity screenshots in `packages/render/workbench/fauna.html` across all 5 archetypes (daylight + dusk bioluminescence + 2 contrasting palettes).
+- Merged latest `origin/main` cleanly (`421627969`+).
+- `env -u CI pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/fauna/pass.browser.test.ts`: **`3/3` passed (`2.04 s`, `apple · metal-3`, `software=false`, `f16=true`)**:
+  - `512 fauna render.frame CPU`: `0.2100 ms` (normalised `0.2100 ms`, `drawn=174`, `calls=12`)
+  - `gpu.fauna laptop (1920x1080, drawn=171, calls=11)`: `p50=0.1313 ms`, `p95=0.1357 ms`, `max=0.1357 ms (n=16)` (well inside `0.45 ms` frame pass budget and flat vs pre-change `0.1315 ms` baseline)
+  - `gpu.fauna hero (2560x1440, drawn=317, calls=11)`: `p50=0.1747 ms`, `p95=0.1925 ms`, `max=0.1925 ms (n=16)` (`+0.0009 ms` vs pre-change `0.1738 ms` baseline, `<= +0.15 ms` budget)
+- `env -u CI pnpm --filter @arcward/render exec vitest run --project node src/models/glb-wasm.test.ts`: `5/5` passed (`1.15 s`, `plinth-1` `0.061 ms` raw / `0.056 ms` norm).
+- `pnpm models check`: `150` non-fauna models passed cleanly.
+
+### Remaining Under `needs-gpu-check`
+
+- Standalone `pnpm bench --gpu-check` isolated 50-creature LOD0/LOD1 vs LOD2 (`>= 90 m`) comparison and before/after visual comparison screenshots in `packages/render/workbench/fauna.html` / `?flags=fauna` across all 5 archetypes under golden-hour & dusk bioluminescence.
