@@ -6,24 +6,19 @@
 // Public entry point. Other packages may import only from here.
 
 export { clamp, dsqrt, floorMod, fract, lerp, smoothstep } from './basic.ts';
+export { datan, datan2, dexp, dhypot, dlog } from './wasm/elem.ts';
+export { datan2Batch, dexpBatch, dlogBatch } from './wasm/elem-batch.ts';
+export { dpow, dpowBatch } from './wasm/pow.ts';
 export {
   type DetmathWasmModules,
-  datan,
-  datan2,
-  datan2Batch,
+  getDetmathWasmModules,
+  seedDetmathWasmModules,
+} from './wasm/runtime.ts';
+export {
   dcos,
   dcosBatch,
-  dexp,
-  dexpBatch,
-  dhypot,
-  dlog,
-  dlogBatch,
-  dpow,
-  dpowBatch,
   dsin,
   dsinBatch,
   dtan,
   dtanBatch,
-  getDetmathWasmModules,
-  seedDetmathWasmModules,
-} from './wasm/runtime.ts';
+} from './wasm/trig.ts';

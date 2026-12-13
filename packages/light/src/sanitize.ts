@@ -1,28 +1,19 @@
 // Shared zero-allocation finite/positive input sanitizers for @arcward/light (#826).
 
 import type { RingSpec } from '@arcward/core';
-import { dhypot, dsqrt, fract } from '@arcward/detmath';
-import { MIN_ALPHA_RAD, TWO_PI } from './constants.ts';
+import { dhypot, dsqrt } from '@arcward/detmath';
+import { MIN_ALPHA_RAD } from './constants.ts';
+import {
+  isPlainRecord,
+  safeDayFrac,
+  safeFinite,
+  safeFract,
+  safeNonNeg,
+  safePositive,
+  safeRatio,
+} from './guard.ts';
 
-/** Returns true for non-null, non-array plain objects. */
-export function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
-
-/** Returns `value` if finite, otherwise `fallback`. */
-export function safeFinite(value: number, fallback = 0): number {
-  return Number.isFinite(value) ? value : fallback;
-}
-
-/** Returns `value` if finite and strictly positive, otherwise `fallback`. */
-export function safePositive(value: number, fallback: number): number {
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-/** Returns `value` clamped to `[0, +Infinity)` if finite, otherwise `0`. */
-export function safeNonNeg(value: number): number {
-  return Number.isFinite(value) && value > 0 ? value : 0;
-}
+export { isPlainRecord, safeDayFrac, safeFinite, safeFract, safeNonNeg, safePositive, safeRatio };
 
 /** Sanitizes `star.angularRadiusRad` so smoothstep edges never collapse or propagate NaN. */
 export function safeAlphaRad(angularRadiusRad: number): number {
@@ -34,12 +25,6 @@ export function safeAlphaRad(angularRadiusRad: number): number {
 /** Sanitizes ring radius (`> 0`), falling back to `1` m when non-finite or non-positive. */
 export function safeRadiusM(radiusM: number): number {
   return safePositive(radiusM, 1);
-}
-
-/** Computes finite `num / den` (`> 0` denominator), returning `fallback` on overflow (`±Infinity`). */
-export function safeRatio(num: number, den: number, fallback = 0): number {
-  const ratio = num / den;
-  return Number.isFinite(ratio) ? ratio : fallback;
 }
 
 /** Computes `num / den` guaranteed finite after float32 uniform packing (`Math.fround`). */
@@ -82,19 +67,4 @@ export function writeLocalSunDir(
   out[0] = safeVx === 0 ? 0 : safeVx * invLen + 0;
   out[1] = vy * invLen + 0;
   out[2] = safeVz === 0 ? 0 : safeVz * invLen + 0;
-}
-
-/** Wraps `x` into `[0, 1)` when finite; returns `0` for `NaN`/`±Infinity`. */
-export function safeFract(x: number): number {
-  return Number.isFinite(x) ? fract(x) : 0;
-}
-
-/** Computes fractional cycle phase `fract(timeS / dayLengthS + phaseRad / 2pi)` safely. */
-export function safeDayFrac(timeS: number, dayLengthS: number, phaseRad: number): number {
-  const t = safeFinite(timeS, 0);
-  const phase = safeFinite(phaseRad, 0);
-  if (Number.isFinite(dayLengthS) && dayLengthS > 0) {
-    return safeFract(t / dayLengthS + phase / TWO_PI);
-  }
-  return safeFract(phase / TWO_PI);
 }
