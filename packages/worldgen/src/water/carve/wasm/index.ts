@@ -51,11 +51,56 @@ export interface CarveWasmRuntime {
   bucketItems: Int32Array;
 }
 
+const CARVE_IDLE_RELEASE_MS = 250;
+
+let cachedModule: WebAssembly.Module | null | undefined;
 let cachedRuntime: CarveWasmRuntime | null | undefined;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let forceTsFallback = false;
 
 export function setForceWaterCarveTsFallback(fallback: boolean): void {
   forceTsFallback = fallback;
+}
+
+function clearCarveIdleTimer(): void {
+  if (idleReleaseTimer !== null) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+/** Releases the 96-page linear WASM instance while keeping the compiled Module cached. */
+export function disposeCarveWasmInstance(): void {
+  clearCarveIdleTimer();
+  cachedRuntime = undefined;
+}
+
+function scheduleCarveIdleRelease(): void {
+  clearCarveIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(() => {
+    idleReleaseTimer = null;
+    cachedRuntime = undefined;
+  }, CARVE_IDLE_RELEASE_MS);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+  idleReleaseTimer = timer;
+}
+
+function getWaterCarveWasmModule(): WebAssembly.Module | null {
+  if (cachedModule !== undefined) return cachedModule;
+  if (typeof WebAssembly !== 'object' || typeof atob !== 'function') {
+    cachedModule = null;
+    return null;
+  }
+  try {
+    cachedModule = new WebAssembly.Module(decodeBase64(CARVE_KERNEL_WASM_B64));
+    return cachedModule;
+  } catch {
+    cachedModule = null;
+    return null;
+  }
 }
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
@@ -131,12 +176,12 @@ function bindViews(exports: CarveKernelExports, rt?: CarveWasmRuntime): CarveWas
 export function getWaterCarveWasmRuntime(): CarveWasmRuntime | null {
   if (forceTsFallback) return null;
   if (cachedRuntime === undefined) {
-    if (typeof WebAssembly !== 'object' || typeof atob !== 'function') {
+    const mod = getWaterCarveWasmModule();
+    if (!mod) {
       cachedRuntime = null;
       return null;
     }
     try {
-      const mod = new WebAssembly.Module(decodeBase64(CARVE_KERNEL_WASM_B64));
       const inst = new WebAssembly.Instance(mod);
       cachedRuntime = bindViews(inst.exports as unknown as CarveKernelExports);
     } catch {
@@ -148,6 +193,7 @@ export function getWaterCarveWasmRuntime(): CarveWasmRuntime | null {
   if (cachedRuntime.lastBuf !== cachedRuntime.exports.mem.buffer) {
     bindViews(cachedRuntime.exports, cachedRuntime);
   }
+  scheduleCarveIdleRelease();
   return cachedRuntime;
 }
 
@@ -163,6 +209,7 @@ export function ensureBucketItemsCapacity(rt: CarveWasmRuntime, totalItems: numb
   try {
     rt.exports.mem.grow(extraPages);
     bindViews(rt.exports, rt);
+    scheduleCarveIdleRelease();
     return rt.exports.mem.buffer.byteLength >= neededBytes;
   } catch {
     return false;
@@ -170,5 +217,6 @@ export function ensureBucketItemsCapacity(rt: CarveWasmRuntime, totalItems: numb
 }
 
 export function hasWaterCarveWasmRuntime(): boolean {
-  return getWaterCarveWasmRuntime() !== null;
+  if (forceTsFallback) return false;
+  return getWaterCarveWasmModule() !== null;
 }
