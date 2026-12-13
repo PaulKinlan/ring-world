@@ -194,6 +194,21 @@ describe('spa-ring-nav (#5377 Phase A.3)', () => {
     expect(canSpaNavigateRing('/_/health?flags=ring-atlas,offline-cache&q=low', baseLoc)).toBe(
       false,
     );
+    for (const publicPath of [
+      '/changelog',
+      '/changelog/',
+      '/changelog.xml',
+      '/changelog.json',
+      '/benchmarks',
+      '/benchmarks/',
+      '/benchmarks/data.json',
+      '/_/benchmarks/summary',
+    ]) {
+      expect(
+        canSpaNavigateRing(`${publicPath}?flags=ring-atlas,offline-cache&q=low`, baseLoc),
+        publicPath,
+      ).toBe(false);
+    }
     expect(
       canSpaNavigateRing(
         'https://other.example/r/dawn-arc?flags=ring-atlas,offline-cache&q=low',
@@ -288,6 +303,20 @@ describe('spa-ring-nav (#5377 Phase A.3)', () => {
 
     expect(navigateRingUrl('/admin', { app: h.app, win: h.win })).toBe('reload');
     expect(h.assign).toHaveBeenLastCalledWith('/admin');
+
+    for (const publicPath of [
+      '/changelog',
+      '/changelog/',
+      '/changelog.xml',
+      '/changelog.json',
+      '/benchmarks',
+      '/benchmarks/',
+      '/benchmarks/data.json',
+      '/_/benchmarks/summary',
+    ]) {
+      expect(navigateRingUrl(publicPath, { app: h.app, win: h.win }), publicPath).toBe('reload');
+      expect(h.assign, publicPath).toHaveBeenLastCalledWith(publicPath);
+    }
 
     expect(navigateRingUrl('https://other.example/r/dawn-arc', { app: h.app, win: h.win })).toBe(
       'reload',

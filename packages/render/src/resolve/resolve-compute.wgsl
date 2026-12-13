@@ -62,17 +62,21 @@ fn resolveAt(outCoord: vec2<i32>) -> vec4<f32> {
   var motion = vec2<f32>(0.0);
   var hasMotion = false;
   if (params.mode.y <= 0.5) {
-    let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));
-    let mCoord = clamp(nearTexel, vec2<i32>(0), mDim - vec2<i32>(1));
-    motion = textureLoad(motionTex, mCoord, 0).xy;
-    hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
+    if (nearDepth > 0.0) {
+      let mDim = max(vec2<i32>(textureDimensions(motionTex)), vec2<i32>(1));
+      let mCoord = clamp(nearTexel, vec2<i32>(0), mDim - vec2<i32>(1));
+      motion = textureLoad(motionTex, mCoord, 0).xy;
+      hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
+    }
   }
 
-  let reactDim = max(vec2<i32>(textureDimensions(reactiveTex)), vec2<i32>(1));
   var reactive = 0.0;
-  if (reactDim.x > 1 || reactDim.y > 1) {
-    let rCoord = clamp(texel, vec2<i32>(0), reactDim - vec2<i32>(1));
-    reactive = clamp(textureLoad(reactiveTex, rCoord, 0).r, 0.0, 1.0);
+  if (R_HAS_REACTIVE) {
+    let reactDim = max(vec2<i32>(textureDimensions(reactiveTex)), vec2<i32>(1));
+    if (reactDim.x > 1 || reactDim.y > 1) {
+      let rCoord = clamp(texel, vec2<i32>(0), reactDim - vec2<i32>(1));
+      reactive = clamp(textureLoad(reactiveTex, rCoord, 0).r, 0.0, 1.0);
+    }
   }
 
   let centre = toWorkFast(rawC, expNow, expInvKnee);

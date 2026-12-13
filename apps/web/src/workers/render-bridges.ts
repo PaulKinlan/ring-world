@@ -50,6 +50,69 @@ export function collectRenderWorkerBridgeAttachers(
   return attachers;
 }
 
+interface RegisteredMessageListener {
+  readonly raw: unknown;
+  readonly fn: (ev: MessageEvent) => void;
+  readonly once: boolean;
+}
+
+/**
+ * Multiplexes all bridge `'message'` registrations onto one `scope` listener so composing
+ * ~45 discovered bridges on an `EventTarget` never exceeds Node's 10-listener limit (#5784).
+ */
+function createMultiplexedMessageScope(
+  scope: Pick<WorkerScope, 'addEventListener'>,
+): Pick<WorkerScope, 'addEventListener'> {
+  const listeners: RegisteredMessageListener[] = [];
+  let attached = false;
+
+  const dispatch = (ev: MessageEvent): void => {
+    for (const entry of [...listeners]) {
+      if (entry.once) {
+        const idx = listeners.indexOf(entry);
+        if (idx !== -1) listeners.splice(idx, 1);
+      }
+      try {
+        entry.fn(ev);
+      } catch {
+        // Isolate a failing bridge listener so sibling bridges continue receiving messages.
+      }
+    }
+  };
+
+  return {
+    addEventListener(type: string, listener: unknown, options?: unknown): void {
+      if (type !== 'message') {
+        if (typeof scope?.addEventListener === 'function') {
+          scope.addEventListener(type as 'message', listener as (ev: MessageEvent) => void);
+        }
+        return;
+      }
+      let fn: ((ev: MessageEvent) => void) | null = null;
+      if (typeof listener === 'function') {
+        fn = listener as (ev: MessageEvent) => void;
+      } else if (
+        listener &&
+        typeof listener === 'object' &&
+        typeof (listener as { handleEvent?: unknown }).handleEvent === 'function'
+      ) {
+        fn = (ev: MessageEvent) =>
+          (listener as { handleEvent: (event: MessageEvent) => void }).handleEvent(ev);
+      }
+      if (!fn || listeners.some((e) => e.raw === listener)) return;
+      if (!attached && typeof scope?.addEventListener === 'function') {
+        attached = true;
+        scope.addEventListener('message', dispatch);
+      }
+      const once =
+        typeof options === 'object' &&
+        options !== null &&
+        (options as { once?: unknown }).once === true;
+      listeners.push({ raw: listener, fn, once });
+    },
+  } as unknown as Pick<WorkerScope, 'addEventListener'>;
+}
+
 /** Composes all discovered render bridges atop `baseHooks` in sorted deterministic order. */
 export function composeRenderWorkerBridges(
   scope: Pick<WorkerScope, 'addEventListener'>,
@@ -57,11 +120,12 @@ export function composeRenderWorkerBridges(
   modules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = DISCOVERED_BRIDGE_MODULES,
 ): RenderWorkerHooks {
   const attachers = collectRenderWorkerBridgeAttachers(modules);
+  const subScope = createMultiplexedMessageScope(scope);
   let hooks: RenderWorkerHooks =
     baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   for (const attach of attachers) {
     try {
-      const next = attach(scope, hooks);
+      const next = attach(subScope, hooks);
       if (next && typeof next === 'object' && !Array.isArray(next)) {
         hooks = next;
       }

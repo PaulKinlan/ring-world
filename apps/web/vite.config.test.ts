@@ -84,6 +84,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       const optInLazyModules = [
         '/repo/apps/web/src/onboarding/onboarding-boot.ts',
         '/repo/apps/web/bench/phone/entry.ts',
+        '/repo/apps/web/src/benchmarks/entry.ts',
+        '/repo/apps/web/src/benchmarks/charts.ts',
         '/repo/apps/web/src/world-lab/boot.ts',
         '/repo/apps/web/src/ring-minimap/boot.ts',
         '/repo/apps/web/src/audio-director/engines/volcanic.ts',
@@ -283,6 +285,33 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         const hits = (map.sources ?? []).filter((s) => s.includes(needle));
         expect(hits, `bare / chunk ${chunk} must not contain dormant source ${needle}`).toEqual([]);
       }
+    }
+  });
+
+  it('wires standalone benchmarks HTML entry and Wave 37 public-page plugins for serve and build (#5630)', () => {
+    const buildCfg =
+      typeof viteConfig === 'function'
+        ? viteConfig({ command: 'build', mode: 'production' })
+        : viteConfig;
+    const serveCfg =
+      typeof viteConfig === 'function'
+        ? viteConfig({ command: 'serve', mode: 'development' })
+        : viteConfig;
+
+    const input = buildCfg.build?.rolldownOptions?.input as Record<string, string> | undefined;
+    expect(input?.main).toBe(join(import.meta.dirname, 'index.html'));
+    expect(input?.phone).toBe(join(import.meta.dirname, 'bench/phone/index.html'));
+    expect(input?.benchmarks).toBe(join(import.meta.dirname, 'benchmarks/index.html'));
+
+    for (const [label, cfg] of [
+      ['build', buildCfg],
+      ['serve', serveCfg],
+    ] as const) {
+      const names = (cfg.plugins ?? [])
+        .flat()
+        .map((p) => (p && typeof p === 'object' && 'name' in p ? String(p.name) : ''));
+      expect(names, `${label} plugins`).toContain('arcward-changelog');
+      expect(names, `${label} plugins`).toContain('arcward-benchmarks-data');
     }
   });
 });
