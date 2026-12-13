@@ -341,7 +341,7 @@ describe('GpuTimer', () => {
     enc.beginRenderPass({ colorAttachments: [], timestampWrites: customWrites }).end();
     enc.beginRenderPass({ colorAttachments: [] }).end();
 
-    // Segment 1 records zero GPU passes (still reports 0 ms).
+    // Segment 1 records zero GPU passes (omitted from its histogram; no 0 ms sample, #5608).
     timer.beginSegment(1);
     const dummyBuf = gpu.buffers[0] as unknown as GPUBuffer;
     enc.copyBufferToBuffer(dummyBuf, 0, dummyBuf, 0, 0);
@@ -367,7 +367,7 @@ describe('GpuTimer', () => {
     await drain();
     const byName = new Map(records.filter((r) => r.k === 'hist').map((r) => [r.n, r]));
     expect(byName.get('gpu.sky')).toMatchObject({ count: 1, max: 0.3 });
-    expect(byName.get('gpu.empty-pass')).toMatchObject({ count: 1, max: 0 });
+    expect(byName.get('gpu.empty-pass')).toBeUndefined();
     expect(byName.get('gpu.tonemap')).toMatchObject({ count: 1, max: 0.2 });
     timer.destroy();
   });
@@ -781,6 +781,64 @@ describe('GpuTimer', () => {
       expect(spanHist.max).toBeCloseTo(2.5, 5);
       expect(spanHist.p50).toBeLessThan(frameHist.p50);
     }
+    timer.destroy();
+  });
+
+  it('omits histograms for segments with zero pass writes while still recording gpu.frame and quantized 0 ms timed passes (#5608)', async () => {
+    const gpu = createFakeGpu();
+    const totals: number[] = [];
+    const timer = new GpuTimer(gpu.device, true, (ms) => totals.push(ms));
+    timer.setSegments(['idle-a', 'active', 'idle-b']);
+
+    // Frame 1 (timed): 3 segments opened, only segment 1 ('active') begins a pass (1.25 ms).
+    gpu.setNextWords([...nsPair(1_000_000n, 2_250_000n)]);
+    for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+    let raw = gpu.makeEncoder();
+    let enc = timer.begin(raw);
+    timer.beginSegment(0);
+    // idle-a draws nothing
+    timer.beginSegment(1);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.beginSegment(2);
+    // idle-b draws nothing
+    timer.endSegment();
+    timer.resolve(raw);
+    timer.afterSubmit();
+    await Promise.resolve();
+    await drain();
+
+    let byName = new Map(records.filter((r) => r.k === 'hist').map((r) => [r.n, r]));
+    expect(byName.get('gpu.active')).toMatchObject({ count: 1, max: 1.25 });
+    expect(byName.get('gpu.idle-a')).toBeUndefined();
+    expect(byName.get('gpu.idle-b')).toBeUndefined();
+    expect(byName.get('gpu.frame')).toMatchObject({ count: 1, max: 1.25 });
+    expect(totals).toEqual([1.25]);
+
+    // Frame 2 (timed): only segment 0 ('idle-a') begins a pass whose timestamps quantize to 0 ns.
+    // Confirms quantized 0 ms GPU passes ARE still recorded and per-segment write counts reset.
+    records.length = 0;
+    gpu.setNextWords([...nsPair(5_000_000n, 5_000_000n)]);
+    for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+    raw = gpu.makeEncoder();
+    enc = timer.begin(raw);
+    timer.beginSegment(0);
+    enc.beginComputePass().end();
+    timer.beginSegment(1);
+    // active draws nothing this frame
+    timer.beginSegment(2);
+    // idle-b still draws nothing
+    timer.endSegment();
+    timer.resolve(raw);
+    timer.afterSubmit();
+    await Promise.resolve();
+    await drain();
+
+    byName = new Map(records.filter((r) => r.k === 'hist').map((r) => [r.n, r]));
+    expect(byName.get('gpu.idle-a')).toMatchObject({ count: 1, max: 0 });
+    expect(byName.get('gpu.active')).toBeUndefined();
+    expect(byName.get('gpu.idle-b')).toBeUndefined();
+    expect(byName.get('gpu.frame')).toMatchObject({ count: 1, max: 0 });
+    expect(totals).toEqual([1.25, 0]);
     timer.destroy();
   });
 });

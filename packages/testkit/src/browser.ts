@@ -6,7 +6,10 @@
 //
 // Tests that need no browser stay as *.test.ts and run in Node from the default config.
 import { defineConfig, type ViteUserConfig } from 'vitest/config';
-import { resolveBrowserParallelism } from './browser-parallelism.ts';
+import {
+  detectLinuxHardwareRenderDevice,
+  resolveBrowserParallelism,
+} from './browser-parallelism.ts';
 import { isCiEnv } from './browser-slots.ts';
 import { resolveNodeParallelism } from './node-parallelism.ts';
 import { resilientPlaywright } from './provider.ts';
@@ -157,7 +160,17 @@ export function defaultBrowserMaxWorkers(
  */
 export function webgpuLaunchArgs(platform: string = process.platform): string[] {
   if (platform === 'linux') {
-    return ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
+    const args = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan'];
+    // Without a hardware or explicitly selected Vulkan driver, headless Chromium can
+    // complete WebGPU submissions but present transparent black (SkSurface, #5591).
+    if (
+      !process.env.VK_DRIVER_FILES?.trim() &&
+      !process.env.VK_ICD_FILENAMES?.trim() &&
+      !detectLinuxHardwareRenderDevice()
+    ) {
+      args.push('--use-vulkan=swiftshader');
+    }
+    return args;
   }
   return ['--enable-unsafe-webgpu'];
 }

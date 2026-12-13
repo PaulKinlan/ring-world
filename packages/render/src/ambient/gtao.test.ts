@@ -693,7 +693,8 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     expect(gtaoWgsl).toContain('m1 < 8.999');
     expect(gtaoWgsl).toContain('fn evalGtaoTap(');
     expect(gtaoWgsl).toContain('j + 1u < steps');
-    expect(gtaoWgsl).toContain('array<bilat_v2, 180>');
+    expect(gtaoWgsl).toContain('if (slices == 1u) {');
+    expect(gtaoWgsl).not.toContain('workgroupBarrier()');
     expect(gtaoWgsl).toContain('@workgroup_size(16, 8)');
     expect(gtaoWgsl).toContain('dot(axAo, axW) + dot(diAo, diW)');
     expect(AMBIENT_PACK_R8_WGSL).toContain('pack4x8unorm');
@@ -1007,5 +1008,13 @@ describe('ambient lifecycle and non-finite guards (#705)', () => {
     const almostClear = 8 + f16(0.996);
     expect(almostClear).toBeLessThan(8.999);
     expect(f16(almostClear)).toBe(9);
+  });
+
+  it('uses branchless single-slice GTAO output and lock-free L1 bilateral sky early-out', () => {
+    const directR8 = buildGtaoShaderWgsl(true, true);
+    expect(directR8.startsWith('enable f16;\n')).toBe(true);
+    expect(directR8).toContain('if (slices == 1u) {');
+    expect(directR8).not.toContain('workgroupBarrier()');
+    expect(directR8.split('textureStore(ambientOut,').length - 1).toBe(2);
   });
 });

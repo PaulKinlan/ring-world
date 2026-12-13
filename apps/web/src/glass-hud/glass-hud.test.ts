@@ -572,6 +572,39 @@ describe('glass-hud render-bridge (Design 66, #5378)', () => {
       ),
     ).toBe(true);
 
+    // A resize can fail before queue upload. Never retain the destroyed old
+    // texture, leak the transferred image, or leave the DOM backdrop suppressed.
+    vi.mocked(mockDevice.createTexture).mockImplementationOnce(() => {
+      throw new Error('texture allocation failed');
+    });
+    const closeResized = vi.fn();
+    mainPort.postMessage({
+      type: 'uploadPanel',
+      ringKey: TEST_RING_KEY,
+      panelId: 'telemetry',
+      version: 3,
+      frame: {
+        screenId: 'telemetry',
+        version: 3,
+        widthPx: 300,
+        heightPx: 64,
+        captureMs: 0.1,
+        payload: {
+          kind: 'element-image',
+          image: { close: closeResized } as unknown as Transferable,
+          apiVariant: 'chrome-155-draw',
+        },
+        transferables: [],
+      },
+    } satisfies GlassHudPortPayload);
+    expect(closeResized).toHaveBeenCalledOnce();
+    expect(workerPort.posted.at(-1)?.data).toMatchObject({
+      type: 'uploadFailed',
+      panelId: 'telemetry',
+      reason: 'texture-allocation-failed',
+    });
+    expect(appliedPanels).toHaveLength(0);
+
     // Clear destroys cached textures & sets empty panel list.
     mainPort.postMessage({ type: 'clear' } satisfies GlassHudPortPayload);
     expect(appliedPanels).toHaveLength(0);
@@ -667,6 +700,34 @@ describe('glass-hud controller (Design 66, #5378)', () => {
 
     ctrl.dispose();
     expect(ctrl.getState().mode).toBe('disposed');
+  });
+
+  it('keeps live DOM panels when direct WebGPU texture creation throws', () => {
+    (globalThis as { GPUQueue?: unknown }).GPUQueue = {
+      prototype: { drawElementImageToTexture: () => {} },
+    };
+    const doc = new MockDocument(1);
+    const ui = doc.createElement('div');
+    ui.className = 'aw-ui';
+    const panel = makePanel(doc, 'telemetry');
+    ui.append(panel);
+    doc.body.append(ui);
+    const canvas = makeSupportedCanvas(doc, 'chrome-155');
+    const ctrl = createGlassHudController({
+      doc: doc as unknown as Document,
+      root: ui as unknown as ParentNode,
+      canvas: canvas as unknown as HTMLCanvasElement,
+      directPass: { name: 'glass-hud', setPanels: vi.fn() },
+      directDevice: {
+        createTexture() {
+          throw new Error('texture allocation failed');
+        },
+      } as unknown as GPUDevice,
+    });
+    canvas.dispatchEvent('paint');
+    expect(ctrl.getState().mode).toBe('dom-fallback');
+    expect(panel.hasAttribute(GLASS_HUD_PANEL_COMPOSITED_ATTR)).toBe(false);
+    ctrl.dispose();
   });
 
   it('falls back gracefully when unsupported, in forced-colors mode, or on worker uploadFailed message', () => {

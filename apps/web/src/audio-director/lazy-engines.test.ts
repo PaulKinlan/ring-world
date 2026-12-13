@@ -530,29 +530,32 @@ describe('audio-director lazy per-biome engines & narrow shims (#4765)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('has zero static start* imports and zero bare workspace dynamic imports in boot.ts', () => {
-    const sources = import.meta.glob<string>(['./boot.ts', './engines/*.ts'], {
-      eager: true,
-      query: '?raw',
-      import: 'default',
-    });
+  it('keeps static start* imports and bare workspace dynamic imports out of director boot', () => {
+    const sources = import.meta.glob<string>(
+      ['./boot.ts', './types.ts', './runtime/*.ts', './model/*.ts'],
+      {
+        eager: true,
+        query: '?raw',
+        import: 'default',
+      },
+    );
     const bootSrc = sources['./boot.ts'];
     expect(bootSrc).toBeDefined();
     const stripped = (bootSrc ?? '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 
-    expect(stripped).not.toMatch(/\bimport\s*\(\s*['"]@arcward\/(?:audio|light|worldgen)['"]\s*\)/);
     expect(stripped).toMatch(/\bimport\s*\(\s*['"]\.\.\/shared\/light-sample-shim\.ts['"]\s*\)/);
     expect(stripped).toMatch(/\bimport\s*\(\s*['"]\.\/worldgen-height-shim\.ts['"]\s*\)/);
 
-    const audioImportMatch = stripped.match(
-      /import\s*\{([\s\S]*?)\}\s*from\s*['"]@arcward\/audio['"]/,
-    );
-    expect(audioImportMatch).not.toBeNull();
-    const valueBindings = (audioImportMatch?.[1] ?? '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0 && !s.startsWith('type '));
-    expect(valueBindings.filter((b) => /^start[A-Z]/.test(b))).toEqual([]);
+    expect(stripped).toMatch(/import\s*\{[^}]*\}\s*from\s*['"]@arcward\/audio['"]/);
+    for (const [file, source] of Object.entries(sources)) {
+      const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+      expect(code, file).not.toMatch(
+        /\bimport\s*\(\s*['"]@arcward\/(?:audio|light|worldgen)['"]\s*\)/,
+      );
+      for (const match of code.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]@arcward\/audio['"]/g)) {
+        expect(match[1], file).not.toMatch(/(?:^|,)\s*start[A-Z]/);
+      }
+    }
     expect(Object.keys(DEFAULT_AUDIO_DIRECTOR_ENGINE_LOADERS)).toHaveLength(21);
   });
 

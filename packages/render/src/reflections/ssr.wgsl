@@ -180,24 +180,18 @@ fn refineSsrHit(
 }
 
 // Returns vec4(hitUv.x, hitUv.y, confidence, 1 if hit else 0).
+// Callers pre-compute baseWeight = roughFade * facingFade and filter <= 0.002 / probeOnly.
 fn traceSsr(
   originPos: vec3<f32>,
   originDist: f32,
-  viewRay: vec3<f32>,
   reflDir: vec3<f32>,
-  roughness: f32,
+  baseWeight: f32,
   pxCoord: vec2<f32>,
   maxStepsCap: i32,
   binStepsCap: i32,
   minStartT: f32,
   useJitter: bool,
 ) -> vec4<f32> {
-  let roughFade = calcRoughFade(roughness, sp.trace.z);
-  let facingFade = 1.0 - smoothstep(0.65, 0.95, max(dot(-viewRay, reflDir), 0.0));
-  let baseWeight = roughFade * facingFade;
-  if ((SSR_USE_SPEC && SSR_PROBE_ONLY) || sp.flags.y > 0.5 || baseWeight <= 0.002) {
-    return vec4<f32>(0.0);
-  }
 
   let steps = clamp(i32(sp.trace.x), 1, maxStepsCap);
   let binSteps = clamp(i32(sp.trace.y), 0, binStepsCap);
@@ -343,39 +337,27 @@ fn traceSsr(
 
   let hizSize = sp.hiz.xy;
   let hizMax = vec2<i32>(i32(hizSize.x) - 1, i32(hizSize.y) - 1);
-  // 8-wide exact-order parallel hizMip1 prefetch hides texture latency across the
-  // 1/16-size L2-resident quarter Hi-Z mip while preserving exact scalar sCur += sStep
-  // addition order and A->H hit precedence (0 bit diffs vs scalar Hi-Z march).
+  // 4-wide exact-order parallel hizMip1 prefetch: halves live VGPR footprint and inlined
+  // refineSsrHit sites (12 floats / 4 call sites vs 24 / 8) while still hiding L2 latency
+  // across temporal 6..16-step rays and exiting early without over-fetching steps 4..7.
   var i = 0;
   loop {
-    if (i + 7 >= effSteps) {
+    if (i + 3 >= effSteps) {
       break;
     }
     let sA = sCur;
     let sB = sA + sStep;
     let sC = sB + sStep;
     let sD = sC + sStep;
-    let sE = sD + sStep;
-    let sF = sE + sStep;
-    let sG = sF + sStep;
-    let sH = sG + sStep;
     let cA = textureLoad(hizMip1, min(vec2<i32>(sA.xy * hizSize), hizMax), 0).x;
     let cB = textureLoad(hizMip1, min(vec2<i32>(sB.xy * hizSize), hizMax), 0).x;
     let cC = textureLoad(hizMip1, min(vec2<i32>(sC.xy * hizSize), hizMax), 0).x;
     let cD = textureLoad(hizMip1, min(vec2<i32>(sD.xy * hizSize), hizMax), 0).x;
-    let cE = textureLoad(hizMip1, min(vec2<i32>(sE.xy * hizSize), hizMax), 0).x;
-    let cF = textureLoad(hizMip1, min(vec2<i32>(sF.xy * hizSize), hizMax), 0).x;
-    let cG = textureLoad(hizMip1, min(vec2<i32>(sG.xy * hizSize), hizMax), 0).x;
-    let cH = textureLoad(hizMip1, min(vec2<i32>(sH.xy * hizSize), hizMax), 0).x;
     let mA = cA > 1e-6 && sA.z <= cA;
     let mB = cB > 1e-6 && sB.z <= cB;
     let mC = cC > 1e-6 && sC.z <= cC;
     let mD = cD > 1e-6 && sD.z <= cD;
-    let mE = cE > 1e-6 && sE.z <= cE;
-    let mF = cF > 1e-6 && sF.z <= cF;
-    let mG = cG > 1e-6 && sG.z <= cG;
-    let mH = cH > 1e-6 && sH.z <= cH;
-    if (mA || mB || mC || mD || mE || mF || mG || mH) {
+    if (mA || mB || mC || mD) {
       if (mA) {
         let dA = textureLoad(depthTex, min(vec2<i32>(sA.xy * sceneSize), sceneMax), 0);
         if (dA > 1e-6 && sA.z <= dA) {
@@ -424,58 +406,10 @@ fn traceSsr(
           }
         }
       }
-      if (mE) {
-        let dE = textureLoad(depthTex, min(vec2<i32>(sE.xy * sceneSize), sceneMax), 0);
-        if (dE > 1e-6 && sE.z <= dE) {
-          let r = refineSsrHit(
-            sD, sE, dE, i + 4, binSteps, sceneSize, sceneMax,
-            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
-          );
-          if (r.w > 0.5) {
-            return r;
-          }
-        }
-      }
-      if (mF) {
-        let dF = textureLoad(depthTex, min(vec2<i32>(sF.xy * sceneSize), sceneMax), 0);
-        if (dF > 1e-6 && sF.z <= dF) {
-          let r = refineSsrHit(
-            sE, sF, dF, i + 5, binSteps, sceneSize, sceneMax,
-            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
-          );
-          if (r.w > 0.5) {
-            return r;
-          }
-        }
-      }
-      if (mG) {
-        let dG = textureLoad(depthTex, min(vec2<i32>(sG.xy * sceneSize), sceneMax), 0);
-        if (dG > 1e-6 && sG.z <= dG) {
-          let r = refineSsrHit(
-            sF, sG, dG, i + 6, binSteps, sceneSize, sceneMax,
-            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
-          );
-          if (r.w > 0.5) {
-            return r;
-          }
-        }
-      }
-      if (mH) {
-        let dH = textureLoad(depthTex, min(vec2<i32>(sH.xy * sceneSize), sceneMax), 0);
-        if (dH > 1e-6 && sH.z <= dH) {
-          let r = refineSsrHit(
-            sG, sH, dH, i + 7, binSteps, sceneSize, sceneMax,
-            originDist, jit, invSteps, aMax, w0, w1, startT, tEnd, maxDist, baseWeight,
-          );
-          if (r.w > 0.5) {
-            return r;
-          }
-        }
-      }
     }
-    sPrev = sH;
-    sCur = sH + sStep;
-    i += 8;
+    sPrev = sD;
+    sCur = sD + sStep;
+    i += 4;
   }
   for (; i < effSteps; i++) {
     let hpx = min(vec2<i32>(sCur.xy * hizSize), hizMax);
@@ -553,7 +487,9 @@ fn evalWaterSsrSample(
   reflDir.z = max(reflDir.z, 0.004);
   reflDir = normalize(reflDir);
 
-  if (originDist < 0.0) {
+  let facingFade = 1.0 - smoothstep(0.65, 0.95, max(dot(-viewRay, reflDir), 0.0));
+  let baseWeight = roughFade * facingFade;
+  if (originDist < 0.0 || baseWeight <= 0.002) {
     let probeCol = sampleProbe(reflDir, roughness);
     textureStore(rawOut, outPx, vec4<f32>(probeCol, 0.0));
     return;
@@ -567,9 +503,8 @@ fn evalWaterSsrSample(
   let hit = traceSsr(
     originPos,
     originDist,
-    viewRay,
     reflDir,
-    roughness,
+    baseWeight,
     pxF,
     waterMaxSteps,
     waterBinSteps,
@@ -822,11 +757,13 @@ fn csWetOpaqueSsr(
           let reflDir = normalize(reflect(viewRay, nrm));
           let roughFade = calcRoughFade(roughness, sp.trace.z);
           let facingFade = 1.0 - smoothstep(0.65, 0.95, max(dot(-viewRay, reflDir), 0.0));
+          let baseWeight = roughFade * facingFade;
           var reflCol: vec3<f32>;
           if (
             (SSR_USE_SPEC && SSR_PROBE_ONLY)
             || sp.flags.y > 0.5
-            || scale * roughFade * facingFade <= 0.025
+            || baseWeight <= 0.002
+            || scale * baseWeight <= 0.025
           ) {
             reflCol = sampleProbe(reflDir, roughness);
           } else {
@@ -837,9 +774,8 @@ fn csWetOpaqueSsr(
             let hit = traceSsr(
               biasedOrigin,
               originDist,
-              viewRay,
               reflDir,
-              roughness,
+              baseWeight,
               pxF,
               wetSteps,
               2,

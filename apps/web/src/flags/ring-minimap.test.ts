@@ -139,6 +139,39 @@ describe('flags/ring-minimap (#3377, #4765)', () => {
     stop?.();
   });
 
+  it('accepts Tools opens during explicit boot and releases the listener on stop or handoff', async () => {
+    const { doc } = createFakeDom();
+    vi.stubGlobal('document', doc);
+    const attach = vi
+      .spyOn(minimapBoot, 'attachRingMinimap')
+      .mockReturnValue({ stop: vi.fn() } as unknown as minimapBoot.RingMinimapController);
+    const app = { address: { flags: [RING_MINIMAP_FLAG] } } as unknown as App;
+    const requestOpen = () =>
+      doc.dispatchEvent(new CustomEvent('arcward:open-ring-minimap', { cancelable: true }));
+
+    const cancel = ringMinimapFlag.apply?.(app);
+    expect(requestOpen()).toBe(false);
+    cancel?.();
+    expect(requestOpen()).toBe(true);
+    await vi.dynamicImportSettled();
+    expect(attach).not.toHaveBeenCalled();
+
+    const stop = ringMinimapFlag.apply?.(app);
+    expect(requestOpen()).toBe(false);
+    await vi.dynamicImportSettled();
+    expect(attach).toHaveBeenCalledExactlyOnceWith(app, { mountTrigger: true, startOpen: true });
+    // The mocked controller has no listener, so a stale boot listener would cancel this.
+    expect(requestOpen()).toBe(true);
+    stop?.();
+
+    const stopTwice = ringMinimapFlag.apply?.(app);
+    expect(requestOpen()).toBe(false);
+    expect(requestOpen()).toBe(false);
+    await vi.dynamicImportSettled();
+    expect(attach).toHaveBeenLastCalledWith(app, { mountTrigger: true, startOpen: false });
+    stopTwice?.();
+  });
+
   it('activates cleanly on Alt+Shift+5, tears down without loading on early stop(), and honors explicit ?flags=ring-minimap', async () => {
     const { doc, win, headChildren, bodyChildren } = createFakeDom();
     vi.stubGlobal('document', doc);
@@ -185,7 +218,10 @@ describe('flags/ring-minimap (#3377, #4765)', () => {
     } as unknown as App);
     await vi.dynamicImportSettled();
     expect(attachSpy).toHaveBeenCalledTimes(2);
-    expect(attachSpy).toHaveBeenLastCalledWith(expect.anything(), { mountTrigger: true });
+    expect(attachSpy).toHaveBeenLastCalledWith(expect.anything(), {
+      mountTrigger: true,
+      startOpen: false,
+    });
     explicitStop?.();
     expect(stopCtrl).toHaveBeenCalledTimes(2);
   });
