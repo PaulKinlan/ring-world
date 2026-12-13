@@ -3,6 +3,10 @@
 // Each source is guarded, so a browser without one simply skips it.
 import { telemetryEnabled } from './consent.ts';
 import { obs } from './recorder.ts';
+import {
+  createResourceHttpErrorHandler,
+  createResourceLoadErrorHandler,
+} from './resource-errors.ts';
 import { scrubText, scrubUrl } from './scrub.ts';
 
 /** Most slow-frame events per minute; the histogram counts all of them. */
@@ -54,13 +58,9 @@ function readCrashReportGlobal(): CrashReportContextLike | null {
 }
 
 function syncCrashTarget(cr: CrashReportContextLike | null): void {
-  if (cr !== crashTarget) {
-    crashTarget = cr;
-    crashState = 'idle';
-    crashInitPromise = null;
-    crashApplied.clear();
-    crashPending.clear();
-  }
+  if (cr === crashTarget) return;
+  resetCrashReport();
+  crashTarget = cr;
 }
 
 function isCrashReportPermitted(opts?: CrashReportOptions): boolean {
@@ -445,21 +445,15 @@ export function observePerformance(): Stop {
       }>;
     };
 
-    const rawStyleAndLayoutStart =
-      typeof l.styleAndLayoutStart === 'number' &&
-      Number.isFinite(l.styleAndLayoutStart) &&
-      l.styleAndLayoutStart > 0
-        ? l.styleAndLayoutStart
-        : undefined;
-    const directStyleDuration = finiteNonNeg(l.styleDuration);
+    const rawSls = finiteNonNeg(l.styleAndLayoutStart);
+    const rawStyleAndLayoutStart = rawSls !== undefined && rawSls > 0 ? rawSls : undefined;
     const derivedStyleDuration =
-      directStyleDuration !== undefined
-        ? directStyleDuration
-        : rawStyleAndLayoutStart !== undefined &&
-            Number.isFinite(e.startTime) &&
-            Number.isFinite(e.duration)
-          ? Math.max(0, e.startTime + e.duration - rawStyleAndLayoutStart)
-          : undefined;
+      finiteNonNeg(l.styleDuration) ??
+      (rawStyleAndLayoutStart !== undefined &&
+      Number.isFinite(e.startTime) &&
+      Number.isFinite(e.duration)
+        ? Math.max(0, e.startTime + e.duration - rawStyleAndLayoutStart)
+        : undefined);
 
     const validScripts = Array.isArray(l.scripts)
       ? l.scripts.filter((s): s is NonNullable<typeof s> => s !== null && typeof s === 'object')
@@ -497,11 +491,7 @@ export function observePerformance(): Stop {
     if (loafEvents++ >= LOAF_EVENTS_PER_MIN) return;
 
     const top = validScripts
-      .sort((a, b) => {
-        const da = typeof a.duration === 'number' && Number.isFinite(a.duration) ? a.duration : 0;
-        const db = typeof b.duration === 'number' && Number.isFinite(b.duration) ? b.duration : 0;
-        return db - da;
-      })
+      .sort((a, b) => (finiteNonNeg(b.duration) ?? 0) - (finiteNonNeg(a.duration) ?? 0))
       .slice(0, 3);
     const epochStart = performance.timeOrigin + e.startTime;
     const payload: Record<string, unknown> = {
@@ -544,20 +534,21 @@ export function observePerformance(): Stop {
     },
     { durationThreshold: 16 },
   );
+  const onResourceHttpError = createResourceHttpErrorHandler(readPageOrigin);
   watch('resource', (e) => {
     resource.add(e.duration);
     const bytes = (e as PerformanceResourceTiming).transferSize;
     if (typeof bytes === 'number' && Number.isFinite(bytes)) obs.count('resource.bytes', bytes);
+    onResourceHttpError(e);
   });
   watch('navigation', (e) => {
     const n = e as PerformanceNavigationTiming;
+    const roundFinite = (v: number) => (Number.isFinite(v) ? Math.round(v) : 0);
     obs.event('navigation', {
       type: n.type,
-      ttfbMs: Number.isFinite(n.responseStart) ? Math.round(n.responseStart) : 0,
-      dclMs: Number.isFinite(n.domContentLoadedEventEnd)
-        ? Math.round(n.domContentLoadedEventEnd)
-        : 0,
-      loadMs: Number.isFinite(n.loadEventEnd) ? Math.round(n.loadEventEnd) : 0,
+      ttfbMs: roundFinite(n.responseStart),
+      dclMs: roundFinite(n.domContentLoadedEventEnd),
+      loadMs: roundFinite(n.loadEventEnd),
       bytes:
         typeof n.transferSize === 'number' && Number.isFinite(n.transferSize) ? n.transferSize : 0,
     });
@@ -573,7 +564,7 @@ export function observePerformance(): Stop {
   };
 }
 
-/** Script errors and rejected promises on the page itself. */
+/** Script, promise rejection, and capture-phase DOM resource errors on the page itself. */
 export function observePageErrors(target: EventTarget = globalThis): Stop {
   if (!target || typeof target.addEventListener !== 'function') return () => {};
   const onError = (ev: Event) => {
@@ -584,21 +575,26 @@ export function observePageErrors(target: EventTarget = globalThis): Stop {
       e.filename,
     );
   };
-  const onRejection = (ev: Event) => {
+  const onResourceError = createResourceLoadErrorHandler();
+  const onRejection = (ev: Event) =>
     obs.errorFrom((ev as PromiseRejectionEvent).reason, { kind: 'unhandledrejection' });
-  };
-  target.addEventListener('error', onError);
-  target.addEventListener('unhandledrejection', onRejection);
+  const listeners: Array<readonly [string, EventListener, boolean]> = [
+    ['error', onError, false],
+    ['error', onResourceError, true],
+    ['unhandledrejection', onRejection, false],
+  ];
+  for (const [t, fn, cap] of listeners) {
+    if (cap) target.addEventListener(t, fn, true);
+    else target.addEventListener(t, fn);
+  }
   return () => {
-    try {
-      target.removeEventListener('error', onError);
-    } catch {
-      // Isolate removal error so unhandledrejection listener is still detached.
-    }
-    try {
-      target.removeEventListener('unhandledrejection', onRejection);
-    } catch {
-      // Ignore teardown removal error.
+    for (const [t, fn, cap] of listeners) {
+      try {
+        if (cap) target.removeEventListener(t, fn, true);
+        else target.removeEventListener(t, fn);
+      } catch {
+        // Isolate removal errors so sibling listeners still detach.
+      }
     }
   };
 }
