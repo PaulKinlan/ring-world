@@ -40,8 +40,25 @@ Task: `docs/tasks/web-shared-viewer-identity.md` (gap G2 in the M4 shared-worlds
   malformed agent ids, and passes verified ids through.
 - `vitest --project node src/shared-edits/ src/echo-stones/`: 8 files, 56 tests pass.
 
+## Definition-of-done preview check
+
+Headless Chromium (Playwright from `tools/bench`) loaded the same shared-world location on
+production and on this PR's Cloudflare preview. It recorded every `/_/w/` request, including
+URL, headers and body, for about 20-25 s. Both runs were read-only.
+
+| Target | URL | `/_/w/` requests | Echo-stone reads | Carrying `explorer-local` / `viewerId` / `reporterId` / `X-Arcward-Author` |
+| --- | --- | --- | --- | --- |
+| Production `arcward.app` (before) | `/w/burerhis-norder/fun-bel/114.854,-53.317` | 5 | 3 | **3** (`...echo-stones/0/-1?since=0&limit=200&viewerId=explorer-local`) |
+| Preview for `0384037` (after) | same path | 7 | 4 | **0** (`...echo-stones/0/-1?since=0&limit=200`) |
+
+Bare `/w/` with no world name redirects to the solo `/r/` world and makes no shared requests, so
+the check has to use an explicit `/w/<ring>/...` path. Headless Chromium lost its GPU device after
+boot on both runs; the network sync kept running, which is what this check needs.
+
+The same capture also shows gap G1 (#5901, not this task): echo stones use the canonical ring key
+(`/_/w/1-dev%3A7f97...`) while shared edits use the slug (`/_/w/burerhis-norder/edits/...`).
+
 ## Not done here
 
-- `shared-edits/client.ts` `POST /edits` body: filed as a `found` issue (outside `owns`).
-- The definition of done also asks for a preview `/w/` load showing no `explorer-local` in any
-  `/_/w/` request. That needs the Cloudflare preview URL once the PR builds.
+- `shared-edits/client.ts` `POST /edits` body: filed as #5939 (outside `owns`). No edit write
+  happened during the preview load, so the capture above does not exercise it.
