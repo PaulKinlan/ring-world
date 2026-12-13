@@ -39,7 +39,7 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
   'froxel-volumetrics':
     'staged worker flag (`@arcward/render` `frame/nextgen-hooks.ts`, #5376); follow-up web flag PR removes this entry after #5557/#5560 land',
   'no-modular-fauna':
-    'staged modular-fauna opt-out flag (`@arcward/render` `fauna/modular-atlas.ts`, #5675); follow-up #5744 registers `modular-fauna` in Flag Hub and removes this entry',
+    'A/B fallback opt-out switch for modular MorphologyGenome fauna meshes under `?flags=fauna` (`packages/render/src/fauna/modular-atlas.ts`, `apps/web/src/fauna/render-bridge.ts`, `apps/web/src/fauna/boot.ts`, #5675/#5744); kept out of Flag Hub defaults under the #5445 `MAX_DEFAULT_ON_FLAGS` ceiling',
 };
 
 function flagsReadInCode(): Map<string, string[]> {
