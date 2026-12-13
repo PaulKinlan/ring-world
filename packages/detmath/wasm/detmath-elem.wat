@@ -10,8 +10,8 @@
 ;; on browser main threads, Web Workers, and Node without async init.
 
 (module
-  ;; 2 pages (128 KiB) for bulk Float64Array batches (up to 4096 f64s per buffer).
-  (memory (export "mem") 2)
+  ;; Bounded 2 pages (128 KiB static cap) for bulk Float64Array batches (up to 4096 f64s per buffer).
+  (memory (export "mem") 2 2)
 
   ;; ---- IEEE 754 bit helpers ----
 
