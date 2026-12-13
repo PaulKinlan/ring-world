@@ -1,11 +1,13 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { withRenderSlot } from './render-slot.ts';
 import {
   changedBrowserPackageDirs,
   changedPackageDirs,
   collectBrowserImportedFiles,
+  createBrowserSession,
   resolveChangedBrowserNames,
 } from './run-check.ts';
 
@@ -25,6 +27,52 @@ function writeRepoFile(root: string, rel: string, contents: string): void {
   mkdirSync(dirname(abs), { recursive: true });
   writeFileSync(abs, contents, 'utf8');
 }
+
+describe('shared browser admission', () => {
+  it.each([false, true])('drops idle Chromium on contention (renderOnly=%s)', async (renderOnly) => {
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-browser-'));
+    const closed: string[] = [];
+    let launches = 0;
+    const session = createBrowserSession(true, async () => {
+      const wsEndpoint = `ws://${++launches}`;
+      return { handle: { wsEndpoint, async close() { closed.push(wsEndpoint); } } };
+    });
+    const run = () => session.run(renderOnly, { dir }, async env => env.ARCWARD_BROWSER_WS_ENDPOINT);
+    try {
+      session.warm();
+      expect(launches).toBe(1);
+      for (const n of [1, 2]) {
+        // Block first at the gate, or (for render) draining an active peer.
+        const pending = await withRenderSlot(!renderOnly, { dir }, async () => {
+          const result = run();
+          await vi.waitFor(() => expect(closed).toContain(`ws://${n}`));
+          expect(launches).toBe(n);
+          return { result };
+        });
+        expect(await pending.result).toBe(`ws://${n + 1}`);
+        expect(await run()).toBe(`ws://${n + 1}`);
+      }
+    } finally {
+      await session.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(closed).toEqual(['ws://1', 'ws://2', 'ws://3']);
+  });
+
+  it('shares cancellation cleanup with a pending launch and never runs after abort', async () => {
+    const close = vi.fn(async () => {});
+    let cancelled = false;
+    const session = createBrowserSession(true, async () => {
+      cancelled = true;
+      return { handle: { wsEndpoint: 'ws://managed', close } };
+    });
+    const run = vi.fn(async () => {});
+    await expect(session.run(false, { shouldAbort: () => cancelled }, run)).rejects.toThrow(/abort/i);
+    await Promise.all([session.close(), session.close()]);
+    expect(run).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('run-check smart browser filtering', () => {
   it('excludes package docs and pure Node-only test files from browser runs', () => {
