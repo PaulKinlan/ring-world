@@ -21,6 +21,7 @@ export {
   inspectArtificialAxisRay,
   sampleArtificialLightMirror,
 } from './artificial/index.ts';
+export { dayFractionAt, dayLengthS, timeForDayFraction } from './clock.ts';
 export {
   LIGHT_KIND_ARTIFICIAL,
   LIGHT_KIND_CYLINDER_SOURCES,
@@ -69,13 +70,10 @@ export {
 } from './faults/index.ts';
 export {
   createLightSample,
-  dayFractionAt,
-  dayLengthS,
   duskDurationS,
   lightAt,
   lightAtInto,
   lightUniforms,
-  timeForDayFraction,
 } from './light.ts';
 export { cylinderSourcesWgsl } from './shader/cylinder-sources-wgsl.ts';
 export { sampleLightMirror } from './shader/light-mirror.ts';

@@ -15,7 +15,6 @@ const flag: FeatureFlag = {
     description:
       'Autonomous Open Ring & O’Neill flight autopilot with altitude hold, heading cruise & Option B glass-window avoidance.',
   },
-  defaultEnabled: true,
   turnsOn:
     'Live Terrain-Following Cruise, Orbit Loiter & O’Neill Corridor Autopilot controls with instant manual override (Alt+Shift+=)',
   apply(app) {

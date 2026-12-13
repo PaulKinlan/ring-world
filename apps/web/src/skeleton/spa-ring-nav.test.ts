@@ -1,0 +1,343 @@
+import { formatAddress } from '@arcward/address';
+import type { ObsRecord } from '@arcward/core';
+import { flushAll, initObs, type Sink, startHub, stopObs } from '@arcward/obs';
+import { measureBudget } from '@arcward/perfkit';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppRingUpdate } from '../app.ts';
+import { buildRing } from '../world.ts';
+import {
+  canSpaNavigateRing,
+  installSpaPopstateSync,
+  type NavigateRingOptions,
+  navigateRingUrl,
+  type SpaLocationLike,
+  type SpaNavAppLike,
+  type SpaNavOutcome,
+  type SpaWindowLike,
+} from './spa-ring-nav.ts';
+
+function createMockHistory(initialUrl: string) {
+  const entries: string[] = [initialUrl];
+  let idx = 0;
+  let stateValue: unknown = null;
+  const calls: Array<{ op: 'push' | 'replace'; url: string }> = [];
+  return {
+    entries,
+    calls,
+    get index() {
+      return idx;
+    },
+    get currentUrl() {
+      return entries[idx] ?? initialUrl;
+    },
+    history: {
+      get state() {
+        return stateValue;
+      },
+      pushState(data: unknown, _unused: string, url?: string | URL | null) {
+        stateValue = data;
+        const next = String(url ?? '/');
+        entries.splice(idx + 1, entries.length - idx - 1, next);
+        idx = entries.length - 1;
+        calls.push({ op: 'push', url: next });
+      },
+      replaceState(data: unknown, _unused: string, url?: string | URL | null) {
+        stateValue = data;
+        const next = String(url ?? '/');
+        entries[idx] = next;
+        calls.push({ op: 'replace', url: next });
+      },
+    },
+    back(): string {
+      if (idx > 0) idx -= 1;
+      return entries[idx] ?? initialUrl;
+    },
+  };
+}
+
+function createHarness(initialPath = '/r/amber-hollow?t=0.42') {
+  const origin = 'https://arcward.app';
+  const hist = createMockHistory(initialPath);
+  let href = `${origin}${initialPath}`;
+  const assign = vi.fn((url: string | URL) => {
+    href = new URL(String(url), origin).href;
+  });
+  const reload = vi.fn();
+  const listeners = new Map<string, Set<() => void>>();
+
+  const location: SpaLocationLike = {
+    get href() {
+      return href;
+    },
+    origin,
+    get pathname() {
+      return new URL(href).pathname;
+    },
+    get search() {
+      return new URL(href).search;
+    },
+    get hash() {
+      return new URL(href).hash;
+    },
+    assign,
+    reload,
+  };
+
+  const win: SpaWindowLike & { dispatchPopstate(nextPath: string): void } = {
+    location,
+    history: hist.history,
+    addEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+      if (typeof fn !== 'function') return;
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn as () => void);
+    },
+    removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+      if (typeof fn !== 'function') return;
+      listeners.get(type)?.delete(fn as () => void);
+    },
+    dispatchPopstate(nextPath: string) {
+      href = new URL(nextPath, origin).href;
+      for (const fn of [...(listeners.get('popstate') ?? [])]) fn();
+    },
+  };
+
+  const initialSpec = buildRing('amber-hollow', {}).spec;
+  const updates: AppRingUpdate[] = [];
+  const app: SpaNavAppLike = {
+    address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+    flags: [],
+    spec: initialSpec,
+    hub: {
+      telemetry: false,
+      ctx: {
+        build: 'test',
+        gen: initialSpec.gen,
+        address: 'amber-hollow',
+        quality: 'high',
+        gpu: 'test',
+        session: 'spa-test',
+      },
+      setContext: vi.fn(),
+      addSink: vi.fn(),
+      removeSink: vi.fn(),
+      addPort: vi.fn(),
+      setCrashReplayProvider: vi.fn(),
+      flush: vi.fn(),
+      stop: vi.fn(),
+    },
+    updateRing(next: AppRingUpdate) {
+      updates.push(next);
+      (app as { spec: typeof next.spec }).spec = next.spec;
+      (app as { address: typeof next.address }).address = next.address;
+      // Mirror app.ts:708 `safeReplaceState(hist, link(next.address))` cleanly!
+      hist.history.replaceState(hist.history.state, '', formatAddress(next.address));
+    },
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 1200, u: 150, h: 120 },
+      look: [0.4, -0.1],
+      timeS: 4200,
+      mode: 'fly',
+    }),
+  };
+
+  return { app, win, hist, assign, reload, updates, listeners, setHref: (v: string) => (href = v) };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  stopObs();
+});
+
+describe('spa-ring-nav (#5377 Phase A.3)', () => {
+  it('allows same-origin solo ring hops while gating topology/flags/shared/admin/cross-origin and unsafe schemes', () => {
+    const baseLoc: SpaLocationLike = {
+      href: 'https://arcward.app/r/amber-hollow?flags=ring-atlas,offline-cache&q=low&t=0.4',
+    };
+    expect(canSpaNavigateRing('/r/dawn-arc?flags=offline-cache,ring-atlas&q=low', baseLoc)).toBe(
+      true,
+    );
+    expect(
+      canSpaNavigateRing(
+        'https://arcward.app/r/velvet-ridge?flags=ring-atlas,offline-cache&q=low&gen=canyon-rift-v1',
+        baseLoc,
+      ),
+    ).toBe(true);
+
+    // Runtime topology changes fall back to full reload instead of SPA swap.
+    expect(canSpaNavigateRing('/r/dawn-arc?flags=ring-atlas&q=low', baseLoc)).toBe(false);
+    expect(canSpaNavigateRing('/r/dawn-arc?flags=ring-atlas,offline-cache&q=high', baseLoc)).toBe(
+      false,
+    );
+    expect(
+      canSpaNavigateRing('/r/dawn-arc?flags=ring-atlas,offline-cache&q=low&telemetry=off', baseLoc),
+    ).toBe(false);
+    expect(
+      canSpaNavigateRing('/r/dawn-arc?flags=ring-atlas,offline-cache&q=low&dev=1', baseLoc),
+    ).toBe(false);
+    expect(
+      canSpaNavigateRing('/r/dawn-arc?flags=ring-atlas,offline-cache&q=low&mode=bench', baseLoc),
+    ).toBe(false);
+
+    // Shared /w/, /admin, /bench/, /_/, cross-origin, and unsafe schemes are never SPA-navigated.
+    expect(canSpaNavigateRing('/w/dawn-arc?flags=ring-atlas,offline-cache&q=low', baseLoc)).toBe(
+      false,
+    );
+    expect(canSpaNavigateRing('/admin?flags=ring-atlas,offline-cache&q=low', baseLoc)).toBe(false);
+    expect(canSpaNavigateRing('/bench/phone/?flags=ring-atlas,offline-cache&q=low', baseLoc)).toBe(
+      false,
+    );
+    expect(canSpaNavigateRing('/_/health?flags=ring-atlas,offline-cache&q=low', baseLoc)).toBe(
+      false,
+    );
+    expect(
+      canSpaNavigateRing(
+        'https://other.example/r/dawn-arc?flags=ring-atlas,offline-cache&q=low',
+        baseLoc,
+      ),
+    ).toBe(false);
+    expect(canSpaNavigateRing('javascript:alert(1)', baseLoc)).toBe(false);
+    expect(canSpaNavigateRing('//evil.example/r/dawn-arc', baseLoc)).toBe(false);
+    expect(canSpaNavigateRing('/r/dawn-arc', { href: 'https://arcward.app/w/shared-ring' })).toBe(
+      false,
+    );
+  });
+
+  it('performs offline-safe SPA ring hops via pushState before updateRing in < 50 ms and emits nav.spa_ring_hop_ms', async () => {
+    const origNav = globalThis.navigator;
+    vi.stubGlobal('navigator', { ...origNav, onLine: false });
+
+    const records: ObsRecord[] = [];
+    initObs({ thread: 'main', dev: false });
+    const sink: Sink = {
+      name: 'spa-test',
+      write(batch) {
+        for (const r of batch) records.push(r);
+      },
+    };
+    const hub = startHub({
+      endpoint: '/_/obs',
+      ctx: {
+        build: 'test',
+        gen: '1',
+        address: 'amber-hollow',
+        quality: 'high',
+        gpu: 'test',
+        session: 'spa-test',
+      },
+      ports: [],
+      flushMs: 10_000,
+      telemetry: false,
+      observePage: false,
+    });
+    hub.addSink(sink);
+
+    const h = createHarness('/r/amber-hollow?t=0.42');
+    (h.app as { hub: typeof hub }).hub = hub;
+
+    const opts: NavigateRingOptions = { app: h.app, win: h.win };
+    const outcome: SpaNavOutcome = navigateRingUrl('/r/dawn-arc?t=0.25&gen=canyon-rift-v1', opts);
+    expect(outcome).toBe('spa');
+    expect(h.assign).not.toHaveBeenCalled();
+    expect(h.updates).toHaveLength(1);
+    expect(h.updates[0]?.address.ring).toBe('dawn-arc');
+    expect(h.updates[0]?.spec.generator).toBe('canyon-rift-v1');
+    // pushState MUST precede updateRing's replaceState so entry #0 (/r/amber-hollow?t=0.42) survives Back!
+    expect(h.hist.calls.map((c) => c.op)).toEqual(['push', 'replace']);
+    expect(h.hist.entries[0]).toBe('/r/amber-hollow?t=0.42');
+    expect(h.hist.entries[1]).toContain('/r/dawn-arc');
+
+    flushAll();
+    const hopHist = records.find((r) => r.k === 'hist' && r.n === 'nav.spa_ring_hop_ms');
+    expect(hopHist).toBeDefined();
+    if (hopHist?.k === 'hist') {
+      expect(hopHist.count).toBe(1);
+    }
+
+    const budget = await measureBudget(
+      () => navigateRingUrl('/r/dawn-arc?t=0.35', { app: h.app, win: h.win }),
+      { rounds: 8, warmups: 2 },
+    );
+    expect(budget.ms).toBeLessThan(50);
+    expect(budget.normalisedMs).toBeLessThan(50);
+
+    hub.stop();
+  });
+
+  it('rejects javascript: URLs and falls back cleanly to location.assign when flags/shared/admin/cross-origin apply', () => {
+    const h = createHarness('/r/amber-hollow?flags=ring-atlas');
+
+    expect(navigateRingUrl('javascript:alert(1)', { app: h.app, win: h.win })).toBe('rejected');
+    expect(navigateRingUrl('data:text/html,boom', { app: h.app, win: h.win })).toBe('rejected');
+    expect(h.assign).not.toHaveBeenCalled();
+    expect(h.updates).toHaveLength(0);
+
+    expect(navigateRingUrl('/r/dawn-arc?flags=world-lab', { app: h.app, win: h.win })).toBe(
+      'reload',
+    );
+    expect(h.assign).toHaveBeenLastCalledWith('/r/dawn-arc?flags=world-lab');
+
+    expect(navigateRingUrl('/w/dawn-arc?flags=ring-atlas', { app: h.app, win: h.win })).toBe(
+      'reload',
+    );
+    expect(h.assign).toHaveBeenLastCalledWith('/w/dawn-arc?flags=ring-atlas');
+
+    expect(navigateRingUrl('/admin', { app: h.app, win: h.win })).toBe('reload');
+    expect(h.assign).toHaveBeenLastCalledWith('/admin');
+
+    expect(navigateRingUrl('https://other.example/r/dawn-arc', { app: h.app, win: h.win })).toBe(
+      'reload',
+    );
+    expect(h.assign).toHaveBeenLastCalledWith('https://other.example/r/dawn-arc');
+    expect(h.updates).toHaveLength(0);
+  });
+
+  it('installs WeakSet-guarded popstate sync restoring prior ring without duplicate pushState and reloads on topology change', () => {
+    const h = createHarness('/r/amber-hollow?t=0.42');
+    const addSpy = vi.spyOn(h.win, 'addEventListener');
+    const detach1 = installSpaPopstateSync(h.app, h.win);
+    const detach2 = installSpaPopstateSync(h.app, h.win);
+    // WeakSet-guarded idempotency: repeated install attaches only one listener.
+    expect(addSpy).toHaveBeenCalledTimes(1);
+
+    expect(navigateRingUrl('/r/solace-crest?t=0.7', { app: h.app, win: h.win })).toBe('spa');
+    expect(h.hist.calls.map((c) => c.op)).toEqual(['push', 'replace']);
+
+    // Simulate browser Back button popping to `/r/amber-hollow?t=0.42`.
+    const popped = h.hist.back();
+    h.win.dispatchPopstate(popped);
+    expect(h.updates).toHaveLength(2);
+    expect(h.updates[1]?.address.ring).toBe('amber-hollow');
+    // Popstate must NOT emit another pushState!
+    expect(h.hist.calls.filter((c) => c.op === 'push')).toHaveLength(1);
+    expect(h.reload).not.toHaveBeenCalled();
+
+    // Popping into a history URL with changed `?flags=` reloads instead of hot-swapping.
+    h.win.dispatchPopstate('/r/amber-hollow?flags=world-lab');
+    expect(h.reload).toHaveBeenCalledTimes(1);
+
+    detach1();
+    expect(h.listeners.get('popstate')?.size ?? 0).toBe(1);
+    detach2();
+    expect(h.listeners.get('popstate')?.size ?? 0).toBe(0);
+  });
+
+  it('preserves projected position & mode when keepView: true', () => {
+    const h = createHarness('/r/amber-hollow');
+    const res = navigateRingUrl('/r/dawn-arc?class=great', {
+      app: h.app,
+      win: h.win,
+      keepView: true,
+    });
+    expect(res).toBe('spa');
+    expect(h.updates[0]?.keepView).toBe(true);
+    expect(h.updates[0]?.toClass).toBe('great');
+    expect(h.updates[0]?.mode).toBe('fly');
+    expect(h.updates[0]?.altM).toBe(120);
+    expect(h.updates[0]?.look).toEqual([0.4, -0.1]);
+  });
+});

@@ -32,7 +32,6 @@ function closePortQuietly(port: MessagePort | null | undefined): void {
 
 const flag: FeatureFlag = {
   name: TERMINATOR_WEATHER_FLAG,
-  defaults: { group: 'living-ring', order: 7 },
   task: 'terminator-microclimate',
   hub: {
     label: 'Terminator Weather',

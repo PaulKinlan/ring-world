@@ -2,7 +2,7 @@
 // Enforces that every new `apps/web/src/flags/*.ts` file declares `stage` (and valid
 // `ownerIssue` / `reviewBy` / non-default rules) while freezing legacy unannotated flags.
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { getActiveRepoSnapshot, readSnapshotStrippedCode } from './snapshot.ts';
 import { listTs } from './workspace.ts';
 
@@ -342,19 +342,23 @@ function resolvePositiveInt(raw: string, consts: ReadonlyMap<string, string>): n
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-/** Validates feature-flag lifecycle rules across `apps/web/src/flags/*.ts`. */
+/** Validates feature-flag lifecycle rules across immediate `apps/web/src/flags/*.ts` files. */
 export function checkFlagLifecycle(
   root: string,
   options: FlagLifecycleCheckOptions = {},
 ): string[] {
-  const flagsDir = join(root, 'apps/web/src/flags');
+  const absRoot = resolve(root);
+  const flagsDir = join(absRoot, 'apps/web/src/flags');
   if (!existsSync(flagsDir)) return [];
 
   const legacyFiles = options.legacyFiles ?? LEGACY_UNSTAGED_FLAGS;
   const checkStale =
-    options.checkStaleLegacy ?? existsSync(join(root, 'apps/web/src/skeleton/flags.ts'));
+    options.checkStaleLegacy ?? existsSync(join(absRoot, 'apps/web/src/skeleton/flags.ts'));
   const snap = getActiveRepoSnapshot();
-  const files = snap ? snap.listTs(flagsDir) : listTs(flagsDir);
+  // Runtime `skeleton/flags.ts` uses non-recursive `./*.ts`; ignore nested helper subdirectories.
+  const files = (snap ? snap.listTs(flagsDir) : listTs(flagsDir)).filter(
+    (file) => dirname(file) === flagsDir,
+  );
   const errors: string[] = [];
   const seenFiles = new Set<string>();
 
@@ -364,7 +368,7 @@ export function checkFlagLifecycle(
     }
     const base = basename(file);
     seenFiles.add(base);
-    const rel = relative(root, file).split(sep).join('/');
+    const rel = relative(absRoot, file).split(sep).join('/');
     const code = readCode(file);
     const consts = collectConsts(code);
     const fields = extractTopLevelFields(code);
