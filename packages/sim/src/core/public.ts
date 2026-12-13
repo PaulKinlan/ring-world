@@ -23,8 +23,6 @@ export { startPath, stepPath } from './path.ts';
 export {
   type LookConsumed,
   stepWorld,
-  TICK_HZ,
-  TICK_S,
 } from './sim.ts';
 export { discoverSystems, orderSystems } from './systems.ts';
 export {
@@ -38,6 +36,7 @@ export {
   type SystemMeta,
   sortSystems,
 } from './systems-lazy.ts';
+export { TICK_HZ, TICK_S } from './tick-hz.ts';
 export type {
   Clock,
   FlyState,

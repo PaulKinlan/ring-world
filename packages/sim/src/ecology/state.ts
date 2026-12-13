@@ -22,7 +22,7 @@ import {
 } from '@arcward/worldgen';
 import { type ClockMode, clockMode, ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
-import { isFullRingSpec } from '../player/system.ts';
+import { isFullRingSpec } from '../player/ring-ground.ts';
 import { sharedRingContext } from '../water/state.ts';
 import {
   type BatchSampleSummaryOutput,

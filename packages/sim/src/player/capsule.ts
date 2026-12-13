@@ -5,8 +5,6 @@
 // maths never mixes tiny offsets with great-ring coordinates (~9.6e11 m, 21 rule 6).
 import {
   type CapsuleHit,
-  deltaPosS,
-  floorMod,
   type Ground,
   MIN_SPIN_AXIS_CLEARANCE_M,
   type RingPos,
@@ -15,10 +13,31 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { wrapPos } from '../core/pos.ts';
+import {
+  createFlatGround,
+  EYE_HEIGHT_M,
+  flatGroundMeta,
+  isFiniteRingPos,
+  isValidCircumference,
+  RUN_SPEED_MPS,
+  STANDARD_GRAVITY_MPS2,
+  WALK_SPEED_MPS,
+  wrapPlayerAbsS,
+  wrapPlayerDeltaS,
+} from './geom.ts';
 import { getCapsuleWasmRuntime } from './wasm.ts';
 
-/** Standard Earth gravity (m/s^2); multiplied by RingSpec.gravityG on each ring. */
-export const STANDARD_GRAVITY_MPS2 = 9.80665;
+export {
+  createFlatGround,
+  EYE_HEIGHT_M,
+  isFiniteRingPos,
+  isValidCircumference,
+  RUN_SPEED_MPS,
+  STANDARD_GRAVITY_MPS2,
+  WALK_SPEED_MPS,
+  wrapPlayerAbsS,
+  wrapPlayerDeltaS,
+};
 /** Rotating-frame geometry parameters passed to stepCapsule for full centrifugal/Coriolis/Eötvös simulation. */
 export interface SpinFrame {
   readonly radiusM: number;
@@ -30,10 +49,6 @@ export interface SpinFrame {
    */
   readonly gravityScale?: number;
 }
-/** Default walk speed (21). */
-export const WALK_SPEED_MPS = 1.4;
-/** Default run speed (21). */
-export const RUN_SPEED_MPS = 5.0;
 /** Target jump apex at 1 g (21); actual apex scales as 1 / gravityG. */
 export const JUMP_HEIGHT_AT_1G_M = 1.0;
 /** Constant upward launch velocity (m/s) giving JUMP_HEIGHT_AT_1G_M at 1 g and 1/g scaling. */
@@ -46,8 +61,6 @@ export const MIN_WALKABLE_NORMAL_H = Math.cos(MAX_WALKABLE_SLOPE_RAD) - 1e-6;
 export const CAPSULE_RADIUS_M = 0.35;
 /** Human-scale capsule height (metres). */
 export const CAPSULE_HEIGHT_M = 1.8;
-/** First-person camera eye height above capsule feet (metres). */
-export const EYE_HEIGHT_M = 1.65;
 /** Terminal fall speed clamp (m/s). */
 export const MAX_FALL_SPEED_MPS = 120;
 /** Local physics frame rebase distance (21 rules 4 & 6: 1 km). */
@@ -82,80 +95,6 @@ export interface CapsuleState {
   groundNormal: [number, number, number];
   /** Number of local-origin rebases performed since creation/reset. */
   rebaseCount: number;
-}
-
-/** True when `circumferenceM` is finite and strictly positive. */
-export function isValidCircumference(circumferenceM: number): boolean {
-  return Number.isFinite(circumferenceM) && circumferenceM > 0;
-}
-
-/** True when every RingPos coordinate (`ts0`, `s`, `u`, `h`) is finite. */
-export function isFiniteRingPos(pos: RingPos | null | undefined): boolean {
-  return (
-    pos != null &&
-    typeof pos === 'object' &&
-    !Array.isArray(pos) &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-  );
-}
-
-/**
- * Overflow-safe circumferential arc position `[0, circumferenceM)` handling both canonical
- * coordinates and extreme `ts0`/`s` (e.g. `1e308`) or non-tile-quantised cylinders.
- */
-export function wrapPlayerAbsS(
-  pos: Readonly<RingPos> | null | undefined,
-  circumferenceM: number,
-): number {
-  if (
-    pos == null ||
-    typeof pos !== 'object' ||
-    Array.isArray(pos) ||
-    !Number.isFinite(pos.ts0) ||
-    !Number.isFinite(pos.s) ||
-    !isValidCircumference(circumferenceM)
-  ) {
-    return Number.NaN;
-  }
-  const direct = pos.ts0 * TILE_BASE_M + pos.s;
-  if (Number.isFinite(direct)) {
-    const wrapped = floorMod(direct, circumferenceM);
-    if (Number.isFinite(wrapped)) return wrapped;
-  }
-  const ts0Mod = floorMod(pos.ts0, circumferenceM);
-  const sMod = floorMod(pos.s, circumferenceM);
-  const tileTerm = floorMod(ts0Mod * TILE_BASE_M, circumferenceM);
-  return floorMod(tileTerm + sMod, circumferenceM);
-}
-
-/**
- * Overflow-safe shortest signed circumferential delta `[-C/2, C/2)` from `from` to `to`,
- * preserving exact `deltaPosS` on canonical coordinates while avoiding `ts0 = 1e308` overflow.
- */
-export function wrapPlayerDeltaS(
-  from: Readonly<RingPos> | null | undefined,
-  to: Readonly<RingPos> | null | undefined,
-  circumferenceM: number,
-): number {
-  if (
-    !isFiniteRingPos(from) ||
-    !isFiniteRingPos(to) ||
-    !isValidCircumference(circumferenceM) ||
-    !from ||
-    !to
-  ) {
-    return Number.NaN;
-  }
-  const direct = deltaPosS(from, to, circumferenceM);
-  if (Number.isFinite(direct)) return direct;
-  const a = wrapPlayerAbsS(from, circumferenceM);
-  const b = wrapPlayerAbsS(to, circumferenceM);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
-  const halfC = circumferenceM * 0.5;
-  return floorMod(b - a + halfC, circumferenceM) - halfC;
 }
 
 function safeFinite(v: number, fallback = 0): number {
@@ -345,13 +284,6 @@ function trySetWalkableGround(
 export function isWalkableNormal(normal: readonly [number, number, number]): boolean {
   return normaliseUnitNormal(normal, scratchNormal) && scratchNormal[2] >= MIN_WALKABLE_NORMAL_H;
 }
-
-// Tracks pristine createFlatGround instances so stepCapsule can execute its analytical
-// floating-origin flat sweep & rebase in linear WASM memory without breaking monkey-patched spies.
-const flatGroundMeta = new WeakMap<
-  Ground,
-  { readonly heightM: number; readonly sweepFn: Ground['sweepCapsule'] }
->();
 
 // Reusable scratch buffers so stepCapsule allocates zero objects on the hot path.
 const scratchFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -1071,59 +1003,6 @@ function maybeRebase(state: CapsuleState, circumferenceM: number): void {
   ) {
     rebaseOrigin(state, circumferenceM);
   }
-}
-
-/**
- * Flat analytic stand-in `Ground` at constant `heightM` (default 0 m).
- * Used before `worldgen-terrain`'s `groundFor(ctx)` is wired and in unit tests.
- */
-export function createFlatGround(circumferenceM: number, heightM = 0): Ground {
-  const hM = safeFinite(heightM);
-  const flatNormal: readonly [number, number, number] = [0, 0, 1];
-  const hasRing = isValidCircumference(circumferenceM);
-  const ground: Ground = {
-    heightAt() {
-      return hM;
-    },
-    sweepCapsule(from: RingPos, to: RingPos): CapsuleHit {
-      if (!isFiniteRingPos(from) || !isFiniteRingPos(to)) {
-        return { pos: wrapOrSanitise(to, circumferenceM) };
-      }
-      const ds = hasRing
-        ? wrapPlayerDeltaS(from, to, circumferenceM)
-        : (to.ts0 - from.ts0) * TILE_BASE_M + (to.s - from.s);
-      const du = to.u - from.u;
-      const dh = to.h - from.h;
-      const gap0 = from.h - hM;
-      const gap1 = to.h - hM;
-
-      if (gap0 >= -1e-6 && gap1 >= -1e-6) {
-        return { pos: wrapOrSanitise(to, circumferenceM) };
-      }
-      if (gap0 < -1e-4 && dh > 0 && gap1 > 0) {
-        return { pos: wrapOrSanitise(to, circumferenceM) };
-      }
-      if (gap0 <= 0 && dh <= 0) {
-        return {
-          pos: wrapOrSanitise({ ts0: from.ts0, s: from.s, u: from.u, h: hM }, circumferenceM),
-          hitNormal: flatNormal,
-        };
-      }
-      const denom = gap0 - gap1;
-      const t = denom > 1e-12 ? Math.max(0, Math.min(1, gap0 / denom)) : 0;
-      return {
-        pos: wrapOrSanitise(
-          { ts0: from.ts0, s: from.s + ds * t, u: from.u + du * t, h: hM },
-          circumferenceM,
-        ),
-        hitNormal: flatNormal,
-      };
-    },
-  };
-  if (hasRing) {
-    flatGroundMeta.set(ground, { heightM: hM, sweepFn: ground.sweepCapsule });
-  }
-  return ground;
 }
 
 /** Analytic height function for stand-in terrain (`ts0`, `s` in [0, 64), `u` in metres). */
