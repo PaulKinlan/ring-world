@@ -22,6 +22,10 @@ import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
 import { handlePresenceDo, isPresenceDoPath } from './presence-do/route.ts';
 import { handlePush, isPushPath } from './push/route.ts';
 import { isRingRepairsPath } from './ring-repairs/path.ts';
+import {
+  BENCHMARKS_SUMMARY_ENDPOINT,
+  handleBenchmarksSummary,
+} from './routes/benchmarks-summary.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
@@ -35,13 +39,10 @@ import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
-// Temporary local mirror while #5628 (`routes/benchmarks-summary.ts`) is in flight;
-// swap to re-export from `./routes/benchmarks-summary.ts` once #5628 lands on main.
-export const BENCHMARKS_SUMMARY_ENDPOINT = '/_/benchmarks/summary';
 const SHARED_DIRECTORY_ENDPOINT = '/_/w/directory';
 const ADMIN_PREFIX = '/admin';
 
-export { MCP_ENDPOINT, PUBLIC_HEALTH_ENDPOINT, WORLD_ENDPOINT_PREFIX };
+export { BENCHMARKS_SUMMARY_ENDPOINT, MCP_ENDPOINT, PUBLIC_HEALTH_ENDPOINT, WORLD_ENDPOINT_PREFIX };
 
 function isAdminPath(pathname: string): boolean {
   return pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`);
@@ -468,9 +469,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
       case OG_CARD_ENDPOINT:
         return handleOgCard(request);
       case BENCHMARKS_SUMMARY_ENDPOINT:
-        if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed();
-        // Temporary draft fallback while #5628 (`routes/benchmarks-summary.ts`) is open.
-        return json({ error: 'benchmarks summary unavailable' }, 503);
+        return handleBenchmarksSummary(request, env);
       case DEV_RECENT_ENDPOINT:
         if (env.ENV === 'dev') {
           if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed();

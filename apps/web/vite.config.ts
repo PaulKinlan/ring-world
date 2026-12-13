@@ -14,6 +14,7 @@ import {
   type PluginOption,
   build as viteBuild,
 } from 'vite';
+import { changelogPlugin } from './dev/changelog.ts';
 import { collectorProxy } from './dev/collector-proxy.ts';
 import { defaultBootBarrelPlugin } from './dev/default-boot-barrel.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
@@ -466,7 +467,7 @@ export function loadOptionalPlugin(
 export default defineConfig(({ command }) => {
   const currentBuildId = buildId(command);
   const publicPagesPlugins: PluginOption[] = [
-    loadOptionalPlugin(resolve(import.meta.dirname, 'dev/changelog.ts'), 'changelogPlugin', repo),
+    changelogPlugin(repo),
     loadOptionalPlugin(
       resolve(import.meta.dirname, 'dev/benchmarks.ts'),
       'benchmarksDataPlugin',

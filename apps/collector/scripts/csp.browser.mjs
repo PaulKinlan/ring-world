@@ -29,16 +29,13 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     }
   });
   await cp(new URL('../../web/dist/', import.meta.url), assets, { recursive: true });
-  // Temporary draft fixtures while #5626 (/changelog) and #5629 (/benchmarks) are in flight;
-  // when built assets exist in apps/web/dist, the real compiled pages are tested verbatim.
-  const changelogHtmlPath = join(assets, 'changelog', 'index.html');
-  if (!existsSync(changelogHtmlPath)) {
-    await mkdir(join(assets, 'changelog'), { recursive: true });
-    await writeFile(
-      changelogHtmlPath,
-      '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Arcward Changelog</title></head><body><main><h1>Arcward Changelog</h1><p>Static release notes fixture.</p></main></body></html>',
-    );
-  }
+  // Real compiled /changelog artifacts from #5626 MUST exist in apps/web/dist.
+  assert.ok(
+    existsSync(join(assets, 'changelog', 'index.html')),
+    'Expected compiled apps/web/dist/changelog/index.html from changelogPlugin',
+  );
+  // Temporary draft fixture while #5629 (/benchmarks) is still open; when built assets
+  // exist in apps/web/dist, the real compiled /benchmarks page is tested verbatim.
   const benchmarksHtmlPath = join(assets, 'benchmarks', 'index.html');
   if (!existsSync(benchmarksHtmlPath)) {
     await mkdir(join(assets, 'benchmarks'), { recursive: true });
@@ -142,5 +139,22 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     const bodyText = ((await page.locator('body').textContent()) ?? '').trim();
     assert.ok(bodyText.length > 0, `Expected visible content on ${publicPath}`);
     assert.deepEqual(violations, [], `Expected 0 CSP violations on ${publicPath}`);
+  }
+
+  // Verify compiled /changelog.xml, /changelog.json, and live /_/benchmarks/summary headers.
+  const baseUrl = await worker.url;
+  for (const [feedPath, expectedCt, expectedCorp] of [
+    ['/changelog.xml', 'application/rss+xml; charset=utf-8', 'cross-origin'],
+    ['/changelog.json', 'application/json; charset=utf-8', 'cross-origin'],
+    ['/_/benchmarks/summary', 'application/json; charset=utf-8', 'same-origin'],
+  ]) {
+    const res = await fetch(new URL(feedPath, baseUrl));
+    assert.equal(res.status, 200, `Expected 200 OK for ${feedPath}`);
+    assert.equal(res.headers.get('content-type'), expectedCt, `${feedPath} Content-Type`);
+    assert.equal(res.headers.get('cross-origin-resource-policy'), expectedCorp, `${feedPath} CORP`);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff', `${feedPath} nosniff`);
+    assert.equal(res.headers.get('vary'), null, `${feedPath} Vary must be omitted`);
+    assert.match(res.headers.get('cache-control') ?? '', /^public, max-age=300\b/);
+    await res.arrayBuffer();
   }
 });

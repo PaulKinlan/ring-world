@@ -194,12 +194,37 @@ describe('router public /changelog, /benchmarks, feeds, and /_/benchmarks/summar
     expect(postSummary.status).toBe(405);
     expect(postSummary.headers.get('Allow')).toBe('GET, HEAD');
 
-    const getSummary = await route(
-      new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}`),
+    const getReq = new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}?window=30d`, {
+      headers: { Cookie: 'arcward_telemetry=off', 'Sec-GPC': '1' },
+    });
+    const getSummary = withHeaders(await route(getReq, env), getReq, env);
+    expect(getSummary.status).toBe(200);
+    expect(getSummary.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
+    expect(getSummary.headers.get('Cache-Control')).toBe(
+      'public, max-age=300, stale-while-revalidate=60',
+    );
+    expect(getSummary.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+    expect(getSummary.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(getSummary.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(getSummary.headers.get('Vary')).toBeNull();
+    const summaryBody = (await getSummary.json()) as {
+      v: number;
+      minK: number;
+      windowDays: number;
+      communityTiers: unknown[];
+    };
+    expect(summaryBody.v).toBe(1);
+    expect(summaryBody.minK).toBe(5);
+    expect(summaryBody.windowDays).toBe(30);
+    expect(Array.isArray(summaryBody.communityTiers)).toBe(true);
+
+    // Differencing query parameters are rejected with 400 JSON.
+    const badQuery = await route(
+      new Request(`https://arcward.app${BENCHMARKS_SUMMARY_ENDPOINT}?since=123`),
       env,
     );
-    expect([200, 503]).toContain(getSummary.status);
-    expect(getSummary.headers.get('Content-Type')).toBe('application/json; charset=utf-8');
+    expect(badQuery.status).toBe(400);
+    expect(badQuery.headers.get('Cache-Control')).toBe('no-store');
 
     // Solo ring SPA route remains completely unaffected.
     const ringReq = new Request('https://arcward.app/r/amber-hollow');
