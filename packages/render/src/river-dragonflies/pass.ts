@@ -21,6 +21,22 @@ import {
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import {
+  buildMicroEcologyF16Aliases,
+  clamp01,
+  DEFAULT_BIOLUM_RGB,
+  DEFAULT_NICHE_PALETTE,
+  microEcologyDeviceHasF16,
+  RING_NICHE_UNIFORM_FLOATS,
+  smoothstep01 as smoothstep,
+  writeRingNicheUniforms,
+} from '../micro-ecology/pass-helpers.ts';
+import {
+  createSerenityPassState,
+  deriveRingMicroEcologyProfile,
+  type RingMicroEcologyProfile,
+  updateSerenityPassState,
+} from '../micro-ecology/ring-native-profile.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
@@ -46,57 +62,23 @@ import riverDragonfliesBodyWgsl from './river-dragonflies.wgsl?raw';
 /** Feature flag gating sunlit wetland & riverbank iridescent dragonfly darters. */
 export const flag = RIVER_DRAGONFLIES_FLAG;
 
-const RD_F32_ALIASES = [
-  'alias rdf16 = f32;',
-  'alias rdvec2 = vec2<f32>;',
-  'alias rdvec3 = vec3<f32>;',
-  'alias rdvec4 = vec4<f32>;',
-].join('\n');
-
-const RD_F16_ALIASES = [
-  'enable f16;',
-  'alias rdf16 = f16;',
-  'alias rdvec2 = vec2<f16>;',
-  'alias rdvec3 = vec3<f16>;',
-  'alias rdvec4 = vec4<f16>;',
-].join('\n');
-
-/**
- * Composes WGSL for `RiverDragonfliesPass`, enabling `shader-f16` packed varyings when supported
- * by the adapter (`f32` fallback for SwiftShader / non-f16).
- */
 export function buildRiverDragonfliesShaderWgsl(useF16 = false): string {
   return composeWgsl(
-    useF16 ? RD_F16_ALIASES : RD_F32_ALIASES,
+    buildMicroEcologyF16Aliases('rd', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     riverDragonfliesBodyWgsl,
   );
 }
-
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const RIVER_DRAGONFLIES_SHADER_WGSL = buildRiverDragonfliesShaderWgsl(false);
-
-/** Prebuilt `shader-f16` WGSL shader source exported for unit/browser inspection. */
 export const RIVER_DRAGONFLIES_SHADER_F16_WGSL = buildRiverDragonfliesShaderWgsl(true);
+export const deviceHasShaderF16 = microEcologyDeviceHasF16;
 
-/** Returns true when `device` advertises `shader-f16` support without throwing on mocks. */
-export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
-  try {
-    return Boolean(device?.features?.has('shader-f16'));
-  } catch {
-    return false;
-  }
-}
-
-const RD_PARAMS_FLOATS = 12;
+const RD_PARAMS_FLOATS = 12 + RING_NICHE_UNIFORM_FLOATS;
 const RD_PARAMS_BYTES = RD_PARAMS_FLOATS * 4;
 const RD_TIME_WRAP_S = 8192;
-/** Minimum sun visibility / elevation (`0.08 rad`) for sunlit daytime dragonfly darters. */
 export const RIVER_DRAGONFLIES_MIN_SUN_VISIBLE = 0.06;
 export const RIVER_DRAGONFLIES_MIN_SUN_ELEV_RAD = 0.08;
-
-// Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
 const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
@@ -113,15 +95,6 @@ export interface RiverDragonfliesPassOptions {
   readonly reducedMotion?: boolean;
   readonly heightSampler?: RiverDragonfliesHeightSampler | null;
   readonly debugOverride?: RiverDragonfliesDebugOverride | null;
-}
-
-function clamp01(v: number): number {
-  return Math.min(1, Math.max(0, v));
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp01((x - edge0) / (edge1 - edge0));
-  return t * t * (3 - 2 * t);
 }
 
 export class RiverDragonfliesPass implements RenderPass {
@@ -152,6 +125,8 @@ export class RiverDragonfliesPass implements RenderPass {
   #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #profile: RingMicroEcologyProfile | null = null;
+  readonly #serenity = createSerenityPassState(RIVER_DRAGONFLIES_MAX_INSTANCES);
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #instanceBuffer: GPUBuffer | null = null;
@@ -217,12 +192,17 @@ export class RiverDragonfliesPass implements RenderPass {
     this.#debugOverride = override;
   }
 
+  setSerenityGain(gain: number, densityScale: number): void {
+    updateSerenityPassState(this.#serenity, gain, densityScale, RIVER_DRAGONFLIES_MAX_INSTANCES);
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
     this.#uploadedParamsValid = false;
@@ -363,6 +343,7 @@ export class RiverDragonfliesPass implements RenderPass {
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+    this.#profile = deriveRingMicroEcologyProfile(ring);
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
   }
@@ -413,7 +394,10 @@ export class RiverDragonfliesPass implements RenderPass {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
-    const staticSkip = riverDragonfliesStaticSkipReason(ring, this.#enabled);
+    const staticSkip = riverDragonfliesStaticSkipReason(
+      ring,
+      this.#enabled && this.#serenity.active,
+    );
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
       return;
@@ -474,7 +458,8 @@ export class RiverDragonfliesPass implements RenderPass {
     );
     this.stats.lastCacheHit = packed.cacheHit;
 
-    if (packed.visibleCount <= 0) {
+    const visibleCount = Math.min(packed.visibleCount, this.#serenity.effectiveMax);
+    if (visibleCount <= 0) {
       this.stats.lastSkippedReason = packed.skipReason;
       return;
     }
@@ -492,6 +477,7 @@ export class RiverDragonfliesPass implements RenderPass {
       ? Math.max(0, Math.min(64, starRgb?.[1] ?? 0.96))
       : 0.96;
     const sb = Number.isFinite(starRgb?.[2]) ? Math.max(0, Math.min(64, starRgb?.[2] ?? 0.9)) : 0.9;
+    const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
 
     const p = this.#paramsData;
     p[0] = simTimeS;
@@ -506,10 +492,19 @@ export class RiverDragonfliesPass implements RenderPass {
     p[9] = sg;
     p[10] = sb;
     p[11] = 0;
+    writeRingNicheUniforms(
+      p,
+      12,
+      prof.palettes.littoralSkimmer ?? DEFAULT_NICHE_PALETTE,
+      prof.biolumRgb ?? DEFAULT_BIOLUM_RGB,
+      prof.splitWingFactor,
+      prof.flapRateMul,
+      this.#serenity.alpha,
+      prof.biolumGain,
+    );
 
     let uploadedBytes = 0;
 
-    // Deduplicate 48 B params uniform upload across steady-state / reducedMotion frames.
     let paramsDirty = !this.#uploadedParamsValid;
     if (!paramsDirty) {
       for (let i = 0; i < RD_PARAMS_FLOATS; i++) {
@@ -532,9 +527,8 @@ export class RiverDragonfliesPass implements RenderPass {
       uploadedBytes += RD_PARAMS_BYTES;
     }
 
-    // Deduplicate packed instance buffer upload when camera & visible records are unchanged.
-    const floatCount = packed.visibleCount * RIVER_DRAGONFLIES_INSTANCE_FLOATS;
-    let instancesDirty = this.#uploadedInstancesCount !== packed.visibleCount;
+    const floatCount = visibleCount * RIVER_DRAGONFLIES_INSTANCE_FLOATS;
+    let instancesDirty = this.#uploadedInstancesCount !== visibleCount;
     if (!instancesDirty) {
       const src = this.#scratch.packed;
       const dst = this.#uploadedInstances;
@@ -546,7 +540,7 @@ export class RiverDragonfliesPass implements RenderPass {
       }
     }
     if (instancesDirty) {
-      const uploadBytes = packed.visibleCount * RIVER_DRAGONFLIES_INSTANCE_BYTES;
+      const uploadBytes = visibleCount * RIVER_DRAGONFLIES_INSTANCE_BYTES;
       this.#device.queue.writeBuffer(
         this.#instanceBuffer,
         0,
@@ -555,7 +549,7 @@ export class RiverDragonfliesPass implements RenderPass {
         uploadBytes,
       );
       this.#uploadedInstances.set(this.#scratch.packed.subarray(0, floatCount), 0);
-      this.#uploadedInstancesCount = packed.visibleCount;
+      this.#uploadedInstancesCount = visibleCount;
       uploadedBytes += uploadBytes;
     }
     this.stats.lastUploadedBytes = uploadedBytes;
@@ -584,7 +578,7 @@ export class RiverDragonfliesPass implements RenderPass {
       );
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(6, packed.visibleCount, 0, 0);
+      shared.encoder.draw(6, visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
       let pass: GPURenderPassEncoder | null = null;
@@ -602,7 +596,7 @@ export class RiverDragonfliesPass implements RenderPass {
           );
           pass.setPipeline(this.#pipeline);
           pass.setBindGroup(0, this.#bindGroup);
-          pass.draw(6, packed.visibleCount, 0, 0);
+          pass.draw(6, visibleCount, 0, 0);
         } finally {
           pass.end();
         }
@@ -613,7 +607,7 @@ export class RiverDragonfliesPass implements RenderPass {
       this.stats.lastCoalesced = false;
     }
 
-    this.stats.lastVisibleCount = packed.visibleCount;
+    this.stats.lastVisibleCount = visibleCount;
     this.stats.lastDrawCalls = 1;
     this.stats.lastSkippedReason = 'none';
   }

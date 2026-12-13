@@ -15,6 +15,7 @@ import { stepWorld } from './sim.ts';
 import { discoverSystems } from './systems.ts';
 import {
   CORE_SYSTEM_IDS,
+  DEFAULT_BOOT_LAZY_SYSTEM_IDS,
   discoverCoreSystems,
   discoverLazySystems,
   enabledLazySystems,
@@ -100,6 +101,19 @@ describe('lazy sim system discovery & partition parity (#4765)', () => {
     const bareSelected = enabledLazySystems(lazyEntries, bareFlags).map((e) => e.id);
     expect(bareSelected).toEqual(['building', 'markings']);
     expect(lazyEntries.length - bareSelected.length).toBeGreaterThanOrEqual(13);
+
+    // Default-on lazy systems bundle excludes core systems and opt-in systems (#5607).
+    const defaultSet = new Set(DEFAULT_BOOT_LAZY_SYSTEM_IDS);
+    expect(defaultSet.size).toBe(DEFAULT_BOOT_LAZY_SYSTEM_IDS.length);
+    for (const id of DEFAULT_BOOT_LAZY_SYSTEM_IDS) {
+      expect(Object.hasOwn(LAZY_SYSTEM_METADATA, id), `default lazy system "${id}"`).toBe(true);
+      expect(CORE_SYSTEM_IDS).not.toContain(id);
+    }
+    for (const optIn of ['cairns', 'survival', 'transit', 'thermals', 'artifacts']) {
+      expect(defaultSet.has(optIn), `${optIn} must stay outside default lazy systems bundle`).toBe(
+        false,
+      );
+    }
 
     expect(enabledLazySystems(lazyEntries, new Set())).toEqual([]);
 

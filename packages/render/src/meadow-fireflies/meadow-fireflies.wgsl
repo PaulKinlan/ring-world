@@ -9,6 +9,14 @@ struct MeadowParams {
   timing: vec4<f32>,
   // xyz: sun tint (linear), w: daylight [0, 1]
   lighting: vec4<f32>,
+  // xyz: ring duskLantern primary RGB, w: splitWingFactor [0, 1]
+  ringPrimary: vec4<f32>,
+  // xyz: ring duskLantern secondary RGB, w: biolumPulseHz [0.45, 2.2]
+  ringSecondary: vec4<f32>,
+  // xyz: ring duskLantern accent RGB, w: serenityAlpha [0, 1]
+  ringAccent: vec4<f32>,
+  // xyz: ring dusk biolum RGB, w: biolumGain [0.55, 2.0]
+  ringBiolum: vec4<f32>,
 }
 
 struct MeadowInstance {
@@ -77,18 +85,20 @@ fn vsMeadowFirefly(
   // Soft distance fade (prevents abrupt pop-in at outer 84 m boundary or near camera lens).
   let nearFade = smoothstep(0.55, 2.0, dist);
   let farFade = 1.0 - smoothstep(58.0, 84.0, dist);
-  let vis = roleWeight * nearFade * farFade;
+  let serenityAlpha = clamp(mfParams.ringAccent.w, 0.0, 1.0);
+  let vis = roleWeight * nearFade * farFade * serenityAlpha;
   if (vis <= 0.005) {
     out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return out;
   }
 
   // Compute organic temporal envelope:
-  // - Firefly (kind 0): smooth staggered bioluminescent pulse (0.4..1.1 Hz), gentle warm baseline.
+  // - Firefly (kind 0): smooth staggered bioluminescent pulse modulated by ring duskResponse.
   // - Butterfly (kind 1): reciprocal wingSpread precomputed for fragment silhouette.
   // - Pollen (kind 2): gentle sunlit shimmer.
   var envVal = 1.0;
-  let ph = t * freqHz * 6.2831853 + phase;
+  let pulseMul = clamp(mfParams.ringSecondary.w, 0.45, 2.2);
+  let ph = t * freqHz * select(1.0, pulseMul, kind < 0.5) * 6.2831853 + phase;
   if (kind < 0.5) {
     let cycle = 0.5 + 0.5 * sin(ph);
     let flash = smoothstep(0.28, 0.92, cycle);
@@ -166,10 +176,11 @@ fn fsMeadowFirefly(in: VsOut) -> @location(0) vec4<f32> {
     let ev = envVal * vis;
     let lum = (core * mff16(0.65) + haloSoft * mff16(0.42)) * ev;
 
-    // Warm chartreuse-amber bioluminescent spectrum (R > B, G > B; never neon harsh).
-    let amberCol = mfvec3(mff16(1.0), mff16(0.78), mff16(0.22));
-    let chartreuseCol = mfvec3(mff16(0.76), mff16(0.96), mff16(0.28));
-    let glowCol = mix(amberCol, chartreuseCol, hueSeed) * min(mff16(0.85), lum * mff16(1.15));
+    // Ring-native dusk spore-lantern bioluminescent spectrum driven by biosphere biolumRgb & duskResponse.
+    let biolumBoost = clamp(mfParams.ringBiolum.w, 0.55, 2.0);
+    let primaryGlow = mfClampHdr(mfParams.ringBiolum.xyz * 1.45);
+    let secondaryGlow = mfClampHdr(mfParams.ringPrimary.xyz * 1.35 + mfParams.ringAccent.xyz * 0.25);
+    let glowCol = mix(primaryGlow, secondaryGlow, hueSeed) * min(mff16(1.15), lum * mff16(1.1 * biolumBoost));
     let cappedGlow = mfClampHdr(vec3<f32>(glowCol));
     // Low alpha with premultiplied blend behaves cleanly like soft HDR additive bioluminescence.
     let alpha = clamp(haloSoft * ev * mff16(0.28), mff16(0.0), mff16(0.35));
@@ -177,19 +188,20 @@ fn fsMeadowFirefly(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   if (kind < mff16(1.5)) {
-    // Daytime sunlit fluttering meadow butterfly: twin symmetrical wings scaled by `invWingSpread`.
+    // Daytime sunlit fluttering pollinator: twin symmetrical wings with ring strangeness split-wing morph.
     let ax = abs(uv.x) * f32(envVal);
     if (ax > 1.05) {
       return vec4<f32>(0.0);
     }
 
-    // Upper forewing + smaller lower hindwing lobes in local quad space.
-    let foreDx = (ax - 0.48) * 1.75;
-    let foreDy = (uv.y - 0.26) * 1.65;
+    let splitMorph = clamp(mfParams.ringPrimary.w, 0.0, 1.0);
+    // Upper forewing + lower hindwing lobes (separating into slender twin vanes on high-strangeness rings).
+    let foreDx = (ax - (0.48 + 0.08 * splitMorph)) * (1.75 + 0.25 * splitMorph);
+    let foreDy = (uv.y - (0.26 + 0.08 * splitMorph)) * (1.65 + 0.35 * splitMorph);
     let foreR2 = foreDx * foreDx + foreDy * foreDy;
 
-    let hindDx = (ax - 0.36) * 2.15;
-    let hindDy = (uv.y + 0.32) * 1.95;
+    let hindDx = (ax - (0.36 + 0.06 * splitMorph)) * 2.15;
+    let hindDy = (uv.y + (0.32 + 0.08 * splitMorph)) * (1.95 + 0.25 * splitMorph);
     let hindR2 = hindDx * hindDx + hindDy * hindDy;
 
     let bodyMask = mff16(
@@ -203,14 +215,14 @@ fn fsMeadowFirefly(in: VsOut) -> @location(0) vec4<f32> {
       return vec4<f32>(0.0);
     }
 
-    // Natural sunlit meadow palettes: warm sulfur-gold, cream-ivory, and delicate pale sky-azure.
+    // Ring-native pollinator wing palettes driven by TreeOfLife niche hues.
     let sunTint = mfClampHdr(mfParams.lighting.xyz);
-    let goldWing = mfvec3(mff16(0.96), mff16(0.78), mff16(0.26));
-    let ivoryWing = mfvec3(mff16(0.98), mff16(0.95), mff16(0.84));
-    let azureWing = mfvec3(mff16(0.58), mff16(0.82), mff16(0.96));
+    let wingA = mfClampHdr(mfParams.ringPrimary.xyz * 1.45);
+    let wingB = mfClampHdr(mfParams.ringSecondary.xyz * 1.45);
+    let wingC = mfClampHdr(mfParams.ringAccent.xyz * 1.45);
     let baseWing = select(
-      mix(ivoryWing, azureWing, clamp((hueSeed - mff16(0.55)) * mff16(2.2), mff16(0.0), mff16(1.0))),
-      mix(goldWing, ivoryWing, clamp(hueSeed * mff16(1.8), mff16(0.0), mff16(1.0))),
+      mix(wingB, wingC, clamp((hueSeed - mff16(0.55)) * mff16(2.2), mff16(0.0), mff16(1.0))),
+      mix(wingA, wingB, clamp(hueSeed * mff16(1.8), mff16(0.0), mff16(1.0))),
       hueSeed < mff16(0.55),
     );
     // Subtle dark wing-edge accent and thorax body for natural silhouette readability.
@@ -223,7 +235,7 @@ fn fsMeadowFirefly(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(vec3<f32>(cappedRgb), f32(alpha));
   }
 
-  // Daytime drifting sunlit pollen mote: soft warm golden-cream bokeh speck.
+  // Daytime drifting sunlit spore/pollen mote tinted by ring flora secondary/accent hues.
   let r2 = dot(uv, uv);
   if (r2 >= 1.0) {
     return vec4<f32>(0.0);
@@ -232,8 +244,8 @@ fn fsMeadowFirefly(in: VsOut) -> @location(0) vec4<f32> {
   let discSoft = disc * disc;
   let sunTint = mfClampHdr(mfParams.lighting.xyz);
   let pollenCol = mix(
-    mfvec3(mff16(1.0), mff16(0.92), mff16(0.62)),
-    mfvec3(mff16(0.98), mff16(0.96), mff16(0.84)),
+    mfClampHdr(mfParams.ringSecondary.xyz * 1.4 + vec3<f32>(0.18)),
+    mfClampHdr(mfParams.ringAccent.xyz * 1.4 + vec3<f32>(0.22)),
     hueSeed,
   ) * sunTint;
   let alpha = clamp(discSoft * envVal * vis * mff16(0.46), mff16(0.0), mff16(0.48));
