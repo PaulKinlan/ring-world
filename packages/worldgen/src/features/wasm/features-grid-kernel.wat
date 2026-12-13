@@ -47,7 +47,7 @@
 
 (module
   (import "env" "dsin" (func $dsin (param f64) (result f64)))
-  (memory (export "mem") 5)
+  (memory (export "mem") 5 5)
 
   (global $prevIx (mut i32) (i32.const -2147483648))
   (global $prevIy (mut i32) (i32.const -2147483648))

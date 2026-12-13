@@ -41,7 +41,7 @@
 (module
   (import "env" "dsin" (func $dsin (param f64) (result f64)))
   (import "env" "dcos" (func $dcos (param f64) (result f64)))
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
   (data (i32.const 6704) "\01\ff\00\00\01\ff\01\ff\00\00\01\ff\01\01\ff\ff")
 
   (global $prevIx (mut i32) (i32.const -2147483648))

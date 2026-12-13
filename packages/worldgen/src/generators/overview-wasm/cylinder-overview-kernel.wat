@@ -54,7 +54,7 @@
 ;;   299008 .. 331775 : OUT_ALBEDO[8192] (u32 RGBA8)
 
 (module
-  (memory (export "mem") 6)
+  (memory (export "mem") 6 6)
 
   ;; xxHash32 lane update matching packages/noise/src/hash.ts bit-for-bit.
   (func $hashLane (param $h i32) (param $v i32) (result i32)
