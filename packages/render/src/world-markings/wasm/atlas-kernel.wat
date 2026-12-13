@@ -9,7 +9,7 @@
   ;;   0x00900..0x01FFF : cmdStream -> 24 B/cmd: [i32 op, f32 a, f32 b, f32 c, f32 d, f32 e]
   ;;   0x10000..0x4FFFF : tileDist[256 * 256] (f32)
   ;;   0x50000..0x14FFFF: atlasOut[1024 * 1024] (u8)
-  (memory (export "mem") 22)
+  (memory (export "mem") 22 22)
 
   (func $clamp01 (param $x f64) (result f64)
     (if (result f64) (f64.le (local.get $x) (f64.const 0.0))
