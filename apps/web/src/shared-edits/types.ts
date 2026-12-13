@@ -2,6 +2,9 @@
 // client-side validation (matching `apps/collector/src/shared-edits/validate.ts`),
 // and collision-free `Alt+Shift+X` hotkey guards (`?flags=shared-edits`).
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { validateDigPayload } from './dig-payload.ts';
+
+export { SHARED_EDIT_MAX_DIG_RADIUS_M, SHARED_EDIT_MIN_DIG_RADIUS_M } from './dig-payload.ts';
 
 /** Feature flag enabling Phase-3 shared-world digging/building sync (`?flags=shared-edits`). */
 export const SHARED_EDITS_FLAG = 'shared-edits';
@@ -37,10 +40,6 @@ function isSafeBoundedCoord(n: unknown): n is number {
     n <= SHARED_EDIT_MAX_REGION_COORD
   );
 }
-
-/** Allowed dig brush radius bounds in metres (`[0.2, 3.0] m`, matching collector validator). */
-export const SHARED_EDIT_MIN_DIG_RADIUS_M = 0.2;
-export const SHARED_EDIT_MAX_DIG_RADIUS_M = 3.0;
 
 /** Minimum clearance radius around spawn anchors and landmarks (`35 m`). */
 export const SHARED_EDIT_PROTECTED_ZONE_M = 35.0;
@@ -125,7 +124,8 @@ export type BuildPartKind = (typeof BUILD_PART_KINDS)[number];
 export const BUILD_MATERIALS = ['stone', 'timber', 'basalt', 'glass', 'alloy'] as const;
 export type BuildMaterial = (typeof BUILD_MATERIALS)[number];
 
-const DIG_ACTION_SET = new Set<string>(DIG_EDIT_ACTIONS);
+// Like the collector, accept smooth only as input; D1 stores flatten + targetHM.
+const DIG_ACTION_SET = new Set<string>([...DIG_EDIT_ACTIONS, 'smooth']);
 const BUILD_ACTION_SET = new Set<string>(BUILD_EDIT_ACTIONS);
 const BUILD_PART_SET = new Set<string>(BUILD_PART_KINDS);
 const BUILD_MATERIAL_SET = new Set<string>(BUILD_MATERIALS);
@@ -142,6 +142,7 @@ export interface DigEditPayload {
   readonly pos: RingPos;
   readonly radiusM: number;
   readonly strength: number;
+  readonly targetHM?: number;
 }
 
 export interface BuildPlaceEditPayload {
@@ -155,7 +156,7 @@ export type SharedEditPayload = DigEditPayload | BuildPlaceEditPayload | Record<
 
 export interface SharedEditOpInput {
   readonly kind: SharedEditKind;
-  readonly action: SharedEditAction;
+  readonly action: SharedEditAction | 'smooth';
   readonly entityId: string;
   readonly clientOpId?: string;
   readonly authorId?: string;
@@ -630,7 +631,7 @@ export function validateClientSharedEditOp(
   const action = own(raw, 'action');
   if (kind === 'dig') {
     if (typeof action !== 'string' || !DIG_ACTION_SET.has(action)) {
-      return { ok: false, error: 'dig action must be carve, fill, or flatten' };
+      return { ok: false, error: 'dig action must be carve, fill, flatten, or smooth' };
     }
   } else if (typeof action !== 'string' || !BUILD_ACTION_SET.has(action)) {
     return { ok: false, error: 'build action must be place or remove' };
@@ -674,32 +675,15 @@ export function validateClientSharedEditOp(
   if (kind === 'dig') {
     const pos = parseRingPos(own(rawPayload, 'pos'));
     if (!pos) return { ok: false, error: 'dig payload.pos must be a valid RingPos' };
-    const radiusM = own(rawPayload, 'radiusM');
-    if (
-      typeof radiusM !== 'number' ||
-      !Number.isFinite(radiusM) ||
-      radiusM < SHARED_EDIT_MIN_DIG_RADIUS_M ||
-      radiusM > SHARED_EDIT_MAX_DIG_RADIUS_M
-    ) {
-      return {
-        ok: false,
-        error: `dig radius must be between ${SHARED_EDIT_MIN_DIG_RADIUS_M} and ${SHARED_EDIT_MAX_DIG_RADIUS_M} m`,
-      };
-    }
-    const strengthRaw = own(rawPayload, 'strength') ?? 1.0;
-    if (
-      typeof strengthRaw !== 'number' ||
-      !Number.isFinite(strengthRaw) ||
-      strengthRaw < 0.05 ||
-      strengthRaw > 1.0
-    ) {
-      return { ok: false, error: 'dig strength must be within [0.05, 1.0]' };
-    }
-    payload = {
+    const targetHM = own(rawPayload, 'targetHM');
+    const dig = validateDigPayload(
       pos,
-      radiusM: Math.round(radiusM * 1_000) / 1_000,
-      strength: Math.round(strengthRaw * 1_000) / 1_000,
-    };
+      own(rawPayload, 'radiusM'),
+      own(rawPayload, 'strength') ?? 1,
+      targetHM === undefined && action === 'smooth' ? pos.h : targetHM,
+    );
+    if (!dig.ok) return dig;
+    payload = dig.value;
     posForChunk = pos;
   } else if (action === 'place') {
     const pos = parseRingPos(own(rawPayload, 'pos'));
@@ -784,7 +768,7 @@ export function validateClientSharedEditOp(
       rs,
       ru,
       kind,
-      action: action as SharedEditAction,
+      action: (action === 'smooth' ? 'flatten' : action) as SharedEditAction,
       entityId,
       clientOpId,
       authorId,

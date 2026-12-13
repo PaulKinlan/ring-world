@@ -55,7 +55,7 @@
 ;;   225280 .. 290815 : TERR_W[8192] (f64)
 
 (module
-  (memory (export "mem") 5)
+  (memory (export "mem") 5 5)
 
   (global $prevIx (mut i32) (i32.const -2147483648))
   (global $prevIy (mut i32) (i32.const -2147483648))

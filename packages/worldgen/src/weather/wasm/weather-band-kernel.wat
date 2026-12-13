@@ -1,7 +1,7 @@
 (module
   ;; Synchronous <= 4,096 B WAT/WASM band kernel for worldgen sampleWeatherBand(width, height).
   ;; Matches sampleWeatherBandTs in packages/worldgen/src/weather/field.ts bit-for-bit.
-  (memory (export "mem") 8)
+  (memory (export "mem") 8 256)
 
   (func $clamp (param $x f64) (param $lo f64) (param $hi f64) (result f64)
     (local $t f64)
