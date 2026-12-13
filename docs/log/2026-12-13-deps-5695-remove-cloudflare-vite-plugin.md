@@ -3,7 +3,7 @@
 - **Tool / Model:** `[antigravity gemini-4-neon-high]`
 - **Task:** `docs/tasks/deps-remove-cloudflare-vite-plugin.md` (`#5695`, Design 73 §4.3)
 - **Branch:** `antigravity/deps-5695-remove-cloudflare-vite-plugin`
-- **Status:** Staged draft (`Refs #5695`) replacing `@cloudflare/vite-plugin` in `apps/web/vite.config.ts` and `apps/web/dev/serve.ts` with zero-dependency Vite dev middleware & HTTP/WS proxy `apps/web/dev/collector-proxy.ts` while `#5692` (`PR #5705`) lands. Root `package.json` and `pnpm-lock.yaml` are intentionally untouched in this first draft commit to guarantee zero lockfile conflict with `#5692`.
+- **Status:** Finalized (`Closes #5695`, `dependencies` label) after `#5692` (`PR #5705`) and `#5694` (`PR #5709`) landed on `origin/main` (`2c896eb64`). Replaced `@cloudflare/vite-plugin` in `apps/web/vite.config.ts` and `apps/web/dev/serve.ts` with zero-dependency Vite dev middleware & HTTP/WS proxy `apps/web/dev/collector-proxy.ts`, deleted `"@cloudflare/vite-plugin": "1.70.0"` from root `package.json`, and regenerated `pnpm-lock.yaml` cleanly (`-24` lines / `-1,177 B`, `0` `@cloudflare/vite-plugin` entries).
 
 ## What was built
 
@@ -26,12 +26,13 @@
 - `apps/web/dev/serve.test.ts`: `6/6` PASS (`3.93 s` including lazy ephemeral `workerd` boot on `/_/health` + clean teardown).
 - `apps/web/vite.config.test.ts`: `4/4` PASS (`374 ms`).
 
-## Part-1 Verification (Zero Chromium)
+## Lockfile & Dependency Removal
 
-- `TURBO_FORCE=true pnpm check --strict --browser=none`: recorded on committed HEAD (all 22 repo checks, affected `typecheck`, `lint`, `test:node`, `@arcward/web:build` with zero `@cloudflare/vite-plugin` import, and post-build `bundle-budget` ratchet).
+- Root `package.json`: removed `"@cloudflare/vite-plugin": "1.70.0"` from `devDependencies` (`wrangler@4.164.0` remains solely for `apps/collector` deploy/dev/tests).
+- `pnpm-lock.yaml`: `2,428 -> 2,404` lines (`77,635 B -> 76,458 B`, `-24` lines / `-1,177 B`), `0` `@cloudflare/vite-plugin` entries across `importers`, `packages`, and `snapshots`; all Darwin/Linux CI optional binary pairs preserved (`checkLockfile` PASS).
+- Resolution check: `createRequire('./package.json').resolve('@cloudflare/vite-plugin')` throws `MODULE_NOT_FOUND`.
 
-## Remaining Follow-Up (Once `#5692` Lands on `main`)
+## Verification
 
-1. Merge `origin/main` (including `#5692` GVS + deduped `workerd`).
-2. Delete `"@cloudflare/vite-plugin": "1.70.0"` from root `package.json` `devDependencies` and run `pnpm install` to regenerate `pnpm-lock.yaml`.
-3. Run full `pnpm check --strict` (including `@arcward/collector` CSP smoke), add `dependencies` label, and flip PR to Ready (`Closes #5695`).
+- **Off-GPU Strict (`--browser=none`):** `env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` on the zero-dep native DAG runner (recorded on committed HEAD PR comment: `22/22` repo checks incl. `lockfile`, all affected `typecheck`, `lint`, `test:node`, `@arcward/web:build`, `@arcward/collector:build`, and `bundle-budget: passed`).
+- **Full Strict (with Chromium / `@arcward/collector` CSP smoke):** Queued for `[chromium-slot]` verification before flipping PR to Ready (`Closes #5695`).
