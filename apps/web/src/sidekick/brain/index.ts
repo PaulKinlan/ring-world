@@ -7,13 +7,11 @@ import {
   attachDownloadMonitor,
   getLanguageModelAvailability,
   resolveLanguageModelApi,
-  sanitizeBuiltinAiText,
 } from '../../builtin-ai/capabilities.ts';
 import {
   buildJsonFallbackConstraint,
   buildPromptToolDeclarations,
   CapabilityBudgetTracker,
-  extractJsonObject,
   type FrozenPlanPolicy,
   freezePlanPolicy,
   META_TOOL_NAMES,
@@ -21,6 +19,13 @@ import {
   searchPermittedTools,
   validateToolArgs,
 } from './policy.ts';
+import {
+  buildUserText,
+  DEFAULT_SYSTEM_PROMPT,
+  estimateTokensFromChars,
+  parsePromptResult,
+  toImagePart,
+} from './prompt.ts';
 import type {
   BrainObsRecorder,
   BrainToolSet,
@@ -31,7 +36,6 @@ import type {
   PromptApiModelLike,
   PromptApiResult,
   PromptApiSessionLike,
-  PromptApiToolCallPart,
   SidekickBrain,
   SidekickPlanEvent,
   SidekickPlanImage,
@@ -59,129 +63,21 @@ export type {
 
 const DEFAULT_MAX_ROUNDS = 4;
 const DEFAULT_MAX_TOOL_CALLS = 4;
-const MAX_CARD_CHARS = 2_400;
-const MAX_COMMAND_CHARS = 500;
 const METRIC_PLAN_MS = 'sidekick.plan.ms';
 const METRIC_PLAN_TOKENS = 'sidekick.plan.tokens';
 const METRIC_TOOL_CALLS = 'sidekick.tool.calls';
 const METRIC_TOOL_REJECTED = 'sidekick.tool.rejected';
 
-const DEFAULT_SYSTEM_PROMPT = [
-  'You are the Arcward sidekick planner.',
-  'Only call find_tools, use_tool, sidekick_say, or a listed context-pack tool.',
-  'Never invent tool names, coordinates, or owner IDs. Use bound refs from the context card.',
-  'Respond concisely with tool calls or a single JSON object {"tool":"...","args":{...}}.',
-].join(' ');
-
 interface ActiveSession {
   readonly session: PromptApiSessionLike;
+  readonly baseSig: string;
   readonly signature: string;
   readonly supportsNativeTools: boolean;
   readonly supportsImage: boolean;
 }
 
-interface ParsedCandidateCall {
-  readonly id?: string;
-  readonly name: string;
-  readonly args: unknown;
-}
-
-function estimateTokens(text: string): number {
-  return Math.max(1, Math.ceil(text.length / 4));
-}
-
 function ownVal(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function formatEventLine(event: SidekickPlanEvent): string {
-  if (event.kind === 'command') {
-    const cleaned = sanitizeBuiltinAiText(event.text).slice(0, MAX_COMMAND_CHARS);
-    return `Owner command: ${cleaned}`;
-  }
-  return `Sim event: ${event.event} (${sanitizeBuiltinAiText(event.reason).slice(0, 80)})`;
-}
-
-function buildUserText(event: SidekickPlanEvent, card: string, policy: FrozenPlanPolicy): string {
-  const safeCard = sanitizeBuiltinAiText(card).slice(0, MAX_CARD_CHARS);
-  const packList =
-    policy.contextPack.length > 0
-      ? `Context pack tools: ${policy.contextPack.map((c) => c.name).join(', ')}`
-      : 'Use find_tools to discover capabilities, then use_tool to invoke one, or sidekick_say to reply.';
-  return [safeCard ? `Context card:\n${safeCard}` : '', packList, formatEventLine(event)]
-    .filter(Boolean)
-    .join('\n');
-}
-
-function parsePromptResult(result: PromptApiResult): {
-  readonly mode: 'native' | 'json';
-  readonly calls: readonly ParsedCandidateCall[];
-  readonly rawTextLength: number;
-} {
-  if (result && typeof result === 'object') {
-    const parts: PromptApiToolCallPart[] = [];
-    if (Array.isArray(result.toolCalls)) {
-      for (const tc of result.toolCalls) {
-        if (tc && typeof tc.name === 'string') parts.push(tc);
-      }
-    }
-    if (Array.isArray(result.parts)) {
-      for (const p of result.parts) {
-        if (p && p.type === 'tool-call' && typeof p.name === 'string') parts.push(p);
-      }
-    }
-    if (parts.length > 0) {
-      return {
-        mode: 'native',
-        calls: parts.map((p) => ({
-          ...(p.id !== undefined ? { id: p.id } : {}),
-          name: p.name,
-          args: p.arguments ?? p.args ?? {},
-        })),
-        rawTextLength: JSON.stringify(parts).length,
-      };
-    }
-    if (typeof result.text === 'string') {
-      return parseJsonStringResult(result.text);
-    }
-    return { mode: 'json', calls: [], rawTextLength: 0 };
-  }
-  if (typeof result === 'string') {
-    return parseJsonStringResult(result);
-  }
-  return { mode: 'json', calls: [], rawTextLength: 0 };
-}
-
-function parseJsonStringResult(raw: string): {
-  readonly mode: 'json';
-  readonly calls: readonly ParsedCandidateCall[];
-  readonly rawTextLength: number;
-} {
-  const obj = extractJsonObject(raw);
-  if (!obj) return { mode: 'json', calls: [], rawTextLength: raw.length };
-  const toolVal = ownVal(obj, 'tool');
-  if (typeof toolVal !== 'string' || !toolVal.trim()) {
-    return { mode: 'json', calls: [], rawTextLength: raw.length };
-  }
-  const rawArgs = ownVal(obj, 'args');
-  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {};
-  const rationale = ownVal(obj, 'rationale');
-  const calls: ParsedCandidateCall[] = [{ name: toolVal, args }];
-  if (typeof rationale === 'string' && rationale.trim()) {
-    const safeRationale = sanitizeSayText(rationale);
-    if (safeRationale && toolVal !== META_TOOL_NAMES.say && toolVal !== META_TOOL_NAMES.find) {
-      calls.push({ name: META_TOOL_NAMES.say, args: { text: safeRationale } });
-    }
-  }
-  return { mode: 'json', calls, rawTextLength: raw.length };
-}
-
-function toImagePart(image: SidekickPlanImage): PromptApiContentPart {
-  const mime = image.mimeType ?? 'image/webp';
-  if (typeof Blob === 'function') {
-    return { type: 'image', value: new Blob([image.webp], { type: mime }) };
-  }
-  return { type: 'image', value: image.webp };
 }
 
 function destroyQuietly(session: PromptApiSessionLike | null | undefined): void {
@@ -200,8 +96,10 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
   const budgets = new CapabilityBudgetTracker();
 
   let disposed = false;
+  let createSeq = 0;
   let active: ActiveSession | null = null;
   let pendingCreate: {
+    readonly createId: number;
     readonly signature: string;
     readonly promise: Promise<ActiveSession | null>;
   } | null = null;
@@ -230,13 +128,10 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
   ): Promise<ActiveSession | null> {
     if (disposed || signal?.aborted) return null;
     const declarations = buildPromptToolDeclarations(policy);
-    const sig = `${declarations.map((d) => d.name).join(',')}|img:${wantImage ? 1 : 0}`;
-    if (
-      active &&
-      (active.signature === sig ||
-        (!wantImage &&
-          active.signature.startsWith(`${declarations.map((d) => d.name).join(',')}|`)))
-    ) {
+    // Scope cached sessions by owner and world isolation so conversation state never crosses owners.
+    const baseSig = `${policy.ownerId}|${policy.sharedWorld ? 'w' : 'r'}|${declarations.map((d) => d.name).join(',')}`;
+    const sig = `${baseSig}|img:${wantImage ? 1 : 0}`;
+    if (active && (active.signature === sig || (!wantImage && active.baseSig === baseSig))) {
       return active;
     }
     if (pendingCreate && pendingCreate.signature === sig) {
@@ -246,9 +141,10 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
     const api = resolveApi();
     if (!api) return null;
 
+    const myCreateId = ++createSeq;
     const createPromise = (async (): Promise<ActiveSession | null> => {
       const supportsImage = wantImage ? await probeImageSupport(api) : false;
-      if (disposed || signal?.aborted) return null;
+      if (disposed || signal?.aborted || createSeq !== myCreateId) return null;
 
       const baseOpts: PromptApiCreateOptions = {
         initialPrompts: [{ role: 'system', content: systemPrompt }],
@@ -298,7 +194,7 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
         }
       }
 
-      if (disposed || signal?.aborted || !session) {
+      if (disposed || signal?.aborted || !session || createSeq !== myCreateId) {
         destroyQuietly(session);
         return null;
       }
@@ -307,6 +203,7 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
       }
       const next: ActiveSession = {
         session,
+        baseSig,
         signature: sig,
         supportsNativeTools,
         supportsImage: actualImage,
@@ -314,10 +211,10 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
       active = next;
       return next;
     })().finally(() => {
-      if (pendingCreate?.signature === sig) pendingCreate = null;
+      if (pendingCreate?.createId === myCreateId) pendingCreate = null;
     });
 
-    pendingCreate = { signature: sig, promise: createPromise };
+    pendingCreate = { createId: myCreateId, signature: sig, promise: createPromise };
     return createPromise;
   }
 
@@ -346,6 +243,7 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
       // 39 §9.1 / #4871: Never pass an unfiltered picture on a shared world.
       const allowedImage =
         image &&
+        image.webp instanceof ArrayBuffer &&
         image.webp.byteLength > 0 &&
         (!policy.sharedWorld || image.sharedWorldFiltered === true)
           ? image
@@ -374,7 +272,7 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
         );
         const constraint = buildJsonFallbackConstraint(policy);
         const userText = buildUserText(event, card, policy);
-        tokenEstimate += estimateTokens(userText);
+        tokenEstimate += estimateTokensFromChars(userText.length);
 
         let nextInput: string | readonly PromptApiMessage[] =
           allowedImage && current.supportsImage
@@ -430,7 +328,7 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
             if (disposed || planOpts.signal?.aborted) return [];
             parsed = parsePromptResult(fallbackResult);
           }
-          tokenEstimate += estimateTokens('x'.repeat(parsed.rawTextLength));
+          tokenEstimate += estimateTokensFromChars(parsed.rawTextLength);
 
           if (parsed.calls.length === 0) {
             if (parsed.rawTextLength > 0) rejectedCount += 1;
@@ -564,10 +462,10 @@ export function createOnDeviceBrain(options: OnDeviceBrainOptions = {}): Sidekic
           if (accepted.length > 0) break;
           if (followUpNativeParts) {
             nextInput = [{ role: 'tool', content: followUpNativeParts }];
-            tokenEstimate += estimateTokens(JSON.stringify(followUpNativeParts));
+            tokenEstimate += estimateTokensFromChars(JSON.stringify(followUpNativeParts).length);
           } else if (followUpJsonText) {
             nextInput = followUpJsonText;
-            tokenEstimate += estimateTokens(followUpJsonText);
+            tokenEstimate += estimateTokensFromChars(followUpJsonText.length);
           } else {
             break;
           }

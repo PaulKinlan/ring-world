@@ -136,9 +136,11 @@ export function freezePlanPolicy(
     contextPack.push(cap);
   }
 
+  const commandId = typeof event.commandId === 'string' ? event.commandId.trim() : '';
+
   return {
     ownerId,
-    ...(event.commandId ? { commandId: event.commandId } : {}),
+    ...(commandId ? { commandId } : {}),
     sharedWorld,
     permitted,
     aliasToCanonical,

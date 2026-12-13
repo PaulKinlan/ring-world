@@ -7,6 +7,7 @@ import {
   createOnDeviceBrain,
   type ToolCall,
 } from '../sidekick/brain/index.ts';
+import { extractJsonObject } from '../sidekick/brain/policy.ts';
 import { getLanguageModelAvailability, sanitizeBuiltinAiText } from './capabilities.ts';
 import type {
   BuiltinAiAvailability,
@@ -184,22 +185,6 @@ const COPILOT_SYSTEM_PROMPT = [
   'For arcward_move_to set mode in ["walk","glide","fly"], durationS in [1,30], and finite target {s,u,h}.',
   'For arcward_set_locomotion set mode in ["walk","glide","fly"].',
 ].join(' ');
-
-function extractJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = (fenced?.[1] ?? trimmed).trim();
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start === -1 || end <= start) return null;
-  try {
-    const parsed: unknown = JSON.parse(candidate.slice(start, end + 1));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
 
 function ownVal(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;

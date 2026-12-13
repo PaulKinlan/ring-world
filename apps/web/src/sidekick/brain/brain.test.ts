@@ -2,9 +2,17 @@
 // Covers native Prompt API open-loop tool calling, responseConstraint JSON fallback, multimodal
 // image handling, security boundaries (39 §9), cancellation/reuse/disposal, obs telemetry, and
 // Flight Copilot WebMCP parity.
+import {
+  buildSearchIndex,
+  createToolSearch,
+  defineCapability,
+  validateArgs,
+} from '@arcward/capabilities';
+import { PROTOCOL_VERSION, type RenderToMain } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { createFlightCopilot, parseFlightCopilotResponse } from '../../builtin-ai/copilot.ts';
 import type { BuiltinAiEnvironment } from '../../builtin-ai/types.ts';
+import { buildContextCard } from '../context/index.ts';
 import {
   type BrainCapability,
   type BrainCapabilityEffect,
@@ -582,5 +590,161 @@ describe('On-device sidekick brain (#4877)', () => {
 
     copilot.dispose();
     expect(destroyMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('integrates live @arcward/capabilities search/validation, allow-listed ContextCard (#4872), #4871 WebP captures, and owner-isolated sessions', async () => {
+    const caps = [
+      defineCapability({
+        name: 'terrain.flatten',
+        summary: 'Flatten ground in a bound area using the dig tool.',
+        tags: ['dig', 'terrain', 'flatten', 'area'],
+        surfaces: ['sidekick', 'webmcp'],
+        effect: 'world-edit',
+        budget: { perMinute: 6 },
+        input: {
+          type: 'object',
+          properties: {
+            area: { type: 'string', enum: ['@target', '@player'] },
+            radiusM: { type: 'number', minimum: 1, maximum: 12 },
+          },
+          required: ['area', 'radiusM'],
+          additionalProperties: false,
+          // Runtime capability definition also carries runnable hook cleanly ignored by brain policy.
+        },
+        run: (args) => args,
+      }),
+      defineCapability({
+        name: 'world.observe',
+        summary: 'Inspect nearby terrain and explorer contacts.',
+        tags: ['observe', 'look', 'scan'],
+        surfaces: ['sidekick'],
+        effect: 'read',
+        budget: { perMinute: 30 },
+        input: {
+          type: 'object',
+          properties: { radiusM: { type: 'number', minimum: 10, maximum: 200 } },
+          additionalProperties: false,
+        },
+        run: (args) => args,
+      }),
+    ];
+
+    const searchIndex = buildSearchIndex(caps);
+    const liveSearch = createToolSearch(searchIndex, { event: vi.fn() });
+
+    // Real #4872 allow-listed context card strips raw IDs into local aliases (`ring-1`, `player-1`, `agent-1`).
+    const card = buildContextCard({
+      pose: { mode: 'walk', yawDeg: 45, ringKey: 'secret-ring-name' },
+      sidekick: {
+        ownerId: 'owner-raw-secret',
+        sidekick: 'owner-raw-secret:1',
+        mode: 'walk',
+        status: 'idle',
+      },
+      refs: [{ ref: '@target', radiusM: 6, slopeDeg: 4, surface: 'grass' }],
+      perception: [
+        {
+          kind: 'explorer',
+          id: 'other-secret-id',
+          actorKind: 'human',
+          distM: 25,
+          relBearingDeg: -10,
+        },
+      ],
+      packs: { digHeld: true },
+    });
+    expect(card).not.toContain('secret-ring-name');
+    expect(card).not.toContain('owner-raw-secret');
+    expect(card).toContain('@target: 6 m circle, grass, slope 4 deg');
+
+    // Real #4871 SidekickCaptureReply payload shape (`RIFF....WEBP` 12-byte header).
+    const webp = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    ]).buffer;
+    const captureReply: Extract<RenderToMain, { type: 'sidekickCapture' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'sidekickCapture',
+      id: 1,
+      webp,
+    };
+
+    const promptsSeen: Array<{ readonly ownerInput: unknown }> = [];
+    const destroyA = vi.fn();
+    const destroyB = vi.fn();
+    let createCount = 0;
+    const createMock = vi.fn(async () => {
+      createCount += 1;
+      let round = 0;
+      return {
+        prompt: vi.fn(async (input) => {
+          promptsSeen.push({ ownerInput: input });
+          round += 1;
+          if (round === 1) {
+            return {
+              parts: [
+                {
+                  type: 'tool-call' as const,
+                  id: 'tc-live-1',
+                  name: 'find_tools',
+                  arguments: { query: 'flatten terrain', limit: 3 },
+                },
+              ],
+            };
+          }
+          return {
+            parts: [
+              {
+                type: 'tool-call' as const,
+                id: 'tc-live-2',
+                name: 'use_tool',
+                arguments: { name: 'terrain.flatten', args: { area: '@target', radiusM: 99 } },
+              },
+            ],
+          };
+        }),
+        destroy: createCount === 1 ? destroyA : destroyB,
+      };
+    });
+
+    const brain = createOnDeviceBrain({
+      env: envWithModel({ availability: async () => 'available', create: createMock }),
+    });
+
+    const liveTools: BrainToolSet = {
+      ownerId: 'owner-raw-secret',
+      sharedWorld: true,
+      capabilities: caps,
+      search: liveSearch,
+      validateArgs,
+    };
+
+    const callsOwner1 = await brain.plan(
+      makeCommand('flatten that spot', { ownerId: 'owner-raw-secret', commandId: 'cmd-live-1' }),
+      card,
+      liveTools,
+      { webp: captureReply.webp, sharedWorldFiltered: true },
+    );
+    expect(callsOwner1).toEqual([
+      {
+        tool: 'terrain.flatten',
+        args: { area: '@target', radiusM: 12 },
+        ownerId: 'owner-raw-secret',
+        commandId: 'cmd-live-1',
+        effect: 'world-edit',
+      },
+    ]);
+    expect(Array.isArray(promptsSeen[0]?.ownerInput)).toBe(true);
+
+    // Switching ownerId isolates session state rather than reusing owner 1's conversation history.
+    await brain.plan(
+      makeCommand('flatten here', { ownerId: 'owner-two', commandId: 'cmd-live-2' }),
+      card,
+      { ...liveTools, ownerId: 'owner-two' },
+    );
+    expect(createMock).toHaveBeenCalledTimes(2);
+    expect(destroyA).toHaveBeenCalledTimes(1);
+
+    brain.dispose();
+    expect(destroyB).toHaveBeenCalledTimes(1);
   });
 });
