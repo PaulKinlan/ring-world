@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -125,6 +125,120 @@ describe('Built dist/ JS parse & SHA-256 WASM duplication scanner (#5636)', () =
       expect(report.duplicates[0]?.wasmPath).toBe('packages/worldgen/src/sample.wasm');
       expect(report.duplicates[0]?.chunks).toEqual(['assets/index-1.js', 'assets/worker-2.js']);
       expect(formatDistAuditMarkdown(report)).toContain('2.00x');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('skips JS chunks that vanish with ENOENT during concurrent rebuilds (#5881)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-dist-enoent-'));
+    try {
+      const wasm = buildWasmWithCodeBody([0x41, 0x07, 0x1a]);
+      const b64 = Buffer.from(wasm).toString('base64');
+      const assetsDir = join(tmp, 'apps', 'web', 'dist', 'assets');
+      mkdirSync(assetsDir, { recursive: true });
+      writeFileSync(join(assetsDir, 'index-1.js'), `const W='${b64}';export const a=W.length;`);
+      writeFileSync(join(assetsDir, 'worker-2.js'), `const W2="${b64}";export const b=W2.length;`);
+
+      const enoent = (): Error =>
+        Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+
+      const report = scanBuiltDistWasmDuplication({
+        repoRoot: tmp,
+        samples: 1,
+        fs: {
+          readFileSync: (filePath) => {
+            if (filePath.endsWith('index-1.js')) throw enoent();
+            return readFileSync(filePath);
+          },
+        },
+      });
+
+      expect(report.available).toBe(true);
+      expect(report.totalJsChunks).toBe(1);
+      expect(report.totalEmbeddedWasmBlobs).toBe(1);
+      expect(report.duplicatedExtraBlobs).toBe(0);
+      expect(report.duplicates).toHaveLength(1);
+      expect(report.duplicates[0]?.chunks).toEqual(['assets/worker-2.js']);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('handles vanished dist/assets, subdirs, and full chunk wipes cleanly on ENOENT (#5881)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-dist-wipe-'));
+    try {
+      const wasm = buildWasmWithCodeBody([0x41, 0x07, 0x1a]);
+      const b64 = Buffer.from(wasm).toString('base64');
+      const assetsDir = join(tmp, 'apps', 'web', 'dist', 'assets');
+      const subDir = join(assetsDir, 'sub');
+      mkdirSync(subDir, { recursive: true });
+      writeFileSync(join(assetsDir, 'keep.js'), `const W='${b64}';export const k=W.length;`);
+      writeFileSync(join(subDir, 'gone.js'), `const W2='${b64}';export const g=W2.length;`);
+
+      const enoent = (): Error =>
+        Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+
+      const rootVanished = scanBuiltDistWasmDuplication({
+        repoRoot: tmp,
+        samples: 1,
+        fs: {
+          readdirSync: () => {
+            throw enoent();
+          },
+        },
+      });
+      expect(rootVanished.available).toBe(false);
+      expect(rootVanished.totalJsChunks).toBe(0);
+
+      const allChunksVanished = scanBuiltDistWasmDuplication({
+        repoRoot: tmp,
+        samples: 1,
+        fs: {
+          readFileSync: () => {
+            throw enoent();
+          },
+        },
+      });
+      expect(allChunksVanished.available).toBe(false);
+      expect(allChunksVanished.totalJsChunks).toBe(0);
+
+      const subdirVanished = scanBuiltDistWasmDuplication({
+        repoRoot: tmp,
+        samples: 1,
+        fs: {
+          readdirSync: (dir, options) => {
+            if (dir === subDir) throw enoent();
+            return readdirSync(dir, options);
+          },
+        },
+      });
+      expect(subdirVanished.available).toBe(true);
+      expect(subdirVanished.totalJsChunks).toBe(1);
+      expect(subdirVanished.duplicates[0]?.chunks).toEqual(['assets/keep.js']);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('rethrows non-ENOENT errors rather than swallowing real I/O failures (#5881)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-dist-eacces-'));
+    try {
+      const assetsDir = join(tmp, 'apps', 'web', 'dist', 'assets');
+      mkdirSync(assetsDir, { recursive: true });
+      writeFileSync(join(assetsDir, 'index-1.js'), 'export const a = 1;');
+
+      expect(() =>
+        scanBuiltDistWasmDuplication({
+          repoRoot: tmp,
+          samples: 1,
+          fs: {
+            readFileSync: () => {
+              throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+            },
+          },
+        }),
+      ).toThrow(/EACCES/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
