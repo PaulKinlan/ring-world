@@ -1,0 +1,51 @@
+{
+  "id": "chitin-strata",
+  "title": "Chitin strata",
+  "category": "strata",
+  "provider": "Arcward Nano Banana 3",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "designDoc": "docs/design/71-offline-nano-banana-pbr-asset-forge.md",
+  "sourceResolution": [
+    1024,
+    1024
+  ],
+  "packedResolution": [
+    2048,
+    2048
+  ],
+  "sourceSha256": "d8e2a467917c89087d6e65bd202667c86c29fcd92d0b8030ac262ea2ccb88aa4",
+  "prompt": "Overlapping curved calcified biological-mineral strata plates resembling ancient fossilized carapace shelves and wind-eroded layered reef shale, smooth slightly domed ridge crests stepping down into sharp undercut laminae crevices, subtle longitudinal rib striations across each curved plate.",
+  "globalTechnicalSuffix": "Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "fullPrompt": "Overlapping curved calcified biological-mineral strata plates resembling ancient fossilized carapace shelves and wind-eroded layered reef shale, smooth slightly domed ridge crests stepping down into sharp undercut laminae crevices, subtle longitudinal rib striations across each curved plate. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "conversion": {
+    "normalStrength": 4,
+    "heightInvert": false,
+    "repairSeam": true,
+    "roughnessProfile": {
+      "baseRoughness": 0.34,
+      "cavityBoost": 0.34,
+      "slopeRoughen": 0.16,
+      "microDetailWeight": 0.06,
+      "minRoughness": 0.22,
+      "maxRoughness": 0.76
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.6547,
+    "seamRatioV": 0.6072,
+    "crossEnergyRatio": 1.1532,
+    "tiltMagnitude": 0.0053,
+    "passed": true
+  },
+  "normalStats": {
+    "meanNx": 0.0001,
+    "meanNy": 0.0035,
+    "steepFraction": 0
+  },
+  "repaired": true,
+  "rawTilt": 0.0069,
+  "postTilt": 0.0053,
+  "command": "node tools/surfaces/from-height.ts --in .cache/surfaces-raw/chitin-strata.png --out .cache/surfaces-out/chitin-strata --size 2048 --strength 4 --repair-seam"
+}

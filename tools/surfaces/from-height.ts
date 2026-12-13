@@ -185,43 +185,47 @@ function fft1d(re: Float64Array, im: Float64Array, off: number, st: number, n: n
 }
 
 function computeRolledSpectralCrossRatio(plane: Float32Array, size: number): number {
-  const [m, half, mask] = [Math.min(128, size), size >> 1, size - 1];
-  const blk = size / m;
-  const [re, im] = [new Float64Array(m * m), new Float64Array(m * m)];
-  let mean = 0;
-  for (let my = 0; my < m; my++) {
-    for (let mx = 0; mx < m; mx++) {
-      let acc = 0;
-      for (let dy = 0; dy < blk; dy++) {
-        const ry = ((my * blk + dy + half) & mask) * size;
-        for (let dx = 0; dx < blk; dx++) acc += plane[ry + ((mx * blk + dx + half) & mask)] ?? 0;
-      }
-      const v = acc / (blk * blk);
-      re[my * m + mx] = v;
-      mean += v;
-    }
-  }
-  mean /= m * m;
+  const m = Math.min(128, size);
+  const [mask, blk] = [size - 1, size / m];
   const h = Float64Array.from({ length: m }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / m));
-  for (let y = 0; y < m; y++)
-    for (let x = 0; x < m; x++)
-      re[y * m + x] = ((re[y * m + x] ?? 0) - mean) * (h[y] ?? 0) * (h[x] ?? 0);
-  for (let i = 0; i < m; i++) fft1d(re, im, i * m, 1, m);
-  for (let i = 0; i < m; i++) fft1d(re, im, i, m, m);
-  const pwr = (u: number, v: number) =>
-    (re[(v & (m - 1)) * m + (u & (m - 1))] ?? 0) ** 2 +
-    (im[(v & (m - 1)) * m + (u & (m - 1))] ?? 0) ** 2;
-  let [totalE, axis, off] = [0, 0, 0];
-  for (let i = 1; i < m * m; i++) totalE += (re[i] ?? 0) ** 2 + (im[i] ?? 0) ** 2;
-  if (totalE <= 1e-12) return 1;
-  const [kMin, kMax] = [Math.max(4, m >> 3), m >> 1];
-  for (let k = kMin; k <= kMax; k++) {
-    axis += pwr(k, 0) + pwr(0, k);
-    for (const d of [1, 2, m - 2, m - 1]) off += pwr(k, d) + pwr(d, k);
-  }
-  const bins = kMax - kMin + 1;
-  const floor = Math.max(off / (8 * bins), 0.01 * (totalE / (m * m)), 1e-18);
-  return Math.min(1000, axis / (2 * bins) / floor);
+  const measure = (shift: number) => {
+    const [re, im] = [new Float64Array(m * m), new Float64Array(m * m)];
+    let mean = 0;
+    for (let my = 0; my < m; my++) {
+      for (let mx = 0; mx < m; mx++) {
+        let acc = 0;
+        for (let dy = 0; dy < blk; dy++) {
+          const ry = ((my * blk + dy + shift) & mask) * size;
+          for (let dx = 0; dx < blk; dx++) acc += plane[ry + ((mx * blk + dx + shift) & mask)] ?? 0;
+        }
+        const v = acc / (blk * blk);
+        re[my * m + mx] = v;
+        mean += v;
+      }
+    }
+    mean /= m * m;
+    for (let y = 0; y < m; y++)
+      for (let x = 0; x < m; x++)
+        re[y * m + x] = ((re[y * m + x] ?? 0) - mean) * (h[y] ?? 0) * (h[x] ?? 0);
+    for (let i = 0; i < m; i++) fft1d(re, im, i * m, 1, m);
+    for (let i = 0; i < m; i++) fft1d(re, im, i, m, m);
+    const pwr = (u: number, v: number) =>
+      (re[(v & (m - 1)) * m + (u & (m - 1))] ?? 0) ** 2 +
+      (im[(v & (m - 1)) * m + (u & (m - 1))] ?? 0) ** 2;
+    let [totalE, axis, off] = [0, 0, 0];
+    for (let i = 1; i < m * m; i++) totalE += (re[i] ?? 0) ** 2 + (im[i] ?? 0) ** 2;
+    const [kMin, kMax] = [Math.max(4, m >> 3), m >> 1];
+    for (let k = kMin; k <= kMax; k++) {
+      axis += pwr(k, 0) + pwr(0, k);
+      for (const d of [1, 2, m - 2, m - 1]) off += pwr(k, d) + pwr(d, k);
+    }
+    const bins = kMax - kMin + 1;
+    return { totalE, axisMean: axis / (2 * bins), offMean: off / (8 * bins) };
+  };
+  const rolled = measure(size >> 1);
+  if (rolled.totalE <= 1e-12) return 1;
+  const base = Math.max(rolled.offMean, measure(0).axisMean, 0.01 * (rolled.totalE / (m * m)));
+  return Math.min(1000, rolled.axisMean / Math.max(base, 1e-18));
 }
 
 /** Verify toroidal seamlessness using boundary wrap RMSE ratios and rolled 2D FFT cross-energy. */
