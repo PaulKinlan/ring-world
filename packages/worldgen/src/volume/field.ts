@@ -30,11 +30,11 @@ import {
   type PaddedChunkOptions,
   paddedIndex,
   quantiseSdf,
+  tryPackColumnKey,
   VOLUME_BAND_M,
   VOLUME_CHUNK_VOXELS,
   VOLUME_MATERIAL_INHERIT,
   VOLUME_PAD,
-  VOLUME_SDF_MAX,
   type VolumeChunkKey,
   type VolumeChunkRecord,
   type VolumeSample,
@@ -75,7 +75,21 @@ interface PaddedColumnEntry {
   readonly matReady: Uint8Array;
 }
 
-const paddedColumnCaches = new WeakMap<RingContext, Map<string, PaddedColumnEntry>>();
+interface PaddedCacheBucket {
+  readonly numMap: Map<number, PaddedColumnEntry>;
+  readonly overflowMap: Map<string, PaddedColumnEntry>;
+  mruKey: number | string | null;
+}
+
+const paddedColumnCaches = new WeakMap<RingContext, PaddedCacheBucket>();
+
+function packPaddedColKey(cs: number, cu: number, spanVoxels: number, stride: number): number {
+  if (cs >= 0 && cs < 0x1000_0000 && spanVoxels <= 64) {
+    const colNum = tryPackColumnKey(cs, cu);
+    if (colNum >= 0) return colNum * 256 + (spanVoxels * 2 + (stride === 2 ? 1 : 0));
+  }
+  return -1;
+}
 
 let scratchSide = 0;
 let scratchVs = new Float64Array(0);
@@ -205,24 +219,21 @@ export function sampleDensityAt(
   const ch1 = Math.floor(vh1 * INV_CHUNK_VOXELS);
 
   const r000 = store.getRecord(cs0, cu0, ch0);
+  const sameCols = cs1 === cs0 && cu1 === cu0;
+  const sameCh = ch1 === ch0;
   const r100 = cs1 === cs0 ? r000 : store.getRecord(cs1, cu0, ch0);
   const r010 = cu1 === cu0 ? r000 : store.getRecord(cs0, cu1, ch0);
   const r110 = cu1 === cu0 ? r100 : cs1 === cs0 ? r010 : store.getRecord(cs1, cu1, ch0);
-  let r001: VolumeChunkRecord | undefined;
-  let r101: VolumeChunkRecord | undefined;
-  let r011: VolumeChunkRecord | undefined;
-  let r111: VolumeChunkRecord | undefined;
-  if (ch1 === ch0) {
-    r001 = r000;
-    r101 = r100;
-    r011 = r010;
-    r111 = r110;
-  } else {
-    r001 = store.getRecord(cs0, cu0, ch1);
-    r101 = cs1 === cs0 ? r001 : store.getRecord(cs1, cu0, ch1);
-    r011 = cu1 === cu0 ? r001 : store.getRecord(cs0, cu1, ch1);
-    r111 = cu1 === cu0 ? r101 : cs1 === cs0 ? r011 : store.getRecord(cs1, cu1, ch1);
-  }
+  const r001 = sameCh ? r000 : store.getRecord(cs0, cu0, ch1);
+  const r101 = sameCh ? r100 : cs1 === cs0 ? r001 : store.getRecord(cs1, cu0, ch1);
+  const r011 = sameCh ? r010 : cu1 === cu0 ? r001 : store.getRecord(cs0, cu1, ch1);
+  const r111 = sameCh
+    ? r110
+    : cu1 === cu0
+      ? r101
+      : cs1 === cs0
+        ? r011
+        : store.getRecord(cs1, cu1, ch1);
 
   const g = knownGroundH ?? evalHeightNormalisedFast(ctx, nTs0, nS, u);
   const baseD = g - h;
@@ -251,27 +262,30 @@ export function sampleDensityAt(
   let g01: number;
   let g11: number;
   if (
-    ls0 >= 0 &&
-    ls0 < VOLUME_CHUNK_VOXELS &&
-    ls1 >= 0 &&
-    ls1 < VOLUME_CHUNK_VOXELS &&
-    lu0 >= 0 &&
-    lu0 < VOLUME_CHUNK_VOXELS &&
-    lu1 >= 0 &&
-    lu1 < VOLUME_CHUNK_VOXELS &&
+    (ls0 & ~15) === 0 &&
+    (ls1 & ~15) === 0 &&
+    (lu0 & ~15) === 0 &&
+    (lu1 & ~15) === 0 &&
     Number.isSafeInteger(vu0) &&
     Number.isSafeInteger(vu1)
   ) {
-    const row0 = lu0 * VOLUME_CHUNK_VOXELS;
-    const row1 = lu1 * VOLUME_CHUNK_VOXELS;
+    const row0 = lu0 << 4;
+    const row1 = lu1 << 4;
     const s00 = getColumnSlice(ctx, cs0, cu0).ground;
-    const s10 = cs1 === cs0 ? s00 : getColumnSlice(ctx, cs1, cu0).ground;
-    const s01 = cu1 === cu0 ? s00 : getColumnSlice(ctx, cs0, cu1).ground;
-    const s11 = cu1 === cu0 ? s10 : cs1 === cs0 ? s01 : getColumnSlice(ctx, cs1, cu1).ground;
-    g00 = s00[row0 + ls0] as number;
-    g10 = s10[row0 + ls1] as number;
-    g01 = s01[row1 + ls0] as number;
-    g11 = s11[row1 + ls1] as number;
+    if (sameCols) {
+      g00 = s00[row0 + ls0] as number;
+      g10 = s00[row0 + ls1] as number;
+      g01 = s00[row1 + ls0] as number;
+      g11 = s00[row1 + ls1] as number;
+    } else {
+      const s10 = cs1 === cs0 ? s00 : getColumnSlice(ctx, cs1, cu0).ground;
+      const s01 = cu1 === cu0 ? s00 : getColumnSlice(ctx, cs0, cu1).ground;
+      const s11 = cu1 === cu0 ? s10 : cs1 === cs0 ? s01 : getColumnSlice(ctx, cs1, cu1).ground;
+      g00 = s00[row0 + ls0] as number;
+      g10 = s10[row0 + ls1] as number;
+      g01 = s01[row1 + ls0] as number;
+      g11 = s11[row1 + ls1] as number;
+    }
   } else {
     g00 = columnHeight(ctx, vs0, vu0);
     g10 = columnHeight(ctx, vs1, vu0);
@@ -436,19 +450,29 @@ export function sampleVolumeInto(
     lh1 = vh1 - ch1 * VOLUME_CHUNK_VOXELS;
 
     r000 = store.getRecord(cs0, cu0, ch0);
-    r100 = cs1 === cs0 ? r000 : store.getRecord(cs1, cu0, ch0);
-    r010 = cu1 === cu0 ? r000 : store.getRecord(cs0, cu1, ch0);
-    r110 = cu1 === cu0 ? r100 : cs1 === cs0 ? r010 : store.getRecord(cs1, cu1, ch0);
-    if (ch1 === ch0) {
+    if (cs1 === cs0 && cu1 === cu0 && ch1 === ch0) {
+      r100 = r000;
+      r010 = r000;
+      r110 = r000;
       r001 = r000;
-      r101 = r100;
-      r011 = r010;
-      r111 = r110;
+      r101 = r000;
+      r011 = r000;
+      r111 = r000;
     } else {
-      r001 = store.getRecord(cs0, cu0, ch1);
-      r101 = cs1 === cs0 ? r001 : store.getRecord(cs1, cu0, ch1);
-      r011 = cu1 === cu0 ? r001 : store.getRecord(cs0, cu1, ch1);
-      r111 = cu1 === cu0 ? r101 : cs1 === cs0 ? r011 : store.getRecord(cs1, cu1, ch1);
+      r100 = cs1 === cs0 ? r000 : store.getRecord(cs1, cu0, ch0);
+      r010 = cu1 === cu0 ? r000 : store.getRecord(cs0, cu1, ch0);
+      r110 = cu1 === cu0 ? r100 : cs1 === cs0 ? r010 : store.getRecord(cs1, cu1, ch0);
+      if (ch1 === ch0) {
+        r001 = r000;
+        r101 = r100;
+        r011 = r010;
+        r111 = r110;
+      } else {
+        r001 = store.getRecord(cs0, cu0, ch1);
+        r101 = cs1 === cs0 ? r001 : store.getRecord(cs1, cu0, ch1);
+        r011 = cu1 === cu0 ? r001 : store.getRecord(cs0, cu1, ch1);
+        r111 = cu1 === cu0 ? r101 : cs1 === cs0 ? r011 : store.getRecord(cs1, cu1, ch1);
+      }
     }
   }
 
@@ -713,16 +737,26 @@ export function fillPaddedChunk(
   let cacheHit = false;
 
   if (cacheable) {
-    let map = paddedColumnCaches.get(ctx);
-    if (map === undefined) {
-      map = new Map();
-      paddedColumnCaches.set(ctx, map);
+    let bucket = paddedColumnCaches.get(ctx);
+    if (bucket === undefined) {
+      bucket = { numMap: new Map(), overflowMap: new Map(), mruKey: null };
+      paddedColumnCaches.set(ctx, bucket);
     }
-    const colCacheKey = `${baseCs}:${baseCu}:${spanVoxels}:${stride}`;
-    const existing = map.get(colCacheKey);
+    const nk = packPaddedColKey(baseCs, baseCu, spanVoxels, stride);
+    const sk = nk >= 0 ? '' : `${baseCs}:${baseCu}:${spanVoxels}:${stride}`;
+    const existing = nk >= 0 ? bucket.numMap.get(nk) : bucket.overflowMap.get(sk);
     if (existing !== undefined) {
-      map.delete(colCacheKey);
-      map.set(colCacheKey, existing);
+      const cacheKey: number | string = nk >= 0 ? nk : sk;
+      if (bucket.mruKey !== cacheKey) {
+        if (nk >= 0) {
+          bucket.numMap.delete(nk);
+          bucket.numMap.set(nk, existing);
+        } else {
+          bucket.overflowMap.delete(sk);
+          bucket.overflowMap.set(sk, existing);
+        }
+        bucket.mruKey = cacheKey;
+      }
       colGround = existing.ground;
       colWaterSurface = existing.waterSurface;
       colFound = existing.found;
@@ -739,10 +773,21 @@ export function fillPaddedChunk(
         foundReady: new Uint8Array(cols),
         matReady: new Uint8Array(cols),
       };
-      map.set(colCacheKey, entry);
-      if (map.size > MAX_PADDED_COLUMN_CACHE) {
-        const oldest = map.keys().next().value;
-        if (oldest !== undefined) map.delete(oldest);
+      if (nk >= 0) {
+        bucket.numMap.set(nk, entry);
+        bucket.mruKey = nk;
+      } else {
+        bucket.overflowMap.set(sk, entry);
+        bucket.mruKey = sk;
+      }
+      if (bucket.numMap.size + bucket.overflowMap.size > MAX_PADDED_COLUMN_CACHE) {
+        const oldestNum = bucket.numMap.keys().next().value;
+        if (oldestNum !== undefined) {
+          bucket.numMap.delete(oldestNum);
+        } else {
+          const oldestStr = bucket.overflowMap.keys().next().value;
+          if (oldestStr !== undefined) bucket.overflowMap.delete(oldestStr);
+        }
       }
       colGround = entry.ground;
       colWaterSurface = entry.waterSurface;
@@ -763,6 +808,88 @@ export function fillPaddedChunk(
   }
 
   const custom = resolveNonDefaultGenerator(ctx.spec);
+
+  const ensureFoundAt = (ci: number, ls: number, lu: number, g: number): number => {
+    if (colFoundReady[ci] === 0) {
+      const slice = cacheHit
+        ? peekColumnSlice(ctx, scratchCs[ls] as number, scratchCu[lu] as number)
+        : scratchColSlice[ci];
+      if (slice !== undefined) {
+        colFound[ci] = ensureColumnFoundation(ctx, slice)[
+          (scratchLu[lu] as number) * VOLUME_CHUNK_VOXELS + (scratchLs[ls] as number)
+        ] as number;
+      } else {
+        voxelOriginS(scratchVs[ls] as number, tsScratch);
+        colFound[ci] = baseFoundationHeightAt(
+          ctx,
+          tsScratch[0],
+          tsScratch[1],
+          scratchVu[lu] as number,
+          g,
+        );
+      }
+      colFoundReady[ci] = 1;
+    }
+    return colFound[ci] as number;
+  };
+
+  const ensureMatAt = (ci: number, ls: number, lu: number, g: number): number => {
+    if (colMatReady[ci] === 0) {
+      const vu = scratchVu[lu] as number;
+      const slice = cacheHit
+        ? peekColumnSlice(ctx, scratchCs[ls] as number, scratchCu[lu] as number)
+        : scratchColSlice[ci];
+      if (slice !== undefined) {
+        colMat[ci] = ensureColumnSurfaceMat(ctx, slice)[
+          (scratchLu[lu] as number) * VOLUME_CHUNK_VOXELS + (scratchLs[ls] as number)
+        ] as number;
+      } else if (custom !== null) {
+        voxelOriginS(scratchVs[ls] as number, tsScratch);
+        colMat[ci] = solidSurfaceMaterial(
+          ctx,
+          custom.materialAt(ctx, tsScratch[0], tsScratch[1], vu, g),
+        );
+      } else {
+        const surface = colWaterSurface[ci] as number;
+        if (g <= waterLevelM || g < surface) {
+          colMat[ci] = sandId;
+        } else {
+          ensureApronGathered();
+          const vs = scratchVs[ls] as number;
+          const hSm =
+            unitStride && ls > 0
+              ? (colGround[ci - 1] as number)
+              : evalApronHeight(ctx, vs === 0 ? totalVoxels - 1 : vs - 1, vu);
+          const hSp =
+            unitStride && ls < lastIdx
+              ? (colGround[ci + 1] as number)
+              : evalApronHeight(ctx, vs + 1 >= totalVoxels ? 0 : vs + 1, vu);
+          const hUm =
+            unitStride && lu > 0
+              ? (colGround[ci - size] as number)
+              : evalApronHeight(ctx, vs, vu - 1);
+          const hUp =
+            unitStride && lu < lastIdx
+              ? (colGround[ci + size] as number)
+              : evalApronHeight(ctx, vs, vu + 1);
+          const dhds = (hSp - hSm) * 0.5;
+          const dhdu = (hUp - hUm) * 0.5;
+          colMat[ci] = solidSurfaceMaterial(
+            ctx,
+            classifyMaterial(
+              ctx,
+              g,
+              Math.sqrt(dhds * dhds + dhdu * dhdu),
+              Math.abs(vu * invHalfW),
+              surface,
+            ),
+          );
+        }
+      }
+      colMatReady[ci] = 1;
+    }
+    return colMat[ci] as number;
+  };
 
   let apronGathered = false;
   const ensureApronGathered = (): void => {
@@ -889,76 +1016,15 @@ export function fillPaddedChunk(
         const minVh = originVh;
         const maxVh = originVh + lastIdx * stride;
         for (let lu = 0; lu < size; lu++) {
-          const vu = scratchVu[lu] as number;
-          const cu = scratchCu[lu] as number;
-          const sliceRow = (scratchLu[lu] as number) * VOLUME_CHUNK_VOXELS;
           const rowOff = lu * size;
           for (let ls = 0; ls < size; ls++) {
             const ci = rowOff + ls;
             const g = colGround[ci] as number;
             if (hasFoundationBand || minVh <= g - SURFACE_SKIN_DEPTH_M) {
-              if (colFoundReady[ci] === 0) {
-                const slice = cacheHit
-                  ? peekColumnSlice(ctx, scratchCs[ls] as number, cu)
-                  : scratchColSlice[ci];
-                if (slice !== undefined) {
-                  colFound[ci] = ensureColumnFoundation(ctx, slice)[
-                    sliceRow + (scratchLs[ls] as number)
-                  ] as number;
-                } else {
-                  voxelOriginS(scratchVs[ls] as number, tsScratch);
-                  colFound[ci] = baseFoundationHeightAt(ctx, tsScratch[0], tsScratch[1], vu, g);
-                }
-                colFoundReady[ci] = 1;
-              }
+              ensureFoundAt(ci, ls, lu, g);
             }
-            if (maxVh >= g - SURFACE_SKIN_DEPTH_M && colMatReady[ci] === 0) {
-              const slice = cacheHit
-                ? peekColumnSlice(ctx, scratchCs[ls] as number, cu)
-                : scratchColSlice[ci];
-              if (slice !== undefined) {
-                colMat[ci] = ensureColumnSurfaceMat(ctx, slice)[
-                  sliceRow + (scratchLs[ls] as number)
-                ] as number;
-              } else if (custom !== null) {
-                voxelOriginS(scratchVs[ls] as number, tsScratch);
-                colMat[ci] = solidSurfaceMaterial(
-                  ctx,
-                  custom.materialAt(ctx, tsScratch[0], tsScratch[1], vu, g),
-                );
-              } else {
-                const surface = colWaterSurface[ci] as number;
-                if (g <= waterLevelM || g < surface) {
-                  colMat[ci] = sandId;
-                } else {
-                  ensureApronGathered();
-                  const vs = scratchVs[ls] as number;
-                  const hSm =
-                    unitStride && ls > 0
-                      ? (colGround[ci - 1] as number)
-                      : evalApronHeight(ctx, vs === 0 ? totalVoxels - 1 : vs - 1, vu);
-                  const hSp =
-                    unitStride && ls < lastIdx
-                      ? (colGround[ci + 1] as number)
-                      : evalApronHeight(ctx, vs + 1 >= totalVoxels ? 0 : vs + 1, vu);
-                  const hUm =
-                    unitStride && lu > 0
-                      ? (colGround[ci - size] as number)
-                      : evalApronHeight(ctx, vs, vu - 1);
-                  const hUp =
-                    unitStride && lu < lastIdx
-                      ? (colGround[ci + size] as number)
-                      : evalApronHeight(ctx, vs, vu + 1);
-                  const dhds = (hSp - hSm) * 0.5;
-                  const dhdu = (hUp - hUm) * 0.5;
-                  const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
-                  colMat[ci] = solidSurfaceMaterial(
-                    ctx,
-                    classifyMaterial(ctx, g, slope, Math.abs(vu * invHalfW), surface),
-                  );
-                }
-              }
-              colMatReady[ci] = 1;
+            if (maxVh >= g - SURFACE_SKIN_DEPTH_M) {
+              ensureMatAt(ci, ls, lu, g);
             }
           }
         }
@@ -1021,10 +1087,7 @@ export function fillPaddedChunk(
     }
 
     for (let lu = 0; lu < size; lu++) {
-      const vu = scratchVu[lu] as number;
-      const cu = scratchCu[lu] as number;
       const localU = scratchLu[lu] as number;
-      const sliceRow = localU * VOLUME_CHUNK_VOXELS;
       const colRow = lu * size;
       const outRow = paddedIndex(0, lu, lh, size);
       const slabRowOff = (scratchLuToURun[lu] as number) * sRunCount;
@@ -1038,22 +1101,10 @@ export function fillPaddedChunk(
           : undefined;
 
         const outIdx = outRow + ls;
-        let f = Number.NEGATIVE_INFINITY;
-        if (hasFoundationBand || vh <= g - SURFACE_SKIN_DEPTH_M) {
-          if (colFoundReady[ci] === 0) {
-            const slice = cacheHit
-              ? peekColumnSlice(ctx, scratchCs[ls] as number, cu)
-              : scratchColSlice[ci];
-            if (slice !== undefined) {
-              colFound[ci] = ensureColumnFoundation(ctx, slice)[sliceRow + localS] as number;
-            } else {
-              voxelOriginS(scratchVs[ls] as number, tsScratch);
-              colFound[ci] = baseFoundationHeightAt(ctx, tsScratch[0], tsScratch[1], vu, g);
-            }
-            colFoundReady[ci] = 1;
-          }
-          f = colFound[ci] as number;
-        }
+        const f =
+          hasFoundationBand || vh <= g - SURFACE_SKIN_DEPTH_M
+            ? ensureFoundAt(ci, ls, lu, g)
+            : Number.NEGATIVE_INFINITY;
 
         if (rec !== undefined) {
           const vIdx = voxelIndex(localS, localU, localH);
@@ -1070,70 +1121,14 @@ export function fillPaddedChunk(
             }
           }
         } else {
-          const d = g - vh;
-          sdf[outIdx] =
-            d >= VOLUME_BAND_M
-              ? VOLUME_SDF_MAX
-              : d <= -VOLUME_BAND_M
-                ? -VOLUME_SDF_MAX
-                : quantiseSdf(d);
+          sdf[outIdx] = quantiseSdf(g - vh);
           if (vh <= f + FOUNDATION_SHELL_MARGIN_M) {
             material[outIdx] = foundationId;
             continue;
           }
         }
 
-        if (vh >= g - SURFACE_SKIN_DEPTH_M) {
-          if (colMatReady[ci] === 0) {
-            const slice = cacheHit
-              ? peekColumnSlice(ctx, scratchCs[ls] as number, cu)
-              : scratchColSlice[ci];
-            if (slice !== undefined) {
-              colMat[ci] = ensureColumnSurfaceMat(ctx, slice)[sliceRow + localS] as number;
-            } else if (custom !== null) {
-              voxelOriginS(scratchVs[ls] as number, tsScratch);
-              colMat[ci] = solidSurfaceMaterial(
-                ctx,
-                custom.materialAt(ctx, tsScratch[0], tsScratch[1], vu, g),
-              );
-            } else {
-              const surface = colWaterSurface[ci] as number;
-              if (g <= waterLevelM || g < surface) {
-                colMat[ci] = sandId;
-              } else {
-                ensureApronGathered();
-                const vs = scratchVs[ls] as number;
-                const hSm =
-                  unitStride && ls > 0
-                    ? (colGround[ci - 1] as number)
-                    : evalApronHeight(ctx, vs === 0 ? totalVoxels - 1 : vs - 1, vu);
-                const hSp =
-                  unitStride && ls < lastIdx
-                    ? (colGround[ci + 1] as number)
-                    : evalApronHeight(ctx, vs + 1 >= totalVoxels ? 0 : vs + 1, vu);
-                const hUm =
-                  unitStride && lu > 0
-                    ? (colGround[ci - size] as number)
-                    : evalApronHeight(ctx, vs, vu - 1);
-                const hUp =
-                  unitStride && lu < lastIdx
-                    ? (colGround[ci + size] as number)
-                    : evalApronHeight(ctx, vs, vu + 1);
-                const dhds = (hSp - hSm) * 0.5;
-                const dhdu = (hUp - hUm) * 0.5;
-                const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
-                colMat[ci] = solidSurfaceMaterial(
-                  ctx,
-                  classifyMaterial(ctx, g, slope, Math.abs(vu * invHalfW), surface),
-                );
-              }
-            }
-            colMatReady[ci] = 1;
-          }
-          material[outIdx] = colMat[ci] as number;
-        } else {
-          material[outIdx] = rockId;
-        }
+        material[outIdx] = vh >= g - SURFACE_SKIN_DEPTH_M ? ensureMatAt(ci, ls, lu, g) : rockId;
       }
     }
   }
