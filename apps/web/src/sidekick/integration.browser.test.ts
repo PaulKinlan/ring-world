@@ -76,14 +76,10 @@ describe('?flags=sidekick end-to-end browser flow (#4881)', () => {
     ctrl = null;
     root?.remove();
     root = null;
-    vi.unstubAllGlobals();
   });
 
   it('feeds "flatten this area" through the real HUD form with a mocked brain, mutates volume, renders work state, and rolls back via Undo button', async () => {
-    // Exercise the text-only fallback. Chromium headless shell exposes speech APIs
-    // but kills the renderer when the HUD probes the missing on-device service (#5843).
-    vi.stubGlobal('SpeechRecognition', undefined);
-    vi.stubGlobal('webkitSpeechRecognition', undefined);
+    // Leave native speech APIs exposed: text-only use must not probe them (#5849).
     root = document.createElement('div');
     document.body.append(root);
 
