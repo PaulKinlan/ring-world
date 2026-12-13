@@ -416,4 +416,138 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(loadAutopilotSpy).not.toHaveBeenCalled();
     bareCtrl.stop();
   });
+
+  it('launches digging directly via Q / Shift+Q on bare / without visiting Tools menu, while respecting editable/modal/clean/opt-out guards (#5781)', async () => {
+    const win = new EventTarget() as unknown as Window;
+    const doc = Object.assign(new EventTarget(), {
+      activeElement: null as unknown,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      querySelector: () => null,
+    }) as unknown as Document;
+
+    let panelOpen = false;
+    const digAtView = vi.fn(() => ({
+      applied: true,
+      entry: null,
+      result: null,
+      dirtyChunks: [],
+    }));
+    const setPanelOpen = vi.fn((open: boolean) => {
+      panelOpen = open;
+    });
+    const stop = vi.fn();
+    const loadDigging = vi.fn(async () => ({
+      get panelOpen() {
+        return panelOpen;
+      },
+      setPanelOpen,
+      digAtView,
+      stop,
+    })) as unknown as NonNullable<
+      Parameters<typeof attachBareRootLaunchers>[1]
+    >['loaders'] extends { loadDigging?: infer F }
+      ? F
+      : never;
+
+    const app = { flags: ['digging', 'ui-onboarding-and-privacy'] } as unknown as App;
+    const ctrl = attachBareRootLaunchers(app, {
+      doc,
+      win,
+      activeFlagNames: new Set<string>(),
+      loaders: { loadDigging },
+    });
+
+    // Editable target must ignore Q without loading digging.
+    const editEv = Object.assign(new Event('keydown', { cancelable: true }), {
+      code: 'KeyQ',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 81,
+    });
+    Object.defineProperty(editEv, 'target', {
+      value: { tagName: 'INPUT', isContentEditable: false },
+    });
+    win.dispatchEvent(editEv);
+    expect(editEv.defaultPrevented).toBe(false);
+    expect(loadDigging).not.toHaveBeenCalled();
+
+    // Direct unshifted Q on bare / lazy-loads digging, opens HUD, and immediately carves at gaze!
+    const qEv = Object.assign(new Event('keydown', { cancelable: true }), {
+      code: 'KeyQ',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 81,
+    });
+    win.dispatchEvent(qEv);
+    expect(qEv.defaultPrevented).toBe(true);
+    await vi.waitFor(() => expect(digAtView).toHaveBeenCalledOnce());
+    expect(loadDigging).toHaveBeenCalledOnce();
+    expect(setPanelOpen).toHaveBeenCalledWith(true);
+    ctrl.stop();
+    expect(stop).toHaveBeenCalledOnce();
+
+    // Shift+Q on bare / opens HUD without carving immediately; explicit opt-out ignores Q.
+    const loadShift = vi.fn(async () => ({
+      panelOpen: false,
+      setPanelOpen: vi.fn(),
+      digAtView: vi.fn(),
+      stop: vi.fn(),
+    })) as unknown as typeof loadDigging;
+    const shiftCtrl = attachBareRootLaunchers(app, {
+      doc,
+      win,
+      activeFlagNames: new Set<string>(),
+      loaders: { loadDigging: loadShift },
+    });
+    const shiftQ = Object.assign(new Event('keydown', { cancelable: true }), {
+      code: 'KeyQ',
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 81,
+    });
+    win.dispatchEvent(shiftQ);
+    await vi.waitFor(() => expect(loadShift).toHaveBeenCalledOnce());
+    const shiftInstance = await loadShift.mock.results[0]?.value;
+    expect(shiftInstance?.setPanelOpen).toHaveBeenCalledWith(true);
+    expect(shiftInstance?.digAtView).not.toHaveBeenCalled();
+    shiftCtrl.stop();
+
+    const optOutLoad = vi.fn() as unknown as typeof loadDigging;
+    const optOutCtrl = attachBareRootLaunchers(
+      { flags: ['ui-onboarding-and-privacy'] } as unknown as App,
+      {
+        doc,
+        win,
+        activeFlagNames: new Set<string>(),
+        loaders: { loadDigging: optOutLoad },
+      },
+    );
+    const optOutQ = Object.assign(new Event('keydown', { cancelable: true }), {
+      code: 'KeyQ',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 81,
+    });
+    win.dispatchEvent(optOutQ);
+    expect(optOutQ.defaultPrevented).toBe(false);
+    expect(optOutLoad).not.toHaveBeenCalled();
+    optOutCtrl.stop();
+  });
 });
