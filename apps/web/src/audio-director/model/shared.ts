@@ -79,3 +79,16 @@ export function resolveOptionBStripCount(
   const n = Math.floor(raw);
   return n % 2 === 0 ? n : n * 2;
 }
+
+export function isPoseInOptionBSkylightWindow(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  if (!spec || !pos) return false;
+  const stripCount = resolveOptionBStripCount(spec);
+  if (stripCount < 2) return false;
+  return isPoseInOptionBWindow(
+    { ends: 'caps', bands: stripCount, circumferenceM: spec.circumferenceM },
+    pos,
+  );
+}

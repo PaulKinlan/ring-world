@@ -5,7 +5,7 @@ import {
   type RedwoodCanopyTargets,
 } from '@arcward/audio';
 import type { RingPos, RingSpec } from '@arcward/core';
-import { clamp01, ringSpecSeedUint32 } from './shared.ts';
+import { clamp01, isPoseInOptionBSkylightWindow, ringSpecSeedUint32 } from './shared.ts';
 import { REDWOOD_CANOPY_VACUUM_DENSITY } from './thresholds.ts';
 
 /** Default base gain for `redwood-canopy` (M3 old-growth redwood groves, cloud forests & mist ravines). */

@@ -5,7 +5,7 @@ import {
   computeCoralLagoonTargets,
 } from '@arcward/audio';
 import type { RingPos, RingSpec } from '@arcward/core';
-import { clamp01, ringSpecSeedUint32 } from './shared.ts';
+import { clamp01, isPoseInOptionBSkylightWindow, ringSpecSeedUint32 } from './shared.ts';
 import { CORAL_LAGOON_VACUUM_DENSITY } from './thresholds.ts';
 
 /** Default base gain for `coral-lagoon` (M3 shallow coral atoll surf, lagoon swell, snapping shrimp & reef bubbles). */

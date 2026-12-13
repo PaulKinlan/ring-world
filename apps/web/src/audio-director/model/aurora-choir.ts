@@ -6,12 +6,7 @@ import {
   computeAuroraChoirTargets,
 } from '@arcward/audio';
 import type { RingPos, RingSpec } from '@arcward/core';
-import {
-  clamp01,
-  isPoseInOptionBWindow,
-  resolveOptionBStripCount,
-  ringSpecSeedUint32,
-} from './shared.ts';
+import { clamp01, isPoseInOptionBSkylightWindow, ringSpecSeedUint32 } from './shared.ts';
 import { AURORA_CHOIR_VACUUM_DENSITY } from './thresholds.ts';
 
 /** Default base gain for `aurora-choir` (M3/M6 polar aurora curtain, shadow-square eclipse corona & Option B skylight choir). */
@@ -76,19 +71,6 @@ export function resolveAuroraChoirMode(input: {
     return 'fjord-phosphor';
   }
   return 'polar-curtain';
-}
-
-function isPoseInOptionBSkylightWindow(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
-  pos: RingPos | null | undefined,
-): boolean {
-  if (!spec || !pos) return false;
-  const stripCount = resolveOptionBStripCount(spec);
-  if (stripCount < 2) return false;
-  return isPoseInOptionBWindow(
-    { ends: 'caps', bands: stripCount, circumferenceM: spec.circumferenceM },
-    pos,
-  );
 }
 
 /**

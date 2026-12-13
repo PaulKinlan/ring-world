@@ -5,7 +5,7 @@ import {
   type ObsidianSteppeTargets,
 } from '@arcward/audio';
 import type { RingPos, RingSpec } from '@arcward/core';
-import { clamp01, ringSpecSeedUint32 } from './shared.ts';
+import { clamp01, isPoseInOptionBSkylightWindow, ringSpecSeedUint32 } from './shared.ts';
 import { OBSIDIAN_STEPPE_VACUUM_DENSITY } from './thresholds.ts';
 
 /** Default base gain for `obsidian-steppe` (M3 basalt wind-harps, obsidian plains, sea-stacks & mesa rims). */

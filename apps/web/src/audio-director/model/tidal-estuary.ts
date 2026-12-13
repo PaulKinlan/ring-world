@@ -5,7 +5,7 @@ import {
   type TidalEstuaryTargets,
 } from '@arcward/audio';
 import type { RingPos, RingSpec } from '@arcward/core';
-import { clamp01, ringSpecSeedUint32 } from './shared.ts';
+import { clamp01, isPoseInOptionBSkylightWindow, ringSpecSeedUint32 } from './shared.ts';
 import { TIDAL_ESTUARY_VACUUM_DENSITY } from './thresholds.ts';
 
 /** Default base gain for `tidal-estuary` (M3 mangrove deltas, tidal flats, salt marshes & cenote basins). */
