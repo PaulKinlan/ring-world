@@ -35,21 +35,15 @@ import {
   type SidekickRecordedOp,
   type SidekickResolvedRefsMap,
   type SidekickStopReason,
+  type SidekickTaskCursor,
 } from './types.ts';
 
-export interface ActiveTaskCursor {
-  readonly taskId: string;
-  readonly stepIndex: number;
-  readonly targetHM: number | null;
-  readonly targetPos: RingPos;
-}
-
-export interface RunnerStepBudget {
+interface RunnerStepBudget {
   readonly maxOps: number;
   readonly maxTicks?: number;
 }
 
-export interface RunnerStepResult {
+interface RunnerStepResult {
   readonly opsEmitted: readonly SidekickRecordedOp[];
   readonly eventsEmitted: readonly SidekickEvent[];
   readonly finished: boolean;
@@ -151,7 +145,7 @@ export class SidekickRunner {
   #state: SidekickState;
   #tick: number;
   #nextSeq: number;
-  #cursor: ActiveTaskCursor | null;
+  #cursor: SidekickTaskCursor | null;
   #stopReason: SidekickStopReason = 'none';
 
   constructor(
@@ -160,7 +154,7 @@ export class SidekickRunner {
       readonly resolvedRefs?: SidekickResolvedRefsMap;
       readonly tick?: number;
       readonly nextSeq?: number;
-      readonly cursor?: ActiveTaskCursor | null;
+      readonly cursor?: SidekickTaskCursor | null;
     } = {},
   ) {
     this.#spec = snapshot.spec;
@@ -199,7 +193,7 @@ export class SidekickRunner {
     return this.#nextSeq;
   }
 
-  get cursor(): ActiveTaskCursor | null {
+  get cursor(): SidekickTaskCursor | null {
     return this.#cursor;
   }
 

@@ -16,7 +16,7 @@ const SIDEKICK_PREFIX = '/_/sidekick/';
 const writeOwnerLimiter = new RateLimiter(20, 0.5);
 const writeIpLimiter = new RateLimiter(40, 1);
 
-export type SidekickDoRouteAction = 'handoff' | 'take-back' | 'ack' | 'status';
+type SidekickDoRouteAction = 'handoff' | 'take-back' | 'ack' | 'status';
 
 export interface SidekickDoRouteOptions {
   readonly namespace?: DurableObjectNamespace;

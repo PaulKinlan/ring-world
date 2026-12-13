@@ -9,20 +9,9 @@ import {
   type SidekickRecordedOp,
   type SidekickResolvedRefsMap,
   type SidekickStopReason,
+  type SidekickTaskCursor,
   type SidekickWorldScope,
 } from './types.ts';
-
-export interface ActiveCursorState {
-  readonly taskId: string;
-  readonly stepIndex: number;
-  readonly targetHM: number | null;
-  readonly targetPos: {
-    readonly ts0: number;
-    readonly s: number;
-    readonly u: number;
-    readonly h: number;
-  };
-}
 
 export interface PersistedSidekickDoRecord {
   readonly v: typeof SIDEKICK_DO_VERSION;
@@ -41,7 +30,7 @@ export interface PersistedSidekickDoRecord {
   readonly resolvedRefs: SidekickResolvedRefsMap;
   readonly tick: number;
   readonly nextSeq: number;
-  readonly cursor: ActiveCursorState | null;
+  readonly cursor: SidekickTaskCursor | null;
   readonly ops: readonly SidekickRecordedOp[];
   readonly events: readonly SidekickEvent[];
   readonly metrics: SidekickDoMetricsSnapshot;

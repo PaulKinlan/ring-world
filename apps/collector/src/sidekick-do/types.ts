@@ -44,7 +44,14 @@ export const SIDEKICK_METRIC_ACTIVE = 'sidekick.do.active';
 
 export type SidekickWorldScope = 'private' | 'shared';
 
-export type SidekickLeaseHolder = 'client' | 'server';
+type SidekickLeaseHolder = 'client' | 'server';
+
+export interface SidekickTaskCursor {
+  readonly taskId: string;
+  readonly stepIndex: number;
+  readonly targetHM: number | null;
+  readonly targetPos: RingPos;
+}
 
 export interface SidekickLease {
   readonly holder: SidekickLeaseHolder;
@@ -83,7 +90,7 @@ export interface SidekickDoMetricsSnapshot {
   readonly active: 0 | 1;
 }
 
-export type SidekickDoMetricName =
+type SidekickDoMetricName =
   | typeof SIDEKICK_METRIC_CPU_MS
   | typeof SIDEKICK_METRIC_ALARMS
   | typeof SIDEKICK_METRIC_ACTIVE;
