@@ -23,6 +23,8 @@ export async function withWorldActor(
       { ok: false, code, error: code },
       { status, headers: { 'Cache-Control': 'no-store' } },
     );
+  if (env.ENV !== 'dev' && new URL(request.url).protocol !== 'https:')
+    return error(403, 'https_required');
   if (request.headers.has('Authorization')) {
     const authorId = await verifyAgentToken(request, env);
     if (!authorId) return error(401, 'invalid_agent');

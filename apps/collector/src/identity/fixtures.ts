@@ -9,11 +9,14 @@ export function cookieFrom(res: Response): string {
   return pair;
 }
 
+// Vitest reuses the isolate: independent fixtures must not share a single issuance IP bucket.
+let nextHost = 1;
 export async function testSession(env: Env | Pick<TestWorker, 'fetch'>) {
   const path = '/_/mcp/token';
   const init = {
     method: 'POST',
     headers: {
+      'CF-Connecting-IP': `192.0.2.${nextHost++}`,
       'Content-Type': 'application/json',
       ...('MCP_WRITE_TOKENS' in env && env.MCP_WRITE_TOKENS
         ? { Authorization: `Bearer ${env.MCP_WRITE_TOKENS.split(',')[0]}` }

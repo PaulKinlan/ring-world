@@ -391,8 +391,7 @@ describe('HTTP routes: /_/w/:ringKey/echo-stones/* (#193)', () => {
       const hiddenForRep = await handleEchoStones(
         new Request(
           `https://arcward.app/_/w/amber-hollow/echo-stones/${rs}/${ru}?viewerId=reporter-1`,
-          { headers: { Cookie: cookieFrom(repRes) } },
-          { method: 'GET' },
+          { method: 'GET', headers: { Cookie: cookieFrom(repRes) } },
         ),
         env,
       );

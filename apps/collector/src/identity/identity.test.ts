@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../env.ts';
 import { handleMcp } from '../mcp/handler.ts';
+import { route } from '../router.ts';
 import { handleWorld } from '../routes/world.ts';
 import { issueAgentToken, verifyAgentToken } from './agent.ts';
 
@@ -27,6 +28,23 @@ function bearer(token: string) {
 }
 
 describe('owner delegation', () => {
+  it('sets a private cookie on first shared visit but never replaces one on cross-site navigation', async () => {
+    const config = {
+      ...env,
+      ASSETS: {
+        fetch: async () =>
+          new Response('<html><head></head></html>', { headers: { 'Content-Type': 'text/html' } }),
+      } as unknown as Fetcher,
+    };
+    const page = (headers: Record<string, string>) =>
+      route(new Request('https://arcward.app/w/amber-hollow', { headers }), config);
+    const first = await page({});
+    const cookie = first.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+    expect(cookie).toMatch(/^arcward_id=p_/);
+    expect(first.headers.get('Cache-Control')).toContain('no-store');
+    expect((await page({ Cookie: cookie })).headers.has('Set-Cookie')).toBe(false);
+    expect((await page({ 'Sec-Fetch-Site': 'cross-site' })).headers.has('Set-Cookie')).toBe(false);
+  });
   it('requires bootstrap authorization, binds renewal to the cookie and refuses tampering, revocation and expiry', async () => {
     expect((await exchange('', 'bad')).status).toBe(401);
     const response = await exchange();
@@ -41,6 +59,14 @@ describe('owner delegation', () => {
     expect((await exchange(`${cookie}0`)).status).toBe(401);
     expect(await verifyAgentToken(bearer(token), env)).toBe(agentId);
     expect(await verifyAgentToken(bearer(`${token}0`), env)).toBeNull();
+    const changedSignature = token.slice(0, -1) + (token.endsWith('0') ? '1' : '0');
+    expect(await verifyAgentToken(bearer(changedSignature), env)).toBeNull();
+    expect(
+      await verifyAgentToken(
+        new Request('https://other.example/mcp', { headers: bearer(token).headers }),
+        env,
+      ),
+    ).toBeNull();
     expect(
       await verifyAgentToken(bearer(token), { ...env, MCP_REVOKED_AGENTS: agentId }),
     ).toBeNull();

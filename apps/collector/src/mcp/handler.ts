@@ -9,7 +9,7 @@
 // (`env.MCP_API_TOKENS`), per-agent read/write rate limits, and 100% MP2 closed vocabularies.
 import { lineageKeys, listWorldGenerators } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
-import { verifyAgentToken } from '../identity/agent.ts';
+import { bearerMatches, verifyAgentToken } from '../identity/agent.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
 import {
   checkDualRateLimit,
@@ -125,34 +125,6 @@ function parseJsonRpcId(raw: unknown): JsonRpcId | undefined {
   }
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
   return undefined;
-}
-
-function constantTimeEqual(a: string, b: string): boolean {
-  let diff = a.length ^ b.length;
-  const maxLen = Math.max(a.length, b.length);
-  for (let i = 0; i < maxLen; i++) {
-    const ca = i < a.length ? a.charCodeAt(i) : 0;
-    const cb = i < b.length ? b.charCodeAt(i) : 0;
-    diff |= ca ^ cb;
-  }
-  return diff === 0;
-}
-
-function bearerMatches(request: Request, configured: string): boolean {
-  const auth = request.headers.get('authorization')?.trim() ?? '';
-  if (!auth.toLowerCase().startsWith('bearer ')) return false;
-  const presented = auth.slice(7).trim();
-  if (!presented) return false;
-  const tokens = configured
-    .split(',')
-    .map((t) => t.trim())
-    .filter((t) => t.length > 0);
-  if (tokens.length === 0) return false;
-  let matched = 0;
-  for (const token of tokens) {
-    matched |= constantTimeEqual(presented, token) ? 1 : 0;
-  }
-  return matched === 1;
 }
 
 function authorizeBearer(request: Request, env: Env): boolean {

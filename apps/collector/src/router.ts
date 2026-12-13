@@ -437,6 +437,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     const page = await serveHtmlWithOgMeta(request, buildOgMeta(parsedUrl), parsedUrl.origin, env);
     if (
       pathname.startsWith('/w/') &&
+      // Cross-site navigations omit Strict cookies; never overwrite a returning owner.
+      request.headers.get('Sec-Fetch-Site') !== 'cross-site' &&
+      (env.ENV === 'dev' || parsedUrl.protocol === 'https:') &&
       request.method === 'GET' &&
       page.ok &&
       !request.headers.get('Cookie')?.includes('arcward_id=')

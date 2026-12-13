@@ -42,19 +42,36 @@ function revoked(env: Env, agentId: string) {
   return env.MCP_REVOKED_AGENTS?.split(',').some((id) => id.trim() === agentId) ?? false;
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  let diff = a.length ^ b.length;
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
+  }
+  return diff === 0;
+}
+
+export function bearerMatches(request: Request, configured: string): boolean {
+  const auth = request.headers.get('authorization')?.trim() ?? '';
+  if (!auth.toLowerCase().startsWith('bearer ')) return false;
+  const presented = auth.slice(7).trim();
+  if (!presented) return false;
+  let matched = 0;
+  for (const token of configured.split(',')) {
+    matched |= constantTimeEqual(presented, token.trim()) ? 1 : 0;
+  }
+  return matched === 1;
+}
+
 function canIssue(request: Request, env: Env) {
   const configured = env.MCP_WRITE_TOKENS?.trim();
-  if (!configured) return env.ENV === 'dev';
-  const presented = /^Bearer (\S+)$/i.exec(request.headers.get('Authorization') ?? '')?.[1];
-  if (!presented) return false;
-  let match = 0;
-  for (const raw of configured.split(',')) {
-    const key = raw.trim();
-    let diff = presented.length ^ key.length;
-    for (let i = 0; i < key.length; i++) diff |= key.charCodeAt(i) ^ presented.charCodeAt(i);
-    match |= Number(diff === 0);
-  }
-  return match === 1;
+  // A private deployment must opt its bootstrap key into both allowlists.
+  if (env.MCP_API_TOKENS?.trim() && !bearerMatches(request, env.MCP_API_TOKENS)) return false;
+  return configured
+    ? bearerMatches(request, configured)
+    : env.ENV === 'dev' && !env.MCP_API_TOKENS?.trim();
 }
 
 /** Only the owner presents the bootstrap credential. The delegated agent never needs the cookie. */
@@ -67,6 +84,8 @@ export async function issueAgentToken(request: Request, env: Env): Promise<Respo
   const origin = request.headers.get('Origin');
   if (origin && origin !== new URL(request.url).origin)
     return reply({ error: 'wrong origin' }, 403);
+  if (env.ENV !== 'dev' && new URL(request.url).protocol !== 'https:')
+    return reply({ error: 'HTTPS required' }, 403);
   if (!canIssue(request, env)) return reply({ error: 'bootstrap authorization required' }, 401);
   const owner = await resolveServerIdentity(request, env);
   if (!owner.ok) return reply(owner, owner.status);
