@@ -643,8 +643,14 @@ describe('CascadeShadowPart (WebGPU)', () => {
     expect(thrown).toBe(1);
     expect(prepared).toBe(1);
     expect(shadowCasters(r.device)).toEqual([box]);
-    expect(box.draws).toEqual([0, 1, 0, 1]);
-    expect((await r.probe([[20, 0, GROUND, 0]]))[0]?.lit).toBe(0);
+    // Frame 1 drops broken casters and draws [0, 1]; frame 2 reuses far cascade 1 on laptop (#5838).
+    expect(box.draws).toEqual([0, 1, 0]);
+    const [lit0, lit1] = await r.probe([
+      [20, 0, GROUND, 0],
+      [20, 0, GROUND, 1],
+    ]);
+    expect(lit0?.lit).toBe(0);
+    expect(lit1?.lit).toBe(0);
     expect(await r.settled()).toEqual([]);
   });
 
