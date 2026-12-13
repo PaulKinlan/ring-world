@@ -24,6 +24,7 @@ import {
   type PerfSnapshotEnvironmentInput,
   type PerfSnapshotSceneInput,
 } from './model.ts';
+import { renderPerfPassRows } from './passes-ui.ts';
 import { shouldIgnorePerfProfilerHotkey } from './toggle.ts';
 
 export { shouldIgnorePerfProfilerHotkey };
@@ -629,33 +630,7 @@ export function attachPerfProfiler(
       buildSparklinePoints(snap.sparklineMs, SPARK_W, SPARK_H, SPARK_MAX_MS),
     );
 
-    passesBox.replaceChildren();
-    const topPasses = snap.passes.slice(0, MAX_PASS_BARS);
-    if (topPasses.length === 0) {
-      const empty = doc.createElement('div');
-      empty.className = 'aw-pp-status';
-      empty.textContent = 'Waiting for GPU pass telemetry…';
-      passesBox.append(empty);
-    } else {
-      const scaleMs = Math.max(4, topPasses[0]?.p50Ms ?? 4);
-      for (const p of topPasses) {
-        const row = doc.createElement('div');
-        row.className = 'aw-pp-pass-row';
-        const label = doc.createElement('span');
-        label.textContent = p.pass;
-        const track = doc.createElement('div');
-        track.className = 'aw-pp-bar-track';
-        const fill = doc.createElement('div');
-        fill.className = 'aw-pp-bar-fill';
-        fill.style.width = `${Math.max(4, Math.min(100, (p.p50Ms / scaleMs) * 100)).toFixed(1)}%`;
-        if (p.p95Ms >= 4.0) fill.dataset.warn = 'true';
-        track.append(fill);
-        const val = doc.createElement('span');
-        val.textContent = `${p.p50Ms.toFixed(2)}/${p.p95Ms.toFixed(2)}`;
-        row.append(label, track, val);
-        passesBox.append(row);
-      }
-    }
+    renderPerfPassRows(doc, passesBox, snap.passes, MAX_PASS_BARS);
   };
 
   const setOpen = (next: boolean) => {

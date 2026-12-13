@@ -56,6 +56,7 @@ import {
   unpackReadbackRows,
 } from './capture.ts';
 import { ColorPassCoalescer } from './coalesce.ts';
+import { type CoalescedGpuGroups, CoalescedGpuTelemetry } from './coalesce-telemetry.ts';
 import {
   beginPostPassContext,
   clearPostOverlayContext,
@@ -180,6 +181,8 @@ export interface RendererStats {
   /** Final presented output resolution in px. */
   outputWidth: number;
   outputHeight: number;
+  /** Downstream passes whose draws coalesced into each host pass's open color render pass (#5746). */
+  coalescedGpuPasses?: CoalescedGpuGroups;
 }
 
 interface Hists {
@@ -279,6 +282,7 @@ export class Renderer {
     internalHeight: 0,
     outputWidth: 0,
     outputHeight: 0,
+    coalescedGpuPasses: {},
   };
   readonly uniforms = new FrameUniformWriter();
   readonly origin = emptyOrigin();
@@ -293,6 +297,7 @@ export class Renderer {
   readonly #droppedSlots = new Set<PassSlot>();
   readonly #targets = new SceneTargets();
   readonly #coalescer = new ColorPassCoalescer();
+  readonly #coalesceTelemetry = new CoalescedGpuTelemetry();
   #latestGpuTotalMs = -1;
   readonly #internalSize = new Int32Array(2);
   readonly #jitterScratch = new Float32Array(2);
@@ -1059,6 +1064,7 @@ export class Renderer {
             ctx.prepassPreparedSeq = ctx.frameSeq;
           }
           timer.beginSegment(i);
+          coalescer.setActivePassName(p.name);
           try {
             if (this.#ecology.allow(p)) p.encode(ctx);
           } catch (e) {
@@ -1078,7 +1084,9 @@ export class Renderer {
           }
         }
         finishPostOverlayFrame(this.#hooks, ctx, passEncoder, postEncoded);
+        coalescer.setActivePassName('');
         coalescer.flush();
+        this.#coalesceTelemetry.update(coalescer, this.stats.frames, this.stats);
         coalescer.setEligible(false);
         ctx.sharedColorPass = undefined;
         if (!postEncoded) timer.beginSegment(passes.length);
@@ -1695,6 +1703,7 @@ export class Renderer {
 
   #teardown(): void {
     this.#coalescer.abandon();
+    this.#coalesceTelemetry.reset(this.stats);
     this.#nextGen.finishFrame(this.#ctx);
     this.#nextGen.teardown();
     this.#ctx.sharedColorPass = undefined;

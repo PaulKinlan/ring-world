@@ -389,4 +389,61 @@ describe('ColorPassCoalescer (#736)', () => {
     expect(shared?.hasReadOnlyDepth).toBe(false);
     expect(resolveSharedColorPipeline(shared, depthlessPipe, roPipe)).toBeNull();
   });
+
+  it('tracks coalesced host -> joined draw membership while preserving batching and skipping drawless or abandoned passes (#5746)', () => {
+    const { encoder, events } = makeMockEncoder();
+    const coalescer = new ColorPassCoalescer();
+    const wrapped = coalescer.begin(encoder, colorView, depthView);
+    coalescer.setEligible(true);
+
+    coalescer.setActivePassName('fauna');
+    const faunaPass = wrapped.beginRenderPass({
+      label: 'fauna',
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+    });
+    faunaPass.draw(12, 4);
+    faunaPass.end();
+
+    // A downstream pass that only sets viewport/pipeline without drawing is not falsely recorded.
+    coalescer.setActivePassName('idle-overlay');
+    const idleShared = coalescer.currentSharedPass();
+    idleShared?.encoder.setViewport(0, 0, 100, 100, 0, 1);
+
+    // Downstream passes that actually draw into sharedColorPass join the host pass once each.
+    coalescer.setActivePassName('sky');
+    const skyShared = coalescer.currentSharedPass();
+    skyShared?.encoder.draw(3);
+    skyShared?.encoder.draw(3);
+
+    coalescer.setActivePassName('sky-delighters');
+    const delightersShared = coalescer.currentSharedPass();
+    delightersShared?.encoder.drawIndexed(6, 2);
+
+    // A host pass with its own caller-supplied timestampWrites is not counted as timer-owned.
+    coalescer.setActivePassName('custom-timed');
+    const customPass = wrapped.beginRenderPass({
+      label: 'custom',
+      timestampWrites: {} as GPURenderPassTimestampWrites,
+      colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+    });
+    customPass.end();
+    coalescer.setActivePassName('after-custom');
+    coalescer.currentSharedPass()?.encoder.draw(3);
+
+    coalescer.setActivePassName('');
+    coalescer.flush();
+
+    expect(coalescer.activeGroupCount).toBe(1);
+    expect(coalescer.groupHostAt(0)).toBe('fauna');
+    expect(coalescer.groupJoinedCountAt(0)).toBe(2);
+    expect(coalescer.groupJoinedAt(0, 0)).toBe('sky');
+    expect(coalescer.groupJoinedAt(0, 1)).toBe('sky-delighters');
+    expect(events.filter((e) => e.startsWith('beginRP:fauna'))).toHaveLength(1);
+    expect(events.filter((e) => e.startsWith('endRP:1'))).toHaveLength(1);
+
+    // abandon() drops any active frame groups without committing incomplete passes.
+    coalescer.abandon();
+    expect(coalescer.activeGroupCount).toBe(0);
+  });
 });
