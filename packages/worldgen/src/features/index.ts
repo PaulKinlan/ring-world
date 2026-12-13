@@ -1,5 +1,28 @@
-// Public entrypoint for `@arcward/worldgen` notable features (`docs/tasks/worldgen-notable-features.md`).
+// Public entrypoint for `@arcward/worldgen` notable features (`docs/tasks/worldgen-notable-features.md`,
+// `docs/tasks/worldgen-world-experience-deck.md`).
 
+export {
+  experiencesWithinRadius,
+  generateWorldExperienceDeck,
+  hashWorldExperienceDeck,
+  nearestWorldExperience,
+} from './experiences/deck.ts';
+export {
+  type ExperienceDeckOptions,
+  type ExperiencePeakWindow,
+  type HorizonCueKind,
+  type NearestExperienceSite,
+  WORLD_EXPERIENCE_KINDS,
+  WORLD_EXPERIENCE_MAX_COUNT,
+  WORLD_EXPERIENCE_MAX_RANGE_M,
+  WORLD_EXPERIENCE_MIN_COUNT,
+  WORLD_EXPERIENCE_MIN_RANGE_M,
+  WORLD_EXPERIENCE_MIN_SPACING_M,
+  WORLD_EXPERIENCE_REGION_CELL_M,
+  type WorldExperienceDeck,
+  type WorldExperienceKind,
+  type WorldExperienceSite,
+} from './experiences/types.ts';
 export {
   packSectorFeatures,
   SECTOR_FEATURES_HEADER_BYTES,
