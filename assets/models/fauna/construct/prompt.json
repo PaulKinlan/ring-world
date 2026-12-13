@@ -1,0 +1,44 @@
+{
+  "id": "fauna/construct",
+  "kind": "fauna-skin",
+  "plan": "construct",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "prompt": "Seamless precision-engineered autonomous probe hull skin relief of fine horizontally brushed metallic ceramic-alloy plating, recessed geometric micro-seams, hexagonal access panels, tiny circular sensor ports, and crisp incised geometric non-linguistic telemetry glyphs. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "sourceSha256": "ff22574713f7e987cc50e543c378b82c6a91b773b0ec1c29836aaae5edea2948",
+  "resolution": [
+    512,
+    512
+  ],
+  "outputResolution": {
+    "bc5": [
+      512,
+      512
+    ],
+    "fallback": [
+      256,
+      256
+    ]
+  },
+  "converter": {
+    "tool": "tools/models/src/fauna-skins.ts",
+    "normalStrength": 3,
+    "heightInvert": false,
+    "repairSeam": false,
+    "roughnessProfile": {
+      "baseRoughness": 0.26,
+      "cavityBoost": 0.24,
+      "slopeRoughen": 0.1,
+      "microDetailWeight": 0.04,
+      "minRoughness": 0.18,
+      "maxRoughness": 0.56
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.3661,
+    "seamRatioV": 0.3269,
+    "crossEnergyRatio": 0.3158,
+    "tiltMagnitude": 0.0004
+  }
+}
