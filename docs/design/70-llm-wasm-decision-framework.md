@@ -103,6 +103,50 @@ Every `.wasm` module in a repository MUST be classified into one of five explici
 Speed is not the only valid reason to ship WebAssembly. A module may still earn `WAT_KEEP` if it satisfies an explicit **correctness or portability gate**:
 - **Cross-engine `0-ULP` bit-exact determinism:** Native JS `Math.sin` / `Math.cos` / `Math.exp` / `Math.pow` differ by 1–3 ULPs across V8 (Chrome), SpiderMonkey (Firefox), and JavaScriptCore (Safari). For deterministic procedural worlds where every client must generate identical terrain heights from a seed, a tiny `0-ULP` WASM math core (such as `@arcward/detmath`, `10.1 KiB` total across 4 modules) is justified on determinism alone — though it should still be pre-compiled once and transferred (`postMessage(WebAssembly.Module)`) across workers rather than re-parsed/re-compiled redundantly.
 
+### 2.6 Fixed-Width `v128` SIMD vs. Relaxed SIMD & 3-Way Evaluation (`Pure JS/TS` vs. `Scalar WASM` vs. `Fixed-Width v128 SIMD`)
+
+A two-way comparison (`Pure JS/TS` vs. `Scalar WASM`) systematically misclassifies data-parallel numeric kernels. Modern JS JITs (V8 TurboFan/Turboshaft, SpiderMonkey Ion, JSC FTL) compile tight scalar `Float32Array`/`Float64Array` loops to near-native scalar machine code, so a scalar WASM rewrite often delivers only **`1.2×–1.6×`** — failing the Stage 3 `>= 2.0×` gate — whereas **Fixed-Width 128-bit `v128` SIMD** (`f32x4`, `f64x2`, `i32x4`) exposes 2–4× lane-level hardware parallelism that JavaScript has no portable syntax to express. In practice, Fixed-Width `v128` SIMD is frequently the **exact inflection point** separating a marginal `1.3×` scalar WASM loop from a **`3×–6×` end-to-end win** over V8 TurboFan!
+
+Every numeric WASM candidate MUST therefore run a **3-way evaluation**: `Pure JS/TS (ALGO_TS_FIRST)` -> `Scalar WASM` vs. `Fixed-Width v128 SIMD`.
+
+| Execution Tier | Browser / Runtime Support | Cross-Arch Determinism (`arm64` NEON vs. `x86_64` SSE/AVX) | Typical Speedup vs. Optimized JS/TS | Policy in Deterministic Packages |
+| --- | --- | --- | --- | --- |
+| `Pure JS/TS` | Universal (incl. `workerd` / CSP-locked hosts) | Deterministic for IEEE-754 arithmetic; `Math.*` transcendentals vary 1–3 ULPs across engines | `1.0×` baseline | Always required as Stage 0 baseline and runtime fallback |
+| `Scalar WASM` | Universal Baseline (WASM 1.0) | **Bit-exact `0-ULP` deterministic** | `1.2×–2.5×` (higher on 64-bit int/bitwise or `detmath` loops) | Allowed when `>= 3.0×` cold speedup or `0-ULP` determinism gate |
+| `Fixed-Width v128 SIMD` (`0xfd 0x00..0xff`) | **Universal Baseline Widely Available** (Chrome 91+, Firefox 89+, Safari 16.4+, Node 16.4+) | **Bit-exact IEEE-754 deterministic** across ARM64 NEON and x86_64 SSE/AVX | **`3×–6×+`** on batch noise, LUTs, frustum culling, steering, and SoA geometry | **Explicitly ALLOWED** (preferred tier for data-parallel kernels) |
+| `Relaxed SIMD` (`0xfd 0x100..0x114`) | Partial / non-Baseline (not shipped in Safari; enabled by default in Node 22+/V8) | **NON-DETERMINISTIC** (architecture-dependent FMA rounding, `trunc`/NaN saturation, `relaxed_min/max`, swizzle/laneselect) | Marginal over Fixed-Width `v128` | **STRICTLY BANNED** on deterministic packages (statically enforced by CI) |
+
+#### Why Fixed-Width `v128` SIMD Is Safe & Deterministic
+
+Fixed-Width 128-bit SIMD (`0xfd` followed by LEB128 sub-opcode `0x00..0xff`) is part of core WebAssembly 2.0:
+- **Exact IEEE-754 arithmetic across architectures:** Every `f32x4.*` and `f64x2.*` instruction specifies exact single-operation IEEE-754 rounding, signed `-0.0` preservation, full subnormal (denormal) arithmetic with **no flush-to-zero (FTZ/DAZ)**, and deterministic `NaN` propagation — emitting identical bit patterns on Apple Silicon / ARM64 NEON and Intel/AMD x86_64 SSE/AVX.
+- **Deterministic integer wraparound & saturation:** `i32x4.add`/`sub`/`mul` follow exact two's-complement wraparound with mod-32 shift masking, and `i32x4.trunc_sat_f32x4_s` saturates `NaN` to `0` and `±Infinity`/overflow to `[INT32_MIN, INT32_MAX]` identically on every CPU.
+- **Proven in production across 8 Arcward kernels:** `packages/noise/wasm/{noise-tile,noise-warp}.wat`, `packages/worldgen/src/life/placement/wasm/pass2-batch/{pass2-noise-single,pass2-noise-dual}.wat`, `packages/render/src/atmosphere-hifi/wasm/luts-kernel.wat`, `packages/render/src/shadows/wasm/cascades-kernel.wat`, `packages/sim/src/fauna/wasm/fauna-kernel.wat`, and `packages/sim/src/presence/wasm/presence-kernel.wat` all use strictly Fixed-Width `v128` SIMD with `0` Relaxed SIMD opcodes.
+
+#### Why Relaxed SIMD (`0xfd 0x100..0x114`) Is Strictly Banned on Deterministic Packages
+
+The W3C Relaxed SIMD proposal deliberately permits CPU-dependent outputs to avoid extra instructions when lowering to NEON vs. SSE/AVX:
+1. **FMA rounding divergence (`f32x4.relaxed_madd`, `f64x2.relaxed_madd`, `*_nmadd`, `0x105..0x108`):** ARM64 NEON and x86 FMA3 execute fused `fma(a, b, c)` (single rounding), whereas CPUs without FMA execute `round(a * b) + c` (double rounding). Even a 1-ULP difference compounds across multi-octave procedural noise, terrain carving, and deterministic simulation ticks.
+2. **Truncation & NaN saturation divergence (`i32x4.relaxed_trunc_*`, `0x101..0x104`):** Out-of-range floats and `NaN` yield `INT32_MIN` (`0x80000000`) on x86 `cvttps2dq` vs. `0` / saturated bounds on ARM64 `fcvtzs`.
+3. **Asymmetric / undefined lane semantics (`f32x4/f64x2.relaxed_min/max`, `i8x16.relaxed_swizzle`, `*_laneselect`, `relaxed_dot_*`):** Explicitly allow implementation-defined behavior on `NaN`, `-0.0`, out-of-range swizzle indices, and non-canonical lane masks.
+
+Because modern V8 (Node 22+ / Chrome) validates Relaxed SIMD by default, **CI enforces the ban statically** in `tools/check/src/wasm-budget.ts`:
+- Decodes every `.wasm` binary's Code section (id `10`) instruction stream (ignoring numeric/constant immediates to avoid false positives) AND scans sibling `.wat` sources (ignoring comments/strings).
+- Strictly rejects any `0xfd 0x100..0x114` opcode or `*.relaxed_*` mnemonic across deterministic packages (`packages/core`, `packages/detmath`, `packages/noise`, `packages/worldgen`, `packages/sim`, `packages/light`, `packages/ringspec`, `packages/rng`), while explicitly allowing Fixed-Width `v128` SIMD (`0xfd 0x00..0xff`).
+
+#### Required SIMD Testing Checklist (CI Gate: `tools/check/src/wasm-simd-fallback.test.ts`)
+
+Every Fixed-Width `v128` SIMD kernel MUST pass three verification gates before merging:
+1. **No-SIMD & restricted-host fallback gate:** Verify in an isolated child Node process that rejecting SIMD binaries (`WebAssembly.validate(bytes) === false`, `new WebAssembly.Module(bytes)` throwing `WebAssembly.CompileError`) cleanly activates the pure-TS fallback with zero crashes — while sibling scalar `.wasm` modules continue to compile. Use `node --no-experimental-wasm-simd` on engines exposing that V8 flag, or a child-process SIMD-rejecting `WebAssembly.Module`/`validate` shim on Node 22+/V8 (where Fixed-Width `v128` is permanently unflagged core WebAssembly 2.0). Verify bit-exact parity between the live SIMD path and the no-SIMD pure-TS fallback.
+2. **Fixed-Width `v128` edge-case parity sweep (`Object.is` / IEEE-754 bit-exact):**
+   - `-0.0` vs. `+0.0` preservation across `add`, `mul`, `neg`, `abs`, `min`, `max`.
+   - `NaN` propagation in arithmetic, `sqrt(-1)`, and lane comparisons (`eq`/`lt`/`le`/`gt`/`ge` -> `0`; `ne` -> all-1s).
+   - Subnormal preservation (`Number.MIN_VALUE`, `f32` `2**-149`, min-normal × `0.5`) proving zero FTZ/DAZ flushing.
+   - `i32` two's-complement wraparound (`add`, `sub`, `mul`, mod-32 `shl`/`shr_u`) and deterministic `i32x4.trunc_sat_f32x4_s` clamping on `NaN` / `±Infinity`.
+   - **`min`/`max` vs. `pmin`/`pmax` NaN and `-0.0` semantics:** `min`/`max` are symmetric (`Math.min`/`Math.max`, propagating `NaN` from either lane and ordering `-0.0 < +0.0`), whereas `pmin(a, b)` = `b < a ? b : a` and `pmax(a, b)` = `a < b ? b : a` are **asymmetric** and preserve operand `a` when `b` is `NaN` or on `(+0.0, -0.0)`. Pure-JS references MUST match whichever instruction the WAT kernel emits.
+   - **Horizontal lane reduction order:** Floating-point addition is non-associative (e.g., `[1.0, 2^25, -2^25, 1.0]` in `f32` yields `1.0` under left-to-right `(((l0+l1)+l2)+l3)` vs. `0.0` under pairwise `(l0+l1)+(l2+l3)`). Deterministic SIMD kernels MUST match the exact reduction tree order of the JS reference.
+3. **Cross-architecture parity (`arm64` NEON vs. `x86_64` SSE/AVX):** Run deterministic golden tests and CI checks on both ARM64 local developer machines and x86_64 CI runners to confirm `0-ULP` bit-exact output.
+
 ---
 
 ## 3. The 5-Stage LLM Decision Loop & Machine-Readable CLI Contract
@@ -112,33 +156,36 @@ To make this framework directly executable by **any LLM agent** (Claude, Gemini,
 ```mermaid
 flowchart TD
     S0["Stage 0: Pure JS/TS Baseline Across ALL Subsystems (ALGO_TS_FIRST)"]
-    S1["Stage 1: Static Workload-Shape & Boundary Classifier"]
+    S1["Stage 1: Static Workload-Shape, SIMD Tier & Determinism Classifier"]
     S2["Stage 2: Cold Load + Amortization + Thread-Residency Gate"]
-    S3["Stage 3: Paired ABBAABBA + Non-Overlapping IQR + 0-ULP Parity Gate"]
+    S3["Stage 3: 3-Way Paired ABBAABBA (JS vs Scalar WASM vs Fixed-Width v128 SIMD) + Edge Parity"]
     S4["Stage 4: Structured JSON Verdict + Commit Perf Ledger Update"]
 
     S0 -->|"Hotspot >= budget share; TS algo already optimized"| S1
     S0 -->|"Hotspot dominated by allocs / cache thrash / O(N^2)"| V_TS["Verdict: ALGO_TS_FIRST (optimize pure JS/TS first)"]
     S1 -->|"Host callbacks / DOM / JSON / strings / heap allocs"| V_TS
-    S1 -->|"Pure numeric / typed-array / SIMD / 0-ULP math"| S2
+    S1 -->|"Relaxed SIMD (0xfd 0x100..0x114) in deterministic package"| V_BAN["CI Static Guard: REJECT Relaxed SIMD (use Fixed-Width v128)"]
+    S1 -->|"Pure numeric / typed-array / Fixed-Width v128 SIMD / 0-ULP math"| S2
     S2 -->|"N_amortize > N_session OR negative net savings"| V_REV["Verdict: JS_WINS_REVERT (keep/return to pure JS/TS)"]
     S2 -->|"Multiple tiny sibling kernels fragmenting 64 KiB pages"| V_CON["Verdict: WAT_CONSOLIDATE_SHARED_MODULE"]
     S2 -->|"Bounded memory + fast break-even + clean residency"| S3
-    S3 -->|"Parity fail OR IQR overlap OR < min speedup"| V_REV
-    S3 -->|"Strict paired win + parity pass"| S4["Verdict: WAT_KEEP (append JSON receipt to ledger)"]
+    S3 -->|"Scalar WASM 1.2x-1.6x on data-parallel loop"| S3_SIMD["Evaluate Fixed-Width v128 SIMD (f32x4 / f64x2 / i32x4)"]
+    S3_SIMD --> S3
+    S3 -->|"Parity / fallback fail OR IQR overlap OR < min speedup"| V_REV
+    S3 -->|"Strict paired win + 0-ULP + no-SIMD fallback pass"| S4["Verdict: WAT_KEEP (append JSON receipt to ledger)"]
 ```
 
 ### Stage-by-Stage Rules
 
 - **Stage 0 — Benchmark pure JS/TS FIRST across all subsystems:** Never start by writing `.wat`/Rust/C++. Measure the real subsystem in pure JS/TS (hot loop, allocations, cache hit rate, JS bundle parse/fetch). Apply algorithmic and data-layout optimizations in pure JS/TS first (`ALGO_TS_FIRST`: flat TypedArrays, integer keys, direct-mapped sliding-window caches, hoisted invariants, early-exits). Re-benchmark.
-- **Stage 1 — Static workload-shape & boundary classifier:** Reject WASM immediately if the inner loop invokes JS host callbacks, allocates JS objects/`Map`/`Set`/strings, manipulates DOM/CSS/JSON, or handles `< 0.25 ms` per batch with $< 0.05\text{ ms/frame}$ impact.
+- **Stage 1 — Static workload-shape, SIMD tier & determinism classifier:** Reject WASM immediately if the inner loop invokes JS host callbacks, allocates JS objects/`Map`/`Set`/strings, manipulates DOM/CSS/JSON, or handles `< 0.25 ms` per batch with $< 0.05\text{ ms/frame}$ impact. Classify numeric candidates as **Scalar WASM** (branchy / `0-ULP` transcendental / 64-bit integer) vs. **Fixed-Width `v128` SIMD** (contiguous SoA / batch math / LUTs / frustum culling). **Reject Relaxed SIMD (`0xfd 0x100..0x114`)** statically on all deterministic packages (`tools/check/src/wasm-budget.ts`).
 - **Stage 2 — Cold load, amortization & thread-residency gate:** Measure real cold `fetch` (raw + gz + duplication factor $k_{\text{dup}}$), JS parse (`vm.SourceTextModule`), base64 decode, `WebAssembly.Module` compile, `WebAssembly.Instance` instantiation, linear memory pages ($P_{\text{initial}}, P_{\text{max}}$), and worker fan-out ($T_{\text{threads}}$). Require:
   1. Explicit `maxPages` bound (`unboundedMemory === false`);
   2. `ephemeral/disposable` lifecycle if $P_{\text{initial}} \ge 8$ and call cadence is intermittent (non-per-frame);
   3. Break-even $N_{\text{amortize}} \le N_{\text{session}}$ (or documented non-speed `0-ULP` determinism gate);
   4. Shared linear memory / module consolidation if the domain already owns $\ge 3$ tiny sibling modules in the same worker thread.
-- **Stage 3 — Interleaved `ABBAABBA` + non-overlapping IQR + parity gate:** Run at least `8` interleaved pairs (`ABBAABBA`) comparing the *already-optimized* pure JS/TS baseline against the WASM candidate. Require `0-ULP` (or domain-declared numeric tolerance) parity, paired majority wins (`> 50%`), non-overlapping interquartile range (`candidate.q3 < baseline.q1`), and `>= 2.0×` speedup (`>= 3.0×` for non-SIMD cold modules) unless exempt by `0-ULP` determinism.
-- **Stage 4 — Machine-readable JSON verdict:** Emit a strict JSON payload consumable directly by an LLM tool call and persisted to the Commit Performance Ledger:
+- **Stage 3 — 3-way interleaved `ABBAABBA` (`Pure JS/TS` -> `Scalar WASM` vs. `Fixed-Width v128 SIMD`) + non-overlapping IQR + edge parity gate:** Run at least `8` interleaved pairs (`ABBAABBA`) comparing the *already-optimized* pure JS/TS baseline against Scalar WASM and — whenever the inner loop is vectorizable — **Fixed-Width `v128` SIMD** before accepting or rejecting WASM (a `1.3×` scalar WASM loop on a vectorizable batch frequently reaches `3×–6×` with `v128`!). Require `0-ULP` (or domain-declared numeric tolerance) parity including `-0.0`/`NaN`/subnormal/`pmin`/`pmax`/reduction-order edge cases, verified no-SIMD pure-TS fallback, paired majority wins (`> 50%`), non-overlapping interquartile range (`candidate.q3 < baseline.q1`), and `>= 2.0×` speedup (`>= 3.0×` for non-SIMD cold modules) unless exempt by `0-ULP` determinism.
+- **Stage 4 — Machine-readable JSON verdict:** Emit a strict JSON payload consumable directly by an LLM tool call and persisted to the Commit Performance Ledger (recording `simdTier`: `"fixed-width-v128" | "scalar" | "none"` and `relaxedSimdOpcodes: []`):
 
 ```json
 {
@@ -157,6 +204,8 @@ flowchart TD
     "rawBytes": 2431,
     "gzip9Bytes": 1296,
     "base64Bytes": 3244,
+    "simdTier": "scalar",
+    "relaxedSimdOpcodes": [],
     "distDuplicationFactor": 8,
     "coldDecodeMs": 0.006,
     "coldCompileMs": 0.036,
@@ -277,8 +326,9 @@ To operationalize this framework across **100% of Arcward's 21 workspaces** — 
 
 ## 6. Adoption Checklist for Any WebAssembly + LLM Engineering Team
 
-Teams adopting this framework outside Arcward only need three lightweight components:
+Teams adopting this framework outside Arcward only need four lightweight components:
 
-1. **A binary + bundle lifecycle scanner** (pure Node/JS, zero native deps) that parses WASM section headers (`memory` min/max pages, imports, exports, data segments), detects bundler base64 duplication across built chunks, maps runtime thread fan-out, and times cold decode/compile/instantiate alongside cold ESM JS parse (`vm.SourceTextModule`).
-2. **An interleaved `ABBAABBA` statistical runner** requiring non-overlapping IQR and bit-exact (or tolerance-verified) parity against an already-optimized pure-JS/TS baseline.
-3. **A strict 4-verdict JSON gate** (`WAT_KEEP`, `WAT_CONSOLIDATE_SHARED_MODULE`, `ALGO_TS_FIRST`, `JS_WINS_REVERT`) wired into CI and agent tool loops so every LLM optimization PR proves positive amortized session ROI and bounded multi-thread linear RAM before merging.
+1. **A binary + bundle lifecycle scanner** (pure Node/JS, zero native deps) that parses WASM section headers (`memory` min/max pages, imports, exports, data segments) and Code-section `0xfd` opcodes (allowing deterministic Fixed-Width `v128` `0xfd 0x00..0xff` while banning Relaxed SIMD `0xfd 0x100..0x114` on deterministic packages), detects bundler base64 duplication across built chunks, maps runtime thread fan-out, and times cold decode/compile/instantiate alongside cold ESM JS parse (`vm.SourceTextModule`).
+2. **A 3-way interleaved `ABBAABBA` statistical runner** (`Pure JS/TS` -> `Scalar WASM` vs. `Fixed-Width v128 SIMD`) requiring non-overlapping IQR and bit-exact (or tolerance-verified) parity against an already-optimized pure-JS/TS baseline.
+3. **An automated SIMD fallback & edge-case parity gate** verifying clean pure-TS fallback when SIMD compilation is rejected (`CompileError`) plus bit-exact `Object.is` IEEE-754 parity on `-0.0`, `NaN`, subnormals, `i32` wraparound, `min`/`max` vs. `pmin`/`pmax`, and horizontal lane reduction order across ARM64 and x86_64.
+4. **A strict 4-verdict JSON gate** (`WAT_KEEP`, `WAT_CONSOLIDATE_SHARED_MODULE`, `ALGO_TS_FIRST`, `JS_WINS_REVERT`) wired into CI and agent tool loops so every LLM optimization PR proves positive amortized session ROI and bounded multi-thread linear RAM before merging.

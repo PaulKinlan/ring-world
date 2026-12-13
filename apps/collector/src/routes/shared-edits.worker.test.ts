@@ -4,6 +4,7 @@
 //   - `POST /_/w/:ringKey/edits/rollback`
 //   - `POST /admin/api/world/rollback-edits`
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { cookieFrom, testSession } from '../identity/fixtures.ts';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
 
 let w: TestWorker;
@@ -62,9 +63,11 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
     const { chunkX, chunkY, chunkZ } = created.op.chunk;
 
     // 3. Idempotent retry -> 200 duplicate: true, conflicting payload -> 409 conflict
+    const Cookie = cookieFrom(createRes);
+    const playerId = Cookie.slice('arcward_id='.length).split('.')[0];
     const dupRes = await w.fetch('/_/w/amber-hollow/edits', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie },
       body: JSON.stringify(digBody),
     });
     expect(dupRes.status).toBe(200);
@@ -72,16 +75,17 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
 
     const conflictRes = await w.fetch('/_/w/amber-hollow/edits', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Cookie },
       body: JSON.stringify({ ...digBody, entityId: 'e2e-dig-conflict' }),
     });
     expect(conflictRes.status).toBe(409);
     expect(await conflictRes.json()).toMatchObject({ ok: false, code: 'conflict' });
 
     // 4. Agent build op in the same chunk -> 201
+    const session = await testSession(w);
     const agentRes = await w.fetch('/_/w/amber-hollow/edits', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...session.agent },
       body: JSON.stringify({
         kind: 'build',
         action: 'place',
@@ -131,12 +135,12 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
     const adminHumanRb = await w.fetch('/admin/api/world/rollback-edits', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ authorId: 'e2e-human-1', ringKey: 'amber-hollow' }),
+      body: JSON.stringify({ authorId: playerId, ringKey: 'amber-hollow' }),
     });
     expect(adminHumanRb.status).toBe(200);
     expect(await adminHumanRb.json()).toMatchObject({
       ok: true,
-      authorId: 'e2e-human-1',
+      authorId: playerId,
       ringKey: 'amber-hollow',
       hiddenCount: 1,
     });
@@ -144,13 +148,13 @@ describe('Phase-3 shared-edits HTTP routes in live workerd + D1', () => {
     const adminRb = await w.fetch('/admin/api/world/rollback-edits', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ authorId: 'agent:claude:builder-1', ringKey: 'amber-hollow' }),
+      body: JSON.stringify({ authorId: session.agentId, ringKey: 'amber-hollow' }),
     });
     expect(adminRb.status).toBe(200);
     expect(adminRb.headers.get('x-robots-tag')).toBe('noindex');
     expect(await adminRb.json()).toMatchObject({
       ok: true,
-      authorId: 'agent:claude:builder-1',
+      authorId: session.agentId,
       ringKey: 'amber-hollow',
       hiddenCount: 1,
     });
