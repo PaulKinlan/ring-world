@@ -52,6 +52,7 @@ import {
   rollbackWorldDigByTask,
   undoWorldDig,
 } from './system.ts';
+import { DiggingWorkerRelay } from './worker-relay.ts';
 
 function smallRing() {
   return ringSpecFromName('dig-test-ring', presets.small).spec;
@@ -1192,6 +1193,42 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
     expect(rb?.removedCount).toBe(1);
     expect(rb?.dirtyChunks.length).toBeGreaterThan(0);
     expect(getActiveDigVolume(w)).toBeNull();
+  });
+
+  it('reconciles a crossed player stroke once and preserves it across task rollback', () => {
+    const spec = smallRing();
+    const h = heightAt(sharedRingContext(spec), 2, 16, 16);
+    const pos = { ts0: 2, s: 16, u: 16, h };
+    const world = createWorld([DIGGING_FLAG, 'sidekick']);
+    setRing(world, spec, pos, [0, 0]);
+    const messages: unknown[] = [];
+    const port = {
+      postMessage(message: unknown) {
+        messages.push(message);
+      },
+    } as MessagePort;
+    const relay = new DiggingWorkerRelay();
+    const drone = { kind: 'dig' as const, centre: pos, radiusM: 2, strength: 1 };
+    const player = {
+      ...drone,
+      centre: { ...pos, s: 20, h: heightAt(sharedRingContext(spec), 2, 20, 16) },
+    };
+    applyDigOp(world, drone, { author: 'agent:helper', taskId: 'shaft', ignoreCadence: true });
+    relay.sync(world, port, 'ring');
+    relay.sync(world, port, 'ring');
+    expect(messages).toMatchObject([{ command: 0, revision: 1, keep: 0, ops: [drone] }]);
+    // The page didn't yet see revision 1 when the player dug.
+    expect(
+      applyDigOp(world, player, { ignoreCadence: true, reachOrigin: player.centre }).applied,
+    ).toBe(true);
+    relay.sync(world, port, 'ring', { type: 'applyOp', op: player, command: 1, revision: 0 });
+    expect(messages[1]).toMatchObject({ command: 1, revision: 2, keep: 0, ops: [drone, player] });
+    rollbackWorldDigByTask(world, 'agent:helper', 'shaft');
+    relay.sync(world, port, 'ring');
+    expect(messages[2]).toMatchObject({ command: 1, revision: 3, keep: 0, ops: [player] });
+    undoWorldDig(world);
+    relay.sync(world, port, 'ring', { type: 'undo', command: 2, revision: 3 });
+    expect(messages).toHaveLength(3);
   });
 
   it('forwards author options through applyDigOp and supports rollbackWorldDigByAuthor', () => {

@@ -25,6 +25,14 @@ import {
   WORLD_OBJECTS_DEFAULT_FLAGS,
 } from './wire.ts';
 
+it('boots the digging bridge for sidekick tasks unless explicitly disabled', () => {
+  expect(resolveSkeletonDefaultFlags(parseFlags('?flags=sidekick'))).toContain('digging');
+  expect(resolveSkeletonDefaultFlags(parseFlags('?flags=sidekick,no-digging'))).not.toContain(
+    'digging',
+  );
+  expect(resolveSkeletonDefaultFlags(parseFlags(''))).not.toContain('digging');
+});
+
 describe('default M1.5 visual stack & render-hifi umbrella', () => {
   it('enables all 16 M1.5 visual flags by default alongside render-terrain and UI/mobile defaults', () => {
     const defaults = resolveSkeletonDefaultFlags(parseFlags(''));

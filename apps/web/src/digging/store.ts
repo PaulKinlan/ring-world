@@ -145,7 +145,7 @@ function clampNum(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function sanitizeBrushOp(raw: unknown): VolumeBrushOp | null {
+export function sanitizeBrushOp(raw: unknown): VolumeBrushOp | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const rawKind = ownField(r, 'kind');
