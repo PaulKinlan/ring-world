@@ -145,14 +145,22 @@ const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
 const WATER_LEVEL_M = 0;
 const TERRAIN_PARAMS_FLOATS = 16;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
-/** Maximum active digging cutout footprints uploaded to `TerrainPass` (`digCutouts.rects`). */
+/** Maximum active digging cutout boxes uploaded to `TerrainPass` (`digCutouts.boxes`). */
 export const MAX_TERRAIN_DIG_CUTOUTS = 256;
-/** Uniform header (meta: vec4<u32> + union bounds: vec4<f32>) + 256 * vec4<f32> rects = 4,128 B. */
-const DIG_CUTOUT_HEADER_FLOATS = 8;
-const DIG_CUTOUT_BUFFER_FLOATS = DIG_CUTOUT_HEADER_FLOATS + MAX_TERRAIN_DIG_CUTOUTS * 4;
+/** Uniform header (meta: vec4<u32> + union su bounds: vec4<f32> + union h bounds: vec4<f32>) + 256 * 2 * vec4<f32> = 8,240 B. */
+const DIG_CUTOUT_HEADER_FLOATS = 12;
+const DIG_CUTOUT_BOX_FLOATS = 8;
+const DIG_CUTOUT_BUFFER_FLOATS =
+  DIG_CUTOUT_HEADER_FLOATS + MAX_TERRAIN_DIG_CUTOUTS * DIG_CUTOUT_BOX_FLOATS;
 const DIG_CUTOUT_BUFFER_BYTES = DIG_CUTOUT_BUFFER_FLOATS * 4;
-/** Inward inset (m) on non-adjacent outer cutout rims so DiggingPass meets TerrainPass without hairline cracks. */
-const DIG_CUTOUT_OUTER_INSET_M = 0.05;
+/**
+ * Inward inset (m) on non-adjacent outer cutout faces relative to the dual-grid half-shift
+ * (`ds - 0.5 .. ds + 15.5`) so `TerrainPass` overlaps Surface Nets boundary cells (`[-1, 0]` and
+ * `[15, 16]`) on arbitrary slopes without opening hairline cracks (`ds + 0.05 .. ds + 14.95`).
+ */
+const DIG_CUTOUT_OUTER_INSET_M = 0.55;
+/** Small overlap margin (m) inside actual meshed `DiggingPass` vertex bounds on outer faces. */
+const DIG_CUTOUT_BOUNDS_INSET_M = 0.05;
 /** Tolerance (m) for recognizing two edited chunks that share an interior seam (0 inset across shared seams). */
 const DIG_CUTOUT_SEAM_EPS_M = 0.05;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632, #4722). */
@@ -368,7 +376,7 @@ struct PrepassVOut {
   @location(4) waterState: vec3<f32>,
   @location(5) @interpolate(flat) layerInfo: vec2<u32>,
   @location(6) prevClip: vec4<f32>,
-  @location(7) digSU: vec2<f32>,
+  @location(7) digSUH: vec3<f32>,
   @location(8) rimFaceSign: f32,
 };
 
@@ -384,7 +392,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   out.waterState = vec3<f32>(base.waterState.xy, base.waterState.w);
   out.layerInfo = base.layerInfo;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
-  out.digSU = base.digSU;
+  out.digSUH = vec3<f32>(base.digSU, base.rimState.z);
   out.rimFaceSign = base.rimState.x;
   return out;
 }
@@ -399,7 +407,7 @@ struct PrepassFarVOut {
   @location(0) prevClip: vec4<f32>,
   // xy: cylCosSin, z: unwrapped Option B cylinder sBandCoord
   @location(1) cylCosSin: vec3<f32>,
-  @location(2) digSU: vec2<f32>,
+  @location(2) digSUH: vec3<f32>,
   @location(3) rimFaceSign: f32,
 };
 
@@ -410,7 +418,7 @@ fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOu
   out.pos = base.pos;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   out.cylCosSin = vec3<f32>(base.cylAndMorph.xy, base.waterState.w);
-  out.digSU = base.digSU;
+  out.digSUH = vec3<f32>(base.digSU, base.rimState.z);
   out.rimFaceSign = base.rimState.x;
   return out;
 }
@@ -439,7 +447,7 @@ fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
       discard;
     }
   }
-  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
+  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSUH.xy, in.digSUH.z)) {
     discard;
   }
   let curUv =
@@ -475,7 +483,7 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
       discard;
     }
   }
-  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSU)) {
+  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSUH.xy, in.digSUH.z)) {
     discard;
   }
 
@@ -788,6 +796,42 @@ interface InternalDigCutout {
   readonly spanM: number;
 }
 
+interface DiggingCutoutBoxInput {
+  ts0: number;
+  s: number;
+  u: number;
+  h: number;
+  spanM: number;
+  hasBounds: boolean;
+  minS: number;
+  maxS: number;
+  minU: number;
+  maxU: number;
+  minH: number;
+  maxH: number;
+}
+
+interface DiggingCutoutProvider {
+  collectActiveCutouts(ctx: FrameContext, out: DiggingCutoutBoxInput[]): number;
+}
+
+function findDiggingCutoutProvider(
+  passes: readonly RenderPass[] | undefined,
+): DiggingCutoutProvider | null {
+  if (!passes) return null;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i];
+    if (
+      p &&
+      typeof p === 'object' &&
+      typeof (p as Partial<DiggingCutoutProvider>).collectActiveCutouts === 'function'
+    ) {
+      return p as unknown as DiggingCutoutProvider;
+    }
+  }
+  return null;
+}
+
 interface ActiveDigCutoutWork {
   ds: number;
   du: number;
@@ -796,6 +840,14 @@ interface ActiveDigCutoutWork {
   baseS1: number;
   baseU0: number;
   baseU1: number;
+  baseH0: number;
+  baseH1: number;
+  hasBounds: boolean;
+  boundMinS: number;
+  boundMaxS: number;
+  boundMinU: number;
+  boundMaxU: number;
+  boundMinH: number;
   distSq: number;
 }
 
@@ -1002,7 +1054,9 @@ export class TerrainPass implements RenderPass {
   readonly #digCutoutU32 = new Uint32Array(this.#digCutoutBufData);
   readonly #lastDigCutoutU32 = new Uint32Array(DIG_CUTOUT_BUFFER_FLOATS);
   readonly #digCutouts: InternalDigCutout[] = [];
+  readonly #liveDigCutouts: DiggingCutoutBoxInput[] = [];
   readonly #digCutoutWork: ActiveDigCutoutWork[] = [];
+  readonly #digPosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   #digCutoutActiveCount = 0;
   #digCutoutUploadedCount = 0;
   #hasUploadedDigCutout = false;
@@ -2493,7 +2547,7 @@ export class TerrainPass implements RenderPass {
     cam.u = v.u;
     cam.h = v.h;
 
-    this.#uploadDigCutouts(device, cam, C);
+    this.#uploadDigCutouts(ctx, device, cam, C);
     this.#rimEdge.prepare(ctx);
 
     // Estimate ground elevation directly under the camera from the finest resident tile
@@ -3074,60 +3128,184 @@ export class TerrainPass implements RenderPass {
     }
   }
 
-  #uploadDigCutouts(device: GPUDevice, cam: RingPos, circ: number): void {
+  #clearUploadedDigCutouts(device: GPUDevice, buf: GPUBuffer | null): void {
+    this.#digCutoutActiveCount = 0;
+    if (buf && (this.#digCutoutUploadedCount > 0 || !this.#hasUploadedDigCutout)) {
+      this.#digCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
+      this.#lastDigCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
+      this.#digCutoutUploadedCount = 0;
+      this.#hasUploadedDigCutout = true;
+      device.queue.writeBuffer(buf, 0, this.#digCutoutBufData, 0, DIG_CUTOUT_HEADER_FLOATS * 4);
+    }
+  }
+
+  #uploadDigCutouts(ctx: FrameContext, device: GPUDevice, cam: RingPos, circ: number): void {
     const buf = this.#digCutoutBuffer;
     const rawList = this.#digCutouts;
     if (rawList.length === 0) {
-      this.#digCutoutActiveCount = 0;
-      if (buf && (this.#digCutoutUploadedCount > 0 || !this.#hasUploadedDigCutout)) {
-        this.#digCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
-        this.#lastDigCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
-        this.#digCutoutUploadedCount = 0;
-        this.#hasUploadedDigCutout = true;
-        device.queue.writeBuffer(buf, 0, this.#digCutoutBufData, 0, DIG_CUTOUT_HEADER_FLOATS * 4);
-      }
+      this.#clearUploadedDigCutouts(device, buf);
+      return;
+    }
+
+    const provider = findDiggingCutoutProvider((ctx as HifiFrameContext).passes);
+    const liveList = this.#liveDigCutouts;
+    const useLive = provider !== null;
+    const sourceCount = useLive ? provider.collectActiveCutouts(ctx, liveList) : rawList.length;
+    if (sourceCount === 0) {
+      this.#clearUploadedDigCutouts(device, buf);
       return;
     }
 
     const work = this.#digCutoutWork;
     let workCount = 0;
-    for (let i = 0; i < rawList.length; i++) {
-      const r = rawList[i] as InternalDigCutout;
-      let ds = deltaPosS(cam, r, circ);
-      if (!Number.isFinite(ds)) {
-        ds = deltaAlong(cam.ts0, cam.s, r.ts0, r.s, circ);
+    for (let i = 0; i < sourceCount; i++) {
+      let ts0: number;
+      let s: number;
+      let u: number;
+      let h: number;
+      let spanM: number;
+      let hasBounds = false;
+      let boundMinS = 0;
+      let boundMaxS = 0;
+      let boundMinU = 0;
+      let boundMaxU = 0;
+      let boundMinH = 0;
+      if (useLive) {
+        const item = liveList[i] as DiggingCutoutBoxInput;
+        ts0 = item.ts0;
+        s = item.s;
+        u = item.u;
+        h = item.h;
+        spanM = item.spanM;
+        hasBounds = item.hasBounds;
+        if (hasBounds) {
+          boundMinS = item.minS;
+          boundMaxS = item.maxS;
+          boundMinU = item.minU;
+          boundMaxU = item.maxU;
+          boundMinH = h + item.minH;
+        }
+      } else {
+        const r = rawList[i] as InternalDigCutout;
+        ts0 = r.ts0;
+        s = r.s;
+        u = r.u;
+        h = r.h;
+        spanM = r.spanM;
       }
-      const du = r.u - cam.u;
-      if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
 
-      const spanM = r.spanM;
+      const posRef = this.#digPosScratch;
+      posRef.ts0 = ts0;
+      posRef.s = s;
+      posRef.u = u;
+      posRef.h = h;
+      let ds = deltaPosS(cam, posRef, circ);
+      if (!Number.isFinite(ds)) {
+        ds = deltaAlong(cam.ts0, cam.s, ts0, s, circ);
+      }
+      const du = u - cam.u;
+      if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(h)) continue;
+
       const halfShift = Math.min(0.5, spanM * 0.25);
       const baseS0 = ds - halfShift;
       const baseS1 = baseS0 + spanM;
       const baseU0 = du - halfShift;
       const baseU1 = baseU0 + spanM;
+      const baseH0 = h - halfShift;
+      const baseH1 = baseH0 + spanM;
 
-      // Deduplicate vertically stacked chunks sharing the same horizontal (s, u, spanM) footprint.
-      let dup = false;
+      // Merge vertically contiguous chunks sharing the same horizontal (s, u, spanM) column into
+      // a single 3D box while keeping vertically disjoint chunks distinct.
+      let mergedIdx = -1;
       for (let j = 0; j < workCount; j++) {
         const w = work[j] as ActiveDigCutoutWork;
         if (
           Math.abs(w.baseS0 - baseS0) < 1e-3 &&
           Math.abs(w.baseU0 - baseU0) < 1e-3 &&
-          Math.abs(w.spanM - spanM) < 1e-3
+          Math.abs(w.spanM - spanM) < 1e-3 &&
+          Math.max(w.baseH0, baseH0) <= Math.min(w.baseH1, baseH1) + DIG_CUTOUT_SEAM_EPS_M
         ) {
-          dup = true;
+          if (baseH0 < w.baseH0) w.baseH0 = baseH0;
+          if (baseH1 > w.baseH1) w.baseH1 = baseH1;
+          if (w.hasBounds && hasBounds) {
+            if (boundMinS < w.boundMinS) w.boundMinS = boundMinS;
+            if (boundMaxS > w.boundMaxS) w.boundMaxS = boundMaxS;
+            if (boundMinU < w.boundMinU) w.boundMinU = boundMinU;
+            if (boundMaxU > w.boundMaxU) w.boundMaxU = boundMaxU;
+            if (boundMinH < w.boundMinH) w.boundMinH = boundMinH;
+          } else {
+            w.hasBounds = false;
+          }
+          const cs = 0.5 * (w.baseS0 + w.baseS1);
+          const cu = 0.5 * (w.baseU0 + w.baseU1);
+          const ch = 0.5 * (w.baseH0 + w.baseH1) - cam.h;
+          w.distSq = cs * cs + cu * cu + ch * ch;
+          mergedIdx = j;
           break;
         }
       }
-      if (dup) continue;
+      if (mergedIdx >= 0) {
+        // Collapse any second stack interval in the same column now bridged by the merged span.
+        const w = work[mergedIdx] as ActiveDigCutoutWork;
+        for (let k = workCount - 1; k >= 0; k--) {
+          if (k === mergedIdx) continue;
+          const other = work[k] as ActiveDigCutoutWork;
+          if (
+            Math.abs(other.baseS0 - w.baseS0) < 1e-3 &&
+            Math.abs(other.baseU0 - w.baseU0) < 1e-3 &&
+            Math.abs(other.spanM - w.spanM) < 1e-3 &&
+            Math.max(w.baseH0, other.baseH0) <=
+              Math.min(w.baseH1, other.baseH1) + DIG_CUTOUT_SEAM_EPS_M
+          ) {
+            if (other.baseH0 < w.baseH0) w.baseH0 = other.baseH0;
+            if (other.baseH1 > w.baseH1) w.baseH1 = other.baseH1;
+            if (w.hasBounds && other.hasBounds) {
+              if (other.boundMinS < w.boundMinS) w.boundMinS = other.boundMinS;
+              if (other.boundMaxS > w.boundMaxS) w.boundMaxS = other.boundMaxS;
+              if (other.boundMinU < w.boundMinU) w.boundMinU = other.boundMinU;
+              if (other.boundMaxU > w.boundMaxU) w.boundMaxU = other.boundMaxU;
+              if (other.boundMinH < w.boundMinH) w.boundMinH = other.boundMinH;
+            } else {
+              w.hasBounds = false;
+            }
+            const cs = 0.5 * (w.baseS0 + w.baseS1);
+            const cu = 0.5 * (w.baseU0 + w.baseU1);
+            const ch = 0.5 * (w.baseH0 + w.baseH1) - cam.h;
+            w.distSq = cs * cs + cu * cu + ch * ch;
+            const last = work[workCount - 1] as ActiveDigCutoutWork;
+            work[k] = last;
+            work[workCount - 1] = other;
+            if (mergedIdx === workCount - 1) mergedIdx = k;
+            workCount -= 1;
+          }
+        }
+        continue;
+      }
 
       const cs = 0.5 * (baseS0 + baseS1);
       const cu = 0.5 * (baseU0 + baseU1);
-      const distSq = cs * cs + cu * cu;
+      const ch = 0.5 * (baseH0 + baseH1) - cam.h;
+      const distSq = cs * cs + cu * cu + ch * ch;
       let entry = work[workCount];
       if (!entry) {
-        entry = { ds, du, spanM, baseS0, baseS1, baseU0, baseU1, distSq };
+        entry = {
+          ds,
+          du,
+          spanM,
+          baseS0,
+          baseS1,
+          baseU0,
+          baseU1,
+          baseH0,
+          baseH1,
+          hasBounds,
+          boundMinS,
+          boundMaxS,
+          boundMinU,
+          boundMaxU,
+          boundMinH,
+          distSq,
+        };
         work[workCount] = entry;
       } else {
         entry.ds = ds;
@@ -3137,13 +3315,21 @@ export class TerrainPass implements RenderPass {
         entry.baseS1 = baseS1;
         entry.baseU0 = baseU0;
         entry.baseU1 = baseU1;
+        entry.baseH0 = baseH0;
+        entry.baseH1 = baseH1;
+        entry.hasBounds = hasBounds;
+        entry.boundMinS = boundMinS;
+        entry.boundMaxS = boundMaxS;
+        entry.boundMinU = boundMinU;
+        entry.boundMaxU = boundMaxU;
+        entry.boundMinH = boundMinH;
         entry.distSq = distSq;
       }
       workCount++;
     }
 
     if (workCount > MAX_TERRAIN_DIG_CUTOUTS) {
-      // Partial selection keeps the nearest MAX_TERRAIN_DIG_CUTOUTS footprints in O(N * K).
+      // Partial selection keeps the nearest MAX_TERRAIN_DIG_CUTOUTS boxes in O(N * K).
       for (let i = 0; i < MAX_TERRAIN_DIG_CUTOUTS; i++) {
         let bestIdx = i;
         let bestDist = (work[i] as ActiveDigCutoutWork).distSq;
@@ -3164,14 +3350,7 @@ export class TerrainPass implements RenderPass {
     }
 
     if (workCount === 0) {
-      this.#digCutoutActiveCount = 0;
-      if (buf && (this.#digCutoutUploadedCount > 0 || !this.#hasUploadedDigCutout)) {
-        this.#digCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
-        this.#lastDigCutoutU32.fill(0, 0, DIG_CUTOUT_HEADER_FLOATS);
-        this.#digCutoutUploadedCount = 0;
-        this.#hasUploadedDigCutout = true;
-        device.queue.writeBuffer(buf, 0, this.#digCutoutBufData, 0, DIG_CUTOUT_HEADER_FLOATS * 4);
-      }
+      this.#clearUploadedDigCutouts(device, buf);
       return;
     }
 
@@ -3181,6 +3360,9 @@ export class TerrainPass implements RenderPass {
     let allUMin = Number.POSITIVE_INFINITY;
     let allSMax = Number.NEGATIVE_INFINITY;
     let allUMax = Number.NEGATIVE_INFINITY;
+    let allHMin = Number.POSITIVE_INFINITY;
+    let allHMax = Number.NEGATIVE_INFINITY;
+    let outCount = 0;
 
     for (let i = 0; i < workCount; i++) {
       const wi = work[i] as ActiveDigCutoutWork;
@@ -3188,39 +3370,72 @@ export class TerrainPass implements RenderPass {
       let adjPosS = false;
       let adjNegU = false;
       let adjPosU = false;
+      let adjNegH = false;
+      let adjPosH = false;
       for (let j = 0; j < workCount; j++) {
         if (j === i) continue;
         const wj = work[j] as ActiveDigCutoutWork;
+        const hOverlap = Math.min(wi.baseH1, wj.baseH1) - Math.max(wi.baseH0, wj.baseH0) > 0.5;
         const uOverlap = Math.min(wi.baseU1, wj.baseU1) - Math.max(wi.baseU0, wj.baseU0) > 0.5;
-        if (uOverlap) {
+        const sOverlap = Math.min(wi.baseS1, wj.baseS1) - Math.max(wi.baseS0, wj.baseS0) > 0.5;
+        if (uOverlap && hOverlap) {
           if (Math.abs(wj.baseS1 - wi.baseS0) <= DIG_CUTOUT_SEAM_EPS_M) adjNegS = true;
           if (Math.abs(wj.baseS0 - wi.baseS1) <= DIG_CUTOUT_SEAM_EPS_M) adjPosS = true;
         }
-        const sOverlap = Math.min(wi.baseS1, wj.baseS1) - Math.max(wi.baseS0, wj.baseS0) > 0.5;
-        if (sOverlap) {
+        if (sOverlap && hOverlap) {
           if (Math.abs(wj.baseU1 - wi.baseU0) <= DIG_CUTOUT_SEAM_EPS_M) adjNegU = true;
           if (Math.abs(wj.baseU0 - wi.baseU1) <= DIG_CUTOUT_SEAM_EPS_M) adjPosU = true;
         }
+        if (sOverlap && uOverlap) {
+          if (Math.abs(wj.baseH1 - wi.baseH0) <= DIG_CUTOUT_SEAM_EPS_M) adjNegH = true;
+          if (Math.abs(wj.baseH0 - wi.baseH1) <= DIG_CUTOUT_SEAM_EPS_M) adjPosH = true;
+        }
       }
       const inset = Math.min(DIG_CUTOUT_OUTER_INSET_M, wi.spanM * 0.125);
-      const sMin = wi.baseS0 + (adjNegS ? 0 : inset);
-      const sMax = wi.baseS1 - (adjPosS ? 0 : inset);
-      const uMin = wi.baseU0 + (adjNegU ? 0 : inset);
-      const uMax = wi.baseU1 - (adjPosU ? 0 : inset);
+      let sMin = wi.baseS0 + (adjNegS ? 0 : inset);
+      let sMax = wi.baseS1 - (adjPosS ? 0 : inset);
+      let uMin = wi.baseU0 + (adjNegU ? 0 : inset);
+      let uMax = wi.baseU1 - (adjPosU ? 0 : inset);
+      let hMin = wi.baseH0 + (adjNegH ? 0 : inset);
+      const hMax = wi.baseH1 - (adjPosH ? 0 : inset);
 
-      const o = DIG_CUTOUT_HEADER_FLOATS + i * 4;
+      if (wi.hasBounds) {
+        if (!adjNegS) sMin = Math.max(sMin, wi.ds + wi.boundMinS + DIG_CUTOUT_BOUNDS_INSET_M);
+        if (!adjPosS) sMax = Math.min(sMax, wi.ds + wi.boundMaxS - DIG_CUTOUT_BOUNDS_INSET_M);
+        if (!adjNegU) uMin = Math.max(uMin, wi.du + wi.boundMinU + DIG_CUTOUT_BOUNDS_INSET_M);
+        if (!adjPosU) uMax = Math.min(uMax, wi.du + wi.boundMaxU - DIG_CUTOUT_BOUNDS_INSET_M);
+        if (!adjNegH) hMin = Math.max(hMin, wi.boundMinH + DIG_CUTOUT_BOUNDS_INSET_M);
+      }
+
+      if (!(sMax > sMin && uMax > uMin && hMax > hMin)) {
+        continue;
+      }
+
+      const o = DIG_CUTOUT_HEADER_FLOATS + outCount * DIG_CUTOUT_BOX_FLOATS;
       f32[o] = sMin;
       f32[o + 1] = uMin;
       f32[o + 2] = sMax;
       f32[o + 3] = uMax;
+      f32[o + 4] = hMin;
+      f32[o + 5] = hMax;
+      f32[o + 6] = 0;
+      f32[o + 7] = 0;
+      outCount += 1;
 
       if (sMin < allSMin) allSMin = sMin;
       if (uMin < allUMin) allUMin = uMin;
       if (sMax > allSMax) allSMax = sMax;
       if (uMax > allUMax) allUMax = uMax;
+      if (hMin < allHMin) allHMin = hMin;
+      if (hMax > allHMax) allHMax = hMax;
     }
 
-    u32[0] = workCount >>> 0;
+    if (outCount === 0) {
+      this.#clearUploadedDigCutouts(device, buf);
+      return;
+    }
+
+    u32[0] = outCount >>> 0;
     u32[1] = 0;
     u32[2] = 0;
     u32[3] = 0;
@@ -3228,12 +3443,16 @@ export class TerrainPass implements RenderPass {
     f32[5] = allUMin;
     f32[6] = allSMax;
     f32[7] = allUMax;
-    this.#digCutoutActiveCount = workCount;
+    f32[8] = allHMin;
+    f32[9] = allHMax;
+    f32[10] = 0;
+    f32[11] = 0;
+    this.#digCutoutActiveCount = outCount;
 
     if (!buf) return;
-    const wordCount = DIG_CUTOUT_HEADER_FLOATS + workCount * 4;
+    const wordCount = DIG_CUTOUT_HEADER_FLOATS + outCount * DIG_CUTOUT_BOX_FLOATS;
     const prev = this.#lastDigCutoutU32;
-    let changed = !this.#hasUploadedDigCutout || this.#digCutoutUploadedCount !== workCount;
+    let changed = !this.#hasUploadedDigCutout || this.#digCutoutUploadedCount !== outCount;
     if (!changed) {
       for (let i = 0; i < wordCount; i++) {
         if (u32[i] !== prev[i]) {
@@ -3244,7 +3463,7 @@ export class TerrainPass implements RenderPass {
     }
     if (changed) {
       prev.set(u32.subarray(0, wordCount));
-      this.#digCutoutUploadedCount = workCount;
+      this.#digCutoutUploadedCount = outCount;
       this.#hasUploadedDigCutout = true;
       device.queue.writeBuffer(buf, 0, this.#digCutoutBufData, 0, wordCount * 4);
     }

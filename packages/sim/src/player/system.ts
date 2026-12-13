@@ -48,10 +48,20 @@ import {
   type TraversalFeelStepOut,
 } from './traversal-feel.ts';
 
+/**
+ * Optional per-world Walk-mode under-terrain safety hook (registered by `digging/system.ts`
+ * when a carved volume is attached). Returns a safe recovery foot elevation (metres) if the
+ * capsule fell below the solid foundation shell or became trapped inside solid terrain, or
+ * `null` when standing/moving cleanly in open air (including carved pits, shafts, and tunnels).
+ */
+export type WalkUnderTerrainRecovery = (foot: Readonly<RingPos>) => number | null;
+
 interface PlayerRuntime {
   capsule: CapsuleState;
   /** Explicitly attached Ground (e.g. worldgen's `groundFor(ctx)` or a test terrain). */
   customGround: Ground | null;
+  /** Optional carved-volume under-terrain recovery callback paired with `customGround`. */
+  walkRecovery: WalkUnderTerrainRecovery | null;
   /** Default flat stand-in Ground created per ring when no custom Ground is attached. */
   defaultGround: Ground | null;
   lastRing: RingSpec | null;
@@ -78,6 +88,7 @@ function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
     rt = {
       capsule: createCapsuleState(footPos, ring.circumferenceM, false),
       customGround: null,
+      walkRecovery: null,
       defaultGround: defaultGroundForRing(ring),
       lastRing: ring,
       lastMode: world.view.mode,
@@ -121,11 +132,17 @@ export function getPlayerGround(world: World, ring: RingSpec): Ground {
 }
 
 /** Attaches a `Ground` implementation (such as worldgen's `groundFor(ctx)`) to `world`. */
-export function setPlayerGround(world: World, ground: Ground | null): void {
+export function setPlayerGround(
+  world: World,
+  ground: Ground | null,
+  walkRecovery: WalkUnderTerrainRecovery | null = null,
+): void {
   if (!isWorldObject(world)) return;
+  const safeRecovery = typeof walkRecovery === 'function' ? walkRecovery : null;
   const existing = runtimes.get(world);
   if (existing) {
     existing.customGround = ground ?? null;
+    existing.walkRecovery = safeRecovery;
     return;
   }
   if (!world.ring) {
@@ -145,6 +162,7 @@ export function setPlayerGround(world: World, ground: Ground | null): void {
         rebaseCount: 0,
       },
       customGround: ground ?? null,
+      walkRecovery: safeRecovery,
       defaultGround: null,
       lastRing: null,
       lastMode: world.view?.mode ?? 'walk',
@@ -156,6 +174,7 @@ export function setPlayerGround(world: World, ground: Ground | null): void {
   }
   const rt = getOrCreateRuntime(world, world.ring);
   rt.customGround = ground ?? null;
+  rt.walkRecovery = safeRecovery;
 }
 
 /** Returns the live capsule state for `world` (useful for tests and HUD/debug). */
@@ -292,7 +311,56 @@ function keepClearOfSpinAxis(capsule: CapsuleState, radiusM: number, circumferen
   }
 }
 const SPIN_AXIS_CLEARANCE_M = 2;
+const WALK_UNDER_TERRAIN_TOLERANCE_M = 0.45;
 const scratchAxisFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchSafetyFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+/**
+ * Hard Walk-mode safety invariant: ensures the capsule can never fall underneath the terrain
+ * shell into the underside void or remain trapped inside solid ground after excavation, undo,
+ * fill, or steep-slope contact, while allowing free traversal inside carved pits and tunnels.
+ */
+function enforceWalkUnderTerrainSafety(
+  rt: PlayerRuntime,
+  ground: Ground,
+  circumferenceM: number,
+): void {
+  const foot = getFootPos(rt.capsule, circumferenceM, scratchSafetyFoot);
+  if (!isFiniteRingPos(foot)) return;
+
+  let recoveryH: number | null = null;
+  if (rt.walkRecovery !== null) {
+    try {
+      recoveryH = rt.walkRecovery(foot);
+    } catch {
+      recoveryH = null;
+    }
+  } else if (rt.customGround === null) {
+    // Untouched ring default ground is a single-valued heightfield (no caves/tunnels).
+    let groundH = Number.NaN;
+    try {
+      groundH = ground.heightAt(foot.ts0, foot.s, foot.u);
+    } catch {
+      groundH = Number.NaN;
+    }
+    if (Number.isFinite(groundH) && foot.h < groundH - WALK_UNDER_TERRAIN_TOLERANCE_M) {
+      recoveryH = groundH;
+    }
+  }
+
+  if (recoveryH !== null && Number.isFinite(recoveryH)) {
+    const deltaH = recoveryH - foot.h;
+    if (Number.isFinite(deltaH) && deltaH > 0) {
+      rt.capsule.localH += deltaH;
+    }
+    if (rt.capsule.velH < 0) rt.capsule.velH = 0;
+    rt.capsule.grounded = true;
+    rt.capsule.onSteepSlope = false;
+    rt.capsule.groundNormal[0] = 0;
+    rt.capsule.groundNormal[1] = 0;
+    rt.capsule.groundNormal[2] = 1;
+  }
+}
 
 function resetRuntimeOnRingDetach(world: World): void {
   if (!isWorldObject(world)) return;
@@ -509,6 +577,7 @@ export const system: System = {
         spinFrame,
       );
       if (spinFrame !== undefined) keepClearOfSpinAxis(rt.capsule, ring.radiusM, C);
+      enforceWalkUnderTerrainSafety(rt, ground, C);
       if (feelEnabled && wasGroundedBeforeStep && rt.capsule.grounded && !effectiveJumpPressed) {
         const footHAfterStep = rt.capsule.origin.h + rt.capsule.localH;
         applyTraversalStepSmoothing(rt.feel, footHAfterStep - footHBeforeStep, reducedMotion);

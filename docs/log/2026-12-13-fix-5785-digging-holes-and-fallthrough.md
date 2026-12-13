@@ -3,20 +3,34 @@
 - **Tool / model:** Antigravity (`dig-cutout-collision`)
 - **Issue:** `#5785` (`[bug] P0 Digging breaks terrain: ground holes appear when turning around and Walk player falls underneath the terrain shell`)
 - **Branch:** `antigravity/fix-digging-holes-and-fallthrough`
-- **Coordination:** Disjoint from `#5781` (`apps/web/src/digging/**`, `apps/web/src/flags/digging.ts`, `packages/audio/src/**`); owns `packages/render/src/digging/**`, terrain cutout integration in `packages/render/src/terrain/**` and `packages/render/src/terrain-clipmap/**`, and carved-terrain collision / Walk under-terrain safety in `packages/sim/src/digging/**` and `packages/sim/src/player/**`.
+- **Coordination:** Strictly disjoint from `#5781` (`apps/web/src/digging/**`, `apps/web/src/flags/digging.ts`, `packages/audio/src/**`). Touches only `packages/render/src/digging/**`, terrain cutout integration in `packages/render/src/terrain/**`, and carved-terrain Walk collision / under-terrain recovery in `packages/sim/src/digging/**` and `packages/sim/src/player/**`.
 
-## Investigation Findings (In Progress)
+## Root Causes Found
 
-1. **Render cutout void holes (`packages/render/src/terrain/pass.ts`, `terrain.wgsl`, `digging/pass.ts`):**
-   - `TerrainPass.#uploadDigCutouts` currently deduplicates cutouts purely in 2D `(s, u, spanM)` and discards `origin.h`, causing `isInDigCutout(in.digSU)` in `terrain.wgsl` (and `fsPrepass` / `fsPrepassFar` / `terrain-clipmap-fs.wgsl`) to discard terrain fragments at *all* elevations inside a `16 m × 16 m` column.
-   - On sloping terrain (reproduced directly on `/r/rakar-heza?class=bishop` at both `(ts0=0, s=0, u=0)` and `(ts0=5, s=32, u=0)`), ghost-neighbour chunks and columns crossing `16 m` vertical chunk boundaries (`ch = 11 / 12` at `h = 192 m`, `ch = 14 / 15` at `h = 240 m`) produce `0`-triangle chunks or partial-footprint meshes (e.g. `Chunk 0:-2:15` covering only `u ∈ [12.98, 15.97]` while `groundH ∈ [232.34, 240.94]`), punching large sky/void holes through the terrain shell when turning around.
-   - `TerrainPass` also cuts out footprints immediately when `setDigCutouts` is called, even before `DiggingPass.#drainUploads` (capped at `4` chunks/frame) has meshed/uploaded a chunk, or when `DiggingPass` drops/skips a chunk (0 triangles, capacity, or Option B window).
-2. **Walk collision & under-terrain recovery (`packages/sim/src/player/**`, `packages/sim/src/digging/**`):**
-   - Auditing carved-volume collision, overhang/ceiling pushdown, and missing steady-state Walk under-terrain safety invariant / recovery guard.
+1. **2D-only terrain cutouts vs 3D vertical chunks (`packages/render/src/terrain/pass.ts`, `terrain.wgsl`):**
+   - `TerrainPass.#uploadDigCutouts` previously discarded `origin.h` and collapsed cutouts to 2D `(s, u, spanM)` rectangles, causing `isInDigCutout` in `fs`, `fsPrepass`, `fsPrepassFar`, and `terrain-clipmap` (`fsClipmap` / `fsClipmapFar`) to discard terrain at *every* elevation in a `16 m × 16 m` column.
+   - Reproduced directly on `/r/rakar-heza?class=bishop` at both `(ts0=0, s=0, u=0)` (`h = 251.61 m`) and `(ts0=5, s=32, u=0)` (`h = 194.49 m`, `2.49 m` above the `ch=11/12` `h=192 m` plane): ghost-neighbour chunks (`0`-triangle all-solid chunks like `21:-1:11` and partial-footprint sloped chunks like `0:-2:15` covering only `u ∈ [12.98, 15.97]` while `groundH ∈ [232.34, 240.94]`) punched large sky/void holes through the ground whenever turning around.
+2. **Unsynchronized `TerrainPass` cutouts vs live `DiggingPass` drawn chunks & sloped perimeter cracks (`packages/render/src/digging/pass.ts`, `packages/render/src/terrain/pass.ts`):**
+   - `TerrainPass` discarded terrain immediately on `setDigCutouts`, even for chunks still queued behind `DiggingPass`'s `4 chunks/frame` upload cap, 0-triangle chunks, Option B excluded chunks, or culled chunks.
+   - Non-adjacent outer cutout rims used a `0.05 m` inset (`[ds - 0.45, ds + 15.45]`), whereas Naive Surface Nets boundary dual cells (`cs = 0` in `[-1, 0]` and `cs = 16` in `[15, 16]`) can shift inward up to `0.0` and `15.0` on sloped terrain, opening cracks along outer borders.
+   - `DiggingPass`'s `DIG_LARGE_RING` threshold (`maxDrawS < safeR * 0.05`) extended past `sincSafe`'s `|theta| < 0.01` Taylor branch, risking `depthCompare: 'equal'` mismatch during async prepass/lit specialization; curvature padding in frustum culling also omitted the `|h * cs| / safeR` cylinder-shift term.
+3. **Walk ceiling/overhang pushdown & missing steady-state under-terrain safety invariant (`packages/sim/src/player/capsule.ts`, `packages/sim/src/player/system.ts`, `packages/sim/src/digging/system.ts`):**
+   - In `stepCapsule`, hitting a downward-facing ceiling/overhang normal (`nh < -0.01`) while grounded projected `remH -= dot * nh < 0` *after* the grounded downward-clamp, and pushed `curH` downward via `hitH + nh * SKIN_WIDTH_M`. Stationary support probes also discarded upward depenetration if terrain rose/steepened underneath the capsule.
+   - `player/system.ts` only checked under-terrain elevation on `ringChanged || modeEntered || teleported`, leaving no steady-state safety invariant when a Walk capsule became buried under a pinched fill/overhang roof, undone pit, or steep-slope contact (reproduced directly with `dEye = +0.85 m` buried inside solid rock after low-roof fill in a pit).
 
-## Planned Fixes
+## Fixes Implemented
 
-- Enforce height-aware 3D cutout bounds and live `DiggingPass` resident-chunk synchronization in `TerrainPass` / `TerrainClipmap` / `DiggingPass` so `TerrainPass` never discards terrain outside covering `DiggingPass` geometry.
-- Fix any `DiggingPass` `DIG_LARGE_RING` prepass/lit parity or perimeter cutout seam issues.
-- Add Walk-mode carved-volume floor/solid safety invariant and under-terrain recovery guard in `packages/sim/src/player/**` + `packages/sim/src/digging/**` with deterministic regression tests.
-- Add real-WebGPU browser regression tests in `packages/render/src/digging/pass.browser.test.ts`.
+- **`packages/render/src/digging/pass.ts`:**
+  - Track chunk `spanM` and distinguish excavated 100%-air chunks (`#allAirChunks`) from 0-triangle all-solid ghost chunks (`sdf >= 0` everywhere, ignored).
+  - Add zero-allocation `collectActiveCutouts(ctx, out)` exposing only chunks actually meshed, uploaded, and drawn this frame (plus excavated all-air chunks sitting directly above a drawn floor chunk in the same column so original surface lids still clear cleanly).
+  - Tighten `DIG_LARGE_RING` to `maxDrawS < safeR * 0.009` (inside `sincSafe`'s exact Taylor domain) and include `|midH * cs| / safeR` + `2.0 m` margin in conservative frustum culling.
+- **`packages/render/src/terrain/terrain.wgsl` & `packages/render/src/terrain/pass.ts`:**
+  - Upgrade `DigCutoutBuffer` to 3D boxes (`su: vec4<f32>`, `h: vec4<f32>`) with union `hBounds`, and check `isInDigCutout(su, h)` across `fs`, `fsPrepass`, `fsPrepassFar`, and `terrain-clipmap` (`fsClipmap` / `fsClipmapFar`, via `commonTail` + `in.rimState.z`).
+  - Synchronize `#uploadDigCutouts` against live `DiggingPass.collectActiveCutouts` when `DiggingPass` is in `ctx.passes`, merge vertically contiguous stacks, compute 3D face adjacency, apply watertight outer inset (`0.55 m` -> `[ds + 0.05, ds + 14.95]` / `[h + 0.05, h + 14.95]`) while keeping exact `0 m` shared interior seams, and tighten non-adjacent outer faces against actual meshed `slot.bounds`.
+- **`packages/sim/src/player/capsule.ts`, `packages/sim/src/player/system.ts`, `packages/sim/src/digging/{state,system}.ts`:**
+  - Prevent grounded ceiling/overhang contacts from pushing capsule feet downward and preserve upward depenetration on stationary support probes.
+  - Add steady-state Walk under-terrain safety & recovery (`enforceWalkUnderTerrainSafety` + zero-alloc carved-volume `createDigWalkRecovery`): guarantees `footH >= foundationHeightAt`, recovers immediately from solid burial (`dFoot > 0.25 m` or `dEye > 0.25 m`), and lifts capsules underneath untouched terrain back onto the surface while allowing unrestricted traversal inside open-air dug pits, shafts, and roofed tunnels.
+
+## Verification
+
+- Pending full off-GPU strict check (`env -u CI pnpm check --strict --browser=none`) and real Apple Metal 3 WebGPU strict check (`env -u CI ARCWARD_BROWSER_WORKERS=2 pnpm check --strict`) including the new 360-degree sloped multi-`ch` + `materialClipmap` regression test in `packages/render/src/digging/pass.browser.test.ts`.

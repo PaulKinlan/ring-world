@@ -64,6 +64,7 @@ const PALETTE_SLOTS = 16;
 const INSTANCE_FLOATS = 8;
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const TRIPLANAR_WRAP_M = 256;
+const DEFAULT_CHUNK_SPAN_M = 16;
 const DEFAULT_MAX_CHUNKS = 256;
 const DEFAULT_MAX_VERTEX_BYTES = 8 * 1024 * 1024 - ((8 * 1024 * 1024) % DIG_VERTEX_STRIDE_BYTES);
 const DEFAULT_MAX_INDEX_BYTES = 4 * 1024 * 1024;
@@ -88,6 +89,25 @@ export interface DiggingPassStats {
   readonly droppedCapacity: number;
   readonly usingF16: boolean;
   readonly pool: DigAtlasStats | null;
+}
+
+/**
+ * Reusable 3D cutout snapshot populated by `DiggingPass.collectActiveCutouts` for `TerrainPass`
+ * so terrain cutouts remain synchronized with chunks actually meshed, uploaded, and drawn this frame.
+ */
+export interface DiggingActiveCutout {
+  ts0: number;
+  s: number;
+  u: number;
+  h: number;
+  spanM: number;
+  hasBounds: boolean;
+  minS: number;
+  maxS: number;
+  minU: number;
+  maxU: number;
+  minH: number;
+  maxH: number;
 }
 
 /**
@@ -179,12 +199,14 @@ type PendingEntry =
       readonly kind: 'mesh';
       readonly key: string;
       readonly origin: RingPos;
+      readonly spanM: number;
       readonly mesh: DigChunkMesh;
     }
   | {
       readonly kind: 'density';
       readonly key: string;
       readonly origin: RingPos;
+      readonly spanM: number;
       readonly chunk: DensityChunkView;
     };
 
@@ -194,6 +216,7 @@ interface ResidentMeta {
   readonly s: number;
   readonly u: number;
   readonly h: number;
+  readonly spanM: number;
   readonly modS: number;
   readonly modU: number;
   readonly modH: number;
@@ -201,8 +224,18 @@ interface ResidentMeta {
   readonly hasRock: boolean;
 }
 
+interface AllAirMeta {
+  readonly key: string;
+  readonly ts0: number;
+  readonly s: number;
+  readonly u: number;
+  readonly h: number;
+  readonly spanM: number;
+}
+
 interface DrawEntry {
   slot: DigChunkSlot;
+  meta: ResidentMeta;
   instanceIndex: number;
   distSq: number;
 }
@@ -297,7 +330,7 @@ function wrapTriplanar(v: number): number {
   return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
-function cloneOrigin(origin: RingPos): Omit<ResidentMeta, 'hasFoundation' | 'hasRock'> {
+function cloneOrigin(origin: RingPos): Omit<ResidentMeta, 'spanM' | 'hasFoundation' | 'hasRock'> {
   const tilesPerWrap = TRIPLANAR_WRAP_M / TILE_BASE_M;
   const tileMod =
     Number.isFinite(origin.ts0) && Number.isInteger(tilesPerWrap) && tilesPerWrap > 0
@@ -396,6 +429,7 @@ export class DiggingPass implements FrameHookPass {
   readonly #pendingKeys: string[] = [];
   readonly #pendingDist: number[] = [];
   readonly #resident = new Map<string, ResidentMeta>();
+  readonly #allAirChunks = new Map<string, AllAirMeta>();
   readonly #draws: DrawEntry[] = [];
   #drawCount = 0;
   #excludedOptionB = 0;
@@ -521,6 +555,7 @@ export class DiggingPass implements FrameHookPass {
       kind: 'mesh',
       key,
       origin: { ts0: origin.ts0, s: origin.s, u: origin.u, h: origin.h },
+      spanM: DEFAULT_CHUNK_SPAN_M,
       mesh,
     });
   }
@@ -528,10 +563,15 @@ export class DiggingPass implements FrameHookPass {
   /** Queues a padded density chunk to be meshed via Naive Surface Nets and uploaded inside the frame budget. */
   enqueueDensityChunk(key: string, origin: RingPos, chunk: DensityChunkView): void {
     if (!isFiniteOrigin(origin)) return;
+    const pad = chunk.pad ?? 1;
+    const voxelSizeM = chunk.voxelSizeM ?? 1;
+    const rawSpan = (chunk.size - 2 * pad) * voxelSizeM;
+    const spanM = Number.isFinite(rawSpan) && rawSpan > 0 ? rawSpan : DEFAULT_CHUNK_SPAN_M;
     this.#pending.set(key, {
       kind: 'density',
       key,
       origin: { ts0: origin.ts0, s: origin.s, u: origin.u, h: origin.h },
+      spanM,
       chunk,
     });
   }
@@ -540,8 +580,9 @@ export class DiggingPass implements FrameHookPass {
   removeChunk(key: string): boolean {
     const hadPending = this.#pending.delete(key);
     const hadResident = this.#resident.delete(key);
+    const hadAir = this.#allAirChunks.delete(key);
     this.#pool?.remove(key);
-    return hadPending || hadResident;
+    return hadPending || hadResident || hadAir;
   }
 
   /** Enables or disables the workbench voxel/chunk-seam grid line overlay (no WebGPU polygonMode required). */
@@ -555,6 +596,7 @@ export class DiggingPass implements FrameHookPass {
     this.#pendingKeys.length = 0;
     this.#pendingDist.length = 0;
     this.#resident.clear();
+    this.#allAirChunks.clear();
     this.#pool?.clear();
     this.#draws.length = 0;
     this.#drawCount = 0;
@@ -567,6 +609,7 @@ export class DiggingPass implements FrameHookPass {
 
   #releaseGpuResources(): void {
     this.#resident.clear();
+    this.#allAirChunks.clear();
     this.#draws.length = 0;
     this.#drawCount = 0;
     this.#excludedOptionB = 0;
@@ -919,10 +962,29 @@ export class DiggingPass implements FrameHookPass {
       }
       if (res.slot === null) {
         this.#resident.delete(key);
+        if (entry.kind === 'density') {
+          const sign = entry.chunk.positiveIsSolid === false ? -1 : 1;
+          const isAllAir = entry.chunk.sdf.length > 0 && (entry.chunk.sdf[0] ?? 0) * sign < 0;
+          if (isAllAir) {
+            this.#allAirChunks.set(key, {
+              key,
+              ts0: entry.origin.ts0,
+              s: entry.origin.s,
+              u: entry.origin.u,
+              h: entry.origin.h,
+              spanM: entry.spanM,
+            });
+          } else {
+            this.#allAirChunks.delete(key);
+          }
+        } else {
+          this.#allAirChunks.delete(key);
+        }
       } else {
+        this.#allAirChunks.delete(key);
         const base = cloneOrigin(entry.origin);
         const { hasFoundation, hasRock } = classifyChunkMaterials(mesh.materials);
-        this.#resident.set(key, { ...base, key, hasFoundation, hasRock });
+        this.#resident.set(key, { ...base, key, spanM: entry.spanM, hasFoundation, hasRock });
       }
       this.#lastFrameUploads += 1;
       this.#totalUploads += 1;
@@ -1056,8 +1118,11 @@ export class DiggingPass implements FrameHookPass {
           const cs = ds + 0.5 * (b.minS + b.maxS);
           const cu = du + 0.5 * (b.minU + b.maxU);
           const ch = dh + 0.5 * (b.minH + b.maxH);
-          const curvPad = Math.min(16, (cs * cs) / (2 * safeR));
-          const r = Math.hypot(hs, hu, hh) + curvPad + 1.0;
+          const midH = meta.h + 0.5 * (b.minH + b.maxH);
+          const curvPad =
+            Math.min(32, (cs * cs) / (2 * safeR)) +
+            Math.min(32, (Math.abs(midH) * Math.abs(cs)) / safeR);
+          const r = Math.hypot(hs, hu, hh) + curvPad + 2.0;
           if (cullActive) {
             const z = cs * fx + cu * fy + ch * fz;
             if (z + r < NEAR_M) continue;
@@ -1094,10 +1159,11 @@ export class DiggingPass implements FrameHookPass {
 
       let draw = this.#draws[instanceIndex];
       if (!draw) {
-        draw = { slot, instanceIndex, distSq };
+        draw = { slot, meta, instanceIndex, distSq };
         this.#draws[instanceIndex] = draw;
       } else {
         draw.slot = slot;
+        draw.meta = meta;
         draw.instanceIndex = instanceIndex;
         draw.distSq = distSq;
       }
@@ -1123,7 +1189,9 @@ export class DiggingPass implements FrameHookPass {
       const hasFoundation = anyFoundation;
       const hasRock = anyRock || !anyFoundation;
       const detailTier = minDrawDist >= 68 ? 0 : minDrawDist >= 44 ? 1 : 2;
-      const largeRing = safeR >= 50_000 && maxDrawS < safeR * 0.05;
+      // Stay strictly inside `sincSafe`'s Taylor branch (`|theta| < 0.01`) so `vsPrepass` and
+      // `vs` always produce bit-identical clip depth across async specialization (`depthCompare: 'equal'`).
+      const largeRing = safeR >= 50_000 && maxDrawS < safeR * 0.009;
       this.#activeSpecKey = encodeLitSpecKey(hasFoundation, hasRock, detailTier, largeRing);
       this.#activePrepassKey = encodePrepassSpecKey(hasFoundation, hasRock, largeRing);
       const wordCount = instanceIndex * INSTANCE_FLOATS;
@@ -1293,6 +1361,152 @@ export class DiggingPass implements FrameHookPass {
       this.#pendingSpecPromises.add(specPromise);
     }
     return fallback;
+  }
+
+  /**
+   * Populates `out` (reusing existing entries for zero steady-state allocation) with every 3D
+   * chunk box that `DiggingPass` has meshed, uploaded, and kept visible for `ctx` this frame
+   * (plus any all-air excavated chunks sitting above a drawn floor chunk in the same column).
+   * Guarantees `TerrainPass` never discards terrain for pending, 0-triangle solid, Option B,
+   * capacity-dropped, or culled chunks.
+   */
+  collectActiveCutouts(baseCtx: FrameContext, out: DiggingActiveCutout[]): number {
+    const ctx = baseCtx as HifiFrameContext | null | undefined;
+    if (
+      this.#destroyed ||
+      !ctx ||
+      !ctx.encoder ||
+      !ctx.ring ||
+      !ctx.view ||
+      !this.#device ||
+      !this.#pool ||
+      !this.#instanceBuffer
+    ) {
+      return 0;
+    }
+    this.#prepareFrame(ctx);
+    const drawnCount = this.#drawCount;
+    if (drawnCount === 0) return 0;
+
+    let count = 0;
+    for (let i = 0; i < drawnCount; i++) {
+      const d = this.#draws[i];
+      if (!d) continue;
+      const meta = d.meta;
+      const b = d.slot.bounds;
+      const hasBounds =
+        Number.isFinite(b.minS) &&
+        Number.isFinite(b.maxS) &&
+        Number.isFinite(b.minU) &&
+        Number.isFinite(b.maxU) &&
+        Number.isFinite(b.minH) &&
+        Number.isFinite(b.maxH) &&
+        b.maxS > b.minS &&
+        b.maxU > b.minU;
+      let dst = out[count];
+      if (!dst) {
+        dst = {
+          ts0: meta.ts0,
+          s: meta.s,
+          u: meta.u,
+          h: meta.h,
+          spanM: meta.spanM,
+          hasBounds,
+          minS: hasBounds ? b.minS : 0,
+          maxS: hasBounds ? b.maxS : 0,
+          minU: hasBounds ? b.minU : 0,
+          maxU: hasBounds ? b.maxU : 0,
+          minH: hasBounds ? b.minH : 0,
+          maxH: hasBounds ? b.maxH : 0,
+        };
+        out[count] = dst;
+      } else {
+        dst.ts0 = meta.ts0;
+        dst.s = meta.s;
+        dst.u = meta.u;
+        dst.h = meta.h;
+        dst.spanM = meta.spanM;
+        dst.hasBounds = hasBounds;
+        dst.minS = hasBounds ? b.minS : 0;
+        dst.maxS = hasBounds ? b.maxS : 0;
+        dst.minU = hasBounds ? b.minU : 0;
+        dst.maxU = hasBounds ? b.maxU : 0;
+        dst.minH = hasBounds ? b.minH : 0;
+        dst.maxH = hasBounds ? b.maxH : 0;
+      }
+      count += 1;
+    }
+
+    if (this.#allAirChunks.size > 0) {
+      const C = ctx.ring.circumferenceM;
+      const hasOptionBWindows = diggingOneillBandPairCount(ctx.ring) > 0;
+      const baseDrawn = count;
+      for (const air of this.#allAirChunks.values()) {
+        let hasFloorBelow = false;
+        for (let j = 0; j < baseDrawn; j++) {
+          const floor = out[j] as DiggingActiveCutout;
+          if (
+            floor.h < air.h - 1e-3 &&
+            Math.abs(floor.u - air.u) <= 1e-3 &&
+            Math.abs(floor.spanM - air.spanM) <= 1e-3
+          ) {
+            this.#originScratch.ts0 = floor.ts0;
+            this.#originScratch.s = floor.s;
+            this.#originScratch.u = floor.u;
+            this.#originScratch.h = floor.h;
+            const ds = safeDiggingDeltaS(this.#originScratch, air, C);
+            if (Math.abs(ds) <= 1e-3) {
+              hasFloorBelow = true;
+              break;
+            }
+          }
+        }
+        if (!hasFloorBelow) continue;
+        if (hasOptionBWindows) {
+          this.#originScratch.ts0 = air.ts0;
+          this.#originScratch.s = air.s + air.spanM * 0.5;
+          this.#originScratch.u = air.u;
+          this.#originScratch.h = air.h;
+          if (isDiggingPosInOneillWindow(ctx.ring, this.#originScratch)) {
+            continue;
+          }
+        }
+        let dst = out[count];
+        if (!dst) {
+          dst = {
+            ts0: air.ts0,
+            s: air.s,
+            u: air.u,
+            h: air.h,
+            spanM: air.spanM,
+            hasBounds: false,
+            minS: 0,
+            maxS: 0,
+            minU: 0,
+            maxU: 0,
+            minH: 0,
+            maxH: 0,
+          };
+          out[count] = dst;
+        } else {
+          dst.ts0 = air.ts0;
+          dst.s = air.s;
+          dst.u = air.u;
+          dst.h = air.h;
+          dst.spanM = air.spanM;
+          dst.hasBounds = false;
+          dst.minS = 0;
+          dst.maxS = 0;
+          dst.minU = 0;
+          dst.maxU = 0;
+          dst.minH = 0;
+          dst.maxH = 0;
+        }
+        count += 1;
+      }
+    }
+
+    return count;
   }
 
   prepass(baseCtx: FrameContext, pass: GPURenderPassEncoder): void {
