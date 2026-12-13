@@ -4,9 +4,14 @@ export {
   type CameraFovSimMessage,
   CRAFT_TELEMETRY_EVERY,
   isCameraFovSimMessage,
+  isSidekickPlaceSimMessage,
+  isSidekickSessionSimMessage,
+  type SidekickPlaceSimMessage,
+  type SidekickSessionSimMessage,
   type SimWorkerHandle,
   type SimWorkerOptions,
   startSimWorker,
+  type TrustedSidekickSession,
   VIEW_MESSAGE_EVERY,
 } from '../worker.ts';
 export {
