@@ -27,6 +27,7 @@ import {
 import { CARVE_KERNEL_WASM_B64 } from './bytes.ts';
 import {
   CARVE_WASM_MAX_N,
+  disposeCarveWasmInstance,
   ensureBucketItemsCapacity,
   getWaterCarveWasmRuntime,
   hasWaterCarveWasmRuntime,
@@ -363,5 +364,25 @@ describe('worldgen water-carve WAT/WASM kernel (#1492)', () => {
     expect(ensureBucketItemsCapacity(rt, 1.5)).toBe(false);
     expect(ensureBucketItemsCapacity(rt, 0x2000_0000)).toBe(false);
     expect(ensureBucketItemsCapacity(rt, 64)).toBe(true);
+  });
+
+  it('disposes linear WASM memory without dropping compiled module and keeps bit-exact parity after re-instantiation', () => {
+    const { spec } = ringSpecFromName('carve-dispose-test', presets.small);
+    const ctx = ringContext(spec);
+    const pid = provinceIdAt(ctx, 0, 0, ctx.halfWidthM * 0.15);
+    const net = generateWaterNetworkForCarve(ctx, pid);
+
+    const before = prepareProvince(ctx, net);
+    const rt1 = getWaterCarveWasmRuntime();
+    expect(rt1).not.toBeNull();
+
+    disposeCarveWasmInstance();
+    expect(hasWaterCarveWasmRuntime()).toBe(true);
+
+    const after = prepareProvince(ctx, net);
+    const rt2 = getWaterCarveWasmRuntime();
+    expect(rt2).not.toBeNull();
+    expect(rt2).not.toBe(rt1);
+    expectCarveEqual(after, before);
   });
 });

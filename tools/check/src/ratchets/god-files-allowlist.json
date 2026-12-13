@@ -226,6 +226,7 @@
   "packages/render/src/iceberg-drift/pass.ts": 799,
   "packages/render/src/inscriptions/pass.ts": 804,
   "packages/render/src/inscriptions/workbench.ts": 1089,
+  "packages/render/src/kelp-forest/pass.ts": 663,
   "packages/render/src/lagoon-shafts/pass.ts": 689,
   "packages/render/src/lagoon-shafts/placement.ts": 805,
   "packages/render/src/langmuir-foam/pass.ts": 686,

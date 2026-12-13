@@ -63,9 +63,12 @@ function positionAtT(
     s = 0;
   }
   const ts0Sum = start.ts0 + carry;
-  const ts0 = Number.isFinite(ts0Sum)
-    ? floorMod(ts0Sum, tilesAround0)
-    : floorMod(floorMod(start.ts0, tilesAround0) + floorMod(carry, tilesAround0), tilesAround0);
+  const ts0 =
+    ts0Sum >= 0 && ts0Sum < tilesAround0
+      ? ts0Sum
+      : Number.isFinite(ts0Sum)
+        ? floorMod(ts0Sum, tilesAround0)
+        : floorMod(floorMod(start.ts0, tilesAround0) + floorMod(carry, tilesAround0), tilesAround0);
   return {
     ts0,
     s,
@@ -98,12 +101,13 @@ function clearanceAtT(
     s = 0;
   }
   const ts0Sum = start.ts0 + carry;
-  const ts0 = Number.isFinite(ts0Sum)
-    ? floorMod(ts0Sum, ctx.tilesAround0)
-    : floorMod(
-        floorMod(start.ts0, ctx.tilesAround0) + floorMod(carry, ctx.tilesAround0),
-        ctx.tilesAround0,
-      );
+  const tilesAround0 = ctx.tilesAround0;
+  const ts0 =
+    ts0Sum >= 0 && ts0Sum < tilesAround0
+      ? ts0Sum
+      : Number.isFinite(ts0Sum)
+        ? floorMod(ts0Sum, tilesAround0)
+        : floorMod(floorMod(start.ts0, tilesAround0) + floorMod(carry, tilesAround0), tilesAround0);
   const groundH =
     custom !== null
       ? custom.heightAt(ctx, ts0, s, u)

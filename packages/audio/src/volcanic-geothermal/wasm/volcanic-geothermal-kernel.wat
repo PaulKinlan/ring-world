@@ -13,7 +13,7 @@
 ;;   17408 .. 33791 : outR[4096]   (f32 stereo right output)
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; Denormal flush matching engine.ts `Math.abs(v) < 1e-24 ? 0 : v`.
   (func $flushDenormal (param $v f64) (result f64)

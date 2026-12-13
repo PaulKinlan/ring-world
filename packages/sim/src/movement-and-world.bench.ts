@@ -76,7 +76,6 @@ import { CRASH_REPLAY_FORMAT_VERSION, type CrashReplayTrace } from './replay/typ
 import { solveRimClimbProfile, solveRimReentryProfile } from './rim-ascender/model.ts';
 import { setRimAscenderWasmEnabled } from './rim-ascender/wasm/runtime.ts';
 import { computeGlideReach } from './soaring/computer.ts';
-import { setSoaringWasmEnabled } from './soaring/wasm/runtime.ts';
 import {
   sampleCompressedRideTrajectory,
   sampleCompressedRideTrajectoryTs,
@@ -90,12 +89,7 @@ const BENCH_OPTS = { time: 60, warmupTime: 20 } as const;
 const GREAT_RING: RingSpec = ringSpecFromSeed(0x2026_5638n, 'great', presets.great).spec;
 const SMALL_RING: RingSpec = ringSpecFromSeed(0x2026_5639n, 'small', presets.small).spec;
 
-const TREE_SHAKEN_SIM_WASMS = new Set([
-  'ecology/wasm/ecology-kernel.wasm',
-  'rim-ascender/wasm/rim-ascender-kernel.wasm',
-  'soaring/wasm/soaring-kernel.wasm',
-  'survival/wasm/survival-kernel.wasm',
-]);
+const TREE_SHAKEN_SIM_WASMS = new Set(['rim-ascender/wasm/rim-ascender-kernel.wasm']);
 
 let sink = 0;
 
@@ -326,12 +320,12 @@ function formatAmortSummary(
 }
 
 // ---------------------------------------------------------------------------
-// Test 1: Complete 26/26 @arcward/sim WASM Binary & Lifecycle Inventory
+// Test 1: Complete 23/23 @arcward/sim WASM Binary & Lifecycle Inventory
 // ---------------------------------------------------------------------------
 
-test('sim-wasm inventory: 26/26 kernels binary section, cold compile & residency audit', async () => {
+test('sim-wasm inventory: 23/23 kernels binary section, cold compile & residency audit', async () => {
   const discovered = discoverAllSimWasmFiles(SRC_DIR);
-  expect(discovered).toHaveLength(26);
+  expect(discovered).toHaveLength(23);
 
   // One-time V8 WASM engine init warmup (Design 70 §4).
   const emptyWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -347,7 +341,7 @@ test('sim-wasm inventory: 26/26 kernels binary section, cold compile & residency
     metas.push(meta);
   }
 
-  console.log('\n=== @arcward/sim 26-WASM Binary, Cold Compile & Residency Table ===');
+  console.log('\n=== @arcward/sim 23-WASM Binary, Cold Compile & Residency Table ===');
   console.log(
     '| # | Kernel | Raw (B) | Pages (init/max) | Grow | SIMD | Eager Decode | Shipped | Cold Total (ms) |',
   );
@@ -364,9 +358,9 @@ test('sim-wasm inventory: 26/26 kernels binary section, cold compile & residency
   const treeShaken = metas.filter((m) => m.treeShaken).length;
   const coldSum = metas.reduce((a, m) => a + m.coldTotalMs, 0);
   console.log(
-    `Summary (26 sim WASMs): pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unbounded}, eagerTopLevelDecode=${eager}, treeShaken=${treeShaken}, coldSum=${coldSum.toFixed(2)} ms\n`,
+    `Summary (23 sim WASMs): pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unbounded}, eagerTopLevelDecode=${eager}, treeShaken=${treeShaken}, coldSum=${coldSum.toFixed(2)} ms\n`,
   );
-  expect(treeShaken).toBe(4);
+  expect(treeShaken).toBe(1);
 });
 
 // ---------------------------------------------------------------------------
@@ -602,12 +596,6 @@ test('movement/aero-ballistics: soaring, rim-ascender & coriolis-hops (pure-ts F
   try {
     const r = await bench.compare(
       bench('soaring glideReach pure-ts', () => {
-        setSoaringWasmEnabled(false);
-        const reach = computeGlideReach(GREAT_RING, glideQuery);
-        sink += reach.maxReachM;
-      }),
-      bench('soaring glideReach wasm', () => {
-        setSoaringWasmEnabled(true);
         const reach = computeGlideReach(GREAT_RING, glideQuery);
         sink += reach.maxReachM;
       }),
@@ -635,13 +623,9 @@ test('movement/aero-ballistics: soaring, rim-ascender & coriolis-hops (pure-ts F
       }),
       BENCH_OPTS,
     );
+    const soarUs = r.get('soaring glideReach pure-ts').latency.mean * 1000;
     console.log(
-      formatAmortSummary(
-        'soaring/glideReach',
-        'soaring/wasm/soaring-kernel.wasm',
-        r.get('soaring glideReach pure-ts').latency.mean * 1000,
-        r.get('soaring glideReach wasm').latency.mean * 1000,
-      ),
+      `sim-wasm\tsoaring/glideReach        \tts ${soarUs.toFixed(2).padStart(7)} us\t(pure-TS only)`,
     );
     console.log(
       formatAmortSummary(
@@ -661,7 +645,6 @@ test('movement/aero-ballistics: soaring, rim-ascender & coriolis-hops (pure-ts F
     );
     expect(Number.isFinite(sink)).toBe(true);
   } finally {
-    setSoaringWasmEnabled(true);
     setRimAscenderWasmEnabled(true);
     setCoriolisHopsWasmEnabled(true);
   }

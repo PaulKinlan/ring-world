@@ -4,9 +4,16 @@
 // `import()` loaders so dormant optional passes stay in split on-demand chunks off bare `/`.
 //
 // Parity with every `src/*/pass.ts` on disk is enforced statically by `passes-lazy.test.ts`.
-import type { RingSpec } from '@arcward/core';
+import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import type {
+  LifeDensityMode,
+  MicroEcologyPassControl,
+  VistaEcology,
+} from './micro-ecology-director.ts';
 import {
   enabledLazyPasses,
+  MANAGED_MICRO_ECOLOGY_IDS as ids,
   isPassEnabled,
   type LazyPassEntry,
   type PassEntry,
@@ -15,6 +22,85 @@ import {
 } from './pass-filter.ts';
 
 export { enabledLazyPasses, isPassEnabled, type LazyPassEntry, type PassMeta };
+
+export function lazySlot(e: LazyPassEntry) {
+  return { id: e.id, meta: e.meta, module: null, load: e.load, loadPromise: null };
+}
+
+/** A per-renderer gate. Keep URL pins separate from admission, including on
+ * device recovery. Standalone main-thread workbenches retain direct flags. */
+export class LazyEcology {
+  readonly flags: Set<string>;
+  #director?: VistaEcology;
+  #mode: LifeDensityMode = 'minimal';
+  #loading = false;
+  #destroyed = false;
+  readonly #requested: ReadonlySet<string>;
+
+  constructor(
+    requested: ReadonlySet<string>,
+    listen = typeof document === 'undefined' && typeof globalThis.addEventListener === 'function',
+  ) {
+    this.#requested = requested;
+    this.flags = new Set(requested);
+    if (!listen) return;
+    for (const id of ids) this.flags.delete(id);
+    globalThis.addEventListener('message', this.#receive);
+  }
+
+  readonly #receive = (ev: MessageEvent): void => {
+    const mode = ev.data?.__arcwardLifeDensity;
+    if (mode === 'minimal' || mode === 'serene' || mode === 'rich') void this.setMode(mode);
+  };
+
+  async setMode(mode: LifeDensityMode): Promise<void> {
+    this.#mode = mode;
+    if (this.#director) {
+      this.#director.mode = mode;
+      return;
+    }
+    if (mode === 'minimal' || this.#loading || this.#destroyed) return;
+    this.#loading = true;
+    try {
+      const { VistaEcology } = await import('./micro-ecology-director.ts');
+      if (!this.#destroyed) this.#director = new VistaEcology(this.#mode, this.#requested);
+    } catch (error) {
+      obs.error(error, { kind: 'render.ecology.load' });
+    } finally {
+      this.#loading = false;
+    }
+  }
+
+  frame<T extends { id: string }>(
+    ctx: FrameContext & { dtS?: number },
+    passes: readonly RenderPass[],
+    slots: readonly T[],
+  ): T[] | null {
+    const mask = this.#director?.frame(ctx, passes);
+    if (!mask) return null;
+    const pending = [] as T[];
+    for (let i = 0; i < ids.length; i++) {
+      if (!(mask & (1 << i))) continue;
+      const id = ids[i];
+      if (!id) continue;
+      const slot = slots.find((s) => s.id === id);
+      if (slot) {
+        this.flags.add(id);
+        pending.push(slot);
+      }
+    }
+    return pending.length ? pending : null;
+  }
+
+  allow(pass: RenderPass & MicroEcologyPassControl): boolean {
+    return this.#director?.allow(pass) ?? true;
+  }
+
+  destroy(): void {
+    this.#destroyed = true;
+    globalThis.removeEventListener?.('message', this.#receive);
+  }
+}
 
 /**
  * Static flag and supersession metadata for every `src/<id>/pass.ts` module in `@arcward/render`.
@@ -91,6 +177,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'ice-halo': { flag: 'ice-halo' },
   'iceberg-drift': { flag: 'iceberg-drift' },
   inscriptions: { flag: 'lore-decoder' },
+  'kelp-forest': { flag: 'kelp-forest' },
   'lagoon-shafts': { flag: 'lagoon-shafts' },
   'landing-beacons': { flag: 'landing-beacons' },
   'langmuir-foam': { flag: 'langmuir-foam' },
@@ -110,6 +197,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'parhelic-circle': { flag: 'parhelic-circle' },
   post: { flag: 'render-post' },
   prepass: { flag: 'render-hifi' },
+  'reef-shoals': { flag: 'reef-shoals' },
   reflections: { flag: 'render-reflections' },
   resolve: { flag: 'taa' },
   'rim-aurora': { flag: 'rim-aurora' },
