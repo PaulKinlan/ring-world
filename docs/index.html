@@ -6,17 +6,17 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#070b14" />
     <title>Arcward — Procedural Orbital Rings in WebGPU</title>
-    <meta name="description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and design decisions." />
+    <meta name="description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and player changelog." />
     <link rel="canonical" href="https://paulkinlan.github.io/ring-world/" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Arcward" />
     <meta property="og:title" content="Arcward — Procedural Orbital Rings in WebGPU" />
-    <meta property="og:description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and design decisions." />
+    <meta property="og:description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and player changelog." />
     <meta property="og:url" content="https://paulkinlan.github.io/ring-world/" />
     <meta property="og:image" content="https://paulkinlan.github.io/ring-world/site-assets/hero-ringworld.jpg" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Arcward — Procedural Orbital Rings in WebGPU" />
-    <meta name="twitter:description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and design decisions." />
+    <meta name="twitter:description" content="Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and player changelog." />
     <meta name="twitter:image" content="https://paulkinlan.github.io/ring-world/site-assets/hero-ringworld.jpg" />
     <link rel="stylesheet" href="./site.css" />
   </head>
@@ -36,7 +36,6 @@
           <a class="nav-link" href="./#goals">Goals</a>
           <a class="nav-link" href="./architecture/">Architecture</a>
           <a class="nav-link" href="./research/">Benchmarks</a>
-          <a class="nav-link" href="./decisions/">Decisions</a>
           <a class="nav-link" href="./changelog/">Changelog</a>
           <a class="nav-link nav-ext" href="https://github.com/PaulKinlan/ring-world" target="_blank" rel="noopener noreferrer">GitHub</a>
         </nav>
@@ -138,16 +137,16 @@
             </div>
 
             <div class="bento-wrap">
-              <a class="bento-card" href="./decisions/">
+              <a class="bento-card" href="./changelog/">
                 <div class="bento-top">
                   <div>
-                    <h2>Design Decisions &amp; Changelog</h2>
+                    <h2>Player Changelog</h2>
                     <p class="bento-desc">
-                      Every accepted architectural choice recorded in the repo alongside plain-English player release notes.
+                      Plain-English release highlights for explorers visiting arcward.app, paired with live WebGPU deep links.
                     </p>
                   </div>
                   <svg class="bento-svg" viewBox="0 0 160 110" width="160" height="110" role="img" aria-label="Orbital arc sightlines and milestone ticks">
-  <title>Design decisions and changelog arc</title>
+  <title>Player changelog milestones arc</title>
   <g fill="none" stroke-linecap="round">
     <path d="M 32 94 A 72 72 0 0 1 134 22" stroke="rgba(125,211,252,0.55)" stroke-width="1.5" />
     <path d="M 46 94 A 58 58 0 0 1 134 36" stroke="rgba(125,211,252,0.24)" stroke-width="1" stroke-dasharray="3 3" />
@@ -160,8 +159,8 @@
 </svg>
                 </div>
                 <div class="bento-foot">
-                  <span class="num">03 / 155 Accepted Decisions &middot; Releases</span>
-                  <span>Browse &rarr;</span>
+                  <span class="num">03 / 6 Shipped Releases &middot; Live Links</span>
+                  <span>Read &rarr;</span>
                 </div>
               </a>
             </div>
@@ -331,7 +330,7 @@
               <p class="eyebrow">Living Engineering Record</p>
               <h2>Canonical blueprints &amp; latest milestone</h2>
               <p class="lead">
-                Parsed straight from <span class="mono">docs/design/README.md</span> and <span class="mono">docs/decisions/</span> so this homepage stays anchored to the repository.
+                Parsed straight from <span class="mono">docs/design/README.md</span> and <span class="mono">docs/changelog/</span> so this homepage stays anchored to the repository.
               </p>
             </div>
             <a class="btn btn-secondary" href="./research/">LLM-WASM &amp; Benchmarks &rarr;</a>
@@ -340,12 +339,12 @@
             <div class="panel">
               <div class="card-meta">
                 <span>LATEST MILESTONE</span>
-                <time class="num" datetime="2026-12-13">2026-12-13</time>
+                <time class="num" datetime="2026-12-12">2026-12-12</time>
               </div>
-              <h3>Modular fauna, alien canopies, diegetic horizon cues &amp; Metal 3 pass budgets</h3>
-              <p>Every ring now evolves its own Spore-style articulated fauna, 5 procedural alien canopy archetypes with PBR frond cards, 8 ring-native micro-ecologies governed by a Serenity Director, and horizon exploration cues — alongside major 1440p WebGPU, v128 SIMD, and cold-boot speedups.</p>
+              <h3>Calmer skies and automatic lighter graphics</h3>
+              <p>Default views frame the orbital arch, shifting clouds, and coastline cleanly while keeping extra optical sky effects one click away and adapting quality on laptops.</p>
               <div class="hero-actions">
-                <a class="btn btn-secondary" href="https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&amp;t=0.38" target="_blank" rel="noopener noreferrer">Explore the updated ring &rarr;</a>
+                <a class="btn btn-secondary" href="https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&amp;t=0.38" target="_blank" rel="noopener noreferrer">Stand on the lake overlook &rarr;</a>
                 <a class="btn btn-ghost" href="./changelog/">Read full changelog &rarr;</a>
               </div>
             </div>
@@ -494,7 +493,6 @@
             <ul>
               <li><a href="./architecture/">Technical Architecture</a></li>
               <li><a href="./research/">Benchmarks &amp; LLM-WASM</a></li>
-              <li><a href="./decisions/">Design Decisions</a></li>
               <li><a href="./changelog/">Player Changelog</a></li>
             </ul>
           </div>

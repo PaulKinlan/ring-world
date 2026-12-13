@@ -100,9 +100,47 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-time,
 .aw-clean .aw-panel.aw-p-time {
   display: none;
 }
+/* The phone sheet supplies a definite column width. Keep desktop panels
+   intrinsically sized, including the compact collapsed clock. */
+.aw-sheet-body > .aw-p-time { container: aw-time / inline-size; }
+/* Allow for the label, value and two gaps (12.2em) plus a usable track. */
+@container aw-time (width < calc(12.2em + 12rem)) {
+  .aw-p-time .aw-time-slider {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 0.5em;
+  }
+  .aw-time-slider .aw-label {
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .aw-time-slider .aw-value {
+    min-width: 0;
+    font-weight: 600;
+  }
+  .aw-time-slider input[type="range"] {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    min-width: 0;
+  }
+}
+.aw-p-time .aw-time-spectacles {
+  min-width: 0;
+  max-width: 100%;
+}
+.aw-p-time .aw-time-spectacles button {
+  min-width: 24px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.aw-ui.aw-phone .aw-p-time .aw-time-spectacles button {
+  min-width: 44px;
+  min-height: 44px;
+}
 .aw-p-time button:focus-visible,
 .aw-p-time input[type="range"]:focus-visible {
-  outline: 2px solid #9be6ff;
+  outline: 2px solid var(--aw-accent);
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -252,14 +290,14 @@ const panel: Panel = {
       topRow,
       h(
         'div',
-        { class: 'aw-row' },
+        { class: 'aw-row aw-time-slider' },
         h('label', { for: speedId, class: 'aw-label' }, 'Speed'),
         speed,
         speedOut,
       ),
       h(
         'div',
-        { class: 'aw-row' },
+        { class: 'aw-row aw-time-slider' },
         h('label', { for: dayId, class: 'aw-label' }, 'Time of day'),
         day,
         dayOut,
@@ -343,9 +381,6 @@ const panel: Panel = {
           btn = h('button', { type: 'button' });
           btn.style.padding = '0.22em 0.42em';
           btn.style.fontSize = '0.88em';
-          btn.style.whiteSpace = 'nowrap';
-          btn.style.minWidth = '24px';
-          btn.style.minHeight = '24px';
           btn.addEventListener('click', () => {
             if (destroyed) return;
             const target = spectacleTargets[slot];

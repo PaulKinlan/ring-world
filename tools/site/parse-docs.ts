@@ -2,32 +2,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type DecisionCategory =
-  | 'rendering'
-  | 'worldgen'
-  | 'architecture'
-  | 'performance'
-  | 'experience'
-  | 'process';
-
-export interface DecisionRecord {
-  readonly slug: string;
-  readonly file: string;
-  readonly title: string;
-  readonly date: string;
-  readonly status: 'accepted' | 'proposed' | 'superseded';
-  readonly decidedBy: string;
-  readonly summary: string;
-  readonly category: DecisionCategory;
-}
-
-export interface DecisionsSummary {
-  readonly accepted: readonly DecisionRecord[];
-  readonly proposedCount: number;
-  readonly supersededCount: number;
-  readonly totalCount: number;
-}
-
 export interface DesignDocEntry {
   readonly number: string;
   readonly file: string;
@@ -46,7 +20,6 @@ export interface ChangelogEntry {
   readonly milestone?: string;
 }
 
-const SKIP_DECISION_FILES = new Set(['README.md', '0000-template.md']);
 const SAFE_TRY_URL_RE =
   /^\/(?:\?(?:[A-Za-z0-9_=&.,%-]+))?$|^\/(?:r|w|day)(?:\/[A-Za-z0-9._,~+-]+)*(?:\?[A-Za-z0-9_=&.,%+-]+)?$|^\/bench\/phone\/?$/;
 
@@ -74,183 +47,9 @@ export function stripMarkdownInline(raw: string): string {
     .trim();
 }
 
-function truncateText(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  const sliced = text.slice(0, maxLen - 1);
-  const lastSpace = sliced.lastIndexOf(' ');
-  return `${(lastSpace > 40 ? sliced.slice(0, lastSpace) : sliced).trimEnd()}…`;
-}
-
-function extractHeadingTitle(text: string, fallbackSlug: string): string {
-  const m = /^#\s+(.+)$/m.exec(text);
-  if (!m?.[1]) return fallbackSlug.replace(/-/g, ' ');
-  return stripMarkdownInline(m[1]).replace(/^\d{4}\.\s+/, '');
-}
-
-function extractSectionSummary(text: string, sectionName: string): string {
-  const headingRe = new RegExp(`^##\\s+${sectionName}\\b`, 'i');
-  const lines = text.split(/\r?\n/);
-  let inSection = false;
-  let inCodeFence = false;
-  const paragraphs: string[] = [];
-  let current: string[] = [];
-
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!inSection) {
-      if (headingRe.test(trimmed)) inSection = true;
-      continue;
-    }
-    if (/^##\s+/.test(trimmed)) break;
-    if (trimmed.startsWith('```')) {
-      inCodeFence = !inCodeFence;
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '));
-        current = [];
-      }
-      continue;
-    }
-    if (inCodeFence) continue;
-    if (
-      !trimmed ||
-      trimmed.startsWith('|') ||
-      trimmed.startsWith('###') ||
-      trimmed.startsWith('>')
-    ) {
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '));
-        current = [];
-      }
-      continue;
-    }
-    current.push(trimmed.replace(/^(?:[-*]|\d+\.)\s+/, ''));
-  }
-  if (current.length > 0) paragraphs.push(current.join(' '));
-  const best = paragraphs.find((p) => p.length > 24) ?? paragraphs[0] ?? '';
-  return truncateText(stripMarkdownInline(best), 210);
-}
-
-function classifyDecision(file: string, title: string): DecisionCategory {
-  const hay = `${file} ${title}`.toLowerCase();
-  if (
-    /\b(webgpu|render|sky|cloud|shadow|water|hdr|froxel|taa|post|surface|texture|pbr|visual|look|light|glass-hud|html-in-canvas|m15|serene|virga)\b/.test(
-      hay,
-    )
-  ) {
-    return 'rendering';
-  }
-  if (
-    /\b(ring|worldgen|terrain|cave|climate|ecology|creature|fauna|living|biome|oneill|cylinder|seed|digging|building|migration|season|walkable|province|star|day-night)\b/.test(
-      hay,
-    )
-  ) {
-    return 'worldgen';
-  }
-  if (
-    /\b(wasm|wat|detmath|perf|benchmark|observability|telemetry|console|budget|ratchet|hill-climb|hardware|minimum-hardware|memory)\b/.test(
-      hay,
-    )
-  ) {
-    return 'performance';
-  }
-  if (
-    /\b(worker|thread|transport|cloudflare|hosting|deploy|domain|url|address|sim-render|multiplayer|presence|durable|admin|security|r2|pages|changelog|offline|mcp|client)\b/.test(
-      hay,
-    )
-  ) {
-    return 'architecture';
-  }
-  if (
-    /\b(hud|ui|audio|sound|quiet-wonder|discovery|lore|name|tone|onboarding|a11y|accessibility|input|control|photo|postcard|first-ring|vista|lap)\b/.test(
-      hay,
-    )
-  ) {
-    return 'experience';
-  }
-  return 'process';
-}
-
 function inferDate(file: string, headerDate: string): string {
   const iso = /\b(\d{4}-\d{2}-\d{2})\b/.exec(headerDate) ?? /^(\d{4}-\d{2}-\d{2})-/.exec(file);
   return iso?.[1] ?? '2026-12-07';
-}
-
-/** Parses every decision Markdown file in `docs/decisions/*.md`. */
-export function parseDecisionsDir(repoRoot: string): DecisionsSummary {
-  const dir = join(repoRoot, 'docs', 'decisions');
-  if (!existsSync(dir)) {
-    return { accepted: [], proposedCount: 0, supersededCount: 0, totalCount: 0 };
-  }
-
-  const files = readdirSync(dir)
-    .filter((f) => f.endsWith('.md') && !SKIP_DECISION_FILES.has(f))
-    .sort();
-
-  const accepted: DecisionRecord[] = [];
-  let proposedCount = 0;
-  let supersededCount = 0;
-
-  for (const file of files) {
-    const text = readFileSync(join(dir, file), 'utf8');
-    const headLines = text.split(/\r?\n/).slice(0, 40);
-    let rawStatus = '';
-    let rawDate = '';
-    let rawDecidedBy = '';
-    for (const line of headLines) {
-      if (!rawStatus) {
-        const m = /^\s*(?:[-*]\s*)?(?:\*\*)?Status(?:\*\*)?\s*:\s*(.*)$/i.exec(line);
-        if (m?.[1]) rawStatus = m[1].trim();
-      }
-      if (!rawDate) {
-        const m = /^\s*(?:[-*]\s*)?(?:\*\*)?Date(?:\*\*)?\s*:\s*(.*)$/i.exec(line);
-        if (m?.[1]) rawDate = m[1].trim();
-      }
-      if (!rawDecidedBy) {
-        const m = /^\s*(?:[-*]\s*)?(?:\*\*)?Decided\s+by(?:\*\*)?\s*:\s*(.*)$/i.exec(line);
-        if (m?.[1]) rawDecidedBy = m[1].trim();
-      }
-    }
-
-    const lower = rawStatus.toLowerCase();
-    if (lower.startsWith('proposed')) {
-      proposedCount++;
-      continue;
-    }
-    if (lower.startsWith('superseded')) {
-      supersededCount++;
-      continue;
-    }
-    if (!lower.startsWith('accepted')) continue;
-
-    const slug = file.replace(/\.md$/, '');
-    const title = extractHeadingTitle(text, slug);
-    const summary =
-      extractSectionSummary(text, 'Decision') ||
-      extractSectionSummary(text, 'Context') ||
-      'Accepted architectural decision recorded in the Arcward repository.';
-    accepted.push({
-      slug,
-      file,
-      title,
-      date: inferDate(file, rawDate),
-      status: 'accepted',
-      decidedBy: stripMarkdownInline(rawDecidedBy || 'Paul'),
-      summary,
-      category: classifyDecision(file, title),
-    });
-  }
-
-  accepted.sort((a, b) => {
-    if (a.date !== b.date) return b.date.localeCompare(a.date);
-    return b.file.localeCompare(a.file);
-  });
-
-  return {
-    accepted,
-    proposedCount,
-    supersededCount,
-    totalCount: accepted.length + proposedCount + supersededCount,
-  };
 }
 
 /** Parses the canonical design-doc index table from `docs/design/README.md`. */

@@ -8,6 +8,7 @@ import {
   DIGGING_HDR_CAP,
   DIGGING_SHADER_F16_WGSL,
   DIGGING_SHADER_WGSL,
+  type DiggingActiveCutout,
   DiggingPass,
   diggingOneillBandPairCount,
   isDiggingPosInOneillWindow,
@@ -1394,5 +1395,120 @@ describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
       }
     }
     expect(maxSpecDiff).toBeLessThanOrEqual(4e-3);
+  });
+
+  it('collectActiveCutouts emits only drawn non-empty chunks plus excavated all-air lids above drawn floors (#5785)', async () => {
+    const ring = debugRing();
+    const mockDevice = {
+      features: new Set<string>(),
+      createBuffer: (desc: { size: number }) => ({ size: desc.size, destroy: vi.fn() }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipeline: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+    const pass = new DiggingPass({ maxUploadsPerFrame: 2, uploadSliceMs: 0 });
+    await pass.init(mockDevice, ring);
+
+    const makeDensity = (fill: (ls: number, lu: number, lh: number) => number) => {
+      const size = 18;
+      const sdf = new Float32Array(size * size * size);
+      const material = new Uint8Array(size * size * size);
+      material.fill(2);
+      for (let lh = 0; lh < size; lh++) {
+        for (let lu = 0; lu < size; lu++) {
+          for (let ls = 0; ls < size; ls++) {
+            sdf[(lh * size + lu) * size + ls] = fill(ls - 1, lu - 1, lh - 1);
+          }
+        }
+      }
+      return { size, pad: 1, voxelSizeM: 1, positiveIsSolid: true, sdf, material };
+    };
+
+    const makeCtx = (
+      frameSeq: number,
+      view: { s: number; u: number; h: number; yaw: number; pitch: number },
+    ) =>
+      ({
+        encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        timeS: 0,
+        dtS: 1 / 60,
+        frameIndex: frameSeq,
+        frameSeq,
+        prepassRan: false,
+        origin: { absS: view.s, ts0: 0, s: view.s, u: view.u, h: view.h },
+        view: {
+          ts0: 0,
+          s: view.s,
+          u: view.u,
+          h: view.h,
+          yaw: view.yaw,
+          pitch: view.pitch,
+          fovRad: 1.15,
+          timeS: 0,
+        },
+        ring,
+      }) as unknown as HifiFrameContext;
+
+    // 1. All-solid 0-tri ghost chunk + untouched all-air sky chunk (no floor below) -> 0 cutouts.
+    pass.enqueueDensityChunk(
+      'solid-ghost',
+      { ts0: 0, s: 16, u: 0, h: 176 },
+      makeDensity(() => 4),
+    );
+    pass.enqueueDensityChunk(
+      'sky-air',
+      { ts0: 0, s: 32, u: 0, h: 256 },
+      makeDensity(() => -4),
+    );
+    const out: DiggingActiveCutout[] = [];
+    expect(
+      pass.collectActiveCutouts(makeCtx(1, { s: 0, u: 0, h: 196, yaw: 0, pitch: -0.2 }), out),
+    ).toBe(0);
+
+    // 2. Floor chunk at h=176 + excavated all-air lid above it at h=192 + a 3rd far pending chunk.
+    pass.enqueueDensityChunk(
+      'floor-176',
+      { ts0: 0, s: 16, u: 0, h: 176 },
+      makeDensity((_ls, _lu, lh) => 8 - lh),
+    );
+    pass.enqueueDensityChunk(
+      'air-lid-192',
+      { ts0: 0, s: 16, u: 0, h: 192 },
+      makeDensity(() => -4),
+    );
+    pass.enqueueDensityChunk(
+      'pending-far',
+      { ts0: 0, s: 80, u: 0, h: 176 },
+      makeDensity((_ls, _lu, lh) => 8 - lh),
+    );
+
+    const count2 = pass.collectActiveCutouts(
+      makeCtx(2, { s: 8, u: 8, h: 196, yaw: 0, pitch: -0.35 }),
+      out,
+    );
+    // Floor chunk (hasBounds=true) + excavated all-air lid above it (hasBounds=false),
+    // while pending-far (not uploaded yet) and sky-air (no floor below) stay excluded.
+    expect(count2).toBe(2);
+    expect(out[0]?.h).toBe(176);
+    expect(out[0]?.hasBounds).toBe(true);
+    expect(out[1]?.h).toBe(192);
+    expect(out[1]?.hasBounds).toBe(false);
+
+    // 3. Turning 180 deg away culls the floor chunk -> 0 cutouts (never cuts what isn't drawn).
+    expect(
+      pass.collectActiveCutouts(makeCtx(3, { s: -8, u: 8, h: 196, yaw: Math.PI, pitch: 0 }), out),
+    ).toBe(0);
+
+    pass.destroy();
   });
 });

@@ -224,6 +224,82 @@ describe('tool-dock panel', () => {
     }
   });
 
+  it.each([
+    [844, 390, 1],
+    [390, 844, 1],
+    [390, 844, 2],
+  ])(
+    'keeps the filter, Close and wrapped selection visible at %i×%i scale %i',
+    async (w, h, scale) => {
+      await page.viewport(w, h);
+      const { panel, root, ui } = mountFake();
+      root.querySelector<HTMLElement>('.aw-ui')?.style.setProperty('--aw-scale', String(scale));
+      const el = panel('tool-dock');
+      const items = Array.from({ length: 32 }, (_, i) => ({
+        id: `map-${i}`,
+        label: `Map layer ${i}`,
+        description: 'Show landmarks, survey callouts and navigation hints.',
+        category: i < 16 ? ('explore' as const) : ('settings' as const),
+        shortcut: 'Alt+Shift+F',
+        active: true,
+      }));
+      try {
+        document.dispatchEvent(
+          new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, {
+            detail: { active: true, open: true, items },
+          }),
+        );
+        const dialog = el.querySelector('dialog') as HTMLDialogElement;
+        await vi.waitFor(() => expect(dialog.open).toBe(true));
+        const search = dialog.querySelector('input') as HTMLInputElement;
+        const close = dialog.querySelector('button') as HTMLButtonElement;
+        const first = dialog.querySelector('[data-tool-id="map-0"]');
+        const press = (key: string) =>
+          search.dispatchEvent(
+            new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+          );
+        const checkVisible = async (id: string) => {
+          // Allow the browser to replace off-screen size estimates with wrapped heights.
+          for (let frame = 0; frame < 4; frame++) await new Promise(requestAnimationFrame);
+          const selected = dialog.querySelector('[data-selected="true"]') as HTMLElement;
+          expect(selected.dataset.toolId).toBe(id);
+          const bounds = dialog.getBoundingClientRect();
+          expect(close.getBoundingClientRect().top).toBeGreaterThanOrEqual(bounds.top);
+          expect(search.getBoundingClientRect().top).toBeGreaterThanOrEqual(bounds.top);
+          expect(selected.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+            search.getBoundingClientRect().bottom,
+          );
+          expect(selected.getBoundingClientRect().bottom).toBeLessThanOrEqual(bounds.bottom);
+          expect(document.activeElement).toBe(search);
+        };
+        press('ArrowUp');
+        await checkVisible('map-31');
+        expect(dialog.querySelector('[role="status"]')?.textContent).toBe('Map layer 31, 32 of 32');
+        expect(dialog.querySelector('[data-tool-id="map-0"]')).toBe(first);
+        press('ArrowDown');
+        await checkVisible('map-0');
+        press('ArrowUp');
+        search.value = 'layer';
+        search.dispatchEvent(new Event('input'));
+        await checkVisible('map-0');
+        search.value = 'missing';
+        search.dispatchEvent(new Event('input'));
+        expect(dialog.querySelector('[role="status"]')?.textContent).toMatch(/no matching/i);
+        press('Enter');
+        expect(dialog.open).toBe(true);
+        search.value = '';
+        search.dispatchEvent(new Event('input'));
+        press('ArrowUp');
+        press('Escape');
+        el.querySelector<HTMLButtonElement>('.aw-tooldock-open')?.click();
+        await checkVisible('map-0');
+      } finally {
+        ui.destroy();
+        await page.viewport(1280, 720);
+      }
+    },
+  );
+
   it('fits 390x844 without horizontal overflow, preserves item focus on live updates, scrolls ArrowDown, traps Tab, and closes search on Escape (#5283)', async () => {
     await page.viewport(390, 844);
     const { panel, ui } = mountFake();
