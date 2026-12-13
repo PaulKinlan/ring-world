@@ -205,8 +205,19 @@ export function attachFovOptions(opts: FovOptionsBootOptions = {}): () => void {
   };
 
   const tryMount = (dialog: Element): void => {
-    if (stopped || handles.has(dialog)) return;
+    if (stopped) return;
+    const prev = handles.get(dialog);
+    if (prev) {
+      // Still in place: nothing to do. Dropped by a re-render: forget it and mount again.
+      if (prev.row.row.isConnected) return;
+      prev.row.stop();
+      prev.section?.remove();
+      handles.delete(dialog);
+    }
     if (dialog.id === DRAWER_DIALOG_ID) return;
+    // `@arcward/ui` Options boots an empty dialog shell and fills it on first open; wait for
+    // that, or the row would land outside the grid (the body observer calls back on fill).
+    if (dialog.childElementCount === 0) return;
     if (dialog.querySelector(EXISTING_FOV_SELECTOR)) return;
     const place = placeIn(doc, dialog);
     const row = mountFovRow({

@@ -128,6 +128,9 @@ describe('Field of View in the default Options (#5896)', () => {
     dialogs.push(withOwn);
     const bare = document.createElement('dialog');
     bare.className = 'aw-opt-dialog';
+    const bareGrid = document.createElement('div');
+    bareGrid.className = 'aw-opt-grid';
+    bare.appendChild(bareGrid);
     document.body.appendChild(bare);
     dialogs.push(bare);
     const later = addDefaultOptionsDialog();
@@ -137,13 +140,45 @@ describe('Field of View in the default Options (#5896)', () => {
     expect(drawer.querySelector(`[${FOV_OPTIONS_ROW_ATTR}]`)).toBeNull();
     expect(withOwn.querySelector(`[${FOV_OPTIONS_ROW_ATTR}]`)).toBeNull();
     expect(later.querySelectorAll(`[${FOV_OPTIONS_ROW_ATTR}]`).length).toBe(1);
-    // A dialog with no Controls section gets its own Camera section.
-    expect(bare.querySelector('section[data-opt-section="camera"]')).not.toBeNull();
+    // A filled dialog with no Controls section gets its own Camera section, inside its grid.
+    expect(bareGrid.querySelector('section[data-opt-section="camera"]')).not.toBeNull();
     expect(bare.querySelectorAll(`[${FOV_OPTIONS_ROW_ATTR}]`).length).toBe(1);
 
     stop();
     stop = undefined;
     expect(document.querySelector(`[${FOV_OPTIONS_ROW_ATTR}]`)).toBeNull();
     expect(bare.querySelector('section[data-opt-section="camera"]')).toBeNull();
+  });
+
+  it('waits for a lazily filled Options dialog, then mounts after Look Sensitivity (empty shell first)', async () => {
+    // `@arcward/ui` boots `<dialog class="aw-opt-dialog" hidden>` empty and fills it on first open.
+    const shell = document.createElement('dialog');
+    shell.className = 'aw-opt-dialog';
+    shell.hidden = true;
+    document.body.appendChild(shell);
+    dialogs.push(shell);
+    stop = attachFovOptions({ app: null });
+    expect(shell.childElementCount).toBe(0);
+
+    const filled = addDefaultOptionsDialog();
+    const grid = filled.querySelector('.aw-opt-grid');
+    filled.remove();
+    if (grid) shell.appendChild(grid);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(shell.querySelector('section[data-opt-section="camera"]')).toBeNull();
+    const rows = shell.querySelectorAll(`[${FOV_OPTIONS_ROW_ATTR}]`);
+    expect(rows.length).toBe(1);
+    expect(rows[0]?.parentElement?.getAttribute('data-opt-section')).toBe('controls');
+    expect(rows[0]?.previousElementSibling?.textContent).toBe('Look Sensitivity');
+
+    // A re-render that replaces the grid gets the row back.
+    shell.replaceChildren();
+    const again = addDefaultOptionsDialog();
+    const grid2 = again.querySelector('.aw-opt-grid');
+    again.remove();
+    if (grid2) shell.appendChild(grid2);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(shell.querySelectorAll(`[${FOV_OPTIONS_ROW_ATTR}]`).length).toBe(1);
   });
 });
