@@ -1,13 +1,15 @@
 // Public barrel for `packages/sim/src/transit/**` (docs/tasks/sim-transit.md).
 export {
+  sampleCompressedRidePose,
+  sampleShadowFlickerInto,
+} from './kinematics.ts';
+export {
   computePhysicalCarriageSpeedMps,
   computeTransitDirection,
   effectiveGravityG,
   isWeightlessRegime,
-  sampleCompressedRidePose,
-  sampleShadowFlickerInto,
   transitSpinOmegaRadS,
-} from './kinematics.ts';
+} from './physics.ts';
 export {
   advanceTransitRelay,
   computeCorridorRelayBoost,

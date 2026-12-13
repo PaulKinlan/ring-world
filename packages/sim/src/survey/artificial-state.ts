@@ -2,7 +2,7 @@
 import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
 import { ARTIFICIAL_SEGMENTS, artificialSegmentMasksInto } from '@arcward/light';
 import type { World } from '../core/types.ts';
-import { isFiniteRingPos } from '../player/capsule.ts';
+import { isFiniteRingPos } from '../player/geom.ts';
 import {
   normaliseSurveyPosSafe,
   resolveSurveyOptionBBandPairs,
