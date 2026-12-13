@@ -1,6 +1,6 @@
 // Deterministic unit, parity, security, and `@arcward/perfkit` budget tests for
 // `sim-sidekick-terraform` (#4876, design 39). Uses `measureBudget` for timings.
-import { type RingPos, type SidekickTask, TILE_BASE_M } from '@arcward/core';
+import { type RingPos, type SidekickState, type SidekickTask, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import {
@@ -14,12 +14,15 @@ import {
 import { describe, expect, it } from 'vitest';
 import type { FeatureSource } from '../atlas/state.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
+import { DEFAULT_MAX_EDIT_HISTORY, DigEditLog, replayEdits } from '../digging/edit-log.ts';
 import {
   DIGGING_FLAG,
   drainDirtyChunks,
   getActiveDigVolume,
+  getDiggingState,
   setWorldDigging,
 } from '../digging/state.ts';
+import { applyDigOp } from '../digging/system.ts';
 import type { sharedRingContext } from '../water/state.ts';
 import { startSidekickTerraformTask, stepSidekickTerraformRuntime } from './behaviours.ts';
 import {
@@ -36,21 +39,16 @@ import {
 } from './session.ts';
 import {
   type ActiveTerraformRuntime,
+  dronePoseFromSidekickState,
   SIDEKICK_CADENCE_TICKS,
   SIDEKICK_MAX_AREA_OPS,
-  SIDEKICK_MAX_LOG_ENTRIES,
   SIDEKICK_MAX_RADIUS_M,
   SIDEKICK_MIN_RADIUS_M,
   SIDEKICK_TERRAFORM_FLAG,
   SIDEKICK_TERRAFORM_REACH_M,
   type SidekickDronePose,
 } from './types.ts';
-import {
-  formatSidekickAuthor,
-  isValidSidekickIdentifier,
-  replayExcludingTask,
-  TaskScopedVolumeLog,
-} from './undo.ts';
+import { formatSidekickAuthor, isValidSidekickIdentifier } from './undo.ts';
 
 function smallRing() {
   return ringSpecFromName('terraform-test-ring', presets.small).spec;
@@ -158,7 +156,7 @@ function expectChunkMapEqual(
 }
 
 describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876)', () => {
-  it('validates owner/task IDs and formats agent:sidekick:<owner>:<n> strictly', () => {
+  it('validates owner/task IDs, formats agent:sidekick:<owner>:<n>, and bridges SidekickState pose', () => {
     expect(isValidSidekickIdentifier('owner-1')).toBe(true);
     expect(isValidSidekickIdentifier('__proto__')).toBe(false);
     expect(isValidSidekickIdentifier('constructor')).toBe(false);
@@ -176,16 +174,31 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
     expect(formatSidekickAuthor('owner-1', 'owner-2:1')).toBeNull();
     expect(formatSidekickAuthor('owner-1', 'owner-1:abc')).toBeNull();
     expect(formatSidekickAuthor('owner-1', 'owner-1:')).toBeNull();
+
+    const pos: RingPos = { ts0: 1, s: 10, u: 0, h: 42 };
+    const walkState: SidekickState = {
+      ownerId: 'owner-1',
+      sidekick: 'owner-1:1',
+      pose: { pos, look: { yaw: 0, pitch: 0 } },
+      mode: 'walk',
+      queue: [],
+      status: 'idle',
+    };
+    expect(dronePoseFromSidekickState(walkState)).toEqual({ pos, grounded: true });
+    expect(dronePoseFromSidekickState({ ...walkState, mode: 'fly' })).toEqual({
+      pos,
+      grounded: false,
+    });
   });
 
   it('rejects non-owner commands/undos, invalid bounds, unresolved refs, and inactive flags', () => {
     const ring = smallRing();
     const { pos } = drySpot(ring);
     const disabledWorld = makeWorld(ring, false);
-    expect(bindSidekickTerraform(disabledWorld, { ownerId: 'p1', resolve: () => pos })).toBeNull();
+    expect(bindSidekickTerraform(disabledWorld, { ownerId: 'p1', resolve: () => pos })).toBe(false);
     expect(
       handleWorldSidekickUndo(disabledWorld, { ownerId: 'p1', sidekick: 'p1:1', taskId: 't1' }),
-    ).toMatchObject({ ok: false, reason: 'disabled' });
+    ).toMatchObject({ ok: false, reason: 'forbidden-owner' });
 
     const world = makeWorld(ring, true);
     bindSidekickTerraform(world, {
@@ -201,8 +214,10 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
       sidekick: 'attacker:1',
       behaviour: { kind: 'terraform', area: '@target', radiusM: 2, shape: 'dig' },
     };
-    const rSpoof = stepWorldSidekickTerraform(world, null, spoofTask, drone);
-    expect(rSpoof.outcome).toMatchObject({ status: 'refused', reason: 'owner' });
+    expect(stepWorldSidekickTerraform(world, null, spoofTask, drone).outcome).toMatchObject({
+      status: 'refused',
+      reason: 'owner',
+    });
 
     const unresolvedTask: SidekickTask = {
       id: 't-unresolved',
@@ -211,8 +226,10 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
       sidekick: 'p1:1',
       behaviour: { kind: 'terraform', area: '@place:missing', radiusM: 2, shape: 'dig' },
     };
-    const rUnres = stepWorldSidekickTerraform(world, null, unresolvedTask, drone);
-    expect(rUnres.outcome).toMatchObject({ status: 'blocked', reason: 'unresolved' });
+    expect(stepWorldSidekickTerraform(world, null, unresolvedTask, drone).outcome).toMatchObject({
+      status: 'blocked',
+      reason: 'unresolved',
+    });
 
     const badRadiusTask: SidekickTask = {
       id: 't-bad-rad',
@@ -227,18 +244,17 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
       },
     };
     expect(SIDEKICK_MIN_RADIUS_M).toBe(0.5);
-    const rBad = stepWorldSidekickTerraform(world, null, badRadiusTask, drone);
-    expect(rBad.outcome).toMatchObject({ status: 'refused', reason: 'invalid' });
-
-    const undoSpoof = handleWorldSidekickUndo(world, {
-      ownerId: 'attacker',
-      sidekick: 'p1:1',
-      taskId: 't1',
+    expect(stepWorldSidekickTerraform(world, null, badRadiusTask, drone).outcome).toMatchObject({
+      status: 'refused',
+      reason: 'invalid',
     });
-    expect(undoSpoof).toMatchObject({ ok: false, reason: 'forbidden-owner' });
+
+    expect(
+      handleWorldSidekickUndo(world, { ownerId: 'attacker', sidekick: 'p1:1', taskId: 't1' }),
+    ).toMatchObject({ ok: false, reason: 'forbidden-owner' });
   });
 
-  it('enforces drone reach independently of player view and rejects protected zones & Option B windows', () => {
+  it('enforces drone reachOrigin via applyDigOp independently of player view and blocks protected areas', () => {
     const ring = smallRing();
     const { ctx, pos } = drySpot(ring);
     const world = makeWorld(ring, true);
@@ -262,7 +278,7 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
       spawnAnchor,
     });
 
-    // Player is standing right at `pos`, but drone is far (> 16 m) or airborne -> must fail!
+    // Player view is right at `pos`, but drone is distant (> 16 m) or airborne -> must fail!
     teleport(world, pos, [0, 0]);
     const farDrone: SidekickDronePose = {
       pos: { ts0: pos.ts0, s: pos.s + SIDEKICK_TERRAFORM_REACH_M + 8, u: pos.u, h: pos.h },
@@ -274,69 +290,72 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
     );
     expect(isDroneWithinReach(airborneDrone, pos, ring)).toBe(false);
 
-    const farOut = stepWorldSidekickTerraform(
-      world,
-      null,
-      {
-        id: 't-far-drone',
-        commandId: 'c10',
-        ownerId: 'p1',
-        sidekick: 'p1:1',
-        behaviour: { kind: 'terraform', area: '@target', radiusM: 1, shape: 'dig' },
-      },
-      farDrone,
-    );
-    expect(farOut.outcome).toMatchObject({ status: 'stuck', reason: 'unreachable' });
+    expect(
+      stepWorldSidekickTerraform(
+        world,
+        null,
+        {
+          id: 't-far-drone',
+          commandId: 'c10',
+          ownerId: 'p1',
+          sidekick: 'p1:1',
+          behaviour: { kind: 'terraform', area: '@target', radiusM: 1, shape: 'dig' },
+        },
+        farDrone,
+      ).outcome,
+    ).toMatchObject({ status: 'stuck', reason: 'unreachable' });
     expect(getActiveDigVolume(world)?.store.editedChunkCount ?? 0).toBe(0);
 
-    const airOut = stepWorldSidekickTerraform(
-      world,
-      null,
-      {
-        id: 't-air-drone',
-        commandId: 'c11',
-        ownerId: 'p1',
-        sidekick: 'p1:1',
-        behaviour: { kind: 'terraform', area: '@target', radiusM: 1, shape: 'dig' },
-      },
-      airborneDrone,
-    );
-    expect(airOut.outcome).toMatchObject({ status: 'stuck', reason: 'unreachable' });
+    expect(
+      stepWorldSidekickTerraform(
+        world,
+        null,
+        {
+          id: 't-air-drone',
+          commandId: 'c11',
+          ownerId: 'p1',
+          sidekick: 'p1:1',
+          behaviour: { kind: 'terraform', area: '@target', radiusM: 1, shape: 'dig' },
+        },
+        airborneDrone,
+      ).outcome,
+    ).toMatchObject({ status: 'stuck', reason: 'unreachable' });
 
     // Protected landmark and spawn anchor must refuse without touching chunks.
-    const lmDrone: SidekickDronePose = { pos: landmarkPos, grounded: true };
     expect(isProtectedTerraformArea(ctx, landmarkPos, 2, { featureSource, spawnAnchor })).toBe(
       true,
     );
-    const lmOut = stepWorldSidekickTerraform(
-      world,
-      null,
-      {
-        id: 't-landmark',
-        commandId: 'c12',
-        ownerId: 'p1',
-        sidekick: 'p1:1',
-        behaviour: { kind: 'terraform', area: '@place:landmark', radiusM: 2, shape: 'dig' },
-      },
-      lmDrone,
-    );
-    expect(lmOut.outcome).toMatchObject({ status: 'refused', reason: 'protected' });
+    expect(
+      stepWorldSidekickTerraform(
+        world,
+        null,
+        {
+          id: 't-landmark',
+          commandId: 'c12',
+          ownerId: 'p1',
+          sidekick: 'p1:1',
+          behaviour: { kind: 'terraform', area: '@place:landmark', radiusM: 2, shape: 'dig' },
+        },
+        { pos: landmarkPos, grounded: true },
+      ).outcome,
+    ).toMatchObject({ status: 'refused', reason: 'protected' });
 
-    const spOut = stepWorldSidekickTerraform(
-      world,
-      null,
-      {
-        id: 't-spawn',
-        commandId: 'c13',
-        ownerId: 'p1',
-        sidekick: 'p1:1',
-        behaviour: { kind: 'terraform', area: '@place:spawn', radiusM: 2, shape: 'dig' },
-      },
-      { pos: spawnAnchor, grounded: true },
-    );
-    expect(spOut.outcome).toMatchObject({ status: 'refused', reason: 'protected' });
+    expect(
+      stepWorldSidekickTerraform(
+        world,
+        null,
+        {
+          id: 't-spawn',
+          commandId: 'c13',
+          ownerId: 'p1',
+          sidekick: 'p1:1',
+          behaviour: { kind: 'terraform', area: '@place:spawn', radiusM: 2, shape: 'dig' },
+        },
+        { pos: spawnAnchor, grounded: true },
+      ).outcome,
+    ).toMatchObject({ status: 'refused', reason: 'protected' });
 
-    // Option B window strip (odd bands: 3 => 3L+3W banded shell) must also refuse.
+    // Option B window strip (bands: 6 => 3L+3W shell) must also refuse.
     const optionBRing = ringSpecFromName('optb-ring', {
       ...presets.small,
       ends: 'caps',
@@ -344,7 +363,6 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
       generator: 'oneill-banded-v1',
     }).spec;
     const optBCtx = ringContextForSpec(optionBRing);
-    // Midpoint of first window strip: circumference / 6 * 1.5
     const winS = optionBRing.circumferenceM / 4;
     const winPos: RingPos = {
       ts0: Math.floor(winS / TILE_BASE_M),
@@ -354,7 +372,7 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
     };
     expect(isProtectedTerraformArea(optBCtx, winPos, 1)).toBe(true);
 
-    // Distant player camera (> 80 m away) with landed drone at target MUST succeed.
+    // Distant player camera (> 90 m away) with landed drone at target MUST succeed via `applyDigOp`!
     teleport(world, { ts0: pos.ts0, s: pos.s + 90, u: pos.u, h: pos.h + 10 }, [0, 0]);
     world.outbox.length = 0;
     let rt: ActiveTerraformRuntime | null = null;
@@ -383,32 +401,52 @@ describe('sim-sidekick-terraform — identity hygiene, ownership & guards (#4876
     }
     expect(drainDirtyChunks(world).length).toBeGreaterThan(0);
     expect(world.outbox.some((m) => m.type === 'sidekickEvent' && m.event === 'done')).toBe(true);
+    const digState = must(getDiggingState(world), 'digState');
+    expect(digState.log.entries.every((e) => e.author === 'agent:sidekick:p1:1')).toBe(true);
+    expect(
+      digState.log.entries.every((e) => e.authorKind === 'agent' && e.taskId === 't-near-drone'),
+    ).toBe(true);
   });
 });
 
-describe('sim-sidekick-terraform — task-scoped undo & interleaved chunk byte parity (#4876)', () => {
-  it('undoes ONLY the targeted taskId across interleaved same-drone & human edits, deletes zeroed chunks, and stays idempotent', () => {
+describe('sim-sidekick-terraform — World task-scoped rollback & >128 interleaved parity (#4876, #5774)', () => {
+  it('undoes ONLY task-a across interleaved human + same-drone task-b in applyDigOp & rollbackWorldDigByTask', () => {
     const ring = smallRing();
     const { ctx, pos } = drySpot(ring);
-    const store = createVolumeStore(ctx);
-    const log = new TaskScopedVolumeLog(SIDEKICK_MAX_LOG_ENTRIES);
-    const agent = must(formatSidekickAuthor('p1', 'p1:1'), 'agent');
-    expect(agent.author).toBe('agent:sidekick:p1:1');
-
-    // Step 1: Sidekick task-a digs at `pos`.
-    const taskAPos: RingPos = { ...pos };
-    log.applyAgentEdit(ctx, store, 1, {
-      agent,
-      taskId: 'task-a',
-      opId: 'task-a:op:1',
-      op: { kind: 'dig', centre: taskAPos, radiusM: 1.5, strength: 1 },
+    const world = makeWorld(ring, true);
+    const posB: RingPos = { ...pos, u: pos.u + 2.0 };
+    bindSidekickTerraform(world, {
+      ownerId: 'p1',
+      resolve: (ref) => (ref === '@place:a' ? pos : ref === '@place:b' ? posB : null),
     });
 
-    // Step 2: Interleaved human edit slightly offset on the same overlapping chunk!
-    log.applyHumanEdit(
-      ctx,
-      store,
-      2,
+    // Step 1: Drone runs task-a on `pos`.
+    let rtA: ActiveTerraformRuntime | null = null;
+    for (let t = 0; t < 16; t++) {
+      world.tick++;
+      const step = stepWorldSidekickTerraform(
+        world,
+        rtA,
+        t === 0
+          ? {
+              id: 'task-a',
+              commandId: 'c-a',
+              ownerId: 'p1',
+              sidekick: 'p1:1',
+              behaviour: { kind: 'terraform', area: '@place:a', radiusM: 1.0, shape: 'dig' },
+            }
+          : null,
+        { pos, grounded: true },
+      );
+      rtA = step.runtime;
+      if (step.outcome.status !== 'active') break;
+    }
+
+    // Step 2: Interleaved human `applyDigOp` on the same overlapping chunk!
+    teleport(world, { ...pos, s: pos.s + 1.8, h: pos.h + 2 }, [0, 0]);
+    world.tick++;
+    const humanRes = applyDigOp(
+      world,
       {
         kind: 'fill',
         centre: { ...pos, s: pos.s + 1.8, h: pos.h + 0.5 },
@@ -416,122 +454,148 @@ describe('sim-sidekick-terraform — task-scoped undo & interleaved chunk byte p
         strength: 1,
         material: ctx.materialIds.sand,
       },
-      'human:p1',
+      { ignoreCadence: true, author: 'human:p1', authorKind: 'human' },
     );
+    expect(humanRes.applied).toBe(true);
 
-    // Step 3: SAME sidekick executes task-b overlapping the same chunk.
-    log.applyAgentEdit(ctx, store, 3, {
-      agent,
-      taskId: 'task-b',
-      opId: 'task-b:op:1',
-      op: { kind: 'dig', centre: { ...pos, u: pos.u + 2.0 }, radiusM: 1.4, strength: 1 },
-    });
+    // Step 3: Same drone runs task-b on overlapping `posB`.
+    let rtB: ActiveTerraformRuntime | null = null;
+    for (let t = 0; t < 16; t++) {
+      world.tick++;
+      const step = stepWorldSidekickTerraform(
+        world,
+        rtB,
+        t === 0
+          ? {
+              id: 'task-b',
+              commandId: 'c-b',
+              ownerId: 'p1',
+              sidekick: 'p1:1',
+              behaviour: { kind: 'terraform', area: '@place:b', radiusM: 1.0, shape: 'dig' },
+            }
+          : null,
+        { pos: posB, grounded: true },
+      );
+      rtB = step.runtime;
+      if (step.outcome.status !== 'active') break;
+    }
 
-    const entriesSnapshot = log.entries.slice();
+    const digState = must(getDiggingState(world), 'digState');
+    const entriesSnapshot = digState.log.entries.slice();
     expect(entriesSnapshot.map((e) => [e.author, e.taskId])).toEqual([
       ['agent:sidekick:p1:1', 'task-a'],
-      ['human:p1', null],
+      ['human:p1', undefined],
       ['agent:sidekick:p1:1', 'task-b'],
     ]);
 
-    // Undo ONLY task-a -> human edit + task-b MUST remain intact and match clean replay byte-for-byte!
-    const undoA = log.undoTask(ctx, store, 'p1', {
+    // Undo ONLY task-a -> preserves human edit & task-b and matches clean `replayEdits` byte-for-byte!
+    const undoA = handleWorldSidekickUndo(world, {
       ownerId: 'p1',
       sidekick: 'p1:1',
       taskId: 'task-a',
     });
     expect(undoA).toMatchObject({ ok: true, reason: 'undone', removedCount: 1 });
-    const expectedAfterUndoA = replayExcludingTask(
-      ctx,
-      entriesSnapshot,
-      'agent:sidekick:p1:1',
-      'task-a',
-    );
-    expectChunkMapEqual(collectPackedChunks(store), collectPackedChunks(expectedAfterUndoA));
 
-    // Repeat undo of task-a is idempotent & leaves store unchanged.
-    const repeatA = log.undoTask(ctx, store, 'p1', {
+    const surviving = entriesSnapshot.filter(
+      (e) => !(e.author === 'agent:sidekick:p1:1' && e.taskId === 'task-a'),
+    );
+    const expectedStore = replayEdits(ctx, surviving);
+    const liveVol = must(getActiveDigVolume(world), 'liveVol');
+    expectChunkMapEqual(collectPackedChunks(liveVol.store), collectPackedChunks(expectedStore));
+
+    // Repeat undo of task-a is idempotent (`unknown-task`) and changes zero chunks.
+    const repeatA = handleWorldSidekickUndo(world, {
       ownerId: 'p1',
       sidekick: 'p1:1',
       taskId: 'task-a',
     });
     expect(repeatA).toMatchObject({ ok: false, reason: 'unknown-task', removedCount: 0 });
-    expectChunkMapEqual(collectPackedChunks(store), collectPackedChunks(expectedAfterUndoA));
+    expectChunkMapEqual(collectPackedChunks(liveVol.store), collectPackedChunks(expectedStore));
 
-    // Standalone sole-editor task creates a new chunk and undoing deletes it completely (0 B).
-    const soleStore = createVolumeStore(ctx);
-    const soleLog = new TaskScopedVolumeLog();
-    soleLog.applyAgentEdit(ctx, soleStore, 10, {
-      agent,
-      taskId: 'sole-task',
-      opId: 'sole-task:op:1',
-      op: { kind: 'dig', centre: pos, radiusM: 1.5, strength: 1 },
-    });
-    expect(soleStore.editedChunkCount).toBeGreaterThan(0);
-    const undoSole = soleLog.undoTask(ctx, soleStore, 'p1', {
+    // Sole-editor task creates chunks and undoing deletes them back to 0 B.
+    const soleWorld = makeWorld(ring, true);
+    bindSidekickTerraform(soleWorld, { ownerId: 'p1', resolve: () => pos });
+    stepWorldSidekickTerraform(
+      soleWorld,
+      null,
+      {
+        id: 'sole-task',
+        commandId: 'c-sole',
+        ownerId: 'p1',
+        sidekick: 'p1:1',
+        behaviour: { kind: 'terraform', area: '@target', radiusM: 1.0, shape: 'dig' },
+      },
+      { pos, grounded: true },
+    );
+    const soleVol = must(getActiveDigVolume(soleWorld), 'soleVol');
+    expect(soleVol.store.editedChunkCount).toBeGreaterThan(0);
+    const undoSole = handleWorldSidekickUndo(soleWorld, {
       ownerId: 'p1',
       sidekick: 'p1:1',
       taskId: 'sole-task',
     });
     expect(undoSole.ok).toBe(true);
-    expect(soleStore.editedChunkCount).toBe(0);
+    expect(soleVol.store.editedChunkCount).toBe(0);
   });
 
-  it('retains > 128 interleaved ops cleanly and restores exact seam-wrapping & partial-task state', () => {
+  it('retains > 128 interleaved ops via DigEditLog (512) and restores seam-wrap & partial tasks', () => {
     const ring = smallRing();
     const { ctx, pos } = drySpot(ring);
     const store = createVolumeStore(ctx);
-    const log = new TaskScopedVolumeLog();
+    const log = new DigEditLog();
+    expect(DEFAULT_MAX_EDIT_HISTORY).toBeGreaterThanOrEqual(512);
     const agent = must(formatSidekickAuthor('p1', 'p1:1'), 'agent');
 
-    // Record task-early first, then > 150 interleaved human & task-later edits across the same region.
-    log.applyAgentEdit(ctx, store, 1, {
-      agent,
+    log.applyEdit(ctx, store, { kind: 'dig', centre: pos, radiusM: 1.2, strength: 1 }, 1, {
+      author: agent.author,
+      authorKind: 'agent',
       taskId: 'task-early',
       opId: 'task-early:op:1',
-      op: { kind: 'dig', centre: pos, radiusM: 1.2, strength: 1 },
     });
-    for (let i = 0; i < 155; i++) {
-      const ds = 1.5 + i * 0.45;
+    for (let i = 0; i < 160; i++) {
+      const s = pos.s + 1.5 + i * 0.45;
+      const h = heightAt(ctx, pos.ts0, s, pos.u);
       if (i % 2 === 0) {
-        const s = pos.s + ds;
-        const h = heightAt(ctx, pos.ts0, s, pos.u);
-        log.applyHumanEdit(ctx, store, 2 + i, {
-          kind: 'fill',
-          centre: { ts0: pos.ts0, s, u: pos.u, h: h + 0.4 },
-          radiusM: 0.7,
-          strength: 0.8,
-          material: ctx.materialIds.sand,
-        });
-      } else {
-        const s = pos.s + ds;
-        const h = heightAt(ctx, pos.ts0, s, pos.u);
-        log.applyAgentEdit(ctx, store, 2 + i, {
-          agent,
-          taskId: 'task-later',
-          opId: `task-later:op:${i}`,
-          op: {
-            kind: 'dig',
-            centre: { ts0: pos.ts0, s, u: pos.u, h },
+        log.applyEdit(
+          ctx,
+          store,
+          {
+            kind: 'fill',
+            centre: { ts0: pos.ts0, s, u: pos.u, h: h + 0.4 },
             radiusM: 0.7,
             strength: 0.8,
+            material: ctx.materialIds.sand,
           },
-        });
+          2 + i,
+          { author: 'human:p1', authorKind: 'human' },
+        );
+      } else {
+        log.applyEdit(
+          ctx,
+          store,
+          { kind: 'dig', centre: { ts0: pos.ts0, s, u: pos.u, h }, radiusM: 0.7, strength: 0.8 },
+          2 + i,
+          {
+            author: agent.author,
+            authorKind: 'agent',
+            taskId: 'task-later',
+            opId: `task-later:op:${i}`,
+          },
+        );
       }
     }
-    expect(log.length).toBe(156);
+    expect(log.length).toBe(161);
     const snapshot = log.entries.slice();
 
-    const undoEarly = log.undoTask(ctx, store, 'p1', {
-      ownerId: 'p1',
-      sidekick: 'p1:1',
-      taskId: 'task-early',
-    });
-    expect(undoEarly).toMatchObject({ ok: true, removedCount: 1 });
-    const expected = replayExcludingTask(ctx, snapshot, agent.author, 'task-early');
+    const rb = log.rollbackByTask(ctx, store, agent.author, 'task-early');
+    expect(rb.removedCount).toBe(1);
+    const expected = replayEdits(
+      ctx,
+      snapshot.filter((e) => !(e.author === agent.author && e.taskId === 'task-early')),
+    );
     expectChunkMapEqual(collectPackedChunks(store), collectPackedChunks(expected));
 
-    // Seam wrap at ts0 = 0 + interrupted partial task undo restores chunks on BOTH sides of seam.
+    // Seam wrap at ts0 = 0 + interrupted partial task undo cleans chunks on BOTH sides of seam.
     const { pos: seamPos } = drySeamSpot(ring);
     const seamWorld = makeWorld(ring, true);
     bindSidekickTerraform(seamWorld, { ownerId: 'p1', resolve: () => seamPos });
@@ -555,7 +619,6 @@ describe('sim-sidekick-terraform — task-scoped undo & interleaved chunk byte p
     expect(csSet.has(0)).toBe(true);
     expect(csSet.has(ctx.tilesAround0 * 4 - 1)).toBe(true);
 
-    // Undo partial interrupted seam task -> chunks on both sides of ts0=0 clean-deleted!
     const undoSeam = handleWorldSidekickUndo(seamWorld, {
       ownerId: 'p1',
       sidekick: 'p1:1',
@@ -567,14 +630,13 @@ describe('sim-sidekick-terraform — task-scoped undo & interleaved chunk byte p
 });
 
 describe('sim-sidekick-terraform — flatten convergence, dig_down shafts & < 0.2 ms/tick budget (#4876)', () => {
-  it('converges flatten cleanly, completes dig_down shafts, stops on foundation, and handles stall', () => {
+  it('converges flatten cleanly, completes fill/smooth/dig_down, stops on foundation, and handles stall', () => {
     const ring = smallRing();
     const { ctx, pos } = drySpot(ring);
     const store = createVolumeStore(ctx);
-    const log = new TaskScopedVolumeLog();
+    const log = new DigEditLog();
     const drone: SidekickDronePose = { pos, grounded: true };
 
-    // Pre-roughen terrain inside target disc so flatten has uneven height to level.
     store.applyBrush({
       kind: 'fill',
       centre: { ...pos, s: pos.s + 0.8, h: pos.h + 0.9 },
@@ -591,8 +653,10 @@ describe('sim-sidekick-terraform — flatten convergence, dig_down shafts & < 0.
       sidekick: 'p1:1',
       behaviour: { kind: 'terraform', area: '@target', radiusM: 1.8, shape: 'flatten' },
     };
-    const startedFlat = startSidekickTerraformTask(ctx, store, 'p1', drone, flatTask, () => pos);
-    const activeFlat = must(startedFlat.runtime, 'activeFlat');
+    const activeFlat = must(
+      startSidekickTerraformTask(ctx, store, 'p1', drone, flatTask, () => pos).runtime,
+      'activeFlat',
+    );
     let finalFlatStatus = 'active';
     for (let t = 0; t < SIDEKICK_MAX_AREA_OPS * SIDEKICK_CADENCE_TICKS + 4; t++) {
       const res = stepSidekickTerraformRuntime(ctx, store, log, activeFlat, drone, t);
@@ -607,10 +671,9 @@ describe('sim-sidekick-terraform — flatten convergence, dig_down shafts & < 0.
       Math.abs(beforeRoughH - activeFlat.targetHM) + 0.2,
     );
 
-    // `fill` and `smooth` both execute cleanly and complete (`done / completed`).
     for (const shape of ['fill', 'smooth'] as const) {
       const sStore = createVolumeStore(ctx);
-      const sLog = new TaskScopedVolumeLog();
+      const sLog = new DigEditLog();
       const sRt = must(
         startSidekickTerraformTask(
           ctx,
@@ -641,17 +704,25 @@ describe('sim-sidekick-terraform — flatten convergence, dig_down shafts & < 0.
 
     // `dig_down` stops cleanly when requested `depthM` is reached.
     const ddStore = createVolumeStore(ctx);
-    const ddLog = new TaskScopedVolumeLog();
+    const ddLog = new DigEditLog();
     const ddStartH = sampleSurfaceHeightM(ctx, ddStore, pos);
-    const ddTask: SidekickTask = {
-      id: 't-dd',
-      commandId: 'c-dd',
-      ownerId: 'p1',
-      sidekick: 'p1:1',
-      behaviour: { kind: 'dig_down', at: '@target', depthM: 2.2 },
-    };
-    const ddStarted = startSidekickTerraformTask(ctx, ddStore, 'p1', drone, ddTask, () => pos);
-    const ddRt = must(ddStarted.runtime, 'ddRt');
+    const ddRt = must(
+      startSidekickTerraformTask(
+        ctx,
+        ddStore,
+        'p1',
+        drone,
+        {
+          id: 't-dd',
+          commandId: 'c-dd',
+          ownerId: 'p1',
+          sidekick: 'p1:1',
+          behaviour: { kind: 'dig_down', at: '@target', depthM: 2.2 },
+        },
+        () => pos,
+      ).runtime,
+      'ddRt',
+    );
     let ddEvent = null;
     for (let t = 0; t < 60; t++) {
       const res = stepSidekickTerraformRuntime(ctx, ddStore, ddLog, ddRt, drone, t);
@@ -668,18 +739,23 @@ describe('sim-sidekick-terraform — flatten convergence, dig_down shafts & < 0.
     // Deep `dig_down` hitting bedrock/foundation emits `blocked / protected`.
     const { pos: shallowPos, clearanceM } = shallowFoundationSpot(ring);
     const foundStore = createVolumeStore(ctx);
-    const foundLog = new TaskScopedVolumeLog();
+    const foundLog = new DigEditLog();
     const foundDrone: SidekickDronePose = { pos: shallowPos, grounded: true };
-    const deepTask: SidekickTask = {
-      id: 't-dd-bedrock',
-      commandId: 'c-dd-bedrock',
-      ownerId: 'p1',
-      sidekick: 'p1:1',
-      behaviour: { kind: 'dig_down', at: '@target', depthM: clearanceM + 10 },
-    };
     const deepRt = must(
-      startSidekickTerraformTask(ctx, foundStore, 'p1', foundDrone, deepTask, () => shallowPos)
-        .runtime,
+      startSidekickTerraformTask(
+        ctx,
+        foundStore,
+        'p1',
+        foundDrone,
+        {
+          id: 't-dd-bedrock',
+          commandId: 'c-dd-bedrock',
+          ownerId: 'p1',
+          sidekick: 'p1:1',
+          behaviour: { kind: 'dig_down', at: '@target', depthM: clearanceM + 10 },
+        },
+        () => shallowPos,
+      ).runtime,
       'deepRt',
     );
     let deepEvent = null;
@@ -738,9 +814,8 @@ describe('sim-sidekick-terraform — flatten convergence, dig_down shafts & < 0.
       behaviour: { kind: 'terraform', area: '@target', radiusM: 3.0, shape: 'dig' },
     };
 
-    // Warm store chunks first so steady-state per-tick cadence excludes one-shot chunk cold alloc.
     const warmStore = createVolumeStore(ctx);
-    const warmLog = new TaskScopedVolumeLog();
+    const warmLog = new DigEditLog();
     warmStore.applyBrush({ kind: 'smooth', centre: pos, radiusM: 3.0, strength: 0.1 });
 
     const TICKS_PER_CYCLE = 40;
@@ -768,7 +843,6 @@ describe('sim-sidekick-terraform — flatten convergence, dig_down shafts & < 0.
     console.log(
       `sidekick-terraform active cycle (${TICKS_PER_CYCLE} ticks, ${totalOpsMeasured} ops across ${totalTicksMeasured} steps): cycle=${cycleM.normalisedMs.toFixed(3)} ms, perTick=${avgMsPerTick.toFixed(4)} ms/sidekick/tick after runner factor ${cycleM.runnerFactor.toFixed(2)} (budget < 0.2 ms/tick)`,
     );
-    // Steady-state budget < 0.2 ms/sidekick/tick; CI Rule-9 10x cap <= 2.0 ms/tick.
     expect(avgMsPerTick).toBeLessThan(2.0);
   });
 });

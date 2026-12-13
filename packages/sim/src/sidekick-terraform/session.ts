@@ -1,28 +1,24 @@
-// Authenticated `World` session bindings and `sidekickUndo` handler for `sim-sidekick-terraform` (#4876).
+// Authenticated `World` session bindings delegating to `applyDigOp` and `rollbackWorldDigByTask` (#4876, #5774).
 import { normalisePos, type RingPos, type RingSpec, type SidekickTask } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import type { VolumeChunkKey } from '@arcward/worldgen';
 import type { FeatureSource } from '../atlas/state.ts';
 import type { World } from '../core/types.ts';
-import {
-  diggingEnabled,
-  ensureDigStore,
-  getDiggingState,
-  recordDirtyChunks,
-} from '../digging/state.ts';
+import { diggingEnabled, ensureDigStore } from '../digging/state.ts';
+import { applyDigOp } from '../digging/system.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { startSidekickTerraformTask, stepSidekickTerraformRuntime } from './behaviours.ts';
 import { isFiniteRingPos } from './guards.ts';
 import {
   type ActiveTerraformRuntime,
   SIDEKICK_TERRAFORM_FLAG,
+  SIDEKICK_TERRAFORM_REACH_M,
   type SidekickDronePose,
   type SidekickTargetResolver,
   type SidekickTerraformSessionConfig,
   type SidekickTerraformStepOutcome,
   type TerraformUndoOutcome,
 } from './types.ts';
-import { isValidSidekickIdentifier, TaskScopedVolumeLog } from './undo.ts';
+import { isValidSidekickIdentifier, undoWorldSidekickTask } from './undo.ts';
 
 const EMPTY_TOUCHED: readonly VolumeChunkKey[] = [];
 
@@ -32,19 +28,18 @@ interface WorldTerraformSession {
   readonly resolve: SidekickTargetResolver;
   readonly featureSource: FeatureSource | null;
   readonly spawnAnchor: RingPos | null;
-  readonly log: TaskScopedVolumeLog;
 }
 
 const worldSessions = new WeakMap<World, WorldTerraformSession>();
 
 /**
  * Worker-only session binding on `World`: authenticates `ownerId`, protects landmarks/spawn,
- * and integrates task-scoped chunk undo with `World` dirty chunk notifications.
+ * and delegates volume mutations and task rollback to `packages/sim/src/digging/`.
  */
 export function bindSidekickTerraform(
   world: World,
   config: SidekickTerraformSessionConfig | null,
-): TaskScopedVolumeLog | null {
+): boolean {
   worldSessions.delete(world);
   const ring = world?.ring;
   if (
@@ -54,9 +49,8 @@ export function bindSidekickTerraform(
     !isFullRingSpec(ring) ||
     !isValidSidekickIdentifier(config.ownerId)
   ) {
-    return null;
+    return false;
   }
-  const log = new TaskScopedVolumeLog(config.maxHistory);
   worldSessions.set(world, {
     ownerId: config.ownerId,
     ring,
@@ -65,9 +59,8 @@ export function bindSidekickTerraform(
     spawnAnchor: isFiniteRingPos(config.spawnAnchor)
       ? normalisePos(config.spawnAnchor, ring.circumferenceM)
       : null,
-    log,
   });
-  return log;
+  return true;
 }
 
 function getWorldSession(world: World): WorldTerraformSession | null {
@@ -83,7 +76,7 @@ function getWorldSession(world: World): WorldTerraformSession | null {
   return null;
 }
 
-/** Steps one world-bound `terraform` / `dig_down` task tick and syncs dirty volume chunks. */
+/** Steps one world-bound `terraform` / `dig_down` task tick through `applyDigOp` with `reachOrigin`. */
 export function stepWorldSidekickTerraform(
   world: World,
   runtime: ActiveTerraformRuntime | null,
@@ -101,7 +94,6 @@ export function stepWorldSidekickTerraform(
       outcome: { status: 'refused', reason: 'invalid', opsExecuted: 0, touched: EMPTY_TOUCHED },
     };
   }
-  const rt = getDiggingState(world);
   let active = runtime;
   if (!active) {
     if (!taskOrNull) {
@@ -138,16 +130,20 @@ export function stepWorldSidekickTerraform(
   const outcome = stepSidekickTerraformRuntime(
     storeBundle.ctx,
     storeBundle.store,
-    session.log,
+    (op, authorOpts) => {
+      const res = applyDigOp(world, op, {
+        ...authorOpts,
+        reachOrigin: drone.pos,
+        maxReachM: SIDEKICK_TERRAFORM_REACH_M,
+        ignoreCadence: true,
+      });
+      return { applied: res.applied, reason: res.reason, result: res.result };
+    },
     active,
     drone,
     world.tick,
     { featureSource: session.featureSource, spawnAnchor: session.spawnAnchor },
   );
-  if (outcome.touched.length > 0 && rt) {
-    recordDirtyChunks(rt, storeBundle.ctx, outcome.touched, true);
-    obs.count('dig.apply', 1);
-  }
   if (outcome.event) {
     world.outbox.push({ v: 1, type: 'sidekickEvent', ...outcome.event });
     return { runtime: null, outcome };
@@ -155,47 +151,14 @@ export function stepWorldSidekickTerraform(
   return { runtime: active, outcome };
 }
 
-/** Handles an incoming `sidekickUndo` message on `World`, dirtying restored chunks on success. */
+/** Handles an incoming `sidekickUndo` message on `World` via `undoWorldSidekickTask` -> `rollbackWorldDigByTask`. */
 export function handleWorldSidekickUndo(
   world: World,
   msg: { readonly ownerId: string; readonly sidekick: string; readonly taskId: string },
 ): TerraformUndoOutcome {
   const session = worldSessions.get(world);
-  if (!session || !world.flags.has(SIDEKICK_TERRAFORM_FLAG) || !diggingEnabled(world)) {
-    return {
-      ok: false,
-      reason: 'disabled',
-      taskId: typeof msg?.taskId === 'string' ? msg.taskId : '',
-      ownerId: typeof msg?.ownerId === 'string' ? msg.ownerId : '',
-      removedCount: 0,
-      touched: [],
-    };
+  if (!session) {
+    return undoWorldSidekickTask(world, null, msg);
   }
-  if (!isFullRingSpec(world.ring) || session.ring !== world.ring) {
-    return {
-      ok: false,
-      reason: 'no-ring',
-      taskId: typeof msg?.taskId === 'string' ? msg.taskId : '',
-      ownerId: session.ownerId,
-      removedCount: 0,
-      touched: [],
-    };
-  }
-  const storeBundle = ensureDigStore(world);
-  if (!storeBundle) {
-    return {
-      ok: false,
-      reason: 'no-ring',
-      taskId: typeof msg?.taskId === 'string' ? msg.taskId : '',
-      ownerId: session.ownerId,
-      removedCount: 0,
-      touched: [],
-    };
-  }
-  const outcome = session.log.undoTask(storeBundle.ctx, storeBundle.store, session.ownerId, msg);
-  const rt = getDiggingState(world);
-  if (outcome.ok && outcome.touched.length > 0 && rt) {
-    recordDirtyChunks(rt, storeBundle.ctx, outcome.touched, true);
-  }
-  return outcome;
+  return undoWorldSidekickTask(world, session.ownerId, msg);
 }

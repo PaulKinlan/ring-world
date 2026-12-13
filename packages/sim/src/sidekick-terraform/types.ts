@@ -4,11 +4,12 @@ import type {
   SidekickBehaviour,
   SidekickEvent,
   SidekickRef,
+  SidekickState,
   SidekickTask,
 } from '@arcward/core';
-import type { VolumeBrushOp, VolumeChunkKey } from '@arcward/worldgen';
+import type { VolumeBrushOp, VolumeChunkKey, VolumeEditResult } from '@arcward/worldgen';
 import type { FeatureSource } from '../atlas/state.ts';
-import type { DigAuthorKind } from '../digging/edit-log.ts';
+import type { DigEditAuthorOptions } from '../digging/edit-log.ts';
 import { MAX_DIG_REACH_M } from '../digging/raycast.ts';
 import { MAX_DIG_RADIUS_M, MIN_DIG_CADENCE_TICKS, MIN_DIG_RADIUS_M } from '../digging/state.ts';
 
@@ -34,10 +35,7 @@ export const SIDEKICK_DIG_DOWN_RADIUS_M = 1.05;
 export const SIDEKICK_STALL_LIMIT = 4;
 export const SIDEKICK_MAX_AREA_OPS = 48;
 
-/** Retained edit depth well past `DEFAULT_MAX_EDIT_HISTORY = 128` for multi-task `sidekickUndo`. */
-export const SIDEKICK_MAX_LOG_ENTRIES = 4_096;
-
-/** Drone reach matches player digging reach when anchored at the drone pose. */
+/** Drone reach matches player digging reach when anchored at `reachOrigin = drone.pos`. */
 export const SIDEKICK_TERRAFORM_REACH_M = MAX_DIG_REACH_M;
 
 /** Minimum valid author attribution parsed from `ownerId` + `sidekick` (`agent:sidekick:<owner>:<n>`). */
@@ -46,20 +44,6 @@ export interface SidekickAgentAuthor {
   readonly droneNum: number;
   readonly author: string;
   readonly authorKind: 'agent';
-}
-
-/** Single recorded brush edit inside the task-scoped undo ledger. */
-export interface TerraformEditRecord {
-  readonly seq: number;
-  readonly tick: number;
-  readonly taskId: string | null;
-  readonly opId: string | null;
-  readonly author: string;
-  readonly authorKind: DigAuthorKind;
-  readonly op: VolumeBrushOp;
-  readonly touched: readonly VolumeChunkKey[];
-  readonly hitFoundation: boolean;
-  readonly clampedVoxels: number;
 }
 
 /** Outcome of an authenticated task-scoped `sidekickUndo` request. */
@@ -78,11 +62,28 @@ export interface TerraformUndoOutcome {
   readonly touched: readonly VolumeChunkKey[];
 }
 
-/** Drone pose + grounded state checked for reach validation (distinct from `world.view.pos`). */
+/** Drone pose + grounded state checked via `applyDigOp`'s `reachOrigin`. */
 export interface SidekickDronePose {
   readonly pos: Readonly<RingPos>;
   readonly grounded: boolean;
 }
+
+/** Derives a `SidekickDronePose` cleanly from `#4868` `SidekickState` (`mode === 'walk'`). */
+export function dronePoseFromSidekickState(
+  state: Pick<SidekickState, 'pose' | 'mode'>,
+): SidekickDronePose {
+  return { pos: state.pose.pos, grounded: state.mode === 'walk' };
+}
+
+/** Sink callback used by `stepSidekickTerraformRuntime` to delegate strokes to `World` or `DigEditLog`. */
+export type TerraformStrokeExecutor = (
+  op: VolumeBrushOp,
+  authorOpts: Required<DigEditAuthorOptions>,
+) => {
+  readonly applied: boolean;
+  readonly reason?: string;
+  readonly result: VolumeEditResult | null;
+};
 
 /** Resolver mirroring `sim-ref-resolver` (`#4869`) / `sim-sidekick-entity` (`#4868`) ref binding. */
 export type SidekickTargetResolver = (ref: SidekickRef) => Readonly<RingPos> | null;
@@ -93,7 +94,6 @@ export interface SidekickTerraformSessionConfig {
   readonly resolve?: SidekickTargetResolver;
   readonly featureSource?: FeatureSource | null;
   readonly spawnAnchor?: Readonly<RingPos> | null;
-  readonly maxHistory?: number;
 }
 
 /** Terraform / dig_down task narrowed from `SidekickTask`. */

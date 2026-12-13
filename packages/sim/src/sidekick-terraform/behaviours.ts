@@ -2,6 +2,7 @@
 import { normalisePos, type RingPos, type SidekickEvent, type SidekickTask } from '@arcward/core';
 import type { RingContext, VolumeBrushOp, VolumeChunkKey, VolumeStore } from '@arcward/worldgen';
 import type { FeatureSource } from '../atlas/state.ts';
+import type { DigEditLog } from '../digging/edit-log.ts';
 import { sanitizeFillMaterial } from '../digging/state.ts';
 import {
   buildStrokePlan,
@@ -25,12 +26,9 @@ import {
   type SidekickTargetResolver,
   type SidekickTerraformStepOutcome,
   type SidekickTerraformTask,
+  type TerraformStrokeExecutor,
 } from './types.ts';
-import {
-  formatSidekickAuthor,
-  isValidSidekickIdentifier,
-  type TaskScopedVolumeLog,
-} from './undo.ts';
+import { formatSidekickAuthor, isValidSidekickIdentifier } from './undo.ts';
 
 const EMPTY_TOUCHED: readonly VolumeChunkKey[] = [];
 const FLATTEN_CONVERGENCE_EPS_M = 0.18;
@@ -208,11 +206,28 @@ function buildNextOp(
   return { kind: b.shape, centre: strokePos, radiusM: runtime.strokeRadiusM, strength: 1 };
 }
 
+/** Creates a `TerraformStrokeExecutor` backed directly by `DigEditLog.applyEdit`. */
+export function digLogStrokeExecutor(
+  ctx: RingContext,
+  store: VolumeStore,
+  log: DigEditLog,
+  tick: number,
+): TerraformStrokeExecutor {
+  return (op, authorOpts) => {
+    const { entry, result } = log.applyEdit(ctx, store, op, tick, authorOpts);
+    return {
+      applied: entry !== null,
+      reason: entry ? undefined : 'no-change',
+      result,
+    };
+  };
+}
+
 /** Advances one active `terraform` or `dig_down` task by one sim tick (`<= 1` stroke per cadence). */
 export function stepSidekickTerraformRuntime(
   ctx: RingContext,
   store: VolumeStore,
-  log: TaskScopedVolumeLog,
+  executor: TerraformStrokeExecutor | DigEditLog,
   runtime: ActiveTerraformRuntime,
   drone: SidekickDronePose,
   tick: number,
@@ -264,33 +279,58 @@ export function stepSidekickTerraformRuntime(
     };
   }
 
-  const opId = `${runtime.task.id}:op:${runtime.opSeq++}`;
-  const { result } = log.applyAgentEdit(ctx, store, tick, {
-    agent: runtime.agent,
+  const runStroke =
+    typeof executor === 'function' ? executor : digLogStrokeExecutor(ctx, store, executor, tick);
+  const stroke = runStroke(op, {
+    author: runtime.agent.author,
+    authorKind: 'agent',
     taskId: runtime.task.id,
-    opId,
-    op,
+    opId: `${runtime.task.id}:op:${runtime.opSeq++}`,
   });
-  runtime.opsExecuted++;
 
-  if (b.kind === 'dig_down') {
-    if (result.hitFoundation && runtime.currentH > runtime.bottomH + 0.1) {
+  if (!stroke.applied) {
+    if (stroke.reason === 'out-of-reach') {
+      return {
+        status: 'stuck',
+        reason: 'unreachable',
+        opsExecuted: runtime.opsExecuted,
+        event: makeEvent(runtime.task, 'stuck', 'unreachable'),
+        touched: EMPTY_TOUCHED,
+      };
+    }
+    if (stroke.reason === 'protected-zone' || stroke.reason === 'option-b-window') {
       return {
         status: 'blocked',
         reason: 'protected',
         opsExecuted: runtime.opsExecuted,
         event: makeEvent(runtime.task, 'blocked', 'protected'),
-        touched: result.touched,
+        touched: EMPTY_TOUCHED,
       };
     }
-    runtime.noProgressCount = result.touched.length === 0 ? runtime.noProgressCount + 1 : 0;
+  }
+
+  runtime.opsExecuted++;
+  const touched = stroke.result?.touched ?? EMPTY_TOUCHED;
+  const hitFoundation = stroke.result?.hitFoundation ?? false;
+
+  if (b.kind === 'dig_down') {
+    if (hitFoundation && runtime.currentH > runtime.bottomH + 0.1) {
+      return {
+        status: 'blocked',
+        reason: 'protected',
+        opsExecuted: runtime.opsExecuted,
+        event: makeEvent(runtime.task, 'blocked', 'protected'),
+        touched,
+      };
+    }
+    runtime.noProgressCount = touched.length === 0 ? runtime.noProgressCount + 1 : 0;
     if (runtime.noProgressCount >= SIDEKICK_STALL_LIMIT) {
       return {
         status: 'stuck',
         reason: 'unreachable',
         opsExecuted: runtime.opsExecuted,
         event: makeEvent(runtime.task, 'stuck', 'unreachable'),
-        touched: result.touched,
+        touched,
       };
     }
     if (runtime.currentH <= runtime.bottomH) {
@@ -299,14 +339,14 @@ export function stepSidekickTerraformRuntime(
         reason: 'completed',
         opsExecuted: runtime.opsExecuted,
         event: makeEvent(runtime.task, 'done', 'completed'),
-        touched: result.touched,
+        touched,
       };
     }
     runtime.currentH = Math.max(runtime.bottomH, runtime.currentH - SIDEKICK_DIG_DOWN_STEP_H);
-    return { status: 'active', opsExecuted: runtime.opsExecuted, touched: result.touched };
+    return { status: 'active', opsExecuted: runtime.opsExecuted, touched };
   }
 
-  runtime.noProgressCount = result.touched.length === 0 ? runtime.noProgressCount + 1 : 0;
+  runtime.noProgressCount = touched.length === 0 ? runtime.noProgressCount + 1 : 0;
   runtime.stepIndex++;
   if (runtime.stepIndex >= runtime.strokePlan.length) {
     runtime.stepIndex = 0;
@@ -322,7 +362,7 @@ export function stepSidekickTerraformRuntime(
         reason: 'completed',
         opsExecuted: runtime.opsExecuted,
         event: makeEvent(runtime.task, 'done', 'completed'),
-        touched: result.touched,
+        touched,
       };
     }
   } else if (runtime.noProgressCount >= SIDEKICK_STALL_LIMIT && b.shape !== 'flatten') {
@@ -331,9 +371,9 @@ export function stepSidekickTerraformRuntime(
       reason: 'unreachable',
       opsExecuted: runtime.opsExecuted,
       event: makeEvent(runtime.task, 'stuck', 'unreachable'),
-      touched: result.touched,
+      touched,
     };
   }
 
-  return { status: 'active', opsExecuted: runtime.opsExecuted, touched: result.touched };
+  return { status: 'active', opsExecuted: runtime.opsExecuted, touched };
 }
