@@ -9,47 +9,30 @@ import type { RadioGroupHandle, wireRadioGroup } from '@arcward/ui';
 import type { App } from '../app.ts';
 import type { BuildingBridgeController } from '../building/boot.ts';
 import type { CraftAudioBridgeHandle } from '../craft/audio.ts';
-import { craftUiApi } from '../craft/bridge.ts';
 import type { CraftController } from '../craft/controller.ts';
 import type { CraftModelsController } from '../craft/craft-models.ts';
 import type { DiggingController } from '../digging/boot.ts';
 import type { FlightAutopilotController } from '../flight-autopilot/boot.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { WorldMarkingsController } from '../world-markings/boot.ts';
-import { DEFAULT_FLAGS_BY_GROUP } from './default-flags.ts';
+import {
+  BARE_ROOT_LAZY_WORKER_FLAGS,
+  type BareAutopilotQuickMode,
+  type BareLauncherId,
+  type BareRenderPortToken,
+  type BareSimPortToken,
+} from './bare-launcher-flags.ts';
 import { reportLazyImportError } from './stale-chunk.ts';
 
 const NO_ACTIVE_DOC = {} as Document;
 
-/**
- * Worker-side flags enabled on bare `/` (when HUD is active and not opted out via `no-<flag>` /
- * `-<flag>`) so lazy-launched Dig, Draw, Build, and Craft have live 0-draw idle worker passes
- * ready the instant the user clicks a launcher, while loading zero main-thread feature JS at boot.
- */
-export const BARE_ROOT_LAZY_WORKER_FLAGS: readonly string[] =
-  DEFAULT_FLAGS_BY_GROUP['bare-root-lazy'];
-
-export type BareLauncherId =
-  | 'flight-autopilot'
-  | 'craft'
-  | 'digging'
-  | 'world-markings'
-  | 'building';
-
-export type BareAutopilotQuickMode =
-  | 'panel'
-  | 'cruise'
-  | 'tour'
-  | 'terrain-follow'
-  | 'orbital-climb';
-
-export type BareRenderPortToken =
-  | '__arcwardDiggingRenderPort'
-  | '__arcwardWorldMarkingsPort'
-  | '__arcwardBuildingRenderPort'
-  | '__arcwardModelsPort';
-
-export type BareSimPortToken = '__arcwardDiggingSimPort';
+export {
+  BARE_ROOT_LAZY_WORKER_FLAGS,
+  type BareAutopilotQuickMode,
+  type BareLauncherId,
+  type BareRenderPortToken,
+  type BareSimPortToken,
+};
 
 export const BARE_LAUNCHER_STYLE_ID = 'aw-bare-launchers-style';
 
@@ -804,6 +787,8 @@ export function attachBareRootLaunchers(
         return true;
       }
       if (!loaders.loadCraft && !craftHandles) {
+        const { craftUiApi } = await import('../craft/bridge.ts');
+        if (stopped) return false;
         const bridgedCraft = craftUiApi(app);
         if (typeof bridgedCraft.setCraftTier === 'function') {
           if (requestedTier !== undefined) {
