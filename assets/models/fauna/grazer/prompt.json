@@ -1,0 +1,44 @@
+{
+  "id": "fauna/grazer",
+  "kind": "fauna-skin",
+  "plan": "grazer",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "prompt": "Seamless animal-hide micro-relief texture of dense directional velvety fur tufts flowing horizontally left-to-right, subtle organic dappled shoulder-stripe ridge patterns transitioning into finer soft undercoat grain, crisp fine hair-clump micro-strands. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "sourceSha256": "d25d1d229e094450db375a05da196749b3c0623b82422fa9ee635959dbb819a4",
+  "resolution": [
+    512,
+    512
+  ],
+  "outputResolution": {
+    "bc5": [
+      512,
+      512
+    ],
+    "fallback": [
+      256,
+      256
+    ]
+  },
+  "converter": {
+    "tool": "tools/models/src/fauna-skins.ts",
+    "normalStrength": 3,
+    "heightInvert": false,
+    "repairSeam": true,
+    "roughnessProfile": {
+      "baseRoughness": 0.72,
+      "cavityBoost": 0.16,
+      "slopeRoughen": 0.08,
+      "microDetailWeight": 0.05,
+      "minRoughness": 0.58,
+      "maxRoughness": 0.88
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.903,
+    "seamRatioV": 0.8148,
+    "crossEnergyRatio": 1.1244,
+    "tiltMagnitude": 0.0018
+  }
+}

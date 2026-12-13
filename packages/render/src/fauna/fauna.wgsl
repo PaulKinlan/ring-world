@@ -29,6 +29,18 @@ struct FaunaInstance {
 @group(0) @binding(1) var<uniform> faunaParams: FaunaParams;
 @group(0) @binding(2) var<storage, read> faunaInstances: array<FaunaInstance>;
 
+struct FaunaSkinParams {
+  // x..w: residency flags [0..1] for plans 0..3 (grazer, glider, shoaler, burrower)
+  residencyLo: vec4<f32>,
+  // x: plan 4 (construct) residency, y: normalScale, z: albedoScale, w: roughScale
+  residencyHi: vec4<f32>,
+};
+
+@group(3) @binding(0) var<uniform> faunaSkinParams: FaunaSkinParams;
+@group(3) @binding(1) var faunaSkinNormalTex: texture_2d_array<f32>;
+@group(3) @binding(2) var faunaSkinMrTex: texture_2d_array<f32>;
+@group(3) @binding(3) var faunaSkinSampler: sampler;
+
 // Material region IDs packed into `uvAoMat.w` (#5228/#5229/#5230 contract):
 // 0: body, 1: belly, 2: crest, 3: eye (or glass visor on construct), 4: horn/beak/claw/hoof,
 // 5: membrane (ear/wing/fin translucency), 6: emissive (optic core / glowing seams), 7: trim.
@@ -96,6 +108,47 @@ fn ggxSpec(ndoth: f32, ndotv: f32, ndotl: f32, rough: f32) -> f32 {
   let gv = ndotv / max(ndotv * (1.0 - k8) + k8, 1e-4);
   let gl = ndotl / max(ndotl * (1.0 - k8) + k8, 1e-4);
   return (D * gv * gl) / max(4.0 * ndotv * ndotl, 0.05);
+}
+
+fn faunaSkinResidency(planId: i32) -> f32 {
+  if (planId == 0) {
+    return faunaSkinParams.residencyLo.x;
+  } else if (planId == 1) {
+    return faunaSkinParams.residencyLo.y;
+  } else if (planId == 2) {
+    return faunaSkinParams.residencyLo.z;
+  } else if (planId == 3) {
+    return faunaSkinParams.residencyLo.w;
+  }
+  return faunaSkinParams.residencyHi.x;
+}
+
+// Attribute-free screen-space derivative cotangent frame (Mikkelsen/Schuler) so FAUNA_VERTEX_BYTES
+// stays at 48 B while applying OpenGL +Y BC5/RGB8 micro-normal skins cleanly on LOD0/LOD1.
+fn perturbFaunaNormal(
+  baseN: vec3<f32>,
+  dPosX: vec3<f32>,
+  dPosY: vec3<f32>,
+  dUvX: vec2<f32>,
+  dUvY: vec2<f32>,
+  tsXY: vec2<f32>,
+  strength: f32,
+) -> vec3<f32> {
+  let dp2perp = cross(dPosY, baseN);
+  let dp1perp = cross(baseN, dPosX);
+  let T = dp2perp * dUvX.x + dp1perp * dUvY.x;
+  let B = dp2perp * dUvX.y + dp1perp * dUvY.y;
+  let invMaxSq = max(dot(T, T), dot(B, B));
+  if (invMaxSq <= 1e-10) {
+    return baseN;
+  }
+  let invMax = inverseSqrt(invMaxSq);
+  let nz = sqrt(max(0.0025, 1.0 - clamp(dot(tsXY, tsXY), 0.0, 0.9975)));
+  let ts = normalize(vec3<f32>(tsXY * strength, nz));
+  // OpenGL +Y tangent normal points upward (-V), opposite to image +V bitangent B.
+  let perturbed = (T * (invMax * ts.x)) + (B * (invMax * (-ts.y))) + baseN * ts.z;
+  let lenSq = dot(perturbed, perturbed);
+  return select(baseN, perturbed * inverseSqrt(max(lenSq, 1e-12)), lenSq > 1e-12);
 }
 
 fn animateLocalPos(
@@ -356,8 +409,7 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   let rawN = vec3<f32>(in.normRough.xyz);
   let nLen2 = dot(rawN, rawN);
-  let Nf32 = select(vec3<f32>(0.0, 0.0, 1.0), rawN * inverseSqrt(max(nLen2, 1e-12)), nLen2 > 1e-12);
-  let N = fvec3(Nf32);
+  var Nf32 = select(vec3<f32>(0.0, 0.0, 1.0), rawN * inverseSqrt(max(nLen2, 1e-12)), nLen2 > 1e-12);
   let vertexAo = clamp(in.normRough.w, ff16(0.15), ff16(1.0));
 
   let baseRgb = in.albedoGlow.rgb;
@@ -374,6 +426,49 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   let Vf32 = -in.camRelPos * invDist;
   let V = fvec3(Vf32);
   let detailFade = select(1.0 - smoothstep(38.0, 58.0, distM), 0.0, FAUNA_IS_FAR);
+
+  // Lazy @group(3) colour-free tintable UV micro-detail skin sampling (#5648).
+  // Derivatives are evaluated strictly inside uniform `!FAUNA_IS_FAR`; `textureSampleGrad`
+  // keeps dynamic `skinW` branching 100% WebGPU-uniformity compliant and folds out on LOD2.
+  var skinSampleMr = vec2<f32>(0.5, 0.5);
+  var skinW = 0.0;
+  if (!FAUNA_IS_FAR) {
+    let skinUv = uv * select(vec2<f32>(2.4, 1.8), vec2<f32>(2.0, 2.0), planId == 4);
+    let dPosX = dpdx(in.camRelPos);
+    let dPosY = dpdy(in.camRelPos);
+    let dUvX = dpdx(skinUv);
+    let dUvY = dpdy(skinUv);
+    let skinRes = clamp(faunaSkinResidency(planId), 0.0, 1.0);
+    let matEligible =
+      matId == MAT_BODY || matId == MAT_BELLY || matId == MAT_CREST || matId == MAT_MEMBRANE;
+    skinW = detailFade * skinRes * select(0.0, 1.0, matEligible);
+    if (skinW > 0.01) {
+      let layerIdx = clamp(planId, 0, 4);
+      let skinNorm = textureSampleGrad(
+        faunaSkinNormalTex,
+        faunaSkinSampler,
+        skinUv,
+        layerIdx,
+        dUvX,
+        dUvY,
+      ).rg;
+      skinSampleMr = textureSampleGrad(
+        faunaSkinMrTex,
+        faunaSkinSampler,
+        skinUv,
+        layerIdx,
+        dUvX,
+        dUvY,
+      ).rg;
+      let tsXY = skinNorm * 2.0 - vec2<f32>(1.0);
+      let normStrength =
+        clamp(faunaSkinParams.residencyHi.y, 0.0, 2.0) *
+        skinW *
+        select(0.85, 0.45, matId == MAT_MEMBRANE);
+      Nf32 = perturbFaunaNormal(Nf32, dPosX, dPosY, dUvX, dUvY, tsXY, normStrength);
+    }
+  }
+  let N = fvec3(Nf32);
 
   let sunLenSq = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let Lf32 = select(
@@ -570,6 +665,28 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
     metallic = max(metallic, ff16(0.52));
     specStrength = ff16(0.82);
     sssStrength = ff16(0.0);
+  }
+
+  // --- Colour-free skin mask & linear micro-roughness modulation (#5648; folded out on LOD2) ---
+  if (!FAUNA_IS_FAR && skinW > 0.01) {
+    let skinMask = clamp(skinSampleMr.r, 0.0, 1.0);
+    let skinRough = clamp(skinSampleMr.g, 0.08, 0.96);
+    let cavShade = mix(0.76, 1.14, skinMask);
+    let accentMix = clamp((skinMask - 0.52) * 0.85, 0.0, 0.42);
+    let albedoBlend = clamp(faunaSkinParams.residencyHi.z, 0.0, 1.5) * skinW;
+    let roughBlend = clamp(faunaSkinParams.residencyHi.w, 0.0, 1.0) * skinW;
+    let tinted = mix(
+      albedo * ff16(cavShade),
+      accentRgb * ff16(0.92 + 0.18 * skinMask),
+      ff16(accentMix),
+    );
+    albedo = mix(albedo, tinted, ff16(min(albedoBlend, 1.0)));
+    rough = mix(rough, ff16(skinRough), ff16(roughBlend * 0.72));
+    bioMask = clamp(
+      bioMask + ff16(max(0.0, skinMask - 0.55) * 0.35 * skinW) * select(ff16(1.0), ff16(0.0), planId == 4),
+      ff16(0.0),
+      ff16(1.0),
+    );
   }
 
   // --- Screen-space GTAO combined cleanly with baked anatomical vertex AO (skipped on LOD2 >= 90 m) ---
