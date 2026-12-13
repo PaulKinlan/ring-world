@@ -304,7 +304,7 @@ describe('headers on every response', () => {
       await res.arrayBuffer();
       expect(res.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
       expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin');
-      expect(res.headers.get('permissions-policy')).toBe('compute-pressure=(self)');
+      expect(res.headers.get('permissions-policy')).toContain('compute-pressure=(self)');
       expect(res.headers.get('reporting-endpoints')).toBeNull();
       expect(res.headers.get('document-policy')).toBeNull();
     }

@@ -77,6 +77,9 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
   });
   await page.addInitScript(() => {
     document.addEventListener('securitypolicyviolation', (event) => {
+      // Report-only Trusted Types (docs/ops/security-headers.md) reports sinks without
+      // blocking them; this test guards the enforced policy.
+      if (event.disposition === 'report') return;
       console.error('CSP violation', event.effectiveDirective, event.blockedURI);
     });
     // The production bundle does not expose the development skeleton probe.

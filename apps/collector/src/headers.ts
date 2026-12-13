@@ -20,6 +20,79 @@ export function scriptNonce(request: Request): string {
 // deploy-build browser smoke checks this grant against the actual injected bytes.
 const SPECULATION_RULES = "'sha256-UwZZXLHG1gzOSFdALWdS26nrDNUdQir8ao/sD5ofKHc='";
 
+/**
+ * Powerful features the game uses, granted to this origin only (docs/ops/security-headers.md
+ * says where each is used). Only features Chromium recognizes are listed: an unknown name
+ * logs a console warning on every navigation. `web-share`, `writer` and `rewriter` are left
+ * out for that reason; their default allowlist is already `self`.
+ */
+export const GRANTED_FEATURES: readonly string[] = [
+  'accelerometer', // magic window (device orientation look)
+  'autoplay', // ambient audio and the postcard capture video
+  'clipboard-write', // copy links, coordinates and field notes
+  'compute-pressure', // automatic quality governor (#5316)
+  'cross-origin-isolated', // SharedArrayBuffer between workers
+  'fullscreen', // mobile shell and phone bench
+  'gamepad', // controllers and flight sticks (Gamepad API)
+  'gyroscope', // magic window
+  'keyboard-map', // key labels on non-QWERTY layouts
+  'language-detector', // built-in AI field guide
+  'language-model', // on-device sidekick brain (Prompt API)
+  'microphone', // sidekick push-to-talk (on-device speech recognition)
+  'midi', // MIDI instruments
+  'on-device-speech-recognition', // sidekick voice, local packs only
+  'picture-in-picture', // document picture-in-picture panels
+  'screen-wake-lock', // keep the screen on while playing
+  'speaker-selection', // audio output device picker
+  'summarizer', // built-in AI expedition journal
+  'translator', // built-in AI field guide translator
+];
+
+/** Powerful features nothing in the game uses, denied to every frame. */
+export const DENIED_FEATURES: readonly string[] = [
+  'browsing-topics',
+  'camera',
+  'captured-surface-control',
+  'clipboard-read',
+  'digital-credentials-create',
+  'digital-credentials-get',
+  'display-capture',
+  'encrypted-media',
+  'geolocation',
+  'hid',
+  'identity-credentials-get',
+  'idle-detection',
+  'interest-cohort',
+  'local-fonts',
+  'local-network-access',
+  'magnetometer',
+  'otp-credentials',
+  'payment',
+  'private-state-token-issuance',
+  'private-state-token-redemption',
+  'publickey-credentials-create',
+  'publickey-credentials-get',
+  'serial',
+  'storage-access',
+  'usb',
+  'window-management',
+  'xr-spatial-tracking',
+];
+
+/** The document Permissions-Policy header value. */
+export const PERMISSIONS_POLICY = [
+  ...GRANTED_FEATURES.map((f) => `${f}=(self)`),
+  ...DENIED_FEATURES.map((f) => `${f}=()`),
+].join(', ');
+
+/**
+ * Trusted Types, report-only (task launch-security-headers): violations reach the reports
+ * endpoint while the `innerHTML` sinks in apps/web and packages/ui are moved to policies.
+ * Sent only when reporting is on; without `report-to` it would only add console noise.
+ */
+export const TRUSTED_TYPES_REPORT_ONLY =
+  "require-trusted-types-for 'script'; trusted-types arcward default; report-to default";
+
 function documentPolicy(request: Request, optedOut: boolean): string {
   const nonce = scriptNonces.get(request);
   return [
@@ -94,8 +167,7 @@ export function securityHeaders(opts: HeaderOptions): [string, string][] {
     ['Cross-Origin-Resource-Policy', 'same-origin'],
     // The headers depend on the opt-out cookie and GPC, so caches must key on them.
     ['Vary', 'Cookie, Sec-GPC'],
-    // Allow first-party Compute Pressure API samples for the automatic quality governor (#5316).
-    ['Permissions-Policy', 'compute-pressure=(self)'],
+    ['Permissions-Policy', PERMISSIONS_POLICY],
   ];
   if (!opts.optedOut) {
     const safeOrigin = sanitizeHeaderOrigin(opts.origin);
@@ -351,6 +423,9 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
       reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy',
       documentPolicy(request, opts.optedOut),
     );
+    if (!opts.optedOut) {
+      out.headers.append('Content-Security-Policy-Report-Only', TRUSTED_TYPES_REPORT_ONLY);
+    }
   }
   if (isHtml && isOkOrNotModified && !out.headers.has('Cache-Control')) {
     out.headers.set('Cache-Control', 'no-cache');
