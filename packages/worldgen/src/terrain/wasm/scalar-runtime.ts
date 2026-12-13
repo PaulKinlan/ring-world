@@ -6,63 +6,19 @@
 // Environments that disallow dynamic Wasm compilation (such as Cloudflare Workers) fall
 // back transparently to `evalBaseHeightNormalisedTs` in `layers.ts`.
 import { dcos, dsin } from '@arcward/detmath';
-import { LOCAL_GAIN, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
 import { SCALAR_KERNEL_WASM_B64 } from './bytes.ts';
+import {
+  decodeWasmBase64,
+  hashSeed32,
+  LOCAL_OCTAVE_NORM,
+  MAX_PROVINCE_STYLES,
+  populateInterleavedGradTables,
+  validateAndWriteRingTables,
+} from './shared.ts';
 
-const MAX_PROVINCE_STYLES = 64;
-const BUILDER_OCTAVE_COUNT = 3;
-const BUILDER_GAIN = 0.5;
 const MAX_COORD_S = 1e14;
 const MAX_COORD_U = 1e9;
-
-// xxHash32 constants matching @arcward/rng & @arcward/noise bit-for-bit.
-const P2 = 0x85eb_ca77;
-const P3 = 0xc2b2_ae3d;
-const P4 = 0x27d4_eb2f;
-const P5 = 0x1656_67b1;
-const OCTAVE_TAG = 0x6f63_7476;
-
-function hashSeed(seed32: number): number {
-  return (seed32 + P5 + 8) | 0;
-}
-
-function hashLane(h: number, v: number): number {
-  const next = (h + Math.imul(v, P3)) | 0;
-  return Math.imul((next << 17) | (next >>> 15), P4);
-}
-
-function hashY(h: number, y: number): number {
-  let acc = hashLane(h, y);
-  acc ^= acc >>> 15;
-  acc = Math.imul(acc, P2);
-  acc ^= acc >>> 13;
-  acc = Math.imul(acc, P3);
-  acc ^= acc >>> 16;
-  return acc >>> 0;
-}
-
-function octaveStartH0(seed32: number, octaveIndex: number): number {
-  const octSeed = hashY(hashLane(hashSeed(seed32 | 0), octaveIndex), OCTAVE_TAG) | 0;
-  return hashSeed(octSeed);
-}
-
-// Total octave amplitude norm matching packages/noise/src/fractal.ts bit-for-bit.
-const LOCAL_OCTAVE_NORM = (() => {
-  let norm = 0;
-  let amp = 1;
-  for (let i = 0; i < TERRAIN_OCTAVES; i++) {
-    norm += amp;
-    amp *= LOCAL_GAIN;
-  }
-  return norm;
-})();
-
-function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
 
 interface ScalarKernelExports {
   mem: WebAssembly.Memory;
@@ -92,7 +48,7 @@ let forceTsFallback = false;
 
 /** Returns the raw compiled `scalar-kernel.wasm` bytes (<= 4,096 bytes). */
 export function getTerrainScalarWasmBytes(): Uint8Array<ArrayBuffer> {
-  if (cachedBytes === null) cachedBytes = decodeBase64(SCALAR_KERNEL_WASM_B64);
+  if (cachedBytes === null) cachedBytes = decodeWasmBase64(SCALAR_KERNEL_WASM_B64);
   return cachedBytes;
 }
 
@@ -148,15 +104,8 @@ function getRuntime(): ScalarKernelRuntime | null {
     const exports = instance.exports as unknown as ScalarKernelExports;
     const { buffer } = exports.mem;
 
-    // Populate GX[256] / GY[256] once, matching packages/noise/src/lattice.ts bit-for-bit.
-    const gx = new Float64Array(buffer, 0, 256);
-    const gy = new Float64Array(buffer, 2048, 256);
-    const gradLen = Math.SQRT2;
-    for (let i = 0; i < 256; i++) {
-      const a = (i * 2 * Math.PI) / 256;
-      gx[i] = dcos(a) * gradLen;
-      gy[i] = dsin(a) * gradLen;
-    }
+    // Populate interleaved GXY[256] once, matching packages/noise/src/lattice.ts bit-for-bit.
+    populateInterleavedGradTables(new Float64Array(buffer, 0, 512));
 
     runtime = {
       exports,
@@ -185,79 +134,18 @@ export function isTerrainScalarWasmAvailable(): boolean {
 
 function ensureRingTables(rt: ScalarKernelRuntime, ctx: RingContext): boolean {
   if (rt.lastCtx === ctx) return true;
-  if (
-    !ctx ||
-    typeof ctx !== 'object' ||
-    !Array.isArray(ctx.provinceStyles) ||
-    !ctx.provinceCdf ||
-    !ctx.builderOctaves ||
-    typeof ctx.builderOctaves !== 'object' ||
-    !ctx.localOctaves ||
-    typeof ctx.localOctaves !== 'object'
-  ) {
-    return false;
-  }
-  const styleCount = ctx.provinceStyles.length;
-  if (
-    styleCount === 0 ||
-    styleCount > MAX_PROVINCE_STYLES ||
-    ctx.provinceCdf.length < styleCount ||
-    !Number.isInteger(ctx.builderPeriodS) ||
-    ctx.builderPeriodS <= 0 ||
-    !Number.isInteger(ctx.provincePeriodS) ||
-    ctx.provincePeriodS <= 0 ||
-    !Number.isInteger(ctx.localPeriodS) ||
-    ctx.localPeriodS <= 0 ||
-    !Number.isFinite(ctx.invTilesAround0) ||
-    ctx.invTilesAround0 <= 0 ||
-    !Number.isFinite(ctx.invHalfWidthM) ||
-    ctx.invHalfWidthM <= 0 ||
-    !Number.isFinite(ctx.builderSeaOffset) ||
-    !Number.isFinite(ctx.builderSkew) ||
-    !Number.isFinite(ctx.builderBandPhase) ||
-    !Number.isFinite(ctx.builderBandAmp) ||
-    ctx.builderOctaves.octaves !== BUILDER_OCTAVE_COUNT ||
-    ctx.builderOctaves.gain !== BUILDER_GAIN ||
-    ctx.builderOctaves.firstPeriodY !== 0 ||
-    ctx.localOctaves.octaves !== TERRAIN_OCTAVES ||
-    ctx.localOctaves.gain !== LOCAL_GAIN ||
-    ctx.localOctaves.firstPeriodY !== 0
-  ) {
-    return false;
-  }
-
-  const styles = ctx.provinceStyles;
-  const cdf = ctx.provinceCdf;
-  for (let i = 0; i < styleCount; i++) {
-    const s = styles[i];
-    const cVal = cdf[i];
-    if (
-      !s ||
-      typeof s !== 'object' ||
-      !Number.isFinite(cVal) ||
-      !Number.isFinite(s.heightAmplitudeM) ||
-      !Number.isFinite(s.ridgeWeight) ||
-      !Number.isFinite(s.terraceStepM)
-    ) {
-      return false;
-    }
-  }
-
   rt.lastCtx = null;
-  for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
-    rt.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
-  }
-  for (let i = 0; i < TERRAIN_OCTAVES; i++) {
-    rt.octH0Fbm[i] = octaveStartH0(ctx.fbmSeed, i);
-    rt.octH0Ridged[i] = octaveStartH0(ctx.ridgedSeed, i);
-  }
-  for (let i = 0; i < styleCount; i++) {
-    const s = styles[i] as NonNullable<(typeof styles)[number]>;
-    rt.provCdf[i] = cdf[i] as number;
-    rt.styleAmp[i] = s.heightAmplitudeM;
-    rt.styleRidge[i] = s.ridgeWeight;
-    rt.styleTerrace[i] = s.terraceStepM;
-  }
+  const styleCount = validateAndWriteRingTables(
+    ctx,
+    rt.octH0Builder,
+    rt.octH0Fbm,
+    rt.octH0Ridged,
+    rt.provCdf,
+    rt.styleAmp,
+    rt.styleRidge,
+    rt.styleTerrace,
+  );
+  if (styleCount === 0) return false;
 
   rt.params[0] = ctx.builderPeriodS;
   rt.params[1] = ctx.builderSkew;
@@ -270,7 +158,7 @@ function ensureRingTables(rt: ScalarKernelRuntime, ctx: RingContext): boolean {
   rt.params[8] = LOCAL_OCTAVE_NORM;
 
   rt.iparams[0] = ctx.provincePeriodS | 0;
-  rt.iparams[1] = hashSeed(ctx.provinceSeed | 0);
+  rt.iparams[1] = hashSeed32(ctx.provinceSeed | 0);
   rt.iparams[2] = styleCount | 0;
 
   rt.exports.resetCache();
@@ -292,15 +180,10 @@ export function evalBaseHeightScalarWasm(
 ): number | null {
   if (
     forceTsFallback ||
-    !Number.isInteger(octaveEnd) ||
+    (octaveEnd | 0) !== octaveEnd ||
     octaveEnd < 0 ||
     octaveEnd > TERRAIN_OCTAVES ||
-    !Number.isFinite(ts0) ||
-    !Number.isFinite(s) ||
-    !Number.isFinite(u) ||
-    Math.abs(ts0) >= MAX_COORD_S ||
-    Math.abs(s) >= MAX_COORD_S ||
-    Math.abs(u) >= MAX_COORD_U
+    !(Math.abs(ts0) < MAX_COORD_S && Math.abs(s) < MAX_COORD_S && Math.abs(u) < MAX_COORD_U)
   ) {
     return null;
   }

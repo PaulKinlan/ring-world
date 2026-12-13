@@ -1,7 +1,7 @@
 // Real Chromium: the "Look around" button with a stand-in for the running page and
 // orientation readings dispatched by hand (no GPU and no sensor needed).
 import { LOOK_RAD_PER_PX, parseFlags } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import flag from '../flags/web-magic-window.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
@@ -54,17 +54,25 @@ function fakeApp(startYaw = 0.5, startPitch = 0): FakeApp {
   };
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+let clockMs = 1000;
+
+async function advanceClock(ms: number): Promise<void> {
+  clockMs += ms;
+  await vi.advanceTimersByTimeAsync(ms);
+}
 
 function reading(alpha: number | null, beta: number | null, gamma: number | null): void {
-  window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha, beta, gamma }));
+  const ev = new DeviceOrientationEvent('deviceorientation', { alpha, beta, gamma });
+  // Ensure deterministic smoothing dt in createOrientationLook under fake timers.
+  Object.defineProperty(ev, 'timeStamp', { value: clockMs, configurable: true });
+  window.dispatchEvent(ev);
 }
 
 /** Holds the phone at one attitude for a few readings, so the smoothing settles on it. */
 async function hold(alpha: number, beta: number, gamma: number, count = 14): Promise<void> {
   for (let i = 0; i < count; i++) {
     reading(alpha, beta, gamma);
-    await sleep(18);
+    await advanceClock(18);
   }
 }
 
@@ -79,10 +87,17 @@ const shown = (el: HTMLElement) => el.getClientRects().length > 0;
 
 let ctrl: MagicWindowController | undefined;
 
+beforeEach(() => {
+  clockMs = 1000;
+  vi.useFakeTimers();
+  vi.setSystemTime(clockMs);
+});
+
 afterEach(() => {
   ctrl?.stop();
   ctrl = undefined;
   document.documentElement.removeAttribute('data-aw-reduced-motion');
+  vi.useRealTimers();
 });
 
 describe('the Look around button', () => {
@@ -90,7 +105,7 @@ describe('the Look around button', () => {
     const fake = fakeApp();
     ctrl = attachMagicWindow(fake.app, { requestPermission: null });
     reading(null, null, null);
-    await sleep(30);
+    await advanceClock(30);
     expect(ctrl.state).toBe('absent');
     expect(shown(ctrl.element)).toBe(false);
     expect(shown(button(ctrl))).toBe(false);
@@ -121,7 +136,7 @@ describe('the Look around button', () => {
     ctrl = attachMagicWindow(fake.app, { requestPermission: null });
     await hold(10, 90, 0, 3);
     button(ctrl).click();
-    await sleep(0);
+    await advanceClock(0);
     expect(ctrl.state).toBe('on');
     expect(button(ctrl).getAttribute('aria-pressed')).toBe('true');
     expect(noteText(ctrl)).toBe(MAGIC_WINDOW_TEXT.on);
@@ -135,7 +150,7 @@ describe('the Look around button', () => {
     expect(fake.pitch).toBeCloseTo(20 * DEG, 2);
 
     button(ctrl).click();
-    await sleep(0);
+    await advanceClock(0);
     expect(ctrl.state).toBe('off');
     expect(button(ctrl).getAttribute('aria-pressed')).toBe('false');
     const { yaw, looks } = fake;
@@ -203,7 +218,7 @@ describe('the Look around button', () => {
     await hold(200, 50, 0, 4);
     expect(fake.looks).toBe(0);
     button(ctrl).click();
-    await sleep(0);
+    await advanceClock(0);
     expect(ctrl.state).toBe('on');
   });
 
@@ -212,7 +227,7 @@ describe('the Look around button', () => {
     await hold(10, 90, 0, 3);
     await ctrl.toggle();
     expect(noteText(ctrl)).toBe(MAGIC_WINDOW_TEXT.on);
-    await sleep(120);
+    await advanceClock(120);
     expect(noteText(ctrl)).toBe('');
     expect(ctrl.state).toBe('on');
   });
@@ -295,7 +310,7 @@ describe('permission and sensors', () => {
     expect(ctrl.state).toBe('off');
     await ctrl.toggle();
     expect(ctrl.state).toBe('starting');
-    await sleep(120);
+    await advanceClock(120);
     expect(ctrl.state).toBe('blocked');
     expect(noteText(ctrl)).toBe(MAGIC_WINDOW_TEXT.noSensor);
     expect(button(ctrl).disabled).toBe(false);
@@ -348,6 +363,7 @@ describe('the magic-window flag', () => {
   });
 
   it('apply() mounts nothing visible on desktop and cleans up', async () => {
+    vi.useRealTimers();
     const off = flag.apply?.(fakeApp().app);
     await expect.poll(() => document.querySelector('.aw-mw')).not.toBeNull();
     expect(shown(document.querySelector('.aw-mw') as HTMLElement)).toBe(false);
