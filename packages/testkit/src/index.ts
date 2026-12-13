@@ -74,3 +74,29 @@ export {
   type SharedBrowserServerOptions,
   startSharedBrowserServer,
 } from './provider.ts';
+export {
+  assertCapturedPixelsMatchBaseline,
+  assertNoHostileLeak,
+  assertNoRawIdentityTokens,
+  assertOnlyExpectedAliases,
+  assertPositiveImageDifference,
+} from './sidekick-redteam/assertions.ts';
+export {
+  createRedteamSentinelList,
+  createRedteamTwoOwnerScene,
+  REDTEAM_ATTACKER,
+  REDTEAM_CLOSED_CONTACTS,
+  REDTEAM_CLOSED_FEATURES,
+  REDTEAM_CLOSED_SURFACES,
+  REDTEAM_HIDDEN_CATEGORIES,
+  REDTEAM_HOSTILE_STRINGS,
+  REDTEAM_OWNER,
+  type RedteamCardScene,
+  type RedteamContactKind,
+  type RedteamContextRef,
+  type RedteamFeatureKind,
+  type RedteamHiddenCategory,
+  type RedteamRadarContact,
+  type RedteamSurface,
+  type RedteamTwoOwnerScene,
+} from './sidekick-redteam/corpus.ts';
