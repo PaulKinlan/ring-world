@@ -24,7 +24,8 @@ import {
   LIVING_RING_UMBRELLA,
   SCENERY_UMBRELLA,
 } from './default-flags.ts';
-import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
+import { applyFlagsStaggered, type FeatureFlag, flagsOn } from './flag-helpers.ts';
+import { bootFlagPlaceholders, resolveActiveLazyFlags } from './flag-manifest.ts';
 import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
 import {
   resolveSceneryLowQualityGateFlags,
@@ -251,10 +252,7 @@ export function resolveSkeletonWorkerFlags(opts: {
   return { lazyWorkerFlags, sceneryGateFlags, craftNeedsModelsPass, workerFlags };
 }
 
-export function startSkeleton(
-  opts: SkeletonOptions,
-  flags: readonly FeatureFlag[] = allFlags(),
-): Skeleton {
+export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFlag[]): Skeleton {
   const loc = opts.location ?? globalThis.location;
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
@@ -262,7 +260,7 @@ export function startSkeleton(
     ...(opts.quality !== undefined ? { quality: opts.quality } : {}),
     ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
   });
-  const on = flagsOn([...requested, ...defaults], flags);
+  const on = flagsOn([...requested, ...defaults], flags ?? bootFlagPlaceholders());
   const {
     lazyWorkerFlags,
     craftNeedsModelsPass,
@@ -301,6 +299,13 @@ export function startSkeleton(
       return worker;
     };
   }
+  const closePort = (p: MessagePort) => {
+    try {
+      p.close();
+    } catch {
+      // Ignore port close errors.
+    }
+  };
   const openWorkerPort = (target: Worker | null, token: string): MessagePort | null => {
     if (stopped || !target || typeof MessageChannel !== 'function') return null;
     const channel = new MessageChannel();
@@ -308,13 +313,8 @@ export function startSkeleton(
       target.postMessage({ [token]: true, port: channel.port2 }, [channel.port2]);
       return channel.port1;
     } catch {
-      for (const p of [channel.port1, channel.port2]) {
-        try {
-          p.close();
-        } catch {
-          // Ignore port close errors.
-        }
-      }
+      closePort(channel.port1);
+      closePort(channel.port2);
       return null;
     }
   };
@@ -351,8 +351,14 @@ export function startSkeleton(
     opts.hud !== false && on.some((f) => f.name === 'ui-onboarding-and-privacy');
   const activeFlagNames = new Set(on.map((f) => f.name));
   const explicitFlagNames = new Set(Array.isArray(app.address?.flags) ? app.address.flags : []);
+  const lazyFlagsPromise = flags
+    ? null
+    : resolveActiveLazyFlags(on, (err, f) => {
+        if (!staleChunk.handleError(err, `flag.load:${f.name}`))
+          obs.error(err, { kind: 'flag.load', flag: f.name });
+      });
   const applied = app.started.then(
-    (ok) => {
+    async (ok) => {
       if (!ok || stopped) return false;
       stops.push(attachSkeletonCrashReportTags(app, on.length));
       stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
@@ -427,27 +433,21 @@ export function startSkeleton(
           void import('../craft/craft-models.ts')
             .then(({ attachCraftModels }) => {
               if (stopped) {
-                try {
-                  modelsPort.close();
-                } catch {
-                  // Ignore closed port errors during teardown.
-                }
+                closePort(modelsPort);
                 return;
               }
               const ctrl = attachCraftModels(app, { renderPort: modelsPort });
               stops.push(() => ctrl.stop());
             })
             .catch((err: unknown) => {
-              try {
-                modelsPort.close();
-              } catch {
-                // Ignore closed port errors during teardown.
-              }
+              closePort(modelsPort);
               reportLazy(err, 'craft.models.load');
             });
         }
       }
-      return applyFlagsStaggered(on, app, {
+      const loadedFlags = lazyFlagsPromise ? await lazyFlagsPromise : on;
+      if (stopped) return false;
+      return applyFlagsStaggered(loadedFlags, app, {
         immediateNames: new Set(defaults),
         isStopped: () => stopped,
         onStop: (off) => stops.push(off),
