@@ -36,7 +36,6 @@
           <a class="nav-link" href="../#goals">Goals</a>
           <a class="nav-link" href="../architecture/">Architecture</a>
           <a class="nav-link" href="../research/">Benchmarks</a>
-          <a class="nav-link" href="../decisions/">Decisions</a>
           <a class="nav-link" href="../changelog/" aria-current="page">Changelog</a>
           <a class="nav-link nav-ext" href="https://github.com/PaulKinlan/ring-world" target="_blank" rel="noopener noreferrer">GitHub</a>
         </nav>
@@ -47,11 +46,11 @@
       <section class="chapter-hero">
         <div class="container">
           <div class="chapter-head">
-            <p class="eyebrow">04 / Player Changelog</p>
+            <p class="eyebrow">03 / Player Changelog</p>
             <h1>What changed on the ring</h1>
             <p class="chapter-lead">Plain-English highlights for explorers visiting arcward.app — every milestone pairs what you can see or hear with a direct link to experience it live in WebGPU.</p>
             <div class="hero-actions"><a class="btn btn-primary" href="https://arcward.app/" target="_blank" rel="noopener noreferrer">Launch latest build &rarr;</a>
-              <a class="btn btn-secondary" href="../decisions/">Browse Technical Decisions &rarr;</a></div>
+              <a class="btn btn-secondary" href="../architecture/">Explore Architecture &rarr;</a></div>
           </div>
         </div>
       </section>
@@ -59,25 +58,6 @@
       <section class="section">
         <div class="container">
           <div class="release-stack">
-            <div class="release-wrap">
-              <article id="2026-12-13-living-uniqueness-and-metal3-speedups" class="release-card">
-                <div>
-                  <div class="card-meta">
-                    <time class="num" datetime="2026-12-13">2026-12-13</time>
-                    <div>
-                      <span class="tag tag-ts">world</span>
-                      <span class="tag tag-wasm">Waves 38–41 / M3</span>
-                    </div>
-                  </div>
-                  <h2>Modular fauna, alien canopies, diegetic horizon cues &amp; Metal 3 pass budgets</h2>
-                  <p class="lead">Every ring now evolves its own Spore-style articulated fauna, 5 procedural alien canopy archetypes with PBR frond cards, 8 ring-native micro-ecologies governed by a Serenity Director, and horizon exploration cues — alongside major 1440p WebGPU, v128 SIMD, and cold-boot speedups.</p>
-                  <ul class="release-bullets"><li>Modular fauna anatomy &amp; Nano Banana 3 UV skins + 6 alien surfaces and 4 frond cards</li><li>Serenity Director &amp; Options Life Density cap ambient micro-ecologies at &lt;= 2 per vista (0.206 ms Metal 3)</li><li>1440p Metal 3 coalescing (-97.5% hero landmarks to 0.064 ms, -63.6% cave lighting to 0.263 ms) &amp; -79.6% cold-load JS URLs</li></ul>
-                </div>
-                <div>
-                  <a class="btn btn-primary" href="https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&amp;t=0.38" target="_blank" rel="noopener noreferrer">Explore the updated ring &rarr;</a>
-                </div>
-              </article>
-            </div>
             <div class="release-wrap">
               <article id="2026-12-12-serene-skies-and-lighter-graphics" class="release-card">
                 <div>
@@ -89,8 +69,8 @@
                     </div>
                   </div>
                   <h2>Calmer skies and automatic lighter graphics</h2>
-                  <p class="lead">Default views now frame the orbital arch, shifting clouds, and coastline cleanly while keeping extra optical sky effects one click away and smoothly stepping down quality on laptops.</p>
-                  <ul class="release-bullets"><li>Uncluttered default sky framing the overhead orbital arch</li><li>55 fewer optional render passes loaded on initial boot</li><li>Four tuned quality tiers (Low / Medium / High / Ultra) hold 60 fps on laptops</li></ul>
+                  <p class="lead">Default views frame the orbital arch, shifting clouds, and coastline cleanly while keeping extra optical sky effects one click away and adapting quality on laptops.</p>
+                  <ul class="release-bullets"><li>Cleaner default sky framing the overhead orbital arch</li><li>55 fewer optional atmospheric effects loaded on startup</li><li>Four tuned quality presets hold smooth 60 fps motion on laptops</li></ul>
                 </div>
                 <div>
                   <a class="btn btn-primary" href="https://arcward.app/r/delvor-furraszen/ba-bil/-2.5,1?look=15,-8&amp;t=0.38" target="_blank" rel="noopener noreferrer">Stand on the lake overlook &rarr;</a>
@@ -108,11 +88,11 @@
                     </div>
                   </div>
                   <h2>Living ring seasons, migrating wildlife, and spatial chorus</h2>
-                  <p class="lead">Ring provinces now shift colour through the year while migrating sky flocks, instanced ground fauna, and procedural AudioWorklet ambience respond to biome, altitude, and weather.</p>
-                  <ul class="release-bullets"><li>Whole-ring seasonal tinting shared across terrain, trees, groundcover, and water</li><li>Deterministic fauna herds and soaring flocks running at 60 Hz in WebAssembly</li><li>GC-free procedural AudioWorklet footsteps, wind, surf, and biome ambience</li></ul>
+                  <p class="lead">Ring provinces shift hue through the year while migrating sky flocks, ground fauna herds, and procedural AudioWorklet soundscapes respond to biome and weather.</p>
+                  <ul class="release-bullets"><li>Whole-ring seasonal foliage, grass, and water tinting</li><li>Deterministic ground herds and high-altitude soaring flocks</li><li>Procedural AudioWorklet ambience reacting to wind, surf, and shelter</li></ul>
                 </div>
                 <div>
-                  <a class="btn btn-primary" href="https://arcward.app/?flags=ecology,fauna" target="_blank" rel="noopener noreferrer">Explore living wildlife &amp; seasons &rarr;</a>
+                  <a class="btn btn-primary" href="https://arcward.app/?flags=ecology,fauna" target="_blank" rel="noopener noreferrer">Explore living wildlife and seasons &rarr;</a>
                 </div>
               </article>
             </div>
@@ -127,8 +107,8 @@
                     </div>
                   </div>
                   <h2>Ring of the Day and live shared habitats</h2>
-                  <p class="lead">Every day opens a fresh shared orbital habitat at /day/today with collaborative atlas surveys and postcards, alongside persistent /w/ shared worlds with cairns, echo-stones, and live presence.</p>
-                  <ul class="release-bullets"><li>Daily shared ring with collaborative survey discovery and archived galleries</li><li>Hibernating Cloudflare Durable Objects keep idle shared worlds at $0 cost</li><li>Solo rings (/ and /r/*) remain 100% client-side with zero server calls</li></ul>
+                  <p class="lead">Every day brings a fresh shared orbital habitat at /day/today with collaborative atlas discoveries, alongside persistent /w/ worlds with cairns and echo-stones.</p>
+                  <ul class="release-bullets"><li>Daily orbital ring shared with explorers worldwide at /day/today</li><li>Shared worlds at /w/ carry persistent beacons, cairns, and echo-stones</li><li>Solo /r/ worlds stay 100% offline-capable in your browser</li></ul>
                 </div>
                 <div>
                   <a class="btn btn-primary" href="https://arcward.app/day/today" target="_blank" rel="noopener noreferrer">Visit today&#39;s Ring of the Day &rarr;</a>
@@ -146,8 +126,8 @@
                     </div>
                   </div>
                   <h2>Closed O&#39;Neill cylinders and instant ring-class switching</h2>
-                  <p class="lead">Step inside closed spinning O&#39;Neill cylinders with alternating land and mirrored window strips, distant end-cap mountain walls, and instant ring-class hopping without reloading the engine.</p>
-                  <ul class="release-bullets"><li>Parametric closed habitats with configurable land/window bands and mirrored sunbeams</li><li>Four orbital scale presets from 1,000 km Bishop rings to 153M km great rings</li><li>In-place client SPA ring hops complete in under 50 ms</li></ul>
+                  <p class="lead">Step inside closed rotating cylinders with alternating land valleys and sunlit mirror bays, distant end-cap mountains, and instant ring hopping without reloading.</p>
+                  <ul class="release-bullets"><li>Closed cylinders with banded land and transparent window strips</li><li>Four ring-scale presets from Bishop rings to full orbital worlds</li><li>In-place ring hopping switches worlds smoothly with no reload</li></ul>
                 </div>
                 <div>
                   <a class="btn btn-primary" href="https://arcward.app/?flags=oneill-cylinder" target="_blank" rel="noopener noreferrer">Enter an O&#39;Neill cylinder &rarr;</a>
@@ -165,8 +145,8 @@
                     </div>
                   </div>
                   <h2>Gliders, flycycles, terrain digging, and modular shelters</h2>
-                  <p class="lead">Ride rising thermal columns across river valleys, skim oceans on high-speed craft, carve caves and terraced overlooks into the ring crust, and share portable world saves.</p>
-                  <ul class="release-bullets"><li>Thermal gliding, fast-travel transit tubes, and Coriolis-aware high-altitude flight</li><li>Editable terrain volume and modular building parts saved locally or synced to /w/</li><li>Device-aware keyboard labels, touch controls, and gamepad support</li></ul>
+                  <p class="lead">Catch rising canyon thermals on gliders, skim waterways on personal craft, sculpt caves into the ring crust, and place portable wind-tight shelters.</p>
+                  <ul class="release-bullets"><li>Thermal gliding, Coriolis-aware flight, and transit tubes</li><li>Real-time voxel terrain digging saved locally or in shared worlds</li><li>Device-aware keyboard hints, touch controls, and gamepad support</li></ul>
                 </div>
                 <div>
                   <a class="btn btn-primary" href="https://arcward.app/?flags=craft,digging" target="_blank" rel="noopener noreferrer">Fly and sculpt the terrain &rarr;</a>
@@ -184,8 +164,8 @@
                     </div>
                   </div>
                   <h2>Stand on the ring in raw WebGPU</h2>
-                  <p class="lead">Initial launch of Arcward: physically based atmospheric scattering, a curved planetary arch overhead drawn from the same world function as the terrain beneath your boots, and shareable world URLs.</p>
-                  <ul class="release-bullets"><li>Raw WebGPU renderer running in a dedicated worker with OffscreenCanvas</li><li>Deterministic 0-ULP math shared across V8, SpiderMonkey, and JavaScriptCore</li><li>Shareable coordinates and time-of-day encoded directly in the URL</li></ul>
+                  <p class="lead">Initial launch of Arcward: physically based sky optics, a curved orbital arch drawn straight from world math, rivers and waterfalls, and shareable coordinate links.</p>
+                  <ul class="release-bullets"><li>Raw WebGPU renderer running smoothly in a dedicated worker</li><li>Curved overhead ring arch shaded from the live world function</li><li>Shareable coordinates and time-of-day encoded directly in URLs</li></ul>
                 </div>
                 <div>
                   <a class="btn btn-primary" href="https://arcward.app/" target="_blank" rel="noopener noreferrer">Launch on arcward.app &rarr;</a>
@@ -194,7 +174,7 @@
             </div>
           </div>
           <p class="source-note">
-            Curated plain-English milestones grounded in shipped releases (automatically ingests docs/changelog/*.md as Wave 37 entries land).
+            Compiled directly from canonical one-file-per-entry release notes in docs/changelog/.
           </p>
         </div>
       </section>
@@ -229,7 +209,6 @@
             <ul>
               <li><a href="../architecture/">Technical Architecture</a></li>
               <li><a href="../research/">Benchmarks &amp; LLM-WASM</a></li>
-              <li><a href="../decisions/">Design Decisions</a></li>
               <li><a href="../changelog/">Player Changelog</a></li>
             </ul>
           </div>
