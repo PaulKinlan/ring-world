@@ -6,7 +6,7 @@
 ;;   1024..18979  f32[4489] output heights (67 x 67 row-major)
 ;;   19008..23232 u8[4225]  output material ids (65 x 65 row-major)
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; 13 multi-scale rotated wave definitions matching WAVES in synthetic.ts
   (data (i32.const 64) "\00\00\00\00\00\00\f0\3f\d7\a3\70\3d\0a\d7\e3\3f\3b\fc\35\21\67\32\0b\41\00\00\00\00\00\00\64\40\ea\4b\e7\cc\43\85\ac\3f") ;; wave 0: ns=1

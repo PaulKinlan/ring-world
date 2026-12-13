@@ -28,7 +28,12 @@ import {
 } from './residency.ts';
 import { resolveWat2Wasm } from './wasm/build.ts';
 import { TREES_KERNEL_WASM_B64, TREES_KERNEL_WASM_BYTES } from './wasm/bytes.ts';
-import { getTreesWasmModule, isTreesWasmSupported, setTreesWasmEnabledForTests } from './wasm.ts';
+import {
+  getTreesWasmModule,
+  interleaveTreeVerticesWasm,
+  isTreesWasmSupported,
+  setTreesWasmEnabledForTests,
+} from './wasm.ts';
 
 function makeMixedTile(count: number): PlantTile {
   const instances = new Float32Array(count * PLANT_INSTANCE_FLOATS);
@@ -367,6 +372,25 @@ describe('packages/render/trees WASM kernel', () => {
       });
       vi.resetModules();
     }
+  });
+
+  it('bounds linear memory at 512 pages (32 MiB) and fails closed on oversized meshes (#5830)', () => {
+    const mod = getTreesWasmModule();
+    expect(mod).not.toBeNull();
+    if (mod) {
+      const inst = new WebAssembly.Instance(mod);
+      const mem = inst.exports.memory as WebAssembly.Memory;
+      expect(mem.buffer.byteLength).toBe(4 * 65_536);
+      expect(() => mem.grow(509)).toThrow(RangeError);
+    }
+
+    const oversizedMesh = {
+      positions: new Float32Array(0),
+      normals: new Float32Array(0),
+      attrs: new Float32Array(0),
+      indices: new Uint16Array(0),
+    } as unknown as TreeMesh;
+    expect(interleaveTreeVerticesWasm(oversizedMesh, 1_500_000, new Float32Array(0))).toBe(-1);
   });
 
   it('meets normalized CPU budgets for 4,096-tree pack, 4,096-vert interleave, and 3,000 m tile select via measureBudget', async () => {
