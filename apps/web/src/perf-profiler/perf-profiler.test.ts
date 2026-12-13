@@ -1407,15 +1407,19 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
       max: 3.4,
       count: 15,
     });
+    const untrustedGroups = JSON.parse(
+      '{"__proto__": ["bad"], "constructor": ["bad"], "prototype": ["bad"], "fauna": ["sky", "sky-delighters"]}',
+    ) as Record<string, unknown>;
     ring.recordObsRecord({
       k: 'event',
       th: 'render',
       t: 1_050,
       n: 'render.gpu_coalesced',
-      d: { groups: { fauna: ['sky', 'sky-delighters'], __proto__: ['bad'] } },
+      d: { groups: untrustedGroups },
     });
 
     const snap = ring.snapshot({ ring: 'amber-hollow' });
+    expect(Object.getPrototypeOf(snap.coalescedGroups)).toBe(Object.prototype);
     expect(snap.coalescedGroups).toEqual({ fauna: ['sky', 'sky-delighters'] });
     expect(snap.passes[0]).toMatchObject({
       pass: 'fauna',

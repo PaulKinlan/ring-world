@@ -10,6 +10,17 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function isSafePassName(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    v.length > 0 &&
+    v.length <= MAX_COALESCED_NAME_CHARS &&
+    v !== '__proto__' &&
+    v !== 'constructor' &&
+    v !== 'prototype'
+  );
+}
+
 /**
  * Parses `{ groups: Record<string, string[]> }` from a `render.gpu_coalesced` obs event.
  * Returns `undefined` if malformed, `{}` if coalescing cleared, or a sanitized copy.
@@ -23,21 +34,14 @@ export function parseCoalescedGpuEvent(data: unknown): CoalescedGpuGroups | unde
   let hosts = 0;
   for (const host of Object.keys(rawGroups)) {
     if (hosts >= MAX_COALESCED_HOSTS) break;
-    if (!Object.hasOwn(rawGroups, host)) continue;
-    if (!host || host.length > MAX_COALESCED_NAME_CHARS) continue;
+    if (!Object.hasOwn(rawGroups, host) || !isSafePassName(host)) continue;
     const rawMembers = rawGroups[host];
     if (!Array.isArray(rawMembers) || rawMembers.length === 0) continue;
 
     const clean: string[] = [];
     for (let i = 0; i < rawMembers.length && clean.length < MAX_COALESCED_MEMBERS; i++) {
       const m = rawMembers[i];
-      if (
-        typeof m === 'string' &&
-        m.length > 0 &&
-        m.length <= MAX_COALESCED_NAME_CHARS &&
-        m !== host &&
-        !clean.includes(m)
-      ) {
+      if (isSafePassName(m) && m !== host && !clean.includes(m)) {
         clean.push(m);
       }
     }
@@ -55,6 +59,7 @@ export function cloneCoalescedGroups(
 ): CoalescedGpuGroups {
   const out: CoalescedGpuGroups = {};
   for (const host of Object.keys(groups).sort()) {
+    if (!Object.hasOwn(groups, host) || !isSafePassName(host)) continue;
     const members = groups[host];
     if (members && members.length > 0) {
       out[host] = [...members];
