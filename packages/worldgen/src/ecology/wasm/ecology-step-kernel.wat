@@ -28,7 +28,7 @@
 ;;     dmgPtr   : bCols * rows * 2 bytes                 (u16)
 ;;     colSuitPtr : 3 * rows * spCount * 2 bytes         (u16 sliding 3-col dynSuit cache)
 (module
-  (memory (export "mem") 8)
+  (memory (export "mem") 8 512)
 
   ;; Exact migration flow from a cell with abundance `$mass` and suitability `$sFrom`
   ;; to an orthogonal neighbour with suitability `$sTo`.

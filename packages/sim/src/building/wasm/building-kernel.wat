@@ -8,7 +8,7 @@
 ;;   36864 .. 37887 : outEnclosed[1024] u8 (0/1)
 ;;   37888 .. 37919 : outResult[8] i32 ([0]=sheltered, [1]=winningIdx, [2]=wallCount, [3]=roofCount)
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (func $isFinite (param $x f64) (result i32)
     (f64.lt (f64.abs (local.get $x)) (f64.const inf))

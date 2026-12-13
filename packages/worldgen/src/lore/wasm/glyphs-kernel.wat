@@ -13,7 +13,7 @@
 ;;   5120..6271  Accepted sorted glyph signature keys [24 x 48 B]:
 ;;                 +0: i32 count, +8 + k*8: i64 key
 (module
-  (memory (export "memory") 1)
+  (memory (export "memory") 1 1)
 
   ;; 13 lattice pairs (f64 little-endian): 13 * 16 = 208 bytes at offset 0.
   (data (i32.const 0)

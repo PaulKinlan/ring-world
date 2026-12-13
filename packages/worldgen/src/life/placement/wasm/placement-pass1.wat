@@ -21,7 +21,7 @@
 ;;   8192..204799   Survivors: up to 4,096 x 48 B (ds, du, uAccept, preWeight, preCover, cellIdx:u32, rank:u32)
 
 (module
-  (memory (export "mem") 4)
+  (memory (export "mem") 4 4)
 
   ;; ---- xxHash32 helpers (bit-exact with @arcward/rng & @arcward/noise) ----
 

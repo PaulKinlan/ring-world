@@ -51,6 +51,7 @@ describe('ring-spec parametric geometry & generator contract (#2219)', () => {
     expect(legacySpec.ends).toBeUndefined();
     expect(legacySpec.bands).toBeUndefined();
     expect(legacySpec.generator).toBeUndefined();
+    expect(legacySpec.terrainVersion).toBeUndefined();
 
     const cylinderSpec: RingSpec = {
       ...legacySpec,
@@ -59,10 +60,12 @@ describe('ring-spec parametric geometry & generator contract (#2219)', () => {
       ends: 'caps',
       bands: 6,
       generator: 'oneill-banded-v1',
+      terrainVersion: 2,
     };
     expect(cylinderSpec.ends).toBe('caps');
     expect(cylinderSpec.bands).toBe(6);
     expect(cylinderSpec.generator).toBe('oneill-banded-v1');
+    expect(cylinderSpec.terrainVersion).toBe(2);
 
     const overrides: RingOverrides = {
       ends: 'caps',
