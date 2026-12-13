@@ -20,4 +20,8 @@
 
 - `pnpm --filter @arcward/tool-models exec vitest run src/recipes/explorer-suit.test.ts`: **3/3 passed**.
 - `pnpm --filter @arcward/render exec vitest run --project node src/avatars/pass.test.ts src/models/glb-wasm.test.ts`: **10/10** + **5/5** passed.
-- Full off-GPU `pnpm check --strict --browser=none` and Metal 3 `[chromium-slot]` browser/turnaround checks pending below.
+- Part-1 audit fixes: enabled premultiplied alpha blending (`one`, `one-minus-src-alpha`) on `explorer-suit.ts` color pipelines and hoisted `textureSample(suitNormalTex/suitMrTex, ...)` into uniform control flow before per-instance `alpha <= 0.01` return in `explorer-suit.wgsl`.
+- **Apple Metal 3 `1440p` High GPU timestamp benchmark (`src/avatars/pass.browser.test.ts`, `f16=true, sw=false`):**
+  - `16` articulated 3D explorers (`<= 120 m`): **`p50=0.0792 ms`, `p95=0.0852 ms`** (`<= 0.25 ms` Metal 3 budget, **3.16x** headroom).
+  - `64` mixed avatars (`128` instances, 3D explorers + billboards + agent emblems): **`p50=0.4943 ms`, `p95=0.4957 ms`** (`< 2.5 ms` CI guard).
+- **Turnaround contact sheet:** `tools/bench/src/sculpt-shot/` (`#5860` / `PR #5866`) was still queued on `[chromium-slot]` during this PR's slot and not yet on `origin/main`; full 3D pose animation, `> 120 m` billboard LOD switch, `roHost` depth occlusion parity, and Metal 3 pixel tests pass in `packages/render/src/avatars/pass.browser.test.ts`.

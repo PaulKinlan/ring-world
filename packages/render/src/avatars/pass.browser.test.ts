@@ -206,6 +206,7 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
       { ...firstActor, pos: { ts0: 0, s: AVATAR_3D_MAX_DIST_M + 12, u: -4, h: 40 } },
       secondActor,
     ];
+    pass.setHideAgents(false);
     pass.setAvatars(bbActors);
     const bbFrame = await captureFrame(r);
     roPass.setAvatars(bbActors);
