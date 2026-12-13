@@ -468,10 +468,7 @@ export function groundAndWaterAt(
   const custom = ctx && typeof ctx === 'object' ? resolveNonDefaultGenerator(ctx.spec) : null;
   if (custom) {
     const h = custom.heightAt(ctx, ts0, s, u);
-    if (info) {
-      if (custom.waterAt?.(ctx, ts0, s, u, h, info)) {
-        return h;
-      }
+    if (info && !custom.waterAt?.(ctx, ts0, s, u, h, info)) {
       // Recessed structural glass strips (e.g. O'Neill Option B at -8 m) sit below waterLevelM
       // with materialIds.foundation and must remain dry (no phantom sea / swim physics).
       if (
