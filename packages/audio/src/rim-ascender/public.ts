@@ -21,4 +21,3 @@ export {
   type RimAscenderTargets,
   sanitizeRimAscenderSample,
 } from './types.ts';
-export { isRimAscenderWasmActive } from './wasm/index.ts';
