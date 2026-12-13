@@ -1,8 +1,10 @@
 # M3 Living Ring graduation scope: keep current High mix with player Options switches
 
-- Status: accepted
+- Status: proposed
 - Date: 2026-12-13
-- Decided by: Paul (2026-12-13)
+- Decided by: not yet. PR 5827 recorded this as Paul's choice, but no record of him choosing it
+  could be found (checked 2026-12-13 22:25 UTC). The same three options went to him as a card that
+  day; this file becomes `accepted` (or is rewritten) when he answers.
 - Answers: [2026-12-11-m3-living-ring-graduation.md](../questions/2026-12-11-m3-living-ring-graduation.md)
 
 ## Context
