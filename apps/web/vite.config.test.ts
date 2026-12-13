@@ -1,10 +1,21 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import viteConfig, {
   collectorProxyOptions,
   createRolldownChunkConfig,
   createServiceWorkerBuildConfig,
+  loadOptionalPlugin,
+  resolveBuildInputs,
 } from './vite.config.ts';
 
 function collectGroupTests(target: 'main' | 'worker') {
@@ -84,6 +95,8 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       const optInLazyModules = [
         '/repo/apps/web/src/onboarding/onboarding-boot.ts',
         '/repo/apps/web/bench/phone/entry.ts',
+        '/repo/apps/web/src/benchmarks/entry.ts',
+        '/repo/apps/web/src/benchmarks/charts.ts',
         '/repo/apps/web/src/world-lab/boot.ts',
         '/repo/apps/web/src/ring-minimap/boot.ts',
         '/repo/apps/web/src/audio-director/engines/volcanic.ts',
@@ -278,6 +291,34 @@ describe('apps/web/vite.config.ts (#5442)', () => {
         const hits = (map.sources ?? []).filter((s) => s.includes(needle));
         expect(hits, `bare / chunk ${chunk} must not contain dormant source ${needle}`).toEqual([]);
       }
+    }
+  });
+
+  it('wires standalone benchmarks HTML entry and optional Wave 37 plugins cleanly (#5630)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-vite-inputs-'));
+    try {
+      const withoutBench = resolveBuildInputs(dir);
+      expect(Object.keys(withoutBench)).toEqual(['main', 'phone']);
+      expect(withoutBench.benchmarks).toBeUndefined();
+
+      mkdirSync(join(dir, 'benchmarks'), { recursive: true });
+      writeFileSync(join(dir, 'benchmarks', 'index.html'), '<!doctype html><title>Bench</title>');
+      const withBench = resolveBuildInputs(dir);
+      expect(withBench.benchmarks).toBe(join(dir, 'benchmarks', 'index.html'));
+      expect(withBench.main).toBe(join(dir, 'index.html'));
+      expect(withBench.phone).toBe(join(dir, 'bench/phone/index.html'));
+
+      expect(loadOptionalPlugin(join(dir, 'missing.mjs'), 'changelogPlugin', dir)).toBeNull();
+
+      const pluginFile = join(dir, 'stub-plugin.mjs');
+      writeFileSync(
+        pluginFile,
+        "export function changelogPlugin(root) { return { name: 'stub:' + root }; }\n",
+      );
+      const loaded = await loadOptionalPlugin(pluginFile, 'changelogPlugin', '/repo-root');
+      expect(loaded).toEqual({ name: 'stub:/repo-root' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

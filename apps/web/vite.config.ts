@@ -3,12 +3,15 @@
 // proxying collector routes (`/_/*`, `/admin/*`, `/mcp`, `/api/*`, `/r/*/fires`, `/r/*/repairs`,
 // `/day/*/atlas`) to the local collector Worker (`apps/collector`, `#5695`).
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   type BuildOptions,
   defineConfig,
   type InlineConfig,
   type Plugin,
+  type PluginOption,
   build as viteBuild,
 } from 'vite';
 import { collectorProxy } from './dev/collector-proxy.ts';
@@ -249,7 +252,7 @@ const MAIN_LIGHT_LAZY_SHARED_GROUP = {
 
 const MAIN_LAZY_SHARED_GROUP = {
   name: 'lazy-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|integration[\\/]start-view\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?!(?:onboarding|workers|bench|benchmarks|flags|skeleton)[\\/]|audio-director[\\/]engines[\\/](?!loaders\.ts$)|integration[\\/]start-view\.ts$|world-lab[\\/]boot\.ts$|ring-minimap[\\/]boot\.ts$|.*\.worker\.ts$)|packages[\\/](?:detmath|rng|noise|ringspec|address|input|transport)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,
@@ -428,8 +431,48 @@ function serviceWorker(buildIdValue: string): Plugin {
   };
 }
 
+/**
+ * Resolves Vite multi-page HTML entry points (`main`, `phone`, and standalone `benchmarks`
+ * once `apps/web/benchmarks/index.html` from #5629 is present, keeping bare `/` isolated).
+ */
+export function resolveBuildInputs(rootDir = import.meta.dirname): Record<string, string> {
+  const inputs: Record<string, string> = {
+    main: resolve(rootDir, 'index.html'),
+    phone: resolve(rootDir, 'bench/phone/index.html'),
+  };
+  const benchmarksHtml = resolve(rootDir, 'benchmarks/index.html');
+  if (existsSync(benchmarksHtml)) {
+    inputs.benchmarks = benchmarksHtml;
+  }
+  return inputs;
+}
+
+/**
+ * Loads an optional Vite plugin module (`changelogPlugin` from #5626 or `benchmarksDataPlugin`
+ * from #5629) when present on disk, returning `null` while upstream Wave 37 slices are in flight.
+ */
+export function loadOptionalPlugin(
+  modulePath: string,
+  exportName: string,
+  repoRoot: string,
+): PluginOption {
+  if (!existsSync(modulePath)) return null;
+  return import(pathToFileURL(modulePath).href).then((mod: Record<string, unknown>) => {
+    const factory = mod[exportName];
+    return typeof factory === 'function' ? (factory(repoRoot) as Plugin) : null;
+  });
+}
+
 export default defineConfig(({ command }) => {
   const currentBuildId = buildId(command);
+  const publicPagesPlugins: PluginOption[] = [
+    loadOptionalPlugin(resolve(import.meta.dirname, 'dev/changelog.ts'), 'changelogPlugin', repo),
+    loadOptionalPlugin(
+      resolve(import.meta.dirname, 'dev/benchmarks.ts'),
+      'benchmarksDataPlugin',
+      repo,
+    ),
+  ];
   return {
     define: {
       'import.meta.env.ARCWARD_BUILD': JSON.stringify(currentBuildId),
@@ -451,12 +494,9 @@ export default defineConfig(({ command }) => {
     build: {
       target: 'es2023',
       sourcemap: 'hidden',
-      // The game, and the phone report page at /bench/phone/ (task bench-phone-report).
+      // The game, phone report (/bench/phone/), and standalone /benchmarks page (#5630).
       rolldownOptions: {
-        input: {
-          main: resolve(import.meta.dirname, 'index.html'),
-          phone: resolve(import.meta.dirname, 'bench/phone/index.html'),
-        },
+        input: resolveBuildInputs(import.meta.dirname),
         output: {
           // Shared client chunks can import each other (e.g. ecology grid and
           // worldgen-shared). Preserve module order so top-level initializers
@@ -482,6 +522,7 @@ export default defineConfig(({ command }) => {
             surfaces(repo),
             models(repo),
             flagManifest(repo),
+            ...publicPagesPlugins,
             serviceWorker(currentBuildId),
             workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
           ]
@@ -489,6 +530,7 @@ export default defineConfig(({ command }) => {
             surfaces(repo),
             models(repo),
             flagManifest(repo),
+            ...publicPagesPlugins,
             defaultBootBarrelPlugin(import.meta.dirname),
             serviceWorker(currentBuildId),
           ],

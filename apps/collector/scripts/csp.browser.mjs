@@ -2,7 +2,8 @@
 // Exercise the bundled game through the collector, not Vite's injected dev scripts.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -28,6 +29,24 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     }
   });
   await cp(new URL('../../web/dist/', import.meta.url), assets, { recursive: true });
+  // Temporary draft fixtures while #5626 (/changelog) and #5629 (/benchmarks) are in flight;
+  // when built assets exist in apps/web/dist, the real compiled pages are tested verbatim.
+  const changelogHtmlPath = join(assets, 'changelog', 'index.html');
+  if (!existsSync(changelogHtmlPath)) {
+    await mkdir(join(assets, 'changelog'), { recursive: true });
+    await writeFile(
+      changelogHtmlPath,
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Arcward Changelog</title></head><body><main><h1>Arcward Changelog</h1><p>Static release notes fixture.</p></main></body></html>',
+    );
+  }
+  const benchmarksHtmlPath = join(assets, 'benchmarks', 'index.html');
+  if (!existsSync(benchmarksHtmlPath)) {
+    await mkdir(join(assets, 'benchmarks'), { recursive: true });
+    await writeFile(
+      benchmarksHtmlPath,
+      '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Arcward Benchmarks</title></head><body><main><h1>Arcward Benchmarks</h1><p>Static benchmarks fixture.</p></main></body></html>',
+    );
+  }
   prepareWebAssets(assets);
   worker = await unstable_startWorker({
     assets,
@@ -99,5 +118,29 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
       throw error;
     }
     assert.deepEqual(violations, []);
+  }
+
+  // Standalone public pages (/changelog, /benchmarks) must serve 200 OK under enforced CSP
+  // (`script-src 'self'`, zero `'unsafe-inline'`), visible content, and zero CSP violations (#5630).
+  for (const publicPath of ['/changelog', '/benchmarks']) {
+    const response = await page.goto(new URL(publicPath, await worker.url).href, {
+      waitUntil: 'domcontentloaded',
+    });
+    assert.equal(response?.status(), 200, `Expected 200 OK for ${publicPath}`);
+    const headers = response.headers();
+    assert.match(headers['content-type'] ?? '', /^text\/html/i, `${publicPath} Content-Type`);
+    assert.equal(headers['x-content-type-options'], 'nosniff', `${publicPath} nosniff`);
+    assert.equal(headers['cache-control'], 'no-cache', `${publicPath} Cache-Control`);
+    const policy = headers['content-security-policy'] ?? '';
+    const scriptSrc = policy.split(/;\s*/).find((directive) => directive.startsWith('script-src '));
+    assert.ok(scriptSrc, `Expected script-src in CSP for ${publicPath}: ${policy}`);
+    assert.match(scriptSrc, /^script-src 'self'(?:\s|$)/, `${publicPath} script-src 'self'`);
+    assert.ok(
+      !scriptSrc.includes("'unsafe-inline'"),
+      `${publicPath} script-src must forbid 'unsafe-inline': ${scriptSrc}`,
+    );
+    const bodyText = ((await page.locator('body').textContent()) ?? '').trim();
+    assert.ok(bodyText.length > 0, `Expected visible content on ${publicPath}`);
+    assert.deepEqual(violations, [], `Expected 0 CSP violations on ${publicPath}`);
   }
 });
