@@ -61,7 +61,7 @@ export function attachDayGallery(
   let activeDate: string | undefined;
   let pendingPostcard: PendingPostcardOffer | null = null;
   let modal: DayGalleryModalHandle | undefined;
-  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let pollTimer: ReturnType<Window['setInterval']> | undefined;
   let domObserver: MutationObserver | undefined;
   let galleryCardBtn: HTMLButtonElement | undefined;
   const sentSurveys = new Set<string>();
