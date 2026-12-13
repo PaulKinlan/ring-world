@@ -1,0 +1,225 @@
+// Lazy, zero-HUD-clutter regional World Experience proximity controller (`2 Hz`, <= 0.05 ms CPU).
+// Connects `WorldExperienceDeck` (`#5674`, local mirror until merged) to `HorizonCuesPass`,
+// spatial harmonic resonance cues, persistent discovery storage (`arcward.experiences.v1`), and
+// passive Field Guide discovery logging (`arcward:world-experience` + `arcward:ring-specimen`).
+import { absS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { shortestArcDeltaS } from '@arcward/render';
+import {
+  buildWorldExperienceDiscoveryDetail,
+  dispatchRingSpecimenDiscovery,
+  dispatchWorldExperienceDiscovery,
+  readDiscoveredExperiences,
+  writeDiscoveredExperiences,
+} from './field-guide-bridge.ts';
+import {
+  dispatchHarmonicCue,
+  evaluateHarmonicResonance,
+  SILENT_HARMONIC_CUE,
+  shouldEmitHarmonicUpdate,
+} from './harmonic-cue.ts';
+import {
+  type EventTargetLike,
+  EXPERIENCE_PROXIMITY_INTERVAL_MS,
+  type HarmonicCueDetail,
+  type HorizonCuesSink,
+  type PersistedExperienceRecord,
+  type RingSpecimenDiscoveryDetail,
+  type StorageLike,
+  type WorldExperienceControllerOptions,
+  type WorldExperienceDeck,
+  type WorldExperienceDiscoveryDetail,
+  type WorldExperienceSite,
+} from './types.ts';
+
+function safeAbsS(pos: RingPos): number {
+  const raw = absS(pos);
+  if (Number.isFinite(raw)) return raw;
+  return (
+    (Number.isFinite(pos.ts0) ? pos.ts0 : 0) * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0)
+  );
+}
+
+export interface ExperienceStepResult {
+  readonly evaluated: boolean;
+  readonly newlyDiscovered: readonly WorldExperienceDiscoveryDetail[];
+  readonly harmonic: HarmonicCueDetail;
+}
+
+const EMPTY_DISCOVERIES: readonly WorldExperienceDiscoveryDetail[] = Object.freeze([]);
+
+export class WorldExperienceController {
+  readonly #ringName: string;
+  readonly #circumferenceM: number;
+  readonly #sink: HorizonCuesSink | null;
+  readonly #storage: StorageLike | null;
+  readonly #target: EventTargetLike | null;
+  readonly #minIntervalMs: number;
+
+  #deck: WorldExperienceDeck | null = null;
+  #records: PersistedExperienceRecord[] = [];
+  readonly #discoveredKeys = new Set<string>();
+  readonly #seenSpecimens = new Set<string>();
+  #lastStepMs = Number.NEGATIVE_INFINITY;
+  #lastHarmonic: HarmonicCueDetail = SILENT_HARMONIC_CUE;
+
+  constructor(opts: WorldExperienceControllerOptions) {
+    this.#ringName = opts.ringName;
+    this.#circumferenceM =
+      Number.isFinite(opts.circumferenceM) && opts.circumferenceM > 0 ? opts.circumferenceM : 0;
+    this.#sink = opts.sink ?? null;
+    this.#storage = opts.storage ?? null;
+    this.#target = opts.target ?? null;
+    this.#minIntervalMs =
+      typeof opts.minStepIntervalMs === 'number' &&
+      Number.isFinite(opts.minStepIntervalMs) &&
+      opts.minStepIntervalMs >= 0
+        ? opts.minStepIntervalMs
+        : EXPERIENCE_PROXIMITY_INTERVAL_MS;
+
+    this.#records = readDiscoveredExperiences(this.#storage);
+    for (let i = 0; i < this.#records.length; i++) {
+      const r = this.#records[i];
+      if (r) this.#discoveredKeys.add(`${r.ringKey}::${r.siteId}`);
+    }
+  }
+
+  get deck(): WorldExperienceDeck | null {
+    return this.#deck;
+  }
+
+  get discoveredCount(): number {
+    return this.#discoveredKeys.size;
+  }
+
+  get lastHarmonic(): HarmonicCueDetail {
+    return this.#lastHarmonic;
+  }
+
+  /** Returns an immutable snapshot of persisted discoveries. */
+  getPersistedRecords(): readonly PersistedExperienceRecord[] {
+    return this.#records;
+  }
+
+  /** True when `siteId` on `ringKey` has already been discovered. */
+  isDiscovered(ringKey: string, siteId: string): boolean {
+    return this.#discoveredKeys.has(`${ringKey}::${siteId}`);
+  }
+
+  /** Sets the active regional `WorldExperienceDeck` and updates the diegetic `HorizonCuesPass` sink. */
+  setDeck(deck: WorldExperienceDeck | null): void {
+    this.#deck = deck;
+    this.#sink?.setSites(deck ? deck.sites : []);
+    if (!deck && this.#lastHarmonic.active) {
+      this.#lastHarmonic = SILENT_HARMONIC_CUE;
+      dispatchHarmonicCue(this.#target, SILENT_HARMONIC_CUE);
+    }
+  }
+
+  /**
+   * Evaluates player proximity against active regional sites at `2 Hz` (`minStepIntervalMs = 500 ms`).
+   * Triggers idempotent Field Guide discovery logging inside `site.discoveryRadiusM` and emits
+   * non-blocking harmonic resonance events within `1,200 m` of sanctuaries and updraft spires.
+   */
+  step(playerPos: RingPos, nowMs: number): ExperienceStepResult {
+    const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
+    if (safeNow - this.#lastStepMs < this.#minIntervalMs) {
+      return {
+        evaluated: false,
+        newlyDiscovered: EMPTY_DISCOVERIES,
+        harmonic: this.#lastHarmonic,
+      };
+    }
+    this.#lastStepMs = safeNow;
+
+    const sites: readonly WorldExperienceSite[] = this.#deck?.sites ?? [];
+    if (sites.length === 0) {
+      if (this.#lastHarmonic.active) {
+        this.#lastHarmonic = SILENT_HARMONIC_CUE;
+        dispatchHarmonicCue(this.#target, SILENT_HARMONIC_CUE);
+      }
+      return {
+        evaluated: true,
+        newlyDiscovered: EMPTY_DISCOVERIES,
+        harmonic: this.#lastHarmonic,
+      };
+    }
+
+    const camS = safeAbsS(playerPos);
+    const camU = Number.isFinite(playerPos.u) ? playerPos.u : 0;
+    let newlyDiscovered: WorldExperienceDiscoveryDetail[] | null = null;
+    let persistedDirty = false;
+
+    for (let i = 0; i < sites.length; i++) {
+      const site = sites[i];
+      if (!site?.pos) continue;
+      const key = `${site.ringKey}::${site.id}`;
+      if (this.#discoveredKeys.has(key)) continue;
+
+      const ds = shortestArcDeltaS(safeAbsS(site.pos), camS, this.#circumferenceM);
+      const du = (Number.isFinite(site.pos.u) ? site.pos.u : 0) - camU;
+      const radiusM = Math.max(
+        40,
+        Math.min(600, Number.isFinite(site.discoveryRadiusM) ? site.discoveryRadiusM : 180),
+      );
+      if (ds * ds + du * du <= radiusM * radiusM) {
+        const detail = buildWorldExperienceDiscoveryDetail(site, this.#ringName, safeNow);
+        this.#discoveredKeys.add(key);
+        this.#records.push({
+          ringKey: site.ringKey,
+          siteId: site.id,
+          kind: site.kind,
+          provinceStyleId: site.provinceStyleId,
+          discoveredAtMs: detail.discoveredAtMs,
+          sharePath: detail.sharePath,
+        });
+        persistedDirty = true;
+        if (!newlyDiscovered) newlyDiscovered = [];
+        newlyDiscovered.push(detail);
+        dispatchWorldExperienceDiscovery(this.#target, detail);
+      }
+    }
+
+    if (persistedDirty) {
+      writeDiscoveredExperiences(this.#storage, this.#records);
+    }
+
+    const nextHarmonic = evaluateHarmonicResonance(playerPos, this.#circumferenceM, sites);
+    if (shouldEmitHarmonicUpdate(this.#lastHarmonic, nextHarmonic)) {
+      this.#lastHarmonic = nextHarmonic;
+      dispatchHarmonicCue(this.#target, nextHarmonic);
+    }
+
+    return {
+      evaluated: true,
+      newlyDiscovered: newlyDiscovered ?? EMPTY_DISCOVERIES,
+      harmonic: this.#lastHarmonic,
+    };
+  }
+
+  /**
+   * Logs a ring-unique fauna morphology (`#5671`), alien flora lineage (`#5673`), or regional
+   * province anomaly sighting to the Field Guide once per `(ringKey, category, specimenId)`.
+   */
+  recordSpecimenSighting(detail: RingSpecimenDiscoveryDetail): boolean {
+    const key = `${detail.ringKey}::${detail.category}::${detail.specimenId}`;
+    if (this.#seenSpecimens.has(key)) return false;
+    this.#seenSpecimens.add(key);
+    dispatchRingSpecimenDiscovery(this.#target, detail);
+    return true;
+  }
+
+  /** Detaches active horizon cues and silences any active harmonic drone cleanly. */
+  stop(): void {
+    this.#sink?.setSites([]);
+    if (this.#lastHarmonic.active) {
+      this.#lastHarmonic = SILENT_HARMONIC_CUE;
+      dispatchHarmonicCue(this.#target, SILENT_HARMONIC_CUE);
+    }
+  }
+}
+
+export function createWorldExperienceController(
+  opts: WorldExperienceControllerOptions,
+): WorldExperienceController {
+  return new WorldExperienceController(opts);
+}

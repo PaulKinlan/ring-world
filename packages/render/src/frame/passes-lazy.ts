@@ -86,6 +86,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'halo-sundogs': { flag: 'halo-sundogs' },
   'hero-landmarks': { flag: 'hero-landmarks' },
   'hifi-sky': { flag: 'atmo-hifi' },
+  'horizon-cues': { flag: 'horizon-cues' },
   'horizon-skirt': { flag: 'overview-skirt' },
   hull: { flag: 'hull-walk' },
   'ice-halo': { flag: 'ice-halo' },

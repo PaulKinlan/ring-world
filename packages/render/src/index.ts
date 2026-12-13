@@ -191,6 +191,51 @@ export {
 } from './glass-hud/index.ts';
 export { type GroveChange, GroveStore, renderGroves } from './groves/index.ts';
 export { HdrTestPattern } from './hdr/test-pattern.ts';
+export {
+  buildHorizonCuesShaderWgsl,
+  createHorizonCuesPass,
+  HORIZON_CUES_SHADER_F16_WGSL,
+  HORIZON_CUES_SHADER_WGSL,
+  HorizonCuesPass,
+} from './horizon-cues/pass.ts';
+export {
+  computeHorizonCueDaylight,
+  computeHorizonCueGoldenGain,
+  computeHorizonCueTwilightGain,
+  createHorizonCuesScratch,
+  horizonCueOptionBBandPairs,
+  horizonCuesSkipReason,
+  isBiologicalExperienceKind,
+  isHorizonCueInOneillWindow,
+  packHorizonCuesInto,
+  shortestArcDeltaS,
+} from './horizon-cues/placement.ts';
+export {
+  type ExperiencePeakWindow,
+  HORIZON_CUE_KINDS,
+  HORIZON_CUE_SHADER_KIND,
+  HORIZON_CUES_FLAG,
+  HORIZON_CUES_FROZEN_TIME_S,
+  HORIZON_CUES_HDR_CAP,
+  HORIZON_CUES_INSTANCE_BYTES,
+  HORIZON_CUES_INSTANCE_FLOATS,
+  HORIZON_CUES_MAX_DIST_M,
+  HORIZON_CUES_MAX_INSTANCES,
+  HORIZON_CUES_MAX_SITES,
+  HORIZON_CUES_MIN_DIST_M,
+  HORIZON_CUES_MIN_SERENITY_GAIN,
+  HORIZON_CUES_NEAR_FADE_END_M,
+  HORIZON_CUES_PASS_ORDER,
+  type HorizonCueKind,
+  type HorizonCueShaderKind,
+  type HorizonCueSiteInput,
+  type HorizonCuesDebugOverride,
+  type HorizonCuesPassOptions,
+  type HorizonCuesPassStats,
+  type HorizonCuesSkipReason,
+  WORLD_EXPERIENCE_KINDS,
+  type WorldExperienceKind,
+} from './horizon-cues/types.ts';
 export { HULL_SHADER_WGSL, HullPass } from './hull/pass.ts';
 export {
   decodeHullPatchRelief,
