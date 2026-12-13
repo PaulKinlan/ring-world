@@ -34,7 +34,7 @@ Apple Metal 3 (`apple · metal-3`, `f16 = true`, unquantized timestamps), 2560x1
 
 - With the new harness, p95 sits within about 1% of p50 in 11 of 12 measurements. The exception is run 3, where an outlier tail appeared (`wall_mixed` standalone p95 0.630) but p50 was unchanged. Both standalone scenarios now land under their own budget (0.35 and 0.55 ms), not just under the 2x assertion.
 - The old harness reads 1.5–1.6x higher on the same machine minutes apart, which is the clock effect described above. On this run it happened to pass. #5889 caught it at its worst (0.73 ms).
-- **Finding outside this fix:** `wall_mixed_1440p` on the coalesced path (lighting at full resolution inside the shared color pass) measures 0.75 ms with either harness. That is above the 0.65 ms hero budget accepted in #5892, and the test does not assert that path. Filed separately so it can be optimised on its own.
+- **Finding outside this fix:** `wall_mixed_1440p` on the coalesced path (lighting at full resolution inside the shared color pass) measures 0.75 ms with either harness. That is above the 0.65 ms hero budget accepted in #5892, and the test does not assert that path. Filed as #5956 so it can be optimised on its own.
 
 ## Verification
 
