@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppOptions } from '../app.ts';
 import { allFlags } from '../skeleton/flags.ts';
-import flag, { YEAR_SCRUB_FLAG } from './web-year-scrub.ts';
+import flag, { isSeasonLookPreviewAllowed, YEAR_SCRUB_FLAG } from './web-year-scrub.ts';
 
 // Let lazy import() calls settle before Vitest tears the worker down.
 afterEach(async () => {
@@ -38,5 +38,25 @@ describe('flags/web-year-scrub', () => {
     expect(posted[0]?.transfer).toEqual([msg.port]);
     msg.port.close();
     teardown?.();
+  });
+
+  it('respects ?flags=no-season-look, umbrella opt-outs, and lowStart workerFlags (#5717)', () => {
+    expect(isSeasonLookPreviewAllowed(['season-look', 'ecology'], ['year-scrub'])).toBe(true);
+    expect(isSeasonLookPreviewAllowed(undefined, ['year-scrub'])).toBe(true);
+    expect(
+      isSeasonLookPreviewAllowed(['ecology'], ['overview-plants', 'no-season-look', 'year-scrub']),
+    ).toBe(false);
+    expect(isSeasonLookPreviewAllowed(['season-look'], ['no-season-look', 'year-scrub'])).toBe(
+      false,
+    );
+    expect(isSeasonLookPreviewAllowed(['season-look'], ['-season-look', 'year-scrub'])).toBe(false);
+    expect(isSeasonLookPreviewAllowed(undefined, ['no-living-ring', 'year-scrub'])).toBe(false);
+    expect(isSeasonLookPreviewAllowed(undefined, ['no-render-hifi', 'year-scrub'])).toBe(false);
+    // Low-start workerFlags omits `season-look` unless explicitly requested in the URL.
+    expect(isSeasonLookPreviewAllowed(['render-sky'], ['year-scrub'])).toBe(false);
+    expect(isSeasonLookPreviewAllowed(['render-sky'], ['season-look', 'year-scrub'])).toBe(true);
+    expect(
+      isSeasonLookPreviewAllowed(['render-sky'], ['no-living-ring', 'season-look', 'year-scrub']),
+    ).toBe(true);
   });
 });

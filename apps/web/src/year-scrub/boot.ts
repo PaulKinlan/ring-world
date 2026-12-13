@@ -36,6 +36,8 @@ export interface AttachYearScrubOptions {
   readonly doc?: Document;
   readonly renderPort?: MessagePort | null;
   readonly renderSender?: YearScrubSender;
+  /** False when `?flags=no-season-look` / umbrella / lowStart disabled `season-look` (#5717). */
+  readonly seasonLookEnabled?: boolean;
   /** Works out the year's keyframes. Default: worldgen, loaded on first use. */
   readonly sampler?: YearSampler;
   readonly reducedMotion?: () => boolean;
@@ -103,6 +105,18 @@ function safeSlug(raw: string): string {
   return s.slice(0, 48) || 'ring';
 }
 
+function isSeasonLookDisabledByAddress(flags: readonly string[] | undefined): boolean {
+  if (!Array.isArray(flags)) return false;
+  if (flags.includes('no-season-look') || flags.includes('-season-look')) return true;
+  if (flags.includes('season-look')) return false;
+  return (
+    flags.includes('no-living-ring') ||
+    flags.includes('-living-ring') ||
+    flags.includes('no-render-hifi') ||
+    flags.includes('-render-hifi')
+  );
+}
+
 export function attachYearScrub(
   app: YearApp,
   opts: AttachYearScrubOptions = {},
@@ -111,6 +125,8 @@ export function attachYearScrub(
   const win = doc.defaultView;
   const now = opts.now ?? (() => Date.now() / 1000);
   const reducedMotion = opts.reducedMotion ?? defaultReducedMotion(doc);
+  const seasonLookEnabled =
+    opts.seasonLookEnabled ?? !isSeasonLookDisabledByAddress(app.address?.flags);
   const sender: YearScrubSender | null =
     opts.renderSender ?? (opts.renderPort ? createYearScrubSender(opts.renderPort) : null);
   const saveBlob = opts.saveBlob ?? saveBlobAsDownload(doc);
@@ -189,7 +205,10 @@ export function attachYearScrub(
       sample = sampler(spec, at.pos, at.timeS);
       sampledAtS = now();
       sampledPos = { ...at.pos };
-      sender?.keyframes(sample.frames);
+      const framesToSend = seasonLookEnabled
+        ? sample.frames
+        : sample.frames.map(({ seasonLook: _ignored, ...rest }) => rest);
+      sender?.keyframes(framesToSend, seasonLookEnabled);
       return true;
     } catch (err) {
       obs.error(err, { kind: 'year-scrub.sample' });

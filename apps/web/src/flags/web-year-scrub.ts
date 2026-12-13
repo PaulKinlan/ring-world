@@ -8,10 +8,41 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 import type { YearScrubController } from '../year-scrub/boot.ts';
 
 export const YEAR_SCRUB_FLAG = 'year-scrub';
+const SEASON_LOOK_FLAG = 'season-look';
+
+/**
+ * Returns false when `season-look` is turned off via `?flags=no-season-look` / `-season-look`,
+ * an umbrella opt-out (`no-living-ring`, `no-render-hifi`) without explicit `season-look`, or a
+ * `lowStart` worker-flag resolution that dropped `season-look` (#5717).
+ */
+export function isSeasonLookPreviewAllowed(
+  workerFlags: readonly string[] | undefined,
+  addressFlags: readonly string[] | undefined,
+): boolean {
+  const addr = Array.isArray(addressFlags) ? addressFlags : [];
+  if (addr.includes(`no-${SEASON_LOOK_FLAG}`) || addr.includes(`-${SEASON_LOOK_FLAG}`)) {
+    return false;
+  }
+  const explicitOn = addr.includes(SEASON_LOOK_FLAG);
+  if (
+    !explicitOn &&
+    (addr.includes('no-living-ring') ||
+      addr.includes('-living-ring') ||
+      addr.includes('no-render-hifi') ||
+      addr.includes('-render-hifi'))
+  ) {
+    return false;
+  }
+  if (Array.isArray(workerFlags)) {
+    return workerFlags.includes(SEASON_LOOK_FLAG) || explicitOn;
+  }
+  return true;
+}
 
 interface PendingBoot {
   readonly port1: MessagePort | null;
   readonly port2: MessagePort | null;
+  readonly workerFlags: readonly string[] | undefined;
   transferred: boolean;
   claimed: boolean;
 }
@@ -36,6 +67,7 @@ const flag: FeatureFlag = {
     const entry: PendingBoot = {
       port1: channel?.port1 ?? null,
       port2: channel?.port2 ?? null,
+      workerFlags: opts.workerFlags,
       transferred: false,
       claimed: false,
     };
@@ -67,6 +99,7 @@ const flag: FeatureFlag = {
     const entry = pending.shift();
     if (entry) entry.claimed = true;
     const renderPort = entry?.port1 ?? null;
+    const seasonLookEnabled = isSeasonLookPreviewAllowed(entry?.workerFlags, app.address?.flags);
     let stopped = false;
     let controller: YearScrubController | undefined;
     void import('../year-scrub/boot.ts').then(
@@ -75,7 +108,7 @@ const flag: FeatureFlag = {
           closeQuietly(renderPort);
           return;
         }
-        controller = attachYearScrub(app, { renderPort });
+        controller = attachYearScrub(app, { renderPort, seasonLookEnabled });
       },
       () => {
         // An optional feature: a failed load never stops the game.
