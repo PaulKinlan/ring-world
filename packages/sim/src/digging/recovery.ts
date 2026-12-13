@@ -17,6 +17,7 @@ import {
 } from '@arcward/worldgen';
 import { CAPSULE_RADIUS_M, EYE_HEIGHT_M } from '../player/capsule.ts';
 import type { WalkUnderTerrainRecovery } from '../player/safety.ts';
+import { columnRangeTouchesEditedVolume } from './aabb.ts';
 
 const WALK_UNTOUCHED_UNDER_TOLERANCE_M = 0.45;
 const WALK_FOUNDATION_FLOOR_EPS_M = 0.05;
@@ -104,6 +105,25 @@ export function createDigWalkRecovery(
     }
 
     const baseH = heightAt(ctx, ts0, s, u);
+    // Coarse 3D AABB early-skip: if walking on/above untouched ground strictly outside the edited
+    // vertical span in this column, neither below-foundation nor solid-burial can occur.
+    if (
+      Number.isFinite(baseH) &&
+      footH >= baseH - WALK_FOUNDATION_FLOOR_EPS_M &&
+      !columnRangeTouchesEditedVolume(
+        ctx,
+        store,
+        ts0,
+        s,
+        u,
+        footH + CAPSULE_RADIUS_M - 0.5,
+        footH + EYE_HEIGHT_M + 0.5,
+        1.0,
+      )
+    ) {
+      return null;
+    }
+
     const foundH = baseFoundationHeightAt(ctx, ts0, s, u, baseH);
     const belowFoundation = Number.isFinite(foundH) && footH < foundH - WALK_FOUNDATION_FLOOR_EPS_M;
     const dFoot = sampleVolumeInto(
