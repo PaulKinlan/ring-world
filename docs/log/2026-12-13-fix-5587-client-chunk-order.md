@@ -60,7 +60,14 @@ across `layout` helpers instead of merging them into a single `layout-*.js` chun
 (12 → 46 preloaded assets, +28.6 kB gz), staying 6.6 kB under the 170,000 B gz
 cold-boot ratchet ceiling while eliminating the live production crash immediately.
 
-## Verification status
+## Verification
 
-- Off-GPU strict check (`TURBO_FORCE=true pnpm check --strict --browser=none`): pending run on this commit.
-- Browser/Chromium strict check (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`): pending coordinator `[chromium-slot]`.
+- Off-GPU strict check (`TURBO_FORCE=true pnpm check --strict --browser=none` on `a23c0096d`):
+  passed in 38 s (all 21 repo checks, 0 cached / 4 executed Turbo tasks, `@arcward/web`
+  403/403 Node test files / 2,345 tests, `dev/worklet-dist.test.ts` 1.9 s, post-build
+  `bundle-budget` ratchet passed).
+- Cloudflare preview build (`a23c0096d`): deployed cleanly at
+  `https://3daf5a7a-arcward.kinlan-test.workers.dev`.
+- Merged latest `origin/main` (`05526d6e8`) before full strict Chromium + Node check
+  (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`); final SHA check
+  receipt posted on PR `#5622`.
