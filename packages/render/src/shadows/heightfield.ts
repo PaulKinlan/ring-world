@@ -29,12 +29,7 @@ import {
   hfSnapCentre,
   hfTexelM,
 } from './heightfield-math.ts';
-import {
-  HF_SHADOW_FORMAT,
-  MAX_HF_LEVELS,
-  SHADOW_UNIFORM_OFFSETS,
-  writeSlotIfChanged,
-} from './layout.ts';
+import { HF_SHADOW_FORMAT, MAX_HF_LEVELS, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import type { ShadowPart } from './part.ts';
 import type { ShadowResources } from './resources.ts';
 import { emptyStar, type Star, starAt } from './star.ts';
@@ -133,6 +128,13 @@ fn reduceMax(@builtin(local_invocation_id) lid: vec3<u32>) {
   }
 }
 `;
+
+function writeSlotIfChanged(u: Float32Array, idx: number, next: number): boolean {
+  const f = Math.fround(next);
+  if (u[idx] === f) return false;
+  u[idx] = f;
+  return true;
+}
 
 interface Level {
   /** Absolute position of the centre along s and across u, metres. */
@@ -641,13 +643,11 @@ export class HeightfieldPart implements ShadowPart {
       if (writeSlotIfChanged(u, at + 1, s1)) dirty = true;
       if (writeSlotIfChanged(u, at + 2, s2)) dirty = true;
       if (writeSlotIfChanged(u, at + 3, s3)) dirty = true;
-      if (writeSlotIfChanged(u, O.hfInvHalf + i, 1 / s2)) dirty = true;
     }
     if (writeSlotIfChanged(u, O.hfInfo, source && !starAtZenith ? count : 0)) dirty = true;
     if (writeSlotIfChanged(u, O.hfInfo + 1, HF_TEXELS)) dirty = true;
     if (writeSlotIfChanged(u, O.hfInfo + 2, radiusM)) dirty = true;
     if (writeSlotIfChanged(u, O.hfInfo + 3, ctx.view.h)) dirty = true;
-    if (writeSlotIfChanged(u, O.hfMeta, 0.5 + 0.5 / HF_TEXELS)) dirty = true;
     if (dirty) resources.markDirty();
     resources.setHfShadow(source ? this.#shadowsView : null);
     this.stats.validLevels = valid;
