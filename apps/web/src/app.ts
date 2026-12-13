@@ -32,6 +32,12 @@ import { defaultBindings, type InputHandle, type InputOptions, startInput } from
 import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import {
+  formatAppLink,
+  parseTerrainVersionParam,
+  resolveBootRingConfig,
+  resolveUpdateRingTerrainVersion,
+} from './flags/ui-onboarding-and-privacy/terrain-version.ts';
+import {
   classifyRenderFatal,
   GPU_HELP_NOTE,
   gpuHelpPlatform,
@@ -60,7 +66,6 @@ import {
   scaledCanvasSizeForPreset,
 } from './quality.ts';
 import { seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
-import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
   addressFromView,
@@ -445,6 +450,10 @@ export function startApp(opts: AppOptions): App {
   // link, or the next reload would turn telemetry back on.
   const keptTelemetry = new URLSearchParams(search).get('telemetry');
   const keptTour = new URLSearchParams(search).get('tour') === '1';
+  let keptTerrainVersion = parseTerrainVersionParam(
+    new URLSearchParams(search).get('terrainVersion'),
+  );
+  const explicitTerrainVersion = keptTerrainVersion;
   const initialQuality = resolveQualityPresetStart(search, readBrowserSmartQualityEnv(), {
     ...(opts.preset !== undefined ? { override: opts.preset } : {}),
     ...(opts.quality !== undefined ? { legacyOverride: opts.quality } : {}),
@@ -452,22 +461,14 @@ export function startApp(opts: AppOptions): App {
   });
   let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
   const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
-  const link = (a: WorldAddress): string => {
-    const base = appendKeptQueryExtras(formatAddress(a), {
+  const link = (a: WorldAddress): string =>
+    formatAppLink(a, {
       telemetry: keptTelemetry,
-      quality: keptQuality === 'low' || keptQuality === 'high' ? keptQuality : undefined,
+      quality: keptQuality,
       tour: keptTour,
       hash: loc.hash,
+      terrainVersion: keptTerrainVersion,
     });
-    if (keptQuality === 'medium' || keptQuality === 'ultra') {
-      const hashIdx = base.indexOf('#');
-      const pathPart = hashIdx >= 0 ? base.slice(0, hashIdx) : base;
-      const hashPart = hashIdx >= 0 ? base.slice(hashIdx) : '';
-      const sep = pathPart.includes('?') ? '&' : '?';
-      return `${pathPart}${sep}q=${keptQuality}${hashPart}`;
-    }
-    return base;
-  };
   const hubOpts: Parameters<typeof startHub>[0] = {
     endpoint: OBS_ENDPOINT,
     ctx: {
@@ -704,6 +705,7 @@ export function startApp(opts: AppOptions): App {
       abortStartView = undefined;
       app.spec = next.spec;
       app.address = next.address;
+      keptTerrainVersion = resolveUpdateRingTerrainVersion(next.spec, keptTerrainVersion);
       clearPendingUrlSync?.();
       safeReplaceState(hist, link(next.address));
       hub.setContext({ address: formatAddress(next.address) });
@@ -818,24 +820,15 @@ export function startApp(opts: AppOptions): App {
     const linkFlags = address.flags.length > 0 ? address.flags : [...parseFlags(search)];
     const resolvedFlags = [...new Set([...linkFlags, ...(opts.workerFlags ?? [])])];
     const classAtmosphere = resolvedFlags.includes(CLASS_ATMOSPHERE_FLAG);
-    // Pluggable world generator IDs (`archipelago-v1`, `canyon-rift-v1`, `alpine-fjord-v1`,
-    // `terraced-garden-v1`, `oneill-*-v1`, `ring-v1`) begin with a letter, whereas numeric
-    // schema versions (`1`, `1-dev`, `2`) begin with a digit. Forward pluggable IDs from
-    // `?gen=` into `RingOverrides.generator` so URL & World Lab launches render them live.
-    const urlGenerator =
-      address.overrides.generator === undefined &&
-      typeof address.gen === 'string' &&
-      /^[a-z][a-z0-9-]*$/i.test(address.gen)
-        ? address.gen.toLowerCase()
-        : undefined;
-    const ringOverrides = urlGenerator
-      ? { ...address.overrides, generator: urlGenerator }
-      : address.overrides;
-    const { spec, corrected } = buildRing(
-      address.ring,
-      ringOverrides,
-      classAtmosphere ? { classAtmosphere: true } : undefined,
-    );
+    const { terrainVersion, ringOverrides, ringOptions } = resolveBootRingConfig({
+      pathname: loc.pathname,
+      hadError: error !== undefined,
+      address,
+      explicitTerrainVersion,
+      classAtmosphere,
+    });
+    keptTerrainVersion = terrainVersion;
+    const { spec, corrected } = buildRing(address.ring, ringOverrides, ringOptions);
     let a: WorldAddress = { ...address, overrides: corrected };
     if (a.gen === spec.gen || a.gen === 'ring-v1') delete a.gen;
     let p = placeFromAddress(spec, a);
