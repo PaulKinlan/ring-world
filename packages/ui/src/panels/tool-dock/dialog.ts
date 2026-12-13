@@ -1,6 +1,6 @@
 // Lazy modal dialog hydration, filtering, keyboard navigation, and action dispatch for `panels/tool-dock` (#5374).
 import { handleDialogTabTrap } from '../../dialog-motion.ts';
-import { h, setAttr } from '../../dom.ts';
+import { h, setAttr, setText } from '../../dom.ts';
 import { formatShortcut } from '../../key-labels.ts';
 import type { UiApi } from '../../types.ts';
 import { TOOL_DOCK_CSS } from './css.ts';
@@ -27,7 +27,7 @@ interface ToolDockDialogOpts {
 }
 
 export interface HydratedToolDockDialog {
-  renderList(scrollSelected?: boolean): void;
+  renderList(): void;
   open(): void;
   close(): void;
 }
@@ -64,7 +64,7 @@ export function hydrateToolDockDialog(opts: ToolDockDialogOpts): HydratedToolDoc
   } = opts;
   upgradeToolDockStyle(doc, TOOL_DOCK_CSS);
 
-  let renderedItems: ToolDockItem[] = [];
+  const rows: { item: ToolDockItem; button: HTMLButtonElement }[] = [];
   let selectedIndex = 0;
   let closingDialog = false;
 
@@ -101,7 +101,7 @@ export function hydrateToolDockDialog(opts: ToolDockDialogOpts): HydratedToolDoc
 
   const closeBtn = h(
     'button',
-    { type: 'button', 'aria-label': 'Close Command & Tool Dock' },
+    { type: 'button', class: 'aw-tooldock-close', 'aria-label': 'Close Command & Tool Dock' },
     'Close',
   ) as HTMLButtonElement;
   closeBtn.addEventListener('click', () => {
@@ -118,42 +118,45 @@ export function hydrateToolDockDialog(opts: ToolDockDialogOpts): HydratedToolDoc
 
   const listEl = h('div', { class: 'aw-tooldock-list' }) as HTMLDivElement;
 
-  const renderList = (scrollSelected = false) => {
+  // Keep the native buttons tabbable. Arrow navigation leaves focus in the search
+  // field, so announce the action Enter will invoke without moving focus.
+  const emptyMessage = 'No matching tools or actions.';
+  const status = h('span', { class: 'aw-sr-only', role: 'status' });
+  const position = h('span', { class: 'aw-tooldock-position', 'aria-hidden': 'true' });
+  const updatePosition = () => {
+    const row = rows[selectedIndex];
+    setText(position, row ? `${selectedIndex + 1} / ${rows.length}` : '');
+    setText(
+      status,
+      row ? `${row.item.label}, ${selectedIndex + 1} of ${rows.length}` : emptyMessage,
+    );
+  };
+
+  const renderList = () => {
     const focusedToolId =
       dialog.open && doc.activeElement instanceof HTMLElement && listEl.contains(doc.activeElement)
         ? doc.activeElement.getAttribute('data-tool-id')
         : null;
     const filtered = filterToolDockItems(getItems(), searchInput.value);
+    rows.length = 0;
     if (filtered.length === 0) {
-      renderedItems = [];
       selectedIndex = 0;
-      listEl.replaceChildren(
-        h('p', { class: 'aw-tooldock-empty' }, 'No matching tools or actions.'),
-      );
+      updatePosition();
+      listEl.replaceChildren(h('p', { class: 'aw-tooldock-empty' }, emptyMessage));
       return;
     }
-    const ordered: ToolDockItem[] = [];
-    const groups: Array<{ label: string; items: ToolDockItem[] }> = [];
-    for (const cat of TOOL_DOCK_CATEGORIES) {
-      const groupItems = filtered.filter((item) => item.category === cat.id);
-      if (groupItems.length === 0) continue;
-      groups.push({ label: cat.label, items: groupItems });
-      for (const item of groupItems) ordered.push(item);
-    }
-    renderedItems = ordered;
-    selectedIndex = Math.max(0, Math.min(selectedIndex, renderedItems.length - 1));
+    selectedIndex = Math.min(selectedIndex, filtered.length - 1);
     const frag = doc.createDocumentFragment();
-    let selectedBtn: HTMLButtonElement | null = null;
     let focusedBtn: HTMLButtonElement | null = null;
-    let flatIdx = 0;
-    for (const grp of groups) {
+    for (const grp of TOOL_DOCK_CATEGORIES) {
+      const groupItems = filtered.filter((item) => item.category === grp.id);
+      if (groupItems.length === 0) continue;
       const group = h(
         'div',
         { class: 'aw-tooldock-group', role: 'group', 'aria-label': grp.label },
         h('h3', { class: 'aw-tooldock-group-title' }, grp.label),
       );
-      for (const item of grp.items) {
-        const idx = flatIdx++;
+      for (const item of groupItems) {
         const metaChildren: Node[] = [];
         if (item.shortcut) {
           metaChildren.push(
@@ -177,7 +180,7 @@ export function hydrateToolDockDialog(opts: ToolDockDialogOpts): HydratedToolDoc
             type: 'button',
             class: 'aw-tooldock-item',
             'data-tool-id': item.id,
-            'data-selected': idx === selectedIndex ? 'true' : 'false',
+            'data-selected': rows.length === selectedIndex ? 'true' : 'false',
           },
           h(
             'span',
@@ -190,39 +193,43 @@ export function hydrateToolDockDialog(opts: ToolDockDialogOpts): HydratedToolDoc
         btn.addEventListener('click', () => {
           if (!isDestroyed()) invokeItem(item);
         });
-        if (idx === selectedIndex) selectedBtn = btn;
+        rows.push({ item, button: btn });
         if (focusedToolId && item.id === focusedToolId) focusedBtn = btn;
         group.append(btn);
       }
       frag.append(group);
     }
     listEl.replaceChildren(frag);
+    updatePosition();
     if (focusedBtn && dialog.open) {
       focusedBtn.focus();
-    }
-    if (scrollSelected && selectedBtn && typeof selectedBtn.scrollIntoView === 'function') {
-      selectedBtn.scrollIntoView({ block: 'nearest' });
     }
   };
 
   searchInput.addEventListener('input', () => {
     selectedIndex = 0;
+    listEl.scrollTop = 0;
     renderList();
   });
   searchInput.addEventListener('keydown', (e) => {
     if (isDestroyed() || e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'ArrowDown' && renderedItems.length > 0) {
+    const current = rows[selectedIndex];
+    if (!current) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      selectedIndex = (selectedIndex + 1) % renderedItems.length;
-      renderList(true);
-    } else if (e.key === 'ArrowUp' && renderedItems.length > 0) {
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      selectedIndex = (selectedIndex + step + rows.length) % rows.length;
+      const next = rows[selectedIndex];
+      if (!next) return;
+      // Resolve scroll geometry before changing styles or the position readout.
+      if (selectedIndex === 0) listEl.scrollTop = 0;
+      else next.button.scrollIntoView({ block: 'nearest' });
+      setAttr(current.button, 'data-selected', 'false');
+      setAttr(next.button, 'data-selected', 'true');
+      updatePosition();
+    } else if (e.key === 'Enter') {
       e.preventDefault();
-      selectedIndex = (selectedIndex - 1 + renderedItems.length) % renderedItems.length;
-      renderList(true);
-    } else if (e.key === 'Enter' && renderedItems.length > 0) {
-      e.preventDefault();
-      const chosen = renderedItems[selectedIndex] ?? renderedItems[0];
-      if (chosen) invokeItem(chosen);
+      invokeItem(current.item);
     }
   });
 
@@ -231,9 +238,11 @@ export function hydrateToolDockDialog(opts: ToolDockDialogOpts): HydratedToolDoc
       'div',
       { class: 'aw-tooldock-head' },
       h('h2', { id: titleId, class: 'aw-tooldock-title' }, 'Command & Tool Dock'),
+      position,
       closeBtn,
     ),
     searchInput,
+    status,
     listEl,
   );
   dialog.removeAttribute('aria-label');
@@ -290,6 +299,7 @@ export function hydrateToolDockDialog(opts: ToolDockDialogOpts): HydratedToolDoc
     } catch {
       setAttr(dialog, 'open', '');
     }
+    listEl.scrollTop = 0;
     const openBtn = getOpenBtn();
     if (openBtn) setAttr(openBtn, 'aria-expanded', 'true');
     try {
