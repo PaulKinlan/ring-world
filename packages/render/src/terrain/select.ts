@@ -21,6 +21,7 @@ import {
 } from '@arcward/core';
 import { NEAR_M } from '../frame/camera.ts';
 import { deltaAlong } from '../frame/view.ts';
+import { applyCurvatureBiasInto, CurvatureBiasScratch } from './curvature-cdlod.ts';
 import {
   getTerrainSelectWasmKernel,
   TERRAIN_SELECT_FLAG_BOUNDS_QUERY,
@@ -80,12 +81,10 @@ export interface SelectParams {
   maxTiles?: number;
   /** Explicit conservative terrain height band for frustum culling (m). */
   heightBoundsM?: readonly [number, number];
-  /**
-   * Optional per-tile height bounds lookup (e.g. from resident tile / ancestor metadata).
-   * When both `tileHeightBounds` returns null and `heightBoundsM` is omitted, height-based
-   * frustum rejection is skipped so tall peaks with unknown bounds can never be falsely culled.
-   */
+  /** Optional per-tile height bounds lookup (e.g. from resident tile / ancestor metadata). */
   tileHeightBounds?: (level: number, ts: number, tu: number) => readonly [number, number] | null;
+  /** Optional per-tile geometric curvature deviation (m) for curvature-biased CDLOD (#5857). */
+  tileCurvature?: (level: number, ts: number, tu: number) => number | null;
 }
 
 export interface SelectedTile {
@@ -110,12 +109,13 @@ export interface SelectScratch {
   count: number;
   /** Reusable frustum planes (5 3D planes + 3 height-independent horizontal wedge planes, 4 floats each). */
   planes: Float64Array;
+  curvature?: CurvatureBiasScratch;
 }
 
-export function createSelectScratch(initialCapacity = 512): SelectScratch {
-  const tiles: SelectedTile[] = new Array(initialCapacity);
-  for (let i = 0; i < initialCapacity; i++) {
-    tiles[i] = {
+function ensureSelectedSlot(tiles: SelectedTile[], idx: number): SelectedTile {
+  let slot = tiles[idx];
+  if (!slot) {
+    slot = {
       key: { level: 0, ts: 0, tu: 0 },
       morph: 0,
       morphStart: 0,
@@ -124,12 +124,16 @@ export function createSelectScratch(initialCapacity = 512): SelectScratch {
       screenPx: 0,
       viewDot: 1,
     };
+    tiles[idx] = slot;
   }
-  return {
-    tiles,
-    count: 0,
-    planes: new Float64Array(8 * 4),
-  };
+  return slot;
+}
+
+export function createSelectScratch(initialCapacity = 512): SelectScratch {
+  const tiles: SelectedTile[] = Array.from({ length: initialCapacity }, (_, i) =>
+    ensureSelectedSlot([], i),
+  );
+  return { tiles, count: 0, planes: new Float64Array(8 * 4) };
 }
 
 /**
@@ -429,6 +433,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
 
   const rootLevel = maxTerrainLevelForCircumference(C);
   const wasm = getTerrainSelectWasmKernel();
+  let selectedCount = -1;
   if (wasm && TILE_BASE_M === 64 && rootLevel === MAX_TILE_LEVEL && MAX_TILE_LEVEL === 12) {
     const status = selectTilesIntoWasm(
       wasm,
@@ -454,29 +459,50 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
       planes,
       scratch,
     );
-    if (status === 0) {
-      return scratch.count;
-    }
+    if (status === 0) selectedCount = scratch.count;
   }
-
-  return selectTilesIntoTs(params, scratch, {
-    C,
-    R,
-    halfW,
-    rootLevel,
-    fovRad,
-    aspect,
-    viewportHeight,
-    refH,
-    frustumCull,
-    baseDrawDist,
-    cap,
-    baseLodC,
-    focalPx,
-    dz,
-    minPhysH,
-    maxPhysH,
-  });
+  if (selectedCount < 0) {
+    selectedCount = selectTilesIntoTs(params, scratch, {
+      C,
+      R,
+      halfW,
+      rootLevel,
+      fovRad,
+      aspect,
+      viewportHeight,
+      refH,
+      frustumCull,
+      baseDrawDist,
+      cap,
+      baseLodC,
+      focalPx,
+      dz,
+      minPhysH,
+      maxPhysH,
+    });
+  }
+  if (params.tileCurvature && selectedCount > 0) {
+    scratch.curvature ??= new CurvatureBiasScratch();
+    scratch.count = applyCurvatureBiasInto(
+      {
+        ring,
+        cam,
+        yaw,
+        pitch,
+        refH,
+        baseLodC,
+        morphStartRatio: computeMorphStartRatio(baseLodC),
+        focalPx,
+        maxLevel: rootLevel,
+        cap,
+        tileCurvature: params.tileCurvature,
+      },
+      scratch.tiles,
+      selectedCount,
+      scratch.curvature,
+    );
+  }
+  return scratch.count;
 }
 
 function selectTilesIntoWasm(
@@ -571,19 +597,7 @@ function selectTilesIntoWasm(
   const tiles = scratch.tiles;
   for (let i = 0; i < count; i++) {
     const o = i * TERRAIN_SELECT_WASM_TILE_STRIDE;
-    let slot = tiles[i];
-    if (!slot) {
-      slot = {
-        key: { level: 0, ts: 0, tu: 0 },
-        morph: 0,
-        morphStart: 0,
-        morphEnd: 0,
-        distanceM: 0,
-        screenPx: 0,
-        viewDot: 1,
-      };
-      tiles[i] = slot;
-    }
+    const slot = ensureSelectedSlot(tiles, i);
     slot.key.level = out[o] as number;
     slot.key.ts = out[o + 1] as number;
     slot.key.tu = out[o + 2] as number;
@@ -665,19 +679,7 @@ function selectTilesIntoTs(
       return;
     }
     if (countOnly) return;
-    let slot = scratch.tiles[idx];
-    if (!slot) {
-      slot = {
-        key: { level: 0, ts: 0, tu: 0 },
-        morph: 0,
-        morphStart: 0,
-        morphEnd: 0,
-        distanceM: 0,
-        screenPx: 0,
-        viewDot: 1,
-      };
-      scratch.tiles[idx] = slot;
-    }
+    const slot = ensureSelectedSlot(scratch.tiles, idx);
     slot.key.level = level;
     slot.key.ts = ts;
     slot.key.tu = tu;
@@ -888,9 +890,8 @@ function selectTilesIntoTs(
     const n = scratch.count;
     for (let i = 1; i < n; i++) {
       const cur = scratch.tiles[i] as SelectedTile;
-      const curDist = cur.distanceM;
       let j = i - 1;
-      while (j >= 0 && (scratch.tiles[j] as SelectedTile).distanceM > curDist) {
+      while (j >= 0 && (scratch.tiles[j] as SelectedTile).distanceM > cur.distanceM) {
         scratch.tiles[j + 1] = scratch.tiles[j] as SelectedTile;
         j--;
       }
@@ -905,10 +906,9 @@ function selectTilesIntoTs(
 export function selectTiles(params: SelectParams): SelectedTile[] {
   const scratch = createSelectScratch();
   const n = selectTilesInto(params, scratch);
-  const out: SelectedTile[] = new Array(n);
-  for (let i = 0; i < n; i++) {
+  return Array.from({ length: n }, (_, i) => {
     const s = scratch.tiles[i] as SelectedTile;
-    out[i] = {
+    return {
       key: { level: s.key.level, ts: s.key.ts, tu: s.key.tu },
       morph: s.morph,
       morphStart: s.morphStart,
@@ -917,6 +917,5 @@ export function selectTiles(params: SelectParams): SelectedTile[] {
       screenPx: s.screenPx,
       viewDot: s.viewDot ?? 1,
     };
-  }
-  return out;
+  });
 }
