@@ -162,6 +162,49 @@ describe('topopolis-v1 WASM tile path (#5111)', () => {
     }
     console.log(`[topopolis-v1 tile] ${results.join('; ')} (budget ${BUDGETS.tileGenMs} ms)`);
   });
+
+  it('provides freshwater river hydrology via createWater with alternating lane currents, gorge surge, and transfer spillways', async () => {
+    const { createWater } = await import('../water/water-at.ts');
+    const { topopolisRiverCentreNorm } = await import('./topopolis-v1.ts');
+    const ctx = topopolisCtx();
+    const water = createWater(ctx);
+    const c = ctx.spec.circumferenceM;
+
+    // Alternating axial currents across all 4 river lanes at u = 0: lanes 0,2 -> +u, lanes 1,3 -> -u.
+    const flowSigns: number[] = [];
+    for (let lane = 0; lane < 4; lane++) {
+      const s = topopolisRiverCentreNorm(ctx, lane, 0) * c;
+      const sample = water.waterAt(0, s, 0);
+      expect(sample.kind).toBe('river');
+      expect(sample.depthM).toBeGreaterThan(0);
+      expect(Math.abs(sample.flowU)).toBeGreaterThan(1.4);
+      flowSigns.push(Math.sign(sample.flowU));
+    }
+    expect(flowSigns).toEqual([1, -1, 1, -1]);
+
+    // Barrier gorge surge exceeds mid-channel speed.
+    const sMid = topopolisRiverCentreNorm(ctx, 0, 0) * c;
+    const midSpeed = Math.abs(water.waterAt(0, sMid, 0).flowU);
+    const uGorge = 0.88 * ctx.halfWidthM;
+    const sGorge = topopolisRiverCentreNorm(ctx, 0, uGorge) * c;
+    const gorgeSample = water.waterAt(0, sGorge, uGorge);
+    expect(gorgeSample.kind).toBe('river');
+    expect(Math.abs(gorgeSample.flowU)).toBeGreaterThan(midSpeed);
+
+    // Inter-river interior highlands remain completely dry.
+    const sDry =
+      (topopolisRiverCentreNorm(ctx, 0, 0) + topopolisRiverCentreNorm(ctx, 1, 0)) * 0.5 * c;
+    const drySample = water.waterAt(0, sDry, 0);
+    expect(drySample.kind).toBe('none');
+    expect(drySample.depthM).toBe(0);
+
+    // Lateral transfer spillway interval triggers high lateral cross-flow.
+    const transferU = 0.125 * (c * 0.5);
+    const sTransfer = topopolisRiverCentreNorm(ctx, 0, transferU) * c;
+    const transferSample = water.waterAt(0, sTransfer, transferU);
+    expect(transferSample.kind).toBe('river');
+    expect(Math.abs(transferSample.flowS)).toBeGreaterThan(3.0);
+  });
 });
 
 describe('oneill-habitat-v1 after the shared cylinder factory', () => {
