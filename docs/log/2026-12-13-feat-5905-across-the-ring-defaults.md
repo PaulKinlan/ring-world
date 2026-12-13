@@ -14,7 +14,8 @@
 2. **Tests & Generated Docs:**
    - `apps/web/src/skeleton/wire.test.ts` + `bare-launchers.test.ts`: verified High defaults, `lowStart: true` (`?q=low`) skip, `no-<flag>` and `-<flag>` opt-outs for all three flags, and updated bare-root lazy launcher expectations.
    - `apps/web/src/options-drawer/preferences.ts`: synced `lore-decoder` `defaultOn: true` (`options-drawer.test.ts` `10/10` pass).
-   - `README.md`: regenerated via `pnpm --filter @arcward/web flags:doc` (`278 flags, 69 on by default`).
+   - `tools/check/src/ratchets/default-flags-ceiling.ts`: raised `MAX_DEFAULT_ON_FLAGS` from `69` to `71` (coordinator-approved `#14687` for `transit` + `lore-decoder`; `building` was already counted in `69`).
+   - `README.md`: regenerated via `pnpm --filter @arcward/web flags:doc` (`278 flags, 69 on by default` -> `71` unique default flags across `SKELETON_DEFAULT_FLAGS` + `bare-root-lazy`).
 
 ## Measurements
 
