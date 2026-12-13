@@ -99,6 +99,7 @@ import {
   buildTerrainGridMesh,
   GRID_VERTEX_STRIDE_BYTES,
 } from './mesh.ts';
+import TERRAIN_PREPASS_WGSL from './prepass.wgsl?raw';
 import { computeRimSlabDepthM, RimEdgeRenderer } from './rim-edge.ts';
 import {
   createSelectScratch,
@@ -181,16 +182,30 @@ const PREPASS_NEAR_RADIUS_M = 228;
 const PREPASS_NEAR_RADIUS_SQ = PREPASS_NEAR_RADIUS_M * PREPASS_NEAR_RADIUS_M;
 /**
  * 3D distance threshold (m) beyond which fine (<=160 m), triplanar (<=160 m), macro (<=360 m),
- * CSM cascades (~360 m), and GTAO (<=220 m) have all faded to 0 (#4722).
+ * and GTAO (<=220 m) have all faded to 0 (#4722).
  */
 const SURFACES_FAR_MIN_RADIUS_M = 374;
 const SURFACES_FAR_MIN_RADIUS_SQ = SURFACES_FAR_MIN_RADIUS_M * SURFACES_FAR_MIN_RADIUS_M;
+/**
+ * 3D distance threshold (m) beyond which hero shadow cascades (<=1200 m) and talus/scree
+ * transitions (<=1200 m) have both faded strictly to 0 (#5834).
+ */
+const SURFACES_DISTANT_MIN_RADIUS_M = 1204;
+const SURFACES_DISTANT_MIN_RADIUS_SQ =
+  SURFACES_DISTANT_MIN_RADIUS_M * SURFACES_DISTANT_MIN_RADIUS_M;
+/**
+ * 3D distance threshold (m) beyond which cliff geology (<=4800 m) and flat-water suppression
+ * (<=3600 m) have both faded strictly to 0 (#5834).
+ */
+const SURFACES_HORIZON_MIN_RADIUS_M = 4804;
+const SURFACES_HORIZON_MIN_RADIUS_SQ =
+  SURFACES_HORIZON_MIN_RADIUS_M * SURFACES_HORIZON_MIN_RADIUS_M;
 /** Aggregated bucket snow flag (either snow/ice texel or maxH above snowLine - 90 m). */
 const TILE_BAND_FLAG_SNOW = 1 << 6;
 /** Aggregated bucket rim-edge flag (tile touches +/-widthM/2 rim skirt). */
 const TILE_BAND_FLAG_RIM_EDGE = 1 << 7;
-/** Draw partition buckets ordered contiguous by Prepass band (< 226 vs >= 226) and Color band + slope. */
-const BUCKET_COUNT = 8;
+/** Draw partition buckets ordered contiguous by Prepass band (< 228 vs >= 228) and Color band + slope. */
+const BUCKET_COUNT = 11;
 const BUCKET_PRE_NEAR_FLAT = 0;
 const BUCKET_PRE_NEAR_STEEP = 1;
 const BUCKET_RING_NEAR_FLAT = 2;
@@ -199,6 +214,9 @@ const BUCKET_MID_FLAT = 4;
 const BUCKET_MID_STEEP = 5;
 const BUCKET_FAR_FLAT = 6;
 const BUCKET_FAR_STEEP = 7;
+const BUCKET_DISTANT_FLAT = 8;
+const BUCKET_DISTANT_STEEP = 9;
+const BUCKET_HORIZON_FLAT = 10;
 /** Velocity look-ahead prefetch thresholds (#212: speed > 50 m/s, 2-4 s horizon). */
 const LOOKAHEAD_MIN_SPEED_MPS = 50;
 const LOOKAHEAD_HORIZON_S = 3.5;
@@ -359,242 +377,18 @@ const TERRAIN_LIT_COLOR_HOOKED = [
 const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '  var shadow: tf = tf(1.0);',
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
-  '    shadow = tf(shadowAtFar(in.camRelPos, N));',
+  '    if (TER_HAS_FAR_CASCADES) {',
+  '      shadow = tf(shadowAtFar(in.camRelPos, N));',
+  '    } else {',
+  '      var sv = shadowHeightfieldAt(in.camRelPos);',
+  '      if (sv > 0.0) {',
+  '        sv = sv * shadowCloudAt(in.camRelPos);',
+  '      }',
+  '      shadow = tf(sv);',
+  '    }',
   '  }',
   '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
 ].join('\n');
-
-const TERRAIN_PREPASS_WGSL = /* wgsl */ `
-struct PrepassVOut {
-  @invariant @builtin(position) pos: vec4<f32>,
-  @location(0) camRelPos: vec3<f32>,
-  @location(1) atlasUv: vec2<f32>,
-  @location(2) detailCoord: vec2<f32>,
-  // xyz: cosTheta, sinTheta, morph
-  @location(3) cylAndMorph: vec3<f32>,
-  // xy: waterClearanceM, waterMask; z: unwrapped Option B cylinder sBandCoord
-  @location(4) waterState: vec3<f32>,
-  @location(5) @interpolate(flat) layerInfo: vec2<u32>,
-  @location(6) prevClip: vec4<f32>,
-  @location(7) digSUH: vec3<f32>,
-  @location(8) rimFaceSign: f32,
-};
-
-@vertex
-fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
-  let base = computeTerrainVert(in, instIdx);
-  var out: PrepassVOut;
-  out.pos = base.pos;
-  out.camRelPos = base.camRelPos;
-  out.atlasUv = base.atlasUv;
-  out.detailCoord = base.detailCoord;
-  out.cylAndMorph = base.cylAndMorph.xyz;
-  out.waterState = vec3<f32>(base.waterState.xy, base.waterState.w);
-  out.layerInfo = base.layerInfo;
-  out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
-  out.digSUH = vec3<f32>(base.digSU, base.rimState.z);
-  out.rimFaceSign = base.rimState.x;
-  return out;
-}
-
-struct PrepassOut {
-  @location(0) normalRoughness: vec4<f32>,
-  @location(1) motion: vec2<f32>,
-};
-
-struct PrepassFarVOut {
-  @invariant @builtin(position) pos: vec4<f32>,
-  @location(0) prevClip: vec4<f32>,
-  // xy: cylCosSin, z: unwrapped Option B cylinder sBandCoord
-  @location(1) cylCosSin: vec3<f32>,
-  @location(2) digSUH: vec3<f32>,
-  @location(3) rimFaceSign: f32,
-};
-
-@vertex
-fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOut {
-  let base = computeTerrainVert(in, instIdx);
-  var out: PrepassFarVOut;
-  out.pos = base.pos;
-  out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
-  out.cylCosSin = vec3<f32>(base.cylAndMorph.xy, base.waterState.w);
-  out.digSUH = vec3<f32>(base.digSU, base.rimState.z);
-  out.rimFaceSign = base.rimState.x;
-  return out;
-}
-
-fn terrainOctSignH(v: tv2) -> tv2 {
-  return tv2(
-    select(tf(-1.0), tf(1.0), v.x >= tf(0.0)),
-    select(tf(-1.0), tf(1.0), v.y >= tf(0.0)),
-  );
-}
-
-fn terrainOctEncodeH(n: tv3) -> tv2 {
-  let invL1 = tf(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), tf(1e-4));
-  var p = n.xy * invL1;
-  if (n.z < tf(0.0)) {
-    p = (tv2(tf(1.0)) - abs(p.yx)) * terrainOctSignH(p);
-  }
-  return clamp(p * tf(0.5) + tf(0.5), tv2(tf(0.0)), tv2(tf(1.0)));
-}
-
-@fragment
-fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
-  if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
-    let wPhase = fract(in.cylCosSin.z);
-    if (wPhase > 0.5125 && wPhase < 0.9875) {
-      discard;
-    }
-  }
-  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSUH.xy, in.digSUH.z)) {
-    discard;
-  }
-  let curUv =
-    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  var motionUv = vec2<f32>(2.0, 2.0);
-  if (in.prevClip.w > 1e-6) {
-    let prevNdc = in.prevClip.xy / in.prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
-  }
-  let cylUp = tv3(-tf(in.cylCosSin.y), tf(0.0), tf(in.cylCosSin.x));
-  let isRim = abs(in.rimFaceSign) > 0.0001;
-  let preN = select(cylUp, tv3(tf(0.0), tf(select(-1.0, 1.0, in.rimFaceSign > 0.0)), tf(0.0)), isRim);
-  var out: PrepassOut;
-  out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(preN)), select(0.85, 0.52, isRim), 1.0 / 255.0);
-  out.motion = motionUv;
-  return out;
-}
-
-@fragment
-fn fsPrepass(in: PrepassVOut) -> PrepassOut {
-  let surfacesOn = TER_SURFACES_ACTIVE && surfaceMat.flags.x > 0.0;
-  // Derivatives must be evaluated in uniform control flow before non-uniform distance early-out or discard.
-  var surfDx = vec2<f32>(0.0);
-  var surfDy = vec2<f32>(0.0);
-  if (surfacesOn) {
-    surfDx = dpdx(in.detailCoord);
-    surfDy = dpdy(in.detailCoord);
-  }
-  if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
-    let wPhase = fract(in.waterState.z);
-    if (wPhase > 0.5125 && wPhase < 0.9875) {
-      discard;
-    }
-  }
-  if (TER_HAS_DIG_CUTOUT && isInDigCutout(in.digSUH.xy, in.digSUH.z)) {
-    discard;
-  }
-
-  // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
-  let curUv =
-    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
-  var motionUv = vec2<f32>(2.0, 2.0);
-  if (in.prevClip.w > 1e-6) {
-    let prevNdc = in.prevClip.xy / in.prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
-  }
-
-  let cosTheta = in.cylAndMorph.x;
-  let sinTheta = in.cylAndMorph.y;
-  let dist2 = dot(in.camRelPos, in.camRelPos);
-
-  var out: PrepassOut;
-  out.motion = motionUv;
-  if (abs(in.rimFaceSign) > 0.0001) {
-    let rimN = tv3(tf(0.0), tf(select(-1.0, 1.0, in.rimFaceSign > 0.0)), tf(0.0));
-    out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(rimN)), 0.52, 1.0 / 255.0);
-    return out;
-  }
-
-  // GTAO exits at 220 m, contact shadows exit at 45 m, and SSR skips terrain (nr.a <= 0.01).
-  // Beyond 225 m only depth, motion, and coarse flag metadata are needed — skip all tile/surface taps.
-  if (dist2 >= 225.0 * 225.0) {
-    let farWater = in.waterState.y > 0.5 && in.waterState.x < 0.15;
-    let flags = select(1.0 / 255.0, 2.0 / 255.0, farWater);
-    let cylUp = tv3(-tf(sinTheta), tf(0.0), tf(cosTheta));
-    out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(cylUp)), 0.85, flags);
-    return out;
-  }
-
-  let distM = sqrt(dist2);
-  let minUv = vec2<f32>(MAT_UV_MIN);
-  let maxUv = vec2<f32>(MAT_UV_MAX);
-  let matUv = clamp((in.atlasUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
-  let layer = in.layerInfo.x;
-  let packedParent = in.layerInfo.y;
-  let morph = in.cylAndMorph.z;
-
-  var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
-  let waterClearanceM = in.waterState.x;
-  let waterMask = clamp(in.waterState.y, 0.0, 1.0);
-  // distM < 225 m is well below the 1800 m contour transition, so shoreWater reduces to closeShoreWater.
-  let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-
-  if (!surfacesOn) {
-    var slopeH = tv2(slope);
-    if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
-      let pMatUv = terrainParentMatUv(matUv, packedParent);
-      let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-      let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-      slopeH = mix(slopeH, tv2(pSlope), tf(morph));
-    }
-    slopeH = slopeH * tf(1.0 - shoreWater);
-    let localNH = normalize(tv3(-slopeH.x, -slopeH.y, tf(1.0)));
-    let cH = tf(cosTheta);
-    let sH = tf(sinTheta);
-    let NH = tv3(
-      localNH.x * cH - localNH.z * sH,
-      localNH.y,
-      localNH.x * sH + localNH.z * cH,
-    );
-    let flags = select(1.0 / 255.0, 2.0 / 255.0, shoreWater > 0.5);
-    out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(NH)), 0.85, flags);
-    return out;
-  }
-
-  let matSample = textureSampleLevel(materialTex, linearSampler, matUv, i32(layer), 0.0);
-  var albedo = matSample.rgb;
-  var roughness = matSample.a;
-  if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
-    let pMatUv = terrainParentMatUv(matUv, packedParent);
-    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-    let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
-    let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-    let pIsWater =
-      (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
-      (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
-    albedo = mix(albedo, mix(pMat.rgb, albedo, pIsWater), morph);
-    roughness = mix(roughness, mix(pMat.a, roughness, pIsWater), morph);
-    slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
-  }
-
-  albedo = mix(albedo, terrain.waterMaterial.rgb, shoreWater);
-  roughness = mix(roughness, terrain.waterMaterial.a, shoreWater);
-  slope = slope * (1.0 - shoreWater);
-
-  // evaluateTerrainSurfacePrepassGrad normalizes macroNormal internally via surfaceSafeNormalize (#736).
-  let localN = vec3<f32>(-slope.x, -slope.y, 1.0);
-  let rawNormZ = inverseSqrt(1.0 + dot(slope, slope));
-  let surfDetailPos = vec3<f32>(in.detailCoord, waterClearanceM);
-  let surfMatId = classifyTerrainSurfaceId(shoreWater, albedo, roughness, rawNormZ);
-  let surfMoisture = terrainSurfaceMoisture(waterClearanceM, rawNormZ);
-  out.normalRoughness = evaluateTerrainSurfacePrepassGrad(
-    surfDetailPos,
-    vec3<f32>(surfDx, 0.0),
-    vec3<f32>(surfDy, 0.0),
-    localN,
-    roughness,
-    surfMoisture,
-    surfMatId,
-    distM,
-    vec2<f32>(cosTheta, sinTheta),
-  );
-  return out;
-}
-`;
 
 const TERRAIN_FS_ENTRY_ANCHOR = '@fragment\nfn fs(in: VOut) -> @location(0) vec4<f32> {';
 const TERRAIN_FS_M1_ANCHOR = '@fragment\nfn fsM1(in: VOut) -> @location(0) vec4<f32> {';
@@ -604,7 +398,7 @@ const TERRAIN_NORMAL_M1_ROTATED = [
   '  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));',
   '  let cosTheta = in.cylAndMorph.x;',
   '  let sinTheta = in.cylAndMorph.y;',
-  '  if (shoreWater <= 0.5 && (frame.season.z > 0.0 || frame.season.w > 0.0 || frame.seasonExtra.w < 0.0)) {',
+  '  if (TER_HAS_SEASON && shoreWater <= 0.5 && (frame.season.z > 0.0 || frame.season.w > 0.0 || frame.seasonExtra.w < 0.0)) {',
   '    let m1MatId = classifyTerrainSurfaceId(shoreWater, mat.rgb, mat.a, localN.z);',
   '    let m1Slope = clamp(1.0 - clamp(localN.z, 0.0, 1.0), 0.0, 1.0);',
   '    if (m1MatId == 2u && frame.season.w > 0.0) {',
@@ -1849,6 +1643,7 @@ export class TerrainPass implements RenderPass {
         (this.#bucketMetaFlags[BUCKET_RING_NEAR_STEEP] ?? 0);
       const preWater = (preFlags & TILE_LAYER_FLAG_WATER) !== 0;
       const preVertSup = this.#suppressFlatWaterBeforeM > 0 && preWater;
+      const preRim = (preFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0;
       // Prepass normals serve only half-res 1.5-4 m GTAO and < 45 m contact-shadow bias (SSR skips
       // terrain via flagByte <= 2/255, and TerrainPass.fs computes its own full-res surface normals).
       // Keeping TER_SURFACES_ACTIVE=0 in prepass skips materialTex, 2-3x surfaceNormalTex fetches,
@@ -1857,7 +1652,8 @@ export class TerrainPass implements RenderPass {
         (hasCutout ? 2 : 0) |
         (preWater ? 32 : 0) |
         (preVertSup ? 64 : 0) |
-        (hasDigCutout ? 128 : 0);
+        (hasDigCutout ? 128 : 0) |
+        (preRim ? 256 : 0);
       const activePrepass = this.#resolveSpecializedPipeline(
         this.#specPrepass,
         this.#specPrepassPending,
@@ -1886,11 +1682,13 @@ export class TerrainPass implements RenderPass {
       }
       const preFarWater = (preFarFlags & TILE_LAYER_FLAG_WATER) !== 0;
       const preFarVertSup = this.#suppressFlatWaterBeforeM > 0 && preFarWater;
+      const preFarRim = (preFarFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0;
       const prepassFarKey =
         (hasCutout ? 1 : 0) |
         (preFarWater ? 2 : 0) |
         (preFarVertSup ? 4 : 0) |
-        (hasDigCutout ? 8 : 0);
+        (hasDigCutout ? 8 : 0) |
+        (preFarRim ? 16 : 0);
       const activePrepassFar = hasFarPre
         ? this.#resolveSpecializedPipeline(
             this.#specPrepassFar,
@@ -1963,6 +1761,8 @@ export class TerrainPass implements RenderPass {
     const prov = this.#surfaces?.province;
     const hasStrata = prov ? prov.strataStepM > 0 && prov.strataStrength > 0 : true;
     const hasCanopy = prov ? (prov.canopyStrength ?? 0) > 0.001 : true;
+    const hasSeason =
+      this.#seasonLook.snow > 0 || this.#seasonLook.dry > 0 || this.#seasonLook.snowLineShiftM < 0;
     // Lean 2-slot sampler across terrain color buckets halves VGPR pressure on Apple Metal 3 (#4722).
     const max2 = true;
 
@@ -2020,256 +1820,113 @@ export class TerrainPass implements RenderPass {
       const max2Bit = max2 ? 512 : 0;
       const cutoutSurfBit = hasCutout ? 1024 : 0;
       const digCutoutSurfBit = hasDigCutout ? 8192 : 0;
+      const seasonSurfBit = hasSeason ? 65536 : 0;
       const farStrataBit = hasStrata ? 2 : 0;
       const farCutoutBit = hasCutout ? 32 : 0;
       const farDigCutoutBit = hasDigCutout ? 256 : 0;
+      const farSeasonBit = hasSeason ? 2048 : 0;
 
-      const nearFlatActive =
-        (fineCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) + (coarseCounts[BUCKET_PRE_NEAR_FLAT] ?? 0) > 0;
-      const nearSteepActive =
-        (fineCounts[BUCKET_PRE_NEAR_STEEP] ?? 0) + (coarseCounts[BUCKET_PRE_NEAR_STEEP] ?? 0) > 0;
-      const flatNearFlags = flagsArr[BUCKET_PRE_NEAR_FLAT] ?? 0;
-      const steepNearFlags = flagsArr[BUCKET_PRE_NEAR_STEEP] ?? 0;
-      const nearFlags = flatNearFlags | steepNearFlags;
-      const nearSup = hasSuppress && (nearFlags & TILE_LAYER_FLAG_WATER) !== 0;
-      const nearSnow = (nearFlags & TILE_BAND_FLAG_SNOW) !== 0;
-      const nearWet = (nearFlags & TILE_LAYER_FLAG_WET) !== 0;
-      const nearCanopy = hasCanopy && (nearFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
-      const nearBaseKey =
-        (hasAo ? 1 : 0) |
-        (nearSup ? 2 : 0) |
-        strataBit |
-        (nearCanopy ? canopyBit : 0) |
-        (nearSnow ? 16 : 0) |
-        (nearWet ? 32 : 0) |
-        256 | // TER_HAS_FINE (< 164 m 3D)
-        32768 | // TER_HAS_NEAR_SHADOW (< 164 m 3D; ring/mid >= 164 m use shadowAtFar)
-        max2Bit |
-        cutoutSurfBit |
-        digCutoutSurfBit |
-        equalSurfBit;
-      const flatNearWaterBit = (flatNearFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
-      const steepNearWaterBit = (steepNearFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
-      const nearFlatRim = (flatNearFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-      const nearSteepRim = (steepNearFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-      const nearFlatPipe = nearFlatActive
-        ? this.#resolveSpecializedPipeline(
-            this.#specSurf,
-            this.#specSurfPending,
-            nearBaseKey | flatNearWaterBit | nearFlatRim,
-            surfFallback,
-            useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
-            'fs',
-            TERRAIN_COLOR_TARGETS,
-            this.#vertexState,
-            depthState,
-            buildSurfSpecConstants,
-            buildSurfVertSpecConstants,
-          )
-        : surfFallback;
-      const nearSteepPipe = nearSteepActive
-        ? this.#resolveSpecializedPipeline(
-            this.#specSurf,
-            this.#specSurfPending,
-            nearBaseKey | 64 | 128 | steepNearWaterBit | nearSteepRim, // TER_HAS_TRIPLANAR | TER_HAS_GEOLOGY
-            surfFallback,
-            useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces',
-            'fs',
-            TERRAIN_COLOR_TARGETS,
-            this.#vertexState,
-            depthState,
-            buildSurfSpecConstants,
-            buildSurfVertSpecConstants,
-          )
-        : surfFallback;
-      bucketPipes[BUCKET_PRE_NEAR_FLAT] = nearFlatPipe;
-      bucketPipes[BUCKET_PRE_NEAR_STEEP] = nearSteepPipe;
-
-      const ringNearFlatActive =
-        (fineCounts[BUCKET_RING_NEAR_FLAT] ?? 0) + (coarseCounts[BUCKET_RING_NEAR_FLAT] ?? 0) > 0;
-      const ringNearSteepActive =
-        (fineCounts[BUCKET_RING_NEAR_STEEP] ?? 0) + (coarseCounts[BUCKET_RING_NEAR_STEEP] ?? 0) > 0;
-      if (ringNearFlatActive || ringNearSteepActive) {
-        const ringFlatFlags = flagsArr[BUCKET_RING_NEAR_FLAT] ?? 0;
-        const ringSteepFlags = flagsArr[BUCKET_RING_NEAR_STEEP] ?? 0;
-        const ringFlags = ringFlatFlags | ringSteepFlags;
-        const ringSup = hasSuppress && (ringFlags & TILE_LAYER_FLAG_WATER) !== 0;
-        const ringSnow = (ringFlags & TILE_BAND_FLAG_SNOW) !== 0;
-        const ringWet = (ringFlags & TILE_LAYER_FLAG_WET) !== 0;
-        const ringCanopy = hasCanopy && (ringFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
-        // [164, 228) m 3D: AO stays active, while fine (<= 160 m), triplanar (<= 160 m), and
-        // close patch noise (<= 145 m) have all faded strictly to 0 (#4722).
-        const ringBaseKey =
-          (hasAo ? 1 : 0) |
-          (ringSup ? 2 : 0) |
+      const resolveSurfBucket = (
+        bucket: number,
+        bandBits: number,
+        label: string,
+      ): GPURenderPipeline => {
+        if ((fineCounts[bucket] ?? 0) + (coarseCounts[bucket] ?? 0) === 0) {
+          bucketPipes[bucket] = surfFallback;
+          return surfFallback;
+        }
+        const f = flagsArr[bucket] ?? 0;
+        const hasWater = (f & TILE_LAYER_FLAG_WATER) !== 0;
+        const key =
+          bandBits |
+          (hasSuppress && hasWater ? 2 : 0) |
           strataBit |
-          (ringCanopy ? canopyBit : 0) |
-          (ringSnow ? 16 : 0) |
-          (ringWet ? 32 : 0) |
+          (hasCanopy && (f & TILE_LAYER_FLAG_CANOPY) !== 0 ? canopyBit : 0) |
+          ((f & TILE_BAND_FLAG_SNOW) !== 0 ? 16 : 0) |
+          ((f & TILE_LAYER_FLAG_WET) !== 0 ? 32 : 0) |
           max2Bit |
           cutoutSurfBit |
+          (hasWater ? 4096 : 0) |
           digCutoutSurfBit |
+          ((f & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0) |
+          seasonSurfBit |
           equalSurfBit;
-        const ringFlatWaterBit = (ringFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
-        const ringSteepWaterBit = (ringSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
-        const ringFlatRim = (ringFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-        const ringSteepRim = (ringSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-        bucketPipes[BUCKET_RING_NEAR_FLAT] = ringNearFlatActive
-          ? this.#resolveSpecializedPipeline(
-              this.#specSurf,
-              this.#specSurfPending,
-              ringBaseKey | ringFlatWaterBit | ringFlatRim,
-              surfFallback,
-              useEqual ? 'terrain.surfaces.ring.equal' : 'terrain.surfaces.ring',
-              'fs',
-              TERRAIN_COLOR_TARGETS,
-              this.#vertexState,
-              depthState,
-              buildSurfSpecConstants,
-              buildSurfVertSpecConstants,
-            )
-          : surfFallback;
-        bucketPipes[BUCKET_RING_NEAR_STEEP] = ringNearSteepActive
-          ? this.#resolveSpecializedPipeline(
-              this.#specSurf,
-              this.#specSurfPending,
-              ringBaseKey | 128 | ringSteepWaterBit | ringSteepRim, // TER_HAS_GEOLOGY
-              surfFallback,
-              useEqual ? 'terrain.surfaces.ring.equal' : 'terrain.surfaces.ring',
-              'fs',
-              TERRAIN_COLOR_TARGETS,
-              this.#vertexState,
-              depthState,
-              buildSurfSpecConstants,
-              buildSurfVertSpecConstants,
-            )
-          : surfFallback;
-      } else {
-        bucketPipes[BUCKET_RING_NEAR_FLAT] = surfFallback;
-        bucketPipes[BUCKET_RING_NEAR_STEEP] = surfFallback;
-      }
+        const pipe = this.#resolveSpecializedPipeline(
+          this.#specSurf,
+          this.#specSurfPending,
+          key,
+          surfFallback,
+          label,
+          'fs',
+          TERRAIN_COLOR_TARGETS,
+          this.#vertexState,
+          depthState,
+          buildSurfSpecConstants,
+          buildSurfVertSpecConstants,
+        );
+        bucketPipes[bucket] = pipe;
+        return pipe;
+      };
 
-      const midFlatActive =
-        (fineCounts[BUCKET_MID_FLAT] ?? 0) + (coarseCounts[BUCKET_MID_FLAT] ?? 0) > 0;
-      const midSteepActive =
-        (fineCounts[BUCKET_MID_STEEP] ?? 0) + (coarseCounts[BUCKET_MID_STEEP] ?? 0) > 0;
-      if (midFlatActive || midSteepActive) {
-        const midFlatFlags = flagsArr[BUCKET_MID_FLAT] ?? 0;
-        const midSteepFlags = flagsArr[BUCKET_MID_STEEP] ?? 0;
-        const midFlags = midFlatFlags | midSteepFlags;
-        const midSup = hasSuppress && (midFlags & TILE_LAYER_FLAG_WATER) !== 0;
-        const midSnow = (midFlags & TILE_BAND_FLAG_SNOW) !== 0;
-        const midWet = (midFlags & TILE_LAYER_FLAG_WET) !== 0;
-        const midCanopy = hasCanopy && (midFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
-        // TER_HAS_AO=0, TER_HAS_FINE=0, TER_HAS_TRIPLANAR=0 beyond 228 m 3D
-        const midBaseKey =
-          (midSup ? 2 : 0) |
-          strataBit |
-          (midCanopy ? canopyBit : 0) |
-          (midSnow ? 16 : 0) |
-          (midWet ? 32 : 0) |
-          max2Bit |
-          cutoutSurfBit |
-          digCutoutSurfBit |
-          equalSurfBit;
-        const midFlatWaterBit = (midFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
-        const midSteepWaterBit = (midSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
-        const midFlatRim = (midFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-        const midSteepRim = (midSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-        bucketPipes[BUCKET_MID_FLAT] = midFlatActive
-          ? this.#resolveSpecializedPipeline(
-              this.#specSurf,
-              this.#specSurfPending,
-              midBaseKey | midFlatWaterBit | midFlatRim,
-              surfFallback,
-              useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
-              'fs',
-              TERRAIN_COLOR_TARGETS,
-              this.#vertexState,
-              depthState,
-              buildSurfSpecConstants,
-              buildSurfVertSpecConstants,
-            )
-          : surfFallback;
-        bucketPipes[BUCKET_MID_STEEP] = midSteepActive
-          ? this.#resolveSpecializedPipeline(
-              this.#specSurf,
-              this.#specSurfPending,
-              midBaseKey | 128 | midSteepWaterBit | midSteepRim, // TER_HAS_GEOLOGY
-              surfFallback,
-              useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
-              'fs',
-              TERRAIN_COLOR_TARGETS,
-              this.#vertexState,
-              depthState,
-              buildSurfSpecConstants,
-              buildSurfVertSpecConstants,
-            )
-          : surfFallback;
-      } else {
-        bucketPipes[BUCKET_MID_FLAT] = surfFallback;
-        bucketPipes[BUCKET_MID_STEEP] = surfFallback;
-      }
-
-      const farFlatActive =
-        (fineCounts[BUCKET_FAR_FLAT] ?? 0) + (coarseCounts[BUCKET_FAR_FLAT] ?? 0) > 0;
-      const farSteepActive =
-        (fineCounts[BUCKET_FAR_STEEP] ?? 0) + (coarseCounts[BUCKET_FAR_STEEP] ?? 0) > 0;
-      if (farFlatActive || farSteepActive) {
-        const farFlatFlags = flagsArr[BUCKET_FAR_FLAT] ?? 0;
-        const farSteepFlags = flagsArr[BUCKET_FAR_STEEP] ?? 0;
-        const farFlags = farFlatFlags | farSteepFlags;
-        const farSup = hasSuppress && (farFlags & TILE_LAYER_FLAG_WATER) !== 0;
-        const farSnow = (farFlags & TILE_BAND_FLAG_SNOW) !== 0;
-        const farWet = (farFlags & TILE_LAYER_FLAG_WET) !== 0;
-        const farCanopy = hasCanopy && (farFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
-        const farBaseKey =
-          (farSup ? 1 : 0) |
+      const resolveFarBucket = (
+        bucket: number,
+        extraBits: number,
+        allowSuppress: boolean,
+        label: string,
+      ): GPURenderPipeline => {
+        if ((fineCounts[bucket] ?? 0) + (coarseCounts[bucket] ?? 0) === 0) {
+          bucketPipes[bucket] = farFallback;
+          return farFallback;
+        }
+        const f = flagsArr[bucket] ?? 0;
+        const hasWater = (f & TILE_LAYER_FLAG_WATER) !== 0;
+        const key =
+          extraBits |
+          (allowSuppress && hasSuppress && hasWater ? 1 : 0) |
           farStrataBit |
-          (farCanopy ? 4 : 0) |
-          (farSnow ? 8 : 0) |
+          (hasCanopy && (f & TILE_LAYER_FLAG_CANOPY) !== 0 ? 4 : 0) |
+          ((f & TILE_BAND_FLAG_SNOW) !== 0 ? 8 : 0) |
           farCutoutBit |
+          equalFarBit |
+          (hasWater ? 128 : 0) |
           farDigCutoutBit |
-          (farWet ? 512 : 0) |
-          equalFarBit;
-        const farFlatWaterBit = (farFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
-        const farSteepWaterBit = (farSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
-        const farFlatRim = (farFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0;
-        const farSteepRim = (farSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0;
-        bucketPipes[BUCKET_FAR_FLAT] = farFlatActive
-          ? this.#resolveSpecializedPipeline(
-              this.#specSurfFar,
-              this.#specSurfFarPending,
-              farBaseKey | farFlatWaterBit | farFlatRim,
-              farFallback,
-              useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
-              'fsSurfacesFar',
-              TERRAIN_COLOR_TARGETS,
-              this.#vertexState,
-              depthState,
-              buildSurfFarSpecConstants,
-              buildSurfFarVertSpecConstants,
-            )
-          : farFallback;
-        bucketPipes[BUCKET_FAR_STEEP] = farSteepActive
-          ? this.#resolveSpecializedPipeline(
-              this.#specSurfFar,
-              this.#specSurfFarPending,
-              farBaseKey | 16 | farSteepWaterBit | farSteepRim, // TER_HAS_GEOLOGY
-              farFallback,
-              useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far',
-              'fsSurfacesFar',
-              TERRAIN_COLOR_TARGETS,
-              this.#vertexState,
-              depthState,
-              buildSurfFarSpecConstants,
-              buildSurfFarVertSpecConstants,
-            )
-          : farFallback;
-      } else {
-        bucketPipes[BUCKET_FAR_FLAT] = farFallback;
-        bucketPipes[BUCKET_FAR_STEEP] = farFallback;
-      }
+          ((f & TILE_LAYER_FLAG_WET) !== 0 ? 512 : 0) |
+          ((f & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0) |
+          farSeasonBit;
+        const pipe = this.#resolveSpecializedPipeline(
+          this.#specSurfFar,
+          this.#specSurfFarPending,
+          key,
+          farFallback,
+          label,
+          'fsSurfacesFar',
+          TERRAIN_COLOR_TARGETS,
+          this.#vertexState,
+          depthState,
+          buildSurfFarSpecConstants,
+          buildSurfFarVertSpecConstants,
+        );
+        bucketPipes[bucket] = pipe;
+        return pipe;
+      };
+
+      const aoBit = hasAo ? 1 : 0;
+      const nearLabel = useEqual ? 'terrain.surfaces.equal' : 'terrain.surfaces';
+      const ringLabel = useEqual ? 'terrain.surfaces.ring.equal' : 'terrain.surfaces.ring';
+      const midLabel = useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid';
+      const farLabel = useEqual ? 'terrain.surfaces.far.equal' : 'terrain.surfaces.far';
+      const nearFlatPipe = resolveSurfBucket(BUCKET_PRE_NEAR_FLAT, aoBit | 256 | 32768, nearLabel);
+      resolveSurfBucket(BUCKET_PRE_NEAR_STEEP, aoBit | 64 | 128 | 256 | 32768, nearLabel);
+      resolveSurfBucket(BUCKET_RING_NEAR_FLAT, aoBit, ringLabel);
+      resolveSurfBucket(BUCKET_RING_NEAR_STEEP, aoBit | 128, ringLabel);
+      resolveSurfBucket(BUCKET_MID_FLAT, 0, midLabel);
+      resolveSurfBucket(BUCKET_MID_STEEP, 128, midLabel);
+      // [374, 1204) m: cascades & talus active; [1204, 4804) m: no cascades/talus; >= 4804 m: no geology/suppress.
+      resolveFarBucket(BUCKET_FAR_FLAT, 4096 | 8192, true, farLabel);
+      resolveFarBucket(BUCKET_FAR_STEEP, 16 | 4096 | 8192, true, farLabel);
+      resolveFarBucket(BUCKET_DISTANT_FLAT, 0, true, farLabel);
+      resolveFarBucket(BUCKET_DISTANT_STEEP, 16, true, farLabel);
+      resolveFarBucket(BUCKET_HORIZON_FLAT, 0, false, farLabel);
 
       activePipeline = nearFlatPipe;
     } else {
@@ -2288,7 +1945,8 @@ export class TerrainPass implements RenderPass {
         (useEqual ? 16 : 0) |
         (m1Water ? 32 : 0) |
         (hasDigCutout ? 64 : 0) |
-        (m1Rim ? 128 : 0);
+        (m1Rim ? 128 : 0) |
+        (hasSeason ? 256 : 0);
       activePipeline = this.#resolveSpecializedPipeline(
         this.#specM1,
         this.#specM1Pending,
@@ -2715,8 +2373,13 @@ export class TerrainPass implements RenderPass {
           (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_RING_NEAR_STEEP : BUCKET_RING_NEAR_FLAT;
       } else if (minDist3DSq < SURFACES_FAR_MIN_RADIUS_SQ) {
         bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_MID_STEEP : BUCKET_MID_FLAT;
-      } else {
+      } else if (minDist3DSq < SURFACES_DISTANT_MIN_RADIUS_SQ) {
         bucket = (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_FAR_STEEP : BUCKET_FAR_FLAT;
+      } else if (minDist3DSq < SURFACES_HORIZON_MIN_RADIUS_SQ) {
+        bucket =
+          (flags & TILE_LAYER_FLAG_SLOPE_28) !== 0 ? BUCKET_DISTANT_STEEP : BUCKET_DISTANT_FLAT;
+      } else {
+        bucket = BUCKET_HORIZON_FLAT;
       }
 
       bucketFlags[bucket] = (bucketFlags[bucket] ?? 0) | flags;

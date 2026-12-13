@@ -1,6 +1,8 @@
 override TER_HAS_AO: bool = true;
 override TER_HAS_NEAR_SHADOW: bool = true;
 override TER_SURFACES_ACTIVE: bool = true;
+override TER_HAS_FAR_CASCADES: bool = true;
+override TER_HAS_TALUS: bool = true;
 
 fn classifyTerrainSurfaceId(
   shoreWater: f32,
@@ -185,7 +187,7 @@ fn evaluateTerrainSurfaceFar(
 
     // Talus/scree foothill transition & steep cliff geological strata/crevices (matching evaluateTerrainSurfaceGrad).
     if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0 && materialId != 0u && snowMask < 0.95) {
-      if (slope < 0.50 && d < 1200.0) {
+      if (TER_HAS_TALUS && slope < 0.50 && d < 1200.0) {
         let talusRes = applyTalusScreeTransition(
           detailPosM,
           macroN,
@@ -270,10 +272,15 @@ fn evaluateTerrainSurfaceFar(
     }
   }
 
-  let enabledH = sm_f(enabledMix);
-  let finalAlbedo = vec3<f32>(mix(safeBase, albedo, enabledH));
-  let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-  let finalLocalN = surfaceSafeNormalize(mix(macroN, vec3<f32>(localN), enabledMix), macroN);
+  var finalAlbedo = vec3<f32>(albedo);
+  var finalRough = clamp(f32(roughness), 0.04, 1.0);
+  var finalLocalN = vec3<f32>(localN);
+  if (enabledMix < 0.999) {
+    let enabledH = sm_f(enabledMix);
+    finalAlbedo = vec3<f32>(mix(safeBase, albedo, enabledH));
+    finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
+    finalLocalN = surfaceSafeNormalize(mix(macroN, vec3<f32>(localN), enabledMix), macroN);
+  }
   let worldN = vec3<f32>(
     finalLocalN.x * cylCosSin.x - finalLocalN.z * cylCosSin.y,
     finalLocalN.y,

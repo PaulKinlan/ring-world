@@ -756,7 +756,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
 
   // Blend height and water mask smoothly toward the resident parent tile during CDLOD morph
   // so omitted fine octaves never pop at L / L+1 boundaries.
-  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+  if ((packedParent & 0x80000000u) != 0u && morph > 0.0) {
     let subS = f32(packedParent & 1u);
     let subU = f32((packedParent >> 1u) & 1u);
     let parentUv = vec2<f32>(subS * 0.5, subU * 0.5) + vec2<f32>(morphedNorm.x, sampleNormU) * 0.5;
@@ -804,13 +804,18 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   // Edge skirt hangs outward (-h) to cover any residual height step between LOD levels.
   // On true rim-boundary edges (|u| == widthM/2), extend the outer skirt solidly down to the
   // megastructure foundation keel (-rimSlabDepthM) so elevated terrain never exposes hollow space (#5487).
-  let rimSlabDepthM = clamp(frame.ring.y * 0.0025, 220.0, 1400.0);
-  let isNorthRimSkirt = in.gridPos.z > 0.5 && in.gridPos.y >= 63.5 && duUnclamped >= terrain.world.y - 0.5;
-  let isSouthRimSkirt = in.gridPos.z > 0.5 && in.gridPos.y <= 0.5 && duUnclamped <= terrain.world.x + 0.5;
-  let isRimSkirt = isNorthRimSkirt || isSouthRimSkirt;
-  let rimBottomH = min(h - skirtDepthM, -rimSlabDepthM);
-  let finalH = select(h - in.gridPos.z * skirtDepthM, rimBottomH, isRimSkirt);
-  let rimFaceSign = select(0.0, select(-1.0, 1.0, isNorthRimSkirt), isRimSkirt);
+  var rimSlabDepthM: f32 = 0.0;
+  var finalH = h - in.gridPos.z * skirtDepthM;
+  var rimFaceSign: f32 = 0.0;
+  if (TER_HAS_RIM_FACE) {
+    rimSlabDepthM = clamp(frame.ring.y * 0.0025, 220.0, 1400.0);
+    let isNorthRimSkirt = in.gridPos.z > 0.5 && in.gridPos.y >= 63.5 && duUnclamped >= terrain.world.y - 0.5;
+    let isSouthRimSkirt = in.gridPos.z > 0.5 && in.gridPos.y <= 0.5 && duUnclamped <= terrain.world.x + 0.5;
+    let isRimSkirt = isNorthRimSkirt || isSouthRimSkirt;
+    let rimBottomH = min(h - skirtDepthM, -rimSlabDepthM);
+    finalH = select(finalH, rimBottomH, isRimSkirt);
+    rimFaceSign = select(0.0, select(-1.0, 1.0, isNorthRimSkirt), isRimSkirt);
+  }
 
   // Exact cancellation-free inner-cylinder placement in camera-relative coordinates:
   //   X = (R - h) * sin(theta) = ds * sinc(theta) - h * sin(theta)
@@ -916,7 +921,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
 
-    if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
+    if ((packedParent & 0x80000000u) != 0u && morph > 0.002) {
       let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
       let pMatUv = terrainParentMatUv(matUv, packedParent);
       // Parent tile is already 2x coarser in world space; a single hardware bilinear tap avoids
@@ -959,7 +964,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           mat = mix(mat, terrain.seabedMaterial, seabedMix);
         } else if (mat.a < 0.78) {
           var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
-          if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
+          if ((packedParent & 0x80000000u) != 0u && morph > 0.002) {
             let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
             let pMatUv = terrainParentMatUv(matUv, packedParent);
             let cleanParent = sampleMatSuppressed(pMatUv, parentLayer, suppressFrac);
@@ -1043,7 +1048,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // Wet shoreline transition right above water level (1.5 m dampening & sleek roughness, #252).
   let landClearanceM = mix(waterClearanceM, rawSignedH, farContourBlend * (1.0 - suppressFrac));
-  if (shoreWater < 0.999 && landClearanceM > -0.08 && landClearanceM < 1.5) {
+  if (TER_HAS_WATER && shoreWater < 0.999 && landClearanceM > -0.08 && landClearanceM < 1.5) {
     let wetShoreBand =
       tf(1.0 - shoreWater) *
       (tf(1.0) - smoothstep(tf(0.0), tf(1.5), tf(max(landClearanceM, 0.0)))) *

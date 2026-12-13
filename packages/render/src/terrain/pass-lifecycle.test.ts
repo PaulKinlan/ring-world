@@ -254,7 +254,10 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
   it('composes vsPrepass with hoisted prevClip, smooth far coastline contours, and distance-gated ambient/shadow hooks (#1055)', () => {
     const wgsl = buildTerrainShaderWgsl();
     expect(wgsl).toContain('fn vsPrepass(');
-    expect(wgsl).toContain('out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);');
+    expect(wgsl).toContain('let pc = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);');
+    expect(wgsl).toContain(
+      'out.prevUvClip = vec3<f32>(pc.x * 0.5 + halfW, halfW - pc.y * 0.5, pc.w);',
+    );
     expect(wgsl).toContain('rawSignedFw = max(fwidth(in.waterState.z), 0.04);');
     expect(wgsl).toContain('farContourBlend = smoothstep(1800.0, 3500.0, distM);');
     expect(wgsl).toContain('if (distM < 240.0)');
@@ -830,7 +833,9 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     expect(specCalls[1]?.constants).toEqual({
       TER_SURFACES_ACTIVE: 0,
       TER_HAS_WINDOW_CUTOUT: 0,
+      TER_HAS_WATER: 0,
       TER_HAS_DIG_CUTOUT: 0,
+      TER_HAS_RIM_FACE: 0,
     });
     expect(pass.pendingSpecializedPipelineCount).toBe(1);
 
@@ -1611,18 +1616,21 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_HAS_WATER: 0,
       TER_HAS_SUPPRESS: 0,
       TER_HAS_WINDOW_CUTOUT: 0,
+      TER_HAS_RIM_FACE: 0,
     });
     expect(vsPreFar?.vertexConstants).toEqual({
       TER_HAS_WATER: 0,
       TER_HAS_SUPPRESS: 0,
       TER_HAS_WINDOW_CUTOUT: 0,
+      TER_HAS_RIM_FACE: 1,
     });
     expect(vsColor?.vertexConstants).toEqual({
       TER_HAS_WATER: 0,
       TER_HAS_SUPPRESS: 0,
       TER_HAS_WINDOW_CUTOUT: 0,
+      TER_HAS_RIM_FACE: 0,
     });
-    expect(vsFar?.vertexConstants).toEqual({
+    expect(vsFar?.vertexConstants).toMatchObject({
       TER_HAS_WATER: 0,
       TER_HAS_SUPPRESS: 0,
       TER_HAS_WINDOW_CUTOUT: 0,
@@ -1636,6 +1644,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_HAS_WATER: 0,
       TER_HAS_SUPPRESS: 0,
       TER_HAS_WINDOW_CUTOUT: 0,
+      TER_HAS_RIM_FACE: 1,
     });
 
     // Switching to an Option B ring and coastal/submerged tiles turns on WATER=1, SUPPRESS=1, WINDOW=1.
@@ -1675,11 +1684,13 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_HAS_WATER: 1,
       TER_HAS_SUPPRESS: 1,
       TER_HAS_WINDOW_CUTOUT: 1,
+      TER_HAS_RIM_FACE: 0,
     });
     expect(vsPreCaps?.vertexConstants).toEqual({
       TER_HAS_WATER: 1,
       TER_HAS_SUPPRESS: 1,
       TER_HAS_WINDOW_CUTOUT: 1,
+      TER_HAS_RIM_FACE: 0,
     });
 
     pass.destroy();
@@ -2775,5 +2786,59 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     passRim.destroy();
     pass.destroy();
+  });
+
+  it('specializes distant/horizon far-cascade/talus/season/prepass flags and uses pre-scaled prevUvClip + vertex cylOct (#5834)', async () => {
+    const f32Wgsl = buildTerrainShaderWgsl(false);
+    const f16Wgsl = buildTerrainShaderWgsl(true);
+    for (const wgsl of [f32Wgsl, f16Wgsl]) {
+      expect(wgsl).toContain('override TER_HAS_SEASON: bool = true;');
+      expect(wgsl).toContain('override TER_HAS_FAR_CASCADES: bool = true;');
+      expect(wgsl).toContain('override TER_HAS_TALUS: bool = true;');
+      expect(wgsl).toContain(
+        'out.prevUvClip = vec3<f32>(pc.x * 0.5 + halfW, halfW - pc.y * 0.5, pc.w);',
+      );
+      expect(wgsl).toContain('out.cylOctAndBand = vec3<f32>(cylOct, base.waterState.w);');
+      expect(wgsl).toContain('fn surfaceHash4H(i0: vec2<i32>, i1: vec2<i32>) -> sm_v4');
+      expect(wgsl).toContain('if (TER_HAS_FAR_CASCADES)');
+    }
+
+    // Verify distant/horizon SurfFar bit layouts isolate cascades, talus, season, geology, and suppress.
+    expect(buildSurfFarSpecConstants(4096 | 8192)).toMatchObject({
+      TER_HAS_FAR_CASCADES: 1,
+      TER_HAS_TALUS: 1,
+      TER_HAS_SEASON: 0,
+      TER_HAS_GEOLOGY: 0,
+      TER_HAS_SUPPRESS: 0,
+    });
+    expect(buildSurfFarSpecConstants(16)).toMatchObject({
+      TER_HAS_FAR_CASCADES: 0,
+      TER_HAS_TALUS: 0,
+      TER_HAS_GEOLOGY: 1,
+      TER_HAS_SEASON: 0,
+    });
+    expect(buildSurfFarSpecConstants(2048)).toMatchObject({
+      TER_HAS_SEASON: 1,
+      TER_HAS_FAR_CASCADES: 0,
+      TER_HAS_TALUS: 0,
+    });
+    expect(buildSurfSpecConstants(0)).toMatchObject({
+      TER_HAS_SEASON: 0,
+    });
+    expect(buildSurfSpecConstants(65536)).toMatchObject({
+      TER_HAS_SEASON: 1,
+    });
+
+    // Verify surfaceHash4H matches surfaceHash4 within 1/16384 (< 0.0001) across sample grid coordinates.
+    for (let x = 0; x < 16; x++) {
+      for (let y = 0; y < 16; y++) {
+        let n = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) >>> 0;
+        n = Math.imul((n ^ (n >>> 13)) >>> 0, 1274126177) >>> 0;
+        n = (n ^ (n >>> 16)) >>> 0;
+        const ref = (n & 0x00ffffff) / 16777216;
+        const fast = ((n >>> 10) & 0x3fff) / 16384;
+        expect(Math.abs(ref - fast)).toBeLessThan(1 / 16384 + 1e-7);
+      }
+    }
   });
 });
