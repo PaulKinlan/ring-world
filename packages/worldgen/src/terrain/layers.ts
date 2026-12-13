@@ -27,6 +27,7 @@ import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { GULLY_DEPTH_M } from '../water/carve/streams.ts';
 import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
 import { evalLocalWeightedTs } from './local-noise-ts.ts';
+import { evalBaseHeightV2Normalised, resolveTerrainVersion } from './v2.ts';
 import { evalBaseHeightScalarWasm } from './wasm/scalar-runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -141,7 +142,8 @@ export function omittedOctaveBound(ctx: RingContext, coarseLevel: number, fineLe
   // Carving to the water changes the ground with slope at most 1 in the base height, so it
   // keeps this bound, except the gullies, which only fine levels draw.
   const gullyMargin = start < GULLY_MIN_OCTAVES && end >= GULLY_MIN_OCTAVES ? GULLY_DEPTH_M : 0;
-  return maxAmp * (omitted / TOTAL_OCTAVE_NORM) + terraceMargin + gullyMargin;
+  const norm = (resolveTerrainVersion(ctx) === 2 ? 1.15 : 1) * (omitted / TOTAL_OCTAVE_NORM);
+  return maxAmp * norm + terraceMargin + gullyMargin;
 }
 
 /** Row-invariant quadratic rim blend weight for `|uNorm|`. */
@@ -235,6 +237,22 @@ export function evalHeightNormalised(
   return carvePoint(ctx, ts0, s, u, base, octaveEnd >= GULLY_MIN_OCTAVES, null);
 }
 
+const scratchProvV2 = {
+  amp: 0,
+  ridgeW: 0,
+  count: 0,
+  weights: scratchBlend.weights,
+  styleIndices: scratchBlend.styleIndices,
+};
+
+function sampleProvinceV2(ctx: RingContext, sNorm: number, uNorm: number): typeof scratchProvV2 {
+  sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
+  scratchProvV2.amp = scratchBlend.heightAmplitudeM;
+  scratchProvV2.ridgeW = scratchBlend.ridgeWeight;
+  scratchProvV2.count = scratchBlend.count;
+  return scratchProvV2;
+}
+
 /**
  * As `evalHeightNormalised`, without the carving: the ground the water network is grown on
  * (rivers first, terrain to fit). Allocates nothing; uses the synchronous WAT scalar kernel
@@ -247,6 +265,10 @@ export function evalBaseHeightNormalised(
   u: number,
   octaveEnd: number,
 ): number {
+  if (resolveTerrainVersion(ctx) === 2) {
+    assertValidContext(ctx);
+    return evalBaseHeightV2Normalised(ctx, ts0, s, u, octaveEnd, evalRimHeight, sampleProvinceV2);
+  }
   const wasmH = evalBaseHeightScalarWasm(ctx, ts0, s, u, octaveEnd);
   if (wasmH !== null) return wasmH;
   return evalBaseHeightNormalisedTs(ctx, ts0, s, u, octaveEnd);
@@ -261,6 +283,9 @@ export function evalBaseHeightNormalisedTs(
   octaveEnd: number,
 ): number {
   assertValidContext(ctx);
+  if (resolveTerrainVersion(ctx) === 2) {
+    return evalBaseHeightV2Normalised(ctx, ts0, s, u, octaveEnd, evalRimHeight, sampleProvinceV2);
+  }
   const ts0Safe = Number.isFinite(ts0) ? ts0 : 0;
   const sSafe = Number.isFinite(s) ? s : 0;
   const uSafe = Number.isFinite(u) ? u : 0;

@@ -9,18 +9,18 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AlpineGlacierEngine } from './engine.ts';
 import { type AlpineGlacierSampleInput, emptyAlpineGlacierSample } from './types.ts';
-import { ALPINE_GLACIER_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   ALPINE_GLACIER_WASM_MAX_BYTES,
   ALPINE_GLACIER_WASM_MAX_FRAMES,
-  createAlpineGlacierWasmViews,
-  decodeAlpineGlacierWasmBase64,
+  createAlpineGlacierNsvf,
   isAlpineGlacierWasmActive,
+  noiseSvfSimdLoader,
   resetAlpineGlacierWasmForTests,
   setForceAlpineGlacierTsFallback,
 } from './wasm/runtime.ts';
 
 const glacierDir = dirname(fileURLToPath(import.meta.url));
+const nsvfDir = join(glacierDir, '..', 'dsp-wasm', 'noise-svf-simd');
 
 function resolveWat2Wasm(): string | null {
   for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
@@ -102,34 +102,26 @@ describe('audio/alpine-glacier WASM DSP kernel', () => {
   it('ships <= 4,096 B, zero-import, static-memory Wasm decoded without atob/Buffer matching .wat/.wasm', () => {
     vi.stubGlobal('atob', undefined);
     vi.stubGlobal('Buffer', undefined);
-    const bytes = decodeAlpineGlacierWasmBase64(ALPINE_GLACIER_KERNEL_WASM_B64);
+    const bytes = noiseSvfSimdLoader.getBytes();
     vi.unstubAllGlobals();
 
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(ALPINE_GLACIER_WASM_MAX_BYTES);
-    expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(decodeAlpineGlacierWasmBase64('!!!')).toHaveLength(0);
-    expect(decodeAlpineGlacierWasmBase64('éééé')).toHaveLength(0);
-    expect(decodeAlpineGlacierWasmBase64('A')).toHaveLength(0);
+    expect(WebAssembly.validate(bytes as BufferSource)).toBe(true);
 
-    const committed = new Uint8Array(
-      readFileSync(join(glacierDir, 'wasm', 'alpine-glacier-kernel.wasm')),
-    );
+    const committed = new Uint8Array(readFileSync(join(nsvfDir, 'noise-svf-simd-kernel.wasm')));
     expect(Buffer.compare(committed, bytes)).toBe(0);
 
-    const mod = new WebAssembly.Module(bytes);
+    const mod = new WebAssembly.Module(bytes as BufferSource);
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
     expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toEqual(['mem', 'renderBlock']);
 
-    const views = createAlpineGlacierWasmViews();
+    const views = createAlpineGlacierNsvf(1);
     expect(isAlpineGlacierWasmActive()).toBe(true);
-    expect(views.wasmByteLength).toBe(bytes.byteLength);
-    expect(views.renderBlock).not.toBeNull();
-    // Static single-page linear memory (65,536 B, zero memory.grow).
-    expect(views.mem.byteLength).toBe(65_536);
+    expect(views.views?.memory.buffer.byteLength).toBe(65_536);
 
     if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(glacierDir, 'wasm', 'build.ts'), '--check'], {
+      execFileSync(process.execPath, [join(nsvfDir, 'build.ts'), '--check'], {
         stdio: 'pipe',
       });
     }
@@ -274,10 +266,10 @@ describe('audio/alpine-glacier WASM DSP kernel', () => {
     expect(maxAbsDiff(outBR, refB.right)).toBeLessThanOrEqual(1e-6);
 
     // Zero/negative/oversized kernel counts must not trap.
-    const views = createAlpineGlacierWasmViews();
-    expect(() => views.renderBlock?.(0)).not.toThrow();
-    expect(() => views.renderBlock?.(-8)).not.toThrow();
-    expect(() => views.renderBlock?.(20_000)).not.toThrow();
+    const views = createAlpineGlacierNsvf(1);
+    expect(() => views.renderBlock(0)).not.toThrow();
+    expect(() => views.renderBlock(-8)).not.toThrow();
+    expect(() => views.renderBlock(20_000)).not.toThrow();
   });
 
   it('falls back cleanly to pure TS when WebAssembly is undefined or WebAssembly.Module throws', () => {

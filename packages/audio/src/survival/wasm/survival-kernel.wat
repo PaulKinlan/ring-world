@@ -214,6 +214,10 @@
     (local $s4 i32)
     (local $s8 i32)
     (local $off i32)
+    (local $vL v128)
+    (local $vR v128)
+    (local $eps4 v128)
+    (local $half4 v128)
 
     (if (i32.or (i32.le_s (local.get $count) (i32.const 0)) (i32.gt_s (local.get $count) (i32.const 4096)))
       (then (return (i32.const 0)))
@@ -453,20 +457,61 @@
       )
 
       (local.set $off (i32.shl (local.get $i) (i32.const 2)))
-      (if (local.get $mono)
-        (then
-          (local.set $sample (call $flush (f64.mul (f64.const 0.5) (f64.add (local.get $l) (local.get $r)))))
-          (f32.store offset=1024 (local.get $off) (f32.demote_f64 (local.get $sample)))
-          (f32.store offset=17408 (local.get $off) (f32.demote_f64 (local.get $sample)))
-        )
-        (else
-          (f32.store offset=1024 (local.get $off) (f32.demote_f64 (call $flush (local.get $l))))
-          (f32.store offset=17408 (local.get $off) (f32.demote_f64 (call $flush (local.get $r))))
-        )
-      )
+      (f32.store offset=1024 (local.get $off) (f32.demote_f64 (local.get $l)))
+      (f32.store offset=17408 (local.get $off) (f32.demote_f64 (local.get $r)))
 
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br_if $frame_loop (i32.lt_s (local.get $i) (local.get $count)))
+    )
+
+    ;; Fixed-Width v128 SIMD f32x4 stereo/mono fold & denormal flush across 4-frame lanes.
+    (local.set $eps4 (f32x4.splat (f32.const 1e-20)))
+    (local.set $half4 (f32x4.splat (f32.const 0.5)))
+    (local.set $i (i32.const 0))
+    (block $simd_done
+      (loop $simd_loop
+        (br_if $simd_done (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $vL (v128.load offset=1024 (local.get $off)))
+        (local.set $vR (v128.load offset=17408 (local.get $off)))
+        (if (local.get $mono)
+          (then
+            (local.set $vL (f32x4.mul (local.get $half4) (f32x4.add (local.get $vL) (local.get $vR))))
+            (local.set $vL (v128.and (local.get $vL) (f32x4.gt (f32x4.abs (local.get $vL)) (local.get $eps4))))
+            (v128.store offset=1024 (local.get $off) (local.get $vL))
+            (v128.store offset=17408 (local.get $off) (local.get $vL))
+          )
+          (else
+            (local.set $vL (v128.and (local.get $vL) (f32x4.gt (f32x4.abs (local.get $vL)) (local.get $eps4))))
+            (local.set $vR (v128.and (local.get $vR) (f32x4.gt (f32x4.abs (local.get $vR)) (local.get $eps4))))
+            (v128.store offset=1024 (local.get $off) (local.get $vL))
+            (v128.store offset=17408 (local.get $off) (local.get $vR))
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simd_loop)
+      )
+    )
+    (block $tail_done
+      (loop $tail_loop
+        (br_if $tail_done (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $l (f64.promote_f32 (f32.load offset=1024 (local.get $off))))
+        (local.set $r (f64.promote_f32 (f32.load offset=17408 (local.get $off))))
+        (if (local.get $mono)
+          (then
+            (local.set $sample (call $flush (f64.mul (f64.const 0.5) (f64.add (local.get $l) (local.get $r)))))
+            (f32.store offset=1024 (local.get $off) (f32.demote_f64 (local.get $sample)))
+            (f32.store offset=17408 (local.get $off) (f32.demote_f64 (local.get $sample)))
+          )
+          (else
+            (f32.store offset=1024 (local.get $off) (f32.demote_f64 (call $flush (local.get $l))))
+            (f32.store offset=17408 (local.get $off) (f32.demote_f64 (call $flush (local.get $r))))
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $tail_loop)
+      )
     )
 
     ;; Persist updated phase scalars & flush all 3 SVF state pairs at block end.
