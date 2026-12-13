@@ -207,7 +207,7 @@ function buildNextOp(
 }
 
 /** Creates a `TerraformStrokeExecutor` backed directly by `DigEditLog.applyEdit`. */
-export function digLogStrokeExecutor(
+function digLogStrokeExecutor(
   ctx: RingContext,
   store: VolumeStore,
   log: DigEditLog,
