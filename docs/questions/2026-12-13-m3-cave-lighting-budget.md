@@ -1,6 +1,6 @@
 # Cave lighting is still over its 0.35 ms GPU budget after the fixes: accept, keep optimising, or turn it off by default?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-13-m3-cave-lighting-budget.md)
 - Asked: 2026-12-13 by Claude Code (Opus 5.5), for #4853 (M3 exit gate)
 - Blocks: closing #4853
 

@@ -17,3 +17,5 @@ Claude Code (Opus 5.5), thread "Turn the living ring on by default".
 - New question `docs/questions/2026-12-13-m3-cave-lighting-budget.md`, also sent as a card.
 
 No code or default changes. Repo checks (`tools/check`) passed.
+- 22:26 UTC: Paul chose (card) to raise the cave lighting budget to 0.65 ms: decision `2026-12-13-m3-cave-lighting-budget`; plan and exit gate updated.
+- 22:26 UTC: Paul chose (card) Option A, current High mix: graduation decision back to accepted with his card as the record; exit gate updated. Remaining before closing #4853: #5837.
