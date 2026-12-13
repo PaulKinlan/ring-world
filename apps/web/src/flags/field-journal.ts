@@ -18,7 +18,6 @@ const flag: FeatureFlag = {
     milestone: 'm4-transit-lore-building',
     description: 'Private expedition journal, photo-survey notes & OPFS/IDB storage (KeyJ).',
   },
-  defaultEnabled: true,
   turnsOn:
     'Private Expedition Field Journal & Ring-Scale Photo-Survey Logbook with OPFS/IDB storage (KeyJ)',
   apply(app: App) {

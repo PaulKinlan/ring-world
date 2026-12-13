@@ -16,7 +16,7 @@ const FLAG_SOURCES = import.meta.glob<string>('./*.ts', {
   eager: true,
 });
 
-const WAVE_7_FLAGS = ['coriolis-hops', 'hydro-skimmer'] as const;
+const WAVE_7_DEMOTED_FLAGS = ['coriolis-hops', 'rim-ascender', 'hydro-skimmer'] as const;
 
 afterEach(async () => {
   await vi.dynamicImportSettled();
@@ -32,13 +32,13 @@ function liveApp(): Parameters<typeof attachCoriolisHops>[0] {
   } as Parameters<typeof attachCoriolisHops>[0];
 }
 
-describe('flag graduation wave 7: ring-native travel mechanics as hidden-until-hotkey core defaults', () => {
-  it('marks all 3 Wave 7 flags defaultEnabled: true with apply()-only, lazy import(), and no eager heavy imports', () => {
+describe('flag graduation wave 7: ring-native travel mechanics demoted to opt-in under Deep Sweep (#5374)', () => {
+  it('marks all 3 Wave 7 flags opt-in with apply()-only, lazy import(), and no eager heavy imports', () => {
     const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
-    for (const name of WAVE_7_FLAGS) {
+    for (const name of WAVE_7_DEMOTED_FLAGS) {
       const flag = byName.get(name);
       expect(flag, `${name} must be registered by allFlags()`).toBeDefined();
-      expect(flag?.defaultEnabled, `${name} should be defaultEnabled: true`).toBe(true);
+      expect(flag?.defaultEnabled, `${name} should be opt-in`).toBeUndefined();
       expect(flag?.configure, `${name} should stay apply()-only`).toBeUndefined();
       expect(typeof flag?.apply, `${name} should define apply()`).toBe('function');
       expect(SKELETON_DEFAULT_FLAGS).not.toContain(name);
@@ -49,31 +49,18 @@ describe('flag graduation wave 7: ring-native travel mechanics as hidden-until-h
       expect(src).not.toMatch(
         /^\s*import\s+(?!type\b)[^;\n]*['"]@arcward\/(render|sim|worldgen|ui|audio|light)['"]/m,
       );
-      // Default boots keep the gauge hidden; only an explicit `?flags=<name>` link shows it at once.
+      // Opt-in links (`?flags=<name>`) show the gauge straight away; default programmatic attaches stay hidden until toggled.
       expect(src).toMatch(/initialVisible:\s*isExplicitFlag\(app,/);
     }
   });
 
-  it('activates all 3 on bare boot and honors independent no-<name> and -<name> opt-outs', () => {
+  it('keeps all 3 off on bare boot and activates cleanly via ?flags=<name>', () => {
     const flags = allFlags();
     const defaultActive = new Set(flagsOn([], flags).map((flag) => flag.name));
-    for (const name of WAVE_7_FLAGS) {
-      expect(defaultActive.has(name), `${name} must be active by default`).toBe(true);
-      for (const prefix of ['no-', '-'] as const) {
-        const after = new Set(flagsOn([`${prefix}${name}`], flags).map((flag) => flag.name));
-        expect(after.has(name)).toBe(false);
-        for (const sibling of WAVE_7_FLAGS) {
-          if (sibling !== name) expect(after.has(sibling)).toBe(true);
-        }
-      }
+    for (const name of WAVE_7_DEMOTED_FLAGS) {
+      expect(defaultActive.has(name), `${name} must be off on bare boot`).toBe(false);
+      expect(new Set(flagsOn([name], flags).map((flag) => flag.name)).has(name)).toBe(true);
     }
-    // `rim-ascender` is demoted to opt-in (`?flags=rim-ascender`) under Deep Sweep (#5374).
-    const rim = flags.find((flag) => flag.name === 'rim-ascender');
-    expect(rim?.defaultEnabled).toBeUndefined();
-    expect(defaultActive.has('rim-ascender')).toBe(false);
-    expect(
-      new Set(flagsOn(['rim-ascender'], flags).map((flag) => flag.name)).has('rim-ascender'),
-    ).toBe(true);
   });
 
   it('starts each gauge hidden with initialVisible: false, reveals it on toggle, and keeps the visible default', () => {
@@ -104,7 +91,7 @@ describe('flag graduation wave 7: ring-native travel mechanics as hidden-until-h
       const byName = new Map(allFlags().map((flag) => [flag.name, flag]));
       const fakeApp = {
         ...liveApp(),
-        flags: [...WAVE_7_FLAGS],
+        flags: [...WAVE_7_DEMOTED_FLAGS],
         address: { ring: 'tessaly-dawn', overrides: {}, flags: [] },
         started: Promise.resolve(true),
         onRingChange: () => () => {},
@@ -113,11 +100,11 @@ describe('flag graduation wave 7: ring-native travel mechanics as hidden-until-h
       } as unknown as App;
 
       const cleanups: Array<() => void> = [];
-      for (const name of WAVE_7_FLAGS) {
+      for (const name of WAVE_7_DEMOTED_FLAGS) {
         const cleanup = byName.get(name)?.apply?.(fakeApp);
         if (typeof cleanup === 'function') cleanups.push(cleanup);
       }
-      expect(cleanups).toHaveLength(WAVE_7_FLAGS.length);
+      expect(cleanups).toHaveLength(WAVE_7_DEMOTED_FLAGS.length);
 
       // Stop all 3 before their lazy import resolves, then drain every `import()` (#4723).
       for (const stop of cleanups) stop();
