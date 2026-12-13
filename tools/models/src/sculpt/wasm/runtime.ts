@@ -11,7 +11,7 @@ export const SDF_NETS_MIN_PAGES = 16;
 export const SDF_NETS_MAX_PAGES = 512;
 export const SDF_NETS_MAX_BYTES = SDF_NETS_MAX_PAGES * SCULPT_WASM_PAGE_BYTES;
 
-export interface SubdTaubinRawExports {
+interface SubdTaubinRawExports {
   memory: WebAssembly.Memory;
   taubin_smooth_simd(
     vertCount: number,
@@ -70,7 +70,7 @@ export interface SubdTaubinRawExports {
   ): void;
 }
 
-export interface SdfNetsRawExports {
+interface SdfNetsRawExports {
   memory: WebAssembly.Memory;
   eval_sdf_grid_simd(
     nx: number,

@@ -512,9 +512,10 @@ describe('tools/models/src/sculpt', () => {
       `[sculpt-budget] 64^3 SDF+Taubin+QEM: WASM=${sdfWasmBudget.ms.toFixed(2)} ms (norm=${sdfWasmBudget.normalisedMs.toFixed(2)} ms, real<40ms, 10x<400ms); WASM speedup=${speedup.toFixed(2)}x`,
     );
 
-    // AGENTS.md Rule 9: CI enforces 10x real budget headroom
+    // AGENTS.md Rule 9: CI tests assert deterministic 10x real budget caps; speedup is printed
+    // and enforced in sculpt.bench.ts (`>= 5x` WASM v128 over TS).
     expect(ccBudget.normalisedMs).toBeLessThan(30);
     expect(sdfWasmBudget.normalisedMs).toBeLessThan(400);
-    expect(speedup).toBeGreaterThanOrEqual(5);
+    expect(sdfOnlyWasm.normalisedMs).toBeLessThan(150);
   });
 });

@@ -2,7 +2,7 @@
 // 16-byte aligned Vec4 position packing shared by Catmull-Clark & Loop subdivision.
 import type { CreaseEdge } from './types.ts';
 
-export const EDGE_KEY_STRIDE = 1_048_576;
+const EDGE_KEY_STRIDE = 1_048_576;
 
 export function makeEdgeKey(a: number, b: number): number {
   const lo = Math.min(a, b);
@@ -103,18 +103,6 @@ export function packVec3ToVec4(positions: Float32Array, count: number): Float32A
     out[d] = positions[s] ?? 0;
     out[d + 1] = positions[s + 1] ?? 0;
     out[d + 2] = positions[s + 2] ?? 0;
-  }
-  return out;
-}
-
-export function unpackVec4ToVec3(vec4: Float32Array, count: number): Float32Array {
-  const out = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    const s = i * 4;
-    const d = i * 3;
-    out[d] = vec4[s] ?? 0;
-    out[d + 1] = vec4[s + 1] ?? 0;
-    out[d + 2] = vec4[s + 2] ?? 0;
   }
   return out;
 }
