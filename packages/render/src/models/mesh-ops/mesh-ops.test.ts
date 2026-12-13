@@ -206,7 +206,7 @@ describe('packages/render/src/models/mesh-ops', () => {
     expect(welded.indices[6]).not.toBe(welded.indices[1]);
   });
 
-  it('enforces Ringworld outward CW orientation across convex, flipped, and non-convex meshes', () => {
+  it('enforces Arcward outward CW orientation across convex, flipped, and non-convex meshes', () => {
     const { positions, indices } = makeWeldedBoxRaw(1, 2, 3);
     const check = verifyOutwardCw({ positions, indices }, { mode: 'centroid' });
     expect(check.valid).toBe(true);

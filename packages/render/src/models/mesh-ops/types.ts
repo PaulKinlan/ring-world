@@ -122,7 +122,7 @@ export interface LatheBezierOptions {
   readonly creaseDeg?: number;
   /** Origin translation in local model metres (defaults to `[0, 0, 0]`). */
   readonly center?: Vec3;
-  /** Revolution axis (`'z'` matches Ringworld Z-up; `'y'` also supported). */
+  /** Revolution axis (`'z'` matches Arcward Z-up; `'y'` also supported). */
   readonly axis?: 'z' | 'y';
   /** Default scalar `tag` when segment/point omits one (defaults to `0`). */
   readonly defaultTag?: number;

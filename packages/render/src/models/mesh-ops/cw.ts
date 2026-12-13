@@ -1,4 +1,4 @@
-// Outward clockwise (`frontFace: 'cw'`) triangle orientation helpers matching Ringworld WebGPU passes.
+// Outward clockwise (`frontFace: 'cw'`) triangle orientation helpers matching Arcward WebGPU passes.
 import type {
   MeshInput,
   OrientOutwardCwOptions,
@@ -30,7 +30,7 @@ export function computeVertexCentroid(positions: Float32Array): Vec3 {
 }
 
 /**
- * Signed volume under Ringworld's outward CW convention (`dot(cross(B - A, C - A), outward) > 0`).
+ * Signed volume under Arcward's outward CW convention (`dot(cross(B - A, C - A), outward) > 0`).
  * A closed outward-CW mesh has strictly positive signed volume (`> 0`).
  */
 export function computeSignedVolume(
@@ -63,7 +63,7 @@ export function computeSignedVolume(
 
 /**
  * Orients triangles strictly outward CW (`dot(cross(P1 - P0, P2 - P0), outward) > 0`)
- * matching Ringworld WebGPU passes (`frontFace: 'cw', cullMode: 'back'`).
+ * matching Arcward WebGPU passes (`frontFace: 'cw', cullMode: 'back'`).
  */
 export function orientOutwardCw(
   mesh: Pick<MeshInput, 'positions' | 'indices'>,

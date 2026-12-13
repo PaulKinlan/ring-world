@@ -6,7 +6,7 @@
 
 ## Implementation
 - `packages/render/src/models/mesh-ops/weld.ts` (`202` LOC): `weldVertices` quantized spatial grid hashing with 27-neighbor exact Euclidean distance check (`tolerance = 1e-5` default), `preserveTags`/`preserveUvs` splits, and collapsed/zero-area triangle culling.
-- `packages/render/src/models/mesh-ops/cw.ts` (`256` LOC): `orientOutwardCw`, `verifyOutwardCw`, `computeSignedVolume`, `computeVertexCentroid` enforcing Ringworld `frontFace: 'cw'` (`dot(cross(P1 - P0, P2 - P0), outward) > 0` across `'centroid'`, `'closed-volume'`, and per-triangle `'hints'` modes).
+- `packages/render/src/models/mesh-ops/cw.ts` (`256` LOC): `orientOutwardCw`, `verifyOutwardCw`, `computeSignedVolume`, `computeVertexCentroid` enforcing Arcward `frontFace: 'cw'` (`dot(cross(P1 - P0, P2 - P0), outward) > 0` across `'centroid'`, `'closed-volume'`, and per-triangle `'hints'` modes).
 - `packages/render/src/models/mesh-ops/normals.ts` (`469` LOC): `computeCreaseNormals`, `computeCreaseNormalsTs`, `computeCreaseNormalsWasm` supporting configurable `creaseDeg` (`38` deg default), `'area'` and `'angle'` weights, hard-edge corner deduplication (`dot >= 0.9998`), and optional pre-orientation.
 - `packages/render/src/models/mesh-ops/lathe.ts` (`325` LOC): `sampleCubicBezier2D`, `sampleBezierProfile2D`, `latheBezierProfile` generating smooth multi-segment cubic Bézier revolved hulls with arc-length `v` UVs, pole collapsing, explicit `hardAfter` / angle-based crease splits, and strict outward CW orientation.
 - `packages/render/src/models/mesh-ops/bevel.ts` (`250` LOC) & `chamfer-box.ts` (`417` LOC): `buildBeveledPolygonRing`, `buildBeveledPrism`, and `chamferBox` (`bevelSegments = 1` crisp 45-degree chamfer or `>= 2` SDF-projected rounded fillets).
