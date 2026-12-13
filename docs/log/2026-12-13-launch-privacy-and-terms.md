@@ -37,3 +37,7 @@ paths), `packages/ui` Help and Options footers and their tests (two links each),
   `legal-privacy.test.ts`: pass.
 - Both pages loaded in Chromium behind the production CSP and COEP with no console errors;
   screenshots in the project files (`legal-pages/`).
+
+## Update
+
+- Paul gave the operator name (Paul Kinlan) and contact (`paul@arcward.app`), 2026-12-13 23:38 UTC. Placeholders replaced; the test now allows only that address. Inbound mail for that address is a separate piece of work.

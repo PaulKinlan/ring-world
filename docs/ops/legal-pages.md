@@ -18,9 +18,8 @@ Task `launch-privacy-and-terms` (#5899). Two plain static pages:
   (`apps/web/src/save-registry/stores.ts`) between the `save-specs:start` and `save-specs:end`
   markers. When a store is added, `legal-privacy.test.ts` fails; regenerate with
   `pnpm --filter @arcward/web exec vitest run -u --project node src/save-registry/legal-privacy.test.ts`.
-- **Placeholders**: `[OPERATOR NAME]` and `[CONTACT ADDRESS]` are left for Paul, shown as
-  highlighted marks on the page. Never put a personal email address in the repo; the test
-  fails on any email address or `mailto:` link.
+- **Operator and contact**: Paul Kinlan, `paul@arcward.app` (Paul, 2026-12-13). The test fails on
+  any other email address; never put a personal mailbox in the repo.
 - **Changing the text**: edit the HTML, update the "last changed" date at the top of the page.
   Paul approves text changes. A lawyer's review is Paul's call (out of scope here).
 - **Facts the privacy page depends on** (change the page if these change): telemetry contents and

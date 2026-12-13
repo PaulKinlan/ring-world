@@ -92,10 +92,13 @@ describe('legal page files', () => {
       expect(html).toContain('<link rel="stylesheet" href="/legal/legal.css" />');
     });
 
-    it(`${name}: operator and contact are marked placeholders, never an email address`, () => {
-      expect(html).toContain('<span class="placeholder">[OPERATOR NAME]</span>');
-      expect(html).not.toMatch(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-      expect(html).not.toMatch(/mailto:/i);
+    it(`${name}: names the operator and gives only the project contact address`, () => {
+      expect(html).toContain('Paul Kinlan');
+      expect(html).toContain('<a href="mailto:paul@arcward.app">paul@arcward.app</a>');
+      expect(html).not.toContain('class="placeholder"');
+      // Only the arcward.app contact address; never a personal mailbox.
+      const emails = html.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
+      expect(new Set(emails)).toEqual(new Set(['paul@arcward.app']));
     });
 
     it(`${name}: links to the other legal page`, () => {
@@ -110,7 +113,6 @@ describe('legal page files', () => {
     expect(html).toContain('Global Privacy Control');
     expect(html).toContain('arcward_telemetry=off');
     expect(html).toContain('arcward_id');
-    expect(html).toContain('<span class="placeholder">[CONTACT ADDRESS]</span>');
     const block = html.slice(html.indexOf('save-specs:start'), html.indexOf('save-specs:end'));
     expect((block.match(/<tr><td>/g) ?? []).length).toBeGreaterThan(20);
   });
