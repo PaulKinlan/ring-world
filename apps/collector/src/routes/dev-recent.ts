@@ -14,7 +14,7 @@ export async function handleDevRecent(env: Env): Promise<Response> {
   const [errors, crashes, reports, hists, spans] = await Promise.all([
     db
       .prepare(
-        'SELECT last_seen, count, thread, message, resolved_stack, stack, build FROM errors ORDER BY last_seen DESC LIMIT ?',
+        'SELECT last_seen, count, thread, message, resolved_stack, stack, data_json, build FROM errors ORDER BY last_seen DESC LIMIT ?',
       )
       .bind(LIMIT)
       .all(),
@@ -54,7 +54,7 @@ export async function handleDevRecent(env: Env): Promise<Response> {
 </style>
 <h1>Recent telemetry (dev)</h1>
 <p>Newest first, ${LIMIT} per section. Slow means over ${SLOW_MS} ms. Reload to refresh.</p>
-${section('Errors', errors?.results ?? [], ['last_seen', 'count', 'thread', 'message', 'stack', 'build'])}
+${section('Errors', errors?.results ?? [], ['last_seen', 'count', 'thread', 'message', 'stack', 'context', 'build'])}
 ${section('Crashes', crashes?.results ?? [], ['received_at', 'url', 'user_agent_class', 'body_json'])}
 ${section('Other browser reports', reports?.results ?? [], ['received_at', 'type', 'url', 'body_json'])}
 ${section('Slow frames (histograms)', hists?.results ?? [], ['received_at', 'thread', 'name', 'count', 'p50', 'p95', 'p99', 'max'])}
@@ -96,6 +96,28 @@ function stackCell(r: Record<string, unknown>): string {
   return best ? `<pre>${esc(best)}</pre>` : '';
 }
 
+function contextCell(r: Record<string, unknown>): string {
+  const raw = Object.hasOwn(r, 'data_json') ? r.data_json : undefined;
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  let parsed: unknown = null;
+  let pretty = raw;
+  try {
+    parsed = JSON.parse(raw);
+    pretty = JSON.stringify(parsed, null, 2);
+  } catch {
+    // Keep unparsed raw text fallback.
+  }
+  const bc =
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    Array.isArray((parsed as Record<string, unknown>).breadcrumbs)
+      ? ((parsed as Record<string, unknown>).breadcrumbs as unknown[]).length
+      : 0;
+  const label = bc > 0 ? `${bc} breadcrumb${bc === 1 ? '' : 's'}` : 'context';
+  return `<details><summary>${esc(label)}</summary><pre>${esc(pretty)}</pre></details>`;
+}
+
 function formatUtc(ms: number): string {
   if (!Number.isFinite(ms)) return String(ms);
   const d = new Date(ms);
@@ -104,6 +126,7 @@ function formatUtc(ms: number): string {
 
 function cell(col: string, v: unknown, row: Record<string, unknown>): string {
   if (col === 'stack') return stackCell(row);
+  if (col === 'context') return contextCell(row);
   if (v === null || v === undefined) return '';
   if ((col === 'received_at' || col === 'last_seen') && typeof v === 'number') {
     return esc(formatUtc(v));
