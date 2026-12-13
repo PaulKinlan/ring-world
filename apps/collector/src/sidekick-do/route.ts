@@ -15,6 +15,8 @@ import { resolveSidekickIdentity, type SidekickOwnerVerifier } from './types.ts'
 const SIDEKICK_PREFIX = '/_/sidekick/';
 const writeOwnerLimiter = new RateLimiter(20, 0.5);
 const writeIpLimiter = new RateLimiter(40, 1);
+const readOwnerLimiter = new RateLimiter(240, 10);
+const readIpLimiter = new RateLimiter(480, 20);
 
 type SidekickDoRouteAction = 'handoff' | 'take-back' | 'ack' | 'status';
 
@@ -24,6 +26,8 @@ export interface SidekickDoRouteOptions {
   readonly now?: () => number;
   readonly ownerLimiter?: RateLimiter;
   readonly ipLimiter?: RateLimiter;
+  readonly readOwnerLimiter?: RateLimiter;
+  readonly readIpLimiter?: RateLimiter;
 }
 
 function parseSidekickPath(
@@ -103,11 +107,22 @@ export async function handleSidekickDoRequest(
 
   const now = (opts.now ?? Date.now)();
   const ip = clientIpRateKey(request);
+  const isRead = parsed.action === 'status';
+  const ownerLimiter = isRead
+    ? (opts.readOwnerLimiter ?? readOwnerLimiter)
+    : (opts.ownerLimiter ?? writeOwnerLimiter);
+  const ipLimiter = isRead
+    ? (opts.readIpLimiter ?? readIpLimiter)
+    : (opts.ipLimiter ?? writeIpLimiter);
   const rl = await checkDualRateLimit({
-    identityMemory: tokenBucketQuota(opts.ownerLimiter ?? writeOwnerLimiter, auth.ownerId, now),
-    ipMemory: tokenBucketQuota(opts.ipLimiter ?? writeIpLimiter, ip, now),
-    identityBinding: { binding: env.RL_WORLD_WRITE_ID, key: `sidekick:id:${auth.ownerId}` },
-    ipBinding: { binding: env.RL_WORLD_WRITE_IP, key: `sidekick:ip:${ip}` },
+    identityMemory: tokenBucketQuota(ownerLimiter, auth.ownerId, now),
+    ipMemory: tokenBucketQuota(ipLimiter, ip, now),
+    identityBinding: isRead
+      ? { binding: env.RL_MCP_READ_ID, key: `sidekick:read:id:${auth.ownerId}` }
+      : { binding: env.RL_WORLD_WRITE_ID, key: `sidekick:id:${auth.ownerId}` },
+    ipBinding: isRead
+      ? { binding: env.RL_MCP_READ_IP, key: `sidekick:read:ip:${ip}` }
+      : { binding: env.RL_WORLD_WRITE_IP, key: `sidekick:ip:${ip}` },
   });
   if (!rl.allowed) {
     return noStoreJson({ ok: false, code: 'rate_limited', error: 'rate limited' }, 429);
