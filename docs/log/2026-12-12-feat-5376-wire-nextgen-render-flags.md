@@ -9,6 +9,7 @@
   - `packages/render/src/frame/nextgen-hooks.test.ts`
   - `packages/render/src/frame/nextgen-hooks.browser.test.ts`
   - `packages/render/src/worker.test.ts`
+  - `apps/web/src/flag-hub/flag-registry-single-source.test.ts` (staged `NOT_A_SETTING` exemption for `hiz-cull`, `taau-reactive`, `froxel-volumetrics`, approved by coordinator `#13635` until follow-up web Flag Hub PR lands)
 
 ## Summary of Changes
 
