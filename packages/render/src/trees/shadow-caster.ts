@@ -23,6 +23,11 @@ import { MAX_TREE_VARIANTS, TREE_VERTEX_STRIDE_BYTES, type TreeMeshCache } from 
 import { MAX_INSTANCES_PER_TILE, PLANT_TILE_EDGE_M, type PlantTileSlot } from './residency.ts';
 import shadowCullWgsl from './shadow-cull.wgsl?raw';
 import shadowDrawWgsl from './shadow-draw.wgsl?raw';
+import {
+  applyShadowCullSubgroupsWgsl,
+  buildWgslEnablePrefix,
+  compileTreeShadowCullPipelines,
+} from './subgroups.ts';
 
 const LEVEL0_PER_PLANT_TILE = 1 << PLANT_TILE_LEVEL;
 const HALF_TILE_M = PLANT_TILE_EDGE_M * 0.5;
@@ -71,20 +76,25 @@ export function treeShadowReachM(sunZ: number): number {
   return Math.min(240, Math.max(64, 36 / Math.max(sunZ, 0.15)));
 }
 
-/** Composes shadow-cull.wgsl with optional `shader-f16` sway/height scaling (`f32` fallback). */
-export function buildTreeShadowCullShaderWgsl(useShaderF16 = false): string {
-  const body = useShaderF16
+/** Composes shadow-cull.wgsl with optional `shader-f16` and hardware `subgroups` compaction. */
+export function buildTreeShadowCullShaderWgsl(useShaderF16 = false, useSubgroups = false): string {
+  let body = useShaderF16
     ? shadowCullWgsl.replace('alias sf16 = f32;', 'alias sf16 = f16;')
     : shadowCullWgsl;
-  return `${useShaderF16 ? 'enable f16;\n' : ''}${composeWgsl(
+  if (useSubgroups) {
+    body = applyShadowCullSubgroupsWgsl(body);
+  }
+  return `${buildWgslEnablePrefix(useShaderF16, useSubgroups)}${composeWgsl(
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
     body,
   )}`;
 }
 
-export const TREE_SHADOW_CULL_SHADER_WGSL = buildTreeShadowCullShaderWgsl(false);
-export const TREE_SHADOW_CULL_SHADER_F16_WGSL = buildTreeShadowCullShaderWgsl(true);
+export const TREE_SHADOW_CULL_SHADER_WGSL = buildTreeShadowCullShaderWgsl(false, false);
+export const TREE_SHADOW_CULL_SHADER_F16_WGSL = buildTreeShadowCullShaderWgsl(true, false);
+export const TREE_SHADOW_CULL_SHADER_SUBGROUP_WGSL = buildTreeShadowCullShaderWgsl(false, true);
+export const TREE_SHADOW_CULL_SHADER_F16_SUBGROUP_WGSL = buildTreeShadowCullShaderWgsl(true, true);
 
 export const TREE_SHADOW_DRAW_SHADER_WGSL = composeWgsl(
   SHADOW_CASTER_WGSL,
@@ -209,6 +219,7 @@ export class TreeShadowCaster implements ShadowCaster {
   #activeVariantCount = 0;
   #activeMeshes: TreeMeshCache | null = null;
   #usingF16 = false;
+  #usingSubgroups = false;
   #destroyed = false;
 
   /** True when active shadow-cull compute pipelines compiled with hardware `shader-f16`. */
@@ -219,6 +230,11 @@ export class TreeShadowCaster implements ShadowCaster {
   /** Diagnostic mirror of `usingF16`. */
   get lastUsedF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when active shadow-cull compute pipelines use subgroup bucket compaction. */
+  get usingSubgroups(): boolean {
+    return this.#usingSubgroups;
   }
 
   private constructor(device: GPUDevice, callbacks: TreeShadowPrepareCallbacks) {
@@ -344,6 +360,7 @@ export class TreeShadowCaster implements ShadowCaster {
   static async create(
     device: GPUDevice,
     callbacks: TreeShadowPrepareCallbacks,
+    allowSubgroups = true,
   ): Promise<TreeShadowCaster> {
     const caster = new TreeShadowCaster(device, callbacks);
     try {
@@ -361,50 +378,20 @@ export class TreeShadowCaster implements ShadowCaster {
         label: 'trees shadow draw',
         bindGroupLayouts: [shadowCasterLayout(device), caster.#meshBgl, caster.#bucketBgl],
       });
-      const buildCullPipelines = (useF16: boolean) => {
-        const cullMod = device.createShaderModule({
-          label: useF16 ? 'trees shadow cull.f16' : 'trees shadow cull',
-          code: useF16 ? TREE_SHADOW_CULL_SHADER_F16_WGSL : TREE_SHADOW_CULL_SHADER_WGSL,
-        });
-        return Promise.all([
-          device.createComputePipelineAsync({
-            label: 'trees shadow clear',
-            layout: cullLayout,
-            compute: { module: cullMod, entryPoint: 'csShadowClear' },
-          }),
-          device.createComputePipelineAsync({
-            label: 'trees shadow count',
-            layout: cullLayout,
-            compute: { module: cullMod, entryPoint: 'csShadowCount' },
-          }),
-          device.createComputePipelineAsync({
-            label: 'trees shadow prefix',
-            layout: cullLayout,
-            compute: { module: cullMod, entryPoint: 'csShadowPrefix' },
-          }),
-          device.createComputePipelineAsync({
-            label: 'trees shadow scatter',
-            layout: cullLayout,
-            compute: { module: cullMod, entryPoint: 'csShadowScatter' },
-          }),
-        ]);
-      };
-      const compileCullPipelines = async (): Promise<{
-        usedF16: boolean;
-        pipelines: Awaited<ReturnType<typeof buildCullPipelines>>;
-      }> => {
-        if (!hasF16) {
-          return { usedF16: false, pipelines: await buildCullPipelines(false) };
-        }
-        try {
-          return { usedF16: true, pipelines: await buildCullPipelines(true) };
-        } catch (err) {
-          if (caster.#destroyed) throw err;
-          return { usedF16: false, pipelines: await buildCullPipelines(false) };
-        }
-      };
       const [cullRes, drawP] = await Promise.all([
-        compileCullPipelines(),
+        compileTreeShadowCullPipelines(
+          device,
+          cullLayout,
+          hasF16,
+          allowSubgroups,
+          () => caster.#destroyed,
+          [
+            TREE_SHADOW_CULL_SHADER_WGSL,
+            TREE_SHADOW_CULL_SHADER_F16_WGSL,
+            TREE_SHADOW_CULL_SHADER_SUBGROUP_WGSL,
+            TREE_SHADOW_CULL_SHADER_F16_SUBGROUP_WGSL,
+          ],
+        ),
         device.createRenderPipelineAsync({
           label: 'trees shadow depth',
           layout: drawLayout,
@@ -438,6 +425,7 @@ export class TreeShadowCaster implements ShadowCaster {
       caster.#scatterPipeline = scatterP;
       caster.#drawPipeline = drawP;
       caster.#usingF16 = cullRes.usedF16;
+      caster.#usingSubgroups = cullRes.usedSubgroups;
       return caster;
     } catch (err) {
       caster.destroy();
@@ -699,6 +687,7 @@ export class TreeShadowCaster implements ShadowCaster {
     this.#scatterPipeline = null;
     this.#drawPipeline = null;
     this.#usingF16 = false;
+    this.#usingSubgroups = false;
     this.#cullBindGroup = null;
     this.#boundUniforms = null;
     this.#boundVariantTable = null;
