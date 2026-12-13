@@ -7,6 +7,7 @@ import {
   handleSculptModelsRequest,
   SCULPT_MODELS_BUILD_PATH,
   SCULPT_MODELS_PRESETS_PATH,
+  SCULPT_MODELS_RELIEF_PATH,
   sculptModelsMiddleware,
   WAVE44_DEV_PRESETS,
 } from './sculpt-models-middleware.ts';
@@ -26,6 +27,7 @@ function createMockReq(method: string, url: string, body?: string): IncomingMess
 
 function createMockRes() {
   const headers = new Map<string, string>();
+  const chunks: Buffer[] = [];
   let rawBody = '';
   let resolveDone!: () => void;
   const done = new Promise<void>((r) => {
@@ -38,12 +40,16 @@ function createMockRes() {
       return res;
     },
     end(chunk?: string | Buffer) {
-      if (chunk) rawBody += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (chunk) {
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+        chunks.push(buf);
+        rawBody += buf.toString('utf8');
+      }
       resolveDone();
       return res;
     },
   } as unknown as ServerResponse;
-  return { res, headers, body: () => rawBody, done };
+  return { res, headers, body: () => rawBody, bytes: () => Buffer.concat(chunks), done };
 }
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
@@ -104,5 +110,25 @@ describe('sculptModelsMiddleware (#5875)', () => {
     expect(out.ok).toBe(true);
     expect(out.glbBase64?.length ?? 0).toBeGreaterThan(100);
     expect(out.triangleCounts?.[0]).toBeGreaterThan(10);
+
+    const reliefOk = createMockRes();
+    await handleSculptModelsRequest(
+      createMockReq('GET', `${SCULPT_MODELS_RELIEF_PATH}?presetId=wave44%2Fexplorer-suit`),
+      reliefOk.res,
+      REPO_ROOT,
+    );
+    await reliefOk.done;
+    expect(reliefOk.res.statusCode).toBe(200);
+    expect(reliefOk.headers.get('content-type')).toBe('image/png');
+    expect(reliefOk.bytes().subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    const reliefBad = createMockRes();
+    await handleSculptModelsRequest(
+      createMockReq('GET', `${SCULPT_MODELS_RELIEF_PATH}?presetId=../etc/passwd`),
+      reliefBad.res,
+      REPO_ROOT,
+    );
+    await reliefBad.done;
+    expect(reliefBad.res.statusCode).toBe(404);
   });
 });

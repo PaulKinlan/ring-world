@@ -166,7 +166,7 @@ async function maybeAutoApplyExplorerRelief(sourceId: string, reliefUrl?: string
   const targetUrl =
     reliefUrl ??
     (sourceId === 'explorer/explorer-suit'
-      ? '/assets/models/explorer/explorer-suit.normal.png'
+      ? '/_/sculpt/models/relief?presetId=explorer%2Fexplorer-suit'
       : undefined);
   if (!targetUrl) return;
   try {

@@ -2,13 +2,21 @@
 // for `/wb/sculpt/` (#5875). Strictly disabled on production `vite build` (`apply: 'serve'`, 0 B in `dist/`)
 // so Layer 7 `@arcward/web` reaches Wave 44-A Layer 8 `tools/models/src/sculpt/` only in dev Node subprocesses.
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
 
 export const SCULPT_MODELS_PRESETS_PATH = '/_/sculpt/models/presets';
 export const SCULPT_MODELS_BUILD_PATH = '/_/sculpt/models/build';
+export const SCULPT_MODELS_RELIEF_PATH = '/_/sculpt/models/relief';
 const MAX_SCULPT_MODELS_BODY_BYTES = 64 * 1024;
+const EXPLORER_RELIEF_URL = '/_/sculpt/models/relief?presetId=wave44%2Fexplorer-suit';
+
+const ALLOWLIST_RELIEF_FILES = new Map<string, readonly string[]>([
+  ['wave44/explorer-suit', ['assets', 'models', 'explorer', 'explorer-suit.normal.png']],
+  ['explorer/explorer-suit', ['assets', 'models', 'explorer', 'explorer-suit.normal.png']],
+]);
 
 interface Wave44StudioPresetInfo {
   readonly id: string;
@@ -25,14 +33,14 @@ export const WAVE44_DEV_PRESETS: readonly Wave44StudioPresetInfo[] = [
     description:
       '18-part articulated Wave 44-A/B Explorer Suit built via Surface-Nets, Catmull-Clark, Loop, Taubin & QEM',
     defaultCreaseDeg: 38,
-    reliefUrl: '/assets/models/explorer/explorer-suit.normal.png',
+    reliefUrl: EXPLORER_RELIEF_URL,
   },
   {
     id: 'wave44/sdf-beacon-pod',
     label: 'Wave 44-A: Volumetric SDF Beacon Pod (v128 Surface-Nets)',
     description:
       'Smooth CSG + twisted fins via f32x4 SDF bytecode & dual Surface-Nets + Taubin smoothing',
-    defaultCreaseDeg: 48,
+    defaultCreaseDeg: 68,
   },
   {
     id: 'wave44/catmull-helm',
@@ -193,9 +201,46 @@ export async function handleSculptModelsRequest(
   const url = req.url ?? '';
   const q = url.search(/[?#]/);
   const path = q >= 0 ? url.slice(0, q) : url;
-  if (path !== SCULPT_MODELS_PRESETS_PATH && path !== SCULPT_MODELS_BUILD_PATH) return false;
+  if (
+    path !== SCULPT_MODELS_PRESETS_PATH &&
+    path !== SCULPT_MODELS_BUILD_PATH &&
+    path !== SCULPT_MODELS_RELIEF_PATH
+  ) {
+    return false;
+  }
 
   const method = (req.method ?? 'GET').toUpperCase();
+  if (path === SCULPT_MODELS_RELIEF_PATH) {
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.setHeader('Allow', 'GET, HEAD');
+      sendJson(res, 405, { ok: false, error: 'method not allowed' });
+      return true;
+    }
+    const search = q >= 0 ? url.slice(q) : '';
+    const presetId = new URLSearchParams(search).get('presetId') ?? '';
+    const relSegments = ALLOWLIST_RELIEF_FILES.get(presetId);
+    if (!relSegments) {
+      sendJson(res, 404, { ok: false, error: 'relief texture not found' });
+      return true;
+    }
+    const filePath = resolve(repoRoot, ...relSegments);
+    if (!existsSync(filePath)) {
+      sendJson(res, 404, { ok: false, error: 'relief asset missing on disk' });
+      return true;
+    }
+    const png = readFileSync(filePath);
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Content-Length', png.byteLength);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+    res.end(method === 'HEAD' ? undefined : png);
+    return true;
+  }
+
   if (path === SCULPT_MODELS_PRESETS_PATH) {
     if (method !== 'GET' && method !== 'HEAD') {
       res.setHeader('Allow', 'GET, HEAD');

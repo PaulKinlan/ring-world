@@ -26,6 +26,8 @@ export interface NanoBananaGenerateOptions {
   readonly mode: NanoBananaMode;
   readonly offlinePlateBase64?: string;
   readonly offlinePlateMimeType?: string;
+  readonly repairSeam?: boolean;
+  readonly size?: number;
 }
 
 const NANO_BANANA_STATUS_URL = '/_/sculpt/nano-banana/status';
@@ -85,6 +87,12 @@ export async function requestNanoBananaImage(
         ...(reqObj.offlinePlateMimeType
           ? { offlinePlateMimeType: reqObj.offlinePlateMimeType }
           : {}),
+        ...(reqObj.repairSeam !== undefined
+          ? { repairSeam: reqObj.repairSeam }
+          : mode === 'pbr-relief'
+            ? { repairSeam: true }
+            : {}),
+        ...(typeof reqObj.size === 'number' ? { size: reqObj.size } : {}),
       }),
     });
     const json = (await res.json()) as {

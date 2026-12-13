@@ -42,14 +42,14 @@ export const WAVE44_STUDIO_PRESETS: readonly Wave44PresetMeta[] = [
     description:
       '18-part articulated Wave 44-A/B Explorer Suit built via Surface-Nets, Catmull-Clark, Loop, Taubin & QEM',
     defaultCreaseDeg: 38,
-    reliefUrl: '/assets/models/explorer/explorer-suit.normal.png',
+    reliefUrl: '/_/sculpt/models/relief?presetId=wave44%2Fexplorer-suit',
   },
   {
     id: 'wave44/sdf-beacon-pod',
     label: 'Wave 44-A: Volumetric SDF Beacon Pod (v128 Surface-Nets)',
     description:
       'Smooth CSG + twisted fins via f32x4 SDF bytecode & dual Surface-Nets + Taubin smoothing',
-    defaultCreaseDeg: 48,
+    defaultCreaseDeg: 68,
   },
   {
     id: 'wave44/catmull-helm',
@@ -199,30 +199,33 @@ export function buildWave44StudioPreset(req: Wave44BuildRequest): Wave44BuildRes
       glbBase64: Buffer.from(out.glb).toString('base64'),
       vertexCount: out.vertexCount,
       triangleCounts: out.triangleCounts,
-      reliefUrl: '/assets/models/explorer/explorer-suit.normal.png',
+      reliefUrl: '/_/sculpt/models/relief?presetId=wave44%2Fexplorer-suit',
       buildMs: Number((performance.now() - t0).toFixed(2)),
     };
   }
 
   if (presetId === 'wave44/sdf-beacon-pod') {
-    const k = 0.04 + sdfBlend * 0.24;
+    const k = 0.06 + sdfBlend * 0.2;
     const core = sdfSmoothUnion(
-      sdfCapsule([0, 0.16, 0], [0, 1.38, 0], 0.34, 0.24),
-      sdfTranslate(sdfTorus(0.42, 0.11), [0, 0.78, 0]),
+      sdfCapsule([0, 0.4, 0], [0, 1.42, 0], 0.28, 0.2),
+      sdfTranslate(sdfTorus(0.38, 0.13), [0, 0.86, 0]),
       k,
     );
-    const crown = sdfSmoothUnion(core, sdfSphere(0.28, [0, 1.52, 0]), k * 0.85);
-    const fins = sdfTwistY(sdfCapsule([-0.42, 0.45, 0], [0.42, 0.45, 0], 0.1, 0.1), sdfBlend * 0.9);
+    const crown = sdfSmoothUnion(core, sdfSphere(0.24, [0, 1.56, 0]), k * 0.85);
+    const fins = sdfTwistY(
+      sdfCapsule([-0.38, 0.56, 0], [0.38, 0.56, 0], 0.11, 0.11),
+      sdfBlend * 0.5,
+    );
     const carved = sdfSmoothSubtract(
       sdfSmoothUnion(crown, fins, k),
-      sdfSphere(0.18, [0, 0.96, 0.36]),
+      sdfSphere(0.16, [0, 1.02, 0.34]),
       0.04,
     );
     const sdfMesh = meshSdfSurfaceNets(carved, {
-      bounds: { min: [-0.85, -0.05, -0.85], max: [0.85, 1.9, 0.85] },
-      resolution: 36,
+      bounds: { min: [-0.85, -0.05, -0.85], max: [0.85, 1.95, 0.85] },
+      resolution: 33,
       taubinIterations: taubinIters,
-      creaseDeg,
+      creaseDeg: Math.max(creaseDeg, 58),
       materialId: 0,
       useWasm: true,
     });
@@ -273,9 +276,18 @@ export function buildWave44StudioPreset(req: Wave44BuildRequest): Wave44BuildRes
   };
 }
 
+function writeStdoutLine(value: string): Promise<void> {
+  return new Promise((resolveWrite, rejectWrite) => {
+    process.stdout.write(`${value}\n`, (err) => {
+      if (err) rejectWrite(err);
+      else resolveWrite();
+    });
+  });
+}
+
 export async function runSculptStudioCli(argv: readonly string[]): Promise<number> {
   if (argv.includes('--list')) {
-    process.stdout.write(`${JSON.stringify({ ok: true, presets: WAVE44_STUDIO_PRESETS })}\n`);
+    await writeStdoutLine(JSON.stringify({ ok: true, presets: WAVE44_STUDIO_PRESETS }));
     return 0;
   }
   if (argv.includes('--json-stdin')) {
@@ -283,26 +295,33 @@ export async function runSculptStudioCli(argv: readonly string[]): Promise<numbe
     try {
       parsed = JSON.parse(readFileSync(0, 'utf8')) as Wave44BuildRequest;
     } catch {
-      process.stdout.write(
-        `${JSON.stringify({ ok: false, presetId: '', errorCode: 'INVALID_INPUT', error: 'invalid stdin JSON' })}\n`,
+      await writeStdoutLine(
+        JSON.stringify({
+          ok: false,
+          presetId: '',
+          errorCode: 'INVALID_INPUT',
+          error: 'invalid stdin JSON',
+        }),
       );
       return 1;
     }
     const res = buildWave44StudioPreset(parsed);
-    process.stdout.write(`${JSON.stringify(res)}\n`);
+    await writeStdoutLine(JSON.stringify(res));
     return res.ok ? 0 : 1;
   }
-  process.stdout.write('Usage: studio-cli.ts <--list | --json-stdin>\n');
+  await writeStdoutLine('Usage: studio-cli.ts <--list | --json-stdin>');
   return 0;
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename);
 if (isMain) {
   runSculptStudioCli(process.argv.slice(2)).then(
-    (code) => process.exit(code),
+    (code) => {
+      process.exitCode = code;
+    },
     (err) => {
       process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-      process.exit(1);
+      process.exitCode = 1;
     },
   );
 }
