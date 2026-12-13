@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../env.ts';
+import { testSession } from '../identity/fixtures.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { classifyHabitatStrip, describeHabitatGeometry, resolveHabitatBands } from './habitat.ts';
-import { handleMcp } from './handler.ts';
+import { handleMcp, MCP_WRITE_TOOL_NAMES } from './handler.ts';
 import { aliasEntityId } from './id-alias.ts';
 import { classifyWorldAccess, emitAgentPresencePose } from './presence-hook.ts';
 import { MCP_PROTOCOL_VERSION, parseMcpAgentIdentity } from './types.ts';
@@ -174,13 +175,14 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         'list_active_shared_worlds',
       ]);
 
+      const { agent } = await testSession(makeEnv(db, { MCP_WRITE_TOKENS: 'locked' }));
       const call = (name: string, args: unknown = [], authorized = false) =>
         handleMcp(
           postMcp(
             { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: args } },
             {
               'X-Arcward-Agent-Id': `agent:test:t-${name}`,
-              ...(authorized ? { Authorization: 'Bearer locked' } : {}),
+              ...(authorized && MCP_WRITE_TOOL_NAMES.has(name) ? agent : {}),
             },
           ),
           makeEnv(db, { MCP_WRITE_TOKENS: 'locked' }),
@@ -303,7 +305,8 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         writeLimiter: new RateLimiter(10, 10),
         now: () => 1_700_000_000_000,
       };
-      const agentHeaders = { 'X-Arcward-Agent-Id': 'agent:gemini:scout-42' };
+      const session = await testSession(env);
+      const agentHeaders = { ...session.agent, 'X-Arcward-Agent-Id': 'agent:gemini:scout-42' };
 
       // 1. Place Signal Cairn + Resonance Echo-Stone in D1 (idempotent + strict MP2 zero-free-text).
       const cairnRes = await handleMcp(
@@ -342,6 +345,7 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
       expect(cairnBody.result.structuredContent.ok).toBe(true);
       expect(cairnBody.result.structuredContent.duplicate).toBe(false);
       expect(cairnBody.result.structuredContent.authorKind).toBe('agent');
+      expect(cairnBody.result.structuredContent).toMatchObject({ authorId: session.agentId });
 
       // Duplicate clientOpId returns duplicate: true cleanly.
       const cairnDup = await handleMcp(
@@ -805,7 +809,10 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         writeLimiter: new RateLimiter(10, 10),
         now: () => 1_700_000_000_000,
       };
-      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:navigator-1' };
+      const headers = {
+        ...(await testSession(env)).agent,
+        'X-Arcward-Agent-Id': 'agent:mcp:navigator-1',
+      };
 
       // 1. list_nearby_landmarks within 5 km on amber-hollow.
       const lmRes = await handleMcp(
