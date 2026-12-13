@@ -16,7 +16,6 @@ export const REQUIRED_LINUX_OPTIONAL_PAIRS: readonly (readonly [
   ['@esbuild/darwin-arm64', '@esbuild/linux-x64'],
   ['@biomejs/cli-darwin-arm64', '@biomejs/cli-linux-x64'],
   ['@rolldown/binding-darwin-arm64', '@rolldown/binding-linux-x64-gnu'],
-  ['@turbo/darwin-arm64', '@turbo/linux-64'],
 ];
 
 interface LockfileDoc {

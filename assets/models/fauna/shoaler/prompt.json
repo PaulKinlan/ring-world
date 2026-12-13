@@ -1,0 +1,44 @@
+{
+  "id": "fauna/shoaler",
+  "kind": "fauna-skin",
+  "plan": "shoaler",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "prompt": "Seamless hydrodynamic aquatic skin relief texture of sleek overlapping diamond-shaped wet scales aligned left-to-right in tight imbricated rows, crisp raised glossy scale rims, subtle longitudinal lateral-line sensory ridge band, fine pearlescent micro-striations. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "sourceSha256": "13980ebd2eef558b9b3b10f157516ec3bc7bdcdaa312e6cdc007a554992535c1",
+  "resolution": [
+    512,
+    512
+  ],
+  "outputResolution": {
+    "bc5": [
+      512,
+      512
+    ],
+    "fallback": [
+      256,
+      256
+    ]
+  },
+  "converter": {
+    "tool": "tools/models/src/fauna-skins.ts",
+    "normalStrength": 2.4,
+    "heightInvert": false,
+    "repairSeam": false,
+    "roughnessProfile": {
+      "baseRoughness": 0.21,
+      "cavityBoost": 0.12,
+      "slopeRoughen": 0.06,
+      "microDetailWeight": 0.04,
+      "minRoughness": 0.14,
+      "maxRoughness": 0.36
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 1.0806,
+    "seamRatioV": 1.2531,
+    "crossEnergyRatio": 1.3253,
+    "tiltMagnitude": 0.0022
+  }
+}

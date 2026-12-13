@@ -6,8 +6,10 @@ import {
   FAUNA_PLAN_ID,
   loadFaunaModelOverrides,
   MAX_FAUNA_MODEL_GLB_BYTES,
+  MAX_FAUNA_SKIN_FILE_BYTES,
   parseFaunaModelsManifest,
   resolveSafeFaunaModelUrl,
+  resolveSafeFaunaSkinUrl,
   sanitizeFaunaModelsBaseUrl,
 } from './fauna-models.ts';
 
@@ -215,5 +217,141 @@ describe('attachFaunaModelsBridge', () => {
     const out = await p1;
     expect(out).toEqual([]);
     expect(onOverride).not.toHaveBeenCalled();
+  });
+});
+
+describe('fauna UV skin path validation & lazy streaming (#5648)', () => {
+  it('resolveSafeFaunaSkinUrl allows clean relative .ktx2/.png and rejects traversal/schemes/queries', () => {
+    expect(resolveSafeFaunaSkinUrl('/assets/models/fauna', 'grazer/grazer.skin.normal.ktx2')).toBe(
+      '/assets/models/fauna/grazer/grazer.skin.normal.ktx2',
+    );
+    expect(resolveSafeFaunaSkinUrl('/assets/models/fauna/', 'glider/glider.skin.mr.png')).toBe(
+      '/assets/models/fauna/glider/glider.skin.mr.png',
+    );
+    for (const bad of [
+      '',
+      '../secret.ktx2',
+      'grazer/../glider.png',
+      './grazer.ktx2',
+      '/abs/path.ktx2',
+      'https://evil.test/a.ktx2',
+      'javascript:alert(1).png',
+      'grazer\\skin.png',
+      'grazer/skin.ktx2?v=1',
+      'grazer/skin.png#hash',
+      'grazer/skin.glb',
+      'grazer/skin.svg',
+    ]) {
+      expect(resolveSafeFaunaSkinUrl('/assets/models/fauna/', bad)).toBeNull();
+    }
+  });
+
+  it('parses additive skin metadata and lazily streams BC5 vs PNG skins with silent 404 fallback', async () => {
+    const validSha = 'a'.repeat(64);
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0, 0, 0]).buffer;
+    const normBytes = new Uint8Array([0xab, 0x4b, 0x54, 0x58]).buffer;
+    const mrBytes = new Uint8Array([0xab, 0x4b, 0x54, 0x58, 1]).buffer;
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+
+    const manifestPayload = {
+      version: 1,
+      models: [
+        {
+          id: 'fauna/grazer',
+          plan: 'grazer',
+          file: 'grazer/grazer.11111111.glb',
+          skin: {
+            width: 512,
+            fallbackWidth: 256,
+            normalBc: { file: 'grazer/grazer.skin.normal.ktx2', bytes: 4, sha256: validSha },
+            mrBc: { file: 'grazer/grazer.skin.mr.ktx2', bytes: 5, sha256: validSha },
+            normalFallback: { file: 'grazer/grazer.skin.normal.png', bytes: 4, sha256: validSha },
+            mrFallback: { file: 'grazer/grazer.skin.mr.png', bytes: 4, sha256: validSha },
+          },
+        },
+        {
+          id: 'fauna/glider',
+          plan: 'glider',
+          file: 'glider/glider.22222222.glb',
+          skin: {
+            normalBc: { file: '../bad.ktx2', bytes: 4, sha256: validSha },
+            mrBc: { file: 'glider/mr.ktx2', bytes: 4, sha256: validSha },
+            normalFallback: { file: 'glider/n.png', bytes: 4, sha256: validSha },
+            mrFallback: { file: 'glider/mr.png', bytes: 4, sha256: validSha },
+          },
+        },
+      ],
+    };
+
+    const parsed = parseFaunaModelsManifest(manifestPayload);
+    expect(parsed?.models).toHaveLength(2);
+    expect(parsed?.models[0]?.skin?.normalBc.file).toBe('grazer/grazer.skin.normal.ktx2');
+    // Traversal skin is rejected while preserving the valid GLB override entry itself.
+    expect(parsed?.models[1]?.skin).toBeUndefined();
+
+    // 1. preferBc5=true loads BC5 KTX2 pair alongside GLB.
+    const fetchBc5 = vi.fn(async (url: string) => {
+      if (url.endsWith('manifest.json'))
+        return fakeResponse({ ok: true, json: async () => manifestPayload });
+      if (url.endsWith('.glb'))
+        return fakeResponse({ ok: true, arrayBuffer: async () => glbBytes });
+      if (url.endsWith('normal.ktx2'))
+        return fakeResponse({ ok: true, arrayBuffer: async () => normBytes });
+      if (url.endsWith('mr.ktx2'))
+        return fakeResponse({ ok: true, arrayBuffer: async () => mrBytes });
+      return fakeResponse({ ok: false, status: 404 });
+    });
+    const resBc5 = await loadFaunaModelOverrides({
+      fetchImpl: fetchBc5,
+      plans: ['grazer'],
+      preferBc5: true,
+    });
+    expect(resBc5).toHaveLength(1);
+    expect(resBc5[0]?.skin?.format).toBe('bc5');
+    expect(resBc5[0]?.skin?.normalBytes.byteLength).toBe(4);
+    expect(resBc5[0]?.skin?.mrBytes.byteLength).toBe(5);
+
+    // 2. preferBc5=false fetches PNG fallback pair.
+    const fetchPng = vi.fn(async (url: string) => {
+      if (url.endsWith('manifest.json'))
+        return fakeResponse({ ok: true, json: async () => manifestPayload });
+      if (url.endsWith('.glb'))
+        return fakeResponse({ ok: true, arrayBuffer: async () => glbBytes });
+      if (url.endsWith('.png'))
+        return fakeResponse({ ok: true, arrayBuffer: async () => pngBytes });
+      return fakeResponse({ ok: false, status: 404 });
+    });
+    const resPng = await loadFaunaModelOverrides({
+      fetchImpl: fetchPng,
+      plans: ['grazer'],
+      preferBc5: false,
+    });
+    expect(resPng[0]?.skin?.format).toBe('png');
+    expect(resPng[0]?.skin?.normalBytes.byteLength).toBe(4);
+
+    // 3. 404 / oversized skin degrades silently to skin=undefined while GLB still succeeds.
+    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const fetchSkin404 = vi.fn(async (url: string) => {
+      if (url.endsWith('manifest.json'))
+        return fakeResponse({ ok: true, json: async () => manifestPayload });
+      if (url.endsWith('.glb'))
+        return fakeResponse({ ok: true, arrayBuffer: async () => glbBytes });
+      if (url.endsWith('normal.ktx2')) {
+        return fakeResponse({
+          ok: true,
+          headers: { 'content-length': String(MAX_FAUNA_SKIN_FILE_BYTES + 64) },
+          cancelSpy,
+        });
+      }
+      return fakeResponse({ ok: false, status: 404 });
+    });
+    const resFallback = await loadFaunaModelOverrides({
+      fetchImpl: fetchSkin404,
+      plans: ['grazer'],
+    });
+    expect(resFallback).toHaveLength(1);
+    expect(resFallback[0]?.bytes.byteLength).toBe(8);
+    expect(resFallback[0]?.skin).toBeUndefined();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 });

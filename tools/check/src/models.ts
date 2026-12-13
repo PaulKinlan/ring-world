@@ -30,6 +30,12 @@ export const MODEL_CHECK_LIMITS: Readonly<
 };
 
 const VALID_KINDS = new Set<string>(Object.keys(MODEL_CHECK_LIMITS));
+const VALID_FAUNA_PLANS = new Set<string>(['grazer', 'glider', 'shoaler', 'burrower', 'construct']);
+const FAUNA_NORMAL_MAX_BYTES = 160_000;
+const FAUNA_MR_MAX_BYTES = 90_000;
+const FAUNA_PACK_MAX_BYTES = 2_500_000;
+const KTX2_PREFIX = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb] as const;
+const PNG_PREFIX = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 
 interface SourceMeta {
   id: string;
@@ -70,7 +76,7 @@ function walkGlbDirs(baseDir: string, curDir: string, out: string[]): void {
     if (entry.isSymbolicLink()) continue;
     const full = join(curDir, entry.name);
     if (entry.isDirectory()) {
-      walkGlbDirs(baseDir, full, out);
+      if (curDir !== baseDir || entry.name !== 'fauna') walkGlbDirs(baseDir, full, out);
     } else if (entry.isFile() && entry.name.endsWith('.glb')) {
       hasGlb = true;
     }
@@ -246,6 +252,44 @@ function inspectRuntimeGlb(
   };
 }
 
+function validateLods(
+  lods: readonly { firstIndex: number; indexCount: number }[],
+  maxTrisPerLod: readonly [number, number, number],
+  relGlb: string,
+  kindLabel: string,
+  errors: string[],
+): void {
+  if (lods.length !== MODEL_LOD_COUNT) {
+    errors.push(`${relGlb}: expected ${MODEL_LOD_COUNT} LODs, found ${lods.length}`);
+    return;
+  }
+  for (let i = 0; i < MODEL_LOD_COUNT; i++) {
+    const lod = lods[i];
+    const firstIdx = lod?.firstIndex ?? Number.NaN;
+    const idxCount = lod?.indexCount ?? Number.NaN;
+    if (
+      !Number.isInteger(firstIdx) ||
+      firstIdx < 0 ||
+      firstIdx % 3 !== 0 ||
+      !Number.isInteger(idxCount) ||
+      idxCount <= 0 ||
+      idxCount % 3 !== 0
+    ) {
+      errors.push(
+        `${relGlb}: LOD ${i} has invalid index range (${String(firstIdx)} + ${String(idxCount)})`,
+      );
+      continue;
+    }
+    const tris = idxCount / 3;
+    const maxTris = maxTrisPerLod[i] as number;
+    if (tris > maxTris) {
+      errors.push(
+        `${relGlb}: LOD ${i} has ${tris} triangles, exceeding limit ${maxTris} for kind '${kindLabel}'`,
+      );
+    }
+  }
+}
+
 /** Validates assets/models/ (empty folder with valid manifest.json passes cleanly). */
 export function checkModels(root: string): string[] {
   const modelsDir = join(root, 'assets', 'models');
@@ -337,37 +381,7 @@ export function checkModels(root: string): string[] {
       continue;
     }
 
-    if (glbInfo.summary.lods.length !== MODEL_LOD_COUNT) {
-      errors.push(
-        `${relGlb}: expected ${MODEL_LOD_COUNT} LODs, found ${glbInfo.summary.lods.length}`,
-      );
-    } else {
-      for (let i = 0; i < MODEL_LOD_COUNT; i++) {
-        const lod = glbInfo.summary.lods[i];
-        const firstIdx = lod?.firstIndex ?? Number.NaN;
-        const idxCount = lod?.indexCount ?? Number.NaN;
-        if (
-          !Number.isInteger(firstIdx) ||
-          firstIdx < 0 ||
-          firstIdx % 3 !== 0 ||
-          !Number.isInteger(idxCount) ||
-          idxCount <= 0 ||
-          idxCount % 3 !== 0
-        ) {
-          errors.push(
-            `${relGlb}: LOD ${i} has invalid index range (${String(firstIdx)} + ${String(idxCount)})`,
-          );
-          continue;
-        }
-        const tris = idxCount / 3;
-        const maxTris = limits.maxTrianglesPerLod[i] as number;
-        if (tris > maxTris) {
-          errors.push(
-            `${relGlb}: LOD ${i} has ${tris} triangles, exceeding limit ${maxTris} for kind '${meta.kind}'`,
-          );
-        }
-      }
-    }
+    validateLods(glbInfo.summary.lods, limits.maxTrianglesPerLod, relGlb, meta.kind, errors);
 
     if (byId.has(meta.id)) {
       errors.push(`${relDir}: duplicate model id '${meta.id}'`);
@@ -438,5 +452,146 @@ export function checkModels(root: string): string[] {
     }
   }
 
+  errors.push(...checkFaunaModels(root));
+  return errors;
+}
+
+const hasMagic = (b: Uint8Array, pre: readonly number[]) =>
+  b.byteLength >= pre.length && pre.every((v, i) => b[i] === v);
+const isSafeRelPath = (rel: unknown): rel is string =>
+  typeof rel === 'string' &&
+  rel.length > 0 &&
+  !rel.startsWith('/') &&
+  !rel.includes('..') &&
+  !rel.includes('\\');
+
+const FAUNA_SKIN_CHECKS: readonly [string, number, readonly number[]][] = [
+  ['normalBc', FAUNA_NORMAL_MAX_BYTES, KTX2_PREFIX],
+  ['mrBc', FAUNA_MR_MAX_BYTES, KTX2_PREFIX],
+  ['normalFallback', FAUNA_NORMAL_MAX_BYTES * 2, PNG_PREFIX],
+  ['mrFallback', FAUNA_MR_MAX_BYTES * 2, PNG_PREFIX],
+];
+
+/** Validates `assets/models/fauna/` against `manifest.json`, Rule 5 provenance, and skin digests. */
+export function checkFaunaModels(root: string): string[] {
+  const faunaDir = join(root, 'assets', 'models', 'fauna');
+  if (!existsSync(faunaDir)) return [];
+  const pfx = 'assets/models/fauna';
+  const mf = `${pfx}/manifest.json`;
+  const manifestPath = join(faunaDir, 'manifest.json');
+  if (!existsSync(manifestPath)) return [`${mf}: missing fauna manifest`];
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (err) {
+    return [`${mf}: invalid JSON: ${String(err)}`];
+  }
+  if (
+    !isRecord(manifest) ||
+    manifest.version !== MODEL_MANIFEST_VERSION ||
+    !Array.isArray(manifest.models)
+  ) {
+    return [`${mf}: expected { version: ${MODEL_MANIFEST_VERSION}, models: [...] }`];
+  }
+  const [errors, seenIds, listedGlbs] = [[] as string[], new Set<string>(), new Set<string>()];
+  const limits = MODEL_CHECK_LIMITS.prop;
+  let totalBytes = 0;
+
+  for (const raw of manifest.models as unknown[]) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id) {
+      errors.push(`${mf}: entry missing string id`);
+      continue;
+    }
+    const id = raw.id;
+    if (seenIds.has(id)) {
+      errors.push(`${mf}: duplicate entry '${id}'`);
+      continue;
+    }
+    seenIds.add(id);
+    if (typeof raw.plan !== 'string' || !VALID_FAUNA_PLANS.has(raw.plan)) {
+      errors.push(`${mf}: '${id}' invalid plan '${String(raw.plan)}'`);
+      continue;
+    }
+    if (!isSafeRelPath(raw.file) || !raw.file.endsWith('.glb')) {
+      errors.push(`${mf}: '${id}' invalid file '${String(raw.file)}'`);
+      continue;
+    }
+    listedGlbs.add(raw.file);
+    const [glbPath, relGlb] = [join(faunaDir, raw.file), `${pfx}/${raw.file}`];
+    if (!existsSync(glbPath)) {
+      errors.push(`${relGlb}: missing GLB file referenced by manifest`);
+      continue;
+    }
+    const glbBytes = readFileSync(glbPath);
+    totalBytes += glbBytes.byteLength;
+    if (raw.bytes !== glbBytes.byteLength) errors.push(`${relGlb}: bytes mismatch`);
+    if (glbBytes.byteLength > limits.maxFileBytes) errors.push(`${relGlb}: size exceeds limit`);
+    const hash8 = sha256Prefix8(glbBytes);
+    if (!raw.file.endsWith(`.${hash8}.glb`)) errors.push(`${relGlb}: filename hash != '${hash8}'`);
+    const info = inspectRuntimeGlb(glbBytes, relGlb);
+    if (info.errors.length > 0 || !info.summary) errors.push(...info.errors);
+    else {
+      if (raw.vertexCount !== info.summary.vertexCount)
+        errors.push(`${relGlb}: vertexCount mismatch`);
+      validateLods(info.summary.lods, limits.maxTrianglesPerLod, relGlb, 'fauna', errors);
+    }
+    const [entryDir, relDir] = [
+      join(glbPath, '..'),
+      relative(root, join(glbPath, '..')).split(sep).join('/'),
+    ];
+    const [srcPath, promptPath] = [join(entryDir, 'SOURCE.md'), join(entryDir, 'prompt.json')];
+    if (!existsSync(srcPath)) errors.push(`${relDir}: missing SOURCE.md (AGENTS.md Rule 5)`);
+    else {
+      const txt = readFileSync(srcPath, 'utf8');
+      for (const req of ['Id:', 'Source:', 'Licence:', 'Command:'])
+        if (!txt.includes(req)) errors.push(`${relDir}/SOURCE.md: missing '${req}' field`);
+    }
+    if (!existsSync(promptPath)) errors.push(`${relDir}: missing prompt.json (Rule 5 provenance)`);
+    else {
+      try {
+        const doc = JSON.parse(readFileSync(promptPath, 'utf8'));
+        if (
+          !isRecord(doc) ||
+          typeof doc.prompt !== 'string' ||
+          typeof doc.sourceSha256 !== 'string'
+        )
+          errors.push(`${relDir}/prompt.json: missing required provenance fields`);
+      } catch {
+        errors.push(`${relDir}/prompt.json: invalid JSON`);
+      }
+    }
+    if (isRecord(raw.skin)) {
+      for (const [key, maxB, magic] of FAUNA_SKIN_CHECKS) {
+        const ref = raw.skin[key];
+        if (!isRecord(ref) || !isSafeRelPath(ref.file) || typeof ref.sha256 !== 'string') {
+          errors.push(`${mf}: '${id}' invalid skin.${key}`);
+          continue;
+        }
+        const fp = join(faunaDir, ref.file);
+        const relS = `${pfx}/${ref.file}`;
+        if (!existsSync(fp)) {
+          errors.push(`${relS}: missing skin file`);
+          continue;
+        }
+        const sb = readFileSync(fp);
+        totalBytes += sb.byteLength;
+        if (ref.bytes !== sb.byteLength) errors.push(`${relS}: bytes mismatch`);
+        if (sb.byteLength > maxB) errors.push(`${relS}: size ${sb.byteLength} exceeds ${maxB} B`);
+        if (!hasMagic(sb, magic)) errors.push(`${relS}: invalid header for ${key}`);
+        if (createHash('sha256').update(sb).digest('hex') !== ref.sha256)
+          errors.push(`${relS}: SHA-256 mismatch`);
+      }
+    }
+  }
+  const dirs: string[] = [];
+  walkGlbDirs(faunaDir, faunaDir, dirs);
+  for (const d of dirs) {
+    for (const f of readdirSync(d).filter((n) => n.endsWith('.glb'))) {
+      const rel = relative(faunaDir, join(d, f)).split(sep).join('/');
+      if (!listedGlbs.has(rel)) errors.push(`${pfx}/${rel}: unlisted fauna GLB`);
+    }
+  }
+  if (totalBytes > FAUNA_PACK_MAX_BYTES)
+    errors.push(`${pfx}: total ${totalBytes} B exceeds ${FAUNA_PACK_MAX_BYTES} B`);
   return errors;
 }
