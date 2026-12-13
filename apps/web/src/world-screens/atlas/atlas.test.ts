@@ -190,18 +190,19 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
       offscreen: { getContext } as unknown as OffscreenCanvas,
     });
     dispatchPort({ type: 'uploadFrame', ringKey: rk, frame });
-    dispatchPort({
-      type: 'setScreens',
-      ringKey: rk,
-      screens: [
-        {
-          id: 'atlas',
-          pose: { pos: { ts0: 0, s: 1, u: 0, h: 10 }, yawRad: Math.PI, pitchRad: 0.1 },
-          sizeM: [ATLAS_TABLET_WIDTH_M, ATLAS_TABLET_HEIGHT_M],
-          version: 3,
-        },
-      ],
-    });
+    const showAtlas = (): void =>
+      dispatchPort({
+        type: 'setScreens',
+        ringKey: rk,
+        screens: [
+          {
+            id: 'atlas',
+            pose: { pos: { ts0: 0, s: 1, u: 0, h: 10 }, yawRad: Math.PI, pitchRad: 0.1 },
+            sizeM: [ATLAS_TABLET_WIDTH_M, ATLAS_TABLET_HEIGHT_M],
+          },
+        ],
+      });
+    showAtlas();
 
     expect(getContext).toHaveBeenCalledWith('webgpu');
     expect(configure).toHaveBeenCalledWith({
@@ -213,22 +214,46 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
     expect(closeImg).toHaveBeenCalledTimes(1);
     expect(setScreens.mock.calls.at(-1)?.[0]).toHaveLength(1);
 
+    const original = setScreens.mock.calls.at(-1)?.[0][0].texture;
+    const failCopy = () => {
+      throw new Error('image copy failed');
+    };
+    drawElementImageToTexture.mockImplementationOnce(failCopy);
+    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame: { ...frame, version: 4 } });
+    showAtlas();
+    expect(setScreens.mock.calls.at(-1)?.[0]).toMatchObject([{ texture: original, version: 3 }]);
+    expect(destroyed).not.toHaveBeenCalled();
+    expect(closeImg).toHaveBeenCalledTimes(2);
+
+    const resized = { ...frame, widthPx: 1024, version: 5 };
+    drawElementImageToTexture.mockImplementationOnce(failCopy);
+    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame: resized });
+    expect(setScreens.mock.calls.at(-1)?.[0]).toEqual([]);
+    showAtlas();
+    expect(setScreens.mock.calls.at(-1)?.[0]).toEqual([]);
+    expect(destroyed).toHaveBeenCalledTimes(2);
+    expect(closeImg).toHaveBeenCalledTimes(3);
+
+    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame: resized });
+    expect(fakeDevice.createTexture).toHaveBeenCalledTimes(3);
+    expect(setScreens.mock.calls.at(-1)?.[0]).toMatchObject([{ version: 5 }]);
+
     // Failed resize: drop the destroyed texture from both the pass and the cache.
     createTexture.mockImplementationOnce(() => {
       throw new Error('texture allocation failed');
     });
-    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame: { ...frame, widthPx: 1024 } });
-    expect(destroyed).toHaveBeenCalledTimes(1);
-    expect(closeImg).toHaveBeenCalledTimes(2);
-    expect(drawElementImageToTexture).toHaveBeenCalledTimes(1);
+    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame });
+    expect(destroyed).toHaveBeenCalledTimes(3);
+    expect(closeImg).toHaveBeenCalledTimes(5);
+    expect(drawElementImageToTexture).toHaveBeenCalledTimes(4);
     expect(setScreens.mock.calls.at(-1)?.[0]).toEqual([]);
 
-    // Returning to the original size must allocate a fresh texture.
-    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame });
-    expect(createTexture).toHaveBeenCalledTimes(3);
-    expect(closeImg).toHaveBeenCalledTimes(3);
-    expect(drawElementImageToTexture).toHaveBeenCalledTimes(2);
-    expect(setScreens.mock.calls.at(-1)?.[0][0].texture).toBe(createTexture.mock.results[2]?.value);
+    // Returning to the last successful size must allocate a fresh texture.
+    dispatchPort({ type: 'uploadFrame', ringKey: rk, frame: resized });
+    expect(createTexture).toHaveBeenCalledTimes(5);
+    expect(closeImg).toHaveBeenCalledTimes(6);
+    expect(drawElementImageToTexture).toHaveBeenCalledTimes(5);
+    expect(setScreens.mock.calls.at(-1)?.[0][0].texture).toBe(createTexture.mock.results[4]?.value);
 
     // Switching ring clears active screens (`0` draws).
     const otherSpec = ringSpecFromName('ember-reach', { ringClass: 'ringlet' }).spec;
@@ -236,6 +261,6 @@ describe('web-world-screen-atlas Node math, flag, & render-bridge (#4899)', () =
     expect(setScreens.mock.calls.at(-1)?.[0]).toEqual([]);
 
     dispatchPort({ type: 'clear' });
-    expect(destroyed).toHaveBeenCalledTimes(2);
+    expect(destroyed).toHaveBeenCalledTimes(4);
   });
 });

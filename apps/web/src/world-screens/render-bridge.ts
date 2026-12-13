@@ -231,7 +231,7 @@ export function attachWorldScreensRenderBridge(
     }
     const w = Math.max(1, Math.round(frame.widthPx));
     const h = Math.max(1, Math.round(frame.heightPx));
-    let stored = textures.get(frame.screenId);
+    const stored = textures.get(frame.screenId);
     if (!stored || stored.widthPx !== w || stored.heightPx !== h) {
       let texture: GPUTexture;
       try {
@@ -253,13 +253,18 @@ export function attachWorldScreensRenderBridge(
         applyScreens();
         return;
       }
-      stored = { texture, widthPx: w, heightPx: h, version: frame.version };
-      textures.set(frame.screenId, stored);
-    }
-    if (uploadFrameToTexture(dev.queue, stored.texture, frame)) {
+      // Only publish a new texture once it has pixels. A resize retired the old one.
+      if (uploadFrameToTexture(dev.queue, texture, frame)) {
+        textures.set(frame.screenId, { texture, widthPx: w, heightPx: h, version: frame.version });
+      } else {
+        textures.delete(frame.screenId);
+        texture.destroy();
+      }
+    } else {
+      if (!uploadFrameToTexture(dev.queue, stored.texture, frame)) return;
       stored.version = frame.version;
-      applyScreens();
     }
+    applyScreens();
   };
 
   const handlePayload = (payload: WorldScreensPortPayload): void => {
