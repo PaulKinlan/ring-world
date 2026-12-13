@@ -100,6 +100,7 @@ import {
 } from './craft/state.ts';
 import { diggingEnabled, setWorldDigging } from './digging/state.ts';
 import { applyDigOp, undoWorldDig } from './digging/system.ts';
+import { DiggingWorkerRelay } from './digging/worker-relay.ts';
 import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -212,6 +213,13 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   let disposed = false;
   let diggingPort: MessagePort | null = null;
   let activeDigRingKey: string | null = null;
+  let digRelay: DiggingWorkerRelay | null = null;
+
+  function relayDigging(world: World, main?: DiggingSimPortPayload): void {
+    if (!diggingPort || !activeDigRingKey || !world.flags.has(SIDEKICK_FLAG_NAME)) return;
+    digRelay ??= new DiggingWorkerRelay();
+    digRelay.sync(world, diggingPort, activeDigRingKey, main);
+  }
   let pendingFovRad: number | null = null;
   let pendingSidekickSession: TrustedSidekickSession | null = normalizeTrustedSidekickSession(
     opts.sidekickSession,
@@ -311,6 +319,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         break;
       }
     }
+    relayDigging(world, msg);
   }
 
   const onDiggingPortMessage = (ev: MessageEvent): void => {
@@ -587,6 +596,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   }
 
   function flushOutbox(world: World): void {
+    relayDigging(world);
     for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
     world.outbox.length = 0;
   }
@@ -876,7 +886,9 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         sendView(targetRun.world);
       }
     }
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    const nextDigKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    if (nextDigKey !== activeDigRingKey) digRelay = null;
+    activeDigRingKey = nextDigKey;
     targetRun.sidekickBridge?.onRingChanged(targetRun.world);
     if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
       const queued = pendingDigMessages.splice(0);

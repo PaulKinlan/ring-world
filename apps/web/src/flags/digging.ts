@@ -39,7 +39,7 @@ const flag: FeatureFlag = {
       'Smooth Surface Nets terrain excavation, core sampling & OPFS edit persistence (Q carve/apply, Shift+Q HUD).',
   },
   turnsOn:
-    'Live M2 interactive terrain digging, OPFS edit-log persistence, and DiggingPass mesh sync (Q carve/apply, Shift+Q HUD)',
+    'Terrain digging with saved edits (Q carve/apply, Shift+Q HUD). Required for sidekick terrain tasks: ?flags=sidekick,digging',
   configure(boot) {
     if (typeof MessageChannel !== 'function') return undefined;
     const baseWorkers = boot.workers ?? defaultWorkers;

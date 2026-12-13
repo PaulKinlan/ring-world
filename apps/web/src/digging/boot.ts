@@ -86,6 +86,8 @@ import {
   type DiggingRingSave,
   type DiggingStore,
   type DiggingStoreOptions,
+  MAX_PERSISTED_DIG_EDITS,
+  sanitizeBrushOp,
 } from './store.ts';
 
 /** The reticle's words when there is no ground in reach to dig (too far, or looking at the sky). */
@@ -522,14 +524,18 @@ export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPort
 }
 
 /** Creates a main-thread sender forwarding live digging ops to `SimWorker`'s live `World`. */
-export function createDiggingSimSender(port: MessagePort): DiggingSimSender {
+export function createDiggingSimSender(
+  port: MessagePort,
+  cursor?: { command: number; revision: number },
+): DiggingSimSender {
   const safePort =
     port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
   let closed = !safePort;
   const post = (payload: DiggingSimPortPayload): void => {
     if (closed || !safePort) return;
     try {
-      safePort.postMessage(payload);
+      if (cursor) cursor.command++;
+      safePort.postMessage(cursor ? { ...payload, ...cursor } : payload);
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
     }
@@ -707,8 +713,9 @@ export function attachDiggingBridge(
   const renderSender: DiggingRenderSender | null =
     opts.renderSender ?? (opts.renderPort ? createDiggingRenderSender(opts.renderPort) : null);
   const ownsSimSender = opts.simSender === undefined && opts.simPort != null;
+  const cursor = { command: 0, revision: 0 };
   const simSender: DiggingSimSender | null =
-    opts.simSender ?? (opts.simPort ? createDiggingSimSender(opts.simPort) : null);
+    opts.simSender ?? (opts.simPort ? createDiggingSimSender(opts.simPort, cursor) : null);
 
   const world: World = createWorld([DIGGING_FLAG]);
   setWorldDigging(world, true);
@@ -988,6 +995,63 @@ export function attachDiggingBridge(
       removals: batch.removals,
     });
   };
+
+  // Only the sim can author this private port's reverse direction. Undo to the
+  // common prefix using exact chunk snapshots, then replay surviving strokes.
+  // Never use the player path here: no echo, salvage, reach check from the camera,
+  // or reticle feedback for work done by the drone.
+  const onDigPatch = ({ data }: MessageEvent): void => {
+    if (
+      stopped ||
+      !activeSpec ||
+      data?.type !== 'digPatch' ||
+      data.ringKey !== activeRingKey ||
+      data.command !== cursor.command ||
+      !Number.isSafeInteger(data.revision) ||
+      data.revision <= cursor.revision ||
+      !Number.isSafeInteger(data.keep) ||
+      data.keep < 0 ||
+      data.keep > persistedEntries.length ||
+      persistedEntries.length - data.keep > getDiggingState(world).log.length ||
+      !Array.isArray(data.ops) ||
+      data.ops.length > MAX_PERSISTED_DIG_EDITS
+    )
+      return;
+    const ops: VolumeBrushOp[] = [];
+    for (const raw of data.ops) {
+      const op = sanitizeBrushOp(raw);
+      if (!op) return;
+      ops.push(op);
+    }
+    cursor.revision = data.revision;
+    const dirty: VolumeChunkKey[] = [];
+    const rt = getDiggingState(world);
+    const lastEditTick = rt.lastEditTick;
+    while (persistedEntries.length > data.keep) {
+      const undone = undoWorldDig(world);
+      if (!undone) return;
+      persistedEntries.pop();
+      dirty.push(...undone.dirtyChunks);
+    }
+    for (const op of ops) {
+      const outcome = applyDigOp(world, op, { ignoreCadence: true, reachOrigin: op.centre });
+      if (!outcome.entry) continue;
+      persistedEntries.push({
+        seq: nextPersistedSeq++,
+        tick: outcome.entry.tick,
+        op: outcome.entry.op,
+      });
+      dirty.push(...outcome.dirtyChunks);
+    }
+    rt.lastEditTick = lastEditTick;
+    persistCurrentRing();
+    syncDirtyChunks(dirty);
+    refreshUi();
+  };
+  if (ownsSimSender) {
+    opts.simPort?.addEventListener('message', onDigPatch);
+    opts.simPort?.start();
+  }
 
   const resetWorldVolumeForRing = (
     spec: RingSpec,
@@ -1580,6 +1644,8 @@ export function attachDiggingBridge(
       renderSender?.clear(prevKey);
       simSender?.clear(prevKey);
     }
+    cursor.command = 0;
+    cursor.revision = 0;
     const myGen = ++loadGen;
     if (!next.spec) {
       setWorldDigging(world, false);
@@ -1657,6 +1723,7 @@ export function attachDiggingBridge(
       }
       simSender?.clear(activeRingKey || undefined);
       if (ownsSimSender) {
+        opts.simPort?.removeEventListener('message', onDigPatch);
         simSender?.close();
       }
       void store

@@ -53,7 +53,7 @@ export type SidekickPlaceSimMessage =
       readonly id?: number;
     };
 
-export type DiggingSimPortPayload =
+export type DiggingSimPortPayload = { readonly command?: number; readonly revision?: number } & (
   | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
   | { readonly type: 'undo'; readonly ringKey?: string }
   | { readonly type: 'clear'; readonly ringKey?: string }
@@ -61,7 +61,8 @@ export type DiggingSimPortPayload =
       readonly type: 'restore';
       readonly ringKey?: string;
       readonly ops: readonly VolumeBrushOp[];
-    };
+    }
+);
 
 const MAX_DIG_SIM_RING_KEY_CHARS = 256;
 const MAX_SIDEKICK_ID_CHARS = 128;
@@ -173,7 +174,17 @@ export function sanitizeDigSimPayload(raw: unknown): DiggingSimPortPayload | nul
   const type = ownProp(raw, 'type');
   const rk = ownProp(raw, 'ringKey');
   if (rk !== undefined && !isValidDigRingKey(rk)) return null;
-  const ringKeyOpt = rk !== undefined ? { ringKey: rk } : {};
+  const command = ownProp(raw, 'command');
+  const revision = ownProp(raw, 'revision');
+  const ringKeyOpt = {
+    ...(rk !== undefined ? { ringKey: rk } : {}),
+    ...(typeof command === 'number' &&
+    Number.isSafeInteger(command) &&
+    typeof revision === 'number' &&
+    Number.isSafeInteger(revision)
+      ? { command, revision }
+      : {}),
+  };
   if (type === 'undo' || type === 'clear') {
     return { type, ...ringKeyOpt };
   }

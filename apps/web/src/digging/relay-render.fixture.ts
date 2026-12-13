@@ -1,8 +1,8 @@
 // Browser test worker: observe the actual density buffers delivered to the render pass.
-import type { RenderPass, RingSpec } from '@arcward/core';
+import type { RenderPass, RingSpec, WorkerScope } from '@arcward/core';
 import { attachDiggingRenderBridge, type DiggingPassTaker } from './render-bridge.ts';
 
-const scope = self as unknown as DedicatedWorkerGlobalScope;
+const scope = self as unknown as WorkerScope;
 const hooks = attachDiggingRenderBridge(scope);
 const pass: DiggingPassTaker = {
   enqueueDensityChunk(key, _origin, chunk) {
@@ -14,6 +14,7 @@ const pass: DiggingPassTaker = {
   },
   setDebugSeamOverlay() {},
 };
-scope.addEventListener('message', ({ data }: MessageEvent<{ spec?: RingSpec }>) => {
-  if (data.spec) hooks.onPasses?.([pass as unknown as RenderPass], data.spec);
+scope.addEventListener('message', ({ data }) => {
+  const spec = (data as { spec?: RingSpec }).spec;
+  if (spec) hooks.onPasses?.([pass as unknown as RenderPass], spec);
 });
