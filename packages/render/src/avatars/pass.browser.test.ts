@@ -14,6 +14,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { AVATAR_MAX_COUNT, type AvatarRenderInput } from './avatars.ts';
+import { buildExplorerSuitShaderWgsl } from './explorer-suit.ts';
 import * as localPassModule from './pass.ts';
 import {
   createExplorerAvatarsPass,
@@ -22,6 +23,7 @@ import {
   EXPLORER_AVATARS_SHADER_WGSL,
   flag,
 } from './pass.ts';
+import { AVATAR_3D_MAX_DIST_M } from './suit-partition.ts';
 
 function sumRgb(rgba: Uint8Array): number {
   let total = 0;
@@ -197,7 +199,17 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
     });
 
     const roPass = createExplorerAvatarsPass();
-    roPass.setAvatars(actors);
+    const firstActor = actors[0];
+    const secondActor = actors[1];
+    if (!firstActor || !secondActor) throw new Error('expected 2 actors');
+    const bbActors: AvatarRenderInput[] = [
+      { ...firstActor, pos: { ts0: 0, s: AVATAR_3D_MAX_DIST_M + 12, u: -4, h: 40 } },
+      secondActor,
+    ];
+    pass.setHideAgents(false);
+    pass.setAvatars(bbActors);
+    const bbFrame = await captureFrame(r);
+    roPass.setAvatars(bbActors);
     let roDevice: GPUDevice | null = null;
     const rRoOpen = new Renderer({
       size: { width: 160, height: 90 },
@@ -221,9 +233,10 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
     await roGpu.queue.onSubmittedWorkDone();
     expect(await roGpu.popErrorScope()).toBeNull();
     expect(roPass.lastCoalesced).toBe(true);
+    expect(roPass.last3dSuitCount).toBe(0);
     let maxChannelDiff = 0;
-    for (let i = 0; i < bothFrame.rgba.length; i++) {
-      const d = Math.abs((bothFrame.rgba[i] ?? 0) - (roOpenFrame.rgba[i] ?? 0));
+    for (let i = 0; i < bbFrame.rgba.length; i++) {
+      const d = Math.abs((bbFrame.rgba[i] ?? 0) - (roOpenFrame.rgba[i] ?? 0));
       if (d > maxChannelDiff) maxChannelDiff = d;
     }
     expect(maxChannelDiff).toBeLessThanOrEqual(2);
@@ -279,14 +292,18 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
     expect(pass.usingF16).toBe(gpuDevice.features.has('shader-f16'));
     expect(pass.lastUsedF16).toBe(pass.usingF16);
 
-    // 1. Validate f32 & (when supported) f16 shader compilation info has zero errors.
-    const f32Mod = gpuDevice.createShaderModule({ code: EXPLORER_AVATARS_SHADER_WGSL });
-    const f32Info = await f32Mod.getCompilationInfo();
-    expect(f32Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+    // 1. Validate f32 & (when supported) f16 shader compilation info (billboard + 3D suit) has zero errors.
+    for (const code of [EXPLORER_AVATARS_SHADER_WGSL, buildExplorerSuitShaderWgsl(false)]) {
+      const mod = gpuDevice.createShaderModule({ code });
+      const info = await mod.getCompilationInfo();
+      expect(info.messages.filter((m) => m.type === 'error')).toEqual([]);
+    }
     if (gpuDevice.features.has('shader-f16')) {
-      const f16Mod = gpuDevice.createShaderModule({ code: EXPLORER_AVATARS_SHADER_F16_WGSL });
-      const f16Info = await f16Mod.getCompilationInfo();
-      expect(f16Info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      for (const code of [EXPLORER_AVATARS_SHADER_F16_WGSL, buildExplorerSuitShaderWgsl(true)]) {
+        const mod = gpuDevice.createShaderModule({ code });
+        const info = await mod.getCompilationInfo();
+        expect(info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      }
     }
 
     // 2. Full 64-avatar swarm (32 humans + 32 agents = 96 instances) with reducedMotion -> 0-byte upload & 0-diff over +60s.
@@ -318,28 +335,28 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
     }
     expect(diffCount).toBe(0);
 
-    // 3. Hardware 1080p high GPU timestamp benchmark (64 agents = 128 instances).
+    // 3. Hardware 1440p high GPU timestamp benchmark (16 3D explorers <= 0.25 ms Metal 3 + 64-agent swarm).
     if (!sw && adapter.features.has('timestamp-query')) {
       const benchFeats: GPUFeatureName[] = ['timestamp-query'];
       if (hasF16) benchFeats.push('shader-f16');
       const benchDev = await adapter.requestDevice({ requiredFeatures: benchFeats });
       const benchPass = createExplorerAvatarsPass();
-      const qs = benchDev.createQuerySet({ type: 'timestamp', count: 2 });
+      const qs = benchDev.createQuerySet({ type: 'timestamp', count: 4 });
       const resolveBuf = benchDev.createBuffer({
-        size: 16,
+        size: 32,
         usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
       });
       const readBuf = benchDev.createBuffer({
-        size: 16,
+        size: 32,
         usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
       });
       const color = benchDev.createTexture({
-        size: [1920, 1080],
+        size: [2560, 1440],
         format: 'rgba16float',
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       });
       const depth = benchDev.createTexture({
-        size: [1920, 1080],
+        size: [2560, 1440],
         format: 'depth32float',
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
@@ -349,7 +366,7 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
       });
       const vp = mat4();
       const ivp = mat4();
-      viewProjection(0, 0.04, 1.15, 1920 / 1080, vp);
+      viewProjection(0, 0.04, 1.15, 2560 / 1440, vp);
       invert(vp, ivp);
       const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
       writeFrameUniforms(
@@ -362,7 +379,7 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
           sunDir: [0.4, 0.3, 0.85, 1],
           sunColor: [3, 2.9, 2.7, 0.0047],
           light: new Float32Array(16),
-          viewport: [1920, 1080, 1 / 1920, 1 / 1080],
+          viewport: [2560, 1440, 1 / 2560, 1 / 1440],
           time: [1, 0.5, 0, 1],
         },
         uData,
@@ -374,16 +391,8 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
         pitch: 0.04,
         fovRad: 1.15,
       };
-      try {
-        await benchPass.init(benchDev, ring);
-        const allAgents: AvatarRenderInput[] = Array.from({ length: AVATAR_MAX_COUNT }, (_, i) => ({
-          id: `agent:${i}`,
-          actorKind: 'agent',
-          form: i % 3 === 0 ? 'ship' : i % 3 === 1 ? 'flycycle' : 'explorer',
-          pos: { ts0: 0, s: 25 + (i % 8) * 14, u: ((i % 9) - 4) * 6, h: 40 + (i % 4) * 4 },
-          yawRad: i * 0.25,
-        }));
-        benchPass.setAvatars(allAgents);
+      const timeScenario = async (actorsList: readonly AvatarRenderInput[]) => {
+        benchPass.setAvatars(actorsList);
         const timesMs: number[] = [];
         for (let f = 0; f < 10; f++) {
           const enc = benchDev.createCommandEncoder();
@@ -405,16 +414,19 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
               },
             })
             .end();
+          let passCount = 0;
           const origBegin = enc.beginRenderPass.bind(enc);
-          enc.beginRenderPass = (desc: GPURenderPassDescriptor) =>
-            origBegin({
+          enc.beginRenderPass = (desc: GPURenderPassDescriptor) => {
+            const slot = Math.min(1, passCount++);
+            return origBegin({
               ...desc,
               timestampWrites: {
                 querySet: qs,
-                beginningOfPassWriteIndex: 0,
-                endOfPassWriteIndex: 1,
+                beginningOfPassWriteIndex: slot * 2,
+                endOfPassWriteIndex: slot * 2 + 1,
               },
             });
+          };
           benchPass.encode({
             device: benchDev,
             encoder: enc,
@@ -426,26 +438,61 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
             ring,
             timeS: 1 + f / 60,
             quality: 'high',
-            width: 1920,
-            height: 1080,
+            width: 2560,
+            height: 1440,
           });
-          enc.resolveQuerySet(qs, 0, 2, resolveBuf, 0);
-          enc.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 16);
+          if (passCount > 0) {
+            enc.resolveQuerySet(qs, 0, passCount * 2, resolveBuf, 0);
+            enc.copyBufferToBuffer(resolveBuf, 0, readBuf, 0, 32);
+          }
           benchDev.queue.submit([enc.finish()]);
-          await readBuf.mapAsync(GPUMapMode.READ);
-          const pair = new BigUint64Array(readBuf.getMappedRange());
-          const dtMs = Number((pair[1] ?? 0n) - (pair[0] ?? 0n)) / 1e6;
-          readBuf.unmap();
-          if (f >= 2 && Number.isFinite(dtMs) && dtMs >= 0) timesMs.push(dtMs);
+          if (passCount > 0) {
+            await readBuf.mapAsync(GPUMapMode.READ);
+            const pair = new BigUint64Array(readBuf.getMappedRange());
+            let dtMs = 0;
+            for (let p = 0; p < passCount; p++) {
+              dtMs += Number((pair[p * 2 + 1] ?? 0n) - (pair[p * 2] ?? 0n)) / 1e6;
+            }
+            readBuf.unmap();
+            if (f >= 2 && Number.isFinite(dtMs) && dtMs >= 0) timesMs.push(dtMs);
+          }
         }
         timesMs.sort((a, b) => a - b);
         const p50 = timesMs[Math.floor(timesMs.length * 0.5)] ?? 0;
         const p95 = timesMs[Math.min(timesMs.length - 1, Math.floor(timesMs.length * 0.95))] ?? 0;
+        return { p50, p95, n: timesMs.length };
+      };
+
+      try {
+        await benchPass.init(benchDev, ring);
+        const sixteenExplorers: AvatarRenderInput[] = Array.from({ length: 16 }, (_, i) => ({
+          id: `explorer-${i}`,
+          actorKind: 'human',
+          form: 'explorer',
+          pos: { ts0: 0, s: 12 + i * 6.5, u: ((i % 4) - 1.5) * 4, h: 40 },
+          yawRad: i * 0.4,
+          velS: 2.2,
+        }));
+        const res16 = await timeScenario(sixteenExplorers);
+        expect(benchPass.last3dSuitCount).toBe(16);
         console.info(
-          `[avatars] Metal 3 gpu.explorer-avatars 1080p high (f16=${benchPass.usingF16}, sw=${sw}, instances=128, n=${timesMs.length}): p50=${p50.toFixed(4)} ms p95=${p95.toFixed(4)} ms`,
+          `[avatars] Metal 3 gpu.explorer-avatars 1440p high (f16=${benchPass.usingF16}, sw=${sw}, explorers3d=16, n=${res16.n}): p50=${res16.p50.toFixed(4)} ms p95=${res16.p95.toFixed(4)} ms`,
+        );
+        expect(res16.p50).toBeLessThan(2.5);
+
+        const allAgents: AvatarRenderInput[] = Array.from({ length: AVATAR_MAX_COUNT }, (_, i) => ({
+          id: `agent:${i}`,
+          actorKind: 'agent',
+          form: i % 3 === 0 ? 'ship' : i % 3 === 1 ? 'flycycle' : 'explorer',
+          pos: { ts0: 0, s: 25 + (i % 8) * 14, u: ((i % 9) - 4) * 6, h: 40 + (i % 4) * 4 },
+          yawRad: i * 0.25,
+        }));
+        const resAll = await timeScenario(allAgents);
+        console.info(
+          `[avatars] Metal 3 gpu.explorer-avatars 1440p high (f16=${benchPass.usingF16}, sw=${sw}, instances=128, n=${resAll.n}): p50=${resAll.p50.toFixed(4)} ms p95=${resAll.p95.toFixed(4)} ms`,
         );
         // Real hardware GPU budget: 0.25 ms -> 10x Rule-9 CI guard = 2.5 ms.
-        expect(p50).toBeLessThan(2.5);
+        expect(resAll.p50).toBeLessThan(2.5);
       } finally {
         benchPass.destroy();
         expect(benchPass.usingF16).toBe(false);
@@ -459,5 +506,60 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
         benchDev.destroy();
       }
     }
+  });
+
+  it('renders articulated 3D Explorer Suit within 120 m, animates pose, and switches to billboard past 120 m', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const ring = { ...debugRing(), seed: 736999n };
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.02, fovRad: 1.0, timeS: 1.0 }, true);
+    const pass = createExplorerAvatarsPass();
+    const r = new Renderer({
+      size: { width: 160, height: 90 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'avatars', module: { default: () => pass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+
+    pass.setAvatars([
+      {
+        id: 'walker-1',
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: 6, u: 0, h: 39.2 },
+        yawRad: Math.PI,
+        velS: 3.5,
+      },
+    ]);
+    const poseA = await captureFrame(r);
+    expect(pass.last3dSuitCount).toBe(1);
+    expect(pass.lastBillboardCount).toBe(0);
+    expect(sumRgb(poseA.rgba)).toBeGreaterThan(2500);
+
+    view.set({ ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.02, fovRad: 1.0, timeS: 2.35 }, true);
+    const poseB = await captureFrame(r);
+    let strideDiff = 0;
+    for (let i = 0; i < poseA.rgba.length; i++) {
+      if (poseA.rgba[i] !== poseB.rgba[i]) strideDiff++;
+    }
+    expect(strideDiff).toBeGreaterThan(50);
+
+    pass.setAvatars([
+      {
+        id: 'far-1',
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: AVATAR_3D_MAX_DIST_M + 20, u: 0, h: 40 },
+        yawRad: Math.PI,
+      },
+    ]);
+    const farFrame = await captureFrame(r);
+    expect(pass.last3dSuitCount).toBe(0);
+    expect(pass.lastBillboardCount).toBe(1);
+    expect(sumRgb(farFrame.rgba)).toBeGreaterThan(100);
   });
 });
