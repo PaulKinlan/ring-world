@@ -47,11 +47,17 @@ describe('apps/web/vite.config.ts (#5442)', () => {
     expect(mainOutput && !Array.isArray(mainOutput) ? mainOutput.codeSplitting : undefined).toEqual(
       createRolldownChunkConfig('main'),
     );
+    expect(
+      mainOutput && !Array.isArray(mainOutput) ? mainOutput.strictExecutionOrder : undefined,
+    ).toBe(true);
 
     const workerOutput = prod.worker?.rolldownOptions?.output;
     expect(
       workerOutput && !Array.isArray(workerOutput) ? workerOutput.codeSplitting : undefined,
     ).toEqual(createRolldownChunkConfig('worker'));
+    expect(
+      workerOutput && !Array.isArray(workerOutput) ? workerOutput.strictExecutionOrder : undefined,
+    ).toBe(true);
   });
 
   it('configures minSize >= 4096, shared layers group, and preserves lazy boundaries', () => {
