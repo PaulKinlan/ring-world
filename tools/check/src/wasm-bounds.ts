@@ -12,7 +12,7 @@ import {
   walkWasmSections,
 } from './wasm-budget.ts';
 
-export interface WasmMemoryLimit {
+interface WasmMemoryLimit {
   readonly kind: 'import' | 'defined';
   readonly initial: number;
   readonly max: number | null;
