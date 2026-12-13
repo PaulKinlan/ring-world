@@ -80,6 +80,18 @@ describe('runRemote', () => {
     expect(await runRemote(args('errors', '--remote', '--raw-stack'), ENV, fm.fn)).toContain(
       'at a (/assets/index.js:1:10)',
     );
+
+    const withContext = {
+      ...row,
+      data: { phase: 'render', breadcrumbs: ['init', 'draw'] },
+    };
+    const fc = fake(200, { rows: [withContext] });
+    const ctxText = await runRemote(args('errors', '--remote'), ENV, fc.fn);
+    expect(ctxText).toContain('phase');
+    expect(ctxText).toContain('breadcrumbs');
+    expect(JSON.parse(await runRemote(args('errors', '--remote', '--json'), ENV, fc.fn))).toEqual([
+      withContext,
+    ]);
   });
 
   it('passes slow reports through', async () => {

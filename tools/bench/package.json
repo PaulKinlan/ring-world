@@ -16,6 +16,7 @@
     "test": "vitest run --passWithNoTests",
     "test:node": "vitest run --passWithNoTests --exclude visual/visual.test.ts",
     "test:browser": "vitest run visual/visual.test.ts",
-    "bench": "node src/cli.ts"
+    "bench": "node src/cli.ts",
+    "export:public": "node src/public-export/cli.ts"
   }
 }
