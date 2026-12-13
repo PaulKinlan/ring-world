@@ -37,7 +37,13 @@ export {
   MAX_BROWSER_SLOTS,
   type SlotLease,
 } from './browser-slots.ts';
-export * from './cache-dir.ts';
+export {
+  ARCWARD_CACHE_DIR_ENV,
+  ARCWARD_EPHEMERAL_CACHE_ENV,
+  ARCWARD_VITEST_FS_CACHE_ENV,
+  resolveArcwardCacheRoot,
+  resolveVitestCacheConfig,
+} from './cache-dir.ts';
 export {
   CI_NODE_MAX_WORKERS,
   DEFAULT_NODE_MAX_WORKERS,

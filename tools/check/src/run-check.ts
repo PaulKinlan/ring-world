@@ -20,6 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildPhase2bBrowserSchedule, resolveSharedTurboCacheArgs } from './affected-tests.ts';
+import { cleanWorkspaceCaches, DEFAULT_VITEST_CACHE_MAX_BYTES } from './cache-cleanup.ts';
 import {
   acquireCheckSlot,
   type CheckSlotLease,
@@ -599,6 +600,14 @@ async function main() {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
     await session.close();
+    try {
+      const { beforeBytes, afterBytes } = cleanWorkspaceCaches(ROOT);
+      console.log(`Test caches: ${beforeBytes} → ${afterBytes} bytes`);
+      if (afterBytes > DEFAULT_VITEST_CACHE_MAX_BYTES)
+        console.warn('Busy test caches remain over budget');
+    } catch (error) {
+      console.warn('Test cache cleanup failed:', error);
+    }
   }
 
   const times = outputs.flatMap(parseFileTimes).sort((a, b) => b.seconds - a.seconds);
