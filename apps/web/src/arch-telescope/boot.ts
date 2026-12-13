@@ -12,6 +12,7 @@ import type { App } from '../app.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { toTrustedScriptUrl } from '../skeleton/trusted-types.ts';
 import {
   appendCustomWaypoint,
   loadCustomWaypoints,
@@ -36,6 +37,7 @@ import {
   telescopeTravelText,
 } from './model.ts';
 import type { TelescopePatchWorkerRequest, TelescopePatchWorkerResponse } from './patch-worker.ts';
+import patchWorkerUrl from './patch-worker.ts?worker&url';
 import { type ArchTelescopeSender, createArchTelescopeSender } from './render-bridge.ts';
 import { mountTelescopeUi, type TelescopeUi } from './ui.ts';
 
@@ -234,7 +236,7 @@ export function attachArchTelescope(
         typeof opts.createPatchWorker === 'function'
           ? opts.createPatchWorker()
           : seedWorkerDetmath(
-              new Worker(new URL('./patch-worker.ts', import.meta.url), {
+              new Worker(toTrustedScriptUrl(patchWorkerUrl) as unknown as string, {
                 type: 'module',
                 name: 'arch-telescope-patch',
               }),

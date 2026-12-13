@@ -10,7 +10,9 @@ import {
   needsOptInConfigurePreload,
   preloadOptInConfigureFlags,
 } from '../skeleton/flag-manifest.ts';
+import { toTrustedScriptUrl } from '../skeleton/trusted-types.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
+import worldgenWorkerUrl from '../workers/worldgen.ts?worker&url';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import { attachBench } from './harness.ts';
 import {
@@ -22,28 +24,19 @@ import {
 import { applyBenchDefaultOptOuts, applyBenchShotCleanView } from './shot-clean-view.ts';
 import { freezeBenchShotClock } from './shot-clock.ts';
 import type { BenchAdapterInfo } from './types.ts';
+import benchRenderWorkerUrl from './workers/render.ts?worker&url';
+import benchSimWorkerUrl from './workers/sim.ts?worker&url';
+
+const BENCH_WORKER_URLS: Record<'render' | 'sim' | 'worldgen', string> = {
+  render: benchRenderWorkerUrl,
+  sim: benchSimWorkerUrl,
+  worldgen: worldgenWorkerUrl,
+};
 
 const benchWorkers: WorkerFactory = (kind, index) => {
   const name = kind === 'worldgen' ? `gen${index}` : kind;
-  let worker: Worker;
-  switch (kind) {
-    case 'render':
-      worker = new Worker(new URL('./workers/render.ts', import.meta.url), {
-        type: 'module',
-        name,
-      });
-      break;
-    case 'sim':
-      worker = new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
-      break;
-    case 'worldgen':
-      worker = new Worker(new URL('../workers/worldgen.ts', import.meta.url), {
-        type: 'module',
-        name,
-      });
-      break;
-  }
-  return seedWorkerDetmath(worker);
+  const url = toTrustedScriptUrl(BENCH_WORKER_URLS[kind]) as unknown as string;
+  return seedWorkerDetmath(new Worker(url, { type: 'module', name }));
 };
 
 function targetLocation(search: string): { pathname: string; search: string; hash: string } {

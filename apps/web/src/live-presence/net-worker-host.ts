@@ -2,6 +2,8 @@
 // (`apps/web/src/workers/net.ts`). Shared cleanly across `live-presence`, `avatars`,
 // `shared-world`, and `shared-edits` so a `/w/<ring>` tab spawns at most ONE multiplayer worker
 // and terminates it cleanly when the last subsystem stops (`refCount === 0`).
+import { toTrustedScriptUrl } from '../skeleton/trusted-types.ts';
+import netWorkerUrl from '../workers/net.ts?worker&url';
 import type { NetWorkerInMessage, NetWorkerOutMessage } from './net-protocol.ts';
 
 export interface NetWorkerHost {
@@ -147,7 +149,7 @@ export function acquireSharedNetWorkerHost(factory?: () => Worker): NetWorkerHos
   try {
     worker = factory
       ? factory()
-      : new Worker(new URL('../workers/net.ts', import.meta.url), {
+      : new Worker(toTrustedScriptUrl(netWorkerUrl) as unknown as string, {
           type: 'module',
           name: 'arcward-net',
         });

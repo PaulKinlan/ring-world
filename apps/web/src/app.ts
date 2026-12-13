@@ -61,7 +61,11 @@ import {
 } from './quality.ts';
 import { seedWorkerIfReady } from './skeleton/lazy-detmath-seed.ts';
 import { appendKeptQueryExtras } from './skeleton/query-extras.ts';
+import { toTrustedScriptUrl } from './skeleton/trusted-types.ts';
 import { type Throttle, throttle } from './url-sync.ts';
+import renderWorkerUrl from './workers/render.ts?worker&url';
+import simWorkerUrl from './workers/sim.ts?worker&url';
+import worldgenWorkerUrl from './workers/worldgen.ts?worker&url';
 import {
   addressFromView,
   buildRing,
@@ -83,27 +87,16 @@ export const DEFAULT_START_DAY_FRACTION = 0.38;
 /** Makes one worker. The default starts the entry files in src/workers/. */
 export type WorkerFactory = (kind: WorkerKind, index: number) => Worker;
 
+const WORKER_URLS: Record<WorkerKind, string> = {
+  render: renderWorkerUrl,
+  sim: simWorkerUrl,
+  worldgen: worldgenWorkerUrl,
+};
+
 export const defaultWorkers: WorkerFactory = (kind, index) => {
   const name = kind === 'worldgen' ? `gen${index}` : kind;
-  let worker: Worker;
-  switch (kind) {
-    case 'render':
-      worker = new Worker(new URL('./workers/render.ts', import.meta.url), {
-        type: 'module',
-        name,
-      });
-      break;
-    case 'sim':
-      worker = new Worker(new URL('./workers/sim.ts', import.meta.url), { type: 'module', name });
-      break;
-    case 'worldgen':
-      worker = new Worker(new URL('./workers/worldgen.ts', import.meta.url), {
-        type: 'module',
-        name,
-      });
-      break;
-  }
-  return seedWorkerIfReady(worker);
+  const url = toTrustedScriptUrl(WORKER_URLS[kind]) as unknown as string;
+  return seedWorkerIfReady(new Worker(url, { type: 'module', name }));
 };
 
 /** Worldgen workers for this many logical cores: one per core left after main, render, sim and the browser; 1 to 4 (T2, to be measured). */
