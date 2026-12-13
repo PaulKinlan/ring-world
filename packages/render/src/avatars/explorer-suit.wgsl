@@ -306,9 +306,14 @@ fn clampSuitHdr(rgb: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fsSuit(in: SuitVOut, @builtin(front_facing) frontFacing: bool) -> @location(0) vec4<f32> {
-  let alpha = f32(in.agentHue.z);
+  // Sample relief maps in uniform control flow before per-instance alpha early-out.
+  let reliefUv = vec2<f32>(in.uv) * 4.2;
+  let normRg = textureSample(suitNormalTex, suitSampler, reliefUv).xy * 2.0 - 1.0;
+  let mrSample = textureSample(suitMrTex, suitSampler, reliefUv).xy;
+
+  let alpha = clamp(f32(in.agentHue.z), 0.0, 1.0);
   if (alpha <= 0.01) {
-    return vec4<f32>(0.0);
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
   }
 
   let matId = i32(round(in.masksDist.x * 255.0));
@@ -324,10 +329,6 @@ fn fsSuit(in: SuitVOut, @builtin(front_facing) frontFacing: bool) -> @location(0
     N = -N;
   }
 
-  // Analytical derivative-free tangent frame + colour-free BC5/RGBA8 relief sampling.
-  let reliefUv = vec2<f32>(in.uv) * 4.2;
-  let normRg = textureSample(suitNormalTex, suitSampler, reliefUv).xy * 2.0 - 1.0;
-  let mrSample = textureSample(suitMrTex, suitSampler, reliefUv).xy;
   if (suitAv.counts.x > 0.5 && distCam < 75.0) {
     let refAxis = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(N.z) > 0.9);
     let T = normalize(cross(refAxis, N));
@@ -410,5 +411,5 @@ fn fsSuit(in: SuitVOut, @builtin(front_facing) frontFacing: bool) -> @location(0
   let rim = rimTint * fresnel * (0.28 + 0.32 * smoothstep(75.0, 120.0, distCam));
 
   let lit = (diff * ndotl + spec * ndotl) * sunCol + diff * hemi * ao + emissive + rim;
-  return vec4<f32>(clampSuitHdr(lit * alpha), 1.0);
+  return vec4<f32>(clampSuitHdr(lit * alpha), alpha);
 }

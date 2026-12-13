@@ -289,7 +289,15 @@ export async function createExplorerSuitRig(
     fragment: {
       module: shaderMod,
       entryPoint: 'fsSuit',
-      targets: [{ format: SCENE_COLOR_FORMAT }],
+      targets: [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ],
     },
     primitive: { topology: 'triangle-list', cullMode: 'back', frontFace: 'cw' },
   };
