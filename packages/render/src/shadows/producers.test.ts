@@ -29,7 +29,7 @@ import {
   HeightfieldPart,
 } from './heightfield.ts';
 import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
-import { HF_ROWS_PER_FRAME, HF_TEXELS } from './heightfield-math.ts';
+import { HF_ROWS_PER_FRAME, HF_ROWS_PER_FRAME_BY_LEVEL, HF_TEXELS } from './heightfield-math.ts';
 import { SHADOW_UNIFORM_OFFSETS } from './layout.ts';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
@@ -1031,6 +1031,11 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     } as unknown as Parameters<HeightfieldPart['encode']>[0];
     hf.encode(ctx, resources);
     expect(dispatches).toEqual([[HF_TEXELS / wgX, HF_ROWS_PER_FRAME / wgY]]);
+    dispatches.length = 0;
+    hf.encode({ ...ctx, quality: 'low' } as typeof ctx, resources);
+    expect(dispatches).toEqual([[HF_TEXELS / wgX, HF_ROWS_PER_FRAME_BY_LEVEL.laptop / wgY]]);
+    expect(HF_ROWS_PER_FRAME_BY_LEVEL.laptop).toBe(16);
+    expect(HF_ROWS_PER_FRAME_BY_LEVEL.laptop % wgY).toBe(0);
     hf.destroy();
     resources.release();
 

@@ -17,6 +17,7 @@ import {
 import { type HifiAtmosParams, hifiAtmosParams } from './model.ts';
 import { LUTS_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
+  buildTransmittanceLutWasm,
   hasAtmosHifiLutsWasmRuntime,
   resetAtmosHifiLutsWasmCacheForTests,
   setForceAtmosHifiLutsWasmFallback,
@@ -181,6 +182,17 @@ describe('render/atmosphere-hifi WAT/WASM SIMD LUT kernel (#736)', () => {
       4,
     );
     expect(svNaN.data.length).toBe(8 * 4 * 4);
+  });
+
+  it('bounds linear memory at 256 pages (16 MiB) and fails closed on oversized LUTs (#5830)', () => {
+    const mod = new WebAssembly.Module(Buffer.from(LUTS_KERNEL_WASM_B64, 'base64'));
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(6 * 65_536);
+    expect(() => mem.grow(251)).toThrow(RangeError);
+
+    const params = hifiAtmosParams(skyPresetById('great').spec);
+    expect(buildTransmittanceLutWasm(params, 2048, 2048, 8)).toBeNull();
   });
 
   it('meets Rule-9 CPU budgets for Transmittance, MultiScatter, and SkyView LUT bakes via measureBudget', async () => {

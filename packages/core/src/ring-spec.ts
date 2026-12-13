@@ -130,6 +130,12 @@ export interface RingSpec {
   /** Pluggable world-generation profile id (`'ring-v1'` when omitted). */
   generator?: WorldGeneratorId;
   /**
+   * Optional terrain elevation generator version (`#5876` / Wave 45-A):
+   * - `undefined | 1`: legacy `v1` elevation generator preserved bit-for-bit exact (existing `/w/` worlds).
+   * - `2`: Wave 45-A organic smooth-terrain generator.
+   */
+  readonly terrainVersion?: 1 | 2;
+  /**
    * Physical light sources of a closed cylinder (`ends === 'caps'`); when omitted the cylinder is
    * lit by its `light` scheme as before. Ignored on open rings.
    */

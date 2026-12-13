@@ -64,11 +64,11 @@ export interface ParsedWasmSummary {
   readonly imports: readonly string[];
 }
 
-function toPosix(p: string): string {
+export function toPosix(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
-function listWasmFiles(dir: string): string[] {
+export function listWasmFiles(dir: string, ext = '.wasm'): string[] {
   const out: string[] = [];
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -76,13 +76,13 @@ function listWasmFiles(dir: string): string[] {
       continue;
     }
     const p = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listWasmFiles(p));
-    else if (entry.name.endsWith('.wasm')) out.push(p);
+    if (entry.isDirectory()) out.push(...listWasmFiles(p, ext));
+    else if (entry.name.endsWith(ext)) out.push(p);
   }
   return out.sort();
 }
 
-function readVarUint(
+export function readVarUint(
   bytes: Uint8Array,
   start: number,
   limit = bytes.length,
@@ -105,7 +105,7 @@ function readVarUint(
   return null;
 }
 
-function readName(
+export function readName(
   bytes: Uint8Array,
   start: number,
   limit: number,
@@ -173,7 +173,7 @@ function parseImportSection(bytes: Uint8Array, start: number, end: number): stri
   return pos === end ? imports : null;
 }
 
-function walkWasmSections(
+export function walkWasmSections(
   bytes: Uint8Array,
   onSection: (sectionId: number, start: number, end: number) => string | null,
 ): string | null {
@@ -445,7 +445,7 @@ export function scanWasmSimdOpcodes(bytes: Uint8Array): WasmSimdScanResult | str
   return { hasFixedWidthSimd, relaxedSimdOpcodes, relaxedSimdMnemonics };
 }
 
-function stripWatCommentsAndStrings(src: string): string {
+export function stripWatCommentsAndStrings(src: string): string {
   const out: string[] = [];
   let i = 0;
   let depth = 0;
