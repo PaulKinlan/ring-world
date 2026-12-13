@@ -231,5 +231,5 @@ someone abuse the live site before it is fixed went to Paul privately instead):
 - No server-issued identity (section 6). The biggest gap, and the precondition for
   Paul's agent concern.
 - Identifiers act as short free text into agent context (rule A1.2).
-- No Content-Security-Policy on the game or the admin (S5).
+- Game and admin Content-Security-Policy (S5) — addressed in #4861. The collector enforces a same-origin script, worker and connection policy on preview and production HTML. Only the admin modules and day-link rewrite receive per-request script nonces. Inline styles, speculation rules and WebAssembly compilation remain allowed, not arbitrary inline JavaScript or JS eval. `CSP_MODE=report-only` stages the policy independently of isolation (the local development default). Reports use `/_/reports` unless telemetry is off.
 - Rate limits live in isolate memory only; no limit that holds across isolates (S2) — fixed in #4862 via Workers `ratelimits` bindings (`apps/collector/wrangler.jsonc`) and dual per-identity + per-IP limits on every write route and MCP tool.

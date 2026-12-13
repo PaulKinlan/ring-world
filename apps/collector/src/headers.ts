@@ -4,6 +4,40 @@ import { OG_CARD_ENDPOINT } from './og/route.ts';
 
 export const TELEMETRY_COOKIE = 'arcward_telemetry';
 
+// Only trusted templates request a nonce. Never scan rendered markup for scripts to
+// authorize: that would bless an injected script too. The original Request survives
+// response cloning (OG tags, early hints) until withHeaders runs.
+const scriptNonces = new WeakMap<Request, string>();
+
+export function scriptNonce(request: Request): string {
+  const nonce = scriptNonces.get(request) ?? crypto.randomUUID().replaceAll('-', '');
+  scriptNonces.set(request, nonce);
+  return nonce;
+}
+
+// SHA-256 of buildSpeculationRulesJson() in apps/web/src/skeleton/speculation-rules.ts.
+// Chromium ignores 'inline-speculation-rules' alongside a nonce (day links). The
+// deploy-build browser smoke checks this grant against the actual injected bytes.
+const SPECULATION_RULES = "'sha256-UwZZXLHG1gzOSFdALWdS26nrDNUdQir8ao/sD5ofKHc='";
+
+function documentPolicy(request: Request, optedOut: boolean): string {
+  const nonce = scriptNonces.get(request);
+  return [
+    "default-src 'self'",
+    // WebAssembly and speculation rules do not require JS eval or inline JS.
+    `script-src 'self' 'wasm-unsafe-eval' ${SPECULATION_RULES}${nonce ? ` 'nonce-${nonce}'` : ''}`,
+    "worker-src 'self'",
+    "connect-src 'self'",
+    // Game HUD and admin styles are inline; postcard previews use object URLs.
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' blob: data:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    ...(optedOut ? [] : ['report-to default']),
+  ].join('; ');
+}
+
 /**
  * True when this request has opted out of telemetry: the first-party cookie
  * `arcward_telemetry=off`, or Global Privacy Control (`Sec-GPC: 1`). docs/design/32.
@@ -259,6 +293,15 @@ export function withHeaders(response: Response, request: Request, env: Env): Res
     if (name === 'Vary') appendVary(out.headers, value);
     else if (name === 'Permissions-Policy') appendPermissionsPolicy(out.headers, value);
     else out.headers.set(name, value);
+  }
+  if (isHtml) {
+    // Vite workbenches and the local collector fixture include inline scripts.
+    const reportOnly =
+      (env.CSP_MODE ?? (env.ENV === 'dev' ? 'report-only' : 'enforce')) === 'report-only';
+    out.headers.append(
+      reportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy',
+      documentPolicy(request, opts.optedOut),
+    );
   }
   if (isHtml && isOkOrNotModified && !out.headers.has('Cache-Control')) {
     out.headers.set('Cache-Control', 'no-cache');
