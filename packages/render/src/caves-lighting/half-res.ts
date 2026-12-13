@@ -27,6 +27,7 @@ export class HalfResCompositeState {
   #compPipeLayout: GPUPipelineLayout | null = null;
   #compModule: GPUShaderModule | null = null;
   #compPipeline: GPURenderPipeline | null = null;
+  #compSampler: GPUSampler | null = null;
   #compBindGroup: GPUBindGroup | null = null;
   #boundDepthView: GPUTextureView | null = null;
   #boundHalfView: GPUTextureView | null = null;
@@ -49,7 +50,8 @@ export class HalfResCompositeState {
   prepare(device: GPUDevice, targetW: number, targetH: number): HalfResTargetsInfo | null {
     if (
       targetW * targetH <= HALF_RES_AREA_THRESHOLD ||
-      typeof device.createTexture !== 'function'
+      typeof device.createTexture !== 'function' ||
+      typeof device.createSampler !== 'function'
     ) {
       return null;
     }
@@ -82,12 +84,14 @@ export class HalfResCompositeState {
       this.#boundDepthView !== depthView ||
       this.#boundHalfView !== info.view
     ) {
+      if (!this.#compSampler) return;
       this.#compBindGroup = device.createBindGroup({
         label: 'caves-lighting-composite',
         layout: info.compLayout,
         entries: [
           { binding: 0, resource: depthView },
           { binding: 1, resource: info.view },
+          { binding: 2, resource: this.#compSampler },
         ],
       });
       this.#boundDepthView = depthView;
@@ -137,6 +141,7 @@ export class HalfResCompositeState {
     this.#compPipeLayout = null;
     this.#compModule = null;
     this.#compPipeline = null;
+    this.#compSampler = null;
     this.#compBindGroup = null;
     this.#boundDepthView = null;
     this.#boundHalfView = null;
@@ -158,7 +163,17 @@ export class HalfResCompositeState {
           entries: [
             { binding: 0, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
             { binding: 1, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
+            { binding: 2, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
           ],
+        });
+      const compSampler =
+        this.#compSampler ??
+        device.createSampler({
+          label: 'caves-lighting-half-linear',
+          magFilter: 'linear',
+          minFilter: 'linear',
+          addressModeU: 'clamp-to-edge',
+          addressModeV: 'clamp-to-edge',
         });
       const compPipeLayout =
         this.#compPipeLayout ?? device.createPipelineLayout({ bindGroupLayouts: [compLayout] });
@@ -191,6 +206,7 @@ export class HalfResCompositeState {
       this.#compPipeLayout = compPipeLayout;
       this.#compModule = compModule;
       this.#compPipeline = compPipeline;
+      this.#compSampler = compSampler;
       return compPipeline;
     } catch {
       return null;

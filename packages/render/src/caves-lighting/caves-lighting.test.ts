@@ -1174,8 +1174,8 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(CAVES_LIGHTING_SHADER_F16_WGSL).toContain('alias clv4 = vec4<f16>;');
     for (const src of [CAVES_LIGHTING_SHADER_WGSL, CAVES_LIGHTING_SHADER_F16_WGSL]) {
       expect(src).toContain('fn caveSafeF16Vec4(');
-      expect(src).toContain('let ptFocusH = clv4(');
-      expect(src).toContain('let radialBeam = clv4(clf(1.0))');
+      expect(src).toContain('let w = clv4(');
+      expect(src).toContain('let ptRgb = clv3(');
       expect(src).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
     }
 
@@ -1256,10 +1256,10 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
       expect(src, `${label} uniform quad derivatives`).toContain('dpdxFine(pCQuad)');
       expect(src, `${label} uniform quad derivatives`).toContain('dpdyFine(pCQuad)');
       expect(src, `${label} normalized beam smoothstep`).toContain(
-        'let uBeam = min(sqrt(clv4(min(beamPerp2 * invR2, vec4<f32>(16.0)))), clv4(clf(4.0)));',
+        'let uBeam = min(sqrt(beamPerp2) / max(b.radiusM, vec4<f32>(1e-3)), vec4<f32>(4.0));',
       );
       expect(src, `${label} normalized spot smoothstep`).toContain(
-        'sqrt(clv4(min(horiz2 * invR2, vec4<f32>(64.0)))) / clv4(expandScale)',
+        'let uSpot = min(sqrt(horiz2) / expandR, vec4<f32>(4.0));',
       );
       expect(src, `${label} per-lane dist + fwd mask`).toContain('distMask & fwdOrInside');
       expect(src, `${label} runtime starwell beam guard`).toContain(
@@ -1395,6 +1395,7 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
   });
 
   it('uses pooled half-resolution lighting + bilateral composite on standalone >720p frames with zero steady-state allocations and clean resize/destroy (#5714)', async () => {
+    expect(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL).toContain('textureSampleLevel(halfLitTex');
     expect(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL).toContain('textureLoad(halfLitTex');
     expect(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL).toContain('sameSurf');
     expect(CAVES_LIGHTING_COMPOSITE_SHADER_WGSL).toContain('discard;');
@@ -1423,11 +1424,17 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     (
       raw as unknown as {
         createRenderPipeline: (desc: GPURenderPipelineDescriptor) => GPURenderPipeline;
+        createSampler: () => GPUSampler;
         createTexture: (desc: { size: { width: number; height: number } }) => GPUTexture;
       }
     ).createRenderPipeline = vi.fn(
       (desc: GPURenderPipelineDescriptor) => ({ tag: desc.label }) as unknown as GPURenderPipeline,
     );
+    (
+      raw as unknown as {
+        createSampler: () => GPUSampler;
+      }
+    ).createSampler = vi.fn(() => ({}) as GPUSampler);
     (
       raw as unknown as {
         createTexture: (desc: { size: { width: number; height: number } }) => GPUTexture;

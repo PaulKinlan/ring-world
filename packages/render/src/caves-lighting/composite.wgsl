@@ -4,6 +4,7 @@
 
 @group(0) @binding(0) var depthTex: texture_depth_2d;
 @group(0) @binding(1) var halfLitTex: texture_2d<f32>;
+@group(0) @binding(2) var halfLitSamp: sampler;
 
 struct CompVOut {
   @builtin(position) pos: vec4<f32>,
@@ -20,6 +21,8 @@ fn vs(@builtin(vertex_index) vid: u32) -> CompVOut {
 
 @fragment
 fn fs(in: CompVOut) -> @location(0) vec4<f32> {
+  // Fast 1-tap hardware bilinear upsample for >98% interior smooth / sky pixels;
+  // depthTex quad gradient detects silhouette borders cleanly for exact bilateral fallback.
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
   let hDims = vec2<i32>(textureDimensions(halfLitTex, 0));
   if (dims.x <= 0 || dims.y <= 0 || hDims.x <= 0 || hDims.y <= 0) {
@@ -28,6 +31,20 @@ fn fs(in: CompVOut) -> @location(0) vec4<f32> {
   let dimsM1 = dims - vec2<i32>(1);
   let hDimsM1 = hDims - vec2<i32>(1);
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dimsM1);
+  let dC = textureLoad(depthTex, px, 0);
+  let dxD = abs(dpdxFine(dC));
+  let dyD = abs(dpdyFine(dC));
+  let maxEdgeJump = dC * 0.04;
+  let uv = (vec2<f32>(px) * 0.5 + 0.5) / vec2<f32>(hDims);
+  let linearSample = textureSampleLevel(halfLitTex, halfLitSamp, uv, 0.0);
+
+  if (dxD <= maxEdgeJump && dyD <= maxEdgeJump) {
+    if (linearSample.a <= 1e-4 && dot(linearSample.rgb, linearSample.rgb) <= 1e-8) {
+      discard;
+    }
+    return vec4<f32>(linearSample.rgb, clamp(linearSample.a, 0.0, 0.99));
+  }
+
   let h0 = min(px >> vec2<u32>(1u), hDimsM1);
   let h1 = min(h0 + vec2<i32>(1), hDimsM1);
 
@@ -54,10 +71,8 @@ fn fs(in: CompVOut) -> @location(0) vec4<f32> {
     return s00;
   }
 
-  let dC = textureLoad(depthTex, px, 0);
   let isSurfC = dC > 1e-6;
   let invDC = 1.0 / max(dC, 1e-5);
-
   let p00 = min(h0 * 2, dimsM1);
   let p11 = min(h1 * 2, dimsM1);
   let d00 = textureLoad(depthTex, p00, 0);
