@@ -16,11 +16,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { PrepassPass } from '../prepass/pass.ts';
 import { TerrainPass, flag as terrainFlag } from '../terrain/pass.ts';
 import { assertHardwareGpuTimestampBudget, tierForAdapter } from '../testing/software-adapter.ts';
 import { wireTerrainGroundSamplers } from '../worker.ts';
@@ -32,6 +34,7 @@ import createHeroLandmarksPass, {
 } from './pass.ts';
 import {
   createHeroLandmarkPackScratch,
+  HERO_LANDMARK_ARCHETYPE_COUNT,
   HERO_LANDMARK_INSTANCE_FLOATS,
   HERO_LANDMARKS_FLAG,
   packHeroLandmarksInto,
@@ -585,6 +588,82 @@ describe('HeroLandmarksPass (WebGPU, ?flags=hero-landmarks)', () => {
     expect(terrainPass.sampleResidentHeight(0, 60, 0)).toBeCloseTo(targetGroundH, 4);
     expect(hlPass.stats.lastVisibleCount).toBeGreaterThan(0);
     expect(hlPass.stats.lastDrawCalls).toBeGreaterThan(0);
+    expect(fatalErrors).toEqual([]);
+  });
+
+  it('participates in M1.5 PrepassPass and coalesces into read-only-depth sharedColorPass with <= 3 draws and zero GPU errors (#5716)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+
+    const width = 256;
+    const height = 144;
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set(aimAtNearestLandmark(ring, 40.0), true);
+
+    // Host pass at order 200 opening a read-only-depth sharedColorPass (matching TerrainPass after PrepassPass).
+    const roHostColor: GPURenderPassColorAttachment = {
+      view: undefined as unknown as GPUTextureView,
+      clearValue: { r: 0.03, g: 0.04, b: 0.07, a: 1 },
+      loadOp: 'clear',
+      storeOp: 'store',
+    };
+    const roHostDepth: GPURenderPassDepthStencilAttachment = {
+      view: undefined as unknown as GPUTextureView,
+      depthReadOnly: true,
+    };
+    const roHostDesc: GPURenderPassDescriptor = {
+      label: 'hero-landmarks-ro-depth-host',
+      colorAttachments: [roHostColor],
+      depthStencilAttachment: roHostDepth,
+    };
+    const roDepthHostPass: RenderPass = {
+      name: 'ro-depth-host',
+      order: PASS_ORDER.terrain,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        roHostColor.view = ctx.colorView;
+        roHostDepth.view = ctx.depthView;
+        const p = ctx.encoder.beginRenderPass(roHostDesc);
+        p.end();
+      },
+      destroy() {},
+    };
+
+    const fatalErrors: string[] = [];
+    const prepass = new PrepassPass();
+    const hlPass = new HeroLandmarksPass();
+    hlPass.setGroundSampler(() => 40.0);
+
+    const r = new Renderer({
+      size: { width, height },
+      view,
+      flags: new Set([HIFI_FLAG, flag]),
+      passes: [
+        { id: 'prepass', module: { default: () => prepass, flag: HIFI_FLAG } },
+        { id: 'ro-depth-host', module: { default: () => roDepthHostPass } },
+        { id: 'hero-landmarks', module: { default: () => hlPass, flag } },
+      ],
+      quality: 'high',
+      onFatal: (m) => fatalErrors.push(m),
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(() => r.stats.passes.includes('hero-landmarks'));
+
+    hlPass.setEnabled(false);
+    const bare = (await captureFrame(r)).rgba;
+    expect(hlPass.stats.lastPrepassDrawCalls).toBe(0);
+
+    hlPass.setEnabled(true);
+    const lit = (await captureFrame(r)).rgba;
+    expect(hlPass.stats.lastVisibleCount).toBeGreaterThan(0);
+    expect(hlPass.stats.lastPrepassDrawCalls).toBeGreaterThan(0);
+    expect(hlPass.stats.lastCoalesced).toBe(true);
+    expect(hlPass.stats.lastDrawCalls).toBeGreaterThan(0);
+    expect(hlPass.stats.lastDrawCalls).toBeLessThanOrEqual(HERO_LANDMARK_ARCHETYPE_COUNT);
+    expect(diffPixels(bare, lit, 5)).toBeGreaterThan(100);
     expect(fatalErrors).toEqual([]);
   });
 });
