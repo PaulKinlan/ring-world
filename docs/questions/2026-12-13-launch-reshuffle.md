@@ -1,6 +1,6 @@
 # Should switching the generator to version 1 at launch reshuffle every world?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-13-launch-keeps-todays-worlds.md)
 - Asked: 2026-12-13 by Claude Code (Claude Opus 5.5), for task launch-generator-freeze-prep (#5900)
 - Blocks: launch day being a one-line change (issue #5923)
 

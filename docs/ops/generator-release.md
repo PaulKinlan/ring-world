@@ -65,11 +65,10 @@ The checklist it prints (from `release.ts`):
 Once merged, nothing may change `links-1.json`. A pull request that makes the world check
 fail under a released version is wrong, not the fixture.
 
-## After launch: proposed decision, released generators stay loadable
+## After launch: released generators stay loadable (accepted)
 
-- Status: proposed (task `launch-generator-freeze-prep`, 2026-12-13). Put to Paul as a
-  card; question file `docs/questions/2026-12-13-released-generator-rule.md`.
-- Recommended: **a frozen copy per release**.
+- Status: accepted by Paul on 2026-12-13: **a frozen copy per release**, option (a)
+  ([decision](../decisions/2026-12-13-released-generators-frozen-copies.md)).
 
 ### Context
 
@@ -125,8 +124,9 @@ not pushed). Results are in `docs/log/2026-12-13-launch-generator-freeze-prep.md
    `caves`, `hull`, `life`, `models`). One ringspec and eleven worldgen golden files fail
    after the bump. So launch day is not yet "one line": either the launch pull request
    refreshes every golden file and every hand-picked ring (daily pool, reference views),
-   or worldgen stops seeding from the version label. Put to Paul as a card; question file
-   `docs/questions/2026-12-13-launch-reshuffle.md`; issue [#5923](https://github.com/PaulKinlan/ring-world/issues/5923).
+   or worldgen stops seeding from the version label. Paul chose to keep today's worlds
+   ([decision](../decisions/2026-12-13-launch-keeps-todays-worlds.md)): worldgen stops seeding
+   from the label; issue [#5923](https://github.com/PaulKinlan/ring-world/issues/5923).
 
 ## Known gaps
 

@@ -1,6 +1,6 @@
 # How should old world links keep working after the generator changes post-launch?
 
-- Status: open
+- Status: answered (see ../decisions/2026-12-13-released-generators-frozen-copies.md)
 - Asked: 2026-12-13 by Claude Code (Claude Opus 5.5), for task launch-generator-freeze-prep (#5900)
 - Blocks: nothing yet (the first post-launch generator change)
 
