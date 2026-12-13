@@ -20,7 +20,8 @@
     "test": "vitest run --passWithNoTests",
     "test:node": "vitest run --passWithNoTests",
     "manifest:write": "node ../../tools/check/src/content-manifest-cli.ts --write",
-    "manifest:check": "node ../../tools/check/src/content-manifest-cli.ts --check"
+    "manifest:check": "node ../../tools/check/src/content-manifest-cli.ts --check",
+    "bench": "vitest bench --run"
   },
   "dependencies": {
     "@arcward/core": "workspace:*"

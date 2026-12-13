@@ -4,7 +4,9 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { resolveServerIdentity } from '../day-atlas/identity.ts';
 import type { Env } from '../env.ts';
+import { testSession } from '../identity/fixtures.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { route } from '../router.ts';
 import { HourlyEditRateLimiter } from '../shared-edits/store.ts';
@@ -78,14 +80,16 @@ function makeEnv(db: D1Database, envMode: Env['ENV'] = 'dev'): Env {
   };
 }
 
-function postJson(url: string, body: unknown, contentType = 'application/json'): Request {
-  return new Request(url, {
-    method: 'POST',
-    headers: { 'Content-Type': contentType },
-    body: typeof body === 'string' ? body : JSON.stringify(body),
-  });
+function postAs(headers: Record<string, string>) {
+  return (url: string, body: unknown, contentType = 'application/json'): Request => {
+    return new Request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType, ...headers },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+  };
 }
-
+const anonymousPost = postAs({});
 const SAFE_POS = { ts0: 4, s: 48, u: 120, h: 12 };
 
 function makeDigOp(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -116,6 +120,51 @@ function makeBuildOp(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
+describe('verified build owners', () => {
+  it('ignores claimed authors, including a copied real id, before ownership and replay checks', async () => {
+    const { db } = makeSqliteD1();
+    const env = makeEnv(db);
+    const url = 'https://arcward.app/_/w/amber-hollow/edits';
+    const placed = await handleSharedEdits(
+      anonymousPost(url, makeBuildOp({ authorKind: 'agent', authorId: 'agent:fake:owner' })),
+      env,
+    );
+    expect(placed.status).toBe(201);
+    const ownerCookie = placed.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const owner = ownerCookie.slice('arcward_id='.length).split('.')[0];
+    expect(owner).toMatch(/^p_[a-f0-9]{32}$/);
+    expect(await placed.json()).toMatchObject({ op: { authorId: owner, authorKind: 'human' } });
+    const { chunk, rs, ru } = chunkAndRegionForPos(SAFE_POS, CIRC_M);
+    const remove = () =>
+      anonymousPost(
+        url,
+        makeBuildOp({
+          authorId: owner,
+          clientOpId: 'remove-copy',
+          action: 'remove',
+          ...chunk,
+          rs,
+          ru,
+          payload: {},
+        }),
+      );
+    const other = await testSession(env);
+    const overwrite = await handleSharedEdits(
+      postAs(other.human)(url, makeBuildOp({ authorId: owner, clientOpId: 'replace-owner' })),
+      env,
+    );
+    expect(overwrite.status).toBe(403);
+    const attempt = remove();
+    attempt.headers.set('Cookie', other.human.Cookie);
+    const theft = await handleSharedEdits(attempt, env);
+    expect(theft.status).toBe(403);
+    expect(await theft.json()).toMatchObject({ code: 'forbidden_owner' });
+    const valid = remove();
+    valid.headers.set('Cookie', ownerCookie);
+    expect((await handleSharedEdits(valid, env)).status).toBe(201);
+  });
+});
+
 describe('isSharedEditsPath routing predicate', () => {
   it('matches only /_/w/:ringKey/edits and subpaths without intercepting Phase-1 world routes', () => {
     expect(isSharedEditsPath('/_/w/amber-hollow/edits')).toBe(true);
@@ -132,6 +181,8 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
   it('submits ops (201), deduplicates retries (200), rejects conflicts (409), and streams chunk edits', async () => {
     const { db } = makeSqliteD1();
     const env = makeEnv(db);
+    const session = await testSession(env);
+    const postJson = postAs(session.human);
     const limiter = new HourlyEditRateLimiter(10, 5);
     const opts = { circumferenceM: CIRC_M, limiter, now: () => 1_700_000_000_000 };
 
@@ -185,7 +236,7 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
 
     // 4. Add an agent build op in the same chunk -> 201
     const res4 = await handleSharedEdits(
-      postJson(
+      postAs(session.agent)(
         'https://arcward.app/_/w/amber-hollow/edits',
         makeBuildOp({
           clientOpId: 'op-agent-build-1',
@@ -230,6 +281,13 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     const humanJson = (await getHumanOnly.json()) as { ops: { authorKind: string }[] };
     expect(humanJson.ops).toHaveLength(1);
     expect(humanJson.ops[0]?.authorKind).toBe('human');
+    const rollback = await handleAdminSharedEditsRollback(
+      postJson('https://arcward.app/admin/api/world/rollback-edits', {
+        authorId: session.playerId,
+      }),
+      env,
+    );
+    expect(await rollback.json()).toMatchObject({ hiddenCount: 2 });
   });
 
   it('enforces 35 m spawn protected zone (wrap-safe), build ownership (403), and hourly quota (429)', async () => {
@@ -239,6 +297,7 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     const opts = { circumferenceM: CIRC_M, limiter, now: () => 1_700_000_000_000 };
 
     // Inside default 35 m spawn-origin zone via wrap across s = circumferenceM - 10 m
+    const postJson = postAs((await testSession(env)).human);
     const wrappedNearSpawn = { ts0: CIRC_M / TILE_BASE_M - 1, s: TILE_BASE_M - 10, u: 0, h: 5 };
     expect(DEFAULT_SPAWN_PROTECTED_ZONE.radiusM).toBe(35);
     const resSpawn = await handleSharedEdits(
@@ -268,7 +327,7 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
 
     // Another author attempting build remove -> 403 forbidden_owner
     const stolen = await handleSharedEdits(
-      postJson('https://arcward.app/_/w/amber-hollow/edits', {
+      anonymousPost('https://arcward.app/_/w/amber-hollow/edits', {
         kind: 'build',
         action: 'remove',
         entityId: 'wall-01',
@@ -336,6 +395,8 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     const { db } = makeSqliteD1();
     const env = makeEnv(db);
     const limiter = new HourlyEditRateLimiter(100, 100);
+    const session = await testSession(env);
+    const postJson = postAs(session.human);
     const rollbackLimiter = new RateLimiter(2, 0.01);
     const opts = {
       circumferenceM: CIRC_M,
@@ -437,7 +498,7 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     // Authoritative ring-scoped rollback behind /admin hides amber-hollow edits & invalidates snapshot
     const rbRes = await handleAdminSharedEditsRollback(
       postJson('https://arcward.app/admin/api/world/rollback-edits', {
-        authorId: 'explorer-ada',
+        authorId: session.playerId,
         ringKey: 'amber-hollow',
       }),
       env,
@@ -481,7 +542,7 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     // Admin global rollback hides remaining cobalt-arch edit
     const adminRb = await handleAdminSharedEditsRollback(
       postJson('https://arcward.app/admin/api/world/rollback-edits', {
-        authorId: 'explorer-ada',
+        authorId: session.playerId,
       }),
       env,
     );
@@ -489,7 +550,7 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     expect(adminRb.headers.get('Cache-Control')).toBe('no-store');
     expect(await adminRb.json()).toMatchObject({
       ok: true,
-      authorId: 'explorer-ada',
+      authorId: session.playerId,
       hiddenCount: 1,
       invalidatedChunks: 0,
     });
@@ -498,6 +559,8 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
   it('rejects malformed methods, media types, oversized bodies, invalid params, and unauthed admin calls', async () => {
     const { db } = makeSqliteD1();
     const devEnv = makeEnv(db, 'dev');
+    const session = await testSession(devEnv);
+    const postJson = postAs(session.human);
     const prodEnv = makeEnv(db, 'prod');
 
     // Wrong methods -> 405
@@ -637,7 +700,7 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     expect(routedPost.status).toBe(201);
     const routedAdmin = await route(
       postJson('https://arcward.app/admin/api/world/rollback-edits', {
-        authorId: 'explorer-ada',
+        authorId: session.playerId,
         ringKey: 'amber-hollow',
       }),
       devEnv,
@@ -647,9 +710,74 @@ describe('Phase-3 shared-edits HTTP routes (/_/w/:ringKey/edits*)', () => {
     expect(routedAdmin.headers.get('Cache-Control')).toBe('no-store');
     expect(await routedAdmin.json()).toMatchObject({
       ok: true,
-      authorId: 'explorer-ada',
+      authorId: session.playerId,
       ringKey: 'amber-hollow',
       hiddenCount: 1,
     });
+  });
+
+  it('reports verified viewerAuthorId on chunk GET from signed cookies across two jars without minting or leaking signatures (#5571)', async () => {
+    const { db } = makeSqliteD1();
+    const env = makeEnv(db);
+    const mintReq = () => new Request('https://arcward.app/w/amber-hollow');
+    const idA = await resolveServerIdentity(mintReq(), env);
+    const idB = await resolveServerIdentity(mintReq(), env);
+    expect(idA.ok && idA.setCookie).toBeTruthy();
+    expect(idB.ok && idB.setCookie).toBeTruthy();
+    if (!idA.ok || !idA.setCookie || !idB.ok || !idB.setCookie) return;
+
+    const cookiePairA = idA.setCookie.split(';')[0] ?? '';
+    const cookiePairB = idB.setCookie.split(';')[0] ?? '';
+    const sigA = cookiePairA.split('.')[1] ?? '';
+    const sigB = cookiePairB.split('.')[1] ?? '';
+    expect(sigA).toMatch(/^[0-9a-f]{64}$/);
+    expect(sigB).toMatch(/^[0-9a-f]{64}$/);
+    expect(idA.playerId).not.toBe(idB.playerId);
+
+    const chunkUrl = 'https://arcward.app/_/w/amber-hollow/edits/1/0/0?since=0';
+
+    // Jar A gets its verified playerId with no Set-Cookie and zero signature leakage.
+    const resA = await handleSharedEdits(
+      new Request(chunkUrl, { headers: { Cookie: cookiePairA } }),
+      env,
+    );
+    expect(resA.status).toBe(200);
+    expect(resA.headers.get('Cache-Control')).toBe('no-store');
+    expect(resA.headers.get('Vary')).toBe('Cookie');
+    expect(resA.headers.get('Set-Cookie')).toBeNull();
+    const textA = await resA.text();
+    expect(textA).not.toContain(sigA);
+    expect(textA).not.toContain('arcward_id=');
+    expect((JSON.parse(textA) as { viewerAuthorId: string | null }).viewerAuthorId).toBe(
+      idA.playerId,
+    );
+
+    // Jar B gets its distinct verified playerId with zero signature leakage.
+    const resB = await handleSharedEdits(
+      new Request(chunkUrl, { headers: { Cookie: cookiePairB } }),
+      env,
+    );
+    expect(resB.status).toBe(200);
+    expect(resB.headers.get('Set-Cookie')).toBeNull();
+    const textB = await resB.text();
+    expect(textB).not.toContain(sigB);
+    expect((JSON.parse(textB) as { viewerAuthorId: string | null }).viewerAuthorId).toBe(
+      idB.playerId,
+    );
+
+    // Anonymous, unrelated-cookie, tampered-signature, and spoofed query-string GETs return null without minting.
+    for (const req of [
+      new Request(chunkUrl),
+      new Request(chunkUrl, { headers: { Cookie: 'theme=dark; other_arcward_id=ignored' } }),
+      new Request(chunkUrl, {
+        headers: { Cookie: `arcward_id=${idA.playerId}.${'0'.repeat(64)}` },
+      }),
+      new Request(`${chunkUrl}&viewerAuthorId=${idA.playerId}&viewerId=${idB.playerId}`),
+    ]) {
+      const res = await handleSharedEdits(req, env);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Set-Cookie')).toBeNull();
+      expect(((await res.json()) as { viewerAuthorId: string | null }).viewerAuthorId).toBeNull();
+    }
   });
 });

@@ -363,34 +363,20 @@ export async function submitSharedEditOp(
     };
   }
 
-  // 4. Author ownership enforcement on `build` `remove`.
-  if (op.kind === 'build' && op.action === 'remove') {
-    const ownerRow = await db
-      .prepare(
-        `SELECT author_id FROM shared_edit_ops
-         WHERE ring_key = ?1 AND kind = 'build' AND action = 'place'
-           AND entity_id = ?2 AND hidden = 0
-         ORDER BY seq DESC LIMIT 1`,
-      )
-      .bind(ringKey, op.entityId)
-      .first<{ author_id: string }>();
-    if (ownerRow && ownerRow.author_id !== op.authorId) {
-      return {
-        ok: false,
-        status: 403,
-        code: 'forbidden_owner',
-        error: 'cannot remove a build part placed by another author',
-      };
-    }
-  }
-
-  // 5. Persist authoritative op.
+  // Guard the insert itself, including re-placement: a second writer must not
+  // become the latest owner by reusing an existing part id before removing it.
   const inserted = await db
     .prepare(
       `INSERT INTO shared_edit_ops (
          ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action,
          entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json
-       ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15)
+       ) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15
+       WHERE ?7 != 'build' OR ?11 = COALESCE((
+         SELECT author_id FROM shared_edit_ops
+         WHERE ring_key = ?1 AND kind = 'build' AND action = 'place'
+           AND entity_id = ?9 AND hidden = 0
+         ORDER BY seq DESC LIMIT 1
+       ), CASE WHEN ?8 = 'place' THEN ?11 END)
        RETURNING seq`,
     )
     .bind(
@@ -412,7 +398,14 @@ export async function submitSharedEditOp(
     )
     .first<{ seq: number }>();
 
-  const seq = inserted?.seq ?? 0;
+  if (!inserted)
+    return {
+      ok: false,
+      status: 403,
+      code: 'forbidden_owner',
+      error: 'cannot modify a build part without ownership',
+    };
+  const seq = inserted.seq;
   const threshold = opts.compactionThreshold ?? SHARED_EDIT_COMPACTION_THRESHOLD;
   const { chunkOpCount, needsCompaction } = await readChunkCompactionState(
     db,
@@ -647,12 +640,16 @@ export async function rollbackSharedEditsByAuthor(
   const ringKey = rawRingKey !== undefined ? parseRingKey(rawRingKey) : null;
   if (rawRingKey !== undefined && !ringKey) return { hiddenCount: 0, invalidatedChunks: 0 };
 
+  // A player rollback covers the delegated slot. An agent-only rollback stays narrow.
+  const authors = /^p_[0-9a-f]{32}$/.test(safeAuthor)
+    ? "author_id IN (?1, 'agent:' || ?1 || ':1')"
+    : 'author_id = ?1';
   const affectedChunksRes = ringKey
     ? await db
         .prepare(
           `SELECT DISTINCT ring_key, chunk_x, chunk_y, chunk_z
            FROM shared_edit_ops
-           WHERE author_id = ?1 AND ring_key = ?2 AND hidden = 0`,
+           WHERE ${authors} AND ring_key = ?2 AND hidden = 0`,
         )
         .bind(safeAuthor, ringKey)
         .all<{ ring_key: string; chunk_x: number; chunk_y: number; chunk_z: number }>()
@@ -660,7 +657,7 @@ export async function rollbackSharedEditsByAuthor(
         .prepare(
           `SELECT DISTINCT ring_key, chunk_x, chunk_y, chunk_z
            FROM shared_edit_ops
-           WHERE author_id = ?1 AND hidden = 0`,
+           WHERE ${authors} AND hidden = 0`,
         )
         .bind(safeAuthor)
         .all<{ ring_key: string; chunk_x: number; chunk_y: number; chunk_z: number }>();
@@ -671,14 +668,14 @@ export async function rollbackSharedEditsByAuthor(
     ? await db
         .prepare(
           `UPDATE shared_edit_ops SET hidden = 1
-           WHERE author_id = ?1 AND ring_key = ?2 AND hidden = 0`,
+           WHERE ${authors} AND ring_key = ?2 AND hidden = 0`,
         )
         .bind(safeAuthor, ringKey)
         .run()
     : await db
         .prepare(
           `UPDATE shared_edit_ops SET hidden = 1
-           WHERE author_id = ?1 AND hidden = 0`,
+           WHERE ${authors} AND hidden = 0`,
         )
         .bind(safeAuthor)
         .run();
