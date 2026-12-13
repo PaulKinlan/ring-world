@@ -99,7 +99,8 @@ const CRAFT_GHOST_TIERS = new Set<string>(['flycycle', 'ship']);
 
 const RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,95}$/;
 const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
-const AGENT_ID_RE = /^agent:[a-z0-9][a-z0-9_-]{0,23}:[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
+const AGENT_ID_RE =
+  /^agent:(?:p_[0-9a-f]{32}|[a-z0-9][a-z0-9_-]{0,23}):[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}$/;
 const COURSE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const INT32_MIN = -0x80000000;
 const INT32_MAX = 0x7fffffff;

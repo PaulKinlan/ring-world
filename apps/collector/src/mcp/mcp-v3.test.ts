@@ -8,6 +8,7 @@ import {
   unregisterWorldGenerator,
 } from '@arcward/worldgen';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { testSession } from '../identity/fixtures.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { HourlyEditRateLimiter } from '../shared-edits/store.ts';
 import { startTestWorker, type TestWorker } from '../test/worker.ts';
@@ -104,13 +105,13 @@ const AGENT_HEADERS = {
   'X-Arcward-Agent-Id': 'agent:gemini:mcp-v3-scout',
 };
 
-function callTool(name: string, args: Record<string, unknown>, id = 1): Request {
+function toolRequest(headers: HeadersInit, name: string, args: Record<string, unknown>): Request {
   return new Request('https://arcward.app/mcp', {
     method: 'POST',
-    headers: AGENT_HEADERS,
+    headers,
     body: JSON.stringify({
       jsonrpc: '2.0',
-      id,
+      id: 1,
       method: 'tools/call',
       params: { name, arguments: args },
     }),
@@ -129,7 +130,7 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
     });
     try {
       const env = makeEnv(db);
-      const res = await handleMcp(callTool('list_world_generators', {}), env, {
+      const res = await handleMcp(toolRequest(AGENT_HEADERS, 'list_world_generators', {}), env, {
         readLimiter: new RateLimiter(50, 50),
       });
       expect(res.status).toBe(200);
@@ -183,6 +184,9 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
     const { db, close } = createSqliteD1();
     try {
       const env = makeEnv(db);
+      const session = await testSession(env);
+      // Keep a conflicting client hint: the credential must determine the stored author.
+      const callTool = toolRequest.bind(null, { ...AGENT_HEADERS, ...session.agent });
       const opts = {
         writeLimiter: new RateLimiter(50, 50),
         sharedEditLimiter: new HourlyEditRateLimiter(256, 2),
@@ -259,7 +263,7 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
       };
       expect(placedBody.result.structuredContent.ok).toBe(true);
       expect(placedBody.result.structuredContent.duplicate).toBe(false);
-      expect(placedBody.result.structuredContent.op.authorId).toBe('agent:gemini:mcp-v3-scout');
+      expect(placedBody.result.structuredContent.op.authorId).toBe(session.agentId);
       expect(placedBody.result.structuredContent.op.authorKind).toBe('agent');
 
       // 4. Idempotent retry returns duplicate: true with same seq (does not burn quota)
@@ -340,6 +344,10 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
       };
 
       const env = makeEnv(db, { REGION_SHARD_DO: fakeDoNs });
+      const session = await testSession(env);
+      const callTool = toolRequest.bind(null, { ...AGENT_HEADERS, ...session.agent });
+      // The presence wire splits the owner at the 24-character provider limit (#5570).
+      const authorId = `agent:${session.playerId.slice(0, 24)}:${session.playerId.slice(24)}-1`;
       const opts = {
         readLimiter: new RateLimiter(50, 50),
         onAgentPose: (ev: McpAgentPresenceEvent) => {
@@ -389,7 +397,7 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
       expect(doCalls[0]?.shardName).toBe('v1:amber-hollow:0:0');
       expect(doCalls[0]?.path).toBe('/internal/agent-pose');
       expect(doCalls[0]?.body).toMatchObject({
-        authorId: 'agent:gemini:mcp-v3-scout',
+        authorId,
         form: 'explorer',
         mode: 'walk',
       });
@@ -412,7 +420,7 @@ describe('Remote Headless MCP v3: generators, shared edits & optional presence h
       expect(doCalls).toHaveLength(2);
       expect(cancelledBodies).toBe(2);
       expect(doCalls[1]?.body).toMatchObject({
-        authorId: 'agent:gemini:mcp-v3-scout',
+        authorId,
         form: 'flycycle',
         mode: 'flycycle',
       });
@@ -491,9 +499,11 @@ describe('Remote Headless MCP v3 live workerd + D1 E2E', () => {
     ).toBe(6);
 
     // 2. Private /r/ submit_shared_edit rejected in workerd with 403
+    const session = await testSession(w);
+    const headers = { ...AGENT_HEADERS, ...session.agent };
     const privReject = await w.fetch('/mcp', {
       method: 'POST',
-      headers: AGENT_HEADERS,
+      headers,
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 11,
@@ -515,7 +525,7 @@ describe('Remote Headless MCP v3 live workerd + D1 E2E', () => {
     // 3. Valid /w/ build persisted in real D1 shared_edit_ops via workerd
     const buildRes = await w.fetch('/mcp', {
       method: 'POST',
-      headers: AGENT_HEADERS,
+      headers,
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 12,
@@ -541,16 +551,23 @@ describe('Remote Headless MCP v3 live workerd + D1 E2E', () => {
     });
     expect(buildRes.status).toBe(200);
     const buildBody = (await buildRes.json()) as {
-      result: { structuredContent: { ok: boolean; seq: number; op: { authorKind: string } } };
+      result: {
+        structuredContent: {
+          ok: boolean;
+          seq: number;
+          op: { authorId: string; authorKind: string };
+        };
+      };
     };
     expect(buildBody.result.structuredContent.ok).toBe(true);
     expect(buildBody.result.structuredContent.seq).toBeGreaterThan(0);
+    expect(buildBody.result.structuredContent.op.authorId).toBe(session.agentId);
     expect(buildBody.result.structuredContent.op.authorKind).toBe('agent');
 
     // 4. Shared observe_surroundings with unbound REGION_SHARD_DO succeeds with zero error
     const obsRes = await w.fetch('/mcp', {
       method: 'POST',
-      headers: AGENT_HEADERS,
+      headers,
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 13,

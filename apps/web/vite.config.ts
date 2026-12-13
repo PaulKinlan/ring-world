@@ -12,6 +12,7 @@ import {
   type Plugin,
   build as viteBuild,
 } from 'vite';
+import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
 import { surfaces } from './dev/surfaces.ts';
 import { workbenches } from './dev/workbenches.ts';
@@ -393,6 +394,7 @@ export default defineConfig(({ command }) => {
         ? [
             surfaces(repo),
             models(repo),
+            flagManifest(repo),
             serviceWorker(currentBuildId),
             workbenches(repo, resolve(import.meta.dirname, 'node_modules/.cache/arcward-wb')),
             cloudflare({
@@ -407,6 +409,6 @@ export default defineConfig(({ command }) => {
               ...cloudflareDevOptions(),
             }),
           ]
-        : [surfaces(repo), models(repo), serviceWorker(currentBuildId)],
+        : [surfaces(repo), models(repo), flagManifest(repo), serviceWorker(currentBuildId)],
   };
 });
