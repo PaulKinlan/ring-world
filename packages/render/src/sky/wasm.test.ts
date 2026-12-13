@@ -19,6 +19,7 @@ import { skyPresetById } from './presets.ts';
 import {
   getSkyOverviewWasmBytes,
   isSkyOverviewWasmAvailable,
+  runDownsampleOverviewBandWasm,
   setSkyOverviewWasmFallbackForTests,
 } from './wasm.ts';
 
@@ -231,6 +232,27 @@ describe('render/sky overview WAT/WASM kernel (Node)', () => {
     expect(buildAlbedoMipLevels(fallbackOv.albedo, 128, 16)).toEqual(
       buildAlbedoMipLevelsTs(expectedOv.albedo, 128, 16),
     );
+  });
+
+  it('bounds linear memory at 512 pages (32 MiB) and fails closed on oversized bands (#5830)', () => {
+    const mod = new WebAssembly.Module(getSkyOverviewWasmBytes() as BufferSource);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(65_536);
+    expect(() => mem.grow(512)).toThrow(RangeError);
+
+    expect(
+      runDownsampleOverviewBandWasm(
+        new Uint8Array(0),
+        new Float32Array(0),
+        8192,
+        4096,
+        1024,
+        2,
+        new Uint8Array(0),
+        new Uint16Array(0),
+      ),
+    ).toBe(false);
   });
 
   it('meets Rule-9 constant budgets under measureBudget for stand-in, downsample band, and mip pyramid', async () => {

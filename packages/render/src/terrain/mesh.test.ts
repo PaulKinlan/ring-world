@@ -98,6 +98,31 @@ describe('terrain 65x65 grid + skirt mesh', () => {
     }
   });
 
+  it('orders surface indices into cache-friendly strips with < 1.25 ACMR on a 32-entry FIFO PTVC (#5834)', () => {
+    const measureAcmr = (indices: Uint16Array, surfaceIdxCount: number, cacheSize = 32): number => {
+      const fifo: number[] = [];
+      let misses = 0;
+      for (let i = 0; i < surfaceIdxCount; i++) {
+        const v = indices[i] as number;
+        if (!fifo.includes(v)) {
+          misses++;
+          fifo.push(v);
+          if (fifo.length > cacheSize) fifo.shift();
+        }
+      }
+      return misses / (surfaceIdxCount / 3);
+    };
+    const mesh = buildTerrainGridMesh();
+    const fineSurfaceIdx = TILE_QUADS * TILE_QUADS * 6;
+    const fineAcmr = measureAcmr(mesh.indices, fineSurfaceIdx);
+    // Row-major 65x65 misses every row (~1.01/tri = 2.02x verts); 8-wide strips hit < 0.60/tri (~1.16x verts).
+    expect(fineAcmr).toBeLessThan(0.65);
+    const coarse = buildTerrainCoarseIndices(TILE_QUADS, 2);
+    const coarseSurfaceIdx = (TILE_QUADS / 2) * (TILE_QUADS / 2) * 6;
+    const coarseAcmr = measureAcmr(coarse, coarseSurfaceIdx);
+    expect(coarseAcmr).toBeLessThan(0.65);
+  });
+
   it('rejects invalid quads, non-divisor/non-positive step, and Uint16 overflow (#691)', () => {
     expect(() => buildTerrainGridMesh(0)).toThrow(RangeError);
     expect(() => buildTerrainGridMesh(Number.NaN)).toThrow(RangeError);

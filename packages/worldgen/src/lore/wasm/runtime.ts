@@ -68,6 +68,7 @@ const B64_LUT = new Int16Array(128).fill(-1);
 for (let i = 0; i < B64_ALPHA.length; i++) {
   B64_LUT[B64_ALPHA.charCodeAt(i)] = i;
 }
+B64_LUT[61] = 0;
 
 const MAX_SIG_CACHE = 512;
 const lineSigCache = new Map<number, string>();

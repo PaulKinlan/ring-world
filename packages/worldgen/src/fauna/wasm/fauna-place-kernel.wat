@@ -7,7 +7,7 @@
   ;; lattice caching, strictly <= 4,096 B compiled so `new WebAssembly.Module` succeeds
   ;; synchronously on main threads, Web Workers, and Node without async public APIs.
   ;;
-  ;; Memory layout (2 pages = 128 KiB):
+  ;; Memory layout (1 page = 64 KiB):
   ;;   0      ..  2047 : GX[256] (f64)
   ;;   2048   ..  4095 : GY[256] (f64)
   ;;   4096   ..  4111 : OCT_H0_BUILDER[4] (i32)
@@ -39,7 +39,7 @@
   ;;   13448  .. 13483 : PROV_SI[9] (i32)
 
   (import "env" "dsin" (func $dsin (param f64) (result f64)))
-  (memory (export "mem") 2)
+  (memory (export "mem") 1 1)
 
   (global $prevIx (mut i32) (i32.const -2147483648))
   (global $prevIy (mut i32) (i32.const -2147483648))
