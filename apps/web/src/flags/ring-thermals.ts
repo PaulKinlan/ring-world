@@ -13,7 +13,6 @@ const flag: FeatureFlag = {
     milestone: 'm3-living-ring',
     description: 'Spin-driven thermal updrafts, spire uplifts & variometer HUD (KeyL).',
   },
-  defaultEnabled: true,
   turnsOn:
     'Ringworld thermal physics (terminator surfing, spire uplifts, rim cascades) and lift-variometer HUD (KeyL)',
   apply(app: App) {

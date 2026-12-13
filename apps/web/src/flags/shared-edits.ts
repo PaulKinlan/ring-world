@@ -19,7 +19,6 @@ const flag: FeatureFlag = {
     description:
       'Phase-3 collaborative synced digging & building on /w/ shared worlds with optimistic rollback (Alt+Shift+X).',
   },
-  defaultEnabled: true,
   turnsOn:
     'Phase-3 shared-world digging & building optimistic delta sync, server rollback & AI edit filter (Alt+Shift+X, /w/ only)',
   apply(app) {
