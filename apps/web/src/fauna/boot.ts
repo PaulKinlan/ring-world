@@ -64,6 +64,7 @@ import {
   type FaunaGuideStorageLike,
 } from './guide.ts';
 import { resolveFaunaHabitatContext } from './habitat-flavor.ts';
+import { buildFaunaRenderSpecs, hasNoModularFaunaFlag } from './modular-flag.ts';
 import {
   createFaunaBatchPacker,
   createFaunaRenderSender,
@@ -134,6 +135,7 @@ export interface AttachFaunaOptions {
     readonly seed?: bigint | number;
   }) => FaunaAudioController;
   readonly showGuideTrigger?: boolean;
+  readonly modularFaunaEnabled?: boolean;
 }
 
 interface MutableWorldAudioInput {
@@ -207,25 +209,16 @@ function clamp01(x: number): number {
   return x > 0 ? Math.min(x, 1) : 0;
 }
 
-function buildRenderSpecs(catalog: FaunaCatalog): FaunaSpeciesRenderSpec[] {
-  return catalog.species.map((sp) => ({
-    id: sp.id,
-    bodyPlan: sp.bodyPlan,
-    bodyLengthM: sp.bodyLengthM,
-    shoulderHeightM: sp.shoulderHeightM,
-    cruiseSpeedMps: sp.cruiseSpeedMps,
-    baseRgb: sp.baseRgb,
-    accentRgb: sp.accentRgb,
-  }));
-}
-
 /**
  * Attaches the lazy `?flags=fauna` end-to-end simulation (`@arcward/sim`), render MessagePort
  * bridge (`render-fauna`), and gesture-gated audio + accessibility cue loop (`@arcward/audio`)
  * to `app`.
  */
 export function attachFaunaExperience(
-  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+  app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> & {
+    readonly flags?: readonly string[];
+    readonly address?: { readonly flags?: readonly string[] };
+  },
   opts: AttachFaunaOptions = {},
 ): FaunaController {
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
@@ -270,9 +263,14 @@ export function attachFaunaExperience(
     opts.dispatchSimCall ?? triggerFaunaCall;
 
   const packer = createFaunaBatchPacker(FAUNA_MAX_CREATURES);
+  const modularFaunaEnabled =
+    typeof opts.modularFaunaEnabled === 'boolean'
+      ? opts.modularFaunaEnabled
+      : !hasNoModularFaunaFlag(app, opts.win);
   const sender: FaunaRenderSender | null = opts.renderPort
     ? createFaunaRenderSender(opts.renderPort)
     : null;
+  sender?.setModularEnabled?.(modularFaunaEnabled);
 
   const emitCue = (cue: FaunaCueEvent): void => {
     if (stopped || typeof CustomEvent !== 'function') return;
@@ -613,7 +611,7 @@ export function attachFaunaExperience(
     if (!state?.catalog) return lastSnapshot;
     if (lastCatalog !== state.catalog) {
       lastCatalog = state.catalog;
-      cachedRenderSpecs = buildRenderSpecs(state.catalog);
+      cachedRenderSpecs = buildFaunaRenderSpecs(state.catalog);
     }
 
     const daylight = clamp01(Number.isFinite(state.sunDotUp) ? state.sunDotUp : 0.75);
