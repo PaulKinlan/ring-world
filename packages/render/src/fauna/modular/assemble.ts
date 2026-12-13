@@ -9,8 +9,8 @@ import {
   type FaunaBodyPlan,
   type FaunaLodLevel,
   type FaunaMeshRange,
+  type MorphologyGenome,
 } from '../types.ts';
-import type { MorphologyGenome } from './genome-mirror.ts';
 import { buildBodySpine, type LodBudget } from './parts-body.ts';
 import { buildHeadAndSensors } from './parts-head.ts';
 import { buildLimbsAndFoils } from './parts-limbs.ts';

@@ -1,6 +1,10 @@
 // Parametric torso, neck, tail, tail-tip, dorsal ornament, and bioluminescence emitters (`#5675`).
-import { FAUNA_MATERIAL_ID, type FaunaLodLevel, type FaunaMaterialId } from '../types.ts';
-import type { MorphologyGenome } from './genome-mirror.ts';
+import {
+  FAUNA_MATERIAL_ID,
+  type FaunaLodLevel,
+  type FaunaMaterialId,
+  type MorphologyGenome,
+} from '../types.ts';
 import {
   addAirfoil,
   addEllipsoid,
@@ -82,12 +86,12 @@ export function buildBodySpine(
   const { bodyPlan, spineProfile, limbTopology, headProfile, dorsalOrnament, surfaceMaterial } =
     genome;
   const isGround = bodyPlan === 'grazer' || bodyPlan === 'burrower';
-  const limbReach = (limbTopology.upperRatio + limbTopology.lowerRatio) * 0.42;
+  const limbReach = limbTopology.upperRatio + limbTopology.lowerRatio;
   const baselineBodyZ =
     bodyPlan === 'grazer'
-      ? clamp(0.24 + limbReach * 0.48, 0.28, 0.56)
+      ? clamp(0.16 + limbReach * 0.42, 0.24, 0.62)
       : bodyPlan === 'burrower'
-        ? clamp(0.14 + limbReach * 0.22, 0.14, 0.28)
+        ? clamp(0.12 + limbReach * 0.24, 0.14, 0.3)
         : 0;
 
   const seg = spineProfile.stationLengths;
@@ -113,7 +117,10 @@ export function buildBodySpine(
   const pelvisD = chestD * (bodyPlan === 'grazer' ? 0.88 : 0.74);
 
   const arch = clamp(spineProfile.dorsalArch, -0.06, 0.14);
-  const superExp = clamp(spineProfile.ribSuperExp, 0.55, 1.35);
+  // `#5671` emits standard superellipse exponent `n in [1.7..3.5]` (`|x|^n + |y|^n = 1`);
+  // `spline-kit` takes `2 / n`, so convert `n > 1.4` cleanly while preserving legacy `<= 1.4` values.
+  const rawSuperExp = spineProfile.ribSuperExp;
+  const superExp = clamp(rawSuperExp > 1.4 ? 2 / rawSuperExp : rawSuperExp, 0.55, 1.35);
   const bodyMat: FaunaMaterialId = MAT.body;
   const bellyMat: FaunaMaterialId = bodyPlan === 'construct' ? MAT.trim : MAT.belly;
   const topMat: FaunaMaterialId =

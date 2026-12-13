@@ -1,7 +1,6 @@
 // Parametric skull, multi-eye sensor array, cranial crest/horn/antler/frill/antenna, and
 // cranial bioluminescence emitter (`#5675`).
-import { FAUNA_MATERIAL_ID, type FaunaMaterialId } from '../types.ts';
-import type { MorphologyGenome } from './genome-mirror.ts';
+import { FAUNA_MATERIAL_ID, type FaunaMaterialId, type MorphologyGenome } from '../types.ts';
 import type { BodyMountPoints, LodBudget } from './parts-body.ts';
 import {
   addEllipsoid,
@@ -171,7 +170,9 @@ export function buildHeadAndSensors(
   // 3. Recessed bilateral eye pairs (`2 | 4 | 6`).
   if (lod.includeEyes && headProfile.skullShape !== 'sensor-pod') {
     const pairCount = Math.max(1, Math.min(3, Math.floor(headProfile.eyeCount / 2)));
-    const eyeR = clamp(headProfile.eyeSize, 0.009, 0.04);
+    // `#5671` emits head-relative `eyeSize` (`[0.07..0.25]`); scale by head size cleanly.
+    const rawEye = headProfile.eyeSize;
+    const eyeR = clamp(rawEye > 0.05 ? rawEye * scale * 0.95 : rawEye, 0.009, 0.04);
     for (let p = 0; p < pairCount; p++) {
       const shrink = p === 0 ? 1.0 : p === 1 ? 0.72 : 0.56;
       const r = eyeR * shrink;

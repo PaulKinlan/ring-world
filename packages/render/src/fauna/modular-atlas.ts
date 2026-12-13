@@ -5,7 +5,6 @@
 // objects per frame during warm `resolveSlot()` lookups inside `FaunaPass.encode()`.
 import type { RingKey } from '@arcward/core';
 import { assembleModularFaunaMesh, type ModularFaunaMesh } from './modular/assemble.ts';
-import type { MorphologyGenome } from './modular/genome-mirror.ts';
 import {
   FAUNA_PLAN_ID,
   type FaunaBodyPlan,
@@ -20,10 +19,8 @@ export const MAX_FAUNA_SPECIES_SLOTS = 32;
 /** Escape-hatch feature flag restoring the 5 legacy static archetype meshes (`?flags=no-modular-fauna`). */
 export const NO_MODULAR_FAUNA_FLAG = 'no-modular-fauna';
 
-/** Species descriptor extending `FaunaSpeciesRenderSpec` with optional `#5671` `MorphologyGenome`. */
-export interface ModularFaunaSpeciesSpec extends FaunaSpeciesRenderSpec {
-  readonly morphology?: MorphologyGenome;
-}
+/** Alias for `FaunaSpeciesRenderSpec` (which now carries optional `#5671` `morphology`). */
+export type ModularFaunaSpeciesSpec = FaunaSpeciesRenderSpec;
 
 /** Resident GPU mesh slot for a single synthesized fauna species across all 3 LODs. */
 export interface ModularSpeciesSlot {

@@ -1,99 +1,16 @@
-// Isolated local mirror of `#5671` (`worldgen-fauna-morphology-genome`) matching
-// `docs/design/72-spore-procedural-uniqueness-and-world-experiences.md` §3.1 and
-// `docs/tasks/worldgen-fauna-morphology-genome.md`. Swap to `@arcward/worldgen` / `types.ts`
-// imports once `#5671` merges into `main`.
-import type { Rgb } from '@arcward/core';
-import type { FaunaBodyPlan, FaunaSurface } from '../types.ts';
-
-export type TailTipKind = 'whip' | 'fluke' | 'plume' | 'club' | 'bifurcated';
-export type LegStance = 'columnar' | 'digitigrade' | 'sprawled' | 'fin' | 'hover-strut';
-export type WingOrFinKind =
-  | 'none'
-  | 'feathered-pinion'
-  | 'membrane-sail'
-  | 'double-vane'
-  | 'pectoral-foil'
-  | 'ring-thruster';
-export type SkullShape = 'beaked' | 'snouted' | 'domed' | 'crested' | 'sensor-pod';
-export type HeadCrestKind =
-  | 'none'
-  | 'frill'
-  | 'antler'
-  | 'horn-pair'
-  | 'fin-ridge'
-  | 'antenna-array';
-export type DorsalOrnamentKind =
-  | 'none'
-  | 'spine-plates'
-  | 'sail-fin'
-  | 'shell-carapace'
-  | 'plume-tufts'
-  | 'sensor-mast';
-export type FaunaPatternKind = 'dappled' | 'striped' | 'banded' | 'circuit' | 'spotted';
-
-export interface MorphologySpineProfile {
-  /** Five normalized segment fractions summing to 1.0 (head-neck, chest, waist, pelvis, tail). */
-  readonly stationLengths: readonly [number, number, number, number, number];
-  readonly dorsalArch: number;
-  readonly chestDepth: number;
-  readonly pelvisWidth: number;
-  readonly tailRatio: number;
-  readonly tailTipKind: TailTipKind;
-  readonly ribSuperExp: number;
-}
-
-export interface MorphologyLimbTopology {
-  readonly limbPairs: 0 | 1 | 2 | 3 | 4;
-  readonly legStance: LegStance;
-  readonly upperRatio: number;
-  readonly lowerRatio: number;
-  readonly footSpread: number;
-  readonly limbThickness: number;
-}
-
-export interface MorphologyWingOrFin {
-  readonly kind: WingOrFinKind;
-  readonly spanRatio: number;
-  readonly aspectRatio: number;
-  readonly sweepDeg: number;
-  readonly dihedralDeg: number;
-}
-
-export interface MorphologyHeadProfile {
-  readonly skullShape: SkullShape;
-  readonly neckRatio: number;
-  readonly headScale: number;
-  readonly eyeSize: number;
-  readonly eyeCount: 2 | 4 | 6;
-  readonly crestKind: HeadCrestKind;
-  readonly crestScale: number;
-}
-
-export interface MorphologyDorsalOrnament {
-  readonly kind: DorsalOrnamentKind;
-  readonly segmentCount: number;
-  readonly ridgeHeight: number;
-}
-
-export interface MorphologySurfaceMaterial {
-  readonly surface: FaunaSurface;
-  readonly biolumIntensity: number;
-  readonly biolumRgb: Rgb;
-  readonly patternKind: FaunaPatternKind;
-  readonly patternScale: number;
-}
-
-export interface MorphologyGenome {
-  /** Deterministic non-zero 32-bit fingerprint keying compiled GPU mesh caches. */
-  readonly genomeHash: number;
-  readonly bodyPlan: FaunaBodyPlan;
-  readonly spineProfile: MorphologySpineProfile;
-  readonly limbTopology: MorphologyLimbTopology;
-  readonly wingOrFin: MorphologyWingOrFin;
-  readonly headProfile: MorphologyHeadProfile;
-  readonly dorsalOrnament: MorphologyDorsalOrnament;
-  readonly surfaceMaterial: MorphologySurfaceMaterial;
-}
+// Deterministic synthetic `MorphologyGenome` fixtures for `@arcward/render` unit tests
+// and offline workbench galleries (no runtime `@arcward/worldgen` dependency in layer 6).
+import type {
+  DorsalOrnamentKind,
+  FaunaBodyPlan,
+  FaunaSurface,
+  HeadCrestKind,
+  LegStance,
+  MorphologyGenome,
+  SkullShape,
+  TailTipKind,
+  WingOrFinKind,
+} from '../types.ts';
 
 export const TAIL_TIP_KINDS: readonly TailTipKind[] = [
   'whip',
@@ -237,10 +154,7 @@ function clamp(x: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, x));
 }
 
-/**
- * Deterministic physics-coupled sample `MorphologyGenome` synthesizer used by tests and
- * workbench galleries while `#5671` (`worldgen-fauna-morphology-genome`) completes.
- */
+/** Deterministic physics-coupled sample `MorphologyGenome` generator for render tests/workbenches. */
 export function createSampleMorphologyGenome(
   bodyPlan: FaunaBodyPlan,
   seed: number,
@@ -369,14 +283,14 @@ export function createSampleMorphologyGenome(
       pelvisWidth: clamp(0.08 + nextUnit(rng) * 0.08 * Math.sqrt(g), 0.06, 0.2),
       tailRatio: clamp(0.24 + nextUnit(rng) * 0.28, 0.15, 0.6),
       tailTipKind,
-      ribSuperExp: bodyPlan === 'construct' ? 0.62 : clamp(0.75 + nextUnit(rng) * 0.45, 0.6, 1.3),
+      ribSuperExp: bodyPlan === 'construct' ? 2.6 : clamp(1.7 + nextUnit(rng) * 0.9, 1.5, 3.5),
     },
     limbTopology: {
       limbPairs,
       legStance,
-      upperRatio: clamp(0.42 + nextUnit(rng) * 0.18, 0.32, 0.65),
-      lowerRatio: clamp(0.38 + nextUnit(rng) * 0.22, 0.28, 0.65),
-      footSpread: clamp(0.11 + nextUnit(rng) * 0.12, 0.06, 0.28),
+      upperRatio: clamp(0.22 + nextUnit(rng) * 0.16, 0.14, 0.45),
+      lowerRatio: clamp(0.22 + nextUnit(rng) * 0.18, 0.14, 0.48),
+      footSpread: clamp(0.08 + nextUnit(rng) * 0.09, 0.06, 0.22),
       limbThickness: clamp((0.032 + nextUnit(rng) * 0.022) * Math.sqrt(g), 0.018, 0.08),
     },
     wingOrFin: {
@@ -390,10 +304,10 @@ export function createSampleMorphologyGenome(
       skullShape,
       neckRatio: clamp(0.12 + nextUnit(rng) * 0.2, 0.05, 0.38),
       headScale: clamp(0.15 + nextUnit(rng) * 0.1, 0.1, 0.3),
-      eyeSize: clamp((nocturnal ? 0.024 : 0.016) + nextUnit(rng) * 0.012, 0.01, 0.045),
+      eyeSize: clamp((nocturnal ? 0.14 : 0.09) + nextUnit(rng) * 0.06, 0.06, 0.25),
       eyeCount,
       crestKind,
-      crestScale: clamp(0.45 + nextUnit(rng) * 0.75, 0.2, 1.5),
+      crestScale: clamp(0.25 + nextUnit(rng) * 0.45, 0.2, 0.95),
     },
     dorsalOrnament: {
       kind: dorsalKind,

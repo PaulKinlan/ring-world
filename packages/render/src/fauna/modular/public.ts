@@ -8,6 +8,22 @@ export {
   NO_MODULAR_FAUNA_FLAG,
   skinLayerForBodyPlan,
 } from '../modular-atlas.ts';
+export type {
+  DorsalOrnamentKind,
+  FaunaPatternKind,
+  HeadCrestKind,
+  LegStance,
+  MorphologyDorsalOrnament,
+  MorphologyGenome,
+  MorphologyHeadProfile,
+  MorphologyLimbTopology,
+  MorphologySpineProfile,
+  MorphologySurfaceMaterial,
+  MorphologyWingOrFin,
+  SkullShape,
+  TailTipKind,
+  WingOrFinKind,
+} from '../types.ts';
 export {
   assembleModularFaunaMesh,
   computeLodBudget,
@@ -16,31 +32,6 @@ export {
   type ModularFaunaMesh,
 } from './assemble.ts';
 export {
-  createSampleMorphologyGenome,
-  DORSAL_ORNAMENT_KINDS,
-  type DorsalOrnamentKind,
-  type FaunaPatternKind,
-  HEAD_CREST_KINDS,
-  type HeadCrestKind,
-  hashMorphologyGenome,
-  LEG_STANCES,
-  type LegStance,
-  type MorphologyDorsalOrnament,
-  type MorphologyGenome,
-  type MorphologyHeadProfile,
-  type MorphologyLimbTopology,
-  type MorphologySpineProfile,
-  type MorphologySurfaceMaterial,
-  type MorphologyWingOrFin,
-  type SampleGenomePhysics,
-  SKULL_SHAPES,
-  type SkullShape,
-  TAIL_TIP_KINDS,
-  type TailTipKind,
-  WING_OR_FIN_KINDS,
-  type WingOrFinKind,
-} from './genome-mirror.ts';
-export {
   type BodyMountPoints,
   buildBodySpine,
   type LimbSocket,
@@ -48,6 +39,17 @@ export {
 } from './parts-body.ts';
 export { buildHeadAndSensors } from './parts-head.ts';
 export { buildLimbsAndFoils } from './parts-limbs.ts';
+export {
+  createSampleMorphologyGenome,
+  DORSAL_ORNAMENT_KINDS,
+  HEAD_CREST_KINDS,
+  hashMorphologyGenome,
+  LEG_STANCES,
+  type SampleGenomePhysics,
+  SKULL_SHAPES,
+  TAIL_TIP_KINDS,
+  WING_OR_FIN_KINDS,
+} from './sample-genomes.ts';
 export {
   type AirfoilOptions,
   type AirfoilStation,

@@ -1,7 +1,6 @@
 // Parametric limb (0..4 pairs, 5 stances) and aerodynamic wing/fin/ring-thruster builders (`#5675`).
 // Preserves `fauna.wgsl` `partId` (`1..4`) locomotion, wing-flap, pectoral-fin, and collar-spin zones.
-import { FAUNA_MATERIAL_ID, type FaunaMaterialId } from '../types.ts';
-import type { MorphologyGenome } from './genome-mirror.ts';
+import { FAUNA_MATERIAL_ID, type FaunaMaterialId, type MorphologyGenome } from '../types.ts';
 import type { BodyMountPoints, LimbSocket, LodBudget } from './parts-body.ts';
 import {
   type AirfoilStation,
@@ -195,9 +194,9 @@ function emitWingPair(
   xOffset: number,
 ): void {
   const { wingOrFin, bodyPlan } = genome;
-  const span = clamp(wingOrFin.spanRatio * 0.56 * scaleFactor, 0.18, 0.98);
-  const aspect = clamp(wingOrFin.aspectRatio, 1.5, 7.0);
-  const rootChord = clamp((span * 2) / aspect, 0.1, 0.36) * scaleFactor;
+  const span = clamp(wingOrFin.spanRatio * 0.42 * scaleFactor, 0.18, 2.2);
+  const aspect = clamp(wingOrFin.aspectRatio, 1.5, 13.5);
+  const rootChord = clamp((span * 2) / aspect, 0.09, 0.36) * scaleFactor;
   const sweepRad = clamp(wingOrFin.sweepDeg, -12, 45) * DEG;
   const dihedralRad = clamp(wingOrFin.dihedralDeg, -14, 30) * DEG;
 

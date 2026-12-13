@@ -1,12 +1,16 @@
 # 2026-12-13 — Wave 40 Pillar 1B: Parametric Spline-Kit Modular Fauna Assembler & Atlas (Refs `#5675`)
 
-Author: `[antigravity gemini-4-neon]`
+Author: `[antigravity gemini-4-neon]` (initial staging) -> `[antigravity gemini-4-neon-high]` (un-mirroring & live `#5671` integration)
 
-## What changed (Parallel Staging Phase — Zero Overlap with `#5648` / `#5671`)
+## What changed (Un-mirrored Against Live `#5671` — Zero Overlap with `#5648`)
 
-Staged all new modular parametric fauna geometry, adaptive 3-LOD compilation, and species-keyed GPU atlas management strictly inside new sibling modules under `packages/render/src/fauna/modular/**` and `packages/render/src/fauna/modular-atlas.ts` (zero edits to `meshes.ts`, `batch.ts`, `pass.ts`, `fauna.wgsl`, `skins.ts`, `glb-override.ts`, `types.ts`, `apps/web/**`, or `packages/core/**`), using an isolated local `MorphologyGenome` mirror (`genome-mirror.ts`) while `#5671` and `#5648` land on `main`:
+Deleted the temporary `genome-mirror.ts` shim after merging `#5671` (`worldgen-fauna-morphology-genome`) from `origin/main`, promoted the verified `#5671` `MorphologyGenome` contract directly onto `packages/render/src/fauna/types.ts` (including optional `morphology?: MorphologyGenome` on `FaunaSpeciesRenderSpec`), kept `packages/render` layer-6 isolated (zero runtime `@arcward/worldgen` dependency and zero `pnpm-lock.yaml` edits), and verified end-to-end live `@arcward/worldgen` `generateFaunaCatalog(...)` -> `ModularFaunaAtlas` compilation across low-g, high-g, M-class, and G-class rings. Kept `meshes.ts`, `batch.ts`, `pass.ts`, `fauna.wgsl`, `skins.ts`, `glb-override.ts`, and `packages/core/**` untouched while `#5648` (`PR #5696`) finishes:
 
-- **`packages/render/src/fauna/modular/genome-mirror.ts`** (`418` LOC): Verbatim local mirror of Design 72 §3.1 `MorphologyGenome` and union trait types (`TailTipKind`, `LegStance`, `WingOrFinKind`, `SkullShape`, `HeadCrestKind`, `DorsalOrnamentKind`, `FaunaPatternKind`), deterministic uint32 `hashMorphologyGenome`, and physics-coupled `createSampleMorphologyGenome` for tests/galleries.
+- **`packages/render/src/fauna/types.ts`**: Added canonical `#5671` `MorphologyGenome` & trait union/profile interfaces alongside `FaunaBodyPlan`/`FaunaSurface` and extended `FaunaSpeciesRenderSpec` with `readonly morphology?: MorphologyGenome`.
+- **`packages/render/src/fauna/modular/sample-genomes.ts`**: Test/workbench-only synthetic genome generator (`createSampleMorphologyGenome`, `hashMorphologyGenome`, trait arrays) importing `MorphologyGenome` from `../types.ts`; deleted `packages/render/src/fauna/modular/genome-mirror.ts`.
+- **`packages/render/src/index.ts`**: Exported `ModularFaunaAtlas`, `assembleModularFaunaMesh`, `MODULAR_FAUNA_LOD_TRI_LIMITS`, `MAX_FAUNA_SPECIES_SLOTS`, `NO_MODULAR_FAUNA_FLAG`, `skinLayerForBodyPlan`, and `MorphologyGenome` contract types for Layer 7 `@arcward/web` consumers.
+- **`apps/web/src/fauna/modular-worldgen-integration.test.ts`**: Bidirectional TypeScript assignability proof (`@arcward/worldgen` `MorphologyGenome` / `FaunaSpecies` <-> `@arcward/render` `MorphologyGenome` / `FaunaSpeciesRenderSpec`) plus live `generateFaunaCatalog(...)` compilation through `ModularFaunaAtlas` across low-g (`0.35g`), high-g (`1.8g`), M-class red dwarf, and G-class exotic rings verifying all geometry invariants, genuine Spore silhouette diversity, cache-hit deduplication, `?flags=no-modular-fauna` cleanup, and zero GPU buffer leaks.
+- **Live `#5671` Physical Range Calibration (`parts-body.ts`, `parts-head.ts`, `parts-limbs.ts`)**: Calibrated superellipse `ribSuperExp` (`n in [1.7..3.5]` -> `2/n`), head-relative `eyeSize` (`[0.07..0.25] * headScale`), gravity-coupled grazer `baselineBodyZ`, and thin-air glider `spanRatio`/`aspectRatio` ceilings to match live `#5671` `deriveMorphologyGenome` output ranges (still `<= 592` LOC max).
 - **`packages/render/src/fauna/modular/mesh-builder.ts`** (`531` LOC): Zero-allocation reusable flat typed-array welded smooth-normal & crease-angle geometry builder (`SplineMeshBuilder`) with flat CSR adjacency lists and inline linked crease splits, emitting exact `48 B` (`FAUNA_VERTEX_FLOATS = 12`) vertices with outward CW winding (`frontFace: 'cw'`), uniform terrestrial grounding (`minZ = 0`), and sky/joint/ground baked AO.
 - **`packages/render/src/fauna/modular/primitives.ts`** (`266` LOC) & **`spline-kit.ts`** (`423` LOC): Parametric Catmull-Rom superellipse spline tube loft (`addSplineTube`), NACA-style cambered airfoil loft (`addAirfoil`), oriented ellipsoids (`addEllipsoid`), tapered beveled 3D plates/crests (`addPlate`), and toroidal ring-thrusters (`addRing`).
 - **`packages/render/src/fauna/modular/parts-body.ts`** (`585` LOC): Spine/torso/neck/tail loft driven by `stationLengths`, `dorsalArch`, `chestDepth`, `pelvisWidth`, `ribSuperExp`, and `tailRatio`; all 5 `tailTipKind` modules (`whip`, `fluke`, `plume`, `club`, `bifurcated`); all 6 `dorsalOrnament` kinds (`none`, `spine-plates`, `sail-fin`, `shell-carapace`, `plume-tufts`, `sensor-mast`); lateral dusk bioluminescence nodes (`MAT.emissive`, self-lit `ao = 1.0`); and exact `BodyMountPoints` sockets.
@@ -29,15 +33,16 @@ Staged all new modular parametric fauna geometry, adaptive 3-LOD compilation, an
 | Terrestrial foot grounding (`grazer`, `burrower`) | `\|minZ\| <= 0.015` | **`0.000`** across all 3 LODs |
 | Max source LOC (all new non-test `.ts` files) | `<= 600` LOC | Max **`585` LOC** (`parts-body.ts`) |
 
-## Part-1 Verification (Zero Chromium)
+## Part-1 Verification (Zero Chromium — Un-mirrored Against Live `#5671`)
 
 - `pnpm --filter @arcward/render typecheck`: PASS (`0` errors)
-- `pnpm --filter @arcward/render lint`: PASS (`1,271` files checked, `0` errors, `0` warnings)
-- `pnpm --filter @arcward/render test:node`: PASS (`331/331` test files, `2,383/2,383` tests in `8.35s`)
-- `node tools/check/src/cli.ts --skip-bundle-budget`: PASS (all `22` repo checks green, including `ratchets` / `dead-code` / `ip-hygiene` / `test-hygiene` / `pr-quality-guards`)
+- `pnpm --filter @arcward/render lint`: PASS (`1,280` files checked, `0` errors, `0` warnings)
+- `pnpm --filter @arcward/render test:node`: PASS (`333/333` test files, `2,391/2,391` tests; `assemble.test.ts` `best = 0.615 ms` vs `1.2 ms` budget)
+- `pnpm --filter @arcward/web typecheck` & `lint`: PASS (`0` errors)
+- `apps/web/src/fauna/modular-worldgen-integration.test.ts`: PASS (`2/2` tests — live `generateFaunaCatalog` species across low-g, high-g, M-class red dwarf, and G-class rings compiled through `ModularFaunaAtlas`)
+- `node tools/check/src/cli.ts --skip-bundle-budget`: PASS (all `22` repo checks green, including `layers`, `imports`, `dead-code`, `ip-hygiene`, `test-hygiene`, `pr-quality-guards`, `ratchets`)
 
-## Next Steps (Once `#5671` & `#5648` Merge to `main`)
+## Next Steps (Once `#5648` Merges to `main`)
 
-1. Merge `origin/main`, delete `packages/render/src/fauna/modular/genome-mirror.ts`, and import `MorphologyGenome` directly from the landed `#5671` contract.
-2. Extend `FaunaSpeciesRenderSpec` in `types.ts` with `readonly morphology?: MorphologyGenome` and wire `ModularFaunaAtlas` into `FaunaPass` (`pass.ts <= 956` LOC net `<= 0` delta) alongside Wave 39 `#5648` `@group(3)` tintable UV skins.
-3. Run browser fauna tests under `[chromium-slot]`, capture workbench gallery screenshots, and flip PR from draft (`Refs #5675`) to Ready (`Closes #5675`).
+1. Merge `origin/main` with landed `#5648` (`PR #5696`) and wire `ModularFaunaAtlas` into `FaunaPass` (`pass.ts <= 956` LOC net `<= 0` delta) alongside Wave 39 `#5648` `@group(3)` tintable UV skins, plus pass `sp.morphology` in `apps/web/src/fauna/boot.ts` `buildRenderSpecs`.
+2. Run browser fauna tests under `[chromium-slot]`, capture workbench gallery screenshots, and flip PR from draft (`Refs #5675`) to Ready (`Closes #5675`).
