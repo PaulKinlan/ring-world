@@ -1,4 +1,4 @@
-import type { MainToSim, SidekickBehaviour } from './contract.ts';
+import type { MainToSim, SidekickBehaviour } from '@arcward/core';
 import { parseSidekickCommand } from './grammar.ts';
 
 type Message = Extract<MainToSim, { type: 'sidekickTask' | 'sidekickRecall' | 'sidekickUndo' }>;
