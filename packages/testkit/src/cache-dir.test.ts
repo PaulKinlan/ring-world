@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ARCWARD_CACHE_DIR_ENV,
+  ARCWARD_EPHEMERAL_CACHE_ENV,
   ARCWARD_VITEST_FS_CACHE_ENV,
   browserTest,
   findWorkspaceRoot,
@@ -44,6 +45,10 @@ describe('resolveArcwardCacheRoot', () => {
 
     expect(resolveArcwardCacheRoot({ XDG_CACHE_HOME: xdg }, fallback)).toBe(join(xdg, 'arcward'));
     expect(resolveArcwardCacheRoot({}, fallback)).toBe(join(fallback, 'arcward-cache'));
+
+    const posixDefault = resolveArcwardCacheRoot({}, undefined, 'darwin');
+    expect(posixDefault.startsWith('/tmp/arcward-cache-')).toBe(true);
+    expect(resolveArcwardCacheRoot({}, undefined, 'win32')).toBe(join(tmpdir(), 'arcward-cache'));
   });
 
   it('rejects relative, traversal, control-char, and prototype-inherited env values', () => {
@@ -143,6 +148,18 @@ describe('worktree detection and Vitest cache relocation', () => {
       env: { [ARCWARD_CACHE_DIR_ENV]: cacheRoot, [ARCWARD_VITEST_FS_CACHE_ENV]: '0' },
     });
     expect(forceOff.fsModuleCache).toBe(false);
+
+    // ARCWARD_EPHEMERAL_CACHE=1 forces fsModuleCache=false even with ARCWARD_VITEST_FS_CACHE=1.
+    const ephemeralCfg = resolveVitestCacheConfig({
+      cwd: primaryPkg,
+      env: {
+        [ARCWARD_CACHE_DIR_ENV]: cacheRoot,
+        [ARCWARD_EPHEMERAL_CACHE_ENV]: '1',
+        [ARCWARD_VITEST_FS_CACHE_ENV]: '1',
+      },
+    });
+    expect(ephemeralCfg.fsModuleCache).toBe(false);
+    expect(ephemeralCfg.fsModuleCachePath).not.toContain('node_modules');
   });
 
   it('wires external cacheDir and fsModuleCachePath into both nodeTest() and browserTest()', () => {

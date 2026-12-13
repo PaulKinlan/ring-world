@@ -11,6 +11,12 @@ import { isCiEnv } from './browser-slots.ts';
 export const ARCWARD_CACHE_DIR_ENV = 'ARCWARD_CACHE_DIR';
 
 /**
+ * Optional boolean toggle (`1`/`true`/`yes`/`on`) forcing ephemeral cache behavior
+ * (`test.fsModuleCache = false`) even in primary local checkouts.
+ */
+export const ARCWARD_EPHEMERAL_CACHE_ENV = 'ARCWARD_EPHEMERAL_CACHE';
+
+/**
  * Optional boolean override (`1`/`true` or `0`/`false`) controlling Vitest's persistent
  * `test.fsModuleCache`. Defaults to `false` on CI and inside git worktrees (where `.git` is a
  * pointer file) and `true` in primary local checkouts, always writing outside `node_modules/`.
@@ -86,17 +92,27 @@ export function parseOptionalBoolEnv(raw: string | undefined): boolean | undefin
 
 /**
  * Resolves the shared host cache root OUTSIDE `node_modules/`:
- * `ARCWARD_CACHE_DIR` -> `join(XDG_CACHE_HOME, 'arcward')` -> `join(tmpdir(), 'arcward-cache')`.
+ * `ARCWARD_CACHE_DIR` -> `join(XDG_CACHE_HOME, 'arcward')` -> POSIX `/tmp/arcward-cache-<uid>`
+ * (consistent across `turbo`, which can strip `TMPDIR`, and direct `vitest` runs) or
+ * `join(tmpdir(), 'arcward-cache')` on Windows / explicit fallback.
  */
 export function resolveArcwardCacheRoot(
   env: Record<string, string | undefined> | null | undefined = process.env,
-  fallbackTmpDir: string = tmpdir(),
+  fallbackTmpDir?: string,
+  platform: string = process.platform,
 ): string {
   const explicit = sanitizeAbsoluteEnvPath(readOwnEnv(env, ARCWARD_CACHE_DIR_ENV));
   if (explicit) return explicit;
   const xdg = sanitizeAbsoluteEnvPath(readOwnEnv(env, 'XDG_CACHE_HOME'));
   if (xdg) return join(xdg, 'arcward');
-  return join(fallbackTmpDir, 'arcward-cache');
+  if (typeof fallbackTmpDir === 'string' && fallbackTmpDir.trim().length > 0) {
+    return join(fallbackTmpDir, 'arcward-cache');
+  }
+  if (platform !== 'win32') {
+    const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'user';
+    return join('/tmp', `arcward-cache-${uid}`);
+  }
+  return join(tmpdir(), 'arcward-cache');
 }
 
 /** Walks upward from `startDir` to locate the enclosing workspace root (`pnpm-workspace.yaml` or `.git`). */
@@ -149,8 +165,9 @@ export function resolveVitestCacheConfig(options: VitestCacheOptions = {}): Reso
   const isWorktree =
     typeof options.isWorktree === 'boolean' ? options.isWorktree : isGitWorktreeDir(workspaceRoot);
   const isCi = isCiEnv(env ?? {});
+  const ephemeral = parseOptionalBoolEnv(readOwnEnv(env, ARCWARD_EPHEMERAL_CACHE_ENV)) === true;
   const explicitFsCache = parseOptionalBoolEnv(readOwnEnv(env, ARCWARD_VITEST_FS_CACHE_ENV));
-  const fsModuleCache = explicitFsCache ?? (!isCi && !isWorktree);
+  const fsModuleCache = ephemeral ? false : (explicitFsCache ?? (!isCi && !isWorktree));
 
   const pkgKey = `${sanitizeSlug(basename(cwd), 'pkg')}-${shortHash(cwd)}`;
   const wsKey = `${sanitizeSlug(basename(workspaceRoot), 'repo')}-${shortHash(workspaceRoot)}`;

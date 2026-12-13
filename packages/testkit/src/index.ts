@@ -38,6 +38,7 @@ export {
 } from './browser-slots.ts';
 export {
   ARCWARD_CACHE_DIR_ENV,
+  ARCWARD_EPHEMERAL_CACHE_ENV,
   ARCWARD_VITEST_FS_CACHE_ENV,
   findWorkspaceRoot,
   isGitWorktreeDir,
