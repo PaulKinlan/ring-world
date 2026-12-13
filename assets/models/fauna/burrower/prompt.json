@@ -1,0 +1,44 @@
+{
+  "id": "fauna/burrower",
+  "kind": "fauna-skin",
+  "plan": "burrower",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "prompt": "Seamless armored arthropod-like alien carapace relief texture of overlapping segmented chitinous armor plates with deep bevelled hinge seams, fine mineral-pitted surface micro-grain, directional burrowing abrasion scratches, and raised dorsal ridge beads. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "sourceSha256": "dc11e044809277e751ce20e391ca81b5074e9d7f93b8745fd290a80074f88494",
+  "resolution": [
+    512,
+    512
+  ],
+  "outputResolution": {
+    "bc5": [
+      512,
+      512
+    ],
+    "fallback": [
+      256,
+      256
+    ]
+  },
+  "converter": {
+    "tool": "tools/models/src/fauna-skins.ts",
+    "normalStrength": 3.4,
+    "heightInvert": false,
+    "repairSeam": false,
+    "roughnessProfile": {
+      "baseRoughness": 0.3,
+      "cavityBoost": 0.28,
+      "slopeRoughen": 0.12,
+      "microDetailWeight": 0.05,
+      "minRoughness": 0.2,
+      "maxRoughness": 0.66
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.5502,
+    "seamRatioV": 0.8315,
+    "crossEnergyRatio": 0.8722,
+    "tiltMagnitude": 0.0033
+  }
+}

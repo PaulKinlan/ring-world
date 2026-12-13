@@ -1,0 +1,44 @@
+{
+  "id": "fauna/glider",
+  "kind": "fauna-skin",
+  "plan": "glider",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "prompt": "Seamless avian-alien wing plumage relief texture of tightly overlapping aerodynamic covert feathers and elongated primary feather vanes with fine parallel barbule striations, prominent central rachis shafts, and delicate scalloped trailing edges. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "sourceSha256": "6a836cbce006d6135010b5621fa1efd5dfc860cf0d8e1b57687d3634be8f25c1",
+  "resolution": [
+    512,
+    512
+  ],
+  "outputResolution": {
+    "bc5": [
+      512,
+      512
+    ],
+    "fallback": [
+      256,
+      256
+    ]
+  },
+  "converter": {
+    "tool": "tools/models/src/fauna-skins.ts",
+    "normalStrength": 2.8,
+    "heightInvert": false,
+    "repairSeam": false,
+    "roughnessProfile": {
+      "baseRoughness": 0.44,
+      "cavityBoost": 0.14,
+      "slopeRoughen": 0.08,
+      "microDetailWeight": 0.05,
+      "minRoughness": 0.32,
+      "maxRoughness": 0.62
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 1.0427,
+    "seamRatioV": 0.884,
+    "crossEnergyRatio": 0.9035,
+    "tiltMagnitude": 0.0025
+  }
+}
