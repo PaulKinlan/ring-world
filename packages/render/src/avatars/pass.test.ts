@@ -10,8 +10,10 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { decodeRuntimeGlb } from '../models/glb-decoder.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { skyPresetById } from '../sky/presets.ts';
+import { parseKtx2Bc5 } from '../terrain/materials/ktx2.ts';
 import {
   AVATAR_HDR_CAP,
   AVATAR_INSTANCE_FLOATS,
@@ -29,6 +31,7 @@ import {
   isAvatarPosInOneillWindow,
   packExplorerAvatarsInto,
 } from './avatars.ts';
+import { buildExplorerSuitShaderWgsl } from './explorer-suit.ts';
 import * as localPassModule from './pass.ts';
 import {
   buildExplorerAvatarsShaderWgsl,
@@ -37,6 +40,18 @@ import {
   EXPLORER_AVATARS_SHADER_WGSL,
   flag,
 } from './pass.ts';
+import {
+  EXPLORER_SUIT_GLB_MESHOPT_B64,
+  EXPLORER_SUIT_MR_KTX2_B64,
+  EXPLORER_SUIT_NORMAL_KTX2_B64,
+} from './suit-bytes.ts';
+import {
+  AVATAR_3D_MAX_DIST_M,
+  createExplorerPartitionScratch,
+  decodeBase64Bytes,
+  decodeBc5ToRgba8,
+  partitionExplorerInstances,
+} from './suit-partition.ts';
 
 describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
   it('registers behind ?flags=explorer-avatars at order 349 between clouds and resolve', () => {
@@ -713,5 +728,171 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
     expect(wrapped).toBeGreaterThanOrEqual(0);
     expect(wrapped).toBeLessThan(twoPi);
     expect(Number.isFinite(hFtz(wrapped))).toBe(true);
+  });
+
+  it('decodes built-in 3D Explorer Suit Meshopt GLB + BC5 KTX2 relief maps & partitions <= 120 m LODs cleanly', async () => {
+    const glb = decodeRuntimeGlb(decodeBase64Bytes(EXPLORER_SUIT_GLB_MESHOPT_B64).buffer);
+    expect(glb.interleavedVertexBytes).not.toBeNull();
+    expect(glb.model.lods).toHaveLength(3);
+    expect(glb.model.positions.length / 3).toBeGreaterThan(500);
+
+    const [normKtx, mrKtx] = await Promise.all([
+      parseKtx2Bc5(decodeBase64Bytes(EXPLORER_SUIT_NORMAL_KTX2_B64)),
+      parseKtx2Bc5(decodeBase64Bytes(EXPLORER_SUIT_MR_KTX2_B64)),
+    ]);
+    expect(normKtx.width).toBe(256);
+    expect(mrKtx.width).toBe(256);
+    const lvl0 = normKtx.levels[0];
+    if (!lvl0) throw new Error('missing normal level 0');
+    const rgbaNorm = decodeBc5ToRgba8(lvl0.data, normKtx.width, normKtx.height, true);
+    expect(rgbaNorm.byteLength).toBe(normKtx.width * normKtx.height * 4);
+    expect(rgbaNorm[2]).toBeGreaterThan(128); // positive Z hemisphere tangent normal
+
+    for (const f16 of [false, true]) {
+      const wgsl = buildExplorerSuitShaderWgsl(f16).replace(/\/\/[^\n]*/g, '');
+      expect(wgsl).toContain('vsSuit');
+      expect(wgsl).toContain('fsSuit');
+      expect(wgsl).toContain('fsSuitPrepass');
+      expect(wgsl).toContain('poseExplorerVertex');
+      expect(wgsl).not.toContain('discard;');
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      if (f16) expect(wgsl).toContain('enable f16;');
+      else expect(wgsl).not.toContain('enable f16;');
+    }
+
+    const ring = debugRing();
+    const view = { ts0: 0, s: 0, u: 0, h: 40 };
+    const u = new Float32Array(AVATAR_UNIFORM_FLOATS);
+    const s = new Float32Array(AVATAR_STORAGE_FLOATS);
+    const avatars: AvatarRenderInput[] = [
+      {
+        id: 'near-lod0',
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: 20, u: 0, h: 40 },
+        yawRad: 0,
+      },
+      {
+        id: 'mid-lod1',
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: 55, u: 0, h: 40 },
+        yawRad: 0,
+      },
+      {
+        id: 'far-lod2',
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: 116, u: 0, h: 40 },
+        yawRad: 0,
+      },
+      {
+        id: 'bb-far',
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: AVATAR_3D_MAX_DIST_M + 15, u: 0, h: 40 },
+        yawRad: 0,
+      },
+      {
+        id: 'near-ship',
+        actorKind: 'agent',
+        form: 'ship',
+        pos: { ts0: 0, s: 25, u: 5, h: 44 },
+        yawRad: 0,
+      },
+    ];
+    const packed = packExplorerAvatarsInto(u, s, avatars, ring, view, 2.0);
+    const scratch = createExplorerPartitionScratch();
+    const part = partitionExplorerInstances(
+      s,
+      packed.instances,
+      avatars,
+      view.h,
+      ring.radiusM,
+      2.0,
+      false,
+      false,
+      scratch,
+    );
+    expect(part.suitInstances).toBe(3);
+    expect(part.lodCounts).toEqual([1, 1, 1]);
+    // 116 m cross-fade adds 1 faded billboard + bb-far + near-ship body + near-ship emblem = 4
+    expect(part.billboardInstances).toBe(4);
+  });
+
+  it('initializes 3D Explorer Suit rig + prepass on texture-capable devices and cleans up on destroy', async () => {
+    const texDestroy = vi.fn();
+    const bufDestroy = vi.fn();
+    const drawIndexed = vi.fn();
+    const draw = vi.fn();
+    const dev = {
+      features: new Set<string>(['shader-f16', 'texture-compression-bc']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label }) as unknown as GPURenderPipeline,
+      createBuffer: () => ({ destroy: bufDestroy }),
+      createTexture: () => ({ createView: () => ({}), destroy: texDestroy }),
+      createSampler: () => ({}),
+      queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createExplorerAvatarsPass();
+    await pass.init(dev, ring);
+
+    pass.setAvatars([
+      {
+        id: 'human-near',
+        actorKind: 'human',
+        form: 'explorer',
+        pos: { ts0: 0, s: 18, u: 2, h: 40 },
+        yawRad: 0.3,
+        velS: 2.5,
+      },
+    ]);
+
+    const rpEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed,
+      draw,
+      end: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const ctx = {
+      device: dev,
+      encoder: { beginRenderPass: () => rpEnc } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 1.5,
+      frameSeq: 7,
+      view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'walk' },
+      ring,
+    } as unknown as HifiFrameContext;
+
+    pass.preparePrepass(ctx);
+    expect(pass.hasPrepassWork).toBe(true);
+    pass.prepass(ctx, rpEnc);
+    expect(drawIndexed).toHaveBeenCalledTimes(1);
+
+    pass.encode(ctx);
+    expect(pass.last3dSuitCount).toBe(1);
+    expect(pass.lastBillboardCount).toBe(0);
+    expect(drawIndexed).toHaveBeenCalledTimes(2);
+    expect(draw).not.toHaveBeenCalled();
+
+    pass.destroy();
+    expect(texDestroy).toHaveBeenCalledTimes(2);
+    expect(bufDestroy).toHaveBeenCalledTimes(6);
   });
 });

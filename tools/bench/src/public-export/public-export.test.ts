@@ -1,8 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { REPO_ROOT } from '../discover.ts';
+import { buildRankedBottlenecks } from '../logic/compare.ts';
+import { LOGIC_LEDGER_VERSION, type LogicLedgerReport } from '../logic/types.ts';
 import { buildPublicBenchmarksSnapshot, serializePublicBenchmarksSnapshot } from './build.ts';
 import {
   computeAmortizeCalls,
@@ -160,5 +163,120 @@ describe('public-export deterministic snapshot builder & checked-in artifact', (
     );
     const parsed = JSON.parse(raw) as unknown;
     expect(validatePublicBenchmarksSnapshot(parsed)).toEqual([]);
+  });
+});
+
+describe('public-export live logic-ledger ingestion', () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    while (dirs.length > 0) {
+      const dir = dirs.pop();
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ingests live logic-ledger.json metrics while preserving static fallback for absent packages', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'arcward-public-export-logic-'));
+    dirs.push(dir);
+    mkdirSync(dir, { recursive: true });
+    const ledgerPath = join(dir, 'logic-ledger.json');
+
+    const detmathTask = {
+      id: 'packages/detmath/src/wasm-compare.bench.ts::sin/cos 4096::pure-ts',
+      suiteId: 'packages/detmath/src/wasm-compare.bench.ts',
+      packageId: 'packages/detmath',
+      packageName: '@arcward/detmath',
+      group: 'detmath',
+      benchmark: 'sin/cos 4096 (live)',
+      rawName: 'sin/cos 4096 (TS)',
+      variant: 'pure-ts',
+      sourceFormat: 'vitest-json' as const,
+      p50Us: 120,
+      p95Us: 132,
+      meanUs: 122,
+      iqrLoUs: 114,
+      iqrHiUs: 126,
+      opsPerSec: 8333,
+      samplesCount: 200,
+      parityOk: true,
+    };
+
+    const ledger: LogicLedgerReport = {
+      v: LOGIC_LEDGER_VERSION,
+      generatedAt: '2026-12-13T21:00:00.000Z',
+      commit: 'live123',
+      filter: null,
+      variants: ['pure-ts', 'wasm-batch'],
+      suites: [],
+      tasks: [detmathTask],
+      comparisons: [],
+      bottlenecks: buildRankedBottlenecks([detmathTask]),
+      subsystems: {
+        'packages/detmath': {
+          packageId: 'packages/detmath',
+          benchmarkLabel: 'sin/cos 4096 (live)',
+          pureTsUs: 120,
+          wasmUs: 24,
+          speedupX: 5,
+          p95Us: 132,
+          taskCount: 2,
+        },
+        'packages/ringspec': {
+          packageId: 'packages/ringspec',
+          benchmarkLabel: 'ringSpecFromName live (8 names)',
+          pureTsUs: 31.5,
+          wasmUs: null,
+          speedupX: null,
+          p95Us: 36,
+          taskCount: 4,
+        },
+      },
+    };
+    writeFileSync(ledgerPath, JSON.stringify(ledger));
+
+    const staticSnap = buildPublicBenchmarksSnapshot({
+      repoRoot: REPO_ROOT,
+      logicLedger: null,
+    });
+    const liveSnap = buildPublicBenchmarksSnapshot({
+      repoRoot: REPO_ROOT,
+      logicLedgerPath: ledgerPath,
+    });
+
+    expect(validatePublicBenchmarksSnapshot(liveSnap)).toEqual([]);
+
+    const detmath = liveSnap.subsystems.find((s) => s.id === 'packages/detmath');
+    expect(detmath?.steadyState.benchmarkLabel).toBe('sin/cos 4096 (live)');
+    expect(detmath?.steadyState.pureTsUs).toBe(120);
+    expect(detmath?.steadyState.wasmUs).toBe(24);
+    expect(detmath?.steadyState.speedupX).toBe(5);
+    expect(detmath?.breakEven.amortizeCalls).not.toBeNull();
+
+    const ringspec = liveSnap.subsystems.find((s) => s.id === 'packages/ringspec');
+    expect(ringspec?.steadyState.benchmarkLabel).toBe('ringSpecFromName live (8 names)');
+    expect(ringspec?.steadyState.pureTsUs).toBe(31.5);
+    expect(ringspec?.steadyState.wasmUs).toBeNull();
+
+    // Subsystems omitted from a partial ledger fall back cleanly to static SUBSYSTEM_CATALOG.
+    const staticAudio = staticSnap.subsystems.find((s) => s.id === 'packages/audio');
+    const liveAudio = liveSnap.subsystems.find((s) => s.id === 'packages/audio');
+    expect(liveAudio).toEqual(staticAudio);
+
+    // Absent ledger file also falls back cleanly without failing.
+    const fallbackSnap = buildPublicBenchmarksSnapshot({
+      repoRoot: REPO_ROOT,
+      logicLedgerPath: join(dir, 'does-not-exist.json'),
+    });
+    expect(fallbackSnap.subsystems).toEqual(staticSnap.subsystems);
+  });
+
+  it('rejects prototype-polluting keys or malformed numbers in logic-ledger.json', () => {
+    const poisoned = JSON.parse('{"v":1,"__proto__":{},"tasks":[]}');
+    expect(() =>
+      buildPublicBenchmarksSnapshot({
+        repoRoot: REPO_ROOT,
+        logicLedger: poisoned,
+      }),
+    ).toThrow(/forbidden property/);
   });
 });
