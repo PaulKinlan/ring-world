@@ -1,9 +1,10 @@
 // Production Vite build guard (#4780): verifies `vite build` bundles every AudioWorklet into
 // self-contained ES `.js` assets without emitting raw `.ts` files or inlining `data:video/mp2t`.
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { type Manifest, type PluginOption, type UserConfig, build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
 import webViteConfig from '../vite.config.ts';
@@ -115,20 +116,11 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
 
         // Exercise the actual lazy worker graphs in fresh native ESM realms, not Vitest's
         // transformed module cache. No boot messages or GPU needed to catch TDZs (#5565).
-        for (const worker of ['sim', 'render']) {
+        const probes = ['sim', 'render'].map((worker) => {
           const entries = jsAssets.filter((file) => file.startsWith(`${worker}-boot-`));
           expect(entries).toHaveLength(1);
-          execFileSync(
-            process.execPath,
-            [
-              '--input-type=module',
-              '-e',
-              'globalThis.self = new EventTarget(); await import(process.argv[1]);',
-              `./${entries[0]}`,
-            ],
-            { cwd: assetsDir, stdio: 'pipe' },
-          );
-        }
+          return { file: `assets/${entries[0]}`, setup: 'globalThis.self = new EventTarget();' };
+        });
 
         // Each client feature can be the first to load the ecology grid (#5587).
         // Use the manifest to distinguish same-named boot chunks and stub only
@@ -143,16 +135,26 @@ describe('production dist client, worker and AudioWorklet output (#4780, #5565, 
         ]) {
           const entry = manifest[source];
           expect.assert(entry, source);
-          execFileSync(
-            process.execPath,
-            [
-              '--input-type=module',
-              '-e',
-              'globalThis.document = { createElement: () => ({ relList: { supports: () => true } }) }; await import(process.argv[1]);',
-              `./${entry.file}`,
-            ],
-            { cwd: outDir, stdio: 'pipe' },
-          );
+          probes.push({
+            file: entry.file,
+            setup:
+              'globalThis.document = { createElement: () => ({ relList: { supports: () => true } }) };',
+          });
+        }
+
+        // Run independent imports concurrently, but finish all before deleting dist.
+        const run = promisify(execFile);
+        const results = await Promise.allSettled(
+          probes.map(({ file, setup }) =>
+            run(
+              process.execPath,
+              ['--input-type=module', '-e', `${setup} await import(process.argv[1]);`, `./${file}`],
+              { cwd: outDir },
+            ),
+          ),
+        );
+        for (const result of results) {
+          if (result.status === 'rejected') throw result.reason;
         }
 
         const videoMp2tBundles: string[] = [];
