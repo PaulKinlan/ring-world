@@ -59,7 +59,8 @@ export type BuildPartKind = (typeof BUILD_PART_KINDS)[number];
 export const BUILD_MATERIALS = ['stone', 'timber', 'basalt', 'glass', 'alloy'] as const;
 export type BuildMaterial = (typeof BUILD_MATERIALS)[number];
 
-const DIG_ACTION_SET = new Set<string>(DIG_EDIT_ACTIONS);
+// Preserve canonical D1/MCP DIG_EDIT_ACTIONS while accepting SidekickRunner `'smooth'` brush input.
+const DIG_ACTION_SET = new Set<string>([...DIG_EDIT_ACTIONS, 'smooth']);
 const BUILD_ACTION_SET = new Set<string>(BUILD_EDIT_ACTIONS);
 const BUILD_PART_SET = new Set<string>(BUILD_PART_KINDS);
 const BUILD_MATERIAL_SET = new Set<string>(BUILD_MATERIALS);
@@ -85,6 +86,7 @@ export interface ValidatedDigPayload {
   readonly pos: RingPos;
   readonly radiusM: number;
   readonly strength: number;
+  readonly targetHM?: number;
 }
 
 export interface ValidatedBuildPlacePayload {
@@ -236,7 +238,7 @@ export function checkSharedEditOpInput(
   const action = own(raw, 'action');
   if (kind === 'dig') {
     if (typeof action !== 'string' || !DIG_ACTION_SET.has(action)) {
-      return { ok: false, error: 'dig action must be carve, fill, or flatten' };
+      return { ok: false, error: 'dig action must be carve, fill, flatten, or smooth' };
     }
   } else if (typeof action !== 'string' || !BUILD_ACTION_SET.has(action)) {
     return { ok: false, error: 'build action must be place or remove' };
@@ -299,10 +301,25 @@ export function checkSharedEditOpInput(
     ) {
       return { ok: false, error: 'dig payload.strength must be within [0.05, 1.0]' };
     }
+    const rawTargetHM = own(rawPayload, 'targetHM');
+    let targetHM: number | undefined;
+    if (rawTargetHM !== undefined) {
+      if (
+        typeof rawTargetHM !== 'number' ||
+        !Number.isFinite(rawTargetHM) ||
+        Math.abs(rawTargetHM) > 1e7
+      ) {
+        return { ok: false, error: 'dig payload.targetHM must be a finite number' };
+      }
+      targetHM = normZero(Math.round(rawTargetHM * 1_000) / 1_000);
+    } else if (action === 'smooth') {
+      targetHM = normZero(Math.round(pos.h * 1_000) / 1_000);
+    }
     payload = {
       pos,
       radiusM: Math.round(radiusM * 1_000) / 1_000,
       strength: Math.round(strengthRaw * 1_000) / 1_000,
+      ...(targetHM !== undefined ? { targetHM } : {}),
     };
     posForProtection = pos;
   } else if (action === 'place') {
@@ -377,7 +394,7 @@ export function checkSharedEditOpInput(
       rs,
       ru,
       kind,
-      action: action as SharedEditAction,
+      action: (action === 'smooth' ? 'flatten' : action) as SharedEditAction,
       entityId,
       clientOpId,
       authorId,
