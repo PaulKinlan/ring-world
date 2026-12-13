@@ -27,9 +27,7 @@ struct TerrainClipmapSample {
 
 fn tcSrgbToLinear(srgb: vec3<f32>) -> vec3<f32> {
   let c = clamp(srgb, vec3<f32>(0.0), vec3<f32>(1.0));
-  let lo = c * (1.0 / 12.92);
-  let hi = pow(max((c + vec3<f32>(0.055)) * (1.0 / 1.055), vec3<f32>(0.0)), vec3<f32>(2.4));
-  return select(hi, lo, c <= vec3<f32>(0.04045));
+  return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
 fn tcOctDecode(encoded: vec2<f32>) -> vec3<f32> {
@@ -101,10 +99,11 @@ fn tcSampleLayerGrad(
   return res;
 }
 
-fn sampleTerrainClipmapPass(
+fn sampleTerrainClipmapPassFromLevel(
   worldSU: vec2<f32>,
   gradX: vec2<f32>,
   gradY: vec2<f32>,
+  minLevel: u32,
 ) -> TerrainClipmapSample {
   var miss: TerrainClipmapSample;
   miss.albedo = vec3<f32>(0.0);
@@ -119,14 +118,16 @@ fn sampleTerrainClipmapPass(
   let fadeStart = cmInfo.control.x;
   let fadeEnd = max(cmInfo.control.y, fadeStart + 1e-4);
   let maxLevel = min(3u, u32(max(1.0, cmInfo.control.z)) - 1u);
+  let outerLv = cmInfo.levels[maxLevel];
+  let outerDelta = abs(worldSU - outerLv.xy);
+  if (max(outerDelta.x, outerDelta.y) >= outerLv.w * fadeEnd) {
+    return miss;
+  }
   let blocksPerSide = cmInfo.originAndGrid.z;
 
   var chosenLevel: u32 = 4u;
   var blendT: f32 = 0.0;
-  for (var l: u32 = 0u; l < 4u; l = l + 1u) {
-    if (l > maxLevel) {
-      break;
-    }
+  for (var l: u32 = minLevel; l <= maxLevel; l = l + 1u) {
     let lv = cmInfo.levels[l];
     let delta = abs(worldSU - lv.xy);
     let normDist = max(delta.x, delta.y) / max(lv.w, 1e-4);
@@ -158,4 +159,12 @@ fn sampleTerrainClipmapPass(
     }
   }
   return out;
+}
+
+fn sampleTerrainClipmapPass(
+  worldSU: vec2<f32>,
+  gradX: vec2<f32>,
+  gradY: vec2<f32>,
+) -> TerrainClipmapSample {
+  return sampleTerrainClipmapPassFromLevel(worldSU, gradX, gradY, 0u);
 }

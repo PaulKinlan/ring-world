@@ -34,7 +34,6 @@ export const BAKE_PARAMS_BYTES =
 export const SAMPLE_INFO_FLOATS = 56;
 export const SAMPLE_INFO_BYTES = SAMPLE_INFO_FLOATS * 4;
 
-const LEVEL_NOMINAL_DIST_M = [28, 128, 450, 1600] as const;
 const LEVEL_TARGET_TILE = [0, 0, 1, 3] as const;
 const QUANTUM_M = 8192;
 const QUANTUM_TILES_L0 = QUANTUM_M / TILE_BASE_M; // 128
@@ -114,11 +113,11 @@ export class TerrainClipmapPlanner {
     this.#ring = null;
   }
 
-  /** Invalidates clipmap slots when finer tiles stream into GpuTileCache (`level <= 3`). */
+  /** Invalidates clipmap slots when finer tiles stream into GpuTileCache. */
   invalidateForTile(data: TileData): void {
-    this.#windowSettled = false;
     const lvl = data.key.level;
-    if (lvl > 3 || !this.#hasOrigin || !this.#ring) return;
+    if (!this.#hasOrigin || !this.#ring) return;
+    this.#windowSettled = false;
     const C = this.#ring.circumferenceM;
     const edgeM = tileEdgeM(lvl);
     const scale0 = 1 << lvl;
@@ -132,7 +131,7 @@ export class TerrainClipmapPlanner {
     const tileMaxU = tileMinU + edgeM;
 
     for (let l = 0; l < CLIPMAP_LEVEL_COUNT; l++) {
-      if (lvl > (LEVEL_TARGET_TILE[l] ?? 3)) continue;
+      if (lvl < (LEVEL_TARGET_TILE[l] ?? 3)) continue;
       const slotLvl = this.state.levels[l];
       const resArr = this.bakedResLevel[l];
       if (!slotLvl?.hasWindow || !resArr) continue;
@@ -292,9 +291,11 @@ export class TerrainClipmapPlanner {
           }
           totalPending++;
           const dx = bx + 0.5 - camS / lvl.blockWorldM;
+          const distBlocks = Math.hypot(dx, dy);
           const normDistSq = (dx * dx + dy * dy) / Math.max(1, halfBlocks * halfBlocks);
-          const behindPenalty = dx * fwdS + dy * fwdU < -1.0 ? 2.5 : 0.0;
-          const priority = normDistSq + behindPenalty + (CLIPMAP_LEVEL_COUNT - 1 - l) * 0.04;
+          const fwdCos = distBlocks > 0.5 ? (dx * fwdS + dy * fwdU) / distBlocks : 1.0;
+          const frustumPenalty = fwdCos < -0.15 ? 24.0 : Math.max(0, 0.5 - fwdCos) * 4.0;
+          const priority = normDistSq + frustumPenalty + (CLIPMAP_LEVEL_COUNT - 1 - l) * 0.04;
           candidates.push({
             level: l,
             slotIndex: slot,
@@ -346,8 +347,10 @@ export class TerrainClipmapPlanner {
       const centerSInTile = centerS - carry * TILE_BASE_M;
 
       let chosenSlot: { layer: number; level: number; ts: number; tu: number } | null = null;
-      const startTileLevel = Math.min(rootLevel, LEVEL_TARGET_TILE[c.level] ?? 3);
-      for (let tl = startTileLevel; tl <= rootLevel; tl++) {
+      const targetTileLevel = LEVEL_TARGET_TILE[c.level] ?? 3;
+      const startTileLevel = Math.min(rootLevel, targetTileLevel);
+      const maxTileLevel = Math.min(rootLevel, Math.max(3, targetTileLevel + 2));
+      for (let tl = startTileLevel; tl <= maxTileLevel; tl++) {
         const scale0 = 1 << tl;
         const edge = tileEdgeM(tl);
         probe.level = tl;
@@ -374,7 +377,11 @@ export class TerrainClipmapPlanner {
       f32[o] = 0.5 + dsCenters / resEdge - 0.5 * blockUvSpan;
       f32[o + 1] = 0.5 + duCenters / resEdge - 0.5 * blockUvSpan;
       f32[o + 2] = blockUvSpan;
-      f32[o + 3] = LEVEL_NOMINAL_DIST_M[c.level] ?? 450;
+      const blockDistM = Math.hypot(
+        c.worldOriginS + blockM * 0.5 - camS,
+        c.worldOriginU + blockM * 0.5 - camU,
+      );
+      f32[o + 3] = Math.max(c.texelM * 24, blockDistM);
       u32[o + 4] = c.dstX >>> 0;
       u32[o + 5] = c.dstY >>> 0;
       u32[o + 6] = c.level >>> 0;

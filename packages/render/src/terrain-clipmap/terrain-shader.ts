@@ -80,31 +80,54 @@ export function buildAnalyticalSurfaceMaterialWgsl(group = 3, binding = 4): stri
 
 function buildClipmapFsPreamble(isFar: boolean): string {
   const fnName = isFar ? 'fsClipmapFar' : 'fsClipmap';
-  const fallbackMiss = isFar
-    ? `      let base = tcSampleTileBase(in.atlasUv, in.layerInfo.x, in.layerInfo.y, in.cylAndMorph.z, shoreWater, suppressFrac, waterClearanceM);
+  const clipCoordDecl = isFar
+    ? ''
+    : `  let clipWorldSU = cmInfo.originAndGrid.xy + in.digSU;
+  let clipGradX = dpdx(clipWorldSU);
+  let clipGradY = dpdy(clipWorldSU);`;
+  const surfaceLookup = isFar
+    ? `    let base = tcSampleTileBase(in.atlasUv, in.layerInfo.x, in.layerInfo.y, in.cylAndMorph.z, shoreWater, suppressFrac, waterClearanceM);
+    albedo = tv3(base.albedo);
+    roughness = tf(base.roughness);
+    localN = base.localN;
+    if (TER_SURFACES_ACTIVE && surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {
+      let surfMatId = tcPassClassifySurfaceId(shoreWater, base.albedo, base.roughness, localN.z);
+      let surfMoisture = tcPassSurfaceMoisture(waterClearanceM, localN.z);
+      let surfRes = tcEvaluateFarFallback(vec3<f32>(in.detailCoord, waterClearanceM), localN, base.albedo, base.roughness, surfMoisture, surfMatId, distM, vec2<f32>(cosTheta, sinTheta));
+      albedo = tv3(surfRes.albedo);
+      roughness = tf(surfRes.roughness);
+      localN = surfRes.localNormal;
+    }`
+    : `    let cmRes = sampleTerrainClipmapPass(clipWorldSU, clipGradX, clipGradY);
+    if (cmRes.hit > 0.5) {
+      albedo = tv3(cmRes.albedo);
+      roughness = tf(cmRes.roughness);
+      localN = cmRes.localNormal;
+      if (TER_HAS_WATER && shoreWater > 0.0) {
+        albedo = mix(albedo, tv3(terrain.waterMaterial.rgb), tf(shoreWater));
+        roughness = mix(roughness, tf(terrain.waterMaterial.a), tf(shoreWater));
+        localN = normalize(mix(localN, vec3<f32>(0.0, 0.0, 1.0), shoreWater));
+      }
+    } else {
+      let base = tcSampleTileBase(in.atlasUv, in.layerInfo.x, in.layerInfo.y, in.cylAndMorph.z, shoreWater, suppressFrac, waterClearanceM);
       albedo = tv3(base.albedo);
       roughness = tf(base.roughness);
       localN = base.localN;
       if (TER_SURFACES_ACTIVE && surfaceMat.flags.x > 0.0 && shoreWater <= 0.5) {
         let surfMatId = tcPassClassifySurfaceId(shoreWater, base.albedo, base.roughness, localN.z);
         let surfMoisture = tcPassSurfaceMoisture(waterClearanceM, localN.z);
-        let surfRes = tcEvaluateFarFallback(vec3<f32>(in.detailCoord, waterClearanceM), localN, base.albedo, base.roughness, surfMoisture, surfMatId, distM, vec2<f32>(cosTheta, sinTheta));
-        albedo = tv3(surfRes.albedo);
-        roughness = tf(surfRes.roughness);
-        localN = surfRes.localNormal;
-      }`
-    : `      let base = tcSampleTileBase(in.atlasUv, in.layerInfo.x, in.layerInfo.y, in.cylAndMorph.z, shoreWater, suppressFrac, waterClearanceM);
-      albedo = tv3(base.albedo);
-      roughness = tf(base.roughness);
-      localN = base.localN;`;
+        let tintRes = tcEvaluateNearTintFallback(waterClearanceM, localN, base.albedo, base.roughness, surfMoisture, surfMatId);
+        albedo = tv3(tintRes.albedo);
+        roughness = tf(tintRes.roughness);
+        localN = tintRes.localN;
+      }
+    }`;
 
   return /* wgsl */ `
 @fragment
 fn ${fnName}(in: VOut) -> @location(0) vec4<f32> {
   // Derivatives must execute in uniform control flow before water early-outs or clipmap branches.
-  let clipWorldSU = cmInfo.originAndGrid.xy + in.digSU;
-  let clipGradX = dpdx(clipWorldSU);
-  let clipGradY = dpdy(clipWorldSU);
+${clipCoordDecl}
   var rimFwS: f32 = 0.12;
   var rimFwH: f32 = 0.12;
   if (TER_HAS_RIM_FACE) {
@@ -141,19 +164,7 @@ fn ${fnName}(in: VOut) -> @location(0) vec4<f32> {
     albedo = tv3(terrain.waterMaterial.rgb);
     roughness = tf(terrain.waterMaterial.a);
   } else {
-    let cmRes = sampleTerrainClipmapPass(clipWorldSU, clipGradX, clipGradY);
-    if (cmRes.hit > 0.5) {
-      albedo = tv3(cmRes.albedo);
-      roughness = tf(cmRes.roughness);
-      localN = cmRes.localNormal;
-      if (TER_HAS_WATER && shoreWater > 0.0) {
-        albedo = mix(albedo, tv3(terrain.waterMaterial.rgb), tf(shoreWater));
-        roughness = mix(roughness, tf(terrain.waterMaterial.a), tf(shoreWater));
-        localN = normalize(mix(localN, vec3<f32>(0.0, 0.0, 1.0), shoreWater));
-      }
-    } else {
-${fallbackMiss}
-    }
+${surfaceLookup}
   }
   let landClearanceM = mix(waterClearanceM, rawSignedH, farContourBlend * (1.0 - suppressFrac));
   if (TER_SURFACES_ACTIVE) {

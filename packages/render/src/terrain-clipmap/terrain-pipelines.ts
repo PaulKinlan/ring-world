@@ -151,6 +151,7 @@ function buildClipmapNearSpecConstants(key: number): Record<string, number> {
     TER_HAS_NEAR_SHADOW: (key & 128) !== 0 ? 1 : 0,
     TER_SURFACES_ACTIVE: (key & 256) !== 0 ? 1 : 0,
     TER_HAS_DETAIL: (key & 512) !== 0 ? 1 : 0,
+    TER_HAS_SNOW: (key & 2048) !== 0 ? 1 : 0,
     TER_HAS_FAR_OCEAN_REFL: (key & 256) === 0 ? 1 : 0,
     TER_HAS_MAT_FOOTPRINT: 0,
   };
@@ -319,6 +320,7 @@ export class TerrainClipmapPipelineCache {
       const hasWet = (f & TILE_LAYER_FLAG_WET) !== 0;
       const hasRim = (f & BAND_FLAG_RIM_EDGE) !== 0;
       if (!isFarBucket) {
+        const nearSnowBit = (f & BAND_FLAG_SNOW) !== 0 ? 2048 : 0;
         const key =
           (b < 4 && hasAo ? 1 : 0) |
           (hasSup ? 2 : 0) |
@@ -329,7 +331,8 @@ export class TerrainClipmapPipelineCache {
           (hasRim ? 64 : 0) |
           (b < 2 ? 128 : 0) |
           surfActiveBit |
-          equalNearBit;
+          equalNearBit |
+          nearSnowBit;
         const pipe = this.#resolveSpec(
           this.#specNear,
           this.#specNearPending,

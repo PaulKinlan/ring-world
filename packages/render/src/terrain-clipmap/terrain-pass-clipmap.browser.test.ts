@@ -11,6 +11,14 @@ async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
 }
 
+async function waitFor(cond: () => boolean, ms = 30_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('timed out waiting for terrain pass init');
+    await new Promise((res) => setTimeout(res, 10));
+  }
+}
+
 function measureDiffRatio(
   a: Uint8Array,
   b: Uint8Array,
@@ -86,12 +94,14 @@ describe('TerrainPass toroidal material clipmap integration (WebGPU, Prototype #
       try {
         await renderer.start();
         renderer.setRing(ring);
+        await waitFor(() => renderer.stats.passes.includes('terrain'));
         const dev = gpuDevice as GPUDevice | null;
         if (!dev) throw new Error('missing device');
         dev.pushErrorScope('validation');
         seedAllLevels(terrain);
 
         let shot = (await captureFrame(renderer)).rgba.slice();
+        expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
         for (let f = 1; f < warmupFrames; f++) {
           await terrain.waitForPendingPipelines();
           shot = (await captureFrame(renderer)).rgba.slice();

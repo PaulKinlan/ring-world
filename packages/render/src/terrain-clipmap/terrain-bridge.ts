@@ -60,6 +60,7 @@ export class TerrainClipmapAdapter {
 
   #deps: TerrainClipmapInitDeps | null = null;
   #albedoTex: GPUTexture | null = null;
+  #albedoStorageView: GPUTextureView | null = null;
   #albedoView: GPUTextureView | null = null;
   #normalTex: GPUTexture | null = null;
   #normalView: GPUTextureView | null = null;
@@ -253,8 +254,14 @@ export class TerrainClipmapAdapter {
       this.#hasUploadedInfo = false;
     }
 
+    const surfCount = surfaces.readyCount;
+    const surfSettled = surfaces.state === 'ready' || surfaces.state === 'error';
+    const surfaceChanged =
+      surfCount < this.#lastSurfaceReady ||
+      this.#lastSurfaceReady < 0 ||
+      (surfCount !== this.#lastSurfaceReady && surfSettled);
     if (
-      this.#lastSurfaceReady !== surfaces.readyCount ||
+      surfaceChanged ||
       this.#lastSurfacesActive !== surfacesEnabled ||
       this.#lastSuppress !== suppressFlatWater ||
       Math.abs(this.#lastSeasonSnow - seasonLook.snow) > 1e-3 ||
@@ -262,7 +269,7 @@ export class TerrainClipmapAdapter {
       Math.abs(this.#lastSeasonTurn - seasonLook.turn) > 1e-3 ||
       Math.abs(this.#lastSeasonShift - seasonLook.snowLineShiftM) > 0.5
     ) {
-      this.#lastSurfaceReady = surfaces.readyCount;
+      this.#lastSurfaceReady = surfCount;
       this.#lastSurfacesActive = surfacesEnabled;
       this.#lastSuppress = suppressFlatWater;
       this.#lastSeasonSnow = seasonLook.snow;
@@ -347,6 +354,7 @@ export class TerrainClipmapAdapter {
     this.#destroyed = true;
     this.#albedoTex?.destroy();
     this.#albedoTex = null;
+    this.#albedoStorageView = null;
     this.#albedoView = null;
     this.#normalTex?.destroy();
     this.#normalTex = null;
@@ -390,7 +398,8 @@ export class TerrainClipmapAdapter {
       dimension: '2d-array',
       arrayLayerCount: CLIPMAP_LEVEL_COUNT,
     };
-    this.#albedoView = this.#albedoTex.createView(viewDesc);
+    this.#albedoStorageView = this.#albedoTex.createView(viewDesc);
+    this.#albedoView = this.#albedoStorageView;
     this.#normalView = this.#normalTex.createView(viewDesc);
     this.#atlasGen++;
   }
@@ -433,7 +442,7 @@ export class TerrainClipmapAdapter {
         this.#bakeBgAtlasGen === this.#atlasGen) ||
       !this.#bakeBgl ||
       !this.#bakeParamsBuf ||
-      !this.#albedoView ||
+      !this.#albedoStorageView ||
       !this.#normalView
     ) {
       return;
@@ -448,7 +457,7 @@ export class TerrainClipmapAdapter {
         { binding: 3, resource: cache.slopeView },
         { binding: 4, resource: cache.materialView },
         { binding: 5, resource: sampler },
-        { binding: 6, resource: this.#albedoView },
+        { binding: 6, resource: this.#albedoStorageView },
         { binding: 7, resource: this.#normalView },
       ],
     });

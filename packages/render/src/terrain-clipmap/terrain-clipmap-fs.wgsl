@@ -313,3 +313,46 @@ fn tcSampleTileBase(
   out.localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
   return out;
 }
+
+fn tcEvaluateNearTintFallback(
+  detailZ: f32,
+  macroNormal: vec3<f32>,
+  baseAlbedo: vec3<f32>,
+  baseRoughness: f32,
+  moisture: f32,
+  materialId: u32,
+) -> ClipmapStageSurface {
+  var out: ClipmapStageSurface;
+  let macroN = surfaceSafeNormalize(macroNormal, vec3<f32>(0.0, 0.0, 1.0));
+  let enabledMix = clamp(surfaceMat.flags.x, 0.0, 1.0);
+  if (enabledMix <= 0.0 || materialId == 0u) {
+    out.albedo = max(baseAlbedo, vec3<f32>(0.0));
+    out.roughness = clamp(baseRoughness, 0.04, 1.0);
+    out.localN = macroN;
+    return out;
+  }
+  let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
+  let tintBlend = clamp(surfaceMat.strataColorB.a, 0.0, 1.0);
+  let sandOverride = materialId == 1u && surfaceMat.layerIds.x != 4u && surfaceMat.layerIds.x != 9u;
+  let flatTintBlend = select(tintBlend, tintBlend * 0.12, sandOverride);
+  let baseW = surfaceLayerWeights(slope, detailZ, moisture, materialId, surfaceMat.flags.y);
+  let col0 = mix(baseAlbedo, surfaceMat.layerTint0.rgb, flatTintBlend);
+  let col1 = mix(baseAlbedo, surfaceMat.layerTint1.rgb, tintBlend);
+  let col2 = mix(baseAlbedo, surfaceMat.layerTint2.rgb, tintBlend);
+  let col3 = mix(baseAlbedo, surfaceMat.layerTint3.rgb, tintBlend);
+  var alb = col0 * baseW.x + col1 * baseW.y + col2 * baseW.z + col3 * baseW.w;
+  let r0 = clamp(select(surfaceMat.layerTint0.a, 0.90, sandOverride), 0.06, 0.98);
+  var rgh = r0 * baseW.x + clamp(surfaceMat.layerTint1.a, 0.06, 0.98) * baseW.y + clamp(surfaceMat.layerTint2.a, 0.06, 0.98) * baseW.z + clamp(surfaceMat.layerTint3.a, 0.06, 0.98) * baseW.w;
+  if (TER_HAS_SNOW) {
+    let snowMask = surfaceSnowFactor(detailZ, slope, materialId, surfaceMat.strata.w);
+    if (snowMask > 0.005) {
+      let snowAlb = mix(baseAlbedo, surfaceMat.snowColor.rgb, tintBlend);
+      alb = mix(alb, snowAlb, snowMask);
+      rgh = mix(rgh, clamp(surfaceMat.strataColorA.a, 0.08, 0.96), snowMask);
+    }
+  }
+  out.albedo = mix(baseAlbedo, alb, enabledMix);
+  out.roughness = clamp(mix(baseRoughness, rgh, enabledMix), 0.04, 1.0);
+  out.localN = macroN;
+  return out;
+}
