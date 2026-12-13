@@ -38,15 +38,61 @@ interface AtlasWasmRuntime {
   readonly f64: Float64Array;
 }
 
+const INSCRIPTIONS_IDLE_RELEASE_MS = 250;
+
+let cachedModule: WebAssembly.Module | null | undefined;
 let cachedRuntime: AtlasWasmRuntime | null | undefined;
+let idleReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 let forceTsFallback = false;
+
+function clearInscriptionsIdleTimer(): void {
+  if (idleReleaseTimer !== null) {
+    clearTimeout(idleReleaseTimer);
+    idleReleaseTimer = null;
+  }
+}
+
+/** Releases the 8-page linear WASM instance while keeping the compiled Module cached. */
+export function disposeInscriptionsWasmInstance(): void {
+  clearInscriptionsIdleTimer();
+  cachedRuntime = undefined;
+}
+
+function scheduleInscriptionsIdleRelease(): void {
+  clearInscriptionsIdleTimer();
+  if (typeof setTimeout !== 'function') return;
+  const timer = setTimeout(() => {
+    idleReleaseTimer = null;
+    cachedRuntime = undefined;
+  }, INSCRIPTIONS_IDLE_RELEASE_MS);
+  if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+    (timer as { unref?: () => void }).unref?.();
+  }
+  idleReleaseTimer = timer;
+}
 
 export function setForceAtlasWasmFallback(fallback: boolean): void {
   forceTsFallback = fallback;
 }
 
+function getAtlasModule(): WebAssembly.Module | null {
+  if (forceTsFallback) return null;
+  if (cachedModule !== undefined) return cachedModule;
+  if (typeof WebAssembly !== 'object' || typeof atob !== 'function') {
+    cachedModule = null;
+    return null;
+  }
+  try {
+    cachedModule = new WebAssembly.Module(decodeBase64(ATLAS_KERNEL_WASM_B64));
+    return cachedModule;
+  } catch {
+    cachedModule = null;
+    return null;
+  }
+}
+
 export function hasAtlasWasmRuntime(): boolean {
-  return getRuntime() !== null;
+  return getAtlasModule() !== null;
 }
 
 function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
@@ -58,14 +104,13 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 
 function getRuntime(): AtlasWasmRuntime | null {
   if (forceTsFallback) return null;
-  if (cachedRuntime !== undefined) return cachedRuntime;
-  if (typeof WebAssembly !== 'object' || typeof atob !== 'function') {
-    cachedRuntime = null;
-    return null;
+  if (cachedRuntime !== undefined) {
+    if (cachedRuntime !== null) scheduleInscriptionsIdleRelease();
+    return cachedRuntime;
   }
+  const mod = getAtlasModule();
+  if (!mod) return null;
   try {
-    const bytes = decodeBase64(ATLAS_KERNEL_WASM_B64);
-    const mod = new WebAssembly.Module(bytes);
     const inst = new WebAssembly.Instance(mod);
     const exp = inst.exports as unknown as AtlasKernelExports;
     if (!exp.mem || typeof exp.rasterizeAtlas !== 'function') {
@@ -79,6 +124,7 @@ function getRuntime(): AtlasWasmRuntime | null {
       i32: new Int32Array(buf),
       f64: new Float64Array(buf),
     };
+    scheduleInscriptionsIdleRelease();
     return cachedRuntime;
   } catch {
     cachedRuntime = null;

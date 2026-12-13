@@ -20,7 +20,7 @@
 ;;     +72 by
 ;;   65536 .. 458751 : OUT_ATLAS (768 * 512 = 393,216 u8 texels)
 (module
-  (memory (export "mem") 8)
+  (memory (export "mem") 8 8)
 
   (func $clamp01 (param $x f64) (result f64)
     (if (result f64) (f64.ne (local.get $x) (local.get $x))
