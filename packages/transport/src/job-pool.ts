@@ -16,6 +16,8 @@ import { CancelledError, errorText, listen, type PortLike } from './port.ts';
 export interface JobPoolOptions {
   /** Jobs sent to one worker before it answers. 2 keeps a worker busy across the round trip. */
   maxInFlightPerWorker: number;
+  /** Called for malformed or unknown worker messages (development). Default silent no-op. */
+  onError?(error: Error, detail?: unknown): void;
 }
 
 export interface JobPoolStats {
@@ -65,6 +67,7 @@ export class JobPool<Job, Result> {
   readonly #ports: readonly PortLike[];
   readonly #inFlight: number[];
   readonly #max: number;
+  readonly #onError: (error: Error, detail?: unknown) => void;
   readonly #queue = new IndexedHeap<Entry<Job, Result>>(less);
   readonly #entries = new Map<number, Entry<Job, Result>>();
   readonly #unlisten: (() => void)[];
@@ -81,6 +84,7 @@ export class JobPool<Job, Result> {
     this.#ports = ports.slice();
     this.#inFlight = ports.map(() => 0);
     this.#max = sanitizeMaxInFlight(opts.maxInFlightPerWorker);
+    this.#onError = opts.onError ?? noop;
     this.#unlisten = ports.map((p, i) => listen(p, (ev) => this.#onMessage(i, ev.data)));
   }
 
@@ -231,18 +235,26 @@ export class JobPool<Job, Result> {
     }
   }
 
+  #reportError(error: Error, detail?: unknown): void {
+    try {
+      this.#onError(error, detail);
+    } catch {
+      // Error callback failures must never propagate out of message dispatch.
+    }
+  }
+
   #onMessage(worker: number, data: unknown): void {
     if (this.#closed) return;
     const m = data as FromWorker | null;
     if (import.meta.env.DEV) {
       if (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION) {
-        console.error('[transport] job pool: message without v: 1', m);
+        this.#reportError(new Error(`job pool: message without v: ${PROTOCOL_VERSION}`), m);
         return;
       }
     }
     if (typeof m !== 'object' || m === null) return;
     if (m.type !== 'jobDone' && m.type !== 'jobFailed' && m.type !== 'jobSkipped') {
-      if (import.meta.env.DEV) console.error('[transport] job pool: unknown message', m);
+      if (import.meta.env.DEV) this.#reportError(new Error('job pool: unknown message'), m);
       return;
     }
     const e = this.#entries.get(m.job);
@@ -273,6 +285,8 @@ export interface JobOutput<Result> {
 export interface ServeJobsOptions {
   /** Messages that are not jobs, such as a broadcast `setRing`. */
   onMessage?(msg: unknown): void;
+  /** Called for malformed incoming messages (development). Default silent no-op. */
+  onError?(error: Error, detail?: unknown): void;
 }
 
 /**
@@ -342,12 +356,20 @@ export function serveJobs<Job, Result>(
     }
     if (!stopped && head < queue.length) schedule();
   };
+  const onError = opts.onError ?? noop;
+  const reportError = (error: Error, detail?: unknown): void => {
+    try {
+      onError(error, detail);
+    } catch {
+      // Error callback failures must never propagate out of message dispatch.
+    }
+  };
   tick.port1.onmessage = () => void next();
   const unlisten = listen(port, (ev) => {
     if (stopped) return;
     const m = ev.data as { v?: unknown; type?: unknown; job?: unknown; payload?: unknown };
     if (import.meta.env.DEV && (typeof m !== 'object' || m === null || m.v !== PROTOCOL_VERSION)) {
-      console.error('[transport] serveJobs: message without v: 1', m);
+      reportError(new Error(`serveJobs: message without v: ${PROTOCOL_VERSION}`), m);
       return;
     }
     if (m?.type === 'job') {
