@@ -17,6 +17,8 @@ import { collectorProxy } from './dev/collector-proxy.ts';
 import { defaultBootBarrelPlugin } from './dev/default-boot-barrel.ts';
 import { flagManifest } from './dev/flag-manifest.ts';
 import { models } from './dev/models.ts';
+import { sculptModelsMiddleware } from './dev/sculpt-models-middleware.ts';
+import { sculptNanoBananaMiddleware } from './dev/sculpt-nano-banana-middleware.ts';
 import { surfaces } from './dev/surfaces.ts';
 import { workbenches } from './dev/workbenches.ts';
 
@@ -479,6 +481,8 @@ export default defineConfig(({ command }) => {
     plugins:
       command === 'serve'
         ? [
+            sculptNanoBananaMiddleware(repo),
+            sculptModelsMiddleware(repo),
             collectorProxy({
               configPath: COLLECTOR_CONFIG,
               ...collectorProxyOptions(),

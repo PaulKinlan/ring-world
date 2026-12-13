@@ -8,9 +8,10 @@ import {
   type TurnaroundViewId,
 } from './camera.ts';
 import type { FeedbackPin } from './feedback-pins.ts';
-import { DEFAULT_SCULPT_PARAMS } from './mesh-ops-adapter.ts';
+import { DEFAULT_SCULPT_PARAMS, type SculptOpsParams } from './mesh-ops-adapter.ts';
 import { listSculptProvinces, SCULPT_STAR_OPTIONS } from './palette-bridge.ts';
 import { PROCEDURAL_RECIPES } from './procedural-recipes.ts';
+import type { Wave44PresetMeta } from './wave44-models-client.ts';
 
 export function createUiEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -411,10 +412,23 @@ export function populateSourceSelect(
   selSource: HTMLSelectElement,
   manifestEntries: ModelManifest['models'],
   filterText = '',
+  wave44Presets: readonly Wave44PresetMeta[] = [],
 ): void {
   const q = filterText.trim().toLowerCase();
   const prev = selSource.value;
   selSource.textContent = '';
+
+  if (wave44Presets.length > 0) {
+    const grpW44 = document.createElement('optgroup');
+    grpW44.label = 'Wave 44-A/B Studio (v128 WASM SDF / Subd)';
+    for (const p of wave44Presets) {
+      if (q && !p.id.toLowerCase().includes(q) && !p.label.toLowerCase().includes(q)) continue;
+      const o = createUiEl('option', undefined, p.label);
+      o.value = p.id;
+      grpW44.append(o);
+    }
+    if (grpW44.childElementCount > 0) selSource.append(grpW44);
+  }
 
   const grpRecipes = document.createElement('optgroup');
   grpRecipes.label = 'Procedural Zero-Blender Recipes';
@@ -486,4 +500,48 @@ export function syncPinOverlay(
     marker.title = `#${pin.id}: ${pin.note}`;
     ui.pinsLayer.append(marker);
   }
+}
+
+export function syncParamSliders(ui: SculptUiHandles, params: SculptOpsParams): void {
+  const entries: readonly [SliderHandle, number, string][] = [
+    [ui.sCrease, params.creaseDeg, '°'],
+    [ui.sSubdiv, params.subdivideLevel, ''],
+    [ui.sTaubin, params.taubinIterations, ''],
+    [ui.sSdf, params.sdfBlend, ''],
+  ];
+  for (const [s, v, unit] of entries) {
+    s.input.value = String(v);
+    s.valEl.textContent = `${v}${unit}`;
+  }
+}
+
+export function bindParamControls(
+  ui: SculptUiHandles,
+  getParams: () => SculptOpsParams,
+  setParams: (next: SculptOpsParams) => void,
+  onRebuild: () => void,
+): void {
+  const bind = (s: SliderHandle, suffix: string, update?: (val: number) => SculptOpsParams) => {
+    s.input.addEventListener('input', () => {
+      const val = Number(s.input.value);
+      s.valEl.textContent = `${val}${suffix}`;
+      if (update) {
+        setParams(update(val));
+        onRebuild();
+      }
+    });
+  };
+  bind(ui.sCrease, '°', (v) => ({ ...getParams(), creaseDeg: v }));
+  bind(ui.sSubdiv, '', (v) => ({ ...getParams(), subdivideLevel: v === 1 || v === 2 ? v : 0 }));
+  bind(ui.sTaubin, '', (v) => ({ ...getParams(), taubinIterations: v }));
+  bind(ui.sSdf, '', (v) => ({ ...getParams(), sdfBlend: v }));
+  bind(ui.sFrontOp, '');
+  bind(ui.sSideOp, '');
+  bind(ui.sReliefAmt, '');
+  ui.btnResetParams.addEventListener('click', () => {
+    const next = { ...DEFAULT_SCULPT_PARAMS };
+    setParams(next);
+    syncParamSliders(ui, next);
+    onRebuild();
+  });
 }
