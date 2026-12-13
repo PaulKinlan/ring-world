@@ -13,13 +13,19 @@ import type { LocalHeightSource, RoughnessProfile, SurfaceCatalogEntry } from '.
 import {
   CROSS_ENERGY_RATIO_MAX,
   convertRgbPlateToSurfacePlanes,
+  DEFAULT_OCTAVE_WEIGHTS,
   DEFAULT_ROUGHNESS_PROFILE,
+  type DerivedSurfacePlanes,
   deriveLinearRoughness,
   deriveOpenGlNormals,
   detrendToroidalLuminance,
+  type FromHeightOptions,
+  POST_TILT_MAX,
   parseFromHeightCliArgs,
+  RAW_TILT_MAX,
   repairToroidalSeam,
   SEAM_RATIO_MAX,
+  type SeamlessMetrics,
   stripColorToLinearLuminance,
   verifySeamlessness,
 } from './from-height.ts';
@@ -261,8 +267,8 @@ describe('from-height colour stripping and illumination detrending', () => {
     );
 
     const clean = detrendToroidalLuminance(base, size);
-    assert.ok(clean.rawTilt < 0.03, `clean periodic tile rawTilt=${clean.rawTilt}`);
-    assert.ok(clean.postTilt < 0.03, `clean periodic tile postTilt=${clean.postTilt}`);
+    assert.ok(clean.rawTilt <= RAW_TILT_MAX, `clean periodic tile rawTilt=${clean.rawTilt}`);
+    assert.ok(clean.postTilt <= POST_TILT_MAX, `clean periodic tile postTilt=${clean.postTilt}`);
   });
 });
 
@@ -277,7 +283,7 @@ describe('from-height toroidal seamlessness gate and seam repair', () => {
     assert.ok(flatMetrics.crossEnergyRatio <= CROSS_ENERGY_RATIO_MAX);
 
     const periodic = makePeriodicTilePlane(size);
-    const periodicMetrics = verifySeamlessness(periodic, size);
+    const periodicMetrics: SeamlessMetrics = verifySeamlessness(periodic, size);
     assert.equal(
       periodicMetrics.passed,
       true,
@@ -360,7 +366,7 @@ describe('from-height OpenGL +Y tangent-space normals and linear roughness', () 
       }
     }
 
-    const res = deriveOpenGlNormals(dome, size, 3.6);
+    const res = deriveOpenGlNormals(dome, size, 3.6, DEFAULT_OCTAVE_WEIGHTS);
     const decodeN = (byte: number): number => (byte / 255) * 2 - 1;
 
     // Top slope (y < cy): height increases downward (+v), so OpenGL +Y normal points +Y.
@@ -465,13 +471,13 @@ describe('from-height determinism, KTX2 round-trip, validation, CLI, and timing 
   it('reproduces byte-identical outputs across runs and round-trips through packSurfacePlanes + KTX2 + PNG', () => {
     const size = 128;
     const rgb = grayLinearToRgb24(makePeriodicTilePlane(size));
-    const opts = {
+    const opts: FromHeightOptions = {
       size,
       normalStrength: 3.6,
       roughnessProfile: DEFAULT_ROUGHNESS_PROFILE,
     };
-    const run1 = convertRgbPlateToSurfacePlanes(rgb, opts);
-    const run2 = convertRgbPlateToSurfacePlanes(rgb, opts);
+    const run1: DerivedSurfacePlanes = convertRgbPlateToSurfacePlanes(rgb, opts);
+    const run2: DerivedSurfacePlanes = convertRgbPlateToSurfacePlanes(rgb, opts);
 
     assert.deepEqual(run1.seamless, run2.seamless);
     assert.deepEqual(run1.normalStats, run2.normalStats);
