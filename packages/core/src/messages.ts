@@ -17,6 +17,15 @@ import type { ObsRecord } from './obs.ts';
 import type { PlantJob, PlantJobResult } from './plants.ts';
 import type { OutputRange, QualityPreset } from './quality.ts';
 import type { RingKey, RingSpec } from './ring-spec.ts';
+import type {
+  ResolvedSidekickRef,
+  SidekickAddress,
+  SidekickEvent,
+  SidekickRef,
+  SidekickSnapshot,
+  SidekickState,
+  SidekickTask,
+} from './sidekick.ts';
 import type { WaterKind } from './water.ts';
 import type { MaterialId, OverviewData, TileData } from './worldgen.ts';
 
@@ -109,6 +118,8 @@ export type MainToRender =
   | M<'setSpin', { spinMps: number }>
   /** Request a one-shot HUD-free frame readback without keeping persistent swapchain `COPY_SRC` (#251). */
   | M<'captureFrame', FrameCaptureRequest>
+  /** Sidekick plan image (39 §4); renderer bounds the long edge to 256–512 px. */
+  | M<'captureForSidekick', { id: number; maxDim: number; hideAuthoredBy: 'others' | 'none' }>
   /** Forward bounded craft telemetry to the render worker behind `?flags=craft` (#331). */
   | M<'setCraftState', CraftTelemetry>
   /**
@@ -129,7 +140,9 @@ export type RenderToMain =
   /** Result of the latest `probeShaderDebug` readback (#265). */
   | M<'shaderDebugProbe', ShaderDebugProbe>
   /** Result of a one-shot `captureFrame` readback request (#251). */
-  | M<'capturedFrame', FrameCaptureResult>;
+  | M<'capturedFrame', FrameCaptureResult>
+  /** Transfer `webp` with the matching capture request id. */
+  | M<'sidekickCapture', { id: number; webp: ArrayBuffer }>;
 
 // main -> sim
 export type SimInit = M<
@@ -183,6 +196,14 @@ export type MainToSim =
   | M<'forecastMigrations', MigrationForecastRequest>
   /** Control the hull walk (cycle out/in, tether recall, comfort settings) behind `?flags=hull-walk` (60, #4954). */
   | M<'hullWalk', HullWalkCommand>
+  /** Deterministic sidekick commands behind `?flags=sidekick` (39 §3). */
+  | M<'sidekickSpawn', SidekickAddress>
+  | M<'sidekickTask', { task: SidekickTask }>
+  | M<'sidekickRecall', SidekickAddress>
+  | M<'sidekickUndo', SidekickAddress & { taskId: string }>
+  | M<'resolveRefs', SidekickAddress & { id: number; refs: readonly SidekickRef[] }>
+  | M<'sidekickSnapshotRequest', SidekickAddress & { id: number }>
+  | M<'sidekickRestore', { snapshot: SidekickSnapshot }>
   /** Input copies, only when snapshots.input is null. */
   | SnapshotCopy;
 
@@ -272,7 +293,12 @@ export type SimToMain =
   /** The answer to a `forecastMigrations` request, with the same `id` (46, #5053). */
   | M<'migrationForecast', MigrationForecastResult>
   /** Hull-walk live state and events (`released`, `tetherReturn`) behind `?flags=hull-walk` (60, #4954). */
-  | M<'hullWalkState', HullWalkUpdate>;
+  | M<'hullWalkState', HullWalkUpdate>
+  | M<'sidekickState', SidekickState>
+  | M<'sidekickEvent', SidekickEvent>
+  /** Echo the matching request id for bindings and snapshots. */
+  | M<'refsResolved', SidekickAddress & { id: number; refs: readonly ResolvedSidekickRef[] }>
+  | M<'sidekickSnapshot', { id: number; snapshot: SidekickSnapshot }>;
 
 // main -> each worldgen worker, once
 export type MainToGen = M<
@@ -376,6 +402,8 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setHullView: true,
   captureFrame: true,
   capturedFrame: true,
+  captureForSidekick: true,
+  sidekickCapture: true,
   snapshot: true,
   ready: true,
   firstFrame: true,
@@ -398,6 +426,13 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   setCraftOptions: true,
   forecastMigrations: true,
   hullWalk: true,
+  sidekickSpawn: true,
+  sidekickTask: true,
+  sidekickRecall: true,
+  sidekickUndo: true,
+  resolveRefs: true,
+  sidekickSnapshotRequest: true,
+  sidekickRestore: true,
   view: true,
   survey: true,
   pathDone: true,
@@ -408,6 +443,10 @@ const MESSAGE_TYPES: Record<AnyMessage['type'], true> = {
   craft: true,
   migrationForecast: true,
   hullWalkState: true,
+  sidekickState: true,
+  sidekickEvent: true,
+  refsResolved: true,
+  sidekickSnapshot: true,
   obs: true,
 };
 
