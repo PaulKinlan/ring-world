@@ -2,7 +2,6 @@
 // flight->landing transitions, bounded digging effects, AI Agent Holo-Badge, O'Neill
 // glass-bay safety, shader-f16 WGSL parity, and GPU lifecycle/0-draw idle fast path (#4870).
 
-import { performance } from 'node:perf_hooks';
 import {
   emptyViewState,
   MODEL_INSTANCE_FIELD as F,
@@ -14,6 +13,7 @@ import {
   type SidekickRenderState,
   TILE_BASE_M,
 } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -517,22 +517,27 @@ describe('SK4 placement, transitions, bounded effects, and badges (#4870)', () =
         },
       });
     }
-    const t0 = performance.now();
-    for (let f = 0; f < 200; f++) {
-      packSidekickFrameInto(
-        benchModel,
-        benchUni,
-        benchStore,
-        benchTracks,
-        ring,
-        view,
-        'high',
-        f * 0.016,
-        0.016,
-        false,
-      );
-    }
-    const perFrameMs = (performance.now() - t0) / 200;
+    const frames = 200;
+    const budget = await measureBudget(() => {
+      for (let f = 0; f < frames; f++) {
+        packSidekickFrameInto(
+          benchModel,
+          benchUni,
+          benchStore,
+          benchTracks,
+          ring,
+          view,
+          'high',
+          f * 0.016,
+          0.016,
+          false,
+        );
+      }
+    });
+    const perFrameMs = budget.normalisedMs / frames;
+    console.info(
+      `[sidekick] packSidekickFrameInto (8 drones) normalised=${perFrameMs.toFixed(5)} ms/frame`,
+    );
     expect(perFrameMs).toBeLessThan(0.5);
   });
 });

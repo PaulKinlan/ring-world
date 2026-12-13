@@ -1,4 +1,5 @@
 import { PASS_ORDER, type RenderPass, type SidekickRenderState } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
@@ -237,23 +238,30 @@ describe('SidekickDronePass (WebGPU, ?flags=sidekick, #4870)', () => {
       if (!gpuDevice) throw new Error('WebGPU device unavailable');
       const dev = gpuDevice as GPUDevice;
 
-      // Warm up shaders/pipelines before timing 10 steady-state frames without readback tax.
+      // Warm up shaders/pipelines before timing steady-state frames with measureBudget.
       view.set({ timeS: 2.0 }, true);
       r.frame();
       await dev.queue.onSubmittedWorkDone();
 
+      let frameTick = 0;
       dev.pushErrorScope('validation');
-      const t0 = performance.now();
-      for (let i = 0; i < 10; i++) {
-        view.set({ timeS: 2.1 + i * 0.016 }, true);
-        r.frame();
-      }
-      await dev.queue.onSubmittedWorkDone();
-      const avgMs = (performance.now() - t0) / 10;
-      expect(await dev.popErrorScope()).toBeNull();
-      expect(avgMs, `${tier.label} (${adapterName}) avgMs=${avgMs.toFixed(2)}`).toBeLessThan(
-        tier.budgetMs,
+      const budget = await measureBudget(
+        async () => {
+          frameTick++;
+          view.set({ timeS: 2.0 + frameTick * 0.016 }, true);
+          r.frame();
+          await dev.queue.onSubmittedWorkDone();
+        },
+        { rounds: 8, warmups: 2, pauseMs: 4 },
       );
+      expect(await dev.popErrorScope()).toBeNull();
+      console.info(
+        `[sidekick ${tier.label} ${tier.width}x${tier.height} ${tier.quality}] adapter=${adapterName} normalisedMs=${budget.normalisedMs.toFixed(3)} rawMs=${budget.ms.toFixed(3)} factor=${budget.runnerFactor.toFixed(2)}`,
+      );
+      expect(
+        budget.normalisedMs,
+        `${tier.label} (${adapterName}) normalisedMs=${budget.normalisedMs.toFixed(2)}`,
+      ).toBeLessThan(tier.budgetMs);
       r.destroy();
     }
   });

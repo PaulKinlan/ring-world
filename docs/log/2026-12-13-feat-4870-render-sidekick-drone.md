@@ -49,8 +49,8 @@ Per coordination guidance (`#5766`), `packages/render/src/sidekick/drone-pass.ts
 | `ultra` | 32 | 24 | Yes | On | 420 m | 340 m |
 
 ### Node Metrics (`sidekick.test.ts`, Apple Silicon M-series host)
-- `pnpm --filter @arcward/render exec vitest run --project node src/sidekick/sidekick.test.ts`: `6/6` passed (`61 ms`).
-- CPU packing cost (`8` active digging drones across `200` frames at `high` quality): verified well under `0.5 ms/frame` (`< 0.05 ms` typical).
+- `pnpm --filter @arcward/render exec vitest run --project node src/sidekick/sidekick.test.ts`: `6/6` passed (`84 ms`).
+- CPU packing cost (`8` active digging drones at `high` quality across `200`-frame `measureBudget` loop): **`0.05194 ms/frame`** normalised (`~0.0065 ms` per drone, well below `0.5 ms` ceiling).
 - Empty idle fast path: `0` render passes opened, `0` draws, `0` buffer writes.
 - Destruction / ring switch cleanup: `0` leaked GPU buffers.
 

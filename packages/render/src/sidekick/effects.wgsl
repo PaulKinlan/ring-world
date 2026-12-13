@@ -41,7 +41,7 @@ struct VOut {
   @location(0) uv: skvec2,
   @location(1) @interpolate(flat) color: skvec3,
   // x: kind (0..5), y: alpha, z: phase, w: modeFlag (0=emissive additive, 1=soft dust)
-  @location(2) @interpolate(flat) meta: skvec4,
+  @location(2) @interpolate(flat) fxMeta: skvec4,
 };
 
 fn skSafeNorm(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
@@ -111,7 +111,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
   out.uv = skvec2(skf16(0.0));
   out.color = skvec3(skf16(0.0));
-  out.meta = skvec4(skf16(0.0));
+  out.fxMeta = skvec4(skf16(0.0));
 
   let activeCount = u32(max(sk.info.x, 0.0) + 0.5);
   if (iid >= activeCount) {
@@ -198,7 +198,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   out.pos = vec4<f32>(clip.x, clip.y, outClipZ, clip.w);
   out.uv = skvec2(skf16(uCoord), skf16(vSigned));
   out.color = skPalette(kind, inst.style.x);
-  out.meta = skvec4(
+  out.fxMeta = skvec4(
     skf16(clamp(kind, 0.0, 5.0)),
     skf16(alpha),
     skf16(fract(inst.style.z)),
@@ -209,7 +209,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let alphaH = in.meta.y;
+  let alphaH = in.fxMeta.y;
   if (!(alphaH > skf16(0.004))) {
     return vec4<f32>(0.0);
   }
@@ -230,9 +230,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let kindH = in.meta.x;
-  let phaseH = in.meta.z;
-  let isDust = in.meta.w > skf16(0.5);
+  let kindH = in.fxMeta.x;
+  let phaseH = in.fxMeta.z;
+  let isDust = in.fxMeta.w > skf16(0.5);
   let log2eH = skf16(SK_LOG2E);
   let minExpH = skf16(-20.0);
   let rad = sqrt(max(rad2, skf16(0.0)));
