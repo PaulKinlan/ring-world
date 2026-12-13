@@ -30,8 +30,6 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
   'scenery-high-only':
     'worker-only sentinel `startSkeleton` adds itself; a user never sets it (#5008)',
   'wb-trees-only': 'read only by the trees workbench worker, a developer tool with no page',
-  sidekick:
-    'early wave-19 leaf component guard (`sidekick/voice/index.ts`, #5311); `apps/web/src/flags/sidekick.ts` lands in #4881 (web-sidekick-integration), when the stale-exemption check will remove this entry',
   'hiz-cull':
     'staged worker flag (`@arcward/render` `frame/nextgen-hooks.ts`, #5376); follow-up web flag PR removes this entry after #5557/#5560 land',
   'taau-reactive':
