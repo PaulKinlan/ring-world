@@ -2,6 +2,14 @@
 import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import {
+  NEXTGEN_DEFAULT_RCAS_SHARPNESS,
+  NEXTGEN_FROXEL_VOLUMETRICS_FLAG,
+  NEXTGEN_HIZ_CULL_FLAG,
+  NEXTGEN_TAAU_REACTIVE_FLAG,
+  type NextGenFrameContext,
+  nextGenOptionsFromFlags,
+} from './nextgen-hooks.ts';
 import { Renderer } from './renderer.ts';
 
 function stubGpuGlobals(): void {
@@ -313,6 +321,177 @@ describe('NextGenFramePlumbing in Renderer (#5376, #5374)', () => {
       for (const id of nextGenIds) {
         expect(mock.destroyedTextures).toContain(id);
       }
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('maps nextGenOptionsFromFlags and wires GroundCover 5-arg HiZ + AtmoHifi froxelVolumetrics + CloudShadow forwarding', async () => {
+    expect(nextGenOptionsFromFlags(new Set())).toEqual({
+      hizOcclusion: false,
+      reactiveMask: false,
+      froxelVolumetrics: false,
+    });
+    expect(nextGenOptionsFromFlags(new Set([NEXTGEN_HIZ_CULL_FLAG]))).toEqual({
+      hizOcclusion: true,
+      reactiveMask: false,
+      froxelVolumetrics: false,
+    });
+    expect(nextGenOptionsFromFlags(new Set([NEXTGEN_TAAU_REACTIVE_FLAG]))).toEqual({
+      hizOcclusion: false,
+      reactiveMask: true,
+      rcasSharpness: NEXTGEN_DEFAULT_RCAS_SHARPNESS,
+      froxelVolumetrics: false,
+    });
+    expect(nextGenOptionsFromFlags(new Set([NEXTGEN_FROXEL_VOLUMETRICS_FLAG]))).toEqual({
+      hizOcclusion: false,
+      reactiveMask: false,
+      froxelVolumetrics: true,
+    });
+
+    stubGpuGlobals();
+    const mock = makePlumbingMockGpu();
+    const gcCalls: Array<{
+      view: GPUTextureView | null;
+      w: number;
+      h: number;
+      mips: number;
+      prev: boolean;
+    }> = [];
+    const gcEnabledLog: boolean[] = [];
+    const treePrevFlags: Array<boolean | undefined> = [];
+    const froxelToggles: boolean[] = [];
+    let seenCloudView: GPUTextureView | undefined;
+    let seenCloudMat: Float32Array | undefined;
+    let seenCloudEnabled: boolean | undefined;
+
+    const fakeCloudView = { label: 'clouds.shadow.view' } as unknown as GPUTextureView;
+    const fakeCloudMat = new Float32Array(16);
+    fakeCloudMat[0] = 2;
+
+    const cloudsSpy: RenderPass & {
+      prepareShadows(): void;
+      readonly shadowMap: { view: GPUTextureView | null; matrix: Float32Array };
+    } = {
+      name: 'clouds',
+      order: PASS_ORDER.clouds,
+      shadowMap: { view: fakeCloudView, matrix: fakeCloudMat },
+      async init() {},
+      setRing() {},
+      prepareShadows() {},
+      encode() {},
+      destroy() {},
+    };
+    const atmoSpy: RenderPass & { setVolumetricsEnabled(v: boolean): void } = {
+      name: 'atmosphere-hifi',
+      order: PASS_ORDER.prepare,
+      async init() {},
+      setRing() {},
+      setVolumetricsEnabled(v) {
+        froxelToggles.push(v);
+      },
+      encode(ctx) {
+        const ng = ctx as NextGenFrameContext;
+        seenCloudView = ng.cloudShadowView;
+        seenCloudMat = ng.cloudShadowMatrix;
+        seenCloudEnabled = ng.cloudShadowEnabled;
+      },
+      destroy() {},
+    };
+    const prepassStub: RenderPass = {
+      name: 'prepass',
+      order: PASS_ORDER.prepass,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+    };
+    const treeSpy: RenderPass & {
+      setHiZCullEnabled(v: boolean): void;
+      setHiZPyramid(src: { usePrevViewProj?: boolean } | null): void;
+    } = {
+      name: 'trees',
+      order: PASS_ORDER.trees,
+      async init() {},
+      setRing() {},
+      setHiZCullEnabled() {},
+      setHiZPyramid(src) {
+        if (src) treePrevFlags.push(src.usePrevViewProj);
+      },
+      encode() {},
+      destroy() {},
+    };
+    const gcSpy: RenderPass & {
+      setHiZCullEnabled(v: boolean): void;
+      setHiZPyramid(
+        view: GPUTextureView | null,
+        w?: number,
+        h?: number,
+        mips?: number,
+        prev?: boolean,
+      ): void;
+    } = {
+      name: 'groundcover',
+      order: PASS_ORDER.groundcover,
+      async init() {},
+      setRing() {},
+      setHiZCullEnabled(v) {
+        gcEnabledLog.push(v);
+      },
+      setHiZPyramid(view, w = 0, h = 0, mips = 0, prev = false) {
+        gcCalls.push({ view, w, h, mips, prev });
+      },
+      encode() {},
+      destroy() {},
+    };
+
+    const r = new Renderer({
+      size: { width: 320, height: 180 },
+      flags: new Set([
+        NEXTGEN_HIZ_CULL_FLAG,
+        NEXTGEN_TAAU_REACTIVE_FLAG,
+        NEXTGEN_FROXEL_VOLUMETRICS_FLAG,
+      ]),
+      ...nextGenOptionsFromFlags(
+        new Set([
+          NEXTGEN_HIZ_CULL_FLAG,
+          NEXTGEN_TAAU_REACTIVE_FLAG,
+          NEXTGEN_FROXEL_VOLUMETRICS_FLAG,
+        ]),
+      ),
+      quality: 'high',
+      gpu: mock.gpu,
+      passes: [
+        { id: 'atmosphere-hifi', module: { default: () => atmoSpy } },
+        { id: 'prepass', module: { default: () => prepassStub } },
+        { id: 'trees', module: { default: () => treeSpy } },
+        { id: 'groundcover', module: { default: () => gcSpy } },
+        { id: 'clouds', module: { default: () => cloudsSpy } },
+      ],
+    });
+    try {
+      await r.start();
+      r.setRing(debugRing());
+      await waitFor(() => r.stats.passes.includes('clouds'));
+
+      expect(froxelToggles).toEqual([true]);
+      r.frame(16);
+
+      expect(seenCloudView).toBe(fakeCloudView);
+      expect(seenCloudMat).toBe(fakeCloudMat);
+      expect(seenCloudEnabled).toBe(true);
+      expect(treePrevFlags).toEqual([true]);
+      expect(gcEnabledLog).toEqual([true]);
+      expect(gcCalls).toHaveLength(1);
+      expect(gcCalls[0]).toMatchObject({ w: 160, h: 90, mips: 8, prev: true });
+      expect(gcCalls[0]?.view).not.toBeNull();
+
+      r.setHiZOcclusion(false);
+      r.setFroxelVolumetrics(false);
+      expect(gcEnabledLog.at(-1)).toBe(false);
+      expect(gcCalls.at(-1)).toEqual({ view: null, w: 0, h: 0, mips: 0, prev: false });
+      expect(froxelToggles.at(-1)).toBe(false);
+    } finally {
+      r.destroy();
       vi.unstubAllGlobals();
     }
   });
