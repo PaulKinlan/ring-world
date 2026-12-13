@@ -4,9 +4,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { GoldenFixture, GoldenLink } from './record.ts';
 
-const GOLDEN_DIR = fileURLToPath(
-  new URL('../../../packages/address/src/golden/', import.meta.url),
-);
+const GOLDEN_DIR = fileURLToPath(new URL('../../../packages/address/src/golden/', import.meta.url));
 
 const GEN_FILE = /^links-([a-z0-9][a-z0-9.-]*)\.json$/;
 
