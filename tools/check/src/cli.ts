@@ -16,6 +16,7 @@ import { checkNoInnerHtml } from './no-innerhtml.ts';
 import { checkTestPerfNow } from './perf-now.ts';
 import { checkPrQualityGuards } from './pr-quality-guards.ts';
 import { runRatchets } from './ratchets/index.ts';
+import { checkSharedBrowserSync } from './shared-browser.ts';
 import { withRepoSnapshot } from './snapshot.ts';
 import { readTasks } from './tasks.ts';
 import { checkTestHygiene } from './test-hygiene.ts';
@@ -51,6 +52,7 @@ export function runAll(
       ...checkTestHygiene(root),
       ...checkPrQualityGuards(root),
       ...checkFlagLifecycle(root),
+      ...checkSharedBrowserSync(root),
       ...runRatchets(root, { skipBundleBudget: options.skipBundleBudget === true }),
     ];
   });
@@ -66,6 +68,6 @@ if (import.meta.main) {
     process.exit(1);
   }
   console.log(
-    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, ratchets',
+    'repo checks passed: layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports, wasm-budget, no-innerhtml, no-aw-ui-hidden, ui-hygiene, hud-z-ladder, ip-hygiene, content-manifest, test-hygiene, pr-quality-guards, flag-lifecycle, shared-browser-sync, ratchets',
   );
 }
