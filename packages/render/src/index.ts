@@ -420,7 +420,45 @@ export {
   type SubsunGlitterSkipReason,
 } from './subsun-glitter/types.ts';
 export type { TileSlot } from './terrain/cache.ts';
+export {
+  type ApplyProvinceMutationOptions,
+  applyRingProvinceMutation,
+  EXTENDED_SURFACE_IDS_19,
+  type ExtendedSurfaceId19,
+  type MutatedProvinceSurfaceSet,
+  type RingProvinceMutationMirror,
+  resolveMutatedSurfaceIndex,
+} from './terrain/materials/province-mutations.ts';
 export type { TerrainTileSource } from './terrain/pass.ts';
+export {
+  ALIEN_CANOPY_ARCHETYPES,
+  type AlienCanopyArchetype,
+  CANOPY_ARCHETYPE_PROFILES,
+  type CanopyArchetypeRenderProfile,
+  type FloraGrammarMirror,
+  FROND_CARD_COUNT,
+  FROND_CARD_IDS,
+  FROND_CARD_INDEX,
+  type FrondCardId,
+  packFloraGrammarPalette,
+  resolveFrondCardIndexForSpecies,
+  SPECIES_FROND_META_BYTES,
+  SPECIES_FROND_META_FLOATS,
+} from './trees/canopy-archetypes.ts';
+export {
+  createFrondCardBindGroupLayout,
+  createFrondCardLibrary,
+  FROND_ASSETS_BASE_PATH,
+  FROND_CARD_LOD0_WGSL,
+  FROND_UNIFORMS_BYTES,
+  type FrondCardLibrary,
+  type FrondCardLibraryState,
+  type FrondManifestCardSpec,
+  type FrondManifestFileRef,
+  type ParsedFrondManifest,
+  parseFrondManifest,
+  resolveSafeFrondCardUrl,
+} from './trees/frond-cards.ts';
 export { type RenderWorker, type RenderWorkerHooks, startRenderWorker } from './worker.ts';
 export { buildStampAtlasTexture, evaluateStampSdf } from './world-markings/atlas.ts';
 export {
