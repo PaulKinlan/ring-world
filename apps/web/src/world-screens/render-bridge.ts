@@ -233,13 +233,26 @@ export function attachWorldScreensRenderBridge(
     const h = Math.max(1, Math.round(frame.heightPx));
     const stored = textures.get(frame.screenId);
     if (!stored || stored.widthPx !== w || stored.heightPx !== h) {
-      stored?.texture.destroy();
-      const texture = dev.createTexture({
-        label: `world-screen:${frame.screenId}`,
-        size: { width: w, height: h },
-        format: 'rgba8unorm',
-        usage: SCREEN_TEX_USAGE,
-      });
+      let texture: GPUTexture;
+      try {
+        stored?.texture.destroy();
+        texture = dev.createTexture({
+          label: `world-screen:${frame.screenId}`,
+          size: { width: w, height: h },
+          format: 'rgba8unorm',
+          usage: SCREEN_TEX_USAGE,
+        });
+      } catch (err) {
+        textures.delete(frame.screenId);
+        closeTransferFrame(frame);
+        obs.error(err, {
+          source: 'world-screens-render-bridge',
+          step: 'createTexture',
+          screenId: frame.screenId,
+        });
+        applyScreens();
+        return;
+      }
       // Only publish a new texture once it has pixels. A resize retired the old one.
       if (uploadFrameToTexture(dev.queue, texture, frame)) {
         textures.set(frame.screenId, { texture, widthPx: w, heightPx: h, version: frame.version });

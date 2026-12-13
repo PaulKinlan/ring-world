@@ -75,6 +75,7 @@ Numbers 17 to 19 are unused. Check open pull requests before you pick a new numb
 | [66-html-in-canvas-glass-hud.md](66-html-in-canvas-glass-hud.md) | Shader-composited HTML-in-Canvas frosted-glass HUD (`#5378`): progressive enhancement over real DOM with adaptive WCAG AA scrims and `<= 0.15 ms` active GPU budget |
 | [67-ui-house-style.md](67-ui-house-style.md) | UI house style: `--aw-*` design tokens, typography, spacing, z-index ladder, components, and HUD do/don't rules (`#5335`) |
 | [68-r2-media-and-sourcemaps.md](68-r2-media-and-sourcemaps.md) | R2 public media offload (`assets.arcward.app`, COEP/CORP headers) and private 30-day sourcemaps loader (`#5451`, `#5421`) |
+| [69-public-changelog-and-benchmarks.md](69-public-changelog-and-benchmarks.md) | Public `/changelog` (static + RSS + JSON with clickable world links) and public `/benchmarks` (Metal 3, full-game JS/TS vs. WASM lifecycle & residency, cold-boot diet, `k >= 5` community tiers, `/bench/phone/` CTA; Wave 37 `#5626`–`#5630`, held) |
 
 ## The design in one page
 
