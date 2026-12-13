@@ -1,5 +1,11 @@
 // Public exports for packages/worldgen/src/topopolis (design 74).
 export {
+  stepAmphibiousPhysiologyStep,
+  stepSegmentAmphibiousCohorts,
+  stepSegmentEcology,
+  type TopopolisPhysiologyIntent,
+} from './clades.ts';
+export {
   evaluateTopopolisStructurePoint,
   TOPOPOLIS_STRUCTURE_CONSTANTS,
   type TopopolisMaintenancePortal,
@@ -17,3 +23,41 @@ export {
   topopolisStayElevatorSample,
   topopolisSubHullProfile,
 } from './geometry.ts';
+export {
+  advanceTopopolisYears,
+  applyTopopolisScenario,
+  createTopopolisBiosphereState,
+  setTopopolisControls,
+  stepTopopolisBiosphere,
+  summarizeTopopolisBiosphere,
+} from './model.ts';
+export {
+  advectRiverLanesAcrossSegments,
+  resolveScenarioMultipliers,
+  type ScenarioMultipliers,
+  stepHabitatGovernor,
+  stepSegmentInfrastructure,
+} from './model-infra.ts';
+export {
+  TOPOPOLIS_AQUATIC_COOLING_FACTOR,
+  TOPOPOLIS_CLADE_IDS,
+  TOPOPOLIS_COHORT_SIZE_MAX,
+  TOPOPOLIS_DEFAULT_SEGMENTS,
+  TOPOPOLIS_MAX_SEGMENTS,
+  TOPOPOLIS_MIN_SEGMENTS,
+  TOPOPOLIS_RIVER_LANES,
+  TOPOPOLIS_SCENARIO_IDS,
+  TOPOPOLIS_SPRINT_STAMINA_MAX_S,
+  TOPOPOLIS_THERMAL_OVERHEAT_THRESHOLD,
+  TOPOPOLIS_THERMAL_RECOVERY_THRESHOLD,
+  type TopopolisAmphibiousCohortState,
+  type TopopolisBiosphereState,
+  type TopopolisBiosphereSummary,
+  type TopopolisCladeId,
+  type TopopolisControlOverrides,
+  type TopopolisGaitMode,
+  type TopopolisGovernorState,
+  type TopopolisRiverLaneState,
+  type TopopolisScenarioId,
+  type TopopolisSegmentState,
+} from './types.ts';
