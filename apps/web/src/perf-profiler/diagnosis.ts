@@ -20,7 +20,7 @@ export interface GpuPassSummary {
   readonly isCoalescedHost?: boolean;
 }
 
-export interface DiagnosisInput {
+interface DiagnosisInput {
   readonly sampleCount: number;
   readonly p50Ms: number;
   readonly p95Ms: number;

@@ -1,8 +1,8 @@
 // Prototype-safe parser and cloner for `render.gpu_coalesced` events emitted by @arcward/render (#5746).
 export const COALESCED_GPU_PASSES_EVENT = 'render.gpu_coalesced';
-export const MAX_COALESCED_HOSTS = 64;
-export const MAX_COALESCED_MEMBERS = 64;
-export const MAX_COALESCED_NAME_CHARS = 64;
+const MAX_COALESCED_HOSTS = 64;
+const MAX_COALESCED_MEMBERS = 64;
+const MAX_COALESCED_NAME_CHARS = 64;
 
 export type CoalescedGpuGroups = Record<string, string[]>;
 
