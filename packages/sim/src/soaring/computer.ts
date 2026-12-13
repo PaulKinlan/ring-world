@@ -13,7 +13,25 @@ import {
   isSoaringRingVacuum,
   wrapSoaringPosInto,
 } from './option-b.ts';
-import { hypot2, wrapDeltaAngle } from './wasm/runtime.ts';
+
+function hypot2(a: number, b: number): number {
+  const ax = Math.abs(a);
+  const ay = Math.abs(b);
+  const m = Math.max(ax, ay);
+  if (m === 0) return 0;
+  if (!Number.isFinite(m)) return m;
+  const sx = ax / m;
+  const sy = ay / m;
+  return m * Math.sqrt(sx * sx + sy * sy);
+}
+
+function wrapDeltaAngle(cur: number, prev: number): number {
+  let d = cur - prev;
+  if (Math.abs(d) <= Math.PI) return d;
+  d = (d + Math.PI) % (2 * Math.PI);
+  if (d < 0) d += 2 * Math.PI;
+  return d - Math.PI;
+}
 
 /** Default sailplane nominal lift-to-drag ratio (matches `DEFAULT_THERMAL_TUNING.gliderNominalLD`). */
 export const DEFAULT_GLIDER_NOMINAL_LD = 10;
