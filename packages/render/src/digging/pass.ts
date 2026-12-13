@@ -6,8 +6,6 @@
 // and performs zero GPU work or allocations in steady-state frames with no resident chunks.
 import { materials as contentMaterials } from '@arcward/content';
 import {
-  absS,
-  deltaPosS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
@@ -28,10 +26,18 @@ import {
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
-import { windowBandPairCount } from '../sky/oneill.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/octahedral.ts';
 import { DigAtlasPool } from './atlas-pool.ts';
+import {
+  collectDiggingActiveCutouts,
+  type DiggingActiveCutout,
+  type DiggingChunkOriginMeta,
+  diggingOneillBandPairCount,
+  isDiggingPosInOneillWindow,
+  safeDiggingDeltaS,
+  wrapDiggingAbsS,
+} from './cutouts.ts';
 import diggingWgsl from './digging.wgsl?raw';
 import { DigMesherScratch, meshDensityChunk } from './surface-nets.ts';
 import {
@@ -46,6 +52,14 @@ import {
   type DigChunkSlot,
 } from './types.ts';
 
+export {
+  type DiggingActiveCutout,
+  diggingOneillBandPairCount,
+  isDiggingPosInOneillWindow,
+  safeDiggingDeltaS,
+  wrapDiggingAbsS,
+};
+
 export const flag = DIG_FLAG;
 /** Runs immediately after `TerrainPass` (`200`) and ahead of trees (`220`). */
 export const DIGGING_PASS_ORDER = PASS_ORDER.terrain + 5;
@@ -58,12 +72,12 @@ const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_UNIFORM = 0x40;
 const BUFFER_USAGE_STORAGE = 0x80;
 const BUFFER_USAGE_COPY_DST = 0x8;
-const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
 
 const PALETTE_SLOTS = 16;
 const INSTANCE_FLOATS = 8;
 const INSTANCE_BYTES = INSTANCE_FLOATS * 4;
 const TRIPLANAR_WRAP_M = 256;
+const DEFAULT_CHUNK_SPAN_M = 16;
 const DEFAULT_MAX_CHUNKS = 256;
 const DEFAULT_MAX_VERTEX_BYTES = 8 * 1024 * 1024 - ((8 * 1024 * 1024) % DIG_VERTEX_STRIDE_BYTES);
 const DEFAULT_MAX_INDEX_BYTES = 4 * 1024 * 1024;
@@ -90,110 +104,23 @@ export interface DiggingPassStats {
   readonly pool: DigAtlasStats | null;
 }
 
-/**
- * Overflow-safe absolute along-ring arc coordinate wrapped into `[0, circ)`.
- * Avoids `ts0 * TILE_BASE_M` overflow to `Infinity` at extreme tile indices (`ts0 = 5 * 2 ** 1018`).
- */
-export function wrapDiggingAbsS(pos: RingPos, circ: number): number {
-  if (
-    !(circ > 0) ||
-    !Number.isFinite(circ) ||
-    !Number.isFinite(pos.ts0) ||
-    !Number.isFinite(pos.s)
-  ) {
-    return Number.NaN;
-  }
-  const tilesPerCirc = circ / TILE_BASE_M;
-  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
-    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
-    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
-    return Number.isFinite(wrapped) ? wrapped : Number.NaN;
-  }
-  const direct = absS(pos);
-  if (Number.isFinite(direct)) {
-    const wrapped = floorMod(direct, circ);
-    return Number.isFinite(wrapped) ? wrapped : Number.NaN;
-  }
-  const reducedTiles = floorMod(pos.ts0, circ);
-  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
-  return Number.isFinite(wrapped) ? wrapped : Number.NaN;
-}
-
-/**
- * Overflow-safe shortest signed along-ring delta `to - from` in `[-circ / 2, circ / 2]`.
- * Falls back to modular wrapped difference when `deltaPosS` overflows at extreme tile indices.
- */
-export function safeDiggingDeltaS(from: RingPos, to: RingPos, circ: number): number {
-  if (!(circ > 0) || !Number.isFinite(circ)) return Number.NaN;
-  const direct = deltaPosS(from, to, circ);
-  if (Number.isFinite(direct)) return direct;
-  const a = wrapDiggingAbsS(from, circ);
-  const b = wrapDiggingAbsS(to, circ);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
-  let d = b - a;
-  const half = circ * 0.5;
-  if (d > half) d -= circ;
-  else if (d < -half) d += circ;
-  return d;
-}
-
-/**
- * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, `bands: 3`, or defaulted
- * `oneill-banded-v1` with omitted `bands`; `0` for Open Rings and solid Option A cylinders).
- */
-export function diggingOneillBandPairCount(ring: RingSpec | null | undefined): number {
-  if (ring?.ends !== 'caps') return 0;
-  const direct = windowBandPairCount(ring);
-  if (direct > 0) return direct;
-  const normalizedGen =
-    typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
-  if (ring.bands === undefined && normalizedGen === 'oneill-banded-v1') return 3;
-  return 0;
-}
-
-/**
- * Overflow-safe `wrapDiggingAbsS(pos, C)` + `floorMod` check returning true when an excavation
- * chunk position falls inside an O'Neill Option B transparent glass window strip (plus 1.5% seam margin).
- */
-export function isDiggingPosInOneillWindow(
-  ring: RingSpec | null | undefined,
-  pos: RingPos | null | undefined,
-): boolean {
-  const pairs = diggingOneillBandPairCount(ring);
-  if (pairs <= 0 || !ring || !pos) return false;
-  const C = ring.circumferenceM;
-  if (!(C > 0) || !Number.isFinite(C)) return false;
-  const sWrapped = wrapDiggingAbsS(pos, C);
-  if (!Number.isFinite(sWrapped)) return false;
-  const sNorm = sWrapped / C;
-  const p = floorMod(sNorm * pairs, 1);
-  return (
-    p >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
-    p < ONEILL_WINDOW_SEAM_MARGIN ||
-    p > 1 - ONEILL_WINDOW_SEAM_MARGIN
-  );
-}
-
 type PendingEntry =
   | {
       readonly kind: 'mesh';
       readonly key: string;
       readonly origin: RingPos;
+      readonly spanM: number;
       readonly mesh: DigChunkMesh;
     }
   | {
       readonly kind: 'density';
       readonly key: string;
       readonly origin: RingPos;
+      readonly spanM: number;
       readonly chunk: DensityChunkView;
     };
 
-interface ResidentMeta {
-  readonly key: string;
-  readonly ts0: number;
-  readonly s: number;
-  readonly u: number;
-  readonly h: number;
+interface ResidentMeta extends DiggingChunkOriginMeta {
   readonly modS: number;
   readonly modU: number;
   readonly modH: number;
@@ -201,8 +128,11 @@ interface ResidentMeta {
   readonly hasRock: boolean;
 }
 
+type AllAirMeta = DiggingChunkOriginMeta;
+
 interface DrawEntry {
   slot: DigChunkSlot;
+  meta: ResidentMeta;
   instanceIndex: number;
   distSq: number;
 }
@@ -297,7 +227,7 @@ function wrapTriplanar(v: number): number {
   return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
-function cloneOrigin(origin: RingPos): Omit<ResidentMeta, 'hasFoundation' | 'hasRock'> {
+function cloneOrigin(origin: RingPos): Omit<ResidentMeta, 'spanM' | 'hasFoundation' | 'hasRock'> {
   const tilesPerWrap = TRIPLANAR_WRAP_M / TILE_BASE_M;
   const tileMod =
     Number.isFinite(origin.ts0) && Number.isInteger(tilesPerWrap) && tilesPerWrap > 0
@@ -396,6 +326,7 @@ export class DiggingPass implements FrameHookPass {
   readonly #pendingKeys: string[] = [];
   readonly #pendingDist: number[] = [];
   readonly #resident = new Map<string, ResidentMeta>();
+  readonly #allAirChunks = new Map<string, AllAirMeta>();
   readonly #draws: DrawEntry[] = [];
   #drawCount = 0;
   #excludedOptionB = 0;
@@ -521,6 +452,7 @@ export class DiggingPass implements FrameHookPass {
       kind: 'mesh',
       key,
       origin: { ts0: origin.ts0, s: origin.s, u: origin.u, h: origin.h },
+      spanM: DEFAULT_CHUNK_SPAN_M,
       mesh,
     });
   }
@@ -528,10 +460,15 @@ export class DiggingPass implements FrameHookPass {
   /** Queues a padded density chunk to be meshed via Naive Surface Nets and uploaded inside the frame budget. */
   enqueueDensityChunk(key: string, origin: RingPos, chunk: DensityChunkView): void {
     if (!isFiniteOrigin(origin)) return;
+    const pad = chunk.pad ?? 1;
+    const voxelSizeM = chunk.voxelSizeM ?? 1;
+    const rawSpan = (chunk.size - 2 * pad) * voxelSizeM;
+    const spanM = Number.isFinite(rawSpan) && rawSpan > 0 ? rawSpan : DEFAULT_CHUNK_SPAN_M;
     this.#pending.set(key, {
       kind: 'density',
       key,
       origin: { ts0: origin.ts0, s: origin.s, u: origin.u, h: origin.h },
+      spanM,
       chunk,
     });
   }
@@ -540,8 +477,9 @@ export class DiggingPass implements FrameHookPass {
   removeChunk(key: string): boolean {
     const hadPending = this.#pending.delete(key);
     const hadResident = this.#resident.delete(key);
+    const hadAir = this.#allAirChunks.delete(key);
     this.#pool?.remove(key);
-    return hadPending || hadResident;
+    return hadPending || hadResident || hadAir;
   }
 
   /** Enables or disables the workbench voxel/chunk-seam grid line overlay (no WebGPU polygonMode required). */
@@ -555,6 +493,7 @@ export class DiggingPass implements FrameHookPass {
     this.#pendingKeys.length = 0;
     this.#pendingDist.length = 0;
     this.#resident.clear();
+    this.#allAirChunks.clear();
     this.#pool?.clear();
     this.#draws.length = 0;
     this.#drawCount = 0;
@@ -567,6 +506,7 @@ export class DiggingPass implements FrameHookPass {
 
   #releaseGpuResources(): void {
     this.#resident.clear();
+    this.#allAirChunks.clear();
     this.#draws.length = 0;
     this.#drawCount = 0;
     this.#excludedOptionB = 0;
@@ -919,10 +859,29 @@ export class DiggingPass implements FrameHookPass {
       }
       if (res.slot === null) {
         this.#resident.delete(key);
+        if (entry.kind === 'density') {
+          const sign = entry.chunk.positiveIsSolid === false ? -1 : 1;
+          const isAllAir = entry.chunk.sdf.length > 0 && (entry.chunk.sdf[0] ?? 0) * sign < 0;
+          if (isAllAir) {
+            this.#allAirChunks.set(key, {
+              key,
+              ts0: entry.origin.ts0,
+              s: entry.origin.s,
+              u: entry.origin.u,
+              h: entry.origin.h,
+              spanM: entry.spanM,
+            });
+          } else {
+            this.#allAirChunks.delete(key);
+          }
+        } else {
+          this.#allAirChunks.delete(key);
+        }
       } else {
+        this.#allAirChunks.delete(key);
         const base = cloneOrigin(entry.origin);
         const { hasFoundation, hasRock } = classifyChunkMaterials(mesh.materials);
-        this.#resident.set(key, { ...base, key, hasFoundation, hasRock });
+        this.#resident.set(key, { ...base, key, spanM: entry.spanM, hasFoundation, hasRock });
       }
       this.#lastFrameUploads += 1;
       this.#totalUploads += 1;
@@ -1056,8 +1015,11 @@ export class DiggingPass implements FrameHookPass {
           const cs = ds + 0.5 * (b.minS + b.maxS);
           const cu = du + 0.5 * (b.minU + b.maxU);
           const ch = dh + 0.5 * (b.minH + b.maxH);
-          const curvPad = Math.min(16, (cs * cs) / (2 * safeR));
-          const r = Math.hypot(hs, hu, hh) + curvPad + 1.0;
+          const midH = meta.h + 0.5 * (b.minH + b.maxH);
+          const curvPad =
+            Math.min(32, (cs * cs) / (2 * safeR)) +
+            Math.min(32, (Math.abs(midH) * Math.abs(cs)) / safeR);
+          const r = Math.hypot(hs, hu, hh) + curvPad + 2.0;
           if (cullActive) {
             const z = cs * fx + cu * fy + ch * fz;
             if (z + r < NEAR_M) continue;
@@ -1094,10 +1056,11 @@ export class DiggingPass implements FrameHookPass {
 
       let draw = this.#draws[instanceIndex];
       if (!draw) {
-        draw = { slot, instanceIndex, distSq };
+        draw = { slot, meta, instanceIndex, distSq };
         this.#draws[instanceIndex] = draw;
       } else {
         draw.slot = slot;
+        draw.meta = meta;
         draw.instanceIndex = instanceIndex;
         draw.distSq = distSq;
       }
@@ -1123,7 +1086,9 @@ export class DiggingPass implements FrameHookPass {
       const hasFoundation = anyFoundation;
       const hasRock = anyRock || !anyFoundation;
       const detailTier = minDrawDist >= 68 ? 0 : minDrawDist >= 44 ? 1 : 2;
-      const largeRing = safeR >= 50_000 && maxDrawS < safeR * 0.05;
+      // Stay strictly inside `sincSafe`'s Taylor branch (`|theta| < 0.01`) so `vsPrepass` and
+      // `vs` always produce bit-identical clip depth across async specialization (`depthCompare: 'equal'`).
+      const largeRing = safeR >= 50_000 && maxDrawS < safeR * 0.009;
       this.#activeSpecKey = encodeLitSpecKey(hasFoundation, hasRock, detailTier, largeRing);
       this.#activePrepassKey = encodePrepassSpecKey(hasFoundation, hasRock, largeRing);
       const wordCount = instanceIndex * INSTANCE_FLOATS;
@@ -1293,6 +1258,38 @@ export class DiggingPass implements FrameHookPass {
       this.#pendingSpecPromises.add(specPromise);
     }
     return fallback;
+  }
+
+  /**
+   * Populates `out` (reusing existing entries for zero steady-state allocation) with every 3D
+   * chunk box that `DiggingPass` has meshed, uploaded, and kept visible for `ctx` this frame
+   * (plus any all-air excavated chunks sitting above a drawn floor chunk in the same column).
+   * Guarantees `TerrainPass` never discards terrain for pending, 0-triangle solid, Option B,
+   * capacity-dropped, or culled chunks.
+   */
+  collectActiveCutouts(baseCtx: FrameContext, out: DiggingActiveCutout[]): number {
+    const ctx = baseCtx as HifiFrameContext | null | undefined;
+    if (
+      this.#destroyed ||
+      !ctx ||
+      !ctx.encoder ||
+      !ctx.ring ||
+      !ctx.view ||
+      !this.#device ||
+      !this.#pool ||
+      !this.#instanceBuffer
+    ) {
+      return 0;
+    }
+    this.#prepareFrame(ctx);
+    return collectDiggingActiveCutouts(
+      ctx.ring,
+      this.#draws,
+      this.#drawCount,
+      this.#allAirChunks,
+      this.#originScratch,
+      out,
+    );
   }
 
   prepass(baseCtx: FrameContext, pass: GPURenderPassEncoder): void {

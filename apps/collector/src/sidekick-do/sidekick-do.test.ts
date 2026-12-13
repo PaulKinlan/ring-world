@@ -227,37 +227,270 @@ describe('SidekickDO server continuation (#4878)', () => {
     expect(sharedRes.status).toBe(403);
 
     // 4. Dual per-identity / per-IP rate limits fail closed (429) without entering DO
+    // for both read status checks (`readIpLimiter` / `RL_MCP_READ_ID`) and writes (`ipLimiter` / `RL_WORLD_WRITE_ID`).
     const tightIp = new RateLimiter(0, 0);
-    const limited = await handleSidekickDoRequest(
+    const readIpLimited = await handleSidekickDoRequest(
       new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/status`, {
         method: 'GET',
         headers: { ...alice.human, 'CF-Connecting-IP': '203.0.113.10' },
       }),
       env,
+      { namespace: ns, readIpLimiter: tightIp },
+    );
+    expect(readIpLimited.status).toBe(429);
+
+    const writeIpLimited = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/handoff`, {
+        method: 'POST',
+        headers: {
+          ...alice.human,
+          'CF-Connecting-IP': '203.0.113.10',
+          'Content-Type': 'application/json',
+        },
+        body: handoffPayload,
+      }),
+      env,
       { namespace: ns, ipLimiter: tightIp },
     );
-    expect(limited.status).toBe(429);
+    expect(writeIpLimited.status).toBe(429);
 
-    let rlChecks = 0;
-    const bindingLimited = await handleSidekickDoRequest(
+    let readRlChecks = 0;
+    let writeRlChecks = 0;
+    const readBindingLimited = await handleSidekickDoRequest(
       new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/status`, {
         method: 'GET',
         headers: { ...alice.human },
       }),
       {
         ...env,
+        RL_MCP_READ_ID: {
+          limit: async () => {
+            readRlChecks += 1;
+            return { success: false };
+          },
+        },
         RL_WORLD_WRITE_ID: {
           limit: async () => {
-            rlChecks += 1;
+            writeRlChecks += 1;
+            return { success: true };
+          },
+        },
+      },
+      { namespace: ns },
+    );
+    expect(readBindingLimited.status).toBe(429);
+    expect(readRlChecks).toBe(1);
+    expect(writeRlChecks).toBe(0);
+
+    const writeBindingLimited = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/take-back`, {
+        method: 'POST',
+        headers: { ...alice.human, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedLeaseVersion: 0 }),
+      }),
+      {
+        ...env,
+        RL_WORLD_WRITE_ID: {
+          limit: async () => {
+            writeRlChecks += 1;
             return { success: false };
           },
         },
       },
       { namespace: ns },
     );
-    expect(bindingLimited.status).toBe(429);
-    expect(rlChecks).toBe(1);
+    expect(writeBindingLimited.status).toBe(429);
+    expect(writeRlChecks).toBe(1);
     expect(metrics.length).toBe(0);
+  });
+
+  it('isolates GET /status read rate limits from write actions and prevents polling starvation', async () => {
+    const baseEnv = makeTestEnv();
+    const alice = await testSession(baseEnv);
+    const ns = makeGatewayNamespace(() => new SidekickDO(createFakeDoState(), { env: baseEnv }));
+    const readKeys: string[] = [];
+    const writeKeys: string[] = [];
+    const env: Env = {
+      ...baseEnv,
+      RL_MCP_READ_ID: {
+        limit: async ({ key }) => {
+          readKeys.push(key);
+          return { success: true };
+        },
+      },
+      RL_MCP_READ_IP: {
+        limit: async ({ key }) => {
+          readKeys.push(key);
+          return { success: true };
+        },
+      },
+      RL_WORLD_WRITE_ID: {
+        limit: async ({ key }) => {
+          writeKeys.push(key);
+          return { success: true };
+        },
+      },
+      RL_WORLD_WRITE_IP: {
+        limit: async ({ key }) => {
+          writeKeys.push(key);
+          return { success: true };
+        },
+      },
+    };
+
+    const fixedNow = () => 1_700_000_000_000;
+    const ipHeaders = { ...alice.human, 'CF-Connecting-IP': '198.51.100.51' };
+    const snap = makeTestSnapshot(alice.playerId, []);
+    const encodedSnap = encodeSidekickSnapshotWire(snap);
+
+    // 1. Initial write uses 1 of writeOwnerLimiter's 20 tokens at t=0.
+    const firstWrite = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/handoff`, {
+        method: 'POST',
+        headers: { ...ipHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          worldScope: 'private',
+          leaseVersion: 0,
+          snapshot: encodedSnap,
+        }),
+      }),
+      env,
+      { namespace: ns, now: fixedNow },
+    );
+    expect(firstWrite.status).toBe(200);
+    expect(writeKeys).toEqual([`sidekick:id:${alice.playerId}`, 'sidekick:ip:ip:198.51.100.51']);
+    expect(readKeys.length).toBe(0);
+
+    // 2. 40 consecutive GET /status polls with zero elapsed time all succeed (200)
+    // and never consume RL_WORLD_WRITE_* or writeOwnerLimiter tokens.
+    for (let i = 0; i < 40; i++) {
+      const poll = await handleSidekickDoRequest(
+        new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/status`, {
+          method: 'GET',
+          headers: ipHeaders,
+        }),
+        env,
+        { namespace: ns, now: fixedNow },
+      );
+      expect(poll.status).toBe(200);
+    }
+    expect(writeKeys.length).toBe(2);
+    expect(readKeys.length).toBe(80);
+    expect(readKeys[0]).toBe(`sidekick:read:id:${alice.playerId}`);
+    expect(readKeys[1]).toBe('sidekick:read:ip:ip:198.51.100.51');
+
+    // 3. All remaining 19 write tokens (20 total - 1 initial) remain unstarved at t=0,
+    // while the 21st write fails closed (429) and status polling still returns 200.
+    let leaseVersion = 1;
+    for (let i = 0; i < 19; i++) {
+      const isHandoff = leaseVersion % 2 === 0;
+      const writeRes = await handleSidekickDoRequest(
+        new Request(
+          `https://arcward.app/_/sidekick/${alice.playerId}:1/${isHandoff ? 'handoff' : 'take-back'}`,
+          {
+            method: 'POST',
+            headers: { ...ipHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify(
+              isHandoff
+                ? { worldScope: 'private', leaseVersion, snapshot: encodedSnap }
+                : { expectedLeaseVersion: leaseVersion },
+            ),
+          },
+        ),
+        env,
+        { namespace: ns, now: fixedNow },
+      );
+      expect(writeRes.status).toBe(200);
+      leaseVersion += 1;
+    }
+
+    const writeExhausted = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/take-back`, {
+        method: 'POST',
+        headers: { ...ipHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedLeaseVersion: leaseVersion }),
+      }),
+      env,
+      { namespace: ns, now: fixedNow },
+    );
+    expect(writeExhausted.status).toBe(429);
+
+    const statusDuringWriteLimit = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/status`, {
+        method: 'GET',
+        headers: ipHeaders,
+      }),
+      env,
+      { namespace: ns, now: fixedNow },
+    );
+    expect(statusDuringWriteLimit.status).toBe(200);
+
+    // 4. Read status endpoint still enforces its own dedicated readOwnerLimiter ceiling
+    // independently of injected write limiters.
+    const opts = {
+      namespace: ns,
+      now: fixedNow,
+      ownerLimiter: new RateLimiter(1, 0),
+      ipLimiter: new RateLimiter(10, 0),
+      readOwnerLimiter: new RateLimiter(3, 0),
+      readIpLimiter: new RateLimiter(10, 0),
+    };
+    const w1 = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/handoff`, {
+        method: 'POST',
+        headers: { ...ipHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          worldScope: 'private',
+          leaseVersion,
+          snapshot: encodedSnap,
+        }),
+      }),
+      env,
+      opts,
+    );
+    const w2 = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/take-back`, {
+        method: 'POST',
+        headers: { ...ipHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedLeaseVersion: leaseVersion + 1 }),
+      }),
+      env,
+      opts,
+    );
+    expect([w1.status, w2.status]).toEqual([200, 429]);
+    const r1 = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/status`, {
+        method: 'GET',
+        headers: ipHeaders,
+      }),
+      env,
+      opts,
+    );
+    const r2 = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/status`, {
+        method: 'GET',
+        headers: ipHeaders,
+      }),
+      env,
+      opts,
+    );
+    const r3 = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/status`, {
+        method: 'GET',
+        headers: ipHeaders,
+      }),
+      env,
+      opts,
+    );
+    const r4 = await handleSidekickDoRequest(
+      new Request(`https://arcward.app/_/sidekick/${alice.playerId}:1/status`, {
+        method: 'GET',
+        headers: ipHeaders,
+      }),
+      env,
+      opts,
+    );
+    expect([r1.status, r2.status, r3.status, r4.status]).toEqual([200, 200, 200, 429]);
   });
 
   it('rejects stale/simultaneous leases, handles DO restart & duplicate alarms, and purges cleanly', async () => {
