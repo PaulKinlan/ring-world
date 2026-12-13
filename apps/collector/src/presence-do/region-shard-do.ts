@@ -13,6 +13,11 @@
 import type { Env } from '../env.ts';
 import { readLimited, TooLarge } from '../lib/body.ts';
 import {
+  createSidekickSharedShardEndpoint,
+  INTERNAL_AGENT_EDIT_PATH,
+  type SidekickSharedEndpointOptions,
+} from '../sidekick-do/shared/public.ts';
+import {
   HEADLESS_AGENT_MAX_BODY_BYTES,
   HEADLESS_AGENT_MIN_INTERVAL_MS,
   HEADLESS_AGENT_TTL_MS,
@@ -67,10 +72,18 @@ interface ActorRuntimeState {
   lastSentBySender: Map<number, number>;
 }
 
-export interface RegionShardDoOptions {
+export interface RegionShardDoOptions
+  extends Partial<
+    Pick<
+      SidekickSharedEndpointOptions,
+      'protectedZones' | 'burstLimiter' | 'hourlyLimiter' | 'compactionThreshold'
+    >
+  > {
   readonly now?: () => number;
   /** Optional custom WebSocket pair factory for Node tests (defaults to `workerd` `WebSocketPair`). */
   readonly createSocketPair?: () => { client: unknown; server: DoWebSocketLike };
+  readonly env?: Partial<Env>;
+  readonly sharedEditDb?: D1Database;
 }
 
 const VIRTUAL_AGENTS_STORAGE_KEY = 'presence:virtualAgents:v1';
@@ -97,6 +110,7 @@ export class RegionShardDO {
   readonly #state: DoStateLike;
   readonly #now: () => number;
   readonly #createSocketPair?: () => { client: unknown; server: DoWebSocketLike };
+  readonly #sharedEditEndpoint?: ReturnType<typeof createSidekickSharedShardEndpoint>;
 
   #nextEntityId = 1;
   readonly #actors = new Map<number, ActorRuntimeState>();
@@ -117,6 +131,23 @@ export class RegionShardDO {
     this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
     if (typeof safeOpts.createSocketPair === 'function') {
       this.#createSocketPair = safeOpts.createSocketPair;
+    }
+    const envObj =
+      'OBS_DB' in safeOpts || 'WORLD_DB' in safeOpts || 'ENV' in safeOpts
+        ? (safeOpts as Partial<Env>)
+        : safeOpts.env;
+    const sharedDb = safeOpts.sharedEditDb ?? envObj?.WORLD_DB ?? envObj?.OBS_DB;
+    if (sharedDb && typeof sharedDb.prepare === 'function') {
+      this.#sharedEditEndpoint = createSidekickSharedShardEndpoint({
+        db: sharedDb,
+        state: this.#state,
+        now: this.#now,
+        protectedZones: safeOpts.protectedZones,
+        burstLimiter: safeOpts.burstLimiter,
+        hourlyLimiter: safeOpts.hourlyLimiter,
+        compactionThreshold: safeOpts.compactionThreshold,
+        identityBinding: envObj?.RL_WORLD_WRITE_ID,
+      });
     }
     const blockConcurrency = (this.#state as OptionalBlockConcurrencyState).blockConcurrencyWhile;
     if (typeof blockConcurrency === 'function') {
@@ -240,7 +271,7 @@ export class RegionShardDO {
 
   /**
    * Handles HTTP upgrade (`Upgrade: websocket`), `GET /status`, `POST /internal/agent-pose`,
-   * and `POST /internal/agent-leave`.
+   * `POST /internal/agent-leave`, and `POST /internal/agent-edit`.
    * For Node unit tests without `WebSocketPair`, inject `opts.createSocketPair` or use `attachSocket()`.
    */
   async fetch(request: Request): Promise<Response> {
@@ -251,6 +282,12 @@ export class RegionShardDO {
       return noStoreJson({ error: 'invalid url' }, 400);
     }
     await this.#ensureHydrated();
+    if (url.pathname === INTERNAL_AGENT_EDIT_PATH) {
+      if (request.method !== 'POST') return noStoreMethodNotAllowed('POST');
+      return this.#sharedEditEndpoint
+        ? this.#sharedEditEndpoint.handleFetch(request)
+        : noStoreJson({ ok: false, code: 'shard_error', error: 'shared edit db unavailable' }, 503);
+    }
     if (url.pathname === '/status') {
       if (request.method !== 'GET') return noStoreMethodNotAllowed('GET');
       const status = this.getStatus();
@@ -544,65 +581,48 @@ export class RegionShardDO {
     await this.#flushPersist();
   }
 
-  async #handleInternalAgentPose(request: Request): Promise<Response> {
+  async #readInternalJson(
+    request: Request,
+  ): Promise<
+    { readonly ok: true; readonly data: unknown } | { readonly ok: false; readonly res: Response }
+  > {
+    const bad = (error: string, status = 400) => ({
+      ok: false as const,
+      res: noStoreJson({ ok: false, code: 'invalid_input', error }, status),
+    });
     const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
-    if (ct !== 'application/json') {
-      return noStoreJson(
-        { ok: false, code: 'invalid_input', error: 'unsupported content type' },
-        415,
-      );
-    }
+    if (ct !== 'application/json') return bad('unsupported content type', 415);
     let text: string;
     try {
       text = await readLimited(request, HEADLESS_AGENT_MAX_BODY_BYTES);
     } catch (e) {
-      if (e instanceof TooLarge) {
-        return noStoreJson({ ok: false, code: 'invalid_input', error: 'body too large' }, 413);
-      }
-      return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
+      return e instanceof TooLarge ? bad('body too large', 413) : bad('invalid body');
     }
-    let raw: unknown;
     try {
-      raw = JSON.parse(text);
+      return { ok: true, data: JSON.parse(text) };
     } catch {
-      return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
+      return bad('body is not JSON');
     }
-    const res = this.pushAgentPose(raw);
-    if (!res.ok) return noStoreJson(res, res.status);
-    return noStoreJson(res, 200);
+  }
+
+  async #handleInternalAgentPose(request: Request): Promise<Response> {
+    const parsed = await this.#readInternalJson(request);
+    if (!parsed.ok) return parsed.res;
+    const res = this.pushAgentPose(parsed.data);
+    return noStoreJson(res, res.ok ? 200 : res.status);
   }
 
   async #handleInternalAgentLeave(request: Request): Promise<Response> {
-    const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
-    if (ct !== 'application/json') {
-      return noStoreJson(
-        { ok: false, code: 'invalid_input', error: 'unsupported content type' },
-        415,
-      );
-    }
-    let text: string;
-    try {
-      text = await readLimited(request, HEADLESS_AGENT_MAX_BODY_BYTES);
-    } catch (e) {
-      if (e instanceof TooLarge) {
-        return noStoreJson({ ok: false, code: 'invalid_input', error: 'body too large' }, 413);
-      }
-      return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid body' }, 400);
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(text);
-    } catch {
-      return noStoreJson({ ok: false, code: 'invalid_input', error: 'body is not JSON' }, 400);
-    }
+    const parsed = await this.#readInternalJson(request);
+    if (!parsed.ok) return parsed.res;
+    const raw = parsed.data;
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
       return noStoreJson(
         { ok: false, code: 'invalid_input', error: 'body must be an object' },
         400,
       );
     }
-    const authorId = (raw as Record<string, unknown>).authorId;
-    const valid = validateTrustedAgentAuthor(authorId);
+    const valid = validateTrustedAgentAuthor((raw as Record<string, unknown>).authorId);
     if (!valid) {
       return noStoreJson(
         {
@@ -613,8 +633,10 @@ export class RegionShardDO {
         400,
       );
     }
-    const removed = this.removeVirtualAgent(valid.authorId);
-    return noStoreJson({ ok: true, authorId: valid.authorId, removed }, 200);
+    return noStoreJson(
+      { ok: true, authorId: valid.authorId, removed: this.removeVirtualAgent(valid.authorId) },
+      200,
+    );
   }
 
   #scheduleAgentExpiryAlarm(): void {
