@@ -45,7 +45,8 @@ export class MicroEcologySerenityDirector {
   constructor(mode: LifeDensityMode = DEFAULT_LIFE_DENSITY_MODE, flags?: ReadonlySet<string>) {
     this.mode = mode;
     for (let i = 0; i < ids.length; i++) {
-      const id = ids[i]!;
+      const id = ids[i];
+      if (!id) continue;
       this.#override[i] =
         flags?.has(`no-${id}`) || flags?.has(`-${id}`) ? -1 : flags?.has(id) ? 1 : 0;
     }
@@ -91,17 +92,19 @@ export class MicroEcologySerenityDirector {
     // reserve their position outright during the four-second dwell.
     for (let i = 0; i < ids.length; i++) {
       const held = this.#selected & (1 << i);
-      this.#age[i] = held ? this.#age[i]! + dt : 0;
-      const score = this.#override[i] || this.#scores[i]!;
-      this.#scores[i] = held && this.#age[i]! < 4 ? 3 : score + (held ? MARGIN : 0);
+      const age = held ? (this.#age[i] ?? 0) + dt : 0;
+      this.#age[i] = age;
+      const score = this.#override[i] || this.#scores[i] || 0;
+      this.#scores[i] = held && age < 4 ? 3 : score + (held ? MARGIN : 0);
     }
     let winners = 0;
     for (let k = 0; k < cap; k++) {
       let best = ENTER;
       let bit = 0;
       for (let i = 0; i < ids.length; i++) {
-        if (!(winners & (1 << i)) && this.#scores[i]! > best) {
-          best = this.#scores[i]!;
+        const rank = this.#scores[i] ?? 0;
+        if (!(winners & (1 << i)) && rank > best) {
+          best = rank;
           bit = 1 << i;
         }
       }
@@ -117,7 +120,7 @@ export class MicroEcologySerenityDirector {
     for (let i = 0; i < ids.length; i++) {
       const bit = 1 << i;
       if (winners & bit && this.#selected & bit) continue;
-      const tail = this.gains[i]! * (1 - alpha);
+      const tail = (this.gains[i] ?? 0) * (1 - alpha);
       this.gains[i] = room > 0 && tail > SILENT ? tail : 0;
       if (this.gains[i]) room--;
     }
@@ -131,7 +134,8 @@ export class MicroEcologySerenityDirector {
         this.#age[i] = dt;
       }
       next |= bit;
-      this.gains[i] = this.gains[i]! + (1 - this.gains[i]!) * alpha;
+      const gain = this.gains[i] ?? 0;
+      this.gains[i] = gain + (1 - gain) * alpha;
     }
     this.#selected = next;
     const requests = next & ~this.#requested;
@@ -214,7 +218,7 @@ export class VistaEcology extends MicroEcologySerenityDirector {
   allow(pass: RenderPass & MicroEcologyPassControl): boolean {
     const index = ids.indexOf(pass.name as (typeof ids)[number]);
     if (index < 0) return true;
-    const gain = this.gains[index]!;
+    const gain = this.gains[index] ?? 0;
     pass.setSerenityGain?.(gain, this.mode === 'minimal' ? 0 : this.mode === 'rich' ? 1 : 0.75);
     return gain > SILENT;
   }

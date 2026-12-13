@@ -61,14 +61,17 @@ function attachCoreOptions(doc: Document): () => void {
     heading.className = 'aw-opt-section-title';
     heading.textContent = 'World & Visuals';
     section.appendChild(heading);
-    renderLifeDensityControl(
+    const reset = renderLifeDensityControl(
       doc,
       section,
       loadOptionsPreferences(),
       cleanup,
-      writeLifeDensityPreference,
+      (mode) => writeLifeDensityPreference(mode),
       true,
     );
+    const resetButton = grid.closest('dialog')?.querySelector('[data-opt-reset]');
+    resetButton?.addEventListener('click', reset);
+    cleanup.push(() => resetButton?.removeEventListener('click', reset));
     grid.appendChild(section);
     cleanup.push(() => section.remove());
   };
@@ -87,7 +90,7 @@ export function renderLifeDensityControl(
   parent: HTMLElement,
   prefs: OptionsPreferences,
   cleanup: Array<() => void>,
-  onChange: (mode: LifeDensityMode) => void,
+  onChange: (mode: LifeDensityMode, save: boolean) => void,
   core = false,
 ): () => void {
   const group = doc.createElement('div');
@@ -107,7 +110,7 @@ export function renderLifeDensityControl(
       button.textContent = core ? name : `${checked ? '●' : '○'} ${name}`;
     });
     if (notify) {
-      onChange(mode);
+      onChange(mode, true);
       for (const send of subscribers) if (send !== sync) send(mode);
     }
   }
@@ -139,7 +142,7 @@ export function renderLifeDensityControl(
   const sync = (mode: LifeDensityMode) => {
     select(mode, false);
     // The full drawer also holds an in-memory copy used by its other controls.
-    if (!core) onChange(mode);
+    if (!core) onChange(mode, false);
   };
   subscribers.add(sync);
   cleanup.push(() => subscribers.delete(sync));

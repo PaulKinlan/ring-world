@@ -1512,9 +1512,9 @@ export function attachOptionsDrawer(
     quickWorld.appendChild(worldHeading);
     quickWorld.appendChild(habRow);
     quickWorld.appendChild(qualRow);
-    resetDensity = renderLifeDensityControl(doc, quickWorld, prefs, removers, (lifeDensity) => {
-      prefs = { ...prefs, lifeDensity };
-      saveOptionsPreferences(prefs, storage);
+    resetDensity = renderLifeDensityControl(doc, quickWorld, prefs, removers, (mode, save) => {
+      prefs = { ...prefs, lifeDensity: mode };
+      if (save) saveOptionsPreferences(prefs, storage);
     });
     quickWorldBoxEl = quickWorld;
     dialog.appendChild(quickWorld);
