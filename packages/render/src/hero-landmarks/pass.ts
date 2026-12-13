@@ -440,13 +440,15 @@ export class HeroLandmarksPass implements FrameHookPass {
         pass = shared.encoder;
       } else {
         this.#colorAttachment.view = ctx.colorView;
+        let desc: GPURenderPassDescriptor;
         if (useEqual) {
           this.#depthReadOnlyAttachment.view = ctx.depthView;
-          pass = ctx.encoder.beginRenderPass(this.#passDescEqual);
+          desc = this.#passDescEqual;
         } else {
           this.#depthAttachment.view = ctx.depthView;
-          pass = ctx.encoder.beginRenderPass(this.#passDesc);
+          desc = this.#passDesc;
         }
+        pass = ctx.encoder.beginRenderPass(desc);
       }
       applySharedColorViewport(
         pass,
