@@ -18,7 +18,7 @@ Executed Design 64 (`ABBAABBA`, 8 pairs, non-overlapping IQR gate) & Design 70 (
    - Vectorized `fillPaddedVoxels`: per-row `rowHasEdits` check + inlined `f64x2` `quantiseSdf2` + `i64x2.bitmask` foundation/surface/rock 16-bit packed stores across unedited rows and unedited `s`-chunk pairs (`0-ULP` bit-exact).
 4. **Tests & Allowlist Guards:**
    - Added `packages/worldgen/src/volume/wasm-simd.test.ts` verifying bounded `(memory 2 2)` / `(memory 8 8)`, `<= 4,096 B`, Fixed-Width `v128` SIMD presence, `0` Relaxed SIMD opcodes, `0-ULP Object.is` parity across `-0.0`/subnormals/Great-Ring seam/rim, and isolated `vi.resetModules()` no-SIMD `WebAssembly.CompileError` pure-TS fallback parity.
-   - Kept all files within allowlist LOC caps (`field.ts`: `1,111 <= 1,143`, `ground.ts`: `810 <= 810`, `raycast.ts`: `661 <= 661`, `wasm/runtime.ts`: `609 <= 638`).
+   - Kept all files within allowlist LOC caps (`field.ts`: `1,138 <= 1,143`, `ground.ts`: `810 <= 810`, `raycast.ts`: `661 <= 661`, `wasm/runtime.ts`: `609 <= 638`).
 
 ## Hypothesis Ledger
 
