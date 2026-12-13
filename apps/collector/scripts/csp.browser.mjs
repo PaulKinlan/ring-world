@@ -60,14 +60,18 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
       }
     };
   });
-  const response = await page.goto(new URL('/?telemetry=off', await worker.url).href);
-  assert.match(response.headers()['content-security-policy'], /script-src 'self'/);
-  try {
-    await page.waitForFunction(() => window.firstFrameSeen, null, { timeout: 60_000 });
-  } catch (error) {
-    t.diagnostic(`${page.url()}: ${(await page.locator('body').textContent())?.slice(0, 500)}`);
-    throw error;
-  } finally {
-    assert.deepEqual(violations, []);
+  // A nonce on the day rewrite changes how Chromium authorizes speculation rules.
+  for (const path of ['/', '/day/today']) {
+    const response = await page.goto(new URL(`${path}?telemetry=off`, await worker.url).href);
+    assert.match(response.headers()['content-security-policy'], /script-src 'self'/);
+    try {
+      await page.waitForFunction(() => window.firstFrameSeen, null, { timeout: 60_000 });
+      if (path === '/day/today') assert.match(page.url(), /\/r\/.*#day=/);
+    } catch (error) {
+      t.diagnostic(`${page.url()}: ${(await page.locator('body').textContent())?.slice(0, 500)}`);
+      throw error;
+    } finally {
+      assert.deepEqual(violations, []);
+    }
   }
 });

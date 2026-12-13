@@ -109,7 +109,7 @@ describe('document CSP', () => {
     expect(directives).toEqual(
       expect.arrayContaining([
         "default-src 'self'",
-        "script-src 'self' 'wasm-unsafe-eval' 'inline-speculation-rules'",
+        expect.stringMatching(/^script-src 'self' 'wasm-unsafe-eval' 'sha256-[\w+/]{43}='$/),
         "worker-src 'self'",
         "connect-src 'self'",
         "object-src 'none'",

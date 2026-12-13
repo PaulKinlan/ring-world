@@ -15,12 +15,17 @@ export function scriptNonce(request: Request): string {
   return nonce;
 }
 
+// SHA-256 of buildSpeculationRulesJson() in apps/web/src/skeleton/speculation-rules.ts.
+// Chromium ignores 'inline-speculation-rules' alongside a nonce (day links). The
+// deploy-build browser smoke checks this grant against the actual injected bytes.
+const SPECULATION_RULES = "'sha256-UwZZXLHG1gzOSFdALWdS26nrDNUdQir8ao/sD5ofKHc='";
+
 function documentPolicy(request: Request, optedOut: boolean): string {
   const nonce = scriptNonces.get(request);
   return [
     "default-src 'self'",
     // WebAssembly and speculation rules do not require JS eval or inline JS.
-    `script-src 'self' 'wasm-unsafe-eval' 'inline-speculation-rules'${nonce ? ` 'nonce-${nonce}'` : ''}`,
+    `script-src 'self' 'wasm-unsafe-eval' ${SPECULATION_RULES}${nonce ? ` 'nonce-${nonce}'` : ''}`,
     "worker-src 'self'",
     "connect-src 'self'",
     // Game HUD and admin styles are inline; postcard previews use object URLs.
