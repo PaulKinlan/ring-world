@@ -13,10 +13,7 @@ import { isFullRingSpec } from './player/system.ts';
 import { bindSidekick, handleSidekick } from './sidekick/entity.ts';
 import { createRefResolver } from './sidekick-refs/resolver.ts';
 
-type SidekickCommand = Extract<
-  MainToSim,
-  { type: 'sidekickSpawn' | 'sidekickTask' | 'sidekickRecall' }
->;
+type SidekickCommand = Parameters<typeof handleSidekick>[1];
 type ResolveRefsMessage = Extract<MainToSim, { type: 'resolveRefs' }>;
 type RefsResolvedReply = Extract<SimToMain, { type: 'refsResolved' }>;
 
@@ -41,6 +38,7 @@ interface SidekickWorkerBridge {
 
 /** Creates one isolated sidekick + ref-resolver controller bound to a single sim worker run. */
 export function createSidekickWorkerBridge(): SidekickWorkerBridge {
+  let spawnAnchor: RingPos | null = null;
   let trusted: TrustedSidekickSession | null = null;
   let resolver: ReturnType<typeof createRefResolver> | null = null;
 
@@ -51,17 +49,22 @@ export function createSidekickWorkerBridge(): SidekickWorkerBridge {
     }
     const bound = trusted;
     const activeResolver = resolver;
-    bindSidekick(world, bound.ownerId, (ref: SidekickRef): RingPos | null => {
-      const reply = activeResolver.handle(world, {
-        v: 1,
-        type: 'resolveRefs',
-        ownerId: bound.ownerId,
-        sidekick: bound.sidekick,
-        id: 0,
-        refs: [ref],
-      });
-      return reply?.refs[0]?.pos ?? null;
-    });
+    bindSidekick(
+      world,
+      bound.ownerId,
+      (ref: SidekickRef): RingPos | null => {
+        const reply = activeResolver.handle(world, {
+          v: 1,
+          type: 'resolveRefs',
+          ownerId: bound.ownerId,
+          sidekick: bound.sidekick,
+          id: 0,
+          refs: [ref],
+        });
+        return reply?.refs[0]?.pos ?? null;
+      },
+      spawnAnchor,
+    );
   }
 
   return {
@@ -81,6 +84,8 @@ export function createSidekickWorkerBridge(): SidekickWorkerBridge {
     },
 
     onRingChanged(world) {
+      // Keep spawn protection fixed even if the session binds after the player moves.
+      spawnAnchor = { ...world.view.pos };
       rebind(world);
     },
 
