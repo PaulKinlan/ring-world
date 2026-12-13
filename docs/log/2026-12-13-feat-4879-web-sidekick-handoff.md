@@ -19,8 +19,8 @@
   - `formatSidekickHandoffReport`: concise Design 39 §7 summaries (e.g. `"Flattened 3 of 4 areas, stuck at target"`).
 - `apps/web/src/sidekick/handoff/transport.ts` (`148` LOC):
   - Authenticated `/_/sidekick/:sidekickId/{handoff,take-back,ack,status}` HTTP client (`credentials: 'same-origin'`, optional `Authorization: Bearer ...`), plus synchronous `navigator.sendBeacon` `Blob(..., 'application/json')` unload path within the `60 KiB` keepalive cap and `fetch(..., { keepalive: true })` fallback.
-- `apps/web/src/sidekick/handoff/controller.ts` (`531` LOC) & `index.ts` (`50` LOC):
-  - Enforces single-runner invariant across `client` / `handing-off` / `server` / `taking-back` modes and shared `LeaseStorageLike` state.
+- `apps/web/src/sidekick/handoff/controller.ts` (`530` LOC) & `index.ts` (`50` LOC):
+  - Enforces single-runner invariant across `client` / `handing-off` / `server` / `taking-back` modes, optional injected `LeaseStorageLike` (defaults to `null` so zero unregistered browser storage is written), and `probeServer` `/status` reconciliation.
   - Enforces private `/r/` opt-in switch (`optInEnabled === true`), server-issued `#4859` `ownerAuth`, and blocks `'shared'` world scope until `#4880` lands.
   - Cancels pending `visibilitychange` timers (`60 s` default) when returning early or switching rings, pre-stages bounded snapshots for synchronous `pagehide` dispatch, reconciles `409 stale_lease` / uncertain beacon drops cleanly via `/status`, replays unseen ops once through `simBridge.resumeClientRunner`, and calls `/ack` to purge private DO storage.
 - Tests:

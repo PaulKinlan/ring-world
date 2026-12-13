@@ -44,7 +44,7 @@ export interface SidekickHandoffController {
   setWorldScope(scope: SidekickWorldScope): void;
   stageSnapshot(): Promise<boolean>;
   handOffNow(reason?: HandoffTriggerReason): Promise<HandoffOutcome>;
-  takeBackIfNeeded(): Promise<TakeBackOutcome>;
+  takeBackIfNeeded(opts?: { readonly probeServer?: boolean }): Promise<TakeBackOutcome>;
   handleVisibilityChange(hidden: boolean): void;
   handlePageHide(): Promise<void>;
   handlePageShow(persisted?: boolean): Promise<void>;
@@ -59,16 +59,6 @@ let tabCounter = 0;
 function nextTabId(): string {
   tabCounter += 1;
   return `tab-${tabCounter}`;
-}
-
-function defaultStorage(): LeaseStorageLike | null {
-  try {
-    return typeof window !== 'undefined' && typeof window.localStorage !== 'undefined'
-      ? window.localStorage
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 function readLeaseRecord(
@@ -115,8 +105,8 @@ function readLeaseRecord(
 export function createSidekickHandoffController(
   config: HandoffControllerConfig,
 ): SidekickHandoffController {
-  const storage = config.leaseStorage !== undefined ? config.leaseStorage : defaultStorage();
-  const storageKey = `arcward.sidekick.handoff.v1:${config.sidekick.sidekick}`;
+  const storage = config.leaseStorage ?? null;
+  const storageKey = `sidekick-handoff-v1:${config.sidekick.sidekick}`;
   const tabId = config.tabId ?? nextTabId();
   const longHideMs = Math.max(100, config.longHideMs ?? DEFAULT_LONG_HIDE_MS);
   const now = config.now ?? (() => Date.now());
@@ -310,7 +300,9 @@ export function createSidekickHandoffController(
     }
   }
 
-  async function takeBackIfNeeded(): Promise<TakeBackOutcome> {
+  async function takeBackIfNeeded(opts?: {
+    readonly probeServer?: boolean;
+  }): Promise<TakeBackOutcome> {
     if (disposed) return { ok: false, reason: 'disposed' };
     if (inFlightTakeBack) return inFlightTakeBack;
     if (inFlightHandoff) await inFlightHandoff.catch(() => {});
@@ -324,7 +316,12 @@ export function createSidekickHandoffController(
       if (stored.lease) lease = stored.lease;
     }
 
-    if (mode === 'client' && !uncertainDelivery && lease?.holder !== 'server') {
+    const shouldProbe =
+      Boolean(opts?.probeServer) &&
+      checkEligibility().ok &&
+      mode === 'client' &&
+      !uncertainDelivery;
+    if (mode === 'client' && !uncertainDelivery && lease?.holder !== 'server' && !shouldProbe) {
       return { ok: true, restored: false, report: null, opsApplied: 0 };
     }
 
@@ -332,13 +329,18 @@ export function createSidekickHandoffController(
       const bearerToken = ownerAuth.bearerToken;
       let expectedVersion = leaseVersion;
 
-      if (uncertainDelivery || mode === 'server') {
+      if (uncertainDelivery || mode === 'server' || shouldProbe) {
         const st = await config.transport.status(config.sidekick.sidekick, { bearerToken });
         if (st.ok) {
-          if (st.empty || st.lease?.holder === 'client') {
+          const serverNeedsTakeBack =
+            st.lease?.holder === 'server' || st.active || (st.completedOps ?? 0) > 0;
+          if (st.empty || !serverNeedsTakeBack) {
+            const wasUncertain = uncertainDelivery || mode === 'server';
             uncertainDelivery = false;
-            setMode('client', st.lease ?? lease);
-            await config.simBridge.resumeClientRunner(null, []);
+            if (wasUncertain) {
+              setMode('client', st.lease ?? lease);
+              await config.simBridge.resumeClientRunner(null, []);
+            }
             return { ok: true, restored: false, report: null, opsApplied: 0 };
           }
           if (st.lease) {
@@ -346,6 +348,8 @@ export function createSidekickHandoffController(
             expectedVersion = st.lease.version;
             leaseVersion = st.lease.version;
           }
+        } else if (shouldProbe) {
+          return { ok: true, restored: false, report: null, opsApplied: 0 };
         }
       }
 
