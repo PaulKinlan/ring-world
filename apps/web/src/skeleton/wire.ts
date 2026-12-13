@@ -302,6 +302,13 @@ export function startSkeleton(
       return worker;
     };
   }
+  const closePort = (port: MessagePort): void => {
+    try {
+      port.close();
+    } catch {
+      // Ignore closed port errors during teardown.
+    }
+  };
   const openWorkerPort = (target: Worker | null, token: string): MessagePort | null => {
     if (stopped || !target || typeof MessageChannel !== 'function') return null;
     const channel = new MessageChannel();
@@ -309,13 +316,8 @@ export function startSkeleton(
       target.postMessage({ [token]: true, port: channel.port2 }, [channel.port2]);
       return channel.port1;
     } catch {
-      for (const p of [channel.port1, channel.port2]) {
-        try {
-          p.close();
-        } catch {
-          // Ignore port close errors.
-        }
-      }
+      closePort(channel.port1);
+      closePort(channel.port2);
       return null;
     }
   };
@@ -439,22 +441,15 @@ export function startSkeleton(
         }
         if (craftNeedsModelsPass && activeFlagNames.has('craft') && !modelsFlagActive) {
           const modelsPort = openRenderPort('__arcwardModelsPort');
-          const closePort = () => {
-            try {
-              modelsPort?.close();
-            } catch {
-              // Ignore closed port errors during teardown.
-            }
-          };
           if (modelsPort) {
             void import('../craft/craft-models.ts')
               .then(({ attachCraftModels }) => {
-                if (stopped) return closePort();
+                if (stopped) return closePort(modelsPort);
                 const ctrl = attachCraftModels(app, { renderPort: modelsPort });
                 stops.push(() => ctrl.stop());
               })
               .catch((err: unknown) => {
-                closePort();
+                closePort(modelsPort);
                 reportLazy(err, 'craft.models.load');
               });
           }
