@@ -20,7 +20,7 @@ export interface BatchSampleSummaryOutput {
   readonly damage: Float32Array;
 }
 
-export interface DispersalStepParams {
+interface DispersalStepParams {
   readonly startCol: number;
   readonly sliceCols: number;
   readonly prodBoostQ16: number;
@@ -29,7 +29,7 @@ export interface DispersalStepParams {
   readonly recoveryQ16: number;
 }
 
-export interface DispersalStepMetrics {
+interface DispersalStepMetrics {
   readonly sumProducerQ16: number;
   readonly sumConsumerQ16: number;
   readonly sumDamageQ16: number;
