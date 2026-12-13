@@ -177,6 +177,16 @@ describe('runner validation helpers', () => {
     }
     exists.mockImplementation((path) => path === '/dev/nvidiactl');
     expect(headlessGpuArgs('linux')).toEqual(base);
+
+    exists.mockImplementation(
+      (path) => path === '/dev/dri' || path === '/sys/class/drm/renderD128/device/vendor',
+    );
+    const directory: { readdirSync(path: string): string[] } = fs;
+    vi.spyOn(directory, 'readdirSync').mockReturnValue(['card0', 'renderD128']);
+    const vendor = vi.spyOn(fs, 'readFileSync').mockReturnValue('0x1002\n');
+    expect(headlessGpuArgs('linux')).toEqual(base);
+    vendor.mockReturnValue('0x1af4\n');
+    expect(headlessGpuArgs('linux')).toEqual([...base, '--use-vulkan=swiftshader']);
   });
 
   it('uses Vulkan ANGLE flags on Linux headless and native WebGPU flags on macOS (#259)', ({
