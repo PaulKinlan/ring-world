@@ -243,6 +243,7 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
     expect(bareIds).not.toContain('atmosphere');
     expect(bareIds).not.toContain('debug');
     expect(bareIds).not.toContain('shader-debug');
+    expect(bareIds).not.toContain('sidekick');
     expect(lazy.length - bareIds.length).toBeGreaterThan(130);
   });
 
@@ -287,6 +288,10 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
     expect(rendererSrc).not.toMatch(/['"]\.\/passes\.ts['"]/);
     expect(rendererSrc).not.toMatch(/['"]\.\.\/craft\/pass\.ts['"]/);
     expect(rendererSrc).not.toMatch(/['"]\.\.\/shader-debug\/pass\.ts['"]/);
+    expect(rendererSrc).not.toMatch(/['"]\.\.\/sidekick\/(?:pass|drone-pass)\.ts['"]/);
+
+    const workerSrc = readFileSync(join(dirname(frameDir), 'worker.ts'), 'utf8');
+    expect(workerSrc).not.toMatch(/['"]\.\/sidekick\/(?:pass|drone-pass)\.ts['"]/);
 
     const hifiSkySrc = readFileSync(
       join(dirname(frameDir), 'atmosphere-hifi/hifi-sky-pass.ts'),
@@ -308,6 +313,7 @@ describe('lazy pass discovery & metadata parity (#4765 Slice #1)', () => {
       'atmosphere',
       'debug',
       'shader-debug',
+      'sidekick',
       'airglow-limb',
       'rim-aurora',
       'endcap-veil',
