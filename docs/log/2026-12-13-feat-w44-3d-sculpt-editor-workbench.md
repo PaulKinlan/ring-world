@@ -4,13 +4,20 @@
 - **Branch:** `antigravity/feat-5860-3d-sculpt-studio` (branched off `75f89b02b`)
 - **Issue:** Closes `#5860`
 
-## Plan
+## Implemented Scope
 
-1. Stage browser `/wb/sculpt/` interactive WebGPU 3D Model Editor under `apps/web/src/workbench/sculpt/**` + `apps/web/workbench/sculpt/index.html` (`0 B` in production `dist/`).
-2. Wire GLB (`MODEL_VERTEX_LAYOUT`) decode/encode + procedural recipes, real Arcward lighting & province palettes, wireframe / normal / UV / AO / edge-wear / LOD0–2 modes, live triangle/vertex/gzip budget meter, crease/subdivision/Taubin smooth controls behind a clean adapter ready for `#5855` `mesh-ops`, 3D surface feedback pins + 6-view turnaround PNG + `annotations.json` export, and Nano Banana 3 studio panel (`/_/sculpt/nano-banana/*` + offline drag-and-drop blueprint planes & PBR relief preview).
-3. Add headless Metal 3 / WebGPU 6-view turnaround shot CLI under `tools/bench/src/sculpt-shot/**`.
-4. Verify off-GPU suites cleanly before real-GPU turnaround capture.
+1. **Dev Workbench Routing (`apps/web/dev/workbenches.ts`, `workbenches.test.ts`):**
+   - Extended dev-only workbench discovery and path mapping to serve `apps/web/workbench/<name>/index.html` at `/wb/<name>/` (live `/wb/sculpt/` entry under `pnpm dev` / `pnpm wb`) with full traversal checks and `0 B` emitted into production `apps/web/dist/`.
+2. **Interactive `/wb/sculpt/` WebGPU 3D Model Editor (`apps/web/workbench/sculpt/index.html`, `apps/web/src/workbench/sculpt/**`):**
+   - `glb-codec.ts` & `glb-encode.ts`: `MODEL_VERTEX_LAYOUT` (`24 B/v`) browser/Node `.glb` decoder, octahedral `snorm16x2` codec, deterministic `.glb` exporter, and live vertex/triangle/byte/gzip budget meter compatible with all 150 `assets/models/` entries.
+   - `mesh-ops-adapter.ts`: clean adapter (`registerExternalMeshOps` ready for `#5855` `packages/render/src/models/mesh-ops/`) with crease-angle (`0°–90°`) area×angle-weighted normal splitting, watertight 1-to-4 midpoint subdivision (`0/1/2`), shrink-free Taubin smoothing (`λ = 0.5`, `μ = -0.53`), and unique `line-list` wireframe edge extraction.
+   - `procedural-recipes.ts`: four zero-Blender procedural recipes (`recipe/explorer-suit` Wave 44 A3 stylized explorer upper suit/helm/pauldrons/dorsal pack, `recipe/lathe-artifact`, `recipe/chamfer-monolith`, `recipe/organic-pod`) plus `SculptRecipeJson` serialization.
+   - `palette-bridge.ts`, `sculpt-wgsl.ts`, `viewport-pipelines.ts`, `viewport-gpu.ts`: real Arcward province palettes + star-class lighting (`@arcward/worldgen`), `Lit` / `Smooth Normals` / `Flat Normals` / `UV Grid` / `AO` / `Edge Wear` + `Wireframe` overlay, 3D Front/Side Blueprint Reference Planes, live Sobel PBR relief skin preview, and offscreen `rgba8unorm` `copyTextureToBuffer` captures.
+   - `camera.ts`, `feedback-pins.ts`, `turnaround.ts`, `nano-banana-client.ts`, `sculpt-ui.ts`, `sculpt-interactions.ts`, `entry.ts`: orbit/pan/zoom/turntable controls, exact Möller–Trumbore ray-triangle mesh surface picking -> numbered 3D feedback pins + `annotations.json` export, 3x2 labeled 6-view turnaround contact-sheet PNG compositor, and `/_/sculpt/nano-banana/*` dev bridge client with `100%` offline PNG/JPG fallback.
+3. **Headless Turnaround CLI (`tools/bench/src/sculpt-shot/`):**
+   - `args.ts`, `capture.ts`, `cli.ts`, `sculpt-shot.test.ts`: Playwright + WebGPU/Metal 3 CLI capturing `turnaround-sheet.png`, `wireframe-hero.png`, `normals-hero.png`, and `report.json` cleanly via ephemeral Vite isolation middleware.
 
-## Measurements / Verification
+## Verification
 
-- In progress.
+- **Off-GPU Checks:** `apps/web` TypeScript (`src` + `dev`), `tools/bench` TypeScript, Biome lint (`0` warnings/errors), Vitest off-GPU unit tests (`dev/workbenches.test.ts`, `vite.config.test.ts`, `src/workbench/sculpt/sculpt.test.ts`, `tools/bench/src/sculpt-shot/sculpt-shot.test.ts`), `@arcward/web` production build (`0 B` sculpt chunks/pages in `dist/`, `bundle-budget` clean), and `tools/check` strict off-GPU checks run on committed HEAD (exact SHA receipt posted in PR comments).
+- **Real GPU / Visual Verification:** Pending `[chromium-slot]` for headless Metal 3 `tools/bench/src/sculpt-shot/cli.ts` 6-view turnaround capture.

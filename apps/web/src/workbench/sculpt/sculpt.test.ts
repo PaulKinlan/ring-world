@@ -1,0 +1,232 @@
+import type { SourceMesh } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import {
+  applyTurnaroundPreset,
+  buildViewProjMatrix,
+  frameCameraForBounds,
+  projectWorldPointToScreen,
+  screenPointToWorldRay,
+} from './camera.ts';
+import {
+  createFeedbackPin,
+  exportAnnotationsJson,
+  parseAnnotationsJson,
+  pickMeshSurface,
+} from './feedback-pins.ts';
+import {
+  computeMeshBounds,
+  decodedModelToSourceMesh,
+  decodeSculptGlb,
+  octDecodeSnorm16,
+  octEncodeSnorm16,
+} from './glb-codec.ts';
+import { computeModelBudgetStats, encodeSculptGlb } from './glb-encode.ts';
+import {
+  buildWireframeEdgeIndices,
+  DEFAULT_SCULPT_PARAMS,
+  processSculptMesh,
+  recomputeNormalsCrease,
+  registerExternalMeshOps,
+  subdivideMidpoint,
+  taubinSmooth,
+} from './mesh-ops-adapter.ts';
+import {
+  buildReliefNormalRgbaFromHeights,
+  fetchNanoBananaStatus,
+  requestNanoBananaImage,
+} from './nano-banana-client.ts';
+import {
+  buildSculptProvincePalette,
+  computeSunLightUniforms,
+  listSculptProvinces,
+} from './palette-bridge.ts';
+import {
+  generateProceduralRecipe,
+  PROCEDURAL_RECIPES,
+  parseSculptRecipe,
+  serializeSculptRecipe,
+} from './procedural-recipes.ts';
+
+describe('/wb/sculpt/ core modules (off-GPU)', () => {
+  it('round-trips octahedral snorm16 unit normals cleanly', () => {
+    const dirs: readonly [number, number, number][] = [
+      [0, 1, 0],
+      [0, -1, 0],
+      [1, 0, 0],
+      [0, 0, -1],
+      [0.57735, 0.57735, 0.57735],
+      [-0.4, -0.7, -0.5916],
+    ];
+    for (const [x, y, z] of dirs) {
+      const len = Math.hypot(x, y, z);
+      const nx = x / len;
+      const ny = y / len;
+      const nz = z / len;
+      const [ox, oy] = octEncodeSnorm16(nx, ny, nz);
+      const [dx, dy, dz] = octDecodeSnorm16(ox, oy);
+      expect(dx * nx + dy * ny + dz * nz).toBeGreaterThan(0.9999);
+    }
+  });
+
+  it('encodes and decodes MODEL_VERTEX_LAYOUT runtime .glb cleanly', () => {
+    const { mesh, masks } = generateProceduralRecipe('explorer-suit', 0.4);
+    const glb = encodeSculptGlb(mesh, masks, [{ firstIndex: 0, indexCount: mesh.indices.length }]);
+    const decoded = decodeSculptGlb(glb);
+    expect(decoded.positions.length).toBe(mesh.positions.length);
+    expect(decoded.lods[0]?.indexCount).toBe(mesh.indices.length);
+
+    const unpacked = decodedModelToSourceMesh(decoded, 0);
+    expect(unpacked.mesh.indices.length).toBe(mesh.indices.length);
+    const stats = computeModelBudgetStats(decoded, glb.byteLength, 0);
+    expect(stats.vertexCount).toBe(mesh.positions.length / 3);
+    expect(stats.triangleCount).toBe(mesh.indices.length / 3);
+    expect(stats.rawGlbBytes).toBe(glb.byteLength);
+  });
+
+  it('splits normals at crisp crease angle 10° and blends smoothly at 95°', () => {
+    const mesh: SourceMesh = {
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]),
+      normals: new Float32Array(18),
+      uvs: new Float32Array(12),
+      materialIds: new Uint8Array(6),
+      indices: new Uint32Array([0, 1, 2, 3, 4, 5]),
+    };
+    const masks = new Uint8Array(6 * 4);
+
+    const sharp = recomputeNormalsCrease(mesh, masks, 10);
+    expect(sharp.mesh.normals[2]).toBeGreaterThan(0.99);
+    expect(sharp.mesh.normals[9]).toBeGreaterThan(0.99);
+
+    const smooth = recomputeNormalsCrease(mesh, masks, 95);
+    expect(smooth.mesh.normals[0]).toBeGreaterThan(0.6);
+    expect(smooth.mesh.normals[2]).toBeGreaterThan(0.6);
+  });
+
+  it('performs 1-to-4 subdivision, shrink-free Taubin smoothing, and wireframe extraction', () => {
+    const gen = generateProceduralRecipe('chamfer-monolith', 0.4);
+    const baseTris = gen.mesh.indices.length / 3;
+    const sub = subdivideMidpoint(gen.mesh, gen.masks, 1);
+    expect(sub.clamped).toBe(false);
+    expect(sub.mesh.indices.length / 3).toBe(baseTris * 4);
+
+    const beforeBounds = computeMeshBounds(sub.mesh.positions);
+    const smoothed = taubinSmooth(sub.mesh, 4);
+    const afterBounds = computeMeshBounds(smoothed.positions);
+    expect(afterBounds.radius).toBeGreaterThan(beforeBounds.radius * 0.85);
+
+    const proc = processSculptMesh(gen.mesh, gen.masks, {
+      ...DEFAULT_SCULPT_PARAMS,
+      subdivideLevel: 1,
+      taubinIterations: 2,
+    });
+    expect(proc.edgeIndices.length).toBeGreaterThan(0);
+    expect(proc.edgeIndices.length % 2).toBe(0);
+    expect(buildWireframeEdgeIndices(gen.mesh.indices).length).toBeGreaterThan(0);
+
+    let customCalled = false;
+    registerExternalMeshOps({
+      recomputeNormalsCrease(m) {
+        customCalled = true;
+        return m;
+      },
+    });
+    recomputeNormalsCrease(gen.mesh, gen.masks, 30);
+    registerExternalMeshOps(null);
+    expect(customCalled).toBe(true);
+  });
+
+  it('builds all 4 procedural recipes and round-trips recipe JSON cleanly', () => {
+    for (const meta of PROCEDURAL_RECIPES) {
+      const { mesh, masks } = generateProceduralRecipe(meta.id, 0.5);
+      expect(mesh.positions.length).toBeGreaterThan(0);
+      expect(mesh.indices.length % 3).toBe(0);
+      expect(masks.length).toBe((mesh.positions.length / 3) * 4);
+    }
+
+    const txt = serializeSculptRecipe({
+      v: 1,
+      sourceId: 'recipe/explorer-suit',
+      sourceKind: 'recipe',
+      params: DEFAULT_SCULPT_PARAMS,
+      provinceId: 'alpine-fjord',
+      starClass: 'yellow',
+      condition: 'pristine',
+      pins: [],
+    });
+    const parsed = parseSculptRecipe(txt);
+    expect(parsed.sourceId).toBe('recipe/explorer-suit');
+    expect(parsed.params.creaseDeg).toBe(DEFAULT_SCULPT_PARAMS.creaseDeg);
+  });
+
+  it('picks mesh triangles accurately via screen ray and round-trips annotations JSON', () => {
+    const { mesh } = generateProceduralRecipe('chamfer-monolith', 0.35);
+    const bounds = computeMeshBounds(mesh.positions);
+    const cam = applyTurnaroundPreset(bounds, 'front');
+    const ray = screenPointToWorldRay(cam, 400, 300, 800, 600);
+    const hit = pickMeshSurface(mesh, ray.origin, ray.dir);
+    expect(hit).not.toBeNull();
+    if (!hit) return;
+    expect(hit.distance).toBeGreaterThan(0);
+
+    const vp = buildViewProjMatrix(cam, 800 / 600);
+    const proj = projectWorldPointToScreen(hit.point, vp, 800, 600);
+    expect(proj.visible).toBe(true);
+    expect(Math.abs(proj.x - 400)).toBeLessThan(1.5);
+    expect(Math.abs(proj.y - 300)).toBeLessThan(1.5);
+
+    const pin = createFeedbackPin([], hit, 'Check chest plate chamfer', 'front');
+    const exported = exportAnnotationsJson(
+      'recipe/chamfer-monolith',
+      mesh.positions.length / 3,
+      mesh.indices.length / 3,
+      [pin],
+    );
+    const parsed = parseAnnotationsJson(exported);
+    expect(parsed.pins).toHaveLength(1);
+    expect(parsed.pins[0]?.note).toBe('Check chest plate chamfer');
+  });
+
+  it('handles Nano Banana 3 mocked bridge calls, offline fallback, Sobel relief normals, and Arcward palettes', async () => {
+    const offlineStatus = await fetchNanoBananaStatus(async () => {
+      throw new Error('offline');
+    });
+    expect(offlineStatus).toEqual({ available: false, configured: false, offlineFallback: true });
+
+    const okGen = await requestNanoBananaImage(
+      'ringworld visor plate',
+      'pbr-relief',
+      async () =>
+        new Response(JSON.stringify({ imageDataUrl: 'data:image/png;base64,AAAA' }), {
+          status: 200,
+        }),
+    );
+    expect(okGen.ok).toBe(true);
+    expect(okGen.imageDataUrl).toBe('data:image/png;base64,AAAA');
+
+    const heightImg = new Uint8Array(4 * 4 * 4);
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        const v = x * 60;
+        const o = (y * 4 + x) * 4;
+        heightImg[o] = v;
+        heightImg[o + 1] = v;
+        heightImg[o + 2] = v;
+        heightImg[o + 3] = 255;
+      }
+    }
+    const nrm = buildReliefNormalRgbaFromHeights(heightImg, 4, 4, 2.0);
+    expect(nrm.length).toBe(4 * 4 * 4);
+    expect(nrm[4] ?? 255).toBeLessThan(128);
+
+    const provinces = listSculptProvinces();
+    expect(provinces.length).toBeGreaterThan(0);
+    const firstProv = provinces[0];
+    if (!firstProv) return;
+    const pal = buildSculptProvincePalette(firstProv.id);
+    expect(pal.slots).toHaveLength(8);
+    const sun = computeSunLightUniforms('yellow', 0.5, 'weathered');
+    expect(Math.hypot(...sun.sunDir)).toBeCloseTo(1, 5);
+    const cam = frameCameraForBounds({ min: [-1, 0, -1], max: [1, 2, 1], radius: 1.5 });
+    expect(cam.distance).toBeGreaterThan(2);
+  });
+});
