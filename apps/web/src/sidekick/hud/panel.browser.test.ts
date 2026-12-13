@@ -1,10 +1,6 @@
 import { afterEach, assert, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import {
-  mountSidekickPanel,
-  type SidekickPanelInput,
-  type SidekickPanelOptions,
-} from './index.ts';
+import { mountSidekickPanel, type SidekickPanelInput, type SidekickPanelOptions } from './index.ts';
 
 const address = { ownerId: 'pilot', sidekick: 'pilot:1' };
 const edit = {
