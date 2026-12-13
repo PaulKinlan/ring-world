@@ -284,6 +284,13 @@ describe('Static importer, thread-realm & residency scanner (#5376)', () => {
     expect(lifecycle.modules.every((m) => m.bytesTsPath !== null)).toBe(true);
     expect(lifecycle.modules.every((m) => m.jsPairedCost?.compileOk)).toBe(true);
     expect(lifecycle.totalEstimatedResidentRamBytes).toBeGreaterThan(0);
+    expect(lifecycle.totalEstimatedMobileResidentRamBytes).toBeGreaterThan(0);
+    expect(lifecycle.relaxedSimdViolationCount).toBe(0);
+    expect(lifecycle.modules.every((m) => m.binary.sha256.length === 64)).toBe(true);
+    expect(lifecycle.modules.every((m) => m.ramToCodeRatio >= 0)).toBe(true);
+    expect(
+      lifecycle.modules.some((m) => m.residencyClass !== 'demo-only' && m.ramToCodeRatio > 0),
+    ).toBe(true);
     expect(lifecycle.byRealm.worldgen).toBeGreaterThan(0);
     expect(lifecycle.byRealm.render).toBeGreaterThan(0);
     expect(lifecycle.byRealm['audio-worklet']).toBeGreaterThan(0);
@@ -363,12 +370,28 @@ describe('Amortized WAT-vs-TS decision engine & CLI flags (#5376)', () => {
   });
 
   it('parses --lifecycle and rejects conflicting CLI mode combinations', () => {
-    const parsed = parseBenchArgs(['--', '--lifecycle', '--json', '--out', '.logs/lifecycle.json']);
+    const parsed = parseBenchArgs([
+      '--',
+      '--lifecycle',
+      '--dist',
+      'apps/web/dist',
+      '--cold-runs',
+      '3',
+      '--json',
+      '--out',
+      '.logs/lifecycle.json',
+    ]);
     expect(parsed.lifecycle).toBe(true);
+    expect(parsed.distDir).toBe('apps/web/dist');
+    expect(parsed.coldRuns).toBe(3);
     expect(parsed.json).toBe(true);
     expect(parsed.out).toBe('.logs/lifecycle.json');
     // Unset when not requested so existing default-args expectations remain untouched.
-    expect('lifecycle' in parseBenchArgs([])).toBe(false);
+    const emptyParsed = parseBenchArgs([]);
+    expect('lifecycle' in emptyParsed).toBe(false);
+    expect('distDir' in emptyParsed).toBe(false);
+    expect('coldRuns' in emptyParsed).toBe(false);
+    expect(() => parseBenchArgs(['--cold-runs', '0'])).toThrow(/between 1 and 100/);
 
     expect(() => parseBenchArgs(['--lifecycle', '--gpu-check', 'render-sky'])).toThrow(
       /cannot be combined/,
