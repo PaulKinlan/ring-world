@@ -51,7 +51,7 @@ describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () =>
     };
 
     const composed = composeRenderWorkerBridges(scope, baseHooks);
-    expect(scopeListeners.length).toBeGreaterThanOrEqual(4);
+    expect(scopeListeners).toHaveLength(1);
 
     const { spec } = ringSpecFromName('bridge-glob-test', { ringClass: 'small' });
     composed.onInit?.({} as Parameters<NonNullable<RenderWorkerHooks['onInit']>>[0]);
@@ -490,5 +490,79 @@ describe('workers/render-bridges import.meta.glob auto-discovery (#1494)', () =>
     );
     expect(raCap.calls[0]?.payload.type).toBe('setAuroraPacked');
     expect(raCap.calls[0]?.transfer).toHaveLength(1);
+  });
+
+  it('multiplexes composeRenderWorkerBridges onto one EventTarget listener without MaxListenersExceededWarning (#5784)', () => {
+    const warnings: Error[] = [];
+    const proc = (
+      globalThis as {
+        process?: {
+          on?: (ev: string, fn: (w: Error) => void) => void;
+          off?: (ev: string, fn: (w: Error) => void) => void;
+        };
+      }
+    ).process;
+    const onWarn = (w: Error): void => {
+      if (w.name === 'MaxListenersExceededWarning') warnings.push(w);
+    };
+    proc?.on?.('warning', onWarn);
+    try {
+      const target = new EventTarget();
+      composeRenderWorkerBridges(target as unknown as WorkerScope, {});
+      expect(warnings).toEqual([]);
+
+      const multiTarget = new EventTarget();
+      const seen: string[] = [];
+      composeRenderWorkerBridges(
+        multiTarget as unknown as WorkerScope,
+        {},
+        {
+          '../01-throws/render-bridge.ts': {
+            attachRenderBridge(s: Pick<WorkerScope, 'addEventListener'>): RenderWorkerHooks {
+              s.addEventListener('message', () => {
+                throw new Error('listener boom');
+              });
+              return {};
+            },
+          },
+          '../02-once/render-bridge.ts': {
+            attachRenderBridge(s: Pick<WorkerScope, 'addEventListener'>): RenderWorkerHooks {
+              (
+                s as unknown as {
+                  addEventListener: (
+                    type: string,
+                    fn: (ev: MessageEvent) => void,
+                    opts?: AddEventListenerOptions,
+                  ) => void;
+                }
+              ).addEventListener('message', (ev) => seen.push(`once:${String(ev.data)}`), {
+                once: true,
+              });
+              return {};
+            },
+          },
+          '../03-obj/render-bridge.ts': {
+            attachRenderBridge(s: Pick<WorkerScope, 'addEventListener'>): RenderWorkerHooks {
+              (
+                s as unknown as {
+                  addEventListener: (
+                    type: string,
+                    obj: { handleEvent: (ev: MessageEvent) => void },
+                  ) => void;
+                }
+              ).addEventListener('message', {
+                handleEvent: (ev) => seen.push(`obj:${String(ev.data)}`),
+              });
+              return {};
+            },
+          },
+        },
+      );
+      multiTarget.dispatchEvent(new MessageEvent('message', { data: 'a' }));
+      multiTarget.dispatchEvent(new MessageEvent('message', { data: 'b' }));
+      expect(seen).toEqual(['once:a', 'obj:a', 'obj:b']);
+    } finally {
+      proc?.off?.('warning', onWarn);
+    }
   });
 });
