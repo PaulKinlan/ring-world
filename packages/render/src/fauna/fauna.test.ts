@@ -658,7 +658,7 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       await syncPass.init(syncDevice, small);
       expect(syncPipelineCalls).toBeGreaterThanOrEqual(1);
       expect(() => syncPass.destroy()).not.toThrow();
-      expect(faunaBuffersDestroyed).toBe(4);
+      expect(faunaBuffersDestroyed).toBe(5);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -800,9 +800,13 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
     expect(FAUNA_SHADER_F16_WGSL).toContain('enable f16;');
     expect(FAUNA_SHADER_F16_WGSL).toContain('alias ff16 = f16;');
     expect(FAUNA_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
-    expect(FAUNA_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
     expect(FAUNA_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
-    expect(FAUNA_SHADER_F16_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+    // #5648: derivative-TBN skin sampling uses uniform-safe `dpdx`/`dpdy` + `textureSampleGrad`
+    // inside `if (!FAUNA_IS_FAR)` (never raw `textureSample` on faunaSkin textures).
+    expect(FAUNA_SHADER_WGSL).toContain('perturbFaunaNormal(');
+    expect(FAUNA_SHADER_WGSL).toContain('textureSampleGrad(');
+    expect(FAUNA_SHADER_WGSL).not.toMatch(/\btextureSample\s*\(\s*faunaSkin/);
+    expect(FAUNA_SHADER_F16_WGSL).toContain('textureSampleGrad(');
   });
 
   it('exposes usingF16/reducedMotion telemetry, applies scaled viewports on standalone passes, and guards missing resources', async () => {
