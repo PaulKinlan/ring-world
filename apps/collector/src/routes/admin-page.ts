@@ -400,6 +400,14 @@ function errorStack(r) {
   if (!raw || raw === resolved) return long(resolved);
   return [long(resolved), el('details', {}, el('summary', {}, 'raw stack'), el('pre', {}, raw))];
 }
+function errorContext(r) {
+  const d = r.data ?? (typeof r.data_json === 'string' && r.data_json ? (() => { try { return JSON.parse(r.data_json); } catch { return r.data_json; } })() : null);
+  if (d == null || d === '') return '';
+  const bc = Array.isArray(d.breadcrumbs) ? d.breadcrumbs.length : 0;
+  const keys = typeof d === 'object' && !Array.isArray(d) ? Object.keys(d).filter((k) => k !== 'breadcrumbs').slice(0, 3).join(', ') : '';
+  const label = bc ? bc + ' breadcrumb' + (bc === 1 ? '' : 's') + (keys ? ' · ' + keys : '') : (keys || 'context');
+  return el('details', { 'data-error-context': '' }, el('summary', {}, label), el('pre', {}, typeof d === 'string' ? d : JSON.stringify(d, null, 2)));
+}
 ${buildAdminReplayClientScript()}
 
 /** cols: [key, label, kind] where kind is time | num | session | address | long | text */
@@ -624,7 +632,7 @@ const views = {
   },
   async errors({ since, q }) {
     return paged('/errors', { since, q }, [
-      ['last_seen', 'Last seen', 'time'], ['count', 'Hits', 'num'], ['message', 'Message', 'long'], [errorStack, 'Stack'],
+      ['last_seen', 'Last seen', 'time'], ['count', 'Hits', 'num'], ['message', 'Message', 'long'], [errorStack, 'Stack'], [errorContext, 'Context'],
       [replayCell, 'Replay'], ['thread', 'Thread'], ['build', 'Build'], ['gpu', 'GPU'], ['address', 'Where', 'address'], ['session', 'Session', 'session'],
       ['first_seen', 'First seen', 'time']]);
   },
@@ -1311,7 +1319,7 @@ const views = {
       el('h2', {}, 'Session ' + id),
       more,
       el('h2', {}, 'Errors (' + s.errors.length + ')'),
-      table(s.errors, [['last_seen', 'Last seen', 'time'], ['message', 'Message', 'long'], [errorStack, 'Stack'], ['thread', 'Thread']]),
+      table(s.errors, [['last_seen', 'Last seen', 'time'], ['message', 'Message', 'long'], [errorStack, 'Stack'], [errorContext, 'Context'], ['thread', 'Thread']]),
       el('h2', {}, 'Browser reports (' + s.reports.length + ')'),
       table(s.reports, [['received_at', 'Received', 'time'], ['type', 'Type'], ['body', 'Body', 'long']]),
       el('h2', {}, 'Events (' + s.events.length + ')'),
@@ -1340,7 +1348,7 @@ async function render() {
     const out = tab.startsWith('session/')
       ? await views.session(args, decodeURIComponent(tab.slice(8)), p.get('offset') ?? '')
       : await views[tab](args);
-    if (my === seq) main.replaceChildren(...[out].flat());
+    if (my === seq) main.replaceChildren(...[out].flat().filter((x) => x != null));
   } catch (e) { if (my === seq) show(e); }
 }
 const current = () => state().tab;

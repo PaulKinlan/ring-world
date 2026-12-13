@@ -40,5 +40,33 @@
   },
   "assist": {
     "enabled": true
-  }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "apps/web/src/**/*.ts",
+        "apps/web/src/**/*.tsx",
+        "packages/*/src/**/*.ts",
+        "!**/*.test.*",
+        "!**/*.spec.*",
+        "!**/*.bench*",
+        "!**/*.soak*",
+        "!**/bench/**",
+        "!**/*workbench*",
+        "!**/wasm/**/*.ts",
+        "!**/*-wasm/**/*.ts",
+        "!**/testing/**",
+        "!**/*-test-helpers.ts",
+        "!**/fixtures/**",
+        "!packages/obs/src/**"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": "error"
+          }
+        }
+      }
+    }
+  ]
 }
