@@ -388,22 +388,29 @@ describe('digging render-bridge (#516)', () => {
       },
     ]);
 
-    // Vertically stacked chunk in the same (cs=2, cu=3) column deduplicates horizontally;
-    // horizontally adjacent chunk (cs=3, cu=3) adds a second rect.
+    // Vertically stacked chunk in the same (cs=2, cu=3) column preserves its 3D (s, u, h) cutout
+    // slice; horizontally adjacent chunk (cs=3, cu=3) adds a third rect; all-solid / all-air
+    // 0-crossing ghost chunks must NEVER punch empty cutouts in TerrainPass (#5781).
     const stackedChunk = makeChunkPayload('2:3:-1', 2, 3, -1, 18);
     const neighborChunk = makeChunkPayload('3:3:0', 3, 3, 0, 18);
+    const allSolidGhost = makeChunkPayload('4:3:0', 4, 3, 0, 18);
+    allSolidGhost.sdf.fill(64);
+    const allAirGhost = makeChunkPayload('5:3:0', 5, 3, 0, 18);
+    allAirGhost.sdf.fill(-64);
     await sendAndWaitPortMessages(channel.port2, 1, () => {
-      sender.syncChunks(rkA, [stackedChunk, neighborChunk], []);
+      sender.syncChunks(rkA, [stackedChunk, neighborChunk, allSolidGhost, allAirGhost], []);
     });
-    expect(cutoutSnapshots.at(-1)).toHaveLength(2);
-    expect(cutoutSnapshots.at(-1)?.map((r) => r.spanM)).toEqual([16, 16]);
+    expect(cutoutSnapshots.at(-1)).toHaveLength(3);
+    expect(cutoutSnapshots.at(-1)?.map((r) => r.key)).toEqual(['2:3:0', '2:3:-1', '3:3:0']);
+    expect(cutoutSnapshots.at(-1)?.map((r) => r.spanM)).toEqual([16, 16, 16]);
 
-    // Removing the neighbor leaves only the (2, 3) column footprint.
+    // Removing the neighbor leaves the two stacked (2, 3) 3D vertical slices.
     await sendAndWaitPortMessages(channel.port2, 1, () => {
       sender.syncChunks(rkA, [], ['3:3:0']);
     });
-    expect(cutoutSnapshots.at(-1)).toHaveLength(1);
+    expect(cutoutSnapshots.at(-1)).toHaveLength(2);
     expect(cutoutSnapshots.at(-1)?.[0]?.origin.s).toBe(32);
+    expect(cutoutSnapshots.at(-1)?.map((r) => r.origin.h)).toEqual([0, -16]);
 
     // Clear resets TerrainPass cutouts to [].
     await sendAndWaitPortMessages(channel.port2, 1, () => {
