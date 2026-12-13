@@ -267,4 +267,57 @@ describe('resolved_stack display in dev-recent and admin (#249)', () => {
     ).toBeUndefined();
     db.close();
   });
+
+  it('persists and surfaces errors.data_json cleanly in /admin/api and /_/dev/recent (#5509)', async () => {
+    const { db, d1 } = makeD1();
+    const dataJson = JSON.stringify({
+      phase: 'render',
+      breadcrumbs: [{ t: 10, msg: 'entered <script>alert(1)</script>' }],
+    });
+    db.prepare(
+      `INSERT INTO errors
+        (id, fingerprint, first_seen, last_seen, count, message, stack, resolved_stack, data_json, build, thread, session)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'e-ctx',
+      'fp-ctx',
+      1000,
+      2000,
+      2,
+      'WebGPU boom',
+      'Error: boom',
+      null,
+      dataJson,
+      'b1',
+      'render',
+      's-ctx',
+    );
+    const env = { OBS_DB: d1, ENV: 'dev' } as unknown as Env;
+
+    const recentHtml = await (await handleDevRecent(env)).text();
+    expect(recentHtml).toContain('<details><summary>1 breadcrumb');
+    expect(recentHtml).toContain('&#60;script&#62;alert(1)&#60;/script&#62;');
+    expect(recentHtml).not.toContain('<script>alert(1)</script>');
+
+    const errBody = (await (
+      await handleAdminApi(
+        new Request('https://arcward.app/admin/api/errors?since=all'),
+        env,
+        10_000,
+      )
+    ).json()) as {
+      rows: Array<{ id: string; data_json: string | null; data: { phase?: string } | null }>;
+    };
+    expect(errBody.rows[0]?.data_json).toBe(dataJson);
+    expect(errBody.rows[0]?.data?.phase).toBe('render');
+
+    const sessBody = (await (
+      await handleAdminApi(new Request('https://arcward.app/admin/api/sessions/s-ctx'), env, 10_000)
+    ).json()) as {
+      errors: Array<{ id: string; data_json: string | null; data: { phase?: string } | null }>;
+    };
+    expect(sessBody.errors[0]?.data_json).toBe(dataJson);
+    expect(sessBody.errors[0]?.data?.phase).toBe('render');
+    db.close();
+  });
 });

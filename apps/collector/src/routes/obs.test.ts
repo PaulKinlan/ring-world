@@ -326,4 +326,50 @@ describe('planBatch privacy and limits', () => {
     expect(data.scripts?.[1]?.src).toBe('<url>');
     expect(JSON.stringify(data)).not.toContain('secret=1');
   });
+
+  it('scrubs, bounds, and persists error d as errors.data_json with COALESCE upsert (#5509)', async () => {
+    const b = batch([
+      {
+        k: 'error',
+        th: 'sim',
+        t: 123,
+        msg: 'chunk failed',
+        d: {
+          phase: 'mesh',
+          url: 'https://arcward.app/r/amber?token=secret-abc',
+          breadcrumbs: [{ t: 100, msg: 'loaded chunk' }],
+        },
+      },
+      {
+        k: 'error',
+        th: 'main',
+        t: 124,
+        msg: 'oversized context',
+        d: { payload: 'x'.repeat(8000) },
+      },
+    ]);
+    const plan = await planBatch(b, 'dev', 5000);
+    const errRows = plan.rows.filter((r) => r.table === 'errors');
+    expect(errRows).toHaveLength(2);
+    const firstData = JSON.parse(String(errRows[0]?.values.data_json));
+    expect(firstData).toEqual({
+      phase: 'mesh',
+      url: 'https://arcward.app/r/amber',
+      breadcrumbs: [{ t: 100, msg: 'loaded chunk' }],
+    });
+    const oversizedJson = String(errRows[1]?.values.data_json);
+    expect(new TextEncoder().encode(oversizedJson).byteLength).toBeLessThanOrEqual(4096);
+    expect(JSON.parse(oversizedJson)).toMatchObject({ truncated: true });
+
+    let capturedSql = '';
+    const fakeDb = {
+      prepare(sql: string) {
+        capturedSql = sql;
+        return { bind: (..._args: unknown[]) => ({}) };
+      },
+    } as unknown as D1Database;
+    if (!errRows[0]) throw new Error('missing error row');
+    insertStatement(fakeDb, errRows[0]);
+    expect(capturedSql).toContain('data_json = COALESCE(excluded.data_json, errors.data_json)');
+  });
 });
