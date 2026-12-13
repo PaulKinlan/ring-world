@@ -74,19 +74,19 @@ function landmark(key: string, spec: RingSpec, view: View, nearby: () => readonl
   if (key === 'nearest') return nearest(spec, view, nearby());
   const ref = parseFeatureRefKey(key);
   if (!ref) return;
-  const local = nearby().find(
-    (f) => usable(f) && f.id === ref.id && featureRefKey(featureRefFor(spec, f)) === key,
-  );
-  if (local) return local;
   try {
-    return sectorFeatures(sharedRingContext(spec), ref.i, ref.j).features.find(
+    const sector = sectorFeatures(sharedRingContext(spec), ref.i, ref.j).features.find(
       (f) => f.id === ref.id && usable(f),
     );
+    if (sector) return sector;
   } catch (error) {
     // A syntactically valid sector may be beyond this ring's rim.
     if (!(error instanceof RangeError)) throw error;
     return undefined;
   }
+  return nearby().find(
+    (f) => usable(f) && f.id === ref.id && featureRefKey(featureRefFor(spec, f)) === key,
+  );
 }
 
 function slope(world: World, spec: RingSpec, pos: RingPos) {

@@ -3,6 +3,8 @@ import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { heightAt, raycastGround, sectorFeatures } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import { createWorld, setRing } from '../core/world.ts';
+import { createHeightFieldGround } from '../player/capsule.ts';
+import { setPlayerGround } from '../player/system.ts';
 import { viewDirection } from '../survey/arch.ts';
 import { groundSurveyRangeM } from '../survey/survey.ts';
 import { setWorldWater, sharedRingContext } from '../water/state.ts';
@@ -109,6 +111,21 @@ describe('bound sidekick references', () => {
       request(ref, `feature:${feature.id}`, 'feature:hostile', 'feature:-1/0/1', '@place:unknown'),
     );
     expect(reply?.refs).toMatchObject([{ ref, featureKind: feature.kind, pos: feature.pos }]);
+  });
+
+  it('uses the live ground for slopes and does not scan nearby terrain for a sector hit', () => {
+    const world = fixture();
+    setPlayerGround(
+      world,
+      createHeightFieldGround((_ts, _s, u) => 100 + u, spec.circumferenceM),
+    );
+    const resolver = createRefResolver(owner, {
+      featuresNear() {
+        throw new Error('unnecessary scan');
+      },
+    });
+    const reply = resolver.handle(world, request('@player', 'feature:0/0/1'));
+    expect(reply?.refs).toMatchObject([{ slopeDeg: 45 }, { ref: 'feature:0/0/1' }]);
   });
 
   it('isolates place snapshots by trusted sidekick, owner and ring and forgets locally', () => {
