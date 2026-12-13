@@ -2134,18 +2134,38 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     }
     const latest = cutoutUploads[cutoutUploads.length - 1];
     expect(latest).toBeDefined();
-    // Deduplicated to 2 horizontal cutouts.
+    // Contiguous vertical stack (h=0..16 + h=16..32) merges to 1 box -> 2 total cutout boxes.
     expect(latest?.u32[0]).toBe(2);
-    // Chunk 0 (s=0 -> ds=-8, dual [-8.5, 7.5]): outer -s inset (+0.05 -> -8.45), shared +s seam exact 7.5.
-    expect(latest?.f32[8]).toBeCloseTo(-8.45, 4);
-    expect(latest?.f32[10]).toBeCloseTo(7.5, 4);
-    // Chunk 1 (s=16 -> ds=+8, dual [7.5, 23.5]): shared -s seam exact 7.5, outer +s inset (-0.05 -> 23.45).
-    expect(latest?.f32[12]).toBeCloseTo(7.5, 4);
-    expect(latest?.f32[14]).toBeCloseTo(23.45, 4);
+    // Header layout: [0..3]=meta, [4..7]=unionSU, [8..11]=unionH, [12+i*8..]=boxes[i].{su,h}.
+    // Chunk 0 (s=0 -> ds=-8, dual [-8.5, 7.5], h=[0, 32] -> dual [-0.5, 31.5]):
+    // outer -s inset (+0.55 -> -7.95); +s keeps outer inset (6.95) because neighbor 1,0,0 only
+    // covers h=[0,16] and leaves h=[16,32] uncovered; outer h insets [0.05, 30.95].
+    expect(latest?.f32[12]).toBeCloseTo(-7.95, 4);
+    expect(latest?.f32[14]).toBeCloseTo(6.95, 4);
+    expect(latest?.f32[16]).toBeCloseTo(0.05, 4);
+    expect(latest?.f32[17]).toBeCloseTo(30.95, 4);
+    // Chunk 1 (s=16 -> ds=+8, dual [7.5, 23.5], h=[0, 16] -> dual [-0.5, 15.5]):
+    // shared -s seam exact 7.5 (fully covered by Chunk 0's h=[0,32]), outer +s inset (22.95),
+    // outer h insets [0.05, 14.95].
+    expect(latest?.f32[20]).toBeCloseTo(7.5, 4);
+    expect(latest?.f32[22]).toBeCloseTo(22.95, 4);
+    expect(latest?.f32[24]).toBeCloseTo(0.05, 4);
+    expect(latest?.f32[25]).toBeCloseTo(14.95, 4);
+
+    // Adding 1,0,1 completes full-height coverage so BOTH boxes stitch at exact shared seam 7.5.
+    pass.setDigCutouts([
+      ...mixed,
+      { key: '1,0,1', origin: { ts0: 0, s: 16, u: 0, h: 16 }, spanM: 16 },
+    ]);
+    pass.prepass(mkCtx(3), passEnc);
+    const fullAdj = cutoutUploads[cutoutUploads.length - 1];
+    expect(fullAdj?.u32[0]).toBe(2);
+    expect(fullAdj?.f32[14]).toBeCloseTo(7.5, 4);
+    expect(fullAdj?.f32[20]).toBeCloseTo(7.5, 4);
 
     // 3. Steady-state frame at identical camera skips re-uploading the uniform buffer.
     const uploadsBeforeSteady = cutoutUploads.length;
-    pass.prepass(mkCtx(3), passEnc);
+    pass.prepass(mkCtx(4), passEnc);
     expect(cutoutUploads.length).toBe(uploadsBeforeSteady);
 
     // 4. Overflow > 256 footprints keeps nearest 256 to the camera.
@@ -2163,14 +2183,81 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     pass.prepass(mkCtx(4), passEnc);
     const capped = cutoutUploads[cutoutUploads.length - 1];
     expect(capped?.u32[0]).toBe(MAX_TERRAIN_DIG_CUTOUTS);
-    // Nearest chunk (ds = -8, sMin = -8.45) must be kept inside union bounds.
-    expect(capped?.f32[4]).toBeCloseTo(-8.45, 3);
+    // Nearest chunk (ds = -8, sMin = -7.95) must be kept inside union bounds.
+    expect(capped?.f32[4]).toBeCloseTo(-7.95, 3);
 
-    // 5. setRing to a different ring resets cutouts cleanly and re-enables TER_HAS_DIG_CUTOUT = 0.
+    // 5. Vertically disjoint chunks in the same (s, u) column stay distinct 3D boxes, and live
+    //    DiggingPass providers filter cutouts to actually drawn/bounded chunks (#5785).
+    pass.setDigCutouts([
+      { key: '0,0,11', origin: { ts0: 0, s: 0, u: 0, h: 176 }, spanM: 16 },
+      { key: '0,0,13', origin: { ts0: 0, s: 0, u: 0, h: 208 }, spanM: 16 },
+    ]);
+    pass.prepass(mkCtx(5), passEnc);
+    const disjoint = cutoutUploads[cutoutUploads.length - 1];
+    expect(disjoint?.u32[0]).toBe(2);
+    expect(disjoint?.f32[16]).toBeCloseTo(176.05, 3);
+    expect(disjoint?.f32[17]).toBeCloseTo(190.95, 3);
+    expect(disjoint?.f32[24]).toBeCloseTo(208.05, 3);
+    expect(disjoint?.f32[25]).toBeCloseTo(222.95, 3);
+
+    // Live DiggingPass provider returning 0 drawn chunks (e.g. pending/0-tri ghost chunks)
+    // suppresses cutout upload cleanly so TerrainPass never punches holes ahead of DiggingPass.
+    const emptyProvider = {
+      name: 'digging',
+      order: 205,
+      init: async () => {},
+      encode() {},
+      destroy() {},
+      collectActiveCutouts: () => 0,
+    };
+    const mkCtxWithPasses = (seq: number, passes: unknown[]): FrameContext =>
+      ({
+        ...(mkCtx(seq) as unknown as Record<string, unknown>),
+        passes,
+      }) as unknown as FrameContext;
+    pass.prepass(mkCtxWithPasses(6, [emptyProvider]), passEnc);
+    expect(cutoutUploads[cutoutUploads.length - 1]?.u32[0]).toBe(0);
+
+    // Live DiggingPass provider returning a partial-footprint sloped chunk tightens non-adjacent
+    // outer bounds against actual meshed vertices (`boundsU = [12.98, 15.97]` -> uMin = du + 13.03).
+    const partialProvider = {
+      name: 'digging',
+      order: 205,
+      init: async () => {},
+      encode() {},
+      destroy() {},
+      collectActiveCutouts: (_ctx: FrameContext, out: Record<string, unknown>[]) => {
+        out[0] = {
+          ts0: 0,
+          s: 0,
+          u: 0,
+          h: 240,
+          spanM: 16,
+          hasBounds: true,
+          minS: -0.8,
+          maxS: 15.86,
+          minU: 12.98,
+          maxU: 15.97,
+          minH: -0.99,
+          maxH: 0.39,
+        };
+        return 1;
+      },
+    };
+    pass.prepass(mkCtxWithPasses(7, [partialProvider]), passEnc);
+    const tightened = cutoutUploads[cutoutUploads.length - 1];
+    expect(tightened?.u32[0]).toBe(1);
+    // cam.u = 8 -> du = -8, boundMinU = 12.98 -> uMin = -8 + 12.98 + 0.05 = 5.03 (not -7.95!).
+    expect(tightened?.f32[13]).toBeCloseTo(5.03, 2);
+    expect(tightened?.f32[15]).toBeCloseTo(6.95, 2);
+    expect(tightened?.f32[16]).toBeCloseTo(240.05, 2);
+    expect(tightened?.f32[17]).toBeCloseTo(254.95, 2);
+
+    // 6. setRing to a different ring resets cutouts cleanly and re-enables TER_HAS_DIG_CUTOUT = 0.
     pass.setRing({ ...ring, name: 'other-ring' }, 'other-ring-key');
     expect(pass.digCutoutCount).toBe(0);
 
-    // 6. destroy() also clears active cutouts.
+    // 7. destroy() also clears active cutouts.
     pass.setDigCutouts([{ key: 'c0', origin: { ts0: 0, s: 0, u: 0, h: 0 }, spanM: 16 }]);
     expect(pass.digCutoutCount).toBe(1);
     pass.destroy();

@@ -65,4 +65,17 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       expect(src).toContain('let m2 = sum2 * hf(1.0 / 7.0);');
     }
   });
+
+  it('specializes R_HAS_REACTIVE, skips sky motionTex loads, and guards flat-region soft bilinear fetch (#4722)', () => {
+    for (const src of [RESOLVE_COMPUTE_WGSL, RESOLVE_COMPUTE_F16_WGSL]) {
+      const csBody = src.slice(src.indexOf('fn resolveAt('));
+      expect(src).toContain('override R_HAS_REACTIVE: bool = true;');
+      expect(csBody).toContain('if (nearDepth > 0.0) {');
+      expect(csBody).toContain('if (R_HAS_REACTIVE) {');
+      expect(src).toContain('let useReactive = R_HAS_REACTIVE && reactive > 0.001;');
+      expect(src).toContain(
+        'alpha - fromSample > hf(0.03) && max(spread.x, max(spread.y, spread.z)) >= hf(0.02)',
+      );
+    }
+  });
 });

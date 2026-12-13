@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Arcward Benchmarks — Metal 3 GPU, Pure JS/TS vs WASM &amp; Cold-Boot Ledger</title>
+    <meta
+      name="description"
+      content="Transparent WebGPU performance ledger for Arcward: Apple Metal 3 frame budgets, apples-to-apples Pure JS/TS vs WASM lifecycle & memory residency across all subsystems, cold-boot bundle diet, and anonymized community hardware runs."
+    />
+    <meta property="og:title" content="Arcward Performance Ledger" />
+    <meta
+      property="og:description"
+      content="Metal 3 GPU passes, Pure JS/TS vs WASM break-even & linear memory scorecard, cold-boot trends, and live k>=5 community hardware runs."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://arcward.app/benchmarks" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <style>
+      :root {
+        --aw-bg: rgb(10 13 20 / 0.92);
+        --aw-bg-strong: #0a0d14;
+        --aw-panel: rgb(255 255 255 / 0.04);
+        --aw-line: rgb(255 255 255 / 0.18);
+        --aw-control-line: rgb(255 255 255 / 0.28);
+        --aw-control-bg: rgb(255 255 255 / 0.08);
+        --aw-control-hover: rgb(255 255 255 / 0.16);
+        --aw-text: #f3f6fb;
+        --aw-dim: #c3ccdc;
+        --aw-accent: #ffc872;
+        --aw-accent-bg: rgb(255 200 114 / 0.24);
+        --aw-good: #86e0a2;
+        --aw-warn: #ffb866;
+        --aw-bad: #ff8f8f;
+        --aw-radius: 12px;
+        --aw-control-radius: 8px;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--aw-bg-strong);
+        color: var(--aw-text);
+        color-scheme: dark;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-size: 15px;
+        line-height: 1.5;
+        font-variant-numeric: tabular-nums;
+      }
+      a { color: var(--aw-accent); }
+      :focus-visible {
+        outline: 2px solid var(--aw-accent);
+        outline-offset: 2px;
+      }
+      .aw-skip {
+        position: absolute;
+        left: -9999px;
+        top: 8px;
+        padding: 10px 14px;
+        background: var(--aw-bg-strong);
+        color: var(--aw-accent);
+        border: 2px solid var(--aw-accent);
+        border-radius: var(--aw-control-radius);
+        z-index: 20;
+      }
+      .aw-skip:focus { left: 12px; }
+      .aw-bench-main {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+          max(48px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+        display: flex;
+        flex-direction: column;
+        gap: 24px;
+      }
+      .aw-bench-hero, .aw-bench-sec {
+        background: var(--aw-panel);
+        border: 1px solid var(--aw-line);
+        border-radius: var(--aw-radius);
+        padding: 20px;
+      }
+      .aw-bench-nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+        margin-bottom: 14px;
+      }
+      .aw-bench-nav-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: 36px;
+        padding: 6px 12px;
+        border: 1px solid var(--aw-control-line);
+        border-radius: 999px;
+        background: var(--aw-control-bg);
+        color: var(--aw-text);
+        text-decoration: none;
+        font-size: 0.9rem;
+      }
+      .aw-bench-nav-link:hover { background: var(--aw-control-hover); }
+      .aw-bench-hero-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+        gap: 20px;
+        align-items: start;
+      }
+      h1 { margin: 0 0 8px; font-size: 1.75rem; line-height: 1.2; }
+      h2 { margin: 0 0 6px; font-size: 1.2rem; }
+      h3 { margin: 14px 0 8px; font-size: 1rem; color: var(--aw-dim); }
+      .aw-bench-lead { margin: 0 0 12px; color: var(--aw-dim); }
+      .aw-bench-cta-box {
+        background: rgb(255 200 114 / 0.08);
+        border: 1px solid var(--aw-accent);
+        border-radius: var(--aw-radius);
+        padding: 14px;
+      }
+      .aw-bench-cta {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 44px;
+        padding: 10px 16px;
+        border-radius: var(--aw-control-radius);
+        background: var(--aw-accent);
+        color: #0a0d14;
+        font-weight: 700;
+        text-decoration: none;
+      }
+      .aw-bench-cta:hover { filter: brightness(1.06); }
+      .aw-bench-cta-note { margin: 10px 0 0; font-size: 0.85rem; color: var(--aw-dim); }
+      .aw-bench-kpis {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .aw-bench-kpi {
+        border: 1px solid var(--aw-line);
+        border-radius: var(--aw-control-radius);
+        padding: 12px 14px;
+        background: rgb(255 255 255 / 0.03);
+      }
+      .aw-bench-kpi-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+      .aw-bench-kpi-title { margin: 0; font-size: 0.85rem; color: var(--aw-dim); }
+      .aw-bench-kpi-value { margin: 6px 0 4px; font-size: 1.35rem; font-weight: 700; }
+      .aw-bench-kpi-detail { margin: 0; font-size: 0.82rem; color: var(--aw-dim); }
+      .aw-bench-badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 700;
+        border: 1px solid var(--aw-control-line);
+        white-space: nowrap;
+      }
+      .aw-bench-badge[data-status="ok"] { border-color: var(--aw-good); color: var(--aw-good); }
+      .aw-bench-badge[data-status="warn"] { border-color: var(--aw-warn); color: var(--aw-warn); border-style: dashed; }
+      .aw-bench-badge[data-status="over"] { border-color: var(--aw-bad); color: var(--aw-bad); border-width: 1.5px; border-style: dashed; }
+      .aw-bench-badge[data-status="info"] { border-color: var(--aw-control-line); color: var(--aw-dim); }
+      .aw-bench-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        border: 1px solid var(--aw-line);
+        color: var(--aw-dim);
+      }
+      .aw-bench-tier-pills, .aw-bench-toolbar, .aw-bench-sec-head, .aw-bench-title-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .aw-bench-radiogroup { display: flex; flex-wrap: wrap; gap: 6px; }
+      .aw-bench-choice {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-height: 36px;
+        padding: 6px 11px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-control-line);
+        background: var(--aw-control-bg);
+        color: var(--aw-text);
+        font: inherit;
+        font-size: 0.86rem;
+        cursor: pointer;
+      }
+      .aw-bench-choice::before {
+        content: "";
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        border: 1.5px solid var(--aw-dim);
+      }
+      .aw-bench-choice[aria-checked="true"] {
+        background: var(--aw-accent-bg);
+        border-color: var(--aw-accent);
+      }
+      .aw-bench-choice[aria-checked="true"]::before {
+        background: var(--aw-accent);
+        border-color: var(--aw-accent);
+      }
+      .aw-bench-sort select {
+        min-height: 36px;
+        padding: 4px 8px;
+        border-radius: var(--aw-control-radius);
+        border: 1px solid var(--aw-control-line);
+        background: var(--aw-bg-strong);
+        color: var(--aw-text);
+        font: inherit;
+      }
+      .aw-bench-cov { margin: 10px 0 14px; }
+      .aw-bench-cov-label { font-size: 0.88rem; color: var(--aw-dim); margin-bottom: 6px; }
+      .aw-bench-meter {
+        height: 10px;
+        border-radius: 999px;
+        background: rgb(255 255 255 / 0.08);
+        overflow: hidden;
+        border: 1px solid var(--aw-line);
+      }
+      .aw-bench-meter-fill { height: 100%; background: var(--aw-accent); }
+      .aw-bench-chart-box { margin: 12px 0; overflow-x: auto; }
+      .aw-bench-svg { width: 100%; max-width: 780px; height: auto; display: block; }
+      .aw-svg-grid { stroke: rgb(255 255 255 / 0.08); stroke-width: 1; }
+      .aw-svg-track { fill: rgb(255 255 255 / 0.06); }
+      .aw-svg-whisker { stroke: var(--aw-text); stroke-width: 1.5; }
+      .aw-svg-budget { stroke: var(--aw-accent); stroke-width: 1.5; stroke-dasharray: 4 3; }
+      .aw-svg-budget-warn { stroke: var(--aw-warn); stroke-width: 1.5; stroke-dasharray: 5 3; }
+      .aw-svg-line-init { stroke: var(--aw-good); stroke-width: 2.5; }
+      .aw-svg-line-onb { stroke: var(--aw-accent); stroke-width: 2; }
+      .aw-svg-dot-init { fill: var(--aw-good); }
+      .aw-svg-dot-onb { fill: var(--aw-accent); }
+      .aw-svg-label, .aw-svg-value, .aw-svg-axis { fill: var(--aw-dim); font-size: 11px; }
+      .aw-bench-table-wrap { overflow-x: auto; margin-top: 10px; }
+      .aw-bench-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+      .aw-bench-table th, .aw-bench-table td {
+        padding: 9px 10px;
+        border-bottom: 1px solid var(--aw-line);
+        text-align: left;
+        vertical-align: top;
+      }
+      .aw-bench-table th { color: var(--aw-dim); font-weight: 600; white-space: nowrap; }
+      .aw-bench-num { white-space: nowrap; }
+      .aw-bench-sub-id { font-weight: 600; margin-bottom: 3px; }
+      .aw-bench-sub-meta { font-size: 0.78rem; color: var(--aw-dim); margin-top: 2px; }
+      .aw-bench-why { min-width: 220px; color: var(--aw-dim); }
+      .aw-bench-status { font-size: 0.86rem; color: var(--aw-dim); margin: 8px 0; }
+      .aw-bench-fallback {
+        border: 1px dashed var(--aw-control-line);
+        border-radius: var(--aw-control-radius);
+        padding: 14px;
+        color: var(--aw-dim);
+      }
+      @media (max-width: 900px) {
+        .aw-bench-hero-row, .aw-bench-kpis { grid-template-columns: 1fr; }
+      }
+      @media (pointer: coarse) {
+        .aw-bench-cta, .aw-bench-choice, .aw-bench-nav-link, .aw-bench-sort select {
+          min-height: 44px;
+        }
+      }
+      @media (prefers-contrast: more) {
+        :root { --aw-line: rgb(255 255 255 / 0.65); --aw-control-line: rgb(255 255 255 / 0.85); --aw-dim: #e4eaf5; }
+        :focus-visible { outline-width: 3px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * { transition: none; animation: none; }
+      }
+      @media (forced-colors: active) {
+        .aw-bench-hero, .aw-bench-sec, .aw-bench-kpi, .aw-bench-choice, .aw-bench-cta {
+          border-color: CanvasText;
+        }
+        :focus-visible { outline: 2px solid Highlight; }
+      }
+    </style>
+  </head>
+  <body>
+    <a class="aw-skip" href="#benchmarks-root">Skip to benchmarks</a>
+    <main id="benchmarks-root" class="aw-bench-main">
+      <section class="aw-bench-hero">
+        <h1>Arcward Performance Ledger</h1>
+        <p class="aw-bench-lead">Loading verified Metal 3 GPU, JS/TS vs WASM scorecard, and cold-boot data…</p>
+        <p><a class="aw-bench-cta" href="/bench/phone/">Run benchmark on your device</a></p>
+      </section>
+    </main>
+    <script type="module" src="/src/benchmarks/entry.ts"></script>
+  </body>
+</html>
