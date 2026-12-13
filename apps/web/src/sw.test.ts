@@ -263,7 +263,12 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
       expect(classifySwRequest(new Request(`${origin}${path}`), origin), path).toBe('immutable');
     }
 
-    const manifestPaths = ['/assets/models/manifest.json', '/assets/surfaces/manifest.json'];
+    const manifestPaths = [
+      '/assets/models/manifest.json',
+      '/assets/surfaces/manifest.json',
+      '/assets/models/fauna/manifest.json',
+      '/assets/flora/fronds/manifest.json',
+    ];
     for (const path of manifestPaths) {
       expect(classifySwPathname(path), path).toBe('manifest');
       expect(classifySwRequest(new Request(`${origin}${path}`), origin), path).toBe('manifest');
@@ -439,10 +444,14 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
     expect(quota.buckets.get(SW_IMMUTABLE_CACHE_NAME)?.has(urlA)).toBe(true);
   });
 
-  it('serves Tier 2 manifests Stale-While-Revalidate and refreshes in the background', async () => {
+  it('serves Tier 2 manifests Network-First with cache: no-cache and falls back offline (#5759)', async () => {
     const { api } = createMemoryCaches();
     let version = 1;
-    const fetchFn = vi.fn(async () => {
+    let offline = false;
+    const seenInits: Array<RequestInit | undefined> = [];
+    const fetchFn = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      seenInits.push(init);
+      if (offline) throw new TypeError('network down');
       return new Response(JSON.stringify({ version }), {
         status: 200,
         headers: {
@@ -456,29 +465,34 @@ describe('COOP/COEP-safe Service Worker policy (apps/web/src/sw.ts)', () => {
     const onFetch = createSwFetchHandler({ origin, caches: api, fetchFn, isolated: true });
     const manifestUrl = `${origin}/assets/models/manifest.json`;
 
-    // 1. Cold miss fetches v1 and caches it.
+    // 1. Cold miss fetches v1 with cache: 'no-cache' and caches it.
     const ev1 = makeFetchEvent(new Request(manifestUrl));
     expect(onFetch(ev1.event)).toBe(true);
     const res1 = await ev1.getResponse();
     await ev1.drain();
     expect(await res1?.json()).toEqual({ version: 1 });
     expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(seenInits[0]?.cache).toBe('no-cache');
 
-    // 2. Server updates to v2; warm SWR returns cached v1 immediately and updates cache to v2!
+    // 2. Server updates to v2; Network-First immediately returns fresh v2 (never stale v1) and refreshes cache (#5759).
     version = 2;
     const ev2 = makeFetchEvent(new Request(manifestUrl));
     expect(onFetch(ev2.event)).toBe(true);
     const res2 = await ev2.getResponse();
-    expect(await res2?.json()).toEqual({ version: 1 });
     await ev2.drain();
+    expect(await res2?.json()).toEqual({ version: 2 });
     expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(seenInits[1]?.cache).toBe('no-cache');
 
-    // 3. Subsequent request now immediately serves refreshed v2!
+    // 3. When offline / network fails, falls back cleanly to the latest cached v2 manifest.
+    offline = true;
     const ev3 = makeFetchEvent(new Request(manifestUrl));
     onFetch(ev3.event);
     const res3 = await ev3.getResponse();
     await ev3.drain();
     expect(await res3?.json()).toEqual({ version: 2 });
+    expect(res3?.headers.get('Cross-Origin-Embedder-Policy')).toBe('require-corp');
+    expect(res3?.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
   });
 
   it('purges old build-keyed caches and legacy arcward-assets-v1 on activate while preserving immutable & manifest caches', async () => {

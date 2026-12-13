@@ -102,9 +102,16 @@ describe('build-for-deploy _headers, Early Hints, and selective run_worker_first
       expect(headersText).toContain('/assets/*\n  Cross-Origin-Embedder-Policy: require-corp');
       expect(headersText).toContain('/assets/surfaces/*.ktx2\n  Content-Type: image/ktx2');
       expect(headersText).toContain('/assets/models/*.glb\n  Content-Type: model/gltf-binary');
-      expect(headersText).toContain(
-        '/assets/surfaces/manifest.json\n  Cache-Control: public, max-age=300',
-      );
+      for (const manifestPath of [
+        '/assets/surfaces/manifest.json',
+        '/assets/models/manifest.json',
+        '/assets/models/fauna/manifest.json',
+        '/assets/flora/fronds/manifest.json',
+      ]) {
+        expect(headersText).toContain(
+          `${manifestPath}\n  ! Cache-Control\n  Cache-Control: public, max-age=300, must-revalidate`,
+        );
+      }
       expect(headersText).toContain('/sw.js\n  Cross-Origin-Embedder-Policy: require-corp');
       expect(headersText).toContain('/og/*\n  Cross-Origin-Resource-Policy: cross-origin');
       expect(headersText).toContain(
