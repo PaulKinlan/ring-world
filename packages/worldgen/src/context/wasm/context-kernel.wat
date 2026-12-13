@@ -29,7 +29,7 @@
   ;;40960 ..45055  outCU[1024]      i32
   ;;45056 ..53247  outAmpArr[1024]  f64
   ;;53248 ..61439  outRidgeArr[1024]f64
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (global $rem0 (mut f64) (f64.const 0))
   (global $rem1 (mut f64) (f64.const 0))

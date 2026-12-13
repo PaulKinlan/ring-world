@@ -2,7 +2,7 @@
 ;; Strictly <= 4,096 bytes with zero external imports for synchronous compilation.
 
 (module
-  (memory (export "mem") 4)
+  (memory (export "mem") 4 4)
 
   (data (i32.const 0x0000) "\00\01\04\01\02\04\02\00\04\01\00\03\02\01\03\00\02\03")
   (data (i32.const 0x0020) "\00\01\05\01\02\05\02\03\05\03\00\05\01\00\04\02\01\04\03\02\04\00\03\04")

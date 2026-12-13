@@ -827,6 +827,7 @@ describe('frame hooks', () => {
     expect(RESOLVE_COMPUTE_WGSL).toContain('override R_NEED_RESET: bool = false;');
     expect(RESOLVE_COMPUTE_WGSL).toContain('override R_SCALE_ONE: bool = false;');
     expect(RESOLVE_COMPUTE_WGSL).toContain('override R_HAS_REACTIVE: bool = true;');
+    expect(RESOLVE_COMPUTE_WGSL).toContain('override R_LOW_QUALITY: bool = false;');
     expect(RESOLVE_COMPUTE_WGSL).toContain('if (params.mode.y <= 0.5)');
     const motionIdx = RESOLVE_COMPUTE_WGSL.indexOf('textureLoad(motionTex');
     const workIdx = RESOLVE_COMPUTE_WGSL.indexOf('let centre = toWorkFast(');
@@ -880,7 +881,12 @@ describe('frame hooks', () => {
       expect(modules.filter((m) => m.label === 'resolve compute')).toHaveLength(1);
 
       const histTex = { usage: 8 | 4, createView: () => ({}) } as unknown as GPUTexture;
-      const run = (inW: number, outW: number, hasMotion: boolean) => {
+      const run = (
+        inW: number,
+        outW: number,
+        hasMotion: boolean,
+        quality: 'hero' | 'low' = 'hero',
+      ) => {
         pass.encode({
           device,
           encoder: {
@@ -895,7 +901,7 @@ describe('frame hooks', () => {
           colorView: {},
           depthView: {},
           frameUniforms: {},
-          quality: 'hero',
+          quality,
           width: inW,
           height: 360,
           targets: {
@@ -922,6 +928,7 @@ describe('frame hooks', () => {
         R_NEED_RESET: 0,
         R_SCALE_ONE: 1,
         R_HAS_REACTIVE: 0,
+        R_LOW_QUALITY: 0,
       });
       expect(asyncDescs[0]?.moduleLabel).toBe('resolve compute');
 
@@ -946,6 +953,7 @@ describe('frame hooks', () => {
         R_NEED_RESET: 0,
         R_SCALE_ONE: 0,
         R_HAS_REACTIVE: 0,
+        R_LOW_QUALITY: 0,
       });
       // Binding a reactive mask specializes a separate pipeline with R_HAS_REACTIVE = 1.
       pass.setReactiveMaskView({} as GPUTextureView);
@@ -956,8 +964,19 @@ describe('frame hooks', () => {
         R_NEED_RESET: 0,
         R_SCALE_ONE: 0,
         R_HAS_REACTIVE: 1,
+        R_LOW_QUALITY: 0,
       });
       pass.setReactiveMaskView(null);
+      // Low quality (?q=low) specializes a separate 5-tap / bilinear-history pipeline (#5838).
+      run(480, 640, true, 'low');
+      expect(asyncDescs).toHaveLength(4);
+      expect(asyncDescs[3]?.constants).toEqual({
+        R_USE_SPEC: 1,
+        R_NEED_RESET: 0,
+        R_SCALE_ONE: 0,
+        R_HAS_REACTIVE: 0,
+        R_LOW_QUALITY: 1,
+      });
       const motionMod = modules.find((m) => m.label === 'resolve compute motion');
       const csBody = motionMod?.code.slice(motionMod.code.indexOf('fn resolveAt')) ?? '';
       expect(csBody).toContain('if (true)');

@@ -19,7 +19,7 @@
   ;;   918528..     : MESH_VERTS f32[8192]
   ;;   951296..     : MESH_INDICES u16[2048]
   ;;   960512..     : IN_PREVIEW u8[8192]
-  (memory (export "mem") 16)
+  (memory (export "mem") 16 16)
 
   (data (i32.const 0)
     "\8f\c2\75\3e\0a\d7\23\3e\ec\51\b8\3d" ;; 0: timber-beam [0.24, 0.16, 0.09]

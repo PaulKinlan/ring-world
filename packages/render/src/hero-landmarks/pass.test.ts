@@ -188,9 +188,11 @@ describe('HeroLandmarksPass (Node)', () => {
     expect(instance.order).toBe(HERO_LANDMARKS_PASS_ORDER);
   });
 
-  it('builds 3 outward-CW sculpted landmark silhouettes grounded below y=0 within tight VRAM budget', () => {
+  it('builds 3 welded outward-CW smooth-shaded landmark silhouettes grounded below y=0 within tight VRAM budget', () => {
     const atlas = buildAllHeroLandmarkMeshes();
     expect(atlas.ranges).toHaveLength(HERO_LANDMARK_ARCHETYPE_COUNT);
+    const atlasVertexCount = atlas.vertices.length / HERO_LANDMARK_VERTEX_FLOATS;
+    expect(atlas.indices.length).toBeGreaterThan(atlasVertexCount * 1.5);
 
     // Total static + instance VRAM stays tiny (< 128 KiB).
     const totalBytes =
@@ -229,12 +231,7 @@ describe('HeroLandmarksPass (Node)', () => {
         minZ = Math.min(minZ, az, bz, cz);
         maxZ = Math.max(maxZ, az, bz, cz);
 
-        // Verify stored normal is unit length and agrees with FaunaPass outward CW cross(AB, AC).
-        const nx = atlas.vertices[o0 + 4] ?? 0;
-        const ny = atlas.vertices[o0 + 5] ?? 0;
-        const nz = atlas.vertices[o0 + 6] ?? 0;
-        expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
-
+        // Verify stored smooth vertex normals are unit length and agree outward with CW cross(AB, AC).
         const abx = bx - ax;
         const aby = by - ay;
         const abz = bz - az;
@@ -246,7 +243,13 @@ describe('HeroLandmarksPass (Node)', () => {
         const fnz = abx * acy - aby * acx;
         const fLen = Math.hypot(fnx, fny, fnz);
         expect(fLen).toBeGreaterThan(1e-6);
-        expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.99);
+        for (const off of [o0, o1, o2]) {
+          const nx = atlas.vertices[off + 4] ?? 0;
+          const ny = atlas.vertices[off + 5] ?? 0;
+          const nz = atlas.vertices[off + 6] ?? 0;
+          expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
+          expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.65);
+        }
 
         const matZone = atlas.vertices[o0 + 3] ?? 0;
         const emit = atlas.vertices[o0 + 7] ?? 0;

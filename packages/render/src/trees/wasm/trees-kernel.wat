@@ -1,7 +1,7 @@
 ;; Synchronous zero-import zero-call WAT/WASM kernel for `packPlantTile` (residency.ts)
 ;; and `interleaveTreeVertices` (meshes.ts), strictly <= 4,096 B.
 (module
-  (memory (export "memory") 4)
+  (memory (export "memory") 4 512)
 
   ;; Resumable tile packer (`packPlantTile`) with fully inlined math & zero per-row calls.
   ;; Returns `0` when complete, or `1` when requesting `variantSlotOf(reqSpecies, reqVariant)`.
