@@ -772,4 +772,74 @@ describe('sim/fauna/wasm steering kernel', () => {
     }
     expectBuffersBitExact(bufWasm, bufFallback, cacheWasm, cacheFallback);
   });
+
+  it('maintains 0-ULP parity across partial-slice creature counts (n=16, 48, 96, 192) and changing counts', () => {
+    const spec = ringSpecFromName('fauna-partial-slice-parity', presets.small).spec;
+    const catalog = generateFaunaCatalog(spec);
+    const tilesCount = tilesAround(0, spec.circumferenceM);
+    const playerPos: RingPos = { ts0: 32, s: 24, u: 0, h: 10 };
+    const { creatures: baseBuf, herds: baseHerds } = seedDenseFlocks(
+      catalog,
+      spec.circumferenceM,
+      tilesCount,
+      FAUNA_MAX_CREATURES,
+    );
+
+    const bufWasm = cloneCreatureBuffer(baseBuf);
+    const herdsWasm = cloneHerdBuffer(baseHerds);
+    const cacheWasm = createFaunaGroundCache();
+    const bufTs = cloneCreatureBuffer(baseBuf);
+    const herdsTs = cloneHerdBuffer(baseHerds);
+    const cacheTs = createFaunaGroundCache();
+
+    const sizes = [16, 48, 96, 32, 192, 64];
+    for (let sIdx = 0; sIdx < sizes.length; sIdx++) {
+      const n = sizes[sIdx] as number;
+      const hCount = Math.min(baseHerds.count, Math.max(4, Math.ceil(n / 4)));
+      bufWasm.count = n;
+      bufTs.count = n;
+      herdsWasm.count = hCount;
+      herdsTs.count = hCount;
+      for (let i = 0; i < n; i++) {
+        const hi = (bufWasm.herdIndex[i] as number) % hCount;
+        bufWasm.herdIndex[i] = hi;
+        bufTs.herdIndex[i] = hi;
+      }
+      for (let step = 0; step < 3; step++) {
+        stepCreaturesInPlace(
+          bufWasm,
+          herdsWasm,
+          catalog,
+          playerPos,
+          1.0,
+          0.6,
+          0,
+          spec.widthM * 0.5,
+          spec.circumferenceM,
+          tilesCount,
+          sIdx * 10 + step,
+          1 / 60,
+          null,
+          cacheWasm,
+        );
+        stepCreaturesInPlaceTs(
+          bufTs,
+          herdsTs,
+          catalog,
+          playerPos,
+          1.0,
+          0.6,
+          0,
+          spec.widthM * 0.5,
+          spec.circumferenceM,
+          tilesCount,
+          sIdx * 10 + step,
+          1 / 60,
+          null,
+          cacheTs,
+        );
+      }
+    }
+    expectBuffersBitExact(bufWasm, bufTs, cacheWasm, cacheTs);
+  });
 });
