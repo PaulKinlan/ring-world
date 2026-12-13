@@ -967,6 +967,44 @@ describe('surface manifest, KTX 2.0 BC5 decoder, and province packing (#161)', (
       expect(libAll.readyCount).toBe(SURFACE_COUNT);
       expect(libAll.state).toBe('ready');
       libAll.destroy();
+
+      // Auto-healing manifest retry (#5759): when an initial cached manifest returns an older
+      // 13-surface schema missing `builder-alloy-plate`, startStreaming retries once with
+      // `?s=${SURFACE_COUNT}` and `{ cache: 'reload' }` and streams cleanly to `ready`.
+      const parsedFull = JSON.parse(manifestRaw) as {
+        version: number;
+        normalConvention: string;
+        surfaces: Array<{ id: string }>;
+      };
+      const stale13Raw = JSON.stringify({
+        ...parsedFull,
+        surfaces: parsedFull.surfaces.slice(0, 13),
+      });
+      const retryCalls: Array<{ url: string; cache?: RequestCache }> = [];
+      const libHeal = createSurfaceLibrary(mockDevice, {
+        quality: 'low',
+        province: 'stillwater-pans',
+        formatOverride: 'fallback',
+        fetchFn: async (url, init) => {
+          if (url.includes('manifest.json')) {
+            retryCalls.push({ url, cache: init?.cache });
+            if (url.endsWith('manifest.json')) {
+              return new Response(stale13Raw, { status: 200 });
+            }
+            return new Response(manifestRaw, { status: 200 });
+          }
+          return new Response(new Uint8Array(4), { status: 200 });
+        },
+        decodePngFn: async () => ({ width: 4, height: 4, data: new Uint8Array(4 * 4 * 4) }),
+      });
+      const rHeal = await libHeal.startStreaming();
+      expect(rHeal.failed).toEqual([]);
+      expect(libHeal.state).toBe('ready');
+      expect(retryCalls).toEqual([
+        { url: '/assets/surfaces/manifest.json', cache: undefined },
+        { url: `/assets/surfaces/manifest.json?s=${SURFACE_COUNT}`, cache: 'reload' },
+      ]);
+      libHeal.destroy();
     } finally {
       g.GPUShaderStage = origStage;
       g.GPUBufferUsage = origBuf;

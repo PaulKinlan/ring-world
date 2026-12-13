@@ -282,3 +282,34 @@ export function resolveSurfaceUrl(baseUrl: string, relativePath: string): string
   const normalizedRel = relativePath.startsWith('/') ? relativePath.slice(1) : relativePath;
   return `${normalizedBase}${normalizedRel}`;
 }
+
+/**
+ * Fetches and validates `assets/surfaces/manifest.json`.
+ * If validation throws on an HTTP 200 payload (e.g. a returning browser whose HTTP cache or
+ * older Service Worker pinned a stale 13-surface manifest under `immutable`, #5759), retries
+ * once with a schema-count cache-bust query (`?s=<SURFACE_COUNT>`) and `cache: 'reload'`.
+ */
+export async function fetchSurfaceManifest(
+  fetchFn: (url: string, init?: RequestInit) => Promise<Response>,
+  manifestUrl: string,
+  signal: AbortSignal,
+): Promise<SurfaceManifest> {
+  const res = await fetchFn(manifestUrl, { signal });
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new Error(`surface manifest fetch failed (${res.status}) for ${manifestUrl}`);
+  }
+  try {
+    return parseSurfaceManifest(await res.json());
+  } catch (firstErr) {
+    if (signal.aborted) throw firstErr;
+    const sep = manifestUrl.includes('?') ? '&' : '?';
+    const retryUrl = `${manifestUrl}${sep}s=${SURFACE_COUNT}`;
+    const retryRes = await fetchFn(retryUrl, { signal, cache: 'reload' });
+    if (!retryRes.ok) {
+      await retryRes.body?.cancel().catch(() => {});
+      throw firstErr;
+    }
+    return parseSurfaceManifest(await retryRes.json());
+  }
+}

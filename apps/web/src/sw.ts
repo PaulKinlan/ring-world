@@ -12,8 +12,9 @@
 //   (`/assets/*-<hash>.{js,css,wasm,png,webp,svg,woff2}`), content-hashed 3D models
 //   (`/assets/models/*.<8hex>.glb`), and terrain surface textures
 //   (`/assets/surfaces/{1k,2k}/*.{ktx2,png}`). Preserved across deploys!
-// - Tier 2 (Stale-While-Revalidate `arcward-manifests-v1`): `/assets/models/manifest.json`
-//   and `/assets/surfaces/manifest.json`.
+// - Tier 2 (Network-First + Offline Fallback `arcward-manifests-v1`): `/assets/models/manifest.json`,
+//   `/assets/surfaces/manifest.json`, `/assets/models/fauna/manifest.json`, and
+//   `/assets/flora/fronds/manifest.json` revalidate via `{ cache: 'no-cache' }` first (#5759).
 // - Tier 3 (Network-First + Offline Shell Fallback `arcward-build-<buildId>`): top-level
 //   GET HTML navigations to `/` and solo `/r/*` routes use network first when online
 //   (preserving fresh deploys, `/r/*` OG tags, COOP/COEP headers, and Vary / Sec-GPC)
@@ -24,7 +25,7 @@
 /** Tier 1 persistent content-hashed immutable asset cache (survives code deploys). */
 export const SW_IMMUTABLE_CACHE_NAME = 'arcward-immutable-v1';
 
-/** Tier 2 Stale-While-Revalidate manifest cache (`models/manifest.json`, `surfaces/manifest.json`). */
+/** Tier 2 Network-First manifest cache with offline fallback (`models`, `surfaces`, `fauna`, `fronds`). */
 export const SW_MANIFEST_CACHE_NAME = 'arcward-manifests-v1';
 
 /** Prefix for build-keyed caches purged on deploy activation (also stores bounded offline shell). */
@@ -132,7 +133,12 @@ const SURFACES_PREFIX = '/assets/surfaces/';
 const HASHED_VITE_ASSET_RE = /^\/assets\/.+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|png|webp|svg|woff2)$/;
 const HASHED_GLB_RE = /^\/assets\/models\/.+\.[0-9a-f]{8}\.glb$/;
 const SURFACE_TEXTURE_RE = /^\/assets\/surfaces\/(?:1k|2k)\/.+\.(?:ktx2|png)$/;
-const MANIFEST_PATHS = new Set(['/assets/models/manifest.json', '/assets/surfaces/manifest.json']);
+const MANIFEST_PATHS = new Set([
+  '/assets/models/manifest.json',
+  '/assets/surfaces/manifest.json',
+  '/assets/models/fauna/manifest.json',
+  '/assets/flora/fronds/manifest.json',
+]);
 const RING_API_SUBPATH_RE = /^\/r\/[^/]+\/(?:fires|repairs)(?:\/|$)/i;
 
 const BYPASS_EXACT_OR_PREFIXES = ['/_', '/api', '/admin', '/mcp', '/health', '/obs'] as const;
@@ -722,54 +728,48 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
     return netRes;
   };
 
-  const handleManifestSwr = async (
+  const readCachedManifest = async (cache: Cache | null, url: string): Promise<Response | null> => {
+    const match = await cache?.match(url).catch(() => undefined);
+    if (!match) return null;
+    if (isCoopCoepSafeResponse(match, origin, 'manifest')) {
+      return ensureIsolationHeaders(match, isolated);
+    }
+    await cache?.delete(url).catch(() => {});
+    return null;
+  };
+
+  const handleManifestNetworkFirst = async (
     request: Request,
     canonicalUrl: string,
     waitUntil: (p: Promise<unknown>) => void,
   ): Promise<Response> => {
-    let cache: Cache | null = null;
-    let cached: Response | undefined;
+    const cache = await cachesApi.open(SW_MANIFEST_CACHE_NAME).catch(() => null);
     try {
-      cache = await cachesApi.open(SW_MANIFEST_CACHE_NAME);
-      const match = await cache.match(canonicalUrl);
-      if (match) {
-        if (isCoopCoepSafeResponse(match, origin, 'manifest')) {
-          cached = match;
-        } else {
-          await cache.delete(canonicalUrl).catch(() => {});
-        }
-      }
-    } catch {
-      cache = null;
-    }
-
-    const revalidate = (async (): Promise<Response> => {
-      const netRes = await fetchFn(request);
-      if (cache && isCoopCoepSafeResponse(netRes, origin, 'manifest')) {
-        const safeForCache = ensureIsolationHeaders(netRes.clone(), isolated);
-        try {
-          await cache.put(canonicalUrl, safeForCache);
-          const keys = await cache.keys();
-          if (keys.length > SW_MANIFEST_MAX_ENTRIES) {
-            for (const old of keys.slice(0, keys.length - SW_MANIFEST_MAX_ENTRIES)) {
-              if (old.url !== canonicalUrl) {
-                await cache.delete(old).catch(() => {});
-              }
-            }
-          }
-        } catch {
-          // Ignore quota/storage errors during background revalidation.
+      const netRes = await fetchFn(request, { cache: 'no-cache' });
+      if (isCoopCoepSafeResponse(netRes, origin, 'manifest')) {
+        if (cache) {
+          const safe = ensureIsolationHeaders(netRes.clone(), isolated);
+          waitUntil(
+            cache
+              .put(canonicalUrl, safe)
+              .then(async () => {
+                const keys = await cache.keys();
+                const drop = Math.max(0, keys.length - SW_MANIFEST_MAX_ENTRIES);
+                for (const key of keys.slice(0, drop)) {
+                  if (key.url !== canonicalUrl) await cache.delete(key).catch(() => {});
+                }
+              })
+              .catch(() => {}),
+          );
         }
         return ensureIsolationHeaders(netRes, isolated);
       }
-      return netRes;
-    })();
-
-    if (cached) {
-      waitUntil(revalidate.catch(() => {}));
-      return ensureIsolationHeaders(cached, isolated);
+      return netRes.ok ? netRes : ((await readCachedManifest(cache, canonicalUrl)) ?? netRes);
+    } catch (err) {
+      const cached = await readCachedManifest(cache, canonicalUrl);
+      if (cached) return cached;
+      throw err;
     }
-    return revalidate;
   };
 
   return (event: SwFetchEvent): boolean => {
@@ -795,7 +795,7 @@ export function createSwFetchHandler(opts: SwHandlerOptions): SwFetchHandler {
       return true;
     }
 
-    event.respondWith(handleManifestSwr(event.request, canonicalUrl, waitUntil));
+    event.respondWith(handleManifestNetworkFirst(event.request, canonicalUrl, waitUntil));
     return true;
   };
 }
