@@ -197,6 +197,11 @@ describe('collectorProxy Vite plugin', () => {
       const offlineRes = await fetch(`http://127.0.0.1:${offAddr.port}/_/health`);
       expect(offlineRes.status).toBe(503);
       expect(await offlineRes.json()).toEqual({ error: 'collector unavailable' });
+
+      // Cancelling a response mid-flight does not throw or leak upstream sockets (#5933).
+      const abortRes = await fetch(`http://127.0.0.1:${addr.port}/_/health?probe=abort`);
+      expect(abortRes.status).toBe(200);
+      await abortRes.body?.cancel();
     } finally {
       await vite.close();
       await offlineVite.close();
