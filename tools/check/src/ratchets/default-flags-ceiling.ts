@@ -8,11 +8,11 @@ import { getActiveRepoSnapshot, readSnapshotStrippedCode, readSnapshotText } fro
 import { listTs } from '../workspace.ts';
 
 /**
- * Current `origin/main` baseline (`f9b2d910d`):
- * `72` page flag files (`defaults:` / `defaultEnabled: true`) + `15` `RENDER_ONLY_DEFAULTS` +
- * `51` `SCENERY_DEFAULT_FLAGS` = `138` unique default-on flags.
+ * Current Deep Sweep Slice 2B-1 baseline (`#5374`):
+ * `53` page flag files (`defaults:` / `defaultEnabled: true`) + `15` `RENDER_ONLY_DEFAULTS` +
+ * `1` `SCENERY_DEFAULT_FLAGS` (`arch-optics`) = `69` unique default-on flags.
  */
-export const MAX_DEFAULT_ON_FLAGS = 138;
+export const MAX_DEFAULT_ON_FLAGS = 69;
 
 export interface DefaultFlagsOptions {
   /** Override ceiling (primarily for unit tests). */
