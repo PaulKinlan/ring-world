@@ -59,6 +59,10 @@ import { SEASON_LOOK_WGSL } from '../season-look/index.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
+import {
+  TerrainClipmapAdapter,
+  type TerrainClipmapAdapterStats,
+} from '../terrain-clipmap/index.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   GpuTileCache,
@@ -1120,6 +1124,9 @@ export interface TerrainPassOptions {
   surfaceAutoStream?: boolean;
   /** Optional configuration forwarded to `createSurfaceLibrary(...)`. */
   surfaceOptions?: Omit<SurfaceLibraryOptions, 'quality' | 'enabled'>;
+  /** Enable amortized toroidal material clipmap baking & sampling (#5376). Default `false`. */
+  materialClipmap?: boolean;
+  clipmapBlocksPerFrame?: number;
 }
 
 export interface TerrainPassStats {
@@ -1271,6 +1278,8 @@ export class TerrainPass implements RenderPass {
   #ambient: AmbientResources | null = null;
   #surfaces: SurfaceLibrary | null = null;
   #surfacesEnabled: boolean;
+  #materialClipmapEnabled: boolean;
+  #clipmap: TerrainClipmapAdapter | null = null;
   readonly #surfaceAutoStream: boolean;
   #surfaceProvince: string | ProvinceStyleData | ProvinceSurfaceSet | undefined;
   #surfaceStreamTier: SurfaceTier | null = null;
@@ -1310,6 +1319,7 @@ export class TerrainPass implements RenderPass {
   readonly #seasonLook: SeasonLook = createSeasonLook();
   readonly #uploadLayer = (layer: number, data: TileData): void => {
     this.#cache?.uploadLayer(layer, data);
+    this.#clipmap?.invalidateForTile(data);
   };
 
   constructor(opts: TerrainPassOptions = {}) {
@@ -1319,6 +1329,7 @@ export class TerrainPass implements RenderPass {
     const seabedMaterial = resolveCoastalFallbackMaterial(materials);
     this.#detailEnabled = opts.detail ?? true;
     this.#surfacesEnabled = opts.surfaces ?? false;
+    this.#materialClipmapEnabled = opts.materialClipmap ?? false;
     this.#surfaceAutoStream = opts.surfaceAutoStream ?? true;
     this.#surfaceProvince = opts.surfaceOptions?.province;
     this.#suppressFlatWaterBeforeM = sanitizeSuppressFlatWaterM(opts.suppressFlatWaterBeforeM);
@@ -1418,7 +1429,7 @@ export class TerrainPass implements RenderPass {
     if (!cache) return false;
     const slot = cache.pool.allocate(data, this.#frame);
     if (!slot) return false;
-    cache.uploadLayer(slot.layer, data);
+    this.#uploadLayer(slot.layer, data);
     return true;
   }
 
@@ -1531,6 +1542,7 @@ export class TerrainPass implements RenderPass {
   setSurfacesEnabled(enabled: boolean): void {
     if (this.#surfacesEnabled === enabled) return;
     this.#surfacesEnabled = enabled;
+    this.#clipmap?.invalidateAll();
     const surfaces = this.#surfaces;
     if (!surfaces) return;
     surfaces.setEnabled(enabled);
@@ -1544,6 +1556,16 @@ export class TerrainPass implements RenderPass {
   setSurfaceProvince(styleOrId?: string | ProvinceStyleData | ProvinceSurfaceSet): void {
     this.#surfaceProvince = styleOrId;
     this.#surfaces?.setProvince(styleOrId);
+    this.#clipmap?.invalidateAll();
+  }
+
+  get materialClipmapEnabled(): boolean { return this.#materialClipmapEnabled; }
+  get clipmapStats(): TerrainClipmapAdapterStats | null { return this.#clipmap?.stats() ?? null; }
+  setMaterialClipmap(enabled: boolean): void {
+    if (this.#materialClipmapEnabled === enabled) return;
+    this.#materialClipmapEnabled = enabled;
+    if (enabled && this.#device && !this.#clipmap) void this.#initClipmap(this.#initToken);
+    else this.#clipmap?.invalidateAll();
   }
 
   /** Method alias for `terrainTileSource` (for duck-typed pass wiring in `worldgen-link`). */
@@ -2004,6 +2026,7 @@ export class TerrainPass implements RenderPass {
       this.#specPrepassFar.clear();
       this.#specPrepassFarPending.clear();
       this.#pendingSpecPromises.clear();
+      if (this.#materialClipmapEnabled) await this.#initClipmap(token);
     } catch (err) {
       if (token === this.#initToken) this.destroy();
       throw err;
@@ -2022,6 +2045,7 @@ export class TerrainPass implements RenderPass {
       this.#cache?.clear();
       this.#digCutouts.length = 0;
       this.#digCutoutActiveCount = 0;
+      this.#clipmap?.invalidateAll();
     }
     this.#uploadParams(ring);
   }
@@ -2182,7 +2206,13 @@ export class TerrainPass implements RenderPass {
 
     let activePipeline: GPURenderPipeline;
     let useBucketPipes = false;
-    if (this.#surfacesEnabled) {
+    const clip = this.#materialClipmapEnabled && this.#clipmap?.ready ? this.#clipmap : null;
+    if (clip && this.#surfaces && this.#sampler) {
+      clip.updateAndEncode(ctx, cache, this.#ringKey, this.#surfaces, this.#paramsData, this.#seasonLook, this.#surfacesEnabled, hasSuppress, this.#sampler, this.#camPos);
+      const r = clip.resolveBuckets({ useEqual, surfacesEnabled: this.#surfacesEnabled, detailEnabled: hasDetail, hasAo, hasSuppress, hasStrata, hasCanopy, hasCutout, hasDigCutout, fineCounts: this.#fineBucketCounts, coarseCounts: this.#coarseBucketCounts, bucketMetaFlags: this.#bucketMetaFlags, colorBucketPipes: this.#colorBucketPipes, waterFlag: TILE_LAYER_FLAG_WATER, snowFlag: TILE_BAND_FLAG_SNOW, wetFlag: TILE_LAYER_FLAG_WET, canopyFlag: TILE_LAYER_FLAG_CANOPY, rimFlag: TILE_BAND_FLAG_RIM_EDGE });
+      activePipeline = r.activePipeline;
+      useBucketPipes = r.useBucketPipes;
+    } else if (this.#surfacesEnabled) {
       useBucketPipes = true;
       const surfFallback = useEqual
         ? (this.#pipelineSurfacesEqual ?? (this.#pipelineEqual as GPURenderPipeline))
@@ -2510,6 +2540,7 @@ export class TerrainPass implements RenderPass {
           false,
           null,
           useBucketPipes ? this.#colorBucketPipes : null,
+          clip?.sampleBindGroup ?? null,
         );
         this.#rimEdge.draw(pass, useEqual ? 'color-equal' : 'color');
       } finally {
@@ -2534,6 +2565,7 @@ export class TerrainPass implements RenderPass {
     isPrepass = false,
     prepassFarPipeline: GPURenderPipeline | null = null,
     colorBucketPipes: (GPURenderPipeline | null)[] | null = null,
+    clipSampleBindGroup: GPUBindGroup | null = null,
   ): void {
     const shadows = this.#shadows;
     const ambient = this.#ambient;
@@ -2548,7 +2580,7 @@ export class TerrainPass implements RenderPass {
       AMBIENT_BIND_GROUP,
       isPrepass ? ambient.fallbackBindGroup : ambient.bindGroup,
     );
-    pass.setBindGroup(3, surfaces.bindGroup);
+    pass.setBindGroup(3, !isPrepass && clipSampleBindGroup ? clipSampleBindGroup : surfaces.bindGroup);
     pass.setVertexBuffer(0, vertexBuffer);
 
     const fineCount = this.#preparedFineCount;
@@ -3038,6 +3070,8 @@ export class TerrainPass implements RenderPass {
     resetCraftLookaheadVector(this.#craftLookahead);
     this.#craftPrefetchSeen.clear();
     this.#tileSource = null;
+    this.#clipmap?.destroy();
+    this.#clipmap = null;
     this.#rimEdge.destroy();
     this.#cache?.destroy();
     this.#cache = null;
@@ -3175,6 +3209,15 @@ export class TerrainPass implements RenderPass {
       this.#pendingSpecPromises.add(compilePromise);
     }
     return fallback;
+  }
+
+  #initClipmap(token: number): Promise<void> {
+    if (!this.#device || !this.#bindGroupLayout || !this.#shadows || !this.#ambient || !this.#surfaces || !this.#vertexState) return Promise.resolve();
+    const adapter = this.#clipmap ?? new TerrainClipmapAdapter(this.#quality, this.#opts.clipmapBlocksPerFrame);
+    this.#clipmap = adapter;
+    const p = adapter.init({ device: this.#device, quality: this.#quality, useShaderF16: this.#useShaderF16, terrainBindGroupLayout: this.#bindGroupLayout, shadowLayout: this.#shadows.layout, ambientLayout: this.#ambient.layout, surfaceUniformBuffer: this.#surfaces.uniformBuffer, vertexState: this.#vertexState, colorTargets: TERRAIN_COLOR_TARGETS, primitiveState: TERRAIN_PRIMITIVE_STATE, depthGreater: TERRAIN_DEPTH_GREATER, depthEqual: TERRAIN_DEPTH_EQUAL, pendingSpecPromises: this.#pendingSpecPromises, isAlive: () => token === this.#initToken }).finally(() => { this.#pendingSpecPromises.delete(p); });
+    this.#pendingSpecPromises.add(p);
+    return p;
   }
 
   #createTileSource(cache: GpuTileCache): TerrainTileSource {
