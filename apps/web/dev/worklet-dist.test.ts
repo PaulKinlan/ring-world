@@ -1,5 +1,6 @@
 // Production Vite build guard (#4780): verifies `vite build` bundles every AudioWorklet into
 // self-contained ES `.js` assets without emitting raw `.ts` files or inlining `data:video/mp2t`.
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -65,9 +66,9 @@ function collectRelativeFiles(rootDir: string, prefix = ''): string[] {
   return out;
 }
 
-describe('production dist AudioWorklet build output (#4780)', () => {
+describe('production dist worker and AudioWorklet build output (#4780, #5565)', () => {
   it(
-    'emits zero raw .ts files, zero data:video/mp2t URIs, and self-contained reachable worklet JS bundles',
+    'initializes worker boot modules and emits self-contained worklets without raw TS or video URIs',
     async () => {
       const startedAt = Date.now();
       const outDir = mkdtempSync(join(tmpdir(), 'arcward-worklet-dist-'));
@@ -110,6 +111,23 @@ describe('production dist AudioWorklet build output (#4780)', () => {
         const assetsDir = join(outDir, 'assets');
         const assetFiles = readdirSync(assetsDir);
         const jsAssets = assetFiles.filter((file) => file.endsWith('.js'));
+
+        // Exercise the actual lazy worker graphs in fresh native ESM realms, not Vitest's
+        // transformed module cache. No boot messages or GPU needed to catch TDZs (#5565).
+        for (const worker of ['sim', 'render']) {
+          const entries = jsAssets.filter((file) => file.startsWith(`${worker}-boot-`));
+          expect(entries).toHaveLength(1);
+          execFileSync(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              'globalThis.self = new EventTarget(); await import(process.argv[1]);',
+              `./${entries[0]}`,
+            ],
+            { cwd: assetsDir, stdio: 'pipe' },
+          );
+        }
 
         const videoMp2tBundles: string[] = [];
         const workletJsFiles: string[] = [];
