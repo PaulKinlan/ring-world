@@ -5,7 +5,7 @@ import type { Quality } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { parseKtx2Bc5 } from './ktx2.ts';
 import {
-  parseSurfaceManifest,
+  fetchSurfaceManifest,
   resolveSurfaceUrl,
   SURFACE_COUNT,
   SURFACE_DEFAULTS,
@@ -647,12 +647,7 @@ export function createSurfaceLibrary(
     try {
       if (!cachedManifest) {
         const manifestUrl = resolveSurfaceUrl(baseUrl, 'manifest.json');
-        const res = await fetchFn(manifestUrl, { signal });
-        if (!res.ok) {
-          await res.body?.cancel().catch(() => {});
-          throw new Error(`surface manifest fetch failed (${res.status}) for ${manifestUrl}`);
-        }
-        const parsed = parseSurfaceManifest(await res.json());
+        const parsed = await fetchSurfaceManifest(fetchFn, manifestUrl, signal);
         if (destroyed || gen !== generation || signal.aborted) return abortedReport();
         cachedManifest = parsed;
         const nextStats: Partial<Record<SurfaceId, SurfaceStats>> = {};
