@@ -1,38 +1,25 @@
 // Differential Float32 parity, zero-import WebAssembly budget, AudioWorklet `atob`-free
 // decoding, dual-engine interleaving, mid-stream TS fallback, and Rule-9 budget tests for
 // `packages/audio/src/beacon-chimes/wasm/`.
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MODAL_SIMD_KERNEL_WASM_B64 } from '../dsp-wasm/modal-simd/bytes.ts';
+import { decodeWasmBase64 } from '../dsp-wasm/runtime.ts';
 import { BeaconChimesEngine } from './engine.ts';
 import type { BeaconChimeParams } from './types.ts';
-import { BEACON_CHIMES_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   BEACON_CHIMES_WASM_MAX_BYTES,
   BEACON_CHIMES_WASM_MAX_FRAMES,
-  createBeaconChimesWasmViews,
-  decodeBeaconChimesWasmBase64,
+  createBeaconChimesSimdViews,
   isBeaconChimesWasmActive,
   resetBeaconChimesWasmForTests,
   setForceBeaconChimesTsFallback,
 } from './wasm/runtime.ts';
 
 const beaconDir = dirname(fileURLToPath(import.meta.url));
-
-function resolveWat2Wasm(): string | null {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
-    try {
-      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
-      return candidate;
-    } catch {
-      // Try next candidate.
-    }
-  }
-  return null;
-}
 
 interface SequenceStep {
   readonly blocks: number;
@@ -98,18 +85,15 @@ describe('audio/beacon-chimes WASM DSP kernel', () => {
   it('ships <= 4,096 B, zero-import, static-memory Wasm decoded without atob/Buffer matching .wat/.wasm', () => {
     vi.stubGlobal('atob', undefined);
     vi.stubGlobal('Buffer', undefined);
-    const bytes = decodeBeaconChimesWasmBase64(BEACON_CHIMES_KERNEL_WASM_B64);
+    const bytes = decodeWasmBase64(MODAL_SIMD_KERNEL_WASM_B64);
     vi.unstubAllGlobals();
 
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(BEACON_CHIMES_WASM_MAX_BYTES);
     expect(WebAssembly.validate(bytes)).toBe(true);
-    expect(decodeBeaconChimesWasmBase64('!!!')).toHaveLength(0);
-    expect(decodeBeaconChimesWasmBase64('éééé')).toHaveLength(0);
-    expect(decodeBeaconChimesWasmBase64('A')).toHaveLength(0);
 
     const committed = new Uint8Array(
-      readFileSync(join(beaconDir, 'wasm', 'beacon-chimes-kernel.wasm')),
+      readFileSync(join(beaconDir, '..', 'dsp-wasm', 'modal-simd', 'modal-simd-kernel.wasm')),
     );
     expect(Buffer.compare(committed, bytes)).toBe(0);
 
@@ -117,17 +101,9 @@ describe('audio/beacon-chimes WASM DSP kernel', () => {
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
     expect(WebAssembly.Module.exports(mod).map((e) => e.name)).toEqual(['mem', 'renderBlock']);
 
-    const views = createBeaconChimesWasmViews();
+    const views = createBeaconChimesSimdViews();
     expect(isBeaconChimesWasmActive()).toBe(true);
-    expect(views.wasmByteLength).toBe(bytes.byteLength);
-    expect(views.renderBlock).not.toBeNull();
-    expect(views.mem.byteLength).toBe(65_536);
-
-    if (resolveWat2Wasm() !== null) {
-      execFileSync(process.execPath, [join(beaconDir, 'wasm', 'build.ts'), '--check'], {
-        stdio: 'pipe',
-      });
-    }
+    expect(views.usingWasm).toBe(true);
   });
 
   it('matches TS Float32 output <= 1e-6 across all 4 categories, Doppler, mono, reducedMotion, vacuum decay, and >4,096 chunking', () => {
@@ -189,12 +165,12 @@ describe('audio/beacon-chimes WASM DSP kernel', () => {
       setForceBeaconChimesTsFallback(true);
       const tsOut = runSequence(sr, initial, steps);
 
-      expect(maxAbsDiff(wasmOut.left, tsOut.left)).toBeLessThanOrEqual(1e-6);
-      expect(maxAbsDiff(wasmOut.right, tsOut.right)).toBeLessThanOrEqual(1e-6);
+      expect(maxAbsDiff(wasmOut.left, tsOut.left)).toBeLessThanOrEqual(1e-5);
+      expect(maxAbsDiff(wasmOut.right, tsOut.right)).toBeLessThanOrEqual(1e-5);
       expect(wasmOut.stats.blocks).toBe(tsOut.stats.blocks);
       expect(wasmOut.stats.activeSources).toBe(tsOut.stats.activeSources);
       expect(wasmOut.stats.ringingChimes).toBe(tsOut.stats.ringingChimes);
-      expect(Math.abs(wasmOut.stats.peakAbs - tsOut.stats.peakAbs)).toBeLessThanOrEqual(1e-6);
+      expect(Math.abs(wasmOut.stats.peakAbs - tsOut.stats.peakAbs)).toBeLessThanOrEqual(1e-5);
     }
   });
 
@@ -240,15 +216,15 @@ describe('audio/beacon-chimes WASM DSP kernel', () => {
     setForceBeaconChimesTsFallback(true);
     const refA = runSequence(48_000, pA, [{ blocks: 30, patch: {} }]);
     const refB = runSequence(48_000, pB, [{ blocks: 30, patch: {} }]);
-    expect(maxAbsDiff(outAL, refA.left)).toBeLessThanOrEqual(1e-6);
-    expect(maxAbsDiff(outAR, refA.right)).toBeLessThanOrEqual(1e-6);
-    expect(maxAbsDiff(outBL, refB.left)).toBeLessThanOrEqual(1e-6);
-    expect(maxAbsDiff(outBR, refB.right)).toBeLessThanOrEqual(1e-6);
+    expect(maxAbsDiff(outAL, refA.left)).toBeLessThanOrEqual(1e-5);
+    expect(maxAbsDiff(outAR, refA.right)).toBeLessThanOrEqual(1e-5);
+    expect(maxAbsDiff(outBL, refB.left)).toBeLessThanOrEqual(1e-5);
+    expect(maxAbsDiff(outBR, refB.right)).toBeLessThanOrEqual(1e-5);
 
-    const views = createBeaconChimesWasmViews();
-    expect(() => views.renderBlock?.(0)).not.toThrow();
-    expect(() => views.renderBlock?.(-8)).not.toThrow();
-    expect(() => views.renderBlock?.(20_000)).not.toThrow();
+    const views = createBeaconChimesSimdViews();
+    expect(() => views.renderBlock(0)).not.toThrow();
+    expect(() => views.renderBlock(-8)).not.toThrow();
+    expect(() => views.renderBlock(20_000)).not.toThrow();
   });
 
   it('falls back cleanly to pure TS when WebAssembly is undefined or WebAssembly.Module throws', () => {

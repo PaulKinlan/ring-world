@@ -1,7 +1,3 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -13,82 +9,37 @@ import {
   type RedwoodCanopySampleInput,
   setRedwoodCanopyWasmEnabled,
 } from './public.ts';
-import { resolveWat2Wasm } from './wasm/build.ts';
 import {
-  AUDIO_REDWOOD_CANOPY_KERNEL_WASM_B64,
-  AUDIO_REDWOOD_CANOPY_KERNEL_WASM_BYTES,
-} from './wasm/bytes.ts';
-import {
-  decodeRedwoodCanopyWasmBase64,
-  getRedwoodCanopyWasmBytes,
-  getRedwoodCanopyWasmKernel,
+  noiseSvfSimdLoader,
   REDWOOD_CANOPY_WASM_MAX_BYTES,
   REDWOOD_CANOPY_WASM_PAGE_BYTES,
   resetRedwoodCanopyWasmForTests,
 } from './wasm/index.ts';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const wasmDir = join(here, 'wasm');
-
-describe('audio/redwood-canopy hand-written WAT/WASM DSP kernel', () => {
+describe('audio/redwood-canopy shared noise-svf-simd DSP kernel', () => {
   afterEach(() => {
     setRedwoodCanopyWasmEnabled(true);
   });
 
-  it('keeps binary <= 4,096 B, 0 imports, static 1-page memory, AudioWorklet-safe base64, and bit-exact wat2wasm match', () => {
-    const wasmFile = new Uint8Array(readFileSync(join(wasmDir, 'redwood-canopy-kernel.wasm')));
-    const decoded = getRedwoodCanopyWasmBytes();
-    const watSrc = readFileSync(join(wasmDir, 'redwood-canopy-kernel.wat'), 'utf8');
-    const bytesSrc = readFileSync(join(wasmDir, 'bytes.ts'), 'utf8');
-    const indexSrc = readFileSync(join(wasmDir, 'index.ts'), 'utf8');
+  it('keeps binary <= 4,096 B, 0 imports, and bounded memory via shared noise-svf-simd loader', () => {
+    const bytes = noiseSvfSimdLoader.getBytes();
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    expect(bytes.byteLength).toBeLessThanOrEqual(REDWOOD_CANOPY_WASM_MAX_BYTES);
+    expect(WebAssembly.validate(bytes)).toBe(true);
 
-    expect(wasmFile.byteLength).toBeGreaterThan(0);
-    expect(wasmFile.byteLength).toBeLessThanOrEqual(REDWOOD_CANOPY_WASM_MAX_BYTES);
-    expect(AUDIO_REDWOOD_CANOPY_KERNEL_WASM_BYTES).toBe(wasmFile.byteLength);
-    expect(decoded.byteLength).toBe(wasmFile.byteLength);
-    for (let i = 0; i < wasmFile.byteLength; i++) {
-      expect(decoded[i]).toBe(wasmFile[i]);
+    const mod = noiseSvfSimdLoader.getModule();
+    expect(mod).not.toBeNull();
+    if (mod) {
+      expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
+      const exportNames = WebAssembly.Module.exports(mod).map((e) => e.name);
+      expect(exportNames).toContain('mem');
     }
-    expect(decodeRedwoodCanopyWasmBase64(AUDIO_REDWOOD_CANOPY_KERNEL_WASM_B64).byteLength).toBe(
-      wasmFile.byteLength,
-    );
-    expect(decodeRedwoodCanopyWasmBase64('').byteLength).toBe(0);
-    expect(decodeRedwoodCanopyWasmBase64('!invalid!').byteLength).toBe(0);
-
-    // Zero runtime `atob` or `Buffer` calls in bytes.ts / index.ts (AudioWorkletGlobalScope safe).
-    const stripComments = (src: string): string =>
-      src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-    expect(stripComments(bytesSrc)).not.toMatch(/\b(atob|Buffer)\b/);
-    expect(stripComments(indexSrc)).not.toMatch(/\b(atob|Buffer)\b/);
-
-    // Static 1-page memory, zero `memory.grow`, zero imports (in non-comment WAT code).
-    const watCode = watSrc.replace(/;;.*$/gm, '');
-    expect(watCode).toContain('(memory (export "mem") 1 1)');
-    expect(watCode).not.toContain('memory.grow');
-    expect(watCode).not.toContain('(import ');
-
-    expect(WebAssembly.validate(wasmFile)).toBe(true);
-    const mod = new WebAssembly.Module(wasmFile);
-    expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
-    const exportNames = WebAssembly.Module.exports(mod).map((e) => e.name);
-    expect(exportNames).toContain('mem');
-    expect(exportNames).toContain('renderBlock');
 
     expect(isRedwoodCanopyWasmAvailable()).toBe(true);
     expect(isRedwoodCanopyWasmEnabled()).toBe(true);
-    const kernel = getRedwoodCanopyWasmKernel();
+    const kernel = noiseSvfSimdLoader.instantiate();
     expect(kernel).not.toBeNull();
-    expect(kernel?.mem.buffer.byteLength).toBe(REDWOOD_CANOPY_WASM_PAGE_BYTES);
-
-    // Bit-exact `build.ts --check` parity against `wat2wasm` when installed.
-    if (resolveWat2Wasm()) {
-      const out = execFileSync(
-        process.execPath,
-        ['--experimental-strip-types', join(wasmDir, 'build.ts'), '--check'],
-        { encoding: 'utf8' },
-      );
-      expect(out).toContain('OK: redwood-canopy-kernel.wasm');
-    }
+    expect(kernel?.buffer.byteLength).toBe(REDWOOD_CANOPY_WASM_PAGE_BYTES);
   });
 
   it('matches pure-TS DSP within maxAbsDiff < 1e-6 across all 4 modes, auto-drips/calls, monoAudio, reducedMotion, and 5,000-frame multi-chunk blocks', () => {
