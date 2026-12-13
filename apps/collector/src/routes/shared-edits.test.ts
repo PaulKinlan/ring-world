@@ -116,6 +116,27 @@ function makeBuildOp(overrides: Record<string, unknown> = {}): Record<string, un
   };
 }
 
+describe('verified build owners', () => {
+  it('ignores claimed authors, including a copied real id, before ownership and replay checks', async () => {
+    const {db} = makeSqliteD1();
+    const env = makeEnv(db);
+    const url = 'https://arcward.app/_/w/amber-hollow/edits';
+    const placed = await handleSharedEdits(postJson(url,makeBuildOp({authorKind:'agent',authorId:'agent:fake:owner'})),env);
+    expect(placed.status).toBe(201);
+    const ownerCookie = placed.headers.get('set-cookie')?.split(';')[0] ?? '';
+    const owner = ownerCookie.slice('arcward_id='.length).split('.')[0];
+    expect(owner).toMatch(/^p_[a-f0-9]{32}$/);
+    expect(await placed.json()).toMatchObject({op:{authorId:owner,authorKind:'human'}});
+    const remove = () => postJson(url,makeBuildOp({authorId:owner,clientOpId:'remove-copy',action:'remove',payload:{pos:SAFE_POS}}));
+    const theft = await handleSharedEdits(remove(),env);
+    expect(theft.status).toBe(403);
+    expect(await theft.json()).toMatchObject({code:'forbidden_owner'});
+    const valid = remove();
+    valid.headers.set('Cookie',ownerCookie);
+    expect((await handleSharedEdits(valid,env)).status).toBe(201);
+  });
+});
+
 describe('isSharedEditsPath routing predicate', () => {
   it('matches only /_/w/:ringKey/edits and subpaths without intercepting Phase-1 world routes', () => {
     expect(isSharedEditsPath('/_/w/amber-hollow/edits')).toBe(true);
