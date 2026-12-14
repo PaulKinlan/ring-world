@@ -27,10 +27,24 @@
 
 ## Measurements
 
-### Off-GPU Checks (`--browser=none`)
+### Real Apple Metal 3 Whole-Page `2560x1440` High `ABBA` (`/r/amber-hollow?class=great&t=0.35&q=high&flags=perf-profiler`)
 
-- Pending full `pnpm check --strict --browser=none` run after log commit.
+- **Hardware & Target:** Apple `metal-3` (`isFallbackAdapter: false`, `hasShaderF16: true`, `hasTimestampQuery: true`), settled canvas `2560x1440` (`dynresScale: 1`), `300` frame samples per run in a single Chromium browser (`A1 -> B1 -> B2 -> A2`) serving identical static `vite build` bundles (`A = origin/main` `inscriptions`, `B = PR #6026`):
 
-### Real Apple Metal 3 `1440p` High `ABBA` Verification
+| Run | Variant | `inscriptions` Coalesced | `gpu.inscriptions` p50 / p95 (ms) | `gpu.terrain` p50 / p95 (ms) | `gpuSum` p50 / p95 (ms) | `gpuFrame` p50 / p95 (ms) | Errors |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `A1` | `A` (`origin/main`) | `false` (hosted `hifi-sky`, `arch-optics`) | 2.70 / 3.83 | 3.03 / 4.02 | 13.14 / 17.51 | 9.54 / 13.06 | 0 |
+| `B1` | `B` (`PR #6026`) | **`true`** (in `terrain`) | **0 (eliminated)** | 2.77 / 4.96 | **8.04 / 12.91** | **6.77 / 11.69** | 0 |
+| `B2` | `B` (`PR #6026`) | **`true`** (in `terrain`) | **0 (eliminated)** | 3.65 / 4.34 | **10.29 / 12.66** | **8.58 / 10.30** | 0 |
+| `A2` | `A` (`origin/main`) | `false` (hosted `hifi-sky`, `arch-optics`) | 2.88 / 4.25 | 3.30 / 4.89 | 12.65 / 17.35 | 10.53 / 15.51 | 0 |
 
-- Pending `[chromium-slot]` real Metal 3 `ABBA` capture on `macbook-great-bare-high` / `/r/amber-hollow?class=great&q=high` (`2560x1440` High) and `@arcward/render` `pass.browser.test.ts` timestamps.
+- **Paired Means:**
+  - `gpu.inscriptions` standalone pass: `2.79 ms p50 / 4.04 ms p95` -> **`0 ms` (coalesced into `terrain`'s `sharedColorPass`)**.
+  - `gpuSum`: `12.90 / 17.43 ms` -> **`9.17 / 12.79 ms`** (**`-3.73 ms` (`-28.9%`) p50**, **`-4.65 ms` (`-26.7%`) p95**).
+  - `gpuFrame`: `10.04 / 14.29 ms` -> **`7.68 / 11.00 ms`** (**`-2.36 ms` (`-23.5%`) p50**, **`-3.29 ms` (`-23.0%`) p95**).
+
+### Isolated Metal 3 Pass Timestamps (`packages/render/src/inscriptions/pass.browser.test.ts`, `64` in-frustum OBBs)
+
+- `1920x1080` (`laptop`, `f16=true`, `drawn=64`): **`p50 = 0.1545 ms`, `p95 = 0.1682 ms`** (`cpu/frame = 0.4165 ms`).
+- `2560x1440` (`hero`, `f16=true`, `drawn=64`): **`p50 = 0.2375 ms`, `p95 = 0.2510 ms`** (`cpu/frame = 0.5392 ms`).
+- Real WebGPU coalesced test (`ro-host` `depthReadOnly: true`): `lastCoalesced === true`, `coalescedGpuPasses['ro-host']` contains `'inscriptions'`, `0` validation errors; behind-camera view turn culls to `0` draw calls.
