@@ -71,7 +71,7 @@ interface RefinedCandidate {
 const TARGET_LATTICE_SAMPLES = 1500;
 const MAX_SECTOR_FEATURES = 24;
 const SECTOR_CACHE_LIMIT = 64;
-const MAX_CACHED_RINGS = 8;
+const MAX_CACHED_RINGS = 2;
 const sectorStencilScratch = new Float64Array(8);
 const sectorXsScratch = new Float64Array(128);
 const sectorYsScratch = new Float64Array(48);

@@ -126,7 +126,7 @@ export function attachUndergroundCaves(
       if (cachedSpec !== spec) {
         cachedSpec = spec;
         try {
-          cachedCtx = worldgenMod.ringContext(spec);
+          cachedCtx = worldgenMod.sharedMainRingContext(spec);
         } catch {
           cachedCtx = null;
         }
@@ -385,6 +385,9 @@ export function attachUndergroundCaves(
   return () => {
     if (disposed) return;
     disposed = true;
+    activeSpec = undefined;
+    cachedSpec = undefined;
+    cachedCtx = null;
     if (timer !== undefined) {
       clearInterval(timer);
       timer = undefined;

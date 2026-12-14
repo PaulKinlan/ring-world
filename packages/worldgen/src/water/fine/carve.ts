@@ -643,7 +643,7 @@ function prepareSubLatticeImpl(ctx: RingContext, sub: SubLattice, useWasm: boole
 
 // ---- fine carve block cache & region gather ----------------------------------------------
 
-const MAX_FINE_CARVE_BLOCKS = 2048;
+const MAX_FINE_CARVE_BLOCKS = 16;
 const BLOCK_J_BIAS = 65536;
 const BLOCK_J_STRIDE = 131072; // 2^17; fast numeric key when |bj| < 65536 and bi * stride + bjOffset <= MAX_SAFE_INTEGER
 const fineCarveCache = new WeakMap<RingContext, Map<number | string, ProvinceCarve>>();
