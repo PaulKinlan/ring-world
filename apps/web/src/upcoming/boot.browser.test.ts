@@ -114,9 +114,10 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     expect(h.q('.aw-upcoming-places summary')?.textContent).toBe('Watched places (0 of 8)');
   });
 
-  it('lists what happens next where you stand, in local time, and says "now"', async () => {
+  it('lists what happens next where you stand, in local time, and says "now" in compact view', async () => {
     const h = harness();
     const c = h.attach();
+    h.q<HTMLButtonElement>('[data-view="compact"]')?.click();
     h.q<HTMLButtonElement>('[data-action="watch-here"]')?.click();
     await c.refresh();
     expect(h.q('[role="status"]')?.textContent).toBe('Watching Spot 1.');
@@ -160,6 +161,7 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
   it('sets a waypoint on the place of a line', async () => {
     const h = harness();
     const c = h.attach();
+    h.q<HTMLButtonElement>('[data-view="compact"]')?.click();
     h.q<HTMLButtonElement>('[data-action="watch-here"]')?.click();
     await c.refresh();
     const button = h.q<HTMLButtonElement>('.aw-upcoming-line button[data-line]');
@@ -190,7 +192,7 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     const pressed = h.q<HTMLButtonElement>(`button[data-place="${landmarkId}"]`);
     expect(pressed?.getAttribute('aria-pressed')).toBe('true');
     expect(pressed?.textContent).toBe('Stop watching');
-    expect(h.all('.aw-upcoming-line').length).toBeGreaterThan(0);
+    expect(h.all('.aw-upcoming-text').length).toBeGreaterThan(0);
     const saved = [...h.storage.data.keys()].filter((k) =>
       k.startsWith('arcward.upcoming.watch.v1:'),
     );
@@ -223,7 +225,7 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     h.q<HTMLButtonElement>('button[data-place="cairn:c1"]')?.click();
     h.q<HTMLButtonElement>(`button[data-place="${landmarkId}"]`)?.click();
     expect(again.watched).toEqual([]);
-    expect(h.all('.aw-upcoming-line')).toHaveLength(0);
+    expect(h.all('.aw-upcoming-text')).toHaveLength(0);
     expect(h.q('.aw-upcoming-hint')?.textContent).toBe(NO_PLACES_HINT);
     expect(h.q('[role="status"]')?.textContent).toMatch(/^No longer watching /);
   });
@@ -276,7 +278,7 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     expect(ask.places[0]?.pos).toEqual({ ts0: 10, s: 5, u: 0, h: 101.65 });
     expect(ask.fromS).toBe(1_000);
     expect(ask.toS).toBeGreaterThan(ask.fromS);
-    expect(ask.maxPerPlace).toBe(2);
+    expect(ask.maxPerPlace).toBe(4);
     const texts = () => h.all('.aw-upcoming-text').map((el) => el.textContent ?? '');
     expect(texts()).toContain('The migration reaches Spot 1');
     const line = c.lines.find((l) => l.kind === 'migration');
@@ -308,5 +310,122 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     expect(h.sent.filter((m) => m.type === 'forecastMigrations')).toHaveLength(0);
     expect(c.lines.some((l) => l.kind === 'migration')).toBe(false);
     expect(sim.listeners.size).toBe(0);
+  });
+
+  it('renders living ring calendar grouped by day & place, directions only for places, keyboard agenda, optional toggle, paused reason, and #5987 visit events (#5990)', async () => {
+    const h = harness('small', ['weather', 'ecology', 'terminator-weather']);
+    const visits: unknown[] = [];
+    const onVisit = (e: Event) => visits.push((e as CustomEvent).detail);
+    document.addEventListener('arcward:upcoming-visit', onVisit);
+
+    const c = attachUpcoming(h.app, {
+      now: () => h.state.now,
+      storage: h.storage,
+      tickMs: 0,
+      rateSampleMs: 0,
+      locale: 'en-GB',
+      timeZone: 'UTC',
+    });
+    cleanups.push(() => {
+      document.removeEventListener('arcward:upcoming-visit', onVisit);
+      c.stop();
+    });
+
+    // Request watching a ridge landmark + field spot via #5987 CustomEvent contract.
+    h.q<HTMLButtonElement>('button[data-place^="landmark:"]')?.click();
+    // Invalid coordinates on arcward:upcoming-watch-request must be ignored cleanly.
+    document.dispatchEvent(
+      new CustomEvent('arcward:upcoming-watch-request', {
+        detail: {
+          id: 'fg:bad',
+          name: 'Invalid',
+          source: 'spot',
+          pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent('arcward:upcoming-watch-request', {
+        detail: {
+          id: 'fg:wetland',
+          name: 'Wetland reeds',
+          source: 'spot',
+          pos: { ts0: 12, s: 40, u: -10, h: 5 },
+        },
+      }),
+    );
+    expect(c.watched.some((p) => p.id === 'fg:bad')).toBe(false);
+    await c.refresh();
+
+    // Living Calendar shows day groups, place groups, metadata chips, and shadow-edge crossings.
+    expect(h.all('.aw-upcoming-day').length).toBeGreaterThanOrEqual(2);
+    expect(h.all('.aw-upcoming-place-group').length).toBeGreaterThanOrEqual(2);
+    expect(h.all('.aw-upcoming-entry[data-kind="shadow-edge"]').length).toBeGreaterThanOrEqual(1);
+
+    // Place-specific occurrences carry Directions + Set waypoint; ring-wide season-turn NEVER does.
+    const seasonEntry = h.q<HTMLElement>('.aw-upcoming-entry[data-kind="season-turn"]');
+    expect(seasonEntry).not.toBeNull();
+    expect(seasonEntry?.querySelector('.aw-upcoming-directions')).toBeNull();
+    expect(seasonEntry?.querySelector('button[data-line]')).toBeNull();
+
+    const ridgeEclipse = h.q<HTMLElement>('.aw-upcoming-entry[data-kind="eclipse"]');
+    expect(ridgeEclipse?.querySelector('.aw-upcoming-directions')?.textContent).toMatch(
+      /^Directions: /,
+    );
+    expect(ridgeEclipse?.querySelector('button[data-line]')).not.toBeNull();
+
+    // Naturalist visit coordination dispatches arcward:upcoming-visit cleanly.
+    const fieldNoteBtn = seasonEntry?.querySelector<HTMLButtonElement>('button[data-visit]');
+    fieldNoteBtn?.click();
+    expect(visits.length).toBe(1);
+
+    // Open details panel so entries are visible & focusable, then test ArrowDown / Home navigation.
+    h.q<HTMLElement>('details > summary')?.click();
+    const entries = h.all('.aw-upcoming-entry');
+    expect(entries.length).toBeGreaterThanOrEqual(2);
+    entries[0]?.focus();
+    entries[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(document.activeElement).toBe(entries[1]);
+    entries[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    expect(document.activeElement).toBe(entries[0]);
+
+    // Paused clock updates clock banner explanation clearly & removes wall arrival times.
+    let simMs = T0;
+    const pausedNow = () => {
+      simMs += 300;
+      return simMs;
+    };
+    const pausedCtrl = attachUpcoming(
+      {
+        ...h.app,
+        readCurrentView: () => ({
+          pos: h.state.pos,
+          look: [0, 0] as const,
+          timeS: 1_000,
+          mode: 'walk' as const,
+        }),
+      } as unknown as App,
+      {
+        now: pausedNow,
+        storage: null,
+        tickMs: 0,
+        rateSampleMs: 10,
+      },
+    );
+    cleanups.push(() => pausedCtrl.stop());
+    await pausedCtrl.refresh();
+    expect(pausedCtrl.clockInfo.status).toBe('paused');
+    expect(pausedCtrl.clockInfo.wallTimesValid).toBe(false);
+    expect(
+      pausedCtrl.element.querySelector('.aw-upcoming-clock[data-status="paused"]'),
+    ).not.toBeNull();
+
+    // Keep the calendar optional: hiding calendar collapses straight to compact list.
+    h.q<HTMLButtonElement>('[data-action="toggle-calendar"]')?.click();
+    expect(h.q<HTMLElement>('.aw-upcoming-calendar')?.hidden).toBe(true);
+    expect(h.q<HTMLElement>('.aw-upcoming-lines')?.hidden).toBe(false);
+    expect(h.q<HTMLButtonElement>('[data-action="toggle-calendar"]')?.textContent).toBe(
+      'Enable calendar',
+    );
   });
 });
