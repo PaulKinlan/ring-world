@@ -12,6 +12,7 @@ import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
+import { keepOp } from './moderation.ts';
 import {
   type AuthorOwnershipState,
   applySyncViewerAuthor,
@@ -986,8 +987,7 @@ export class SharedEditsClient {
             : this.#now(),
       };
       if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
-      this.#optimistic.delete(entry.clientOpId);
-      this.#confirmed.set(entry.clientOpId, entry);
+      if (!keepOp(entry, this.#confirmed, this.#optimistic, (d) => this.#emitDelta(d))) continue;
       if (!this.#hideAgents || entry.authorKind !== 'agent') {
         applied += 1;
         this.#emitDelta({ reason: 'remote', op: entry });
