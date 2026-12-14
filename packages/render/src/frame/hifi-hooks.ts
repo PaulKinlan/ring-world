@@ -17,6 +17,7 @@ import {
   renderTargetExtent,
   type ViewState,
 } from '@arcward/core';
+import { applyMobileInternalScaleFloor } from '../resolve/dynres.ts';
 import { SCENE_DEPTH_FORMAT } from './targets.ts';
 import type { PostToneMapHook, ToneMap } from './tonemap.ts';
 import type { UniformInputs } from './uniforms.ts';
@@ -463,6 +464,7 @@ export function resolveInternalSize(
   if (capPixels) {
     const budgeted = scale * pixelBudgetFactor(quality, ow, oh, tierSettings);
     scale = Math.min(scale, Math.max(INTERNAL_SCALE_FLOOR, budgeted));
+    scale = applyMobileInternalScaleFloor(quality, ow, oh, scale);
   }
   out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));
   out2[1] = Math.max(1, Math.min(safeMax, renderTargetExtent(oh, scale)));

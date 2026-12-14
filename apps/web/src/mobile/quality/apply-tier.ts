@@ -3,7 +3,12 @@
 import { FRAME_INTERVAL_METRIC, type MainToRender, type ObsRecord } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { App, AppOptions } from '../../app.ts';
-import { effectiveDpr, parseTierHeavyRecord, shouldEngageLowTierGovernor } from '../../quality.ts';
+import {
+  effectiveDpr,
+  parseTierHeavyRecord,
+  RENDER_DYNRES_EVENT,
+  shouldEngageLowTierGovernor,
+} from '../../quality.ts';
 import {
   refreshFromIntervals,
   safeTierObsEvent,
@@ -11,7 +16,11 @@ import {
   type TierState,
   tierOwnProp,
 } from './configure.ts';
-import { createResolutionGovernor, type ResolutionGovernor } from './governor.ts';
+import {
+  createResolutionGovernor,
+  GOVERNOR_DEFAULTS,
+  type ResolutionGovernor,
+} from './governor.ts';
 
 /** How often the render worker summarises `render.interval` (obs HIST_FLUSH_MS), ms. */
 export const INTERVAL_WINDOW_MS = 5000;
@@ -19,6 +28,8 @@ export const INTERVAL_WINDOW_MS = 5000;
 export const MIN_WINDOW_FRAMES = 10;
 /** Frames timed on the main thread to learn the display's refresh interval. */
 export const REFRESH_PROBE_FRAMES = 30;
+/** Severe mobile frame interval (ms) that triggers DPR downshift even before dynres reaches its floor. */
+const SEVERE_MOBILE_FRAME_MS = 26;
 
 /**
  * After the workers started: the resolution governor, fed by the render worker's
@@ -55,6 +66,8 @@ function runResolutionGovernor(
   let lastRefreshMs: number | undefined;
   let stopped = false;
   let engaged = !waitForLowFloor;
+  let seenDynres = false;
+  let dynresAtFloor = false;
 
   const sendCanvasResize = (dpr: number): void => {
     try {
@@ -149,6 +162,26 @@ function runResolutionGovernor(
     write(records: readonly ObsRecord[]) {
       if (stopped || state.unsupported || !Array.isArray(records)) return;
       for (const r of records) {
+        if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+        if (
+          tierOwnProp(r, 'k') === 'event' &&
+          tierOwnProp(r, 'n') === RENDER_DYNRES_EVENT &&
+          tierOwnProp(r, 'th') === 'render'
+        ) {
+          seenDynres = true;
+          const d = tierOwnProp(r, 'd');
+          const from = tierOwnProp<number>(d, 'from');
+          const to = tierOwnProp<number>(d, 'to');
+          if (typeof from === 'number' && typeof to === 'number' && to > from) {
+            dynresAtFloor = false;
+          }
+          continue;
+        }
+        const heavy = parseTierHeavyRecord(r);
+        if (heavy && shouldEngageLowTierGovernor(app.quality, heavy)) {
+          seenDynres = true;
+          dynresAtFloor = true;
+        }
         if (waitForLowFloor) {
           if (app.quality !== 'low') {
             if (engaged || governor) {
@@ -159,7 +192,6 @@ function runResolutionGovernor(
             }
             continue;
           }
-          const heavy = parseTierHeavyRecord(r);
           if (heavy && shouldEngageLowTierGovernor(app.quality, heavy) && !engaged) {
             engaged = true;
             lastT = undefined;
@@ -171,9 +203,6 @@ function runResolutionGovernor(
         }
         const activeGovernor = ensureGovernor();
         if (
-          !r ||
-          typeof r !== 'object' ||
-          Array.isArray(r) ||
           tierOwnProp(r, 'k') !== 'hist' ||
           tierOwnProp(r, 'n') !== FRAME_INTERVAL_METRIC ||
           tierOwnProp(r, 'th') !== 'render'
@@ -206,7 +235,14 @@ function runResolutionGovernor(
           activeGovernor.reset();
           continue;
         }
-        activeGovernor.observe(p95, Math.min(span, 2 * INTERVAL_WINDOW_MS));
+        const deferMildDownshift =
+          !waitForLowFloor &&
+          seenDynres &&
+          !dynresAtFloor &&
+          p95 > GOVERNOR_DEFAULTS.downAboveMs &&
+          p95 <= SEVERE_MOBILE_FRAME_MS;
+        const effectiveP95 = deferMildDownshift ? GOVERNOR_DEFAULTS.downAboveMs : p95;
+        activeGovernor.observe(effectiveP95, Math.min(span, 2 * INTERVAL_WINDOW_MS));
       }
     },
   };
