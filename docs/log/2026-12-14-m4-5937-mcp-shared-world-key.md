@@ -32,8 +32,13 @@
 
 ## Scope note
 
-- Per coordinator wave boundary, changes stay strictly inside `apps/collector/src/mcp/**` and this log (`apps/web/src/shared-world/ring-spec-header.ts` and web boot callers of `ringKey(app.spec)` for `?flags=no-class-atmosphere` stability were not modified here).
+- Per coordinator wave boundary, changes stay strictly inside `apps/collector/src/mcp/**` and this log (`apps/web/src/shared-world/ring-spec-header.ts` and web boot callers of `ringKey(app.spec)` for `?flags=no-class-atmosphere` stability were not modified here; tracked as a separate web follow-up).
 
 ## Checks
 
-- Stage 1 (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): pending commit verification below.
+- `pnpm --dir tools/check test`: `28/28` files (`219/219` tests) passed (`max-loc`, `ui-hygiene`, `test-hygiene`, `ip-hygiene`, `pr-quality-guards` clean).
+- Stage 1 (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`):
+  - `repo checks: passed in 2.7 s`
+  - `typecheck, lint, Node tests, and build (affected): passed in 28.0 s` (`5/5` Turbo tasks: `@arcward/collector:lint` 233 files, `@arcward/collector:typecheck`, `@arcward/collector:test:node` 84/84 files / 599/599 tests incl. `mcp-shared-world-key.test.ts` 3/3 in real `workerd` + D1, `@arcward/collector:build`, `@arcward/web:build`)
+  - `bundle-budget: passed`
+  - `pnpm check passed on b46a7c49d in 31 s` (re-verified on final log commit).
