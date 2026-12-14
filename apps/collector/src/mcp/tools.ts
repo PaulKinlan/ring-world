@@ -50,6 +50,7 @@ import {
   type ScenicCircuitEndsInput,
   type ScenicCircuitMode,
 } from './scenic-circuit.ts';
+import { ringKeySqlFilter } from './shared-world-key.ts';
 import { createRemoteRegistry, perMinute } from './tool-catalog.ts';
 import { renderTopoCard, type TopoCardView } from './topo-card.ts';
 import {
@@ -380,7 +381,7 @@ async function querySharedWorldActivity(
     return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
   }
   const canonicalKey = session.canonicalRingKey;
-  const hasLegacyNameKey = canonicalKey !== ringKey;
+  const kf = ringKeySqlFilter(canonicalKey, ringKey);
 
   if (!db) {
     return okResult({
@@ -395,9 +396,9 @@ async function querySharedWorldActivity(
 
   let rows: ActivityDbRow[] = [];
   const fetchWorldOps = async (coord?: { rs: number; ru: number }): Promise<ActivityDbRow[]> => {
-    const binds: unknown[] = hasLegacyNameKey ? [canonicalKey, ringKey] : [canonicalKey];
+    const binds: unknown[] = [...kf.binds];
     const clauses = [
-      hasLegacyNameKey ? 'ring_key IN (?1, ?2)' : 'ring_key = ?1',
+      kf.clause,
       ...(coord ? [`rs = ?${binds.length + 1}`, `ru = ?${binds.length + 2}`] : []),
       'hidden = 0',
     ];

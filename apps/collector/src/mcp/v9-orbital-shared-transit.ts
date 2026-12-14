@@ -32,8 +32,6 @@ import {
   stationsNear,
 } from '@arcward/worldgen';
 import type { Env } from '../env.ts';
-import { isCanonicalRingKey } from '../lib/ring-circumference.ts';
-import { parseRingKey } from '../routes/world-validate.ts';
 import { classifyHabitatLabel, normalizeOptionBBandPairs } from './compare-brief.ts';
 import {
   classifyHabitatStrip,
@@ -42,12 +40,12 @@ import {
   safeAbsS,
 } from './habitat.ts';
 import { aliasRingKey, isCuratedRingKey } from './id-alias.ts';
+import { parseStrictMcpRingKey, SHARED_WORLD_RING_OPTIONS } from './shared-world-key.ts';
 import { queryWorldActivityInternal, resolveOptionBSafePos } from './world-activity.ts';
 import {
   appendCylinderShareParams,
   buildCylinderOverridesFromRuntime,
   resolveRingRuntime,
-  SHARED_WORLD_RING_OPTIONS,
 } from './world-session.ts';
 
 const LAUNCH_BASE_URL = 'https://arcward.app';
@@ -215,18 +213,9 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-/**
- * Strict ring-key validation accepting ring name slugs or canonical `gen:seed16:hash16` keys,
- * while rejecting path traversal (`..`), malformed colons (`:`), and invalid slugs.
- */
+/** Strict ring-key validation accepting ring slugs or canonical `gen:seed16:hash16` keys. */
 export function validateStrictRingKey(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes('..')) return null;
-  const parsed = parseRingKey(trimmed);
-  if (!parsed) return null;
-  if (parsed.includes(':') && !isCanonicalRingKey(parsed)) return null;
-  return parsed;
+  return parseStrictMcpRingKey(raw);
 }
 
 function hashSeedString(seed: bigint, extra: string): number {
