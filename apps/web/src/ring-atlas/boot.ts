@@ -65,6 +65,7 @@ export const ATLAS_CSS = `
 .aw-atlas-trigger {
   position: fixed;
   top: 60px;
+  --aw-atlas-base: 60px; --aw-atlas-sg: 0px; --aw-atlas-cg: 0px; --aw-atlas-opt: 0px;
   left: 50%;
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
@@ -85,17 +86,19 @@ export const ATLAS_CSS = `
   background: rgba(20, 30, 44, 0.96);
   border-color: rgba(186, 230, 253, 0.7);
 }
-body:has(.aw-oneill-pill:not([hidden])) .aw-atlas-trigger,
-body:has(.aw-first-light:not([hidden])) .aw-atlas-trigger,
-body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-atlas-trigger {
-  top: 108px;
+:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-atlas-trigger,
+:where(body:has(.aw-first-light:not([hidden]))) .aw-atlas-trigger,
+:where(body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-atlas-trigger { top: 108px; --aw-atlas-base: 108px; }
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-atlas-trigger,
+:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-atlas-trigger { top: 152px; --aw-atlas-base: 152px; }
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-atlas-trigger { top: 196px; --aw-atlas-base: 196px; }
+body:has(.aw-sg-wrap:not([hidden])) .aw-atlas-trigger { --aw-atlas-sg: 44px; top: calc(var(--aw-atlas-base, 60px) + var(--aw-atlas-sg) + var(--aw-atlas-cg) + var(--aw-atlas-opt)); }
+@media (max-width: 980px) {
+  body:has(.aw-opt-trigger:not([hidden]):where(:not(#arcward-ui *))) .aw-atlas-trigger { --aw-atlas-opt: 74px; top: calc(var(--aw-atlas-base, 60px) + var(--aw-atlas-sg) + var(--aw-atlas-cg) + var(--aw-atlas-opt)); }
 }
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-atlas-trigger,
-body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-atlas-trigger {
-  top: 152px;
-}
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-atlas-trigger {
-  top: 196px;
+@media (max-width: 720px) {
+  body:has(.aw-cg-trigger:not([hidden])) .aw-atlas-trigger { --aw-atlas-cg: 56px; top: calc(var(--aw-atlas-base, 60px) + var(--aw-atlas-sg) + var(--aw-atlas-cg) + var(--aw-atlas-opt)); }
+  body:has(.aw-cg-trigger:not([hidden])):has(.aw-opt-trigger:not([hidden]):where(:not(#arcward-ui *))) .aw-atlas-trigger { --aw-atlas-opt: 58px; top: calc(var(--aw-atlas-base, 60px) + var(--aw-atlas-sg) + var(--aw-atlas-cg) + var(--aw-atlas-opt)); }
 }
 html.aw-clean .aw-atlas-trigger,
 body.aw-clean .aw-atlas-trigger,
@@ -417,15 +420,9 @@ body:has(.aw-ui.aw-clean) dialog.aw-atlas-dialog {
   color: #fde68a;
   overflow-wrap: anywhere;
 }
-@media (max-width: 600px) {
-  .aw-atlas-trigger {
-    max-width: calc(100dvw - 20px);
-    min-height: 36px;
-  }
-  .aw-atlas-btn,
-  .aw-atlas-chip {
-    min-height: 36px;
-  }
+@media (max-width: 600px), (pointer: coarse) {
+  .aw-atlas-trigger { max-width: calc(100dvw - 20px); min-height: 44px; }
+  .aw-atlas-btn, .aw-atlas-chip, .aw-atlas-input, .aw-atlas-search-input { min-height: 44px; }
   dialog.aw-atlas-dialog,
   .aw-atlas-dialog {
     width: calc(100dvw - 24px);
