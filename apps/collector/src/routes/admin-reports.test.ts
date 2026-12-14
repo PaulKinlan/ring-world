@@ -22,6 +22,7 @@ let env: Env;
 let clock = 1_000;
 
 function report(kind: string, targetId: string, reporter: string, reason = 'offensive', note = '') {
+  clock += 10;
   d1.rows(
     `INSERT INTO player_reports (target_kind, ring_key, target_id, reporter_id, reason, note, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
@@ -31,7 +32,7 @@ function report(kind: string, targetId: string, reporter: string, reason = 'offe
     reporter,
     reason,
     note,
-    (clock += 10),
+    clock,
   );
 }
 
