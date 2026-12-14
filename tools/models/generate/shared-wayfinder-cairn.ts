@@ -508,25 +508,21 @@ export function buildSharedWayfinderCairnModel(): SharedWayfinderCairnModel {
   };
 
   // --- 1. Grounded 5-tier stacked chiseled basalt slabs & recessed shim beds ---
-  // Tier 1 base boulder plinth (grounded flush on y = 0.000 m, width ~1.80 m)
-  addSlabFrustum(acc, 0, 0.0, 0, 0.9, 0.86, 0.78, 0.75, 0.38, 14, M.stone, Math.PI / 14, 36);
-  addSlabFrustum(acc, 0, 0.36, 0, 0.66, 0.63, 0.66, 0.63, 0.07, 14, M.secondary, 0, 36);
-
-  // Tier 2 wide dressed basalt slab
-  addSlabFrustum(acc, 0, 0.41, 0, 0.76, 0.72, 0.66, 0.64, 0.34, 12, M.stone, Math.PI / 12, 38);
-  addSlabFrustum(acc, 0, 0.73, 0, 0.56, 0.54, 0.56, 0.54, 0.06, 12, M.secondary, 0, 38);
-
-  // Tier 3 central wayfinder core slab
-  addSlabFrustum(acc, 0, 0.77, 0, 0.64, 0.62, 0.54, 0.52, 0.34, 12, M.stone, 0, 38);
-  addSlabFrustum(acc, 0, 1.09, 0, 0.46, 0.45, 0.46, 0.45, 0.06, 12, M.secondary, Math.PI / 12, 38);
-
-  // Tier 4 tapered shoulder slab
-  addSlabFrustum(acc, 0, 1.13, 0, 0.54, 0.52, 0.44, 0.42, 0.32, 12, M.stone, Math.PI / 12, 38);
-  addSlabFrustum(acc, 0, 1.43, 0, 0.38, 0.37, 0.38, 0.37, 0.06, 12, M.secondary, 0, 38);
-
-  // Tier 5 upper capstone slab + chiseled cornice collar
-  addSlabFrustum(acc, 0, 1.47, 0, 0.46, 0.44, 0.36, 0.35, 0.28, 12, M.stone, 0, 38);
-  addSlabFrustum(acc, 0, 1.73, 0, 0.42, 0.42, 0.36, 0.36, 0.1, 16, M.trim, Math.PI / 16, 48);
+  const tiers = [
+    [0.0, 0.9, 0.86, 0.78, 0.75, 0.38, 14, M.stone, Math.PI / 14, 36],
+    [0.36, 0.66, 0.63, 0.66, 0.63, 0.07, 14, M.secondary, 0, 36],
+    [0.41, 0.76, 0.72, 0.66, 0.64, 0.34, 12, M.stone, Math.PI / 12, 38],
+    [0.73, 0.56, 0.54, 0.56, 0.54, 0.06, 12, M.secondary, 0, 38],
+    [0.77, 0.64, 0.62, 0.54, 0.52, 0.34, 12, M.stone, 0, 38],
+    [1.09, 0.46, 0.45, 0.46, 0.45, 0.06, 12, M.secondary, Math.PI / 12, 38],
+    [1.13, 0.54, 0.52, 0.44, 0.42, 0.32, 12, M.stone, Math.PI / 12, 38],
+    [1.43, 0.38, 0.37, 0.38, 0.37, 0.06, 12, M.secondary, 0, 38],
+    [1.47, 0.46, 0.44, 0.36, 0.35, 0.28, 12, M.stone, 0, 38],
+    [1.73, 0.42, 0.42, 0.36, 0.36, 0.1, 16, M.trim, Math.PI / 16, 48],
+  ] as const;
+  for (const [y, rx0, rz0, rx1, rz1, h, sides, mat, phase, crease] of tiers) {
+    addSlabFrustum(acc, 0, y, 0, rx0, rz0, rx1, rz1, h, sides, mat, phase, crease);
+  }
 
   // --- 2. +z Directional trail-pointer stone plinth & carved wayfinding tablet ---
   // Extends forward to z = +1.24 m (`maxZ > |minZ|`, total depth ~2.10 m)
@@ -545,40 +541,13 @@ export function buildSharedWayfinderCairnModel(): SharedWayfinderCairnModel {
     const ca = Math.cos(a);
     const sa = Math.sin(a);
     // Grounded stone rod-anchor socket (`y = 0.000 m`)
-    addSlabFrustum(
-      acc,
-      ca * 0.86,
-      0.0,
-      sa * 0.86,
-      0.13,
-      0.13,
-      0.09,
-      0.09,
-      0.22,
-      12,
-      M.stone,
-      0,
-      48,
-    );
+    addSlabFrustum(acc, ca * 0.86, 0, sa * 0.86, 0.13, 0.13, 0.09, 0.09, 0.22, 12, M.stone, 0, 48);
     // Angled bronze survey rod rising from footing up into the lantern cradle collar
     const topY = 1.88 + (i % 2) * 0.02;
     addStrut(acc, [ca * 0.84, 0.16, sa * 0.84], [ca * 0.38, topY, sa * 0.38], 0.032, 14, M.metal);
     // Bronze tightening ferrule halfway up each rod
-    addSlabFrustum(
-      acc,
-      ca * 0.61,
-      1.02,
-      sa * 0.61,
-      0.055,
-      0.055,
-      0.055,
-      0.055,
-      0.12,
-      14,
-      M.metal,
-      0,
-      55,
-    );
+    const r = 0.055;
+    addSlabFrustum(acc, ca * 0.61, 1.02, sa * 0.61, r, r, r, r, 0.12, 14, M.metal, 0, 55);
   }
 
   // Horizontal bronze survey binding ring torus cinching the mid-cairn (`y = 1.08 m`)
