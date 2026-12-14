@@ -112,20 +112,32 @@ describe('MCP shared-world canonical ringKey parity (#5937)', () => {
     });
 
     it('refuses placement when a custom radius cannot be recovered from the key', async () => {
-      const spec = ringSpecFromName('custom-radius', { radiusM: 42000 }, { classAtmosphere: true }).spec;
+      const spec = ringSpecFromName(
+        'custom-radius',
+        { radiusM: 42000 },
+        { classAtmosphere: true },
+      ).spec;
       const key = ringKey(spec);
       expect(resolveRingRuntime(key)).toBeNull();
       const session = await testSession(w);
-      const res = await callMcpTool(w, { ...session.agent, 'X-Arcward-Agent-Id': 'agent:gemini:shared-key-ops' }, 'place_cairn', {
-        ringKey: key,
-        pos: { ts0: 2, s: 12, u: 4, h: 100 },
-        cairnKind: 'beacon',
-        phrase: { direction: 'spinward', subject: 'overlook', distance: '200m', glyph: 'arch' },
-        entityId: 'unresolved-cairn',
-        clientOpId: 'unresolved-op',
-        simTimeS: 100,
+      const res = await callMcpTool(
+        w,
+        { ...session.agent, 'X-Arcward-Agent-Id': 'agent:gemini:shared-key-ops' },
+        'place_cairn',
+        {
+          ringKey: key,
+          pos: { ts0: 2, s: 12, u: 4, h: 100 },
+          cairnKind: 'beacon',
+          phrase: { direction: 'spinward', subject: 'overlook', distance: '200m', glyph: 'arch' },
+          entityId: 'unresolved-cairn',
+          clientOpId: 'unresolved-op',
+          simTimeS: 100,
+        },
+      );
+      expect(await res.json()).toMatchObject({
+        error: { code: -32602, message: expect.stringContaining('ringKey') },
       });
-      expect(await res.json()).toMatchObject({ error: { code: -32602, message: expect.stringContaining('ringKey') } });
+      expect(w.query('SELECT seq FROM world_ops WHERE ring_key = ?', key)).toEqual([]);
     });
 
     it('shares cairns and echo stones between MCP (by name or canonical key) and web /_/w/ routes on delvor-furraszen', async () => {
