@@ -71,13 +71,14 @@ Guidance:
 ## How long reports are kept
 
 - Open reports stay until a moderator acts on them.
-- Resolved reports and moderator actions are kept for **one year** from when they were
-  resolved, so repeat offenders can be recognised, then deleted. Until the scheduled purge
-  exists (follow-up issue), a moderator deletes them by hand:
+- Resolved reports and moderator actions are kept for **one year** (365 days) from when they were
+  resolved, so repeat offenders can be recognised, then deleted automatically by the hourly
+  Worker cron (`apps/collector/src/lib/moderation-retention.ts`, `purgeModerationHistory`, `#5928`)
+  in bounded batches (`5,000` rows per batch, up to `20` batches per run):
 
   ```sql
-  DELETE FROM player_reports WHERE status != 'open' AND resolved_at < strftime('%s','now','-365 days') * 1000;
-  DELETE FROM moderation_actions WHERE created_at < strftime('%s','now','-365 days') * 1000;
+  DELETE FROM player_reports WHERE status != 'open' AND resolved_at IS NOT NULL AND resolved_at < ?1;
+  DELETE FROM moderation_actions WHERE created_at < ?1;
   ```
 
 - Hidden content (ops, stones, names) is kept hidden rather than deleted, so a mistaken removal
