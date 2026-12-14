@@ -164,6 +164,24 @@ describe('ui/panels/survival Chromium (#1330)', () => {
     respawnBtn?.click();
     expect(actions.at(-1)).toEqual({ action: 'respawn' });
 
+    // Regression (#6048): visible=false (KeyB hide) and active=false hide host even when defaultAlwaysMeters=true.
+    document.dispatchEvent(
+      new CustomEvent(SURVIVAL_HUD_EVENT, { detail: sampleHud({ visible: false }) }),
+    );
+    expect(host.hidden).toBe(true);
+    document.dispatchEvent(
+      new CustomEvent(SURVIVAL_HUD_EVENT, { detail: sampleHud({ visible: true }) }),
+    );
+    expect(host.hidden).toBe(false);
+    document.dispatchEvent(
+      new CustomEvent(SURVIVAL_HUD_EVENT, { detail: sampleHud({ active: false }) }),
+    );
+    expect(host.hidden).toBe(true);
+    document.dispatchEvent(
+      new CustomEvent(SURVIVAL_HUD_EVENT, { detail: sampleHud({ active: true, visible: true }) }),
+    );
+    expect(host.hidden).toBe(false);
+
     // Clean view hides host cleanly.
     uiRoot.classList.add('aw-clean');
     expect(getComputedStyle(host).display).toBe('none');
