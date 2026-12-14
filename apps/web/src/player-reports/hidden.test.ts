@@ -1,6 +1,11 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const wall = { kind: 'build', ringKey: 'one', targetId: 'wall' } as const;
+
+beforeEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetModules();
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
