@@ -71,6 +71,7 @@ import {
   WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
   wrapWebEchoStoneAbsS,
 } from './ring-guards.ts';
+import { dropModeratedPlacements } from './shared-placements.ts';
 import {
   createEchoStoneStore,
   type EchoStoneStore,
@@ -384,11 +385,8 @@ export function attachEchoStones(
       win: win ?? null,
       onStonesChange: () => {
         if (stopped) return;
-        if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-          clearPlaybackTimer();
-          playingStoneId = null;
-          player.stop();
-        }
+        dropModeratedPlacements(log, remote, store, lastSimTimeS);
+        stopHiddenPlayback();
         publish();
       },
     });
@@ -945,6 +943,7 @@ export function attachEchoStones(
     if (stopped || gen !== loadGen || !log) return;
     if (snap) {
       log.importSnapshot(snap, spec.circumferenceM);
+      dropModeratedPlacements(log, remote, store, lastSimTimeS);
     }
     publish();
   };
@@ -1020,14 +1019,17 @@ export function attachEchoStones(
     return resultPromise;
   };
 
+  function stopHiddenPlayback(): void {
+    if (!playingStoneId || resolveVisibleStone(playingStoneId)) return;
+    clearPlaybackTimer();
+    playingStoneId = null;
+    player.stop();
+  }
+
   const muteAuthor = (authorId: string): boolean => {
     const ok = remote.muteAuthor(authorId);
     if (!ok) return false;
-    if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-      clearPlaybackTimer();
-      playingStoneId = null;
-      player.stop();
-    }
+    stopHiddenPlayback();
     if (lastAutoPlayedId && !resolveVisibleStone(lastAutoPlayedId)) {
       lastAutoPlayedId = null;
     }
@@ -1043,11 +1045,7 @@ export function attachEchoStones(
 
   const setHideAgents = (hide: boolean): void => {
     remote.setHideAgents(hide);
-    if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
-      clearPlaybackTimer();
-      playingStoneId = null;
-      player.stop();
-    }
+    stopHiddenPlayback();
     publish();
   };
 
