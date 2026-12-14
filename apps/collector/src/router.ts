@@ -66,17 +66,13 @@ const HASHED_VITE_ASSET_RE = /^\/assets\/.*-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|pn
 const SW_PATH = '/sw.js';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const PUBLIC_FEED_CACHE_CONTROL = 'public, max-age=300';
-const PUBLIC_HTML_PAGES = new Map<string, string>([
-  ['/changelog', '/changelog/index.html'],
-  ['/changelog/', '/changelog/index.html'],
-  ['/benchmarks', '/benchmarks/index.html'],
-  ['/benchmarks/', '/benchmarks/index.html'],
-  // Privacy and terms (task launch-privacy-and-terms, #5899): page headers and CSP like every page.
-  ['/legal/privacy', '/legal/privacy/index.html'],
-  ['/legal/privacy/', '/legal/privacy/index.html'],
-  ['/legal/terms', '/legal/terms/index.html'],
-  ['/legal/terms/', '/legal/terms/index.html'],
-]);
+// Each page answers with and without a trailing slash; /legal/* is #5899.
+const PUBLIC_HTML_PAGES = new Map<string, string>(
+  ['/changelog', '/benchmarks', '/legal/privacy', '/legal/terms'].flatMap((p) => [
+    [p, `${p}/index.html`],
+    [`${p}/`, `${p}/index.html`],
+  ]),
+);
 const PUBLIC_STATIC_DATA = new Map<string, string>([
   ['/changelog.xml', 'application/rss+xml; charset=utf-8'],
   ['/changelog.json', 'application/json; charset=utf-8'],
