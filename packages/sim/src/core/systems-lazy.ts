@@ -13,10 +13,23 @@ import { system as flySystem } from '../fly/system.ts';
 import { system as playerSystem } from '../player/system.ts';
 import { system as surveySystem } from '../survey/system.ts';
 import { system as waterSystem } from '../water/system.ts';
-import type { System } from './types.ts';
+import type { System, World } from './types.ts';
+
+interface DroppedPackViewMarkerPos {
+  readonly ts0: number;
+  readonly s: number;
+  readonly u: number;
+  readonly h: number;
+}
+
+export type DroppedPackViewAttachHook = (
+  world: World,
+  msg: { droppedPack?: { pos: DroppedPackViewMarkerPos } },
+) => void;
 
 interface SystemModule {
   system?: System;
+  attachDroppedPackViewMarker?: DroppedPackViewAttachHook;
 }
 
 export interface SystemMeta {
@@ -74,6 +87,7 @@ export const LAZY_SYSTEM_METADATA: Readonly<Record<string, SystemMeta>> = {
   'pump-basin': { flag: 'pump-basin' },
   sidekick: { flag: 'sidekick' },
   survival: { flag: 'survival' },
+  'survival-death': { flag: 'survival' },
   'system-space': { flag: 'system-space' },
   thermals: { flag: 'ring-thermals' },
   'topopolis-sim': { flag: 'topopolis-sim' },
