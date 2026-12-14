@@ -14,6 +14,7 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { isReported, onReportsChanged } from '../player-reports/hidden.ts';
 
 /** Collector HTTP route prefix for shared-world endpoints (matches `@arcward/collector`). */
 export const ECHO_STONES_ENDPOINT_PREFIX = '/_/w/';
@@ -826,6 +827,9 @@ export function createSharedEchoStonesClient(
   const stones = new Map<string, RemoteEchoStoneRecord>();
   const regionCursors = new Map<string, number>();
   const reportedIds = new Set<string>();
+  let offReports: (() => void) | undefined;
+  const reported = (id: string) =>
+    reportedIds.has(id) || (sharedMode && isReported('echo-stone', ringKey, id));
   const mutedAuthors = new Set<string>();
   const activeControllers = new Set<AbortController>();
 
@@ -889,8 +893,7 @@ export function createSharedEchoStonesClient(
   };
 
   const isRecordVisible = (rec: RemoteEchoStoneRecord): boolean => {
-    if (reportedIds.has(rec.objectId)) return false;
-    if (mutedAuthors.has(rec.authorId)) return false;
+    if (reported(rec.objectId) || mutedAuthors.has(rec.authorId)) return false;
     if (hideAgents && (rec.authorKind === 'agent' || rec.authorId.startsWith('agent:'))) {
       return false;
     }
@@ -1533,6 +1536,7 @@ export function createSharedEchoStonesClient(
     start(): void {
       if (stopped || started) return;
       started = true;
+      offReports = onReportsChanged(notifyChange);
       if (!sharedMode) return;
       try {
         doc?.addEventListener('visibilitychange', onVisibilityChange);
@@ -1553,6 +1557,7 @@ export function createSharedEchoStonesClient(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      offReports?.();
       started = false;
       clearPollTimer();
       abortAllInFlight();
@@ -1676,7 +1681,7 @@ export function createSharedEchoStonesClient(
     },
 
     isStoneReported(objectId: string): boolean {
-      return typeof objectId === 'string' && reportedIds.has(objectId);
+      return typeof objectId === 'string' && reported(objectId);
     },
 
     getVisibleStones(): readonly RemoteEchoStoneRecord[] {

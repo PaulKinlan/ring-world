@@ -357,6 +357,9 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [local('arcward.locale.v1')],
     { text: 'text', maxRecordBytes: 64 },
   ),
+  entry('settings', 'report-hidden', `${WEB}/player-reports`, 'Reported things hidden locally', [
+    local('arcward.report-hidden.v1'),
+  ]),
   entry(
     'settings',
     'audio-mute',

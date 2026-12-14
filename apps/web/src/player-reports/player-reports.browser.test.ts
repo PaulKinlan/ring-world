@@ -183,6 +183,23 @@ describe('player report panel', () => {
     expect(checked?.parentElement?.textContent).toBe('An echo stone');
   });
 
+  it('keeps a failed target visible for retry', async () => {
+    const ctrl = attachPlayerReports(null, {
+      pathname: '/w/retry-ring',
+      fetchFn: async () => new Response(null, { status: 429 }),
+    });
+    active.push(ctrl);
+    ctrl.panel?.open();
+    const dialog = ctrl.panel?.dialog as HTMLDialogElement;
+    dialog.querySelector<HTMLInputElement>('input[value="spam"]')?.click();
+    dialog.querySelector<HTMLFormElement>('form')?.requestSubmit();
+    await expect
+      .poll(() => dialog.querySelector<HTMLButtonElement>('.aw-report-send')?.disabled)
+      .toBe(false);
+    ctrl.panel?.open();
+    expect(dialog.textContent).toContain('retry-ring');
+  });
+
   it('asks for a reason before sending', async () => {
     const sent: unknown[] = [];
     const ctrl = attach(sent);
