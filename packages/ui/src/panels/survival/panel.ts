@@ -1,340 +1,47 @@
-// Dormant Wave M5-A Exploration Vitals & Hazard HUD (`?flags=survival`, #1330).
-// Strictly hidden (`el.hidden = true`), zero DOM nodes, zero `<style>` injection, and zero
-// per-frame work until activated via `SURVIVAL_HUD_EVENT`. Zero `@arcward/sim` imports.
+// Dormant opt-in Survival Cues, Check yourself view, and Blackout overlay
+// (`docs/tasks/ui-survival-cues.md`, #5963, `?flags=survival`, design 75 SM3).
+// Zero DOM nodes, zero `<style>` injection, and zero per-frame work until activated.
+// Zero `@arcward/sim` imports (Layer 6 UI).
 import { h, setAttr, setText } from '../../dom.ts';
-import type { Panel, PanelInstance } from '../../types.ts';
+import type { Panel } from '../../types.ts';
+import { acquireSurvivalHeadStyle, releaseSurvivalHeadStyle, SURVIVAL_HUD_CSS } from './styles.ts';
 import {
+  CUE_SEVERITY_RANK,
+  formatPackSummary,
   formatSurvivalAlertLabel,
+  formatSurvivalCue,
   formatSurvivalStatBadge,
   normalizeSurvivalHudDetail,
+  resolveNormalizedCues,
   SURVIVAL_ACTION_EVENT,
   SURVIVAL_HUD_EVENT,
   SURVIVAL_READY_EVENT,
   type SurvivalActionDetail,
   type SurvivalActionKind,
+  type SurvivalCueEntry,
+  type SurvivalCuesApi,
+  type SurvivalCuesOptions,
   type SurvivalHazardFlags,
   type SurvivalHudDetail,
+  type SurvivalNeedCueLevel,
+  type SurvivalNeedKey,
 } from './types.ts';
 
-const STYLE_ID = 'aw-survival-style';
+export { SURVIVAL_HUD_CSS };
 
-export const SURVIVAL_HUD_CSS = `
-.aw-panel.aw-p-survival {
-  min-width: 17em;
-  max-width: min(22.5em, calc(100vw - 24px));
-  max-width: min(22.5em, calc(100dvw - 24px));
-  padding: 0.62em 0.8em;
-  border-radius: var(--aw-radius, 0.8em);
-  background: var(--aw-bg, rgb(10 15 26 / var(--aw-bg-alpha, 0.86)));
-  background-color: var(--aw-bg, rgb(10 15 26 / var(--aw-bg-alpha, 0.86)));
-  color: var(--aw-text, #f4f7fc);
-  border: 1px solid var(--aw-control-line, rgb(255 255 255 / 0.26));
-}
-.aw-panel.aw-p-survival[hidden],
-html.aw-clean .aw-panel.aw-p-survival,
-body.aw-clean .aw-panel.aw-p-survival,
-body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survival,
-.aw-ui.aw-clean .aw-panel.aw-p-survival,
-.aw-clean .aw-panel.aw-p-survival {
-  display: none;
-}
-.aw-survival-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.45em;
-}
-.aw-survival-title {
-  font-size: 0.88em;
-  font-weight: 700;
-  color: #f4f7fc;
-}
-.aw-survival-badges {
-  display: flex;
-  align-items: center;
-  gap: 0.32em;
-}
-.aw-survival-alert {
-  padding: 0.12em 0.48em;
-  border-radius: 999px;
-  font-size: 0.72em;
-  font-weight: 700;
-  border: 1px solid #485b7a;
-  background: #141a28;
-  color: #86e0a2;
-}
-.aw-survival-alert[data-alert="advisory"] {
-  background: #232a18;
-  color: #fde68a;
-  border-color: #eab308;
-}
-.aw-survival-alert[data-alert="warning"] {
-  background: #332312;
-  color: #ffd089;
-  border-color: #f59e0b;
-}
-.aw-survival-alert[data-alert="critical"] {
-  background: #3d1820;
-  color: #ffd4d4;
-  border-color: #f87171;
-}
-.aw-survival-shelter {
-  font-size: 0.72em;
-  font-weight: 600;
-  color: #bfe6ff;
-}
-.aw-survival-env {
-  margin-top: 0.22em;
-  font-size: 0.75em;
-  font-variant-numeric: tabular-nums;
-  color: #cbd7ea;
-}
-.aw-survival-meters {
-  display: flex;
-  flex-direction: column;
-  gap: 0.26em;
-  margin-top: 0.42em;
-}
-.aw-survival-meter-row {
-  display: grid;
-  grid-template-columns: 4.1em 1fr 2.4em 2.7em;
-  align-items: center;
-  gap: 0.4em;
-  font-size: 0.78em;
-  font-variant-numeric: tabular-nums;
-}
-.aw-survival-meter-row[hidden] {
-  display: none;
-}
-.aw-survival-meter-label {
-  color: #dbe7f5;
-  font-weight: 600;
-}
-.aw-survival-bar {
-  height: 0.42em;
-  border-radius: 999px;
-  background: #1c2538;
-  border: 1px solid #3c4d6b;
-  overflow: hidden;
-}
-.aw-survival-fill {
-  height: 100%;
-  width: 100%;
-  background: #7fe3a8;
-  border-radius: 999px;
-}
-.aw-survival-fill[data-tier="LOW"] {
-  background: #ffc872;
-}
-.aw-survival-fill[data-tier="CRIT"] {
-  background: #ff8f8f;
-}
-.aw-survival-pct {
-  text-align: right;
-  color: #f4f7fc;
-}
-.aw-survival-tier {
-  text-align: center;
-  font-size: 0.85em;
-  font-weight: 700;
-  color: #86e0a2;
-}
-.aw-survival-tier[data-tier="LOW"] {
-  color: #ffd089;
-}
-.aw-survival-tier[data-tier="CRIT"] {
-  color: #ffb8b8;
-}
-.aw-survival-hazards {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3em;
-  margin-top: 0.38em;
-}
-.aw-survival-hazards[hidden] {
-  display: none;
-}
-.aw-survival-hazard-chip {
-  padding: 0.1em 0.44em;
-  border-radius: 0.35em;
-  background: #3d1820;
-  border: 1px solid #f87171;
-  color: #ffe2e2;
-  font-size: 0.72em;
-  font-weight: 700;
-}
-.aw-survival-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.34em;
-  margin-top: 0.44em;
-}
-.aw-ui button.aw-survival-btn,
-button.aw-survival-btn {
-  padding: 0.24em 0.58em;
-  border-radius: 0.42em;
-  border: 1px solid #596c8c;
-  background: #141a28;
-  background-color: #141a28;
-  color: #f4f7fc;
-  font-size: 0.76em;
-  font-weight: 600;
-  cursor: pointer;
-}
-.aw-ui button.aw-survival-btn:hover:not(:disabled),
-button.aw-survival-btn:hover:not(:disabled) {
-  background: #1f2a40;
-  background-color: #1f2a40;
-  border-color: #93e5ff;
-}
-.aw-ui button.aw-survival-btn:disabled,
-button.aw-survival-btn:disabled {
-  background: #1d2433;
-  background-color: #1d2433;
-  color: #9ba8bf;
-  border-color: #3a4559;
-  cursor: not-allowed;
-}
-.aw-ui button.aw-survival-respawn,
-button.aw-survival-respawn {
-  padding: 0.26em 0.68em;
-  border-radius: 0.42em;
-  border: 1px solid #ffd28a;
-  background: #f0b65a;
-  background-color: #f0b65a;
-  color: #0b111c;
-  font-size: 0.76em;
-  font-weight: 700;
-  cursor: pointer;
-}
-.aw-ui button.aw-survival-respawn[hidden],
-button.aw-survival-respawn[hidden] {
-  display: none;
-}
-.aw-ui button.aw-survival-respawn:hover:not(:disabled),
-button.aw-survival-respawn:hover:not(:disabled) {
-  background: #ffc872;
-  background-color: #ffc872;
-}
-.aw-ui button.aw-survival-btn:focus-visible,
-.aw-ui button.aw-survival-respawn:focus-visible,
-button.aw-survival-btn:focus-visible,
-button.aw-survival-respawn:focus-visible {
-  outline: 2px solid #93e5ff;
-  outline-offset: 2px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .aw-panel.aw-p-survival,
-  .aw-survival-fill,
-  .aw-ui button.aw-survival-btn,
-  .aw-ui button.aw-survival-respawn {
-    transition: none;
-    animation: none;
-  }
-}
-@media (forced-colors: active) {
-  .aw-panel.aw-p-survival,
-  .aw-survival-alert,
-  .aw-survival-alert[data-alert="advisory"],
-  .aw-survival-alert[data-alert="warning"],
-  .aw-survival-alert[data-alert="critical"] {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid CanvasText;
-  }
-  .aw-survival-hazard-chip {
-    forced-color-adjust: auto;
-    border: 1px solid Highlight;
-  }
-  .aw-survival-fill {
-    background: Highlight;
-    forced-color-adjust: none;
-  }
-  .aw-ui button.aw-survival-btn,
-  .aw-ui button.aw-survival-btn:hover:not(:disabled),
-  button.aw-survival-btn,
-  button.aw-survival-btn:hover:not(:disabled),
-  .aw-ui button.aw-survival-respawn,
-  .aw-ui button.aw-survival-respawn:hover:not(:disabled),
-  button.aw-survival-respawn,
-  button.aw-survival-respawn:hover:not(:disabled) {
-    forced-color-adjust: auto;
-    background: ButtonFace;
-    color: ButtonText;
-    border: 2px solid ButtonText;
-  }
-  .aw-ui button.aw-survival-btn:hover:not(:disabled),
-  button.aw-survival-btn:hover:not(:disabled),
-  .aw-ui button.aw-survival-respawn:hover:not(:disabled),
-  button.aw-survival-respawn:hover:not(:disabled) {
-    border-color: Highlight;
-  }
-  .aw-ui button.aw-survival-btn:disabled,
-  button.aw-survival-btn:disabled {
-    forced-color-adjust: auto;
-    background: ButtonFace;
-    color: GrayText;
-    border: 2px solid GrayText;
-  }
-  .aw-ui button.aw-survival-btn:focus-visible,
-  .aw-ui button.aw-survival-respawn:focus-visible,
-  button.aw-survival-btn:focus-visible,
-  button.aw-survival-respawn:focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
-  }
-}
-`;
-
-const CSS = SURVIVAL_HUD_CSS;
+export type SurvivalPanelHandle = SurvivalCuesApi;
 
 interface MeterRowDom {
   readonly row: HTMLElement;
   readonly fill: HTMLElement;
   readonly pct: HTMLElement;
   readonly tier: HTMLElement;
+  lastPct: number;
+  lastTier: string;
+  lastVisible: boolean;
 }
 
-const styleRefs = new WeakMap<Document, { style: HTMLStyleElement; refs: number }>();
-
-function acquireHeadStyle(doc: Document): boolean {
-  if (!doc || typeof doc.createElement !== 'function') return false;
-  const host = doc.head ?? doc.documentElement;
-  if (!host) return false;
-  const existing = styleRefs.get(doc);
-  if (existing) {
-    existing.refs += 1;
-    if (!existing.style.isConnected) {
-      host.appendChild(existing.style);
-    }
-    return true;
-  }
-  const byId =
-    typeof doc.getElementById === 'function'
-      ? (doc.getElementById(STYLE_ID) as HTMLStyleElement | null)
-      : null;
-  if (byId) {
-    styleRefs.set(doc, { style: byId, refs: 1 });
-    return true;
-  }
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = CSS;
-  host.appendChild(style);
-  styleRefs.set(doc, { style, refs: 1 });
-  return true;
-}
-
-function releaseHeadStyle(doc: Document): void {
-  const existing = styleRefs.get(doc);
-  if (!existing) return;
-  existing.refs -= 1;
-  if (existing.refs <= 0) {
-    existing.style.remove();
-    styleRefs.delete(doc);
-  }
-}
+const NEED_ORDER: readonly SurvivalNeedKey[] = ['hydration', 'nutrition', 'warmth', 'air'];
 
 const HAZARD_LABELS: ReadonlyArray<readonly [keyof SurvivalHazardFlags, string]> = [
   ['dehydrated', 'Thirsty'],
@@ -346,32 +53,63 @@ const HAZARD_LABELS: ReadonlyArray<readonly [keyof SurvivalHazardFlags, string]>
   ['incapacitated', 'Incapacitated'],
 ];
 
-export interface SurvivalPanelHandle extends PanelInstance {
-  readonly applySnapshot: (detail: SurvivalHudDetail) => void;
-}
-
 /**
- * Mount the dormant Wave M5-A Exploration Vitals & Hazard HUD inside `host`.
- * Zero DOM nodes and zero `<style>` injection until `SURVIVAL_HUD_EVENT` sets `active: true`.
+ * Mounts the dormant Survival Cues layer, Check yourself view, and Blackout overlay inside `root`.
+ * Zero DOM nodes and zero `<style>` injection until activated via `SURVIVAL_HUD_EVENT`,
+ * `openCheckYourself()`, or `showBlackout()`.
  */
-export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
-  const doc = host.ownerDocument ?? document;
-  host.hidden = true;
-  host.replaceChildren();
+export function mountSurvivalCues(
+  root: HTMLElement,
+  opts: SurvivalCuesOptions = {},
+): SurvivalCuesApi {
+  const doc = root.ownerDocument ?? document;
+  root.hidden = true;
+  root.replaceChildren();
 
   let built = false;
   let headStyleOwned = false;
   let destroyed = false;
-  let lastAnnouncedAlert = '';
-  let lastHazardKey = '';
+  let alwaysMeters = Boolean(opts.alwaysMeters ?? opts.defaultAlwaysMeters ?? false);
+  let checkOpen = alwaysMeters;
+  let manualBlackout = false;
+  let blackoutWakeLabel = opts.wakeLabel?.trim() || 'Last Camp';
 
+  const prevCues: Record<SurvivalNeedKey, SurvivalNeedCueLevel> = {
+    hydration: 'none',
+    nutrition: 'none',
+    warmth: 'none',
+    air: 'none',
+  };
+
+  let lastAlert = '';
+  let lastShelter = '';
+  let lastEnv = '';
+  let lastPack = '';
+  let lastHazardKey = '';
+  let lastCueKey = '';
+  let lastLive = '';
+  let lastDrinkDisabled = false;
+  let lastEatDisabled = false;
+  let lastRestDisabled = false;
+  let lastDown = false;
+
+  let cueBarEl: HTMLElement | null = null;
+  let cueTierEl: HTMLElement | null = null;
+  let cueTextEl: HTMLElement | null = null;
+  let cueCaptionEl: HTMLElement | null = null;
+  let checkCardEl: HTMLElement | null = null;
   let alertEl: HTMLElement | null = null;
   let shelterEl: HTMLElement | null = null;
   let envEl: HTMLElement | null = null;
+  let packEl: HTMLElement | null = null;
   let hazardsEl: HTMLElement | null = null;
   let drinkBtn: HTMLButtonElement | null = null;
   let eatBtn: HTMLButtonElement | null = null;
   let restBtn: HTMLButtonElement | null = null;
+  let alwaysMetersBtn: HTMLButtonElement | null = null;
+  let closeCheckBtn: HTMLButtonElement | null = null;
+  let blackoutEl: HTMLElement | null = null;
+  let blackoutNoteEl: HTMLElement | null = null;
   let respawnBtn: HTMLButtonElement | null = null;
   let liveEl: HTMLElement | null = null;
 
@@ -383,13 +121,14 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
 
   function emitAction(action: SurvivalActionKind): void {
     if (destroyed) return;
+    opts.onAction?.(action);
     const detail: SurvivalActionDetail = { action };
     try {
       if (typeof CustomEvent === 'function') {
         doc.dispatchEvent(new CustomEvent(SURVIVAL_ACTION_EVENT, { detail }));
       }
     } catch {
-      // Isolate throwing host listeners so survival action buttons remain responsive.
+      // Isolate throwing host listeners so action buttons remain responsive.
     }
   }
 
@@ -405,36 +144,107 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
       pct,
       tier,
     );
-    return { row, fill, pct, tier };
+    return { row, fill, pct, tier, lastPct: -1, lastTier: '', lastVisible: true };
   }
 
   function updateMeter(meter: MeterRowDom | null, value: number, visible = true): void {
     if (!meter) return;
-    meter.row.hidden = !visible;
+    if (meter.lastVisible !== visible) {
+      meter.lastVisible = visible;
+      meter.row.hidden = !visible;
+    }
     if (!visible) return;
     const pctNum = Math.round(value);
     const badge = formatSurvivalStatBadge(value);
-    meter.fill.style.width = `${pctNum}%`;
-    setAttr(meter.fill, 'data-tier', badge);
-    setText(meter.pct, `${pctNum}%`);
-    setAttr(meter.tier, 'data-tier', badge);
-    setText(meter.tier, badge);
+    if (meter.lastPct !== pctNum) {
+      meter.lastPct = pctNum;
+      meter.fill.style.width = `${pctNum}%`;
+      setText(meter.pct, `${pctNum}%`);
+    }
+    if (meter.lastTier !== badge) {
+      meter.lastTier = badge;
+      setAttr(meter.fill, 'data-tier', badge);
+      setAttr(meter.tier, 'data-tier', badge);
+      setText(meter.tier, badge);
+    }
+  }
+
+  function announce(text: string): void {
+    if (!liveEl || text === lastLive) return;
+    lastLive = text;
+    setText(liveEl, text);
+  }
+
+  function renderActiveCue(entry: SurvivalCueEntry | null): void {
+    if (!cueBarEl || !cueTierEl || !cueTextEl || !cueCaptionEl) return;
+    if (!entry) {
+      if (lastCueKey !== '') {
+        lastCueKey = '';
+        cueBarEl.hidden = true;
+      }
+      return;
+    }
+    const key = `${entry.need}:${entry.level}`;
+    if (lastCueKey !== key) {
+      lastCueKey = key;
+      cueBarEl.hidden = false;
+      setAttr(cueBarEl, 'data-cue-level', entry.level);
+      setText(cueTierEl, entry.tierLabel);
+      setText(cueTextEl, entry.text);
+      setText(cueCaptionEl, entry.caption);
+    }
+  }
+
+  function syncAlwaysMetersControl(): void {
+    if (alwaysMetersBtn) {
+      setAttr(alwaysMetersBtn, 'aria-pressed', alwaysMeters ? 'true' : 'false');
+    }
+    if (closeCheckBtn) {
+      closeCheckBtn.hidden = alwaysMeters;
+    }
+    if (checkCardEl) {
+      checkCardEl.hidden = !(alwaysMeters || checkOpen);
+    }
+  }
+
+  function syncBlackoutView(show: boolean, wakeLabel: string): void {
+    if (!blackoutEl || !blackoutNoteEl || !respawnBtn) return;
+    blackoutEl.hidden = !show;
+    respawnBtn.hidden = !show;
+    if (show) {
+      setText(
+        blackoutNoteEl,
+        `You blacked out. Wake at ${wakeLabel}; your pack remains where you fell.`,
+      );
+      setText(respawnBtn, `Wake at ${wakeLabel}`);
+    }
   }
 
   function buildDom(): void {
     if (built) return;
     built = true;
-    headStyleOwned = acquireHeadStyle(doc);
+    headStyleOwned = acquireSurvivalHeadStyle(doc);
+
+    cueTierEl = h('span', { class: 'aw-survival-cue-tier' }, 'NOTICE');
+    cueTextEl = h('span', { class: 'aw-survival-cue-text' }, '');
+    cueCaptionEl = h('div', { class: 'aw-survival-cue-caption' }, '');
+    cueBarEl = h(
+      'div',
+      { class: 'aw-survival-cue-bar', hidden: true },
+      h('div', { class: 'aw-survival-cue-top' }, cueTierEl, cueTextEl),
+      cueCaptionEl,
+    );
 
     alertEl = h('span', { class: 'aw-survival-alert', 'data-alert': 'nominal' }, 'Nominal');
     shelterEl = h('span', { class: 'aw-survival-shelter' }, 'Open Air');
     const head = h(
       'div',
       { class: 'aw-survival-head' },
-      h('span', { class: 'aw-survival-title' }, 'Exploration Vitals'),
+      h('span', { class: 'aw-survival-title' }, 'Check yourself'),
       h('div', { class: 'aw-survival-badges' }, shelterEl, alertEl),
     );
     envEl = h('div', { class: 'aw-survival-env' }, '18°C · Air 100%');
+    packEl = h('div', { class: 'aw-survival-pack' }, 'Pack: ready for the trip');
 
     hydrationMeter = createMeterRow('Water');
     nutritionMeter = createMeterRow('Food');
@@ -474,6 +284,58 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
     ) as HTMLButtonElement;
     restBtn.addEventListener('click', () => emitAction('rest-warm'));
 
+    alwaysMetersBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-survival-btn',
+        'data-action': 'toggle-always-meters',
+        'data-aw-kind': 'toggle',
+        'aria-pressed': alwaysMeters ? 'true' : 'false',
+      },
+      'Always show meters',
+    ) as HTMLButtonElement;
+    alwaysMetersBtn.addEventListener('click', () => {
+      setAlwaysMeters(!alwaysMeters);
+      emitAction('toggle-always-meters');
+    });
+
+    closeCheckBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-survival-btn',
+        'data-action': 'close-check',
+        hidden: alwaysMeters,
+      },
+      'Close',
+    ) as HTMLButtonElement;
+    closeCheckBtn.addEventListener('click', () => {
+      openCheckYourself(false);
+    });
+
+    const actionsRow = h(
+      'div',
+      { class: 'aw-survival-actions' },
+      drinkBtn,
+      eatBtn,
+      restBtn,
+      alwaysMetersBtn,
+      closeCheckBtn,
+    );
+
+    checkCardEl = h(
+      'div',
+      { class: 'aw-survival-check-card', hidden: !(alwaysMeters || checkOpen) },
+      head,
+      envEl,
+      packEl,
+      meters,
+      hazardsEl,
+      actionsRow,
+    );
+
+    blackoutNoteEl = h('p', { class: 'aw-survival-blackout-note' }, '');
     respawnBtn = h(
       'button',
       {
@@ -482,50 +344,92 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
         'data-action': 'respawn',
         hidden: true,
       },
-      'Respawn at Shelter',
+      `Wake at ${blackoutWakeLabel}`,
     ) as HTMLButtonElement;
     respawnBtn.addEventListener('click', () => emitAction('respawn'));
 
-    const actionsRow = h(
+    blackoutEl = h(
       'div',
-      { class: 'aw-survival-actions' },
-      drinkBtn,
-      eatBtn,
-      restBtn,
+      { class: 'aw-survival-blackout', hidden: true, role: 'status' },
+      h('div', { class: 'aw-survival-blackout-title' }, 'You blacked out'),
+      blackoutNoteEl,
       respawnBtn,
     );
 
     liveEl = h('div', { class: 'aw-sr-only', 'aria-live': 'polite' }, '');
 
-    host.append(head, envEl, meters, hazardsEl, actionsRow, liveEl);
+    root.append(cueBarEl, checkCardEl, blackoutEl, liveEl);
   }
 
   function applySnapshot(rawDetail: SurvivalHudDetail): void {
     if (destroyed) return;
     const detail = normalizeSurvivalHudDetail(rawDetail);
     if (!detail) return;
-    if (!detail.active || detail.visible === false) {
-      host.hidden = true;
+    if (!detail.active) {
+      manualBlackout = false;
+      root.hidden = true;
+      return;
+    }
+    if (detail.visible === false) {
+      if (!manualBlackout) root.hidden = true;
       return;
     }
     buildDom();
-    host.hidden = false;
+    root.hidden = false;
+    if (typeof detail.alwaysMeters === 'boolean' && detail.alwaysMeters !== alwaysMeters) {
+      setAlwaysMeters(detail.alwaysMeters);
+    }
 
-    if (alertEl) {
+    const nextCues = resolveNormalizedCues(detail);
+    let newestCue: SurvivalCueEntry | null = null;
+    let anyCueActive = false;
+    for (let i = 0; i < NEED_ORDER.length; i++) {
+      const need = NEED_ORDER[i] as SurvivalNeedKey;
+      const nextLevel = nextCues[need];
+      if (nextLevel !== 'none') anyCueActive = true;
+      if (
+        CUE_SEVERITY_RANK[nextLevel] > CUE_SEVERITY_RANK[prevCues[need]] &&
+        nextLevel !== 'none'
+      ) {
+        const entry = formatSurvivalCue(need, nextLevel);
+        newestCue = entry;
+        opts.onCue?.(entry);
+      }
+      prevCues[need] = nextLevel;
+    }
+    if (newestCue) {
+      renderActiveCue(newestCue);
+      announce(`${newestCue.tierLabel}: ${newestCue.text}. ${newestCue.caption}`);
+    } else if (!anyCueActive) {
+      renderActiveCue(null);
+    }
+
+    if (alertEl && lastAlert !== detail.alert) {
+      lastAlert = detail.alert;
       setAttr(alertEl, 'data-alert', detail.alert);
       setText(alertEl, formatSurvivalAlertLabel(detail.alert));
     }
-    if (shelterEl) {
-      setText(
-        shelterEl,
-        detail.pressurized ? 'Pressurized' : detail.sheltered ? 'Sheltered' : 'Open Air',
-      );
+    const nextShelter = detail.pressurized
+      ? 'Pressurized'
+      : detail.sheltered
+        ? 'Sheltered'
+        : 'Open Air';
+    if (shelterEl && lastShelter !== nextShelter) {
+      lastShelter = nextShelter;
+      setText(shelterEl, nextShelter);
     }
-    if (envEl) {
-      const airPct = Math.round(detail.airDensity * 100);
-      const dampLabel = detail.wetness >= 0.4 ? ' · Wet' : detail.wetness >= 0.15 ? ' · Damp' : '';
-      const tempC = Math.round(detail.ambientTempC) || 0;
-      setText(envEl, `${tempC}°C · Air ${airPct}%${dampLabel}`);
+    const airPct = Math.round(detail.airDensity * 100);
+    const dampLabel = detail.wetness >= 0.4 ? ' · Wet' : detail.wetness >= 0.15 ? ' · Damp' : '';
+    const tempC = Math.round(detail.ambientTempC) || 0;
+    const nextEnv = `${tempC}°C · Air ${airPct}%${dampLabel}`;
+    if (envEl && lastEnv !== nextEnv) {
+      lastEnv = nextEnv;
+      setText(envEl, nextEnv);
+    }
+    const nextPack = formatPackSummary(detail);
+    if (packEl && lastPack !== nextPack) {
+      lastPack = nextPack;
+      setText(packEl, nextPack);
     }
 
     updateMeter(hydrationMeter, detail.hydration);
@@ -557,23 +461,69 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
     }
 
     const down = detail.needsRespawn || detail.hazards.incapacitated;
-    if (drinkBtn) drinkBtn.disabled = down || detail.hydration >= 99.5;
-    if (eatBtn) eatBtn.disabled = down || detail.nutrition >= 99.5;
-    if (restBtn) restBtn.disabled = down;
-    if (respawnBtn) respawnBtn.hidden = !down;
-
-    const announceKey = `${detail.alert}:${down}:${nextHazardKey}`;
-    if (liveEl && announceKey !== lastAnnouncedAlert) {
-      lastAnnouncedAlert = announceKey;
+    if (detail.wakeLabel) blackoutWakeLabel = detail.wakeLabel;
+    if (down !== lastDown) {
+      lastDown = down;
       if (down) {
-        setText(liveEl, 'Critical condition: respawn at last shelter available.');
-      } else if (detail.alert !== 'nominal') {
-        setText(
-          liveEl,
-          `${formatSurvivalAlertLabel(detail.alert)} vitals${activeHazards.length > 0 ? `: ${activeHazards.join(', ')}` : ''}`,
-        );
+        syncBlackoutView(true, blackoutWakeLabel);
+        announce(`You blacked out. Wake at ${blackoutWakeLabel} available.`);
+      } else if (!manualBlackout) {
+        syncBlackoutView(false, blackoutWakeLabel);
       }
     }
+
+    const dDrink = down || detail.hydration >= 99.5;
+    if (drinkBtn && lastDrinkDisabled !== dDrink) {
+      lastDrinkDisabled = dDrink;
+      drinkBtn.disabled = dDrink;
+    }
+    const dEat = down || detail.nutrition >= 99.5;
+    if (eatBtn && lastEatDisabled !== dEat) {
+      lastEatDisabled = dEat;
+      eatBtn.disabled = dEat;
+    }
+    if (restBtn && lastRestDisabled !== down) {
+      lastRestDisabled = down;
+      restBtn.disabled = down;
+    }
+
+    syncAlwaysMetersControl();
+  }
+
+  function setAlwaysMeters(on: boolean): void {
+    if (destroyed) return;
+    alwaysMeters = Boolean(on);
+    checkOpen = alwaysMeters;
+    if (alwaysMeters && !built) {
+      buildDom();
+      root.hidden = false;
+    }
+    if (built) {
+      syncAlwaysMetersControl();
+    }
+  }
+
+  function openCheckYourself(open = true): void {
+    if (destroyed) return;
+    checkOpen = Boolean(open);
+    if (checkOpen) {
+      buildDom();
+      root.hidden = false;
+    }
+    if (built) {
+      syncAlwaysMetersControl();
+    }
+  }
+
+  function showBlackout(wakeLabel: string): void {
+    if (destroyed) return;
+    manualBlackout = true;
+    blackoutWakeLabel =
+      typeof wakeLabel === 'string' && wakeLabel.trim().length > 0 ? wakeLabel.trim() : 'Last Camp';
+    buildDom();
+    root.hidden = false;
+    syncBlackoutView(true, blackoutWakeLabel);
+    announce(`You blacked out. Wake at ${blackoutWakeLabel} available.`);
   }
 
   function onSurvivalEvent(ev: Event): void {
@@ -597,6 +547,9 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
   }
 
   return {
+    setAlwaysMeters,
+    openCheckYourself,
+    showBlackout,
     applySnapshot,
     render() {
       // Strictly dormant: zero per-frame DOM updates (event-driven only).
@@ -605,8 +558,7 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
       if (destroyed) return;
       destroyed = true;
       built = false;
-      lastAnnouncedAlert = '';
-      lastHazardKey = '';
+      manualBlackout = false;
       try {
         doc.removeEventListener(SURVIVAL_HUD_EVENT, onSurvivalEvent);
       } catch {
@@ -614,17 +566,27 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
       }
       if (headStyleOwned) {
         headStyleOwned = false;
-        releaseHeadStyle(doc);
+        releaseSurvivalHeadStyle(doc);
       }
-      host.replaceChildren();
-      host.hidden = true;
+      root.replaceChildren();
+      root.hidden = true;
+      cueBarEl = null;
+      cueTierEl = null;
+      cueTextEl = null;
+      cueCaptionEl = null;
+      checkCardEl = null;
       alertEl = null;
       shelterEl = null;
       envEl = null;
+      packEl = null;
       hazardsEl = null;
       drinkBtn = null;
       eatBtn = null;
       restBtn = null;
+      alwaysMetersBtn = null;
+      closeCheckBtn = null;
+      blackoutEl = null;
+      blackoutNoteEl = null;
       respawnBtn = null;
       liveEl = null;
       hydrationMeter = null;
@@ -634,6 +596,14 @@ export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
       healthMeter = null;
     },
   };
+}
+
+/**
+ * Compatibility wrapper preserving `mountSurvivalPanel(host)` for `lazy.ts` and showcase tabs,
+ * backed by the refactored Check yourself view (`defaultAlwaysMeters: true`).
+ */
+export function mountSurvivalPanel(host: HTMLElement): SurvivalPanelHandle {
+  return mountSurvivalCues(host, { defaultAlwaysMeters: true });
 }
 
 const panel: Panel = {

@@ -118,6 +118,91 @@ export function squaresLightInto(
   return squaresLightIntoTs(spec, plates, sNorm, u, timeS, out);
 }
 
+interface SquaresUniformInvariant {
+  platesRef: ShadowPlates;
+  starRef: RingSpec['star'];
+  rawWidthM: number;
+  rawRadiusM: number;
+  rawAlpha: number | undefined;
+  rawCount: number;
+  rawPeriodS: number;
+  rawPlateRadiusM: number;
+  rawAngularLength: number;
+  rawPhase: number;
+  alpha: number;
+  halfWidthOverR: number;
+  countF32: number;
+  pOverRF32: number;
+  halfLenF32: number;
+  slotAngleF32: number;
+  twAlpha: number;
+  count: number;
+  periodS: number;
+  safePhase: number;
+  dayS: number;
+  baseTurns: number;
+  phaseTurns0: number;
+}
+
+const _squaresUniformCache = new WeakMap<RingSpec, SquaresUniformInvariant>();
+
+function getSquaresUniformInvariant(spec: RingSpec, plates: ShadowPlates): SquaresUniformInvariant {
+  const star = spec?.star;
+  const rawAlpha = star?.angularRadiusRad;
+  const cached = _squaresUniformCache.get(spec);
+  if (
+    cached &&
+    cached.platesRef === plates &&
+    cached.starRef === star &&
+    Object.is(cached.rawWidthM, spec.widthM) &&
+    Object.is(cached.rawRadiusM, spec.radiusM) &&
+    Object.is(cached.rawAlpha, rawAlpha) &&
+    Object.is(cached.rawCount, plates.count) &&
+    Object.is(cached.rawPeriodS, plates.periodS) &&
+    Object.is(cached.rawPlateRadiusM, plates.plateRadiusM) &&
+    Object.is(cached.rawAngularLength, plates.angularLength) &&
+    Object.is(cached.rawPhase, plates.phase)
+  ) {
+    return cached;
+  }
+
+  const alpha = safeAlphaRad(rawAlpha ?? 0);
+  const radiusM = safeRadiusM(spec.radiusM);
+  const count = safePositive(plates.count, 1);
+  const periodS = safePositive(plates.periodS, 0);
+  const safePhase = safeFinite(plates.phase, 0);
+  const dayS = periodS > 0 ? safeRatio(periodS, count, 0) : 0;
+  const baseTurns = (count * safePhase) / TWO_PI;
+
+  const entry: SquaresUniformInvariant = {
+    platesRef: plates,
+    starRef: star,
+    rawWidthM: spec.widthM,
+    rawRadiusM: spec.radiusM,
+    rawAlpha,
+    rawCount: plates.count,
+    rawPeriodS: plates.periodS,
+    rawPlateRadiusM: plates.plateRadiusM,
+    rawAngularLength: plates.angularLength,
+    rawPhase: plates.phase,
+    alpha,
+    halfWidthOverR: safeHalfWidthOverR(spec),
+    countF32: safeF32Ratio(count, 1, 1),
+    pOverRF32: safeF32Ratio(safeNonNeg(plates.plateRadiusM), radiusM, 0),
+    halfLenF32: safeF32Ratio(0.5 * safeNonNeg(plates.angularLength), 1, 0),
+    slotAngleF32: safeF32Ratio(TWO_PI, count, 0),
+    twAlpha: SQUARES_TWILIGHT_FACTOR * alpha,
+    count,
+    periodS,
+    safePhase,
+    dayS,
+    baseTurns,
+    phaseTurns0: safeFract(baseTurns),
+  };
+  _squaresUniformCache.set(spec, entry);
+  return entry;
+}
+
 /** Packs shadow-squares light parameters into the 16-float uniform block. */
 export function squaresPackUniforms(
   spec: RingSpec,
@@ -125,36 +210,32 @@ export function squaresPackUniforms(
   timeS: number,
   out: Float32Array,
 ): void {
-  const alpha = safeAlphaRad(spec?.star?.angularRadiusRad ?? 0);
-  const radiusM = safeRadiusM(spec.radiusM);
-  const count = safePositive(plates.count, 1);
-  const periodS = safePositive(plates.periodS, 0);
-  const safePhase = safeFinite(plates.phase, 0);
+  const inv = getSquaresUniformInvariant(spec, plates);
   const safeTime = safeFinite(timeS, 0);
   // Reduce time phases modulo 1 / 2pi in float64 before writing float32 uniforms.
-  const dayS = periodS > 0 ? safeRatio(periodS, count, 0) : 0;
   const slotPhase0 =
-    dayS > 0
-      ? safeFract((count * safePhase) / TWO_PI + safeTime / dayS)
-      : safeFract((count * safePhase) / TWO_PI);
-  const plateRingAngle0 = floorMod(safePhase + TWO_PI * safeDayFrac(safeTime, periodS, 0), TWO_PI);
+    inv.dayS > 0 ? safeFract(inv.baseTurns + safeTime / inv.dayS) : inv.phaseTurns0;
+  const plateRingAngle0 = floorMod(
+    inv.safePhase + TWO_PI * safeDayFrac(safeTime, inv.periodS, 0),
+    TWO_PI,
+  );
 
   // light[0]: common header
   out[0] = LIGHT_KIND_SQUARES;
-  out[1] = alpha;
-  out[2] = safeHalfWidthOverR(spec);
+  out[1] = inv.alpha;
+  out[2] = inv.halfWidthOverR;
   out[3] = NIGHT_SKY_FLOOR;
 
   // light[1]: primary squares parameters
-  out[4] = safeF32Ratio(count, 1, 1);
-  out[5] = safeF32Ratio(safeNonNeg(plates.plateRadiusM), radiusM, 0);
-  out[6] = safeF32Ratio(0.5 * safeNonNeg(plates.angularLength), 1, 0);
+  out[4] = inv.countF32;
+  out[5] = inv.pOverRF32;
+  out[6] = inv.halfLenF32;
   out[7] = slotPhase0;
 
   // light[2]: secondary / plate-ring helpers for the sky pass
-  out[8] = safeF32Ratio(TWO_PI, count, 0);
+  out[8] = inv.slotAngleF32;
   out[9] = Number.isFinite(plateRingAngle0) ? plateRingAngle0 : 0;
-  out[10] = SQUARES_TWILIGHT_FACTOR * alpha;
+  out[10] = inv.twAlpha;
   out[11] = 0;
 
   // light[3]: reserved

@@ -1,0 +1,1696 @@
+{
+  "v": 1,
+  "generatedAtIso": "2026-12-14T03:34:17.221Z",
+  "revision": "bae1a6a46",
+  "observationWindowMs": 60000,
+  "sampleCount": 11,
+  "records": [
+    {
+      "sampleId": "default-root-desktop-cold",
+      "cohort": "default-launch",
+      "address": "/",
+      "seed": "tudir-fivin-birkus",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": false,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 2666.9,
+          "failureReason": null,
+          "roiContrast": 0.964
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 2765.1739580000003,
+          "failureReason": null,
+          "inputAtMs": 2723.1739580000003,
+          "responseLatencyMs": 42,
+          "detail": "moved=1.24m look=0.230rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "occluded-landmark",
+          "projectedPx": 59.4,
+          "roiContrast": 0
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": true,
+          "latencyMs": 4704.875,
+          "failureReason": null,
+          "attemptSteps": 2,
+          "detail": "progressed=1.2m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 4704.875,
+          "failureReason": null,
+          "detail": "lore-whisper:arcward:lore-whisper"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/default-root-desktop-cold-r0.png",
+      "errors": []
+    },
+    {
+      "sampleId": "default-root-desktop-cold",
+      "cohort": "default-launch",
+      "address": "/",
+      "seed": "golgol-kolho",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": false,
+      "repeatIndex": 1,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 2564.3,
+          "failureReason": null,
+          "roiContrast": 0.822
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 2654.039541,
+          "failureReason": null,
+          "inputAtMs": 2612.039541,
+          "responseLatencyMs": 42,
+          "detail": "moved=3276844.39m look=6.058rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "off-screen-target",
+          "projectedPx": 0
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": true,
+          "latencyMs": 2308.9450000077486,
+          "failureReason": null,
+          "attemptSteps": 2,
+          "detail": "progressed=3276844.4m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2308.9450000077486,
+          "failureReason": null,
+          "detail": "lore-whisper:arcward:lore-whisper"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/default-root-desktop-cold-r1.png",
+      "errors": []
+    },
+    {
+      "sampleId": "default-root-desktop-cold",
+      "cohort": "default-launch",
+      "address": "/",
+      "seed": "bizos-konsas-fuspol",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": false,
+      "repeatIndex": 2,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 2427.2,
+          "failureReason": null,
+          "roiContrast": 0.826
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 2483.644708,
+          "failureReason": null,
+          "inputAtMs": 2441.644708,
+          "responseLatencyMs": 42,
+          "detail": "moved=3.65m look=0.230rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": true,
+          "latencyMs": 2361.859999999404,
+          "failureReason": null,
+          "projectedPx": 118.3,
+          "roiContrast": 0.446
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": true,
+          "latencyMs": 2196.8799999952316,
+          "failureReason": null,
+          "attemptSteps": 2,
+          "detail": "progressed=3.7m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2196.8799999952316,
+          "failureReason": null,
+          "detail": "lore-whisper:arcward:lore-whisper"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/default-root-desktop-cold-r2.png",
+      "errors": []
+    },
+    {
+      "sampleId": "default-root-desktop-warm",
+      "cohort": "default-launch",
+      "address": "/",
+      "seed": "donsen-mirrilnen",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "warm",
+      "emulated": false,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 2563.8,
+          "failureReason": null,
+          "roiContrast": 0.843
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 2639.400625,
+          "failureReason": null,
+          "inputAtMs": 2597.400625,
+          "responseLatencyMs": 42,
+          "detail": "moved=3.67m look=0.230rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": true,
+          "latencyMs": 2298.7249999940395,
+          "failureReason": null,
+          "projectedPx": 118.3,
+          "roiContrast": 0.453
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": true,
+          "latencyMs": 2203.1299999952316,
+          "failureReason": null,
+          "attemptSteps": 2,
+          "detail": "progressed=3.7m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2203.1299999952316,
+          "failureReason": null,
+          "detail": "lore-whisper:arcward:lore-whisper"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/default-root-desktop-warm-r0.png",
+      "errors": []
+    },
+    {
+      "sampleId": "default-root-phone-cold",
+      "cohort": "default-launch",
+      "address": "/?q=low",
+      "seed": "polbir-zannal",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "low",
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "deviceScaleFactor": 3
+      },
+      "inputMode": "touch",
+      "device": "phone",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": true,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 1826.5,
+          "failureReason": null,
+          "roiContrast": 0.733
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 1885.0547080000033,
+          "failureReason": null,
+          "inputAtMs": 1843.0547080000033,
+          "responseLatencyMs": 42,
+          "detail": "moved=0.00m look=0.651rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": true,
+          "latencyMs": 1358.7600000053644,
+          "failureReason": null,
+          "projectedPx": 110.9,
+          "roiContrast": 0.433
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": true,
+          "latencyMs": 2286.515000000596,
+          "failureReason": null,
+          "attemptSteps": 2,
+          "detail": "progressed=0.0m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2286.515000000596,
+          "failureReason": null,
+          "detail": "first-light-step:survey"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/default-root-phone-cold-r0.png",
+      "errors": []
+    },
+    {
+      "sampleId": "random-great-meadow-desktop",
+      "cohort": "random-arrival",
+      "address": "/r/amber-hollow?class=great&t=0.35&q=high",
+      "seed": "amber-hollow",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": false,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 2506.9,
+          "failureReason": null,
+          "roiContrast": 0.932
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 2595.418708000001,
+          "failureReason": null,
+          "inputAtMs": 2553.418708000001,
+          "responseLatencyMs": 42,
+          "detail": "moved=3.58m look=0.230rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": true,
+          "latencyMs": 2371.4500000029802,
+          "failureReason": null,
+          "projectedPx": 118.3,
+          "roiContrast": 0.475
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": true,
+          "latencyMs": 2250.8500000089407,
+          "failureReason": null,
+          "attemptSteps": 2,
+          "detail": "progressed=3.6m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2250.8500000089407,
+          "failureReason": null,
+          "detail": "lore-whisper:arcward:lore-whisper"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/random-great-meadow-desktop-r0.png",
+      "errors": []
+    },
+    {
+      "sampleId": "random-storm-small-phone",
+      "cohort": "random-arrival",
+      "address": "/r/storm-span?class=small&t=0.35&q=low",
+      "seed": "storm-span",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "low",
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "deviceScaleFactor": 3
+      },
+      "inputMode": "touch",
+      "device": "phone",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": true,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 1785.3,
+          "failureReason": null,
+          "roiContrast": 0.788
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 1850.0325840000005,
+          "failureReason": null,
+          "inputAtMs": 1808.0325840000005,
+          "responseLatencyMs": 42,
+          "detail": "moved=0.00m look=0.651rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": true,
+          "latencyMs": 1320.9799999892712,
+          "failureReason": null,
+          "projectedPx": 159.9,
+          "roiContrast": 0.497
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": true,
+          "latencyMs": 2287.109999999404,
+          "failureReason": null,
+          "attemptSteps": 2,
+          "detail": "progressed=0.0m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2287.109999999404,
+          "failureReason": null,
+          "detail": "first-light-step:survey"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/random-storm-small-phone-r0.png",
+      "errors": []
+    },
+    {
+      "sampleId": "deep-link-tuned-ridge",
+      "cohort": "deep-link",
+      "address": "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+      "seed": "amber-hollow",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": false,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 1753.7,
+          "failureReason": null,
+          "roiContrast": 0.964
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 1800.1790839999994,
+          "failureReason": null,
+          "inputAtMs": 1758.1790839999994,
+          "responseLatencyMs": 42,
+          "detail": "moved=22.41m look=0.230rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "off-screen-target",
+          "projectedPx": 0
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "too-far-in-60s",
+          "attemptSteps": 2,
+          "detail": "progressed=22.4m rem=211.00830501451975m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "no-interaction-in-window"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/deep-link-tuned-ridge-r0.png",
+      "errors": []
+    },
+    {
+      "sampleId": "gallery-ref-coastal",
+      "cohort": "gallery-ref",
+      "address": "/r/solstice-bay?class=great&t=0.72&q=high",
+      "seed": "solstice-bay",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": false,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 2251.2,
+          "failureReason": null,
+          "roiContrast": 0.858
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 2304.3050839999996,
+          "failureReason": null,
+          "inputAtMs": 2262.3050839999996,
+          "responseLatencyMs": 42,
+          "detail": "moved=3.43m look=0.230rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": true,
+          "latencyMs": 2125.795000001788,
+          "failureReason": null,
+          "projectedPx": 81,
+          "roiContrast": 0.429
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": true,
+          "latencyMs": 2213.030000001192,
+          "failureReason": null,
+          "attemptSteps": 2,
+          "detail": "progressed=3.4m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2213.030000001192,
+          "failureReason": null,
+          "detail": "lore-whisper:arcward:lore-whisper"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/gallery-ref-coastal-r0.png",
+      "errors": []
+    },
+    {
+      "sampleId": "control-occluded-landmark",
+      "cohort": "synthetic-control",
+      "address": "/r/amber-hollow?class=great&t=0.35&q=high&look=180,-35",
+      "seed": "amber-hollow",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": false,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "controlKind": "occluded-landmark",
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 2149.7,
+          "failureReason": null,
+          "roiContrast": 0.813
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": true,
+          "latencyMs": 2220.7384999999995,
+          "failureReason": null,
+          "inputAtMs": 2178.7384999999995,
+          "responseLatencyMs": 42,
+          "detail": "moved=3.54m look=6.058rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "off-screen-target",
+          "projectedPx": 0
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "steep-slope-blocked",
+          "attemptSteps": 2,
+          "detail": "progressed=3.5m rem=256.4591696448191m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2229.0750000029802,
+          "failureReason": null,
+          "detail": "lore-whisper:arcward:lore-whisper"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/control-occluded-landmark-r0.png",
+      "errors": []
+    },
+    {
+      "sampleId": "control-no-effective-input",
+      "cohort": "synthetic-control",
+      "address": "/",
+      "seed": "felhannon-melgur-tarzolbu",
+      "resolvedGen": null,
+      "flags": [],
+      "tier": "high",
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "deviceScaleFactor": 2
+      },
+      "inputMode": "keyboard",
+      "device": "desktop",
+      "revision": "bae1a6a46",
+      "cacheState": "cold",
+      "emulated": false,
+      "repeatIndex": 0,
+      "observationWindowMs": 60000,
+      "adapter": "webgpu",
+      "isSoftwareAdapter": false,
+      "controlKind": "no-effective-input",
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "ok": true,
+          "latencyMs": 2511,
+          "failureReason": null,
+          "roiContrast": 0.944
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "no-effective-input",
+          "inputAtMs": 2550.167416999997,
+          "responseLatencyMs": null,
+          "detail": "moved=0.00m look=0.000rad"
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "off-screen-target",
+          "projectedPx": 0
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "ok": false,
+          "latencyMs": null,
+          "failureReason": "movement-stalled",
+          "attemptSteps": 2,
+          "detail": "progressed=0.0m rem=952.1074254366646m"
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "ok": true,
+          "latencyMs": 2335.045000001788,
+          "failureReason": null,
+          "detail": "lore-whisper:arcward:lore-whisper"
+        }
+      },
+      "menuOpensIgnored": 0,
+      "screenshotPath": ".logs/bench/first-minute-shots/control-no-effective-input-r0.png",
+      "errors": []
+    }
+  ],
+  "cohorts": [
+    {
+      "key": "all-non-control",
+      "label": "All non-control arrivals",
+      "sampleCount": 9,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 9,
+          "successCount": 9,
+          "successFraction": 1,
+          "p50Ms": 2427.2,
+          "p95Ms": 2625.9,
+          "iqrMs": 737.3,
+          "minMs": 1753.7,
+          "maxMs": 2666.9,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 9,
+          "successCount": 9,
+          "successFraction": 1,
+          "p50Ms": 2483.6,
+          "p95Ms": 2720.7,
+          "iqrMs": 754.3,
+          "minMs": 1800.2,
+          "maxMs": 2765.2,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 9,
+          "successCount": 6,
+          "successFraction": 0.667,
+          "p50Ms": 2212.3,
+          "p95Ms": 2369.1,
+          "iqrMs": 795.6,
+          "minMs": 1321,
+          "maxMs": 2371.5,
+          "failuresByReason": {
+            "occluded-landmark": 1,
+            "off-screen-target": 2
+          },
+          "failedAddresses": [
+            "/",
+            "/",
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4"
+          ]
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 9,
+          "successCount": 8,
+          "successFraction": 0.889,
+          "p50Ms": 2268.7,
+          "p95Ms": 3866.3,
+          "iqrMs": 82,
+          "minMs": 2196.9,
+          "maxMs": 4704.9,
+          "failuresByReason": {
+            "too-far-in-60s": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4"
+          ]
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 9,
+          "successCount": 8,
+          "successFraction": 0.889,
+          "p50Ms": 2268.7,
+          "p95Ms": 3866.3,
+          "iqrMs": 82,
+          "minMs": 2196.9,
+          "maxMs": 4704.9,
+          "failuresByReason": {
+            "no-interaction-in-window": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4"
+          ]
+        }
+      }
+    },
+    {
+      "key": "cohort:default-launch",
+      "label": "Cohort: default-launch",
+      "sampleCount": 5,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 5,
+          "successCount": 5,
+          "successFraction": 1,
+          "p50Ms": 2563.8,
+          "p95Ms": 2646.4,
+          "iqrMs": 137.1,
+          "minMs": 1826.5,
+          "maxMs": 2666.9,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 5,
+          "successCount": 5,
+          "successFraction": 1,
+          "p50Ms": 2639.4,
+          "p95Ms": 2742.9,
+          "iqrMs": 170.4,
+          "minMs": 1885.1,
+          "maxMs": 2765.2,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 5,
+          "successCount": 3,
+          "successFraction": 0.6,
+          "p50Ms": 2298.7,
+          "p95Ms": 2355.5,
+          "iqrMs": 501.5,
+          "minMs": 1358.8,
+          "maxMs": 2361.9,
+          "failuresByReason": {
+            "occluded-landmark": 1,
+            "off-screen-target": 1
+          },
+          "failedAddresses": [
+            "/",
+            "/"
+          ]
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 5,
+          "successCount": 5,
+          "successFraction": 1,
+          "p50Ms": 2286.5,
+          "p95Ms": 4225.7,
+          "iqrMs": 105.8,
+          "minMs": 2196.9,
+          "maxMs": 4704.9,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 5,
+          "successCount": 5,
+          "successFraction": 1,
+          "p50Ms": 2286.5,
+          "p95Ms": 4225.7,
+          "iqrMs": 105.8,
+          "minMs": 2196.9,
+          "maxMs": 4704.9,
+          "failuresByReason": {},
+          "failedAddresses": []
+        }
+      }
+    },
+    {
+      "key": "device:desktop:keyboard",
+      "label": "Device: desktop (keyboard)",
+      "sampleCount": 9,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 9,
+          "successCount": 9,
+          "successFraction": 1,
+          "p50Ms": 2506.9,
+          "p95Ms": 2625.9,
+          "iqrMs": 312.6,
+          "minMs": 1753.7,
+          "maxMs": 2666.9,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 9,
+          "successCount": 8,
+          "successFraction": 0.889,
+          "p50Ms": 2539.5,
+          "p95Ms": 2726.3,
+          "iqrMs": 359.6,
+          "minMs": 1800.2,
+          "maxMs": 2765.2,
+          "failuresByReason": {
+            "no-effective-input": 1
+          },
+          "failedAddresses": [
+            "/"
+          ]
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 9,
+          "successCount": 4,
+          "successFraction": 0.444,
+          "p50Ms": 2330.3,
+          "p95Ms": 2370,
+          "iqrMs": 108.8,
+          "minMs": 2125.8,
+          "maxMs": 2371.5,
+          "failuresByReason": {
+            "occluded-landmark": 1,
+            "off-screen-target": 4
+          },
+          "failedAddresses": [
+            "/",
+            "/",
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+            "/r/amber-hollow?class=great&t=0.35&q=high&look=180,-35",
+            "/"
+          ]
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 9,
+          "successCount": 6,
+          "successFraction": 0.667,
+          "p50Ms": 2231.9,
+          "p95Ms": 4105.9,
+          "iqrMs": 88.8,
+          "minMs": 2196.9,
+          "maxMs": 4704.9,
+          "failuresByReason": {
+            "too-far-in-60s": 1,
+            "steep-slope-blocked": 1,
+            "movement-stalled": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+            "/r/amber-hollow?class=great&t=0.35&q=high&look=180,-35",
+            "/"
+          ]
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 9,
+          "successCount": 8,
+          "successFraction": 0.889,
+          "p50Ms": 2240,
+          "p95Ms": 3875.4,
+          "iqrMs": 104.9,
+          "minMs": 2196.9,
+          "maxMs": 4704.9,
+          "failuresByReason": {
+            "no-interaction-in-window": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4"
+          ]
+        }
+      }
+    },
+    {
+      "key": "cache:cold",
+      "label": "Cache: cold",
+      "sampleCount": 10,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 10,
+          "successCount": 10,
+          "successFraction": 1,
+          "p50Ms": 2339.2,
+          "p95Ms": 2620.7,
+          "iqrMs": 602.7,
+          "minMs": 1753.7,
+          "maxMs": 2666.9,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 10,
+          "successCount": 9,
+          "successFraction": 0.9,
+          "p50Ms": 2304.3,
+          "p95Ms": 2720.7,
+          "iqrMs": 710.4,
+          "minMs": 1800.2,
+          "maxMs": 2765.2,
+          "failuresByReason": {
+            "no-effective-input": 1
+          },
+          "failedAddresses": [
+            "/"
+          ]
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 10,
+          "successCount": 5,
+          "successFraction": 0.5,
+          "p50Ms": 2125.8,
+          "p95Ms": 2369.5,
+          "iqrMs": 1003.1,
+          "minMs": 1321,
+          "maxMs": 2371.5,
+          "failuresByReason": {
+            "occluded-landmark": 1,
+            "off-screen-target": 4
+          },
+          "failedAddresses": [
+            "/",
+            "/",
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+            "/r/amber-hollow?class=great&t=0.35&q=high&look=180,-35",
+            "/"
+          ]
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 10,
+          "successCount": 7,
+          "successFraction": 0.7,
+          "p50Ms": 2286.5,
+          "p95Ms": 3986.1,
+          "iqrMs": 66.1,
+          "minMs": 2196.9,
+          "maxMs": 4704.9,
+          "failuresByReason": {
+            "too-far-in-60s": 1,
+            "steep-slope-blocked": 1,
+            "movement-stalled": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+            "/r/amber-hollow?class=great&t=0.35&q=high&look=180,-35",
+            "/"
+          ]
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 10,
+          "successCount": 9,
+          "successFraction": 0.9,
+          "p50Ms": 2286.5,
+          "p95Ms": 3756.9,
+          "iqrMs": 79.9,
+          "minMs": 2196.9,
+          "maxMs": 4704.9,
+          "failuresByReason": {
+            "no-interaction-in-window": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4"
+          ]
+        }
+      }
+    },
+    {
+      "key": "cache:warm",
+      "label": "Cache: warm",
+      "sampleCount": 1,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2563.8,
+          "p95Ms": 2563.8,
+          "iqrMs": 0,
+          "minMs": 2563.8,
+          "maxMs": 2563.8,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2639.4,
+          "p95Ms": 2639.4,
+          "iqrMs": 0,
+          "minMs": 2639.4,
+          "maxMs": 2639.4,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2298.7,
+          "p95Ms": 2298.7,
+          "iqrMs": 0,
+          "minMs": 2298.7,
+          "maxMs": 2298.7,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2203.1,
+          "p95Ms": 2203.1,
+          "iqrMs": 0,
+          "minMs": 2203.1,
+          "maxMs": 2203.1,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2203.1,
+          "p95Ms": 2203.1,
+          "iqrMs": 0,
+          "minMs": 2203.1,
+          "maxMs": 2203.1,
+          "failuresByReason": {},
+          "failedAddresses": []
+        }
+      }
+    },
+    {
+      "key": "device:phone:touch",
+      "label": "Device: phone (touch)",
+      "sampleCount": 2,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 1805.9,
+          "p95Ms": 1824.4,
+          "iqrMs": 20.6,
+          "minMs": 1785.3,
+          "maxMs": 1826.5,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 1867.5,
+          "p95Ms": 1883.3,
+          "iqrMs": 17.5,
+          "minMs": 1850,
+          "maxMs": 1885.1,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 1339.9,
+          "p95Ms": 1356.9,
+          "iqrMs": 18.9,
+          "minMs": 1321,
+          "maxMs": 1358.8,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 2286.8,
+          "p95Ms": 2287.1,
+          "iqrMs": 0.3,
+          "minMs": 2286.5,
+          "maxMs": 2287.1,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 2286.8,
+          "p95Ms": 2287.1,
+          "iqrMs": 0.3,
+          "minMs": 2286.5,
+          "maxMs": 2287.1,
+          "failuresByReason": {},
+          "failedAddresses": []
+        }
+      }
+    },
+    {
+      "key": "cohort:random-arrival",
+      "label": "Cohort: random-arrival",
+      "sampleCount": 2,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 2146.1,
+          "p95Ms": 2470.8,
+          "iqrMs": 360.8,
+          "minMs": 1785.3,
+          "maxMs": 2506.9,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 2222.7,
+          "p95Ms": 2558.1,
+          "iqrMs": 372.7,
+          "minMs": 1850,
+          "maxMs": 2595.4,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 1846.2,
+          "p95Ms": 2318.9,
+          "iqrMs": 525.2,
+          "minMs": 1321,
+          "maxMs": 2371.5,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 2269,
+          "p95Ms": 2285.3,
+          "iqrMs": 18.1,
+          "minMs": 2250.9,
+          "maxMs": 2287.1,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 2269,
+          "p95Ms": 2285.3,
+          "iqrMs": 18.1,
+          "minMs": 2250.9,
+          "maxMs": 2287.1,
+          "failuresByReason": {},
+          "failedAddresses": []
+        }
+      }
+    },
+    {
+      "key": "cohort:deep-link",
+      "label": "Cohort: deep-link",
+      "sampleCount": 1,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 1753.7,
+          "p95Ms": 1753.7,
+          "iqrMs": 0,
+          "minMs": 1753.7,
+          "maxMs": 1753.7,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 1800.2,
+          "p95Ms": 1800.2,
+          "iqrMs": 0,
+          "minMs": 1800.2,
+          "maxMs": 1800.2,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 1,
+          "successCount": 0,
+          "successFraction": 0,
+          "p50Ms": null,
+          "p95Ms": null,
+          "iqrMs": null,
+          "minMs": null,
+          "maxMs": null,
+          "failuresByReason": {
+            "off-screen-target": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4"
+          ]
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 1,
+          "successCount": 0,
+          "successFraction": 0,
+          "p50Ms": null,
+          "p95Ms": null,
+          "iqrMs": null,
+          "minMs": null,
+          "maxMs": null,
+          "failuresByReason": {
+            "too-far-in-60s": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4"
+          ]
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 1,
+          "successCount": 0,
+          "successFraction": 0,
+          "p50Ms": null,
+          "p95Ms": null,
+          "iqrMs": null,
+          "minMs": null,
+          "maxMs": null,
+          "failuresByReason": {
+            "no-interaction-in-window": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4"
+          ]
+        }
+      }
+    },
+    {
+      "key": "cohort:gallery-ref",
+      "label": "Cohort: gallery-ref",
+      "sampleCount": 1,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2251.2,
+          "p95Ms": 2251.2,
+          "iqrMs": 0,
+          "minMs": 2251.2,
+          "maxMs": 2251.2,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2304.3,
+          "p95Ms": 2304.3,
+          "iqrMs": 0,
+          "minMs": 2304.3,
+          "maxMs": 2304.3,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2125.8,
+          "p95Ms": 2125.8,
+          "iqrMs": 0,
+          "minMs": 2125.8,
+          "maxMs": 2125.8,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2213,
+          "p95Ms": 2213,
+          "iqrMs": 0,
+          "minMs": 2213,
+          "maxMs": 2213,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 1,
+          "successCount": 1,
+          "successFraction": 1,
+          "p50Ms": 2213,
+          "p95Ms": 2213,
+          "iqrMs": 0,
+          "minMs": 2213,
+          "maxMs": 2213,
+          "failuresByReason": {},
+          "failedAddresses": []
+        }
+      }
+    },
+    {
+      "key": "cohort:synthetic-control",
+      "label": "Cohort: synthetic-control",
+      "sampleCount": 2,
+      "signals": {
+        "firstFrame": {
+          "signal": "firstFrame",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 2330.4,
+          "p95Ms": 2492.9,
+          "iqrMs": 180.7,
+          "minMs": 2149.7,
+          "maxMs": 2511,
+          "failuresByReason": {},
+          "failedAddresses": []
+        },
+        "firstPlayableMovement": {
+          "signal": "firstPlayableMovement",
+          "sampleCount": 2,
+          "successCount": 1,
+          "successFraction": 0.5,
+          "p50Ms": 2220.7,
+          "p95Ms": 2220.7,
+          "iqrMs": 0,
+          "minMs": 2220.7,
+          "maxMs": 2220.7,
+          "failuresByReason": {
+            "no-effective-input": 1
+          },
+          "failedAddresses": [
+            "/"
+          ]
+        },
+        "visibleLandmark": {
+          "signal": "visibleLandmark",
+          "sampleCount": 2,
+          "successCount": 0,
+          "successFraction": 0,
+          "p50Ms": null,
+          "p95Ms": null,
+          "iqrMs": null,
+          "minMs": null,
+          "maxMs": null,
+          "failuresByReason": {
+            "off-screen-target": 2
+          },
+          "failedAddresses": [
+            "/r/amber-hollow?class=great&t=0.35&q=high&look=180,-35",
+            "/"
+          ]
+        },
+        "reachableDiscovery": {
+          "signal": "reachableDiscovery",
+          "sampleCount": 2,
+          "successCount": 0,
+          "successFraction": 0,
+          "p50Ms": null,
+          "p95Ms": null,
+          "iqrMs": null,
+          "minMs": null,
+          "maxMs": null,
+          "failuresByReason": {
+            "steep-slope-blocked": 1,
+            "movement-stalled": 1
+          },
+          "failedAddresses": [
+            "/r/amber-hollow?class=great&t=0.35&q=high&look=180,-35",
+            "/"
+          ]
+        },
+        "firstInteraction": {
+          "signal": "firstInteraction",
+          "sampleCount": 2,
+          "successCount": 2,
+          "successFraction": 1,
+          "p50Ms": 2282.1,
+          "p95Ms": 2329.7,
+          "iqrMs": 53,
+          "minMs": 2229.1,
+          "maxMs": 2335,
+          "failuresByReason": {},
+          "failedAddresses": []
+        }
+      }
+    }
+  ],
+  "controlsPassed": true,
+  "proposedThresholds": [
+    {
+      "signal": "firstFrame",
+      "scope": "all-non-control",
+      "baselineP50Ms": 2427.2,
+      "baselineIqrMs": 737.3,
+      "maxP50Ms": 3901.8,
+      "maxP95Ms": 4837.8,
+      "minSuccessFraction": 0.9,
+      "rationale": "Baseline p50=2427.2 ms, IQR=737.3 ms -> p50 ceiling = p50 + max(200, 2*IQR)"
+    },
+    {
+      "signal": "firstPlayableMovement",
+      "scope": "all-non-control",
+      "baselineP50Ms": 2483.6,
+      "baselineIqrMs": 754.3,
+      "maxP50Ms": 3992.2,
+      "maxP95Ms": 4983.6,
+      "minSuccessFraction": 0.9,
+      "rationale": "Baseline p50=2483.6 ms, IQR=754.3 ms -> p50 ceiling = p50 + max(125, 2*IQR)"
+    },
+    {
+      "signal": "visibleLandmark",
+      "scope": "all-non-control",
+      "baselineP50Ms": 2212.3,
+      "baselineIqrMs": 795.6,
+      "maxP50Ms": 3803.5,
+      "maxP95Ms": 4755.9,
+      "minSuccessFraction": 0.567,
+      "rationale": "Baseline p50=2212.3 ms, IQR=795.6 ms -> p50 ceiling = p50 + max(300, 2*IQR)"
+    },
+    {
+      "signal": "reachableDiscovery",
+      "scope": "all-non-control",
+      "baselineP50Ms": 2268.7,
+      "baselineIqrMs": 82,
+      "maxP50Ms": 3518.7,
+      "maxP95Ms": 6366.3,
+      "minSuccessFraction": 0.789,
+      "rationale": "Baseline p50=2268.7 ms, IQR=82 ms -> p50 ceiling = p50 + max(1250, 2*IQR)"
+    },
+    {
+      "signal": "firstInteraction",
+      "scope": "all-non-control",
+      "baselineP50Ms": 2268.7,
+      "baselineIqrMs": 82,
+      "maxP50Ms": 3768.7,
+      "maxP95Ms": 6866.3,
+      "minSuccessFraction": 0.789,
+      "rationale": "Baseline p50=2268.7 ms, IQR=82 ms -> p50 ceiling = p50 + max(1500, 2*IQR)"
+    }
+  ],
+  "worstArrivals": [
+    {
+      "rank": 1,
+      "sampleId": "deep-link-tuned-ridge",
+      "address": "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+      "cohort": "deep-link",
+      "device": "desktop",
+      "inputMode": "keyboard",
+      "tier": "high",
+      "failedSignals": [
+        "visibleLandmark",
+        "reachableDiscovery",
+        "firstInteraction"
+      ],
+      "failureReasons": [
+        "off-screen-target",
+        "too-far-in-60s",
+        "no-interaction-in-window"
+      ],
+      "diagnosis": "Generated First Light target is blocked by foreground terrain or sits outside initial camera frustum.",
+      "nextAction": "Check First Light vista line-of-sight against local terrain heightfield and bias arrival look toward unobstructed silhouette.",
+      "linkedFeedbackOrIssue": "apps/web/src/first-light/targets.ts (#5979)"
+    },
+    {
+      "rank": 2,
+      "sampleId": "default-root-desktop-cold",
+      "address": "/",
+      "cohort": "default-launch",
+      "device": "desktop",
+      "inputMode": "keyboard",
+      "tier": "high",
+      "failedSignals": [
+        "visibleLandmark"
+      ],
+      "failureReasons": [
+        "occluded-landmark"
+      ],
+      "diagnosis": "Generated First Light target is blocked by foreground terrain or sits outside initial camera frustum.",
+      "nextAction": "Check First Light vista line-of-sight against local terrain heightfield and bias arrival look toward unobstructed silhouette.",
+      "linkedFeedbackOrIssue": "apps/web/src/first-light/targets.ts (#5979)"
+    },
+    {
+      "rank": 3,
+      "sampleId": "default-root-desktop-cold",
+      "address": "/",
+      "cohort": "default-launch",
+      "device": "desktop",
+      "inputMode": "keyboard",
+      "tier": "high",
+      "failedSignals": [
+        "visibleLandmark"
+      ],
+      "failureReasons": [
+        "off-screen-target"
+      ],
+      "diagnosis": "Generated First Light target is blocked by foreground terrain or sits outside initial camera frustum.",
+      "nextAction": "Check First Light vista line-of-sight against local terrain heightfield and bias arrival look toward unobstructed silhouette.",
+      "linkedFeedbackOrIssue": "apps/web/src/first-light/targets.ts (#5979)"
+    }
+  ],
+  "featureCostComparison": [
+    {
+      "flag": "first-light",
+      "runtimeCostMs": null,
+      "arrivalImpact": "visibleLandmark=67%, firstInteraction=89%",
+      "attributionNote": "Arrival quality driver (#5979): frames vista and turns HUD hint into first discovery without blocking movement."
+    },
+    {
+      "flag": "lore-decoder",
+      "runtimeCostMs": null,
+      "arrivalImpact": "Provides near-spawn inscription clues & approach whispers within 45 m (#5905, #5979).",
+      "attributionNote": "GPU pass cost now coalesced (#6014); evaluate #5993 per-flag runtime attribution separately from discovery completion."
+    },
+    {
+      "flag": "world-objects (transit, building)",
+      "runtimeCostMs": null,
+      "arrivalImpact": "firstFrame p50=2427.2 ms (0 eager preload bytes added).",
+      "attributionNote": "Separates runtime GPU/sim cost (#5993) from first-minute legibility and interaction success (#5981)."
+    }
+  ]
+}

@@ -1,4 +1,9 @@
-import type { CraftTelemetry, RingSpec } from '@arcward/core';
+import {
+  type CraftTelemetry,
+  type RingSpec,
+  rotatingFrameAcceleration,
+  STANDARD_GRAVITY_MPS2,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
@@ -644,5 +649,90 @@ describe('spin-horizon UI, hotkeys, & lazy flag', () => {
     expect(rafCbs.size).toBe(1);
     handle.stop();
     expect(visListeners.size).toBe(0);
+  });
+
+  it('removes axial Coriolis, respects zero spin & open-ring R/2 frame, and tracks live view pose/spin (#6025)', () => {
+    const R = 10_000;
+    const omega = Math.sqrt(STANDARD_GRAVITY_MPS2 / R);
+    const openRing: RingSpec = {
+      ...makeGreatLiveSpec(),
+      ends: 'rim',
+      radiusM: R,
+      circumferenceM: 2 * Math.PI * R,
+      gravityG: 1,
+      spinMps: omega * R,
+    };
+
+    // Purely axial flight (velU != 0, velS = 0, velH = 0) has zero rotating-frame Coriolis.
+    const axial = sampleSpinHorizon({
+      spec: openRing,
+      presetId: 'live',
+      craft: makeCraft({ tier: 'ship', speedMps: 400, velS: 0, velU: 400, velH: 0 }),
+    });
+    expect(axial.coriolisBankDeg).toBe(0);
+    expect(axial.boostGLoad).toBeCloseTo(axial.effectiveG, 6);
+    expect(axial.direction).toBe('CROSSRING');
+
+    // Open ring at h = R/2 matches @arcward/core rotatingFrameAcceleration at rest and in climb.
+    const halfR = R * 0.5;
+    const openHalfStatic = sampleSpinHorizon({
+      spec: openRing,
+      presetId: 'live',
+      pos: { ts0: 0, s: 0, u: 0, h: halfR },
+    });
+    const coreRest = rotatingFrameAcceleration(R, omega, halfR, 0, 0);
+    expect(openHalfStatic.effectiveG).toBeCloseTo(-coreRest.aH / STANDARD_GRAVITY_MPS2, 6);
+    expect(openHalfStatic.effectiveG).toBeCloseTo(0.5, 6);
+
+    const velS = 120;
+    const velH = 40;
+    const openHalfMove = sampleSpinHorizon({
+      spec: openRing,
+      presetId: 'live',
+      pos: { ts0: 0, s: 0, u: 0, h: halfR },
+      craft: makeCraft({ tier: 'ship', speedMps: Math.hypot(velS, velH), velS, velU: 0, velH }),
+    });
+    const coreMove = rotatingFrameAcceleration(R, omega, halfR, velS, velH);
+    const expectedEffMs2 = -coreMove.aH;
+    const expectedBankDeg = (Math.atan2(coreMove.aS, expectedEffMs2) * 180) / Math.PI;
+    expect(openHalfMove.effectiveG).toBeCloseTo(expectedEffMs2 / STANDARD_GRAVITY_MPS2, 6);
+    expect(openHalfMove.coriolisBankDeg).toBeCloseTo(expectedBankDeg, 6);
+
+    // Zero-spin ring is never clamped up to 0.05 g.
+    const stoppedSpec: RingSpec = { ...openRing, spinMps: 0, gravityG: 0 };
+    expect(resolveHorizonPreset('live', stoppedSpec).gravityG).toBe(0);
+    const stoppedSample = sampleSpinHorizon({ spec: stoppedSpec, presetId: 'live' });
+    expect(stoppedSample.spinVelocityMps).toBe(0);
+    expect(stoppedSample.omegaRadS).toBe(0);
+    expect(stoppedSample.effectiveG).toBe(0);
+    expect(stoppedSample.coriolisBankDeg).toBe(0);
+
+    // attachSpinHorizon tracks live view altitude/velocity and live sim spin updates.
+    const doc = makeFakeDoc();
+    const win = makeFakeWin();
+    const viewHandlers = new Set<(msg: unknown) => void>();
+    const livePos = { ts0: 0, s: 0, u: 0, h: halfR };
+    const app = {
+      spec: openRing,
+      readLiveView: () => ({ tick: 12, pos: livePos, look: [0, 0] as const }),
+      sim: {
+        on(type: string, fn: (msg: unknown) => void) {
+          if (type === 'view') viewHandlers.add(fn);
+          return () => viewHandlers.delete(fn);
+        },
+      },
+    } as unknown as App;
+    const handle = attachSpinHorizon(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window & typeof globalThis,
+      storage: null,
+      initialVisible: true,
+    });
+    expect(handle.ui.root.textContent).toContain('0.50g');
+    for (const fn of viewHandlers) {
+      fn({ pos: livePos, look: [0, 0], timeS: 1, mode: 'fly', spinMps: 0, gravityG: 0 });
+    }
+    expect(handle.ui.root.textContent).toContain('0.00g');
+    handle.stop();
   });
 });

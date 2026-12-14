@@ -6,7 +6,6 @@ import {
   CYLINDER_G0_MPS2,
   type CylinderPhysicsSpec,
   effectiveGravityAt,
-  isClosedCylinderPhysics,
 } from '../cylinder-physics/physics.ts';
 import {
   isSoaringPosOnOptionBWindow,
@@ -382,16 +381,17 @@ export function computeGlideReach(
   const headwindMps = safeFinite(query?.headwindMps ?? 0, 0);
   const safetyMarginM = Math.max(0, safeFinite(query?.safetyMarginM ?? 30, 30));
 
-  const gSurface =
-    (spec && Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1) *
-    CYLINDER_G0_MPS2;
+  const groundSpeedMps = Math.max(2, cruiseMps - headwindMps);
+  const gSurface = Math.max(0.1 * CYLINDER_G0_MPS2, effectiveGravityAt(spec, 0));
   const fromH = safeFinite(query?.from?.h ?? 0, 0);
   const targetH = safeFinite(query?.target?.h ?? 0, 0);
 
   let gravityRatio = 1;
-  if (spec && isClosedCylinderPhysics(spec) && gSurface > 0) {
-    const localG = effectiveGravityAt(spec, fromH, 0);
-    gravityRatio = clamp(localG / gSurface, 0.05, 1);
+  if (spec && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
+    // The polar uses apparent weight at the planned ground velocity, not the
+    // stationary observer's weight. Spinward flight can exceed one rim g.
+    const vs = distanceM > 0 ? groundSpeedMps * (ds / distanceM) : 0;
+    gravityRatio = effectiveGravityAt(spec, fromH, vs) / gSurface;
   }
 
   const targetOnOptionBWindow = isSoaringPosOnOptionBWindow(spec, query?.target);
@@ -413,8 +413,10 @@ export function computeGlideReach(
     };
   }
 
-  const effectiveLD = Math.min(MAX_EFFECTIVE_GLIDE_LD, nominalLD / gravityRatio);
-  const groundSpeedMps = Math.max(2, cruiseMps - headwindMps);
+  const effectiveLD =
+    gravityRatio > 0
+      ? Math.min(MAX_EFFECTIVE_GLIDE_LD, nominalLD / gravityRatio)
+      : MAX_EFFECTIVE_GLIDE_LD;
   const trackLD = Math.min(MAX_EFFECTIVE_GLIDE_LD, effectiveLD * (groundSpeedMps / cruiseMps));
 
   const requiredAltitudeM = targetH + safetyMarginM + distanceM / Math.max(0.1, trackLD);

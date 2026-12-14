@@ -5,6 +5,7 @@ import { type Condition, deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '
 import { clamp, dsqrt } from '@arcward/detmath';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
+import { worldgenRootSeed } from '../context/seed-lineage.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { heightAt } from '../terrain/layers.ts';
 import { FOUNDATION_SHELL_MARGIN_M, foundationHeightAt } from '../volume/foundation.ts';
@@ -229,7 +230,7 @@ export function getTransitLayout(ctx: RingContext): TransitLatticeLayout {
 
   const safeSeed = typeof spec.seed === 'bigint' ? spec.seed : 0n;
   const safeGen = typeof spec.gen === 'string' ? spec.gen : '1-dev';
-  const worldSeed = deriveSeed(safeSeed, 'worldgen', safeGen);
+  const worldSeed = worldgenRootSeed({ seed: safeSeed, gen: safeGen });
   const transitSeed64 = deriveSeed(worldSeed, 'transit');
   const seed = seed32(transitSeed64);
   const edgeSeed = seed32(deriveSeed(transitSeed64, 'segments'));

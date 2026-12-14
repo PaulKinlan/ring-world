@@ -131,6 +131,8 @@ function isThreadMetric(name: string): boolean {
     name.endsWith('.tick') ||
     name.endsWith('.tickMs') ||
     name === 'ui.update' ||
+    name === 'journey.cold' ||
+    name === 'journey.warm' ||
     name === 'main.loaf' ||
     name === 'main.longtask'
   );

@@ -1,0 +1,11 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "filter-canteen",
+  "kind": "water",
+  "weightKg": 0.9,
+  "maxStack": 1,
+  "ladderStep": 3,
+  "worn": true,
+  "hydration": 60,
+  "note": "Worn filter vessel that cleans doubtful water across dry provinces."
+}

@@ -3,6 +3,7 @@
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import {
+  createGameSaveRegistry,
   createSaveRegistry,
   defineStorageSave,
   type SaveDefinition,
@@ -13,7 +14,7 @@ import {
 import { WorldFileError } from './errors.ts';
 import { exportWorld, recordRing } from './export.ts';
 import { frame, jsonFrame, recordFrame } from './frames.ts';
-import { importWorld, readWorldFile } from './import.ts';
+import { importWorld, readWorldFile, WorldRecoveryError } from './import.ts';
 import {
   FRAME_END,
   FRAME_HEADER,
@@ -250,6 +251,36 @@ describe('round trip', () => {
       MINE['arcward:building:tessaly-dawn'],
     );
     expect(theirs.local.getItem('arcward.options.v1')).toBe(MINE['arcward.options.v1']);
+  });
+
+  it('merges every progress store by record and preserves existing atlas data (#5974)', async () => {
+    const key = 'arcward.atlas.v1';
+    const game = (local: Storage) =>
+      createGameSaveRegistry({ local, session: null, idb: null, opfsRoot: null, caches: null });
+    const local = fakeStorage({ [key]: '["mine"]' });
+    const registry = game(local);
+    const incoming = fakeStorage();
+    const file = () => exportWorld({ registry: game(incoming) });
+    const merge = () => importWorld(file(), { mode: 'merge', registry });
+    const empty = await merge();
+    expect(local.getItem(key)).toBe('["mine"]');
+    for (const save of registry.listSaves({ exportedOnly: true })) {
+      if (save.kind !== 'progress') continue;
+      expect(
+        empty.sections.find((section) => section.name === save.name),
+        save.name,
+      ).toMatchObject({ mode: 'merge', removed: 0 });
+    }
+    incoming.setItem(key, '["theirs"]');
+    incoming.setItem('arcward.fasttravel.v1', '[]');
+    const conflict = await merge();
+    expect(
+      conflict.sections.find((section) => section.name === 'ring-atlas-bookmarks'),
+    ).toMatchObject({ written: 0, kept: 1, removed: 0 });
+    expect(local.getItem(key)).toBe('["mine"]');
+    expect(local.getItem('arcward.fasttravel.v1')).toBe('[]');
+    await importWorld(file(), { mode: 'replace', registry });
+    expect(local.getItem(key)).toBe('["theirs"]');
   });
 
   it('include leaves sections out on the way in and on the way out', async () => {
@@ -593,6 +624,32 @@ describe('versions', () => {
 });
 
 describe('writing fails part-way', () => {
+  it.each(['throw', 'ignore'])(
+    'detects rollback writes that %s and retains a retry',
+    async (failure) => {
+      const target = world({ 'arcward:building:mine': '{"ringKey":"mine"}' });
+      const before = target.local.snapshot();
+      const set = target.local.setItem;
+      target.local.setItem = (k, v) => {
+        if (k === 'arcward.options.v1') throw new Error('quota');
+        if (k !== 'arcward:building:mine') return set(k, v);
+        if (failure === 'throw') throw new Error('still full');
+      };
+      const result = importWorld(exportWorld({ registry: world(MINE).registry }), {
+        mode: 'replace',
+        registry: target.registry,
+      });
+      await expect(result).rejects.toMatchObject({ code: 'recovery-failed' });
+      expect(target.local.snapshot()).not.toBe(before);
+      const error = await result.catch((e: unknown) => e);
+      if (!(error instanceof WorldRecoveryError)) throw new Error('missing recovery');
+      expect(await error.retry()).toBe(false);
+      target.local.setItem = set;
+      expect(await error.retry()).toBe(true);
+      expect(target.local.snapshot()).toBe(before);
+    },
+  );
+
   it('puts back the stores already written', async () => {
     const file = await bytesOf(exportWorld({ registry: world(MINE).registry }));
     const target = world({

@@ -6,6 +6,7 @@ import { clamp, dexp } from '@arcward/detmath';
 import type { Octaves } from '@arcward/noise';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
+import { worldgenRootSeed } from '../context/seed-lineage.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import {
   isOneillOptionBClimateWindow,
@@ -380,7 +381,7 @@ export function ringClimate(ctx: RingContext): RingClimate {
 
   const safeSeed = typeof ctx.spec.seed === 'bigint' ? ctx.spec.seed : 0n;
   const safeGen = typeof ctx.spec.gen === 'string' ? ctx.spec.gen : '1-dev';
-  const climateSeed64 = deriveSeed(deriveSeed(safeSeed, 'worldgen', safeGen), 'climate');
+  const climateSeed64 = deriveSeed(worldgenRootSeed({ seed: safeSeed, gen: safeGen }), 'climate');
   const paramSeed = seed32(deriveSeed(climateSeed64, 'params'));
   const noiseSeed = seed32(deriveSeed(climateSeed64, 'noise'));
   const windSign = ringWindSign(paramSeed);

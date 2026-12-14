@@ -12,6 +12,7 @@ import {
   type PhotoSavedDetail,
 } from './boot.ts';
 import { PHOTO_MODE_STYLE_ID } from './ui.ts';
+import { canonicalViewpointRingKey, viewpointsStorageKey } from './viewpoints-store.ts';
 
 function rectsOverlap(a: DOMRect, b: DOMRect, tol = 0.5): boolean {
   return (
@@ -277,6 +278,154 @@ describe('photo-mode real Chromium layout, Clean View, Option B & mobile clamp',
       document.removeEventListener(PHOTO_BEFORE_COMPOSE_EVENT, onBefore);
       document.removeEventListener(PHOTO_SAVED_EVENT, onSaved);
       URL.createObjectURL = origCreateObjectUrl;
+      srcCanvas.width = 0;
+      srcCanvas.height = 0;
+    }
+  });
+
+  it('saves real canvas viewpoint, aligns landscape/portrait wipe comparator via pointer/arrow/toggle, and restores camera cleanly on exit (#5984)', async () => {
+    await page.viewport(1280, 720);
+    const { spec } = ringSpecFromName('amber-reach', { ringClass: 'small', generator: 'ring-v1' });
+    const vpKey = viewpointsStorageKey(canonicalViewpointRingKey(spec));
+    let pos = { ts0: 1, s: 412.5, u: -15.25, h: 36.5 };
+    let look: [number, number] = [0.65, -0.12];
+    let mode: 'walk' | 'fly' = 'fly';
+    let fovDeg = 78;
+    const savedTimeS = timeForT(spec, pos, 0.42);
+    let drawGrove = false;
+
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = 640;
+    srcCanvas.height = 360;
+    const renderFrame = () => {
+      const ctx = srcCanvas.getContext('2d') as CanvasRenderingContext2D;
+      ctx.fillStyle = '#1b3554';
+      ctx.fillRect(0, 0, srcCanvas.width, srcCanvas.height);
+      // Fixed ridge silhouette
+      ctx.fillStyle = '#5a4e42';
+      ctx.fillRect(0, 180, srcCanvas.width, 180);
+      if (drawGrove) {
+        // Planted grove appearing on "Now" side
+        ctx.fillStyle = '#2d7a47';
+        ctx.fillRect(240, 120, 160, 120);
+      }
+    };
+    renderFrame();
+
+    const app = {
+      spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: ['photo-mode'], t: 0.42 },
+      flags: ['photo-mode'],
+      get fovDeg() {
+        return fovDeg;
+      },
+      setFov(next: number) {
+        fovDeg = next;
+      },
+      sim: {
+        send: (msg: {
+          type: string;
+          pos?: typeof pos;
+          look?: [number, number];
+          mode?: 'walk' | 'fly';
+        }) => {
+          if (msg.type === 'teleport' && msg.pos && msg.look) {
+            pos = { ...msg.pos };
+            look = [msg.look[0], msg.look[1]];
+          } else if (msg.type === 'setMode' && msg.mode) {
+            mode = msg.mode;
+          }
+        },
+        on: () => () => {},
+      },
+      readLiveView: () => ({ tick: 1, pos, look }),
+      readCurrentView: () => ({ pos, look, timeS: savedTimeS + 3600, mode }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const storage = window.localStorage;
+    storage.removeItem(vpKey);
+    const ctrl = attachPhotoMode(app, {
+      doc: document,
+      win: window,
+      mountUi: true,
+      storage,
+      settleComparison: async () => undefined,
+      capture: {
+        requestRaw: async () => {
+          throw new Error('unused');
+        },
+        provider: async () => ({
+          source: srcCanvas,
+          width: srcCanvas.width,
+          height: srcCanvas.height,
+          via: 'provider',
+          nativeScale: 1,
+          release() {},
+        }),
+        dispose() {},
+      },
+    });
+
+    try {
+      ctrl.setActive(true);
+      const saveRes = await ctrl.saveViewpoint?.('Valley Overlook');
+      expect(saveRes?.ok).toBe(true);
+      const vpId = saveRes?.record?.id;
+      if (!vpId) throw new Error('expected saved id');
+
+      // Move away, switch to portrait viewport & grow the grove.
+      await page.viewport(390, 844);
+      srcCanvas.width = 390;
+      srcCanvas.height = 844;
+      drawGrove = true;
+      renderFrame();
+      pos = { ts0: 4, s: 12, u: 45, h: 6 };
+      look = [0.1, 0.2];
+      mode = 'walk';
+      fovDeg = 84;
+
+      const cmp = await ctrl.compareViewpoint?.(vpId);
+      expect(cmp?.status).toBe('compared');
+      expect(ctrl.comparing).toBe(true);
+
+      const backdrop = document.querySelector<HTMLElement>('[data-photo-compare="backdrop"]');
+      const divider = document.querySelector<HTMLElement>('[data-compare-divider="1"]');
+      const handle = document.querySelector<HTMLElement>('.aw-tan-handle');
+      const toggleBtn = document.querySelector<HTMLButtonElement>('[data-compare-toggle="1"]');
+      expect(backdrop?.hidden).toBe(false);
+      expect(divider?.getAttribute('aria-valuenow')).toBe('50');
+      expect(handle?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      expect(handle?.getBoundingClientRect().width).toBeGreaterThanOrEqual(43.5);
+      expect(toggleBtn?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+
+      divider?.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', bubbles: true }));
+      expect(divider?.getAttribute('aria-valuenow')).toBe('55');
+      toggleBtn?.click();
+      expect(divider?.getAttribute('aria-valuenow')).toBe('0');
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+      expect(ctrl.comparing).toBe(false);
+      expect(backdrop?.hidden).toBe(true);
+      expect(pos).toEqual({ ts0: 4, s: 12, u: 45, h: 6 });
+      expect(mode).toBe('walk');
+      expect(fovDeg).toBe(84);
+
+      const overlay = document.querySelector<HTMLElement>('.aw-photo-overlay');
+      const drawer = document.querySelector<HTMLElement>('.aw-photo-drawer');
+      const hudBtn = drawer?.querySelector<HTMLButtonElement>('.aw-photo-btn');
+      expect(overlay).not.toBeNull();
+      expect(drawer?.hidden).toBe(false);
+      expect(overlay ? getComputedStyle(overlay).zIndex : '').toBe('50');
+      expect(hudBtn?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      ctrl.setActive(false);
+      expect(overlay ? getComputedStyle(overlay).zIndex : '').toBe('15');
+
+      expect(ctrl.deleteViewpoint?.(vpId)).toBe(true);
+      expect(ctrl.viewpoints?.length).toBe(0);
+    } finally {
+      await page.viewport(1280, 720);
+      ctrl.stop();
       srcCanvas.width = 0;
       srcCanvas.height = 0;
     }

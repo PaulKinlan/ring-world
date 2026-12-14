@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "builder-part",
+  "needs": [
+    { "item": "rock", "count": 3 },
+    { "item": "clay", "count": 2 },
+    { "item": "salvage", "count": 1 }
+  ],
+  "at": "workstation",
+  "makes": "builder-part",
+  "count": 2,
+  "note": "Assemble dressed stone and salvage bracing for cold-strip shelters."
+}

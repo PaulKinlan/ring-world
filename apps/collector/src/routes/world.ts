@@ -10,6 +10,7 @@
 import type { Env } from '../env.ts';
 import { attributed, type WorldActor, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
+import { countHidden } from '../lib/count-hidden.ts';
 import {
   checkDualRateLimit,
   clientIpRateKey,
@@ -18,6 +19,21 @@ import {
 } from '../lib/rate-limit.ts';
 import { notifyRegionChanged } from '../lib/region-notify.ts';
 import {
+  diagnoseUninsertedWorldOp,
+  formatServerTiming,
+  getCommittedOp,
+  insertWorldOpReturning,
+  REGION_CAPS,
+  rememberCommittedOp,
+  rowToOp,
+  sameOpIdentity,
+  WORLD_OP_SELECT_COLS,
+  type WorldOpDbRow,
+  type WorldOpRecord,
+  type WorldOpsOutcome,
+  type WorldOpsTiming,
+} from './world-ops-db.ts';
+import {
   checkWorldOpInput,
   isWorldOpKind,
   parseAuthorId,
@@ -25,81 +41,29 @@ import {
   parseRingKey,
   WORLD_MAX_OP_BYTES,
   WORLD_REGION_EDGE_M,
-  type WorldAuthorKind,
   type WorldOpKind,
 } from './world-validate.ts';
 
 export const WORLD_ENDPOINT_PREFIX = '/_/w/';
+export type { WorldOpRecord, WorldOpsOutcome, WorldOpsTiming };
 export { WORLD_REGION_EDGE_M };
 
 /** Default and upper-bound page sizes for region op-log queries. */
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 200;
+const SLOW_OPS_LOG_MS = 250;
 
 /** Isolate-scoped rate limiters: humans get 12 burst + 0.5/s; agents get 4 burst + 0.1/s; IP bucket caps rotated authorIds. */
 const humanLimiter = new RateLimiter(12, 0.5);
 const agentLimiter = new RateLimiter(4, 0.1);
 const opsIpLimiter = new RateLimiter(60, 2);
 
-/** Per-region active create-op density caps by kind and actor kind (MP2/anti-griefing). */
-const REGION_CAPS: Readonly<Record<WorldOpKind, Readonly<Record<WorldAuthorKind, number>>>> = {
-  cairn: { human: 8, agent: 4 },
-  'echo-stone': { human: 8, agent: 4 },
-  marking: { human: 32, agent: 16 },
-  'craft-ghost': { human: 16, agent: 4 },
-};
-
-const CREATE_ACTIONS: Readonly<Record<WorldOpKind, string>> = {
-  cairn: 'place',
-  'echo-stone': 'place',
-  marking: 'stamp',
-  'craft-ghost': 'publish',
-};
-
-const REMOVE_ACTIONS: Readonly<Record<WorldOpKind, string>> = {
-  cairn: 'remove',
-  'echo-stone': 'remove',
-  marking: 'erase',
-  'craft-ghost': 'remove',
-};
-
-export interface WorldOpRecord {
-  readonly seq: number;
-  readonly ringKey: string;
-  readonly rs: number;
-  readonly ru: number;
-  readonly kind: WorldOpKind;
-  readonly action: string;
-  readonly entityId: string;
-  readonly clientOpId: string;
-  readonly authorId: string;
-  readonly authorKind: WorldAuthorKind;
-  readonly simTimeS: number;
-  readonly createdAt: number;
-  readonly payload: Record<string, unknown>;
-}
-
-interface WorldOpDbRow {
-  seq: number;
-  ring_key: string;
-  rs: number;
-  ru: number;
-  kind: string;
-  action: string;
-  entity_id: string;
-  client_op_id: string;
-  author_id: string;
-  author_kind: string;
-  sim_time_s: number;
-  created_at: number;
-  payload_json: string;
-}
-
 export interface WorldHandlerOptions {
   readonly humanLimiter?: RateLimiter;
   readonly agentLimiter?: RateLimiter;
   readonly ipLimiter?: RateLimiter;
   readonly now?: () => number;
+  readonly onTiming?: (timing: WorldOpsTiming) => void;
 }
 
 function worldDb(env: Env): D1Database {
@@ -117,68 +81,6 @@ function parseNonNegSafeInt(raw: string | null, fallback: number): number | null
   if (!/^\d+$/.test(raw.trim())) return null;
   const n = Number(raw.trim());
   return Number.isSafeInteger(n) && n >= 0 ? n : null;
-}
-
-function decodePayload(raw: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // Fall through to empty payload for corrupted legacy rows.
-  }
-  return {};
-}
-
-function rowToOp(row: WorldOpDbRow): WorldOpRecord {
-  return {
-    seq: Number(row.seq),
-    ringKey: String(row.ring_key),
-    rs: Number(row.rs),
-    ru: Number(row.ru),
-    kind: row.kind as WorldOpKind,
-    action: String(row.action),
-    entityId: String(row.entity_id),
-    clientOpId: String(row.client_op_id),
-    authorId: String(row.author_id),
-    authorKind: row.author_kind === 'agent' ? 'agent' : 'human',
-    simTimeS: Number(row.sim_time_s),
-    createdAt: Number(row.created_at),
-    payload: decodePayload(String(row.payload_json)),
-  };
-}
-
-/**
- * Counts currently active (created, not later removed, not hidden) entities of `kind`
- * inside `(ringKey, rs, ru)` (optionally filtered to `authorKind === 'agent'`).
- */
-async function countActiveEntitiesInRegion(
-  db: D1Database,
-  ringKey: string,
-  rs: number,
-  ru: number,
-  kind: WorldOpKind,
-  agentOnly: boolean,
-): Promise<number> {
-  const createAction = CREATE_ACTIONS[kind];
-  const removeAction = REMOVE_ACTIONS[kind];
-  const agentClause = agentOnly ? " AND w.author_kind = 'agent'" : '';
-  const sql =
-    'SELECT COUNT(DISTINCT w.entity_id) AS cnt FROM world_ops w ' +
-    'WHERE w.ring_key = ? AND w.rs = ? AND w.ru = ? AND w.kind = ? AND w.hidden = 0 ' +
-    `AND w.action = ?${agentClause} ` +
-    'AND NOT EXISTS (' +
-    '  SELECT 1 FROM world_ops r ' +
-    '  WHERE r.ring_key = w.ring_key AND r.kind = w.kind AND r.entity_id = w.entity_id ' +
-    '    AND r.hidden = 0 AND r.action = ? AND r.seq > w.seq' +
-    ')';
-  const res = await db
-    .prepare(sql)
-    .bind(ringKey, rs, ru, kind, createAction, removeAction)
-    .all<{ cnt: number }>();
-  const raw = res.results?.[0]?.cnt;
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
 }
 
 async function handleRegionGet(
@@ -219,8 +121,7 @@ async function handleRegionGet(
   binds.push(limit + 1);
 
   const sql =
-    'SELECT seq, ring_key, rs, ru, kind, action, entity_id, client_op_id, ' +
-    'author_id, author_kind, sim_time_s, created_at, payload_json ' +
+    `SELECT ${WORLD_OP_SELECT_COLS} ` +
     `FROM world_ops WHERE ${clauses.join(' AND ')} ORDER BY seq ASC LIMIT ?`;
 
   const db = worldDb(env);
@@ -250,49 +151,84 @@ async function handleOpsPost(
   env: Env,
   opts: WorldHandlerOptions,
   actor: WorldActor,
+  authMs = 0,
 ): Promise<Response> {
+  const reqStart = performance.now();
+  let parseMs = 0;
+  let rateLimitMs = 0;
+  let dbMs = 0;
+  let notifyMs = 0;
+  let dbRoundTrips = 0;
+
+  const finish = (status: number, outcome: WorldOpsOutcome, body: unknown): Response => {
+    const totalMs = authMs + (performance.now() - reqStart);
+    const timing: WorldOpsTiming = {
+      status,
+      outcome,
+      dbRoundTrips,
+      authMs,
+      parseMs,
+      rateLimitMs,
+      dbMs,
+      notifyMs,
+      totalMs,
+    };
+    opts.onTiming?.(timing);
+    if (env.ENV !== 'dev' && totalMs >= SLOW_OPS_LOG_MS) {
+      console.log(
+        JSON.stringify({
+          arcward: 'world-ops-slow',
+          status,
+          outcome,
+          dbRoundTrips,
+          authMs: Math.round(authMs * 100) / 100,
+          parseMs: Math.round(parseMs * 100) / 100,
+          rateLimitMs: Math.round(rateLimitMs * 100) / 100,
+          dbMs: Math.round(dbMs * 100) / 100,
+          notifyMs: Math.round(notifyMs * 100) / 100,
+          totalMs: Math.round(totalMs * 100) / 100,
+        }),
+      );
+    }
+    const res = noStoreJson(body, status);
+    res.headers.set('Server-Timing', formatServerTiming(timing));
+    return res;
+  };
+
+  const parseStart = performance.now();
   const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
   if (ct !== 'application/json') {
-    return noStoreJson({ error: 'unsupported content type' }, 415);
+    parseMs = performance.now() - parseStart;
+    return finish(415, 'invalid', { error: 'unsupported content type' });
   }
   let text: string;
   try {
     text = await readLimited(request, WORLD_MAX_OP_BYTES);
   } catch (e) {
-    if (e instanceof TooLarge) return noStoreJson({ error: 'op body over 64 KB' }, 413);
-    return noStoreJson({ error: 'invalid body' }, 400);
+    parseMs = performance.now() - parseStart;
+    if (e instanceof TooLarge) return finish(413, 'invalid', { error: 'op body over 64 KB' });
+    return finish(400, 'invalid', { error: 'invalid body' });
   }
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
-    return noStoreJson({ error: 'body is not JSON' }, 400);
+    parseMs = performance.now() - parseStart;
+    return finish(400, 'invalid', { error: 'body is not JSON' });
   }
   const checked = checkWorldOpInput(attributed(raw, actor));
-  if (!checked.ok) return noStoreJson({ error: checked.error }, 400);
+  parseMs = performance.now() - parseStart;
+  if (!checked.ok) return finish(400, 'invalid', { error: checked.error });
   const op = checked.value;
 
   const db = worldDb(env);
-  // Check idempotent retry first so safe retries never burn rate-limit tokens or fail density caps.
-  const existingRes = await db
-    .prepare(
-      'SELECT seq, ring_key, rs, ru, kind, action, entity_id, client_op_id, ' +
-        'author_id, author_kind, sim_time_s, created_at, payload_json ' +
-        'FROM world_ops WHERE ring_key = ? AND client_op_id = ?',
-    )
-    .bind(ringKey, op.clientOpId)
-    .all<WorldOpDbRow>();
-  const existing = existingRes.results?.[0];
-  if (existing) {
-    if (
-      existing.kind !== op.kind ||
-      existing.action !== op.action ||
-      existing.entity_id !== op.entityId ||
-      existing.author_id !== op.authorId
-    ) {
-      return noStoreJson({ error: 'clientOpId already used by a different op' }, 409);
+  // Check isolate-local committed LRU first so safe retries skip D1 + RL tokens cleanly.
+  const cached = getCommittedOp(db, ringKey, op.clientOpId);
+  if (cached) {
+    if (!sameOpIdentity(cached, op)) {
+      return finish(409, 'conflict', { error: 'clientOpId already used by a different op' });
     }
-    return noStoreJson({ ok: true, duplicate: true, op: rowToOp(existing) }, 200);
+    return finish(200, 'duplicate', { ok: true, duplicate: true, op: rowToOp(cached) });
   }
 
   const now = (opts.now ?? Date.now)();
@@ -302,6 +238,7 @@ async function handleOpsPost(
     op.authorKind === 'agent'
       ? (opts.agentLimiter ?? agentLimiter)
       : (opts.humanLimiter ?? humanLimiter);
+  const rlStart = performance.now();
   const rl = await checkDualRateLimit({
     identityMemory: tokenBucketQuota(limiter, `${op.authorKind}:${op.authorId}`, now),
     ipMemory: tokenBucketQuota(ipLim, ipKey, now),
@@ -314,109 +251,70 @@ async function handleOpsPost(
       key: `wops:ip:${ipKey}`,
     },
   });
+  rateLimitMs = performance.now() - rlStart;
   if (!rl.allowed) {
-    return noStoreJson({ error: 'rate limited' }, 429);
+    return finish(429, 'rate_limited', { error: 'rate limited' });
   }
 
-  if (op.isCreateAction) {
-    const totalCap = REGION_CAPS[op.kind].human;
-    const totalActive = await countActiveEntitiesInRegion(
-      db,
-      ringKey,
-      op.rs,
-      op.ru,
-      op.kind,
-      false,
-    );
-    if (totalActive >= totalCap) {
-      return noStoreJson({ error: `region ${op.kind} capacity reached (${totalCap})` }, 409);
-    }
-    if (op.authorKind === 'agent') {
-      const agentCap = REGION_CAPS[op.kind].agent;
-      const agentActive = await countActiveEntitiesInRegion(
-        db,
-        ringKey,
-        op.rs,
-        op.ru,
-        op.kind,
-        true,
-      );
-      if (agentActive >= agentCap) {
-        return noStoreJson(
-          { error: `region agent ${op.kind} capacity reached (${agentCap})` },
-          409,
-        );
-      }
-    }
-  }
-
-  // A new placement cannot steal an existing id. Check in the same statement as the write.
-  const payloadJson = JSON.stringify(op.payload);
-  const insertRes = await db
-    .prepare(
-      'INSERT OR IGNORE INTO world_ops ' +
-        '(ring_key, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, payload_json) ' +
-        `SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-         WHERE ? = COALESCE((SELECT author_id FROM world_ops
-           WHERE ring_key = ? AND kind = ? AND entity_id = ? AND action = ? AND hidden = 0
-           ORDER BY seq DESC LIMIT 1), ?)`,
-    )
-    .bind(
-      ringKey,
-      op.rs,
-      op.ru,
-      op.kind,
-      op.action,
-      op.entityId,
-      op.clientOpId,
-      op.authorId,
-      op.authorKind,
-      op.simTimeS,
-      now,
-      payloadJson,
-      op.authorId,
-      ringKey,
-      op.kind,
-      op.entityId,
-      CREATE_ACTIONS[op.kind],
-      op.action === CREATE_ACTIONS[op.kind] ? op.authorId : null,
-    )
-    .run();
-
-  const storedRes = await db
-    .prepare(
-      'SELECT seq, ring_key, rs, ru, kind, action, entity_id, client_op_id, ' +
-        'author_id, author_kind, sim_time_s, created_at, payload_json ' +
-        'FROM world_ops WHERE ring_key = ? AND client_op_id = ?',
-    )
-    .bind(ringKey, op.clientOpId)
-    .all<WorldOpDbRow>();
-  const stored = storedRes.results?.[0];
-  if (!stored) {
-    return noStoreJson({ error: 'cannot modify entity without ownership' }, 403);
-  }
-  const inserted = Number(insertRes.meta?.changes ?? 0) > 0;
-  if (
-    !inserted &&
-    (stored.kind !== op.kind ||
-      stored.action !== op.action ||
-      stored.entity_id !== op.entityId ||
-      stored.author_id !== op.authorId)
-  ) {
-    return noStoreJson({ error: 'clientOpId already used by a different op' }, 409);
-  }
-  if (inserted) {
+  // Single-statement atomic write: validates idempotency, ownership, and density caps
+  // in one D1 round trip and returns the inserted row (including assigned `seq`).
+  const dbStart = performance.now();
+  dbRoundTrips += 1;
+  const insertedRow = await insertWorldOpReturning(db, ringKey, op, now);
+  if (insertedRow) {
+    dbMs = performance.now() - dbStart;
+    rememberCommittedOp(db, insertedRow);
+    const notifyStart = performance.now();
     await notifyRegionChanged(
       env,
       ringKey,
-      stored.rs,
-      stored.ru,
+      insertedRow.rs,
+      insertedRow.ru,
       'ops',
-      stored.seq,
-      stored.author_kind,
+      insertedRow.seq,
+      insertedRow.author_kind,
     );
+    notifyMs = performance.now() - notifyStart;
+    return finish(201, 'created', { ok: true, duplicate: false, op: rowToOp(insertedRow) });
   }
-  return noStoreJson({ ok: true, duplicate: !inserted, op: rowToOp(stored) }, inserted ? 201 : 200);
+
+  // Uncommon fallback (cross-isolate duplicate, conflict, cap reached, or ownership denied):
+  // diagnose exact cause in one combined read round trip.
+  dbRoundTrips += 1;
+  const diag = await diagnoseUninsertedWorldOp(db, ringKey, op);
+  dbMs = performance.now() - dbStart;
+
+  if (diag && typeof diag.seq === 'number') {
+    const existingRow: WorldOpDbRow = { ...diag, seq: diag.seq };
+    rememberCommittedOp(db, existingRow);
+    if (!sameOpIdentity(existingRow, op)) {
+      return finish(409, 'conflict', { error: 'clientOpId already used by a different op' });
+    }
+    return finish(200, 'duplicate', { ok: true, duplicate: true, op: rowToOp(existingRow) });
+  }
+  const totalCap = REGION_CAPS[op.kind].human;
+  const agentCap = REGION_CAPS[op.kind].agent;
+  if (op.isCreateAction && diag) {
+    const totalActive =
+      typeof diag.total_active === 'number' && Number.isFinite(diag.total_active)
+        ? diag.total_active
+        : 0;
+    if (totalActive >= totalCap) {
+      return finish(409, 'capacity', { error: `region ${op.kind} capacity reached (${totalCap})` });
+    }
+    if (op.authorKind === 'agent') {
+      const agentActive =
+        typeof diag.agent_active === 'number' && Number.isFinite(diag.agent_active)
+          ? diag.agent_active
+          : 0;
+      if (agentActive >= agentCap) {
+        return finish(409, 'capacity', {
+          error: `region agent ${op.kind} capacity reached (${agentCap})`,
+        });
+      }
+    }
+  }
+  return finish(403, 'forbidden', { error: 'cannot modify entity without ownership' });
 }
 
 /** Routes `/_/w/:ringKey/region/:rs/:ru` (`GET`) and `/_/w/:ringKey/ops` (`POST`). */
@@ -441,8 +339,9 @@ export async function handleWorld(
 
   if (segs.length === 2 && segs[1] === 'ops') {
     if (request.method !== 'POST') return methodNotAllowed('POST');
+    const authStart = performance.now();
     return withWorldActor(request, env, (actor) =>
-      handleOpsPost(request, ringKey, env, opts, actor),
+      handleOpsPost(request, ringKey, env, opts, actor, performance.now() - authStart),
     );
   }
 
@@ -472,22 +371,16 @@ export async function rollbackAuthorOps(
   const safeAuthor = parseAuthorId(authorId);
   if (!safeAuthor) throw new RangeError('rollbackAuthorOps: invalid authorId');
   const agent = /^p_[0-9a-f]{32}$/.test(safeAuthor) ? `agent:${safeAuthor}:1` : safeAuthor;
-  if (ringKey !== undefined) {
-    const safeRing = parseRingKey(ringKey);
-    if (!safeRing) throw new RangeError('rollbackAuthorOps: invalid ringKey');
-    const res = await db
-      .prepare(
-        'UPDATE world_ops SET hidden = 1 WHERE author_id IN (?,?) AND ring_key = ? AND hidden = 0',
-      )
-      .bind(safeAuthor, agent, safeRing)
-      .run();
-    return Number(res.meta?.changes ?? 0);
-  }
-  const res = await db
-    .prepare('UPDATE world_ops SET hidden = 1 WHERE author_id IN (?,?) AND hidden = 0')
-    .bind(safeAuthor, agent)
-    .run();
-  return Number(res.meta?.changes ?? 0);
+  const safeRing = ringKey === undefined ? undefined : parseRingKey(ringKey);
+  if (safeRing === null) throw new RangeError('rollbackAuthorOps: invalid ringKey');
+  if (safeAuthor === 'moderation') return 0;
+  const sql = 'UPDATE world_ops SET hidden = 1 WHERE author_id IN (?,?) AND hidden = 0';
+  return countHidden(
+    db,
+    safeRing
+      ? db.prepare(`${sql} AND ring_key = ?`).bind(safeAuthor, agent, safeRing)
+      : db.prepare(sql).bind(safeAuthor, agent),
+  );
 }
 
 /** Admin API handler (`POST /admin/api/world/rollback`, behind Cloudflare Access). */

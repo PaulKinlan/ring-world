@@ -20,14 +20,14 @@ const COARSE_PER_DAY = 48;
 const LEVELS = [ECLIPSE_BELOW, FIRST_LIGHT_FROM, FIRST_LIGHT_TO] as const;
 const scratch = createLightSample();
 
-interface LightScan {
+export interface LightScan {
   /** Crossings per level in `LEVELS`, each sorted by time. */
   readonly byLevel: readonly Crossing[][];
   readonly kind: RingSpec['light']['kind'];
   readonly dayS: number;
 }
 
-function scanLight(query: UpcomingQuery): LightScan | null {
+export function scanLight(query: UpcomingQuery): LightScan | null {
   const cached = query.shared.get('light');
   if (cached !== undefined) return cached as LightScan | null;
   const spec = query.ctx.ring.spec;

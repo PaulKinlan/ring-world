@@ -152,7 +152,9 @@ export function createRingAlerts(options: RingAlertsOptions = {}): RingAlertsCon
   };
 
   const setKind = async (kind: UpcomingKind, on: boolean): Promise<string> => {
-    if (!ALERT_KINDS.includes(kind)) return '';
+    if (!ALERT_KINDS.includes(kind)) {
+      return `Push notifications are not enabled for ${KIND_WORDS[kind] ?? kind} yet; watch them in the calendar.`;
+    }
     if (!on) {
       commit({ ...state, kinds: state.kinds.filter((k) => k !== kind) });
       obs.event('ring-alerts.kind', { kind, on: false });

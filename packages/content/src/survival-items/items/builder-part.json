@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "builder-part",
+  "kind": "part",
+  "weightKg": 2.2,
+  "maxStack": 8,
+  "ladderStep": 4,
+  "note": "Refined builders' structural part crafted with salvage for cold-strip shelters and stations."
+}

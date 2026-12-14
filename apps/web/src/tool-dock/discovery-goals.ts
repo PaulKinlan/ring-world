@@ -1,8 +1,26 @@
 // Discovery & Goals section inside `Tools` (`tool-dock`), zero-reload Waypoints launcher,
-// and quiet 1-line post-`first-light:next` continuation prompt (`#5375`, #5106-safe).
+// and quiet 1-line post-`first-light:next` continuation prompt (`#5375`, `#5979`, #5106-safe).
 import type { RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
+import type { LoreJourneyClueEventDetail, LoreJourneyClueSummary } from '../lore-decoder/types.ts';
 import { isFlagOptedOut, resolveNextDiscoveryGoals } from './discovery-catalog.ts';
+import { buildClueNextPromptHost, saveClueCustomPin, syncClueRowDom } from './discovery-clue-ui.ts';
+import {
+  acquireDiscoveryStyle,
+  attachBusListener,
+  DISCOVERY_GOAL_TOOL_IDS,
+  dispatchBusEvent,
+  FIRST_LIGHT_NEXT_EVENT,
+  FIRST_LIGHT_NEXT_HOST_CLASS,
+  isCleanDoc,
+  LORE_JOURNEY_CLUE_EVENT,
+  LORE_OPEN_CLUE_EVENT,
+  LORE_SET_WAYPOINT_EVENT,
+  NEXT_PROMPT_TIMEOUT_MS,
+  nodeContains,
+  releaseDiscoveryStyle,
+  safeRingKey,
+} from './discovery-css.ts';
 
 export type { NextDiscoveryGoalsInput, ToolDockCatalogEntry } from './discovery-catalog.ts';
 export {
@@ -11,198 +29,6 @@ export {
   isFirstLapEligible,
   resolveNextDiscoveryGoals,
 } from './discovery-catalog.ts';
-
-const DISCOVERY_GOALS_STYLE_ID = 'aw-tool-dock-discovery-style';
-const FIRST_LIGHT_NEXT_HOST_CLASS = 'aw-fl-next';
-const FIRST_LIGHT_NEXT_EVENT = 'first-light:next';
-const NEXT_PROMPT_TIMEOUT_MS = 12_000;
-
-const DISCOVERY_GOAL_TOOL_IDS: ReadonlySet<string> = new Set([
-  'vista-hunts',
-  'first-lap',
-  'waypoints',
-]);
-
-const DISCOVERY_GOALS_CSS = `
-details.aw-tooldock-discovery {
-  border: 1px solid rgba(147, 229, 255, 0.24);
-  border-radius: 0.55em;
-  background: #0f1625;
-  padding: 0.3rem 0.45rem;
-}
-summary.aw-tooldock-discovery-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  min-height: 36px;
-  padding: 0.2rem 0.35rem;
-  font-size: 0.88em;
-  font-weight: 600;
-  color: #cfe8ff;
-  cursor: pointer;
-  list-style: none;
-  border-radius: 0.4em;
-}
-summary.aw-tooldock-discovery-summary::-webkit-details-marker { display: none; }
-summary.aw-tooldock-discovery-summary::after {
-  content: '+';
-  font-size: 1em;
-  color: #93e5ff;
-}
-details.aw-tooldock-discovery[open] > summary.aw-tooldock-discovery-summary::after {
-  content: '−';
-}
-summary.aw-tooldock-discovery-summary:focus-visible {
-  outline: 2px solid #9be6ff;
-  outline-offset: 2px;
-}
-.aw-tooldock-discovery-items {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  margin-top: 0.35rem;
-}
-.${FIRST_LIGHT_NEXT_HOST_CLASS} {
-  position: fixed;
-  top: 64px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: var(--aw-z-hud-pill, 15);
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  max-width: min(520px, calc(100dvw - 24px));
-  padding: 7px 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(147, 229, 255, 0.38);
-  background: rgba(11, 15, 24, 0.88);
-  color: #f1f5f9;
-  backdrop-filter: blur(8px);
-  font: 500 12.5px/1.35 system-ui, -apple-system, sans-serif;
-  pointer-events: auto;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38);
-}
-body:has(.aw-oneill-pill:not([hidden])) .${FIRST_LIGHT_NEXT_HOST_CLASS} { top: 108px; }
-.${FIRST_LIGHT_NEXT_HOST_CLASS}[hidden],
-html.aw-clean .${FIRST_LIGHT_NEXT_HOST_CLASS},
-body.aw-clean .${FIRST_LIGHT_NEXT_HOST_CLASS},
-.aw-clean .${FIRST_LIGHT_NEXT_HOST_CLASS},
-body:has(.aw-ui.aw-clean) .${FIRST_LIGHT_NEXT_HOST_CLASS} {
-  display: none;
-}
-.aw-fl-next-btn {
-  appearance: none;
-  min-height: 28px;
-  padding: 2px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(147, 229, 255, 0.55);
-  background: rgba(147, 229, 255, 0.16);
-  color: #e6f6ff;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-.aw-fl-next-btn:hover { background: rgba(147, 229, 255, 0.28); }
-.aw-fl-next-btn:focus-visible { outline: 2px solid #9be6ff; outline-offset: 2px; }
-.aw-fl-next-close {
-  appearance: none;
-  min-width: 28px;
-  min-height: 28px;
-  padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.36);
-  background: transparent;
-  color: #cbd5e1;
-  font: inherit;
-  cursor: pointer;
-}
-.aw-fl-next-close:focus-visible { outline: 2px solid #9be6ff; outline-offset: 2px; }
-@media (pointer: coarse) {
-  summary.aw-tooldock-discovery-summary { min-height: 44px; }
-  .aw-fl-next-btn, .aw-fl-next-close { min-height: 36px; min-width: 36px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .${FIRST_LIGHT_NEXT_HOST_CLASS},
-  details.aw-tooldock-discovery {
-    transition: none;
-    animation: none;
-  }
-}
-@media (forced-colors: active) {
-  details.aw-tooldock-discovery,
-  .${FIRST_LIGHT_NEXT_HOST_CLASS} {
-    forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border-color: CanvasText;
-  }
-  summary.aw-tooldock-discovery-summary,
-  .aw-fl-next-btn,
-  .aw-fl-next-btn:hover,
-  .aw-fl-next-close,
-  .aw-fl-next-close:hover {
-    background: ButtonFace;
-    color: ButtonText;
-    border-color: ButtonText;
-  }
-  summary.aw-tooldock-discovery-summary:focus-visible,
-  .aw-fl-next-btn:focus-visible,
-  .aw-fl-next-close:focus-visible {
-    outline: 2px solid Highlight;
-  }
-}
-`;
-
-const styleUsers = new WeakMap<Document, number>();
-
-function acquireDiscoveryStyle(doc: Document): void {
-  const count = styleUsers.get(doc) ?? 0;
-  styleUsers.set(doc, count + 1);
-  const host = doc.head ?? doc.documentElement;
-  if (
-    !host ||
-    typeof doc.getElementById !== 'function' ||
-    doc.getElementById(DISCOVERY_GOALS_STYLE_ID)
-  ) {
-    return;
-  }
-  const style = doc.createElement('style');
-  style.id = DISCOVERY_GOALS_STYLE_ID;
-  style.textContent = DISCOVERY_GOALS_CSS;
-  host.append(style);
-}
-
-function releaseDiscoveryStyle(doc: Document): void {
-  const count = styleUsers.get(doc) ?? 0;
-  const next = Math.max(0, count - 1);
-  if (next === 0) {
-    styleUsers.delete(doc);
-    if (typeof doc.getElementById === 'function') {
-      doc.getElementById(DISCOVERY_GOALS_STYLE_ID)?.remove();
-    }
-    return;
-  }
-  styleUsers.set(doc, next);
-}
-
-function isCleanDoc(doc: Document): boolean {
-  try {
-    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
-    if (doc.body?.classList?.contains('aw-clean')) return true;
-    if (
-      typeof doc.querySelector === 'function' &&
-      doc.querySelector('.aw-ui.aw-clean, .aw-clean')
-    ) {
-      return true;
-    }
-  } catch {
-    // Isolate synthetic Document accessors.
-  }
-  return false;
-}
 
 interface DiscoveryGoalsOptions {
   readonly app: App;
@@ -218,6 +44,12 @@ interface DiscoveryGoalsHandle {
   stop(): void;
 }
 
+interface WaypointsControllerHandle {
+  stop(): void;
+  toggleDrawer?(open?: boolean): void;
+  selectTarget?(id: string): void;
+}
+
 /**
  * Mounts the collapsed-by-default Discovery & Goals accordion inside `Tools`, lazy in-page
  * Waypoints launching, and the quiet 1-line `first-light:next` continuation prompt.
@@ -226,12 +58,15 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
   let disposed = false;
   let syncingDom = false;
   let discoveryOpen = false;
-  let waypointsHandle: { stop(): void; toggleDrawer?(open?: boolean): void } | null = null;
+  let waypointsHandle: WaypointsControllerHandle | null = null;
   let waypointsPromise: Promise<boolean> | null = null;
+  let waypointQueue: Promise<boolean> = Promise.resolve(false);
   let nextPill: HTMLElement | null = null;
+  let nextPillKey = '';
   let nextTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAppSpec: RingSpec | undefined = opts.app?.spec;
   let activeSpec: RingSpec | undefined = lastAppSpec;
+  let activeClue: LoreJourneyClueSummary | null = null;
 
   const readCurrentSpec = (): RingSpec | undefined => {
     const appSpec = opts.app?.spec;
@@ -240,6 +75,26 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
       activeSpec = appSpec;
     }
     return activeSpec;
+  };
+
+  const canLaunchWaypointsNow = (): boolean => {
+    const spec = readCurrentSpec();
+    if (!spec) return false;
+    if (typeof opts.canLaunchWaypoints === 'function') {
+      return opts.canLaunchWaypoints();
+    }
+    return (
+      !isFlagOptedOut(opts.app?.address?.flags, 'waypoints') &&
+      !isFlagOptedOut(opts.app?.flags, 'waypoints')
+    );
+  };
+
+  const readActiveClue = (): LoreJourneyClueSummary | null => {
+    if (!activeClue || activeClue.status === 'discovered') return null;
+    if (!opts.hasActiveFlag('lore-decoder')) return null;
+    const currentKey = safeRingKey(readCurrentSpec());
+    if (currentKey && activeClue.ringKey !== currentKey) return null;
+    return activeClue;
   };
 
   const doc = typeof document !== 'undefined' ? document : undefined;
@@ -260,6 +115,66 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     }
     nextPill?.remove();
     nextPill = null;
+    nextPillKey = '';
+  };
+
+  const loadOrOpenWaypoints = (selectId?: string): Promise<boolean> => {
+    if (disposed || !readCurrentSpec()) return Promise.resolve(false);
+    if (waypointsHandle) {
+      if (selectId) waypointsHandle.selectTarget?.(selectId);
+      waypointsHandle.toggleDrawer?.(true);
+      return Promise.resolve(true);
+    }
+    if (!waypointsPromise) {
+      waypointsPromise = import('../waypoints/boot.ts')
+        .then(({ attachWaypoints }) => {
+          if (disposed) return false;
+          waypointsHandle = attachWaypoints(opts.app, { initialOpen: true });
+          return true;
+        })
+        .catch(() => {
+          waypointsPromise = null;
+          return false;
+        });
+    }
+    return waypointsPromise.then((ok) => {
+      if (!ok || disposed || !waypointsHandle) return false;
+      if (selectId) waypointsHandle.selectTarget?.(selectId);
+      waypointsHandle.toggleDrawer?.(true);
+      return true;
+    });
+  };
+
+  const setClueWaypoint = (clue: LoreJourneyClueSummary): Promise<boolean> => {
+    const run = waypointQueue.then(async (): Promise<boolean> => {
+      if (disposed || !canLaunchWaypointsNow()) return false;
+      const spec = readCurrentSpec();
+      if (!spec) return false;
+      const currentKey = safeRingKey(spec);
+      if (currentKey && clue.ringKey !== currentKey) return false;
+      let targetPinId = `pin:clue:${clue.targetSiteId}`;
+      try {
+        const res = await saveClueCustomPin(spec, clue);
+        if (disposed) return false;
+        targetPinId = res.pinId;
+        if (res.changed && waypointsHandle) {
+          waypointsHandle.stop();
+          waypointsHandle = null;
+          waypointsPromise = null;
+        }
+      } catch {
+        // Proceed with launcher fallback if storage cannot persist cleanly.
+      }
+      return loadOrOpenWaypoints(targetPinId);
+    });
+    waypointQueue = run.catch(() => false);
+    return run;
+  };
+
+  let observer: MutationObserver | null = null;
+  const finishDomSync = (): void => {
+    observer?.takeRecords();
+    syncingDom = false;
   };
 
   const syncDiscoveryGroup = (): void => {
@@ -267,9 +182,8 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     const dialog = doc.querySelector<HTMLDialogElement>('dialog.aw-tooldock-dialog');
     const list = dialog?.querySelector<HTMLElement>('.aw-tooldock-list');
     if (!dialog || !list) return;
-    if (!dialog.open) {
-      discoveryOpen = false;
-    }
+    if (!dialog.open) discoveryOpen = false;
+
     const query =
       dialog.querySelector<HTMLInputElement>('.aw-tooldock-search')?.value?.trim() ?? '';
     if (query.length > 0) return;
@@ -283,11 +197,28 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
       .filter((b): b is HTMLButtonElement => b !== null);
     if (buttons.length === 0) return;
 
+    const clueHandlers = {
+      win,
+      doc,
+      onSetWaypoint: (clue: LoreJourneyClueSummary) => {
+        void setClueWaypoint(clue);
+      },
+    };
+
     const existing = exploreGroup.querySelector<HTMLDetailsElement>(
       'details.aw-tooldock-discovery',
     );
-    if (existing && buttons.every((b) => existing.contains(b))) {
+    if (existing && buttons.every((b) => nodeContains(existing, b))) {
       existing.open = discoveryOpen;
+      const existingWrap = existing.querySelector<HTMLElement>('.aw-tooldock-discovery-items');
+      if (existingWrap) {
+        syncingDom = true;
+        try {
+          syncClueRowDom(existingWrap, readActiveClue(), canLaunchWaypointsNow(), clueHandlers);
+        } finally {
+          finishDomSync();
+        }
+      }
       return;
     }
 
@@ -312,16 +243,67 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
       }
       const wrap = details.querySelector<HTMLElement>('.aw-tooldock-discovery-items');
       if (wrap) {
+        syncClueRowDom(wrap, readActiveClue(), canLaunchWaypointsNow(), clueHandlers);
         for (const btn of buttons) wrap.append(btn);
       }
     } finally {
-      syncingDom = false;
+      finishDomSync();
     }
   };
 
-  let observer: MutationObserver | null = null;
+  const watchSelector = 'dialog.aw-tooldock-dialog, .aw-tooldock-list';
+  const isDiscoveryOwnedNode = (node: Node | null | undefined): boolean => {
+    if (!node || typeof node !== 'object') return false;
+    const el = node as Element;
+    return typeof el.closest === 'function'
+      ? el.closest('.aw-tooldock-discovery, .aw-fl-next') !== null
+      : false;
+  };
+  const isInsideToolDock = (node: Node | null | undefined): boolean => {
+    if (!node || typeof node !== 'object') return false;
+    const el = node as Element;
+    if (typeof el.matches === 'function' && el.matches(watchSelector)) return true;
+    return typeof el.closest === 'function' ? el.closest(watchSelector) !== null : false;
+  };
+  const containsToolDock = (node: Node | null | undefined): boolean => {
+    if (!node || typeof node !== 'object') return false;
+    const el = node as Element;
+    if (typeof el.matches === 'function' && el.matches(watchSelector)) return true;
+    return typeof el.querySelector === 'function'
+      ? el.querySelector(watchSelector) !== null
+      : false;
+  };
+  const hasRelevantDiscoveryMutation = (records: readonly MutationRecord[]): boolean => {
+    for (const rec of records) {
+      if (rec.type === 'attributes') {
+        if (!isDiscoveryOwnedNode(rec.target)) {
+          const el = rec.target as Element | null;
+          if (el && typeof el.matches === 'function' && el.matches(watchSelector)) {
+            return true;
+          }
+        }
+        continue;
+      }
+      if (rec.type === 'childList') {
+        if (isDiscoveryOwnedNode(rec.target)) continue;
+        if (isInsideToolDock(rec.target)) return true;
+        for (const node of Array.from(rec.addedNodes ?? [])) {
+          if (containsToolDock(node)) return true;
+        }
+        for (const node of Array.from(rec.removedNodes ?? [])) {
+          if (containsToolDock(node)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
   if (hasRealDom && doc && typeof MutationObserver === 'function' && doc.body) {
-    observer = new MutationObserver(() => syncDiscoveryGroup());
+    observer = new MutationObserver((records) => {
+      if (hasRelevantDiscoveryMutation(records)) {
+        syncDiscoveryGroup();
+      }
+    });
     observer.observe(doc.body, {
       childList: true,
       subtree: true,
@@ -350,19 +332,57 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     return true;
   };
 
-  const onFirstLightNext = (): void => {
+  const armNextTimer = (): void => {
+    const timeoutMs = opts.promptTimeoutMs ?? NEXT_PROMPT_TIMEOUT_MS;
+    if (timeoutMs > 0) {
+      nextTimer = setTimeout(() => removeNextPrompt(), timeoutMs);
+      (nextTimer as { unref?: () => void }).unref?.();
+    }
+  };
+
+  const renderNextPrompt = (forceShow: boolean): void => {
     if (disposed || !hasRealDom || !doc || isCleanDoc(doc)) return;
     const spec = readCurrentSpec();
-    const canLazyWaypoints =
-      typeof opts.canLaunchWaypoints === 'function'
-        ? opts.canLaunchWaypoints()
-        : Boolean(spec && !isFlagOptedOut(opts.app?.address?.flags, 'waypoints'));
+    const canLazyWaypoints = canLaunchWaypointsNow();
+    const clue = readActiveClue();
+
+    if (clue) {
+      const nextKey = `clue:${clue.ringKey}:${clue.clueId}:${canLazyWaypoints ? '1' : '0'}`;
+      if (!forceShow && nextPill && nextPillKey === nextKey) return;
+      removeNextPrompt();
+      const host = buildClueNextPromptHost(doc, clue, canLazyWaypoints, {
+        onOpenClue: () => {
+          removeNextPrompt();
+          dispatchBusEvent(win, doc, LORE_OPEN_CLUE_EVENT, {
+            clueId: clue.clueId,
+            ringKey: clue.ringKey,
+          });
+        },
+        onSetWaypoint: () => {
+          removeNextPrompt();
+          void setClueWaypoint(clue);
+        },
+        onDismiss: () => removeNextPrompt(),
+      });
+      doc.body.appendChild(host);
+      nextPill = host;
+      nextPillKey = nextKey;
+      armNextTimer();
+      return;
+    }
+
     const parts = resolveNextDiscoveryGoals({
       spec,
       hasActiveFlag: opts.hasActiveFlag,
       canLaunchWaypoints: canLazyWaypoints,
     });
-    if (parts.length === 0) return;
+    if (parts.length === 0) {
+      if (!forceShow) removeNextPrompt();
+      return;
+    }
+
+    const nextKey = `goals:${parts.join('|')}`;
+    if (!forceShow && nextPill && nextPillKey === nextKey) return;
 
     removeNextPrompt();
     const host = doc.createElement('aside');
@@ -377,9 +397,7 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     openBtn.type = 'button';
     openBtn.className = 'aw-fl-next-btn';
     openBtn.textContent = 'Explore goals';
-    openBtn.addEventListener('click', () => {
-      openDiscoveryInTools();
-    });
+    openBtn.addEventListener('click', () => openDiscoveryInTools());
 
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
@@ -391,12 +409,44 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     host.append(label, openBtn, closeBtn);
     doc.body.appendChild(host);
     nextPill = host;
+    nextPillKey = nextKey;
+    armNextTimer();
+  };
 
-    const timeoutMs = opts.promptTimeoutMs ?? NEXT_PROMPT_TIMEOUT_MS;
-    if (timeoutMs > 0) {
-      nextTimer = setTimeout(() => removeNextPrompt(), timeoutMs);
-      (nextTimer as { unref?: () => void }).unref?.();
+  const onFirstLightNext = (ev: Event): void => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<{ ringKey?: string } | undefined>).detail;
+    const currentKey = safeRingKey(readCurrentSpec());
+    if (detail?.ringKey && currentKey && detail.ringKey !== currentKey) return;
+    renderNextPrompt(true);
+  };
+
+  const onJourneyClue = (ev: Event): void => {
+    if (disposed) return;
+    const detail = (ev as CustomEvent<LoreJourneyClueEventDetail | undefined>).detail;
+    if (!detail || typeof detail.ringKey !== 'string') return;
+    const currentKey = safeRingKey(readCurrentSpec());
+    if (currentKey && detail.ringKey !== currentKey) return;
+
+    activeClue =
+      detail.active && detail.clue && detail.clue.status !== 'discovered' ? detail.clue : null;
+
+    syncDiscoveryGroup();
+    if (nextPill) {
+      if (readActiveClue()) renderNextPrompt(false);
+      else if (nextPillKey.startsWith('clue:')) removeNextPrompt();
     }
+  };
+
+  const onSetWaypoint = (ev: Event): void => {
+    if (disposed) return;
+    const detail = (
+      ev as CustomEvent<{ ringKey?: string; clue?: LoreJourneyClueSummary } | undefined>
+    ).detail;
+    if (!detail?.clue) return;
+    const currentKey = safeRingKey(readCurrentSpec());
+    if (currentKey && detail.clue.ringKey !== currentKey) return;
+    void setClueWaypoint(detail.clue);
   };
 
   let offRing: (() => void) | undefined;
@@ -406,41 +456,22 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
         if (disposed) return;
         lastAppSpec = opts.app?.spec;
         activeSpec = next && 'spec' in next ? next.spec : lastAppSpec;
+        activeClue = null;
         removeNextPrompt();
+        syncDiscoveryGroup();
       });
     } catch {
       // Isolate synthetic listener registration failures.
     }
   }
 
-  if (win && typeof win.addEventListener === 'function') {
-    try {
-      win.addEventListener(FIRST_LIGHT_NEXT_EVENT, onFirstLightNext);
-    } catch {
-      // Ignore synthetic listener failures.
-    }
-  }
+  const offFirstLightNext = attachBusListener(win, doc, FIRST_LIGHT_NEXT_EVENT, onFirstLightNext);
+  const offJourneyClue = attachBusListener(win, doc, LORE_JOURNEY_CLUE_EVENT, onJourneyClue);
+  const offSetWaypoint = attachBusListener(win, doc, LORE_SET_WAYPOINT_EVENT, onSetWaypoint);
 
   return {
     launchWaypoints(): Promise<boolean> {
-      if (disposed || !readCurrentSpec()) return Promise.resolve(false);
-      if (waypointsHandle) {
-        waypointsHandle.toggleDrawer?.(true);
-        return Promise.resolve(true);
-      }
-      if (!waypointsPromise) {
-        waypointsPromise = import('../waypoints/boot.ts')
-          .then(({ attachWaypoints }) => {
-            if (disposed) return false;
-            waypointsHandle = attachWaypoints(opts.app, { initialOpen: true });
-            return true;
-          })
-          .catch(() => {
-            waypointsPromise = null;
-            return false;
-          });
-      }
-      return waypointsPromise;
+      return loadOrOpenWaypoints();
     },
     isWaypointsLoaded(): boolean {
       return waypointsHandle !== null;
@@ -449,6 +480,7 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
     stop() {
       if (disposed) return;
       disposed = true;
+      activeClue = null;
       removeNextPrompt();
       observer?.disconnect();
       observer = null;
@@ -458,13 +490,9 @@ export function attachDiscoveryGoals(opts: DiscoveryGoalsOptions): DiscoveryGoal
         // Ignore teardown errors.
       }
       offRing = undefined;
-      if (win && typeof win.removeEventListener === 'function') {
-        try {
-          win.removeEventListener(FIRST_LIGHT_NEXT_EVENT, onFirstLightNext);
-        } catch {
-          // Ignore teardown errors.
-        }
-      }
+      offFirstLightNext();
+      offJourneyClue();
+      offSetWaypoint();
       try {
         waypointsHandle?.stop();
       } catch {

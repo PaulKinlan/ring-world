@@ -20,6 +20,12 @@ import type { World } from '../core/types.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { defaultGroundForRing } from '../player/system.ts';
 import {
+  createFaunaWindowState,
+  FAUNA_WINDOW_HYSTERESIS_M,
+  resetFaunaWindowState,
+  selectCenterCellWithHysteresis,
+} from './local-window.ts';
+import {
   FAUNA_ACTIVE_RADIUS_M,
   FAUNA_BEHAVIOR_ID,
   FAUNA_MAX_CREATURES,
@@ -681,5 +687,68 @@ describe('sim-fauna (?flags=fauna)', () => {
       }
     }
     expect(activeFleeHerds).toBeGreaterThan(0);
+  });
+
+  it('applies 64 m boundary hysteresis to prevent reload thrash and resets cleanly on ring switch (#6091)', () => {
+    const specA = makeSpec('great', 'fauna-hyst-a');
+    const specB = makeSpec('small', 'fauna-hyst-b');
+    const totalTs0 = tilesAround(0, specA.circumferenceM);
+    const cellsAround = Math.max(1, Math.round(totalTs0 / 8));
+    const ws = createFaunaWindowState();
+
+    // 1. Pure window selector: initial load in cellS = 2 ([1024, 1536) m, ts0 in [16..23]).
+    const first = selectCenterCellWithHysteresis(ws, specA, 23, 60, 0, totalTs0, cellsAround, 0);
+    expect(first).toEqual({ centerCellS: 2, centerCellU: 0, shouldReload: true });
+    ws.loadedCenterCellS = 2;
+    ws.loadedCenterCellU = 0;
+    ws.loadedSeasonBucket = 0;
+    ws.loadedCellsAround = cellsAround;
+    ws.loadedRingRef = specA;
+    ws.hasLoadedCells = true;
+
+    // Pacing back and forth within 64 m across the cellS 2 <-> 3 boundary never triggers reload.
+    expect(FAUNA_WINDOW_HYSTERESIS_M).toBe(64);
+    for (let k = 0; k < 20; k++) {
+      const ts0 = k % 2 === 0 ? 24 : 23;
+      const s = k % 2 === 0 ? 12 : 52;
+      const stay = selectCenterCellWithHysteresis(ws, specA, ts0, s, 0, totalTs0, cellsAround, 0);
+      expect(stay).toEqual({ centerCellS: 2, centerCellU: 0, shouldReload: false });
+    }
+
+    // Crossing beyond +64 m hysteresis edge (ts0 = 25, s = 1 -> 65 m past cell 2 edge) shifts cleanly.
+    const exit = selectCenterCellWithHysteresis(ws, specA, 25, 1, 0, totalTs0, cellsAround, 0);
+    expect(exit).toEqual({ centerCellS: 3, centerCellU: 0, shouldReload: true });
+
+    // Switching ring spec immediately triggers reload and resetFaunaWindowState wipes hysteresis state.
+    const ringSwap = selectCenterCellWithHysteresis(ws, specB, 23, 60, 0, totalTs0, cellsAround, 0);
+    expect(ringSwap.shouldReload).toBe(true);
+    resetFaunaWindowState(ws);
+    expect(ws.hasLoadedCells).toBe(false);
+    expect(ws.loadedRingRef).toBeNull();
+
+    // 2. End-to-end stepFauna preserves flee timers across boundary oscillation and resets on setRing.
+    const world = createWorld([SIM_FAUNA_FLAG]);
+    setFaunaGroundProvider(world, makeFlatLandGround(20));
+    setRing(world, specA, { ts0: 23, s: 58, u: 0, h: 22 }, [0, 0]);
+    world.clock.timeS = 43_200;
+    stepOnce(world, 1 / 60);
+    const herds = getFaunaHerdsBufferForTest(world);
+    const initialCount = herds?.count ?? 0;
+    expect(initialCount).toBeGreaterThan(0);
+    expect(triggerFaunaScatter(world, world.view.pos, 300)).toBeGreaterThan(0);
+
+    // Oscillate across ts0=23/24 boundary (< 64 m) — overlapping flee timers stay completely intact.
+    for (let k = 0; k < 8; k++) {
+      teleport(world, { ts0: k % 2 === 0 ? 24 : 23, s: k % 2 === 0 ? 8 : 56, u: 0, h: 22 }, [0, 0]);
+      stepOnce(world, 1 / 60);
+    }
+    expect(herds?.count).toBe(initialCount);
+
+    // Ring switch resets cleanly to specB.
+    setRing(world, specB, { ts0: 10, s: 12, u: 0, h: 22 }, [0, 0]);
+    stepOnce(world, 1 / 60);
+    const snapB = getFaunaState(world);
+    expect(snapB?.ringKey).not.toBe(undefined);
+    expect(snapB?.scatterCount).toBe(0);
   });
 });
