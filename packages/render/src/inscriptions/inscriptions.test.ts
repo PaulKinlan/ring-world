@@ -8,12 +8,14 @@ import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { buildFallbackGlyphScript, GLYPH_SDF_SURFACE, rasterizeGlyphAtlasInto } from './atlas.ts';
 import {
+  createInscriptionFrustum,
   createInscriptionPackScratch,
   generateProceduralInscriptions,
   inscriptionOneillBandPairCount,
   isInscriptionInOneillWindow,
   packVisibleInscriptionsInto,
   safeInscriptionDeltaS,
+  updateInscriptionFrustum,
   wrapInscriptionAbsS,
 } from './batch.ts';
 import * as localPassModule from './pass.ts';
@@ -1073,5 +1075,174 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
       maxAlphaDiff = Math.max(maxAlphaDiff, Math.abs(a16 - a32));
     }
     expect(maxAlphaDiff).toBeLessThan(0.005);
+  });
+
+  it('coalesces into read-only-depth sharedColorPass, rejects writable/depthless shared passes, and frustum-culls off-screen OBBs (#6014)', async () => {
+    const ring = skyPresetById('orbital').spec;
+    const frustum = createInscriptionFrustum();
+    const scratch = createInscriptionPackScratch(MAX_VISIBLE_INSCRIPTIONS);
+    const cam = { ts0: 0, s: 100, u: 0, h: 2 };
+    updateInscriptionFrustum(0, 0, 1.1, 16 / 9, frustum);
+
+    const items = [
+      { siteId: 'ahead', pos: { ts0: 0, s: 112, u: 0, h: 2 }, concepts: ['station'] as const },
+      { siteId: 'behind', pos: { ts0: 0, s: 88, u: 0, h: 2 }, concepts: ['depth'] as const },
+      { siteId: 'far-right', pos: { ts0: 0, s: 105, u: 45, h: 2 }, concepts: ['water'] as const },
+      { siteId: 'far-up', pos: { ts0: 0, s: 105, u: 0, h: 45 }, concepts: ['sun'] as const },
+      {
+        siteId: 'straddle-near',
+        pos: { ts0: 0, s: 99.6, u: 0, h: 2 },
+        concepts: ['rim', 'gate'] as const,
+        glyphSizeM: 1.4,
+      },
+    ];
+    const culledCount = packVisibleInscriptionsInto(
+      items,
+      cam,
+      ring.circumferenceM,
+      new Set<string>(),
+      scratch,
+      1,
+      180,
+      ring,
+      frustum,
+    );
+    // Keeps ahead + near-plane straddling OBB; drops behind, far-right, and far-up.
+    expect(culledCount).toBe(2);
+    expect(scratch.instanceData[0]).toBeCloseTo(12, 4);
+    expect(scratch.instanceData[INSCRIPTION_INSTANCE_FLOATS]).toBeCloseTo(-0.4, 4);
+
+    // Turning 180 deg switches visibility to 'behind' (plus straddling OBB).
+    updateInscriptionFrustum(Math.PI, 0, 1.1, 16 / 9, frustum);
+    const turnedCount = packVisibleInscriptionsInto(
+      items,
+      cam,
+      ring.circumferenceM,
+      new Set<string>(),
+      scratch,
+      1,
+      180,
+      ring,
+      frustum,
+    );
+    expect(turnedCount).toBe(2);
+    expect(scratch.instanceData[0]).toBeCloseTo(-12, 4);
+
+    const sharedCalls: string[] = [];
+    const writeBuffer = vi.fn();
+    let beginPassCount = 0;
+    const device = {
+      features: { has: () => true },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+      createSampler: () => ({}),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer, writeTexture: () => {} },
+    } as unknown as GPUDevice;
+
+    const pass = createInscriptionPass() as InscriptionPass;
+    await pass.init(device, ring);
+    pass.setInscriptions([
+      { siteId: 'in-view', pos: { ts0: 0, s: 112, u: 0, h: 2 }, concepts: ['station'] },
+    ]);
+
+    const sharedEncoder = {
+      setViewport: (...a: number[]) => sharedCalls.push(`vp:${a.join(',')}`),
+      setScissorRect: (...a: number[]) => sharedCalls.push(`sc:${a.join(',')}`),
+      setPipeline: () => sharedCalls.push('pipe'),
+      setBindGroup: () => sharedCalls.push('bg'),
+      draw: (v: number, i: number) => sharedCalls.push(`draw:${v}x${i}`),
+    } as unknown as GPURenderPassEncoder;
+
+    // 1. Coalesces into read-only-depth sharedColorPass even with standalone encoder/colorView omitted.
+    pass.encode({
+      device,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), s: 100, u: 0, h: 2, yaw: 0, pitch: 0, fovRad: 1.1 },
+      origin: { absS: 0, u: 0, h: 2 },
+      ring,
+      width: 1280,
+      height: 720,
+      timeS: 1,
+      quality: 'high',
+      targets: { internalWidth: 960, internalHeight: 540, views: {} },
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(sharedCalls).toEqual([
+      'vp:0,0,960,540,0,1',
+      'sc:0,0,960,540',
+      'pipe',
+      'bg',
+      'draw:36x1',
+    ]);
+
+    // 2. Rejects writable-depth (hasReadOnlyDepth false/omitted) & depthless sharedColorPass, falling back to standalone pass.
+    const standaloneEncoder = {
+      beginRenderPass: () => {
+        beginPassCount++;
+        return {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        } as unknown as GPURenderPassEncoder;
+      },
+    } as unknown as GPUCommandEncoder;
+    for (const badShared of [
+      { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: false },
+      { encoder: sharedEncoder, hasDepth: false, hasReadOnlyDepth: true },
+    ]) {
+      pass.encode({
+        device,
+        encoder: standaloneEncoder,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), s: 100, u: 0, h: 2, yaw: 0, pitch: 0, fovRad: 1.1 },
+        origin: { absS: 0, u: 0, h: 2 },
+        ring,
+        width: 1280,
+        height: 720,
+        timeS: 1,
+        quality: 'high',
+        sharedColorPass: badShared,
+      } as unknown as HifiFrameContext);
+      expect(pass.lastCoalesced).toBe(false);
+    }
+    expect(beginPassCount).toBe(2);
+
+    // 3. When all plaques are outside view frustum, encode skips writeBuffer and draws cleanly.
+    const writesBeforeCull = writeBuffer.mock.calls.length;
+    pass.encode({
+      device,
+      encoder: standaloneEncoder,
+      colorView: { id: 'c' } as unknown as GPUTextureView,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), s: 100, u: 0, h: 2, yaw: Math.PI, pitch: 0, fovRad: 1.1 },
+      origin: { absS: 0, u: 0, h: 2 },
+      ring,
+      width: 1280,
+      height: 720,
+      timeS: 1,
+      quality: 'high',
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastVisibleCount).toBe(0);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(writeBuffer.mock.calls.length).toBe(writesBeforeCull);
+    pass.destroy();
   });
 });
