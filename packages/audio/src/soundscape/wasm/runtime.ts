@@ -38,11 +38,11 @@ export const SS_F32_GAIN3 = 40; // wfTot, 0, 0, 0
 export const SS_F32_TGT3 = 44;
 
 // u32 RNG state offsets (bytes / 4)
-export const SS_U32_RNG = 48; // 48..59 (3 x 4)
+const SS_U32_RNG = 48; // 48..59 (3 x 4)
 
 // SVF Quad base f32 offset (256 bytes = 64 floats; stride 20 floats = 80 bytes)
-export const SS_SVF_BASE_F32 = 64;
-export const SS_SVF_STRIDE_F32 = 20;
+const SS_SVF_BASE_F32 = 64;
+const SS_SVF_STRIDE_F32 = 20;
 
 // 4-slot Chorus pool offsets (640 bytes = 160 i32/f32)
 export const SS_I32_CH_ACTIVE = 160;

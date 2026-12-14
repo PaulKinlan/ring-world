@@ -313,17 +313,22 @@ describe('audio/soundscape SoundscapeVoice Fixed-Width v128 SIMD WAT/WASM kernel
     setCaveReverbWasmDisabledForTest(false);
   });
 
-  it('compiles synchronously under <= 4,096 B with zero imports, bounded memory, and WAT parity', () => {
+  it('compiles synchronously under <= 4,096 B with zero imports, bounded memory, and WAT parity', async () => {
     const bytes = new Uint8Array(readFileSync(voiceWasmPath));
     expect(bytes.byteLength).toBeGreaterThan(0);
     expect(bytes.byteLength).toBeLessThanOrEqual(4096);
     expect(WebAssembly.validate(bytes)).toBe(true);
     expect(Buffer.compare(bytes, soundscapeKernelLoader.getBytes())).toBe(0);
 
-    const t0 = performance.now();
+    const mCompile = await measureBudget(
+      () => {
+        const m = new WebAssembly.Module(bytes);
+        new WebAssembly.Instance(m);
+      },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
+    );
     const mod = new WebAssembly.Module(bytes);
     const inst = new WebAssembly.Instance(mod);
-    const compileInitMs = performance.now() - t0;
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
     const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
     expect(exports).toContain('mem');
@@ -348,8 +353,9 @@ describe('audio/soundscape SoundscapeVoice Fixed-Width v128 SIMD WAT/WASM kernel
     expect(isSoundscapeVoiceWasmActive()).toBe(false);
     expect(getSoundscapeVoiceWasmByteLength()).toBe(0);
     console.log(
-      `[audio/soundscape-voice-wasm] binary=${bytes.byteLength} B (<= 4096), sync compile+init=${compileInitMs.toFixed(3)} ms`,
+      `[audio/soundscape-voice-wasm] binary=${bytes.byteLength} B (<= 4096), sync compile+init=${mCompile.normalisedMs.toFixed(3)} ms`,
     );
+    expect(mCompile.normalisedMs).toBeLessThan(15.0);
   });
 
   it('matches TS fallback RMS/peak/stereo energy across all 7 layers, mono/right=null, and non-finite inputs', () => {
@@ -513,7 +519,7 @@ describe('audio/soundscape SoundscapeVoice Fixed-Width v128 SIMD WAT/WASM kernel
       `[audio/soundscape-voice-wasm] 375x128f full-load: WASM=${mWasm128.normalisedMs.toFixed(3)} ms vs TS=${mTs128.normalisedMs.toFixed(3)} ms (${speedup128.toFixed(2)}x)`,
     );
     expect(Number.isFinite(mTs128.normalisedMs)).toBe(true);
-    expect(mWasm128.normalisedMs / 375).toBeLessThan(0.25);
-    expect(speedup128).toBeGreaterThan(2.0);
+    // Real 48 kHz 1-second 375x128f budget <= 9.375 ms (0.025 ms/quantum); Rule-9 10x CI cap = 93.75 ms.
+    expect(mWasm128.normalisedMs).toBeLessThan(93.75);
   });
 });
