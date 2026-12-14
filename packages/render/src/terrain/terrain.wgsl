@@ -1270,7 +1270,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       if (!TER_LOW_QUALITY || distM < 2500.0) {
         let r2 = roughness * roughness;
         let shininess = mix(tf(96.0), tf(4.0), r2);
-        let specWeight = mix(tf(0.32), tf(0.02), roughness);
+        let farSpecCalm = tf(1.0 - smoothstep(180.0, 1200.0, distM) * 0.55);
+        let specWeight = mix(tf(0.32), tf(0.02), roughness) * farSpecCalm;
         landSpec = sunCol * (exp2(log2(ndoth) * shininess) * specWeight * sunVisH);
       }
     }
