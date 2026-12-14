@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { type GenJob, type GenResult, PROTOCOL_VERSION, type WorkerScope } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { JobPool } from '@arcward/transport';
@@ -187,6 +189,29 @@ describe('lazy non-default world generators & pure catalog metadata (#4765)', ()
       handle.stop();
       ch.port1.close();
       ch.port2.close();
+    }
+  });
+
+  it('registers every *-v1.ts generator file on disk without relying on typeof import.meta.glob (#6122)', async () => {
+    const genDir = resolve(import.meta.dirname);
+    const diskIds = readdirSync(genDir)
+      .filter((f) => /^[a-z0-9-]+-v\d+\.ts$/i.test(f) && f !== 'ring-v1.ts')
+      .map((f) => f.replace(/\.ts$/i, '').toLowerCase())
+      .sort();
+    expect(diskIds.length).toBeGreaterThanOrEqual(26);
+    for (const id of diskIds) {
+      expect(isBuiltinWorldGeneratorId(id), `missing lazy loader for ${id}`).toBe(true);
+    }
+
+    const lazySrc = readFileSync(resolve(genDir, 'lazy.ts'), 'utf8');
+    expect(lazySrc).not.toContain('import.meta.glob');
+
+    const loaded = await loadAllWorldGenerators();
+    for (const id of diskIds) {
+      expect(
+        loaded.some((g) => g.id === id),
+        `loadAllWorldGenerators missing ${id}`,
+      ).toBe(true);
     }
   });
 });

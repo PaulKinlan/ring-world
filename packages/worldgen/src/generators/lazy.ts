@@ -26,29 +26,38 @@ type GeneratorLoader = () => Promise<GeneratorModule>;
 const RIM_AND_CAPS: readonly RingEnds[] = Object.freeze(['rim', 'caps'] as const);
 const CAPS_ONLY: readonly RingEnds[] = Object.freeze(['caps'] as const);
 
-const RAW_LAZY_MODULES: Readonly<Record<string, GeneratorLoader>> =
-  typeof import.meta.glob === 'function'
-    ? import.meta.glob<GeneratorModule>(['./*-v1.ts', '!./ring-v1.ts'])
-    : {};
-
-function extractIdFromGlobPath(path: string): string | null {
-  const m = /^\.\/([a-z0-9-]+-v\d+)\.ts$/i.exec(path);
-  return m?.[1] ? m[1].toLowerCase() : null;
-}
-
-function buildLazyLoaderMap(): ReadonlyMap<string, GeneratorLoader> {
-  const map = new Map<string, GeneratorLoader>();
-  for (const path of Object.keys(RAW_LAZY_MODULES).sort()) {
-    const id = extractIdFromGlobPath(path);
-    const loader = RAW_LAZY_MODULES[path];
-    if (id && id !== DEFAULT_WORLD_GENERATOR && typeof loader === 'function') {
-      map.set(id, loader);
-    }
-  }
-  return map;
-}
-
-const LAZY_LOADERS = buildLazyLoaderMap();
+// Explicit dynamic import loaders keep all 26 non-default generator modules out of bare-`/`
+// bundles while working identically across Vite/Rolldown browser & worker builds, Vitest,
+// raw Node ESM, and Cloudflare workerd (avoids build-time glob macro guards that evaluate
+// false after Vite bundle expansion, #6122).
+const LAZY_LOADERS: ReadonlyMap<string, GeneratorLoader> = new Map<string, GeneratorLoader>([
+  ['alpine-fjord-v1', () => import('./alpine-fjord-v1.ts')],
+  ['archipelago-v1', () => import('./archipelago-v1.ts')],
+  ['badlands-hoodoos-v1', () => import('./badlands-hoodoos-v1.ts')],
+  ['basalt-columns-v1', () => import('./basalt-columns-v1.ts')],
+  ['bioluminescent-fjords-v1', () => import('./bioluminescent-fjords-v1.ts')],
+  ['braided-delta-v1', () => import('./braided-delta-v1.ts')],
+  ['canyon-rift-v1', () => import('./canyon-rift-v1.ts')],
+  ['cloud-forest-v1', () => import('./cloud-forest-v1.ts')],
+  ['coral-atoll-v1', () => import('./coral-atoll-v1.ts')],
+  ['desert-dunes-v1', () => import('./desert-dunes-v1.ts')],
+  ['fist-of-god-v1', () => import('./fist-of-god-v1.ts')],
+  ['glacial-icecap-v1', () => import('./glacial-icecap-v1.ts')],
+  ['glacial-lagoons-v1', () => import('./glacial-lagoons-v1.ts')],
+  ['karst-towers-v1', () => import('./karst-towers-v1.ts')],
+  ['limestone-cenotes-v1', () => import('./limestone-cenotes-v1.ts')],
+  ['mangrove-deltas-v1', () => import('./mangrove-deltas-v1.ts')],
+  ['mesa-buttes-v1', () => import('./mesa-buttes-v1.ts')],
+  ['obsidian-steppes-v1', () => import('./obsidian-steppes-v1.ts')],
+  ['oneill-banded-v1', () => import('./oneill-banded-v1.ts')],
+  ['oneill-habitat-v1', () => import('./oneill-habitat-v1.ts')],
+  ['redwood-calderas-v1', () => import('./redwood-calderas-v1.ts')],
+  ['salt-flats-v1', () => import('./salt-flats-v1.ts')],
+  ['sea-stacks-v1', () => import('./sea-stacks-v1.ts')],
+  ['terraced-garden-v1', () => import('./terraced-garden-v1.ts')],
+  ['topopolis-v1', () => import('./topopolis-v1.ts')],
+  ['volcanic-caldera-v1', () => import('./volcanic-caldera-v1.ts')],
+]);
 
 /** Pure static metadata for built-in non-default generators (verified against live modules in tests). */
 const STATIC_META_BY_ID: Readonly<Record<string, Omit<WorldGeneratorMeta, 'id'>>> = Object.freeze({
