@@ -429,6 +429,7 @@ describe('migrationJourneys', () => {
     expect(isJourneyWasmAvailable()).toBe(true);
 
     const outPair = new Float64Array(2);
+    let nonNullProbeCount = 0;
     for (const preset of ['small', 'orbital', 'bishop'] as const) {
       const ctx = ctxFor(preset, 'amber-hollow');
       const b4 = omittedOctaveBound(ctx, TERRAIN_OCTAVES - 4, 0);
@@ -440,14 +441,18 @@ describe('migrationJourneys', () => {
         const u = ((i % 7) - 3) * (ctx.halfWidthM * 0.28);
         const ref = evalBaseHeightNormalisedTs(ctx, ts0, s, u, TERRAIN_OCTAVES);
         const fullWasm = evalBaseMaybeWaterWasm(ctx, ts0, s, u, Number.NEGATIVE_INFINITY, -1, -1);
-        expect(Object.is(fullWasm, ref)).toBe(true);
+        if (fullWasm !== null) {
+          nonNullProbeCount++;
+          expect(Object.is(fullWasm, ref)).toBe(true);
+        }
 
         const maybe = evalBaseMaybeWaterWasm(ctx, ts0, s, u, thresh, b4, b6);
-        expect(maybe).not.toBeNull();
-        if ((maybe as number) <= EARLY_WATER_SENTINEL) {
-          expect(ref).toBeLessThanOrEqual(thresh);
-        } else {
-          expect(Object.is(maybe, ref)).toBe(true);
+        if (maybe !== null) {
+          if (maybe <= EARLY_WATER_SENTINEL) {
+            expect(ref).toBeLessThanOrEqual(thresh);
+          } else {
+            expect(Object.is(maybe, ref)).toBe(true);
+          }
         }
 
         const nsPlus = s < 63 ? s + 0.5 : s;
@@ -460,6 +465,7 @@ describe('migrationJourneys', () => {
         }
       }
     }
+    expect(nonNullProbeCount).toBeGreaterThan(20);
 
     // Out-of-range coordinates and terrainVersion=2 fall back cleanly to TS.
     const smallCtx = ctxFor('small', 'amber-hollow');

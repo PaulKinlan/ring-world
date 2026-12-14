@@ -161,7 +161,7 @@ function allocCandidate(i: number): CandidateSlot {
   return slot;
 }
 
-export function probeSpot(session: JourneyTerrainSession, s: number, u: number): Spot | null {
+function probeSpot(session: JourneyTerrainSession, s: number, u: number): Spot | null {
   if (Math.abs(u) > session.ctx.halfWidthM - RIM_MARGIN_M) return null;
   const pos = probeStandablePosCached(session, floorMod(s, session.C), u);
   return pos ? { s, u, pos } : null;

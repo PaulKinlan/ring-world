@@ -19,8 +19,6 @@
 ;;   7168   .. 10047 : Per-octave corner gradient SIMD cache
 
 (module
-  (import "env" "dsin" (func $dsin (param f64) (result f64)))
-  (import "env" "dcos" (func $dcos (param f64) (result f64)))
   (memory (export "mem") 1 1)
 
   (global $prevIx (mut i32) (i32.const -2147483648))
@@ -466,7 +464,9 @@
                     (f64.add (local.get $baseH) (f64.mul (local.get $ampScale) (local.get $mix)))
                     (select (local.get $b4) (local.get $b6) (i32.eq (local.get $oct) (i32.const 3))))
                   (local.get $thresh))
-              (then (return (f64.const -1e30))))))
+              (then
+                (i32.store offset=6924 (i32.const 0) (i32.const 1))
+                (return (f64.const 0.0))))))
 
         (local.set $amp (f64.mul (local.get $amp) (f64.const 0.54)))
         (local.set $x (f64.mul (local.get $x) (f64.const 2.0)))
@@ -484,16 +484,16 @@
         (else (call $clampUnit (f64.div (local.get $sumFbm) (local.get $norm))))))
     (f64.add (local.get $baseH) (f64.mul (local.get $ampScale) (local.get $mix))))
 
+  ;; Status written to mem[6924]: 0 = full-detail height, 1 = early water reject, 2 = terrace phase-1 needed.
   (func (export "evalBaseMaybeWater")
-    (param $ts0 f64) (param $s f64) (param $u f64) (param $waterThresh f64) (param $b4 f64) (param $b6 f64)
+    (param $ts0 f64) (param $s f64) (param $u f64) (param $bandVal f64) (param $waterThresh f64) (param $b4 f64) (param $b6 f64)
     (result f64)
 
     (local $tilePosS f64) (local $sNorm f64) (local $uNorm f64) (local $uAbs f64)
     (local $builderPeriodS f64) (local $uAbsSmooth f64) (local $yB f64) (local $builderRaw f64)
     (local $macroH f64) (local $rimT f64) (local $rimS f64) (local $rimScale f64)
     (local $xL f64) (local $yL f64) (local $localPeriodS f64) (local $localNorm f64)
-    (local $amp f64) (local $ridgeW f64) (local $baseH f64) (local $terraceDelta f64)
-    (local $i i32) (local $pCount i32) (local $stOff i32) (local $step f64) (local $w f64)
+    (local $amp f64) (local $ridgeW f64) (local $baseH f64)
 
     (local.set $tilePosS (f64.add (local.get $ts0) (f64.mul (local.get $s) (f64.const 0.015625))))
     (local.set $sNorm (f64.mul (local.get $tilePosS) (f64.load offset=6824 (i32.const 0))))
@@ -507,9 +507,7 @@
     (local.set $builderRaw
       (f64.add
         (call $evalFbm3Builder (f64.mul (local.get $sNorm) (local.get $builderPeriodS)) (local.get $yB) (local.get $builderPeriodS))
-        (f64.mul
-          (call $dcos (f64.add (f64.mul (local.get $uAbsSmooth) (f64.const 6.283185307179586)) (f64.load offset=6800 (i32.const 0))))
-          (f64.load offset=6808 (i32.const 0)))))
+        (local.get $bandVal)))
 
     (local.set $macroH (f64.mul (f64.sub (local.get $builderRaw) (f64.load offset=6816 (i32.const 0))) (f64.const 900.0)))
 
@@ -531,6 +529,7 @@
     (if (f64.ge (local.get $xL) (local.get $localPeriodS)) (then (local.set $xL (f64.const 0.0))))
     (local.set $yL (f64.mul (local.get $u) (f64.const 0.000244140625)))
 
+    (i32.store offset=6924 (i32.const 0) (i32.const 0))
     (if (i32.eqz (global.get $hasTerrace))
       (then
         (return
@@ -544,31 +543,23 @@
         (local.get $xL) (local.get $yL) (local.get $localPeriodS) (i32.const 0) (i32.const 1)
         (local.get $localNorm) (local.get $ridgeW) (local.get $macroH) (local.get $amp)
         (f64.const -inf) (f64.const -1.0) (f64.const -1.0)))
+    (i32.store offset=6924 (i32.const 0) (i32.const 2))
+    (i32.store offset=6928 (i32.const 0) (global.get $pCount))
+    (f64.store offset=6936 (i32.const 0) (local.get $baseH))
+    (f64.store offset=6944 (i32.const 0) (local.get $xL))
+    (f64.store offset=6952 (i32.const 0) (local.get $yL))
+    (f64.store offset=6960 (i32.const 0) (local.get $amp))
+    (f64.store offset=6968 (i32.const 0) (local.get $ridgeW))
+    (local.get $baseH))
 
-    (local.set $terraceDelta (f64.const 0.0))
-    (local.set $pCount (global.get $pCount))
-    (local.set $i (i32.const 0))
-    (block $tDone
-      (loop $tLp
-        (br_if $tDone (i32.ge_s (local.get $i) (local.get $pCount)))
-        (local.set $stOff (i32.shl (i32.load offset=6728 (i32.shl (local.get $i) (i32.const 2))) (i32.const 3)))
-        (local.set $step (f64.load offset=5776 (local.get $stOff)))
-        (if (f64.gt (local.get $step) (f64.const 0.0))
-          (then
-            (local.set $w (f64.load offset=6656 (i32.shl (local.get $i) (i32.const 3))))
-            (local.set $terraceDelta
-              (f64.add
-                (local.get $terraceDelta)
-                (f64.mul
-                  (local.get $w)
-                  (f64.mul
-                    (f64.mul (f64.const -0.75) (f64.mul (local.get $step) (f64.const 0.15915494309189535)))
-                    (call $dsin (f64.div (f64.mul (f64.const 6.283185307179586) (local.get $baseH)) (local.get $step)))))))))
-        (local.set $i (i32.add (local.get $i) (i32.const 1)))
-        (br $tLp)))
-
+  (func (export "evalTerraceFinish")
+    (param $basePlusDelta f64) (param $waterThresh f64) (param $b4 f64) (param $b6 f64)
+    (result f64)
+    (i32.store offset=6924 (i32.const 0) (i32.const 0))
     (call $evalLocalMaybe
-      (local.get $xL) (local.get $yL) (local.get $localPeriodS) (i32.const 1) (i32.const 12)
-      (local.get $localNorm) (local.get $ridgeW) (f64.add (local.get $baseH) (local.get $terraceDelta)) (local.get $amp)
+      (f64.load offset=6944 (i32.const 0)) (f64.load offset=6952 (i32.const 0))
+      (f64.load offset=6840 (i32.const 0)) (i32.const 1) (i32.const 12)
+      (f64.load offset=6848 (i32.const 0)) (f64.load offset=6968 (i32.const 0))
+      (local.get $basePlusDelta) (f64.load offset=6960 (i32.const 0))
       (local.get $waterThresh) (local.get $b4) (local.get $b6)))
 )
