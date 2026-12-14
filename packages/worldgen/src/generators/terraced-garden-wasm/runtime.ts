@@ -5,6 +5,7 @@
 import { floorMod, TILE_BASE_M, TILE_HEIGHT_SAMPLES, TILE_MATERIAL_SAMPLES } from '@arcward/core';
 import { clamp, dcos, dsin } from '@arcward/detmath';
 import { LOCAL_CELL0_M, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { gardenLandingRadius } from '../terraced-garden-landing.ts';
 import { TERRACED_GARDEN_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const TERRACED_GARDEN_WASM_MAX_BYTES = 4096;
@@ -106,6 +107,8 @@ interface TerracedGardenWasmExports {
     step: number,
     baseUM: number,
     invHalfWidthM: number,
+    circumferenceM: number,
+    landingRadiusM: number,
     amp: number,
     canalBedH: number,
     isCaps: number,
@@ -356,6 +359,8 @@ export function evalTerracedGardenTileWasm(
     step,
     baseUM,
     invHalfW,
+    c,
+    gardenLandingRadius(ctx),
     amp,
     -Math.max(12, amp * 0.09),
     ctx.spec.ends === 'caps' ? 1 : 0,
