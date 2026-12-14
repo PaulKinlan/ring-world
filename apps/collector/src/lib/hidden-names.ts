@@ -66,7 +66,7 @@ function stripCardTitleQuery(rawUrl: string): string {
   }
 }
 
-export interface MaskableOgMeta {
+interface MaskableOgMeta {
   readonly title: string;
   readonly canonicalUrl: string;
   readonly imageUrl: string;
@@ -101,7 +101,7 @@ export function maskHiddenOgMeta<T extends MaskableOgMeta>(meta: T): T {
   };
 }
 
-export interface MaskableDayAtlasDocument {
+interface MaskableDayAtlasDocument {
   readonly ring: {
     readonly name: string;
     readonly kind: string;
