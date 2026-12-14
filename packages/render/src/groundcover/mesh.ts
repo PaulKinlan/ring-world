@@ -106,7 +106,7 @@ export interface RockMeshData {
 function appendRockShell(
   verts: number[],
   inds: number[],
-  subdivide: boolean,
+  subdivisions: number,
 ): { indexOffset: number; indexCount: number; vertexCountPerInstance: number } {
   const indexOffset = inds.length;
   const vertBase = verts.length / ROCK_VERTEX_FLOATS;
@@ -157,7 +157,7 @@ function appendRockShell(
   ];
 
   let faces: [number, number, number][] = rawFaces;
-  if (subdivide) {
+  for (let s = 0; s < subdivisions; s++) {
     const midCache = new Map<number, number>();
     const midpoint = (a: number, b: number): number => {
       const lo = Math.min(a, b);
@@ -187,8 +187,8 @@ function appendRockShell(
   }
 
   for (const [x, y, z] of pts) {
-    // Smooth bottom-flattening weight [0, 1] so rock bases sit firmly in sloped terrain.
-    const t = Math.max(0, Math.min(1, (-z - 0.15) / 0.7));
+    // Smooth bottom-flattening weight [0, 1] over [-0.9, -0.1] keeps d(z * fz)/dz strictly positive.
+    const t = Math.max(0, Math.min(1, (-z - 0.1) / 0.8));
     const bottomFlatten = t * t * (3 - 2 * t);
     verts.push(x, y, z, bottomFlatten);
   }
@@ -222,12 +222,12 @@ function appendRockShell(
   };
 }
 
-/** Builds the shared procedural rock/boulder icosphere buffers for low (20 tris) and high (80 tris) LODs. */
+/** Builds the shared procedural rock/boulder icosphere buffers for low (80 tris, 42 verts) and high (320 tris, 162 verts) LODs. */
 export function buildRockMesh(): RockMeshData {
   const verts: number[] = [];
   const inds: number[] = [];
-  const low = appendRockShell(verts, inds, false);
-  const high = appendRockShell(verts, inds, true);
+  const low = appendRockShell(verts, inds, 1);
+  const high = appendRockShell(verts, inds, 2);
   return {
     vertices: new Float32Array(verts),
     indices: new Uint16Array(inds),
