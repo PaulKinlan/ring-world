@@ -24,6 +24,55 @@ import {
   sanitizeSoundscapeParams,
 } from './params.ts';
 import { CaveReverb } from './reverb.ts';
+import {
+  createSoundscapeVoiceWasm,
+  isSoundscapeVoiceWasmDisabledForTest,
+  resetWasmSvfState,
+  SOUNDSCAPE_WASM_MAX_FRAMES,
+  type SoundscapeWasmInstance,
+  SS_F32_CH_DECAY,
+  SS_F32_CH_END,
+  SS_F32_CH_ENV,
+  SS_F32_CH_FREQ,
+  SS_F32_CH_GAIN_L,
+  SS_F32_CH_GAIN_R,
+  SS_F32_CH_MOD_PHASE,
+  SS_F32_CH_MOD_RATIO,
+  SS_F32_CH_PHASE,
+  SS_F32_DR_DECAY,
+  SS_F32_DR_END,
+  SS_F32_DR_ENV,
+  SS_F32_DR_FREQ,
+  SS_F32_DR_GAIN_L,
+  SS_F32_DR_GAIN_R,
+  SS_F32_DR_PHASE,
+  SS_F32_GAIN0,
+  SS_F32_GAIN1,
+  SS_F32_GAIN2,
+  SS_F32_GAIN3,
+  SS_F32_K,
+  SS_F32_LP_L,
+  SS_F32_LP_R,
+  SS_FLAG_CHORUS,
+  SS_FLAG_CRAFT,
+  SS_FLAG_DRIP,
+  SS_FLAG_FOLIAGE,
+  SS_FLAG_HAS_RIGHT,
+  SS_FLAG_HISS,
+  SS_FLAG_MONO,
+  SS_FLAG_REVERB,
+  SS_FLAG_RIM,
+  SS_FLAG_WF,
+  SS_I32_ACTIVE_CHORUS,
+  SS_I32_ACTIVE_DRIPS,
+  SS_I32_CH_ACTIVE,
+  SS_I32_CH_AGE,
+  SS_I32_CH_ATK_LEN,
+  SS_I32_DR_ACTIVE,
+  SS_I32_FLAGS,
+  setWasmSvfCoeff,
+  writeSoundscapeBlockParams,
+} from './wasm/index.ts';
 
 const DRIP_SLOTS = 4;
 const CHORUS_SLOTS = 4;
@@ -35,6 +84,7 @@ export class SoundscapeVoice {
 
   readonly #ambience: AmbienceVoice;
   readonly #reverb: CaveReverb;
+  readonly #wasm: SoundscapeWasmInstance | null;
   readonly #ambienceScratch: SoundscapeParams = emptySoundscapeParams();
   readonly #sanitizedScratch: SoundscapeParams = emptySoundscapeParams();
   readonly #targets = emptySoundscapeTargets();
@@ -156,6 +206,7 @@ export class SoundscapeVoice {
       initialWindOverride,
     );
     this.#reverb = new CaveReverb(sr);
+    this.#wasm = isSoundscapeVoiceWasmDisabledForTest() ? null : createSoundscapeVoiceWasm(s, sr);
 
     this.#shearNoise = new XorShift32(s ^ 0x1b87_3593);
     this.#shearWidthNoise = new XorShift32(s ^ 0x85eb_ca6b);
@@ -205,6 +256,14 @@ export class SoundscapeVoice {
     this.#craftHz = t.craftSlipstreamCutoffHz;
     this.#dayGain = t.daylightGain;
     this.#dayCutoffHz = t.daylightCutoffHz;
+    if (this.#wasm) {
+      const f = this.#wasm.f32;
+      setWasmSvfCoeff(f, 0, 3, 135, 1.1, sr);
+      setWasmSvfCoeff(f, 2, 0, 1180, 0.85, sr);
+      setWasmSvfCoeff(f, 2, 1, 1360, 0.85, sr);
+      setWasmSvfCoeff(f, 3, 0, 115, 1.6, sr);
+      f[SS_F32_K] = this.#sampleSmooth;
+    }
   }
 
   get reverbMemoryBytes(): number {
@@ -276,15 +335,18 @@ export class SoundscapeVoice {
   }
 
   #spawnDrip(mono: boolean): void {
+    const w = this.#wasm;
+    const useWasm = w !== null && !isSoundscapeVoiceWasmDisabledForTest();
     let slot = -1;
     let quietest = 0;
     let quietVal = 2;
     for (let i = 0; i < DRIP_SLOTS; i++) {
-      if (this.#dripActive[i] === 0) {
+      const act = useWasm ? (w.i32[SS_I32_DR_ACTIVE + i] ?? 0) : (this.#dripActive[i] ?? 0);
+      if (act === 0) {
         slot = i;
         break;
       }
-      const e = this.#dripEnv[i] ?? 0;
+      const e = useWasm ? (w.f32[SS_F32_DR_ENV + i] ?? 0) : (this.#dripEnv[i] ?? 0);
       if (e < quietVal) {
         quietVal = e;
         quietest = i;
@@ -296,15 +358,30 @@ export class SoundscapeVoice {
     const durS = 0.028 + 0.032 * this.#dripRng.nextUnit();
     const pan = (this.#dripRng.nextUnit() * 2 - 1) * 0.85;
     writeConstantPowerPan(pan, mono, this.#dripPanScratch, 0);
+    const endHz = Math.min(2600, baseHz * (1.35 + 0.35 * this.#dripRng.nextUnit()));
+    const env = 0.24 + 0.22 * this.#dripRng.nextUnit();
+    const decay = Math.exp(-4.6 / (durS * this.sampleRate));
+    const gL = this.#dripPanScratch[0] ?? Math.SQRT1_2;
+    const gR = this.#dripPanScratch[1] ?? Math.SQRT1_2;
 
     this.#dripActive[slot] = 1;
     this.#dripPhase[slot] = 0;
     this.#dripFreqHz[slot] = baseHz;
-    this.#dripEndHz[slot] = Math.min(2600, baseHz * (1.35 + 0.35 * this.#dripRng.nextUnit()));
-    this.#dripEnv[slot] = 0.24 + 0.22 * this.#dripRng.nextUnit();
-    this.#dripDecay[slot] = Math.exp(-4.6 / (durS * this.sampleRate));
-    this.#dripGainL[slot] = this.#dripPanScratch[0] ?? Math.SQRT1_2;
-    this.#dripGainR[slot] = this.#dripPanScratch[1] ?? Math.SQRT1_2;
+    this.#dripEndHz[slot] = endHz;
+    this.#dripEnv[slot] = env;
+    this.#dripDecay[slot] = decay;
+    this.#dripGainL[slot] = gL;
+    this.#dripGainR[slot] = gR;
+    if (w) {
+      w.i32[SS_I32_DR_ACTIVE + slot] = -1;
+      w.f32[SS_F32_DR_PHASE + slot] = 0;
+      w.f32[SS_F32_DR_FREQ + slot] = baseHz;
+      w.f32[SS_F32_DR_END + slot] = endHz;
+      w.f32[SS_F32_DR_ENV + slot] = env;
+      w.f32[SS_F32_DR_DECAY + slot] = decay;
+      w.f32[SS_F32_DR_GAIN_L + slot] = gL;
+      w.f32[SS_F32_DR_GAIN_R + slot] = gR;
+    }
     this.#totalDripsTriggered++;
   }
 
@@ -321,15 +398,18 @@ export class SoundscapeVoice {
   }
 
   #spawnChorusGrain(mono: boolean): void {
+    const w = this.#wasm;
+    const useWasm = w !== null && !isSoundscapeVoiceWasmDisabledForTest();
     let slot = -1;
     let quietest = 0;
     let quietVal = 2;
     for (let i = 0; i < CHORUS_SLOTS; i++) {
-      if (this.#chActive[i] === 0) {
+      const act = useWasm ? (w.i32[SS_I32_CH_ACTIVE + i] ?? 0) : (this.#chActive[i] ?? 0);
+      if (act === 0) {
         slot = i;
         break;
       }
-      const e = this.#chEnv[i] ?? 0;
+      const e = useWasm ? (w.f32[SS_F32_CH_ENV + i] ?? 0) : (this.#chEnv[i] ?? 0);
       if (e < quietVal) {
         quietVal = e;
         quietest = i;
@@ -343,19 +423,40 @@ export class SoundscapeVoice {
     const attackS = 0.008 + 0.008 * this.#chorusRng.nextUnit();
     const pan = (this.#chorusRng.nextUnit() * 2 - 1) * 0.88;
     writeConstantPowerPan(pan, mono, this.#chPanScratch, 0);
+    const endHz = Math.min(this.sampleRate * 0.4, Math.max(1200, baseHz * sweepRatio));
+    const modRatio = this.#chorusRng.nextUnit() < 0.5 ? 1.5 : 2.0;
+    const atkLen = Math.max(16, Math.round(attackS * this.sampleRate));
+    const env = 0.16 + 0.16 * this.#chorusRng.nextUnit();
+    const decay = Math.exp(-4.2 / (durS * this.sampleRate));
+    const gL = this.#chPanScratch[0] ?? Math.SQRT1_2;
+    const gR = this.#chPanScratch[1] ?? Math.SQRT1_2;
 
     this.#chActive[slot] = 1;
     this.#chPhase[slot] = 0;
     this.#chModPhase[slot] = 0;
     this.#chFreqHz[slot] = baseHz;
-    this.#chEndHz[slot] = Math.min(this.sampleRate * 0.4, Math.max(1200, baseHz * sweepRatio));
-    this.#chModRatio[slot] = this.#chorusRng.nextUnit() < 0.5 ? 1.5 : 2.0;
+    this.#chEndHz[slot] = endHz;
+    this.#chModRatio[slot] = modRatio;
     this.#chAge[slot] = 0;
-    this.#chAttackSamples[slot] = Math.max(16, Math.round(attackS * this.sampleRate));
-    this.#chEnv[slot] = 0.16 + 0.16 * this.#chorusRng.nextUnit();
-    this.#chDecay[slot] = Math.exp(-4.2 / (durS * this.sampleRate));
-    this.#chGainL[slot] = this.#chPanScratch[0] ?? Math.SQRT1_2;
-    this.#chGainR[slot] = this.#chPanScratch[1] ?? Math.SQRT1_2;
+    this.#chAttackSamples[slot] = atkLen;
+    this.#chEnv[slot] = env;
+    this.#chDecay[slot] = decay;
+    this.#chGainL[slot] = gL;
+    this.#chGainR[slot] = gR;
+    if (w) {
+      w.i32[SS_I32_CH_ACTIVE + slot] = -1;
+      w.i32[SS_I32_CH_AGE + slot] = 0;
+      w.i32[SS_I32_CH_ATK_LEN + slot] = atkLen;
+      w.f32[SS_F32_CH_PHASE + slot] = 0;
+      w.f32[SS_F32_CH_MOD_PHASE + slot] = 0;
+      w.f32[SS_F32_CH_FREQ + slot] = baseHz;
+      w.f32[SS_F32_CH_END + slot] = endHz;
+      w.f32[SS_F32_CH_MOD_RATIO + slot] = modRatio;
+      w.f32[SS_F32_CH_ENV + slot] = env;
+      w.f32[SS_F32_CH_DECAY + slot] = decay;
+      w.f32[SS_F32_CH_GAIN_L + slot] = gL;
+      w.f32[SS_F32_CH_GAIN_R + slot] = gR;
+    }
     this.#totalChorusTriggered++;
   }
 
@@ -469,6 +570,46 @@ export class SoundscapeVoice {
     const wfChurn = wfActive
       ? 0.84 + 0.1 * Math.sin(TWO_PI * 0.19 * timeS) + 0.06 * Math.sin(TWO_PI * 0.33 * timeS + 1.7)
       : 1;
+
+    const wasm = this.#wasm;
+    if (wasm !== null && !isSoundscapeVoiceWasmDisabledForTest()) {
+      this.#renderWasm(
+        wasm,
+        left,
+        right,
+        count,
+        mono,
+        hasRight,
+        sr,
+        k,
+        p.rimPan,
+        rimActive,
+        hissActive,
+        foliageActive,
+        wfActive,
+        craftActive,
+        rimLobe,
+        hissLfo,
+        hissLfoB,
+        folLfoL,
+        folLfoR,
+        wfChurn,
+        tRimGL,
+        tRimGR,
+        tRimTot,
+        tHissG,
+        tCaveW,
+        tDripT,
+        tFolG,
+        tChG,
+        tWfGL,
+        tWfGR,
+        tWfTot,
+        tCraftG,
+        tDayG,
+      );
+      return;
+    }
 
     if (rimActive) {
       // Dual-SVF resonant wall shear band strictly inside 55–180 Hz.
@@ -797,6 +938,291 @@ export class SoundscapeVoice {
       wfTot,
       craftG,
       dayG,
+      tRimGL,
+      tRimGR,
+      tRimTot,
+      tHissG,
+      tCaveW,
+      tDripT,
+      tFolG,
+      tChG,
+      tWfGL,
+      tWfGR,
+      tWfTot,
+      tCraftG,
+    );
+  }
+
+  #renderWasm(
+    w: SoundscapeWasmInstance,
+    left: Float32Array,
+    right: Float32Array | null,
+    count: number,
+    mono: boolean,
+    hasRight: boolean,
+    sr: number,
+    k: number,
+    rimPan: number,
+    rimActive: boolean,
+    hissActive: boolean,
+    foliageActive: boolean,
+    wfActive: boolean,
+    craftActive: boolean,
+    rimLobe: number,
+    hissLfo: number,
+    hissLfoB: number,
+    folLfoL: number,
+    folLfoR: number,
+    wfChurn: number,
+    tRimGL: number,
+    tRimGR: number,
+    tRimTot: number,
+    tHissG: number,
+    tCaveW: number,
+    tDripT: number,
+    tFolG: number,
+    tChG: number,
+    tWfGL: number,
+    tWfGR: number,
+    tWfTot: number,
+    tCraftG: number,
+    tDayG: number,
+  ): void {
+    const f = w.f32;
+    const i32 = w.i32;
+    const t = this.#targets;
+
+    if (rimActive) {
+      const fcA = Math.min(180, Math.max(55, this.#rimHz));
+      const fcB = Math.min(180, Math.max(60, fcA * 1.45 * (0.94 + 0.06 * rimLobe)));
+      setWasmSvfCoeff(f, 0, 0, fcA, 2.2, sr);
+      setWasmSvfCoeff(f, 0, 1, fcB, 1.8, sr);
+      setWasmSvfCoeff(f, 0, 2, fcA * 1.25, 1.4, sr);
+    } else if (this.#rimWasActive) {
+      resetWasmSvfState(f, 0, 0);
+      resetWasmSvfState(f, 0, 1);
+      resetWasmSvfState(f, 0, 2);
+    }
+    this.#rimWasActive = rimActive;
+
+    if (hissActive) {
+      setWasmSvfCoeff(f, 1, 0, this.#hissHz, 2.8, sr);
+      setWasmSvfCoeff(f, 1, 1, this.#hissHz * 1.07, 2.8, sr);
+    } else if (this.#hissWasActive) {
+      resetWasmSvfState(f, 1, 0);
+      resetWasmSvfState(f, 1, 1);
+    }
+    this.#hissWasActive = hissActive;
+
+    if (foliageActive) {
+      setWasmSvfCoeff(f, 1, 2, this.#foliageHz, 1.6, sr);
+      setWasmSvfCoeff(f, 1, 3, this.#foliageHz * 1.08, 1.6, sr);
+    } else if (this.#foliageWasActive) {
+      resetWasmSvfState(f, 1, 2);
+      resetWasmSvfState(f, 1, 3);
+    }
+    this.#foliageWasActive = foliageActive;
+
+    if (!wfActive && this.#wfWasActive) {
+      resetWasmSvfState(f, 0, 3);
+      resetWasmSvfState(f, 2, 0);
+      resetWasmSvfState(f, 2, 1);
+    }
+    this.#wfWasActive = wfActive;
+
+    if (craftActive) {
+      setWasmSvfCoeff(f, 2, 2, this.#craftHz, 1.9, sr);
+      setWasmSvfCoeff(f, 2, 3, this.#craftHz * 1.06, 1.9, sr);
+    } else if (this.#craftWasActive) {
+      resetWasmSvfState(f, 2, 2);
+      resetWasmSvfState(f, 2, 3);
+      resetWasmSvfState(f, 3, 0);
+    }
+    this.#craftWasActive = craftActive;
+
+    const dayAlpha = clamp01(1 - Math.exp((-TWO_PI * this.#dayCutoffHz) / sr));
+    const dripRate = t.dripRateFactor;
+    if (dripRate > 0 && this.#nextDripSamples < 0) {
+      this.#scheduleNextDrip(dripRate);
+    } else if (dripRate <= 0) {
+      this.#nextDripSamples = -1;
+    }
+
+    const chorusRate = t.chorusRateFactor;
+    if (chorusRate > 0 && this.#nextChorusSamples < 0) {
+      this.#scheduleNextChorus(chorusRate);
+    } else if (chorusRate <= 0) {
+      this.#nextChorusSamples = -1;
+    }
+
+    const caveW = this.#caveWet;
+    const chG = this.#chorusGain;
+    const reverbActive = caveW > 1e-6 || tCaveW > 1e-6 || this.#reverb.isActive;
+    if (reverbActive) {
+      this.#reverb.prepareBlock(this.#caveDepth, this.#cliffSlapback, this.#hallMetallic);
+    }
+
+    writeSoundscapeBlockParams(
+      f,
+      rimLobe,
+      hissLfo,
+      hissLfoB,
+      wfChurn,
+      folLfoL,
+      folLfoR,
+      mono ? 0 : 0.14 * (1 - Math.abs(rimPan)),
+      dayAlpha,
+      this.#dayLpL,
+      this.#dayLpR,
+      k,
+      this.#rimGainL,
+      this.#rimGainR,
+      this.#hissGain,
+      this.#foliageGain,
+      tRimGL,
+      tRimGR,
+      tHissG,
+      tFolG,
+      this.#wfGainL,
+      this.#wfGainR,
+      this.#craftGain,
+      this.#dayGain,
+      tWfGL,
+      tWfGR,
+      tCraftG,
+      tDayG,
+      chG,
+      this.#dripTrim,
+      this.#rimShearTotal,
+      caveW,
+      tChG,
+      tDripT,
+      tRimTot,
+      tCaveW,
+      this.#wfTotal,
+      tWfTot,
+    );
+
+    const baseFlags =
+      (mono ? SS_FLAG_MONO : 0) |
+      (hasRight ? SS_FLAG_HAS_RIGHT : 0) |
+      (rimActive ? SS_FLAG_RIM : 0) |
+      (hissActive ? SS_FLAG_HISS : 0) |
+      (foliageActive ? SS_FLAG_FOLIAGE : 0) |
+      (wfActive ? SS_FLAG_WF : 0) |
+      (craftActive ? SS_FLAG_CRAFT : 0) |
+      (reverbActive ? SS_FLAG_REVERB : 0);
+
+    const maxStep =
+      reverbActive && Math.abs(tCaveW - caveW) > 1e-4 ? 128 : SOUNDSCAPE_WASM_MAX_FRAMES;
+    const bufL = w.bufL;
+    const bufR = w.bufR;
+
+    let off = 0;
+    while (off < count) {
+      if (chorusRate > 0 && this.#nextChorusSamples >= 0 && this.#nextChorusSamples <= 1) {
+        this.#spawnChorusGrain(mono);
+        this.#scheduleNextChorus(chorusRate);
+      }
+      if (dripRate > 0 && this.#nextDripSamples >= 0 && this.#nextDripSamples <= 1) {
+        this.#spawnDrip(mono);
+        this.#scheduleNextDrip(dripRate);
+      }
+
+      const activeCh = i32[SS_I32_ACTIVE_CHORUS] ?? 0;
+      const activeDr = i32[SS_I32_ACTIVE_DRIPS] ?? 0;
+      const chCur = f[SS_F32_GAIN2] ?? 0;
+      const chNeed =
+        chorusRate > 0 || activeCh > 0 || this.#activeChorus > 0 || chCur > 1e-6 || tChG > 1e-6;
+      const drNeed = dripRate > 0 || activeDr > 0 || this.#activeDrips > 0;
+      i32[SS_I32_FLAGS] = baseFlags | (chNeed ? SS_FLAG_CHORUS : 0) | (drNeed ? SS_FLAG_DRIP : 0);
+
+      let step = Math.min(maxStep, count - off);
+      if (chorusRate > 0 && this.#nextChorusSamples > 1) {
+        step = Math.min(step, this.#nextChorusSamples - 1);
+      }
+      if (dripRate > 0 && this.#nextDripSamples > 1) {
+        step = Math.min(step, this.#nextDripSamples - 1);
+      }
+
+      const useFast128 =
+        off === 0 &&
+        step === 128 &&
+        left.length === 128 &&
+        (!hasRight || (right !== null && right.length === 128));
+      if (useFast128) {
+        w.bufL128.set(left);
+        if (hasRight && right) w.bufR128.set(right);
+      } else {
+        for (let i = 0; i < step; i++) bufL[i] = left[off + i] ?? 0;
+        if (hasRight && right) for (let i = 0; i < step; i++) bufR[i] = right[off + i] ?? 0;
+      }
+
+      const caveStart = f[SS_F32_GAIN2 + 3] ?? 0;
+      w.renderDryBlock(step);
+      const caveEnd = f[SS_F32_GAIN2 + 3] ?? 0;
+
+      if (chorusRate > 0 && this.#nextChorusSamples > 1) this.#nextChorusSamples -= step;
+      if (dripRate > 0 && this.#nextDripSamples > 1) this.#nextDripSamples -= step;
+
+      if (reverbActive) {
+        const caveMid = 0.5 * (caveStart + caveEnd);
+        if (this.#reverb.willProcess(caveMid)) {
+          this.#reverb.processBlock(
+            step === 128 ? w.bufL128 : bufL,
+            step === 128 ? w.bufR128 : bufR,
+            step,
+            caveMid,
+            this.#caveDepth,
+            mono,
+            this.#cliffSlapback,
+            this.#hallMetallic,
+          );
+        } else if (mono) {
+          for (let i = 0; i < step; i++) {
+            const m = flushDenormal(Math.tanh(0.5 * ((bufL[i] ?? 0) + (bufR[i] ?? 0))));
+            bufL[i] = m;
+            bufR[i] = m;
+          }
+        } else {
+          for (let i = 0; i < step; i++) {
+            bufL[i] = flushDenormal(Math.tanh(bufL[i] ?? 0));
+            bufR[i] = flushDenormal(Math.tanh(bufR[i] ?? 0));
+          }
+        }
+      }
+
+      if (useFast128) {
+        left.set(w.bufL128);
+        if (hasRight && right) right.set(w.bufR128);
+      } else {
+        for (let i = 0; i < step; i++) left[off + i] = bufL[i] ?? 0;
+        if (hasRight && right) for (let i = 0; i < step; i++) right[off + i] = bufR[i] ?? 0;
+      }
+
+      off += step;
+    }
+
+    this.#activeChorus = i32[SS_I32_ACTIVE_CHORUS] ?? 0;
+    this.#activeDrips = i32[SS_I32_ACTIVE_DRIPS] ?? 0;
+
+    this.#finishBlock(
+      count,
+      f[SS_F32_LP_L] ?? 0,
+      f[SS_F32_LP_R] ?? 0,
+      f[SS_F32_GAIN0] ?? 0,
+      f[SS_F32_GAIN0 + 1] ?? 0,
+      f[SS_F32_GAIN2 + 2] ?? 0,
+      f[SS_F32_GAIN0 + 2] ?? 0,
+      f[SS_F32_GAIN2 + 3] ?? 0,
+      f[SS_F32_GAIN2 + 1] ?? 0,
+      f[SS_F32_GAIN0 + 3] ?? 0,
+      f[SS_F32_GAIN2] ?? 0,
+      f[SS_F32_GAIN1] ?? 0,
+      f[SS_F32_GAIN1 + 1] ?? 0,
+      f[SS_F32_GAIN3] ?? 0,
+      f[SS_F32_GAIN1 + 2] ?? 0,
+      f[SS_F32_GAIN1 + 3] ?? 0,
       tRimGL,
       tRimGR,
       tRimTot,

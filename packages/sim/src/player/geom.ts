@@ -123,6 +123,36 @@ export const flatGroundMeta = new WeakMap<
 >();
 
 /**
+ * Tracks verified immutable terrain `Ground` instances (worldgen ring defaults and `createFlatGround`)
+ * whose `heightAt` / `sweepCapsule` methods have not been monkey-patched, so stationary support
+ * checks can skip redundant `heightAt` re-verification across identical frames (#6088).
+ */
+const immutableGroundMeta = new WeakMap<
+  Ground,
+  { readonly heightFn: Ground['heightAt']; readonly sweepFn: Ground['sweepCapsule'] }
+>();
+
+/** Registers `ground` as an immutable heightfield unless its methods are later wrapped/replaced. */
+export function markImmutableGround(ground: Ground | null | undefined): void {
+  if (!ground || typeof ground !== 'object') return;
+  if (typeof ground.heightAt === 'function' && typeof ground.sweepCapsule === 'function') {
+    immutableGroundMeta.set(ground, {
+      heightFn: ground.heightAt,
+      sweepFn: ground.sweepCapsule,
+    });
+  }
+}
+
+/** True when `ground` is a known immutable terrain instance with unpatched methods. */
+export function isImmutableGround(ground: Ground | null | undefined): boolean {
+  if (!ground || typeof ground !== 'object') return false;
+  const meta = immutableGroundMeta.get(ground);
+  return (
+    meta !== undefined && meta.heightFn === ground.heightAt && meta.sweepFn === ground.sweepCapsule
+  );
+}
+
+/**
  * Flat analytic stand-in `Ground` at constant `heightM` (default 0 m).
  * Used before `worldgen-terrain`'s `groundFor(ctx)` is wired and in unit tests.
  */
@@ -172,5 +202,6 @@ export function createFlatGround(circumferenceM: number, heightM = 0): Ground {
   if (hasRing) {
     flatGroundMeta.set(ground, { heightM: hM, sweepFn: ground.sweepCapsule });
   }
+  markImmutableGround(ground);
   return ground;
 }

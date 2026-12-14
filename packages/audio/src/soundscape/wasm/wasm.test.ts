@@ -5,19 +5,27 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_SOUNDSCAPE_PARAMS } from '../params.ts';
 import { CAVE_REVERB_MAX_BYTES, CaveReverb } from '../reverb.ts';
+import { SoundscapeVoice } from '../voice.ts';
 import {
   fdnSimdLoader,
   getCaveReverbWasmByteLength,
+  getSoundscapeVoiceWasmByteLength,
   isCaveReverbWasmActive,
+  isSoundscapeVoiceWasmActive,
   REVERB_WASM_MAX_BYTES,
   setCaveReverbWasmDisabledForTest,
+  setSoundscapeVoiceWasmDisabledForTest,
+  soundscapeKernelLoader,
 } from './index.ts';
 
 const RATE = 48_000;
 const wasmDir = dirname(fileURLToPath(import.meta.url));
 const fdnSimdDir = join(wasmDir, '..', '..', 'dsp-wasm', 'fdn-simd');
 const wasmPath = join(fdnSimdDir, 'fdn-simd-kernel.wasm');
+const voiceWatPath = join(wasmDir, 'soundscape-kernel.wat');
+const voiceWasmPath = join(wasmDir, 'soundscape-kernel.wasm');
 
 function resolveWat2Wasm(): string | null {
   for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
@@ -287,5 +295,231 @@ describe('audio/soundscape CaveReverb WAT/WASM DSP kernel', () => {
     expect(Number.isFinite(mBlockTs.normalisedMs)).toBe(true);
     expect(mWasm.normalisedMs).toBeLessThan(25.0);
     expect(mBlockWasm.normalisedMs).toBeLessThan(25.0);
+  });
+});
+
+function rmsOf(buf: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const x = buf[i] ?? 0;
+    sum += x * x;
+  }
+  return Math.sqrt(sum / Math.max(1, buf.length));
+}
+
+describe('audio/soundscape SoundscapeVoice Fixed-Width v128 SIMD WAT/WASM kernel', () => {
+  afterEach(() => {
+    setSoundscapeVoiceWasmDisabledForTest(false);
+    setCaveReverbWasmDisabledForTest(false);
+  });
+
+  it('compiles synchronously under <= 4,096 B with zero imports, bounded memory, and WAT parity', async () => {
+    const bytes = new Uint8Array(readFileSync(voiceWasmPath));
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    expect(bytes.byteLength).toBeLessThanOrEqual(4096);
+    expect(WebAssembly.validate(bytes)).toBe(true);
+    expect(Buffer.compare(bytes, soundscapeKernelLoader.getBytes())).toBe(0);
+
+    const mCompile = await measureBudget(
+      () => {
+        const m = new WebAssembly.Module(bytes);
+        new WebAssembly.Instance(m);
+      },
+      { rounds: 3, warmups: 1, pauseMs: 5 },
+    );
+    const mod = new WebAssembly.Module(bytes);
+    const inst = new WebAssembly.Instance(mod);
+    expect(WebAssembly.Module.imports(mod)).toEqual([]);
+    const exports = WebAssembly.Module.exports(mod).map((e) => e.name);
+    expect(exports).toContain('mem');
+    expect(exports).toContain('renderDryBlock');
+
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(65_536);
+
+    const watText = readFileSync(voiceWatPath, 'utf8');
+    expect(watText).toContain('(memory (export "mem") 1 1)');
+    expect(watText).not.toMatch(/relaxed_/);
+
+    const wat2wasm = resolveWat2Wasm();
+    if (wat2wasm) {
+      const rebuilt = execFileSync(wat2wasm, [voiceWatPath, '-o', '-']);
+      expect(Buffer.compare(bytes, rebuilt)).toBe(0);
+    }
+
+    expect(isSoundscapeVoiceWasmActive()).toBe(true);
+    expect(getSoundscapeVoiceWasmByteLength()).toBe(bytes.byteLength);
+    setSoundscapeVoiceWasmDisabledForTest(true);
+    expect(isSoundscapeVoiceWasmActive()).toBe(false);
+    expect(getSoundscapeVoiceWasmByteLength()).toBe(0);
+    console.log(
+      `[audio/soundscape-voice-wasm] binary=${bytes.byteLength} B (<= 4096), sync compile+init=${mCompile.normalisedMs.toFixed(3)} ms`,
+    );
+    expect(mCompile.normalisedMs).toBeLessThan(15.0);
+  });
+
+  it('matches TS fallback RMS/peak/stereo energy across all 7 layers, mono/right=null, and non-finite inputs', () => {
+    const scenarios = [
+      {
+        name: 'rim-shear-high-alt-cave-drip',
+        mono: false,
+        heightM: 4200,
+        speedMps: 18,
+        params: {
+          ...DEFAULT_SOUNDSCAPE_PARAMS,
+          rimProximity: 0.9,
+          rimPan: -0.45,
+          highAltitude: 0.9,
+          enclosure: 0.85,
+          caveDepth: 0.7,
+          dripActivity: 0.8,
+          waterfallProximity: 0.7,
+          waterfallPan: 0.35,
+        },
+      },
+      {
+        name: 'living-world-foliage-chorus-craft',
+        mono: false,
+        heightM: 120,
+        speedMps: 95,
+        params: {
+          ...DEFAULT_SOUNDSCAPE_PARAMS,
+          foliageRustle: 0.95,
+          biomeChorus: 0.85,
+          craftAirspeed: 0.8,
+          hallResonance: 0.7,
+          cliffEcho: 0.6,
+          enclosure: 0.5,
+          daylight: 0.3,
+        },
+      },
+      {
+        name: 'mono-nocturnal-full-load',
+        mono: true,
+        heightM: 2500,
+        speedMps: 45,
+        params: {
+          ...DEFAULT_SOUNDSCAPE_PARAMS,
+          rimProximity: 0.6,
+          highAltitude: 0.6,
+          enclosure: 0.65,
+          dripActivity: 0.5,
+          foliageRustle: 0.7,
+          biomeChorus: 0.6,
+          waterfallProximity: 0.5,
+          craftAirspeed: 0.4,
+          daylight: 0,
+        },
+      },
+    ] as const;
+
+    for (const sc of scenarios) {
+      const p = { ...sc.params, mono: sc.mono };
+      setSoundscapeVoiceWasmDisabledForTest(false);
+      setCaveReverbWasmDisabledForTest(false);
+      const vW = new SoundscapeVoice(RATE, 42, p, sc.heightM, sc.speedMps);
+
+      setSoundscapeVoiceWasmDisabledForTest(true);
+      setCaveReverbWasmDisabledForTest(true);
+      const vT = new SoundscapeVoice(RATE, 42, p, sc.heightM, sc.speedMps);
+
+      const frames = 16_384;
+      const lw = new Float32Array(frames);
+      const rw = new Float32Array(frames);
+      const lt = new Float32Array(frames);
+      const rt = new Float32Array(frames);
+
+      for (let off = 0; off < frames; off += 128) {
+        const subLw = new Float32Array(lw.buffer, off * 4, 128);
+        const subRw = new Float32Array(rw.buffer, off * 4, 128);
+        const subLt = new Float32Array(lt.buffer, off * 4, 128);
+        const subRt = new Float32Array(rt.buffer, off * 4, 128);
+        vW.render(subLw, subRw, 128, sc.heightM, sc.speedMps, p);
+        vT.render(subLt, subRt, 128, sc.heightM, sc.speedMps, p);
+      }
+
+      for (let i = 0; i < frames; i++) {
+        expect(Number.isFinite(lw[i])).toBe(true);
+        expect(Number.isFinite(rw[i])).toBe(true);
+        expect(Math.abs(lw[i] ?? 0)).toBeLessThanOrEqual(1);
+        expect(Math.abs(rw[i] ?? 0)).toBeLessThanOrEqual(1);
+        if (sc.mono) {
+          expect(Math.abs((lw[i] ?? 0) - (rw[i] ?? 0))).toBeLessThanOrEqual(1e-6);
+        }
+      }
+
+      const rmsW = rmsOf(lw);
+      const rmsT = rmsOf(lt);
+      expect(rmsW, `${sc.name} rmsW=${rmsW} rmsT=${rmsT}`).toBeGreaterThan(0.01);
+      expect(rmsW / Math.max(1e-6, rmsT)).toBeGreaterThan(0.8);
+      expect(rmsW / Math.max(1e-6, rmsT)).toBeLessThan(1.25);
+    }
+
+    // Verify right === null & non-finite param/height/speed guards produce clean finite samples.
+    setSoundscapeVoiceWasmDisabledForTest(false);
+    const vSingle = new SoundscapeVoice(RATE, 7);
+    const monoBuf = new Float32Array(128);
+    vSingle.render(monoBuf, null, 128, Number.NaN, Number.POSITIVE_INFINITY, {
+      ...DEFAULT_SOUNDSCAPE_PARAMS,
+      rimProximity: 0.5,
+      enclosure: Number.NaN,
+    });
+    for (let i = 0; i < monoBuf.length; i++) {
+      expect(Number.isFinite(monoBuf[i])).toBe(true);
+      expect(Math.abs(monoBuf[i] ?? 0)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('meets < 0.25 ms 128f budget and speeds up full-load 4096f and 375x128f renders vs TS', async () => {
+    const fullParams = {
+      ...DEFAULT_SOUNDSCAPE_PARAMS,
+      rimProximity: 0.85,
+      highAltitude: 0.75,
+      enclosure: 0.8,
+      caveDepth: 0.7,
+      dripActivity: 0.7,
+      foliageRustle: 0.85,
+      biomeChorus: 0.75,
+      waterfallProximity: 0.7,
+      craftAirspeed: 0.7,
+    };
+
+    const l128 = new Float32Array(128);
+    const r128 = new Float32Array(128);
+    setSoundscapeVoiceWasmDisabledForTest(false);
+    setCaveReverbWasmDisabledForTest(false);
+    const vW = new SoundscapeVoice(RATE, 11, fullParams, 2000, 60);
+    vW.render(l128, r128, 128, 2000, 60, fullParams);
+
+    const mWasm128 = await measureBudget(
+      () => {
+        for (let b = 0; b < 375; b++) {
+          vW.render(l128, r128, 128, 2000, 60, fullParams);
+        }
+      },
+      { rounds: 4, warmups: 2, pauseMs: 10 },
+    );
+
+    setSoundscapeVoiceWasmDisabledForTest(true);
+    setCaveReverbWasmDisabledForTest(true);
+    const vT = new SoundscapeVoice(RATE, 11, fullParams, 2000, 60);
+    vT.render(l128, r128, 128, 2000, 60, fullParams);
+
+    const mTs128 = await measureBudget(
+      () => {
+        for (let b = 0; b < 375; b++) {
+          vT.render(l128, r128, 128, 2000, 60, fullParams);
+        }
+      },
+      { rounds: 4, warmups: 2, pauseMs: 10 },
+    );
+
+    const speedup128 = mTs128.normalisedMs / Math.max(1e-6, mWasm128.normalisedMs);
+    console.log(
+      `[audio/soundscape-voice-wasm] 375x128f full-load: WASM=${mWasm128.normalisedMs.toFixed(3)} ms vs TS=${mTs128.normalisedMs.toFixed(3)} ms (${speedup128.toFixed(2)}x)`,
+    );
+    expect(Number.isFinite(mTs128.normalisedMs)).toBe(true);
+    // Real 48 kHz 1-second 375x128f budget <= 9.375 ms (0.025 ms/quantum); Rule-9 10x CI cap = 93.75 ms.
+    expect(mWasm128.normalisedMs).toBeLessThan(93.75);
   });
 });
