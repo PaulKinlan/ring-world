@@ -1,9 +1,14 @@
 import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { ringKey } from '@arcward/ringspec';
 import { RingCairnLog, RingEchoStoneLog, RingMarkingLog } from '@arcward/sim';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachSharedWorldSync, SHARED_WORLD_SYNC_EVENT } from './boot.ts';
+import {
+  attachSharedWorldSync,
+  SHARED_WORLD_OP_APPLIED_EVENT,
+  SHARED_WORLD_SYNC_EVENT,
+} from './boot.ts';
 import { createSharedWorldSyncClient, type SharedWorldRejectedOp } from './client.ts';
 import {
   applyRemoteOpToCairnLog,
@@ -1833,5 +1838,282 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
         SMALL_CIRC_M,
       ),
     ).toBe(false);
+  });
+
+  it('mounts createSharedWorldStoreBridge in attachSharedWorldSync, hydrates stores, delivers remote ops, and disposes on ring switch & stop (#6139)', async () => {
+    const specA = makeFakeSpec('amber-hollow');
+    const specB = { ...makeFakeSpec('bishop-vista'), seed: 654321n };
+    const rkA = ringKey(specA);
+    const rkB = ringKey(specB);
+    expect(rkB).not.toBe(rkA);
+    const ringListeners: Array<(next: AppRingUpdate) => void> = [];
+    const appliedOps: SharedWorldOpRecord[] = [];
+    const appliedEvents: Array<{ ringKey: string; op: SharedWorldOpRecord }> = [];
+    let currentPathname = `/w/${specA.name}`;
+
+    const opPos = makePos(4200, 120, 80);
+    const remoteByRing: Record<string, SharedWorldOpRecord[]> = {
+      [rkA]: [
+        {
+          seq: 1,
+          ringKey: rkA,
+          rs: 2,
+          ru: 0,
+          kind: 'cairn',
+          action: 'place',
+          entityId: 'boot-cairn-a',
+          clientOpId: 'rem-boot-c1',
+          authorId: 'guest:alice',
+          authorKind: 'human',
+          simTimeS: 15,
+          createdAt: 1000,
+          payload: { cairnKind: 'beacon', pos: opPos, phrase: VALID_PHRASE },
+        },
+        {
+          seq: 2,
+          ringKey: rkA,
+          rs: 2,
+          ru: 0,
+          kind: 'echo-stone',
+          action: 'place',
+          entityId: 'boot-echo-a',
+          clientOpId: 'rem-boot-e1',
+          authorId: 'guest:alice',
+          authorKind: 'human',
+          simTimeS: 20,
+          createdAt: 1100,
+          payload: { pos: opPos, timbre: 'brass', cadence: 'wonder', phrase: VALID_PHRASE },
+        },
+        {
+          seq: 3,
+          ringKey: rkA,
+          rs: 2,
+          ru: 0,
+          kind: 'marking',
+          action: 'stamp',
+          entityId: 'boot-mark-a',
+          clientOpId: 'rem-boot-m1',
+          authorId: 'guest:alice',
+          authorKind: 'human',
+          simTimeS: 25,
+          createdAt: 1200,
+          payload: {
+            pos: opPos,
+            normal: [0, 1, 0],
+            tangent: [1, 0, 0],
+            radiusM: 0.5,
+            stampId: 'glyph-star',
+            pigment: 'ochre',
+            sheltered: false,
+          },
+        },
+      ],
+      [rkB]: [
+        {
+          seq: 1,
+          ringKey: rkB,
+          rs: 0,
+          ru: 0,
+          kind: 'cairn',
+          action: 'place',
+          entityId: 'boot-cairn-b',
+          clientOpId: 'rem-boot-c2',
+          authorId: 'guest:bob',
+          authorKind: 'human',
+          simTimeS: 30,
+          createdAt: 2000,
+          payload: { cairnKind: 'trail', pos: makePos(100, 100, 10), phrase: VALID_PHRASE },
+        },
+      ],
+    };
+
+    const fetchMock: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      const match = /\/_\/w\/([^/]+)\/region\/(-?\d+)\/(-?\d+)/.exec(url.pathname);
+      const rk = match ? decodeURIComponent(match[1] ?? '') : '';
+      const rs = Number(match?.[2] ?? '0');
+      const ru = Number(match?.[3] ?? '0');
+      const since = Number(url.searchParams.get('since') ?? '0');
+      const ops = since === 0 ? (remoteByRing[rk] ?? []) : [];
+      return new Response(
+        JSON.stringify({
+          ringKey: rk,
+          region: { rs, ru, edgeM: 2048 },
+          since,
+          nextSeq: ops.length,
+          hasMore: false,
+          ops,
+        }),
+        { status: 200 },
+      );
+    };
+
+    // Pre-seed cairn store asynchronously to test concurrent load + in-flight remote op replay.
+    const existingSeededLog = new RingCairnLog(rkA);
+    existingSeededLog.applyPlace(
+      makePos(500, 0, 20),
+      'trail',
+      VALID_PHRASE,
+      5,
+      SMALL_CIRC_M,
+      'guest:local',
+      'seeded-local-cairn',
+    );
+    const seededSnap = existingSeededLog.exportSnapshot();
+    let resolveLoadA: ((snap: typeof seededSnap | null) => void) | undefined;
+    const savedCairns: unknown[] = [];
+    const flushedCount = { n: 0 };
+    const disposedCustomStore = vi.fn();
+
+    const customCairnStore = {
+      load: vi.fn(
+        (rk: string) =>
+          new Promise<typeof seededSnap | null>((resolve) => {
+            if (rk === rkA) {
+              resolveLoadA = resolve;
+            } else {
+              resolve(null);
+            }
+          }),
+      ),
+      save: vi.fn((snap: unknown) => {
+        savedCairns.push(snap);
+      }),
+      flush: vi.fn(async () => {
+        flushedCount.n += 1;
+      }),
+      dispose: disposedCustomStore,
+    };
+
+    const fakeApp = {
+      spec: specA,
+      readLiveView: () => ({ tick: 1, pos: opPos, look: [0, 0] as const }),
+      readCurrentView: () => null,
+      onRingChange(cb: (next: AppRingUpdate) => void) {
+        ringListeners.push(cb);
+        return () => {
+          const idx = ringListeners.indexOf(cb);
+          if (idx >= 0) ringListeners.splice(idx, 1);
+        };
+      },
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    const controller = attachSharedWorldSync(fakeApp, {
+      pathname: currentPathname,
+      origin: 'https://arcward.app',
+      fetchFn: fetchMock,
+      useWorker: false,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+      cairns: { store: customCairnStore as unknown as never },
+      onApplied: (op) => appliedOps.push(op),
+      eventDoc: {
+        dispatchEvent(ev: Event) {
+          if (ev.type === SHARED_WORLD_OP_APPLIED_EVENT) {
+            appliedEvents.push(
+              (ev as CustomEvent<{ ringKey: string; op: SharedWorldOpRecord }>).detail,
+            );
+          }
+          return true;
+        },
+      },
+    });
+
+    const bridgeA = controller.bridge;
+    expect(bridgeA).toBeDefined();
+
+    // `client.start()` automatically syncs on /w/: remote ops arrive immediately while store.load is pending.
+    await vi.waitFor(() => {
+      expect(appliedOps).toHaveLength(3);
+    });
+    expect(controller.status().appliedCount).toBe(3);
+    expect(controller.status().appliedCount).toBe(3);
+    expect(controller.logs?.().cairns?.get('boot-cairn-a')?.kind).toBe('beacon');
+    expect(controller.logs?.().echoStones?.get('boot-echo-a')?.timbre).toBe('brass');
+    expect(controller.logs?.().markings?.get('boot-mark-a')?.stampId).toBe('glyph-star');
+    expect(appliedOps.map((o) => o.entityId)).toEqual([
+      'boot-cairn-a',
+      'boot-echo-a',
+      'boot-mark-a',
+    ]);
+    expect(appliedEvents).toHaveLength(3);
+
+    // Resolving store.load imports seeded snapshot AND replays the in-flight remote op cleanly.
+    resolveLoadA?.(seededSnap);
+    await controller.ready;
+    expect(controller.logs?.().cairns?.get('seeded-local-cairn')).not.toBeNull();
+    expect(controller.logs?.().cairns?.get('boot-cairn-a')?.kind).toBe('beacon');
+    expect(savedCairns.length).toBeGreaterThanOrEqual(2);
+
+    // Mismatched ringKey op cannot contaminate active ring's logs via bridge helpers.
+    expect(
+      applyRemoteOpToCairnLog(
+        remoteByRing[rkB]?.[0] as SharedWorldOpRecord,
+        controller.logs?.().cairns as RingCairnLog,
+        SMALL_CIRC_M,
+      ),
+    ).toBe(false);
+
+    // Switching ring disposes bridgeA, flushes Ring A stores, swaps to fresh Ring B logs & bridgeB.
+    currentPathname = `/w/${specB.name}`;
+    for (const cb of [...ringListeners]) {
+      cb({
+        spec: specB,
+        spawn: makePos(100, 100, 10),
+      } as unknown as AppRingUpdate);
+    }
+    const bridgeB = controller.bridge;
+    expect(bridgeB).toBeDefined();
+    expect(bridgeB).not.toBe(bridgeA);
+    expect(flushedCount.n).toBeGreaterThanOrEqual(1);
+    expect(controller.logs?.().cairns?.get('boot-cairn-a')).toBeNull();
+
+    // Previous ring's disposed bridge rejects optimistic pushes without mutating queue.
+    const ringBCairnLog = controller.logs?.().cairns;
+    expect(ringBCairnLog).not.toBeNull();
+    const localCairnOp = (ringBCairnLog as RingCairnLog).applyPlace(
+      makePos(120, 100, 10),
+      'trail',
+      VALID_PHRASE,
+      50,
+      SMALL_CIRC_M,
+      'guest:local',
+    ).op;
+    expect(bridgeA?.pushCairnOp(localCairnOp)).toBe(false);
+    expect(controller.status().pendingCount).toBe(0);
+
+    await vi.waitFor(async () => {
+      await controller.syncNow();
+      expect(controller.logs?.().cairns?.get('boot-cairn-b')?.kind).toBe('trail');
+    });
+    expect(controller.logs?.().cairns?.get('boot-cairn-a')).toBeNull();
+
+    // Stopping controller disposes bridgeB, stops client, flushes custom store without disposing it.
+    controller.stop();
+    expect(controller.bridge).toBeUndefined();
+    expect(bridgeB?.pushCairnOp(localCairnOp)).toBe(false);
+    expect(disposedCustomStore).not.toHaveBeenCalled();
+
+    // Further synthetic remote ops emitted through client or direct pull do not reach stopped bridge.
+    const appliedBeforePostStop = appliedOps.length;
+    remoteByRing[rkB]?.push({
+      seq: 2,
+      ringKey: rkB,
+      rs: 0,
+      ru: 0,
+      kind: 'cairn',
+      action: 'place',
+      entityId: 'post-stop-cairn',
+      clientOpId: 'rem-post-stop',
+      authorId: 'guest:bob',
+      authorKind: 'human',
+      simTimeS: 40,
+      createdAt: 2500,
+      payload: { cairnKind: 'trail', pos: makePos(150, 100, 10), phrase: VALID_PHRASE },
+    });
+    await controller.client.pullRegion(0, 0);
+    expect(appliedOps).toHaveLength(appliedBeforePostStop);
+    expect(controller.logs?.().cairns?.get('post-stop-cairn')).toBeNull();
   });
 });

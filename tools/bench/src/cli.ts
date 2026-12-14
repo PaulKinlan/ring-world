@@ -11,6 +11,7 @@ import { buildWatVsTsReport, formatWatVsTsMarkdown } from './auto-research/wat-v
 import { compareReports, formatMarkdownSummary, formatTable } from './compare.ts';
 import { discoverGpuCheckFiles, discoverScenes, REPO_ROOT } from './discover.ts';
 import { formatFlashCheckTable } from './flash.ts';
+import { JOURNEY_BUDGETS_MS, journeyBudgetFailures } from './great-journey.ts';
 import { BENCH_PRESET_PACKS, MACBOOK_RETINA_SCENES } from './presets.ts';
 import { runBenchmarks, runFlashCheck, runGpuCheck } from './runner.ts';
 import { buildBenchSummary, formatDeltaHighlights, normalizeBaselineReport } from './summary.ts';
@@ -292,6 +293,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     const firstScene = report.scenes[0];
     const summary = buildBenchSummary({
       commit: report.gitSha,
+      budgetsMs: JOURNEY_BUDGETS_MS,
       adapter: firstScene?.adapter ?? { vendor: '', architecture: '', description: 'unknown' },
       timestamps: report.scenes.some((s) => s.timestamps),
       timestamp: report.timestamp,
@@ -318,6 +320,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     console.log(`\nJSON written to ${outFile}`);
   }
 
+  for (const scene of report.scenes) {
+    if (scene.scene !== 'great-journey') continue;
+    for (const failure of journeyBudgetFailures(scene.threads)) {
+      console.error(`[bench] ${failure}`);
+      process.exitCode = 2;
+    }
+  }
   if (comparison && args.failOnRegressionPct !== undefined && comparison.regressions.length > 0) {
     process.exitCode = 2;
   }
