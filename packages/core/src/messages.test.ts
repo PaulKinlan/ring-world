@@ -282,6 +282,19 @@ describe('messages', () => {
     };
     expect(isMessage(toRender)).toBe(true);
   });
+
+  it('supports optional droppedPack marker on SimToMain view messages (#5965)', () => {
+    const viewWithPack: Extract<SimToMain, { type: 'view' }> = {
+      v: PROTOCOL_VERSION,
+      type: 'view',
+      pos: { ts0: 1, s: 2, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 42,
+      mode: 'walk',
+      droppedPack: { pos: { ts0: 5, s: 12, u: -4, h: 18 } },
+    };
+    expect(isMessage(viewWithPack)).toBe(true);
+  });
 });
 
 describe('flags', () => {

@@ -24,12 +24,19 @@ function at(absS: number, u = 0): RingPos {
 
 function memoryStorage() {
   const map = new Map<string, string>();
-  return {
+  const store = {
     map,
+    writes: 0,
     getItem: (k: string) => map.get(k) ?? null,
-    setItem: (k: string, v: string) => void map.set(k, v),
-    removeItem: (k: string) => void map.delete(k),
+    setItem: (k: string, v: string) => {
+      store.writes++;
+      map.set(k, v);
+    },
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
   };
+  return store;
 }
 
 /** Walks from `from` to `to` in 40 m steps, 30 s of game time each (1.3 m/s). */
@@ -261,6 +268,7 @@ class FakeEl extends EventTarget {
 class FakeDoc extends EventTarget {
   readonly head = new FakeEl('head');
   readonly body = new FakeEl('body');
+  visibilityState: DocumentVisibilityState = 'visible';
   createElement(tag: string): FakeEl {
     return new FakeEl(tag);
   }
@@ -472,6 +480,241 @@ describe('first-lap words', () => {
     expect(host?.hidden).toBe(true);
 
     ctrl.stop();
+  });
+});
+
+describe('first-lap shared storage & stale-tab guards (#5976)', () => {
+  it('reproduces #5976 and blocks idle flushes, stale writes, and post-abandon clobbering', () => {
+    const storage = memoryStorage();
+    let nowMs = 1_000;
+    const a = createFirstLapModel({ storage, now: () => nowMs });
+    const idleB = createFirstLapModel({ storage, now: () => nowMs });
+    const staleBeforeLap1 = createFirstLapModel({ storage, now: () => nowMs });
+    a.setRing(island);
+    idleB.setRing(island);
+    staleBeforeLap1.setRing(island);
+
+    // Start in A, advance 30% and flush.
+    a.onView(at(100), 0, 'walk');
+    expect(a.start().ok).toBe(true);
+    let t = walk(a, 100, 100 + 0.3 * C, 0);
+    a.flush();
+    const writesAfterA = storage.writes;
+    expect(writesAfterA).toBeGreaterThan(0);
+
+    // Idle B flushes and switches rings: zero storage writes, A reload preserves progress.
+    idleB.flush();
+    idleB.setRing(great);
+    expect(storage.writes).toBe(writesAfterA);
+
+    const reloaded = createFirstLapModel({ storage });
+    reloaded.setRing(island);
+    expect(reloaded.state.phase).toBe('active');
+    if (reloaded.state.phase === 'active')
+      expect(reloaded.state.progress.fraction).toBeCloseTo(0.3, 3);
+
+    // Stale C loaded at 30%, while A advances to 60%; C's periodic save + flush must not overwrite.
+    const staleC = createFirstLapModel({ storage, now: () => nowMs });
+    staleC.setRing(island);
+    nowMs += 10_000;
+    t = walk(a, 100 + 0.3 * C, 100 + 0.6 * C, t);
+    a.flush();
+    const writesAt60 = storage.writes;
+
+    nowMs += 10_000;
+    staleC.onView(at(100 + 0.32 * C), 500, 'walk');
+    staleC.flush();
+    expect(storage.writes).toBe(writesAt60);
+    expect(staleC.state.phase).toBe('active');
+    if (staleC.state.phase === 'active') expect(staleC.state.progress.fraction).toBeCloseTo(0.6, 3);
+
+    // A abandons: stale active D cannot resurrect via flush or double-abandon.
+    const staleD = createFirstLapModel({ storage, now: () => nowMs });
+    staleD.setRing(island);
+    expect(a.abandon()).toBe(true);
+    const writesAfterAbandon = storage.writes;
+    staleD.onView(at(100 + 0.61 * C), 600, 'walk');
+    staleD.flush();
+    expect(staleD.abandon()).toBe(false);
+    expect(storage.writes).toBe(writesAfterAbandon);
+
+    const afterAbandonReload = createFirstLapModel({ storage });
+    afterAbandonReload.setRing(island);
+    expect(afterAbandonReload.state).toMatchObject({ phase: 'idle', lapsDone: 0 });
+    expect(afterAbandonReload.lapCairn).toBeNull();
+
+    // A completes lap #1; staleBeforeLap1 starts lap #2 and preserves lap #1 via pre-start sync.
+    a.onView(at(100), t + 30, 'walk');
+    expect(a.start().ok).toBe(true);
+    t = walk(a, 100, 100 + C, t + 30);
+    expect(a.state.phase).toBe('complete');
+    a.dismiss();
+
+    staleBeforeLap1.onView(at(200), 9000, 'walk');
+    expect(staleBeforeLap1.start().ok).toBe(true);
+    const resumeLap2 = createFirstLapModel({ storage });
+    resumeLap2.setRing(island);
+    expect(resumeLap2.state.phase).toBe('active');
+    expect(resumeLap2.abandon()).toBe(true);
+    expect(resumeLap2.state).toMatchObject({ phase: 'idle', lapsDone: 1 });
+
+    // Corrupt storage entry does not block recovery, and failed setItem keeps dirty=true for flush retry.
+    const storageKey = [...storage.map.keys()][0] as string;
+    storage.map.set(storageKey, '{corrupt');
+    const flakyStorage = {
+      ...storage,
+      failNext: true,
+      setItem: (k: string, v: string) => {
+        if (flakyStorage.failNext) throw new Error('QuotaExceededError');
+        storage.setItem(k, v);
+      },
+    };
+    const rec = createFirstLapModel({ storage: flakyStorage });
+    rec.setRing(island);
+    rec.onView(at(300), 10_000, 'walk');
+    expect(rec.start().ok).toBe(true);
+    expect(storage.getItem(storageKey)).toBe('{corrupt');
+    flakyStorage.failNext = false;
+    rec.flush();
+    const afterRecovery = createFirstLapModel({ storage });
+    afterRecovery.setRing(island);
+    expect(afterRecovery.state.phase).toBe('active');
+  });
+
+  it('guards visibility, pagehide, abandonment, and visible resume across attached tabs', () => {
+    const storage = memoryStorage();
+    const docA = new FakeDoc();
+    const winA = new EventTarget();
+    const docB = new FakeDoc();
+    const winB = new EventTarget();
+    const viewListenersA: Array<(m: { pos: RingPos; timeS: number; mode: 'walk' }) => void> = [];
+    const actionsA: Array<Record<string, unknown>> = [];
+    const actionsB: Array<Record<string, unknown>> = [];
+    docA.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, (ev) =>
+      actionsA.push((ev as CustomEvent<Record<string, unknown>>).detail),
+    );
+    docB.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, (ev) =>
+      actionsB.push((ev as CustomEvent<Record<string, unknown>>).detail),
+    );
+
+    const makeApp = (
+      viewListeners?: Array<(m: { pos: RingPos; timeS: number; mode: 'walk' }) => void>,
+    ) =>
+      ({
+        spec: island,
+        ringRealTime: false,
+        readCurrentView: () => ({
+          pos: at(100),
+          look: [0, 0] as [number, number],
+          timeS: 0,
+          mode: 'walk' as const,
+        }),
+        onRingChange: () => () => {},
+        sim: {
+          on: (type: string, fn: (m: { pos: RingPos; timeS: number; mode: 'walk' }) => void) => {
+            if (type === 'view' && viewListeners) viewListeners.push(fn);
+            return () => {};
+          },
+        },
+      }) as unknown as App;
+
+    const ctrlA = attachFirstLap(makeApp(viewListenersA), {
+      doc: docA as unknown as Document,
+      win: winA,
+      storage,
+      playChime: () => {},
+    });
+    const ctrlB = attachFirstLap(makeApp(), {
+      doc: docB as unknown as Document,
+      win: winB,
+      storage,
+      playChime: () => {},
+    });
+
+    // Start in A and walk 25%, then hide docA -> storage records 25%.
+    docA.body
+      .findButtons()
+      .find((b) => b.textContent === 'Start a lap here')
+      ?.dispatchEvent(new Event('click'));
+    const steps = Math.ceil((0.25 * C) / 40);
+    for (let i = 1; i <= steps; i++) {
+      const pos = at(100 + (0.25 * C * i) / steps);
+      for (const fn of viewListenersA) fn({ pos, timeS: i * 30, mode: 'walk' });
+    }
+    docA.visibilityState = 'hidden';
+    docA.dispatchEvent(new Event('visibilitychange'));
+    const writesAfterAHide = storage.writes;
+
+    // Idle B goes through hidden visibilitychange + pagehide: 0 writes, reload preserves 25%.
+    docB.visibilityState = 'hidden';
+    docB.dispatchEvent(new Event('visibilitychange'));
+    winB.dispatchEvent(new Event('pagehide'));
+    expect(storage.writes).toBe(writesAfterAHide);
+
+    // Switching idle B to visible resumes the 25% active lap and lights the arch lap cairn.
+    actionsB.length = 0;
+    docB.visibilityState = 'visible';
+    docB.dispatchEvent(new Event('visibilitychange'));
+    expect(ctrlB.model.state.phase).toBe('active');
+    if (ctrlB.model.state.phase === 'active') {
+      expect(ctrlB.model.state.progress.fraction).toBeCloseTo(0.25, 2);
+    }
+    expect(actionsB.some((a) => a.type === 'setLapCairn')).toBe(true);
+    ctrlB.stop();
+    expect(storage.writes).toBe(writesAfterAHide);
+
+    // Re-open B2 at 25%, advance A to 45% on pagehide, then resume B2 on visibility=visible.
+    const docB2 = new FakeDoc();
+    docB2.visibilityState = 'hidden';
+    const winB2 = new EventTarget();
+    const actionsB2: Array<Record<string, unknown>> = [];
+    docB2.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, (ev) =>
+      actionsB2.push((ev as CustomEvent<Record<string, unknown>>).detail),
+    );
+    const ctrlB2 = attachFirstLap(
+      {
+        ...makeApp(),
+        ringRealTime: true,
+      } as unknown as App,
+      {
+        doc: docB2 as unknown as Document,
+        win: winB2,
+        storage,
+        playChime: () => {},
+      },
+    );
+
+    for (let i = 1; i <= steps; i++) {
+      const pos = at(100 + 0.25 * C + (0.2 * C * i) / steps);
+      for (const fn of viewListenersA) fn({ pos, timeS: (steps + i) * 30, mode: 'walk' });
+    }
+    winA.dispatchEvent(new Event('pagehide'));
+
+    actionsB2.length = 0;
+    docB2.visibilityState = 'visible';
+    docB2.dispatchEvent(new Event('visibilitychange'));
+    expect(ctrlB2.model.state.phase).toBe('active');
+    if (ctrlB2.model.state.phase === 'active') {
+      expect(ctrlB2.model.state.progress.fraction).toBeCloseTo(0.45, 2);
+    }
+    expect(actionsB2).toEqual([]);
+
+    // Abandon in A, then stale B2 pagehide + hidden visibilitychange keep abandonment intact.
+    docA.body
+      .findButtons()
+      .find((b) => b.textContent === 'Abandon lap')
+      ?.dispatchEvent(new Event('click'));
+    const writesAfterAbandon = storage.writes;
+
+    ctrlB2.model.onView(at(100 + 0.46 * C), 5000, 'walk');
+    actionsB2.length = 0;
+    winB2.dispatchEvent(new Event('pagehide'));
+    expect(storage.writes).toBe(writesAfterAbandon);
+    expect(ctrlB2.model.state.phase).toBe('idle');
+    expect(actionsB2).toContainEqual({ type: 'clearLapCairn' });
+
+    ctrlA.stop();
+    ctrlB2.stop();
   });
 });
 

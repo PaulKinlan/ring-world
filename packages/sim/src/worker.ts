@@ -98,8 +98,10 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
-import { diggingEnabled, setWorldDigging } from './digging/state.ts';
+import type { DigEditAuthorOptions } from './digging/edit-log.ts';
+import { diggingEnabled, getDiggingState, setWorldDigging } from './digging/state.ts';
 import { applyDigOp, undoWorldDig } from './digging/system.ts';
+import { DiggingWorkerRelay } from './digging/worker-relay.ts';
 import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -109,6 +111,7 @@ import {
 } from './player/system.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
+import { attachDroppedPackViewMarker, stepSurvivalDeath } from './survival-death/public.ts';
 import { forecastMigrations, migrationForecastContext } from './upcoming/forecast.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
@@ -213,6 +216,13 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   let disposed = false;
   let diggingPort: MessagePort | null = null;
   let activeDigRingKey: string | null = null;
+  let digRelay: DiggingWorkerRelay | null = null;
+
+  function relayDigging(world: World, main?: DiggingSimPortPayload): void {
+    if (!diggingPort || !activeDigRingKey || !world.flags.has(SIDEKICK_FLAG_NAME)) return;
+    digRelay ??= new DiggingWorkerRelay();
+    digRelay.sync(world, diggingPort, activeDigRingKey, main);
+  }
   let pendingFovRad: number | null = null;
   let pendingSidekickSession: TrustedSidekickSession | null = normalizeTrustedSidekickSession(
     opts.sidekickSession,
@@ -233,7 +243,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   };
 
-  function applyDigOpToLiveWorld(world: World, op: VolumeBrushOp): void {
+  function applyDigOpToLiveWorld(
+    world: World,
+    op: VolumeBrushOp,
+    author?: DigEditAuthorOptions,
+  ): void {
     if (!world.ring || !isFullRingSpec(world.ring)) return;
     const centre = op?.centre;
     if (
@@ -249,26 +263,8 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     if (!diggingEnabled(world)) {
       setWorldDigging(world, true);
     }
-    // Temporarily place view.pos at op.centre (without altering view.prev) so reach-gated
-    // applyDigOp accepts both restored remote edits and edge-of-reach live anchors without
-    // triggering a false teleport in player/system.ts.
-    const pos = world.view.pos;
-    const savedTs0 = pos.ts0;
-    const savedS = pos.s;
-    const savedU = pos.u;
-    const savedH = pos.h;
-    pos.ts0 = centre.ts0;
-    pos.s = centre.s;
-    pos.u = centre.u;
-    pos.h = centre.h;
-    try {
-      applyDigOp(world, op, { ignoreCadence: true });
-    } finally {
-      pos.ts0 = savedTs0;
-      pos.s = savedS;
-      pos.u = savedU;
-      pos.h = savedH;
-    }
+    // Restored or already validated strokes need not be near the live camera.
+    applyDigOp(world, op, { ...author, ignoreCadence: true, reachOrigin: centre });
   }
 
   function handleDigSimPayload(msg: DiggingSimPortPayload): void {
@@ -302,6 +298,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         setWorldDigging(world, true);
         break;
       case 'restore': {
+        // Disk IO may finish after a task has started. Replay live edits last,
+        // retaining attribution only from this worker, never from the port.
+        const rt = getDiggingState(world);
+        const live = msg.prepend && rt.ring === world.ring ? rt.log.entries : [];
         setWorldDigging(world, false);
         setWorldDigging(world, true);
         const limit = Math.min(msg.ops.length, MAX_DIG_SIM_RESTORE_OPS);
@@ -309,9 +309,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
           const op = msg.ops[i];
           if (op) applyDigOpToLiveWorld(world, op);
         }
+        for (const entry of live) applyDigOpToLiveWorld(world, entry.op, entry);
         break;
       }
     }
+    relayDigging(world, msg);
   }
 
   const onDiggingPortMessage = (ev: MessageEvent): void => {
@@ -439,6 +441,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       msg.ringNowS = ringNowS(world.clock);
       msg.previewing = isPreviewing(world.clock);
     }
+    attachDroppedPackViewMarker(world, msg);
     channel.send(msg);
   }
 
@@ -446,9 +449,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   let wantedClockMode: ClockMode = 'free';
 
   /** Real time for ring time: the system clock, which keeps running while the tab sleeps. */
-  function realNowMs(): number {
-    return Date.now();
-  }
+  const realNowMs = (): number => Date.now();
 
   /** Put the world's clock in the wanted mode for its current ring. Drops any preview. */
   function applyClockMode(r: Running, nowMs?: number): void {
@@ -588,6 +589,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   }
 
   function flushOutbox(world: World): void {
+    relayDigging(world);
     for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
     world.outbox.length = 0;
   }
@@ -632,6 +634,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       } else {
         stepWorld(world, r.systems, inputState, consumed, TICK_S);
       }
+      stepSurvivalDeath(world);
     } finally {
       obs.end(span);
     }
@@ -877,7 +880,9 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         sendView(targetRun.world);
       }
     }
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    const nextDigKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    if (nextDigKey !== activeDigRingKey) digRelay = null;
+    activeDigRingKey = nextDigKey;
     targetRun.sidekickBridge?.onRingChanged(targetRun.world);
     if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
       const queued = pendingDigMessages.splice(0);

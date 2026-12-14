@@ -59,7 +59,6 @@ describe('bare-root lazy launchers (Items #3, #6, #7)', () => {
     expect(resolveBareRootWorkerFlags(parseFlags(''))).toEqual([...BARE_ROOT_LAZY_WORKER_FLAGS]);
     expect(resolveBareRootWorkerFlags(parseFlags('?flags=no-craft,-digging'))).toEqual([
       'world-markings',
-      'building',
     ]);
     expect(resolveBareRootWorkerFlags(parseFlags(''), false)).toEqual([]);
     expect(resolveBareRootWorkerFlags(parseFlags('?flags=no-ui-onboarding-and-privacy'))).toEqual(

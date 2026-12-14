@@ -314,7 +314,7 @@ export function stepEcologyColsWasm(
   const nextPtr = align8(tempPtr + (hasTempShift ? maxHaloCols * rows * 2 : 0));
   const dmgPtr = align8(nextPtr + maxBandCols * colSpStride * 2);
   const colSuitPtr = align8(dmgPtr + (runBiology ? maxBandCols * rows * 2 : 0));
-  const totalBytes = colSuitPtr + (hasTempShift || hasWetShift ? 3 * colSpStride * 2 : 0);
+  const totalBytes = colSuitPtr + (hasTempShift || hasWetShift ? 3 * colSpStride * 2 : 0) + 64;
   if (totalBytes > MAX_WASM_BYTES) return false;
 
   if (totalBytes > rt.buffer.byteLength) {

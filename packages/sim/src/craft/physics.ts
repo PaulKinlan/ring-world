@@ -1,6 +1,6 @@
 // Pure rotating-ring cylindrical kinematics and atmosphere density model
 // (docs/design/01-physics-and-scale.md, docs/tasks/sim-flycycle-and-boost.md).
-import { isZeroSpinRing, type RingSpec } from '@arcward/core';
+import { isZeroSpinRing, type RingSpec, rotatingFrameAcceleration } from '@arcward/core';
 import { STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import {
   AIR_THICKNESS_1G_M,
@@ -127,15 +127,15 @@ export function rotatingFrameAccel(
 ): CraftAccel {
   const target = out && typeof out === 'object' ? out : { aS: 0, aU: 0, aH: 0 };
   const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : MIN_AXIS_CLEARANCE_M;
-  const safeOmega = Number.isFinite(omega) ? omega : 0;
   const safeH = Number.isFinite(heightM) ? heightM : 0;
-  const safeVS = Number.isFinite(velS) ? velS : 0;
-  const safeVH = Number.isFinite(velH) ? velH : 0;
   const floorM = Number.isFinite(axisFloorM) && axisFloorM > 0 ? axisFloorM : MIN_AXIS_CLEARANCE_M;
-  const rEff = Math.max(floorM, safeR - safeH);
-  const vTheta = safeOmega * rEff + safeVS;
-  target.aS = 2 * safeOmega * safeVH + (safeVS * safeVH) / rEff;
-  target.aU = 0;
-  target.aH = -(vTheta * vTheta) / rEff;
-  return target;
+  // The vehicle's flight envelope limits height; it does not change frame physics.
+  return rotatingFrameAcceleration(
+    safeR,
+    omega,
+    Math.min(safeH, safeR - floorM),
+    velS,
+    velH,
+    target,
+  );
 }

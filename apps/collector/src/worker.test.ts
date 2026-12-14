@@ -269,15 +269,20 @@ describe('headers on every response', () => {
       expect(res.headers.get('vary'), staticPath).toBeNull();
     }
 
-    for (const docPath of ['/', '/r/amber-hollow', '/w/kestrel']) {
-      const res = await w.fetch(docPath);
-      await res.arrayBuffer();
+    const documents = await Promise.all(
+      ['/', '/r/amber-hollow', '/w/kestrel'].map(async (docPath) => {
+        const res = await w.fetch(docPath);
+        await res.arrayBuffer();
+        return { docPath, res };
+      }),
+    );
+    for (const { docPath, res } of documents) {
       expect(res.status, docPath).toBe(200);
       if (docPath.startsWith('/w/')) {
-        expect(res.headers.get('cache-control'), docPath).toBe('private, no-store');
+        expect(res.headers.get('cache-control'), docPath).toBe('private, no-store, no-transform');
         expect(res.headers.get('set-cookie')).toMatch(/^arcward_id=p_[0-9a-f]{32}\./);
       } else {
-        expect(res.headers.get('cache-control'), docPath).toBe('no-cache');
+        expect(res.headers.get('cache-control'), docPath).toBe('no-cache, no-transform');
         expect(res.headers.has('set-cookie')).toBe(false);
       }
       expect(res.headers.get('vary'), docPath).toContain('Cookie');
@@ -304,7 +309,7 @@ describe('headers on every response', () => {
       await res.arrayBuffer();
       expect(res.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
       expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin');
-      expect(res.headers.get('permissions-policy')).toBe('compute-pressure=(self)');
+      expect(res.headers.get('permissions-policy')).toContain('compute-pressure=(self)');
       expect(res.headers.get('reporting-endpoints')).toBeNull();
       expect(res.headers.get('document-policy')).toBeNull();
     }
@@ -611,7 +616,7 @@ describe('Open Graph postcard routes (#175)', () => {
     const pinnedDaily = ringOfTheDay('2026-12-11');
     const fixedRes = await w.fetch('/day/2026-12-11');
     expect(fixedRes.status).toBe(200);
-    expect(fixedRes.headers.get('cache-control')).toBe('no-cache');
+    expect(fixedRes.headers.get('cache-control')).toBe('no-cache, no-transform');
     for (const h of REQUIRED) expect(fixedRes.headers.get(h), h).toBeTruthy();
     const fixedHtml = await fixedRes.text();
     expect(fixedHtml).toContain(pinnedDaily.ring);
@@ -626,7 +631,7 @@ describe('Open Graph postcard routes (#175)', () => {
     for (const dynamicPath of ['/day/today', '/day', '/day/2099-12-31', '/day/not-a-date']) {
       const res = await w.fetch(dynamicPath);
       expect(res.status, dynamicPath).toBe(200);
-      expect(res.headers.get('cache-control'), dynamicPath).toBe('no-store');
+      expect(res.headers.get('cache-control'), dynamicPath).toBe('no-store, no-transform');
       const html = await res.text();
       expect(html, dynamicPath).toContain(todayDaily.ring);
       expect(html, dynamicPath).toContain(`Ring of ${today}`);
@@ -637,7 +642,7 @@ describe('Open Graph postcard routes (#175)', () => {
 
     const headToday = await w.fetch('/day/today', { method: 'HEAD' });
     expect(headToday.status).toBe(200);
-    expect(headToday.headers.get('cache-control')).toBe('no-store');
+    expect(headToday.headers.get('cache-control')).toBe('no-store, no-transform');
     expect(headToday.headers.get('content-type')).toContain('text/html');
     expect(headToday.headers.get('etag')).toBeNull();
     expect((await headToday.arrayBuffer()).byteLength).toBe(0);

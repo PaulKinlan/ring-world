@@ -1,9 +1,9 @@
-// Paired pure-JS/TS-first vs. WASM + complete 26-WASM lifecycle/residency benchmark suite
+// Paired pure-JS/TS-first vs. WASM + auto-discovered WASM lifecycle/residency benchmark suite
 // for `@arcward/sim` movement, craft, world-interaction, and social presence systems
-// (#5638, Design 70).
+// (#5638, #6013, Design 70).
 //
 // Covers:
-//   - Complete 26/26 `.wasm` binary inspection (LEB128 Section 5 memory pages, `memory.grow`,
+//   - Complete auto-discovered `.wasm` binary inspection (LEB128 Section 5 memory pages, `memory.grow`,
 //     `v128` SIMD, eager top-level base64 decode detection, cold decode+compile+instantiate ms)
 //   - `player` capsule sweep (`capsule-kernel.wasm`)
 //   - `craft` + `craft/live` + `craft/chord` (`craft-kernel`, `live-kernel`, `chord-kernel`)
@@ -320,12 +320,15 @@ function formatAmortSummary(
 }
 
 // ---------------------------------------------------------------------------
-// Test 1: Complete 23/23 @arcward/sim WASM Binary & Lifecycle Inventory
+// Test 1: Complete auto-discovered @arcward/sim WASM Binary & Lifecycle Inventory
 // ---------------------------------------------------------------------------
 
-test('sim-wasm inventory: 23/23 kernels binary section, cold compile & residency audit', async () => {
+const EXPECTED_SIM_WASM_COUNT = discoverAllSimWasmFiles(SRC_DIR).length;
+
+test(`sim-wasm inventory: ${EXPECTED_SIM_WASM_COUNT}/${EXPECTED_SIM_WASM_COUNT} kernels binary section, cold compile & residency audit`, async () => {
   const discovered = discoverAllSimWasmFiles(SRC_DIR);
-  expect(discovered).toHaveLength(23);
+  expect(discovered).toHaveLength(EXPECTED_SIM_WASM_COUNT);
+  expect(discovered.length).toBeGreaterThanOrEqual(24);
 
   // One-time V8 WASM engine init warmup (Design 70 §4).
   const emptyWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -341,7 +344,9 @@ test('sim-wasm inventory: 23/23 kernels binary section, cold compile & residency
     metas.push(meta);
   }
 
-  console.log('\n=== @arcward/sim 23-WASM Binary, Cold Compile & Residency Table ===');
+  console.log(
+    `\n=== @arcward/sim ${discovered.length}-WASM Binary, Cold Compile & Residency Table ===`,
+  );
   console.log(
     '| # | Kernel | Raw (B) | Pages (init/max) | Grow | SIMD | Eager Decode | Shipped | Cold Total (ms) |',
   );
@@ -358,9 +363,10 @@ test('sim-wasm inventory: 23/23 kernels binary section, cold compile & residency
   const treeShaken = metas.filter((m) => m.treeShaken).length;
   const coldSum = metas.reduce((a, m) => a + m.coldTotalMs, 0);
   console.log(
-    `Summary (23 sim WASMs): pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unbounded}, eagerTopLevelDecode=${eager}, treeShaken=${treeShaken}, coldSum=${coldSum.toFixed(2)} ms\n`,
+    `Summary (${discovered.length} sim WASMs): pages=${totalPages} (${((totalPages * 64) / 1024).toFixed(2)} MiB), unbounded=${unbounded}, eagerTopLevelDecode=${eager}, treeShaken=${treeShaken}, coldSum=${coldSum.toFixed(2)} ms\n`,
   );
-  expect(treeShaken).toBe(1);
+  expect(unbounded).toBe(0);
+  expect(treeShaken).toBe(TREE_SHAKEN_SIM_WASMS.size);
 });
 
 // ---------------------------------------------------------------------------

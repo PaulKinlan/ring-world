@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "suit-seal",
+  "kind": "gear",
+  "weightKg": 2.4,
+  "maxStack": 1,
+  "ladderStep": 6,
+  "worn": true,
+  "airSealed": true,
+  "warmthBoost": 25,
+  "note": "Sealed suit harness and thermal liner for rim walls and wrecked sectors."
+}

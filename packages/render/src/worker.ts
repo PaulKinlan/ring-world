@@ -24,6 +24,7 @@ import {
 } from '@arcward/core';
 import { flushObs, initObs, installWorkerErrorHooks, obs } from '@arcward/obs';
 import { SnapshotReader } from '@arcward/transport';
+import { safeDestroyRenderer, safeDestroyRendererAsync } from './device/device.ts';
 import { FRAME_INTERVAL_METRIC, FrameIntervalMeter } from './frame/interval.ts';
 import { nextGenOptionsFromFlags } from './frame/nextgen-hooks.ts';
 import {
@@ -43,6 +44,8 @@ export interface RenderWorker {
   /** Set once `init` has been handled. */
   readonly renderer: Renderer | null;
   stop(): void;
+  /** Stops drawing and waits boundedly for GPU device teardown (`device.lost`) before closing (#5942). */
+  stopAsync?(): Promise<void>;
 }
 
 /** Hooks for the page's render worker entry, to wire in what the render package may not import. */
@@ -237,6 +240,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   );
 
   let renderer: Renderer | null = null;
+  let pendingRenderer: Renderer | null = null;
+  let stopPromise: Promise<void> | null = null;
   let input: SnapshotReader | null = null;
   let stopViewListen: (() => void) | null = null;
   type HullViewSink = { setHullView(view: HullWalkRenderView | null): void };
@@ -255,15 +260,6 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
 
   const enqueueEarly = (msg: MainToRender): void => {
     enqueueRenderWorkerEarly(early, msg, MAX_EARLY_MESSAGES, isCoalescableEarly);
-  };
-
-  const safeDestroyRenderer = (target: Renderer | null): void => {
-    if (!target) return;
-    try {
-      target.destroy();
-    } catch {
-      // Ignore destroy errors on lost or half-initialised GPU devices during teardown.
-    }
   };
 
   const detachMessageListener = (): void => {
@@ -635,7 +631,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           safeObsError(e, { kind: 'render.onSeasonLook' });
         }
       }
+      pendingRenderer = r;
       const gpu = await r.start();
+      pendingRenderer = null;
       if (stopped) {
         safeDestroyRenderer(r);
         releaseInitResources();
@@ -653,6 +651,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       });
       post({ v: PROTOCOL_VERSION, type: 'ready', adapter: gpu.info, features: gpu.features });
     } catch (e) {
+      pendingRenderer = null;
       safeDestroyRenderer(r);
       if (stopped) {
         releaseInitResources();
@@ -714,27 +713,35 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   };
   scope.addEventListener('message', onMessage);
 
+  const stopResources = (): Renderer | null => {
+    if (stopped) return null;
+    stopped = true;
+    const target = renderer ?? pendingRenderer;
+    renderer = null;
+    pendingRenderer = null;
+    const resolveTarget = activeResolve;
+    activeResolve = null;
+    try {
+      resolveTarget?.setOnGpuSample(null);
+    } catch {
+      // Ignore pass hook teardown errors.
+    }
+    cancelScheduledFrame();
+    detachMessageListener();
+    releaseInitResources();
+    return target;
+  };
   return {
     get renderer() {
       return renderer;
     },
     /** Stops drawing and releases the GPU, also if called while the device is being created. */
     stop() {
-      if (stopped) return;
-      stopped = true;
-      const r = renderer;
-      renderer = null;
-      const resolveTarget = activeResolve;
-      activeResolve = null;
-      try {
-        resolveTarget?.setOnGpuSample(null);
-      } catch {
-        // Ignore pass hook teardown errors.
-      }
-      cancelScheduledFrame();
-      detachMessageListener();
-      releaseInitResources();
-      safeDestroyRenderer(r);
+      safeDestroyRenderer(stopResources());
+    },
+    stopAsync() {
+      stopPromise ??= safeDestroyRendererAsync(stopResources());
+      return stopPromise;
     },
   };
 }

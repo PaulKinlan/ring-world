@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { SURVIVAL_HUD_CSS } from './panel.ts';
 import {
+  deriveNeedCueLevel,
+  formatPackSummary,
   formatSurvivalAlertLabel,
+  formatSurvivalCue,
   formatSurvivalStatBadge,
   normalizeSurvivalHudDetail,
+  resolveNormalizedCues,
   SURVIVAL_ACTION_EVENT,
   SURVIVAL_HUD_EVENT,
   SURVIVAL_READY_EVENT,
@@ -122,5 +126,56 @@ describe('ui/panels/survival pure helpers (#1330)', () => {
     expect(fcBlock).toContain('forced-color-adjust: auto');
     expect(fcBlock).toContain('forced-color-adjust: none');
     expect(fcBlock).toContain('color: GrayText;');
+    expect(SURVIVAL_HUD_CSS).toContain('@media (pointer: coarse)');
+    expect(SURVIVAL_HUD_CSS).toContain('min-height: 44px;');
+    expect(SURVIVAL_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+  });
+
+  it('derives cue thresholds, non-colour labels, captions, and pack summaries cleanly', () => {
+    expect(deriveNeedCueLevel(75)).toBe('none');
+    expect(deriveNeedCueLevel(50)).toBe('half');
+    expect(deriveNeedCueLevel(25)).toBe('quarter');
+    expect(deriveNeedCueLevel(10)).toBe('tenth');
+    expect(deriveNeedCueLevel(Number.NaN)).toBe('none');
+
+    const cHalf = formatSurvivalCue('hydration', 'half');
+    expect(cHalf.tierLabel).toBe('NOTICE');
+    expect(cHalf.text).toBe('Thirsty');
+    expect(cHalf.caption.toLowerCase()).toContain('caption:');
+
+    const cQuarter = formatSurvivalCue('warmth', 'quarter');
+    expect(cQuarter.tierLabel).toBe('WARN');
+    expect(cQuarter.text).toBe('Chilled');
+    expect(cQuarter.caption.toLowerCase()).toContain('caption:');
+
+    const cTenth = formatSurvivalCue('air', 'tenth');
+    expect(cTenth.tierLabel).toBe('URGENT');
+    expect(cTenth.text).toBe('Suffocating');
+    expect(cTenth.caption.toLowerCase()).toContain('caption:');
+
+    const norm = normalizeSurvivalHudDetail({
+      active: true,
+      hydration: 42,
+      nutrition: 20,
+      warmth: 8,
+      air: 90,
+      cues: { hydration: 'quarter', nutrition: 'half', badKey: 'tenth' },
+      packSlotsUsed: 5,
+      packMaxSlots: 16,
+      packWeightKg: 7.25,
+      packMaxWeightKg: 36,
+      wakeLabel: 'Mesa Ridge Camp',
+    });
+    expect(norm?.cues).toEqual({ hydration: 'quarter', nutrition: 'half' });
+    expect(norm?.wakeLabel).toBe('Mesa Ridge Camp');
+    if (norm) {
+      expect(resolveNormalizedCues(norm)).toEqual({
+        hydration: 'quarter',
+        nutrition: 'half',
+        warmth: 'tenth',
+        air: 'none',
+      });
+      expect(formatPackSummary(norm)).toBe('Pack: 5 / 16 slots · 7.3 / 36.0 kg');
+    }
   });
 });

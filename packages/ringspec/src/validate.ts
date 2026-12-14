@@ -96,6 +96,9 @@ export function specProblems(s: RingSpec): string[] {
   if (s.ends !== undefined && s.ends !== 'rim' && s.ends !== 'caps') {
     p.push(`invalid ends ${String(s.ends)}`);
   }
+  if (s.terrainVersion !== undefined && s.terrainVersion !== 1 && s.terrainVersion !== 2) {
+    p.push(`invalid terrainVersion ${String(s.terrainVersion)}`);
+  }
   if (s.bands !== undefined) {
     if (
       !Number.isInteger(s.bands) ||

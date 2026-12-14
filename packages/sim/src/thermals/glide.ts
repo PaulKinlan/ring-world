@@ -9,8 +9,7 @@ import {
   rotatingFrameAccel,
   safeGravityG,
 } from '../craft/physics.ts';
-import { MIN_AXIS_CLEARANCE_M, RIM_MARGIN_M } from '../craft/tuning.ts';
-import { isClosedCylinderPhysics } from '../cylinder-physics/physics.ts';
+import { RIM_MARGIN_M } from '../craft/tuning.ts';
 import {
   CAPSULE_HEIGHT_M,
   CAPSULE_RADIUS_M,
@@ -174,7 +173,6 @@ export function stepThermalGlide(
   const omega = ringOmegaRadS(ring);
   const gNom = Math.max(0.1, safeGravityG(ring));
 
-  const closedCylinder = isClosedCylinderPhysics(ring);
   const axisFloorM = craftAxisClearanceM(ring);
 
   if (!state.active) {
@@ -252,9 +250,7 @@ export function stepThermalGlide(
     const polarSpeed = clamp(relAirspeed, minSpd, maxSpd);
     const speedRatio = polarSpeed / Math.max(1, cruise);
     const polarDrag = 0.5 * (speedRatio + 1 / Math.max(0.4, speedRatio));
-    const weightRatio = closedCylinder
-      ? Math.max(0, currentEffectiveG / gNom)
-      : Math.max(0.1, currentEffectiveG / gNom);
+    const weightRatio = Math.max(0, currentEffectiveG / gNom);
     const nominalLD = Math.max(
       1,
       safeFinite(cfg.gliderNominalLD, DEFAULT_THERMAL_TUNING.gliderNominalLD),
@@ -330,14 +326,13 @@ export function stepThermalGlide(
   fromScratch.h = state.pos.h;
 
   const maxU = Math.max(0, ring.widthM * 0.5 - RIM_MARGIN_M);
-  const axisClearanceM = closedCylinder
-    ? Math.min(MIN_AXIS_CLEARANCE_M, Math.max(50, ring.radiusM * 0.03))
-    : MIN_AXIS_CLEARANCE_M;
-  const maxH = Math.max(0, ring.radiusM - axisClearanceM);
+  const maxH = Math.max(0, ring.radiusM - axisFloorM);
 
-  const stepS = state.velS * dtS;
   const stepU = state.velU * dtS;
   const stepH = state.velH * dtS;
+  // Velocity is local, but RingPos.s is measured on the hull, as in the capsule and craft.
+  const midR = Math.max(axisFloorM, ring.radiusM - state.pos.h - stepH / 2);
+  const stepS = state.velS * dtS * (ring.radiusM / midR);
   const nextS = state.pos.s + stepS;
   const nextU = state.pos.u + stepU;
   const nextH = state.pos.h + stepH;

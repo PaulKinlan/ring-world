@@ -240,6 +240,10 @@
     (local $outL f64)
     (local $outR f64)
     (local $twoPi f64)
+    (local $vL v128)
+    (local $vR v128)
+    (local $vZero v128)
+    (local $vScale v128)
 
     (if (i32.le_s (local.get $count) (i32.const 0)) (then (return (i32.const 0))))
     (if (i32.gt_s (local.get $count) (i32.const 4096)) (then (return (i32.const 0))))
@@ -467,49 +471,92 @@
       )
 
       (local.set $outL
-        (call $finiteOrZero
-          (f64.mul
-            (call $tanh (f64.mul (call $stepSvf (i32.const 160) (f64.mul (local.get $sumL) (local.get $gainScale)) (i32.const 0)) (f64.const 1.1)))
-            (f64.const 0.85)
-          )
-        )
+        (call $tanh (f64.mul (call $stepSvf (i32.const 160) (f64.mul (local.get $sumL) (local.get $gainScale)) (i32.const 0)) (f64.const 1.1)))
       )
       (local.set $off (i32.shl (local.get $i) (i32.const 2)))
-      (if (local.get $hasRight)
+      (f32.store (i32.add (i32.const 1024) (local.get $off)) (f32.demote_f64 (local.get $outL)))
+      (if (i32.eqz (local.get $mono))
         (then
           (local.set $outR
-            (if (result f64) (local.get $mono)
-              (then (local.get $outL))
+            (call $tanh (f64.mul (call $stepSvf (i32.const 200) (f64.mul (local.get $sumR) (local.get $gainScale)) (i32.const 0)) (f64.const 1.1)))
+          )
+          (f32.store (i32.add (i32.const 17408) (local.get $off)) (f32.demote_f64 (local.get $outR)))
+        )
+      )
+
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $sampleLoop (i32.lt_s (local.get $i) (local.get $count)))
+    )
+
+    ;; Vectorized v128 f32x4 scaling (0.85), stereo/mono fold, and NaN/Inf finite guard
+    (local.set $vZero (f32x4.splat (f32.const 0.0)))
+    (local.set $vScale (f32x4.splat (f32.const 0.85)))
+    (local.set $i (i32.const 0))
+    (block $simdDone
+      (loop $simdLoop
+        (br_if $simdDone (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $vL (f32x4.mul (v128.load (i32.add (i32.const 1024) (local.get $off))) (local.get $vScale)))
+        (local.set $vL (v128.and (local.get $vL) (f32x4.eq (f32x4.sub (local.get $vL) (local.get $vL)) (local.get $vZero))))
+        (if (local.get $hasRight)
+          (then
+            (if (local.get $mono)
+              (then
+                (v128.store (i32.add (i32.const 1024) (local.get $off)) (local.get $vL))
+                (v128.store (i32.add (i32.const 17408) (local.get $off)) (local.get $vL))
+              )
               (else
-                (call $finiteOrZero
-                  (f64.mul
-                    (call $tanh (f64.mul (call $stepSvf (i32.const 200) (f64.mul (local.get $sumR) (local.get $gainScale)) (i32.const 0)) (f64.const 1.1)))
-                    (f64.const 0.85)
-                  )
-                )
+                (local.set $vR (f32x4.mul (v128.load (i32.add (i32.const 17408) (local.get $off))) (local.get $vScale)))
+                (local.set $vR (v128.and (local.get $vR) (f32x4.eq (f32x4.sub (local.get $vR) (local.get $vR)) (local.get $vZero))))
+                (v128.store (i32.add (i32.const 1024) (local.get $off)) (local.get $vL))
+                (v128.store (i32.add (i32.const 17408) (local.get $off)) (local.get $vR))
               )
             )
           )
-          (f32.store (i32.add (i32.const 1024) (local.get $off)) (f32.demote_f64 (local.get $outL)))
-          (f32.store (i32.add (i32.const 17408) (local.get $off)) (f32.demote_f64 (local.get $outR)))
+          (else
+            (if (local.get $mono)
+              (then (v128.store (i32.add (i32.const 1024) (local.get $off)) (local.get $vL)))
+              (else
+                (local.set $vR (f32x4.mul (v128.load (i32.add (i32.const 17408) (local.get $off))) (local.get $vScale)))
+                (local.set $vL (f32x4.mul (f32x4.add (local.get $vL) (local.get $vR)) (f32x4.splat (f32.const 0.5))))
+                (local.set $vL (v128.and (local.get $vL) (f32x4.eq (f32x4.sub (local.get $vL) (local.get $vL)) (local.get $vZero))))
+                (v128.store (i32.add (i32.const 1024) (local.get $off)) (local.get $vL))
+              )
+            )
+          )
         )
-        (else
-          (f32.store
-            (i32.add (i32.const 1024) (local.get $off))
-            (f32.demote_f64
-              (call $finiteOrZero
-                (if (result f64) (local.get $mono)
-                  (then (local.get $outL))
-                  (else
-                    (f64.mul
-                      (f64.add
-                        (local.get $outL)
-                        (f64.mul
-                          (call $tanh (f64.mul (call $stepSvf (i32.const 200) (f64.mul (local.get $sumR) (local.get $gainScale)) (i32.const 0)) (f64.const 1.1)))
-                          (f64.const 0.85)
-                        )
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simdLoop)
+      )
+    )
+    (block $tailDone
+      (loop $tailLoop
+        (br_if $tailDone (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $off (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $outL (call $finiteOrZero (f64.mul (f64.promote_f32 (f32.load (i32.add (i32.const 1024) (local.get $off)))) (f64.const 0.85))))
+        (if (local.get $hasRight)
+          (then
+            (local.set $outR
+              (if (result f64) (local.get $mono)
+                (then (local.get $outL))
+                (else (call $finiteOrZero (f64.mul (f64.promote_f32 (f32.load (i32.add (i32.const 17408) (local.get $off)))) (f64.const 0.85))))
+              )
+            )
+            (f32.store (i32.add (i32.const 1024) (local.get $off)) (f32.demote_f64 (local.get $outL)))
+            (f32.store (i32.add (i32.const 17408) (local.get $off)) (f32.demote_f64 (local.get $outR)))
+          )
+          (else
+            (f32.store
+              (i32.add (i32.const 1024) (local.get $off))
+              (f32.demote_f64
+                (call $finiteOrZero
+                  (if (result f64) (local.get $mono)
+                    (then (local.get $outL))
+                    (else
+                      (f64.mul
+                        (f64.add (local.get $outL) (f64.mul (f64.promote_f32 (f32.load (i32.add (i32.const 17408) (local.get $off)))) (f64.const 0.85)))
+                        (f64.const 0.5)
                       )
-                      (f64.const 0.5)
                     )
                   )
                 )
@@ -517,10 +564,9 @@
             )
           )
         )
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $tailLoop)
       )
-
-      (local.set $i (i32.add (local.get $i) (i32.const 1)))
-      (br_if $sampleLoop (i32.lt_s (local.get $i) (local.get $count)))
     )
 
     ;; Persist RNG, insect phases, and flushed filter states

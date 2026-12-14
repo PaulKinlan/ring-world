@@ -12,6 +12,7 @@
 //   - Per-actor sliding 1-second rate buckets (`<= 20/s` ok, `21..40/s` warn+drop, `> 40/s` kick `1008`).
 import type { Env } from '../env.ts';
 import { readLimited, TooLarge } from '../lib/body.ts';
+import { createRegionNotifier, REGION_CHANGE_PATH } from '../lib/region-notify.ts';
 import {
   createSidekickSharedShardEndpoint,
   INTERNAL_AGENT_EDIT_PATH,
@@ -121,6 +122,7 @@ export class RegionShardDO {
   readonly #removedWhileUnhydrated = new Set<string>();
   #persistChain: Promise<void> = Promise.resolve();
   #alarmArmed = false;
+  readonly #notify: ReturnType<typeof createRegionNotifier>;
 
   constructor(state: DoStateLike, opts: RegionShardDoOptions | Env = {}) {
     const safeOpts =
@@ -129,6 +131,7 @@ export class RegionShardDO {
         : {};
     this.#state = state;
     this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
+    this.#notify = createRegionNotifier(state, this.#now, (ws) => this.#readAttachment(ws));
     if (typeof safeOpts.createSocketPair === 'function') {
       this.#createSocketPair = safeOpts.createSocketPair;
     }
@@ -281,6 +284,7 @@ export class RegionShardDO {
     } catch {
       return noStoreJson({ error: 'invalid url' }, 400);
     }
+    if (url.pathname === REGION_CHANGE_PATH) return this.#notify(request);
     await this.#ensureHydrated();
     if (url.pathname === INTERNAL_AGENT_EDIT_PATH) {
       if (request.method !== 'POST') return noStoreMethodNotAllowed('POST');
