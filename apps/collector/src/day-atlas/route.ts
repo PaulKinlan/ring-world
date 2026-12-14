@@ -109,7 +109,9 @@ async function handleAtlasGet(
     'X-Content-Type-Options': 'nosniff',
   });
 
-  if (res.frozen) {
+  if (res.masked) {
+    headers.set('Cache-Control', 'no-store');
+  } else if (res.frozen) {
     const etag = `"day-atlas-${parsed.date}-v1"`;
     headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
     headers.set('ETag', etag);

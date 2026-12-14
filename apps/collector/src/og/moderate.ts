@@ -595,6 +595,43 @@ export function buildOgMeta(url: URL): OgCardMeta {
   };
 }
 
+function stripCardTitleQuery(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.pathname === '/_/og/card.png') parsed.searchParams.delete('v');
+    return parsed.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
+/**
+ * Masks a moderator-hidden ring name (`moderation_hidden_names`, #5929) from OG/Twitter preview
+ * metadata while preserving habitat geometry, lighting descriptors, and safe image fallback.
+ */
+export function maskHiddenOgMeta(meta: OgCardMeta): OgCardMeta {
+  if (!meta.verifiedName) return meta;
+  const prefix = `${meta.verifiedName} — `;
+  const title = meta.title.startsWith(prefix) ? meta.title.slice(prefix.length) : meta.title;
+  let canonicalUrl = meta.canonicalUrl;
+  try {
+    const parsed = new URL(meta.canonicalUrl);
+    if (parsed.pathname.startsWith('/r/') || parsed.pathname.startsWith('/w/')) {
+      canonicalUrl = `${parsed.origin}/`;
+    }
+  } catch {
+    canonicalUrl = 'https://arcward.app/';
+  }
+  return {
+    ...meta,
+    title,
+    canonicalUrl,
+    imageUrl: stripCardTitleQuery(meta.imageUrl),
+    fallbackImageUrl: stripCardTitleQuery(meta.fallbackImageUrl),
+    verifiedName: null,
+  };
+}
+
 const DAY_PATH_RE = /^\/day(?:\/([^/]*))?\/?$/;
 
 export interface DayOgResult {
