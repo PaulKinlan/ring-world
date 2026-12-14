@@ -9,22 +9,7 @@
 override HIFI_APPLY_INSIDE_AIR: bool = false;
 // Pipeline-overridable constant set to `true` on coalesced read-only-depth pipelines
 // (`depthCompare: 'not-equal'`, `depthWriteEnabled: false`, `out.pos.z = 0.0`) so sky pixels
-// (`depth == 0.0`) are rejected in hardware Early-Z before `// Fast far-shell scattering twin of skyFarAtmosphere using exp2 (`log2(e) = 1.44269504`) and
-// zero in-scatter transcendentals when the far wall is unlit.
-fn hifiApplyFastFarAtmos(tau2: f32, tintRGB: vec3<f32>, starCol: vec3<f32>, farLit: f32) -> SkyAtmosResult {
-  let t = max(tau2, 0.0);
-  let t2 = exp2(-t * 1.44269504);
-  if (farLit <= 0.0) {
-    return SkyAtmosResult(t2, vec3<f32>(0.0));
-  }
-  let limbMix = 1.0 - exp2(-t * 0.93775178);
-  let baseLimb = tintRGB * vec3<f32>(0.72, 0.86, 1.0);
-  let limbCol = mix(baseLimb, vec3<f32>(0.42, 0.62, 0.96), limbMix);
-  let scatter = farLit * 0.22 * (1.0 - t2);
-  return SkyAtmosResult(t2, limbCol * starCol * scatter);
-}
-
-@fragment` runs.
+// (`depth == 0.0`) are rejected in hardware Early-Z before `@fragment` runs.
 override HIFI_APPLY_HW_DEPTH: bool = false;
 // Closed-cylinder specializations (`AtmosphereHifiApplyPass`): skip unused light schemes and
 // exosphere air-exit / re-entry ray solver when the air shell fills the entire cylinder.
