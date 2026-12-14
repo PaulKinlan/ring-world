@@ -253,9 +253,9 @@ export class OverviewSkirtPass implements FrameHookPass {
   readonly #specEqual: Array<GPURenderPipeline | null> = [null, null, null, null];
   readonly #specColorPending: boolean[] = [false, false, false, false];
   readonly #specColorPromises: Array<Promise<void> | null> = [null, null, null, null];
-  readonly #specPrepass: Array<GPURenderPipeline | null> = [null, null];
-  readonly #specPrepassPending: boolean[] = [false, false];
-  readonly #specPrepassPromises: Array<Promise<void> | null> = [null, null];
+  readonly #specPrepass: Array<GPURenderPipeline | null> = [null, null, null, null];
+  readonly #specPrepassPending: boolean[] = [false, false, false, false];
+  readonly #specPrepassPromises: Array<Promise<void> | null> = [null, null, null, null];
   #usingF16 = false;
   #reducedMotion = false;
   #initToken = 0;
@@ -439,6 +439,12 @@ export class OverviewSkirtPass implements FrameHookPass {
       const fragBaseConstants = {
         SKIRT_USE_SPEC: 0,
       };
+      // Equal-depth pass only runs after fsPrepass populated depth, so discard is redundant and
+      // disabling it restores hardware Early-Z/HSR (#6149).
+      const fragEqualBaseConstants = {
+        SKIRT_USE_SPEC: 0,
+        SKIRT_ALLOW_DISCARD: 0,
+      };
       const primitiveState: GPUPrimitiveState = {
         topology: 'triangle-list',
         frontFace: 'ccw',
@@ -478,7 +484,7 @@ export class OverviewSkirtPass implements FrameHookPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            constants: fragBaseConstants,
+            constants: fragEqualBaseConstants,
             targets: [{ format: SCENE_COLOR_FORMAT }],
           },
           primitive: primitiveState,
@@ -865,8 +871,9 @@ export class OverviewSkirtPass implements FrameHookPass {
     device: GPUDevice,
     fallback: GPURenderPipeline,
     hasWater: boolean,
+    hasBands: boolean,
   ): GPURenderPipeline {
-    const idx = hasWater ? 1 : 0;
+    const idx = (hasBands ? 2 : 0) | (hasWater ? 1 : 0);
     const cached = this.#specPrepass[idx];
     if (cached) return cached;
     if (this.#specPrepassPending[idx] || typeof device.createRenderPipelineAsync !== 'function') {
@@ -877,16 +884,23 @@ export class OverviewSkirtPass implements FrameHookPass {
     if (!pipelineLayout || !module) return fallback;
     this.#specPrepassPending[idx] = true;
     const token = this.#initToken;
+    const hasWaterBit = hasWater ? 1 : 0;
     const vertConstants = {
       ANGULAR_SEGS: SKIRT_ANGULAR_SEGS,
       RADIAL_RINGS: SKIRT_RADIAL_RINGS,
       SKIRT_USE_SPEC: 1,
-      SKIRT_HAS_WATER: idx,
+      SKIRT_HAS_WATER: hasWaterBit,
     };
-    const fragConstants = {
-      SKIRT_USE_SPEC: 1,
-      SKIRT_HAS_WATER: idx,
-    };
+    const fragConstants: Record<string, number> = hasBands
+      ? {
+          SKIRT_USE_SPEC: 1,
+          SKIRT_HAS_WATER: hasWaterBit,
+        }
+      : {
+          SKIRT_USE_SPEC: 1,
+          SKIRT_HAS_WATER: hasWaterBit,
+          SKIRT_ALLOW_DISCARD: 0,
+        };
     try {
       const p = device
         .createRenderPipelineAsync({
@@ -963,11 +977,21 @@ export class OverviewSkirtPass implements FrameHookPass {
       SKIRT_HAS_AIR: hasAir ? 1 : 0,
       SKIRT_HAS_WATER: hasWaterBit,
     };
+    const fragEqualConstants = {
+      ...fragConstants,
+      SKIRT_ALLOW_DISCARD: 0,
+    };
     const vertex: GPUVertexState = { module, entryPoint: 'vs', constants: vertConstants };
     const fragment: GPUFragmentState = {
       module,
       entryPoint: 'fs',
       constants: fragConstants,
+      targets: [{ format: SCENE_COLOR_FORMAT }],
+    };
+    const fragmentEqual: GPUFragmentState = {
+      module,
+      entryPoint: 'fs',
+      constants: fragEqualConstants,
       targets: [{ format: SCENE_COLOR_FORMAT }],
     };
     const primitive: GPUPrimitiveState = {
@@ -993,7 +1017,7 @@ export class OverviewSkirtPass implements FrameHookPass {
           label: `horizon-skirt pipeline.equal.spec(${idx})`,
           layout: pipelineLayout,
           vertex,
-          fragment,
+          fragment: fragmentEqual,
           primitive,
           depthStencil: {
             format: SCENE_DEPTH_FORMAT,
@@ -1075,7 +1099,13 @@ export class OverviewSkirtPass implements FrameHookPass {
       }
     }
     if (!this.#bindGroup || !this.#device) return;
-    const activePrepass = this.#prepassPipelineFor(this.#device, prepassPipeline, this.#hasWater);
+    const hasBands = (this.#uniformData[20] ?? 0) > 0;
+    const activePrepass = this.#prepassPipelineFor(
+      this.#device,
+      prepassPipeline,
+      this.#hasWater,
+      hasBands,
+    );
     pass.setPipeline(activePrepass);
     pass.setBindGroup(0, this.#bindGroup);
     this.#drawSkirt(pass);
