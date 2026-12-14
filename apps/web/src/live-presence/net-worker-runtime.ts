@@ -286,6 +286,7 @@ export function startNetWorker(
             });
           },
           onStatusChange: (status) => post({ type: 'lp:status', id: msg.id, status }),
+          onShardEvent: (event) => post({ type: 'lp:shard', id: msg.id, event }),
           onSocketError: (rec) => post({ type: 'lp:wsError', id: msg.id, ...rec }),
         });
         lpClients.set(msg.id, client);
