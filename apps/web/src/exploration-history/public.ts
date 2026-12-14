@@ -25,11 +25,16 @@ export {
 } from './panel.ts';
 export { formatHistoryTimestamp } from './public-format.ts';
 export {
+  attachExplorationHistoryShell,
+  EXPLORATION_HISTORY_OPEN_EVENT,
+  type ExplorationHistoryShellOptions,
+} from './shell.ts';
+export {
   type BrowserSnapshotReaderOptions,
   readExplorationSnapshotFromBrowser,
   type StorageLikeReader,
 } from './sources.ts';
-export type { IndexedDbLoadResult } from './sources-idb.ts';
+export { type IndexedDbLoadResult, loadDayPostcardObjectUrl } from './sources-idb.ts';
 export { EXPLORATION_HISTORY_CSS } from './styles.ts';
 export {
   EXPLORATION_SOURCE_OWNERSHIP,
