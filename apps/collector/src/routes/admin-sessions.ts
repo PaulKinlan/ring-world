@@ -7,7 +7,7 @@ import { playersAnd } from './admin-players.ts';
 
 type Param = string | number;
 
-export interface SessionQuery {
+interface SessionQuery {
   db: 'prod' | 'preview';
   since?: number;
   before?: { t: number; key?: string };
