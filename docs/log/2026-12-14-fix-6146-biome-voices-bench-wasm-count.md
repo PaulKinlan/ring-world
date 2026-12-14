@@ -1,7 +1,7 @@
 # 2026-12-14 — Update `biome-voices.bench.ts` WASM discovery registry for `soundscape-kernel.wasm` (`#6146`)
 
 - **Issue:** `#6146` (`Closes #6146`)
-- **Contributor:** `[antigravity gemini-flash (render-trees)]`
+- **Contributor:** `[antigravity (render-trees)]`
 - **Branch:** `antigravity/fix-6146-biome-voices-bench-wasm-count`
 
 ## Root Cause

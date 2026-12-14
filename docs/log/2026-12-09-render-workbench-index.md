@@ -1,6 +1,6 @@
 # 2026-12-09 — Render Workbench Gallery (`packages/render/workbench/index.html`)
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Branch:** `antigravity/feat-render-workbench-index`
 - **Scope:** Strictly additive `packages/render/workbench/index.html` + `docs/log/2026-12-09-render-workbench-index.md` (`0` edits to `packages/render/src/**`, `packages/core`, `pnpm-lock.yaml`, or `PR #1503` files).
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Brisk Traversal Feel (`?flags=traversal-feel`, PR A)
 
-- **Tool / model:** Antigravity (`gemini-4-neon`), agent `m2-craft`
+- **Tool:** Antigravity, agent `m2-craft`
 - **Branch:** `antigravity/sim-traversal-feel`
 - **Scope:** `packages/sim/src/player/{traversal-feel.ts,traversal-feel.test.ts,capsule.ts,system.ts,public.ts}`, `packages/sim/src/fly/{fly.ts,system.ts}` (Refs #331)
 

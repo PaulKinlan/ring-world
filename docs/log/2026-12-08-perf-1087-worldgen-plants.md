@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf `#1087`: `@arcward/worldgen` plant placement budget (`< 2.0 ms/tile`)
 
-- **Tool / Model:** `antigravity gemini-4-neon-xhigh`
+- **Tool:** `antigravity`
 - **Issue:** `#1087` (`Refs #1039`)
 - **PR:** `#1165` (`antigravity/perf-1087-worldgen-plants`)
 - **Scope:** Strictly `packages/worldgen/src/life/placement/**` + this log file (`0` edits to `packages/core`, `pnpm-lock.yaml`, `golden-data.json`, or other packages/folders).

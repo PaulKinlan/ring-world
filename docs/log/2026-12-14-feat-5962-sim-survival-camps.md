@@ -1,7 +1,7 @@
 # Log: `sim-survival-camps` (#5962)
 
 - **Date:** 2026-12-14
-- **Author:** `[antigravity gemini-flash]`
+- **Author:** `[antigravity]`
 - **Task:** [sim-survival-camps](../tasks/sim-survival-camps.md) (`Closes #5962`)
 - **Branch:** `antigravity/feat-5962-sim-survival-camps`
 

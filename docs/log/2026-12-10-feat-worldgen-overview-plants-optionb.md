@@ -1,6 +1,6 @@
 # Log: M3 Overview Plant Canopy Overlay O'Neill Option B `3L+3W` Window & Mullion Exclusion
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-worldgen-overview-plants-optionb`
 

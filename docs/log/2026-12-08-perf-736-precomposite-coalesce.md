@@ -1,7 +1,7 @@
 # Session Log: Pre-composite compute hook and CloudsPass depthless coalescing (#736 PR 1/2)
 
 - **Date:** 2026-12-08
-- **Tool / Model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-736-precomposite-coalesce` (Refs `#736`)
 
 ## Summary

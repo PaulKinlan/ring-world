@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/sim/src/{survey,survival,inventory}`
 
-**Agent:** antigravity gemini-4-neon (`@water-border`)  
+**Agent:** antigravity previous model (`@water-border`)  
 **Branch:** `antigravity/fix-sim-survey-survival-inventory-guards`
 
 ## Summary of changes

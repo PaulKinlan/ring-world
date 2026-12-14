@@ -1,6 +1,6 @@
 # 2026-12-11: Add `signal-fires` to Flag Hub `RENDER_PASS_FLAGS` (`main-red` prevention)
 
-Agent: Antigravity (`gemini-pro`)
+Agent: Antigravity
 Context: Preventive `main-red` fix (`#12206`) after `PR #4965` (`f8ce139b5`) added `'signal-fires': { flag: 'signal-fires' }` to `@arcward/render` `PASS_METADATA` (branched prior to `PR #5010`).
 
 ## Change

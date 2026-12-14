@@ -1,6 +1,6 @@
 # 2026-12-08 bench-phone: Start looked like it did nothing (#380 follow-up)
 
-Tool: Claude Code, Opus 5.5.
+Tool: Claude Code
 
 Paul opened https://arcward.app/bench/phone/ on his phone: the first Start tap seemed to
 do nothing; after swiping back it ran (116.5 fps, run dfa5tm).

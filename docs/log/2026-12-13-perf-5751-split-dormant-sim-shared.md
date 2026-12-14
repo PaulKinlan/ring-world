@@ -1,6 +1,6 @@
 # Work Log: Isolate Bare `/` Cold-Boot Chunks From Dormant Sim & Worldgen Kernels (`#5751`)
 
-- **Author:** `[antigravity gemini-4-neon-high]`
+- **Author:** `[antigravity]`
 - **Date:** 2026-12-13
 - **Issue:** `#5751` (`web: boot-features and lazy-shared pull dormant sim kernels into active default features`)
 - **Branch:** `antigravity/perf-5751-split-dormant-sim-shared`

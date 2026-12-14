@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix sim/water degenerate RingSpec, non-finite pos/capsule coords, ring-switch swim reset & dormant alloc (#1769)
 
-**Tool / model:** Antigravity (`gemini-4-neon`), worker `@water-border`
+**Tool:** Antigravity, worker `@water-border`
 **Issue:** #1769
 **Branch:** `antigravity/fix-1769-sim-water-guards`
 

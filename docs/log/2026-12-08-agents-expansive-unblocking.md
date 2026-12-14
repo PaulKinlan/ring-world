@@ -1,6 +1,6 @@
 # Session log: 2026-12-08-agents-expansive-unblocking
 
-- **Tool / Model:** Antigravity (`gemini-flash-worker` execution / planning)
+- **Tool:** Antigravity (previous model execution / planning)
 - **Date:** 2026-12-08 (11:16 UTC)
 - **Context:** Paul requested clear instructions in `AGENTS.md` on how agents should be expansive, unblock bottlenecks, and maintain continuous parallel progress after the post-M1 contract bottleneck.
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-736-render-system-space-phase2-metal3`
 
-**Author:** `[antigravity hydrogen-l-tf-high]` (`render-taa` swarm worker)
+**Author:** `[antigravity]` (`render-taa` swarm worker)
 **Refs:** `#736`, `#2280`
 **Branch:** `antigravity/perf-736-render-system-space-phase2-metal3` (from `origin/main` `7805f9a6`)
 

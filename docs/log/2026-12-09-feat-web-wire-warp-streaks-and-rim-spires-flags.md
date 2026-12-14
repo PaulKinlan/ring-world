@@ -1,6 +1,6 @@
 # 2026-12-09 — feat(web): wire ?flags=warp-streaks, ?flags=rim-spires, and ?flags=space-tethers
 
-Tool/model: `[antigravity hydrogen-l-tf-high]`
+Tool/model: `[antigravity]`
 
 ## What was done
 

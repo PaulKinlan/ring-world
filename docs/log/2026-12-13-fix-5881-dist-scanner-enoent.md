@@ -2,7 +2,7 @@
 
 - **Issue:** #5881
 - **Branch:** `antigravity/fix-5881-dist-scanner-enoent`
-- **Owner / tool:** `[antigravity gemini-flash]`
+- **Owner / tool:** `[antigravity]`
 
 ## What changed
 

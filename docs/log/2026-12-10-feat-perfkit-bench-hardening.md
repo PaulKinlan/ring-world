@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/perfkit` + `@arcward/tool-bench` runner, baseline & flash-analyzer hardening
 
-- **Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-perfkit-bench-hardening`
 - **Scope:**
   - `packages/perfkit/src/perf.ts`

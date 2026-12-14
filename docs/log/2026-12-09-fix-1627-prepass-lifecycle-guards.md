@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1627-prepass-lifecycle-guards` (`PrepassPass` `beginRenderPass` 6-view cleanup, post-success `waterSurfaceDirty` commit & `depthView`/stats guards)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1627  
 **Branch:** `antigravity/fix-1627-prepass-lifecycle-guards`
 

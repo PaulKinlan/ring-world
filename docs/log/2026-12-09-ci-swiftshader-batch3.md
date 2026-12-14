@@ -1,6 +1,6 @@
 # Session Log: CI SwiftShader Batch 3 (`@arcward/render` browser test tiering & fixture reuse)
 
-- **Tool / Model:** `antigravity gemini-flash` (`@render-post`)
+- **Tool:** `antigravity` (`@render-post`)
 - **Date:** 2026-12-09
 - **PR:** `#2105` (`antigravity/perf-render-ci-swiftshader-batch3`)
 - **Refs:** `#2047`, `#1496`, `#1519`

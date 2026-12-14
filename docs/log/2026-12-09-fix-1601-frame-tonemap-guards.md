@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1601: `ToneMap` WGSL eager-select `pow(0)` / `+Inf` guards and `beginRenderPass` `try/finally`
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1601`
 - **Branch:** `antigravity/fix-1601-frame-tonemap-guards`
 - **Owned files:**

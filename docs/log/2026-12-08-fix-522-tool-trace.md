@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix tool-trace CLI validation, CDP IO.close leak, and browser-disconnect hang (#522)
 
-**Tool / model:** Antigravity (`gemini-4-neon`)  
+**Tool:** Antigravity  
 **Issue:** #522  
 **Branch:** `antigravity/fix-522-tool-trace`
 

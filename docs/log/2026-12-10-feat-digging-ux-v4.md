@@ -1,6 +1,6 @@
 # 2026-12-10 — Voxel Digging UX v4: Inline Onboarding Hint, 26/26 Live Generator Strata, Option B Guard & Mobile/A11y Hygiene
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-digging-ux-v4`
 **Owned files:** `apps/web/src/digging/{excavation-bridge.ts,boot.ts,excavation-bridge.test.ts,digging.browser.test.ts}`, `docs/log/2026-12-10-feat-digging-ux-v4.md`
 

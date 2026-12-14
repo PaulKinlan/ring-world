@@ -1,6 +1,6 @@
 # Log — Web Integration APIs & Search Defensive Hardening (`explore-api`, `mobile-layout-api`, `quality-api`, `touch-api`, `shader-debug-overlay`, `start-view-search`)
 
-**Tool / model:** `[antigravity gemini-flash]`  
+**Tool:** `[antigravity]`  
 **Date:** 2026-12-09  
 **Branch:** `antigravity/fix-web-integration-apis-guards` (from `origin/main@de923327`)
 

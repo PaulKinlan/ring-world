@@ -1,6 +1,6 @@
 # 2026-12-10 — `perf-4765-worldgen-lazy-generators` (`Refs #4765`)
 
-- **Tool / Model:** Antigravity (`render-post`, `auto` / Gemini Pro Next)
+- **Tool:** Antigravity (`render-post`, `auto` / previous model)
 - **Issue:** Refs `#4765` (Lazy non-default `@arcward/worldgen` generators + `"sideEffects": false` + narrow worker shims)
 - **Branch:** `antigravity/perf-4765-worldgen-lazy-generators` (off green `origin/main` `e94ac091e`)
 

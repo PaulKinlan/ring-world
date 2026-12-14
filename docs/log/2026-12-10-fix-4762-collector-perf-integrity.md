@@ -1,7 +1,7 @@
 # Collector Performance & Data Integrity Fixes (`#4762`)
 
 - **Date:** 2026-12-10
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** Closes `#4762` (`fix(collector): fix O(N²) shared-edits compaction, monotonic snapshot up_to_seq, unbounded admin-activity query & atomic reportEchoStone`)
 - **Branch:** `antigravity/fix-4762-collector-perf-integrity`
 

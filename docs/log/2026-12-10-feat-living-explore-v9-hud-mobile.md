@@ -1,6 +1,6 @@
 # 2026-12-10 — Living Explore v9: Fix Live Wide-Share Collision (#5703), 390×844 Mobile Overflow & Option A/B Precision
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-living-explore-v9-hud-mobile`
 **Owned files:** `apps/web/src/living-explore/{boot.ts,habitat.ts,living-explore.test.ts,living-explore.browser.test.ts}`, `docs/log/2026-12-10-feat-living-explore-v9-hud-mobile.md`
 

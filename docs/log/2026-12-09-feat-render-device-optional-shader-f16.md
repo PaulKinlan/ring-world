@@ -1,6 +1,6 @@
 # 2026-12-09 — Optional `shader-f16` Device Feature (`Refs #736, #2280`)
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`render-sky`)
+**Agent:** `[antigravity]` (`render-sky`)
 **Branch:** `antigravity/feat-render-device-optional-shader-f16`
 
 ## Summary

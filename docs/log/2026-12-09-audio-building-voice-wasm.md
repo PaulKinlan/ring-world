@@ -1,6 +1,6 @@
 # 2026-12-09 — `BuildingVoice` `<= 4,096 B` Zero-Import WAT/WASM DSP Kernel (`#736`)
 
-Tool / Model: `[antigravity gemini-flash]`
+Tool / Model: `[antigravity]`
 
 ## What I did
 

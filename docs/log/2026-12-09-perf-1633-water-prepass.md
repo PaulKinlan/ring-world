@@ -1,6 +1,6 @@
 # Log: Optimize `WaterPass.prepass()` Cost in Shared Prepass (`#1633`, `Refs #794`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-trees`)
+- **Tool:** `[antigravity]` (`render-trees`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-1633-water-prepass`
 - **Issues:** `Closes #1633`, `Refs #794`

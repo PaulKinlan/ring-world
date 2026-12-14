@@ -1,6 +1,6 @@
 # 2026-12-10 — Atmospheric Haze & Crepuscular Light Bundle Hardening (`valley-mist` + `sun-shafts`, PR #159)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-haze-crepuscular-bundle-159-polish`
 - **Scope (`11` files, `10 M` + `1 A`):**
   - `packages/render/src/valley-mist/{model.ts,valley-mist.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}`

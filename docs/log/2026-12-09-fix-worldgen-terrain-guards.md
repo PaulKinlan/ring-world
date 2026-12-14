@@ -1,6 +1,6 @@
 # 2026-12-09 fix-worldgen-terrain-guards
 
-Tool: Antigravity (`worldgen-terrain`, Hydrogen L TF High). Branch: `antigravity/fix-worldgen-terrain-guards`.
+Tool: Antigravity (`worldgen-terrain`, previous model). Branch: `antigravity/fix-worldgen-terrain-guards`.
 Refs #1644.
 
 ## What changed

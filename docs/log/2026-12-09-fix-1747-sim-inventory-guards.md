@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1747: `sim/inventory` non-string materialName, dormant zero-alloc, disabled ring-switch HUD & craft weight guards
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Agent:** `[antigravity]` (`m2-craft`)
 **Issue:** #1747
 **Branch:** `antigravity/fix-1747-sim-inventory-guards`
 

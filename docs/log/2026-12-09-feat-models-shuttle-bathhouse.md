@@ -1,7 +1,7 @@
 # Session Log: Procedural `orbital-shuttle` & `geothermal-bathhouse` Generators
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-shuttle-bathhouse`
 
 ## Summary

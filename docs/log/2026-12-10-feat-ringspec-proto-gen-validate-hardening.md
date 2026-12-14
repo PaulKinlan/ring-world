@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/ringspec` Own-Property Overrides, Key/Generator Validation & `specProblems` Hardening (PR `#137`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Tool:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-ringspec-proto-gen-validate-hardening`
 - **Owned files touched:**
   - `packages/ringspec/src/generate.ts`

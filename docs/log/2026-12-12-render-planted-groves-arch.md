@@ -1,6 +1,6 @@
 # 2026-12-12 render-planted-groves-world, arch part (#5133)
 
-Tool: Claude Code (Opus 5.5), project thread "Draw planted groves in the world". Finishes #5133
+Tool: Claude Code, project thread "Draw planted groves in the world". Finishes #5133
 after the world part (PR 5146).
 
 ## What I did

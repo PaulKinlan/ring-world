@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(worldgen/climate)`: WASM `activeGridRef` aliasing & trap/bounds guards, `ringSeaLevelTemp` NaN guard & `marchRow`/`marchAcross` bounds (#1842)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Issue:** #1842
 - **Branch:** `antigravity/fix-1842-worldgen-climate-guards`
 

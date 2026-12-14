@@ -1,6 +1,6 @@
 # 2026-12-10 — 101+ Showcase Wave Batch #2: `obsidian-steppe-monastery` & `mangrove-delta-stilt-sanctuary`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-obsidian-monastery-mangrove-delta`
 - **Scope:** Strictly `tools/models/generate/{obsidian-steppe-monastery.ts,mangrove-delta-stilt-sanctuary.ts,m3-m6-obsidian-monastery-mangrove-delta.test.ts}` and this log file. Zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`.
 

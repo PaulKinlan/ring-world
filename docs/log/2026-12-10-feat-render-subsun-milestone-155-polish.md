@@ -1,7 +1,7 @@
 # Session Log: Cohesive Subsun Reflection Optics Milestone Bundle (`subsun-glint` + `subsun-glitter`) Hardening (PR #155)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-subsun-milestone-155-polish`
 - **Scope:** Strictly `packages/render/src/subsun-glint/{model.ts,subsun-glint.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and `packages/render/src/subsun-glitter/{types.ts,model.ts,subsun-glitter.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` (zero edits to `packages/core`, other passes, prior logs, or `pnpm-lock.yaml`).
 

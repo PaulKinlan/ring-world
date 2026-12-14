@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire Live M2/M6 `soaring-wind` (26th AudioWorklet) into `?flags=audio-director` (14th Live Worklet)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-web-audio-director-soaring-wind`
 
 ## What changed

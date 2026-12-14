@@ -1,7 +1,7 @@
 # 22nd Procedural AudioWorklet — Arid Canyon, Singing Dunes & Salt-Flat Acoustics (`packages/audio/src/desert-canyon/`, `arcward-desert-canyon`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/feat-audio-desert-canyon`
 - **Scope:** Strictly inside `packages/audio/src/desert-canyon/{types,engine,worklet,start,public,desert-canyon.test}.ts` + additive registration in `packages/audio/src/{index.ts,worklets.test.ts,workbench.test.ts}` + this log file (zero edits to `packages/core`, `apps/`, other worklets, or `pnpm-lock.yaml`).
 

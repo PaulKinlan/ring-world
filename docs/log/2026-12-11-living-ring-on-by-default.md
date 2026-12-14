@@ -1,6 +1,6 @@
 # 2026-12-11: M3 "The Living Ring" on by default
 
-- Tool: Claude Code (Fable 5.2), project thread "Turn on ready feature flags by default".
+- Tool: Claude Code, project thread "Turn on ready feature flags by default".
 - Decision `2026-12-11-flags-on-as-much-as-possible` (Paul). Refs #4853.
 
 ## What changed

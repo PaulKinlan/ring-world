@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#937`: `sky-living-artefact` `conditionOverride`, zero-alloc counts, non-finite guards, and scissor/pass cleanup
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `#937`
 **Branch:** `antigravity/fix-937-sky-living-artefact`
 

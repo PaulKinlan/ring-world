@@ -1,6 +1,6 @@
 # 2026-12-10 — Sea Phosphor Pass Polish (`?flags=sea-phosphor`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 **Branch:** `antigravity/feat-render-sea-phosphor-polish`
 **Owned scope:** `packages/render/src/sea-phosphor/**` + this log file.
 

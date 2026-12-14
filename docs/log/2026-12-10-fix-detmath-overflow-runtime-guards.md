@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/detmath` Overflow, `scalbn` & WASM Runtime Resilience Hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-detmath-overflow-runtime-guards`
 - **Scope:** `packages/detmath/src/{basic.ts,bits.ts,wasm/runtime.ts,basic.test.ts,wasm-lazy.test.ts}`
 

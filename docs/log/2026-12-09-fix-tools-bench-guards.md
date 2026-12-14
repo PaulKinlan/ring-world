@@ -1,6 +1,6 @@
 # 2026-12-09: Harden `@arcward/tool-bench` args, compare, summary, discover & flash guards
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 
 ## Summary
 

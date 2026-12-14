@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1655: `WeatherPass` WGSL inverted-`smoothstep` / `pow(0)` / `depthTex` / `u32` guards & `beginRenderPass` / `targets` hardening
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1655`
 - **Branch:** `antigravity/fix-1655-weather-wgsl-lifecycle`
 - **Owned files:**

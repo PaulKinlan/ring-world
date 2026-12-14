@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1892: `worldgen/life/shapes` `MeshBuilder(0)` infinite loop, `norm3`/`clampFrom`/`finalize`/`appendWasmBatch` & foliage guards
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Agent:** `[antigravity]` (`m2-craft`)
 **Issue:** #1892
 **Branch:** `antigravity/fix-1892-worldgen-life-shapes-guards`
 

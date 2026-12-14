@@ -1,6 +1,6 @@
 # 2026-12-13 Survival mode design (design 75)
 
-Tool: Claude Code (Opus 5.5), project thread "Design survival mode and its tone".
+Tool: Claude Code, project thread "Design survival mode and its tone".
 
 ## What I did
 - Read 27 (survival outline), 20 (core loop), 61 (ring time), the 2026-12-09 survival question

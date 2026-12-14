@@ -1,6 +1,6 @@
 # 2026-12-10 — 131+ Showcase Wave Batch #3 (`sea-cliff-fog-bell-tower`, `kelp-atoll-tide-mill`, `polar-aurora-ion-observatory`, `rimwall-sky-rail-terminus`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-cliff-kelp-aurora-spire-batch`
 - **Scope:** Strictly `tools/models/generate/**` (`5` new files) + this log file (zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`).
 

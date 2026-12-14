@@ -1,6 +1,6 @@
 # 2026-12-09: `perf-1456-worldgen-tree-of-life-wasm` (Tree-of-Life WAT/WASM Kernels)
 
-- **Agent:** `[antigravity gemini-flash]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Issue:** `#1456` (`enhancement,size-S`, Wave-25 assignment from `#3735`)
 - **PR:** `#1462` (`Closes #1456`)
 - **Branch:** `antigravity/perf-1456-worldgen-tree-of-life-wasm`

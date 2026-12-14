@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix below-datum black upper sky and waterfall bench scene placement (#793)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** Closes #793
 - **Branch:** `antigravity/fix-793-waterfall-scene-black-sky`
 

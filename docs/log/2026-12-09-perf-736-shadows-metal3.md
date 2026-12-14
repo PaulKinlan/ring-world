@@ -1,6 +1,6 @@
 # 2026-12-09 — `shadowAt` on Apple Metal 3: loop-free heightfield levels and cascade pick (`Refs #736`)
 
-Tool: `[antigravity opus-5.5-high]` (began the session on `gemini-flash`, switched on low quota). Branch `antigravity/perf-736-shadows-metal3`.
+Tool: `[antigravity]` (began the session on previous model, switched on low quota). Branch `antigravity/perf-736-shadows-metal3`.
 
 ## What changed
 

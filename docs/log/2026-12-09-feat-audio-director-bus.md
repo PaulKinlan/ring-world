@@ -1,6 +1,6 @@
 # 2026-12-09 — Add Unified Audio Director & Spatial AcousticCue Bus (`@arcward/audio`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-audio-director-bus`
 - **Scope (`packages/audio/src/bus/**` + generated `packages/audio/src/index.ts` + log; zero `packages/core` or lockfile edits):**
   - `packages/audio/src/bus/types.ts` — closed `AUDIO_BUS_CATEGORIES` (`9` mix buses), closed `ACOUSTIC_CUE_KINDS` (`11` spatial cue kinds), limiter defaults, and mix/ducking/cue contracts.

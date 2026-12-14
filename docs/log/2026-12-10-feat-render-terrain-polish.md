@@ -1,6 +1,6 @@
 # 2026-12-10 — M2/M3/M6 Core CDLOD Terrain Render Pass Polish (`packages/render/src/terrain/**`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-terrain-polish`
 - **Scope:** Strictly `packages/render/src/terrain/**` + this log file (zero edits to `packages/core`, `packages/render/src/index.ts`, `__golden__/`, or any other pass).
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1691`: Guard `sim/artifacts` cooldown, replay ops, snapshot circumference & paused/null-ring step
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world` swarm builder)
+- **Tool:** `[antigravity]` (`m2-world` swarm builder)
 - **Issue:** `#1691`
 - **Branch:** `antigravity/fix-1691-sim-artifacts-guards`
 - **Owned files touched:**

@@ -1,6 +1,6 @@
 # 2026-12-08 — `sim-digging` (`#529`)
 
-Tool / model: Antigravity (`gemini-4-neon`), swarm worker `waterfalls`.
+Tool / model: Antigravity, swarm worker `waterfalls`.
 Issue: `#529` (`[sim-digging] Player dig/place raycast, brush modes, edit log, and volume persistence hook`)
 Spec: `docs/tasks/sim-digging.md`
 Design: `docs/design/10-digging-and-building.md`

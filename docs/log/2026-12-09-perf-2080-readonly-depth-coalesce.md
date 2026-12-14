@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf #2080: Expose `hasReadOnlyDepth` on `SharedColorPass` / `ColorPassCoalescer`
 
-- **Tool / Model:** `[antigravity gemini-flash]` (swarm worker `render-terrain`)
+- **Tool:** `[antigravity]` (swarm worker `render-terrain`)
 - **Closes:** `#2080` (`Refs #736`, discovered during `#1982` / `PR #1985`)
 - **Branch:** `antigravity/perf-2080-readonly-depth-coalesce` (from `origin/main@feda7b80`)
 

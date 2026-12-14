@@ -1,7 +1,7 @@
 # perf(render): Apple Metal 3 `f16` optimization for `post/tonemap.wgsl` & `trees/impostor-draw.wgsl` (`Refs #736`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon-high]` (`render-post`)
+- **Author:** `[antigravity]` (`render-post`)
 - **Branch:** `antigravity/perf-736-tonemap-and-impostor-f16`
 - **Scope (`owns`):**
   - `packages/render/src/post/tonemap.wgsl`

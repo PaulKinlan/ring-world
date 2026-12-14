@@ -1,6 +1,6 @@
 # 2026-12-09 — Procedural Shoreline Breaking Surf & Sunlit Sea-Spray Mist (`?flags=coastal-surf`)
 
-- **Agent:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-coastal-surf`
 - **Scope:** Strictly inside brand-new `packages/render/src/coastal-surf/**` + this session log (zero edits to `water/`, `shore-glow/`, `terrain/`, `horizon-skirt/`, `trees/`, `groundcover/`, `cloud-glory/`, `packages/core`, or `pnpm-lock.yaml`).
 

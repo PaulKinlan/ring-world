@@ -1,6 +1,6 @@
 # 2026-12-11: worldgen-migration-journeys (#4946, idea G8 Follow the migration)
 
-Claude Code (Fable 5.2), thread "Build follow the migration". Pull request 5095.
+Claude Code, thread "Build follow the migration". Pull request 5095.
 
 ## What was built
 

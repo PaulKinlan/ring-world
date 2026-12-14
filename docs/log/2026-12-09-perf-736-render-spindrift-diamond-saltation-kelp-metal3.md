@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 (Wave 58B: `alpine-spindrift`, `diamond-dust`, `dune-saltation`, `kelp-forest` Metal 3 Optimization & Hygiene)
 
-- **Tool / Model:** `antigravity` (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** `antigravity` (swarm role `player-controller`)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-spindrift-diamond-saltation-kelp-metal3` (rebased onto latest `origin/main`)
 

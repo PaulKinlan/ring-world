@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#3075`: World Lab `@media (forced-colors: active)` Specificity, `:focus-visible` & `::placeholder` Parity
 
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Author:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/fix-3075-world-lab-forced-colors`
 - **Closes:** `#3075` (Part 1 in `packages/ui/src/panels/world-lab/panel.ts`; verified Part 2 in `apps/web/src/sound-mixer/boot.ts` was already fixed on `main` by `#3126`)
 

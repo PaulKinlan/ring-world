@@ -1,6 +1,6 @@
 # 2026-12-10 — 131+ Showcase Wave Batch #2: Marsh Fen Peat Lantern, Caldera Obsidian Seismograph & Orbital Tether Cargo Cradle
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-wetland-volcano-nebula-batch`
 - **Scope:** Strictly `tools/models/generate/**` + this session log (zero `assets/`, `packages/`, or `pnpm-lock.yaml` edits). Advances the `131 -> 140` Showcase Wave generator cohort (`6/10` built).
 

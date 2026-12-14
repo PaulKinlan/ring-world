@@ -1,6 +1,6 @@
 # WebMCP registry migration (#4866)
 
-Fleet lap-clock, GPT-6.3 Astra. Draft #5456.
+Fleet lap-clock, previous model. Draft #5456.
 
 The browser catalog now supplies the ordered wire aliases and metadata for both
 registration and the panel. Each session binds its existing schema and handler

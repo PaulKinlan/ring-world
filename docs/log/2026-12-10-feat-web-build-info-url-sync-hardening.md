@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Web `build-info.ts` & `url-sync.ts` Hardening (`apps/web/src/{build-info,url-sync}.ts`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-web-build-info-url-sync-hardening`
 
 ## What I did

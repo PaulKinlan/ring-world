@@ -1,6 +1,6 @@
 # 2026-12-10 — Shared Chromium Server (`ARCWARD_BROWSER_WS_ENDPOINT`), Vite Cache Tuning & Scoped `apps/web` Copy-Fallback Browser Suite
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Branch:** `antigravity/perf-testkit-shared-browser-and-copy-scope`
 - **Scope:**
   - `packages/testkit/src/browser.ts`

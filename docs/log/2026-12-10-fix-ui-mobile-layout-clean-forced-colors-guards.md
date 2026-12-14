@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/mobile-layout` Clean View selectors, forced-colors CSS, throwing viewport probes & box/type guards
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-mobile-layout-clean-forced-colors-guards`
 
 ## What I did

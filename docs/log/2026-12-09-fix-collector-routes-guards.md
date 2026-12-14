@@ -1,6 +1,6 @@
 # 2026-12-09: Harden `@arcward/collector` route guards (`admin-api`, `admin`, `dev-recent`, `obs`, `reports`)
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 
 ## Summary
 

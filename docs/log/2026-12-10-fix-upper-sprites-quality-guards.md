@@ -1,6 +1,6 @@
 # Session Log — 2026-12-10 — Fix `pr-quality-guards` in `UpperSpritesPass` (`main-red` prevention)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/fix-upper-sprites-quality-guards`
 - **Owned Files:** `packages/render/src/upper-sprites/{pass.ts,pass.browser.test.ts}` + this log
 

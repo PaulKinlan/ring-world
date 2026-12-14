@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Tidewater Glacier Calving Mist & Brash-Ice Plumes Polish (`?flags=glacier-calving`, order 373)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Tool:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-glacier-calving-polish`  
 **Scope:** Strictly `packages/render/src/glacier-calving/**` + this log file.
 

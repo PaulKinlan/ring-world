@@ -1,6 +1,6 @@
 # 2026-12-09 — Orbital Space-Elevator Tethers & Climbing Cargo Light-Pods (`?flags=space-tethers`)
 
-**Agent / model:** Antigravity swarm worker `light` (Gemini Pro Next)
+**Agent / model:** Antigravity swarm worker `light`
 **Branch:** `antigravity/feat-render-space-tethers`
 
 ## What was built

@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Interactive Wildlife Calls & Seasonal Migration Bridge (`apps/web/src/fauna/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-web-fauna-calls-migration`
 - **Scope:** Strictly `apps/web/src/fauna/{calls.ts,calls.test.ts,render-bridge.ts,guide.ts,boot.ts}` + this log file (zero edits to `apps/web/src/flags/fauna.ts`, `packages/core`, `packages/ui/`, or `pnpm-lock.yaml`; zero new floating HUD pills; zero cold-boot bundle cost).
 

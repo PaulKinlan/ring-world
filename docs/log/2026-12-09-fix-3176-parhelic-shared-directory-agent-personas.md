@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#3176`: `parhelic-circle` 5-arg viewports, `shared-directory` forced-colors/dialog/copy, and `agent-explorer` 20-gen personas
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Tool:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/fix-3176-parhelic-shared-directory-agent-personas`
 - **Issue:** Refs `#3176` (`#3029` `parhelic-circle`, `#3108` `shared-directory`, `#3115` `agent-explorer/personas.ts`; `agent-explorer/boot.ts` intentionally untouched while open PR `#3070` owns it)
 

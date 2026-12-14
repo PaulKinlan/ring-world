@@ -1,6 +1,6 @@
 # 2026-12-10 — Craft Ghost, Expedition Loop & Field Journal Trio Hardening (PR #151)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Tool:** `antigravity` (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/feat-craft-ghost-expedition-journal-trio-hardening`
 - **Scope:** `apps/web/src/craft-ghost/{recorder,render-bridge,boot,recorder.test}.ts`, `apps/web/src/expedition/{state,boot,expedition.test}.ts`, `apps/web/src/journal/{store,boot,store.test,boot.test}.ts`
 

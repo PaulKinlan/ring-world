@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2108: `@arcward/light` runtime, batch, uniform & axis-ray guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Issue:** `#2108`
 - **Branch:** `antigravity/fix-2108-light-runtime-guards`
 

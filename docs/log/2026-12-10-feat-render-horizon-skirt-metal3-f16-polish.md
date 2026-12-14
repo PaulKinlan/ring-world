@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Overview Horizon Skirt Render Pipeline Polish (`packages/render/src/horizon-skirt/**`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`  
+**Tool:** Antigravity, swarm worker `bank-lip`  
 **Branch:** `antigravity/feat-render-horizon-skirt-polish`
 
 ## What I Did

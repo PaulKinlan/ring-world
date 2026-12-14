@@ -1,8 +1,9 @@
 // Lightweight `/w/<ring>` shared-world pathname detection for cold-boot feature stubs (zero heavy imports).
+import { isSharedRoutePath } from '../base-path.ts';
 
-/** True iff `pathname` addresses a canonical `/w/<ring>` shared world. */
+/** True iff `pathname` addresses a canonical `/w/<ring>` shared world (including under Vite `BASE_URL`). */
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  return typeof pathname === 'string' && (pathname === '/w' || pathname.startsWith('/w/'));
+  return isSharedRoutePath(pathname);
 }
 
 /** Resolves `location.pathname` defensively for browser and SSR/test environments. */

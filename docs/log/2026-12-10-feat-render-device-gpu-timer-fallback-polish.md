@@ -1,6 +1,6 @@
 # 2026-12-10 — Core WebGPU Device Negotiation & GpuTimer Hardening (`packages/render/src/device/**`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`  
+**Tool:** Antigravity, swarm worker `bank-lip`  
 **Branch:** `antigravity/feat-render-device-polish`
 
 ## What I Did

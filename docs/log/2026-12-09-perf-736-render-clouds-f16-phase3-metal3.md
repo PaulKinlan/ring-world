@@ -1,6 +1,6 @@
 # CloudsPass Phase 3 Apple Metal 3 Study (`shader-f16` Ablation + Pipeline Specialization)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`player-controller`)
+- **Tool:** `[antigravity]` (`player-controller`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-736-render-clouds-f16-phase3-metal3` (`Refs #736, #2280`)
 - **Base:** `origin/main` @ `72b6fffd` (includes `#2524` `fitCloudLayerToRadius`)

@@ -1,7 +1,7 @@
 # 2026-12-11 — Options Key, Mouse & Gamepad Rebinding Editor UI (`Refs #4857` Slice 4)
 
 - **Date:** 2026-12-11
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `Refs #4857` (Slice 4: custom Keyboard, Mouse & Gamepad Bindings Editor in Options + local storage + Controls Guide sync)
 - **Branch:** `antigravity/feat-4857-bindings-editor-ui` (off `origin/main` `eb7c8d34c`, post `PR #5016` & `PR #5023`)
 

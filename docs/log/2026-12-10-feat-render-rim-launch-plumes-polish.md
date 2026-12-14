@@ -1,6 +1,6 @@
 # 2026-12-10 — Rim Launch Plumes Pass Polish (`packages/render/src/rim-launch-plumes/**`, `?flags=rim-launch-plumes`, order `339`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, PR `#141`)
+**Tool:** `[antigravity]` (`@terrain-fix`, PR `#141`)
 **Branch:** `antigravity/feat-render-rim-launch-plumes-polish`
 
 ## Summary

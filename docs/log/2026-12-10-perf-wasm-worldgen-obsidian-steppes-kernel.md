@@ -1,6 +1,6 @@
 # 2026-12-10 — WAT/WASM L0 Tile Kernel for `obsidian-steppes-v1`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/perf-wasm-worldgen-obsidian-steppes-kernel`
 - **Scope:** `packages/worldgen/src/generators/obsidian-steppes-wasm/{obsidian-steppes-kernel.wat,obsidian-steppes-kernel.wasm,build.ts,bytes.ts,runtime.ts,wasm.test.ts}` + `packages/worldgen/src/generators/obsidian-steppes-v1.ts` (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

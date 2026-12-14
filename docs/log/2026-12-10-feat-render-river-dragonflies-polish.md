@@ -1,6 +1,6 @@
 # 2026-12-10 — River Dragonflies Pass Polish (`packages/render/src/river-dragonflies/**`)
 
-- **Agent:** `antigravity gemini-4-neon` (`waterfalls`)
+- **Agent:** `antigravity` (`waterfalls`)
 - **Branch:** `antigravity/feat-render-river-dragonflies-polish`
 - **Scope (`6` files):**
   - `packages/render/src/river-dragonflies/river-dragonflies.wgsl`

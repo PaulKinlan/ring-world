@@ -16,6 +16,8 @@ import {
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { queryChromeCapabilities } from '../lib/chrome-caps.ts';
 import { extractCrashReportTags, extractLoafDetails } from '../lib/crash-loaf.ts';
+import { telemetryDb, telemetryPreviewDb } from '../lib/d1.ts';
+import { inspectStorageSummary } from '../lib/d1-storage.ts';
 import { handleAdminPerfApi } from './admin-perf.ts';
 import { PLAYERS_PARAM_DOC, parsePlayers, playersAnd, playersClause } from './admin-players.ts';
 import { listAdminSessions } from './admin-sessions.ts';
@@ -708,6 +710,7 @@ async function summary(
     loafEventRows,
     loafHistRows,
     capabilitiesReport,
+    storageSummary,
   ] = await Promise.all([
     one(`SELECT count(*) AS n FROM errors WHERE last_seen >= ?${P}`, since, ...PP),
     one(`SELECT coalesce(sum(count), 0) AS n FROM errors WHERE last_seen >= ?${P}`, since, ...PP),
@@ -773,6 +776,7 @@ async function summary(
       [since, ...PP],
     ),
     capabilities(db, q, now, env, false, fetchFn),
+    inspectStorageSummary(env, q.db, db),
   ]);
 
   const crashTags: Record<string, Record<string, number>> = {};
@@ -887,6 +891,7 @@ async function summary(
     topErrors,
     builds,
     capabilities: capabilitiesReport,
+    storage: storageSummary,
   };
 }
 
@@ -1045,5 +1050,5 @@ export async function handleAdminApi(
 }
 
 function databaseFor(env: Env, which: Query['db']): D1Database | undefined {
-  return which === 'prod' ? env.OBS_DB : env.ENV === 'prod' ? env.OBS_DB_PREVIEW : undefined;
+  return which === 'prod' ? telemetryDb(env) : telemetryPreviewDb(env);
 }

@@ -1,6 +1,6 @@
 # 2026-12-11 web-compat-request (#4918)
 
-Claude Code (Fable 5.2). Task `docs/tasks/web-compat-request.md`, idea W10 "Reach more
+Claude Code. Task `docs/tasks/web-compat-request.md`, idea W10 "Reach more
 machines", design `docs/design/50-reach-more-machines.md`. Pull request 5011.
 
 ## What was built

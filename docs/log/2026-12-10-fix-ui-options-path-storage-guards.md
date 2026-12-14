@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/ui` Options Modal Protocol-Relative Path, Prototype-Key, Storage-Size & Finite-Audio Guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-ui-options-path-storage-guards`
 - **Scope:** `packages/ui/src/panels/options/{types.ts,panel.test.ts}`
 

@@ -1,6 +1,6 @@
 # 2026-12-11 feat-4900-world-screen-transit-board
 
-Tool: Antigravity (`gemini-4-neon-high`), swarm worker `light`. Task `web-world-screen-transit-board`
+Tool: Antigravity, swarm worker `light`. Task `web-world-screen-transit-board`
 (issue #4900, design 44: Screens in the world, `?flags=world-screens` + `?flags=transit`).
 
 ## What I built

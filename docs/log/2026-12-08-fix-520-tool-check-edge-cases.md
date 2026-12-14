@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #520: `tools/check` WGSL, import-scanner, and determinism-stripper edge cases
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Issue:** `#520` (`bug(tool-check): WGSL array-by-value lint misses attributed params, checkImports scans comments, and stripNonCode drops newlines`)
 - **Branch:** `antigravity/fix-520-tool-check-edge-cases`
 

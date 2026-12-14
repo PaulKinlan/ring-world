@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire Live `alpine-glacier` (#3077) & `desert-canyon` (#3169) AudioWorklets into `?flags=audio-director`
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-web-audio-director-glacier-desert`
 
 ## What changed

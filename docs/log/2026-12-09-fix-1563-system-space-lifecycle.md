@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1563: SystemSpacePass re-init/VRAM lifecycle, coalesced viewport fallback, standalone view cleanup, and WGSL limb/zenith guards
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** #1563
 - **Branch:** `antigravity/fix-1563-system-space-lifecycle`
 

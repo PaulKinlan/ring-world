@@ -1,7 +1,7 @@
 # Log: `web-survival-flag` (`#1379`)
 
 - **Date:** `2026-12-09`
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Task Spec:** `docs/tasks/web-survival-flag.md` (Wave 20, M5-A/B, `?flags=survival`)
 - **Issue:** `#1379`
 

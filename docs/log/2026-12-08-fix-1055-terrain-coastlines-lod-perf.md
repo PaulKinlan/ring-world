@@ -1,6 +1,6 @@
 # 2026-12-08: Fix 90-deg stair-stepped coastlines, zoom LOD popping/disappearing, and terrain GPU cost (#1055)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issues:** Closes #1055, Refs #794, Refs #736
 - **Branch:** `antigravity/fix-1055-terrain-realism`
 

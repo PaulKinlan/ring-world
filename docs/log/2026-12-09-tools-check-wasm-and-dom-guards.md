@@ -1,6 +1,6 @@
 # 2026-12-09 — `tools/check` Static Guardrails (`wasm-budget` + `no-innerhtml`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-tools-check-wasm-and-dom-guards` (from `origin/main@dad45018`)
 - **Refs:** `#2059`
 

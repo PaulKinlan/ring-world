@@ -1,7 +1,7 @@
 # Log: Core `@arcward/audio` Unified Audio Director & AcousticCueBus Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/fix-audio-bus-director-cues-hardening`
 - **Scope:** `packages/audio/src/bus/{director.ts,cues.ts,bus.test.ts}`, `docs/log/2026-12-10-fix-audio-bus-director-cues-hardening.md`
 

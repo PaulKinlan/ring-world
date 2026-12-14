@@ -1,7 +1,7 @@
 # Session Log: Fix `#1054` — `atlas`, `share`, `atlas-store`, and `craft` Audit Fixes
 
 - **Date:** 2026-12-08
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Tool:** `[antigravity]` (swarm worker `markings-ui`)
 - **Branch:** `antigravity/fix-1054-atlas-share-craft-audit`
 - **Issue:** `Closes #1054` (`found,bug,size-M`)
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Underground Caves Hardening: Option B Glass-Bay Exclusion, Wrecked Silence & Bridge Guards (`apps/web/src/underground-caves/**`)
 
-- **Author:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Author:** `[antigravity]` (swarm worker `markings-ui`)
 - **Branch:** `antigravity/feat-web-underground-caves-optionb-bridge-guards`
 - **Scope (`5` files):** `apps/web/src/underground-caves/{acoustics.ts,boot.ts,render-bridge.ts,render-bridge.test.ts}` + this session log. Zero edits to `packages/core`, `packages/worldgen/`, `packages/render/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

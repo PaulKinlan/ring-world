@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire Live `water-acoustics` into `?flags=audio-director` (`apps/web/src/audio-director/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-web-audio-director-water`
 **Scope:** `apps/web/src/audio-director/{types,boot,audio-director.test}.ts`, `docs/log/2026-12-09-feat-web-audio-director-water.md`
 

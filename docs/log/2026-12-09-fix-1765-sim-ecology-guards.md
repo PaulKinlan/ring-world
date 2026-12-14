@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1765: `sim/ecology` flag-disable reset, degenerate RingSpec/clock guards & sparse `coordsScratch` hygiene
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Issue:** #1765
 - **Branch:** `antigravity/fix-1765-sim-ecology-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-11. Cylinder light sources in the remaining passes
 
-**Tool:** Claude (Opus 5.5)
+**Tool:** Claude
 **Branch:** `claude/cylinder-light-sources-feature` (task `cylinder-light-sources-shader`)
 
 Follows `2026-12-11-cylinder-light-sources-frame-light.md`. With `?flags=cylinder-light-sources` the shared frame light and both sky passes already followed `RingSpec.lightSources`; every pass that built its own light from the ring's `light` scheme (`lightAtInto`, `lightUniforms`, `packSkyLightBlock` called directly) still followed the scheme. The fork owner put those passes in scope. Most of the files changed here belong to other tasks' `owns` lists; the change in each is only the frame light selection, and the task file's `owns` now lists them with that note.

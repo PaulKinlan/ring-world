@@ -1,6 +1,6 @@
 # 2026-12-09 — Scenic Waypoint Warp & Express Transit (`?flags=fast-travel`, `#331`, `#2219`)
 
-**Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-craft` (`[antigravity]`)
 
 ## What was done
 

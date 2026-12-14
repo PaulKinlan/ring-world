@@ -1,6 +1,6 @@
 # 2026-12-09 — Shadow producers on Apple Metal 3: `ContactShadowPass` `16x16` workgroups, homogeneous UV fold & `dist2` guard (`Refs #736`)
 
-Tool: `[antigravity hydrogen-l-tf-high]` (started on `opus-5.5-high`, switched on quota). Branch `antigravity/perf-736-shadows-producers-metal3`.
+Tool: `[antigravity]` (started on previous model, switched on quota). Branch `antigravity/perf-736-shadows-producers-metal3`.
 
 ## Producer X-ray on Apple Metal 3
 

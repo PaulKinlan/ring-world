@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 — fix-910-input-gamepad-security-guards
 
-- **Agent / Model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Agent / Model:** `[antigravity]`
 - **Issue:** `#910` (`bug(input): guard navigator.getGamepads SecurityError, missing gamepad arrays, and doc.exitPointerLock exceptions in startInput`)
 - **Branch:** `antigravity/fix-910-input-gamepad-security-guards` (branched from `origin/main@6f7fca2`)
 

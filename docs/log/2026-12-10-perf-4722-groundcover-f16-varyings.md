@@ -1,6 +1,6 @@
 # 2026-12-10 — Refs #4722: Groundcover (`packages/render/src/groundcover/`) Apple Metal 3 `shader-f16` Varying Pack
 
-- **Tool / Model:** `[antigravity opus-5.5-high]` (`render-sky`; switched from `gemini-4-neon-high` on a low-quota warning)
+- **Tool:** `[antigravity]` (`render-sky`; switched from previous model on a low-quota warning)
 - **Branch:** `antigravity/perf-4722-groundcover-f16-varyings`
 - **Issue:** `Refs #4722` (Slice 2: follow-up to the `#736` Scoreboard v5 structural Retina passes `gpu.prepass` and coalesced `gpu.terrain`)
 

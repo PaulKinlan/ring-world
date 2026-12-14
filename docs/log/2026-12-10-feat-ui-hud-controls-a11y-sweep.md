@@ -1,6 +1,6 @@
 # 2026-12-10 — Core HUD & Controls UI Panels (`tool-dock`, `survey-readout`, `mobile-menu`, `mode`) Zero-`!important`, Forced-Colors, Clean View & `#3053`/`#3088` HUD-Yield Sweep
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-ui-hud-controls-a11y-sweep`
 - **Scope:** `packages/ui/src/panels/{tool-dock,survey-readout,mobile-menu,mode}/{panel.ts,panel.test.ts}` + `docs/log/2026-12-10-feat-ui-hud-controls-a11y-sweep.md` (`9` files; zero edits to `packages/core`, `packages/ui/src/{index,mount,style,types,mobile-layout}.ts`, or `pnpm-lock.yaml`).
 

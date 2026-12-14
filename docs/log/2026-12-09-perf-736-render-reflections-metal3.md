@@ -1,6 +1,6 @@
 # 2026-12-09 — Reflections (`packages/render/src/reflections/`) Apple Metal 3 X-Ray & Optimization (`Refs #736, #2280`)
 
-**Agent:** `render-post` (`[antigravity gemini-4-neon-high]`)
+**Agent:** `render-post` (`[antigravity]`)
 **Branch:** `antigravity/perf-736-render-reflections-metal3`
 
 ## Summary

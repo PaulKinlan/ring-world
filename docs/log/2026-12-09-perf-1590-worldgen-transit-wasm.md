@@ -1,6 +1,6 @@
 # Session Log: perf(worldgen/transit,wasm) — #1590
 
-- **Tool / Model:** `antigravity gemini-flash` (`render-taa` swarm worker)
+- **Tool:** `antigravity` (`render-taa` swarm worker)
 - **Issue:** `#1590` (`perf-worldgen-transit-wasm`)
 - **Branch:** `antigravity/perf-1590-worldgen-transit-wasm` (from `origin/main@117ab4ba`)
 - **Completed:** `2026-12-09T07:23Z`

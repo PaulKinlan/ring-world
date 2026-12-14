@@ -1,6 +1,6 @@
 # 2026-12-10: bound the shot settle wait by work, not by the clock
 
-Tool: Claude (Sonnet 5.5), working with the fork owner.
+Tool: Claude, working with the fork owner.
 
 The software-render visual comparison (`tools/bench/visual`) failed on a loaded runner with "terrain tiles did not finish streaming within 240000 ms" while uploads were still arriving (for example 110 uploaded of the 112 the software renderer needs). The shot settle tracker in `apps/web/src/bench/settle.ts` stopped waiting at a 240 s wall-clock hard cap, so a slow runner failed a capture that was converging.
 

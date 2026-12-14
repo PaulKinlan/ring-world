@@ -3,7 +3,7 @@
 - **Date:** 2026-12-11
 - **Issue:** Closes `#5009` (final Wave 4 of scenery boot/frame-budget optimization following Wave 1–3 `#5244`/`#5275`)
 - **Branch:** `antigravity/perf-5009-scenery-w4-lazy-boot`
-- **Owner:** `@render-terrain` (`gemini-4-neon-high`)
+- **Owner:** `@render-terrain`
 
 ## Summary
 

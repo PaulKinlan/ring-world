@@ -1,6 +1,6 @@
 # Audio `JS_WINS_REVERT` Cleanup & Linear-Memory Bounding (`Refs #5376`)
 
-- **Agent:** `[antigravity gemini-flash]`
+- **Agent:** `[antigravity]`
 - **Date:** 2026-12-13
 - **Branch:** `antigravity/perf-5376-audio-js-wins-revert-and-bound-memories` (fast-forwarded cleanly to `origin/main` @ `03020aaa9`)
 - **Spec / Audit Reference:** Design 70 (`#5639` / `docs/log/2026-12-13-gh-5639.md`)

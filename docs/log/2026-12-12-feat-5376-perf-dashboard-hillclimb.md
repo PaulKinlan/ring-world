@@ -2,7 +2,7 @@
 
 - **Issue:** #5376 (`Refs #5376, Refs #5374`)
 - **Branch:** `antigravity/feat-5376-perf-dashboard-hillclimb`
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 
 ## Summary
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Signal Cairns & Beacons Render Polish (`?flags=signal-cairns`)
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-render-signal-cairns-polish`
 **Refs:** `#4740`
 

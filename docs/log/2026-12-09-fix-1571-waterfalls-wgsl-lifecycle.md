@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix WaterfallsPass WGSL pow(0) UB, depthTex dim guards, standalone beginRenderPass view cleanup, and partial-targets viewport fallback (#1571)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1571
 - **Branch:** `antigravity/fix-1571-waterfalls-wgsl-lifecycle`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix SkyPass, GroundCoverPass, and WaterfallsPass coalesced TAA dynres viewport/scissor & SkyPass deferred overview retirement (#1354)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1354
 - **Branch:** `antigravity/fix-1354-sky-gc-wf-dynres`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/worldgen` Caves, Overview & Terrain Hardening
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 Branch: `antigravity/feat-worldgen-terrain-overview-caves-hardening`
 
 ## What I did

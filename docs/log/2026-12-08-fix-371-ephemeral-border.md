@@ -1,6 +1,6 @@
 # 2026-12-08: Fix river ephemeral flag flipping across province borders (#371)
 
-**Agent:** Antigravity (Gemini 4 Neon)
+**Agent:** Antigravity
 **Issue:** #371
 **Branch:** `antigravity/fix-371-ephemeral-border`
 

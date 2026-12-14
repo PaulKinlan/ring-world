@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Opt-In Survival & Craft Progression Playable Loop (`?flags=survival`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-m5-survival-loop`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-09 — Soaring HUD v2 (`?flags=soaring-hud`): O'Neill Effective-Gravity & Ceiling Envelope, Variometer Units Toggle (`m/s | km/h`) & Option B Strip Banner
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issues:** `Refs #331`, `Refs #2219`
 - **Branch:** `antigravity/feat-soaring-hud-v2`
 

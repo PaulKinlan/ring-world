@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(render/atmosphere)` (#1595)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@water-border`)
+- **Tool:** Antigravity (`@water-border`)
 - **Issue:** #1595
 - **Branch:** `antigravity/fix-1595-atmosphere-lifecycle-wgsl`
 - **Owned files:** `packages/render/src/atmosphere/{atmosphere.wgsl,pass.ts,pass.test.ts}`, `docs/log/2026-12-09-fix-1595-atmosphere-lifecycle-wgsl.md`

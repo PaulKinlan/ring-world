@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Sunset & Sunrise Atmospheric Dispersion Emerald Green Flash (`?flags=green-flash`)
 
-**Agent:** `terrain-fix` (`[antigravity gemini-4-neon]`)
+**Agent:** `terrain-fix` (`[antigravity]`)
 **Branch:** `antigravity/feat-render-green-flash`
 **Flag:** `?flags=green-flash` (off by default; zero impact on default path)
 **Pass order:** `GREEN_FLASH_PASS_ORDER = PASS_ORDER.clouds + 69` (`379`, unused)

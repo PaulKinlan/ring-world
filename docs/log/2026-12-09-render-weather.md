@@ -1,6 +1,6 @@
 # 2026-12-09 — `render-weather` (`#1298`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Spec:** [`docs/tasks/render-weather.md`](../tasks/render-weather.md)
 - **Design:** [`docs/design/23-weather-atmosphere-water.md`](../design/23-weather-atmosphere-water.md), [`docs/design/30-accessibility.md`](../design/30-accessibility.md), [`docs/design/34-rendering-pipeline.md`](../design/34-rendering-pipeline.md)
 - **Issue:** `#1298`

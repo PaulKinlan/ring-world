@@ -1,6 +1,6 @@
 # 2026-12-09 — `assets-models-publish` (PR 1/2: publish `personal-ship` and 8 ruin kit models)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Task:** `docs/tasks/assets-models-publish.md` (Wave 16, M2)  
 **Issue:** #1115 (`Refs #1115` — PR 1/2; keeps `#1115` open for PR 2/2 publishing `craft/flycycle` once upstream Draft PR #1126 merges)  
 **Branch:** `antigravity/feat-1115-assets-models-publish`

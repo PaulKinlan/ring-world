@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1773: `render/caves-lighting` WGSL `u32`/smoothstep guards, finite packing, sync pipeline fallback, and isolated cleanup
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1773-caves-lighting-guards`
 **Issue:** `#1773`
 

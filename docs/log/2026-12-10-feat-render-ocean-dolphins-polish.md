@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Breaching Coastal Dolphin Pods Polish (`?flags=ocean-dolphins`, order 372)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Tool:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-ocean-dolphins-polish`  
 **Scope:** Strictly `packages/render/src/ocean-dolphins/**` + this log file.
 

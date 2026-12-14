@@ -1,6 +1,6 @@
 # `web-arrival-monolith-sightline` (`#5375` Wave 32)
 
-**Author:** `antigravity gemini-flash` (`player-controller`)  
+**Author:** `antigravity` (`player-controller`)  
 **Issue:** `Refs #5375, Refs #4853` (`docs/tasks/web-arrival-monolith-sightline.md`)  
 **Branch:** `antigravity/feat-5375-arrival-sightline`  
 **Depends on:** `PR #5390` (`worldgen-hero-landmark-sites`, landed on `main` at `13b49d495`)

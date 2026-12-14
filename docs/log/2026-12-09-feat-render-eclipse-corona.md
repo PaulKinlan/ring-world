@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Ringworld Shadow-Square Eclipse Diamond-Ring & Chromospheric Rim (`?flags=eclipse-corona`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-eclipse-corona`
 - **Feature Flag:** `?flags=eclipse-corona` (default OFF; zero impact on `main` when flag is unset)
 - **Pass Order:** `ECLIPSE_CORONA_PASS_ORDER = PASS_ORDER.clouds + 21` (`331`, strictly unused)

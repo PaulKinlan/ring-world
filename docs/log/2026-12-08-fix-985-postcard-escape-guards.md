@@ -1,6 +1,6 @@
 # Guard Postcard `Escape` against open modal dialogs and `defaultPrevented` on `Escape`/`KeyP` (#985)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Date:** 2026-12-08
 - **Issue:** #985
 - **Branch:** `antigravity/fix-985-postcard-escape-guards`

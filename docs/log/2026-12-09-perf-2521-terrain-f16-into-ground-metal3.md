@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — `perf-2521-terrain-f16-into-ground-metal3`
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`), swarm worker `@render-post`
+- **Tool:** Antigravity, swarm worker `@render-post`
 - **Issue Refs:** `Refs #736, #2280, #2521`
 - **Base / Branch:** Rebased onto `origin/main` (`cabfa1e3`, preserving `#2596` `feat-render-terrain-geology`), pushed to `origin/antigravity/perf-2521-terrain-f16-into-ground-metal3`
 

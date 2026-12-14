@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-workbench-m3-m6` Gear Showcase Tab (`#1611`)
 
-Tool / model: `antigravity gemini-flash` (`ui-craft`)
+Tool / model: `antigravity` (`ui-craft`)
 
 ## What I did
 

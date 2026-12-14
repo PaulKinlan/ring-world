@@ -1,6 +1,6 @@
 # 2026-12-09 — Add `tree-of-life.html` Worldgen Workbench (`#1212`)
 
-**Agent:** `antigravity gemini-4-neon` (`m2-world`)  
+**Agent:** `antigravity` (`m2-world`)  
 **Issue:** `#1212` (`Refs #517`, follow-up from `docs/tasks/worldgen-tree-of-life.md`)  
 **Branch:** `antigravity/feat-worldgen-tree-of-life-workbench`
 

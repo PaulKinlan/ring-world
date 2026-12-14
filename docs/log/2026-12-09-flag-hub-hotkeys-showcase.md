@@ -1,7 +1,7 @@
 # Log: Flag Hub Controls & Active-Flag Hotkeys Guide + M2–M6 Showcase Refresh
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `antigravity gemini-flash` (`ui-craft`)
+- **Tool:** `antigravity` (`ui-craft`)
 - **Branch:** `antigravity/feat-flag-hub-hotkeys-showcase` (from `origin/main@6857b38b`, `Refs #1413, #1414, #1793`)
 
 ## What we changed

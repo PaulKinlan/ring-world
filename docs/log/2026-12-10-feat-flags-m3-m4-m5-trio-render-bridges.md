@@ -1,6 +1,6 @@
 # 2026-12-10 — Live M3/M4/M5 Trio Render Bridges (`?flags=physical-artifacts`, `?flags=shelter-hearth`, `?flags=subsun-glitter`)
 
-- **Agent / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Agent / Model:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-flags-m3-m4-m5-trio-render-bridges`
 - **Scope (`13` files):**
   - `packages/render/src/index.ts` (strictly additive public exports for `ArtifactsPass`, `ShelterHearthPass`, and `SubsunGlitterPass`)

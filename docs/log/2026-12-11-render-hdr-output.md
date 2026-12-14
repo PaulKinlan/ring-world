@@ -1,6 +1,6 @@
 # 2026-12-11: render-hdr-output (#4892)
 
-Claude Code (Fable 5.2), thread "Build the HDR sky". Second of the four W1 tasks
+Claude Code, thread "Build the HDR sky". Second of the four W1 tasks
 (`docs/design/42-hdr-sky.md`). Pull request 4977. Nothing asks for the extended canvas yet
 (that is `web-hdr-sky`), so the game is unchanged.
 

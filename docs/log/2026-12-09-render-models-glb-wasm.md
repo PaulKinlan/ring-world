@@ -1,6 +1,6 @@
 # 2026-12-09 — Render models GLB WAT/WASM vertex unpacker, bounds scanner & geometry verifier (`#1963`)
 
-**Tool / model:** `[antigravity gemini-flash]` (`@render-trees`)
+**Tool:** `[antigravity]` (`@render-trees`)
 **Branch:** `antigravity/perf-render-models-glb-wasm` (based on `origin/main@46ababa3`)
 **Closes:** `#1963`
 

@@ -1,6 +1,6 @@
 # 2026-12-11. Cylinder light source lists per scenario
 
-**Tool:** Claude (Sonnet 5.5)
+**Tool:** Claude
 **Branch:** `claude/cylinder-light-sources-feature` (stacked on `claude/contract-cylinder-light`)
 
 ## What I did

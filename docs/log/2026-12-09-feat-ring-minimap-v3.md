@@ -1,6 +1,6 @@
 # 2026-12-09 — Ring Mini-Map v3 (`?flags=ring-minimap`): Live Generator & Option B Strip Readout, Scale Zoom, Copy Position Link & HUD Yield
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-ring-minimap-v3`
 
 ## Summary

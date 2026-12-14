@@ -1,6 +1,6 @@
 # 2026-12-09 — Audio Compass v2: Habitat-Aware Spatial Cue Radar, O'Neill Option B Acoustic Indicator & Category Filter (`apps/web/src/audio-compass/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-compass-v2`
 **Scope:** `apps/web/src/audio-compass/{radar,boot,audio-compass.test,audio-compass.browser.test}.ts`, `docs/log/2026-12-09-feat-audio-compass-v2.md`
 

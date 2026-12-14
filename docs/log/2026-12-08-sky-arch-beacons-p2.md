@@ -1,6 +1,6 @@
 # 2026-12-08 — sky-arch-beacons PR 2/2 (accessible sky-arch overlay, privacy controls, Explore jump & ?flags=sky-arch-beacons)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `@water-border`)  
+**Tool:** Antigravity (swarm worker `@water-border`)  
 **Issue:** `#170` (PR 2/2, `Closes #170` — follows PR 1/2 `#965`)  
 **Task spec:** `docs/tasks/sky-arch-beacons.md`
 

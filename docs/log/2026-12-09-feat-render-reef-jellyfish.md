@@ -1,7 +1,7 @@
 # Session Log: Translucent Shallow-Lagoon Moon-Jellyfish Blooms (`?flags=reef-jellyfish`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-reef-jellyfish`
 - **Scope:** Strictly inside `packages/render/src/reef-jellyfish/**` + this log (zero edits to `packages/core`, `reef-shoals/`, `lagoon-manta/`, `ocean-dolphins/`, `bioluminescent-surf/`, other render passes, or `pnpm-lock.yaml`).
 

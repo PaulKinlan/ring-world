@@ -1,6 +1,6 @@
 # 2026-12-09 — Cinematic Guided Scenic Flyover & Habitat Tour (`?flags=scenic-tour`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-web-scenic-tour`
 - **Scope (7 new files strictly inside `apps/web/src/scenic-tour/**`, `apps/web/src/flags/scenic-tour.ts`, and log; zero `packages/core`, `pnpm-lock.yaml`, `flag-hub`, `agent-explorer`, `live-presence`, `ring-atlas`, or `living-explore` edits):**
   - `apps/web/src/scenic-tour/routes.ts` — World-aware deterministic 5-stop route builder (`buildScenicTourRoute`) using `WeakMap`-cached `@arcward/worldgen` terrain heights and wrap-safe ring coordinates:

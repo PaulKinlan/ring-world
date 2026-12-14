@@ -1,6 +1,6 @@
 # Quantitative Dev-Flow Retrospective v5 & `#2047` CI Speedup Ledger (`1,342` Commits)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`render-trees`)
+- **Tool:** `[antigravity]` (`render-trees`)
 - **Date:** 2026-12-09 (`UTC 2026-12-09T12:28Z`)
 - **Issues:** `Refs #2047, #736`
 - **Branch:** `antigravity/docs-retro-v5-and-2047-ledger` (`origin/main@930b39d7`, 100% docs-only)

@@ -1,6 +1,6 @@
 # 2026-12-09 — Live `ContactShadowsRenderPass` wiring & translucent-foliage contact shadows (#1056)
 
-**Tool / model:** Antigravity (`gemini-4-neon`)
+**Tool:** Antigravity
 
 ## What was found
 1. During Priority #0 live Apple Metal 3 visual auditing (`#736` / walking-height realism), `ContactShadowPass` (`packages/render/src/shadows/contact.ts`) and `shadowContactAt(...)` (`packages/render/src/shadows/shadow-sample.wgsl`) were found to be dead code in production: nothing instantiated or encoded `ContactShadowPass` after `PrepassPass` (`PASS_ORDER.prepass = 150`), leaving `shadowU.contactInfo.x = 0` on every frame even with `?flags=render-hifi,render-shadows` on `high` (`hero`) quality.

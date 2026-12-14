@@ -1,6 +1,6 @@
 # 2026-12-10 — Ring Atlas v5 Hardening (`apps/web/src/ring-atlas/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-ring-atlas-v5-proto-overflow-origin-dialog-mobile`
 - **Scope:** `apps/web/src/ring-atlas/{types.ts,boot.ts,ring-atlas.test.ts,ring-atlas.browser.test.ts}` + this log.
 

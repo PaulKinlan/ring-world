@@ -1,6 +1,6 @@
 # 2026-12-10 — Habitat Telemetry v5: Overflow-Safe `ts0` Wrap, Prototype-Safe Weather, Label Hygiene & Mobile/Copy Isolation (`apps/web/src/habitat-telemetry/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-habitat-telemetry-v5-overflow-proto-mobile`
 
 ## What I did

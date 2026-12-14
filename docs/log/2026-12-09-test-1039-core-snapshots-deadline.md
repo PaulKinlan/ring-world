@@ -1,6 +1,6 @@
 # 2026-12-09 — Swap `snapshots.test.ts` polling deadline off `performance.now()` (`Refs #1039`, `Refs #1114`)
 
-- **Agent:** `[antigravity gemini-4-neon-xhigh]` (swarm worker `light`)
+- **Agent:** `[antigravity]` (swarm worker `light`)
 - **Issues:** `Refs #1039`, `Refs #1114`
 - **Branch:** `antigravity/test-1039-core-snapshots-deadline`
 

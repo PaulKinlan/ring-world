@@ -1,6 +1,6 @@
 # 2026-12-08 fix-284-item3-shading (issue #284 item 3)
 
-Tool: Antigravity (`[antigravity hydrogen-l-tf-xhigh]`). Branch `antigravity/fix-284-item3-shading` from `origin/main` (`8cfc3ed`).
+Tool: Antigravity (`[antigravity]`). Branch `antigravity/fix-284-item3-shading` from `origin/main` (`8cfc3ed`).
 
 ## Goal
 

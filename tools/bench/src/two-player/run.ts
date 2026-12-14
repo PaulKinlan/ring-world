@@ -27,6 +27,11 @@ import type {
   TwoPlayerReport,
   WritePhaseResult,
 } from './types.ts';
+import {
+  ensurePublicVisibilityState,
+  parseVisibilityButtonState,
+  type VisibilityButtonSnapshot,
+} from './visibility.ts';
 import { runWriteRoundTrip } from './writes.ts';
 
 interface MutableWsConnection {
@@ -185,45 +190,36 @@ function playerObservedSummaryTwo(
   return false;
 }
 
-async function readVisibilityState(
-  page: Page,
-): Promise<{ state: string | null; disabled: boolean } | null> {
+async function readVisibilityState(page: Page): Promise<VisibilityButtonSnapshot | null> {
   try {
-    return await page.evaluate((sel) => {
+    const raw = await page.evaluate((sel) => {
       const btn = document.querySelector<HTMLButtonElement>(sel);
       if (!btn) return null;
-      const pressed = btn.getAttribute('aria-pressed');
       return {
-        state: pressed === 'true' ? 'public' : pressed === 'false' ? 'stealth' : null,
+        text: btn.textContent ?? '',
         disabled: btn.disabled,
       };
     }, VISIBILITY_BTN_SELECTOR);
+    if (!raw) return null;
+    return parseVisibilityButtonState(raw.text, raw.disabled);
   } catch {
     return null;
   }
 }
 
 async function ensurePublicVisibility(player: PlayerSession, deadlineMs: number): Promise<void> {
-  const ready = await pollUntil(deadlineMs, 150, async () => {
-    const info = await readVisibilityState(player.page);
-    return info !== null && !info.disabled;
-  });
-  const before = await readVisibilityState(player.page);
-  player.visibilityStart = before?.state ?? null;
-  if (!ready || !before) {
-    player.visibilityAfter = player.visibilityStart;
-    return;
-  }
-  if (before.state !== 'public') {
-    await player.page.locator(VISIBILITY_BTN_SELECTOR).click();
-    player.clickedGoPublic = true;
-    await pollUntil(Math.min(deadlineMs, Date.now() + 5_000), 100, async () => {
-      const after = await readVisibilityState(player.page);
-      return after?.state === 'public';
-    });
-  }
-  const after = await readVisibilityState(player.page);
-  player.visibilityAfter = after?.state ?? null;
+  const res = await ensurePublicVisibilityState(
+    {
+      readState: () => readVisibilityState(player.page),
+      clickToggle: async () => {
+        await player.page.locator(VISIBILITY_BTN_SELECTOR).click();
+      },
+    },
+    { deadlineMs },
+  );
+  player.visibilityStart = res.visibilityStart;
+  player.visibilityAfter = res.visibilityAfter;
+  player.clickedGoPublic = res.clickedGoPublic;
 }
 
 async function driveMovementPulse(page: Page, holdMs: number): Promise<void> {

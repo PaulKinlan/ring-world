@@ -1,6 +1,6 @@
 # 2026-12-10 — MCP Connect v8 Parity (26/26 WASM Generators, WebMCP v10 Tool, Signed `/w/` Coordinates, Lazy `/health` & Bare-`/` HUD Fix)
 
-Tool/model: `[antigravity gemini-4-neon]` (swarm worker `contracts`).
+Tool/model: `[antigravity]` (swarm worker `contracts`).
 
 ## What changed
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #147: Core `@arcward/web` Atlas Store & Non-WebGPU Preview Fallback Hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Agent:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-web-atlas-store-fallback-hardening`
 - **Owned Scope:**
   - `apps/web/src/atlas-store/validate.ts`

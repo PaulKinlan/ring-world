@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Deep-Ocean Whale Flukes & Blow Spouts Polish (`?flags=ocean-spouts`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)  
+**Tool:** Antigravity (swarm worker `@waterfalls`)  
 **Branch:** `antigravity/feat-render-ocean-spouts-polish`  
 **Scope:** Strictly `packages/render/src/ocean-spouts/**` plus this session log.
 

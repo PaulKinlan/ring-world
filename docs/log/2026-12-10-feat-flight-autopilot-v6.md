@@ -1,6 +1,6 @@
 # 2026-12-10 — Flight Autopilot v6: 26/26 Live Generators, Defaulted Option B 3L+3W, Lookahead Terrain Clearance, Touch Takeover & Hygiene
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-flight-autopilot-v6`
 **Owned files:** `apps/web/src/flight-autopilot/{model.ts,boot.ts,flight-autopilot.test.ts,flight-autopilot.browser.test.ts}`, `docs/log/2026-12-10-feat-flight-autopilot-v6.md`
 

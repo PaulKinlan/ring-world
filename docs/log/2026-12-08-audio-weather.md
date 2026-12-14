@@ -1,6 +1,6 @@
 # 2026-12-08 — M2 Procedural Weather Acoustics: Rain-Droplet Grains & Speed-of-Sound Delayed Thunder (`#1189`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-1189-audio-weather`
 **Issue:** `Closes #1189`
 

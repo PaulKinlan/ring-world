@@ -1,6 +1,6 @@
 # Session Log — Ringworld Arch Sunbeams Volumetric Light-Shaft Pass (`?flags=arch-sunbeams`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`ui-craft` worker)
+- **Tool:** `[antigravity]` (`ui-craft` worker)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-render-arch-sunbeams` (Refs `#736`)
 

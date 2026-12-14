@@ -1,16 +1,24 @@
 import { CIRC_QUANTUM_M, CYLINDER_CIRC_QUANTUM_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import {
+  cylinderDayClock,
+  cylinderGeneratorFor,
+  cylinderLightSourcesFor,
+  cylinderSourcesFor,
+} from './cylinder.ts';
 import { ringSpecFromName } from './generate.ts';
 import { ringKey, specFingerprint } from './key.ts';
 import { cylinderPresets, presets } from './presets.ts';
 import { specProblems } from './validate.ts';
 
 describe("parametric O'Neill cylinder ringspec & presets (#2219)", () => {
-  it('leaves open rings 100% unchanged and omits default ends/bands/generator fields', () => {
+  it('leaves open rings 100% unchanged and omits default ends/bands/generator/lightSources fields', () => {
     const { spec, corrected } = ringSpecFromName('amber-hollow', presets.small);
     expect(spec.ends).toBeUndefined();
     expect(spec.bands).toBeUndefined();
     expect(spec.generator).toBeUndefined();
+    expect(spec.lightSources).toBeUndefined();
+    expect(cylinderLightSourcesFor(spec)).toBeUndefined();
     expect(corrected.ends).toBeUndefined();
     expect(spec.circumferenceM % CIRC_QUANTUM_M).toBe(0);
     expect(specProblems(spec)).toEqual([]);
@@ -98,5 +106,90 @@ describe("parametric O'Neill cylinder ringspec & presets (#2219)", () => {
     });
     expect(upperDefault.spec.generator).toBeUndefined();
     expect(upperDefault.corrected.generator).toBe('ring-v1');
+  });
+
+  it('gives capped links shared generator, built artificial light, and physical lightSources (#5944)', () => {
+    expect(cylinderGeneratorFor(undefined)).toBe('oneill-habitat-v1');
+    expect(cylinderGeneratorFor(1)).toBe('oneill-habitat-v1');
+    expect(cylinderGeneratorFor(2)).toBe('oneill-banded-v1');
+    expect(cylinderGeneratorFor(6)).toBe('oneill-banded-v1');
+
+    // Bare continuous closed link: oneill-habitat-v1, artificial light, one axial lamp.
+    const continuous = ringSpecFromName('glasshouse', { ends: 'caps' });
+    expect(specProblems(continuous.spec)).toEqual([]);
+    expect(continuous.spec.generator).toBe('oneill-habitat-v1');
+    expect(continuous.spec.light.kind).toBe('artificial');
+    expect(continuous.spec.lightSources).toEqual([
+      {
+        kind: 'axial-line',
+        powerWPerM: 1_000 * 2 * Math.PI * continuous.spec.radiusM,
+        ...cylinderDayClock(continuous.spec),
+      },
+    ]);
+    expect(continuous.spec.lightSources).toEqual(cylinderLightSourcesFor(continuous.spec));
+    expect(continuous.corrected).toEqual({ ends: 'caps' });
+    const continuousRoundTrip = ringSpecFromName('glasshouse', continuous.corrected);
+    expect(ringKey(continuousRoundTrip.spec)).toBe(ringKey(continuous.spec));
+    expect(structuredClone(continuous.spec)).toEqual(continuous.spec);
+
+    // Bare banded link: oneill-banded-v1, artificial light, sun through 6 windows.
+    const banded = ringSpecFromName('glasshouse', { ends: 'caps', bands: 6 });
+    expect(specProblems(banded.spec)).toEqual([]);
+    expect(banded.spec.generator).toBe('oneill-banded-v1');
+    expect(banded.spec.light.kind).toBe('artificial');
+    expect(banded.spec.lightSources).toEqual([
+      {
+        kind: 'sun-through-windows',
+        bands: 6,
+        ...cylinderDayClock(banded.spec),
+        maxTiltRad: Math.PI / 4,
+      },
+    ]);
+    expect(banded.spec.lightSources).toEqual(
+      cylinderSourcesFor(banded.spec.radiusM, cylinderDayClock(banded.spec), 6),
+    );
+    expect(banded.corrected).toEqual({ ends: 'caps', bands: 6 });
+    const bandedRoundTrip = ringSpecFromName('glasshouse', banded.corrected);
+    expect(ringKey(bandedRoundTrip.spec)).toBe(ringKey(banded.spec));
+
+    // Presets carry matching lightSources from the same rule.
+    const closedPreset = ringSpecFromName('closed-cyl', cylinderPresets.closedCylinder).spec;
+    expect(closedPreset.lightSources).toEqual(cylinderLightSourcesFor(closedPreset));
+    const bandedPreset = ringSpecFromName('banded-cyl', cylinderPresets.bandedCylinder).spec;
+    expect(bandedPreset.lightSources).toEqual(cylinderLightSourcesFor(bandedPreset));
+    const deepPreset = ringSpecFromName('deep-cyl', cylinderPresets.deepCylinder).spec;
+    expect(deepPreset.lightSources).toEqual(cylinderLightSourcesFor(deepPreset));
+    const topoPreset = ringSpecFromName('topo-cyl', cylinderPresets.topopolis).spec;
+    expect(topoPreset.lightSources).toEqual(cylinderLightSourcesFor(topoPreset));
+
+    // Explicit overrides win (`generator: 'ring-v1'` and `light: 'orbital'`), and round-trip cleanly.
+    const explicitRingV1 = ringSpecFromName('glasshouse', {
+      ends: 'caps',
+      bands: 6,
+      generator: 'ring-v1',
+      light: 'orbital',
+    });
+    expect(specProblems(explicitRingV1.spec)).toEqual([]);
+    expect(explicitRingV1.spec.generator).toBeUndefined();
+    expect(explicitRingV1.spec.light.kind).toBe('orbital');
+    expect(explicitRingV1.spec.lightSources).toEqual([
+      {
+        kind: 'sun-through-windows',
+        bands: 6,
+        ...cylinderDayClock(explicitRingV1.spec),
+        maxTiltRad: Math.PI / 4,
+      },
+    ]);
+    expect(explicitRingV1.corrected).toEqual({
+      light: 'orbital',
+      ends: 'caps',
+      bands: 6,
+      generator: 'ring-v1',
+    });
+    const regenerated = ringSpecFromName('glasshouse', explicitRingV1.corrected);
+    expect(regenerated.corrected).toEqual(explicitRingV1.corrected);
+    expect(specFingerprint(regenerated.spec)).toBe(specFingerprint(explicitRingV1.spec));
+    expect(ringKey(regenerated.spec)).toBe(ringKey(explicitRingV1.spec));
+    expect(structuredClone(explicitRingV1.spec)).toEqual(explicitRingV1.spec);
   });
 });

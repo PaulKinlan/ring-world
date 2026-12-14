@@ -1,6 +1,6 @@
 # 2026-12-09 — `WaterPass` Apple Metal 3 Hardware Profiling & Pipeline Specialization (`Refs #736`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-736-render-water-metal3`
 - **Scope (`3` code/test files + log; `0` edits to `pass.browser.test.ts`, `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`):**
   - `packages/render/src/water/water.wgsl`

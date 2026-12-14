@@ -65,7 +65,7 @@ store them, and does not derive more than a country from them, if that (TP2).
 
 | Data | Kept |
 | --- | --- |
-| Raw records (D1, R2) | 30 days |
+| Raw records (D1, R2) | Up to 30 days (`spans` 7 days; other raw tables 30 days) |
 | Aggregates (Analytics Engine) | As long as useful; contain no session ids |
 | Local development logs | On the developer's machine only, never committed (08) |
 

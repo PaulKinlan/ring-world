@@ -1,7 +1,7 @@
 # Log: Wire `audio-transit` AudioWorklet, `arcward.a11y.v1` sync & WCAG captions into `?flags=transit` (#1664)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1664` (follow-up from `#4011` after `PR #1607` `audio-transit` merged onto `main`)
 - **Branch:** `antigravity/feat-web-transit-audio`
 

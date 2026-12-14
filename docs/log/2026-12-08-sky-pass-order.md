@@ -1,6 +1,6 @@
 # 2026-12-08 sky pass order (#338)
 
-Claude Code (Claude Opus 5.5), from Paul's Claude project.
+Claude Code (Claude), from Paul's Claude project.
 
 - `SKY_PASS_ORDER` in `packages/render/src/sky/pass.ts` was 240, the same as
   `PASS_ORDER.groundcover`, so the frame loop's tie-break decided whether ground cover

@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Landmarks & POIs O'Neill Option B Exclusion, Pluggable Generator Grounding & Tailored Landform Profiles (`packages/worldgen/src/features/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-worldgen-features-optionb-profiles`
 - **Scope:** Strictly `packages/worldgen/src/features/{profiles.ts,profiles.test.ts,probe.ts,sector.ts,walking.ts,index.ts,public.ts}` + this log file (zero edits to `packages/core`, `packages/worldgen/src/generators/`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`; **100% bit-exact preservation for `'ring-v1'` golden & WASM parity tests**).
 

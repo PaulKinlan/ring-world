@@ -1,6 +1,6 @@
 # Log: #5357 — Apply Rule 9 10x timeout guards and bounded workers to `@arcward/tool-bench` Node tests
 
-- **Tool / Model:** Antigravity (Gemini)
+- **Tool:** Antigravity
 - **Issue:** Closes #5357 (also completes the deferred `tools/bench/vitest.config.ts` follow-up noted in `docs/log/2026-12-12-infra-5389-node-worker-caps.md`)
 - **Branch:** `antigravity/fix-5357-bench-node-timeouts` (from `origin/main` `f8177d617`)
 - **Date:** 2026-12-12
