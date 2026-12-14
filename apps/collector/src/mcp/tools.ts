@@ -105,6 +105,11 @@ export type McpToolExecutionOutcome =
   | { readonly ok: true; readonly result: McpToolCallResult }
   | { readonly ok: false; readonly error: McpToolExecutionError };
 
+const unsupportedRing: McpToolExecutionOutcome = {
+  ok: false,
+  error: { kind: 'invalid_params', message: 'invalid ringKey or unsupported world specification' },
+};
+
 export interface McpExecutionOptions {
   readonly readLimiter?: RateLimiter;
   readonly readIpLimiter?: RateLimiter;
@@ -377,9 +382,7 @@ async function querySharedWorldActivity(
     },
     env,
   );
-  if (!session) {
-    return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
-  }
+  if (!session) return unsupportedRing;
   const canonicalKey = session.canonicalRingKey;
   const kf = ringKeySqlFilter(canonicalKey, ringKey);
 
@@ -608,9 +611,7 @@ function withSession(
       },
       env,
     );
-    if (!session) {
-      return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
-    }
+    if (!session) return unsupportedRing;
 
     return run(args, { ...context, session });
   });
@@ -628,9 +629,7 @@ function placement(toolName: 'place_cairn' | 'place_echo_stone'): Handler {
       { ringKey, pos: parsedPos, hydrateD1: false },
       env,
     );
-    if (!session) {
-      return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
-    }
+    if (!session) return unsupportedRing;
     const sharedRingKey = session.canonicalRingKey;
     const { rs, ru } = regionCoordForPos(session.footPos, session.runtime.spec.circumferenceM);
     const entityId =
@@ -1198,9 +1197,7 @@ const handlers: Record<McpToolName, Handler> = {
       };
     }
     const session = await createHeadlessMcpSession({ ringKey, hydrateD1: false }, env);
-    if (!session) {
-      return { ok: false, error: { kind: 'invalid_params', message: 'invalid ringKey' } };
-    }
+    if (!session) return unsupportedRing;
     const sharedRingKey = session.canonicalRingKey;
     const entityId =
       typeof args.entityId === 'string' && args.entityId.trim()
