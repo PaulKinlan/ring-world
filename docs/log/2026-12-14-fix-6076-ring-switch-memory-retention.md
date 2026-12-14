@@ -33,5 +33,19 @@
   - Before fixes (`A1 -> A3` across 2 switches): `heapUsed 339.73 -> 524.94 MiB` (`+185.21 MiB`), `arrayBuffers 89.08 -> 325.67 MiB` (`+236.59 MiB`), with 46,545 retained `Float64Array` / `Float32Array` / `Uint8Array` / `ArrayBuffer` nodes pinned by `tileSet` and `tileCarveSet` into `fineCarveCache`.
   - After fixes (`all-real` ablation `A1 -> A3`): `heapUsed +1.25 MiB`, `arrayBuffers -4.36 MiB` (`no-wg-link`: `heapUsed -0.82 MiB`, `arrayBuffers -10.32 MiB`; `no-render`: `heapUsed -14.23 MiB`, `arrayBuffers -10.31 MiB`).
   - After fixes (5-cycle `A0 -> B0 -> ... -> A5` run): `arrayBuffers` stayed bounded (`A1 85.28 MiB -> A3 85.90 MiB -> A5 82.74 MiB`).
-- **Stage 1 check (`env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`):** _Running on merged head before Part-1 audit._
-- **Stage 2 live Apple Metal 3 check (`bench:attribution --residency-cycles 2` + `pnpm check --strict`):** _Pending `[chromium-slot]`._
+- **Stage 1 check (`env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`):** Passed on `4d59694eb` (`107 s`, `repo checks 23/23`, `@arcward/worldgen:test:node 173/174`, `@arcward/web:test:node 447/447`).
+
+## Phase 2: Live Chromium CDP Heap Retainer Trace & Cache-Cap Fixes
+
+After merging `43cee8962` and running live Apple Metal 3 `bench:attribution --residency-cycles 2` (`caves-lighting`, `great` <-> `small`):
+- **Before Phase 2 fixes:** `Worker + WASM / UA Memory` improved from `+29.79 MiB (+10.5%)` to `+11.14 MiB (+3.7%)`, while main-thread `JS Heap Used` still spiked `50.31 -> 59.15 -> 94.39 -> 60.25 -> 96.68 MiB` (`+46.36 MiB`, `continued-growth`).
+- **CDP `HeapProfiler.takeHeapSnapshot` retainers identified on live Chromium:**
+  1. Main-thread `shared/raf-loop.ts` subscribers (`caves-lighting/boot.ts` + lazy `fauna/boot.ts`) + `@arcward/sim`'s `sharedRingContext(spec)` maintained two separate `RingContext` instances per `RingSpec` on the main thread, retaining duplicate `fineCarveCache` (`MAX_FINE_CARVE_BLOCKS = 2048`) + `subCache` (`MAX_SUB_LATTICES = 1024`) allocations (`~20-25 MiB` per `great` switch).
+  2. `apps/web/src/audio/world-probe.worker.ts` constructed two separate `RingContext` instances per ring switch (`createWorldgenAcousticQueries` + `createWorldgenBuildersHallQueries`) and kept prior-ring entries in `hallCache`.
+  3. `packages/worldgen/src/water/network/network.ts` (`MAX_CACHED = 32` full packed `ArrayBuffer`s per worker) and `packages/worldgen/src/features/sector.ts` (`MAX_CACHED_RINGS = 8`) retained cross-ring buffers across `A -> B -> A` switches in the 4 `worldgen` workers.
+- **Phase 2 changes:**
+  - `packages/sim/src/water/{state.ts,public.ts}` & `apps/web/src/fauna/boot.ts`: Exported `registerSharedRingContext(spec, ctx)` and registered `sharedMainRingContext(spec)` before `setRing(simWorld, ...)` so `fauna/boot.ts` + `simWorld` + `caves-lighting` share a single main-thread `RingContext`.
+  - `apps/web/src/audio/{world-probe.ts,builders-hall.ts,world-probe.worker.ts}`: Added optional `existingCtx` parameter so `world-probe.worker.ts` constructs one `RingContext` per ring switch and clears `hallCache` on `ring` messages.
+  - `packages/worldgen/src/water/fine/{carve.ts,sublattice.ts}`, `water/network/network.ts`, `features/sector.ts`: Bounded `MAX_FINE_CARVE_BLOCKS = 16`, `MAX_ROOT_GRIDS = 16`, `MAX_SUB_LATTICES = 128`, `packedWaterNetwork` `MAX_CACHED = 4`, and `ringSectorCache` `MAX_CACHED_RINGS = 2` (verified `L12 tile great warm = 1.02 ms` vs `4 ms` budget, `water network great = 0.6 ms` vs `50 ms` budget, zero benchmark regression in `terrain.bench.ts` / `water.bench.ts`).
+  - Added regression tests in `packages/sim/src/water/water.test.ts` and `apps/web/src/audio/world-probe-worker.test.ts`.
+- **Stage 2 live Metal 3 verification (`bench:attribution --residency-cycles 2` + exact-head `pnpm check --strict`):** _Pending Part-1 re-audit & final `[chromium-slot]` run._
