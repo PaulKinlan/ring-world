@@ -320,6 +320,41 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
     }
   });
 
+  it('evicts a moderated stone and notifies even on an otherwise empty delta', async () => {
+    const changed = vi.fn();
+    const urls: string[] = [];
+    const client = createSharedEchoStonesClient({
+      ringKey: VALID_RING_KEY,
+      sharedMode: true,
+      circumferenceM: 262144,
+      pollIntervalMs: 0,
+      onStonesChange: changed,
+      fetchFn: async (url) => {
+        urls.push(String(url));
+        const initial = urls.length === 1;
+        return jsonRes({
+          ringKey: VALID_RING_KEY,
+          rs: 0,
+          ru: 0,
+          since: initial ? 0 : 2,
+          nextSeq: 2,
+          stones: initial ? [makeServerStone(), makeServerStone({ seq: 2, objectId: 'keep' })] : [],
+          removedIds: urls.length === 2 ? ['es-remote-1'] : [],
+          nextRemovedSeq: initial ? 0 : 7,
+        });
+      },
+    });
+    await client.pollRegion(0, 0);
+    expect(client.getStone('es-remote-1')).not.toBeNull();
+    await client.pollRegion(0, 0);
+    expect(client.getStone('es-remote-1')).toBeNull();
+    expect(client.getStone('keep')).not.toBeNull();
+    await client.pollRegion(0, 0);
+    expect(urls[2]).toContain('removedSince=7');
+    expect(changed).toHaveBeenCalledTimes(2);
+    client.stop();
+  });
+
   it('polls regions with cursor tracking, no viewerId, hideAgents=1, prototype-safe parsing, muteAuthor, and immediate reportStone', async () => {
     const requestedUrls: string[] = [];
     const humanStone = makeServerStone({
