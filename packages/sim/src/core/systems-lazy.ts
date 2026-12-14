@@ -71,6 +71,7 @@ export const LAZY_SYSTEM_METADATA: Readonly<Record<string, SystemMeta>> = {
   inventory: { flag: 'survival' },
   journal: { flag: 'field-journal' },
   markings: { flag: 'world-markings' },
+  'pump-basin': { flag: 'pump-basin' },
   sidekick: { flag: 'sidekick' },
   survival: { flag: 'survival' },
   'system-space': { flag: 'system-space' },
