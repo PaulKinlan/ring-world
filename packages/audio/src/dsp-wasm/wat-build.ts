@@ -1,14 +1,30 @@
 // Shared WAT -> WASM compiler & `bytes.ts` codegen for `@arcward/audio` (`<= 4,096 B`, 0 imports,
-// bounded memory, Fixed-Width v128 SIMD allowed, Relaxed SIMD disabled).
-import { execFileSync } from 'node:child_process';
+// bounded memory, Fixed-Width v128 SIMD allowed, Relaxed SIMD disabled on WABT 1.0.36+ and
+// inherently unsupported on WABT 1.0.34).
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const AUDIO_WASM_MAX_SYNC_BYTES = 4096;
+const DISABLE_RELAXED_SIMD_FLAG = '--disable-relaxed-simd';
+const WAT2WASM_CANDIDATES = [
+  'wat2wasm',
+  '/opt/homebrew/bin/wat2wasm',
+  '/usr/local/bin/wat2wasm',
+  '/usr/bin/wat2wasm',
+] as const;
 
+const relaxedSimdSupportCache = new Map<string, boolean>();
+
+/**
+ * Resolves the local `wat2wasm` binary (`ARCWARD_WAT2WASM` override first, else `PATH` and standard
+ * macOS/Linux WABT locations), or `null` when unavailable.
+ */
 export function resolveWat2Wasm(): string | null {
-  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+  const override = process.env.ARCWARD_WAT2WASM?.trim();
+  const candidates = override ? [override] : WAT2WASM_CANDIDATES;
+  for (const candidate of candidates) {
     try {
       execFileSync(candidate, ['--version'], { stdio: 'ignore' });
       return candidate;
@@ -17,6 +33,39 @@ export function resolveWat2Wasm(): string | null {
     }
   }
   return null;
+}
+
+/** Returns whether CLI `--help` output advertises a specific option flag token. */
+export function helpMentionsWatFlag(helpText: string, flag: string): boolean {
+  const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\s)${escaped}(?=\\s|$|[=,:])`, 'm').test(helpText);
+}
+
+/**
+ * Checks (cached per binary path) whether `wat2wasm` supports `--disable-relaxed-simd`.
+ * WABT 1.0.34 predates Relaxed SIMD and rejects the flag, whereas WABT 1.0.36+ accepts it.
+ */
+export function supportsDisableRelaxedSimd(wat2wasm: string): boolean {
+  const isBareCommand = !wat2wasm.includes('/') && !wat2wasm.includes('\\');
+  const cacheKey = `${wat2wasm}\0${isBareCommand ? (process.env.PATH ?? '') : ''}`;
+  const cached = relaxedSimdSupportCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const res = spawnSync(wat2wasm, ['--help'], { encoding: 'utf8' });
+  const helpText = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+  const supported =
+    res.error === undefined && helpMentionsWatFlag(helpText, DISABLE_RELAXED_SIMD_FLAG);
+  if (res.error === undefined) {
+    relaxedSimdSupportCache.set(cacheKey, supported);
+  }
+  return supported;
+}
+
+/** Builds the `wat2wasm` CLI argument list compatible with the detected WABT version. */
+export function buildWatCompileArgs(wat2wasm: string, watPath: string, outPath: string): string[] {
+  return supportsDisableRelaxedSimd(wat2wasm)
+    ? [DISABLE_RELAXED_SIMD_FLAG, watPath, '-o', outPath]
+    : [watPath, '-o', outPath];
 }
 
 function readU32Leb(bytes: Uint8Array, offset: number): { value: number; next: number } {
@@ -105,13 +154,15 @@ export function runWatBuild(opts: WatBuildOptions): void {
   }
 
   if (!wat2wasm) {
-    throw new Error('wat2wasm not found on PATH or at /opt/homebrew/bin/wat2wasm');
+    throw new Error(
+      'wat2wasm not found (checked ARCWARD_WAT2WASM, PATH, /opt/homebrew/bin/wat2wasm, /usr/local/bin/wat2wasm, /usr/bin/wat2wasm)',
+    );
   }
 
   const tmp = mkdtempSync(join(tmpdir(), `arcward-${opts.moduleName}-`));
   try {
     const builtWasmPath = join(tmp, `${opts.moduleName}.wasm`);
-    execFileSync(wat2wasm, ['--disable-relaxed-simd', watPath, '-o', builtWasmPath], {
+    execFileSync(wat2wasm, buildWatCompileArgs(wat2wasm, watPath, builtWasmPath), {
       stdio: 'inherit',
     });
     const built = new Uint8Array(readFileSync(builtWasmPath));
