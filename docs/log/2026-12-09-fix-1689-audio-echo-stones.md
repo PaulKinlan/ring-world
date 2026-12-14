@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/audio/src/echo-stones/` mono downmix, vacuum SVF reset, `setVolume`, and fallback source cleanup (`Closes #1689`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1689`
 
 ## What changed

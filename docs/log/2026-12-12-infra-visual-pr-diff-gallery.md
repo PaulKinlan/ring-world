@@ -2,7 +2,7 @@
 
 **Branch:** `antigravity/infra-5453-visual-pr-diff-gallery`  
 **PR:** `#5500` (`Closes #5453`, `Refs #5421`)  
-**Tool / Model:** `render-terrain` (`antigravity`, `hydrogen-l-tf-high`)
+**Tool:** `render-terrain` (`antigravity`)
 
 ## Summary
 

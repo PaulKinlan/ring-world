@@ -1,6 +1,6 @@
 # 2026-12-09 — `pnpm logs activity` CLI Subcommand (`tools/logs`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-logs-activity`
 **Owned scope:** `tools/logs/src/{activity,activity.test,args,follow,index,remote,run}.ts`, `docs/log/2026-12-09-feat-logs-activity.md`
 

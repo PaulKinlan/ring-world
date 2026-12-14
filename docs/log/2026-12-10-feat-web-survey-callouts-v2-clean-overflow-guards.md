@@ -1,7 +1,7 @@
 # Session Log: Web Survey Callouts v2 — IME `keyCode 229`, 4-Selector Clean View, Overflow-Safe `ts0` Dedup, Prototype-Safe Poses, Atlas Cap & Telemetry Isolation
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-survey-callouts-v2-clean-overflow-guards`
 - **Scope (`3` files, strictly `apps/web/src/survey-callouts/**` + this new log):**
   - `apps/web/src/survey-callouts/boot.ts`

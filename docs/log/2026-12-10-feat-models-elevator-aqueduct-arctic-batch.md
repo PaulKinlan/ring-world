@@ -1,6 +1,6 @@
 # 2026-12-10 — 111+ Showcase Wave Batch #1: `equatorial-space-elevator-anchor`, `canyon-cliffside-wind-aqueduct` & `arctic-ice-shelf-resonance-dome`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-elevator-aqueduct-arctic-batch`
 - **Scope:** Strictly `tools/models/generate/{equatorial-space-elevator-anchor.ts,canyon-cliffside-wind-aqueduct.ts,arctic-ice-shelf-resonance-dome.ts,m3-m6-elevator-aqueduct-arctic.test.ts}` and this log file. Zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`.
 

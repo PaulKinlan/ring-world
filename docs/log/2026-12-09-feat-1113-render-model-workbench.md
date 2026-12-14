@@ -1,6 +1,6 @@
 # 2026-12-09 — `render-model-workbench` (`#1113`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@water-border`)
+- **Tool:** `[antigravity]` (`@water-border`)
 - **Task:** `docs/tasks/render-model-workbench.md` (`#1113`, Wave 15)
 - **Branch:** `antigravity/feat-1113-render-model-workbench`
 

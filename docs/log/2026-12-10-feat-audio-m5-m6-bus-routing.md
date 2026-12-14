@@ -1,6 +1,6 @@
 # 2026-12-10 — Optional `AudioDirector` Category-Bus `destination` Routing for M5 Survival & M6 System-Space Audio
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-audio-m5-m6-bus-routing`
 
 ## What changed

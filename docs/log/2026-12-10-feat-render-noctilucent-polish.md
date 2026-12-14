@@ -1,6 +1,6 @@
 # 2026-12-10 — Noctilucent Clouds Polish (`?flags=noctilucent`, order 266)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Agent:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-noctilucent-polish`  
 **Scope:** `packages/render/src/noctilucent/**` + this log file (strictly disjoint, zero `packages/core`, `packages/render/src/index.ts`, or `apps/` edits).
 

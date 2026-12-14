@@ -1,6 +1,6 @@
 # 2026-12-10 — Terrain Metal 3 `shader-f16` Lighting, Noise Reuse & Steep-Slope Gating (`Refs #736`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`), worker `render-trees`
+- **Tool:** Antigravity, worker `render-trees`
 - **Branch:** `antigravity/perf-736-terrain-metal3-f16` (from `origin/main` `d3fb9b0ec`)
 - **Scope (`4` files, strictly inside `packages/render/src/terrain/` + log):**
   - `packages/render/src/terrain/terrain.wgsl`

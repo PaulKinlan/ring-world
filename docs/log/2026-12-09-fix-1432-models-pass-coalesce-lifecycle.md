@@ -1,6 +1,6 @@
 # 2026-12-09 — Coalesce ModelPass into sharedColorPass with internal TAA dynres viewport, defer instanceBuffer retirement, and harden init/encode lifecycle (#1432)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1432
 - **Branch:** `antigravity/fix-1432-models-pass-coalesce-lifecycle`
 

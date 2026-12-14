@@ -1,6 +1,6 @@
 # 2026-12-08 — `world-markings` PR 1/3 (`Refs #172`): deterministic surface-marking catalog, op log, surface sampler, and sim system
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `Refs #172` (PR 1/3 of `docs/tasks/world-markings.md`)
 **Branch:** `antigravity/feat-172-world-markings-p1`
 

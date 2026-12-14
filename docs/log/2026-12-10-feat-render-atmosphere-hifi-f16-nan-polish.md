@@ -1,7 +1,7 @@
 # Session log — `render/atmosphere-hifi`: Metal 3 `shader-f16` `NaN`-safe HDR clamp, standalone TAA dynres viewport, zero-stub bitflags, `f16 -> f32` fallback & `0`-byte `reducedMotion` upload skip
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`bank-lip`)
+- **Agent:** `[antigravity]` (`bank-lip`)
 - **Branch:** `antigravity/feat-render-atmosphere-hifi-polish`
 
 ## What changed

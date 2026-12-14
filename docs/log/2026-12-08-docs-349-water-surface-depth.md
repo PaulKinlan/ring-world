@@ -1,6 +1,6 @@
 # 2026-12-08 — docs-349-water-surface-depth (`Refs #349`)
 
-- **Agent:** `[antigravity gemini-pro]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/docs-349-water-surface-depth` (off `f2a6e05`, docs-only)
 - **Scope:** Added clickable question and reversible `proposed` decision record for `#349` (no `packages/core` edits; leaves `#349` open until Paul chooses and the wave-boundary `contract` PR lands).
 

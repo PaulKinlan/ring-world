@@ -1,7 +1,7 @@
 # Batch 2 Interactive HUD Panels Runtime & Accessibility Guards
 
 Date: 2026-12-09
-Agent: `[antigravity hydrogen-l-tf-high]`
+Agent: `[antigravity]`
 Branch: `antigravity/fix-ui-m2-m6-panels-batch2-guards`
 
 ## Scope

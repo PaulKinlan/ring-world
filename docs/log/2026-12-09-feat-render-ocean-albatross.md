@@ -1,6 +1,6 @@
 # 2026-12-09 — Dynamic-Soaring Pelagic Albatross (`?flags=ocean-albatross`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-ocean-albatross`
 - **Pass order:** `393` (`PASS_ORDER.clouds + 83`, strictly after `caldera-glow` `392` and well before `post` `400`)
 

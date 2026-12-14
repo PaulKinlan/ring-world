@@ -1,6 +1,6 @@
 # 2026-12-08 — GPU VRAM Budget Estimator & Governor (`mem.gpu.est`, `#190`)
 
-- **Agent / Model:** Antigravity (`gemini-pro`)
+- **Agent / Model:** Antigravity
 - **Branch:** `antigravity/feat-190-vram-governor`
 - **Issue:** `#190`
 

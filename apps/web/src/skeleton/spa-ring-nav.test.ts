@@ -1,9 +1,9 @@
-import { formatAddress } from '@arcward/address';
 import type { ObsRecord } from '@arcward/core';
 import { flushAll, initObs, type Sink, startHub, stopObs } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppRingUpdate } from '../app.ts';
+import { addressPath } from '../base-path.ts';
 import { buildRing } from '../world.ts';
 import {
   canSpaNavigateRing,
@@ -134,7 +134,7 @@ function createHarness(initialPath = '/r/amber-hollow?t=0.42') {
       (app as { spec: typeof next.spec }).spec = next.spec;
       (app as { address: typeof next.address }).address = next.address;
       // Mirror app.ts:708 `safeReplaceState(hist, link(next.address))` cleanly!
-      hist.history.replaceState(hist.history.state, '', formatAddress(next.address));
+      hist.history.replaceState(hist.history.state, '', addressPath(next.address));
     },
     readCurrentView: () => ({
       pos: { ts0: 0, s: 1200, u: 150, h: 120 },
@@ -148,6 +148,7 @@ function createHarness(initialPath = '/r/amber-hollow?t=0.42') {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   stopObs();
@@ -368,5 +369,24 @@ describe('spa-ring-nav (#5377 Phase A.3)', () => {
     expect(h.updates[0]?.mode).toBe('fly');
     expect(h.updates[0]?.altM).toBe(120);
     expect(h.updates[0]?.look).toEqual([0.4, -0.1]);
+  });
+
+  it('preserves Vite BASE_URL prefix for solo SPA hops and reloads cleanly for /ring-world/w/ (#6210)', () => {
+    vi.stubEnv('BASE_URL', '/ring-world/');
+
+    const h = createHarness('/ring-world/r/amber-hollow?t=0.42');
+    expect(navigateRingUrl('/ring-world/r/dawn-arc?t=0.25', { app: h.app, win: h.win })).toBe(
+      'spa',
+    );
+    expect(h.assign).not.toHaveBeenCalled();
+    expect(h.hist.entries[1]).toBe('/ring-world/r/dawn-arc?t=0.25');
+
+    expect(navigateRingUrl('/ring-world/', { app: h.app, win: h.win })).toBe('spa');
+    expect(h.hist.entries[2]).toMatch(/^\/ring-world\/r\//);
+
+    expect(navigateRingUrl('/ring-world/w/dawn-arc', { app: h.app, win: h.win })).toBe('reload');
+    expect(h.assign).toHaveBeenLastCalledWith('/ring-world/w/dawn-arc');
+
+    vi.unstubAllEnvs();
   });
 });

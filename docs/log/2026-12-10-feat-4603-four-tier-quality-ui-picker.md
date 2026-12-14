@@ -1,6 +1,6 @@
 # 2026-12-10 — Four-Tier Quality Preset UI Picker (`#4603` Step 2b)
 
-- **Tool / Model:** `antigravity hydrogen-l-tf-high (@render-trees)`
+- **Tool:** `antigravity previous model (@render-trees)`
 - **Branch:** `antigravity/feat-4603-four-tier-quality-ui-picker`
 - **Issue / Decision:** `Refs #4603` (UI picker side; zero overlap with `#4654` engine/worker changes).
 

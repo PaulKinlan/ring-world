@@ -1,6 +1,6 @@
 # 2026-12-09 — `worldgen/volume` store brush & chunk-key bounds guards (#1810)
 
-**Agent:** Antigravity (Gemini 4 Neon)  
+**Agent:** Antigravity  
 **Branch:** `antigravity/fix-1810-worldgen-volume-store-guards`  
 **Issue:** #1810
 

@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 37: Public `/changelog` Generator (`#5626`)
 
-- Agent: `[antigravity gemini-flash]`
+- Agent: `[antigravity]`
 - Branch: `antigravity/feat-5626-public-changelog`
 - Issue: `Closes #5626`
 - Draft PR: `#5770`

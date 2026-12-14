@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `tools/check` Models Gate, Claims Matcher & Decision Guards
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent / Model:** `antigravity` (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/fix-tools-check-models-claims-guards`
 
 ## Summary of Changes

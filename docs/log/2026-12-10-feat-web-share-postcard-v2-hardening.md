@@ -1,6 +1,6 @@
 # Session log — `apps/web/src/{share,postcard}/**` v2 hardening (PR #112)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-web-share-v2-proto-flag-bounds-serialization`
 - **Scope:** Strictly `apps/web/src/share/{api.ts,actions.ts,actions.test.ts}` and `apps/web/src/postcard/{png-meta.ts,worker-capture.ts,compose.ts,boot.ts,compose.test.ts,worker-capture.test.ts}` + this session log. Zero edits to `packages/core`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.

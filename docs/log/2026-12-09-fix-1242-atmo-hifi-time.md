@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `HifiSkyPass` `timeS` fallback, sub-datum `SkyViewLUT` rebuilds & dark froxel transmittance (#1242)
 
-- **Agent:** `[antigravity gemini-flash]` (`render-sky`)
+- **Agent:** `[antigravity]` (`render-sky`)
 - **Issue:** Closes `#1242` (`found`, `bug`, `size-S`)
 
 ## What was done

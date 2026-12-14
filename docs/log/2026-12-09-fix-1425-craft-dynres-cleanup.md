@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1425-craft-dynres-cleanup` (`CraftPass` TAA dynres WGSL AA & partial-targets fallback)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1425  
 **Branch:** `antigravity/fix-1425-craft-dynres-cleanup`
 

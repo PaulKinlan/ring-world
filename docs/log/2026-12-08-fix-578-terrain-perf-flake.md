@@ -1,6 +1,6 @@
 # 2026-12-08: calibrate terrain perf.browser.test.ts against independent CPU baseline (#578)
 
-Agent: Antigravity (`gemini-4-neon`). Fixes `#578` (`worldgen: terrain/perf.browser.test.ts:63 L0 generateTile (orbital) exceeds unscaled 40 ms 10x cap under CI concurrency`).
+Agent: Antigravity. Fixes `#578` (`worldgen: terrain/perf.browser.test.ts:63 L0 generateTile (orbital) exceeds unscaled 40 ms 10x cap under CI concurrency`).
 
 ## Root cause
 

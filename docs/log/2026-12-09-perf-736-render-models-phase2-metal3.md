@@ -1,7 +1,7 @@
 # `render-sky` Session Log — `perf-736-render-models-phase2-metal3`
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`render-sky` worker)
+- **Agent:** `[antigravity]` (`render-sky` worker)
 - **Branch:** `antigravity/perf-736-render-models-phase2-metal3` (`Refs #736, #2280`)
 - **Scope (`owns`):** `packages/render/src/models/{material/material.wgsl.ts,model.wgsl.ts,model.wgsl.test.ts,pass.ts,pass.test.ts}` and `docs/log/2026-12-09-perf-736-render-models-phase2-metal3.md`
 

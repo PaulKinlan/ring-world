@@ -1,6 +1,6 @@
 # 2026-12-10 — P0/P1 WASM Marginal-Kernel Fixes (Climate, Presence SIMD, Volume Raycast, Fauna)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`scale-specs` worker)
+- **Tool:** `[antigravity]` (`scale-specs` worker)
 - **Branch:** `antigravity/perf-wasm-marginal-kernel-fixes`
 - **Source Report:** `docs/perf/2026-12-10-wat-wasm-uplift-and-marginal-kernels.md` (PR `#4607`)
 

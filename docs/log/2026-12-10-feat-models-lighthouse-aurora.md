@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D generators: `sea-stack-lighthouse` (M3/M4) & `tundra-aurora-relay` (M3/M6)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-lighthouse-aurora`
 - **Scope:** Additive procedural 3D generator pair in `tools/models/generate/**` (zero edits to `assets/models/**`, `packages/core`, or existing generators/tests).
 

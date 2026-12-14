@@ -1,6 +1,6 @@
 # Session Log: CraftPass & SystemSpacePass Apple Metal 3 WGSL Optimization
 
-- **Tool / Model:** Antigravity `gemini-flash` (`render-taa` swarm worker)
+- **Tool:** Antigravity previous model (`render-taa` swarm worker)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-render-craft-and-system-space` (base `origin/main` `dad45018`)
 - **Refs:** `#266, #331, #736, #1104, #1394`

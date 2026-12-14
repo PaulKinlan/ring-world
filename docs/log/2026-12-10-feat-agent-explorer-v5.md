@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 AI Agent Explorer v5 (`?flags=agent-explorer`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-agent-explorer-v5`
 - **Scope:** Strictly inside `apps/web/src/agent-explorer/**` (`signals.ts`, `types.ts`, `personas.ts`, `engine.ts`, `boot.ts`, `agent-explorer.test.ts`, `agent-explorer-v3.browser.test.ts`) + this log. Zero edits to `apps/web/src/flags/agent-explorer.ts`, `packages/core`, or `pnpm-lock.yaml`; zero new floating HUD pills; cold-boot-diet safe.
 

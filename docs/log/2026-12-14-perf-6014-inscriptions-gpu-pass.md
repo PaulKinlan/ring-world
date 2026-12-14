@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-14
 - **Issue:** `#6014`
-- **Owner:** `@render-post` (`[antigravity gemini-4-hydrogen]`)
+- **Owner:** `@render-post` (`[antigravity]`)
 - **Design refs:** [08-performance-and-observability](../design/08-performance-and-observability.md), [28-lore-and-discovery](../design/28-lore-and-discovery.md), [34-rendering-pipeline](../design/34-rendering-pipeline.md)
 
 ## Root Cause

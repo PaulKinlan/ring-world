@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-sim-presence-wasm` (`#1544`)
 
-- **Tool / Model:** Antigravity `gemini-flash` (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity previous model (`[antigravity]`)
 - **Branch / Issue:** `antigravity/perf-sim-presence-wasm` (`Closes #1544`)
 
 ## Summary

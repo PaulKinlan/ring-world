@@ -1,6 +1,6 @@
 # M3/M5 Digging & Excavation Sim v2 (`packages/sim/src/digging/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m3-m5-sim-digging-v2`
 - **Refs:** `#1329`, `#331`, `#2219` (M3/M5 Digging Sim v2 `#4793`)

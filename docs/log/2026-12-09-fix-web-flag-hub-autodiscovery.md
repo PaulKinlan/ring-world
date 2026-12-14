@@ -1,6 +1,6 @@
 # 2026-12-09 — Priority #0 Flag Hub Auto-Discovery Fix (`antigravity/fix-web-flag-hub-autodiscovery`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-web-flag-hub-autodiscovery`
 - **Issue refs:** `Refs #1644, #1413`
 

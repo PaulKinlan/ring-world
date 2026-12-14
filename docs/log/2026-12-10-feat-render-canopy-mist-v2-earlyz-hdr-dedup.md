@@ -1,7 +1,7 @@
 # Log: Canopy Mist Pass v2 Polish — Early-Z Cutoff, Metal 3 NaN-Safe HDR Cap, Overflow-Safe Wrap & 0-Byte Dedup (`?flags=canopy-mist`, order `318`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-canopy-mist-v2-polish`
 - **Scope:** `packages/render/src/canopy-mist/{canopy-mist.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — `perf-1096-worldgen-terrain-wasm` (`packages/worldgen/src/terrain/wasm/**`)
 
-**Agent:** `[antigravity gemini-4-neon-xhigh]`
+**Agent:** `[antigravity]`
 **Closes:** `#1096`
 
 ## Summary

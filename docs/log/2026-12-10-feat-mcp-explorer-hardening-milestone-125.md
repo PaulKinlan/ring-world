@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `tools/mcp-explorer` Client Response Bounds, Stream Cancellation & Option B/CLI Guards (🏆 Milestone #125)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`, Arcward overnight swarm)
+**Agent:** `[antigravity]` (`m2-craft`, Arcward overnight swarm)
 **Branch:** `antigravity/feat-mcp-explorer-hardening-milestone-125`
 **Scope:** Strictly `tools/mcp-explorer/src/{client,client.test,option-b,option-b.test,cli}.ts` + this log file (zero edits to `packages/core`, `tools/models/**`, `pnpm-lock.yaml`, or prior logs).
 

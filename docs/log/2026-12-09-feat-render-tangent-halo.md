@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Solar Upper Tangent Arc & Circumscribed Ice Halo (`?flags=tangent-halo`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-tangent-halo`
 - **Feature Flag:** `?flags=tangent-halo` (default OFF; zero impact on `main` when flag is unset)
 - **Pass Order:** `TANGENT_HALO_PASS_ORDER = PASS_ORDER.clouds + 84` (`394`, strictly unused)

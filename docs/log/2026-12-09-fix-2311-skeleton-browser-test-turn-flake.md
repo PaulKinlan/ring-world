@@ -1,6 +1,6 @@
 # Fix Flaky `timed out waiting for the view to turn` in `skeleton.browser.test.ts` (`#2311`)
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`ui-craft`)  
+**Agent:** `[antigravity]` (`ui-craft`)  
 **Closes:** `#2311`  
 **Branch:** `antigravity/fix-2311-skeleton-browser-test-turn-flake`  
 **Date:** 2026-12-09  

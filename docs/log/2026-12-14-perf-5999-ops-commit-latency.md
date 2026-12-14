@@ -1,6 +1,6 @@
 # 2026-12-14 — Collector: measure and reduce `/_/w/:ringKey/ops` commit latency (#5999)
 
-**Owner:** `[antigravity gemini-flash (render-trees)]`
+**Owner:** `[antigravity (render-trees)]`
 **Issue:** #5999 (`found`, `size-M`)
 **Design / Reference:** [docs/design/22-multiplayer.md](../design/22-multiplayer.md) · [apps/collector/AGENTS.md](../../apps/collector/AGENTS.md)
 

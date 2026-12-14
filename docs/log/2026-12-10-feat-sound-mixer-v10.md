@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #97: Sound Mixer v10 (`coral-lagoon` Live Telemetry Chip & Reef Soundscape Layer Parity)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Task:** Upgrade `?flags=sound-mixer` (`apps/web/src/sound-mixer/**`) to v10 with live optional `coral-lagoon` telemetry chip parity matching the 33rd procedural AudioWorklet (`packages/audio/src/coral-lagoon/`, `arcward-coral-lagoon`), DOM-hidden when Standby, and reef soundscape layer metadata for `coral-atoll-v1`, `archipelago-v1`, and `bioluminescent-fjords-v1`.
 
 ## What Changed

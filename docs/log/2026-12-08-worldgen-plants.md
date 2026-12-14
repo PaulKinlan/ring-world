@@ -1,6 +1,6 @@
 # 2026-12-08 — worldgen-plants (#83)
 
-Tool/model: Antigravity (`hydrogen-l-tf-xhigh`)
+Tool/model: Antigravity
 Issue: `#83` (`worldgen-plants`, M1.5 Wave 4)
 
 ## What was done

@@ -1,6 +1,6 @@
 # 2026-12-09: Core Engine Metal 3 X-Ray & Optimization (`prepass`, `shadows`, `contact-shadows`)
 
-- **Tool / Model:** `antigravity` (`light`, `gemini-4-neon-high`)
+- **Tool:** `antigravity` (`light`)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-prepass-shadows-contact-metal3`
 - **Scope (`owns`):**

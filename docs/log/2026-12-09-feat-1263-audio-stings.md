@@ -1,6 +1,6 @@
 # 2026-12-09 — Procedural UI cues & ring-seeded earned-moment stings (`#1263`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1263`
 
 ## What changed

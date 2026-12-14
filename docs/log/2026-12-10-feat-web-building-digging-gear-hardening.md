@@ -1,6 +1,6 @@
 ---
 date: 2026-12-10
-agent: antigravity gemini-4-neon (m2-world)
+agent: antigravity previous model (m2-world)
 topic: feat-web-building-digging-gear-hardening
 ---
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Arch Optics Polish (`?flags=arch-optics`, order 262)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Agent:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-arch-optics-polish`  
 **Scope:** `packages/render/src/arch-optics/**` + this log file (strictly disjoint, zero `packages/core`, `packages/render/src/index.ts`, or `apps/` edits).
 

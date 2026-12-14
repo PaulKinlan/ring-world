@@ -1,6 +1,6 @@
 # 2026-12-08 — Author `docs/tasks/sim-signal-cairns.md` task spec (Refs #171)
 
-Tool/model: `antigravity gemini-4-neon` (`@water-border`)
+Tool/model: `antigravity` (`@water-border`)
 
 ## What I did
 

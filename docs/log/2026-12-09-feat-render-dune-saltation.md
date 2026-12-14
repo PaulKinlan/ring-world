@@ -1,6 +1,6 @@
 # 2026-12-09 — Wind-Blown Golden Desert Dune-Crest Sand Saltation & Ridge Streamers (`?flags=dune-saltation`)
 
-- **Tool & model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool & model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-dune-saltation`
 - **Pass order:** `PASS_ORDER.clouds + 60` (`370`, strictly after `river-rapids` `369` and well before `PASS_ORDER.resolve` `800`)
 - **Files added (`6` brand-new files; zero edits to `packages/core`, `sand-devils/`, `alpine-spindrift/`, or `pnpm-lock.yaml`):**

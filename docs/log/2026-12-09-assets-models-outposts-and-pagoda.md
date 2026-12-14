@@ -1,7 +1,7 @@
 # Session Log: Publish `desert-pavilion`, `ice-outpost`, `pagoda-belvedere`, and `tidal-lock-gate` Runtime GLBs (`33 -> 37` models)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-outposts-and-pagoda`
 
 ## Summary

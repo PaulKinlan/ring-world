@@ -1,6 +1,6 @@
 # 2026-12-08 mobile-quality-tier (#379)
 
-Tool: Claude Code (Opus 5.5), project thread "Pick lighter graphics on phones".
+Tool: Claude Code, project thread "Pick lighter graphics on phones".
 
 ## What I did
 

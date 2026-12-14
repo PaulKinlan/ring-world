@@ -1,6 +1,6 @@
 # 2026-12-09 — `#2219` O'Neill Cylinder Interior Physics (`packages/sim/src/cylinder-physics/`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-cylinder-physics`
 - **Issue:** Refs `#2219` (O'Neill Cylinders Interior Physics)
 

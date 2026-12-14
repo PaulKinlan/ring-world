@@ -1,6 +1,6 @@
 # Fix `#5729`: Deterministic Fake Timers in `magic-window.browser.test.ts`
 
-**Author:** `[antigravity gemini-4-hydrogen]`
+**Author:** `[antigravity]`
 **Branch:** `antigravity/fix-5729-magic-window-fake-timers`
 **Issue:** `Closes #5729`
 

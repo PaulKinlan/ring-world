@@ -1,6 +1,6 @@
 # 2026-12-09 Defensive hardening across address and input
 
-Agent: `[antigravity gemini-flash]` (`ui-craft` worker)
+Agent: `[antigravity]` (`ui-craft` worker)
 Branch: `antigravity/fix-address-input-guards`
 
 ## What changed

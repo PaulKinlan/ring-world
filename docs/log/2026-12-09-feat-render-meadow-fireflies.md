@@ -1,6 +1,6 @@
 # 2026-12-09 — Twilight Meadow Fireflies & Daytime Sunlit Butterflies / Pollen Drift (`?flags=meadow-fireflies`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-meadow-fireflies`
 - **Scope:** Strictly 6 brand-new files inside `packages/render/src/meadow-fireflies/**` + this log file (zero edits to `packages/core`, other render passes, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Expedition Journal v4: Live M3/M4/M5/M6 Passive Milestone Hooks, >=24 Generators, Multi-Tile Option B & Hygiene Parity
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-expedition-journal-v4`
 **Owned files:** `apps/web/src/expedition-journal/**`, `docs/log/2026-12-10-feat-expedition-journal-v4.md`
 

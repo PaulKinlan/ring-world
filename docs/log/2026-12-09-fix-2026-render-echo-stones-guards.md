@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#2026`: `render/echo-stones` WGSL `smoothstep`/specular guards, non-finite packer/scratch hardening, and isolated GPU teardown
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** `#2026`
 - **Branch:** `antigravity/fix-2026-render-echo-stones-guards`
 

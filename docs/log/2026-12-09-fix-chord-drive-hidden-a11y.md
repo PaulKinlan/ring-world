@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `chord-drive` `.aw-ui[hidden]` modal/hotkey guard (`Refs #1844`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/fix-chord-drive-hidden-a11y`
 - **Scope (`2` code/test files + log):**
   - `apps/web/src/chord-drive/boot.ts`

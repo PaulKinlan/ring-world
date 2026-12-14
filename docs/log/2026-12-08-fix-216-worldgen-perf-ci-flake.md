@@ -1,6 +1,6 @@
 # Fix worldgen perf.browser.test.ts CI contention flake (#216)
 
-- **Tool / model:** Antigravity (`gemini-4-neon-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #216
 - **Branch:** `antigravity/fix-216-worldgen-perf-ci-flake`

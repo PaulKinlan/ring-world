@@ -1,6 +1,6 @@
 # 2026-12-09 — Defer CascadeShadowPart map retirement, guard shadow passes in try/finally, and clear heightfield copy refs (#1277)
 
-Tool/model: `antigravity gemini-4-neon` (`terrain-fix`)
+Tool/model: `antigravity` (`terrain-fix`)
 Branch: `antigravity/fix-1277-shadows-retire`
 Issue: `#1277`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2031: Web Arch Sightlines Narrow-Viewport, Overflow, Clean View & Teardown Guards
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent / Model:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #2031
 - **Branch:** `antigravity/fix-2031-web-arch-sightlines-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-10: fix-4741 FPS counter discoverability and toggle sync
 
-Tool: Antigravity (`ui-craft`, opus-5.5-high). Closes #4741.
+Tool: Antigravity (`ui-craft`, previous model). Closes #4741.
 
 ## What changed
 

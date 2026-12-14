@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Cylinder Architectural 3D Generators (`terrarium-dome` & `axial-dock`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-cylinder-structures`
 - **Scope:** Strictly additive O'Neill Cylinder procedural 3D model generators in `tools/models/generate/` + dedicated test suite in `tools/models/src/cylinder-structures.test.ts` (zero edits to existing generators, tests, `assets/`, `packages/core`, or `pnpm-lock.yaml`).
 

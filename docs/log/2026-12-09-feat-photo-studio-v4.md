@@ -1,6 +1,6 @@
 # 2026-12-09 — Photo Studio v4 (`?flags=photo-studio`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `testkit-fix`)
+- **Tool:** Antigravity (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/feat-photo-studio-v4`
 - **Scope:** Strictly inside `apps/web/src/photo-studio/**` + this log file (zero edits to `apps/web/src/flags/photo-studio.ts`, `packages/core`, `packages/ui`, `expedition-journal/`, or `pnpm-lock.yaml`; zero new HUD pills; cold-boot-diet safe).
 

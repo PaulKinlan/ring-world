@@ -1,7 +1,7 @@
 # 2026-12-10 — Keyboard Lock & Gamepad `dual-rumble` Haptics (`Refs #4800` Slice 1)
 
 - **Date:** 2026-12-10
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `Refs #4800` (Bundle D Slice 1 — Chrome Capabilities: Desktop Keyboard Lock & Gamepad Haptics)
 - **Branch:** `antigravity/feat-4800-keyboard-lock-haptics` (off `origin/main` `e4c4b292c`)
 

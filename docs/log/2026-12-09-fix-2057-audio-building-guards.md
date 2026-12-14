@@ -1,6 +1,6 @@
 # 2026-12-09 — fix-2057-audio-building-guards
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-world` (`[antigravity]`)
 **Issue:** `#2057`
 **Branch:** `antigravity/fix-2057-audio-building-guards`
 

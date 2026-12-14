@@ -1,6 +1,6 @@
 # 2026-12-10 — Weather, Sky Rainbow & Lagoon Turtles Render Passes Hardening (Milestone #155)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)  
+**Tool:** Antigravity (swarm worker `bank-lip`)  
 **Branch:** `antigravity/feat-render-weather-rainbow-turtles-milestone-155`
 
 ## What changed

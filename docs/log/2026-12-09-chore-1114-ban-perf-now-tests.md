@@ -1,6 +1,6 @@
 # 2026-12-09 — Repo check forbidding raw `performance.now()` in `*.test.ts` (`#1114`, `Refs #1039`)
 
-- **Agent:** `[antigravity gemini-4-neon-xhigh]` (swarm worker `light`)
+- **Agent:** `[antigravity]` (swarm worker `light`)
 - **Issue:** `Closes #1114`, `Refs #1039`
 - **Branch:** `antigravity/chore-1114-ban-perf-now-tests`
 

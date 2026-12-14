@@ -1,6 +1,6 @@
 # 2026-12-09 — Volcanic Caldera Magma-Fissure & Vent Glow (`?flags=caldera-glow`, order `392`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)
+- **Tool:** Antigravity (swarm builder `bank-lip`)
 - **Branch:** `antigravity/feat-render-caldera-glow`
 - **Owned files (`6` brand-new files; zero edits outside owned paths):**
   - `packages/render/src/caldera-glow/placement.ts`

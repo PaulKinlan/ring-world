@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #727: Harden `apps/web/dev` and `tools/bench/{visual,src}`
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@water-border` swarm worker)
+**Tool:** `[antigravity]` (`@water-border` swarm worker)
 **Issue:** #727
 **Branch:** `antigravity/fix-727-web-dev-bench-visual-guards`
 

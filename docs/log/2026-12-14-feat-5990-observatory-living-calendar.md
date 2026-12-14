@@ -1,6 +1,6 @@
 # 2026-12-14: Observatory Living Ring Calendar (#5990)
 
-Tool: Antigravity (`gemini-4-hydrogen`, `ui-craft`).
+Tool: Antigravity (`ui-craft`).
 Task: #5990 ("Observatory: show upcoming events in a living ring calendar").
 Flag: `?flags=ring-alerts` (optional calendar enabled inside `Upcoming`; preserves compact list).
 

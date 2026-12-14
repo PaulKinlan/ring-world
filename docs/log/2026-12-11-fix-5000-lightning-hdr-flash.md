@@ -1,6 +1,6 @@
 # 2026-12-11 — `fix-5000-lightning-hdr-flash` (`#5000`)
 
-**Agent:** `[antigravity gemini]` (`render-sky`)
+**Agent:** `[antigravity]` (`render-sky`)
 **Issue:** `#5000` (`Lightning does not tell the HDR highlight gain when it flashes`, Design 42 / `#4893`)
 **Status:** Ready for review & merge (`PR #5237`, `Closes #5000`; wired `WeatherPass` lightning pulses -> `PostPass.setFlashActive(active)` via `HifiFrameContext` without modifying `Renderer.frame()`).
 

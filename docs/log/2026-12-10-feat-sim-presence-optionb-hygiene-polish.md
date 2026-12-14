@@ -1,6 +1,6 @@
 # 2026-12-10 — `packages/sim/src/presence`: Option B skylight snapping, overflow-safe `ts0` delta wrap & sector control-char hygiene
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-presence-optionb-hygiene-polish`
 - **Scope:** `packages/sim/src/presence/{option-b.ts,cluster.ts,demo-feed.ts,public.ts,presence.test.ts}`
 

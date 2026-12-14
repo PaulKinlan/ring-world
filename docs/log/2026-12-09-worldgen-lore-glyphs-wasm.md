@@ -1,6 +1,6 @@
 # 2026-12-09 — `<= 4,096 B` Zero-Import WAT/WASM Kernel for `@arcward/worldgen` Lore Glyph Synthesis
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`player-controller`)
+- **Tool:** `[antigravity]` (`player-controller`)
 - **Branch:** `antigravity/perf-worldgen-lore-glyphs-wasm` (branched from `origin/main@6857b38b`, `Refs #1266`)
 - **Audit Scope across Assigned Candidates (`#4671`):**
   - `packages/sim/src/inventory/pack.ts` (`409` LOC): string/object inventory slot array CRUD (`itemId`, `splice`, bag weight sums) — not a compute/numeric bottleneck.

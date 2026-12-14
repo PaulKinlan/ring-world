@@ -1,6 +1,6 @@
 # Session Log: Live `TerminatorWeatherPass` MessagePort Render Bridge (`?flags=terminator-weather`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm worker `light`)
+- **Tool:** Antigravity (swarm worker `light`)
 - **Date:** 2026-12-09
 - **Issue:** Refs #1106, #1494
 

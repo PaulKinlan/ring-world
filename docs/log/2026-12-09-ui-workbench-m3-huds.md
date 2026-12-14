@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-workbench-m3-m6` M3 Tabs 10–12 (`Fauna Guide`, `Weather HUD`, `Caves HUD`) & Completeness Guard (`#1837`)
 
-- **Tool / Model:** `antigravity` (`gemini-flash`)
+- **Tool:** `antigravity`
 - **Issue:** `#1837` (refs `#1636` Fauna Guide, `#1660` Weather HUD, `#1710` Caves HUD)
 - **Branch:** `antigravity/feat-ui-workbench-m3-huds`
 

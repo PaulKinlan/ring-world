@@ -1,4 +1,4 @@
-# 2026-12-08: obs-unclean-exit (Antigravity, Gemini 4 Neon High)
+# 2026-12-08: obs-unclean-exit (Antigravity)
 
 Task: `obs-unclean-exit` (#111, `docs/tasks/obs-unclean-exit.md`, package `@arcward/obs`).
 Branch: `antigravity/obs-unclean-exit-1`, PR #191.

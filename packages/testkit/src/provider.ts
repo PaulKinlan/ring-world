@@ -28,9 +28,16 @@ import type {
 import {
   type AcquireSlotOptions,
   acquireBrowserSlot,
+  acquireRefCountedSlot,
   defaultSlotDir,
+  type RefCountedSlotEntry,
   type SlotLease,
 } from './browser-slots.ts';
+import {
+  acquireProcessGvsReader,
+  type GvsReaderLeaseOptions,
+  importPlaywrightWithRetry,
+} from './gvs-reader.ts';
 
 /**
  * Per-attempt timeout for `playwright.chromium.launch()`.
@@ -93,6 +100,8 @@ export interface ResilientPlaywrightOptions extends PlaywrightProviderOptions {
   maxLaunchAttempts?: number;
   /** Override cross-process browser slot options (primarily for tests). */
   slotOptions?: AcquireSlotOptions;
+  /** Override cross-worktree GVS reader lock options (primarily for tests). */
+  gvsSlotOptions?: GvsReaderLeaseOptions;
   /** Override launch retry backoff base in ms (primarily for tests). */
   retryBackoffMs?: number;
 }
@@ -303,6 +312,7 @@ function resolveChromiumLaunchOptions(
 
 export class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
   private readonly slot: SlotLease;
+  private readonly gvsReader?: SlotLease;
   private readonly openPageTimeoutMs: number;
   private readonly launchFreshBrowser: (() => Promise<Browser>) | null;
   private readonly onCloseStart?: () => void;
@@ -318,9 +328,11 @@ export class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
     launchFreshBrowser: (() => Promise<Browser>) | null,
     onCloseStart?: () => void,
     offCancel?: () => void,
+    gvsReader?: SlotLease,
   ) {
     super(project, options);
     this.slot = slot;
+    this.gvsReader = gvsReader;
     this.openPageTimeoutMs = openPageTimeoutMs;
     this.launchFreshBrowser = launchFreshBrowser;
     this.onCloseStart = onCloseStart;
@@ -429,18 +441,16 @@ export class ResilientPlaywrightProvider extends PlaywrightBrowserProvider {
       } catch {
         // Best-effort slot release.
       }
+      try {
+        this.gvsReader?.release();
+      } catch {
+        // Best-effort GVS reader release.
+      }
     }
   }
 }
 
-interface SharedProcessSlot {
-  lease: SlotLease | null;
-  pending: Promise<SlotLease> | null;
-  refs: number;
-  abortChecks: Set<() => boolean>;
-}
-
-const sharedProcessSlots = new Map<string, SharedProcessSlot>();
+const sharedProcessSlots = new Map<string, RefCountedSlotEntry>();
 
 /**
  * Acquires a host browser slot shared (ref-counted) across all browser projects inside the
@@ -460,76 +470,12 @@ export async function acquireProcessBrowserSlot(
     typeof opts.prefix === 'string' && opts.prefix.trim().length > 0
       ? opts.prefix.trim()
       : 'browser';
-  const key = `${dir}\0${prefix}`;
-  const check = typeof opts.shouldAbort === 'function' ? opts.shouldAbort : () => false;
-
-  let entry = sharedProcessSlots.get(key);
-  if (!entry) {
-    entry = { lease: null, pending: null, refs: 0, abortChecks: new Set() };
-    sharedProcessSlots.set(key, entry);
-  }
-  const activeEntry = entry;
-  activeEntry.refs++;
-  activeEntry.abortChecks.add(check);
-
-  if (!activeEntry.lease && !activeEntry.pending) {
-    activeEntry.pending = acquireBrowserSlot({
-      ...opts,
-      dir,
-      prefix,
-      shouldAbort: () =>
-        activeEntry.abortChecks.size > 0 &&
-        Array.from(activeEntry.abortChecks).every((predicate) => {
-          try {
-            return Boolean(predicate());
-          } catch {
-            return false;
-          }
-        }),
-    });
-  }
-  const pendingPromise = activeEntry.pending;
-
-  let lease: SlotLease;
-  try {
-    lease = activeEntry.lease ?? (await (pendingPromise as Promise<SlotLease>));
-    if (sharedProcessSlots.get(key) === activeEntry) {
-      activeEntry.lease = lease;
-      if (activeEntry.pending === pendingPromise) {
-        activeEntry.pending = null;
-      }
-    }
-  } catch (error) {
-    activeEntry.abortChecks.delete(check);
-    if (activeEntry.pending === pendingPromise) {
-      activeEntry.pending = null;
-    }
-    activeEntry.refs--;
-    if (activeEntry.refs === 0 && sharedProcessSlots.get(key) === activeEntry) {
-      sharedProcessSlots.delete(key);
-    }
-    throw error;
-  } finally {
-    activeEntry.abortChecks.delete(check);
-  }
-
-  let released = false;
-  return {
-    slot: lease.slot,
-    lockPath: lease.lockPath,
-    token: lease.token,
-    release() {
-      if (released) return;
-      released = true;
-      activeEntry.refs--;
-      if (activeEntry.refs <= 0) {
-        if (sharedProcessSlots.get(key) === activeEntry) {
-          sharedProcessSlots.delete(key);
-        }
-        lease.release();
-      }
-    },
-  };
+  return acquireRefCountedSlot(
+    sharedProcessSlots,
+    `${dir}\0${prefix}`,
+    (abort) => acquireBrowserSlot({ ...opts, dir, prefix, shouldAbort: abort }),
+    opts.shouldAbort,
+  );
 }
 
 export interface SharedBrowserServer {
@@ -565,13 +511,20 @@ export async function startSharedBrowserServer(
     typeof safeOpts.host === 'string' && safeOpts.host.trim().length > 0
       ? safeOpts.host.trim()
       : '127.0.0.1';
-  const pw = await import('playwright');
-  const server = await pw.chromium.launchServer({
-    host,
-    headless: true,
-    ...safeOpts.launchOptions,
-    timeout: sanitizeTimeoutMs(safeOpts.launchOptions?.timeout, launchTimeoutMs),
-  });
+  const gvsReader = await acquireProcessGvsReader({ env: process.env });
+  let server: Awaited<ReturnType<typeof import('playwright')['chromium']['launchServer']>>;
+  try {
+    const pw = await importPlaywrightWithRetry();
+    server = await pw.chromium.launchServer({
+      host,
+      headless: true,
+      ...safeOpts.launchOptions,
+      timeout: sanitizeTimeoutMs(safeOpts.launchOptions?.timeout, launchTimeoutMs),
+    });
+  } catch (error) {
+    gvsReader.release();
+    throw error;
+  }
   const wsEndpoint = server.wsEndpoint();
   let closed = false;
   return {
@@ -579,7 +532,11 @@ export async function startSharedBrowserServer(
     async close() {
       if (closed) return;
       closed = true;
-      await safeDispose(() => server.close(), BROWSER_CLOSE_TIMEOUT_MS);
+      try {
+        await safeDispose(() => server.close(), BROWSER_CLOSE_TIMEOUT_MS);
+      } finally {
+        gvsReader.release();
+      }
     },
   };
 }
@@ -598,6 +555,7 @@ export function resilientPlaywright(
     openPageTimeoutMs: rawOpenPageTimeoutMs,
     maxLaunchAttempts: rawMaxLaunchAttempts,
     slotOptions,
+    gvsSlotOptions,
     retryBackoffMs: rawRetryBackoffMs,
     ...providerOptions
   } = safeOpts;
@@ -641,9 +599,14 @@ export function resilientPlaywright(
     });
     const shouldAbort = () => cancelled || closing;
 
+    let gvsReader: SlotLease | null = null;
     let slot: SlotLease | null = null;
     let browser: Browser | null = null;
     try {
+      gvsReader = await acquireProcessGvsReader({
+        ...gvsSlotOptions,
+        shouldAbort,
+      });
       slot = await acquireProcessBrowserSlot({
         ...slotOptions,
         prefix: slotOptions?.prefix ?? 'browser',
@@ -661,7 +624,7 @@ export function resilientPlaywright(
 
       const launchFreshBrowser = shouldLaunchLocalChromium
         ? async (): Promise<Browser> => {
-            const pw = await import('playwright');
+            const pw = await importPlaywrightWithRetry({ shouldAbort });
             const launchOptions = resolveChromiumLaunchOptions(
               project,
               effectiveProviderOptions,
@@ -689,7 +652,7 @@ export function resilientPlaywright(
       const connectOpts = effectiveProviderOptions.connectOptions;
       if (wsEndpoint && connectOpts && project.config.browser.name === 'chromium') {
         try {
-          const pw = await import('playwright');
+          const pw = await importPlaywrightWithRetry({ shouldAbort });
           const { wsEndpoint: _ignored, ...restConnect } = connectOpts;
           const connected = await withTimeout(
             pw.chromium.connect(wsEndpoint, {
@@ -728,6 +691,7 @@ export function resilientPlaywright(
           closing = true;
         },
         offCancel,
+        gvsReader,
       );
       if (browser) {
         provider.browser = browser;
@@ -747,6 +711,11 @@ export function resilientPlaywright(
         slot?.release();
       } catch {
         // Best-effort slot release must not mask the original launch error.
+      }
+      try {
+        gvsReader?.release();
+      } catch {
+        // Best-effort GVS reader release must not mask the original launch error.
       }
       throw error;
     }

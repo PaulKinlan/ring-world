@@ -1,6 +1,6 @@
 # Log: #5462 — Track `$TURBO_ROOT$/assets/models/**` and `$TURBO_ROOT$/assets/surfaces/**` in `tools/bench/turbo.json`
 
-- **Tool / Model:** Antigravity (Gemini)
+- **Tool:** Antigravity
 - **Issue:** Closes #5462
 - **Branch:** `antigravity/fix-5462-bench-turbo-inputs` (from `origin/main` `7462935ff`)
 - **Date:** 2026-12-12

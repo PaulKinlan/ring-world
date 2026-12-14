@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `habitat-acoustics`, `traversal-audio`, and `storm-audio` Worklet Hosts & Zero-Alloc Processors
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-habitat-traversal-storm-worklet-safety`
 - **Owns:** `packages/audio/src/{habitat-acoustics,traversal-audio,storm-audio}/{start.ts,worklet.ts,*.test.ts}`
 

@@ -1,6 +1,6 @@
 # Admin Live Activity & MCP Observatory v2 (`GET /admin/api/activity` & `/admin#activity`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-admin-activity-observatory-v2`
 

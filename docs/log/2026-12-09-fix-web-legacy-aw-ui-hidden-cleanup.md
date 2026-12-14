@@ -1,6 +1,6 @@
 # Session Log: Burn Down Legacy `.aw-ui[hidden]` Selectors on `origin/main` (`#5106`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`render-post`)
+- **Tool:** `[antigravity]` (`render-post`)
 - **Date:** 2026-12-09
 - **Issues:** `Refs #1844, #5106`
 - **Branch:** `antigravity/fix-web-legacy-aw-ui-hidden-cleanup`

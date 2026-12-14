@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1539-sim-gear-guards` (`sim/gear` pressurization teardown, beacon validation, snapshot hardening & respawn reset)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1539  
 **Branch:** `antigravity/fix-1539-sim-gear-guards`
 

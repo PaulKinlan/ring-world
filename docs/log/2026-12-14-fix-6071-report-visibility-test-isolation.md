@@ -1,7 +1,7 @@
 # Log: `fix-6071-report-visibility-test-isolation` (#6071)
 
 - **Date:** 2026-12-14
-- **Author:** `[antigravity gemini-flash]` (`@render-sky`)
+- **Author:** `[antigravity]` (`@render-sky`)
 - **Issue:** [test(web): src/echo-stones/remote.test.ts leaks module state into src/player-reports/hidden.test.ts](https://github.com/PaulKinlan/ring-world/issues/6071) (`Closes #6071`)
 - **Branch:** `antigravity/fix-6071-report-visibility-test-isolation`
 

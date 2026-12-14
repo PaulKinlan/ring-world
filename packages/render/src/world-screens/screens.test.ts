@@ -436,4 +436,91 @@ describe('WorldScreensPass (fake device)', () => {
     pass.destroy();
     expect(pass.stats.skipReason).toBe('uninitialized');
   });
+
+  it('coalesces into ctx.sharedColorPass for prepass and writable hosts, avoids depthReadOnly write conflict, and resets lastCoalesced (#6150)', async () => {
+    const calls = zeroCalls();
+    const pass = createWorldScreensPass();
+    await pass.init(makeFakeDevice(calls), ring);
+    pass.setScreens([screen('a', { s: 10 }, Math.PI, [2, 1], { version: 1 })]);
+
+    const sharedViewports: Array<[number, number, number, number]> = [];
+    let sharedDraws = 0;
+    const sharedEncoder = {
+      setViewport: (x: number, y: number, w: number, h: number) =>
+        sharedViewports.push([x, y, w, h]),
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {
+        sharedDraws++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    // 1. Prepass path (litTestPipeline, depthWriteEnabled: false) coalesces into read-only-depth sharedColorPass.
+    const prepassEncoder = {
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {},
+    } as unknown as GPURenderPassEncoder;
+    const baseCtx = makeCtx(calls);
+    pass.prepass(baseCtx, prepassEncoder);
+    pass.encode({
+      ...baseCtx,
+      prepassRan: true,
+      targets: {
+        views: {},
+        internalWidth: 160,
+        internalHeight: 90,
+        outputWidth: 320,
+        outputHeight: 180,
+      },
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as Parameters<WorldScreensPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.stats.usedPrepassDepth).toBe(true);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(calls.beginRenderPass).toBe(0);
+    expect(sharedDraws).toBe(1);
+    expect(sharedViewports).toEqual([[0, 0, 160, 90]]);
+
+    // 2. Non-prepass writable-depth path (litPipeline, depthWriteEnabled: true) coalesces ONLY when not depthReadOnly.
+    pass.encode({
+      ...baseCtx,
+      prepassRan: false,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: false },
+    } as unknown as Parameters<WorldScreensPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.stats.usedPrepassDepth).toBe(false);
+    expect(calls.beginRenderPass).toBe(0);
+    expect(sharedDraws).toBe(2);
+
+    // 3. Non-prepass path declines depthReadOnly sharedColorPass to prevent depth-write validation failure.
+    pass.encode({
+      ...baseCtx,
+      prepassRan: false,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as Parameters<WorldScreensPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(calls.beginRenderPass).toBe(1);
+    expect(sharedDraws).toBe(2);
+
+    // 4. Depthless sharedColorPass falls back cleanly to standalone pass.
+    pass.encode({
+      ...baseCtx,
+      prepassRan: false,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false, hasReadOnlyDepth: false },
+    } as unknown as Parameters<WorldScreensPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(calls.beginRenderPass).toBe(2);
+
+    // 5. Out-of-range cull and destroy reset lastCoalesced cleanly.
+    pass.encode({
+      ...makeCtx(calls, { s: 5000 }),
+      prepassRan: false,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: false },
+    } as unknown as Parameters<WorldScreensPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(false);
+    pass.destroy();
+    expect(pass.lastCoalesced).toBe(false);
+  });
 });

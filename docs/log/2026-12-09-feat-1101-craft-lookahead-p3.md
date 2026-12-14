@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1101` PR 3/3: Render-Worker Craft Look-Ahead Bridge & WorldgenLink Predictive Focus Wiring
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `#1101` (`Closes #1101`, `Refs #331`) — PR 3/3 (completes `#1101` alongside PR 1/3 `#1186` and PR 2/3 `#1226`; wires `apps/web/src/craft/lookahead.ts` cleanly into `apps/web/src/integration/worldgen-link.ts` and `apps/web/src/workers/render.ts` strictly behind `?flags=craft`, OFF by default).
 - **Branch:** `antigravity/feat-1101-craft-lod-lookahead-p3`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#988`: signal-cairns standalone `readView` and full-viewport marker layer
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Issue:** Closes #988 (`bug(ui,web): signal-cairns standalone readView, late-mount ready handshake, and backdrop-filter marker layer`)
 - **Branch:** `antigravity/fix-988-cairns-standalone-layer`
 

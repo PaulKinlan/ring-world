@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 — GroundCover Procedural Rocks, Shrub Tufts & 90 m High Range (#1059)
 
-- **Agent:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #1059 (`render(groundcover): add procedural instanced rocks/boulders, shrub-tuft variety, and 90m high range`)
 - **Branch:** `antigravity/feat-1059-groundcover-rocks`
 

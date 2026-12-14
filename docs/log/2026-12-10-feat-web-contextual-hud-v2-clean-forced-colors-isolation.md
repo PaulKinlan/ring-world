@@ -1,7 +1,7 @@
 # Session Log: Web Contextual HUD v2 — WCAG Forced-Colors `auto`/ButtonFace Fix, 5-Selector Clean View, Ref-Counted Styles & Prototype-Safe Sim Isolation
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Author:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-contextual-hud-v2-clean-forced-colors-isolation`
 - **Scope:** `apps/web/src/contextual-hud/{rules.ts,boot.ts,boot.test.ts}`
 

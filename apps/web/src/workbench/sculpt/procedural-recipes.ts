@@ -29,8 +29,8 @@ export const PROCEDURAL_RECIPES: readonly ProceduralRecipeMeta[] = [
   {
     id: 'lathe-artifact',
     label: 'Recipe: Bézier Resonator Artifact',
-    description: '18-segment curved lathe resonator vessel with beveled collar rims',
-    defaultCreaseDeg: 42,
+    description: '36-segment curved lathe resonator vessel with beveled collar rims',
+    defaultCreaseDeg: 54,
   },
   {
     id: 'chamfer-monolith',
@@ -294,7 +294,7 @@ function buildExplorerSuit(sdfBlend: number): {
 } {
   const b = Math.max(0, Math.min(1, sdfBlend));
   const acc = new MeshAccum();
-  const seg = 18;
+  const seg = 28;
   // Torso sculpted lathe (boots/pelvis pedestal to collar).
   acc.addLathe(
     [
@@ -310,18 +310,48 @@ function buildExplorerSuit(sdfBlend: number): {
     seg,
   );
   // Stylized helm shell + forward glass visor.
-  acc.addEllipsoid(0, 1.54, 0.01, 0.21, 0.23, 0.24, 10, 16, 0, 0.25, 0.08 * b);
-  acc.addEllipsoid(0, 1.54, 0.075, 0.165, 0.13, 0.18, 8, 14, 7, 0.08, 0.12 * b);
+  acc.addEllipsoid(0, 1.54, 0.01, 0.21, 0.23, 0.24, 16, 24, 0, 0.25, 0.08 * b);
+  acc.addEllipsoid(0, 1.54, 0.075, 0.165, 0.13, 0.18, 14, 22, 7, 0.08, 0.12 * b);
   // Shoulder pauldrons (`secondary` armor shells + `accent` trim pips).
   const px = 0.37 - 0.03 * b;
   for (const side of [-1, 1] as const) {
-    acc.addEllipsoid(side * px, 1.13, 0.0, 0.14 + 0.03 * b, 0.13, 0.16, 7, 12, 1, 0.4);
-    acc.addEllipsoid(side * (px + 0.04), 0.78, 0.02, 0.085, 0.28, 0.085, 6, 10, 0, 0.3);
-    acc.addEllipsoid(side * px, 1.21, 0.07, 0.04, 0.03, 0.04, 4, 8, 2, 0.15);
+    acc.addEllipsoid(side * px, 1.13, 0.0, 0.14 + 0.03 * b, 0.13, 0.16, 12, 18, 1, 0.4);
+    acc.addEllipsoid(side * (px + 0.04), 0.78, 0.02, 0.085, 0.28, 0.085, 10, 16, 0, 0.3);
+    acc.addEllipsoid(side * px, 1.21, 0.07, 0.04, 0.03, 0.04, 8, 12, 2, 0.15);
   }
-  // Dorsal life-support & thruster pack (`metal` + `accent` cell).
-  acc.addBox(0, 1.0, -0.25, 0.18, 0.24, 0.1, 3, 0.45);
-  acc.addBox(0, 1.08, -0.35, 0.08, 0.11, 0.03, 2, 0.2);
+  // Dorsal life-support & thruster pack (`metal` chamfered pack + `accent` cell).
+  appendMeshGeom(
+    acc,
+    chamferBox({
+      width: 0.36,
+      depth: 0.48,
+      height: 0.2,
+      bevel: 0.04,
+      bevelSegments: 2,
+      center: [0, 1.0, -0.25],
+      tag: 3,
+      creaseDeg: 45,
+    }),
+    3,
+    0.88,
+    0.45,
+  );
+  appendMeshGeom(
+    acc,
+    chamferBox({
+      width: 0.16,
+      depth: 0.22,
+      height: 0.06,
+      bevel: 0.014,
+      bevelSegments: 2,
+      center: [0, 1.08, -0.35],
+      tag: 2,
+      creaseDeg: 45,
+    }),
+    2,
+    0.94,
+    0.2,
+  );
   // Boots / stance base.
   for (const side of [-1, 1] as const) {
     acc.addLathe(
@@ -331,7 +361,7 @@ function buildExplorerSuit(sdfBlend: number): {
         [0.095, 0.38, 1, 0.3],
         [0.0, 0.4, 1, 0.2],
       ],
-      10,
+      18,
       side * 0.13,
       0,
     );
@@ -378,8 +408,8 @@ function buildLatheArtifact(sdfBlend: number): {
   const acc = new MeshAccum();
   const latheGeom = latheBezierProfile({
     axis: 'y',
-    radialSegments: 20,
-    creaseDeg: 42,
+    radialSegments: 36,
+    creaseDeg: 54,
     capBottom: true,
     capTop: true,
     segments: [
@@ -408,7 +438,7 @@ function buildLatheArtifact(sdfBlend: number): {
     ],
   });
   appendMeshGeom(acc, latheGeom, 0, 0.9, 0.32);
-  acc.addEllipsoid(0, 1.94, 0, 0.14 + 0.04 * b, 0.14 + 0.04 * b, 0.14 + 0.04 * b, 8, 14, 7, 0.05);
+  acc.addEllipsoid(0, 1.94, 0, 0.14 + 0.04 * b, 0.14 + 0.04 * b, 0.14 + 0.04 * b, 14, 24, 7, 0.05);
   return acc.finish();
 }
 
@@ -478,10 +508,10 @@ function buildOrganicPod(sdfBlend: number): {
 } {
   const b = Math.max(0, Math.min(1, sdfBlend));
   const acc = new MeshAccum();
-  acc.addEllipsoid(0, 0.65, 0, 0.56 + 0.12 * b, 0.62, 0.56 + 0.12 * b, 12, 18, 0, 0.2, 0.2 * b);
-  acc.addEllipsoid(0.32 * (1 - b * 0.35), 1.05, 0.12, 0.32, 0.36, 0.32, 10, 14, 1, 0.25);
-  acc.addEllipsoid(-0.28 * (1 - b * 0.35), 1.15, -0.1, 0.28, 0.34, 0.28, 10, 14, 2, 0.2);
-  acc.addEllipsoid(0, 0.9, 0.42, 0.16, 0.16, 0.16, 8, 12, 7, 0.08);
+  acc.addEllipsoid(0, 0.65, 0, 0.56 + 0.12 * b, 0.62, 0.56 + 0.12 * b, 18, 28, 0, 0.2, 0.2 * b);
+  acc.addEllipsoid(0.32 * (1 - b * 0.35), 1.05, 0.12, 0.32, 0.36, 0.32, 14, 22, 1, 0.25);
+  acc.addEllipsoid(-0.28 * (1 - b * 0.35), 1.15, -0.1, 0.28, 0.34, 0.28, 14, 22, 2, 0.2);
+  acc.addEllipsoid(0, 0.9, 0.42, 0.16, 0.16, 0.16, 12, 18, 7, 0.08);
   return acc.finish();
 }
 

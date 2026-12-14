@@ -1,6 +1,6 @@
 # 2026-12-09 — worldgen-transit (#1262)
 
-Tool / model: `[antigravity gemini-flash]`
+Tool / model: `[antigravity]`
 
 ## What was done
 

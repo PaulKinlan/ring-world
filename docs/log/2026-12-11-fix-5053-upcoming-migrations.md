@@ -1,6 +1,6 @@
 # 2026-12-11 fix-5053-upcoming-migrations
 
-Tool: Antigravity (opus-5.5-high), swarm worker `light`. Issue #5053, step B. Step A was the
+Tool: Antigravity, swarm worker `light`. Issue #5053, step B. Step A was the
 additive contract PR #5171 (`forecastMigrations` / `migrationForecast` in `@arcward/core`).
 
 ## What I did

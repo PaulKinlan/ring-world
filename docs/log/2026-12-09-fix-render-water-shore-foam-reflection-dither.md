@@ -1,7 +1,7 @@
 # Log: Fix Dusk Shoreline Foam Glow & Calm-Water Reflection Dither (`packages/render/src/water`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/fix-render-water-shore-foam-reflection-dither`
 - **Scope:** Strictly `packages/render/src/water/{water.wgsl,pass.test.ts}` + this log (100% disjoint from `packages/render/src/reflections/`).
 

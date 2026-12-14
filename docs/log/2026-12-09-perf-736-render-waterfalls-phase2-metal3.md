@@ -1,6 +1,6 @@
 # 2026-12-09 — `WaterfallsPass` Phase 2 Apple Metal 3 Optimization (`#736`, `#2280`)
 
-**Tool / model:** `[antigravity hydrogen-l-tf-high]` (`render-post`)
+**Tool:** `[antigravity]` (`render-post`)
 **Branch:** `antigravity/perf-736-render-waterfalls-phase2-metal3` (from `origin/main@363de0d1`)
 **Scope:** `packages/render/src/waterfalls/{pass.ts,waterfalls.wgsl,pass.test.ts}` + this log.
 

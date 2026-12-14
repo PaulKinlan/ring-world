@@ -1,6 +1,6 @@
 # Shared world live refresh (#5906)
 
-Fleet GPT-6.3 Astra. Used the updated task in #5913 (b19b161ad) after #5902 and #5903 landed.
+Fleet. Used the updated task in #5913 (b19b161ad) after #5902 and #5903 landed.
 
 - Added tests first, then routed validated, coordinate-matched shard changes and per-shard link transitions from direct and worker presence clients. The page owns the clock and uses existing worker RPCs, not new connections. A 250 ms window unions store names for each world and region; another burst while a read is pending queues one follow-up.
 - A reconnect catches up the subscription gap. Disconnected targets poll every 60 s. Position sampling and write retries continue independently of incoming notices. The client fetchers advance cursors from HTTP, never the socket's cross-store high-water mark. Echo retains its paired creation/removal cache. No visibility, authorship or filtering changes.

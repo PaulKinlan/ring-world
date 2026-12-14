@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix worldgen/water `water-at.ts` & `carve/{prepare,streams,valley}.ts` guards
 
-**Agent:** Antigravity (`gemini-4-neon`, swarm `bank-lip`)  
+**Agent:** Antigravity (swarm `bank-lip`)  
 **Branch:** `antigravity/fix-worldgen-water-carve-guards`
 
 ## What changed

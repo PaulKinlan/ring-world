@@ -1,6 +1,6 @@
 # 2026-12-10 — Orbital & Megastructure Trio Hardening (`chord-drive`, `starship-docks`, `orbital-relays`)
 
-Tool / Model: `[antigravity gemini-4-neon]`
+Tool / Model: `[antigravity]`
 Branch: `antigravity/feat-orbital-megastructure-trio-hardening`
 
 ## Summary

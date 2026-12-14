@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5496: Resolve Duplicate Design Section 67 and Index Sections 65, 66, and 68
 
 - **Issue:** #5496 (`docs(design): duplicate section number 67 (67-ui-house-style.md and 67-r2-media-and-sourcemaps.md)`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/docs-5496-renumber-design-67`
 
 ## Changes

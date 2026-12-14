@@ -1,6 +1,6 @@
 # WAT/WASM Kernel Inventory & Benchmark Ledger (`origin/main@4e3789a9`)
 
-**Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+**Tool:** Antigravity (`[antigravity]`)
 **Branch / Issue:** `antigravity/docs-wasm-kernel-inventory` · `Refs #736`
 
 ## Scout Findings (`packages/sim/src/{atlas,transit}`, `packages/worldgen/src/life/`)

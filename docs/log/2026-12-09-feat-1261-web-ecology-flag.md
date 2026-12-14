@@ -1,6 +1,6 @@
 # 2026-12-09 — `?flags=ecology` Lazy Ecological Field Readout & Seasonal HUD (#1261)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1261 (`Refs #537`, `docs/tasks/worldgen-ecology-grid.md` follow-up)
 - **Branch:** `antigravity/feat-web-ecology-flag`
 

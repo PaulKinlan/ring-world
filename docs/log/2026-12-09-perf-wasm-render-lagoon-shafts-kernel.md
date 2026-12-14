@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `@arcward/render` `lagoon-shafts` WAT/WASM Kernel (`#9675` Step 1)
 
-Tool / model: `antigravity` (`gemini-flash`, `worldgen-terrain` swarm worker)
+Tool / model: `antigravity` (`worldgen-terrain` swarm worker)
 Branch: `antigravity/perf-wasm-render-lagoon-shafts-kernel`
 
 ## What Was Done

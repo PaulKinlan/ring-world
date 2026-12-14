@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-13
 - **Issue:** `#5905`
-- **Owner:** `@render-post` (`[antigravity gemini-4-hydrogen]`)
+- **Owner:** `@render-post` (`[antigravity]`)
 - **Design refs:** [13-fast-travel](../design/13-fast-travel.md), [10-digging-and-building](../design/10-digging-and-building.md), [28-lore-and-discovery](../design/28-lore-and-discovery.md)
 
 ## Implemented Changes

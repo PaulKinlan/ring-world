@@ -1,6 +1,6 @@
 # 2026-12-09 — `seastack-signal-arch` & `cenote-water-sanctuary` Procedural 3D Model Generators
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-seastack-cenote`
 - **Scope:** Strictly `tools/models/generate/{seastack-signal-arch,cenote-water-sanctuary,seastack-cenote.test}.ts` + this log file (zero edits to `assets/models/**`, existing generators/tests, `packages/core`, or `pnpm-lock.yaml`).
 

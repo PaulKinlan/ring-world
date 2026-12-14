@@ -1,6 +1,6 @@
 # 2026-12-10 — Craft Flight Trio Hardening (`craft-sonic-cone`, `craft-slipstream`, `craft-boost-gates`)
 
-Tool / Model: `[antigravity gemini-4-neon]`
+Tool / Model: `[antigravity]`
 Branch: `antigravity/feat-craft-flight-trio-hardening`
 
 ## Summary

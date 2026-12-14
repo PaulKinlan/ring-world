@@ -1,6 +1,6 @@
 # 2026-12-09 — Wind-Swept Forest Blossom Petals & Golden Leaf Drift (`?flags=blossom-drift`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-blossom-drift`
 - **Owned files (6 brand-new files, zero edits to `packages/core`, other render passes, or `pnpm-lock.yaml`):**
   - `packages/render/src/blossom-drift/placement.ts`

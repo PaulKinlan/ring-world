@@ -1,6 +1,6 @@
 # 2026-12-09 — Add Graceful Non-WebGPU Interactive Ringworld Preview & Acoustic Postcard Mode (`?flags=preview-fallback`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-web-preview-fallback`
 - **Scope (`apps/web/src/fallback/**` + `apps/web/src/flags/preview-fallback.ts` + log; zero `core`, `flag-hub`, `app.ts`, or lockfile edits):**
   - `apps/web/src/fallback/horizon.ts` — pure-CPU `buildPreviewData(spec, opts)` sampling the real overhead Ringworld arch (`sampleCoarse`), foreground biome/water horizon silhouette, live `@arcward/light` sky palette, RingSpec summary, nearby landmarks (`featuresNear`), and tailored non-alarmist browser guidance (`buildWebGpuGuidance`).

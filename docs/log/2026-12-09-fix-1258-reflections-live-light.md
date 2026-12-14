@@ -1,7 +1,7 @@
 # Session log: Drive ReflectionsPass probe from live `@arcward/light` and skip redundant dry-frame copy/SSR (#1258)
 
 - **Date:** 2026-12-09
-- **Agent:** Antigravity (Gemini 4 Neon, `bank-lip`)
+- **Agent:** Antigravity
 - **Issue:** #1258 (`Refs #736`)
 - **Branch:** `antigravity/fix-1258-reflections-live-light`
 

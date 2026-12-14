@@ -1,6 +1,6 @@
 # 2026-12-10 — `bioluminescent-fjords-v1` WAT/WASM L0 Tile Kernel (`25/26` World Generators Accelerated)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/perf-wasm-worldgen-bioluminescent-fjords-kernel`
 - **Scope:** `packages/worldgen/src/generators/bioluminescent-fjords-wasm/{bioluminescent-fjords-kernel.wat,bioluminescent-fjords-kernel.wasm,build.ts,bytes.ts,runtime.ts,wasm.test.ts}`, `packages/worldgen/src/generators/bioluminescent-fjords-v1.ts`, `docs/log/2026-12-10-perf-wasm-worldgen-bioluminescent-fjords-kernel.md` (zero edits to `packages/core`, `registry.ts`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

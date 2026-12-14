@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #151 Solar Reflection Optics Bundle Polish (`cloud-glory` + `sun-glitter`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-render-sky-optics-bundle-151-polish`
 - **Scope:** Strictly `packages/render/src/cloud-glory/{model.ts,cloud-glory.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and `packages/render/src/sun-glitter/{placement.ts,sun-glitter.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log.
 

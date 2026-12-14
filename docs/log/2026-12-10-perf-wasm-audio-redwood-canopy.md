@@ -1,6 +1,6 @@
 # 2026-12-10 — Hand-Written Zero-Import WAT/WASM AudioWorklet DSP Kernel for `packages/audio/src/redwood-canopy/`
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`render-sky`)
+- **Tool:** `[antigravity]` (`render-sky`)
 - **Branch:** `antigravity/perf-wasm-audio-redwood-canopy`
 
 ## Summary of Changes

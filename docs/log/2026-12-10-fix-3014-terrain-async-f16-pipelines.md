@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix #3014: Deterministic async specialized pipeline settling in TerrainPass
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Issue:** #3014
 - **Branch:** `antigravity/fix-3014-terrain-async-f16-pipelines`
 

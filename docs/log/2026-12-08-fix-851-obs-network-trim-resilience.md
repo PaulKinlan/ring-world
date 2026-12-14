@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #851: Bound `networkSink` error-storm trimming & harden sync `fetch`/`beacon`/`sink.close` throws
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon) (`@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Issue:** Closes #851 (found during 5-package edge-case audit of `packages/{ringspec,content,address,obs,transport}`)
 - **Branch:** `antigravity/fix-851-obs-network-trim-resilience`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Resonance Echo-Stones Render Polish (`?flags=echo-stones`)
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-render-echo-stones-polish`
 **Refs:** `#4740`, `#193`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Core Contract: Parametric Ring Geometry & Pluggable World Generator (Refs #2219)
 
-- **Tool / model:** Antigravity (`gemini-4-neon`), agent `m2-craft`
+- **Tool:** Antigravity, agent `m2-craft`
 - **Branch:** `antigravity/contract-ring-geometry-generator`
 - **Scope:** `packages/core/src/ring-spec.ts`, `packages/core/src/ring-spec.test.ts` (strictly additive `contract` PR; zero changes outside `packages/core` and `docs/log`)
 

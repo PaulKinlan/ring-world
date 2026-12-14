@@ -1,6 +1,6 @@
 # 2026-12-09 — Unified Multi-Voice AudioWorklet Mixer & Lock-Free SAB Parameter Ring-Buffer (`packages/audio/src/unified-worklet/`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/feat-audio-unified-worklet`
 - **Track:** Concept Sweep Lens 3 #5 (`#2823` / `#3049`)
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix shadows non-finite guards, redundant ShadowResources uploads, and ContactShadowPass post-destroy encode (#951)
 
-**Tool / model:** Antigravity (`hydrogen-l-tf-high`)  
+**Tool:** Antigravity  
 **Issue:** #951 (`found`, `bug`, `size-S`)  
 **Branch:** `antigravity/fix-951-shadows-guards`
 

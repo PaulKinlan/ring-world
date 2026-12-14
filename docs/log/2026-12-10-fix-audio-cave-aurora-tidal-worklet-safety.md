@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/audio` `cave-drip`, `aurora-choir` & `tidal-estuary` Worklet Host & Zero-Alloc Processor Hardening
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-cave-aurora-tidal-worklet-safety`
 - **Scope (`10` files, `9 M` + `1 A`):**
   - `packages/audio/src/cave-drip/{start.ts,worklet.ts,cave-drip.test.ts}`

@@ -1,6 +1,6 @@
 # 2026-12-10 — `perf-4797-scheduler-yield-cpu-tier` (`Refs #4797`)
 
-- **Tool / Model:** Antigravity (`render-post`, `auto` / Gemini Pro Next)
+- **Tool:** Antigravity (`render-post`, `auto` / previous model)
 - **Issue:** Refs `#4797` Slice 1 (Chrome Performance Capabilities: `scheduler.yield()`, `navigator.cpuPerformance` telemetry, progressive Speculation Rules)
 - **Branch:** `antigravity/perf-4797-scheduler-yield-cpu-tier` (off `origin/main` `49e36dc87`)
 

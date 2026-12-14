@@ -1,6 +1,6 @@
 # 2026-12-09 — `web-building-flag` (`#1382`, Wave M4-C, `?flags=building`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-web-building`
 - **Issue:** `#1382` (wired directly to merged `#1370` `sim-building`, `#1366` `render-building`, and `#1383` `ui-building` on `origin/main`)
 

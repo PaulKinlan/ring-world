@@ -1,7 +1,7 @@
 # Log: `render-atmosphere` (#36)
 
 - **Date:** 2026-12-08
-- **Tool / Model:** Antigravity (Gemini 4 Neon XHigh)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/render-atmosphere-1`
 - **Issue:** #36 (`docs/tasks/render-atmosphere.md`)
 - **PR:** #219 (`Closes #36`)

@@ -1,6 +1,6 @@
 # 2026-12-09 — Extend live `?flags=a11y-settings` audio controls and WCAG captions HUD forwarding to weather, craft, fauna, and echo-stones (`Closes #1824`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1824` (`docs/design/25-audio.md`, `docs/design/30-accessibility.md`, complementing `#1552`)
 
 ## What changed

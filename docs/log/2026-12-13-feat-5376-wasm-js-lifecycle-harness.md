@@ -1,6 +1,6 @@
 # Session Log: 2026-12-13 — Amortized WASM/JS Lifecycle, Memory Residency & "When to WASM" Decision Engine (`Refs #5376`)
 
-- **Author:** `[antigravity hydrogen-l-tf-high (light)]`
+- **Author:** `[antigravity (light)]`
 - **Branch:** `antigravity/feat-5376-wasm-js-lifecycle-harness`
 - **Issue:** `Refs #5376` (Wave 38 Foundation)
 - **Strict File Scope:**

@@ -1,6 +1,6 @@
 # Log: Extend water horizon to 14–16.1 km (L6) and wire TerrainPass tile source to GroundCoverPass (`#1068`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)
+- **Tool:** Antigravity (swarm worker `@waterfalls`)
 - **Date:** 2026-12-08
 - **Issue:** `#1068`
 - **Branch:** `antigravity/fix-1068-worldgen-link-water-groundcover`

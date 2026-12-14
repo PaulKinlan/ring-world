@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #3159 (valley-inversion, river-dragonflies, badlands-lagoons)
 
-- **Tool / Model:** Antigravity (`worldgen-terrain`, `gemini-flash`)
+- **Tool:** Antigravity (`worldgen-terrain`)
 - **Issue:** Closes #3159 (post-merge regressions from #3016, #3073, and #3086)
 - **Branch:** `antigravity/fix-3159-valley-inversion-dragonflies-badlands-lagoons`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec: `sky-arch-beacons` (`Refs #170`)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/docs-170-sky-arch-beacons`
 - **Issue:** `Refs #170` (`Idea: Ring-Wide Player Presence Overlays & Sky-Arch Beacons`)
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Deep-Ocean Surfacing Whale Flukes & Sunlit Blow-Spout Mist Plumes (`?flags=ocean-spouts`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-ocean-spouts`
 - **Scope:** Strictly 6 brand-new files inside `packages/render/src/ocean-spouts/**` + this log file (zero edits to `packages/core`, other render passes, or `pnpm-lock.yaml`).
 

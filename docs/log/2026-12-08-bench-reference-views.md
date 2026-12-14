@@ -1,6 +1,6 @@
 # 2026-12-08 — Reference views for judging the look (`#153`, `bench-reference-views`)
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Task:** `#153` (`docs/tasks/bench-reference-views.md`)
 
 ## What was built
@@ -34,7 +34,7 @@
 
 - `#306` remains open to wire `pnpm bench --visual` in `tools/bench/src/{args,cli,index}.ts` and add `tools/bench/gpu-checks/bench-reference-views.ts` once `#153` merges cleanly.
 - Updated `runVisualSuite` (`skipIfNoWebGpu?: boolean`, default `false` so CLI runs still fail loudly) and `visual.test.ts` to skip the live Chromium capture test via `t.skip()` with a warning when a headless runner exposes no WebGPU adapter (matching `apps/web/src/skeleton/skeleton.browser.test.ts:49` and `packages/render/src/**/*.browser.test.ts`; tracked for GitHub `ubuntu-latest` runners in `#333`), while unconditionally verifying all 8 committed PNG baselines (`320x180` software and `1920x1080` hardware) decode cleanly.
-- Verified with `[antigravity gemini-pro]` after switching models.
+- Verified with `[antigravity]` after switching models.
 - Round-1 Copilot & CI fixes (`PR #329`):
   - Upgraded the opt-in probe to `canPresentWebGpu`, executing `requestAdapter`, `requestDevice`, and a 4x4 `OffscreenCanvas` clear-pass submit (`onSubmittedWorkDone` + `device.lost` check) inside a Web Worker (matching `packages/render/src/frame/testing.ts:106`), because GitHub `ubuntu-latest` exposes a main-thread device that fails on canvas present (`run 48051017981`, `#333`).
   - Moved `chromium.launch(...)` inside the `try { ... } finally { await browser?.close(); await server.close(); }` block in `tools/bench/visual/runner.ts` so launch errors never leak the Vite server.

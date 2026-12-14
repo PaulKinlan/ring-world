@@ -1,6 +1,6 @@
 # 2026-12-09 — High-Altitude Prismatic Circumzenithal Overhead Ice-Crystal Arc (`?flags=circumzenithal-arc`, `feat-render-circumzenithal-arc`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Agent:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-circumzenithal-arc`
 
 ## Summary

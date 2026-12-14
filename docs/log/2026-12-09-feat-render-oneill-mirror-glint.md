@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — O'Neill Cylinder 45° External Solar Mirror Specular Sky-Glint & Window-Mullion Light Bands (`?flags=oneill-mirror-glint`)
 
-**Agent:** `terrain-fix` (`[antigravity gemini-4-neon]`)
+**Agent:** `terrain-fix` (`[antigravity]`)
 **Branch:** `antigravity/feat-render-oneill-mirror-glint`
 **Flag:** `?flags=oneill-mirror-glint` (off by default; zero impact on default path)
 **Pass order:** `ONEILL_MIRROR_GLINT_PASS_ORDER = PASS_ORDER.clouds + 61` (`371`, unused)

@@ -1,6 +1,6 @@
 # 2026-12-10 — Walking, Running (Shift / Touch Sprint) & Jumping Game Feel (Paul Item #5, Refs #331)
 
-- **Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-m2-walk-sprint-jump-feel`
 - **Scope (`11` files):**
   - `packages/sim/src/player/capsule.ts`

@@ -1,6 +1,6 @@
 # 2026-12-09 — Physical 22° Atmospheric Ice-Crystal Halo & Twin Sundogs (`?flags=ice-halo`)
 
-- **Agent:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-ice-halo`
 - **Scope:** Strictly inside brand-new `packages/render/src/ice-halo/**` + this session log (zero edits to `packages/core`, `sky/`, `arch-optics/`, `sky-delighters/`, `sun-shafts/`, `thermal-plumes/`, `valley-mist/`, `shore-glow/`, or `pnpm-lock.yaml`).
 

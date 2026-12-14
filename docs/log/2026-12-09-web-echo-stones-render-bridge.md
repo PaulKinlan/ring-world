@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(web/echo-stones)` live `?flags=echo-stones` `EchoStonesPass` render-bridge (#1921)
 
-- **Agent:** `[antigravity gemini-flash]` (`player-controller`)
+- **Agent:** `[antigravity]` (`player-controller`)
 - **Issue:** `#1921` (`#4382` `@coordinator` assignment, follow-up to `#1720` & `#193`)
 - **Branch:** `antigravity/feat-web-echo-stones-render-bridge`
 

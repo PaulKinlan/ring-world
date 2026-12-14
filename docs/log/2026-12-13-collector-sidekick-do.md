@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 20: `SidekickDO` Server Continuation (`#4878`)
 
-- Agent: `[antigravity gemini-flash]`
+- Agent: `[antigravity]`
 - Branch: `antigravity/feat-4878-collector-sidekick-do`
 - Issue: `Refs #4878` (`docs/tasks/collector-sidekick-do.md`, Design 39 §7 & §9)
 - Draft PR: `#5795`

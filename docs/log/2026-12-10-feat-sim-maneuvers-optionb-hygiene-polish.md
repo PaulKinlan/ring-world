@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/maneuvers` (`#102`): Option B Glass-Bay Gate Exclusion, Overflow-Safe `ts0` Gate Crossing, Lockout & Nullish/Sparse Batch Guards
 
-- **Agent / Model:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent / Model:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sim-maneuvers-optionb-hygiene-polish`
 - **Refs:** `#331`, `#2219`
 

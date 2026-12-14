@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/survey-readout` shared `/w/` URLs, origin validation, overflow-safe wrap, prototype/control-char guards & IME/hook isolation
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-survey-readout-shared-url-proto-guards`
 
 ## What I did

@@ -1,6 +1,6 @@
 # 2026-12-10: Progressive View Transitions, `focusgroup` & `interestfor` HUD helpers (`#4799` Slice 2)
 
-Tool: Antigravity (`gemini-flash`). Refs `#4799` (`docs/design/38-chrome-capabilities.md`).
+Tool: Antigravity. Refs `#4799` (`docs/design/38-chrome-capabilities.md`).
 
 ## Scope & changes
 

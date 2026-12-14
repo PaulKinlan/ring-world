@@ -195,10 +195,12 @@ describe('FrondCardLibrary colour-free 4-layer GPU loader & LOD0 WGSL (#5677)', 
     lib.destroy();
   });
 
-  it('keeps FROND_CARD_LOD0_WGSL free of discard and unsafe pow() for WebGPU uniform control flow', () => {
+  it('keeps FROND_CARD_LOD0_WGSL free of discard, unsafe pow(), and zenith tangent-flip seams', () => {
     expect(FROND_CARD_LOD0_WGSL).toContain('fn sampleFrondCardLod0');
     expect(FROND_CARD_LOD0_WGSL).toContain('textureSample(frondNormalTex');
     expect(FROND_CARD_LOD0_WGSL).toContain('textureSample(frondAtTex');
+    expect(FROND_CARD_LOD0_WGSL).toContain('nBase.z >= -0.92');
+    expect(FROND_CARD_LOD0_WGSL).not.toContain('abs(baseNormal.z) > 0.92');
     expect(FROND_CARD_LOD0_WGSL).not.toMatch(/\bdiscard\b/);
     expect(FROND_CARD_LOD0_WGSL).not.toMatch(/\bpow\s*\(/);
 

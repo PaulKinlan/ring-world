@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/sim` craft WASM, physics, step, state & system guards
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/fix-sim-craft-guards`
 - **Scope (11 files, strictly leaving `packages/sim/src/craft/chord/**` and `packages/sim/src/craft/wasm/*` binaries untouched; zero `packages/core` or lockfile edits):**
   - `packages/sim/src/craft/control.ts`

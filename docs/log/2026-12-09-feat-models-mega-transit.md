@@ -1,6 +1,6 @@
 # Session log — 2026-12-09 — `feat-models-mega-transit`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-mega-transit`
 - **Base:** `origin/main` (`6dc1e9ee`)
 

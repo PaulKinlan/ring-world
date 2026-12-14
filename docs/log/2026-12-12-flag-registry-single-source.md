@@ -1,6 +1,6 @@
 # Flag registry: one source for URL flags and the settings UI
 
-Tool: Claude Code (Sonnet 5.5). Task: none; found while working on the cylinder light sources (#4846).
+Tool: Claude Code. Task: none; found while working on the cylinder light sources (#4846).
 
 ## What I did
 

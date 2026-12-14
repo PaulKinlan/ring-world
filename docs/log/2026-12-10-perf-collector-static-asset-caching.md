@@ -1,6 +1,6 @@
 # 2026-12-10 — Collector Static Asset Caching & COOP/COEP Header Split
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+**Agent:** `[antigravity]` (`m2-world`)
 **Branch:** `antigravity/perf-collector-static-asset-caching`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-08 fix-149-render-deps
 
-Tool: Antigravity (Gemini 4 Neon). Issue #149 (`found`, `size-S`, `dependencies`), branch
+Tool: Antigravity. Issue #149 (`found`, `size-S`, `dependencies`), branch
 `antigravity/fix-149-render-deps`.
 
 ## What I did

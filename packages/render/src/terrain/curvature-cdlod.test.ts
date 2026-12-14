@@ -238,4 +238,10 @@ describe('curvature-biased CDLOD & C1 slope filtering (#5857)', () => {
       expect(wgsl).toContain('slope = sampleSlopeSmoothC1(');
     }
   });
+
+  it('includes calm distant specular in f32 and f16 terrain WGSL (#6183)', () => {
+    for (const wgsl of [TERRAIN_SHADER_WGSL, TERRAIN_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('let farSpecCalm =');
+    }
+  });
 });

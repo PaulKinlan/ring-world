@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `photo-studio.test.ts` after `#3181` registered `sea-stacks-v1` & `limestone-cenotes-v1`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/fix-photo-studio-test-22-gens`
 
 ## Root Cause

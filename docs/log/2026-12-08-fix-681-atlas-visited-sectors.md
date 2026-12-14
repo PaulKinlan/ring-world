@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #681: Persist and validate `AtlasSnapshot.visitedSectors` across reloads
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@water-border` swarm worker)
+**Tool:** `[antigravity]` (`@water-border` swarm worker)
 **Issue:** #681 (follow-up to merged contract #542 / PR #557)
 **Branch:** `antigravity/fix-681-atlas-visited-sectors`
 

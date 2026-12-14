@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/transport` Pose-Wire `ArrayBufferView` / Zero-Alloc `DataView` / Dedup & Link-Quality Guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-transport-pose-wire-link-guards`
 - **Scope:** `packages/transport/src/{presence-wire.ts,link-quality.ts,presence-wire.test.ts,link-quality.test.ts}`
 

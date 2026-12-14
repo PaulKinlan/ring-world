@@ -1,6 +1,6 @@
 # 2026-12-09 — Agent Explorer v3 (`?flags=agent-explorer`): Mission Personas, Live Perception Readout & 1-Click MCP Mission Prompt Copy
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Tool:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-agent-explorer-v3`
 
 ## What Changed

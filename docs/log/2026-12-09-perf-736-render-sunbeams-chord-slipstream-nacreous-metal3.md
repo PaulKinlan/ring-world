@@ -1,7 +1,7 @@
 # Performance & Guard Hygiene: Sunbeams, Chord Arc, Craft Slipstream & Nacreous Clouds (Apple Metal 3)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`render-trees`, `#9798`, `Refs #736, #2280`)
+- **Agent:** `[antigravity]` (`render-trees`, `#9798`, `Refs #736, #2280`)
 - **Branch:** `antigravity/perf-736-render-sunbeams-chord-slipstream-nacreous-metal3`
 
 ## Summary

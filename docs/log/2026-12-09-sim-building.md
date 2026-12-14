@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim-building` (Wave M4-C, Issue `#1370`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1370` (`task`, `size-M`, Wave M4-C)
 - **Branch:** `antigravity/feat-sim-building`
 

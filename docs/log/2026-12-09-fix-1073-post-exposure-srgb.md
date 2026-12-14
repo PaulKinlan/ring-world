@@ -1,6 +1,6 @@
 # 2026-12-09: Ground daylight post auto-exposure keyValue and use exact sRGB EOTF (#1073)
 
-**Tool / Model:** `antigravity gemini-4-neon`  
+**Tool:** `antigravity`  
 **Issue:** `#1073` (`bug`, `found`, `size-S`)  
 **Branch:** `antigravity/fix-1073-post-exposure-srgb`
 

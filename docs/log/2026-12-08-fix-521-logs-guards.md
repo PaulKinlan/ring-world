@@ -1,6 +1,6 @@
 # 2026-12-08: Fix remote fetch guards, DB discovery resilience, and CLI/loaf edge cases (#521)
 
-- **Agent:** `[antigravity render-terrain hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity render-terrain]`
 - **Issue:** `#521`
 - **Branch:** `antigravity/fix-521-logs-guards`
 

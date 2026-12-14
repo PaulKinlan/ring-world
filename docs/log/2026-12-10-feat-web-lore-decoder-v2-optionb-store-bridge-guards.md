@@ -1,7 +1,7 @@
 # Session Log: Web Lore Decoder v2 — O'Neill Option B Glass-Bay Exclusion, Pre-Parse Store Caps, Prototype-Safe MessagePort Bridge & Clean/IME Guards
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Author:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-lore-decoder-v2-optionb-store-bridge-guards`
 - **Scope:** `apps/web/src/lore-decoder/{store.ts,render-bridge.ts,boot.ts,boot.test.ts,render-bridge.test.ts}`
 

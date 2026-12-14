@@ -1,6 +1,6 @@
 # 2026-12-09 — Ringworld Shadow-Square Terminator Microclimate PR 1/2 (`#1106`, `@arcward/sim`)
 
-- **Agent:** `[antigravity gemini-4-neon-xhigh]` (swarm worker `light`)
+- **Agent:** `[antigravity]` (swarm worker `light`)
 - **Task / Issue:** `docs/tasks/terminator-microclimate.md`, `Refs #1106` (PR 1/2: deterministic sim solver & auto-discovered sim system)
 - **Branch:** `antigravity/feat-1106-terminator-weather-p1`
 

@@ -1,6 +1,6 @@
 # 2026-12-13: Record Accepted Decision & Design 74 for Waves 43–45
 
-- **Author:** `[antigravity gemini-flash]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/docs-waves-43-45-decision` (branched off `75f89b02b`)
 - **Refs:** `#5853`, `#5854`, `#5855`, `#5856`, `#5857`, `#5859`, `#5860`
 

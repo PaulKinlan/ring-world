@@ -1,6 +1,6 @@
 # 2026-12-10: Harden `@arcward/sim` worker lifecycle, replay recovery, and message validation
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-worker-lifecycle-recovery-hygiene-polish`
 - **Scope (`3` files):**
   - `packages/sim/src/worker.ts`

@@ -1,6 +1,6 @@
 # 2026-12-10 — 27th Procedural AudioWorklet `excavation-bed` (`packages/audio/src/excavation-bed/`, `arcward-excavation-bed`)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-audio-excavation-bed`
 
 ## What changed

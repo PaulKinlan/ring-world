@@ -1,6 +1,6 @@
 # Defensive Guards: Web UX Helpers & Audio Probing (`apps/web`)
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Date:** `2026-12-09`
 - **Branch:** `antigravity/fix-web-ux-helpers-guards`
 

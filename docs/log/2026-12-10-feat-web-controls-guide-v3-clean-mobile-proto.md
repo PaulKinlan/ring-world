@@ -1,7 +1,7 @@
 # Session Log: Web Controls Guide v3 — Mobile Compass Clearance, 4-Selector Clean View & Prototype/Byte Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-controls-guide-v3-clean-mobile-proto`
 - **Scope (`5` files, strictly `apps/web/src/controls-guide/**` + this new log):**
   - `apps/web/src/controls-guide/bindings.ts`

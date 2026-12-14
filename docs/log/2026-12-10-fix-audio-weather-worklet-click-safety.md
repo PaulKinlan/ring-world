@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #99: Core `@arcward/audio` Weather Worklet & Click-Free `setVolume` Hardening (`packages/audio/src/weather/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Task:** Harden `packages/audio/src/weather/{start.ts,worklet.ts}` with click-free mid-ramp AudioParam smoothing, nullish option/message/output guards, and telemetry isolation.
 
 ## What Changed

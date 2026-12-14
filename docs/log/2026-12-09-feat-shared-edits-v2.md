@@ -1,6 +1,6 @@
 # 2026-12-09 — Shared Edits v2: AI-Agent vs Human Attribution Badges, Activity Filter & O'Neill Window-Strip Placement Guard (`?flags=shared-edits`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Author:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-shared-edits-v2`
 - **Scope:** Strictly inside `apps/web/src/shared-edits/{types,client,boot,shared-edits-hud.test,shared-edits.browser.test}.ts` + this log file. Zero edits to `apps/web/src/flags/shared-edits.ts`, `apps/collector/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`. Zero new HUD pills; `#2605` exact `.aw-se-root` placement (`top: 60px; left: 50%; transform: translateX(-50%);`) preserved byte-for-byte; cold-boot bundle-diet unchanged.
 

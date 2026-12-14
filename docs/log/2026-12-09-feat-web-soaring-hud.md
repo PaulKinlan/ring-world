@@ -1,6 +1,6 @@
 # 2026-12-09 — Sailplane Total-Energy Variometer & Cross-Country Soaring HUD (`?flags=soaring-hud`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/feat-web-soaring-hud`
 - **Scope:** Strictly 6 new files inside `apps/web/src/soaring-hud/**`, `apps/web/src/flags/soaring-hud.ts`, and this log (zero edits to `packages/core`, `flag-hub/`, `webmcp/`, `habitat-telemetry/`, `ring-atlas/`, `shared-edits/`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

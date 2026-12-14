@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1779: `sim/presence` typed-array bounds, `viewerSNorm`/count overflow & `demo-feed` guards
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Issue:** #1779
 - **Branch:** `antigravity/fix-1779-sim-presence-guards`
 

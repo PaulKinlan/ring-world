@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix worldgen transit A* binary heap capacity growth, canonical station ID parsing & non-finite ringPosFromAbs guards (#1491)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1491
 - **Branch:** `antigravity/fix-1491-worldgen-transit-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — render-sky (`#32`)
 
-**Agent:** Antigravity (Gemini 4 Neon XHigh)  
+**Agent:** Antigravity  
 **Branch:** `antigravity/render-sky-1`  
 **PR:** #139 (`Closes #32`)  
 **Task:** `docs/tasks/render-sky.md`

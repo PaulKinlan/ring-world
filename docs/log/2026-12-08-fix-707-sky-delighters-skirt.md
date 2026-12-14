@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix re-init GPU leaks, stale bind groups, descriptor allocation, and NaN guards in `sky`, `sky-delighters`, and `horizon-skirt` (`#707`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`), swarm worker `render-sky`
+- **Tool:** Antigravity, swarm worker `render-sky`
 - **Issue:** `#707` (`Closes #707`)
 - **Branch:** `antigravity/fix-707-sky-delighters-skirt` (from `origin/main` `3a05f43`)
 

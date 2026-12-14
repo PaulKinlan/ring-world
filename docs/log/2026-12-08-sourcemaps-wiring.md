@@ -1,6 +1,6 @@
 # Wire source map resolution and private deploy maps in collector (#37 PR 2)
 
-- **Tool / model:** Antigravity (`gemini-4-neon-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #37 (PR 2 of 2; follows merged PR #164)
 - **Branch:** `antigravity/sourcemaps-2-wiring`

@@ -1,6 +1,6 @@
 # Session log — Issue #747: optimize WaterPass GPU budget on Apple Metal 3
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-08
 - **Branch:** `antigravity/perf-747-water-gpu-budget`
 - **Closes:** #747

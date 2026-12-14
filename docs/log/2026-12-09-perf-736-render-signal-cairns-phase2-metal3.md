@@ -1,7 +1,7 @@
 # Log: SignalCairnsPass Phase 2 Apple Metal 3 Optimization (`Refs #736, #2280`)
 
 **Date:** 2026-12-09  
-**Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`, `@render-post`)  
+**Tool:** Antigravity (`[antigravity]`, `@render-post`)  
 **Branch:** `antigravity/perf-736-render-signal-cairns-phase2-metal3` (based on `origin/main@5ab6c915`)  
 **Task / Scope:** Optimize `SignalCairnsPass` (`packages/render/src/signal-cairns/{cairns.wgsl,pass.ts,pass.test.ts}`) with real Apple Metal 3 ABBA profiling, pipeline specialization overrides, and Metal 3 + SwiftShader `rgba16float` parity verification.
 

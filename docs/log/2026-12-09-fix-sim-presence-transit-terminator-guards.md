@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/sim` presence, transit, and weather-terminator boundaries
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `@water-border`)
+- **Agent:** `[antigravity]` (swarm worker `@water-border`)
 - **Branch:** `antigravity/fix-sim-presence-transit-terminator-guards`
 - **Scope:** `packages/sim/src/{presence/{cluster,demo-feed,wasm/index,presence.test},transit/{kinematics,state,transit.test},weather-terminator/{field,state,weather-terminator.test}}.ts` (zero `.wat`/`.wasm` binary edits)
 

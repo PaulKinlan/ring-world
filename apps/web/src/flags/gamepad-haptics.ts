@@ -4,6 +4,7 @@
 import { obs } from '@arcward/obs';
 import type { GamepadHapticsController } from '../immersion/gamepad-haptics.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const GAMEPAD_HAPTICS_FLAG = 'gamepad-haptics';
 
@@ -52,11 +53,14 @@ const flag: FeatureFlag = {
       }
     };
 
+    const explicit = isExplicitFlag(app, GAMEPAD_HAPTICS_FLAG);
+
     const load = (): void => {
       if (stopped || loading || ctrl) return;
       loading = true;
       detachPadWake();
-      void import('../immersion/gamepad-haptics.ts').then(
+      mountLazyFlag(
+        () => import('../immersion/gamepad-haptics.ts'),
         ({ attachGamepadHaptics }) => {
           loading = false;
           if (stopped) return;
@@ -67,14 +71,18 @@ const flag: FeatureFlag = {
           }
           ctrl = next;
         },
-        (err: unknown) => {
-          loading = false;
-          if (!stopped) obs.error(err, { kind: 'gamepad-haptics.load' });
+        {
+          isStopped: () => stopped,
+          onError: (err) => {
+            loading = false;
+            if (!stopped) obs.error(err, { kind: 'gamepad-haptics.load' });
+          },
+          ...(explicit ? { priority: 'high' as const } : {}),
         },
       );
     };
 
-    if (isExplicitFlag(app, GAMEPAD_HAPTICS_FLAG) || hasAnyConnectedPad()) {
+    if (explicit || hasAnyConnectedPad()) {
       load();
     } else if (win && typeof win.addEventListener === 'function') {
       try {

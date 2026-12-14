@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Habitat Telemetry, First Light & Living Explore Hardening (`PR #122`)
 
-- **Tool / Model:** Antigravity (`antigravity gemini-4-neon`, swarm worker `markings-ui`)
+- **Tool:** Antigravity (`antigravity`, swarm worker `markings-ui`)
 - **Branch:** `antigravity/feat-web-telemetry-onboarding-living-hardening`
 - **Scope (`10` files, `9 M` + `1 A`):**
   - `apps/web/src/habitat-telemetry/{model,boot,habitat-telemetry.test}.ts`

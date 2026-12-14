@@ -1,6 +1,6 @@
 # 2026-12-10 — Batch-Publish 8 New M3/M4/M5/M6 Procedural 3D Models (`67 -> 75` Runtime GLBs)
 
-- **Agent / Tool:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent / Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-67-to-75-batch`
 - **Scope:** Strictly `assets/models/**` (8 new `.glb`s, 8 paired `SOURCE.md` provenance files per Rule 5, strictly additive `assets/models/manifest.json`) + this log.
 

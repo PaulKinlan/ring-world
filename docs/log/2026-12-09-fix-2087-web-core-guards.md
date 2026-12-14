@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2087: Harden `quality.ts`, `keyboard-guards.ts`, and `workers/render-bridges.ts`
 
-**Agent:** antigravity gemini-4-neon (`@water-border`)  
+**Agent:** antigravity previous model (`@water-border`)  
 **Issue:** #2087  
 **Branch:** `antigravity/fix-2087-web-core-utils-guards`
 

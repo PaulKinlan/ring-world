@@ -1,6 +1,6 @@
 # 2026-12-09 — Multiplayer Phase-3 Authoritative Shared Edits (`dig` & `build` D1 Store, Compaction & Rollback)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-collector-shared-edits`
 
 ## What changed

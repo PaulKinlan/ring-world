@@ -1,6 +1,6 @@
 # 2026-12-08: Task spec for `#181` (`sim-crash-replay`) and telemetry privacy question
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 - **Ref:** `#181` (*Idea: Deterministic 30-Second Input-Ring Crash Replays for Error Reports*)
 - **Branch:** `antigravity/docs-crash-replay-spec`
 

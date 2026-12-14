@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Interior Nocturnal Opposite-Strip City Glow & Axial-Hub Beacons (`?flags=cylinder-cityglow`, `feat-render-cylinder-cityglow`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Agent:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-cylinder-cityglow`
 
 ## Summary

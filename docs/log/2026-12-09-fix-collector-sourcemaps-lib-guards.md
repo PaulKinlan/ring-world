@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `apps/collector` sourcemaps & lib guards
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Scope:** `apps/collector/src/{sourcemaps/{vlq,map,frames,resolve,store,sourcemaps.test},lib/{body,fingerprint,privacy,rate-limit,lib.test}}.ts` (100% disjoint from all open PRs/claims).
 
 ## What changed

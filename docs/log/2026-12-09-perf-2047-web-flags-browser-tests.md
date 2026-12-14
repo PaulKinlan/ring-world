@@ -1,7 +1,7 @@
 # Session Log: Accelerate `@arcward/web` Flag Browser Tests (#2047)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Agent:** `[antigravity]` (`light`)
 - **Branch:** `antigravity/perf-2047-web-flags-browser-tests` (`Refs #2047`)
 - **Scope:** `apps/web/src/flags/*.browser.test.ts` (`6` slowest non-GPU mocked-worker browser suites; `0` runtime `apps/web/src/flags/*.ts` edits, `0` core/workflow/index edits)
 

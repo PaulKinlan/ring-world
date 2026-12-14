@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Craft Bridge, Envelope, Audio & Soundscape Hardening (`apps/web/src/craft/**`)
 
-Tool / model: `antigravity gemini-4-neon`
+Tool / model: `antigravity`
 Branch: `antigravity/feat-craft-web-optionb-overflow-isolation`
 
 ## What changed

@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Nocturnal Mesospheric Red Sprites & Blue Jets (`?flags=upper-sprites`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-upper-sprites`
 - **Feature Flag:** `?flags=upper-sprites` (default OFF; zero impact on `main` when flag is unset)
 - **Pass Order:** `UPPER_SPRITES_PASS_ORDER = PASS_ORDER.clouds + 88` (`398`, strictly unused)

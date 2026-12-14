@@ -1,6 +1,6 @@
 # 2026-12-09 — Hand-written WAT/WASM Naive Surface Nets kernel (`Closes #1094`)
 
-- **Agent:** `[antigravity gemini-4-neon-xhigh]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-1094-digging-wasm`
 - **Issue:** `Closes #1094`
 

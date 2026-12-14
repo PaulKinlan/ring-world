@@ -1,6 +1,6 @@
 # Prototype #1 Slice 1B: Wire Amortized Toroidal Terrain Material Clipmap into TerrainPass (`Refs #5376, Refs #4722`)
 
-Author: `[antigravity gemini-4-hydrogen]`
+Author: `[antigravity]`
 
 ## Summary
 

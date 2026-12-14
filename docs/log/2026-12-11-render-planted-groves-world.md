@@ -1,6 +1,6 @@
 # 2026-12-11 render-planted-groves-world (#5133)
 
-Tool: Claude Code (Opus 5.5), project thread "Draw planted groves in the world".
+Tool: Claude Code, project thread "Draw planted groves in the world".
 
 ## What I did
 

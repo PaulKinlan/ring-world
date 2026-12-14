@@ -1,7 +1,7 @@
 # Session log: Fix DepthProbePass TAA dynres unprojection, OOM buffer rollback, and encode error recovery (#1331)
 
 - **Date:** 2026-12-09
-- **Agent:** Antigravity (Gemini 4 Neon, `bank-lip`)
+- **Agent:** Antigravity
 - **Issue:** #1331
 - **Branch:** `antigravity/fix-1331-depth-probe-dynres`
 

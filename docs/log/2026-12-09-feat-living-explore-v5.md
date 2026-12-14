@@ -1,6 +1,6 @@
 # 2026-12-09 — Living Explore v5 (`?flags=living-explore`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Tool:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/feat-living-explore-v5`
 - **Scope:** Strictly inside `apps/web/src/living-explore/{compose,boot,living-explore.test,living-explore.browser.test}.ts` + this log file (zero edits to `apps/web/src/flags/living-explore.ts`, `packages/core`, `packages/render/`, or other HUD modules; cold-boot-diet safe; ZERO new HUD pills; preserves `#2495` exact `.aw-explore-modes` dock placement `top: 12px; right: 168px;` and `Alt+Shift+L` shortcut byte-for-byte).
 

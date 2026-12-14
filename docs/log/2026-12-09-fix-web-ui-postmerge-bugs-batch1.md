@@ -1,6 +1,6 @@
 # Fix Web UI Post-Merge Bugs Batch 1 (`Closes #2762`, `Closes #2972`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-web-ui-postmerge-bugs-batch1`
 - **Base `origin/main`:** `36c2ac873a9bb9c9cd2f917222f02a152c3fbf5d`
