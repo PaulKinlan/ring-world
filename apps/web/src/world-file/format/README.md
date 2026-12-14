@@ -13,8 +13,10 @@ const report = await importWorld(file.stream(), { mode: 'merge' });
 // then reload the page: stores keep data in memory
 ```
 
-Every refusal is a `WorldFileError` with a `code` and a message fit to show a player. A
-refused file changes nothing. Nothing in the page imports this folder yet (buttons: #4914).
+Every refusal is a `WorldFileError` with a `code` and a message fit to show a player. Validation
+failures change nothing. A write failure triggers rollback and verification. If a
+`WorldRecoveryError` is thrown, keep the page open and call `await error.retry()`
+after storage recovers. Only a true result confirms restoration. Backups live in memory.
 
 Changing the layout: raise `WORLD_FILE_FORMAT_VERSION`, add an upgrader for the old version
 to `WORLD_FILE_UPGRADERS`, and update the design section in the same pull request.

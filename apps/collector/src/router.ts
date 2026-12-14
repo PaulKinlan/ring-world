@@ -31,6 +31,7 @@ import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handlePerfRun, PERF_RUN_ENDPOINT } from './routes/perf-run.ts';
+import { handlePlayerReport, PLAYER_REPORT_ENDPOINT } from './routes/player-reports.ts';
 import { handleReports } from './routes/reports.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
@@ -464,6 +465,8 @@ export async function route(request: Request, env: Env): Promise<Response> {
         return handlePerfRun(request, env);
       case REPORTS_ENDPOINT:
         return handleReports(request, env);
+      case PLAYER_REPORT_ENDPOINT:
+        return handlePlayerReport(request, env);
       case HEALTH_ENDPOINT:
         return handleHealth(request, env);
       case OG_CARD_ENDPOINT:
