@@ -23,6 +23,7 @@ import {
   readFailure,
   regionRefresh,
 } from '../shared-world/region-refresh.ts';
+import { jsonHeadersWithRingSpec, RingSpecHeaders } from '../shared-world/ring-spec-header.ts';
 import { neighborRegionCoords, type SharedWorldRegionCoord } from '../shared-world/types.ts';
 import { keepOp, reportedBuild } from './moderation.ts';
 import {
@@ -71,6 +72,7 @@ function addBoundedSeq(set: Set<number>, seq: number): void {
 export interface SharedEditsClientOptions {
   readonly origin?: string;
   readonly ringKey?: string;
+  readonly ringSpecHeader?: string; // proves ringKey to the collector (#5901)
   readonly circumferenceM?: number;
   readonly ends?: 'rim' | 'caps';
   readonly bands?: number;
@@ -194,6 +196,7 @@ export class SharedEditsClient {
   readonly #pendingReplies = new Map<number, (result: unknown) => void>();
 
   #ringKey: string;
+  readonly #specHeaders = new RingSpecHeaders();
   #circumferenceM: number;
   #ends: 'rim' | 'caps';
   #bands: number | undefined;
@@ -261,6 +264,7 @@ export class SharedEditsClient {
     this.#origin = normalizeOrigin(safeOpts.origin);
     this.#ringKey =
       typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey.trim().toLowerCase() : '';
+    this.#specHeaders.remember(this.#ringKey, safeOpts.ringSpecHeader);
     this.#circumferenceM =
       typeof safeOpts.circumferenceM === 'number' &&
       Number.isFinite(safeOpts.circumferenceM) &&
@@ -502,9 +506,11 @@ export class SharedEditsClient {
       readonly bands?: number;
       readonly generator?: string;
     },
+    ringSpecHeader?: string,
   ): void {
     if (this.#stopped) return;
     const nextKey = typeof ringKey === 'string' ? ringKey.trim().toLowerCase() : '';
+    this.#specHeaders.remember(nextKey, ringSpecHeader);
     const nextCirc =
       typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0
         ? circumferenceM
@@ -587,10 +593,7 @@ export class SharedEditsClient {
     this.#emitStatus();
   }
 
-  /**
-   * Validates a dig/build op client-side, applies it optimistically to the local delta overlay,
-   * and queues it for `POST /_/w/:ringKey/edits` strictly when on a `/w/<ring>` shared world.
-   */
+  /** Validates a dig/build op, applies it to the local overlay, and queues it for /w/ sync. */
   submitEdit(input: SharedEditOpInput): SubmitEditClientResult {
     if (this.#stopped) return { ok: false, error: 'shared-edits client is stopped' };
     const generatedId = `ed-${this.#now().toString(36)}-${this.#opCounter++}`;
@@ -728,7 +731,7 @@ export class SharedEditsClient {
           const res = await fetchFn(url, {
             method: 'POST',
             credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeadersWithRingSpec(this.#specHeaders.get(item.ringKey)),
             body: JSON.stringify(body),
           });
           if (this.#stopped || this.#ringKey !== item.ringKey) break;
@@ -995,10 +998,7 @@ export class SharedEditsClient {
     return { applied, nextSeq: nextCursor, ...(hasMore && { hasMore }) };
   }
 
-  /**
-   * Undoes the local author's most recent pending or confirmed edit immediately.
-   * Cancels pending queue entries before network send, or removes confirmed local overlay entries.
-   */
+  /** Undoes the local author's latest edit: cancels it if still queued, else drops it locally. */
   undoLastLocalOp(): SharedEditOverlayEntry | null {
     if (this.#stopped) return null;
     // Prefer undoing the newest pending optimistic edit first.
