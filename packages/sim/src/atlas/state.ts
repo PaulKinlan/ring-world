@@ -1,5 +1,4 @@
 // Per-world atlas runtime, walking-scale query cache, feature source binding and survey hook.
-import { SECTOR_I_LIMIT, SECTOR_J_LIMIT } from '@arcward/address';
 import {
   type AtlasSnapshot,
   deltaPosS,
@@ -17,7 +16,7 @@ import {
   type Waypoint,
 } from '@arcward/core';
 import { nowEpoch } from '@arcward/obs';
-import { ringKey, sectorSizeM } from '@arcward/ringspec';
+import { ringKey, sectorCounts, sectorOffsetAt, sectorSizeM } from '@arcward/ringspec';
 import { featuresNear } from '@arcward/worldgen';
 import type { View, World } from '../core/types.ts';
 import { EYE_HEIGHT_M } from '../player/capsule.ts';
@@ -210,17 +209,12 @@ function activeAtlas(rt: AtlasRuntime, ring: RingSpec): RingAtlas {
   if (!rt.atlas || rt.lastRing !== ring || rt.atlas.ringKey !== key) {
     const rawSize = sectorSizeM(ring);
     const size = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 1;
-    const circ =
-      Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
-    const width = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
+    const counts = sectorCounts(ring);
     rt.atlas = new RingAtlas(key, rt.waypointIds);
     rt.lastRing = ring;
     rt.sectorSize = size;
-    rt.alongCount = circ > 0 ? Math.min(Math.max(1, Math.ceil(circ / size)), SECTOR_I_LIMIT) : 1;
-    rt.maxAbsJ =
-      width > 0
-        ? Math.min(Math.max(0, Math.ceil(width / (2 * size) + 0.5) - 1), SECTOR_J_LIMIT - 1)
-        : 0;
+    rt.alongCount = counts.along;
+    rt.maxAbsJ = counts.maxAbsJ;
     rt.hasCell = false;
     rt.hasWalkSector = false;
     rt.cellFeatures.length = 0;
@@ -492,12 +486,7 @@ export function stepAtlas(world: World): void {
   const cellChanged = !rt.hasCell || rt.cellS !== cellS || rt.cellU !== cellU;
 
   if (isStandingOnGround(world)) {
-    const halfW = W * 0.5;
-    const along = safeAlongM(wrappedPos, C);
-    const u = Math.min(Math.max(wrappedPos.u, -halfW), halfW);
-    const i = Math.min(Math.floor(along / rt.sectorSize), rt.alongCount - 1);
-    const rawJ = Math.min(Math.max(Math.floor(u / rt.sectorSize + 0.5), -rt.maxAbsJ), rt.maxAbsJ);
-    const j = rawJ === 0 ? 0 : rawJ;
+    const { i, j } = sectorOffsetAt(ring, wrappedPos);
     if (!rt.hasWalkSector || rt.walkSectorI !== i || rt.walkSectorJ !== j) {
       atlas.visitSector(i, j);
       rt.walkSectorI = i;
