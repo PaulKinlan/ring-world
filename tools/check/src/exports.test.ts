@@ -6,6 +6,7 @@ import {
   analyzePackageBarrel,
   canonicalizeBarrelSource,
   checkExports,
+  compareBiomeNatural,
   discoverPublicSubpaths,
   renderPublicBarrel,
   syncWorkspaceExports,
@@ -139,5 +140,54 @@ describe('tools/check/exports (#1495)', () => {
   it('passes cleanly on the real Arcward workspace', () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(checkExports(repoRoot)).toEqual([]);
+  });
+
+  it('orders hyphenated and nested public.ts subpaths identically to Biome organizeImports (#6044)', () => {
+    const root = makeTempWorkspace();
+    try {
+      const pkgDir = join(root, 'packages/hyphen');
+      for (const sub of [
+        'survival-camps',
+        'survival',
+        'survival/nested',
+        'survival_extra',
+        'a10',
+        'a2',
+        'a1',
+      ]) {
+        mkdirSync(join(pkgDir, 'src', sub), { recursive: true });
+        writeFileSync(
+          join(pkgDir, 'src', sub, 'public.ts'),
+          `export const val_${sub.replace(/[^a-z0-9]/gi, '_')} = 1;\n`,
+        );
+      }
+      writeFileSync(
+        join(pkgDir, 'package.json'),
+        JSON.stringify({ name: '@arcward/hyphen', arcward: { layer: 2 } }),
+      );
+
+      const subpaths = discoverPublicSubpaths(join(pkgDir, 'src'));
+      expect(subpaths).toEqual([
+        './a1/public.ts',
+        './a2/public.ts',
+        './a10/public.ts',
+        './survival/nested/public.ts',
+        './survival/public.ts',
+        './survival_extra/public.ts',
+        './survival-camps/public.ts',
+      ]);
+
+      const barrel = renderPublicBarrel('@arcward/hyphen', 'packages/hyphen', subpaths);
+      writeFileSync(join(pkgDir, 'src/index.ts'), barrel);
+      expect(checkExports(root)).toEqual([]);
+
+      const analysis = analyzePackageBarrel(root, '@arcward/hyphen', 'packages/hyphen');
+      expect(analysis?.outOfOrder).toBe(false);
+
+      expect(compareBiomeNatural('./a1/public.ts', './a01/public.ts')).toBeLessThan(0);
+      expect(compareBiomeNatural('./Survival/public.ts', './survival/public.ts')).toBeLessThan(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
