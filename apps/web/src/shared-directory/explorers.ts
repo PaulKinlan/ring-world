@@ -7,7 +7,7 @@ function own(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
-function toNonNegInt(v: unknown): number {
+export function toNonNegInt(v: unknown): number {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return 0;
   return Math.floor(v);
 }

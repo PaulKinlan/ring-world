@@ -1,6 +1,6 @@
 // Pure data model, sanitization, URL safety, and privacy-first client for
 // `?flags=shared-directory` — Shared-Worlds Active Directory (`GET /_/w/directory`).
-import { parseDirectoryExplorerMeta } from './explorers.ts';
+import { parseDirectoryExplorerMeta, toNonNegInt } from './explorers.ts';
 
 export const SHARED_DIRECTORY_FLAG = 'shared-directory';
 /** Collision-free shortcut (`Alt+Shift+7`) avoiding all occupied `Alt+Shift+A..Z`, `8`, and `9`. */
@@ -339,11 +339,6 @@ export function buildJoinSharedWorldUrl(rawRingKey: unknown): string | null {
   return isSafeRelativeUrl(url) ? url : null;
 }
 
-function toNonNegInt(v: unknown): number {
-  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return 0;
-  return Math.floor(v);
-}
-
 /** Parses `GET /_/w/directory` JSON payloads safely into deduplicated, activity-sorted entries. */
 export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[] {
   let rawList: unknown = null;
@@ -377,10 +372,9 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
 
     const hab = inferHabitatAndGenerator(slug, rec);
     const agentOpCount = toNonNegInt(own(rec, 'agentOpCount') ?? own(rec, 'agent_op_count'));
-    const explorerMeta = parseDirectoryExplorerMeta(rec);
     const entry: SharedDirectoryEntry = {
       ringKey: slug,
-      ...explorerMeta,
+      ...parseDirectoryExplorerMeta(rec),
       worldOpCount: toNonNegInt(own(rec, 'worldOpCount') ?? own(rec, 'world_op_count')),
       editOpCount: toNonNegInt(own(rec, 'editOpCount') ?? own(rec, 'edit_op_count')),
       regionCount: toNonNegInt(own(rec, 'regionCount') ?? own(rec, 'region_count')),
