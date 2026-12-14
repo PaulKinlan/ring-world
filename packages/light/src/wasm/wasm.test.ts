@@ -483,4 +483,102 @@ describe('light WAT/WASM kernel (#1599)', () => {
       vi.resetModules();
     }
   });
+
+  it('uses Fixed-Width f64x2 v128 SIMD with zero Relaxed SIMD and invalidates WeakMap caches on mutation (#6099)', () => {
+    const watSource = readFileSync(join(wasmDir, 'light-kernel.wat'), 'utf8');
+    const wasmBytes = readFileSync(wasmPath);
+    expect(watSource).toContain('v128');
+    expect(watSource).toContain('f64x2.mul');
+    expect(watSource).not.toMatch(/relaxed_/i);
+    // Binary contains Fixed-Width SIMD prefix (0xfd).
+    expect(wasmBytes.includes(0xfd)).toBe(true);
+
+    // Odd & even batch counts across tail-lane scalar fallbacks (`$pair = 0` and `$pair = 1`) match TS 0-ULP.
+    const sq = ringSpecFromName('odd-sq', presets.great).spec;
+    const orb = ringSpecFromName('odd-orb', presets.orbital).spec;
+    const ax = makeArtificial('axis-line', 0.42, 'odd-ax');
+    const tr = makeArtificial('track-sun', 0.37, 'odd-tr');
+    for (const n of [1, 2, 3, 5, 17]) {
+      const s = new Float64Array(n);
+      const u = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        s[i] = ((i + 0.37) / n) * sq.circumferenceM;
+        u[i] = (i - 2) * 1200;
+      }
+      const dxW = new Float64Array(n);
+      const dyW = new Float64Array(n);
+      const dzW = new Float64Array(n);
+      const visW = new Float64Array(n);
+      const skyW = new Float64Array(n);
+      const dxT = new Float64Array(n);
+      const dyT = new Float64Array(n);
+      const dzT = new Float64Array(n);
+      const visT = new Float64Array(n);
+      const skyT = new Float64Array(n);
+
+      for (const spec of [sq, orb, ax, tr]) {
+        setForceLightTsFallback(false);
+        lightAtBatchInto(spec, s, u, 4321.25, dxW, dyW, dzW, visW, skyW, n, 0b101);
+        setForceLightTsFallback(true);
+        lightAtBatchInto(spec, s, u, 4321.25, dxT, dyT, dzT, visT, skyT, n, 0b101);
+        for (let i = 0; i < n; i++) {
+          const ctx = `odd(${spec.light.kind},n=${n})[${i}]`;
+          expectBitEqual(dxW[i] as number, dxT[i] as number, `${ctx}.x`);
+          expectBitEqual(dyW[i] as number, dyT[i] as number, `${ctx}.y`);
+          expectBitEqual(dzW[i] as number, dzT[i] as number, `${ctx}.z`);
+          expectBitEqual(visW[i] as number, visT[i] as number, `${ctx}.vis`);
+          expectBitEqual(skyW[i] as number, skyT[i] as number, `${ctx}.sky`);
+        }
+      }
+    }
+
+    // Mutating RingSpec fields in-place invalidates WeakMap caches cleanly across both WASM & TS.
+    const mutableSq = structuredClone(sq);
+    const mutableOrb = structuredClone(orb);
+    const sampleW = createLightSample();
+    const sampleT = createLightSample();
+    const uBufW = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const uBufT = new Float32Array(LIGHT_BLOCK_FLOATS);
+
+    // Prime caches, then mutate plates.count, plates.periodS, spec.widthM, and orbit.tiltRad.
+    lightAtInto(mutableSq, mutableSq.circumferenceM * 0.21, 500, 1200, sampleW);
+    lightUniforms(mutableSq, 1200, uBufW);
+    if (mutableSq.light.kind !== 'squares') throw new Error('expected squares');
+    mutableSq.light.plates.count = 8;
+    mutableSq.light.plates.periodS = 180_000;
+    mutableSq.widthM = 95_000;
+
+    setForceLightTsFallback(false);
+    lightAtInto(mutableSq, mutableSq.circumferenceM * 0.21, 500, 1200, sampleW);
+    lightUniforms(mutableSq, 1200, uBufW);
+    setForceLightTsFallback(true);
+    lightAtInto(mutableSq, mutableSq.circumferenceM * 0.21, 500, 1200, sampleT);
+    lightUniforms(mutableSq, 1200, uBufT);
+    expectBitEqual(sampleW.sunVisible, sampleT.sunVisible, 'mutated-sq.vis');
+    expectBitEqual(sampleW.skyLight, sampleT.skyLight, 'mutated-sq.sky');
+    expect(uBufW).toEqual(uBufT);
+
+    // Mutating plates.periodS -> 0 switches cleanly to the frozen TS fallback.
+    mutableSq.light.plates.periodS = 0;
+    setForceLightTsFallback(false);
+    lightAtInto(mutableSq, mutableSq.circumferenceM * 0.37, 500, 1200, sampleW);
+    setForceLightTsFallback(true);
+    lightAtInto(mutableSq, mutableSq.circumferenceM * 0.37, 500, 1200, sampleT);
+    expectBitEqual(sampleW.sunVisible, sampleT.sunVisible, 'mutated-frozen-sq.vis');
+
+    // Mutating orbital tiltRad updates both scalar WASM and uniform packing.
+    setForceLightTsFallback(false);
+    lightAtInto(mutableOrb, mutableOrb.circumferenceM * 0.14, 0, 900, sampleW);
+    lightUniforms(mutableOrb, 900, uBufW);
+    if (mutableOrb.light.kind !== 'orbital') throw new Error('expected orbital');
+    mutableOrb.light.orbit.tiltRad = 0.42;
+    lightAtInto(mutableOrb, mutableOrb.circumferenceM * 0.14, 0, 900, sampleW);
+    lightUniforms(mutableOrb, 900, uBufW);
+    setForceLightTsFallback(true);
+    lightAtInto(mutableOrb, mutableOrb.circumferenceM * 0.14, 0, 900, sampleT);
+    lightUniforms(mutableOrb, 900, uBufT);
+    expectBitEqual(sampleW.sunDirLocal[1], sampleT.sunDirLocal[1], 'mutated-orb.y');
+    expectBitEqual(sampleW.sunVisible, sampleT.sunVisible, 'mutated-orb.vis');
+    expect(uBufW).toEqual(uBufT);
+  });
 });
