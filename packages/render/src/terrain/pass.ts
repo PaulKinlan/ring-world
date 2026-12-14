@@ -32,6 +32,7 @@ import {
   type TileData,
   type TileKey,
   tileEdgeM,
+  tileKeyString,
   tilesAround,
   type ViewState,
   wrapTs,
@@ -606,11 +607,13 @@ export class TerrainPass implements RenderPass {
   #lastDrawn = 0;
   #lastEncodeCpuMs = 0;
   #smoothedRefH: number | null = null;
+  #refHHadSlot = false;
   #refHRingKey: RingKey = '';
   #refHLastTs0 = 0;
   #refHLastS = 0;
   #refHLastU = 0;
   #refHLastH = 0;
+  readonly #preloadedTiles = new Map<string, TileData>();
   readonly #seasonLook: SeasonLook = createSeasonLook();
   readonly #uploadLayer = (layer: number, data: TileData): void => {
     this.#cache?.uploadLayer(layer, data);
@@ -726,6 +729,7 @@ export class TerrainPass implements RenderPass {
     const slot = cache.pool.allocate(data, this.#frame);
     if (!slot) return false;
     this.#uploadLayer(slot.layer, data);
+    this.#preloadedTiles.set(tileKeyString(data.key), data);
     return true;
   }
 
@@ -1359,6 +1363,9 @@ export class TerrainPass implements RenderPass {
       this.#streamer.reset();
       this.#resetVelocity();
       this.#cache?.clear();
+      this.#preloadedTiles.clear();
+      this.#smoothedRefH = null;
+      this.#refHHadSlot = false;
       this.#digCutouts.length = 0;
       this.#digCutoutActiveCount = 0;
       this.#clipmap?.invalidateAll();
@@ -2238,7 +2245,15 @@ export class TerrainPass implements RenderPass {
       this.#quality = ctx.quality;
       this.#paramsData[8] = detailLevelFor(ctx.quality, this.#detailEnabled);
       this.#surfaces?.setQuality(ctx.quality);
+      const prevGen = cache.generation;
       cache.reconfigure(this.#resolveCacheConfig(device, ctx.quality));
+      if (cache.generation !== prevGen && this.#preloadedTiles.size > 0) {
+        for (const tile of this.#preloadedTiles.values()) {
+          if (tile.ringKey && this.#ringKey && tile.ringKey !== this.#ringKey) continue;
+          const slot = cache.pool.allocate(tile, this.#frame);
+          if (slot) this.#uploadLayer(slot.layer, tile);
+        }
+      }
     }
     const surfaces = this.#surfaces;
     if (
@@ -2404,8 +2419,9 @@ export class TerrainPass implements RenderPass {
       : this.#quality === 'high'
         ? FAR_COARSE_MESH_MIN_LEVEL_HIGH
         : FAR_COARSE_MESH_MIN_LEVEL_LOW;
-    const coarseMinLevel = baseCoarseMinLevel + finestActiveLevel;
-    const farCoarseMinLevel = baseFarCoarseMinLevel + finestActiveLevel;
+    const altShift = finestActiveLevel >= 3 ? finestActiveLevel - 2 : 0;
+    const coarseMinLevel = baseCoarseMinLevel + altShift;
+    const farCoarseMinLevel = baseFarCoarseMinLevel + altShift;
     const surfacesFarMinSq =
       isCappedCylinder && this.#quality === 'low'
         ? PREPASS_NEAR_RADIUS_SQ
@@ -2692,6 +2708,9 @@ export class TerrainPass implements RenderPass {
     this.#clipmap = null;
     this.#rimEdge.destroy();
     this.#cache?.destroy();
+    this.#preloadedTiles.clear();
+    this.#smoothedRefH = null;
+    this.#refHHadSlot = false;
     this.#cache = null;
     this.#vertexBuffer?.destroy();
     this.#vertexBuffer = null;
@@ -3697,6 +3716,7 @@ export class TerrainPass implements RenderPass {
     const probe = this.#probeKey;
     const rootLevel = maxTerrainLevelForCircumference(circumferenceM);
     let rawRefH = 0;
+    let foundSlot = false;
     for (let level = 0; level <= rootLevel; level++) {
       const edge = tileEdgeM(level);
       probe.level = level;
@@ -3705,16 +3725,19 @@ export class TerrainPass implements RenderPass {
       const slot = cache.pool.get(probe, this.#ringKey);
       if (slot) {
         rawRefH = Math.min(cam.h, Math.max(WATER_LEVEL_M, slot.centerH));
+        foundSlot = true;
         break;
       }
     }
     const jumped =
       this.#smoothedRefH === null ||
+      (!this.#refHHadSlot && foundSlot) ||
       this.#refHRingKey !== this.#ringKey ||
       Math.abs(deltaAlong(this.#refHLastTs0, this.#refHLastS, cam.ts0, cam.s, circumferenceM)) >
         500 ||
       Math.abs(cam.u - this.#refHLastU) > 500 ||
       Math.abs(cam.h - this.#refHLastH) > 500;
+    this.#refHHadSlot = foundSlot;
     this.#refHRingKey = this.#ringKey;
     this.#refHLastTs0 = cam.ts0;
     this.#refHLastS = cam.s;
