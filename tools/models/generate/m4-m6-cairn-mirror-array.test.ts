@@ -259,6 +259,7 @@ describe('shared-wayfinder-cairn procedural M4 prop generator', () => {
 
     const a = compileAndHashGlb(loadedA.mesh, 'prop', 3000);
     const b = compileAndHashGlb(loadedB.mesh, 'prop', 3000);
+    expect(a.lodTris[0]).toBeGreaterThanOrEqual(2500);
     expect(a.sha256).toBe(b.sha256);
     expect(a.bytes).toBe(b.bytes);
     console.info(

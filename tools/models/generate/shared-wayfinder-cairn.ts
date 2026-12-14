@@ -138,42 +138,33 @@ function emitClosedSolid(
   acc: MeshAcc,
   verts: readonly Vec3[],
   tris: readonly TriSpec[],
-  smooth = false,
+  smoothOrCrease: boolean | number = false,
 ): void {
+  if (tris.length === 0) return;
+
+  const creaseDeg = typeof smoothOrCrease === 'number' ? smoothOrCrease : smoothOrCrease ? 180 : 0;
   const nVerts = verts.length;
-  const smoothNormals: Vec3[] = new Array<Vec3>(nVerts);
+  const faceNormals: Vec3[] = new Array<Vec3>(tris.length);
+  const vertTris: number[][] = creaseDeg > 0 ? Array.from({ length: nVerts }, () => []) : [];
 
-  if (smooth) {
-    const accum = new Float64Array(nVerts * 3);
-    for (const tri of tris) {
-      const p0 = at(verts, tri.a);
-      const p1 = at(verts, tri.b);
-      const p2 = at(verts, tri.c);
-      const fn = cross3(sub3(p1, p0), sub3(p2, p0));
-      accum[tri.a * 3] = (accum[tri.a * 3] ?? 0) + fn[0];
-      accum[tri.a * 3 + 1] = (accum[tri.a * 3 + 1] ?? 0) + fn[1];
-      accum[tri.a * 3 + 2] = (accum[tri.a * 3 + 2] ?? 0) + fn[2];
-      accum[tri.b * 3] = (accum[tri.b * 3] ?? 0) + fn[0];
-      accum[tri.b * 3 + 1] = (accum[tri.b * 3 + 1] ?? 0) + fn[1];
-      accum[tri.b * 3 + 2] = (accum[tri.b * 3 + 2] ?? 0) + fn[2];
-      accum[tri.c * 3] = (accum[tri.c * 3] ?? 0) + fn[0];
-      accum[tri.c * 3 + 1] = (accum[tri.c * 3 + 1] ?? 0) + fn[1];
-      accum[tri.c * 3 + 2] = (accum[tri.c * 3 + 2] ?? 0) + fn[2];
-    }
-    for (let i = 0; i < nVerts; i++) {
-      smoothNormals[i] = normalize3(
-        accum[i * 3] ?? 0,
-        accum[i * 3 + 1] ?? 1,
-        accum[i * 3 + 2] ?? 0,
-      );
-    }
-  }
-
-  for (const tri of tris) {
+  for (let ti = 0; ti < tris.length; ti++) {
+    const tri = at(tris, ti);
     const p0 = at(verts, tri.a);
     const p1 = at(verts, tri.b);
     const p2 = at(verts, tri.c);
-    const faceN = normalize3(...cross3(sub3(p1, p0), sub3(p2, p0)));
+    faceNormals[ti] = normalize3(...cross3(sub3(p1, p0), sub3(p2, p0)));
+    if (creaseDeg > 0) {
+      vertTris[tri.a]?.push(ti);
+      vertTris[tri.b]?.push(ti);
+      vertTris[tri.c]?.push(ti);
+    }
+  }
+
+  const cosThresh = creaseDeg > 0 && creaseDeg < 180 ? Math.cos((creaseDeg * Math.PI) / 180) : -2;
+
+  for (let ti = 0; ti < tris.length; ti++) {
+    const tri = at(tris, ti);
+    const faceN = at(faceNormals, ti);
     const base = acc.positions.length / 3;
     const triVerts: readonly [number, Vec2][] = [
       [tri.a, tri.uvA],
@@ -182,7 +173,21 @@ function emitClosedSolid(
     ];
     for (const [vi, uv] of triVerts) {
       const p = at(verts, vi);
-      const n = smooth ? at(smoothNormals, vi) : faceN;
+      let n = faceN;
+      if (creaseDeg > 0) {
+        let sx = 0;
+        let sy = 0;
+        let sz = 0;
+        for (const nti of vertTris[vi] ?? []) {
+          const fn = at(faceNormals, nti);
+          if (cosThresh <= -1 || dot3(faceN, fn) >= cosThresh) {
+            sx += fn[0];
+            sy += fn[1];
+            sz += fn[2];
+          }
+        }
+        n = normalize3(sx, sy, sz);
+      }
       acc.positions.push(p[0], p[1], p[2]);
       acc.normals.push(f32(n[0]), f32(n[1]), f32(n[2]));
       acc.uvs.push(f32(clamp01(uv[0])), f32(clamp01(uv[1])));
@@ -257,7 +262,7 @@ function addSlabFrustum(
   sides: number,
   mat: SharedWayfinderCairnMaterialId,
   phase = 0,
-  smooth = false,
+  smooth: boolean | number = false,
 ): void {
   const y1 = y0 + height;
   const verts: Vec3[] = [pt(cx, y0, cz), pt(cx, y1, cz)];
@@ -298,6 +303,7 @@ function addCone(
   sides: number,
   mat: SharedWayfinderCairnMaterialId,
   phase = 0,
+  smooth: boolean | number = 55,
 ): void {
   const verts: Vec3[] = [pt(cx, y0, cz), pt(cx, y0 + height, cz)];
   const ringStart = 2;
@@ -315,7 +321,7 @@ function addCone(
     tris.push({ a: b0, b: 1, c: b1, uvA: [u0, 0], uvB: [0.5, 1], uvC: [u1, 0], mat });
     tris.push({ a: 0, b: b0, c: b1, uvA: [0.5, 0.5], uvB: [u0, 0], uvC: [u1, 0], mat });
   }
-  emitClosedSolid(acc, verts, tris, false);
+  emitClosedSolid(acc, verts, tris, smooth);
 }
 
 /** Closed bipyramidal faceted crystal centred at `(cx, cy, cz)`. */
@@ -404,7 +410,7 @@ function addStrut(
       tris.push({ a: 1, b: b1, c: b0, uvA: [0.5, 0.5], uvB: [u1, 1], uvC: [u0, 1], mat });
     }
   }
-  emitClosedSolid(acc, verts, tris, false);
+  emitClosedSolid(acc, verts, tris, 55);
 }
 
 /** Closed horizontal torus centred at `(cx, cy, cz)`. */
@@ -503,24 +509,24 @@ export function buildSharedWayfinderCairnModel(): SharedWayfinderCairnModel {
 
   // --- 1. Grounded 5-tier stacked chiseled basalt slabs & recessed shim beds ---
   // Tier 1 base boulder plinth (grounded flush on y = 0.000 m, width ~1.80 m)
-  addSlabFrustum(acc, 0, 0.0, 0, 0.9, 0.86, 0.78, 0.75, 0.38, 10, M.stone, Math.PI / 10, false);
-  addSlabFrustum(acc, 0, 0.36, 0, 0.66, 0.63, 0.66, 0.63, 0.07, 10, M.secondary, 0, false);
+  addSlabFrustum(acc, 0, 0.0, 0, 0.9, 0.86, 0.78, 0.75, 0.38, 14, M.stone, Math.PI / 14, 36);
+  addSlabFrustum(acc, 0, 0.36, 0, 0.66, 0.63, 0.66, 0.63, 0.07, 14, M.secondary, 0, 36);
 
   // Tier 2 wide dressed basalt slab
-  addSlabFrustum(acc, 0, 0.41, 0, 0.76, 0.72, 0.66, 0.64, 0.34, 8, M.stone, Math.PI / 8, false);
-  addSlabFrustum(acc, 0, 0.73, 0, 0.56, 0.54, 0.56, 0.54, 0.06, 8, M.secondary, 0, false);
+  addSlabFrustum(acc, 0, 0.41, 0, 0.76, 0.72, 0.66, 0.64, 0.34, 12, M.stone, Math.PI / 12, 38);
+  addSlabFrustum(acc, 0, 0.73, 0, 0.56, 0.54, 0.56, 0.54, 0.06, 12, M.secondary, 0, 38);
 
   // Tier 3 central wayfinder core slab
-  addSlabFrustum(acc, 0, 0.77, 0, 0.64, 0.62, 0.54, 0.52, 0.34, 8, M.stone, 0, false);
-  addSlabFrustum(acc, 0, 1.09, 0, 0.46, 0.45, 0.46, 0.45, 0.06, 8, M.secondary, Math.PI / 8, false);
+  addSlabFrustum(acc, 0, 0.77, 0, 0.64, 0.62, 0.54, 0.52, 0.34, 12, M.stone, 0, 38);
+  addSlabFrustum(acc, 0, 1.09, 0, 0.46, 0.45, 0.46, 0.45, 0.06, 12, M.secondary, Math.PI / 12, 38);
 
   // Tier 4 tapered shoulder slab
-  addSlabFrustum(acc, 0, 1.13, 0, 0.54, 0.52, 0.44, 0.42, 0.32, 8, M.stone, Math.PI / 8, false);
-  addSlabFrustum(acc, 0, 1.43, 0, 0.38, 0.37, 0.38, 0.37, 0.06, 8, M.secondary, 0, false);
+  addSlabFrustum(acc, 0, 1.13, 0, 0.54, 0.52, 0.44, 0.42, 0.32, 12, M.stone, Math.PI / 12, 38);
+  addSlabFrustum(acc, 0, 1.43, 0, 0.38, 0.37, 0.38, 0.37, 0.06, 12, M.secondary, 0, 38);
 
   // Tier 5 upper capstone slab + chiseled cornice collar
-  addSlabFrustum(acc, 0, 1.47, 0, 0.46, 0.44, 0.36, 0.35, 0.28, 8, M.stone, 0, false);
-  addSlabFrustum(acc, 0, 1.73, 0, 0.42, 0.42, 0.36, 0.36, 0.1, 8, M.trim, Math.PI / 8, false);
+  addSlabFrustum(acc, 0, 1.47, 0, 0.46, 0.44, 0.36, 0.35, 0.28, 12, M.stone, 0, 38);
+  addSlabFrustum(acc, 0, 1.73, 0, 0.42, 0.42, 0.36, 0.36, 0.1, 16, M.trim, Math.PI / 16, 48);
 
   // --- 2. +z Directional trail-pointer stone plinth & carved wayfinding tablet ---
   // Extends forward to z = +1.24 m (`maxZ > |minZ|`, total depth ~2.10 m)
@@ -539,25 +545,53 @@ export function buildSharedWayfinderCairnModel(): SharedWayfinderCairnModel {
     const ca = Math.cos(a);
     const sa = Math.sin(a);
     // Grounded stone rod-anchor socket (`y = 0.000 m`)
-    addSlabFrustum(acc, ca * 0.86, 0.0, sa * 0.86, 0.13, 0.13, 0.09, 0.09, 0.22, 8, M.stone, 0);
+    addSlabFrustum(
+      acc,
+      ca * 0.86,
+      0.0,
+      sa * 0.86,
+      0.13,
+      0.13,
+      0.09,
+      0.09,
+      0.22,
+      12,
+      M.stone,
+      0,
+      48,
+    );
     // Angled bronze survey rod rising from footing up into the lantern cradle collar
     const topY = 1.88 + (i % 2) * 0.02;
-    addStrut(acc, [ca * 0.84, 0.16, sa * 0.84], [ca * 0.38, topY, sa * 0.38], 0.032, 8, M.metal);
+    addStrut(acc, [ca * 0.84, 0.16, sa * 0.84], [ca * 0.38, topY, sa * 0.38], 0.032, 14, M.metal);
     // Bronze tightening ferrule halfway up each rod
-    addSlabFrustum(acc, ca * 0.61, 1.02, sa * 0.61, 0.055, 0.055, 0.055, 0.055, 0.12, 8, M.metal);
+    addSlabFrustum(
+      acc,
+      ca * 0.61,
+      1.02,
+      sa * 0.61,
+      0.055,
+      0.055,
+      0.055,
+      0.055,
+      0.12,
+      14,
+      M.metal,
+      0,
+      55,
+    );
   }
 
   // Horizontal bronze survey binding ring torus cinching the mid-cairn (`y = 1.08 m`)
-  addHorizontalTorus(acc, 0, 1.08, 0, 0.62, 0.038, 22, 8, M.metal);
+  addHorizontalTorus(acc, 0, 1.08, 0, 0.62, 0.038, 28, 10, M.metal);
 
   // --- 4. Faceted translucent glass star-lantern crown & zenith compass finial ---
   // Bronze lantern cradle pedestal (`y = 1.81..1.98 m`)
-  addSlabFrustum(acc, 0, 1.81, 0, 0.32, 0.32, 0.28, 0.28, 0.17, 10, M.secondary, 0, false);
-  addHorizontalTorus(acc, 0, 1.98, 0, 0.33, 0.032, 20, 8, M.metal);
+  addSlabFrustum(acc, 0, 1.81, 0, 0.32, 0.32, 0.28, 0.28, 0.17, 18, M.secondary, 0, 55);
+  addHorizontalTorus(acc, 0, 1.98, 0, 0.33, 0.032, 24, 10, M.metal);
 
-  // Translucent faceted crystal glass lantern drum & domed prism (`y = 1.98..2.52 m`)
-  addSlabFrustum(acc, 0, 1.98, 0, 0.27, 0.27, 0.25, 0.25, 0.42, 8, M.glass, Math.PI / 8, false);
-  addSlabFrustum(acc, 0, 2.38, 0, 0.24, 0.24, 0.14, 0.14, 0.16, 8, M.glass, Math.PI / 8, false);
+  // Translucent curved crystal glass lantern drum & domed prism (`y = 1.98..2.52 m`)
+  addSlabFrustum(acc, 0, 1.98, 0, 0.27, 0.27, 0.25, 0.25, 0.42, 20, M.glass, Math.PI / 20, 55);
+  addSlabFrustum(acc, 0, 2.38, 0, 0.24, 0.24, 0.14, 0.14, 0.16, 20, M.glass, Math.PI / 20, 55);
 
   // Suspended warm glowing bipyramidal star-lantern heart inside the glass crown
   addCrystal(acc, 0, 2.22, 0, 0.13, 0.18, 0.13, 6, M.accent);
@@ -567,13 +601,13 @@ export function buildSharedWayfinderCairnModel(): SharedWayfinderCairnModel {
     const a = (i / 4) * TAU + Math.PI / 4;
     const rx = Math.cos(a) * 0.31;
     const rz = Math.sin(a) * 0.31;
-    addSlabFrustum(acc, rx, 1.96, rz, 0.026, 0.026, 0.024, 0.024, 0.56, 6, M.trim, 0, false);
+    addSlabFrustum(acc, rx, 1.96, rz, 0.026, 0.026, 0.024, 0.024, 0.56, 10, M.trim, 0, 55);
   }
 
   // Upper weather canopy cap, bronze suspension ring & zenith compass finial (`y = 2.85 m`)
-  addSlabFrustum(acc, 0, 2.5, 0, 0.35, 0.35, 0.16, 0.16, 0.14, 8, M.primary, Math.PI / 8, false);
-  addSlabFrustum(acc, 0, 2.62, 0, 0.12, 0.12, 0.08, 0.08, 0.09, 8, M.metal, 0, false);
-  addCone(acc, 0, 2.7, 0, 0.075, 0.15, 8, M.accent, 0);
+  addSlabFrustum(acc, 0, 2.5, 0, 0.35, 0.35, 0.16, 0.16, 0.14, 20, M.primary, Math.PI / 20, 55);
+  addSlabFrustum(acc, 0, 2.62, 0, 0.12, 0.12, 0.08, 0.08, 0.09, 16, M.metal, 0, 55);
+  addCone(acc, 0, 2.7, 0, 0.075, 0.15, 18, M.accent, 0, 55);
 
   const mesh: SourceMesh = {
     positions: new Float32Array(acc.positions),
