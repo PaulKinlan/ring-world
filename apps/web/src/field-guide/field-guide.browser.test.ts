@@ -231,6 +231,22 @@ describe('field-guide (Chromium)', () => {
       expect(habitatPanel?.textContent).toContain('Land Strip 1/3');
       expect(habitatPanel?.textContent).toContain('3L+3W · 45° mirror banks');
 
+      // Keyboard ArrowRight from Habitat switches to Species naturalist dossier tab (#5987) with SVG plate
+      habitatTab?.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'ArrowRight', bubbles: true, cancelable: true }),
+      );
+      expect(ctrl.getTab()).toBe('species');
+      const speciesPanel = dialog?.querySelector<HTMLElement>('[data-tabpanel="species"]');
+      expect(speciesPanel?.hidden).toBe(false);
+      expect(speciesPanel?.querySelector('svg.aw-fg-plate-svg[role="img"]')).not.toBeNull();
+      expect(speciesPanel?.querySelector('[data-fg-call-caption]')).not.toBeNull();
+      const spBtn = speciesPanel?.querySelector<HTMLButtonElement>('.aw-fg-sp-btn');
+      expect(spBtn?.getBoundingClientRect().height ?? 0).toBeGreaterThanOrEqual(36);
+      if (spBtn) {
+        const spStyle = getComputedStyle(spBtn);
+        expect(contrastRatio(spStyle.color, spStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+
       // Capture-phase Escape ignores editable searchbox focus, then closes when unfocused.
       biomesTab?.click();
       biomeSearch?.focus();

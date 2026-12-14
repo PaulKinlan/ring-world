@@ -157,3 +157,33 @@ it('routes a dig to its derived region, once even after replay', async () => {
   expect(humans).toEqual(all);
   expect(other).toEqual([]);
 });
+
+it('commits sequential signed marking stamps in 1 D1 trip each with Server-Timing and pushes region_changed', async () => {
+  const readerNotices = await listen('2/0/ws?hideAgents=1&readOnly=1');
+  const { human } = await testSession(worker);
+  const warm = await worker.fetch(`${root}/region/2/0`);
+  expect(warm.status).toBe(200);
+  await warm.arrayBuffer();
+
+  let lastSeq = 0;
+  for (let i = 0; i < 5; i++) {
+    const res = await post('ops', op(100 + i, 2), human);
+    expect(res.status).toBe(201);
+    const serverTiming = res.headers.get('server-timing') ?? '';
+    expect(serverTiming).toContain('desc="trips=1"');
+    expect(serverTiming).toContain('total;dur=');
+    lastSeq = ((await res.json()) as { op: { seq: number } }).op.seq;
+  }
+
+  await expect
+    .poll(() => readerNotices.at(-1), { timeout: 3000 })
+    .toEqual({ type: 'region_changed', rs: 2, ru: 0, stores: ['ops'], seq: lastSeq });
+
+  const countBeforeReplay = readerNotices.length;
+  const replay = await post('ops', op(104, 2), human);
+  expect(replay.status).toBe(200);
+  expect(replay.headers.get('server-timing') ?? '').toContain('desc="trips=0"');
+  expect(((await replay.json()) as { duplicate: boolean }).duplicate).toBe(true);
+  await delay(300);
+  expect(readerNotices).toHaveLength(countBeforeReplay);
+});

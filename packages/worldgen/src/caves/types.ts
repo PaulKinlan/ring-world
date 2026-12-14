@@ -4,6 +4,7 @@
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { deriveSeed, seed32 } from '@arcward/rng';
 import type { ProvinceStyleEntry, RingContext } from '../context/ring-context.ts';
+import { worldgenRootSeed } from '../context/seed-lineage.ts';
 import { type GeneratorCaveProfile, resolveCaveProfileForSpec } from './profiles.ts';
 
 /** URL/query opt-in flag (`?flags=natural-caves`) enabling natural caves inside terrain volumes. */
@@ -216,7 +217,7 @@ export function getCaveContext(ctx: RingContext): CaveContext {
   const existing = caveContextCache.get(ctx);
   if (existing) return existing;
 
-  const baseSeed64 = deriveSeed(ctx.spec.seed, 'worldgen', ctx.spec.gen, 'caves');
+  const baseSeed64 = deriveSeed(worldgenRootSeed(ctx.spec), 'caves');
   const provinceProfiles = ctx.provinceStyles.map((entry: ProvinceStyleEntry) =>
     caveProfileForProvinceId(entry.data.id),
   );

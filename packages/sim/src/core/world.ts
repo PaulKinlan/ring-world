@@ -234,8 +234,11 @@ export function setRing(
       : spawn;
   teleport(world, target, look);
   if (validPosNum(spec.radiusM)) {
-    const h = Number.isFinite(world.view.pos.h) ? Math.max(0, world.view.pos.h) : 0;
-    world.spin.effectiveG = effectiveSpinGravityG(spec.radiusM, world.spin.omegaRadS, h, 0);
+    world.spin.effectiveG = effectiveSpinGravityG(
+      spec.radiusM,
+      world.spin.omegaRadS,
+      world.view.pos.h,
+    );
   }
 }
 
@@ -250,8 +253,11 @@ export function setSpin(world: World, spinMps: number): void {
   world.spin.rotationS = validPosNum(ring.circumferenceM)
     ? spinRotationPeriodS(ring.circumferenceM, clamped)
     : 0;
-  const h = Number.isFinite(world.view.pos.h) ? Math.max(0, world.view.pos.h) : 0;
-  world.spin.effectiveG = effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, h, 0);
+  world.spin.effectiveG = effectiveSpinGravityG(
+    ring.radiusM,
+    world.spin.omegaRadS,
+    world.view.pos.h,
+  );
 }
 
 /**

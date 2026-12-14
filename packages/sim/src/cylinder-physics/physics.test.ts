@@ -14,36 +14,26 @@ import {
 } from './physics.ts';
 
 describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
-  it('stays strictly dormant on open rings (constant gravity, zero Coriolis, inactive zero-G)', () => {
+  it('uses the same frame on open rings: end caps do not cause rotation', () => {
     for (const preset of [presets.small, presets.bishop, presets.orbital, presets.great]) {
       const { spec } = ringSpecFromName('amber-hollow', preset);
       expect(isClosedCylinderPhysics(spec)).toBe(false);
-      expect(cylinderAngularVelocityRadS(spec)).toBe(0);
-
-      const g0 = spec.gravityG * CYLINDER_G0_MPS2;
-      expect(effectiveGravityAt(spec, 0, 0)).toBeCloseTo(g0, 10);
-      expect(effectiveGravityAt(spec, spec.radiusM * 0.5, 50)).toBeCloseTo(g0, 10);
-      expect(effectiveGravityAt(spec, spec.radiusM, -100)).toBeCloseTo(g0, 10);
-
-      expect(coriolisAcceleration(spec, { vs: 40, vu: 20, vh: 15 })).toEqual({
-        as: 0,
-        au: 0,
-        ah: 0,
-      });
-
-      const micro = axialMicrogravityState(spec, spec.radiusM * 0.9);
-      expect(micro.active).toBe(false);
-      expect(micro.radialFraction).toBe(1);
-      expect(micro.zeroGFactor).toBe(0);
-      expect(micro.zone).toBe('surface');
-      expect(micro.effectiveGravityMps2).toBeCloseTo(g0, 10);
-      expect(micro.angularVelocityRadS).toBe(0);
-      expect(micro.coriolisDeflectionHint).toEqual({
-        couplingRadS: 0,
-        intensity: 'none',
-        riseDriftSign: 0,
-        weightShiftAt10Mps: 0,
-      });
+      const R = spec.radiusM;
+      const omega = spec.spinMps / R;
+      expect(cylinderAngularVelocityRadS(spec)).toBe(omega);
+      for (const h of [-25, 0, R / 2, 0.9 * R, R]) {
+        const core = rotatingFrameAcceleration(R, omega, h, 40, 15);
+        const accel = coriolisAcceleration(spec, { vs: 40, vu: 20, vh: 15, altitudeM: h });
+        const micro = axialMicrogravityState(spec, h);
+        expect(micro.active).toBe(true);
+        expect(micro.angularVelocityRadS).toBe(omega);
+        expect(micro.coriolisDeflectionHint.couplingRadS).toBe(2 * omega);
+        expect(accel.as).toBeCloseTo(core.aS, 10);
+        expect(accel.au).toBe(0);
+        expect(accel.ah - micro.effectiveGravityMps2).toBeCloseTo(core.aH, 10);
+        expect(effectiveGravityAt(spec, h, 40)).toBeCloseTo(-core.aH, 10);
+      }
+      expect(axialMicrogravityState(spec, R * 0.9).zone).toBe('micro-g');
     }
   });
 
@@ -60,7 +50,8 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
     // h = 0 -> g_0, h = R/2 -> 0.5 g_0, h = 0.9 R -> 0.1 g_0. On the axis the radius is floored at
     // the 1 m clearance the core frame uses (so 1 / r stays bounded): g_0 / R, not exactly 0.
     expect(effectiveGravityAt(island, 0)).toBeCloseTo(gIsland, 10);
-    expect(effectiveGravityAt(island, -25)).toBeCloseTo(gIsland, 10); // below datum clamps to 1
+    // Below datum the orbit radius increases, so centrifugal acceleration increases too.
+    expect(effectiveGravityAt(island, -25)).toBeCloseTo(gIsland * (1 + 25 / island.radiusM), 10);
     expect(effectiveGravityAt(island, island.radiusM * 0.5)).toBeCloseTo(gIsland * 0.5, 10);
     expect(effectiveGravityAt(island, island.radiusM * 0.9)).toBeCloseTo(gIsland * 0.1, 10);
     const axisG = gIsland / island.radiusM;
@@ -186,8 +177,15 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
     expect(axis.zeroGFactor).toBe(1);
     expect(axis.radialFraction).toBe(0);
     expect(axis.zone).toBe('zero-g');
-    expect(axis.effectiveGravityMps2).toBe(0);
-    expect(axis.localSpinSpeedMps).toBe(0);
+    // The frame floors the radius at one metre to avoid a singularity.
+    expect(axis.effectiveGravityMps2).toBeCloseTo(effectiveGravityAt(island, R), 12);
+    expect(axis.localSpinSpeedMps).toBeCloseTo(vRim / R, 12);
+    expect(mid.coriolisDeflectionHint.weightShiftAt10Mps).toBeCloseTo((1 + 20 / vRim) ** 2 - 1, 10);
+    const stopped = { ...island, spinMps: 0, gravityG: 0 };
+    expect(axialMicrogravityState(stopped, 0).zone).toBe('zero-g');
+    // Stopping removes centrifugal and Coriolis terms, not the curvature of a moving path.
+    expect(effectiveGravityAt(stopped, 0, 10)).toBeCloseTo(100 / R, 12);
+    expect(coriolisAcceleration(stopped, { vs: 10, vh: 2, vu: 0 }).as).toBeCloseTo(20 / R, 12);
 
     // Guard non-finite inputs cleanly (never produces NaN).
     const safe = axialMicrogravityState(island, Number.NaN);

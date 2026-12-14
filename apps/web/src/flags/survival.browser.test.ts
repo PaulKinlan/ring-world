@@ -1,9 +1,9 @@
 import { type emptyViewState, type RingPos, TILE_BASE_M, type WorldAddress } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { ringSpecFromName } from '@arcward/ringspec';
 import { SURVIVAL_ACTION_EVENT } from '@arcward/sim';
 import { discoverPanels, mountUi } from '@arcward/ui';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachSurvivalBridge } from '../survival/boot.ts';
 import survivalFlag from './survival.ts';
@@ -54,16 +54,30 @@ describe('web-survival-flag Chromium integration (#1379)', () => {
   const cleanups: Array<() => void> = [];
   const roots: HTMLElement[] = [];
 
-  afterEach(() => {
+  function clearSurvivalStorage(): void {
+    const ls = globalThis.localStorage;
+    if (!ls) return;
+    const toRemove: string[] = [];
+    for (let i = 0; i < ls.length; i++) {
+      const k = ls.key(i);
+      if (k?.startsWith('arcward.survival.')) toRemove.push(k);
+    }
+    for (const k of toRemove) ls.removeItem(k);
+  }
+
+  beforeEach(() => {
+    clearSurvivalStorage();
+  });
+
+  afterEach(async () => {
     while (cleanups.length > 0) cleanups.pop()?.();
     while (roots.length > 0) roots.pop()?.remove();
+    clearSurvivalStorage();
+    await vi.dynamicImportSettled();
   });
 
   it('stays dormant when off and lazy-boots both ui-survival and ui-inventory on ?flags=survival', async () => {
     const spec = ringSpecFromName('verdant-halo', { ringClass: 'ringlet' }).spec;
-    const key = ringKey(spec);
-    globalThis.localStorage?.removeItem(`arcward.survival.v1.${key}`);
-    cleanups.push(() => globalThis.localStorage?.removeItem(`arcward.survival.v1.${key}`));
 
     const pos: RingPos = { ts0: 1, s: 12, u: 0, h: 15 };
     const address: WorldAddress = {
@@ -119,22 +133,14 @@ describe('web-survival-flag Chromium integration (#1379)', () => {
       { interval: 5 },
     );
 
-    expect(survHost.textContent).toContain('Exploration Vitals');
-    expect(survHost.textContent).toContain('Shelter');
+    expect(survHost.textContent).toContain('Check yourself');
+    expect(survHost.textContent).toContain('Open Air');
     expect(invHost.querySelector('button.aw-inv-open')?.textContent).toContain('Pack ·');
   });
 
   it('wires HUD actions (drink, craft), KeyB guards, ring isolation, and clean stop', () => {
     const specA = ringSpecFromName('verdant-halo', { ringClass: 'ringlet' }).spec;
     const specB = ringSpecFromName('cedar-halo', { ringClass: 'ringlet' }).spec;
-    const keyA = ringKey(specA);
-    const keyB = ringKey(specB);
-    globalThis.localStorage?.removeItem(`arcward.survival.v1.${keyA}`);
-    globalThis.localStorage?.removeItem(`arcward.survival.v1.${keyB}`);
-    cleanups.push(() => {
-      globalThis.localStorage?.removeItem(`arcward.survival.v1.${keyA}`);
-      globalThis.localStorage?.removeItem(`arcward.survival.v1.${keyB}`);
-    });
 
     let curSpec = specA;
     let timeS = 0;
@@ -206,14 +212,17 @@ describe('web-survival-flag Chromium integration (#1379)', () => {
     drinkBtn?.click();
     expect(ctrl.getSnapshot().survival.hydration).toBeGreaterThan(drained.survival.hydration);
 
-    // Open inventory pack dialog and hand-craft a Trail Ration.
+    // Gather raw materials (wood, fibre, clay), open inventory pack dialog, and hand-craft a Flask.
+    ctrl.gatherMaterial();
+    ctrl.gatherMaterial();
+    ctrl.gatherMaterial();
     const openPackBtn = invHost.querySelector<HTMLButtonElement>('button.aw-inv-open');
     openPackBtn?.click();
     const dialog = invHost.querySelector<HTMLDialogElement>('dialog.aw-inv-dialog');
     expect(dialog?.open).toBe(true);
 
     const craftBtn = invHost.querySelector<HTMLButtonElement>(
-      'button.aw-inv-craft[data-recipe-id="hand-trail-ration"]',
+      'button.aw-inv-craft[data-recipe-id="flask"]',
     );
     expect(craftBtn).not.toBeNull();
     expect(craftBtn?.disabled).toBe(false);
@@ -264,9 +273,6 @@ describe('web-survival-flag Chromium integration (#1379)', () => {
 
   it('passes absS metres to lightAtInto, guards non-finite pos/intervalMs, and clears all hazard flags on respawn (#1682)', () => {
     const spec = ringSpecFromName('verdant-halo', { ringClass: 'ringlet' }).spec;
-    const key = ringKey(spec);
-    globalThis.localStorage?.removeItem(`arcward.survival.v1.${key}`);
-    cleanups.push(() => globalThis.localStorage?.removeItem(`arcward.survival.v1.${key}`));
 
     // Find a daylight longitude and a shadow-night longitude on this ring at t=0.
     const light = createLightSample();
