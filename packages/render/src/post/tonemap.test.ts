@@ -640,6 +640,7 @@ describe('star-class white balance and art dials', () => {
         TM_HAS_LIFT_GAIN: 0,
         TM_HAS_VIGNETTE: 1,
         TM_CHECK_ART_DIAL: 0,
+        TM_HAS_RCAS: 0,
         TM_HDR: 0,
         TM_EXTENDED: 0,
       });
@@ -674,15 +675,26 @@ describe('star-class white balance and art dials', () => {
         TM_HAS_LIFT_GAIN: 0,
         TM_HAS_VIGNETTE: 0,
         TM_CHECK_ART_DIAL: 1,
+        TM_HAS_RCAS: 0,
         TM_HDR: 0,
         TM_EXTENDED: 0,
       });
+
+      // Toggle sharpening in the same format without reusing the no-RCAS pipeline.
+      params[30] = 0.55;
+      stage.encode(encoder, { ...baseOpts, outputFormat: 'rgba8unorm-srgb' });
+      expect(pending[2]?.desc.fragment?.constants?.TM_HAS_RCAS).toBe(1);
+      params[30] = 0.25;
+      stage.encode(encoder, { ...baseOpts, outputFormat: 'rgba8unorm-srgb' });
+      expect(pending).toHaveLength(3);
+      pending[2]?.resolve(specDefaultPipe);
+      await Promise.resolve();
 
       // Resolving after destroy() must not commit or throw.
       stage.destroy();
       pending[1]?.resolve({ id: 'stale' } as unknown as GPURenderPipeline);
       await Promise.resolve();
-      expect(pending).toHaveLength(2);
+      expect(pending).toHaveLength(3);
     } finally {
       if (!hadBuf || !hadStage) vi.unstubAllGlobals();
     }
