@@ -6,7 +6,7 @@ import { isFinitePos, safeDeltaS } from './helpers.ts';
 
 const SAMPLE_HYSTERESIS_M = 1.0;
 
-export interface SurvivalSurfaceSample {
+interface SurvivalSurfaceSample {
   readonly groundH: number;
   readonly waterKind: WaterKind;
   readonly waterSurfaceM: number;
