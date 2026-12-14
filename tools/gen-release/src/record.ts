@@ -2,9 +2,10 @@
 // sector round trip, the ring it builds (ring key, which hashes the whole spec and seed),
 // where it puts you, the game time for `?t=`, and a few worldgen samples there.
 //
-// The place follows the accepted sector geometry (decision 2026-12-08-sector-grid-geometry)
-// through worldgen's `sectorBoundsFor`, the same arithmetic as `placeFromAddress` in
-// apps/web/src/world.ts (which a tool cannot import; see the log for the follow-up issue).
+// The place comes from the game's own resolver, `placeFromAddress` in `@arcward/ringspec`
+// (the app calls the same function with the same `decodeSector`). The ring is built with
+// the options the app derives from the link (`ringBuildFor`, mirroring apps/web/src/app.ts:
+// `?flags=class-atmosphere`, `?terrainVersion=`, and `?gen=<generator id>`).
 import { decodeSector, formatAddress, parseAddress } from '@arcward/address';
 import {
   absS,
@@ -15,14 +16,21 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
-import { CLASS_ATMOSPHERE_FLAG, ringKey, ringSpecFromName } from '@arcward/ringspec';
+import {
+  CLASS_ATMOSPHERE_FLAG,
+  parseTerrainVersionParam,
+  placeFromAddress,
+  type RingSpecOptions,
+  ringKey,
+  ringSpecFromName,
+} from '@arcward/ringspec';
 import {
   createWater,
   heightAt,
+  loadAllWorldGenerators,
   provinceBlendAt,
   type RingContext,
   ringContext,
-  sectorBoundsFor,
 } from '@arcward/worldgen';
 
 /** Offsets (metres along, across) from the place at which worldgen is sampled. */
@@ -59,8 +67,10 @@ export interface GoldenLink {
   ringKey: string | null;
   /** The overrides as built, which the address bar shows. */
   corrected: RingOverrides | null;
-  /** Where the link puts you; null when the sector is not on this ring. */
-  place: { absS: number; u: number } | null;
+  /** The ring-building inputs the app derives from the link besides the address. */
+  build: RingBuild | null;
+  /** Where the link puts you (placeFromAddress); null when the sector is not on this ring. */
+  place: { absS: number; u: number; look: [number, number]; altM: number | null } | null;
   /** Game time for `?t=` at the place (light's day clock). */
   timeS: number | null;
   samples: GoldenSample[];
@@ -78,6 +88,38 @@ export const isDevVersion = (gen: string): boolean => gen.endsWith('-dev');
 
 const r0 = (v: number): number => (v === 0 ? 0 : v);
 
+export interface RingBuild {
+  overrides: RingOverrides;
+  options: RingSpecOptions;
+}
+
+/**
+ * What the app passes to `ringSpecFromName` for a link (apps/web/src/app.ts, boot step 3):
+ * a letter-first `?gen=` names a world generator when no `generator=` override is given,
+ * `?flags=class-atmosphere` turns on class atmospheres, and an explicit `?terrainVersion=2`
+ * selects terrain version 2. (A fresh random ring with no path also gets version 2; golden
+ * links always have a path, so that case does not arise here.)
+ */
+export function ringBuildFor(link: string, a: WorldAddress): RingBuild {
+  const q = link.indexOf('?');
+  const query = new URLSearchParams(q >= 0 ? link.slice(q + 1).split('#')[0] : '');
+  const urlGen =
+    a.overrides.generator === undefined &&
+    typeof a.gen === 'string' &&
+    /^[a-z][a-z0-9-]*$/i.test(a.gen)
+      ? a.gen.toLowerCase()
+      : undefined;
+  const terrainVersion = parseTerrainVersionParam(query.get('terrainVersion') ?? undefined);
+  const options: RingSpecOptions = {
+    ...(a.flags.includes(CLASS_ATMOSPHERE_FLAG) && { classAtmosphere: true }),
+    ...(terrainVersion === 2 && { terrainVersion: 2 as const }),
+  };
+  return {
+    overrides: urlGen ? { ...a.overrides, generator: urlGen } : a.overrides,
+    options,
+  };
+}
+
 interface RingCache {
   spec: RingSpec;
   corrected: RingOverrides;
@@ -90,15 +132,14 @@ interface RingCache {
 export class GoldenRecorder {
   private readonly rings = new Map<string, RingCache>();
 
-  private ring(a: WorldAddress): RingCache {
-    const atmosphere = a.flags.includes(CLASS_ATMOSPHERE_FLAG);
-    const id = JSON.stringify([a.ring, a.overrides, atmosphere]);
+  private ring(a: WorldAddress, b: RingBuild): RingCache {
+    const id = JSON.stringify([a.ring, b.overrides, b.options]);
     let c = this.rings.get(id);
     if (!c) {
       const { spec, corrected } = ringSpecFromName(
         a.ring,
-        a.overrides,
-        atmosphere ? { classAtmosphere: true } : undefined,
+        b.overrides,
+        Object.keys(b.options).length > 0 ? b.options : undefined,
       );
       c = { spec, corrected, key: ringKey(spec), ctx: null, water: null };
       this.rings.set(id, c);
@@ -124,13 +165,15 @@ export class GoldenRecorder {
       sector: null,
       ringKey: null,
       corrected: null,
+      build: null,
       place: null,
       timeS: null,
       samples: [],
     };
     if ('error' in parsed) return { ...empty, error: parsed.error };
     const a = parsed;
-    const c = this.ring(a);
+    const build = ringBuildFor(input, a);
+    const c = this.ring(a, build);
     const out: GoldenLink = {
       ...empty,
       canonical: formatAddress(a),
@@ -139,9 +182,16 @@ export class GoldenRecorder {
       sector: a.sector === undefined ? null : decodeSector(a.sector),
       ringKey: c.key,
       corrected: JSON.parse(JSON.stringify(c.corrected)) as RingOverrides,
+      build: JSON.parse(JSON.stringify(build)) as RingBuild,
     };
-    const place = placeOf(c.spec, a, out.sector);
-    if (!place) return out;
+    const p = placeFromAddress(c.spec, a, decodeSector);
+    if (!p) return out;
+    const place = {
+      absS: r0(absS(p.pos)),
+      u: r0(p.pos.u),
+      look: [r0(p.look[0]), r0(p.look[1])] as [number, number],
+      altM: p.altM === undefined ? null : r0(p.altM),
+    };
     out.place = place;
     if (a.t !== undefined) out.timeS = r0(timeForDayFraction(c.spec, place.absS, a.t));
     const { ctx, water } = this.context(c);
@@ -164,33 +214,11 @@ export class GoldenRecorder {
 }
 
 /**
- * Where an address puts you, as `placeFromAddress` does: no sector is the start of the ring
- * on the centre line; a sector is its centre plus the `x,y` offset in kilometres, clamped
- * to the rims. null when the sector is not on this ring.
+ * Records every link at the current GEN_VERSION. Loads every world generator first: an
+ * unloaded lazy generator would otherwise sample as `ring-v1` without saying so.
  */
-export function placeOf(
-  spec: RingSpec,
-  a: WorldAddress,
-  ij: [number, number] | null,
-): { absS: number; u: number } | null {
-  const C = spec.circumferenceM;
-  const halfW = spec.widthM / 2;
-  if (a.sector === undefined) return { absS: 0, u: 0 };
-  if (!ij) return null;
-  let b: ReturnType<typeof sectorBoundsFor>;
-  try {
-    b = sectorBoundsFor(spec, ij[0], ij[1]);
-  } catch {
-    return null;
-  }
-  const along = (b.sStart + b.sEnd) / 2 + (a.x ?? 0) * 1000;
-  const u = (b.uStart + b.uEnd) / 2 + (a.y ?? 0) * 1000;
-  const pos = fromAbsS(along, C, Math.min(Math.max(u, -halfW), halfW));
-  return { absS: r0(absS(pos)), u: r0(pos.u) };
-}
-
-/** Records every link at the current GEN_VERSION. */
-export function recordAll(links: readonly string[]): GoldenFixture {
+export async function recordAll(links: readonly string[]): Promise<GoldenFixture> {
+  await loadAllWorldGenerators();
   const rec = new GoldenRecorder();
   return {
     gen: GEN_VERSION,

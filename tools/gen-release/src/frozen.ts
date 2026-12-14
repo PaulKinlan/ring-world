@@ -6,6 +6,6 @@
 // fails the check. Empty until the first release is succeeded by a second one.
 import type { GoldenFixture } from './record.ts';
 
-export type FrozenRecorder = (links: readonly string[]) => GoldenFixture;
+export type FrozenRecorder = (links: readonly string[]) => Promise<GoldenFixture>;
 
 export const FROZEN_GENERATORS: Readonly<Record<string, FrozenRecorder>> = Object.freeze({});

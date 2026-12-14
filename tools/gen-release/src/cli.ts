@@ -4,13 +4,21 @@
 //   snapshot               re-record the development fixture (only while GEN_VERSION ends in -dev)
 //   release <N> [--dry-run]
 //                          set GEN_VERSION to N, record and freeze links-N.json, remove the
-//                          development fixture, print the checklist (docs/ops/generator-release.md)
+//                          development fixture, verify, print the checklist
+//                          (docs/ops/generator-release.md). With --dry-run every file is put
+//                          back afterwards; without it, files are put back if verification fails.
 //   checklist <N>          print the release checklist again
 import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fixturePath, fixtureVersions } from './fixture.ts';
-import { readGenVersion, releaseChecklist, releaseProblem, withGenVersion } from './release.ts';
+import {
+  readGenVersion,
+  releaseChecklist,
+  releaseProblem,
+  snapshotFiles,
+  withGenVersion,
+} from './release.ts';
 
 const TOOL_DIR = fileURLToPath(new URL('../', import.meta.url));
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
@@ -82,15 +90,32 @@ switch (cmd) {
     if (branch === 'main' || branch === 'HEAD') {
       fail(`run a release on its own branch, not ${branch}`);
     }
+    const touched = [
+      IDS,
+      fixturePath(next),
+      ...(current.endsWith('-dev') ? [fixturePath(current)] : []),
+    ];
+    process.stdout.write(
+      `${dryRun ? 'DRY RUN: these files change, then are put back' : 'These files change'}:\n` +
+        `  ${IDS}: GEN_VERSION '${current}' -> '${next}'\n` +
+        `  ${fixturePath(next)}: recorded and frozen\n` +
+        (current.endsWith('-dev') ? `  ${fixturePath(current)}: deleted\n` : ''),
+    );
+    const restore = snapshotFiles(touched);
+    const undo = (why: string): never => {
+      for (const line of restore()) process.stderr.write(`  ${line}\n`);
+      fail(why);
+    };
     writeFileSync(IDS, withGenVersion(ids, next));
-    if (!record({ GOLDEN_RELEASE: '1' })) {
-      writeFileSync(IDS, ids);
-      rmSync(fixturePath(next), { force: true });
-      fail('recording failed; GEN_VERSION restored');
-    }
+    if (!record({ GOLDEN_RELEASE: '1' })) undo('recording failed; every file put back');
     if (current.endsWith('-dev')) rmSync(fixturePath(current), { force: true });
     format([fixturePath(next)]);
-    if (!verify()) fail(`the golden test does not pass on the frozen links-${next}.json`);
+    if (!verify())
+      undo(`the golden test failed on the frozen links-${next}.json; every file put back`);
+    if (dryRun) {
+      process.stdout.write('\nDRY RUN passed. Putting every file back:\n');
+      for (const line of restore()) process.stdout.write(`  ${line}\n`);
+    }
     process.stdout.write(`\n${releaseChecklist(current, next, dryRun).join('\n')}\n`);
     break;
   }

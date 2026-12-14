@@ -1,5 +1,22 @@
 // The generator release, as pure functions the CLI and its tests share
 // (docs/ops/generator-release.md).
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+
+/**
+ * Remembers the exact contents (or absence) of `paths`, and returns a function that puts
+ * every one back: rewrites files that existed, deletes files that did not. A release uses it
+ * to undo itself after a dry run or a failed verification.
+ */
+export function snapshotFiles(paths: readonly string[]): () => string[] {
+  const saved = paths.map((p) => ({ p, text: existsSync(p) ? readFileSync(p, 'utf8') : null }));
+  return () => {
+    for (const { p, text } of saved) {
+      if (text === null) rmSync(p, { force: true });
+      else writeFileSync(p, text);
+    }
+    return saved.map(({ p, text }) => `${text === null ? 'removed' : 'restored'} ${p}`);
+  };
+}
 
 const GEN_LINE = /^export const GEN_VERSION = '([^']*)';$/m;
 const RELEASE_VERSION = /^[1-9][0-9]*$/;

@@ -9,8 +9,15 @@ export {
   GoldenRecorder,
   type GoldenSample,
   isDevVersion,
-  placeOf,
+  type RingBuild,
   recordAll,
+  ringBuildFor,
   SAMPLE_OFFSETS_M,
 } from './record.ts';
-export { readGenVersion, releaseChecklist, releaseProblem, withGenVersion } from './release.ts';
+export {
+  readGenVersion,
+  releaseChecklist,
+  releaseProblem,
+  snapshotFiles,
+  withGenVersion,
+} from './release.ts';

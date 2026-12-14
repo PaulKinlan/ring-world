@@ -24,7 +24,7 @@ function explain(diffs: string[]): string {
 }
 
 describe('golden links', () => {
-  it('the current generator reproduces its fixture', () => {
+  it('the current generator reproduces its fixture', async () => {
     const existing = readFixture(GEN_VERSION);
     if (update) {
       if (!isDevVersion(GEN_VERSION) && existing) {
@@ -33,7 +33,7 @@ describe('golden links', () => {
       if (!isDevVersion(GEN_VERSION) && !releasing) {
         throw new Error('a released fixture is written only by `pnpm gen-release release`');
       }
-      writeFixture(recordAll(goldenLinks()));
+      writeFixture(await recordAll(goldenLinks()));
       return;
     }
     expect(existing, `no fixture for ${GEN_VERSION}: run \`pnpm gen-release snapshot\``).not.toBe(
@@ -42,7 +42,7 @@ describe('golden links', () => {
     if (!existing) return;
     expect(existing.gen).toBe(GEN_VERSION);
     expect(existing.status).toBe(isDevVersion(GEN_VERSION) ? 'dev' : 'frozen');
-    const now = recordAll(existing.links.map((l) => l.link));
+    const now = await recordAll(existing.links.map((l) => l.link));
     const diffs = diffFixture(existing, now);
     expect(diffs, explain(diffs)).toEqual([]);
   });
@@ -59,7 +59,7 @@ describe('golden links', () => {
   it('has about 200 links, all distinct', () => {
     const links = goldenLinks();
     expect(links.length).toBeGreaterThanOrEqual(180);
-    expect(links.length).toBeLessThanOrEqual(260);
+    expect(links.length).toBeLessThanOrEqual(340);
     expect(new Set(links).size).toBe(links.length);
   });
 
@@ -69,7 +69,7 @@ describe('golden links', () => {
     }
   });
 
-  it('every older released version still has a frozen generator that reproduces it', () => {
+  it('every older released version still has a frozen generator that reproduces it', async () => {
     for (const gen of fixtureVersions()) {
       if (gen === GEN_VERSION) continue;
       expect(isDevVersion(gen), `stale development fixture links-${gen}.json: delete it`).toBe(
@@ -79,7 +79,7 @@ describe('golden links', () => {
       expect(frozen, `released ${gen} has no frozen generator (src/frozen.ts)`).toBeDefined();
       const want = readFixture(gen);
       if (!frozen || !want) continue;
-      const diffs = diffFixture(want, frozen(want.links.map((l) => l.link)));
+      const diffs = diffFixture(want, await frozen(want.links.map((l) => l.link)));
       expect(diffs, `released ${gen} changed:\n${diffs.join('\n')}`).toEqual([]);
     }
   });

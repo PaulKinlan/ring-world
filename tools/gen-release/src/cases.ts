@@ -8,14 +8,24 @@
 import {
   decodeSector,
   encodeSector,
+  formatAddress,
   parseAddress,
   randomRingName,
   SECTOR_I_LIMIT,
   SECTOR_J_LIMIT,
   SECTOR_J_MIN,
 } from '@arcward/address';
-import { CLASS_ATMOSPHERE_FLAG, ringSpecFromName, sectorSizeM } from '@arcward/ringspec';
+import type { RingOverrides } from '@arcward/core';
+import {
+  CLASS_ATMOSPHERE_FLAG,
+  cylinderPresets,
+  ringSpecFromName,
+  sectorCounts,
+  sectorSizeM,
+} from '@arcward/ringspec';
 import { Pcg32, seedFromName } from '@arcward/rng';
+import { listWorldGeneratorMeta } from '@arcward/worldgen';
+import { ringBuildFor } from './record.ts';
 
 /** Every ring class in content today. A new class must be added here (a test checks). */
 export const GOLDEN_RING_CLASSES = ['great', 'orbital', 'small', 'bishop', 'tuned'] as const;
@@ -23,22 +33,17 @@ export const GOLDEN_RING_CLASSES = ['great', 'orbital', 'small', 'bishop', 'tune
 /** `?t=` values that exercise the wrap and the ends of the day. */
 const T_VALUES = [0, 0.125, 0.25, 0.5, 0.75, 0.999] as const;
 
-/** Sector counts the same way the app does (decision 2026-12-08-sector-grid-geometry). */
+/** Sector counts from the game's own `sectorCounts`, on the ring the link builds. */
 function sectorGrid(
   name: string,
   query: Record<string, string>,
 ): { along: number; maxAbsJ: number; sizeM: number } {
-  // The overrides exactly as a link carries them, so the grid is the ring the link builds.
-  const parsed = parseAddress(link(name, {}, query));
+  const raw = link(name, {}, query);
+  const parsed = parseAddress(raw);
   if ('error' in parsed) throw new RangeError(`golden case does not parse: ${parsed.error}`);
-  const { spec } = ringSpecFromName(name, parsed.overrides);
-  const sizeM = sectorSizeM(spec);
-  const along = Math.min(Math.ceil(spec.circumferenceM / sizeM), SECTOR_I_LIMIT);
-  const maxAbsJ = Math.min(
-    Math.max(0, Math.ceil(spec.widthM / (2 * sizeM) + 0.5) - 1),
-    SECTOR_J_LIMIT - 1,
-  );
-  return { along, maxAbsJ, sizeM };
+  const b = ringBuildFor(raw, parsed);
+  const { spec } = ringSpecFromName(name, b.overrides, b.options);
+  return { ...sectorCounts(spec), sizeM: sectorSizeM(spec) };
 }
 
 function km(rng: Pcg32, halfKm: number): number {
@@ -68,6 +73,13 @@ function typoOf(sector: string): string {
     }
   }
   throw new RangeError(`no failing typo for ${sector}`);
+}
+
+/** A preset's overrides as the query string `formatAddress` writes for them. */
+function presetQuery(name: string, preset: RingOverrides): Record<string, string> {
+  const canonical = formatAddress({ ring: name, overrides: preset, flags: [] });
+  const q = canonical.indexOf('?');
+  return Object.fromEntries(new URLSearchParams(q >= 0 ? canonical.slice(q + 1) : ''));
 }
 
 function namesFor(label: string, count: number): string[] {
@@ -137,9 +149,9 @@ export function goldenLinks(): string[] {
   const rng = new Pcg32(seedFromName('gen-release-golden-positions'));
   const out: string[] = [];
 
-  // 1. Every ring class, four rings each, six links per ring.
+  // 1. Every ring class, three rings each, six links per ring.
   for (const c of GOLDEN_RING_CLASSES) {
-    for (const name of namesFor(`class-${c}`, 4)) out.push(...ringLinks(name, { class: c }, rng));
+    for (const name of namesFor(`class-${c}`, 3)) out.push(...ringLinks(name, { class: c }, rng));
   }
 
   // 2. Rings whose class comes from the name alone (the common case for a typed name).
@@ -156,22 +168,69 @@ export function goldenLinks(): string[] {
     );
   }
 
-  // 3. O'Neill cylinders: closed ends, then window bands (design 2219, `ends` / `bands`), at
-  //    cylinder size (the closed-cylinder preset's radius and width), plus one bare `ends=caps`.
-  for (const [k, bands] of ['1', '2', '6', '12'].entries()) {
-    for (const name of namesFor(`oneill-${bands}`, k === 0 ? 3 : 2)) {
-      const query: Record<string, string> = {
-        class: 'bishop',
-        radius: '0.519',
-        width: '32',
-        ends: 'caps',
-      };
-      if (bands !== '1') query.bands = bands;
-      out.push(...ringLinks(name, query, rng).slice(0, 5));
+  // 3. O'Neill cylinders and the topopolis as the game builds them: the ringspec presets,
+  //    which carry their generator (`generator=`, #5971), closed ends and window bands.
+  for (const [k, preset] of Object.entries(cylinderPresets)) {
+    for (const name of namesFor(`cylinder-${k}`, 2)) {
+      out.push(...ringLinks(name, presetQuery(name, preset), rng).slice(0, 5));
     }
   }
-  for (const name of namesFor('oneill-bare', 1)) {
-    out.push(...ringLinks(name, { ends: 'caps' }, rng).slice(0, 3));
+  //    Closed ends on the default generator, and a bare `ends=caps`.
+  for (const name of namesFor('caps-default', 1)) {
+    out.push(...ringLinks(name, { class: 'bishop', ends: 'caps', bands: '2' }, rng).slice(0, 3));
+    out.push(...ringLinks(`${name}-bare`, { ends: 'caps' }, rng).slice(0, 2));
+  }
+
+  // 3b. Every world generator, on one ring each (caps-only ones are covered by the presets).
+  for (const g of [...listWorldGeneratorMeta()].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+    if (!g.supportsEnds.includes('rim') || g.id === 'ring-v1') continue;
+    const name = namesFor(`generator-${g.id}`, 1)[0] as string;
+    const query = { generator: g.id };
+    const grid = sectorGrid(name, query);
+    const i = Math.floor(rng.nextFloat() * grid.along);
+    out.push(
+      link(name, {}, query),
+      link(
+        name,
+        {
+          sector: encodeSector(i, 0),
+          x: km(rng, grid.sizeM / 2000),
+          y: km(rng, grid.sizeM / 4000),
+        },
+        { ...query, t: String(T_VALUES[i % T_VALUES.length]) },
+      ),
+    );
+  }
+  //    The default generator named explicitly (canonical form drops it), the generator given
+  //    as `?gen=<id>` (the app's older form), and both terrain versions.
+  out.push(
+    '/r/amber-hollow?generator=ring-v1',
+    `/r/amber-hollow/${encodeSector(1, 0)}/2,1?generator=ring-v1&t=0.25`,
+    '/r/amber-hollow?gen=archipelago-v1',
+    `/r/amber-hollow/${encodeSector(1, 0)}/2,1?gen=archipelago-v1`,
+    '/r/amber-hollow?terrainVersion=1',
+    '/r/amber-hollow?terrainVersion=2',
+    `/r/amber-hollow/${encodeSector(1, 0)}/2,1?terrainVersion=2&t=0.25`,
+  );
+
+  // 3c. Positions exactly on sector edges and rims: the far edge along, both rims, and past
+  //     a rim (clamped), on a great ring and a closed cylinder.
+  for (const [name, query] of [
+    ['edge-walker', { class: 'great' }],
+    ['edge-walker', presetQuery('edge-walker', cylinderPresets.closedCylinder)],
+  ] as [string, Record<string, string>][]) {
+    const grid = sectorGrid(name, query);
+    const half = Math.round(grid.sizeM / 2) / 1000;
+    out.push(
+      link(name, { sector: encodeSector(0, 0), x: half, y: 0 }, query),
+      link(name, { sector: encodeSector(0, 0), x: -half, y: 0 }, query),
+      link(name, { sector: encodeSector(grid.along - 1, grid.maxAbsJ), x: half, y: half }, query),
+      link(
+        name,
+        { sector: encodeSector(0, -grid.maxAbsJ), x: 0, y: Math.round(-half * 3000) / 1000 },
+        query,
+      ),
+    );
   }
 
   // 4. Overrides: each configurable property alone, then a few together.

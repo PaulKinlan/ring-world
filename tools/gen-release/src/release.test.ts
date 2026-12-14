@@ -1,7 +1,16 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { diffLink } from './fixture.ts';
 import type { GoldenLink } from './record.ts';
-import { readGenVersion, releaseChecklist, releaseProblem, withGenVersion } from './release.ts';
+import {
+  readGenVersion,
+  releaseChecklist,
+  releaseProblem,
+  snapshotFiles,
+  withGenVersion,
+} from './release.ts';
 
 const IDS = "// ids\nexport const GEN_VERSION = '1-dev';\nexport const OTHER = 1;\n";
 
@@ -32,6 +41,29 @@ describe('release', () => {
   });
 });
 
+describe('snapshotFiles', () => {
+  it('puts back changed and deleted files and removes new ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gen-release-'));
+    try {
+      const ids = join(dir, 'ids.ts');
+      const dev = join(dir, 'links-1-dev.json');
+      const rel = join(dir, 'links-1.json');
+      writeFileSync(ids, IDS);
+      writeFileSync(dev, '{"gen":"1-dev"}\n');
+      const restore = snapshotFiles([ids, rel, dev]);
+      writeFileSync(ids, withGenVersion(IDS, '1'));
+      writeFileSync(rel, '{"gen":"1"}\n');
+      rmSync(dev);
+      expect(restore()).toEqual([`restored ${ids}`, `removed ${rel}`, `restored ${dev}`]);
+      expect(readFileSync(ids, 'utf8')).toBe(IDS);
+      expect(readFileSync(dev, 'utf8')).toBe('{"gen":"1-dev"}\n');
+      expect(existsSync(rel)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('diffLink', () => {
   const base: GoldenLink = {
     link: '/r/a',
@@ -41,7 +73,8 @@ describe('diffLink', () => {
     sector: null,
     ringKey: 'k',
     corrected: {},
-    place: { absS: 0, u: 0 },
+    build: null,
+    place: { absS: 0, u: 0, look: [0, 0], altM: null },
     timeS: null,
     samples: [{ absS: 0, u: 0, heightM: 1, province: [0, 0, 0], water: ['none', null] }],
   };
