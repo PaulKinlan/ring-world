@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../env.ts';
 import { handleAdminEmailApi } from '../routes/admin-email.ts';
 import {
@@ -98,13 +98,44 @@ describe('handleInboundEmail', () => {
     expect(calls.rejected).toBe('No such mailbox');
   });
 
-  it('rejects with a reason when forwarding fails (unverified destination)', async () => {
+  it('rejects a failed forward with a stable code and never logs the destination', async () => {
     const db = makeDb();
-    await setEmailRoute(db, 'paul@arcward.app', 'dest@example.net', 'test');
-    const { msg, calls } = makeMessage('paul@arcward.app', true);
-    expect(await handleInboundEmail(msg, db)).toBe('failed');
+    const secret = 'private.person@example.net';
+    await setEmailRoute(db, 'paul@arcward.app', secret, 'test');
+    const { msg, calls } = makeMessage('paul@arcward.app');
+    msg.forward = async () => {
+      throw new Error(`destination address ${secret} is not verified`);
+    };
+    const logged: string[] = [];
+    const spies = [vi.spyOn(console, 'log'), vi.spyOn(console, 'error')];
+    for (const s of spies) s.mockImplementation((...a: unknown[]) => void logged.push(a.join(' ')));
+    try {
+      expect(await handleInboundEmail(msg, db)).toBe('failed');
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
     expect(calls.rejected).toMatch(/misconfigured/);
-    expect((await listEmailLog(db))[0]?.detail).toMatch(/not verified/);
+    const log = await listEmailLog(db);
+    expect(log[0]).toMatchObject({ outcome: 'failed', detail: 'forward-failed' });
+    expect(JSON.stringify(log)).not.toContain(secret);
+    expect(logged.join('\n')).not.toContain(secret);
+    expect(logged.join('\n')).toContain('forward-failed');
+  });
+
+  it('rejects with a stable code when the lookup fails', async () => {
+    const db = makeDb();
+    const broken = {
+      ...db,
+      prepare: (sql: string) => {
+        if (sql.startsWith('SELECT destination')) throw new Error('db down for x@example.net');
+        return db.prepare(sql);
+      },
+      batch: db.batch,
+    } as D1Database;
+    const { msg, calls } = makeMessage('paul@arcward.app');
+    expect(await handleInboundEmail(msg, broken)).toBe('failed');
+    expect(calls.rejected).toMatch(/temporarily/);
+    expect((await listEmailLog(db))[0]?.detail).toBe('lookup-failed');
   });
 
   it('keeps only the newest log rows', async () => {

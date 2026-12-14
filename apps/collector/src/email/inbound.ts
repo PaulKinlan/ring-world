@@ -160,8 +160,9 @@ export async function handleInboundEmail(
   const record = async (outcome: EmailOutcome, detail = ''): Promise<EmailOutcome> => {
     try {
       await logEmail(db, { ...base, outcome, detail });
-    } catch (e) {
-      console.error(JSON.stringify({ arcward: 'email-log-error', error: String(e) }));
+    } catch {
+      // Stable code only: error text from D1 or Email Routing may quote addresses.
+      console.error(JSON.stringify({ arcward: 'email-log-error', code: 'log-write-failed' }));
     }
     console.log(JSON.stringify({ arcward: 'email', outcome, recipient, detail }));
     return outcome;
@@ -171,10 +172,10 @@ export async function handleInboundEmail(
   let destination: string | undefined;
   try {
     destination = mailbox ? await getEmailRoute(db, mailbox) : undefined;
-  } catch (e) {
+  } catch {
     // The database is down: refuse rather than drop, so the sender learns it failed.
     message.setReject('Mailbox temporarily unavailable');
-    return record('failed', `lookup: ${String(e)}`);
+    return record('failed', 'lookup-failed');
   }
   if (!mailbox || !destination) {
     message.setReject('No such mailbox');
@@ -183,9 +184,10 @@ export async function handleInboundEmail(
   try {
     await message.forward(destination, new Headers({ 'X-Arcward-Mailbox': mailbox }));
     return record('forwarded', `to ${domainOf(destination)}`);
-  } catch (e) {
-    // Most often: the destination is not verified in Cloudflare Email Routing.
+  } catch {
+    // Most often: the destination is not verified in Cloudflare Email Routing. The error
+    // text can include the full destination address, so only a stable code is kept.
     message.setReject('Mailbox forwarding is misconfigured');
-    return record('failed', `forward: ${String(e)}`);
+    return record('failed', 'forward-failed');
   }
 }
