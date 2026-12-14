@@ -1,6 +1,6 @@
 # 2026-12-10 — Companion `/admin` HTML Dashboard View for `window.crashReport` Tags & LoAF Attribution (`Refs #4796`)
 
-- **Tool / Model:** Antigravity (`gemini-pro`)
+- **Tool:** Antigravity
 - **Branch / PR:** `antigravity/feat-4796-admin-crashreport-loaf-ui` (`Refs #4796`)
 - **Depends on:** `PR #4815` (`41ad3c5f2`, merged on `origin/main`)
 

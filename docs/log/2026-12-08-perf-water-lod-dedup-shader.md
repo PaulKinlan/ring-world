@@ -1,6 +1,6 @@
 # 2026-12-08 — `render/water` quadtree parent-overlap deduplication and lit shader fast paths
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-water-lod-dedup-shader`
 - **Issue:** `Refs #794, Refs #736` (`gpu.water` Metal 3 optimization on `ref-from-the-ridge`, `ref-first-light`, `ref-into-the-star`)
 

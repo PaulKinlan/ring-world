@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5352: Derive Shared-World Optimistic Rollback Cap from Client `maxPendingOps`
 
 - **Issue:** #5352 (`web/shared-world: the 256-entry optimistic cap can untrack a still-pending placement, so its later rejection skips rollback (store-bridge.ts)`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5352-optimistic-cap`
 
 ## Root Cause

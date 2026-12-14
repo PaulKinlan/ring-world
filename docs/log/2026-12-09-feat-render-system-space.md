@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1394`: `render-system-space` (Wave M6-A `?flags=system-space`)
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `#1394` (`Closes #1394`) — star-centered whole-ring reveal, rotating shadow-square ring, central star corona & rim-port launch trajectory arcs (`?flags=system-space`)
 - **Branch:** `antigravity/feat-render-system-space`
 - **Task spec:** [`docs/tasks/render-system-space.md`](../tasks/render-system-space.md)

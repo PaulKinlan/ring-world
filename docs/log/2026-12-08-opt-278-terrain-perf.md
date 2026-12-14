@@ -1,6 +1,6 @@
 # 2026-12-08 opt-278-terrain-perf (issue #278)
 
-Tool: Antigravity (`[antigravity hydrogen-l-tf-xhigh]`). Branch `antigravity/opt-278-terrain-perf`. PR `#280`.
+Tool: Antigravity (`[antigravity]`). Branch `antigravity/opt-278-terrain-perf`. PR `#280`.
 
 ## Goal
 

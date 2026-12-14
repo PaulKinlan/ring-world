@@ -1,6 +1,6 @@
 # perf(render/horizon-skirt,sky-living-artefact): Apple Metal 3 audit, indexed grid & VS slope hoisting
 
-- **Tool / Model:** Antigravity (`gemini-flash`, `@render-taa`)
+- **Tool:** Antigravity (`@render-taa`)
 - **Branch:** `antigravity/perf-794-horizon-skirt-and-artefact-wgsl`
 - **References:** Refs #266, #736, #794, #1090, #180
 

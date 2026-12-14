@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#2068`: `render/underground-caves` WGSL `u32`/freq clamps, `[0, 1)` wrap edge, `createPipelineLayout` leak, isolated teardown & partial targets
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** `#2068`
 - **Branch:** `antigravity/fix-2068-render-underground-caves-guards`
 

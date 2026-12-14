@@ -1,6 +1,6 @@
 # 2026-12-11. Cylinder light sources in the transit-ride shadow flicker
 
-**Tool:** Claude (Opus 5.5)
+**Tool:** Claude
 **Branch:** `claude/cylinder-light-sources-feature` (task `cylinder-light-sources-shader`)
 
 Follows `2026-12-11-cylinder-light-sources-web-effects.md`, which left one bridged feature on the ring's scheme: the transit-ride shadow flicker. `sampleShadowFlickerInto` in `packages/sim/src/transit/kinematics.ts` sampled `lightAtInto` and `dayFractionAt`, and `apps/web/src/transit/boot.ts` sent its brightness (`sunVisible`), band phase and crossing rate to the transit-ride pass through its bridge, so with `?flags=cylinder-light-sources` a ride inside a closed cylinder at its sources' night still flickered as if the scheme's noon were outside.

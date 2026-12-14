@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Flora & Canopy Placement: Full 26-Generator Profiles & Multi-Tile Option B (`3L+3W`) Exclusion
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-worldgen-life-optionb-26gen`
 - **Scope:** `packages/worldgen/src/life/placement/{profiles.ts,profiles.test.ts,density.ts,public.ts}` + `docs/log/2026-12-10-feat-m3-worldgen-life-optionb-26gen.md` (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, `generators/`, `climate/`, `caves/`, `weather/`, `models/`, `ecology/`, `fauna/`, or `pnpm-lock.yaml`).
 

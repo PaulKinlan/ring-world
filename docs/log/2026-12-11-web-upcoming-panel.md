@@ -1,6 +1,6 @@
 # 2026-12-11: web-upcoming-panel (#4905)
 
-Tool: Claude Code (Fable 5.2), Paul's Claude project, thread "Build the ring keeps time".
+Tool: Claude Code, Paul's Claude project, thread "Build the ring keeps time".
 
 Task: `docs/tasks/web-upcoming-panel.md` (idea W6, design 46). Flag `ring-alerts`, off by
 default. Depends on `sim-upcoming-events` (#4904, merged as PR 5035 the same evening).

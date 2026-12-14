@@ -1,6 +1,6 @@
 # 2026-12-09 — Migrate remaining `@arcward/sim` tests onto `@arcward/perfkit` (`#1039`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Tool:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/test-1039-sim-perfkit`
 - **Issue:** `Refs #1039` (also unblocks `#1114` `performance.now()` repo check for `packages/sim`)
 

@@ -1,6 +1,6 @@
 # Fix HUD overlaps on `?flags=ring-atlas` & `?flags=offline-cache`
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-ring-atlas-and-offline-cache-hud`
 

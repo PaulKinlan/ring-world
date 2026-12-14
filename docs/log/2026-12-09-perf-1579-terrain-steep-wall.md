@@ -1,7 +1,7 @@
 # Work Log — `perf(render/terrain)` Steep Valley Wall Fragment & Triplanar Pruning (`#1579`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`@render-post`)
+- **Agent:** `[antigravity]` (`@render-post`)
 - **Issue:** Closes `#1579`
 - **Branch:** `antigravity/perf-1579-terrain-steep-wall`
 - **Owned files touched (`3`):**

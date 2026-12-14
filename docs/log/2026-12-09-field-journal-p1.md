@@ -1,6 +1,6 @@
 # 2026-12-09: Expedition Field Journal PR 1/2 — Spec, Closed Catalog, Deterministic Log & Sim System (`#1109`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-xhigh`)
+- **Tool:** Antigravity
 - **Issue:** `#1109` (`Refs #1109`, PR 1/2 behind `?flags=field-journal`, OFF by default)
 - **Branch:** `antigravity/feat-1109-field-journal-p1`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Gameplay HUD Panels (`building`, `caves-hud`, `weather-hud`, `chord-arc`) Zero-`!important`, Forced-Colors, Clean View & `#3053`/`#3088` HUD-Yield Sweep
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-ui-gameplay-hud-a11y-sweep`
 - **Scope:** `packages/ui/src/panels/{building,caves-hud,weather-hud,chord-arc}/{panel.ts,*.test.ts}` + `docs/log/2026-12-10-feat-ui-gameplay-hud-a11y-sweep.md` (`9` files; zero edits to `packages/core`, `packages/ui/src/{index,mount,style,types}.ts`, or `pnpm-lock.yaml`).
 

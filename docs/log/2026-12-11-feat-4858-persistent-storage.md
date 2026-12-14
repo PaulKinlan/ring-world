@@ -1,7 +1,7 @@
 # 2026-12-11 — Request Browser Persistent Storage for Local Saves (`Closes #4858`)
 
 - **Date:** 2026-12-11
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `Closes #4858` (`Local saves can be evicted: ask the browser for persistent storage`)
 - **Branch:** `antigravity/feat-4858-persistent-storage` (off `origin/main` `8b8307db5`)
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire Live `?flags=builders-gate` & `?flags=rim-launch-plumes` M6 Runtime Bridges
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-flags-m6-builders-gate-rim-plumes`
 **Refs:** `#1394`, `#2219`, `#3313`, `#3325`, `#4831`
 

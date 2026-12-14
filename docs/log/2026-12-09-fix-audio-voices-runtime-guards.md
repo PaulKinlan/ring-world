@@ -1,6 +1,6 @@
 # 2026-12-09 — `@arcward/audio` Runtime & AudioWorklet Guards (`Refs #1644`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-audio-voices-runtime-guards`
 - **Scope:** Runtime files across `packages/audio/src/{building,chimes,craft,echo-stones,fauna,footsteps,stings,survival,system-space,transit,weather}/` + new regression suite `packages/audio/src/voices-guards.test.ts` (`0` edits to `ambience/`, `soundscape/`, `worklet/`, `workbench.ts`, `index.ts`, `public.ts`, or existing `*.test.ts`).
 

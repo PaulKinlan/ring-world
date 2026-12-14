@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1805` (`@arcward/worldgen` weather advection/pos overflow & WASM bounds/grow fallback guards)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1805`
 - **Branch:** `antigravity/fix-1805-worldgen-weather-guards`
 

@@ -1,6 +1,6 @@
 # Fix #641: `worldgen/terrain` rim-wall penetration clamping, raycast guards, and NaN tile/octave validation
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `terrain-fix`)
+- **Tool:** Antigravity (swarm worker `terrain-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #641
 - **Branch:** `antigravity/fix-641-worldgen-terrain-guards`

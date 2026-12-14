@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `biome-ambience`, `beacon-chimes`, `water-acoustics`, and `cylinder-resonance` Worklet Hosts & Zero-Alloc Processors
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-biome-beacon-water-cylinder-worklet-safety`
 - **Owns:** `packages/audio/src/{biome-ambience,beacon-chimes,water-acoustics,cylinder-resonance}/{start.ts,worklet.ts,*.test.ts}`
 

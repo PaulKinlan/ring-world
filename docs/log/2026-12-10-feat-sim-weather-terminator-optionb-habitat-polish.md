@@ -1,6 +1,6 @@
 # 2026-12-10 — Sim Weather Terminator Defaulted Option B 3L+3W Glass-Bay Condensation Suppression, Sterile Vacuum/Wrecked Honesty & Wrapped Ground Sampling
 
-- **Tool / Model:** Antigravity (`m2-craft`, `[antigravity gemini-4-neon]`)
+- **Tool:** Antigravity (`m2-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-sim-weather-terminator-optionb-habitat-polish`
 - **Related issues:** Refs #1106, #736, #2219
 - **Owned files (`6` files, strictly `packages/sim/src/weather-terminator/**` + this new log):**

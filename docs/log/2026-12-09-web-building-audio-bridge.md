@@ -1,6 +1,6 @@
 # Wave M4-C: `?flags=building` Live AudioWorklet & Shelter Acoustics Bridge (#1527)
 
-- **Agent:** Antigravity (`gemini-flash`, `@render-trees`)
+- **Agent:** Antigravity (`@render-trees`)
 - **Date:** 2026-12-09
 - **Issue:** #1527 (`Closes #1527`)
 - **Upstream:** #1453 / PR #1455 (`@arcward/audio` `startBuildingAudio`, merged onto `origin/main` at `7634615d`)

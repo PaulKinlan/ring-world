@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Survival v4 Hardening (`apps/web/src/survival/**`)
 
-Tool / model: `antigravity gemini-4-neon`
+Tool / model: `antigravity`
 Branch: `antigravity/feat-survival-web-v4-storage-optionb-mobile`
 
 ## What changed

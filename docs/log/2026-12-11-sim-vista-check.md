@@ -1,6 +1,6 @@
 # 2026-12-11: sim-vista-check (#4944)
 
-Tool: Claude Code (Fable 5.2), Paul's Claude project, thread "Build vista hunts".
+Tool: Claude Code, Paul's Claude project, thread "Build vista hunts".
 
 Task: `docs/tasks/sim-vista-check.md` (idea G7, design 57). Library only: nothing on the page
 calls it yet and no flag default changes.

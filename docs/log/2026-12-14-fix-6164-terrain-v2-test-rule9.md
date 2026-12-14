@@ -2,7 +2,7 @@
 
 - **Issue:** #6164 (`bug`, `size-S`, `found`)
 - **Branch:** `antigravity/fix-6164-terrain-v2-test-rule9`
-- **Tool / Model:** `antigravity hydrogen-l-tf-high`
+- **Tool:** `antigravity`
 
 ## Root Cause & Change
 

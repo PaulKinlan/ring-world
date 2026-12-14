@@ -1,6 +1,6 @@
 # 2026-12-11 — Terrain Through the Year: Moving Snow Line, Lying Snow & Dry Grassland (#5210)
 
-**Agent:** `[antigravity gemini-4-neon-high]` (`render-terrain`)  
+**Agent:** `[antigravity]` (`render-terrain`)  
 **Issue:** `#5210` (`render-terrain-seasons`, Design 62 *The land through the year*)  
 **Branch:** `antigravity/feat-5210-render-terrain-seasons`
 

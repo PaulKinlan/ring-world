@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/light` Frozen-Plate WASM/TS Parity, `Float64Array` Batch Guards & Pure-JS `B64_LUT` Fallback
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-light-wasm-parity-batch-guards`
 - **Scope:** `packages/light/src/wasm/{runtime.ts,batch.ts,wasm.test.ts}`
 

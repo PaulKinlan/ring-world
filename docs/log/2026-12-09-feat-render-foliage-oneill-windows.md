@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Option B Window-Strip Exclusion in TreePass & GroundCoverPass
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-foliage-oneill-windows`
 - **Scope (`11` files strictly inside `packages/render/src/trees/**`, `packages/render/src/groundcover/**`, and log; zero edits to `packages/core`, `terrain/`, `horizon-skirt/`, `water/`, or `pnpm-lock.yaml`):**
   - `packages/render/src/trees/residency.ts` & `packages/render/src/trees/pass.ts`:

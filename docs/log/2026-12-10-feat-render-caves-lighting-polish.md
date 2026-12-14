@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M5 Caves Lighting Polish: Crisp Starwell Axial Core, Focused Suit Headlamp Cone, shader-f16 & Zero-Alloc encode()
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Branch:** `antigravity/feat-render-caves-lighting-polish`
 - **Scope:** `packages/render/src/caves-lighting/{caves-lighting.wgsl,pass.ts,caves-lighting.test.ts,pass.browser.test.ts}` + this log.
 

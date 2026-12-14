@@ -1,6 +1,6 @@
 # Session Log: 2026-12-10 — `vurme-disdor` Apple Metal 3 GPU Bottlenecks (`shadows`, `contact-shadows`, `terrain`, `resolve`, `ambient`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)
+- **Tool:** Antigravity (swarm worker `@waterfalls`)
 - **Branch:** `antigravity/perf-gpu-shadows-terrain-vurme-disdor`
 - **Scope (`owns`):** `packages/render/src/{shadows,terrain,resolve,ambient}/**` + this log file.
 

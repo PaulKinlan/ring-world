@@ -1,6 +1,6 @@
 # 2026-12-10 — Postcard Overlay v2: Wide-Share Clearance, 390×844 Mobile Clamp, 26/26 Biomes, Option B 3L+3W & Forced-Colors
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-postcard-hud-v2-26gen-mobile`
 **Owned files:** `apps/web/src/postcard/{compose.ts,boot.ts,overlay.ts,compose.test.ts,postcard.browser.test.ts}`, `docs/log/2026-12-10-feat-postcard-hud-v2-26gen-mobile.md`
 

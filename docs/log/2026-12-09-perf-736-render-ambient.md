@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf #736: Apple Metal 3 GPU optimization for `packages/render/src/ambient/`
 
-- **Agent:** `[antigravity gemini-flash]` (swarm worker `render-terrain`)
+- **Agent:** `[antigravity]` (swarm worker `render-terrain`)
 - **Issue:** `Refs #736` (`#158` `render-ambient` GTAO + temporal bilateral + R8 pack + terrain horizon baker)
 - **Branch:** `antigravity/perf-736-render-ambient-gpu` (atop `origin/main@e8f8ebf6`)
 

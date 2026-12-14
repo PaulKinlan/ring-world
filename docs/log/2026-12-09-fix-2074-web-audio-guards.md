@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2074: web/audio world-probe, builders-hall, a11y-bridge, and moments guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Issue:** #2074
 - **Scope:** `apps/web/src/audio/{world-probe,builders-hall,a11y-bridge,moments}.{ts,test.ts}`
 

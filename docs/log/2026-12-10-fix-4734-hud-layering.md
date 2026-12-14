@@ -1,6 +1,6 @@
 # 2026-12-10 — HUD z-index ladder: launcher pills never cover open `@arcward/ui` flyouts (Closes #4734)
 
-- **Agent:** `[antigravity opus-5.5-high]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/fix-4734-hud-layering-and-rails`
 
 ## Bug (Paul, live on arcward.app)

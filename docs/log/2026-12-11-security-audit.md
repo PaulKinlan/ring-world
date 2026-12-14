@@ -1,6 +1,6 @@
 # 2026-12-11: first security audit, threat model, weekly schedule
 
-Tool: Claude Code (Opus 5.5), project thread "Run a security audit and schedule regular ones".
+Tool: Claude Code, project thread "Run a security audit and schedule regular ones".
 
 ## What Paul asked
 

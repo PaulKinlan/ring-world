@@ -1,6 +1,6 @@
 # 2026-12-10: Harden `@arcward/sim/craft` Option B normalization, extreme `ts0` overflow wrap & nullish guards
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-craft-optionb-overflow-nullish-polish`
 - **Scope (`5` files):**
   - `packages/sim/src/craft/envelope.ts`

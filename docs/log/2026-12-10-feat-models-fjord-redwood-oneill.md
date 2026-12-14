@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D generators: `bioluminescent-fjord-beacon`, `redwood-caldera-observatory`, & `oneill-strip-sky-pier`
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-fjord-redwood-oneill`
 - **Scope:** Additive 3-model biome-landmark procedural 3D generator batch in `tools/models/generate/**` (zero edits to `assets/models/**`, `packages/core`, or existing generators/tests; sets up our next atomic `85 -> 100` Committed Runtime 3D GLBs batch publish!).
 

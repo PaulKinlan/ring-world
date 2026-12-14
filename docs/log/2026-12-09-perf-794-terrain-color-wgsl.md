@@ -1,6 +1,6 @@
 # Session Log: Bare-`/` `TerrainPass` Color Shading & Surface WGSL Optimization (#794, #736)
 
-**Agent / Model:** Antigravity (`render-taa`, `gemini-flash`)  
+**Agent / Model:** Antigravity (`render-taa`)  
 **Branch:** `antigravity/perf-794-terrain-color-wgsl`  
 **Date:** 2026-12-09  
 

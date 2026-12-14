@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(render/craft)`: opt-in external 3D craft model placeholder hook (`?flags=models,craft`) & teardown hardening (#1809)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Issue:** #1809 (`docs/tasks/models-integration.md` Produces item 2 follow-up after PR #1621 merged)
 - **Branch:** `antigravity/feat-1809-render-craft-model-hook`
 

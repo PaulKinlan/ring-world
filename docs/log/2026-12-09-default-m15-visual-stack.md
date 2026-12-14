@@ -1,6 +1,6 @@
 # Session log — Default-on M1.5 visual stack and `render-hifi` umbrella preset
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Date:** 2026-12-09
 - **Decision:** `docs/decisions/2026-12-08-default-m15-visual-stack.md` (`status: accepted`, decided by Paul)
 - **Branch:** `antigravity/feat-default-m15-visual-stack`

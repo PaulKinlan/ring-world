@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #710 (`packages/render/src/terrain/{pass,select,stream}.ts` GPU lifecycle, rim-wall look-ahead, and non-finite guards)
 
-**Agent:** `[antigravity gemini-4-neon]` (swarm worker `@terrain-fix`)
+**Agent:** `[antigravity]` (swarm worker `@terrain-fix`)
 **Issue:** #710 (`bug`, `found`, `size-S`)
 **Branch:** `antigravity/fix-710-render-terrain-pass-stream-guards`
 

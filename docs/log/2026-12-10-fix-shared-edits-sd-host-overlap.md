@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix M4 `/w/` HUD Collision: Yield `.aw-se-root` (`?flags=shared-edits`) Below Visible `.aw-sd-host` (`?flags=shared-directory`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-shared-edits-sd-host-overlap`
 
 ## Problem

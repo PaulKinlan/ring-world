@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/content` Schema Pattern Cache, Cyclic-Value Protection, Cross-Platform Paths & Malformed-Entry Guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-content-schema-validation-guards`
 - **Scope:** `packages/content/src/{schema-check.ts,load.ts,water/load.ts,life/load.ts,content.test.ts,water/water.test.ts}`
 

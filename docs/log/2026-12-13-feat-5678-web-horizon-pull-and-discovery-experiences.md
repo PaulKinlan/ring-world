@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 40 Pillar 4B: Diegetic Horizon Pull & Field Guide Discovery Experiences (`#5678`)
 
-- Agent: `[antigravity gemini-flash]`
+- Agent: `[antigravity]`
 - Branch: `antigravity/feat-5678-web-horizon-pull-and-discovery-experiences`
 - Issue: `Closes #5678` (un-mirrored and wired directly to landed `#5674` `@arcward/worldgen` `WorldExperienceDeck` and `#5672` `@arcward/render` `MicroEcologyPassControl` / `LifeDensityMode`)
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-1236-worldgen-water-wasm` (`packages/worldgen/src/water/**`)
 
-**Agent:** `[antigravity gemini-flash]`
+**Agent:** `[antigravity]`
 **Closes:** `#1236`
 
 ## Summary

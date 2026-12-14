@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(noise/wasm)`: TS-fallback aliasing corruption, pre-alloc tile/batch validation & WASM i64 period trap guards (#1899)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Issue:** #1899
 - **Branch:** `antigravity/fix-1899-noise-wasm-guards`
 

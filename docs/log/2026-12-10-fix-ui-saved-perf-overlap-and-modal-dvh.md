@@ -1,6 +1,6 @@
 # 2026-12-10: Fix Saved Vistas -> Performance/Privacy right-rail overlap & Help/Options modal dialog landscape truncation
 
-**Tool / Model:** Antigravity (`gemini-4-neon`, `visual-qa`)
+**Tool:** Antigravity (`visual-qa`)
 **Branch:** `antigravity/fix-ui-saved-perf-overlap-and-modal-dvh`
 
 ## Bugs caught live on real Chrome Apple Metal 3 (`origin/main@01afb014`)

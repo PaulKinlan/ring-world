@@ -1,6 +1,6 @@
 # 2026-12-09 — Add `?flags=expedition-loop` Unified Survey -> Lore -> Discoveries -> Traversal Loop
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-expedition-loop`
 - **Design:** Product Concept Sweep Lens 1 #3 (`#2822`, `#2939`)
 

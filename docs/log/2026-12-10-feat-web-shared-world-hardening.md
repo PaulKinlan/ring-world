@@ -1,7 +1,7 @@
 # Client-Side Shared-World Sync & Store-Bridge Hardening (`?flags=shared-world-sync`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-web-shared-world-hardening`
 - **Scope:** `apps/web/src/shared-world/{types.ts,client.ts,store-bridge.ts,shared-world.test.ts}`
 

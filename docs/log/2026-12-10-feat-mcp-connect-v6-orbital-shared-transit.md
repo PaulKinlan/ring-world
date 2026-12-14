@@ -1,6 +1,6 @@
 # 2026-12-10 — MCP Connect v6 (`?flags=mcp-connect`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Tool:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-mcp-connect-v6-orbital-shared-transit`
 - **Scope (`owns`):** `apps/web/src/mcp-connect/{model.ts,boot.ts,mcp-connect.test.ts,mcp-connect.browser.test.ts}` + this log file (zero edits to `apps/web/src/flags/mcp-connect.ts`, `packages/core`, or `pnpm-lock.yaml`).
 

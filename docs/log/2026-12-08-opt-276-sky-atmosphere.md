@@ -1,6 +1,6 @@
 # 2026-12-08: `opt-276` — `SkyPass` & `AtmospherePass` early-Z ordering and uniform hoisting (`#276`)
 
-**Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+**Agent:** Antigravity
 **Issue:** `#276`
 **Pull request:** `#281`
 **Branch:** `antigravity/opt-276-sky-atmosphere`

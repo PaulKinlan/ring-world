@@ -1,6 +1,6 @@
 # 2026-12-08 — Input: guard `keyLookFrame` rAF reschedule after `stop()` / `releaseAll()` (`Closes #839`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/fix-839-keylook-raf-guard`
 - **Issue:** `#839`
 

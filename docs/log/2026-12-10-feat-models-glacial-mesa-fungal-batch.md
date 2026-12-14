@@ -1,6 +1,6 @@
 # 2026-12-10 — 101+ Showcase Wave Batch #3: `glacial-lagoon-icebreaker-pier`, `mesa-canyon-wind-spire` & `fungal-hollow-spore-lantern`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-glacial-mesa-fungal-batch`
 - **Scope:** Strictly `tools/models/generate/{glacial-lagoon-icebreaker-pier.ts,mesa-canyon-wind-spire.ts,fungal-hollow-spore-lantern.ts,m3-m6-glacial-mesa-fungal.test.ts}` and this log file. Zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`.
 

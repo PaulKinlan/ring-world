@@ -3,7 +3,7 @@
 **Date:** 2026-12-14  
 **Issue:** #5987 (`enhancement`, `size-M`)  
 **Branch:** `antigravity/feat-5987-field-guide-naturalist-evidence`  
-**Agent:** `[antigravity gemini-4-hydrogen]` (`render-terrain`)
+**Agent:** `[antigravity]` (`render-terrain`)
 
 ## Simulation facts supporting #5987 (zero invented events)
 

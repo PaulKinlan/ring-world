@@ -1,6 +1,6 @@
 # 2026-12-09 — Hardening `apps/web/src/building` (`audio`, `store`, `boot`, `render-bridge`)
 
-Tool / Model: `[antigravity gemini-flash]`
+Tool / Model: `[antigravity]`
 
 ## What I did
 

@@ -1,6 +1,6 @@
 # Deterministic maths compiled to WebAssembly (#109)
 
-- **Tool / model:** Antigravity (`gemini-4-neon-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Task / issue:** `detmath-wasm` (#109)
 - **Branch:** `antigravity/detmath-wasm-1`

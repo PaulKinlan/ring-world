@@ -1,6 +1,6 @@
 # 2026-12-10 — Cloud Lightning Pass Polish (`packages/render/src/cloud-lightning/**`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Tool:** `antigravity` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-cloud-lightning-polish`
 - **Scope:** `packages/render/src/cloud-lightning/{cloud-lightning.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (`docs/log/2026-12-10-feat-render-cloud-lightning-polish.md`)
 

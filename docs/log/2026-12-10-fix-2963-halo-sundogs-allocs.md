@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#2963`: Zero-Allocation `encode()` & Standalone Viewport in `halo-sundogs`
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 
 ## What was fixed (`Closes #2963`)
 

@@ -1,6 +1,6 @@
 # 2026-12-11: gap audit and new ideas
 
-- Who: Claude Code (Fable 5.2), for Paul, thread "Audit gaps and brainstorm new ideas".
+- Who: Claude Code, for Paul, thread "Audit gaps and brainstorm new ideas".
 - What: compared the design docs, plans, decisions and questions with the GitHub issues,
   the flag table, the code at b88b838 and the live default page. Wrote
   `docs/reviews/2026-12-11-gap-audit-and-ideas.md`. No code changed.

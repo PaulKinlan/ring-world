@@ -1,6 +1,6 @@
 # 2026-12-08 worldgen-water-network (#321)
 
-Tool: Claude Code, Claude Opus 5.5 (project thread "Generate river and lake networks").
+Tool: Claude Code (project thread "Generate river and lake networks").
 
 ## What I did
 

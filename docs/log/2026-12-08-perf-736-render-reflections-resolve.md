@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf #736: Optimize `reflections` temporal resolve (`csResolve`) & half-res wet-opaque SSR on Apple Metal 3
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Agent:** `[antigravity]` (swarm worker `contracts`)
 - **Issue:** `Refs #736` (follow-up on top of merged PR #720 and PR #761)
 - **Branch:** `antigravity/perf-736-render-reflections-resolve`
 

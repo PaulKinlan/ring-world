@@ -1,6 +1,6 @@
 # Log — `@arcward/audio` `TransitVoice` Zero-Import WAT/WASM DSP Kernel
 
-**Tool / model:** `[antigravity gemini-flash]`  
+**Tool:** `[antigravity]`  
 **Date:** 2026-12-09  
 **Branch:** `antigravity/perf-audio-transit-voice-wasm` (from `origin/main@adda6afc`)
 

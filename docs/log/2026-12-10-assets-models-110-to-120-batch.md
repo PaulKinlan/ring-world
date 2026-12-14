@@ -1,6 +1,6 @@
 # 2026-12-10 — Publish 10 `111+` Showcase Wave Procedural 3D Runtime GLBs (`110 -> 120` Models)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-110-to-120-batch`
 - **Scope:** Strictly `assets/models/**` (`10` newly imported `.glb` + `SOURCE.md` pairs + updated `assets/models/manifest.json`) and this log file. Zero edits to `packages/`, `tools/`, prior logs, or `pnpm-lock.yaml`.
 

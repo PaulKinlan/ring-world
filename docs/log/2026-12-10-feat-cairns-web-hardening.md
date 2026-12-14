@@ -1,6 +1,6 @@
 # 2026-12-10 — Signal Cairns Web Hardening: Shared `/w/` Permalinks, Safe Origins, OPFS Cap, Clean View & Action Guards
 
-**Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Agent:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-cairns-web-hardening`
 **Scope:** Strictly `apps/web/src/cairns/{permalink.ts,store.ts,render-bridge.ts,boot.ts,store.test.ts,boot.test.ts,render-bridge.test.ts}` + this log. Zero edits to `packages/core`, `packages/sim/`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

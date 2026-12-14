@@ -1,6 +1,6 @@
 # WorldMarkingsPass Phase 2 Apple Metal 3 & `#5060` TBDR Fix
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`ui-craft`)  
+**Agent:** `[antigravity]` (`ui-craft`)  
 **Refs:** `#736`, `#2280`, `#5060`  
 **Branch:** `antigravity/perf-736-render-world-markings-phase2-metal3`  
 **Date:** 2026-12-09  

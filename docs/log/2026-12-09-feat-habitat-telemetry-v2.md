@@ -1,6 +1,6 @@
 # 2026-12-09 — Habitat Telemetry v2: Active Generator Badge, Option B Strip Sensor, Live `tAt()` Solar Clock & Copy Astrophysics Card (`?flags=habitat-telemetry`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Author:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-habitat-telemetry-v2`
 - **Scope:** Strictly inside `apps/web/src/habitat-telemetry/{model,boot,habitat-telemetry.test,habitat-telemetry.browser.test}.ts` + this log file. Zero edits to `apps/web/src/flags/habitat-telemetry.ts`, `mcp-connect/`, `scenic-tour/`, `agent-explorer/`, `webmcp/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`. Zero new HUD pills; cold-boot bundle-diet unchanged.
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — fix(render/craft): sharedColorPass internal-res viewport/scissor & attachment cleanup (#1291)
 
-Tool / model: `[antigravity gemini-flash]`
+Tool / model: `[antigravity]`
 
 ## What was done
 

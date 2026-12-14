@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(sim/weather-terminator)` cross-ring getter isolation, invalid-ring cleanup, `lastPhase` reset & signed `surfaceH` (`#1564`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@water-border`)
+- **Tool:** `[antigravity]` (`@water-border`)
 - **Issue:** `#1564` (`found,bug,size-S`)
 - **Branch:** `antigravity/fix-1564-sim-weather-terminator-guards`
 

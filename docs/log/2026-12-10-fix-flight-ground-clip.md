@@ -1,7 +1,7 @@
 # Fix: Prevent Flying Through the Ground (Free-Fly, Craft, Glider & Debug Hops)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/fix-flight-ground-clip`
 
 ## Root Causes Found

@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Frame Orchestrator, ToneMap, Targets & Readback Polish (`packages/render/src/frame/**`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`  
+**Tool:** Antigravity, swarm worker `bank-lip`  
 **Branch:** `antigravity/feat-render-frame-polish`
 
 ## What I Did

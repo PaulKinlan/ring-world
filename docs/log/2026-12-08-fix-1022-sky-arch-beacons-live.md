@@ -1,6 +1,6 @@
 # 2026-12-08 — Live Chrome Metal 3 shakeout & fixes for `?flags=sky-arch-beacons` (`Closes #1022`)
 
-Tool / model: `antigravity gemini-4-neon` (`waterfalls`).
+Tool / model: `antigravity` (`waterfalls`).
 
 ## What I did
 

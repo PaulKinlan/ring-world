@@ -1,6 +1,6 @@
 # 2026-12-09 — Alpine & Glacial Wind-Sheared Snowfall Squall Curtains (`?flags=snow-squalls`, order `395`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)
+- **Tool:** Antigravity (swarm builder `bank-lip`)
 - **Branch:** `antigravity/feat-render-snow-squalls`
 - **Owned files (`6` brand-new files; zero edits outside owned paths):**
   - `packages/render/src/snow-squalls/placement.ts`

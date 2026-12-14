@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #3191 (`caldera-glow`, `langmuir-foam`, `ocean-albatross`, `tangent-halo`, `snow-squalls`)
 
-- **Tool / Model:** Antigravity (`antigravity gemini-flash`, `@render-terrain`)
+- **Tool:** Antigravity (`antigravity`, `@render-terrain`)
 - **Branch:** `antigravity/fix-3191-caldera-langmuir-albatross-tangent-snow` (from `origin/main` `9e86427111a8b10fa8935493a05b2d1e859dced5`)
 - **Issue:** Closes #3191 (fixes #3118, #3120, #3123, #3128, #3138)
 

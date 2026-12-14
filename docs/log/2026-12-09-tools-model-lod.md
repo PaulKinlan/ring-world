@@ -1,6 +1,6 @@
 # 2026-12-09 tools-model-lod (#1098)
 
-Tool: Claude Code, Opus 5.5, from Paul's Claude project thread "Build model level-of-detail tool".
+Tool: Claude Code, from Paul's Claude project thread "Build model level-of-detail tool".
 Claimed 2026-12-09 05:05 UTC. Pull request #1130.
 
 ## What I did

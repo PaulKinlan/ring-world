@@ -1,6 +1,6 @@
 # Session Log: Quantitative Dev-Flow Retrospective v2 (`864` Commits, M0 -> M6 Swarm Scale)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09 (UTC `2026-12-09T06:54Z`)
 - **Snapshot:** `origin/main@6847c922` (measured directly from local `git log origin/main`, `0` GitHub API polling)
 - **Builds On:** [`docs/log/2026-12-09-dev-flow-retrospective.md`](./2026-12-09-dev-flow-retrospective.md) (150-PR audit at `05:05Z`)

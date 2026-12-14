@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(worldgen/life)`: Pass-2 habitat batch, radix sort, collision & instance WASM kernel (`Refs #736, #2376`)
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`player-controller` swarm worker)
+- **Agent:** `[antigravity]` (`player-controller` swarm worker)
 - **Branch:** `antigravity/perf-wasm-worldgen-life-kernel` (from `origin/main` `cdbad88a`)
 - **Scope (`owns`):** strictly `packages/worldgen/src/life/{wasm/{life-pass2-kernel.wat,life-pass2-kernel.wasm,build.ts,bytes.ts,runtime.ts,wasm.test.ts},placement/{density.ts,place.ts}}` + `docs/log/2026-12-09-perf-wasm-worldgen-life-kernel.md` (`0` edits to `packages/worldgen/src/index.ts`, `packages/core`, lockfile, or workflows).
 

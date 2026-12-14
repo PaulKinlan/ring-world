@@ -1,7 +1,7 @@
 # Session Log: M3 Living Ring Interactive Non-Combat Herds & Seasonal Alignment (`packages/sim/src/fauna/**`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-sim-fauna-interactive-herds`
 - **Scope:** Strictly inside `packages/sim/src/fauna/{types,state,public,interactive.test}.ts` + this log (zero edits to `packages/sim/src/fauna/wasm/`, `packages/sim/src/index.ts`, `packages/core`, `packages/worldgen/`, `apps/`, or `pnpm-lock.yaml`).
 

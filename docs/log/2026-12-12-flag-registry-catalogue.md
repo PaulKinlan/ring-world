@@ -1,6 +1,6 @@
 # Flag registry phase 2: the Flag Hub catalogue is derived from each flag file
 
-Tool: Claude Code (Sonnet 5.5). Task: none; phase 2 of the flag registry refactor started in `2026-12-12-flag-registry-single-source.md`.
+Tool: Claude Code. Task: none; phase 2 of the flag registry refactor started in `2026-12-12-flag-registry-single-source.md`.
 
 ## What I did
 

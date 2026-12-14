@@ -1,6 +1,6 @@
 # 2026-12-10 — `feat-2283-eclipse-watch` (`?flags=eclipse-watch`)
 
-- **Tool / Model:** Antigravity (`render-sky`, `hydrogen-l-tf-high`)
+- **Tool:** Antigravity (`render-sky`)
 - **Issue:** Closes `#2283` (`?flags=eclipse-watch` Shadow-Plate eclipse & solar-day predictor HUD + SVG ring-orbit mini-diagram)
 - **Branch:** `antigravity/feat-2283-eclipse-watch`
 

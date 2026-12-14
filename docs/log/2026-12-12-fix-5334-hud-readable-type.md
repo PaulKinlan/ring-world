@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5334: Raise Core HUD Base Typography & Status Badge Floor
 
 - **Issue:** #5334 (`ui: core HUD base type 13px and status badges about 10px are below the readable floor`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5334-hud-readable-type`
 
 ## Changes

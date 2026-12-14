@@ -1,6 +1,6 @@
 # 2026-12-10: Add 5-Model `191+` Showcase Wave Batch #2 (`tools/models/generate/**`, Completing `200` Procedural 3D Models!)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Agent:** `[antigravity]` (`scale-specs`)
 
 ## What Was Done
 

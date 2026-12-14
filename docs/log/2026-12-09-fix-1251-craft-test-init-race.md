@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1251`: Fix Async `#initPasses` Race in `packages/render/src/craft/pass.browser.test.ts`
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `#1251` (`Closes #1251`) — flaky `chromium-isolated src/craft/pass.browser.test.ts` failure (`expected [] to include 'craft'` on line 283 / shifted line 329 under CI SwiftShader load, blocking `PR #1152` v3 and `PR #1209`).
 - **Branch:** `antigravity/fix-1251-craft-test-init-race`
 

@@ -1,6 +1,6 @@
 # 2026-12-12 — Deep Sweep Workstream 8: Next-Gen WebGPU Rendering Research (`Refs #5374, Refs #5376`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/docs-5376-nextgen-webgpu-research` (off `origin/main` `94ee790d5`)
 - **Issues:** `Refs #5374`, `Refs #5376` (Deep Sweep Workstream 8 — Next-Gen WebGPU Rendering Research)
 

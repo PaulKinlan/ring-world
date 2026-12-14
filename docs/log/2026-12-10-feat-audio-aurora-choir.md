@@ -1,6 +1,6 @@
 # 2026-12-10 — 29th Procedural AudioWorklet `packages/audio/src/aurora-choir/` (`arcward-aurora-choir`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-audio` swarm builder)
+- **Author:** `[antigravity]` (`m2-audio` swarm builder)
 - **Branch:** `antigravity/feat-audio-aurora-choir`
 - **Issue:** `Refs #178` (M3/M6 Polar Aurora & Ringworld Shadow-Square Eclipse Magnetospheric Choir)
 

@@ -1,6 +1,6 @@
 # 2026-12-08 mobile-shell (#378)
 
-Tool: Claude Code (Opus 5.5), project thread "Make the game full screen on phones".
+Tool: Claude Code, project thread "Make the game full screen on phones".
 Task: `docs/tasks/mobile-shell.md`. Paul asked for mobile support on his (powerful) phone.
 
 ## What I did

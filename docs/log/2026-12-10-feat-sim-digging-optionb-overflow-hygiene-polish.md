@@ -1,6 +1,6 @@
 # 2026-12-10 — `packages/sim/src/digging`: Defaulted Option B glass-hull guard, overflow-safe `ts0` wrap, non-finite site safety & snapshot DoS/prototype hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-digging-optionb-overflow-hygiene-polish`
 - **Scope:** `packages/sim/src/digging/{excavation.ts,state.ts,system.ts,edit-log.ts,public.ts,excavation.test.ts}`
 

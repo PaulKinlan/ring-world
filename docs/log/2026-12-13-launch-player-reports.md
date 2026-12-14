@@ -1,6 +1,6 @@
 # 2026-12-13 launch-player-reports (#5898)
 
-Tool: Claude Code (claude-opus-5-5), Paul's project thread "Let players report bad content".
+Tool: Claude Code, Paul's project thread "Let players report bad content".
 Pull request #5914.
 
 ## What I did

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1081: Grounded linear PBR terrain material albedos & province palettes
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Tool:** `[antigravity]` (`scale-specs`)
 **Issue:** #1081 (Priority #0 Visual Realism)
 **Branch:** `antigravity/fix-1081-content-pbr-palettes`
 

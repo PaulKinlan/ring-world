@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #784: WGSL NaN/div-by-zero guards in `sky` and `waterfalls` shaders
 
-**Tool / model:** `antigravity gemini-4-neon`
+**Tool:** `antigravity`
 **Issue:** `#784`
 **Branch:** `antigravity/fix-sky-waterfalls-wgsl`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — M2–M6 Interactive Showcase Demo Guide (`#2025`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#2025` (from coordination `#4468` item 3)
 - **Branch:** `antigravity/docs-demos-m2-m6-showcase`
 

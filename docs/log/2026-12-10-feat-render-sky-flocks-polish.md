@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Soaring Sky Flocks Polish (`?flags=sky-flocks`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)  
+**Tool:** Antigravity (swarm worker `@waterfalls`)  
 **Branch:** `antigravity/feat-render-sky-flocks-polish`  
 **Scope:** Strictly `packages/render/src/sky-flocks/**` plus this session log.
 

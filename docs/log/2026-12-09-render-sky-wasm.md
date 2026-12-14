@@ -1,6 +1,6 @@
 # Session log — Issue #1900: `packages/render/src/sky/` WAT/WASM overview generator & mipmap pyramid builder
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-render-sky-wasm`
 - **Issue:** `Closes #1900`

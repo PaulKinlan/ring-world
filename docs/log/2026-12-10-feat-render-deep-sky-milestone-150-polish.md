@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone #150 Deep-Sky Bundle Polish (`galactic-band` + `rim-meteors`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-render-deep-sky-milestone-150-polish`
 - **Scope:** Strictly `packages/render/src/galactic-band/{model.ts,galactic-band.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and `packages/render/src/rim-meteors/{placement.ts,rim-meteors.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log.
 

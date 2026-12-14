@@ -1,7 +1,7 @@
 # Session Log — #4879 `web-sidekick-handoff`
 
 - **Date:** 2026-12-13
-- **Author:** `[antigravity gemini-4-hydrogen]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/feat-4879-web-sidekick-handoff`
 - **Task Spec:** `docs/tasks/web-sidekick-handoff.md` (Wave 21)
 - **Design:** `docs/design/39-ai-sidekicks.md` (§7 & §9)

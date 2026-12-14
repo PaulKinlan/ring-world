@@ -1,6 +1,6 @@
 # 2026-12-10 — River Hydro-Skimmers & Continental River-Current Physics in `@arcward/sim` (`Refs #173` Mechanic #5)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`), worker `render-trees`
+- **Tool:** Antigravity, worker `render-trees`
 - **Branch:** `antigravity/feat-173-sim-hydro-skimmer` (from `origin/main` `62eea5fd4`)
 - **Scope (`6` files, strictly inside `packages/sim/` + log):**
   - `packages/sim/src/hydro-skimmer/types.ts`

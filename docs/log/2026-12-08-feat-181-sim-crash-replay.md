@@ -1,6 +1,6 @@
 # 2026-12-08 · feat(sim): deterministic 30-second quantized input-ring crash replays (`Refs #181`, PR 1/2)
 
-- **Tool / model:** Antigravity (Gemini 4 Neon)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-181-sim-crash-replay`
 - **Issue:** `Refs #181` (PR 1/2 per `docs/tasks/sim-crash-replay.md`: pure deterministic ring buffer, compact binary codec, and headless replayer inside `packages/sim/src/replay/**` + `packages/sim/src/index.ts`; zero `packages/core` edits).
 

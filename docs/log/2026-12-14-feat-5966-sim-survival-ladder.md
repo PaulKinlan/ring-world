@@ -1,6 +1,6 @@
 # 2026-12-14 — Feat: sim survival ladder (#5966)
 
-**Owner:** `[antigravity opus-5.5-high]`
+**Owner:** `[antigravity]`
 **Issue:** #5966 · task [`sim-survival-ladder`](../tasks/sim-survival-ladder.md)
 **Branch:** `antigravity/feat-5966-sim-survival-ladder`
 

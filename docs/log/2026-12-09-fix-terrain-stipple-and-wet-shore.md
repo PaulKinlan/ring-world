@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix close-up terrain grass stipple tiling & surfaces-ON wet-sand shoreline rim
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Branch:** `antigravity/fix-terrain-stipple-and-wet-shore`  
 **Context:** Live Metal 3 Visual QA Defect #4 (`#2835` — `06-velvet-ridge-ground.png` close-up grass stipple tiling and missing wet-sand shoreline rim when `?flags=surfaces` is active).
 

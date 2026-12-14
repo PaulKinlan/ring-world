@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone #150: Polish `cloud-glories`, `cirrus-wisps`, and `galactic-rift` Render Passes
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 **Branch:** `antigravity/feat-render-glories-cirrus-rift-milestone-150`
 
 ## Summary

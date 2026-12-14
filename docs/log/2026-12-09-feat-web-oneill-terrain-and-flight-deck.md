@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Cylinder Native Terrain Relief, Strip-Center Spawn & Physics-Accurate Flight Deck (`#2219`, `#331`)
 
-**Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-craft` (`[antigravity]`)
 
 ## What was done
 

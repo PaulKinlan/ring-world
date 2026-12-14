@@ -1,6 +1,6 @@
 # Log: Cloudflare Workers Rate Limiting Bindings Across Isolates (#4862)
 
-- **Agent:** Antigravity (`gemini-pro`)
+- **Agent:** Antigravity
 - **Date:** 2026-12-11
 - **Issue:** Closes `#4862`
 - **Branch:** `antigravity/fix-4862-rate-limiting-binding`

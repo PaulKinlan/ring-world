@@ -1,6 +1,6 @@
 # Phase 3 `shader-f16` & TBDR Profiling: `AtmospherePass` (`Refs #736, #2280`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`@render-trees`)
+- **Tool:** `[antigravity]` (`@render-trees`)
 - **Branch:** `antigravity/perf-736-render-atmosphere-f16-phase3-metal3`
 - **Owned Files Modified:**
   - `packages/render/src/atmosphere/atmosphere.wgsl`

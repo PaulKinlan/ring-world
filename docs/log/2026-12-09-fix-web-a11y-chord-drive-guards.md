@@ -1,6 +1,6 @@
 # 2026-12-09 — Web `a11y-settings` & `chord-drive` Hardening
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `m2-audio`)
+- **Tool:** Antigravity (worker `m2-audio`)
 - **Branch:** `antigravity/fix-web-a11y-chord-drive-guards`
 - **Scope:** Strictly inside `apps/web/src/{a11y-settings/{boot.ts,boot.test.ts},chord-drive/{boot.ts,chord-drive.test.ts}}` (zero `packages/core` or `pnpm-lock.yaml` edits; `weather-terminator/` untouched for PR #1883).
 

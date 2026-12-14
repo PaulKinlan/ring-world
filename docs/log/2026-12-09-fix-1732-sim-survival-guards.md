@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1732: `sim/survival` respawn hazard/alert reset, `NaN` wetness/vitals, disabled fall-pose reset & input guards
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Agent:** `[antigravity]` (`m2-craft`)
 **Issue:** #1732
 **Branch:** `antigravity/fix-1732-sim-survival-guards`
 

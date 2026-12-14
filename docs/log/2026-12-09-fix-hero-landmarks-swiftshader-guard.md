@@ -1,6 +1,6 @@
 # 2026-12-09 — Guard `hero-landmarks` WebGPU Timing Test for Software/SwiftShader CI Adapters
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-hero-landmarks-swiftshader-guard`
 - **Scope:** Strictly `packages/render/src/hero-landmarks/pass.browser.test.ts` + this log file.
 

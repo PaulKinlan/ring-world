@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1926: Align & Un-Occlude Mounted 3D Craft Models (`?flags=models,craft`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`), `visual-qa`
+**Tool:** Antigravity, `visual-qa`
 **Issue:** #1926 (found live on Chrome Apple Metal 3 during Wave 17 `?flags=models` showcase)
 
 ## What was broken

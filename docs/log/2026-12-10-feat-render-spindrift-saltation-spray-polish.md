@@ -1,7 +1,7 @@
 ---
 date: 2026-12-10
 topic: feat-render-spindrift-saltation-spray-polish
-tool: antigravity gemini-4-neon
+tool: antigravity previous model
 branch: antigravity/feat-render-spindrift-saltation-spray-polish
 ---
 

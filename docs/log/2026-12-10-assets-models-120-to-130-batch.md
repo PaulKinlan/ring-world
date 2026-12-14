@@ -1,6 +1,6 @@
 # 2026-12-10 — Atomic `120 -> 130` Live Committed Runtime 3D GLBs Publish (`121+` Showcase Wave)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-120-to-130-batch`
 - **Scope:** Strictly `assets/models/**` (`10` `.glb` + `10` `SOURCE.md` + updated `assets/models/manifest.json`) + this log file (zero edits to `tools/`, `packages/`, `apps/`, prior logs, or `pnpm-lock.yaml`).
 

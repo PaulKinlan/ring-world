@@ -1,7 +1,7 @@
 # Session Log — M3 Rim Aurora Render Pass Polish (`?flags=rim-aurora`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-rim-aurora-polish`
 - **Scope:** `packages/render/src/rim-aurora/{aurora.wgsl,aurora.ts,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (`6` files total; zero edits to `packages/core`, `packages/render/src/index.ts`, any other pass, prior logs, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M5 Starwell Beams Polish (`?flags=starwell-beams`): Floating Cavern Dust-Mote Sparkle, Hardware `shader-f16`, Hue-Preserving HDR Cap, O'Neill Option B Glass Exclusion & Exact `0`-Byte `reducedMotion` Freeze
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-starwell-beams-polish`
 - **Scope:** Strictly `packages/render/src/starwell-beams/{beams.ts,beams.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log file. Zero edits to `packages/core`, `apps/`, other passes, or `pnpm-lock.yaml`.
 

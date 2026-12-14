@@ -1,6 +1,6 @@
 # 2026-12-09 — Flag Hub v2: Live Search Filter, 4 Experience Bundles & Updated Catalog Descriptions
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-web-flag-hub-v2`  
 **Scope:** Strictly inside `apps/web/src/flag-hub/**` + this log (zero edits to `apps/web/src/flags/`, `world-lab/`, `living-explore/`, `expedition-journal/`, `fast-travel/`, `field-guide/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

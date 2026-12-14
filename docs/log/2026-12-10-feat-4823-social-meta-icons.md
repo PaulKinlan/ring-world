@@ -1,6 +1,6 @@
 # 2026-12-10 — Social Sharing Slice 1: Root `/` + `/r/*` + `/w/*` OG/Twitter Meta, `CORP: cross-origin` on `/og/*`, & Real PNG App Icons (`Refs #4823`)
 
-- **Tool / Model:** Antigravity (`gemini-pro`)
+- **Tool:** Antigravity
 - **Branch / PR:** `antigravity/feat-4823-social-meta-icons` (`Refs #4823`)
 
 ## Changes

@@ -1,6 +1,6 @@
 # 2026-12-09: Terrain surfaces 2K BC5 KTX2 opt-in, material classifier fix, and rock/cliff micro-relief (#1088)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** Closes #1088
 - **Branch:** `antigravity/fix-1088-surfaces-relief-bc5`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — 111+ Showcase Wave Batch #2: `biolum-fjord-tidal-observatory`, `redwood-caldera-canopy-cathedral` & `volcanic-fumarole-geothermal-forge`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-fjord-cathedral-forge-batch`
 - **Scope:** Strictly `tools/models/generate/{biolum-fjord-tidal-observatory.ts,redwood-caldera-canopy-cathedral.ts,volcanic-fumarole-geothermal-forge.ts,m3-m6-fjord-cathedral-forge.test.ts}` and this log file. Zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`.
 

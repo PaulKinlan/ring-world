@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/sim` crash replay and ring atlas modules
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/fix-sim-replay-atlas-guards`
 - **Scope:** Strictly inside `packages/sim/src/{replay/{codec.ts,replayer.ts,ring-buffer.ts,replay.test.ts},atlas/{atlas.ts,snap.ts,state.ts,atlas.test.ts}}`
 

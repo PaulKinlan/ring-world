@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Wildlife Herds & Flocks Render Polish (`?flags=fauna`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-render-fauna-polish`
 - **Scope:** Strictly inside `packages/render/src/fauna/**` + this log file (zero edits to `packages/core`, `packages/sim`, `apps/`, or `pnpm-lock.yaml`).
 

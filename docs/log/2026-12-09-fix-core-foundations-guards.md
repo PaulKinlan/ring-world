@@ -1,6 +1,6 @@
 # 2026-12-09 — Core Foundations Defensive Guards (`detmath`, `rng`, `ringspec`, `content`)
 
-- **Agent:** `render-taa` (`hydrogen-l-tf-high`)
+- **Agent:** `render-taa`
 - **Branch:** `antigravity/fix-core-foundations-detmath-ringspec-rng-content-guards` (`Refs #1644`)
 - **Scope:** Defensive input/type/cycle/edge-case hardening and Node regression tests across `packages/detmath/src/`, `packages/rng/src/`, `packages/ringspec/src/`, and `packages/content/src/`, preserving bit-identical outputs on all valid finite inputs (`0` banned ops, `0` float reorders, `0` changes to `public.ts` / `index.ts` / `golden-cases.ts` / `packages/core` / `.github/` / `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Standalone MCP Explorer CLI Native `resources` & `prompts` Commands + `docs/ops/mcp.md` Update
 
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` swarm worker)
+- **Agent:** `[antigravity]` (`contracts` swarm worker)
 - **Branch:** `antigravity/feat-mcp-explorer-resources-prompts`
 - **Scope:** Strictly inside `tools/mcp-explorer/**`, `docs/ops/mcp.md`, and this log file (zero edits to `apps/collector/`, `apps/web/`, `packages/transport/`, `packages/core`, or `pnpm-lock.yaml`; zero third-party deps, native Node 22+).
 

@@ -1,7 +1,7 @@
 # Atlas Journey Planner by Terrain, Weather & Vehicle (#5989)
 
 - **Date:** 2026-12-14
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-trees`)
+- **Tool:** `[antigravity]` (`render-trees`)
 - **Issue:** `#5989`
 - **Branch:** `antigravity/feat-5989-atlas-journey-planner`
 

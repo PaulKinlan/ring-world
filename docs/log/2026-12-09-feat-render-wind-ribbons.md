@@ -1,6 +1,6 @@
 # 2026-12-09 — 3D Atmospheric Wind-Streamline Ribbons & Ridge-Lift Currents (`?flags=wind-ribbons`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-wind-ribbons`
 - **Scope (`6` brand-new files strictly inside `packages/render/src/wind-ribbons/**` + log; zero edits to `packages/core`, `water/`, `trees/`, `groundcover/`, `terrain/`, `horizon-skirt/`, `clouds/`, `thermal-plumes/`, or `pnpm-lock.yaml`):**
   - `packages/render/src/wind-ribbons/placement.ts` — Auto-discovered opt-in pass metadata (`WIND_RIBBONS_FLAG = 'wind-ribbons'`, `WIND_RIBBONS_PASS_ORDER = PASS_ORDER.atmosphere + 3 = 303`), pure `0`-draw fast-skip gate (`windRibbonsSkipReason`: `inactive`, `vacuum` `density <= 0.02`, `wrecked`, `underground` `< -20 m`, open-ring `high-altitude > 12 km`, O'Neill closed cylinder axial core `> 0.55 * R`), Coriolis spinward prevailing wind vector (`resolveWindVector`), and zero-allocation deterministic ring-seeded `160 m` grid packer (`packWindRibbonsInto`, wrap-safe across `s = 0 / C` via `floorMod` + `deltaAlong`, strict O'Neill Option B window-strip exclusion across anchor center + both endpoints + `28 m` margin via `isOneillWindowStrip`, upslope cliff ridge-lift detection driving upward spline arching & warm sunlit pearl-gold highlight).

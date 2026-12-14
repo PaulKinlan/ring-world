@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `sim/building` Cross-Ring Reset, Multi-Shelter Evaluation, Snapshot Bounds, and Tile-Local Snapping (`#1522`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)  
+**Agent:** `[antigravity]` (`scale-specs`)  
 **Issue:** `#1522` (`bug(sim/building): clear parts on ring switch, evaluate all beacon/roof shelter anchors, clamp imported scales & deduplicate IDs, and snap tile-locally`)  
 **Branch:** `antigravity/fix-1522-sim-building-ring-reset`
 

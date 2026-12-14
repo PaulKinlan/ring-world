@@ -2,7 +2,7 @@
 
 - **Issue:** `#5875`
 - **Branch:** `antigravity/feat-5875-sculpt-live-wiring`
-- **Owner / tool:** `[antigravity gemini-flash]`
+- **Owner / tool:** `[antigravity]`
 
 ## What changed
 

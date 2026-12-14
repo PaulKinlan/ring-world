@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix ResolvePass parallel pipeline init, beginRenderPass view leak, #written cache safety, and WGSL texture bounds (#1528)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1528
 - **Branch:** `antigravity/fix-1528-resolve-lifecycle-bounds`
 

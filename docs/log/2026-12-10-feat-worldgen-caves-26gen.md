@@ -1,6 +1,6 @@
 # 2026-12-10 — M3-D Caves & Undercroft Full 26-Generator Curated Parity (`bioluminescent-fjords-v1` & `redwood-calderas-v1`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-worldgen-caves-26gen`
 - **Scope:** Strictly `packages/worldgen/src/caves/{profiles.ts,index.ts,public.ts,caves-v2.test.ts}` and this session log (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix Systemic CI Flake in `mobile/integration.browser.test.ts` (`audio-captions` Async Pill Height)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ci-mobile-integration-audio-captions-flake`
 - **Scope:** Strictly `apps/web/src/mobile/integration.browser.test.ts` + this log file.
 

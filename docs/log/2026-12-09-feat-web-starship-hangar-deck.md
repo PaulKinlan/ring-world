@@ -1,6 +1,6 @@
 # Log: 2026-12-09 — Arcward Starship Hangar & Orbital Flight Deck (`?flags=starship-hangar`, #3112)
 
-Tool / Model: `[antigravity gemini-4-neon-high]`
+Tool / Model: `[antigravity]`
 
 ## What was built
 

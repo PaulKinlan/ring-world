@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix ResolvePass per-frame alloc & OOM bind-group cache, DynamicResolution overflow/budgetMs guards, and reproject NaN guards (#1000)
 
-**Tool / model:** Antigravity (`gemini-4-neon-high`)  
+**Tool:** Antigravity  
 **Issue:** #1000 (`found`, `bug`, `size-S`)  
 **Branch:** `antigravity/fix-1000-resolve-guards`
 

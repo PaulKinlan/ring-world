@@ -1,6 +1,6 @@
 # 2026-12-11. Window strips follow the mirrors under the cylinder light sources
 
-**Tool:** Claude (Opus 5.5)
+**Tool:** Claude
 **Branch:** `claude/cylinder-light-sources-up` (task `cylinder-light-sources-shader`)
 
 ## The defect

@@ -1,6 +1,6 @@
 # 2026-12-09 — Scenic Tour v3: Generator-Specific Curated Tours, O'Neill 3+3 Banded Flythrough & Tour Pace Selector (`?flags=scenic-tour`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issues:** `Refs #331`, `Refs #2219`
 - **Branch:** `antigravity/feat-scenic-tour-v3`
 

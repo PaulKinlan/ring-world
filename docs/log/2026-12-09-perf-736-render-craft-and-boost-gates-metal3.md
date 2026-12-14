@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Metal 3 Render Optimization: `CraftBoostGatesPass`, `LandingBeaconsPass`, `CraftPass` (& Step 1 Sky/Horizon Audit)
 
-- **Tool / Model:** Antigravity (`gemini-flash`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-736-render-craft-and-boost-gates-metal3` (`Refs #736, #2280`)
 - **Disjoint Scope:** `packages/render/src/craft-boost-gates/{gates.wgsl,pass.ts,pass.test.ts}`, `packages/render/src/landing-beacons/{pass.ts,pass.test.ts}`, `packages/render/src/craft/{pass.ts,craft.test.ts}` (`0` edits to `craft-boost-gates/courses.ts`, `landing-beacons/beacons.wgsl`, `craft/craft.wgsl`, `packages/core`, `index.ts`, `public.ts`, or lockfiles).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/waypoints` overflow-safe projection, ref-counted head style, Clean View CSS & hook isolation
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-waypoints-overflow-style-clean-guards`
 
 ## What I did

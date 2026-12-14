@@ -1,6 +1,6 @@
 # 2026-12-13 — `fix-5867-sidekick-swiftshader-rule9` (#5867)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-5867-sidekick-swiftshader-rule9`
 - **Issue:** `#5867` (`main-red`, `size-S`, `found`)
 - **PR:** `#5869` (`https://github.com/PaulKinlan/ring-world/pull/5869`)

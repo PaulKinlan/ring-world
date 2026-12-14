@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 MCP Connect v7: Permanent CI-Flake Fix, Defaulted Option B `3L+3W`, Live `/w/` Context & Hygiene Parity
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`, **#100** century PR!)
+**Tool:** `[antigravity]` (swarm worker `contracts`, **#100** century PR!)
 **Branch:** `antigravity/feat-mcp-connect-v7-flake-optionb`
 
 ## What changed

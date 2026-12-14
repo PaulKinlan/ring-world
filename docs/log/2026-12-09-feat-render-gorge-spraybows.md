@@ -1,6 +1,6 @@
 # 2026-12-09 — Sunlit Gorge & Cascade Mist Spray-Bows (`?flags=gorge-spraybows`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 
 ## What was built
 

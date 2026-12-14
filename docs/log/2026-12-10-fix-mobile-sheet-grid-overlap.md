@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix Mobile Menu Sheet Grid Panel Overlaps
 
-- **Author:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Author:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-mobile-sheet-grid-overlap`
 
 ## What Was Found Live

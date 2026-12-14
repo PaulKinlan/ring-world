@@ -1,7 +1,7 @@
 # Log: `worldgen-caves` (`#1268`)
 
 - **Date:** `2026-12-09`
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Task Spec:** `docs/tasks/worldgen-caves.md` (Wave 16, M3, `?flags=natural-caves`)
 - **Issue:** `#1268`
 

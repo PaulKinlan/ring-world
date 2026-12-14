@@ -1,7 +1,7 @@
 # Apple Metal 3 End-to-End Hardware GPU Scoreboard v3 (`origin/main@4b186107`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-3.1-pro]` (`light`)
+- **Tool:** `[antigravity]` (`light`)
 - **Branch:** `antigravity/perf-2280-metal3-gpu-scoreboard-v3` (from `origin/main@4b1861070e2a`)
 - **Refs:** `#736`, `#2280` (apples-to-apples follow-up to Scoreboard v2 `docs/log/2026-12-09-metal3-gpu-scoreboard-v2.md` at `bee380d0`)
 - **Scope:** Strictly `docs/log/2026-12-09-perf-2280-metal3-gpu-scoreboard-v3.md` (`0` code, test, or workflow edits).

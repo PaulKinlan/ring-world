@@ -1,6 +1,6 @@
 # 2026-12-10: Procedural Hydrofoil Water-Skim, Foil Hum & Rim-Cascade Spray Audio (`Refs #173` Mechanic #5)
 
-- **Tool / Model:** Antigravity (`@ui-craft`, `[antigravity gemini-4-neon-high]`)
+- **Tool:** Antigravity (`@ui-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-173-audio-hydro-skimmer`
 - **Issue:** Refs `#173` Mechanic #5 (River Hydro-Skimmer & Continental Water-Skim Audio with pure hand-written WAT/WASM DSP kernel)
 
