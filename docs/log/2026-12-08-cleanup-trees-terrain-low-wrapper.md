@@ -1,6 +1,6 @@
 # 2026-12-08 — Remove obsolete `terrainLowWrapper` workaround in trees workbench (`#363`)
 
-- **Tool / model:** Antigravity (`gemini-pro`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **References:** `#363` (fixed by PR `#418` at `836b748`), `#85` (PR `#344` at `4f76658`)
 - **Branch:** `antigravity/cleanup-trees-terrain-low-wrapper` (branched from `origin/main` `2ea1cc6`)
 

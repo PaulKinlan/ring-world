@@ -1,6 +1,6 @@
 # 2026-12-10 — Survival Field HUD v6: Wide-Share Clearance, 390×844 Mobile Dialog Clamp & 26/26 Curated Biomes
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-survival-hud-v6-26gen-mobile`
 **Owned files:** `apps/web/src/survival/{progression.ts,field-hud.ts,progression.test.ts,survival-loop.browser.test.ts}`, `docs/log/2026-12-10-feat-survival-hud-v6-26gen-mobile.md`
 

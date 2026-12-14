@@ -1,6 +1,6 @@
 # 2026-12-09 — render-caves-lighting (#1312)
 
-Tool / model: `[antigravity gemini-flash]`
+Tool / model: `[antigravity]`
 
 ## What was done
 

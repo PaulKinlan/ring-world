@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-2609-wasm-tests-rule9-no-ratio-flakes`
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/fix-2609-wasm-tests-rule9-no-ratio-flakes` (from `origin/main` `7c04e07a`)
 - **Closes:** `#2609`
 

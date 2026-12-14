@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Sky Trails (`?flags=sky-trails`) Render Pass Polish
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-sky-trails-polish`
 - **Scope:** Strictly `packages/render/src/sky-trails/{trails.ts,trails.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log file. Zero changes to `packages/core`, `packages/render/src/index.ts`, or `pnpm-lock.yaml`.
 

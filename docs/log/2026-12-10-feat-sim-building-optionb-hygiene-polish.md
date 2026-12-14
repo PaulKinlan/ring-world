@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/building`: Option B Glass-Bay Placement/Snapshot Enforcement, Defaulted Bands, Overflow-Safe Wrap & Hygiene Polish
 
-- **Agent / Model:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent / Model:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sim-building-optionb-hygiene-polish`
 - **Refs:** `#1370`, `#2219`
 

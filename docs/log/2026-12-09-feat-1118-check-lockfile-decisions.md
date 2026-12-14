@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Guard Linux Lockfile OptionalDeps & Rule 4 Decisions (#1118)
 
-- **Agent:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #1118 (`chore(check): guard pnpm-lock.yaml Linux workerd optionalDeps and Rule 4 accepted-decision checks in tools/check`)
 - **Branch:** `antigravity/feat-1118-check-lockfile-decisions`
 

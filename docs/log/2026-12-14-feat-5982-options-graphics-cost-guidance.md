@@ -1,6 +1,6 @@
 # 2026-12-14 — `feat-5982-options-graphics-cost-guidance` (#5982)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`@render-sky`)
+- **Tool:** `[antigravity]` (`@render-sky`)
 - **Branch:** `antigravity/feat-5982-options-graphics-cost-guidance`
 - **Issue:** `#5982` (`found` filed: `#6030`)
 - **Owns:** `apps/web/src/options-drawer/**`, `docs/log/2026-12-14-feat-5982-options-graphics-cost-guidance.md`, `docs/log/2026-12-14-feat-5982-options-graphics-cost-guidance/*.jpg` (`packages/ui/src/panels/options/dialog-sections.ts` left untouched alongside `#5915`)

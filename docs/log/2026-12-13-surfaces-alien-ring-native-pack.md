@@ -1,6 +1,6 @@
 # 2026-12-13 · Alien Ring-Native Surface Pack (`surfaces-alien-ring-native-pack`, #5647)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Task:** `docs/tasks/surfaces-alien-ring-native-pack.md` (Wave 39, Slice 2, `Closes #5647`)
 - **Design / Decision:** `docs/design/71-offline-nano-banana-pbr-asset-forge.md`, `docs/decisions/2026-12-13-offline-nano-banana-pbr-asset-forge.md`
 - **Branch:** `antigravity/feat-5647-surfaces-alien-ring-native-pack`

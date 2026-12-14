@@ -1,6 +1,6 @@
 # 2026-12-10 — Sound Mixer v8: Live `tidal-estuary` & `redwood-canopy` Telemetry Chips + Forest/Wetland Layer Parity
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sound-mixer-v8`
 - **Scope:** Strictly `apps/web/src/sound-mixer/{model.ts,boot.ts,sound-mixer.test.ts,sound-mixer.browser.test.ts}` + this log file.
 

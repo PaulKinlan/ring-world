@@ -1,6 +1,6 @@
 # 2026-12-09 — Lift `.aw-toast` cleanly above active 1–2 line `.aw-p-audio-captions` pills (`#3053`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-toast-audio-captions-overlap`
 - **Issue:** `#3053`
 - **Scope:** `packages/ui/src/style.ts`, `packages/ui/src/layout-overlap.browser.test.ts` + this log file

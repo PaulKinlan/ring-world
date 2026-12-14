@@ -1,6 +1,6 @@
 # Remote MCP registry integration — 2026-12-12
 
-Fleet gh-4867 (GPT-6.3 Astra), resuming #5503 for #4867 after the handler extraction.
+Fleet gh-4867, resuming #5503 for #4867 after the handler extraction.
 
 Bound the Worker handlers to `defineCapability` using the ordered remote names from #5489. Only those aliases are published and callable. `toRemoteMcpTools` supplies descriptions and schemas; the adapter retains the original annotations and JSON field order. The registry effect selects bearer enforcement and dual limits. The existing per-handler validation stays in place to preserve MCP errors and optional argument behaviour. No sidekick surface or new public name is enabled.
 

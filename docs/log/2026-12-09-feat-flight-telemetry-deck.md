@@ -1,6 +1,6 @@
 # 2026-12-09 — Ringworld Flight & Boost Cockpit Telemetry Deck (`?flags=flight-deck`, `Alt+Shift+F`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-flight-telemetry-deck`
 - **Issue refs:** `Refs #736, #1844`
 

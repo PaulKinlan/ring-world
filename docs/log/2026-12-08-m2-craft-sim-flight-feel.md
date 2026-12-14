@@ -1,7 +1,7 @@
 # Session log: M2 craft sim flight feel, predictive terrain hover, VTOL hold & exospheric pulse drive (#331)
 
 - **Date:** 2026-12-08 (UTC 2026-12-09T05:15Z)
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-331-sim-craft-flight-feel`
 - **Issue:** Refs `#331` (`docs/tasks/sim-flycycle-and-boost.md`)
 

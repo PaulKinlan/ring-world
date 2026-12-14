@@ -1,6 +1,6 @@
 # 2026-12-09 — Forward Topographic Cross-Section & Upward-Curvature Horizon Profiler (`?flags=rim-scanner`)
 
-- **Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/feat-ring-rim-scanner`
 - **Issue Refs:** `Refs #736, #1844`
 

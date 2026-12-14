@@ -1,6 +1,6 @@
 # 2026-12-10: Harden `@arcward/sim/player` extreme `ts0` delta wrapping, array guards & nullish world safety
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-player-overflow-nullish-hygiene-polish`
 - **Scope (`6` files):**
   - `packages/sim/src/player/capsule.ts`

@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(audio/chimes)`: `1,347 B` Zero-Import WAT/WASM 5-Tube Modal `ChimeVoice` Kernel
 
-- **Agent:** `[antigravity gemini-flash]` (`@render-trees`)
+- **Agent:** `[antigravity]` (`@render-trees`)
 - **Branch:** `antigravity/perf-audio-chimes-voice-wasm`
 - **Issue:** `Refs #194, #1694` (Procedural Wind Chimes AudioWorklet DSP, per `#4660`)
 
@@ -36,6 +36,6 @@ Built a hand-written **`1,347 B` (`<= 4,096 B`)** zero-import synchronous WAT/WA
 
 ## Merge Reconciliation with `origin/main` (`#2142` -> `#2144`)
 
-- Merged `origin/main` (`400a64d1`, `#2142`) cleanly without rebasing (`[antigravity hydrogen-l-tf-high]`).
+- Merged `origin/main` (`400a64d1`, `#2142`) cleanly without rebasing (`[antigravity]`).
 - Preserved `#2142`'s `softLimit`, `!left` guard, and denormal `#currentGain` flush on both the TS and WAT/WASM paths (`instanceof Float32Array` buffer guard + `flushDenormal` on `memF64[CHIME_WASM_STATE_F64_OFFSET]`).
 - Re-verified after merge: `biome` (`138` audio files), `@arcward/audio typecheck`, `node tools/check/src/cli.ts` (`wasm-budget` `1,347 B <= 4,096 B` + `0` imports + `no-innerhtml`), and `@arcward/audio` Node Vitest **`28/28 (182/182)`** PASS (`ChimeVoice quantum(128): raw=1.37 us`, `5.88s`).

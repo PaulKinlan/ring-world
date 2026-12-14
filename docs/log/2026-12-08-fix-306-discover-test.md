@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #306 part 1: discover.test.ts & tsconfig.json for reference views
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Issue:** `Refs #306` (unblocks `#153`, `bench-reference-views`)
 
 ## What changed

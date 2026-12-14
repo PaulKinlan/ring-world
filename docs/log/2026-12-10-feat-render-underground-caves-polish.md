@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M5 Underground Caves Glow Polish: Diamond Crystal Facets, shader-f16, WCAG reducedMotion & Standalone HiFi-TAA Viewport
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Branch:** `antigravity/feat-render-underground-caves-polish`
 - **Scope:** `packages/render/src/underground-caves/{underground-caves.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log.
 

@@ -1,6 +1,6 @@
 # Session log: feat #340 (nested 1–4 km fine water drainage lattice for large rings)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #340 (`enhancement`, `found`, `size-L`)
 - **Branch:** `antigravity/feat-340-nested-water-lattice`

@@ -1,6 +1,6 @@
 # Session log — Issue #736: Apple Metal 3 CloudsPass march workgroup & composite interior-sky fast path
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-736-render-clouds-metal3` (atop `origin/main@737bba9a`)
 - **Refs:** #736

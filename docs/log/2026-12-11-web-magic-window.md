@@ -1,6 +1,6 @@
 # 2026-12-11: the "Look around" button, shared link option and flag (task web-magic-window, #4896)
 
-Claude Code (Fable 5.2), thread "Build the magic window". Idea W2, design 43. Pull request
+Claude Code, thread "Build the magic window". Idea W2, design 43. Pull request
 #5001 (with task `input-device-orientation`, #4895, which this depends on).
 
 ## What was built

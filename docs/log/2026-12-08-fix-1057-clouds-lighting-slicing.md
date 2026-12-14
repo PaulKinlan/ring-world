@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#1057`: Luminous sunlit cloud top multiple scattering & grazing pancake-slicing fix (`packages/render/src/clouds/**`)
 
-Tool / model: `antigravity gemini-4-neon` (`@water-border` swarm worker).
+Tool / model: `antigravity` (`@water-border` swarm worker).
 
 ## What I did
 

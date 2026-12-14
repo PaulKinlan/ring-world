@@ -1,6 +1,6 @@
 # 2026-12-08 worldgen-climate (#339)
 
-Tool: Claude Code (Claude Opus 5.5), Paul's Ring World project thread "Generate rainfall for the water network".
+Tool: Claude Code (Claude), Paul's Ring World project thread "Generate rainfall for the water network".
 
 ## Goal
 

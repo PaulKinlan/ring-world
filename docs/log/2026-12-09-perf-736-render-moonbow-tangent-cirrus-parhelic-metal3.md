@@ -1,6 +1,6 @@
 # Session Log: Phase-4 Apple Metal 3 Early-Z & VS `depthTex` Optimization (`LunarMoonbowPass`, `TangentHaloPass`, `CirrusWispsPass`, `ParhelicCirclePass`)
 
-- **Tool / Model:** `antigravity` (`gemini-flash`, swarm worker `render-taa`, task `#9383`, Refs `#736`, `#2280`)
+- **Tool:** `antigravity` (swarm worker `render-taa`, task `#9383`, Refs `#736`, `#2280`)
 - **Date:** 2026-12-09
 - **Base:** `origin/main` @ `4cfe1211` (verified `git merge-tree --write-tree origin/main HEAD` exit `0` against `7e30ef12`)
 - **Branch:** `antigravity/perf-736-render-moonbow-tangent-cirrus-parhelic-metal3`

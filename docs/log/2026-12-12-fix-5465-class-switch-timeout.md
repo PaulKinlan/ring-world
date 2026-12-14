@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5465: Widen `waitForSelector` & UI/Swap Wait Timeouts in `instant-class-switch.browser.test.ts`
 
 - **Issue:** #5465 (`test(web): instant-class-switch.browser.test.ts waitForSelector 4s timeout flakes under parallel load`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5465-class-switch-timeout`
 
 ## Root Cause

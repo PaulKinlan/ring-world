@@ -1,6 +1,6 @@
 # Session log — Issue #773: WGSL NaN, div-by-zero, and cull guards in `atmosphere-hifi` & `trees`
 
-- **Tool / model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-08
 - **Branch:** `antigravity/perf-736-atmo-hifi-trees-wgsl`
 - **Closes:** #773

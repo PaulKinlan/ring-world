@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden core `ui/mount` overlay shell (IME, own-property hotkeys, ARIA editables/modals, Clean View, sanitized toast & hook isolation)
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-mount-ime-proto-modal-isolation`
 
 ## What I did

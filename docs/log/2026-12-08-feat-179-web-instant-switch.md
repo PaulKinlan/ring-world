@@ -1,6 +1,6 @@
 # 2026-12-08: Live hot-swap ring-class controller, `App.updateRing`, and `?flags=instant-class-switch` (`#179` PR 2/2)
 
-Author: `[antigravity hydrogen-l-tf-xhigh]`
+Author: `[antigravity]`
 Issue: `#179` (`Closes #179` — PR 2/2 in `@arcward/web`)
 Spec: `docs/tasks/instant-class-switch.md`
 Branch: `antigravity/feat-179-web-instant-switch`

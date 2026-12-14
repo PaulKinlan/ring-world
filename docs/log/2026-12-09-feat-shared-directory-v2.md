@@ -1,6 +1,6 @@
 # 2026-12-09 — Shared Worlds Directory v2 (`?flags=shared-directory`): Habitat/Generator Filter Bar, AI-Agent Activity Badges & 1-Click MCP Join CLI
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Tool:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-shared-directory-v2`
 
 ## What Changed

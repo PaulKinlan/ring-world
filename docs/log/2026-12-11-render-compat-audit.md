@@ -1,6 +1,6 @@
 # 2026-12-11 render-compat-audit (#4919)
 
-Claude Code (Fable 5.2). Task `docs/tasks/render-compat-audit.md`, idea W10 "Reach more
+Claude Code. Task `docs/tasks/render-compat-audit.md`, idea W10 "Reach more
 machines", design `docs/design/50-reach-more-machines.md`. Pull request 5027.
 
 ## What was done

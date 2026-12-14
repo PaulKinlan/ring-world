@@ -1,6 +1,6 @@
 # 2026-12-09 — Field Guide v2: Pluggable World-Generator Ecology Profiles, Live Option B Strip Indicator & Tabbed `Here | Biomes | Habitat` View (`?flags=field-guide`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Author:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-field-guide-v2`
 - **Scope:** Strictly inside `apps/web/src/field-guide/{entries,boot,field-guide.test,field-guide.browser.test}.ts` + this log file. Zero edits to `apps/web/src/flags/field-guide.ts`, `packages/core`, `packages/ui`, or other HUD modules. Zero new HUD pills; `.aw-fg-host` anchor (`top: 12px; left: 388px;`) preserved byte-for-byte; cold-boot bundle-diet unchanged.
 

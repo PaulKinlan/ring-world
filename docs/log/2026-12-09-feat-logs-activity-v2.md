@@ -1,6 +1,6 @@
 # `pnpm logs activity` v2 (World Generator/Habitat Breakdowns, Agent/MCP Summary & Filters)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-logs-activity-v2`
 

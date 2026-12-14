@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Living Ecology & Seasonal Migration Bridge v3
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-ecology-bridge-v3`
 **Owned files:** `apps/web/src/ecology/{flavor.ts,migration-bridge.ts,boot.ts,migration-bridge.test.ts,boot.test.ts,boot.browser.test.ts}`, `docs/log/2026-12-10-feat-ecology-bridge-v3.md`
 

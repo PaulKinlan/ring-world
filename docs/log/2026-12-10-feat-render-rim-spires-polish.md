@@ -1,6 +1,6 @@
 # 2026-12-10 — Rim Spires Pass Polish (`packages/render/src/rim-spires/**`, `?flags=rim-spires`, order `258`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, 🏆 Milestone PR `#140`)
+**Tool:** `[antigravity]` (`@terrain-fix`, 🏆 Milestone PR `#140`)
 **Branch:** `antigravity/feat-render-rim-spires-polish`
 
 ## Summary

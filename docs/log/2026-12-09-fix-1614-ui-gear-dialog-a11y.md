@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1614: `packages/ui/src/panels/gear` modal `<dialog>` input safety, focus restoration, `forced-colors`/`prefers-reduced-motion`, and ref-counted `ownerDocument` styles
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Agent:** `[antigravity]` (swarm worker `markings-ui`)
 - **Issue:** #1614
 - **Branch:** `antigravity/fix-1614-ui-gear-dialog-a11y`
 

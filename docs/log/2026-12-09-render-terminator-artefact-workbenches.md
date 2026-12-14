@@ -1,6 +1,6 @@
 # 2026-12-09 — Interactive WebGPU workbench controllers & tests for `TerminatorWeatherPass` & `SkyLivingArtefactPass` (`#2008`)
 
-**Tool / model:** `[antigravity gemini-flash]` (`@render-trees`)
+**Tool:** `[antigravity]` (`@render-trees`)
 **Branch:** `antigravity/feat-render-terminator-artefact-workbenches` (based on `origin/main@ac81b9c8`)
 **Closes:** `#2008`
 

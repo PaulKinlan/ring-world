@@ -1,6 +1,6 @@
 # 2026-12-08: Eliminate 60s CI timeouts in features.test.ts (#544, #545)
 
-- **Agent:** `[antigravity render-terrain hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity render-terrain]`
 - **Issues:** `#544`, `#545`
 - **Branch:** `antigravity/fix-544-features-seam-perf`
 

@@ -1,6 +1,6 @@
 # Log: Zero-Import WAT/WASM Craft Particle & Uniform Solver (`#1792`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-trees`)
+- **Tool:** `[antigravity]` (`render-trees`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-craft-particles-wasm`
 - **Issue:** `Closes #1792`

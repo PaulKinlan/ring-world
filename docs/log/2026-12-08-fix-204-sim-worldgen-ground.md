@@ -1,6 +1,6 @@
 # 2026-12-08: fix #204 (wire worldgen `groundFor` and `safePlacement` into sim)
 
-Tool / model: Antigravity (Gemini 4 Neon High).
+Tool / model: Antigravity.
 Issue: #204 (`found`, `bug`, `size-S`).
 
 ## What I did

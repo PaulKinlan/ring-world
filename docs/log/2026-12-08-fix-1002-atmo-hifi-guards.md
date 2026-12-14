@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `atmosphere-hifi` encode guards, LUT NaN key latch, uniform sanitization, and try/finally pass cleanup (#1002)
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1002` (`found, bug, size-S`), discovered while auditing `packages/render/src/atmosphere-hifi/` (`hifi-sky/` is an 8-line wrapper and `resolve/` was claimed in `#1000`).
 - **Branch:** `antigravity/fix-1002-atmo-hifi-guards` (from `origin/main@835e308`)
 

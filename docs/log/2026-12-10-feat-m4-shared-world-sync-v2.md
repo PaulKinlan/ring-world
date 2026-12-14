@@ -1,7 +1,7 @@
 # Log: M4 Shared Worlds `/w/` Sync Polish — Multi-Region Handoff, Retry Telemetry & Optimistic Rollback
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-m4-shared-world-sync-v2`
 - **Scope:** Strictly `apps/web/src/shared-world/**` + this log file (disjoint from `live-presence/` and `shared-edits/`; zero new HUD elements; cold-boot-diet safe; zero edits to `packages/core` or `pnpm-lock.yaml`).
 

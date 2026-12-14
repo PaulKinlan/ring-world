@@ -1,7 +1,7 @@
 # Session Log: Live `InscriptionPass` render-bridge for `?flags=lore-decoder`
 
 - **Date:** 2026-12-09
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1801` (`Refs #1353`, `#1347`, `#1644`)
 - **Branch:** `antigravity/feat-web-lore-inscriptions-bridge` (from `origin/main@994184c0`)
 

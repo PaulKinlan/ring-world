@@ -1,7 +1,7 @@
 # Metal 3 `shader-f16` Optimization: `caves-lighting`, `world-markings` & `inscriptions` (`Refs #736`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/perf-736-caves-markings-inscriptions-f16`
 - **Refs:** `#736`
 

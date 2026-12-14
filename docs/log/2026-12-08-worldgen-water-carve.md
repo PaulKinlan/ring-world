@@ -1,6 +1,6 @@
 # 2026-12-08 worldgen-water-carve (#322)
 
-Tool: Claude Code (Opus 5.5), Claude project thread "Carve rivers and lakes into terrain".
+Tool: Claude Code, Claude project thread "Carve rivers and lakes into terrain".
 PR #359.
 
 ## What I did

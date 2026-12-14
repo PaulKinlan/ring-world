@@ -1,6 +1,6 @@
 # 2026-12-08 — Wire live `terrain-material.wgsl` (`@group(3)`) into `TerrainPass` behind `?flags=surfaces`
 
-- **Tool / model:** Antigravity (`gemini-pro` / `auto`, worker `@render-post`)
+- **Tool:** Antigravity (`auto`, worker `@render-post`)
 - **Branch:** `antigravity/wire-terrain-surfaces-161` (branched from `origin/main` `5d263ef`)
 - **Refs:** #152 (`render-hifi-integration`), #161 (`render-surface-materials`)
 

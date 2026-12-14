@@ -1,6 +1,6 @@
 # 2026-12-10 — Fast Travel v5: 24-Generator Curated Destinations, Live Shelter Beacon & Online Relay Jumps, Clean View & Forced-Colors Parity
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-fast-travel-v5`
 - **Issue Refs:** `Refs #331`, `Refs #2219`, `Refs #1303`
 

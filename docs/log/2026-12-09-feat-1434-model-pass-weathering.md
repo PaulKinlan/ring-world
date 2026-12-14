@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire colour-free weathering material, `setManifest()` `ModelStore` streaming, & WGSL NaN guards into `ModelPass` (`#1434`)
 
-- **Tool / model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** `#1434` (`found`, completes Step 3 of `docs/tasks/render-model-weathering.md` post-`#1125` and bridges `#1100` `ModelStore` for `#1116` `models-integration`, layered cleanly on top of `#1442`)
 - **Branch:** `antigravity/feat-1434-model-pass-weathering`
 

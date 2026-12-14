@@ -1,6 +1,6 @@
 # 2026-12-09 — 21st Procedural AudioWorklet: `packages/audio/src/alpine-glacier/` (`arcward-alpine-glacier`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-alpine-glacier`
 **Scope:** `packages/audio/src/alpine-glacier/{types,engine,worklet,start,public,alpine-glacier.test}.ts`, `packages/audio/src/{index.ts,worklets.test.ts,workbench.test.ts}`, `docs/log/2026-12-09-feat-audio-alpine-glacier.md`
 

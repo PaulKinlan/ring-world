@@ -1,6 +1,6 @@
 # 2026-12-09 — Add no-render-hifi to instant-class-switch.browser.test.ts M1 render swap test (#1384)
 
-Tool/model: `antigravity gemini-4-neon` (`terrain-fix`)
+Tool/model: `antigravity` (`terrain-fix`)
 Branch: `antigravity/fix-1384-instant-class-switch-ci`
 Issue: `#1384`
 

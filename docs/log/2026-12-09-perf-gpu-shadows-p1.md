@@ -1,6 +1,6 @@
 # 2026-12-09 — Optimize `gpu.shadows` HeightfieldPart & CascadeShadowPart (PR 1/2)
 
-- **Agent:** `[antigravity gemini-4-neon-xhigh]` (`render-sky`)
+- **Agent:** `[antigravity]` (`render-sky`)
 - **Refs:** `#736`, `#1067`, `#1198` (complementary to `#1218`; zero overlap with `packages/render/src/trees/shadow-*`)
 
 ## What was done

@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `tools/check` Workspace, Front Matter, Lockfile, Claims, Models & WASM Gates (#121)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-tools-check-hardening`
 
 ## Summary

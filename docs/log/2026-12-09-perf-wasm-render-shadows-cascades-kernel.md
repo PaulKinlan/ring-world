@@ -1,6 +1,6 @@
 # Session log: `shadows` WAT/WASM SIMD cascades & caster culling kernel (`#736`)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]` (`render-terrain`)
+- **Tool & model:** `[antigravity]` (`render-terrain`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-wasm-render-shadows-cascades-kernel` (`Refs #736`), from `origin/main` (`03bb9d12`)
 

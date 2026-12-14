@@ -1,6 +1,6 @@
 # 2026-12-08 — Author `docs/tasks/audio-soundscape.md` task spec (Refs #178)
 
-Tool/model: `antigravity gemini-4-neon` (`@water-border`)
+Tool/model: `antigravity` (`@water-border`)
 
 ## What I did
 

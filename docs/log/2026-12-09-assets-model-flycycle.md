@@ -1,4 +1,4 @@
-# 2026-12-09 assets-model-flycycle (Claude Code, Opus 5.5)
+# 2026-12-09 assets-model-flycycle (Claude Code)
 
 Task: `docs/tasks/assets-model-flycycle.md`, issue #1105, PR #1126.
 

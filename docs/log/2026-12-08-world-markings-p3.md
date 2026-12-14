@@ -1,6 +1,6 @@
 # 2026-12-08 — `world-markings` PR 3/3 (`Closes #172`): Dormant Stamp & Stencil Kit UI, Private OPFS/IDB Persistence, Render MessagePort Bridge, and `?flags=world-markings`
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Tool:** `[antigravity]` (swarm worker `markings-ui`)
 - **Issue:** `Closes #172` (PR 3/3 of `docs/tasks/world-markings.md`, completing `#172` right behind PR #972 `packages/sim/src/markings/**` and PR #1009 `packages/render/src/world-markings/**`)
 - **Branch:** `antigravity/feat-172-world-markings-p3`
 

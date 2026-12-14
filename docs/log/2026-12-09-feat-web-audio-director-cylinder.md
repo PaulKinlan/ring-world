@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire Live `cylinder-resonance` (`#2924`) into `?flags=audio-director` (`apps/web/src/audio-director/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-web-audio-director-cylinder`
 **Scope:** `apps/web/src/audio-director/{types,boot,audio-director.test}.ts`, `docs/log/2026-12-09-feat-web-audio-director-cylinder.md`
 

@@ -36,6 +36,7 @@ override RADIAL_RINGS: u32 = 32u;
 override SKIRT_USE_SPEC: bool = false;
 override SKIRT_HAS_AIR: bool = true;
 override SKIRT_HAS_WATER: bool = true;
+override SKIRT_ALLOW_DISCARD: bool = true;
 
 const SKIRT_TWO_PI: f32 = 6.283185307179586;
 const SKIRT_HDR_CAP: f32 = 8.0;
@@ -273,7 +274,7 @@ fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
 
 @fragment
 fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
-  if (skirt.band.x > 0.0) {
+  if (SKIRT_ALLOW_DISCARD && skirt.band.x > 0.0) {
     let wPhase = fract(in.sBandCoord);
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;
@@ -309,7 +310,7 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  if (skirt.band.x > 0.0) {
+  if (SKIRT_ALLOW_DISCARD && skirt.band.x > 0.0) {
     let wPhase = fract(in.sBandCoord);
     if (wPhase > 0.5125 && wPhase < 0.9875) {
       discard;

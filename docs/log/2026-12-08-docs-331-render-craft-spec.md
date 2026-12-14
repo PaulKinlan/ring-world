@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec: First-person craft framing, plumes & trails (`Refs #331`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/docs-331-render-craft-spec`
 - **Issue:** `#331` (`Idea: Tiered Craft & Boost Progression`, `docs/decisions/2026-12-08-flying-craft-in-m2.md` accepted)
 

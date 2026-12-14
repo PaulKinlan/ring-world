@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#995` (`packages/render/src/atmosphere/`): non-finite guards, LUT NaN rebuild loop, and render-pass `try/finally`
 
-**Tool / model:** `antigravity gemini-4-neon-xhigh` (`render-terrain`)  
+**Tool:** `antigravity` (`render-terrain`)  
 **Issue:** `#995` (`bug, found, size-S`)  
 **Branch:** `antigravity/fix-995-atmosphere-guards` (from `origin/main@737c7ff`)
 

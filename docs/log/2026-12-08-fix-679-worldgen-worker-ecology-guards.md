@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #679 (`packages/worldgen/src/worker.ts` and `packages/worldgen/src/ecology/**` guards)
 
-**Agent:** `[antigravity gemini-4-neon]` (swarm worker `@terrain-fix`)
+**Agent:** `[antigravity]` (swarm worker `@terrain-fix`)
 **Issue:** #679 (`bug`, `found`, `size-S`)
 **Branch:** `antigravity/fix-679-worldgen-worker-ecology-guards`
 

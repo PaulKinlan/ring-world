@@ -1,6 +1,6 @@
 # 2026-12-08: Fix core floorMod wrap, normalisePos ts0 bounds, renderTargetExtent, and parseFlags (#683)
 
-**Tool / model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #683  
 **Branch:** `antigravity/fix-683-core-coords-flags`
 

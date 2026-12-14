@@ -1,6 +1,6 @@
 # Log: `ui-workbench-m3-m6` — Interactive M3–M6 UI Panel Showcase Workbench (`#1500`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`ui-craft`)
+- **Tool:** `[antigravity]` (`ui-craft`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-ui-workbench-m3-m6`
 - **Issue:** `#1500`

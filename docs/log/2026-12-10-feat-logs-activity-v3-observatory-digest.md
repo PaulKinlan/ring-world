@@ -1,6 +1,6 @@
 # 2026-12-10 — `pnpm logs activity` v3 Observatory Digest & CLI Join Commands
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Tool:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-logs-activity-v3-observatory-digest`
 - **Scope (`owns`):** `tools/logs/src/{activity-digest.ts,activity.ts,args.ts,run.ts,remote.ts,index.ts,activity.test.ts}` + this log file (zero third-party deps, zero edits outside `tools/logs/**`).
 

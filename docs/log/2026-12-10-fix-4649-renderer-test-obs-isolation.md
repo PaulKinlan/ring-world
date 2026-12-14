@@ -1,6 +1,6 @@
 # 2026-12-10 — Isolate `@arcward/obs` recorder state in `renderer.test.ts` (`Closes #4649`)
 
-- **Tool / Model:** `antigravity` (`hydrogen-l-tf-high`, swarm role `player-controller`)
+- **Tool:** `antigravity` (swarm role `player-controller`)
 - **Branch:** `antigravity/fix-4649-renderer-test-obs-isolation`
 - **Issue:** `#4649` (`found` during `PR #4643` verification)
 

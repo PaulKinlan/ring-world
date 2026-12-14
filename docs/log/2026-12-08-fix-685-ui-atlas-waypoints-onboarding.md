@@ -1,6 +1,6 @@
 # Fix `#685`: UI Atlas, Waypoints, Discovery Toast & Onboarding Panel Guards
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+- **Agent / Model:** Antigravity (swarm worker `contracts`)
 - **Date:** 2026-12-08
 - **Issue:** `#685` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-685-ui-atlas-waypoints-onboarding`

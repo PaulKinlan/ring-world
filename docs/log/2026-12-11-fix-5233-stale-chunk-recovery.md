@@ -1,6 +1,6 @@
 # 2026-12-11 — Graceful Stale Hashed-Chunk Deploy Recovery (#5233)
 
-**Agent:** `[antigravity gemini-4-neon-high]` (`render-terrain`)  
+**Agent:** `[antigravity]` (`render-terrain`)  
 **Issue:** `#5233` (`found`, `bug`, `size-S`)  
 **Branch:** `antigravity/fix-5233-stale-chunk-recovery`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Excavation, 24-Generator Strata & O'Neill Option B Glass-Bay Protection v3
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-m5-web-digging-v3`
 - **Issue Refs:** `Refs #1329`, `Refs #331`, `Refs #2219`
 

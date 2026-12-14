@@ -1,6 +1,6 @@
 # 2026-12-10 — Valley Inversion Pass Polish (`packages/render/src/valley-inversion/**`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Tool:** `antigravity` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-valley-inversion-polish`
 - **Scope:** `packages/render/src/valley-inversion/{valley-inversion.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (`docs/log/2026-12-10-feat-render-valley-inversion-polish.md`)
 

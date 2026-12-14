@@ -1,6 +1,6 @@
 # 2026-12-09 — StingVoice WAT/WASM DSP Kernel (`perf/audio/stings`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-audio-stings-voice-wasm` (from `origin/main@6857b38b`)
 - **Refs:** `#1263`, `#1718`
 

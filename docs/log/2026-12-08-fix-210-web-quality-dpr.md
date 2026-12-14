@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #210 (`web: ?q=low|high quality tier and offscreen DPR cap`)
 
-- **Tool / model:** Antigravity (Gemini 4 Neon High)
+- **Tool:** Antigravity
 - **Issue:** #210 (`found`, `size-S`)
 - **Branch:** `antigravity/fix-210-web-quality-dpr`
 

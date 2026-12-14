@@ -1,6 +1,6 @@
 # 2026-12-09 — Defensive Hardening of `packages/sim/src/{artifacts,cairns,echo-stones,journal}`
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-sim-artifacts-cairns-echo-journal-guards` (from `origin/main@9d8b6085`)
 - **Refs:** `#171`, `#193`, `#194`, `#1109`, `#1641`, `#1691`, `#1719`
 

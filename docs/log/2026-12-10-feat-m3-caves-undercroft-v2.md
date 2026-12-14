@@ -1,7 +1,7 @@
 # Session Log: M3-D Natural Caves, Starwells & Builders' Undercroft v2 (`packages/worldgen/src/caves/**`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-caves-undercroft-v2`
 - **Scope:** Strictly inside `packages/worldgen/src/caves/{profiles.ts,types.ts,entrances.ts,sdf.ts,index.ts,public.ts,caves-v2.test.ts}` + this log (zero edits to `packages/core`, `packages/worldgen/src/generators/`, `packages/worldgen/src/ecology/`, `packages/render/`, or `pnpm-lock.yaml`).
 

@@ -3,6 +3,7 @@
 // Zero DOM construction and zero heavy package imports.
 import { REMOTE_MCP_TOOL_NAMES } from '@arcward/capabilities';
 import { absS, type RingPos, type RingSpec } from '@arcward/core';
+import { stripBase, withBase } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { webMcpCatalog } from '../webmcp/catalog.ts';
 
@@ -623,7 +624,7 @@ export async function fetchMcpConnectHealth(
  */
 export function extractSafeWorldCoordinateTail(pathname: string | undefined | null): string {
   if (typeof pathname !== 'string') return '';
-  const cleanPath = pathname.trim().split(/[?#]/, 1)[0] ?? '';
+  const cleanPath = stripBase(pathname.trim().split(/[?#]/, 1)[0] ?? '');
   const m = /^\/(?:r|w)\/[^/]+(\/.*)$/i.exec(cleanPath);
   if (!m?.[1]) return '';
   const rawSegments = m[1].split('/').filter((s) => s.length > 0);
@@ -694,7 +695,7 @@ export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string 
     !/[\u0000-\u001f\u007f-\u009f]/.test(safeInput.hash)
       ? safeInput.hash
       : '';
-  return `/w/${slug}${coordTail}${qs ? `?${qs}` : ''}${hash}`;
+  return withBase(`/w/${slug}${coordTail}${qs ? `?${qs}` : ''}${hash}`);
 }
 
 export function isSafeRelativeNavigationUrl(url: string): boolean {
@@ -748,7 +749,7 @@ export function buildExplorerPrompt(input: ExplorerPromptInput): string {
     typeof safeInput.sharedRelativeUrl === 'string' &&
     isSafeRelativeNavigationUrl(safeInput.sharedRelativeUrl)
       ? safeInput.sharedRelativeUrl
-      : `/w/${slug}?flags=${SHARED_WORLD_CORE_FLAGS.join(',')}`;
+      : withBase(`/w/${slug}?flags=${SHARED_WORLD_CORE_FLAGS.join(',')}`);
   const fullSharedUrl = `${origin}${rel}`;
   const pos =
     safeInput.pos && typeof safeInput.pos === 'object' && !Array.isArray(safeInput.pos)

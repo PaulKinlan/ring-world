@@ -2,7 +2,7 @@
 
 - **Branch:** `antigravity/infra-5454-crash-replay-link` (from `origin/main` `1f8890da6`)
 - **Task Spec:** `docs/tasks/infra-deterministic-crash-replay-link.md`
-- **Owner:** `[antigravity gemini-flash]` (`player-controller`)
+- **Owner:** `[antigravity]` (`player-controller`)
 
 ## Summary of Changes
 

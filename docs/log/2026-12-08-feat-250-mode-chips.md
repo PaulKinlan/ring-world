@@ -1,7 +1,7 @@
 # Session log — Live Altitude, Speed & Elevation Jump Chips in `@arcward/ui` Mode Panel (`#250`)
 
 - **Date:** 2026-12-08
-- **Agent:** `antigravity gemini-pro` (`player-controller`)
+- **Agent:** `antigravity` (`player-controller`)
 - **Issue:** Closes `#250`
 - **Branch:** `antigravity/feat-250-mode-chips` (based on `origin/main` `d09afd0`)
 

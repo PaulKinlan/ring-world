@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix Living Explore & Expedition Loop Live HUD Overlaps and Escape Close
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-living-explore-and-expedition-hud`
 - **Scope:** `apps/web/src/living-explore/{boot.ts,living-explore.test.ts}`, `apps/web/src/expedition/{boot.ts,expedition.test.ts}`, `docs/log/2026-12-09-fix-living-explore-and-expedition-hud.md`
 

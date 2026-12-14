@@ -1,6 +1,6 @@
 # 2026-12-09: `EchoStonesPass` on Apple Metal 3: vertex-stage cull replaces the fragment `discard`
 
-**Tool / model:** `[antigravity opus-5.5-high]` (`render-sky`)
+**Tool:** `[antigravity]` (`render-sky`)
 **Branch:** `antigravity/perf-736-render-echostones-surfaces-metal3` (`Refs #736`)
 **Assignment:** coordinator `#5066`. Audit and optimise `packages/render/src/echo-stones/` and `packages/render/src/surfaces/` (plus "materials") on real Apple Metal 3.
 

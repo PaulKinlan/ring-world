@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1452: TreePass TAA dynres sharedColorPass viewport/scissor, zero-base mesh retirement, and pass lifecycle guards
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** #1452
 - **Branch:** `antigravity/fix-1452-trees-dynres-lifecycle`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — `web-postcard-og`: Open Graph link previews & `1200×630` PNG card (`Refs #175`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh`) (`@ui-craft`)
+- **Tool:** Antigravity (`@ui-craft`)
 - **Branches:**
   - `antigravity/feat-175-postcard-png-meta` (PR 1/2 `#868`, merged onto `main`: `apps/web/src/postcard/`, logged in `docs/log/2026-12-08-web-postcard-og-p1.md`)
   - `antigravity/deps-175-collector-og` (prerequisite `dependencies` PR `#871`, merged onto `main`: `@arcward/address: "workspace:*"` on `apps/collector`)

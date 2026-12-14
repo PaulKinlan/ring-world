@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M6 Builder Lore Full 26-Generator Curated Profiles & Multi-Tile Option B Parity
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-worldgen-lore-26gen`
 - **Scope:** Strictly `packages/worldgen/src/lore/{profiles.ts,option-b.ts,index.ts,public.ts,option-b.test.ts}` and this session log (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

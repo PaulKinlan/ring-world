@@ -1,6 +1,6 @@
 # 2026-12-10: spin gravity is the exact rotating frame, on every ring and cylinder
 
-Tool: Claude (Sonnet 5.5), working with the fork owner. Decision: `2026-12-10-spin-gravity-exact-rotating-frame` (proposed).
+Tool: Claude, working with the fork owner. Decision: `2026-12-10-spin-gravity-exact-rotating-frame` (proposed).
 
 Closed cylinders used an approximate model: gravity tapering with altitude, a spinward weight shift measured against the rim speed at every altitude, and Coriolis added as a separate term scaled by a comfort constant of 0.35 and fed to the player as a kinematic "drift" velocity. The walking capsule used the constant-gravity model on open rings, although the craft integrator already applied the exact frame there.
 

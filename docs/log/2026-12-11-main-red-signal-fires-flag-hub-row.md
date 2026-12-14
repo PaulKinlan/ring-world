@@ -1,6 +1,6 @@
 # 2026-12-11: main-red fix, Flag Hub row for `signal-fires`
 
-Tool: Claude Code (Fable 5.2), thread "Build signal fires on the arch".
+Tool: Claude Code, thread "Build signal fires on the arch".
 
 `apps/web/src/skeleton/wire.test.ts` failed on main f8ce139b: the test from #5010 requires
 `apps/web/src/flag-hub/render-pass-flags.ts` to list every render pass, and PR 4965

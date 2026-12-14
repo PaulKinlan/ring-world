@@ -1,6 +1,6 @@
 # 2026-12-10: Harden `@arcward/sim/thermals` Option B pair cap, mixed-case generator & extreme `ts0`/`s` overflow wrap
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-thermals-optionb-overflow-hygiene-polish`
 - **Scope (`5` files):**
   - `packages/sim/src/thermals/field.ts`

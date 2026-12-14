@@ -1,6 +1,6 @@
 # 2026-12-09 — Add `?flags=first-light` Reactive First-30s Arrival (`docs/design/31-onboarding.md`)
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-first-light-arrival`
 - **Design:** `docs/design/31-onboarding.md`, Product Concept Sweep Lens 1 #2 (`#2822`, `#2890`)
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — `?flags=contextual-hud` Contextual Auto-Show HUD Declutter
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Tool:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-contextual-hud`
 - **Track:** Concept Sweep Lens 1 #4 (`#2822`) — "the sky is the map — nothing in the way"
 

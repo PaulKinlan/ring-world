@@ -1,7 +1,7 @@
 # Log: Kelp Forest Pass v2 Polish — Early-Z Cutoff, Metal 3 NaN-Safe HDR Cap, Overflow-Safe Wrap & 0-Byte Dedup (`?flags=kelp-forest`, order `282`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-kelp-forest-polish`
 - **Scope:** `packages/render/src/kelp-forest/{kelp-forest.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1863`: Guard `worldgen/ecology` `deriveSeasonCycle` NaN/prototype keys, `stepEcologyColsWasm` bounds/trap fallback & degenerate grid dims
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world` swarm builder)
+- **Tool:** `[antigravity]` (`m2-world` swarm builder)
 - **Issue:** `#1863`
 - **Branch:** `antigravity/fix-1863-worldgen-ecology-guards`
 - **Owned files touched:**

@@ -1,6 +1,6 @@
 # 2026-12-08 arcward.app production domain
 
-Tool: Claude Code, Claude Opus 5.5 (deploy-pipeline thread).
+Tool: Claude Code (deploy-pipeline thread).
 
 Paul registered `arcward.app` and attached it to Worker `arcward` (production) at about
 03:33 UTC. Checked at 03:35 UTC:

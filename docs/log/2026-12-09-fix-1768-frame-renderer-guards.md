@@ -1,6 +1,6 @@
 # 2026-12-09 — fix-1768-frame-renderer-guards
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Issue:** `#1768` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-1768-frame-renderer-guards`
 

@@ -674,10 +674,6 @@ fn csWaterSsrChecker(
   let odd = (lid.x ^ parity) & 1u;
   let qx = tx * 8u + lid.x;
   let qy = ty * 8u + lid.y * 2u + odd;
-  let skipQy = qy ^ 1u;
-  if (qx < traceW && skipQy < traceH) {
-    textureStore(rawOut, vec2<i32>(i32(qx), i32(skipQy)), vec4<f32>(0.0));
-  }
   if (qx >= traceW || qy >= traceH) {
     return;
   }

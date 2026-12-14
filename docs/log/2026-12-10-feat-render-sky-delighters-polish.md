@@ -1,6 +1,6 @@
 # 2026-12-10 — Celestial Sky Delighters Render Pass Polish (`?flags=sky-delighters`, `packages/render/src/sky-delighters/**`)
 
-- **Agent / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Agent / Model:** `antigravity` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-sky-delighters-polish`
 - **Scope (`5` files):**
   - `packages/render/src/sky-delighters/delighters.wgsl`

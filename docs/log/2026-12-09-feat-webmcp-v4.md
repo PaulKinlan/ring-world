@@ -1,6 +1,6 @@
 # 2026-12-09 — WebMCP v4: 12th & 13th In-Browser Agent Tools (`arcward_get_world_catalog` & `arcward_navigate_habitat`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` swarm worker)
+- **Agent:** `[antigravity]` (`contracts` swarm worker)
 - **Branch:** `antigravity/feat-webmcp-v4`
 - **Scope:** Strictly inside `apps/web/src/webmcp/**` + this log file (zero edits to `apps/web/src/flags/webmcp.ts`, `apps/collector/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

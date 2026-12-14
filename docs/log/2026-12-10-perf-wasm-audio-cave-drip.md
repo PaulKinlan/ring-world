@@ -1,6 +1,6 @@
 # 2026-12-10 — Pure Hand-Written WAT/WASM DSP Kernel for `packages/audio/src/cave-drip/`
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-taa`)
+- **Agent:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/perf-wasm-audio-cave-drip`
 - **Scope (`9` files — strictly inside `packages/audio/src/cave-drip/` and `docs/log/`):**
   - `packages/audio/src/cave-drip/wasm/cave-drip-kernel.wat`

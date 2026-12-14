@@ -1,6 +1,6 @@
 # Session log: badlands-hoodoos-v1 WAT/WASM terrain kernel (#736, #2219)
 
-- **Tool / Model:** Antigravity (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-wasm-worldgen-badlands-hoodoos-kernel`
 - **Issue / Task:** `#9208` Step 3 pivot (`Refs #736, #2219`, `#9303`) — WAT/WASM acceleration for `packages/worldgen/src/generators/badlands-hoodoos-v1.ts` after `subsun-glint` measured `0.59x–0.65x` (`< 1.2x` gate)

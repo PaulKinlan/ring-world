@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(render/fauna)` TAA dynres viewport/scissor, attachment cleanup & WGSL guards (`#1438`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@water-border`)
+- **Tool:** `[antigravity]` (`@water-border`)
 - **Issue:** `#1438` (`found,bug,size-S`)
 - **Branch:** `antigravity/fix-1438-fauna-dynres-cleanup`
 

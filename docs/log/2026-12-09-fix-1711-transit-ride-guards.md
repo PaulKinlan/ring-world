@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1711: `TransitRidePass` sync pipeline fallback, partial-`targets` fallback, isolated view/buffer cleanup, and null-safe `flicker` guard
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1711`
 - **Branch:** `antigravity/fix-1711-transit-ride-guards`
 - **Owned files:**

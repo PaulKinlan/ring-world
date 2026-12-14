@@ -189,4 +189,125 @@ describe('TextureOutput', () => {
     expect(made[0]?.format).toBe('rgba8unorm');
     expect('setOutputRange' in out).toBe(false);
   });
+
+  it('acquireCurrent returns null after destroy', () => {
+    const dev = {
+      createTexture: () => ({ width: 8, height: 8, destroy() {} }),
+    } as unknown as GPUDevice;
+    const out = new TextureOutput(dev, 8, 8);
+    expect(out.acquireCurrent()).not.toBeNull();
+    out.destroy();
+    expect(out.acquireCurrent()).toBeNull();
+  });
+});
+
+describe('CanvasOutput swapchain lifetime guards (#6193)', () => {
+  it('skips redundant canvas width/height writes on no-op resize and reconfigures if dropped', () => {
+    let widthWrites = 0;
+    let heightWrites = 0;
+    let w = 1280;
+    let h = 720;
+    let configured: Config | null = null;
+    let configureCalls = 0;
+    const context = {
+      configure(c: Config) {
+        configureCalls++;
+        configured = c;
+      },
+      unconfigure() {
+        configured = null;
+      },
+      getConfiguration: () => configured,
+      getCurrentTexture: () => ({ width: w, height: h, format: 'bgra8unorm' }),
+    };
+    const canvas = {
+      get width() {
+        return w;
+      },
+      set width(v: number) {
+        widthWrites++;
+        w = v;
+      },
+      get height() {
+        return h;
+      },
+      set height(v: number) {
+        heightWrites++;
+        h = v;
+      },
+      getContext: () => context,
+    } as unknown as OffscreenCanvas;
+
+    const out = new CanvasOutput(canvas, device, 'bgra8unorm', false);
+    expect(configureCalls).toBe(1);
+    out.resize(1280, 720);
+    expect(widthWrites).toBe(0);
+    expect(heightWrites).toBe(0);
+    expect(configureCalls).toBe(1);
+
+    // Simulate Chromium dropping context configuration across an OffscreenCanvas resize.
+    configured = null;
+    out.resize(800, 600);
+    expect(widthWrites).toBe(1);
+    expect(heightWrites).toBe(1);
+    expect(configureCalls).toBe(2);
+    expect(out.acquireCurrent()).not.toBeNull();
+  });
+
+  it('acquireCurrent returns null for 0x0 canvas, invalid texture, throwing context, and post-destroy', () => {
+    let w = 0;
+    let h = 0;
+    let configured: Config | null = null;
+    let tex: { width?: number; height?: number } | null = { width: 100, height: 100 };
+    let throwOnGet = false;
+    const context = {
+      configure(c: Config) {
+        configured = c;
+      },
+      unconfigure() {
+        configured = null;
+      },
+      getConfiguration: () => configured,
+      getCurrentTexture() {
+        if (throwOnGet) throw new DOMException('context lost', 'InvalidStateError');
+        return tex;
+      },
+    };
+    const canvas = {
+      get width() {
+        return w;
+      },
+      set width(v: number) {
+        w = v;
+      },
+      get height() {
+        return h;
+      },
+      set height(v: number) {
+        h = v;
+      },
+      getContext: () => context,
+    } as unknown as OffscreenCanvas;
+
+    const out = new CanvasOutput(canvas, device, 'bgra8unorm', false);
+    expect(out.acquireCurrent()).toBeNull();
+
+    w = 1280;
+    h = 720;
+    tex = { width: 0, height: 720 };
+    expect(out.acquireCurrent()).toBeNull();
+
+    tex = { width: 1280, height: 720 };
+    throwOnGet = true;
+    expect(out.acquireCurrent()).toBeNull();
+
+    throwOnGet = false;
+    expect(out.acquireCurrent()).toBe(tex);
+
+    out.destroy();
+    expect(out.acquireCurrent()).toBeNull();
+    out.resize(640, 480);
+    expect(w).toBe(1280);
+    expect(h).toBe(720);
+  });
 });

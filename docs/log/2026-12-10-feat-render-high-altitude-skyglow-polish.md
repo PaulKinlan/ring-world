@@ -1,6 +1,6 @@
 # 2026-12-10 — Cohesive 3-Pass High-Altitude Sky-Glow Polish (`nacreous-clouds/`, `noctilucent-clouds/`, `airglow-limb/`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent / Model:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-high-altitude-skyglow-polish`
 - **Scope (`owns`):**
   - `packages/render/src/nacreous-clouds/{nacreous-clouds.wgsl,model.ts,pass.ts,pass.test.ts,pass.browser.test.ts}`

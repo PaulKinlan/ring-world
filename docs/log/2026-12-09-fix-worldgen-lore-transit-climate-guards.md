@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/worldgen` lore, transit, and climate guards
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Scope:** `packages/worldgen/src/lore/{history,inscriptions,lore.test}.ts`, `packages/worldgen/src/transit/{lattice,route,wasm/runtime,transit.test}.ts`, and `packages/worldgen/src/climate/{climate,wasm/index,climate.test}.ts` (100% disjoint from all open PRs and swarm claims).
 
 ## What changed

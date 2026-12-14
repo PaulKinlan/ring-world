@@ -1,7 +1,7 @@
 # Log: Meadow Butterflies Pass Polish (`?flags=meadow-butterflies`, order `383`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-meadow-butterflies-polish`
 - **Scope:** `packages/render/src/meadow-butterflies/{meadow-butterflies.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

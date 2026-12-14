@@ -1,6 +1,6 @@
 # 2026-12-09 — `web-lore-decoder-flag` (`#1353`, Wave M4-D, `?flags=lore-decoder`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-web-lore-decoder`
 - **Issue:** `#1353` (consumes `worldgen-lore` `#1282` and `ui-script-decoder` `#1297` both live on `main`; emits `LORE_INSCRIPTIONS_EVENT` for upcoming `render-inscriptions` `#1347`)
 

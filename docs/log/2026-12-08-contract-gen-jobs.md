@@ -1,6 +1,6 @@
 # 2026-12-08: worldgen job messages reshaped to fit the transport job pool
 
-Tool: Claude (Fable 5.2), the build-planning thread, as steward of `@arcward/core`.
+Tool: Claude, the build-planning thread, as steward of `@arcward/core`.
 Task `contract-gen-jobs`: the one breaking contract change in the window before wave 2
 (decision `2026-12-08-rr6-m1-scope-and-contracts`).
 

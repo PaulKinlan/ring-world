@@ -1,6 +1,6 @@
 # 2026-12-10 — Field Guide v4 & CI Flake Hardening (`feat-field-guide-v4`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+**Agent:** `[antigravity]` (`markings-ui` swarm worker)
 **Branch:** `antigravity/feat-field-guide-v4`
 
 ## Summary

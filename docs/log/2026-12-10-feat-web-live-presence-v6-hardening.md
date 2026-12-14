@@ -1,7 +1,7 @@
 # Live Presence v6 Wire Codec, Activity Prototype Safety, Health NaN & Peer Bound Hardening
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-web-live-presence-v5-hardening`
 - **Scope:** `apps/web/src/live-presence/{wire.ts,activity.ts,coexplore.ts,health.ts,client.ts,live-presence.test.ts}`
 

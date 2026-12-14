@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1259: Prevent bottom-left M2 action panels from overlapping controls-hint at 1280×720
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Issue:** `#1259`
 - **Branch:** `antigravity/fix-1259-bottom-left-overlap`
 

@@ -1,6 +1,6 @@
 # Session Log — Thermal Updraft Plumes WebGPU Pass & Streamer (`?flags=thermal-plumes`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`ui-craft` worker)
+- **Tool:** `[antigravity]` (`ui-craft` worker)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-render-thermal-updraft-plumes` (Refs `#331`, `#736`)
 

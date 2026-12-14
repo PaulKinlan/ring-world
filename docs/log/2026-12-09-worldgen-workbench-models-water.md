@@ -1,6 +1,6 @@
 # Log — `feat(worldgen/workbench)`: Model Sites & Water Hydrology (`#2011`)
 
-**Tool / Model:** Antigravity (`[antigravity gemini-flash]`)
+**Tool:** Antigravity (`[antigravity]`)
 **Branch / Issue:** `antigravity/feat-worldgen-workbench-models-water` · `Closes #2011` (`Refs #1133`)
 
 ## What Was Built

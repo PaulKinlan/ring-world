@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(render/resolve,post)` (`Refs #736`, Apple Metal 3)
 
-- **Agent:** `antigravity gemini-flash` (`@render-taa`)
+- **Agent:** `antigravity` (`@render-taa`)
 - **Issue:** `#736` (`perf(render/resolve,post)`)
 - **Branch:** `antigravity/perf-736-render-resolve-post`
 

@@ -1,7 +1,7 @@
 # Session Log — Interaction Model PR 1: Input Ergonomics, Touch Sprint/Fly-Speed, Gamepad L3/Triggers & Hotkey De-confliction
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-interaction-pr1-input-ergonomics`
 
 ## What changed

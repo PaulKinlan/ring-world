@@ -1,6 +1,6 @@
 # 2026-12-09 — Ringworld Shadow-Square Terminator Microclimate PR 2/2 (`Closes #1106`, `@arcward/render` + `@arcward/web`)
 
-- **Agent:** `[antigravity gemini-4-neon-xhigh]` (swarm worker `light`)
+- **Agent:** `[antigravity]` (swarm worker `light`)
 - **Task / Issue:** `docs/tasks/terminator-microclimate.md`, `Closes #1106` (PR 2/2, following merged `PR #1164` PR 1/2)
 - **Branch:** `antigravity/feat-1106-terminator-weather-p2`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Open-Ocean Wind-Aligned Langmuir Foam Lanes & Cresting Whitecaps (`?flags=langmuir-foam`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 
 ## What was built
 

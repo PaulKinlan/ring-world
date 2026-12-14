@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 41 Tier 2C (`#5695`): Direct Dev Proxy & COOP/COEP Middleware Replacing `@cloudflare/vite-plugin`
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]`
+- **Tool:** `[antigravity]`
 - **Task:** `docs/tasks/deps-remove-cloudflare-vite-plugin.md` (`#5695`, Design 73 §4.3)
 - **Branch:** `antigravity/deps-5695-remove-cloudflare-vite-plugin`
 - **Status:** Finalized (`Closes #5695`, `dependencies` label) after `#5692` (`PR #5705`) and `#5694` (`PR #5709`) landed on `origin/main` (`2c896eb64`). Replaced `@cloudflare/vite-plugin` in `apps/web/vite.config.ts` and `apps/web/dev/serve.ts` with zero-dependency Vite dev middleware & HTTP/WS proxy `apps/web/dev/collector-proxy.ts`, deleted `"@cloudflare/vite-plugin": "1.70.0"` from root `package.json`, and regenerated `pnpm-lock.yaml` cleanly (`-24` lines / `-1,177 B`, `0` `@cloudflare/vite-plugin` entries).

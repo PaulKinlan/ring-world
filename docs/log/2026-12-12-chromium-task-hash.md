@@ -1,6 +1,6 @@
 # Chromium selector cache keys (#5349)
 
-[fleet visual-red gpt-6.3-astra]
+[fleet visual-red]
 
 Turbo passed `ARCWARD_CHROMIUM` through without hashing it. Before the fix, toggling it from unset to `/usr/bin/google-chrome` changed zero hashes in `pnpm exec turbo run test:browser test:node --dry=json`.
 

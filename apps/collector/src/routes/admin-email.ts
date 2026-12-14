@@ -13,6 +13,7 @@ import {
 } from '../email/inbound.ts';
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
+import { worldDb } from '../lib/d1.ts';
 
 export const ADMIN_EMAIL_PATH = '/admin/email';
 export const ADMIN_EMAIL_API_PATH = '/admin/api/email';
@@ -26,7 +27,7 @@ export async function handleAdminEmailApi(
   env: Env,
   who: string,
 ): Promise<Response> {
-  const db = env.OBS_DB;
+  const db = worldDb(env);
   if (request.method === 'GET' || request.method === 'HEAD') {
     const [routes, log] = await Promise.all([listEmailRoutes(db), listEmailLog(db, 50)]);
     return json({ domain: MAIL_DOMAIN, verifyUrl: VERIFY_URL, routes, log });

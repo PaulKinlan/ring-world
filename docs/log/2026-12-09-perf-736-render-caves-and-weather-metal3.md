@@ -1,7 +1,7 @@
 # Session log: UndergroundCavesPass + WeatherPass Metal 3 audit (#736)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity opus-5.5-high]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/perf-736-render-caves-and-weather-metal3` (from `origin/main@1dc95f44`)
 - **Issue:** `Refs #736`
 

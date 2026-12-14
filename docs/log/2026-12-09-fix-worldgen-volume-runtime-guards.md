@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/worldgen` `volume` WASM bridges, raycast, codec, foundation & column-cache guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/fix-worldgen-volume-runtime-guards`
 
 ## What changed

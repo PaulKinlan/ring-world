@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/noise/` Guards
 
-- **Agent:** `render-taa` (`hydrogen-l-tf-high`)
+- **Agent:** `render-taa`
 - **Branch:** `antigravity/fix-noise-guards` (`Refs #1644`)
 - **Scope:** Defensive input/type/buffer guards and Node regression tests in `packages/noise/src/{lattice,fractal,wasm/runtime}.ts`, preserving bit-identical valid-input outputs (`0` banned Math/`**`/Date ops, `0` float reorders, `0` changes to `index.ts` / `golden-cases.ts` / `packages/core`).
 

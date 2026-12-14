@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5386: Stabilize Laptop Parity Test Against Async `audio-captions`
 
 - **Issue:** #5386 (`test(web/mobile): laptop parity test flakes when async audio-captions banner appears mid-settle`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5386-mobile-parity-captions`
 
 ## Root Cause

@@ -1,6 +1,6 @@
 # Session log — Chrome Capabilities telemetry in `/admin/api` and `/admin`
 
-**Tool / model:** `[antigravity gemini-pro]`  
+**Tool:** `[antigravity]`  
 **Date:** 2026-12-11  
 **Branch:** `antigravity/feat-admin-chrome-caps-telemetry`  
 **Refs:** #4797, #4858 (and PRs #5016, #4804, #4988, #5011)

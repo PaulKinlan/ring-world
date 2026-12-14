@@ -16,6 +16,11 @@ export interface Output {
   readonly effectiveRange: OutputRange;
   /** The texture to draw this frame into. */
   current(): GPUTexture;
+  /**
+   * Acquires the texture to draw this frame into, or returns null when no valid
+   * drawable texture is available (destroyed, unconfigured, zero extent, or invalid).
+   */
+  acquireCurrent?(): GPUTexture | null;
   /** Sets the size in device pixels. */
   resize(width: number, height: number): void;
   destroy(): void;
@@ -30,6 +35,8 @@ export class CanvasOutput implements Output {
   #format: GPUTextureFormat;
   #requested: OutputRange = 'standard';
   #effective: OutputRange = 'standard';
+  #configured = false;
+  #destroyed = false;
   /** Extended was tried on this context and not kept: do not reconfigure for it again. */
   #extendedRefused = false;
 
@@ -85,6 +92,7 @@ export class CanvasOutput implements Output {
    * changed, which is when the caller's final pipeline has to match the new format.
    */
   setOutputRange(range: OutputRange): boolean {
+    if (this.#destroyed) return false;
     const want: OutputRange = range === 'extended' ? 'extended' : 'standard';
     this.#requested = want;
     if (want === this.#effective) return false;
@@ -102,6 +110,7 @@ export class CanvasOutput implements Output {
     this.#context.configure(
       canvasConfiguration(this.#device, 'standard', this.#standardFormat, this.#usage),
     );
+    this.#configured = true;
     this.#format = this.#standardFormat;
     this.#effective = 'standard';
     reportRange('standard');
@@ -120,10 +129,42 @@ export class CanvasOutput implements Output {
       this.#extendedRefused = true;
       return false;
     }
+    this.#configured = true;
     this.#format = config.format;
     this.#effective = 'extended';
     reportRange('extended');
     return true;
+  }
+
+  #applyConfiguredRange(): boolean {
+    if (this.#destroyed) return false;
+    try {
+      if (this.#requested === 'extended' && !this.#extendedRefused) {
+        if (this.#tryExtended()) return true;
+      }
+      this.#configureStandard();
+      return true;
+    } catch {
+      this.#configured = false;
+      return false;
+    }
+  }
+
+  #ensureConfigured(): boolean {
+    if (this.#destroyed) return false;
+    const getConfig = (this.#context as { getConfiguration?: () => unknown }).getConfiguration;
+    if (typeof getConfig !== 'function') return this.#configured;
+    let currentConfig: unknown;
+    try {
+      currentConfig = getConfig.call(this.#context);
+    } catch {
+      return false;
+    }
+    if (currentConfig) {
+      this.#configured = true;
+      return true;
+    }
+    return this.#applyConfiguredRange();
   }
 
   get width(): number {
@@ -138,12 +179,42 @@ export class CanvasOutput implements Output {
     return this.#context.getCurrentTexture();
   }
 
+  acquireCurrent(): GPUTexture | null {
+    if (this.#destroyed) return null;
+    const w = this.#canvas.width;
+    const h = this.#canvas.height;
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+      return null;
+    }
+    if (!this.#ensureConfigured()) return null;
+    let tex: GPUTexture | null | undefined;
+    try {
+      tex = this.#context.getCurrentTexture();
+    } catch {
+      return null;
+    }
+    if (!tex) return null;
+    const tw = (tex as { width?: number }).width;
+    const th = (tex as { height?: number }).height;
+    if ((typeof tw === 'number' && tw <= 0) || (typeof th === 'number' && th <= 0)) {
+      return null;
+    }
+    return tex;
+  }
+
   resize(width: number, height: number): void {
-    this.#canvas.width = sanitizeExtent(width);
-    this.#canvas.height = sanitizeExtent(height);
+    if (this.#destroyed) return;
+    const w = sanitizeExtent(width);
+    const h = sanitizeExtent(height);
+    if (this.#canvas.width !== w) this.#canvas.width = w;
+    if (this.#canvas.height !== h) this.#canvas.height = h;
+    this.#ensureConfigured();
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
+    this.#destroyed = true;
+    this.#configured = false;
     try {
       this.#context.unconfigure();
     } catch {
@@ -171,6 +242,7 @@ export class TextureOutput implements Output {
   height: number;
   readonly #device: GPUDevice;
   #texture: GPUTexture | null = null;
+  #destroyed = false;
 
   constructor(
     device: GPUDevice,
@@ -209,12 +281,18 @@ export class TextureOutput implements Output {
     return next;
   }
 
+  acquireCurrent(): GPUTexture | null {
+    return this.#destroyed ? null : this.current();
+  }
+
   resize(width: number, height: number): void {
+    if (this.#destroyed) return;
     this.width = sanitizeExtent(width);
     this.height = sanitizeExtent(height);
   }
 
   destroy(): void {
+    this.#destroyed = true;
     try {
       this.#texture?.destroy();
     } catch {

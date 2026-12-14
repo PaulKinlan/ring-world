@@ -1,6 +1,6 @@
 # 2026-12-10 — Live M3/M4/M6 Quad Render Bridges (`?flags=orbital-relays`, `migration-flocks`, `rim-wall-plumes`, `cloud-glories`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-flags-m3-m4-m6-quad-render-bridges`
 - **Owned Scope:**
   - `packages/render/src/index.ts` (additive public exports for `orbital-relays`, `migration-flocks`, `rim-wall-plumes`, `cloud-glories`)

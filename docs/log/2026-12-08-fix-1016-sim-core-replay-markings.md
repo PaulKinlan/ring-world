@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#1016`: harden `packages/sim/src/{core,replay,markings}/**` against overflow, NaN, and malformed inputs
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Issue:** Closes #1016 (`bug(sim/core,replay,markings): guard extreme timestamp/interpolation overflow, Float32/residual poisoning, codec NaN payloads, and direct applyStamp/queryNearby edges`)
 - **Branch:** `antigravity/fix-1016-sim-core-replay-markings`
 

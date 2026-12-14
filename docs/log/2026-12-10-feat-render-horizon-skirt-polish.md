@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Horizon Overview Skirt M2/M3/M6 Polish (`packages/render/src/horizon-skirt/**`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Agent / Model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-horizon-skirt-polish`
 - **Scope:** Strictly `packages/render/src/horizon-skirt/{skirt.wgsl,geometry.ts,pass.ts,geometry.test.ts,pass.test.ts,pass.browser.test.ts}` + this session log (zero edits to `packages/core`, `packages/render/src/index.ts`, any other pass, prior logs, or `pnpm-lock.yaml`).
 

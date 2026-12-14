@@ -1,6 +1,6 @@
 # 2026-12-10: 4-Tier Quality Preset Engine & Gated Smart Default (`Refs #4603`)
 
-- **Tool / Model:** Antigravity (`@ui-craft`, `[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`@ui-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-4603-four-tier-quality-engine-and-smart-default`
 - **Issue:** Refs `#4603` (Step 2a — engine & gated `?flags=four-tier-quality` wiring; UI controls tracked separately in `#4604`, `@arcward/core` contract in `PR #4643`)
 

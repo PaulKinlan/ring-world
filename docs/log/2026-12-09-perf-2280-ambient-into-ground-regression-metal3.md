@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-2280-ambient-into-ground-regression-metal3`
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-2280-ambient-into-ground-regression-metal3` (from `origin/main` `27040210`)
 - **Refs:** `#736`, `#2280`
 - **Owns:** `packages/render/src/ambient/*`, `docs/log/2026-12-09-perf-2280-ambient-into-ground-regression-metal3.md`

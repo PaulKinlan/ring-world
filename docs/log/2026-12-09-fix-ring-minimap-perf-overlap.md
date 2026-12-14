@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=ring-minimap` × `PERFORMANCE` HUD Overlap
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-ring-minimap-perf-overlap`
 - **Files changed (`apps/web/src/ring-minimap/**` + log):**
   - `apps/web/src/ring-minimap/boot.ts`

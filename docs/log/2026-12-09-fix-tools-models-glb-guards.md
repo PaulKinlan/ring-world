@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `tools/models` GLB Decoder Bounds, Octahedral/Mask Guards, CLI & Manifest Hash Checks
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent / Model:** `antigravity` (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/fix-tools-models-glb-guards`
 
 ## Summary of Changes

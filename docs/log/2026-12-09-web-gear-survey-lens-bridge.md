@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Web `?flags=gear` `SurveyLensPass` Render Bridge (`#1808`)
 
-**Tool / Model:** `antigravity` (`gemini-flash`)
+**Tool:** `antigravity`
 **Branch:** `antigravity/feat-web-gear-survey-lens-bridge`
 **Issues:** Closes #1808, Refs #1472, #1617
 

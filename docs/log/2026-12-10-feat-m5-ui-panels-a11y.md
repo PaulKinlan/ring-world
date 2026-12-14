@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 UI Panels (`survival`, `inventory`, `gear`) Forced-Colors, Zero-`!important` & `#3053`/`#3088` HUD-Yield Polish
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-m5-ui-panels-a11y`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-10 — Pure WAT/WASM AudioWorklet DSP Kernel for `packages/audio/src/obsidian-steppe/`
 
-- **Author:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+- **Author:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/perf-wasm-audio-obsidian-steppe`
 - **Scope:** `packages/audio/src/obsidian-steppe/wasm/{obsidian-steppe-kernel.wat,obsidian-steppe-kernel.wasm,build.ts,bytes.ts,index.ts}`, `packages/audio/src/obsidian-steppe/{engine.ts,public.ts,wasm.test.ts}`, and this log file. Zero edits outside `packages/audio/src/obsidian-steppe/` and `docs/log/`.
 

@@ -1,6 +1,6 @@
 # 2026-12-11 — Fix `main-red` `#5117` Dialog `@starting-style` Touch-Target Shrink
 
-- **Tool / Model:** Antigravity (`gemini-pro`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/fix-5117-dialog-motion-no-scale`
 - **Issue:** Closes `#5117`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Expedition Journal v5 Hardening & Stale `<dialog>` `'close'` CI-Flake Fix
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-expedition-journal-v5-proto-storage-overflow-mobile`
 - **Scope:** `apps/web/src/expedition-journal/{boot.ts,model.ts,live-hooks.ts,expedition-journal.test.ts,expedition-journal.browser.test.ts}` + this log.
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Refs `#1039`: migrate `@arcward/sim` timing budget tests onto `measureBudget`
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@terrain-fix`)
+- **Tool:** `antigravity` (`@terrain-fix`)
 - **Issue:** Refs #1039 (`test: move the remaining hand-timed checks onto measureBudget (@arcward/perfkit)`)
 - **Branch:** `antigravity/test-1039-sim-measure-budget`
 

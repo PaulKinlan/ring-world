@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix bare `/` midnight spawn (`#1158`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+**Agent:** `[antigravity]` (`visual-qa`)
 **Issue:** `#1158`
 
 ## What changed

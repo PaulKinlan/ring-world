@@ -1,6 +1,6 @@
 # Session Log: Hand-Written `<= 4,096 B` WAT/WASM DSP Kernel for `AmbienceVoice` (`@arcward/audio`)
 
-- **Tool / Model:** `antigravity gemini-flash` (`@render-post`)
+- **Tool:** `antigravity` (`@render-post`)
 - **Date:** 2026-12-09
 - **Refs:** `#2049`
 - **Owned Scope (`7` files; `0` edits to `packages/audio/src/index.ts`, `packages/audio/src/ambience/public.ts`, or `packages/audio/src/soundscape/`):**

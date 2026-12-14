@@ -1,6 +1,6 @@
 # Log: `render-post` Phase 3 Metal 3 (`shader-f16` & Specialization) (`2026-12-09`)
 
-- **Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`, `render-sky` worker)
+- **Tool:** Antigravity (`[antigravity]`, `render-sky` worker)
 - **Branch:** `antigravity/perf-736-render-post-f16-phase3-metal3`
 - **Issue Refs:** `Refs #736, #2280`
 - **Scope (`owns`):** `packages/render/src/post/{bloom.wgsl,bloom.ts,bloom.test.ts,tonemap.wgsl,tonemap.ts,tonemap.test.ts}`, `docs/log/2026-12-09-perf-736-render-post-f16-phase3-metal3.md`

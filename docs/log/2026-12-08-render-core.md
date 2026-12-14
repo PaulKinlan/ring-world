@@ -1,6 +1,6 @@
 # 2026-12-08 render-core (issue #24)
 
-Tool: Claude Code, model Claude Opus 5.5. Branch `claude/render-core-24`, PR #95.
+Tool: Claude Code Branch `claude/render-core-24`, PR #95.
 
 ## What was done
 

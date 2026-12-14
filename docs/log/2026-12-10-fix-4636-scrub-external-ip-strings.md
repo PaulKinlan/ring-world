@@ -1,6 +1,6 @@
 # 2026-12-10 — `#4636` Scrub Remaining `#8544` External IP Strings Across Craft, Flight & Sky Modules (`Closes #4636`, `Refs #331`)
 
-**Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+**Tool:** Antigravity
 **Branch:** `antigravity/fix-4636-scrub-external-ip-strings`
 **Issue:** `#4636` (`Closes #4636`, `Refs #331`)
 

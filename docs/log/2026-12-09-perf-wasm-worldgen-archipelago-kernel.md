@@ -1,6 +1,6 @@
 # 2026-12-09 — Hand-Written WAT/WASM Kernel for `archipelago-v1` (`perf-wasm-worldgen-archipelago-kernel`, Paul Request #13, Refs #736, #2219)
 
-- **Agent / Model:** `worldgen-terrain` (`[antigravity gemini-pro]`)
+- **Agent / Model:** `worldgen-terrain` (`[antigravity]`)
 - **Branch:** `antigravity/perf-wasm-worldgen-archipelago-kernel`
 - **Scope (`owns`):**
   - `packages/worldgen/src/generators/archipelago-wasm/archipelago-kernel.wat` (NEW)

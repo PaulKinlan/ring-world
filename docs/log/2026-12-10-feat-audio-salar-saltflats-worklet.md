@@ -1,6 +1,6 @@
 # 2026-12-10 — Brand-New 34th Procedural AudioWorklet: `salar-saltflats` (`arcward-salar-saltflats`)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-audio-salar-saltflats-worklet`
 - **Scope (`8` files, `1 M` generated + `7 A`):**
   - `packages/audio/src/salar-saltflats/{types.ts,engine.ts,start.ts,worklet.ts,public.ts,salar-saltflats.test.ts}`

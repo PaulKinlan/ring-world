@@ -1,6 +1,6 @@
 # 2026-12-09 — Metal 3 X-Ray (`perf-736`): `diamond-dust`, `volcanic-embers`, `sun-glitter`, `rim-aurora`
 
-- **Agent:** `[antigravity gemini-flash]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/perf-736-render-diamond-volcanic-glitter-aurora-metal3` (off `origin/main` `0d5dcfc2`)
 - **Scope:** Strictly `packages/render/src/rim-aurora/{aurora.wgsl,pass.ts,pass.test.ts}` and this log (`0` edits to `diamond-dust/`, `volcanic-embers/`, `sun-glitter/`, `aurora.ts`, `placement.ts`, `packages/core`, `index.ts`, or `pnpm-lock.yaml`).
 

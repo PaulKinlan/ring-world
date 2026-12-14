@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(worldgen/terrain,wasm)` scalar heightfield kernel (`#1628`)
 
-**Tool / Model:** Antigravity (`gemini-flash`, swarm role `render-taa`)
+**Tool:** Antigravity (swarm role `render-taa`)
 **Issue:** `#1628`
 
 ## Profiling findings (`origin/main@c0fc8d20`)

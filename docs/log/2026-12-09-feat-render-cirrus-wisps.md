@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — High-Altitude Cirrus Mare's-Tail Ice-Crystal Wisps (`?flags=cirrus-wisps`)
 
-**Agent:** `terrain-fix` (`[antigravity gemini-4-neon]`)
+**Agent:** `terrain-fix` (`[antigravity]`)
 **Branch:** `antigravity/feat-render-cirrus-wisps`
 **Flag:** `?flags=cirrus-wisps` (off by default; zero impact on default path)
 **Pass order:** `CIRRUS_WISPS_PASS_ORDER = PASS_ORDER.clouds + 80` (`390`, unused)

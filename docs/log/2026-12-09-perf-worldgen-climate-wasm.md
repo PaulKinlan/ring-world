@@ -1,7 +1,7 @@
 # Log: `perf-worldgen-climate-wasm` (`#1479`)
 
 - **Date:** `2026-12-09`
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Issue:** `#1479` (`enhancement`, `size-M`)
 - **Branch:** `antigravity/perf-worldgen-climate-wasm`
 

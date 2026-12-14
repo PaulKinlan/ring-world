@@ -1,6 +1,6 @@
 # 2026-12-09 — Shared-Worlds Activity Directory (`/_/w/directory`) & Admin Multiplayer Health Summary (`/admin/api/world/summary`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+**Tool:** Antigravity (swarm worker `contracts`)
 **Branch:** `antigravity/feat-collector-shared-directory`
 
 ## What I did

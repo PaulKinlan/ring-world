@@ -1,6 +1,6 @@
 # 2026-12-08: atomic setFlySpeed and sim-relative debugHop in MainToSim (#358)
 
-Agent: Antigravity (`gemini-4-neon`). Strictly additive `@arcward/core` contract change for #358.
+Agent: Antigravity. Strictly additive `@arcward/core` contract change for #358.
 
 ## What changed
 

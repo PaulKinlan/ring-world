@@ -1,6 +1,6 @@
 # 2026-12-10 — M6 Beyond the Ring 3D Asset Kit: `rim-launch-gantry` & `builders-jump-gate`
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-m6-launch-gate`
 - **Scope:** Strictly `tools/models/generate/{rim-launch-gantry,builders-jump-gate,m6-launch-gate.test}.ts` + this log file (zero edits to `assets/models/**`, existing generators/tests, `packages/core`, or `pnpm-lock.yaml`).
 

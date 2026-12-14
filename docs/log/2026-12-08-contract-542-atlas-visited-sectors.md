@@ -1,6 +1,6 @@
 # 2026-12-08: add optional visitedSectors and sectorKey helpers to AtlasSnapshot (#542)
 
-Agent: Antigravity (`gemini-4-neon`). Strictly additive `@arcward/core` `contract` PR implementing issue `#542` (`contract(core/explore): persist optional visitedSectors keys on AtlasSnapshot`).
+Agent: Antigravity. Strictly additive `@arcward/core` `contract` PR implementing issue `#542` (`contract(core/explore): persist optional visitedSectors keys on AtlasSnapshot`).
 
 ## What changed
 

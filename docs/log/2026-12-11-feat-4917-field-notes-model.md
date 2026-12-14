@@ -1,6 +1,6 @@
 # 2026-12-11 web-field-notes-model (#4917)
 
-Antigravity (`gemini-flash`, swarm `player-controller`). Task
+Antigravity (swarm `player-controller`). Task
 `docs/tasks/web-field-notes-model.md`, idea W9 "Field notes from a photo", design
 `docs/design/49-field-notes-from-a-photo.md`.
 
