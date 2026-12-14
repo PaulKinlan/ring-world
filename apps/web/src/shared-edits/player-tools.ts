@@ -469,5 +469,8 @@ export function sharedOpToVolumeBrushOp(
       typeof p.targetHM === 'number' && Number.isFinite(p.targetHM) ? p.targetHM : p.pos.h;
     return { kind: 'flatten', centre: p.pos, radiusM, targetHM, strength };
   }
+  if ((entry.action as string) === 'smooth') {
+    return { kind: 'smooth', centre: p.pos, radiusM, strength };
+  }
   return null;
 }

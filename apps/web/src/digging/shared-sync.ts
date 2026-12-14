@@ -120,31 +120,6 @@ export class DiggingSharedSync {
     );
   }
 
-  findLastLocalPersistedSeq(): number | null {
-    if (!this.#active) return null;
-    const entries = this.#host.getPersistedEntries();
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const e = entries[i];
-      if (!e) continue;
-      for (const tracked of this.#tracked.values()) {
-        if (tracked.persistedSeq === e.seq && tracked.isLocal) return e.seq;
-      }
-    }
-    return null;
-  }
-
-  undoLocalEntryBySeq(persistedSeq: number): boolean {
-    let target: TrackedSharedDig | null = null;
-    for (const tracked of this.#tracked.values()) {
-      if (tracked.persistedSeq === persistedSeq) {
-        target = tracked;
-        break;
-      }
-    }
-    if (!target) return false;
-    return this.#rollbackTracked(target, null);
-  }
-
   hydrateFromHost(): void {
     if (!this.#active || !this.#ringKey) return;
     const snapshot = readActiveSharedEdits(this.#host.doc, this.#ringKey);

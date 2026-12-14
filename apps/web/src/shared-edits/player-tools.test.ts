@@ -271,6 +271,32 @@ describe('shared-edits player-tools bridge (#6195)', () => {
       1 as never,
     );
     expect(decodedDig).toEqual({ kind: 'dig', centre: pos, radiusM: 3, strength: 1 });
+
+    const smoothInput = volumeBrushOpToSharedOp({
+      op: { kind: 'smooth', centre: pos, radiusM: 1.5, strength: 0.6 },
+      entityId: 'dig-2',
+      clientOpId: 'op-dig-2',
+    });
+    expect(smoothInput.action).toBe('smooth');
+    const decodedSmooth = sharedOpToVolumeBrushOp(
+      {
+        ...smoothInput,
+        action: 'smooth',
+        chunk: { chunkX: 0, chunkY: 0, chunkZ: 0 },
+        rs: 0,
+        ru: 0,
+        authorId: 'p_1',
+        authorKind: 'human',
+        simTimeS: 0,
+        payload: smoothInput.payload as never,
+        clientOpId: 'op-dig-2',
+        state: 'pending',
+        seq: 0,
+        createdAt: 3,
+      } as never,
+      1 as never,
+    );
+    expect(decodedSmooth).toEqual({ kind: 'smooth', centre: pos, radiusM: 1.5, strength: 0.6 });
   });
 
   it('syncs local build place/rotate/undo and dig ops between two /w/ contexts and survives reload without touching solo saves', async () => {
@@ -442,6 +468,15 @@ describe('shared-edits player-tools bridge (#6195)', () => {
     await seB.client.syncNow();
     await settleAsync();
     expect(bldB.getState().count).toBe(0);
+
+    // Shared dig undo/clearAll refuse local-only divergence against shared-edits log.
+    const countBeforeDigUndo = digA2.getStats().editCount;
+    expect(countBeforeDigUndo).toBeGreaterThan(0);
+    expect(digA2.undo()).toBe(false);
+    expect(digA2.getStats().lastReason).toBe('shared-undo-unsupported');
+    expect(digA2.clearAll()).toBe(false);
+    expect(digA2.getStats().lastReason).toBe('shared-clear-unsupported');
+    expect(digA2.getStats().editCount).toBe(countBeforeDigUndo);
 
     bldA2.stop();
     digA2.stop();
@@ -627,8 +662,20 @@ describe('shared-edits player-tools bridge (#6195)', () => {
     expect(digShared.getStats().editCount).toBe(0);
     expect(collector.posts).toHaveLength(0);
 
-    // Place a shared part BEFORE shared-edits attaches, then attach shared-edits -> buffered op submits!
+    // Place a shared part, carve, and smooth BEFORE shared-edits attaches, then attach shared-edits -> buffered ops submit!
     expect(bldShared.placePartAt('shelter-beacon', farPos, 0)).toBe(true);
+    expect(
+      digShared.applyOp(
+        { kind: 'dig', centre: farPos, radiusM: 2.5, strength: 1.0 },
+        { ignoreCadence: true },
+      ).applied,
+    ).toBe(true);
+    expect(
+      digShared.applyOp(
+        { kind: 'smooth', centre: farPos, radiusM: 2.5, strength: 0.8 },
+        { ignoreCadence: true },
+      ).applied,
+    ).toBe(true);
     const seShared = attachSharedEdits(makeFakeApp(spec, pose, true), {
       pathname: '/w/delvor-furraszen',
       origin: 'https://arcward.app',
@@ -638,8 +685,22 @@ describe('shared-edits player-tools bridge (#6195)', () => {
       pollIntervalMs: 0,
       mountHud: false,
     });
+    await settleAsync(12);
     await seShared.client.flushQueue();
-    expect(collector.posts).toHaveLength(1);
+    await settleAsync();
+    expect(collector.posts).toHaveLength(3);
+    expect(collector.ops.filter((o) => o.kind === 'dig')).toHaveLength(2);
+    expect(collector.ops.some((o) => o.kind === 'dig' && o.action === 'flatten')).toBe(true);
+    // Re-mounting digging on the same doc hydrates buffered/pending smooth op cleanly.
+    const digSharedReload = attachDiggingBridge(makeFakeApp(spec, pose, true), {
+      doc: docShared,
+      store: createDiggingStore({ getOpfsRoot: null, indexedDB: null, eventTarget: null }),
+      mountHud: false,
+      pathname: '/w/delvor-furraszen',
+    });
+    await digSharedReload.ready;
+    expect(digSharedReload.getStats().editCount).toBeGreaterThanOrEqual(1);
+    digSharedReload.stop();
     expect(soloBuildStore.load(rk).parts).toHaveLength(1);
     expect((await soloDigStore.load(rk))?.entries).toHaveLength(1);
 

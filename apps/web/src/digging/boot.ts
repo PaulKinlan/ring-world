@@ -1235,19 +1235,11 @@ export function attachDiggingBridge(
     if (stopped || !activeSpec) return false;
     syncWorldView();
     if (sharedSync.active) {
-      const targetSeq = sharedSync.findLastLocalPersistedSeq();
-      if (targetSeq === null) {
-        lastReason = 'no-change';
-        announce('Nothing to undo.');
-        return false;
-      }
-      lastReason = null;
-      const ok = sharedSync.undoLocalEntryBySeq(targetSeq);
-      if (ok) {
-        obs.event('dig.web.undo', { dirtyChunks: 0, remainingEdits: persistedEntries.length });
-        announce(`Undid edit (${persistedEntries.length} remaining).`);
-      }
-      return ok;
+      lastReason = 'shared-undo-unsupported';
+      announce(
+        'Shared terrain edits cannot be undone with Ctrl+Z; use Shared Edits Rollback or the fill brush.',
+      );
+      return false;
     }
     const undone = undoWorldDig(world);
     if (!undone) {
@@ -1272,6 +1264,11 @@ export function attachDiggingBridge(
 
   const clearAll = (): boolean => {
     if (stopped || !activeSpec) return false;
+    if (sharedSync.active) {
+      lastReason = 'shared-clear-unsupported';
+      announce('Shared world excavations cannot be reset locally; use Shared Edits Rollback.');
+      return false;
+    }
     const hadAny =
       persistedEntries.length > 0 || (getActiveDigVolume(world)?.store.editedChunkCount ?? 0) > 0;
     persistedEntries = [];
