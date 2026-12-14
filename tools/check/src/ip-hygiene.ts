@@ -107,7 +107,6 @@ export const LEGACY_IP_HYGIENE_ALLOWLIST: Readonly<Record<string, number>> = {
   'apps/web/src/soaring-hud/biome-thermals.ts': 4,
   'apps/web/src/soaring-hud/model.ts': 1,
   'apps/web/src/sound-mixer/model.ts': 1,
-  'apps/web/src/survival/progression.ts': 4,
   'apps/web/src/system-space/jump-sequence.ts': 1,
   'apps/web/src/transit/flavor.ts': 2,
   'apps/web/src/weather/boot.ts': 1,

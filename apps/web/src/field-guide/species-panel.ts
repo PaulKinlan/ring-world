@@ -40,6 +40,11 @@ export const FIELD_GUIDE_SPECIES_CSS = `
   padding: 6px 12px;
   cursor: pointer;
 }
+@media (max-width: 600px), (pointer: coarse) {
+  .aw-fg-sp-btn {
+    min-height: 44px;
+  }
+}
 .aw-fg-sp-btn[aria-pressed="true"] {
   background: #075985;
   border-color: #7dd3fc;
