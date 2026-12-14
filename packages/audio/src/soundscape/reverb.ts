@@ -147,6 +147,11 @@ export class CaveReverb {
     return this.#wet > 1e-6 || this.#tailActive;
   }
 
+  /** True when `processBlock(wetMix)` will run the FDN kernel + limiter rather than early-returning. */
+  willProcess(wetMix: number): boolean {
+    return clamp01(wetMix) > 1e-6 || this.#wet > 1e-6;
+  }
+
   #updateDecayTargets(caveDepth: number, slapback = 0, metallic = 0): void {
     const d = clamp01(caveDepth);
     const s = clamp01(slapback);
