@@ -4,6 +4,33 @@
 - **Branch:** `antigravity/feat-6247-smooth-tree-geometry`
 - **Owned scope:** `packages/render/src/trees/**` + `docs/log/2026-12-14-feat-6247-smooth-tree-geometry.md`
 
-## Investigation & Plan
-- `packages/render/src/trees/synthetic.ts`: replace disconnected 2-cylinder trunks (`5|8` + `4|7` sides, flat `y=0` base), 4-sided straight branches, un-welded jittered UV-sphere canopy blobs, and flat `6..9`-sided cone tiers with continuous multi-ring spline trunks + 4-lobed subterranean root-collar skirts, curved multi-ring branches, welded subdivided icosphere canopy blobs with area-weighted smooth normals, and `12`/`8`-sided curved conifer bough tiers.
-- `packages/render/src/trees/frond-cards.ts`: normalize `baseNormal` and replace the discontinuous `abs(baseNormal.z) > 0.92` tangent flip in `sampleFrondCardLod0` with a continuous upper-hemisphere Frisvad orthonormal basis.
+## Defects Identified
+1. **`packages/render/src/trees/synthetic.ts`:**
+   - Trunks were composed of two disconnected `addTaperedCylinder` primitives (`5|8` lower sides vs `4|7` upper sides) with an internal cone cap at `trunkTopY * 0.5` and a flat ground cutoff at `y = 0` (lacking any flared root-collar skirt).
+   - Canopy branches used single-segment 4-sided square prisms (`sides = 4`).
+   - `addCanopyBlob` emitted un-welded `6..10 x 3..4` UV spheres with duplicate pole rings and random per-vertex `hash01` radial offsets while retaining unperturbed smooth ellipsoid normals.
+   - `addConeTier` emitted flat-bottomed `6..9`-sided cones with sharp `(0, -1, 0)` rim discontinuities.
+2. **`packages/render/src/trees/frond-cards.ts` (`FROND_CARD_LOD0_WGSL`):**
+   - `sampleFrondCardLod0` used `select(vec3(0,0,1), vec3(1,0,0), abs(baseNormal.z) > 0.92)` on unnormalized `baseNormal`, causing a circular tangent-frame discontinuity near tree zeniths when resident frond normal relief textures are active.
+
+## Changes Implemented
+1. **`packages/render/src/trees/synthetic.ts`:**
+   - Replaced `addTaperedCylinder` with `addSplineTube`: continuous 6-ring parallel-transported spline trunks (`10` sides LOD0 / `6` sides LOD1), 4-lobed root-collar fluting (`y = 0` flared `1.3x`) tapering into a closed subterranean root-collar skirt (`y = -0.22`, `sway = 0`), smooth analytical radial/slope/flute normals, and curved 4-ring tapered branches (`6` sides LOD0 / `4` sides LOD1).
+   - Replaced UV-sphere blobs in `addCanopyBlob` with cached welded subdivided icospheres (`getIcosphereTemplate`, subdiv `2` -> `162` verts / `320` tris LOD0; subdiv `1` -> `42` verts / `80` tris LOD1), modulated by continuous 3D trigonometric organic lobes and smooth soft-floor clamping, with area-weighted smooth outward vertex normals computed via `emitSmoothHull`.
+   - Upgraded `addConeTier` to `12`-sided (LOD0) / `8`-sided (LOD1) 7-ring curved rounded-lip drooping conifer bough tiers with 5-lobe rim scalloping and area-weighted smooth outward normals.
+2. **`packages/render/src/trees/frond-cards.ts`:**
+   - Updated `sampleFrondCardLod0` to normalize `baseNormal` (`nBase`) and construct a continuous upper-hemisphere Frisvad orthonormal tangent basis (`nBase.z >= -0.92`, falling back smoothly for downward undersides), keeping texture taps (`2`) and WebGPU uniform control flow unchanged.
+3. **Tests (`packages/render/src/trees/synthetic.test.ts`, `packages/render/src/trees/frond-cards.test.ts`):**
+   - Added deterministic Node manifold, CCW winding, unit-normal, smooth-normal, subterranean skirt, LOD order, and budget tests across all 5 crown shapes (`cone`, `umbrella`, `column`, `round`, `weeping`).
+   - Added structural assertion verifying the continuous Frisvad tangent basis in `FROND_CARD_LOD0_WGSL`.
+
+## Geometry & Node Verification
+- `[trees-synthetic]` measured totals (`seed = 42n`, variant `0`):
+  - `cone` (`glacier-cone`): `790` verts (`1,128` LOD0 + `408` LOD1 tris), `0` boundary/non-manifold edges.
+  - `umbrella` (`ember-parasol`): `1,424` verts (`2,280` LOD0 + `488` LOD1 tris), `0` boundary/non-manifold edges.
+  - `column`: `1,036` verts (`1,720` LOD0 + `312` LOD1 tris), `0` boundary/non-manifold edges.
+  - `round` (`crimson-dome`): `1,746` verts (`3,016` LOD0 + `392` LOD1 tris), `0` boundary/non-manifold edges.
+  - `weeping`: `1,746` verts (`3,016` LOD0 + `392` LOD1 tris), `0` boundary/non-manifold edges.
+- `biome check` on touched `src/trees/**` files: `4` files checked, `0` errors, `0` warnings.
+- `pnpm --filter @arcward/render exec vitest run --project node src/trees/`: `11/11` files, `75/75` tests passed.
+- Pending `[chromium-slot]` Stage 2: live Metal 3 BAAB (`gpu.trees`) + exact-head `pnpm check --strict`.
