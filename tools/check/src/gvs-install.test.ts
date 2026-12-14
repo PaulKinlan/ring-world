@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildSafeInstallPlan,
+  buildSafeReadPlan,
   GVS_LOCK_ENV,
   GVS_READER_HELD_ENV,
   INSTALL_ISOLATED_ENV,
@@ -21,6 +22,7 @@ import {
   isPathInsideDir,
   PNPM_BIN_ENV,
   resolveInstallIsolation,
+  runSafeGvsRead,
   runSafePnpmInstall,
   withGvsStoreAccess,
 } from './gvs-install.ts';
@@ -376,6 +378,97 @@ describe('gvs-install isolation and plan builder (#5724)', () => {
     expect(await installPromise).toBe(7);
     expect(timeline).toEqual(['reader:done', 'install:7']);
     expect(logs.some((l) => l.includes('waiting for 1 active worktree check'))).toBe(true);
+    expect(readdirSync(slotDir)).toEqual([]);
+  });
+
+  it('supports --read command wrapping with ARCWARD_GVS_READER_HELD and writer exclusion (#6206)', async () => {
+    const slotDir = makeTempDir('gvs-read-slots-');
+    const workDir = makeTempDir('gvs-read-work-');
+    const mockCmd = join(workDir, 'mock-vitest.mjs');
+    const captureFile = join(workDir, 'capture-read.json');
+
+    writeFileSync(
+      mockCmd,
+      [
+        `#!${process.execPath}`,
+        "import { readdirSync, writeFileSync } from 'node:fs';",
+        'writeFileSync(process.env.MOCK_CAPTURE_FILE, JSON.stringify({',
+        '  argv: process.argv.slice(2),',
+        '  held: process.env.ARCWARD_GVS_READER_HELD ?? null,',
+        '  locks: readdirSync(process.env.MOCK_SLOT_DIR),',
+        '}));',
+        'process.exit(Number(process.env.MOCK_EXIT_CODE ?? 0));',
+      ].join('\n'),
+      'utf8',
+    );
+    chmodSync(mockCmd, 0o755);
+
+    const plan = buildSafeReadPlan(
+      [
+        '--read',
+        `--slot-dir=${slotDir}`,
+        '--',
+        'pnpm',
+        '--filter',
+        '@arcward/web',
+        'exec',
+        'vitest',
+        'run',
+      ],
+      { cwd: workDir, env: {} },
+    );
+    expect(plan.command).toBe('pnpm');
+    expect(plan.args).toEqual(['--filter', '@arcward/web', 'exec', 'vitest', 'run']);
+    expect(() => buildSafeReadPlan(['--read', '--isolated', '--', 'pnpm'])).toThrow(
+      /Cannot combine/,
+    );
+    expect(() => buildSafeReadPlan(['--read'])).toThrow(/Missing command/);
+    expect(() => buildSafeInstallPlan(['--read', '--', 'pnpm'])).toThrow(
+      /--read cannot be combined/,
+    );
+
+    const readEnv = {
+      ...process.env,
+      [GVS_READER_HELD_ENV]: undefined,
+      MOCK_CAPTURE_FILE: captureFile,
+      MOCK_SLOT_DIR: slotDir,
+    };
+
+    const timeline: string[] = [];
+    const logs: string[] = [];
+    let readPromise: Promise<number> | undefined;
+
+    await withGvsStoreAccess('write', { dir: slotDir, waitTimeoutMs: 0, env: {} }, async () => {
+      readPromise = runSafeGvsRead(
+        [
+          '--read',
+          `--slot-dir=${slotDir}`,
+          '--wait-timeout-ms=5000',
+          '--',
+          mockCmd,
+          'install',
+          'arg1',
+        ],
+        { cwd: workDir, env: { ...readEnv, MOCK_EXIT_CODE: '3' }, log: (l) => logs.push(l) },
+      ).then((code) => {
+        timeline.push(`read:${code}`);
+        return code;
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      timeline.push('writer:done');
+    });
+
+    expect(await readPromise).toBe(3);
+    expect(timeline).toEqual(['writer:done', 'read:3']);
+    expect(logs.some((l) => l.includes('waiting for active worktree pnpm install'))).toBe(true);
+    const captured = JSON.parse(readFileSync(captureFile, 'utf8')) as {
+      argv: string[];
+      held: string | null;
+      locks: string[];
+    };
+    expect(captured.argv).toEqual(['install', 'arg1']);
+    expect(captured.held).toBe('1');
+    expect(captured.locks.some((f) => /^gvs-reader-[a-f0-9]+-0\.lock$/.test(f))).toBe(true);
     expect(readdirSync(slotDir)).toEqual([]);
   });
 });
