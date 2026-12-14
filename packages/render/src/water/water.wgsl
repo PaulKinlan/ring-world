@@ -332,7 +332,7 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
         var bU = vec3<f32>(0.0, 1.0, 0.0);
         gerstnerStep(GERSTNER_WAVES[0], effAmpScale, vertexStepM, fracCoord, sqrtG, timeS, waveCountF, invN, &disp, &tS, &bU, &crest, computeFoam);
         gerstnerStep(GERSTNER_WAVES[1], effAmpScale, vertexStepM, fracCoord, sqrtG, timeS, waveCountF, invN, &disp, &tS, &bU, &crest, computeFoam);
-        if (isHero && vsDistSq <= 57600.0) {
+        if (isHero && vsDistSq <= 57600.0 && kindId <= 2u) {
           gerstnerStep(GERSTNER_WAVES[2], effAmpScale, vertexStepM, fracCoord, sqrtG, timeS, waveCountF, invN, &disp, &tS, &bU, &crest, computeFoam);
           gerstnerStep(GERSTNER_WAVES[3], effAmpScale, vertexStepM, fracCoord, sqrtG, timeS, waveCountF, invN, &disp, &tS, &bU, &crest, computeFoam);
           gerstnerStep(GERSTNER_WAVES[4], effAmpScale, vertexStepM, fracCoord, sqrtG, timeS, waveCountF, invN, &disp, &tS, &bU, &crest, computeFoam);
@@ -449,23 +449,14 @@ fn evaluateMacroSwell(
 ) -> wvec3 {
   let mipScale = mix(1.0, 0.52, flyFactor);
   let baseMip = log2(max(distM * 0.0022 * mipScale, 1e-4));
+  let mipA = clamp(baseMip, 0.0, mix(4.5, 3.0, flyFactor));
   // Exact log2(0.0008 / 0.0022) = -1.4594316 avoids a second log2() on every mid/far ocean pixel (#736).
   let mipB = clamp(baseMip - 1.4594316, 0.0, mix(4.0, 2.8, flyFactor));
+  let driftA = effFlow * (timeS * 1.15);
+  let uvA = (worldCoord - driftA) * (4.0 * WATER_INV_DETAIL_PERIOD);
   let rotCoord = vec2<f32>(worldCoord.x - worldCoord.y, worldCoord.x + worldCoord.y);
   let rotDrift = vec2<f32>(effFlow.x - effFlow.y, effFlow.x + effFlow.y) * (timeS * 0.65);
   let uvB = (rotCoord - rotDrift) * WATER_INV_DETAIL_PERIOD;
-
-  if (!isHero) {
-    // Laptop tier evaluates a single rotated 45-degree octave, cutting macro-swell fetches 2x-3x.
-    let tB = textureSampleLevel(rippleTex, rippleSampler, uvB, mipB);
-    let gB = wvec2(tB.gb) * wf16(WATER_RIPPLE_SCALE) - wf16(WATER_RIPPLE_BIAS);
-    let grB = wvec2(gB.x + gB.y, -gB.x + gB.y) * wf16(0.70710678);
-    return wvec3(wf16(tB.r), grB);
-  }
-
-  let mipA = clamp(baseMip, 0.0, mix(4.5, 3.0, flyFactor));
-  let driftA = effFlow * (timeS * 1.15);
-  let uvA = (worldCoord - driftA) * (4.0 * WATER_INV_DETAIL_PERIOD);
 
   // Issue both macro-swell texture fetches back-to-back to hide latency on Apple Metal 3.
   let tA = textureSampleLevel(rippleTex, rippleSampler, uvA, mipA);
@@ -477,7 +468,7 @@ fn evaluateMacroSwell(
   var h = wf16(tA.r) * wf16(0.55) + wf16(tB.r) * wf16(0.45);
   var grad = gA * wf16(0.58) + grB * wf16(0.42);
 
-  if (flyFactor > 0.001 && distM < 2200.0) {
+  if (isHero && flyFactor > 0.001 && distM < 2200.0) {
     // 3rd non-orthogonal `(3, -2)` / `(2, 3)` harmonic breaks diagonal tiling at 300–1,500 m AGL.
     let skewCoord = vec2<f32>(
       3.0 * worldCoord.x - 2.0 * worldCoord.y,

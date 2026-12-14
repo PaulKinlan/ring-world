@@ -2362,8 +2362,8 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       expect(src).toContain(
         'let crestMask = select(wf16(0.0), wf16(smoothstep(0.55, 1.0, crest)), hasWave);',
       );
-      expect(src).toContain('if (!isHero) {');
-      expect(src).toContain('if (flyFactor > 0.001 && distM < 2200.0) {');
+      expect(src).toContain('if (isHero && vsDistSq <= 57600.0 && kindId <= 2u) {');
+      expect(src).toContain('if (isHero && flyFactor > 0.001 && distM < 2200.0) {');
       expect(src).toContain('let microCutoff = select(72.0, 110.0, isHero);');
       expect(src).toContain('if (optDepth * minAbs < 5.6) {');
       expect(src).toContain('if (distM < select(320.0, 1200.0, isHero)) {');
