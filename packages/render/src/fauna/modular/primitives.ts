@@ -1,7 +1,14 @@
 // Sculpted geometric primitives for modular fauna synthesis (`#5675`):
 // oriented ellipsoids, tapered beveled plates/crests, and toroidal rings.
 import type { FaunaMaterialId } from '../types.ts';
-import { clamp01, lerp, rotatePoint, type SplineMeshBuilder, type Vec3 } from './mesh-builder.ts';
+import {
+  clamp,
+  clamp01,
+  lerp,
+  rotatePoint,
+  type SplineMeshBuilder,
+  type Vec3,
+} from './mesh-builder.ts';
 
 const TWO_PI = Math.PI * 2;
 
@@ -36,6 +43,8 @@ export interface PlateOptions {
   readonly uCenter?: number;
   readonly vBase?: number;
   readonly creaseDeg?: number;
+  readonly sides?: number;
+  readonly stacks?: number;
 }
 
 export interface RingOptions {
@@ -76,7 +85,7 @@ export function connectRingPair(
   }
 }
 
-/** Sculpted oriented ellipsoid (skulls, eyes, carapace domes, clubs, biolum sacs). */
+/** Sculpted oriented ellipsoid with welded north/south poles for seamless radial shading. */
 export function addEllipsoid(
   b: SplineMeshBuilder,
   center: Vec3,
@@ -90,10 +99,24 @@ export function addEllipsoid(
   const roll = opts.roll ?? 0;
   const u0 = opts.uStart ?? 0;
   const u1 = opts.uEnd ?? 1;
+  const uMid = lerp(u0, u1, 0.5);
 
   b.beginPart();
-  const grid: number[][] = [];
-  for (let iv = 0; iv <= segV; iv++) {
+  const np = rotatePoint(0, 0, radii[2], yaw, pitch, roll);
+  const northPole = b.pushRaw(
+    center[0] + np[0],
+    center[1] + np[1],
+    center[2] + np[2],
+    opts.topTone ?? opts.tone,
+    opts.part,
+    uMid,
+    1,
+    opts.ao ?? 1,
+    opts.topMat ?? opts.mat,
+  );
+
+  const rings: number[][] = [];
+  for (let iv = 1; iv < segV; iv++) {
     const phi = (iv / segV) * Math.PI;
     const sp = Math.sin(phi);
     const cp = Math.cos(phi);
@@ -123,29 +146,39 @@ export function addEllipsoid(
         ),
       );
     }
-    grid.push(row);
+    rings.push(row);
   }
+
+  const sp = rotatePoint(0, 0, -radii[2], yaw, pitch, roll);
+  const southPole = b.pushRaw(
+    center[0] + sp[0],
+    center[1] + sp[1],
+    center[2] + sp[2],
+    opts.tone,
+    opts.part,
+    uMid,
+    0,
+    opts.ao ?? 1,
+    opts.mat,
+  );
 
   const cx = center[0];
   const cy = center[1];
   const cz = center[2];
-  for (let iv = 0; iv < segV; iv++) {
-    const aRow = grid[iv] as number[];
-    const bRow = grid[iv + 1] as number[];
-    for (let iu = 0; iu < segU; iu++) {
-      const inx = (iu + 1) % segU;
-      const i0 = aRow[iu] as number;
-      const i1 = aRow[inx] as number;
-      const i2 = bRow[inx] as number;
-      const i3 = bRow[iu] as number;
-      if (iv > 0) b.addTriFromCenter(i0, i1, i2, cx, cy, cz);
-      if (iv < segV - 1) b.addTriFromCenter(i0, i2, i3, cx, cy, cz);
-    }
+  const topRing = rings[0] as number[];
+  const botRing = rings[rings.length - 1] as number[];
+  for (let iu = 0; iu < segU; iu++) {
+    const inx = (iu + 1) % segU;
+    b.addTriFromCenter(northPole, topRing[iu] as number, topRing[inx] as number, cx, cy, cz);
+    b.addTriFromCenter(southPole, botRing[inx] as number, botRing[iu] as number, cx, cy, cz);
   }
-  b.flushPart(60);
+  for (let r = 0; r < rings.length - 1; r++) {
+    connectRingPair(b, rings[r] as number[], rings[r + 1] as number[], center, center);
+  }
+  b.flushPart(68);
 }
 
-/** Tapered beveled 3D plate/crest/spine/fin prism with outward CW faces and crisp creases. */
+/** Smooth contoured lenticular blade/crest/spine/fin loft with welded flank normals. */
 export function addPlate(
   b: SplineMeshBuilder,
   center: Vec3,
@@ -155,56 +188,111 @@ export function addPlate(
   const yaw = opts.yaw ?? 0;
   const pitch = opts.pitch ?? 0;
   const roll = opts.roll ?? 0;
-  const tipX = opts.tipScaleX ?? 0.45;
-  const tipY = opts.tipScaleY ?? 0.35;
+  const tipX = clamp(opts.tipScaleX ?? 0.45, 0.15, 1);
+  const tipY = clamp(opts.tipScaleY ?? 0.35, 0.15, 1);
   const uC = opts.uCenter ?? 0.5;
   const vB = opts.vBase ?? 0.72;
+  const ao = opts.ao ?? 1;
   const topMat = opts.topMat ?? opts.mat;
   const topTone = opts.topTone ?? opts.tone;
+  const sides = Math.max(4, Math.floor(opts.sides ?? 6));
+  const stacks = Math.max(1, Math.floor(opts.stacks ?? 2));
+  const sweepMax = -halfSize[0] * (1 - tipX) * 0.2;
 
-  const corners: readonly Vec3[] = [
-    [-halfSize[0], -halfSize[1], -halfSize[2]],
-    [halfSize[0], -halfSize[1], -halfSize[2]],
-    [halfSize[0], halfSize[1], -halfSize[2]],
-    [-halfSize[0], halfSize[1], -halfSize[2]],
-    [-halfSize[0] * tipX, -halfSize[1] * tipY, halfSize[2]],
-    [halfSize[0] * tipX, -halfSize[1] * tipY, halfSize[2]],
-    [halfSize[0] * tipX, halfSize[1] * tipY, halfSize[2]],
-    [-halfSize[0] * tipX, halfSize[1] * tipY, halfSize[2]],
-  ];
+  const toWorld = (lx: number, ly: number, lz: number): Vec3 => {
+    const r = rotatePoint(lx, ly, lz, yaw, pitch, roll);
+    return [center[0] + r[0], center[1] + r[1], center[2] + r[2]];
+  };
+
   b.beginPart();
-  const ids: number[] = [];
-  for (let i = 0; i < 8; i++) {
-    const c = corners[i] as Vec3;
-    const r = rotatePoint(c[0], c[1], c[2], yaw, pitch, roll);
-    const isTop = i >= 4;
-    ids.push(
-      b.pushRaw(
-        center[0] + r[0],
-        center[1] + r[1],
-        center[2] + r[2],
-        isTop ? topTone : opts.tone,
-        opts.part,
-        clamp01(uC + (c[0] >= 0 ? -0.04 : 0.04)),
-        clamp01(isTop ? Math.min(1, vB + 0.24) : vB),
-        opts.ao ?? 1,
-        isTop ? topMat : opts.mat,
-      ),
+  const basePt = toWorld(0, 0, -halfSize[2]);
+  const baseApex = b.pushRaw(
+    basePt[0],
+    basePt[1],
+    basePt[2],
+    opts.tone,
+    opts.part,
+    clamp01(uC),
+    clamp01(vB),
+    ao,
+    opts.mat,
+  );
+
+  const rings: number[][] = [];
+  const ringCenters: Vec3[] = [];
+  for (let k = 0; k <= stacks; k++) {
+    const t = k / (stacks + 0.7);
+    const smooth = t * t * (3 - 2 * t);
+    const ox = sweepMax * Math.sin(t * Math.PI * 0.5);
+    const wx = Math.max(0.001, halfSize[0] * lerp(1, tipX, t * 0.8 + 0.2 * smooth));
+    const wy = Math.max(0.001, halfSize[1] * lerp(1, tipY, t ** 0.72));
+    const lz = lerp(-halfSize[2], halfSize[2], t);
+    ringCenters.push(toWorld(ox, 0, lz));
+
+    const toneAt = lerp(opts.tone, topTone, t);
+    const matAt = t > 0.5 ? topMat : opts.mat;
+    const vAt = clamp01(lerp(vB, Math.min(1, vB + 0.24), t));
+    const ring: number[] = [];
+    for (let s = 0; s < sides; s++) {
+      const ang = (s / sides) * TWO_PI;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const lx = ox + Math.sign(ca) * Math.abs(ca) ** 0.9 * wx;
+      const ly = Math.sign(sa) * Math.abs(sa) ** 0.9 * wy;
+      const wp = toWorld(lx, ly, lz);
+      ring.push(
+        b.pushRaw(wp[0], wp[1], wp[2], toneAt, opts.part, clamp01(uC - 0.04 * ca), vAt, ao, matAt),
+      );
+    }
+    rings.push(ring);
+  }
+
+  const tipPt = toWorld(sweepMax, 0, halfSize[2]);
+  const tipApex = b.pushRaw(
+    tipPt[0],
+    tipPt[1],
+    tipPt[2],
+    topTone,
+    opts.part,
+    clamp01(uC),
+    clamp01(Math.min(1, vB + 0.24)),
+    ao,
+    topMat,
+  );
+
+  const innerBase = toWorld(0, 0, -halfSize[2] * 0.4);
+  const innerTip = toWorld(sweepMax, 0, halfSize[2] * 0.45);
+  const rBase = rings[0] as number[];
+  const rTop = rings[rings.length - 1] as number[];
+  for (let s = 0; s < sides; s++) {
+    const sn = (s + 1) % sides;
+    b.addTriFromCenter(
+      baseApex,
+      rBase[sn] as number,
+      rBase[s] as number,
+      innerBase[0],
+      innerBase[1],
+      innerBase[2],
+    );
+    b.addTriFromCenter(
+      tipApex,
+      rTop[s] as number,
+      rTop[sn] as number,
+      innerTip[0],
+      innerTip[1],
+      innerTip[2],
     );
   }
-  const faces: readonly (readonly [number, number, number, number, Vec3])[] = [
-    [0, 3, 2, 1, [0, 0, -1]],
-    [4, 5, 6, 7, [0, 0, 1]],
-    [0, 1, 5, 4, [0, -1, 0]],
-    [2, 3, 7, 6, [0, 1, 0]],
-    [1, 2, 6, 5, [1, 0, 0]],
-    [3, 0, 4, 7, [-1, 0, 0]],
-  ];
-  for (const [f0, f1, f2, f3, lh] of faces) {
-    const hint = rotatePoint(lh[0], lh[1], lh[2], yaw, pitch, roll);
-    b.addQuad(ids[f0] as number, ids[f1] as number, ids[f2] as number, ids[f3] as number, hint);
+  for (let k = 0; k < rings.length - 1; k++) {
+    connectRingPair(
+      b,
+      rings[k] as number[],
+      rings[k + 1] as number[],
+      ringCenters[k] as Vec3,
+      ringCenters[k + 1] as Vec3,
+    );
   }
-  b.flushPart(opts.creaseDeg ?? 35);
+  b.flushPart(opts.creaseDeg ?? 58);
 }
 
 /** Smooth toroidal collar / ring-thruster for constructs and ringed alien morphologies. */
