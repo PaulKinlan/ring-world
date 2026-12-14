@@ -14,6 +14,7 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { jsonHeadersWithRingSpec } from '../shared-world/ring-spec-header.ts';
 import {
   EchoRegionCache,
   type EchoStoneAuthorKind,
@@ -218,6 +219,7 @@ export interface SharedEchoStonesStatus {
 export interface SharedEchoStonesClientOptions {
   readonly origin?: string;
   readonly ringKey?: string;
+  readonly ringSpecHeader?: string; // proves ringKey to the collector (#5901)
   readonly circumferenceM?: number;
   readonly authorId?: string;
   /** True on `/w/<ring>` shared worlds; false enforces strict `/r/` zero-network silence. */
@@ -243,6 +245,7 @@ export interface SharedEchoStonesClient {
   start(): void;
   stop(): void;
   setRing(ringKey: string, circumferenceM: number, sharedMode?: boolean): void;
+  setRingSpecHeader?(header: string): void;
   setPosition(pos: Readonly<RingPos> | null | undefined): EchoStoneRegionCoord | null;
   setHideAgents(hide: boolean): void;
   getHideAgents(): boolean;
@@ -297,11 +300,7 @@ export function isSharedWorldPathname(pathname: string | null | undefined): bool
   return pathname === '/w' || pathname.startsWith('/w/');
 }
 
-/**
- * Detects whether the active app session is on a `/w/` shared world.
- * Prefers explicit `app.route?.kind === 'shared'` when present, otherwise checks `pathname`
- * strictly via `isSharedWorldPathname`. Returns `false` on `/r/` untouched worlds and bare `/`.
- */
+/** True on a `/w/` shared world: `app.route.kind === 'shared'`, else `isSharedWorldPathname`. */
 export function detectSharedEchoWorld(
   app: { readonly route?: { readonly kind?: string } | null } | null | undefined,
   explicitPathname?: string,
@@ -431,10 +430,7 @@ function parseUnitNormal3(raw: unknown): UnitNormal3 | null {
   return [normZero(x / len), normZero(y / len), normZero(z / len)];
 }
 
-/**
- * Computes canonical Level-5 (`2,048 m`) wrap-safe region coordinates `(rs, ru)` for `pos`,
- * matching `apps/collector/src/echo-stones/validate.ts:regionForEchoPos`.
- */
+/** Wrap-safe 2,048 m region `(rs, ru)` for `pos`, as the collector's `regionForEchoPos`. */
 export function regionForEchoPos(
   pos: Readonly<RingPos>,
   circumferenceM: number,
@@ -454,10 +450,7 @@ export function regionForEchoPos(
   return { rs, ru };
 }
 
-/**
- * Returns the primary Level-5 `2,048 m` region plus any border-adjacent wrapped regions when
- * `pos` lies within `borderMarginM` of a region seam (so stones across a seam remain audible).
- */
+/** The region of `pos` plus any neighbour within `borderMarginM` of a seam (stones stay audible). */
 export function regionsNearEchoPos(
   pos: Readonly<RingPos>,
   circumferenceM: number,
@@ -765,10 +758,7 @@ function regionKey(rs: number, ru: number): string {
   return `${rs},${ru}`;
 }
 
-/**
- * Creates the M4 shared-world Echo-Stones HTTP sync client (`/_/w/:ringKey/echo-stones`).
- * Enforces strict zero-network silence whenever `sharedMode === false` (`/r/` or bare `/`).
- */
+/** Shared echo stones sync client (`/_/w/:ringKey/echo-stones`); silent unless `sharedMode`. */
 export function createSharedEchoStonesClient(
   opts: SharedEchoStonesClientOptions = {},
 ): SharedEchoStonesClient {
@@ -803,6 +793,7 @@ export function createSharedEchoStonesClient(
   const authorId = parseAuthorId(safeOpts.authorId) ?? DEFAULT_ECHO_AUTHOR_ID;
 
   let ringKey = typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey.trim().toLowerCase() : '';
+  let ringSpecHeader = typeof safeOpts.ringSpecHeader === 'string' ? safeOpts.ringSpecHeader : '';
   let circumferenceM =
     typeof safeOpts.circumferenceM === 'number' &&
     Number.isFinite(safeOpts.circumferenceM) &&
@@ -1362,7 +1353,7 @@ export function createSharedEchoStonesClient(
 
     const outcome = await trackedFetch(baseEchoUrl(), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: jsonHeadersWithRingSpec(ringSpecHeader),
       body: JSON.stringify(payload),
     });
     if ('error' in outcome) {
@@ -1569,6 +1560,9 @@ export function createSharedEchoStonesClient(
       }
     },
 
+    setRingSpecHeader(header: string): void {
+      ringSpecHeader = typeof header === 'string' ? header : '';
+    },
     setRing(nextRingKey: string, nextCircumferenceM: number, nextSharedMode?: boolean): void {
       if (stopped) return;
       const cleanKey = typeof nextRingKey === 'string' ? nextRingKey.trim().toLowerCase() : '';

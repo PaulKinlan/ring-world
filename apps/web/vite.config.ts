@@ -153,7 +153,7 @@ const MAIN_BOOT_FEATURES_GROUP = {
  */
 const MAIN_BOOT_SHARED_GROUP = {
   name: 'boot-shared',
-  test: /(?:apps[\\/]web[\\/]src[\\/](?:shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/]diagnosis\.ts$|photo-mode[\\/](?:postcard|state)\.ts$|shared-world[\\/]pathname\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:detmath|rng|noise|address|input)[\\/]src[\\/])/,
+  test: /(?:apps[\\/]web[\\/]src[\\/](?:shared-ring-context\.ts$|shared[\\/]coalesced-gpu\.ts$|perf-profiler[\\/]diagnosis\.ts$|photo-mode[\\/](?:postcard|state)\.ts$|shared-world[\\/](?:pathname|ring-spec-header)\.ts$|transit[\\/](?:flavor|relay-bridge|station-name)\.ts$|waypoints[\\/]model\.ts$)|packages[\\/](?:detmath|rng|noise|address|input)[\\/]src[\\/])/,
   minShareCount: 2,
   minSize: 0,
   maxSize: 1_200_000,

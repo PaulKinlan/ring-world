@@ -317,6 +317,8 @@ export function buildSharedEditsSummaryText(
     readonly authorFilter?: SharedEditActivityFilter;
     readonly categoryFilter?: SharedEditCategoryFilter;
     readonly query?: string;
+    /** Ring name to show; the status carries the canonical key, which is not for people (#5901). */
+    readonly ringName?: string;
   } = {},
 ): string {
   const safeOpts = isRecord(opts) ? opts : {};
@@ -343,7 +345,10 @@ export function buildSharedEditsSummaryText(
     else if (cat === 'routes') routes += 1;
     else notes += 1;
   }
-  const ring = status?.ringKey || 'ring-unknown';
+  const ring =
+    (typeof safeOpts.ringName === 'string' && safeOpts.ringName.trim()) ||
+    status?.ringKey ||
+    'ring-unknown';
   const mode = status?.sharedMode
     ? `Shared /w/ (${status.online ? 'online' : 'offline'})`
     : 'Local /r/';
