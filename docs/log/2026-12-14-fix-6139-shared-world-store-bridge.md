@@ -23,4 +23,5 @@
 - `pnpm --filter @arcward/web typecheck` (`tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json`) — passed (`0` errors).
 - `pnpm --filter @arcward/web lint` (`biome check .`, `1,737` files) — passed (`0` errors, `0` warnings).
 - `pnpm --filter @arcward/web exec vitest run --project node src/shared-world/ src/flags/defer-slice-2c.test.ts src/skeleton/bundle-diet.test.ts src/share/` — `8/8` test files (`69/69` tests) passed cleanly.
-- `env -u CI pnpm check --strict --browser=none` — verifying on final commit.
+- Stage 1 off-GPU (`473c53ebb`): `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` — `pnpm check passed on 473c53ebb in 36 s` (`repo checks` `3.9 s`, `4/4` Turbo tasks `31.5 s`, `@arcward/web:test:node` `447/447` / `2654/2654`, `bundle-budget: passed`).
+- Stage 2 strict Chromium/WebGPU check (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`) — run on the final PR head after merging `origin/main` (exact-head SHA & timing recorded in the PR check comment).
