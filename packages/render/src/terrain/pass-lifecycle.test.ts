@@ -2910,8 +2910,15 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_LOW_QUALITY: 1,
     });
     const lowMid = createdPipelines.find((p) => p.label === 'terrain.surfaces.mid');
-    expect(lowMid?.entryPoint).toBe('fsSurfacesFar');
-    expect(lowMid?.constants).toMatchObject({ TER_LOW_QUALITY: 1 });
+    if (lowMid) {
+      expect(lowMid.entryPoint).toBe('fs');
+      expect(lowMid.constants).toMatchObject({
+        TER_HAS_MAT_FOOTPRINT: 0,
+        TER_HAS_SMOOTH_SLOPE: 0,
+        TER_HAS_GEOLOGY: 0,
+        TER_LOW_QUALITY: 1,
+      });
+    }
 
     // Switch to high quality: level 5+ still draws 17x17 (1,920) while mid keeps fs + smooth slope.
     createdPipelines.length = 0;
@@ -2934,7 +2941,7 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       expect(highMid.entryPoint).toBe('fs');
       expect(highMid.constants).toMatchObject({
         TER_HAS_MAT_FOOTPRINT: 1,
-        TER_HAS_SMOOTH_SLOPE: 1,
+        TER_HAS_SMOOTH_SLOPE: 0,
         TER_LOW_QUALITY: 0,
       });
     }

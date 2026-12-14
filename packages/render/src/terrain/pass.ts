@@ -1647,7 +1647,8 @@ export class TerrainPass implements RenderPass {
           cutoutSurfBit |
           digCutoutSurfBit |
           equalSurfBit |
-          surfLowBit;
+          surfLowBit |
+          131072; // clear TER_HAS_SMOOTH_SLOPE beyond 164 m
         const ringFlatWaterBit = (ringFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
         const ringSteepWaterBit = (ringSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
         const ringFlatRim = (ringFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
@@ -1705,100 +1706,55 @@ export class TerrainPass implements RenderPass {
         const midSnow = (midFlags & TILE_BAND_FLAG_SNOW) !== 0;
         const midWet = (midFlags & TILE_LAYER_FLAG_WET) !== 0;
         const midCanopy = hasCanopy && (midFlags & TILE_LAYER_FLAG_CANOPY) !== 0;
-        if (isLowQuality) {
-          // On low quality, route mid-field tiles (>= 228 m) to analytical fsSurfacesFar so
-          // @group(3) planar surface fetches are confined to near tiles (< 228 m).
-          const midFarBaseKey =
-            (midSup ? 1 : 0) |
-            farStrataBit |
-            (midCanopy ? 4 : 0) |
-            (midSnow ? 8 : 0) |
-            farCutoutBit |
-            farDigCutoutBit |
-            (midWet ? 512 : 0) |
-            equalFarBit |
-            farLowBit;
-          const midFlatWaterBit = (midFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
-          const midSteepWaterBit = (midSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 128 : 0;
-          const midFlatRim = (midFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0;
-          const midSteepRim = (midSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 1024 : 0;
-          bucketPipes[BUCKET_MID_FLAT] = midFlatActive
-            ? this.#resolveSpecializedPipeline(
-                this.#specSurfFar,
-                this.#specSurfFarPending,
-                midFarBaseKey | midFlatWaterBit | midFlatRim,
-                farFallback,
-                useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
-                'fsSurfacesFar',
-                TERRAIN_COLOR_TARGETS,
-                this.#vertexState,
-                depthState,
-                buildSurfFarSpecConstants,
-                buildSurfFarVertSpecConstants,
-              )
-            : farFallback;
-          bucketPipes[BUCKET_MID_STEEP] = midSteepActive
-            ? this.#resolveSpecializedPipeline(
-                this.#specSurfFar,
-                this.#specSurfFarPending,
-                midFarBaseKey | 16 | midSteepWaterBit | midSteepRim, // TER_HAS_GEOLOGY
-                farFallback,
-                useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
-                'fsSurfacesFar',
-                TERRAIN_COLOR_TARGETS,
-                this.#vertexState,
-                depthState,
-                buildSurfFarSpecConstants,
-                buildSurfFarVertSpecConstants,
-              )
-            : farFallback;
-        } else {
-          // TER_HAS_AO=0, TER_HAS_FINE=0, TER_HAS_TRIPLANAR=0 beyond 228 m 3D
-          const midBaseKey =
-            (midSup ? 2 : 0) |
-            strataBit |
-            (midCanopy ? canopyBit : 0) |
-            (midSnow ? 16 : 0) |
-            (midWet ? 32 : 0) |
-            max2Bit |
-            cutoutSurfBit |
-            digCutoutSurfBit |
-            equalSurfBit;
-          const midFlatWaterBit = (midFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
-          const midSteepWaterBit = (midSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
-          const midFlatRim = (midFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-          const midSteepRim = (midSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
-          bucketPipes[BUCKET_MID_FLAT] = midFlatActive
-            ? this.#resolveSpecializedPipeline(
-                this.#specSurf,
-                this.#specSurfPending,
-                midBaseKey | midFlatWaterBit | midFlatRim,
-                surfFallback,
-                useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
-                'fs',
-                TERRAIN_COLOR_TARGETS,
-                this.#vertexState,
-                depthState,
-                buildSurfSpecConstants,
-                buildSurfVertSpecConstants,
-              )
-            : surfFallback;
-          bucketPipes[BUCKET_MID_STEEP] = midSteepActive
-            ? this.#resolveSpecializedPipeline(
-                this.#specSurf,
-                this.#specSurfPending,
-                midBaseKey | 128 | midSteepWaterBit | midSteepRim, // TER_HAS_GEOLOGY
-                surfFallback,
-                useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
-                'fs',
-                TERRAIN_COLOR_TARGETS,
-                this.#vertexState,
-                depthState,
-                buildSurfSpecConstants,
-                buildSurfVertSpecConstants,
-              )
-            : surfFallback;
-        }
+        // TER_HAS_AO=0, TER_HAS_FINE=0, TER_HAS_TRIPLANAR=0, TER_HAS_SMOOTH_SLOPE=0 beyond 228 m 3D.
+        // Keep mipmapped @group(3) planar taps on mid (cheap cached texture unit vs 5 procedural noises).
+        const midBaseKey =
+          (midSup ? 2 : 0) |
+          strataBit |
+          (midCanopy ? canopyBit : 0) |
+          (midSnow ? 16 : 0) |
+          (midWet ? 32 : 0) |
+          max2Bit |
+          cutoutSurfBit |
+          digCutoutSurfBit |
+          equalSurfBit |
+          surfLowBit |
+          131072; // clear TER_HAS_SMOOTH_SLOPE beyond 228 m
+        const midFlatWaterBit = (midFlatFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+        const midSteepWaterBit = (midSteepFlags & TILE_LAYER_FLAG_WATER) !== 0 ? 4096 : 0;
+        const midFlatRim = (midFlatFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+        const midSteepRim = (midSteepFlags & TILE_BAND_FLAG_RIM_EDGE) !== 0 ? 16384 : 0;
+        const midGeoBit = isLowQuality ? 0 : 128;
+        bucketPipes[BUCKET_MID_FLAT] = midFlatActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              midBaseKey | midFlatWaterBit | midFlatRim,
+              surfFallback,
+              useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+              buildSurfVertSpecConstants,
+            )
+          : surfFallback;
+        bucketPipes[BUCKET_MID_STEEP] = midSteepActive
+          ? this.#resolveSpecializedPipeline(
+              this.#specSurf,
+              this.#specSurfPending,
+              midBaseKey | midGeoBit | midSteepWaterBit | midSteepRim, // TER_HAS_GEOLOGY on high
+              surfFallback,
+              useEqual ? 'terrain.surfaces.mid.equal' : 'terrain.surfaces.mid',
+              'fs',
+              TERRAIN_COLOR_TARGETS,
+              this.#vertexState,
+              depthState,
+              buildSurfSpecConstants,
+              buildSurfVertSpecConstants,
+            )
+          : surfFallback;
       } else {
         bucketPipes[BUCKET_MID_FLAT] = surfFallback;
         bucketPipes[BUCKET_MID_STEEP] = surfFallback;

@@ -38,7 +38,7 @@ export function buildSurfSpecConstants(key: number): Record<string, number> {
     TER_HAS_NEAR_SHADOW: (key & 32768) !== 0 ? 1 : 0,
     TER_HAS_FAR_OCEAN_REFL: 0,
     TER_HAS_MAT_FOOTPRINT: lowQuality ? 0 : 1,
-    TER_HAS_SMOOTH_SLOPE: lowQuality ? 0 : 1,
+    TER_HAS_SMOOTH_SLOPE: lowQuality || (key & 131072) !== 0 ? 0 : 1,
     TER_LOW_QUALITY: lowQuality ? 1 : 0,
     TER_HAS_NORMAL_ROUGHNESS: 0,
     TER_SURFACES_ACTIVE: 1,

@@ -309,9 +309,9 @@ fn sampleHeight(
   return mix(mix(s00, s10, bx), mix(s01, s11, bx), by);
 }
 
-// Evaluates surface height and water mask on the stride-2 (33x33) or stride-4 (17x17) coarse
-// triangle mesh (diagonal (0,0)->(1,1)) with per-coarse-corner water suppression so morph targets
-// at LOD transitions match the adjacent coarse triangle edges across the fade band.
+// Evaluates surface height and water mask on the stride-2 33x33 coarse triangle mesh
+// (diagonal (0,0)->(1,1)) with per-coarse-corner water suppression so morph targets at
+// fine/coarse LOD boundaries match the adjacent coarse triangle edges across the fade band.
 fn sampleCoarseHeight(
   uv: vec2<f32>,
   layer: u32,
@@ -320,16 +320,12 @@ fn sampleCoarseHeight(
   originU: f32,
   stepM: f32,
   suppressBefore: f32,
-  coarseStep: i32,
 ) -> vec3<f32> {
-  let stepF = f32(coarseStep);
-  let invStep = 1.0 / stepF;
-  let maxC = 64 - coarseStep;
   let pg = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0;
-  let cx = min(i32(floor(pg.x * invStep)) * coarseStep, maxC);
-  let cy = min(i32(floor(pg.y * invStep)) * coarseStep, maxC);
-  let u = (pg.x - f32(cx)) * invStep;
-  let v = (pg.y - f32(cy)) * invStep;
+  let cx = min(i32(floor(pg.x * 0.5)) * 2, 62);
+  let cy = min(i32(floor(pg.y * 0.5)) * 2, 62);
+  let u = (pg.x - f32(cx)) * 0.5;
+  let v = (pg.y - f32(cy)) * 0.5;
   let ix = cx + 1;
   let iy = cy + 1;
   let l = i32(layer);
@@ -347,36 +343,104 @@ fn sampleCoarseHeight(
     return s00;
   }
   let s11 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix + coarseStep, iy + coarseStep), l, 0).r,
+    textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r,
     waterLevel,
     originS,
     originU,
     stepM,
-    cx + coarseStep,
-    cy + coarseStep,
+    cx + 2,
+    cy + 2,
     suppressBefore,
   );
   if (u >= v) {
     let s10 = resolveWaterCorner(
-      textureLoad(heightTex, vec2<i32>(ix + coarseStep, iy), l, 0).r,
+      textureLoad(heightTex, vec2<i32>(ix + 2, iy), l, 0).r,
       waterLevel,
       originS,
       originU,
       stepM,
-      cx + coarseStep,
+      cx + 2,
       cy,
       suppressBefore,
     );
     return s00 + u * (s10 - s00) + v * (s11 - s10);
   }
   let s01 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix, iy + coarseStep), l, 0).r,
+    textureLoad(heightTex, vec2<i32>(ix, iy + 2), l, 0).r,
     waterLevel,
     originS,
     originU,
     stepM,
     cx,
-    cy + coarseStep,
+    cy + 2,
+    suppressBefore,
+  );
+  return s00 + v * (s01 - s00) + u * (s11 - s01);
+}
+
+// Evaluates surface height and water mask on the stride-4 17x17 far-coarse triangle mesh
+// (diagonal (0,0)->(1,1)) with compile-time stride constants.
+fn sampleFarCoarseHeight(
+  uv: vec2<f32>,
+  layer: u32,
+  waterLevel: f32,
+  originS: f32,
+  originU: f32,
+  stepM: f32,
+  suppressBefore: f32,
+) -> vec3<f32> {
+  let pg = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0;
+  let cx = min(i32(floor(pg.x * 0.25)) * 4, 60);
+  let cy = min(i32(floor(pg.y * 0.25)) * 4, 60);
+  let u = (pg.x - f32(cx)) * 0.25;
+  let v = (pg.y - f32(cy)) * 0.25;
+  let ix = cx + 1;
+  let iy = cy + 1;
+  let l = i32(layer);
+  let s00 = resolveWaterCorner(
+    textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r,
+    waterLevel,
+    originS,
+    originU,
+    stepM,
+    cx,
+    cy,
+    suppressBefore,
+  );
+  if (u == 0.0 && v == 0.0) {
+    return s00;
+  }
+  let s11 = resolveWaterCorner(
+    textureLoad(heightTex, vec2<i32>(ix + 4, iy + 4), l, 0).r,
+    waterLevel,
+    originS,
+    originU,
+    stepM,
+    cx + 4,
+    cy + 4,
+    suppressBefore,
+  );
+  if (u >= v) {
+    let s10 = resolveWaterCorner(
+      textureLoad(heightTex, vec2<i32>(ix + 4, iy), l, 0).r,
+      waterLevel,
+      originS,
+      originU,
+      stepM,
+      cx + 4,
+      cy,
+      suppressBefore,
+    );
+    return s00 + u * (s10 - s00) + v * (s11 - s10);
+  }
+  let s01 = resolveWaterCorner(
+    textureLoad(heightTex, vec2<i32>(ix, iy + 4), l, 0).r,
+    waterLevel,
+    originS,
+    originU,
+    stepM,
+    cx,
+    cy + 4,
     suppressBefore,
   );
   return s00 + v * (s01 - s00) + u * (s11 - s01);
@@ -739,13 +803,18 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let resOriginU = tileOriginU - (uvOff.y * invUvScale) * edgeM;
   let resStepM = (edgeM * invUvScale) * invQuads;
   let atlasUv = uvOff + vec2<f32>(morphedNorm.x, sampleNormU) * uvScale;
-  let residentStep = select(
-    select(1, 2, (packedParent & 0x10000000u) != 0u),
-    4,
-    (packedParent & 0x02000000u) != 0u,
-  );
   var surface: vec3<f32>;
-  if (residentStep > meshStep) {
+  if ((packedParent & 0x02000000u) != 0u && !isFarCoarse) {
+    surface = sampleFarCoarseHeight(
+      atlasUv,
+      layer,
+      waterLevel,
+      resOriginS,
+      resOriginU,
+      resStepM,
+      suppressBefore,
+    );
+  } else if ((packedParent & 0x10000000u) != 0u && !isCoarse) {
     surface = sampleCoarseHeight(
       atlasUv,
       layer,
@@ -754,7 +823,6 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
       resOriginU,
       resStepM,
       suppressBefore,
-      residentStep,
     );
   } else {
     surface = sampleHeight(
@@ -779,13 +847,18 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
     let parentOriginS = tileOriginS - subS * edgeM;
     let parentOriginU = tileOriginU - subU * edgeM;
     let parentStepM = (edgeM * 2.0) * invQuads;
-    let parentStep = select(
-      select(1, 2, (packedParent & 0x20000000u) != 0u),
-      4,
-      (packedParent & 0x08000000u) != 0u,
-    );
     var parentSurface: vec3<f32>;
-    if (parentStep > 1) {
+    if ((packedParent & 0x08000000u) != 0u) {
+      parentSurface = sampleFarCoarseHeight(
+        parentUv,
+        parentLayer,
+        waterLevel,
+        parentOriginS,
+        parentOriginU,
+        parentStepM,
+        suppressBefore,
+      );
+    } else if ((packedParent & 0x20000000u) != 0u) {
       parentSurface = sampleCoarseHeight(
         parentUv,
         parentLayer,
@@ -794,7 +867,6 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
         parentOriginU,
         parentStepM,
         suppressBefore,
-        parentStep,
       );
     } else {
       parentSurface = sampleHeight(
@@ -1050,7 +1122,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // high runs 3 bands + sand wind ripples; low runs 1 lightweight macro band; detail = 0 turns it off.
   let detailQuality = terrain.detail.x;
   if (TER_HAS_DETAIL) {
-    let detailMaxD = select(240.0, 110.0, TER_LOW_QUALITY);
+    var detailMaxD = 240.0;
+    if (TER_LOW_QUALITY) {
+      detailMaxD = 110.0;
+    }
     if (detailQuality > 0.0 && distM < detailMaxD && shoreWater < 0.98) {
       let dryWeight = tf(1.0 - shoreWater);
       let macroFade = tf(1.0 - smoothstep(32.0, 240.0, distM)) * dryWeight;
@@ -1203,11 +1278,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
     // Anisotropic micro-ripple Fresnel star glint on M1 water (materialId == 0, #252).
     if (TER_HAS_WATER && shoreWater > 0.02) {
-      let rippleFade = select(
-        1.0 - smoothstep(400.0, 8000.0, distM),
-        1.0 - smoothstep(200.0, 1400.0, distM),
-        TER_LOW_QUALITY,
-      );
+      var rippleFade = 0.0;
+      if (TER_LOW_QUALITY) {
+        if (distM < 1400.0) {
+          rippleFade = 1.0 - smoothstep(200.0, 1400.0, distM);
+        }
+      } else {
+        if (distM < 8000.0) {
+          rippleFade = 1.0 - smoothstep(400.0, 8000.0, distM);
+        }
+      }
       var Nwh = Nh;
       if (rippleFade > 0.001) {
         let wave = periodicNoiseGrad(in.detailCoord * vec2<f32>(0.24, 0.62), 511);

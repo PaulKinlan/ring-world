@@ -560,8 +560,8 @@ fn applyFarForestCanopyCore(
 
   // Exact power-of-two divisors of 4096 m periodic detailCoord (zero wrap seam at ts0 = 0):
   // 16 m crown clusters (256), 64 m grove stands (64), 256 m forest-vs-clearing macro belts (16).
-  // Skip analytical derivatives beyond 18 km where crown bump fade is strictly 0.
-  let bumpFade = sm_f(1.0 - smoothstep(3800.0, 18000.0, d));
+  // Skip analytical derivatives beyond 6 km where 16 m crown clusters are sub-pixel.
+  let bumpFade = sm_f(1.0 - smoothstep(1800.0, 6000.0, d));
   var cCrownX = sm_f(0.0);
   var cCrownGrad = sm_v2(0.0, 0.0);
   var cGroveX = sm_f(0.0);

@@ -131,11 +131,14 @@ fn evaluateTerrainSurfaceFar(
     var hasFarMassif = false;
     var farMassifX = sm_f(0.5);
     if (d < 24000.0) {
-      let geoVis = select(
-        1.0 - smoothstep(10000.0, 24000.0, d),
-        1.0 - smoothstep(5000.0, 12000.0, d),
-        TER_LOW_QUALITY,
-      );
+      var geoVis = 0.0;
+      if (TER_LOW_QUALITY) {
+        if (d < 12000.0) {
+          geoVis = 1.0 - smoothstep(5000.0, 12000.0, d);
+        }
+      } else {
+        geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
+      }
       if (geoVis > 0.005) {
         let rockness = clamp(f32(baseW.z) + f32(baseW.y) * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
         let tonalAmp = sm_f(mix(0.48, 1.0, rockness) * geoVis);
@@ -143,8 +146,15 @@ fn evaluateTerrainSurfaceFar(
           detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
           detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
-        if (d < 16000.0) {
-          let midGradFade = select(1.0 - smoothstep(1600.0, 6000.0, d), 0.0, TER_LOW_QUALITY);
+        var farGradCutM = 4800.0;
+        if (TER_LOW_QUALITY) {
+          farGradCutM = 1200.0;
+        }
+        if (d < farGradCutM) {
+          var midGradFade = 0.0;
+          if (!TER_LOW_QUALITY) {
+            midGradFade = 1.0 - smoothstep(1200.0, 3600.0, d);
+          }
           var gMidX = sm_f(0.0);
           var gMidGrad = sm_v2(0.0, 0.0);
           if (midGradFade > 0.001) {
@@ -154,37 +164,24 @@ fn evaluateTerrainSurfaceFar(
           } else {
             gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
           }
-          let gradCutM = select(9000.0, 2400.0, TER_LOW_QUALITY);
-          if (d < gradCutM) {
-            let gFar = surfaceNoiseGradH(farNoiseUv, 31);
-            let gMassif = surfaceNoiseGradH(detailPosM.xy * 0.00390625, 15);
-            hasFarMassif = true;
-            farMassifX = gMassif.x;
-            let tonalDelta =
-              (gMidX - sm_f(0.5)) * sm_f(0.28) +
-              (gFar.x - sm_f(0.5)) * sm_f(0.36) +
-              (gMassif.x - sm_f(0.5)) * sm_f(0.26);
-            albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
-            let cragSlope =
-              (gMidGrad * sm_f(0.14 * midGradFade) +
-                gFar.yz * sm_f(0.13) +
-                gMassif.yz * sm_f(0.09)) *
-              sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(2000.0, gradCutM, d)));
-            localN = surfaceSafeNormalizeH(
-              sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
-              macroH,
-            );
-          } else {
-            let gFarX = surfaceNoiseValH(farNoiseUv, 31);
-            let gMassifX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
-            hasFarMassif = true;
-            farMassifX = gMassifX;
-            let tonalDelta =
-              (gMidX - sm_f(0.5)) * sm_f(0.28) +
-              (gFarX - sm_f(0.5)) * sm_f(0.36) +
-              (gMassifX - sm_f(0.5)) * sm_f(0.26);
-            albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
-          }
+          let gFar = surfaceNoiseGradH(farNoiseUv, 31);
+          let gMassif = surfaceNoiseGradH(detailPosM.xy * 0.00390625, 15);
+          hasFarMassif = true;
+          farMassifX = gMassif.x;
+          let tonalDelta =
+            (gMidX - sm_f(0.5)) * sm_f(0.28) +
+            (gFar.x - sm_f(0.5)) * sm_f(0.36) +
+            (gMassif.x - sm_f(0.5)) * sm_f(0.26);
+          albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
+          let cragSlope =
+            (gMidGrad * sm_f(0.14 * midGradFade) +
+              gFar.yz * sm_f(0.13) +
+              gMassif.yz * sm_f(0.09)) *
+            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(1200.0, farGradCutM, d)));
+          localN = surfaceSafeNormalizeH(
+            sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
+            macroH,
+          );
         } else {
           let gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
           let gFarX = surfaceNoiseValH(farNoiseUv, 31);
