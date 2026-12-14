@@ -29,6 +29,7 @@ export function apply(app: App) {
   let stopped = false;
   let teardown: (() => void) | undefined;
   let historyTeardown: (() => void) | undefined;
+  let sharedEntryTeardown: (() => void) | undefined;
 
   mountLazyFlag(
     preloadOnboardingUi,
@@ -65,6 +66,24 @@ export function apply(app: App) {
     },
   );
 
+  mountLazyFlag(
+    () => import('../../shared-world/entry.ts'),
+    ({ attachSharedWorldEntry }) => {
+      if (stopped) return;
+      const ctrl = attachSharedWorldEntry(app);
+      sharedEntryTeardown = () => ctrl.stop();
+    },
+    {
+      isStopped: () => stopped,
+      onError: (e) => {
+        reportLazyImportError(e, 'flag.apply:shared-world-entry', {
+          kind: 'flag.apply',
+          flag: 'shared-world-entry',
+        });
+      },
+    },
+  );
+
   return () => {
     stopped = true;
     const run = teardown;
@@ -73,5 +92,8 @@ export function apply(app: App) {
     const stopHistory = historyTeardown;
     historyTeardown = undefined;
     stopHistory?.();
+    const stopSharedEntry = sharedEntryTeardown;
+    sharedEntryTeardown = undefined;
+    stopSharedEntry?.();
   };
 }
