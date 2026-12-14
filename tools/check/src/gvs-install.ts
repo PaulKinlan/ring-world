@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import {
   type AcquireCheckSlotOptions,
   acquireCheckSlot,
+  type CheckSlotLease,
   defaultCheckSlotDir,
   isCiEnv,
 } from './check-slots.ts';
@@ -160,6 +161,27 @@ export async function withGvsStoreAccess<T>(
     return run({ [GVS_READER_HELD_ENV]: '1' });
   }
 
+  const lease = await acquireGvsLease(mode, options);
+  try {
+    return await run(mode === 'read' ? { [GVS_READER_HELD_ENV]: '1' } : {});
+  } finally {
+    lease.release();
+  }
+}
+
+/** pnpm has no post-install hook on all exit paths. CheckSlotLease releases on process exit. */
+export async function guardPnpmProcess(): Promise<void> {
+  if (!isGvsLockEnabled() || process.env.ARCWARD_GVS_WRITER_HELD === '1') return;
+  await acquireGvsLease('write', {
+    onWait: () => console.error('[gvs-install] waiting for active worktree checks or install'),
+  });
+}
+
+async function acquireGvsLease(
+  mode: GvsAccessMode,
+  options: GvsStoreAccessOptions,
+): Promise<CheckSlotLease> {
+  const env = options.env ?? process.env;
   const nowFn = options.now ?? Date.now;
   const totalWaitTimeoutMs = options.waitTimeoutMs ?? DEFAULT_GVS_WAIT_TIMEOUT_MS;
   const deadline = nowFn() + totalWaitTimeoutMs;
@@ -207,7 +229,7 @@ export async function withGvsStoreAccess<T>(
         });
         drained?.release();
       }
-      return await run({});
+      return gate;
     }
 
     const reader = await acquireCheckSlot({
@@ -215,14 +237,12 @@ export async function withGvsStoreAccess<T>(
       waitTimeoutMs: remainingWaitMs(),
       prefix: `gvs-reader-${gate.token}`,
     });
+    if (!reader) throw new Error('Missing GVS reader marker');
     gate.release();
-    try {
-      return await run({ [GVS_READER_HELD_ENV]: '1' });
-    } finally {
-      reader?.release();
-    }
-  } finally {
+    return reader;
+  } catch (error) {
     gate.release();
+    throw error;
   }
 }
 
@@ -361,6 +381,8 @@ export function buildSafeInstallPlan(
   args.push('install', ...parsed.pnpmArgs);
 
   const childEnv: Record<string, string | undefined> = { ...env };
+  // The wrapper holds the writer gate for the lifetime of the pnpm child.
+  if (isolation.mode === 'shared') childEnv.ARCWARD_GVS_WRITER_HELD = '1';
   if (isolation.mode === 'isolated' && !isCiEnv(childEnv)) {
     // Setting CI=true reinforces pnpm's own GVS guard when frozen-lockfile is desired;
     // omit CI=true if caller explicitly asked for --no-frozen-lockfile so pnpm does not reject.
