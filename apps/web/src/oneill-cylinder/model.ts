@@ -2,7 +2,7 @@
 // warp poses, and shareable preset link helpers (`?flags=oneill-cylinder`, Refs #2219).
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { OneillCylinderPresetAliasId, OneillCylinderPresetId } from '@arcward/render';
-import { canonicalOneillPresetId } from './preset-id.ts';
+import { canonicalOneillPresetId } from '../skeleton/query-extras.ts';
 
 export { canonicalOneillPresetId };
 export type OneillStripKind = 'land' | 'window' | 'continuous' | 'open';
