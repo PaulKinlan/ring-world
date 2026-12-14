@@ -136,6 +136,8 @@ export function resolveSkeletonDefaultFlags(
     }
   }
   const extras = [
+    // The drone edits collision in sim; mount the matching page and render bridges too.
+    ...(safeReq.has('sidekick') && !isFlagDisabled(safeReq, 'sidekick') ? ['digging'] : []),
     ...(hifiRequested ? M15_HIFI_VISUAL_FLAGS : []),
     ...(safeReq.has(SCENERY_UMBRELLA) ? SCENERY_EXTRAS_FLAGS : []),
   ];
@@ -394,6 +396,11 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
             import('../options-drawer/bindings-editor.ts'),
             (m) => m.attachBindingsEditorOptions({ input: app.input }),
             'bindings-editor.load',
+          );
+          attachOption(
+            import('../options-drawer/fov-options.ts'),
+            (m) => m.attachFovOptions({ app }),
+            'fov-options.load',
           );
           attachOption(
             import('../glass-hud/options-toggle.ts'),

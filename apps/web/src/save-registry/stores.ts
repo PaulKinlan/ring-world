@@ -36,7 +36,18 @@ const entry = (
   holds: string,
   locations: SaveLocation[],
   extra: Extra = {},
-): StorageSaveSpec => ({ version: 1, ...extra, name, kind, owner, holds, locations });
+): StorageSaveSpec => ({
+  version: 1,
+  // Progress merges by record ID even for global collections. If a single key
+  // holds the entire collection, a collision keeps the local collection intact.
+  ...(kind === 'progress' ? { canMerge: true } : {}),
+  ...extra,
+  name,
+  kind,
+  owner,
+  holds,
+  locations,
+});
 
 const WEB = 'apps/web/src';
 const UI = 'packages/ui/src';
@@ -124,6 +135,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.ring-repairs.v1:')],
     { perRing: true, maxRecordBytes: 256 * KIB },
   ),
+  entry(
+    'world',
+    'pump-basin',
+    `${WEB}/pump-basin`,
+    'Pump-basin landscape repair progress and water fill state, per ring',
+    [localPrefix('arcward.pump-basin.v1:')],
+    { perRing: true, maxRecordBytes: 4 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
@@ -159,6 +178,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'photo-viewpoints',
+    `${WEB}/photo-mode`,
+    'Saved photo viewpoints and before images for Then and Now comparison (up to 12 per ring; delete individually in Photo Mode or via clear browser data)',
+    [localPrefix('arcward.photo-viewpoints.v1:')],
+    { perRing: true, holdsText: true, maxRecordBytes: 2 * MIB },
+  ),
+  entry(
+    'progress',
     'field-notes',
     `${WEB}/field-notes/template`,
     'Photos that have a field note (where and when, not the words)',
@@ -182,6 +209,7 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry('progress', 'field-guide', `${WEB}/field-guide`, 'Field guide entries discovered', [
     local('arcward.fieldguide.v1'),
+    local('arcward.fieldguide.species-evidence.v1'),
   ]),
   entry('progress', 'fauna-sightings', `${WEB}/fauna`, 'Creatures sighted', [
     local('arcward.fauna.sightings.v1'),
@@ -196,6 +224,17 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'Inscriptions studied and decoded, per ring',
     [localPrefix('arcward:lore-decoder:')],
     { perRing: true, maxRecordBytes: 64 * KIB },
+  ),
+  entry(
+    'device',
+    'shared-traces',
+    `${WEB}/shared-world/traces`,
+    'Expedition traces on this device: publishes waiting to be retried, traces you hid, and the trace you are following',
+    [
+      local('arcward:shared-traces:outbox:v1'),
+      local('arcward:shared-traces:hidden:v1'),
+      local('arcward:shared-traces:follow:v1'),
+    ],
   ),
   entry(
     'progress',
@@ -231,6 +270,21 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     'Survival progression, per ring',
     [localPrefix('arcward.survival.progress.v1.')],
     { perRing: true },
+  ),
+  entry(
+    'world',
+    'survival-save',
+    `${WEB}/survival`,
+    'Isolated survival save per ring and player (needs, pack, camps, dropped pack, ladder)',
+    [localPrefix('arcward.survival.save.v1.')],
+    { perRing: true },
+  ),
+  entry(
+    'settings',
+    'survival-prefs',
+    `${WEB}/survival`,
+    'Survival HUD preferences and one-time hints seen',
+    [local('arcward.survival.prefs.v1')],
   ),
   entry(
     'progress',
@@ -345,6 +399,9 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [local('arcward.locale.v1')],
     { text: 'text', maxRecordBytes: 64 },
   ),
+  entry('settings', 'report-hidden', `${WEB}/player-reports`, 'Reported things hidden locally', [
+    local('arcward.report-hidden.v1'),
+  ]),
   entry(
     'settings',
     'audio-mute',

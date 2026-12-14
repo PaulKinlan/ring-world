@@ -1,5 +1,10 @@
 // Private per-ring concept vocabulary & sighting store for `?flags=lore-decoder` (#1353).
+import type { RingPos } from '@arcward/core';
 import { LORE_CONCEPT_IDS, type LoreConceptId } from '@arcward/worldgen';
+import { type LoreExpeditionRecord, sanitizeExpeditionRecord } from './expedition-progress.ts';
+import type { LoreJourneyClueSummary } from './types.ts';
+
+export type LoreJourneyClueRecord = LoreJourneyClueSummary;
 
 export interface LoreProgressRecord {
   readonly version: 1;
@@ -7,7 +12,14 @@ export interface LoreProgressRecord {
   readonly sightings: Record<string, number>;
   readonly decoded: LoreConceptId[];
   readonly studiedSites: string[];
+  readonly journeyClue?: LoreJourneyClueRecord | null;
+  readonly visitedTargetIds?: readonly string[];
+  readonly visitedTargets?: readonly RingPos[];
+  /** The current three-site expedition on this ring (#5985). */
+  readonly expedition?: LoreExpeditionRecord | null;
 }
+
+export const MAX_LORE_VISITED_TARGETS = 16;
 
 export interface LoreDecoderStore {
   load(ringKey: string): LoreProgressRecord;
@@ -43,6 +55,96 @@ function sanitizeSiteId(raw: unknown): string {
     out += raw[i] ?? '';
   }
   return out.trim();
+}
+
+function sanitizeRingPos(raw: unknown): RingPos | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const ts0 = Object.hasOwn(rec, 'ts0') ? rec.ts0 : undefined;
+  const s = Object.hasOwn(rec, 's') ? rec.s : undefined;
+  const u = Object.hasOwn(rec, 'u') ? rec.u : undefined;
+  const h = Object.hasOwn(rec, 'h') ? rec.h : undefined;
+  if (
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h)
+  ) {
+    return null;
+  }
+  return { ts0, s, u, h };
+}
+
+function sanitizeSafeText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) out += ' ';
+    else out += raw[i] ?? '';
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function sanitizeRelativeHref(raw: unknown): string {
+  const clean = sanitizeSafeText(raw, 256);
+  if (!clean.startsWith('/') || clean.startsWith('//') || clean.startsWith('/\\')) return '/';
+  return clean;
+}
+
+function sanitizeJourneyClue(raw: unknown, expectedRingKey: string): LoreJourneyClueRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const clueId = sanitizeSiteId(Object.hasOwn(rec, 'clueId') ? rec.clueId : undefined);
+  const targetSiteId = sanitizeSiteId(
+    Object.hasOwn(rec, 'targetSiteId') ? rec.targetSiteId : undefined,
+  );
+  const anchorSiteId = sanitizeSiteId(
+    Object.hasOwn(rec, 'anchorSiteId') ? rec.anchorSiteId : undefined,
+  );
+  const ringKeyVal = sanitizeSafeText(Object.hasOwn(rec, 'ringKey') ? rec.ringKey : undefined, 128);
+  const targetPos = sanitizeRingPos(Object.hasOwn(rec, 'targetPos') ? rec.targetPos : undefined);
+  const anchorPos = sanitizeRingPos(Object.hasOwn(rec, 'anchorPos') ? rec.anchorPos : undefined);
+  const distanceRaw = Object.hasOwn(rec, 'distanceM') ? rec.distanceM : undefined;
+  const statusRaw = Object.hasOwn(rec, 'status') ? rec.status : undefined;
+  if (
+    !clueId ||
+    !targetSiteId ||
+    !targetPos ||
+    !anchorPos ||
+    typeof distanceRaw !== 'number' ||
+    !Number.isFinite(distanceRaw) ||
+    distanceRaw < 0 ||
+    (ringKeyVal && ringKeyVal !== expectedRingKey)
+  ) {
+    return null;
+  }
+  return {
+    clueId,
+    ringKey: expectedRingKey,
+    anchorSiteId: anchorSiteId || 'site:0',
+    targetSiteId,
+    targetKind:
+      sanitizeSafeText(Object.hasOwn(rec, 'targetKind') ? rec.targetKind : '', 32) || 'monolith',
+    targetLabel:
+      sanitizeSafeText(Object.hasOwn(rec, 'targetLabel') ? rec.targetLabel : '', 64) ||
+      'sister site',
+    targetPos,
+    anchorPos,
+    bearing: sanitizeSafeText(Object.hasOwn(rec, 'bearing') ? rec.bearing : '', 24) || 'spinward',
+    distanceM: Math.round(distanceRaw),
+    clueText:
+      sanitizeSafeText(Object.hasOwn(rec, 'clueText') ? rec.clueText : '', 240) ||
+      'Builder clue recorded.',
+    historyFact: sanitizeSafeText(Object.hasOwn(rec, 'historyFact') ? rec.historyFact : '', 180),
+    returnHref: sanitizeRelativeHref(Object.hasOwn(rec, 'returnHref') ? rec.returnHref : '/'),
+    status: statusRaw === 'discovered' ? 'discovered' : 'active',
+    journalRecorded: (Object.hasOwn(rec, 'journalRecorded') ? rec.journalRecorded : false) === true,
+  };
 }
 
 export function emptyLoreProgress(ringKey: string): LoreProgressRecord {
@@ -97,12 +199,42 @@ export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgres
     }
   }
 
+  const journeyClue = Object.hasOwn(rec, 'journeyClue')
+    ? sanitizeJourneyClue(rec.journeyClue, safeKey)
+    : null;
+
+  const visitedTargetIdsSet = new Set<string>();
+  if (Object.hasOwn(rec, 'visitedTargetIds') && Array.isArray(rec.visitedTargetIds)) {
+    const lim = Math.min(rec.visitedTargetIds.length, MAX_LORE_VISITED_TARGETS * 2);
+    for (let i = 0; i < lim && visitedTargetIdsSet.size < MAX_LORE_VISITED_TARGETS; i++) {
+      const cleanId = sanitizeSiteId(rec.visitedTargetIds[i]);
+      if (cleanId) visitedTargetIdsSet.add(cleanId);
+    }
+  }
+
+  const expedition = Object.hasOwn(rec, 'expedition')
+    ? sanitizeExpeditionRecord(rec.expedition)
+    : null;
+
+  const visitedTargets: RingPos[] = [];
+  if (Object.hasOwn(rec, 'visitedTargets') && Array.isArray(rec.visitedTargets)) {
+    const lim = Math.min(rec.visitedTargets.length, MAX_LORE_VISITED_TARGETS * 2);
+    for (let i = 0; i < lim && visitedTargets.length < MAX_LORE_VISITED_TARGETS; i++) {
+      const p = sanitizeRingPos(rec.visitedTargets[i]);
+      if (p) visitedTargets.push(p);
+    }
+  }
+
   return {
     version: 1,
     ringKey: safeKey,
     sightings,
     decoded: Array.from(decodedSet).sort(),
     studiedSites: Array.from(sitesSet),
+    ...(journeyClue ? { journeyClue } : {}),
+    ...(visitedTargetIdsSet.size > 0 ? { visitedTargetIds: Array.from(visitedTargetIdsSet) } : {}),
+    ...(visitedTargets.length > 0 ? { visitedTargets } : {}),
+    ...(expedition ? { expedition } : {}),
   };
 }
 
@@ -113,15 +245,7 @@ export function createMemoryLoreStore(): LoreDecoderStore {
     load(ringKey) {
       const safeKey = typeof ringKey === 'string' ? ringKey : '';
       const hit = byKey.get(safeKey);
-      return hit
-        ? {
-            version: 1,
-            ringKey: safeKey,
-            sightings: { ...hit.sightings },
-            decoded: [...hit.decoded],
-            studiedSites: [...hit.studiedSites],
-          }
-        : emptyLoreProgress(safeKey);
+      return hit ? sanitizeLoreProgress(hit, safeKey) : emptyLoreProgress(safeKey);
     },
     save(record) {
       if (

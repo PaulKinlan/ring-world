@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "flask",
+  "needs": [{ "item": "clay", "count": 1 }, { "item": "fibre", "count": 1 }],
+  "at": "hands",
+  "makes": "flask",
+  "count": 1,
+  "note": "Shape a sealed clay flask with a braided carrying cord."
+}

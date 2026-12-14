@@ -17,7 +17,13 @@ export const SURVIVAL_READY_EVENT = 'arcward:survival-ready';
 /** CustomEvent dispatched by `ui-survival` buttons for manual survival actions. */
 export const SURVIVAL_ACTION_EVENT = 'arcward:survival-action';
 
-export const SURVIVAL_ACTIONS = ['drink', 'eat', 'rest-warm', 'respawn'] as const;
+export const SURVIVAL_ACTIONS = [
+  'drink',
+  'eat',
+  'rest-warm',
+  'respawn',
+  'toggle-always-meters',
+] as const;
 export type SurvivalAction = (typeof SURVIVAL_ACTIONS)[number];
 
 export interface SurvivalActionDetail {
@@ -25,6 +31,12 @@ export interface SurvivalActionDetail {
 }
 
 export type SurvivalAlertLevel = 'nominal' | 'advisory' | 'warning' | 'critical';
+
+export type SurvivalNeedKey = 'hydration' | 'nutrition' | 'warmth' | 'air';
+
+export type SurvivalNeedCueLevel = 'none' | 'half' | 'quarter' | 'tenth';
+
+export type SurvivalNeedCues = Record<SurvivalNeedKey, SurvivalNeedCueLevel>;
 
 export interface SurvivalHazardFlags {
   dehydrated: boolean;
@@ -50,6 +62,7 @@ export interface SurvivalState {
   sheltered: boolean;
   pressurized: boolean;
   alert: SurvivalAlertLevel;
+  readonly cue: SurvivalNeedCues;
   readonly hazards: SurvivalHazardFlags;
   needsRespawn: boolean;
   lastFallSpeedMps: number;
@@ -62,6 +75,7 @@ export interface SurvivalState {
 export interface SurvivalHudDetail {
   readonly active: boolean;
   readonly visible?: boolean;
+  readonly alwaysMeters?: boolean;
   readonly hydration: number;
   readonly nutrition: number;
   readonly warmth: number;
@@ -73,6 +87,7 @@ export interface SurvivalHudDetail {
   readonly sheltered: boolean;
   readonly pressurized: boolean;
   readonly alert: SurvivalAlertLevel;
+  readonly cue?: Readonly<SurvivalNeedCues>;
   readonly hazards: Readonly<SurvivalHazardFlags>;
   readonly needsRespawn: boolean;
   readonly lastFallSpeedMps: number;
@@ -128,6 +143,8 @@ export interface SurvivalStepInputs {
   fallDampingFactor: number;
   /** True when the user actively drinks while in freshwater. */
   crouchDrink: boolean;
+  /** Optional world address attached to `survival.need_quarter` telemetry events. */
+  address?: string;
 }
 
 export interface SurvivalTuning {

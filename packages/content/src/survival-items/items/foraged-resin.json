@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "foraged-resin",
+  "kind": "food",
+  "weightKg": 0.2,
+  "maxStack": 16,
+  "ladderStep": 2,
+  "edibilityPart": "resin",
+  "nutrition": 14,
+  "hydration": 2,
+  "note": "Generic native sap or resin part; doubles as sealant for suit gaskets."
+}

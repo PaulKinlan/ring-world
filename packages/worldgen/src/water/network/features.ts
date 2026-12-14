@@ -29,6 +29,12 @@ export const RAPIDS_SLOPE = 0.006;
 /** Most waterfalls and rapids kept per province (the largest by drop times discharge). */
 export const MAX_FEATURES = 48;
 
+const FEATURE_SCRATCH = {
+  cap: 0,
+  kindOf: new Uint8Array(0),
+  mainUp: new Int32Array(0),
+};
+
 export function findFeatures(
   b: Build,
   crossings: readonly NetworkCrossing[],
@@ -38,23 +44,41 @@ export function findFeatures(
     return [];
   }
   if (!Number.isFinite(b.cellM) || b.cellM <= 0) return [];
+  const n = b.n;
+  const nx = b.nx;
+  const cellM = b.cellM;
+  const flags = b.flags;
+  const q = b.q;
+  const level = b.level;
+  const down = b.down;
+  const cellChannel = CELL_RIVER | CELL_STREAM;
+  const cellWater = CELL_LAKE | CELL_SEA;
+
+  if (FEATURE_SCRATCH.cap < n) {
+    FEATURE_SCRATCH.cap = n;
+    FEATURE_SCRATCH.kindOf = new Uint8Array(n);
+    FEATURE_SCRATCH.mainUp = new Int32Array(n);
+  }
+  const kindOf = FEATURE_SCRATCH.kindOf.subarray(0, n);
+  const mainUp = FEATURE_SCRATCH.mainUp.subarray(0, n);
+  kindOf.fill(0);
+  mainUp.fill(-1);
+
   const found: (Feature & { score: number })[] = [];
-  const centreS = (idx: number) => ((idx % b.nx) + 0.5) * b.cellM;
-  const centreU = (idx: number) => (Math.floor(idx / b.nx) + 0.5) * b.cellM;
+  const centreS = (idx: number) => ((idx % nx) + 0.5) * cellM;
+  const centreU = (idx: number) => (Math.floor(idx / nx) + 0.5) * cellM;
 
   // Classify every channel reach, then keep one feature per run of steep reaches: at its
   // foot, with the drop of the whole run up the main stem.
-  const kindOf = new Uint8Array(b.n);
-  const mainUp = new Int32Array(b.n).fill(-1);
-  for (let c = 0; c < b.n; c++) {
-    const f = b.flags[c] as number;
-    if ((f & (CELL_RIVER | CELL_STREAM)) === 0 || (f & (CELL_LAKE | CELL_SEA)) !== 0) continue;
+  for (let c = 0; c < n; c++) {
+    const f = flags[c] as number;
+    if ((f & cellChannel) === 0 || (f & cellWater) !== 0) continue;
     const d = downIndex(b, c);
     if (d < 0) continue;
     const m = mainUp[d] as number;
-    if (m < 0 || (b.q[c] as number) > (b.q[m] as number)) mainUp[d] = c;
-    const drop = (b.level[c] as number) - (b.level[d] as number);
-    const run = (b.down[c] as number) & 1 ? b.cellM * Math.SQRT2 : b.cellM;
+    if (m < 0 || (q[c] as number) > (q[m] as number)) mainUp[d] = c;
+    const drop = (level[c] as number) - (level[d] as number);
+    const run = (down[c] as number) & 1 ? cellM * Math.SQRT2 : cellM;
     const slope = drop / run;
     if (drop >= WATERFALL_DROP_M && slope >= WATERFALL_SLOPE) kindOf[c] = FEATURE_KIND.waterfall;
     else if (drop >= 5 && slope >= RAPIDS_SLOPE) kindOf[c] = FEATURE_KIND.rapids;

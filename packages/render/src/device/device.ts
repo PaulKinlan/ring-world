@@ -1,6 +1,6 @@
 // Adapter and device set-up (plan section 8): high-performance adapter, timestamp queries
 // when the adapter has them, limits recorded, errors watched through obs.
-import { obs, watchDevice } from '@arcward/obs';
+import { markDeviceDestroyed, obs, watchDevice } from '@arcward/obs';
 import {
   buildFeatureRequestAttempts,
   type GpuCapabilities,
@@ -112,6 +112,72 @@ export function isDeviceLossError(err: unknown): boolean {
   );
 }
 
+export const DEVICE_DESTROY_WAIT_MS = 400;
+
+/**
+ * Marks `device` as intentionally destroyed, calls `device.destroy()`, and awaits `device.lost`
+ * up to `timeoutMs` so Dawn/WebGPU flushes teardown IPC before a worker scope exits (#5942).
+ */
+export function destroyDeviceAndAwaitLost(
+  device: GPUDevice | null | undefined,
+  timeoutMs = DEVICE_DESTROY_WAIT_MS,
+): Promise<void> {
+  if (!device) return Promise.resolve();
+  markDeviceDestroyed(device);
+  try {
+    device.destroy();
+  } catch {
+    // Ignore secondary teardown error so shutdown continues cleanly.
+  }
+  const lostPromise = device.lost;
+  if (!lostPromise || typeof lostPromise.then !== 'function') return Promise.resolve();
+  const safeTimeout =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEVICE_DESTROY_WAIT_MS;
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, safeTimeout);
+    (timer as { unref?: () => void }).unref?.();
+    Promise.resolve(lostPromise).then(finish, finish);
+  });
+}
+
+export interface DestroyableRenderer {
+  destroy(): void;
+  destroyAsync?(): Promise<void>;
+}
+
+/** Calls `target.destroy()` safely during render-worker teardown. */
+export function safeDestroyRenderer(target: DestroyableRenderer | null | undefined): void {
+  if (!target) return;
+  try {
+    target.destroy();
+  } catch {
+    // Ignore destroy errors on lost or half-initialised GPU devices during teardown.
+  }
+}
+
+/** Awaits bounded async renderer teardown (`destroyAsync`) when supported, falling back to `destroy()`. */
+export async function safeDestroyRendererAsync(
+  target: DestroyableRenderer | null | undefined,
+): Promise<void> {
+  if (!target) return;
+  if (typeof target.destroyAsync === 'function') {
+    try {
+      await target.destroyAsync();
+    } catch {
+      // Ignore secondary async destroy errors during worker shutdown.
+    }
+    return;
+  }
+  safeDestroyRenderer(target);
+}
+
 /** Requests an adapter and a device. Throws NoWebGpuError when there is neither. */
 export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu): Promise<Gpu> {
   if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
@@ -178,6 +244,7 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
     const vram = attachVramTracker(device);
     return { adapter, device, info, features, timestamps, capabilities, vram };
   } catch (err) {
+    markDeviceDestroyed(device);
     try {
       device.destroy();
     } catch {

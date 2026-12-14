@@ -107,7 +107,6 @@ export const LEGACY_IP_HYGIENE_ALLOWLIST: Readonly<Record<string, number>> = {
   'apps/web/src/soaring-hud/biome-thermals.ts': 4,
   'apps/web/src/soaring-hud/model.ts': 1,
   'apps/web/src/sound-mixer/model.ts': 1,
-  'apps/web/src/survival/progression.ts': 4,
   'apps/web/src/system-space/jump-sequence.ts': 1,
   'apps/web/src/transit/flavor.ts': 2,
   'apps/web/src/weather/boot.ts': 1,
@@ -326,6 +325,16 @@ export function checkIpHygiene(root: string, opts: IpHygieneOptions = {}): strin
   const legacyAllowlist = opts.legacyAllowlist ?? LEGACY_IP_HYGIENE_ALLOWLIST;
   const rootPrefixLen = root.length;
   const errors: string[] = [];
+
+  // Deleting an app/package file need not invalidate tool-check's cached Node tests.
+  // Check the allowlist independently of the walk, which only sees surviving files.
+  for (const file of Object.keys(legacyAllowlist)) {
+    if (!existsSync(join(root, file))) {
+      errors.push(
+        `${file}: missing IP hygiene target; remove its LEGACY_IP_HYGIENE_ALLOWLIST entry`,
+      );
+    }
+  }
 
   for (const dir of dirs) {
     const absDir = join(root, dir);

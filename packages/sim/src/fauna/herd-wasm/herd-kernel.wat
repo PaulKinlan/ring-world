@@ -309,28 +309,46 @@
     (i32.store (local.get $uCountPtr) (i32.add (local.get $u) (i32.const 1)))
     (local.get $u))
 
-  (func $score_eco_idx (param $uIdx i32) (param $guildQ16 i32) (param $hasGuild i32) (result f64)
-    (local $totalBio f64)
-    (local $score f64)
-    (local.set $totalBio (f64.load offset=8704 (i32.shl (local.get $uIdx) (i32.const 3))))
-    (local.set $score
-      (if (result f64) (local.get $hasGuild)
-        (then
-          (f64.add
-            (f64.mul (f64.div (f64.convert_i32_u (local.get $guildQ16)) (global.get $QMAX)) (f64.const 0.7))
-            (f64.mul (local.get $totalBio) (f64.const 0.3))))
-        (else (local.get $totalBio))))
-    (f64.mul (local.get $score)
-      (f64.sub (global.get $ONE)
-        (f64.mul (f64.const 0.75)
-          (f64.div (f64.convert_i32_u (i32.load16_u offset=11008 (i32.shl (local.get $uIdx) (i32.const 1)))) (global.get $QMAX))))))
-
   (func $eco_pair_diff (param $hBase i32) (param $slotOff i32) (param $hasGuild i32) (result f64)
     (local $p i32)
+    (local $u0 i32)
+    (local $u1 i32)
+    (local $vBio v128)
+    (local $vQmax v128)
+    (local $vDmg v128)
+    (local $vGuild v128)
+    (local $vOut v128)
     (local.set $p (i32.add (local.get $hBase) (local.get $slotOff)))
-    (f64.sub
-      (call $score_eco_idx (i32.load16_u offset=6784 (local.get $p)) (i32.load16_u offset=7360 (local.get $p)) (local.get $hasGuild))
-      (call $score_eco_idx (i32.load16_u offset=6784 (i32.add (local.get $p) (i32.const 2))) (i32.load16_u offset=7360 (i32.add (local.get $p) (i32.const 2))) (local.get $hasGuild))))
+    (local.set $u0 (i32.load16_u offset=6784 (local.get $p)))
+    (local.set $u1 (i32.load16_u offset=6784 (i32.add (local.get $p) (i32.const 2))))
+    (local.set $vQmax (f64x2.splat (global.get $QMAX)))
+    (local.set $vBio
+      (v128.load64_lane offset=8704 1
+        (i32.shl (local.get $u1) (i32.const 3))
+        (v128.load64_zero offset=8704 (i32.shl (local.get $u0) (i32.const 3)))))
+    (local.set $vDmg
+      (f64x2.convert_low_i32x4_u
+        (i32x4.replace_lane 1
+          (i32x4.splat (i32.load16_u offset=11008 (i32.shl (local.get $u0) (i32.const 1))))
+          (i32.load16_u offset=11008 (i32.shl (local.get $u1) (i32.const 1))))))
+    (local.set $vDmg
+      (f64x2.sub (f64x2.splat (global.get $ONE))
+        (f64x2.mul (f64x2.splat (f64.const 0.75)) (f64x2.div (local.get $vDmg) (local.get $vQmax)))))
+    (if (local.get $hasGuild)
+      (then
+        (local.set $vGuild
+          (f64x2.div
+            (f64x2.convert_low_i32x4_u
+              (i32x4.replace_lane 1
+                (i32x4.splat (i32.load16_u offset=7360 (local.get $p)))
+                (i32.load16_u offset=7360 (i32.add (local.get $p) (i32.const 2)))))
+            (local.get $vQmax)))
+        (local.set $vBio
+          (f64x2.add
+            (f64x2.mul (local.get $vGuild) (f64x2.splat (f64.const 0.7)))
+            (f64x2.mul (local.get $vBio) (f64x2.splat (f64.const 0.3)))))))
+    (local.set $vOut (f64x2.mul (local.get $vBio) (local.get $vDmg)))
+    (f64.sub (f64x2.extract_lane 0 (local.get $vOut)) (f64x2.extract_lane 1 (local.get $vOut))))
 
   ;; Export 1: advanceHerds(hCount, spCount)
   (func $advance_herds (export "advanceHerds") (param $hCount i32) (param $spCount i32)
@@ -338,7 +356,6 @@
     (local $off4 i32)
     (local $off8 i32)
     (local $spId i32)
-    (local $timer f64)
     (local $dtS f64)
     (local $tiles f64)
     (local $boundU f64)
@@ -348,6 +365,9 @@
     (local $cosV f64)
     (local $nextS f64)
     (local $nextU f64)
+    (local $vDt v128)
+    (local $vZ v128)
+    (local $vT v128)
 
     (if (i32.le_s (local.get $hCount) (i32.const 0)) (then (return)))
     (if (i32.gt_s (local.get $hCount) (i32.const 72)) (then (local.set $hCount (i32.const 72))))
@@ -355,14 +375,25 @@
     (local.set $dtS (f64.load offset=168 (global.get $PBASE)))
     (local.set $boundU (f64.load offset=176 (global.get $PBASE)))
 
+    ;; Fixed-width v128 f64x2 SIMD flee-timer countdown (2 herds/iter, exact 0-ULP; runtime copies 0..hCount).
+    (local.set $vDt (f64x2.splat (local.get $dtS)))
+    (local.set $vZ (f64x2.splat (global.get $Z)))
+    (local.set $h (i32.const 0))
+    (loop $flee_simd
+      (local.set $off4 (i32.shl (local.get $h) (i32.const 2)))
+      (local.set $vT (f64x2.promote_low_f32x4 (v128.load64_zero offset=1728 (local.get $off4))))
+      (v128.store64_lane offset=1728 0 (local.get $off4)
+        (f32x4.demote_f64x2_zero
+          (v128.bitselect
+            (f64x2.max (local.get $vZ) (f64x2.sub (local.get $vT) (local.get $vDt)))
+            (local.get $vT)
+            (f64x2.gt (local.get $vT) (local.get $vZ)))))
+      (br_if $flee_simd (i32.lt_s (local.tee $h (i32.add (local.get $h) (i32.const 2))) (local.get $hCount))))
+
     (local.set $h (i32.const 0))
     (loop $adv_loop
       (local.set $off4 (i32.shl (local.get $h) (i32.const 2)))
       (local.set $off8 (i32.shl (local.get $h) (i32.const 3)))
-      (if (f64.gt (local.tee $timer (f64.promote_f32 (f32.load offset=1728 (local.get $off4)))) (global.get $Z))
-        (then
-          (f32.store offset=1728 (local.get $off4)
-            (f32.demote_f64 (f64.max (global.get $Z) (f64.sub (local.get $timer) (local.get $dtS)))))))
       (if (i32.lt_u (local.tee $spId (i32.load16_u offset=2304 (i32.shl (local.get $h) (i32.const 1)))) (local.get $spCount))
         (then
           (local.set $drift (f64.load offset=2816 (i32.shl (local.get $spId) (i32.const 3))))
@@ -372,14 +403,17 @@
           (call $det_sincos (local.get $hd))
           (local.set $cosV)
           (local.set $sinV)
+          (local.set $vT
+            (f64x2.mul
+              (f64x2.mul
+                (f64x2.replace_lane 1 (f64x2.splat (local.get $cosV)) (local.get $sinV))
+                (f64x2.splat (local.get $drift)))
+              (local.get $vDt)))
           (local.set $nextS
-            (f64.add
-              (f64.promote_f32 (f32.load offset=576 (local.get $off4)))
-              (f64.mul (f64.mul (local.get $cosV) (local.get $drift)) (local.get $dtS))))
+            (f64.add (f64.promote_f32 (f32.load offset=576 (local.get $off4))) (f64x2.extract_lane 0 (local.get $vT))))
           (call $norm_tile_s (local.get $h) (local.get $nextS) (local.get $tiles))
           (local.set $nextU
-            (f64.add (call $fin_or_z (f64.load offset=864 (local.get $off8)))
-              (f64.mul (f64.mul (local.get $sinV) (local.get $drift)) (local.get $dtS))))
+            (f64.add (call $fin_or_z (f64.load offset=864 (local.get $off8))) (f64x2.extract_lane 1 (local.get $vT))))
           (if (i32.eqz (call $is_fin (local.get $nextU)))
             (then
               (f64.store offset=864 (local.get $off8) (global.get $Z))
@@ -460,11 +494,11 @@
       (local.set $base (i32.shl (local.get $h) (i32.const 3)))
       (i32.store16 offset=6784 (local.get $base)
         (call $intern_cell (i32.add (i32.mul (local.get $cPlus) (local.get $rows)) (local.get $row)) (local.get $uCountPtr)))
-      (i32.store16 offset=6784 (i32.add (local.get $base) (i32.const 2))
+      (i32.store16 offset=6786 (local.get $base)
         (call $intern_cell (i32.add (i32.mul (local.get $cMinus) (local.get $rows)) (local.get $row)) (local.get $uCountPtr)))
-      (i32.store16 offset=6784 (i32.add (local.get $base) (i32.const 4))
+      (i32.store16 offset=6788 (local.get $base)
         (call $intern_cell (i32.add (i32.mul (local.get $col) (local.get $rows)) (local.get $rPlus)) (local.get $uCountPtr)))
-      (i32.store16 offset=6784 (i32.add (local.get $base) (i32.const 6))
+      (i32.store16 offset=6790 (local.get $base)
         (call $intern_cell (i32.add (i32.mul (local.get $col) (local.get $rows)) (local.get $rMinus)) (local.get $uCountPtr)))
 
       (br_if $map_loop (i32.lt_s (local.tee $h (i32.add (local.get $h) (i32.const 1))) (local.get $hCount))))
@@ -517,6 +551,7 @@
     (local $turnAlpha f64)
     (local $extraStepM f64)
     (local $p i32)
+    (local $vG v128)
 
     (if (i32.le_s (local.get $hCount) (i32.const 0)) (then (return)))
     (if (i32.gt_s (local.get $hCount) (i32.const 72)) (then (local.set $hCount (i32.const 72))))
@@ -608,10 +643,17 @@
               (select
                 (f64.mul (call $eco_pair_diff (local.get $hBase) (i32.const 4) (local.get $hasGuild)) (local.tee $spanScale (f64.load offset=7936 (local.get $off8))))
                 (global.get $Z) (f64.ne (local.get $spanScale) (global.get $Z))))
-            (local.set $targetS (f64.add (local.get $targetS)
-              (f64.mul (select (call $clamp (local.get $g0) (f64.const -1.0) (global.get $ONE)) (global.get $Z) (call $is_fin (local.get $g0))) (f64.const 0.9))))
-            (local.set $targetU (f64.add (local.get $targetU)
-              (f64.mul (select (call $clamp (local.get $g1) (f64.const -1.0) (global.get $ONE)) (global.get $Z) (call $is_fin (local.get $g1))) (f64.const 0.9))))))
+            ;; Vectorized f64x2 clamp & accumulation of (g0, g1) onto (targetS, targetU).
+            (local.set $vG (f64x2.replace_lane 1 (f64x2.splat (local.get $g0)) (local.get $g1)))
+            (local.set $vG
+              (f64x2.mul
+                (v128.bitselect
+                  (f64x2.max (f64x2.splat (f64.const -1.0)) (f64x2.min (f64x2.splat (global.get $ONE)) (local.get $vG)))
+                  (f64x2.splat (global.get $Z))
+                  (f64x2.eq (local.get $vG) (local.get $vG)))
+                (f64x2.splat (f64.const 0.9))))
+            (local.set $targetS (f64.add (local.get $targetS) (f64x2.extract_lane 0 (local.get $vG))))
+            (local.set $targetU (f64.add (local.get $targetU) (f64x2.extract_lane 1 (local.get $vG))))))
 
         (if (f64.lt (local.tee $diff (f64.sub (f64.load offset=112 (local.get $p)) (f64.load offset=3840 (local.get $spOff8)))) (f64.const -4.0))
           (then
@@ -622,18 +664,18 @@
             (if (f64.lt (f64.sub (f64.load offset=120 (local.get $p)) (f64.load offset=4352 (local.get $spOff8))) (f64.const -0.25))
               (then (local.set $targetU (f64.add (local.get $targetU) (f64.mul (f64.neg (local.get $uNorm)) (f64.const 0.2))))))))
 
-        ;; Precomputed wind & weather effects
+        ;; Precomputed wind & weather effects (v128 f64x2 paired load/add)
         (if (i32.eq (local.get $bodyPlan) (i32.const 3))
           (then
-            (local.set $targetS (f64.add (local.get $targetS) (f64.load offset=56 (local.get $p))))
-            (local.set $targetU (f64.add (local.get $targetU) (f64.load offset=64 (local.get $p))))
+            (local.set $vG (v128.load offset=56 (local.get $p)))
             (local.set $weatherSpeedMul (f64.mul (f64.load offset=72 (local.get $p)) (f64.load offset=256 (local.get $p)))))
           (else
-            (local.set $targetS (f64.sub (local.get $targetS) (f64.load offset=80 (local.get $p))))
-            (local.set $targetU (f64.sub (local.get $targetU) (f64.load offset=88 (local.get $p))))
+            (local.set $vG (f64x2.neg (v128.load offset=80 (local.get $p))))
             (local.set $weatherSpeedMul (f64.load offset=96 (local.get $p)))
             (if (i32.eq (local.get $bodyPlan) (i32.const 1))
               (then (local.set $weatherSpeedMul (f64.mul (local.get $weatherSpeedMul) (f64.load offset=104 (local.get $p))))))))
+        (local.set $targetS (f64.add (local.get $targetS) (f64x2.extract_lane 0 (local.get $vG))))
+        (local.set $targetU (f64.add (local.get $targetU) (f64x2.extract_lane 1 (local.get $vG))))
 
         (local.set $actMul
           (if (result f64) (i32.lt_u (local.tee $act (i32.load8_u offset=5440 (local.get $spId))) (i32.const 3))
@@ -671,10 +713,14 @@
             (call $det_sincos (local.get $nextHeading))
             (local.set $cosV)
             (local.set $sinV)
+            (local.set $vG
+              (f64x2.mul
+                (f64x2.replace_lane 1 (f64x2.splat (local.get $cosV)) (local.get $sinV))
+                (f64x2.splat (local.get $extraStepM))))
             (call $try_step_anchor (local.get $h) (local.get $curTs0)
-              (f64.add (local.get $curS) (f64.mul (local.get $cosV) (local.get $extraStepM)))
+              (f64.add (local.get $curS) (f64x2.extract_lane 0 (local.get $vG)))
               (call $clamp
-                (f64.add (local.get $curU) (f64.mul (local.get $sinV) (local.get $extraStepM)))
+                (f64.add (local.get $curU) (f64x2.extract_lane 1 (local.get $vG)))
                 (f64.neg (local.get $boundU)) (local.get $boundU))
               (local.get $bodyPlan) (local.get $c) (local.get $tiles) (local.get $optBPairs)))))
 

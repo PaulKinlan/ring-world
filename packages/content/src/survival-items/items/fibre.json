@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "fibre",
+  "kind": "material",
+  "weightKg": 0.25,
+  "maxStack": 24,
+  "ladderStep": 1,
+  "note": "Harvested plant fibre for cordage, tinder, and fabric."
+}

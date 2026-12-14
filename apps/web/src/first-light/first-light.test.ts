@@ -1,6 +1,6 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { registerAllWorldGenerators, ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -709,6 +709,57 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
         );
         expect(yawDiff).toBeLessThanOrEqual((25 * Math.PI) / 180 + 1e-6);
       }
+    }
+  });
+
+  it('emits matching ringKey & explicitView flags on first-light:next for shared camera links without overriding framing (#5979)', () => {
+    vi.useFakeTimers();
+    try {
+      const dom = makeFakeDom();
+      const nextEvents: FirstLightNextDetail[] = [];
+      const win = {
+        dispatchEvent: (ev: CustomEvent<unknown>) => {
+          if (ev.type === FIRST_LIGHT_NEXT_EVENT) {
+            nextEvents.push(ev.detail as FirstLightNextDetail);
+          }
+          return true;
+        },
+      } as unknown as Window;
+
+      const shared = makeFakeApp({
+        name: 'amber-reach',
+        explicitSector: { i: 1, j: 0 },
+        explicitLook: [15, 2],
+      });
+      const sharedCtrl = attachFirstLight(shared.app, {
+        doc: dom.doc,
+        win,
+        completeHideMs: 2_000,
+        getRingContext: () => null,
+      });
+      expect(shared.sent.some((m) => m.type === 'teleport')).toBe(false);
+      shared.emitSim('discovery', { entry: { name: 'Stone Gate' } });
+      vi.advanceTimersByTime(2_100);
+      expect(nextEvents).toHaveLength(1);
+      expect(nextEvents[0]?.ringKey).toBe(ringKey(shared.app.spec as RingSpec));
+      expect(nextEvents[0]?.explicitView).toBe(true);
+      sharedCtrl.stop();
+
+      const fresh = makeFakeApp({ name: 'amber-reach' });
+      const freshCtrl = attachFirstLight(fresh.app, {
+        doc: dom.doc,
+        win,
+        completeHideMs: 2_000,
+        getRingContext: () => null,
+      });
+      fresh.emitSim('discovery', { entry: { name: 'Origin Stele' } });
+      vi.advanceTimersByTime(2_100);
+      expect(nextEvents).toHaveLength(2);
+      expect(nextEvents[1]?.ringKey).toBe(ringKey(fresh.app.spec as RingSpec));
+      expect(nextEvents[1]?.explicitView).toBe(false);
+      freshCtrl.stop();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

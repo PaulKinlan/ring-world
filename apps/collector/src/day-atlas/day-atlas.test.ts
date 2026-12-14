@@ -9,8 +9,19 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { encodeSector, ringOfTheDay } from '@arcward/address';
-import { ringSpecFromName } from '@arcward/ringspec';
-import { registerAllWorldGenerators, ringContext, sectorFeatures } from '@arcward/worldgen';
+import {
+  isValidSectorIndex,
+  presets,
+  ringSpecFromName,
+  sectorCounts,
+  sectorSizeM,
+} from '@arcward/ringspec';
+import {
+  registerAllWorldGenerators,
+  ringContext,
+  sectorBoundsFor,
+  sectorFeatures,
+} from '@arcward/worldgen';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Env, R2Bucket } from '../env.ts';
 import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
@@ -1062,5 +1073,36 @@ describe('collector-day-atlas: survey validation, identity dedup, and midnight U
     );
     expect(res.status).toBe(429);
     expect(pulls).toBe(0);
+  });
+
+  it('agrees between @arcward/ringspec isValidSectorIndex and @arcward/worldgen sectorBoundsFor across classes (#5924)', () => {
+    for (const key of Object.keys(presets) as Array<keyof typeof presets>) {
+      const { spec } = ringSpecFromName(`parity-${key}`, presets[key]);
+      const counts = sectorCounts(spec);
+      const size = sectorSizeM(spec);
+      const narrow = { ...spec, widthM: size * 0.5 };
+      for (const s of [spec, narrow]) {
+        const c = sectorCounts(s);
+        for (const [i, j] of [
+          [0, 0],
+          [0, c.maxAbsJ],
+          [0, -c.maxAbsJ],
+          [c.along - 1, c.maxAbsJ],
+          [c.along, 0],
+          [-1, 0],
+          [0, c.maxAbsJ + 1],
+          [0, -c.maxAbsJ - 1],
+        ] as const) {
+          let worldgenOk = true;
+          try {
+            sectorBoundsFor(s, i, j);
+          } catch {
+            worldgenOk = false;
+          }
+          expect(isValidSectorIndex(s, i, j)).toBe(worldgenOk);
+        }
+      }
+      expect(counts.along).toBeGreaterThan(0);
+    }
   });
 });

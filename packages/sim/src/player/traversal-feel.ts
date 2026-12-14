@@ -52,10 +52,8 @@ export const TRAVERSAL_FEEL = Object.freeze({
   /** Target full-hop jump apex at 1 g while walking vs sprinting (metres). */
   jumpApexWalkM: 1.35,
   jumpApexSprintM: 1.65,
-  /** Extra upward gravity multiplier when Space is released early while ascending (short-hop). */
-  lowJumpGravityMult: 1.42,
-  /** Snappy descent gravity multiplier while falling (weighty landings, zero floatiness). */
-  fallGravityMult: 1.55,
+  /** Fraction of upward momentum retained on a single early jump release. */
+  shortHopRetention: 0.84,
   /** Bounded curb/terrace step-up height in metres (strictly requires walkable flat top <= 45 deg). */
   stepHeightM: 0.32,
   /** Exponential eye-height smoothing rate after stepping up a curb (1/s, 0 under reducedMotion). */
@@ -112,7 +110,6 @@ export interface TraversalFeelRuntime {
   jumpBufferS: number;
   wasGrounded: boolean;
   jumpAscentActive: boolean;
-  lastGravityMultiplier: number;
   lastAirborneVelH: number;
   eyeDipOffsetM: number;
   eyeStepOffsetM: number;
@@ -127,7 +124,7 @@ export interface TraversalFeelStepOut {
   jumpTriggered: boolean;
   useCoyoteGround: boolean;
   jumpVelocityMps: number;
-  gravityMultiplier: number;
+  cutJump: boolean;
   stepHeightM: number;
 }
 
@@ -149,7 +146,6 @@ export function createTraversalFeelRuntime(): TraversalFeelRuntime {
     jumpBufferS: 0,
     wasGrounded: false,
     jumpAscentActive: false,
-    lastGravityMultiplier: 1,
     lastAirborneVelH: 0,
     eyeDipOffsetM: 0,
     eyeStepOffsetM: 0,
@@ -167,7 +163,6 @@ export function resetTraversalFeelMotion(rt: TraversalFeelRuntime): void {
   rt.jumpBufferS = 0;
   rt.wasGrounded = false;
   rt.jumpAscentActive = false;
-  rt.lastGravityMultiplier = 1;
   rt.lastAirborneVelH = 0;
   rt.eyeDipOffsetM = 0;
   rt.eyeStepOffsetM = 0;
@@ -407,18 +402,9 @@ export function stepTraversalFeelMove(
     rt.jumpAscentActive = false;
   }
 
-  // Snappy variable-height jump arc + weighty descent gravity (scales with ring gravityG).
-  let gravityMultiplier = 1;
-  if (jumpTriggered) {
-    gravityMultiplier = 1;
-  } else if (!grounded) {
-    if (Number.isFinite(capsuleVelH) && capsuleVelH > 0) {
-      gravityMultiplier = rt.jumpAscentActive && !jumpHeld ? TRAVERSAL_FEEL.lowJumpGravityMult : 1;
-    } else {
-      gravityMultiplier = TRAVERSAL_FEEL.fallGravityMult;
-    }
-  }
-  rt.lastGravityMultiplier = gravityMultiplier;
+  // A short hop is a control impulse, not a different gravitational field.
+  out.cutJump = !jumpTriggered && rt.jumpAscentActive && !jumpHeld;
+  if (out.cutJump) rt.jumpAscentActive = false;
 
   // Momentum strider buildup when sprinting continuously on ground.
   const sprintingNow = run && !crouch && hasMove && safeMag >= 0.7;
@@ -507,6 +493,5 @@ export function stepTraversalFeelMove(
   out.jumpTriggered = jumpTriggered;
   out.useCoyoteGround = useCoyoteGround;
   out.jumpVelocityMps = jumpVelocityForApex(apexM);
-  out.gravityMultiplier = gravityMultiplier;
   out.stepHeightM = grounded && !jumpTriggered ? TRAVERSAL_FEEL.stepHeightM : 0;
 }

@@ -347,11 +347,13 @@ export function fillWaterBaseGridWasm(
     const bandOff = r0 * nx;
     const bandCells = rows * nx;
 
+    bufMask.set(mask.subarray(bandOff, bandOff + bandCells));
     let any = false;
     for (let k = 0; k < bandCells; k++) {
-      const m = mask[bandOff + k] as number;
-      bufMask[k] = m;
-      if (m !== 0) any = true;
+      if ((bufMask[k] as number) !== 0) {
+        any = true;
+        break;
+      }
     }
     if (!any) continue;
 

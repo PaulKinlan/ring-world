@@ -234,7 +234,10 @@ export class SidekickDO {
 
     while (!finished && opsAdded.length < this.#sliceMaxOps) {
       const sliceCpu = Math.max(0, this.#cpuNow() - cpuStart);
-      if (sliceCpu >= this.#sliceMaxCpuMs || cpuMsToday + sliceCpu >= this.#dailyCpuMs) {
+      if (
+        (opsAdded.length > 0 && sliceCpu >= this.#sliceMaxCpuMs) ||
+        cpuMsToday + sliceCpu >= this.#dailyCpuMs
+      ) {
         if (cpuMsToday + sliceCpu >= this.#dailyCpuMs) stopReason = 'cap_cpu';
         break;
       }
