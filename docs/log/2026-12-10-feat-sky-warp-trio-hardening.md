@@ -1,6 +1,6 @@
 # 2026-12-10 — Sky & Warp Trio Hardening (`sky-trails`, `sky-riders`, `warp-streaks`)
 
-Tool / Model: `[antigravity gemini-4-neon]`
+Tool / Model: `[antigravity]`
 Branch: `antigravity/feat-sky-warp-trio-hardening`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf #736: Deferred resize retirement (`reflections.history0/1`) and dry-frame `encodeWetComposite` skip
 
-- **Agent:** `[antigravity render-terrain hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity render-terrain]`
 - **Issue:** `Refs #736` (layered cleanly on top of merged `PR #720`, `PR #761`, and `PR #787`)
 - **Branch:** `antigravity/perf-736-reflections-ts-wet-composite`
 

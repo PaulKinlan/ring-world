@@ -1,6 +1,6 @@
 // Pure deterministic logic for the Arcward Starship Hangar & Orbital Flight Deck (?flags=starship-hangar, #3112).
 // Zero DOM access, zero Math.random(), zero performance.now(), strictly IP-clean Arcward terminology.
-import { formatAddress, toSharedAddress, toUntouchedAddress } from '@arcward/address';
+import { toSharedAddress, toUntouchedAddress } from '@arcward/address';
 import {
   type CraftTier,
   floorMod,
@@ -11,6 +11,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import type { FlightOverdriveHudDetail, UiCraftState } from '@arcward/ui';
+import { addressPath } from '../base-path.ts';
 import {
   isCleanViewActive,
   isEditableKeyTarget,
@@ -473,9 +474,6 @@ export function buildHangarBookmarks(
       flags: mergedFlags,
     };
 
-    const untouchedUrl = formatAddress(toUntouchedAddress(addr));
-    const sharedUrl = formatAddress(toSharedAddress(addr));
-
     return {
       id: bp.id,
       title: bp.title,
@@ -486,8 +484,8 @@ export function buildHangarBookmarks(
       pitchDeg: bp.pitchDeg,
       recommendedTier: bp.recommendedTier,
       pos,
-      untouchedUrl,
-      sharedUrl,
+      untouchedUrl: addressPath(toUntouchedAddress(addr)),
+      sharedUrl: addressPath(toSharedAddress(addr)),
     };
   });
 }

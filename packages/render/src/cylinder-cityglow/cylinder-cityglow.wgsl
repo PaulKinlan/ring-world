@@ -176,6 +176,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let phase = cg.anim0.y;
   let airFactor = cg.beaconCol.a;
 
+  let mayHull = !hit.hitCap && hit.tHull > 0.22 && hit.tHull < 14.0 && (!hasDepth || tEnd >= hit.tHull * 0.72);
+  let a = hitRaw.a;
+  let xRc = dir.x * rc;
+  let mayAxis = a > 1e-7 && hitRaw.b > (0.04 / dirLen) * a && xRc * xRc < 0.0196 * a;
+  let mayCap = hit.hitCap && hit.tCap > 0.06 && (!hasDepth || tEnd >= hit.tCap * 0.95);
+  if (!mayHull && !mayAxis && !mayCap) {
+    return vec4<f32>(0.0);
+  }
+
   var accum = cg_vec3(0.0, 0.0, 0.0);
   let citySafe = clamp(
     select(vec3<f32>(0.0), cg.cityCol.rgb, cg.cityCol.rgb >= vec3<f32>(0.0)),
@@ -194,7 +203,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // 1. Warm Amber Opposite-Strip Atmospheric City-Light Glow
   //    Strictly masked to exact 0 inside Option B glass window strips!
   // -------------------------------------------------------------------------
-  if (!hit.hitCap && hit.tHull > 0.22 && hit.tHull < 14.0 && (!hasDepth || tEnd >= hit.tHull * 0.72)) {
+  if (mayHull) {
     let qx = hitRaw.tHull * dir.x;
     let qz = hitRaw.tHull * dir.z - rc;
     let phi = atan2(qx, -qz);
@@ -229,34 +238,32 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // 2. Analytic Zero-G Axial Spine Navigation Beacons (h = R, qx = 0, qz = 0)
   //    Strictly occluded when foreground terrain sits in front (tAxis < tEnd).
   // -------------------------------------------------------------------------
-  let a = hitRaw.a;
-  let xRc = dir.x * rc;
-  if (a > 1e-7 && hitRaw.b > (0.04 / dirLen) * a && xRc * xRc < 0.0196 * a) {
+  if (mayAxis) {
     let tAxisRaw = hitRaw.b / a;
     let tAxis = tAxisRaw * dirLen;
     if (tAxis < tEnd) {
       let uAxis = u0Norm + tAxisRaw * dir.y * rOverHalfW;
       if (abs(uAxis) < 0.96) {
-        let dAxis = sqrt((xRc * xRc) / a);
-        {
-          let uScaled = uAxis * 7.5;
-          let nodeIdx = floor(uScaled + 0.5);
-          let duNorm = (uScaled - nodeIdx) / 7.5;
-          let duR = duNorm * halfWOverR;
-          let d2 = dAxis * dAxis + duR * duR;
+        let dAxis2 = (xRc * xRc) / a;
+        let uScaled = uAxis * 7.5;
+        let nodeIdx = floor(uScaled + 0.5);
+        let duNorm = (uScaled - nodeIdx) / 7.5;
+        let duR = duNorm * halfWOverR;
+        let d2 = dAxis2 + duR * duR;
+        let axisFade = cg_f((1.0 - smoothstep(0.86, 0.96, abs(uAxis))) * smoothstep(0.05, 0.18, tAxis));
+        let spineGuide = exp2(-cg_f(min(dAxis2 * (1600.0 * CG_LOG2E), 40.0))) * cg_f(0.055);
+        accum += coolCyan * (spineGuide * axisFade);
 
+        if (d2 < 0.08) {
           // Delicate twinkling point core + atmospheric haze (clamp exponents in f32 before cg_f cast to avoid f16 >65504 overflow).
           let pulse = cg_f(0.76 + 0.24 * sin(animT * 1.15 + nodeIdx * 1.73 + phase));
           let d2LogF = d2 * CG_LOG2E;
           let beaconCore = exp2(-cg_f(min(d2LogF * 4800.0, 40.0)));
           let beaconHaze = exp2(-cg_f(min(d2LogF * 360.0, 40.0))) * cg_f(0.18 + 0.14 * airFactor);
-          let spineGuide = exp2(-cg_f(min(dAxis * dAxis * (1600.0 * CG_LOG2E), 40.0))) * cg_f(0.055);
 
           let isCyan = fract(nodeIdx * 0.5) > 0.25;
           let bCol = select(warmAmber, coolCyan, isCyan);
-          let axisFade = cg_f((1.0 - smoothstep(0.86, 0.96, abs(uAxis))) * smoothstep(0.05, 0.18, tAxis));
           accum += bCol * ((beaconCore * cg_f(0.95) + beaconHaze) * pulse * axisFade);
-          accum += coolCyan * (spineGuide * axisFade);
         }
       }
     }
@@ -265,11 +272,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // -------------------------------------------------------------------------
   // 3. End-Cap Zero-G Docking Hub Beacons (u = +/-W/2, rho ~ 0.06 R)
   // -------------------------------------------------------------------------
-  if (hit.hitCap && hit.tCap > 0.06 && (!hasDepth || tEnd >= hit.tCap * 0.95)) {
+  if (mayCap) {
     let qx = hitRaw.tCap * dir.x;
     let qz = hitRaw.tCap * dir.z - rc;
     let rho2 = qx * qx + qz * qz;
-    if (rho2 < 0.09) {
+    if (rho2 < 0.024) {
       let rho = sqrt(max(rho2, 1e-8));
       let hubPulse = cg_f(0.80 + 0.20 * sin(animT * 0.95 + phase));
       // Central zero-G airlock beacon (clamp exponents in f32 before cg_f cast).

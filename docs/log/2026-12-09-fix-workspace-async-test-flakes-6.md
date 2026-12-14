@@ -1,6 +1,6 @@
 # Fix workspace async test flakes — batch 6
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (swarm worker `ui-craft`, dispatch `#10187`)
+**Agent:** `[antigravity]` (swarm worker `ui-craft`, dispatch `#10187`)
 **Date:** 2026-12-09
 **Branch:** `antigravity/fix-workspace-async-test-flakes-6` (based on `origin/main` `820c6d17f1f082c7247dea47ba1c153d219c0184`)
 

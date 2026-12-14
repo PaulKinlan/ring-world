@@ -1,6 +1,6 @@
 # 2026-12-10 — Field Guide & Ring Encyclopedia v3: 24+ Generators, Option B 3L+3W Mirrors, Live M3–M6 Discoveries & Hygiene Parity
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-field-guide-v3`
 **Owned files:** `apps/web/src/field-guide/**`, `docs/log/2026-12-10-feat-field-guide-v3.md`
 

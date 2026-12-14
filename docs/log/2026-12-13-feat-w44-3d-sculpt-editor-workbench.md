@@ -1,6 +1,6 @@
 # 2026-12-13: Wave 44-Studio `/wb/sculpt/` 3D Model Editor & Turnaround CLI (`#5860`)
 
-- **Author:** `[antigravity gemini-flash]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/feat-5860-3d-sculpt-studio` (branched off `75f89b02b`)
 - **Issue:** Closes `#5860`
 

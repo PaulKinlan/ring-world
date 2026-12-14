@@ -1,6 +1,6 @@
 # Session Log — Craft Wingtip Slipstream & Mach Boost Shock Rings (`?flags=craft-slipstream`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`ui-craft` worker)
+- **Tool:** `[antigravity]` (`ui-craft` worker)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-render-craft-slipstream` (Refs `#736`)
 

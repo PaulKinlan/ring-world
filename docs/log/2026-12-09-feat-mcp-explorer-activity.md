@@ -1,6 +1,6 @@
 # 2026-12-09 — MCP Explorer CLI v5 (`activity` & `join` Collaborative Commands) + `docs/ops/mcp.md` Parity
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-mcp-explorer-activity`
 **Owned scope:** `tools/mcp-explorer/**`, `docs/ops/mcp.md`, `docs/log/2026-12-09-feat-mcp-explorer-activity.md`
 

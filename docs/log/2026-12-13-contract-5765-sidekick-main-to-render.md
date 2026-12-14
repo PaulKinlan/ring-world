@@ -1,6 +1,6 @@
 # Sidekick render-state contract channel (`#5765`)
 
-Antigravity (gemini-flash), 2026-12-13.
+Antigravity, 2026-12-13.
 
 ## Summary
 

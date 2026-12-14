@@ -1,7 +1,7 @@
 # Log — Physical world artifacts v1 (`#194` PR 1/2: deterministic sim + procedural wind chimes)
 
 - **Date:** 2026-12-08
-- **Tool / Model:** `antigravity hydrogen-l-tf-xhigh`
+- **Tool:** `antigravity`
 - **Issue:** `#194` (`docs/tasks/physical-artifacts.md`)
 - **PR:** `#962` (`Refs #194`, branch `antigravity/physical-artifacts-p1`)
 - **Scope:**

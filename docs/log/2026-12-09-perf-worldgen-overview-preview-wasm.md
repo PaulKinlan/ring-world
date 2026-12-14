@@ -1,6 +1,6 @@
 # 2026-12-09 — perf-worldgen-overview-preview-wasm (`#1587`)
 
-- **Tool & model:** `[antigravity gemini-flash]` (`render-sky` worker)
+- **Tool & model:** `[antigravity]` (`render-sky` worker)
 - **Issue:** `#1587` (`perf(worldgen): accelerate overview/preview inland-water accumulation & band stamping with zero-import WAT/WASM`)
 - **Branch:** `antigravity/perf-worldgen-overview-preview-wasm`
 

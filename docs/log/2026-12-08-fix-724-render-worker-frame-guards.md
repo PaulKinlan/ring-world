@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #724 (`packages/render/src/worker.ts` and `frame/{capture,output,uniforms}.ts` lifecycle & guards)
 
-**Agent:** `[antigravity gemini-4-neon]` (swarm worker `@terrain-fix`)
+**Agent:** `[antigravity]` (swarm worker `@terrain-fix`)
 **Issue:** #724 (`bug`, `found`, `size-S`)
 **Branch:** `antigravity/fix-724-render-worker-frame-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #209: attach GpuTimer `timestampWrites` to real passes for Apple Metal 3
 
-- **Author:** Antigravity (Gemini 4 Neon High)
+- **Author:** Antigravity
 - **Issue:** #209 (`render/core: GpuTimer empty compute passes are elided by Apple Metal 3 (all gpu.* pass timings read 0.000 ms)`)
 
 ## What changed

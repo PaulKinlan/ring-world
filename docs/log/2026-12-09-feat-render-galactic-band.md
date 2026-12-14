@@ -1,6 +1,6 @@
 # 2026-12-09 — Galactic Dust-Lane, Nebula Wisps & Deep-Space Starfield (`?flags=galactic-band`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-galactic-band`
 - **Flag:** `?flags=galactic-band` (default OFF; zero impact on default frames)
 - **Owned files:** `packages/render/src/galactic-band/**` + this log file (100% file-disjoint; zero edits to `packages/core`, `index.ts`, `sky/`, `atmosphere-hifi/`, `arch-optics/`, `valley-mist/`, `shore-glow/`, or `pnpm-lock.yaml`).

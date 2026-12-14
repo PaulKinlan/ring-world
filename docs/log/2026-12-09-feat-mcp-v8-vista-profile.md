@@ -1,6 +1,6 @@
 # Remote MCP Server v8 (`find_landmark_vista` 18th Tool + `terrain-profile` 6th Resource + 20-Generator Parity)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-mcp-v8-vista-profile`
 

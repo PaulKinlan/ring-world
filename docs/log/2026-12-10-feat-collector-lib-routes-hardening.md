@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden Collector Lib & Remaining Admin/Dev/Reports/World Routes (#123)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-collector-lib-routes-hardening`
 
 ## Summary

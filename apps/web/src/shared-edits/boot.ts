@@ -12,9 +12,17 @@ import {
   type SubmitEditClientResult,
 } from './client.ts';
 import {
+  acquireHudStyle,
+  buildDrawerFeedRow,
+  clearDrawerChildren,
+  createLocalHistoryHider,
+  dispatchSharedEditsDocEvent as dispatchDocEvent,
+  resolveDrawerHistoryUiState,
+} from './drawer-history.ts';
+import { registerSharedEditsHost } from './player-tools.ts';
+import {
   buildSharedEditsSummaryText,
   classifySharedEditAuthor,
-  classifySharedEditCategory,
   filterSharedEditEntries,
   formatSharedWorldSyncLine,
   isSharedEditsCleanViewActive,
@@ -431,52 +439,12 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
 }
 `;
 
-const styleRefCounts = new WeakMap<Document, { node: HTMLStyleElement; refs: number }>();
-
-function acquireHudStyle(doc: Document): () => void {
-  const existing = styleRefCounts.get(doc);
-  if (existing) {
-    existing.refs += 1;
-    return () => releaseHudStyle(doc);
-  }
-  const style = doc.createElement('style');
-  style.setAttribute(STYLE_ATTR, '1');
-  style.textContent = SHARED_EDITS_HUD_CSS;
-  (doc.head ?? doc.documentElement)?.appendChild(style);
-  styleRefCounts.set(doc, { node: style, refs: 1 });
-  return () => releaseHudStyle(doc);
-}
-
-function releaseHudStyle(doc: Document): void {
-  const rec = styleRefCounts.get(doc);
-  if (!rec) return;
-  rec.refs -= 1;
-  if (rec.refs <= 0) {
-    styleRefCounts.delete(doc);
-    try {
-      rec.node.remove();
-    } catch {
-      // Ignore already-detached style nodes.
-    }
-  }
-}
-
 function safeCall(fn: (() => void) | null | undefined): void {
   if (typeof fn !== 'function') return;
   try {
     fn();
   } catch {
     // Isolate teardown errors.
-  }
-}
-
-function dispatchDocEvent(doc: Document | null, type: string, detail: unknown): void {
-  if (!doc || typeof doc.dispatchEvent !== 'function') return;
-  try {
-    const Ev = typeof CustomEvent === 'function' ? CustomEvent : null;
-    doc.dispatchEvent(Ev ? new Ev(type, { detail }) : ({ type, detail } as unknown as Event));
-  } catch {
-    // Isolate synthetic document dispatch errors.
   }
 }
 
@@ -543,9 +511,11 @@ export function attachSharedEdits(
   let searchQuery = '';
   let syncFeedback: SharedWorldSyncFeedback | null = null;
   let syncNoticeText: string | null = null;
+  let localHistoryNotice: string | null = null;
   let lastHandoffCount = 0;
   let lastSyncRollbackCount = 0;
   const seenSyncEvents = new WeakSet<Event>();
+  const historyHider = createLocalHistoryHider();
 
   let pillBtn: HTMLButtonElement | null = null;
   let drawerEl: HTMLDivElement | null = null;
@@ -562,25 +532,10 @@ export function attachSharedEdits(
   let filterButtons: Map<SharedEditActivityFilter, HTMLButtonElement> = new Map();
   let categoryButtons: Map<SharedEditCategoryFilter, HTMLButtonElement> = new Map();
   let hideAgentsBtn: HTMLButtonElement | null = null;
+  let undoBtn: HTMLButtonElement | null = null;
+  let historyBtn: HTMLButtonElement | null = null;
   let rootEl: HTMLDivElement | null = null;
   let releaseStyle: (() => void) | null = null;
-
-  const clearElementChildren = (node: HTMLDivElement): void => {
-    if (typeof node.replaceChildren === 'function') {
-      node.replaceChildren();
-      return;
-    }
-    const raw = node as unknown as {
-      firstChild?: Node | null;
-      removeChild?: (c: Node) => void;
-      children?: unknown[];
-    };
-    if (typeof raw.removeChild === 'function') {
-      while (raw.firstChild) raw.removeChild(raw.firstChild);
-    } else if (Array.isArray(raw.children)) {
-      raw.children.length = 0;
-    }
-  };
 
   const renderActivityFeed = (): void => {
     if (stopped || !filterCountEl || !feedEl || !doc) return;
@@ -601,13 +556,42 @@ export function attachSharedEdits(
       searchClearBtn.hidden = searchQuery.trim().length === 0;
     }
     const allOps = client.activeOps();
+    const st = client.status();
+    let ownPendingCount = 0;
+    let ownConfirmedCount = 0;
+    for (const op of allOps) {
+      if (op.authorId !== st.authorId) continue;
+      if (op.state === 'pending') ownPendingCount += 1;
+      else ownConfirmedCount += 1;
+    }
+    const hiddenCount = st.sharedMode ? historyHider.hiddenActiveCount(allOps) : 0;
+    const feedOps = st.sharedMode ? historyHider.filterFeed(allOps) : allOps;
+    let visibleConfirmedCount = 0;
     let agentTotal = 0;
     let humanTotal = 0;
-    for (const op of allOps) {
+    for (const op of feedOps) {
+      if (op.state === 'confirmed') visibleConfirmedCount += 1;
       if (classifySharedEditAuthor(op.authorId, op.authorKind).kind === 'agent') agentTotal += 1;
       else humanTotal += 1;
     }
-    const visible = filterSharedEditEntries(allOps, activeFilter, activeCategory, searchQuery);
+    const ui = resolveDrawerHistoryUiState({
+      sharedMode: st.sharedMode,
+      ownPendingCount,
+      ownConfirmedCount,
+      visibleConfirmedCount,
+      hiddenCount,
+    });
+    if (undoBtn) {
+      undoBtn.textContent = ui.undoLabel;
+      undoBtn.disabled = ui.undoDisabled;
+      undoBtn.title = ui.undoTitle;
+    }
+    if (historyBtn) {
+      historyBtn.textContent = ui.secondaryLabel;
+      historyBtn.disabled = ui.secondaryDisabled;
+      historyBtn.title = ui.secondaryTitle;
+    }
+    const visible = filterSharedEditEntries(feedOps, activeFilter, activeCategory, searchQuery);
     const filterTag =
       activeFilter === 'agent' ? 'AI Agents' : activeFilter === 'human' ? 'Humans' : 'All';
     const catTag =
@@ -618,38 +602,18 @@ export function attachSharedEdits(
           : activeCategory === 'routes'
             ? ' · Routes'
             : '';
+    const hiddenTag = hiddenCount > 0 ? ` · ${hiddenCount} hidden locally` : '';
     filterCountEl.textContent =
       visible.length > 0
-        ? `Showing ${visible.length} (${filterTag}${catTag}) · ${agentTotal} AI · ${humanTotal} Explorer`
-        : `No matching ${filterTag.toLowerCase()}${catTag.toLowerCase()} edits (${agentTotal} AI · ${humanTotal} Explorer)`;
+        ? `Showing ${visible.length} (${filterTag}${catTag}) · ${agentTotal} AI · ${humanTotal} Explorer${hiddenTag}`
+        : `No matching ${filterTag.toLowerCase()}${catTag.toLowerCase()} edits (${agentTotal} AI · ${humanTotal} Explorer${hiddenTag})`;
     if (emptyEl) {
       emptyEl.hidden = visible.length > 0;
     }
 
-    clearElementChildren(feedEl);
-    const slice = visible.slice(0, MAX_FEED_ITEMS);
-    for (const op of slice) {
-      const attr = classifySharedEditAuthor(op.authorId, op.authorKind);
-      const cat = classifySharedEditCategory(op);
-      const row = doc.createElement('div');
-      row.className = 'aw-se-feed-item';
-      row.setAttribute('data-author-kind', attr.kind);
-      row.setAttribute('data-edit-category', cat);
-
-      const badge = doc.createElement('span');
-      badge.className =
-        attr.kind === 'agent'
-          ? 'aw-se-author-badge aw-se-author-badge--agent'
-          : 'aw-se-author-badge aw-se-author-badge--human';
-      badge.textContent = attr.badgeLabel;
-
-      const text = doc.createElement('span');
-      text.className = 'aw-se-feed-text';
-      text.textContent = `${op.kind}:${op.action} · ${op.entityId} · ${attr.displayAuthor}`;
-
-      row.appendChild(badge);
-      row.appendChild(text);
-      feedEl.appendChild(row);
+    clearDrawerChildren(feedEl);
+    for (const op of visible.slice(0, MAX_FEED_ITEMS)) {
+      feedEl.appendChild(buildDrawerFeedRow(doc, op));
     }
   };
 
@@ -691,7 +655,7 @@ export function attachSharedEdits(
       : `Untouched /r/ (zero network) · ${chunkLabel}`;
     countsEl.textContent = `Pending: ${st.pendingCount} · Synced: ${st.syncedCount} · Rolled back: ${st.rolledBackCount}`;
     renderSyncFeedback();
-    noticeEl.textContent = st.lastNotice ?? syncNoticeText ?? '';
+    noticeEl.textContent = localHistoryNotice ?? st.lastNotice ?? syncNoticeText ?? '';
     hideAgentsBtn.setAttribute('aria-pressed', String(st.hideAgents));
     hideAgentsBtn.textContent = st.hideAgents ? 'AI Edits: Hidden' : 'Hide AI Edits';
     renderActivityFeed();
@@ -727,6 +691,7 @@ export function attachSharedEdits(
       dispatchDocEvent(doc, SHARED_EDITS_STATUS_EVENT, st);
     },
     onDelta: (detail: SharedEditDeltaEventDetail) => {
+      if (detail.reason !== 'filter') localHistoryNotice = null;
       renderActivityFeed();
       dispatchDocEvent(doc, SHARED_EDITS_DELTA_EVENT, detail);
     },
@@ -854,7 +819,7 @@ export function attachSharedEdits(
   const shouldMountHud =
     safeOpts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
   if (shouldMountHud && doc) {
-    releaseStyle = acquireHudStyle(doc);
+    releaseStyle = acquireHudStyle(doc, STYLE_ATTR, SHARED_EDITS_HUD_CSS);
 
     rootEl = doc.createElement('div');
     rootEl.className = 'aw-se-root';
@@ -914,20 +879,41 @@ export function attachSharedEdits(
       client.setHideAgents(!client.status().hideAgents);
     });
 
-    const undoBtn = doc.createElement('button');
+    undoBtn = doc.createElement('button');
     undoBtn.type = 'button';
     undoBtn.className = 'aw-se-btn';
-    undoBtn.textContent = 'Undo Last';
+    undoBtn.setAttribute('data-action', 'undo-edit');
+    undoBtn.textContent = 'Cancel Pending';
     undoBtn.addEventListener('click', () => {
-      client.undoLastLocalOp();
+      localHistoryNotice = null;
+      if (client.status().sharedMode) client.undoPendingLocalOp();
+      else client.undoLastLocalOp();
     });
 
-    const rollbackBtn = doc.createElement('button');
-    rollbackBtn.type = 'button';
-    rollbackBtn.className = 'aw-se-btn';
-    rollbackBtn.textContent = 'Rollback My Edits';
-    rollbackBtn.addEventListener('click', () => {
-      void client.rollbackAuthorEdits();
+    historyBtn = doc.createElement('button');
+    historyBtn.type = 'button';
+    historyBtn.className = 'aw-se-btn';
+    historyBtn.setAttribute('data-action', 'local-history');
+    historyBtn.textContent = 'Hide History';
+    historyBtn.addEventListener('click', () => {
+      const st = client.status();
+      if (!st.sharedMode) {
+        localHistoryNotice = null;
+        void client.rollbackAuthorEdits();
+        return;
+      }
+      const ops = client.activeOps();
+      if (historyHider.hiddenActiveCount(ops) > 0) {
+        const n = historyHider.unhideAll();
+        localHistoryNotice = `Restored ${n} locally hidden ${n === 1 ? 'entry' : 'entries'} to drawer feed.`;
+      } else {
+        const n = historyHider.hideEntries(ops);
+        localHistoryNotice =
+          n > 0
+            ? `Hid ${n} synced ${n === 1 ? 'entry' : 'entries'} from local drawer list only; world overlay & server edits stay active (rollback is admin-only).`
+            : 'Only synced server edits can be hidden locally (rollback is admin-only).';
+      }
+      renderHud(client.status());
     });
 
     const copySummaryBtn = doc.createElement('button');
@@ -941,7 +927,7 @@ export function attachSharedEdits(
 
     actions.appendChild(hideAgentsBtn);
     actions.appendChild(undoBtn);
-    actions.appendChild(rollbackBtn);
+    actions.appendChild(historyBtn);
     actions.appendChild(copySummaryBtn);
 
     copyStatusEl = doc.createElement('div');
@@ -1098,6 +1084,7 @@ export function attachSharedEdits(
     if (stopped) return;
     const detail = (ev as CustomEvent<SharedEditOpInput> | undefined)?.detail;
     if (!detail || typeof detail !== 'object') return;
+    localHistoryNotice = null;
     const res = client.submitEdit(detail);
     if (res.ok && res.queuedForNetwork) {
       void client.flushQueue();
@@ -1118,6 +1105,7 @@ export function attachSharedEdits(
     lastHandoffCount = parsed.handoffCount;
     lastSyncRollbackCount = nextRollbacks;
     if (nextRollbacks > prevRollbacks) {
+      localHistoryNotice = null;
       const delta = nextRollbacks - prevRollbacks;
       syncNoticeText =
         parsed.lastError ??
@@ -1155,6 +1143,8 @@ export function attachSharedEdits(
             : '/r/';
       syncFeedback = null;
       syncNoticeText = null;
+      localHistoryNotice = null;
+      historyHider.reset();
       lastHandoffCount = 0;
       lastSyncRollbackCount = 0;
       const nextRing = sharedWorldRing(next.spec);
@@ -1176,6 +1166,15 @@ export function attachSharedEdits(
   }
 
   client.start();
+  const unregisterHost = registerSharedEditsHost(doc, {
+    ringKey: () => client.status().ringKey,
+    authorId: () => client.status().authorId,
+    activeOps: () => client.activeOps(),
+    submitEdit: (input) => {
+      const res = client.submitEdit(input);
+      if (res.ok && res.queuedForNetwork) void client.flushQueue();
+    },
+  });
   if (safeOpts.startOpen) setOpen(true);
 
   return {
@@ -1204,6 +1203,8 @@ export function attachSharedEdits(
       searchQuery = '';
       syncFeedback = null;
       syncNoticeText = null;
+      localHistoryNotice = null;
+      historyHider.reset();
       lastHandoffCount = 0;
       lastSyncRollbackCount = 0;
       safeCall(offRing);
@@ -1214,22 +1215,14 @@ export function attachSharedEdits(
       safeCall(() => win?.removeEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync));
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());
-      rootEl = null;
-      pillBtn = null;
-      drawerEl = null;
-      modeMetaEl = null;
-      countsEl = null;
-      syncStatusEl = null;
-      noticeEl = null;
-      copyStatusEl = null;
-      searchInputEl = null;
-      searchClearBtn = null;
-      emptyEl = null;
-      filterCountEl = null;
-      feedEl = null;
+      unregisterHost();
+      rootEl = pillBtn = drawerEl = modeMetaEl = countsEl = syncStatusEl = noticeEl = null;
+      copyStatusEl = searchInputEl = searchClearBtn = emptyEl = filterCountEl = feedEl = null;
       filterButtons.clear();
       categoryButtons.clear();
       hideAgentsBtn = null;
+      undoBtn = null;
+      historyBtn = null;
       safeCall(releaseStyle);
       releaseStyle = null;
       client.stop();

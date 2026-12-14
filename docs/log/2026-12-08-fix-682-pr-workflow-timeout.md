@@ -1,6 +1,6 @@
 # Log: 2026-12-08 — Raise `.github/workflows/pr.yml` Timeout to Match `main.yml` (`#682`)
 
-- **Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity
 - **Issue:** `Closes #682`
 
 ## Cause

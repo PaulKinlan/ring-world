@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Shared Edits v4: Live `/w/` Sync Feedback, Option B Guard & Forced-Colors Polish
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-shared-edits-v4-sync-optionb`
 
 ## What changed

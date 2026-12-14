@@ -567,6 +567,7 @@ export class SsrEngine {
   readonly #resolveLayout: GPUBindGroupLayout;
   readonly #resolvePipe: GPUComputePipeline;
   readonly #resolveQuarterPipe: GPUComputePipeline;
+  readonly #resolveCheckerPipe: GPUComputePipeline;
   readonly #clearResolvePipe: GPUComputePipeline;
   readonly #compositeLayout: GPUBindGroupLayout;
   readonly #compositePipes = new Map<GPUTextureFormat, GPURenderPipeline>();
@@ -1077,12 +1078,17 @@ export class SsrEngine {
           layout: resolvePipeLayout,
           compute: { module: resolveMod, entryPoint: 'csResolveQuarter' },
         });
+        const resolveCheckerPipe = device.createComputePipeline({
+          label: 'reflections.resolveChecker',
+          layout: resolvePipeLayout,
+          compute: { module: resolveMod, entryPoint: 'csResolveChecker' },
+        });
         const clearResolvePipe = device.createComputePipeline({
           label: 'reflections.clearResolve',
           layout: resolvePipeLayout,
           compute: { module: resolveMod, entryPoint: 'csClearResolveTiles' },
         });
-        return { resolvePipe, resolveQuarterPipe, clearResolvePipe };
+        return { resolvePipe, resolveQuarterPipe, resolveCheckerPipe, clearResolvePipe };
       };
       let builtResolve: ReturnType<typeof buildResolvePipelines>;
       if (usingF16) {
@@ -1096,6 +1102,7 @@ export class SsrEngine {
       }
       this.#resolvePipe = builtResolve.resolvePipe;
       this.#resolveQuarterPipe = builtResolve.resolveQuarterPipe;
+      this.#resolveCheckerPipe = builtResolve.resolveCheckerPipe;
       this.#clearResolvePipe = builtResolve.clearResolvePipe;
 
       this.#compositeMod = device.createShaderModule({
@@ -1586,7 +1593,11 @@ export class SsrEngine {
     this.#resolveParamsU32[0] = reflW;
     this.#resolveParamsU32[1] = reflH;
     this.#resolveParamsF32[2] = alpha;
-    this.#resolveParamsF32[3] = quarterTrace ? 1 : 0;
+    this.#resolveParamsF32[3] = this.#runCheckerTrace
+      ? 2 + ((safeFrameIdx >> 2) & 1)
+      : quarterTrace
+        ? 1
+        : 0;
     this.#resolveParamsU32[4] = sceneW;
     this.#resolveParamsU32[5] = sceneH;
     this.#resolveParamsF32[6] = 1 / reflW;
@@ -1975,7 +1986,13 @@ export class SsrEngine {
         pass.setBindGroup(1, this.#tileReadBg);
         pass.dispatchWorkgroupsIndirect(ind, 48);
 
-        pass.setPipeline(this.#runQuarterTrace ? this.#resolveQuarterPipe : this.#resolvePipe);
+        pass.setPipeline(
+          this.#runCheckerTrace
+            ? this.#resolveCheckerPipe
+            : this.#runQuarterTrace
+              ? this.#resolveQuarterPipe
+              : this.#resolvePipe,
+        );
         pass.setBindGroup(0, resolveBg);
         pass.setBindGroup(1, this.#tileReadBg);
         pass.dispatchWorkgroupsIndirect(ind, 16);

@@ -1,6 +1,6 @@
 # Log: Wave 45-B `@arcward/audio` WASM Fixed-Width `v128` SIMD Consolidation (#5877)
 
-- **Owner:** `[antigravity gemini-4-hydrogen]`
+- **Owner:** `[antigravity]`
 - **Branch:** `antigravity/perf-5877-audio-wasm-simd-consolidation`
 - **Issue:** `#5877`
 

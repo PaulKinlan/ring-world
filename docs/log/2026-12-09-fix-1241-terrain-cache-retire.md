@@ -1,6 +1,6 @@
 # Session log: defer GpuTileCache texture-array destruction across submitted encoders (#1241)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** #1241 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-1241-terrain-cache-retire`
 - **Scope:** `packages/render/src/terrain/{cache.ts,pass.ts,cache.test.ts,pass.browser.test.ts}` and this log file.

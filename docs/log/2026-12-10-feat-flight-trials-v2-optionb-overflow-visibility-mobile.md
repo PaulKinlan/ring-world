@@ -1,6 +1,6 @@
 # 2026-12-10 — Flight Trials v2 Hardening (`apps/web/src/flight-trials/**`, Milestone #135)
 
-**Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)  
+**Tool:** `antigravity` (swarm worker `testkit-fix`)  
 **Branch:** `antigravity/feat-flight-trials-v2-optionb-overflow-visibility-mobile`
 
 ## What changed

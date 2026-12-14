@@ -1,7 +1,7 @@
 # Session Log: Atmosphere CPU LUT Zero-Import WAT/WASM Kernel (#736)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Agent:** `[antigravity]` (`light`)
 - **Branch:** `antigravity/perf-render-atmosphere-lut-wasm` (`Refs #736`)
 - **Scope:** `packages/render/src/atmosphere/{lut.ts,wasm/}` (`lut-kernel.wat`, `lut-kernel.wasm`, `build.ts`, `bytes.ts`, `index.ts`, `lut.test.ts`); `0` edits to `pass.browser.test.ts`, `packages/render/src/index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`.
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Interactive Live Soundscape & Acoustic Mixer (`?flags=sound-mixer`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/feat-web-sound-mixer`
 - **Scope:** Strictly 6 new files inside `apps/web/src/sound-mixer/**`, `apps/web/src/flags/sound-mixer.ts`, and this log (zero edits to `packages/audio/`, `audio-director/`, `audio-compass/`, `flag-hub/`, `soaring-hud/`, `webmcp/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

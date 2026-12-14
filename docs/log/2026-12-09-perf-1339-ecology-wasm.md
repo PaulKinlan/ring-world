@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-1339-ecology-wasm` (`packages/worldgen/src/ecology/**`)
 
-**Agent:** `[antigravity gemini-flash]`
+**Agent:** `[antigravity]`
 **Closes:** `#1339`
 
 ## Summary

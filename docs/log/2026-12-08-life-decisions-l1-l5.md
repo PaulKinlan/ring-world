@@ -1,4 +1,4 @@
-# 2026-12-08: living world decisions L1 and L5 (Claude, Opus 5.5)
+# 2026-12-08: living world decisions L1 and L5 (Claude)
 
 - Paul decided L1 (how alien life is varies per ring, same strangeness value as
   provinces) and L5 (trees and ground cover in the first walkable prototype).

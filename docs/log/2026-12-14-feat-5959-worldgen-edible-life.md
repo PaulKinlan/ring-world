@@ -1,6 +1,6 @@
 # 2026-12-14 — worldgen-edible-life (#5959)
 
-Author: [antigravity opus-5.5-high]. Task: `docs/tasks/worldgen-edible-life.md` (Wave 47, M5
+Author: [antigravity]. Task: `docs/tasks/worldgen-edible-life.md` (Wave 47, M5
 Survival). Owns `packages/worldgen/src/life/edibility/**` plus one additive re-export line in
 `packages/worldgen/src/index.ts`.
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Eclipse Corona Render Pass Polish (`?flags=eclipse-corona`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-eclipse-corona-polish`
 **Scope:** `packages/render/src/eclipse-corona/{model.ts,eclipse-corona.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

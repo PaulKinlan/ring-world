@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(render/reflections)` pass `try/finally` closure, handle cleanup, copy bounds & wetComposite pipeline (`#1477`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@water-border`)
+- **Tool:** `[antigravity]` (`@water-border`)
 - **Issue:** `#1477` (`found,bug,size-S`)
 - **Branch:** `antigravity/fix-1477-reflections-pass-lifecycle`
 

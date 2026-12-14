@@ -1,7 +1,7 @@
 # `perf(render/clouds)`: Tier-1 `r8unorm` 3D Cloud Volumes, Fused Compute Pass, `f16` Reproject & Hoisted ALU (`#5293`, Refs `#4722`)
 
 - **Date:** 2026-12-12
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`, worker `light`)
+- **Tool:** Antigravity (worker `light`)
 - **Branch:** `antigravity/perf-5293-clouds-retina-metal3`
 - **Issue:** Closes `#5293` (Refs `#4722`)
 

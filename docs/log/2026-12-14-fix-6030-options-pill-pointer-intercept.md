@@ -1,7 +1,7 @@
 # Fix `#arcward-ui` Options pill intercepting clicks on `.aw-opt-trigger` (#6030)
 
 - **Date:** 2026-12-14
-- **Tool / Model:** `[antigravity gemini-flash]` (`render-trees`)
+- **Tool:** `[antigravity]` (`render-trees`)
 - **Issue:** `#6030`
 - **Branch:** `antigravity/fix-6030-options-pill-pointer-intercept`
 

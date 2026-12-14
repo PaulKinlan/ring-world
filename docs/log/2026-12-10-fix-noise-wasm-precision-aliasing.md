@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/noise` WASM `i64.shl` Overflow, `warp2Batch` Forward-Aliasing, Safe-Integer Bounds & Hoisted TS Fallback
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-noise-wasm-precision-aliasing`
 - **Scope:** `packages/noise/src/{fractal.ts,wasm/runtime.ts,wasm/wasm.test.ts,wasm/warp.test.ts}`
 

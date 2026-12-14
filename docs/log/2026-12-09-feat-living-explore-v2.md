@@ -1,6 +1,6 @@
 # 2026-12-09 — Living Explore v2 Categorized Drawer & Preset Packs (`?flags=living-explore`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-living-explore-v2`  
 **Scope:** Strictly inside `apps/web/src/living-explore/**` + this log (zero edits to `packages/core`, `packages/ui`, `apps/web/src/flag-hub/`, `apps/web/src/flags/living-explore.ts`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

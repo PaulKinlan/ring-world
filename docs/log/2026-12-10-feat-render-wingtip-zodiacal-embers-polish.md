@@ -1,6 +1,6 @@
 # 2026-12-10 — Render Pass Polish: Wingtip Trails, Zodiacal Band & Volcanic Embers (PR #153)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-wingtip-zodiacal-embers-polish`
 - **Scope:** strictly `packages/render/src/{wingtip-trails,zodiacal-band,volcanic-embers}/**` plus this new log file (`16` files total: `15 M` + `1 A`; zero edits to `packages/core`, `packages/render/src/index.ts`, `.wat`/`.wasm`, prior logs, or `pnpm-lock.yaml`).
 

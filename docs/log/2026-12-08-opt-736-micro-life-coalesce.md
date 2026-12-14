@@ -1,6 +1,6 @@
 # Log: Coalesce `MicroLifePass` onto `ctx.sharedColorPass` (`Refs #736`, PR 2/2)
 
-- **Author:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Author:** `[antigravity]`
 - **Date:** 2026-12-08
 - **Issue:** `Refs #736` (Item 1: `gpu.micro-life`, PR 2/2 layering on `#757` + `#744`)
 - **Scope:** `packages/render/src/micro-life/{pass.ts,pass.test.ts,pass.browser.test.ts}`

@@ -1,6 +1,6 @@
 # 2026-12-11 — Wire `HullFrameGate` into `Renderer.frame()` (#5174)
 
-**Agent:** `[antigravity gemini-4-neon-high]` (`render-terrain`)  
+**Agent:** `[antigravity]` (`render-terrain`)  
 **Issue:** `#5174` (`found`, `size-S`, follow-up to `#4953` `render-hull` / `PR #5154`)  
 **Branch:** `antigravity/feat-5174-renderer-hull-frame-gate`
 

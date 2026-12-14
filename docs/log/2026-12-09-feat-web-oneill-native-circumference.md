@@ -1,6 +1,6 @@
 # 2026-12-09 — Enable True Native `C = 20,480 m` / `49,152 m` O'Neill Cylinder Circumference in `?flags=oneill-cylinder` (`#2219`)
 
-**Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-craft` (`[antigravity]`)
 
 ## What was done
 

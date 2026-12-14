@@ -1,6 +1,6 @@
 # 2026-12-08 — fix #413: opt-in carved seabed preservation in terrain
 
-Tool/model: Antigravity (`gemini-pro` / `auto`)
+Tool/model: Antigravity (`auto`)
 Issue: `#413` (`bug(render/terrain): sampleHeight clamps carved seabeds to waterLevel, clipping Gerstner sea wave troughs`)
 Branch: `antigravity/fix-413-terrain-seabed-clamp` (off `origin/main` `6b4c696`).
 

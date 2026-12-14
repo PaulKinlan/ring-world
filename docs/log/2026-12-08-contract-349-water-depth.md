@@ -1,6 +1,6 @@
 # 2026-12-08: split waterSurface into waterDepth (r32float) + waterSurface (rgba8unorm) (#349)
 
-Agent: Antigravity (`gemini-4-neon`). Breaking `@arcward/core` wave-boundary `contract` PR implementing Paul's accepted decision `docs/decisions/2026-12-08-water-surface-depth-precision.md` (option `a`, accepted 2026-12-08 15:39 UTC in PR #459).
+Agent: Antigravity. Breaking `@arcward/core` wave-boundary `contract` PR implementing Paul's accepted decision `docs/decisions/2026-12-08-water-surface-depth-precision.md` (option `a`, accepted 2026-12-08 15:39 UTC in PR #459).
 
 ## What changed
 

@@ -1,7 +1,7 @@
 # perf(render): Metal 3 `shader-f16` & prepass participant optimizations (`Refs #736, #794`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity hydrogen-l-tf-high]` (`@light`)
+- **Author:** `[antigravity]` (`@light`)
 - **Branch:** `antigravity/perf-736-prepass-metal3`
 - **Scope:** Participant `prepass` shaders/passes (`#11000` widened Option A under `packages/render/src/{terrain,trees,groundcover,water,horizon-skirt}/` + this log; `0` edits to `frame/renderer.ts`, `worker.ts`, `resolve/`, `reflections/`, `sky-delighters/`, `packages/core/`, or `pnpm-lock.yaml`).
 

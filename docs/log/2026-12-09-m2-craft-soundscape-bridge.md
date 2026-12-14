@@ -1,6 +1,6 @@
 # 2026-12-09 — Live craft telemetry bridge into `?flags=audio-soundscape` (`Refs #331`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-craft`)
+- **Tool:** `antigravity` (builder `m2-craft`)
 - **Task:** `Refs #331` (M2 Tiered Craft & Exploration — live craft slipstream, vacuum silence, Flycycle water-skim, and mounted-footstep grounding inside `?flags=audio-soundscape`)
 
 ## What changed

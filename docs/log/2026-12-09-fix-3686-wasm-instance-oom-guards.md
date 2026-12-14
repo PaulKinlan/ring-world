@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #3686: Guard `WebAssembly.Instance` OOM in `@arcward/detmath` and `@arcward/worldgen/life/shapes`
 
-- **Tool / Model:** Antigravity swarm (`render-trees`, `hydrogen-l-tf-high`)
+- **Tool:** Antigravity swarm (`render-trees`)
 - **Branch:** `antigravity/fix-3686-wasm-instance-oom-guards`
 - **Base (`origin/main`):** `cd7f68e95`
 - **Issue:** `Closes #3686`

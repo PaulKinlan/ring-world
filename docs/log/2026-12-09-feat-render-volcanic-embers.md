@@ -1,6 +1,6 @@
 # 2026-12-09 — Rising Volcanic Caldera Incandescent Embers & Ash Drift (`?flags=volcanic-embers`)
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Branch:** `antigravity/feat-render-volcanic-embers`
 - **Scope:** Strictly inside `packages/render/src/volcanic-embers/**` + this log (`6` brand-new files; zero edits to `packages/core`, `geothermal-plumes/`, or `pnpm-lock.yaml`).
 

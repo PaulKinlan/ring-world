@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix WGSL NaN/Infinity wrap leak and duplicate `windAt` in `vegetation-look` (`#828`)
 
-Tool/model: `[antigravity hydrogen-l-tf-high]`
+Tool/model: `[antigravity]`
 
 ## What changed
 - `packages/render/src/vegetation-look/wind.wgsl`:

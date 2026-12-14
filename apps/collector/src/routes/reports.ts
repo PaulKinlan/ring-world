@@ -2,6 +2,7 @@ import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
 import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
 import { scrubCrashReportBody } from '../lib/crash-loaf.ts';
+import { telemetryDb } from '../lib/d1.ts';
 import { scrubPageUrl, userAgentClass } from '../lib/privacy.ts';
 import {
   checkDualRateLimit,
@@ -93,12 +94,15 @@ export async function handleReports(
   if (!rl.allowed) return json({ error: 'rate limited' }, 429);
   const headerUa = request.headers.get('User-Agent');
   const rows = await Promise.all(check.value.map((r) => reportRow(r, now, headerUa)));
-  await env.OBS_DB.batch(
+  const db = telemetryDb(env);
+  await db.batch(
     rows.map((r) =>
-      env.OBS_DB.prepare(
-        'INSERT INTO reports (id, received_at, type, url, user_agent_class, body_json, build, session)' +
-          ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      ).bind(r.id, r.received_at, r.type, r.url, r.user_agent_class, r.body_json, null, null),
+      db
+        .prepare(
+          'INSERT INTO reports (id, received_at, type, url, user_agent_class, body_json, build, session)' +
+            ' VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        )
+        .bind(r.id, r.received_at, r.type, r.url, r.user_agent_class, r.body_json, null, null),
     ),
   );
   if (env.ENV === 'dev') {

@@ -1,6 +1,6 @@
 # 2026-12-10 — Scenic Tour v6: 26/26 Live Generator Itineraries, Option B 3L+3W, Clean View & Forced-Colors Hygiene
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-scenic-tour-v6`
 **Owned files:** `apps/web/src/scenic-tour/{routes.ts,boot.ts,scenic-tour.test.ts,scenic-tour.browser.test.ts}`, `docs/log/2026-12-10-feat-scenic-tour-v6.md`
 

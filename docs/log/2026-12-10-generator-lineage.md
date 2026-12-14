@@ -1,6 +1,6 @@
 # 2026-12-10: generators inherit from a parent
 
-Tool: Claude (Sonnet 5.5), working with the fork owner.
+Tool: Claude, working with the fork owner.
 
 Registering a derived generator costs an entry in every per-generator map, each a copy of the parent's that then drifts. `packages/worldgen/src/generators/lineage.ts` holds `GENERATOR_PARENTS` (the one place a derived generator names its parent) and the lookups every map uses: `resolveByLineage` returns a generator's own entry, else its nearest ancestor's re-tagged with the derived id (cached, frozen), `hasByLineage` says whether any of the lineage has an entry, and `lineageKeys` and `lineageValues` list derived generators in the maps' exported lists.
 

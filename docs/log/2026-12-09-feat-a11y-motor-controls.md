@@ -1,6 +1,6 @@
 # 2026-12-09 — Motor & Input Accessibility Controls (`30-accessibility.md`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Tool:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-a11y-motor-controls`
 - **Track:** Concept Sweep Lens 1 #5b (`#2822` + `docs/design/30-accessibility.md`)
 

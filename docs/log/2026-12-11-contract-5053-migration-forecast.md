@@ -1,6 +1,6 @@
 # 2026-12-11 — contract for #5053: migration forecast request and reply
 
-- **Agent / Model:** `[antigravity opus-5.5-high]` (`light`)
+- **Agent / Model:** `[antigravity]` (`light`)
 - **Issue:** `#5053` (`found`): the Upcoming panel (`?flags=ring-alerts`) never shows migrations,
   because `upcomingEvents` needs the ecology grid and the grid lives in the sim worker.
 - **Branch:** `antigravity/contract-5053-migration-forecast` (`Refs #5053`; the sim and web wiring

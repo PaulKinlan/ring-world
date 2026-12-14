@@ -1,6 +1,6 @@
 # 2026-12-13: Finishing O'Neill cylinder worlds: audit, budget lines, capped-link defaults
 
-- **Tool / model:** Claude Code (Opus 5.5), project thread "Finish O'Neill cylinder worlds"
+- **Tool:** Claude Code, project thread "Finish O'Neill cylinder worlds"
 - **Branch:** `claude/project-thread-3wmxei`
 - **Tasks:** `contract-cylinder-gpu-budgets` (#5943) in this PR; `ringspec-capped-link-defaults` (#5944) moved to its own follow-up PR at review (2026-12-14); filed, not built: `cylinder-gpu-measure` (#5945)
 

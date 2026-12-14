@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Local GPU-Instanced Micro-Life Polish (`?flags=micro-life`, order `320`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `@waterfalls`
+- **Tool:** Antigravity, swarm worker `@waterfalls`
 - **Branch:** `antigravity/feat-render-micro-life-polish`
 - **Scope (`6` files, strictly inside `packages/render/src/micro-life/**` + this log):**
   - `packages/render/src/micro-life/config.ts`

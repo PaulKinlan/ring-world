@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-13
 - **Issue:** `#5874`
-- **Owner:** `@render-post` (`[antigravity gemini-4-hydrogen]`)
+- **Owner:** `@render-post` (`[antigravity]`)
 - **Design refs:** [Design 71](../design/71-offline-nano-banana-pbr-asset-forge.md), [Design 74](../design/74-logic-bench-runner-and-organic-geometry.md)
 
 ## Implemented Architecture

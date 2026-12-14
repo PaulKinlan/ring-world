@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix Walking Mechanics Stalls & Wading Speed Decay (`#4785`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Tool:** `[antigravity]` (`m2-craft`)
 **Issue:** `#4785` (`bug(sim): walking moves briefly when holding W then almost stops`)
 **Branch:** `antigravity/fix-4785-walking-mechanics`
 

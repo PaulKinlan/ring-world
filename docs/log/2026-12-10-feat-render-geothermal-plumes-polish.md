@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Geothermal Plumes & Fumarole Steam Polish (`?flags=geothermal-plumes`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)  
+**Tool:** Antigravity (swarm worker `@waterfalls`)  
 **Branch:** `antigravity/feat-render-geothermal-plumes-polish`  
 **Scope:** Strictly `packages/render/src/geothermal-plumes/**` plus this session log.
 

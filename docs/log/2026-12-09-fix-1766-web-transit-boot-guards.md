@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1766: `apps/web/src/transit/boot.ts` mid-ride mode restoration, old-ring render-clear ordering, and timer clock guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Agent:** `[antigravity]` (swarm worker `markings-ui`)
 - **Issue:** #1766
 - **Branch:** `antigravity/fix-1766-web-transit-boot-guards`
 

@@ -1,7 +1,7 @@
 # Sound Mixer v4 — Live 18-Generator Soundscape Inspector, Volcanic/Glacial Presets, 1-Click Mix Snapshot & 8-State Progressive Bottom-Yield (`?flags=sound-mixer`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/feat-sound-mixer-v4`
 - **Scope:** Strictly inside `apps/web/src/sound-mixer/**` + this log file (zero edits to `apps/web/src/flags/sound-mixer.ts`, `packages/audio/`, `apps/web/src/audio-director/`, `apps/web/src/audio-compass/`, `packages/core`, or `pnpm-lock.yaml`).
 

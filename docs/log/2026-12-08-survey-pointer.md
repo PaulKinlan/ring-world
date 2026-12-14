@@ -1,6 +1,6 @@
 # 2026-12-08: survey-pointer (what is that and how far)
 
-Tool / model: Antigravity (Gemini 4 Neon High).
+Tool / model: Antigravity.
 Task: `docs/tasks/survey-pointer.md`, issue #38, PR #198.
 
 ## What I did

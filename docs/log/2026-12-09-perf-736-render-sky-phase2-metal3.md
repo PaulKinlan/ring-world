@@ -1,6 +1,6 @@
 # SkyPass Phase 2 Metal 3 Optimization Log (Refs #736, #2280)
 
-- **Tool / Model:** Antigravity (`light`, `[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`light`, `[antigravity]`)
 - **Branch:** `antigravity/perf-736-render-sky-phase2-metal3` (from `origin/main@2561d902`)
 - **Strict Scope:** `packages/render/src/sky/{sky.wgsl,pass.ts,guards.test.ts}` + `docs/log/2026-12-09-perf-736-render-sky-phase2-metal3.md` (`0` edits to `sky/wasm/*`, `atmosphere-hifi/`, `pass.browser.test.ts`, `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`)
 

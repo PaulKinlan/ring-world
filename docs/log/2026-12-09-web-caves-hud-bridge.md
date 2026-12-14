@@ -1,6 +1,6 @@
 # 2026-12-09 — Feat #1829: wire live Caves HUD (`#1710`) into `?flags=caves-lighting`
 
-**Tool / model:** `[antigravity gemini-flash]` (`@render-sky`)
+**Tool:** `[antigravity]` (`@render-sky`)
 **Branch:** `antigravity/feat-web-caves-hud-bridge` (off `origin/main@e9076816`)
 **Issue:** `Closes #1829` (`Refs #1710`, `#1421`, `#1312`)
 

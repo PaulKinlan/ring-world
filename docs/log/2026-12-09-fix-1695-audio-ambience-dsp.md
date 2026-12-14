@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1695` (`packages/audio/src/ambience/` mono `right === null` water downmix, early idle/vacuum silence check, and `start.ts` pending coalescing & `stats()` hardening)
 
-**Tool / model:** `antigravity gemini-4-neon` (`scale-specs`)
+**Tool:** `antigravity` (`scale-specs`)
 **Issue:** `#1695`
 **Branch:** `antigravity/fix-1695-audio-ambience-dsp`
 

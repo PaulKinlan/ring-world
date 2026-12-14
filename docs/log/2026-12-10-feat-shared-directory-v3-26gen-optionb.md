@@ -1,6 +1,6 @@
 # Shared Worlds Directory & Admin World Summary v3 — `26+` Generators, Defaulted Option B `3L+3W` & M3–M6 Breakdown
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Tool:** `[antigravity]` (`contracts`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-shared-directory-v3-26gen-optionb`
 - **Scope:** `apps/collector/src/routes/shared-directory.ts`, `apps/collector/src/routes/shared-directory.test.ts`, and this log file only (`0` edits to `packages/core`, `apps/collector/src/mcp/**`, `apps/web/`, or `pnpm-lock.yaml`; preserves 100% of existing HTTP routes, privacy invariants, and fail-closed D1 guarantees).

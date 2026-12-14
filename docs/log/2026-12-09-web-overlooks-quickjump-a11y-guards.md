@@ -1,6 +1,6 @@
 # Log — Web `overlooks`, `quick-jump`, and `a11y-settings` Defensive & A11y Hardening
 
-**Tool / model:** `[antigravity gemini-flash]`  
+**Tool:** `[antigravity]`  
 **Date:** 2026-12-09  
 **Branch:** `antigravity/fix-web-overlooks-quickjump-a11y-guards` (from `origin/main@3d1bf260`)
 

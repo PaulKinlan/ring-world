@@ -1,6 +1,6 @@
 # 2026-12-08 — `gpu.reflections` optimization (`#736`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-736-reflections`
 - **Task / Issue:** `docs/tasks/render-reflections.md` (#736 GPU performance)
 - **Owns:** `packages/render/src/reflections/**`

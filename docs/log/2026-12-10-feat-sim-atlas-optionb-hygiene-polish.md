@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/atlas`: Option B Glass-Bay Filtering, Waypoint Land-Strip Snapping, Overflow-Safe Wrap & Hygiene Polish
 
-- **Agent / Model:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent / Model:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-sim-atlas-optionb-hygiene-polish`
 - **Refs:** `#542`, `#2219`
 

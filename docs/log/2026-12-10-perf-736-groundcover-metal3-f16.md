@@ -1,6 +1,6 @@
 # 2026-12-10 — Groundcover Metal 3 `shader-f16` Optimization (`scatter.wgsl`, `rock.wgsl`, `pass.ts`, Refs #736)
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-taa`)
+- **Agent:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/perf-736-groundcover-metal3-f16`
 - **Scope:** `packages/render/src/groundcover/{scatter.wgsl,rock.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and this log (`0` edits to `packages/core`, `apps/web`, `README.md`, or `pnpm-lock.yaml`).
 

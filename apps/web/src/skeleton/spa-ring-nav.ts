@@ -2,10 +2,11 @@
 // Switches solo `/r/*` worlds in-place via `pushState` + `app.updateRing` (< 50 ms offline-safe)
 // while falling back to `location.assign` for `/w/*`, `/admin`, `/bench/`, cross-origin URLs,
 // or runtime-topology query changes (`flags`, `q`, `telemetry`, `dev`, `mode`), rejecting unsafe schemes.
-import { formatAddress, parseAddress, randomRingName } from '@arcward/address';
+import { parseAddress, randomRingName } from '@arcward/address';
 import { absS, floorMod, fromAbsS, parseFlags, type WorldAddress } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
+import { addressPath, stripBase } from '../base-path.ts';
 import { buildRing, placeFromAddress, tAt, timeForT, usesClassAtmosphere } from '../world.ts';
 
 const DEFAULT_DAY_T = 0.38;
@@ -79,10 +80,13 @@ function readLocUrl(loc: SpaLocationLike | string | null | undefined): URL | nul
   return parseHttpUrl(`${loc.pathname || '/'}${loc.search ?? ''}${loc.hash ?? ''}`, origin);
 }
 
-const isSoloRing = (u: URL): boolean =>
-  u.pathname === '/' ||
-  (u.pathname.toLowerCase().startsWith('/r/') &&
-    !('error' in parseAddress(`${u.pathname}${u.search}`)));
+const isSoloRing = (u: URL): boolean => {
+  const path = stripBase(u.pathname);
+  return (
+    path === '/' ||
+    (path.toLowerCase().startsWith('/r/') && !('error' in parseAddress(`${path}${u.search}`)))
+  );
+};
 
 /**
  * Returns `true` when `targetUrl` can swap solo `/r/*` rings in-place via `app.updateRing`
@@ -126,13 +130,14 @@ function buildUpdate(
 ): { update: AppRingUpdate; canonicalUrl: string } | null {
   if (!app.spec) return null;
   const rand = typeof opts.random === 'function' ? opts.random : Math.random;
+  const destPath = stripBase(dest.pathname);
   const rawAddr =
-    dest.pathname === '/'
+    destPath === '/'
       ? parseAddress(`/r/${randomRingName(rand)}${dest.search}`)
-      : parseAddress(`${dest.pathname}${dest.search}`);
+      : parseAddress(`${destPath}${dest.search}`);
   if ('error' in rawAddr) return null;
   const parsed: WorldAddress =
-    dest.pathname === '/'
+    destPath === '/'
       ? { ...rawAddr, overrides: { ringClass: 'small', ...rawAddr.overrides } }
       : rawAddr;
 
@@ -202,8 +207,8 @@ function buildUpdate(
       keepView,
     },
     canonicalUrl:
-      dest.pathname === '/'
-        ? `${formatAddress(address)}${dest.hash}`
+      destPath === '/'
+        ? `${addressPath(address)}${dest.hash}`
         : `${dest.pathname}${dest.search}${dest.hash}`,
   };
 }

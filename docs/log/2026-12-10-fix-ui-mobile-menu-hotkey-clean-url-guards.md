@@ -1,6 +1,6 @@
 # 2026-12-10 — Mobile Menu Hotkey, Clean View, IME & Quality URL Hardening
 
-- **Agent:** `m2-world` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-world` (`[antigravity]`)
 - **Branch:** `antigravity/fix-ui-mobile-menu-hotkey-clean-url-guards`
 - **Scope:** `packages/ui/src/panels/mobile-menu/{panel.ts,panel.test.ts}`
 

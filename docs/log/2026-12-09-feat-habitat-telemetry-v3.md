@@ -1,6 +1,6 @@
 # Session Log — Habitat Telemetry v3 (`?flags=habitat-telemetry`, Refs `#2219`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Tool:** `[antigravity]` (swarm worker `markings-ui`)
 - **Date:** `2026-12-09`
 - **Branch:** `antigravity/feat-habitat-telemetry-v3`
 - **Scope (`5` files, strictly inside `apps/web/src/habitat-telemetry/**` + this log):**

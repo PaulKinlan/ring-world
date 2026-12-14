@@ -1,4 +1,4 @@
-# 2026-12-08: game systems design sections (Claude, Opus 5.5)
+# 2026-12-08: game systems design sections (Claude)
 
 - Paul asked to add the remaining planning gaps to the plan. Wrote one section per
   topic, numbered 20 to 32 so they cannot collide with numbers other threads pick

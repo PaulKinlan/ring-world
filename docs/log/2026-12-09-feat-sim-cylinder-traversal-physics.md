@@ -1,6 +1,6 @@
 # 2026-12-09 — `#2219` Wire O'Neill Cylinder Interior Physics into Player, Suit & Glider Traversal
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-cylinder-traversal-physics`
 - **Issue:** Refs `#2219` (`#3244` item 1)
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Flag Graduation Wave 7: Ring-Native Travel Mechanics
 
-- **Author:** `[antigravity opus-5.5-high]` (`worldgen-terrain`)
+- **Author:** `[antigravity]` (`worldgen-terrain`)
 - **Branch:** `antigravity/feat-graduate-flags-wave7` (off `origin/main` `c6667ebad`)
 - **Decision:** `2026-12-09-graduate-flags-to-core-with-options` (Paul: "I don't want so much to be behind flags. I want them in core").
 

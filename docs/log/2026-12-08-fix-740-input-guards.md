@@ -1,6 +1,6 @@
 # 2026-12-08: Runtime guards for `@arcward/input` (`#740`)
 
-Author: `[antigravity hydrogen-l-tf-xhigh]`
+Author: `[antigravity]`
 Issue: `#740` (`found`, `bug`, `size-S`)
 Branch: `antigravity/fix-740-input-guards`
 

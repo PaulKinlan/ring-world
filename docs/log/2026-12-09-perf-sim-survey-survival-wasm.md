@@ -1,6 +1,6 @@
 # Log — `perf(sim/survival,wasm)`: Zero-Import `3,111 B` WAT/WASM Survival Horizon & Batch Kernel (`Refs #736`)
 
-**Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+**Tool:** Antigravity (`[antigravity]`)
 **Branch / Issue:** `antigravity/perf-sim-survey-survival-wasm` · `Refs #736`
 
 ## Profiling Decision (`survey` vs `survival`)

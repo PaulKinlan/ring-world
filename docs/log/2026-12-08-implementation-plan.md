@@ -1,4 +1,4 @@
-# 2026-12-08: implementation plan and task breakdown (Claude, Opus 5.5)
+# 2026-12-08: implementation plan and task breakdown (Claude)
 
 - Paul asked for a concrete implementation plan and a breakdown into async tasks that
   many agents can build in parallel. Wrote `docs/plan/2026-12-08-implementation-plan.md`

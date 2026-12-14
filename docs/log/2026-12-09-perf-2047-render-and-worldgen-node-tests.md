@@ -1,6 +1,6 @@
 # #2047 CI Speedup Batch 6: `@arcward/render` & Remaining `@arcward/worldgen` Node Tests
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-09
 - **Refs:** `#2047`
 - **Branch:** `antigravity/perf-2047-render-and-worldgen-node-tests`

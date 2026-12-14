@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Temporal Resolve (TAA) Pipeline Polish (`packages/render/src/resolve/**`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`  
+**Tool:** Antigravity, swarm worker `bank-lip`  
 **Branch:** `antigravity/feat-render-resolve-polish`
 
 ## What I Did

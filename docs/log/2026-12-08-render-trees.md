@@ -1,6 +1,6 @@
 # 2026-12-08 — `render-trees` (`#85`)
 
-- **Tool / model:** Antigravity (`gemini-pro` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/render-trees-85` (branched from `68c4b3f`, merged `origin/main` `49cf21a`)
 - **Task spec:** [docs/tasks/render-trees.md](../tasks/render-trees.md)
 - **Issue / Draft PR:** `#85` / PR `#344` (`Refs #85`; held as draft until upstream `#82` PR `#305` and `#83` PR `#335` merge)

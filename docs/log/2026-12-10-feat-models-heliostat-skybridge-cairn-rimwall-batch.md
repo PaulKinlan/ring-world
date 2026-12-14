@@ -1,6 +1,6 @@
 # 2026-12-10 — 111+ Showcase Wave Batch #3: Salt Flat Solar Heliostat, Mangrove Canopy Skybridge Pylon, Alpine Glacier Weather Cairn & Starlight Rimwall Signal Beacon
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-heliostat-skybridge-cairn-rimwall-batch`
 - **Scope:** Strictly `tools/models/generate/**` + this session log (zero `assets/`, `packages/`, or `pnpm-lock.yaml` edits). Completes the 10-model `110 -> 120` generator cohort ahead of the atomic `110 -> 120` live committed GLB publish PR.
 

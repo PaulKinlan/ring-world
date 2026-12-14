@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1893: Harden `render/digging` WASM bounds/traps, atlas-pool & pass destroy/view cleanup, bind-group cache commit & conditional foundation noise
 
-- **Agent / tool:** antigravity gemini-4-neon (`@terrain-fix`)
+- **Agent / tool:** antigravity previous model (`@terrain-fix`)
 - **Issue:** #1893
 - **Branch:** `antigravity/fix-1893-digging-guards`
 - **Owned files:** `packages/render/src/digging/{wasm/runtime.ts,atlas-pool.ts,pass.ts,digging.wgsl,atlas-pool.test.ts,pass.test.ts,surface-nets.test.ts}`

@@ -1,6 +1,6 @@
 # 2026-12-10 — M3-D Caves: Multi-Tile Option B `3L+3W` Exclusion & Full 24/24 Generator Profiles
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-worldgen-caves-optionb-24gen`
 - **Scope:** `packages/worldgen/src/caves/{profiles.ts,types.ts,entrances.ts,sdf.ts,index.ts,public.ts,caves-v2.test.ts}` + `docs/log/2026-12-10-feat-m3-worldgen-caves-optionb-24gen.md` (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, `packages/worldgen/src/generators/`, or `pnpm-lock.yaml`).
 

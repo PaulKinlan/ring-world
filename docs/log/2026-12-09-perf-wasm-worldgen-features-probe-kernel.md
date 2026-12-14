@@ -1,6 +1,6 @@
 # 2026-12-09 WAT/WASM Kernel: `@arcward/worldgen` `features/probe` Waterfall Filter
 
-Tool & model: `[antigravity gemini-flash]` (`worldgen-terrain` swarm worker)
+Tool & model: `[antigravity]` (`worldgen-terrain` swarm worker)
 
 ## Scope & Decision Summary
 

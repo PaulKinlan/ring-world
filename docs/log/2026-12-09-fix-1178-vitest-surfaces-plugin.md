@@ -1,6 +1,6 @@
 # 2026-12-09 — Mount `surfaces(repo)` plugin in `@arcward/web` Vitest configs (`#1178`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+**Agent:** `[antigravity]` (`visual-qa`)
 **Issue:** `#1178`
 
 ## What changed

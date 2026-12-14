@@ -1,6 +1,6 @@
 # Session log — Issue #1632: TerrainPass.prepass() Apple Metal 3 optimization (`Refs #794`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-1632-terrain-prepass` (base merged with `origin/main@48ea3c88`)
 - **Issue:** `Closes #1632`, `Refs #794`

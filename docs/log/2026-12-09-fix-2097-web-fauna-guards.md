@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2097: Web Fauna Departing-Key Clear, Hotkey, Interval, Guide & Bridge Guards
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent / Model:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #2097
 - **Branch:** `antigravity/fix-2097-web-fauna-guards`
 

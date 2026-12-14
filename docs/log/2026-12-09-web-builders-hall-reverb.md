@@ -1,7 +1,7 @@
 # Log: Wire Builders' Hall Metallic Reverb (`hallResonance`) into `?flags=audio-soundscape` (#1750)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1750` (follow-up from `#4161` building on merged `#1569` Builders' Hall metallic reverb in `@arcward/audio`)
 - **Branch:** `antigravity/feat-web-builders-hall-reverb`
 

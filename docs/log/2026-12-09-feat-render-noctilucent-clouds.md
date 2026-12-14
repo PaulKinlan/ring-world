@@ -1,6 +1,6 @@
 # 2026-12-09 — Deep-Twilight Electric-Blue Mesospheric Noctilucent Wave Clouds (`?flags=noctilucent-clouds`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-noctilucent-clouds`
 - **Flag & Order:** `?flags=noctilucent-clouds`, unused `PASS_ORDER.clouds + 56` (`366`, strictly after `cliff-spray` `365` and strictly before `PASS_ORDER.resolve` `800`).
 

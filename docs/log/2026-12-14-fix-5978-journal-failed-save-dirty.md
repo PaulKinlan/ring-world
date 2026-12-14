@@ -1,7 +1,7 @@
 # Session Log: Retain dirty expedition journal entries after failed save (#5978)
 
 - **Date:** 2026-12-14
-- **Author:** `[antigravity gemini-4-hydrogen (render-taa)]`
+- **Author:** `[antigravity (render-taa)]`
 - **Issue:** `#5978`
 
 ## Problem

@@ -1,6 +1,6 @@
 # 2026-12-09 — Couple `@arcward/worldgen` natural 3D caves, skylights, and flooded chambers into `?flags=underground-caves` (`#1410`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@scale-specs`)
+- **Tool:** `[antigravity]` (`@scale-specs`)
 - **Issue:** Closes `#1410`
 - **Branch:** `antigravity/feat-1410-web-natural-caves-acoustics`
 

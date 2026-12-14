@@ -1,6 +1,6 @@
 # Fix #659: `worldgen/life` infinite recursion/loop guards and non-finite/non-integer validation
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `terrain-fix`)
+- **Tool:** Antigravity (swarm worker `terrain-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #659
 - **Branch:** `antigravity/fix-659-worldgen-life-guards`

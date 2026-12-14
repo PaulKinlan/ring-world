@@ -1,6 +1,6 @@
 # 2026-12-08 — `render-post` (#155): Exposure, bloom, tone map and grade
 
-- **Tool / model:** Antigravity (`gemini-pro` / `auto`, worker `@render-post`)
+- **Tool:** Antigravity (`auto`, worker `@render-post`)
 - **Issue:** #155 (`docs/tasks/render-post.md`)
 - **Branch:** `antigravity/render-post-155` (branched from `main` `68c4b3f`)
 - **PR:** #348 (draft, `Closes #155` — held draft until `#151` PR #334 and `#152` `render-hifi-integration` land on `main`)

@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(render/shadows)`: CascadeShadowPart far-cascade stagger, HeightfieldPart exact local early-out & ContactShadowPass Metal 3 optimizations (`Refs #736`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`@render-taa`)
+- **Tool:** `[antigravity]` (`@render-taa`)
 - **Branch:** `antigravity/perf-736-render-shadows` (fast-forwarded to `origin/main@c2abd818`)
 - **Scope:** Strictly `packages/render/src/shadows/**` + this log (`0` edits to `packages/core`, `packages/render/src/index.ts`, `tools/bench/`, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Scale Guide v2 (Compass `+8 px` clearance, 3-tier top-center yield stack, 4-selector Clean View, `390x844` mobile clamp, `forced-colors` & O'Neill Option B `3L+3W` honesty)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`, PR `#94`)
+- **Agent:** `[antigravity]` (`markings-ui`, PR `#94`)
 - **Branch:** `antigravity/feat-scale-guide-v2-yield-clean-optionb-mobile`
 - **Scope (`7` files):**
   - `apps/web/src/scale-guide/math.ts`

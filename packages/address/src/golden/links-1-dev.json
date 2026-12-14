@@ -6109,7 +6109,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:5fb63e5c0957937c:1865d9f2f0920ec9",
+      "ringKey": "1-dev:5fb63e5c0957937c:0ed7ed69904c7546",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6184,7 +6184,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:5fb63e5c0957937c:1865d9f2f0920ec9",
+      "ringKey": "1-dev:5fb63e5c0957937c:0ed7ed69904c7546",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6261,7 +6261,7 @@
         "y": -59.078
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:5fb63e5c0957937c:1865d9f2f0920ec9",
+      "ringKey": "1-dev:5fb63e5c0957937c:0ed7ed69904c7546",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6338,7 +6338,7 @@
         "y": -4.73
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:5fb63e5c0957937c:1865d9f2f0920ec9",
+      "ringKey": "1-dev:5fb63e5c0957937c:0ed7ed69904c7546",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6416,7 +6416,7 @@
         "t": 0
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:5fb63e5c0957937c:1865d9f2f0920ec9",
+      "ringKey": "1-dev:5fb63e5c0957937c:0ed7ed69904c7546",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6490,7 +6490,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:a8cafdea1f197e80:3838a7d10a133196",
+      "ringKey": "1-dev:a8cafdea1f197e80:855d37d76a48b02d",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6565,7 +6565,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:a8cafdea1f197e80:3838a7d10a133196",
+      "ringKey": "1-dev:a8cafdea1f197e80:855d37d76a48b02d",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6642,7 +6642,7 @@
         "y": 62.419
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:a8cafdea1f197e80:3838a7d10a133196",
+      "ringKey": "1-dev:a8cafdea1f197e80:855d37d76a48b02d",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6719,7 +6719,7 @@
         "y": -1.345
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:a8cafdea1f197e80:3838a7d10a133196",
+      "ringKey": "1-dev:a8cafdea1f197e80:855d37d76a48b02d",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6797,7 +6797,7 @@
         "t": 0
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:a8cafdea1f197e80:3838a7d10a133196",
+      "ringKey": "1-dev:a8cafdea1f197e80:855d37d76a48b02d",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6872,7 +6872,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:2bc92a6814d3d70e:88ad26a790973b59",
+      "ringKey": "1-dev:2bc92a6814d3d70e:cc557439cd887ae0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -6950,7 +6950,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:2bc92a6814d3d70e:88ad26a790973b59",
+      "ringKey": "1-dev:2bc92a6814d3d70e:cc557439cd887ae0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7030,7 +7030,7 @@
         "y": 62.771
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:2bc92a6814d3d70e:88ad26a790973b59",
+      "ringKey": "1-dev:2bc92a6814d3d70e:cc557439cd887ae0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7110,7 +7110,7 @@
         "y": 17.002
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:2bc92a6814d3d70e:88ad26a790973b59",
+      "ringKey": "1-dev:2bc92a6814d3d70e:cc557439cd887ae0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7191,7 +7191,7 @@
         "t": 0
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:2bc92a6814d3d70e:88ad26a790973b59",
+      "ringKey": "1-dev:2bc92a6814d3d70e:cc557439cd887ae0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7268,7 +7268,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:54ab43515d4b7ee8:c8a95014a30f6cf1",
+      "ringKey": "1-dev:54ab43515d4b7ee8:1a343742ec3bc5db",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7346,7 +7346,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:54ab43515d4b7ee8:c8a95014a30f6cf1",
+      "ringKey": "1-dev:54ab43515d4b7ee8:1a343742ec3bc5db",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7426,7 +7426,7 @@
         "y": -34.091
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:54ab43515d4b7ee8:c8a95014a30f6cf1",
+      "ringKey": "1-dev:54ab43515d4b7ee8:1a343742ec3bc5db",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7506,7 +7506,7 @@
         "y": 1.1
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:54ab43515d4b7ee8:c8a95014a30f6cf1",
+      "ringKey": "1-dev:54ab43515d4b7ee8:1a343742ec3bc5db",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7587,7 +7587,7 @@
         "t": 0
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:54ab43515d4b7ee8:c8a95014a30f6cf1",
+      "ringKey": "1-dev:54ab43515d4b7ee8:1a343742ec3bc5db",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -7663,7 +7663,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:0db6606ac0bd52ac:7fc704f05b502c89",
+      "ringKey": "1-dev:0db6606ac0bd52ac:20174fbe7c666c95",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -7738,7 +7738,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:0db6606ac0bd52ac:7fc704f05b502c89",
+      "ringKey": "1-dev:0db6606ac0bd52ac:20174fbe7c666c95",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -7815,7 +7815,7 @@
         "y": 34.319
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:0db6606ac0bd52ac:7fc704f05b502c89",
+      "ringKey": "1-dev:0db6606ac0bd52ac:20174fbe7c666c95",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -7892,7 +7892,7 @@
         "y": 20.888
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:0db6606ac0bd52ac:7fc704f05b502c89",
+      "ringKey": "1-dev:0db6606ac0bd52ac:20174fbe7c666c95",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -7970,7 +7970,7 @@
         "t": 0
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:0db6606ac0bd52ac:7fc704f05b502c89",
+      "ringKey": "1-dev:0db6606ac0bd52ac:20174fbe7c666c95",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -8044,7 +8044,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:3af351ddd0465bac:36f4dc46652d5a0b",
+      "ringKey": "1-dev:3af351ddd0465bac:dc4042c37003d92b",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -8119,7 +8119,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:3af351ddd0465bac:36f4dc46652d5a0b",
+      "ringKey": "1-dev:3af351ddd0465bac:dc4042c37003d92b",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -8196,7 +8196,7 @@
         "y": -56.339
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:3af351ddd0465bac:36f4dc46652d5a0b",
+      "ringKey": "1-dev:3af351ddd0465bac:dc4042c37003d92b",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -8273,7 +8273,7 @@
         "y": -35.297
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:3af351ddd0465bac:36f4dc46652d5a0b",
+      "ringKey": "1-dev:3af351ddd0465bac:dc4042c37003d92b",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -8351,7 +8351,7 @@
         "t": 0
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:3af351ddd0465bac:36f4dc46652d5a0b",
+      "ringKey": "1-dev:3af351ddd0465bac:dc4042c37003d92b",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 7822.78376285284,
@@ -8425,7 +8425,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:45c593c4d5503779:157150893f49d248",
+      "ringKey": "1-dev:45c593c4d5503779:bd22c6f448ba20e9",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -8500,7 +8500,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:45c593c4d5503779:157150893f49d248",
+      "ringKey": "1-dev:45c593c4d5503779:bd22c6f448ba20e9",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -8577,7 +8577,7 @@
         "y": 20.766
       },
       "sector": [2, 0],
-      "ringKey": "1-dev:45c593c4d5503779:157150893f49d248",
+      "ringKey": "1-dev:45c593c4d5503779:bd22c6f448ba20e9",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -8614,21 +8614,21 @@
           "u": 20766,
           "heightM": -58.44416402717833,
           "province": [0, 6, 0],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 473880,
           "u": 20766,
           "heightM": -69.28665496377533,
           "province": [0, 6, 0],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 473380,
           "u": 20266,
           "heightM": -62.60643272468877,
           "province": [0, 6, 0],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         }
       ]
     },
@@ -8654,7 +8654,7 @@
         "y": -11.702
       },
       "sector": [2, 1],
-      "ringKey": "1-dev:45c593c4d5503779:157150893f49d248",
+      "ringKey": "1-dev:45c593c4d5503779:bd22c6f448ba20e9",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -8691,21 +8691,21 @@
           "u": 178834,
           "heightM": -141.49828849240225,
           "province": [0, 7, 1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 532889,
           "u": 178834,
           "heightM": -140.67100910422084,
           "province": [0, 7, 1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 532389,
           "u": 178334,
           "heightM": -141.68599352056168,
           "province": [0, 7, 1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         }
       ]
     },
@@ -8732,7 +8732,7 @@
         "t": 0.125
       },
       "sector": [1, -1],
-      "ringKey": "1-dev:45c593c4d5503779:157150893f49d248",
+      "ringKey": "1-dev:45c593c4d5503779:bd22c6f448ba20e9",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -8806,7 +8806,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:d416e997c3aa3557:341501d33ab949c5",
+      "ringKey": "1-dev:d416e997c3aa3557:415aa38dd0e7e10c",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -8881,7 +8881,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:d416e997c3aa3557:341501d33ab949c5",
+      "ringKey": "1-dev:d416e997c3aa3557:415aa38dd0e7e10c",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -8958,7 +8958,7 @@
         "y": 1.962
       },
       "sector": [2, 0],
-      "ringKey": "1-dev:d416e997c3aa3557:341501d33ab949c5",
+      "ringKey": "1-dev:d416e997c3aa3557:415aa38dd0e7e10c",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -8995,14 +8995,14 @@
           "u": 1962,
           "heightM": -0.033678749043843936,
           "province": [3, 0, -1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 9212,
           "u": 1962,
           "heightM": -10.071962414902657,
           "province": [3, 0, -1],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 8712,
@@ -9035,7 +9035,7 @@
         "y": -48.664
       },
       "sector": [0, 1],
-      "ringKey": "1-dev:d416e997c3aa3557:341501d33ab949c5",
+      "ringKey": "1-dev:d416e997c3aa3557:415aa38dd0e7e10c",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -9113,7 +9113,7 @@
         "t": 0.25
       },
       "sector": [2, -1],
-      "ringKey": "1-dev:d416e997c3aa3557:341501d33ab949c5",
+      "ringKey": "1-dev:d416e997c3aa3557:415aa38dd0e7e10c",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 88658.21597899885,
@@ -9150,21 +9150,21 @@
           "u": -145821,
           "heightM": -48.291424105625055,
           "province": [4, 7, -2],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 534039,
           "u": -145821,
           "heightM": -38.958463030364584,
           "province": [4, 7, -2],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         },
         {
           "absS": 533539,
           "u": -146321,
           "heightM": -48.71699379986816,
           "province": [4, 7, -2],
-          "water": ["sea", 0]
+          "water": ["river", 0]
         }
       ]
     },
@@ -9182,7 +9182,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:2c7db2f07869b067:14badf15624327e4",
+      "ringKey": "1-dev:2c7db2f07869b067:a9e30dc622cd8460",
       "corrected": {
         "ringClass": "bishop",
         "ends": "caps",
@@ -9242,7 +9242,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:2c7db2f07869b067:14badf15624327e4",
+      "ringKey": "1-dev:2c7db2f07869b067:a9e30dc622cd8460",
       "corrected": {
         "ringClass": "bishop",
         "ends": "caps",
@@ -9304,7 +9304,7 @@
         "y": 63.716
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:2c7db2f07869b067:14badf15624327e4",
+      "ringKey": "1-dev:2c7db2f07869b067:a9e30dc622cd8460",
       "corrected": {
         "ringClass": "bishop",
         "ends": "caps",
@@ -9361,7 +9361,7 @@
         "flags": []
       },
       "sector": null,
-      "ringKey": "1-dev:1b5aebbbdfbf7cf7:f9ce000c16195e53",
+      "ringKey": "1-dev:1b5aebbbdfbf7cf7:fdf4712832051b73",
       "corrected": {
         "ends": "caps"
       },
@@ -9415,7 +9415,7 @@
         "sector": "ba-bil"
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:1b5aebbbdfbf7cf7:f9ce000c16195e53",
+      "ringKey": "1-dev:1b5aebbbdfbf7cf7:fdf4712832051b73",
       "corrected": {
         "ends": "caps"
       },
@@ -12586,7 +12586,7 @@
         "y": 0
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:e6906052a22cc368:9260c91268a48bc2",
+      "ringKey": "1-dev:e6906052a22cc368:69d8a83f55adadb0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -12663,7 +12663,7 @@
         "y": 0
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:e6906052a22cc368:9260c91268a48bc2",
+      "ringKey": "1-dev:e6906052a22cc368:69d8a83f55adadb0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -12740,7 +12740,7 @@
         "y": 131.072
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:e6906052a22cc368:9260c91268a48bc2",
+      "ringKey": "1-dev:e6906052a22cc368:69d8a83f55adadb0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,
@@ -12817,7 +12817,7 @@
         "y": -393.216
       },
       "sector": [0, 0],
-      "ringKey": "1-dev:e6906052a22cc368:9260c91268a48bc2",
+      "ringKey": "1-dev:e6906052a22cc368:69d8a83f55adadb0",
       "corrected": {
         "ringClass": "bishop",
         "radiusM": 3259.493234522017,

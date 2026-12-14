@@ -1,7 +1,7 @@
 # Session Log: Fix Non-PoT Cylinder Coarse-LOD `wrappedTs` Across All 7 Remaining World Generators (`#2840`, `#2967`, `#2928`, `#3000`)
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-2840-2967-worldgen-nonpot-wrapped-ts`
 - **Issues:** `Closes #2840`, `Closes #2967`, `Refs #2928`, `Refs #3000`
 - **Scope:** Strictly inside `packages/worldgen/src/generators/**` + this log (zero edits to `registry.ts`, `public.ts`, `packages/core`, `packages/render/`, `apps/`, or `pnpm-lock.yaml`).

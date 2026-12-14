@@ -1,6 +1,6 @@
 # 2026-12-11 — Wire `renderGroves.subscribe` to `safePatchOverview` (#5279)
 
-- **Agent:** Antigravity (`gemini-4-neon-high`, `render-post`)
+- **Agent:** Antigravity (`render-post`)
 - **Issue:** #5279 (`Refs #5202, #5133`)
 - **Branch:** `antigravity/perf-5279-arch-groves-patch-overview`
 

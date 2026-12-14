@@ -1,6 +1,6 @@
 # 2026-12-09 — High-Peak Sunset & Sunrise Rose-Coral Alpenglow Atmospheric Halo (`?flags=summit-alpenglow`)
 
-- **Tool & model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool & model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-summit-alpenglow`
 - **Pass order:** `PASS_ORDER.clouds + 74` (`384`, strictly after `meadow-butterflies` `383` and well before `PASS_ORDER.resolve` `800`)
 - **Files added (`6` brand-new files; zero edits to `packages/core`, `twilight-arch/`, `lenticular-caps/`, `alpine-spindrift/`, or `pnpm-lock.yaml`):**

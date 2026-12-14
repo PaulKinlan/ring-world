@@ -1,4 +1,4 @@
-# 2026-12-08: agent workflow and logging rules (Claude, Fable 5.2)
+# 2026-12-08: agent workflow and logging rules (Claude)
 
 - Paul asked that `AGENTS.md` make clear how other agents work on the project (take an
   issue, and so on), and that design docs, questions and decisions are all logged.

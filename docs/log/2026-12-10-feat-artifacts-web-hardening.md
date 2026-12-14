@@ -1,6 +1,6 @@
 # 2026-12-10 — Physical Artifacts Web Hardening: Shared `/w/` Permalinks, Safe Origins, OPFS Cap, Vacuum Silence, Clean View & Action/Render-Bridge Guards
 
-**Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Agent:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-artifacts-web-hardening`
 **Scope:** Strictly `apps/web/src/artifacts/{permalink.ts,store.ts,render-bridge.ts,boot.ts,store.test.ts,boot.test.ts}` + this log. Zero edits to `packages/core`, `packages/sim/`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

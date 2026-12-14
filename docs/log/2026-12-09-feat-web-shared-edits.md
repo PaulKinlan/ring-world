@@ -1,6 +1,6 @@
 # 2026-12-09 — Multiplayer Phase-3 Web Client Shared Edits & Rollback Bridge (`?flags=shared-edits`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-web-shared-edits`
 
 ## Summary (`docs/design/37-mcp-webmcp-and-shared-worlds.md`)

@@ -1,6 +1,6 @@
 # 2026-12-09 — Diegetic Rising Thermal Updraft Ribbons (`?flags=thermal-plumes`)
 
-- **Agent:** Antigravity (`gemini-4-neon`, swarm worker `bank-lip`)
+- **Agent:** Antigravity (swarm worker `bank-lip`)
 - **Branch:** `antigravity/feat-render-thermal-plumes-diegetic`
 - **Scope:** Strictly inside `packages/render/src/thermal-plumes/**` + this session log (zero edits to `packages/core`, `apps/web`, `packages/sim`, `packages/worldgen`, or `pnpm-lock.yaml`).
 

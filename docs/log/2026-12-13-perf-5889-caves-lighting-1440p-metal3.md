@@ -1,6 +1,6 @@
 # 2026-12-13 — Perf: `CavesLightingPass` 1440p Metal 3 budget (#5889)
 
-**Owner:** `[antigravity opus-5.5-high]`
+**Owner:** `[antigravity]`
 **Issue:** #5889
 
 ## Scope

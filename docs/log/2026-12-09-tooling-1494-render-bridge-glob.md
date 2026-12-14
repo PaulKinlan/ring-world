@@ -1,6 +1,6 @@
 # 2026-12-09 — `tooling-1494-render-bridge-glob` (`#1494`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1494` (3/3 Dev-Flow Retrospective v2 tooling improvement)
 - **Branch:** `antigravity/feat-1494-render-bridge-glob`
 

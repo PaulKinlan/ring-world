@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Modular Shelter Building v3 (`apps/web/src/building/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-m5-web-building-v3`
 - **Tracking:** `Refs #1382`, `Refs #1370`, `Refs #2219`, `Refs #331` (board `#5185`)
 - **Owned files touched:** `apps/web/src/building/biome-hints.ts`, `apps/web/src/building/enclosure.ts`, `apps/web/src/building/types.ts`, `apps/web/src/building/boot.ts`, `apps/web/src/building/enclosure.test.ts`, `apps/web/src/building/building-v3.browser.test.ts`, `docs/log/2026-12-10-feat-m5-web-building-v3.md` (zero edits to `apps/web/src/flags/`, `packages/core`, `packages/ui/`, `packages/sim/`, or `pnpm-lock.yaml`).

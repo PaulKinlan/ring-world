@@ -1,6 +1,6 @@
 # 2026-12-08: Decoupled `CloudsPass` -> `ShadowResources` and `frame.cloudShadow` wiring (`Refs #159`)
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 - **Ref:** `#159` (`render-clouds` follow-up after `PR #366`)
 - **Branch:** `antigravity/feat-159-cloud-shadow-wiring`
 

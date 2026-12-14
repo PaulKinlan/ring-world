@@ -2,7 +2,7 @@
 
 - **Refs:** #5375, #4853
 - **Task Spec:** `docs/tasks/web-lore-approach-whispers.md` (Track A Wave 31)
-- **Owner:** `render-terrain` (`[antigravity hydrogen-l-tf-high]`)
+- **Owner:** `render-terrain` (`[antigravity]`)
 - **Files owned:** `apps/web/src/lore-decoder/**`, `docs/log/2026-12-12-feat-5375-lore-approach-whispers.md`
 
 ## Changes

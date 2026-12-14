@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `packages/render/src/resolve/pass.ts` TAA reset commit, sync pipeline fallback, and lost-device `destroy()` (`#1744`)
 
-- **Author:** `[antigravity gemini-4-neon]` (contracts)
+- **Author:** `[antigravity]` (contracts)
 - **Issue:** `#1744`
 
 ## Changes

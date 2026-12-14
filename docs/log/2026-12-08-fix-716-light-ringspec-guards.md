@@ -1,6 +1,6 @@
 # 2026-12-08: Fix artificial axis ray normalization, spectacle non-finite/degenerate guards, and ringspec guards (#716)
 
-**Tool / model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #716  
 **Branch:** `antigravity/fix-716-light-ringspec-guards`
 

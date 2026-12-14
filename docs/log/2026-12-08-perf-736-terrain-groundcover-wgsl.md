@@ -1,6 +1,6 @@
 # 2026-12-08 — Apple Metal 3 WGSL optimizations for `terrain/*.wgsl` and `groundcover/*.wgsl` (`Refs #736`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/perf-736-terrain-groundcover-wgsl`
 - **Issue:** `Refs #736` (100% strictly `.wgsl`-only slice across `packages/render/src/terrain/*.wgsl` and `packages/render/src/groundcover/*.wgsl`)
 

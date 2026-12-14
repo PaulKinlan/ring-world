@@ -1,6 +1,6 @@
 # 2026-12-13 — Perf: `CavesLightingPass` coalesced 1440p path (#5956)
 
-**Owner:** `[antigravity opus-5.5-high]`
+**Owner:** `[antigravity]`
 **Issue:** #5956
 
 ## Scope

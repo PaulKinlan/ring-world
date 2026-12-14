@@ -1,6 +1,6 @@
 # 2026-12-10 — COOP/COEP-Safe Service Worker + Real Asset Cache (`apps/web`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, Rank #2 from `#7291`)  
+**Tool:** `[antigravity]` (`@terrain-fix`, Rank #2 from `#7291`)  
 **Branch:** `antigravity/feat-web-coop-coep-service-worker`
 
 ## What changed

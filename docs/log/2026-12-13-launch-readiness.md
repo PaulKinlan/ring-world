@@ -1,6 +1,6 @@
 # 2026-12-13 Launch readiness: state, decisions and tasks
 
-Thread "Get ready for launch" (Claude Opus 5.5). Paul asked to start on the larger
+Thread "Get ready for launch" (Claude). Paul asked to start on the larger
 remaining items; this one covers the before-launch checklist (#4856), accessibility
 settings (#4857) and persistent storage (#4858).
 

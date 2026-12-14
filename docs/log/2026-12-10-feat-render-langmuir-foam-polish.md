@@ -1,6 +1,6 @@
 # 2026-12-10 — Langmuir Foam Pass Polish (`?flags=langmuir-foam`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 **Branch:** `antigravity/feat-render-langmuir-foam-polish`
 **Owned scope:** `packages/render/src/langmuir-foam/**` + this log file.
 

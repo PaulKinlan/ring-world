@@ -1,6 +1,6 @@
 # 2026-12-10 — 101+ Showcase Wave Batch #1: `orbital-ring-arch-gate` & `coral-atoll-tide-pavilion`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-orbital-gate-coral-pavilion`
 - **Scope:** Strictly `tools/models/generate/{orbital-ring-arch-gate.ts,coral-atoll-tide-pavilion.ts,m3-m6-orbital-gate-coral-pavilion.test.ts}` and this log file. Zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`.
 

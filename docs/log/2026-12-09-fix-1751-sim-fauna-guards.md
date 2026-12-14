@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1751: `sim/fauna` flag-disable/degenerate-ring reset, `NaN` `seasonPhaseAt` fix & scatter/steering guards
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Issue:** #1751
 - **Branch:** `antigravity/fix-1751-sim-fauna-guards`
 

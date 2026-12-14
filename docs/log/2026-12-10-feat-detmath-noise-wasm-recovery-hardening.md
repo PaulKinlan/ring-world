@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/detmath` + `@arcward/noise` WASM runtime recovery, seeding & mid-batch fallback hardening
 
-- **Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-detmath-noise-wasm-recovery-hardening`
 - **Scope:**
   - `packages/detmath/src/wasm/runtime.ts`

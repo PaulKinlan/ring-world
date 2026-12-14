@@ -1,6 +1,6 @@
 # 2026-12-10 — End-Cap Atmospheric Veil Render Pass Polish (`?flags=endcap-veil`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-endcap-veil-polish`
 **Scope:** `packages/render/src/endcap-veil/{model.ts,endcap-veil.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

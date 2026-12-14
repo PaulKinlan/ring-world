@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-1415-overview-plants-wasm` (`packages/worldgen/src/overview/plants/**`)
 
-**Agent:** `[antigravity gemini-flash]`
+**Agent:** `[antigravity]`
 **Closes:** `#1415`
 
 ## Summary

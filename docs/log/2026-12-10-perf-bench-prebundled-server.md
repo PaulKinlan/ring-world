@@ -1,6 +1,6 @@
 # 2026-12-10 — Pre-bundled static server + parallel launch for `pnpm bench` (#11886)
 
-- **Agent:** Antigravity (`gemini-flash`, `@render-sky`)
+- **Agent:** Antigravity (`@render-sky`)
 - **Branch:** `antigravity/perf-bench-prebundled-server`
 - **Task:** Proposal #1 from the dev-flow / check speedup audit — replace per-run unbundled Vite dev transforms during `pnpm bench`, `--gpu-check` specs, and `--flash-check` with a single `vite.build` bundle served via an immutable static server, launched concurrently with Chromium.
 

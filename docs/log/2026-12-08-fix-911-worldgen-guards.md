@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 — `fix-911-worldgen-guards` (`#911`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`, swarm worker `worldgen-terrain`)
+- **Tool:** Antigravity (swarm worker `worldgen-terrain`)
 - **Issue / PR:** `#911` (`bug`, `found`, `size-S`), `PR #912` (`Closes #911`)
 - **Scope:** Strictly `packages/worldgen/src/{ecology,life,climate}/` + `docs/log/2026-12-08-fix-911-worldgen-guards.md` (disjoint from `#899` / `PR #909` `terrain/`).
 

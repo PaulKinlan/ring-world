@@ -2,7 +2,7 @@
 
 - **Issues:** `Refs #5376`
 - **Branch:** `antigravity/perf-5376-js-wins-revert-noise-and-sim-dead-wasm`
-- **Agent:** `[antigravity gemini-4-hydrogen]`
+- **Agent:** `[antigravity]`
 
 ## Summary
 

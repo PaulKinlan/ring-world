@@ -1,6 +1,6 @@
 # Session Log: Wire Shared SwiftShader Adapter Tier Guard Into Remaining Browser Benchmarks (`Refs #1496, #2046`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`), swarm worker `player-controller`
+- **Tool:** Antigravity, swarm worker `player-controller`
 - **Branch:** `antigravity/feat-1496-2046-swiftshader-test-guard` (rebased onto `origin/main` @ `84ef49257`)
 - **Scope (`14` files — `0` overlap with any open PR; dropped `habitat-lights/pass.browser.test.ts` for `#3778` and `meadow-fireflies/pass.browser.test.ts` for `#3806`):**
   - `packages/render/src/alpine-spindrift/pass.browser.test.ts`

@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1101` PR 2/3: Terrain Streaming Velocity-Bias & Craft Corridor Prefetch Wiring
 
-- **Tool / model:** `[antigravity gemini-4-neon-high]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `#1101` (`Refs #1101`, `Refs #331`) — PR 2/3 (wires `packages/render/src/craft/lookahead.ts` from `#1186` into `TileStreamer`, `TerrainPass`, and `Renderer` strictly behind `?flags=craft`; PR 3/3 wires `apps/web/src/craft/lookahead.ts` into `worldgen-link.ts` + `workers/render.ts` once `#1193` merges and closes `#1101`).
 - **Branch:** `antigravity/feat-1101-craft-lod-lookahead-p2`
 

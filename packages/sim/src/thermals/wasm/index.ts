@@ -224,48 +224,60 @@ function packColumnsRange(
   end: number,
   circumferenceM: number,
 ): number {
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const hasTileWrap = Number.isFinite(tilesPerRing) && tilesPerRing > 0;
   const pool = getTrustedThermalColumnPool(columns);
   if (pool) {
     let valid = 0;
+    const pTs0 = pool.ts0;
+    const pS = pool.s;
+    const pU = pool.u;
+    const pH = pool.h;
+    const pRad = pool.radiusM;
+    const pHeight = pool.heightM;
+    const pLift = pool.peakLiftMps;
+    const pCond = pool.conditionScale;
+    const pKind = pool.kindCode;
     for (let i = start; i < end; i++) {
-      const ts0 = pool.ts0[i] ?? Number.NaN;
-      const s = pool.s[i] ?? Number.NaN;
-      const u = pool.u[i] ?? Number.NaN;
-      const h = pool.h[i] ?? Number.NaN;
-      const radiusM = pool.radiusM[i] ?? 0;
-      const heightM = pool.heightM[i] ?? 0;
-      const peakLiftMps = pool.peakLiftMps[i] ?? 0;
-      const conditionScale = pool.conditionScale[i] ?? 0;
+      const ts0 = pTs0[i] ?? Number.NaN;
+      const s = pS[i] ?? Number.NaN;
+      const u = pU[i] ?? Number.NaN;
+      const h = pH[i] ?? Number.NaN;
+      const radiusM = pRad[i] ?? 0;
+      const heightM = pHeight[i] ?? 0;
+      const peakLiftMps = pLift[i] ?? 0;
+      const conditionScale = pCond[i] ?? 0;
       if (
         !Number.isFinite(ts0) ||
         !Number.isFinite(s) ||
         !Number.isFinite(u) ||
         !Number.isFinite(h) ||
-        !Number.isFinite(radiusM) ||
         !(radiusM > 0) ||
-        !Number.isFinite(heightM) ||
         !(heightM > 0) ||
-        !Number.isFinite(peakLiftMps) ||
         !(peakLiftMps > 0) ||
-        !Number.isFinite(conditionScale) ||
         !(conditionScale > 0)
       ) {
         continue;
       }
-      scratchColWrapPos.ts0 = ts0;
-      scratchColWrapPos.s = s;
-      scratchColWrapPos.u = u;
-      scratchColWrapPos.h = h;
-      const wrappedCol = wrapPosForWasm(scratchColWrapPos, circumferenceM, scratchWasmPos);
-      rt.colTs0[valid] = wrappedCol.ts0;
-      rt.colS[valid] = wrappedCol.s;
+      if (hasTileWrap && (ts0 < 0 || ts0 >= tilesPerRing || s < 0 || s >= TILE_BASE_M)) {
+        scratchColWrapPos.ts0 = ts0;
+        scratchColWrapPos.s = s;
+        scratchColWrapPos.u = u;
+        scratchColWrapPos.h = h;
+        const wrappedCol = wrapPosForWasm(scratchColWrapPos, circumferenceM, scratchWasmPos);
+        rt.colTs0[valid] = wrappedCol.ts0;
+        rt.colS[valid] = wrappedCol.s;
+      } else {
+        rt.colTs0[valid] = ts0;
+        rt.colS[valid] = s;
+      }
       rt.colU[valid] = u;
       rt.colH[valid] = h;
       rt.colRadius[valid] = radiusM;
       rt.colHeight[valid] = heightM;
       rt.colPeakLift[valid] = peakLiftMps;
       rt.colCondScale[valid] = conditionScale;
-      rt.colKind[valid] = pool.kindCode[i] ?? 0;
+      rt.colKind[valid] = pKind[i] ?? 0;
       valid++;
     }
     return valid;
@@ -367,6 +379,9 @@ export function evalThermalColumnsWasm(
         out.waterfallLift = 0;
         return true;
       }
+      if ((count & 1) !== 0 && count < THERMALS_WASM_MAX_COLS) {
+        rt.colRadius[count] = 0;
+      }
       rt.exports.evalThermalColumnsBatch(
         count,
         posTs0,
@@ -393,6 +408,9 @@ export function evalThermalColumnsWasm(
       const end = Math.min(total, start + THERMALS_WASM_MAX_COLS);
       const count = packColumnsRange(rt, columns, start, end, circumferenceM);
       if (count === 0) continue;
+      if ((count & 1) !== 0 && count < THERMALS_WASM_MAX_COLS) {
+        rt.colRadius[count] = 0;
+      }
       rt.exports.evalThermalColumnsBatch(
         count,
         posTs0,

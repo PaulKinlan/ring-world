@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1674: FaunaPass WGSL `pow(0)` UB, `internalSize.y` guard, partial-targets fallback & destroy/sync hardening
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Issue:** `#1674`
 - **Branch:** `antigravity/fix-1674-fauna-wgsl-lifecycle`
 

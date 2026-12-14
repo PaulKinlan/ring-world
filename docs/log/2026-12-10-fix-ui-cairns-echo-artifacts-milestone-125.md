@@ -1,6 +1,6 @@
 # 2026-12-10 — Milestone `#125`: Harden `ui/{cairns,echo-stones,artifacts}` exploration/lore HUD bundle (array caps, control-char sanitization, bottle travel rounding/overflow, 5-selector Clean View, IME `keyCode === 229` & runtime isolation)
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-cairns-echo-artifacts-milestone-125`
 
 ## What I did

@@ -1,6 +1,6 @@
 # Session log — 2026-12-09 — `feat-models-fjord-volcanic`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-fjord-volcanic`
 - **Base:** `origin/main` (`e1527dca`)
 

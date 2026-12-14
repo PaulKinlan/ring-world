@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix GPU lifecycle leaks & non-finite guards in atmosphere, atmosphere-hifi, vegetation-look & debug (#668)
 
-Tool/model: Antigravity (Gemini 4 Neon) (`testkit-fix` swarm worker)
+Tool/model: Antigravity (`testkit-fix` swarm worker)
 Issue: #668
 Branch: `antigravity/fix-668-render-atmo-debug-lifecycle`
 

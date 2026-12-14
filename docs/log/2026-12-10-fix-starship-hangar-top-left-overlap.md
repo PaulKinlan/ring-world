@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix Starship Hangar Top-Left Bare-`/` HUD Overlap
 
-Tool/model: `[antigravity gemini-4-neon]` (`visual-qa`)
+Tool/model: `[antigravity]` (`visual-qa`)
 
 ## Root Cause
 During live Chrome Apple Metal 3 visual regression testing on `/?flags=starship-hangar,photo-studio&t=0.42` (`1440x900`), `.aw-hangar-host` (`apps/web/src/starship-hangar/boot.ts`) sat at fixed `left: 14px; top: 204px;` (yielding only to `.aw-sky-patrol-hud` at `224px`). On bare `/`, the expanded `.aw-p-ring-picker` panel (`top: 12..208`) and `.aw-p-controls-hint` (`top: 216..309`) occupy the top-left rail, causing `.aw-hangar-host` to overlap both panels (`ix = 264, iy = 4` on `ring-picker`; `ix = 264, iy = 46` on `controls-hint`, covering the "Look up" prompt).

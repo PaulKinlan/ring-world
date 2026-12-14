@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase-4 Real Apple Metal 3 Optimization: ModelPass, TransitRidePass & WaterPass (Refs #736, #2280)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`, swarm worker `render-post`)
+- **Tool:** Antigravity (swarm worker `render-post`)
 - **Branch:** `antigravity/perf-736-render-models-transit-water-metal3`
 - **Scope:** Strictly `packages/render/src/{models,transit-ride,water}/*` + this log (`0` edits to `prepass/`, `packages/core`, `index.ts`, `public.ts`, or lockfiles).
 

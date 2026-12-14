@@ -1,6 +1,6 @@
 # 2026-12-09 — Test/Hardening #1875: harden `apps/web/src/echo-stones/boot.ts` & add `boot.test.ts`
 
-**Tool / model:** `[antigravity gemini-flash]` (`@render-sky`)
+**Tool:** `[antigravity]` (`@render-sky`)
 **Branch:** `antigravity/feat-web-echo-stones-tests` (off `origin/main@07dac03d`)
 **Issue:** `Closes #1875` (`Refs #193`)
 

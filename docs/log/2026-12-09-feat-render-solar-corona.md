@@ -1,6 +1,6 @@
 # 2026-12-09 — Ringworld Shadow-Square Eclipse Solar Corona Helmet-Streamers & Diamond-Ring Chromosphere (`?flags=solar-corona`)
 
-- **Tool & model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool & model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-solar-corona`
 - **Pass order:** `PASS_ORDER.clouds + 64` (`374`, strictly after `glacier-calving` `373` and well before `PASS_ORDER.resolve` `800`)
 - **Files added (`6` brand-new files; zero edits to `packages/core`, `sky/`, `shadow-squares/`, `sun-pillars/`, or `pnpm-lock.yaml`):**

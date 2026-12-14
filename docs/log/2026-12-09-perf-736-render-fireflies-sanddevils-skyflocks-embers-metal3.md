@@ -1,7 +1,7 @@
 # Performance & Guard Hygiene: Meadow Fireflies, Sand Devils, Sky Flocks & Volcanic Embers (Apple Metal 3)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`render-trees`, `#10009`, `Refs #736, #2280`)
+- **Agent:** `[antigravity]` (`render-trees`, `#10009`, `Refs #736, #2280`)
 - **Branch:** `antigravity/perf-736-render-fireflies-sanddevils-skyflocks-embers-metal3`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable World Generators: `desert-dunes-v1` & `glacial-icecap-v1` (`#2219`)
 
-**Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+**Agent:** `m2-craft` (`[antigravity]`)
 
 ## What was done
 

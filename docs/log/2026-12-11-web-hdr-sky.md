@@ -1,6 +1,6 @@
 # 2026-12-11: web-hdr-sky (#4894)
 
-Claude Code (Fable 5.2), thread "Build the HDR sky". Last of the four W1 tasks
+Claude Code, thread "Build the HDR sky". Last of the four W1 tasks
 (`docs/design/42-hdr-sky.md`). Flag-only: `?flags=hdr-sky`. Not on by default (choice H1,
 after Paul has looked at it on an HDR screen).
 

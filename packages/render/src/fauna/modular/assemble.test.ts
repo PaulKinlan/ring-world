@@ -11,6 +11,8 @@ import {
   FAUNA_VERTEX_FLOATS,
   type FaunaBodyPlan,
 } from '../types.ts';
+import { SplineMeshBuilder } from './mesh-builder.ts';
+import { addEllipsoid, addPlate } from './primitives.ts';
 import {
   assembleModularFaunaMesh,
   createSampleMorphologyGenome,
@@ -25,6 +27,7 @@ import {
   TAIL_TIP_KINDS,
   WING_OR_FIN_KINDS,
 } from './public.ts';
+import { addAirfoil } from './spline-kit.ts';
 
 function verifyMeshInvariants(mesh: ModularFaunaMesh, label: string): void {
   expect(mesh.vertexBytes, `${label}: vertexBytes`).toBe(FAUNA_VERTEX_BYTES);
@@ -369,5 +372,95 @@ describe('modular parametric spline-kit fauna assembler (#5675)', () => {
       `[modular-fauna] 3-LOD species compile: best=${timing.ms.toFixed(3)} ms (norm=${timing.normalisedMs.toFixed(3)} ms, factor=${timing.runnerFactor.toFixed(2)}, real budget=1.2 ms)`,
     );
     expect(timing.normalisedMs).toBeLessThan(12.0);
+  });
+
+  it('welds ellipsoid poles, lofts smooth contoured plates, and curves airfoils via Catmull-Rom (#6186)', () => {
+    // 1. Welded ellipsoid poles: exactly 1 shared vertex at z = +rz and z = -rz.
+    const bSphere = new SplineMeshBuilder();
+    bSphere.beginLod();
+    addEllipsoid(bSphere, [0, 0, 0], [0.2, 0.2, 0.2], {
+      part: 0,
+      segU: 10,
+      segV: 6,
+      tone: 0.5,
+      mat: FAUNA_MATERIAL_ID.body,
+    });
+    bSphere.finishLod(0, false);
+    let northCount = 0;
+    let southCount = 0;
+    for (let v = 0; v < bSphere.vertexCount; v++) {
+      const base = v * FAUNA_VERTEX_FLOATS;
+      const z = bSphere.verts[base + 2] ?? 0;
+      if (z > 0.199) {
+        northCount++;
+        expect(bSphere.verts[base + 6]).toBeGreaterThan(0.99);
+      } else if (z < -0.199) {
+        southCount++;
+        expect(bSphere.verts[base + 6]).toBeLessThan(-0.99);
+      }
+    }
+    expect(northCount).toBe(1);
+    expect(southCount).toBe(1);
+    expect(bSphere.indexCount / 3).toBe(2 * 10 * (6 - 1));
+
+    // 2. Smooth multi-ring contoured plate loft (not an 8-corner flat prism).
+    const bPlate = new SplineMeshBuilder();
+    bPlate.beginLod();
+    addPlate(bPlate, [0, 0, 0], [0.1, 0.02, 0.08], {
+      part: 0,
+      tone: 0.4,
+      topTone: 0.9,
+      mat: FAUNA_MATERIAL_ID.crest,
+      sides: 6,
+      stacks: 2,
+    });
+    bPlate.finishLod(0, false);
+    expect(bPlate.indexCount / 3).toBe(36);
+    const zStops = new Set<number>();
+    for (let v = 0; v < bPlate.vertexCount; v++) {
+      zStops.add(Math.round((bPlate.verts[v * FAUNA_VERTEX_FLOATS + 2] ?? 0) * 1000));
+    }
+    // Base apex + mid rings + tip apex => >= 4 distinct Z levels.
+    expect(zStops.size).toBeGreaterThanOrEqual(4);
+
+    // 3. Catmull-Rom airfoil curvature + tapered outer wingtip extension.
+    const bWing = new SplineMeshBuilder();
+    bWing.beginLod();
+    addAirfoil(
+      bWing,
+      [
+        { le: [0.1, 0, 0], te: [-0.1, 0, 0], thick: 0.02, tone: 0.5, u: 0 },
+        { le: [0.05, 0.3, 0.12], te: [-0.1, 0.3, 0.11], thick: 0.015, tone: 0.6, u: 0.4 },
+        { le: [-0.04, 0.6, 0.08], te: [-0.14, 0.6, 0.07], thick: 0.01, tone: 0.7, u: 0.7 },
+        { le: [-0.15, 0.9, -0.02], te: [-0.21, 0.9, -0.02], thick: 0.006, tone: 0.8, u: 1.0 },
+      ],
+      { part: 1, chordSegs: 4, spanSubdiv: 2 },
+    );
+    bWing.finishLod(0, false);
+    let maxY = 0;
+    let midSpanMaxZ = -Infinity;
+    for (let v = 0; v < bWing.vertexCount; v++) {
+      const base = v * FAUNA_VERTEX_FLOATS;
+      const y = bWing.verts[base + 1] ?? 0;
+      const z = bWing.verts[base + 2] ?? 0;
+      if (y > maxY) maxY = y;
+      if (y > 0.4 && y < 0.5 && z > midSpanMaxZ) midSpanMaxZ = z;
+    }
+    // Tip apex extends smoothly past the outer station at y = 0.9.
+    expect(maxY).toBeGreaterThan(0.905);
+    // Catmull-Rom arch rises above the linear chord between station 1 (z=0.12) and station 2 (z=0.08).
+    expect(midSpanMaxZ).toBeGreaterThan(0.112);
+
+    // 4. Stress check across 120 randomized genomes for strict LOD bounds & invariants.
+    for (let s = 50; s < 170; s++) {
+      const plan = FAUNA_BODY_PLANS[s % FAUNA_BODY_PLANS.length] as FaunaBodyPlan;
+      const g = createSampleMorphologyGenome(plan, 3000 + s * 131, {
+        gravityG: 0.35 + ((s * 41) % 100) * 0.02,
+        airDensity: 0.35 + ((s * 59) % 100) * 0.02,
+        strangeness: ((s * 23) % 101) / 100,
+        nocturnal: s % 2 === 0,
+      });
+      verifyMeshInvariants(assembleModularFaunaMesh(g), `stress-${s}-${plan}`);
+    }
   });
 });

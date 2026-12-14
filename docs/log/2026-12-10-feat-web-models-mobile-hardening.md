@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Models & Mobile Quality/Shell Hardening (PR #152)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Tool:** `antigravity` (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/feat-web-models-mobile-hardening`
 - **Scope:** `apps/web/src/models/{packer,tile-cache,render-bridge,boot,render-bridge.test}.ts`, `apps/web/src/mobile/{shell,quality/governor,quality/tier,quality/unsupported,quality/governor.test}.ts`
 

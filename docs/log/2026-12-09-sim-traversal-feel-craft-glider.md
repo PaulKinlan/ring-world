@@ -1,6 +1,6 @@
 # 2026-12-09 — Traversal Feel PR B: Suit Boost-Hop -> Glider Handoff & Craft/Glider Dynamic FOV (Refs #331)
 
-- **Tool / model:** Antigravity (`gemini-4-neon`), agent `m2-craft`
+- **Tool:** Antigravity, agent `m2-craft`
 - **Branch:** `antigravity/feat-sim-traversal-feel-craft-glider`
 - **Scope:** `packages/sim/src/craft/{control,system}.ts`, `packages/sim/src/player/system.ts`, `packages/sim/src/thermals/{system,traversal-feel-craft-glider.test}.ts`
 

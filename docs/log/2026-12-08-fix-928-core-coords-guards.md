@@ -1,6 +1,6 @@
 # 2026-12-08: Guard `packages/core/src/coords.ts` modulus/circumferenceM, tile level bounds, and non-finite coordinates (#928)
 
-**Tool / model:** `[antigravity hydrogen-l-tf-xhigh]`  
+**Tool:** `[antigravity]`  
 **Issue:** `#928`  
 **Branch:** `antigravity/fix-928-core-coords-guards`
 

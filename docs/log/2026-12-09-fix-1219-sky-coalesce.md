@@ -1,6 +1,6 @@
 # 2026-12-09 — `sky`: coalesce `SkyPass` into `sharedColorPass` (`#1219`)
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1219-sky-coalesce`
 **Issue:** `#1219` (`Refs #736`)
 

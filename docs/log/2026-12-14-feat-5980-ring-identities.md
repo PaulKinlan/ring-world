@@ -1,6 +1,6 @@
 # 2026-12-14 — deterministic ring identities, stage 1 (#5980)
 
-Author: [antigravity opus-5.5-high]. Issue #5980 (audit E02, size-L). This pull request is
+Author: [antigravity]. Issue #5980 (audit E02, size-L). This pull request is
 **stage 1** (`Refs #5980`; the issue stays open). It adds a descriptive, deterministic, versioned
 identity engine and pilots two contrasting families across four seeds each.
 

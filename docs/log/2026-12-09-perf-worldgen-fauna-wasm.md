@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-worldgen-fauna-wasm` (`#1412`)
 
-**Tool / Model:** `[antigravity gemini-flash]`  
+**Tool:** `[antigravity]`  
 **Issue:** `#1412` (`[perf] WAT/WASM placement kernel for worldgen placeFaunaCell`)  
 
 ## What Was Built

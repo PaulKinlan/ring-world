@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Warm Shelter Hearth Embers, Rising Smoke Plumes & Night-Shelter Beacon Glow (`?flags=shelter-hearth`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-shelter-hearth`
 - **Flag & Order:** `?flags=shelter-hearth`, verified-unused `SHELTER_HEARTH_PASS_ORDER = PASS_ORDER.clouds + 1 = 311`
 - **Owns:** `packages/render/src/shelter-hearth/**` + this log file

@@ -1,6 +1,6 @@
 # Session log: 2026-12-10 — Harden core `@arcward/ui` primitives (`dom.ts`, `format.ts`, `scrim.ts`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-ui-core-primitives-dom-format-scrim`
 - **Scope:** `packages/ui/src/{dom,dom.test,format,format.test,scrim,scrim.test}.ts` (`5 M` + `1 A` + this log; strictly disjoint from `style.ts` / `mobile-layout.ts`)
 

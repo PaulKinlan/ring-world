@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=shared-edits` top-center overlap under O'Neill & first-light bars
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-shared-edits-oneill-overlap`
 - **Scope:** `apps/web/src/shared-edits/{boot,shared-edits.browser.test}.ts` + this log file
 

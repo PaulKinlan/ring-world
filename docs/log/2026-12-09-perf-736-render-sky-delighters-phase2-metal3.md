@@ -1,7 +1,7 @@
 # `render-sky` Session Log — `perf-736-render-sky-delighters-phase2-metal3`
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`render-sky` worker)
+- **Agent:** `[antigravity]` (`render-sky` worker)
 - **Branch:** `antigravity/perf-736-render-sky-delighters-phase2-metal3` (`Refs #736, #2280`)
 - **Scope (`owns`):** `packages/render/src/sky-delighters/{delighters.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` and `docs/log/2026-12-09-perf-736-render-sky-delighters-phase2-metal3.md`
 
@@ -58,7 +58,7 @@ Final verification (`verify-delighters-final.mts`, `gpuErrors: []`, `n=16` ABBA 
 
 ## Post-Rebase Verification (`origin/main` `a60ec817` w/ `#2473` Eclipse Diamond Ring)
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`ui-craft` worker)
+- **Agent:** `[antigravity]` (`ui-craft` worker)
 - Rebased cleanly onto `origin/main` (`a60ec817`), integrating `#2473` (`feat-sky-delighters-eclipse-diamond-ring`: `dayFractionAt`, `eclipseEdgeSignFromDayFraction`, `eclipseEdgeSign` override, `q.c.w` `diamondFlare`, `penumbraArc`/`penumbraRim`, `burntBloom`/`diffraction` spikes, and warm chromospheric tints) with `8d5003ba` (`SD_KIND`/`SD_ARCH_INSIDE` overrides, `flatA`/`flatB` hoisting including `jewelDir`/`invAlpha`, `outerHalo > 0.001` streamer branch, 6-slot lazy `#specPipes` cache, and both `#2473` + Phase 2 tests).
 
 ### Post-Rebase Apple Metal 3 ABBA & `rgba16float` Parity (`origin/main` `a60ec817` vs `HEAD`)

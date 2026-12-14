@@ -1,6 +1,6 @@
 # 2026-12-09 — 3D Instanced Remote Explorer & AI-Agent Avatar Pass (`?flags=explorer-avatars`)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Branch:** `antigravity/feat-render-explorer-avatars`  
 **Context:** Multiplayer + MCP/WebMCP Phase 2 Render Layer (`?flags=explorer-avatars`, strictly disjoint new folders, auto-discovered by `discoverPasses()`, `render-bridges.ts`, and `#2328` Flag Hub with zero shared-registry edits).
 

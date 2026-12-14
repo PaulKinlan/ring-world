@@ -1,6 +1,6 @@
 # 2026-12-09 — O'Neill Cylinder Window-Strip Mirror Sunbeams & Zero-G Axial Atmospheric Light Curtains (`?flags=axial-beams`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-axial-beams`
 - **Flag:** `?flags=axial-beams` (default OFF; zero impact on default frames)
 - **Owned files:** `packages/render/src/axial-beams/**` + this log file (100% file-disjoint; zero edits to `packages/core`, `terrain/`, `horizon-skirt/`, `sky/`, `sun-shafts/`, `water/`, `trees/`, `groundcover/`, or `pnpm-lock.yaml`).

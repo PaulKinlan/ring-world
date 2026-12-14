@@ -1,6 +1,6 @@
 # 2026-12-09 — Flight Autopilot v3 (`?flags=flight-autopilot`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issues:** `Refs #331, Refs #2219`
 - **Branch:** `antigravity/feat-flight-autopilot-v3`
 

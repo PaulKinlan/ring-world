@@ -1,6 +1,6 @@
 # Remote MCP Server v10 — Defaulted Option B `3L+3W`, `24+` Catalog Parity & M3–M6 Activity Breakdown
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Tool:** `[antigravity]` (`contracts`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-remote-mcp-v10-optionb-activity`
 - **Scope:** `apps/collector/src/mcp/**` and this log file only (`0` edits to `packages/core`, `apps/web/`, or `apps/collector/src/routes/admin-*`).

@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Builders' Gate, Underground Caves & Soaring HUD Hardening Bundle (`builders-gate`, `underground-caves`, `soaring-hud`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm builder `markings-ui`)
+- **Tool:** `antigravity` (swarm builder `markings-ui`)
 - **Branch:** `antigravity/feat-web-builders-sky-soaring-hardening`
 - **Scope (`11` files, `9 M` + `2 A`):**
   - `apps/web/src/builders-gate/{boot,render-bridge,builders-gate.test}.ts` (brand-new 3-test suite)

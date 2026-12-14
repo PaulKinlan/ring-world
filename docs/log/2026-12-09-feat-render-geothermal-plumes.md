@@ -1,6 +1,6 @@
 # 2026-12-09 — Volcanic Fumarole Steam Plumes & Geothermal Hot-Spring Vents (`?flags=geothermal-plumes`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent / Model:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-geothermal-plumes`
 - **Scope:** 100% file-disjoint opt-in WebGPU render pass strictly inside `packages/render/src/geothermal-plumes/**` + this log file (zero edits to `packages/core`, `sea-traffic/`, `sky-flocks/`, `habitat-lights/`, `hero-landmarks/`, `models/`, `groundcover/`, `fauna/`, `water/`, or `pnpm-lock.yaml`).
 

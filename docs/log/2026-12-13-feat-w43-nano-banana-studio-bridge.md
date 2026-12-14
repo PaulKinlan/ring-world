@@ -1,7 +1,7 @@
 # 2026-12-13 — `feat(models,web)`: Dev-Only Gemini Nano Banana 3 Studio Bridge (`#5859`, Wave 43-D)
 
 - **Issue:** `#5859`
-- **Agent / Model:** `[antigravity gemini-4-hydrogen]` (`render-taa`)
+- **Agent / Model:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/feat-5859-nano-banana-studio-bridge` (cut from `origin/main` `75f89b02b`)
 - **Design Reference:** `docs/design/71-offline-nano-banana-pbr-asset-forge.md` (§2, §4), `docs/design/74-logic-bench-runner-and-organic-geometry.md`
 
@@ -10,7 +10,7 @@
 Implemented the zero-third-party-dependency, strictly dev/CLI-only Gemini Nano Banana 3 Studio Bridge (`tools/models/src/nano-banana/**` + `apps/web/dev/sculpt-nano-banana-middleware.ts`) supporting all three studio generation modes, Design 71 colour-free PBR normal/roughness/BC5 KTX2 conversion, Rule 5 provenance export, and 100% offline fallback:
 
 1. **Pure Node Client & Prompt Builders (`tools/models/src/nano-banana/`):**
-   - `types.ts` (243 LOC): Studio modes (`blueprint`, `pbr-relief`, `relief-stamp`), `DEFAULT_NANO_BANANA_MODEL = 'gemini-3.1-flash-image-preview'` (overridable via `ARCWARD_NANO_BANANA_MODEL`), typed `NanoBananaError` codes, and client/job contracts.
+   - `types.ts` (243 LOC): Studio modes (`blueprint`, `pbr-relief`, `relief-stamp`), `DEFAULT_NANO_BANANA_MODEL = 'previous model.1-flash-image-preview'` (overridable via `ARCWARD_NANO_BANANA_MODEL`), typed `NanoBananaError` codes, and client/job contracts.
    - `prompts.ts` (117 LOC): Tailored studio prompt builders for orthographic turnaround/elevation blueprints (`front`, `side`, `back`, `three-quarter`, `turnaround-sheet`), colour-free seamless PBR relief plates (using `FAUNA_SKIN_GLOBAL_SUFFIX` from `../fauna-skins.ts`), and radial/border-feathered sculpting displacement stamps, guarded by `#8544` hard-SF IP hygiene checks (`assertHardSfPrompt`).
    - `png-decode.ts` (352 LOC): Pure-Node (`node:zlib` `inflateSync`) PNG decoder supporting 8/16-bit non-interlaced colour types `0`, `2`, `3`, `4`, `6` and all 5 scanline filters, deterministic bilinear square resampler, and optional `ffmpeg` fallback for JPEG/WebP plates.
    - `relief.ts` (353 LOC): Reuses Design 71's `fauna-skin-codec.ts` helpers (`rgb24ToLinearLuma`, `toroidalGaussianBlur`, `measureSkinSeamless`, `repairSkinSeam`, `scharrGrad`, `addUpsampledGrad`, `encodeBc5Plane`, `writeBc5Ktx2`, `writeRgbPng`) with zero duplicated math to produce OpenGL `+Y` tangent normals, cavity/slope linear roughness + tintable pattern mask (`MR`), `BC5 ZLIB` `.ktx2` mip chains, and RGB8 PNG fallbacks (`convertReliefPlateToPbr`), plus feathered grayscale carving masks (`convertImageToReliefStamp`).

@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf(worldgen/karst-towers): 4,077 B Zero-Import WAT/WASM Kernel (`karst-towers-v1`)
 
-- **Tool / Model:** Antigravity (`worldgen-terrain`, `gemini-flash`)
+- **Tool:** Antigravity (`worldgen-terrain`)
 - **Refs:** #736, #2219
 - **Branch:** `antigravity/perf-wasm-worldgen-karst-towers-kernel`
 

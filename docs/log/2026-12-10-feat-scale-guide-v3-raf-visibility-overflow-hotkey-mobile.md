@@ -1,6 +1,6 @@
 # 2026-12-10 — Scale Guide v3 Hardening (`apps/web/src/scale-guide/**`, Milestone `#140`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-scale-guide-v3-raf-visibility-overflow-hotkey-mobile`
 - **Scope:** `apps/web/src/scale-guide/{math.ts,overlay.ts,boot.ts,math.test.ts,boot.test.ts,overlay.browser.test.ts}` + this log.
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Artificial-light repair wiring across light, render, UI & web (`#264` PR 3/3)
 
-- **Agent:** Antigravity (`light` / `hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity (`light` / previous model)
 - **Branch:** `antigravity/feat-264-artificial-repair-ui-render`
 - **Issue:** Closes `#264` (PR 3/3 after `#598` inspect & `#620` sim survey/repair state)
 - **Prerequisites landed on `main`:** `#598`, `#604` (contracts), `#620` (`PR 2/3` sim survey & repair state), `#719` (`survey-readout` guards), `#722` (`light` `Number.isFinite` guards), `#726` (`ui-onboarding-and-privacy` `stopped` guards).

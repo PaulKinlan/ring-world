@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/audio` Craft Worklet & Click-Safety Hardening
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-craft-worklet-click-safety`
 - **Scope:** `packages/audio/src/craft/{player.ts,worklet.ts,craft.test.ts}`
 

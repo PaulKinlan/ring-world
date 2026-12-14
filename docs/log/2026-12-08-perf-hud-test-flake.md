@@ -1,6 +1,6 @@
 # 2026-12-08 perf-hud dev test flake (#343)
 
-Claude Code (Claude Opus 5.5), from Paul's Claude project.
+Claude Code (Claude), from Paul's Claude project.
 
 - Reproduced locally: the test passes run alone (3 of 3) but failed once under a full
   `pnpm check` with every package's browser tests running at once.

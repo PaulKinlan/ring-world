@@ -1,6 +1,6 @@
 # 2026-12-10 — `sim/survey` Option B Overhead Skylight Honesty, Relay Land-Strip Snapping, Overflow-Safe Wrapping & Provider Exception Isolation
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-survey-optionb-hygiene-polish`
 - **Scope:** `packages/sim/src/survey/{option-b.ts,survey.ts,artificial-state.ts,system.ts,public.ts,survey.test.ts}` + this log (`7` files, zero edits to `packages/core`, `packages/sim/src/index.ts`, `apps/web/`, prior logs, or `pnpm-lock.yaml`).
 

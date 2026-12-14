@@ -1,6 +1,6 @@
 # 2026-12-09 — Flag Hub v3: Complete Catalog Sync, O'Neill Showcase & AI Agent & Multiplayer Bundles & Copy Flags URL (`?flags=flag-hub`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Author:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-flag-hub-v3`
 - **Scope:** Strictly inside `apps/web/src/flag-hub/{presets,search,boot,catalog.test,flag-hub-v2.browser.test}.ts` + this log file. Zero edits to `apps/web/src/flags/flag-hub.ts`, `packages/core`, `packages/ui`, or other HUD modules. Zero new HUD pills; existing trigger/modal placement preserved byte-for-byte; cold-boot bundle-diet unchanged.
 
