@@ -1,5 +1,7 @@
 // Local visibility only. Never persist the note, label, reason or reporter identity.
-import type { ReportTarget } from './model.ts';
+// Echo stones are the default-on consumer. Keep this tiny shared filter here so their
+// boot chunk never imports the lazy report UI or lazy-shared bundle (#5751).
+import type { ReportTarget } from '../player-reports/model.ts';
 
 type Target = Omit<ReportTarget, 'label'>;
 const KEY = 'arcward.report-hidden.v1';
@@ -21,9 +23,10 @@ function load(): Set<string> {
   return new Set();
 }
 
-let hidden = load();
+let hidden: Set<string> | undefined;
 
 export function isReported(kind: Target['kind'], ring: string, id: string): boolean {
+  hidden ??= load();
   return hidden.size > 0 && hidden.has(`${kind}/${ring}/${id}`);
 }
 
@@ -33,6 +36,7 @@ function refresh(): void {
 
 export function hideReported({ kind, ringKey, targetId }: Target): void {
   const key = `${kind}/${ringKey}/${targetId}`;
+  hidden ??= load();
   hidden.delete(key);
   hidden.add(key);
   if (hidden.size > LIMIT) hidden = new Set([...hidden].slice(-LIMIT));

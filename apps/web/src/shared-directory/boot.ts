@@ -4,7 +4,7 @@
 // badges, Start a New Shared World form, collision-free `Alt+Shift+7`, capture-phase `Escape`,
 // and idempotent `stop()` teardown.
 import type { App } from '../app.ts';
-import { isReported, onReportsChanged } from '../player-reports/hidden.ts';
+import { isReported, onReportsChanged } from '../echo-stones/report-visibility.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import {
   buildJoinSharedWorldUrl,

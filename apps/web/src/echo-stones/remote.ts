@@ -14,7 +14,7 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { isReported, onReportsChanged } from '../player-reports/hidden.ts';
+import { isReported, onReportsChanged } from './report-visibility.ts';
 
 /** Collector HTTP route prefix for shared-world endpoints (matches `@arcward/collector`). */
 export const ECHO_STONES_ENDPOINT_PREFIX = '/_/w/';

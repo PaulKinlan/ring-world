@@ -4,8 +4,8 @@
 // player actually sends a report. Only accepted target keys are saved locally.
 import { ringKey as specRingKey } from '@arcward/ringspec';
 import type { App } from '../app.ts';
+import { hideReported, isReported } from '../echo-stones/report-visibility.ts';
 import { SHARED_EDITS_DELTA_EVENT, SHARED_EDITS_STATUS_EVENT } from '../shared-edits/types.ts';
-import { hideReported, isReported } from './hidden.ts';
 import {
   isValidTarget,
   ReportCandidates,

@@ -7,12 +7,12 @@
 // - Local Undo and 1-action author rollback
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { onReportsChanged } from '../echo-stones/report-visibility.ts';
 import type { NetWorkerOutMessage } from '../live-presence/net-protocol.ts';
 import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
-import { onReportsChanged } from '../player-reports/hidden.ts';
 import { keepOp, reportedBuild } from './moderation.ts';
 import {
   type AuthorOwnershipState,

@@ -15,18 +15,20 @@ it('restores accepted targets only in the reporting browser, scoped by kind and 
       saved = value;
     },
   });
-  const { hideReported } = await import('./hidden.ts');
+  const { hideReported } = await import('../echo-stones/report-visibility.ts');
   hideReported(wall);
   hideReported(wall);
   expect(JSON.parse(saved ?? '[]')).toEqual(['build/one/wall']);
   vi.resetModules();
-  const { isReported } = await import('./hidden.ts');
+  const { isReported } = await import('../echo-stones/report-visibility.ts');
   expect(isReported('build', 'one', 'wall')).toBe(true);
   expect(isReported('build', 'two', 'wall')).toBe(false);
   expect(isReported('echo-stone', 'one', 'wall')).toBe(false);
   saved = null;
   vi.resetModules();
-  expect((await import('./hidden.ts')).isReported('build', 'one', 'wall')).toBe(false);
+  expect(
+    (await import('../echo-stones/report-visibility.ts')).isReported('build', 'one', 'wall'),
+  ).toBe(false);
 });
 
 it('still hides in memory with damaged or unwritable storage and detaches observers', async () => {
@@ -36,7 +38,9 @@ it('still hides in memory with damaged or unwritable storage and detaches observ
       throw new Error('full');
     },
   });
-  const { hideReported, isReported, onReportsChanged } = await import('./hidden.ts');
+  const { hideReported, isReported, onReportsChanged } = await import(
+    '../echo-stones/report-visibility.ts'
+  );
   const refresh = vi.fn();
   const off = onReportsChanged(refresh);
   hideReported(wall);

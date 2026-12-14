@@ -435,7 +435,7 @@ describe('apps/web/src/echo-stones/remote M4 shared-world sync client', () => {
     expect(changes).toBeGreaterThanOrEqual(4);
 
     // The general report dialog must also invalidate cached stones, without another POST.
-    const { hideReported } = await import('../player-reports/hidden.ts');
+    const { hideReported } = await import('./report-visibility.ts');
     client.start();
     const before = changes;
     hideReported({ kind: 'echo-stone', ringKey: VALID_RING_KEY, targetId: 'es-agent-5' });

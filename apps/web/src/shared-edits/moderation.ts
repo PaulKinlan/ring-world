@@ -1,7 +1,7 @@
 // A moderator's removal of a reported build (task launch-player-reports, #5898;
 // docs/ops/moderation.md). The collector appends one `build/remove` op by author `moderation`;
 // a client syncing deltas drops every entry for that part, as the server's snapshot does.
-import { isReported } from '../player-reports/hidden.ts';
+import { isReported } from '../echo-stones/report-visibility.ts';
 import type { SharedEditDeltaEventDetail, SharedEditOverlayEntry } from './types.ts';
 
 /** A local filter, unlike a moderator removal: never alter the authoritative op log. */
