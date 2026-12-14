@@ -87,6 +87,7 @@ function makeFullSqliteD1(): { db: D1Database; close: () => void } {
     '2026-12-11-signal_fires.sql',
     '2026-12-13-player-reports.sql',
     '2026-12-14-shared-traces.sql',
+    '2026-12-14-trace-moderation.sql',
   ]) {
     sqlite.exec(readFileSync(join(collectorRoot, 'migrations', mig), 'utf8'));
   }

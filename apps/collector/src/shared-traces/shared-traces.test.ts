@@ -11,6 +11,8 @@ import type { Env } from '../env.ts';
 import { HourlyQuotaLimiter } from '../lib/rate-limit.ts';
 import { handleSharedTraces, isSharedTracesPath } from '../routes/shared-traces.ts';
 import {
+  hideTraceByModeration,
+  hideTracesByAuthor,
   publishTrace,
   queryRegionTraces,
   removeTrace,
@@ -32,7 +34,9 @@ const NOW = 1_800_000_000_000;
 function makeDb(): { db: D1Database; sqlite: DatabaseSync } {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migration('2026-12-09-shared-world.sql'));
+  sqlite.exec(migration('2026-12-13-player-reports.sql'));
   sqlite.exec(migration('2026-12-14-shared-traces.sql'));
+  sqlite.exec(migration('2026-12-14-trace-moderation.sql'));
   const wrap = (sql: string, params: unknown[]): D1PreparedStatement =>
     ({
       bind: (...next: unknown[]) => wrap(sql, next),
@@ -340,5 +344,95 @@ describe('shared-world expedition traces', () => {
     expect(first.status).toBe(400); // allowed through, then rejected as invalid input
     expect(second.status).toBe(429);
     expect(await second.json()).toMatchObject({ ok: false, code: 'rate_limited' });
+  });
+
+  it('mirrors trace reports into player_reports, backfills existing reports, and bumps rev on moderation hide', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(migration('2026-12-09-shared-world.sql'));
+    sqlite.exec(migration('2026-12-13-player-reports.sql'));
+    sqlite.exec(migration('2026-12-14-shared-traces.sql'));
+    sqlite
+      .prepare(
+        `INSERT INTO shared_trace_reports (ring_key, trace_id, reporter_id, reason, created_at)
+         VALUES ('amber-hollow', 'trace-legacy-1', ?, 'spam', 500)`,
+      )
+      .run(B);
+    // Applying the rebuild migration preserves legacy rows cleanly and backfills shared_trace_reports.
+    sqlite.exec(migration('2026-12-14-trace-moderation.sql'));
+    const backfilled = sqlite
+      .prepare(
+        'SELECT target_kind, ring_key, target_id, reporter_id, reason, status FROM player_reports',
+      )
+      .all();
+    expect(backfilled).toEqual([
+      {
+        target_kind: 'trace',
+        ring_key: 'amber-hollow',
+        target_id: 'trace-legacy-1',
+        reporter_id: B,
+        reason: 'spam',
+        status: 'open',
+      },
+    ]);
+
+    const { db, sqlite: s2 } = makeDb();
+    for (const [id, ts0, u] of [
+      ['cairn-m1', 100, 0],
+      ['cairn-m2', 104, 0],
+    ] as const) {
+      placeCairn(s2, id, A, ts0, u);
+    }
+    await publishTrace(
+      db,
+      RING,
+      {
+        traceId: 'trace-mod-01',
+        markers: ['cairn-m1', 'cairn-m2'],
+        objective: { kind: 'overlook', pos: { ts0: 108, s: 0, u: 0, h: 10 } },
+        authorId: A,
+        authorKind: 'human',
+      },
+      { circumferenceM: C, now: NOW },
+    );
+    await reportTrace(db, RING, 'trace-mod-01', B, 'griefing', NOW + 10);
+    const queued = s2
+      .prepare('SELECT target_kind, target_id, reporter_id, reason FROM player_reports')
+      .all();
+    expect(queued).toEqual([
+      { target_kind: 'trace', target_id: 'trace-mod-01', reporter_id: B, reason: 'griefing' },
+    ]);
+
+    const revBefore = (
+      s2.prepare('SELECT rev FROM shared_traces WHERE trace_id = ?').get('trace-mod-01') as {
+        rev: number;
+      }
+    ).rev;
+    expect(await hideTraceByModeration(db, RING, 'trace-mod-01')).toEqual({ hiddenCount: 1 });
+    expect(await hideTraceByModeration(db, RING, 'trace-mod-01')).toEqual({ hiddenCount: 0 });
+    const rowAfter = s2
+      .prepare('SELECT hidden, rev FROM shared_traces WHERE trace_id = ?')
+      .get('trace-mod-01') as { hidden: number; rev: number };
+    expect(rowAfter.hidden).toBe(1);
+    expect(rowAfter.rev).toBeGreaterThan(revBefore);
+
+    // Roll back another trace by author A.
+    await publishTrace(
+      db,
+      RING,
+      {
+        traceId: 'trace-mod-02',
+        markers: ['cairn-m1', 'cairn-m2'],
+        objective: { kind: 'landmark', pos: { ts0: 109, s: 0, u: 0, h: 10 } },
+        authorId: A,
+        authorKind: 'human',
+      },
+      { circumferenceM: C, now: NOW + 20 },
+    );
+    expect(await hideTracesByAuthor(db, A)).toEqual({ hiddenCount: 1 });
+    const hidden2 = s2
+      .prepare('SELECT hidden, rev FROM shared_traces WHERE trace_id = ?')
+      .get('trace-mod-02') as { hidden: number; rev: number };
+    expect(hidden2.hidden).toBe(1);
+    expect(hidden2.rev).toBeGreaterThan(rowAfter.rev);
   });
 });
