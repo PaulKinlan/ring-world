@@ -209,16 +209,32 @@ class RegionRefresh {
     if (!this.#readers.size) return;
     let batch = this.#batches.get(key);
     if (!batch) {
-      const stores = new Set<Store>();
-      const timer = setTimeout(() => {
-        this.#batches.delete(key);
+      let stores = new Set<Store>();
+      const flush = () => {
+        const due = stores;
+        if (due.has('edits')) {
+          stores = new Set();
+          this.#batches.set(key, { stores, timer: setTimeout(flush, 250) });
+        } else this.#batches.delete(key);
+        if (!due.size) return;
         for (const reader of this.#readers.keys()) {
-          if (!stores.has(reader.store) || reader.ring() !== event.ringKey) continue;
+          if (!due.has(reader.store) || reader.ring() !== event.ringKey) continue;
           const target = reader.targets().find((c) => c.rs === event.rs && c.ru === event.ru);
           if (target) this.#pull(reader, key, target);
         }
-      }, 250);
-      batch = { stores, timer };
+      };
+      // The shard already batches writes. Give an isolated dig the leading edge,
+      // then keep one 250 ms window per region for any subsequent commits.
+      if (
+        event.type === 'region_changed' &&
+        event.stores.length === 1 &&
+        event.stores[0] === 'edits'
+      ) {
+        stores.add('edits');
+        flush();
+        return;
+      }
+      batch = { stores, timer: setTimeout(flush, 250) };
       this.#batches.set(key, batch);
     }
     // Cover the gap between the last HTTP snapshot and (re)subscription.
