@@ -10,12 +10,12 @@ import {
   bakeTerrainLayer,
   GpuTileCache,
   qualityTerrainConfig,
-  softenPointyRenderHeights,
   TILE_UPLOAD_BYTES,
   TileLayerPool,
   UploadBudget,
   WATER_LEVEL_M,
 } from './cache.ts';
+import { softenPointyRenderHeights } from './height-soften.ts';
 import {
   DEFAULT_TERRAIN_MATERIALS,
   linearToSrgbByte,

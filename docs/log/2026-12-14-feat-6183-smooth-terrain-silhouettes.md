@@ -12,8 +12,8 @@ An initial prototype placed the cusp filter in `terrain.wgsl` `@vertex`, which r
 
 ## Implementation
 
-- **`packages/render/src/terrain/cache.ts`:**
-  - Exported `softenPointyRenderHeights(src, dst, stepM, waterLevelM)` called once at tile upload time inside `GpuTileCache.uploadLayer` (zero per-frame heap allocation via `#smoothHeightScratch`, leaving caller `data.heights` and `bakeTerrainLayer` / WASM untouched).
+- **`packages/render/src/terrain/height-soften.ts` & `packages/render/src/terrain/cache.ts`:**
+  - Exported `softenPointyRenderHeights(src, dst, stepM, waterLevelM)` called once at tile upload time inside `GpuTileCache.uploadLayer` (zero per-frame heap allocation via `#smoothHeightScratch`, keeping `cache.ts` under its `max-loc` cap and leaving caller `data.heights` and `bakeTerrainLayer` / WASM untouched).
   - Operates strictly inside the `67×67` 1-texel overlap apron (`[1..65]` reading immutable `[0..66]`), so adjacent tile border seams stay bit-exact (`0.000 m` crack/mismatch).
   - Leaves oceans, shorelines (`<= waterLevelM + 1.5 m`), flat planes, valleys (`excess <= 0`), and planar slopes completely unchanged (`returns src` directly when unaltered).
   - Above `waterLevelM + 1.5..7.5 m`, distinguishes 2D isolated spikes (`min(lapS, lapU)`), 1D V-cusps (`excess - cuspThresh`), and coarse sub-grid aliasing (`stepM > 4 m`), rounding sharp upward cusps smoothly toward the 4-neighbor mean and syncing `#layerHeights` so `GroundCoverPass` rests flush on the rendered surface.
