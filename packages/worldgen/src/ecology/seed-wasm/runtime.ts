@@ -1,7 +1,7 @@
 // Lazy synchronous zero-import Fixed-Width v128 SIMD WAT/WASM runtime for
 // `seedEcologyInitialPopulations` (#6124).
 //
-// `ecology-seed-kernel.wasm` is 2,486 B (<= 4,096 B) with 0 external WASM imports so
+// `ecology-seed-kernel.wasm` is 2,493 B (<= 4,096 B) with 0 external WASM imports so
 // `new WebAssembly.Module(bytes)` compiles synchronously on browser main threads, Web Workers,
 // and Node, while yielding 0-ULP bit-exact parity with pure-TS seeding.
 import { clamp, dpowBatch, lerp } from '@arcward/detmath';
@@ -126,7 +126,7 @@ export function disposeEcologySeedWasmInstance(): void {
   runtime = null;
 }
 
-/** Returns compiled `ecology-seed-kernel.wasm` bytes (`2,486 B <= 4,096 B`). */
+/** Returns compiled `ecology-seed-kernel.wasm` bytes (`2,493 B <= 4,096 B`). */
 export function getEcologySeedWasmBytes(): Uint8Array<ArrayBuffer> {
   if (cachedBytes === null) cachedBytes = decodeBase64(ECOLOGY_SEED_KERNEL_WASM_B64);
   return cachedBytes;

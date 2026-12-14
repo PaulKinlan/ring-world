@@ -37,4 +37,5 @@ Profiling `createEcologyGrid` (`5.58 ms` WASM vs `9.40 ms` TS on `maxCells: 512`
 ## Verification
 
 - `pnpm --filter @arcward/worldgen exec vitest run --project node src/ecology`: 8 files, 52 tests passed (`0-ULP` parity across all 5 ring presets + custom generators).
-- Stage 1 off-GPU `pnpm check --strict --browser=none` and Stage 2 strict Metal 3 verification pending.
+- Stage 1 off-GPU `pnpm check --strict --browser=none` passed on `b25812772` in 104 s (`repo checks` 3.9 s, 14/14 Turbo tasks, `bundle-budget: passed`).
+- Stage 2 strict Metal 3 verification run on current PR head after merging `origin/main`.
