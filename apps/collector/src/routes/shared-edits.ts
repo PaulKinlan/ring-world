@@ -13,6 +13,7 @@ import type { Env } from '../env.ts';
 import { attributed, type WorldActor, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
 import { clientIpRateKey, type RateLimiter } from '../lib/rate-limit.ts';
+import { notifyRegionChanged } from '../lib/region-notify.ts';
 import {
   compactChunkSnapshot,
   HourlyEditRateLimiter,
@@ -183,6 +184,10 @@ async function handleEditsPost(
     return noStoreJson({ ok: false, code: result.code, error: result.error }, result.status);
   }
 
+  if (!result.duplicate) {
+    const { rs, ru, authorKind } = result.op;
+    await notifyRegionChanged(env, ringKey, rs, ru, 'edits', result.seq, authorKind);
+  }
   let snapshotHash: string | undefined;
   if (result.needsCompaction && !result.duplicate) {
     const snap = await compactChunkSnapshot(
