@@ -19,7 +19,69 @@ import { REPORTS_ENDPOINT } from '@arcward/core';
 import type { Plugin } from 'vite';
 
 const TELEMETRY_COOKIE = 'arcward_telemetry';
-const SPECULATION_RULES = "'sha256-UwZZXLHG1gzOSFdALWdS26nrDNUdQir8ao/sD5ofKHc='";
+export const SPECULATION_RULES = "'sha256-UwZZXLHG1gzOSFdALWdS26nrDNUdQir8ao/sD5ofKHc='";
+
+// Kept byte-for-byte identical to `apps/collector/src/headers.ts` (enforced by `collector-proxy.test.ts`
+// because `@arcward/web` and `@arcward/collector` are sibling Layer-7 packages).
+export const GRANTED_FEATURES: readonly string[] = [
+  'accelerometer',
+  'autoplay',
+  'clipboard-write',
+  'compute-pressure',
+  'cross-origin-isolated',
+  'fullscreen',
+  'gamepad',
+  'gyroscope',
+  'keyboard-map',
+  'language-detector',
+  'language-model',
+  'microphone',
+  'midi',
+  'on-device-speech-recognition',
+  'picture-in-picture',
+  'screen-wake-lock',
+  'speaker-selection',
+  'summarizer',
+  'translator',
+];
+
+export const DENIED_FEATURES: readonly string[] = [
+  'browsing-topics',
+  'camera',
+  'captured-surface-control',
+  'clipboard-read',
+  'digital-credentials-create',
+  'digital-credentials-get',
+  'display-capture',
+  'encrypted-media',
+  'geolocation',
+  'hid',
+  'identity-credentials-get',
+  'idle-detection',
+  'interest-cohort',
+  'local-fonts',
+  'local-network-access',
+  'magnetometer',
+  'otp-credentials',
+  'payment',
+  'private-state-token-issuance',
+  'private-state-token-redemption',
+  'publickey-credentials-create',
+  'publickey-credentials-get',
+  'serial',
+  'storage-access',
+  'usb',
+  'window-management',
+  'xr-spatial-tracking',
+];
+
+export const PERMISSIONS_POLICY = [
+  ...GRANTED_FEATURES.map((f) => `${f}=(self)`),
+  ...DENIED_FEATURES.map((f) => `${f}=()`),
+].join(', ');
+
+export const TRUSTED_TYPES_REPORT_ONLY =
+  "require-trusted-types-for 'script'; trusted-types arcward default; report-to default";
 const STATIC_EXACT_PATHS = new Set(['/icon.svg', '/manifest.webmanifest', '/sw.js']);
 const PUBLIC_PNG_ICONS = new Set([
   '/apple-touch-icon.png',
@@ -128,6 +190,33 @@ function appendTokenHeader(res: ServerResponse, name: string, value: string): vo
   if (add.length > 0) res.setHeader(name, `${existing}, ${add.join(', ')}`);
 }
 
+function appendPermissionsPolicy(res: ServerResponse, value: string): void {
+  const cur = res.getHeader('Permissions-Policy');
+  const existing = Array.isArray(cur) ? cur.join(', ') : cur !== undefined ? String(cur) : '';
+  if (!existing) {
+    res.setHeader('Permissions-Policy', value);
+    return;
+  }
+  const have = new Set<string>();
+  for (const part of existing.split(',')) {
+    const eq = part.indexOf('=');
+    const key = (eq >= 0 ? part.slice(0, eq) : part).trim().toLowerCase();
+    if (key) have.add(key);
+  }
+  const add: string[] = [];
+  for (const part of value.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    const key = (eq >= 0 ? trimmed.slice(0, eq) : trimmed).trim().toLowerCase();
+    if (key && !have.has(key)) {
+      have.add(key);
+      add.push(trimmed);
+    }
+  }
+  if (add.length > 0) res.setHeader('Permissions-Policy', `${existing}, ${add.join(', ')}`);
+}
+
 function buildDevCsp(optedOut: boolean): string {
   const directives = [
     "default-src 'self'",
@@ -144,7 +233,7 @@ function buildDevCsp(optedOut: boolean): string {
   return directives.join('; ');
 }
 
-/** Applies production-parity dev COOP/COEP/CORP/Reporting-Endpoints/CSP-Report-Only headers. */
+/** Applies production-parity dev COOP/COEP/CORP/Reporting-Endpoints/Permissions-Policy/CSP-Report-Only headers. */
 export function applyDevSecurityHeaders(
   req: Pick<IncomingMessage, 'headers' | 'url'>,
   res: ServerResponse,
@@ -180,7 +269,7 @@ export function applyDevSecurityHeaders(
   res.setHeader(`Cross-Origin-Embedder-Policy${suffix}`, `require-corp${reportTo}`);
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   appendTokenHeader(res, 'Vary', 'Cookie, Sec-GPC');
-  appendTokenHeader(res, 'Permissions-Policy', 'compute-pressure=(self)');
+  appendPermissionsPolicy(res, PERMISSIONS_POLICY);
   if (!optedOut) {
     res.setHeader(
       'Reporting-Endpoints',
@@ -190,7 +279,10 @@ export function applyDevSecurityHeaders(
   }
   if (isHtml) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy-Report-Only', buildDevCsp(optedOut));
+    res.setHeader(
+      'Content-Security-Policy-Report-Only',
+      optedOut ? buildDevCsp(true) : [buildDevCsp(false), TRUSTED_TYPES_REPORT_ONLY],
+    );
     if (isOk && !res.getHeader('cache-control')) res.setHeader('Cache-Control', 'no-cache');
   }
 }
