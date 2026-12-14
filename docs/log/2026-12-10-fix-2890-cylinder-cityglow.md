@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix #2890 (Render Half): Eliminate per-frame heap allocations in cylinder-cityglow/model.ts
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Issue:** Refs #2890 (Note: `#3216` already removed `performance.now()` and hardened `pass.ts`/`pass.browser.test.ts`; this completes the zero-allocation `model.ts` half of `#2890`.)
 - **Branch:** `antigravity/fix-2890-cylinder-cityglow`
 

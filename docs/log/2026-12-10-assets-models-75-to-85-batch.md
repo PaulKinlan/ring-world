@@ -1,6 +1,6 @@
 # 2026-12-10 — Batch-publish 10 procedural 3D runtime GLBs (`75 -> 85` models)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-75-to-85-batch`
 - **Scope:** Atomic `assets/models/**` batch publish of all 10 procedural 3D generators merged in `#3470`, `#3494`, `#3520`, `#3542`, and `#3563`, plus this session log (zero edits to `packages/core`, `tools/`, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/input` Capture, IME, rAF & Host Isolation Hardening (`packages/input/src/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-input-capture-ime-raf-isolation`
 
 ## What I did

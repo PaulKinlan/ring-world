@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `apps/web/src/flag-hub/{boot,url}` and `apps/web/src/weather/hud` guards
 
-Tool / model: `antigravity gemini-4-neon` (swarm worker `@waterfalls`)  
+Tool / model: `antigravity` (swarm worker `@waterfalls`)  
 Branch: `antigravity/fix-web-flag-hub-guards`
 
 ## What changed

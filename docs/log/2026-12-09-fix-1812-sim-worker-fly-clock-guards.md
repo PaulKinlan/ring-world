@@ -1,6 +1,6 @@
 # 2026-12-09 — fix-1812-sim-worker-fly-clock-guards
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Issue:** `#1812` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-1812-sim-worker-fly-clock-guards`
 

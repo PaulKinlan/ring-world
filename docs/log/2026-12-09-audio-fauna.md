@@ -1,7 +1,7 @@
 # Log: `audio-fauna` (`#1309`)
 
 - **Date:** `2026-12-09`
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Task Spec:** `docs/tasks/audio-fauna.md` (Wave 18, M3-B, `?flags=fauna`)
 - **Issue:** `#1309`
 

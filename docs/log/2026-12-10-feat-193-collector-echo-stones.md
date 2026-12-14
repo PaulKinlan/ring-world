@@ -1,6 +1,6 @@
 # 2026-12-10: M4 Shared-World Echo-Stones Server Sync, Audio Storage & Moderation (`Refs #193`)
 
-- **Tool / Model:** Antigravity (`@ui-craft`, `[antigravity gemini-4-neon-high]`)
+- **Tool:** Antigravity (`@ui-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-193-collector-echo-stones`
 - **Issue:** Refs `#193` (M4 Shared-World Echo-Stones D1 sync, optional R2 + D1 BLOB audio storage, and moderation in `apps/collector/`)
 

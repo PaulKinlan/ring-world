@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1898 (`apps/web/src/cairns/` async loadRing clobber race, concurrent flush() serialization & non-finite guards)
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `#1898`
 **Branch:** `antigravity/fix-1898-web-cairns-guards`
 

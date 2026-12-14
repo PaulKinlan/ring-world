@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix audio soundscape mono collapse on right===null, inactive LFO gating, pending queue coalescing & detached-port stats (#1736)
 
-**Tool / model:** Antigravity (`gemini-4-neon`), worker `@water-border`
+**Tool:** Antigravity, worker `@water-border`
 **Issue:** #1736
 **Branch:** `antigravity/fix-1736-audio-soundscape-guards`
 

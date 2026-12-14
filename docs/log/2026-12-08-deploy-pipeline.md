@@ -1,6 +1,6 @@
 # 2026-12-08 deploy-pipeline (issue #29)
 
-Tool: Claude Code, Claude Opus 5.5. PR #100, branch `claude/deploy-pipeline-2942`.
+Tool: Claude Code PR #100, branch `claude/deploy-pipeline-2942`.
 
 ## Done
 - Claimed #29 at 02:42 UTC; draft PR #100.

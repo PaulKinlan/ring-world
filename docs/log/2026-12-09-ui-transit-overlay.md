@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-transit-overlay` (Wave M4-A, #1322)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch / PR:** `antigravity/feat-ui-transit-overlay`
 - **Issue:** Closes #1322 (Refs #1262 `worldgen-transit`, #1303 `sim-transit`)
 - **Task spec:** `docs/tasks/ui-transit-overlay.md`

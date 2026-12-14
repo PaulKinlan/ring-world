@@ -1,6 +1,6 @@
 # 2026-12-10 — `packages/sim/src/fly`: Overflow-safe teleport detection, finite pose/velocity damping guards & nullish state hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-fly-overflow-nullish-hygiene-polish`
 - **Scope:** `packages/sim/src/fly/{fly.ts,system.ts,fly.test.ts}`
 

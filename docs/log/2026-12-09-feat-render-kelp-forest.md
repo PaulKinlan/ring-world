@@ -1,7 +1,7 @@
 # Session log — `?flags=kelp-forest`: Shallow-Coast Swaying Giant Kelp Fronds & Underwater Canopy
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-kelp-forest`
 - **Scope:** 6 brand-new files strictly inside `packages/render/src/kelp-forest/**` + this log file (zero edits to `packages/core`, `water/`, `water-caustics/`, `coastal-surf/`, `reef-shoals/`, `sea-traffic/`, `iceberg-drift/`, `ocean-spouts/`, or `pnpm-lock.yaml`).
 

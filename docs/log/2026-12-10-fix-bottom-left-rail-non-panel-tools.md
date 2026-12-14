@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `.aw-bottom-left` rail flex-shrink, compaction & pointer-events for non-`.aw-panel` docked tools
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-bottom-left-rail-non-panel-tools`
 - **Files touched:**
   - `packages/ui/src/style.ts`

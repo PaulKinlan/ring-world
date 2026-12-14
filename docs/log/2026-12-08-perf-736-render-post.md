@@ -1,6 +1,6 @@
 # `gpu.post` Metal 3 optimization pass (Refs #736)
 
-**Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+**Tool:** Antigravity
 **Branch:** `antigravity/perf-736-render-post`
 **Base:** `origin/main` (`666b446`)
 

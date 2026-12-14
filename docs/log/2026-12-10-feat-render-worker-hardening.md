@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `render/worker.ts` + Shared `wgsl/` Library Hardening
 
-- **Agent / tool:** Antigravity (`bank-lip`, Gemini 4 Neon)
+- **Agent / tool:** Antigravity (`bank-lip`, previous model)
 - **Branch:** `antigravity/feat-render-worker-hardening`
 - **Scope:** `packages/render/src/{worker.ts,worker.test.ts}` + `packages/render/src/wgsl/{depth.ts,octahedral.ts,cylinder.ts,compose.ts,wgsl.test.ts}`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Iridescent Stratospheric Mother-of-Pearl Wave Clouds (`?flags=nacreous-clouds`, `feat-render-nacreous-clouds`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Agent:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-nacreous-clouds`
 
 ## Summary

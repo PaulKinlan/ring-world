@@ -47,6 +47,7 @@ import {
   TINT_JITTER,
   TWO_PI,
 } from './constants.ts';
+import { cylinderGeneratorFor, cylinderLightSourcesFor } from './cylinder.ts';
 import {
   clampTo,
   inRange,
@@ -261,13 +262,16 @@ export function ringSpecFromSeed(
   if (ownEnds !== undefined) corrected.ends = ends;
   const bands = ownBands !== undefined ? normaliseBands(ownBands) : DEFAULT_RING_BANDS;
   if (ownBands !== undefined) corrected.bands = bands;
-  let generator: WorldGeneratorId = DEFAULT_WORLD_GENERATOR;
+  const defaultGenerator: WorldGeneratorId = isCylinder
+    ? cylinderGeneratorFor(bands)
+    : DEFAULT_WORLD_GENERATOR;
+  let generator: WorldGeneratorId = defaultGenerator;
   if (ownGenerator !== undefined) {
     const trimmed = typeof ownGenerator === 'string' ? ownGenerator.trim().toLowerCase() : '';
     generator =
       trimmed.length > 0 && trimmed.length <= MAX_GENERATOR_ID_LENGTH && !hasControlChars(trimmed)
         ? trimmed
-        : DEFAULT_WORLD_GENERATOR;
+        : defaultGenerator;
     corrected.generator = generator;
   }
 
@@ -397,6 +401,8 @@ export function ringSpecFromSeed(
   if (ownLight !== undefined) {
     opt = opts.find((l) => l.kind === ownLight) ?? likeliestOption(opts);
     corrected.light = opt.kind;
+  } else if (isCylinder) {
+    opt = opts.find((l) => l.kind === 'artificial') ?? drawnOpt;
   }
   const dayGiven = usable(ownDayLengthS, true);
   const uDay = unit(seed, 'day');
@@ -521,6 +527,10 @@ export function ringSpecFromSeed(
   if (ends !== DEFAULT_RING_ENDS) spec.ends = ends;
   if (bands !== DEFAULT_RING_BANDS) spec.bands = bands;
   if (generator !== DEFAULT_WORLD_GENERATOR) spec.generator = generator;
+  if (isCylinder) {
+    const lightSources = cylinderLightSourcesFor(spec);
+    if (lightSources) spec.lightSources = lightSources;
+  }
   return { spec, corrected: canonicalOverrides(corrected) };
 }
 

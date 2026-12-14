@@ -1,6 +1,6 @@
 # 2026-12-11 — `fix-5223-weather-cloud-altitude-virga` (`#5223`)
 
-**Agent:** `[antigravity gemini]` (`render-sky`)
+**Agent:** `[antigravity]` (`render-sky`)
 **Issue:** `#5223` (`render/weather: tone down over-the-top snow/rain effects, gate by cloud altitude, and disable cloud-virga by default`)
 **Status:** Ready for review & merge (`PR #5247`, `Closes #5223`).
 

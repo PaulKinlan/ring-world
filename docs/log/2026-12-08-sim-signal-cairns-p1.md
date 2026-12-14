@@ -1,6 +1,6 @@
 # 2026-12-08 — Implement `sim-signal-cairns` PR 1/2 (`packages/sim/src/cairns/**`, Refs #171)
 
-Tool/model: `antigravity gemini-4-neon` (`@water-border`)
+Tool/model: `antigravity` (`@water-border`)
 
 ## What I did
 

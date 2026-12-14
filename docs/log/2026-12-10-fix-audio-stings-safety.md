@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #98: Core `@arcward/audio` Stings Hardening (`packages/audio/src/stings/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Task:** Harden `packages/audio/src/stings/{player.ts,voice.ts}` against nullish option bags, extreme `sampleRate` OOM buffer allocations, stale closed-context output/cache references, and throwing `obs.error` telemetry calls.
 
 ## What Changed

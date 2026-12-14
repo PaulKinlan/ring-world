@@ -1,6 +1,6 @@
 # 2026-12-09 — M3 Living Ring Species & Migration Ecology Depth
 
-**Agent:** `[antigravity hydrogen-l-tf-high]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-m3-living-ring-ecology-migration-depth`
 
 ## What Was Done

@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 (`fix-848-shadows-oom`)
 
-**Tool / Model:** `antigravity` / `hydrogen-l-tf-xhigh`  
+**Tool:** `antigravity` / previous model  
 **Issue:** `Closes #848` (`found` bug)  
 **Branch:** `antigravity/fix-848-shadows-oom`
 

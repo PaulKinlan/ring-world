@@ -202,6 +202,43 @@ interface CandidateEntry {
   sourceBonus: number;
 }
 
+/** Base rank ceiling (`score * 0.7 + kindBonus + sourceBonus`) across `modelSitesFor` ruins/stations. */
+const MAX_MODEL_SITE_BASE_RANK = 0.92 * 0.7 + LANDMARK_PRIORITY.ruin + 0.42;
+
+/** Rank ceiling across `worldgen` terrain features (`score <= 1`, `sweetSpot <= 1`, `sourceBonus = 0`). */
+const MAX_WORLDGEN_FEATURE_RANK = 1.0 * 0.7 + 0.35 + LANDMARK_PRIORITY.monolith;
+
+function minModularDeltaAbs(a: number, b: number, circ: number): number {
+  let d = floorMod(b - a, circ);
+  if (d > circ * 0.5) d -= circ;
+  return Math.abs(d);
+}
+
+function minTileDistFromPos(
+  sAbs: number,
+  u: number,
+  circ: number,
+  sMin: number,
+  sMax: number,
+  uMin: number,
+  uMax: number,
+): number {
+  const wrapsContainS =
+    (sAbs >= sMin && sAbs <= sMax) ||
+    (sAbs + circ >= sMin && sAbs + circ <= sMax) ||
+    (sAbs - circ >= sMin && sAbs - circ <= sMax);
+  const minDs = wrapsContainS
+    ? 0
+    : Math.min(minModularDeltaAbs(sAbs, sMin, circ), minModularDeltaAbs(sAbs, sMax, circ));
+  const minDu = u < uMin ? uMin - u : u > uMax ? u - uMax : 0;
+  return Math.hypot(minDs, minDu);
+}
+
+function maxSweetSpotAtMinDist(minDistM: number, safeRadius: number): number {
+  if (minDistM <= 320) return 1;
+  return 1 - Math.min(1, (minDistM - 320) / safeRadius);
+}
+
 /**
  * Finds the best nearby monolith, ruin, or notable terrain vista within `radiusM` of `pos`
  * and computes a wrap-safe arrival look bearing framing both the target and the rising ring arch.
@@ -216,7 +253,43 @@ export function pickFirstLightTarget(
   const circ = spec.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return null;
   const safeRadius = Number.isFinite(radiusM) && radiusM > MIN_TARGET_DIST_M ? radiusM : 1_800;
-  const candidates: CandidateEntry[] = [];
+
+  let best: FirstLightTarget | null = null;
+  let bestRank = Number.NEGATIVE_INFINITY;
+
+  const consider = (cand: CandidateEntry): void => {
+    if (isFirstLightPosInOptionBWindow(spec, cand.pos)) return;
+    const ds = safeFirstLightDeltaS(pos, cand.pos, circ);
+    const du = cand.pos.u - pos.u;
+    if (!Number.isFinite(ds) || !Number.isFinite(du)) return;
+    const dist = Math.hypot(ds, du);
+    if (!Number.isFinite(dist) || dist < MIN_TARGET_DIST_M || dist > safeRadius) return;
+
+    const sweetSpot = 1 - Math.min(1, Math.abs(dist - 320) / safeRadius);
+    const kindBonus = Object.hasOwn(LANDMARK_PRIORITY, cand.kind)
+      ? LANDMARK_PRIORITY[cand.kind]
+      : 0;
+    const rank = cand.score * 0.7 + sweetSpot * 0.35 + kindBonus + cand.sourceBonus;
+    if (rank <= bestRank) return;
+
+    bestRank = rank;
+    const yawRad = Math.atan2(du, ds);
+    const elevPitch = Math.atan2(cand.pos.h - pos.h, dist);
+    const pitchRad = Math.max(FIRST_LIGHT_ARCH_PITCH_RAD * 0.8, Math.min(0.32, elevPitch + 0.14));
+    best = {
+      kind: cand.kind,
+      label: Object.hasOwn(FEATURE_KIND_LABEL, cand.kind)
+        ? FEATURE_KIND_LABEL[cand.kind]
+        : 'nearby landmark',
+      pos: cand.pos,
+      distanceM: dist,
+      sizeM: cand.sizeM,
+      score: cand.score,
+      yawRad: Number.isFinite(yawRad) ? yawRad : 0,
+      pitchRad: Number.isFinite(pitchRad) ? pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD,
+      source: cand.source,
+    };
+  };
 
   try {
     const heroSites: HeroLandmarkSite[] = heroLandmarksNear(
@@ -227,7 +300,7 @@ export function pickFirstLightTarget(
     );
     for (const site of heroSites) {
       if (!site || !isFiniteRingPos(site.pos)) continue;
-      candidates.push({
+      consider({
         kind: site.kind,
         pos: site.pos,
         score: 0.96,
@@ -240,27 +313,59 @@ export function pickFirstLightTarget(
     // Isolate partial mock contexts in unit tests.
   }
 
-  try {
-    const tileSizeM = TILE_BASE_M * (1 << MODEL_SITE_TILE_LEVEL);
-    const tileRadius = Math.min(4, Math.max(1, Math.ceil(safeRadius / tileSizeM)));
-    const tilesAround = Math.max(1, Math.round(circ / tileSizeM));
-    const sAbs = wrapFirstLightAbsS(pos, circ);
-    const cTs = Math.floor(sAbs / tileSizeM);
-    const cTu = Math.floor(pos.u / tileSizeM);
-    for (let dtu = -tileRadius; dtu <= tileRadius; dtu++) {
-      for (let dts = -tileRadius; dts <= tileRadius; dts++) {
+  // Visit model-site tiles nearest-first with exact branch-and-bound pruning: once `bestRank`
+  // equals or exceeds a tile's distance-bounded ceiling (including across hero landmarks), no
+  // remaining tile can beat `best` so outer WASM candidate queries are skipped cleanly.
+  if (bestRank < MAX_MODEL_SITE_BASE_RANK + 0.35) {
+    try {
+      const tileSizeM = TILE_BASE_M * (1 << MODEL_SITE_TILE_LEVEL);
+      const tileRadius = Math.min(4, Math.max(1, Math.ceil(safeRadius / tileSizeM)));
+      const tilesAround = Math.max(1, Math.round(circ / tileSizeM));
+      const sAbs = wrapFirstLightAbsS(pos, circ);
+      const cTs = Math.floor(sAbs / tileSizeM);
+      const cTu = Math.floor(pos.u / tileSizeM);
+      const halfWidthM = Number.isFinite(ctx.halfWidthM)
+        ? ctx.halfWidthM
+        : Number.POSITIVE_INFINITY;
+
+      const tileOrder: Array<{ ts: number; tu: number; minDist: number }> = [];
+      const seenTiles = new Set<string>();
+      for (let dtu = -tileRadius; dtu <= tileRadius; dtu++) {
+        const tu = cTu + dtu;
+        const uMin = tu * tileSizeM;
+        const uMax = uMin + tileSizeM;
+        if (uMax <= -halfWidthM || uMin >= halfWidthM) continue;
+        for (let dts = -tileRadius; dts <= tileRadius; dts++) {
+          const ts = floorMod(cTs + dts, tilesAround);
+          const tileKey = `${ts}:${tu}`;
+          if (seenTiles.has(tileKey)) continue;
+          seenTiles.add(tileKey);
+          const sMin = ts * tileSizeM;
+          const minDist = minTileDistFromPos(sAbs, pos.u, circ, sMin, sMin + tileSizeM, uMin, uMax);
+          if (minDist > safeRadius) continue;
+          tileOrder.push({ ts, tu, minDist });
+        }
+      }
+      tileOrder.sort((a, b) => a.minDist - b.minDist);
+
+      for (const tile of tileOrder) {
+        const tileUpperBound =
+          MAX_MODEL_SITE_BASE_RANK + maxSweetSpotAtMinDist(tile.minDist, safeRadius) * 0.35;
+        if (bestRank >= tileUpperBound) break;
+
         const res = modelSitesFor(ctx, {
           level: MODEL_SITE_TILE_LEVEL,
-          ts: floorMod(cTs + dts, tilesAround),
-          tu: cTu + dtu,
+          ts: tile.ts,
+          tu: tile.tu,
         });
         for (const site of res.sites) {
           if (
             (site.modelKind !== 'ruin' && site.modelKind !== 'station') ||
             !isFiniteRingPos(site.pos)
-          )
+          ) {
             continue;
-          candidates.push({
+          }
+          consider({
             kind: site.modelKind,
             pos: site.pos,
             score: site.modelKind === 'ruin' ? 0.92 : 0.88,
@@ -270,62 +375,31 @@ export function pickFirstLightTarget(
           });
         }
       }
-    }
-  } catch {
-    // Isolate partial mock contexts in unit tests.
-  }
-
-  try {
-    const nearby: Feature[] = featuresNear(ctx, pos, safeRadius);
-    for (const f of nearby) {
-      if (!f || !isFiniteRingPos(f.pos)) continue;
-      candidates.push({
-        kind: f.kind,
-        pos: f.pos,
-        score: Number.isFinite(f.score) ? f.score : 0.5,
-        sizeM: Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 55,
-        source: 'feature',
-        sourceBonus: 0,
-      });
-    }
-  } catch {
-    // Isolate partial mock contexts in unit tests.
-  }
-
-  let best: FirstLightTarget | null = null;
-  let bestRank = Number.NEGATIVE_INFINITY;
-  for (const cand of candidates) {
-    if (isFirstLightPosInOptionBWindow(spec, cand.pos)) continue;
-    const ds = safeFirstLightDeltaS(pos, cand.pos, circ);
-    const du = cand.pos.u - pos.u;
-    if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
-    const dist = Math.hypot(ds, du);
-    if (!Number.isFinite(dist) || dist < MIN_TARGET_DIST_M || dist > safeRadius) continue;
-
-    const sweetSpot = 1 - Math.min(1, Math.abs(dist - 320) / safeRadius);
-    const kindBonus = Object.hasOwn(LANDMARK_PRIORITY, cand.kind)
-      ? LANDMARK_PRIORITY[cand.kind]
-      : 0;
-    const rank = cand.score * 0.7 + sweetSpot * 0.35 + kindBonus + cand.sourceBonus;
-    if (rank > bestRank) {
-      bestRank = rank;
-      const yawRad = Math.atan2(du, ds);
-      const elevPitch = Math.atan2(cand.pos.h - pos.h, dist);
-      const pitchRad = Math.max(FIRST_LIGHT_ARCH_PITCH_RAD * 0.8, Math.min(0.32, elevPitch + 0.14));
-      best = {
-        kind: cand.kind,
-        label: Object.hasOwn(FEATURE_KIND_LABEL, cand.kind)
-          ? FEATURE_KIND_LABEL[cand.kind]
-          : 'nearby landmark',
-        pos: cand.pos,
-        distanceM: dist,
-        sizeM: cand.sizeM,
-        score: cand.score,
-        yawRad: Number.isFinite(yawRad) ? yawRad : 0,
-        pitchRad: Number.isFinite(pitchRad) ? pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD,
-        source: cand.source,
-      };
+    } catch {
+      // Isolate partial mock contexts in unit tests.
     }
   }
+
+  // Terrain features have sourceBonus = 0 and score <= 1 (worldgen probe ceiling 1.25): skip
+  // `featuresNear` whenever a hero landmark or model-site candidate already clears that ceiling.
+  if (bestRank < MAX_WORLDGEN_FEATURE_RANK) {
+    try {
+      const nearby: Feature[] = featuresNear(ctx, pos, safeRadius);
+      for (const f of nearby) {
+        if (!f || !isFiniteRingPos(f.pos)) continue;
+        consider({
+          kind: f.kind,
+          pos: f.pos,
+          score: Number.isFinite(f.score) ? f.score : 0.5,
+          sizeM: Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 55,
+          source: 'feature',
+          sourceBonus: 0,
+        });
+      }
+    } catch {
+      // Isolate partial mock contexts in unit tests.
+    }
+  }
+
   return best;
 }

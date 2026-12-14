@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #680 (`apps/collector` sourcemap & admin security/edge-case guards)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Tool:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #680 (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-680-collector-sourcemaps-admin-guards`
 

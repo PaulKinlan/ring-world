@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/address` Non-Numeric Seed Fix, Protocol-Relative Origins, Length/Array Bounds & Fast Sector Rejects
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/fix-address-seed-bounds-proto-guards`
 - **Scope:** `packages/address/src/{feature-names.ts,address.ts,sector.ts,syllables.ts,address.edge.test.ts,feature-names.test.ts}`
 

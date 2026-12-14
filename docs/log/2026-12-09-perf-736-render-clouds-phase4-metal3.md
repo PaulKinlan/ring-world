@@ -1,6 +1,6 @@
 # Session Log: Phase 4 Apple Metal 3 Optimization — `CloudsPass` (`2026-12-09`)
 
-**Tool / Model:** Antigravity (`render-sky`, `gemini-flash`)
+**Tool:** Antigravity (`render-sky`)
 **Branch:** `antigravity/perf-736-render-clouds-phase4-metal3`
 **Refs:** `#736`, `#2280`
 

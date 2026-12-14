@@ -1,6 +1,6 @@
 # 2026-12-10 — WebMCP Explorer v10 (`arcward_get_session_capabilities`, 26/26 Curated WASM Generators, Option B Parity & `/health`)
 
-Tool/model: `[antigravity gemini-4-neon]` (swarm worker `contracts`).
+Tool/model: `[antigravity]` (swarm worker `contracts`).
 
 ## What changed
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Reusable Interactive Workbench Controllers for `EcologyPass` & `SurveyLensPass` (`#1970`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1970` (Refs `#1645`, `#1617`)
 - **Branch:** `antigravity/feat-render-m3-m5-workbenches`
 

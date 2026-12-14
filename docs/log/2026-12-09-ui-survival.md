@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-survival` (Wave M5-A, #1330)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch / PR:** `antigravity/feat-ui-survival`
 - **Issue:** Closes #1330 (Refs #1329 `sim-survival`)
 - **Task spec:** `docs/tasks/ui-survival.md`

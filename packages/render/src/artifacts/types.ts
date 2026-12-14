@@ -400,9 +400,9 @@ export interface ArtifactMeshData {
 
 /**
  * Builds a single welded, CW-wound 3D procedural artifact mesh with 3 semantic parts in `posPart.w`:
- * - `0`: 20-segment smooth Bezier-lathed curved body / bottle hull / relic plinth (`z in [0, 1.18]`)
- * - `1`: 4 turned 12-segment cylindrical resonant chime tubes / astrolabe crown spires (`z in [0.64, 1.98]`)
- * - `2`: 20-segment turned alloy waist ring + curved collar lip & domed finial (`z in [0.90, 1.48]`)
+ * - `0`: 36-segment smooth Bezier-lathed curved body / bottle hull / relic plinth (`z in [0, 1.18]`)
+ * - `1`: 4 turned 24-segment cylindrical resonant chime tubes / astrolabe crown spires (`z in [0.64, 1.98]`)
+ * - `2`: 36-segment turned alloy waist ring + curved collar lip & domed finial (`z in [0.90, 1.48]`)
  * Vertex shader morphs proportions cleanly per `kindIdx` (`0=bottle`, `1=chime`, `2=relic`).
  */
 export function buildArtifactMesh(): ArtifactMeshData {
@@ -410,33 +410,33 @@ export function buildArtifactMesh(): ArtifactMeshData {
   const verts: number[] = [];
   const indices: number[] = [];
 
-  // Part 0: Smooth cubic-Bezier lathed belly -> shoulder -> tapered neck silhouette (`20` radial sides).
+  // Part 0: Smooth cubic-Bezier lathed belly -> shoulder -> tapered neck silhouette (`36` radial sides).
   const bodyStations = sampleBezierProfile([
     // Crisp seated foot ring + lower bevel chamfer (hard crease at base step).
-    { r0: 0.34, z0: 0.0, r1: 0.39, z1: 0.02, r2: 0.43, z2: 0.05, r3: 0.44, z3: 0.1, steps: 2 },
+    { r0: 0.34, z0: 0.0, r1: 0.39, z1: 0.02, r2: 0.43, z2: 0.05, r3: 0.44, z3: 0.1, steps: 4 },
     // Rounded belly swelling cleanly through waist.
-    { r0: 0.44, z0: 0.1, r1: 0.46, z1: 0.24, r2: 0.45, z2: 0.42, r3: 0.39, z3: 0.58, steps: 4 },
+    { r0: 0.44, z0: 0.1, r1: 0.46, z1: 0.24, r2: 0.45, z2: 0.42, r3: 0.39, z3: 0.58, steps: 6 },
     // Graceful S-curve bottle/relic shoulder sweeping inward to slender neck.
-    { r0: 0.39, z0: 0.58, r1: 0.31, z1: 0.74, r2: 0.2, z2: 0.86, r3: 0.18, z3: 1.0, steps: 4 },
+    { r0: 0.39, z0: 0.58, r1: 0.31, z1: 0.74, r2: 0.2, z2: 0.86, r3: 0.18, z3: 1.0, steps: 6 },
     // Gentle outward neck flare up to collar seat.
-    { r0: 0.18, z0: 1.0, r1: 0.175, z1: 1.07, r2: 0.19, z2: 1.13, r3: 0.22, z3: 1.18, steps: 3 },
+    { r0: 0.18, z0: 1.0, r1: 0.175, z1: 1.07, r2: 0.19, z2: 1.13, r3: 0.22, z3: 1.18, steps: 5 },
   ]);
   addLatheSurface(mb, {
-    sides: 20,
+    sides: 36,
     stations: bodyStations,
     tagA: 0,
     tagB: 0.32,
     capBottom: true,
     capTop: true,
   });
-  mb.flush(verts, indices, 52);
+  mb.flush(verts, indices, 58);
 
-  // Part 2: Turned alloy waist ring & curved collar lip / domed crown cap (`20` radial sides).
+  // Part 2: Turned alloy waist ring & curved collar lip / domed crown cap (`36` radial sides).
   const waistRingStations = sampleBezierProfile([
-    { r0: 0.23, z0: 0.91, r1: 0.28, z1: 0.915, r2: 0.28, z2: 0.965, r3: 0.23, z3: 0.97, steps: 3 },
+    { r0: 0.23, z0: 0.91, r1: 0.28, z1: 0.915, r2: 0.28, z2: 0.965, r3: 0.23, z3: 0.97, steps: 5 },
   ]);
   addLatheSurface(mb, {
-    sides: 20,
+    sides: 36,
     stations: waistRingStations,
     tagA: 2,
     tagB: 0.16,
@@ -454,7 +454,7 @@ export function buildArtifactMesh(): ArtifactMeshData {
       z2: 1.19,
       r3: 0.315,
       z3: 1.24,
-      steps: 3,
+      steps: 5,
     },
     // Turned brass/cork collar barrel & flared crown rim.
     {
@@ -466,23 +466,23 @@ export function buildArtifactMesh(): ArtifactMeshData {
       z2: 1.37,
       r3: 0.295,
       z3: 1.42,
-      steps: 3,
+      steps: 5,
       creaseEnd: true,
     },
     // Rounded seal dome closing cleanly to zenith (`z = 1.48`).
-    { r0: 0.295, z0: 1.42, r1: 0.24, z1: 1.465, r2: 0.12, z2: 1.48, r3: 0.0, z3: 1.48, steps: 3 },
+    { r0: 0.295, z0: 1.42, r1: 0.24, z1: 1.465, r2: 0.12, z2: 1.48, r3: 0.0, z3: 1.48, steps: 5 },
   ]);
   addLatheSurface(mb, {
-    sides: 20,
+    sides: 36,
     stations: collarStations,
     tagA: 2,
     tagB: 0.16,
     capBottom: true,
     capTop: false,
   });
-  mb.flush(verts, indices, 52);
+  mb.flush(verts, indices, 58);
 
-  // Part 1: Four suspended turned cylindrical chime rods / harmonic crown spires (`12` sides).
+  // Part 1: Four suspended turned cylindrical chime rods / harmonic crown spires (`24` sides).
   const tubeOffsets: readonly (readonly [number, number, number])[] = [
     [0.24, 0.0, 0.72],
     [-0.24, 0.0, 0.84],
@@ -505,7 +505,7 @@ export function buildArtifactMesh(): ArtifactMeshData {
         z2: zBot + 0.025,
         r3: 0.056,
         z3: zBot + 0.06,
-        steps: 2,
+        steps: 4,
       },
       // Smooth slightly tapered rod shaft.
       {
@@ -517,7 +517,7 @@ export function buildArtifactMesh(): ArtifactMeshData {
         z2: zTop - 0.12,
         r3: 0.045,
         z3: zTop - 0.04,
-        steps: 2,
+        steps: 4,
       },
       // Turned bead cap closing at zenith.
       {
@@ -529,13 +529,13 @@ export function buildArtifactMesh(): ArtifactMeshData {
         z2: zTop,
         r3: 0.0,
         z3: zTop,
-        steps: 2,
+        steps: 4,
       },
     ]);
     addLatheSurface(mb, {
       cx: tx,
       cy: ty,
-      sides: 12,
+      sides: 24,
       stations: tubeStations,
       tagA: 1,
       tagB: 0.18,
@@ -543,7 +543,7 @@ export function buildArtifactMesh(): ArtifactMeshData {
       capTop: false,
     });
   }
-  mb.flush(verts, indices, 52);
+  mb.flush(verts, indices, 58);
 
   return {
     vertices: new Float32Array(verts),

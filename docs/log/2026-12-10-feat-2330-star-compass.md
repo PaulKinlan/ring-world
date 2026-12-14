@@ -1,6 +1,6 @@
 # Implementation Log — `?flags=star-compass` Heading Rose (`#2330`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-2330-star-compass`
 - **Issue:** `Refs #2330` (`docs/tasks/feat-ringworld-exploration-pack.md`)
 

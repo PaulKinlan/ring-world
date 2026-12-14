@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=ring-atlas` top-center overlap under O'Neill & first-light bars
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-ring-atlas-oneill-overlap`
 - **Scope:** `apps/web/src/ring-atlas/{boot,ring-atlas.browser.test}.ts` + this log file
 

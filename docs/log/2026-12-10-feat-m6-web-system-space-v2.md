@@ -1,6 +1,6 @@
 # M6 Web System Space v2 — Live Float64 Orbital Flight, Nearest-Port Launch, O'Neill `mirrorDeploy` & Option B Safe Gate Jumps
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m6-web-system-space-v2`
 - **Refs:** `#331`, `#2219`, `#1411` (M6 Beyond the Ring assignment `#4465`)

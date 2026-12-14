@@ -1,7 +1,7 @@
 # Session log — `?flags=iceberg-drift`: Floating Tabular Icebergs, Sea-Ice Floes & Turquoise Underwater Ice Shelves
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-iceberg-drift`
 - **Scope:** 6 brand-new files strictly inside `packages/render/src/iceberg-drift/**` + this log file (zero edits to `packages/core`, `water/`, `water-caustics/`, `coastal-surf/`, `reef-shoals/`, `sea-traffic/`, `wingtip-trails/`, `cloud-virga/`, `rim-aurora/`, or `pnpm-lock.yaml`).
 

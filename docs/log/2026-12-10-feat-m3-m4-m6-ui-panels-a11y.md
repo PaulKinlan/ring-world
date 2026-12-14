@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M4/M6 UI Panels (`fauna-guide`, `transit-ride`, `universe-chart`) Forced-Colors, Clean View & `#3053`/`#3088` HUD-Yield Polish
 
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Author:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/feat-m3-m4-m6-ui-panels-a11y`
 - **Scope:** Strictly `packages/ui/src/panels/{fauna-guide,transit-ride,universe-chart}/{panel.ts,*.test.ts,*.browser.test.ts}` + this log (zero edits to `packages/ui/src/{index,mount,style,types}.ts`, `packages/core`, or `pnpm-lock.yaml`).
 

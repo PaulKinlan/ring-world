@@ -1,6 +1,6 @@
 # 2026-12-09 — High-Altitude Flying Water Realism & Bathymetry Upgrade (`packages/render/src/water/`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`)  
+**Tool:** Antigravity  
 **Branch:** `antigravity/feat-render-water-flying-bathymetry`
 
 ## What Changed

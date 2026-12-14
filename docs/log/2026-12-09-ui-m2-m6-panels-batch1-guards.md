@@ -1,6 +1,6 @@
 # 2026-12-09 Defensive & a11y hardening of 6 M2-M6 HUD panels (Batch 1)
 
-Agent: `[antigravity gemini-flash]` (`ui-craft` worker)
+Agent: `[antigravity]` (`ui-craft` worker)
 Branch: `antigravity/fix-ui-m2-m6-panels-batch1-guards`
 
 ## What changed

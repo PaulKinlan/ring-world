@@ -1,6 +1,6 @@
 # 2026-12-10 — Sky-Optics Bundle #2 Polish (`parhelic-circle/`, `tangent-halo/`, `fog-bow/`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`, PR `#146`, cohesive 3-pass sky-optics bundle per CI-queue pacing guidance)
+**Tool:** `[antigravity]` (`@waterfalls`, PR `#146`, cohesive 3-pass sky-optics bundle per CI-queue pacing guidance)
 **Branch:** `antigravity/feat-render-sky-optics-bundle2-polish`
 **Scope (`16` files: `15 M` + `1 A`):**
 - `packages/render/src/parhelic-circle/{parhelic-circle.wgsl,model.ts,pass.ts,pass.test.ts,pass.browser.test.ts}`

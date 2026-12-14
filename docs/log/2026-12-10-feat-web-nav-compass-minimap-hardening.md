@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Navigation, Compass, Mini-Map & Controls Guide Hardening Bundle (`ring-minimap`, `quick-jump`, `audio-compass`, `controls-guide`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm builder `markings-ui`)
+- **Tool:** `antigravity` (swarm builder `markings-ui`)
 - **Branch:** `antigravity/feat-web-nav-compass-minimap-hardening`
 - **Scope (`12` files, `11 M` + `1 A`):**
   - `apps/web/src/ring-minimap/{pins,boot,ring-minimap.test}.ts`

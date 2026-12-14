@@ -1,6 +1,6 @@
 # Session Log: SwiftShader CI Acceleration for `resolve/pass` & `resolve/rebase` Browser Tests (`#2044`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`swarm-light`)
+- **Tool:** `[antigravity]` (`swarm-light`)
 - **Date:** `2026-12-09`
 - **Issue:** `Closes #2044` (`Refs #1496, #2059`)
 - **Branch:** `antigravity/perf-2044-resolve-swiftshader-tests` (`origin/main@6e242bf0`)

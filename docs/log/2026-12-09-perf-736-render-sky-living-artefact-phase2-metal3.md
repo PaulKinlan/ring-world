@@ -1,6 +1,6 @@
 # Session Log: SkyLivingArtefactPass Phase-2 Metal 3 Optimization (`#736`, `#2280`)
 
-**Agent:** Antigravity (`hydrogen-l-tf-high`, `render-taa`)  
+**Agent:** Antigravity (`render-taa`)  
 **Branch:** `antigravity/perf-736-render-sky-living-artefact-phase2-metal3`  
 **Refs:** `#736`, `#2280`, `#180`
 

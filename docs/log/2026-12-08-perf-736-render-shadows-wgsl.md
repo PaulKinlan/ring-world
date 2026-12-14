@@ -1,6 +1,6 @@
 # 2026-12-08 — `perf-736-render-shadows-wgsl` (`Refs #736`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/perf-736-render-shadows-wgsl`
 - **Issue:** `Refs #736` (`packages/render/src/shadows/*.wgsl`, 100% disjoint from all active PRs)
 

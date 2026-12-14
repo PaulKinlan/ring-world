@@ -6,6 +6,7 @@
 import { defaultWorkers } from '../app.ts';
 import type { ModelsController } from '../models/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const MODELS_FLAG = 'models';
 
@@ -85,7 +86,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: ModelsController | undefined;
 
-    void import('../models/boot.ts').then(
+    mountLazyFlag(
+      () => import('../models/boot.ts'),
       ({ attachModels }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -93,9 +95,12 @@ const flag: FeatureFlag = {
         }
         controller = attachModels(app, { renderPort });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
-        // Optional feature flag: dynamic load failure never blocks the game.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
       },
     );
 

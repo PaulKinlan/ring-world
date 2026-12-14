@@ -1,6 +1,6 @@
 # 2026-12-10: Lazy Dormant Panel Splitting in `@arcward/ui` (`Refs #4765` Slice #4)
 
-- **Tool/model:** Antigravity (`gemini-flash`), swarm worker `ui-craft`
+- **Tool:** Antigravity, swarm worker `ui-craft`
 - **Branch:** `antigravity/perf-4765-ui-lazy-panels` (merged `origin/main` @ `5fd1e9c59`, post-`#4770`/`#4771`/`#4772`)
 - **Decision / Plan:** Implements `Refs #4765` Slice #4 (`#11872` audit, `#11877` greenlight).
 

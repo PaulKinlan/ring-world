@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1099` PR 1/2 (`@arcward/audio` Procedural Craft Audio Synthesizer & Lazy Controller)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-xhigh`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Issue:** `Refs #1099`, `Refs #331` (M2 Craft progression, decision `2026-12-08-flying-craft-in-m2`)
 - **Branch / PR:** `antigravity/feat-1099-craft-audio` (`PR #1136`)
 - **Scope:** Strictly `packages/audio/src/craft/**` + additive re-exports in `packages/audio/src/index.ts`. Zero `packages/core`, `pnpm-lock.yaml`, `soundscape/`, `chimes/`, or `echo-stones/` edits. Strictly gated behind `?flags=craft` (OFF by default, zero Web Audio nodes when idle).

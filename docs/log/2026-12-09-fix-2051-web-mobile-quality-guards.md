@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2051: web/mobile/quality governor, tier, and unsupported screen guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Issue:** #2051
 - **Scope:** `apps/web/src/mobile/quality/{governor.ts,tier.ts,unsupported.ts,governor.test.ts,tier.browser.test.ts}`
 

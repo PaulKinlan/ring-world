@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `DiggingPass` Async Init, View Cleanup, Dedup, and WGSL NaN Guards (`#1487`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)  
+**Agent:** `[antigravity]` (`scale-specs`)  
 **Issue:** `#1487` (`bug(render/digging): compile pipelines asynchronously with #initToken before VRAM allocation, harden standalone view cleanup & frameSeq dedup, and guard WGSL normalizations/internalSize`)  
 **Branch:** `antigravity/fix-1487-digging-async-init-wgsl`
 

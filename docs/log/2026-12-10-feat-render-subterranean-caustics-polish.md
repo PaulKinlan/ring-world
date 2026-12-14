@@ -1,6 +1,6 @@
 # 2026-12-10 — Subterranean & Caustics Render Polish (`underground-caves`, `starwell-beams`, `water-caustics`)
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Branch:** `antigravity/feat-render-subterranean-caustics-polish`
 - **Scope (`12` files):**
   - `packages/render/src/underground-caves/{underground-caves.wgsl,pass.ts,pass.test.ts}`

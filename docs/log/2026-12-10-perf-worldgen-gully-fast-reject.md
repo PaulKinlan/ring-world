@@ -1,6 +1,6 @@
 # 2026-12-10 — Bit-Exact Fast-Reject & Lattice Hash Memoization for `gullyDepth`
 
-- **Author:** `[antigravity auto]` (started on `opus-5.5-high`, switched to `auto` on 18% quota)
+- **Author:** `[antigravity auto]` (started on previous model, switched to `auto` on 18% quota)
 - **Branch:** `antigravity/perf-worldgen-gully-fast-reject` (off `origin/main` `e29ad3949`)
 - **Scope (`3` files):**
   - `packages/worldgen/src/water/carve/streams.ts`

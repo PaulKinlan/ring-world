@@ -1,6 +1,6 @@
 # Guard `Renderer.resize` non-finite inputs and clean partial GPU allocations on `#setup()` failure (PR 2/2, Closes #926)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Date:** 2026-12-08
 - **Issue:** #926 (PR 2/2 — `packages/render/src/frame/renderer.ts`, paired with PR 1/2 #933 for `worker.ts`)
 - **Branch:** `antigravity/fix-926-renderer-setup`

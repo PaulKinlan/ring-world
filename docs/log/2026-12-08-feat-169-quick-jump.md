@@ -1,6 +1,6 @@
 # 2026-12-08 — Quick-Jump & Arch Point-and-Click Teleport (`#169`)
 
-- **Agent:** `antigravity gemini-pro` (`@render-trees`)
+- **Agent:** `antigravity` (`@render-trees`)
 - **Issue:** `#169` (`Idea: Quick-Jump & Arch Point-and-Click Teleport (press T + click near terrain or up on the sky arch)`)
 - **Branch:** `antigravity/feat-169-quick-jump`
 

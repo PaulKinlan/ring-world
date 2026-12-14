@@ -1,7 +1,7 @@
 # Session log: M2 craft chained suit jet-dash, fall-arrest, tier momentum carry & suit render reset (#331)
 
 - **Date:** 2026-12-08 (UTC 2026-12-09T05:22Z)
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-331-craft-suit-dash-handoff`
 - **Issue:** Refs `#331`
 

@@ -9,6 +9,7 @@
 // is built here from a template id and generated names (`templates.ts`).
 import type { Env } from '../env.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
+import { worldDb } from '../lib/d1.ts';
 import {
   checkDualRateLimit,
   clientIpRateKey,
@@ -106,7 +107,7 @@ export async function handlePush(
   if (!url) return json({ error: 'invalid url' }, 400);
   const { pathname } = url;
   const nowMs = (opts.now ?? Date.now)();
-  const db = env.OBS_DB;
+  const db = worldDb(env);
 
   if (pathname === KEY_PATH) {
     if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed();

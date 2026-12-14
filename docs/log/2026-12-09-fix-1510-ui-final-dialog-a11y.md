@@ -1,6 +1,6 @@
 # 2026-12-09 — fix(ui/field-journal,script-decoder,survival): modal dialog pointer-lock release and survival forced-colors / reduced-motion rules (`#1510`)
 
-- **Tool / model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** `#1510`
 - **Branch:** `antigravity/fix-1510-ui-final-dialog-a11y`
 

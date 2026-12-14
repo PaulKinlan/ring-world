@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf(audio/soundscape)`: `2,348 B` Zero-Import WAT/WASM 4-Channel Hadamard FDN `CaveReverb` Kernel
 
-- **Agent:** `[antigravity gemini-flash]` (`@render-trees`)
+- **Agent:** `[antigravity]` (`@render-trees`)
 - **Branch:** `antigravity/perf-audio-soundscape-reverb-wasm`
 - **Issue:** `Refs #178, #1555` (AudioWorklet Soundscape `CaveReverb` DSP perf, per `#4594` / `#4647`)
 

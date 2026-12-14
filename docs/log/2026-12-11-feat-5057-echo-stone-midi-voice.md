@@ -1,6 +1,6 @@
 # 2026-12-11 — Polyphonic Echo-Stone MIDI Voice & 3D Monolith Pulse (`#5057`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issue:** `Closes #5057` (Follow-up from `web-midi-instruments` #4909, Design 47)
 - **Branch:** `antigravity/feat-5057-echo-stone-midi-voice`
 

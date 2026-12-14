@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1216: WorldMarkingsPass TAA dynres alignment, camera-invariant weathering & Shadow/Ambient grounding
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Tool:** `[antigravity]` (`scale-specs`)
 **Issue:** #1216
 **Branch:** `antigravity/fix-1216-world-markings-dynres-lighting`
 

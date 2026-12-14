@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Shared-World Echo-Stones Web Sync Client (`Refs #193`)
 
-- **Agent:** `player-controller` (`[antigravity gemini-4-neon-high]`)
+- **Agent:** `player-controller` (`[antigravity]`)
 - **Branch:** `antigravity/feat-193-web-echo-stones-remote`
 - **Issue:** `Refs #193` (final web sync piece complementing collector Echo-Stones `PR #4705`)
 

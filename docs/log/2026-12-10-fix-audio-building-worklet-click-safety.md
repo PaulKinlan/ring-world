@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/audio` Building Worklet & Click-Safety Hardening
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-building-worklet-click-safety`
 - **Scope:** `packages/audio/src/building/{start.ts,worklet.ts,building.test.ts}`
 

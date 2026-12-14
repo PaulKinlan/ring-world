@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-worldgen-overview-guards`
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `contracts`)
+- **Agent / Model:** `antigravity` (swarm worker `contracts`)
 - **Branch:** `antigravity/fix-worldgen-overview-guards`
 
 ## What changed

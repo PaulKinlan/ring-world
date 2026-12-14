@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-universe-chart` (Wave M6-B, #1393)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch / PR:** `antigravity/feat-ui-universe-chart`
 - **Issue:** Closes #1393
 - **Task spec:** `docs/tasks/ui-universe-chart.md`

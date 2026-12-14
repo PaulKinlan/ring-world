@@ -1,6 +1,6 @@
 # 2026-12-09 perf(noise,wasm): hand-written WAT/WASM fBM & tile-fill kernel (`Closes #1093`)
 
-- **Agent:** `antigravity gemini-4-neon-xhigh` (`render-terrain`)
+- **Agent:** `antigravity` (`render-terrain`)
 - **Decision:** `docs/decisions/2026-12-09-wat-wasm-for-hot-algorithms.md` (accepted by Paul)
 - **Prerequisite merged:** PR #1139 (`@arcward/perfkit` workspace `devDependency` for `@arcward/noise`)
 

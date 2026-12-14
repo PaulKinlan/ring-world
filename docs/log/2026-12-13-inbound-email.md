@@ -1,6 +1,6 @@
 # 2026-12-13 Inbound email for arcward.app
 
-Claude (Opus 5.5), project thread "Set up inbound email for arcward.app".
+Claude, project thread "Set up inbound email for arcward.app".
 
 ## What I did
 

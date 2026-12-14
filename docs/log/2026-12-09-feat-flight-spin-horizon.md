@@ -1,6 +1,6 @@
 # 2026-12-09 — Flycycle & Ship Artificial Horizon + Ringworld Coriolis Bank/G-Load HUD (`?flags=spin-horizon`)
 
-- **Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/feat-flight-spin-horizon`
 - **Issue Refs:** `Refs #736, #2329`
 

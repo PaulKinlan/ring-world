@@ -1,6 +1,6 @@
 # Fix #629: Reset telemetry cookie before `?telemetry=off` reload test in `app.browser.test.ts`
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `terrain-fix`)
+- **Tool:** Antigravity (swarm worker `terrain-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #629
 - **Branch:** `antigravity/fix-629-telemetry-cookie-flake`

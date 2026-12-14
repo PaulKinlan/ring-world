@@ -1,6 +1,6 @@
 # 2026-12-11: sim-first-lap (#4928), idea G3 First lap
 
-Tool: Claude Code (Fable 5.2), thread "Build the first lap".
+Tool: Claude Code, thread "Build the first lap".
 
 ## The lap table (step 1)
 

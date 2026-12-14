@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2310 `tools/bench/visual` SwiftShader first-frame timeout flake
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Issue:** `#2310`
 - **Branch:** `antigravity/fix-2310-visual-swiftshader-timeout`
 

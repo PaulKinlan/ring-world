@@ -1,6 +1,6 @@
 # 2026-12-08: Guard `shader-debug`, `crash-replay`, and `ui-adaptive-scrim` flags (#954)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Issue:** `#954` (`bug`, `found`, `size-S`)
 - **Branch:** `antigravity/fix-954-web-flag-guards`
 

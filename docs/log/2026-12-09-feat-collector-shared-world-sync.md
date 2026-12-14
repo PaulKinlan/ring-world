@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase-1 Shared-World Async Persistence in `@arcward/collector`
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-collector-shared-world-sync`
 
 ## What changed

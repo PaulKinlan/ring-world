@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1366`: `render-building` (Wave M4-C `?flags=building`)
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `#1366` (`Closes #1366`) — GPU-instanced weathered modular building structures pass (`?flags=building`)
 - **Branch:** `antigravity/feat-render-building`
 - **Task spec:** [`docs/tasks/render-building.md`](../tasks/render-building.md)

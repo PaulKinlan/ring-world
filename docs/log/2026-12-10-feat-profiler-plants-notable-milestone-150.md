@@ -1,6 +1,6 @@
 # 2026-12-10 — Perf Profiler, Overview Plants & Worldgen Notable Features Trio Hardening (Milestone PR #150)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Tool:** `antigravity` (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/feat-profiler-plants-notable-milestone-150`
 - **Scope:** `apps/web/src/perf-profiler/{model,boot,perf-profiler.test}.ts`, `apps/web/src/overview-plants/{tinter,tinter.test}.ts`, `apps/web/src/worldgen-notable-features/{layout,boot,worldgen-notable-features.test}.ts`
 

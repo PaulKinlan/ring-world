@@ -1,6 +1,6 @@
 # Log: `ui-flag-hub` — Feature & Milestone Flag Explorer Panel (`#1414`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`ui-craft`)
+- **Tool:** `[antigravity]` (`ui-craft`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-ui-flag-hub`
 - **Issue:** `#1414` (`ui-flag-hub`)

@@ -1,6 +1,6 @@
 # Session Log — 2026-12-10 — M3/M4 Fauna & Field Guide v3 (`apps/web/src/fauna/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-fauna-v3`
 - **Scope (`6` files, strictly inside `apps/web/src/fauna/**` + log):**
   - `apps/web/src/fauna/habitat-flavor.ts`

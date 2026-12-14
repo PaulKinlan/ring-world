@@ -4,6 +4,7 @@
 import { obs } from '@arcward/obs';
 import type { CrashReplayController } from '../crash-replay/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 const flag: FeatureFlag = {
   name: 'crash-replay',
@@ -20,14 +21,19 @@ const flag: FeatureFlag = {
     let stopped = false;
     let ctrl: CrashReplayController | undefined;
 
-    void import('../crash-replay/boot.ts')
-      .then(({ attachCrashReplay }) => {
+    mountLazyFlag(
+      () => import('../crash-replay/boot.ts'),
+      ({ attachCrashReplay }) => {
         if (stopped) return;
         ctrl = attachCrashReplay(app);
-      })
-      .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { kind: 'flag.apply', flag: 'crash-replay' });
-      });
+      },
+      {
+        isStopped: () => stopped,
+        onError: (err) => {
+          if (!stopped) obs.error(err, { kind: 'flag.apply', flag: 'crash-replay' });
+        },
+      },
+    );
 
     return () => {
       if (stopped) return;

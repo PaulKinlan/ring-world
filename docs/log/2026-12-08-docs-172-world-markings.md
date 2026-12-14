@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec: `world-markings` (#172)
 
-- **Tool / Model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** #172 (`Idea: World Markings & 'Cave Paintings' — Discoverable Surface Pigments & Environmental Art`)
 - **Branch:** `antigravity/docs-172-world-markings`
 - **PR:** Docs-only task spec PR (`Refs #172`, held without auto-merge for `claude planning` / Paul review)

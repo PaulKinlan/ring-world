@@ -1,4 +1,4 @@
-# 2026-12-07: living world plan (Claude, Opus 5.5)
+# 2026-12-07: living world plan (Claude)
 
 - Paul asked for a plan for generating flora and fauna. Added
   `docs/design/12-living-world.md` and a proposed decision record.

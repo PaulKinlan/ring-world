@@ -1,6 +1,6 @@
 # 2026-12-09 — `worldgen-workbenches-m3` (`#1342`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#1342`
 - **Branch:** `antigravity/feat-worldgen-workbenches-m3`
 

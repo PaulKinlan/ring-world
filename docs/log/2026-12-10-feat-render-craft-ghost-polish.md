@@ -1,6 +1,6 @@
 # 2026-12-10 — Craft Ghost Polish (`?flags=craft-ghost`, order 334)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-craft-ghost-polish`
 - **Scope:** `packages/render/src/craft-ghost/{trail.ts,ghost.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log.
 

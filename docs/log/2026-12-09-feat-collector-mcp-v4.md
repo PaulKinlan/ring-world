@@ -1,7 +1,7 @@
 # Session log: Remote Headless MCP Server v4 (`preview_world_generator`, `get_habitat_profile` & `plan_route` Option B detouring)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+- **Agent:** `[antigravity]` (`contracts` worker)
 - **Branch:** `antigravity/feat-collector-mcp-v4`
 
 ## What changed

@@ -1,4 +1,5 @@
 import type { Env } from '../env.ts';
+import { telemetryDb } from '../lib/d1.ts';
 
 /** Frames slower than this (ms, p95) are listed as slow: one 60 Hz frame. */
 const SLOW_MS = 16.7;
@@ -10,7 +11,7 @@ const LIMIT = 50;
  * Agents should use `pnpm logs` instead.
  */
 export async function handleDevRecent(env: Env): Promise<Response> {
-  const db = env.OBS_DB;
+  const db = telemetryDb(env);
   const [errors, crashes, reports, hists, spans] = await Promise.all([
     db
       .prepare(

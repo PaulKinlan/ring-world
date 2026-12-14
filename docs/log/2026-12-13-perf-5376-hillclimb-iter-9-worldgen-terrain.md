@@ -1,7 +1,7 @@
 # Perf Log — Track B CPU & Fixed-Width v128 SIMD Hill-Climbing Iteration #9 (`Refs #5376`, Design 64 / 70)
 
 - **Date:** 2026-12-13
-- **Agent:** `[antigravity gemini-4-hydrogen]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-5376-hillclimb-iter-9-worldgen-terrain` (cut from `origin/main` `1d98bbc73`)
 - **Scope:** Strictly inside `packages/worldgen/src/terrain/**` (`tile.ts`, `tile-base-ts.ts`, `local-noise-ts.ts`, `layers.ts`, `ground.ts`, `raycast.ts`, `wasm.test.ts`, `wasm-scalar.test.ts`, `wasm/{shared.ts,runtime.ts,scalar-runtime.ts,terrain-kernel.wat,scalar-kernel.wat,terrain-kernel.wasm,scalar-kernel.wasm,bytes.ts}`), completely disjoint from `climate/`, `fauna/`, `ecology/`, `features/`, `life/`, `overview/`, `water/`, `packages/core/`, and `tools/check/`.
 

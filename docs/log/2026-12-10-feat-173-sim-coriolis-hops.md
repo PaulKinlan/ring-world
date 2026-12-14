@@ -1,6 +1,6 @@
 # 2026-12-10 — `feat-173-sim-coriolis-hops` (Anti-Spin Ballistic Coriolis Hops, PR 1/2)
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`@render-terrain`)
+- **Tool:** `[antigravity]` (`@render-terrain`)
 - **Task:** `Refs #173` — Ring-Native Travel Mechanics: Anti-Spin Ballistic Coriolis Hops physics (`@arcward/sim`, PR 1/2)
 - **Branch:** `antigravity/feat-173-sim-coriolis-hops`
 

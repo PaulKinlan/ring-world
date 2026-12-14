@@ -42,6 +42,7 @@ import {
   type ExplorerAvatarsPayload,
   type LivePresenceStatus,
 } from './client.ts';
+import { resolveWorldRingSlug } from './coexplore.ts';
 import {
   buildRegionShardWsUrl,
   buildRingPresenceWsUrl,
@@ -2267,6 +2268,7 @@ describe('web/live-presence — graceful unavailable fallback on repeated upgrad
 describe('web/live-presence — @arcward/transport WebSocketDoAdapter unification (#5377 Phase B.3)', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
@@ -2497,5 +2499,45 @@ describe('web/live-presence — @arcward/transport WebSocketDoAdapter unificatio
     expect(client.status().activeRegion).toEqual({ rs: 2, ru: 0 });
 
     client.stop();
+  });
+
+  it('preserves Vite BASE_URL prefix, coordinates, and strict CLI/route validation (#6210)', () => {
+    vi.stubEnv('BASE_URL', '/ring-world/');
+
+    expect(resolveWorldRingSlug('/ring-world/w/amber-hollow/kalo/1.5,-2')).toBe('amber-hollow');
+    expect(resolveWorldRingSlug('/ring-world-2/w/amber-hollow')).toBeNull();
+    expect(resolveStrictCliRingKey('/ring-world/w/amber-hollow/kalo/1.5,-2')).toBe('amber-hollow');
+    expect(
+      isSafeRelativeWorldUrl('/ring-world/w/amber-hollow/kalo/1.5,-2?flags=live-presence'),
+    ).toBe(true);
+    expect(isSafeRelativeWorldUrl('/ring-world-2/w/amber-hollow')).toBe(false);
+
+    expect(
+      buildWorldModeToggleUrl({
+        targetMode: 'shared',
+        pathname: '/ring-world/r/amber-hollow/kalo/1.5,-2',
+        search: '?t=0.38',
+      }),
+    ).toBe(
+      '/ring-world/w/amber-hollow/kalo/1.5,-2?t=0.38&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    expect(
+      buildWorldModeToggleUrl({
+        targetMode: 'solo',
+        pathname: '/ring-world/w/amber-hollow/kalo/1.5,-2',
+        search: '?t=0.38',
+      }),
+    ).toBe('/ring-world/r/amber-hollow/kalo/1.5,-2?t=0.38');
+    expect(
+      buildSharedWorldInviteUrl({
+        origin: 'https://paulkinlan.github.io',
+        pathname: '/ring-world/r/amber-hollow/kalo/1.5,-2',
+        search: '?gen=oneill-banded-v1',
+      }),
+    ).toBe(
+      'https://paulkinlan.github.io/ring-world/w/amber-hollow/kalo/1.5,-2?gen=oneill-banded-v1&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
+    vi.unstubAllEnvs();
   });
 });

@@ -1,6 +1,6 @@
 # Log — `feat(render/workbench)`: M4 Workbenches (`#1968`)
 
-**Tool / Model:** Antigravity (`[antigravity gemini-flash]`)
+**Tool:** Antigravity (`[antigravity]`)
 **Branch / Issue:** `antigravity/feat-render-m4-workbench-controllers` · `Closes #1968` (`Refs #1696, #1720`)
 
 ## What Was Built

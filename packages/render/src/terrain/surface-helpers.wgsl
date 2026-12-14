@@ -133,8 +133,8 @@ fn evaluateTerrainSurfaceFar(
     if (d < 24000.0) {
       var geoVis = 0.0;
       if (TER_LOW_QUALITY) {
-        if (d < 12000.0) {
-          geoVis = 1.0 - smoothstep(5000.0, 12000.0, d);
+        if (d < 5600.0) {
+          geoVis = 1.0 - smoothstep(2400.0, 5600.0, d);
         }
       } else {
         geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
@@ -146,14 +146,14 @@ fn evaluateTerrainSurfaceFar(
           detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
           detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
-        var farGradCutM = 4800.0;
+        var farGradCutM = 3200.0;
         if (TER_LOW_QUALITY) {
           farGradCutM = 1200.0;
         }
         if (d < farGradCutM) {
           var midGradFade = 0.0;
           if (!TER_LOW_QUALITY) {
-            midGradFade = 1.0 - smoothstep(1200.0, 3600.0, d);
+            midGradFade = 1.0 - smoothstep(900.0, 2400.0, d);
           }
           var gMidX = sm_f(0.0);
           var gMidGrad = sm_v2(0.0, 0.0);
@@ -174,16 +174,19 @@ fn evaluateTerrainSurfaceFar(
             (gMassif.x - sm_f(0.5)) * sm_f(0.26);
           albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
           let cragSlope =
-            (gMidGrad * sm_f(0.14 * midGradFade) +
-              gFar.yz * sm_f(0.13) +
-              gMassif.yz * sm_f(0.09)) *
+            (gMidGrad * sm_f(0.10 * midGradFade) +
+              gFar.yz * sm_f(0.09) +
+              gMassif.yz * sm_f(0.06)) *
             sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(1200.0, farGradCutM, d)));
           localN = surfaceSafeNormalizeH(
             sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroH,
           );
         } else {
-          let gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
+          var gMidX = sm_f(0.5);
+          if (!TER_LOW_QUALITY) {
+            gMidX = surfaceNoiseValH(detailPosM.xy * 0.03125, 127);
+          }
           let gFarX = surfaceNoiseValH(farNoiseUv, 31);
           let gMassifX = surfaceNoiseValH(detailPosM.xy * 0.00390625, 15);
           hasFarMassif = true;
@@ -240,7 +243,7 @@ fn evaluateTerrainSurfaceFar(
 
     // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
     if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95) {
-      if (!TER_LOW_QUALITY || d < 12000.0) {
+      if (!TER_LOW_QUALITY || d < 8000.0) {
         let canopyRes = applyFarForestCanopyCore(
           detailPosM,
           macroN,

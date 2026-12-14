@@ -1,6 +1,6 @@
 # 2026-12-08 — Synchronous early `atlas` listener in `app-atlas-store` flag (#576)
 
-- **Agent:** Antigravity `gemini-pro` (`player-controller`)
+- **Agent:** Antigravity previous model (`player-controller`)
 - **Branch:** `antigravity/fix-576-atlas-early-handler` (off `origin/main` `422ec69`)
 - **Issue:** `Closes #576`
 

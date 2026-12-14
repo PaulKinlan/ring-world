@@ -1,6 +1,6 @@
 # Log: Clickable Flag On/Off Test Links in README
 
-- **Agent:** Antigravity (`gemini-pro`)
+- **Agent:** Antigravity
 - **Date:** 2026-12-11
 - **Branch:** `antigravity/feat-readme-flag-test-links`
 

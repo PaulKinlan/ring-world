@@ -1,6 +1,6 @@
 # 2026-12-13 — `fix-5621`: Filter Runtime JS Evaluation Crashes Out of `vite:preloadError` Stale-Chunk Recovery (`Closes #5621`)
 
-- **Tool / Model:** `[antigravity gemini-3.1-pro]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/fix-5621-stale-chunk-preload-filter` (off `origin/main` `126db4ca0`)
 - **Issue:** Closes `#5621` (`found,bug,size-S`)
 

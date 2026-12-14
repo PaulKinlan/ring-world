@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `nodeIsolate: false` cross-file leaks in `gpu-timer.test.ts` and `audio-soundscape.test.ts`
 
-- **Tool / Model:** Antigravity coordinator (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity coordinator
 - **Closes:** `#4627`
 
 ## Root causes

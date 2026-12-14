@@ -1,6 +1,6 @@
 # 2026-12-10 — World Lab v11 Bridge Hardening (`apps/web/src/world-lab/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-world-lab-v11-proto-url-isolation`
 - **Scope:** `apps/web/src/world-lab/{boot.ts,boot.test.ts}` + this log.
 

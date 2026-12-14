@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `packages/audio/src/building/` `setActive` mute bug, per-block smoothing, vacuum trigger drain, and buffer bounds (`Closes #1580`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-audio`)
+- **Tool:** `antigravity` (builder `m2-audio`)
 - **Issue:** Closes `#1580`
 
 ## What changed

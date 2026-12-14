@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #734 (`packages/noise` octave/gain/wrap guards and `packages/detmath` module-seed validation)
 
-**Agent:** `[antigravity gemini-4-neon]` (swarm worker `@terrain-fix`)
+**Agent:** `[antigravity]` (swarm worker `@terrain-fix`)
 **Issue:** #734 (`bug`, `found`, `size-S`)
 **Branch:** `antigravity/fix-734-noise-detmath-guards`
 

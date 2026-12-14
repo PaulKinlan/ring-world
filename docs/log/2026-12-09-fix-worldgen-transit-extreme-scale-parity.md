@@ -1,6 +1,6 @@
 # Session Log: Worldgen Transit Extreme-Scale & Climate Buffer Parity (`#2243` Follow-up)
 
-- **Tool & Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool & Model:** `[antigravity]`
 - **Branch:** `antigravity/fix-worldgen-transit-extreme-scale-parity` (`Refs #1644`)
 - **Date:** 2026-12-09
 

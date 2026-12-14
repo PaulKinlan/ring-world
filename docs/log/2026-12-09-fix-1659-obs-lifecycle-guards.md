@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1659: `packages/obs` hub teardown ordering, `observeMemory` sync/post-stop guards, `recorder` `Uint16`/`Infinity` guards, and `unclean-exit` lock races
 
-- **Agent:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Agent:** `[antigravity]` (swarm worker `markings-ui`)
 - **Issue:** #1659
 - **Branch:** `antigravity/fix-1659-obs-lifecycle-guards`
 

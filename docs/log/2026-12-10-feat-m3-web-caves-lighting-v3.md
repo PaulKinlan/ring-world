@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M5 Underground Caves & Starwells Bridge v3 (`apps/web/src/caves-lighting/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-m3-web-caves-lighting-v3`
 - **Tracking:** `Refs #1421`, `Refs #1312`, `Refs #1710`, `Refs #2219`, `Refs #331` (board `#5265`)
 - **Owned files touched:** `apps/web/src/caves-lighting/mineralogy.ts`, `apps/web/src/caves-lighting/hud.ts`, `apps/web/src/caves-lighting/boot.ts`, `apps/web/src/caves-lighting/boot.test.ts`, `apps/web/src/caves-lighting/caves-lighting.browser.test.ts`, `docs/log/2026-12-10-feat-m3-web-caves-lighting-v3.md` (zero edits to `apps/web/src/flags/`, `packages/core`, `packages/ui/`, `packages/worldgen/`, or `pnpm-lock.yaml`).

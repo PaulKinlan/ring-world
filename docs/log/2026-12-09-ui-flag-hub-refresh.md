@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-flag-hub` Refresh (`#1597`, extending `#1414`)
 
-Tool / model: `antigravity gemini-flash` (`ui-craft`)
+Tool / model: `antigravity` (`ui-craft`)
 
 ## What I did
 

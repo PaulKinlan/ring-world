@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/testkit` cross-process browser-slot & resilient Playwright lifecycle hardening
 
-- **Agent:** `m2-craft` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-craft` (`[antigravity]`)
 - **Branch:** `antigravity/feat-testkit-slots-provider-lifecycle-hardening`
 - **Scope:**
   - `packages/testkit/src/browser-slots.ts`

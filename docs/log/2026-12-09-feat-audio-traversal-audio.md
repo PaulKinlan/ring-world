@@ -1,6 +1,6 @@
 # 2026-12-09 — Surface-Material Footsteps & Glider/Flight Aero-Audio DSP (`packages/audio/src/traversal-audio/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-audio-traversal-audio`
 
 ## What was built

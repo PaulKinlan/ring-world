@@ -2,7 +2,7 @@
 
 - **Branch:** `antigravity/fix-2575-ring-atlas-and-models-test`
 - **Issue:** `Closes #2575`
-- **Tool / Model:** `worldgen-terrain` (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** `worldgen-terrain` (`[antigravity]`)
 - **Scope:** `apps/web/src/ring-atlas/{boot.ts,types.ts,ring-atlas.test.ts}`, `packages/render/src/models/pass.browser.test.ts`, `docs/log/2026-12-09-fix-2575-ring-atlas-and-models-test.md`
 
 ## Changes

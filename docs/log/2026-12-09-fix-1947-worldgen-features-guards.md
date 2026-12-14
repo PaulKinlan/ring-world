@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1947-worldgen-features-guards`
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `contracts`)
+- **Agent / Model:** `antigravity` (swarm worker `contracts`)
 - **Issue:** `#1947` (`bug(worldgen/features): fix Great-ring wrap seam, maxSecJ rounding, radiusM overflow & probe/sector NaN guards`)
 - **Branch:** `antigravity/fix-1947-worldgen-features-guards`
 

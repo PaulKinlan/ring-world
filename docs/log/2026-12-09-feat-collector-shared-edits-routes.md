@@ -1,6 +1,6 @@
 # 2026-12-09 — Collector Phase-3 Shared Edits HTTP Routes (`/_/w/:ringKey/edits*` & `/admin/api/world/rollback-edits`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+**Tool:** Antigravity (swarm worker `contracts`)
 **Branch:** `antigravity/feat-collector-shared-edits-routes`
 
 ## What I did

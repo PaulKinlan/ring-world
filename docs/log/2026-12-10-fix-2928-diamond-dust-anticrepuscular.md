@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix #2928 (Render Half): Evacuate diamond-dust PASS_ORDER 358 collision & eliminate anticrepuscular-rays per-frame allocs / performance.now()
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Issue:** Refs #2928 (worldgen karst-delta non-PoT half already addressed by `@m2-world` `#4529`)
 - **Branch:** `antigravity/fix-2928-diamond-dust-anticrepuscular`
 

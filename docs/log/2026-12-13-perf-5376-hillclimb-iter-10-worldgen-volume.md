@@ -1,6 +1,6 @@
 # Performance Hill-Climb Iteration #10: `@arcward/worldgen` Sparse Volume (`src/volume/**`) — Refs #5376
 
-**Author:** `[antigravity gemini-4-hydrogen]`
+**Author:** `[antigravity]`
 **Branch:** `antigravity/perf-5376-hillclimb-iter-10-worldgen-volume`
 **Scope:** Strictly `packages/worldgen/src/volume/**` + this log (`0` edits outside `src/volume/**`, `0` Chromium).
 

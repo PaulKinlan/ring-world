@@ -1,6 +1,6 @@
 # 2026-12-09 — Guard `nearP.w`, `jewelDir` normalize, and standalone `beginRenderPass` view cleanup in `SkyDelightersPass` (`#1559`)
 
-- **Tool / model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** `#1559` (`found`, `bug`)
 - **Branch:** `antigravity/fix-1559-sky-delighters-guards`
 

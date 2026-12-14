@@ -1,6 +1,6 @@
 # 2026-12-09 — Zero-Import WAT/WASM AudioWorklet DSP Kernel: `volcanic-geothermal`
 
-- **Agent:** `antigravity` (`player-controller`, `gemini-4-neon-high`)
+- **Agent:** `antigravity` (`player-controller`)
 - **Branch:** `antigravity/perf-wasm-audio-volcanic-geothermal-kernel`
 - **Issue links:** `Refs #736`
 - **Scope:** `packages/audio/src/volcanic-geothermal/wasm/*`, `packages/audio/src/volcanic-geothermal/wasm.test.ts`, and minimal zero-allocation hook in `packages/audio/src/volcanic-geothermal/engine.ts` (`0` edits to `public.ts`, `worklet.ts`, `packages/core`, or `pnpm-lock.yaml`).

@@ -1,6 +1,6 @@
 # 2026-12-09 — fix(ui/atlas,echo-stones,presence): button CSS specificity overrides (`#1294`)
 
-- **Tool / model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** `#1294`
 - **Branch:** `antigravity/fix-1294-ui-button-specificity`
 

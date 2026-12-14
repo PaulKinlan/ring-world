@@ -1,6 +1,6 @@
 # 2026-12-10 — WCAG Audio Captions v2 (`packages/ui/src/panels/audio-captions/`)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-ui-audio-captions-v2`
 
 ## What changed

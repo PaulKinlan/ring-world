@@ -1,6 +1,6 @@
 # 2026-12-09 — Tidewater Glacier Ice-Cliff Calving Mist & Brash-Ice Plumes (`?flags=glacier-calving`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-glacier-calving`
 - **Flag & Order:** `?flags=glacier-calving`, unused `PASS_ORDER.clouds + 63` (`373`, strictly after `ocean-dolphins` `372` and strictly before `PASS_ORDER.resolve` `800`).
 

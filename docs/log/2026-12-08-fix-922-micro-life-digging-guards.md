@@ -1,6 +1,6 @@
 # 2026-12-08 — Micro-life & digging guards (`Closes #922`)
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Branch / issue:** `antigravity/fix-922-micro-life-digging-guards`, `Closes #922`
 
 ## What changed

@@ -1,7 +1,7 @@
 # Session Log: Web Transit v4 — Prototype-Safe Bridge & Actions, Overflow-Safe Wrap/Delta, Closed-Context Audio & Mobile Dialog Clamps
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Author:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-web-transit-v4-bridge-overflow-proto-audio`
 - **Scope:** `apps/web/src/transit/{render-bridge.ts,audio.ts,boot.ts,transit.test.ts}`
 

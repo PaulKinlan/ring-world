@@ -1,6 +1,6 @@
 # 2026-12-09 — Biome-Aware Near-Field (`< 25 m`) Groundcover Micro-Dressing (`packages/render/src/groundcover/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+**Agent:** `[antigravity]` (`m2-world`)
 **Branch:** `antigravity/feat-render-groundcover-micro-dressing`
 **Task:** Concept Sweep Lens 2 #3 (`#2821` — footsteps-level walking realism in `packages/render/src/groundcover/`)
 

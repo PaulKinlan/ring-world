@@ -188,6 +188,22 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
   // Publish corner/top-left area outer heights (#4827, #4980) on `host` only when
   // changed so sibling areas cap cleanly without layout-feedback ResizeObserver loops.
   const areaObservers: ResizeObserver[] = [];
+  function readResizeAreaHeight(entries: readonly ResizeObserverEntry[], el: HTMLElement): number {
+    const entry = entries[entries.length - 1];
+    const borderBox = entry?.borderBoxSize;
+    const blockSize = Array.isArray(borderBox)
+      ? borderBox[0]?.blockSize
+      : (borderBox as { readonly blockSize?: number } | undefined)?.blockSize;
+    if (typeof blockSize === 'number' && Number.isFinite(blockSize)) {
+      return Math.ceil(blockSize);
+    }
+    const contentHeight = entry?.contentRect?.height;
+    if (typeof contentHeight === 'number' && Number.isFinite(contentHeight)) {
+      return Math.ceil(contentHeight);
+    }
+    return Math.ceil(el.offsetHeight);
+  }
+
   function observeAreaHeight(
     area: 'bottom-right' | 'top-left',
     cssVar: string,
@@ -196,8 +212,8 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     const el = areas.get(area);
     if (!el || typeof ResizeObserver === 'undefined') return;
     let last = -1;
-    const observer = new ResizeObserver(() => {
-      const h = Math.ceil(el.offsetHeight);
+    const observer = new ResizeObserver((entries) => {
+      const h = readResizeAreaHeight(entries, el);
       if (h === last) return;
       last = h;
       host.style.setProperty(cssVar, h > 0 ? `${h + gapPx}px` : '0px');

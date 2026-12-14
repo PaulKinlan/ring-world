@@ -1,7 +1,7 @@
 # Perf 2280: Automated Metal 3 GPU Scoreboard & `PostPass` `autoExposure: false` Verification
 
 - **Date:** 2026-12-10
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Tool:** `[antigravity]` (`light`)
 - **Task Spec:** `docs/tasks/perf-metal3-gpu-scoreboard-and-timer-fix.md` (`Closes #2280`)
 - **Branch:** `antigravity/perf-2280-post-autoexposure-timer-and-scoreboard`
 

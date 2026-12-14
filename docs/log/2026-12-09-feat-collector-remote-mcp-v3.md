@@ -1,6 +1,6 @@
 # 2026-12-09 — Remote Headless MCP v3: Shared World Edits, Pluggable WorldGen Discovery & Optional Presence Hook
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+**Tool:** Antigravity (swarm worker `contracts`)
 **Branch:** `antigravity/feat-collector-remote-mcp-v3`
 
 ## What I did

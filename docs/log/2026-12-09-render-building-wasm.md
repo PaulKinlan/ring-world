@@ -1,6 +1,6 @@
 # Log — `perf(render/building,wasm)` (`#1902`)
 
-**Tool / Model:** Antigravity (`[antigravity gemini-flash]`)
+**Tool:** Antigravity (`[antigravity]`)
 **Branch / Issue:** `antigravity/perf-render-building-wasm` · `Closes #1902`
 
 ## What Was Built

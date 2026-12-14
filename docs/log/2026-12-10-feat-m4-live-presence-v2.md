@@ -1,6 +1,6 @@
 # M4 Shared Worlds `/w/` Live Presence v2 (Seamless `/r/` <-> `/w/` Toggle, Live Human & AI Co-Explorer Roster Drawer & 1-Click `/w/` Invite Link)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m4-live-presence-v2`
 

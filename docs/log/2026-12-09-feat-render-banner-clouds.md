@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Summit Lee-Side Orographic Banner Cloud Plumes (`?flags=banner-clouds`)
 
-**Agent:** `terrain-fix` (`[antigravity gemini-4-neon]`)
+**Agent:** `terrain-fix` (`[antigravity]`)
 **Branch:** `antigravity/feat-render-banner-clouds`
 **Flag:** `?flags=banner-clouds` (off by default; zero impact on default path)
 **Pass order:** `BANNER_CLOUDS_PASS_ORDER = PASS_ORDER.clouds + 77` (`387`, unused)

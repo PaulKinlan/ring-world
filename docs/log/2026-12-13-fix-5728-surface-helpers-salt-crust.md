@@ -1,6 +1,6 @@
 # Fix `surface-helpers.wgsl` `sandOverride` `salt-crust` Index (`Closes #5728`)
 
-- **Agent:** `[antigravity gemini-flash]`
+- **Agent:** `[antigravity]`
 - **Date:** 2026-12-13
 - **Issue:** `#5728`
 - **Branch:** `antigravity/fix-5728-surface-helpers-salt-crust` (off `origin/main` @ `011d4b8da`)

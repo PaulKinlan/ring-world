@@ -1,6 +1,6 @@
 # 2026-12-09 — Guard DebugGridPass and AtmospherePass render-pass cleanup and attachment view release (#1333)
 
-Tool/model: `antigravity gemini-4-neon` (`terrain-fix`)
+Tool/model: `antigravity` (`terrain-fix`)
 Branch: `antigravity/fix-1333-depthprobe-debug-atmo`
 Issue: `#1333`
 

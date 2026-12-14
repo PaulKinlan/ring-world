@@ -1,6 +1,6 @@
 # 2026-12-10 — Sim Water O'Neill Option B Dry Glass Bays, Vacuum Honesty, Craft/Glider Isolation & Sprint-Swim Cap (`packages/sim/src/water/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-water-optionb-vacuum-swim-polish`
 - **Scope (`6` files):** `packages/sim/src/water/{state.ts,system.ts,controller.ts,public.ts,water.test.ts}` + this log. Strictly disjoint from `packages/core`, `packages/sim/src/index.ts`, `packages/sim/src/thermals/`, `packages/sim/src/player/`, `packages/sim/src/craft/`, `apps/web/`, `.wat`/`.wasm` binaries, and `pnpm-lock.yaml`.
 

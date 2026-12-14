@@ -1,6 +1,6 @@
 # Sidekick voice read-aloud error persistence & setup focus (#5363)
 
-**Author:** `antigravity gemini-flash`  
+**Author:** `antigravity`  
 **Issue:** `#5363` (`PR #5311` review `6313340320` post-merge P2 follow-up; discovered while verifying stale `#5348`, which was already fixed in `dd195a5d7`)  
 **Branch:** `antigravity/fix-5363-sidekick-voice-status`
 

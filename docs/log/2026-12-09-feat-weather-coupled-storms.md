@@ -1,6 +1,6 @@
 # 2026-12-09 — World-Coupled Living Storms (`?flags=weather-coupled`, Concept Sweep Lens 2 #1)
 
-Tool/model: `[antigravity gemini-4-neon]` (`@terrain-fix`).
+Tool/model: `[antigravity]` (`@terrain-fix`).
 
 ## What was built
 

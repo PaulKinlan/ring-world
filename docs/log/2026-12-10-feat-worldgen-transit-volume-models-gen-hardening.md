@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/worldgen` Transit, Volume, Models & Generators Hardening
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 Branch: `antigravity/feat-worldgen-transit-volume-models-gen-hardening`
 
 ## What I did

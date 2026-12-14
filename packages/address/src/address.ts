@@ -264,7 +264,9 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const bands = parseBands(query.get('bands'));
   if (bands !== undefined && bands !== DEFAULT_RING_BANDS) o.bands = bands;
   const generator = className(query.get('generator'));
-  if (generator && generator !== DEFAULT_WORLD_GENERATOR) o.generator = generator;
+  if (generator && (generator !== DEFAULT_WORLD_GENERATOR || o.ends === 'caps')) {
+    o.generator = generator;
+  }
 
   const flagTokens: string[] = [];
   for (const rawParam of query.getAll('flags')) {
@@ -395,7 +397,9 @@ export function formatAddress(a: WorldAddress): string {
     q.push(`bands=${ownBands}`);
   }
   const generator = className(ownProp(o, 'generator') ?? null);
-  if (generator && generator !== DEFAULT_WORLD_GENERATOR) q.push(`generator=${generator}`);
+  if (generator && (generator !== DEFAULT_WORLD_GENERATOR || ends === 'caps')) {
+    q.push(`generator=${generator}`);
+  }
   const flags = normaliseFlags(ownProp(a, 'flags'));
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 

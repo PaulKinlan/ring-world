@@ -1,6 +1,6 @@
 # 2026-12-10 — Audio Feature Flag Lifecycle Hardening (`apps/web/src/flags/{audio-ambience,audio-soundscape,audio-stings,audio-director,sound-mixer}.ts`)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-web-audio-flags-lifecycle-safety`
 - **Scope (`7` files, `5 M` + `2 A`):**
   - `apps/web/src/flags/audio-ambience.ts`

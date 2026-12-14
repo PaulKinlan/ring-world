@@ -1,6 +1,6 @@
 # 2026-12-09 — `?flags=ring-atlas`: Arcward World Atlas & Bookmark Warp Launcher
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Tool:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-web-ring-atlas`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1525: Ambient HorizonBaker compute guard, AmbientPass blit beginRenderPass view cleanup, and gtao.wgsl normalize/pow/dims guards
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Issue:** #1525
 - **Branch:** `antigravity/fix-1525-ambient-guards`
 

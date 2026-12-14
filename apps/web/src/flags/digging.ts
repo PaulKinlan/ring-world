@@ -4,6 +4,7 @@
 import { type App, defaultWorkers } from '../app.ts';
 import type { DiggingController } from '../digging/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag gating live M2 interactive terrain digging. */
 export const DIGGING_FLAG = 'digging';
@@ -105,7 +106,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: DiggingController | undefined;
 
-    void import('../digging/boot.ts').then(
+    mountLazyFlag(
+      () => import('../digging/boot.ts'),
       ({ attachDiggingBridge }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -114,9 +116,12 @@ const flag: FeatureFlag = {
         }
         controller = attachDiggingBridge(app, { renderPort, simPort });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
-        if (simPort) closePortQuietly(simPort);
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+          if (simPort) closePortQuietly(simPort);
+        },
       },
     );
 

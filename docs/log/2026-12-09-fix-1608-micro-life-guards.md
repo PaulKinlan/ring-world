@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1608-micro-life-guards` (`MicroLifePass` post-compile buffer alloc, WGSL guards, finite `view.h`, partial-`targets` fallback & `beginRenderPass` view cleanup)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1608  
 **Branch:** `antigravity/fix-1608-micro-life-guards`
 

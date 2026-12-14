@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — O'Neill Cylinder Long-Axis End-Cap Atmospheric Depth Veil & Axial-Hub Sunlight Halo (`?flags=endcap-veil`)
 
-**Agent:** `terrain-fix` (`[antigravity gemini-4-neon]`)
+**Agent:** `terrain-fix` (`[antigravity]`)
 **Branch:** `antigravity/feat-render-endcap-veil`
 **Flag:** `?flags=endcap-veil` (off by default; zero impact on default path)
 **Pass order:** `ENDCAP_VEIL_PASS_ORDER = PASS_ORDER.clouds + 65` (`375`, unused)

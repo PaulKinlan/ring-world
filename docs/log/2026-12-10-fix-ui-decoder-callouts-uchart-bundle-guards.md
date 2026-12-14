@@ -1,6 +1,6 @@
 # 2026-12-10 — Cohesive 3-Panel Lore, Callouts & Universe-Chart Bundle (`ui/{script-decoder,survey-callouts,universe-chart}`)
 
-**Agent:** `m2-world` (`antigravity gemini-4-neon`)
+**Agent:** `m2-world` (`antigravity`)
 **Branch:** `antigravity/fix-ui-decoder-callouts-uchart-bundle-guards`
 
 ## What changed

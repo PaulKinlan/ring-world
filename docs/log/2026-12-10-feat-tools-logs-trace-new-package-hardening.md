@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `tools/logs`, `tools/trace` & `tools/new-package` (#124)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-tools-logs-trace-new-package-hardening`
 
 ## Summary

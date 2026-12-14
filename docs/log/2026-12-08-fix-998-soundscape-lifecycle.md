@@ -1,7 +1,7 @@
 # Log — Fix `#998` soundscape worklet int32 seq wraparound & `safeTeardownWorklet` lifecycle
 
 - **Date:** 2026-12-08
-- **Tool / Model:** `antigravity hydrogen-l-tf-xhigh`
+- **Tool:** `antigravity`
 - **Issue:** `#998` (`bug,found,size-S`)
 - **PR:** `#1001` (`Closes #998`, branch `antigravity/fix-998-soundscape-lifecycle`)
 - **Scope:** `packages/audio/src/soundscape/{worklet.ts,start.ts,worklet.test.ts,start.test.ts}`, `docs/log/2026-12-08-fix-998-soundscape-lifecycle.md`

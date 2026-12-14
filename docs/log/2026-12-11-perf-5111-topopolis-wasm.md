@@ -1,7 +1,7 @@
 # topopolis-v1 tiles through the WASM noise kernel (`Closes #5111`)
 
 - **Date:** 2026-12-11
-- **Tool / Model:** Antigravity (`@render-post`, `[antigravity opus-5.5-high]`)
+- **Tool:** Antigravity (`@render-post`, `[antigravity]`)
 - **Branch:** `antigravity/perf-5111-topopolis-wasm`
 - **Issue:** `#5111` — `worldgen: topopolis-v1 tiles take 10 to 22 ms each (budget 4 ms)`
 

@@ -349,8 +349,6 @@ export function attachFirstLight(
     const initialYaw = Array.isArray(look) && Number.isFinite(look[0]) ? look[0] : 0;
 
     const spectacleChoice = pickFirstLightSpectacle(spec, pos, leadS);
-    const ctx = getCtx(spec);
-    const target = pickFirstLightTarget(spec, ctx, pos);
 
     // On a fresh start (no explicit ?t=, sector, or ?look= in URL), time arrival to an upcoming
     // dawn/eclipse and gently aim toward the scenic landmark + rising ring arch without moving the
@@ -362,6 +360,13 @@ export function attachFirstLight(
       Number.isFinite(app.address.look[0]) &&
       Number.isFinite(app.address.look[1]);
     explicitArrivalView = hasExplicitPlace || hasExplicitLook;
+    const willFrameArrival =
+      applyArrivalFraming &&
+      !hasExplicitPlace &&
+      !hasExplicitLook &&
+      Boolean(app.sim) &&
+      isFinitePos(rawPos);
+    const target = willFrameArrival ? pickFirstLightTarget(spec, getCtx(spec), pos) : null;
 
     // Ring time (design 61): only the first arrival ever opens on the box-art moment (as a
     // preview that eases to now); after that a ring opens at its real time.
@@ -384,13 +389,7 @@ export function attachFirstLight(
     }
 
     let framedYaw = initialYaw;
-    if (
-      applyArrivalFraming &&
-      !hasExplicitPlace &&
-      !hasExplicitLook &&
-      app.sim &&
-      isFinitePos(rawPos)
-    ) {
+    if (willFrameArrival && app.sim) {
       framedYaw = target ? target.yawRad : initialYaw;
       const framedPitch = target ? target.pitchRad : FIRST_LIGHT_ARCH_PITCH_RAD;
       try {

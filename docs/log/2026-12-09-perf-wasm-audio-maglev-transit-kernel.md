@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `@arcward/audio` `maglev-transit` WAT/WASM Kernel (`#9850` Step 1)
 
-Tool / model: `antigravity` (`gemini-flash`, `worldgen-terrain` swarm worker)
+Tool / model: `antigravity` (`worldgen-terrain` swarm worker)
 Branch: `antigravity/perf-wasm-audio-maglev-transit-kernel`
 
 ## What Was Done

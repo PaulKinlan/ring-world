@@ -1,6 +1,6 @@
 # 2026-12-09 — Remaining `@arcward/worldgen` Runtime Guards
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/fix-worldgen-remaining-runtime-guards`
 - **Issue:** `Refs #1644`
 - **Scope:** Runtime files in `packages/worldgen/src/{caves,ecology,features,life,overview,volume,weather}/` plus dedicated regression suite `packages/worldgen/src/remaining-guards.test.ts`.

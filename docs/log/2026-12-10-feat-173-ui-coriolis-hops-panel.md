@@ -1,6 +1,6 @@
 # 2026-12-10: Dormant Coriolis Hop & Effective-Gravity Gauge UI Panel (`Refs #173`)
 
-- **Tool / Model:** Antigravity (`@ui-craft`, `[antigravity gemini-4-neon-high]`)
+- **Tool:** Antigravity (`@ui-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-173-ui-coriolis-hops-panel`
 - **Issue:** Refs `#173` (UI panel pairing cleanly with `@arcward/sim` `coriolis-hops` physics)
 

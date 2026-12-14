@@ -1,6 +1,6 @@
 # Session Log — 2026-12-10 — M5 Survival Loop v2 (`apps/web/src/survival/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-survival-loop-v2`
 - **Scope (`7` files, strictly inside `apps/web/src/survival/**` + log):**
   - `apps/web/src/survival/progression.ts`

@@ -1,6 +1,6 @@
 # 2026-12-09 — MCP Connect v3 (`?flags=mcp-connect`): Native MCP 2025-03-26 Resources & Prompts Directory, Live CLI Snippets & 1-Click MCP Client Config JSON
 
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` swarm worker)
+- **Agent:** `[antigravity]` (`contracts` swarm worker)
 - **Branch:** `antigravity/feat-mcp-connect-v3`
 - **Scope:** Strictly inside `apps/web/src/mcp-connect/**` + this log file (zero edits to `apps/web/src/flags/mcp-connect.ts`, `apps/collector/`, `tools/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; ZERO new HUD pills; preserves exact `.aw-mcpc-trigger` placement `top: 12px; right: 176px;` byte-for-byte).
 

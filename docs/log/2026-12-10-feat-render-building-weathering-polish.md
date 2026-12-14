@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Weathered Modular Shelter Rendering Polish (`?flags=building`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@bank-lip`)
+- **Tool:** Antigravity (`@bank-lip`)
 - **Branch:** `antigravity/feat-render-building-weathering-polish`
 - **Scope:** `packages/render/src/building/{building.wgsl,pass.ts,building.test.ts,pass.browser.test.ts}` + this log.
 

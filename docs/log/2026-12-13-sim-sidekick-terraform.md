@@ -1,7 +1,7 @@
 # Log: sim-sidekick-terraform (`#4876`, Wave 20)
 
 - **Date:** 2026-12-13
-- **Contributor:** `[antigravity gemini-4-hydrogen]`
+- **Contributor:** `[antigravity]`
 - **Issue:** `#4876` (`Closes #4876`)
 - **Files owned & touched:**
   - `packages/sim/src/sidekick-terraform/types.ts`

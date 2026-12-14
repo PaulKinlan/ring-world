@@ -2,7 +2,7 @@
 
 - **Issue:** #5322 (`bug`, `found`, `size-S`)
 - **Branch:** `antigravity/fix-5322-class-swap-ring-time`
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+- **Agent:** `[antigravity]` (`worldgen-terrain`)
 
 ## Root cause
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — MCP Explorer CLI v6 (`brief` & `compare-live`) + Remote MCP v6 / WebMCP v5 Parity Docs
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-mcp-explorer-brief-compare`
 **Owned scope:** `tools/mcp-explorer/src/{v6,v6.test,cli}.ts`, `tools/mcp-explorer/README.md`, `docs/ops/mcp.md`, `docs/log/2026-12-09-feat-mcp-explorer-brief-compare.md`
 

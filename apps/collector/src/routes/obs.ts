@@ -10,6 +10,7 @@ import {
   TooLarge,
 } from '../lib/body.ts';
 import { compactOversizedLoafEvent } from '../lib/crash-loaf.ts';
+import { telemetryDb } from '../lib/d1.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { scrubAddress, scrubFreeText, scrubJsonValue, shortHash } from '../lib/privacy.ts';
 import {
@@ -539,7 +540,8 @@ export async function handleObs(
   }
   const plan = await planBatch(batch, env.ENV, now, mapStore, { automated });
   if (plan.rows.length > 0) {
-    await env.OBS_DB.batch(plan.rows.map((row) => insertStatement(env.OBS_DB, row)));
+    const db = telemetryDb(env);
+    await db.batch(plan.rows.map((row) => insertStatement(db, row)));
   }
   for (const point of plan.analytics) {
     try {

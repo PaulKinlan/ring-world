@@ -168,6 +168,11 @@ fn clampCloudHdr(rgb: vec3<f32>) -> vec3<f32> {
   return clean * scale;
 }
 
+fn cloudRiseH(hfH: cf16) -> cf16 {
+  let r = min(hfH * cf16(1.0 / 0.12), cf16(1.0));
+  return r * r * (cf16(3.0) - cf16(2.0) * r);
+}
+
 // Power-free forward-scatter silver-lining crest highlight along thin, sunlit upper cloud rims.
 // Peaks toward the star (mu -> 1) where light transmittance is high and drops smoothly to 0 away
 // from the star, deep inside shadowed cloud cores, or at night.
@@ -269,9 +274,7 @@ fn sampleDensityWithWeather(
     return cf16(0.0);
   }
   let hfH = cf16(hf);
-  let rise = smoothstep(cf16(0.0), cf16(0.12), hfH);
-  let fall = cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH * covScaleH);
-  let hp = rise * fall;
+  let hp = cloudRiseH(hfH) * (cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH * covScaleH));
   if (hp <= thresholdH) {
     return cf16(0.0);
   }
@@ -313,9 +316,7 @@ fn sampleCoarseLightDensityUv(
     return cf16(0.0);
   }
   let hfH = cf16(hf);
-  let rise = smoothstep(cf16(0.0), cf16(0.12), hfH);
-  let fall = cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH * covScaleH);
-  let hp = rise * fall;
+  let hp = cloudRiseH(hfH) * (cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH * covScaleH));
   if (hp <= thresholdH) {
     return cf16(0.0);
   }
@@ -548,7 +549,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if (heightM > baseM && heightM < topM) {
       // Weather map texels span 1.25 km; reuse the bilinear sample across consecutive steps within 300 m.
-      if (t - lastWeatherT >= 300.0) {
+      if (abs(t - lastWeatherT) >= 300.0) {
         let pXy = dir.xy * t;
         let wUv = clamp(
           vec2<f32>(0.5) + (pXy - cu.weather.xy) * cu.weather.z,
@@ -581,9 +582,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         hf = (heightM - baseM) * invEffThick;
         if (hf > 0.0 && hf < 1.0) {
           let hfH0 = cf16(hf);
-          let rise = smoothstep(cf16(0.0), cf16(0.12), hfH0);
-          let fall = cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH0 * cachedCovScaleH);
-          let hp = rise * fall;
+          let hp = cloudRiseH(hfH0) * (cf16(1.0) - smoothstep(cf16(0.35), cf16(1.0), hfH0 * cachedCovScaleH));
           if (hp > cachedThresholdH) {
             let sUv = vec3<f32>(
               cu.noiseOffset.x + dirSUv.x * t,
@@ -612,7 +611,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         prevStride = 1;
         emptyRun = 0;
         skipPhased = false;
-        lastWeatherT = -1e9;
         continue;
       }
       emptyRun = 0;
@@ -712,10 +710,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         var LsH = ambH;
         if (activeSunDay > 1e-4) {
           let sOdL2H = max(cf16(-(CLOUD_SIGMA_PER_M * 1.44269504) * od), cf16(-20.0));
-          let powderH =
-            cf16(1.0) -
-            exp2(max(cf16(-dens * (CLOUD_SIGMA_PER_M * CLOUD_POWDER_M * 1.44269504)), cf16(-20.0)));
-          let powderTermH = mix(mix(cf16(1.0), powderH, cf16(0.55)), cf16(1.0), powderTermBaseH);
+          var powderTermH = cf16(1.0);
+          if (powderTermBaseH < cf16(0.999)) {
+            let pH = cf16(1.0) - exp2(max(cf16(-dens * (CLOUD_SIGMA_PER_M * CLOUD_POWDER_M * 1.44269504)), cf16(-20.0)));
+            powderTermH = mix(mix(cf16(1.0), pH, cf16(0.55)), cf16(1.0), powderTermBaseH);
+          }
           // Apply powder edge contrast only to 1st-order direct scattering and preserve isotropic
           // deep water-droplet multiple scattering so sunlit cloud tops gleam bright white from
           // above and away from the star instead of crushing into dark purple-grey.
@@ -1041,15 +1040,17 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
     return ReprojOut(c, false);
   }
   // Check rawDepthTex BEFORE loading rawColorTex so occluded/shell-miss pixels skip the rgba16float color load.
+  // Clear shell-miss pixels write (farKm, farKm, 0, farKm); mark them pureSky so clear edges keep 1-tap composite.
+  let farKm = max(cu.range.x, 1000.0) * 0.001 - 0.05;
   let rawD = textureLoad(rawDepthTex, coord, 0);
   if (rawD.z < 0.5) {
     let c = cvec4(cf16(0.0), cf16(0.0), cf16(0.0), cf16(1.0));
     textureStore(outColor, coord, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     textureStore(outDepth, coord, vec4<f32>(rawD.x, rawD.w, 0.0, 0.0));
-    return ReprojOut(c, false);
+    return ReprojOut(c, rawD.w >= farKm);
   }
   let rawC = sanitizeCloudRgbaH(textureLoad(rawColorTex, coord, 0));
-  let pureSky = rawD.w >= max(cu.range.x, 1000.0) * 0.001 - 0.05;
+  let pureSky = rawD.w >= farKm;
 
   let maxFrames = max(cu.temporal.x, 1.0);
   if (cu.temporal.y > 0.5 || maxFrames <= 1.0) {
@@ -1177,16 +1178,13 @@ fn reprojPixel(coord: vec2<i32>, qW: i32, qH: i32, activeQRows: i32) -> ReprojOu
   var m1 = rawC;
   var m2 = rawC * rawC;
   var count: cf16 = cf16(1.0);
+  let xm = max(coord.x - 1, 0); let xp = min(coord.x + 1, maxIdx.x);
+  let ym = max(coord.y - 1, 0); let yp = min(coord.y + 1, maxIdx.y);
   for (var k: i32 = 0; k < 4; k = k + 1) {
-    let dx = select(select(-1, 1, k == 1), 0, k >= 2);
-    let dy = select(0, select(-1, 1, k == 3), k >= 2);
-    let nc = clamp(coord + vec2<i32>(dx, dy), vec2<i32>(0), maxIdx);
+    let nc = vec2<i32>(select(coord.x, select(xm, xp, k == 1), k < 2), select(select(ym, yp, k == 3), coord.y, k < 2));
     let nd = textureLoad(rawDepthTex, nc, 0);
     if (nd.z > 0.5 && abs(rawEndKm - nd.x) <= histTolKm) {
-      let s = sanitizeCloudRgbaH(textureLoad(rawColorTex, nc, 0));
-      m1 = m1 + s;
-      m2 = m2 + s * s;
-      count = count + cf16(1.0);
+      let s = sanitizeCloudRgbaH(textureLoad(rawColorTex, nc, 0)); m1 += s; m2 += s * s; count += cf16(1.0);
     }
   }
   if (count >= cf16(2.0)) {
@@ -1364,8 +1362,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // Distant Ring Arch / far horizon (>= maxDistM) on interior sky tiles sits behind all clouds;
     // reuse hardware bilinear cloudColorTex directly, matching depth <= 0.0 sky pixels.
     if (in.isMixed == 0u && rawLimit >= maxDistM - 0.05) {
-      let linCapped = vec3<f32>(cvec3(clampCloudHdr(lin.rgb)));
-      return vec4<f32>(linCapped, sanitizeCloudAlpha(lin.a));
+      return vec4<f32>(vec3<f32>(cvec3(clampCloudHdr(lin.rgb))), sanitizeCloudAlpha(lin.a));
+    } else if (rawLimit >= maxDistM - 0.05) {
+      let bd = textureSampleLevel(cloudDepthTex, clampSampler, uv, 0.0);
+      if (bd.z <= 0.001) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+      if (bd.z >= 0.999 && bd.y >= maxDistM * 0.001 - 0.1) { return vec4<f32>(vec3<f32>(cvec3(clampCloudHdr(lin.rgb))), sanitizeCloudAlpha(lin.a)); }
     }
     tLimit = min(rawLimit, maxDistM);
     let invNear = 1.0 / max(nearLen, 1e-12);
@@ -1402,25 +1403,21 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var bestCol = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   var bestErr: f32 = 1e30;
 
+  let cx = vec2<i32>(clamp(qBase.x, 0, maxIdx.x), min(qBase.x + 1, maxIdx.x));
+  let cy = vec2<i32>(clamp(qBase.y, 0, maxIdx.y), min(qBase.y + 1, maxIdx.y));
   for (var k: i32 = 0; k < 4; k = k + 1) {
-    let ox = k & 1;
-    let oy = k >> 1;
-    let c = clamp(qBase + vec2<i32>(ox, oy), vec2<i32>(0), maxIdx);
+    let ox = k & 1; let oy = k >> 1;
+    let c = vec2<i32>(select(cx.x, cx.y, ox != 0), select(cy.x, cy.y, oy != 0));
     let qd = textureLoad(cloudDepthTex, c, 0);
     if (qd.z > 0.5) {
       let rawQc = textureLoad(cloudColorTex, c, 0);
       let qc = vec4<f32>(clampCloudHdr(rawQc.rgb), sanitizeCloudAlpha(rawQc.a));
       let err = abs(tLimitKm - qd.y);
-      if (err < bestErr) {
-        bestErr = err;
-        bestCol = qc;
-      }
-      let wx = select(1.0 - frac.x, frac.x, ox != 0);
-      let wy = select(1.0 - frac.y, frac.y, oy != 0);
+      if (err < bestErr) { bestErr = err; bestCol = qc; }
+      let wx = select(1.0 - frac.x, frac.x, ox != 0); let wy = select(1.0 - frac.y, frac.y, oy != 0);
       let rel = err * invTolKm;
       let w = (wx * wy) / (1.0 + rel * rel * 6.0);
-      acc = acc + qc * w;
-      wSum = wSum + w;
+      acc = acc + qc * w; wSum = wSum + w;
     }
   }
 

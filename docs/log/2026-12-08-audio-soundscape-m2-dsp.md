@@ -1,6 +1,6 @@
 # 2026-12-08 — M2 Soundscape DSP Hardening & Living-World Acoustics (`#1131`, `#1132` PR 1/2)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-1131-1132-audio-soundscape-dsp`
 **Issues:** `Refs #1131`, `Refs #1132`
 

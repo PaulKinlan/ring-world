@@ -1,6 +1,6 @@
 # 2026-12-08 content-water-looks (#320)
 
-Tool: Claude Code (Opus 5.5), project thread "Define water looks per province".
+Tool: Claude Code, project thread "Define water looks per province".
 
 ## What I did
 
