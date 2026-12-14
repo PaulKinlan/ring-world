@@ -20,6 +20,7 @@ import {
   setRing,
 } from '@arcward/sim';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App, AppOptions, WorkerKind } from '../app.ts';
 import pumpBasinFlag from '../flags/pump-basin.ts';
 import { composeLazyRenderWorkerBridges } from '../workers/render-bridges-lazy.ts';
@@ -257,5 +258,39 @@ describe('web pump-basin Chromium integration (#5988)', () => {
     const privRect = privacy.getBoundingClientRect();
     expect(hostRect).toBeDefined();
     expect(hostRect && privRect ? hostRect.bottom <= privRect.top : false).toBe(true);
+  });
+
+  it('starts collapsed at pill z-index (15), elevates to 50 when open, and uses 44px mobile targets (#6082)', async () => {
+    const spec = protoSpec();
+    const fakeApp = {
+      spec,
+      sim: {
+        send: () => {},
+        on: () => () => {},
+      },
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const h = attachPumpBasin(fakeApp, { storage: null });
+    cleanups.push(() => h.stop());
+
+    const details = document.querySelector<HTMLDetailsElement>('.aw-pump-basin');
+    expect(details).not.toBeNull();
+    expect(details?.open).toBe(false);
+    expect(details ? getComputedStyle(details).zIndex : '').toBe('15');
+
+    const summary = details?.querySelector<HTMLElement>('summary');
+    summary?.click();
+    expect(details?.open).toBe(true);
+    expect(details ? getComputedStyle(details).zIndex : '').toBe('50');
+
+    try {
+      await page.viewport(390, 844);
+      const actionBtn = details?.querySelector<HTMLButtonElement>('button');
+      expect(summary?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      expect(actionBtn?.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+    } finally {
+      await page.viewport(1280, 720);
+    }
   });
 });
