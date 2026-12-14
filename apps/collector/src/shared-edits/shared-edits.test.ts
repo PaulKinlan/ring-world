@@ -505,6 +505,12 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
       const snap3 = await compactChunkSnapshot(db, 'amber-hollow', chunk, { now: () => 1000 });
       expect(snap3?.upToSeq).toBe(r3.seq);
       expect(snap3?.opCount).toBe(3);
+      // An existing snapshot with zero deltas is different from no snapshot.
+      expect(await submitDig(3)).toMatchObject({
+        duplicate: true,
+        chunkOpCount: 3,
+        needsCompaction: false,
+      });
 
       // Ops 4 & 5 stay below delta threshold (1, 2 <= 2) so needsCompaction stays false despite chunkOpCount > 2!
       const r4 = await submitDig(4);
@@ -557,7 +563,9 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
       expect(afterStale.ops.map((o) => o.entityId)).toEqual(['delta-dig-7']);
 
       // A hidden delta must not count toward either total, even with a gap in seq.
-      await db.prepare("UPDATE shared_edit_ops SET hidden = 1 WHERE entity_id = 'delta-dig-7'").run();
+      await db
+        .prepare("UPDATE shared_edit_ops SET hidden = 1 WHERE entity_id = 'delta-dig-7'")
+        .run();
       await submitDig(8);
       expect(await submitDig(9)).toMatchObject({ chunkOpCount: 8, needsCompaction: false });
 
