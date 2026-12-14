@@ -295,6 +295,7 @@ export class WaterPass implements RenderPass {
 
   readonly #instanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #nearDiscData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
+  readonly #nearLitOnlyData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #midInstanceData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #midDiscData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
   readonly #midLitOnlyData = new Float32Array(MAX_WATER_DRAW_TILES * INSTANCE_FLOATS);
@@ -336,6 +337,7 @@ export class WaterPass implements RenderPass {
   #preparedDrawCount = 0;
   #preparedNearFineCount = 0;
   #preparedNearNoDiscCount = 0;
+  #preparedNearLitOnlyCount = 0;
   #preparedMidFineCount = 0;
   #preparedMidNoDiscCount = 0;
   #preparedMidLitOnlyCount = 0;
@@ -531,6 +533,7 @@ export class WaterPass implements RenderPass {
   #resetPrepassCounts(): void {
     this.#preparedNearFineCount = 0;
     this.#preparedNearNoDiscCount = 0;
+    this.#preparedNearLitOnlyCount = 0;
     this.#preparedMidFineCount = 0;
     this.#preparedMidNoDiscCount = 0;
     this.#preparedMidLitOnlyCount = 0;
@@ -949,6 +952,7 @@ export class WaterPass implements RenderPass {
       this.#coarseIndexCount,
       this.#preparedNearFineCount,
       this.#preparedMidFineCount,
+      this.#preparedNearLitOnlyCount,
       this.#preparedMidLitOnlyCount,
       this.#preparedCoarseCount,
       this.#farCoarseIndexBuffer,
@@ -999,8 +1003,9 @@ export class WaterPass implements RenderPass {
   ): void {
     if (!this.#bindGroup || !this.#vertexBuffer || !this.#indexBuffer) return;
     const nearFineCount = this.#preparedNearFineCount;
+    const nearTotalCount = nearFineCount + this.#preparedNearLitOnlyCount;
     const midFineCount = this.#preparedMidFineCount;
-    const fineCount = nearFineCount + midFineCount + this.#preparedMidLitOnlyCount;
+    const fineCount = nearTotalCount + midFineCount + this.#preparedMidLitOnlyCount;
     const coarsePrepassCount = this.#preparedCoarsePrepassCount;
 
     const nearNoDisc = this.#preparedNearNoDiscCount;
@@ -1025,7 +1030,7 @@ export class WaterPass implements RenderPass {
         nearNoDisc,
         0,
         midNoDisc,
-        nearFineCount,
+        nearTotalCount,
         coarseNoDisc,
         fineCount,
       );
@@ -1043,7 +1048,7 @@ export class WaterPass implements RenderPass {
         nearDisc,
         nearNoDisc,
         midDisc,
-        nearFineCount + midNoDisc,
+        nearTotalCount + midNoDisc,
         coarseDisc,
         fineCount + coarseNoDisc,
       );
@@ -1655,6 +1660,7 @@ export class WaterPass implements RenderPass {
     const isLow = level !== 'hero';
     const out = this.#instanceData;
     const nearDiscOut = this.#nearDiscData;
+    const nearLitOut = this.#nearLitOnlyData;
     const midOut = this.#midInstanceData;
     const midDiscOut = this.#midDiscData;
     const midLitOut = this.#midLitOnlyData;
@@ -1666,6 +1672,7 @@ export class WaterPass implements RenderPass {
     let needFarFadePrepass = this.#farFadeStartM <= 0;
     let nearNoDiscCount = 0;
     let nearDiscCount = 0;
+    let nearLitOnlyCount = 0;
     let midNoDiscCount = 0;
     let midDiscCount = 0;
     let midLitOnlyCount = 0;
@@ -1684,6 +1691,7 @@ export class WaterPass implements RenderPass {
       i < resident.length &&
       nearNoDiscCount +
         nearDiscCount +
+        nearLitOnlyCount +
         midNoDiscCount +
         midDiscCount +
         midLitOnlyCount +
@@ -1823,8 +1831,6 @@ export class WaterPass implements RenderPass {
         k.level,
         nearDistSq,
         slot.wetCount >= WATER_SAMPLE_COUNT,
-        slot.flatSurface,
-        slot.flatSurface || slot.wetCount >= WATER_SAMPLE_COUNT * 0.25,
         hasCoarseMesh,
         hasFarCoarseMesh,
       );
@@ -1857,17 +1863,20 @@ export class WaterPass implements RenderPass {
           dst = coarseOut;
           idx = coarseLitOnlyCount++;
         }
-      } else if (!inPrepassRange) {
-        dst = midLitOut;
-        idx = midLitOnlyCount++;
       } else if (lod === WaterTileLod.Mid) {
-        if (noDiscardTile) {
+        if (!inPrepassRange) {
+          dst = midLitOut;
+          idx = midLitOnlyCount++;
+        } else if (noDiscardTile) {
           dst = midOut;
           idx = midNoDiscCount++;
         } else {
           dst = midDiscOut;
           idx = midDiscCount++;
         }
+      } else if (!inPrepassRange) {
+        dst = nearLitOut;
+        idx = nearLitOnlyCount++;
       } else if (noDiscardTile) {
         dst = out;
         idx = nearNoDiscCount++;
@@ -1878,9 +1887,9 @@ export class WaterPass implements RenderPass {
       const gridStep =
         lod === WaterTileLod.FarCoarse
           ? FAR_COARSE_WATER_GRID_STEP
-          : lod === WaterTileLod.Coarse || !inPrepassRange
+          : lod === WaterTileLod.Coarse
             ? COARSE_WATER_GRID_STEP
-            : lod === WaterTileLod.Mid
+            : lod === WaterTileLod.Mid && this.#prepassMidIndexBuffer
               ? PREPASS_MID_WATER_GRID_STEP
               : 1;
       const o = idx * INSTANCE_FLOATS;
@@ -1896,12 +1905,13 @@ export class WaterPass implements RenderPass {
 
     const nearFineCount = nearNoDiscCount + nearDiscCount;
     const midFineCount = midNoDiscCount + midDiscCount;
-    const fineCount = nearFineCount + midFineCount + midLitOnlyCount;
+    const fineCount = nearFineCount + nearLitOnlyCount + midFineCount + midLitOnlyCount;
     const coarsePrepassCount = coarsePreNoDiscCount + coarsePreDiscCount;
     const coarseCount = coarsePrepassCount + coarseLitOnlyCount;
     const drawCount = fineCount + coarseCount + farCoarseCount;
     this.#preparedNearFineCount = nearFineCount;
     this.#preparedNearNoDiscCount = nearNoDiscCount;
+    this.#preparedNearLitOnlyCount = nearLitOnlyCount;
     this.#preparedMidFineCount = midFineCount;
     this.#preparedMidNoDiscCount = midNoDiscCount;
     this.#preparedMidLitOnlyCount = midLitOnlyCount;
@@ -1978,6 +1988,13 @@ export class WaterPass implements RenderPass {
       instCursor,
       nearDiscOut,
       nearDiscCount,
+      INSTANCE_FLOATS,
+    );
+    instCursor = appendWaterInstanceSlice(
+      out,
+      instCursor,
+      nearLitOut,
+      nearLitOnlyCount,
       INSTANCE_FLOATS,
     );
     instCursor = appendWaterInstanceSlice(out, instCursor, midOut, midNoDiscCount, INSTANCE_FLOATS);
