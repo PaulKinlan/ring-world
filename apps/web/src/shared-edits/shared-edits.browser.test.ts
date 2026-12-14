@@ -190,7 +190,10 @@ describe('shared-edits HUD (browser)', () => {
       );
     expect(actions()).not.toContain('Undo Last');
     expect(actions()).not.toContain('Rollback My Edits');
-    expect(drawer?.textContent).toContain('Filters only change this list');
+    expect(actions()).not.toContain('Undo Last Local Edit');
+    expect(actions()).not.toContain('Clear My Local Edits');
+    expect(drawer?.textContent).toContain('Filters only affect your view');
+    expect(drawer?.textContent).toContain('Only moderators can roll back shared edits');
 
     // WASD inside drawer stops bubbling; Escape closes drawer cleanly
     let leakedW = false;

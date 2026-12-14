@@ -562,6 +562,8 @@ export function attachSharedEdits(
   let filterButtons: Map<SharedEditActivityFilter, HTMLButtonElement> = new Map();
   let categoryButtons: Map<SharedEditCategoryFilter, HTMLButtonElement> = new Map();
   let hideAgentsBtn: HTMLButtonElement | null = null;
+  let undoBtn: HTMLButtonElement | null = null;
+  let rollbackBtn: HTMLButtonElement | null = null;
   let rootEl: HTMLDivElement | null = null;
   let releaseStyle: (() => void) | null = null;
 
@@ -687,11 +689,13 @@ export function attachSharedEdits(
       ? `chunk (${st.activeChunk.chunkX}, ${st.activeChunk.chunkY}, ${st.activeChunk.chunkZ})`
       : 'chunk (0, 0, 0)';
     modeMetaEl.textContent = st.sharedMode
-      ? `Shared /w/ sync (${st.online ? 'online' : 'offline'}) · ${chunkLabel}`
+      ? `Shared /w/ sync (${st.online ? 'online' : 'offline'}) · ${chunkLabel}. Filters only affect your view. Only moderators can roll back shared edits.`
       : `Untouched /r/ (zero network) · ${chunkLabel}`;
     countsEl.textContent = `Pending: ${st.pendingCount} · Synced: ${st.syncedCount} · Rolled back: ${st.rolledBackCount}`;
     renderSyncFeedback();
     noticeEl.textContent = st.lastNotice ?? syncNoticeText ?? '';
+    if (undoBtn) undoBtn.hidden = st.sharedMode;
+    if (rollbackBtn) rollbackBtn.hidden = st.sharedMode;
     hideAgentsBtn.setAttribute('aria-pressed', String(st.hideAgents));
     hideAgentsBtn.textContent = st.hideAgents ? 'AI Edits: Hidden' : 'Hide AI Edits';
     renderActivityFeed();
@@ -914,18 +918,18 @@ export function attachSharedEdits(
       client.setHideAgents(!client.status().hideAgents);
     });
 
-    const undoBtn = doc.createElement('button');
+    undoBtn = doc.createElement('button');
     undoBtn.type = 'button';
     undoBtn.className = 'aw-se-btn';
-    undoBtn.textContent = 'Undo Last';
+    undoBtn.textContent = 'Undo Last Local Edit';
     undoBtn.addEventListener('click', () => {
       client.undoLastLocalOp();
     });
 
-    const rollbackBtn = doc.createElement('button');
+    rollbackBtn = doc.createElement('button');
     rollbackBtn.type = 'button';
     rollbackBtn.className = 'aw-se-btn';
-    rollbackBtn.textContent = 'Rollback My Edits';
+    rollbackBtn.textContent = 'Clear My Local Edits';
     rollbackBtn.addEventListener('click', () => {
       void client.rollbackAuthorEdits();
     });
@@ -1230,6 +1234,8 @@ export function attachSharedEdits(
       filterButtons.clear();
       categoryButtons.clear();
       hideAgentsBtn = null;
+      undoBtn = null;
+      rollbackBtn = null;
       safeCall(releaseStyle);
       releaseStyle = null;
       client.stop();

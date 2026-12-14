@@ -4,7 +4,7 @@
 // - Strict `/r/` zero-network silence (only syncs on `/w/<ring>` shared worlds)
 // - Idempotent `clientOpId` queue with exponential retry backoff on transient 429/5xx
 // - 32 m volume chunk sync with snapshot + incremental delta cursors and `hideAgents` filter
-// - Local Undo and 1-action author rollback
+// - Solo-only history controls; shared rollback belongs to moderation
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { onReportsChanged } from '../echo-stones/report-visibility.ts';
@@ -998,30 +998,9 @@ export class SharedEditsClient {
     return { applied, nextSeq: nextCursor, ...(hasMore && { hasMore }) };
   }
 
-  /** Undoes the local author's latest edit: cancels it if still queued, else drops it locally. */
+  /** Solo only. Even pending shared edits may already have committed on the server. */
   undoLastLocalOp(): SharedEditOverlayEntry | null {
-    if (this.#stopped) return null;
-    // Prefer undoing the newest pending optimistic edit first.
-    for (let i = this.#pendingQueue.length - 1; i >= 0; i--) {
-      const item = this.#pendingQueue[i];
-      if (item && item.entry.authorId === this.#ownership.authorId) {
-        this.#pendingQueue.splice(i, 1);
-        this.#optimistic.delete(item.entry.clientOpId);
-        this.#rolledBackCount += 1;
-        this.#lastNotice = `Undid pending ${item.entry.kind} edit (${item.entry.entityId}).`;
-        this.#emitDelta({
-          reason: 'rollback',
-          op: item.entry,
-          code: 'local_undo',
-          message: this.#lastNotice,
-        });
-        this.#emitStatus();
-        this.#netHost?.post({ type: 'se:undoLast', id: this.#netClientId });
-        return item.entry;
-      }
-    }
-
-    // Otherwise undo the most recent confirmed local edit by this author.
+    if (this.#stopped || this.#sharedMode || this.#allowOnUntouched) return null;
     let newest: SharedEditOverlayEntry | null = null;
     for (const op of this.#confirmed.values()) {
       if (op.authorId !== this.#ownership.authorId) continue;
@@ -1039,68 +1018,32 @@ export class SharedEditsClient {
       message: this.#lastNotice,
     });
     this.#emitStatus();
-    this.#netHost?.post({ type: 'se:undoLast', id: this.#netClientId });
     return newest;
   }
 
-  /**
-   * 1-action rollback of all cached/pending edits by `authorId` (defaults to current local author),
-   * and notifies `POST /_/w/:ringKey/edits/rollback` when on a `/w/<ring>` shared world.
-   */
+  /** Clears solo overlay entries only. Shared rollback is an admin operation. */
   async rollbackAuthorEdits(
     authorId = this.#ownership.authorId,
   ): Promise<{ readonly removedLocal: number; readonly serverSynced: boolean }> {
-    if (this.#stopped || typeof authorId !== 'string') {
+    if (
+      this.#stopped ||
+      this.#sharedMode ||
+      this.#allowOnUntouched ||
+      typeof authorId !== 'string'
+    ) {
       return { removedLocal: 0, serverSynced: false };
     }
     const target = authorId.trim();
     if (!target) return { removedLocal: 0, serverSynced: false };
 
     let removedLocal = 0;
-    for (let i = this.#pendingQueue.length - 1; i >= 0; i--) {
-      const item = this.#pendingQueue[i];
-      if (item && item.entry.authorId === target) {
-        this.#pendingQueue.splice(i, 1);
-        this.#optimistic.delete(item.entry.clientOpId);
-        removedLocal += 1;
-      }
-    }
-    for (const [k, op] of Array.from(this.#confirmed.entries())) {
+    for (const [k, op] of this.#confirmed) {
       if (op.authorId === target) {
         this.#confirmed.delete(k);
         removedLocal += 1;
       }
     }
 
-    const rollbackRingKey = this.#ringKey;
-    const host = this.#ensureWorker();
-    if (host) {
-      return this.#requestWorker(
-        (reqId) =>
-          host.post({ type: 'se:rollbackAuthor', id: this.#netClientId, reqId, authorId: target }),
-        { removedLocal, serverSynced: false },
-      );
-    }
-    let serverSynced = false;
-    if (this.isNetworkEnabled() && this.isOnline() && this.#fetchFn) {
-      const url = `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(rollbackRingKey)}/edits/rollback`;
-      try {
-        const res = await this.#fetchFn(url, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ authorId: wireAuthorId(target) }),
-        });
-        serverSynced = res.ok;
-      } catch {
-        serverSynced = false;
-      }
-    }
-    if (this.#stopped || this.#ringKey !== rollbackRingKey) {
-      return { removedLocal, serverSynced };
-    }
-
-    this.#chunkCursors.clear();
     if (removedLocal > 0) this.#rolledBackCount += removedLocal;
     this.#lastNotice =
       removedLocal > 0
@@ -1108,7 +1051,7 @@ export class SharedEditsClient {
         : `No local edits to roll back for ${target}.`;
     this.#emitDelta({ reason: 'rollback', code: 'author_rollback', message: this.#lastNotice });
     this.#emitStatus();
-    return { removedLocal, serverSynced };
+    return { removedLocal, serverSynced: false };
   }
 
   async syncNow(): Promise<{ sent: number; applied: number; rolledBack: number }> {
