@@ -17,7 +17,7 @@
 
 ## Changes Implemented
 
-1. **`packages/worldgen/src/telescope/view-carve.ts` (`carveFineTelescopeBorder`)**:
+1. **`packages/worldgen/src/telescope/view-carve.ts` & `packages/worldgen/src/telescope/view-carve-mask.ts` (`carveFineTelescopeBorder`)**:
    - Replaces the `16,900`-call per-texel JS `carveInSet` loop in `telescopeView` fine mode with a 3-phase exact border carver using pooled module-level typed scratch arrays (`MAX_FINE_W = 130`, zero per-call heap allocations or cross-ring retention):
      - **Phase 1 (Mask / Lake stencil):** Marks `scrMask = 1` across all active provinces before any gully subtraction runs (avoiding double-gully subtraction on multi-province overlaps), using coarse-cell / `FineCarveGrid` river segment bounding-box culling plus `lakeNear` / cross-block `FineCarveGrid` lake checks.
      - **Phase 2 (Fast Cell-Run Gullies):** For texels with `scrMask === 0`, evaluates pre-hoisted `gullyDir` + `ANY_LO_M`/`ANY_HI_M` early rejection and `gullyDepth` + `waterLevelM` sea threshold directly in `Float64Array` without invoking `carveInSet`.
