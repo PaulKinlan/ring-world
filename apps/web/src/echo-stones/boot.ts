@@ -71,6 +71,7 @@ import {
   WEB_ECHO_STONE_VACUUM_DENSITY_THRESHOLD,
   wrapWebEchoStoneAbsS,
 } from './ring-guards.ts';
+import { buildSharedEchoObjectId, dropModeratedPlacements } from './shared-placements.ts';
 import {
   createEchoStoneStore,
   type EchoStoneStore,
@@ -277,12 +278,6 @@ function stoneAudioSeed(spec: RingSpec, stone: Pick<EchoStoneRecord, 'seq'>): nu
   return (base ^ Math.imul(stone.seq, 0x9e37_79b1)) >>> 0 || 1;
 }
 
-function buildSharedEchoObjectId(authorId: string, seq: number): string {
-  const safeAuthor = authorId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 42) || 'explorer';
-  const suffix = `:${Math.max(1, Math.floor(seq))}`;
-  return `es:${safeAuthor}${suffix}`.slice(0, 64);
-}
-
 /**
  * Main-thread coordinator for `?flags=echo-stones` (task `audio-echo-stones`, #193):
  * bridges `RingEchoStoneLog`, private per-`RingKey` OPFS/IDB `EchoStoneStore`, optional M4
@@ -390,7 +385,7 @@ export function attachEchoStones(
       win: win ?? null,
       onStonesChange: () => {
         if (stopped) return;
-        dropModeratedPlacements();
+        dropModeratedPlacements(log, remote, store, lastSimTimeS);
         if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
           clearPlaybackTimer();
           playingStoneId = null;
@@ -924,23 +919,6 @@ export function attachEchoStones(
     }
   };
 
-  // Shared placements also live in the author's optimistic log. Match only the
-  // shared ID format, never private `es:<seq>` or generated ancient stones.
-  function dropModeratedPlacements(): void {
-    if (!log || !remote.sharedMode || remote.ringKey !== activeRingKey) return;
-    let changed = false;
-    for (const stone of log.list()) {
-      if (
-        stone.id !== buildSharedEchoObjectId(stone.author, stone.seq) ||
-        !remote.isStoneRemoved(stone.id)
-      )
-        continue;
-      log.applyRemove(stone.id, lastSimTimeS, 'moderation', undefined, false);
-      changed = true;
-    }
-    if (changed) store.save(log.exportSnapshot());
-  }
-
   const loadRing = async (spec: RingSpec): Promise<void> => {
     const gen = ++loadGen;
     clearPlaybackTimer();
@@ -969,7 +947,7 @@ export function attachEchoStones(
     if (stopped || gen !== loadGen || !log) return;
     if (snap) {
       log.importSnapshot(snap, spec.circumferenceM);
-      dropModeratedPlacements();
+      dropModeratedPlacements(log, remote, store, lastSimTimeS);
     }
     publish();
   };
