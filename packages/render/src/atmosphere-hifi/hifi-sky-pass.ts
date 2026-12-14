@@ -4,7 +4,6 @@
 // `AtmosphereHifiPass` (order 20), guaranteeing zero terrain/sky horizon seam.
 import {
   absS,
-  FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
   type OverviewData,
@@ -13,17 +12,16 @@ import {
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { SKY_ARTIFICIAL_WGSL } from '../sky/artificial/index.ts';
-import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
+import { skyVerticalTau } from '../sky/atmosphere.ts';
 import {
   CYLINDER_LIGHT_SOURCES_FLAG,
+  CYLINDER_PRECOMPUTED_FLOATS,
   CYLINDER_SOURCE_UNIFORM_FLOATS,
-  CYLINDER_SOURCES_SKY_WGSL,
   type CylinderSourcesMode,
   createCylinderSkyLight,
   cylinderSkyLightAt,
   cylinderSourcesModeFor,
+  packCylinderSourcePrecomputed,
   packCylinderSourceUniforms,
   reportCylinderSourcesOverCap,
 } from '../sky/cylinder-sources.ts';
@@ -34,8 +32,8 @@ import {
   SKY_PASS_ORDER,
   writeSkyCameraUniforms,
 } from '../sky/geometry.ts';
-import { packSkyLightBlock, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
-import { SKY_ENDCAP_WGSL, windowBandPairCount } from '../sky/oneill.ts';
+import { packSkyLightBlock } from '../sky/light-compat.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
@@ -45,28 +43,36 @@ import {
   prepareOverviewBand,
   writeOverviewTexelPatches,
 } from '../sky/overview.ts';
-import commonWgsl from './common.wgsl?raw';
-import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
+import {
+  buildHifiSkyPipelineDesc,
+  buildHifiSkyShaderWgsl,
+  clamp,
+  computeHifiSkyStarCover,
+  finiteNonNeg,
+  HIFI_SKY_PIPELINE_SLOTS,
+  HIFI_SKY_SHADER_WGSL,
+  hifiSkyPipelineSlot,
+  selectHifiSkyStarMode,
+  smoothstep,
+} from './hifi-sky-pipelines.ts';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
 import { DeferredTextureRetirer } from './retire.ts';
-import { hifiPrecisionHeaderWgsl } from './wgsl-precision.ts';
 
-/** Builds the order-500 hi-fi sky shader with `f16` or `f32` precision aliases. */
-export function buildHifiSkyShaderWgsl(useF16 = false): string {
-  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${CYLINDER_SOURCES_SKY_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
-}
-
-export const HIFI_SKY_SHADER_WGSL = buildHifiSkyShaderWgsl(false);
+export {
+  buildHifiSkyShaderWgsl,
+  computeHifiSkyStarCover,
+  HIFI_SKY_SHADER_WGSL,
+  selectHifiSkyStarMode,
+};
 
 // The same order as the M1 sky pass this one stands in for: after every opaque pass, so
 // early-Z skips the pixels they cover, and not equal to any of their orders (#338).
 const HIFI_SKY_PASS_ORDER = SKY_PASS_ORDER;
-// 12 vec4s + 4 vec4s fallback (256 bytes) + 3 vec4s cylinder sources = 304 bytes.
+// 12 vec4s + 4 vec4s fallback (256 bytes) + 3 vec4s cylinder sources + 2 vec4s precomputed = 336 bytes.
 const HIFI_SKY_CYL_SOURCES_OFFSET = 64;
-const HIFI_SKY_UNIFORM_FLOATS = HIFI_SKY_CYL_SOURCES_OFFSET + CYLINDER_SOURCE_UNIFORM_FLOATS;
+const HIFI_SKY_UNIFORM_FLOATS =
+  HIFI_SKY_CYL_SOURCES_OFFSET + CYLINDER_SOURCE_UNIFORM_FLOATS + CYLINDER_PRECOMPUTED_FLOATS;
 const HIFI_SKY_UNIFORM_BYTES = HIFI_SKY_UNIFORM_FLOATS * 4;
-/** Pipeline variants: 36 scheme-lit (see `#slot`) times 3 cylinder-source modes. */
-const HIFI_SKY_PIPELINE_SLOTS = 36 * 3;
 
 // Numeric WebGPU bitflag fallbacks so headless Node environments without DOM GPU globals work cleanly.
 const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x01;
@@ -93,61 +99,6 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   }
 }
 
-function finiteNonNeg(v: number | undefined, fallback = 0): number {
-  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
-}
-
-function clamp(x: number, lo: number, hi: number): number {
-  if (!Number.isFinite(x)) return lo;
-  return Math.min(hi, Math.max(lo, x));
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  if (!Number.isFinite(edge0) || !Number.isFinite(edge1) || !Number.isFinite(x)) return 0;
-  if (edge0 === edge1) return x < edge0 ? 0 : 1;
-  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
-
-/**
- * Conservative `[0, 1]` atmospheric cover factor packed into `sky.hifi.w` (float32-rounded so CPU
- * pipeline selection and WGSL smooth fades agree bit-for-bit). Drops smoothly to `0` in thin
- * atmospheres, under dim stars, toward upper scale heights (well below `airM`), and approaching
- * rim wall edges so stars never pop or disappear prematurely when scattering is too weak.
- */
-export function computeHifiSkyStarCover(
-  insideAir: boolean,
-  skyLightF32: number,
-  density: number,
-  verticalTau: number,
-  starLuminositySun: number,
-  heightM: number,
-  airThicknessM: number,
-  absU0NormF32: number,
-): number {
-  if (!insideAir || airThicknessM <= 0) return 0;
-  const densityCover = smoothstep(0.45, 0.85, density);
-  const tauCover = smoothstep(0.06, 0.12, verticalTau);
-  const lumCover = smoothstep(0.35, 0.75, starLuminositySun);
-  const scaleHeightM = Math.max(1000, airThicknessM * 0.28);
-  const altCover = smoothstep(0.35, 0.7, Math.exp(-Math.max(0, heightM) / scaleHeightM));
-  const rimCover = 1 - smoothstep(0.96, 1.0, absU0NormF32);
-  return Math.fround(
-    clamp(skyLightF32, 0, 1) * densityCover * tauCover * lumCover * altCover * rimCover,
-  );
-}
-
-const STAR_MODE_0_COVER_F32 = Math.fround(0.85);
-const STAR_MODE_1_COVER_F32 = Math.fround(0.22);
-
-/**
- * Picks the `HSKY_STAR_MODE` specialization strictly at points where the matching WGSL fade in
- * `hskyStarfieldVisible` has already reached `0` (`nightFade2 = 0` at `0.22`, `dayFade1 = 0` at `0.85`).
- */
-export function selectHifiSkyStarMode(starCoverF32: number): 0 | 1 | 2 {
-  return starCoverF32 >= STAR_MODE_0_COVER_F32 ? 0 : starCoverF32 >= STAR_MODE_1_COVER_F32 ? 1 : 2;
-}
-
 export class HifiSkyPass implements RenderPass {
   readonly name = 'hifi-sky';
   readonly order = HIFI_SKY_PASS_ORDER;
@@ -164,6 +115,7 @@ export class HifiSkyPass implements RenderPass {
   readonly #pipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
     HIFI_SKY_PIPELINE_SLOTS,
   ).fill(null);
+  readonly #cylSpecPipelines = new Map<string, GPURenderPipeline>();
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #overviewSampler: GPUSampler | null = null;
@@ -288,10 +240,10 @@ export class HifiSkyPass implements RenderPass {
         code: buildHifiSkyShaderWgsl(f16),
       });
       const [gen, s0, s1, s2] = await Promise.all([
-        compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, false, initCapped)),
-        compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 0, true, initCapped)),
-        compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 1, true, initCapped)),
-        compile(this.#pipelineDesc(mod, pipelineLayout, initKind, 2, true, initCapped)),
+        compile(buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, 2, false, initCapped)),
+        compile(buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, 0, true, initCapped)),
+        compile(buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, 1, true, initCapped)),
+        compile(buildHifiSkyPipelineDesc(mod, pipelineLayout, initKind, 2, true, initCapped)),
       ]);
       return { mod, gen, s0, s1, s2 };
     };
@@ -326,63 +278,16 @@ export class HifiSkyPass implements RenderPass {
         minFilter: 'linear',
         mipmapFilter: 'linear',
       });
-      this.#pipelines[this.#slot(initKind, 2, false, initCapped)] = compiled.gen;
-      this.#pipelines[this.#slot(initKind, 0, true, initCapped)] = compiled.s0;
-      this.#pipelines[this.#slot(initKind, 1, true, initCapped)] = compiled.s1;
-      this.#pipelines[this.#slot(initKind, 2, true, initCapped)] = compiled.s2;
+      this.#pipelines[hifiSkyPipelineSlot(initKind, 2, false, initCapped)] = compiled.gen;
+      this.#pipelines[hifiSkyPipelineSlot(initKind, 0, true, initCapped)] = compiled.s0;
+      this.#pipelines[hifiSkyPipelineSlot(initKind, 1, true, initCapped)] = compiled.s1;
+      this.#pipelines[hifiSkyPipelineSlot(initKind, 2, true, initCapped)] = compiled.s2;
 
       this.#uploadOverviewData(generateStandInOverview(ring));
     } catch (err) {
       this.destroy();
       throw err;
     }
-  }
-
-  #slot(
-    lightKind: 0 | 1 | 2,
-    starMode: 0 | 1 | 2,
-    insideAir: boolean,
-    isCapped: boolean,
-    cylMode: CylinderSourcesMode = 0,
-  ): number {
-    return (
-      (((lightKind * 3 + starMode) * 2 + (insideAir ? 1 : 0)) * 2 + (isCapped ? 1 : 0)) * 3 +
-      cylMode
-    );
-  }
-
-  #pipelineDesc(
-    module: GPUShaderModule,
-    layout: GPUPipelineLayout,
-    lightKind: 0 | 1 | 2,
-    starMode: 0 | 1 | 2,
-    insideAir: boolean,
-    isCapped: boolean,
-    cylMode: CylinderSourcesMode = 0,
-  ): GPURenderPipelineDescriptor {
-    return {
-      label: `hifi-sky k${lightKind}-s${starMode}-${insideAir ? 'air' : 'gen'}-${isCapped ? 'cap' : 'rim'}${cylMode !== 0 ? `-cyl${cylMode}` : ''}`,
-      layout,
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [{ format: SCENE_COLOR_FORMAT }],
-        constants: {
-          HSKY_LIGHT_KIND: lightKind,
-          HSKY_STAR_MODE: starMode,
-          HSKY_INSIDE_AIR: insideAir ? 1 : 0,
-          HSKY_IS_CAPPED: isCapped ? 1 : 0,
-          ...(cylMode !== 0 ? { HSKY_CYL_SOURCES: cylMode } : {}),
-        },
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'equal',
-      },
-      primitive: { topology: 'triangle-list' },
-    };
   }
 
   #getPipeline(
@@ -392,13 +297,36 @@ export class HifiSkyPass implements RenderPass {
     insideAir: boolean,
     isCapped: boolean,
     cylMode: CylinderSourcesMode,
+    hasBands = false,
+    fullCylAir = false,
   ): GPURenderPipeline | null {
-    const slot = this.#slot(lightKind, starMode, insideAir, isCapped, cylMode);
-    const cached = this.#pipelines[slot];
-    if (cached) return cached;
+    const slot = hifiSkyPipelineSlot(lightKind, starMode, insideAir, isCapped, cylMode);
+    if (!hasBands && !fullCylAir) {
+      const cached = this.#pipelines[slot];
+      if (cached) return cached;
+      if (!this.#shaderModule || !this.#pipelineLayout) return null;
+      const created = device.createRenderPipeline(
+        buildHifiSkyPipelineDesc(
+          this.#shaderModule,
+          this.#pipelineLayout,
+          lightKind,
+          starMode,
+          insideAir,
+          isCapped,
+          cylMode,
+          false,
+          false,
+        ),
+      );
+      this.#pipelines[slot] = created;
+      return created;
+    }
+    const specKey = `${slot}:${hasBands ? 1 : 0}:${fullCylAir ? 1 : 0}`;
+    const cachedSpec = this.#cylSpecPipelines.get(specKey);
+    if (cachedSpec) return cachedSpec;
     if (!this.#shaderModule || !this.#pipelineLayout) return null;
     const created = device.createRenderPipeline(
-      this.#pipelineDesc(
+      buildHifiSkyPipelineDesc(
         this.#shaderModule,
         this.#pipelineLayout,
         lightKind,
@@ -406,9 +334,11 @@ export class HifiSkyPass implements RenderPass {
         insideAir,
         isCapped,
         cylMode,
+        hasBands,
+        fullCylAir,
       ),
     );
-    this.#pipelines[slot] = created;
+    this.#cylSpecPipelines.set(specKey, created);
     return created;
   }
 
@@ -770,7 +700,8 @@ export class HifiSkyPass implements RenderPass {
 
     packSkyLightBlock(ring, timeS, this.#lightBlock);
     for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
-    if (cylSources !== undefined) {
+    const bandPairs = windowBandPairCount(ring);
+    if (cylSources !== undefined && cylLight !== undefined) {
       const dropped = packCylinderSourceUniforms(
         cylSources,
         ring.radiusM,
@@ -778,13 +709,33 @@ export class HifiSkyPass implements RenderPass {
         d,
         HIFI_SKY_CYL_SOURCES_OFFSET,
       );
+      packCylinderSourcePrecomputed(
+        cylSources,
+        ring.radiusM,
+        bandPairs,
+        timeS,
+        cylLight,
+        d,
+        HIFI_SKY_CYL_SOURCES_OFFSET + CYLINDER_SOURCE_UNIFORM_FLOATS,
+      );
       reportCylinderSourcesOverCap(ring, dropped, this.name);
     }
 
     const rawStarMode = selectHifiSkyStarMode(starCover);
-    const starMode: 0 | 1 | 2 = windowBandPairCount(ring) > 0 ? 2 : rawStarMode;
+    const starMode: 0 | 1 | 2 = bandPairs > 0 ? 2 : rawStarMode;
     const isCapped = (d[8] ?? 0) < -0.5;
-    const pipeline = this.#getPipeline(device, lKind, starMode, insideAir, isCapped, cylMode);
+    const hasBands = isCapped && bandPairs > 0;
+    const fullCylAir = insideAir && isCapped && airOverRF32 >= 0.99999;
+    const pipeline = this.#getPipeline(
+      device,
+      lKind,
+      starMode,
+      insideAir,
+      isCapped,
+      cylMode,
+      hasBands,
+      fullCylAir,
+    );
     if (!pipeline) {
       this.#lastUploadedBytes = 0;
       return;
@@ -861,6 +812,7 @@ export class HifiSkyPass implements RenderPass {
     const heightsTex = this.#heightsTex;
     this.#prepare.reset();
     this.#pipelines.fill(null);
+    this.#cylSpecPipelines.clear();
     this.#shaderModule = null;
     this.#pipelineLayout = null;
     this.#paramsBuffer = null;
