@@ -53,4 +53,5 @@
 - `node packages/light/src/wasm/build.ts --check` — passed (`4089 bytes <= 4096`)
 - `pnpm --filter @arcward/light typecheck && pnpm --filter @arcward/light lint && pnpm --filter @arcward/light test` — passed (`11/11` files, `77/77` tests)
 - `pnpm --filter @arcward/light bench` — passed (`3/3`)
-- `env -u CI pnpm check --strict --browser=none` — pending final commit verification
+- `env -u CI pnpm check --strict --browser=none` — passed on `01905a71c` in `59 s` (`repo checks` `3.1 s`, `17/17` affected Turbo tasks, `bundle-budget: passed`, `0` Chromium)
+- Stage 2 Metal 3 (`ARCWARD_BROWSER_WORKERS=2 TURBO_FORCE=true pnpm check --strict`) — running after final `origin/main` merge (recorded on PR comment)
