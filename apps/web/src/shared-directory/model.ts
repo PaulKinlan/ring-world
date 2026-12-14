@@ -1,5 +1,6 @@
 // Pure data model, sanitization, URL safety, and privacy-first client for
 // `?flags=shared-directory` — Shared-Worlds Active Directory (`GET /_/w/directory`).
+import { isSharedRoutePath, withBase } from '../base-path.ts';
 import { parseDirectoryExplorerMeta, toNonNegInt } from './explorers.ts';
 
 export const SHARED_DIRECTORY_FLAG = 'shared-directory';
@@ -302,8 +303,7 @@ export type SharedDirectoryFetchResult =
   | { readonly ok: false; readonly error: string; readonly status?: number };
 
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
+  return isSharedRoutePath(pathname);
 }
 
 /** Sanitizes a ring slug into a URL-safe lowercase `[a-z0-9-]` token (1..64 chars), or `null`. */
@@ -335,7 +335,7 @@ export function isSafeRelativeUrl(url: string): boolean {
 export function buildJoinSharedWorldUrl(rawRingKey: unknown): string | null {
   const slug = sanitizeRingSlug(rawRingKey);
   if (!slug) return null;
-  const url = `/w/${slug}?flags=${JOIN_WORLD_FLAGS}`;
+  const url = withBase(`/w/${slug}?flags=${JOIN_WORLD_FLAGS}`);
   return isSafeRelativeUrl(url) ? url : null;
 }
 
