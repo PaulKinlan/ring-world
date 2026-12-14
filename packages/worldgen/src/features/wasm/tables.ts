@@ -1,6 +1,7 @@
 // Shared linear-memory table initialization and xxHash32 helpers for features WASM kernels.
 import { dcos, dsin } from '@arcward/detmath';
 import { LOCAL_GAIN, type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
+import { resolveTerrainVersion } from '../../terrain/v2.ts';
 
 export const MAX_PROVINCE_STYLES = 64;
 const BUILDER_OCTAVE_COUNT = 3;
@@ -77,6 +78,7 @@ export interface SharedKernelTables {
 }
 
 export function populateRingTables(tables: SharedKernelTables, ctx: RingContext): boolean {
+  if (resolveTerrainVersion(ctx) === 2) return false;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||
