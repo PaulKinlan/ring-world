@@ -6,6 +6,7 @@
 // pay zero bundle, CPU, and GPU cost.
 import { defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
+import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { WorldMarkingsController } from '../world-markings/boot.ts';
 
 export const WORLD_MARKINGS_FLAG = 'world-markings';
@@ -89,7 +90,8 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: WorldMarkingsController | undefined;
 
-    void import('../world-markings/boot.ts').then(
+    mountLazyFlag(
+      () => import('../world-markings/boot.ts'),
       ({ attachWorldMarkings }) => {
         if (stopped) {
           if (renderPort) closePortQuietly(renderPort);
@@ -97,9 +99,12 @@ const flag: FeatureFlag = {
         }
         controller = attachWorldMarkings(app, { renderPort });
       },
-      () => {
-        if (renderPort) closePortQuietly(renderPort);
-        // Optional feature flag: dynamic load failure never blocks the game.
+      {
+        isStopped: () => stopped,
+        onError: () => {
+          if (renderPort) closePortQuietly(renderPort);
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
       },
     );
 
