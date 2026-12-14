@@ -32,6 +32,7 @@ interface SurvivalRuntime {
   lastRing: RingSpec | null;
   enabledOverride: boolean | undefined;
   envOverride: SurvivalEnvironmentInput | null;
+  arrivalPos: RingPos | null;
   shelterPos: RingPos | null;
   shelterRadiusM: number;
   wasGrounded: boolean;
@@ -64,6 +65,11 @@ const scratchInputs: SurvivalStepInputs = {
   crouchDrink: false,
 };
 
+function copyFinitePos(pos: Readonly<RingPos> | null | undefined): RingPos | null {
+  if (!isFinitePos(pos)) return null;
+  return { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+}
+
 function getOrCreateRuntime(world: World): SurvivalRuntime {
   let rt = runtimes.get(world);
   if (!rt) {
@@ -72,6 +78,7 @@ function getOrCreateRuntime(world: World): SurvivalRuntime {
       lastRing: world.ring,
       enabledOverride: undefined,
       envOverride: null,
+      arrivalPos: copyFinitePos(world.view.pos),
       shelterPos: null,
       shelterRadiusM: DEFAULT_SURVIVAL_TUNING.defaultShelterRadiusM,
       wasGrounded: true,
@@ -88,6 +95,7 @@ function getOrCreateRuntime(world: World): SurvivalRuntime {
 function syncRingState(rt: SurvivalRuntime, world: World): boolean {
   if (rt.lastRing === world.ring) return false;
   rt.lastRing = world.ring;
+  rt.arrivalPos = copyFinitePos(world.view.pos);
   rt.shelterPos = null;
   rt.state.shelterPos = null;
   rt.wasGrounded = true;
@@ -96,6 +104,13 @@ function syncRingState(rt: SurvivalRuntime, world: World): boolean {
   rt.prevViewH = 0;
   rt.hasPrevPose = false;
   return true;
+}
+
+/** Returns the ring's captured arrival position (never updated to later death locations). */
+export function getSurvivalArrivalPos(world: World): RingPos | null {
+  const rt = getOrCreateRuntime(world);
+  syncRingState(rt, world);
+  return copyFinitePos(rt.arrivalPos);
 }
 
 /** True when opt-in survival is active for `world`. */
@@ -260,8 +275,9 @@ export function restAtShelter(world: World): boolean {
 }
 
 /**
- * Non-destructive Option S3a shelter recovery: teleports player cleanly back to their registered
- * shelter (or current safe datum), clears `needsRespawn`, and restores calm starter vitals.
+ * Non-destructive Option S3a wake recovery: teleports player cleanly back to their registered
+ * camp/shelter (or ring arrival point when no camp exists; never respawns in place), clears
+ * `needsRespawn`, and restores ~2/3 vitals.
  */
 export function respawnAtShelter(world: World): boolean {
   const rt = getOrCreateRuntime(world);
@@ -272,13 +288,16 @@ export function respawnAtShelter(world: World): boolean {
     scratchRespawnRawPos.s = rt.shelterPos.s;
     scratchRespawnRawPos.u = rt.shelterPos.u;
     scratchRespawnRawPos.h = rt.shelterPos.h + EYE_HEIGHT_M;
+  } else if (rt.arrivalPos) {
+    scratchRespawnRawPos.ts0 = rt.arrivalPos.ts0;
+    scratchRespawnRawPos.s = rt.arrivalPos.s;
+    scratchRespawnRawPos.u = rt.arrivalPos.u;
+    scratchRespawnRawPos.h = rt.arrivalPos.h + EYE_HEIGHT_M;
   } else {
-    scratchRespawnRawPos.ts0 = Number.isFinite(world.view.pos.ts0) ? world.view.pos.ts0 : 0;
-    scratchRespawnRawPos.s = Number.isFinite(world.view.pos.s) ? world.view.pos.s : 0;
-    scratchRespawnRawPos.u = Number.isFinite(world.view.pos.u) ? world.view.pos.u : 0;
-    scratchRespawnRawPos.h = Number.isFinite(world.view.pos.h)
-      ? Math.max(EYE_HEIGHT_M, world.view.pos.h)
-      : EYE_HEIGHT_M;
+    scratchRespawnRawPos.ts0 = 0;
+    scratchRespawnRawPos.s = 0;
+    scratchRespawnRawPos.u = 0;
+    scratchRespawnRawPos.h = EYE_HEIGHT_M;
   }
   snapSurvivalPosToLandStripInto(world.ring, scratchRespawnRawPos, scratchRespawnPos);
   const safeYaw = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
