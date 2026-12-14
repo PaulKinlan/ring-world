@@ -60,3 +60,10 @@ Flag: `?flags=ring-repairs`. 6 tasks, one issue each.
 ## When
 
 Group 3, "with Shared Worlds": starts with M4 and needs server-issued identity (issue #4859). Tasks in an earlier group can start earlier, as the table shows.
+
+## As built (experimental `?flags=pump-basin`, issue #5988, 2026-12-14)
+
+- **Scope & flag:** Behind `?flags=pump-basin` (`stage: 'experimental'`, default off; bare `/` pays zero bytes and runs zero scans). Keeps `packages/core` unchanged while staging a future additive `'pump-station'` entry in `RingFaultKind` (`packages/core/src/ring-faults.ts`).
+- **Published prototype slice:** Deterministic bounded basin on `amber-hollow` (`presets.small`, `condition: 'failing'`), framed by a fixed ridge overlook camera above an elevated safe repair pad overlooking a dry sloped channel (`relS in [-64, +24]`) draining into a closed catchment bowl (`bedMinM = refDatumH - 3.4 m`, `maxLevelM = refDatumH - 0.95 m`, max depth `2.45 m`). Capped to `<= 12` level-0 tiles / `<= 3,072` grid cells (`[centerAbsS ± 96 m, centerU ± 64 m]`); neighbouring basins and outside ground/water remain bit-identical.
+- **Authoritative water & clock semantics (`#5052`):** Both `@arcward/sim` (`activeWater` -> `water/system.ts` -> `water/controller.ts` `'dry' -> 'walk' -> 'wade' -> 'swim'`) and `@arcward/web` tile patches (`TerrainPass.preloadTile` + `WaterPass.upsertTile` via `__arcwardPumpBasinPort`) sample `samplePumpBasinWaterAt`. Fill advances deterministically in O(1) bounded deltas (`MAX_CATCHUP_DELTA_S = 3600 s`, `FILL_DURATION_S = 96 s`) driven by `ringNowS(world.clock)` so pausing (`scale = 0`), accelerating, `real` mode previews, long absences, and `#5052` free-clock resets never regress or double-count inflow.
+- **Persistence & rollback:** Stored per ring in `localStorage` under `arcward.pump-basin.v1:<ringKey>` (`save-registry`, `< 350 B`, `4 KiB` cap). Safe against older saves and unsupported vacuum / O'Neill glass-bay rings. Turning off `?flags=pump-basin` or removing the isolated `pump-basin` folders leaves existing saves and core mechanics intact.
