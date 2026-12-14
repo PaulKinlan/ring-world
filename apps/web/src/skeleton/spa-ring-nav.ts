@@ -6,7 +6,7 @@ import { formatAddress, parseAddress, randomRingName } from '@arcward/address';
 import { absS, floorMod, fromAbsS, parseFlags, type WorldAddress } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
-import { buildRing, CLASS_ATMOSPHERE_FLAG, placeFromAddress, tAt, timeForT } from '../world.ts';
+import { buildRing, placeFromAddress, tAt, timeForT, usesClassAtmosphere } from '../world.ts';
 
 const DEFAULT_DAY_T = 0.38;
 const MAX_URL_CHARS = 4096;
@@ -147,7 +147,7 @@ function buildUpdate(
   const { spec, corrected } = buildRing(
     parsed.ring,
     overrides,
-    activeFlags.includes(CLASS_ATMOSPHERE_FLAG) ? { classAtmosphere: true } : undefined,
+    usesClassAtmosphere(parsed, activeFlags) ? { classAtmosphere: true } : undefined,
   );
   let address: WorldAddress = { ...parsed, overrides: corrected };
   if (address.gen === spec.gen || address.gen === 'ring-v1') delete address.gen;

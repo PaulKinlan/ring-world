@@ -738,7 +738,7 @@ describe('startApp lifecycle and guards (#693)', () => {
         canvas: makeFakeCanvas(),
         message: makeFakeMessage(),
         location: {
-          pathname: `/${route}/amber-hollow`,
+          pathname: `/${route}/amber-hollow/ba-bil`,
           search: enabled ? '?class=small' : '?class=small&flags=no-class-atmosphere',
           hash: '',
         },
