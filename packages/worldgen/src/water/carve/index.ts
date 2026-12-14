@@ -6,6 +6,7 @@ export {
   type CarveSet,
   carveInSet,
   carvePoint,
+  clearCarveSet,
   createCarveSet,
   emptyWaterInfo,
   gatherRegion,

@@ -14,7 +14,12 @@ import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
-import { type CarveSet, createCarveSet, gatherRegion } from '../water/carve/valley.ts';
+import {
+  type CarveSet,
+  clearCarveSet,
+  createCarveSet,
+  gatherRegion,
+} from '../water/carve/valley.ts';
 import {
   analyseStencil,
   computeNameSeed,
@@ -220,168 +225,172 @@ function getWalkCellFeature(
   let wfMetric = -1;
   let hasInlandWater = false;
   let activeSet: CarveSet | null = preSet;
-  if (customGen === null) {
-    if (activeSet === null) {
-      gatherRegion(ctx, sStart + WALK_CELL_M * 0.5, WALK_CELL_M * 0.5, uLo, uHi, walkCarveSet);
-      activeSet = walkCarveSet;
-      for (let pIdx = 0; pIdx < activeSet.provinces.length; pIdx++) {
-        const p = activeSet.provinces[pIdx];
-        if (!p) continue;
-        if (p.count > 0 || p.lakeLevel.length > 0) hasInlandWater = true;
-        const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
-        if (hit) {
-          const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
-          if (m > wfMetric) {
-            wfMetric = m;
-            wfCand = hit;
+  try {
+    if (customGen === null) {
+      if (activeSet === null) {
+        gatherRegion(ctx, sStart + WALK_CELL_M * 0.5, WALK_CELL_M * 0.5, uLo, uHi, walkCarveSet);
+        activeSet = walkCarveSet;
+        for (let pIdx = 0; pIdx < activeSet.provinces.length; pIdx++) {
+          const p = activeSet.provinces[pIdx];
+          if (!p) continue;
+          if (p.count > 0 || p.lakeLevel.length > 0) hasInlandWater = true;
+          const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
+          if (hit) {
+            const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
+            if (m > wfMetric) {
+              wfMetric = m;
+              wfCand = hit;
+            }
           }
         }
-      }
-    } else if (preHasWater) {
-      hasInlandWater = true;
-      for (let pIdx = 0; pIdx < activeSet.provinces.length; pIdx++) {
-        const p = activeSet.provinces[pIdx];
-        if (!p || p.count === 0) continue;
-        const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
-        if (hit) {
-          const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
-          if (m > wfMetric) {
-            wfMetric = m;
-            wfCand = hit;
+      } else if (preHasWater) {
+        hasInlandWater = true;
+        for (let pIdx = 0; pIdx < activeSet.provinces.length; pIdx++) {
+          const p = activeSet.provinces[pIdx];
+          if (!p || p.count === 0) continue;
+          const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
+          if (hit) {
+            const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
+            if (m > wfMetric) {
+              wfMetric = m;
+              wfCand = hit;
+            }
           }
         }
       }
     }
-  }
 
-  if (wfCand) {
-    const wfProbe =
-      snapToStandableNearInSet(
-        ctx,
-        activeSet,
-        wfCand.absS,
-        clamp(wfCand.u, uLo, uHi),
-        sStart + 1,
-        sEnd - 1,
-        uLo,
-        uHi,
-        Math.min(110, WALK_CELL_M * 0.45),
-      ) ?? pickCellCandidate(ctx, cache, activeSet, wx, cy, sStart, uLo, uHi);
-    if (wfProbe) {
-      const vistaScore = evalVistaEye17(ctx, wfProbe.absS, wfProbe.pos.u, wfProbe.pos.h, false);
-      const score = scoreWaterfallFeature(wfCand.dropM, wfCand.dischargeM3s, vistaScore, false);
-      const id = walkingFeatureId(ctx, cache, wx, cy, wfProbe.absS, wfProbe.pos.u);
-      const sizeM = Math.round(clamp(28 + score * 36, 26, 68));
-      const nameSeed = computeNameSeed(cache.seeds.nameSeed, wx, cy, FEATURE_KIND_IDS.waterfall);
-      const feature: Feature = {
-        id,
-        kind: 'waterfall',
-        pos: wfProbe.pos,
-        score,
-        sizeM,
-        nameSeed,
-      };
-      storeWalkCell(cache, key, feature);
-      return feature;
+    if (wfCand) {
+      const wfProbe =
+        snapToStandableNearInSet(
+          ctx,
+          activeSet,
+          wfCand.absS,
+          clamp(wfCand.u, uLo, uHi),
+          sStart + 1,
+          sEnd - 1,
+          uLo,
+          uHi,
+          Math.min(110, WALK_CELL_M * 0.45),
+        ) ?? pickCellCandidate(ctx, cache, activeSet, wx, cy, sStart, uLo, uHi);
+      if (wfProbe) {
+        const vistaScore = evalVistaEye17(ctx, wfProbe.absS, wfProbe.pos.u, wfProbe.pos.h, false);
+        const score = scoreWaterfallFeature(wfCand.dropM, wfCand.dischargeM3s, vistaScore, false);
+        const id = walkingFeatureId(ctx, cache, wx, cy, wfProbe.absS, wfProbe.pos.u);
+        const sizeM = Math.round(clamp(28 + score * 36, 26, 68));
+        const nameSeed = computeNameSeed(cache.seeds.nameSeed, wx, cy, FEATURE_KIND_IDS.waterfall);
+        const feature: Feature = {
+          id,
+          kind: 'waterfall',
+          pos: wfProbe.pos,
+          score,
+          sizeM,
+          nameSeed,
+        };
+        storeWalkCell(cache, key, feature);
+        return feature;
+      }
     }
-  }
 
-  const probe = pickCellCandidate(ctx, cache, activeSet, wx, cy, sStart, uLo, uHi);
-  if (!probe) {
-    storeWalkCell(cache, key, null);
-    return null;
-  }
+    const probe = pickCellCandidate(ctx, cache, activeSet, wx, cy, sStart, uLo, uHi);
+    if (!probe) {
+      storeWalkCell(cache, key, null);
+      return null;
+    }
 
-  const ps = probe.absS;
-  const pu = probe.pos.u;
-  evalStencilHeightsInto(ctx, ps, pu, WALK_SPAN_M, WALK_OCTAVES, walkStencilScratch);
-  const hE = walkStencilScratch[0] as number;
-  const hW = walkStencilScratch[1] as number;
-  const hN = walkStencilScratch[2] as number;
-  const hS = walkStencilScratch[3] as number;
-  const hNE = walkStencilScratch[4] as number;
-  const hNW = walkStencilScratch[5] as number;
-  const hSE = walkStencilScratch[6] as number;
-  const hSW = walkStencilScratch[7] as number;
+    const ps = probe.absS;
+    const pu = probe.pos.u;
+    evalStencilHeightsInto(ctx, ps, pu, WALK_SPAN_M, WALK_OCTAVES, walkStencilScratch);
+    const hE = walkStencilScratch[0] as number;
+    const hW = walkStencilScratch[1] as number;
+    const hN = walkStencilScratch[2] as number;
+    const hS = walkStencilScratch[3] as number;
+    const hNE = walkStencilScratch[4] as number;
+    const hNW = walkStencilScratch[5] as number;
+    const hSE = walkStencilScratch[6] as number;
+    const hSW = walkStencilScratch[7] as number;
 
-  const analysis = analyseStencil(
-    ctx,
-    probe,
-    hE,
-    hW,
-    hN,
-    hS,
-    hNE,
-    hNW,
-    hSE,
-    hSW,
-    WALK_SPAN_M,
-    36,
-    false,
-  );
-
-  let finalKind: FeatureKind = analysis.kind;
-  let finalScore = analysis.baseScore;
-
-  // Promote coastal headlands/beaches and inland lake/river shores to 'shore'.
-  let seaWetCount = 0;
-  if (hE <= ctx.waterLevelM) seaWetCount++;
-  if (hW <= ctx.waterLevelM) seaWetCount++;
-  if (hN <= ctx.waterLevelM) seaWetCount++;
-  if (hS <= ctx.waterLevelM) seaWetCount++;
-  if (hNE <= ctx.waterLevelM) seaWetCount++;
-  if (hNW <= ctx.waterLevelM) seaWetCount++;
-  if (hSE <= ctx.waterLevelM) seaWetCount++;
-  if (hSW <= ctx.waterLevelM) seaWetCount++;
-
-  if (
-    seaWetCount > 0 &&
-    probe.pos.h <= ctx.waterLevelM + 95 &&
-    (probe.pos.h <= ctx.waterLevelM + 35 || (seaWetCount >= 2 && analysis.vistaScore >= 0.35))
-  ) {
-    finalKind = 'shore';
-    finalScore = scoreShoreFeature(
+    const analysis = analyseStencil(
       ctx,
       probe,
-      analysis.reliefM,
-      analysis.vistaScore,
-      seaWetCount,
-      ctx.waterLevelM,
+      hE,
+      hW,
+      hN,
+      hS,
+      hNE,
+      hNW,
+      hSE,
+      hSW,
+      WALK_SPAN_M,
+      36,
+      false,
     );
-  } else if (hasInlandWater || (customGen !== null && probe.pos.h <= ctx.waterLevelM + 35)) {
-    const adjWaterM = probeAdjacentWaterInSet(ctx, activeSet, ps, pu, 28);
-    if (Number.isFinite(adjWaterM) && probe.pos.h - adjWaterM <= 30) {
+
+    let finalKind: FeatureKind = analysis.kind;
+    let finalScore = analysis.baseScore;
+
+    // Promote coastal headlands/beaches and inland lake/river shores to 'shore'.
+    let seaWetCount = 0;
+    if (hE <= ctx.waterLevelM) seaWetCount++;
+    if (hW <= ctx.waterLevelM) seaWetCount++;
+    if (hN <= ctx.waterLevelM) seaWetCount++;
+    if (hS <= ctx.waterLevelM) seaWetCount++;
+    if (hNE <= ctx.waterLevelM) seaWetCount++;
+    if (hNW <= ctx.waterLevelM) seaWetCount++;
+    if (hSE <= ctx.waterLevelM) seaWetCount++;
+    if (hSW <= ctx.waterLevelM) seaWetCount++;
+
+    if (
+      seaWetCount > 0 &&
+      probe.pos.h <= ctx.waterLevelM + 95 &&
+      (probe.pos.h <= ctx.waterLevelM + 35 || (seaWetCount >= 2 && analysis.vistaScore >= 0.35))
+    ) {
       finalKind = 'shore';
       finalScore = scoreShoreFeature(
         ctx,
         probe,
         analysis.reliefM,
         analysis.vistaScore,
-        2,
-        adjWaterM,
+        seaWetCount,
+        ctx.waterLevelM,
       );
+    } else if (hasInlandWater || (customGen !== null && probe.pos.h <= ctx.waterLevelM + 35)) {
+      const adjWaterM = probeAdjacentWaterInSet(ctx, activeSet, ps, pu, 28);
+      if (Number.isFinite(adjWaterM) && probe.pos.h - adjWaterM <= 30) {
+        finalKind = 'shore';
+        finalScore = scoreShoreFeature(
+          ctx,
+          probe,
+          analysis.reliefM,
+          analysis.vistaScore,
+          2,
+          adjWaterM,
+        );
+      }
     }
+
+    if (finalScore < WALK_SCORE_FLOOR) {
+      storeWalkCell(cache, key, null);
+      return null;
+    }
+
+    const id = walkingFeatureId(ctx, cache, wx, cy, ps, pu);
+    const sizeM = Math.round(clamp(22 + finalScore * 28, 20, 52));
+    const nameSeed = computeNameSeed(cache.seeds.nameSeed, wx, cy, FEATURE_KIND_IDS[finalKind]);
+
+    const feature: Feature = {
+      id,
+      kind: finalKind,
+      pos: probe.pos,
+      score: finalScore,
+      sizeM,
+      nameSeed,
+    };
+    storeWalkCell(cache, key, feature);
+    return feature;
+  } finally {
+    if (activeSet === walkCarveSet) clearCarveSet(walkCarveSet);
   }
-
-  if (finalScore < WALK_SCORE_FLOOR) {
-    storeWalkCell(cache, key, null);
-    return null;
-  }
-
-  const id = walkingFeatureId(ctx, cache, wx, cy, ps, pu);
-  const sizeM = Math.round(clamp(22 + finalScore * 28, 20, 52));
-  const nameSeed = computeNameSeed(cache.seeds.nameSeed, wx, cy, FEATURE_KIND_IDS[finalKind]);
-
-  const feature: Feature = {
-    id,
-    kind: finalKind,
-    pos: probe.pos,
-    score: finalScore,
-    sizeM,
-    nameSeed,
-  };
-  storeWalkCell(cache, key, feature);
-  return feature;
 }
 
 function storeWalkCell(cache: WalkCache, key: number | string, value: Feature | null): void {
@@ -524,73 +533,77 @@ export function featuresNear(ctx: RingContext, pos: RingPos, radiusM: number): F
   let diskHasWater = false;
 
   const noWrap = minCs >= 0 && maxCs < cellsAround;
-  for (let cy = minCu; cy <= maxCu; cy++) {
-    const u0 = cy * WALK_CELL_M;
-    const u1 = u0 + WALK_CELL_M;
-    const du = u < u0 ? u0 - u : u > u1 ? u - u1 : 0;
-    const duSq = du * du;
-    if (!fullRingWalk && duSq > rSq) continue;
-    for (let cs = minCs; cs <= maxCs; cs++) {
-      if (!fullRingWalk) {
-        const s0 = cs * WALK_CELL_M;
-        const s1 = s0 + WALK_CELL_M;
-        const ds = absPos < s0 ? s0 - absPos : absPos > s1 ? absPos - s1 : 0;
-        if (ds * ds + duSq > rSq) continue;
-      }
-      const wx = noWrap ? cs : floorMod(cs, cellsAround);
-      const cellKey = walkCacheKey(cache, wx, cy);
-      if (seenWalkKeys !== null) {
-        if (seenWalkKeys.has(cellKey)) continue;
-        seenWalkKeys.add(cellKey);
-      }
-      let feat = cache.cells.get(cellKey);
-      if (feat !== undefined) {
-        if (cache.cells.size > WALK_CACHE_LIMIT >> 1) {
-          cache.cells.delete(cellKey);
-          cache.cells.set(cellKey, feat);
+  try {
+    for (let cy = minCu; cy <= maxCu; cy++) {
+      const u0 = cy * WALK_CELL_M;
+      const u1 = u0 + WALK_CELL_M;
+      const du = u < u0 ? u0 - u : u > u1 ? u - u1 : 0;
+      const duSq = du * du;
+      if (!fullRingWalk && duSq > rSq) continue;
+      for (let cs = minCs; cs <= maxCs; cs++) {
+        if (!fullRingWalk) {
+          const s0 = cs * WALK_CELL_M;
+          const s1 = s0 + WALK_CELL_M;
+          const ds = absPos < s0 ? s0 - absPos : absPos > s1 ? absPos - s1 : 0;
+          if (ds * ds + duSq > rSq) continue;
         }
-      } else {
-        if (canPreGather && !diskGathered) {
-          const sMid = (minCs + maxCs + 1) * 0.5 * WALK_CELL_M;
-          gatherRegion(
-            ctx,
-            sMid,
-            sSpanM * 0.5 + 32,
-            Math.max(-halfSafe, diskU0 - 32),
-            Math.min(halfSafe, diskU1 + 32),
-            diskCarveSet,
-          );
-          for (let pi = 0; pi < diskCarveSet.provinces.length; pi++) {
-            const p = diskCarveSet.provinces[pi];
-            if (p && (p.count > 0 || p.lakeLevel.length > 0)) {
-              diskHasWater = true;
-              break;
-            }
+        const wx = noWrap ? cs : floorMod(cs, cellsAround);
+        const cellKey = walkCacheKey(cache, wx, cy);
+        if (seenWalkKeys !== null) {
+          if (seenWalkKeys.has(cellKey)) continue;
+          seenWalkKeys.add(cellKey);
+        }
+        let feat = cache.cells.get(cellKey);
+        if (feat !== undefined) {
+          if (cache.cells.size > WALK_CACHE_LIMIT >> 1) {
+            cache.cells.delete(cellKey);
+            cache.cells.set(cellKey, feat);
           }
-          diskGathered = true;
+        } else {
+          if (canPreGather && !diskGathered) {
+            const sMid = (minCs + maxCs + 1) * 0.5 * WALK_CELL_M;
+            gatherRegion(
+              ctx,
+              sMid,
+              sSpanM * 0.5 + 32,
+              Math.max(-halfSafe, diskU0 - 32),
+              Math.min(halfSafe, diskU1 + 32),
+              diskCarveSet,
+            );
+            for (let pi = 0; pi < diskCarveSet.provinces.length; pi++) {
+              const p = diskCarveSet.provinces[pi];
+              if (p && (p.count > 0 || p.lakeLevel.length > 0)) {
+                diskHasWater = true;
+                break;
+              }
+            }
+            diskGathered = true;
+          }
+          feat = getWalkCellFeature(
+            ctx,
+            cache,
+            wx,
+            cy,
+            canPreGather ? diskCarveSet : null,
+            diskHasWater,
+          );
         }
-        feat = getWalkCellFeature(
-          ctx,
-          cache,
-          wx,
-          cy,
-          canPreGather ? diskCarveSet : null,
-          diskHasWater,
-        );
-      }
-      if (!feat) continue;
-      const fAbsS = feat.pos.ts0 * TILE_BASE_M + feat.pos.s;
-      const ds = shortestDeltaS(absPos, fAbsS, C);
-      const du = feat.pos.u - u;
-      if (ds * ds + du * du <= rSq + 1e-6) {
-        results.push(feat);
+        if (!feat) continue;
+        const fAbsS = feat.pos.ts0 * TILE_BASE_M + feat.pos.s;
+        const ds = shortestDeltaS(absPos, fAbsS, C);
+        const du = feat.pos.u - u;
+        if (ds * ds + du * du <= rSq + 1e-6) {
+          results.push(feat);
+        }
       }
     }
-  }
 
-  results.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    return a.id - b.id;
-  });
-  return results;
+    results.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.id - b.id;
+    });
+    return results;
+  } finally {
+    if (diskGathered) clearCarveSet(diskCarveSet);
+  }
 }

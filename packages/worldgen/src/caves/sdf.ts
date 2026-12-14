@@ -57,7 +57,7 @@ const scratchTS: [number, number] = [0, 0];
 const scratchCell: [number, number] = [0, 0];
 
 // 1-slot exact column MRU for fast 18^3 vertical chunk loops (zero approximation).
-let lastColCtx: RingContext | null = null;
+let lastColCtxRef: WeakRef<RingContext> | null = null;
 let lastColCctx: CaveContext | null = null;
 let lastColRawTs0 = -1;
 let lastColRawS = Number.NaN;
@@ -113,8 +113,9 @@ const wasmColHeader: MutableCaveColumnHeader = {
 const wasmColDensityScratch = createCaveSample();
 
 function ensureWasmColumnProvince(): void {
-  if (lastColCtx === null || lastColCctx === null) return;
-  ensureColumnProvince(lastColCtx, lastColCctx, lastColTs0, lastColS, lastColU);
+  const ctx = lastColCtxRef?.deref();
+  if (ctx === undefined || lastColCctx === null) return;
+  ensureColumnProvince(ctx, lastColCctx, lastColTs0, lastColS, lastColU);
 }
 
 function isValidCaveRingContext(ctx: RingContext | undefined | null): ctx is RingContext {
@@ -330,7 +331,7 @@ function evalUndercroftCarve(
 
 function resolveColumnState(ctx: RingContext, ts0: number, s: number, u: number): void {
   if (
-    lastColCtx === ctx &&
+    lastColCtxRef?.deref() === ctx &&
     lastColRawTs0 === ts0 &&
     lastColRawS === s &&
     lastColU === u &&
@@ -343,10 +344,11 @@ function resolveColumnState(ctx: RingContext, ts0: number, s: number, u: number)
   const nTs0 = scratchTS[0];
   const nS = scratchTS[1];
 
-  if (lastColCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
+  const prevCtx = lastColCtxRef?.deref();
+  if (prevCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
     const inGlass = isCavePosInOneillWindow(ctx.spec, nTs0, nS);
     const ent = inGlass ? null : sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
-    lastColCtx = ctx;
+    if (prevCtx !== ctx) lastColCtxRef = new WeakRef(ctx);
     lastColCctx = cctx;
     lastColTs0 = nTs0;
     lastColS = nS;

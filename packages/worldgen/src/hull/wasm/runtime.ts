@@ -63,7 +63,7 @@ interface HullKernelRuntime {
   readonly exports: HullKernelExports;
   readonly f64: Float64Array;
   readonly i32: Int32Array;
-  lastCtx: RingContext | null;
+  lastCtxRef: WeakRef<RingContext> | null;
   lastHx: number;
   lastHu: number;
 }
@@ -117,7 +117,7 @@ function getRuntime(): HullKernelRuntime | null {
       exports,
       f64: new Float64Array(buffer),
       i32: new Int32Array(buffer),
-      lastCtx: null,
+      lastCtxRef: null,
       lastHx: Number.NaN,
       lastHu: Number.NaN,
     };
@@ -134,7 +134,7 @@ export function isHullWasmAvailable(): boolean {
 }
 
 function syncContext(rt: HullKernelRuntime, ctx: RingContext, hctx: HullContext): void {
-  if (rt.lastCtx === ctx) return;
+  if (rt.lastCtxRef?.deref() === ctx) return;
   const { f64, i32 } = rt;
   f64[0] = ctx.tilesAround0;
   f64[1] = ctx.invTilesAround0;
@@ -160,7 +160,7 @@ function syncContext(rt: HullKernelRuntime, ctx: RingContext, hctx: HullContext)
   for (let i = 0; i < SPILL_CACHE_SLOTS; i++) {
     i32[(SPILL_CACHE_BASE + i * SPILL_CACHE_STRIDE + 16) >> 2] = 0;
   }
-  rt.lastCtx = ctx;
+  rt.lastCtxRef = new WeakRef(ctx);
   rt.lastHx = Number.NaN;
   rt.lastHu = Number.NaN;
 }

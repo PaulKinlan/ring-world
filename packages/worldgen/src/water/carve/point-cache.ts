@@ -12,7 +12,7 @@ const CACHE_SLOTS = CACHE_SIDE * CACHE_SIDE;
 const SAFE_BITMASK_LIMIT = 0x8000_0000;
 
 interface CacheSlot {
-  ctx: RingContext | null;
+  ctxRef: WeakRef<RingContext> | null;
   ts0: number;
   ub: number;
   set: CarveSet;
@@ -27,10 +27,17 @@ function mod4Safe(n: number): number {
   return n >= 0 && n < SAFE_BITMASK_LIMIT ? n & 3 : floorMod(n, CACHE_SIDE);
 }
 
+function clearSlotSet(set: CarveSet): void {
+  set.ctx = null;
+  set.provinces.length = 0;
+  set.fineGrid = null;
+  set.fineGridBuf.blocks.length = 0;
+}
+
 /**
  * Creates a 16-slot (`4x4` block torus) cache of `CarveSet`s keyed by `(ctx, ts0, floor(u / 64))`.
- * Slots allocate lazily on first use and reset `ctx = null` before `gatherBlock` so exceptions
- * never leave partial data aliased by a valid cache tag.
+ * Slots allocate lazily on first use, clear prior rings via `WeakRef` on context switch, and
+ * reset `ctxRef = null` before `gatherBlock` so exceptions never alias partial data.
  */
 export function createPointBlockCache(
   createSet: () => CarveSet,
@@ -42,22 +49,41 @@ export function createPointBlockCache(
     u1: number,
     set: CarveSet,
   ) => void,
+  clearSet: (set: CarveSet) => void = clearSlotSet,
 ): PointBlockCache {
   const slots: Array<CacheSlot | undefined> = new Array(CACHE_SLOTS);
+  let lastCtxRef: WeakRef<RingContext> | null = null;
+
+  function reset(): void {
+    lastCtxRef = null;
+    for (let i = 0; i < CACHE_SLOTS; i++) {
+      const slot = slots[i];
+      if (!slot) continue;
+      slot.ctxRef = null;
+      clearSet(slot.set);
+    }
+  }
 
   return {
     get(ctx: RingContext, ts0: number, u: number): CarveSet {
+      let activeRef = lastCtxRef;
+      if (activeRef === null || activeRef.deref() !== ctx) {
+        if (activeRef !== null) reset();
+        activeRef = new WeakRef(ctx);
+        lastCtxRef = activeRef;
+      }
       const ub = Math.floor(u / POINT_BLOCK_M);
       const nTs0 = ts0 === 0 ? 0 : ts0;
       const nUb = ub === 0 ? 0 : ub;
       const idx = (mod4Safe(nTs0) << 2) | mod4Safe(nUb);
       let slot = slots[idx];
       if (!slot) {
-        slot = { ctx: null, ts0: Number.NaN, ub: Number.NaN, set: createSet() };
+        slot = { ctxRef: null, ts0: Number.NaN, ub: Number.NaN, set: createSet() };
         slots[idx] = slot;
       }
-      if (slot.ctx !== ctx || slot.ts0 !== nTs0 || slot.ub !== nUb) {
-        slot.ctx = null;
+      if (slot.ctxRef?.deref() !== ctx || slot.ts0 !== nTs0 || slot.ub !== nUb) {
+        slot.ctxRef = null;
+        clearSet(slot.set);
         gatherBlock(
           ctx,
           nTs0 * POINT_BLOCK_M + POINT_BLOCK_M * 0.5,
@@ -66,18 +92,13 @@ export function createPointBlockCache(
           (nUb + 1) * POINT_BLOCK_M,
           slot.set,
         );
-        slot.ctx = ctx;
+        slot.ctxRef = activeRef;
         slot.ts0 = nTs0;
         slot.ub = nUb;
       }
       return slot.set;
     },
 
-    reset(): void {
-      for (let i = 0; i < CACHE_SLOTS; i++) {
-        const slot = slots[i];
-        if (slot) slot.ctx = null;
-      }
-    },
+    reset,
   };
 }

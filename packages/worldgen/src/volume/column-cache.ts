@@ -5,7 +5,13 @@ import { TILE_BASE_M } from '@arcward/core';
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../terrain/layers.ts';
-import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
+import {
+  carveInSet,
+  clearCarveSet,
+  createCarveSet,
+  emptyWaterInfo,
+  gatherRegion,
+} from '../water/carve/valley.ts';
 import { baseFoundationHeightAt, solidSurfaceMaterial } from './foundation.ts';
 import { resolveVolumeOptionBBandPairs } from './profiles.ts';
 import {
@@ -133,61 +139,65 @@ export function getColumnSlice(ctx: RingContext, cs: number, cu: number): Volume
       }
     }
   } else {
-    gatherRegion(
-      ctx,
-      ts0 * TILE_BASE_M + baseS + HALF_CHUNK_M,
-      HALF_CHUNK_M,
-      baseU,
-      baseU + LAST_LOCAL,
-      carveSet,
-    );
-
-    if (
-      fillBaseGridRectWasm(
+    try {
+      gatherRegion(
         ctx,
-        ts0,
-        baseS,
+        ts0 * TILE_BASE_M + baseS + HALF_CHUNK_M,
+        HALF_CHUNK_M,
         baseU,
-        VOLUME_CHUNK_VOXELS,
-        VOLUME_CHUNK_VOXELS,
-        1,
-        ground,
-      )
-    ) {
-      for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
-        const vu = baseU + lu;
-        const row = lu * VOLUME_CHUNK_VOXELS;
-        for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-          const sc = baseS + ls;
-          ground[row + ls] = carveInSet(
-            carveSet,
-            ts0 * TILE_BASE_M + sc,
-            vu,
-            ground[row + ls] as number,
-            true,
-            waterInfo,
-          );
-          waterSurface[row + ls] = waterInfo.surfaceM;
+        baseU + LAST_LOCAL,
+        carveSet,
+      );
+
+      if (
+        fillBaseGridRectWasm(
+          ctx,
+          ts0,
+          baseS,
+          baseU,
+          VOLUME_CHUNK_VOXELS,
+          VOLUME_CHUNK_VOXELS,
+          1,
+          ground,
+        )
+      ) {
+        for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+          const vu = baseU + lu;
+          const row = lu * VOLUME_CHUNK_VOXELS;
+          for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+            const sc = baseS + ls;
+            ground[row + ls] = carveInSet(
+              carveSet,
+              ts0 * TILE_BASE_M + sc,
+              vu,
+              ground[row + ls] as number,
+              true,
+              waterInfo,
+            );
+            waterSurface[row + ls] = waterInfo.surfaceM;
+          }
+        }
+      } else {
+        for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+          const vu = baseU + lu;
+          const row = lu * VOLUME_CHUNK_VOXELS;
+          for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+            const sc = baseS + ls;
+            const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
+            ground[row + ls] = carveInSet(
+              carveSet,
+              ts0 * TILE_BASE_M + sc,
+              vu,
+              base,
+              true,
+              waterInfo,
+            );
+            waterSurface[row + ls] = waterInfo.surfaceM;
+          }
         }
       }
-    } else {
-      for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
-        const vu = baseU + lu;
-        const row = lu * VOLUME_CHUNK_VOXELS;
-        for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-          const sc = baseS + ls;
-          const base = evalBaseHeightNormalised(ctx, ts0, sc, vu, TERRAIN_OCTAVES);
-          ground[row + ls] = carveInSet(
-            carveSet,
-            ts0 * TILE_BASE_M + sc,
-            vu,
-            base,
-            true,
-            waterInfo,
-          );
-          waterSurface[row + ls] = waterInfo.surfaceM;
-        }
-      }
+    } finally {
+      clearCarveSet(carveSet);
     }
   }
 
@@ -283,53 +293,57 @@ export function ensureColumnSurfaceMat(ctx: RingContext, slice: VolumeColumnSlic
     return mat;
   }
   const totalVoxels = voxelsAround0(ctx);
-  gatherRegion(
-    ctx,
-    ts0 * TILE_BASE_M + baseS + HALF_CHUNK_M,
-    HALF_CHUNK_M + 1,
-    baseU - 1,
-    baseU + VOLUME_CHUNK_VOXELS,
-    carveSet,
-  );
+  try {
+    gatherRegion(
+      ctx,
+      ts0 * TILE_BASE_M + baseS + HALF_CHUNK_M,
+      HALF_CHUNK_M + 1,
+      baseU - 1,
+      baseU + VOLUME_CHUNK_VOXELS,
+      carveSet,
+    );
 
-  const waterSurface = slice.waterSurface;
-  const waterLevelM = ctx.waterLevelM;
-  const sandId = ctx.materialIds.sand;
-  const invHalfW = ctx.invHalfWidthM;
+    const waterSurface = slice.waterSurface;
+    const waterLevelM = ctx.waterLevelM;
+    const sandId = ctx.materialIds.sand;
+    const invHalfW = ctx.invHalfWidthM;
 
-  for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
-    const vu = baseU + lu;
-    const uAbs = Math.abs(vu * invHalfW);
-    const row = lu * VOLUME_CHUNK_VOXELS;
-    for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
-      const ci = row + ls;
-      const g = ground[ci] as number;
-      const surface = waterSurface[ci] as number;
-      if (g <= waterLevelM || g < surface) {
-        mat[ci] = sandId;
-        continue;
+    for (let lu = 0; lu < VOLUME_CHUNK_VOXELS; lu++) {
+      const vu = baseU + lu;
+      const uAbs = Math.abs(vu * invHalfW);
+      const row = lu * VOLUME_CHUNK_VOXELS;
+      for (let ls = 0; ls < VOLUME_CHUNK_VOXELS; ls++) {
+        const ci = row + ls;
+        const g = ground[ci] as number;
+        const surface = waterSurface[ci] as number;
+        if (g <= waterLevelM || g < surface) {
+          mat[ci] = sandId;
+          continue;
+        }
+        const vs = baseVs + ls;
+        const hSm =
+          ls > 0
+            ? (ground[ci - 1] as number)
+            : evalEdgeHeight(ctx, vs === 0 ? totalVoxels - 1 : vs - 1, vu);
+        const hSp =
+          ls < LAST_LOCAL
+            ? (ground[ci + 1] as number)
+            : evalEdgeHeight(ctx, vs + 1 >= totalVoxels ? 0 : vs + 1, vu);
+        const hUm =
+          lu > 0 ? (ground[ci - VOLUME_CHUNK_VOXELS] as number) : evalEdgeHeight(ctx, vs, vu - 1);
+        const hUp =
+          lu < LAST_LOCAL
+            ? (ground[ci + VOLUME_CHUNK_VOXELS] as number)
+            : evalEdgeHeight(ctx, vs, vu + 1);
+        const dhds = (hSp - hSm) * 0.5;
+        const dhdu = (hUp - hUm) * 0.5;
+        const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+        mat[ci] = solidSurfaceMaterial(ctx, classifyMaterial(ctx, g, slope, uAbs, surface));
       }
-      const vs = baseVs + ls;
-      const hSm =
-        ls > 0
-          ? (ground[ci - 1] as number)
-          : evalEdgeHeight(ctx, vs === 0 ? totalVoxels - 1 : vs - 1, vu);
-      const hSp =
-        ls < LAST_LOCAL
-          ? (ground[ci + 1] as number)
-          : evalEdgeHeight(ctx, vs + 1 >= totalVoxels ? 0 : vs + 1, vu);
-      const hUm =
-        lu > 0 ? (ground[ci - VOLUME_CHUNK_VOXELS] as number) : evalEdgeHeight(ctx, vs, vu - 1);
-      const hUp =
-        lu < LAST_LOCAL
-          ? (ground[ci + VOLUME_CHUNK_VOXELS] as number)
-          : evalEdgeHeight(ctx, vs, vu + 1);
-      const dhds = (hSp - hSm) * 0.5;
-      const dhdu = (hUp - hUm) * 0.5;
-      const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
-      mat[ci] = solidSurfaceMaterial(ctx, classifyMaterial(ctx, g, slope, uAbs, surface));
     }
+    slice.surfaceMat = mat;
+    return mat;
+  } finally {
+    clearCarveSet(carveSet);
   }
-  slice.surfaceMat = mat;
-  return mat;
 }

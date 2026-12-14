@@ -9,6 +9,7 @@ import { createPointBlockCache, POINT_BLOCK_M, type PointBlockCache } from './po
 import {
   carveInSet,
   carvePoint,
+  clearCarveSet,
   createCarveSet,
   emptyWaterInfo,
   gatherRegion,
@@ -154,5 +155,42 @@ describe('water/carve/point-cache (#5376 Design 64 hill-climb)', () => {
     const normUs = (m.normalisedMs * 1000) / iters;
     expect(Number.isFinite(sink)).toBe(true);
     expect(normUs).toBeLessThan(BUDGETS.heightAtUs * 10);
+  });
+
+  it('clearCarveSet and ring switches release prior RingContext and fineGridBuf refs (#6076)', () => {
+    const ctxGreat = ringContext(ringSpecFromName('amber-reach', presets.great).spec);
+    const ctxSmall = ringContext(ringSpecFromName('amber-reach', presets.small).spec);
+
+    const directSet = createCarveSet();
+    gatherRegion(ctxGreat, 128, 128, -64, 64, directSet);
+    expect(directSet.ctx).toBe(ctxGreat);
+    expect(directSet.fineGrid).not.toBeNull();
+    expect(directSet.fineGridBuf.blocks.length).toBeGreaterThan(0);
+
+    clearCarveSet(directSet);
+    expect(directSet.ctx).toBeNull();
+    expect(directSet.provinces).toHaveLength(0);
+    expect(directSet.fineGrid).toBeNull();
+    expect(directSet.fineGridBuf.blocks).toHaveLength(0);
+    expect(directSet.fineGridBuf.cols).toBe(0);
+    expect(directSet.fineGridBuf.rows).toBe(0);
+
+    const cache = createPointBlockCache(createCarveSet, gatherRegion, clearCarveSet);
+    const slot0 = cache.get(ctxGreat, 10, 50);
+    const slot1 = cache.get(ctxGreat, 11, 50);
+    expect(slot0.ctx).toBe(ctxGreat);
+    expect(slot1.ctx).toBe(ctxGreat);
+
+    // Switching to another RingContext must immediately clear all stale slots from the prior ring.
+    const slotB = cache.get(ctxSmall, 12, 50);
+    expect(slotB.ctx).toBe(ctxSmall);
+    expect(slot0.ctx).toBeNull();
+    expect(slot0.provinces).toHaveLength(0);
+    expect(slot0.fineGrid).toBeNull();
+    expect(slot0.fineGridBuf.blocks).toHaveLength(0);
+    expect(slot1.ctx).toBeNull();
+    expect(slot1.provinces).toHaveLength(0);
+    expect(slot1.fineGrid).toBeNull();
+    expect(slot1.fineGridBuf.blocks).toHaveLength(0);
   });
 });

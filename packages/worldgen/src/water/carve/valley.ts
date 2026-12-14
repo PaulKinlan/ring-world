@@ -99,6 +99,23 @@ export function createCarveSet(): CarveSet {
   return { ctx: null, provinces: [], fineGrid: null, fineGridBuf: createFineCarveGrid() };
 }
 
+/**
+ * Release references held by a reusable `CarveSet` (the active `RingContext`, gathered
+ * provinces, and fine-carve block grid) so ring switches never pin previous rings.
+ */
+export function clearCarveSet(set: CarveSet | null | undefined): void {
+  if (!set) return;
+  set.ctx = null;
+  set.provinces.length = 0;
+  set.fineGrid = null;
+  const grid = set.fineGridBuf;
+  grid.cols = 0;
+  grid.rows = 0;
+  grid.hasSegments = false;
+  grid.hasLakes = false;
+  grid.blocks.length = 0;
+}
+
 /** s relative to a province's lattice origin, on the same wrap as the lattice. */
 function relS(p: ProvinceCarve, sAbs: number, C: number): number {
   let r = sAbs - p.originS;
@@ -958,7 +975,7 @@ function lakeNearEdge(p: ProvinceCarve, i0: number, j0: number): number {
 
 // ---- single places: a 4x4 (16-slot) cache of 64 m blocks, preventing seam thrash ------
 
-const pointBlockCache = createPointBlockCache(createCarveSet, gatherRegion);
+const pointBlockCache = createPointBlockCache(createCarveSet, gatherRegion, clearCarveSet);
 
 /** Carved ground at a normalised place (`ts0` whole tile, `0 <= s < 64`). */
 export function carvePoint(

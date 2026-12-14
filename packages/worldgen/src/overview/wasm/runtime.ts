@@ -103,7 +103,7 @@ interface OverviewKernelRuntime {
   readonly outHeights: Float32Array;
   readonly outAlbedo: Uint8Array;
   lastRingKey: string | null;
-  lastCtxRef: RingContext | null;
+  lastCtxRef: WeakRef<RingContext> | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -210,7 +210,7 @@ function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean 
   ) {
     return false;
   }
-  if (rt.lastCtxRef === ctx && rt.lastRingKey === ctx.ringKey) return true;
+  if (rt.lastCtxRef?.deref() === ctx && rt.lastRingKey === ctx.ringKey) return true;
   // Clear before mutating shared linear-memory tables so a mid-loop abort never aliases the old key.
   rt.lastRingKey = null;
   rt.lastCtxRef = null;
@@ -260,7 +260,7 @@ function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean 
     rt.provStyleLut[i] = st;
   }
   rt.lastRingKey = ctx.ringKey;
-  rt.lastCtxRef = ctx;
+  rt.lastCtxRef = new WeakRef(ctx);
   return true;
 }
 

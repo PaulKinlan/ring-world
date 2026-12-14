@@ -37,8 +37,8 @@ async function defaultGetGround(spec: RingSpec): Promise<GroundSampler> {
       worldgenModulePromise = pending;
     }
     try {
-      const { groundFor, ringContext } = await worldgenModulePromise;
-      cached = groundFor(ringContext(spec));
+      const { groundFor, sharedMainRingContext } = await worldgenModulePromise;
+      cached = groundFor(sharedMainRingContext(spec));
       groundCache.set(spec, cached);
     } catch {
       return FLAT_GROUND;
