@@ -4,6 +4,7 @@
 // badges, Start a New Shared World form, collision-free `Alt+Shift+7`, capture-phase `Escape`,
 // and idempotent `stop()` teardown.
 import type { App } from '../app.ts';
+import { isReported, onReportsChanged } from '../echo-stones/report-visibility.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import {
   buildJoinSharedWorldUrl,
@@ -595,6 +596,11 @@ export function attachSharedDirectory(
   let open = false;
   let loadState: SharedDirectoryLoadState = sharedWorld ? 'idle' : 'consent';
   let entries: readonly SharedDirectoryEntry[] = [];
+  const visible = (e: SharedDirectoryEntry) => !isReported('name', e.ringKey, e.ringKey);
+  const offReports = onReportsChanged(() => {
+    entries = entries.filter(visible);
+    renderDialog();
+  });
   let activeFilter: SharedDirectoryFilterId = 'all';
   let searchQuery = '';
   let lastError: string | null = null;
@@ -1195,7 +1201,7 @@ export function attachSharedDirectory(
       if (stopped || gen !== reqGen) return;
 
       if (res.ok) {
-        entries = res.entries;
+        entries = res.entries.filter(visible);
         loadState = 'loaded';
         lastError = null;
       } else {
@@ -1209,6 +1215,7 @@ export function attachSharedDirectory(
     stop(): void {
       if (stopped) return;
       stopped = true;
+      offReports();
       const wasOpen = open;
       open = false;
       pillBtn?.setAttribute('aria-expanded', 'false');

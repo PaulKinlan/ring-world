@@ -1,4 +1,11 @@
-import { type CraftTelemetry, fromAbsS, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  type CraftTelemetry,
+  fromAbsS,
+  type RingPos,
+  type RingSpec,
+  rotatingFrameAcceleration,
+  STANDARD_GRAVITY_MPS2,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
@@ -996,5 +1003,99 @@ describe('flight-deck hotkey guards, boot lifecycle & lazy flag (#736, #1844)', 
     expect(
       safeFlightDeckDeltaS('bad' as unknown as RingPos, { ts0: 0, s: 10, u: 0, h: 0 }, 100_000),
     ).toBe(0);
+  });
+
+  it('aligns open-ring R/2 altitude, curvature, axial zero-Coriolis, zero spin, and live view spin updates with @arcward/core (#6025)', () => {
+    const R = 10_000;
+    const omega = Math.sqrt(STANDARD_GRAVITY_MPS2 / R);
+    const openRing = makeSpec({
+      ends: 'rim',
+      radiusM: R,
+      circumferenceM: 2 * Math.PI * R,
+      gravityG: 1,
+      spinMps: omega * R,
+    });
+    const halfR = R * 0.5;
+
+    // Static at h = R/2 on an open ring: gravity drops to 0.5g while caps-only cylinder metadata remains false/null.
+    const openHalfStatic = computeFlightDeckTelemetry({
+      spec: openRing,
+      pos: { ts0: 0, s: 0, u: 0, h: halfR },
+      look: [0, 0],
+    });
+    const coreRest = rotatingFrameAcceleration(R, omega, halfR, 0, 0);
+    expect(openHalfStatic.isCylinder).toBe(false);
+    expect(openHalfStatic.cylinderAxisRadiusM).toBeNull();
+    expect(openHalfStatic.microgravityZone).toBeNull();
+    expect(openHalfStatic.status).toBe('nominal');
+    expect(openHalfStatic.effectiveG).toBeCloseTo(-coreRest.aH / STANDARD_GRAVITY_MPS2, 6);
+    expect(openHalfStatic.effectiveG).toBeCloseTo(0.5, 6);
+    expect(openHalfStatic.deltaCentrifugalG).toBeCloseTo(-0.5, 6);
+
+    // Moving spinward + climbing at h = R/2 matches rotatingFrameAcceleration curvature & Coriolis terms.
+    const velS = 120;
+    const velH = 40;
+    const openHalfMoving = computeFlightDeckTelemetry({
+      spec: openRing,
+      prevPos: { ts0: 0, s: 100, u: 0, h: halfR - velH },
+      pos: { ts0: 0, s: 100 + velS, u: 0, h: halfR },
+      dtS: 1,
+      look: [0, 0],
+    });
+    const coreMove = rotatingFrameAcceleration(R, omega, halfR, velS, velH);
+    const expectedAhDelta = coreMove.aH - coreRest.aH;
+    expect(openHalfMoving.effectiveG).toBeCloseTo(-coreMove.aH / STANDARD_GRAVITY_MPS2, 6);
+    expect(openHalfMoving.coriolisSpinwardMps2).toBeCloseTo(-expectedAhDelta, 6);
+    expect(openHalfMoving.coriolisTotalMps2).toBeCloseTo(
+      Math.hypot(coreMove.aS, expectedAhDelta),
+      6,
+    );
+
+    // Purely axial flight has zero rotating-frame Coriolis on both open and closed rings.
+    const axialOpen = computeFlightDeckTelemetry({
+      spec: openRing,
+      prevPos: { ts0: 0, s: 50, u: 0, h: halfR },
+      pos: { ts0: 0, s: 50, u: 300, h: halfR },
+      dtS: 1,
+      look: [0, 0],
+    });
+    expect(axialOpen.coriolisSpinwardMps2).toBe(0);
+    expect(axialOpen.coriolisTotalMps2).toBe(0);
+    expect(axialOpen.effectiveG).toBeCloseTo(0.5, 6);
+
+    // Stopped zero-spin ring stays at 0g rather than inventing 1g spin.
+    const zeroSpin = makeSpec({ ends: 'rim', radiusM: R, spinMps: 0, gravityG: 0 });
+    const zeroTelemetry = computeFlightDeckTelemetry({
+      spec: zeroSpin,
+      pos: { ts0: 0, s: 0, u: 0, h: 100 },
+      look: [0, 0],
+    });
+    expect(zeroTelemetry.baseG).toBe(0);
+    expect(zeroTelemetry.effectiveG).toBe(0);
+    expect(zeroTelemetry.coriolisTotalMps2).toBe(0);
+    expect(Number.isFinite(zeroTelemetry.scaleHeightM)).toBe(true);
+
+    // Live boot tracking consumes live sim view pose + spinMps/gravityG updates.
+    const env = createFakeEnv();
+    const viewHandlers = new Set<(msg: unknown) => void>();
+    const livePos: RingPos = { ts0: 0, s: 0, u: 0, h: halfR };
+    const app = {
+      spec: openRing,
+      readLiveView: () => ({ tick: 10, pos: livePos, look: [0, 0] as const }),
+      sim: {
+        on(type: string, fn: (msg: unknown) => void) {
+          if (type === 'view') viewHandlers.add(fn);
+          return () => viewHandlers.delete(fn);
+        },
+      },
+    } as unknown as App;
+    const handle = attachFlightDeck(app, { doc: env.doc, win: env.win, initialVisible: true });
+    expect(handle.ui.root.textContent).toContain('0.500 g');
+    for (const fn of viewHandlers) {
+      fn({ pos: livePos, look: [0, 0], timeS: 1, mode: 'fly', spinMps: 0, gravityG: 0 });
+    }
+    env.winRaw.flushRaf(116);
+    expect(handle.ui.root.textContent).toContain('0.000 g');
+    handle.stop();
   });
 });
