@@ -1782,6 +1782,7 @@ describe('ReflectionsPass contract', () => {
       let ssrParamWrites = 0;
       let resolveParamWrites = 0;
       const lastSsrFrameIdx: number[] = [];
+      const lastResolveQuarterMode: number[] = [];
       const device = {
         features: new Set<string>(hasF16 ? ['shader-f16'] : []),
         createSampler: () => ({}),
@@ -1831,6 +1832,10 @@ describe('ReflectionsPass contract', () => {
               lastSsrFrameIdx.push(f32[19] ?? -1);
             } else if (buf.label === 'reflections.resolve.params') {
               resolveParamWrites++;
+              const f32 = ArrayBuffer.isView(data)
+                ? new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4)
+                : new Float32Array(data, byteOffset ?? 0, (byteLength ?? data.byteLength) / 4);
+              lastResolveQuarterMode.push(f32[3] ?? -1);
             }
           },
         },
@@ -1844,6 +1849,7 @@ describe('ReflectionsPass contract', () => {
           return resolveParamWrites;
         },
         lastSsrFrameIdx,
+        lastResolveQuarterMode,
       };
     };
 
@@ -1927,6 +1933,37 @@ describe('ReflectionsPass contract', () => {
     pass.encode(ctx);
     expect(pass.lastUploadedBytes).toBe(160);
     expect(ok.lastSsrFrameIdx[2]).toBe(3);
+
+    // Verify ResolveParams.quarterTrace mode encoding across sub-640, quarter, and checker widths (#6237).
+    expect(ok.lastResolveQuarterMode[0]).toBe(0);
+    const quarterCtx = {
+      ...ctx,
+      width: 1280,
+      height: 720,
+      targets: {
+        ...ctx.targets,
+        internalWidth: 1280,
+        internalHeight: 720,
+        outputWidth: 1280,
+        outputHeight: 720,
+      },
+    } as unknown as ReflectionFrameContext;
+    pass.encode(quarterCtx);
+    expect(ok.lastResolveQuarterMode.at(-1)).toBe(1);
+    const checkerCtx = {
+      ...ctx,
+      width: 1920,
+      height: 1080,
+      targets: {
+        ...ctx.targets,
+        internalWidth: 1920,
+        internalHeight: 1080,
+        outputWidth: 1920,
+        outputHeight: 1080,
+      },
+    } as unknown as ReflectionFrameContext;
+    pass.encode(checkerCtx);
+    expect(ok.lastResolveQuarterMode.at(-1)).toBe(2);
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);

@@ -309,5 +309,19 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
     expect(curTexLoadIdx).toBeGreaterThan(earlyGatherIdx);
     expect(quarter).toContain('let invRefl = vec2<f32>(rp.invReflX, rp.invReflY);');
     expect(quarter).toContain('if (!anyNeighbor)');
+    expect(quarter).toContain('let checkerInterior =');
+    expect(quarter).toContain('rp.quarterTrace > 1.5');
+    expect(quarter).toContain('if (!checkerInterior)');
+    expect(quarter).toContain('resolveQuarterCenter(');
+
+    expect(SSR_WGSL).toContain(') -> vec3<f32>');
+    const hizLoop = traceBody.slice(traceBody.indexOf('let hizSize = sp.hiz.xy;'));
+    expect(hizLoop.match(/refineSsrHit\(/g)?.length).toBe(2);
+    expect(traceBody.match(/calcEdgeFade\(/g)?.length).toBe(1);
+    const f16Trace = buildSsrWgsl(true).slice(
+      buildSsrWgsl(true).indexOf('fn traceSsr('),
+      buildSsrWgsl(true).indexOf('fn evalWaterSsrSample('),
+    );
+    expect(f16Trace.match(/refineSsrHit\(/g)?.length).toBe(4);
   });
 });

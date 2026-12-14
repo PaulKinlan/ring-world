@@ -1586,7 +1586,7 @@ export class SsrEngine {
     this.#resolveParamsU32[0] = reflW;
     this.#resolveParamsU32[1] = reflH;
     this.#resolveParamsF32[2] = alpha;
-    this.#resolveParamsF32[3] = quarterTrace ? 1 : 0;
+    this.#resolveParamsF32[3] = this.#runCheckerTrace ? 2 : quarterTrace ? 1 : 0;
     this.#resolveParamsU32[4] = sceneW;
     this.#resolveParamsU32[5] = sceneH;
     this.#resolveParamsF32[6] = 1 / reflW;
