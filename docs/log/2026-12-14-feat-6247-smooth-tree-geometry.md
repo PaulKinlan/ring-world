@@ -32,6 +32,19 @@
   - `column`: `1,036` verts (`1,720` LOD0 + `312` LOD1 tris), `0` boundary/non-manifold edges.
   - `round` (`crimson-dome`): `1,746` verts (`3,016` LOD0 + `392` LOD1 tris), `0` boundary/non-manifold edges.
   - `weeping`: `1,746` verts (`3,016` LOD0 + `392` LOD1 tris), `0` boundary/non-manifold edges.
-- `biome check` on touched `src/trees/**` files: `4` files checked, `0` errors, `0` warnings.
+- `biome check` on touched `src/trees/**` files: `0` errors, `0` warnings.
 - `pnpm --filter @arcward/render exec vitest run --project node src/trees/`: `11/11` files, `75/75` tests passed.
-- Pending `[chromium-slot]` Stage 2: live Metal 3 BAAB (`gpu.trees`) + exact-head `pnpm check --strict`.
+
+## Stage 2 Live Apple Metal 3 BAAB & Reference Views
+- **A — Baseline (`origin/main@5470ee5a1`, `--headless --duration 6`, `apple · metal-3`, `0` errors):**
+  - `great-forest-walk` (`low`, `1280x720 -> 960x540`): `gpu.trees` p50 `0.09 ms` / p95 `0.19 ms` (`max 1.04 ms`), `gpu.frame` `4.41 / 5.89 ms` (`gpu.* sum` `4.97 / 9.20 ms`).
+  - `great-noon-walk` (`high`, `1280x720`): `gpu.trees` p50 `0.07 ms` / p95 `0.07 ms` (`max 1.03 ms`), `gpu.frame` `4.67 / 6.90 ms` (`gpu.* sum` `5.40 / 8.69 ms`).
+- **B — Branch (`antigravity/feat-6247-smooth-tree-geometry`, `--headless --duration 6`, `apple · metal-3`, `0` errors):**
+  - `great-forest-walk` (`low`, `1280x720 -> 960x540`): `gpu.trees` p50 `0.09 ms` / p95 `0.25 ms` (`max 0.29 ms`), `gpu.frame` `4.40 / 5.92 ms` (`gpu.* sum` `4.73 / 8.44 ms`).
+  - `great-noon-walk` (`high`, `1280x720`): `gpu.trees` p50 `0.07 ms` / p95 `0.07 ms` (`max 0.25 ms`), `gpu.frame` `6.59 / 7.04 ms`.
+- **Tree WebGPU hardware suites:**
+  - `src/trees/pass.browser.test.ts`: `13/13` passed (`warm encode CPU max=0.115 ms`, budget `3 ms`).
+  - `src/trees/hiz-cull.browser.test.ts` (`1/1`, `diffPct=0.0000%`) + `src/ambient/wiring.browser.test.ts` (`4/4`): `5/5` passed.
+- **Reference views (`@arcward/tool-bench test:browser` `visual/visual.test.ts` `17/17` passed, `apple · metal-3`):**
+  - `ref-first-light: 0.03%`, `ref-from-the-ridge: 1.21%`, `ref-into-the-ground: 0.03%`, `ref-high-day: 1.15%`, `ref-long-dusk: 0.03%`, `ref-into-the-star: 0.08%`, `ref-under-the-plate: 0.31%`.
+- Exact-head Stage 2 strict Metal 3 `pnpm check --strict` receipt recorded on `PR #6248`.

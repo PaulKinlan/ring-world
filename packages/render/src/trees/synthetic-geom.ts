@@ -429,9 +429,9 @@ export class MeshBuilder {
       const uy = tpl.dirs[d3 + 1] ?? 0;
       const uz = tpl.dirs[d3 + 2] ?? 0;
       const lobe =
-        1 +
-        0.13 * Math.sin(ux * 3.1 + p1) * Math.cos(uz * 2.9 + p2) +
-        0.07 * Math.cos(uy * 3.6 - ux * 2.4 + p3);
+        0.92 +
+        0.08 * Math.sin(ux * 3.1 + p1) * Math.cos(uz * 2.9 + p2) +
+        0.04 * Math.cos(uy * 3.6 - ux * 2.4 + p3);
       const pyRaw = cy + uy * ry * lobe;
       // Smooth soft-floor above 0.35 m without sharp flat-plane creases.
       const py = pyRaw < 0.45 ? 0.35 + Math.log1p(Math.exp((pyRaw - 0.35) * 4)) * 0.25 : pyRaw;
