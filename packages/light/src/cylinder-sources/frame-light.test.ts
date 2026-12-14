@@ -21,12 +21,14 @@ import {
   dayFractionAt,
   frameDayFractionAt,
   frameLightAtInto,
+  frameTimeForDayFraction,
   hasCylinderLightSources,
   LIGHT_KIND_CYLINDER_SOURCES,
   lightAtInto,
   lightUniforms,
   sampleLightMirror,
   sunThroughWindowsIrradiance,
+  timeForDayFraction,
   type WindowMirrorState,
   windowBeamCoverage,
   windowMirrorState,
@@ -360,6 +362,15 @@ describe('the frame light selection', () => {
     const lampFirst: AxialLine = { ...lamp, phase: 0.6, dayLengthS: 700 };
     const both: RingSpec = { ...closed, lightSources: [lampFirst, windows] };
     const lampOnly: RingSpec = { ...closed, lightSources: [lampFirst] };
+    for (const [ring, source] of [[both, windows], [lampOnly, lampFirst]] as const) {
+      for (const f of [-0.25, 0.5, 1.25]) {
+        const t = frameTimeForDayFraction(ring, 1234, f, true);
+        expect(t).toBeCloseTo(floorMod(f - source.phase, 1) * source.dayLengthS, 10);
+        expect(frameDayFractionAt(ring, 1234, t, true)).toBeCloseTo(floorMod(f, 1), 10);
+      }
+    }
+    expect(frameTimeForDayFraction(both, 1234, 0.5, false)).toBe(timeForDayFraction(both, 1234, 0.5));
+    expect(frameTimeForDayFraction(open, 1234, 0.5, true)).toBe(timeForDayFraction(open, 1234, 0.5));
     for (const { sNorm, timeS } of grid()) {
       const absS = sNorm * closed.circumferenceM;
       expect(frameDayFractionAt(both, absS, timeS, true)).toBe(
