@@ -356,6 +356,31 @@ describe('handleOpsPost D1 round-trip reduction and Server-Timing (#5999)', () =
         opts,
       );
       expect(stealErr.status).toBe(403);
+
+      // Non-create erase/remove on a nonexistent entity fails with 403 (SQLite IS NOT NULL guard).
+      const missingErase = await handleWorld(
+        new Request('https://arcward.app/_/w/solstice/ops', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...session.human },
+          body: JSON.stringify(markingOpBody(999, 'erase', 'op-erase-missing-999')),
+        }),
+        envB,
+        opts,
+      );
+      expect(missingErase.status).toBe(403);
+
+      // Non-create remove on a moderation-hidden entity also fails with 403.
+      raw.prepare('UPDATE world_ops SET hidden = 1 WHERE entity_id = ?').run('mark-100');
+      const hiddenErase = await handleWorld(
+        new Request('https://arcward.app/_/w/solstice/ops', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...session.human },
+          body: JSON.stringify(markingOpBody(100, 'erase', 'op-erase-hidden-100')),
+        }),
+        envB,
+        opts,
+      );
+      expect(hiddenErase.status).toBe(403);
     } finally {
       raw.close();
     }

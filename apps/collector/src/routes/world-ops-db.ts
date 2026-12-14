@@ -104,7 +104,7 @@ const INSERT_BASE_SQL =
   'SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 ' +
   'WHERE CASE ' +
   '  WHEN EXISTS (SELECT 1 FROM world_ops e WHERE e.ring_key = ?1 AND e.client_op_id = ?7) THEN 0 ' +
-  '  WHEN ?8 != COALESCE((' +
+  '  WHEN ?8 IS NOT COALESCE((' +
   '    SELECT o.author_id FROM world_ops o ' +
   '    WHERE o.ring_key = ?1 AND o.kind = ?4 AND o.entity_id = ?6 AND o.action = ?13 AND o.hidden = 0 ' +
   '    ORDER BY o.seq DESC LIMIT 1' +
