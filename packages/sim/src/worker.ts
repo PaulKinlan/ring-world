@@ -449,9 +449,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
   let wantedClockMode: ClockMode = 'free';
 
   /** Real time for ring time: the system clock, which keeps running while the tab sleeps. */
-  function realNowMs(): number {
-    return Date.now();
-  }
+  const realNowMs = (): number => Date.now();
 
   /** Put the world's clock in the wanted mode for its current ring. Drops any preview. */
   function applyClockMode(r: Running, nowMs?: number): void {
