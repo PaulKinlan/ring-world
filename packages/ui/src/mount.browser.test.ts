@@ -577,9 +577,10 @@ describe('mountUi', () => {
     }
   });
 
-  it('keeps the pointer-lock hint up longer the first three times, large and clear of the top banner (#4831)', async () => {
+  it('keeps the pointer-lock hint brief on the first three locks, large and clear of the top banner (#4831, #6305)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
+      expect(LOCK_HINT_FIRST_MS).toBe(3500);
       let locked = false;
       const store = new Map<string, string>();
       const storage = {
@@ -598,9 +599,9 @@ describe('mountUi', () => {
       for (let i = 1; i <= LOCK_HINT_FIRST_COUNT; i++) {
         relock();
         expect(store.get(LOCK_HINT_SEEN_KEY)).toBe(String(i));
-        await vi.advanceTimersByTimeAsync(3600);
+        await vi.advanceTimersByTimeAsync(LOCK_HINT_FIRST_MS - 100);
         expect(hint.classList.contains('aw-show')).toBe(true);
-        await vi.advanceTimersByTimeAsync(LOCK_HINT_FIRST_MS - 3500);
+        await vi.advanceTimersByTimeAsync(200);
         expect(hint.classList.contains('aw-show')).toBe(false);
       }
       relock();
