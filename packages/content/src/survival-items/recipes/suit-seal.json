@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "suit-seal",
+  "needs": [
+    { "item": "salvage", "count": 3 },
+    { "item": "fibre", "count": 4 },
+    { "item": "foraged-resin", "count": 2 }
+  ],
+  "at": "workstation",
+  "makes": "suit-seal",
+  "count": 1,
+  "note": "Seal woven suit joints with resin over salvaged regulator plates."
+}

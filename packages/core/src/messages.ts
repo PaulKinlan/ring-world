@@ -279,6 +279,8 @@ export type SimToMain =
         spinMps?: number;
         gravityG?: number;
         effectiveG?: number;
+        /** World position of the player's single uncollected dropped pack (Design 75 §6, #5965). */
+        droppedPack?: { pos: RingPos };
       }
     >
   | M<'survey', SurveyResult>
