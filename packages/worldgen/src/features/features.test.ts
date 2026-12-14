@@ -1003,4 +1003,27 @@ describe('notable features (worldgen)', () => {
       Array.isArray(featuresNear(exactWidthCtx, { ts0: 0, s: 10, u: S * 1.5, h: 10 }, 200)),
     ).toBe(true);
   });
+
+  it('reuses sectorFeatureCache across fresh ringContext(spec) calls, avoids cross-ring aliasing, and bounds LRU residency (#6096)', () => {
+    const { spec: specA } = ringSpecFromName('cache-lru-a', presets.small);
+    const first = sectorFeatures(ringContext(specA), 2, 0);
+    const second = sectorFeatures(ringContext(specA), 2, 0);
+    expect(second).toBe(first);
+
+    // Distinct derived waterLevelM on a modified RingContext must not alias cache-lru-a.
+    const ctxA = ringContext(specA);
+    const flooded = sectorFeatures({ ...ctxA, waterLevelM: ctxA.waterLevelM + 80 }, 2, 0);
+    expect(flooded).not.toBe(first);
+    expect(flooded).not.toEqual(first);
+
+    // Switching through > 8 distinct rings must evict cache-lru-a cleanly without unbounded growth.
+    for (let k = 0; k < 10; k++) {
+      const { spec: other } = ringSpecFromName(`cache-lru-other-${k}`, presets.small);
+      expect(sectorFeatures(ringContext(other), 0, 0).ringKey).toBe(ringContext(other).ringKey);
+    }
+
+    const recomputed = sectorFeatures(ringContext(specA), 2, 0);
+    expect(recomputed).not.toBe(first);
+    expect(recomputed).toEqual(first);
+  });
 });
