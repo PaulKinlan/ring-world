@@ -27,3 +27,10 @@ export function addressPath(address: WorldAddress, prefix: string = basePrefix()
 export function withBase(path: string, prefix: string = basePrefix()): string {
   return prefix === '' || !path.startsWith('/') ? path : `${prefix}${path}`;
 }
+
+/** True iff `pathname` addresses a canonical `/w/<ring>` shared world. */
+export function isSharedWorldPath(pathname: string | null | undefined): boolean {
+  if (typeof pathname !== 'string') return false;
+  const path = stripBase(pathname);
+  return path === '/w' || path.startsWith('/w/');
+}

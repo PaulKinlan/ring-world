@@ -4,7 +4,7 @@
 // `arcward_id` cookies (`credentials: 'same-origin'`), storing no player identity in JS storage.
 
 import type { RingPos } from '@arcward/core';
-import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
+import { isSharedWorldPath as onSharedPath } from '../base-path.ts';
 import type { SharedFireRecord } from './model.ts';
 
 /** Poll cadence aligned with collector `Cache-Control: public, max-age=60`. */

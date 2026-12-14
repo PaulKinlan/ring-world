@@ -5,7 +5,7 @@
 
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
+import { isSharedWorldPath as onSharedPath } from '../base-path.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 

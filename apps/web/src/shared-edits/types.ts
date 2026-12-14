@@ -3,7 +3,7 @@
 // and collision-free `Alt+Shift+X` hotkey guards (`?flags=shared-edits`).
 
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
-import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
+import { isSharedWorldPath as onSharedPath } from '../base-path.ts';
 import { validateDigPayload } from './dig-payload.ts';
 
 export { SHARED_EDIT_MAX_DIG_RADIUS_M, SHARED_EDIT_MIN_DIG_RADIUS_M } from './dig-payload.ts';

@@ -5,7 +5,7 @@
 
 import { parseFlags } from '@arcward/core';
 import { type App, defaultWorkers } from '../app.ts';
-import { isSharedWorldPath as isSharedPath } from '../shared-world/pathname.ts';
+import { isSharedWorldPath as isSharedPath } from '../base-path.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Umbrella flag enabling all /w/ shared-world features without extra query parameters. */

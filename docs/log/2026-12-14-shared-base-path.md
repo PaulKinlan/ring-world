@@ -7,3 +7,7 @@ The network endpoints and the production root deployment stay unchanged.
 
 The focused Node run passed 17 tests including both root and /ring-world/ feature activation,
 solo and lookalike-prefix checks, and copied location, mode toggle and invite paths.
+
+The first production build preloaded 24 chunks through the shared-world module. Moving the
+predicate into the existing base-path boot module restores the 10-chunk limit. The production
+build and repository budget check passed without changing any thresholds.

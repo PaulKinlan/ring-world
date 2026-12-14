@@ -6,8 +6,8 @@
 
 import type { Ground, RingPos, RingSpec } from '@arcward/core';
 import type { App, AppRingUpdate } from '../app.ts';
+import { isSharedWorldPath as onSharedPath } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import {
   createScenicTourDirector,
   SCENIC_TOUR_PACE_LABELS,

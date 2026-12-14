@@ -15,7 +15,7 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
+import { isSharedWorldPath as onSharedPath } from '../base-path.ts';
 import { jsonHeadersWithRingSpec } from '../shared-world/ring-spec-header.ts';
 import {
   EchoRegionCache,

@@ -2,7 +2,7 @@
 // async persistence (`/_/w/:ringKey/region/:rs/:ru` and `/_/w/:ringKey/ops`).
 
 import { type RingPos, TILE_BASE_M } from '@arcward/core';
-import { isSharedWorldPath as onSharedPath } from './pathname.ts';
+import { isSharedWorldPath as onSharedPath } from '../base-path.ts';
 
 /** Feature flag enabling Phase-1 shared-world async sync (`?flags=shared-world-sync`). */
 export const SHARED_WORLD_SYNC_FLAG = 'shared-world-sync';

@@ -1,7 +1,6 @@
 // Pure data model, sanitization, URL safety, and privacy-first client for
 // `?flags=shared-directory` — Shared-Worlds Active Directory (`GET /_/w/directory`).
-import { withBase } from '../base-path.ts';
-import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
+import { isSharedWorldPath as onSharedPath, withBase } from '../base-path.ts';
 import { parseDirectoryExplorerMeta, toNonNegInt } from './explorers.ts';
 
 export const SHARED_DIRECTORY_FLAG = 'shared-directory';

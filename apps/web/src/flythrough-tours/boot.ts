@@ -3,8 +3,8 @@
 
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { isSharedWorldPath as onSharedPath } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import {
   createTourState,
   jumpTourToStop,

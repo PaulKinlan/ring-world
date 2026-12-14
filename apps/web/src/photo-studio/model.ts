@@ -5,8 +5,8 @@
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { isSharedWorldPath as onSharedPath } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { isSharedWorldPath as onSharedPath } from '../shared-world/pathname.ts';
 import { tAt } from '../world.ts';
 
 export type PhotoStudioHabitatClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
