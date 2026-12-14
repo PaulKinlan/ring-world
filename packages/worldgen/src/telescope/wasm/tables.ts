@@ -90,7 +90,7 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-export interface BaseKernelExports {
+interface BaseKernelExports {
   readonly mem: WebAssembly.Memory;
   evalBaseStrip(
     cols: number,
@@ -113,7 +113,7 @@ export interface BaseKernelExports {
   ): void;
 }
 
-export interface ComposeKernelExports {
+interface ComposeKernelExports {
   readonly mem: WebAssembly.Memory;
   composeStrip(
     N: number,
@@ -138,7 +138,7 @@ export interface ComposeKernelExports {
   fillCloudStrip(N: number, rows: number, nodes: number): void;
 }
 
-export interface TelescopeWasmRuntime {
+interface TelescopeWasmRuntime {
   readonly baseExports: BaseKernelExports;
   readonly octH0Builder: Int32Array;
   readonly octH0Fbm: Int32Array;
