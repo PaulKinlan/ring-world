@@ -131,7 +131,14 @@ fn evaluateTerrainSurfaceFar(
     var hasFarMassif = false;
     var farMassifX = sm_f(0.5);
     if (d < 24000.0) {
-      let geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
+      var geoVis = 0.0;
+      if (TER_LOW_QUALITY) {
+        if (d < 12000.0) {
+          geoVis = 1.0 - smoothstep(5000.0, 12000.0, d);
+        }
+      } else {
+        geoVis = 1.0 - smoothstep(10000.0, 24000.0, d);
+      }
       if (geoVis > 0.005) {
         let rockness = clamp(f32(baseW.z) + f32(baseW.y) * 0.55 + smoothstep(0.06, 0.24, slope) * 0.45, 0.0, 1.0);
         let tonalAmp = sm_f(mix(0.48, 1.0, rockness) * geoVis);
@@ -139,8 +146,15 @@ fn evaluateTerrainSurfaceFar(
           detailPosM.x * 0.0078125 + detailPosM.z * 0.015625,
           detailPosM.y * 0.0078125 - detailPosM.z * 0.011,
         );
-        if (d < 16000.0) {
-          let midGradFade = 1.0 - smoothstep(1600.0, 6000.0, d);
+        var farGradCutM = 4800.0;
+        if (TER_LOW_QUALITY) {
+          farGradCutM = 1200.0;
+        }
+        if (d < farGradCutM) {
+          var midGradFade = 0.0;
+          if (!TER_LOW_QUALITY) {
+            midGradFade = 1.0 - smoothstep(1200.0, 3600.0, d);
+          }
           var gMidX = sm_f(0.0);
           var gMidGrad = sm_v2(0.0, 0.0);
           if (midGradFade > 0.001) {
@@ -163,7 +177,7 @@ fn evaluateTerrainSurfaceFar(
             (gMidGrad * sm_f(0.14 * midGradFade) +
               gFar.yz * sm_f(0.13) +
               gMassif.yz * sm_f(0.09)) *
-            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(3500.0, 16000.0, d)));
+            sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(1200.0, farGradCutM, d)));
           localN = surfaceSafeNormalizeH(
             sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
             macroH,
@@ -185,37 +199,39 @@ fn evaluateTerrainSurfaceFar(
 
     // Talus/scree foothill transition & steep cliff geological strata/crevices (matching evaluateTerrainSurfaceGrad).
     if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0 && materialId != 0u && snowMask < 0.95) {
-      if (slope < 0.50 && d < 1200.0) {
-        let talusRes = applyTalusScreeTransition(
-          detailPosM,
-          macroN,
-          albedo,
-          roughness,
-          localN,
-          slope,
-          materialId,
-          snowMask,
-          d,
-        );
-        albedo = talusRes.albedo;
-        roughness = talusRes.roughness;
-        localN = talusRes.localNormal;
-      }
-      if (slope > 0.42) {
-        let cliffRes = applyCliffGeology(
-          detailPosM,
-          macroN,
-          albedo,
-          roughness,
-          localN,
-          slope,
-          materialId,
-          snowMask,
-          d,
-        );
-        albedo = cliffRes.albedo;
-        roughness = cliffRes.roughness;
-        localN = cliffRes.localNormal;
+      if (!TER_LOW_QUALITY || d < 1600.0) {
+        if (slope < 0.50 && d < 1200.0) {
+          let talusRes = applyTalusScreeTransition(
+            detailPosM,
+            macroN,
+            albedo,
+            roughness,
+            localN,
+            slope,
+            materialId,
+            snowMask,
+            d,
+          );
+          albedo = talusRes.albedo;
+          roughness = talusRes.roughness;
+          localN = talusRes.localNormal;
+        }
+        if (slope > 0.42) {
+          let cliffRes = applyCliffGeology(
+            detailPosM,
+            macroN,
+            albedo,
+            roughness,
+            localN,
+            slope,
+            materialId,
+            snowMask,
+            d,
+          );
+          albedo = cliffRes.albedo;
+          roughness = cliffRes.roughness;
+          localN = cliffRes.localNormal;
+        }
       }
     }
 
@@ -224,22 +240,24 @@ fn evaluateTerrainSurfaceFar(
 
     // Province-canopy-matched macro forest continuity (> 260 m, matching evaluateTerrainSurfaceGrad).
     if (TER_HAS_CANOPY && materialId == 2u && d > 260.0 && d < 26000.0 && slope < 0.38 && snowMask < 0.95) {
-      let canopyRes = applyFarForestCanopyCore(
-        detailPosM,
-        macroN,
-        albedo,
-        roughness,
-        localN,
-        slope,
-        materialId,
-        snowMask,
-        d,
-        hasFarMassif,
-        farMassifX,
-      );
-      albedo = canopyRes.albedo;
-      roughness = canopyRes.roughness;
-      localN = canopyRes.localNormal;
+      if (!TER_LOW_QUALITY || d < 12000.0) {
+        let canopyRes = applyFarForestCanopyCore(
+          detailPosM,
+          macroN,
+          albedo,
+          roughness,
+          localN,
+          slope,
+          materialId,
+          snowMask,
+          d,
+          hasFarMassif,
+          farMassifX,
+        );
+        albedo = canopyRes.albedo;
+        roughness = canopyRes.roughness;
+        localN = canopyRes.localNormal;
+      }
     }
   }
 
