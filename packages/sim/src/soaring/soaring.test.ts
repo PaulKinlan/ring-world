@@ -151,12 +151,16 @@ describe('glider Total-Energy Variometer & Cross-Country Flight Computer (#331, 
       safetyMarginM: 30,
     });
     expect(reachOpen.distanceM).toBeCloseTo(1_000, 1);
-    expect(reachOpen.gravityRatio).toBe(1);
-    expect(reachOpen.effectiveLD).toBeCloseTo(10, 6);
-    expect(reachOpen.requiredAltitudeM).toBeCloseTo(130, 1);
-    expect(reachOpen.altitudeMarginM).toBeCloseTo(120, 1);
+    // Spinward approach increases apparent weight even on an open ring.
+    const ratioAt = (R: number, spin: number, h: number, vs: number) =>
+      (spin * (1 - h / R) + vs) ** 2 / (R - h) / (spin ** 2 / R);
+    const ratio = ratioAt(open.radiusM, open.spinMps, 250, 16);
+    expect(reachOpen.gravityRatio).toBeCloseTo(ratio, 10);
+    expect(reachOpen.effectiveLD).toBeCloseTo(10 / ratio, 6);
+    expect(reachOpen.requiredAltitudeM).toBeCloseTo(30 + 100 * ratio, 1);
+    expect(reachOpen.altitudeMarginM).toBeCloseTo(220 - 100 * ratio, 1);
     expect(reachOpen.reachable).toBe(true);
-    expect(reachOpen.maxReachM).toBeCloseTo(2_200, 1);
+    expect(reachOpen.maxReachM).toBeCloseTo(2_200 / ratio, 1);
 
     // Headwind reduces reach; tailwind boosts reach.
     const reachHeadwind = computeGlideReach(open, {
@@ -164,10 +168,10 @@ describe('glider Total-Energy Variometer & Cross-Country Flight Computer (#331, 
       target: { ts0: 0, s: 1_000, u: 0, h: 0 },
       headwindMps: 8,
     });
-    expect(reachHeadwind.trackLD).toBeCloseTo(5, 6);
+    expect(reachHeadwind.trackLD).toBeCloseTo(5 / ratioAt(open.radiusM, open.spinMps, 250, 8), 6);
     expect(reachHeadwind.altitudeMarginM).toBeLessThan(reachOpen.altitudeMarginM);
 
-    // 2. Inside O'Neill Island Three at h = 0.5 * R (~0.5g): effective L/D doubles to 20:1!
+    // 2. Halfway to the axis only a stationary body feels exactly half weight.
     const midH = island.radiusM * 0.5;
     const reachCyl = computeGlideReach(island, {
       from: { ts0: 0, s: 0, u: 0, h: midH },
@@ -175,9 +179,10 @@ describe('glider Total-Energy Variometer & Cross-Country Flight Computer (#331, 
       nominalLD: 10,
       safetyMarginM: 30,
     });
-    expect(reachCyl.gravityRatio).toBeCloseTo(0.5, 4);
-    expect(reachCyl.effectiveLD).toBeCloseTo(20, 4);
-    expect(reachCyl.requiredAltitudeM).toBeCloseTo(midH - 200 + 30 + 100, 1);
+    const midRatio = ratioAt(island.radiusM, island.spinMps, midH, 16);
+    expect(reachCyl.gravityRatio).toBeCloseTo(midRatio, 8);
+    expect(reachCyl.effectiveLD).toBeCloseTo(10 / midRatio, 4);
+    expect(reachCyl.requiredAltitudeM).toBeCloseTo(midH - 200 + 30 + 200 * midRatio, 1);
     expect(reachCyl.reachable).toBe(true);
   });
 

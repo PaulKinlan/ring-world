@@ -1,6 +1,13 @@
 // Free-fly camera (21): terrain-clamped flight with speed on a log scale from 1 m/s to
 // 1,000 km/s, moving in ring coordinates. Crossing s = 0 is a normal step: wrapPos wraps it.
-import { type Ground, INPUT_BUTTONS, type RingPos, TILE_BASE_M } from '@arcward/core';
+import {
+  type Ground,
+  INPUT_BUTTONS,
+  MIN_SPIN_AXIS_CLEARANCE_M,
+  type RingPos,
+  rotatingFrameAcceleration,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { wrapPos } from '../core/pos.ts';
 import type { FlyState, TickInput, View } from '../core/types.ts';
 
@@ -188,6 +195,39 @@ export function applyWheel(fly: FlyState, wheelDeltaPx: number): void {
   setFlySpeed(fly, base + delta);
 }
 
+export interface FlyFrame {
+  radiusM: number;
+  omegaRadS: number;
+  velS: number;
+}
+
+const accel = { aS: 0, aU: 0, aH: 0 };
+
+/** Powered free flight holds the requested radial speed (thrust balances -aH).
+ * The horizontal controls command map speed; integrate local tangential velocity
+ * at the midpoint, then project back onto the hull arc for navigation. */
+function flightArc(
+  frame: FlyFrame | undefined,
+  h: number,
+  ds: number,
+  dh: number,
+  dt: number,
+): number {
+  if (!frame || !(frame.radiusM > 0)) return ds;
+  const { radiusM: R, omegaRadS: omega } = frame;
+  const r = Math.max(MIN_SPIN_AXIS_CLEARANCE_M, R - h);
+  const midR = Math.max(MIN_SPIN_AXIS_CLEARANCE_M, R - h - dh / 2);
+  const vs = (ds / dt) * (r / R);
+  const vh = dh / dt;
+  const first = rotatingFrameAcceleration(R, omega, h, vs, vh, accel).aS;
+  const midVS = vs + (first * dt) / 2;
+  const next = vs + rotatingFrameAcceleration(R, omega, h + dh / 2, midVS, vh, accel).aS * dt;
+  const arc = midVS * dt * (R / midR);
+  if (!Number.isFinite(next) || !Number.isFinite(arc)) return ds;
+  frame.velS = next;
+  return arc;
+}
+
 /**
  * Moves the view one tick. Forward follows the look direction, pitch included; strafe
  * is level; jump and crouch move straight up and down (along h). The move vector is
@@ -200,6 +240,7 @@ export function flyStep(
   circumferenceM: number,
   dtS: number,
   ground?: Ground | null,
+  frame?: FlyFrame,
 ): void {
   if (
     !view ||
@@ -252,9 +293,9 @@ export function flyStep(
   const len = Math.hypot(vS, vU, vH);
   if (!Number.isFinite(len) || len === 0) return;
   const k = (flySpeed(fly) * run * dtS) / Math.max(1, len);
-  const dS = vS * k;
   const dU = vU * k;
   const dH = vH * k;
+  const dS = flightArc(frame, view.pos.h, vS * k, dH, dtS);
   if (!Number.isFinite(dS) || !Number.isFinite(dU) || !Number.isFinite(dH)) return;
 
   const pos = view.pos;
@@ -303,6 +344,7 @@ export function flyStepSmooth(
   vel: FlyDampedVelocity,
   dampingRatePerS: number,
   ground?: Ground | null,
+  frame?: FlyFrame,
 ): number {
   if (
     !view ||
@@ -396,9 +438,16 @@ export function flyStepSmooth(
     return 0;
   }
 
-  const dS = vel.velS * dtS;
   const dU = vel.velU * dtS;
   const dH = vel.velH * dtS;
+  const dS = flightArc(frame, view.pos.h, vel.velS * dtS, dH, dtS);
+  // Unlike instant flight (a fresh velocity command each tick), damped flight
+  // carries the integrated tangential velocity into the next controller step.
+  if (frame && frame.radiusM > 0) {
+    const endR = Math.max(MIN_SPIN_AXIS_CLEARANCE_M, frame.radiusM - view.pos.h - dH);
+    const mapSpeed = frame.velS * (frame.radiusM / endR);
+    if (Number.isFinite(mapSpeed)) vel.velS = mapSpeed;
+  }
   if (!Number.isFinite(dS) || !Number.isFinite(dU) || !Number.isFinite(dH)) return 0;
 
   const pos = view.pos;

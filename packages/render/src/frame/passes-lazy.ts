@@ -255,6 +255,7 @@ export const PASS_METADATA: Readonly<Record<string, PassMeta>> = {
   'sun-pillars': { flag: 'sun-pillars' },
   'sun-shafts': { flag: 'sun-shafts' },
   surfaces: { flag: 'surfaces' },
+  'survival-cues': { flag: 'survival' },
   'survey-lens': { flag: 'gear' },
   'system-space': { flag: 'system-space' },
   'tangent-halo': { flag: 'tangent-halo' },
