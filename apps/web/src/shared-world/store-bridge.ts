@@ -240,6 +240,7 @@ export function applyRemoteOpToCairnLog(
   if (!remote || typeof remote !== 'object' || Array.isArray(remote) || remote.kind !== 'cairn') {
     return false;
   }
+  if (remote.ringKey && log.ringKey && remote.ringKey !== log.ringKey) return false;
   if (remote.action === 'place') {
     const rawPayload = remote.payload;
     if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return false;
@@ -303,6 +304,7 @@ export function applyRemoteOpToEchoStoneLog(
   ) {
     return false;
   }
+  if (remote.ringKey && log.ringKey && remote.ringKey !== log.ringKey) return false;
   if (remote.action === 'place') {
     const rawPayload = remote.payload;
     if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return false;
@@ -353,6 +355,7 @@ export function applyRemoteOpToMarkingLog(
   if (!remote || typeof remote !== 'object' || Array.isArray(remote) || remote.kind !== 'marking') {
     return false;
   }
+  if (remote.ringKey && log.ringKey && remote.ringKey !== log.ringKey) return false;
   if (remote.action === 'stamp') {
     const rawPayload = remote.payload;
     if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return false;
@@ -444,8 +447,10 @@ export function createSharedWorldStoreBridge(
   const optimistic = new Map<string, SharedWorldOpSubmission>();
   let rollbacks = 0;
   let enqueueDepth = 0;
+  let stopped = false;
 
   const enqueue = (submission: SharedWorldOpSubmission): boolean => {
+    if (stopped) return false;
     // Overflow can reject this placement synchronously. Track it before enqueue,
     // without letting a duplicate submission erase the original rollback record.
     const id = submission.clientOpId;
@@ -463,8 +468,8 @@ export function createSharedWorldStoreBridge(
       queued = client.enqueueOp(submission);
     } finally {
       enqueueDepth -= 1;
-      if (!queued) optimistic.delete(id);
-      if (enqueueDepth === 0) {
+      if (!queued || stopped) optimistic.delete(id);
+      if (enqueueDepth === 0 && !stopped) {
         trimOptimisticRollbackMap(
           optimistic,
           maxTrackedOptimisticOps,
@@ -476,6 +481,7 @@ export function createSharedWorldStoreBridge(
   };
 
   const unsub = client.onRemoteOp((remote) => {
+    if (stopped) return;
     const circM = targets.circumferenceM();
     let applied = false;
     if (remote.kind === 'cairn' && targets.cairns) {
@@ -505,10 +511,12 @@ export function createSharedWorldStoreBridge(
   });
 
   const unsubAck = client.onOpAck((ack) => {
+    if (stopped) return;
     optimistic.delete(ack.op.clientOpId);
   });
 
   const unsubRejected = client.onOpRejected((info: SharedWorldRejectedOp) => {
+    if (stopped) return;
     const tracked = optimistic.get(info.op.clientOpId);
     if (!tracked) return;
     optimistic.delete(info.op.clientOpId);
@@ -571,6 +579,7 @@ export function createSharedWorldStoreBridge(
 
   return {
     pushCairnOp(op, fallbackPos) {
+      if (stopped) return false;
       const submission = encodeCairnOp(
         op,
         targets.circumferenceM(),
@@ -581,6 +590,7 @@ export function createSharedWorldStoreBridge(
       return enqueue(submission);
     },
     pushEchoStoneOp(op, fallbackPos) {
+      if (stopped) return false;
       const submission = encodeEchoStoneOp(
         op,
         targets.circumferenceM(),
@@ -591,6 +601,7 @@ export function createSharedWorldStoreBridge(
       return enqueue(submission);
     },
     pushMarkingOp(op, fallbackPos) {
+      if (stopped) return false;
       const submission = encodeMarkingOp(
         op,
         targets.circumferenceM(),
@@ -603,6 +614,8 @@ export function createSharedWorldStoreBridge(
     rollbackCount: () => rollbacks,
     pendingOptimisticCount: () => optimistic.size,
     stop() {
+      if (stopped) return;
+      stopped = true;
       safeCall(unsub);
       safeCall(unsubAck);
       safeCall(unsubRejected);
