@@ -66,6 +66,7 @@ import {
   wrapExpeditionAbsS,
   wrapExpeditionDeltaS,
 } from './model.ts';
+import { SAVE_RECOVERED_TEXT, SAVE_WARNING_TEXT } from './save-warning.ts';
 
 function makeRingSpec(over: Partial<RingSpec> = {}): RingSpec {
   const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
@@ -1542,5 +1543,332 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(ctrl.entries.length).toBe(1);
 
     ctrl.stop();
+  });
+
+  it('retains dirty state after failed quota saves, surfaces quiet warning + export fallback, preserves ring progress across onRingChange/onStorage, and recovers without duplicates (#5978)', async () => {
+    expect(EXPEDITION_JOURNAL_CSS).toContain('.aw-ej-status[data-save-warning="true"]');
+
+    const cylSpec = makeRingSpec({ name: 'amber-hollow', seed: 101n });
+    const openSpec = makeRingSpec({ name: 'dawn-arch', ends: 'rim', seed: 202n });
+    let failWrites = true;
+    let writeAttempts = 0;
+    const rawMap = new Map<string, string>();
+    const quotaStorage: Storage = {
+      get length() {
+        return rawMap.size;
+      },
+      clear() {
+        rawMap.clear();
+      },
+      getItem(k: string) {
+        return rawMap.get(k) ?? null;
+      },
+      key(i: number) {
+        return [...rawMap.keys()][i] ?? null;
+      },
+      removeItem(k: string) {
+        rawMap.delete(k);
+      },
+      setItem(k: string, v: string) {
+        writeAttempts += 1;
+        if (failWrites) {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError');
+        }
+        rawMap.set(k, v);
+      },
+    };
+
+    const docListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const createdByTag = new Map<string, ReturnType<typeof makeNode>[]>();
+    const downloadedLinks: Array<{ href: string; download: string }> = [];
+    const makeNode = (tag: string) => {
+      const listeners = new Map<string, Set<(ev: unknown) => void>>();
+      const attrs = new Map<string, string>();
+      const node = {
+        tag,
+        id: '',
+        className: '',
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+        children: [] as unknown[],
+        hidden: false,
+        open: false,
+        disabled: false,
+        value: '',
+        type: '',
+        href: '',
+        download: '',
+        rel: '',
+        placeholder: '',
+        textContent: '',
+        get firstChild() {
+          return this.children[0] ?? null;
+        },
+        removeChild(c: unknown) {
+          this.children = this.children.filter((x) => x !== c);
+          return c;
+        },
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute(k: string) {
+          return attrs.get(k) ?? null;
+        },
+        removeAttribute(k: string) {
+          attrs.delete(k);
+        },
+        addEventListener(t: string, fn: (ev: unknown) => void) {
+          let set = listeners.get(t);
+          if (!set) {
+            set = new Set();
+            listeners.set(t, set);
+          }
+          set.add(fn);
+        },
+        removeEventListener(t: string, fn: (ev: unknown) => void) {
+          listeners.get(t)?.delete(fn);
+        },
+        dispatch(t: string) {
+          for (const fn of listeners.get(t) ?? []) {
+            fn({ type: t, target: node, preventDefault: () => undefined });
+          }
+        },
+        click() {
+          if (tag === 'a' && this.download) {
+            downloadedLinks.push({ href: this.href, download: this.download });
+          }
+          this.dispatch('click');
+        },
+        appendChild(c: unknown) {
+          this.children.push(c);
+          return c;
+        },
+        replaceChildren(...c: unknown[]) {
+          this.children = c;
+        },
+        remove() {},
+        showModal() {
+          this.open = true;
+        },
+        close() {
+          this.open = false;
+        },
+        focus() {},
+        contains: () => false,
+        closest: () => null,
+        classList: { contains: () => false },
+      };
+      return node;
+    };
+
+    const docStub = {
+      visibilityState: 'visible',
+      head: makeNode('head'),
+      body: makeNode('body'),
+      documentElement: { classList: { contains: () => false } },
+      activeElement: null,
+      createElement(tag: string) {
+        const n = makeNode(tag);
+        let list = createdByTag.get(tag);
+        if (!list) {
+          list = [];
+          createdByTag.set(tag, list);
+        }
+        list.push(n);
+        return n;
+      },
+      getElementById: () => null,
+      addEventListener(t: string, fn: (ev: unknown) => void) {
+        let set = docListeners.get(t);
+        if (!set) {
+          set = new Set();
+          docListeners.set(t, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(t: string, fn: (ev: unknown) => void) {
+        docListeners.get(t)?.delete(fn);
+      },
+      dispatchEvent: () => true,
+    };
+
+    let revokeCount = 0;
+    const winStub = {
+      location: { origin: 'https://arcward.app', pathname: '/amber-hollow', search: '' },
+      URL: {
+        createObjectURL: () => 'blob:arcward-journal-test',
+        revokeObjectURL: () => {
+          revokeCount += 1;
+        },
+      },
+      addEventListener(t: string, fn: (ev: unknown) => void) {
+        let set = winListeners.get(t);
+        if (!set) {
+          set = new Set();
+          winListeners.set(t, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(t: string, fn: (ev: unknown) => void) {
+        winListeners.get(t)?.delete(fn);
+      },
+    };
+
+    let activeSpec = cylSpec;
+    let curS = 10;
+    let curTimeS = 0;
+    const ringListeners: Array<(update: { spec: RingSpec }) => void> = [];
+    const app = {
+      get spec() {
+        return activeSpec;
+      },
+      address: { ring: 'amber-hollow', overrides: {}, flags: [EXPEDITION_JOURNAL_FLAG] },
+      flags: [EXPEDITION_JOURNAL_FLAG],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: curS, u: 0, h: 12 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: curS, u: 0, h: 12 },
+        look: [0, 0] as const,
+        timeS: curTimeS,
+        mode: 'walk' as const,
+      }),
+      onRingChange: (fn: (update: { spec: RingSpec }) => void) => {
+        ringListeners.push(fn);
+        return () => {
+          const idx = ringListeners.indexOf(fn);
+          if (idx >= 0) ringListeners.splice(idx, 1);
+        };
+      },
+    } as unknown as App;
+
+    let copiedText = '';
+    const ctrl = attachExpeditionJournal(app, {
+      doc: docStub as unknown as Document,
+      win: winStub as unknown as Window,
+      storage: quotaStorage,
+      sampleMs: 60_000,
+      now: () => 10_000,
+      copyText: async (txt) => {
+        copiedText = txt;
+      },
+    });
+
+    const buttons = createdByTag.get('button') ?? [];
+    const exportBtn = buttons.find((b) => b.dataset.action === 'export-journal-fallback');
+    const statusEl = (createdByTag.get('p') ?? []).find((p) => p.dataset.status === 'journal');
+    expect(exportBtn).toBeDefined();
+    expect(statusEl).toBeDefined();
+    expect(exportBtn?.hidden).toBe(true);
+
+    // Move along ring A and add an entry while writes fail with QuotaExceededError.
+    expect(ringJournalKey(cylSpec)).not.toBe(ringJournalKey(openSpec));
+    curS = 350;
+    curTimeS = 12;
+    ctrl.sampleNow(20_000);
+    expect(ctrl.record.walkDistanceM).toBeGreaterThan(300);
+    const entry1 = ctrl.addEntry('Unsaved summit cairn', 20_000);
+    expect(entry1).not.toBeNull();
+    if (!entry1) throw new Error('expected entry1');
+    expect(writeAttempts).toBe(1);
+    expect(rawMap.size).toBe(0);
+    expect(statusEl?.dataset.saveWarning).toBe('true');
+    expect(statusEl?.textContent).toBe(SAVE_WARNING_TEXT);
+    expect(exportBtn?.hidden).toBe(false);
+
+    // Subsequent in-memory mutations (togglePin) keep the warning visible until saved.
+    expect(ctrl.togglePin(entry1.id)).toBe(true);
+    expect(statusEl?.textContent).toBe(SAVE_WARNING_TEXT);
+    expect(exportBtn?.hidden).toBe(false);
+
+    // Export fallback button downloads Markdown cleanly when Blob URL is available.
+    exportBtn?.dispatch('click');
+    expect(downloadedLinks.length).toBe(1);
+    expect(downloadedLinks[0]?.download).toBe('arcward-expedition-journal.md');
+    expect(revokeCount).toBe(1);
+    expect(statusEl?.textContent).toContain(SAVE_WARNING_TEXT);
+
+    // Switching rings while still over quota must NOT drop unsaved ring A progress or entry1.
+    activeSpec = openSpec;
+    for (const fn of ringListeners) fn({ spec: openSpec });
+    expect(ctrl.entries.map((e) => e.id)).toEqual([entry1.id]);
+    expect(statusEl?.dataset.saveWarning).toBe('true');
+    expect(exportBtn?.hidden).toBe(false);
+
+    // Opening while still over quota retries save and retains warning.
+    const attemptsBeforeOpen = writeAttempts;
+    ctrl.setOpen(true);
+    expect(writeAttempts).toBe(attemptsBeforeOpen + 1);
+    expect(statusEl?.textContent).toBe(SAVE_WARNING_TEXT);
+    expect(exportBtn?.hidden).toBe(false);
+
+    // Cross-tab storage event with existing disk entry must merge without losing unsaved pinned state
+    // and must trigger retry once quota clears.
+    const remoteEntry = createJournalEntry({
+      spec: openSpec,
+      pos: { ts0: 0, s: 10, u: 0, h: 5 },
+      mode: 'walk',
+      note: 'Remote tab entry',
+      worldName: openSpec.name,
+      deepLinkUrl: 'https://arcward.app/dawn-arch',
+      nowMs: 15_000,
+      id: 'ej-remote-tab',
+    });
+    failWrites = false;
+    rawMap.set(
+      EXPEDITION_JOURNAL_STORAGE_KEY,
+      JSON.stringify({ v: 1, rings: {}, entries: [remoteEntry] }),
+    );
+    for (const fn of winListeners.get('storage') ?? []) {
+      fn({ key: EXPEDITION_JOURNAL_STORAGE_KEY, storageArea: quotaStorage });
+    }
+
+    // Recovered store has both entries (deduplicated) AND ring A's unsaved walk distance!
+    const recoveredStore = loadJournalStore(quotaStorage);
+    const ringAKey = ringJournalKey(cylSpec);
+    expect(recoveredStore.rings[ringAKey]?.walkDistanceM).toBeGreaterThan(300);
+    expect(recoveredStore.entries?.map((e) => e.id)).toEqual([entry1.id, 'ej-remote-tab']);
+    expect(recoveredStore.entries?.find((e) => e.id === entry1.id)?.pinned).toBe(true);
+    expect(statusEl?.dataset.saveWarning).toBeUndefined();
+    expect(statusEl?.textContent).toBe(SAVE_RECOVERED_TEXT);
+    expect(exportBtn?.hidden).toBe(true);
+
+    // Redundant lifecycle events when clean must NOT issue extra writes.
+    const attemptsClean = writeAttempts;
+    docStub.visibilityState = 'hidden';
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn({ type: 'visibilitychange' });
+    for (const fn of winListeners.get('focus') ?? []) fn({ type: 'focus' });
+    for (const fn of winListeners.get('pagehide') ?? []) fn({ type: 'pagehide' });
+    expect(writeAttempts).toBe(attemptsClean);
+
+    // Once dirty again on quota failure, clipboard fallback works and focus/visibilitychange recovers.
+    failWrites = true;
+    const entry2 = ctrl.addEntry('Second failing save', 25_000);
+    expect(entry2).not.toBeNull();
+    if (!entry2) throw new Error('expected entry2');
+    expect(statusEl?.dataset.saveWarning).toBe('true');
+    expect(exportBtn?.hidden).toBe(false);
+
+    winStub.URL = {} as unknown as typeof winStub.URL;
+    exportBtn?.dispatch('click');
+    await Promise.resolve();
+    expect(copiedText).toContain('Second failing save');
+
+    failWrites = false;
+    docStub.visibilityState = 'visible';
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn({ type: 'visibilitychange' });
+    expect(statusEl?.textContent).toBe(SAVE_RECOVERED_TEXT);
+    expect(exportBtn?.hidden).toBe(true);
+    const finalStore = loadJournalStore(quotaStorage);
+    expect(finalStore.entries?.map((e) => e.id)).toEqual([entry2.id, entry1.id, 'ej-remote-tab']);
+
+    ctrl.stop();
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+    expect(winListeners.get('focus')?.size ?? 0).toBe(0);
+    expect(winListeners.get('pagehide')?.size ?? 0).toBe(0);
+    expect(winListeners.get('storage')?.size ?? 0).toBe(0);
   });
 });
