@@ -16,7 +16,7 @@ const SKIRT_PREPASS_TARGETS: GPUColorTargetState[] = [
 
 const SKIRT_COLOR_TARGETS: GPUColorTargetState[] = [{ format: SCENE_COLOR_FORMAT }];
 
-export interface BaseSkirtPipelines {
+interface BaseSkirtPipelines {
   readonly module: GPUShaderModule;
   readonly pipeline: GPURenderPipeline;
   readonly pipelineEqual: GPURenderPipeline;
