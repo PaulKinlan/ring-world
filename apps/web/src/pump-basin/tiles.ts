@@ -20,7 +20,7 @@ import {
 } from '@arcward/sim';
 import { createWater, groundFor, heightAt, materialAt, ringContext } from '@arcward/worldgen';
 
-export interface PumpBasinWorldgenEnv {
+interface PumpBasinWorldgenEnv {
   readonly ctx: ReturnType<typeof ringContext> | null;
   readonly baseGround: Ground;
   readonly baseWater: Water | null;

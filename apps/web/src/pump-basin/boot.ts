@@ -32,7 +32,7 @@ import { mountPumpBasinUi } from './ui.ts';
 const POLL_MS = 450;
 const FILL_SYNC_EPSILON = 0.02;
 
-export interface AttachPumpBasinOptions {
+interface AttachPumpBasinOptions {
   readonly storage?: PumpBasinStorage | null;
   readonly doc?: Document;
   readonly simPort?: MessagePort | null;

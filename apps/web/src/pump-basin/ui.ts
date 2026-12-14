@@ -20,17 +20,17 @@ const STYLE_CSS = `
   outline:2px solid #7fc3ff;outline-offset:2px}
 .aw-pump-basin [role=status]{margin:6px 0 0;min-height:1.3em;color:#d6f5c9}
 .aw-pump-basin[hidden]{display:none}
-html.aw-clean .aw-pump-basin,body.aw-clean .aw-pump-basin,body:has(.aw-ui.aw-clean) .aw-pump-basin{
-  display:none !important}
+html.aw-clean .aw-pump-basin.aw-pump-basin,body.aw-clean .aw-pump-basin.aw-pump-basin,body:has(.aw-ui.aw-clean) .aw-pump-basin.aw-pump-basin{
+  display:none}
 `;
 
-export interface PumpBasinUiHandlers {
+interface PumpBasinUiHandlers {
   onWorkStep(): void;
   onOverlook(): void;
   onWaypoint(): void;
 }
 
-export interface PumpBasinUi {
+interface PumpBasinUi {
   update(view: PumpBasinView | null): void;
   say(msg: string): void;
   destroy(): void;

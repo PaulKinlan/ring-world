@@ -6,12 +6,12 @@ import {
   type PumpBasinView,
 } from '@arcward/sim';
 
-export interface PumpBasinRenderPortMessage {
+interface PumpBasinRenderPortMessage {
   readonly __arcwardPumpBasinPort: true;
   readonly port: MessagePort;
 }
 
-export interface PumpBasinSimPortMessage {
+interface PumpBasinSimPortMessage {
   readonly __arcwardPumpBasinSimPort: true;
   readonly port: MessagePort;
 }
