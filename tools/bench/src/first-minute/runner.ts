@@ -21,7 +21,7 @@ import {
 import { buildFirstMinuteReport } from './stats.ts';
 import type { FirstMinuteReport, FirstMinuteRunRecord, FirstMinuteSampleSpec } from './types.ts';
 
-export interface RunFirstMinuteOptions {
+interface RunFirstMinuteOptions {
   readonly url?: string;
   readonly headless?: boolean;
   readonly samples?: readonly FirstMinuteSampleSpec[];

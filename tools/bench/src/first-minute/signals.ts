@@ -3,13 +3,13 @@ import type { RgbaImage } from '../../visual/png.ts';
 import type { FirstMinuteSignalName, SignalMeasurement, ViewportSpec } from './types.ts';
 
 export const OBSERVATION_WINDOW_MS = 60_000;
-export const MIN_CANVAS_LUMA_RANGE = 0.04;
-export const MIN_MOVEMENT_DELTA_M = 0.25;
-export const MIN_LOOK_DELTA_RAD = 0.08;
-export const MIN_LANDMARK_PROJECTED_PX = 12;
-export const MIN_ROI_CONTRAST = 0.035;
+const MIN_CANVAS_LUMA_RANGE = 0.04;
+const MIN_MOVEMENT_DELTA_M = 0.25;
+const MIN_LOOK_DELTA_RAD = 0.08;
+const MIN_LANDMARK_PROJECTED_PX = 12;
+const MIN_ROI_CONTRAST = 0.035;
 
-export interface RgbFrameStats {
+interface RgbFrameStats {
   readonly width: number;
   readonly height: number;
   readonly lumaRange: number;
@@ -17,7 +17,7 @@ export interface RgbFrameStats {
   readonly meanLuma: number;
 }
 
-export interface NormalizedRect {
+interface NormalizedRect {
   readonly x0: number;
   readonly y0: number;
   readonly x1: number;
@@ -84,7 +84,7 @@ export function computeRgbaStats(
   };
 }
 
-export interface FirstFrameInput {
+interface FirstFrameInput {
   readonly firstFrameMs: number | null;
   readonly canvasWidth: number;
   readonly canvasHeight: number;
@@ -133,7 +133,7 @@ export function evaluateFirstFrame(input: FirstFrameInput): SignalMeasurement {
   };
 }
 
-export interface PlayableMovementInput {
+interface PlayableMovementInput {
   readonly inputSentAtMs: number | null;
   /** Timestamp (ms since nav start) of first controlled pose/look delta strictly after `inputSentAtMs`. */
   readonly firstPoseChangeAtMs: number | null;
@@ -185,7 +185,7 @@ export function evaluatePlayableMovement(input: PlayableMovementInput): SignalMe
   };
 }
 
-export interface LandmarkVisibilityInput {
+interface LandmarkVisibilityInput {
   readonly detectedAtMs: number | null;
   readonly targetYawRad: number | null;
   readonly targetPitchRad: number | null;
@@ -298,7 +298,7 @@ export function evaluateVisibleLandmark(input: LandmarkVisibilityInput): SignalM
   };
 }
 
-export interface ReachableDiscoveryInput {
+interface ReachableDiscoveryInput {
   readonly hasTarget: boolean;
   readonly usedStartingCapabilitiesOnly: boolean;
   readonly progressedM: number;
@@ -365,7 +365,7 @@ export function evaluateReachableDiscovery(input: ReachableDiscoveryInput): Sign
   };
 }
 
-export type InteractionEventKind =
+type InteractionEventKind =
   | 'first-light-step'
   | 'first-light-complete'
   | 'lore-whisper'
@@ -381,7 +381,7 @@ export interface ObservedInteractionEvent {
   readonly label?: string;
 }
 
-export function isGameplayAcknowledgement(kind: InteractionEventKind): boolean {
+function isGameplayAcknowledgement(kind: InteractionEventKind): boolean {
   return kind !== 'menu-open';
 }
 

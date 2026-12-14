@@ -11,18 +11,18 @@ export const FIRST_MINUTE_SIGNALS = [
 
 export type FirstMinuteSignalName = (typeof FIRST_MINUTE_SIGNALS)[number];
 
-export type DeviceKind = 'desktop' | 'phone';
-export type InputMode = 'keyboard' | 'touch';
-export type CacheState = 'cold' | 'warm';
-export type QualityTier = 'high' | 'low';
-export type CohortKind =
+type DeviceKind = 'desktop' | 'phone';
+type InputMode = 'keyboard' | 'touch';
+type CacheState = 'cold' | 'warm';
+type QualityTier = 'high' | 'low';
+type CohortKind =
   | 'default-launch'
   | 'random-arrival'
   | 'deep-link'
   | 'gallery-ref'
   | 'synthetic-control';
 
-export type ControlKind = 'occluded-landmark' | 'no-effective-input';
+type ControlKind = 'occluded-landmark' | 'no-effective-input';
 
 export interface ViewportSpec {
   readonly width: number;

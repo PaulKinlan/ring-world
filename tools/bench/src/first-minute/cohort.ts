@@ -1,13 +1,13 @@
 // Fixed sample matrix separating cold/warm, desktop/phone, keyboard/touch, default/gallery/controls (#5981).
 import type { FirstMinuteSampleSpec, ViewportSpec } from './types.ts';
 
-export const DESKTOP_VIEWPORT: ViewportSpec = {
+const DESKTOP_VIEWPORT: ViewportSpec = {
   width: 1440,
   height: 900,
   deviceScaleFactor: 2,
 };
 
-export const PHONE_EMULATED_VIEWPORT: ViewportSpec = {
+const PHONE_EMULATED_VIEWPORT: ViewportSpec = {
   width: 390,
   height: 844,
   deviceScaleFactor: 3,

@@ -74,7 +74,7 @@ export function summarizeSignal(
   };
 }
 
-export function summarizeGroup(
+function summarizeGroup(
   key: string,
   label: string,
   records: readonly FirstMinuteRunRecord[],
@@ -86,7 +86,7 @@ export function summarizeGroup(
   return { key, label, sampleCount: records.length, signals };
 }
 
-export function summarizeCohorts(records: readonly FirstMinuteRunRecord[]): CohortSummary[] {
+function summarizeCohorts(records: readonly FirstMinuteRunRecord[]): CohortSummary[] {
   const buckets = new Map<string, { label: string; rows: FirstMinuteRunRecord[] }>();
   const add = (key: string, label: string, row: FirstMinuteRunRecord) => {
     let entry = buckets.get(key);
@@ -275,7 +275,7 @@ export function diagnoseWorstArrivals(
   });
 }
 
-export function buildFeatureCostVsArrivalTable(
+function buildFeatureCostVsArrivalTable(
   records: readonly FirstMinuteRunRecord[],
   featureCostsMs: Readonly<Record<string, number>> = {},
 ): FeatureCostVsArrivalEntry[] {
