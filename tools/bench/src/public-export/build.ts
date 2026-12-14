@@ -102,6 +102,15 @@ const HISTORICAL_COLD_BOOT_POINTS: readonly ColdBootTimelinePoint[] = [
     firstFrameP50Ms: 1_448.2,
     note: 'Virtual Flag Hub catalog + Rolldown boot-shared split; zero dormant WASM leaks on bare `/`.',
   },
+  {
+    date: '2026-12-14',
+    commit: '4fa1001d1',
+    label: 'Round-3 Cold-Boot & Gesture LoAF Diet (#6239/#6241/#6249/#6281)',
+    initialHtmlAndPreloadGz: 111_051,
+    onboardingBootGz: 45_975,
+    firstFrameP50Ms: null,
+    note: 'Deferred telemetry queue, WebGL-probe bypass, batched style reads, and first-gesture AudioContext LoAF elimination (maxForcedStyle 57-64 ms -> 6 ms); stays 3.9 kB under 115 kB gz budget.',
+  },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
