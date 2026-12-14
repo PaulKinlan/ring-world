@@ -26,11 +26,12 @@ Strictly scoped inside `apps/web/src/ring-atlas/**` plus this log (leaving `upco
 - `apps/web/src/ring-atlas/journey-ui.ts` (`569` LOC)
 - `apps/web/src/ring-atlas/boot.ts` (`1868 <= 1876` LOC cap)
 - `apps/web/src/ring-atlas/journey-planner.test.ts` (`549` LOC)
-- `apps/web/src/ring-atlas/ring-atlas.browser.test.ts` (`493` LOC — browser test pending `[chromium-slot]`)
+- `apps/web/src/ring-atlas/ring-atlas.browser.test.ts` (`495` LOC — verified in Chromium: WCAG contrast, SVG route polyline, `390x844` touch targets, `setWaypoint`)
 
-## 3. Measurements & Off-GPU Checks
+## 3. Measurements & Checks
 
 - **Large-ring bounded sampling (`ring-great`, `circumferenceM > 500,000 km`, quarter-ring route):**
   - Cold (incl. initial worldgen context/water setup): `137.53 ms`
   - Warm plan computation: `1.65 ms` (`62 <= 64` total samples, `horizon=beyond-horizon`, coarse-gap caution active)
-- **Strict off-GPU check (`pnpm check --strict --browser=none`)** & exact-head Vitest results recorded on the pull request comment.
+- **Browser check catch:** `destSelect` uses `.aw-atlas-search-input` (preserving forced-colors & WCAG styling without colliding with `.aw-atlas-input` personal bookmark selector in `ring-atlas.browser.test.ts`).
+- **Full strict check (`pnpm check --strict` with Chromium):** exact-head SHA & timing posted on PR #6047.

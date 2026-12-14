@@ -151,7 +151,7 @@ export function attachAtlasJourneySection(host: JourneyUiHost): AtlasJourneyCont
   const controlsRow = doc.createElement('div');
   controlsRow.className = 'aw-atlas-row';
   const destSelect = doc.createElement('select');
-  destSelect.className = 'aw-atlas-input';
+  destSelect.className = 'aw-atlas-search-input';
   destSelect.setAttribute('aria-label', 'Journey destination');
   destSelect.setAttribute('data-atlas-journey', 'destination');
   const planBtn = doc.createElement('button');

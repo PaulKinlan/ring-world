@@ -451,43 +451,46 @@ describe('ring-atlas v2 HUD (browser)', () => {
       storage: null,
       journeyAvailability: () => ({ unlockedModes: ['walk', 'flycycle'], lockedModes: [] }),
     });
-    ctrl.setOpen(true);
+    try {
+      ctrl.setOpen(true);
 
-    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-atlas-dialog');
-    const journeySec = dialog?.querySelector<HTMLElement>('[data-section="atlas-journey"]');
-    expect(journeySec).toBeTruthy();
+      const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-atlas-dialog');
+      const journeySec = dialog?.querySelector<HTMLElement>('[data-section="atlas-journey"]');
+      expect(journeySec).toBeTruthy();
 
-    const planBtn = journeySec?.querySelector<HTMLButtonElement>(
-      'button[data-action="plan-journey"]',
-    );
-    expect(planBtn).toBeTruthy();
-    planBtn?.click();
-    await new Promise((r) => setTimeout(r, 20));
+      const planBtn = journeySec?.querySelector<HTMLButtonElement>(
+        'button[data-action="plan-journey"]',
+      );
+      expect(planBtn).toBeTruthy();
+      planBtn?.click();
+      await new Promise((r) => setTimeout(r, 20));
 
-    const directCard = journeySec?.querySelector<HTMLElement>('[data-journey-option="direct"]');
-    expect(directCard).toBeTruthy();
-    expect(journeySec?.querySelector('[data-journey-distance="direct"]')?.textContent).toContain(
-      'Surface travelled:',
-    );
-    expect(dialog?.querySelector('[data-atlas-route="direct"]')).toBeTruthy();
+      const directCard = journeySec?.querySelector<HTMLElement>('[data-journey-option="direct"]');
+      expect(directCard).toBeTruthy();
+      expect(journeySec?.querySelector('[data-journey-distance="direct"]')?.textContent).toContain(
+        'Surface travelled:',
+      );
+      expect(dialog?.querySelector('[data-atlas-route="direct"]')).toBeTruthy();
 
-    if (planBtn) {
-      const st = getComputedStyle(planBtn);
-      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
-    }
+      if (planBtn) {
+        const st = getComputedStyle(planBtn);
+        expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
 
-    const startBtn = journeySec?.querySelector<HTMLButtonElement>(
-      'button[data-action="start-journey"]',
-    );
-    if (startBtn && !startBtn.disabled) {
-      startBtn.click();
+      const startBtn = journeySec?.querySelector<HTMLButtonElement>(
+        'button[data-action="start-journey"]',
+      );
+      expect(startBtn).toBeTruthy();
+      expect(startBtn?.disabled).toBe(false);
+      startBtn?.click();
       expect(simSent.some((m) => (m as { type?: string }).type === 'setWaypoint')).toBe(true);
-    }
 
-    await page.viewport(390, 844);
-    const modeChip = journeySec?.querySelector<HTMLElement>('[data-journey-mode="walk"]');
-    expect(modeChip?.getBoundingClientRect().height).toBeGreaterThanOrEqual(35.5);
-    await page.viewport(1440, 900);
-    ctrl.stop();
+      await page.viewport(390, 844);
+      const modeChip = journeySec?.querySelector<HTMLElement>('[data-journey-mode="walk"]');
+      expect(modeChip?.getBoundingClientRect().height).toBeGreaterThanOrEqual(35.5);
+    } finally {
+      await page.viewport(1440, 900);
+      ctrl.stop();
+    }
   });
 });
