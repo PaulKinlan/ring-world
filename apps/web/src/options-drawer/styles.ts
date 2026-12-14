@@ -29,10 +29,16 @@ html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
 @media (max-width: 980px) {
   .aw-opt-trigger:where(:not(#arcward-ui *)),
   html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
-    top: auto;
-    left: auto;
-    right: 14px;
-    bottom: 56px;
+    top: max(82px, calc(env(safe-area-inset-top, 0px) + 70px));
+    left: 50%;
+    right: auto;
+    bottom: auto;
+    transform: translateX(-50%);
+  }
+}
+@media (max-width: 720px) {
+  html:has(.aw-cg-trigger) .aw-opt-trigger:where(:not(#arcward-ui *)) {
+    top: max(122px, calc(env(safe-area-inset-top, 0px) + 110px));
   }
 }
 .aw-opt-trigger:where(:not(#arcward-ui *)):hover:not(:disabled) {
