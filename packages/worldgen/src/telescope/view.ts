@@ -26,10 +26,11 @@ import {
   octavesForLevel,
 } from '../terrain/layers.ts';
 import { clearCarveSet } from '../water/carve/point-cache.ts';
-import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
+import { createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import { weatherInto } from '../weather/field.ts';
 import { createWeatherSample } from '../weather/types.ts';
 import { TELESCOPE_COVER, type TelescopePlace } from './types.ts';
+import { carveFineTelescopeBorder } from './view-carve.ts';
 import { composeTelescopeWasm, fillTelescopeBaseHeightsWasm } from './wasm/runtime.ts';
 
 /** Texels each way of a far view. */
@@ -79,6 +80,7 @@ const blend = createProvinceBlend();
 const weather = createWeatherSample();
 const waterInfo = emptyWaterInfo();
 const viewCarveSet = createCarveSet();
+const viewWeatherPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 // Reusable scratch buffers for `telescopeView` (overwritten every call; output arrays are fresh).
 const MAX_VIEW_W = TELESCOPE_VIEW_SIZE + 2;
@@ -190,25 +192,16 @@ export function telescopeView(
         const uMax = Math.min(ctx.halfWidthM, u0 + (N + 1) * step);
         try {
           gatherRegion(ctx, centreAbs, halfS, uMin, uMax, viewCarveSet);
-          for (let r = 0; r < W; r++) {
-            const row = r * W;
-            if ((rowValid[r] as number) === 0) {
-              borderWater.fill(0, row, row + W);
-              continue;
-            }
-            const uc = rowU[r] as number;
-            for (let c = 0; c < W; c++) {
-              border[row + c] = carveInSet(
-                viewCarveSet,
-                colSAbs[c] as number,
-                uc,
-                border[row + c] as number,
-                true,
-                waterInfo,
-              );
-              borderWater[row + c] = waterInfo.kind;
-            }
-          }
+          carveFineTelescopeBorder(
+            ctx,
+            viewCarveSet,
+            W,
+            colSAbs,
+            rowU,
+            rowValid,
+            border,
+            borderWater,
+          );
         } finally {
           clearCarveSet(viewCarveSet);
         }
@@ -258,7 +251,7 @@ export function telescopeView(
   const nodeOffsets = viewNodeOffsets;
   nodeOffsets.fill(0, 0, nodeCount * stride);
   const styles = ctx.provinceStyles;
-  const weatherPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const weatherPos = viewWeatherPos;
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   for (let b = 0; b < nodes; b++) {
     const u = Math.max(-ctx.halfWidthM, Math.min(ctx.halfWidthM, u0 + b * NODE_STEP * step));

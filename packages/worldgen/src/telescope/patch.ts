@@ -259,24 +259,6 @@ function fillFromFunction(
   return false;
 }
 
-/** Calls `visit` with the place of each lattice node of the patch (9 by 9, row-major). */
-function eachNode(
-  ctx: RingContext,
-  lay: TelescopeLayout,
-  visit: (node: number, sAbsM: number, u: number) => void,
-): void {
-  const blockM = HALF * lay.stepM;
-  const circM = ctx.tilesAround0 * TILE_BASE_M;
-  const s0 = (lay.blockS - 1) * blockM;
-  const u0 = (lay.blockU - 1) * blockM;
-  const nodeM = NODE_STEP * lay.stepM;
-  for (let b = 0; b < NODES; b++) {
-    for (let a = 0; a < NODES; a++) {
-      visit(b * NODES + a, floorMod(s0 + a * nodeM, circM), u0 + b * nodeM);
-    }
-  }
-}
-
 function clampUnit(v: number): number {
   return v < 0 ? 0 : Math.min(v, 1);
 }
@@ -299,28 +281,36 @@ function buildStatic(ctx: RingContext, lay: TelescopeLayout): StaticPart {
   if (nodeOffsets.length < NODE_COUNT * stride) nodeOffsets = new Float64Array(NODE_COUNT * stride);
   const circM = ctx.tilesAround0 * TILE_BASE_M;
   const styles = ctx.provinceStyles;
-  eachNode(ctx, lay, (node, sAbsM, u) => {
-    let sNorm = sAbsM / circM;
-    if (!(sNorm < 1)) sNorm = 0;
-    const uNorm = Math.max(-1, Math.min(1, u * ctx.invHalfWidthM));
-    nodeWetness[node] = climateInto(ctx, sNorm, uNorm, climate).wetness;
-    sampleProvinceInto(ctx, sNorm, uNorm, blend);
-    const base = node * stride;
-    nodeOffsets.fill(0, base, base + stride);
-    for (let n = 0; n < blend.count; n++) {
-      const style = styles[blend.styleIndices[n] as number];
-      if (!style) continue;
-      const w = blend.weights[n] as number;
-      for (let m = 0; m < materialCount; m++) {
-        const o = base + m * 3;
-        nodeOffsets[o] = (nodeOffsets[o] as number) + w * (style.offsetR[m] ?? 0);
-        nodeOffsets[o + 1] = (nodeOffsets[o + 1] as number) + w * (style.offsetG[m] ?? 0);
-        nodeOffsets[o + 2] = (nodeOffsets[o + 2] as number) + w * (style.offsetB[m] ?? 0);
+  const blockM = HALF * lay.stepM;
+  const s0 = (lay.blockS - 1) * blockM;
+  const u0 = (lay.blockU - 1) * blockM;
+  const nodeM = NODE_STEP * lay.stepM;
+  nodeOffsets.fill(0, 0, NODE_COUNT * stride);
+  for (let b = 0; b < NODES; b++) {
+    const uNorm = Math.max(-1, Math.min(1, (u0 + b * nodeM) * ctx.invHalfWidthM));
+    const rowBase = b * NODES;
+    for (let a = 0; a < NODES; a++) {
+      const node = rowBase + a;
+      const sAbsM = floorMod(s0 + a * nodeM, circM);
+      let sNorm = sAbsM / circM;
+      if (!(sNorm < 1)) sNorm = 0;
+      nodeWetness[node] = climateInto(ctx, sNorm, uNorm, climate).wetness;
+      sampleProvinceInto(ctx, sNorm, uNorm, blend);
+      const base = node * stride;
+      for (let n = 0; n < blend.count; n++) {
+        const style = styles[blend.styleIndices[n] as number];
+        if (!style) continue;
+        const w = blend.weights[n] as number;
+        for (let m = 0; m < materialCount; m++) {
+          const o = base + m * 3;
+          nodeOffsets[o] = (nodeOffsets[o] as number) + w * (style.offsetR[m] ?? 0);
+          nodeOffsets[o + 1] = (nodeOffsets[o + 1] as number) + w * (style.offsetG[m] ?? 0);
+          nodeOffsets[o + 2] = (nodeOffsets[o + 2] as number) + w * (style.offsetB[m] ?? 0);
+        }
       }
     }
-  });
+  }
 
-  const u0 = (lay.blockU - 1) * HALF * lay.stepM;
   const composed = composeTelescopeWasm({
     ctx,
     N,
@@ -453,15 +443,24 @@ function fillCloud(
   cover: Uint8Array,
 ): Uint8Array {
   const cloud = new Uint8Array(COUNT);
-  eachNode(ctx, lay, (node, sAbsM, u) => {
-    const ts0 = Math.floor(sAbsM / TILE_BASE_M);
-    weatherPos.ts0 = ts0;
-    weatherPos.s = sAbsM - ts0 * TILE_BASE_M;
-    weatherPos.u = Math.max(-ctx.halfWidthM, Math.min(ctx.halfWidthM, u));
-    weatherPos.h = 0;
-    const c = weatherInto(ctx, weatherPos, timeS, weather).cloudCover;
-    nodeCloud[node] = Number.isFinite(c) ? clampUnit(c) : 0;
-  });
+  const blockM = HALF * lay.stepM;
+  const circM = ctx.tilesAround0 * TILE_BASE_M;
+  const s0 = (lay.blockS - 1) * blockM;
+  const u0 = (lay.blockU - 1) * blockM;
+  const nodeM = NODE_STEP * lay.stepM;
+  weatherPos.h = 0;
+  for (let b = 0; b < NODES; b++) {
+    weatherPos.u = Math.max(-ctx.halfWidthM, Math.min(ctx.halfWidthM, u0 + b * nodeM));
+    const rowBase = b * NODES;
+    for (let a = 0; a < NODES; a++) {
+      const sAbsM = floorMod(s0 + a * nodeM, circM);
+      const ts0 = Math.floor(sAbsM / TILE_BASE_M);
+      weatherPos.ts0 = ts0;
+      weatherPos.s = sAbsM - ts0 * TILE_BASE_M;
+      const c = weatherInto(ctx, weatherPos, timeS, weather).cloudCover;
+      nodeCloud[rowBase + a] = Number.isFinite(c) ? clampUnit(c) : 0;
+    }
+  }
   if (fillTelescopeCloudWasm(N, cover, nodeCloud, cloud)) {
     return cloud;
   }
