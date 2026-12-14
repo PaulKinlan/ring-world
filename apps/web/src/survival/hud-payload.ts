@@ -52,13 +52,17 @@ import {
   buildStopSuggestion,
   buildSurveyDangerReadout,
   checkOnOptionBWindow,
+  DROPPED_PACK_PICKUP_RANGE_M,
+  droppedPackDistanceM,
   evaluateScreenCues,
   isFinitePos,
   safeDeltaS,
+  toSurvivalFootPos,
   wrapAbsS,
 } from './helpers.ts';
 import type { SurvivalCuesPayload } from './render-bridge.ts';
 import { type SurvivalStorageLike, saveSurvivalSave } from './save-store.ts';
+import type { SurvivalSurfaceSampler } from './surface-sampler.ts';
 import type {
   SurvivalDeathSummary,
   SurvivalPlayMode,
@@ -193,6 +197,7 @@ export function stepSurvivalTick(opts: {
   dtS: number;
   playerId: string;
   waterLevelM: number;
+  hasExplicitWaterLevel?: boolean;
   insideCamp: boolean;
   craftPressurized: boolean;
   precipCooling: number;
@@ -201,6 +206,7 @@ export function stepSurvivalTick(opts: {
   ecologyState: EcologySeasonDetail | null;
   craftEnvelope: CraftEnvelopeDetail | null;
   getGroundHeightM?: (spec: RingSpec, pos: RingPos) => number;
+  sampleSurface?: SurvivalSurfaceSampler;
   stepInputs: SurvivalStepInputs;
 }): { sunVisible: number; exertionNorm: number; blackedOutNow: boolean } {
   const { world, spec, pos, timeS, dtS } = opts;
@@ -214,16 +220,29 @@ export function stepSurvivalTick(opts: {
   const pack = getInventoryPack(world);
   const effectivePress = opts.craftPressurized || opts.craftEnvelope?.shielded === true;
 
-  let groundH = pos.h;
+  const footH = toSurvivalFootPos(pos).h;
+  const sampled = opts.sampleSurface ? opts.sampleSurface(spec, pos) : null;
+  let groundH = sampled ? sampled.groundH : footH;
   if (opts.getGroundHeightM) {
     try {
       const g = opts.getGroundHeightM(spec, pos);
       if (Number.isFinite(g)) groundH = g;
     } catch {
-      groundH = pos.h;
+      groundH = sampled ? sampled.groundH : footH;
     }
   }
-  const inWater = pos.h <= opts.waterLevelM + 0.15;
+  const effectiveWaterDatumM = opts.hasExplicitWaterLevel
+    ? opts.waterLevelM
+    : (sampled?.waterLevelM ?? opts.waterLevelM);
+  let inWater = false;
+  let inFreshwater = false;
+  if (opts.hasExplicitWaterLevel) {
+    inWater = footH <= effectiveWaterDatumM + 0.15;
+    inFreshwater = inWater && groundH > effectiveWaterDatumM - 4;
+  } else if (sampled && sampled.waterKind !== 'none' && Number.isFinite(sampled.waterSurfaceM)) {
+    inWater = footH <= sampled.waterSurfaceM + 0.15;
+    inFreshwater = inWater && sampled.waterKind !== 'sea';
+  }
   let speedMps = 0;
   if (opts.prevPos && dtS > 0.001) {
     const distM = Math.hypot(
@@ -235,13 +254,13 @@ export function stepSurvivalTick(opts: {
   const exertionNorm = Math.min(1, Math.max(0, (speedMps - 2) / 14 + (inWater ? 0.35 : 0)));
 
   Object.assign(opts.stepInputs, {
-    altitudeM: pos.h,
+    altitudeM: footH,
     exerting: speedMps > 5.5 || inWater,
     inWater,
-    inFreshwater: inWater && groundH > opts.waterLevelM - 4,
+    inFreshwater,
     sheltered: opts.insideCamp || bSheltered,
     pressurized: effectivePress,
-    airDensity: airDensityApprox(spec, pos.h),
+    airDensity: airDensityApprox(spec, footH),
     sunVisible,
     biomeHeatC:
       (countPackItem(pack, 'warm-cloak') > 0 ? 12 : 0) +
@@ -252,7 +271,7 @@ export function stepSurvivalTick(opts: {
       : Math.min(1, opts.precipCooling * (opts.ecologyState?.wetnessScale ?? 1)),
     windMps: effectivePress
       ? 0
-      : Math.max(opts.windMps, Math.max(0, pos.h * 0.01)) *
+      : Math.max(opts.windMps, Math.max(0, footH * 0.01)) *
         (bSheltered ? 1 - 0.75 * (opts.buildingState?.enclosure ?? 0.5) : 1),
   });
 
@@ -270,11 +289,8 @@ export function stepSurvivalTick(opts: {
   } else if (!surv.needsRespawn) {
     const dropped = getDroppedPack(world);
     if (dropped && dropped.owner === opts.playerId) {
-      const dist = Math.hypot(
-        safeDeltaS(pos, dropped.pos, spec.circumferenceM),
-        pos.u - dropped.pos.u,
-      );
-      if (Number.isFinite(dist) && dist <= 8) {
+      const dist = droppedPackDistanceM(spec, pos, dropped.pos);
+      if (Number.isFinite(dist) && dist <= DROPPED_PACK_PICKUP_RANGE_M) {
         pickUpDroppedPack(world, opts.playerId, { catalog: SURVIVAL_CONTENT_CATALOG });
         stepSurvivalLadder(world);
       }
