@@ -55,4 +55,5 @@ WASM binary sizes (`build.ts --check` verified, `0` Relaxed SIMD opcodes):
 
 - `node packages/worldgen/src/water/wasm/build.ts --check`: passed (`3807 bytes <= 4096`)
 - `node packages/worldgen/src/water/network/wasm/build.ts --check`: passed (`network-kernel.wasm=2855B, flood-kernel.wasm=3984B`)
-- Stage 1 off-GPU `pnpm check --strict --browser=none`: pending final commit run.
+- `pnpm --filter @arcward/worldgen exec vitest run --project node src/water/network/wasm/flood.test.ts`: passed (`6/6`)
+- Stage 1 off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`): verified on branch commit (`0` Chromium launched).

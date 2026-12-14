@@ -6,7 +6,7 @@
 // Inflow crossings and rim cascades are fixed sources. Discharge is upstream area times
 // rainfall plus the sources; width, depth and speed follow from discharge.
 import { floorMod, TILE_BASE_M } from '@arcward/core';
-import { dpow, dpowBatch } from '@arcward/detmath';
+import { dpow } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import { type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
 import { evalBaseHeightNormalised } from '../../terrain/layers.ts';
@@ -32,8 +32,10 @@ import {
 import {
   acquireBuildArrays,
   acquireTreeColScratch,
-  ensureFinishScratch,
-  FINISH_SCRATCH,
+  fillChannelShapesBatch,
+  fillProvinceMaskFallback,
+  recordFinishChannel,
+  saturateDischargeFallback,
   TREE_TEMP_SCRATCH,
 } from './scratch.ts';
 import {
@@ -495,9 +497,7 @@ function buildTreeImpl(
   // Membership and ground.
   const octaves = octavesForCell(cellM);
   // The nearest site to any point of the box is among the 5x5 grid cells around the site.
-  const sx = TREE_TEMP_SCRATCH.sx;
-  const sy = TREE_TEMP_SCRATCH.sy;
-  const ddy2 = TREE_TEMP_SCRATCH.ddy2;
+  const { sx, sy } = TREE_TEMP_SCRATCH;
   let self = 0;
   for (let k = 0, dy = -2; dy <= 2; dy++) {
     for (let dx = -2; dx <= 2; dx++, k++) {
@@ -512,34 +512,7 @@ function buildTreeImpl(
       fillProvinceMaskWasm(nx, ny, originS, originU, cellM, half, Ls, Lu, self, sx, sy, b.flags)
     )
   ) {
-    for (let j = 0; j < ny; j++) {
-      const u0 = originU + j * cellM;
-      if (u0 + cellM <= -half || u0 >= half) continue;
-      const uC = u0 + 0.5 * cellM;
-      // Clamp rim-straddling cell centres onto the ring floor so border queries stay valid.
-      const uSample = uC < -half ? -half : Math.min(uC, half);
-      const y = uSample / Lu;
-      for (let k = 0; k < 25; k++) {
-        const ddy = y - (sy[k] as number);
-        ddy2[k] = ddy * ddy;
-      }
-      const rowOff = j * nx;
-      for (let i = 0; i < nx; i++) {
-        const sC = originS + (i + 0.5) * cellM;
-        const x = sC / Ls;
-        let best = 0;
-        let bestD = Number.POSITIVE_INFINITY;
-        for (let k = 0; k < 25; k++) {
-          const ddx = x - (sx[k] as number);
-          const d2 = ddx * ddx + (ddy2[k] as number);
-          if (d2 < bestD) {
-            bestD = d2;
-            best = k;
-          }
-        }
-        if (best === self) b.flags[rowOff + i] = CELL_IN;
-      }
-    }
+    fillProvinceMaskFallback(nx, ny, originS, originU, cellM, half, Ls, Lu, self, b.flags, CELL_IN);
   }
 
   const wasmOk =
@@ -817,16 +790,7 @@ function buildTreeImpl(
       b.qPerennial[d] = (b.qPerennial[d] as number) + (b.qPerennial[c] as number);
       b.area[d] = (b.area[d] as number) + (b.area[c] as number);
     }
-    for (let idx = 0; idx < n; idx++) {
-      const raw = b.q[idx] as number;
-      if (raw <= 0) continue;
-      const sat = (raw * MAX_DISCHARGE_M3S) / (raw + MAX_DISCHARGE_M3S);
-      const scale = sat / raw;
-      b.q[idx] = sat;
-      // Keep the external and perennial shares, so dry/wet flags stay right across saturation.
-      b.qExt[idx] = (b.qExt[idx] as number) * scale;
-      b.qPerennial[idx] = (b.qPerennial[idx] as number) * scale;
-    }
+    saturateDischargeFallback(n, MAX_DISCHARGE_M3S, b.q, b.qExt, b.qPerennial);
   }
   // The river leaves with the discharge and ephemeral state the ring-scale crossing promises
   // downstream, so both provinces size and classify the channel at the border alike.
@@ -891,10 +855,7 @@ export function finishTree(
       nf |= CELL_EPHEMERAL;
     }
     if (q > 0) {
-      ensureFinishScratch(chanCount + 1);
-      FINISH_SCRATCH.chanIdx[chanCount] = idx;
-      FINISH_SCRATCH.chanQ[chanCount] = q;
-      chanCount++;
+      chanCount = recordFinishChannel(chanCount, idx, q);
     }
     if (wet && q >= 50) {
       const d = downIndex(b, idx);
@@ -907,25 +868,6 @@ export function finishTree(
     }
     b.flags[idx] = nf;
   }
-  if (chanCount > 0) {
-    const qs = FINISH_SCRATCH.chanQ.subarray(0, chanCount);
-    const o5 = FINISH_SCRATCH.outHalf.subarray(0, chanCount);
-    const o4 = FINISH_SCRATCH.outFour.subarray(0, chanCount);
-    dpowBatch(qs, FINISH_SCRATCH.expHalf.subarray(0, chanCount), o5);
-    dpowBatch(qs, FINISH_SCRATCH.expFour.subarray(0, chanCount), o4);
-    const chanIdx = FINISH_SCRATCH.chanIdx;
-    for (let k = 0; k < chanCount; k++) {
-      const c = chanIdx[k] as number;
-      const q = qs[k] as number;
-      const w = 4 * (o5[k] as number);
-      const dep = 0.35 * (o4[k] as number);
-      let spd = q / (w * dep);
-      if (spd < 0.2) spd = 0.2;
-      if (spd > 6) spd = 6;
-      widthM[c] = w;
-      depthM[c] = dep;
-      speedMps[c] = spd;
-    }
-  }
+  fillChannelShapesBatch(chanCount, widthM, depthM, speedMps);
   return { widthM, depthM, speedMps, ...lakeResult };
 }
