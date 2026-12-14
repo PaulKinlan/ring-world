@@ -172,5 +172,55 @@ describe('shared-world expedition traces in live workerd + D1 (#5986)', () => {
     });
     expect(rb.status).toBe(200);
     expect((await snapshot()).traces).toEqual([]);
+
+    // Author C publishes a trace; reporter D reports it via the trace endpoint, moderator sees it
+    // in /admin/api/player-reports and removes it, and a fresh anonymous reader no longer sees it.
+    const cookieC = cookieFrom(cRes);
+    expect((await post(`/_/w/${RING}/ops`, cairnOp('trace-e2e-c2', 108, 12), cookieC)).status).toBe(
+      201,
+    );
+    expect(
+      (
+        await post(
+          `/_/w/${RING}/traces`,
+          traceBody('trace-e2e-0003', ['trace-e2e-c1', 'trace-e2e-c2']),
+          cookieC,
+        )
+      ).status,
+    ).toBe(201);
+    const rep = await post(
+      `/_/w/${RING}/traces/trace-e2e-0003/report`,
+      JSON.stringify({ reason: 'griefing' }),
+    );
+    expect(rep.status).toBe(200);
+    const queue = (await (await w.fetch('/admin/api/player-reports')).json()) as {
+      groups: { kind: string; targetId: string; reportCount: number }[];
+    };
+    expect(queue.groups).toContainEqual(
+      expect.objectContaining({ kind: 'trace', targetId: 'trace-e2e-0003', reportCount: 1 }),
+    );
+    const modRemove = await w.fetch('/admin/api/player-reports/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'remove',
+        kind: 'trace',
+        ringKey: RING,
+        targetId: 'trace-e2e-0003',
+      }),
+    });
+    expect(modRemove.status).toBe(200);
+    expect(await modRemove.json()).toMatchObject({
+      ok: true,
+      reportsClosed: 1,
+      detail: { hiddenCount: 1 },
+    });
+    expect((await snapshot()).traces).toEqual([]);
+    expect(
+      w.query<{ hidden: number }>(
+        'SELECT hidden FROM shared_traces WHERE trace_id = ?',
+        'trace-e2e-0003',
+      ),
+    ).toEqual([{ hidden: 1 }]);
   });
 });

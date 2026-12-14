@@ -15,6 +15,7 @@ Clean View). It opens a dialog listing what can be reported right now:
 | `build` | A build part another player or agent placed (shared edits, `/_/w/<ring>/edits`) | the part's `entityId` |
 | `echo-stone` | The nearest echo stone another player left (ancient, generated stones are not reportable) | the stone's `objectId` |
 | `name` | The world's own name, which anyone can type into a `/w/<name>` link | the ring key itself |
+| `trace` | A shared-world expedition trace (`/_/w/<ring>/traces`) reported via `/_/w/<ring>/traces/:traceId/report` or `/_/report` | the trace's `traceId` |
 
 The player picks one, a reason from a fixed list (offensive, spam, griefing, other) and may add
 a note of up to 280 characters of plain text. Other panels can open the dialog on one thing
@@ -58,8 +59,8 @@ written to `moderation_actions` with who acted (the Access email or service toke
 | Action | What it does |
 | --- | --- |
 | **Dismiss** | Nothing changes in the world. Use it when the thing breaks no rule. |
-| **Remove this** | Build: hides all its ops, drops the chunk's compacted snapshot and appends one `remove` op by author `moderation`, so clients syncing deltas drop it too. Echo stone: hidden. Name: added to `moderation_hidden_names`, so it leaves the public shared-world directory. Other players' things, and the same author's other things, are untouched. |
-| **Roll back this author** | Everything that author made, everywhere: their standing builds get a moderator `remove` op, all their shared edits and world ops are hidden (the existing rollbacks), and their echo stones are hidden. Not offered for names. |
+| **Remove this** | Build: hides all its ops, drops the chunk's compacted snapshot and appends one `remove` op by author `moderation`, so clients syncing deltas drop it too. Echo stone: hidden. Trace: sets `shared_traces.hidden = 1` and bumps `rev`, so region reads omit it. Name: added to `moderation_hidden_names`, so it leaves the public shared-world directory. Other players' things, and the same author's other things, are untouched. |
+| **Roll back this author** | Everything that author made, everywhere: their standing builds get a moderator `remove` op, all their shared edits and world ops are hidden (the existing rollbacks), and their echo stones and traces are hidden (`rev` bumped). Not offered for names. |
 
 Guidance:
 
