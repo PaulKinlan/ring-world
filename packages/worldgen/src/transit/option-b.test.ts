@@ -301,4 +301,15 @@ describe("O'Neill Option B transit glass-strip exclusion & Land-Strip anchoring"
     expect(isTransitRingPosInOneillOptionBWindow(spec, [] as unknown as RingPos)).toBe(true);
     expect(snapTransitAbsSToOneillLandStrip([] as unknown as RingSpec, 100)).toBe(0);
   });
+
+  it('serves a curated topopolis-v1 transit profile distinct from oneill-habitat-v1', () => {
+    expect(hasCuratedTransitProfile('topopolis-v1')).toBe(true);
+    const topo = resolveGeneratorTransitProfile('topopolis-v1');
+    const oneill = resolveGeneratorTransitProfile('oneill-habitat-v1');
+    expect(topo.generatorId).toBe('topopolis-v1');
+    expect(topo.networkTier).toBe('cylinder-spine');
+    expect(topo.nominalCruiseKph).toBe(980);
+    expect(topo.corridorName).toBe('Sub-Hull Helical Vacuum Maglev');
+    expect(topo).not.toEqual({ ...oneill, generatorId: 'topopolis-v1' });
+  });
 });

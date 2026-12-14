@@ -96,6 +96,16 @@ export const GENERATOR_BIOSPHERE_PROFILES: Readonly<
     0.9,
     true,
   ),
+  'topopolis-v1': profile(
+    'topopolis-v1',
+    'Engineered Quad-River Amphibious Biosphere',
+    'Riparian Timber, Fruiting Groves & Benthic Macrophytes',
+    'Amphibious Riparians, River Shoals & Radial Pollinators',
+    1.05,
+    1.48,
+    0.72,
+    false,
+  ),
   'archipelago-v1': profile(
     'archipelago-v1',
     'Insular Island-Chain Radiation',

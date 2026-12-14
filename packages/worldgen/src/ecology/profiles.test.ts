@@ -291,4 +291,15 @@ describe('M3 Ecology O’Neill Option B 3L+3W exclusion & 24+ generator profiles
       false,
     );
   });
+
+  it('serves a curated topopolis-v1 ecology profile distinct from oneill-habitat-v1', () => {
+    const topo = resolveGeneratorEcologyProfile('topopolis-v1');
+    const oneill = resolveGeneratorEcologyProfile('oneill-habitat-v1');
+    expect(topo.generatorId).toBe('topopolis-v1');
+    expect(topo.productivityScale).toBe(1.18);
+    expect(topo.migrationScale).toBe(1.32);
+    expect(topo.seasonalityScale).toBe(0.62);
+    expect(topo.preferredHabitat).toBe('land');
+    expect(topo).not.toEqual({ ...oneill, generatorId: 'topopolis-v1' });
+  });
 });
