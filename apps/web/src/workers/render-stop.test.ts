@@ -51,4 +51,36 @@ describe('attachRenderWorkerStop', () => {
     expect(port.close).toHaveBeenCalledTimes(1);
     expect(scope.closed).toBe(true);
   });
+
+  it('awaits worker.stopAsync() before posting ack and closing the worker scope (#5942)', async () => {
+    const scope = new MockWorkerScope();
+    let resolveStop!: () => void;
+    const stop = vi.fn();
+    const stopAsync = vi.fn(
+      () =>
+        new Promise<void>((res) => {
+          resolveStop = res;
+        }),
+    );
+    let active: StoppableRenderWorker | null = { stop, stopAsync };
+    attachRenderWorkerStop(scope as unknown as WorkerScope, () => {
+      const cur = active;
+      active = null;
+      return cur;
+    });
+    const port = { postMessage: vi.fn(), close: vi.fn() };
+
+    scope.dispatchEvent(new MessageEvent('message', { data: { __arcwardRenderStop: true, port } }));
+    expect(stopAsync).toHaveBeenCalledTimes(1);
+    expect(stop).not.toHaveBeenCalled();
+    expect(port.postMessage).not.toHaveBeenCalled();
+    expect(scope.closed).toBe(false);
+
+    resolveStop();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(port.postMessage).toHaveBeenCalledWith(true);
+    expect(port.close).toHaveBeenCalledTimes(1);
+    expect(scope.closed).toBe(true);
+  });
 });

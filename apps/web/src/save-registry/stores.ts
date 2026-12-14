@@ -135,6 +135,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.ring-repairs.v1:')],
     { perRing: true, maxRecordBytes: 256 * KIB },
   ),
+  entry(
+    'world',
+    'pump-basin',
+    `${WEB}/pump-basin`,
+    'Pump-basin landscape repair progress and water fill state, per ring',
+    [localPrefix('arcward.pump-basin.v1:')],
+    { perRing: true, maxRecordBytes: 4 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
@@ -264,6 +272,21 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     { perRing: true },
   ),
   entry(
+    'world',
+    'survival-save',
+    `${WEB}/survival`,
+    'Isolated survival save per ring and player (needs, pack, camps, dropped pack, ladder)',
+    [localPrefix('arcward.survival.save.v1.')],
+    { perRing: true },
+  ),
+  entry(
+    'settings',
+    'survival-prefs',
+    `${WEB}/survival`,
+    'Survival HUD preferences and one-time hints seen',
+    [local('arcward.survival.prefs.v1')],
+  ),
+  entry(
     'progress',
     'ring-atlas-bookmarks',
     `${WEB}/ring-atlas`,
@@ -376,6 +399,9 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [local('arcward.locale.v1')],
     { text: 'text', maxRecordBytes: 64 },
   ),
+  entry('settings', 'report-hidden', `${WEB}/player-reports`, 'Reported things hidden locally', [
+    local('arcward.report-hidden.v1'),
+  ]),
   entry(
     'settings',
     'audio-mute',

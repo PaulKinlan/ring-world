@@ -9,6 +9,7 @@ import {
 import type { Env } from './env.ts';
 import { scriptNonce } from './headers.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
+import { isHiddenRingName, maskHiddenOgMeta, moderationDb } from './lib/hidden-names.ts';
 import { MCP_ENDPOINT } from './mcp/types.ts';
 import { type DayPrebootRewrite, injectOgMeta } from './og/html.ts';
 import {
@@ -118,17 +119,25 @@ async function handlePublicSocialAsset(
 }
 
 async function resolveLiveOgMeta(meta: OgCardMeta, origin: string, env: Env): Promise<OgCardMeta> {
+  let effectiveMeta = meta;
+  if (meta.verifiedName && (await isHiddenRingName(moderationDb(env), meta.verifiedName))) {
+    effectiveMeta = maskHiddenOgMeta(meta);
+  }
   try {
     const probe = await env.ASSETS.fetch(
-      new Request(new URL(meta.imagePath, origin), { method: 'HEAD' }),
+      new Request(new URL(effectiveMeta.imagePath, origin), { method: 'HEAD' }),
     );
     await probe.body?.cancel().catch(() => {});
     const probeCt = (probe.headers.get('content-type') ?? '').toLowerCase();
-    if (probe.ok && !probeCt.startsWith('text/html')) return meta;
+    if (probe.ok && !probeCt.startsWith('text/html')) return effectiveMeta;
   } catch {
     // Fall back to deterministic /_/og/card.png if static /og/*.jpg is not in ASSETS yet.
   }
-  return { ...meta, imageUrl: meta.fallbackImageUrl, imageType: meta.fallbackImageType };
+  return {
+    ...effectiveMeta,
+    imageUrl: effectiveMeta.fallbackImageUrl,
+    imageType: effectiveMeta.fallbackImageType,
+  };
 }
 
 interface ServeOgHtmlOptions {
@@ -163,8 +172,10 @@ async function serveHtmlWithOgMeta(
     );
   }
   const liveMeta = await resolveLiveOgMeta(meta, origin, env);
+  const effectiveCacheControl =
+    liveMeta.verifiedName !== meta.verifiedName ? 'no-store' : cacheControl;
   return appendEarlyHintLinks(
-    withNoCacheHtml(await injectOgMeta(res, liveMeta, opts.dayPreboot), cacheControl),
+    withNoCacheHtml(await injectOgMeta(res, liveMeta, opts.dayPreboot), effectiveCacheControl),
     hints,
   );
 }
@@ -474,7 +485,7 @@ export async function route(request: Request, env: Env): Promise<Response> {
       case HEALTH_ENDPOINT:
         return handleHealth(request, env);
       case OG_CARD_ENDPOINT:
-        return handleOgCard(request);
+        return handleOgCard(request, env);
       case BENCHMARKS_SUMMARY_ENDPOINT:
         return handleBenchmarksSummary(request, env);
       case DEV_RECENT_ENDPOINT:
