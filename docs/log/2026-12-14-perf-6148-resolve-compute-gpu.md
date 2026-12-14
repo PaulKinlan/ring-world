@@ -30,7 +30,7 @@ From `pnpm --filter @arcward/tool-bench bench -- great-noon-walk macbook-coastal
    - Stored neighbor `sceneColor` taps (`rawL`, `rawR`, `rawU`, `rawD`, `rawD0`, `rawD1`) directly in `hvec3` (`f16` on Metal 3) to halve live VGPR storage across `textureGather(sceneDepth)`, `motionTex`, and `reactiveTex` fetches before `toWorkFastH`.
    - Removed redundant `clamp(..., 0.0, 1.0)` on hardware `r8unorm` `reactiveTex` loads.
 3. **`packages/render/src/resolve/resolve-seed.wgsl`:**
-   - Removed redundant `seedSanitize` (`fromWork()` already clamps `resolved.rgb` to `[0, MAX_RADIANCE] < 65504`).
+   - Simplified `seedSanitize` (`min(c, SEED_MAX_FP16)`) while preserving `SEED_MAX_FP16` / `bloomSeedOut` anchors for `rg11b10ufloat` specialization (`fromWork()` already guarantees finite `>= 0` outputs).
 4. **`packages/render/src/resolve/pass.ts`:**
    - Skipped duplicate async `#csResolveFor` pipeline compilation when `csResolveSeed` is already queued/compiling on subgroups-capable devices (`awaitingSeed`).
 5. **`packages/render/src/resolve/resolve-shader.test.ts`:**
