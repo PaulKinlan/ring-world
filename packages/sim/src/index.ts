@@ -29,6 +29,7 @@ export * from './maneuvers/public.ts';
 export * from './markings/public.ts';
 export * from './player/public.ts';
 export * from './presence/public.ts';
+export * from './pump-basin/public.ts';
 export * from './replay/public.ts';
 export * from './rim-ascender/public.ts';
 export * from './ring-repairs/public.ts';

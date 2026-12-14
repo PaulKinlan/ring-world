@@ -135,6 +135,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.ring-repairs.v1:')],
     { perRing: true, maxRecordBytes: 256 * KIB },
   ),
+  entry(
+    'world',
+    'pump-basin',
+    `${WEB}/pump-basin`,
+    'Pump-basin landscape repair progress and water fill state, per ring',
+    [localPrefix('arcward.pump-basin.v1:')],
+    { perRing: true, maxRecordBytes: 4 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
