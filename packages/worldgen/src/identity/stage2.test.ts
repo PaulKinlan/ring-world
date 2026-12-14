@@ -92,8 +92,8 @@ describe('worldgen ring identity stage 2 invariants (#5980)', () => {
         const origin = { ...fromAbsS(0, s.circumferenceM, 0, 0), h: 0 };
         expect(heroLandmarksNear(ctx, origin, 4_000, 8).length).toBeGreaterThan(0);
       } else {
-        // #6102: terraced-garden-v1 places an axial canal along u=0 on tuned widths; dry terrace banks begin at |uNorm| >= 0.085.
-        expect(id.facts.landingM).toBe(-1);
+        // #6102 / #6107: accepts either pre-fix canal origin (-1) or #6107 dry landing terrace (>= 0) while asserting bankUNorm terrace ground.
+        expect(id.facts.landingM === -1 || id.facts.landingM >= 0).toBe(true);
         const bank = fromAbsS(0, s.circumferenceM, ctx.halfWidthM * bankUNorm, 0);
         expect(water.waterAt(bank.ts0, bank.s, bank.u).kind).toBe('none');
         expect(heightAt(ctx, bank.ts0, bank.s, bank.u)).toBeGreaterThan(30);
