@@ -1201,16 +1201,21 @@ export class Renderer {
     this.destroy();
     const setup = this.#setupPromise;
     if (setup) {
-      await Promise.race([
-        setup.then(
-          () => {},
-          () => {},
-        ),
-        new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, DEVICE_DESTROY_WAIT_MS);
-          (timer as { unref?: () => void }).unref?.();
-        }),
-      ]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          setup.then(
+            () => {},
+            () => {},
+          ),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, DEVICE_DESTROY_WAIT_MS);
+            (timer as { unref?: () => void }).unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     }
     while (this.#pendingDeviceLost.length > 0) {
       await Promise.all(this.#pendingDeviceLost.splice(0));
