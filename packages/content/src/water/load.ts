@@ -4,7 +4,13 @@ import waterLookSchema from '../schemas/water-look.schema.json' with { type: 'js
 import type { WaterLook } from './types.ts';
 
 export const WATER_LOOK_SCHEMA: Schema = waterLookSchema as Schema;
-assertSupported(WATER_LOOK_SCHEMA);
+let waterSchemaChecked = false;
+
+function ensureWaterSchemaSupported(): void {
+  if (waterSchemaChecked) return;
+  assertSupported(WATER_LOOK_SCHEMA);
+  waterSchemaChecked = true;
+}
 
 /** The look every province uses when its style names none, or names one that does not exist. */
 export const DEFAULT_WATER_LOOK = 'default';
@@ -91,6 +97,7 @@ export function validateWaterLooks(loaded: LoadedWaterLooks, refs: WaterLookRefs
     return issues;
   }
 
+  ensureWaterSchemaSupported();
   for (const entry of loaded.files) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       add('water/', 'malformed loaded water look entry');

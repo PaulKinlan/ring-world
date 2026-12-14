@@ -1,4 +1,5 @@
 import { CIRC_QUANTUM_M } from '@arcward/core';
+import { folderData, type JsonModules, type Loaded, loadFolder } from './folder.ts';
 import { AU_M, RIM_WALL_SCALE_HEIGHTS, SCALE_HEIGHT_1G_M, SUN_RADIUS_M } from './physics.ts';
 import { assertSupported, checkSchema, type Schema } from './schema-check.ts';
 import materialSchema from './schemas/material.schema.json' with { type: 'json' };
@@ -14,8 +15,7 @@ import type {
   StarClassData,
 } from './types.ts';
 
-/** What `import.meta.glob(..., { eager: true })` returns for JSON files. */
-export type JsonModules = Record<string, unknown>;
+export type { JsonModules, Loaded };
 
 /** The four folders, as globbed modules, keyed by file path. */
 export interface ContentModules {
@@ -29,11 +29,6 @@ export interface ContentModules {
 export interface ContentIssue {
   file: string;
   message: string;
-}
-
-export interface Loaded<T> {
-  file: string;
-  data: T;
 }
 
 export interface LoadedContent extends ContentSet {
@@ -53,55 +48,12 @@ export const SCHEMAS = {
   provinceStyles: provinceStyleSchema as Schema,
 } as const;
 
-for (const s of Object.values(SCHEMAS)) assertSupported(s);
+let coreSchemasChecked = false;
 
-function unwrap(mod: unknown): unknown {
-  if (typeof mod === 'object' && mod !== null && Object.hasOwn(mod, 'default')) {
-    return (mod as { default: unknown }).default;
-  }
-  return mod;
-}
-
-function idOf(data: unknown): string | number {
-  if (typeof data === 'object' && data !== null && Object.hasOwn(data, 'id')) {
-    const id = (data as { id: unknown }).id;
-    if (typeof id === 'string' || typeof id === 'number') return id;
-  }
-  return '';
-}
-
-function byId<T extends { id: string | number }>(a: Loaded<T>, b: Loaded<T>): number {
-  const x = idOf(a.data);
-  const y = idOf(b.data);
-  const xFinNum = typeof x === 'number' && Number.isFinite(x);
-  const yFinNum = typeof y === 'number' && Number.isFinite(y);
-  if (xFinNum && yFinNum) {
-    if (x !== y) return x < y ? -1 : 1;
-  } else if (xFinNum !== yFinNum) {
-    return xFinNum ? -1 : 1;
-  } else {
-    const sx = String(x);
-    const sy = String(y);
-    if (sx !== sy) return sx < sy ? -1 : 1;
-  }
-  return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
-}
-
-function loadFolder<T extends { id: string | number }>(
-  modules: JsonModules | undefined,
-): Loaded<T>[] {
-  if (!modules || typeof modules !== 'object' || Array.isArray(modules)) return [];
-  return Object.entries(modules)
-    .map(([file, mod]) => {
-      const raw = unwrap(mod);
-      // Anything that is not an object is kept as is, so validation reports it with its file name.
-      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-        return { file, data: raw as T };
-      }
-      const { $schema: _ignored, ...data } = raw as Record<string, unknown>;
-      return { file, data: data as unknown as T };
-    })
-    .sort(byId);
+function ensureCoreSchemasSupported(): void {
+  if (coreSchemasChecked) return;
+  for (const s of Object.values(SCHEMAS)) assertSupported(s);
+  coreSchemasChecked = true;
 }
 
 /** Loads globbed folders into a ContentSet, every list sorted by id (determinism rule 4). Does not validate. */
@@ -116,12 +68,11 @@ export function loadContent(modules: ContentModules): LoadedContent {
   const starClasses = loadFolder<StarClassData>(ownFolder('starClasses'));
   const materials = loadFolder<MaterialData>(ownFolder('materials'));
   const provinceStyles = loadFolder<ProvinceStyleData>(ownFolder('provinceStyles'));
-  const data = <T>(l: Loaded<T>[]) => l.map((x) => x.data);
   return {
-    ringClasses: data(ringClasses),
-    starClasses: data(starClasses),
-    materials: data(materials),
-    provinceStyles: data(provinceStyles),
+    ringClasses: folderData(ringClasses),
+    starClasses: folderData(starClasses),
+    materials: folderData(materials),
+    provinceStyles: folderData(provinceStyles),
     files: { ringClasses, starClasses, materials, provinceStyles },
   };
 }
@@ -167,6 +118,7 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
   }
 
   // 1. Schemas. Raw records still carry every property, so check those.
+  ensureCoreSchemasSupported();
   const folders = ['ringClasses', 'starClasses', 'materials', 'provinceStyles'] as const;
   for (const folder of folders) {
     const entries = Object.hasOwn(content.files, folder) ? content.files[folder] : undefined;
