@@ -155,6 +155,43 @@ it('keeps /r/ silent even on a matching notice', async () => {
   }
 });
 
+it('starts a lone neighbour edit immediately and coalesces later commits behind that read', async () => {
+  vi.useFakeTimers();
+  const calls: URL[] = [];
+  const first = Promise.withResolvers<Response>();
+  const edits = createSharedEditsClient({
+    ...shared,
+    fetchFn: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.includes('/region/')) {
+        calls.push(url);
+        if (calls.length === 1) return first.promise;
+      }
+      return Response.json({ ops: [], nextSeq: 12 });
+    },
+  });
+  const changed = { ...notice, ru: -1, stores: ['edits'] } as const;
+  try {
+    edits.setPosition({ ...pos, u: 12 });
+    edits.start();
+    regionRefresh.receive(changed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(1);
+    regionRefresh.receive(changed);
+    await vi.advanceTimersByTimeAsync(249);
+    regionRefresh.receive(changed);
+    await vi.advanceTimersByTimeAsync(51);
+    expect(calls).toHaveLength(1);
+    first.resolve(Response.json({ ops: [], nextSeq: 7 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.map((u) => u.searchParams.get('since'))).toEqual(['0', '7']);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toHaveLength(2);
+  } finally {
+    edits.stop();
+  }
+});
+
 it('reads neighbour edit deltas by region and drains a bounded page before going idle', async () => {
   vi.useFakeTimers();
   const calls: URL[] = [];
@@ -257,7 +294,8 @@ it.each(['ops', 'edits', 'echo'] as const)(
       urls.length = 0;
       fail = true;
       regionRefresh.receive({ ...notice, stores: [store] });
-      await vi.advanceTimersByTimeAsync(4249);
+      const batchMs = store === 'edits' ? 0 : 250;
+      await vi.advanceTimersByTimeAsync(batchMs + 3999);
       expect(urls).toHaveLength(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(urls.map((url) => url.searchParams.get('since'))).toEqual(['5', '5']);
