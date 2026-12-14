@@ -963,6 +963,43 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     solo.ctrl.stop();
   });
 
+  it('starts hidden when storage itself is unavailable', () => {
+    const { ctrl } = visit('/w/amber-hollow');
+    expect(ctrl.status().visibility).toBe('stealth');
+    ctrl.stop();
+  });
+
+  it('warns when hiding is temporary because a saved public choice cannot be overwritten', () => {
+    const storage = {
+      getItem: () => 'public',
+      setItem: () => {
+        throw new Error('quota exceeded');
+      },
+    };
+    const { ctrl, sockets, pill, advance } = visit('/w/amber-hollow', storage);
+    ctrl.tickNow();
+    for (const ws of sockets) ws.open();
+    expect(ctrl.status().visibility).toBe('public');
+    const button = pill.children.find((c) => c.getAttribute('data-role') === 'visibility-toggle');
+    const label = pill.children.find((c) => c.className === 'aw-live-presence__label');
+    for (const click of button?.listeners.get('click') ?? []) click();
+    expect(ctrl.status().visibility).toBe('stealth');
+    expect(label?.textContent).toBe('Hidden until reload');
+    advance(1000);
+    ctrl.tickNow();
+    expect(label?.textContent).toBe('Hidden until reload');
+    ctrl.stop();
+
+    const reload = visit('/w/amber-hollow', storage);
+    reload.ctrl.tickNow();
+    expect(reload.sockets.length).toBeGreaterThan(0);
+    for (const ws of reload.sockets) {
+      ws.open();
+      expect(JSON.parse(ws.sentText[0] ?? '{}')).toMatchObject({ visibility: 'public' });
+    }
+    reload.ctrl.stop();
+  });
+
   it('keeps unreadable or invalid preferences private and lets the pill work without storage', () => {
     const blocked = (): never => {
       throw new Error('storage blocked');

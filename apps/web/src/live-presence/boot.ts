@@ -917,6 +917,7 @@ export function attachLivePresence(
     }
   };
 
+  let temporaryHide = false;
   const renderPill = (st: LivePresenceStatus): void => {
     if (!pillEl || !dotEl || !labelEl || !healthEl || !visBtn || !agentsBtn) return;
     pillEl.hidden = !pillVisible;
@@ -925,26 +926,20 @@ export function attachLivePresence(
     if (!st.sharedMode) labelEl.textContent = 'Solo /r/ (offline)';
     else if (st.visibility === 'public')
       labelEl.textContent = `Public · ${st.nearbyHumans}H ${st.nearbyAgents}AI`;
+    else if (temporaryHide) labelEl.textContent = 'Hidden until reload';
     else labelEl.textContent = total > 0 ? `Stealth · ${total} nearby` : 'Stealth';
     const health = formatLivePresenceHealth(st);
-    if (!health.text) {
-      healthEl.hidden = true;
-      if (healthEl.textContent !== '') healthEl.textContent = '';
-      healthEl.removeAttribute('data-health');
-      healthEl.title = health.title;
-    } else {
-      healthEl.hidden = false;
-      healthEl.setAttribute('data-health', health.tone);
-      healthEl.title = health.title;
-      if (healthEl.textContent !== health.text) healthEl.textContent = health.text;
-    }
+    healthEl.hidden = !health.text;
+    healthEl.title = health.title;
+    if (healthEl.textContent !== health.text) healthEl.textContent = health.text;
+    if (health.text) healthEl.setAttribute('data-health', health.tone);
+    else healthEl.removeAttribute('data-health');
     visBtn.textContent = st.visibility === 'public' ? 'Hide me' : 'Go Public';
     visBtn.disabled = !st.sharedMode || st.unavailable;
     agentsBtn.textContent = st.hideAgents ? 'AI Hidden' : 'AI Visible';
     agentsBtn.setAttribute('aria-pressed', st.hideAgents ? 'false' : 'true');
     if (modeToggleBtn) {
-      const toggleLabel = st.sharedMode ? 'Solo /r/' : 'Enter /w/';
-      modeToggleBtn.textContent = toggleLabel;
+      modeToggleBtn.textContent = st.sharedMode ? 'Solo /r/' : 'Enter /w/';
       modeToggleBtn.disabled = getModeToggleUrl() === null;
     }
     if (drawerModeBtn) {
@@ -956,13 +951,12 @@ export function attachLivePresence(
   };
 
   const visibilityKey = 'arcward.live-visibility.v1';
-  let initialVisibility = safeOpts.initialVisibility;
-  if (sharedMode && initialVisibility === undefined) {
-    let saved: string | null | undefined = 'stealth'; // Fail closed if storage throws.
+  let initialVisibility = safeOpts.initialVisibility ?? 'stealth';
+  if (sharedMode && safeOpts.initialVisibility === undefined) {
     safeCall(() => {
-      saved = win?.localStorage?.getItem(visibilityKey);
+      const saved = win?.localStorage?.getItem(visibilityKey);
+      if (saved === null || saved === 'public') initialVisibility = 'public';
     });
-    if (saved != null) initialVisibility = saved === 'public' ? 'public' : 'stealth';
   }
   const client = createLivePresenceClient({
     ...safeOpts,
@@ -1008,7 +1002,13 @@ export function attachLivePresence(
     if (stopped || !sharedMode) return;
     const next = client.status().visibility === 'public' ? 'stealth' : 'public';
     client.setVisibility(next);
-    safeCall(() => win?.localStorage.setItem(visibilityKey, next));
+    temporaryHide = next === 'stealth';
+    if (win)
+      safeCall(() => {
+        win.localStorage.setItem(visibilityKey, next);
+        temporaryHide = false;
+      });
+    renderPill(client.status());
   };
 
   const onAgentsClick = (): void => {

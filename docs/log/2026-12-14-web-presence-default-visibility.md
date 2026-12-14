@@ -14,4 +14,8 @@ beacons, and keep solo play silent.
   two fresh Chromium contexts joined shard 254/0 without input. At the first 3.5 s
   sample both showed `Public · 1H 0AI` and `Hide me`; Playwright counted 6 and 5
   incoming 44-byte frames respectively, matching decoded human actor updates.
-  No remaining implementation work.
+- Review follow-up: reproduced both missing storage and successful reads with a failed
+  hide write. Only a successful empty read counts as first visit. A failed hide write
+  now leaves the player hidden with an aria-live “Hidden until reload” warning: the
+  prior public setting can still apply on reload. Both new regressions failed before
+  the fix and all 53 focused tests passed afterwards.
