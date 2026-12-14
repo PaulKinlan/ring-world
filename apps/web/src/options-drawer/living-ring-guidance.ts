@@ -99,7 +99,7 @@ export const LIVING_RING_CONTROL_MAP: readonly LivingRingAreaMapping[] = Object.
     costRank: 'unranked',
     costLabel: 'Cost: Unranked (pending dense GPU re-capture)',
     evidenceNote:
-      'CPU ecology director < 0.05 ms; standalone FaunaPass measured 0.174 ms @ 1440p / 0.132 ms @ 1080p Metal 3 (9c34effe7). Dense whole-page Metal 3 re-capture after shared-pass coalescing is pending (#5715, #5833).',
+      'CPU ecology director < 0.05 ms; isolated FaunaPass measured 0.075–0.111 ms p50 @ 1080p/1440p Metal 3 (5ac3403a0, #5833) and Small Ring Fauna gpuSum p50 = 9.675 ms. Standalone dense whole-page fauna ON vs OFF delta & integrated laptop validation remain unmeasured.',
     needsHardwareCheck: true,
   }),
   Object.freeze({
@@ -274,7 +274,7 @@ const OPTION_GUIDANCE_ENTRIES: readonly OptionVisualGuidance[] = Object.freeze([
     costRank: 'unranked',
     costLabel: 'Cost: Unranked in dense scenes (pending GPU check)',
     evidenceNote:
-      'Standalone FaunaPass measured 0.174 ms @ 1440p / 0.132 ms @ 1080p Metal 3 (#5581) and 0.067 ms CPU; whole-page coalesced capture on dense scenes pending (#5715, #5833).',
+      'Isolated FaunaPass measured 0.075–0.111 ms p50 @ 1080p/1440p Metal 3 (5ac3403a0, #5833, <= 0.45 ms budget) and 0.067 ms CPU; whole-page dense fauna ON vs OFF ABBA delta and integrated laptop GPU check remain unmeasured.',
     needsHardwareCheck: true,
   }),
   Object.freeze({
