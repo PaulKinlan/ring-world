@@ -8,7 +8,9 @@ When `enableGlobalVirtualStore` is active (`CI` unset), `pnpm@10.28.0` sets `vir
 
 ## Safe install wrapper (`tools/check/src/gvs-install.ts`)
 
-Use the cross-worktree GVS guard whenever installing dependencies on a multi-worktree host:
+Plain `pnpm install --frozen-lockfile` (including fleet and worktree bootstrap) now takes the same writer gate automatically (#5893). The root `.pnpmfile.cjs` checks pnpm's effective GVS setting and waits in `preResolution`, before linking. The lease lasts until pnpm exits. This does not require `node_modules` or lifecycle scripts. Keep the hook enabled; older checkouts without it must still use the wrapper. All checkouts sharing the store need the same lock directory.
+
+Use the wrapper for explicit isolation, custom wait limits or older checkouts:
 
 ```bash
 # Persistent worktree (keeps shared GVS disk savings; waits for active `pnpm check` runs to finish)
@@ -24,7 +26,7 @@ node tools/check/src/gvs-install.ts --isolated --no-frozen-lockfile
 ### How coordination works
 
 1. **Readers (`pnpm check`):** `tools/check/src/run-check.ts` registers a private `gvs-reader-<token>-0.lock` marker under `gvs-install-gate` inside `ARCWARD_CHECK_SLOT_DIR` before Phase 2a/2b and releases it on exit. Multiple worktrees running `pnpm check` continue running concurrently with zero reader-vs-reader contention.
-2. **Shared GVS writers (`--shared` / default in persistent worktrees):** `tools/check/src/gvs-install.ts` acquires `gvs-install-gate` exclusively, drains all active `gvs-reader-*` markers (automatically reclaiming dead PIDs or expired leases), and runs `pnpm install` without racing any active check or concurrent install.
+2. **Shared GVS writers (direct installs or `--shared` / wrapper default in persistent worktrees):** The wrapper sets `ARCWARD_GVS_WRITER_HELD=1` for its child so the hook does not wait on its parent. In either path `tools/check/src/gvs-install.ts` acquires `gvs-install-gate` exclusively, drains all active `gvs-reader-*` markers (automatically reclaiming dead PIDs or expired leases), and runs `pnpm install` without racing any active check or concurrent install.
 3. **Isolated writers (`--isolated`, `CI=true`, `ARCWARD_INSTALL_ISOLATED=1`, or any checkout under `os.tmpdir()`):** Passes `--config.enable-global-virtual-store=false` (and `CI=true` unless `--no-frozen-lockfile` / `--frozen-lockfile=false` is requested) so `pnpm` writes only to that checkout's local `node_modules/.pnpm` and never mutates the host `<storeDir>/links` directory — zero cross-worktree wait required.
 
 ### Direct `pnpm` equivalent (when invoking `pnpm` outside the wrapper)

@@ -33,6 +33,9 @@ function makeTestEnv(withR2 = false): {
 } {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(migrationSql);
+  sqlite.exec(
+    readFileSync(join(here, '..', '..', 'migrations', '2026-12-14-echo-removals.sql'), 'utf8'),
+  );
   const r2Map = new Map<string, Uint8Array>();
   const r2Keys = new Set<string>();
 
