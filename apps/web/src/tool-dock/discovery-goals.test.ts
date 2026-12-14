@@ -273,5 +273,16 @@ describe('tool-dock/discovery-goals (#5375)', () => {
     winTarget.dispatchEvent(new CustomEvent('first-light:next', { detail: {} }));
     expect(body.children[0]?.children[0]?.textContent).toBe('What’s next? Waypoints in Tools (/)');
     noVistaHandle.stop();
+
+    // 5. Explicit waypoints opt-out (`no-waypoints` / `-waypoints`) prevents Waypoints fallback.
+    for (const optOut of ['no-waypoints', '-waypoints']) {
+      const optedOutHandle = attachDiscoveryGoals({
+        app: { spec: greatSpec, address: { flags: [optOut] } } as unknown as App,
+        hasActiveFlag: (f) => f === 'first-lap',
+      });
+      winTarget.dispatchEvent(new CustomEvent('first-light:next', { detail: {} }));
+      expect(body.children).toHaveLength(0);
+      optedOutHandle.stop();
+    }
   });
 });
