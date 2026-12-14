@@ -321,7 +321,8 @@ export function startHub(opts: HubOptions): Hub {
   const timer = setInterval(() => flushNow(false), safeFlushMs);
   (timer as { unref?: () => void }).unref?.();
   stops.push(() => clearInterval(timer));
-  obs.event('obs.start', { telemetry, dev });
+  // `automated` lets the admin API's `players=1` filter drop agents' test sessions (#5921).
+  obs.event('obs.start', { telemetry, dev, automated: isAutomated() });
 
   return {
     telemetry,
@@ -389,4 +390,13 @@ export function startHub(opts: HubOptions): Hub {
       }
     },
   };
+}
+
+/** True when the browser is driven by automation (`navigator.webdriver`, set by WebDriver tools). */
+export function isAutomated(): boolean {
+  try {
+    return (globalThis.navigator as { webdriver?: boolean } | undefined)?.webdriver === true;
+  } catch {
+    return false;
+  }
 }

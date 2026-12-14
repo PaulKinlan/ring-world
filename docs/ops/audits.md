@@ -62,7 +62,9 @@ quicker, on the devices people actually use.
 1. **Production first.** From the admin API, over the last 48 hours (or since the last
    run): `summary`, `frames` (budget 16.7 ms), `slow`, `perf` (boot, frame, gpu,
    worker spans), `errors`, `reports` (crash, intervention), `events` with
-   `name=quality.*`. Note the build ids. Look for: p95 and p99 frame time by tier and
+   `name=quality.*`. Read each twice: as is, and with `players=1` (real players only,
+   without agents' headless test sessions, #5921); report from the `players=1` numbers
+   and say how much of the raw data was automated. Note the build ids. Look for: p95 and p99 frame time by tier and
    device class, long animation frames and which spans fill them, boot to first frame,
    automatic quality step-downs, out-of-memory or device-lost crashes, new error
    fingerprints.
