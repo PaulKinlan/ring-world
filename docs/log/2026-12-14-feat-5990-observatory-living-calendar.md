@@ -44,3 +44,8 @@ Measured via `pnpm --filter @arcward/sim exec vitest run --project node src/upco
 - **Migration live evolution (`small`, stepped `stepEcologySim`):**
   - Predicted `[45927..55751]`, observed peak `55860` (`windowDrift = 108.7 s`, within published `Estimate` bound `±689 s` at horizon)
 - **8-place × 7-kind full calendar search (3 days, `bishop`):** `6.57 ms` total (`factor 1.53`); `upcoming.test.ts` single-place 3-day `bishop`: `0.33 ms` (`factor 1.59`, budget `5 ms`); `forecastMigrations` 8-place 3-day: `0.49 ms` (`factor 2.99`, budget `8 ms`).
+
+## Off-GPU Check Summary (`--strict --browser=none`)
+
+- `pnpm check passed on 6591c3741 in 62 s` (`repo checks: passed in 5.0 s`, `11/11` Turbo tasks in `56.1 s`, `@arcward/web:test:node` `434/434` files `2,562/2,562` tests, `@arcward/sim:test:node`, `@arcward/collector:test:node`, `bundle-budget: passed`).
+- Browser tests (`boot.browser.test.ts`, `section.browser.test.ts`) queued for Part-2 `[chromium-slot]`.
