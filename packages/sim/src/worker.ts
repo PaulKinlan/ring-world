@@ -57,6 +57,7 @@ import { startPath } from './core/path.ts';
 import { wrapPos } from './core/pos.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
 import {
+  attachRegisteredDroppedPackViewMarker,
   discoverCoreSystems,
   discoverLazySystems,
   enabledLazySystems,
@@ -111,7 +112,6 @@ import {
 } from './player/system.ts';
 import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
-import { attachDroppedPackViewMarker, stepSurvivalDeath } from './survival-death/public.ts';
 import { forecastMigrations, migrationForecastContext } from './upcoming/forecast.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
@@ -441,7 +441,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       msg.ringNowS = ringNowS(world.clock);
       msg.previewing = isPreviewing(world.clock);
     }
-    attachDroppedPackViewMarker(world, msg);
+    attachRegisteredDroppedPackViewMarker(world, msg);
     channel.send(msg);
   }
 
@@ -634,7 +634,6 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       } else {
         stepWorld(world, r.systems, inputState, consumed, TICK_S);
       }
-      stepSurvivalDeath(world);
     } finally {
       obs.end(span);
     }
