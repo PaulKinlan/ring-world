@@ -24,12 +24,14 @@ export const SHARED_DIRECTORY_FILTERS: readonly {
 
 export interface SharedDirectoryEntry {
   readonly ringKey: string;
+  readonly canonicalRingKey?: string;
   readonly worldOpCount: number;
   readonly editOpCount: number;
   readonly regionCount: number;
   readonly lastActivityMs: number;
   readonly hasAgentActivity: boolean;
   readonly agentOpCount: number;
+  readonly explorerCount: number;
   readonly habitatClass: SharedDirectoryHabitatClass;
   readonly generatorId: string;
   readonly generatorLabel: string;
@@ -359,7 +361,12 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
     const item = rawList[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
-    const slug = sanitizeRingSlug(own(rec, 'ringKey') ?? own(rec, 'ring_key') ?? own(rec, 'ring'));
+    const rawKey = own(rec, 'ringKey') ?? own(rec, 'ring_key') ?? own(rec, 'ring');
+    const canonicalRingKey =
+      typeof rawKey === 'string' && /^[a-z0-9-]+:[0-9a-f]{16}:[0-9a-f]+$/i.test(rawKey.trim())
+        ? rawKey.trim().toLowerCase()
+        : undefined;
+    const slug = sanitizeRingSlug(rawKey);
     if (!slug) continue;
 
     const rawMs =
@@ -373,8 +380,20 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
 
     const hab = inferHabitatAndGenerator(slug, rec);
     const agentOpCount = toNonNegInt(own(rec, 'agentOpCount') ?? own(rec, 'agent_op_count'));
+    const explicitExplorers =
+      own(rec, 'explorerCount') ??
+      own(rec, 'explorer_count') ??
+      own(rec, 'explorers') ??
+      own(rec, 'activeExplorers') ??
+      own(rec, 'active_explorers');
+    const explorerCount =
+      explicitExplorers !== undefined
+        ? toNonNegInt(explicitExplorers)
+        : toNonNegInt(own(rec, 'humanCount') ?? own(rec, 'human_count')) +
+          toNonNegInt(own(rec, 'agentCount') ?? own(rec, 'agent_count'));
     const entry: SharedDirectoryEntry = {
       ringKey: slug,
+      ...(canonicalRingKey ? { canonicalRingKey } : {}),
       worldOpCount: toNonNegInt(own(rec, 'worldOpCount') ?? own(rec, 'world_op_count')),
       editOpCount: toNonNegInt(own(rec, 'editOpCount') ?? own(rec, 'edit_op_count')),
       regionCount: toNonNegInt(own(rec, 'regionCount') ?? own(rec, 'region_count')),
@@ -382,6 +401,7 @@ export function parseDirectoryResponse(payload: unknown): SharedDirectoryEntry[]
       hasAgentActivity:
         Boolean(own(rec, 'hasAgentActivity') ?? own(rec, 'has_agent_activity')) || agentOpCount > 0,
       agentOpCount,
+      explorerCount,
       habitatClass: hab.habitatClass,
       generatorId: hab.generatorId,
       generatorLabel: hab.generatorLabel,
