@@ -226,7 +226,8 @@ export function resolveRingRuntime(
   const spec = isCanonical
     ? resolveSpecForCanonicalKey(key, mergedOverrides, CYLINDER_KEY_PRESETS)
     : ringSpecFromName(key, mergedOverrides, SHARED_WORLD_RING_OPTIONS).spec;
-  const canonicalRingKey = isCanonical ? key : ringKeyForSpec(spec);
+  if (!spec) return null;
+  const canonicalRingKey = ringKeyForSpec(spec);
   const ctx = ringContext(spec);
   const ground = groundFor(ctx);
   const entry: CachedRingRuntime = {
