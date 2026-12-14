@@ -1,6 +1,6 @@
 # Which parts of the Living Ring should become permanent defaults with player controls?
 
-- Status: answered (see ../decisions/2026-12-13-m3-living-ring-graduation.md)
+- Status: answered (see ../decisions/2026-12-13-m3-living-ring-graduation.md; confirmed by Paul's card 2026-12-13 22:26 UTC)
 - Asked: 2026-12-11 by `[antigravity gemini-4-neon-high]` for #4853; updated 2026-12-13 after #5522 and #5547
 - Blocks: final graduation and Options work ([#5582](https://github.com/PaulKinlan/ring-world/issues/5582)), not the [hardware checks](https://github.com/PaulKinlan/ring-world/issues/5581)
 
