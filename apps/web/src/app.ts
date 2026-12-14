@@ -917,6 +917,12 @@ export function startApp(opts: AppOptions): App {
       });
       stops.push(() => render.close());
       app.render = render;
+      // Size the backing canvas before transferring control so the OffscreenCanvas swapchain
+      // initializes at full layout dimensions instead of triggering a 300x150 resize churn (#6193).
+      if (backingSize.width > 0 && backingSize.height > 0) {
+        if (opts.canvas.width !== backingSize.width) opts.canvas.width = backingSize.width;
+        if (opts.canvas.height !== backingSize.height) opts.canvas.height = backingSize.height;
+      }
       const offscreen = opts.canvas.transferControlToOffscreen();
       const renderObs = (obsPorts[0] as MessageChannel).port2;
       const genPorts = gens.map((g) => g.port1);
