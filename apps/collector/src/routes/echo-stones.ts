@@ -331,6 +331,13 @@ async function handleRegionGet(
   if (since === null) {
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid since parameter' }, 400);
   }
+  const removedSince = parseNonNegSafeInt(url.searchParams.get('removedSince'), 0);
+  if (removedSince === null) {
+    return noStoreJson(
+      { ok: false, code: 'invalid_input', error: 'invalid removedSince parameter' },
+      400,
+    );
+  }
   const rawLimit = parseNonNegSafeInt(url.searchParams.get('limit'), DEFAULT_LIMIT);
   if (rawLimit === null) {
     return noStoreJson({ ok: false, code: 'invalid_input', error: 'invalid limit parameter' }, 400);
@@ -342,14 +349,26 @@ async function handleRegionGet(
   const hideAgentsParam = (url.searchParams.get('hideAgents') ?? '').trim().toLowerCase();
   const hideAgents = hideAgentsParam === '1' || hideAgentsParam === 'true';
 
-  const result = await queryRegionEchoStones(worldDb(env), ringKey, rs, ru, {
+  const db = worldDb(env);
+  const result = await queryRegionEchoStones(db, ringKey, rs, ru, {
     since,
     limit,
     viewerId,
     hideAgents,
   });
+  // Read after creations so a concurrent hide can only arrive on this or a later page.
+  // Include removals even for muted/filtered authors whose stones may still be cached.
+  const { results: removals } = await db
+    .prepare(
+      `SELECT seq, object_id FROM echo_stone_removals
+      WHERE ring_key = ? AND rs = ? AND ru = ? AND seq > ? ORDER BY seq LIMIT ?`,
+    )
+    .bind(ringKey, rs, ru, removedSince, limit)
+    .all<{ seq: number; object_id: string }>();
 
   return noStoreJson({
+    removedIds: removals.map((row) => row.object_id),
+    nextRemovedSeq: removals.at(-1)?.seq ?? removedSince,
     ringKey,
     rs,
     ru,

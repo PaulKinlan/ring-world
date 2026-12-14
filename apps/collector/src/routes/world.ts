@@ -10,6 +10,7 @@
 import type { Env } from '../env.ts';
 import { attributed, type WorldActor, withWorldActor } from '../identity/world.ts';
 import { json, methodNotAllowed, parseRequestUrl, readLimited, TooLarge } from '../lib/body.ts';
+import { countHidden } from '../lib/count-hidden.ts';
 import {
   checkDualRateLimit,
   clientIpRateKey,
@@ -370,22 +371,16 @@ export async function rollbackAuthorOps(
   const safeAuthor = parseAuthorId(authorId);
   if (!safeAuthor) throw new RangeError('rollbackAuthorOps: invalid authorId');
   const agent = /^p_[0-9a-f]{32}$/.test(safeAuthor) ? `agent:${safeAuthor}:1` : safeAuthor;
-  if (ringKey !== undefined) {
-    const safeRing = parseRingKey(ringKey);
-    if (!safeRing) throw new RangeError('rollbackAuthorOps: invalid ringKey');
-    const res = await db
-      .prepare(
-        'UPDATE world_ops SET hidden = 1 WHERE author_id IN (?,?) AND ring_key = ? AND hidden = 0',
-      )
-      .bind(safeAuthor, agent, safeRing)
-      .run();
-    return Number(res.meta?.changes ?? 0);
-  }
-  const res = await db
-    .prepare('UPDATE world_ops SET hidden = 1 WHERE author_id IN (?,?) AND hidden = 0')
-    .bind(safeAuthor, agent)
-    .run();
-  return Number(res.meta?.changes ?? 0);
+  const safeRing = ringKey === undefined ? undefined : parseRingKey(ringKey);
+  if (safeRing === null) throw new RangeError('rollbackAuthorOps: invalid ringKey');
+  if (safeAuthor === 'moderation') return 0;
+  const sql = 'UPDATE world_ops SET hidden = 1 WHERE author_id IN (?,?) AND hidden = 0';
+  return countHidden(
+    db,
+    safeRing
+      ? db.prepare(`${sql} AND ring_key = ?`).bind(safeAuthor, agent, safeRing)
+      : db.prepare(sql).bind(safeAuthor, agent),
+  );
 }
 
 /** Admin API handler (`POST /admin/api/world/rollback`, behind Cloudflare Access). */
