@@ -482,6 +482,42 @@ describe('shared-edits verified author reconciliation (#5571)', () => {
     }
   });
 
+  it('does not roll back a second control input on a worker snapshot predating it', () => {
+    const bridge = createWorkerBridgeHost(async () => Response.json({}));
+    const messages: (() => void)[] = [];
+    const host = {
+      ...bridge.host,
+      subscribe: (fn: (msg: NetWorkerOutMessage) => void) =>
+        bridge.host.subscribe((msg) => messages.push(() => fn(msg))),
+    };
+    const client = createSharedEditsClient({
+      origin: ORIGIN,
+      ringKey: RING_KEY,
+      circumferenceM: CIRC_M,
+      sharedMode: true,
+      netHost: host,
+      pollIntervalMs: 0,
+    });
+    try {
+      client.start();
+      for (const entityId of ['one', 'two']) {
+        client.submitEdit({
+          kind: 'build',
+          action: 'place',
+          entityId,
+          payload: { pos: SAFE_POS, partKind: 'wall', material: 'timber' },
+        });
+      }
+      expect(messages.length).toBeGreaterThan(1);
+      for (const deliver of messages) {
+        deliver();
+        expect(client.activeOps().map((op) => op.entityId)).toEqual(['one', 'two']);
+      }
+    } finally {
+      client.stop();
+    }
+  });
+
   it('sends the ring proof through the real network worker on boot and ring change', async () => {
     const proofs: (string | null)[] = [];
     const bridge = createWorkerBridgeHost(async (_, init) => {

@@ -217,6 +217,7 @@ export class SharedEditsClient {
   #lastNotice: string | null = null;
 
   readonly #optimistic = new Map<string, SharedEditOverlayEntry>();
+  readonly #seenByWorker = new Set<string>();
   readonly #confirmed = new Map<string, SharedEditOverlayEntry>();
   readonly #pendingQueue: PendingQueueItem[] = [];
   readonly #chunkCursors = new ReadCursors();
@@ -336,8 +337,17 @@ export class SharedEditsClient {
   }
 
   #syncOverlayFromWorker(ops: readonly SharedEditOverlayEntry[]): void {
+    // Worker snapshots are FIFO but may predate the latest key press. An
+    // absent pending command is only a rollback once the worker has seen it.
+    const unseen = new Map(this.#optimistic);
+    for (const id of this.#seenByWorker) unseen.delete(id);
+    this.#seenByWorker.clear();
+    for (const op of ops) {
+      unseen.delete(op.clientOpId);
+      if (op.state === 'pending') this.#seenByWorker.add(op.clientOpId);
+    }
     syncOverlayAndQueueFromWorker(
-      ops,
+      unseen.size ? [...ops, ...unseen.values()] : ops,
       this.#optimistic,
       this.#confirmed,
       this.#pendingQueue,
@@ -536,6 +546,7 @@ export class SharedEditsClient {
     }
     if (changed) {
       this.#optimistic.clear();
+      this.#seenByWorker.clear();
       this.#confirmed.clear();
       this.#pendingQueue.length = 0;
       this.#chunkCursors.clear();
