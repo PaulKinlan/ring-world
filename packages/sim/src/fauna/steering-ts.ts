@@ -14,6 +14,7 @@ import {
 
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
+const TILE_M = TILE_BASE_M;
 const GRID_SIDE = 16;
 const GRID_BUCKETS = GRID_SIDE * GRID_SIDE;
 const GRID_MASK = GRID_SIDE - 1;
@@ -48,7 +49,7 @@ export function deltaPosSFast(
   if (dt >= tiles || dt <= -tiles) dt %= tiles;
   if (dt > halfTiles) dt -= tiles;
   else if (dt < -halfTiles) dt += tiles;
-  let d = dt * TILE_BASE_M + (bS - aS);
+  let d = dt * TILE_M + (bS - aS);
   if (d >= c || d <= -c) d %= c;
   if (d > halfC) d -= c;
   else if (d <= -halfC) d += c;
@@ -76,9 +77,9 @@ export function writeNormalizedTileSFast(
     nextTs0 = Number.isFinite(ts0) ? floorMod(ts0, tilesAround0) : 0;
   }
   let nextS = Number.isFinite(rawS) ? rawS : 0;
-  if (nextS < 0 || nextS >= TILE_BASE_M) {
-    const carry = Math.floor(nextS / TILE_BASE_M);
-    nextS = floorMod(nextS, TILE_BASE_M);
+  if (nextS < 0 || nextS >= TILE_M) {
+    const carry = Math.floor(nextS / TILE_M);
+    nextS = floorMod(nextS, TILE_M);
     const sumTs0 = nextTs0 + carry;
     nextTs0 =
       sumTs0 >= 0 && sumTs0 < tilesAround0
@@ -88,7 +89,7 @@ export function writeNormalizedTileSFast(
         : floorMod(sumTs0, tilesAround0);
   }
   let f32S = Math.fround(nextS);
-  if (f32S >= TILE_BASE_M) {
+  if (f32S >= TILE_M) {
     f32S = 0;
     const bumped = nextTs0 + 1;
     nextTs0 = bumped < tilesAround0 ? bumped : floorMod(bumped, tilesAround0);
@@ -151,7 +152,7 @@ export function stepCreaturesTsFast(
   const cacheHas = groundCache.hasGround;
 
   const halfC = circumferenceM * 0.5;
-  const tiles = circumferenceM / TILE_BASE_M;
+  const tiles = circumferenceM / TILE_M;
   const halfTiles = tiles * 0.5;
 
   // Pass 1a: project relS/relU, compute bucket, tally counts.
@@ -414,9 +415,10 @@ export function stepCreaturesTsFast(
 
     let gH = cacheGroundH[i] as number;
     const rawCacheDs = Math.abs(nextS - (cacheLastS[i] as number));
-    const cacheDs = Math.min(rawCacheDs, TILE_BASE_M - rawCacheDs);
+    const cacheDs = Math.min(rawCacheDs, TILE_M - rawCacheDs);
     const cacheDu = Math.abs(nextU - (cacheLastU[i] as number));
-    if (!cacheHas[i] || cacheDs + cacheDu > 0.8) {
+    const cacheThresh = plan === 'glider' ? 8.0 : 0.8;
+    if (!cacheHas[i] || cacheDs + cacheDu > cacheThresh) {
       if (ground) {
         const sampled = ground.heightAt(nextTs0, nextS, nextU);
         gH = Number.isFinite(sampled) ? sampled : gH;
