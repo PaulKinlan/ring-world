@@ -335,4 +335,15 @@ describe('M3 Climate Option B 3L+3W window dryness & 24-generator profiles', () 
       RangeError,
     );
   });
+
+  it('serves a curated topopolis-v1 climate profile distinct from oneill-habitat-v1', () => {
+    expect(hasCuratedClimateProfile('topopolis-v1')).toBe(true);
+    const topo = resolveGeneratorClimateProfile('topopolis-v1');
+    const oneill = resolveGeneratorClimateProfile('oneill-habitat-v1');
+    expect(topo.generatorId).toBe('topopolis-v1');
+    expect(topo.tempOffsetC).toBe(-2);
+    expect(topo.rainScale).toBe(1.28);
+    expect(topo.rainFloorFactor).toBe(0.24);
+    expect(topo).not.toEqual({ ...oneill, generatorId: 'topopolis-v1' });
+  });
 });

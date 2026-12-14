@@ -231,6 +231,15 @@ const GENERATOR_HYDROLOGY_PROFILES: Readonly<Record<string, GeneratorHydrologyPr
       coastalExposure: 0.7,
       summary: 'Closed-cylinder axial streams, landscaped valley lakes, and end-cap return basins.',
     }),
+    'topopolis-v1': Object.freeze({
+      generatorId: 'topopolis-v1',
+      regime: 'engineered-canal',
+      freshwaterScale: 1.75,
+      cascadeScale: 1.15,
+      coastalExposure: 0.35,
+      summary:
+        'Four alternating counter-flowing axial freshwater rivers, gorge surges, and lateral transfer spillways.',
+    }),
     'salt-flats-v1': Object.freeze({
       generatorId: 'salt-flats-v1',
       regime: 'arid-oasis',
