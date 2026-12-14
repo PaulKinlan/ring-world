@@ -178,8 +178,9 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
 
   it('builds a welded outward-CW smooth-lathed 3D procedural artifact mesh containing all 3 semantic part tags', () => {
     const mesh = buildArtifactMesh();
-    expect(mesh.vertexCount).toBeGreaterThan(400);
+    expect(mesh.vertexCount).toBeGreaterThan(1400);
     expect(mesh.vertexCount).toBeLessThan(65_535);
+    expect(mesh.indexCount).toBeGreaterThan(4000);
     expect(mesh.indexCount).toBeGreaterThan(mesh.vertexCount * 2);
     expect(mesh.indexCount % 3).toBe(0);
     expect(mesh.vertices.length).toBe(mesh.vertexCount * ARTIFACT_VERTEX_FLOATS);
