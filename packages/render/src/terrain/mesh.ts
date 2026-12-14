@@ -68,18 +68,25 @@ export function buildTerrainGridMesh(quads = TILE_QUADS): TerrainGridMesh {
   let k = 0;
 
   // Surface triangles: diagonal (v00, v11), both pointing +z.
-  for (let j = 0; j < quads; j++) {
-    for (let i = 0; i < quads; i++) {
-      const v00 = j * vertsPerSide + i;
-      const v10 = v00 + 1;
-      const v01 = v00 + vertsPerSide;
-      const v11 = v01 + 1;
-      indices[k++] = v00;
-      indices[k++] = v10;
-      indices[k++] = v11;
-      indices[k++] = v00;
-      indices[k++] = v11;
-      indices[k++] = v01;
+  // Emit in 8-quad-wide vertical strips (9 vertices per strip row) so every quad re-uses its
+  // top-edge vertices from the GPU post-transform vertex cache (~1.12x vs ~2.0x ACMR, #5834).
+  const stripQuads = 8;
+  for (let i0 = 0; i0 < quads; i0 += stripQuads) {
+    const iEnd = Math.min(quads, i0 + stripQuads);
+    for (let j = 0; j < quads; j++) {
+      const row = j * vertsPerSide;
+      for (let i = i0; i < iEnd; i++) {
+        const v00 = row + i;
+        const v10 = v00 + 1;
+        const v01 = v00 + vertsPerSide;
+        const v11 = v01 + 1;
+        indices[k++] = v00;
+        indices[k++] = v10;
+        indices[k++] = v11;
+        indices[k++] = v00;
+        indices[k++] = v11;
+        indices[k++] = v01;
+      }
     }
   }
 
@@ -180,18 +187,24 @@ export function buildTerrainCoarseIndices(quads = TILE_QUADS, step = 2): Uint16A
   const indices = new Uint16Array((coarseQuads * coarseQuads * 2 + 4 * coarseQuads * 2) * 3);
   let k = 0;
 
-  for (let j = 0; j < quads; j += step) {
-    for (let i = 0; i < quads; i += step) {
-      const v00 = j * vertsPerSide + i;
-      const v10 = v00 + step;
-      const v01 = v00 + step * vertsPerSide;
-      const v11 = v01 + step;
-      indices[k++] = v00;
-      indices[k++] = v10;
-      indices[k++] = v11;
-      indices[k++] = v00;
-      indices[k++] = v11;
-      indices[k++] = v01;
+  // Cache-blocked 8-coarse-quad strips keep row stride at 9 vertices inside the GPU PTVC (#5834).
+  const coarseStripSpan = 8 * step;
+  for (let i0 = 0; i0 < quads; i0 += coarseStripSpan) {
+    const iEnd = Math.min(quads, i0 + coarseStripSpan);
+    for (let j = 0; j < quads; j += step) {
+      const row = j * vertsPerSide;
+      for (let i = i0; i < iEnd; i += step) {
+        const v00 = row + i;
+        const v10 = v00 + step;
+        const v01 = v00 + step * vertsPerSide;
+        const v11 = v01 + step;
+        indices[k++] = v00;
+        indices[k++] = v10;
+        indices[k++] = v11;
+        indices[k++] = v00;
+        indices[k++] = v11;
+        indices[k++] = v01;
+      }
     }
   }
 

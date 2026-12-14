@@ -1,9 +1,9 @@
 // Lazy-loaded `?flags=flag-hub` Milestone Flag Explorer controller (docs/tasks/web-flag-hub-flag.md, #1413).
+import { FLAG_HUB_CATALOG } from 'virtual:arcward-flag-hub-catalog';
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
-import { allFlags } from '../skeleton/flags.ts';
 import {
   isFlagDisabled,
   resolveBareRootWorkerFlags,
@@ -365,7 +365,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
     // The page's own flag files and defaults are already in the main bundle, so the true
     // on/off state is known before the panel can be opened.
     try {
-      const loaded = allFlags();
+      const loaded = FLAG_HUB_CATALOG;
       const built: FlagCatalogEntry[] = loaded.map((f) => ({
         name: f.name,
         task: f.task,

@@ -14,6 +14,7 @@ import {
   SHARED_EDIT_MAX_REGION_COORD,
   SHARED_EDIT_MIN_DIG_RADIUS_M,
   type SharedEditDeltaEventDetail,
+  type SharedEditOpInput,
   shouldToggleSharedEditsHud,
   validateClientSharedEditOp,
   wrapSharedEditAbsS,
@@ -151,6 +152,59 @@ describe('apps/web/src/shared-edits', () => {
     if (goodDig.ok) {
       expect(goodDig.value.chunk).toEqual({ chunkX: 3, chunkY: 0, chunkZ: 0 });
     }
+  });
+
+  it('canonicalizes smooth like D1 and retains the target when replaying flatten', () => {
+    const pos = { ts0: 0, s: 120, u: 20, h: 5.1236 };
+    const payload = { pos, radiusM: 1.5 };
+    const defaults = { authorId: 'player-1', clientOpId: 'op-1', simTimeS: 10 };
+    const input = { kind: 'dig', action: 'smooth', entityId: 'd1', payload } as const;
+    const validate = (op: SharedEditOpInput) => validateClientSharedEditOp(op, 262_144, defaults);
+
+    expect(validate(input)).toMatchObject({
+      ok: true,
+      value: { action: 'flatten', payload: { targetHM: 5.124 } },
+    });
+    for (const action of ['smooth', 'flatten'] as const) {
+      expect(
+        validate({ ...input, action, payload: { ...payload, targetHM: -2.3451 } }),
+      ).toMatchObject({
+        ok: true,
+        value: { action: 'flatten', payload: { targetHM: -2.345 } },
+      });
+      for (const targetHM of [null, '5', NaN, Infinity, -10_000_001]) {
+        expect(validate({ ...input, action, payload: { ...payload, targetHM } }).ok).toBe(false);
+      }
+    }
+    const legacy = validate({ ...input, action: 'flatten' });
+    expect(legacy.ok).toBe(true);
+    if (legacy.ok) expect(Object.hasOwn(legacy.value.payload, 'targetHM')).toBe(false);
+  });
+
+  it('keeps the server flatten height in the confirmed overlay after a chunk pull', async () => {
+    const pos = { ts0: 0, s: 120, u: 20, h: 5 };
+    const op = {
+      seq: 1,
+      kind: 'dig',
+      action: 'flatten',
+      entityId: 'd1',
+      clientOpId: 'remote-1',
+      authorId: 'player-1',
+      payload: { pos, radiusM: 1.5, strength: 1, targetHM: 0 },
+    };
+    const client = createSharedEditsClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-arch',
+      circumferenceM: 262_144,
+      authorId: 'player-2',
+      sharedMode: true,
+      pollIntervalMs: 0,
+      fetchFn: async () => Response.json({ snapshot: null, ops: [op], nextSeq: 1 }),
+    });
+    client.setPosition(pos);
+    await client.pullChunk({ chunkX: 3, chunkY: 0, chunkZ: 0 });
+    expect(client.activeOps()).toMatchObject([{ ...op, state: 'confirmed' }]);
+    client.stop();
   });
 
   it('enforces strict /r/ zero-network silence while preserving pure local overlay & undo', async () => {
@@ -652,5 +706,99 @@ describe('apps/web/src/shared-edits', () => {
       serverSynced: false,
     });
     nullClient.stop();
+  });
+
+  it('omits explorer-local from POST /edits and rollback bodies before ack while reconciling overlay (#5939)', async () => {
+    const sentBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (init?.method === 'POST' && typeof init.body === 'string') {
+        const parsed = JSON.parse(init.body) as Record<string, unknown>;
+        sentBodies.push({ url, body: parsed });
+        if (url.endsWith('/edits')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              op: {
+                seq: 1,
+                kind: 'dig',
+                action: 'carve',
+                entityId: parsed.entityId,
+                clientOpId: parsed.clientOpId,
+                authorId: 'p_00112233445566778899aabbccddeeff',
+                authorKind: 'human',
+                simTimeS: 4,
+                rs: 0,
+                ru: 0,
+                chunkX: parsed.chunkX,
+                chunkY: parsed.chunkY,
+                chunkZ: parsed.chunkZ,
+                payload: parsed.payload,
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const client = createSharedEditsClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-arch',
+      circumferenceM: 262_144,
+      sharedMode: true,
+      fetchFn,
+      pollIntervalMs: 0,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+
+    const pos: RingPos = { ts0: 0, s: 120, u: 10, h: 4 };
+    client.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'e-first',
+      clientOpId: 'op-first',
+      payload: { pos, radiusM: 1.0 },
+    });
+    // Local overlay keeps explorer-local prior to ack so rollback/migration stay intact.
+    expect(client.activeOps()[0]?.authorId).toBe('explorer-local');
+
+    await client.rollbackAuthorEdits('explorer-local');
+    expect(sentBodies[0]?.url).toContain('/edits/rollback');
+    expect(sentBodies[0]?.body).toEqual({});
+    expect(JSON.stringify(sentBodies[0]?.body)).not.toContain('explorer-local');
+
+    client.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'e-second',
+      clientOpId: 'op-second',
+      payload: { pos, radiusM: 1.0 },
+    });
+    const flushRes = await client.flushQueue();
+    expect(flushRes.sent).toBe(1);
+    const editPost = sentBodies.find((b) => b.url.endsWith('/edits'));
+    expect(editPost).toBeDefined();
+    expect('authorId' in (editPost?.body ?? {})).toBe(false);
+    expect('authorKind' in (editPost?.body ?? {})).toBe(false);
+    expect(JSON.stringify(editPost?.body)).not.toContain('explorer-local');
+
+    // Subsequent edits after server ack send the reconciled verified authorId/authorKind.
+    client.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'e-third',
+      clientOpId: 'op-third',
+      payload: { pos, radiusM: 1.0 },
+    });
+    await client.flushQueue();
+    const postAck = sentBodies.filter((b) => b.url.endsWith('/edits'))[1];
+    expect(postAck?.body.authorId).toBe('p_00112233445566778899aabbccddeeff');
+    expect(postAck?.body.authorKind).toBe('human');
+    client.stop();
   });
 });

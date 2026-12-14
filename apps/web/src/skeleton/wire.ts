@@ -119,14 +119,7 @@ export function resolveSkeletonDefaultFlags(
     requested && typeof requested.has === 'function' ? requested : new Set<string>();
   const hifiRequested = safeReq.has('render-hifi');
   const hifiDisabled = !hifiRequested && isFlagDisabled(safeReq, 'render-hifi');
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const add = (f: string) => {
-    if (!seen.has(f)) {
-      seen.add(f);
-      out.push(f);
-    }
-  };
+  const out = new Set<string>();
   // The living ring and the scenery draw on top of the M1.5 stack, so they go when that stack
   // goes; a group's policy (`default-flags.ts`) also says whether a low-quality start and its own
   // umbrella opt-out drop it.
@@ -139,17 +132,19 @@ export function resolveSkeletonDefaultFlags(
     if (policy.umbrella !== undefined && isFlagDisabled(safeReq, policy.umbrella)) continue;
     for (const f of DEFAULT_FLAGS_BY_GROUP[group]) {
       if (isFlagDisabled(safeReq, f)) continue;
-      add(f);
+      out.add(f);
     }
   }
   const extras = [
+    // The drone edits collision in sim; mount the matching page and render bridges too.
+    ...(safeReq.has('sidekick') && !isFlagDisabled(safeReq, 'sidekick') ? ['digging'] : []),
     ...(hifiRequested ? M15_HIFI_VISUAL_FLAGS : []),
     ...(safeReq.has(SCENERY_UMBRELLA) ? SCENERY_EXTRAS_FLAGS : []),
   ];
   for (const f of extras) {
-    if (!isFlagDisabled(safeReq, f)) add(f);
+    if (!isFlagDisabled(safeReq, f)) out.add(f);
   }
-  return out;
+  return [...out];
 }
 
 /** `resolveSkeletonDefaultFlags` for this browser and link: asks `startsOnLowQuality` itself. */
@@ -160,13 +155,21 @@ export function resolveBrowserDefaultFlags(
 ): string[] {
   const safeReq: ReadonlySet<string> =
     requested && typeof requested.has === 'function' ? requested : new Set<string>();
-  let lowStart = false;
+  return resolveSkeletonDefaultFlags(safeReq, {
+    lowStart: lowQuality(search, safeReq, qualityOpts),
+  });
+}
+
+function lowQuality(
+  search: string,
+  requested: ReadonlySet<string>,
+  opts?: LowStartQualityOptions,
+): boolean {
   try {
-    lowStart = startsOnLowQuality(search, safeReq, undefined, qualityOpts);
+    return startsOnLowQuality(search, requested, undefined, opts);
   } catch {
-    lowStart = false;
+    return false;
   }
-  return resolveSkeletonDefaultFlags(safeReq, { lowStart });
 }
 
 /**
@@ -224,59 +227,40 @@ export function resolveSkeletonWorkerFlags(opts: {
   readonly requested: ReadonlySet<string>;
   readonly defaults: readonly string[];
   readonly on: readonly FeatureFlag[];
-  readonly extraWorkerFlags?: readonly string[];
-  readonly hud?: boolean;
+  readonly extraWorkerFlags?: readonly string[] | undefined;
+  readonly hud?: boolean | undefined;
 }): SkeletonWorkerFlagsResolution {
   const lazyWorkerFlags = resolveBareRootWorkerFlags(opts.requested, opts.hud);
   const sceneryGateFlags = resolveSceneryLowQualityGateFlags(opts.requested, opts.defaults);
   const craftNeedsModelsPass =
     !isFlagDisabled(opts.requested, 'models') &&
     (lazyWorkerFlags.includes('craft') || opts.on.some((f) => f.name === 'craft'));
-  const workerFlags: string[] = [];
-  const seenWorkerFlags = new Set<string>();
   const extraWorkerFlags = Array.isArray(opts.extraWorkerFlags) ? opts.extraWorkerFlags : [];
-  for (const f of [
+  const combined = new Set([
     ...extraWorkerFlags,
     ...opts.defaults,
     ...lazyWorkerFlags,
     ...sceneryGateFlags,
-  ]) {
-    if (!seenWorkerFlags.has(f)) {
-      seenWorkerFlags.add(f);
-      workerFlags.push(f);
-    }
-  }
-  if (craftNeedsModelsPass && !seenWorkerFlags.has('models')) {
-    seenWorkerFlags.add('models');
-    workerFlags.push('models');
-  }
-  return { lazyWorkerFlags, sceneryGateFlags, craftNeedsModelsPass, workerFlags };
+  ]);
+  if (craftNeedsModelsPass) combined.add('models');
+  return { lazyWorkerFlags, sceneryGateFlags, craftNeedsModelsPass, workerFlags: [...combined] };
 }
 
 export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFlag[]): Skeleton {
   const loc = opts.location ?? globalThis.location;
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
-  const defaults = resolveBrowserDefaultFlags(requested, search, {
-    ...(opts.quality !== undefined ? { quality: opts.quality } : {}),
-    ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
-  });
+  const lowStart = lowQuality(search, requested, opts);
+  const defaults = resolveSkeletonDefaultFlags(requested, { lowStart });
   const on = flagsOn([...requested, ...defaults], flags ?? bootFlagPlaceholders());
-  const {
-    lazyWorkerFlags,
-    craftNeedsModelsPass,
-    workerFlags: combinedWorkerFlags,
-  } = resolveSkeletonWorkerFlags({
+  const { craftNeedsModelsPass, workerFlags } = resolveSkeletonWorkerFlags({
     requested,
     defaults,
     on,
-    ...(Array.isArray(opts.workerFlags) ? { extraWorkerFlags: opts.workerFlags } : {}),
-    ...(opts.hud !== undefined ? { hud: opts.hud } : {}),
+    extraWorkerFlags: opts.workerFlags,
+    hud: opts.hud,
   });
-  const boot: AppOptions = {
-    ...opts,
-    workerFlags: combinedWorkerFlags,
-  };
+  const boot: AppOptions = { ...opts, workerFlags };
   const stops: Array<() => void> = [];
   const staleChunk = installStaleChunkRecovery();
   stops.push(() => staleChunk.stop());
@@ -291,15 +275,13 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
   }
   let renderWorker: Worker | null = null;
   let simWorker: Worker | null = null;
-  if (lazyWorkerFlags.length > 0 || craftNeedsModelsPass) {
-    const configuredWorkers = boot.workers ?? defaultWorkers;
-    boot.workers = (kind, index) => {
-      const worker = configuredWorkers(kind, index);
-      if (kind === 'render' && !renderWorker) renderWorker = worker;
-      else if (kind === 'sim' && !simWorker) simWorker = worker;
-      return worker;
-    };
-  }
+  const configuredWorkers = boot.workers ?? defaultWorkers;
+  boot.workers = (kind, index) => {
+    const worker = configuredWorkers(kind, index);
+    if (kind === 'render' && !renderWorker) renderWorker = worker;
+    else if (kind === 'sim' && !simWorker) simWorker = worker;
+    return worker;
+  };
   const closePort = (port: MessagePort): void => {
     try {
       port.close();
@@ -319,7 +301,9 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
       return null;
     }
   };
-  const modelsFlagActive = on.some((f) => f.name === 'models');
+  const names = on.map((f) => f.name);
+  const activeFlagNames = new Set(names);
+  const modelsFlagActive = activeFlagNames.has('models');
   const openRenderPort = (token: BareRenderPortToken): MessagePort | null => {
     if (
       token === '__arcwardModelsPort' &&
@@ -331,10 +315,7 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
   };
   const openSimPort = (token: BareSimPortToken): MessagePort | null =>
     openWorkerPort(simWorker, token);
-  let app: App;
-  try {
-    app = startApp(boot);
-  } catch (err) {
+  const stopBindings = () => {
     stopped = true;
     for (const s of stops.splice(0).reverse()) {
       try {
@@ -343,14 +324,19 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
         obs.error(e, { kind: 'skeleton.stop' });
       }
     }
+  };
+  let app: App;
+  try {
+    app = startApp(boot);
+  } catch (err) {
+    stopBindings();
     throw err;
   }
-  if (on.length > 0) obs.event('skeleton.flags', { on: on.map((f) => f.name).join(',') });
+  if (names.length) obs.event('skeleton.flags', { on: names.join(',') });
 
   const hideSkeletonHud = opts.hud === false || on.some((f) => f.replacesSkeletonHud);
   const enableBareLaunchers =
-    opts.hud !== false && on.some((f) => f.name === 'ui-onboarding-and-privacy');
-  const activeFlagNames = new Set(on.map((f) => f.name));
+    opts.hud !== false && activeFlagNames.has('ui-onboarding-and-privacy');
   const explicitFlagNames = new Set(Array.isArray(app.address?.flags) ? app.address.flags : []);
   const reportLazy = (err: unknown, kind: string): void => {
     if (!staleChunk.handleError(err, kind)) obs.error(err, { kind });
@@ -368,6 +354,25 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
           statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
         );
       }
+      const attachOption = <T>(load: Promise<T>, bind: (m: T) => () => void, kind: string) => {
+        void load
+          .then((m) => {
+            if (!stopped) stops.push(bind(m));
+          })
+          .catch((err: unknown) => reportLazy(err, kind));
+      };
+      void app.firstFrame?.then(
+        () => {
+          const worker = renderWorker;
+          if (!stopped && worker)
+            attachOption(
+              import('../options-drawer/life-density.ts'),
+              (m) => m.connectLifeDensity(worker, search, lowStart),
+              'life-density.load',
+            );
+        },
+        () => {},
+      );
       const loadedFlags = lazyFlagsPromise ? await lazyFlagsPromise : on;
       if (stopped) return false;
       const appliedResult = applyFlagsStaggered(loadedFlags, app, {
@@ -382,21 +387,21 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
       void yieldAnimationFrame().then(() => {
         if (stopped) return;
         if (opts.hud !== false) {
-          void import('../save-registry/persistence-ui.ts')
-            .then(({ attachStoragePersistenceOptions }) => {
-              if (!stopped) stops.push(attachStoragePersistenceOptions());
-            })
-            .catch((err: unknown) => reportLazy(err, 'storage-persistence.load'));
-          void import('../options-drawer/bindings-editor.ts')
-            .then(({ attachBindingsEditorOptions }) => {
-              if (!stopped) stops.push(attachBindingsEditorOptions({ input: app.input }));
-            })
-            .catch((err: unknown) => reportLazy(err, 'bindings-editor.load'));
-          void import('../glass-hud/options-toggle.ts')
-            .then((m) => {
-              if (!stopped) stops.push(m.attachGlassHudOptionsToggle({ activeFlags: app.flags }));
-            })
-            .catch((e: unknown) => staleChunk.handleError(e, 'glass-hud-options.load'));
+          attachOption(
+            import('../save-registry/persistence-ui.ts'),
+            (m) => m.attachStoragePersistenceOptions(),
+            'storage-persistence.load',
+          );
+          attachOption(
+            import('../options-drawer/bindings-editor.ts'),
+            (m) => m.attachBindingsEditorOptions({ input: app.input }),
+            'bindings-editor.load',
+          );
+          attachOption(
+            import('../glass-hud/options-toggle.ts'),
+            (m) => m.attachGlassHudOptionsToggle({ activeFlags: app.flags }),
+            'glass-hud-options.load',
+          );
         }
         if (enableBareLaunchers) {
           let launchersCtrl: BareLaunchersController | undefined;
@@ -465,14 +470,7 @@ export function startSkeleton(opts: SkeletonOptions, flags?: readonly FeatureFla
     applied,
     stop() {
       if (stopped) return;
-      stopped = true;
-      for (const s of stops.splice(0).reverse()) {
-        try {
-          s();
-        } catch (e) {
-          obs.error(e, { kind: 'skeleton.stop' });
-        }
-      }
+      stopBindings();
       try {
         app.stop();
       } catch (e) {
@@ -557,6 +555,12 @@ export function statusText(
   return `Flying ${speed} · height ${safeHeight.toFixed(1)} m · ${safePlace} · scroll changes speed, F walks`;
 }
 
+function finitePosition(p: RingPos): boolean {
+  return (
+    Number.isFinite(p.ts0) && Number.isFinite(p.s) && Number.isFinite(p.u) && Number.isFinite(p.h)
+  );
+}
+
 function safeWrappedDeltaS(prev: RingPos, next: RingPos, circumferenceM: number): number {
   try {
     const direct = deltaPosS(prev, next, circumferenceM);
@@ -590,18 +594,7 @@ export function viewSpeedMps(
   if (!prev?.pos || !next?.pos || !Number.isFinite(prev.t) || !Number.isFinite(next.t)) return 0;
   const dtMs = next.t - prev.t;
   if (!(dtMs > 0) || !Number.isFinite(dtMs)) return 0;
-  if (
-    !Number.isFinite(prev.pos.ts0) ||
-    !Number.isFinite(prev.pos.s) ||
-    !Number.isFinite(prev.pos.u) ||
-    !Number.isFinite(prev.pos.h) ||
-    !Number.isFinite(next.pos.ts0) ||
-    !Number.isFinite(next.pos.s) ||
-    !Number.isFinite(next.pos.u) ||
-    !Number.isFinite(next.pos.h)
-  ) {
-    return 0;
-  }
+  if (!finitePosition(prev.pos) || !finitePosition(next.pos)) return 0;
   const ds =
     circumferenceM !== undefined && circumferenceM > 0 && Number.isFinite(circumferenceM)
       ? safeWrappedDeltaS(prev.pos, next.pos, circumferenceM)
@@ -637,11 +630,7 @@ function statusLine(app: App, parent: HTMLElement): () => void {
   const off = app.sim?.on('view', (m) => {
     if (!m?.pos) return;
     const t = performance.now();
-    const finitePos =
-      Number.isFinite(m.pos.ts0) &&
-      Number.isFinite(m.pos.s) &&
-      Number.isFinite(m.pos.u) &&
-      Number.isFinite(m.pos.h);
+    const finitePos = finitePosition(m.pos);
     if (finitePos) {
       const cur = { pos: m.pos, t };
       if (last && t > last.t) {

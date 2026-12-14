@@ -1,39 +1,32 @@
 // Per-world WeakMap runtime state and tick evaluation for `?flags=terminator-weather`
 // (docs/tasks/terminator-microclimate.md, #1106). Zero allocations per tick; completely
 // dormant (`null` state, O(1) no-op) unless `?flags=terminator-weather` is present.
-import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { deltaPosS, floorMod, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { type ClimateSample, climateInto, createClimateSample } from '@arcward/worldgen';
+import { climateInto, createClimateSample } from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
 import { copyPos } from '../core/world.ts';
-import { EYE_HEIGHT_M, isFiniteRingPos } from '../player/capsule.ts';
-import { defaultGroundForRing, isFullRingSpec } from '../player/system.ts';
+import { EYE_HEIGHT_M } from '../player/capsule.ts';
+import { isFiniteRingPos } from '../player/geom.ts';
+import { defaultGroundForRing, isFullRingSpec } from '../player/ring-ground.ts';
 import { getArtificialRepairedMask } from '../survey/artificial-state.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { createTerminatorMicroclimateSample, evaluateTerminatorMicroclimateInto } from './field.ts';
 import {
+  getTerminatorWeatherState,
+  type TerminatorWeatherRuntime,
+  terminatorWeatherEnabled,
+  terminatorWeatherRuntimes,
+} from './store.ts';
+import {
   DEFAULT_TERMINATOR_WEATHER_TUNING,
-  TERMINATOR_WEATHER_FLAG,
   type TerminatorClimateProvider,
-  type TerminatorMicroclimateOptions,
-  type TerminatorMicroclimateSample,
   type TerminatorWeatherPhase,
 } from './types.ts';
 
-interface TerminatorWeatherRuntime {
-  sample: TerminatorMicroclimateSample;
-  hasSample: boolean;
-  climate: ClimateSample;
-  hasClimate: boolean;
-  climateOrigin: RingPos;
-  surfaceH: number;
-  lastRing: RingSpec | null;
-  lastPhase: TerminatorWeatherPhase;
-  climateProvider: TerminatorClimateProvider | null;
-  evalOpts: TerminatorMicroclimateOptions;
-}
+export { getTerminatorWeatherState, terminatorWeatherEnabled };
 
-const runtimes = new WeakMap<World, TerminatorWeatherRuntime>();
+const runtimes = terminatorWeatherRuntimes;
 
 function getOrCreateRuntime(world: World): TerminatorWeatherRuntime {
   let rt = runtimes.get(world);
@@ -86,36 +79,12 @@ function safeEmitPhaseEvent(phase: TerminatorWeatherPhase): void {
   }
 }
 
-/** True when `?flags=terminator-weather` is enabled on `world`. */
-export function terminatorWeatherEnabled(
-  world: { flags: ReadonlySet<string> } | null | undefined,
-): boolean {
-  return Boolean(
-    world?.flags &&
-      typeof world.flags.has === 'function' &&
-      world.flags.has(TERMINATOR_WEATHER_FLAG),
-  );
-}
-
 function clearRuntimeState(rt: TerminatorWeatherRuntime): void {
   rt.hasSample = false;
   rt.hasClimate = false;
   rt.lastRing = null;
   rt.lastPhase = 'none';
   rt.surfaceH = 0;
-}
-
-/**
- * Latest evaluated `TerminatorMicroclimateSample` for `world`, or `null` when
- * `?flags=terminator-weather` is absent, no ring is attached, ring switched, or no tick has run yet.
- */
-export function getTerminatorWeatherState(
-  world: World,
-): Readonly<TerminatorMicroclimateSample> | null {
-  if (!terminatorWeatherEnabled(world) || !world.ring) return null;
-  const rt = runtimes.get(world);
-  if (!rt?.hasSample || rt.lastRing !== world.ring) return null;
-  return rt.sample;
 }
 
 /**

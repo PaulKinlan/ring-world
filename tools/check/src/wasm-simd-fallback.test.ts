@@ -7,10 +7,8 @@ import { scanWasmSimdOpcodes } from './wasm-budget.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
-/** All 8 shipped Fixed-Width 128-bit `v128` SIMD kernels across the repository. */
+/** All 6 shipped Fixed-Width 128-bit `v128` SIMD kernels across the repository. */
 const SHIPPED_SIMD_KERNELS = [
-  'packages/noise/wasm/noise-tile.wasm',
-  'packages/noise/wasm/noise-warp.wasm',
   'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-noise-single.wasm',
   'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-noise-dual.wasm',
   'packages/render/src/atmosphere-hifi/wasm/luts-kernel.wasm',
@@ -20,7 +18,7 @@ const SHIPPED_SIMD_KERNELS = [
 ] as const;
 
 const SCALAR_CONTROL_KERNELS = [
-  'packages/noise/wasm/noise-fractal.wasm',
+  'packages/detmath/wasm/detmath-elem.wasm',
   'packages/worldgen/src/life/placement/wasm/pass2-batch/pass2-prep-prov.wasm',
 ] as const;
 
@@ -171,26 +169,21 @@ const validateScalar = JSON.parse(scalarJson).map((rel) => ({
   rel, valid: WebAssembly.validate(readFileSync(resolve(root, rel))),
 }));
 const imp = (rel) => import(pathToFileURL(resolve(root, rel)).href);
-const [noise, atmos, shadows, fauna, presence] = await Promise.all([
-  imp('packages/noise/src/wasm/runtime.ts'),
+const [atmos, shadows, fauna, presence] = await Promise.all([
   imp('packages/render/src/atmosphere-hifi/wasm/index.ts'),
   imp('packages/render/src/shadows/wasm/runtime.ts'),
   imp('packages/sim/src/fauna/wasm/index.ts'),
   imp('packages/sim/src/presence/wasm/index.ts'),
 ]);
-const tile = Array.from(noise.fbm2Tile(42, 0.25, -0.5, 0.125, 0.125, 4, 4, {
-  octaves: 3, lacunarity: 2, gain: 0.5, firstPeriodX: 16, firstPeriodY: 16,
-}));
 const sN = new Float64Array([0, 0.25, 0.5, 0.875]), uN = new Float64Array([-1, -0.25, 0.25, 1]);
 const phi = new Float64Array(4), chord = new Float64Array(4);
 const usedPresenceWasm = presence.batchOffsetsAndChordsWasm(4, 2e6, 1e5, 0.125, 1000, sN, uN, phi, chord);
 if (!usedPresenceWasm) presence.batchOffsetsAndChordsTs(4, 2e6, 1e5, 0.125, 1000, sN, uN, phi, chord);
 console.log(JSON.stringify({
   validateSimd, validateScalar,
-  noiseWasmActive: noise.isNoiseWasmAvailable(), noiseModulesNull: noise.getNoiseWasmModules() === null,
   atmosWasmActive: atmos.hasAtmosHifiLutsWasmRuntime(), shadowsWasmActive: shadows.hasShadowCascadesWasmRuntime(),
   faunaKernelNull: fauna.getFaunaSteeringWasmKernel() === null, presenceWasmActive: presence.isPresenceWasmActive(),
-  usedPresenceWasm, tile, phi: Array.from(phi), chord: Array.from(chord),
+  usedPresenceWasm, phi: Array.from(phi), chord: Array.from(chord),
 }));
 `;
 
@@ -251,14 +244,12 @@ describe('WASM SIMD fallback and Fixed-Width v128 edge-case parity', () => {
     }
 
     expect([
-      noSimd.noiseWasmActive,
-      noSimd.noiseModulesNull,
       noSimd.atmosWasmActive,
       noSimd.shadowsWasmActive,
       noSimd.faunaKernelNull,
       noSimd.presenceWasmActive,
       noSimd.usedPresenceWasm,
-    ]).toEqual([false, true, false, false, true, false, false]);
+    ]).toEqual([false, false, true, false, false]);
 
     // pass2-batch/runtime.ts (Vite-glob consumer) guards module compilation inside try/catch -> null.
     const pass2Src = readFileSync(
@@ -268,10 +259,8 @@ describe('WASM SIMD fallback and Fixed-Width v128 edge-case parity', () => {
     expect(pass2Src).toMatch(/try\s*\{[\s\S]*new WebAssembly\.Module[\s\S]*\}\s*catch/);
 
     // Bit-exact parity between live Fixed-Width v128 SIMD kernels and no-SIMD pure-TS fallbacks.
-    expect(withSimd.noiseWasmActive).toBe(true);
     expect(withSimd.presenceWasmActive).toBe(true);
     expect(withSimd.usedPresenceWasm).toBe(true);
-    expect(noSimd.tile).toEqual(withSimd.tile);
     expect(noSimd.phi).toEqual(withSimd.phi);
     expect(noSimd.chord).toEqual(withSimd.chord);
   });

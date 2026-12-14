@@ -28,3 +28,15 @@ declare module 'virtual:arcward-default-flags-lazy' {
 declare module 'virtual:arcward-optin-flags-lazy' {
   export const OPTIN_LAZY_FLAGS: readonly import('./flag-helpers.ts').FeatureFlag[];
 }
+
+declare module 'virtual:arcward-flag-hub-catalog' {
+  export interface FlagHubCatalogRecord {
+    readonly name: string;
+    readonly task: string;
+    readonly turnsOn: string;
+    readonly defaultEnabled?: boolean;
+    readonly hub?: import('./flag-helpers.ts').FlagHubListing;
+  }
+
+  export const FLAG_HUB_CATALOG: readonly FlagHubCatalogRecord[];
+}

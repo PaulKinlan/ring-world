@@ -1,6 +1,7 @@
 // Curated web Flag Hub v2 presets, catalog descriptions, and live hotkey guides
 // (Refs #1413, #1644, #331, #3598). Layered cleanly atop `@arcward/ui` defaults without altering
 // upstream package constants or `demos/m2-m6-showcase` preset IDs.
+import { FLAG_HUB_CATALOG, type FlagHubCatalogRecord } from 'virtual:arcward-flag-hub-catalog';
 import {
   FLAG_HUB_PRESETS,
   type FlagHubDetail,
@@ -8,7 +9,7 @@ import {
   type FlagHubPreset,
   normalizeFlagHubDetail,
 } from '@arcward/ui';
-import { allFlags, type FeatureFlag, type FlagHubListing } from '../skeleton/flags.ts';
+import type { FlagHubListing } from '../skeleton/flag-helpers.ts';
 
 export interface FlagHubCatalogInput {
   readonly name: string;
@@ -425,7 +426,7 @@ function formatFlagLabel(flagName: string): string {
 }
 
 /** The Flag Hub entry for a flag that declares a `hub` listing in its own file. */
-function entryOf(flag: FeatureFlag, hub: FlagHubListing): FlagHubEntry {
+function entryOf(flag: FlagHubCatalogRecord, hub: FlagHubListing): FlagHubEntry {
   return {
     id: flag.name,
     label: hub.label,
@@ -436,14 +437,14 @@ function entryOf(flag: FeatureFlag, hub: FlagHubListing): FlagHubEntry {
 }
 
 /**
- * The entries the Flag Hub lists: flags that declare a `hub` listing first (in `allFlags()` order), then the render-pass spectacles, then every other discovered flag under "Other" with a label made from its name.
+ * The entries the Flag Hub lists: flags that declare a `hub` listing first (in catalog order), then the render-pass spectacles, then every other discovered flag under "Other" with a label made from its name.
  */
 export function buildWebEntries(
   discoveredFlags: readonly FlagHubCatalogInput[] = [],
 ): readonly FlagHubEntry[] {
   const out: FlagHubEntry[] = [];
   const seen = new Set<string>();
-  for (const flag of allFlags()) {
+  for (const flag of FLAG_HUB_CATALOG) {
     if (flag.hub === undefined) continue;
     out.push(entryOf(flag, flag.hub));
     seen.add(flag.name);

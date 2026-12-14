@@ -37,6 +37,8 @@ import {
   ringContext,
   sectorFeatures,
 } from '@arcward/worldgen';
+import { createTrustedModuleWorker } from '../skeleton/trusted-types.ts';
+import worldgenWorkerUrl from '../workers/worldgen.ts?worker&url';
 import { type Place, sectorOf } from '../world.ts';
 import { seedWorkerDetmath } from './detmath-seed.ts';
 import { findStartPlace } from './start-view-client.ts';
@@ -119,14 +121,14 @@ export function createSectorFeatureWorkerPool(
 ): SectorFeatureWorkerPool | null {
   if (typeof Worker === 'undefined') return null;
   const worker = seedWorkerDetmath(
-    new Worker(new URL('../workers/worldgen.ts', import.meta.url), {
-      type: 'module',
-      name: 'sector-landing-gen',
-    }),
+    createTrustedModuleWorker(worldgenWorkerUrl, 'sector-landing-gen'),
   );
   const jobsCh = new MessageChannel();
   const obsCh = new MessageChannel();
-  const pool = new JobPool<GenJob, GenResult>([jobsCh.port1], { maxInFlightPerWorker: 1 });
+  const pool = new JobPool<GenJob, GenResult>([jobsCh.port1], {
+    maxInFlightPerWorker: 1,
+    onError: (err) => obs.errorFrom(err, { kind: 'transport', channel: 'start-view' }),
+  });
   let disposed = false;
   const dispose = () => {
     if (disposed) return;

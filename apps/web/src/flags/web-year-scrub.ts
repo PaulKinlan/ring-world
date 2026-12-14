@@ -6,12 +6,15 @@
 import { defaultWorkers } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import type { YearScrubController } from '../year-scrub/boot.ts';
+import { isSeasonLookPreviewAllowed } from '../year-scrub/model.ts';
 
 export const YEAR_SCRUB_FLAG = 'year-scrub';
+export { isSeasonLookPreviewAllowed };
 
 interface PendingBoot {
   readonly port1: MessagePort | null;
   readonly port2: MessagePort | null;
+  readonly workerFlags: readonly string[] | undefined;
   transferred: boolean;
   claimed: boolean;
 }
@@ -36,6 +39,7 @@ const flag: FeatureFlag = {
     const entry: PendingBoot = {
       port1: channel?.port1 ?? null,
       port2: channel?.port2 ?? null,
+      workerFlags: opts.workerFlags,
       transferred: false,
       claimed: false,
     };
@@ -67,6 +71,7 @@ const flag: FeatureFlag = {
     const entry = pending.shift();
     if (entry) entry.claimed = true;
     const renderPort = entry?.port1 ?? null;
+    const seasonLookEnabled = isSeasonLookPreviewAllowed(entry?.workerFlags, app.address?.flags);
     let stopped = false;
     let controller: YearScrubController | undefined;
     void import('../year-scrub/boot.ts').then(
@@ -75,7 +80,7 @@ const flag: FeatureFlag = {
           closeQuietly(renderPort);
           return;
         }
-        controller = attachYearScrub(app, { renderPort });
+        controller = attachYearScrub(app, { renderPort, seasonLookEnabled });
       },
       () => {
         // An optional feature: a failed load never stops the game.

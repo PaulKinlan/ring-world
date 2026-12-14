@@ -69,6 +69,10 @@ describe('light WAT/WASM kernel (#1599)', () => {
     const mod = new WebAssembly.Module(bytes);
     expect(WebAssembly.Module.imports(mod)).toHaveLength(0);
     expect(hasLightWasmRuntime()).toBe(true);
+    const inst = new WebAssembly.Instance(mod);
+    const mem = inst.exports.mem as WebAssembly.Memory;
+    expect(mem.buffer.byteLength).toBe(2 * 65_536);
+    expect(() => mem.grow(1)).toThrow(RangeError);
 
     if (hasWat2Wasm()) {
       execFileSync('node', [join(wasmDir, 'build.ts'), '--check'], { stdio: 'pipe' });

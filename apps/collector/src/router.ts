@@ -22,6 +22,10 @@ import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
 import { handlePresenceDo, isPresenceDoPath } from './presence-do/route.ts';
 import { handlePush, isPushPath } from './push/route.ts';
 import { isRingRepairsPath } from './ring-repairs/path.ts';
+import {
+  BENCHMARKS_SUMMARY_ENDPOINT,
+  handleBenchmarksSummary,
+} from './routes/benchmarks-summary.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
 import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
@@ -38,7 +42,7 @@ export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
 const SHARED_DIRECTORY_ENDPOINT = '/_/w/directory';
 const ADMIN_PREFIX = '/admin';
 
-export { MCP_ENDPOINT, PUBLIC_HEALTH_ENDPOINT, WORLD_ENDPOINT_PREFIX };
+export { BENCHMARKS_SUMMARY_ENDPOINT, MCP_ENDPOINT, PUBLIC_HEALTH_ENDPOINT, WORLD_ENDPOINT_PREFIX };
 
 function isAdminPath(pathname: string): boolean {
   return pathname === ADMIN_PREFIX || pathname.startsWith(`${ADMIN_PREFIX}/`);
@@ -58,6 +62,18 @@ const HASHED_GLB_RE = /\.[0-9a-f]{8}\.glb$/;
 const HASHED_VITE_ASSET_RE = /^\/assets\/.*-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|png|webp|svg|woff2)$/;
 const SW_PATH = '/sw.js';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const PUBLIC_FEED_CACHE_CONTROL = 'public, max-age=300';
+const PUBLIC_HTML_PAGES = new Map<string, string>([
+  ['/changelog', '/changelog/index.html'],
+  ['/changelog/', '/changelog/index.html'],
+  ['/benchmarks', '/benchmarks/index.html'],
+  ['/benchmarks/', '/benchmarks/index.html'],
+]);
+const PUBLIC_STATIC_DATA = new Map<string, string>([
+  ['/changelog.xml', 'application/rss+xml; charset=utf-8'],
+  ['/changelog.json', 'application/json; charset=utf-8'],
+  ['/benchmarks/data.json', 'application/json; charset=utf-8'],
+]);
 
 function contentTypeForSocialImage(pathname: string): string {
   const lower = pathname.toLowerCase();
@@ -327,6 +343,69 @@ function withNoCacheHtml(res: Response, cacheControl = 'no-cache'): Response {
   return out;
 }
 
+async function handlePublicHtmlPage(
+  request: Request,
+  targetPath: string,
+  env: Env,
+): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed();
+  }
+  let res = await env.ASSETS.fetch(new Request(new URL(targetPath, request.url), request));
+  // Wrangler Static Assets auto-trailing-slash redirects `/foo/index.html` -> `/foo/`.
+  if (res.status >= 300 && res.status < 400 && targetPath.endsWith('/index.html')) {
+    await res.body?.cancel().catch(() => {});
+    const dirPath = targetPath.slice(0, -'index.html'.length);
+    res = await env.ASSETS.fetch(new Request(new URL(dirPath, request.url), request));
+  }
+  if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
+    const out = new Response(null, res);
+    out.headers.set('Cache-Control', 'no-cache');
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (!res.ok || !ct.startsWith('text/html')) {
+    await res.body?.cancel().catch(() => {});
+    return json({ error: 'not found' }, 404);
+  }
+  const body = request.method === 'HEAD' ? null : res.body;
+  if (request.method === 'HEAD') await res.body?.cancel().catch(() => {});
+  const out = new Response(body, res);
+  out.headers.set('Content-Type', 'text/html; charset=utf-8');
+  out.headers.set('Cache-Control', 'no-cache');
+  return out;
+}
+
+async function handlePublicStaticData(
+  request: Request,
+  contentType: string,
+  env: Env,
+): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed();
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
+    const out = new Response(null, res);
+    out.headers.set('Cache-Control', PUBLIC_FEED_CACHE_CONTROL);
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  // Never serve Wrangler's SPA index.html fallback for missing feeds or benchmark snapshots.
+  if (!res.ok || ct.startsWith('text/html')) {
+    await res.body?.cancel().catch(() => {});
+    return json({ error: 'not found' }, 404);
+  }
+  const body = request.method === 'HEAD' ? null : res.body;
+  if (request.method === 'HEAD') await res.body?.cancel().catch(() => {});
+  const out = new Response(body, res);
+  out.headers.set('Content-Type', contentType);
+  out.headers.set('Cache-Control', PUBLIC_FEED_CACHE_CONTROL);
+  return out;
+}
+
 /** Routes a request; the caller adds the headers. */
 export async function route(request: Request, env: Env): Promise<Response> {
   let parsedUrl: URL;
@@ -389,6 +468,8 @@ export async function route(request: Request, env: Env): Promise<Response> {
         return handleHealth(request, env);
       case OG_CARD_ENDPOINT:
         return handleOgCard(request);
+      case BENCHMARKS_SUMMARY_ENDPOINT:
+        return handleBenchmarksSummary(request, env);
       case DEV_RECENT_ENDPOINT:
         if (env.ENV === 'dev') {
           if (request.method !== 'GET' && request.method !== 'HEAD') return methodNotAllowed();
@@ -415,6 +496,11 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (HASHED_VITE_ASSET_RE.test(pathname)) return handleHashedViteAsset(request, pathname, env);
   // Service Worker script always revalidates so deploys propagate immediately.
   if (pathname === SW_PATH) return handleServiceWorkerAsset(request, env);
+  // Public standalone pages (`/changelog`, `/benchmarks`) and feeds (`/changelog.xml`, `/changelog.json`, `/benchmarks/data.json`, #5630).
+  const publicHtmlTarget = PUBLIC_HTML_PAGES.get(pathname);
+  if (publicHtmlTarget) return handlePublicHtmlPage(request, publicHtmlTarget, env);
+  const publicDataCt = PUBLIC_STATIC_DATA.get(pathname);
+  if (publicDataCt) return handlePublicStaticData(request, publicDataCt, env);
   // Root `/` serves index.html with origin-resolved Open Graph & Twitter Card tags (#4823).
   if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     return serveHtmlWithOgMeta(request, buildHomeOgMeta(parsedUrl), parsedUrl.origin, env);

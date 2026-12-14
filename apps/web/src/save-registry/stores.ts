@@ -166,6 +166,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
   ),
   entry(
     'progress',
+    'world-experiences',
+    `${WEB}/experiences`,
+    'Discovered Signature World Experiences and shareable coordinates, per ring',
+    [local('arcward.experiences.v1')],
+    { perRing: true, maxRecordBytes: 16 * KIB },
+  ),
+  entry(
+    'progress',
     'expedition',
     `${WEB}/expedition`,
     'Expedition goals reached, per ring',

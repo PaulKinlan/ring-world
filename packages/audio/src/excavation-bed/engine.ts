@@ -1,8 +1,8 @@
 // Zero-allocation procedural DSP engine for `arcward-excavation-bed` (27th AudioWorklet, M5).
-// Synthesizes stratum-specific surface crunch, airborne dust scatter (muted in vacuum),
-// solid-conducted tool vibration, builder-alloy harmonic shimmer, and fixed 4-voice
-// fracture bursts + O'Neill Option B Glass-Bay Protection chime ping.
-import { clamp01, clampFinite, flushDenormal } from '../soundscape/dsp.ts';
+// Synthesizes organic, subtle stratum-coupled digging audio: soft damped low earth thud +
+// short band-limited granular soil/gravel/rock scrape + gentle settling grit tail, vacuum-honest
+// solid conduction, delicate builder-alloy shimmer, and O'Neill Option B Glass-Bay Protection ping.
+import { flushDenormal } from '../soundscape/dsp.ts';
 import {
   computeExcavationBedTargets,
   EXCAVATION_BED_MAX_VOICES,
@@ -12,19 +12,28 @@ import {
   type ExcavationBedTargets,
   type ExcavationStratum,
   emptyExcavationBedSample,
-  isExcavationStratum,
   mergeExcavationBedSample,
-  STRATUM_ACOUSTIC_PROFILES,
 } from './types.ts';
+import {
+  type BurstVoice,
+  configureFractureBurstVoice,
+  configureGlassGuardVoice,
+  EXCAVATION_SILENT_EPS,
+  EXCAVATION_TWO_PI,
+  makeBurstVoice,
+  stepBurstVoiceSample,
+} from './voices.ts';
 import {
   EXCAVATION_BED_WASM_MAX_FRAMES,
   type ExcavationBedWasmKernel,
   getExcavationBedWasmKernel,
 } from './wasm/index.ts';
 
-const TWO_PI = Math.PI * 2;
 const SMOOTH_TAU_S = 0.045;
-const SILENT_EPS = 1e-5;
+const BED_GRIT_ALPHA = 0.006;
+const DUST_CENTER_HZ = 1_150;
+const CRUNCH_DAMPING_K = 1.35;
+const DUST_DAMPING_K = 1.45;
 
 function softClipSample(x: number): number {
   const a = Math.abs(x);
@@ -32,44 +41,6 @@ function softClipSample(x: number): number {
   const excess = a - 0.85;
   const limited = 0.85 + (0.14 * excess) / (0.14 + excess);
   return x < 0 ? -limited : limited;
-}
-
-interface BurstVoice {
-  active: boolean;
-  isGlassPing: boolean;
-  env: number;
-  decayPerSample: number;
-  phase1: number;
-  phase2: number;
-  inc1: number;
-  inc2: number;
-  noiseMix: number;
-  panL: number;
-  panR: number;
-  ic1: number;
-  ic2: number;
-  g: number;
-  k: number;
-}
-
-function makeBurstVoice(): BurstVoice {
-  return {
-    active: false,
-    isGlassPing: false,
-    env: 0,
-    decayPerSample: 0.999,
-    phase1: 0,
-    phase2: 0,
-    inc1: 0,
-    inc2: 0,
-    noiseMix: 0,
-    panL: Math.SQRT1_2,
-    panR: Math.SQRT1_2,
-    ic1: 0,
-    ic2: 0,
-    g: 0.1,
-    k: 0.5,
-  };
 }
 
 export class ExcavationBedEngine {
@@ -88,16 +59,18 @@ export class ExcavationBedEngine {
   #solidEnv = 0;
   #alloyEnv = 0;
   #gainEnv = 0.72;
-  #crunchHz = 420;
-  #resHz = 110;
+  #crunchHz = 320;
+  #resHz = 82;
   #pan = 0;
+  #gritL = 0.25;
+  #gritR = 0.25;
 
-  // Oscillator phases for solid tool vibration & builder-alloy fifth shimmer.
+  // Oscillator phases for solid tool body & builder-alloy fifth shimmer.
   #solidPhase = 0;
   #alloyPhase1 = 0;
   #alloyPhase2 = 0;
 
-  // Stereo TPT SVF states for surface crunch and airborne dust scatter.
+  // Stereo TPT SVF states for surface crunch and settling grit scatter.
   #crL1 = 0;
   #crL2 = 0;
   #crR1 = 0;
@@ -178,88 +151,36 @@ export class ExcavationBedEngine {
   }
 
   /**
-   * Triggers a stratum-coupled fracture burst (`soil`, `basalt`, `calcite`, `builderAlloy`).
-   * In hard vacuum, airborne crackle is attenuated down to solid-conducted tool impact.
+   * Triggers a subtle, organic stratum-coupled dig burst (`soil`, `basalt`, `calcite`,
+   * `builderAlloy`): click-free attack + damped pitch-dropping earth thud + short band-limited
+   * granular soil/gravel/rock scrape + settling grit tail.
    */
   triggerFractureBurst(
     stratum: ExcavationStratum = this.#sample.stratum,
     strength = 0.8,
     pan = this.#sample.pan,
   ): boolean {
-    if (this.#targets.masterGain <= 1e-4) return false;
-    const safeStratum = isExcavationStratum(stratum) ? stratum : 'soil';
-    const profile = STRATUM_ACOUSTIC_PROFILES[safeStratum];
-    const amp = clamp01(strength) * (this.#targets.reducedMotion ? 0.55 : 1);
-    if (amp <= 0.01) return false;
-
     const slot = this.#voices[this.#nextVoiceSlot];
     if (!slot) return false;
+    if (!configureFractureBurstVoice(slot, this.#targets, this.#invSr, stratum, strength, pan)) {
+      return false;
+    }
     this.#nextVoiceSlot = (this.#nextVoiceSlot + 1) % EXCAVATION_BED_MAX_VOICES;
-
-    const p = this.#targets.monoAudio ? 0 : clampFinite(pan, -1, 1, 0);
-    const angle = (p + 1) * (Math.PI * 0.25);
-    const vacAtten = this.#targets.inVacuum ? profile.solidConductGain * 0.5 : 1;
-
-    slot.active = true;
-    slot.isGlassPing = false;
-    slot.env = amp * 0.55 * vacAtten;
-    const tauS =
-      safeStratum === 'builderAlloy'
-        ? 0.28
-        : safeStratum === 'calcite'
-          ? 0.22
-          : safeStratum === 'basalt'
-            ? 0.16
-            : 0.12;
-    slot.decayPerSample = Math.exp(-this.#invSr / tauS);
-    slot.phase1 = 0;
-    slot.phase2 = 0;
-    slot.inc1 = TWO_PI * profile.resonanceHz * this.#invSr;
-    slot.inc2 = TWO_PI * profile.resonanceHz * 1.498 * this.#invSr;
-    slot.noiseMix = this.#targets.inVacuum ? 0.15 : 1 - profile.alloyHarmonic * 0.65;
-    slot.panL = Math.cos(angle);
-    slot.panR = Math.sin(angle);
-    slot.ic1 = 0;
-    slot.ic2 = 0;
-    slot.g = Math.tan(Math.PI * Math.min(profile.crunchHz * this.#invSr, 0.42));
-    slot.k = 1 / Math.max(0.5, profile.crunchQ);
     this.#burstCount++;
     return true;
   }
 
   /**
-   * Triggers a crisp crystalline double-harmonic ping when an excavator hits an O'Neill Option B
+   * Triggers a soft crystalline double-harmonic ping when an excavator hits an O'Neill Option B
    * structural glass bay (`Hull Glass Protected — Cannot Excavate Window Bay`).
-   * Conducts solidly through the tool even in thin/vacuum atmospheres.
    */
   triggerGlassGuardPing(strength = 0.85, pan = 0): boolean {
-    if (this.#targets.masterGain <= 1e-4) return false;
-    const amp = clamp01(strength) * (this.#targets.reducedMotion ? 0.55 : 1);
-    if (amp <= 0.01) return false;
-
     const slot = this.#voices[this.#nextVoiceSlot];
     if (!slot) return false;
+    if (!configureGlassGuardVoice(slot, this.#targets, this.#invSr, strength, pan)) {
+      return false;
+    }
     this.#nextVoiceSlot = (this.#nextVoiceSlot + 1) % EXCAVATION_BED_MAX_VOICES;
-
-    const p = this.#targets.monoAudio ? 0 : clampFinite(pan, -1, 1, 0);
-    const angle = (p + 1) * (Math.PI * 0.25);
-
-    slot.active = true;
-    slot.isGlassPing = true;
-    slot.env = amp * 0.48 * (this.#targets.inVacuum ? 0.65 : 1);
-    slot.decayPerSample = Math.exp(-this.#invSr / 0.26);
-    slot.phase1 = 0;
-    slot.phase2 = 0;
-    // Crystalline glass-bay guard interval (880 Hz + 1,318.5 Hz perfect fifth).
-    slot.inc1 = TWO_PI * 880 * this.#invSr;
-    slot.inc2 = TWO_PI * 1_318.5 * this.#invSr;
-    slot.noiseMix = 0;
-    slot.panL = Math.cos(angle);
-    slot.panR = Math.sin(angle);
-    slot.ic1 = 0;
-    slot.ic2 = 0;
-    slot.g = 0.1;
-    slot.k = 0.5;
     this.#glassGuardCount++;
     return true;
   }
@@ -269,6 +190,8 @@ export class ExcavationBedEngine {
     this.#dustEnv = 0;
     this.#solidEnv = 0;
     this.#alloyEnv = 0;
+    this.#gritL = 0.25;
+    this.#gritR = 0.25;
     this.#solidPhase = 0;
     this.#alloyPhase1 = 0;
     this.#alloyPhase2 = 0;
@@ -285,6 +208,9 @@ export class ExcavationBedEngine {
       if (!v) continue;
       v.active = false;
       v.env = 0;
+      v.attackEnv = 0;
+      v.bodyEnv = 0;
+      v.gritEnv = 0;
       v.ic1 = 0;
       v.ic2 = 0;
     }
@@ -311,10 +237,10 @@ export class ExcavationBedEngine {
     if (
       !t.active &&
       !anyVoice &&
-      this.#crunchEnv < SILENT_EPS &&
-      this.#dustEnv < SILENT_EPS &&
-      this.#solidEnv < SILENT_EPS &&
-      this.#alloyEnv < SILENT_EPS
+      this.#crunchEnv < EXCAVATION_SILENT_EPS &&
+      this.#dustEnv < EXCAVATION_SILENT_EPS &&
+      this.#solidEnv < EXCAVATION_SILENT_EPS &&
+      this.#alloyEnv < EXCAVATION_SILENT_EPS
     ) {
       this.#crunchEnv = 0;
       this.#dustEnv = 0;
@@ -331,14 +257,12 @@ export class ExcavationBedEngine {
     this.#pan += (t.pan - this.#pan) * blockAlpha;
 
     const gCr = Math.tan(Math.PI * Math.min(this.#crunchHz * this.#invSr, 0.42));
-    const kCr = 0.45;
-    const a1Cr = 1 / (1 + gCr * (gCr + kCr));
+    const a1Cr = 1 / (1 + gCr * (gCr + CRUNCH_DAMPING_K));
     const a2Cr = gCr * a1Cr;
     const a3Cr = gCr * a2Cr;
 
-    const gDu = Math.tan(Math.PI * Math.min(2_600 * this.#invSr, 0.42));
-    const kDu = 0.85;
-    const a1Du = 1 / (1 + gDu * (gDu + kDu));
+    const gDu = Math.tan(Math.PI * Math.min(DUST_CENTER_HZ * this.#invSr, 0.42));
+    const a1Du = 1 / (1 + gDu * (gDu + DUST_DAMPING_K));
     const a2Du = gDu * a1Du;
     const a3Du = gDu * a2Du;
 
@@ -346,9 +270,9 @@ export class ExcavationBedEngine {
     const panL = Math.cos(panAngle) * Math.SQRT2;
     const panR = Math.sin(panAngle) * Math.SQRT2;
 
-    const solidInc = TWO_PI * (this.#resHz * 0.5) * this.#invSr;
-    const alloyInc1 = TWO_PI * this.#resHz * this.#invSr;
-    const alloyInc2 = TWO_PI * (this.#resHz * 1.498) * this.#invSr;
+    const solidInc = EXCAVATION_TWO_PI * (this.#resHz * 0.5) * this.#invSr;
+    const alloyInc1 = EXCAVATION_TWO_PI * this.#resHz * this.#invSr;
+    const alloyInc2 = EXCAVATION_TWO_PI * (this.#resHz * 1.498) * this.#invSr;
     const alpha = this.#smoothAlpha;
     const mono = t.monoAudio;
 
@@ -383,6 +307,8 @@ export class ExcavationBedEngine {
     let soEnv = this.#solidEnv;
     let alEnv = this.#alloyEnv;
     let gEnv = this.#gainEnv;
+    let gritL = this.#gritL;
+    let gritR = this.#gritR;
     let crL1 = this.#crL1;
     let crL2 = this.#crL2;
     let crR1 = this.#crR1;
@@ -405,11 +331,13 @@ export class ExcavationBedEngine {
 
       const nL = this.#nextNoiseL();
       const nR = mono ? nL : this.#nextNoiseR();
+      gritL += (nL * nL - gritL) * BED_GRIT_ALPHA;
+      gritR = mono ? gritL : gritR + (nR * nR - gritR) * BED_GRIT_ALPHA;
       let sigL = 0;
       let sigR = 0;
 
-      // 1. Stratum surface crunch bandpass.
-      if (crEnv > SILENT_EPS) {
+      // 1. Warm damped granular soil/rock surface crunch (lowpass + bandpass blend, zero whistle).
+      if (crEnv > EXCAVATION_SILENT_EPS) {
         const v3L = nL - crL2;
         const v1L = a1Cr * crL1 + a2Cr * v3L;
         const v2L = crL2 + a2Cr * crL1 + a3Cr * v3L;
@@ -422,12 +350,14 @@ export class ExcavationBedEngine {
         crR1 = 2 * v1R - crR1;
         crR2 = 2 * v2R - crR2;
 
-        sigL += v1L * crEnv * panL * 0.45;
-        sigR += v1R * crEnv * panR * 0.45;
+        const grainL = (v1L * 0.55 + v2L * 0.45) * (0.45 + 1.35 * gritL);
+        const grainR = (v1R * 0.55 + v2R * 0.45) * (0.45 + 1.35 * gritR);
+        sigL += grainL * crEnv * panL * 0.17;
+        sigR += grainR * crEnv * panR * 0.17;
       }
 
-      // 2. Airborne dust scatter (strictly 0 in vacuum).
-      if (duEnv > SILENT_EPS) {
+      // 2. Subtle settling grit / airborne dust scatter (strictly 0 in vacuum).
+      if (duEnv > EXCAVATION_SILENT_EPS) {
         const v3L = nL - duL2;
         const v1L = a1Du * duL1 + a2Du * v3L;
         const v2L = duL2 + a2Du * duL1 + a3Du * v3L;
@@ -440,62 +370,38 @@ export class ExcavationBedEngine {
         duR1 = 2 * v1R - duR1;
         duR2 = 2 * v2R - duR2;
 
-        sigL += v1L * duEnv * 0.28;
-        sigR += v1R * duEnv * 0.28;
+        sigL += v1L * (0.35 + 1.65 * gritL) * duEnv * 0.09;
+        sigR += v1R * (0.35 + 1.65 * gritR) * duEnv * 0.09;
       }
 
-      // 3. Solid-conducted tool vibration (conducts cleanly in thin/vacuum atmospheres).
-      if (soEnv > SILENT_EPS) {
+      // 3. Subtle solid-conducted low tool body (conducts cleanly in thin/vacuum atmospheres).
+      if (soEnv > EXCAVATION_SILENT_EPS) {
         solidPhase += solidInc;
-        if (solidPhase >= TWO_PI) solidPhase -= TWO_PI;
-        const vib = Math.sin(solidPhase) * soEnv * 0.24;
+        if (solidPhase >= EXCAVATION_TWO_PI) solidPhase -= EXCAVATION_TWO_PI;
+        const vib = Math.sin(solidPhase) * soEnv * 0.06;
         sigL += vib * panL;
         sigR += vib * panR;
       }
 
-      // 4. Builder-alloy harmonic shimmer (perfect fifth overtone).
-      if (alEnv > SILENT_EPS) {
+      // 4. Delicate builder-alloy harmonic shimmer (perfect fifth overtone, deep alloy strata only).
+      if (alEnv > EXCAVATION_SILENT_EPS) {
         alPhase1 += alloyInc1;
-        if (alPhase1 >= TWO_PI) alPhase1 -= TWO_PI;
+        if (alPhase1 >= EXCAVATION_TWO_PI) alPhase1 -= EXCAVATION_TWO_PI;
         alPhase2 += alloyInc2;
-        if (alPhase2 >= TWO_PI) alPhase2 -= TWO_PI;
-        const shimmer = (0.65 * Math.sin(alPhase1) + 0.35 * Math.sin(alPhase2)) * alEnv * 0.26;
+        if (alPhase2 >= EXCAVATION_TWO_PI) alPhase2 -= EXCAVATION_TWO_PI;
+        const shimmer = (0.68 * Math.sin(alPhase1) + 0.32 * Math.sin(alPhase2)) * alEnv * 0.085;
         sigL += shimmer * panL;
         sigR += shimmer * panR;
       }
 
-      // 5. Fixed 4-voice fracture burst & Option B glass-bay guard ping pool.
+      // 5. Fixed 4-voice organic dig burst & Option B glass-bay guard ping pool.
       if (anyVoice) {
         for (let vIdx = 0; vIdx < EXCAVATION_BED_MAX_VOICES; vIdx++) {
           const v = this.#voices[vIdx];
           if (!v?.active) continue;
-          v.phase1 += v.inc1;
-          if (v.phase1 >= TWO_PI) v.phase1 -= TWO_PI;
-          v.phase2 += v.inc2;
-          if (v.phase2 >= TWO_PI) v.phase2 -= TWO_PI;
-          const tone = 0.65 * Math.sin(v.phase1) + 0.35 * Math.sin(v.phase2);
-          let sampleV = tone;
-          if (!v.isGlassPing && v.noiseMix > 0.01) {
-            const a1 = 1 / (1 + v.g * (v.g + v.k));
-            const a2 = v.g * a1;
-            const a3 = v.g * a2;
-            const v3 = nL - v.ic2;
-            const v1 = a1 * v.ic1 + a2 * v3;
-            const v2 = v.ic2 + a2 * v.ic1 + a3 * v3;
-            v.ic1 = 2 * v1 - v.ic1;
-            v.ic2 = 2 * v2 - v.ic2;
-            sampleV = tone * (1 - v.noiseMix) + v1 * v.noiseMix;
-          }
-          const outV = sampleV * v.env;
+          const outV = stepBurstVoiceSample(v, nL, nR);
           sigL += outV * v.panL;
           sigR += outV * v.panR;
-          v.env *= v.decayPerSample;
-          if (v.env < SILENT_EPS) {
-            v.active = false;
-            v.env = 0;
-            v.ic1 = 0;
-            v.ic2 = 0;
-          }
         }
       }
 
@@ -519,6 +425,8 @@ export class ExcavationBedEngine {
     this.#solidEnv = flushDenormal(soEnv);
     this.#alloyEnv = flushDenormal(alEnv);
     this.#gainEnv = flushDenormal(gEnv);
+    this.#gritL = flushDenormal(gritL);
+    this.#gritR = flushDenormal(gritR);
     this.#crL1 = flushDenormal(crL1);
     this.#crL2 = flushDenormal(crL2);
     this.#crR1 = flushDenormal(crR1);
@@ -591,6 +499,8 @@ export class ExcavationBedEngine {
     s[31] = this.#alloyPhase1;
     s[32] = this.#alloyPhase2;
     s[33] = this.#peakAbs;
+    s[34] = this.#gritL;
+    s[35] = this.#gritR;
 
     iv[0] = this.#rngL | 0;
     iv[1] = this.#rngR | 0;
@@ -609,6 +519,12 @@ export class ExcavationBedEngine {
         }
         vi[iBase] = 1;
         vi[iBase + 1] = v.isGlassPing ? 1 : 0;
+        s[36 + vIdx] = v.attackEnv;
+        s[40 + vIdx] = v.attackAlpha;
+        s[44 + vIdx] = v.bodyEnv;
+        s[48 + vIdx] = v.bodyDecay;
+        s[52 + vIdx] = v.minInc;
+        s[56 + vIdx] = v.gritEnv;
         const fBase = vIdx * 14;
         vf[fBase] = v.env;
         vf[fBase + 1] = v.decayPerSample;
@@ -616,7 +532,7 @@ export class ExcavationBedEngine {
         vf[fBase + 3] = v.phase2;
         vf[fBase + 4] = v.inc1;
         vf[fBase + 5] = v.inc2;
-        vf[fBase + 6] = v.noiseMix;
+        vf[fBase + 6] = v.toneMix;
         vf[fBase + 7] = v.panL;
         vf[fBase + 8] = v.panR;
         vf[fBase + 9] = v.ic1;
@@ -657,6 +573,8 @@ export class ExcavationBedEngine {
     this.#alloyPhase1 = s[31] ?? 0;
     this.#alloyPhase2 = s[32] ?? 0;
     this.#peakAbs = s[33] ?? 0;
+    this.#gritL = s[34] ?? 0;
+    this.#gritR = s[35] ?? 0;
     this.#rngL = (iv[0] ?? 1) >>> 0;
     this.#rngR = (iv[1] ?? 3) >>> 0;
 
@@ -672,8 +590,12 @@ export class ExcavationBedEngine {
         v.env = vf[fBase] ?? 0;
         v.phase1 = vf[fBase + 2] ?? 0;
         v.phase2 = vf[fBase + 3] ?? 0;
+        v.inc1 = vf[fBase + 4] ?? 0;
         v.ic1 = vf[fBase + 9] ?? 0;
         v.ic2 = vf[fBase + 10] ?? 0;
+        v.attackEnv = s[36 + vIdx] ?? 0;
+        v.bodyEnv = s[44 + vIdx] ?? 0;
+        v.gritEnv = s[56 + vIdx] ?? 0;
       }
     }
   }

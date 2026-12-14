@@ -22,8 +22,13 @@ import {
 } from '@arcward/worldgen';
 import { type ClockMode, clockMode, ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
-import { isFullRingSpec } from '../player/system.ts';
+import { isFullRingSpec } from '../player/ring-ground.ts';
 import { sharedRingContext } from '../water/state.ts';
+import {
+  type BatchSampleSummaryOutput,
+  createBatchSampleSummaryOutput,
+  sampleAndSummarizeBatch,
+} from './batch.ts';
 import {
   createEcologyLocalCache,
   type EcologyLocalCache,
@@ -44,12 +49,6 @@ import {
   type EcologyLocalSample,
   type EcologySimOptions,
 } from './types.ts';
-import {
-  type BatchSampleSummaryOutput,
-  createBatchSampleSummaryOutput,
-  markSimEcologyGridDirty,
-  sampleAndSummarizeBatch,
-} from './wasm/index.ts';
 
 interface QueuedDelta {
   readonly col: number;
@@ -133,7 +132,6 @@ function flushQueuedImpulses(rt: EcologyRuntime): void {
       applyCellDelta(grid, d.col, d.row, d.speciesSlot, d.deltaQ16);
     }
     rt.queuedDeltas.length = 0;
-    markSimEcologyGridDirty(grid);
     invalidateEcologySampleCache(rt.localCache);
   }
   if (rt.queuedDamages.length > 0) {
@@ -143,7 +141,6 @@ function flushQueuedImpulses(rt: EcologyRuntime): void {
       setCellDamage(grid, dmg.col, dmg.row, dmg.damageQ16);
     }
     rt.queuedDamages.length = 0;
-    markSimEcologyGridDirty(grid);
     invalidateEcologySampleCache(rt.localCache);
   }
 }
@@ -240,7 +237,6 @@ export function queueEcologyDelta(
   }
   if (!grid.inStep) {
     applyCellDelta(grid, col, row, speciesSlot, deltaQ16);
-    markSimEcologyGridDirty(grid);
     invalidateEcologySampleCache(rt.localCache);
     return true;
   }
@@ -268,7 +264,6 @@ export function queueEcologyDamage(
   if (!grid) return false;
   if (!grid.inStep) {
     setCellDamage(grid, col, row, damageQ16);
-    markSimEcologyGridDirty(grid);
     invalidateEcologySampleCache(rt.localCache);
     return true;
   }
@@ -330,7 +325,6 @@ export function stepEcologySim(world: World): void {
     }
     if (rt.cursorCol >= cols) {
       commitEcologyStep(grid);
-      markSimEcologyGridDirty(grid);
       invalidateEcologySampleCache(rt.localCache);
       rt.cursorCol = 0;
       if (rt.pendingSteps > 0) rt.pendingSteps--;
@@ -480,7 +474,6 @@ export function exportEcologySnapshot(world: World): Uint8Array | null {
       stepEcologyCols(grid, rt.cursorCol, remaining, rt.options.stepConfig);
     }
     commitEcologyStep(grid);
-    markSimEcologyGridDirty(grid);
     invalidateEcologySampleCache(rt.localCache);
     rt.cursorCol = 0;
     if (rt.pendingSteps > 0) rt.pendingSteps--;
@@ -504,7 +497,6 @@ export function importEcologySnapshot(world: World, bytes: Uint8Array): boolean 
   grid.inStep = false;
   try {
     decodeEcologyStateInto(bytes, grid);
-    markSimEcologyGridDirty(grid);
     invalidateEcologySampleCache(rt.localCache);
   } catch (err) {
     grid.inStep = prevInStep;

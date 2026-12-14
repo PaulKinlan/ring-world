@@ -49,8 +49,10 @@ import {
   exportWorldDigSnapshot,
   importWorldDigSnapshot,
   rollbackWorldDigByAuthor,
+  rollbackWorldDigByTask,
   undoWorldDig,
 } from './system.ts';
+import { DiggingWorkerRelay } from './worker-relay.ts';
 
 function smallRing() {
   return ringSpecFromName('dig-test-ring', presets.small).spec;
@@ -1132,6 +1134,103 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
     expect(store.editedChunkCount).toBe(0);
   });
 
+  it('rolls back a long task without losing overlapping human or same-drone edits', () => {
+    const ctx = sharedRingContext(ringSpecFromName('dig-author-test', presets.small).spec);
+    const store = createVolumeStore(ctx);
+    const log = new DigEditLog();
+    const author = 'agent:sidekick:owner:1';
+    const centre = { ts0: 2, s: 16, u: 16, h: heightAt(ctx, 2, 16, 16) - 0.5 };
+    const dig = { kind: 'dig' as const, centre, radiusM: 1.5 };
+    const fill = { ...dig, kind: 'fill' as const, material: ctx.materialIds.rock };
+    for (let i = 0; i < 130; i++) {
+      log.applyEdit(ctx, store, i % 2 ? fill : dig, i, {
+        author,
+        authorKind: 'agent',
+        taskId: 'a',
+        opId: `a:${i}`,
+      });
+      if (i === 0)
+        log.applyEdit(ctx, store, { ...fill, radiusM: 1 }, i, { author: 'human', taskId: 'a' });
+    }
+    log.applyEdit(ctx, store, dig, 130, { author, authorKind: 'agent', taskId: 'b', opId: 'b:0' });
+    const kept = log.entries.filter((e) => e.author !== author || e.taskId !== 'a');
+    expect(log.rollbackByTask(ctx, store, author, 'missing').removedCount).toBe(0);
+    const result = log.rollbackByTask(ctx, store, author, 'a');
+    expect(result.removedCount).toBe(130);
+    expect(result.removed[0]?.opId).toBe('a:0');
+    expect(log.entries.map((e) => [e.seq, e.taskId, e.opId])).toEqual([
+      [2, 'a', undefined],
+      [132, 'b', 'b:0'],
+    ]);
+    const expected = replayEdits(ctx, kept);
+    expect(store.listEditedChunks()).toEqual(expected.listEditedChunks());
+    for (const key of store.listEditedChunks()) {
+      expect(new Uint8Array(store.packChunk(key))).toEqual(new Uint8Array(expected.packChunk(key)));
+    }
+    expect(log.rollbackByTask(ctx, store, author, 'a').touched).toEqual([]);
+    expect(log.rollbackByTask(ctx, store, author, 'b').removedCount).toBe(1);
+    expect(log.undoLastEdit(store)?.entry.author).toBe('human');
+    expect(store.editedChunkCount).toBe(0);
+  });
+
+  it('uses actor reach instead of camera reach and syncs task rollback to the world', () => {
+    const spec = ringSpecFromName('dig-author-world', presets.small).spec;
+    const ctx = sharedRingContext(spec);
+    const centre = { ts0: 2, s: 16, u: 16, h: heightAt(ctx, 2, 16, 16) - 0.5 };
+    const far = { ...centre, u: 200 };
+    const w = createWorld([DIGGING_FLAG]);
+    setRing(w, spec, centre, [0, -0.5]);
+    const op = { kind: 'dig' as const, centre, radiusM: 2 };
+    for (const reachOrigin of [far, { ...centre, h: Number.NaN }]) {
+      expect(applyDigOp(w, op, { reachOrigin }).reason).toBe('out-of-reach');
+    }
+    setRing(w, spec, far, [0, -0.5]);
+    expect(applyDigOp(w, op).reason).toBe('out-of-reach');
+    const opts = { author: 'agent:helper', authorKind: 'agent' as const, taskId: 'a', opId: 'a:1' };
+    expect(applyDigOp(w, op, { ...opts, reachOrigin: centre }).entry).toMatchObject(opts);
+    drainDirtyChunks(w);
+    const rb = rollbackWorldDigByTask(w, opts.author, opts.taskId);
+    expect(rb?.removedCount).toBe(1);
+    expect(rb?.dirtyChunks.length).toBeGreaterThan(0);
+    expect(getActiveDigVolume(w)).toBeNull();
+  });
+
+  it('reconciles a crossed player stroke once and preserves it across task rollback', () => {
+    const spec = smallRing();
+    const h = heightAt(sharedRingContext(spec), 2, 16, 16);
+    const pos = { ts0: 2, s: 16, u: 16, h };
+    const world = createWorld([DIGGING_FLAG, 'sidekick']);
+    setRing(world, spec, pos, [0, 0]);
+    const messages: unknown[] = [];
+    const port = {
+      postMessage(message: unknown) {
+        messages.push(message);
+      },
+    } as MessagePort;
+    const relay = new DiggingWorkerRelay();
+    const drone = { kind: 'dig' as const, centre: pos, radiusM: 2, strength: 1 };
+    const player = {
+      ...drone,
+      centre: { ...pos, s: 20, h: heightAt(sharedRingContext(spec), 2, 20, 16) },
+    };
+    applyDigOp(world, drone, { author: 'agent:helper', taskId: 'shaft', ignoreCadence: true });
+    relay.sync(world, port, 'ring');
+    relay.sync(world, port, 'ring');
+    expect(messages).toMatchObject([{ command: 0, revision: 1, keep: 0, ops: [drone] }]);
+    // The page didn't yet see revision 1 when the player dug.
+    expect(
+      applyDigOp(world, player, { ignoreCadence: true, reachOrigin: player.centre }).applied,
+    ).toBe(true);
+    relay.sync(world, port, 'ring', { type: 'applyOp', op: player, command: 1, revision: 0 });
+    expect(messages[1]).toMatchObject({ command: 1, revision: 2, keep: 0, ops: [drone, player] });
+    rollbackWorldDigByTask(world, 'agent:helper', 'shaft');
+    relay.sync(world, port, 'ring');
+    expect(messages[2]).toMatchObject({ command: 1, revision: 3, keep: 0, ops: [player] });
+    undoWorldDig(world);
+    relay.sync(world, port, 'ring', { type: 'undo', command: 2, revision: 3 });
+    expect(messages).toHaveLength(3);
+  });
+
   it('forwards author options through applyDigOp and supports rollbackWorldDigByAuthor', () => {
     const spec = ringSpecFromName('dig-author-world', presets.small).spec;
     const ctx = sharedRingContext(spec);
@@ -1165,5 +1264,94 @@ describe('edit log undo, replay, snapshot persistence, and determinism', () => {
     const rb2 = rollbackWorldDigByAuthor(w, 'agent:helper');
     expect(rb2?.removedCount).toBe(1);
     expect(getActiveDigVolume(w)).toBeNull();
+  });
+
+  it('keeps Walk players above solid foundation and recovers from pinched ceilings, undo-in-pit, and under-terrain embed (#5785)', () => {
+    const spec = ringSpecFromName('rakar-heza', { ringClass: 'bishop' }).spec;
+    const ctx = sharedRingContext(spec);
+    const systems = discoverSystems();
+    const world = makeDigWorld(spec, true);
+    const spawn: RingPos = { ts0: 5, s: 32, u: 0, h: 0 };
+    const startH = heightAt(ctx, spawn.ts0, spawn.s, spawn.u);
+    setMode(world, 'walk');
+    teleport(
+      world,
+      { ts0: spawn.ts0, s: spawn.s, u: spawn.u, h: startH + EYE_HEIGHT_M },
+      [0, -0.7],
+    );
+    const input = emptyInputState();
+    const consumed = { x: 0, y: 0 };
+    for (let t = 0; t < 10; t++) stepWorld(world, systems, input, consumed, TICK_S);
+
+    // 1. Dig directly beneath feet twice, settle cleanly inside the carved pit (must NOT snap to rim).
+    const p0 = { ...world.view.pos };
+    expect(
+      applyDigOp(
+        world,
+        {
+          kind: 'dig',
+          centre: { ts0: p0.ts0, s: p0.s, u: p0.u, h: startH - 1.5 },
+          radiusM: 2.5,
+          strength: 1,
+        },
+        { ignoreCadence: true },
+      ).applied,
+    ).toBe(true);
+    for (let t = 0; t < 60; t++) stepWorld(world, systems, input, consumed, TICK_S);
+    const pitFootH = world.view.pos.h - EYE_HEIGHT_M;
+    expect(pitFootH).toBeLessThan(startH - 1.5);
+    expect(pitFootH).toBeGreaterThanOrEqual(foundationHeightAt(ctx, p0.ts0, p0.s, p0.u) - 0.05);
+
+    // 2. Pinched low roof filled directly over the standing player's head: recovery lifts cleanly out
+    //    of solid terrain on the very next tick instead of leaving the eye buried beneath terrain.
+    const activeVol = must(getActiveDigVolume(world), 'active volume');
+    expect(
+      applyDigOp(
+        world,
+        {
+          kind: 'fill',
+          centre: { ts0: p0.ts0, s: p0.s, u: p0.u, h: pitFootH + 2.6 },
+          radiusM: 2.0,
+          material: ctx.materialIds.rock,
+          strength: 1,
+        },
+        { ignoreCadence: true },
+      ).applied,
+    ).toBe(true);
+    stepWorld(world, systems, input, consumed, TICK_S);
+    const eyeSample: VolumeSample = { densityM: 0, material: 0 };
+    const footSample: VolumeSample = { densityM: 0, material: 0 };
+    const afterPinchPos = world.view.pos;
+    sampleVolumeInto(
+      ctx,
+      activeVol.store,
+      afterPinchPos.ts0,
+      afterPinchPos.s,
+      afterPinchPos.u,
+      afterPinchPos.h,
+      eyeSample,
+    );
+    sampleVolumeInto(
+      ctx,
+      activeVol.store,
+      afterPinchPos.ts0,
+      afterPinchPos.s,
+      afterPinchPos.u,
+      afterPinchPos.h - EYE_HEIGHT_M + 0.35,
+      footSample,
+    );
+    expect(eyeSample.densityM).toBeLessThanOrEqual(0.05);
+    expect(footSample.densityM).toBeLessThanOrEqual(0.05);
+
+    // 3. Undo back to untouched terrain while player was below surface -> cleanly lifted above ground.
+    expect(undoWorldDig(world)).not.toBeNull();
+    for (let t = 0; t < 40; t++) stepWorld(world, systems, input, consumed, TICK_S);
+    expect(world.view.pos.h - EYE_HEIGHT_M).toBeLessThan(startH - 1.5);
+    expect(undoWorldDig(world)).not.toBeNull();
+    expect(getActiveDigVolume(world)).toBeNull();
+    stepWorld(world, systems, input, consumed, TICK_S);
+    const recoveredFoot = world.view.pos.h - EYE_HEIGHT_M;
+    const surfaceH = heightAt(ctx, world.view.pos.ts0, world.view.pos.s, world.view.pos.u);
+    expect(recoveredFoot).toBeGreaterThanOrEqual(surfaceH - 0.1);
   });
 });

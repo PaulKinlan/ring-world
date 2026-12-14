@@ -3,6 +3,7 @@
 // persistence hooks, and emits `obs` telemetry (task sim-digging).
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
+import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { VolumeBrushOp, VolumeChunkKey, VolumeEditResult } from '@arcward/worldgen';
 import type { System, World } from '../core/types.ts';
@@ -10,7 +11,7 @@ import { defaultGroundForRing, isFullRingSpec, setPlayerGround } from '../player
 import { sharedRingContext } from '../water/state.ts';
 import {
   commitStagedDigSnapshot,
-  type DigAuthorKind,
+  type DigEditAuthorOptions,
   type DigEditEntry,
   type DigRollbackResult,
   type DigSnapshot,
@@ -20,6 +21,7 @@ import {
 } from './edit-log.ts';
 import { isDigPosOnOptionBWindow, wrapDigDeltaS } from './excavation.ts';
 import { DIG_ANCHOR_OFFSET_M, type DigRayHit, digRaycastView, MAX_DIG_REACH_M } from './raycast.ts';
+import { createDigWalkRecovery } from './recovery.ts';
 import {
   diggingEnabled,
   ensureDigStore,
@@ -39,17 +41,15 @@ import {
 
 const applyHist = obs.hist('dig.applyMs');
 
-export interface ApplyDigOptions {
+export interface ApplyDigOptions extends DigEditAuthorOptions {
+  /** Trusted simulation actor position for reach checks; defaults to the player camera. */
+  readonly reachOrigin?: Readonly<RingPos>;
   /** Override maximum reach check (clamped to `MAX_DIG_REACH_M`). */
   readonly maxReachM?: number;
   /** Skip edit cadence throttling (useful for replay/programmatic tests). */
   readonly ignoreCadence?: boolean;
-  /** Include 6 face-adjacent ghost-apron neighbour chunks in dirty notifications (default true). */
+  /** Include face, edge and corner ghost-apron neighbour chunks in dirty notifications (default true). */
   readonly includeGhostNeighbours?: boolean;
-  /** Author identifier recorded on the resulting edit entry (defaults to `'local'`). */
-  readonly author?: string;
-  /** Whether the edit author is a `'human'` player or an `'agent'` explorer (defaults to `'human'`). */
-  readonly authorKind?: DigAuthorKind;
 }
 
 export interface ApplyDigOutcome {
@@ -77,8 +77,11 @@ function syncPlayerGround(world: World): void {
   if (active) {
     const base = world.ring ? defaultGroundForRing(world.ring) : undefined;
     const targetGround = getOrCreateVolumeGround(rt, active.ctx, active.store, base);
+    if (!rt.walkRecovery) {
+      rt.walkRecovery = createDigWalkRecovery(active.ctx, active.store, targetGround);
+    }
     if (rt.attachedGround !== targetGround) {
-      setPlayerGround(world, targetGround);
+      setPlayerGround(world, targetGround, rt.walkRecovery);
       rt.attachedGround = targetGround;
     }
     return;
@@ -93,7 +96,7 @@ function syncPlayerGround(world: World): void {
 /**
  * Validates and applies an explicit `VolumeBrushOp` to `world`:
  * - Requires `?flags=digging` (or `setWorldDigging(world, true)`) and a full `RingSpec`.
- * - Rejects non-finite coordinates/radii, centres beyond `MAX_DIG_REACH_M` from `world.view.pos`,
+ * - Rejects non-finite coordinates/radii, centres beyond `MAX_DIG_REACH_M` from the actor,
  *   and rapid-fire edits faster than `MIN_DIG_CADENCE_TICKS`.
  * - Blocks `ctx.materialIds.foundation` as a player fill material.
  */
@@ -184,23 +187,23 @@ function applyDigOpInternal(
     return { ...empty, reason: 'invalid-op' };
   }
 
-  const viewPos = world.view?.pos;
+  const origin = safeOpts.reachOrigin === undefined ? world.view?.pos : safeOpts.reachOrigin;
   if (
-    !viewPos ||
-    typeof viewPos !== 'object' ||
-    !Number.isFinite(viewPos.ts0) ||
-    !Number.isFinite(viewPos.s) ||
-    !Number.isFinite(viewPos.u) ||
-    !Number.isFinite(viewPos.h)
+    !origin ||
+    typeof origin !== 'object' ||
+    !Number.isFinite(origin.ts0) ||
+    !Number.isFinite(origin.s) ||
+    !Number.isFinite(origin.u) ||
+    !Number.isFinite(origin.h)
   ) {
     return { ...empty, reason: 'out-of-reach' };
   }
 
   const baseMaxReachM = resolveMaxReachM(safeOpts.maxReachM);
   const maxReachM = baseMaxReachM + anchorReachMarginM;
-  const ds = wrapDigDeltaS(viewPos, centre, ctx.spec.circumferenceM);
-  const du = centre.u - viewPos.u;
-  const dh = centre.h - viewPos.h;
+  const ds = wrapDigDeltaS(origin, centre, ctx.spec.circumferenceM);
+  const du = centre.u - origin.u;
+  const dh = centre.h - origin.h;
   const distM = Math.hypot(ds, du, dh);
   if (!Number.isFinite(distM) || distM > maxReachM + 1e-6) {
     return { ...empty, reason: 'out-of-reach' };
@@ -250,10 +253,7 @@ function applyDigOpInternal(
 
   const t0 = performance.now();
   const safeTick = Number.isFinite(world.tick) ? world.tick : 0;
-  const { entry, result } = rt.log.applyEdit(ctx, store, safeOp, safeTick, {
-    author: safeOpts.author,
-    authorKind: safeOpts.authorKind,
-  });
+  const { entry, result } = rt.log.applyEdit(ctx, store, safeOp, safeTick, safeOpts);
   applyHist.add(performance.now() - t0);
 
   if (!entry) {
@@ -384,9 +384,20 @@ export function undoWorldDig(
  * Rolls back every logged dig edit authored by `author` on `world`, preserving and replaying
  * all other authors' later edits cleanly and syncing player ground + dirty chunks (design 22).
  */
-export function rollbackWorldDigByAuthor(
+export function rollbackWorldDigByAuthor(world: World, author: string) {
+  return rollbackWorldDig(world, author, null);
+}
+
+/** Undo one actor task with the same ground and dirty-chunk updates as author rollback. */
+export function rollbackWorldDigByTask(world: World, author: string, taskId: string) {
+  if (typeof taskId !== 'string' || !taskId) return null;
+  return rollbackWorldDig(world, author, taskId);
+}
+
+function rollbackWorldDig(
   world: World,
   author: string,
+  taskId: string | null,
 ): (DigRollbackResult & { dirtyChunks: readonly VolumeChunkKey[] }) | null {
   if (!diggingEnabled(world) || !world.ring || !isFullRingSpec(world.ring)) return null;
   const rt = peekDiggingState(world);
@@ -402,12 +413,15 @@ export function rollbackWorldDigByAuthor(
   if (!rt.store) return null;
 
   const ctx = sharedRingContext(world.ring);
-  const res = rt.log.rollbackByAuthor(ctx, rt.store, author);
+  const res =
+    taskId === null
+      ? rt.log.rollbackByAuthor(ctx, rt.store, author)
+      : rt.log.rollbackByTask(ctx, rt.store, author, taskId);
   if (res.removedCount === 0) {
     return { ...res, dirtyChunks: [] };
   }
 
-  obs.count('dig.rollbackAuthor', res.removedCount);
+  obs.count(taskId === null ? 'dig.rollbackAuthor' : 'dig.rollbackTask', res.removedCount);
   const dirtyChunks = recordDirtyChunks(rt, ctx, res.touched, true);
   if (dirtyChunks.length > 0) {
     obs.count('dig.dirtyChunks', dirtyChunks.length);

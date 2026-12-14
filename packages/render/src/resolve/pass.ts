@@ -257,36 +257,18 @@ export class ResolvePass implements RenderPass {
   #csMotionModule: GPUShaderModule | null = null;
   #csResolve: GPUComputePipeline | null = null;
   #csUpscale: GPUComputePipeline | null = null;
-  readonly #csSpecs: Array<GPUComputePipeline | null> = [
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-  ];
-  readonly #csPending: boolean[] = [false, false, false, false, false, false, false, false];
-  readonly #csPromises: Array<Promise<void> | null> = [
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-  ];
+  readonly #csSpecs: Array<GPUComputePipeline | null> = Array.from({ length: 32 }, () => null);
+  readonly #csPending: boolean[] = Array.from({ length: 32 }, () => false);
+  readonly #csPromises: Array<Promise<void> | null> = Array.from({ length: 32 }, () => null);
   #seedChannel: BloomSeedChannel | null = null;
   #seedFormat: HdrRgbStorageFormat = 'rgba16float';
   #seedLayout: GPUBindGroupLayout | null = null;
   #seedPipelineLayout: GPUPipelineLayout | null = null;
   #seedModule: GPUShaderModule | null = null;
   #seedMotionModule: GPUShaderModule | null = null;
-  readonly #csSeedSpecs: Array<GPUComputePipeline | null> = [null, null, null, null];
-  readonly #csSeedPending: boolean[] = [false, false, false, false];
-  readonly #csSeedPromises: Array<Promise<void> | null> = [null, null, null, null];
+  readonly #csSeedSpecs: Array<GPUComputePipeline | null> = Array.from({ length: 16 }, () => null);
+  readonly #csSeedPending: boolean[] = Array.from({ length: 16 }, () => false);
+  readonly #csSeedPromises: Array<Promise<void> | null> = Array.from({ length: 16 }, () => null);
   #seedTex: GPUTexture | null = null;
   #seedView: GPUTextureView | null = null;
   #seedW = 0;
@@ -825,9 +807,15 @@ export class ResolvePass implements RenderPass {
     if (useCompute) {
       const hasMotion = t.views.motion !== undefined;
       const scaleOne = inW === outW && inH === outH;
+      const hasReactive =
+        ((ctx as { reactiveView?: GPUTextureView }).reactiveView ?? this.#reactiveView) !== null;
+      const lowQuality =
+        this.#qualityPreset !== null
+          ? this.#qualityPreset === 'low'
+          : toQualityLevel(ctx.quality) === 'laptop';
       const seedPipeline =
         taa && !needReset && this.#canSubgroupSeed
-          ? this.#seedPipelineFor(device, outW, outH, hasMotion, scaleOne)
+          ? this.#seedPipelineFor(device, outW, outH, hasMotion, scaleOne, hasReactive, lowQuality)
           : null;
       const seedView = this.#seedView;
       let pass: GPUComputePassEncoder | null = null;
@@ -847,7 +835,15 @@ export class ResolvePass implements RenderPass {
         if (this.#seedChannel) clearBloomSeed(this.#seedChannel);
         const group = this.#computeGroupFor(device, ctx, t.views.motion, history, writeTex);
         const computePipeline = taa
-          ? this.#csResolveFor(device, hasMotion, needReset, scaleOne, csResolve)
+          ? this.#csResolveFor(
+              device,
+              hasMotion,
+              needReset,
+              scaleOne,
+              hasReactive,
+              lowQuality,
+              csResolve,
+            )
           : csUpscale;
         try {
           pass = ctx.encoder.beginComputePass(this.#csDesc);
@@ -1094,9 +1090,16 @@ export class ResolvePass implements RenderPass {
     hasMotion: boolean,
     needReset: boolean,
     scaleOne: boolean,
+    hasReactive: boolean,
+    lowQuality: boolean,
     fallback: GPUComputePipeline,
   ): GPUComputePipeline {
-    const k = (hasMotion ? 4 : 0) | (needReset ? 2 : 0) | (scaleOne ? 1 : 0);
+    const k =
+      (lowQuality ? 16 : 0) |
+      (hasReactive ? 8 : 0) |
+      (hasMotion ? 4 : 0) |
+      (needReset ? 2 : 0) |
+      (scaleOne ? 1 : 0);
     const cached = this.#csSpecs[k];
     if (cached) return cached;
     if (
@@ -1122,7 +1125,13 @@ export class ResolvePass implements RenderPass {
             compute: {
               module: baseModule,
               entryPoint: 'csResolve',
-              constants: { R_USE_SPEC: 1, R_NEED_RESET: 0, R_SCALE_ONE: scaleOne ? 1 : 0 },
+              constants: {
+                R_USE_SPEC: 1,
+                R_NEED_RESET: 0,
+                R_SCALE_ONE: scaleOne ? 1 : 0,
+                R_HAS_REACTIVE: hasReactive ? 1 : 0,
+                R_LOW_QUALITY: lowQuality ? 1 : 0,
+              },
             },
           })
           .then(
@@ -1184,6 +1193,8 @@ export class ResolvePass implements RenderPass {
     outH: number,
     hasMotion: boolean,
     scaleOne: boolean,
+    hasReactive: boolean,
+    lowQuality: boolean,
   ): GPUComputePipeline | null {
     const ch = this.#seedChannel;
     if (!wantsBloomSeed(ch)) return null;
@@ -1283,7 +1294,8 @@ export class ResolvePass implements RenderPass {
       for (let i = 0; i < SEED_PARAM_FLOATS; i++) sw[i] = sp[i] as number;
     }
 
-    const k = (hasMotion ? 2 : 0) | (scaleOne ? 1 : 0);
+    const k =
+      (lowQuality ? 8 : 0) | (hasReactive ? 4 : 0) | (hasMotion ? 2 : 0) | (scaleOne ? 1 : 0);
     const cached = this.#csSeedSpecs[k];
     if (cached) return cached;
     if (!this.#csSeedPending[k]) {
@@ -1320,7 +1332,13 @@ export class ResolvePass implements RenderPass {
             compute: {
               module: mod,
               entryPoint: 'csResolveSeed',
-              constants: { R_USE_SPEC: 1, R_NEED_RESET: 0, R_SCALE_ONE: scaleOne ? 1 : 0 },
+              constants: {
+                R_USE_SPEC: 1,
+                R_NEED_RESET: 0,
+                R_SCALE_ONE: scaleOne ? 1 : 0,
+                R_HAS_REACTIVE: hasReactive ? 1 : 0,
+                R_LOW_QUALITY: lowQuality ? 1 : 0,
+              },
             },
           })
           .then(

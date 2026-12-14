@@ -1,0 +1,51 @@
+{
+  "id": "alien-bark-plated",
+  "title": "Alien bark plated",
+  "category": "bark",
+  "provider": "Arcward Nano Banana 3",
+  "generatorModel": "nano-banana-3",
+  "generatedDate": "2026-12-13",
+  "licence": "CC0-1.0",
+  "designDoc": "docs/design/71-offline-nano-banana-pbr-asset-forge.md",
+  "sourceResolution": [
+    1024,
+    1024
+  ],
+  "packedResolution": [
+    2048,
+    2048
+  ],
+  "sourceSha256": "1a552bd97f89e27b6364072d51055d1b1866f4b73fa2e127577fb8d05eb8b9d1",
+  "prompt": "Exotic giant-tree alien bark composed of overlapping thick tessellated diamond and shield-shaped dermal plates separated by deep sinuous sap-vein fissures, fine vertical fibrous grain etched across each raised plate, gnarled nodular ridges and organic weathered plate edges.",
+  "globalTechnicalSuffix": "Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "fullPrompt": "Exotic giant-tree alien bark composed of overlapping thick tessellated diamond and shield-shaped dermal plates separated by deep sinuous sap-vein fissures, fine vertical fibrous grain etched across each raised plate, gnarled nodular ridges and organic weathered plate edges. Strictly top-down 90-degree orthographic macro view, flat shadowless diffuse overhead laboratory illumination, neutral mid-grey clay-like albedo with zero painted colours, height encoded purely in subtle tonal relief, seamlessly tileable horizontally and vertically with matching opposite borders, ultra-crisp micro-detail, zero perspective distortion, zero vignette, zero text, zero watermarks.",
+  "conversion": {
+    "normalStrength": 4.2,
+    "heightInvert": false,
+    "repairSeam": true,
+    "roughnessProfile": {
+      "baseRoughness": 0.74,
+      "cavityBoost": 0.22,
+      "slopeRoughen": 0.12,
+      "microDetailWeight": 0.06,
+      "minRoughness": 0.58,
+      "maxRoughness": 0.96
+    }
+  },
+  "seamlessMetrics": {
+    "seamRatioH": 0.577,
+    "seamRatioV": 0.5906,
+    "crossEnergyRatio": 0.9873,
+    "tiltMagnitude": 0.0018,
+    "passed": true
+  },
+  "normalStats": {
+    "meanNx": 0.0004,
+    "meanNy": 0.0012,
+    "steepFraction": 0
+  },
+  "repaired": true,
+  "rawTilt": 0.011,
+  "postTilt": 0.0018,
+  "command": "node tools/surfaces/from-height.ts --in .cache/surfaces-raw/alien-bark-plated.png --out .cache/surfaces-out/alien-bark-plated --size 2048 --strength 4.2 --repair-seam"
+}

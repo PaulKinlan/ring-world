@@ -26,7 +26,7 @@
 ;;   176: hx0(i32)  180: hx1(i32)  184: fy32(i32)  188: y1_32(i32)  192: cx1(f64)
 
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   ;; ---- xxHash32 lattice hash (bit-exact with @arcward/noise hash.ts) ----
 

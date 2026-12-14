@@ -27,7 +27,7 @@ function closePortQuietly(port: MessagePort): void {
 
 const flag: FeatureFlag = {
   name: BUILDING_FLAG,
-  defaults: { group: 'bare-root-lazy', order: 3 },
+  defaults: { group: 'world-objects', order: 7 },
   task: 'web-building-flag',
   hub: {
     label: 'Building',

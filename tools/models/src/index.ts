@@ -64,3 +64,28 @@ export {
   parseSourceMd,
   sha256Prefix8,
 } from './manifest.ts';
+// explorer-suit (#5874): Wave 44-B sculpted articulated Explorer Suit & PBR relief recipe.
+export {
+  buildExplorerSuitRecipe,
+  EXPLORER_SUIT_BONE,
+  EXPLORER_SUIT_MATERIALS,
+  EXPLORER_SUIT_MODEL_ID,
+  type ExplorerSuitBoneId,
+  type ExplorerSuitBuildResult,
+  type PublishExplorerSuitOptions,
+  type PublishExplorerSuitResult,
+  publishExplorerSuitAssets,
+} from './recipes/explorer-suit.ts';
+export {
+  EXPLORER_RELIEF_BC5_SIZE,
+  EXPLORER_RELIEF_FALLBACK_SIZE,
+  EXPLORER_RELIEF_PROMPT,
+  EXPLORER_RELIEF_ROUGHNESS,
+  EXPLORER_RELIEF_RUNTIME_SIZE,
+  type ExplorerReliefRoughnessProfile,
+  generateExplorerReliefPlate,
+  type PackedExplorerRelief,
+  packExplorerSuitRelief,
+} from './recipes/explorer-suit-relief.ts';
+// tools-model-sculpt (#5873): WAT/WASM v128 subdivision, SDF Surface-Nets, Taubin, & GLB LODs.
+export * from './sculpt/index.ts';

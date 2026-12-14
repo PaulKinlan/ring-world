@@ -70,6 +70,37 @@ export function faunaCos(x: number): number {
   return faunaTrig(x, true);
 }
 
+/**
+ * Computes `[faunaSin(xIn), faunaCos(xIn)]` into `out[0]` and `out[1]` sharing a single
+ * Cody-Waite range reduction (`0-ULP` bit-identical to separate `faunaSin` / `faunaCos` calls).
+ */
+export function faunaSinCos(xIn: number, out: Float64Array): void {
+  if (!Number.isFinite(xIn)) {
+    out[0] = 0;
+    out[1] = 0;
+    return;
+  }
+  let x = xIn;
+  if (Math.abs(x) > 1e7) {
+    x = floorModPositive(x, TWO_PI);
+  }
+  const q = Math.floor(x * INV_PIO2 + 0.5);
+  const r = x - q * PIO2_HI - q * PIO2_LO;
+  const qi = q | 0;
+  const quadSin = qi & 3;
+  const quadCos = (qi + 1) & 3;
+  const z = r * r;
+  const sPoly = S1 + z * (S2 + z * (S3 + z * S4));
+  const sVal = r + r * z * sPoly;
+  const w = z * z;
+  const cPoly = C1 + z * (C2 + z * (C3 + z * C4));
+  const cVal = 1 - 0.5 * z + w * cPoly;
+  const rawSin = (quadSin & 1) === 0 ? sVal : cVal;
+  const rawCos = (quadCos & 1) === 0 ? sVal : cVal;
+  out[0] = (quadSin & 2) !== 0 ? -rawSin : rawSin;
+  out[1] = (quadCos & 2) !== 0 ? -rawCos : rawCos;
+}
+
 /** Deterministic `atan2(y, x)` matching `fauna-kernel.wat:$det_atan2(y, x)` bit-for-bit. */
 export function faunaAtan2(y: number, x: number): number {
   if (!Number.isFinite(y) || !Number.isFinite(x)) return 0;

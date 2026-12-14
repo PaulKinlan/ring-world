@@ -3,6 +3,11 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { runVisualCli } from '../visual/cli.ts';
 import { parseBenchArgs, USAGE } from './args.ts';
+import {
+  formatRepoWasmLifecycleMarkdown,
+  scanRepoWasmLifecycle,
+} from './auto-research/lifecycle.ts';
+import { buildWatVsTsReport, formatWatVsTsMarkdown } from './auto-research/wat-vs-ts.ts';
 import { compareReports, formatMarkdownSummary, formatTable } from './compare.ts';
 import { discoverGpuCheckFiles, discoverScenes, REPO_ROOT } from './discover.ts';
 import { formatFlashCheckTable } from './flash.ts';
@@ -71,6 +76,28 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (args.visual) {
     const code = await runVisualCli(args.visualArgs);
     if (code !== 0) process.exitCode = code;
+    return;
+  }
+
+  if (args.lifecycle) {
+    const lifecycle = scanRepoWasmLifecycle({
+      ...(args.distDir ? { distDir: args.distDir } : {}),
+      ...(args.coldRuns !== undefined ? { samples: args.coldRuns } : {}),
+    });
+    const watVsTs = buildWatVsTsReport({ lifecycleReport: lifecycle });
+    const payload = { lifecycle, watVsTs };
+    if (args.out) {
+      const target = resolve(args.out);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    }
+    if (args.json) {
+      console.log(JSON.stringify(payload, null, 2));
+    } else {
+      console.log(formatRepoWasmLifecycleMarkdown(lifecycle));
+      console.log('\n## WAT/WASM vs JS/TS Decision Matrix\n');
+      console.log(formatWatVsTsMarkdown(watVsTs));
+    }
     return;
   }
 

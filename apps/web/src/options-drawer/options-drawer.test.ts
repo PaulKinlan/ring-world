@@ -9,7 +9,7 @@ import type { App, AppRingUpdate } from '../app.ts';
 import optionsDrawerFlag from '../flags/options-drawer.ts';
 import { PERF_HUD_CHANGE_EVENT } from '../perf-profiler/toggle.ts';
 import { allFlags, type FeatureFlag } from '../skeleton/flags.ts';
-import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import { LIVING_RING_DEFAULT_FLAGS, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import {
   attachOptionsDrawer,
   HABITAT_CHANGED_EVENT,
@@ -20,6 +20,7 @@ import {
   shouldHandleOptionsDrawerEscape,
   shouldToggleOptionsDrawerKey,
 } from './boot.ts';
+import { connectLifeDensity } from './life-density.ts';
 import {
   buildFieldPackOverrides,
   buildOptionsReloadFlagList,
@@ -33,8 +34,10 @@ import {
   filterOptionCatalog,
   GRADUATED_CORE_FLAGS,
   isFieldPackFullyEnabled,
+  isLivingRingOptedOutByUmbrella,
   isOptionOptedOut,
   isRingTravelPackEnabled,
+  LIVING_RING_OPTION_FLAGS,
   loadOptionsPreferences,
   MAX_CAMERA_FOV_DEG,
   MIN_CAMERA_FOV_DEG,
@@ -534,6 +537,18 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(dialog?.open).toBe(true);
     expect(dialog?.getAttribute('closedby')).toBe('any');
     expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+
+    const postMessage = vi.fn();
+    const disconnect = connectLifeDensity({ postMessage }, '', false);
+    const serene = env.doc.getElementById('life-density-serene');
+    const rich = env.doc.getElementById('life-density-rich');
+    expect(serene?.getAttribute('aria-checked')).toBe('true');
+    serene?.dispatch('keydown', { key: 'ArrowRight', preventDefault: vi.fn() });
+    expect(rich?.getAttribute('aria-checked')).toBe('true');
+    expect(rich?.focusCount).toBe(1);
+    expect(loadOptionsPreferences(env.storage).lifeDensity).toBe('rich');
+    expect(postMessage).toHaveBeenLastCalledWith({ __arcwardLifeDensity: 'rich' });
+    disconnect();
 
     // Find Mute button & High Contrast button inside rendered dialog.
     const findAllMatching = (root: FakeEl, pred: (e: FakeEl) => boolean): FakeEl[] => {
@@ -1388,5 +1403,202 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(flagSrc).not.toMatch(
       /^\s*import\s+(?!type\b)[^;]*?from\s+['"](?:@arcward\/sim|\.\.\/options-drawer\/)/m,
     );
+  });
+
+  it('exposes accepted M3 Living Ring switches in World & Visuals without re-enabling demoted extras, and honors off/on reload, URL overrides, no-living-ring & ?q=low (#5582)', () => {
+    const byFlag = new Map(OPTION_TOGGLE_CATALOG.map((item) => [item.flag, item]));
+    const livingDefaults = new Set(LIVING_RING_DEFAULT_FLAGS);
+    const demotedExtras = ['migration-flocks', 'terminator-weather', 'overview-plants'];
+
+    expect([...LIVING_RING_OPTION_FLAGS]).toEqual([
+      'fauna',
+      'weather-coupled',
+      'weather-precip',
+      'caves-lighting',
+      'season-look',
+    ]);
+    for (const flag of LIVING_RING_OPTION_FLAGS) {
+      const item = byFlag.get(flag);
+      expect(item, flag).toBeDefined();
+      expect(item?.category, flag).toBe('world-visuals');
+      expect(item?.defaultOn, flag).toBe(true);
+      expect(item?.applyMode, flag).toBe('reload');
+      expect(livingDefaults.has(flag), flag).toBe(true);
+    }
+    for (const extra of demotedExtras) {
+      expect(byFlag.has(extra), extra).toBe(false);
+    }
+
+    // Umbrella opt-out (`no-living-ring`, `-living-ring`) disables all 5 Living Ring switches even over stored true overrides.
+    const storedAllOn = {
+      version: 1 as const,
+      flagOverrides: {
+        fauna: true,
+        'season-look': true,
+        'caves-lighting': true,
+        'weather-coupled': true,
+        'weather-precip': true,
+      },
+      audioMuted: false,
+      fovDeg: 80,
+    };
+    for (const umbrellaSearch of ['?flags=no-living-ring', '?flags=-living-ring']) {
+      const req = parseFlags(umbrellaSearch);
+      for (const flag of LIVING_RING_OPTION_FLAGS) {
+        expect(isLivingRingOptedOutByUmbrella(req, flag), `${umbrellaSearch}:${flag}`).toBe(true);
+        expect(
+          resolveEffectiveOptionEnabled(flag, storedAllOn, req, new Set()),
+          `${umbrellaSearch}:${flag}`,
+        ).toBe(false);
+      }
+    }
+    // Explicit URL flag (`?flags=no-living-ring,fauna`) beats the umbrella opt-out for that flag only.
+    const mixedReq = parseFlags('?flags=no-living-ring,fauna');
+    expect(resolveEffectiveOptionEnabled('fauna', storedAllOn, mixedReq, new Set())).toBe(true);
+    expect(resolveEffectiveOptionEnabled('season-look', storedAllOn, mixedReq, new Set())).toBe(
+      false,
+    );
+
+    // Explicit URL overrides beat stored localStorage in both directions.
+    const storedFaunaOff = {
+      version: 1 as const,
+      flagOverrides: { fauna: false, 'season-look': false, 'caves-lighting': false },
+      audioMuted: false,
+      fovDeg: 80,
+    };
+    expect(
+      resolveEffectiveOptionEnabled(
+        'fauna',
+        storedFaunaOff,
+        parseFlags('?flags=fauna'),
+        new Set(['fauna']),
+      ),
+    ).toBe(true);
+    expect(
+      resolveEffectiveOptionEnabled('fauna', storedAllOn, parseFlags('?flags=no-fauna'), new Set()),
+    ).toBe(false);
+
+    // Low start (`?q=low` / lowStart: true) preserves skip even with stale stored true overrides unless explicitly enabled.
+    for (const flag of LIVING_RING_OPTION_FLAGS) {
+      expect(
+        resolveEffectiveOptionEnabled(flag, storedAllOn, new Set(), new Set(), { lowStart: true }),
+        `lowStart:${flag}`,
+      ).toBe(false);
+    }
+    expect(
+      resolveEffectiveOptionEnabled(
+        'fauna',
+        storedFaunaOff,
+        parseFlags('?q=low&flags=fauna'),
+        new Set(['fauna']),
+        { lowStart: true },
+      ),
+    ).toBe(true);
+
+    // End-to-end controller off/on reload persistence for `fauna`, `season-look`, `caves-lighting`.
+    const env = createFakeDom();
+    env.win.location.search = '?flags=options-drawer';
+    const navigations: string[] = [];
+    const makeApp = (flags: string[], quality: 'high' | 'low' = 'high'): App =>
+      ({
+        address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+        flags,
+        quality,
+        qualityPreset: quality,
+        onRingChange: () => () => undefined,
+      }) as unknown as App;
+
+    const findToggle = (flag: string) => {
+      const dialog = env.body.children.find((c) => c.tag === 'DIALOG');
+      const walk = (n: typeof env.body): typeof env.body | undefined => {
+        if (n.dataset.optionToggle === flag) return n;
+        for (const ch of n.children) {
+          const hit = walk(ch);
+          if (hit) return hit;
+        }
+        return undefined;
+      };
+      return dialog ? walk(dialog) : undefined;
+    };
+
+    const ctrl1 = attachOptionsDrawer(makeApp(['options-drawer', ...LIVING_RING_OPTION_FLAGS]), {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      storage: env.storage,
+      availableFlags: [],
+      navigate: (url) => navigations.push(url),
+    });
+    ctrl1.setOpen(true);
+    for (const flag of LIVING_RING_OPTION_FLAGS) {
+      expect(findToggle(flag)?.getAttribute('aria-pressed'), `initial:${flag}`).toBe('true');
+    }
+
+    // Toggle `fauna` & `caves-lighting` OFF -> saved to localStorage, queued for reload, Apply & Reload emits no-<flag>.
+    findToggle('fauna')?.click();
+    findToggle('caves-lighting')?.click();
+    expect(findToggle('fauna')?.getAttribute('aria-pressed')).toBe('false');
+    expect(findToggle('caves-lighting')?.getAttribute('aria-pressed')).toBe('false');
+    expect(ctrl1.pendingReloadCount).toBe(2);
+    const reloadOffUrl = ctrl1.applyReload();
+    const reloadOffFlags = parseFlags(new URL(reloadOffUrl, 'https://arcward.app').search);
+    expect(reloadOffFlags.has('no-fauna')).toBe(true);
+    expect(reloadOffFlags.has('no-caves-lighting')).toBe(true);
+    expect(reloadOffFlags.has('season-look')).toBe(true);
+    for (const extra of demotedExtras) {
+      expect(reloadOffFlags.has(extra)).toBe(false);
+    }
+    ctrl1.stop();
+
+    // Reloaded session keeps `fauna` & `caves-lighting` OFF; toggling `fauna` back ON drops `no-fauna`.
+    env.win.location.search = new URL(reloadOffUrl, 'https://arcward.app').search;
+    const ctrl2 = attachOptionsDrawer(
+      makeApp(['options-drawer', 'season-look', 'weather-coupled', 'weather-precip']),
+      {
+        doc: env.doc as unknown as Document,
+        win: env.win as unknown as Window,
+        storage: env.storage,
+        availableFlags: [],
+        navigate: (url) => navigations.push(url),
+      },
+    );
+    ctrl2.setOpen(true);
+    expect(findToggle('fauna')?.getAttribute('aria-pressed')).toBe('false');
+    expect(findToggle('caves-lighting')?.getAttribute('aria-pressed')).toBe('false');
+    expect(findToggle('season-look')?.getAttribute('aria-pressed')).toBe('true');
+    findToggle('fauna')?.click();
+    const reloadOnUrl = ctrl2.applyReload();
+    const reloadOnFlags = parseFlags(new URL(reloadOnUrl, 'https://arcward.app').search);
+    expect(reloadOnFlags.has('fauna')).toBe(true);
+    expect(reloadOnFlags.has('no-fauna')).toBe(false);
+    expect(reloadOnFlags.has('no-caves-lighting')).toBe(true);
+    ctrl2.stop();
+
+    // `?q=low` session with stale High overrides keeps all 5 Living Ring switches OFF and preserves `?q=low` on unrelated reload.
+    saveOptionsPreferences(storedAllOn, env.storage);
+    env.win.location.search = '?q=low&flags=options-drawer';
+    const ctrlLow = attachOptionsDrawer(makeApp(['options-drawer', 'render-shadows'], 'low'), {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      storage: env.storage,
+      availableFlags: [],
+      navigate: (url) => navigations.push(url),
+    });
+    ctrlLow.setOpen(true);
+    for (const flag of LIVING_RING_OPTION_FLAGS) {
+      expect(findToggle(flag)?.getAttribute('aria-pressed'), `low:${flag}`).toBe('false');
+    }
+    findToggle('render-shadows')?.click();
+    const lowReloadUrl = new URL(ctrlLow.applyReload(), 'https://arcward.app');
+    expect(lowReloadUrl.searchParams.get('q')).toBe('low');
+    const lowReloadFlags = parseFlags(lowReloadUrl.search);
+    expect(lowReloadFlags.has('no-render-shadows')).toBe(true);
+    for (const flag of LIVING_RING_OPTION_FLAGS) {
+      expect(lowReloadFlags.has(flag), `low-leak:${flag}`).toBe(false);
+    }
+    for (const extra of demotedExtras) {
+      expect(lowReloadFlags.has(extra), `demoted-leak:${extra}`).toBe(false);
+    }
+    ctrlLow.stop();
+    expect(navigations).toHaveLength(3);
   });
 });

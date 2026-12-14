@@ -1393,4 +1393,141 @@ describe('perf-profiler — flag discovery, #5106 Alt+Shift+O guards, Escape clo
     expect(benchSummary.gpuSumP50Ms).toBe(5);
     expect(benchSummary.gpuSumP95Ms).toBe(8);
   });
+
+  it('exposes coalesced GPU host membership in FrameProfilerRing, PerfProfiler DOM rows, and BenchCollector (#5746)', async () => {
+    const ring = new FrameProfilerRing();
+    ring.recordObsRecord({
+      k: 'hist',
+      th: 'render',
+      t: 1_000,
+      n: 'gpu.fauna',
+      p50: 1.55,
+      p95: 2.9,
+      p99: 3.1,
+      max: 3.4,
+      count: 15,
+    });
+    const untrustedGroups = JSON.parse(
+      '{"__proto__": ["bad"], "constructor": ["bad"], "prototype": ["bad"], "fauna": ["sky", "sky-delighters"]}',
+    ) as Record<string, unknown>;
+    ring.recordObsRecord({
+      k: 'event',
+      th: 'render',
+      t: 1_050,
+      n: 'render.gpu_coalesced',
+      d: { groups: untrustedGroups },
+    });
+
+    const snap = ring.snapshot({ ring: 'amber-hollow' });
+    expect(Object.getPrototypeOf(snap.coalescedGroups)).toBe(Object.prototype);
+    expect(snap.coalescedGroups).toEqual({ fauna: ['sky', 'sky-delighters'] });
+    expect(snap.passes[0]).toMatchObject({
+      pass: 'fauna',
+      p50Ms: 1.55,
+      p95Ms: 2.9,
+      isCoalescedHost: true,
+      coalescedPasses: ['sky', 'sky-delighters'],
+    });
+    expect(snap.diagnosis.signals).toContain('coalesced-gpu-hosts');
+
+    // DOM pass rows render compact "+N" marker with hover tooltip naming joined passes.
+    const { doc, win, body } = makeFakeDom();
+    const sinks = new Set<Sink>();
+    const ctrl = attachPerfProfiler(
+      {
+        address: { ring: 'amber-hollow', flags: ['perf-profiler'] },
+        flags: ['perf-profiler'],
+        hub: {
+          addSink: (s: Sink) => sinks.add(s),
+          removeSink: (s: Sink) => sinks.delete(s),
+        },
+      } as unknown as App,
+      { doc, win: win as unknown as Window, defaultOpen: true },
+    );
+    try {
+      const obsRecords = [
+        {
+          k: 'hist' as const,
+          th: 'render' as const,
+          t: 1_000,
+          n: 'gpu.fauna',
+          p50: 1.55,
+          p95: 2.9,
+          p99: 3.1,
+          max: 3.4,
+          count: 15,
+        },
+        {
+          k: 'event' as const,
+          th: 'render' as const,
+          t: 1_010,
+          n: 'render.gpu_coalesced',
+          d: { groups: { fauna: ['sky'] } },
+        },
+      ];
+      for (const s of sinks) s.write(obsRecords, {} as Parameters<Sink['write']>[1]);
+      ctrl.setOpen(true);
+      const row = body.children[0]?.findByClass('aw-pp-pass-row');
+      expect(row?.children[0]?.textContent).toBe('fauna+1');
+      expect((row as unknown as { title?: string })?.title).toBe('fauna includes coalesced: sky');
+    } finally {
+      ctrl.stop();
+    }
+
+    // Clearing via empty groups removes annotations cleanly.
+    ring.recordObsRecord({
+      k: 'event',
+      th: 'render',
+      t: 2_000,
+      n: 'render.gpu_coalesced',
+      d: { groups: {} },
+    });
+    const clearedSnap = ring.snapshot({ ring: 'amber-hollow' });
+    expect(clearedSnap.coalescedGroups).toBeUndefined();
+    expect(clearedSnap.passes[0]?.isCoalescedHost).toBeUndefined();
+    expect(clearedSnap.diagnosis.signals).not.toContain('coalesced-gpu-hosts');
+
+    // BenchCollector retains coalescedGpuPasses across warmup discardSamples() and outputs sorted copy.
+    const collector = new BenchCollector();
+    collector.recordAdapter({ vendor: 'apple', architecture: 'metal-3', description: 'Apple M4' }, [
+      'timestamp-query',
+    ]);
+    collector.write(
+      [
+        {
+          k: 'event',
+          th: 'render',
+          t: 1,
+          n: 'render.gpu_coalesced',
+          d: { groups: { fauna: ['sky'] } },
+        },
+      ],
+      {} as Parameters<BenchCollector['write']>[1],
+    );
+    collector.discardSamples();
+    collector.write(
+      [
+        {
+          k: 'hist',
+          th: 'render',
+          t: 2,
+          n: 'gpu.fauna',
+          p50: 1.5,
+          p95: 2.8,
+          p99: 3.0,
+          max: 3.1,
+          count: 12,
+        },
+      ],
+      {} as Parameters<BenchCollector['write']>[1],
+    );
+    const bench = collector.summary({
+      scene: 'amber-hollow',
+      address: '/r/amber-hollow',
+      quality: 'high',
+      durationS: 5,
+      elapsedMs: 5000,
+    });
+    expect(bench.coalescedGpuPasses).toEqual({ fauna: ['sky'] });
+  });
 });

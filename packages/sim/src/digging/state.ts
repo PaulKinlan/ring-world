@@ -11,7 +11,11 @@ import {
   type VolumeStore,
 } from '@arcward/worldgen';
 import type { World } from '../core/types.ts';
-import { isFullRingSpec, setPlayerGround } from '../player/system.ts';
+import {
+  isFullRingSpec,
+  setPlayerGround,
+  type WalkUnderTerrainRecovery,
+} from '../player/system.ts';
 import { sharedRingContext } from '../water/state.ts';
 import { DEFAULT_MAX_EDIT_HISTORY, DigEditLog } from './edit-log.ts';
 
@@ -56,6 +60,8 @@ export interface DiggingState {
   ring: RingSpec | null;
   /** Cached Ground adapter wrapping `store` (created lazily once edits exist). */
   volumeGround: Ground | null;
+  /** Cached Walk-mode under-terrain recovery callback paired with `volumeGround`. */
+  walkRecovery: WalkUnderTerrainRecovery | null;
   /** Ground instance currently attached via `setPlayerGround` (null when detached). */
   attachedGround: Ground | null;
   /** Explicit runtime enable override (undefined defers to `world.flags.has('digging')`). */
@@ -103,6 +109,7 @@ export function getDiggingState(world: World): DiggingState {
       store: null,
       ring: world.ring,
       volumeGround: null,
+      walkRecovery: null,
       attachedGround: null,
       enabledOverride: undefined,
       log: new DigEditLog(DEFAULT_MAX_EDIT_HISTORY),
@@ -128,6 +135,7 @@ export function resetDiggingVolume(rt: DiggingState, nextRing: RingSpec | null):
   rt.store?.clear();
   rt.store = null;
   rt.volumeGround = null;
+  rt.walkRecovery = null;
   rt.ring = nextRing;
   rt.log.clear();
   rt.dirty.clear();
@@ -216,6 +224,7 @@ export function ensureDigStore(world: World): { ctx: RingContext; store: VolumeS
   if (!rt.store) {
     rt.store = createVolumeStore(ctx);
     rt.volumeGround = null;
+    rt.walkRecovery = null;
   }
   return { ctx, store: rt.store };
 }
@@ -247,7 +256,7 @@ export function getOrCreateVolumeGround(
 }
 
 /**
- * Records touched chunks (and optionally their 6 face-adjacent ghost-apron neighbours) into the
+ * Records touched chunks (and optionally their full 1-voxel ghost apron) into the
  * deduplicated dirty queue for downstream `m2-digging-mesh` remeshing.
  */
 export function recordDirtyChunks(
@@ -271,12 +280,15 @@ export function recordDirtyChunks(
     const k = touched[i] as VolumeChunkKey;
     push(k.cs, k.cu, k.ch);
     if (includeGhostNeighbours) {
-      push(k.cs - 1, k.cu, k.ch);
-      push(k.cs + 1, k.cu, k.ch);
-      push(k.cs, k.cu - 1, k.ch);
-      push(k.cs, k.cu + 1, k.ch);
-      push(k.cs, k.cu, k.ch - 1);
-      push(k.cs, k.cu, k.ch + 1);
+      // fillPaddedChunk samples corners and edges too. Missing a diagonal
+      // leaves its mesh dependent on which neighbouring edit ran last.
+      for (let ds = -1; ds <= 1; ds++) {
+        for (let du = -1; du <= 1; du++) {
+          for (let dh = -1; dh <= 1; dh++) {
+            if (ds || du || dh) push(k.cs + ds, k.cu + du, k.ch + dh);
+          }
+        }
+      }
     }
   }
   return added;

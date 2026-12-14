@@ -10,7 +10,7 @@
 ;;   1024..17407  f32 outL[0..4095]
 ;;   17408..33791 f32 outR[0..4095]
 (module
-  (memory (export "mem") 1)
+  (memory (export "mem") 1 1)
 
   (func $flush (param $x f64) (result f64)
     (if (result f64)
@@ -189,6 +189,7 @@
     (local $breath f64) (local $shim f64) (local $exc f64)
     (local $v3 f64) (local $v1 f64) (local $v2 f64) (local $svf1 f64) (local $svf2 f64) (local $warm f64)
     (local $stopGain f64) (local $mix f64) (local $outL f32)
+    (local $off4 i32) (local $vX v128) (local $vLim v128) (local $vEps v128) (local $vZero v128)
 
     (if (i32.le_s (local.get $count) (i32.const 0)) (then (return)))
     (if (i32.gt_s (local.get $count) (i32.const 4096))
@@ -548,18 +549,15 @@
             )
           )
 
-          ;; 3. Mix, pan, softLimit, store f32
+          ;; 3. Mix, pan, store raw f32 for vectorized v128 softLimit + flush + mono copy
           (local.set $mix (f64.add (local.get $humSample) (local.get $cadSample)))
-          (local.set $outL (f32.demote_f64 (call $softLimit (f64.mul (local.get $mix) (local.get $panL)))))
-          (f32.store (i32.add (i32.const 1024) (i32.mul (local.get $i) (i32.const 4))) (local.get $outL))
+          (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+          (f32.store (i32.add (i32.const 1024) (local.get $off4)) (f32.demote_f64 (f64.mul (local.get $mix) (local.get $panL))))
           (if (local.get $hasRight)
             (then
-              (f32.store
-                (i32.add (i32.const 17408) (i32.mul (local.get $i) (i32.const 4)))
-                (select
-                  (local.get $outL)
-                  (f32.demote_f64 (call $softLimit (f64.mul (local.get $mix) (local.get $panR))))
-                  (local.get $mono)
+              (if (i32.eqz (local.get $mono))
+                (then
+                  (f32.store (i32.add (i32.const 17408) (local.get $off4)) (f32.demote_f64 (f64.mul (local.get $mix) (local.get $panR))))
                 )
               )
             )
@@ -568,6 +566,75 @@
           (local.set $i (i32.add (local.get $i) (i32.const 1)))
           (br $sampleLoop)
         )
+      )
+    )
+
+    ;; Vectorized v128 f32x4 softLimit, NaN guard, denormal flush, and mono copy post-pass
+    (local.set $vLim (f32x4.splat (f32.const 0.85)))
+    (local.set $vEps (f32x4.splat (f32.const 1e-20)))
+    (local.set $vZero (f32x4.splat (f32.const 0.0)))
+    (local.set $i (i32.const 0))
+    (block $simdDone
+      (loop $simdLoop
+        (br_if $simdDone (i32.gt_s (i32.add (local.get $i) (i32.const 4)) (local.get $count)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $vX (v128.load (i32.add (i32.const 1024) (local.get $off4))))
+        (local.set $vX
+          (v128.and
+            (f32x4.div
+              (f32x4.mul (local.get $vLim) (local.get $vX))
+              (f32x4.add (local.get $vLim) (f32x4.abs (local.get $vX)))
+            )
+            (f32x4.eq (f32x4.sub (local.get $vX) (local.get $vX)) (local.get $vZero))
+          )
+        )
+        (local.set $vX (v128.and (local.get $vX) (f32x4.gt (f32x4.abs (local.get $vX)) (local.get $vEps))))
+        (v128.store (i32.add (i32.const 1024) (local.get $off4)) (local.get $vX))
+        (if (local.get $hasRight)
+          (then
+            (if (local.get $mono)
+              (then (v128.store (i32.add (i32.const 17408) (local.get $off4)) (local.get $vX)))
+              (else
+                (local.set $vX (v128.load (i32.add (i32.const 17408) (local.get $off4))))
+                (local.set $vX
+                  (v128.and
+                    (f32x4.div
+                      (f32x4.mul (local.get $vLim) (local.get $vX))
+                      (f32x4.add (local.get $vLim) (f32x4.abs (local.get $vX)))
+                    )
+                    (f32x4.eq (f32x4.sub (local.get $vX) (local.get $vX)) (local.get $vZero))
+                  )
+                )
+                (local.set $vX (v128.and (local.get $vX) (f32x4.gt (f32x4.abs (local.get $vX)) (local.get $vEps))))
+                (v128.store (i32.add (i32.const 17408) (local.get $off4)) (local.get $vX))
+              )
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 4)))
+        (br $simdLoop)
+      )
+    )
+    (block $tailDone
+      (loop $tailLoop
+        (br_if $tailDone (i32.ge_s (local.get $i) (local.get $count)))
+        (local.set $off4 (i32.shl (local.get $i) (i32.const 2)))
+        (local.set $outL (f32.demote_f64 (call $softLimit (f64.promote_f32 (f32.load (i32.add (i32.const 1024) (local.get $off4)))))))
+        (f32.store (i32.add (i32.const 1024) (local.get $off4)) (local.get $outL))
+        (if (local.get $hasRight)
+          (then
+            (f32.store
+              (i32.add (i32.const 17408) (local.get $off4))
+              (select
+                (local.get $outL)
+                (f32.demote_f64 (call $softLimit (f64.promote_f32 (f32.load (i32.add (i32.const 17408) (local.get $off4))))))
+                (local.get $mono)
+              )
+            )
+          )
+        )
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $tailLoop)
       )
     )
 

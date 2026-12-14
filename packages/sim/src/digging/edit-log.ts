@@ -19,8 +19,8 @@ import {
 export const MAX_DIG_SNAPSHOT_CHUNKS = 4_096;
 /** Version tag stored in exported digging snapshots. */
 export const DIG_SNAPSHOT_VERSION = 1;
-/** Default bounded undo history depth. */
-export const DEFAULT_MAX_EDIT_HISTORY = 128;
+/** Bounded stroke window for multi-stroke tasks and intervening player edits. */
+export const DEFAULT_MAX_EDIT_HISTORY = 512;
 /** Default author identifier recorded for single-player / local edits (design 22). */
 export const DIG_AUTHOR_LOCAL = 'local';
 /** Maximum length of a sanitized digging author identifier. */
@@ -29,8 +29,14 @@ export const DIG_MAX_AUTHOR_LEN = 64;
 export type DigAuthorKind = 'human' | 'agent';
 
 export interface DigEditAuthorOptions {
+  /** Author identifier (`'local'` in single-player, design 22). */
   readonly author?: string;
+  /** Whether the author is a human player or an AI agent explorer. */
   readonly authorKind?: DigAuthorKind;
+  /** Opaque task identifier scoped to this author (design 39). */
+  readonly taskId?: string;
+  /** Individual stroke identifier within a task. */
+  readonly opId?: string;
 }
 
 const CHUNK_EXTENT_M = VOLUME_CHUNK_VOXELS * VOLUME_VOXEL_M;
@@ -57,17 +63,13 @@ export function sanitizeDigAuthorKind(kind: unknown): DigAuthorKind {
   return kind === 'agent' ? 'agent' : 'human';
 }
 
-export interface DigEditEntry {
+export interface DigEditEntry extends DigEditAuthorOptions {
   readonly seq: number;
   readonly tick: number;
   readonly op: VolumeBrushOp;
   readonly touched: readonly VolumeChunkKey[];
   readonly hitFoundation: boolean;
   readonly clampedVoxels: number;
-  /** Author identifier (`'local'` in single-player, design 22). */
-  readonly author?: string;
-  /** Whether the author is a human player or an AI agent explorer. */
-  readonly authorKind?: DigAuthorKind;
 }
 
 export interface DigSnapshot {
@@ -244,6 +246,7 @@ export class DigEditLog {
   readonly #maxHistory: number;
   readonly #records: StoredEditRecord[] = [];
   #nextSeq = 1;
+  #evicted = 0;
 
   constructor(maxHistory = DEFAULT_MAX_EDIT_HISTORY) {
     this.#maxHistory = Number.isFinite(maxHistory)
@@ -253,6 +256,11 @@ export class DigEditLog {
 
   get length(): number {
     return this.#records.length;
+  }
+
+  /** Applied strokes older than the retained undo window, still present in terrain. */
+  get evictedCount(): number {
+    return this.#evicted;
   }
 
   get maxHistory(): number {
@@ -266,6 +274,7 @@ export class DigEditLog {
   clear(): void {
     this.#records.length = 0;
     this.#nextSeq = 1;
+    this.#evicted = 0;
   }
 
   /** Returns all recorded edits attributed to `author` in sequence order. */
@@ -321,11 +330,14 @@ export class DigEditLog {
       clampedVoxels: result.clampedVoxels,
       author: sanitizeDigAuthor(opts?.author),
       authorKind: sanitizeDigAuthorKind(opts?.authorKind),
+      ...(typeof opts?.taskId === 'string' && opts.taskId ? { taskId: opts.taskId } : {}),
+      ...(typeof opts?.opId === 'string' && opts.opId ? { opId: opts.opId } : {}),
     };
 
     this.#records.push({ entry, before });
     while (this.#records.length > this.#maxHistory) {
       this.#records.shift();
+      this.#evicted++;
     }
 
     return { entry, result };
@@ -358,19 +370,38 @@ export class DigEditLog {
    * refreshed pre-edit snapshots (design 22 moderator rollback-by-author).
    */
   rollbackByAuthor(ctx: RingContext, store: VolumeStore, author: string): DigRollbackResult {
+    return this.#rollback(ctx, store, author, () => true);
+  }
+
+  /** Remove only retained strokes of one task, even when other tasks share its author. */
+  rollbackByTask(
+    ctx: RingContext,
+    store: VolumeStore,
+    author: string,
+    taskId: string,
+  ): DigRollbackResult {
+    return this.#rollback(
+      ctx,
+      store,
+      author,
+      (entry) => entry.taskId !== undefined && entry.taskId === taskId,
+    );
+  }
+
+  #rollback(
+    ctx: RingContext,
+    store: VolumeStore,
+    author: string,
+    include: (entry: DigEditEntry) => boolean,
+  ): DigRollbackResult {
     const target = normalizeAuthorString(author);
     if (!target) {
       return { author: '', removedCount: 0, removed: [], touched: [] };
     }
 
-    let firstIdx = -1;
-    for (let i = 0; i < this.#records.length; i++) {
-      const entry = this.#records[i]?.entry;
-      if (entry && (entry.author ?? DIG_AUTHOR_LOCAL) === target) {
-        firstIdx = i;
-        break;
-      }
-    }
+    const matches = (entry: DigEditEntry) =>
+      (entry.author ?? DIG_AUTHOR_LOCAL) === target && include(entry);
+    const firstIdx = this.#records.findIndex(({ entry }) => matches(entry));
     if (firstIdx === -1) {
       return { author: target, removedCount: 0, removed: [], touched: [] };
     }
@@ -392,7 +423,7 @@ export class DigEditLog {
     const survivors: DigEditEntry[] = [];
     for (let i = firstIdx; i < this.#records.length; i++) {
       const entry = (this.#records[i] as StoredEditRecord).entry;
-      if ((entry.author ?? DIG_AUTHOR_LOCAL) === target) {
+      if (matches(entry)) {
         removed.push(entry);
       } else {
         survivors.push(entry);
@@ -420,14 +451,11 @@ export class DigEditLog {
       }
 
       const replayedEntry: DigEditEntry = {
-        seq: surv.seq,
-        tick: surv.tick,
+        ...surv,
         op: snappedOp,
         touched: touchedCopy,
         hitFoundation: result.hitFoundation,
         clampedVoxels: result.clampedVoxels,
-        author: surv.author ?? DIG_AUTHOR_LOCAL,
-        authorKind: surv.authorKind ?? 'human',
       };
       this.#records.push({ entry: replayedEntry, before });
     }

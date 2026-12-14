@@ -18,7 +18,7 @@
 
 ## What We Learned (Measured Numbers)
 
-- **WASM Binary Budget:** `demos/terminator-weather-lab/terminator.wasm` is **`535 B`** (`<= 4,096 B` budget, zero imports, `Buffer.compare === 0` against `TERMINATOR_WASM_B64` in `wasm.ts`).
+- **WASM Binary Budget:** `demos/terminator-weather-lab/terminator.wasm` is **`537 B`** (`<= 4,096 B` budget, zero imports, bounded `[2, 1024]` linear memory pages = `128 KiB`..`64 MiB`, `Buffer.compare === 0` against `TERMINATOR_WASM_B64` in `wasm.ts`).
 - **WASM-vs-TS Parity (`512` belt samples):** **`maxDiff = 0.00e+0`** across all three ring classes (well below `1e-5` budget).
 - **WASM-vs-TS Throughput (`4,096` cells via `@arcward/perfkit` `measureBudget`):**
   - `stepTerminatorFieldWasm`: **`0.0892 ms`** (`factor=1.00`)

@@ -97,7 +97,7 @@ describe('COOP/COEP-safe Service Worker (real Chromium)', () => {
       expect(sab.byteLength).toBe(16);
     }
 
-    // 3. Exercise Tier 2 SWR against real /assets/models/manifest.json in real CacheStorage.
+    // 3. Exercise Tier 2 Network-First against real /assets/models/manifest.json in real CacheStorage.
     const origin = window.location.origin;
     let netCalls = 0;
     const wrappedFetch: typeof fetch = async (input, init) => {

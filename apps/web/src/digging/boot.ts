@@ -11,15 +11,17 @@ import {
   applyDigAtView,
   applyDigOp,
   createWorld,
+  DIG_ANCHOR_OFFSET_M,
   DIGGING_FLAG,
   type DigBrushKind,
   type DigBrushPatch,
   type DigBrushTool,
-  digRaycastView,
+  drainDirtyChunks,
   getActiveDigVolume,
   getDiggingState,
   MAX_DIG_RADIUS_M,
   MAX_DIG_REACH_M,
+  MIN_DIG_CADENCE_TICKS,
   MIN_DIG_RADIUS_M,
   setDigBrush,
   setRing,
@@ -31,22 +33,17 @@ import {
 } from '@arcward/sim';
 import {
   chunkKeyId,
-  chunkOriginS,
-  fillPaddedChunk,
   heightAt,
   type PaddedChunkField,
   type RingContext,
-  VOLUME_CHUNK_SPAN_M,
-  VOLUME_CHUNK_VOXELS,
-  VOLUME_PAD,
-  VOLUME_VOXEL_M,
   type VolumeBrushOp,
   type VolumeChunkKey,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
+import { DIG_HOTKEY_CODE, shouldIgnoreDiggingHotkey } from '../skeleton/bare-launcher-flags.ts';
+import { buildToolBrushOpForHit, extractDirtyChunkSyncBatch, resolveDigAimHit } from './aim.ts';
 import {
   DIG_HOW_TO_HINT,
   DIG_SALVAGE_YIELD_EVENT,
@@ -66,8 +63,18 @@ import {
   type DiggingDensityChunkPayload,
   type DiggingRenderSender,
 } from './render-bridge.ts';
+import { createDiggingSimSender, type DiggingSimSender } from './sim-bridge.ts';
 
 export {
+  createDiggingSimSender,
+  type DiggingSimPortMessage,
+  type DiggingSimPortPayload,
+  type DiggingSimSender,
+  isDiggingSimPortMessage,
+} from './sim-bridge.ts';
+
+export {
+  DIG_HOTKEY_CODE,
   DIG_HOW_TO_HINT,
   DIG_SALVAGE_YIELD_EVENT,
   DIG_STRATA_GENERATORS,
@@ -75,9 +82,11 @@ export {
   type DigSalvageYieldDetail,
   hasCuratedWebDigStrataProfile,
   isWebDigPosOnOptionBWindow,
+  resolveDigAimHit,
   resolveWebDigOptionBBandPairs,
   resolveWebDigStrataProfile,
   shouldCloseDiggingOnEscape,
+  shouldIgnoreDiggingHotkey,
   type WebDigStratum,
 };
 
@@ -87,13 +96,12 @@ import {
   type DiggingRingSave,
   type DiggingStore,
   type DiggingStoreOptions,
+  MAX_PERSISTED_DIG_EDITS,
+  sanitizeBrushOp,
 } from './store.ts';
 
 /** The reticle's words when there is no ground in reach to dig (too far, or looking at the sky). */
 export const DIG_MISS_LABEL = `Too far · aim at ground within ${MAX_DIG_REACH_M} m`;
-
-/** Primary conflict-free hotkey: unshifted applies brush at gaze; Shift+Q toggles HUD pill. */
-export const DIG_HOTKEY_CODE = 'KeyQ';
 /** Default interactive web brush radius (m) so the first press of Q / Apply carves an unmistakable crater. */
 export const DEFAULT_WEB_DIG_RADIUS_M = 2.5;
 /** Default interactive web brush strength (`1.0` = full crater depth on the first press). */
@@ -132,9 +140,11 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
   bottom: 64px;
   z-index: var(--aw-z-hud-pill, 15);
   box-sizing: border-box;
-  min-width: 230px;
-  max-width: min(300px, calc(100vw - 28px));
+  min-width: 0;
+  width: min(300px, calc(100dvw - 28px));
+  max-width: min(300px, calc(100dvw - 28px));
   overflow-wrap: anywhere;
+  overflow-x: hidden;
   padding: 9px 11px;
   border-radius: 10px;
   background: rgba(12, 18, 28, 0.94);
@@ -156,14 +166,17 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
 :where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) > .aw-digging-hud {
   bottom: 196px;
 }
+.aw-ui .aw-area .aw-digging-hud,
 .aw-area .aw-digging-hud {
   position: static;
   left: auto;
   right: auto;
   bottom: auto;
   pointer-events: auto;
-  width: 100%;
-  max-width: min(300px, calc(100vw - 24px));
+  min-width: 0;
+  width: min(300px, calc(100dvw - 24px));
+  max-width: 100%;
+  overflow-x: hidden;
 }
 .aw-digging-hint {
   margin: 0 0 6px;
@@ -175,14 +188,17 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
 }
 .aw-digging-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: 2px 8px;
   margin-bottom: 6px;
 }
 .aw-digging-shortcut {
   font-size: 11px;
   color: #cbd5e1;
+  min-width: 0;
+  max-width: 100%;
 }
 .aw-digging-row {
   display: flex;
@@ -193,12 +209,15 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
 .aw-digging-btn {
   appearance: none;
   min-height: 28px;
+  max-width: 100%;
   padding: 4px 8px;
   border-radius: 7px;
   border: 1px solid rgba(147, 197, 253, 0.42);
   background: rgba(20, 34, 56, 0.94);
   color: #f0f6fc;
   font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+  white-space: normal;
+  text-align: center;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -476,84 +495,6 @@ function releaseDiggingStyles(doc: Document | undefined): void {
 const BRUSH_KINDS: readonly DigBrushKind[] = ['dig', 'fill', 'flatten', 'smooth'];
 const RADIUS_STEP_M = 0.5;
 
-export interface DiggingSimPortMessage {
-  readonly __arcwardDiggingSimPort: true;
-  readonly port: MessagePort;
-}
-
-export type DiggingSimPortPayload =
-  | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
-  | { readonly type: 'undo'; readonly ringKey?: string }
-  | { readonly type: 'clear'; readonly ringKey?: string }
-  | {
-      readonly type: 'restore';
-      readonly ringKey?: string;
-      readonly ops: readonly VolumeBrushOp[];
-    };
-
-export interface DiggingSimSender {
-  applyOp(op: VolumeBrushOp, ringKey?: string): void;
-  undo(ringKey?: string): void;
-  clear(ringKey?: string): void;
-  restore(ops: readonly VolumeBrushOp[], ringKey?: string): void;
-  close(): void;
-}
-
-/** Type guard identifying private `__arcwardDiggingSimPort` handoff messages. */
-export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPortMessage {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
-  if (!Object.hasOwn(rec, '__arcwardDiggingSimPort') || rec.__arcwardDiggingSimPort !== true) {
-    return false;
-  }
-  const port = Object.hasOwn(rec, 'port') ? rec.port : undefined;
-  return (
-    typeof port === 'object' &&
-    port !== null &&
-    typeof (port as Partial<MessagePort>).addEventListener === 'function'
-  );
-}
-
-/** Creates a main-thread sender forwarding live digging ops to `SimWorker`'s live `World`. */
-export function createDiggingSimSender(port: MessagePort): DiggingSimSender {
-  const safePort =
-    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
-  let closed = !safePort;
-  const post = (payload: DiggingSimPortPayload): void => {
-    if (closed || !safePort) return;
-    try {
-      safePort.postMessage(payload);
-    } catch {
-      // Ignore postMessage failures after worker teardown or port closure.
-    }
-  };
-  return {
-    applyOp(op: VolumeBrushOp, rk?: string): void {
-      if (!op || typeof op !== 'object') return;
-      post(rk ? { type: 'applyOp', ringKey: rk, op } : { type: 'applyOp', op });
-    },
-    undo(rk?: string): void {
-      post(rk ? { type: 'undo', ringKey: rk } : { type: 'undo' });
-    },
-    clear(rk?: string): void {
-      post(rk ? { type: 'clear', ringKey: rk } : { type: 'clear' });
-    },
-    restore(ops: readonly VolumeBrushOp[], rk?: string): void {
-      const safeOps = Array.isArray(ops) ? ops.slice() : [];
-      post(rk ? { type: 'restore', ringKey: rk, ops: safeOps } : { type: 'restore', ops: safeOps });
-    },
-    close(): void {
-      if (closed) return;
-      closed = true;
-      try {
-        safePort?.close?.();
-      } catch {
-        // Ignore already-closed ports.
-      }
-    },
-  };
-}
-
 export interface DigAimStatus {
   readonly hit: boolean;
   readonly distM: number | null;
@@ -628,47 +569,6 @@ export interface AttachDiggingOptions extends DiggingStoreOptions {
   readonly onStatusMessage?: (message: string) => void;
 }
 
-/**
- * Guards `KeyQ` / `Shift+Q` against modifiers (`Ctrl`/`Meta`/`Alt`), key-repeat, editable text
- * controls, open modal `<dialog>`s, and `.aw-clean` screenshot/presentation mode.
- */
-export function shouldIgnoreDiggingHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
-  if (e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (e.code !== DIG_HOTKEY_CODE) return true;
-  let pathTarget: EventTarget | undefined;
-  if (typeof e.composedPath === 'function') {
-    try {
-      pathTarget = e.composedPath()[0] ?? undefined;
-    } catch {
-      pathTarget = undefined;
-    }
-  }
-  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc?.activeElement)) {
-    return true;
-  }
-  if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc?.documentElement?.classList?.contains('aw-clean') ||
-    doc?.body?.classList?.contains('aw-clean')
-  ) {
-    return true;
-  }
-  if (typeof doc?.querySelector === 'function') {
-    try {
-      if (
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
-        doc.querySelector('.aw-ui.aw-clean') !== null
-      ) {
-        return true;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     !!pos &&
@@ -741,8 +641,9 @@ export function attachDiggingBridge(
   const renderSender: DiggingRenderSender | null =
     opts.renderSender ?? (opts.renderPort ? createDiggingRenderSender(opts.renderPort) : null);
   const ownsSimSender = opts.simSender === undefined && opts.simPort != null;
+  const cursor = { command: 0, revision: 0 };
   const simSender: DiggingSimSender | null =
-    opts.simSender ?? (opts.simPort ? createDiggingSimSender(opts.simPort) : null);
+    opts.simSender ?? (opts.simPort ? createDiggingSimSender(opts.simPort, cursor) : null);
 
   const world: World = createWorld([DIGGING_FLAG]);
   setWorldDigging(world, true);
@@ -752,6 +653,7 @@ export function attachDiggingBridge(
   });
 
   const startMs = nowMs();
+  let tickBase = 0;
   let stopped = false;
   let loadGen = 0;
   let activeSpec: RingSpec | undefined = app.spec;
@@ -759,7 +661,7 @@ export function attachDiggingBridge(
   let cachedCtxSpec: RingSpec | undefined;
   let cachedCtx: RingContext | null = null;
   let paddedScratch: PaddedChunkField | undefined;
-  const originTsScratch: [number, number] = [0, 0];
+  const syncedColumnCompanions = new Map<string, Set<string>>();
 
   let panelOpen = false;
   let seamOverlay = false;
@@ -799,6 +701,9 @@ export function attachDiggingBridge(
     return cachedCtx;
   };
 
+  const elapsedSessionTicks = (): number =>
+    Math.floor(Math.max(0, nowMs() - startMs) * (TICK_HZ / 1000));
+
   const syncWorldView = (): void => {
     const view = app.readCurrentView?.() ?? app.readLiveView?.() ?? fallbackView;
     if (view && isFinitePos(view.pos)) {
@@ -806,9 +711,9 @@ export function attachDiggingBridge(
       const pitch = Number.isFinite(view.look?.[1]) ? (view.look[1] as number) : world.view.pitch;
       teleport(world, view.pos, [yaw, pitch]);
     }
-    const elapsedTicks = Math.floor(Math.max(0, nowMs() - startMs) * (TICK_HZ / 1000));
-    if (elapsedTicks > world.tick) {
-      world.tick = elapsedTicks;
+    const targetTick = tickBase + elapsedSessionTicks();
+    if (targetTick > world.tick) {
+      world.tick = targetTick;
     }
   };
 
@@ -867,7 +772,7 @@ export function attachDiggingBridge(
       };
     }
     const activeVol = getActiveDigVolume(world);
-    const hit = digRaycastView(ctx, activeVol?.store ?? null, world.view, MAX_DIG_REACH_M);
+    const { hit } = resolveDigAimHit(ctx, activeVol?.store ?? null, world.view, MAX_DIG_REACH_M);
     if (!hit.hit || !Number.isFinite(hit.distM)) {
       return {
         hit: false,
@@ -980,7 +885,10 @@ export function attachDiggingBridge(
     store.save(record);
   };
 
-  const syncDirtyChunks = (dirtyChunks: readonly VolumeChunkKey[]): void => {
+  const syncDirtyChunks = (): void => {
+    // recordDirtyChunks only reports newly queued keys; consume each batch so a
+    // second edit or undo in the very same chunk invalidates the mesh again.
+    const dirtyChunks = drainDirtyChunks(world);
     if (stopped || !activeSpec || activeRingKey.length === 0 || dirtyChunks.length === 0) return;
     const ctx = getContext(activeSpec);
     if (!ctx) return;
@@ -1002,49 +910,76 @@ export function attachDiggingBridge(
       return;
     }
 
-    const seen = new Set<string>();
-    const upserts: DiggingDensityChunkPayload[] = [];
-    const removals: string[] = [];
+    const batch = extractDirtyChunkSyncBatch(
+      ctx,
+      activeVol.store,
+      dirtyChunks,
+      paddedScratch,
+      syncedColumnCompanions,
+    );
+    paddedScratch = batch.paddedScratch;
+    if (batch.upserts.length === 0 && batch.removals.length === 0) return;
+    renderSender?.syncChunks(activeRingKey, batch.upserts, batch.removals);
+    opts.onRenderSync?.({
+      ringKey: activeRingKey,
+      upserts: batch.upserts,
+      removals: batch.removals,
+    });
+  };
 
-    for (let i = 0; i < dirtyChunks.length; i++) {
-      const k = dirtyChunks[i] as VolumeChunkKey;
-      const keyStr = chunkKeyId(k.cs, k.cu, k.ch);
-      if (seen.has(keyStr)) continue;
-      seen.add(keyStr);
-
-      paddedScratch = fillPaddedChunk(ctx, activeVol.store, k, paddedScratch, {
-        spanVoxels: VOLUME_CHUNK_VOXELS,
-        lod: 0,
-      });
-
-      if (!paddedScratch.hasEdits) {
-        removals.push(keyStr);
-        continue;
-      }
-
-      chunkOriginS(paddedScratch.key.cs, originTsScratch);
-      upserts.push({
-        key: keyStr,
-        origin: {
-          ts0: originTsScratch[0],
-          s: originTsScratch[1],
-          u: paddedScratch.key.cu * VOLUME_CHUNK_SPAN_M,
-          h: paddedScratch.key.ch * VOLUME_CHUNK_SPAN_M,
-        },
-        size: paddedScratch.size,
-        pad: VOLUME_PAD,
-        voxelSizeM: VOLUME_VOXEL_M,
-        positiveIsSolid: true,
-        foundationMaterialId: ctx.materialIds.foundation,
-        sdf: paddedScratch.sdf.slice(),
-        material: paddedScratch.material.slice(),
+  // Only the sim can author this private port's reverse direction. Undo to the
+  // common prefix using exact chunk snapshots, then replay surviving strokes.
+  // Never use the player path here: no echo, salvage, reach check from the camera,
+  // or reticle feedback for work done by the drone.
+  const onDigPatch = ({ data }: MessageEvent): void => {
+    if (
+      stopped ||
+      !activeSpec ||
+      data?.type !== 'digPatch' ||
+      data.ringKey !== activeRingKey ||
+      data.command !== cursor.command ||
+      !Number.isSafeInteger(data.revision) ||
+      data.revision <= cursor.revision ||
+      !Number.isSafeInteger(data.keep) ||
+      data.keep < 0 ||
+      data.keep > persistedEntries.length ||
+      persistedEntries.length - data.keep > getDiggingState(world).log.length ||
+      !Array.isArray(data.ops) ||
+      data.ops.length > MAX_PERSISTED_DIG_EDITS
+    )
+      return;
+    const ops: VolumeBrushOp[] = [];
+    for (const raw of data.ops) {
+      const op = sanitizeBrushOp(raw);
+      if (!op) return;
+      ops.push(op);
+    }
+    cursor.revision = data.revision;
+    const rt = getDiggingState(world);
+    const lastEditTick = rt.lastEditTick;
+    while (persistedEntries.length > data.keep) {
+      const undone = undoWorldDig(world);
+      if (!undone) return;
+      persistedEntries.pop();
+    }
+    for (const op of ops) {
+      const outcome = applyDigOp(world, op, { ignoreCadence: true, reachOrigin: op.centre });
+      if (!outcome.entry) continue;
+      persistedEntries.push({
+        seq: nextPersistedSeq++,
+        tick: outcome.entry.tick,
+        op: outcome.entry.op,
       });
     }
-
-    if (upserts.length === 0 && removals.length === 0) return;
-    renderSender?.syncChunks(activeRingKey, upserts, removals);
-    opts.onRenderSync?.({ ringKey: activeRingKey, upserts, removals });
+    rt.lastEditTick = lastEditTick;
+    persistCurrentRing();
+    syncDirtyChunks();
+    refreshUi();
   };
+  if (ownsSimSender) {
+    opts.simPort?.addEventListener('message', onDigPatch);
+    opts.simPort?.start();
+  }
 
   const resetWorldVolumeForRing = (
     spec: RingSpec,
@@ -1101,7 +1036,6 @@ export function attachDiggingBridge(
     persistedEntries = [];
     nextPersistedSeq = 1;
 
-    const allDirty: VolumeChunkKey[] = [];
     const ctx = getContext(spec);
     for (let i = 0; i < combinedOps.length; i++) {
       const item = combinedOps[i];
@@ -1117,12 +1051,13 @@ export function attachDiggingBridge(
           tick: outcome.entry.tick,
           op: outcome.entry.op,
         });
-        for (let j = 0; j < outcome.dirtyChunks.length; j++) {
-          const dk = outcome.dirtyChunks[j];
-          if (dk) allDirty.push(dk);
-        }
       }
     }
+    const sessionNow = elapsedSessionTicks();
+    // Prevent historical OPFS tick numbers from freezing `world.tick` and locking out future digs
+    // with `cadence`, while keeping live cadence intact when early local edits were merged (#5781).
+    const cadenceHeadroom = earlyEntries.length === 0 ? MIN_DIG_CADENCE_TICKS : 0;
+    tickBase = Math.max(tickBase, world.tick - sessionNow + cadenceHeadroom);
     syncWorldView();
 
     if (earlyEntries.length > 0) {
@@ -1131,12 +1066,12 @@ export function attachDiggingBridge(
       dirtyPersistence = false;
     }
 
-    if (allDirty.length > 0) {
-      syncDirtyChunks(allDirty);
-    }
+    syncDirtyChunks();
     if (persistedEntries.length > 0) {
       simSender?.restore(
-        persistedEntries.map((e) => e.op),
+        // The worker still owns early strokes and their authenticated task IDs.
+        // Send only the historical prefix, not a second copy of the live edits.
+        (ownsSimSender ? saved.entries : persistedEntries).map((e) => e.op),
         activeRingKey,
       );
     }
@@ -1167,7 +1102,7 @@ export function attachDiggingBridge(
         op: outcome.entry.op,
       });
       persistCurrentRing();
-      syncDirtyChunks(outcome.dirtyChunks);
+      syncDirtyChunks();
       simSender?.applyOp(outcome.entry.op, activeRingKey);
       triggerReticleFlash();
       const vol = getActiveDigVolume(world);
@@ -1234,6 +1169,38 @@ export function attachDiggingBridge(
         dirtyChunks: [],
       };
     }
+    const ctx = getContext(activeSpec);
+    const activeVol = getActiveDigVolume(world);
+    const maxReachM =
+      digOpts.maxReachM !== undefined && Number.isFinite(digOpts.maxReachM) && digOpts.maxReachM > 0
+        ? Math.min(MAX_DIG_REACH_M, digOpts.maxReachM)
+        : MAX_DIG_REACH_M;
+    const resolved = ctx
+      ? resolveDigAimHit(ctx, activeVol?.store ?? null, world.view, maxReachM)
+      : null;
+    if (resolved?.usedAssist && resolved.hit.hit) {
+      if (isWebDigPosOnOptionBWindow(activeSpec, resolved.hit.pos, rt.tool.radiusM)) {
+        lastReason = 'option-b-window';
+        obs.count('dig.web.option_b_blocked', 1);
+        announce(
+          "Hull Glass Protected — Cannot Excavate Window Bay (O'Neill Option B glass window strip).",
+        );
+        return {
+          applied: false,
+          reason: 'invalid-op',
+          entry: null,
+          result: null,
+          dirtyChunks: [],
+        };
+      }
+      const op = buildToolBrushOpForHit(rt.tool, resolved.hit);
+      const safeOp =
+        op.kind === 'dig' && resolved.hit.distM > maxReachM - DIG_ANCHOR_OFFSET_M - 0.01
+          ? { ...op, centre: resolved.hit.pos }
+          : op;
+      const outcome = applyDigOp(world, safeOp, digOpts);
+      return applyOutcomeAndSync({ ...outcome, hit: resolved.hit }, rt.tool.kind);
+    }
     const outcome = applyDigAtView(world, digOpts);
     return applyOutcomeAndSync(outcome, rt.tool.kind);
   };
@@ -1281,7 +1248,7 @@ export function attachDiggingBridge(
       persistedEntries.pop();
     }
     persistCurrentRing();
-    syncDirtyChunks(undone.dirtyChunks);
+    syncDirtyChunks();
     simSender?.undo(activeRingKey);
     obs.event('dig.web.undo', {
       dirtyChunks: undone.dirtyChunks.length,
@@ -1297,6 +1264,7 @@ export function attachDiggingBridge(
       persistedEntries.length > 0 || (getActiveDigVolume(world)?.store.editedChunkCount ?? 0) > 0;
     persistedEntries = [];
     nextPersistedSeq = 1;
+    syncedColumnCompanions.clear();
     resetWorldVolumeForRing(activeSpec);
     persistCurrentRing();
     renderSender?.clear(activeRingKey);
@@ -1371,14 +1339,27 @@ export function attachDiggingBridge(
     hintEl.textContent = DIG_HOW_TO_HINT;
     pill.append(hintEl);
 
+    const makeHudBtn = (
+      label: string,
+      onClick: () => void,
+      ariaLabel?: string,
+    ): HTMLButtonElement => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aw-digging-btn';
+      btn.textContent = label;
+      if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
+      btn.addEventListener('click', (ev: Event) => {
+        if ((ev as MouseEvent).detail > 0) btn.blur?.();
+        onClick();
+      });
+      return btn;
+    };
+
     const row = doc.createElement('div');
     row.className = 'aw-digging-row';
 
-    const kindBtn = doc.createElement('button');
-    kindBtn.type = 'button';
-    kindBtn.className = 'aw-digging-btn';
-    kindBtn.textContent = 'dig';
-    kindBtn.addEventListener('click', () => {
+    const kindBtn = makeHudBtn('dig', () => {
       const cur = getDiggingState(world).tool.kind;
       const idx = BRUSH_KINDS.indexOf(cur);
       const next = BRUSH_KINDS[(idx + 1) % BRUSH_KINDS.length] ?? 'dig';
@@ -1386,29 +1367,27 @@ export function attachDiggingBridge(
     });
     hudKindEl = kindBtn;
 
-    const radDownBtn = doc.createElement('button');
-    radDownBtn.type = 'button';
-    radDownBtn.className = 'aw-digging-btn';
-    radDownBtn.textContent = '-';
-    radDownBtn.setAttribute('aria-label', 'Decrease brush radius');
-    radDownBtn.addEventListener('click', () => {
-      const cur = getDiggingState(world).tool.radiusM;
-      setTool({ radiusM: Math.max(MIN_DIG_RADIUS_M, cur - RADIUS_STEP_M) });
-    });
+    const radDownBtn = makeHudBtn(
+      '-',
+      () => {
+        const cur = getDiggingState(world).tool.radiusM;
+        setTool({ radiusM: Math.max(MIN_DIG_RADIUS_M, cur - RADIUS_STEP_M) });
+      },
+      'Decrease brush radius',
+    );
 
     const radSpan = doc.createElement('span');
     radSpan.className = 'aw-digging-radius';
     hudRadiusEl = radSpan;
 
-    const radUpBtn = doc.createElement('button');
-    radUpBtn.type = 'button';
-    radUpBtn.className = 'aw-digging-btn';
-    radUpBtn.textContent = '+';
-    radUpBtn.setAttribute('aria-label', 'Increase brush radius');
-    radUpBtn.addEventListener('click', () => {
-      const cur = getDiggingState(world).tool.radiusM;
-      setTool({ radiusM: Math.min(MAX_DIG_RADIUS_M, cur + RADIUS_STEP_M) });
-    });
+    const radUpBtn = makeHudBtn(
+      '+',
+      () => {
+        const cur = getDiggingState(world).tool.radiusM;
+        setTool({ radiusM: Math.min(MAX_DIG_RADIUS_M, cur + RADIUS_STEP_M) });
+      },
+      'Increase brush radius',
+    );
 
     row.append(kindBtn, radDownBtn, radSpan, radUpBtn);
     pill.append(row);
@@ -1416,37 +1395,18 @@ export function attachDiggingBridge(
     const actions = doc.createElement('div');
     actions.className = 'aw-digging-row';
 
-    const applyBtn = doc.createElement('button');
-    applyBtn.type = 'button';
-    applyBtn.className = 'aw-digging-btn';
-    applyBtn.textContent = 'Apply (Q)';
-    applyBtn.addEventListener('click', () => {
+    const applyBtn = makeHudBtn('Apply (Q)', () => {
       digAtView({ ignoreCadence: true });
     });
-
-    const undoBtn = doc.createElement('button');
-    undoBtn.type = 'button';
-    undoBtn.className = 'aw-digging-btn';
-    undoBtn.textContent = 'Undo';
-    undoBtn.addEventListener('click', () => {
+    const undoBtn = makeHudBtn('Undo', () => {
       undo();
     });
-
-    const seamBtn = doc.createElement('button');
-    seamBtn.type = 'button';
-    seamBtn.className = 'aw-digging-btn';
-    seamBtn.textContent = 'Seam Grid: Off';
-    seamBtn.setAttribute('aria-pressed', 'false');
-    seamBtn.addEventListener('click', () => {
+    const seamBtn = makeHudBtn('Seam Grid: Off', () => {
       setDebugSeamOverlay(!seamOverlay);
     });
+    seamBtn.setAttribute('aria-pressed', 'false');
     hudSeamBtn = seamBtn;
-
-    const clearBtn = doc.createElement('button');
-    clearBtn.type = 'button';
-    clearBtn.className = 'aw-digging-btn';
-    clearBtn.textContent = 'Reset';
-    clearBtn.addEventListener('click', () => {
+    const clearBtn = makeHudBtn('Reset', () => {
       clearAll();
     });
 
@@ -1565,13 +1525,14 @@ export function attachDiggingBridge(
     if (ev.shiftKey) {
       setPanelOpen(!panelOpen);
     } else {
+      if (!panelOpen) setPanelOpen(true);
       digAtView();
     }
   };
   const onEscapeKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !shouldCloseDiggingOnEscape(ev, doc, panelOpen)) return;
     ev.preventDefault();
-    ev.stopPropagation();
+    ev.stopPropagation?.();
     setPanelOpen(false);
   };
   win?.addEventListener('keydown', onKeyDown as EventListener);
@@ -1598,12 +1559,17 @@ export function attachDiggingBridge(
     activeRingKey = next.spec ? ringKey(next.spec) : '';
     persistedEntries = [];
     nextPersistedSeq = 1;
+    syncedColumnCompanions.clear();
     dirtyPersistence = false;
     lastReason = null;
     lastSalvageYield = null;
     if (prevKey) {
       renderSender?.clear(prevKey);
       simSender?.clear(prevKey);
+    }
+    if (prevKey !== activeRingKey) {
+      cursor.command = 0;
+      cursor.revision = 0;
     }
     const myGen = ++loadGen;
     if (!next.spec) {
@@ -1682,6 +1648,7 @@ export function attachDiggingBridge(
       }
       simSender?.clear(activeRingKey || undefined);
       if (ownsSimSender) {
+        opts.simPort?.removeEventListener('message', onDigPatch);
         simSender?.close();
       }
       void store

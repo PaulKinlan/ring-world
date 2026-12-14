@@ -6,7 +6,7 @@ import { featuresNear } from '@arcward/worldgen';
 import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
 import { ringNowS } from '../clock/clock.ts';
 import type { World } from '../core/types.ts';
-import { isFullRingSpec } from '../player/system.ts';
+import { isFullRingSpec } from '../player/ring-ground.ts';
 import { activeWater, sharedRingContext } from '../water/state.ts';
 import { RingEchoStoneLog, validateEchoStonePlacement } from './log.ts';
 import { normaliseEchoStonePosSafe } from './option-b.ts';

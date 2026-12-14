@@ -1,13 +1,13 @@
 // Page renderers for the Homepage (`docs/index.html`) and Architecture (`docs/architecture/index.html`).
 import {
   bentoArchSvg,
-  bentoDecisionsSvg,
+  bentoChangelogSvg,
   bentoResearchSvg,
   edgeTiersSvg,
   webgpuPipelineSvg,
   workerTopologySvg,
 } from './diagrams.ts';
-import type { ChangelogEntry, DecisionsSummary, DesignDocEntry } from './parse-docs.ts';
+import type { ChangelogEntry, DesignDocEntry } from './parse-docs.ts';
 import {
   APP_ORIGIN,
   escapeAttr,
@@ -18,12 +18,23 @@ import {
 } from './templates.ts';
 
 interface HomePageInput {
-  readonly decisions: DecisionsSummary;
   readonly designDocs: readonly DesignDocEntry[];
   readonly changelog: readonly ChangelogEntry[];
 }
 
-const FEATURED_DESIGN_NUMBERS = new Set(['01', '04', '14', '34', '64', '65', '66', '69', '70']);
+const FEATURED_DESIGN_NUMBERS = new Set([
+  '01',
+  '04',
+  '14',
+  '34',
+  '64',
+  '65',
+  '66',
+  '70',
+  '71',
+  '72',
+  '73',
+]);
 
 const PLAYABLE_VISTAS: ReadonlyArray<{
   readonly tag: string;
@@ -187,26 +198,26 @@ export function renderHomePage(input: HomePageInput): string {
                   ${bentoResearchSvg()}
                 </div>
                 <div class="bento-foot">
-                  <span>02 / 60 fps Budgets &middot; 176 WASM Kernels</span>
+                  <span>02 / 60 fps Metal 3 &middot; v128 SIMD &middot; Waves 38&ndash;41</span>
                   <span>Read &rarr;</span>
                 </div>
               </a>
             </div>
 
             <div class="bento-wrap">
-              <a class="bento-card" href="./decisions/">
+              <a class="bento-card" href="./changelog/">
                 <div class="bento-top">
                   <div>
-                    <h2>Design Decisions &amp; Changelog</h2>
+                    <h2>Player Changelog</h2>
                     <p class="bento-desc">
-                      Every accepted architectural choice recorded in the repo alongside plain-English player release notes.
+                      Plain-English release highlights for explorers visiting arcward.app, paired with live WebGPU deep links.
                     </p>
                   </div>
-                  ${bentoDecisionsSvg()}
+                  ${bentoChangelogSvg()}
                 </div>
                 <div class="bento-foot">
-                  <span class="num">03 / ${escapeHtml(String(input.decisions.accepted.length))} Accepted Decisions &middot; Releases</span>
-                  <span>Browse &rarr;</span>
+                  <span class="num">03 / ${escapeHtml(String(input.changelog.length))} Shipped Releases &middot; Live Links</span>
+                  <span>Read &rarr;</span>
                 </div>
               </a>
             </div>
@@ -280,10 +291,55 @@ export function renderHomePage(input: HomePageInput): string {
         <div class="container">
           <div class="section-head">
             <div class="section-intro">
+              <p class="eyebrow">Shipped Milestones Live on main</p>
+              <h2>Waves 38&ndash;41: Performance, Living Diversity &amp; Lean Tooling</h2>
+              <p class="lead">
+                Four completed engineering waves shipped across WebGPU rendering, deterministic CPU/WASM kernels, procedural flora/fauna, and zero-dependency build infrastructure.
+              </p>
+            </div>
+            <a class="btn btn-secondary" href="./research/">Full Benchmarks &amp; Scoreboard &rarr;</a>
+          </div>
+          <div class="grid-4">
+            <article class="panel">
+              <p class="eyebrow">Wave 38 &middot; 10/10</p>
+              <h3>WASM Lifecycle &amp; v128 SIMD</h3>
+              <p>
+                Audited 166 kernels (<span class="mono">187.40&times;</span> alpine-fjord &amp; <span class="mono">176.60&times;</span> O&rsquo;Neill down to <span class="mono">0.89&times;</span> reverts), flagged <span class="mono">3.238&times;</span> bundler duplication, reclaimed <strong>57.63 MiB</strong> RAM, and landed <span class="mono">v128</span> SIMD up to <strong>18.86&times;</strong> with 0 Relaxed SIMD.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 39 &middot; 3/3</p>
+              <h3>Nano Banana 3 PBR Pipeline</h3>
+              <p>
+                Generated 6 alien PBR terrain surfaces with active-province streaming (&gt;60% smaller payloads) and 5 fauna UV normal/metallic-roughness skins paired with Meshopt GLBs.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 40 &middot; 8/8 + #5744</p>
+              <h3>Living Ring Uniqueness</h3>
+              <p>
+                Shipped modular spline-kit creatures, 5 alien canopy archetypes + 4 frond cards across 19 surfaces, Serenity Director (&le; 2 active passes, 8 micro-ecologies in <span class="mono">0.206 ms</span>), and diegetic Horizon Pull + Field Guide.
+              </p>
+            </article>
+            <article class="panel">
+              <p class="eyebrow">Wave 41 &middot; 5/5 + GPU</p>
+              <h3>Zero-Dep Build &amp; M3 Budgets</h3>
+              <p>
+                <strong>0 third-party runtime deps</strong> (<span class="mono">yaml</span>, <span class="mono">turbo</span>, <span class="mono">@cloudflare/vite-plugin</span> deleted; <span class="mono">760 KiB</span> DAG cache, <span class="mono">41 ms</span> dev boot, <span class="mono">168 KiB</span> GVS), <span class="mono">HeroLandmarks</span> <strong>0.064 ms</strong> (&minus;97.5%), <span class="mono">CavesLighting</span> <strong>0.263 ms</strong> (&minus;63.6%), &minus;79.6% cold-load URLs.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
               <p class="eyebrow">Living Engineering Record</p>
               <h2>Canonical blueprints &amp; latest milestone</h2>
               <p class="lead">
-                Parsed straight from <span class="mono">docs/design/README.md</span> and <span class="mono">docs/decisions/</span> so this homepage stays anchored to the repository.
+                Parsed straight from <span class="mono">docs/design/README.md</span> and <span class="mono">docs/changelog/</span> so this homepage stays anchored to the repository.
               </p>
             </div>
             <a class="btn btn-secondary" href="./research/">LLM-WASM &amp; Benchmarks &rarr;</a>
@@ -297,7 +353,7 @@ export function renderHomePage(input: HomePageInput): string {
   return renderLayout({
     title: 'Arcward — Procedural Orbital Rings in WebGPU',
     description:
-      'Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and design decisions.',
+      'Open-source WebGPU procedural engine for spinning orbital rings and closed O’Neill habitats — architecture, Design 64 hill-climbing benchmarks, LLM-WASM framework, and player changelog.',
     activeNav: 'home',
     depth: 0,
     canonicalSubpath: '',
@@ -309,7 +365,7 @@ export function renderHomePage(input: HomePageInput): string {
 /** Renders `docs/architecture/index.html`. */
 export function renderArchitecturePage(designDocs: readonly DesignDocEntry[]): string {
   const archDocs = designDocs.filter((d) =>
-    ['01', '04', '05', '14', '34', '65', '66', '68'].includes(d.number),
+    ['01', '04', '05', '14', '34', '65', '66', '68', '70', '71', '72', '73'].includes(d.number),
   );
   const archLinks = archDocs
     .map(
@@ -448,7 +504,7 @@ export function renderArchitecturePage(designDocs: readonly DesignDocEntry[]): s
             </div>
           </div>
           <div class="diagram-frame">${webgpuPipelineSvg()}</div>
-          <div class="grid-2">
+          <div class="grid-3">
             <article class="panel">
               <h3>Depth Prepass, Hi-Z &amp; TAAU Reactive</h3>
               <p>
@@ -456,9 +512,49 @@ export function renderArchitecturePage(designDocs: readonly DesignDocEntry[]): s
               </p>
             </article>
             <article class="panel">
+              <h3>Toroidal Terrain Material Clipmap</h3>
+              <p>
+                A 4-level amortized compute clipmap bakes PBR surface albedo, roughness, and octahedral normals into <span class="mono">&le; 8</span> dirty <span class="mono">64&times;64</span> blocks/frame (<span class="mono">0.059 ms</span>), cutting <span class="mono">gpu.terrain</span> by <strong>&minus;52.5%</strong> on steep cliffs and <strong>&minus;30.1%</strong> on coastal flights with <span class="mono">17/17</span> visual parity.
+              </p>
+            </article>
+            <article class="panel">
               <h3>HTML-in-Canvas Frosted Glass HUD (Design 66)</h3>
               <p>
                 Real accessible DOM panels stay on the main thread with automatic WCAG AA adaptive scrims and optional shader-composited frosted glass inside WebGPU under a strict <span class="mono">&lt;= 0.15 ms</span> active GPU ceiling.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section deferred-section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-intro">
+              <p class="eyebrow">Living Uniqueness &amp; Lean Tooling (Design 72 &amp; 73)</p>
+              <h2>Spore-style procedural diversity &amp; zero-dep build architecture</h2>
+              <p class="lead">
+                Every ring synthesizes anatomically distinct life from its own physics while keeping the runtime bundle under <span class="mono">115 kB</span> gzip and eliminating third-party build bloat.
+              </p>
+            </div>
+          </div>
+          <div class="grid-3">
+            <article class="panel">
+              <h3>Deterministic MorphologyGenome (Design 72)</h3>
+              <p>
+                Each ring&rsquo;s phylogeny, gravity (<span class="mono">g</span>), air density, and star spectrum derive a deterministic <span class="mono">MorphologyGenome</span> — taller digitigrade striders in low-g, broad high-aspect sails in thin air, and spectrum-contrasting bioluminescence under red dwarfs.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Virtual Flag Manifest Cold-Boot Diet</h3>
+              <p>
+                Compile-time virtual flag modules strip dormant opt-in features out of the initial preload graph, dropping bare <span class="mono">/</span> cold-boot gzip from <span class="mono">159.6 kB</span> to <strong>110.7 kB</strong> (&minus;52.7 kB gz manifest win) with <span class="mono">+0 B</span> client JS from this static docs site.
+              </p>
+            </article>
+            <article class="panel">
+              <h3>Lean Zero-Dep Build &amp; Worktrees (Design 73)</h3>
+              <p>
+                Wave 41 shipped <strong>0 third-party runtime dependencies</strong> repo-wide: <span class="mono">yaml</span>, <span class="mono">turbo</span>, and <span class="mono">@cloudflare/vite-plugin</span> deleted in favor of a <span class="mono">760 KiB</span> native DAG cache (vs. <span class="mono">~22 GiB</span>), <span class="mono">41 ms</span> Vite dev boot, and <span class="mono">168 KiB</span> per-worktree GVS <span class="mono">node_modules</span> with reader-writer install locking.
               </p>
             </article>
           </div>

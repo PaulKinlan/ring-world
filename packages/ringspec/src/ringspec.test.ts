@@ -5,7 +5,14 @@ import { describe, expect, it } from 'vitest';
 import { G0 } from './constants.ts';
 import { logDistance, weighted } from './draw.ts';
 import { quantiseCircumference, spinFor } from './generate.ts';
-import { presets, ringKey, ringSpecFromName, ringSpecFromSeed, sectorSizeM } from './index.ts';
+import {
+  parseTerrainVersionParam,
+  presets,
+  ringKey,
+  ringSpecFromName,
+  ringSpecFromSeed,
+  sectorSizeM,
+} from './index.ts';
 import { canonicalSpec } from './key.ts';
 import { specProblems } from './validate.ts';
 
@@ -511,5 +518,39 @@ describe('boundary and non-finite guards (#865)', () => {
       }),
     ).toContain('missing star colorRGB');
     expect(specProblems({ ...spec, generator: 'bad\u0085gen' })).toContain('invalid generator');
+    expect(specProblems({ ...spec, terrainVersion: 3 as unknown as 1 | 2 })).toContain(
+      'invalid terrainVersion 3',
+    );
+  });
+
+  it('keeps terrainVersion omitted by default and on explicit v1 while passing through v2 (#5950)', () => {
+    const legacy = ringSpecFromName('amber-hollow');
+    const explicitV1 = ringSpecFromName('amber-hollow', {}, { terrainVersion: 1 });
+    const explicitV2 = ringSpecFromName('amber-hollow', {}, { terrainVersion: 2 });
+    const inheritedV2 = ringSpecFromName(
+      'amber-hollow',
+      {},
+      Object.create({ terrainVersion: 2 }) as { terrainVersion?: 1 | 2 },
+    );
+
+    expect(legacy.spec.terrainVersion).toBeUndefined();
+    expect(explicitV1.spec.terrainVersion).toBeUndefined();
+    expect(explicitV1.spec).toEqual(legacy.spec);
+    expect(ringKey(explicitV1.spec)).toBe(ringKey(legacy.spec));
+
+    expect(explicitV2.spec.terrainVersion).toBe(2);
+    expect(ringKey(explicitV2.spec)).not.toBe(ringKey(legacy.spec));
+    expect(specProblems(explicitV2.spec)).toEqual([]);
+
+    expect(inheritedV2.spec.terrainVersion).toBeUndefined();
+    expect(inheritedV2.spec).toEqual(legacy.spec);
+
+    expect(parseTerrainVersionParam('1')).toBe(1);
+    expect(parseTerrainVersionParam(' 2 ')).toBe(2);
+    expect(parseTerrainVersionParam(1)).toBe(1);
+    expect(parseTerrainVersionParam(2)).toBe(2);
+    expect(parseTerrainVersionParam('3')).toBeUndefined();
+    expect(parseTerrainVersionParam('')).toBeUndefined();
+    expect(parseTerrainVersionParam(null)).toBeUndefined();
   });
 });

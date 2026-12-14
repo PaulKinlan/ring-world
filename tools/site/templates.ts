@@ -1,7 +1,7 @@
 // Shared HTML5 escaping and page layout templates for Arcward's static GitHub Pages site.
 import { brandMarkSvg } from './diagrams.ts';
 
-type NavKey = 'home' | 'architecture' | 'research' | 'decisions' | 'changelog';
+type NavKey = 'home' | 'architecture' | 'research' | 'changelog';
 
 interface PageLayoutOptions {
   readonly title: string;
@@ -51,7 +51,6 @@ export function renderLayout(opts: PageLayoutOptions): string {
     { key: 'goals', label: 'Goals', href: `${prefix}#goals` },
     { key: 'architecture', label: 'Architecture', href: `${prefix}architecture/` },
     { key: 'research', label: 'Benchmarks', href: `${prefix}research/` },
-    { key: 'decisions', label: 'Decisions', href: `${prefix}decisions/` },
     { key: 'changelog', label: 'Changelog', href: `${prefix}changelog/` },
   ];
 
@@ -129,7 +128,6 @@ ${opts.bodyHtml}
             <ul>
               <li><a href="${escapeAttr(`${prefix}architecture/`)}">Technical Architecture</a></li>
               <li><a href="${escapeAttr(`${prefix}research/`)}">Benchmarks &amp; LLM-WASM</a></li>
-              <li><a href="${escapeAttr(`${prefix}decisions/`)}">Design Decisions</a></li>
               <li><a href="${escapeAttr(`${prefix}changelog/`)}">Player Changelog</a></li>
             </ul>
           </div>

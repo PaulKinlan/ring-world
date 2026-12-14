@@ -1,7 +1,7 @@
-// Whole-sim 60 Hz tick breakdown across all 23 auto-discovered `@arcward/sim` systems
+// Whole-sim 60 Hz tick breakdown across all auto-discovered `@arcward/sim` systems
 // (#5638, Design 70) against `FRAME_BUDGET_MS.sim <= 2.0 ms/frame`.
 //
-// Benchmarks pure JS/TS FIRST across all 23 systems (both zero-WASM pure-TS systems and
+// Benchmarks pure JS/TS FIRST across all discovered systems (both zero-WASM pure-TS systems and
 // WASM-backed systems in TS fallback mode), then compares against default WASM-accelerated
 // execution across 4 realistic scenarios: stationary, 60 m/s cruise, 150 m/s fast flight,
 // and 64 m cell-boundary crossing.
@@ -33,7 +33,6 @@ import { setChordWasmDisabledForTest } from './craft/chord/wasm/index.ts';
 import { setCraftLiveWasmFallbackForTests } from './craft/wasm/live.ts';
 import { setCraftWasmFallbackForTests } from './craft/wasm.ts';
 import { setEchoStonesWasmEnabled } from './echo-stones/wasm/runtime.ts';
-import { setEcologyWasmFallbackForTest } from './ecology/wasm/index.ts';
 import { setFaunaHerdWasmDisabledForTest } from './fauna/herd-wasm/runtime.ts';
 import { setFaunaWasmDisabledForTest } from './fauna/wasm/index.ts';
 import { setFlySpeed } from './fly/fly.ts';
@@ -43,8 +42,6 @@ import { defaultGroundForRing, placePlayer } from './player/system.ts';
 import { setForceCapsuleTsFallback } from './player/wasm.ts';
 import { setPresenceWasmFallbackForTest } from './presence/wasm/index.ts';
 import { setRimAscenderWasmEnabled } from './rim-ascender/wasm/runtime.ts';
-import { setSoaringWasmEnabled } from './soaring/wasm/runtime.ts';
-import { setForceSurvivalTsFallback } from './survival/wasm/index.ts';
 import { setSystemSpaceWasmDisabledForTest } from './system-space/wasm/index.ts';
 import { setForceThermalsTsFallback } from './thermals/wasm/index.ts';
 import { setForceTransitTsFallback } from './transit/wasm/index.ts';
@@ -69,7 +66,6 @@ function setAllSimWasmFallback(forceTs: boolean): void {
   setCraftWasmFallbackForTests(forceTs);
   setCraftLiveWasmFallbackForTests(forceTs);
   setEchoStonesWasmEnabled(!forceTs);
-  setEcologyWasmFallbackForTest(forceTs);
   setFaunaHerdWasmDisabledForTest(forceTs);
   setFaunaWasmDisabledForTest(forceTs);
   setHydroSkimmerWasmEnabled(!forceTs);
@@ -77,8 +73,6 @@ function setAllSimWasmFallback(forceTs: boolean): void {
   setForceCapsuleTsFallback(forceTs);
   setPresenceWasmFallbackForTest(forceTs);
   setRimAscenderWasmEnabled(!forceTs);
-  setSoaringWasmEnabled(!forceTs);
-  setForceSurvivalTsFallback(forceTs);
   setSystemSpaceWasmDisabledForTest(forceTs);
   setForceThermalsTsFallback(forceTs);
   setForceTransitTsFallback(forceTs);
@@ -191,9 +185,11 @@ test('pure-ts: worker snapshot readInput + writeView codec overhead (60 ticks = 
 });
 
 // ---------------------------------------------------------------------------
-// 2. Whole-Sim 23-System 60 Hz Tick Breakdown (Pure-TS FIRST vs. WASM)
+// 2. Whole-Sim Auto-Discovered Systems 60 Hz Tick Breakdown (Pure-TS FIRST vs. WASM)
 //    Scenarios: stationary, 60 m/s cruise, 150 m/s fast flight, cell-crossing
 // ---------------------------------------------------------------------------
+
+const EXPECTED_SYSTEM_COUNT = discoverSystems().length;
 
 interface ScenarioDef {
   readonly id: string;
@@ -249,7 +245,8 @@ const SCENARIOS: readonly ScenarioDef[] = [
 ];
 
 for (const scenario of SCENARIOS) {
-  test(`sim-tick [23 systems]: ${scenario.id} (pure-ts FIRST vs wasm)`, () => {
+  test(`sim-tick [${EXPECTED_SYSTEM_COUNT} systems]: ${scenario.id} (pure-ts FIRST vs wasm)`, () => {
+    expect(EXPECTED_SYSTEM_COUNT).toBeGreaterThanOrEqual(24);
     const WARMUP_TICKS = 30;
     const MEASURE_TICKS = 120;
 
@@ -263,7 +260,8 @@ for (const scenario of SCENARIOS) {
     } => {
       setAllSimWasmFallback(forceTs);
       const { world, systems, input } = createPopulatedWorld(scenario.mode, scenario.speedMps);
-      expect(systems).toHaveLength(23);
+      expect(systems).toHaveLength(EXPECTED_SYSTEM_COUNT);
+      expect(systems.length).toBeGreaterThanOrEqual(24);
       const consumed = { x: 0, y: 0 };
 
       // Warmup ticks so caches, grids, and V8 JIT settle.
@@ -284,7 +282,7 @@ for (const scenario of SCENARIOS) {
       }
       tickUs.sort((a, b) => a - b);
 
-      // Per-system breakdown across all 23 systems (60 ticks = 1 simulated second).
+      // Per-system breakdown across all discovered systems (60 ticks = 1 simulated second).
       const perSystemTotals = new Map<string, number>();
       for (const s of systems) perSystemTotals.set(s.name, 0);
       const BREAKDOWN_TICKS = 60;
@@ -329,7 +327,7 @@ for (const scenario of SCENARIOS) {
 
       const speedup = wasmRes.p50Us > 0 ? tsRes.p50Us / wasmRes.p50Us : 0;
       console.log(
-        `\n=== sim-tick [23 systems] scenario=${scenario.id} (budget=${SIM_BUDGET_MS.toFixed(1)} ms = ${SIM_BUDGET_US.toFixed(0)} us) ===`,
+        `\n=== sim-tick [${EXPECTED_SYSTEM_COUNT} systems] scenario=${scenario.id} (budget=${SIM_BUDGET_MS.toFixed(1)} ms = ${SIM_BUDGET_US.toFixed(0)} us) ===`,
       );
       console.log(
         `  Pure TS : p50=${tsRes.p50Us.toFixed(2)} us (${((tsRes.p50Us / SIM_BUDGET_US) * 100).toFixed(2)}%), p95=${tsRes.p95Us.toFixed(2)} us, max=${tsRes.maxUs.toFixed(2)} us`,
@@ -338,7 +336,7 @@ for (const scenario of SCENARIOS) {
         `  WASM    : p50=${wasmRes.p50Us.toFixed(2)} us (${((wasmRes.p50Us / SIM_BUDGET_US) * 100).toFixed(2)}%), p95=${wasmRes.p95Us.toFixed(2)} us, max=${wasmRes.maxUs.toFixed(2)} us (speedup=${speedup.toFixed(2)}x)`,
       );
 
-      // Print full 23-system breakdown sorted by pure-TS share descending.
+      // Print full per-system breakdown sorted by pure-TS share descending.
       const totalSysTs = [...tsRes.perSystemUs.values()].reduce((a, b) => a + b, 0) || 1;
       const sorted = [...tsRes.perSystemUs.entries()].sort((a, b) => b[1] - a[1]);
       console.log('  | System | Pure TS (us/tick) | TS Share | WASM (us/tick) | Speedup |');

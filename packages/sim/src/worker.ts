@@ -65,6 +65,21 @@ import {
 } from './core/systems-lazy.ts';
 import type { System, World } from './core/types.ts';
 import {
+  type CameraFovSimMessage,
+  createChannelPortSkippingSideband,
+  type DiggingSimPortMessage,
+  type DiggingSimPortPayload,
+  isCameraFovSimMessage,
+  isDiggingSimPortMessage,
+  isSidekickPlaceSimMessage,
+  isSidekickSessionSimMessage,
+  normalizeTrustedSidekickSession,
+  type SidekickPlaceSimMessage,
+  type SidekickSessionSimMessage,
+  sanitizeDigSimPayload,
+  type TrustedSidekickSession,
+} from './core/worker-sideband.ts';
+import {
   clampBaseFovRad,
   createWorld,
   horizontalFovDegToVerticalRad,
@@ -83,8 +98,10 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
-import { diggingEnabled, setWorldDigging } from './digging/state.ts';
+import type { DigEditAuthorOptions } from './digging/edit-log.ts';
+import { diggingEnabled, getDiggingState, setWorldDigging } from './digging/state.ts';
 import { applyDigOp, undoWorldDig } from './digging/system.ts';
+import { DiggingWorkerRelay } from './digging/worker-relay.ts';
 import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -125,6 +142,11 @@ const IN_TYPES: readonly MainToSim['type'][] = [
   'setCraftOptions',
   'forecastMigrations',
   'hullWalk',
+  'sidekickSpawn',
+  'sidekickTask',
+  'sidekickRecall',
+  'sidekickUndo',
+  'resolveRefs',
   'snapshot',
 ];
 
@@ -137,12 +159,16 @@ export interface SimWorkerHandle {
 export interface SimWorkerOptions {
   /** Optional override for lazy flag-gated system descriptors (used by tests). */
   readonly lazySystems?: readonly LazySystemEntry[];
+  /** Optional initial trusted private sidekick session (`ownerId: null` revokes). */
+  readonly sidekickSession?: { readonly ownerId: string | null; readonly sidekick?: string } | null;
 }
 
 type ReplayModule = typeof import('./replay/index.ts');
 type HullWalkModule = typeof import('./hull-walk/index.ts');
+type SidekickWorkerModule = typeof import('./sidekick-worker.ts');
 
 const HULL_WALK_FLAG_NAME = 'hull-walk';
+const SIDEKICK_FLAG_NAME = 'sidekick';
 
 interface Running {
   world: World;
@@ -153,6 +179,7 @@ interface Running {
   replay: InstanceType<ReplayModule['InputRingBuffer']> | null;
   replayMod: ReplayModule | null;
   hullWalkMod: HullWalkModule | null;
+  sidekickBridge: ReturnType<SidekickWorkerModule['createSidekickWorkerBridge']> | null;
   hullWalkLastPhase: HullWalkWirePhase;
   hullWalkLastActive: boolean;
   hullWalkTicksSinceEmit: number;
@@ -164,129 +191,41 @@ interface Running {
   stopped: boolean;
 }
 
-export interface DiggingSimPortMessage {
-  readonly __arcwardDiggingSimPort: true;
-  readonly port: MessagePort;
-}
-
-/** Private sideband message setting the camera's resting field of view without altering `@arcward/core`. */
-export interface CameraFovSimMessage {
-  readonly __arcwardCameraFov: true;
-  /** 16:9 horizontal FOV in degrees (`50..110`, default `80`). */
-  readonly fovDeg?: number;
-  /** Optional vertical FOV in radians (used if `fovDeg` is omitted). */
-  readonly fovRad?: number;
-}
-
-export type DiggingSimPortPayload =
-  | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
-  | { readonly type: 'undo'; readonly ringKey?: string }
-  | { readonly type: 'clear'; readonly ringKey?: string }
-  | {
-      readonly type: 'restore';
-      readonly ringKey?: string;
-      readonly ops: readonly VolumeBrushOp[];
-    };
+export {
+  type CameraFovSimMessage,
+  type DiggingSimPortMessage,
+  type DiggingSimPortPayload,
+  isCameraFovSimMessage,
+  isDiggingSimPortMessage,
+  isSidekickPlaceSimMessage,
+  isSidekickSessionSimMessage,
+  type SidekickPlaceSimMessage,
+  type SidekickSessionSimMessage,
+  type TrustedSidekickSession,
+};
 
 const MAX_DIG_SIM_PENDING = 512;
 const MAX_DIG_SIM_RESTORE_OPS = 2_048;
-const MAX_DIG_SIM_RING_KEY_CHARS = 256;
-
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(obj, key) ? obj[key] : undefined;
-}
-
-function isValidDigRingKey(raw: unknown): raw is string {
-  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_DIG_SIM_RING_KEY_CHARS;
-}
-
-/** Type guard identifying private `__arcwardDiggingSimPort` handoff messages. */
-export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPortMessage {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
-  if (ownProp(rec, '__arcwardDiggingSimPort') !== true) return false;
-  const port = ownProp(rec, 'port');
-  return (
-    typeof port === 'object' &&
-    port !== null &&
-    typeof (port as Partial<MessagePort>).addEventListener === 'function'
-  );
-}
-
-/** Type guard identifying private `__arcwardCameraFov` sideband messages. */
-export function isCameraFovSimMessage(value: unknown): value is CameraFovSimMessage {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
-  if (ownProp(rec, '__arcwardCameraFov') !== true) return false;
-  const fovDeg = ownProp(rec, 'fovDeg');
-  const fovRad = ownProp(rec, 'fovRad');
-  return (
-    (typeof fovDeg === 'number' && Number.isFinite(fovDeg)) ||
-    (typeof fovRad === 'number' && Number.isFinite(fovRad))
-  );
-}
-
-function sanitizeDigSimPayload(raw: unknown): DiggingSimPortPayload | null {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const type = ownProp(rec, 'type');
-  const rk = ownProp(rec, 'ringKey');
-  if (rk !== undefined && !isValidDigRingKey(rk)) return null;
-  const ringKeyOpt = rk !== undefined ? { ringKey: rk } : {};
-  if (type === 'undo' || type === 'clear') {
-    return { type, ...ringKeyOpt };
-  }
-  if (type === 'applyOp') {
-    const op = ownProp(rec, 'op');
-    if (typeof op !== 'object' || op === null || Array.isArray(op)) return null;
-    return { type: 'applyOp', ...ringKeyOpt, op: op as VolumeBrushOp };
-  }
-  if (type === 'restore') {
-    const ops = ownProp(rec, 'ops');
-    if (!Array.isArray(ops)) return null;
-    return { type: 'restore', ...ringKeyOpt, ops: ops as VolumeBrushOp[] };
-  }
-  return null;
-}
-
-function createChannelPortSkippingDigPort(scope: WorkerScope): PortLike {
-  const rawScope = scope as unknown as PortLike;
-  const wrappedMap = new Map<(ev: MessageEvent) => void, (ev: MessageEvent) => void>();
-  return {
-    postMessage(msg: unknown, transfer?: Transferable[]) {
-      if (transfer) rawScope.postMessage(msg, transfer);
-      else rawScope.postMessage(msg);
-    },
-    addEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
-      const wrapped = (ev: MessageEvent) => {
-        if (isDiggingSimPortMessage(ev?.data) || isCameraFovSimMessage(ev?.data)) return;
-        listener(ev);
-      };
-      wrappedMap.set(listener, wrapped);
-      rawScope.addEventListener?.(type, wrapped);
-    },
-    removeEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
-      const wrapped = wrappedMap.get(listener);
-      if (wrapped) {
-        wrappedMap.delete(listener);
-        rawScope.removeEventListener?.(type, wrapped);
-      } else {
-        rawScope.removeEventListener?.(type, listener);
-      }
-    },
-    start: typeof rawScope.start === 'function' ? () => rawScope.start?.() : undefined,
-  };
-}
 
 export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}): SimWorkerHandle {
-  const channel = new Channel<MainToSim, SimToMain>(createChannelPortSkippingDigPort(scope), {
+  const channel = new Channel<MainToSim, SimToMain>(createChannelPortSkippingSideband(scope), {
     types: IN_TYPES,
   });
   let run: Running | null = null;
   let disposed = false;
   let diggingPort: MessagePort | null = null;
   let activeDigRingKey: string | null = null;
+  let digRelay: DiggingWorkerRelay | null = null;
+
+  function relayDigging(world: World, main?: DiggingSimPortPayload): void {
+    if (!diggingPort || !activeDigRingKey || !world.flags.has(SIDEKICK_FLAG_NAME)) return;
+    digRelay ??= new DiggingWorkerRelay();
+    digRelay.sync(world, diggingPort, activeDigRingKey, main);
+  }
   let pendingFovRad: number | null = null;
+  let pendingSidekickSession: TrustedSidekickSession | null = normalizeTrustedSidekickSession(
+    opts.sidekickSession,
+  );
   const pendingDigMessages: DiggingSimPortPayload[] = [];
   const inputState: InputState = emptyInputState();
   const scratchInput: InputState = emptyInputState();
@@ -303,7 +242,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   };
 
-  function applyDigOpToLiveWorld(world: World, op: VolumeBrushOp): void {
+  function applyDigOpToLiveWorld(
+    world: World,
+    op: VolumeBrushOp,
+    author?: DigEditAuthorOptions,
+  ): void {
     if (!world.ring || !isFullRingSpec(world.ring)) return;
     const centre = op?.centre;
     if (
@@ -319,26 +262,8 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     if (!diggingEnabled(world)) {
       setWorldDigging(world, true);
     }
-    // Temporarily place view.pos at op.centre (without altering view.prev) so reach-gated
-    // applyDigOp accepts both restored remote edits and edge-of-reach live anchors without
-    // triggering a false teleport in player/system.ts.
-    const pos = world.view.pos;
-    const savedTs0 = pos.ts0;
-    const savedS = pos.s;
-    const savedU = pos.u;
-    const savedH = pos.h;
-    pos.ts0 = centre.ts0;
-    pos.s = centre.s;
-    pos.u = centre.u;
-    pos.h = centre.h;
-    try {
-      applyDigOp(world, op, { ignoreCadence: true });
-    } finally {
-      pos.ts0 = savedTs0;
-      pos.s = savedS;
-      pos.u = savedU;
-      pos.h = savedH;
-    }
+    // Restored or already validated strokes need not be near the live camera.
+    applyDigOp(world, op, { ...author, ignoreCadence: true, reachOrigin: centre });
   }
 
   function handleDigSimPayload(msg: DiggingSimPortPayload): void {
@@ -372,6 +297,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         setWorldDigging(world, true);
         break;
       case 'restore': {
+        // Disk IO may finish after a task has started. Replay live edits last,
+        // retaining attribution only from this worker, never from the port.
+        const rt = getDiggingState(world);
+        const live = msg.prepend && rt.ring === world.ring ? rt.log.entries : [];
         setWorldDigging(world, false);
         setWorldDigging(world, true);
         const limit = Math.min(msg.ops.length, MAX_DIG_SIM_RESTORE_OPS);
@@ -379,9 +308,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
           const op = msg.ops[i];
           if (op) applyDigOpToLiveWorld(world, op);
         }
+        for (const entry of live) applyDigOpToLiveWorld(world, entry.op, entry);
         break;
       }
     }
+    relayDigging(world, msg);
   }
 
   const onDiggingPortMessage = (ev: MessageEvent): void => {
@@ -444,9 +375,26 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
   };
 
+  const onSidekickSessionMessage = (ev: MessageEvent): void => {
+    if (disposed || !isSidekickSessionSimMessage(ev?.data)) return;
+    pendingSidekickSession = normalizeTrustedSidekickSession(ev.data);
+    if (run && !run.stopped) {
+      run.sidekickBridge?.setSession(run.world, pendingSidekickSession);
+    }
+  };
+
+  const onSidekickPlaceMessage = (ev: MessageEvent): void => {
+    if (disposed || !isSidekickPlaceSimMessage(ev?.data)) return;
+    if (!run || run.stopped || !run.world.flags.has(SIDEKICK_FLAG_NAME)) return;
+    const reply = run.sidekickBridge?.handlePlace(run.world, ev.data);
+    if (reply) (scope as unknown as PortLike).postMessage(reply);
+  };
+
   try {
     scope.addEventListener('message', onDiggingPortHandoff as EventListener);
     scope.addEventListener('message', onCameraFovMessage as EventListener);
+    scope.addEventListener('message', onSidekickSessionMessage as EventListener);
+    scope.addEventListener('message', onSidekickPlaceMessage as EventListener);
   } catch {
     // Isolate worker scope listener registration failures.
   }
@@ -640,6 +588,12 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     channel.send({ v: 1, type: 'hullWalkState', state, events });
   }
 
+  function flushOutbox(world: World): void {
+    relayDigging(world);
+    for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
+    world.outbox.length = 0;
+  }
+
   function tickOnce(r: Running): void {
     const { world, replay } = r;
     // Read into scratch and keep it only if the read was consistent: a failed read may
@@ -685,8 +639,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     }
     tickHist.add(performance.now() - t0);
     writeViewSnapshot(r);
-    for (let i = 0; i < world.outbox.length; i++) channel.send(world.outbox[i] as SimToMain);
-    world.outbox.length = 0;
+    flushOutbox(world);
     if (world.ring && world.tick % VIEW_MESSAGE_EVERY === 0) sendView(world);
     if (world.flags.has(CRAFT_FLAG)) maybeEmitCraftTelemetry(r);
     if (r.hullWalkMod && world.flags.has(HULL_WALK_FLAG_NAME)) emitHullWalkState(r);
@@ -755,6 +708,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
       replay: null,
       replayMod: null,
       hullWalkMod: null,
+      sidekickBridge: null,
       hullWalkLastPhase: 'inside',
       hullWalkLastActive: false,
       hullWalkTicksSinceEmit: 0,
@@ -771,8 +725,9 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const pendingLazy = enabledLazySystems(lazyEntries, world.flags);
     const needReplay = world.flags.has(CRASH_REPLAY_FLAG);
     const needHullWalk = world.flags.has(HULL_WALK_FLAG_NAME);
+    const needSidekick = world.flags.has(SIDEKICK_FLAG_NAME);
 
-    if (pendingLazy.length === 0 && !needReplay && !needHullWalk) {
+    if (pendingLazy.length === 0 && !needReplay && !needHullWalk && !needSidekick) {
       finishStart(currentRun);
       return;
     }
@@ -797,9 +752,15 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
           return null;
         })
       : Promise.resolve(null);
+    const sidekickLoad: Promise<SidekickWorkerModule | null> = needSidekick
+      ? import('./sidekick-worker.ts').catch((err: unknown) => {
+          obs.error(err, { kind: 'sim.sidekick.load' });
+          return null;
+        })
+      : Promise.resolve(null);
 
-    void Promise.all([Promise.all(systemLoads), replayLoad, hullWalkLoad]).then(
-      ([loadedResults, replayMod, hullWalkMod]) => {
+    void Promise.all([Promise.all(systemLoads), replayLoad, hullWalkLoad, sidekickLoad]).then(
+      ([loadedResults, replayMod, hullWalkMod, sidekickMod]) => {
         if (disposed || run !== currentRun || currentRun.stopped) return;
         const seenNames = new Set(coreSystems.map((s) => s.name));
         const extras: System[] = [];
@@ -829,6 +790,11 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
             seenNames.add(hullWalkMod.hullWalkSystem.name);
             extras.push(hullWalkMod.hullWalkSystem);
           }
+        }
+        if (sidekickMod) {
+          const bridge = sidekickMod.createSidekickWorkerBridge();
+          currentRun.sidekickBridge = bridge;
+          if (pendingSidekickSession) bridge.setSession(currentRun.world, pendingSidekickSession);
         }
         if (extras.length > 0) {
           currentRun.systems = sortSystems([...coreSystems, ...extras]);
@@ -913,7 +879,10 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         sendView(targetRun.world);
       }
     }
-    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    const nextDigKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    if (nextDigKey !== activeDigRingKey) digRelay = null;
+    activeDigRingKey = nextDigKey;
+    targetRun.sidekickBridge?.onRingChanged(targetRun.world);
     if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
       const queued = pendingDigMessages.splice(0);
       for (let i = 0; i < queued.length; i++) {
@@ -1169,6 +1138,31 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     const rt = getOrCreateCraftRuntime(run.world);
     emitCraftTelemetry(run, rt);
   });
+  channel.on('sidekickSpawn', (m) => {
+    if (run?.world.flags.has(SIDEKICK_FLAG_NAME)) {
+      run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
+    }
+  });
+  channel.on('sidekickTask', (m) => {
+    if (run?.world.flags.has(SIDEKICK_FLAG_NAME)) {
+      run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
+    }
+  });
+  channel.on('sidekickUndo', (m) => {
+    if (run?.world.flags.has(SIDEKICK_FLAG_NAME)) {
+      run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
+    }
+  });
+  channel.on('sidekickRecall', (m) => {
+    if (run?.world.flags.has(SIDEKICK_FLAG_NAME)) {
+      run.sidekickBridge?.handleCommand(run.world, m, flushOutbox);
+    }
+  });
+  channel.on('resolveRefs', (m) => {
+    if (!run?.world.flags.has(SIDEKICK_FLAG_NAME)) return;
+    const reply = run.sidekickBridge?.handleResolveRefs(run.world, m);
+    if (reply) channel.send(reply);
+  });
 
   return {
     get world() {
@@ -1176,6 +1170,7 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
     },
     stop() {
       disposed = true;
+      pendingSidekickSession = null;
       pendingDigMessages.length = 0;
       closeDiggingPort();
       try {
@@ -1184,11 +1179,14 @@ export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}):
         };
         removable.removeEventListener?.('message', onDiggingPortHandoff as EventListener);
         removable.removeEventListener?.('message', onCameraFovMessage as EventListener);
+        removable.removeEventListener?.('message', onSidekickSessionMessage as EventListener);
+        removable.removeEventListener?.('message', onSidekickPlaceMessage as EventListener);
       } catch {
         // Isolate scope listener cleanup failures.
       }
       if (run) {
         run.stopped = true;
+        run.sidekickBridge?.dispose(run.world);
         clearTimeout(run.timer);
         run.timer = undefined;
       }

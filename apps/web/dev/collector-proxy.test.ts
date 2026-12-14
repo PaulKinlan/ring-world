@@ -1,0 +1,369 @@
+// Unit & live proxy tests for `apps/web/dev/collector-proxy.ts` (`#5695`, Design 73 §4.3).
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
+import { connect as netConnect } from 'node:net';
+import { createServer as createViteServer } from 'vite';
+import { describe, expect, it } from 'vitest';
+import {
+  applyDevSecurityHeaders,
+  collectorProxy,
+  hasOptedOut,
+  isCollectorRoute,
+  isSpaRoute,
+} from './collector-proxy.ts';
+
+function mockResponse(statusCode = 200, initialHeaders: Record<string, string> = {}) {
+  const map = new Map<string, string>();
+  for (const [k, v] of Object.entries(initialHeaders)) map.set(k.toLowerCase(), v);
+  const res = {
+    statusCode,
+    getHeader(name: string) {
+      return map.get(name.toLowerCase());
+    },
+    setHeader(name: string, value: string | number | readonly string[]) {
+      map.set(name.toLowerCase(), Array.isArray(value) ? value.join(', ') : String(value));
+      return res;
+    },
+  } as unknown as ServerResponse;
+  return { res, headers: map };
+}
+
+describe('isCollectorRoute & isSpaRoute', () => {
+  it('classifies collector API/WS routes vs Vite dev & SPA routes cleanly', () => {
+    const collectorPaths = [
+      '/_/health',
+      '/_/obs',
+      '/_/reports',
+      '/_/dev/recent',
+      '/_/presence/ring-a',
+      '/_/mcp/token',
+      '/admin',
+      '/admin/api',
+      '/mcp',
+      '/mcp/v1',
+      '/api',
+      '/api/status',
+      '/health',
+      '/csp-report',
+      '/r/amber-hollow/fires',
+      '/r/amber-hollow/fires/42/feed',
+      '/r/amber-hollow/repairs',
+      '/r/amber-hollow/repairs/events',
+      '/day/2026-12-13/atlas',
+      '/day/today/survey',
+      '/day/2026-12-13/postcard',
+    ];
+    for (const p of collectorPaths) {
+      expect(isCollectorRoute(p), `collector: ${p}`).toBe(true);
+      expect(isSpaRoute(p), `not spa: ${p}`).toBe(false);
+    }
+
+    const spaPaths = [
+      '/r/amber-hollow',
+      '/r/amber-hollow/tavu-mirel',
+      '/r/amber-hollow/12.5,34.2',
+      '/w/ring-alpha',
+      '/day',
+      '/day/today',
+      '/day/2026-12-13',
+    ];
+    for (const p of spaPaths) {
+      expect(isCollectorRoute(p), `not collector: ${p}`).toBe(false);
+      expect(isSpaRoute(p), `spa: ${p}`).toBe(true);
+    }
+
+    const assetPaths = [
+      '/',
+      '/wb/',
+      '/wb/render/core.html',
+      '/src/workers/render.ts',
+      '/assets/surfaces/manifest.json',
+      '/sw.js',
+    ];
+    for (const p of assetPaths) {
+      expect(isCollectorRoute(p), `not collector: ${p}`).toBe(false);
+      expect(isSpaRoute(p), `not spa: ${p}`).toBe(false);
+    }
+  });
+});
+
+describe('applyDevSecurityHeaders & hasOptedOut', () => {
+  it('emits full isolation, reporting, and CSP-Report-Only headers on HTML responses', () => {
+    const req = { url: '/r/amber-hollow', headers: {} } as IncomingMessage;
+    const { res, headers } = mockResponse(200, { 'content-type': 'text/html; charset=utf-8' });
+    applyDevSecurityHeaders(req, res, 'http://127.0.0.1:5173');
+
+    expect(headers.get('cross-origin-opener-policy')).toBe('same-origin; report-to="default"');
+    expect(headers.get('cross-origin-embedder-policy')).toBe('require-corp; report-to="default"');
+    expect(headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(headers.get('reporting-endpoints')).toBe('default="http://127.0.0.1:5173/_/reports"');
+    expect(headers.get('document-policy')).toBe('include-js-call-stacks-in-crash-reports');
+    expect(headers.get('permissions-policy')).toBe('compute-pressure=(self)');
+    expect(headers.get('vary')).toBe('Cookie, Sec-GPC');
+    expect(headers.get('x-content-type-options')).toBe('nosniff');
+    expect(headers.get('content-security-policy-report-only')).toContain('report-to default');
+    expect(headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it('honors arcward_telemetry=off cookie and Sec-GPC: 1 opt-outs and sanitizes origin', () => {
+    for (const reqHeaders of [
+      { cookie: 'foo=1; arcward_telemetry=off' },
+      { 'sec-gpc': '1' },
+    ] as const) {
+      const req = { url: '/', headers: reqHeaders } as IncomingMessage;
+      expect(hasOptedOut(req)).toBe(true);
+      const { res, headers } = mockResponse(200, { 'content-type': 'text/html' });
+      applyDevSecurityHeaders(req, res, 'http://127.0.0.1:5173');
+      expect(headers.get('cross-origin-opener-policy')).toBe('same-origin');
+      expect(headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+      expect(headers.has('reporting-endpoints')).toBe(false);
+      expect(headers.has('document-policy')).toBe(false);
+      expect(headers.get('content-security-policy-report-only')).not.toContain('report-to default');
+    }
+
+    const req = { url: '/', headers: {} } as IncomingMessage;
+    const { res, headers } = mockResponse(200, { 'content-type': 'text/html' });
+    applyDevSecurityHeaders(req, res, 'http://evil"\r\nX-Inject: 1');
+    expect(headers.get('reporting-endpoints')).toBe('default="http://evilX-Inject: 1/_/reports"');
+  });
+
+  it('keeps static subresources cookie-independent and public social assets cross-origin', () => {
+    const assetReq = { url: '/assets/surfaces/manifest.json', headers: {} } as IncomingMessage;
+    const asset = mockResponse(200, { 'content-type': 'application/json' });
+    applyDevSecurityHeaders(assetReq, asset.res, 'http://127.0.0.1:5173');
+    expect(asset.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+    expect(asset.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(asset.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(asset.headers.has('vary')).toBe(false);
+    expect(asset.headers.has('reporting-endpoints')).toBe(false);
+
+    const swReq = { url: '/sw.js', headers: {} } as IncomingMessage;
+    const sw = mockResponse(200, { 'content-type': 'application/javascript' });
+    applyDevSecurityHeaders(swReq, sw.res, 'http://127.0.0.1:5173');
+    expect(sw.headers.get('cross-origin-embedder-policy')).toBe('require-corp');
+    expect(sw.headers.has('vary')).toBe(false);
+
+    const ogReq = { url: '/og/home.jpg', headers: {} } as IncomingMessage;
+    const og = mockResponse(200, { 'content-type': 'image/jpeg' });
+    applyDevSecurityHeaders(ogReq, og.res, 'http://127.0.0.1:5173');
+    expect(og.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(og.headers.has('vary')).toBe(false);
+  });
+});
+
+describe('collectorProxy Vite plugin', () => {
+  it('proxies collector HTTP routes to targetUrl and returns 503 cleanly when offline', async () => {
+    const seenPaths: string[] = [];
+    const upstream = createHttpServer((req, res) => {
+      seenPaths.push(req.url ?? '');
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, env: 'dev', path: req.url }));
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upAddr = upstream.address();
+    if (!upAddr || typeof upAddr === 'string') throw new Error('no upstream port');
+
+    const vite = await createViteServer({
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [collectorProxy({ targetUrl: `http://127.0.0.1:${upAddr.port}` })],
+    });
+    const offlineVite = await createViteServer({
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [collectorProxy({ lazyWorker: false })],
+    });
+
+    try {
+      await vite.listen();
+      await offlineVite.listen();
+      const addr = vite.httpServer?.address();
+      const offAddr = offlineVite.httpServer?.address();
+      if (!addr || typeof addr === 'string' || !offAddr || typeof offAddr === 'string') {
+        throw new Error('no vite port');
+      }
+
+      const healthRes = await fetch(`http://127.0.0.1:${addr.port}/_/health?probe=1`);
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toEqual({ ok: true, env: 'dev', path: '/_/health?probe=1' });
+      expect(seenPaths).toEqual(['/_/health?probe=1']);
+
+      const offlineRes = await fetch(`http://127.0.0.1:${offAddr.port}/_/health`);
+      expect(offlineRes.status).toBe(503);
+      expect(await offlineRes.json()).toEqual({ error: 'collector unavailable' });
+
+      // Cancelling a response mid-flight does not throw or leak upstream sockets (#5933).
+      const abortRes = await fetch(`http://127.0.0.1:${addr.port}/_/health?probe=abort`);
+      expect(abortRes.status).toBe(200);
+      await abortRes.body?.cancel();
+    } finally {
+      await vite.close();
+      await offlineVite.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('normalizes same-host Origin on HTTP and WebSocket upgrades while keeping foreign Origins rejected (#5996)', async () => {
+    const seenHttp: Array<{ host?: string; origin?: string; xForwardedHost?: string }> = [];
+    const seenWs: Array<{ host?: string; origin?: string }> = [];
+
+    const upstream = createHttpServer((req, res) => {
+      const origin = req.headers.origin;
+      const host = req.headers.host;
+      seenHttp.push({
+        host,
+        origin,
+        xForwardedHost: req.headers['x-forwarded-host'] as string | undefined,
+      });
+      if (origin && host && origin !== `http://${host}`) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, code: 'forbidden_origin' }));
+        return;
+      }
+      res.writeHead(201, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    upstream.on('upgrade', (req, socket) => {
+      const origin = req.headers.origin;
+      const host = req.headers.host;
+      seenWs.push({ host, origin });
+      if (origin && host && origin !== `http://${host}`) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+      );
+      socket.end();
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upAddr = upstream.address();
+    if (!upAddr || typeof upAddr === 'string') throw new Error('no upstream port');
+    const upstreamOrigin = `http://127.0.0.1:${upAddr.port}`;
+
+    const vite = await createViteServer({
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [collectorProxy({ targetUrl: upstreamOrigin })],
+    });
+
+    const rawHttpPost = (
+      port: number,
+      reqHeaders: Record<string, string>,
+    ): Promise<number | undefined> =>
+      new Promise((resolve, reject) => {
+        const req = httpRequest(
+          `http://127.0.0.1:${port}/_/w/ring-a/ops`,
+          { method: 'POST', headers: reqHeaders },
+          (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode));
+          },
+        );
+        req.on('error', reject);
+        req.end('{}');
+      });
+
+    const rawWsUpgrade = (
+      port: number,
+      hostHeader: string,
+      originHeader: string,
+    ): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const sock = netConnect(port, '127.0.0.1', () => {
+          sock.write(
+            [
+              'GET /_/w/ring-a/presence/ws HTTP/1.1',
+              `Host: ${hostHeader}`,
+              `Origin: ${originHeader}`,
+              'Upgrade: websocket',
+              'Connection: Upgrade',
+              'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+              'Sec-WebSocket-Version: 13',
+              '\r\n',
+            ].join('\r\n'),
+          );
+        });
+        let head = '';
+        sock.on('data', (chunk) => {
+          head += chunk.toString('utf8');
+          if (head.includes('\r\n')) {
+            sock.destroy();
+            resolve(head.split('\r\n', 1)[0] ?? '');
+          }
+        });
+        sock.on('error', reject);
+      });
+
+    try {
+      await vite.listen();
+      const addr = vite.httpServer?.address();
+      if (!addr || typeof addr === 'string') throw new Error('no vite port');
+
+      // Same-host Origin (`localhost:<port>`) matches proxy Host and is normalized to upstream origin.
+      const okStatus = await rawHttpPost(addr.port, {
+        host: `localhost:${addr.port}`,
+        origin: `http://localhost:${addr.port}`,
+        'content-type': 'application/json',
+      });
+      expect(okStatus).toBe(201);
+
+      // Foreign Origins & mismatched ports/null MUST pass untouched so collector enforces 403.
+      for (const badOrigin of [
+        'https://evil.example',
+        `http://localhost:${addr.port + 1}`,
+        `https://localhost:${addr.port}`,
+        'null',
+      ]) {
+        const denied = await rawHttpPost(addr.port, {
+          host: `localhost:${addr.port}`,
+          origin: badOrigin,
+          'content-type': 'application/json',
+        });
+        expect(denied, `expected 403 for ${badOrigin}`).toBe(403);
+      }
+
+      expect(seenHttp[0]).toEqual({
+        host: `127.0.0.1:${upAddr.port}`,
+        origin: upstreamOrigin,
+        xForwardedHost: `localhost:${addr.port}`,
+      });
+      expect(seenHttp[1]?.origin).toBe('https://evil.example');
+
+      // WebSocket upgrades follow the identical rule.
+      const wsOkLine = await rawWsUpgrade(
+        addr.port,
+        `localhost:${addr.port}`,
+        `http://localhost:${addr.port}`,
+      );
+      expect(wsOkLine).toContain('101 Switching Protocols');
+
+      const wsDeniedLine = await rawWsUpgrade(
+        addr.port,
+        `localhost:${addr.port}`,
+        'https://evil.example',
+      );
+      expect(wsDeniedLine).toContain('403 Forbidden');
+      expect(seenWs).toEqual([
+        { host: `127.0.0.1:${upAddr.port}`, origin: upstreamOrigin },
+        { host: `127.0.0.1:${upAddr.port}`, origin: 'https://evil.example' },
+      ]);
+    } finally {
+      await vite.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+});

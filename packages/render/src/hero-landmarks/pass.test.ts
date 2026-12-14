@@ -30,6 +30,7 @@ import {
   HERO_LANDMARK_INSTANCE_BYTES,
   HERO_LANDMARK_INSTANCE_FLOATS,
   HERO_LANDMARK_MAX_VISIBLE,
+  HERO_LANDMARK_SOLID_FADE_THRESHOLD,
   HERO_LANDMARK_VERTEX_FLOATS,
   HERO_LANDMARKS_FLAG,
   HERO_LANDMARKS_PASS_ORDER,
@@ -55,6 +56,7 @@ function cylinderRing(): RingSpec {
 
 function makeFakeDevice(opts: { hasF16?: boolean } = {}) {
   const drawCalls: Array<{
+    pipeline: string;
     indexCount: number;
     instanceCount: number;
     firstIndex: number;
@@ -63,30 +65,43 @@ function makeFakeDevice(opts: { hasF16?: boolean } = {}) {
   const viewports: Array<[number, number, number, number, number, number]> = [];
   const scissors: Array<[number, number, number, number]> = [];
   const shaderCodes: string[] = [];
+  const passDescriptors: GPURenderPassDescriptor[] = [];
   let beginPassCount = 0;
   let bindGroupCount = 0;
-  const makePassEncoder = () => ({
-    setPipeline() {},
-    setBindGroup() {},
-    setVertexBuffer() {},
-    setIndexBuffer() {},
-    setViewport(x: number, y: number, w: number, h: number, minD: number, maxD: number) {
-      viewports.push([x, y, w, h, minD, maxD]);
-    },
-    setScissorRect(x: number, y: number, w: number, h: number) {
-      scissors.push([x, y, w, h]);
-    },
-    drawIndexed(
-      indexCount: number,
-      instanceCount: number,
-      firstIndex: number,
-      _baseVertex: number,
-      firstInstance: number,
-    ) {
-      drawCalls.push({ indexCount, instanceCount, firstIndex, firstInstance });
-    },
-    end() {},
-  });
+  let instanceWrites = 0;
+  const makePassEncoder = () => {
+    let activePipeline = '';
+    return {
+      setPipeline(p: { label?: string }) {
+        activePipeline = p?.label ?? '';
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      setViewport(x: number, y: number, w: number, h: number, minD: number, maxD: number) {
+        viewports.push([x, y, w, h, minD, maxD]);
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        scissors.push([x, y, w, h]);
+      },
+      drawIndexed(
+        indexCount: number,
+        instanceCount: number,
+        firstIndex: number,
+        _baseVertex: number,
+        firstInstance: number,
+      ) {
+        drawCalls.push({
+          pipeline: activePipeline,
+          indexCount,
+          instanceCount,
+          firstIndex,
+          firstInstance,
+        });
+      },
+      end() {},
+    };
+  };
 
   const device = {
     features: { has: (f: string) => Boolean(opts.hasF16 && f === 'shader-f16') },
@@ -96,9 +111,12 @@ function makeFakeDevice(opts: { hasF16?: boolean } = {}) {
     },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
-    createRenderPipeline: () => ({}),
-    createRenderPipelineAsync: async () => ({}),
+    createRenderPipeline: (desc: GPURenderPipelineDescriptor) => ({ label: desc.label ?? '' }),
+    createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => ({
+      label: desc.label ?? '',
+    }),
     createBuffer: (desc: GPUBufferDescriptor) => ({
+      label: desc.label ?? '',
       size: desc.size,
       destroy() {},
     }),
@@ -112,14 +130,17 @@ function makeFakeDevice(opts: { hasF16?: boolean } = {}) {
       return {};
     },
     queue: {
-      writeBuffer() {},
+      writeBuffer(buf: { label?: string }) {
+        if (buf?.label === 'hero-landmarks-instances') instanceWrites++;
+      },
       writeTexture() {},
     },
   } as unknown as GPUDevice;
 
   const encoder = {
-    beginRenderPass: () => {
+    beginRenderPass: (desc: GPURenderPassDescriptor) => {
       beginPassCount++;
+      passDescriptors.push(desc);
       return makePassEncoder();
     },
   } as unknown as GPUCommandEncoder;
@@ -131,12 +152,16 @@ function makeFakeDevice(opts: { hasF16?: boolean } = {}) {
     viewports,
     scissors,
     shaderCodes,
+    passDescriptors,
     makePassEncoder,
     get beginPassCount() {
       return beginPassCount;
     },
     get bindGroupCount() {
       return bindGroupCount;
+    },
+    get instanceWrites() {
+      return instanceWrites;
     },
   };
 }
@@ -163,9 +188,11 @@ describe('HeroLandmarksPass (Node)', () => {
     expect(instance.order).toBe(HERO_LANDMARKS_PASS_ORDER);
   });
 
-  it('builds 3 outward-CW sculpted landmark silhouettes grounded below y=0 within tight VRAM budget', () => {
+  it('builds 3 welded outward-CW smooth-shaded landmark silhouettes grounded below y=0 within tight VRAM budget', () => {
     const atlas = buildAllHeroLandmarkMeshes();
     expect(atlas.ranges).toHaveLength(HERO_LANDMARK_ARCHETYPE_COUNT);
+    const atlasVertexCount = atlas.vertices.length / HERO_LANDMARK_VERTEX_FLOATS;
+    expect(atlas.indices.length).toBeGreaterThan(atlasVertexCount * 1.5);
 
     // Total static + instance VRAM stays tiny (< 128 KiB).
     const totalBytes =
@@ -204,12 +231,7 @@ describe('HeroLandmarksPass (Node)', () => {
         minZ = Math.min(minZ, az, bz, cz);
         maxZ = Math.max(maxZ, az, bz, cz);
 
-        // Verify stored normal is unit length and agrees with FaunaPass outward CW cross(AB, AC).
-        const nx = atlas.vertices[o0 + 4] ?? 0;
-        const ny = atlas.vertices[o0 + 5] ?? 0;
-        const nz = atlas.vertices[o0 + 6] ?? 0;
-        expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
-
+        // Verify stored smooth vertex normals are unit length and agree outward with CW cross(AB, AC).
         const abx = bx - ax;
         const aby = by - ay;
         const abz = bz - az;
@@ -221,7 +243,13 @@ describe('HeroLandmarksPass (Node)', () => {
         const fnz = abx * acy - aby * acx;
         const fLen = Math.hypot(fnx, fny, fnz);
         expect(fLen).toBeGreaterThan(1e-6);
-        expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.99);
+        for (const off of [o0, o1, o2]) {
+          const nx = atlas.vertices[off + 4] ?? 0;
+          const ny = atlas.vertices[off + 5] ?? 0;
+          const nz = atlas.vertices[off + 6] ?? 0;
+          expect(Math.hypot(nx, ny, nz)).toBeCloseTo(1, 4);
+          expect((fnx * nx + fny * ny + fnz * nz) / fLen).toBeGreaterThan(0.65);
+        }
 
         const matZone = atlas.vertices[o0 + 3] ?? 0;
         const emit = atlas.vertices[o0 + 7] ?? 0;
@@ -387,11 +415,11 @@ describe('HeroLandmarksPass (Node)', () => {
         prepassRan: false,
       };
 
-      // Active coalesced draw: zero beginRenderPass calls, <= 3 archetype draw calls.
+      // Active coalesced draw (non-prepass): zero beginRenderPass calls, split solid (discard-free) + fade buckets.
       pass.encode(hifiCtx);
       expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
       expect(pass.stats.lastDrawCalls).toBeGreaterThan(0);
-      expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(HERO_LANDMARK_ARCHETYPE_COUNT);
+      expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(HERO_LANDMARK_ARCHETYPE_COUNT * 2);
       expect(pass.stats.lastCoalesced).toBe(true);
       expect(fake.beginPassCount).toBe(0);
 
@@ -628,6 +656,185 @@ describe('HeroLandmarksPass (Node)', () => {
 
       pass.destroy();
       expect(pass.usingF16).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('participates in M1.5 prepass (Phase a/c), deduplicates frame uploads, and coalesces into read-only-depth sharedColorPass (#5716)', async () => {
+    // 1. Solid vs fade sub-bucket partitioning invariant (contiguous inside buckets[a]).
+    const ring = debugRing();
+    const scratch = createHeroLandmarkPackScratch();
+    const packed = packHeroLandmarksInto(
+      ring,
+      { ts0: 0, s: 120, u: 0, h: 60 },
+      0.3,
+      1.2,
+      HERO_LANDMARK_DEFAULT_DRAW_DIST_M,
+      scratch,
+      () => 48.0,
+    );
+    expect(packed).toBeGreaterThan(0);
+    let totalSolid = 0;
+    let totalFade = 0;
+    for (let a = 0; a < HERO_LANDMARK_ARCHETYPE_COUNT; a++) {
+      const b = scratch.buckets[a];
+      const sb = scratch.solidBuckets[a];
+      const fb = scratch.fadeBuckets[a];
+      if (!b || !sb || !fb) throw new Error(`missing bucket ${a}`);
+      expect(sb.firstInstance).toBe(b.firstInstance);
+      expect(fb.firstInstance).toBe(sb.firstInstance + sb.instanceCount);
+      expect(sb.instanceCount + fb.instanceCount).toBe(b.instanceCount);
+      for (let i = sb.firstInstance; i < sb.firstInstance + sb.instanceCount; i++) {
+        expect(scratch.instances[i * HERO_LANDMARK_INSTANCE_FLOATS + 5]).toBeGreaterThanOrEqual(
+          HERO_LANDMARK_SOLID_FADE_THRESHOLD,
+        );
+      }
+      for (let i = fb.firstInstance; i < fb.firstInstance + fb.instanceCount; i++) {
+        expect(scratch.instances[i * HERO_LANDMARK_INSTANCE_FLOATS + 5]).toBeLessThan(
+          HERO_LANDMARK_SOLID_FADE_THRESHOLD,
+        );
+      }
+      totalSolid += sb.instanceCount;
+      totalFade += fb.instanceCount;
+    }
+    expect(totalSolid).toBeGreaterThan(0);
+    expect(totalFade).toBeGreaterThan(0);
+
+    // 2. WGSL invariants: discard-free solid/prepass entries, f16 shadowAt, octEncode prepass.
+    const f16Wgsl = HERO_LANDMARKS_SHADER_F16_WGSL;
+    expect(f16Wgsl).toContain('alias sh_f = f16;');
+    expect(f16Wgsl).toContain('fn octEncode(');
+    const fsSolidStart = f16Wgsl.indexOf('fn fsHeroLandmark(');
+    const fsFadeStart = f16Wgsl.indexOf('fn fsHeroLandmarkFade(');
+    const fsPreStart = f16Wgsl.indexOf('fn fsHeroLandmarkPrepass(');
+    const fsPreFadeStart = f16Wgsl.indexOf('fn fsHeroLandmarkPrepassFade(');
+    expect(fsSolidStart).toBeGreaterThan(0);
+    expect(fsFadeStart).toBeGreaterThan(fsSolidStart);
+    expect(fsPreStart).toBeGreaterThan(0);
+    expect(fsPreFadeStart).toBeGreaterThan(fsPreStart);
+    expect(f16Wgsl.slice(fsSolidStart, fsFadeStart)).not.toContain('discard');
+    expect(f16Wgsl.slice(fsPreStart, fsPreFadeStart)).not.toContain('discard');
+    expect(f16Wgsl.slice(fsFadeStart)).toContain('discard');
+    expect(f16Wgsl.slice(fsPreFadeStart, fsSolidStart)).toContain('discard');
+
+    // 3. End-to-end M1.5 PrepassPass -> coalesced read-only-depth sharedColorPass flow.
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      RENDER_ATTACHMENT: 16,
+    });
+    try {
+      const fake = makeFakeDevice({ hasF16: true });
+      const pass = new HeroLandmarksPass();
+      pass.setGroundSampler(() => 48.0);
+      await pass.init(fake.device, ring);
+
+      const view = emptyViewState();
+      view.s = 120;
+      view.yaw = 0.3;
+      view.h = 60;
+      view.fovRad = 1.2;
+      const frameUniforms = {} as GPUBuffer;
+      const prepassEnc = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+      const sharedRoEnc = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+      const ctx: HifiFrameContext = {
+        device: fake.device,
+        encoder: fake.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms,
+        view,
+        origin: { absS: 120, u: 0, h: 0 },
+        ring,
+        timeS: 14,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 2560,
+        height: 1440,
+        frameSeq: 1,
+        sharedColorPass: { encoder: sharedRoEnc, hasDepth: true, hasReadOnlyDepth: true },
+        prepassRan: false,
+      };
+
+      // Frame 1: preparePrepass -> prepassOpaque (Phase a) -> prepass (Phase c) -> encode (prepassRan: true).
+      pass.preparePrepass(ctx);
+      expect(pass.hasPrepassWork).toBe(true);
+      expect(fake.instanceWrites).toBe(1);
+
+      pass.prepassOpaque(ctx, prepassEnc);
+      const afterOpaqueDraws = fake.drawCalls.length;
+      expect(afterOpaqueDraws).toBeGreaterThan(0);
+      expect(fake.drawCalls.every((d) => d.pipeline === 'hero-landmarks.prepass')).toBe(true);
+
+      pass.prepass(ctx, prepassEnc);
+      const afterFadeDraws = fake.drawCalls.length;
+      expect(afterFadeDraws).toBeGreaterThan(afterOpaqueDraws);
+      expect(
+        fake.drawCalls
+          .slice(afterOpaqueDraws)
+          .every((d) => d.pipeline === 'hero-landmarks.prepass.fade'),
+      ).toBe(true);
+      expect(pass.stats.lastPrepassDrawCalls).toBe(afterFadeDraws);
+      // Still strictly 1 instance buffer upload across preparePrepass + prepassOpaque + prepass.
+      expect(fake.instanceWrites).toBe(1);
+
+      ctx.prepassRan = true;
+      pass.encode(ctx);
+      // Reuses prepared frame data (zero second upload), coalesces into hasReadOnlyDepth sharedColorPass!
+      expect(fake.instanceWrites).toBe(1);
+      expect(fake.beginPassCount).toBe(0);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(pass.stats.lastDrawCalls).toBeGreaterThan(0);
+      expect(pass.stats.lastDrawCalls).toBeLessThanOrEqual(HERO_LANDMARK_ARCHETYPE_COUNT);
+      expect(
+        fake.drawCalls.slice(afterFadeDraws).every((d) => d.pipeline === 'hero-landmarks.equal'),
+      ).toBe(true);
+
+      // Frame 2: standalone fallback with prepassRan: true (no sharedColorPass) uses depthReadOnly: true!
+      const ctxStandaloneEqual: HifiFrameContext = {
+        ...ctx,
+        frameSeq: 2,
+        sharedColorPass: undefined,
+        prepassRan: true,
+      };
+      pass.encode(ctxStandaloneEqual);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(fake.beginPassCount).toBe(1);
+      expect(fake.passDescriptors[0]?.depthStencilAttachment?.depthReadOnly).toBe(true);
+
+      // Frame 3: prepassRan: false with hasReadOnlyDepth sharedColorPass refuses to coalesce (no depth write violation).
+      const ctxNonPrepassRo: HifiFrameContext = {
+        ...ctx,
+        frameSeq: 3,
+        sharedColorPass: { encoder: sharedRoEnc, hasDepth: true, hasReadOnlyDepth: true },
+        prepassRan: false,
+      };
+      pass.encode(ctxNonPrepassRo);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(fake.beginPassCount).toBe(2);
+      expect(fake.passDescriptors[1]?.depthStencilAttachment?.depthReadOnly).toBeUndefined();
+
+      // Frame 4: standalone prepass() without prior prepassOpaque() emits both solid and fade draws.
+      const beforeStandalonePre = fake.drawCalls.length;
+      const standalonePreEnc = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+      const ctxStandalonePre: HifiFrameContext = { ...ctx, frameSeq: 4 };
+      pass.prepass(ctxStandalonePre, standalonePreEnc);
+      const standalonePreDraws = fake.drawCalls.slice(beforeStandalonePre);
+      expect(standalonePreDraws.some((d) => d.pipeline === 'hero-landmarks.prepass')).toBe(true);
+      expect(standalonePreDraws.some((d) => d.pipeline === 'hero-landmarks.prepass.fade')).toBe(
+        true,
+      );
+
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

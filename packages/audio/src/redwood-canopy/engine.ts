@@ -1,15 +1,7 @@
 // Zero-allocation procedural DSP engine for `RedwoodCanopyProcessor`
-// (`arcward-redwood-canopy`, 31st procedural AudioWorklet, M3 ancient redwood groves & cloud forests).
-// Synthesizes cathedral needle wind soughing, deep resonant timber trunk sway, condensate needle
-// drips, and dusk forest calls with strict vacuum / Option B / wrecked silence.
-import {
-  clamp01,
-  clampFinite,
-  flushDenormal,
-  TptSvf,
-  TWO_PI,
-  XorShift32,
-} from '../soundscape/dsp.ts';
+// (`arcward-redwood-canopy`, consolidated onto shared Fixed-Width v128 SIMD `noise-svf-simd`).
+import { nextXorshift32 } from '../dsp-wasm/dsp-shared.ts';
+import { clamp01, clampFinite } from '../soundscape/dsp.ts';
 import {
   computeRedwoodCanopyTargets,
   emptyRedwoodCanopySample,
@@ -22,16 +14,32 @@ import {
   type RedwoodCanopyTargets,
 } from './types.ts';
 import {
-  getRedwoodCanopyWasmKernel,
+  createRedwoodCanopyNsvf,
+  isRedwoodCanopyWasmEnabled,
+  type NoiseSvfSimdInstance,
+  NSVF_AUX_ACTIVE,
+  NSVF_AUX_DECAY,
+  NSVF_AUX_ENV,
+  NSVF_AUX_INC,
+  NSVF_AUX_PANL,
+  NSVF_AUX_PANR,
+  NSVF_AUX_PHASE,
+  NSVF_AUX_SWEEP,
+  NSVF_AUX_TARGET,
+  NSVF_F32_CEIL,
+  NSVF_F32_ENV4,
+  NSVF_F32_KNEE,
+  NSVF_F32_MASTER_ALPHA,
+  NSVF_F32_MASTER_ENV,
+  NSVF_F32_MASTER_TGT,
+  NSVF_F32_PEAK,
+  NSVF_I32_AUX_QUADS,
+  NSVF_I32_CASCADE2,
+  NSVF_I32_MONO,
+  noiseSvfSimdLoader,
   REDWOOD_CANOPY_WASM_MAX_FRAMES,
-  type RedwoodCanopyWasmKernel,
+  runNoiseSvfSimdTs,
 } from './wasm/index.ts';
-
-function softClip(x: number): number {
-  const a = x < 0 ? -x : x;
-  if (a <= 0.75) return x;
-  return x / (1 + 0.35 * (a - 0.75));
-}
 
 export class RedwoodCanopyEngine {
   readonly #sr: number;
@@ -43,38 +51,12 @@ export class RedwoodCanopyEngine {
   readonly #callDecay: number;
   readonly #sample: RedwoodCanopySample;
   #targets: RedwoodCanopyTargets;
-  #rng: XorShift32;
-
-  readonly #needleSvfL = new TptSvf();
-  readonly #needleSvfR = new TptSvf();
-  readonly #trunkSvfL = new TptSvf();
-  readonly #trunkSvfR = new TptSvf();
-
-  // Smoothed continuous bed envelopes.
-  #needleEnv = 0;
-  #trunkEnv = 0;
-  #masterGain = 0;
-  #swayLfoPhase = 0;
-
-  // Fixed SoA 6-voice transient pool (kind 0 = needle condensate drip, kind 1 = forest canopy call).
-  readonly #vActive = new Uint8Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vKind = new Uint8Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vPhase = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vFreq = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vSweep = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vEnv = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vDecay = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vGainL = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vGainR = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vModPhase = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
-  readonly #vModRate = new Float32Array(REDWOOD_CANOPY_MAX_VOICES);
+  readonly #nsvf: NoiseSvfSimdInstance;
+  #rng: number;
   #nextVoice = 0;
 
-  // Deterministic inter-arrival timers (in samples).
   #samplesUntilDrip = 0;
   #samplesUntilCall = 0;
-
-  // Telemetry stats.
   #blocks = 0;
   #dripCount = 0;
   #callCount = 0;
@@ -90,10 +72,23 @@ export class RedwoodCanopyEngine {
     this.#callDecay = Math.exp(-1 / (0.19 * this.#sr));
     this.#sample = mergeRedwoodCanopySample(emptyRedwoodCanopySample(), initialSample);
     this.#targets = computeRedwoodCanopyTargets(this.#sample);
-    this.#rng = new XorShift32(this.#sample.seed || 0x3b6d_8a27);
+    const seed = (this.#sample.seed || 0x3b6d_8a27) >>> 0;
+    this.#rng = seed;
+    this.#nsvf = createRedwoodCanopyNsvf(seed);
+    this.#initKernel();
     this.#updateFilters();
     this.#scheduleNextDrip();
     this.#scheduleNextCall();
+  }
+
+  #initKernel(): void {
+    const nsvf = this.#nsvf;
+    nsvf.i32[NSVF_I32_CASCADE2] = 0;
+    nsvf.i32[NSVF_I32_AUX_QUADS] = 2; // 6 transient slots
+    nsvf.f32[NSVF_F32_KNEE] = 0.75;
+    nsvf.f32[NSVF_F32_CEIL] = 0.98;
+    nsvf.f32[NSVF_F32_MASTER_ENV] = 0;
+    nsvf.f32[NSVF_F32_MASTER_ALPHA] = this.#smooth;
   }
 
   get sample(): Readonly<RedwoodCanopySample> {
@@ -108,7 +103,9 @@ export class RedwoodCanopyEngine {
     const prevSeed = this.#sample.seed;
     mergeRedwoodCanopySample(this.#sample, patch);
     if (this.#sample.seed !== prevSeed) {
-      this.#rng = new XorShift32(this.#sample.seed || 0x3b6d_8a27);
+      this.#rng = (this.#sample.seed || 0x3b6d_8a27) >>> 0;
+      this.#nsvf.reset(this.#rng);
+      this.#initKernel();
     }
     this.#targets = computeRedwoodCanopyTargets(this.#sample);
     this.#updateFilters();
@@ -125,17 +122,18 @@ export class RedwoodCanopyEngine {
     const pScale = clampFinite(pitchScale, 0.5, 2.2, 1);
     const freq = clampFinite(profile.dripBaseHz * pScale, 360, 3_600, profile.dripBaseHz);
     const slot = this.#allocVoice();
-    this.#vActive[slot] = 1;
-    this.#vKind[slot] = 0;
-    this.#vPhase[slot] = 0;
-    this.#vFreq[slot] = freq;
-    // Crisp high-foliage droplet plink with brief upward cavity-bounce chirp.
-    this.#vSweep[slot] = Math.exp(Math.log(1.38) / (0.028 * this.#sr));
-    this.#vEnv[slot] = amp;
-    this.#vDecay[slot] = Math.exp(-1 / (0.024 * this.#sr));
-    this.#vModPhase[slot] = 0;
-    this.#vModRate[slot] = 0;
-    this.#setVoicePan(slot, pan);
+    const angle = (clampFinite(pan, -1, 1, 0) + 1) * (Math.PI * 0.25);
+    const i32 = this.#nsvf.i32;
+    const f32 = this.#nsvf.f32;
+    i32[NSVF_AUX_ACTIVE + slot] = -1;
+    f32[NSVF_AUX_PHASE + slot] = 0;
+    f32[NSVF_AUX_INC + slot] = freq * this.#invSr;
+    f32[NSVF_AUX_SWEEP + slot] = this.#dripSweep;
+    f32[NSVF_AUX_ENV + slot] = amp;
+    f32[NSVF_AUX_DECAY + slot] = this.#dripDecay;
+    f32[NSVF_AUX_TARGET + slot] = -1;
+    f32[NSVF_AUX_PANL + slot] = Math.cos(angle);
+    f32[NSVF_AUX_PANR + slot] = Math.sin(angle);
     this.#dripCount += 1;
   }
 
@@ -155,48 +153,46 @@ export class RedwoodCanopyEngine {
       profile.callBaseHz,
     );
     const slot = this.#allocVoice();
-    this.#vActive[slot] = 1;
-    this.#vKind[slot] = 1;
-    this.#vPhase[slot] = 0;
-    this.#vFreq[slot] = freq;
-    // Soft hollow owl/thrush downward glide across the grove.
-    this.#vSweep[slot] = Math.exp(Math.log(0.9) / (0.3 * this.#sr));
-    this.#vEnv[slot] = amp;
-    this.#vDecay[slot] = Math.exp(-1 / (0.19 * this.#sr));
-    this.#vModPhase[slot] = 0;
-    this.#vModRate[slot] = this.#sample.reducedMotion ? 0 : 7.5;
-    this.#setVoicePan(slot, pan);
+    const angle = (clampFinite(pan, -1, 1, 0) + 1) * (Math.PI * 0.25);
+    const i32 = this.#nsvf.i32;
+    const f32 = this.#nsvf.f32;
+    i32[NSVF_AUX_ACTIVE + slot] = -1;
+    f32[NSVF_AUX_PHASE + slot] = 0;
+    f32[NSVF_AUX_INC + slot] = freq * this.#invSr;
+    f32[NSVF_AUX_SWEEP + slot] = this.#callSweep;
+    f32[NSVF_AUX_ENV + slot] = amp;
+    f32[NSVF_AUX_DECAY + slot] = this.#callDecay;
+    f32[NSVF_AUX_TARGET + slot] = -1;
+    f32[NSVF_AUX_PANL + slot] = Math.cos(angle);
+    f32[NSVF_AUX_PANR + slot] = Math.sin(angle);
     this.#callCount += 1;
   }
 
   reset(): void {
-    this.#needleEnv = 0;
-    this.#trunkEnv = 0;
-    this.#masterGain = 0;
-    this.#swayLfoPhase = 0;
-    this.#needleSvfL.reset();
-    this.#needleSvfR.reset();
-    this.#trunkSvfL.reset();
-    this.#trunkSvfR.reset();
-    this.#vActive.fill(0);
-    this.#vEnv.fill(0);
+    const seed = (this.#sample.seed || 0x3b6d_8a27) >>> 0;
+    this.#rng = seed;
+    this.#nsvf.reset(seed);
+    this.#initKernel();
+    this.#updateFilters();
     this.#peakAbs = 0;
     this.#scheduleNextDrip();
     this.#scheduleNextCall();
   }
 
   stats(): RedwoodCanopyStats {
+    const i32 = this.#nsvf.i32;
+    const f32 = this.#nsvf.f32;
     let activeVoices = 0;
     for (let i = 0; i < REDWOOD_CANOPY_MAX_VOICES; i++) {
-      if (this.#vActive[i]) activeVoices += 1;
+      if ((i32[NSVF_AUX_ACTIVE + i] ?? 0) !== 0) activeVoices += 1;
     }
     return {
       blocks: this.#blocks,
       activeVoices,
       dripCount: this.#dripCount,
       callCount: this.#callCount,
-      needleEnv: this.#needleEnv,
-      trunkEnv: this.#trunkEnv,
+      needleEnv: f32[NSVF_F32_ENV4] ?? 0,
+      trunkEnv: f32[NSVF_F32_ENV4 + 2] ?? 0,
       peakAbs: this.#peakAbs,
     };
   }
@@ -204,22 +200,28 @@ export class RedwoodCanopyEngine {
   process(outL: Float32Array, outR: Float32Array): void {
     const frames = outR === outL ? outL.length : Math.min(outL.length, outR.length);
     this.#blocks += 1;
+    if (frames <= 0) return;
+
+    const nsvf = this.#nsvf;
+    const i32 = nsvf.i32;
+    const f32 = nsvf.f32;
     const t = this.#targets;
 
     if (t.vacuumSilent || t.optionBSilent) {
       outL.fill(0);
       if (outR !== outL) outR.fill(0);
-      this.#needleEnv = 0;
-      this.#trunkEnv = 0;
-      this.#masterGain = 0;
-      this.#vActive.fill(0);
-      this.#vEnv.fill(0);
+      for (let k = 0; k < 4; k++) f32[NSVF_F32_ENV4 + k] = 0;
+      f32[NSVF_F32_MASTER_ENV] = 0;
+      for (let s = 0; s < REDWOOD_CANOPY_MAX_VOICES; s++) {
+        i32[NSVF_AUX_ACTIVE + s] = 0;
+        f32[NSVF_AUX_ENV + s] = 0;
+      }
       return;
     }
 
     let anyVoice = false;
     for (let i = 0; i < REDWOOD_CANOPY_MAX_VOICES; i++) {
-      if (this.#vActive[i]) {
+      if ((i32[NSVF_AUX_ACTIVE + i] ?? 0) !== 0) {
         anyVoice = true;
         break;
       }
@@ -228,312 +230,165 @@ export class RedwoodCanopyEngine {
     if (
       !t.active &&
       !anyVoice &&
-      this.#needleEnv < 1e-5 &&
-      this.#trunkEnv < 1e-5 &&
-      this.#masterGain < 1e-5
+      (f32[NSVF_F32_ENV4] ?? 0) < 1e-5 &&
+      (f32[NSVF_F32_ENV4 + 2] ?? 0) < 1e-5 &&
+      (f32[NSVF_F32_MASTER_ENV] ?? 0) < 1e-5
     ) {
       outL.fill(0);
       if (outR !== outL) outR.fill(0);
-      this.#needleEnv = 0;
-      this.#trunkEnv = 0;
-      this.#masterGain = 0;
+      for (let k = 0; k < 4; k++) f32[NSVF_F32_ENV4 + k] = 0;
+      f32[NSVF_F32_MASTER_ENV] = 0;
       return;
     }
-
-    if (frames <= 0) return;
 
     const mono = this.#sample.monoAudio || outR === outL;
-    const smooth = this.#smooth;
-    const lfoInc = TWO_PI * 0.09 * this.#invSr;
-    const lfoDepth = t.swayLfoDepth;
+    i32[NSVF_I32_MONO] = mono ? 1 : 0;
+    f32[NSVF_F32_MASTER_TGT] = t.masterGain;
 
-    const wasmKernel = getRedwoodCanopyWasmKernel();
-    if (wasmKernel !== null) {
-      this.#processWasm(wasmKernel, outL, outR, frames, mono, smooth, lfoInc, lfoDepth);
-      return;
-    }
+    const useWasm =
+      isRedwoodCanopyWasmEnabled() && noiseSvfSimdLoader.isAvailable() && nsvf.views !== null;
 
-    let peak = this.#peakAbs;
-
-    for (let n = 0; n < frames; n++) {
+    let off = 0;
+    while (off < frames) {
+      const chunk = Math.min(REDWOOD_CANOPY_WASM_MAX_FRAMES, frames - off);
       if (t.active) {
         if (t.dripRateHz > 0) {
-          this.#samplesUntilDrip -= 1;
+          this.#samplesUntilDrip -= chunk;
           if (this.#samplesUntilDrip <= 0) {
-            const u0 = this.#rng.next() * 0.5 + 0.5;
-            const u1 = this.#rng.next();
-            const u2 = this.#rng.next() * 0.5 + 0.5;
-            this.triggerNeedleDrip(0.4 + 0.45 * u0, u1 * 0.85, 0.78 + 0.55 * u2);
+            this.triggerNeedleDrip(
+              0.35 + 0.52 * this.#nextRand01(),
+              this.#nextSigned() * 0.9,
+              0.78 + 0.5 * this.#nextRand01(),
+            );
             this.#scheduleNextDrip();
           }
         }
         if (t.callRateHz > 0) {
-          this.#samplesUntilCall -= 1;
+          this.#samplesUntilCall -= chunk;
           if (this.#samplesUntilCall <= 0) {
-            const u0 = this.#rng.next() * 0.5 + 0.5;
-            const u1 = this.#rng.next();
-            const u2 = this.#rng.next() * 0.5 + 0.5;
-            this.triggerCanopyCall(0.38 + 0.42 * u0, u1 * 0.9, 0.85 + 0.32 * u2);
+            this.triggerCanopyCall(
+              0.35 + 0.48 * this.#nextRand01(),
+              this.#nextSigned() * 0.85,
+              0.8 + 0.45 * this.#nextRand01(),
+            );
             this.#scheduleNextCall();
           }
         }
       }
 
-      this.#needleEnv += (t.needleLevel - this.#needleEnv) * smooth;
-      this.#trunkEnv += (t.trunkLevel - this.#trunkEnv) * smooth;
-      this.#masterGain += (t.masterGain - this.#masterGain) * smooth;
-
-      let swayMod = 1;
-      if (lfoDepth > 0) {
-        this.#swayLfoPhase += lfoInc;
-        if (this.#swayLfoPhase >= TWO_PI) this.#swayLfoPhase -= TWO_PI;
-        swayMod = 1 + lfoDepth * Math.sin(this.#swayLfoPhase);
+      if (useWasm) {
+        nsvf.renderBlock(chunk);
+      } else {
+        runNoiseSvfSimdTs(i32, nsvf.u32, f32, nsvf.outL, nsvf.outR, chunk);
       }
 
-      const wL = this.#rng.next();
-      const wR = this.#rng.next();
-      const needleL = this.#needleSvfL.stepBand(wL) * this.#needleEnv * swayMod;
-      const needleR = this.#needleSvfR.stepBand(wR) * this.#needleEnv * swayMod;
-      const trunkL = this.#trunkSvfL.stepBand(wL * 0.75 + wR * 0.25) * this.#trunkEnv;
-      const trunkR = this.#trunkSvfR.stepBand(wR * 0.75 + wL * 0.25) * this.#trunkEnv;
+      const p = f32[NSVF_F32_PEAK] ?? 0;
+      if (p > this.#peakAbs) this.#peakAbs = p;
 
-      let vSumL = 0;
-      let vSumR = 0;
-      for (let v = 0; v < REDWOOD_CANOPY_MAX_VOICES; v++) {
-        if (!this.#vActive[v]) continue;
-        const env = (this.#vEnv[v] ?? 0) * (this.#vDecay[v] ?? 0.999);
-        if (env < 1e-5) {
-          this.#vActive[v] = 0;
-          this.#vEnv[v] = 0;
-          continue;
+      if (
+        off === 0 &&
+        chunk === 128 &&
+        outL.length === 128 &&
+        (outR === outL || outR.length === 128)
+      ) {
+        outL.set(nsvf.outL128);
+        if (outR !== outL) outR.set(nsvf.outR128);
+      } else {
+        for (let k = 0; k < chunk; k++) {
+          outL[off + k] = nsvf.outL[k] ?? 0;
+          if (outR !== outL) outR[off + k] = nsvf.outR[k] ?? 0;
         }
-        this.#vEnv[v] = env;
-        const freq = Math.min(
-          4_800,
-          Math.max(120, (this.#vFreq[v] ?? 600) * (this.#vSweep[v] ?? 1)),
-        );
-        this.#vFreq[v] = freq;
-        let ph = (this.#vPhase[v] ?? 0) + TWO_PI * freq * this.#invSr;
-        if (ph >= TWO_PI) ph -= TWO_PI;
-        this.#vPhase[v] = ph;
-
-        let sig = Math.sin(ph);
-        if (this.#vKind[v] === 1) {
-          const modRate = this.#vModRate[v] ?? 0;
-          if (modRate > 0) {
-            let mph = (this.#vModPhase[v] ?? 0) + TWO_PI * modRate * this.#invSr;
-            if (mph >= TWO_PI) mph -= TWO_PI;
-            this.#vModPhase[v] = mph;
-            sig *= 0.78 + 0.22 * Math.sin(mph);
-          }
-          sig = sig * 0.85 + Math.sin(ph * 1.5) * 0.15;
-        }
-        const s = sig * env;
-        vSumL += s * (this.#vGainL[v] ?? Math.SQRT1_2);
-        vSumR += s * (this.#vGainR[v] ?? Math.SQRT1_2);
       }
-
-      const rawL = (needleL + trunkL + vSumL) * this.#masterGain;
-      const rawR = (needleR + trunkR + vSumR) * this.#masterGain;
-      let outSampleL = softClip(flushDenormal(rawL));
-      let outSampleR = softClip(flushDenormal(rawR));
-
-      if (mono) {
-        const m = 0.5 * (outSampleL + outSampleR);
-        outSampleL = m;
-        outSampleR = m;
-      }
-
-      outL[n] = outSampleL;
-      if (outR !== outL) outR[n] = outSampleR;
-
-      const aL = outSampleL < 0 ? -outSampleL : outSampleL;
-      const aR = outSampleR < 0 ? -outSampleR : outSampleR;
-      if (aL > peak) peak = aL;
-      if (aR > peak) peak = aR;
+      off += chunk;
     }
-
-    this.#needleEnv = flushDenormal(this.#needleEnv);
-    this.#trunkEnv = flushDenormal(this.#trunkEnv);
-    this.#masterGain = flushDenormal(this.#masterGain);
-    this.#peakAbs = peak;
   }
 
-  #processWasm(
-    kernel: RedwoodCanopyWasmKernel,
-    outL: Float32Array,
-    outR: Float32Array,
-    frames: number,
-    mono: boolean,
-    smooth: number,
-    lfoInc: number,
-    lfoDepth: number,
-  ): void {
-    const t = this.#targets;
-    const profile = REDWOOD_CANOPY_MODE_PROFILES[this.#sample.mode];
-    const S = kernel.stateF64;
-    const I = kernel.stateI32;
-
-    S[0] = t.needleLevel;
-    S[1] = t.trunkLevel;
-    S[2] = t.masterGain;
-    S[3] = t.dripRateHz;
-    S[4] = t.callRateHz;
-    S[5] = lfoDepth;
-    S[6] = smooth;
-    S[7] = lfoInc;
-
-    S[8] = this.#sr;
-    S[9] = this.#invSr;
-    S[10] = profile.dripBaseHz;
-    S[11] = this.#dripSweep;
-    S[12] = this.#dripDecay;
-    S[13] = profile.callBaseHz * (1 - 0.24 * this.#sample.duskFactor);
-    S[14] = this.#callSweep;
-    S[15] = this.#callDecay;
-    S[16] = this.#sample.reducedMotion ? 0 : 7.5;
-
-    S[17] = this.#needleEnv;
-    S[18] = this.#trunkEnv;
-    S[19] = this.#masterGain;
-    S[20] = this.#swayLfoPhase;
-    S[21] = this.#peakAbs;
-
-    S[22] = this.#needleSvfL.ic1;
-    S[23] = this.#needleSvfL.ic2;
-    S[24] = this.#needleSvfL.a1;
-    S[25] = this.#needleSvfL.a2;
-    S[26] = this.#needleSvfL.a3;
-
-    S[27] = this.#needleSvfR.ic1;
-    S[28] = this.#needleSvfR.ic2;
-    S[29] = this.#needleSvfR.a1;
-    S[30] = this.#needleSvfR.a2;
-    S[31] = this.#needleSvfR.a3;
-
-    S[32] = this.#trunkSvfL.ic1;
-    S[33] = this.#trunkSvfL.ic2;
-    S[34] = this.#trunkSvfL.a1;
-    S[35] = this.#trunkSvfL.a2;
-    S[36] = this.#trunkSvfL.a3;
-
-    S[37] = this.#trunkSvfR.ic1;
-    S[38] = this.#trunkSvfR.ic2;
-    S[39] = this.#trunkSvfR.a1;
-    S[40] = this.#trunkSvfR.a2;
-    S[41] = this.#trunkSvfR.a3;
-
-    I[0] = this.#rng.rng | 0;
-    I[1] = t.active ? 1 : 0;
-    I[2] = mono ? 1 : 0;
-    I[3] = this.#sample.monoAudio ? 1 : 0;
-    I[4] = this.#samplesUntilDrip | 0;
-    I[5] = this.#samplesUntilCall | 0;
-    I[6] = this.#nextVoice | 0;
-    I[7] = this.#dripCount | 0;
-    I[8] = this.#callCount | 0;
-
-    for (let v = 0; v < REDWOOD_CANOPY_MAX_VOICES; v++) {
-      kernel.vActive[v] = this.#vActive[v] ?? 0;
-      kernel.vKind[v] = this.#vKind[v] ?? 0;
-      kernel.vPhase[v] = this.#vPhase[v] ?? 0;
-      kernel.vFreq[v] = this.#vFreq[v] ?? 0;
-      kernel.vSweep[v] = this.#vSweep[v] ?? 1;
-      kernel.vEnv[v] = this.#vEnv[v] ?? 0;
-      kernel.vDecay[v] = this.#vDecay[v] ?? 0.999;
-      kernel.vGainL[v] = this.#vGainL[v] ?? Math.SQRT1_2;
-      kernel.vGainR[v] = this.#vGainR[v] ?? Math.SQRT1_2;
-      kernel.vModPhase[v] = this.#vModPhase[v] ?? 0;
-      kernel.vModRate[v] = this.#vModRate[v] ?? 0;
+  #allocVoice(): number {
+    const i32 = this.#nsvf.i32;
+    for (let i = 0; i < REDWOOD_CANOPY_MAX_VOICES; i++) {
+      const slot = (this.#nextVoice + i) % REDWOOD_CANOPY_MAX_VOICES;
+      if ((i32[NSVF_AUX_ACTIVE + slot] ?? 0) === 0) {
+        this.#nextVoice = (slot + 1) % REDWOOD_CANOPY_MAX_VOICES;
+        return slot;
+      }
     }
+    const slot = this.#nextVoice;
+    this.#nextVoice = (slot + 1) % REDWOOD_CANOPY_MAX_VOICES;
+    return slot;
+  }
 
-    let offset = 0;
-    while (offset < frames) {
-      const chunk = Math.min(REDWOOD_CANOPY_WASM_MAX_FRAMES, frames - offset);
-      const isLast = offset + chunk >= frames ? 1 : 0;
-      kernel.renderBlock(chunk, isLast);
-      kernel.copyOutputs(outL, outR, offset, chunk);
-      offset += chunk;
-    }
+  #nextRand01(): number {
+    this.#rng = nextXorshift32(this.#rng);
+    return (this.#rng >>> 0) / 0x1_0000_0000;
+  }
 
-    this.#needleEnv = S[17] ?? 0;
-    this.#trunkEnv = S[18] ?? 0;
-    this.#masterGain = S[19] ?? 0;
-    this.#swayLfoPhase = S[20] ?? 0;
-    this.#peakAbs = S[21] ?? 0;
-
-    this.#needleSvfL.ic1 = S[22] ?? 0;
-    this.#needleSvfL.ic2 = S[23] ?? 0;
-    this.#needleSvfR.ic1 = S[27] ?? 0;
-    this.#needleSvfR.ic2 = S[28] ?? 0;
-    this.#trunkSvfL.ic1 = S[32] ?? 0;
-    this.#trunkSvfL.ic2 = S[33] ?? 0;
-    this.#trunkSvfR.ic1 = S[37] ?? 0;
-    this.#trunkSvfR.ic2 = S[38] ?? 0;
-
-    this.#rng.rng = (I[0] ?? 1) >>> 0;
-    this.#samplesUntilDrip = I[4] ?? 0;
-    this.#samplesUntilCall = I[5] ?? 0;
-    this.#nextVoice = I[6] ?? 0;
-    this.#dripCount = I[7] ?? 0;
-    this.#callCount = I[8] ?? 0;
-
-    for (let v = 0; v < REDWOOD_CANOPY_MAX_VOICES; v++) {
-      this.#vActive[v] = kernel.vActive[v] ?? 0;
-      this.#vKind[v] = kernel.vKind[v] ?? 0;
-      this.#vPhase[v] = kernel.vPhase[v] ?? 0;
-      this.#vFreq[v] = kernel.vFreq[v] ?? 0;
-      this.#vSweep[v] = kernel.vSweep[v] ?? 1;
-      this.#vEnv[v] = kernel.vEnv[v] ?? 0;
-      this.#vDecay[v] = kernel.vDecay[v] ?? 0.999;
-      this.#vGainL[v] = kernel.vGainL[v] ?? Math.SQRT1_2;
-      this.#vGainR[v] = kernel.vGainR[v] ?? Math.SQRT1_2;
-      this.#vModPhase[v] = kernel.vModPhase[v] ?? 0;
-      this.#vModRate[v] = kernel.vModRate[v] ?? 0;
-    }
+  #nextSigned(): number {
+    return this.#nextRand01() * 2 - 1;
   }
 
   #updateFilters(): void {
     const t = this.#targets;
-    this.#needleSvfL.set(t.needleHz, t.needleQ, this.#sr);
-    this.#needleSvfR.set(t.needleHz * 1.05, t.needleQ, this.#sr);
-    this.#trunkSvfL.set(t.trunkHz, t.trunkQ, this.#sr);
-    this.#trunkSvfR.set(t.trunkHz * 0.94, t.trunkQ, this.#sr);
-  }
-
-  #allocVoice(): number {
-    for (let i = 0; i < REDWOOD_CANOPY_MAX_VOICES; i++) {
-      if (!this.#vActive[i]) return i;
-    }
-    const idx = this.#nextVoice;
-    this.#nextVoice = (this.#nextVoice + 1) % REDWOOD_CANOPY_MAX_VOICES;
-    return idx;
-  }
-
-  #setVoicePan(slot: number, pan: number): void {
-    const p = this.#sample.monoAudio ? 0 : clampFinite(pan, -1, 1, 0);
-    const angle = (p + 1) * 0.25 * Math.PI;
-    this.#vGainL[slot] = Math.cos(angle);
-    this.#vGainR[slot] = Math.sin(angle);
+    const a = this.#smooth;
+    const nsvf = this.#nsvf;
+    nsvf.configureBand1(0, this.#sr, {
+      cutoffHz: t.needleHz,
+      q: t.needleQ,
+      bpW: 1,
+      targetEnv: t.needleLevel * 0.72,
+      alpha: a,
+      panL: 1.0,
+      panR: 0.0,
+      lfoHz: 0.14,
+      lfoDepth: t.swayLfoDepth,
+    });
+    nsvf.configureBand1(1, this.#sr, {
+      cutoffHz: t.needleHz * 1.01,
+      q: t.needleQ,
+      bpW: 1,
+      targetEnv: t.needleLevel * 0.72,
+      alpha: a,
+      panL: 0.0,
+      panR: 1.0,
+      lfoHz: 0.14,
+      lfoDepth: t.swayLfoDepth,
+    });
+    nsvf.configureBand1(2, this.#sr, {
+      cutoffHz: t.trunkHz,
+      q: t.trunkQ,
+      bpW: 1,
+      targetEnv: t.trunkLevel * 0.65,
+      alpha: a,
+      panL: 0.85,
+      panR: 0.35,
+    });
+    nsvf.configureBand1(3, this.#sr, {
+      cutoffHz: t.trunkHz * 1.02,
+      q: t.trunkQ,
+      bpW: 1,
+      targetEnv: t.trunkLevel * 0.65,
+      alpha: a,
+      panL: 0.35,
+      panR: 0.85,
+    });
   }
 
   #scheduleNextDrip(): void {
     const rate = this.#targets.dripRateHz;
     if (rate <= 0) {
-      this.#samplesUntilDrip = Math.round(this.#sr * 0.5);
+      this.#samplesUntilDrip = this.#sr;
       return;
     }
-    const u = Math.max(0.15, this.#rng.next() * 0.5 + 0.5);
-    this.#samplesUntilDrip = Math.max(64, Math.round((this.#sr / rate) * (0.45 + 1.1 * u)));
+    const jitter = 0.55 + 0.9 * this.#nextRand01();
+    this.#samplesUntilDrip = Math.max(24, Math.round((this.#sr / rate) * jitter));
   }
 
   #scheduleNextCall(): void {
     const rate = this.#targets.callRateHz;
     if (rate <= 0) {
-      this.#samplesUntilCall = Math.round(this.#sr * 1.2);
+      this.#samplesUntilCall = this.#sr;
       return;
     }
-    const u = Math.max(0.15, this.#rng.next() * 0.5 + 0.5);
-    this.#samplesUntilCall = Math.max(256, Math.round((this.#sr / rate) * (0.5 + 1.25 * u)));
+    const jitter = 0.5 + 1.0 * this.#nextRand01();
+    this.#samplesUntilCall = Math.max(48, Math.round((this.#sr / rate) * jitter));
   }
 }
