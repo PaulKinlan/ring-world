@@ -15,6 +15,7 @@ import {
   TERRAIN_OCTAVES,
 } from '../../context/ring-context.ts';
 import { evalRimScale } from '../../terrain/layers.ts';
+import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import { FAUNA_PLACE_KERNEL_WASM_B64 } from './bytes.ts';
 
 export const FAUNA_WASM_MAX_POINTS = 64;
@@ -187,6 +188,7 @@ function getRuntime(): FaunaPlaceKernelRuntime | null {
 }
 
 function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolean {
+  if (resolveTerrainVersion(ctx) === 2) return false;
   if (rt.lastCtxRef?.deref() === ctx) return true;
   const styleCount = ctx.provinceStyles.length;
   if (
