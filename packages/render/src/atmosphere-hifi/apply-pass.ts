@@ -101,16 +101,21 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     roDepth = false,
     cylSources = false,
     fullCylAir = false,
+    withinFroxel = false,
   ): GPURenderPipelineDescriptor {
-    const vsConstants = { HIFI_APPLY_INSIDE_AIR: insideAir ? 1 : 0 };
+    const vsConstants: Record<string, number> = {
+      HIFI_APPLY_INSIDE_AIR: insideAir ? 1 : 0,
+      ...(fullCylAir ? { HIFI_APPLY_FULL_CYL_AIR: 1 } : {}),
+    };
     const fsConstants: Record<string, number> = {
       HIFI_APPLY_INSIDE_AIR: insideAir ? 1 : 0,
       ...(roDepth ? { HIFI_APPLY_HW_DEPTH: 1 } : {}),
       ...(cylSources ? { HIFI_APPLY_CYL_SOURCES: 1 } : {}),
       ...(fullCylAir ? { HIFI_APPLY_FULL_CYL_AIR: 1 } : {}),
+      ...(withinFroxel ? { HIFI_APPLY_WITHIN_FROXEL: 1 } : {}),
     };
     const baseLabel = insideAir ? 'atmo-hifi apply (inside-air)' : 'atmo-hifi apply';
-    const suffix = `${cylSources ? ' [cyl]' : ''}${fullCylAir ? ' [full-air]' : ''}${roDepth ? ' [ro-depth]' : ''}`;
+    const suffix = `${cylSources ? ' [cyl]' : ''}${fullCylAir ? ' [full-air]' : ''}${withinFroxel ? ' [froxel]' : ''}${roDepth ? ' [ro-depth]' : ''}`;
     return {
       label: `${baseLabel}${suffix}`,
       layout: pipelineLayout,
@@ -148,8 +153,9 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     roDepth: boolean,
     cylSources: boolean,
     fullCylAir: boolean,
+    withinFroxel: boolean,
   ): GPURenderPipeline | null {
-    if (!cylSources && !fullCylAir) {
+    if (!cylSources && !fullCylAir && !withinFroxel) {
       if (!roDepth) {
         return insideAir ? this.#pipelineInsideAir : this.#pipelineGeneral;
       }
@@ -171,7 +177,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       return created;
     }
 
-    const key = `${insideAir ? 1 : 0}:${roDepth ? 1 : 0}:${cylSources ? 1 : 0}:${fullCylAir ? 1 : 0}`;
+    const key = `${insideAir ? 1 : 0}:${roDepth ? 1 : 0}:${cylSources ? 1 : 0}:${fullCylAir ? 1 : 0}:${withinFroxel ? 1 : 0}`;
     const existing = this.#specPipelines.get(key);
     if (existing) return existing;
     const mod = this.#shaderModule;
@@ -180,7 +186,15 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       return roDepth ? null : insideAir ? this.#pipelineInsideAir : this.#pipelineGeneral;
     }
     const created = device.createRenderPipeline(
-      this.#pipelineDesc(mod, pipelineLayout, insideAir, roDepth, cylSources, fullCylAir),
+      this.#pipelineDesc(
+        mod,
+        pipelineLayout,
+        insideAir,
+        roDepth,
+        cylSources,
+        fullCylAir,
+        withinFroxel,
+      ),
     );
     this.#specPipelines.set(key, created);
     return created;
@@ -315,6 +329,10 @@ export class AtmosphereHifiApplyPass implements RenderPass {
       fullCylAir = insideAir && isCappedCylinder(ring) && airOverRF32 >= 0.99999;
     }
     const cylSources = res.lightKind === 3;
+    const withinFroxel =
+      fullCylAir &&
+      res.froxelMaxDistM > 0 &&
+      Math.hypot(2.2 * R, ring.widthM) <= res.froxelMaxDistM * 0.9;
 
     const sharedInvalid =
       !this.#bindGroup ||
@@ -371,6 +389,7 @@ export class AtmosphereHifiApplyPass implements RenderPass {
         shared.hasDepth,
         cylSources,
         fullCylAir,
+        withinFroxel,
       );
       if (sharedPipeline) {
         applySharedColorViewport(
@@ -389,11 +408,12 @@ export class AtmosphereHifiApplyPass implements RenderPass {
 
     const wantsStandaloneRoDepth = !shared && Boolean(ctx.depthView);
     const roPipeline = wantsStandaloneRoDepth
-      ? this.#getPipeline(device, insideAir, true, cylSources, fullCylAir)
+      ? this.#getPipeline(device, insideAir, true, cylSources, fullCylAir, withinFroxel)
       : null;
     const standaloneRoDepth = Boolean(roPipeline);
     const pipeline =
-      roPipeline ?? this.#getPipeline(device, insideAir, false, cylSources, fullCylAir);
+      roPipeline ??
+      this.#getPipeline(device, insideAir, false, cylSources, fullCylAir, withinFroxel);
     if (!pipeline) return;
 
     let pass: GPURenderPassEncoder | null = null;

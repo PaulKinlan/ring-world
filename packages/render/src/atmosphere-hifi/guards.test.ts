@@ -740,6 +740,7 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(hifiSkyWgsl).toContain('fn hskyFarAtmos(');
     expect(applyWgsl).toContain('override HIFI_APPLY_CYL_SOURCES: bool = false;');
     expect(applyWgsl).toContain('override HIFI_APPLY_FULL_CYL_AIR: bool = false;');
+    expect(applyWgsl).toContain('override HIFI_APPLY_WITHIN_FROXEL: bool = false;');
     expect(applyWgsl).toContain('fn hifiApplyFastFarAtmos(');
     expect(applyWgsl.match(/^fn hifiApplyFastFarAtmos\(/gm)).toHaveLength(1);
     expect(applyWgsl.match(/^@fragment$/gm)).toHaveLength(1);

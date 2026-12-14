@@ -11,10 +11,11 @@ override HIFI_APPLY_INSIDE_AIR: bool = false;
 // (`depthCompare: 'not-equal'`, `depthWriteEnabled: false`, `out.pos.z = 0.0`) so sky pixels
 // (`depth == 0.0`) are rejected in hardware Early-Z before `@fragment` runs.
 override HIFI_APPLY_HW_DEPTH: bool = false;
-// Closed-cylinder specializations (`AtmosphereHifiApplyPass`): skip unused light schemes and
-// exosphere air-exit / re-entry ray solver when the air shell fills the entire cylinder.
+// Closed-cylinder specializations (`AtmosphereHifiApplyPass`): skip unused light schemes,
+// exosphere air-exit / re-entry ray solver, and far-aerial SkyView fallback when bounded.
 override HIFI_APPLY_CYL_SOURCES: bool = false;
 override HIFI_APPLY_FULL_CYL_AIR: bool = false;
+override HIFI_APPLY_WITHIN_FROXEL: bool = false;
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> u: HifiAtmosUniforms;
@@ -58,8 +59,15 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   ) {
     // Exact conservative upward exit bound for all ring radii (including small rings where
     // airOverR is non-negligible): since sd < b = rc * dir.z, dExit > minExit / dir.z.
-    let exitFactor = (2.0 - u.geom.x - u.flags.z) / max(2.0 * u.flags.w, 1e-6);
-    minExit = max(0.0, (u.slab0.x - u.cam0.w) * min(exitFactor, 1.0) * 0.999);
+    // Under HIFI_APPLY_FULL_CYL_AIR rays never exit air; far haze starts past hifiNearCoveredDist
+    // (`(airThicknessM - clamp(h, 0, airThicknessM)) / dir.z`), allowing `exitFactor = 1.0`.
+    let exitFactor = select(
+      (2.0 - u.geom.x - u.flags.z) / max(2.0 * u.flags.w, 1e-6),
+      1.0,
+      HIFI_APPLY_FULL_CYL_AIR,
+    );
+    let clampedH = select(u.cam0.w, max(u.cam0.w, 0.0), HIFI_APPLY_FULL_CYL_AIR);
+    minExit = max(0.0, (u.slab0.x - clampedH) * min(exitFactor, 1.0) * 0.999);
     dNearCap = min(u.slab1.w, HIFI_HORIZON_CAP_M);
   }
   var out: VOut;
@@ -280,7 +288,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var nearTr: ff16 = ff16(1.0);
   var nearScat = fvec3(0.0);
   if (dNearM > 0.0) {
-    if (dNearM <= u.slab1.w) {
+    if (HIFI_APPLY_WITHIN_FROXEL || dNearM <= u.slab1.w) {
       let wNorm = sqrt(min(dNearM * in.nearParams.y, 1.0));
       let zUv = in.nearParams.w + wNorm * in.nearParams.z;
       let rawFroxel = textureSampleLevel(
@@ -293,7 +301,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let safeFroxRgb = min(select(vec3<f32>(0.0), rawFroxel.rgb, rawFroxel.rgb >= vec3<f32>(0.0)), vec3<f32>(64.0));
       nearTr = ff16(safeFroxTr);
       nearScat = fvec3(safeFroxRgb);
-    } else {
+    } else if (!HIFI_APPLY_WITHIN_FROXEL) {
       let near = hifiEvalNearAerial(in.uv, dir, dNearM);
       let safeNearTr = select(1.0, clamp(near.transmittance, 0.0, 1.0), near.transmittance >= 0.0);
       let safeNearRgb = min(select(vec3<f32>(0.0), near.inScatter, near.inScatter >= vec3<f32>(0.0)), vec3<f32>(64.0));

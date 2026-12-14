@@ -1585,6 +1585,30 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       sharedColorPass: roShared,
     } as HifiFrameContext);
     expect(createdSyncDescs.length).toBe(cylSharedDescsBefore + 1);
+    expect(createdSyncDescs.at(-1)?.vertex?.constants).toEqual({
+      HIFI_APPLY_INSIDE_AIR: 1,
+      HIFI_APPLY_FULL_CYL_AIR: 1,
+    });
+    expect(createdSyncDescs.at(-1)?.fragment?.constants).toEqual({
+      HIFI_APPLY_INSIDE_AIR: 1,
+      HIFI_APPLY_HW_DEPTH: 1,
+      HIFI_APPLY_CYL_SOURCES: 1,
+      HIFI_APPLY_FULL_CYL_AIR: 1,
+      HIFI_APPLY_WITHIN_FROXEL: 1,
+    });
+
+    // Oversized full-air cylinder exceeding froxelMaxDistM omits HIFI_APPLY_WITHIN_FROXEL.
+    const giantCylRing = {
+      ...fullCylRing,
+      widthM: 250_000,
+    };
+    const giantCtx = { ...makeFakeFrameCtx(mock.device, giantCylRing), timeS: 43_200 };
+    prep.encode(giantCtx);
+    apply.encode({
+      ...(giantCtx as HifiFrameContext),
+      encoder: applyEnc,
+      sharedColorPass: roShared,
+    } as HifiFrameContext);
     expect(createdSyncDescs.at(-1)?.fragment?.constants).toEqual({
       HIFI_APPLY_INSIDE_AIR: 1,
       HIFI_APPLY_HW_DEPTH: 1,
