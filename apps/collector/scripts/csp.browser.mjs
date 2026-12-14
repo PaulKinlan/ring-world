@@ -128,7 +128,7 @@ test('bundled game reaches its first frame without CSP violations', async (t) =>
     const headers = response.headers();
     assert.match(headers['content-type'] ?? '', /^text\/html/i, `${publicPath} Content-Type`);
     assert.equal(headers['x-content-type-options'], 'nosniff', `${publicPath} nosniff`);
-    assert.equal(headers['cache-control'], 'no-cache', `${publicPath} Cache-Control`);
+    assert.equal(headers['cache-control'], 'no-cache, no-transform', `${publicPath} Cache-Control`);
     const policy = headers['content-security-policy'] ?? '';
     const scriptSrc = policy.split(/;\s*/).find((directive) => directive.startsWith('script-src '));
     assert.ok(scriptSrc, `Expected script-src in CSP for ${publicPath}: ${policy}`);

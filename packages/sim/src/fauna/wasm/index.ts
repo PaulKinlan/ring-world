@@ -199,6 +199,103 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
     let lastSpeciesCount = 0;
     let lastCatalogValid = false;
 
+    // Pre-cached input subarray views for `(buf, groundCache, n)` when `n < MAX_CREATURES`.
+    let cachedInBuf: FaunaCreatureBuffer | null = null;
+    let cachedInCache: FaunaGroundCache | null = null;
+    let cachedInN = -1;
+    let inTs0: Float64Array = bufTs0;
+    let inS: Float32Array = bufS;
+    let inU: Float64Array = bufU;
+    let inH: Float32Array = bufH;
+    let inVelS: Float32Array = bufVelS;
+    let inVelU: Float32Array = bufVelU;
+    let inVelH: Float32Array = bufVelH;
+    let inYaw: Float32Array = bufYawRad;
+    let inGait: Float32Array = bufGaitPhase;
+    let inSpId: Uint16Array = bufSpeciesId;
+    let inHerdIdx: Uint16Array = bufHerdIdx;
+    let inSeed: Uint32Array = bufSeed;
+    let inBeh: Uint8Array = outBehavior;
+    let inGroundH: Float32Array = cacheGroundH;
+    let inLastS: Float32Array = cacheLastS;
+    let inLastU: Float32Array = cacheLastU;
+    let inHas: Uint8Array = cacheHas;
+
+    function ensureInputViews(
+      buf: FaunaCreatureBuffer,
+      groundCache: FaunaGroundCache,
+      n: number,
+    ): void {
+      if (buf === cachedInBuf && groundCache === cachedInCache && n === cachedInN) return;
+      cachedInBuf = buf;
+      cachedInCache = groundCache;
+      cachedInN = n;
+      if (n === MAX_CREATURES) {
+        inTs0 = buf.ts0;
+        inS = buf.s;
+        inU = buf.u;
+        inH = buf.h;
+        inVelS = buf.velS;
+        inVelU = buf.velU;
+        inVelH = buf.velH;
+        inYaw = buf.yawRad;
+        inGait = buf.gaitPhase;
+        inSpId = buf.speciesId;
+        inHerdIdx = buf.herdIndex;
+        inSeed = buf.seed;
+        inBeh = buf.behaviorId;
+        inGroundH = groundCache.groundH;
+        inLastS = groundCache.lastSampleS;
+        inLastU = groundCache.lastSampleU;
+        inHas = groundCache.hasGround;
+      } else {
+        inTs0 = buf.ts0.subarray(0, n);
+        inS = buf.s.subarray(0, n);
+        inU = buf.u.subarray(0, n);
+        inH = buf.h.subarray(0, n);
+        inVelS = buf.velS.subarray(0, n);
+        inVelU = buf.velU.subarray(0, n);
+        inVelH = buf.velH.subarray(0, n);
+        inYaw = buf.yawRad.subarray(0, n);
+        inGait = buf.gaitPhase.subarray(0, n);
+        inSpId = buf.speciesId.subarray(0, n);
+        inHerdIdx = buf.herdIndex.subarray(0, n);
+        inSeed = buf.seed.subarray(0, n);
+        inBeh = buf.behaviorId.subarray(0, n);
+        inGroundH = groundCache.groundH.subarray(0, n);
+        inLastS = groundCache.lastSampleS.subarray(0, n);
+        inLastU = groundCache.lastSampleU.subarray(0, n);
+        inHas = groundCache.hasGround.subarray(0, n);
+      }
+    }
+
+    let cachedInHerds: ActiveHerdBuffer | null = null;
+    let cachedInHCount = -1;
+    let inHerdTs0: Float64Array = herdAnchorTs0;
+    let inHerdS: Float32Array = herdAnchorS;
+    let inHerdU: Float64Array = herdAnchorU;
+    let inHerdFlee: Float32Array = herdFleeTimer;
+    let inHerdBaseH: Float32Array = herdBaseH;
+
+    function ensureHerdInputViews(herds: ActiveHerdBuffer, hCount: number): void {
+      if (herds === cachedInHerds && hCount === cachedInHCount) return;
+      cachedInHerds = herds;
+      cachedInHCount = hCount;
+      if (hCount === MAX_HERDS) {
+        inHerdTs0 = herds.anchorTs0;
+        inHerdS = herds.anchorS;
+        inHerdU = herds.anchorU;
+        inHerdFlee = herds.fleeTimerS;
+        inHerdBaseH = herds.baseH;
+      } else {
+        inHerdTs0 = herds.anchorTs0.subarray(0, hCount);
+        inHerdS = herds.anchorS.subarray(0, hCount);
+        inHerdU = herds.anchorU.subarray(0, hCount);
+        inHerdFlee = herds.fleeTimerS.subarray(0, hCount);
+        inHerdBaseH = herds.baseH.subarray(0, hCount);
+      }
+    }
+
     // Pre-cached subarray views for `n < MAX_CREATURES` (zero steady-state allocations).
     let cachedSliceN = MAX_CREATURES;
     let slTs0 = bufTs0;
@@ -330,23 +427,24 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
         const standardBuf =
           buf.ts0.length === MAX_CREATURES && groundCache.groundH.length === MAX_CREATURES;
         if (standardBuf) {
-          bufTs0.set(buf.ts0);
-          bufS.set(buf.s);
-          bufU.set(buf.u);
-          bufH.set(buf.h);
-          bufVelS.set(buf.velS);
-          bufVelU.set(buf.velU);
-          bufVelH.set(buf.velH);
-          bufYawRad.set(buf.yawRad);
-          bufGaitPhase.set(buf.gaitPhase);
-          bufSpeciesId.set(buf.speciesId);
-          bufHerdIdx.set(buf.herdIndex);
-          bufSeed.set(buf.seed);
-          outBehavior.set(buf.behaviorId);
-          cacheGroundH.set(groundCache.groundH);
-          cacheLastS.set(groundCache.lastSampleS);
-          cacheLastU.set(groundCache.lastSampleU);
-          cacheHas.set(groundCache.hasGround);
+          ensureInputViews(buf, groundCache, n);
+          bufTs0.set(inTs0);
+          bufS.set(inS);
+          bufU.set(inU);
+          bufH.set(inH);
+          bufVelS.set(inVelS);
+          bufVelU.set(inVelU);
+          bufVelH.set(inVelH);
+          bufYawRad.set(inYaw);
+          bufGaitPhase.set(inGait);
+          bufSpeciesId.set(inSpId);
+          bufHerdIdx.set(inHerdIdx);
+          bufSeed.set(inSeed);
+          outBehavior.set(inBeh);
+          cacheGroundH.set(inGroundH);
+          cacheLastS.set(inLastS);
+          cacheLastU.set(inLastU);
+          cacheHas.set(inHas);
         } else {
           for (let i = 0; i < n; i++) {
             const hi = buf.herdIndex[i] ?? 0;
@@ -371,11 +469,12 @@ function initFaunaKernel(): FaunaSteeringWasmKernel | null {
         }
 
         if (herds.anchorTs0.length === MAX_HERDS) {
-          herdAnchorTs0.set(herds.anchorTs0);
-          herdAnchorS.set(herds.anchorS);
-          herdAnchorU.set(herds.anchorU);
-          herdFleeTimer.set(herds.fleeTimerS);
-          herdBaseH.set(herds.baseH);
+          ensureHerdInputViews(herds, hCount);
+          herdAnchorTs0.set(inHerdTs0);
+          herdAnchorS.set(inHerdS);
+          herdAnchorU.set(inHerdU);
+          herdFleeTimer.set(inHerdFlee);
+          herdBaseH.set(inHerdBaseH);
         } else {
           for (let h = 0; h < hCount; h++) {
             herdAnchorTs0[h] = herds.anchorTs0[h] ?? 0;

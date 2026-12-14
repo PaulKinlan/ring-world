@@ -1,8 +1,6 @@
 // Auto-discovered high-altitude soaring thermal bird flocks pass (`?flags=sky-flocks`,
-// order 238). Coalesces directly into `ctx.sharedColorPass` when depth is writable (zero extra
-// passes), fast-skips with 0 draws at night (`sunVis <= 0.15`), on airless worlds, or wrecked
-// rings, runs in 1 single instanced draw call (`shader-f16` + `f32`), and allocates zero heap
-// objects per frame in `encode()`.
+// order 238). One instanced colour draw, sharing writable depth or testing equal after
+// the opaque prepass. Fast-skips at night, on airless worlds and on wrecked rings.
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
@@ -15,7 +13,6 @@ import {
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import {
   buildMicroEcologyF16Aliases,
   DEFAULT_BIOLUM_RGB,
@@ -33,14 +30,14 @@ import {
 import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
-import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
+import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildSkyBirdMesh } from './mesh.ts';
+import { compileSkyBirdPipelines } from './pipelines.ts';
 import {
   createSkyFlocksPackScratch,
   packSkyFlocksInto,
   SKY_BIRD_INSTANCE_BYTES,
   SKY_BIRD_INSTANCE_FLOATS,
-  SKY_BIRD_VERTEX_BYTES,
   SKY_FLOCK_DEFAULT_DRAW_DIST_M,
   SKY_FLOCK_MAX_BIRDS,
   SKY_FLOCKS_FLAG,
@@ -63,6 +60,7 @@ export function buildSkyFlocksShaderWgsl(useF16 = false): string {
     buildMicroEcologyF16Aliases('sf', useF16),
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
+    OCTAHEDRAL_WGSL,
     skyFlocksBodyWgsl,
   );
 }
@@ -119,8 +117,12 @@ export class SkyFlocksPass implements RenderPass {
   readonly #serenity = createSerenityPassState(SKY_FLOCK_MAX_BIRDS);
   readonly #uploadedParams = new Float32Array(SF_PARAMS_FLOATS);
   #uploadedParamsValid = false;
-  #pipeline: GPURenderPipeline | null = null;
-  #opaquePipeline: GPURenderPipeline | null = null;
+  readonly prepassHasDiscard = true;
+  #pipelines: Awaited<ReturnType<typeof compileSkyBirdPipelines>> | null = null;
+  #depthEncoder: GPUCommandEncoder | null = null;
+  #depthSeq = -1;
+  #depthVisible = 0;
+  #needsDither = false;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -250,52 +252,7 @@ export class SkyFlocksPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const makePipelineDesc = (enableDither: boolean): GPURenderPipelineDescriptor => ({
-        label: enableDither ? 'sky-flocks' : 'sky-flocks-opaque',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsSkyBird',
-          buffers: [
-            {
-              arrayStride: SKY_BIRD_VERTEX_BYTES,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-              ],
-            },
-          ],
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsSkyBird',
-          constants: { SF_ENABLE_DITHER: enableDither ? 1 : 0 },
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'back',
-          frontFace: 'cw',
-        },
-      });
-
-      const ditherDesc = makePipelineDesc(true);
-      const opaqueDesc = makePipelineDesc(false);
-      const [pipeline, opaquePipeline]: [GPURenderPipeline, GPURenderPipeline] =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await Promise.all([
-              device.createRenderPipelineAsync(ditherDesc),
-              device.createRenderPipelineAsync(opaqueDesc),
-            ]).catch((): [GPURenderPipeline, GPURenderPipeline] => [
-              device.createRenderPipeline(ditherDesc),
-              device.createRenderPipeline(opaqueDesc),
-            ])
-          : [device.createRenderPipeline(ditherDesc), device.createRenderPipeline(opaqueDesc)];
+      const pipelines = await compileSkyBirdPipelines(device, module, pipelineLayout);
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -336,8 +293,7 @@ export class SkyFlocksPass implements RenderPass {
       }
 
       this.#device = device;
-      this.#pipeline = pipeline;
-      this.#opaquePipeline = opaquePipeline;
+      this.#pipelines = pipelines;
       this.#layout = layout;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
@@ -365,33 +321,17 @@ export class SkyFlocksPass implements RenderPass {
     }
   }
 
-  encode(ctx: FrameContext): void {
-    this.stats.lastVisibleCount = 0;
-    this.stats.lastDrawCalls = 0;
-    this.stats.lastCoalesced = false;
-    this.lastUsedF16 = false;
-
+  #prepare(ctx: FrameContext): number {
     if (!this.#enabled || !this.#serenity.active) {
       this.stats.lastSkippedReason = 'disabled';
-      return;
+      return 0;
     }
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx?.sharedColorPass;
-    // Depth-writing pass (`depthWriteEnabled: true`) must NOT coalesce into a read-only depth pass.
-    const coalesced = Boolean(
-      shared?.encoder &&
-        shared?.hasDepth &&
-        shared.hasReadOnlyDepth !== true &&
-        hifiCtx.prepassRan !== true,
-    );
     const ring = this.#ring ?? ctx?.ring ?? null;
 
     if (
       this.#destroyed ||
       !this.#device ||
-      !this.#pipeline ||
-      !this.#opaquePipeline ||
+      !this.#pipelines ||
       !this.#layout ||
       !this.#vertexBuffer ||
       !this.#indexBuffer ||
@@ -401,24 +341,13 @@ export class SkyFlocksPass implements RenderPass {
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      (!coalesced &&
-        (!ctx.colorView ||
-          !ctx.depthView ||
-          !ctx.encoder ||
-          typeof ctx.encoder.beginRenderPass !== 'function'))
-    ) {
-      this.stats.lastSkippedReason = 'empty';
-      return;
-    }
-
-    if (
       !Number.isFinite(ctx.width) ||
       !Number.isFinite(ctx.height) ||
       ctx.width < 1 ||
       ctx.height < 1
     ) {
       this.stats.lastSkippedReason = 'empty';
-      return;
+      return 0;
     }
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
@@ -449,7 +378,7 @@ export class SkyFlocksPass implements RenderPass {
     const skip = skyFlocksSkipReason(ring, sunVis);
     if (skip !== 'none') {
       this.stats.lastSkippedReason = skip;
-      return;
+      return 0;
     }
 
     this.#camPos.ts0 = ctx.view.ts0;
@@ -473,7 +402,7 @@ export class SkyFlocksPass implements RenderPass {
     );
     if (visible <= 0) {
       this.stats.lastSkippedReason = 'empty';
-      return;
+      return 0;
     }
 
     const prof = this.#profile ?? deriveRingMicroEcologyProfile(ring);
@@ -534,7 +463,63 @@ export class SkyFlocksPass implements RenderPass {
         break;
       }
     }
-    const activePipeline = needsDither ? this.#pipeline : this.#opaquePipeline;
+    this.#needsDither = needsDither;
+    return visible;
+  }
+
+  #draw(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, visible: number): void {
+    if (!this.#indexBuffer) return;
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.setVertexBuffer(0, this.#vertexBuffer);
+    pass.setIndexBuffer(this.#indexBuffer, 'uint32');
+    pass.drawIndexed(this.#indexCount, visible, 0, 0, 0);
+  }
+
+  prepass(ctx: FrameContext, pass: GPURenderPassEncoder): void {
+    this.#depthEncoder = null;
+    const pipes = this.#pipelines;
+    if (!pipes) return;
+    const visible = this.#prepare(ctx);
+    if (visible) this.#draw(pass, this.#needsDither ? pipes.depthFade : pipes.depth, visible);
+    // Freeze uploads (even an empty batch) until the matching colour draw.
+    this.#depthEncoder = ctx.encoder;
+    this.#depthSeq = (ctx as HifiFrameContext).frameSeq ?? -1;
+    this.#depthVisible = visible;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.lastUsedF16 = false;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const equal =
+      hifiCtx?.prepassRan === true &&
+      this.#depthEncoder === ctx.encoder &&
+      this.#depthSeq === (hifiCtx.frameSeq ?? -1);
+    this.#depthEncoder = null;
+    const coalesced = Boolean(
+      shared?.encoder &&
+        shared.hasDepth &&
+        (equal || (!shared.hasReadOnlyDepth && !hifiCtx.prepassRan)),
+    );
+    if (
+      !coalesced &&
+      (!ctx?.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function')
+    ) {
+      this.stats.lastSkippedReason = 'empty';
+      return;
+    }
+    const visible = equal ? this.#depthVisible : this.#prepare(ctx);
+    const pipes = this.#pipelines;
+    if (!visible || !pipes) return;
+    const activePipeline = equal
+      ? pipes.equal
+      : this.#needsDither
+        ? pipes.forwardFade
+        : pipes.forward;
 
     let pass: GPURenderPassEncoder | null = null;
     try {
@@ -553,11 +538,7 @@ export class SkyFlocksPass implements RenderPass {
         ctx.width,
         ctx.height,
       );
-      pass.setPipeline(activePipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      pass.setVertexBuffer(0, this.#vertexBuffer);
-      pass.setIndexBuffer(this.#indexBuffer, 'uint32');
-      pass.drawIndexed(this.#indexCount, visible, 0, 0, 0);
+      this.#draw(pass, activePipeline, visible);
     } finally {
       if (!coalesced) {
         try {
@@ -582,8 +563,8 @@ export class SkyFlocksPass implements RenderPass {
     this.#usingF16 = false;
     this.lastUsedF16 = false;
     this.#device = null;
-    this.#pipeline = null;
-    this.#opaquePipeline = null;
+    this.#pipelines = null;
+    this.#depthEncoder = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

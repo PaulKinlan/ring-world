@@ -90,6 +90,18 @@ function parseVerifiedAuthorId(raw: unknown): string | null {
   return trimmed;
 }
 
+/**
+ * Returns the author id that may go on the wire, or `undefined` for the local placeholder
+ * (`explorer-local`) and any unverified string. The collector attributes shared writes to the
+ * server-issued identity (#4859), so callers omit the field when this returns `undefined`
+ * rather than sending the placeholder every player shares (#5902). Local overlay entries keep
+ * the placeholder so `reconcileAuthorOwnership` can still migrate them to the verified id.
+ */
+export function wireAuthorId(authorId: unknown): string | undefined {
+  if (typeof authorId === 'string' && authorId.trim() === DEFAULT_LOCAL_AUTHOR_ID) return undefined;
+  return parseVerifiedAuthorId(authorId) ?? undefined;
+}
+
 function parseVerifiedAuthorKind(
   raw: unknown,
   authorId: string | null,

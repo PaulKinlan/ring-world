@@ -11,7 +11,13 @@ class Recognition {
   static available = vi.fn(async () => 'available');
   static install = vi.fn(async () => true);
   lang = '';
-  processLocally = false;
+  private local = false;
+  get processLocally() {
+    return this.local;
+  }
+  set processLocally(value: boolean) {
+    this.local = value;
+  }
   static current: Recognition;
   start() {
     Recognition.current = this;
@@ -42,6 +48,11 @@ function button() {
   if (!control) throw new Error('Expected voice control');
   return control;
 }
+async function checkSpeech() {
+  const control = button();
+  control.click();
+  await vi.waitFor(() => expect(control.ariaDisabled).toBe('false'), { interval: 1 });
+}
 function status() {
   return root.querySelector('[role="status"]')?.textContent;
 }
@@ -55,7 +66,22 @@ it('does not probe, mount or speak without the sidekick flag', () => {
   expect(root.childElementCount).toBe(0);
 });
 
-it('hides the microphone on missing local support even if a cloud recognizer exists', async () => {
+it('leaves recognition untouched for text replies and checks once on explicit setup', async () => {
+  voice = mount();
+  voice?.reply('Hello');
+  expect(root.querySelector('output')?.textContent).toBe('Hello');
+  expect(Recognition.available).not.toHaveBeenCalled();
+  expect(button().textContent).toContain('Check');
+  button().focus();
+  button().click();
+  button().click();
+  await vi.waitFor(() => expect(button().textContent).toContain('Hold'));
+  expect(Recognition.available).toHaveBeenCalledOnce();
+  expect(Recognition.install).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(button());
+});
+
+it('hides the microphone on missing local support even if a cloud recognizer exists', () => {
   vi.stubGlobal(
     'SpeechRecognition',
     class {
@@ -64,7 +90,6 @@ it('hides the microphone on missing local support even if a cloud recognizer exi
     },
   );
   voice = mount();
-  await voice?.ready;
   expect(root.querySelector('button')).toBeNull();
   voice?.reply('Still here');
   expect(root.querySelector('output')?.textContent).toBe('Still here');
@@ -74,15 +99,27 @@ it.each(['unavailable', 'unknown', 'denied'])('fails closed for %s', async (stat
   if (status === 'denied') Recognition.available.mockRejectedValueOnce(new Error('policy'));
   else Recognition.available.mockResolvedValueOnce(status);
   voice = mount();
-  await voice?.ready;
-  expect(root.querySelector('button')).toBeNull();
+  button().click();
+  await vi.waitFor(() => expect(root.querySelector('button')).toBeNull());
   expect(Recognition.install).not.toHaveBeenCalled();
+});
+
+it('ignores a language pack offer arriving after disposal', async () => {
+  Recognition.available.mockResolvedValueOnce('downloadable');
+  voice = mount();
+  const control = button();
+  control.click();
+  voice?.dispose();
+  await Promise.resolve();
+  control.click();
+  expect(Recognition.install).not.toHaveBeenCalled();
+  expect(root.childElementCount).toBe(0);
 });
 
 it('installs only on request and needs a separate hold', async () => {
   Recognition.available.mockResolvedValueOnce('downloadable');
   voice = mount();
-  await voice?.ready;
+  await checkSpeech();
   expect(Recognition.available).toHaveBeenCalledWith(local);
   expect(Recognition.install).not.toHaveBeenCalled();
   expect(button().textContent).toContain('en-GB');
@@ -96,7 +133,7 @@ it('installs only on request and needs a separate hold', async () => {
 
 it('stops on release and delivers one final command, not interim or stale results', async () => {
   voice = mount();
-  await voice?.ready;
+  await checkSpeech();
   key('keydown');
   const first = Recognition.current;
   key('keydown', true);
@@ -115,7 +152,7 @@ it('stops on release and delivers one final command, not interim or stale result
 
 it('aborts on focus loss and teardown; ignores callbacks from cancelled holds', async () => {
   voice = mount();
-  await voice?.ready;
+  await checkSpeech();
   key('keydown');
   const old = Recognition.current;
   window.dispatchEvent(new Event('blur'));
@@ -135,7 +172,7 @@ it('never listens after a failed install or a late install after disposal', asyn
   Recognition.available.mockResolvedValueOnce('downloading');
   Recognition.install.mockResolvedValueOnce(false);
   voice = mount();
-  await voice?.ready;
+  await checkSpeech();
   button().click();
   expect(status()).toContain('Setting up');
   await vi.waitFor(() => expect(button().textContent).toContain('Retry'));
@@ -153,7 +190,7 @@ it.each([
   ['no-speech', 'hear anything'],
 ])('keeps focus and explains %s without retrying online', async (error, reason) => {
   voice = mount();
-  await voice?.ready;
+  await checkSpeech();
   button().focus();
   key('keydown');
   const first = Recognition.current;
@@ -179,7 +216,7 @@ it('keeps the focused button usable if start throws', async () => {
     },
   );
   voice = mount();
-  await voice?.ready;
+  await checkSpeech();
   button().focus();
   key('keydown');
   expect(document.activeElement).toBe(button());
@@ -188,7 +225,7 @@ it('keeps the focused button usable if start throws', async () => {
 
 it('waits for capture, blocks re-holds while finishing and ignores a late start', async () => {
   voice = mount();
-  await voice?.ready;
+  await checkSpeech();
   key('keydown');
   const first = Recognition.current;
   expect(status()).toContain('Starting');
@@ -208,12 +245,11 @@ it('waits for capture, blocks re-holds while finishing and ignores a late start'
   expect(status()).toContain('Finishing');
 });
 
-it('reports playback errors without replacing the reply or reporting deliberate cancellation', async () => {
+it('reports playback errors without replacing the reply or reporting deliberate cancellation', () => {
   const speak = vi.fn<(utterance: SpeechSynthesisUtterance) => void>();
   const fail = () => speak.mock.calls.at(-1)?.[0].dispatchEvent(new Event('error'));
   vi.stubGlobal('speechSynthesis', { speak, cancel: fail });
   voice = mount();
-  await voice?.ready;
   root.querySelector('input')?.click();
   voice?.reply('Ready');
   voice?.reply('Here');
@@ -238,7 +274,7 @@ it('keeps read-aloud failure status when recognition ends after a synchronous re
     onTranscript: (text) => live?.reply(`Heard: ${text}`),
   });
   voice = live;
-  await voice?.ready;
+  await checkSpeech();
   root.querySelector('input')?.click();
 
   key('keydown');
@@ -277,12 +313,11 @@ it('keeps read-aloud failure status when recognition ends after a synchronous re
   expect(status()).toBe('Voice input sent.');
 });
 
-it('keeps captions as text and only speaks after opt-in', async () => {
+it('keeps captions as text and only speaks after opt-in', () => {
   const speak = vi.fn();
   const cancel = vi.fn();
   vi.stubGlobal('speechSynthesis', { speak, cancel });
   voice = mount();
-  await voice?.ready;
   voice?.reply('<b>Stay</b>');
   expect(root.querySelector('output')?.textContent).toBe('<b>Stay</b>');
   expect(speak).not.toHaveBeenCalled();

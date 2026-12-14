@@ -1,69 +1,42 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CaveDripEngine } from './engine.ts';
 import { CAVE_ACOUSTIC_THEMES, type CaveDripSampleInput } from './types.ts';
-import { AUDIO_CAVE_DRIP_KERNEL_WASM_B64 } from './wasm/bytes.ts';
 import {
   CAVE_DRIP_WASM_MAX_BYTES,
   CAVE_DRIP_WASM_MAX_FRAMES,
-  CAVE_DRIP_WASM_MAX_PAGES,
-  decodeCaveDripWasmBase64,
-  getCaveDripWasmBytes,
-  getCaveDripWasmKernel,
-  getCaveDripWasmModule,
+  createCaveDripNsvf,
   isCaveDripWasmAvailable,
   isCaveDripWasmEnabled,
+  noiseSvfSimdLoader,
   resetCaveDripWasmForTests,
   setCaveDripWasmEnabled,
 } from './wasm/index.ts';
 
-const here = dirname(fileURLToPath(import.meta.url));
-
-describe('packages/audio/src/cave-drip hand-written WAT/WASM DSP kernel', () => {
+describe('packages/audio/src/cave-drip shared noise-svf-simd DSP kernel', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     resetCaveDripWasmForTests();
   });
 
-  it('enforces <= 4,096 B binary cap, 0 imports, static 1-page memory, 0 memory.grow, and pure-JS base64 parity', () => {
-    const wasmFile = new Uint8Array(readFileSync(join(here, 'wasm', 'cave-drip-kernel.wasm')));
-    const watText = readFileSync(join(here, 'wasm', 'cave-drip-kernel.wat'), 'utf8');
-    const decoded = getCaveDripWasmBytes();
+  it('enforces <= 4,096 B binary cap, 0 imports, and bounded clamping via noise-svf-simd', () => {
+    const bytes = noiseSvfSimdLoader.getBytes();
+    expect(bytes.byteLength).toBeGreaterThan(200);
+    expect(bytes.byteLength).toBeLessThanOrEqual(CAVE_DRIP_WASM_MAX_BYTES);
+    expect(WebAssembly.validate(bytes)).toBe(true);
 
-    expect(wasmFile.byteLength).toBeGreaterThan(200);
-    expect(wasmFile.byteLength).toBeLessThanOrEqual(CAVE_DRIP_WASM_MAX_BYTES);
-    expect(decoded.byteLength).toBe(wasmFile.byteLength);
-    expect(Buffer.compare(decoded, wasmFile)).toBe(0);
-    const watCode = watText.replace(/;;.*$/gm, '');
-    expect(watCode.includes('memory.grow')).toBe(false);
-    expect(watCode.includes('(import ')).toBe(false);
-    expect(decodeCaveDripWasmBase64('').byteLength).toBe(0);
-    expect(decodeCaveDripWasmBase64('!invalid!').byteLength).toBe(0);
-    expect(decodeCaveDripWasmBase64(AUDIO_CAVE_DRIP_KERNEL_WASM_B64).byteLength).toBe(
-      wasmFile.byteLength,
-    );
-
-    const mod = getCaveDripWasmModule();
+    const mod = noiseSvfSimdLoader.getModule();
     expect(mod).not.toBeNull();
     expect(WebAssembly.Module.imports(mod as WebAssembly.Module)).toHaveLength(0);
-    const exportNames = WebAssembly.Module.exports(mod as WebAssembly.Module)
-      .map((e) => e.name)
-      .sort();
-    expect(exportNames).toEqual(['mem', 'renderBlock']);
 
-    const kernel = getCaveDripWasmKernel();
-    expect(kernel).not.toBeNull();
+    const kernel = createCaveDripNsvf(0x1234);
     expect(isCaveDripWasmAvailable()).toBe(true);
     expect(isCaveDripWasmEnabled()).toBe(true);
-    expect(kernel?.outL4096.buffer.byteLength).toBe(CAVE_DRIP_WASM_MAX_PAGES * 65_536);
+    expect(kernel.outL.buffer.byteLength).toBe(65_536);
 
-    // Non-positive and > 4096 frame counts are safely bounded without throwing or overrunning memory.
-    kernel?.renderBlock(0, 1);
-    kernel?.renderBlock(-8, 1);
-    kernel?.renderBlock(CAVE_DRIP_WASM_MAX_FRAMES + 512, 1);
+    kernel.renderBlock(0);
+    kernel.renderBlock(-8);
+    kernel.renderBlock(CAVE_DRIP_WASM_MAX_FRAMES + 512);
   });
 
   it('matches pure-TS reference within < 1e-6 across all 5 themes, drips/rumbles, mono, reducedMotion, 5000-frame chunks, outR===outL, and mid-stream toggles', () => {

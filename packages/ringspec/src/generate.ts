@@ -72,6 +72,24 @@ export interface RingSpecOptions {
    * `false` so M1 link goldens and reference baselines stay bit-for-bit unchanged.
    */
   readonly classAtmosphere?: boolean;
+  /**
+   * Optional terrain elevation generator version (`#5876`, `#5950`):
+   * - `undefined` or `1` (default): omitted on `RingSpec` so legacy golden fixtures and `/w/`
+   *   shared worlds stay bit-exact `v1` with identical `ringKey` / `specFingerprint`.
+   * - `2`: Wave 45-A organic smooth-terrain generator (`spec.terrainVersion = 2`).
+   */
+  readonly terrainVersion?: 1 | 2;
+}
+
+/** Parses `?terrainVersion=1|2` query/option values cleanly; returns `undefined` otherwise. */
+export function parseTerrainVersionParam(value: unknown): 1 | 2 | undefined {
+  if (value === 1 || value === 2) return value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '1') return 1;
+    if (trimmed === '2') return 2;
+  }
+  return undefined;
 }
 
 const MAX_GENERATOR_ID_LENGTH = 64;
@@ -281,12 +299,16 @@ export function ringSpecFromSeed(
     }
   }
 
+  const validOptions =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : undefined;
   const useClassAtmosphere = Boolean(
-    options &&
-      typeof options === 'object' &&
-      !Array.isArray(options) &&
-      ownProp(options, 'classAtmosphere') === true,
+    validOptions && ownProp(validOptions, 'classAtmosphere') === true,
   );
+  const terrainVersion = validOptions
+    ? ownProp(validOptions, 'terrainVersion') === 2
+      ? 2
+      : undefined
+    : undefined;
   const profile = useClassAtmosphere ? rc.atmosphereProfile : undefined;
   const profileStar =
     profile?.starClass !== undefined
@@ -494,6 +516,7 @@ export function ringSpecFromSeed(
     },
     condition: condition as Condition,
     rimWallHeightM: isCylinder ? radiusM : lerp(rc.rimWallHeightM, unit(seed, 'rimWall')),
+    ...(terrainVersion === 2 ? { terrainVersion: 2 as const } : {}),
   };
   if (ends !== DEFAULT_RING_ENDS) spec.ends = ends;
   if (bands !== DEFAULT_RING_BANDS) spec.bands = bands;

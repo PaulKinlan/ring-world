@@ -47,7 +47,14 @@ import {
   defaultCraftTelemetry,
   type MutableCraftTelemetry,
 } from '../craft/telemetry.ts';
-import { createGpu, type Gpu, isDeviceLossError, NoWebGpuError } from '../device/device.ts';
+import {
+  createGpu,
+  DEVICE_DESTROY_WAIT_MS,
+  destroyDeviceAndAwaitLost,
+  type Gpu,
+  isDeviceLossError,
+  NoWebGpuError,
+} from '../device/device.ts';
 import { GpuTimer, MAX_SEGMENTS } from '../device/gpu-timer.ts';
 import {
   alignedBytesPerRow,
@@ -75,6 +82,7 @@ import {
   syncPostOverlayContextForPass,
 } from './hifi-hooks.ts';
 import { HifiTargets } from './hifi-targets.ts';
+import type { MicroEcologyPassControl } from './micro-ecology-director.ts';
 import {
   createInitialFrameContext,
   type NextGenFrameContext,
@@ -334,6 +342,8 @@ export class Renderer {
    */
   #lostDevice: GPUDevice | null = null;
   #setupGen = 0;
+  #setupPromise: Promise<unknown> | null = null;
+  readonly #pendingDeviceLost: Array<Promise<void>> = [];
   #recoveryToken = 0;
   #cancelRecoveryWait: (() => void) | null = null;
   #reconcileGen = 0;
@@ -1014,12 +1024,16 @@ export class Renderer {
           }
           if (p.order === PASS_ORDER.prepass && prepassCanEncode(ctx)) {
             for (let j = 0; j < passes.length; j++) {
-              const pp = passes[j] as FrameHookPass;
-              if (pp === p || !pp.preparePrepass) continue;
+              const pp = passes[j] as FrameHookPass & MicroEcologyPassControl;
+              const ecologyDepth = pp.prepass && pp.setSerenityGain;
+              if (pp === p || (!pp.preparePrepass && !ecologyDepth)) continue;
               if (activeGate && !activeGate.shouldEncode(pp)) continue;
               timer.beginSegment(j);
               try {
-                pp.preparePrepass(ctx);
+                // Apply this frame's gain before flocks write depth, not only at colour
+                // time: a newly silent flock must not occlude the sky (#5837).
+                if (ecologyDepth) this.#ecology.allow(pp);
+                pp.preparePrepass?.(ctx);
               } catch (e) {
                 coalescer.abandon();
                 timer.abort();
@@ -1160,8 +1174,14 @@ export class Renderer {
     if (hasTriangles) obs.gauge('render.triangles', triangles);
   }
 
+  #destroyGpuDevice(device: GPUDevice | null | undefined): void {
+    if (!device) return;
+    this.#pendingDeviceLost.push(destroyDeviceAndAwaitLost(device));
+  }
+
   /** Releases everything. The renderer cannot be used again. */
   destroy(): void {
+    if (this.#destroyed) return;
     this.#destroyed = true;
     this.#sidekick.clear();
     this.#ecology.destroy();
@@ -1172,11 +1192,33 @@ export class Renderer {
     try {
       this.#teardown();
     } finally {
+      this.#destroyGpuDevice(gpu?.device);
+    }
+  }
+
+  /** Releases everything and waits boundedly for pending setup and `device.lost` teardown (#5942). */
+  async destroyAsync(): Promise<void> {
+    this.destroy();
+    const setup = this.#setupPromise;
+    if (setup) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        gpu?.device.destroy();
-      } catch {
-        // Ignore secondary device destroy errors during renderer shutdown.
+        await Promise.race([
+          setup.then(
+            () => {},
+            () => {},
+          ),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, DEVICE_DESTROY_WAIT_MS);
+            (timer as { unref?: () => void }).unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
       }
+    }
+    while (this.#pendingDeviceLost.length > 0) {
+      await Promise.all(this.#pendingDeviceLost.splice(0));
     }
   }
 
@@ -1224,7 +1266,15 @@ export class Renderer {
     return promise;
   }
 
-  async #setup(): Promise<Gpu> {
+  #setup(): Promise<Gpu> {
+    const p = this.#runSetup().finally(() => {
+      if (this.#setupPromise === p) this.#setupPromise = null;
+    });
+    this.#setupPromise = p;
+    return p;
+  }
+
+  async #runSetup(): Promise<Gpu> {
     const gen = ++this.#setupGen;
     // Pre-warm only the active pass chunks in parallel with WebGPU device creation so
     // lazy splitting adds zero serial waterfall latency to first frame (#4765).
@@ -1235,7 +1285,7 @@ export class Renderer {
     }
     const gpu = await createGpu(this.#opts.gpu ?? globalThis.navigator?.gpu);
     if (this.#destroyed) {
-      gpu.device.destroy();
+      this.#destroyGpuDevice(gpu.device);
       throw new Error('renderer destroyed during start');
     }
     const device = gpu.device;
@@ -1338,18 +1388,10 @@ export class Renderer {
           } catch {
             // Ignore teardown errors during failed setup.
           }
-          try {
-            device.destroy();
-          } catch {
-            // Ignore cleanup errors during failed setup.
-          }
+          this.#destroyGpuDevice(device);
         }
       } else if (this.#gpu !== gpu) {
-        try {
-          device.destroy();
-        } catch {
-          // Ignore cleanup errors during superseded setup.
-        }
+        this.#destroyGpuDevice(device);
       }
       throw e;
     }

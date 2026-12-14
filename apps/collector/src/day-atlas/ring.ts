@@ -16,12 +16,11 @@ import {
   type RingSpec,
   sectorKey,
 } from '@arcward/core';
-import { ringKey, ringSpecFromName } from '@arcward/ringspec';
+import { isValidSectorIndex, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
   type RingContext,
   registerAllWorldGenerators,
   ringContext,
-  sectorBoundsFor,
   sectorFeatures,
 } from '@arcward/worldgen';
 
@@ -184,9 +183,7 @@ export function validateSectorForRing(spec: RingSpec, rawSectorId: unknown): Sec
     j = decoded[1];
   }
 
-  try {
-    sectorBoundsFor(spec, i, j);
-  } catch {
+  if (!isValidSectorIndex(spec, i, j)) {
     return {
       ok: false,
       code: 'unknown_sector',

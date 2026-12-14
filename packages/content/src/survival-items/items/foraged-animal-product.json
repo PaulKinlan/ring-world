@@ -1,0 +1,12 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "foraged-animal-product",
+  "kind": "food",
+  "weightKg": 0.4,
+  "maxStack": 8,
+  "ladderStep": 3,
+  "edibilityPart": "animal-product",
+  "nutrition": 36,
+  "hydration": 4,
+  "note": "Generic native fauna product keyed to the ring tree of life's edibility data."
+}

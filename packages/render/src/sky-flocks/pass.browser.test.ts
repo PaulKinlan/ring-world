@@ -11,14 +11,16 @@ import {
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { HIFI_FLAG, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import { LazyEcology } from '../frame/passes-lazy.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { PrepassPass } from '../prepass/pass.ts';
 import { assertHardwareGpuTimestampBudget, tierForAdapter } from '../testing/software-adapter.ts';
 import * as localPassModule from './pass.ts';
 import createSkyFlocksPass, {
@@ -265,6 +267,70 @@ describe('SkyFlocksPass (WebGPU, ?flags=sky-flocks)', () => {
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(8);
     expect(diffPixels(nightBare, defaultedCylShot, 4)).toBeGreaterThan(15);
     expect(fatalErrors).toEqual([]);
+  });
+
+  it('joins the read-only High host and preserves the dithered flock silhouette (#5837)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const ring = debugRing();
+    const view = new FakeView();
+    view.set(aimAtNearestBird(ring, 25), true);
+    const pass = new SkyFlocksPass({ reducedMotion: true, groundSampler: () => 25 });
+    pass.setDebugOverride({ sunVisible: 0.95 });
+    const host: RenderPass = {
+      name: 'opaque',
+      order: PASS_ORDER.terrain,
+      async init() {},
+      setRing() {},
+      destroy() {},
+      encode(ctx) {
+        ctx.encoder
+          .beginRenderPass({
+            colorAttachments: [{ view: ctx.colorView, loadOp: 'clear', storeOp: 'store' }],
+            depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+          })
+          .end();
+      },
+    };
+    const errors: string[] = [];
+    const r = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      quality: 'high',
+      flags: new Set([flag, HIFI_FLAG]),
+      passes: [
+        { id: 'prepass', module: { default: () => new PrepassPass(), flag: HIFI_FLAG } },
+        { id: 'opaque', module: { default: () => host } },
+        { id: 'sky-flocks', module: { default: () => pass, flag } },
+      ],
+      onFatal: (message) => errors.push(message),
+    });
+    renderers.push(r);
+    r.setRing(ring);
+    await r.start();
+    await waitForPassInit(
+      () => r.stats.passes.includes('sky-flocks') && r.stats.passes.includes('prepass'),
+    );
+    // In the worker it is allow(), not the caller, that sets the current frame's gain.
+    let gain = 0;
+    const gate = vi.spyOn(LazyEcology.prototype, 'allow').mockImplementation((p) => {
+      if (p !== pass) return true;
+      pass.setSerenityGain(gain, 1);
+      return gain > 0;
+    });
+    t.onTestFinished(() => gate.mockRestore());
+    const empty = await captureFrame(r);
+    gain = 1;
+    const full = await captureFrame(r);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    const count = diffPixels(empty.rgba, full.rgba, 4);
+    expect(count).toBeGreaterThan(20);
+    gain = 0.5;
+    const faded = await captureFrame(r);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    const remaining = diffPixels(empty.rgba, faded.rgba, 4);
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThan(count);
+    expect(errors).toEqual([]);
   });
 
   it('respects reversed-Z depth occlusion with 0 leaked pixels behind foreground terrain', async (t) => {

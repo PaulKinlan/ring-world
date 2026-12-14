@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "survival-item.schema.json",
+  "title": "Survival item",
+  "description": "One survival inventory item definition under src/survival-items/items/, found by folder scan (27, 75).",
+  "type": "object",
+  "required": ["id", "kind", "weightKg", "maxStack", "ladderStep"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "description": "Stable kebab-case item identifier; must match the JSON file name (without .json).",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["material", "food", "water", "gear", "part"]
+    },
+    "weightKg": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 50
+    },
+    "maxStack": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 99
+    },
+    "ladderStep": {
+      "description": "Six-step survival progression tier (design 75 section 8): 1 arrival .. 6 edges.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 6
+    },
+    "worn": {
+      "description": "Whether this item stays worn on the body through blackout/death (design 75 section 6).",
+      "type": "boolean"
+    },
+    "edibilityPart": {
+      "description": "Generic edible part class from the ring's tree of life (12, 75) for forageable food items.",
+      "type": "string",
+      "enum": ["fruit", "leaf", "root", "resin", "animal-product"]
+    },
+    "nutrition": {
+      "description": "Base nutrition restored on consumption (0..100).",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "hydration": {
+      "description": "Base hydration restored on consumption (0..100).",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "warmthBoost": {
+      "description": "Warmth boost or insulation protection (0..100).",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "airSealed": {
+      "description": "Whether this gear seals against thin air or breaches (step 6).",
+      "type": "boolean"
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

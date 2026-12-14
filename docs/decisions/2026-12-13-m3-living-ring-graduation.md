@@ -2,7 +2,9 @@
 
 - Status: accepted
 - Date: 2026-12-13
-- Decided by: Paul (2026-12-13)
+- Decided by: Paul (decision card in the project thread "Turn the living ring on by default",
+  2026-12-13 22:26 UTC: "Current High mix (as built now)"). PR 5827 had first recorded this as his
+  choice without a record of it; the card confirmed it.
 - Answers: [2026-12-11-m3-living-ring-graduation.md](../questions/2026-12-11-m3-living-ring-graduation.md)
 
 ## Context

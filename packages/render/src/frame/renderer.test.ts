@@ -2309,4 +2309,107 @@ describe('device-loss recovery retries (#5315)', () => {
       r.destroy();
     }
   });
+
+  it('destroyAsync() marks the device destroyed, destroys in-flight setup devices, and awaits device.lost (#5942)', async () => {
+    const records: Array<{ k: string; n?: string; msg?: string }> = [];
+    stopObs();
+    initObs({
+      thread: 'render',
+      dev: true,
+      port: {
+        postMessage(batch: { records?: Array<{ k: string; n?: string; msg?: string }> }) {
+          for (const rec of batch?.records ?? []) records.push(rec);
+        },
+      } as unknown as MessagePort,
+    });
+
+    let resolveDeviceLost!: (info: GPUDeviceLostInfo) => void;
+    let resolveRequestDevice!: (device: GPUDevice) => void;
+    let destroyedCalls = 0;
+    const listeners = new Map<string, (ev: Event) => void>();
+    const fakeDevice = {
+      features: new Set<string>(),
+      limits: {
+        maxTextureDimension2D: 8192,
+        maxTextureArrayLayers: 256,
+        maxBindGroups: 4,
+        maxUniformBufferBindingSize: 65536,
+        maxStorageBufferBindingSize: 134217728,
+        maxBufferSize: 268435456,
+        maxComputeWorkgroupStorageSize: 16384,
+        maxComputeInvocationsPerWorkgroup: 256,
+      },
+      lost: new Promise<GPUDeviceLostInfo>((res) => {
+        resolveDeviceLost = res;
+      }),
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        listeners.set(type, fn);
+      },
+      removeEventListener() {},
+      createBuffer: () => ({ destroy() {} }),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: () => ({}),
+      createSampler: () => ({}),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: { writeBuffer() {}, submit() {} },
+      pushErrorScope() {},
+      popErrorScope: async () => null,
+      destroy() {
+        destroyedCalls++;
+      },
+    } as unknown as GPUDevice;
+
+    const gpu = {
+      getPreferredCanvasFormat: () => 'bgra8unorm' as GPUTextureFormat,
+      async requestAdapter(): Promise<GPUAdapter> {
+        return {
+          features: new Set(),
+          info: { vendor: 'test', architecture: 'test', device: '', description: '' },
+          requestDevice: () =>
+            new Promise<GPUDevice>((res) => {
+              resolveRequestDevice = res;
+            }),
+        } as unknown as GPUAdapter;
+      },
+    } as unknown as GPU;
+
+    const r = new Renderer({
+      size: { width: 32, height: 16 },
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu,
+    });
+
+    const startPromise = r.start().catch((err) => err);
+    await Promise.resolve();
+    let destroySettled = false;
+    const destroyDone = r.destroyAsync().then(() => {
+      destroySettled = true;
+    });
+
+    // Resolve requestDevice while destroyAsync() is waiting: the returned device must be
+    // marked destroyed, destroyed, and destroyAsync must wait until device.lost resolves.
+    resolveRequestDevice(fakeDevice);
+    await startPromise;
+    await Promise.resolve();
+    expect(destroyedCalls).toBe(1);
+    expect(destroySettled).toBe(false);
+
+    listeners.get('uncapturederror')?.({
+      error: { message: '[Invalid Texture] is invalid due to a previous error.' },
+    } as unknown as Event);
+    resolveDeviceLost({
+      reason: 'unknown',
+      message: 'A valid external Instance reference no longer exists.',
+    } as GPUDeviceLostInfo);
+    await destroyDone;
+    expect(destroySettled).toBe(true);
+    flushObs();
+    expect(records.filter((rec) => rec.k === 'error')).toHaveLength(0);
+    expect(records.some((rec) => rec.k === 'event' && rec.n === 'gpu.destroyed')).toBe(true);
+    stopObs();
+  });
 });

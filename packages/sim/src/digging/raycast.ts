@@ -8,6 +8,7 @@ import {
 } from '@arcward/worldgen';
 import type { View } from '../core/types.ts';
 import { viewDirection } from '../survey/arch.ts';
+import { rayIntersectsEditedVolumeAabb } from './aabb.ts';
 
 /** Maximum player reach for digging and placing terrain edits, metres. */
 export const MAX_DIG_REACH_M = 16;
@@ -142,7 +143,9 @@ export function digRaycastView(
   if (!isFinitePos(startPos)) return miss(reachM);
   const segLen = tEnd - tStart;
   const rawHit =
-    store && store.editedChunkCount > 0
+    store &&
+    store.editedChunkCount > 0 &&
+    rayIntersectsEditedVolumeAabb(ctx, store, startPos, dir, segLen)
       ? raycastVolume(ctx, store, startPos, dir, segLen)
       : raycastGround(ctx, startPos, dir, segLen);
 

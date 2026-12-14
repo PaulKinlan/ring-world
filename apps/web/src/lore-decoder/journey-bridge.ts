@@ -1,0 +1,422 @@
+// Lifecycle coordinator for connected Builder journey clues (`#5979`), extracted from
+// `lore-decoder/boot.ts` so runtime clue discovery, persistence, journal logging, and
+// UI management stay cleanly modular (`<= 600` LOC).
+import type { RingPos, RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import {
+  FIELD_JOURNAL_ACTION_EVENT,
+  type FieldJournalActionDetail,
+  type UiJournalBuilderGlyph,
+  type UiJournalFieldTag,
+} from '@arcward/ui';
+import type { LoreConceptId, RingContext, RingHistory, SiteInscription } from '@arcward/worldgen';
+import type { App } from '../app.ts';
+import {
+  LORE_CLUE_DISCOVERED_EVENT,
+  LORE_CLUE_RECORDED_EVENT,
+  LORE_JOURNEY_CLUE_EVENT,
+  LORE_SET_WAYPOINT_EVENT,
+  type LoreJourneyClueEventDetail,
+  type LoreJourneyClueSummary,
+} from './types.ts';
+
+function isLoreSubflagOptedOut(flags: readonly string[] | undefined, flag: string): boolean {
+  return Array.isArray(flags) && (flags.includes(`no-${flag}`) || flags.includes(`-${flag}`));
+}
+
+import { mountLoreClueUi } from './clue-ui.ts';
+import {
+  journeyDistanceM,
+  LORE_CLUE_ARRIVAL_RANGE_M,
+  resolveReachableJourneyClue,
+} from './journey-clue.ts';
+import {
+  type LoreJourneyClueRecord,
+  type LoreProgressRecord,
+  MAX_LORE_VISITED_TARGETS,
+} from './store.ts';
+
+interface LoreJourneyBridgeDeps {
+  readonly app: App;
+  readonly doc: Document | undefined;
+  readonly win: Window | undefined;
+  readonly getSpec: () => RingSpec | undefined;
+  readonly getCtx: () => RingContext | null;
+  readonly getHistory: () => RingHistory | null;
+  readonly getCurrentKey: () => string;
+  readonly getCurrentLabel: () => string;
+  readonly getDecodedSet: () => ReadonlySet<LoreConceptId>;
+  readonly getProgress: () => LoreProgressRecord;
+  readonly setProgress: (next: LoreProgressRecord) => void;
+  readonly persistProgress: () => void;
+  readonly getLocalInscriptions: () => readonly SiteInscription[];
+  readonly currentViewPos: () => RingPos;
+  readonly sanitizePos: (pos: RingPos | null | undefined) => RingPos;
+  readonly isCleanView: () => boolean;
+  readonly hideWhisperPill: () => void;
+  readonly openDecoderDialog: () => void;
+  readonly dispatchDocEvent: (type: string, detail: unknown) => void;
+}
+
+interface LoreJourneyBridge {
+  onHydrateBegin(): void;
+  onHydrateReady(storedClue: LoreJourneyClueSummary | null): void;
+  checkClueArrival(pos: RingPos): void;
+  maybeResolveAndOfferClue(
+    anchorSiteId: string,
+    anchorPos: RingPos,
+    showCard: boolean,
+  ): LoreJourneyClueSummary | null;
+  recordCurrentClue(): boolean;
+  onFirstLightNext(ev: Event): void;
+  onOpenJourneyClue(): void;
+  hideCard(): void;
+  getJourneyClue(): LoreJourneyClueSummary | null;
+  stop(emitClearForKey: string): void;
+}
+
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate external callback failures.
+  }
+}
+
+export function createLoreJourneyBridge(deps: LoreJourneyBridgeDeps): LoreJourneyBridge {
+  const { app, doc, win } = deps;
+  let stopped = false;
+  let ringGeneration = 0;
+  let offeredClue: LoreJourneyClueSummary | null = null;
+  let offeredGlyph: UiJournalBuilderGlyph | null = null;
+  let offeredTags: readonly UiJournalFieldTag[] = [];
+  let firstLightTargetPos: RingPos | null = null;
+
+  function canSetWaypoint(): boolean {
+    return (
+      !isLoreSubflagOptedOut(app.flags, 'waypoints') &&
+      !isLoreSubflagOptedOut(app.address?.flags, 'waypoints')
+    );
+  }
+
+  function emitBusEvent(type: string, detail: unknown): void {
+    if (doc) deps.dispatchDocEvent(type, detail);
+    if (win && typeof (win as unknown as EventTarget).dispatchEvent === 'function') {
+      try {
+        if (typeof CustomEvent === 'function') {
+          win.dispatchEvent(new CustomEvent(type, { detail }));
+        } else {
+          win.dispatchEvent({ type, detail } as unknown as Event);
+        }
+      } catch {
+        // Isolate listener failures.
+      }
+    }
+  }
+
+  function emitClueState(phase: LoreJourneyClueEventDetail['phase'], overrideKey?: string): void {
+    const progress = deps.getProgress();
+    const clue = progress.journeyClue ?? offeredClue;
+    const key = overrideKey ?? deps.getCurrentKey();
+    const detail: LoreJourneyClueEventDetail = clue
+      ? { active: true, phase, ringKey: key, clue }
+      : { active: false, phase, ringKey: key };
+    emitBusEvent(LORE_JOURNEY_CLUE_EVENT, detail);
+  }
+
+  const clueUi = mountLoreClueUi(doc, {
+    onNoteInJournal: () => {
+      recordCurrentClue();
+    },
+    onOpenJournal: () => {
+      if (doc) deps.dispatchDocEvent('arcward:open-field-journal', undefined);
+    },
+    onSetWaypoint: () => {
+      const recorded = recordCurrentClue();
+      const active = deps.getProgress().journeyClue ?? offeredClue;
+      if (!active || !recorded) return;
+      emitBusEvent(LORE_SET_WAYPOINT_EVENT, {
+        ringKey: deps.getCurrentKey(),
+        clue: active,
+      });
+    },
+    onOpenDecoder: () => {
+      clueUi.hide();
+      deps.openDecoderDialog();
+    },
+    onDismiss: () => {
+      clueUi.hide();
+    },
+  });
+
+  function recordVisitedLocation(pos: RingPos, siteId?: string): void {
+    const spec = deps.getSpec();
+    if (!spec) return;
+    const C = spec.circumferenceM;
+    const prev = deps.getProgress();
+    const existingPositions = prev.visitedTargets ?? [];
+    const existingIds = prev.visitedTargetIds ?? [];
+    const alreadyPos = existingPositions.some(
+      (vp) => journeyDistanceM(vp, pos, C) <= LORE_CLUE_ARRIVAL_RANGE_M,
+    );
+    const alreadyId = siteId ? existingIds.includes(siteId) : false;
+    if (alreadyPos && (!siteId || alreadyId)) return;
+    const nextPositions = alreadyPos
+      ? existingPositions
+      : [...existingPositions, { ...pos }].slice(-MAX_LORE_VISITED_TARGETS);
+    const nextIds =
+      siteId && !alreadyId
+        ? [...existingIds, siteId].slice(-MAX_LORE_VISITED_TARGETS)
+        : existingIds;
+    deps.setProgress({
+      ...prev,
+      visitedTargets: nextPositions,
+      visitedTargetIds: nextIds,
+    });
+    deps.persistProgress();
+  }
+
+  function markJourneyDiscovered(clue: LoreJourneyClueSummary): void {
+    if (clue.status === 'discovered') return;
+    const discovered: LoreJourneyClueRecord = {
+      ...clue,
+      status: 'discovered',
+    };
+    const prev = deps.getProgress();
+    deps.setProgress({ ...prev, journeyClue: discovered });
+    recordVisitedLocation(discovered.targetPos, discovered.targetSiteId);
+    offeredClue = discovered;
+    emitBusEvent(LORE_CLUE_DISCOVERED_EVENT, {
+      clueId: discovered.clueId,
+      targetLabel: discovered.targetLabel,
+      targetKind: discovered.targetKind,
+      ringKey: deps.getCurrentKey(),
+      pos: discovered.targetPos,
+    });
+    if (doc) {
+      const detail: FieldJournalActionDetail = {
+        action: 'log-entry',
+        kind: 'landmark',
+        tags: ['builder-ruin', 'glyph-sighting'],
+        glyph: offeredGlyph ?? 'foundation',
+        pinned: true,
+      };
+      deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, detail);
+    }
+    emitClueState('discovered');
+    if (!deps.isCleanView()) {
+      deps.hideWhisperPill();
+      clueUi.render(discovered, false);
+    }
+  }
+
+  function checkClueArrival(pos: RingPos): void {
+    const spec = deps.getSpec();
+    if (stopped || !spec || !deps.getCtx()) return;
+    const C = spec.circumferenceM;
+    const activeClue = deps.getProgress().journeyClue ?? offeredClue;
+    if (activeClue && activeClue.status === 'active') {
+      if (journeyDistanceM(pos, activeClue.targetPos, C) <= LORE_CLUE_ARRIVAL_RANGE_M) {
+        markJourneyDiscovered(activeClue);
+        return;
+      }
+    }
+    const localInscriptions = deps.getLocalInscriptions();
+    for (let i = 0; i < localInscriptions.length; i++) {
+      const ins = localInscriptions[i];
+      if (!ins) continue;
+      if (journeyDistanceM(pos, ins.pos, C) <= LORE_CLUE_ARRIVAL_RANGE_M) {
+        recordVisitedLocation(ins.pos, ins.siteId);
+      }
+    }
+  }
+
+  function maybeResolveAndOfferClue(
+    anchorSiteId: string,
+    anchorPos: RingPos,
+    showCard: boolean,
+  ): LoreJourneyClueSummary | null {
+    const gen = ringGeneration;
+    const spec = deps.getSpec();
+    const ctx = deps.getCtx();
+    const history = deps.getHistory();
+    const currentKey = deps.getCurrentKey();
+    if (stopped || !spec || !ctx || !history || gen !== ringGeneration) return null;
+
+    const progress = deps.getProgress();
+    if (progress.journeyClue) {
+      if (showCard && !deps.isCleanView()) {
+        deps.hideWhisperPill();
+        clueUi.render(progress.journeyClue, canSetWaypoint());
+      }
+      emitClueState(progress.journeyClue.status);
+      return progress.journeyClue;
+    }
+    if (offeredClue && offeredClue.ringKey === currentKey) {
+      if (showCard && !deps.isCleanView()) {
+        deps.hideWhisperPill();
+        clueUi.render(offeredClue, canSetWaypoint());
+      }
+      return offeredClue;
+    }
+
+    const resolved = resolveReachableJourneyClue({
+      spec,
+      ctx,
+      history,
+      anchorSiteId,
+      anchorPos,
+      primaryTargetPos: firstLightTargetPos,
+      decodedSet: deps.getDecodedSet(),
+      visitedPositions: progress.visitedTargets,
+      excludeSiteIds: new Set<string>(progress.visitedTargetIds ?? []),
+      addressBase: app.address,
+      ringLabel: deps.getCurrentLabel(),
+    });
+    if (gen !== ringGeneration || stopped) return null;
+    if (!resolved) {
+      offeredClue = null;
+      emitClueState('offered');
+      return null;
+    }
+
+    const nextSummary: LoreJourneyClueSummary = {
+      clueId: resolved.clueId,
+      ringKey: resolved.ringKey,
+      anchorSiteId: resolved.anchorSiteId,
+      targetSiteId: resolved.targetSiteId,
+      targetKind: resolved.targetKind,
+      targetLabel: resolved.targetLabel,
+      targetPos: resolved.targetPos,
+      anchorPos: resolved.anchorPos,
+      bearing: resolved.bearing,
+      distanceM: resolved.distanceM,
+      clueText: resolved.clueText,
+      historyFact: resolved.historyFact,
+      returnHref: resolved.returnHref,
+      status: 'active',
+      journalRecorded: false,
+    };
+    offeredClue = nextSummary;
+    offeredGlyph = resolved.journalGlyph;
+    offeredTags = resolved.journalTags;
+    emitClueState('offered');
+    if (showCard && !deps.isCleanView()) {
+      clueUi.render(nextSummary, canSetWaypoint());
+    }
+    return nextSummary;
+  }
+
+  function recordCurrentClue(): boolean {
+    const spec = deps.getSpec();
+    if (stopped || !spec) return false;
+    const progress = deps.getProgress();
+    const candidate = progress.journeyClue ?? offeredClue;
+    if (!candidate) return false;
+    if (progress.journeyClue?.clueId === candidate.clueId && progress.journeyClue.journalRecorded) {
+      if (!deps.isCleanView()) {
+        deps.hideWhisperPill();
+        clueUi.render(progress.journeyClue, canSetWaypoint());
+      }
+      return true;
+    }
+    const saved: LoreJourneyClueRecord = { ...candidate, journalRecorded: true };
+    deps.setProgress({ ...progress, journeyClue: saved });
+    offeredClue = saved;
+    deps.persistProgress();
+    if (doc) {
+      const journalAction: FieldJournalActionDetail = {
+        action: 'log-entry',
+        kind: 'landmark',
+        tags: offeredTags.length > 0 ? offeredTags : ['builder-ruin', 'glyph-sighting'],
+        glyph: offeredGlyph ?? 'foundation',
+        pinned: true,
+      };
+      deps.dispatchDocEvent(FIELD_JOURNAL_ACTION_EVENT, journalAction);
+    }
+    emitBusEvent(LORE_CLUE_RECORDED_EVENT, {
+      clueId: saved.clueId,
+      targetLabel: saved.targetLabel,
+      targetKind: saved.targetKind,
+      clueText: saved.clueText,
+      returnHref: saved.returnHref,
+      ringKey: deps.getCurrentKey(),
+    });
+    safeCall(() => obs.event('lore.journey_clue.recorded', { targetKind: saved.targetKind }));
+    emitClueState(saved.status);
+    if (!deps.isCleanView()) {
+      deps.hideWhisperPill();
+      clueUi.render(saved, canSetWaypoint());
+    }
+    return true;
+  }
+
+  return {
+    onHydrateBegin() {
+      ringGeneration += 1;
+      offeredClue = null;
+      offeredGlyph = null;
+      offeredTags = [];
+      firstLightTargetPos = null;
+      clueUi.hide();
+    },
+    onHydrateReady(storedClue) {
+      emitClueState(storedClue ? storedClue.status : 'offered');
+    },
+    checkClueArrival,
+    maybeResolveAndOfferClue,
+    recordCurrentClue,
+    onFirstLightNext(ev) {
+      if (stopped || !deps.getSpec()) return;
+      const detail = (
+        ev as CustomEvent<{
+          ringKey?: string;
+          pos?: RingPos;
+          target?: { pos?: RingPos } | null;
+        }> | null
+      )?.detail;
+      if (!detail) return;
+      if (
+        typeof detail.ringKey === 'string' &&
+        detail.ringKey &&
+        detail.ringKey !== deps.getCurrentKey()
+      ) {
+        return;
+      }
+      const anchorPos =
+        detail.target?.pos ?? (detail.pos ? deps.sanitizePos(detail.pos) : deps.currentViewPos());
+      firstLightTargetPos = detail.target?.pos ? deps.sanitizePos(detail.target.pos) : null;
+      maybeResolveAndOfferClue('first-light:arrival', anchorPos, false);
+    },
+    onOpenJourneyClue() {
+      if (stopped || !deps.getSpec() || deps.isCleanView()) return;
+      const existing = deps.getProgress().journeyClue ?? offeredClue;
+      if (existing) {
+        deps.hideWhisperPill();
+        clueUi.render(existing, canSetWaypoint());
+        return;
+      }
+      maybeResolveAndOfferClue('first-light:reopen', deps.currentViewPos(), true);
+    },
+    hideCard() {
+      clueUi.hide();
+    },
+    getJourneyClue() {
+      return deps.getProgress().journeyClue ?? offeredClue;
+    },
+    stop(emitClearForKey) {
+      if (stopped) return;
+      stopped = true;
+      ringGeneration += 1;
+      clueUi.remove();
+      offeredClue = null;
+      firstLightTargetPos = null;
+      emitBusEvent(LORE_JOURNEY_CLUE_EVENT, {
+        active: false,
+        phase: 'offered',
+        ringKey: emitClearForKey,
+      });
+    },
+  };
+}
