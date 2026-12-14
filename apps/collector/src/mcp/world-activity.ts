@@ -13,7 +13,6 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { ringSpecFromName } from '@arcward/ringspec';
 import type { Env } from '../env.ts';
 import { WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
 import {
@@ -24,7 +23,7 @@ import {
   safeAbsS,
 } from './habitat.ts';
 import { aliasAuthorId, aliasEntityId, aliasRingKey, isAgentAuthorId } from './id-alias.ts';
-import { ringKeySqlFilter, SHARED_WORLD_RING_OPTIONS } from './shared-world-key.ts';
+import { ringKeySqlFilter } from './shared-world-key.ts';
 import { parseOptionalRingPos } from './types.ts';
 import { resolveRingRuntime } from './world-session.ts';
 
@@ -144,12 +143,6 @@ interface WorldOpRow {
 
 const DEFAULT_ACTIVITY_LIMIT = 20;
 const MAX_ACTIVITY_LIMIT = 50;
-
-function resolveSpec(ringKey: string): RingSpec {
-  const runtime = resolveRingRuntime(ringKey);
-  if (runtime) return runtime.spec;
-  return ringSpecFromName(ringKey, undefined, SHARED_WORLD_RING_OPTIONS).spec;
-}
 
 function classifyAuthor(authorKind: string, authorId: string): WorldActivityAuthorType {
   return isAgentAuthorId(authorId, authorKind) ? 'agent' : 'human';
@@ -409,14 +402,11 @@ export async function queryWorldActivityInternal(
     ),
   ]);
 
-  const specCache = new Map<string, RingSpec>();
-  const getSpec = (rk: string): RingSpec => {
-    let spec = specCache.get(rk);
-    if (!spec) {
-      spec = resolveSpec(rk);
-      specCache.set(rk, spec);
-    }
-    return spec;
+  // Activity includes geometry-derived positions. Skip unresolved worlds instead of inventing positions.
+  const specCache = new Map<string, RingSpec | null>();
+  const getSpec = (rk: string) => {
+    if (!specCache.has(rk)) specCache.set(rk, resolveRingRuntime(rk)?.spec ?? null);
+    return specCache.get(rk);
   };
 
   const merged: InternalMergedActivity[] = [];
@@ -424,6 +414,7 @@ export async function queryWorldActivityInternal(
   for (const row of editRows) {
     const rk = String(row.ring_key);
     const spec = getSpec(rk);
+    if (!spec) continue;
     const payload = parsePayloadObject(row.payload_json);
     const pos = extractPos(payload, row.rs, row.ru, spec);
     const { stripStatus, optionBSafe, safePos } = resolveOptionBSafePos(spec, pos);
@@ -459,6 +450,7 @@ export async function queryWorldActivityInternal(
   for (const row of opRows) {
     const rk = String(row.ring_key);
     const spec = getSpec(rk);
+    if (!spec) continue;
     const payload = parsePayloadObject(row.payload_json);
     const pos = extractPos(payload, row.rs, row.ru, spec);
     const { stripStatus, optionBSafe, safePos } = resolveOptionBSafePos(spec, pos);
@@ -586,7 +578,8 @@ export async function queryWorldActivityInternal(
 
   const humans = [...humanSet];
   const agents = [...agentSet];
-  const habitat = ringKey ? summarizeActivityHabitat(getSpec(ringKey)) : null;
+  const scopeSpec = ringKey && getSpec(ringKey);
+  const habitat = scopeSpec ? summarizeActivityHabitat(scopeSpec) : null;
 
   return {
     snapshot: {
