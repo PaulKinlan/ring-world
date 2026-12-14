@@ -2,7 +2,7 @@
 
 - **Issue:** #6179 (`enhancement`, `size-M`)
 - **Branch:** `antigravity/feat-6179-smooth-explorer-artifact-geometry`
-- **Tool / Model:** `antigravity hydrogen-l-tf-high`
+- **Contributor:** `antigravity wave41-builder`
 
 ## Baseline Audit -> Changes
 
