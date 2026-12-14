@@ -278,12 +278,6 @@ function stoneAudioSeed(spec: RingSpec, stone: Pick<EchoStoneRecord, 'seq'>): nu
   return (base ^ Math.imul(stone.seq, 0x9e37_79b1)) >>> 0 || 1;
 }
 
-function buildSharedEchoObjectId(authorId: string, seq: number): string {
-  const safeAuthor = authorId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 42) || 'explorer';
-  const suffix = `:${Math.max(1, Math.floor(seq))}`;
-  return `es:${safeAuthor}${suffix}`.slice(0, 64);
-}
-
 /**
  * Main-thread coordinator for `?flags=echo-stones` (task `audio-echo-stones`, #193):
  * bridges `RingEchoStoneLog`, private per-`RingKey` OPFS/IDB `EchoStoneStore`, optional M4
@@ -1147,9 +1141,9 @@ export function attachEchoStones(
           return;
         }
         const isShared = remote.sharedMode;
-        const explicitId = isShared
-          ? buildSharedEchoObjectId(remote.authorId, log.nextSeq)
-          : undefined;
+        // Local author and sequence repeat across browsers. Allocate once here so the
+        // saved stone and every submission of that placement use the same object ID.
+        const explicitId = isShared ? `es:${crypto.randomUUID()}` : undefined;
         const placeAuthor = isShared ? remote.authorId : ECHO_STONE_AUTHOR_LOCAL;
         const { stone } = log.applyPlace(
           pose.pos,
