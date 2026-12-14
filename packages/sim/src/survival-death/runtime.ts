@@ -25,7 +25,7 @@ export const DEFAULT_WORN_GEAR_IDS: ReadonlySet<string> = new Set([
 
 export const BANNED_DEATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export interface DeathRuntime {
+interface DeathRuntime {
   lastRing: RingSpec | null;
   ownerId: string;
   arrivalPos: RingPos | null;

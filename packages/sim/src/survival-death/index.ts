@@ -1,10 +1,8 @@
 export {
   dropPackOnDeath,
-  exportDeathSnapshot,
   getDroppedPack,
   getDroppedPackViewMarker,
   handleSurvivalBlackout,
-  importDeathSnapshot,
   inferDeathCause,
   pickUpDroppedPack,
   setDeathArrivalPoint,
@@ -12,6 +10,7 @@ export {
   setDeathOwner,
   wakeFromBlackout,
 } from './death.ts';
+export { exportDeathSnapshot, importDeathSnapshot } from './snapshot.ts';
 export { stepSurvivalDeath, system } from './step.ts';
 export {
   type BlackoutOptions,
