@@ -46,7 +46,8 @@ const flag: FeatureFlag = {
     description:
       'Camps, dropped pack recovery, check-yourself vitals, frost/vignette cues, and survival ladder.',
   },
-  turnsOn: 'Opt-in survival vitals, thermal/hypoxia hazards, shelter respawn, and pack HUD (KeyB)',
+  turnsOn:
+    'Opt-in survival vitals, thermal/hypoxia hazards, shelter respawn, and pack HUD (Alt+Shift+B)',
   apply(app) {
     if (!app.spec) return undefined;
     const renderPort = openSurvivalRenderPort(app);

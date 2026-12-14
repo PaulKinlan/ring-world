@@ -320,7 +320,7 @@ describe('web-survival-start Chromium E2E (#5967)', () => {
       expect(renderPortMsgs.some((m) => m.type === 'setCues')).toBe(true);
     });
 
-    // 4. Wake from blackout -> MUST teleport back to Camp #1 (never in-place!).
+    // 4. Wake from blackout -> MUST teleport back to Camp #1 at exact eye height (never in-place or +2*EYE_HEIGHT_M!).
     const respawnBtn = survHost?.querySelector<HTMLButtonElement>('button[data-action="respawn"]');
     expect(respawnBtn).not.toBeNull();
     respawnBtn?.click();
@@ -329,9 +329,27 @@ describe('web-survival-start Chromium E2E (#5967)', () => {
     expect(wokeSnap.survival.needsRespawn).toBe(false);
     expect(wokeSnap.survival.health).toBeGreaterThan(50);
     expect(sentSimMsgs.some((m) => m.type === 'teleport')).toBe(true);
-    // Player is back near campPos, NOT at fallPos.
+    // Player is back near campPos with exact eye height restored (not double EYE_HEIGHT_M).
     expect(Math.abs(pos.ts0 - campPos.ts0)).toBeLessThan(5);
+    expect(pos.h).toBeCloseTo(campPos.h, 2);
     expect(wokeSnap.view.droppedPackMarker).not.toBeNull();
+
+    // Out-of-range Pick up pack button stays disabled while far from pack (#6086).
+    ctrl.openCheckYourself(true);
+    const fetchPackBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-survival-act="fetch-pack"]',
+    );
+    expect(fetchPackBtn?.hidden).toBe(false);
+    expect(fetchPackBtn?.disabled).toBe(true);
+
+    // Responsive 390x844 mobile & coarse pointer CSS shipped cleanly (#6085).
+    const checkCss = document.getElementById('aw-survival-check-style')?.textContent ?? '';
+    const overlayCss = document.getElementById('aw-survival-overlays-style')?.textContent ?? '';
+    expect(checkCss).toContain('@media (pointer: coarse)');
+    expect(checkCss).toContain('min-height: 44px');
+    expect(overlayCss).toContain('@media (pointer: coarse)');
+    expect(overlayCss).toContain('min-height: 44px');
+    expect(overlayCss).toContain('@media (max-width: 760px)');
 
     // 5. Walk back to fallPos and fetch the dropped pack -> marker clears.
     pos = { ...fallPos };
