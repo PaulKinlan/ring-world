@@ -67,7 +67,7 @@ function runWalkJumpArc(spec: RingSpec, floorH: number, ticks: number) {
 }
 
 describe("O'Neill cylinder interior physics wired into player, suit, and glider (#2219)", () => {
-  it('keeps open Ringworld walking/jumping, suit boost, and gliding 100% invariant', () => {
+  it('deflects open-ring jumps and projects local glider speed onto the hull arc', () => {
     const { spec } = ringSpecFromName('amber-hollow', presets.small);
     const ground = createFlatGround(spec.circumferenceM, 0);
 
@@ -83,8 +83,11 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
     expect(openJump.deltaSM).toBeGreaterThan(analyticDrift * 0.7);
     expect(openJump.deltaSM).toBeLessThan(analyticDrift * 1.3);
 
-    // 2. Open ring glider at 100 m keeps standard ~1g effectiveG.
-    const glider = createGliderState({ ts0: 10, s: 0, u: 0, h: 100 }, spec.circumferenceM);
+    // 2. At half radius a metre of tangential travel spans two metres on the hull.
+    const glider = createGliderState(
+      { ts0: 10, s: 0, u: 0, h: spec.radiusM / 2 },
+      spec.circumferenceM,
+    );
     glider.active = true;
     glider.velS = 16;
     stepThermalGlide(
@@ -104,7 +107,15 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
       },
       1 / 60,
     );
-    expect(glider.effectiveG).toBeCloseTo(spec.gravityG, 1);
+    expect(glider.pos.s).toBeCloseTo((2 * glider.velS) / 60, 6);
+    const frame = rotatingFrameAcceleration(
+      spec.radiusM,
+      omega,
+      glider.pos.h,
+      glider.velS,
+      glider.velH,
+    );
+    expect(glider.effectiveG).toBeCloseTo(-frame.aH / STANDARD_GRAVITY_MPS2, 10);
   });
 
   it('applies altitude-tapered gravity (~2x apex at h = R/2) and spinward Coriolis drift on Island Three jumps', () => {

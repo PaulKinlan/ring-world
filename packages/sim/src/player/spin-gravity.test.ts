@@ -272,24 +272,34 @@ describe('rotating-frame spin gravity simulation', () => {
   });
 
   it('uses actual spinward flight speed for apparent weight and deflects powered climbs', () => {
+    const systems = discoverSystems();
     const base = ringSpecFromName('fly-spin', cylinderPresets.islandThree).spec;
     for (const flags of [['fly'], ['fly', 'traversal-feel']]) {
       const world = createWorld(flags);
       setRing(world, base, { ts0: 0, s: 10, u: 0, h: 200 }, [0, 0]);
       setPlayerGround(world, createFlatGround(0));
-      const consumed = {x: 0, y: 0};
-      stepWorld(world, systems, input({moveY: 1}), consumed);
-      const vs = deltaPosS(world.view.prev, world.view.pos, base.circumferenceM) / DT;
+      const consumed = { x: 0, y: 0 };
+      stepWorld(world, systems, input({ moveY: 1 }), consumed);
+      // Map s measures arc on the hull, not on the flyer's smaller orbit.
+      const vs =
+        (deltaPosS(world.view.prev, world.view.pos, base.circumferenceM) / DT) *
+        (1 - world.view.pos.h / base.radiusM);
       expect(vs).toBeGreaterThan(0);
-      expect(world.spin.effectiveG).toBeCloseTo(effectiveSpinGravityG(base.radiusM, world.spin.omegaRadS, world.view.pos.h, vs), 8);
+      expect(world.spin.effectiveG).toBeCloseTo(
+        effectiveSpinGravityG(base.radiusM, world.spin.omegaRadS, world.view.pos.h, vs),
+        8,
+      );
       const rising = createWorld(flags);
       setRing(rising, base, { ts0: 0, s: 10, u: 0, h: 200 }, [0, 0]);
       setPlayerGround(rising, createFlatGround(0));
-      stepWorld(rising, systems, input({buttons: INPUT_BUTTONS.jump}), consumed);
+      stepWorld(rising, systems, input({ buttons: INPUT_BUTTONS.jump }), consumed);
       const dh = rising.view.pos.h - rising.view.prev.h;
       expect(dh).toBeGreaterThan(0);
       // A powered vertical climb still conserves angular momentum: ds = 1/2 (2 omega vh) dt².
-      expect(deltaPosS(rising.view.prev, rising.view.pos, base.circumferenceM)).toBeCloseTo(rising.spin.omegaRadS * dh * DT, 9);
+      const localArc =
+        deltaPosS(rising.view.prev, rising.view.pos, base.circumferenceM) *
+        (1 - (rising.view.prev.h + dh / 2) / base.radiusM);
+      expect(localArc).toBeCloseTo(rising.spin.omegaRadS * dh * DT, 9);
     }
   });
 

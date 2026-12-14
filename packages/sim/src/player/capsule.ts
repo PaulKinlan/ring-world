@@ -42,12 +42,6 @@ export {
 export interface SpinFrame {
   readonly radiusM: number;
   readonly omegaRadS: number;
-  /**
-   * Gameplay multiplier on the frame's at-rest radial acceleration (default `1`): traversal feel
-   * lightens a rising jump and firms a fall by scaling gravity, and that scaling applies to the
-   * centrifugal term only, never to the velocity-dependent Coriolis terms.
-   */
-  readonly gravityScale?: number;
 }
 /** Target jump apex at 1 g (21); actual apex scales as 1 / gravityG. */
 export const JUMP_HEIGHT_AT_1G_M = 1.0;
@@ -336,7 +330,6 @@ const scratchStepLocal: [number, number, number] = [0, 0, 0];
 export const MAX_CAPSULE_STEP_HEIGHT_M = 0.6;
 const scratchSpinRot1: RotatingFrameAccel = { aS: 0, aU: 0, aH: 0 };
 const scratchSpinRot2: RotatingFrameAccel = { aS: 0, aU: 0, aH: 0 };
-const scratchSpinRest: RotatingFrameAccel = { aS: 0, aU: 0, aH: 0 };
 
 /**
  * Advances the kinematic capsule one fixed tick (`dtS`) against `ground`.
@@ -656,25 +649,11 @@ export function stepCapsule(
       const vH0 = state.velH;
       const R = spin.radiusM;
       const omega = spin.omegaRadS;
-      const gScale =
-        spin.gravityScale !== undefined &&
-        Number.isFinite(spin.gravityScale) &&
-        spin.gravityScale > 0
-          ? spin.gravityScale
-          : 1;
-      // The frame's acceleration with the at-rest (centrifugal) radial part scaled by `gScale`.
-      const scaledFrame = (h: number, vS: number, vH: number, out: RotatingFrameAccel): void => {
-        rotatingFrameAcceleration(R, omega, h, vS, vH, out);
-        if (gScale !== 1) {
-          rotatingFrameAcceleration(R, omega, h, 0, 0, scratchSpinRest);
-          out.aH += (gScale - 1) * scratchSpinRest.aH;
-        }
-      };
-      scaledFrame(h0, vS0, vH0, scratchSpinRot1);
+      rotatingFrameAcceleration(R, omega, h0, vS0, vH0, scratchSpinRot1);
       const midH = h0 + 0.5 * dtS * vH0;
       const midVS = vS0 + 0.5 * dtS * scratchSpinRot1.aS;
       const midVH = Math.max(-MAX_FALL_SPEED_MPS, vH0 + 0.5 * dtS * scratchSpinRot1.aH);
-      scaledFrame(midH, midVS, midVH, scratchSpinRot2);
+      rotatingFrameAcceleration(R, omega, midH, midVS, midVH, scratchSpinRot2);
       const nextVS = vS0 + dtS * scratchSpinRot2.aS;
       const nextVH = Math.max(-MAX_FALL_SPEED_MPS, vH0 + dtS * scratchSpinRot2.aH);
       const rEffMid = Math.max(MIN_SPIN_AXIS_CLEARANCE_M, R - midH);

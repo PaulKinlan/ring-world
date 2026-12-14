@@ -185,7 +185,7 @@ describe("O'Neill cylinder interior physics (#2219, design 01 & 36)", () => {
     expect(axialMicrogravityState(stopped, 0).zone).toBe('zero-g');
     // Stopping removes centrifugal and Coriolis terms, not the curvature of a moving path.
     expect(effectiveGravityAt(stopped, 0, 10)).toBeCloseTo(100 / R, 12);
-    expect(coriolisAcceleration(stopped, {vs: 10, vh: 2, vu: 0}).as).toBeCloseTo(20 / R, 12);
+    expect(coriolisAcceleration(stopped, { vs: 10, vh: 2, vu: 0 }).as).toBeCloseTo(20 / R, 12);
 
     // Guard non-finite inputs cleanly (never produces NaN).
     const safe = axialMicrogravityState(island, Number.NaN);
