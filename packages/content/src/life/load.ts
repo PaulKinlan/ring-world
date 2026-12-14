@@ -4,7 +4,13 @@ import plantSpeciesSchema from '../schemas/plant-species.json' with { type: 'jso
 import type { PlantSpecies, Range } from '../types.ts';
 
 export const PLANT_SPECIES_SCHEMA: Schema = plantSpeciesSchema as Schema;
-assertSupported(PLANT_SPECIES_SCHEMA);
+let plantSchemaChecked = false;
+
+function ensurePlantSchemaSupported(): void {
+  if (plantSchemaChecked) return;
+  assertSupported(PLANT_SPECIES_SCHEMA);
+  plantSchemaChecked = true;
+}
 
 export interface LoadedPlantSpecies {
   /** All plant species, sorted stably by ASCII id. */
@@ -132,6 +138,7 @@ export function validatePlantSpecies(
     return issues;
   }
 
+  ensurePlantSchemaSupported();
   // 1. JSON Schema checks.
   for (const entry of loaded.files) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
