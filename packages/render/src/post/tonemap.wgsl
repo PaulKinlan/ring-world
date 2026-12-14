@@ -299,7 +299,9 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<tf16> {
   }
 
   if (select(grainAmp > 0.0, TM_HAS_GRAIN && (!TM_CHECK_ART_DIAL || grainAmp > 0.0), TM_USE_SPEC)) {
-    let n = tf16((grainHash(in.pos.xy + vec2<f32>(params.gammaSeed.w)) - 0.5) * grainAmp);
+    let seedDot = params.gammaSeed.w * (0.06711056 + 0.00583715);
+    let gn = fract(52.9829189 * fract(dot(in.pos.xy, vec2<f32>(0.06711056, 0.00583715)) + seedDot));
+    let n = tf16((gn - 0.5) * grainAmp);
     if (GAMMA_ENCODE) {
       co += n;
     } else {

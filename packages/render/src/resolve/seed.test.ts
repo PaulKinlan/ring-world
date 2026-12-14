@@ -174,16 +174,11 @@ describe('subgroup resolve bloom seed WGSL & pass integration (#4722)', () => {
     }
   });
 
-  it('shares three converted cross taps per lane before masking partial tiles', () => {
+  it('runs resolveAt only inside valid outDim lanes without pre-resolve subgroup cross shuffles (#6261)', () => {
     for (const src of [RESOLVE_SEED_WGSL, RESOLVE_SEED_F16_WGSL]) {
-      const pair = src.slice(src.indexOf('fn pairedCross('), src.indexOf('fn csResolveSeed('));
-      expect(pair.match(/textureLoad\(sceneColor/g)).toHaveLength(3);
-      expect(pair.match(/toWorkFast\(/g)).toHaveLength(3);
-      expect(pair).toContain('subgroupShuffleXor(texel.x, 1u)');
-      expect(pair).toContain('subgroupShuffleXor(texel.y, 8u)');
+      expect(src).not.toContain('fn pairedCross(');
       const body = src.slice(src.indexOf('fn csResolveSeed('));
-      expect(body.indexOf('pairedCross(')).toBeGreaterThan(0);
-      expect(body.indexOf('pairedCross(')).toBeLessThan(body.indexOf('if (outCoord.x'));
+      expect(body).toContain('if (outCoord.x < outDim.x && outCoord.y < outDim.y) {\n    let resolved = resolveAt(outCoord);');
     }
   });
 
