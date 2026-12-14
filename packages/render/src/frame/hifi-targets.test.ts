@@ -18,6 +18,7 @@ import {
   renderTargetExtent,
 } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
+import { MOBILE_INTERNAL_FLOOR_PX } from '../resolve/dynres.ts';
 import { applyJitter, buildPrevViewProj, mat4, transform, viewProjection } from './camera.ts';
 import {
   clampInternalScale,
@@ -400,6 +401,26 @@ describe('M1.5 pass order and frame hooks', () => {
     // Switched off: the tier's own limits only.
     resolveInternalSize(5120, 2880, 'hero', bottom, 16.67, 8192, out, false);
     expect([...out]).toEqual([3840, 2160]);
+
+    // Mobile double-downscale floor (#6297): DPR-shrunk phone canvases do not stack a second
+    // 0.60x internal scale down to 0.30x CSS; once at or below MOBILE_INTERNAL_FLOOR_PX internal
+    // holds at 1:1 native backing while leaving >= 1280x720 desktop outputs untouched.
+    expect(MOBILE_INTERNAL_FLOOR_PX).toBe(640 * 480);
+    resolveInternalSize(195, 422, 'laptop', bottom, 16.67, 8192, out);
+    expect([...out]).toEqual([195, 422]);
+    resolveInternalSize(351, 760, 'laptop', bottom, 16.67, 8192, out);
+    expect([...out]).toEqual([351, 760]);
+    resolveInternalSize(585, 1266, 'laptop', bottom, 16.67, 8192, out);
+    expect((out[0] as number) * (out[1] as number)).toBeGreaterThanOrEqual(
+      MOBILE_INTERNAL_FLOOR_PX * 0.97,
+    );
+    resolveInternalSize(1280, 720, 'laptop', bottom, 16.67, 8192, out);
+    expect([...out]).toEqual([Math.round(1280 * 0.6), Math.round(720 * 0.6)]);
+    // Low-res software visual regression (320x180) and smoke (320x200) captures stay unlifted (#6312).
+    resolveInternalSize(320, 180, 'laptop', top, 16.67, 8192, out);
+    expect([...out]).toEqual([240, 135]);
+    resolveInternalSize(320, 180, 'laptop', bottom, 16.67, 8192, out);
+    expect([...out]).toEqual([192, 108]);
   });
 
   it('applies jitter to viewProj while keeping prevViewProj unjittered with folded float64 motion', () => {

@@ -33,31 +33,6 @@ fn seedSanitize(c: vec3<f32>) -> vec3<f32> {
   return min(c, SEED_MAX_FP16);
 }
 
-// In each 2x2 output quad fetch the centre and the two outward taps. The
-// inward tap is the partner's centre, or its outward tap if upscaling mapped
-// both lanes to the same texel. Exchange after conversion, in f32 registers
-// so the f16 path needs no subgroup-f16 support. Preserve L/R/U/D sum order.
-fn pairedCross(outCoord: vec2<i32>, input: ResolveInput) -> ResolveCross {
-  let texel = input.texel;
-  let odd = (outCoord & vec2<i32>(1)) != vec2<i32>(0);
-  let outer = clamp(texel + select(vec2<i32>(-1), vec2<i32>(1), odd),
-                    vec2<i32>(0), input.dim - vec2<i32>(1));
-  let rawC = textureLoad(sceneColor, texel, 0).rgb;
-  let rawX = textureLoad(sceneColor, vec2<i32>(outer.x, texel.y), 0).rgb;
-  let rawY = textureLoad(sceneColor, vec2<i32>(texel.x, outer.y), 0).rgb;
-  let expNow = max(frame.exposure.x, 1e-6);
-  let knee = expNow * INV_TONE_KNEE;
-  let centre = toWorkFast(rawC, expNow, knee);
-  let x = toWorkFast(rawX, expNow, knee);
-  let y = toWorkFast(rawY, expNow, knee);
-  let sameX = !R_SCALE_ONE && subgroupShuffleXor(texel.x, 1u) == texel.x;
-  let sameY = !R_SCALE_ONE && subgroupShuffleXor(texel.y, 8u) == texel.y;
-  let innerX = hvec3(subgroupShuffleXor(vec3<f32>(select(centre, x, sameX)), 1u));
-  let innerY = hvec3(subgroupShuffleXor(vec3<f32>(select(centre, y, sameY)), 8u));
-  return ResolveCross(centre, select(x, innerX, odd.x), select(innerX, x, odd.x),
-                      select(y, innerY, odd.y), select(innerY, y, odd.y));
-}
-
 @compute @workgroup_size(64, 1, 1)
 fn csResolveSeed(
   @builtin(workgroup_id) wid: vec3<u32>,
@@ -75,28 +50,22 @@ fn csResolveSeed(
   let lx = sg * 8u + (lane & 7u);
   let ly = lane >> 3u;
   let outCoord = vec2<i32>(i32(wid.x * 16u + lx), i32(wid.y * 4u + ly));
-  // Include padded lanes: the last valid lane of an odd row/column needs
-  // its clamped partner. Supersampling can skip texels, so keep plain taps.
-  let input = resolveInput(outCoord);
-  let paired = R_SCALE_ONE || all(vec2<i32>(textureDimensions(sceneColor)) <= outDim);
-  var taps: ResolveCross;
-  if (paired) {
-    taps = pairedCross(outCoord, input);
-  }
   var seedCol = vec3<f32>(0.0);
   if (outCoord.x < outDim.x && outCoord.y < outDim.y) {
-    let resolved = resolvePixel(outCoord, input, taps, paired);
+    let resolved = resolveAt(outCoord);
     textureStore(historyOut, outCoord, resolved);
     seedCol = seedSanitize(resolved.rgb);
   }
   // 2x2 averages via 2 register shuffles (all lanes participate uniformly; no early return).
-  var q = (seedCol + subgroupShuffleXor(seedCol, 1u)) * 0.5;
-  q = (q + subgroupShuffleXor(q, 8u)) * 0.5;
+  var qSum = seedCol + subgroupShuffleXor(seedCol, 1u);
+  qSum += subgroupShuffleXor(qSum, 8u);
+  let q = qSum * 0.25;
 
   // 4x4 Karis-weighted cell reduction via 2 vec4 register shuffles:
   // lanes 0 and 4 in each 32-lane half hold the left and right 4x4 cell totals.
   let k = seedParams.cfg.x;
-  let w = select(1.0, 1.0 / (1.0 + dot(q, SEED_LUMA * k)), k > 0.0);
+  let lumaK = SEED_LUMA * k;
+  let w = select(1.0, 1.0 / (1.0 + dot(q, lumaK)), k > 0.0);
   var acc = vec4<f32>(q * w, w);
   acc += subgroupShuffleXor(acc, 2u);
   acc += subgroupShuffleXor(acc, 16u);

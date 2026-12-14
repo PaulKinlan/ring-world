@@ -1,8 +1,10 @@
 // Shared runtime types and pure selection/staggering helpers for skeleton feature flags.
 // Separated from `flags.ts` so bare `/` boot entries do not statically pull `import.meta.glob`
 // over all 170+ opt-in and `apply`-only flag files (#5374).
+import { parseFlags } from '@arcward/core';
 import type { FlagHubMilestoneId } from '@arcward/ui';
 import type { App, AppOptions } from '../app.ts';
+import { isSharedRoutePath } from '../base-path.ts';
 import type { FlagLifecycleStage } from './flag-lifecycle.ts';
 import { mountLazyFlag, yieldAnimationFrame } from './frame-yield.ts';
 
@@ -61,6 +63,12 @@ export interface FlagDefaults {
   readonly order: number;
 }
 
+export interface BootWorkerPortSpec {
+  readonly worker: 'render' | 'sim';
+  readonly token: string;
+  readonly unlessFlag?: string;
+}
+
 export interface FeatureFlag {
   /** The name in `?flags=`: lower-case letters, digits and dashes. */
   readonly name: string;
@@ -84,6 +92,12 @@ export interface FeatureFlag {
   readonly ownerIssue?: number;
   /** Optional target review ISO date (`YYYY-MM-DD`). */
   readonly reviewBy?: string;
+  /** Declarative worker MessageChannel specs wired at boot without eager `configure()` (#6296). */
+  readonly bootPorts?: readonly BootWorkerPortSpec[];
+  /** Static worker flags added to `boot.workerFlags` unless opted out (`no-<f>` / `-<f>`) (#6296). */
+  readonly bootWorkerFlags?: readonly string[];
+  /** True when this flag activates only on `/w/` shared-world routes (#6296). */
+  readonly sharedRouteOnly?: boolean;
   /**
    * Before boot: change the options the page starts with. Runs synchronously.
    * May return a teardown callback that runs on `skeleton.stop()` even if boot fails
@@ -259,4 +273,218 @@ export function applyFlagsStaggered(
     }
     return !safeIsStopped(safeOpts);
   })();
+}
+
+interface PendingBootPortEntry {
+  readonly port1: MessagePort;
+  readonly port2: MessagePort;
+  transferred: boolean;
+  claimed: boolean;
+}
+
+const portsByHost = new WeakMap<object, Map<string, PendingBootPortEntry>>();
+const pendingPortsByToken = new Map<string, PendingBootPortEntry[]>();
+const initialSearchByHost = new WeakMap<object, string>();
+let lastConfiguredSearch: string | undefined;
+
+function readGlobalLoc(key: 'pathname' | 'search'): string {
+  try {
+    if (typeof window !== 'undefined' && typeof window.location?.[key] === 'string') {
+      return window.location[key];
+    }
+    if (typeof globalThis.location?.[key] === 'string') {
+      return globalThis.location[key];
+    }
+  } catch {
+    // Ignore restricted host location accessors.
+  }
+  return key === 'pathname' ? '/r/' : '';
+}
+
+function isFlagOptedOut(
+  req: ReadonlySet<string>,
+  existing: readonly string[],
+  name: string,
+): boolean {
+  const no = `no-${name}`;
+  const minus = `-${name}`;
+  return req.has(no) || req.has(minus) || existing.includes(no) || existing.includes(minus);
+}
+
+/** Closes a `MessagePort` safely, ignoring already-closed or transferred port errors. */
+export function closeBootPortQuietly(port: MessagePort | null | undefined): void {
+  if (!port) return;
+  try {
+    port.close();
+  } catch {
+    // Ignore already-closed or transferred ports.
+  }
+}
+
+/**
+ * Applies declarative `bootWorkerFlags` and `bootPorts` from `BootFlagDescriptor` / `FeatureFlag`
+ * before `startApp(boot)` runs, returning a teardown function for untransferred/unclaimed ports.
+ */
+export function configureDeclarativeBoot(
+  spec: Pick<FeatureFlag, 'bootPorts' | 'bootWorkerFlags' | 'sharedRouteOnly'>,
+  boot: AppOptions,
+): (() => void) | undefined {
+  const hasPorts = Array.isArray(spec.bootPorts) && spec.bootPorts.length > 0;
+  const hasWorkerFlags = Array.isArray(spec.bootWorkerFlags) && spec.bootWorkerFlags.length > 0;
+  if (!hasPorts && !hasWorkerFlags) return undefined;
+
+  if (spec.sharedRouteOnly) {
+    const pathname = boot.location?.pathname ?? readGlobalLoc('pathname');
+    if (!isSharedRoutePath(pathname)) return undefined;
+  }
+
+  const search = boot.location?.search ?? readGlobalLoc('search');
+  lastConfiguredSearch = search;
+  if (typeof boot === 'object' && boot !== null) {
+    initialSearchByHost.set(boot, search);
+  }
+  const req = parseFlags(search);
+
+  if (spec.sharedRouteOnly && isFlagOptedOut(req, boot.workerFlags ?? [], 'shared-worlds')) {
+    return undefined;
+  }
+
+  if (hasWorkerFlags && spec.bootWorkerFlags) {
+    const existing = boot.workerFlags ?? [];
+    const next = [...existing];
+    for (const wf of spec.bootWorkerFlags) {
+      if (!isFlagOptedOut(req, existing, wf) && !next.includes(wf)) {
+        next.push(wf);
+      }
+    }
+    boot.workerFlags = next;
+  }
+
+  if (!hasPorts || !spec.bootPorts || typeof MessageChannel !== 'function') {
+    return undefined;
+  }
+
+  const created: Array<{
+    readonly token: string;
+    readonly worker: 'render' | 'sim';
+    readonly entry: PendingBootPortEntry;
+  }> = [];
+  let hostMap = typeof boot === 'object' && boot !== null ? portsByHost.get(boot) : undefined;
+  if (!hostMap && typeof boot === 'object' && boot !== null) {
+    hostMap = new Map();
+    portsByHost.set(boot, hostMap);
+  }
+
+  for (const portSpec of spec.bootPorts) {
+    if (
+      portSpec.unlessFlag &&
+      (req.has(portSpec.unlessFlag) ||
+        isFlagOptedOut(req, boot.workerFlags ?? [], portSpec.unlessFlag))
+    ) {
+      continue;
+    }
+    const ch = new MessageChannel();
+    const entry: PendingBootPortEntry = {
+      port1: ch.port1,
+      port2: ch.port2,
+      transferred: false,
+      claimed: false,
+    };
+    created.push({ token: portSpec.token, worker: portSpec.worker, entry });
+    hostMap?.set(portSpec.token, entry);
+    let list = pendingPortsByToken.get(portSpec.token);
+    if (!list) {
+      list = [];
+      pendingPortsByToken.set(portSpec.token, list);
+    }
+    list.push(entry);
+  }
+
+  if (created.length === 0) return undefined;
+
+  const baseWorkers = boot.workers;
+  if (typeof baseWorkers === 'function') {
+    boot.workers = (kind, index) => {
+      const worker = baseWorkers(kind, index);
+      for (const item of created) {
+        if (kind === item.worker && !item.entry.transferred) {
+          item.entry.transferred = true;
+          try {
+            worker.postMessage({ [item.token]: true, port: item.entry.port2 }, [item.entry.port2]);
+          } catch {
+            closeBootPortQuietly(item.entry.port2);
+          }
+        }
+      }
+      return worker;
+    };
+  }
+
+  return () => {
+    for (const item of created) {
+      if (hostMap?.get(item.token) === item.entry) hostMap.delete(item.token);
+      const list = pendingPortsByToken.get(item.token);
+      if (list) {
+        const idx = list.indexOf(item.entry);
+        if (idx >= 0) list.splice(idx, 1);
+        if (list.length === 0) pendingPortsByToken.delete(item.token);
+      }
+      if (!item.entry.claimed) closeBootPortQuietly(item.entry.port1);
+      if (!item.entry.transferred) closeBootPortQuietly(item.entry.port2);
+    }
+  };
+}
+
+/** Links boot-configured declarative ports and initial query search onto the started `App`. */
+export function linkBootPortsToApp(boot: AppOptions, app: App): void {
+  const hostMap = portsByHost.get(boot);
+  if (hostMap) portsByHost.set(app, hostMap);
+  const search = initialSearchByHost.get(boot);
+  if (search !== undefined) initialSearchByHost.set(app, search);
+}
+
+/** Claims the `MessagePort` (`port1`) opened at boot for `token`, or `null` when unavailable. */
+export function claimBootPort(app: App | null | undefined, token: string): MessagePort | null {
+  if (app && typeof app === 'object') {
+    const hostMap = portsByHost.get(app);
+    const hosted = hostMap?.get(token);
+    if (hosted) {
+      hostMap?.delete(token);
+      hosted.claimed = true;
+      const list = pendingPortsByToken.get(token);
+      if (list) {
+        const idx = list.indexOf(hosted);
+        if (idx >= 0) list.splice(idx, 1);
+        if (list.length === 0) pendingPortsByToken.delete(token);
+      }
+      return hosted.port1;
+    }
+  }
+  const list = pendingPortsByToken.get(token);
+  const pending = list?.shift();
+  if (list && list.length === 0) pendingPortsByToken.delete(token);
+  if (!pending) return null;
+  pending.claimed = true;
+  return pending.port1;
+}
+
+/** Returns the initial `location.search` captured at boot for `app`, falling back cleanly. */
+export function getBootInitialSearch(app: App | null | undefined): string {
+  if (app && typeof app === 'object') {
+    const captured = initialSearchByHost.get(app);
+    if (captured !== undefined) return captured;
+  }
+  return lastConfiguredSearch ?? readGlobalLoc('search');
+}
+
+/** Whether `flag` performs boot-time configure work (imperative `configure()` or declarative boot ports/flags). */
+export function hasBootConfigure(
+  flag: Pick<FeatureFlag, 'configure' | 'bootPorts' | 'bootWorkerFlags'> | null | undefined,
+): boolean {
+  return Boolean(
+    flag &&
+      (typeof flag.configure === 'function' ||
+        (flag.bootPorts?.length ?? 0) > 0 ||
+        (flag.bootWorkerFlags?.length ?? 0) > 0),
+  );
 }

@@ -20,7 +20,7 @@ import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
 import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
-import type { AudioGestureUnlock } from './gesture-unlock.ts';
+import { type AudioGestureUnlock, enqueueAudioPostUnlock } from './gesture-unlock.ts';
 import { computeSlabThicknessM, wrapAudioAbsS } from './slab.ts';
 import { computeSoundscapeSnapshotParams } from './soundscape-params.ts';
 import { createAudioWorldProbeClient } from './world-probe-client.ts';
@@ -396,52 +396,68 @@ export function attachAudioSoundscape(
 
         const a11y = a11ySub.get();
         const muteFactor = muteSub.get() ? 0 : 1;
-        const active = audioMod.startSoundscapeAudio(audioCtx, null, {
-          volume: SOUNDSCAPE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
-          seed: spec.seed ?? 0x9e37_79b9,
-          initialHeightM: initialH,
-          initialSpeedMps: 0,
-          initialParams: {
-            airDensity: density,
-            airThicknessM,
-            mono: a11y.monoAudio,
-          },
-        });
-        handle = active;
-        const activeSteps = audioMod.startFootstepAudio(audioCtx, {
-          volume: FOOTSTEP_BASE_VOLUME * a11y.effectsGain * muteFactor,
-          seed: spec.seed ?? 0x9e37_79b9,
-          initialParams: {
-            airDensity: density,
-            airThicknessM,
-            heightM: initialH,
-            mono: a11y.monoAudio,
-          },
-        });
-        footstepHandle = activeSteps;
-        // Footsteps are additive: if their worklet fails to load, stop footsteps cleanly while
-        // keeping the main soundscape running.
-        void activeSteps.ready.catch(() => {
-          if (footstepHandle === activeSteps) {
-            footstepHandle = null;
-            try {
-              activeSteps.stop();
-            } catch {
-              // Ignore teardown errors.
-            }
+        const startWorklets = async () => {
+          if (disposed || !audioMod) {
+            releaseAudio();
+            return;
           }
-        });
-        try {
-          await active.ready;
-        } catch {
-          releaseAudio();
-          return;
+          const active = audioMod.startSoundscapeAudio(audioCtx, null, {
+            volume: SOUNDSCAPE_BASE_VOLUME * a11y.ambienceGain * muteFactor,
+            seed: spec.seed ?? 0x9e37_79b9,
+            initialHeightM: initialH,
+            initialSpeedMps: 0,
+            initialParams: {
+              airDensity: density,
+              airThicknessM,
+              mono: a11y.monoAudio,
+            },
+          });
+          handle = active;
+          const activeSteps = audioMod.startFootstepAudio(audioCtx, {
+            volume: FOOTSTEP_BASE_VOLUME * a11y.effectsGain * muteFactor,
+            seed: spec.seed ?? 0x9e37_79b9,
+            initialParams: {
+              airDensity: density,
+              airThicknessM,
+              heightM: initialH,
+              mono: a11y.monoAudio,
+            },
+          });
+          footstepHandle = activeSteps;
+          // Footsteps are additive: if their worklet fails to load, stop footsteps cleanly while
+          // keeping the main soundscape running.
+          void activeSteps.ready.catch(() => {
+            if (footstepHandle === activeSteps) {
+              footstepHandle = null;
+              try {
+                activeSteps.stop();
+              } catch {
+                // Ignore teardown errors.
+              }
+            }
+          });
+          try {
+            await active.ready;
+          } catch {
+            releaseAudio();
+            return;
+          }
+          if (disposed) {
+            releaseAudio();
+            return;
+          }
+          syncFromPose();
+        };
+        if (typeof AudioWorkletNode === 'function') {
+          enqueueAudioPostUnlock(
+            () => {
+              void startWorklets();
+            },
+            { isDisposed: () => disposed },
+          );
+        } else {
+          await startWorklets();
         }
-        if (disposed) {
-          releaseAudio();
-          return;
-        }
-        syncFromPose();
       })
       .catch((err: unknown) => {
         safeObsError(err, 'flag.audio-soundscape');

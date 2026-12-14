@@ -11,6 +11,7 @@ import {
 } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, AppRingUpdate, WorkerFactory } from '../app.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import {
   computeCaveAcousticCoupling,
   type NaturalCaveWorldgenApi,
@@ -356,7 +357,7 @@ describe('underground-caves render-bridge wiring & lifecycle', () => {
       }) as unknown as Worker;
 
     const bootOpts = { workers: baseWorkers } as AppOptions;
-    const stopConfigure = flag.configure?.(bootOpts);
+    const stopConfigure = configureDeclarativeBoot(flag, bootOpts);
     expect(typeof stopConfigure).toBe('function');
 
     bootOpts.workers?.('sim', 0);
@@ -373,7 +374,7 @@ describe('underground-caves render-bridge wiring & lifecycle', () => {
   });
 
   it('drains and closes any pending configure port safely when window is unavailable', () => {
-    const stopConfigure = flag.configure?.({
+    const stopConfigure = configureDeclarativeBoot(flag, {
       workers: () => ({ postMessage() {} }) as unknown as Worker,
     } as unknown as AppOptions);
     const cleanup = flag.apply?.({ spec: sampleSpec('no-window') } as unknown as App);
@@ -430,7 +431,7 @@ describe('underground-caves render-bridge wiring & lifecycle', () => {
           terminate() {},
         }) as unknown as Worker,
     } as unknown as AppOptions;
-    const stopConfigure = flag.configure?.(bootOpts);
+    const stopConfigure = configureDeclarativeBoot(flag, bootOpts);
     bootOpts.workers?.('render', 0);
 
     let liveView: ReturnType<App['readLiveView']> = {
@@ -554,7 +555,7 @@ describe('underground-caves render-bridge wiring & lifecycle', () => {
     const bootOpts = {
       workers: () => ({ postMessage() {} }) as unknown as Worker,
     } as unknown as AppOptions;
-    const stopConfigure = flag.configure?.(bootOpts);
+    const stopConfigure = configureDeclarativeBoot(flag, bootOpts);
     bootOpts.workers?.('render', 0);
 
     vi.stubGlobal('window', {

@@ -25,7 +25,7 @@ struct GroundCoverParams {
   prevWind: vec4<f32>,      // prev origin wind phases, prev windStrength
   windOrigin: vec4<f32>,    // wrapped world wind origin (s, u), motionScale (0|1), microTimeS
   // O'Neill Option B transparent window strips (0 on open rings & Option A continuous land):
-  // x: bandPairs, y: bandPairs / circumferenceM, z: camera strip phase [0, 1), w: reserved
+  // x: bandPairs, y: bandPairs / circumferenceM, z: camera strip phase [0, 1), w: isHighQuality (1|0)
   oneillWindow: vec4<f32>,
   // Reversed-Z Hi-Z occlusion culling: x mode (0 off, 1 viewProj, 2 prevViewProj), y mip0W, z mip0H, w mipCount
   hizConfig: vec4<f32>,
@@ -66,7 +66,7 @@ struct DrawIndexedIndirectArgs {
 @group(0) @binding(6) var<storage, read_write> outClumps: array<ClumpInstance>;
 @group(0) @binding(7) var<storage, read_write> indirect: DrawIndexedIndirectArgs;
 @group(0) @binding(8) var<storage, read_write> outRocks: array<RockInstance>;
-@group(0) @binding(9) var<storage, read_write> rockIndirect: DrawIndexedIndirectArgs;
+@group(0) @binding(9) var<storage, read_write> rockIndirect: array<DrawIndexedIndirectArgs, 2>;
 @group(0) @binding(10) var hizTex: texture_2d<f32>;
 
 const CELL_SIZE_M: f32 = 0.5;
@@ -87,6 +87,10 @@ const MICRO_KIND_REED: u32 = 1u;
 const MICRO_KIND_LITTER: u32 = 2u;
 const MICRO_KIND_POLLEN: u32 = 3u;
 const MAX_ROCK_INSTANCES: u32 = 8192u;
+const MAX_LOW_BOULDERS: u32 = 2048u;
+const MAX_LOW_PEBBLES: u32 = MAX_ROCK_INSTANCES - MAX_LOW_BOULDERS;
+const LOW_ROCK_SMOOTH_MIN_RADIUS_M: f32 = 0.25;
+const LOW_ROCK_SMOOTH_MAX_DIST_M: f32 = 18.0;
 const FAR_THIN_START_M: f32 = 26.0;
 const FAR_THIN_START_SQ: f32 = FAR_THIN_START_M * FAR_THIN_START_M;
 // Season look (62, #5209) snow-burial & dormancy thresholds matching season.ts.
@@ -386,13 +390,17 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   let rockCap = select(ROCK_MAX_CELL_PROB, MICRO_ROCK_MAX_CELL_PROB, isNearField);
   let canRockPre = rockDraw < rockCap;
   var farT = 0.0;
+  var farThinScale = 1.0;
   let farDistActive = maxRangeM > 32.0 && dist2 > FAR_THIN_START_SQ;
   if (farDistActive) {
     farT = smoothstep(FAR_THIN_START_M, maxRangeM, sqrt(dist2));
     if (canGrassPre) {
       let farKeep = mix(1.0, 0.18, farT);
-      if (hashToUnit(hashCell2D(cs, cu, 307u)) >= farKeep) {
+      let thinU = hashToUnit(hashCell2D(cs, cu, 307u));
+      if (farKeep <= thinU - 0.18) {
         canGrassPre = false;
+      } else {
+        farThinScale = smoothstep(thinU - 0.18, thinU, farKeep);
       }
     }
   }
@@ -556,9 +564,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         let sizeFade = smoothstep(0.08, 0.34, baseRad - (1.0 - fade) * 0.22);
         radiusM = baseRad * fade * sizeFade;
       }
+      // Smoothly taper pebbles to zero across the minimum-radius cutoff so stones never pop.
+      radiusM *= smoothstep(minRockRad, minRockRad * 1.6, radiusM);
       // Bound of the sculpted, stretched (<= 1.32) and flattened shell round its root.
       if (
-        radiusM >= minRockRad &&
+        radiusM >= 0.015 &&
         !sphereOutsideView(toRoot, groundH, dh, radiusM * 1.6 + 0.25) &&
         !boxOccludedByHiZ(
           toRoot,
@@ -569,8 +579,32 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
           radiusM * 1.6 + 0.25,
         )
       ) {
-        let rIdx = atomicAdd(&rockIndirect.instanceCount, 1u);
-        if (rIdx < MAX_ROCK_INSTANCES) {
+        let isHighQuality = params.oneillWindow.w > 0.5;
+        let isPebbleLod =
+          !isHighQuality &&
+          (radiusM < LOW_ROCK_SMOOTH_MIN_RADIUS_M || dist3d >= LOW_ROCK_SMOOTH_MAX_DIST_M);
+        var dstRockIdx: u32 = 0xffffffffu;
+        if (isPebbleLod) {
+          if (atomicLoad(&rockIndirect[1].instanceCount) < MAX_LOW_PEBBLES) {
+            let pIdx = atomicAdd(&rockIndirect[1].instanceCount, 1u);
+            if (pIdx < MAX_LOW_PEBBLES) {
+              dstRockIdx = MAX_LOW_BOULDERS + pIdx;
+            } else {
+              atomicMin(&rockIndirect[1].instanceCount, MAX_LOW_PEBBLES);
+            }
+          }
+        } else {
+          let boulderCap = select(MAX_LOW_BOULDERS, MAX_ROCK_INSTANCES, isHighQuality);
+          if (atomicLoad(&rockIndirect[0].instanceCount) < boulderCap) {
+            let rIdx = atomicAdd(&rockIndirect[0].instanceCount, 1u);
+            if (rIdx < boulderCap) {
+              dstRockIdx = rIdx;
+            } else {
+              atomicMin(&rockIndirect[0].instanceCount, boulderCap);
+            }
+          }
+        }
+        if (dstRockIdx != 0xffffffffu) {
           let toneUH = gcf16(hashToUnit(hashCell2D(cs, cu, 241u)));
           let flatUH = gcf16(hashToUnit(hashCell2D(cs, cu, 257u)));
           let stretchUH = gcf16(hashToUnit(hashCell2D(cs, cu, 269u)));
@@ -653,7 +687,7 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
             hashCell2D(cs, cu, 293u),
             rAngleBits | rDustBits | rFadeBits,
           );
-          outRocks[rIdx] = rInst;
+          outRocks[dstRockIdx] = rInst;
         }
       }
     }
@@ -712,7 +746,13 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
         let shrubHeightMul = select(1.0, 1.35, isShrubTuft);
         let shrubWidthMul = select(1.0, 1.55, isShrubTuft);
         let shrubToneMulH = select(gcf16(1.0), gcf16(0.82), isShrubTuft);
-        let rawCellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
+        let rawCellHeightM =
+          mix(sp.meta0.z, sp.meta0.w, heightU * heightU) *
+          clumpScale *
+          shrubHeightMul *
+          fade *
+          shoreThin *
+          farThinScale;
         let burialThreshold = clamp(0.55 + rawCellHeightM * 0.35, 0.55, GC_SNOW_FULL_BURIAL);
         let snowVis = select(
           1.0 - smoothstep(0.05, burialThreshold, localSnow),

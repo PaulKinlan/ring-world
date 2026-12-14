@@ -32,12 +32,15 @@ describe('resolve Metal 3 f16 working-space & register ordering (#736)', () => {
       const depthIdx = csBody.indexOf('let dg = textureGather(sceneDepth');
       const motionIdx = csBody.indexOf('textureLoad(motionTex');
       const workIdx = csBody.indexOf('toWorkFast(rawC,');
-      const reprojectIdx = csBody.indexOf('reprojectFromMatrices(nearUv, nearDepth)');
+      const reprojectIdx = csBody.indexOf('let wasXy = vec2<f32>(');
       expect(colorIdx).toBeGreaterThan(-1);
       expect(depthIdx).toBeGreaterThan(colorIdx);
       expect(motionIdx).toBeGreaterThan(depthIdx);
       expect(workIdx).toBeGreaterThan(motionIdx);
       expect(reprojectIdx).toBeGreaterThan(workIdx);
+      expect(csBody).toContain(
+        'let rCol0 = rp0 * iv0.x + rp1 * iv0.y + rp2 * iv0.z + rp3 * iv0.w;',
+      );
     }
   });
 

@@ -2,6 +2,7 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, WorkerKind } from '../app.ts';
 import { ECOLOGY_PORT_FLAG, isEcologyPortMessage } from '../ecology/render-bridge.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import ecologyFlag, { ECOLOGY_FLAG } from './ecology.ts';
 
 // Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
@@ -65,7 +66,7 @@ describe('flags/ecology (#1261)', () => {
       }) as unknown as Worker;
 
     const boot = { workers: makeWorker } as unknown as AppOptions;
-    const unconfigure = ecologyFlag.configure?.(boot);
+    const unconfigure = configureDeclarativeBoot(ecologyFlag, boot);
     expect(typeof unconfigure).toBe('function');
 
     boot.workers?.('sim', 0);
