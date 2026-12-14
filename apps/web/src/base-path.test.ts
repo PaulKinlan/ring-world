@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readAddress } from './app.ts';
-import { basePrefix, stripBase, withBase } from './base-path.ts';
+import { basePrefix, isSharedRoutePath, stripBase, withBase } from './base-path.ts';
 import { buildNavigationUrl } from './flags/ui-onboarding-and-privacy.ts';
 import { formatPostcardUrl } from './postcard/compose.ts';
 
@@ -45,5 +45,26 @@ describe('base path at the address producers', () => {
     const read = readAddress(stripBase('/ring-world/r/amber-hollow'), '', () => 0.5);
     expect(read.error).toBeUndefined();
     expect(read.address.ring).toBe('amber-hollow');
+  });
+
+  it('classifies /w/ shared routes under sub-path and root deployments while rejecting similar prefixes', () => {
+    expect(isSharedRoutePath('/ring-world/w/amber-hollow', '/ring-world')).toBe(true);
+    expect(isSharedRoutePath('/ring-world/w/amber-hollow/kalo/1.5,-2', '/ring-world')).toBe(true);
+    expect(isSharedRoutePath('/ring-world/w', '/ring-world')).toBe(true);
+    expect(isSharedRoutePath('/ring-world/w?flags=shared-edits', '/ring-world')).toBe(true);
+
+    expect(isSharedRoutePath('/ring-world/', '/ring-world')).toBe(false);
+    expect(isSharedRoutePath('/ring-world', '/ring-world')).toBe(false);
+    expect(isSharedRoutePath('/ring-world/r/amber-hollow', '/ring-world')).toBe(false);
+    expect(isSharedRoutePath('/ring-world/w-foo', '/ring-world')).toBe(false);
+    expect(isSharedRoutePath('/ring-world-2/w/amber-hollow', '/ring-world')).toBe(false);
+    expect(isSharedRoutePath('/ring-worldly/w/amber-hollow', '/ring-world')).toBe(false);
+    expect(isSharedRoutePath('/other/w/amber-hollow', '/ring-world')).toBe(false);
+    expect(isSharedRoutePath('/w-foo', '/ring-world')).toBe(false);
+
+    expect(isSharedRoutePath('/w/amber-hollow', '')).toBe(true);
+    expect(isSharedRoutePath('/ring-world/w/amber-hollow', '')).toBe(false);
+    expect(isSharedRoutePath('/r/amber-hollow', '')).toBe(false);
+    expect(isSharedRoutePath('/w-foo', '')).toBe(false);
   });
 });

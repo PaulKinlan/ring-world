@@ -14,6 +14,7 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { isSharedRoutePath } from '../base-path.ts';
 import { jsonHeadersWithRingSpec } from '../shared-world/ring-spec-header.ts';
 import {
   EchoRegionCache,
@@ -296,8 +297,7 @@ function hasControlOrAngleBracket(text: string): boolean {
 
 /** True iff `pathname` addresses a canonical `/w/<ring>` shared world (never `/r/` or `/`). */
 export function isSharedWorldPathname(pathname: string | null | undefined): boolean {
-  if (typeof pathname !== 'string') return false;
-  return pathname === '/w' || pathname.startsWith('/w/');
+  return isSharedRoutePath(pathname);
 }
 
 /** True on a `/w/` shared world: `app.route.kind === 'shared'`, else `isSharedWorldPathname`. */
