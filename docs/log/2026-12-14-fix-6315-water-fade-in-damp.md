@@ -30,4 +30,5 @@ Reproduced on `/r/ranlel-vospe-donpos/ba-bil/78.483,72.992?t=0.229&look=92.4,-36
 - **`L4` chasm elimination (`ranlel-vospe-donpos`, `small`, `terrainVersion=2`):**
   - `L4(203,78)`: whole-tile `maxJump` reduced from `216.7 m` -> `34.04 m`; outflow patch (`vx=43..51, vy=0..8`) `maxOutflow = 9.68 m`.
   - `L4(203,77)`: whole-tile `maxJump` reduced from `187.8 m` -> `31.19 m`.
-- **Stage 1 off-GPU checks:** pending run on final commit.
+- **Stage 1 off-GPU checks (`d80e64d3a`):** `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none` passed in `99 s` (`17/17` turbo tasks; `@arcward/worldgen:test:node` `176 passed | 1 skipped (177)`, `981 passed | 1 skipped (982)`; `golden/1-dev/terrain.json` `0` diffs; Part-1 off-GPU audit PASS).
+- **Stage 2 full check:** `pnpm check --strict` run on final head commit (receipt posted on PR `#6317`).
