@@ -10,6 +10,7 @@ import { dcos, dsin } from '@arcward/detmath';
 import { type RingContext, TERRAIN_OCTAVES } from '../../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../../terrain/layers.ts';
+import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import { carvePoint, emptyWaterInfo, type WaterInfo } from '../../water/carve/valley.ts';
 import { resolveVolumeOptionBBandPairs } from '../profiles.ts';
 import { normaliseSU } from '../types.ts';
@@ -284,6 +285,7 @@ export function getVolumeKernelRuntime(): VolumeKernelRuntime | null {
 }
 
 function syncBaseContext(rt: BaseKernelRuntime, ctx: RingContext): boolean {
+  if (resolveTerrainVersion(ctx) === 2) return false;
   if (!ctx?.provinceStyles || !ctx.provinceCdf || !ctx.builderOctaves) return false;
   if (rt.lastCtxRef?.deref() === ctx && rt.lastRingKey === ctx.ringKey) return true;
   const styleCount = ctx.provinceStyles.length;
