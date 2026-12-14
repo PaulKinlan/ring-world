@@ -35,6 +35,7 @@ import { handlePerfRun, PERF_RUN_ENDPOINT } from './routes/perf-run.ts';
 import { handlePlayerReport, PLAYER_REPORT_ENDPOINT } from './routes/player-reports.ts';
 import { handleReports } from './routes/reports.ts';
 import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
+import { handleSharedTraces, isSharedTracesPath } from './routes/shared-traces.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
 import { isSignalFiresPath } from './signal-fires/validate.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
@@ -459,6 +460,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     }
     if (isEchoStonesPath(pathname)) {
       return handleEchoStones(request, env);
+    }
+    if (isSharedTracesPath(pathname)) {
+      return handleSharedTraces(request, env);
     }
     if (isPresenceDoPath(pathname)) {
       return handlePresenceDo(request, env);
