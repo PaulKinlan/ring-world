@@ -36,7 +36,18 @@ const entry = (
   holds: string,
   locations: SaveLocation[],
   extra: Extra = {},
-): StorageSaveSpec => ({ version: 1, ...extra, name, kind, owner, holds, locations });
+): StorageSaveSpec => ({
+  version: 1,
+  // Progress merges by record ID even for global collections. If a single key
+  // holds the entire collection, a collision keeps the local collection intact.
+  ...(kind === 'progress' ? { canMerge: true } : {}),
+  ...extra,
+  name,
+  kind,
+  owner,
+  holds,
+  locations,
+});
 
 const WEB = 'apps/web/src';
 const UI = 'packages/ui/src';
