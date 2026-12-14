@@ -9,6 +9,7 @@ import {
   resolveDataset,
 } from '../lib/analytics-sql.ts';
 import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
+import { telemetryDb } from '../lib/d1.ts';
 import { hasControlChars } from '../lib/privacy.ts';
 import {
   checkDualRateLimit,
@@ -540,9 +541,9 @@ export async function handleBenchmarksSummary(
   if (!rl.allowed) return json({ error: 'rate limited' }, 429);
 
   const sinceMs = Math.max(0, nowMs - windowDays * DAY_MS);
-  const hasDb = Boolean(env.OBS_DB);
-  const communityPromise = hasDb
-    ? queryCommunityTiers(env.OBS_DB, sinceMs, nowMs)
+  const db = telemetryDb(env);
+  const communityPromise = db
+    ? queryCommunityTiers(db, sinceMs, nowMs)
     : Promise.resolve({ tiers: [] as CommunityTierSummary[], suppressed: 0 });
 
   const aePromise = hasAnalyticsEngineConfig(env)
@@ -556,8 +557,8 @@ export async function handleBenchmarksSummary(
   if (aeResult !== null) {
     rum = aeResult;
     source = 'd1+ae';
-  } else if (hasDb) {
-    rum = await queryD1RumTiers(env.OBS_DB, sinceMs, nowMs);
+  } else if (db) {
+    rum = await queryD1RumTiers(db, sinceMs, nowMs);
     source = 'd1';
   } else {
     rum = { tiers: [], suppressed: 0 };
