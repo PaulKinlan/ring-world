@@ -238,4 +238,12 @@ describe('curvature-biased CDLOD & C1 slope filtering (#5857)', () => {
       expect(wgsl).toContain('slope = sampleSlopeSmoothC1(');
     }
   });
+
+  it('includes apron-safe vertex cusp/spike smoothing and calm distant specular in terrain WGSL (#6183)', () => {
+    for (const wgsl of [TERRAIN_SHADER_WGSL, TERRAIN_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn loadSmoothTerrainHeight(');
+      expect(wgsl).toContain('let farSpecCalm =');
+      expect(wgsl).not.toContain('textureLoad(heightTex, vec2<i32>(ix0, iy0), l, 0).r');
+    }
+  });
 });

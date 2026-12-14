@@ -46,9 +46,9 @@ const FLAT_MERGE_MAX_ERR_M = 0.24;
 const FLAT_MERGE_MAX_SCREEN_PX = 0.45;
 const FLAT_MERGE_MIN_DIST_FACTOR = 1.72;
 const RIDGE_MIN_ERR_M = 1.25;
-const RIDGE_MIN_SCREEN_PX = 0.85;
-const RIDGE_SPLIT_RATIO = 0.54;
-const MAX_RIDGE_SPLITS_PER_FRAME = 12;
+const RIDGE_MIN_SCREEN_PX = 0.65;
+const RIDGE_SPLIT_RATIO = 0.68;
+const MAX_RIDGE_SPLITS_PER_FRAME = 16;
 
 /**
  * Computes the maximum geometric deviation (m) between the 65x65 fine height grid (`67x67` with

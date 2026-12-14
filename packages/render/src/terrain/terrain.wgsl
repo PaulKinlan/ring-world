@@ -238,6 +238,58 @@ fn resolveWaterCorner(
   return resolveWaterSample(r, waterLevel, sw);
 }
 
+// Softens isolated upward V-cusp peaks and coarse LOD pyramid spikes inside heightTex's 67x67 1-texel
+// apron so tile edges and CDLOD morph targets stay watertight while shorelines (< waterLevel + 1.5 m)
+// and close-up ground underfoot (<= 24 m) match exact worldgen heights (#6183).
+fn loadSmoothTerrainHeight(
+  ix: i32,
+  iy: i32,
+  l: i32,
+  originS: f32,
+  originU: f32,
+  stepM: f32,
+  gx: i32,
+  gy: i32,
+  waterLevel: f32,
+) -> f32 {
+  let r = textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r;
+  if (r <= waterLevel + 1.5 || stepM <= 0.0) {
+    return r;
+  }
+  let cds = (originS + f32(gx) * stepM) - frame.originToCamera.x;
+  let cdu = clamp((originU + f32(gy) * stepM) - frame.originToCamera.y, terrain.world.x, terrain.world.y);
+  let cdh = r - frame.cameraRing.z;
+  let dist2 = cds * cds + cdu * cdu + cdh * cdh;
+  if (dist2 <= 24.0 * 24.0) {
+    return r;
+  }
+  let distW = smoothstep(24.0, 72.0, sqrt(dist2));
+  let shoreW = smoothstep(waterLevel + 1.5, waterLevel + 7.5, r);
+  let xm = max(ix - 1, 0);
+  let xp = min(ix + 1, 66);
+  let ym = max(iy - 1, 0);
+  let yp = min(iy + 1, 66);
+  let hW = max(textureLoad(heightTex, vec2<i32>(xm, iy), l, 0).r, waterLevel);
+  let hE = max(textureLoad(heightTex, vec2<i32>(xp, iy), l, 0).r, waterLevel);
+  let hS = max(textureLoad(heightTex, vec2<i32>(ix, ym), l, 0).r, waterLevel);
+  let hN = max(textureLoad(heightTex, vec2<i32>(ix, yp), l, 0).r, waterLevel);
+  let hMidS = 0.5 * (hW + hE);
+  let hMidU = 0.5 * (hS + hN);
+  let hAvg = 0.5 * (hMidS + hMidU);
+  let excess = r - hAvg;
+  if (excess <= 0.0) {
+    return r;
+  }
+  let lapS = r - hMidS;
+  let lapU = r - hMidU;
+  let cuspThresh = max(0.18, 0.032 * stepM);
+  let spikeExcess = max(0.0, min(lapS, lapU) - cuspThresh * 0.45);
+  let crestExcess = max(0.0, excess - cuspThresh);
+  let coarseBlend = clamp((stepM - 4.0) * (1.0 / 28.0), 0.0, 1.0) * 0.24;
+  let delta = min(excess, (spikeExcess * 0.72 + crestExcess * 0.44 + excess * coarseBlend) * distW * shoreW);
+  return r - delta;
+}
+
 // Fast 1-tap lookup at exact grid vertices, branchless 4-tap bilinear during CDLOD morphs.
 // Evaluates suppression at each source grid corner before interpolation so morphed edges match.
 // Returns (surfaceHeightM, waterMask in [0, 1], rawHeightM).
@@ -257,7 +309,7 @@ fn sampleHeight(
   let iy = i32(floor(cy));
   let l = i32(layer);
   if (cx == f32(ix) && cy == f32(iy)) {
-    let r = textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r;
+    let r = loadSmoothTerrainHeight(ix, iy, l, originS, originU, stepM, ix - 1, iy - 1, waterLevel);
     return resolveWaterCorner(r, waterLevel, originS, originU, stepM, ix - 1, iy - 1, suppressBefore);
   }
   let ix0 = min(ix, 64);
@@ -267,7 +319,7 @@ fn sampleHeight(
   let gx0 = ix0 - 1;
   let gy0 = iy0 - 1;
   let s00 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix0, iy0), l, 0).r,
+    loadSmoothTerrainHeight(ix0, iy0, l, originS, originU, stepM, gx0, gy0, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -277,7 +329,7 @@ fn sampleHeight(
     suppressBefore,
   );
   let s10 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0), l, 0).r,
+    loadSmoothTerrainHeight(ix0 + 1, iy0, l, originS, originU, stepM, gx0 + 1, gy0, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -287,7 +339,7 @@ fn sampleHeight(
     suppressBefore,
   );
   let s01 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix0, iy0 + 1), l, 0).r,
+    loadSmoothTerrainHeight(ix0, iy0 + 1, l, originS, originU, stepM, gx0, gy0 + 1, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -297,7 +349,7 @@ fn sampleHeight(
     suppressBefore,
   );
   let s11 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix0 + 1, iy0 + 1), l, 0).r,
+    loadSmoothTerrainHeight(ix0 + 1, iy0 + 1, l, originS, originU, stepM, gx0 + 1, gy0 + 1, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -330,7 +382,7 @@ fn sampleCoarseHeight(
   let iy = cy + 1;
   let l = i32(layer);
   let s00 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r,
+    loadSmoothTerrainHeight(ix, iy, l, originS, originU, stepM, cx, cy, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -343,7 +395,7 @@ fn sampleCoarseHeight(
     return s00;
   }
   let s11 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r,
+    loadSmoothTerrainHeight(ix + 2, iy + 2, l, originS, originU, stepM, cx + 2, cy + 2, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -354,7 +406,7 @@ fn sampleCoarseHeight(
   );
   if (u >= v) {
     let s10 = resolveWaterCorner(
-      textureLoad(heightTex, vec2<i32>(ix + 2, iy), l, 0).r,
+      loadSmoothTerrainHeight(ix + 2, iy, l, originS, originU, stepM, cx + 2, cy, waterLevel),
       waterLevel,
       originS,
       originU,
@@ -366,7 +418,7 @@ fn sampleCoarseHeight(
     return s00 + u * (s10 - s00) + v * (s11 - s10);
   }
   let s01 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix, iy + 2), l, 0).r,
+    loadSmoothTerrainHeight(ix, iy + 2, l, originS, originU, stepM, cx, cy + 2, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -398,7 +450,7 @@ fn sampleFarCoarseHeight(
   let iy = cy + 1;
   let l = i32(layer);
   let s00 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix, iy), l, 0).r,
+    loadSmoothTerrainHeight(ix, iy, l, originS, originU, stepM, cx, cy, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -411,7 +463,7 @@ fn sampleFarCoarseHeight(
     return s00;
   }
   let s11 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix + 4, iy + 4), l, 0).r,
+    loadSmoothTerrainHeight(ix + 4, iy + 4, l, originS, originU, stepM, cx + 4, cy + 4, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -422,7 +474,7 @@ fn sampleFarCoarseHeight(
   );
   if (u >= v) {
     let s10 = resolveWaterCorner(
-      textureLoad(heightTex, vec2<i32>(ix + 4, iy), l, 0).r,
+      loadSmoothTerrainHeight(ix + 4, iy, l, originS, originU, stepM, cx + 4, cy, waterLevel),
       waterLevel,
       originS,
       originU,
@@ -434,7 +486,7 @@ fn sampleFarCoarseHeight(
     return s00 + u * (s10 - s00) + v * (s11 - s10);
   }
   let s01 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix, iy + 4), l, 0).r,
+    loadSmoothTerrainHeight(ix, iy + 4, l, originS, originU, stepM, cx, cy + 4, waterLevel),
     waterLevel,
     originS,
     originU,
@@ -953,7 +1005,7 @@ fn sampleSlopeSmoothC1(uv: vec2<f32>, layer: u32, distM: f32, shoreWater: f32) -
     return textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
   }
   let smoothW =
-    clamp((distM - 18.0) * (1.0 / 48.0), 0.0, 1.0) *
+    clamp((distM - 6.0) * (1.0 / 24.0), 0.0, 1.0) *
     (1.0 - smoothstep(1000.0, 1800.0, distM)) *
     (1.0 - shoreWater);
   if (smoothW <= 0.01) {
@@ -1270,7 +1322,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       if (!TER_LOW_QUALITY || distM < 2500.0) {
         let r2 = roughness * roughness;
         let shininess = mix(tf(96.0), tf(4.0), r2);
-        let specWeight = mix(tf(0.32), tf(0.02), roughness);
+        let farSpecCalm = tf(1.0 - smoothstep(180.0, 1200.0, distM) * 0.55);
+        let specWeight = mix(tf(0.32), tf(0.02), roughness) * farSpecCalm;
         landSpec = sunCol * (exp2(log2(ndoth) * shininess) * specWeight * sunVisH);
       }
     }
