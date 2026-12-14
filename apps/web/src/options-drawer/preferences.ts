@@ -957,15 +957,20 @@ export function buildOptionsReloadFlagList(
     if (!raw) continue;
     if (raw.startsWith('no-') || raw.startsWith('-')) {
       const stripped = raw.startsWith('no-') ? raw.slice(3) : raw.slice(1);
-      if (Object.hasOwn(prefs.flagOverrides, stripped)) continue;
-    } else if (Object.hasOwn(prefs.flagOverrides, raw)) {
+      if (
+        Object.hasOwn(prefs.flagOverrides, stripped) ||
+        options?.pendingReloadFlags?.has(stripped)
+      ) {
+        continue;
+      }
+    } else if (Object.hasOwn(prefs.flagOverrides, raw) || options?.pendingReloadFlags?.has(raw)) {
       continue;
     }
     next.add(raw);
   }
 
   for (const active of activeAppFlags) {
-    if (!Object.hasOwn(prefs.flagOverrides, active)) {
+    if (!Object.hasOwn(prefs.flagOverrides, active) && !options?.pendingReloadFlags?.has(active)) {
       next.add(active);
     }
   }
