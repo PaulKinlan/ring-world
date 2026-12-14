@@ -109,7 +109,15 @@ describe('lazy sim system discovery & partition parity (#4765)', () => {
       expect(Object.hasOwn(LAZY_SYSTEM_METADATA, id), `default lazy system "${id}"`).toBe(true);
       expect(CORE_SYSTEM_IDS).not.toContain(id);
     }
-    for (const optIn of ['cairns', 'sidekick', 'survival', 'transit', 'thermals', 'artifacts']) {
+    for (const optIn of [
+      'cairns',
+      'sidekick',
+      'survival',
+      'survival-death',
+      'transit',
+      'thermals',
+      'artifacts',
+    ]) {
       expect(defaultSet.has(optIn), `${optIn} must stay outside default lazy systems bundle`).toBe(
         false,
       );
@@ -145,6 +153,7 @@ describe('lazy sim system discovery & partition parity (#4765)', () => {
     expect(workerSrc).not.toMatch(/from\s+['"]\.\/core\/systems\.ts['"]/);
     expect(workerSrc).not.toMatch(/from\s+['"]\.\/replay\/index\.ts['"]/);
     expect(workerSrc).not.toMatch(/from\s+['"]\.\/sidekick(?:|-refs)\//);
+    expect(workerSrc).not.toMatch(/from\s+['"]\.\/survival(?:|-camps|-death|-ladder)\//);
   });
 });
 
