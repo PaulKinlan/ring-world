@@ -13,6 +13,7 @@ import type {
   WorldGeneratorId,
 } from '@arcward/core';
 import type { RingContext } from '../context/ring-context.ts';
+import type { WaterInfo } from '../water/carve/valley.ts';
 
 /** Pluggable pure-deterministic world-generation profile. */
 export interface WorldGenerator {
@@ -22,6 +23,14 @@ export interface WorldGenerator {
   readonly supportsEnds: readonly RingEnds[];
   heightAt(ctx: RingContext, ts0: number, s: number, u: number, octaves?: number): number;
   materialAt(ctx: RingContext, ts0: number, s: number, u: number, heightM?: number): MaterialId;
+  waterAt?(
+    ctx: RingContext,
+    ts0: number,
+    s: number,
+    u: number,
+    groundM: number,
+    out: WaterInfo,
+  ): boolean;
   sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): CoarseSample;
   generateTile(ctx: RingContext, key: TileKey): TileData;
   generateOverview(

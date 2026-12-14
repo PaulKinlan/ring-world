@@ -26,6 +26,7 @@ export * from './overview/public.ts';
 export * from './survival-profile/public.ts';
 export * from './telescope/public.ts';
 export * from './terrain/public.ts';
+export * from './topopolis/public.ts';
 export * from './transit/public.ts';
 export * from './vista-hunts/public.ts';
 export * from './volume/public.ts';

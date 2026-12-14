@@ -162,6 +162,96 @@ describe('topopolis-v1 WASM tile path (#5111)', () => {
     }
     console.log(`[topopolis-v1 tile] ${results.join('; ')} (budget ${BUDGETS.tileGenMs} ms)`);
   });
+
+  it('provides freshwater river hydrology via createWater with alternating lane currents, gorge surge, and transfer spillways', async () => {
+    const { createWater } = await import('../water/water-at.ts');
+    const { topopolisRiverCentreNorm } = await import('./topopolis-v1.ts');
+    const ctx = topopolisCtx();
+    const water = createWater(ctx);
+    const c = ctx.spec.circumferenceM;
+
+    // Alternating axial currents across all 4 river lanes at u = 0: lanes 0,2 -> +u, lanes 1,3 -> -u.
+    const flowSigns: number[] = [];
+    for (let lane = 0; lane < 4; lane++) {
+      const s = topopolisRiverCentreNorm(ctx, lane, 0) * c;
+      const sample = water.waterAt(0, s, 0);
+      expect(sample.kind).toBe('river');
+      expect(sample.depthM).toBeGreaterThan(0);
+      expect(Math.abs(sample.flowU)).toBeGreaterThan(1.4);
+      flowSigns.push(Math.sign(sample.flowU));
+    }
+    expect(flowSigns).toEqual([1, -1, 1, -1]);
+
+    // Barrier gorge surge exceeds mid-channel speed.
+    const sMid = topopolisRiverCentreNorm(ctx, 0, 0) * c;
+    const midSpeed = Math.abs(water.waterAt(0, sMid, 0).flowU);
+    const uGorge = 0.88 * ctx.halfWidthM;
+    const sGorge = topopolisRiverCentreNorm(ctx, 0, uGorge) * c;
+    const gorgeSample = water.waterAt(0, sGorge, uGorge);
+    expect(gorgeSample.kind).toBe('river');
+    expect(Math.abs(gorgeSample.flowU)).toBeGreaterThan(midSpeed);
+
+    // Inter-river interior highlands remain completely dry.
+    const sDry =
+      (topopolisRiverCentreNorm(ctx, 0, 0) + topopolisRiverCentreNorm(ctx, 1, 0)) * 0.5 * c;
+    const drySample = water.waterAt(0, sDry, 0);
+    expect(drySample.kind).toBe('none');
+    expect(drySample.depthM).toBe(0);
+
+    // Lateral transfer spillway interval triggers high lateral cross-flow.
+    const transferU = 0.125 * (c * 0.5);
+    const sTransfer = topopolisRiverCentreNorm(ctx, 0, transferU) * c;
+    const transferSample = water.waterAt(0, sTransfer, transferU);
+    expect(transferSample.kind).toBe('river');
+    expect(Math.abs(transferSample.flowS)).toBeGreaterThan(3.0);
+  });
+
+  it('maintains alternating river flow across axial offsets and water continuity at the s = 0 / C wrap seam', async () => {
+    const { createWater } = await import('../water/water-at.ts');
+    const { topopolisRiverCentreNorm } = await import('./topopolis-v1.ts');
+    const ctx = topopolisCtx();
+    const water = createWater(ctx);
+    const c = ctx.spec.circumferenceM;
+
+    for (const uFrac of [-0.4, 0, 0.4]) {
+      const uM = uFrac * ctx.halfWidthM;
+      const signs: number[] = [];
+      for (let lane = 0; lane < 4; lane++) {
+        const sLane = topopolisRiverCentreNorm(ctx, lane, uM) * c;
+        const atZero = water.waterAt(0, sLane, uM);
+        const atPlusC = water.waterAt(0, sLane + c, uM);
+        const atMinusC = water.waterAt(0, sLane - c, uM);
+        const atWrappedTs0 = water.waterAt(ctx.tilesAround0, sLane, uM);
+        expect(atZero.kind).toBe('river');
+        signs.push(Math.sign(atZero.flowU));
+        for (const wrapped of [atPlusC, atMinusC, atWrappedTs0]) {
+          expect(wrapped.kind).toBe(atZero.kind);
+          expect(wrapped.surfaceM).toBeCloseTo(atZero.surfaceM, 10);
+          expect(wrapped.depthM).toBeCloseTo(atZero.depthM, 10);
+          expect(wrapped.flowS).toBeCloseTo(atZero.flowS, 10);
+          expect(wrapped.flowU).toBeCloseTo(atZero.flowU, 10);
+        }
+      }
+      expect(signs).toEqual([1, -1, 1, -1]);
+    }
+
+    // Seam continuity at s = 0 / C and s = -1 / C - 1.
+    for (const uM of [-0.3 * ctx.halfWidthM, 0, 0.3 * ctx.halfWidthM]) {
+      const seam0 = water.waterAt(0, 0, uM);
+      const seamC = water.waterAt(0, c, uM);
+      expect(seamC.kind).toBe(seam0.kind);
+      expect(seamC.depthM).toBeCloseTo(seam0.depthM, 10);
+      expect(seamC.flowS).toBeCloseTo(seam0.flowS, 10);
+      expect(seamC.flowU).toBeCloseTo(seam0.flowU, 10);
+
+      const neg1 = water.waterAt(0, -1, uM);
+      const wrap1 = water.waterAt(0, c - 1, uM);
+      expect(wrap1.kind).toBe(neg1.kind);
+      expect(wrap1.depthM).toBeCloseTo(neg1.depthM, 10);
+      expect(wrap1.flowS).toBeCloseTo(neg1.flowS, 10);
+      expect(wrap1.flowU).toBeCloseTo(neg1.flowU, 10);
+    }
+  });
 });
 
 describe('oneill-habitat-v1 after the shared cylinder factory', () => {
