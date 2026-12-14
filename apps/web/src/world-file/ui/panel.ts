@@ -319,7 +319,7 @@ export function mountWorldFilePanel(options: WorldFilePanelOptions): WorldFilePa
     const merge = choice(
       'merge',
       'Add it to my world',
-      'Keeps everything you have. Adds the rings, builds and finds you do not have yet. Your settings stay as they are.',
+      'Keeps everything you have. Adds missing saves. If both worlds have a collection such as atlas bookmarks, yours stays intact. Your settings stay as they are.',
       true,
     );
     const replace = choice(

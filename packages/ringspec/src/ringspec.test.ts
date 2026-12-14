@@ -1,16 +1,27 @@
 import { ringClasses, starClasses } from '@arcward/content';
-import { CIRC_QUANTUM_M, type LightKind, type RingOverrides, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  CIRC_QUANTUM_M,
+  type LightKind,
+  type RingOverrides,
+  type RingSpec,
+} from '@arcward/core';
 import { Pcg32, seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
 import { G0 } from './constants.ts';
 import { logDistance, weighted } from './draw.ts';
 import { quantiseCircumference, spinFor } from './generate.ts';
 import {
+  isValidSectorIndex,
   parseTerrainVersionParam,
+  placeFromAddress,
   presets,
   ringKey,
   ringSpecFromName,
   ringSpecFromSeed,
+  sectorCounts,
+  sectorOf,
+  sectorOffsetAt,
   sectorSizeM,
 } from './index.ts';
 import { canonicalSpec } from './key.ts';
@@ -552,5 +563,65 @@ describe('boundary and non-finite guards (#865)', () => {
     expect(parseTerrainVersionParam('3')).toBeUndefined();
     expect(parseTerrainVersionParam('')).toBeUndefined();
     expect(parseTerrainVersionParam(null)).toBeUndefined();
+  });
+
+  it('computes sectorCounts, isValidSectorIndex, sectorOf, and placeFromAddress cleanly (#5924)', () => {
+    const { spec } = ringSpecFromName('amber-hollow');
+    const size = sectorSizeM(spec);
+    const counts = sectorCounts(spec);
+    expect(counts.along).toBe(Math.ceil(spec.circumferenceM / size));
+    expect(counts.maxAbsJ).toBeGreaterThanOrEqual(0);
+    expect(isValidSectorIndex(spec, 0, 0)).toBe(true);
+    expect(isValidSectorIndex(spec, counts.along - 1, counts.maxAbsJ)).toBe(true);
+    expect(isValidSectorIndex(spec, -1, 0)).toBe(false);
+    expect(isValidSectorIndex(spec, counts.along, 0)).toBe(false);
+    expect(isValidSectorIndex(spec, 0, counts.maxAbsJ + 1)).toBe(false);
+
+    const encode = (i: number, j: number) => `${i}/${j}`;
+    const decode = (s: string): [number, number] | null => {
+      const m = /^(\d+)\/(-?\d+)$/.exec(s);
+      return m ? [Number(m[1]), Number(m[2])] : null;
+    };
+
+    const bare = placeFromAddress(spec, { ring: 'amber-hollow', overrides: {}, flags: [] });
+    expect(bare?.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+    expect(bare?.look).toEqual([0, 0]);
+
+    const atPos = { ts0: 5, s: 12.5, u: size * 1.4, h: 0 };
+    const off = sectorOffsetAt(spec, atPos);
+    const sec = sectorOf(spec, atPos, encode);
+    expect(sec.sector).toBe(encode(off.i, off.j));
+    const placed = placeFromAddress(
+      spec,
+      {
+        ring: 'amber-hollow',
+        sector: sec.sector,
+        x: off.x,
+        y: off.y,
+        look: [90, -15],
+        alt: 25,
+        overrides: {},
+        flags: [],
+      },
+      decode,
+    );
+    if (!placed) throw new Error('expected placed result');
+    expect(Math.abs(absS(placed.pos) - absS(atPos))).toBeLessThan(1e-6);
+    expect(placed.pos.u).toBeCloseTo(atPos.u, 6);
+    expect(placed.altM).toBe(25);
+    expect(() =>
+      placeFromAddress(spec, { ring: 'amber-hollow', sector: '0/0', overrides: {}, flags: [] }),
+    ).toThrow(TypeError);
+    expect(
+      placeFromAddress(
+        spec,
+        { ring: 'amber-hollow', sector: `${counts.along}/0`, overrides: {}, flags: [] },
+        decode,
+      ),
+    ).toBeNull();
+    expect(isValidSectorIndex({ ...spec, widthM: 0 }, 0, 0)).toBe(false);
+    expect(
+      sectorOffsetAt(spec, { ts0: 1e308, s: 12, u: Number.NaN, h: 0 }).i,
+    ).toBeGreaterThanOrEqual(0);
   });
 });
