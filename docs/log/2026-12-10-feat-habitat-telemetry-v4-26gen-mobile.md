@@ -1,6 +1,6 @@
 # 2026-12-10 — Habitat Telemetry v4 (`26/26` live generators, defaulted Option B `3L+3W`, 3-tier top-center yield stack & `390x844` mobile clamp)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`, PR `#92`)
+- **Agent:** `[antigravity]` (`markings-ui`, PR `#92`)
 - **Branch:** `antigravity/feat-habitat-telemetry-v4-26gen-mobile`
 - **Scope (`5` files):**
   - `apps/web/src/habitat-telemetry/model.ts`

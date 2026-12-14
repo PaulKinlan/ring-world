@@ -1,6 +1,6 @@
 # 2026-12-10 — M6 Builders' Inter-Ring Jump Gate & Wormhole Portal Renderer (`?flags=builders-gate`)
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/feat-render-builders-gate`
 **Refs:** `#1394`, `#2219`, `docs/design/29-leaving-the-ring.md`
 

@@ -1,7 +1,7 @@
 # Session log: M2 craft first-person visual polish & seam-free Mach/pulse rendering (#331)
 
 - **Date:** 2026-12-08 (UTC 2026-12-09T05:08Z)
-- **Tool / model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-331-render-craft-polish`
 - **Issue:** Refs `#331` (`docs/tasks/render-craft.md`)
 

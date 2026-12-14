@@ -1,6 +1,6 @@
 # Fix macOS headless Chromium WebGPU worker test failure (#141)
 
-- **Tool / model:** Antigravity (`gemini-4-neon-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #141
 - **Branch:** `antigravity/fix-141-macos-webgpu-flags`

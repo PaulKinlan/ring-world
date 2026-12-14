@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `fillPaddedChunk` apron recomputation & chunk-lookup overhead (#640)
 
-Tool/model: Antigravity (Gemini 4 Neon) (`testkit-fix` swarm worker)
+Tool/model: Antigravity (`testkit-fix` swarm worker)
 Issue: #640
 Branch: `antigravity/fix-640-volume-fill-perf`
 

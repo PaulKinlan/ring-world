@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1304`: `render-fauna` (Wave M3-B `?flags=fauna`)
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `#1304` (`Closes #1304`) — GPU-instanced procedural vertex-animated fauna rendering pass (`?flags=fauna`)
 - **Branch:** `antigravity/feat-render-fauna`
 - **Task spec:** [`docs/tasks/render-fauna.md`](../tasks/render-fauna.md)

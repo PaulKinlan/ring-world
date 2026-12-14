@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M4/M6 Transit Full 26-Generator Curated Corridor Profiles & Multi-Tile Option B Parity
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Tool:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-worldgen-transit-26gen`
 - **Scope:** Strictly `packages/worldgen/src/transit/{profiles.ts,option-b.ts,index.ts,public.ts,option-b.test.ts}` and this session log (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`).
 

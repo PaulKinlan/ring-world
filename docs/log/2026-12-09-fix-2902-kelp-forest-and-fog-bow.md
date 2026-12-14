@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#2902`: `kelp-forest` PRNG bit-shift collapse + standalone viewport & `fog-bow` zero-alloc encode / `perfkit` timing
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Tool:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/fix-2902-kelp-forest-and-fog-bow`
 - **Issue:** Refs `#2902` (`#2849` `kelp-forest` and `#2858` `fog-bow` are resolved here while `sound-mixer` and `ring-atlas` from `#2902` remain tracked by open `#3075`/`#3103`/`#3192`)
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `shared-edits.test.ts:450` 1 ms `Date.now()` CI flake
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/fix-shared-edits-test-clock`
 - **Scope:** Strictly `apps/web/src/shared-edits/shared-edits.test.ts` + this log (100% file-disjoint from open PRs).
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — `opt-736-atmo-hifi-apply` (`Refs #736`)
 
-- **Tool / model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/opt-736-atmo-hifi-apply`
 - **Issue:** `Refs #736` (`gpu.atmo-hifi-apply` & `gpu.hifi-sky` WGSL fast paths)
 - **Scope:** Strictly `packages/render/src/atmosphere-hifi/{apply.wgsl,hifi-sky.wgsl}` (`0` `packages/core` edits), rebased/merged cleanly onto `origin/main` after `#769`, `#777`, `#780`, `#781`, `#783` (`PR #777` `max(..., 1e-12)` / `max(..., 1e-5)` / `safeRingR` guards preserved throughout).

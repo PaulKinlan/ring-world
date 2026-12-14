@@ -1,7 +1,7 @@
 # Log: #4796 Collector Support for `window.crashReport` Tags & Extended LoAF Attribution
 
 - **Date:** 2026-12-10
-- **Agent:** Antigravity (`gemini-flash`, swarm worker `render-sky`)
+- **Agent:** Antigravity (swarm worker `render-sky`)
 - **Branch:** `antigravity/feat-4796-collector-crashreport-loaf`
 - **Issue:** Refs `#4796` (collector ingestion & `/admin/api` summary/queries; 100% disjoint from `apps/collector/src/headers.ts`)
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Craft Slipstream Pass Polish (`packages/render/src/craft-slipstream/**`, `?flags=craft-slipstream`, order `346`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, PR `#144`)
+**Tool:** `[antigravity]` (`@terrain-fix`, PR `#144`)
 **Branch:** `antigravity/feat-render-craft-slipstream-polish`
 
 ## Summary

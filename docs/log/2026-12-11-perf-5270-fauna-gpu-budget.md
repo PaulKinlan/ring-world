@@ -1,6 +1,6 @@
 # 2026-12-11 — Lossless `gpu.fauna` optimization (`#5270`, `Refs #4853`)
 
-- **Tool / model:** Antigravity (`gemini-4-neon-high`), worker `render-taa`.
+- **Tool:** Antigravity, worker `render-taa`.
 - **Issue:** `#5270` (`Refs #4853` — M3 exit gate borderline `gpu.fauna`: `0.1629 ms` @ 1080p vs `< 0.15 ms`, `0.2478 ms` @ 1440p hero vs `<= 0.25 ms`).
 - **Status:** Real Apple Metal 3 timestamps verified below M3 budgets (`0.1356 ms` 1080p laptop, `0.2117 ms` 1440p hero; `0` WebGPU validation errors).
 

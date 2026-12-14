@@ -1,6 +1,6 @@
 # 2026-12-14 — Fix `#6076`: Memory Retention Across `A -> B -> A` Ring Switches
 
-- **Tool / Model:** Antigravity (`gemini-4-hydrogen`, `@render-taa`)
+- **Tool:** Antigravity (`@render-taa`)
 - **Branch:** `antigravity/fix-6076-ring-switch-memory-retention`
 - **Issue:** `#6076` (`Closes #6076`)
 

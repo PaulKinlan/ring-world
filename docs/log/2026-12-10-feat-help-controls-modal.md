@@ -1,6 +1,6 @@
 # 2026-12-10 — Bare-`/` `?` Help Button, Controls Guide Modal & Hosted Build Commit Link (`feat-help-controls-modal`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+**Agent:** `[antigravity]` (`markings-ui` swarm worker)
 **Branch:** `antigravity/feat-help-controls-modal`
 
 ## Summary

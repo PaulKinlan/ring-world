@@ -1,7 +1,7 @@
 # Session Log: Metal 3 Profiling, Shader Optimization & Pass Hygiene (`GalacticRiftPass`, `GlacierCalvingPass`, `GeothermalPlumesPass`, `BlossomDriftPass`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** Antigravity (`gemini-flash`, `@render-taa` worker)
+- **Tool:** Antigravity (`@render-taa` worker)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-rift-calving-plumes-blossom-metal3`
 

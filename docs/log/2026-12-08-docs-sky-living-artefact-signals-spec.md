@@ -1,6 +1,6 @@
 # Docs Log: Author `sky-living-artefact-signals` Task Spec (`#180`)
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]` (`render-sky` worker)
+- **Agent:** `[antigravity]` (`render-sky` worker)
 - **Date:** 2026-12-08
 - **Issue:** Refs `#180` (`Idea: 'Living Artefact' Sky Signals on Failing & Wrecked Rings`)
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/audio/src/transit/` DSP & worklet lifecycle (`#2000`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `m2-audio`)
+- **Tool:** `antigravity` (swarm worker `m2-audio`)
 - **Issue:** `#2000`
 - **Branch:** `antigravity/fix-2000-audio-transit-guards`
 

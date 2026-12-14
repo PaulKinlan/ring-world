@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1558-sim-transit-guards` (`sim/transit` view-mode teardown, zero-alloc pose sampling, and snapshot hardening)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1558  
 **Branch:** `antigravity/fix-1558-sim-transit-guards`
 

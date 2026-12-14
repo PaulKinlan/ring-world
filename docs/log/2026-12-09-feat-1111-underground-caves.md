@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1111` Underground Caverns — bioluminescent mineral/fungal glow & dynamic `CaveReverb` acoustic coupling
 
-- **Agent:** `[antigravity render-taa]` (`gemini-4-neon-xhigh`)
+- **Agent:** `[antigravity render-taa]`
 - **Branch:** `antigravity/feat-1111-underground-caves`
 - **Issue:** `Closes #1111`
 

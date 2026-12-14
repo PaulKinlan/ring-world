@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/worldgen` Worker & `RingContext` Lifecycle, Prototype & Batch Buffer Hardening (PR `#139`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Tool:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-worldgen-worker-context-hardening`
 - **Owned files touched:**
   - `packages/worldgen/src/worker.ts`

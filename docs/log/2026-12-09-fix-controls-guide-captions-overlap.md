@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=controls-guide` × `audio-captions` HUD Overlap on `?flags=living-explore`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-controls-guide-captions-overlap`
 - **Files changed (`apps/web/src/controls-guide/**` + log):**
   - `apps/web/src/controls-guide/boot.ts`

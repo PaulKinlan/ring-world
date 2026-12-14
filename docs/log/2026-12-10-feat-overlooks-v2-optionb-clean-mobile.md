@@ -1,6 +1,6 @@
 # 2026-12-10 — Next Overlook v2 (O'Neill Option B `3L+3W` Land-Strip teleport safety, ref-counted WCAG stylesheet, bare-`/` caption/toast clearance, 4-selector Clean View & `390x844` mobile clamp)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`, PR `#96`)
+- **Agent:** `[antigravity]` (`markings-ui`, PR `#96`)
 - **Branch:** `antigravity/feat-overlooks-v2-optionb-clean-mobile`
 - **Scope (`4` files):**
   - `apps/web/src/overlooks/boot.ts`

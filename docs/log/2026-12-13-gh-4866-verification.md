@@ -1,6 +1,6 @@
 # WebMCP registry handoff verification — #4866 / #5456
 
-[fleet gh-4866 GPT-6.3 Astra]
+[fleet gh-4866]
 
 Reopened #4866 after the dependency-only #5669 closed it, resumed the existing
 PR, and merged main (d30e90a68). No application changes were needed. The

@@ -1,6 +1,6 @@
 # 2026-12-10 — `feat-2330-thermal-radar` (`?flags=thermal-radar`)
 
-- **Tool / Model:** `[antigravity gemini-3.1-pro]` (`@render-terrain`)
+- **Tool:** `[antigravity]` (`@render-terrain`)
 - **Task:** `docs/tasks/feat-ringworld-exploration-pack.md` item 4 (`Refs #2330`)
 - **Branch:** `antigravity/feat-2330-thermal-radar`
 

@@ -1,6 +1,6 @@
 # Region change push: deployed verification (#5903, #5934)
 
-[fleet gh-5903 GPT-6.3 Astra] Resumed after #5941 provisioned identity for new
+[fleet gh-5903] Resumed after #5941 provisioned identity for new
 Worker previews. Redeploying to the original environment still returned 503, so
 I pushed the same PR commit to a fresh preview-only ref. Verified `/_/health`
 reported preview `eac728d87` on

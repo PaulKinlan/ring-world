@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1399`: `?flags=ecology` HUD Pill Overlap with Bottom-Left `TIME` Panel
 
-**Agent / model:** `visual-qa` (`[antigravity gemini-4-neon]`)
+**Agent / model:** `visual-qa` (`[antigravity]`)
 
 ## What happened
 During live Chrome Apple Metal 3 visual QA of `/r/kulnon-berosrus/ba-bil?flags=ecology` (`1440×900 high`), the `.aw-eco-pill` readout (`apps/web/src/ecology/boot.ts`) rendered directly on top of the bottom-left `TIME` panel (`Pause`, `Dawn`, `Dusk`, `Speed`, `Time of day`) because `.aw-eco-pill` hardcoded `position: fixed; left: 16px; bottom: 64px; z-index: 25` on `document.body`.

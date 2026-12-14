@@ -1,6 +1,6 @@
 # 2026-12-09 — `SoundscapeVoice` Zero-Import WAT/WASM DSP Kernel
 
-Tool / Model: `[antigravity gemini-flash]`
+Tool / Model: `[antigravity]`
 
 ## What I did
 

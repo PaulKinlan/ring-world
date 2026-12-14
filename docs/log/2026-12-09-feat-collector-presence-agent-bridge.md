@@ -1,6 +1,6 @@
 # 2026-12-09 — Headless MCP -> `RegionShardDO` 3D Presence Bridge
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+**Tool:** Antigravity (swarm worker `contracts`)
 **Branch:** `antigravity/feat-collector-presence-agent-bridge`
 
 ## What I did

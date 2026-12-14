@@ -1,6 +1,6 @@
 # Session Log: 2026-12-10 — Fix Digging Visual Crater Visibility (`TerrainPass` Cutout Seam & `DiggingPass` Lighting Parity)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)
+- **Tool:** Antigravity (swarm worker `@waterfalls`)
 - **Branch:** `antigravity/fix-digging-terrain-cutout`
 - **Scope (`owns`):** `packages/render/src/terrain/**`, `packages/render/src/digging/**`, `docs/log/2026-12-10-fix-digging-terrain-cutout.md`.
 

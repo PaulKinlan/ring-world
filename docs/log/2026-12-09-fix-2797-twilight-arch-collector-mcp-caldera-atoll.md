@@ -1,6 +1,6 @@
 # Fix `#2797`: TwilightArchPass perfkit/alloc hygiene, Collector MCP Option B routing & ringKey normalization, and Caldera/Atoll 3x3 periodic continuity
 
-- **Agent:** `[antigravity gemini-pro]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Date:** 2026-12-09
 - **Issue:** Closes `#2797` (remediating audit blockers from merged external PRs `#2726`, `#2734`, and `#2740`)
 - **Branch:** `antigravity/fix-2797-twilight-arch-collector-mcp-caldera-atoll`

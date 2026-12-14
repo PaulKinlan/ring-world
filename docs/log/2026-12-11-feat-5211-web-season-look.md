@@ -1,6 +1,6 @@
 # 2026-12-11 — `#5211` Send the season look to the renderer and add it to the year dial (`web-season-look`)
 
-**Tool / model:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+**Tool:** `[antigravity]` (`worldgen-terrain`)
 **Issue:** `#5211` (`Closes #5211`)
 **Branch:** `antigravity/feat-5211-web-season-look`
 **Owns:** `apps/web/src/season-look/**`, `apps/web/src/flags/web-season-look.ts`, `apps/web/src/year-scrub/sampler.ts`, `apps/web/src/year-scrub/render-bridge.ts`

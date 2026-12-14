@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(ui/panels): harden presence, survey-readout, and mobile-menu a11y` (`#1923`)
 
-- **Tool / Model:** `antigravity gemini-flash` (`ui-craft` worker, `0` Mac GPU held)
+- **Tool:** `antigravity` (`ui-craft` worker, `0` Mac GPU held)
 - **Branch:** `antigravity/fix-ui-presence-survey-mobile-a11y` (from `origin/main@c2abd818`)
 - **Task:** `#1923` (completing modal/overlay pointer-lock, focus, `forced-colors`, `prefers-reduced-motion`, and ref-counted `<style>` parity across the remaining 3 `@arcward/ui` panels matching `#1630` & `#1748`)
 

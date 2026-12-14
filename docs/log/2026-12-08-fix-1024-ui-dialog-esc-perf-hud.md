@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#1024`: `mount.ts` modal `<dialog>` Escape guard & composable `perf-hud` `max-height`
 
-Tool / model: `antigravity gemini-4-neon` (`@water-border` swarm worker).
+Tool / model: `antigravity` (`@water-border` swarm worker).
 
 ## What I did
 

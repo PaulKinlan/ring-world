@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1745: Eliminate WGSL `smoothstep(low >= high)`, `shift >= 32`, negative `u32`, and `normalize(0)` UB in `@arcward/light` (+ TS mirrors)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1745`
 - **Branch:** `antigravity/fix-1745-light-wgsl-guards`
 - **Owned files:**

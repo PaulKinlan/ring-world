@@ -1,6 +1,6 @@
 # 2026-12-08 job-pool skip test race (#316)
 
-Claude Code (Claude Opus 5.5), from Paul's Claude project.
+Claude Code (Claude), from Paul's Claude project.
 
 - Cause: `tells the worker to skip a sent job that has not started` relied on timing. Job a
   spun for 80 ms and the test waited 20 ms on the main thread before cancelling b. When the

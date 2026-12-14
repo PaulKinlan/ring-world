@@ -1,6 +1,6 @@
 # Procedural Airborne Boost Rings & Valley Speed-Trial Courses (`?flags=craft-boost-gates`)
 
-**Who:** `[antigravity hydrogen-l-tf-high]`
+**Who:** `[antigravity]`
 **Issues:** `Refs #331, #1115`
 **Branch:** `antigravity/feat-craft-boost-gates`
 

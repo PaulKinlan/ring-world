@@ -1,7 +1,7 @@
 # Session Log: Scenery Wave 3 Sliding-Window Cell Cache & Ring-Static Lazy Boot Init (`Refs #5009`)
 
 - **Date:** 2026-12-11
-- **Author / Tool:** `[antigravity]` (Antigravity `render-terrain`, `gemini-4-neon-high`)
+- **Author / Tool:** `[antigravity]` (Antigravity `render-terrain`)
 - **Branch:** `antigravity/perf-5009-scenery-w3-cache-boot` (off `origin/main` `b5eb853ce`)
 - **Issue:** `Refs #5009`
 

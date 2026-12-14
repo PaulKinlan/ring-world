@@ -1,6 +1,6 @@
 # 2026-12-08 · fix(render/water,terrain): periodic 4096 m waves/ripples, cache growth & far-fade alignment, and coastal shoreline fix (`Closes #792`)
 
-- **Tool / model:** Antigravity (`[antigravity gemini-4-neon]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/fix-792-water-detail-seam`
 - **Issue:** `Closes #792`
 

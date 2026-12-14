@@ -1,6 +1,6 @@
 # 2026-12-09 — Niven's Ringworld Orbiting Shadow-Square Eclipse Curtain, Tether Filaments & Rim Twilight Glow (`?flags=shadow-squares`)
 
-**Agent / model:** Antigravity swarm worker `light` (Gemini Pro Next)
+**Agent / model:** Antigravity swarm worker `light`
 **Branch:** `antigravity/feat-render-shadow-square-eclipse`
 
 ## What was built

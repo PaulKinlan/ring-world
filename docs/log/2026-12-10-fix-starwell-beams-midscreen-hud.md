@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix M5 Underground Caves Visual Defect: Move `.aw-sw-hud` (`?flags=starwell-beams`) Off Dead-Center `top: 280px` to Clean Top-Center HUD Slot
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-starwell-beams-midscreen-hud`
 
 ## Problem

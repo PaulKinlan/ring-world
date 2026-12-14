@@ -1,6 +1,6 @@
 # Session Log — Ringworld Rim-Aurora Magnetospheric WebGPU Pass (`?flags=rim-aurora`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`ui-craft` worker)
+- **Tool:** `[antigravity]` (`ui-craft` worker)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-render-rim-aurora` (Refs `#736`)
 

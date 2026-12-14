@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 WebMCP v9: Live M3–M6 Activity Telemetry, Defaulted Option B `3L+3W` & Clean-View / Forced-Colors Parity
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`, PR `#101`)
+**Tool:** `[antigravity]` (swarm worker `contracts`, PR `#101`)
 **Branch:** `antigravity/feat-webmcp-v9-live-state-optionb`
 
 ## What changed

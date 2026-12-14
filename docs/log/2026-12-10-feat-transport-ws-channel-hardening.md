@@ -1,6 +1,6 @@
 # 2026-12-10 — Transport `WebSocketPort` & `Channel` Hardening (`packages/transport/src/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-transport-ws-channel-hardening`
 
 ## What I did

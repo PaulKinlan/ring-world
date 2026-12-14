@@ -1,7 +1,7 @@
 # Perf Log — Track B CPU Hill-Climbing Iteration #4 (`Refs #5376`, Design 64)
 
 - **Date:** 2026-12-12
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Agent:** `[antigravity]` (`light`)
 - **Branch:** `antigravity/perf-5376-hillclimb-iter-4` (cut from `origin/main` `d7456acba`)
 - **Scope:** `packages/sim/src/ecology/**` (`state.ts`, `local-cache.ts`, `ecology.test.ts`), strictly disjoint from `fauna/**`, `worldgen/**`, `render/**`, and `apps/web/**`.
 

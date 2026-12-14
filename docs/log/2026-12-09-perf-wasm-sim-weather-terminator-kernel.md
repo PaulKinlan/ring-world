@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-wasm-sim-weather-terminator-kernel` (`Refs #736`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`render-terrain`)
+- **Tool:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/perf-wasm-sim-weather-terminator-kernel` (from `origin/main` `753073c3`)
 
 ## Summary

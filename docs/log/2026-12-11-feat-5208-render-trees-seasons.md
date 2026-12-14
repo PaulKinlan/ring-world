@@ -1,6 +1,6 @@
 # 2026-12-11 — Trees Through the Year: Autumn Colour, Bare Branches & Snow on Canopies (#5208)
 
-**Agent:** `[antigravity gemini-4-neon-high]` (`render-terrain`)  
+**Agent:** `[antigravity]` (`render-terrain`)  
 **Issue:** `#5208` (`render-trees-seasons`, Design 62 *The land through the year*)  
 **Branch:** `antigravity/feat-5208-render-trees-seasons`
 

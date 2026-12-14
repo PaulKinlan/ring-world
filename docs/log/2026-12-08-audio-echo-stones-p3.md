@@ -1,6 +1,6 @@
 # 2026-12-08 — `audio-echo-stones` PR 3/3 (UI, OPFS persistence, spatial bridge & `?flags=echo-stones`, `Refs #193`)
 
-Tool / model: `antigravity gemini-4-neon` (`@water-border` swarm worker).
+Tool / model: `antigravity` (`@water-border` swarm worker).
 
 ## What I did
 

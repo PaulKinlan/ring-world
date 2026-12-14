@@ -1,6 +1,6 @@
 # 2026-12-09 — World Lab v3 7-Generator Catalog & One-Click Living Explore Launch (`?flags=world-lab`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-world-lab-v3`  
 **Scope:** Strictly inside `packages/ui/src/panels/world-lab/**`, `apps/web/src/world-lab/**`, and this log (zero edits to `packages/ui/src/index.ts`, `workbench/`, `flag-hub/`, `living-explore/`, `ring-minimap/`, `photo-studio/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

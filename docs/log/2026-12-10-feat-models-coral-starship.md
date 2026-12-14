@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D Models: M3 Coral Tide Observatory & M6 Starship Docking Cradle
 
-- **Agent / Tool:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent / Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-coral-starship`
 - **Scope:** Strictly new files in `tools/models/generate/**` + this log (`assets/models/**` untouched while PR #3448 `67 -> 75` GLBs is open).
 

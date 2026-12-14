@@ -1,6 +1,6 @@
 # 2026-12-10 — 141+ Showcase Wave Batch #1 (`sunken-arch-cistern-well`, `stratosphere-cloud-harvester`, `subglacial-core-drill-rig`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-cistern-harvester-drill-batch`
 - **Scope:** Strictly `tools/models/generate/**` (`4` new files) + this log file (zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`).
 

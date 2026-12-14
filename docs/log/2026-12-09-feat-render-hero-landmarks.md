@@ -1,6 +1,6 @@
 # 2026-12-09 — Deterministic 3D Hero Landmarks & Dusk Waypoint Beacons (`?flags=hero-landmarks`)
 
-- **Agent / Model:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent / Model:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-hero-landmarks`
 - **Scope:** 100% file-disjoint opt-in render pass strictly inside `packages/render/src/hero-landmarks/**` + this log file (zero edits to `packages/core`, `models/`, `groundcover/`, `fauna/`, `water/`, `terrain/`, `trees/`, `clouds/`, `sky/`, `waterfalls/`, `arch-optics/`, or `pnpm-lock.yaml`).
 

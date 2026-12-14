@@ -1,6 +1,6 @@
 # 2026-12-10 — `test-hygiene` Gate 3: lazy flag `.apply(` must await `vi.dynamicImportSettled()`
 
-- **Agent:** `[antigravity opus-5.5-high]` (`render-taa`; switched off `gemini-4-neon-high` at 18% quota)
+- **Agent:** `[antigravity]` (`render-taa`; switched off previous model at 18% quota)
 - **Branch:** `antigravity/feat-check-dynamic-import-teardown-guard`
 - **Brief:** `#11670` (coordinator). Option (A) picked in `#11677` after the audit in `#11674`.
 

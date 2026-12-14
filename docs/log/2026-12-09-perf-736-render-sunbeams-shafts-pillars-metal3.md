@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Metal 3 Render Optimization: `ArchSunbeamsPass`, `SunPillarsPass`, `SunShaftsPass`
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-high`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/perf-736-render-sunbeams-shafts-pillars-metal3` (`Refs #736, #2280`)
 - **Disjoint Scope:** `packages/render/src/arch-sunbeams/{sunbeams.wgsl,pass.ts,pass.test.ts}`, `packages/render/src/sun-pillars/{sun-pillars.wgsl,pass.ts,pass.test.ts}`, `packages/render/src/sun-shafts/{pass.ts,pass.test.ts}` (`0` edits to `sunbeams.ts`, `sun-pillars/model.ts`, `sun-shafts/model.ts`, `sun-shafts/sun-shafts.wgsl`, `packages/core`, `index.ts`, `public.ts`, or lockfiles).
 

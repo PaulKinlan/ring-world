@@ -1,6 +1,6 @@
 # Fix `#boot-message` collision beneath top-center compass
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`visual-qa`)
+- **Tool:** `antigravity` (`visual-qa`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/fix-web-boot-message-compass-overlap`
 

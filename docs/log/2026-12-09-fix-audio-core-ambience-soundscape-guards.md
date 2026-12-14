@@ -1,6 +1,6 @@
 # 2026-12-09 — Core Audio (`ambience`, `soundscape`, `wind`, `lifecycle`) Guard & Startup Hardening
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `m2-audio`)
+- **Tool:** Antigravity (worker `m2-audio`)
 - **Branch:** `antigravity/fix-audio-core-ambience-soundscape-guards`
 - **Scope:** Strictly inside `packages/audio/src/{start.ts,start.test.ts,wind-params.ts,wind-params.test.ts,ambience/{params,shared,start,voice,worklet,params.test,voice.test}.ts,soundscape/{dsp,params,reverb,shared,start,voice,worklet,reverb.test,start.test,voice.test}.ts,worklet/{wind-voice,wind-voice.test}.ts}` (zero `packages/core` or `pnpm-lock.yaml` edits; `soundscape/cues.{ts,test.ts}`, `lifecycle.ts`, and `worklet/wind.ts` left strictly untouched).
 

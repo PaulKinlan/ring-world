@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `shader-debug` TAA dynamic-resolution alignment & pass cleanup (`#1256`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@scale-specs`)
+- **Tool:** `[antigravity]` (`@scale-specs`)
 - **Issue:** Closes `#1256`
 - **Branch:** `antigravity/fix-1256-shader-debug-dynres`
 

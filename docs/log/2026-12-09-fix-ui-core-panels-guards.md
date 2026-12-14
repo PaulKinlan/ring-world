@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/ui` core mount lifecycle, mobile layout, formatting, and panel helpers
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/fix-ui-core-mount-layout-guards`
 - **Scope:** Strictly inside `packages/ui/src/{mount.ts,mobile-layout.ts,mobile-layout.test.ts,format.ts,format.test.ts,scrim.ts,scrim.test.ts,mount-lifecycle.browser.test.ts,panels/{perf-hud/{frames.ts,metrics.ts,metrics.test.ts},waypoints/{project.ts,project.test.ts},ring-picker/{orrery.ts,orrery.test.ts,tour.ts,tour.test.ts}}}`
 

@@ -1,6 +1,6 @@
 # 2026-12-11: play echo stones from a MIDI keyboard (task web-midi-instruments, #4909)
 
-Claude Code (Fable 5.2), thread "Build MIDI and flight stick support". Idea W7, design 47.
+Claude Code, thread "Build MIDI and flight stick support". Idea W7, design 47.
 Pull request #5056. Flag `midi-instruments`, off by default.
 
 ## What was built

@@ -1,6 +1,6 @@
 # 2026-12-09 — `feat(render/craft)` (`#1104`, `Refs #331`): volumetric boost slipstream ribbons, orbital wake shimmer & low-altitude ground-wash dust
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`render-post`)
+- **Agent:** `[antigravity]` (`render-post`)
 - **Issue:** `#1104` (`Refs #331`, strictly behind `?flags=craft`, OFF by default)
 - **Branch:** `antigravity/feat-1104-craft-slipstream-groundwash`
 

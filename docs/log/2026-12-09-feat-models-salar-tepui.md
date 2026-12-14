@@ -1,6 +1,6 @@
 # Session log — 2026-12-09 — `feat-models-salar-tepui`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-salar-tepui`
 - **Base:** `origin/main` (`511d0069`)
 

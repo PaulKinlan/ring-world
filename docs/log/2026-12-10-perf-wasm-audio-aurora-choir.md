@@ -1,6 +1,6 @@
 # 2026-12-10 — `perf-wasm-audio-aurora-choir`
 
-- **Tool / Model:** Antigravity (`render-post`, `gemini-4-neon-high`)
+- **Tool:** Antigravity (`render-post`)
 - **Task:** Pure hand-written zero-import WAT/WASM AudioWorklet DSP kernel for `packages/audio/src/aurora-choir/`
 - **Branch:** `antigravity/perf-wasm-audio-aurora-choir` (off `origin/main` `b792aa2c8`)
 

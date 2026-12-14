@@ -1,6 +1,6 @@
 # #2047 CI Speedup Batch 7: Remaining Slow Node Tests Sweep (`@arcward/light`, `@arcward/audio`, `@arcward/sim`, `@arcward/web`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-09
 - **Refs:** `#2047`
 - **Branch:** `antigravity/perf-2047-node-tests-sweep`

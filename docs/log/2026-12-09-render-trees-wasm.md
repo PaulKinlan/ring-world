@@ -1,6 +1,6 @@
 # 2026-12-09 — WAT/WASM Plant Tile Packer & Tree Vertex Interleaver (`#1937`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1937` (Refs `#1715`)
 - **Branch:** `antigravity/perf-render-trees-wasm`
 

@@ -1,7 +1,7 @@
 # 2026-12-13: Feat #5808 — Wire SidekickDO Shared-World Alarms, RegionShardDO `/internal/agent-edit`, and `smooth` / `targetHM`
 
 - **Issue:** [#5808](https://github.com/PaulKinlan/ring-world/issues/5808) (`found`, `size-S`, `#4880` follow-up)
-- **Author:** `[antigravity gemini-flash]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/feat-5808-collector-sidekick-shared-wiring`
 - **Owns:**
   - `apps/collector/src/shared-edits/validate.ts`

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2076: Web Caves-Lighting Hotkey, Interval, Seams & Render-Bridge Guards
 
-- **Agent / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Agent / Model:** `antigravity` (swarm worker `testkit-fix`)
 - **Issue:** #2076
 - **Branch:** `antigravity/fix-2076-web-caves-lighting-guards`
 

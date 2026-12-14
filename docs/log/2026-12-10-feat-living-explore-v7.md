@@ -1,6 +1,6 @@
 # 2026-12-10 — Living Explore v7 (`?flags=living-explore`, Wave 700+ Zero-HUD Spectacles)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-living-explore-v7`
 - **Scope:** Strictly inside `apps/web/src/living-explore/**` (`compose.ts`, `boot.ts`, `living-explore.test.ts`, `living-explore.browser.test.ts`) + this log. Zero edits to `apps/web/src/flags/living-explore.ts`, `packages/core`, or `pnpm-lock.yaml`.
 

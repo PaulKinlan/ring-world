@@ -1,6 +1,6 @@
 # Session log: WASM audio kernel for `water-acoustics` (#736 / #2219 / #8982 Step 3)
 
-- **Tool / Model:** Antigravity (`worldgen-terrain`, `[antigravity gemini-flash]`)
+- **Tool:** Antigravity (`worldgen-terrain`, `[antigravity]`)
 - **Branch:** `antigravity/perf-wasm-audio-water-acoustics-kernel`
 - **Issue / Refs:** `Refs #736, #2219` (Swarm `#8982` Step 3)
 

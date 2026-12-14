@@ -1,6 +1,6 @@
 # 2026-12-10 — `#2329` Standalone `demos/flight-and-boost-lab/` Demo (`Closes #2329`)
 
-**Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+**Tool:** Antigravity
 **Branch:** `antigravity/feat-2329-flight-and-boost-lab-demo`
 **Issue:** `#2329` (`Closes #2329`)
 

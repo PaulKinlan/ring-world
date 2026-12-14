@@ -1,6 +1,6 @@
 # 2026-12-09 — Expedition Journal v3 (`?flags=expedition-journal`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `testkit-fix`)
+- **Tool:** Antigravity (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/feat-expedition-journal-v3`
 - **Scope:** Strictly inside `apps/web/src/expedition-journal/**` + this log file (zero edits to `apps/web/src/flags/`, `packages/core`, `packages/ui`, `world-lab/`, `shared-edits/`, or `pnpm-lock.yaml`; zero new HUD pills; cold-boot-diet safe).
 

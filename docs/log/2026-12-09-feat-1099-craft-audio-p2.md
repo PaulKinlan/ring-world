@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1099` PR 2/2 (`apps/web` Lazy `?flags=craft` Web Audio Bridge)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-xhigh`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Issue:** `Closes #1099`, `Refs #331` (M2 Craft progression, decision `2026-12-08-flying-craft-in-m2`)
 - **Branch:** `antigravity/feat-1099-craft-audio-web`
 - **Scope:** Strictly `apps/web/src/craft/{audio,audio.test}.ts` + lazy dynamic import inside `apps/web/src/flags/craft.ts` + session log. Zero `packages/core` or `pnpm-lock.yaml` edits; strictly gated behind `?flags=craft` (OFF by default, `0` bytes / `0` worklet nodes on default pages).

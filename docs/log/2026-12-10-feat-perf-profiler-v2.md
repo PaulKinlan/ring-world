@@ -1,6 +1,6 @@
 # 2026-12-10 — Perf Profiler v2 & True Whole-Frame GPU Timing (`feat-perf-profiler-v2`)
 
-- **Tool / Model:** Antigravity (`antigravity gemini-4-neon`, swarm worker `markings-ui`)
+- **Tool:** Antigravity (`antigravity`, swarm worker `markings-ui`)
 - **Branch:** `antigravity/feat-perf-profiler-v2`
 - **Depends on:** `#4650` (`@arcward/core` `GPU_FRAME_METRIC = 'gpu.frame'`, `GPU_SPAN_METRIC = 'render.gpu_span'`)
 - **Scope:**

@@ -1,6 +1,6 @@
 # Session log — 2026-12-09 — `assets-models-heliostat-and-karst`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-heliostat-and-karst`
 - **Base:** `origin/main` (`fdd6c9d9`)
 

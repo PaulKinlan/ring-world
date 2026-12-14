@@ -1,6 +1,6 @@
 # 2026-12-09 — Living Explore v4: 14 Zero-HUD World-Life & Atmospheric Spectacles (`?flags=living-explore`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-living-explore-v4`  
 **Scope:** Strictly inside `apps/web/src/living-explore/**` + this log (zero edits to `apps/web/src/flags/`, `flag-hub/`, `world-lab/`, `expedition-journal/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe; ZERO new HUD pills).
 

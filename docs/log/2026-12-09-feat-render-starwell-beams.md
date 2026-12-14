@@ -1,7 +1,7 @@
 # Log: `feat-render-starwell-beams` — World-Anchored Starwell Optical Beams (`?flags=starwell-beams`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`render-taa`)
+- **Agent:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/feat-render-starwell-beams` (`Refs #736`)
 - **Scope:** 100% new isolated files (`0` edits to existing files, `flag-hub/*`, `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`).
 

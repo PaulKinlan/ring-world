@@ -1,6 +1,6 @@
 # 2026-12-10 — fix(ui/ring-picker): preserve /w/ shared worlds & O'Neill overrides on tour/class nav, fix orrery width/overflow & tour guards
 
-Tool/model: `antigravity gemini-4-neon` (`m2-world`)
+Tool/model: `antigravity` (`m2-world`)
 
 ## What was found
 

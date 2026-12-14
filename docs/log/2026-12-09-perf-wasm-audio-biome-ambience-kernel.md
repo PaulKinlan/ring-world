@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf WASM Audio DSP Kernel: biome-ambience
 
-- **Agent:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Refs:** `#736`, `#2219`
 - **Branch:** `antigravity/perf-wasm-audio-biome-ambience-kernel`
 

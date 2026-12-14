@@ -1,6 +1,6 @@
 # 2026-12-11 — Give single-choice button sets `radiogroup` / `radio` roles and arrow-key navigation (`#4843`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`)
+- **Tool:** Antigravity
 - **Issue:** [#4843](https://github.com/PaulKinlan/ring-world/issues/4843)
 - **Branch:** `antigravity/feat-4843-radiogroup-choice-sets`
 

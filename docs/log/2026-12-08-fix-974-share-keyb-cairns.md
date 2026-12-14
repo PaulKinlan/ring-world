@@ -1,6 +1,6 @@
 # Yield `KeyB` in `share` panel when `?flags=signal-cairns` is active (#974)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #974
 - **Branch:** `antigravity/fix-974-share-keyb-cairns`

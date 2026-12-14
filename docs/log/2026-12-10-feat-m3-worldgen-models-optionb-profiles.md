@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M4/M5 3D Model Sites: O'Neill Option B (`3L+3W`) Glass/Mullion Exclusion & 24+ Generator Settlement Profiles
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-worldgen-models-optionb-profiles`
 - **Scope:** `packages/worldgen/src/models/{option-b.ts,option-b.test.ts,sites.ts,public.ts}` + `docs/log/2026-12-10-feat-m3-worldgen-models-optionb-profiles.md` (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, `generators/`, `climate/`, `caves/`, `weather/`, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-08 docs-sim-digging
 
-Tool: Antigravity (`hydrogen-l-tf-xhigh`), swarm worker `light`.
+Tool: Antigravity, swarm worker `light`.
 
 ## What I did
 

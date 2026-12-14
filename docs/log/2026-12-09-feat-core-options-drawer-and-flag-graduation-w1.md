@@ -1,6 +1,6 @@
 # Unified Options Drawer, Core Habitat Presets & Flag Graduation Wave 1 (`Refs #2219`)
 
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-core-options-drawer-and-flag-graduation-w1`
 - **Base `origin/main`:** `9cbeab41960d34ee75c6d80c8a883f15f63bb9ef`

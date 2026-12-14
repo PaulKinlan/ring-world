@@ -1,6 +1,6 @@
 # 2026-12-10 — 121+ Showcase Wave Batch #1: Desert Oasis Qanat Wellhouse, Basalt Archipelago Wave Organ & Tundra Permafrost Seed Vault
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-oasis-basalt-tundra-batch`
 - **Scope:** Strictly `tools/models/generate/**` + this session log (zero `assets/`, `packages/`, or `pnpm-lock.yaml` edits). Kicks off the `121 -> 130` Showcase Wave generator cohort.
 

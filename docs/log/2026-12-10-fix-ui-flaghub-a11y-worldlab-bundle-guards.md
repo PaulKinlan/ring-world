@@ -1,6 +1,6 @@
 # 2026-12-10 — Cohesive 3-Panel Settings & Switchers Bundle (`ui/{flag-hub,a11y-settings,world-lab}`)
 
-**Agent:** `m2-world` (`antigravity gemini-4-neon`)
+**Agent:** `m2-world` (`antigravity`)
 **Branch:** `antigravity/fix-ui-flaghub-a11y-worldlab-bundle-guards`
 
 ## What changed

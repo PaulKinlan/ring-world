@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1950`: Harden `apps/web/src/gear` (`bridge.ts` & `storage.ts`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `@waterfalls`)
+- **Tool:** `[antigravity]` (swarm worker `@waterfalls`)
 - **Issue:** `#1950`
 - **Branch:** `antigravity/fix-1950-web-gear-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(render/shadows)`: defer `ContactShadowPass` texture destruction across active command buffer (`Closes #1190`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)  
+**Tool:** Antigravity (swarm builder `bank-lip`)  
 **Issue:** `Closes #1190`
 
 ## Root cause

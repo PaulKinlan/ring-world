@@ -1,6 +1,6 @@
 # Fix GPU OOM cleanup and non-finite origin guards in device, shader-debug, and debug passes (#896)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Date:** 2026-12-08
 - **Issue:** #896
 - **Branch:** `antigravity/fix-896-device-debug-oom`

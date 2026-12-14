@@ -1,7 +1,7 @@
 # 2026-12-13: Fix `virtual:arcward-flag-manifest` Resolution in `@arcward/tool-bench` Servers (`Closes #5701`)
 
 - **Date:** 2026-12-13
-- **Author:** `[antigravity gemini-flash]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/fix-5701-bench-server-flag-manifest`
 - **Issue:** `#5701` (`found` bug blocking Wave 41 `#5692` and full-workspace `pnpm check --strict`)
 

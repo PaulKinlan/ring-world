@@ -1,6 +1,6 @@
 # 2026-12-10 — World Lab v9 (`20 -> 24` Built-In Generator & Showcase Parity + Browser Test Hardening)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-world-lab-v9`
 - **Scope:** `packages/ui/src/panels/world-lab/{types.ts,panel.test.ts,panel.browser.test.ts}`, `apps/web/src/world-lab/boot.test.ts`, `docs/log/2026-12-10-feat-world-lab-v9.md` (zero edits to `packages/core`, `packages/ui/src/{index,mount,style,types}.ts`, `apps/web/src/flags/`, or `pnpm-lock.yaml`).
 

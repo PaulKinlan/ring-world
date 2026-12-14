@@ -1,6 +1,6 @@
 # 2026-12-14 — Fix `#5942`: Await WebGPU `device.lost` & Guard Intentional Teardown on Render Worker Stop
 
-- **Tool / Model:** Antigravity (`gemini-4-hydrogen`, `@render-taa`)
+- **Tool:** Antigravity (`@render-taa`)
 - **Branch:** `antigravity/fix-5942-copy-mode-gpu-teardown-loss`
 - **Issue:** `#5942` (`Closes #5942` — `web: copy-mode mobile laptop comparison fails on GPU device loss in baseline`)
 

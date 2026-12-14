@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #663: Web postcard stale spec/post-dispose leaks, atlas-store `onclose` recovery, and non-finite guards
 
-**Tool / model:** Antigravity (`gemini-4-neon`)
+**Tool:** Antigravity
 **Issue:** #663 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-663-web-atlas-postcard-guards`
 

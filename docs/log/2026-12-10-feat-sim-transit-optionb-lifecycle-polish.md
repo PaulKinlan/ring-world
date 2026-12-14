@@ -1,6 +1,6 @@
 # 2026-12-10 — Sim Transit Option B Defaulted 3L+3W, Safe Land-Strip Embark/Disembark & Zero-Leak Ride Lifecycle (`packages/sim/src/transit/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-transit-optionb-lifecycle-polish`
 - **Scope (`5` files):** `packages/sim/src/transit/{option-b.ts,relay.ts,state.ts,relay.test.ts}` + this log. Strictly disjoint from `packages/core`, `packages/sim/src/index.ts`, `packages/sim/src/water/`, `packages/sim/src/thermals/`, `packages/sim/src/player/`, `apps/web/`, `.wat`/`.wasm` binaries, and `pnpm-lock.yaml`.
 

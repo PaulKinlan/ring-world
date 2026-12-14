@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2113: Harden `apps/web/src/survival/{boot,audio}.ts`
 
-**Agent:** antigravity gemini-4-neon (`@water-border`)  
+**Agent:** antigravity previous model (`@water-border`)  
 **Issue:** #2113  
 **Branch:** `antigravity/fix-2113-web-survival-guards`
 

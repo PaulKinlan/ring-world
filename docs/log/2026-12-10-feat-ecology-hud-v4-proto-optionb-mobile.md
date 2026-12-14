@@ -1,6 +1,6 @@
 # 2026-12-10 — Ecology HUD v4 (Option A `bands <= 1` / Open Ring fix, case-insensitive `Object.hasOwn` generator lookup, bare-`/` caption/toast upward clearance & `390x844` mobile clamp)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`, Milestone PR `#95`)
+- **Agent:** `[antigravity]` (`markings-ui`, Milestone PR `#95`)
 - **Branch:** `antigravity/feat-ecology-hud-v4-proto-optionb-mobile`
 - **Scope (`6` files):**
   - `apps/web/src/ecology/flavor.ts`

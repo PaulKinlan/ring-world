@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/content` Schema, Loader, Physics & Entrypoint Hardening (Milestone #145)
 
-Tool / model: `[antigravity gemini-4-neon]`
+Tool / model: `[antigravity]`
 Branch: `antigravity/feat-content-loader-schema-physics-milestone-145`
 
 ## What I did

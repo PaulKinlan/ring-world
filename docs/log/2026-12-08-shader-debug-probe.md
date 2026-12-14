@@ -1,6 +1,6 @@
 # Interactive `?flags=shader-debug` Mode Switcher, Pixel Probe & Budget Strip (#265)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Contract PR:** `PR #554` (`packages/core/src/messages.ts` additive `ShaderDebugMode`, `ShaderDebugProbe`, `setShaderDebug`, `probeShaderDebug`, `shaderDebugProbe`)
 - **Issue:** Closes `#265`

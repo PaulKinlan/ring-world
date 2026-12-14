@@ -1,6 +1,6 @@
 # 2026-12-08 render-remove-149-workarounds
 
-Tool: Antigravity (Gemini 4 Neon). Follow-up to #149 (PR #221), branch
+Tool: Antigravity. Follow-up to #149 (PR #221), branch
 `antigravity/render-remove-149-workarounds`.
 
 ## What I did

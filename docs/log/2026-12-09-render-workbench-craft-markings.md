@@ -1,6 +1,6 @@
 # Session log — Issue #2004: Expose `craft.html` & `world-markings.html` workbenches on `/wb/render/`
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-render-workbench-craft-markings`
 - **Issue:** `Closes #2004`

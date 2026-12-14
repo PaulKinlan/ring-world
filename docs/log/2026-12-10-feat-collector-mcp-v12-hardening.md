@@ -1,6 +1,6 @@
 # 2026-12-10 — Remote Headless MCP v12 Hardening (`apps/collector/src/mcp/**`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+**Tool:** `[antigravity]` (swarm worker `contracts`)
 **Branch:** `antigravity/feat-collector-mcp-v12-hardening`
 
 ## What I did

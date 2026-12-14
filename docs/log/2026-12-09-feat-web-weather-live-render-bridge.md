@@ -1,6 +1,6 @@
 # 2026-12-09: Weather Live Render Bridge (`Refs #1644`)
 
-- **Tool / Model:** Antigravity (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** Antigravity (`[antigravity]`)
 - **Branch:** `antigravity/feat-web-weather-live-render-bridge` (from `origin/main`)
 
 ## What Was Built

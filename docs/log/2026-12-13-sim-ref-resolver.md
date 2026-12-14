@@ -1,6 +1,6 @@
 # Sidekick reference resolution (#4869)
 
-Fleet GPT-6.3 Astra. Implemented design 39 §4 in `packages/sim/src/sidekick-refs/`.
+Fleet. Implemented design 39 §4 in `packages/sim/src/sidekick-refs/`.
 
 - Create one `createRefResolver(trustedAddress)` per private sidekick session. Its `handle(world, message)` checks the flag and address before doing geometry. It returns the v1 reply, omitting misses, or null for a rejected request. Bindings are unique and limited to the context card's six slots. Nothing runs per tick.
 - `@target` uses the survey ray with live water and dig state, not survey discovery or repair. `@player` uses the sim view. Both use a 6 m radius. Slopes sample the current player ground on each side of the point. The test compares with the actual ray because the sim clamps pitch just short of vertical.

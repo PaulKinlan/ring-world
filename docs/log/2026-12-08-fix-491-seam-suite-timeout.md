@@ -1,6 +1,6 @@
 # 2026-12-08 — fix #491: eliminate province carve cache thrash and split seam test per preset
 
-Tool/model: Antigravity (`gemini-pro` / `auto`)
+Tool/model: Antigravity (`auto`)
 Issue: `#491` (`main is red: the Main workflow failed at ed0af7e`, run `48104701642`)
 Branch: `antigravity/fix-491-seam-suite-timeout` (off `origin/main` `4cda7b3`)
 

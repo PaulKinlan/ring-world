@@ -1,6 +1,6 @@
 # 2026-12-10 — PR #101: Core `@arcward/audio` Ambient Music Safety Hardening (`packages/audio/src/music/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Task:** Harden `packages/audio/src/music/{voice.ts,start.ts,worklet.ts}` against extreme `sampleRate` OOM allocations, closed-context fallback leaks, non-function `createContext`, and malformed worklet options/outputs.
 
 ## What Changed

@@ -2,7 +2,7 @@
 
 - **Branch:** `antigravity/perf-736-render-reflections-f16-phase3-metal3`
 - **Issue:** `#736`
-- **Tool / Model:** `worldgen-terrain` (`[antigravity hydrogen-l-tf-high]`)
+- **Tool:** `worldgen-terrain` (`[antigravity]`)
 - **Scope:** `packages/render/src/reflections/*` + `docs/log/2026-12-09-perf-736-render-reflections-f16-phase3-metal3.md`
 
 ## Summary of Changes

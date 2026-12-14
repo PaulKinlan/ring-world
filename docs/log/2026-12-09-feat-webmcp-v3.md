@@ -1,6 +1,6 @@
 # 2026-12-09 — WebMCP v3: Live Environment Telemetry, Route Window-Strip Avoidance & Generator Preview (`?flags=webmcp`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Branch:** `antigravity/feat-webmcp-v3`
 - **Scope:** Strictly inside `apps/web/src/webmcp/**` + this log (zero edits to `apps/web/src/flags/webmcp.ts`, `packages/core`, `apps/collector/`, `tools/mcp-explorer/`, `field-guide/`, `fast-travel/`, `expedition-journal/`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

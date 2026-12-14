@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Rim & Thermal Plumes Hardening Bundle (`rim-launch-plumes`, `rim-wall-plumes`, `rim-spires`, `thermal-plumes`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm builder `markings-ui`)
+- **Tool:** `antigravity` (swarm builder `markings-ui`)
 - **Branch:** `antigravity/feat-web-rim-thermal-plumes-hardening`
 - **Scope (`14` files, `10 M` + `4 A`):**
   - `apps/web/src/rim-launch-plumes/{boot,render-bridge,rim-launch-plumes.test}.ts` (brand-new 3-test suite)

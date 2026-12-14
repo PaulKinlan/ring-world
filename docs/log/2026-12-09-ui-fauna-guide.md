@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-fauna-guide` (`?flags=fauna`, Wave M3-B `#1624`)
 
-Tool / model: `antigravity gemini-flash` (`ui-craft`)
+Tool / model: `antigravity` (`ui-craft`)
 
 ## What I did
 

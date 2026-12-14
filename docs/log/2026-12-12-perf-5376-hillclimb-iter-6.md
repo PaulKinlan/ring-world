@@ -1,7 +1,7 @@
 # Perf Log — Track B CPU Hill-Climbing Iteration #6 (`Refs #5376`, Design 64)
 
 - **Date:** 2026-12-12
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`light`)
+- **Agent:** `[antigravity]` (`light`)
 - **Branch:** `antigravity/perf-5376-hillclimb-iter-6` (cut from `origin/main` `76828fd55`)
 - **Scope:** Strictly inside `packages/worldgen/src/caves/` (`entrances.ts`, `entrance-cache.ts`, `types.ts`, `caves-v2.test.ts`), completely disjoint from `features/`, `terrain/`, and `water/`.
 

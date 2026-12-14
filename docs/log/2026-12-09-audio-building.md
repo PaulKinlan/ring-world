@@ -1,6 +1,6 @@
 # 2026-12-09 — `audio-building` (Wave M4-C, Issue `#1453`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1453` (`task`, `size-M`, Wave M4-C)
 - **Branch:** `antigravity/feat-audio-building`
 

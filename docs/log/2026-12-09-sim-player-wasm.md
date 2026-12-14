@@ -1,6 +1,6 @@
 # 2026-12-09 — Perf #1797: Synchronous `<= 4,096 B` WAT/WASM player capsule & heightfield-contact kernel
 
-- **Tool / Model:** `[antigravity gemini-flash]` (swarm worker `render-terrain`)
+- **Tool:** `[antigravity]` (swarm worker `render-terrain`)
 - **Issue:** `#1797`
 - **PR:** `#1799`
 - **Branch:** `antigravity/perf-sim-player-wasm` (from `origin/main@994184c0`)

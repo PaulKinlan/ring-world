@@ -1,6 +1,6 @@
 # 2026-12-10 — `perf-736-caves-cairns-beacons-craft-f16` (`Refs #736`)
 
-- **Tool / Model:** Antigravity (`render-post`, `gemini-4-neon-high`)
+- **Tool:** Antigravity (`render-post`)
 - **Issue:** Refs `#736` (final 5-pass 3D-scene Apple Metal 3 `shader-f16` sweep: `underground-caves`, `signal-cairns`, `landing-beacons`, `craft-ghost`, and `craft-slipstream`)
 - **Branch:** `antigravity/perf-736-caves-cairns-beacons-craft-f16` (off `origin/main` `d54b3a0c8`)
 

@@ -1,7 +1,7 @@
 # WebAssembly Final-Glide & Total-Energy Variometer Solver for `packages/sim/src/soaring`
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`ui-craft`)
+- **Agent:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/perf-wasm-sim-soaring-kernel`
 - **Base:** `origin/main` (`f0b751e3`)
 

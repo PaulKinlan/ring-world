@@ -1,7 +1,7 @@
 # Session log — `?flags=canopy-mist`: Rising Morning Forest-Canopy Transpiration Mist & Sunlit Woodland Vapor Wisps
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-canopy-mist`
 - **Scope:** 6 brand-new files strictly inside `packages/render/src/canopy-mist/**` + this log file (zero edits to `packages/core`, `valley-mist/`, `trees/`, `clouds/`, `cloud-virga/`, `lenticular-caps/`, `kelp-forest/`, `iceberg-drift/`, or `pnpm-lock.yaml`).
 

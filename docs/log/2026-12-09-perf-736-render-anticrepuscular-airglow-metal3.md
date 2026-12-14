@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase-4 Metal 3 Early-Z + `f16` Optimization: `anticrepuscular-rays` + `airglow-limb`
 
-**Author / Tool:** `[antigravity gemini-flash]` (`render-terrain`, `#9404` Step 2)  
+**Author / Tool:** `[antigravity]` (`render-terrain`, `#9404` Step 2)  
 **Branch:** `antigravity/perf-736-render-anticrepuscular-airglow-metal3`  
 **Scope:** Strictly `packages/render/src/anticrepuscular-rays/{anticrepuscular-rays.wgsl,pass.ts,pass.test.ts}`, `packages/render/src/airglow-limb/{airglow-limb.wgsl,pass.ts,pass.test.ts}`, and this log (`0` edits to `packages/render/src/index.ts`, `packages/core`, `model.ts`, `types.ts`, or `pnpm-lock.yaml`).
 

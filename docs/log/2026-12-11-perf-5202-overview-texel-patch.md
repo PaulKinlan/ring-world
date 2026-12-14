@@ -1,6 +1,6 @@
 # 2026-12-11 — Overview partial texel patching (`#5202`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon-high`)
+- **Agent / Model:** Antigravity
 - **Branch:** `antigravity/perf-5202-overview-texel-patch`
 - **Issue:** `#5202` ("Overview passes: patch a few texels without re-uploading a whole band")
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Reflections Hi-Z & Octahedral Probe Metal 3 Profile, Pareto Analysis & Lifecycle Guards (`#736`, `#2280`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`), swarm worker `player-controller`
+- **Tool:** Antigravity, swarm worker `player-controller`
 - **Branch:** `antigravity/perf-736-render-reflections-hiz-probe-metal3` (`Refs #736, #2280`)
 - **Scope (`5` files):**
   - `packages/render/src/reflections/probe.ts`

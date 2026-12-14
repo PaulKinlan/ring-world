@@ -1,6 +1,6 @@
 # 2026-12-10 — Core UI Panels (`atlas`, `flag-hub`, `presence`, `share`) Zero-`!important`, Forced-Colors, Clean View & `#3053`/`#3088` HUD-Yield Sweep
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-ui-core-dialogs-a11y-sweep`
 - **Scope:** `packages/ui/src/panels/{atlas,flag-hub,presence,share}/{panel.ts,*.test.ts}` + `docs/log/2026-12-10-feat-ui-core-dialogs-a11y-sweep.md` (`9` files; zero edits to `packages/core`, `packages/ui/src/{index,mount,style,types}.ts`, or `pnpm-lock.yaml`).
 

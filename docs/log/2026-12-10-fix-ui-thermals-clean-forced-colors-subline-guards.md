@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/thermals` 5-selector Clean View, forced-colors meter CSS & direct `formatAloftSubline` own-property guards
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-thermals-clean-forced-colors-subline-guards`
 
 ## What I did

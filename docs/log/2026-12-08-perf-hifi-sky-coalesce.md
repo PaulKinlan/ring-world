@@ -1,6 +1,6 @@
 # 2026-12-08 — Opaque-to-Sky TBDR Pass Coalescing & `hifi-sky.wgsl` ALU Cuts (`Refs #794, Refs #736`)
 
-- **Agent:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Refs:** `#794`, `#736`
 - **Branch:** `antigravity/perf-hifi-sky-metal3`
 

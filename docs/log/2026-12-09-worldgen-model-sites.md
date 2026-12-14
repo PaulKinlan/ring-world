@@ -1,6 +1,6 @@
 # 2026-12-09 worldgen-model-sites (#1110)
 
-Tool: Claude Code (Opus 5.5), project thread "Place model sites in the world". PR #1133.
+Tool: Claude Code, project thread "Place model sites in the world". PR #1133.
 
 ## What I did
 

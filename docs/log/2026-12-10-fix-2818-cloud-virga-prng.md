@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#2818` item #1: Eliminate 256× Bit-Shift PRNG Collapse in `cloud-virga`
 
-**Agent:** `[antigravity gemini-4-neon]`
+**Agent:** `[antigravity]`
 **Branch:** `antigravity/fix-2818-cloud-virga-prng`
 **Refs:** `#2818` (item #1 — `packages/render/src/cloud-virga/**`)
 

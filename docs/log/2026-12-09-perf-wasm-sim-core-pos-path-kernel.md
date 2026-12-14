@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-wasm-sim-core-pos-path-kernel`
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, `player-controller`)
+- **Tool:** Antigravity (`player-controller`)
 - **Refs:** `#736`
 
 ## What Was Done

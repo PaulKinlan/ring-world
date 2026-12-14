@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D generators: `glacier-ice-observatory` (M3/M6) & `karst-cenote-sanctuary` (M3/M4)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-glacier-cenote`
 - **Scope:** Additive procedural 3D generator pair in `tools/models/generate/**` (zero edits to `assets/models/**`, `packages/core`, or existing generators/tests).
 

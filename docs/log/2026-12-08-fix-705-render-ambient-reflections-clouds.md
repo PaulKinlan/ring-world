@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #705: Harden `render/ambient`, `render/reflections`, and `render/clouds`
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@water-border` swarm worker)
+**Tool:** `[antigravity]` (`@water-border` swarm worker)
 **Issue:** #705
 **Branch:** `antigravity/fix-705-render-ambient-reflections-clouds`
 

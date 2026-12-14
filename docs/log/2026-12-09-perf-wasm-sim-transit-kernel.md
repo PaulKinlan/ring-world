@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-wasm-sim-transit-kernel`
 
-**Author:** `[antigravity hydrogen-l-tf-high]` (`render-taa` swarm worker)
+**Author:** `[antigravity]` (`render-taa` swarm worker)
 **Refs:** `#736`
 **Branch:** `antigravity/perf-wasm-sim-transit-kernel` (from `origin/main` `753073c3`)
 

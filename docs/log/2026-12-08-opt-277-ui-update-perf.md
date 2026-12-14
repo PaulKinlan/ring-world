@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf #277 (`@arcward/ui` half): eliminate forced layout in `perf-hud` and `ui.update` spikes
 
-**Agent:** `[antigravity hydrogen-l-tf]` (`ui-craft`)
+**Agent:** `[antigravity]` (`ui-craft`)
 **Issue:** `Refs #277` (`@arcward/ui` half ONLY; `apps/web/**` left untouched while `#40` is open)
 **Branch:** `antigravity/opt-277-ui-update-perf`
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D Models: M5 Alpine Glacier Shelter & M3/M4 Canyon Wind Harp
 
-- **Agent / Tool:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent / Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-alpine-harp`
 - **Scope:** Strictly new files in `tools/models/generate/**` + this log (`assets/models/**` untouched while PR #3448 `67 -> 75` GLBs is open).
 

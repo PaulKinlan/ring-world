@@ -1,6 +1,6 @@
 # Session log: Fix `worker.browser.test.ts` cold-start flake (#3204)
 
-- **Tool / Model:** Antigravity (`worldgen-terrain`, `[antigravity gemini-flash]`)
+- **Tool:** Antigravity (`worldgen-terrain`, `[antigravity]`)
 - **Branch:** `antigravity/fix-3204-sim-worker-browser-flake`
 - **Issue:** `Closes #3204` (`#9112` Step 1)
 

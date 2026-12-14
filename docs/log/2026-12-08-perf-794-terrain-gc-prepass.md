@@ -1,6 +1,6 @@
 # 2026-12-08 — `#794` Terrain `sampleCoarseHeight` 1-tap fast path and GroundCover `vsPrepass` specialization
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-794-prepass-vs-tbdr`
 - **Issue:** `Refs #794` (isolated to `terrain/terrain.wgsl`, `groundcover/`, and `vegetation-look/wind.wgsl`; zero overlap with `#983` on `trees/`, cleanly merged with `origin/main` incl. `#960`, `#983`, `#989`, `#990`)
 

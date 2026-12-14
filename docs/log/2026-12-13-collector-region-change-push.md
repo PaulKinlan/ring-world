@@ -1,6 +1,6 @@
 # Region change push (#5903)
 
-[fleet gh-5903 GPT-6.3 Astra] Wave 46, server half of G3 (spec in #5913).
+[fleet gh-5903] Wave 46, server half of G3 (spec in #5913).
 The #5901 author [approved the concurrent post-commit hook](https://github.com/PaulKinlan/ring-world/pull/5940#issuecomment-7682151717)
 while #5940 owns the pre-submit ring-key checks.
 

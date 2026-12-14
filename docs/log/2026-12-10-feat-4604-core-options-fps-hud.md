@@ -1,6 +1,6 @@
 # 2026-12-10 — Promote Compact FPS & Expandable GPU Profiler HUD into Core Options (`#4604`)
 
-- **Tool / Model:** `antigravity hydrogen-l-tf-high (@render-trees)`
+- **Tool:** `antigravity previous model (@render-trees)`
 - **Branch:** `antigravity/feat-4604-core-options-fps-hud`
 - **Issue / Decision:** Closes `#4604`; implements `docs/decisions/2026-12-10-core-options-fps-hud.md`.
 

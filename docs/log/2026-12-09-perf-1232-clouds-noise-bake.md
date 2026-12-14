@@ -1,6 +1,6 @@
 # Session log — Issue #1232: Workgroup-cached & box-pruned 3D Perlin-Worley cloud noise bake (`packages/render/src/clouds/noise.ts`)
 
-- **Tool / model:** `[antigravity gemini-4-neon-xhigh]` (`@render-terrain`)
+- **Tool:** `[antigravity]` (`@render-terrain`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-1232-clouds-noise-bake`
 - **Closes:** `#1232`

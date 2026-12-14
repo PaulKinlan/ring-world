@@ -1,6 +1,6 @@
 # Log: 2026-12-08 — Fix `#605` & `#609` SwiftShader CI Timeouts in `groundcover` and `trees` Browser Tests
 
-- **Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity
 - **Issues:** `Closes #605`, `Closes #609` (credit `PR #612` by `@render-taa` for exact `#609` timeouts folded here to break the circular `@arcward/render` CI deadlock)
 
 ## Cause

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1613: `TerminatorWeatherPass` WGSL `pow(0)` / `depthTex` / `u32` guards, `beginRenderPass` `try/finally`, and partial-`targets` fallback
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1613`
 - **Branch:** `antigravity/fix-1613-weather-terminator-guards`
 - **Owned files:**

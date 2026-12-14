@@ -1,6 +1,6 @@
 # 2026-12-14 — m4-5937-mcp-shared-world-key (#5937)
 
-- Tool/Model: Antigravity (`m4-mcp-key`, `gemini-4-hydrogen`)
+- Tool/Model: Antigravity (`m4-mcp-key`)
 - Branch: `antigravity/m4-5937-mcp-shared-world-key` (from `origin/main` `ede57d626`)
 - Issue: `#5937` (`[mcp-shared-world-key]`)
 

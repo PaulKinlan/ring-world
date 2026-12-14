@@ -1,6 +1,6 @@
 # Work Log: Privacy-Hardened `GET /_/benchmarks/summary` Edge API (`#5628`)
 
-- **Author:** `[antigravity gemini-4-neon-high]`
+- **Author:** `[antigravity]`
 - **Date:** 2026-12-13
 - **Task:** `docs/tasks/collector-public-benchmarks-api.md` (Wave 37, `#5628`, Design 69 §3.4 & Design 32)
 - **Branch:** `antigravity/feat-5628-collector-benchmarks-api`

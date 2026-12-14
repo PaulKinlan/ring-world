@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #2064 (`apps/web/src/mobile/shell.ts` guards & tests)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Agent:** `[antigravity]` (`scale-specs`)
 **Issue:** #2064 (`Closes #2064`)
 **Branch:** `antigravity/fix-2064-web-mobile-shell-guards`
 

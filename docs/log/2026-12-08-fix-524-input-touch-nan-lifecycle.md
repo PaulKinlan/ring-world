@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #524: `packages/input` touch release outside target, touch-to-`onMove` leak, non-finite guards, and teardown/Meta lifecycle
 
-**Tool / model:** Antigravity (`gemini-4-neon`)
+**Tool:** Antigravity
 **Issue:** #524 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-524-input-touch-nan-lifecycle`
 

@@ -1,6 +1,6 @@
 # Session log — Issue #1987: Fix `tools/bench/gpu-checks/render-weather.ts` active storm placement & non-zero `gpu.weather` gate
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/fix-1987-render-weather-bench`
 - **Issue:** `Closes #1987`

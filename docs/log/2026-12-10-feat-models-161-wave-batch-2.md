@@ -1,6 +1,6 @@
 # 2026-12-10: 161+ Showcase Wave Batch #2 (5-Model Cohesive Batch Completing 160 -> 170)
 
-**Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Author:** `[antigravity]` (`scale-specs`)
 
 ## What was built
 
