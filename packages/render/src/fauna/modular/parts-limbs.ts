@@ -124,7 +124,7 @@ function emitTerrestrialLeg(
     subdiv: lod.limbSubdiv,
     upHint: [1, 0, 0],
     capStart: 'flat',
-    capEnd: lod.lod < 2 ? 'dome' : 'flat',
+    capEnd: lod.lod === 0 ? 'dome' : 'flat',
     domeRings: 1,
     mat: bodyPlan === 'construct' ? MAT.trim : MAT.body,
     creaseDeg: bodyPlan === 'construct' ? 40 : 62,
