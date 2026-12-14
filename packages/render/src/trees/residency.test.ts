@@ -440,6 +440,7 @@ describe('PlantResidency streaming order and upload budget', () => {
     );
     expect(draws).toHaveLength(1);
     expect(draws[0]?.selected.keyStr).toBe('2/16/0');
+    expect(draws[0]?.slot.uploadedAtMs).toBe(32);
     expect(residency.pool.evictions).toBe(1);
   });
 

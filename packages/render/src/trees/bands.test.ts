@@ -166,6 +166,13 @@ describe('evaluateTreeBands cross-fade and area conservation', () => {
     expect(altitudeBandFactor(FLY_ALTITUDE_START_M)).toBe(0);
     expect(altitudeBandFactor(FLY_ALTITUDE_FULL_M)).toBe(1);
     expect(altitudeBandFactor(1200)).toBe(1);
+    // Sub-linear sqrt(t) aerial extension ramps up mid-altitude Band 1 support smoothly with advanceSmoothedAglM.
+    expect(altitudeBandFactor(40)).toBeGreaterThan(0.2);
+    expect(altitudeBandFactor(40)).toBeLessThan(0.3);
+    expect(altitudeBandFactor((FLY_ALTITUDE_START_M + FLY_ALTITUDE_FULL_M) * 0.5)).toBeCloseTo(
+      Math.SQRT1_2,
+      6,
+    );
 
     // Ground baseline stays bit-identical for aglM <= 25 m with ultra tier disabled.
     const ground = treeBandDistances('high', 0);

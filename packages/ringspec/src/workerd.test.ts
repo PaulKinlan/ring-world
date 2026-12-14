@@ -2,9 +2,9 @@
 // 1. Bundles a Worker importing `@arcward/ringspec` through `wrangler` (esbuild + `workerd`
 //    condition) and executes it inside the real local `workerd` runtime, asserting bit-exact
 //    parity with Node across all presets and golden ring-spec cases.
-// 2. Verifies TypeScript typechecking under `@cloudflare/workers-types` + `"customConditions": ["workerd"]`
-//    reports zero errors when importing `@arcward/ringspec` (no `import.meta.glob` or abstract
-//    `WebAssembly.Module` errors).
+// 2. Verifies TypeScript typechecking under `"customConditions": ["workerd"]` (with minimal `node` +
+//    `@webgpu/types` types, matching the collector's workerd setup without `@cloudflare/workers-types`)
+//    reports zero errors when importing `@arcward/ringspec` (no `import.meta.glob` or DOM errors).
 import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -97,7 +97,7 @@ describe('@arcward/ringspec in Cloudflare workerd (#878)', () => {
     }
   });
 
-  it('typechecks cleanly under @cloudflare/workers-types with customConditions: ["workerd"]', {
+  it('typechecks cleanly under customConditions: ["workerd"] without @cloudflare/workers-types', {
     timeout: 30_000,
   }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'arcward-ringspec-workerd-tsc-'));
@@ -124,10 +124,10 @@ describe('@arcward/ringspec in Cloudflare workerd (#878)', () => {
             extends: join(repoRoot, 'tsconfig.base.json'),
             include: [entry],
             compilerOptions: {
-              lib: ['ES2023'],
+              lib: ['ES2023', 'DOM'],
               customConditions: ['workerd'],
               typeRoots: [join(repoRoot, 'node_modules/@types'), join(repoRoot, 'node_modules')],
-              types: ['@cloudflare/workers-types', '@webgpu/types', 'node'],
+              types: ['node', '@webgpu/types'],
             },
           },
           null,

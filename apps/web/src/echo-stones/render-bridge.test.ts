@@ -8,8 +8,9 @@ import {
   type EchoStonesPanelDetail,
 } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
-import type { App } from '../app.ts';
+import type { App, AppOptions } from '../app.ts';
 import echoStonesFlag, { ECHO_STONES_FLAG } from '../flags/echo-stones.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import {
   collectRenderWorkerBridgeAttachers,
   composeRenderWorkerBridges,
@@ -411,9 +412,7 @@ describe('web/echo-stones/render-bridge', () => {
       },
     };
 
-    const disposeAbort = echoStonesFlag.configure?.(
-      boot as unknown as Parameters<NonNullable<typeof echoStonesFlag.configure>>[0],
-    );
+    const disposeAbort = configureDeclarativeBoot(echoStonesFlag, boot as unknown as AppOptions);
     expect(posted.length).toBe(0);
     boot.workers('sim', 0);
     boot.workers('worldgen', 0);

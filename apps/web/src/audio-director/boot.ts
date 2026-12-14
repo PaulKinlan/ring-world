@@ -879,32 +879,44 @@ export function attachAudioDirector(
         () => {
           engines.habitat.ensureStarted();
           engines.traversal.ensureStarted();
+        },
+        () => {
           engines.biome.ensureStarted();
           engines.beacons.ensureStarted();
         },
         () => {
           engines.water.ensureStarted();
           engines.storm.ensureStarted();
+        },
+        () => {
           engines.shelter.ensureStarted();
           engines.soaringWind.ensureStarted();
         },
         () => {
           engines.cylinder.ensureStarted();
           engines.volcanic.ensureStarted();
+        },
+        () => {
           engines.glacier.ensureStarted();
           engines.desert.ensureStarted();
         },
         () => {
           engines.buildersGate.ensureStarted();
           engines.maglev.ensureStarted();
+        },
+        () => {
           engines.excavation.ensureStarted();
           engines.caveDrip.ensureStarted();
         },
         () => {
           engines.auroraChoir.ensureStarted();
           engines.tidalEstuary.ensureStarted();
+        },
+        () => {
           engines.redwoodCanopy.ensureStarted();
           engines.obsidianSteppe.ensureStarted();
+        },
+        () => {
           engines.coralLagoon.ensureStarted();
           syncMusicMix();
           emitStatus();

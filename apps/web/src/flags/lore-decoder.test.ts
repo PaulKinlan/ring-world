@@ -2,6 +2,7 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import loreDecoderFlag, { LORE_DECODER_FLAG } from './lore-decoder.ts';
 
 // Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
@@ -65,7 +66,7 @@ describe('flags/lore-decoder (#1353)', () => {
         }) as unknown as Worker,
     } as unknown as AppOptions;
 
-    const offConfigure = loreDecoderFlag.configure?.(boot);
+    const offConfigure = configureDeclarativeBoot(loreDecoderFlag, boot);
     const renderWorker = boot.workers?.('render', 0);
     expect(renderWorker).toBeDefined();
     boot.workers?.('sim', 0);

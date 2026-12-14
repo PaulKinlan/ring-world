@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AppOptions } from '../app.ts';
+import { configureDeclarativeBoot } from '../skeleton/flag-helpers.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import flag, { SEASON_LOOK_FLAG } from './web-season-look.ts';
 
@@ -27,7 +28,7 @@ describe('flags/web-season-look', () => {
             void posted.push({ kind, msg, transfer }),
         }) as unknown as Worker,
     } as unknown as AppOptions;
-    const teardown = flag.configure?.(opts);
+    const teardown = configureDeclarativeBoot(flag, opts);
     opts.workers?.('sim' as never, 0);
     opts.workers?.('render' as never, 0);
     opts.workers?.('render' as never, 1);

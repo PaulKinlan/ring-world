@@ -31,6 +31,7 @@ import {
   groundAndWaterAt,
   heightAt,
 } from '../../terrain/layers.ts';
+import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import type { ProvinceCarve } from '../../water/carve/prepare.ts';
 import { gullyDepth } from '../../water/carve/streams.ts';
 import { type CarveSet, carveInSet, carvePoint, emptyWaterInfo } from '../../water/carve/valley.ts';
@@ -2090,10 +2091,11 @@ export function evalCellTerrainProb(
   }
   const interiorS = nS >= 1 && nS < TILE_BASE_M - 1;
   const sAbs = nTs0 * TILE_BASE_M + nS;
-  let singleStyle = bounds ? bounds.singleStyle : -1;
+  const isV2 = resolveTerrainVersion(ctx) === 2;
+  let singleStyle = !isV2 && bounds ? bounds.singleStyle : -1;
   let useSingle = singleStyle >= 0;
   const useActive = Boolean(bounds?.activeExact);
-  const wasm = kernel ?? null;
+  const wasm = isV2 ? null : (kernel ?? null);
 
   let spAmp = 0;
   let spRidgeW = 0;
@@ -2116,7 +2118,7 @@ export function evalCellTerrainProb(
   // margin from the blend zone) to the single-province fast path so dx/dy skip Voronoi evals
   // and non-ridged provinces skip the 12 ridged noise octaves.
   let centerBlendReady = false;
-  if (!useSingle && useActive && bounds) {
+  if (!isV2 && !useSingle && useActive && bounds) {
     const candSingle = evalActiveProvinceInto(
       bounds,
       sNorm * ctx.provincePeriodS,

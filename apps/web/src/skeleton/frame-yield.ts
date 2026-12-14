@@ -143,6 +143,8 @@ export interface EnqueueTaskOptions {
   readonly onError?: (err: unknown) => void;
   /** Optional queue priority: `'high'` runs ahead of `'normal'` queued tasks (e.g. core UI overlay). */
   readonly priority?: 'high' | 'normal';
+  /** When true, always awaits `yieldFn()` before executing this job so prior work cannot stack. */
+  readonly yieldBeforeJob?: boolean;
 }
 
 export interface BudgetedYieldQueue {
@@ -154,6 +156,7 @@ export interface BudgetedYieldQueue {
 type QueuedYieldJob = {
   run: () => void;
   priority: 'high' | 'normal';
+  yieldBeforeJob: boolean;
   isCanceled?: () => boolean;
   onError?: (err: unknown) => void;
 };
@@ -249,10 +252,11 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
     draining = true;
     try {
       while (queue.length > 0) {
+        const nextJob = queue[0];
         if (yieldResetPromise) {
           await yieldResetPromise;
           sliceStartMs = nowFn();
-        } else if (alwaysYield || sliceExhausted) {
+        } else if (alwaysYield || sliceExhausted || nextJob?.yieldBeforeJob === true) {
           await safeYield();
           sliceExhausted = false;
           sliceStartMs = nowFn();
@@ -284,15 +288,17 @@ export function createBudgetedYieldQueue(opts: BudgetedYieldQueueOptions = {}): 
     enqueue(task, taskOpts = {}) {
       if (typeof task !== 'function') return;
       const priority: 'high' | 'normal' = taskOpts.priority === 'high' ? 'high' : 'normal';
+      const yieldBeforeJob = taskOpts.yieldBeforeJob === true;
       const job: QueuedYieldJob = {
         run: task,
         priority,
+        yieldBeforeJob,
         isCanceled: taskOpts.isCanceled,
         onError: taskOpts.onError,
       };
       if (isJobCanceled(job)) return;
 
-      if (!alwaysYield && !draining && !sliceExhausted && queue.length === 0) {
+      if (!alwaysYield && !yieldBeforeJob && !draining && !sliceExhausted && queue.length === 0) {
         if (sliceStartMs === 0) sliceStartMs = nowFn();
         execJob(job);
         if (nowFn() - sliceStartMs >= budgetMs) {
@@ -340,11 +346,15 @@ export interface MountLazyFlagOptions {
   readonly isStopped?: () => boolean;
   readonly onError?: (err: unknown) => void;
   readonly priority?: 'high' | 'normal';
+  /** Forces or suppresses an explicit yield after `loader()` resolves before running `mount()`. */
+  readonly yieldBeforeMount?: boolean;
 }
 
 /**
- * Loads a flag's runtime module and schedules its attachment through the shared 8 ms frame-budget
+ * Loads a flag's runtime module and schedules its attachment through the shared frame-budget
  * queue (`enqueueFlagMount`) so concurrent `import().then(...)` resolutions never pile into a LoAF.
+ * In `scheduler.yield()`-capable browsers, non-`'high'` priority mounts yield cleanly off the
+ * `import().then` turn (`#6281`).
  */
 export function mountLazyFlag<TMod>(
   loader: () => Promise<TMod>,
@@ -361,6 +371,8 @@ export function mountLazyFlag<TMod>(
   void loader()
     .then((mod) => {
       if (isStopped()) return;
+      const yieldBeforeJob =
+        opts.yieldBeforeMount ?? (opts.priority !== 'high' && getSchedulerYield() !== null);
       enqueueFlagMount(
         () => {
           if (isStopped()) return;
@@ -369,6 +381,7 @@ export function mountLazyFlag<TMod>(
         {
           isCanceled: isStopped,
           onError: opts.onError,
+          yieldBeforeJob,
           ...(opts.priority !== undefined ? { priority: opts.priority } : {}),
         },
       );

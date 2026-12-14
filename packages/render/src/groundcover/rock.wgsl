@@ -73,9 +73,9 @@ struct RockVertexEval {
   grainSeed: f32,
 };
 
-// Shared vertex sculpting & ring-curvature projection for both vsRock and vsRockPrepass so
-// clip positions are bit-for-bit @invariant under depthCompare: 'equal'.
-fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
+// Shared vertex sculpting & ring-curvature projection for both vsRock/vsRockFast and
+// vsRockPrepass/vsRockPrepassFast so clip positions stay bit-for-bit @invariant under depthCompare: 'equal'.
+fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance, analyticalNormal: bool) -> RockVertexEval {
   let rootDs = inst.posRadius.x;
   let rootDu = inst.posRadius.y;
   let groundH = inst.posRadius.z;
@@ -118,32 +118,39 @@ fn evalRockVertex(rockVert: vec4<f32>, inst: RockInstance) -> RockVertexEval {
   let rootMin = sqrt(dMin * dMin + 0.0036);
   let softMin = 0.58 + 0.5 * (dMin + rootMin);
   let radial = min(1.28, softMin);
-  let dRadialDRaw = select(0.0, 0.5 * (1.0 + dMin / rootMin), softMin < 1.28);
-
-  // Analytical tangent-plane surface normal including C1 soft-clamp and underside flattening
-  // with zero screen-space dpdx/dpdy quad artifacts under Prepass depthCompare: 'equal'.
-  let gRaw = (
-    d1 * (0.20 * 3.1 * cos(a1)) -
-    d2 * (0.14 * 4.4 * sin(a2)) -
-    d3 * (0.18 * (u3 / cleave))
-  ) * dRadialDRaw;
-  let gTan = gRaw - dir * dot(gRaw, dir);
 
   // Flatten the underside smoothly so fieldstones & boulders seat cleanly without normal mismatch.
   let fz = 1.0 - 0.48 * bottomFlatten;
-  let tFlat = clamp((-dir.z - 0.1) * (1.0 / 0.8), 0.0, 1.0);
-  let dFlatDz = select(0.0, -6.0 * tFlat * (1.0 - tFlat) * (1.0 / 0.8), tFlat > 0.0 && tFlat < 1.0);
-  let fzDot = fz + dir.z * (-0.48 * dFlatDz);
+  var sculptedDir: vec3<f32>;
+  if (analyticalNormal) {
+    // Analytical tangent-plane surface normal including C1 soft-clamp and underside flattening
+    // with zero screen-space dpdx/dpdy quad artifacts under Prepass depthCompare: 'equal'.
+    let dRadialDRaw = select(0.0, 0.5 * (1.0 + dMin / rootMin), softMin < 1.28);
+    let gRaw = (
+      d1 * (0.20 * 3.1 * cos(a1)) -
+      d2 * (0.14 * 4.4 * sin(a2)) -
+      d3 * (0.18 * (u3 / cleave))
+    ) * dRadialDRaw;
+    let gTan = gRaw - dir * dot(gRaw, dir);
 
-  let refAxis = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.z) > 0.9);
-  let e1Raw = cross(refAxis, dir);
-  let e1 = e1Raw * inverseSqrt(max(dot(e1Raw, e1Raw), 1e-8));
-  let e2 = cross(dir, e1);
-  let pDir = vec3<f32>(dir.x, dir.y, dir.z * fz);
-  let dp1 = dot(gTan, e1) * pDir + radial * vec3<f32>(e1.x, e1.y, e1.z * fzDot);
-  let dp2 = dot(gTan, e2) * pDir + radial * vec3<f32>(e2.x, e2.y, e2.z * fzDot);
-  let nLocalRaw = cross(dp1, dp2);
-  let sculptedDir = nLocalRaw * inverseSqrt(max(dot(nLocalRaw, nLocalRaw), 1e-12));
+    let tFlat = clamp((-dir.z - 0.1) * (1.0 / 0.8), 0.0, 1.0);
+    let dFlatDz = select(0.0, -6.0 * tFlat * (1.0 - tFlat) * (1.0 / 0.8), tFlat > 0.0 && tFlat < 1.0);
+    let fzDot = fz + dir.z * (-0.48 * dFlatDz);
+
+    let refAxis = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.z) > 0.9);
+    let e1Raw = cross(refAxis, dir);
+    let e1 = e1Raw * inverseSqrt(max(dot(e1Raw, e1Raw), 1e-8));
+    let e2 = cross(dir, e1);
+    let pDir = vec3<f32>(dir.x, dir.y, dir.z * fz);
+    let dp1 = dot(gTan, e1) * pDir + radial * vec3<f32>(e1.x, e1.y, e1.z * fzDot);
+    let dp2 = dot(gTan, e2) * pDir + radial * vec3<f32>(e2.x, e2.y, e2.z * fzDot);
+    let nLocalRaw = cross(dp1, dp2);
+    sculptedDir = nLocalRaw * inverseSqrt(max(dot(nLocalRaw, nLocalRaw), 1e-12));
+  } else {
+    // Fast ellipsoid normal for Low-tier small/distant pebbles (skips trig & Jacobian cross products).
+    let fastRawN = vec3<f32>(dir.x * fz, dir.y * fz, dir.z);
+    sculptedDir = fastRawN * inverseSqrt(max(dot(fastRawN, fastRawN), 1e-12));
+  }
 
   let p = vec3<f32>(dir.x * radial, dir.y * radial, dir.z * radial * fz);
 
@@ -219,11 +226,7 @@ fn rockHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
   return clean * scale;
 }
 
-@vertex
-fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
-  let inst = rocks[instIdx];
-  let ev = evalRockVertex(in.rockVert, inst);
-
+fn rockToVOut(ev: RockVertexEval, inst: RockInstance) -> RockVOut {
   let rockCol = unpack4x8unorm(inst.packed.x).rgb;
   let dustCol = unpack4x8unorm(inst.packed.y).rgb;
   let dustStrength = f32((inst.packed.w >> 16u) & 0xffu) * (1.0 / 255.0);
@@ -237,6 +240,18 @@ fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
   out.dustCol = gcvec3(dustCol);
   out.shading = gcvec4(gcf16(ev.localZ), gcf16(dustStrength), gcf16(ev.grainSeed), gcf16(fade));
   return out;
+}
+
+@vertex
+fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
+  let inst = rocks[instIdx];
+  return rockToVOut(evalRockVertex(in.rockVert, inst, true), inst);
+}
+
+@vertex
+fn vsRockFast(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
+  let inst = rocks[instIdx];
+  return rockToVOut(evalRockVertex(in.rockVert, inst, false), inst);
 }
 
 @fragment
@@ -364,10 +379,7 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
 }
 // @rock-lit-end
 
-@vertex
-fn vsRockPrepass(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrepassVOut {
-  let inst = rocks[instIdx];
-  let ev = evalRockVertex(in.rockVert, inst);
+fn rockToPrepassVOut(ev: RockVertexEval) -> RockPrepassVOut {
   let pClip = frame.prevViewProj * vec4<f32>(ev.camRelPos, 1.0);
   let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
 
@@ -381,6 +393,16 @@ fn vsRockPrepass(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrep
     pClip.w,
   );
   return out;
+}
+
+@vertex
+fn vsRockPrepass(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrepassVOut {
+  return rockToPrepassVOut(evalRockVertex(in.rockVert, rocks[instIdx], true));
+}
+
+@vertex
+fn vsRockPrepassFast(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrepassVOut {
+  return rockToPrepassVOut(evalRockVertex(in.rockVert, rocks[instIdx], false));
 }
 
 fn rockOctEncodeH(n: gcvec3) -> gcvec2 {

@@ -82,7 +82,7 @@ struct TreeImpGeom {
   camRelPos: vec3<f32>,
   quadUv: vec2<f32>,
   rotTrig: vec4<f32>,
-  // x: azimuthIndex * invAzimuths, y: elevT (0..1), z: signed fadeCode, w: tint
+  // x: continuous azimuth in [0, 1), y: elevT (0..1), z: signed fadeCode, w: tint
   atlasMeta: vec4<f32>,
   worldViewDir: vec3<f32>,
   distM: f32,
@@ -342,21 +342,52 @@ fn shadeImpostorSample(
   return vec4<f32>(color, 1.0);
 }
 
-fn computeImpostorAtlasUv(in: VOut) -> vec2<f32> {
+fn computeImpostorAtlasUvFromParams(
+  clipXY: vec2<f32>,
+  quadUv: vec2<f32>,
+  azNorm: f32,
+  elevT: f32,
+) -> vec2<f32> {
+  // Smooth IGN dither across adjacent 45-deg azimuth slices in [0.42, 0.58] around the midpoint
+  // seam while keeping [0..0.42] and [0.58..1.0] solid with zero distant crown stippling.
+  let azScaled = fract(azNorm) * IMPOSTOR_AZIMUTHS;
+  let azBase = floor(azScaled);
+  let azFrac = azScaled - azBase;
+  var azSlot = azBase;
+  if (azFrac >= 0.58) {
+    azSlot = azBase + 1.0;
+  } else if (azFrac > 0.42) {
+    let azT = smoothstep(0.42, 0.58, azFrac);
+    let azNoise = treeDitherNoise(clipXY + vec2<f32>(43.0, 11.0));
+    azSlot = azBase + select(0.0, 1.0, azNoise < azT);
+  }
+  if (azSlot >= IMPOSTOR_AZIMUTHS) {
+    azSlot -= IMPOSTOR_AZIMUTHS;
+  }
+  let azU0 = azSlot * IMPOSTOR_INV_AZIMUTHS;
+
   // Fast-path eye-level (elevT == 0) and overhead (elevT == 1) without running dither noise.
-  let elevT = in.atlasParams.y;
   var elevRow = 0.0;
   if (elevT >= 1.0) {
     elevRow = IMPOSTOR_INV_ELEVATIONS;
   } else if (elevT > 0.0) {
-    let elevNoise = treeDitherNoise(in.clipPos.xy + vec2<f32>(17.0, 31.0));
+    let elevNoise = treeDitherNoise(clipXY + vec2<f32>(17.0, 31.0));
     elevRow = select(0.0, IMPOSTOR_INV_ELEVATIONS, elevNoise < elevT);
   }
 
-  let inset = clamp(in.quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
+  let inset = clamp(quadUv, vec2<f32>(TILE_UV_MIN), vec2<f32>(TILE_UV_MAX));
   return vec2<f32>(
-    fma(inset.x, IMPOSTOR_INV_AZIMUTHS, in.atlasParams.x),
+    fma(inset.x, IMPOSTOR_INV_AZIMUTHS, azU0),
     fma(inset.y, IMPOSTOR_INV_ELEVATIONS, elevRow),
+  );
+}
+
+fn computeImpostorAtlasUv(in: VOut) -> vec2<f32> {
+  return computeImpostorAtlasUvFromParams(
+    in.clipPos.xy,
+    in.quadUv,
+    in.atlasParams.x,
+    in.atlasParams.y,
   );
 }
 

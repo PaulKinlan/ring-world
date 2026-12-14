@@ -5,8 +5,11 @@ import {
   buildNavigationUrl,
   isFreshNewWorldNavigation,
 } from './ui-onboarding-and-privacy/navigation.ts';
+import {
+  FOUR_TIER_QUALITY_FLAG,
+  fourTierQualityUiBridge,
+} from './ui-onboarding-and-privacy/quality.ts';
 import { mountNavigation } from './ui-onboarding-and-privacy/spa.ts';
-import { FOUR_TIER_QUALITY_FLAG, fourTierQualityUiBridge } from './ui-onboarding-and-privacy.ts';
 
 afterEach(() => {
   vi.unstubAllGlobals();

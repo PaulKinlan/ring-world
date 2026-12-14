@@ -5,6 +5,7 @@ import {
   buildClumpMesh,
   buildRockMesh,
   clumpSliceForQuality,
+  packRockIndirectResetArgs,
   ROCK_VERTEX_FLOATS,
   rockSliceForQuality,
 } from './mesh.ts';
@@ -35,18 +36,51 @@ describe('groundcover species packing & clump mesh', () => {
     expect(clumpSliceForQuality(mesh, 'high')).toBe(mesh.high);
   });
 
-  it('builds watertight outward-CCW low (80-tri) and high (320-tri) subdivided rock shells (#1059, #6245)', () => {
+  it('builds watertight outward-CCW pebble (20-tri), low (80-tri), and high (320-tri) rock shells (#1059, #6245, #6298)', () => {
     const rock = buildRockMesh();
     expect(rock.vertices.length % ROCK_VERTEX_FLOATS).toBe(0);
     const totalVerts = rock.vertices.length / ROCK_VERTEX_FLOATS;
+    expect(rock.pebble.vertexCountPerInstance).toBe(12);
+    expect(rock.pebble.indexCount).toBe(20 * 3);
     expect(rock.low.vertexCountPerInstance).toBe(42);
     expect(rock.low.indexCount).toBe(80 * 3);
     expect(rock.high.vertexCountPerInstance).toBe(162);
     expect(rock.high.indexCount).toBe(320 * 3);
-    expect(totalVerts).toBe(42 + 162);
-    expect(rock.indices.length).toBe(rock.low.indexCount + rock.high.indexCount);
+    expect(totalVerts).toBe(12 + 42 + 162);
+    expect(rock.indices.length).toBe(
+      rock.pebble.indexCount + rock.low.indexCount + rock.high.indexCount,
+    );
     expect(rockSliceForQuality(rock, 'low')).toBe(rock.low);
     expect(rockSliceForQuality(rock, 'high')).toBe(rock.high);
+
+    const lowArgs = new Uint32Array(10);
+    const highArgs = new Uint32Array(10);
+    packRockIndirectResetArgs(lowArgs, rock, 'low');
+    packRockIndirectResetArgs(highArgs, rock, 'high');
+    expect(Array.from(lowArgs)).toEqual([
+      rock.low.indexCount,
+      0,
+      rock.low.indexOffset,
+      0,
+      0,
+      rock.pebble.indexCount,
+      0,
+      rock.pebble.indexOffset,
+      0,
+      0,
+    ]);
+    expect(Array.from(highArgs)).toEqual([
+      rock.high.indexCount,
+      0,
+      rock.high.indexOffset,
+      0,
+      0,
+      rock.pebble.indexCount,
+      0,
+      rock.pebble.indexOffset,
+      0,
+      0,
+    ]);
 
     for (let v = 0; v < totalVerts; v++) {
       const vx = rock.vertices[v * 4] as number;
