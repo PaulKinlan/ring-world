@@ -7,10 +7,10 @@
 //      exact current `(sector, x, y, t, look)`, updates the URL in place, lazily activates `/w/`
 //      shared-world & live-presence sync so friends spawn right beside you, and invokes Web Share
 //      + clipboard copy (with clean fallback when clipboard refuses).
-import { formatAddress } from '@arcward/address';
 import type { WorldAddress } from '@arcward/core';
 import type { ShareLiveLocationResult, ShareScreenshotResult } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { addressPath } from '../base-path.ts';
 import {
   composePostcardBlob,
   formatPostcardCaption,
@@ -242,7 +242,7 @@ export function buildLiveLocationLink(
     shared: true,
     flags: mergedFlags,
   };
-  const rawPath = formatAddress(liveAddress);
+  const rawPath = addressPath(liveAddress);
   const path = rawPath.startsWith('/') && !rawPath.startsWith('//') ? rawPath : '/';
   const url = new URL(path, resolveOrigin(origin)).href;
   return { path, url, liveAddress };
@@ -388,7 +388,7 @@ export async function captureAndShareScreenshot(
     deps && typeof deps === 'object' && !Array.isArray(deps) ? deps : {};
   const origin = resolveOrigin(safeDeps.origin);
   const currentAddress = resolveLiveAddress(app, address);
-  const rawAddrPath = formatAddress(currentAddress);
+  const rawAddrPath = addressPath(currentAddress);
   const safeAddrPath =
     rawAddrPath.startsWith('/') && !rawAddrPath.startsWith('//') ? rawAddrPath : '/';
   const url = new URL(safeAddrPath, origin).href;

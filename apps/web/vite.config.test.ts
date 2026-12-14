@@ -130,6 +130,7 @@ describe('apps/web/vite.config.ts (#5442)', () => {
       false,
     );
     expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/skeleton/wire.ts')).toBe(true);
+    expect(mainOnly.matchesGroup('boot-shell', '/repo/apps/web/src/base-path.ts')).toBe(true);
     expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/breadcrumbs.ts')).toBe(true);
     expect(mainOnly.matchesGroup('boot-shell', '/repo/packages/obs/src/resource-errors.ts')).toBe(
       true,
