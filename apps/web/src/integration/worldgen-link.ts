@@ -1447,6 +1447,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
   const setRing = (s: RingSpec): void => {
     spec = s;
     key = ringKey(s);
+    groveCtx = null;
+    groveCtxKey = null;
     heightSampler.reset();
     if (needsWorldGeneratorLoad(s)) {
       void ensureGeneratorForSpec(s)

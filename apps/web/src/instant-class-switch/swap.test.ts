@@ -1,6 +1,7 @@
 import { absS } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, AppViewSnapshot } from '../app.ts';
+import { sharedMainRingContext } from '../shared-ring-context.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { buildRing, tAt, timeForT } from '../world.ts';
 import { instantClassSwitchUiApi, registerInstantClassSwitch } from './bridge.ts';
@@ -319,5 +320,25 @@ describe('instant-class-switch controller & flag (#179)', () => {
     await ctrlArr.swap('small', [] as never);
     expect(h5.updates).toHaveLength(1);
     expect(h5.updates[0]?.keepView).toBe(false);
+  });
+
+  it('reuses sharedMainRingContext across A -> B -> A hot-swaps without duplicating RingContext (#6076)', async () => {
+    const h = fakeAppHarness('great');
+    const initialSpec = h.app.spec;
+    if (!initialSpec) throw new Error('expected initial spec');
+    const sharedBefore = sharedMainRingContext(initialSpec);
+    const ctrl = createSwapController(h.app);
+
+    await ctrl.swap('small', { preserveView: true });
+    expect(sharedMainRingContext(initialSpec)).toBe(sharedBefore);
+    const smallSpec = h.app.spec;
+    if (!smallSpec) throw new Error('expected small spec');
+    expect(smallSpec.ringClass).toBe('small');
+    const sharedSmall = sharedMainRingContext(smallSpec);
+
+    await ctrl.swap('great', { preserveView: true });
+    expect(sharedMainRingContext(smallSpec)).toBe(sharedSmall);
+    if (!h.app.spec) throw new Error('expected great spec');
+    expect(h.app.spec.ringClass).toBe('great');
   });
 });
