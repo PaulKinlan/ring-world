@@ -145,6 +145,20 @@ function boot(
 }
 
 describe('startApp', () => {
+  it('keeps the Glasshouse cylinder preset through boot and quality changes', async () => {
+    const e = env();
+    const a = boot(
+      e,
+      '/r/glasshouse',
+      '?flags=oneill-cylinder,cylinder-light-sources&cylinder=banded-cylinder&t=0.5',
+    );
+    expect(await a.started).toBe(true);
+    const synced = '/r/glasshouse?t=0.5&flags=cylinder-light-sources,oneill-cylinder&cylinder=banded-cylinder';
+    expect(e.urls[0]).toBe(synced);
+    a.setQuality('low');
+    expect(e.urls.at(-1)).toBe(`${synced}&q=low`);
+  });
+
   for (const sharedMemory of [true, false]) {
     it(`boots, draws a first frame and keeps the address bar on the view (sharedMemory option ${sharedMemory})`, async () => {
       const e = env();
