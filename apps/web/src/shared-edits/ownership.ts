@@ -366,3 +366,100 @@ export function syncOverlayAndQueueFromWorker(
     });
   }
 }
+
+/** Cancels queued pending edits by `authorId` (returns cancelled count). */
+export function cancelPendingAuthorOps(
+  pendingQueue: PendingQueueItem[],
+  optimistic: Map<string, SharedEditOverlayEntry>,
+  authorId: string,
+): number {
+  let cancelled = 0;
+  for (let i = pendingQueue.length - 1; i >= 0; i--) {
+    const item = pendingQueue[i];
+    if (item && item.entry.authorId === authorId) {
+      pendingQueue.splice(i, 1);
+      optimistic.delete(item.entry.clientOpId);
+      cancelled += 1;
+    }
+  }
+  return cancelled;
+}
+
+export interface AuthorRollbackOutcome {
+  readonly removedLocal: number;
+  readonly code: 'author_rollback' | 'rollback_forbidden' | 'rollback_unavailable';
+  readonly notice: string;
+  readonly clearCursors: boolean;
+}
+
+/**
+ * Finalizes an author rollback without dropping `#confirmed` entries on `/w/` when the server
+ * rejects or is unavailable (`403 forbidden` on public routes keeps server history intact).
+ */
+export function finalizeAuthorRollback(params: {
+  readonly target: string;
+  readonly sharedMode: boolean;
+  readonly serverSynced: boolean;
+  readonly status: number;
+  readonly cancelledPending: number;
+  readonly confirmed: Map<string, SharedEditOverlayEntry>;
+}): AuthorRollbackOutcome {
+  const { target, sharedMode, serverSynced, status, cancelledPending, confirmed } = params;
+  if (sharedMode && !serverSynced) {
+    const why = status === 403 ? 'Public rollback is admin-only' : 'Rollback unavailable';
+    const notice =
+      cancelledPending > 0
+        ? `Cancelled ${cancelledPending} pending edit(s); ${why.toLowerCase()}, confirmed edits stay on server.`
+        : `${why}; confirmed edits stay on server.`;
+    return {
+      removedLocal: cancelledPending,
+      code: status === 403 ? 'rollback_forbidden' : 'rollback_unavailable',
+      notice,
+      clearCursors: false,
+    };
+  }
+  let removedConfirmed = 0;
+  for (const [k, op] of Array.from(confirmed.entries())) {
+    if (op.authorId === target) {
+      confirmed.delete(k);
+      removedConfirmed += 1;
+    }
+  }
+  const removedLocal = cancelledPending + removedConfirmed;
+  const notice =
+    removedLocal > 0
+      ? `Rolled back ${removedLocal} edit${removedLocal === 1 ? '' : 's'} by ${target}.`
+      : `No local edits to roll back for ${target}.`;
+  return { removedLocal, code: 'author_rollback', notice, clearCursors: true };
+}
+
+/** Parses an integer `Retry-After` HTTP header capped to `[baseBackoffMs, maxBackoffMs]`. */
+export function parseRetryAfterMs(
+  res: Response,
+  baseBackoffMs: number,
+  maxBackoffMs = 30_000,
+): number | null {
+  try {
+    const raw = res.headers?.get?.('Retry-After')?.trim();
+    if (!raw || !/^\d+$/.test(raw)) return null;
+    const secs = Number(raw);
+    if (!Number.isFinite(secs) || secs <= 0) return null;
+    return Math.min(maxBackoffMs, Math.max(baseBackoffMs, secs * 1_000));
+  } catch {
+    return null;
+  }
+}
+
+/** Formats a player-facing rejection notice for server 403/409 write rejections. */
+export function formatRejectNotice(status: number, code: string, fallback: string): string {
+  if (status === 403 && code === 'protected_zone') {
+    return 'Rolled back: protected 35 m spawn or landmark zone.';
+  }
+  if (status === 403 && code === 'forbidden_owner') {
+    return 'Rolled back: you can only remove your own structures.';
+  }
+  if (status === 409) {
+    return 'Rolled back: conflicting edit ID on server.';
+  }
+  return `Rolled back (${status}): ${fallback}`;
+}

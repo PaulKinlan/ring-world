@@ -639,7 +639,9 @@ export function startNetWorker(
         break;
       }
       case 'se:undoLast': {
-        seClients.get(msg.id)?.client.undoLastLocalOp();
+        const c = seClients.get(msg.id)?.client;
+        if (msg.pendingOnly) c?.undoPendingLocalOp();
+        else c?.undoLastLocalOp();
         break;
       }
       case 'se:rollbackAuthor': {
