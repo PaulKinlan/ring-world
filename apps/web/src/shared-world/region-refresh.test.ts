@@ -7,10 +7,20 @@ import { createSharedEditsClient } from '../shared-edits/client.ts';
 import { createSharedWorldSyncClient } from './client.ts';
 import { regionRefresh } from './region-refresh.ts';
 
-const shared = { ringKey: 'amber', circumferenceM: 262144, sharedMode: true, origin: 'https://arcward.app' };
+const shared = {
+  ringKey: 'amber',
+  circumferenceM: 262144,
+  sharedMode: true,
+  origin: 'https://arcward.app',
+};
 const pos = { ts0: 0, s: 512, u: 512, h: 64 };
 const region = { ringKey: shared.ringKey, rs: 0, ru: 0 };
-const notice = { ...region, type: 'region_changed', stores: ['ops', 'edits', 'echo'], seq: 99 } as const;
+const notice = {
+  ...region,
+  type: 'region_changed',
+  stores: ['ops', 'edits', 'echo'],
+  seq: 99,
+} as const;
 
 function setup(sharedMode = true) {
   vi.useFakeTimers();
@@ -27,7 +37,15 @@ function setup(sharedMode = true) {
     client.setPosition(pos);
     client.start();
   }
-  return { urls, ops, stop() { ops.stop(); edits.stop(); echo.stop(); } };
+  return {
+    urls,
+    ops,
+    stop() {
+      ops.stop();
+      edits.stop();
+      echo.stop();
+    },
+  };
 }
 
 afterEach(() => vi.useRealTimers());
@@ -45,11 +63,17 @@ it('coalesces named stores for 250 ms and uses the read cursor, never the push s
     await vi.advanceTimersByTimeAsync(49);
     expect(urls).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
-    expect(urls.map(u => u.pathname.split('/')[4]).sort()).toEqual(['echo-stones', 'edits', 'region']);
-    expect(urls.find(u => u.pathname.includes('/region/'))?.searchParams.get('since')).toBe('7');
+    expect(urls.map((u) => u.pathname.split('/')[4]).sort()).toEqual([
+      'echo-stones',
+      'edits',
+      'region',
+    ]);
+    expect(urls.find((u) => u.pathname.includes('/region/'))?.searchParams.get('since')).toBe('7');
     await vi.advanceTimersByTimeAsync(300);
     expect(urls).toHaveLength(3);
-  } finally { stop(); }
+  } finally {
+    stop();
+  }
 });
 
 it('does not poll a connected shard; falls back 60 s after disconnect and cancels pending work', async () => {
@@ -66,7 +90,9 @@ it('does not poll a connected shard; falls back 60 s after disconnect and cancel
     await vi.advanceTimersByTimeAsync(1);
     expect(urls).toHaveLength(3);
     regionRefresh.receive(notice);
-  } finally { stop(); }
+  } finally {
+    stop();
+  }
   await vi.advanceTimersByTimeAsync(61000);
   expect(urls).toHaveLength(3);
 });
@@ -77,42 +103,62 @@ it('keeps /r/ silent even on a matching notice', async () => {
     regionRefresh.receive(notice);
     await vi.advanceTimersByTimeAsync(120000);
     expect(urls).toHaveLength(0);
-  } finally { stop(); }
+  } finally {
+    stop();
+  }
 });
 
 class Socket extends EventTarget {
   readyState = 0;
   binaryType = 'arraybuffer';
   send() {}
-  close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+  close() {
+    this.readyState = 3;
+    this.dispatchEvent(new Event('close'));
+  }
 }
 
-it.each([false, true])('routes only the subscribed shard to the page (worker=%s)', async (worker) => {
-  const sockets: Socket[] = [];
-  const createSocket = (url: string) => {
-    const socket = new Socket();
-    if (url.includes('/shard/')) sockets.push(socket);
-    return socket;
-  };
-  const channel = new MessageChannel();
-  const dispose = startNetWorker(channel.port2, { createSocket });
-  const host = createPortNetWorkerHost(channel.port1);
-  const presence = createLivePresenceClient({ ...shared, ...(worker ? { netHost: host } : { createSocket }) });
-  const events = vi.spyOn(regionRefresh, 'receive');
-  try {
-    presence.tick({ pos, yaw: 0, pitch: 0 });
-    await vi.waitFor(() => expect(sockets).toHaveLength(1));
-    const socket = sockets[0]!;
-    socket.readyState = 1;
-    socket.dispatchEvent(new Event('open'));
-    for (const data of [{ ...notice, ru: -1 }, { ...notice, stores: ['bad'] }, notice]) {
-      socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) }));
+it.each([false, true])(
+  'routes only the subscribed shard to the page (worker=%s)',
+  async (worker) => {
+    const sockets: Socket[] = [];
+    const createSocket = (url: string) => {
+      const socket = new Socket();
+      if (url.includes('/shard/')) sockets.push(socket);
+      return socket;
+    };
+    const channel = new MessageChannel();
+    const dispose = startNetWorker(channel.port2, { createSocket });
+    const host = createPortNetWorkerHost(channel.port1);
+    const presence = createLivePresenceClient({
+      ...shared,
+      ...(worker ? { netHost: host } : { createSocket }),
+    });
+    const events = vi.spyOn(regionRefresh, 'receive');
+    try {
+      presence.tick({ pos, yaw: 0, pitch: 0 });
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      const socket = sockets[0];
+      if (!socket) throw new Error('missing shard socket');
+      socket.readyState = 1;
+      socket.dispatchEvent(new Event('open'));
+      for (const data of [{ ...notice, ru: -1 }, { ...notice, stores: ['bad'] }, notice]) {
+        socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(data) }));
+      }
+      socket.close();
+      await vi.waitFor(() =>
+        expect(events.mock.calls.map(([e]) => e)).toEqual([
+          { ...region, type: 'link', open: true },
+          notice,
+          { ...region, type: 'link', open: false },
+        ]),
+      );
+    } finally {
+      presence.stop();
+      host.release();
+      dispose();
+      channel.port2.close();
+      events.mockRestore();
     }
-    socket.close();
-    await vi.waitFor(() => expect(events.mock.calls.map(([e]) => e)).toEqual([
-      { ...region, type: 'link', open: true }, notice, { ...region, type: 'link', open: false },
-    ]));
-  } finally {
-    presence.stop(); host.release(); dispose(); channel.port2.close(); events.mockRestore();
-  }
-});
+  },
+);

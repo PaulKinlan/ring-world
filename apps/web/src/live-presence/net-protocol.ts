@@ -228,6 +228,11 @@ export type NetWorkerInMessage =
   | { readonly type: 'se:online'; readonly id: number; readonly online: boolean };
 
 export type NetWorkerOutMessage =
+  | {
+      readonly type: 'lp:shard';
+      readonly id: number;
+      readonly event: import('../shared-world/region-refresh.ts').ShardEvent;
+    }
   // ─── Live Presence -> Main ─────────────────────────────────────────────────
   | { readonly type: 'lp:status'; readonly id: number; readonly status: LivePresenceStatus }
   | {

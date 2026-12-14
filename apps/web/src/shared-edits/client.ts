@@ -13,6 +13,7 @@ import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
+import { FALLBACK_MS, ReadCursors, regionRefresh } from '../shared-world/region-refresh.ts';
 import { keepOp, reportedBuild } from './moderation.ts';
 import {
   type AuthorOwnershipState,
@@ -42,7 +43,6 @@ import {
   validateClientSharedEditOp,
 } from './types.ts';
 
-const DEFAULT_POLL_MS = 10_000;
 const MAX_POLL_MS = 3_600_000;
 const DEFAULT_MAX_PENDING = 128;
 const DEFAULT_MAX_ATTEMPTS = 6;
@@ -211,7 +211,7 @@ export class SharedEditsClient {
   #stopped = false;
   #flushing = false;
   #pulling = false;
-  #pollTimer: ReturnType<typeof setInterval> | null = null;
+  #offRefresh?: () => void;
   #opCounter = 1;
   #rolledBackCount = 0;
   #lastNotice: string | null = null;
@@ -219,7 +219,7 @@ export class SharedEditsClient {
   readonly #optimistic = new Map<string, SharedEditOverlayEntry>();
   readonly #confirmed = new Map<string, SharedEditOverlayEntry>();
   readonly #pendingQueue: PendingQueueItem[] = [];
-  readonly #chunkCursors = new Map<string, number>();
+  readonly #chunkCursors = new ReadCursors();
   readonly #seenSeqs = new Set<number>();
 
   readonly #onVisibilityChange = (): void => {
@@ -294,7 +294,7 @@ export class SharedEditsClient {
     this.#pollIntervalMs =
       typeof safeOpts.pollIntervalMs === 'number' && Number.isFinite(safeOpts.pollIntervalMs)
         ? Math.min(MAX_POLL_MS, Math.max(0, Math.floor(safeOpts.pollIntervalMs)))
-        : DEFAULT_POLL_MS;
+        : FALLBACK_MS;
     this.#maxPendingOps =
       typeof safeOpts.maxPendingOps === 'number' &&
       Number.isFinite(safeOpts.maxPendingOps) &&
@@ -402,7 +402,7 @@ export class SharedEditsClient {
         sharedMode: this.#sharedMode,
         allowOnUntouched: this.#allowOnUntouched,
         hideAgents: this.#hideAgents,
-        pollIntervalMs: this.#pollIntervalMs,
+        pollIntervalMs: 0, // page schedules targeted reads through se:pullChunk
         maxPendingOps: this.#maxPendingOps,
         maxAttempts: this.#maxAttempts,
         baseBackoffMs: this.#baseBackoffMs,
@@ -874,7 +874,7 @@ export class SharedEditsClient {
       return { applied: 0, nextSeq: 0 };
     }
     const key = chunkKey(chunk);
-    const cursor = this.#chunkCursors.get(key) ?? 0;
+    const cursor = this.#chunkCursors.since(key);
     if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { applied: 0, nextSeq: cursor };
     }
@@ -996,7 +996,7 @@ export class SharedEditsClient {
     if (typeof rawNextSeq === 'number' && Number.isSafeInteger(rawNextSeq)) {
       nextCursor = Math.max(nextCursor, rawNextSeq);
     }
-    this.#chunkCursors.set(key, nextCursor);
+    this.#chunkCursors.advance(key, nextCursor);
     this.#emitStatus();
     return { applied, nextSeq: nextCursor };
   }
@@ -1169,6 +1169,35 @@ export class SharedEditsClient {
     safeCall(() => this.#win?.addEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.addEventListener('offline', this.#onOffline));
     const host = this.#ensureWorker();
+    if (this.#pollIntervalMs > 0) {
+      this.#offRefresh = regionRefresh.register({
+        store: 'edits',
+        interval: this.#pollIntervalMs,
+        ring: () => this.#ringKey,
+        // The edits API addresses 32 m chunks, not entire shards (#6138).
+        targets: () =>
+          this.#sharedMode && this.isNetworkEnabled() && this.#activeChunk
+            ? [{ rs: this.#activeRs, ru: this.#activeRu }]
+            : [],
+        pull: async () => {
+          if (this.#doc?.visibilityState !== 'hidden' && this.#activeChunk)
+            await this.pullChunk(this.#activeChunk);
+        },
+        maintain: () => {
+          if (!this.#sharedMode || this.#doc?.visibilityState === 'hidden') return;
+          if (this.#pendingQueue.length) void this.flushQueue();
+          if (!this.#readPos) return;
+          const previous = this.#activeChunk;
+          safeCall(() => this.setPosition(this.#readPos?.()));
+          if (
+            this.#activeChunk &&
+            (!previous || chunkKey(previous) !== chunkKey(this.#activeChunk))
+          ) {
+            void this.pullChunk(this.#activeChunk);
+          }
+        },
+      });
+    }
     if (host) {
       host.post({
         type: 'se:visibility',
@@ -1178,12 +1207,6 @@ export class SharedEditsClient {
       host.post({ type: 'se:start', id: this.#netClientId });
       this.#emitStatus();
       return;
-    }
-    if (this.#pollIntervalMs > 0) {
-      this.#pollTimer = setInterval(() => {
-        if (this.#stopped || this.#doc?.visibilityState === 'hidden') return;
-        void this.syncNow();
-      }, this.#pollIntervalMs);
     }
     this.#emitStatus();
     if (this.isNetworkEnabled()) {
@@ -1196,10 +1219,8 @@ export class SharedEditsClient {
     this.#stopped = true;
     this.#started = false;
     this.#offReports?.();
-    if (this.#pollTimer !== null) {
-      clearInterval(this.#pollTimer);
-      this.#pollTimer = null;
-    }
+    this.#offRefresh?.();
+    this.#offRefresh = undefined;
     safeCall(() => this.#doc?.removeEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));

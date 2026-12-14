@@ -14,6 +14,7 @@
 import type { EchoCadence, EchoTimbre } from '@arcward/audio';
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import { FALLBACK_MS, regionRefresh } from '../shared-world/region-refresh.ts';
 import {
   EchoRegionCache,
   type EchoStoneAuthorKind,
@@ -53,7 +54,7 @@ export const ECHO_STONE_MAX_TRANSCRIPT_LEN = 280;
 export const ECHO_STONE_MAX_REASON_LEN = 120;
 
 /** Default region polling interval on `/w/` shared worlds, ms. */
-export const ECHO_STONE_DEFAULT_POLL_MS = 10_000;
+export const ECHO_STONE_DEFAULT_POLL_MS = FALLBACK_MS;
 
 /** Upper bound for polling interval, ms. */
 export const ECHO_STONE_MAX_POLL_MS = 3_600_000;
@@ -816,7 +817,7 @@ export function createSharedEchoStonesClient(
   let ringGen = 0;
   let activeRegion: EchoStoneRegionCoord | null = null;
   let lastPos: RingPos | null = null;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let offRefresh: (() => void) | undefined;
 
   const cache = new EchoRegionCache();
   const { stones, cursors: regionCursors, removalCursors, recentlyRemoved } = cache;
@@ -853,10 +854,8 @@ export function createSharedEchoStonesClient(
   };
 
   const clearPollTimer = (): void => {
-    if (pollTimer !== null) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
+    offRefresh?.();
+    offRefresh = undefined;
   };
 
   const trackedFetch = async (
@@ -1033,14 +1032,17 @@ export function createSharedEchoStonesClient(
     };
   };
 
-  const pollNow = async (): Promise<PollRegionEchoStonesResult[]> => {
-    if (!canNetwork() || polling) return [];
-    if (doc?.visibilityState === 'hidden') return [];
-    const targets = lastPos
+  const regions = () =>
+    lastPos
       ? regionsNearEchoPos(lastPos, circumferenceM, borderMarginM)
       : activeRegion
         ? [activeRegion]
         : [];
+
+  const pollNow = async (): Promise<PollRegionEchoStonesResult[]> => {
+    if (!canNetwork() || polling) return [];
+    if (doc?.visibilityState === 'hidden') return [];
+    const targets = regions();
     if (targets.length === 0) return [];
     polling = true;
     const results: PollRegionEchoStonesResult[] = [];
@@ -1058,14 +1060,15 @@ export function createSharedEchoStonesClient(
   const schedulePolling = (): void => {
     clearPollTimer();
     if (!started || stopped || !sharedMode || pollIntervalMs <= 0) return;
-    pollTimer = setInterval(() => {
-      if (stopped || !sharedMode) {
-        clearPollTimer();
-        return;
-      }
-      if (doc?.visibilityState === 'hidden') return;
-      void pollNow();
-    }, pollIntervalMs);
+    offRefresh = regionRefresh.register({
+      store: 'echo',
+      interval: pollIntervalMs,
+      ring: () => ringKey,
+      targets: regions,
+      pull: async ({ rs, ru }) => {
+        if (doc?.visibilityState !== 'hidden' && canNetwork()) await pollRegion(rs, ru);
+      },
+    });
   };
 
   const onVisibilityChange = (): void => {

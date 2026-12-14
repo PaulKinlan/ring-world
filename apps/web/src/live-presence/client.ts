@@ -11,6 +11,11 @@ import {
   type ReconnectBackoffConfig,
 } from '@arcward/transport';
 import {
+  parseRegionChange,
+  regionRefresh,
+  type ShardEvent,
+} from '../shared-world/region-refresh.ts';
+import {
   neighborRegionCoords,
   regionCoordForPos,
   regionKey,
@@ -164,6 +169,8 @@ export interface LivePresenceClientOptions {
   readonly useWorker?: boolean;
   /** Optional `NetWorkerHost` injection for deterministic worker tests. */
   readonly netHost?: NetWorkerHost | null;
+  /** Worker bridge; direct connections deliver to the page refresher by default. */
+  readonly onShardEvent?: (event: ShardEvent) => void;
   /** Optional hook receiving scrubbed WebSocket failure telemetry (`net.ws_error`). */
   readonly onSocketError?: (rec: WsFailureRecord) => void;
 }
@@ -261,8 +268,25 @@ function createWorkerBackedLivePresenceClient(
   };
 
   const wsTelemetry = createWsErrorReporter();
+  const links = new Map<string, ShardEvent>();
+  const clearLinks = () => {
+    for (const event of links.values()) {
+      if (event.type === 'link') regionRefresh.receive({ ...event, open: false });
+    }
+    links.clear();
+  };
   const unsub = host.subscribe((msg: NetWorkerOutMessage) => {
     if (stopped) return;
+    if (msg.type === 'lp:shard' && msg.id === id) {
+      const event = msg.event;
+      if (event.ringKey !== cachedStatus.ringKey) return;
+      if (event.type === 'link') {
+        if (event.open) links.set(regionKey(event), event);
+        else links.delete(regionKey(event));
+      }
+      regionRefresh.receive(event);
+      return;
+    }
     if (msg.type === 'lp:wsError' && msg.id === id) {
       dispatchWsFailure(wsTelemetry, msg, safeOpts.onSocketError);
       return;
@@ -335,6 +359,7 @@ function createWorkerBackedLivePresenceClient(
     },
     setRing(nextRingKey, nextCirc) {
       if (stopped) return;
+      if (nextRingKey !== cachedStatus.ringKey) clearLinks();
       cachedActors = [];
       cachedStatus = {
         ...cachedStatus,
@@ -374,6 +399,7 @@ function createWorkerBackedLivePresenceClient(
         presenceConnected: false,
         connectedShards: 0,
       };
+      clearLinks();
       unsub();
       host.post({ type: 'lp:stop', id });
       host.release();
@@ -845,6 +871,9 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     }
   };
 
+  const forward = safeOpts.onShardEvent ?? ((event: ShardEvent) => regionRefresh.receive(event));
+  const closed = (coord: SharedWorldRegionCoord) =>
+    forward({ ...coord, ringKey, type: 'link', open: false });
   const openShard = (coord: SharedWorldRegionCoord, readOnly: boolean): ShardConnection | null => {
     if (stopped || !sharedMode || !ringKey || !createSocket || isOffline()) return null;
     const key = regionKey(coord);
@@ -873,6 +902,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
             visibility,
             hideAgents,
           });
+          forward({ ...coord, ringKey, type: 'link', open: true });
           // Re-announce local host pose immediately after a writable shard connects/reconnects in public mode.
           if (visibility === 'public' && !readOnly) {
             forceImmediatePose = true;
@@ -886,12 +916,18 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
         onBinary: (bytes) => {
           ingestRemotePacket(decodePosePacket(bytes));
         },
-        onJson: handleShardJson,
+        onJson: (msg) => {
+          if (shards.get(key)?.socket !== socket) return;
+          const change = parseRegionChange({ ...coord, ringKey }, msg);
+          if (change) forward(change);
+          else handleShardJson(msg);
+        },
         onError: () => reportWsFailure('shard', undefined, key),
         onClose: (info) => {
           const current = shards.get(key);
           if (current?.socket === socket) {
             shards.delete(key);
+            if (opened) closed(coord);
             reportWsFailure('shard', info, key);
             if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
               pendingPing = null;
@@ -931,6 +967,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     for (const [key, conn] of shards) {
       if (!desiredKeys.has(key)) {
         shards.delete(key);
+        closed(conn.coord);
         clearReconnect(key);
         reconnectBackoffs.delete(key);
         fallback.clearKey(key);
@@ -986,6 +1023,8 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       s.close();
     }
     for (const conn of shards.values()) {
+      shards.delete(conn.key);
+      closed(conn.coord);
       conn.socket.close();
     }
     shards.clear();

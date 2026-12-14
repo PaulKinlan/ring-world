@@ -10,6 +10,7 @@ import {
   acquireSharedNetWorkerHost,
   type NetWorkerHost,
 } from '../live-presence/net-worker-host.ts';
+import { FALLBACK_MS, ReadCursors, regionRefresh } from './region-refresh.ts';
 import {
   addBoundedSet,
   classifySharedWorldStrip,
@@ -36,7 +37,6 @@ import {
 
 export type { SharedWorldAckOp, SharedWorldRejectedOp };
 
-const DEFAULT_POLL_INTERVAL_MS = 15_000;
 const MIN_POLL_INTERVAL_MS = 1_000;
 const MAX_POLL_INTERVAL_MS = 300_000;
 const DEFAULT_PAGE_LIMIT = 100;
@@ -70,7 +70,7 @@ export interface SharedWorldSyncClientOptions {
   readonly allowOnUntouched?: boolean;
   /** Initial human-sovereignty toggle hiding AI explorer ops (`hideAgents=1`). Default `false`. */
   readonly hideAgents?: boolean;
-  /** Polling cadence in ms (clamped to `1s..300s`). Default `15000`. */
+  /** Disconnected fallback cadence in ms (`1s..300s`, default 60 s); 0 for page-managed workers. */
   readonly pollIntervalMs?: number;
   /** Page size per region GET (`1..200`). Default `100`. */
   readonly pageLimit?: number;
@@ -295,7 +295,7 @@ export class SharedWorldSyncClient {
   #activeRegions: SharedWorldRegionCoord[] = [];
   #started = false;
   #stopped = false;
-  #pollTimer: ReturnType<typeof setInterval> | null = null;
+  #offRefresh?: () => void;
   #flushing = false;
   #inFlight: PendingOpEntry | null = null;
   #pulling = false;
@@ -314,7 +314,7 @@ export class SharedWorldSyncClient {
   #nextPullAllowedMs = 0;
   #lastError: string | null = null;
 
-  readonly #cursors = new Map<string, number>();
+  readonly #cursors = new ReadCursors();
   readonly #seenClientOpIds = new Set<string>();
   readonly #seenSeqs = new Set<number>();
   readonly #seenLifecycleEvents = new WeakSet<Event>();
@@ -385,12 +385,15 @@ export class SharedWorldSyncClient {
     this.#sharedMode = Boolean(safeOpts.sharedMode);
     this.#allowOnUntouched = Boolean(safeOpts.allowOnUntouched);
     this.#hideAgents = Boolean(safeOpts.hideAgents);
-    this.#pollIntervalMs = clampInt(
-      safeOpts.pollIntervalMs,
-      DEFAULT_POLL_INTERVAL_MS,
-      MIN_POLL_INTERVAL_MS,
-      MAX_POLL_INTERVAL_MS,
-    );
+    this.#pollIntervalMs =
+      safeOpts.pollIntervalMs === 0
+        ? 0
+        : clampInt(
+            safeOpts.pollIntervalMs,
+            FALLBACK_MS,
+            MIN_POLL_INTERVAL_MS,
+            MAX_POLL_INTERVAL_MS,
+          );
     this.#pageLimit = clampInt(safeOpts.pageLimit, DEFAULT_PAGE_LIMIT, 1, 200);
     this.#maxPagesPerPull = clampInt(safeOpts.maxPagesPerPull, DEFAULT_MAX_PAGES_PER_PULL, 1, 50);
     this.#maxPendingOps = clampInt(
@@ -524,7 +527,7 @@ export class SharedWorldSyncClient {
         sharedMode: this.#sharedMode,
         allowOnUntouched: this.#allowOnUntouched,
         hideAgents: this.#hideAgents,
-        pollIntervalMs: this.#pollIntervalMs,
+        pollIntervalMs: 0, // page schedules targeted reads through sw:pullRegion
         pageLimit: this.#pageLimit,
         maxPagesPerPull: this.#maxPagesPerPull,
         maxPendingOps: this.#maxPendingOps,
@@ -874,6 +877,7 @@ export class SharedWorldSyncClient {
       nextAttemptMs: this.#now(),
     });
     this.#netHost?.post({ type: 'sw:enqueueOp', id: this.#netClientId, op });
+    if (this.#offRefresh) queueMicrotask(() => void this.flushQueue());
     this.#emitStatus();
     return true;
   }
@@ -1050,8 +1054,8 @@ export class SharedWorldSyncClient {
       return { applied: 0, nextSeq: 0 };
     }
     const coordKey = regionKey({ rs, ru });
-    const startCursor = this.#cursors.get(coordKey) ?? 0;
-    if (!this.isNetworkEnabled() || !this.isOnline()) {
+    const startCursor = this.#cursors.since(coordKey);
+    if (!this.isNetworkEnabled() || !this.isOnline() || this.#now() < this.#nextPullAllowedMs) {
       return { applied: 0, nextSeq: startCursor };
     }
     const fetchFn = this.#fetchFn;
@@ -1161,8 +1165,7 @@ export class SharedWorldSyncClient {
           : pageMaxSeq;
       cursor = Math.max(cursor, nextSeq);
       // Touch cursor entry for LRU ordering and prune distant regions cleanly.
-      this.#cursors.delete(coordKey);
-      this.#cursors.set(coordKey, cursor);
+      this.#cursors.advance(coordKey, cursor);
       this.#pruneCursors();
       this.#lastError = null;
       if (!own(dataObj, 'hasMore') || ops.length === 0) break;
@@ -1226,6 +1229,24 @@ export class SharedWorldSyncClient {
     safeCall(() => this.#win?.addEventListener('online', this.#onOnline, { passive: true }));
     safeCall(() => this.#win?.addEventListener('offline', this.#onOffline, { passive: true }));
     const host = this.#ensureWorker();
+    if (this.#pollIntervalMs > 0) {
+      this.#offRefresh = regionRefresh.register({
+        store: 'ops',
+        interval: this.#pollIntervalMs,
+        ring: () => this.#ringKey,
+        targets: () => (this.#sharedMode && this.isNetworkEnabled() ? this.#activeRegions : []),
+        pull: async ({ rs, ru }) => {
+          if (this.#doc?.visibilityState !== 'hidden' && this.#now() >= this.#nextPullAllowedMs) {
+            await this.pullRegion(rs, ru);
+          }
+        },
+        maintain: () => {
+          if (!this.#sharedMode || this.#doc?.visibilityState === 'hidden') return;
+          if (this.#pending.length) void this.flushQueue();
+          if (this.#readPos) safeCall(() => this.setPosition(this.#readPos?.()));
+        },
+      });
+    }
     if (host) {
       host.post({
         type: 'sw:visibility',
@@ -1236,12 +1257,6 @@ export class SharedWorldSyncClient {
       this.#emitStatus();
       return;
     }
-    this.#pollTimer = setInterval(() => {
-      if (this.#stopped) return;
-      if (this.#doc?.visibilityState === 'hidden') return;
-      if (this.#now() < this.#nextPullAllowedMs) return;
-      void this.syncNow();
-    }, this.#pollIntervalMs);
     this.#emitStatus();
     if (this.isNetworkEnabled()) {
       void this.syncNow();
@@ -1253,10 +1268,8 @@ export class SharedWorldSyncClient {
     if (this.#stopped) return;
     this.#stopped = true;
     this.#started = false;
-    if (this.#pollTimer !== null) {
-      clearInterval(this.#pollTimer);
-      this.#pollTimer = null;
-    }
+    this.#offRefresh?.();
+    this.#offRefresh = undefined;
     safeCall(() => this.#doc?.removeEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));
