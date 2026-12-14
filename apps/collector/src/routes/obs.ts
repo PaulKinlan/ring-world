@@ -50,7 +50,7 @@ const UTF8_ENCODER = new TextEncoder();
 const FORBIDDEN_COL_NAMES = new Set<string>(['__proto__', 'constructor', 'prototype']);
 const SOFTWARE_GPU_RE =
   /\b(?:swiftshader|llvmpipe|lavapipe|software)\b|microsoft basic render driver/i;
-const AUTOMATED_UA_RE = /\b(?:HeadlessChrome|Playwright|Puppeteer|PhantomJS)\b/i;
+const AUTOMATED_UA_RE = /\b(?:HeadlessChrome|Playwright|PhantomJS)\b/i;
 
 /** Isolate-scoped LRU source-map stores keyed by ASSETS binding and request origin. */
 const mapStores = new WeakMap<Fetcher, Map<string, SourceMapStore>>();
