@@ -1,0 +1,10 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "survey-lens",
+  "kind": "gear",
+  "weightKg": 0.3,
+  "maxStack": 1,
+  "ladderStep": 3,
+  "worn": true,
+  "note": "Survey upgrade lens that marks edible native life and safe water."
+}

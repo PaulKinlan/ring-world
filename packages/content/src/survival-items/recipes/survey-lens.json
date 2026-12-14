@@ -1,0 +1,13 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "survey-lens",
+  "needs": [
+    { "item": "sand", "count": 2 },
+    { "item": "rock", "count": 1 },
+    { "item": "fibre", "count": 1 }
+  ],
+  "at": "camp",
+  "makes": "survey-lens",
+  "count": 1,
+  "note": "Fire-polish a silica prism mount to extend survey readings to life and water."
+}

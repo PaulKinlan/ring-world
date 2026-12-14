@@ -1,6 +1,9 @@
 // Extracted stylesheet for the Unified In-Game Options & Flag Graduation Drawer (`boot.ts`).
+// `.aw-opt-trigger` rules exclude `#arcward-ui *` via zero-specificity `:where(...)` so the base
+// `@arcward/ui` Options button keeps its own layout (preserving `#aw-hud-dock > *` specificity)
+// and is hidden cleanly whenever `options-drawer` mounts its own trigger (#6030).
 export const OPTIONS_DRAWER_CSS = `
-.aw-opt-trigger {
+.aw-opt-trigger:where(:not(#arcward-ui *)) {
   position: fixed;
   top: max(14px, env(safe-area-inset-top, 0px));
   left: calc(50% + 172px);
@@ -20,32 +23,45 @@ export const OPTIONS_DRAWER_CSS = `
   cursor: pointer;
   pointer-events: auto;
 }
-html:not(:has(.aw-cg-trigger)) .aw-opt-trigger {
+html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
   left: calc(50% + 132px);
 }
 @media (max-width: 980px) {
-  .aw-opt-trigger,
-  html:not(:has(.aw-cg-trigger)) .aw-opt-trigger {
-    top: auto;
-    left: auto;
-    right: 14px;
-    bottom: 56px;
+  .aw-opt-trigger:where(:not(#arcward-ui *)),
+  html:not(:has(.aw-cg-trigger)) .aw-opt-trigger:where(:not(#arcward-ui *)) {
+    top: max(82px, calc(env(safe-area-inset-top, 0px) + 70px));
+    left: 50%;
+    right: auto;
+    bottom: auto;
+    transform: translateX(-50%);
   }
 }
-.aw-opt-trigger:hover:not(:disabled) {
+@media (max-width: 720px) {
+  html:has(.aw-cg-trigger) .aw-opt-trigger:where(:not(#arcward-ui *)) {
+    top: max(122px, calc(env(safe-area-inset-top, 0px) + 110px));
+  }
+}
+.aw-opt-trigger:where(:not(#arcward-ui *)):hover:not(:disabled) {
   background: #1b2840;
   background-color: #1b2840;
   border-color: #baefff;
 }
-.aw-opt-trigger:focus-visible,
+.aw-opt-trigger:where(:not(#arcward-ui *)):focus-visible,
 dialog.aw-opt-dialog button:focus-visible,
 dialog.aw-opt-dialog input:focus-visible {
   outline: 2px solid #ffc872;
   outline-offset: 2px;
 }
-.aw-opt-trigger[hidden],
+.aw-opt-trigger:where(:not(#arcward-ui *))[hidden],
 dialog.aw-opt-dialog [hidden] {
   display: none;
+}
+html:has(button.aw-opt-trigger[aria-controls="aw-options-drawer-dialog"]) #arcward-ui .aw-panel.aw-p-options {
+  display: none;
+  pointer-events: none;
+}
+html:has(button.aw-opt-trigger[aria-controls="aw-options-drawer-dialog"]) .aw-ui {
+  --aw-rh-options: 0px;
 }
 html.aw-clean .aw-opt-trigger,
 body.aw-clean .aw-opt-trigger,
@@ -252,8 +268,9 @@ dialog.aw-opt-dialog::backdrop {
 }
 .aw-opt-item {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 8px 10px;
   border-radius: 10px;
@@ -262,9 +279,16 @@ dialog.aw-opt-dialog::backdrop {
 }
 .aw-opt-item-copy {
   display: flex;
+  flex: 1 1 16rem;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
+}
+.aw-opt-item-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .aw-opt-item-name {
   font-weight: 600;
@@ -273,6 +297,101 @@ dialog.aw-opt-dialog::backdrop {
 .aw-opt-item-desc {
   font-size: 12px;
   color: #bfd6ea;
+}
+.aw-opt-item-consequence { font-size: 12px; color: #dbeafe; }
+.aw-opt-item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.aw-opt-cost-badge,
+.aw-opt-source-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.aw-opt-cost-badge {
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  color: #e2e8f0;
+}
+.aw-opt-cost-badge[data-cost-rank="low"] {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(134, 239, 172, 0.42);
+  color: #dcfce7;
+}
+.aw-opt-cost-badge[data-cost-rank="low-moderate"],
+.aw-opt-cost-badge[data-cost-rank="moderate-cave"] {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(253, 224, 71, 0.45);
+  color: #fef3c7;
+}
+.aw-opt-cost-badge[data-cost-rank="high"] {
+  background: rgba(248, 113, 113, 0.16);
+  border-color: rgba(252, 165, 165, 0.48);
+  color: #fee2e2;
+}
+.aw-opt-source-badge {
+  background: rgba(125, 211, 252, 0.14);
+  border: 1px solid rgba(125, 211, 252, 0.36);
+  color: #e0f2fe;
+}
+.aw-opt-forced-note { font-size: 11.5px; color: #fde68a; }
+.aw-opt-density-wrap { display: flex; flex-direction: column; gap: 5px; }
+.aw-opt-density-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  font-size: 12px;
+  color: #bfd6ea;
+}
+.aw-opt-quality-note { margin: 0; font-size: 11.5px; color: #bfd6ea; }
+.aw-opt-details,
+.aw-opt-guide {
+  border-radius: 8px;
+  border: 1px solid rgba(147, 229, 255, 0.24);
+  background: rgba(13, 21, 34, 0.72);
+  padding: 4px 8px;
+}
+.aw-opt-details-summary,
+.aw-opt-guide-summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #9be6ff;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+}
+.aw-opt-details-body,
+.aw-opt-guide-tip,
+.aw-opt-guide-card-line,
+.aw-opt-guide-card-meta {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #cbd5e1;
+}
+.aw-opt-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.aw-opt-guide-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(20, 31, 48, 0.86);
+  border: 1px solid rgba(147, 229, 255, 0.2);
+}
+.aw-opt-guide-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.aw-opt-guide-card-title { font-size: 12px; color: #f4f7fc; }
+@media (pointer: coarse) {
+  .aw-opt-btn, .aw-opt-details-summary, .aw-opt-guide-summary { min-height: 36px; }
 }
 .aw-opt-empty {
   padding: 12px 10px;
@@ -320,7 +439,7 @@ dialog.aw-opt-dialog::backdrop {
   }
 }
 @supports (text-box: trim-both cap alphabetic) {
-  .aw-opt-trigger,
+  .aw-opt-trigger:where(:not(#arcward-ui *)),
   .aw-opt-btn,
   .aw-opt-tab,
   .aw-opt-close,
@@ -335,7 +454,7 @@ dialog.aw-opt-dialog::backdrop {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .aw-opt-trigger,
+  .aw-opt-trigger:where(:not(#arcward-ui *)),
   dialog.aw-opt-dialog,
   dialog.aw-opt-dialog * {
     transition: none;
@@ -360,9 +479,30 @@ dialog.aw-opt-dialog::backdrop {
   .aw-opt-section-title,
   .aw-opt-item-name,
   .aw-opt-item-desc,
+  .aw-opt-item-consequence,
+  .aw-opt-forced-note,
+  .aw-opt-quality-note,
+  .aw-opt-details-summary,
+  .aw-opt-guide-summary,
+  .aw-opt-details-body,
+  .aw-opt-guide-tip,
+  .aw-opt-guide-card-title,
+  .aw-opt-guide-card-line,
+  .aw-opt-guide-card-meta,
+  .aw-opt-density-meta,
   .aw-opt-status {
     forced-color-adjust: auto;
     color: CanvasText;
+  }
+  .aw-opt-details,
+  .aw-opt-guide,
+  .aw-opt-guide-card,
+  .aw-opt-cost-badge,
+  .aw-opt-source-badge {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
   }
   .aw-opt-badge {
     forced-color-adjust: auto;
@@ -386,8 +526,8 @@ dialog.aw-opt-dialog::backdrop {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
-  .aw-opt-trigger,
-  .aw-opt-trigger:hover:not(:disabled),
+  .aw-opt-trigger:where(:not(#arcward-ui *)),
+  .aw-opt-trigger:where(:not(#arcward-ui *)):hover:not(:disabled),
   .aw-opt-btn,
   .aw-opt-tab,
   .aw-opt-close,
@@ -400,8 +540,8 @@ dialog.aw-opt-dialog::backdrop {
     border: 1px solid ButtonText;
     box-shadow: none;
   }
-  .aw-opt-trigger[aria-expanded="true"],
-  .aw-opt-trigger[aria-expanded="true"]:hover:not(:disabled),
+  .aw-opt-trigger:where(:not(#arcward-ui *))[aria-expanded="true"],
+  .aw-opt-trigger:where(:not(#arcward-ui *))[aria-expanded="true"]:hover:not(:disabled),
   .aw-opt-btn[aria-pressed="true"],
   .aw-opt-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-opt-tab[aria-selected="true"],
@@ -410,7 +550,7 @@ dialog.aw-opt-dialog::backdrop {
     color: HighlightText;
     border: 2px solid Highlight;
   }
-  .aw-opt-trigger:disabled,
+  .aw-opt-trigger:where(:not(#arcward-ui *)):disabled,
   .aw-opt-btn:disabled,
   .aw-opt-tab:disabled,
   .aw-opt-close:disabled {
@@ -424,7 +564,7 @@ dialog.aw-opt-dialog::backdrop {
     color: FieldText;
     border: 1px solid FieldText;
   }
-  .aw-opt-trigger:focus-visible,
+  .aw-opt-trigger:where(:not(#arcward-ui *)):focus-visible,
   dialog.aw-opt-dialog button:focus-visible,
   dialog.aw-opt-dialog input:focus-visible {
     outline: 2px solid Highlight;

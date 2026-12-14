@@ -36,6 +36,16 @@ import { startsOnLowQuality } from '../skeleton/low-start.ts';
 import { navigateRingUrl } from '../skeleton/spa-ring-nav.ts';
 import { timeForT } from '../world.ts';
 import { renderLifeDensityControl } from './life-density.ts';
+import {
+  clearOptionOverride,
+  describeOptionControlState,
+  getOptionVisualGuidance,
+} from './living-ring-guidance.ts';
+import {
+  appendOptionGuidanceMarkup,
+  renderLivingRingGuideSection,
+} from './living-ring-guide-dom.ts';
+import { LIVING_RING_OPTION_SET } from './packs.ts';
 import { OPTIONS_DRAWER_CSS } from './styles.ts';
 
 export { OPTIONS_DRAWER_CSS };
@@ -52,6 +62,8 @@ import {
   FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
   isFieldPackFullyEnabled,
+  isLivingRingOptedOutByUmbrella,
+  isOptionOptedOut,
   isRingTravelPackEnabled,
   loadOptionsPreferences,
   MAX_CAMERA_FOV_DEG,
@@ -87,6 +99,7 @@ export interface OptionsDrawerController {
   readonly pendingReloadCount: number;
   setOpen(open: boolean): void;
   toggleOption(flag: string, enabled?: boolean): boolean;
+  resetOptionToAuto(flag: string): boolean;
   toggleFieldPack(enabled?: boolean): boolean;
   toggleRingTravelPack(enabled?: boolean): boolean;
   selectHabitat(presetId: HabitatPresetId): Promise<boolean>;
@@ -154,6 +167,119 @@ function acquireStyle(doc: Document): () => void {
     } else {
       styleRefCounts.set(doc, next);
     }
+  };
+}
+
+/**
+ * Hides the bare-`@arcward/ui` Options pill inside `#arcward-ui` while `options-drawer` is mounted
+ * so two Options triggers never compete or intercept pointer clicks (#6030), and restores its prior
+ * `[hidden]` state on teardown.
+ */
+function suppressSkeletonOptionsPills(doc: Document, win: Window | null | undefined): () => void {
+  const suppressed = new Map<HTMLElement, { hadHiddenAttr: boolean; prevHidden: boolean }>();
+
+  const suppressEl = (el: HTMLElement | null | undefined): void => {
+    if (!el || suppressed.has(el)) return;
+    const hadHiddenAttr =
+      typeof el.hasAttribute === 'function' ? el.hasAttribute('hidden') : Boolean(el.hidden);
+    const prevHidden = Boolean(el.hidden);
+    suppressed.set(el, { hadHiddenAttr, prevHidden });
+    el.hidden = true;
+    try {
+      el.setAttribute?.('data-aw-suppressed-by', 'options-drawer');
+    } catch {
+      // Ignore read-only stub elements.
+    }
+  };
+
+  const walkFallback = (node: Element | null | undefined): void => {
+    if (!node) return;
+    if (node.classList?.contains?.('aw-p-options')) {
+      suppressEl(node as HTMLElement);
+    }
+    const ch = (node as { children?: ArrayLike<Element> }).children;
+    if (!ch) return;
+    for (let i = 0; i < ch.length; i++) {
+      walkFallback(ch[i]);
+    }
+  };
+
+  const scan = (): void => {
+    if (typeof doc.querySelectorAll === 'function') {
+      try {
+        const list = doc.querySelectorAll(
+          '#arcward-ui .aw-panel.aw-p-options, .aw-ui .aw-panel.aw-p-options',
+        );
+        for (let i = 0; i < list.length; i++) {
+          suppressEl(list[i] as HTMLElement);
+        }
+      } catch {
+        // Fallback below for lightweight test stubs.
+      }
+    }
+    const uiRoot = doc.getElementById?.('arcward-ui');
+    if (uiRoot) walkFallback(uiRoot);
+  };
+
+  scan();
+
+  const ObserverCtor =
+    (win as (Window & { MutationObserver?: typeof MutationObserver }) | null | undefined)
+      ?.MutationObserver ?? globalThis.MutationObserver;
+  let observedUiRoot: Element | null = null;
+  let uiObserver: MutationObserver | null = null;
+  let bodyObserver: MutationObserver | null = null;
+
+  const ensureUiObserver = (): void => {
+    if (typeof ObserverCtor !== 'function') return;
+    const uiRoot = doc.getElementById?.('arcward-ui') ?? null;
+    if (uiRoot === observedUiRoot) return;
+    uiObserver?.disconnect();
+    uiObserver = null;
+    observedUiRoot = uiRoot;
+    if (!uiRoot) return;
+    try {
+      const observer = new ObserverCtor(() => scan());
+      observer.observe(uiRoot, { childList: true, subtree: true });
+      uiObserver = observer;
+    } catch {
+      uiObserver = null;
+    }
+  };
+
+  ensureUiObserver();
+  if (typeof ObserverCtor === 'function' && doc.body) {
+    try {
+      const observer = new ObserverCtor(() => {
+        scan();
+        ensureUiObserver();
+      });
+      observer.observe(doc.body, { childList: true });
+      bodyObserver = observer;
+    } catch {
+      bodyObserver = null;
+    }
+  }
+
+  let cleaned = false;
+  return () => {
+    if (cleaned) return;
+    cleaned = true;
+    bodyObserver?.disconnect();
+    uiObserver?.disconnect();
+    bodyObserver = null;
+    uiObserver = null;
+    observedUiRoot = null;
+    for (const [el, prev] of suppressed.entries()) {
+      try {
+        el.removeAttribute?.('data-aw-suppressed-by');
+        if (!prev.hadHiddenAttr) el.removeAttribute?.('hidden');
+        el.hidden = prev.prevHidden;
+      } catch {
+        // Ignore detached/stub elements.
+      }
+    }
+    suppressed.clear();
   };
 }
 
@@ -581,6 +707,49 @@ export function attachOptionsDrawer(
     return nextOn;
   };
 
+  const resetOptionToAuto = (flagName: string): boolean => {
+    if (stopped) return false;
+    prefs = clearOptionOverride(prefs, flagName);
+    saveOptionsPreferences(prefs, storage);
+    const entry = OPTION_TOGGLE_CATALOG.find((item) => item.flag === flagName);
+    const def = flagMap.get(flagName);
+    const needsReload =
+      entry?.applyMode === 'reload' || (def && typeof def.configure === 'function');
+    const hasUrlPin = urlRequested.has(flagName) || isOptionOptedOut(urlRequested, flagName);
+    const nextAuto =
+      resolveEffectiveOptionEnabled(flagName, prefs, new Set(), new Set(), { lowStart }) &&
+      !(
+        LIVING_RING_OPTION_SET.has(flagName) &&
+        isLivingRingOptedOutByUmbrella(urlRequested, flagName)
+      );
+    const differsFromBoot = nextAuto !== activeFlagsSet.has(flagName);
+
+    if (!needsReload) {
+      if (nextAuto) {
+        if (flagMap.has(flagName) && !activeFlagsSet.has(flagName)) applyLiveFlag(flagName);
+      } else if (liveStops.has(flagName)) {
+        stopLiveFlag(flagName);
+      }
+      if (hasUrlPin || (!nextAuto && activeFlagsSet.has(flagName))) {
+        pendingReloadFlags.add(flagName);
+      } else {
+        pendingReloadFlags.delete(flagName);
+      }
+      statusText = pendingReloadFlags.has(flagName)
+        ? `${entry?.label ?? flagName} set to Automatic (${nextAuto ? 'On' : 'Off'}) — click Apply & Reload.`
+        : `${entry?.label ?? flagName} returned to Automatic (${nextAuto ? 'On' : 'Off'}).`;
+    } else {
+      if (hasUrlPin || differsFromBoot) pendingReloadFlags.add(flagName);
+      else pendingReloadFlags.delete(flagName);
+      statusText = pendingReloadFlags.has(flagName)
+        ? `${entry?.label ?? flagName} set to Automatic (${nextAuto ? 'On' : 'Off'}) — click Apply & Reload.`
+        : `${entry?.label ?? flagName} returned to Automatic (${nextAuto ? 'On' : 'Off'}).`;
+    }
+    obs.event('options.auto', { flag: flagName, automaticEnabled: nextAuto });
+    syncUi();
+    return nextAuto;
+  };
+
   const toggleFieldPack = (explicit?: boolean): boolean => {
     if (stopped) return false;
     const currentlyAllOn = isFieldPackFullyEnabled(prefs, urlRequested, activeFlagsSet);
@@ -680,12 +849,19 @@ export function attachOptionsDrawer(
     } catch {
       currentParams = new URLSearchParams();
     }
-    const url = appendKeptQueryExtras(baseUrl, {
+    const baseOut = appendKeptQueryExtras(baseUrl, {
       telemetry: currentParams.get('telemetry'),
       quality: currentParams.get('q'),
       tour: currentParams.get('tour') === '1',
       hash: win?.location?.hash ?? '',
     });
+    const densityParam = currentParams.get('lifeDensity');
+    let url = baseOut;
+    if (densityParam === 'minimal' || densityParam === 'serene' || densityParam === 'rich') {
+      const parsedOut = new URL(baseOut, 'https://arcward.app');
+      parsedOut.searchParams.set('lifeDensity', densityParam);
+      url = `${parsedOut.pathname}${parsedOut.search}${parsedOut.hash}`;
+    }
     if (typeof safeOpts.navigate === 'function') {
       safeOpts.navigate(url);
     } else navigateRingUrl(url, { app, win });
@@ -824,6 +1000,14 @@ export function attachOptionsDrawer(
           lowStart,
           pendingReloadFlags,
         });
+        const controlState = describeOptionControlState(
+          item.flag,
+          prefs,
+          urlRequested,
+          activeFlagsSet,
+          { lowStart, pendingReloadFlags, catalogEntry: item, effectiveEnabled: isOn },
+        );
+        const guidance = getOptionVisualGuidance(item.flag);
         const li = doc.createElement('li');
         li.className = 'aw-opt-item';
         li.dataset.optionFlag = item.flag;
@@ -840,6 +1024,16 @@ export function attachOptionsDrawer(
         descEl.textContent = item.description;
         copy.appendChild(nameEl);
         copy.appendChild(descEl);
+        const describedBy = appendOptionGuidanceMarkup(
+          doc,
+          copy,
+          item.flag,
+          controlState,
+          guidance,
+        );
+
+        const actions = doc.createElement('div');
+        actions.className = 'aw-opt-item-actions';
 
         const toggleBtn = doc.createElement('button');
         toggleBtn.type = 'button';
@@ -847,13 +1041,28 @@ export function attachOptionsDrawer(
         toggleBtn.dataset.optionToggle = item.flag;
         toggleBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
         toggleBtn.setAttribute('aria-label', `${item.label}: ${isOn ? 'On' : 'Off'}`);
+        if (describedBy) toggleBtn.setAttribute('aria-describedby', describedBy);
         toggleBtn.textContent = isOn ? 'On' : 'Off';
         toggleBtn.addEventListener('click', () => {
           toggleOption(item.flag);
         });
+        actions.appendChild(toggleBtn);
+
+        if (controlState.canResetToAuto) {
+          const autoBtn = doc.createElement('button');
+          autoBtn.type = 'button';
+          autoBtn.className = 'aw-opt-btn';
+          autoBtn.dataset.optionAuto = item.flag;
+          autoBtn.setAttribute('aria-label', `Return ${item.label} to automatic selection`);
+          autoBtn.textContent = 'Use Auto';
+          autoBtn.addEventListener('click', () => {
+            resetOptionToAuto(item.flag);
+          });
+          actions.appendChild(autoBtn);
+        }
 
         li.appendChild(copy);
-        li.appendChild(toggleBtn);
+        li.appendChild(actions);
         nodes.push(li);
       }
       listEl.replaceChildren(...nodes);
@@ -914,6 +1123,7 @@ export function attachOptionsDrawer(
     doc.body.appendChild(trigger);
     triggerBtn = trigger;
     removers.push(() => trigger.remove?.());
+    removers.push(suppressSkeletonOptionsPills(doc, win));
 
     const dialog = doc.createElement('dialog') as HTMLDialogElement;
     dialog.id = dialogId;
@@ -1089,6 +1299,7 @@ export function attachOptionsDrawer(
       btn.type = 'button';
       btn.className = 'aw-opt-btn';
       btn.dataset.quality = q;
+      btn.setAttribute('aria-pressed', (lowStart ? q === 'low' : q === 'high') ? 'true' : 'false');
       btn.textContent = q === 'high' ? 'Quality: High' : 'Quality: Low';
       const onQual = () => {
         if (!win?.location) return;
@@ -1102,13 +1313,27 @@ export function attachOptionsDrawer(
       removers.push(() => btn.removeEventListener('click', onQual));
       qualRow.appendChild(btn);
     }
+    const qualNote = doc.createElement('p');
+    qualNote.className = 'aw-opt-quality-note';
+    qualNote.textContent =
+      'Quality: Low draws grass to 30 m (vs 90 m), trees to 1.5 km (vs 3 km), 2x1024 shadows (vs 4x2048), lighter water & clouds, and pauses Living Ring extras to stay within laptop budgets.';
     quickWorld.appendChild(worldHeading);
     quickWorld.appendChild(habRow);
     quickWorld.appendChild(qualRow);
-    resetDensity = renderLifeDensityControl(doc, quickWorld, prefs, removers, (mode, save) => {
-      prefs = { ...prefs, lifeDensity: mode };
-      if (save) saveOptionsPreferences(prefs, storage);
-    });
+    quickWorld.appendChild(qualNote);
+    resetDensity = renderLifeDensityControl(
+      doc,
+      quickWorld,
+      prefs,
+      removers,
+      (mode, save) => {
+        prefs = { ...prefs, lifeDensity: mode };
+        if (save) saveOptionsPreferences(prefs, storage);
+      },
+      false,
+      { lowStart, search: initialSearch },
+    );
+    renderLivingRingGuideSection(doc, quickWorld);
     quickWorldBoxEl = quickWorld;
     dialog.appendChild(quickWorld);
 
@@ -1510,6 +1735,7 @@ export function attachOptionsDrawer(
     },
     setOpen,
     toggleOption,
+    resetOptionToAuto,
     toggleFieldPack,
     toggleRingTravelPack,
     selectHabitat,

@@ -1,0 +1,9 @@
+{
+  "$schema": "../../schemas/survival-recipe.schema.json",
+  "id": "lean-to",
+  "needs": [{ "item": "wood", "count": 3 }, { "item": "fibre", "count": 3 }],
+  "at": "hands",
+  "makes": "lean-to",
+  "count": 1,
+  "note": "Lash poles and woven mat sheets into a portable camp shelter frame."
+}

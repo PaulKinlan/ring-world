@@ -1,0 +1,10 @@
+{
+  "$schema": "../../schemas/survival-item.schema.json",
+  "id": "flask",
+  "kind": "water",
+  "weightKg": 0.7,
+  "maxStack": 2,
+  "ladderStep": 1,
+  "hydration": 40,
+  "note": "Simple sealed clay water flask carried from arrival."
+}

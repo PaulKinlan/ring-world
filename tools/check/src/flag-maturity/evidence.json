@@ -1,0 +1,22 @@
+{
+  "flags": {
+    "hero-landmarks": {
+      "devices": {
+        "value": "High start only (living-ring drops it on low start and no-render-hifi); measured on Apple Metal 3",
+        "source": "apps/web/src/skeleton/default-flags.ts DEFAULT_GROUP_POLICY; PR #5858"
+      },
+      "budgets": {
+        "value": "gpu.hero-landmarks < 0.25 ms at 1080p High; measured p50 0.0667 ms, p95 0.0993 ms (n=16)",
+        "source": "PR #5858 exact-head Metal 3 receipt (packages/render hero-landmarks browser test)"
+      },
+      "persistence": {
+        "na": "Render-only pass with no page apply(); stores nothing, so turning it off loses no saved data",
+        "source": "apps/web/src/flags/hero-landmarks.ts"
+      },
+      "graduation": {
+        "value": "Graduated: stage core, default-on in living-ring, GPU budget measured on target hardware, no saved data",
+        "source": "tools/check/src/flag-maturity/README.md (worked example)"
+      }
+    }
+  }
+}
