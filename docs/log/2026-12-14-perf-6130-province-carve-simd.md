@@ -2,24 +2,39 @@
 
 - **Issue:** #6130 (`Closes #6130`)
 - **Branch:** `antigravity/perf-6130-province-carve-simd`
-- **Status:** In progress (Draft PR lock + baseline profile)
+- **Status:** Stage 1 complete (ready for Part-1 off-GPU audit + `[chromium-slot]` request)
 
-## Path / Ownership Clarification
+## Path / Ownership Resolution
 
-- Issue `#6130` referenced `packages/worldgen/src/provinces/**`; in this codebase, `provinceCarve` (`water/provinceCarve-cold` in `packages/worldgen/src/water/water.bench.ts`) lives under `packages/worldgen/src/water/carve/**` and delegates `~84%` of its cold runtime to `generateWaterNetworkForCarve` under `packages/worldgen/src/water/network/**` (`flood-kernel.wat`) and `packages/worldgen/src/water/wasm/**` (`water-ground-kernel.wat`).
+- Issue `#6130` referenced `packages/worldgen/src/provinces/**`; per `@coordinator` (#15292), `packages/worldgen/src/water/carve/**` is owned by `#6130` (disjoint from `#6131` owning `water/network/**` & `water/wasm/**`), accelerating `provinceCarve` / `prepareProvince` / `carve-kernel.wat`.
 
-## Baseline Profile (`origin/main@05d03182c`, Node v25.3.0 / Apple M3 Max)
+## Changes Implemented (Strictly inside `packages/worldgen/src/water/carve/**`)
 
-- `vitest bench src/water/water.bench.ts --run --project "node (bench)"`:
-  - `provinceCarve(cold) wasm`: mean **`4.1707 ms`** (`p75 = 3.7917 ms`, `p99 = 15.9641 ms`) vs `pure-ts` `9.6768 ms` (`2.32x`)
-  - `waterNetwork(small) wasm`: mean **`3.1627 ms`** (`p75 = 3.1668 ms`, `p99 = 4.8794 ms`) vs `pure-ts` `11.6023 ms` (`3.67x`)
-- Vite SSR phase breakdown on `SMALL_SPEC` (`nx=173, ny=173, n=29,929, inCells=5,611, segs=546, bucketItems=1,770, lakes=5`):
-  - `provinceCarve(cold)` total: **`2.771 ms`**
-    - `generateWaterNetworkForCarve`: **`2.332 ms`** (`84%`)
-      - `buildTree`: **`1.776 ms`** (`fillProvinceMaskWasm` `0.384 ms`, `fillWaterBaseGridWasm` `0.402 ms`, `applyRouteNoiseWasm` `0.107 ms`, `solvePriorityFloodWasm` `0.565 ms`, `accumulateDischargeWasm` `0.038 ms`, `saturateDischarge` `0.024 ms`)
-      - `finishTree(b, true)`: **`0.453 ms`** (`finishLakes` `0.277 ms`, `channelShape` loop `0.145 ms`)
-    - `prepareProvince`: **`0.361–0.418 ms`** (`15%`, `prepTopo+masks` `0.152 ms`, `finalize+buckets+lakeNear` `0.070 ms`, JS setup + typed-array copies `~0.14 ms`)
-- Existing WASM binary sizes (all `0` `v128` SIMD instructions at baseline):
-  - `packages/worldgen/src/water/carve/wasm/carve-kernel.wasm`: `2,431 B` (`<= 4,096 B`)
-  - `packages/worldgen/src/water/network/wasm/flood-kernel.wasm`: `3,324 B` (`<= 4,096 B`)
-  - `packages/worldgen/src/water/wasm/water-ground-kernel.wasm`: `3,803 B` (`<= 4,096 B`)
+1. **Fixed-Width `v128` SIMD upgrades in `packages/worldgen/src/water/carve/wasm/carve-kernel.wat` (`2,431 B -> 3,889 B <= 4,096 B`, `0` Relaxed SIMD, `(memory 96 512)`):**
+   - `prepTopoAndMainUp`: `v128.store` 4-cell initialization (`MAIN_UP = -1`, `INDEG = 0`), `i8x16.all_true(i8x16.ge_u(NET_DOWN, 8))` 16-cell skip in both `upLoop` and `seedLoop`, and skipping `NET_DOWN >= 8` cells in `QUEUE` (bit-exact `LEVEL_L` clamping with ~10x smaller topological queue).
+   - `finalizeSegmentProps`: 2-segment `f64x2` geometry/valley/reach loop + 4-lane `i32x4` `$hash2X4` (`[h1_i, h2_i, h1_{i+1}, h2_{i+1}]`) via Fixed-Width `v128` SIMD (`f64x2.convert_low_i32x4_u`, bit-exact 0-ULP IEEE-754 parity) + scalar tail.
+   - `buildBucketsPhase1`: `v128.store` 4-cell clear of `BUCKET_START`.
+   - `buildLakeNear`: branchless 8-cell `i16x8` SIMD stencil (`i16x8.ne(..., -1)` -> `v128.and(..., 1)` -> `i8x16.narrow_i16x8_u` -> `i64.store`) + scalar edge/bottom-row tail.
+   - `prepareCellMasksAndActive`: 16-cell `v128.any_true(NET_FLAGS)` zero-flags fast-skip filling `LAKE_INDEX = 0xffff` and `GULLY_DIR = 255`.
+2. **Setup allocation trim in `packages/worldgen/src/water/carve/prepare.ts` (`710 <= 727` LOC allowlist) & `prepare-ts-fallback.ts` (`181` LOC):**
+   - Replaced 25 separate `TypedArray` heap allocations (`22` `.slice()` + `3` lake arrays) in `buildWasmProvinceCarve` with a single 8-byte-aligned `ArrayBuffer` slab + bulk `.set(subarray)` copies (`1` allocation total).
+   - Eliminated per-call `downIndex(net, c)` cross-module calls and repeated `d % nx` / `Math.floor(d / nx)` divisions in the active-cell loop, and fused `outCrossing` discovery into the initial crossings pass.
+3. **Tests added in `packages/worldgen/src/water/carve/wasm/wasm.test.ts`:**
+   - Bit-exact 0-ULP parity across non-aligned grid dimensions (`19x3`, `17x2`, `7x2`), odd/even segment tails, lake/sea bottom/right boundaries, and non-aliasing `ProvinceCarve` slabs across WASM disposal.
+
+## Measurements (`Node v25.3.0 / Apple M3 Max`)
+
+- **WASM Binary & Compile Cost:**
+  - `node packages/worldgen/src/water/carve/wasm/build.ts --check`: `carve-kernel.wasm = 3,889 B` (`<= 4,096 B`, `0` imports, `0` Relaxed SIMD).
+  - Synchronous `new WebAssembly.Module` + `WebAssembly.Instance` (20-run mean): **`0.0383 ms`**.
+- **`vitest bench src/water/water.bench.ts --run --project "node (bench)"`:**
+  - Baseline (`origin/main@05d03182c`): `provinceCarve(cold) wasm` mean **`4.1707 ms`** (`p75 = 3.7917 ms`, `p99 = 15.9641 ms`, `max = 17.6646 ms`, `2.32x` vs TS, `CONSOLIDATE_SHARED`); `waterNetwork(small) wasm` mean `3.1627 ms` (carve delta `1.0080 ms`).
+  - After: `provinceCarve(cold) wasm` mean **`2.9972 ms`** (`p75 = 3.0278 ms`, `p99 = 3.9257 ms`, `max = 4.0841 ms`, **`2.69x` vs TS, `WAT_KEEP`**); `waterNetwork(small) wasm` mean `2.7843 ms` (**carve delta `0.2129 ms`, `4.73x` reduction; `p99` `-75.4%` (`4.07x`)**).
+- **`wasm.test.ts` `prepareProvince` `measureBudget`:**
+  - `106x106`: `0.081 ms -> 0.047 ms` (`14.06x` vs TS)
+  - `small(173x121)`: `0.193 ms -> 0.100 ms` (`13.74x` vs TS)
+
+## Verification
+
+- `vitest run --project node` on all 8 `water/carve/` + `water/wasm.test.ts` suites: `8/8` files, `35/35` tests passed.
+- `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`: pending final run below.
