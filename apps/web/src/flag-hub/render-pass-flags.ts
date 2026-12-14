@@ -142,6 +142,7 @@ export const RENDER_PASS_FLAGS: readonly (readonly [id: string, flag: string])[]
   ['sun-shafts', 'sun-shafts'],
   ['surfaces', 'surfaces'],
   ['survey-lens', 'gear'],
+  ['survival-cues', 'survival'],
   ['system-space', 'system-space'],
   ['tangent-halo', 'tangent-halo'],
   ['terrain', 'render-terrain'],
