@@ -45,6 +45,14 @@ describe('ecology-init WAT/WASM kernel (#5298)', () => {
     expect(out).toContain('wasm check passed');
   });
 
+  it('build.ts --check passes without wat2wasm, and a rebuild without it fails cleanly (#6003)', () => {
+    const env = { ...process.env, ARCWARD_WAT2WASM: join(testDir, 'no-such-wat2wasm') };
+    const out = execFileSync(process.execPath, [buildScript, '--check'], { encoding: 'utf8', env });
+    expect(out).toContain('wasm check passed');
+    expect(out).toContain('wat2wasm absent');
+    expect(() => execFileSync(process.execPath, [buildScript], { stdio: 'pipe', env })).toThrow();
+  });
+
   it('matches pure-TS createEcologyGridTs bit-for-bit across all 5 ring presets and custom generators', () => {
     const cases: Array<{
       label: string;
