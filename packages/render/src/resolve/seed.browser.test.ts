@@ -14,6 +14,7 @@ import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { createPostPass } from '../post/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { ResolveHarness } from './harness.ts';
+import { buildResolveSeedWgsl } from './pass.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -92,18 +93,30 @@ describe('subgroup resolve -> post bloom seed & odd-Retina fusedQuarter (WebGPU)
     cleanups.push(() => expect(errors, 'WebGPU validation errors').toEqual([]));
 
     const hasSubgroup32 = supportsSubgroup32BloomSeed(device);
+    // Even smaller subgroups can validate the shader without dispatching it.
+    if (device.features.has('subgroups')) {
+      const code = buildResolveSeedWgsl(device.features.has('shader-f16'));
+      const info = await device.createShaderModule({ code }).getCompilationInfo();
+      expect(info.messages.filter((m) => m.type === 'error').map((m) => m.message)).toEqual([]);
+    }
 
     const cases = [
       // 4-aligned viewport (exact 1:1 quarter-res sample grid with unseeded csDownFused).
-      { w: 640, h: 512, maxMean: 0.05, maxPeak: 2 },
+      { w: 640, h: 512, scale: 1, maxMean: 0.05, maxPeak: 2 },
+      // Upscaling pairs can cover either one or two distinct source texels.
+      { w: 640, h: 512, scale: 0.75, maxMean: 0.05, maxPeak: 2 },
       // Odd-Retina-like viewport (both seeded csResolveSeed and unseeded odd fusedQuarter).
-      { w: 607, h: 515, maxMean: 1.0, maxPeak: 32 },
+      { w: 607, h: 515, scale: 1, maxMean: 1.0, maxPeak: 32 },
     ] as const;
 
     for (const c of cases) {
       const renderPassOutput = async (seeded: boolean) => {
         setResolveBloomSeedEnabled(seeded);
-        const harn = await ResolveHarness.create(device, { outputWidth: c.w, outputHeight: c.h });
+        const harn = await ResolveHarness.create(device, {
+          outputWidth: c.w,
+          outputHeight: c.h,
+          scale: c.scale,
+        });
         const post = createPostPass();
         await post.init(device, skyPresetById('tuned').spec);
         post.setDials({ autoExposure: false, manualExposure: 1.0, grain: 0, bloom: 0.35 });
@@ -178,7 +191,7 @@ describe('subgroup resolve -> post bloom seed & odd-Retina fusedQuarter (WebGPU)
       }
       const meanDiff = sumDiff / n;
       console.log(
-        `[seed.browser] ${c.w}x${c.h}: subgroups=${hasSubgroup32} seeded=${seededRun.seededFrames} consumed=${seededRun.bloomSeedFrames} meanDiff=${meanDiff.toFixed(4)}/255 maxDiff=${maxDiff}/255`,
+        `[seed.browser] ${c.w}x${c.h} scale=${c.scale}: subgroups=${hasSubgroup32} seeded=${seededRun.seededFrames} consumed=${seededRun.bloomSeedFrames} meanDiff=${meanDiff.toFixed(4)}/255 maxDiff=${maxDiff}/255`,
       );
       expect(meanDiff).toBeLessThan(c.maxMean);
       expect(maxDiff).toBeLessThanOrEqual(c.maxPeak);
