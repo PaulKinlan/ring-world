@@ -22,7 +22,7 @@ export type {
 } from './types.ts';
 
 /** Shipped survival items and recipes, discovered by folder scan. */
-const loadedSurvivalItems = loadSurvivalItemModules({
+const loadedSurvivalItems = /* @__PURE__ */ loadSurvivalItemModules({
   items: import.meta.glob('./items/*.json', { eager: true }),
   recipes: import.meta.glob('./recipes/*.json', { eager: true }),
 });

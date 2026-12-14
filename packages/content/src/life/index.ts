@@ -19,7 +19,7 @@ export {
 const EMPTY_INDICES: readonly number[] = Object.freeze([]);
 
 /** Loaded plant species files, discovered by folder scan and sorted by ASCII id. */
-export const loadedPlantSpecies: LoadedPlantSpecies = loadPlantSpecies(
+export const loadedPlantSpecies: LoadedPlantSpecies = /* @__PURE__ */ loadPlantSpecies(
   import.meta.glob('./plant-species/*.json', { eager: true }),
 );
 
