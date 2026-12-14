@@ -451,16 +451,16 @@ fn oneillNoise2(p: vec2<f32>) -> f32 {
   let i = vec2<i32>(pf);
   let f = p - pf;
   let u = f * f * (3.0 - 2.0 * f);
-  let x0 = bitcast<u32>(i.x);
-  let x1 = bitcast<u32>(i.x + 1);
-  let y0 = bitcast<u32>(i.y);
-  let y1 = bitcast<u32>(i.y + 1);
-  let s = 2.3283064365386963e-10;
-  let a = f32(oneillHash2u(vec2<u32>(x0, y0))) * s;
-  let b = f32(oneillHash2u(vec2<u32>(x1, y0))) * s;
-  let c = f32(oneillHash2u(vec2<u32>(x0, y1))) * s;
-  let d = f32(oneillHash2u(vec2<u32>(x1, y1))) * s;
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  let hx0 = bitcast<u32>(i.x) * 374761393u;
+  let hx1 = bitcast<u32>(i.x + 1) * 374761393u;
+  let hy0 = bitcast<u32>(i.y) * 668265263u + 1442695041u;
+  let hy1 = bitcast<u32>(i.y + 1) * 668265263u + 1442695041u;
+  var h = vec4<u32>(hx0 + hy0, hx1 + hy0, hx0 + hy1, hx1 + hy1);
+  h = (h ^ (h >> vec4<u32>(13u))) * 1274126177u;
+  h = h ^ (h >> vec4<u32>(16u));
+  let vals = vec4<f32>(h) * 2.3283064365386963e-10;
+  let rowMix = mix(vals.xz, vals.yw, vec2<f32>(u.x));
+  return mix(rowMix.x, rowMix.y, u.y);
 }
 
 fn oneillRingLine(rq: f32, targetR: f32, halfWidth: f32, aa: f32) -> f32 {
@@ -468,9 +468,11 @@ fn oneillRingLine(rq: f32, targetR: f32, halfWidth: f32, aa: f32) -> f32 {
   return 1.0 - smoothstep(halfWidth, halfWidth + aa, dist);
 }
 
-fn shadeOneillEndCap(
+// Unit-trig variant avoids redundant cos/sin(phi) and replaces sin(3*phi)/sin(9*phi) with Chebyshev polynomials.
+fn shadeOneillEndCapTrig(
   rqIn: f32,
-  phi: f32,
+  cp: f32,
+  sp: f32,
   capSideSign: f32,
   capOuter: bool,
   tCap: f32,
@@ -483,8 +485,6 @@ fn shadeOneillEndCap(
   tintRGB: vec3<f32>,
 ) -> vec3<f32> {
   let rq = clamp(rqIn, 0.0, 1.0);
-  let cp = cos(phi);
-  let sp = sin(phi);
   let aa = clamp(tCap * pixAng * 1.35, 0.0025, 0.055);
   let panel = oneillNoise2(vec2<f32>(cp * rq * 12.0 + 3.1, sp * rq * 12.0 - 1.7));
   let fine = oneillNoise2(vec2<f32>(cp * rq * 30.0 - 5.4, sp * rq * 30.0 + 2.9));
@@ -497,10 +497,12 @@ fn shadeOneillEndCap(
       oneillRingLine(rq, 0.93, 0.014, aa),
     ),
   );
-  let primarySpokeDist = abs(sin(3.0 * phi)) * max(rq, 0.08) * (1.0 / 3.0);
+  let sin3 = sp * (3.0 - 4.0 * sp * sp);
+  let primarySpokeDist = abs(sin3) * max(rq, 0.08) * (1.0 / 3.0);
   let primarySpokes =
     (1.0 - smoothstep(0.007, 0.007 + aa, primarySpokeDist)) * smoothstep(0.10, 0.16, rq);
-  let secondarySpokeDist = abs(sin(9.0 * phi)) * max(rq, 0.16) * (1.0 / 9.0);
+  let sin9 = sin3 * (3.0 - 4.0 * sin3 * sin3);
+  let secondarySpokeDist = abs(sin9) * max(rq, 0.16) * (1.0 / 9.0);
   let secondarySpokes =
     (1.0 - smoothstep(0.0035, 0.0035 + aa, secondarySpokeDist)) *
     smoothstep(0.22, 0.30, rq) *
@@ -537,7 +539,7 @@ fn shadeOneillEndCap(
     0.16,
     1.0,
   );
-  let axialBounce = exp(-rq * 2.4) * (0.14 + 0.38 * skyLight);
+  let axialBounce = exp2(-rq * 3.462468097) * (0.14 + 0.38 * skyLight);
   let diffuse = starCol * (sunVisible * capNdotL * 0.85 + skyLight * 0.22 + axialBounce);
   let ambient = tintRGB * vec3<f32>(0.025, 0.036, 0.058) * (0.25 + 0.75 * skyLight) +
     vec3<f32>(0.005, 0.007, 0.011);
@@ -548,6 +550,37 @@ fn shadeOneillEndCap(
   let hubCol = mix(starCol, vec3<f32>(0.96, 0.98, 1.0), 0.35) * (hubGlow * 1.45 * hubDay);
 
   return albedo * (diffuse + ambient) * (1.0 - hubDisc * 0.35) + hubCol;
+}
+
+fn shadeOneillEndCap(
+  rqIn: f32,
+  phi: f32,
+  capSideSign: f32,
+  capOuter: bool,
+  tCap: f32,
+  pixAng: f32,
+  sunVisible: f32,
+  skyLight: f32,
+  sunDirLocal: vec3<f32>,
+  localSunDir: vec3<f32>,
+  starCol: vec3<f32>,
+  tintRGB: vec3<f32>,
+) -> vec3<f32> {
+  return shadeOneillEndCapTrig(
+    rqIn,
+    cos(phi),
+    sin(phi),
+    capSideSign,
+    capOuter,
+    tCap,
+    pixAng,
+    sunVisible,
+    skyLight,
+    sunDirLocal,
+    localSunDir,
+    starCol,
+    tintRGB,
+  );
 }
 
 struct OneillWindowEval {
@@ -660,6 +693,118 @@ fn evalOneillWindowBand(
   }
 
   // Subtle armored-glass interior Fresnel tint across open deep-space glazing panes.
+  let glassTint = mix(vec3<f32>(0.08, 0.14, 0.22), tintRGB * 0.28, 0.5) * (0.35 + 0.65 * skyLight);
+  let glassCov: f32 = 0.09;
+  var col = mix(glassTint, mirrorCol, mirrorCov);
+  var cov = max(glassCov, mirrorCov);
+  col = mix(col, ribCol, frameCov);
+  cov = max(cov, frameCov);
+  return OneillWindowEval(clamp(cov, 0.0, 1.0), col, true);
+}
+
+// Fast land-strip evaluation for HifiSkyPass: only the structural retaining collar and opposite
+// mirror bounce apply when phase < 0.5 (avoids mirror raytrace and mullion setup on land pixels).
+fn evalOneillLandBand(
+  tRing: f32,
+  phase: f32,
+  bandPairs: f32,
+  pixAng: f32,
+  skyLight: f32,
+  starCol: vec3<f32>,
+  landCol: vec3<f32>,
+  sourcesLit: bool,
+) -> vec3<f32> {
+  let dp = clamp(tRing * pixAng * bandPairs * 0.16, 0.002, 0.08);
+  let borderDist = min(phase, 0.5 - phase);
+  let borderRib = 1.0 - smoothstep(0.015, 0.015 + dp, borderDist);
+  let ribLight = select(0.38 + 0.62 * skyLight, skyLight, sourcesLit);
+  let ribCol = vec3<f32>(0.34, 0.38, 0.44) * (starCol * ribLight + vec3<f32>(0.04, 0.05, 0.065));
+  let oppositeBounce = landCol * (1.0 + 0.12 * skyLight) + starCol * (0.012 * skyLight);
+  return mix(oppositeBounce, ribCol, borderRib);
+}
+
+// Fast window-strip evaluation for HifiSkyPass (phase >= 0.5): uses frame-precomputed mirror
+// state when sourcesLit is a specialized constant and skips mirror intersection when closed.
+fn evalOneillWindowStrip(
+  dir: vec3<f32>,
+  rc: f32,
+  u0OverR: f32,
+  halfWOverR: f32,
+  camSNorm: f32,
+  tRing: f32,
+  ringUNorm: f32,
+  scaled: f32,
+  phase: f32,
+  bandPairs: f32,
+  pixAng: f32,
+  skyLight: f32,
+  starCol: vec3<f32>,
+  tintRGB: vec3<f32>,
+  sourcesLit: bool,
+  mirrorOpen: f32,
+  mirrorCosTilt: f32,
+  mirrorHalfW: f32,
+) -> OneillWindowEval {
+  let dp = clamp(tRing * pixAng * bandPairs * 0.16, 0.002, 0.08);
+  let du = clamp(tRing * pixAng / max(halfWOverR, 1e-3), 0.002, 0.08);
+
+  let borderDist = min(1.0 - phase, phase - 0.5);
+  let borderRib = 1.0 - smoothstep(0.015, 0.015 + dp, borderDist);
+  let ribLight = select(0.38 + 0.62 * skyLight, skyLight, sourcesLit);
+  let ribCol = vec3<f32>(0.34, 0.38, 0.44) * (starCol * ribLight + vec3<f32>(0.04, 0.05, 0.065));
+
+  let winU = clamp((phase - 0.5) * 2.0, 0.0, 1.0);
+  let subS = abs(fract(winU * 6.0) - 0.5);
+  let subU = abs(fract((ringUNorm * 0.5 + 0.5) * 14.0) - 0.5);
+  let mullionS = (1.0 - smoothstep(0.025, 0.025 + dp * 4.0, subS)) * 0.72;
+  let mullionU = (1.0 - smoothstep(0.022, 0.022 + du * 7.0, subU)) * 0.58;
+  let frameCov = clamp(max(borderRib, max(mullionS, mullionU)), 0.0, 1.0);
+
+  var mirrorCov: f32 = 0.0;
+  var mirrorCol = vec3<f32>(0.0);
+  if (!sourcesLit || mirrorOpen > 0.001) {
+    let stripIdx = floor(scaled);
+    let sCenter = (stripIdx + 0.75) / bandPairs;
+    let phiCenter = (sCenter - camSNorm) * 6.2831853;
+    let winOutX = sin(phiCenter);
+    let winOutZ = -cos(phiCenter);
+    let winTangX = cos(phiCenter);
+    let winTangZ = sin(phiCenter);
+
+    let invSqrt2: f32 = 0.70710678;
+    let mN = vec3<f32>(-winOutX * invSqrt2, -invSqrt2, -winOutZ * invSqrt2);
+    let denom = dot(dir, mN);
+    if (denom < -1e-5) {
+      let hPt = vec3<f32>(winOutX, halfWOverR, winOutZ);
+      let camPt = vec3<f32>(0.0, u0OverR, -rc);
+      let tMirror = dot(hPt - camPt, mN) / denom;
+      if (tMirror > tRing) {
+        let dPt = camPt + dir * tMirror - hPt;
+        let tAlong = vec3<f32>(winOutX * invSqrt2, -invSqrt2, winOutZ * invSqrt2);
+        let mirrorLen = max(2.0 * halfWOverR, 1e-4);
+        let uPanel = dot(dPt, tAlong) / mirrorLen;
+        let halfWBase = select(max(tan(3.14159265 / (2.0 * bandPairs)), 0.12), mirrorHalfW, sourcesLit);
+        let halfW = halfWBase * (1.0 + 0.55 * max(uPanel, 0.0));
+        let vPanel = dot(dPt, vec3<f32>(winTangX, 0.0, winTangZ)) / halfW;
+        let mAA = clamp(tMirror * pixAng * 0.65, 0.004, 0.06);
+        let inU = smoothstep(0.0, mAA, uPanel) * (1.0 - smoothstep(1.0 - mAA, 1.0, uPanel));
+        let inV = 1.0 - smoothstep(1.0 - mAA, 1.0 + mAA, abs(vPanel));
+        let panelCov = clamp(inU * inV, 0.0, 1.0);
+        mirrorCov = select(panelCov, panelCov * mirrorOpen, sourcesLit);
+        if (mirrorCov > 0.001) {
+          let seamU = 1.0 - smoothstep(0.012, 0.012 + mAA * 2.0, abs(fract(uPanel * 10.0) - 0.5));
+          let seamV = 1.0 - smoothstep(0.015, 0.015 + mAA * 2.0, abs(fract((vPanel * 0.5 + 0.5) * 4.0) - 0.5));
+          let panelGrid = max(seamU, seamV) * 0.42;
+          let mirrorSpec = clamp(0.50 + 0.50 * (-denom), 0.35, 1.0);
+          let dayBoost = select(0.28 + 0.72 * clamp(skyLight, 0.0, 1.0), mirrorOpen * mirrorCosTilt, sourcesLit);
+          let metalTint = mix(vec3<f32>(0.94, 0.96, 1.0), starCol, 0.52);
+          mirrorCol = metalTint * (2.15 * mirrorSpec * dayBoost * (1.0 - panelGrid)) +
+            vec3<f32>(0.12, 0.15, 0.20) * panelGrid;
+        }
+      }
+    }
+  }
+
   let glassTint = mix(vec3<f32>(0.08, 0.14, 0.22), tintRGB * 0.28, 0.5) * (0.35 + 0.65 * skyLight);
   let glassCov: f32 = 0.09;
   var col = mix(glassTint, mirrorCol, mirrorCov);

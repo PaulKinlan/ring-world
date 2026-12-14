@@ -729,4 +729,155 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
       if (saved.GPUMapMode !== undefined) g.GPUMapMode = saved.GPUMapMode;
     }
   });
+
+  it('specializes HifiSky/Apply closed-cylinder band & full-cylinder-air pipelines and uploads 336 B precomputed uniforms when cylinder sources are active (#6262)', async () => {
+    expect(hifiSkyWgsl).toContain('override HSKY_HAS_BANDS: bool = false;');
+    expect(hifiSkyWgsl).toContain('override HSKY_FULL_CYL_AIR: bool = false;');
+    expect(hifiSkyWgsl).toContain('cylSkySurfaceLightPre(');
+    expect(hifiSkyWgsl).toContain('shadeOneillEndCapTrig(');
+    expect(hifiSkyWgsl).toContain('evalOneillLandBand(');
+    expect(hifiSkyWgsl).toContain('evalOneillWindowStrip(');
+    expect(hifiSkyWgsl).toContain('fn hskyFarAtmos(');
+    expect(applyWgsl).toContain('override HIFI_APPLY_CYL_SOURCES: bool = false;');
+    expect(applyWgsl).toContain('override HIFI_APPLY_FULL_CYL_AIR: bool = false;');
+    expect(applyWgsl).toContain('fn hifiApplyFastFarAtmos(');
+
+    stubWebGpuGlobals();
+    const syncDescs: GPURenderPipelineDescriptor[] = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      limits: { maxTextureDimension2D: 4096 },
+      createBuffer: ({ label, size }: GPUBufferDescriptor) => ({ label, size, destroy() {} }),
+      createTexture: ({ label }: { label?: string }) => ({
+        label,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        syncDescs.push(desc);
+        return {} as GPURenderPipeline;
+      },
+      queue: {
+        writeBuffer() {},
+        writeTexture() {},
+        onSubmittedWorkDone: async () => {},
+      },
+    } as unknown as GPUDevice;
+
+    const base = debugRing();
+    const bandedCapped: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      lightSources: [
+        {
+          kind: 'sun-through-windows',
+          bands: 6,
+          dayLengthS: 86_400,
+          phase: 0,
+          maxTiltRad: Math.PI / 4,
+        },
+      ],
+    };
+    const deepCapped: RingSpec = {
+      ...bandedCapped,
+      bands: 0,
+      radiusM: 8_000,
+      widthM: 50_000,
+      circumferenceM: 49_152,
+      lightSources: [
+        {
+          kind: 'axial-line',
+          powerWPerM: 60_000_000,
+          dayLengthS: 86_400,
+          phase: 0,
+        },
+      ],
+    };
+
+    const prepare = new AtmosphereHifiPass();
+    const sky = new HifiSkyPass(prepare);
+    try {
+      await prepare.init(device, bandedCapped);
+      await sky.init(device, bandedCapped);
+
+      const makeCtx = (ring: RingSpec) =>
+        ({
+          device,
+          encoder: {
+            beginComputePass: () => ({
+              setPipeline() {},
+              setBindGroup() {},
+              dispatchWorkgroups() {},
+              end() {},
+            }),
+            beginRenderPass: () => ({
+              setViewport() {},
+              setScissorRect() {},
+              setPipeline() {},
+              setBindGroup() {},
+              draw() {},
+              end() {},
+            }),
+            copyBufferToBuffer() {},
+          } as unknown as GPUCommandEncoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1280,
+          height: 720,
+          quality: 'high' as const,
+          timeS: 43_200,
+          dtS: 1 / 60,
+          frameIndex: 1,
+          origin: { absS: 0, u: 0, h: 0 },
+          view: { ...emptyViewState(), timeS: 43_200 },
+          ring,
+        }) as unknown as FrameContext;
+
+      // 1. Flag off -> scheme-lit upload stays 256 B while HSKY_HAS_BANDS & HSKY_FULL_CYL_AIR specialize.
+      prepare.encode(makeCtx(bandedCapped));
+      sky.encode(makeCtx(bandedCapped));
+      expect(sky.lastUploadedBytes).toBe(256);
+      expect(syncDescs.at(-1)?.fragment?.constants).toMatchObject({
+        HSKY_IS_CAPPED: 1,
+        HSKY_INSIDE_AIR: 1,
+        HSKY_HAS_BANDS: 1,
+        HSKY_FULL_CYL_AIR: 1,
+      });
+      expect(syncDescs.at(-1)?.fragment?.constants?.HSKY_CYL_SOURCES).toBeUndefined();
+
+      // 2. Flag on + banded cylinder -> uploads 336 B (sources + precomputed rows) and sets HSKY_CYL_SOURCES.
+      prepare.setRenderFlags(new Set(['cylinder-light-sources']));
+      sky.setRenderFlags(new Set(['cylinder-light-sources']));
+      prepare.encode(makeCtx(bandedCapped));
+      sky.encode(makeCtx(bandedCapped));
+      expect(sky.lastUploadedBytes).toBe(336);
+      expect(syncDescs.at(-1)?.fragment?.constants).toMatchObject({
+        HSKY_CYL_SOURCES: 1,
+        HSKY_HAS_BANDS: 1,
+        HSKY_FULL_CYL_AIR: 1,
+      });
+
+      // 3. Flag on + deep (unbanded) cylinder -> specializes HSKY_FULL_CYL_AIR without HSKY_HAS_BANDS.
+      prepare.encode(makeCtx(deepCapped));
+      sky.encode(makeCtx(deepCapped));
+      expect(syncDescs.at(-1)?.fragment?.constants?.HSKY_HAS_BANDS).toBeUndefined();
+      expect(syncDescs.at(-1)?.fragment?.constants?.HSKY_FULL_CYL_AIR).toBe(1);
+    } finally {
+      sky.destroy();
+      prepare.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
 });

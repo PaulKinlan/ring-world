@@ -9,8 +9,27 @@
 override HIFI_APPLY_INSIDE_AIR: bool = false;
 // Pipeline-overridable constant set to `true` on coalesced read-only-depth pipelines
 // (`depthCompare: 'not-equal'`, `depthWriteEnabled: false`, `out.pos.z = 0.0`) so sky pixels
-// (`depth == 0.0`) are rejected in hardware Early-Z before `@fragment` runs.
+// (`depth == 0.0`) are rejected in hardware Early-Z before `// Fast far-shell scattering twin of skyFarAtmosphere using exp2 (`log2(e) = 1.44269504`) and
+// zero in-scatter transcendentals when the far wall is unlit.
+fn hifiApplyFastFarAtmos(tau2: f32, tintRGB: vec3<f32>, starCol: vec3<f32>, farLit: f32) -> SkyAtmosResult {
+  let t = max(tau2, 0.0);
+  let t2 = exp2(-t * 1.44269504);
+  if (farLit <= 0.0) {
+    return SkyAtmosResult(t2, vec3<f32>(0.0));
+  }
+  let limbMix = 1.0 - exp2(-t * 0.93775178);
+  let baseLimb = tintRGB * vec3<f32>(0.72, 0.86, 1.0);
+  let limbCol = mix(baseLimb, vec3<f32>(0.42, 0.62, 0.96), limbMix);
+  let scatter = farLit * 0.22 * (1.0 - t2);
+  return SkyAtmosResult(t2, limbCol * starCol * scatter);
+}
+
+@fragment` runs.
 override HIFI_APPLY_HW_DEPTH: bool = false;
+// Closed-cylinder specializations (`AtmosphereHifiApplyPass`): skip unused light schemes and
+// exosphere air-exit / re-entry ray solver when the air shell fills the entire cylinder.
+override HIFI_APPLY_CYL_SOURCES: bool = false;
+override HIFI_APPLY_FULL_CYL_AIR: bool = false;
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> u: HifiAtmosUniforms;
@@ -113,6 +132,21 @@ fn hifiEvalNearAerial(screenUv: vec2<f32>, dir: vec3<f32>, dNearM: f32) -> SkyAt
   return SkyAtmosResult(clamp(tr, 0.0, 1.0), max(scat, vec3<f32>(0.0)));
 }
 
+// Fast far-shell scattering twin of skyFarAtmosphere using exp2 (`log2(e) = 1.44269504`) and
+// zero in-scatter transcendentals when the far wall is unlit.
+fn hifiApplyFastFarAtmos(tau2: f32, tintRGB: vec3<f32>, starCol: vec3<f32>, farLit: f32) -> SkyAtmosResult {
+  let t = max(tau2, 0.0);
+  let t2 = exp2(-t * 1.44269504);
+  if (farLit <= 0.0) {
+    return SkyAtmosResult(t2, vec3<f32>(0.0));
+  }
+  let limbMix = 1.0 - exp2(-t * 0.93775178);
+  let baseLimb = tintRGB * vec3<f32>(0.72, 0.86, 1.0);
+  let limbCol = mix(baseLimb, vec3<f32>(0.42, 0.62, 0.96), limbMix);
+  let scatter = farLit * 0.22 * (1.0 - t2);
+  return SkyAtmosResult(t2, limbCol * starCol * scatter);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (!HIFI_APPLY_INSIDE_AIR && (u.flags.y > 0.5 || u.slab0.x <= 0.0)) {
@@ -177,42 +211,49 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let a = dir.x * dir.x + dir.z * dir.z;
   let b = rc * dir.z;
-  let discAir = b * b - a * cAir;
 
   var dNearM: f32 = 0.0;
   var m2: f32 = 0.0;
 
-  if (HIFI_APPLY_INSIDE_AIR || (eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0)) {
-    if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
-      dNearM = max(dClip, 0.0);
-      // Same rule as hifi-sky.wgsl section 3, so terrain and the far arch agree: past the
-      // ray's highest point and past what the near lookup covers, the rest is far haze.
-      let dHigh = select(0.0, (b / max(a, 1e-12)) * R, b > 0.0 && a > 1e-12);
-      let dCovered = hifiNearCoveredDist(u.cam0.w, dir.z, airThicknessM);
-      m2 = max(0.0, dClip - max(dHigh, dCovered)) * invAirM;
-    } else {
-      let sd = sqrt(discAir);
-      let airMinusH = airThicknessM - u.cam0.w;
-      let twoMinusSum = 2.0 - airOverR - eh;
-      let dExit = (airMinusH * twoMinusSum) / max(b + sd, 1e-12);
-      dNearM = max(min(dExit, dClip), 0.0);
-      let dReenter = ((b + sd) / a) * R;
-      if (dClip > dReenter) {
-        m2 = (dClip - dReenter) * invAirM;
+  if (HIFI_APPLY_FULL_CYL_AIR) {
+    dNearM = max(dClip, 0.0);
+    let dHigh = select(0.0, (b / max(a, 1e-12)) * R, b > 0.0 && a > 1e-12);
+    let dCovered = hifiNearCoveredDist(u.cam0.w, dir.z, airThicknessM);
+    m2 = max(0.0, dClip - max(dHigh, dCovered)) * invAirM;
+  } else {
+    let discAir = b * b - a * cAir;
+    if (HIFI_APPLY_INSIDE_AIR || (eh > -0.1 && eh < airOverR && abs(u0Norm) <= 1.0)) {
+      if (b <= 0.0 || discAir <= 0.0 || a <= 1e-12) {
+        dNearM = max(dClip, 0.0);
+        // Same rule as hifi-sky.wgsl section 3, so terrain and the far arch agree: past the
+        // ray's highest point and past what the near lookup covers, the rest is far haze.
+        let dHigh = select(0.0, (b / max(a, 1e-12)) * R, b > 0.0 && a > 1e-12);
+        let dCovered = hifiNearCoveredDist(u.cam0.w, dir.z, airThicknessM);
+        m2 = max(0.0, dClip - max(dHigh, dCovered)) * invAirM;
+      } else {
+        let sd = sqrt(discAir);
+        let airMinusH = airThicknessM - u.cam0.w;
+        let twoMinusSum = 2.0 - airOverR - eh;
+        let dExit = (airMinusH * twoMinusSum) / max(b + sd, 1e-12);
+        dNearM = max(min(dExit, dClip), 0.0);
+        let dReenter = ((b + sd) / a) * R;
+        if (dClip > dReenter) {
+          m2 = (dClip - dReenter) * invAirM;
+        }
       }
-    }
-  } else if (eh >= airOverR && a > 1e-12 && discAir >= 0.0) {
-    let sd = sqrt(discAir);
-    if (cAir <= 0.0 || b > 0.0) {
-      let airMinusH = airThicknessM - u.cam0.w;
-      let twoMinusSum = 2.0 - airOverR - eh;
-      let dEnter = select(
-        ((b + sd) / a) * R,
-        ((-airMinusH) * twoMinusSum) / max(sd - b, 1e-12),
-        b <= 0.0,
-      );
-      if (dClip > dEnter) {
-        m2 = (dClip - dEnter) * invAirM;
+    } else if (eh >= airOverR && a > 1e-12 && discAir >= 0.0) {
+      let sd = sqrt(discAir);
+      if (cAir <= 0.0 || b > 0.0) {
+        let airMinusH = airThicknessM - u.cam0.w;
+        let twoMinusSum = 2.0 - airOverR - eh;
+        let dEnter = select(
+          ((b + sd) / a) * R,
+          ((-airMinusH) * twoMinusSum) / max(sd - b, 1e-12),
+          b <= 0.0,
+        );
+        if (dClip > dEnter) {
+          m2 = (dClip - dEnter) * invAirM;
+        }
       }
     }
   }
@@ -224,13 +265,27 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var T2: ff16 = ff16(1.0);
   var farScatter = fvec3(0.0);
   if (m2 > 0.0) {
-    let tHit = distM * in.fastCaps.w;
-    let phiHit = hifiFastAtan2(tHit * dir.x, -(tHit * dir.z - rc));
-    let hitSNorm = fract(u.cam1.x + phiHit * HIFI_INV_TWO_PI);
-    let hitUNorm = clamp(u0Norm + distM * dir.y * (2.0 / max(u.cam1.w, 1.0)), -1.0, 1.0);
-    let hitLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, hitSNorm, hitUNorm);
-    let surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
-    let farAtmos = skyFarAtmosphere(m2 * u.flags.x, u.cam0.xyz, u.star.xyz * HIFI_INV_SOLAR, surfaceLit);
+    var surfaceLit: f32;
+    if (HIFI_APPLY_CYL_SOURCES) {
+      if (u.light1.x < 2.0) {
+        // Lamp-only closed cylinder: uniform circumference lighting matches frame u.sun.
+        surfaceLit = max(u.sun.w, 0.0) * (0.35 + 0.65 * max(u.sun.z, 0.0));
+      } else {
+        let tHit = distM * in.fastCaps.w;
+        let phiHit = hifiFastAtan2(tHit * dir.x, -(tHit * dir.z - rc));
+        let hitSNorm = fract(u.cam1.x + phiHit * HIFI_INV_TWO_PI);
+        let cyl = cylSourcesLight(u.light1, u.light2, u.light3, hitSNorm, true);
+        surfaceLit = cyl.sunVisible * (0.35 + 0.65 * max(cyl.sunDirLocal.z, 0.0));
+      }
+    } else {
+      let tHit = distM * in.fastCaps.w;
+      let phiHit = hifiFastAtan2(tHit * dir.x, -(tHit * dir.z - rc));
+      let hitSNorm = fract(u.cam1.x + phiHit * HIFI_INV_TWO_PI);
+      let hitUNorm = clamp(u0Norm + distM * dir.y * (2.0 / max(u.cam1.w, 1.0)), -1.0, 1.0);
+      let hitLight = lightSampleAtVec4x4(u.light0, u.light1, u.light2, u.light3, hitSNorm, hitUNorm);
+      surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
+    }
+    let farAtmos = hifiApplyFastFarAtmos(m2 * u.flags.x, u.cam0.xyz, u.star.xyz * HIFI_INV_SOLAR, surfaceLit);
     let safeFarTr = select(1.0, clamp(farAtmos.transmittance, 0.0, 1.0), farAtmos.transmittance >= 0.0);
     let safeFarRgb = min(select(vec3<f32>(0.0), farAtmos.inScatter, farAtmos.inScatter >= vec3<f32>(0.0)), vec3<f32>(64.0));
     T2 = ff16(safeFarTr);

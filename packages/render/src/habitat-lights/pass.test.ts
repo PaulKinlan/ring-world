@@ -13,6 +13,7 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { skyPresetById } from '../sky/presets.ts';
 import * as localPassModule from './pass.ts';
 import defaultCreateHabitatLightsPass, {
   buildHabitatLightsShaderWgsl,
@@ -419,5 +420,75 @@ describe('HabitatLightsPass (Node)', () => {
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+  });
+
+  it('fast-skips closed cylinders during interior skyLight midday even on dark local beam strips, while keeping midnight and open-ring eclipse draws active', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    const fake = makeFakeDevice();
+    const pass = new HabitatLightsPass();
+    pass.setGroundSampler(() => 18.0);
+    pass.setRenderFlags(new Set(['cylinder-light-sources']));
+
+    const dayS = 86_400;
+    const cylBase = bandedCylinderRing();
+    const cylWithSources: RingSpec = {
+      ...cylBase,
+      lightSources: [
+        {
+          kind: 'sun-through-windows',
+          bands: 6,
+          dayLengthS: dayS,
+          phase: 0,
+          maxTiltRad: Math.PI / 4,
+        },
+      ],
+    };
+    await pass.init(fake.device, cylWithSources);
+
+    const view = emptyViewState();
+    view.h = 45;
+    view.fovRad = 1.2;
+    const winCamS = cylWithSources.circumferenceM * 0.25;
+    const makeCtx = (ring: RingSpec, timeS: number, s = winCamS): HifiFrameContext => ({
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...view, s, timeS },
+      origin: { absS: s, u: 0, h: 45 },
+      ring,
+      timeS,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    });
+
+    // Window strip at mirror noon has local beam sunVisible = 0, but scattered skyLight ~ 1.0 -> fast-skip!
+    pass.encode(makeCtx(cylWithSources, 0.5 * dayS));
+    expect(pass.stats.lastSkippedReason).toBe('daylight');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+
+    // Real midnight: skyLight = 0.02 and sunVisible = 0 -> night lights draw cleanly.
+    pass.encode(makeCtx(cylWithSources, 0));
+    expect(pass.stats.lastSkippedReason).toBe('none');
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    // Open ring (ends: 'rim') preserves raw sunVisible instead of using skyLight (e.g. civil twilight).
+    const orbitalOpen = skyPresetById('orbital').spec;
+    const periodS = orbitalOpen.light.orbital?.orbitalPeriodS ?? 86_400;
+    // Orbital twilight just after sunset: sunVisible == 0 while atmospheric skyLight remains high.
+    const sunsetAngle = Math.acos(Math.max(-0.04, -1));
+    await pass.setRing(orbitalOpen);
+    pass.encode(makeCtx(orbitalOpen, (sunsetAngle / (2 * Math.PI)) * periodS, 0));
+    expect(pass.stats.lastSkippedReason).toBe('none');
+
+    pass.destroy();
   });
 });

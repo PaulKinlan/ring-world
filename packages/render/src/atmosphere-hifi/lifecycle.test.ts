@@ -698,6 +698,8 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       createdPipelines.push({ label: desc.label ?? '', pipeline });
       return Promise.resolve(pipeline);
     };
+    mock.device.createRenderPipeline = (desc: GPURenderPipelineDescriptor) =>
+      ({ label: desc.label ?? '' }) as unknown as GPURenderPipeline;
 
     const usedPipelines: string[] = [];
     const prep = createAtmosphereHifiPass();
@@ -728,21 +730,48 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
       };
     };
 
-    // 1. Habitable altitude strictly inside air shell (debugRing has rimWallHeightM = 1000 m) -> specialized inside-air pipeline.
+    // 1. Habitable altitude strictly inside air shell (debugRing has rimWallHeightM = 1000 m) -> specialized inside-air ro-depth pipeline when standalone with depthView.
     apply.encode(makeCtxAt(0, 200));
-    // 2. Exosphere / at or above airThicknessM -> general pipeline.
+    // 2. Exosphere / at or above airThicknessM -> general ro-depth pipeline.
     apply.encode(makeCtxAt(0, 1000));
-    // 3. Outside rim wall (|u| > halfW) -> general pipeline.
+    // 3. Outside rim wall (|u| > halfW) -> general ro-depth pipeline.
     apply.encode(makeCtxAt(ring.widthM, 200));
-    // 4. Non-finite camera altitude -> safe fallback to general pipeline.
+    // 4. Non-finite camera altitude -> safe fallback to general ro-depth pipeline.
     apply.encode(makeCtxAt(0, Number.NaN));
 
     expect(usedPipelines).toEqual([
-      'atmo-hifi apply (inside-air)',
-      'atmo-hifi apply',
-      'atmo-hifi apply',
-      'atmo-hifi apply',
+      'atmo-hifi apply (inside-air) [ro-depth]',
+      'atmo-hifi apply [ro-depth]',
+      'atmo-hifi apply [ro-depth]',
+      'atmo-hifi apply [ro-depth]',
     ]);
+
+    // 5. Depthless sharedColorPass still routes cleanly to the depthless specialized pipelines.
+    const depthlessUsed: string[] = [];
+    const depthlessShared = {
+      encoder: {
+        setViewport() {},
+        setScissorRect() {},
+        setPipeline(p: GPURenderPipeline) {
+          depthlessUsed.push((p as unknown as { label?: string }).label ?? '');
+        },
+        setBindGroup() {},
+        draw() {},
+      } as unknown as GPURenderPassEncoder,
+      hasDepth: false,
+    };
+    const baseShared = makeFakeFrameCtx(mock.device, ring);
+    apply.encode({
+      ...(baseShared as HifiFrameContext),
+      view: { ...baseShared.view, u: 0, h: 200 },
+      sharedColorPass: depthlessShared,
+    });
+    apply.encode({
+      ...(baseShared as HifiFrameContext),
+      view: { ...baseShared.view, u: 0, h: 1000 },
+      sharedColorPass: depthlessShared,
+    });
+    expect(depthlessUsed).toEqual(['atmo-hifi apply (inside-air)', 'atmo-hifi apply']);
 
     apply.destroy();
     prep.destroy();
@@ -810,7 +839,8 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     expect(sharedScissors).toBe(1);
     expect(sharedDraws).toBe(3);
 
-    // 2. Depth-attached sharedColorPass or absent sharedColorPass: opens depthless standalone pass.
+    // 2. Writable-depth sharedColorPass opens depthless standalone pass, whereas absent sharedColorPass
+    // with depthView opens read-only-depth standalone pass for Early-Z and downstream coalescing (#6262).
     apply.encode({
       ...baseCtx,
       sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
@@ -818,7 +848,10 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     apply.encode(baseCtx);
     expect(beginDescs.length).toBe(2);
     expect(beginDescs[0]?.depthStencilAttachment).toBeUndefined();
-    expect(beginDescs[1]?.depthStencilAttachment).toBeUndefined();
+    expect(beginDescs[1]?.depthStencilAttachment).toEqual({
+      view: undefined,
+      depthReadOnly: true,
+    });
     expect(standaloneDraws).toBe(6);
     expect(standaloneEnds).toBe(2);
 
@@ -1523,6 +1556,53 @@ describe('render atmosphere / atmosphere-hifi / debug lifecycle & guards (#668)'
     } as HifiFrameContext);
     expect(beginDescs.length).toBe(1);
     expect(beginDescs[0]?.depthStencilAttachment).toBeUndefined();
+
+    // 4. Closed full-air cylinder with lightKind === 3 specializes HIFI_APPLY_CYL_SOURCES &
+    // HIFI_APPLY_FULL_CYL_AIR on both shared and standalone ro-depth passes (#6262).
+    const fullCylRing = {
+      ...ring,
+      ends: 'caps' as const,
+      radiusM: 8_000,
+      widthM: 50_000,
+      circumferenceM: 49_152,
+      lightSources: [
+        {
+          kind: 'axial-line' as const,
+          powerWPerM: 60_000_000,
+          dayLengthS: 86_400,
+          phase: 0,
+        },
+      ],
+    };
+    prep.setRenderFlags(new Set(['cylinder-light-sources']));
+    const cylPrepCtx = { ...makeFakeFrameCtx(mock.device, fullCylRing), timeS: 43_200 };
+    prep.encode(cylPrepCtx);
+
+    const cylSharedDescsBefore = createdSyncDescs.length;
+    apply.encode({
+      ...(cylPrepCtx as HifiFrameContext),
+      encoder: applyEnc,
+      sharedColorPass: roShared,
+    });
+    expect(createdSyncDescs.length).toBe(cylSharedDescsBefore + 1);
+    expect(createdSyncDescs.at(-1)?.fragment?.constants).toEqual({
+      HIFI_APPLY_INSIDE_AIR: 1,
+      HIFI_APPLY_HW_DEPTH: 1,
+      HIFI_APPLY_CYL_SOURCES: 1,
+      HIFI_APPLY_FULL_CYL_AIR: 1,
+    });
+
+    // Standalone apply without sharedColorPass attaches read-only depth for hardware Early-Z.
+    const standaloneDescsBefore = beginDescs.length;
+    apply.encode({
+      ...(cylPrepCtx as HifiFrameContext),
+      encoder: applyEnc,
+    });
+    expect(beginDescs.length).toBe(standaloneDescsBefore + 1);
+    expect(beginDescs.at(-1)?.depthStencilAttachment).toEqual({
+      view: undefined,
+      depthReadOnly: true,
+    });
 
     apply.destroy();
     prep.destroy();
