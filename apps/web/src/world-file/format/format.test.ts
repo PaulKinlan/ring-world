@@ -3,6 +3,7 @@
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import {
+  createGameSaveRegistry,
   createSaveRegistry,
   defineStorageSave,
   type SaveDefinition,
@@ -250,6 +251,36 @@ describe('round trip', () => {
       MINE['arcward:building:tessaly-dawn'],
     );
     expect(theirs.local.getItem('arcward.options.v1')).toBe(MINE['arcward.options.v1']);
+  });
+
+  it('merges every progress store by record and preserves existing atlas data (#5974)', async () => {
+    const key = 'arcward.atlas.v1';
+    const game = (local: Storage) =>
+      createGameSaveRegistry({ local, session: null, idb: null, opfsRoot: null, caches: null });
+    const local = fakeStorage({ [key]: '["mine"]' });
+    const registry = game(local);
+    const incoming = fakeStorage();
+    const file = () => exportWorld({ registry: game(incoming) });
+    const merge = () => importWorld(file(), { mode: 'merge', registry });
+    const empty = await merge();
+    expect(local.getItem(key)).toBe('["mine"]');
+    for (const save of registry.listSaves({ exportedOnly: true })) {
+      if (save.kind !== 'progress') continue;
+      expect(
+        empty.sections.find((section) => section.name === save.name),
+        save.name,
+      ).toMatchObject({ mode: 'merge', removed: 0 });
+    }
+    incoming.setItem(key, '["theirs"]');
+    incoming.setItem('arcward.fasttravel.v1', '[]');
+    const conflict = await merge();
+    expect(
+      conflict.sections.find((section) => section.name === 'ring-atlas-bookmarks'),
+    ).toMatchObject({ written: 0, kept: 1, removed: 0 });
+    expect(local.getItem(key)).toBe('["mine"]');
+    expect(local.getItem('arcward.fasttravel.v1')).toBe('[]');
+    await importWorld(file(), { mode: 'replace', registry });
+    expect(local.getItem(key)).toBe('["theirs"]');
   });
 
   it('include leaves sections out on the way in and on the way out', async () => {
