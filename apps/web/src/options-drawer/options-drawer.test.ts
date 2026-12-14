@@ -1648,4 +1648,14 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(baseOptionsPanel.hidden).toBe(false);
     expect(baseOptionsPanel.getAttribute('data-aw-suppressed-by')).toBeNull();
   });
+
+  it('stacks mobile trigger below visible top pills and enforces 44px coarse/mobile touch targets (#6082)', () => {
+    expect(OPTIONS_DRAWER_CSS).toContain('--aw-opt-o: 44px;');
+    expect(OPTIONS_DRAWER_CSS).toContain('--aw-opt-c: 40px;');
+    expect(OPTIONS_DRAWER_CSS).toContain('@media (pointer: coarse), (max-width: 640px)');
+    expect(OPTIONS_DRAWER_CSS).toContain('.aw-opt-search.aw-opt-search');
+    expect(OPTIONS_DRAWER_CSS).toContain('.aw-opt-fov-reset.aw-opt-fov-reset');
+    expect(OPTIONS_DRAWER_CSS).toContain('min-height: 44px;');
+    expect(OPTIONS_DRAWER_CSS).toContain('min-width: 44px;');
+  });
 });

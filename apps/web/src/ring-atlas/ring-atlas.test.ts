@@ -733,7 +733,7 @@ describe('apps/web/src/ring-atlas', () => {
     expect(ATLAS_CSS).toContain('box-sizing: border-box;');
     expect(ATLAS_CSS).toContain('@media (max-width: 600px)');
     expect(ATLAS_CSS).toContain('100dvh');
-    expect(ATLAS_CSS).toContain('min-height: 36px;');
+    expect(ATLAS_CSS).toContain('min-height: 44px;');
     expect(ATLAS_CSS).toContain('overflow-wrap: anywhere;');
     expect(ATLAS_CSS).not.toContain('!important');
   });
@@ -941,5 +941,15 @@ describe('apps/web/src/ring-atlas', () => {
     expect(ctrl.getBookmarks()).toHaveLength(1);
 
     ctrl.stop();
+  });
+
+  it('coordinates mobile trigger stacking and enforces 44px coarse/mobile interactive targets (#6082)', () => {
+    expect(ATLAS_CSS).toContain('top: 108px; --aw-atlas-base: 108px;');
+    expect(ATLAS_CSS).toContain('top: 152px; --aw-atlas-base: 152px;');
+    expect(ATLAS_CSS).toContain('top: 196px; --aw-atlas-base: 196px;');
+    expect(ATLAS_CSS).toContain('.aw-opt-trigger:not([hidden]):where(:not(#arcward-ui *))');
+    expect(ATLAS_CSS).toContain('.aw-cg-trigger:not([hidden])');
+    expect(ATLAS_CSS).toContain('@media (max-width: 600px), (pointer: coarse)');
+    expect(ATLAS_CSS).toContain('.aw-atlas-input, .aw-atlas-search-input { min-height: 44px; }');
   });
 });
