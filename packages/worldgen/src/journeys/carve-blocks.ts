@@ -21,33 +21,6 @@ export function resetProbeMemo(): void {
   memoGen.fill(0);
 }
 
-export function probeMemoLookup(
-  gen: number,
-  mKeyS: number,
-  mKeyU: number,
-): { slot: number; hit: boolean; pos: RingPos | null } | null {
-  const qs = Math.trunc(mKeyS * 16) | 0;
-  const qu = Math.trunc(mKeyU * 16) | 0;
-  const slot = ((Math.imul(qs, 0x9e37_79b1) ^ Math.imul(qu, 0x85eb_ca77)) >>> 0) & PROBE_MEMO_MASK;
-  if (memoGen[slot] === gen && memoWrappedS[slot] === mKeyS && memoU[slot] === mKeyU) {
-    const st = memoState[slot] as number;
-    if (st === MEMO_NULL) return { slot, hit: true, pos: null };
-    if (st === MEMO_HIT) {
-      return {
-        slot,
-        hit: true,
-        pos: {
-          ts0: memoTs0[slot] as number,
-          s: memoS[slot] as number,
-          u: mKeyU,
-          h: memoH[slot] as number,
-        },
-      };
-    }
-  }
-  return { slot, hit: false, pos: null };
-}
-
 export function probeMemoSlotIndex(mKeyS: number, mKeyU: number): number {
   const qs = Math.trunc(mKeyS * 16) | 0;
   const qu = Math.trunc(mKeyU * 16) | 0;
@@ -148,7 +121,7 @@ export function releaseCarveSessionSlots(gen: number): void {
  * Classifies whether any province water segment, lake, or gully can touch `[sLo, sHi] x [uLo, uHi]`
  * inside `set` (matching `carveInSet` semantics conservatively and allocation-free).
  */
-export function classifyBlockWater(
+function classifyBlockWater(
   set: CarveSet,
   C: number,
   sLo: number,

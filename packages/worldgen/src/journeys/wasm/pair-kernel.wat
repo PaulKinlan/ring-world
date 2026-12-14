@@ -5,8 +5,6 @@
 ;; Returns 1 on store to PAIR_OUT (mem[6928..6943]), or 0 on mixed terrace boundary (`hasTA != hasTB`).
 
 (module
-  (import "env" "dsin" (func $dsin (param f64) (result f64)))
-  (import "env" "dcos" (func $dcos (param f64) (result f64)))
   (memory (export "mem") 1 1)
 
   (global $prevIx (mut i32) (i32.const -2147483648))
@@ -307,13 +305,12 @@
       (else (call $clampUnit2 (f64x2.div (local.get $sumF2) (f64x2.splat (local.get $norm)))))))
 
   (func $evalBasePair (export "evalBasePair")
-    (param $ts0A f64) (param $sA f64) (param $uA f64)
-    (param $ts0B f64) (param $sB f64) (param $uB f64)
+    (param $ts0A f64) (param $sA f64) (param $uA f64) (param $bandA f64)
+    (param $ts0B f64) (param $sB f64) (param $uB f64) (param $bandB f64)
     (result i32)
     (local $tpA f64) (local $tpB f64) (local $sNormA f64) (local $sNormB f64)
     (local $uNorm2 v128) (local $uAbs2 v128) (local $uAbsSmooth2 v128) (local $yB2 v128)
-    (local $bp f64) (local $bandA f64) (local $bandB f64) (local $bandPhase f64) (local $bandAmp f64)
-    (local $bRaw2 v128) (local $macro2 v128) (local $vRim v128) (local $vMask v128)
+    (local $bp f64) (local $bRaw2 v128) (local $macro2 v128) (local $vRim v128) (local $vMask v128)
     (local $rimT2 v128) (local $rimS2 v128) (local $rimScale2 v128)
     (local $ampA f64) (local $ridgeA f64) (local $hasTA i32)
     (local $ampB f64) (local $ridgeB f64) (local $hasTB i32)
@@ -344,12 +341,6 @@
     (local.set $bp (f64.load offset=6784 (i32.const 0)))
     (local.set $uAbsSmooth2 (f64x2.sqrt (f64x2.add (f64x2.mul (local.get $uNorm2) (local.get $uNorm2)) (f64x2.splat (f64.const 0.0025)))))
     (local.set $yB2 (f64x2.mul (f64x2.add (local.get $uAbsSmooth2) (f64x2.mul (f64x2.splat (f64.load offset=6792 (i32.const 0))) (local.get $uNorm2))) (global.get $vTwo)))
-    (local.set $bandPhase (f64.load offset=6800 (i32.const 0)))
-    (local.set $bandAmp (f64.load offset=6808 (i32.const 0)))
-    (local.set $bandA (f64.mul (call $dcos (f64.add (f64.mul (f64x2.extract_lane 0 (local.get $uAbsSmooth2)) (f64.const 6.283185307179586)) (local.get $bandPhase))) (local.get $bandAmp)))
-    (if (f64.eq (local.get $uA) (local.get $uB))
-      (then (local.set $bandB (local.get $bandA)))
-      (else (local.set $bandB (f64.mul (call $dcos (f64.add (f64.mul (f64x2.extract_lane 1 (local.get $uAbsSmooth2)) (f64.const 6.283185307179586)) (local.get $bandPhase))) (local.get $bandAmp)))))
 
     (local.set $bRaw2
       (f64x2.add

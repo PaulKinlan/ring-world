@@ -3,7 +3,7 @@
 // synchronously on browser main threads, Web Workers, and Node, with transparent fallback to
 // `evalBaseHeightNormalisedTs` when WASM compilation is unavailable.
 import { dcos, dsin } from '@arcward/detmath';
-import type { RingContext } from '../../context/ring-context.ts';
+import { type RingContext, TERRACE_STRENGTH } from '../../context/ring-context.ts';
 import { resolveTerrainVersion } from '../../terrain/v2.ts';
 import {
   decodeWasmBase64,
@@ -17,6 +17,8 @@ import { PAIR_KERNEL_WASM_B64, PROBE_KERNEL_WASM_B64 } from './bytes.ts';
 
 const MAX_COORD_S = 1e14;
 const MAX_COORD_U = 1e9;
+const TWO_PI = 2 * Math.PI;
+const INV_TWO_PI = 1 / TWO_PI;
 export const EARLY_WATER_SENTINEL = -1e29;
 
 interface KernelTables {
@@ -34,19 +36,34 @@ interface KernelTables {
 }
 
 interface ProbeRuntime extends KernelTables {
+  readonly statusView: Int32Array;
+  readonly pCountView: Int32Array;
+  readonly provNw: Float64Array;
+  readonly provSi: Int32Array;
   evalBaseMaybeWater(
     ts0: number,
     s: number,
     u: number,
+    bandVal: number,
     waterThresh: number,
     b4: number,
     b6: number,
   ): number;
+  evalTerraceFinish(basePlusDelta: number, waterThresh: number, b4: number, b6: number): number;
 }
 
 interface PairRuntime extends KernelTables {
   readonly pairOut: Float64Array;
-  evalBasePair(ts0A: number, sA: number, uA: number, ts0B: number, sB: number, uB: number): number;
+  evalBasePair(
+    ts0A: number,
+    sA: number,
+    uA: number,
+    bandA: number,
+    ts0B: number,
+    sB: number,
+    uB: number,
+    bandB: number,
+  ): number;
 }
 
 let probeBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -101,9 +118,7 @@ function compileAndInstantiate(
       return null;
     }
     const mod = cachedMod ?? new WebAssembly.Module(bytes);
-    dsin(0);
-    dcos(0);
-    const instance = new WebAssembly.Instance(mod, { env: { dsin, dcos } });
+    const instance = new WebAssembly.Instance(mod);
     return { mod, instance };
   } catch {
     wasmUnavailable = true;
@@ -120,11 +135,23 @@ function getProbeRuntime(): ProbeRuntime | null {
   const exp = built.instance.exports as Record<string, unknown>;
   const mem = exp.mem as WebAssembly.Memory;
   const base = initKernelTables(exp, mem);
+  const { buffer } = mem;
   probeRt = {
     ...base,
+    statusView: new Int32Array(buffer, 6924, 1),
+    pCountView: new Int32Array(buffer, 6928, 1),
+    provNw: new Float64Array(buffer, 6656, 9),
+    provSi: new Int32Array(buffer, 6728, 9),
     evalBaseMaybeWater: exp.evalBaseMaybeWater as ProbeRuntime['evalBaseMaybeWater'],
+    evalTerraceFinish: exp.evalTerraceFinish as ProbeRuntime['evalTerraceFinish'],
   };
   return probeRt;
+}
+
+function computeBuilderBand(ctx: RingContext, u: number): number {
+  const uNorm = u * ctx.invHalfWidthM;
+  const uAbsSmooth = Math.sqrt(uNorm * uNorm + 0.0025);
+  return dcos(uAbsSmooth * TWO_PI + ctx.builderBandPhase) * ctx.builderBandAmp;
 }
 
 function getPairRuntime(): PairRuntime | null {
@@ -208,7 +235,23 @@ export function evalBaseMaybeWaterWasm(
   const rt = getProbeRuntime();
   if (rt === null || !ensureTables(rt, ctx)) return null;
   try {
-    return rt.evalBaseMaybeWater(ts0, s, u, waterThresh, b4, b6);
+    let h = rt.evalBaseMaybeWater(ts0, s, u, computeBuilderBand(ctx, u), waterThresh, b4, b6);
+    let status = rt.statusView[0] as number;
+    if (status === 2) {
+      const pCount = rt.pCountView[0] as number;
+      let terraceDelta = 0;
+      for (let i = 0; i < pCount; i++) {
+        const step = rt.styleTerrace[rt.provSi[i] as number] as number;
+        if (step > 0) {
+          const w = rt.provNw[i] as number;
+          terraceDelta += w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * h) / step));
+        }
+      }
+      h = rt.evalTerraceFinish(h + terraceDelta, waterThresh, b4, b6);
+      status = rt.statusView[0] as number;
+    }
+    if (status === 1) return EARLY_WATER_SENTINEL - 1;
+    return h;
   } catch {
     rt.lastCtx = null;
     return null;
@@ -217,7 +260,7 @@ export function evalBaseMaybeWaterWasm(
 
 /**
  * Evaluate two `(ts0, s, u)` points concurrently in `f64x2` SIMD (`outPair[0..1]`), returning false
- * if WASM is unavailable, coordinates exceed i32 bounds, or either point hits a terraced boundary.
+ * if WASM is unavailable, coordinates exceed i32 bounds, or either point hits a terraced province.
  */
 export function evalBasePairWasm(
   ctx: RingContext,
@@ -245,7 +288,9 @@ export function evalBasePairWasm(
   const rt = getPairRuntime();
   if (rt === null || !ensureTables(rt, ctx)) return false;
   try {
-    if (rt.evalBasePair(ts0A, sA, uA, ts0B, sB, uB) !== 1) return false;
+    const bandA = computeBuilderBand(ctx, uA);
+    const bandB = uA === uB ? bandA : computeBuilderBand(ctx, uB);
+    if (rt.evalBasePair(ts0A, sA, uA, bandA, ts0B, sB, uB, bandB) !== 1) return false;
     outPair[0] = rt.pairOut[0] as number;
     outPair[1] = rt.pairOut[1] as number;
     return true;
