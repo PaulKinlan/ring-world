@@ -44,12 +44,7 @@ const flag: FeatureFlag = {
   task: 'web-shared-worlds-bundle',
   defaultEnabled: true,
   sharedRouteOnly: true,
-  bootWorkerFlags: [
-    'shared-world-sync',
-    'shared-edits',
-    'explorer-avatars',
-    'shared-directory',
-  ],
+  bootWorkerFlags: ['shared-world-sync', 'shared-edits', 'explorer-avatars', 'shared-directory'],
   bootPorts: [
     { worker: 'render', token: '__arcwardExplorerAvatarsPort', unlessFlag: 'explorer-avatars' },
   ],

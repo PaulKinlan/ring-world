@@ -4,11 +4,7 @@
 // audio + accessibility cues). Heavy modules stay behind a lazy dynamic import so bare `/`
 // pays zero bundle bytes, zero worker overhead, and zero CPU cost.
 import type { FaunaController } from '../fauna/boot.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const FAUNA_FLAG = 'fauna';

@@ -3,11 +3,7 @@
 // thunder audio, and a dedicated MessagePort live sample bridge to `WeatherPass.setWeatherSample`
 // behind a lazy dynamic import so default page startup pays zero bundle bytes and zero CPU cost.
 import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { WeatherHudController } from '../weather/boot.ts';
 

@@ -4,11 +4,7 @@
 // Readout HUD (Shift+E) so default pages pay zero bundle bytes, zero worker overhead, and zero GPU draws.
 import type { EcologyHudController } from '../ecology/boot.ts';
 import { isExplicitFlag } from '../skeleton/explicit-flag.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical flag name matching `ECOLOGY_FLAG` in `@arcward/worldgen`. */

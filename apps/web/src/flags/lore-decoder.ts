@@ -3,11 +3,7 @@
 // and a dedicated MessagePort bridge into `InscriptionPass` behind a dynamic `import()` so
 // default `/` pages pay zero bundle bytes, zero worker overhead, and zero CPU cost.
 import type { LoreDecoderController } from '../lore-decoder/boot.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag gating builders' script decoder & site inscription scanning. */

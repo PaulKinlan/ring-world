@@ -6,11 +6,7 @@
 // Heavy code stays behind a dynamic import so default pages add zero bytes, CPU, and GPU work.
 import type { EchoStonesController } from '../echo-stones/boot.ts';
 import type { EchoStonesRenderRelay } from '../echo-stones/render-relay.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const ECHO_STONES_FLAG = 'echo-stones';

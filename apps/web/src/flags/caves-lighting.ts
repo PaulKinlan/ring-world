@@ -4,11 +4,7 @@
 // default `/` pages pay zero bundle bytes, zero CPU cost, and zero GPU cost.
 import type { App } from '../app.ts';
 import type { CavesLightingBootHandle } from '../caves-lighting/boot.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const CAVES_LIGHTING_FLAG = 'caves-lighting';

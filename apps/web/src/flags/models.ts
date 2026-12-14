@@ -4,11 +4,7 @@
 // worker over a dedicated MessagePort. Heavy code stays behind a dynamic `import()` so
 // default pages pay zero bundle, CPU, and GPU cost when the flag is off.
 import type { ModelsController } from '../models/boot.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const MODELS_FLAG = 'models';

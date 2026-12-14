@@ -3,11 +3,7 @@
 // bridge streaming placed parts into WebGPU `BuildingPass` behind a dynamic `import()`.
 import type { App } from '../app.ts';
 import type { BuildingBridgeController } from '../building/boot.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag gating Wave M4-C modular shelter construction. */

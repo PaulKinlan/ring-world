@@ -439,14 +439,12 @@ export async function collectFlagManifestEntries(
       defaults = { group, order };
     }
 
-    const bootPorts =
-      props.has('bootPorts')
-        ? await evalBootPorts(repoRoot, absPath, props.get('bootPorts'), astCache)
-        : undefined;
-    const bootWorkerFlags =
-      props.has('bootWorkerFlags')
-        ? await evalStringArray(repoRoot, absPath, props.get('bootWorkerFlags'), astCache)
-        : undefined;
+    const bootPorts = props.has('bootPorts')
+      ? await evalBootPorts(repoRoot, absPath, props.get('bootPorts'), astCache)
+      : undefined;
+    const bootWorkerFlags = props.has('bootWorkerFlags')
+      ? await evalStringArray(repoRoot, absPath, props.get('bootWorkerFlags'), astCache)
+      : undefined;
     const sharedRouteOnly =
       (await evalNodeValue(repoRoot, absPath, props.get('sharedRouteOnly'), astCache)) === true;
 
@@ -482,11 +480,7 @@ function isDefaultFlag(entry: DiscoveredFlagEntry): boolean {
  *   `keyboard-look`) so direct `startSkeleton()` callers honor them synchronously.
  */
 function isEagerBootConfigure(entry: DiscoveredFlagEntry): boolean {
-  return (
-    entry.hasConfigure &&
-    !entry.sharedRouteOnly &&
-    (isDefaultFlag(entry) || !entry.hasApply)
-  );
+  return entry.hasConfigure && !entry.sharedRouteOnly && (isDefaultFlag(entry) || !entry.hasApply);
 }
 
 function renderFlagListModule(entries: readonly DiscoveredFlagEntry[], exportName: string): string {

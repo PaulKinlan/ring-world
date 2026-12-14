@@ -3,11 +3,7 @@
 // into `DiggingPass` via a dynamic `import()` so bare `/` startup pays 0 B and 0 CPU.
 import type { App } from '../app.ts';
 import type { DiggingController } from '../digging/boot.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 /** Canonical query flag gating live M2 interactive terrain digging. */

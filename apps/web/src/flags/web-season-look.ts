@@ -4,11 +4,7 @@
 // default on high start (`living-ring`), skipped cleanly on `lowStart`, and toggleable via
 // `?flags=no-season-look`. Heavy code stays behind a dynamic import.
 import type { SeasonLookController } from '../season-look/boot.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export const SEASON_LOOK_FLAG = 'season-look';

@@ -4,11 +4,7 @@
 // depth-projected WebGPU decals via a dedicated MessagePort bridge, and private per-ring
 // OPFS/IndexedDB persistence. Heavy code stays behind a dynamic `import()` so default pages
 // pay zero bundle, CPU, and GPU cost.
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { WorldMarkingsController } from '../world-markings/boot.ts';
 

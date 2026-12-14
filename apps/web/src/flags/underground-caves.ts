@@ -5,11 +5,7 @@
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 
 export type {

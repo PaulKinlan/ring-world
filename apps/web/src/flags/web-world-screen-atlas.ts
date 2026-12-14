@@ -4,11 +4,7 @@
 // or preserves the ordinary atlas panel fallback cleanly.
 // Zero eager `@arcward/ui` or `@arcward/render` imports on bare `/`.
 import { obs } from '@arcward/obs';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { WorldScreensBootHandle } from '../world-screens/boot.ts';
 

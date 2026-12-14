@@ -3,11 +3,7 @@
 // GPU ride speed-line MessagePort bridge, and the dormant Transit Network HUD (KeyZ) only when
 // `?flags=transit` is active so default `/` page loads pay zero bundle/DOM/CPU/GPU cost.
 import type { App } from '../app.ts';
-import {
-  claimBootPort,
-  closeBootPortQuietly,
-  type FeatureFlag,
-} from '../skeleton/flag-helpers.ts';
+import { claimBootPort, closeBootPortQuietly, type FeatureFlag } from '../skeleton/flag-helpers.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
 import type { TransitBootHandle } from '../transit/boot.ts';
 
