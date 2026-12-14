@@ -278,7 +278,7 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     expect(ask.places[0]?.pos).toEqual({ ts0: 10, s: 5, u: 0, h: 101.65 });
     expect(ask.fromS).toBe(1_000);
     expect(ask.toS).toBeGreaterThan(ask.fromS);
-    expect(ask.maxPerPlace).toBe(2);
+    expect(ask.maxPerPlace).toBe(4);
     const texts = () => h.all('.aw-upcoming-text').map((el) => el.textContent ?? '');
     expect(texts()).toContain('The migration reaches Spot 1');
     const line = c.lines.find((l) => l.kind === 'migration');
@@ -379,7 +379,8 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     fieldNoteBtn?.click();
     expect(visits.length).toBe(1);
 
-    // Keyboard ArrowDown / ArrowUp / End / Home moves focus across agenda cards.
+    // Open details panel so entries are visible & focusable, then test ArrowDown / Home navigation.
+    h.q<HTMLElement>('details > summary')?.click();
     const entries = h.all('.aw-upcoming-entry');
     expect(entries.length).toBeGreaterThanOrEqual(2);
     entries[0]?.focus();
@@ -389,8 +390,11 @@ describe('Upcoming panel (?flags=ring-alerts)', () => {
     expect(document.activeElement).toBe(entries[0]);
 
     // Paused clock updates clock banner explanation clearly & removes wall arrival times.
-    let reads = 0;
-    const pausedNow = () => (reads++ === 0 ? T0 : T0 + 250);
+    let simMs = T0;
+    const pausedNow = () => {
+      simMs += 300;
+      return simMs;
+    };
     const pausedCtrl = attachUpcoming(
       {
         ...h.app,

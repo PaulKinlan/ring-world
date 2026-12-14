@@ -358,7 +358,7 @@ export function attachUpcoming(app: App, options: AttachUpcomingOptions = {}): U
       };
       app.sim?.send(message);
       panel.say(
-        hit.occ?.directionText
+        hit.occ?.directionText && hit.occ.directionText !== 'Here now'
           ? `Waypoint set on ${hit.label} (${hit.occ.directionText}).`
           : `Waypoint set on ${hit.label}.`,
       );
