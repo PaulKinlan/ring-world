@@ -174,9 +174,9 @@ fn evaluateTerrainSurfaceFar(
             (gMassif.x - sm_f(0.5)) * sm_f(0.26);
           albedo = clamp(albedo * (sm_f(1.0) + tonalDelta * tonalAmp), sm_v3(0.0), sm_v3(1.5));
           let cragSlope =
-            (gMidGrad * sm_f(0.14 * midGradFade) +
-              gFar.yz * sm_f(0.13) +
-              gMassif.yz * sm_f(0.09)) *
+            (gMidGrad * sm_f(0.10 * midGradFade) +
+              gFar.yz * sm_f(0.09) +
+              gMassif.yz * sm_f(0.06)) *
             sm_f(mix(0.38, 1.0, rockness) * geoVis * (1.0 - smoothstep(1200.0, farGradCutM, d)));
           localN = surfaceSafeNormalizeH(
             sm_v3(localN.x - cragSlope.x, localN.y - cragSlope.y, localN.z),
