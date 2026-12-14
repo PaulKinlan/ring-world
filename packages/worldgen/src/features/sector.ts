@@ -41,7 +41,12 @@ import {
   resolveFeatureOptionBBandPairs,
   resolveFeatureProfileForSpec,
 } from './profiles.ts';
-import { fillSectorBaseHeightsWasm } from './wasm/runtime.ts';
+import {
+  type CoarseCandidate,
+  collectSectorCandidates,
+  createCandidatePools,
+} from './sector-candidates.ts';
+import { fillAndScanSectorWasm } from './wasm/runtime.ts';
 
 export interface SectorBounds {
   readonly i: number;
@@ -51,16 +56,6 @@ export interface SectorBounds {
   readonly sEnd: number;
   readonly uStart: number;
   readonly uEnd: number;
-}
-
-interface CoarseCandidate {
-  readonly targetKind: FeatureKind;
-  readonly absS: number;
-  readonly u: number;
-  readonly metric: number;
-  /** For `'shore'` candidates: coordinates of the lowest adjacent submerged coarse cell for waterline bisection. */
-  readonly wetS?: number;
-  readonly wetU?: number;
 }
 
 interface RefinedCandidate {
@@ -76,10 +71,27 @@ interface RefinedCandidate {
 const TARGET_LATTICE_SAMPLES = 1500;
 const MAX_SECTOR_FEATURES = 24;
 const SECTOR_CACHE_LIMIT = 64;
+const MAX_CACHED_RINGS = 8;
 const sectorStencilScratch = new Float64Array(8);
+const sectorXsScratch = new Float64Array(128);
+const sectorYsScratch = new Float64Array(48);
+const sectorHeightsScratch = new Float64Array(128 * 48);
+const sectorColMaskScratch = new Uint8Array(128);
+const candidatePools = createCandidatePools();
 
-// Per-RingContext cache storing immutable SectorFeatures (never reads neighbouring sectors).
-const sectorFeatureCache = new WeakMap<RingContext, Map<string, SectorFeatures>>();
+// Bounded ring-scoped LRU cache storing immutable SectorFeatures (prevents WeakMap misses on
+// fresh RingContext objects while capping cross-ring residency to MAX_CACHED_RINGS * 64 entries).
+const ringSectorCache = new Map<string, Map<string, SectorFeatures>>();
+const customGenSectorCache = new WeakMap<RingContext, Map<string, SectorFeatures>>();
+let lastRingCacheKey = '';
+let lastRingCache: Map<string, SectorFeatures> | null = null;
+
+/** Clears the cross-context ring sector cache (for deterministic WASM vs TS parity tests). */
+export function clearSectorFeatureCacheForTest(): void {
+  ringSectorCache.clear();
+  lastRingCacheKey = '';
+  lastRingCache = null;
+}
 
 /** Compute deterministic bounds of sector `(i, j)` matching `docs/decisions/2026-12-08-sector-grid-geometry.md`. */
 export function sectorBoundsFor(spec: RingSpec, i: number, j: number): SectorBounds {
@@ -139,45 +151,38 @@ function sectorLatticeLayout(lenS: number, lenU: number) {
   return { nx, ny, stepS, stepU, coarseOctaves };
 }
 
-function insertDiverse(
-  buckets: Map<FeatureKind, CoarseCandidate[]>,
-  cand: CoarseCandidate,
-  capPerKind: number,
-  minSepSq: number,
-  circumferenceM: number,
-): void {
-  if (!Number.isFinite(cand.metric)) return;
-  const list = buckets.get(cand.targetKind);
-  if (!list) return;
-
-  for (let k = 0; k < list.length; k++) {
-    const existing = list[k] as CoarseCandidate;
-    const ds = shortestDeltaS(existing.absS, cand.absS, circumferenceM);
-    const du = cand.u - existing.u;
-    if (ds * ds + du * du < minSepSq) {
-      if (cand.metric > existing.metric) {
-        list[k] = cand;
-        list.sort((a, b) => b.metric - a.metric);
-      }
-      return;
-    }
-  }
-
-  if (list.length < capPerKind) {
-    list.push(cand);
-    list.sort((a, b) => b.metric - a.metric);
-  } else if (cand.metric > (list[list.length - 1] as CoarseCandidate).metric) {
-    list[list.length - 1] = cand;
-    list.sort((a, b) => b.metric - a.metric);
-  }
+function ringFeatureCacheKey(ctx: RingContext): string {
+  const s = ctx.spec;
+  return `${ctx.ringKey}|${s.circumferenceM}|${s.widthM}|${s.radiusM}|${s.ends ?? ''}|${s.bands ?? ''}|${s.generator ?? ''}|${ctx.halfWidthM}|${ctx.waterLevelM}|${ctx.tilesAround0}|${ctx.builderSeed}|${ctx.fbmSeed}|${ctx.ridgedSeed}|${ctx.provinceSeed}|${ctx.builderSeaOffset}|${ctx.provincePeriodS}`;
 }
 
-function getCache(ctx: RingContext): Map<string, SectorFeatures> {
-  let cache = sectorFeatureCache.get(ctx);
-  if (!cache) {
-    cache = new Map();
-    sectorFeatureCache.set(ctx, cache);
+function getCache(ctx: RingContext, hasCustomGen: boolean): Map<string, SectorFeatures> {
+  if (hasCustomGen) {
+    let cache = customGenSectorCache.get(ctx);
+    if (!cache) {
+      cache = new Map();
+      customGenSectorCache.set(ctx, cache);
+    }
+    return cache;
   }
+  const key = ringFeatureCacheKey(ctx);
+  if (key === lastRingCacheKey && lastRingCache !== null) {
+    return lastRingCache;
+  }
+  let cache = ringSectorCache.get(key);
+  if (cache) {
+    ringSectorCache.delete(key);
+    ringSectorCache.set(key, cache);
+  } else {
+    if (ringSectorCache.size >= MAX_CACHED_RINGS) {
+      const oldestKey = ringSectorCache.keys().next().value;
+      if (oldestKey !== undefined) ringSectorCache.delete(oldestKey);
+    }
+    cache = new Map();
+    ringSectorCache.set(key, cache);
+  }
+  lastRingCacheKey = key;
+  lastRingCache = cache;
   return cache;
 }
 
@@ -196,7 +201,8 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
     throw new RangeError('sectorFeatures: ctx must have valid finite positive ring bounds');
   }
   const bounds = sectorBoundsFor(ctx.spec, i, j);
-  const cache = getCache(ctx);
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const cache = getCache(ctx, customGen !== null);
   const cacheKey = `${bounds.i}/${bounds.j}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
@@ -207,23 +213,26 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
   const { nx, ny, stepS, stepU, coarseOctaves } = sectorLatticeLayout(lenS, lenU);
   const C = ctx.spec.circumferenceM;
 
-  // Sample coarse height lattice covering the interior of sector (i, j).
-  const heights = new Float64Array(nx * ny);
-  const xs = new Float64Array(nx);
-  const ys = new Float64Array(ny);
+  // Reuse module-level scratch buffers for the coarse lattice (never leaked across calls).
+  const heights = sectorHeightsScratch;
+  const xs = sectorXsScratch;
+  const ys = sectorYsScratch;
+  const colMask = sectorColMaskScratch;
+  const optionBBands = resolveFeatureOptionBBandPairs(ctx.spec);
   for (let ix = 0; ix < nx; ix++) {
-    xs[ix] = sStart + (ix + 0.5) * stepS;
+    const ax = sStart + (ix + 0.5) * stepS;
+    xs[ix] = ax;
+    colMask[ix] = optionBBands > 0 && isFeatureInOneillOptionBWindow(ctx.spec, ax) ? 1 : 0;
   }
   const rimPad = Math.min(4, ctx.halfWidthM * 0.5);
   for (let iy = 0; iy < ny; iy++) {
     ys[iy] = clamp(uStart + (iy + 0.5) * stepU, -ctx.halfWidthM + rimPad, ctx.halfWidthM - rimPad);
   }
 
-  const customGen = resolveNonDefaultGenerator(ctx.spec);
-  const optionBBands = resolveFeatureOptionBBandPairs(ctx.spec);
   const featureProfile = resolveFeatureProfileForSpec(ctx.spec);
   const shoreMaxHeightM = featureProfile ? featureProfile.shoreMaxHeightM : 240;
 
+  let wasmScan: ReturnType<typeof fillAndScanSectorWasm> = null;
   if (customGen !== null) {
     for (let iy = 0; iy < ny; iy++) {
       const u = ys[iy] as number;
@@ -233,240 +242,55 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
         heights[rowOff + ix] = customGen.heightAt(ctx, nPos.ts0, nPos.s, nPos.u);
       }
     }
-  } else if (!fillSectorBaseHeightsWasm(ctx, xs, ys, nx, ny, coarseOctaves, heights)) {
-    for (let iy = 0; iy < ny; iy++) {
-      const u = ys[iy] as number;
-      const rowOff = iy * nx;
-      for (let ix = 0; ix < nx; ix++) {
-        const nPos = makeNormPos(ctx, xs[ix] as number, u, 0);
-        heights[rowOff + ix] = evalBaseHeightNormalised(
-          ctx,
-          nPos.ts0,
-          nPos.s,
-          nPos.u,
-          coarseOctaves,
-        );
-      }
-    }
-  }
-
-  const minSepM = Math.max(250, Math.min(lenS, lenU) * 0.045);
-  const minSepSq = minSepM * minSepM;
-  const buckets = new Map<FeatureKind, CoarseCandidate[]>([
-    ['peak', []],
-    ['ridge', []],
-    ['canyon', []],
-    ['basin', []],
-    ['vista', []],
-    ['shore', []],
-  ]);
-  const steepCells: CoarseCandidate[] = [];
-  const steepBucket = new Map<FeatureKind, CoarseCandidate[]>([['waterfall', steepCells]]);
-
-  const capPerKind = 4;
-  for (let iy = 1; iy < ny - 1; iy++) {
-    const rowOff = iy * nx;
-    const u = ys[iy] as number;
-    for (let ix = 1; ix < nx - 1; ix++) {
-      if (optionBBands > 0 && isFeatureInOneillOptionBWindow(ctx.spec, xs[ix] as number)) continue;
-      const h0 = heights[rowOff + ix] as number;
-      if (h0 <= ctx.waterLevelM - 45) continue;
-
-      const hE = heights[rowOff + ix + 1] as number;
-      const hW = heights[rowOff + ix - 1] as number;
-      const hN = heights[rowOff + nx + ix] as number;
-      const hS = heights[rowOff - nx + ix] as number;
-      const hNE = heights[rowOff + nx + ix + 1] as number;
-      const hNW = heights[rowOff + nx + ix - 1] as number;
-      const hSE = heights[rowOff - nx + ix + 1] as number;
-      const hSW = heights[rowOff - nx + ix - 1] as number;
-
-      const absS = xs[ix] as number;
-      const hMean = (hE + hW + hN + hS) * 0.25;
-      const wallMax = Math.max(hE, hW, hN, hS, hNE, hNW, hSE, hSW);
-      const minNeigh = Math.min(hE, hW, hN, hS, hNE, hNW, hSE, hSW);
-
-      const kS = hE - 2 * h0 + hW;
-      const kU = hN - 2 * h0 + hS;
-      const kSU = 0.25 * (hNE - hNW - hSE + hSW);
-      const trace = kS + kU;
-      const diff = kS - kU;
-      const disc = Math.sqrt(diff * diff + 4 * kSU * kSU);
-      const lamMin = 0.5 * (trace - disc);
-      const lamMax = 0.5 * (trace + disc);
-
-      // Peak: high local maximum on land.
-      if (h0 > -5 && h0 >= Math.max(hE, hW, hN, hS)) {
-        const prom = h0 - minNeigh;
-        insertDiverse(
-          buckets,
-          { targetKind: 'peak', absS, u, metric: h0 * 0.35 + prom * 1.4 },
-          capPerKind,
-          minSepSq,
-          C,
-        );
-      }
-
-      // Ridge: elongated spine with strong negative cross-curvature.
-      if (h0 > -10 && lamMin < 0 && Math.abs(lamMax) <= Math.abs(lamMin) * 0.65) {
-        const ridgeMetric = (h0 - hMean) * 0.8 + -lamMin * 0.45 + Math.max(0, h0) * 0.08;
-        insertDiverse(
-          buckets,
-          { targetKind: 'ridge', absS, u, metric: ridgeMetric },
-          capPerKind,
-          minSepSq,
-          C,
-        );
-      }
-
-      // Canyon: deep trough bounded by tall walls across one axis while floor stays dry/near-dry.
-      const axisPairS = Math.min(hE, hW) - h0;
-      const axisPairU = Math.min(hN, hS) - h0;
-      const gorgeDrop = Math.max(axisPairS, axisPairU);
-      if (h0 > -25 && lamMax > 0 && gorgeDrop > 4) {
-        const canyonMetric = gorgeDrop * 1.3 + (wallMax - h0) * 0.4 + lamMax * 0.25;
-        insertDiverse(
-          buckets,
-          { targetKind: 'canyon', absS, u, metric: canyonMetric },
-          capPerKind,
-          minSepSq,
-          C,
-        );
-      }
-
-      // Basin: depressed dry bowl below surrounding average elevation.
-      if (h0 > -15 && h0 <= Math.min(hE, hW, hN, hS) + 12 && hMean - h0 > 4) {
-        const basinMetric = (hMean - h0) * 1.25 + Math.max(0, lamMin) * 0.3;
-        insertDiverse(
-          buckets,
-          { targetKind: 'basin', absS, u, metric: basinMetric },
-          capPerKind,
-          minSepSq,
-          C,
-        );
-      }
-
-      // Vista: elevated overlook above lower ground nearby.
-      if (h0 > 5 && h0 - minNeigh > 8) {
-        const vistaMetric = (h0 - minNeigh) * 0.9 + Math.max(0, h0 - hMean) * 0.5;
-        insertDiverse(
-          buckets,
-          { targetKind: 'vista', absS, u, metric: vistaMetric },
-          capPerKind,
-          minSepSq,
-          C,
-        );
-      }
-
-      // Shore: coastal headland, cliff, or beach bordering submerged seabed on the coarse grid.
-      if (h0 > ctx.waterLevelM - 8 && minNeigh <= ctx.waterLevelM) {
-        const wl = ctx.waterLevelM;
-        const xE = xs[ix + 1] as number;
-        const xW = xs[ix - 1] as number;
-        const yN = ys[iy + 1] as number;
-        const yS = ys[iy - 1] as number;
-        let wetCount = 0;
-        let wetH = Number.POSITIVE_INFINITY;
-        let wetS = absS;
-        let wetU = u;
-        if (hE <= wl) {
-          wetCount++;
-          if (hE < wetH) {
-            wetH = hE;
-            wetS = xE;
-            wetU = u;
-          }
-        }
-        if (hW <= wl) {
-          wetCount++;
-          if (hW < wetH) {
-            wetH = hW;
-            wetS = xW;
-            wetU = u;
-          }
-        }
-        if (hN <= wl) {
-          wetCount++;
-          if (hN < wetH) {
-            wetH = hN;
-            wetS = absS;
-            wetU = yN;
-          }
-        }
-        if (hS <= wl) {
-          wetCount++;
-          if (hS < wetH) {
-            wetH = hS;
-            wetS = absS;
-            wetU = yS;
-          }
-        }
-        if (hNE <= wl) {
-          wetCount++;
-          if (hNE < wetH) {
-            wetH = hNE;
-            wetS = xE;
-            wetU = yN;
-          }
-        }
-        if (hNW <= wl) {
-          wetCount++;
-          if (hNW < wetH) {
-            wetH = hNW;
-            wetS = xW;
-            wetU = yN;
-          }
-        }
-        if (hSE <= wl) {
-          wetCount++;
-          if (hSE < wetH) {
-            wetH = hSE;
-            wetS = xE;
-            wetU = yS;
-          }
-        }
-        if (hSW <= wl) {
-          wetCount++;
-          if (hSW < wetH) {
-            wetH = hSW;
-            wetS = xW;
-            wetU = yS;
-          }
-        }
-        const headlandRelief = Math.min(220, Math.max(0, h0 - wl));
-        const shoreMetric =
-          wetCount * 18 + headlandRelief * 0.65 + Math.max(0, h0 - minNeigh) * 0.25;
-        insertDiverse(
-          buckets,
-          { targetKind: 'shore', absS, u, metric: shoreMetric, wetS, wetU },
-          capPerKind,
-          minSepSq,
-          C,
-        );
-      }
-
-      // Track top 3 steep elevated dry slopes for fine-lattice waterfall discovery on large rings.
-      if (h0 > ctx.waterLevelM + 20) {
-        const slopeDrop = Math.max(Math.abs(hE - hW), Math.abs(hN - hS));
-        if (slopeDrop > 45) {
-          insertDiverse(
-            steepBucket,
-            { targetKind: 'waterfall', absS, u, metric: slopeDrop + h0 * 0.15 },
-            3,
-            minSepSq,
-            C,
+  } else {
+    wasmScan = fillAndScanSectorWasm(ctx, xs, ys, colMask, nx, ny, coarseOctaves, heights);
+    if (wasmScan === null) {
+      for (let iy = 0; iy < ny; iy++) {
+        const u = ys[iy] as number;
+        const rowOff = iy * nx;
+        for (let ix = 0; ix < nx; ix++) {
+          const nPos = makeNormPos(ctx, xs[ix] as number, u, 0);
+          heights[rowOff + ix] = evalBaseHeightNormalised(
+            ctx,
+            nPos.ts0,
+            nPos.s,
+            nPos.u,
+            coarseOctaves,
           );
         }
       }
     }
   }
 
+  const minSepM = Math.max(250, Math.min(lenS, lenU) * 0.045);
+  const minSepSq = minSepM * minSepM;
+  collectSectorCandidates(
+    candidatePools,
+    wasmScan,
+    ctx.waterLevelM,
+    heights,
+    xs,
+    ys,
+    colMask,
+    nx,
+    ny,
+    minSepSq,
+    C,
+  );
+
   // Gather candidate pool cleanly in canonical kind order.
   const pool: CoarseCandidate[] = [];
-  for (const kind of ['peak', 'ridge', 'canyon', 'basin', 'vista', 'shore'] as const) {
-    const arr = buckets.get(kind) ?? [];
-    for (const c of arr) pool.push(c);
+  for (const arr of [
+    candidatePools.peak,
+    candidatePools.ridge,
+    candidatePools.canyon,
+    candidatePools.basin,
+    candidatePools.vista,
+    candidatePools.shore,
+  ]) {
+    for (let aIdx = 0; aIdx < arr.length; aIdx++) pool.push(arr[aIdx] as CoarseCandidate);
   }
+  const steepCells = candidatePools.steep;
 
   // Refine candidates at full TERRAIN_OCTAVES and confirm dry standability.
   const refineSpan = clamp(Math.min(stepS, stepU) * 0.3, 80, 1200);
@@ -525,15 +349,11 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
     // Tiny hill-climb for peaks so landmark lands cleanly near a standable crest.
     if (cand.targetKind === 'peak') {
       const climbR = Math.min(stepS, stepU) * 0.12;
-      const offsets = [
-        [climbR, 0],
-        [-climbR, 0],
-        [0, climbR],
-        [0, -climbR],
-      ];
-      for (const [ds, du] of offsets) {
-        const cs = clamp(probe.absS + (ds as number), sSafeMin, sSafeMax);
-        const cu = clamp(probe.pos.u + (du as number), uSafeMin, uSafeMax);
+      for (let d = 0; d < 4; d++) {
+        const ds = d === 0 ? climbR : d === 1 ? -climbR : 0;
+        const du = d === 2 ? climbR : d === 3 ? -climbR : 0;
+        const cs = clamp(probe.absS + ds, sSafeMin, sSafeMax);
+        const cu = clamp(probe.pos.u + du, uSafeMin, uSafeMax);
         if (baseHeightAtAbs(ctx, cs, cu, 10) <= probe.pos.h) continue;
         const up = probeStandableAbs(ctx, cs, cu);
         if (up && up.pos.h > probe.pos.h) {
@@ -582,10 +402,10 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
     let finalKind = analysis.kind;
     let baseScore = analysis.baseScore;
     if (cand.targetKind === 'shore') {
-      const stencilNeigh = [hE, hW, hN, hS, hNE, hNW, hSE, hSW];
       let wetCount = 0;
+      const stencilLimit = ctx.waterLevelM + 2;
       for (let ni = 0; ni < 8; ni++) {
-        if ((stencilNeigh[ni] as number) <= ctx.waterLevelM + 2) wetCount++;
+        if ((sectorStencilScratch[ni] as number) <= stencilLimit) wetCount++;
       }
       const nearWaterM =
         wetCount > 0
