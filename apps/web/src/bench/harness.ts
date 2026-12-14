@@ -145,6 +145,11 @@ export function runBench(
         await waitWorkerHistFlush(collector, WORKER_HIST_FLUSH_MS + 300, ac.signal);
       }
       throwIfStopped();
+      if (scene.id === 'great-journey') {
+        const { measureGreatJourney } = await import('./great-journey.ts');
+        throwIfStopped();
+        collector.write(measureGreatJourney(), app.hub.ctx);
+      }
       app.hub.flush();
 
       return collector.summary({
