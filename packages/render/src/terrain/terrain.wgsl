@@ -21,6 +21,8 @@ override TER_HAS_WATER: bool = true;
 override TER_HAS_RIM_FACE: bool = true;
 override TER_HAS_FAR_OCEAN_REFL: bool = true;
 override TER_HAS_MAT_FOOTPRINT: bool = true;
+override TER_HAS_SMOOTH_SLOPE: bool = true;
+override TER_LOW_QUALITY: bool = false;
 
 const TERRAIN_HDR_CAP: f32 = 32.0;
 
@@ -50,8 +52,10 @@ struct TileInstance {
   // x: morphStart (m); y: morphEnd (m); z: refH (m); w: periodic 4096 m u-origin anchor
   morphParams: vec4<f32>,
   // x: texture array layer; y: selected tile level; z: resident tile level;
-  // w: bit 31 = hasParent, bit 30 = coarseMesh, bit 29 = parentIsCoarse, bit 28 = residentIsCoarse,
-  //    bits 2..27 = parentLayer, bit 1 = subU, bit 0 = subS
+  // w: bit 31 = hasParent, bit 30 = coarseMesh (33x33), bit 29 = parentIsCoarse (33x33),
+  //    bit 28 = residentIsCoarse (33x33), bit 27 = parentIsFarCoarse (17x17),
+  //    bit 26 = farCoarseMesh (17x17), bit 25 = residentIsFarCoarse (17x17),
+  //    bits 2..24 = parentLayer, bit 1 = subU, bit 0 = subS
   tileInfo: vec4<u32>,
 };
 
@@ -102,8 +106,8 @@ struct VOut {
   // Camera-relative tangent (ds, du) in metres for exact digging cutout discard (DCE'd when !TER_HAS_DIG_CUTOUT)
   @location(6) digSU: vec2<f32>,
   // x: rimFaceSign (+1 North rim skirt bottom, -1 South rim skirt bottom, 0 elsewhere),
-  // y: finalH (m), z: terrain crest height h (m), w: rimSlabDepthM (m)
-  @location(7) rimState: vec4<f32>,
+  // y: finalH (m), z: terrain crest height h (m)
+  @location(7) rimState: vec3<f32>,
 };
 
 fn isInDigCutout(su: vec2<f32>, h: f32) -> bool {
@@ -305,9 +309,9 @@ fn sampleHeight(
   return mix(mix(s00, s10, bx), mix(s01, s11, bx), by);
 }
 
-// Evaluates surface height and water mask on the stride-2 33x33 coarse triangle mesh
-// (diagonal (0,0)->(1,1)) with per-coarse-corner water suppression so morph targets at
-// fine/coarse LOD boundaries match the adjacent coarse triangle edges across the fade band.
+// Evaluates surface height and water mask on the stride-2 (33x33) or stride-4 (17x17) coarse
+// triangle mesh (diagonal (0,0)->(1,1)) with per-coarse-corner water suppression so morph targets
+// at LOD transitions match the adjacent coarse triangle edges across the fade band.
 fn sampleCoarseHeight(
   uv: vec2<f32>,
   layer: u32,
@@ -316,12 +320,16 @@ fn sampleCoarseHeight(
   originU: f32,
   stepM: f32,
   suppressBefore: f32,
+  coarseStep: i32,
 ) -> vec3<f32> {
+  let stepF = f32(coarseStep);
+  let invStep = 1.0 / stepF;
+  let maxC = 64 - coarseStep;
   let pg = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 64.0;
-  let cx = min(i32(floor(pg.x * 0.5)) * 2, 62);
-  let cy = min(i32(floor(pg.y * 0.5)) * 2, 62);
-  let u = (pg.x - f32(cx)) * 0.5;
-  let v = (pg.y - f32(cy)) * 0.5;
+  let cx = min(i32(floor(pg.x * invStep)) * coarseStep, maxC);
+  let cy = min(i32(floor(pg.y * invStep)) * coarseStep, maxC);
+  let u = (pg.x - f32(cx)) * invStep;
+  let v = (pg.y - f32(cy)) * invStep;
   let ix = cx + 1;
   let iy = cy + 1;
   let l = i32(layer);
@@ -339,36 +347,36 @@ fn sampleCoarseHeight(
     return s00;
   }
   let s11 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix + 2, iy + 2), l, 0).r,
+    textureLoad(heightTex, vec2<i32>(ix + coarseStep, iy + coarseStep), l, 0).r,
     waterLevel,
     originS,
     originU,
     stepM,
-    cx + 2,
-    cy + 2,
+    cx + coarseStep,
+    cy + coarseStep,
     suppressBefore,
   );
   if (u >= v) {
     let s10 = resolveWaterCorner(
-      textureLoad(heightTex, vec2<i32>(ix + 2, iy), l, 0).r,
+      textureLoad(heightTex, vec2<i32>(ix + coarseStep, iy), l, 0).r,
       waterLevel,
       originS,
       originU,
       stepM,
-      cx + 2,
+      cx + coarseStep,
       cy,
       suppressBefore,
     );
     return s00 + u * (s10 - s00) + v * (s11 - s10);
   }
   let s01 = resolveWaterCorner(
-    textureLoad(heightTex, vec2<i32>(ix, iy + 2), l, 0).r,
+    textureLoad(heightTex, vec2<i32>(ix, iy + coarseStep), l, 0).r,
     waterLevel,
     originS,
     originU,
     stepM,
     cx,
-    cy + 2,
+    cy + coarseStep,
     suppressBefore,
   );
   return s00 + v * (s01 - s00) + u * (s11 - s01);
@@ -702,12 +710,14 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let morphDist = length(vec3<f32>(rawDs, rawDu, refH - camH));
   let morph = clamp((morphDist - morphStart) / max(1e-4, morphEnd - morphStart), 0.0, 1.0);
 
-  // CDLOD morph: odd grid coordinates (stride 1) or 4k+2 coordinates (stride 2 coarse)
-  // slide smoothly toward the parent level's even coarse grid coordinates.
+  // CDLOD morph: odd grid coordinates (stride 1), 4k+2 (stride 2 coarse), or 8k+4 (stride 4 farCoarse)
+  // slide smoothly toward the parent level's coarser grid coordinates.
   let packedParent = tile.tileInfo.w;
-  let isCoarse = (packedParent & 0x40000000u) != 0u;
-  let invPeriod = select(0.5, 0.25, isCoarse);
-  let period = select(2.0, 4.0, isCoarse);
+  let isFarCoarse = (packedParent & 0x04000000u) != 0u;
+  let isCoarse = isFarCoarse || (packedParent & 0x40000000u) != 0u;
+  let meshStep = select(select(1, 2, isCoarse), 4, isFarCoarse);
+  let invPeriod = select(select(0.5, 0.25, isCoarse), 0.125, isFarCoarse);
+  let period = select(select(2.0, 4.0, isCoarse), 8.0, isFarCoarse);
   let fracPart = fract(in.gridPos.xy * invPeriod) * period;
   let morphedGrid = in.gridPos.xy - fracPart * morph;
   let morphedNorm = morphedGrid * invQuads;
@@ -729,9 +739,13 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   let resOriginU = tileOriginU - (uvOff.y * invUvScale) * edgeM;
   let resStepM = (edgeM * invUvScale) * invQuads;
   let atlasUv = uvOff + vec2<f32>(morphedNorm.x, sampleNormU) * uvScale;
-  let residentIsCoarse = (packedParent & 0x10000000u) != 0u;
+  let residentStep = select(
+    select(1, 2, (packedParent & 0x10000000u) != 0u),
+    4,
+    (packedParent & 0x02000000u) != 0u,
+  );
   var surface: vec3<f32>;
-  if (residentIsCoarse && !isCoarse) {
+  if (residentStep > meshStep) {
     surface = sampleCoarseHeight(
       atlasUv,
       layer,
@@ -740,6 +754,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
       resOriginU,
       resStepM,
       suppressBefore,
+      residentStep,
     );
   } else {
     surface = sampleHeight(
@@ -756,16 +771,21 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
 
   // Blend height and water mask smoothly toward the resident parent tile during CDLOD morph
   // so omitted fine octaves never pop at L / L+1 boundaries.
-  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
+  if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
     let subS = f32(packedParent & 1u);
     let subU = f32((packedParent >> 1u) & 1u);
     let parentUv = vec2<f32>(subS * 0.5, subU * 0.5) + vec2<f32>(morphedNorm.x, sampleNormU) * 0.5;
-    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+    let parentLayer = (packedParent >> 2u) & 0x007fffffu;
     let parentOriginS = tileOriginS - subS * edgeM;
     let parentOriginU = tileOriginU - subU * edgeM;
     let parentStepM = (edgeM * 2.0) * invQuads;
+    let parentStep = select(
+      select(1, 2, (packedParent & 0x20000000u) != 0u),
+      4,
+      (packedParent & 0x08000000u) != 0u,
+    );
     var parentSurface: vec3<f32>;
-    if ((packedParent & 0x20000000u) != 0u) {
+    if (parentStep > 1) {
       parentSurface = sampleCoarseHeight(
         parentUv,
         parentLayer,
@@ -774,6 +794,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
         parentOriginU,
         parentStepM,
         suppressBefore,
+        parentStep,
       );
     } else {
       parentSurface = sampleHeight(
@@ -843,7 +864,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   out.waterState = vec4<f32>(h - waterLevel, surface.y, surface.z - waterLevel, sBandCoord);
   out.layerInfo = vec2<u32>(layer, packedParent);
   out.digSU = vec2<f32>(ds, du);
-  out.rimState = vec4<f32>(rimFaceSign, finalH, h, rimSlabDepthM);
+  out.rimState = vec3<f32>(rimFaceSign, finalH, h);
   return out;
 }
 
@@ -856,6 +877,9 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 // pinned cleanly to exact hardware bilinear along the 1-texel outer tile rim for 0.0 border seam).
 fn sampleSlopeSmoothC1(uv: vec2<f32>, layer: u32, distM: f32, shoreWater: f32) -> vec2<f32> {
   let l = i32(layer);
+  if (!TER_HAS_SMOOTH_SLOPE) {
+    return textureSampleLevel(slopeTex, linearSampler, uv, l, 0.0).rg;
+  }
   let smoothW =
     clamp((distM - 18.0) * (1.0 / 48.0), 0.0, 1.0) *
     (1.0 - smoothstep(1000.0, 1800.0, distM)) *
@@ -962,7 +986,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     slope = sampleSlopeSmoothC1(matUv, layer, distM, shoreWater);
 
     if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
-      let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+      let parentLayer = (packedParent >> 2u) & 0x007fffffu;
       let pMatUv = terrainParentMatUv(matUv, packedParent);
       // Parent tile is already 2x coarser in world space; a single hardware bilinear tap avoids
       // compiling a second 5-tap anisotropic footprint filter inside fs (#4722).
@@ -1005,7 +1029,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         } else if (mat.a < 0.78) {
           var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
           if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
-            let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+            let parentLayer = (packedParent >> 2u) & 0x007fffffu;
             let pMatUv = terrainParentMatUv(matUv, packedParent);
             let cleanParent = sampleMatSuppressed(pMatUv, parentLayer, suppressFrac);
             cleanMat = mix(cleanMat, cleanParent, morph);
@@ -1026,7 +1050,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // high runs 3 bands + sand wind ripples; low runs 1 lightweight macro band; detail = 0 turns it off.
   let detailQuality = terrain.detail.x;
   if (TER_HAS_DETAIL) {
-    if (detailQuality > 0.0 && distM < 240.0 && shoreWater < 0.98) {
+    let detailMaxD = select(240.0, 110.0, TER_LOW_QUALITY);
+    if (detailQuality > 0.0 && distM < detailMaxD && shoreWater < 0.98) {
       let dryWeight = tf(1.0 - shoreWater);
       let macroFade = tf(1.0 - smoothstep(32.0, 240.0, distM)) * dryWeight;
       let nMacro = periodicNoiseGrad(in.detailCoord * 0.125, 511); // ~8 m surface rolls
@@ -1124,11 +1149,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var rimFaceEmit: tv3 = tv3(0.0);
   if (TER_HAS_RIM_FACE && abs(in.rimState.x) > 0.0001) {
     let rimSign = select(-1.0, 1.0, in.rimState.x > 0.0);
+    let rimSlabDepthM = clamp(frame.ring.y * 0.0025, 220.0, 1400.0);
     let rf = evalTerrainRimFace(
       in.detailCoord.x,
       in.rimState.y,
       in.rimState.z,
-      in.rimState.w,
+      rimSlabDepthM,
       rimSign,
       rimFwS,
       rimFwH,
@@ -1166,16 +1192,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let ndoth = clamp(dot(Nh, Hh), tf(0.0), tf(1.0));
     var landSpec = tv3(0.0);
     if (shoreWater < 0.999 && ndoth > 1e-4) {
-      let r2 = roughness * roughness;
-      let shininess = mix(tf(96.0), tf(4.0), r2);
-      let specWeight = mix(tf(0.32), tf(0.02), roughness);
-      landSpec = sunCol * (exp2(log2(ndoth) * shininess) * specWeight * sunVisH);
+      if (!TER_LOW_QUALITY || distM < 2500.0) {
+        let r2 = roughness * roughness;
+        let shininess = mix(tf(96.0), tf(4.0), r2);
+        let specWeight = mix(tf(0.32), tf(0.02), roughness);
+        landSpec = sunCol * (exp2(log2(ndoth) * shininess) * specWeight * sunVisH);
+      }
     }
     spec = landSpec;
 
     // Anisotropic micro-ripple Fresnel star glint on M1 water (materialId == 0, #252).
     if (TER_HAS_WATER && shoreWater > 0.02) {
-      let rippleFade = 1.0 - smoothstep(400.0, 8000.0, distM);
+      let rippleFade = select(
+        1.0 - smoothstep(400.0, 8000.0, distM),
+        1.0 - smoothstep(200.0, 1400.0, distM),
+        TER_LOW_QUALITY,
+      );
       var Nwh = Nh;
       if (rippleFade > 0.001) {
         let wave = periodicNoiseGrad(in.detailCoord * vec2<f32>(0.24, 0.62), 511);

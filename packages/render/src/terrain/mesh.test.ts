@@ -98,6 +98,24 @@ describe('terrain 65x65 grid + skirt mesh', () => {
     }
   });
 
+  it('builds a valid stride-4 (17x17) far-coarse index buffer sharing the 65x65 vertices (#6147)', () => {
+    const mesh = buildTerrainGridMesh();
+    const farCoarse = buildTerrainCoarseIndices(TILE_QUADS, 4);
+    const farQuads = TILE_QUADS / 4;
+    const surfaceTris = farQuads * farQuads * 2;
+    const skirtTris = 4 * farQuads * 2;
+    expect(farCoarse.length).toBe((surfaceTris + skirtTris) * 3);
+    expect(farCoarse.length).toBe(1920);
+    for (let i = 0; i < farCoarse.length; i++) {
+      const vi = farCoarse[i] as number;
+      expect(vi).toBeLessThan(mesh.vertexCount);
+      const gx = mesh.vertices[vi * 4] as number;
+      const gy = mesh.vertices[vi * 4 + 1] as number;
+      expect(gx % 4).toBe(0);
+      expect(gy % 4).toBe(0);
+    }
+  });
+
   it('orders surface indices into cache-friendly strips with < 1.25 ACMR on a 32-entry FIFO PTVC (#5834)', () => {
     const measureAcmr = (indices: Uint16Array, surfaceIdxCount: number, cacheSize = 32): number => {
       const fifo: number[] = [];

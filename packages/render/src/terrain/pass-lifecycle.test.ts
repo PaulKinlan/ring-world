@@ -2782,4 +2782,163 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     passRim.destroy();
     pass.destroy();
   });
+
+  it('routes 3-tier LOD index buffers (65x65 / 33x33 / 17x17) and low-quality specialization paths (#6147)', async () => {
+    expect(buildM1SpecConstants(256)).toMatchObject({
+      TER_HAS_MAT_FOOTPRINT: 0,
+      TER_HAS_SMOOTH_SLOPE: 0,
+      TER_LOW_QUALITY: 1,
+    });
+    expect(buildSurfSpecConstants(65536 | 64)).toMatchObject({
+      TER_HAS_TRIPLANAR: 0,
+      TER_HAS_MAT_FOOTPRINT: 0,
+      TER_HAS_SMOOTH_SLOPE: 0,
+      TER_LOW_QUALITY: 1,
+    });
+    expect(buildSurfFarSpecConstants(2048)).toMatchObject({
+      TER_HAS_MAT_FOOTPRINT: 0,
+      TER_HAS_SMOOTH_SLOPE: 0,
+      TER_LOW_QUALITY: 1,
+    });
+
+    const drawCounts: Array<{ label: string; indexCount: number; instanceCount: number }> = [];
+    const createdPipelines: Array<{
+      label: string | undefined;
+      entryPoint: string | undefined;
+      constants: Record<string, number> | undefined;
+    }> = [];
+    const { device: baseDevice } = makeMockDevice();
+    const device = {
+      ...baseDevice,
+      createRenderPipelineAsync(desc: {
+        label?: string;
+        fragment?: { entryPoint?: string; constants?: Record<string, number> };
+      }) {
+        createdPipelines.push({
+          label: desc.label,
+          entryPoint: desc.fragment?.entryPoint,
+          constants: desc.fragment?.constants,
+        });
+        return Promise.resolve({
+          label: desc.label,
+          __mockLabel: desc.label,
+        } as unknown as GPURenderPipeline);
+      },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = new TerrainPass({
+      ringKey: 'lod-3tier-ring',
+      initialQuality: 'low',
+      surfaces: true,
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, ring);
+
+    const hN = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
+    const mN = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
+    const makeTile = (level: number, ts: number, tu: number) => ({
+      key: { level, ts, tu },
+      ringKey: 'lod-3tier-ring',
+      heights: new Float32Array(hN).fill(20),
+      material: new Uint8Array(mN).fill(2),
+      minH: 20,
+      maxH: 20,
+    });
+
+    for (let level = 0; level <= 8; level++) {
+      pass.preloadTile(makeTile(level, 0, 0));
+      pass.preloadTile(makeTile(level, 1, 0));
+    }
+
+    let currentLabel = 'unknown';
+    const passEnc = {
+      setPipeline(p: { label?: string }) {
+        currentLabel = p.label ?? 'unknown';
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed(indexCount: number, instanceCount: number) {
+        drawCounts.push({ label: currentLabel, indexCount, instanceCount });
+      },
+      end() {},
+    };
+    const mkCtx = (seq: number, quality: 'low' | 'high'): FrameContext =>
+      ({
+        encoder: { beginRenderPass: () => passEnc, copyTextureToTexture() {} },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: 45,
+          yaw: 0,
+          pitch: -0.3,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u: 16, h: 45 },
+        ring,
+        timeS: seq,
+        quality,
+        width: 1367,
+        height: 854,
+        frameSeq: seq,
+        prepassRan: false,
+      }) as unknown as FrameContext;
+
+    // Warm up pipelines + render low-quality frame: expects all 3 mesh tiers and fsSurfacesFar on mid.
+    createdPipelines.length = 0;
+    pass.encode(mkCtx(1, 'low'));
+    await pass.waitForPendingPipelines();
+    drawCounts.length = 0;
+    pass.encode(mkCtx(2, 'low'));
+
+    expect(drawCounts.some((d) => d.indexCount === 26_112)).toBe(true);
+    expect(drawCounts.some((d) => d.indexCount === 6_912)).toBe(true);
+    expect(drawCounts.some((d) => d.indexCount === 1_920)).toBe(true);
+
+    const lowNear = createdPipelines.find((p) => p.label === 'terrain.surfaces');
+    expect(lowNear?.constants).toMatchObject({
+      TER_HAS_TRIPLANAR: 0,
+      TER_HAS_MAT_FOOTPRINT: 0,
+      TER_HAS_SMOOTH_SLOPE: 0,
+      TER_LOW_QUALITY: 1,
+    });
+    const lowMid = createdPipelines.find((p) => p.label === 'terrain.surfaces.mid');
+    expect(lowMid?.entryPoint).toBe('fsSurfacesFar');
+    expect(lowMid?.constants).toMatchObject({ TER_LOW_QUALITY: 1 });
+
+    // Switch to high quality: level 5+ still draws 17x17 (1,920) while mid keeps fs + smooth slope.
+    createdPipelines.length = 0;
+    pass.encode(mkCtx(3, 'high'));
+    await pass.waitForPendingPipelines();
+    drawCounts.length = 0;
+    pass.encode(mkCtx(4, 'high'));
+
+    expect(drawCounts.some((d) => d.indexCount === 26_112)).toBe(true);
+    expect(drawCounts.some((d) => d.indexCount === 6_912)).toBe(true);
+    expect(drawCounts.some((d) => d.indexCount === 1_920)).toBe(true);
+    const highNear = createdPipelines.find((p) => p.label === 'terrain.surfaces');
+    expect(highNear?.constants).toMatchObject({
+      TER_HAS_MAT_FOOTPRINT: 1,
+      TER_HAS_SMOOTH_SLOPE: 1,
+      TER_LOW_QUALITY: 0,
+    });
+    const highMid = createdPipelines.find((p) => p.label === 'terrain.surfaces.mid');
+    if (highMid) {
+      expect(highMid.entryPoint).toBe('fs');
+      expect(highMid.constants).toMatchObject({
+        TER_HAS_MAT_FOOTPRINT: 1,
+        TER_HAS_SMOOTH_SLOPE: 1,
+        TER_LOW_QUALITY: 0,
+      });
+    }
+
+    pass.destroy();
+  });
 });
