@@ -20,6 +20,7 @@ import {
 import {
   applyWheel,
   type FlyDampedVelocity,
+  type FlyFrame,
   flyStep,
   flyStepSmooth,
   resetFlyDampedVelocity,
@@ -27,6 +28,7 @@ import {
 
 interface FlyFeelRuntime {
   vel: FlyDampedVelocity;
+  frame: FlyFrame;
   speedSeeded: boolean;
   wasFlying: boolean;
   lastRing: RingSpec | null;
@@ -41,6 +43,7 @@ function getOrCreateFlyFeel(world: World): FlyFeelRuntime {
   if (!rt) {
     rt = {
       vel: { velS: 0, velU: 0, velH: 0 },
+      frame: { radiusM: 0, omegaRadS: 0, velS: 0 },
       speedSeeded: false,
       wasFlying: false,
       lastRing: null,
@@ -129,18 +132,7 @@ export const system: System = {
       view.mode = view.mode === 'fly' ? 'walk' : 'fly';
     }
 
-    if (!feelEnabled) {
-      applyWheel(fly, wheelDelta);
-      if (!ring || world.path || view.mode !== 'fly') return;
-      flyStep(view, fly, input, ring.circumferenceM, dtS, getPlayerGround(world, ring));
-      if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
-        const h = Number.isFinite(view.pos.h) ? Math.max(0, view.pos.h) : 0;
-        world.spin.effectiveG = effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, h, 0);
-      } else {
-        world.spin.effectiveG = world.spin.gravityG;
-      }
-      return;
-    }
+    if (!feelEnabled) applyWheel(fly, wheelDelta);
 
     const rt = getOrCreateFlyFeel(world);
     if (!ring || world.path || view.mode !== 'fly') {
@@ -155,14 +147,14 @@ export const system: System = {
     }
 
     // Seed brisk 25 m/s starting fly speed once if still at untouched default (10 m/s).
-    if (!rt.speedSeeded) {
+    if (feelEnabled && !rt.speedSeeded) {
       rt.speedSeeded = true;
       if (fly.speedLog10 === DEFAULT_SPEED_LOG10) {
         fly.speedLog10 = TRAVERSAL_FEEL.flyStartSpeedLog10;
       }
     }
 
-    applyWheel(fly, wheelDelta);
+    if (feelEnabled) applyWheel(fly, wheelDelta);
 
     const C = ring.circumferenceM;
     const ringChanged = rt.lastRing !== ring;
@@ -172,26 +164,41 @@ export const system: System = {
       (Number.isFinite(C) && C > 0 && posChangedExternally(view.prev, rt.lastPos, C));
     if (ringChanged || teleported) {
       resetFlyDampedVelocity(rt.vel);
-      if (ringChanged || (teleported && rt.wasFlying)) {
+      if (feelEnabled && (ringChanged || (teleported && rt.wasFlying))) {
         view.fovRad = getBaseFovRad(world);
       }
     }
 
-    const speedMps = flyStepSmooth(
-      view,
-      fly,
-      input,
-      C,
-      dtS,
-      rt.vel,
-      TRAVERSAL_FEEL.flyDampingRatePerS,
-      getPlayerGround(world, ring),
-    );
-    stepDynamicFov(view, speedMps, dtS, isTraversalFeelReducedMotion(world), getBaseFovRad(world));
+    const frame = rt.frame;
+    frame.radiusM = ring.radiusM;
+    frame.omegaRadS = world.spin.omegaRadS;
+    frame.velS = 0;
+    if (!feelEnabled) {
+      flyStep(view, fly, input, C, dtS, getPlayerGround(world, ring), frame);
+    } else {
+      const speedMps = flyStepSmooth(
+        view,
+        fly,
+        input,
+        C,
+        dtS,
+        rt.vel,
+        TRAVERSAL_FEEL.flyDampingRatePerS,
+        getPlayerGround(world, ring),
+        frame,
+      );
+      stepDynamicFov(
+        view,
+        speedMps,
+        dtS,
+        isTraversalFeelReducedMotion(world),
+        getBaseFovRad(world),
+      );
+    }
 
     if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
-      const h = Number.isFinite(view.pos.h) ? Math.max(0, view.pos.h) : 0;
-      world.spin.effectiveG = effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, h, 0);
+      const g = effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, view.pos.h, frame.velS);
+      world.spin.effectiveG = Number.isFinite(g) ? g : world.spin.gravityG;
     } else {
       world.spin.effectiveG = world.spin.gravityG;
     }
