@@ -21,5 +21,5 @@
 - **Unit & browser tests added:** `apps/web/src/flags/audio-ambience.test.ts`, `apps/web/src/flags/audio-soundscape.test.ts`, `apps/web/src/audio-director/audio-director.test.ts`, `packages/ui/src/panels/controls-hint/panel.test.ts`, and `packages/ui/src/panels/controls-hint/panel.browser.test.ts`.
 
 ## Verification
-- Targeted Node tests (`@arcward/ui` `controls-hint/panel.test.ts` `5/5`; `@arcward/web` `audio-ambience`, `audio-soundscape`, `audio-flags-safety`, `audio-director`, `biome`, `gesture-loaf`, `bundle-diet`, `first-light` `54/54`), `biome`, and Stage 1 off-GPU `pnpm check --strict --browser=none` (`0` Chromium) recorded on Draft PR `#6307`.
-- Exact-head Stage 2 Playwright browser verification (`controls-hint/panel.browser.test.ts`, `mount.browser.test.ts`, full affected browser suites) deferred to `[chromium-slot]` grant.
+- **Stage 1 (`6759cd01c`, `--browser=none`, `0` Chromium):** Targeted Node tests (`controls-hint/panel.test.ts` `5/5`, audio & onboarding slices `54/54`), `biome`, and `pnpm check --strict --browser=none` passed in `45 s` (`repo checks` `4.3 s`, `@arcward/ui` `73/73` / `368/368`, `@arcward/web` `461/461` / `2750/2750`, `bundle-budget` passed).
+- **Stage 2 (exact-head strict check after merging `origin/main@5a2168549`):** Executed `CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict` on the final PR head commit; exact SHA and timing receipt recorded in PR `#6307` comments.
