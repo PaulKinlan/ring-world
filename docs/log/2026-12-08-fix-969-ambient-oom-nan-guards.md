@@ -1,6 +1,6 @@
 # Fix `render/ambient` `#ensureTargets` OOM/VRAM drift, `horizon`/`gtao` overflow-to-NaN, and copy/destroy cleanup (#969)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #969
 - **Branch:** `antigravity/fix-969-ambient-oom-nan-guards`

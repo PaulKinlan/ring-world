@@ -1,6 +1,6 @@
 # 2026-12-09 — `WeatherPass` Phase 2 Real Apple Metal 3 Optimization (`Refs #736, #2280`)
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-high`, agent `render-terrain`)
+- **Tool:** Antigravity (agent `render-terrain`)
 - **Branch:** `antigravity/perf-736-render-weather-phase2-metal3` (branched from `origin/main` at `7e898e44`)
 - **Owned Scope:** `packages/render/src/weather/{pass.ts,weather.wgsl,weather.test.ts}` and this log (`0` edits to `apps/web/src/weather/`, `terrain/`, `water/`, `clouds/`, `resolve/`, `post/`, `shadows/`, `sky/`, `trees/`, `groundcover/`, `atmosphere-hifi/`, `index.ts`, `public.ts`, `packages/core`, `pnpm-lock.yaml`, or `.github/workflows`).
 

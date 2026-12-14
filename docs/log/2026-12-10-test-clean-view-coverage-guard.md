@@ -1,6 +1,6 @@
 # 2026-12-10 — test(web): add permanent Clean View coverage guard across all default-on flags (Refs #4739)
 
-- **Agent:** `player-controller` (`[antigravity gemini-flash]`)
+- **Agent:** `player-controller` (`[antigravity]`)
 - **Branch:** `antigravity/test-clean-view-coverage-guard`
 - **Issue:** `#4739` follow-up prevention guard
 

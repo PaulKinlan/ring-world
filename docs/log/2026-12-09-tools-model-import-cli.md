@@ -1,6 +1,6 @@
 # 2026-12-09 — Task `tools-model-import-cli` (#1112): `pnpm models import`, `pnpm models check`, manifest builder, and CI gate
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Task:** `docs/tasks/tools-model-import-cli.md` (Wave 15, M2)
 - **Issue:** `#1112`
 - **Branch:** `antigravity/feat-1112-tools-model-import-cli`

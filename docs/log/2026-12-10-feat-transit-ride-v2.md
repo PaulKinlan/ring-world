@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Transit Ride v2 (`?flags=transit`): Under-Floor Tube Bulkhead Ribs, Overhead Skylight Domes, Floor Maglev Rails, Rim-Wall Vacuum Track Pylons, `shader-f16` & Standalone Viewport Hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-transit-ride-v2`
 - **Scope:** Strictly `packages/render/src/transit-ride/{transit-ride.wgsl,pass.ts,transit-ride.test.ts,pass.browser.test.ts}` + this log file. Zero edits to `packages/core`, `apps/`, other passes, or `pnpm-lock.yaml`.
 

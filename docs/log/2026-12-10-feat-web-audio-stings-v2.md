@@ -1,6 +1,6 @@
 # 2026-12-10 — Earned Stings v2 (`apps/web/src/audio/{moments,stings-boot,moments.test}.ts`)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-web-audio-stings-v2`
 
 ## What changed

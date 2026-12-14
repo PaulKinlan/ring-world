@@ -1,6 +1,6 @@
 # 2026-12-10 — Photo Studio v5: Live M3/M5/M6 Postcard Context Stamps, Option B 3L+3W Badge, 24+ Generators & Hygiene Parity
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-photo-studio-v5`
 **Owned files:** `apps/web/src/photo-studio/**`, `docs/log/2026-12-10-feat-photo-studio-v5.md`
 

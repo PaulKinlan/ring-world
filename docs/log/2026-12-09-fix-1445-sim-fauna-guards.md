@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix sim-fauna ground-cache isolation, cross-ring reset guards, night circadian sampling & Float32 s wrap (#1445)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1445
 - **Branch:** `antigravity/fix-1445-sim-fauna-guards`
 

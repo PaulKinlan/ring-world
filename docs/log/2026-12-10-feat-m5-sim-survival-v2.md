@@ -1,6 +1,6 @@
 # M5 Survival Thermal Exposure, Shelter Coupling, Option B Glass & Variable-G Sim v2 (`packages/sim/src/survival/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m5-sim-survival-v2`
 - **Refs:** `#1329`, `#331`, `#2219` (M5 Survival Sim v2 `#4763`)

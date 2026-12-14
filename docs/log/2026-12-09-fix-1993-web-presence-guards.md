@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #1993 (`apps/web/src/presence/` guards & tests)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Agent:** `[antigravity]` (`scale-specs`)
 **Issue:** #1993 (`Closes #1993`)
 **Branch:** `antigravity/fix-1993-web-presence-guards`
 

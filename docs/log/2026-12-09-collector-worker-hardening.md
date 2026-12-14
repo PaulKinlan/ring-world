@@ -1,6 +1,6 @@
 # Session log: 2026-12-09 collector worker hardening
 
-**Agent:** `[antigravity gemini-flash]` (swarm worker `light`)  
+**Agent:** `[antigravity]` (swarm worker `light`)  
 **Branch:** `antigravity/fix-collector-security-guards` (branched from `origin/main` at `9294452e`)  
 **Environment:** Mac (OFF-GPU; 0 GPU locks held)
 

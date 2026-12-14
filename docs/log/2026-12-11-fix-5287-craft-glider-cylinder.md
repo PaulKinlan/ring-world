@@ -2,7 +2,7 @@
 
 - **Issue:** #5287
 - **PR:** #5288 (`antigravity/fix-5287-craft-glider-cylinder`)
-- **Author:** `[antigravity gemini-flash]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 
 ## Root Causes & Fixes
 

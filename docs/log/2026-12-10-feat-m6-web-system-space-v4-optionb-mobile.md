@@ -1,6 +1,6 @@
 # 2026-12-10 — M6 System Space v4: Strict Option A/Open-Ring Gate, Prototype/Payload Hardening & Mobile/Clean View Polish
 
-**Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Agent:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-system-space-v4-optionb-mobile`
 **Scope:** Strictly `apps/web/src/system-space/{jump-sequence.ts,store.ts,boot.ts,boot.test.ts,system-space.browser.test.ts}` + this log. Zero edits to `packages/core`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

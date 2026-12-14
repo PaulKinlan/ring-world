@@ -1,7 +1,7 @@
 # Perf Phase 3 (Metal 3) — `SkyPass` (`shader-f16` + `SKY_IS_CAPPED`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`render-post`)
+- **Agent:** `[antigravity]` (`render-post`)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-sky-f16-phase3-metal3`
 - **Scope (`owns`):** `packages/render/src/sky/{sky.wgsl,pass.ts,guards.test.ts}` and `docs/log/2026-12-09-perf-736-render-sky-f16-phase3-metal3.md` (`0` edits to shared `atmosphere.ts`, `oneill.ts`, `artificial/*`, `index.ts`, `public.ts`, `packages/core`, lockfile, workflows).

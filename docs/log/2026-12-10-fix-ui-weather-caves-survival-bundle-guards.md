@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden `ui/{weather-hud,caves-hud,survival}` environment/survival HUD bundle (own-property guards, rounding boundaries, control-char sanitization, 5-selector Clean View, forced-colors fills & ref-counted style)
 
-**Agent:** `m2-world` (`[antigravity gemini-4-neon]`)  
+**Agent:** `m2-world` (`[antigravity]`)  
 **Branch:** `antigravity/fix-ui-weather-caves-survival-bundle-guards`
 
 ## What I did

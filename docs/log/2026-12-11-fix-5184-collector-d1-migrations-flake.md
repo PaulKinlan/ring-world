@@ -1,6 +1,6 @@
 # 2026-12-11 — Fix `collector` `wrangler d1 migrations apply` `connect ETIMEDOUT` flake (#5184)
 
-- **Tool / model:** Antigravity (`worldgen-terrain`, Gemini 4 Neon High)
+- **Tool:** Antigravity (`worldgen-terrain`, previous model)
 - **Issue:** `#5184` (`found`, size S). Branch: `antigravity/fix-5184-collector-d1-migrations-flake`.
 
 ## Root cause

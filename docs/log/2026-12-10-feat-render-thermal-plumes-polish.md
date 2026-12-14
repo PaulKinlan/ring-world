@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Diegetic Sunlit Thermal Updraft Plumes Polish (`?flags=thermal-plumes`, order `338`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `@waterfalls`
+- **Tool:** Antigravity, swarm worker `@waterfalls`
 - **Branch:** `antigravity/feat-render-thermal-plumes-polish`
 - **Scope (`6` files, strictly inside `packages/render/src/thermal-plumes/**` + this log):**
   - `packages/render/src/thermal-plumes/plumes.ts`

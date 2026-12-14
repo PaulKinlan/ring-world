@@ -1,6 +1,6 @@
 # 2026-12-09 — Unblock `@arcward/ringspec` inside Cloudflare `workerd` (`#878`)
 
-- **Author:** `[antigravity gemini-4-neon]` (swarm worker `m2-audio`)
+- **Author:** `[antigravity]` (swarm worker `m2-audio`)
 - **Issue:** Closes `#878` (`bug(collector,ringspec): @arcward/ringspec cannot run inside wrangler/workerd (import.meta.glob + WebAssembly.Module)`)
 - **Branch:** `antigravity/fix-878-ringspec-workerd`
 - **Design reference:** Approved **Option A** on `#878` (`workerd` conditional exports on `@arcward/detmath` + `@arcward/content` with CI-checked generated manifest; zero changes to `apps/collector`'s build pipeline or `pnpm-lock.yaml`).

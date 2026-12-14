@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Coastal Reef Shoals & Gliding Manta Silhouettes Polish (`?flags=reef-shoals`, order 285)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)  
+**Tool:** `[antigravity]` (`@waterfalls`)  
 **Branch:** `antigravity/feat-render-reef-shoals-polish`  
 **Scope:** Strictly `packages/render/src/reef-shoals/**` + this log file.
 

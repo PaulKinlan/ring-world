@@ -1,6 +1,6 @@
 # 2026-12-11 — `ui-i18n-locales` (`#5249`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon-high`)
+- **Agent / Model:** Antigravity
 - **Branch:** `antigravity/feat-5249-ui-i18n-locales` (staged on top of `PR #5248` `#5245` `ui-i18n-core`; keep Draft until `PR #5248` merges onto `main`)
 - **Task:** `docs/tasks/ui-i18n-locales.md` (issue `#5249`, design `docs/design/63-localization-and-device-keys.md`, Refs `#5015`)
 - **Visible effect:** Pure lazy locale-pack library with 0 bytes in bare-`/` English initial entry chunk and 0 bare-`/` DOM change until wired behind `?flags=ui-i18n` in `web-i18n-picker`.

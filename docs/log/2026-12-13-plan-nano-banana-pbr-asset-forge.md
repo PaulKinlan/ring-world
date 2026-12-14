@@ -1,7 +1,7 @@
 # Work log — Offline Nano Banana 3 PBR Asset Forge Plan (Wave 39)
 
 - **Date:** 2026-12-13
-- **Tool / Model:** Antigravity Planner (`claude-opus-4-6-thinking` / subagent planner)
+- **Tool:** Antigravity Planner (subagent planner)
 - **Branch:** `antigravity/plan-nano-banana-pbr-asset-forge` (cut from `origin/main` at `d239a985c`)
 
 ## What was done

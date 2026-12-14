@@ -1,6 +1,6 @@
 # 2026-12-08 — M1.6 `address-feature-names` (`#457`)
 
-- **Tool / model:** Antigravity (`gemini-pro`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Task:** [`docs/tasks/address-feature-names.md`](../tasks/address-feature-names.md) (issue `#457`, M1.6 Wave 5)
 - **Branch:** `antigravity/address-feature-names-457` (branched from `origin/main` `e6466a6`)
 - **Feature flag:** No visible effect yet (pure library export with no UI/runtime caller wired in this task), so no flag file was added.

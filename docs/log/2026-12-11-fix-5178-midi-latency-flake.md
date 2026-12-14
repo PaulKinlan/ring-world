@@ -1,6 +1,6 @@
 # 2026-12-11 — Fix `midi-instruments.browser.test.ts` latency flake (`#5178`)
 
-**Agent:** `[antigravity gemini]` (`render-sky`)
+**Agent:** `[antigravity]` (`render-sky`)
 **Issue:** `#5178` (`found: midi-instruments.browser.test.ts latencyMs < 30ms flakes under full parallel Chromium suite (32 ms)`)
 
 ## Root cause

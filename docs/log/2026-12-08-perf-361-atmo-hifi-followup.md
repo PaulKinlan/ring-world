@@ -1,6 +1,6 @@
 # 2026-12-08 — Perf `#361` follow-up: non-overlapped active-clock `render-atmosphere-hifi` GPU check (incl. native `2560×1440`) & shader ALU cuts
 
-- **Agent:** Antigravity (Gemini 4 Neon)
+- **Agent:** Antigravity
 - **Issue:** `#361` (`render/atmosphere-hifi: hero tier atmosphere GPU time is over its 1.1 ms budget on Apple Metal 3`)
 - **Branch:** `antigravity/perf-361-atmo-hifi-bench-and-pass`
 - **Hardware:** `darwin-arm64` headless Chromium `159.0.8154.6`, `apple · metal-3`, `timestamp-query`

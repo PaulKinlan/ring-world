@@ -1,6 +1,6 @@
 # 2026-12-08 — Clickable Choice Question for Default-On M2 Soundscape
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/docs-default-audio-soundscape-question`
 
 ## What was done

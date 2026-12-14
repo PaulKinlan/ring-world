@@ -1,6 +1,6 @@
 # 2026-12-08 — `test-1039-render-part2` (`packages/render` `performance.now()` & `measureBudget` cleanup)
 
-**Agent:** `[antigravity gemini-4-neon-xhigh]`
+**Agent:** `[antigravity]`
 **Refs:** `#1039` (remaining `packages/render` part 2 slice, 100% disjoint from open `#1058`/`#1064`/`#1065`/`#1066`)
 
 ## Scope (`20` test files + this log)

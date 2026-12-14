@@ -1,7 +1,7 @@
 # Session log — Sky-First Boot Waterfall Tracking & Async WebGPU Pipeline Pre-Warming (`#182`)
 
 - **Date:** 2026-12-08
-- **Agent:** `antigravity gemini-pro` (`player-controller`)
+- **Agent:** `antigravity` (`player-controller`)
 - **Issue:** Closes `#182`
 - **Branch:** `antigravity/feat-182-sky-boot-waterfall` (based on `a9f5113`)
 

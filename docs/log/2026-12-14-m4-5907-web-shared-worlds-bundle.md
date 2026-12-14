@@ -1,6 +1,6 @@
 # Log: 2026-12-14 — `#5907` (`web-shared-worlds-bundle`)
 
-- **Tool / model:** Antigravity (`m4-bundle`, `gemini-4-hydrogen`)
+- **Tool:** Antigravity (`m4-bundle`)
 - **Task:** [`docs/tasks/web-shared-worlds-bundle.md`](../tasks/web-shared-worlds-bundle.md) (Issue `#5907`, Gap G4 in [`2026-12-13-m4-shared-worlds-gap-audit.md`](../reviews/2026-12-13-m4-shared-worlds-gap-audit.md))
 - **Branch:** `antigravity/m4-5907-web-shared-worlds-bundle` (from `origin/main` `ede57d626`)
 - **PR:** `#6173`

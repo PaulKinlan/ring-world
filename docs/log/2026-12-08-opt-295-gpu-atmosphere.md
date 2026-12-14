@@ -1,6 +1,6 @@
 # 2026-12-08: `opt-295` — Diagnose & reduce `gpu.atmosphere` on Apple Metal 3 (`#295`)
 
-**Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+**Agent:** Antigravity
 **Issue:** `#295`
 **Branch:** `antigravity/opt-295-gpu-atmosphere` (from `origin/main` `62181c7`)
 

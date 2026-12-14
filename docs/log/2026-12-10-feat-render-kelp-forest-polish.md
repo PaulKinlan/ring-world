@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Kelp Forest (`?flags=kelp-forest`) Render Pass Polish
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-kelp-forest-polish`
 - **Scope:** Strictly `packages/render/src/kelp-forest/{placement.ts,kelp-forest.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log file. Zero changes to `packages/core`, `packages/render/src/index.ts`, any other pass, or `pnpm-lock.yaml`.
 

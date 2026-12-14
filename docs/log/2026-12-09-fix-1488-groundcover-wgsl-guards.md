@@ -1,7 +1,7 @@
 # Log: fix(#1488) — GroundCoverPass solar-opposition normalize NaN guards, internalSize fallback, yaw guard & beginRenderPass view cleanup
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Agent:** `[antigravity]` (`contracts`)
 - **Issue:** `Closes #1488`
 - **Branch:** `antigravity/fix-1488-groundcover-wgsl-guards`
 

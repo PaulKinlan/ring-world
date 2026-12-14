@@ -1,6 +1,6 @@
 # 2026-12-09 — `test(web/weather-terminator): harden & test boot bridge` (`#1873`)
 
-- **Tool / Model:** `antigravity gemini-flash` (`ui-craft` worker, `0` Mac GPU held)
+- **Tool:** `antigravity` (`ui-craft` worker, `0` Mac GPU held)
 - **Branch:** `antigravity/feat-web-weather-terminator-tests` (from `origin/main@07dac03d`)
 - **Task:** `#1873` (`Refs #1106` terminator microclimate)
 

@@ -1,6 +1,6 @@
 # 2026-12-10: Scrub external IP terms from user-facing UI modules (`#8544`)
 
-Tool: Antigravity (`gemini-flash`). Refs `#8544`.
+Tool: Antigravity. Refs `#8544`.
 
 ## Scope & changes
 

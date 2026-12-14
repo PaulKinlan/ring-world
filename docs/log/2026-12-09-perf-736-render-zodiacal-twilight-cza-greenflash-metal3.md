@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase-4 Metal 3 X-Ray & Early-Z Optimization: ZodiacalBand, TwilightArch, CircumzenithalArc, GreenFlash
 
-**Session / Tool:** `render-terrain` (`[antigravity gemini-flash]`)
+**Session / Tool:** `render-terrain` (`[antigravity]`)
 **Refs:** `#736`, `#2280`, `#9208`, `#9404`
 **Branch:** `antigravity/perf-736-render-zodiacal-twilight-cza-greenflash-metal3`
 

@@ -1,6 +1,6 @@
 # Session Log: Dev-Flow Retrospective (150 PRs / 150 CI Runs)
 
-- **Tool / Model:** `antigravity` (`gemini-4-neon-xhigh`, summarizing coordinator audit of recent 150 PRs and 150 CI runs)
+- **Tool:** `antigravity` (summarizing coordinator audit of recent 150 PRs and 150 CI runs)
 - **Date:** 2026-12-09 (UTC `2026-12-09T05:05Z`)
 - **Related Issues:** `#1035`, `#1036`, `#1037`, `#1038`, `#1039`, `#1114`, `#1117`, `#1118`, `#1119`, `#1120`
 

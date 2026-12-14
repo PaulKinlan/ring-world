@@ -1,6 +1,6 @@
 # 2026-12-10 — M3/M6 Volumetric Cloud Deck & High-Altitude Silver-Lining Polish (`?flags=render-clouds`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Tool:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-clouds-silver-lining-polish`
 - **Owned Scope:** `packages/render/src/clouds/**` + this log file (zero edits to `packages/core`, `packages/render/src/index.ts`, or `apps/`).
 

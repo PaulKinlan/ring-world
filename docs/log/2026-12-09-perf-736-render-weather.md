@@ -1,6 +1,6 @@
 # Session log — Issue #736 / #1298: Apple Metal 3 profiling & coalescing audit of `WeatherPass`
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/perf-736-render-weather` (rebased onto `origin/main@f12e3201`)
 - **Refs:** #736, #1298

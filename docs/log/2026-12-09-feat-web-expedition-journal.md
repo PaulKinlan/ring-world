@@ -1,6 +1,6 @@
 # 2026-12-09 — Expedition Journal: Live Odometer, Milestones & Shareable Travelogue (`?flags=expedition-journal`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)  
+**Agent:** `[antigravity]` (`markings-ui`)  
 **Branch:** `antigravity/feat-web-expedition-journal`  
 **Scope:** Strictly inside `apps/web/src/expedition-journal/**`, `apps/web/src/flags/expedition-journal.ts`, and this log (zero edits to `world-lab/`, `living-explore/`, `ring-minimap/`, `photo-studio/`, `field-guide/`, `fast-travel/`, `flag-hub/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`; cold-boot-diet safe).
 

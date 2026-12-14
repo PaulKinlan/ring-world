@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim-inventory` (Wave M5-B, Issue `#1349`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1349` (`task`, `size-M`, Wave M5-B)
 - **Branch:** `antigravity/feat-sim-inventory`
 

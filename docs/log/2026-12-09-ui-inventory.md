@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-inventory` (Wave M5-B, #1350)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch / PR:** `antigravity/feat-ui-inventory`
 - **Issue:** Closes #1350
 - **Task spec:** `docs/tasks/ui-inventory.md`

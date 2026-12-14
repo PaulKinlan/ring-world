@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Flora/Forest Option B Glass-Strip Hardening & Tailored Generator Canopy Profiles (`packages/worldgen/src/life/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-worldgen-life-optionb-profiles`
 - **Scope:** Strictly `packages/worldgen/src/life/placement/{profiles.ts,profiles.test.ts,density.ts,place.ts,public.ts}` + this log file (zero edits to `packages/core`, `packages/worldgen/src/generators/`, `packages/worldgen/src/index.ts`, or `pnpm-lock.yaml`; **100% bit-exact preservation for `'ring-v1'` golden tests**).
 

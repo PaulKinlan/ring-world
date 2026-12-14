@@ -1,6 +1,6 @@
 # 2026-12-09 — Pluggable `karst-towers-v1` & `braided-delta-v1` World Generators (11 -> 13 Built-In)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Related issue:** `Refs #2219`
 - **Branch:** `antigravity/feat-worldgen-karst-delta`
 

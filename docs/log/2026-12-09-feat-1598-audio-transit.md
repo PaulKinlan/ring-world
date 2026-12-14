@@ -1,6 +1,6 @@
 # 2026-12-09 — Wave M4-A `audio-transit` (`#1598`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`swarm-light`)
+- **Tool:** `[antigravity]` (`swarm-light`)
 - **Issue:** `#1598` (`feat(audio/transit): procedural AudioWorklet maglev hum, viaduct wind, tunnel echo & station chimes`)
 - **Spec:** `docs/tasks/audio-transit.md`
 - **Branch:** `antigravity/feat-audio-transit`

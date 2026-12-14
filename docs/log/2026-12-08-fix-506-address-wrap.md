@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `wrapT` negative day fraction and repeated `?flags=` parsing (`#506`)
 
-Tool / model: Antigravity (`gemini-4-neon`), swarm worker `waterfalls`.
+Tool / model: Antigravity, swarm worker `waterfalls`.
 Issue: `#506` (`bug(address): formatAddress wrapT emits negative t on negative input and parseAddress drops repeated flags params`)
 Branch: `antigravity/fix-506-address-wrap`
 

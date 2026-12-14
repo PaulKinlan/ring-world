@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #836 (PR 2/2): Guard `PANEL_HOTKEYS` in `mount.ts` against non-sheet modal dialogs
 
-**Tool / model:** `antigravity gemini-4-neon`
+**Tool:** `antigravity`
 **Issue:** `#836` (completing item 7 cleanly after PR #834 landed on `main`)
 **Branch:** `antigravity/fix-836-mount-panel-hotkeys-modal`
 

@@ -1,6 +1,6 @@
 # 2026-12-11 — refresh drifted hardware visual baselines (#4822)
 
-**Agent:** `[antigravity opus-5.5-high]` (`render-terrain`)  
+**Agent:** `[antigravity]` (`render-terrain`)  
 **Issue:** `#4822`  
 **Branch:** `antigravity/chore-4822-refresh-hw-baselines`, off `origin/main` `e668cf291`
 

@@ -1,7 +1,7 @@
 # Log: MCP Explorer CLI v9 — `launch`, `worlds` & `transit-caves` Commands (`14 -> 17`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-mcp-explorer-v9-launch-worlds-transit`
 - **Scope:** Strictly `tools/mcp-explorer/**` + this log file (zero third-party dependencies; zero edits to `packages/core`, `apps/`, or `pnpm-lock.yaml`).
 

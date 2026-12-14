@@ -1,6 +1,6 @@
 # 2026-12-10 — Sim Gear Defaulted Option B 3L+3W Beacon Safety, Ship Pressurization Preservation, Alert Sync & Degenerate-Ring Repair Guards
 
-- **Tool / Model:** Antigravity (`m2-craft`, `[antigravity gemini-4-neon]`)
+- **Tool:** Antigravity (`m2-craft`, `[antigravity]`)
 - **Branch:** `antigravity/feat-sim-gear-optionb-suit-hygiene-polish`
 - **Related issues:** Refs #1422, #2219
 - **Owned files (`6` files, strictly `packages/sim/src/gear/**` + this new log):**

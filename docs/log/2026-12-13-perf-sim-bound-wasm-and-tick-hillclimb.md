@@ -1,7 +1,7 @@
 # Log: Bounded Sim WASM Memories & `stepWorld` Player Hill-Climb (`#5831`, Wave 42)
 
 - **Date:** 2026-12-13
-- **Contributor:** `[antigravity gemini-4-hydrogen]`
+- **Contributor:** `[antigravity]`
 - **Issue:** `#5831` (`Closes #5831`)
 - **Files owned & touched:**
   - `packages/sim/src/system-space/wasm/{space-kernel.wat,space-kernel.wasm,bytes.ts}`

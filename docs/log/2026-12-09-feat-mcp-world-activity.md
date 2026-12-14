@@ -1,6 +1,6 @@
 # 2026-12-09 — Remote MCP v5: Multi-Agent Shared-World Activity Tool, Resource & Collaborative Expedition Prompt
 
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` swarm worker)
+- **Agent:** `[antigravity]` (`contracts` swarm worker)
 - **Branch:** `antigravity/feat-mcp-world-activity`
 - **Scope:** Strictly inside `apps/collector/src/mcp/**` + this log file (zero edits to `wrangler.jsonc`, `packages/core`, `apps/web/`, `tools/`, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Core `@arcward/audio` Survival Worklet & Click-Safety Hardening
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-survival-worklet-click-safety`
 - **Scope:** `packages/audio/src/survival/{start.ts,worklet.ts,survival.test.ts}`
 

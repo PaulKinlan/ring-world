@@ -1,6 +1,6 @@
 # 2026-12-09 — Wire Live `habitat-acoustics` into `?flags=audio-director`
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-web-audio-director-habitat`
 
 ## What was built

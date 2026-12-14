@@ -1,6 +1,6 @@
 # 2026-12-08: fix #163 (rate-limit trackpad wheel deltas for fly speed)
 
-Tool / model: Antigravity (Gemini 4 Neon High).
+Tool / model: Antigravity.
 Issue: #163 (`found`, `size-S`).
 
 ## Problem

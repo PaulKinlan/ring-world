@@ -1,7 +1,7 @@
 # Session Log — Fix Survival WASM Budget CI Flake (`#5885`)
 
 - **Date:** 2026-12-09
-- **Agent:** Antigravity (`render-taa`, `hydrogen-l-tf-high`)
+- **Agent:** Antigravity (`render-taa`)
 - **Branch:** `antigravity/fix-sim-survival-wasm-budget-flake`
 - **Issue Refs:** `Refs #2047`
 

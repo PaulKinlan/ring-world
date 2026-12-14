@@ -1,6 +1,6 @@
 # 2026-12-10 — Sky Riders Polish (`?flags=sky-riders`, order 236)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+- **Agent:** `[antigravity]` (`@terrain-fix`)
 - **Branch:** `antigravity/feat-render-sky-riders-polish`
 - **Scope:** `packages/render/src/sky-riders/{placement.ts,sky-riders.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log.
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — render-vegetation-look (#162)
 
-Tool/model: Antigravity (`gemini-pro` / `auto`)
+Tool/model: Antigravity (`auto`)
 Issue: `#162` (`render-vegetation-look`, M1.5 Wave 7)
 PR: draft `#392` (`antigravity/render-vegetation-look-162`, branched from `origin/main` `6b6a400` directly against `@arcward/core`, zero local mirrors; held as **draft** until `#152`, `#154`, and `#156` land on `main` and `#84`/`#85` enable integrated scene wiring & GPU budget verification).
 

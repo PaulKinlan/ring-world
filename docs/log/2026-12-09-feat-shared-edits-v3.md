@@ -1,7 +1,7 @@
 # Session Log — Shared Edits v3 (Searchbox, Category Filter Chips, 1-Click Copy Summary & Double Top-Center Yield)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Agent:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-shared-edits-v3`
 
 ## What changed

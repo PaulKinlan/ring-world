@@ -1,6 +1,6 @@
 # 2026-12-11 Shared Chromium parallelism & software-GPU host check in `@arcward/testkit` (#5172)
 
-Antigravity (`gemini-flash`, swarm `player-controller`). Addresses `#5172` (found follow-up to `#5060` and `#5131`).
+Antigravity (swarm `player-controller`). Addresses `#5172` (found follow-up to `#5060` and `#5131`).
 
 ## What changed
 

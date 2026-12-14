@@ -1,7 +1,7 @@
 # Apple Metal 3 End-to-End Hardware GPU Scoreboard v2 (`origin/main@bee380d0`)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** `[antigravity hydrogen-l-tf-high]` (`render-terrain`)
+- **Tool:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/docs-metal3-gpu-scoreboard-v2` (from `origin/main@bee380d0beda`)
 - **Refs:** `#736`, `#2280` (follow-up to v1 scoreboard `docs/log/2026-12-09-m2-m6-metal3-scoreboard.md` at `3593c8d1`)
 - **Scope:** Strictly `docs/log/2026-12-09-metal3-gpu-scoreboard-v2.md` (`0` code/test edits).

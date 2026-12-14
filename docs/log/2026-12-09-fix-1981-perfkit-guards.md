@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1981: perfkit `measureBudget` options and clock guards
 
-**Agent:** Antigravity (`gemini-4-neon`, swarm `bank-lip`)  
+**Agent:** Antigravity (swarm `bank-lip`)  
 **Issue:** #1981  
 **Branch:** `antigravity/fix-1981-perfkit-guards`
 

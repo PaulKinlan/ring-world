@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#1839`: Guard `worldgen/caves` `normaliseCaveTS` overflow, degenerate `RingContext`, WASM/batch output bounds & off-ring entrance scans
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-world` swarm builder)
+- **Tool:** `[antigravity]` (`m2-world` swarm builder)
 - **Issue:** `#1839`
 - **Branch:** `antigravity/fix-1839-worldgen-caves-guards`
 - **Owned files touched:**

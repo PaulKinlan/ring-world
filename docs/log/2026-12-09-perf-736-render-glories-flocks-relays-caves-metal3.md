@@ -1,6 +1,6 @@
 # Session Log: Metal 3 X-Ray & Optimization — CloudGlories, MigrationFlocks, OrbitalRelays, UndergroundCaves (Refs #736, #2280)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-736-render-glories-flocks-relays-caves-metal3`
 - **Owned Files Modified:**
   - `packages/render/src/cloud-glories/{cloud-glories.wgsl,pass.ts,pass.test.ts}`

@@ -1,6 +1,6 @@
 # Log: 2026-12-08 — Sim Survey Artificial-Light Spine Inspection & Relay Repair (`#264`, PR 2)
 
-- **Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity
 - **Issue:** `Refs #264`
 
 ## Summary

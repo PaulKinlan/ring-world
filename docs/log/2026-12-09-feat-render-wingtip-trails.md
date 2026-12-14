@@ -1,7 +1,7 @@
 # Session log — `?flags=wingtip-trails`: High-Altitude Glider & Dirigible Condensation Contrails
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-wingtip-trails`
 - **Scope:** 6 brand-new files strictly inside `packages/render/src/wingtip-trails/**` + this log file (zero edits to `packages/core`, `craft-slipstream/`, `wind-ribbons/`, `cloud-virga/`, `rim-aurora/`, or `pnpm-lock.yaml`).
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#3192`: `first-light`, `sound-mixer`, `shared-edits`, and collector `admin-activity`/`admin-page` regressions
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]` (`ui-craft`)
+- **Tool:** `[antigravity]` (`ui-craft`)
 - **Branch:** `antigravity/fix-3192-first-light-sound-mixer-shared-edits-admin-activity`
 - **Issue:** Closes `#3192` (`#3107` `first-light`, `#3126` `sound-mixer`, `#3136` `shared-edits`, `#3137` `admin-activity` + `admin-page`)
 

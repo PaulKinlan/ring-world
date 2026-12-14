@@ -1,6 +1,6 @@
 # 2026-12-08: `@arcward/ui` `switchPreset`, Keep view toggle, and `1`–`9` hotkeys (`#179` PR 1/2)
 
-Author: `[antigravity hydrogen-l-tf-xhigh]`
+Author: `[antigravity]`
 Issue: `#179` (`Refs #179` — PR 1/2 in `@arcward/ui`)
 Spec: `docs/tasks/instant-class-switch.md`
 Branch: `antigravity/feat-179-ui-instant-switch`

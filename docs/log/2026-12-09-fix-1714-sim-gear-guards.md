@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1714: `sim/gear` beacon normalization/ID guards, tick ring-reset/disable sync, and non-finite vital guards
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+**Agent:** `[antigravity]` (`m2-craft`)
 **Issue:** #1714
 **Branch:** `antigravity/fix-1714-sim-gear-guards`
 

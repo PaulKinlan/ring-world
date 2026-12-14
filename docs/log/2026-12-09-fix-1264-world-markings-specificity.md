@@ -1,6 +1,6 @@
 # 2026-12-09: Restore composer button specificity over `.aw-ui button` in `world-markings` (`#1264`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`)
+- **Tool:** Antigravity
 - **Issue:** `#1264` (`bug(ui/world-markings): composer stamp, pigment, roll, and Stamp button lose dark/pressed styling to .aw-ui button specificity`)
 - **Branch:** `antigravity/fix-1264-world-markings-specificity`
 

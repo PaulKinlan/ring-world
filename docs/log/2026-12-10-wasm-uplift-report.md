@@ -1,6 +1,6 @@
 # 2026-12-10: WAT/WASM 136-Module Audit, Marginal-Kernel Decomposition & WebAssembly Team Report
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Tool:** `[antigravity]` (`scale-specs`)
 **Branch:** `antigravity/docs-wasm-uplift-report`
 **Base (`origin/main`):** `f5c9aec5b`
 **Runtime:** Node `v25.3.0`, V8 `14.1.146.11-node.14`, macOS `arm64` (Apple M4 Pro), `wat2wasm` `1.0.42`

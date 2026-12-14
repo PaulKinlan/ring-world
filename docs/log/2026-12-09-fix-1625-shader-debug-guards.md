@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix(render/shader-debug)` (#1625)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, `@water-border`)
+- **Tool:** Antigravity (`@water-border`)
 - **Issue:** #1625
 - **Branch:** `antigravity/fix-1625-shader-debug-guards`
 - **Owned files:** `packages/render/src/shader-debug/{common.wgsl,shader-debug.wgsl,probe.wgsl,pass.ts,pass.test.ts}`, `docs/log/2026-12-09-fix-1625-shader-debug-guards.md`

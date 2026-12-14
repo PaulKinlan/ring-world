@@ -1,6 +1,6 @@
 # 2026-12-08 — `render/atmosphere-hifi` Apple Metal 3 optimization (pipeline specialization + unified near-field fast path + sky-view LUT skip)
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-atmo-hifi-metal3`
 - **Issue:** `Refs #794` / `Refs #736` (post-scoreboard `gpu.atmo-hifi-apply` + `gpu.hifi-sky` optimization)
 

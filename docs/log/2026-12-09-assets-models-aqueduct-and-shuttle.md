@@ -1,7 +1,7 @@
 # Session Log: Publish `cable-aqueduct`, `mirror-relay`, `orbital-shuttle`, and `geothermal-bathhouse` Runtime GLBs (`29` Total Models)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/assets-models-aqueduct-and-shuttle`
 
 ## Summary

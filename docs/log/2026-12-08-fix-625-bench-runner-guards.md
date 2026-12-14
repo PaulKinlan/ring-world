@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `tools/bench/src` screenshot race, video leak, and non-finite compare guards (`#625`)
 
-Tool / model: Antigravity (`gemini-4-neon`), swarm worker `waterfalls`.
+Tool / model: Antigravity, swarm worker `waterfalls`.
 Issue: `#625` (`bug(tool-bench): runGpuCheck screenshot races __arcwardShotReady, leaks partial .webm on error, and compareReports accepts non-finite metrics`)
 Branch: `antigravity/fix-625-bench-runner-guards`
 Scope: `tools/bench/src/{runner.ts,runner.test.ts,compare.ts,compare.test.ts}` and `docs/log/2026-12-08-fix-625-bench-runner-guards.md` (100% disjoint from `tools/bench/visual/**`).

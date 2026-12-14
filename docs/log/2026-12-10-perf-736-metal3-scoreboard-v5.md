@@ -1,7 +1,7 @@
 # Apple Metal 3 Definitive Hardware GPU Scoreboard v5 (`origin/main@1ee2d4895`, Refs `#736`)
 
 - **Date:** 2026-12-10
-- **Tool / Model:** Antigravity (`@ui-craft`, `[antigravity gemini-4-neon-high]`)
+- **Tool:** Antigravity (`@ui-craft`, `[antigravity]`)
 - **Branch:** `antigravity/docs-736-metal3-scoreboard-v5` (branched from `origin/main@1ee2d489507d25302131daa9ec413a0263538087`)
 - **Issue:** Refs `#736` (Definitive Post-Blitz Apple Metal 3 `shader-f16` Hardware Audit across all 6 flagship scenes)
 - **Scope:** Strictly `docs/log/2026-12-10-perf-736-metal3-scoreboard-v5.md` (`0` code, test, shader, or config edits).

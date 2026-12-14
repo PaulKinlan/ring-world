@@ -1,6 +1,6 @@
 # 2026-12-11 — Progressive `closedby="any"`, `@starting-style`, and list `content-visibility: auto` across modal UI dialogs (`#4799`)
 
-- **Tool / Model:** Antigravity (`gemini-flash`)
+- **Tool:** Antigravity
 - **Issue:** [#4799](https://github.com/PaulKinlan/ring-world/issues/4799) (`Refs #4799`, Pass 2 following `#4810` / `#4814`)
 - **Branch:** `antigravity/feat-4799-dialog-content-visibility-polish`
 

@@ -1,6 +1,6 @@
 # 2026-12-11 — `render-hull` (#4953)
 
-**Agent:** `[antigravity opus-5.5-high]` (`render-terrain`)  
+**Agent:** `[antigravity]` (`render-terrain`)  
 **Issue:** `#4953` (`docs/tasks/render-hull.md`, wave 30, Idea G10 / `docs/design/60-the-hull-walk.md`)  
 **Branch:** `antigravity/feat-4953-render-hull`  
 **Depends on:** `#4951` (`worldgen-hull`, `PR #5149`), merged at `2c728b4de`. Render may not import worldgen (layer rule), so nothing here imports it. Hatches arrive by shape (`HullHatchInput` takes a worldgen `HullHatch` as is). The grid constants are mirrored by value and match the merged `packages/worldgen/src/hull/types.ts`: primary ribs 512 m, secondary ribs 64 m, plates 32 m, scar cell 2048 m, radiator cell 1024 m, rim roots from 0.86 of the half width.

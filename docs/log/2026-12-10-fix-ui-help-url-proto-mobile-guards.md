@@ -1,6 +1,6 @@
 # 2026-12-10 — fix(ui/help): tighten commit/health URL validation, enforce own-property & control-char guards, prevent mobile Close clipping
 
-Tool/model: `antigravity gemini-4-neon` (`m2-world`)
+Tool/model: `antigravity` (`m2-world`)
 
 ## What was found
 

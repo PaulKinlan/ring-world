@@ -1,6 +1,6 @@
 # 2026-12-09 — Guard cross-ring & flag-disable glider state, extreme-velocity overflow, and deep-water splashdown reason in `sim/thermals` (`Closes #1549`)
 
-- **Tool / model:** `antigravity gemini-4-neon` (builder `m2-craft`)
+- **Tool:** `antigravity` (builder `m2-craft`)
 - **Issue:** Closes `#1549` (100% file-disjoint from `field.ts`/`wasm/` in PR `#1485`)
 
 ## What changed

@@ -1,6 +1,6 @@
 # 2026-12-09: `packages/render/src/shadows` Phase 4 GPU Optimization (Apple Metal 3)
 
-- **Tool / Model:** `antigravity` (`gemini-flash`)
+- **Tool:** `antigravity`
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-shadows-gpu-phase4-metal3`
 

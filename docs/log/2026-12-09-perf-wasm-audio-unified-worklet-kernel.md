@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `@arcward/audio` `unified-worklet` WAT/WASM Kernel (`#9850` Step 3)
 
-Tool / model: `antigravity` (`gemini-flash`, `worldgen-terrain` swarm worker)
+Tool / model: `antigravity` (`worldgen-terrain` swarm worker)
 Branch: `antigravity/perf-wasm-audio-unified-worklet-kernel`
 
 ## What Was Done

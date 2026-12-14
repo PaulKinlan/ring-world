@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `#2010`: Harden `apps/web/src/ecology/boot.ts`
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (swarm worker `@waterfalls`)
+- **Tool:** `[antigravity]` (swarm worker `@waterfalls`)
 - **Issue:** `#2010`
 - **Branch:** `antigravity/fix-2010-web-ecology-guards`
 

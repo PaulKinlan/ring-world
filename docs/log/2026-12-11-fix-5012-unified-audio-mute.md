@@ -1,6 +1,6 @@
 # Session log: 2026-12-11-fix-5012-unified-audio-mute
 
-- **Tool / Model:** Antigravity (Gemini)
+- **Tool:** Antigravity
 - **Issue:** #5012 (`audio: turning audio off does not silence all audio runtimes (disconnected mute channels)`)
 - **Branch:** `antigravity/fix-5012-unified-audio-mute`
 

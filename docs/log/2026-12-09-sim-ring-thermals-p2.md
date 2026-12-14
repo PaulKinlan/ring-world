@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim-ring-thermals` PR 2/2: Dormant Lift-Variometer HUD & `?flags=ring-thermals` Web Wiring (`Refs #173`)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, swarm builder `bank-lip`)  
+**Tool:** Antigravity (swarm builder `bank-lip`)  
 **Spec:** [docs/tasks/sim-ring-thermals.md](../tasks/sim-ring-thermals.md) (PR 2/2, following merged PR 1/2 `#1027`)  
 **Issue:** `Refs #173` (keeps `#173` open for remaining ringworld travel catalog items per spec line 211)
 

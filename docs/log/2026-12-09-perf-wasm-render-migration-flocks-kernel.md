@@ -1,6 +1,6 @@
 # 2026-12-09 — perf-wasm-render-migration-flocks-kernel
 
-**Agent:** `[antigravity gemini-flash]` (Wave 59 swarm dispatch `#9713`)  
+**Agent:** `[antigravity]` (Wave 59 swarm dispatch `#9713`)  
 **Branch:** `antigravity/perf-wasm-render-migration-flocks-kernel` (off `d6d7b3d9`)
 
 ## Scope & Triage (`#9713`)

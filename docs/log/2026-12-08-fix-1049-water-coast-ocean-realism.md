@@ -1,6 +1,6 @@
 # Log: Fix steep-cliff shoreline stair-steps, distant ocean swells, and tile cache capacity (`#1049`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, swarm worker `@waterfalls`)
+- **Tool:** Antigravity (swarm worker `@waterfalls`)
 - **Date:** 2026-12-08
 - **Issue:** `#1049`
 - **Branch:** `antigravity/fix-1049-water-coast-ocean-realism`

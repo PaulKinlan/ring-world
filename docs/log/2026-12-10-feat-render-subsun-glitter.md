@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 High-Altitude Ice-Cloud Subsun & Plate-Crystal Mirror Pillar (`?flags=subsun-glitter`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Author:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-subsun-glitter`
 - **Flag & Order:** `?flags=subsun-glitter`, verified-unused `SUBSUN_GLITTER_PASS_ORDER = PASS_ORDER.clouds + 5 = 315`
 - **Owns:** `packages/render/src/subsun-glitter/**` + this log file

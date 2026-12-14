@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix sim/thermals degenerate ring reset, ts0/dtS overflow, finite column fields & NaN refresh (#1803)
 
-**Tool / model:** Antigravity (`gemini-4-neon`), worker `@water-border`
+**Tool:** Antigravity, worker `@water-border`
 **Issue:** #1803
 **Branch:** `antigravity/fix-1803-sim-thermals-guards`
 

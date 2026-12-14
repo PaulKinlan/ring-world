@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix duplicate Weather HUDs (`?flags=weather,weather-precip`) and clear-sky Distant Strike flash
 
-- **Agent:** Antigravity (Gemini 4 Neon), swarm worker `bank-lip`
+- **Agent:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/fix-weather-hud-dedupe-and-strike-flash`
 - **Refs:** `#1369`, `#1660`, `#1827` (live Metal 3 visual QA defect #3 from 500-PR sweep)
 

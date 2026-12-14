@@ -1,6 +1,6 @@
 # 2026-12-09 — `CloudsPass` Phase 2 Apple Metal 3 Optimization
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/perf-736-render-clouds-phase2-metal3`
 - **Issue:** `Refs #736, #2280`
 - **Scope:** Strictly `packages/render/src/clouds/{pass.ts,lifecycle.test.ts}` + this log.

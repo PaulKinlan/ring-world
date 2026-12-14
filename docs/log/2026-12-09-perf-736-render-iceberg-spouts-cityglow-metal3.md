@@ -1,7 +1,7 @@
 # Session Log: Phase-4 Metal 3 GPU Optimization (`IcebergDriftPass`, `OceanSpoutsPass`, `CylinderCityglowPass`, `SeaTrafficPass` Pareto)
 
 - **Date:** 2026-12-09
-- **Tool / Model:** Antigravity (`gemini-flash`, `@render-sky` worker)
+- **Tool:** Antigravity (`@render-sky` worker)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-iceberg-spouts-cityglow-metal3`
 

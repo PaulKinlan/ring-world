@@ -1,6 +1,6 @@
 # 2026-12-14 — `feat-5964-render-survival-cues` (#5964)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`@render-sky`)
+- **Tool:** `[antigravity]` (`@render-sky`)
 - **Branch:** `antigravity/feat-5964-render-survival-cues`
 - **Issue:** `#5964` (`render-survival-cues`, Wave 48 M5 Survival)
 - **Owns:** `packages/render/src/survival-cues/**`, `packages/render/src/frame/passes-lazy.ts` (1-line `PASS_METADATA['survival-cues']`), `packages/render/src/index.ts` (1-line `public.ts` re-export), `apps/web/src/flag-hub/render-pass-flags.ts` & `README.md` (`wire.test.ts` / `flags-doc.test.ts` Flag Hub 1:1 parity per `commit 4c11effe`), `docs/log/2026-12-14-feat-5964-render-survival-cues.md`

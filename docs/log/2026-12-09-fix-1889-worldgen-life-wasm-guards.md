@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/worldgen/src/life/shapes/wasm/` (`#1889`)
 
-- **Author:** `[antigravity gemini-4-neon]` (contracts)
+- **Author:** `[antigravity]` (contracts)
 - **Issue:** `#1889`
 
 ## Changes

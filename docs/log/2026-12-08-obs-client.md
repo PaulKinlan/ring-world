@@ -1,4 +1,4 @@
-# 2026-12-08: obs-client (Claude, Opus 5.5)
+# 2026-12-08: obs-client (Claude)
 
 Task `obs-client`, issue #17. Built `@arcward/obs`: the per-thread recorder, the
 main-thread hub, sinks (console, User Timing, network), the telemetry switch, and WebGPU

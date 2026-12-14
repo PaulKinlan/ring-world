@@ -1,6 +1,6 @@
 # 2026-12-09 — Live Presence Connection Health & Deterministic Backoff Reconnect (`?flags=live-presence`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts` swarm worker)
+- **Agent:** `[antigravity]` (`contracts` swarm worker)
 - **Branch:** `antigravity/feat-live-presence-link-health`
 - **Scope:** Strictly inside `apps/web/src/live-presence/**` + this log file (zero edits to `apps/web/src/flags/live-presence.ts`, `packages/transport/`, `packages/core`, `apps/collector/`, or `pnpm-lock.yaml`; cold-boot-diet safe; ZERO new HUD pills).
 

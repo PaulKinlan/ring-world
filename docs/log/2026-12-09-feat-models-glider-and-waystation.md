@@ -1,6 +1,6 @@
 # 2026-12-09 — Procedural Glider Wing & Waystation Pavilion Generators
 
-- **Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Author:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-glider-and-waystation`
 - **Scope:** Strictly additive procedural 3D model generators in `tools/models/generate/` + full-pipeline tests in `tools/models/src/glider-and-waystation.test.ts` (zero edits to `transit-portal.ts`, `lore-obelisk.ts`, `hero-landmarks.test.ts`, `assets/`, `packages/core`, or `pnpm-lock.yaml`).
 

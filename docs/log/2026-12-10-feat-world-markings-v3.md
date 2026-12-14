@@ -1,6 +1,6 @@
 # Session Log — 2026-12-10 — M4 World Markings & Wayfinding v3 (`apps/web/src/world-markings/**`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-world-markings-v3`
 - **Scope (`5` files, strictly inside `apps/web/src/world-markings/**` + log):**
   - `apps/web/src/world-markings/wayfinding.ts`

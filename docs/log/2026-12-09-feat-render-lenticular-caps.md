@@ -1,6 +1,6 @@
 # 2026-12-09 — Layered Orographic Mountain-Peak Lenticular Cap Clouds (`?flags=lenticular-caps`)
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Branch:** `antigravity/feat-render-lenticular-caps`
 - **Scope:** Strictly inside `packages/render/src/lenticular-caps/**` + this log (`6` brand-new files; zero edits to `packages/core`, `clouds/`, `cloud-virga/`, `alpine-spindrift/`, `nacreous-clouds/`, `water-caustics/`, `sky-rainbow/`, or `pnpm-lock.yaml`).
 

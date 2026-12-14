@@ -1,6 +1,6 @@
 # 2026-12-09 — MCP Connect v2: WebMCP v3 (11 tools), Remote MCP v4 (14 tools) & Live Habitat-Aware CLI Snippets (`?flags=mcp-connect`)
 
-- **Author:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Author:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-mcp-connect-v2`
 - **Scope:** Strictly inside `apps/web/src/mcp-connect/{model,boot,mcp-connect.test,mcp-connect.browser.test}.ts` + this log file. Zero edits to `apps/web/src/flags/mcp-connect.ts`, `webmcp/`, `agent-explorer/`, `scenic-tour/`, `packages/ui/`, `packages/core`, or `pnpm-lock.yaml`. Zero new HUD pills; cold-boot-diet safe.
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1653-sim-survey-guards` (`sim/survey` non-finite artificial relay/survey guards & `isFullRingSpec` tick gate)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1653  
 **Branch:** `antigravity/fix-1653-sim-survey-guards`
 

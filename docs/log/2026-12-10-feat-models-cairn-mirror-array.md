@@ -1,6 +1,6 @@
 # 2026-12-10 — Procedural 3D Models: M4 Shared Wayfinder Cairn & M6 O'Neill Mirror-Array Pylon
 
-- **Agent / Tool:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent / Tool:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-cairn-mirror-array`
 - **Scope:** Strictly new files in `tools/models/generate/**` + this log (`assets/models/**` untouched while PR #3353 is open).
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — #4574 Step 2: Wire 120 Hz `FramePacingController` into render worker & dynamic resolution
 
-- **Tool / Model:** Antigravity (`player-controller`, `hydrogen-l-tf-high`)
+- **Tool:** Antigravity (`player-controller`)
 - **Branch:** `antigravity/feat-4574-120hz-frame-pacing-wiring`
 - **Issue:** Closes `#4574` (`needs-gpu-check` — synthetic 120 Hz rAF trace verified; real ProMotion 120 Hz hardware display cadence requires a 120 Hz panel)
 

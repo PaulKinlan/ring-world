@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Forest Canopy Mist (`?flags=canopy-mist`) Render Pass Polish
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-canopy-mist-polish`
 - **Scope:** Strictly `packages/render/src/canopy-mist/{placement.ts,canopy-mist.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log file. Zero changes to `packages/core`, `packages/render/src/index.ts`, any other pass, or `pnpm-lock.yaml`.
 

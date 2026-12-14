@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1928-bench-models-middleware` (`Closes #1928`)
 
-- **Tool / Model:** Antigravity `gemini-flash` (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity previous model (`[antigravity]`)
 - **Branch / Issue:** `antigravity/fix-1928-bench-models-middleware` (`Closes #1928`)
 
 ## Summary

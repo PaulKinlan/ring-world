@@ -1,6 +1,6 @@
 # 2026-12-08 — render-surface-materials (#161)
 
-Tool/model: Antigravity (`gemini-pro` / `auto`)
+Tool/model: Antigravity (`auto`)
 Issue: `#161` (`render-surface-materials`, M1.5 Wave 7)
 PR: draft `#405` (`antigravity/render-surface-materials-161`, branched from `origin/main` `f90ccee` directly against `@arcward/core`, `@arcward/content`, and committed `assets/surfaces/`, zero local mirrors; held as **draft** until `#152` `render-hifi-integration` merges to `main`).
 

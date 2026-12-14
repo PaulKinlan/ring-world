@@ -1,6 +1,6 @@
 # 2026-12-09 — `?flags=weather` Synoptic Weather HUD & Rainfall/Thunder Audio Bridge (#1369)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Issue:** Closes #1369 (`docs/tasks/worldgen-weather.md`, `docs/design/23-weather-atmosphere-water.md`)
 - **Branch:** `antigravity/feat-web-weather-flag`
 

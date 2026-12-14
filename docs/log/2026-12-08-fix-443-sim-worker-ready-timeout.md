@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#443`: raise cold sim worker `ready` timeout under parallel load
 
-- **Tool / model:** Antigravity (`gemini-pro`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Issue:** `#443` (`sim: worker.browser.test waitFor 5000 ms ready timeout flakes under parallel turbo load`)
 - **Branch:** `antigravity/fix-443-sim-worker-ready-timeout` (branched from `origin/main` `2ea1cc6`)
 

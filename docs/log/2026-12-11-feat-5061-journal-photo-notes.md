@@ -1,6 +1,6 @@
 # 2026-12-11 Field notes beside journal photo entries (#5061, Part 2)
 
-Antigravity (`gemini-flash`, swarm `player-controller`). Finishes `#5061` (Part 1 landed in `PR #5168`, `063ea67dc`).
+Antigravity (swarm `player-controller`). Finishes `#5061` (Part 1 landed in `PR #5168`, `063ea67dc`).
 
 ## What changed
 

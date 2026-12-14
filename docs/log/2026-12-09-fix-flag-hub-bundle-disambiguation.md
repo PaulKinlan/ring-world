@@ -1,6 +1,6 @@
 # 2026-12-09 — Disambiguate Flag Hub Showcase Bundle titles & curate Wave 600–700 spectacles (`#4325`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Tool:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-flag-hub-bundle-disambiguation`
 - **Scope:** `apps/web/src/flag-hub/{presets,catalog.test,flag-hub-v2.browser.test}.ts` + this log file
 

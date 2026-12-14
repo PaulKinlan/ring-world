@@ -1,7 +1,7 @@
 # Session log — User-Facing Quality Tier Toggle & Backing Resolution Readout (`#300`)
 
 - **Date:** 2026-12-08
-- **Agent:** `antigravity gemini-pro` (`player-controller`)
+- **Agent:** `antigravity` (`player-controller`)
 - **Issue:** Closes `#300`
 - **Branch:** `antigravity/feat-300-quality-toggle` (based on `origin/main` `a316a8b`)
 

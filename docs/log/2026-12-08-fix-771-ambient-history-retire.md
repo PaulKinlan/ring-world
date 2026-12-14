@@ -1,6 +1,6 @@
 # Fix #771: Bind fallback ambient group in prepass to prevent destroyed `ambient history` on resize/downgrade
 
-**Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+**Tool:** Antigravity
 **Issue:** #771 (`found`, `bug`, `size-S`)
 **Branch:** `antigravity/fix-771-ambient-history-retire`
 

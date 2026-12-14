@@ -1,6 +1,6 @@
 # 2026-12-10 — Thermal Eagles Pass Polish (`packages/render/src/thermal-eagles/**`)
 
-- **Agent:** `antigravity gemini-4-neon` (`waterfalls`)
+- **Agent:** `antigravity` (`waterfalls`)
 - **Branch:** `antigravity/feat-render-thermal-eagles-polish`
 - **Scope (`6` files):**
   - `packages/render/src/thermal-eagles/thermal-eagles.wgsl`

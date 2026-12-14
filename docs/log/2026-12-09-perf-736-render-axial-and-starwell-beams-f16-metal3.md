@@ -1,7 +1,7 @@
 # Log: AxialBeamsPass & StarwellBeamsPass Apple Metal 3 Optimization (`Refs #736, #2280`)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-flash]` (`light`)
+- **Agent:** `[antigravity]` (`light`)
 - **Branch:** `antigravity/perf-736-render-axial-and-starwell-beams-f16-metal3`
 - **Scope:** Strictly `packages/render/src/axial-beams/*`, `packages/render/src/starwell-beams/*`, and this log (`0` edits to `packages/core`, `index.ts`, `apps/`, or lockfiles).
 

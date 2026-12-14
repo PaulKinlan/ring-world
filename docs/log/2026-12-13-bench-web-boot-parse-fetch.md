@@ -1,6 +1,6 @@
 # 2026-12-13 — Web Boot Parse/Fetch, Worker Cold-Boot, OPFS/SW & WASM Residency Lifecycle Benchmark (`Closes #5643`)
 
-- **Agent:** `[antigravity gemini-4-hydrogen]` (`render-taa`)
+- **Agent:** `[antigravity]` (`render-taa`)
 - **Branch:** `antigravity/bench-5643-web-boot-parse-fetch` (from `origin/main` at `011d4b8da`)
 - **Owned Scope:** `apps/web/src/bench/{wasm-residency-snapshot.ts,boot-lifecycle.test.ts,boot-lifecycle.bench.ts}`, `apps/web/package.json` (`"bench:lifecycle"`), and this log (`0` edits to `vite.config.ts`, runtime app boot code, `pnpm-lock.yaml`, or `packages/*`).
 

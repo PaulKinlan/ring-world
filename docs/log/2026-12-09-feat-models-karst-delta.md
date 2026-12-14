@@ -1,7 +1,7 @@
 # Session Log: Procedural `karst-cliff-pavilion` & `delta-stilted-mill` Generators
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-karst-delta`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1480`: Standalone Interactive WebGPU Workbenches for M3–M4 Passes (`fauna`, `weather`, `building`, `caves-lighting`)
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `Closes #1480` (`feat(render/workbench): add interactive WebGPU workbenches for M3-M4 fauna, weather, building & caves-lighting passes`)
 - **Branch:** `antigravity/feat-1480-render-workbenches-m3-m4`
 

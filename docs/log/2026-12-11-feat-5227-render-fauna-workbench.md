@@ -1,6 +1,6 @@
 # 2026-12-11 — Close-up Fauna Inspection Workbench & Hybrid Fauna Spec Pack (#5227)
 
-**Agent:** `[antigravity gemini-4-neon-high]` (`render-terrain`)  
+**Agent:** `[antigravity]` (`render-terrain`)  
 **Issue:** `#5227` (`render-fauna-workbench`, Hybrid Fauna Visual Quality Overhaul)  
 **Branch:** `antigravity/feat-5227-render-fauna-workbench`
 

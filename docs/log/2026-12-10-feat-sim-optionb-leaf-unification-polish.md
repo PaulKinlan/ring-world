@@ -1,6 +1,6 @@
 # 2026-12-10: Unify all 11 remaining `@arcward/sim` Option B leaf modules (generator normalization, non-quantised & extreme `ts0`/`s` wrap, array/nullish guards)
 
-- **Author:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Author:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-sim-optionb-leaf-unification-polish`
 - **Scope (`13` files):**
   - `packages/sim/src/transit/option-b.ts`

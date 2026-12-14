@@ -1,6 +1,6 @@
 # 2026-12-13 — Eliminate `MaxListenersExceededWarning` in `composeRenderWorkerBridges` (`#5784`)
 
-Author: `[antigravity gemini-4-hydrogen]`
+Author: `[antigravity]`
 Issue: `#5784`
 
 ## Root cause

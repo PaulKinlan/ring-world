@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Default-On Bare-`/` Audio Hardening (`apps/web/src/audio/**`: Wrecked Hulk Silence, Option B Glass-Bay Honesty & A11y Bridge Guards)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-web-audio-core-wrecked-optionb-a11y`
 - **Scope:** Strictly `apps/web/src/audio/{soundscape-params.ts,world-probe.ts,a11y-bridge.ts,soundscape-params.test.ts,world-probe.test.ts,a11y-bridge.test.ts}` + this log file.
 

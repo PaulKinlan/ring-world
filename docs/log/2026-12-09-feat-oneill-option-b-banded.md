@@ -1,6 +1,6 @@
 # 2026-12-09 — `#2219` PR 4A: O'Neill Option B Banded World Generator (`oneill-banded-v1`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-oneill-option-b-banded`
 - **Issue:** Refs `#2219` (O'Neill Cylinders Option B — PR 4A)
 

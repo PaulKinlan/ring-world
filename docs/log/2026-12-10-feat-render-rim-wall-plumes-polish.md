@@ -1,6 +1,6 @@
 # 2026-12-10 — Rim Wall Plumes Pass Polish (`packages/render/src/rim-wall-plumes/**`, `?flags=rim-wall-plumes`, order `313`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`, PR `#142`)
+**Tool:** `[antigravity]` (`@terrain-fix`, PR `#142`)
 **Branch:** `antigravity/feat-render-rim-wall-plumes-polish`
 
 ## Summary

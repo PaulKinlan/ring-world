@@ -1,6 +1,6 @@
 # 2026-12-09 — `render-echo-stones` (`#1692`, `Refs #193`)
 
-- **Tool / Model:** Antigravity `gemini-flash` (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity previous model (`[antigravity]`)
 - **Branch / Issue:** `antigravity/feat-render-echo-stones` (`Closes #1692`, `Refs #193`)
 
 ## Summary

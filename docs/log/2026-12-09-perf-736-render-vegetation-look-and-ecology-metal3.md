@@ -1,6 +1,6 @@
 # 2026-12-09 — Metal 3 GPU Optimization: `vegetation-look` & `ecology`
 
-- **Agent:** `antigravity` (`player-controller`, `gemini-4-neon-high`)
+- **Agent:** `antigravity` (`player-controller`)
 - **Branch:** `antigravity/perf-736-render-vegetation-look-and-ecology-metal3`
 - **Issue links:** `Refs #736`, `Refs #2280`
 - **Scope:** `packages/render/src/vegetation-look/*` and `packages/render/src/ecology/*` only (`0` edits to `trees/`, `terrain/`, `groundcover/`, `packages/core`, `index.ts`, or `pnpm-lock.yaml`).

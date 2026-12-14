@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5401: Refresh 320×180 Metal 3 Visual Baselines
 
 - **Issue:** #5401 (`bench/visual: refresh 4 drifted 320x180 Metal 3 visual baselines on main`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5401-refresh-320x180-metal3-baselines`
 
 ## Summary

@@ -1,6 +1,6 @@
 # 2026-12-09 — Feat #1859: update Flag Hub M2–M6 showcase bundles, metadata & all-6-package workbench links
 
-**Tool / model:** `[antigravity gemini-flash]` (`@render-sky`)
+**Tool:** `[antigravity]` (`@render-sky`)
 **Branch:** `antigravity/feat-ui-flag-hub-showcase` (off `origin/main@48ea3c88`)
 **Issue:** `Closes #1859` (`Refs #1748`, `#1753`)
 

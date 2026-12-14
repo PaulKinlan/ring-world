@@ -1,6 +1,6 @@
 # 2026-12-09 — Nocturnal Orbital Airglow Limb (`?flags=airglow-limb`, `feat-render-airglow-limb`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Agent:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-airglow-limb`
 
 ## Summary

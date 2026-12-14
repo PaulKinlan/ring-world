@@ -1,6 +1,6 @@
 # 2026-12-08 — Real-GPU compact JSON summary & `--compare` support (#286)
 
-- **Agent:** Antigravity `gemini-pro` (`player-controller`)
+- **Agent:** Antigravity previous model (`player-controller`)
 - **Branch:** `antigravity/feat-286-bench-json-compare` (off `origin/main` `5d263ef`)
 - **Issue:** `Closes #286`
 

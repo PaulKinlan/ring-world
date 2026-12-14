@@ -1,6 +1,6 @@
 # 2026-12-10 — Chord Arc Render Pass Polish (`?flags=chord-arc`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/feat-render-chord-arc-polish`
 **Scope:** `packages/render/src/chord-arc/{arc.ts,chord-arc.wgsl,pass.ts,pass.test.ts,pass.browser.test.ts}`
 

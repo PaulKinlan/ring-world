@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1789: `render/sky-delighters` WGSL quad-index/`u32` guards, standalone scissor/view/destroy cleanup, and schedule non-finite/overflow guards
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1789-sky-delighters-guards`
 **Issue:** `#1789`
 

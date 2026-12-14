@@ -1,6 +1,6 @@
 # 2026-12-08: Fix `#399` — convex bank lip stall in `groundFor` and `createHeightFieldGround`
 
-- **Agent:** Antigravity (`[antigravity hydrogen-l-tf-xhigh]`)
+- **Agent:** Antigravity (`[antigravity]`)
 - **Issue:** `#399` (`Closes #399`)
 - **Branch:** `antigravity/fix-399-bank-lip-stall` (merged with `origin/main` `8be0e79`)
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Cohesive Core Living-Ring Render Polish: `fauna/` + `ecology/`
 
-- **Agent / tool:** Antigravity (`bank-lip`, Gemini 4 Neon)
+- **Agent / tool:** Antigravity (`bank-lip`, previous model)
 - **Branch:** `antigravity/feat-render-fauna-ecology-polish`
 - **Scope:** `packages/render/src/fauna/{fauna.wgsl,types.ts,pass.ts,pass.test.ts}`, `packages/render/src/ecology/{ecology.wgsl,types.ts,pass.ts,pass.test.ts}`
 

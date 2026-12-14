@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/sim/src/craft/chord` guards & WASM fallback
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Scope:** `packages/sim/src/craft/chord/{solver,step,wasm/index,chord.test}.ts` (strictly leaving `wasm/*.wat|*.wasm|bytes.ts` and `craft/{control,physics,state,step,system,wasm}.ts` untouched; 100% disjoint from all open PRs/claims).
 
 ## What changed

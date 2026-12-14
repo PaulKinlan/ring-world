@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #981: DigAtlasPool rollback, DiggingPass guards, and digging.wgsl inverseSqrt
 
-- **Tool / model:** Antigravity (`gemini-4-neon-xhigh`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Issue:** Closes #981 (`bug`, `found`, `size-S`)
 - **Branch:** `antigravity/fix-981-digging-guards` (off `origin/main@3e2796f`)
 
