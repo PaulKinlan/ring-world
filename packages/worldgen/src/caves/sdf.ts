@@ -114,8 +114,8 @@ const wasmColDensityScratch = createCaveSample();
 
 function ensureWasmColumnProvince(): void {
   const ctx = lastColCtxRef?.deref();
-  if (ctx === undefined || lastColCctx === null) return;
-  ensureColumnProvince(ctx, lastColCctx, lastColTs0, lastColS, lastColU);
+  if (ctx !== undefined && lastColCctx !== null)
+    ensureColumnProvince(ctx, lastColCctx, lastColTs0, lastColS, lastColU);
 }
 
 function isValidCaveRingContext(ctx: RingContext | undefined | null): ctx is RingContext {
@@ -330,21 +330,19 @@ function evalUndercroftCarve(
 }
 
 function resolveColumnState(ctx: RingContext, ts0: number, s: number, u: number): void {
+  const prevCtx = lastColCtxRef?.deref();
   if (
-    lastColCtxRef?.deref() === ctx &&
+    prevCtx === ctx &&
     lastColRawTs0 === ts0 &&
     lastColRawS === s &&
     lastColU === u &&
     lastColCctx !== null
-  ) {
+  )
     return;
-  }
   const cctx = getCaveContext(ctx);
   normaliseCaveTS(ctx.tilesAround0, ts0, s, scratchTS);
   const nTs0 = scratchTS[0];
   const nS = scratchTS[1];
-
-  const prevCtx = lastColCtxRef?.deref();
   if (prevCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
     const inGlass = isCavePosInOneillWindow(ctx.spec, nTs0, nS);
     const ent = inGlass ? null : sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);

@@ -5,13 +5,8 @@ import { TILE_BASE_M } from '@arcward/core';
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { classifyMaterial, evalBaseHeightNormalised } from '../terrain/layers.ts';
-import {
-  carveInSet,
-  clearCarveSet,
-  createCarveSet,
-  emptyWaterInfo,
-  gatherRegion,
-} from '../water/carve/valley.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
+import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import { baseFoundationHeightAt, solidSurfaceMaterial } from './foundation.ts';
 import { resolveVolumeOptionBBandPairs } from './profiles.ts';
 import {

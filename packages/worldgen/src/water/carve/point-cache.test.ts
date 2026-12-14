@@ -5,11 +5,15 @@ import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext } from '../../context/ring-context.ts';
-import { createPointBlockCache, POINT_BLOCK_M, type PointBlockCache } from './point-cache.ts';
+import {
+  clearCarveSet,
+  createPointBlockCache,
+  POINT_BLOCK_M,
+  type PointBlockCache,
+} from './point-cache.ts';
 import {
   carveInSet,
   carvePoint,
-  clearCarveSet,
   createCarveSet,
   emptyWaterInfo,
   gatherRegion,

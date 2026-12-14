@@ -25,13 +25,8 @@ import {
   groundAndWaterAt,
   octavesForLevel,
 } from '../terrain/layers.ts';
-import {
-  carveInSet,
-  clearCarveSet,
-  createCarveSet,
-  emptyWaterInfo,
-  gatherRegion,
-} from '../water/carve/valley.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
+import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import { weatherInto } from '../weather/field.ts';
 import { createWeatherSample } from '../weather/types.ts';
 import { TELESCOPE_COVER, type TelescopePlace } from './types.ts';

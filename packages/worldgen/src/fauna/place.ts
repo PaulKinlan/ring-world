@@ -9,11 +9,11 @@ import type { RingContext } from '../context/ring-context.ts';
 import { ECOLOGY_ROLE_ID, type EcologyGrid, sampleEcologyInto } from '../ecology/index.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { groundAndWaterAt, heightAt } from '../terrain/layers.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
 import {
   type CarveSet,
   carveInSet,
   carvePoint,
-  clearCarveSet,
   createCarveSet,
   gatherRegion,
   type WaterInfo,
@@ -152,6 +152,28 @@ function computePoolWeight(
   return sum;
 }
 
+const pickState = { target: 0, lastValid: -1 };
+
+function scanPool(
+  pool: readonly number[],
+  scale: number,
+  weights: Float64Array,
+  speciesCount: number,
+): number {
+  if (!(scale > 0)) return -1;
+  for (let i = 0; i < pool.length; i++) {
+    const idx = pool[i] as number;
+    if (idx < 0 || idx >= speciesCount) continue;
+    const w = (weights[idx] as number) * scale;
+    if (Number.isFinite(w) && w > 0) {
+      pickState.lastValid = idx;
+      if (pickState.target <= w) return idx;
+      pickState.target -= w;
+    }
+  }
+  return -1;
+}
+
 function pickFromPools(
   u: number,
   poolA: readonly number[],
@@ -165,45 +187,14 @@ function pickFromPools(
   total: number,
 ): number {
   if (!(total > 0)) return -1;
-  let target = u * total;
-  let lastValid = -1;
-  if (scaleA > 0) {
-    for (let i = 0; i < poolA.length; i++) {
-      const idx = poolA[i] as number;
-      if (idx < 0 || idx >= speciesCount) continue;
-      const w = (weights[idx] as number) * scaleA;
-      if (Number.isFinite(w) && w > 0) {
-        lastValid = idx;
-        if (target <= w) return idx;
-        target -= w;
-      }
-    }
-  }
-  if (scaleB > 0) {
-    for (let i = 0; i < poolB.length; i++) {
-      const idx = poolB[i] as number;
-      if (idx < 0 || idx >= speciesCount) continue;
-      const w = (weights[idx] as number) * scaleB;
-      if (Number.isFinite(w) && w > 0) {
-        lastValid = idx;
-        if (target <= w) return idx;
-        target -= w;
-      }
-    }
-  }
-  if (scaleC > 0) {
-    for (let i = 0; i < poolC.length; i++) {
-      const idx = poolC[i] as number;
-      if (idx < 0 || idx >= speciesCount) continue;
-      const w = (weights[idx] as number) * scaleC;
-      if (Number.isFinite(w) && w > 0) {
-        lastValid = idx;
-        if (target <= w) return idx;
-        target -= w;
-      }
-    }
-  }
-  return lastValid;
+  pickState.target = u * total;
+  pickState.lastValid = -1;
+  const a = scanPool(poolA, scaleA, weights, speciesCount);
+  if (a >= 0) return a;
+  const b = scanPool(poolB, scaleB, weights, speciesCount);
+  if (b >= 0) return b;
+  const c = scanPool(poolC, scaleC, weights, speciesCount);
+  return c >= 0 ? c : pickState.lastValid;
 }
 
 function emptyTile(ringKey: RingContext['ringKey'], cellS: number, cellU: number): HerdTile {

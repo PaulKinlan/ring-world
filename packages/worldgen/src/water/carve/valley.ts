@@ -33,7 +33,7 @@ import {
   type ProvinceLatticeBounds,
   provinceLatticeBoundsInto,
 } from '../network/tree.ts';
-import { createPointBlockCache, POINT_BLOCK_M } from './point-cache.ts';
+import { clearCarveSet, createPointBlockCache, POINT_BLOCK_M } from './point-cache.ts';
 import {
   bankPlateauM,
   gatherRadiusM,
@@ -97,23 +97,6 @@ export interface CarveSet {
 
 export function createCarveSet(): CarveSet {
   return { ctx: null, provinces: [], fineGrid: null, fineGridBuf: createFineCarveGrid() };
-}
-
-/**
- * Release references held by a reusable `CarveSet` (the active `RingContext`, gathered
- * provinces, and fine-carve block grid) so ring switches never pin previous rings.
- */
-export function clearCarveSet(set: CarveSet | null | undefined): void {
-  if (!set) return;
-  set.ctx = null;
-  set.provinces.length = 0;
-  set.fineGrid = null;
-  const grid = set.fineGridBuf;
-  grid.cols = 0;
-  grid.rows = 0;
-  grid.hasSegments = false;
-  grid.hasLakes = false;
-  grid.blocks.length = 0;
 }
 
 /** s relative to a province's lattice origin, on the same wrap as the lattice. */

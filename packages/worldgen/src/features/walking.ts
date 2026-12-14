@@ -14,12 +14,8 @@ import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
-import {
-  type CarveSet,
-  clearCarveSet,
-  createCarveSet,
-  gatherRegion,
-} from '../water/carve/valley.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
+import { type CarveSet, createCarveSet, gatherRegion } from '../water/carve/valley.ts';
 import {
   analyseStencil,
   computeNameSeed,
@@ -230,24 +226,15 @@ function getWalkCellFeature(
       if (activeSet === null) {
         gatherRegion(ctx, sStart + WALK_CELL_M * 0.5, WALK_CELL_M * 0.5, uLo, uHi, walkCarveSet);
         activeSet = walkCarveSet;
+      } else if (preHasWater) {
+        hasInlandWater = true;
+      }
+      if (activeSet === walkCarveSet || preHasWater) {
         for (let pIdx = 0; pIdx < activeSet.provinces.length; pIdx++) {
           const p = activeSet.provinces[pIdx];
           if (!p) continue;
           if (p.count > 0 || p.lakeLevel.length > 0) hasInlandWater = true;
-          const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
-          if (hit) {
-            const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
-            if (m > wfMetric) {
-              wfMetric = m;
-              wfCand = hit;
-            }
-          }
-        }
-      } else if (preHasWater) {
-        hasInlandWater = true;
-        for (let pIdx = 0; pIdx < activeSet.provinces.length; pIdx++) {
-          const p = activeSet.provinces[pIdx];
-          if (!p || p.count === 0) continue;
+          if (p.count === 0) continue;
           const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
           if (hit) {
             const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);

@@ -14,14 +14,9 @@ import {
 import { dhypot } from '@arcward/detmath';
 import { evalBuilderRowTerms, type RingContext } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
 import { carveTileGridWasm } from '../water/carve/tile-wasm/runtime.ts';
-import {
-  carveInSet,
-  clearCarveSet,
-  createCarveSet,
-  emptyWaterInfo,
-  gatherRegion,
-} from '../water/carve/valley.ts';
+import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
   assertTileLevel,
   classifyMaterialAtSnowLine,

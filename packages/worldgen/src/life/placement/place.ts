@@ -14,7 +14,8 @@ import {
 import { hash2, hash3, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../../generators/dispatch.ts';
-import { clearCarveSet, createCarveSet, gatherRegion } from '../../water/carve/valley.ts';
+import { clearCarveSet } from '../../water/carve/point-cache.ts';
+import { createCarveSet, gatherRegion } from '../../water/carve/valley.ts';
 import { getLifePass2Kernel, MAX_LIFE_PASS2_CANDIDATES } from '../wasm/runtime.ts';
 import {
   type CompiledPlantSpecies,
@@ -33,6 +34,7 @@ import {
   updateTileProvinceBounds,
 } from './density.ts';
 import { isOptionBPhaseInWindow, isPlantTileEntirelyInOptionBWindow } from './profiles.ts';
+import { sortPlantRankOrder } from './rank-sort.ts';
 import {
   getPass2BatchKernel,
   PASS2_BATCH_CHUNK_CAP,
@@ -138,70 +140,8 @@ function ensureScratch(needed: number): void {
   scratchCap = nextCap;
 }
 
-function isLessRank(a: number, b: number): boolean {
-  const ra = candRank[a] as number;
-  const rb = candRank[b] as number;
-  if (ra !== rb) return ra < rb;
-  const sa = candSpecies[a] as number;
-  const sb = candSpecies[b] as number;
-  if (sa !== sb) return sa < sb;
-  return (candCell[a] as number) < (candCell[b] as number);
-}
-
-/** In-place iterative merge/quicksort comparator helper without allocating closures over objects. */
 function sortOrder(arr: Int32Array, len: number): void {
-  // Simple iterative/recursive introsort-style quicksort + insertion sort for deterministic speed.
-  sortRange(arr, 0, len - 1);
-}
-
-function sortRange(arr: Int32Array, lo: number, hi: number): void {
-  while (hi - lo > 16) {
-    const mid = (lo + hi) >> 1;
-    // Median-of-three pivot
-    const a = arr[lo] as number;
-    const b = arr[mid] as number;
-    const c = arr[hi] as number;
-    let pivotIdx = mid;
-    if (isLessRank(a, b)) {
-      if (isLessRank(b, c)) pivotIdx = mid;
-      else pivotIdx = isLessRank(a, c) ? hi : lo;
-    } else {
-      if (isLessRank(a, c)) pivotIdx = lo;
-      else pivotIdx = isLessRank(b, c) ? hi : mid;
-    }
-    const pivot = arr[pivotIdx] as number;
-    arr[pivotIdx] = arr[hi] as number;
-    arr[hi] = pivot;
-
-    let i = lo;
-    for (let j = lo; j < hi; j++) {
-      const cur = arr[j] as number;
-      if (isLessRank(cur, pivot)) {
-        arr[j] = arr[i] as number;
-        arr[i] = cur;
-        i++;
-      }
-    }
-    arr[hi] = arr[i] as number;
-    arr[i] = pivot;
-
-    if (i - lo < hi - i) {
-      sortRange(arr, lo, i - 1);
-      lo = i + 1;
-    } else {
-      sortRange(arr, i + 1, hi);
-      hi = i - 1;
-    }
-  }
-  for (let i = lo + 1; i <= hi; i++) {
-    const key = arr[i] as number;
-    let j = i - 1;
-    while (j >= lo && isLessRank(key, arr[j] as number)) {
-      arr[j + 1] = arr[j] as number;
-      j--;
-    }
-    arr[j + 1] = key;
-  }
+  sortPlantRankOrder(arr, len, candRank, candSpecies, candCell);
 }
 
 function emitInstance(

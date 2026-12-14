@@ -27,11 +27,21 @@ function mod4Safe(n: number): number {
   return n >= 0 && n < SAFE_BITMASK_LIMIT ? n & 3 : floorMod(n, CACHE_SIDE);
 }
 
-function clearSlotSet(set: CarveSet): void {
+/**
+ * Release references held by a reusable `CarveSet` (the active `RingContext`, gathered
+ * provinces, and fine-carve block grid) so ring switches never pin previous rings.
+ */
+export function clearCarveSet(set: CarveSet | null | undefined): void {
+  if (!set) return;
   set.ctx = null;
   set.provinces.length = 0;
   set.fineGrid = null;
-  set.fineGridBuf.blocks.length = 0;
+  const grid = set.fineGridBuf;
+  grid.cols = 0;
+  grid.rows = 0;
+  grid.hasSegments = false;
+  grid.hasLakes = false;
+  grid.blocks.length = 0;
 }
 
 /**
@@ -49,7 +59,7 @@ export function createPointBlockCache(
     u1: number,
     set: CarveSet,
   ) => void,
-  clearSet: (set: CarveSet) => void = clearSlotSet,
+  clearSet: (set: CarveSet) => void = clearCarveSet,
 ): PointBlockCache {
   const slots: Array<CacheSlot | undefined> = new Array(CACHE_SLOTS);
   let lastCtxRef: WeakRef<RingContext> | null = null;

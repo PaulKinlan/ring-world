@@ -7,13 +7,8 @@ import { floorMod, type MaterialId, TILE_BASE_M, TILE_QUADS } from '@arcward/cor
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
 import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { classifyMaterial } from '../terrain/layers.ts';
-import {
-  carveInSet,
-  clearCarveSet,
-  createCarveSet,
-  emptyWaterInfo,
-  gatherRegion,
-} from '../water/carve/valley.ts';
+import { clearCarveSet } from '../water/carve/point-cache.ts';
+import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
   ensureColumnFoundation,
   ensureColumnSurfaceMat,
@@ -920,11 +915,9 @@ export function fillPaddedChunk(
   const waterLevelM = ctx.waterLevelM;
   const invHalfW = ctx.invHalfWidthM;
   const unitStride = stride === 1;
-  const lastIdx = size - 1;
   const hasFoundationBand = ctx.foundationBandM > 0 || resolveVolumeOptionBBandPairs(ctx.spec) > 0;
   const storeHasEdits = store.editedChunkCount > 0;
   const volRt = getVolumeKernelRuntime();
-
   try {
     if (!cacheHit) {
       const innerEnd = size - VOLUME_PAD;
@@ -977,7 +970,7 @@ export function fillPaddedChunk(
 
     if (volRt !== null && size <= MAX_PADDED_SIZE) {
       const chMin = Math.floor(originVh * INV_CHUNK_VOXELS);
-      const chMax = Math.floor((originVh + lastIdx * stride) * INV_CHUNK_VOXELS);
+      const chMax = Math.floor((originVh + (size - 1) * stride) * INV_CHUNK_VOXELS);
       const chSpan = chMax - chMin + 1;
       const slabSlotCount = chSpan * uRunCount * sRunCount;
       if (slabSlotCount <= MAX_SLAB_SLOTS) {
