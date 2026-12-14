@@ -2,25 +2,25 @@
 // `live-presence/boot.ts` toggles button text (`Hide me` when public, `Go Public` when stealth)
 // rather than setting `aria-pressed` on the visibility toggle.
 
-export type VisibilityState = 'public' | 'stealth';
+type VisibilityState = 'public' | 'stealth';
 
 export interface VisibilityButtonSnapshot {
   readonly state: VisibilityState | null;
   readonly disabled: boolean;
 }
 
-export interface VisibilityController {
+interface VisibilityController {
   readState: () => Promise<VisibilityButtonSnapshot | null>;
   clickToggle: () => Promise<void>;
 }
 
-export interface EnsureVisibilityResult {
+interface EnsureVisibilityResult {
   readonly visibilityStart: VisibilityState | null;
   readonly visibilityAfter: VisibilityState | null;
   readonly clickedGoPublic: boolean;
 }
 
-export interface EnsureVisibilityOptions {
+interface EnsureVisibilityOptions {
   readonly deadlineMs: number;
   readonly pollIntervalMs?: number;
   readonly clickSettleMs?: number;
