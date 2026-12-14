@@ -172,7 +172,7 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
     var slopeH = tv2(slope);
     if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
       let pMatUv = terrainParentMatUv(matUv, packedParent);
-      let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+      let parentLayer = (packedParent >> 2u) & 0x007fffffu;
       let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
       slopeH = mix(slopeH, tv2(pSlope), tf(morph));
     }
@@ -195,7 +195,7 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   var roughness = matSample.a;
   if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
     let pMatUv = terrainParentMatUv(matUv, packedParent);
-    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+    let parentLayer = (packedParent >> 2u) & 0x007fffffu;
     let pMat = textureSampleLevel(materialTex, linearSampler, pMatUv, i32(parentLayer), 0.0);
     let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
     let pIsWater =
@@ -296,7 +296,7 @@ fn fsPrepassLean(in: PrepassLeanVOut) -> PrepassOut {
   var slopeH = tv2(textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg);
   if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
     let pMatUv = terrainParentMatUv(matUv, packedParent);
-    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+    let parentLayer = (packedParent >> 2u) & 0x007fffffu;
     let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
     slopeH = mix(slopeH, tv2(pSlope), tf(morph));
   }
