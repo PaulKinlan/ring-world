@@ -1,6 +1,6 @@
 # 2026-12-10 — Lazy Render Bridges, Packed Transferables & Shared Main-Thread rAF Scheduler (`m2-world` Rank #5 & #7)
 
-- **Tool / Model:** Antigravity (`antigravity gemini-4-neon`, swarm worker `markings-ui`)
+- **Tool:** Antigravity (`antigravity`, swarm worker `markings-ui`)
 - **Branch:** `antigravity/perf-lazy-render-bridges-transferables-raf`
 - **Scope:**
   - `apps/web/src/workers/render-bridges-lazy.ts` (new lazy bridge loader)

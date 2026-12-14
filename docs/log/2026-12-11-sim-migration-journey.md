@@ -1,6 +1,6 @@
 # 2026-12-11: sim-migration-journey (#4947, idea G8 Follow the migration)
 
-Claude Code (Fable 5.2), thread "Build follow the migration". Pull request 5113.
+Claude Code, thread "Build follow the migration". Pull request 5113.
 
 ## What was built
 

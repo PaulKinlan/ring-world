@@ -1,4 +1,4 @@
-# 2026-12-08: render-shadows (#156, Antigravity, Fable 5.2 High)
+# 2026-12-08: render-shadows (#156, Antigravity, previous model)
 
 Task: `render-shadows` (#156, `docs/tasks/render-shadows.md`): terrain self-shadowing
 from the height field, cascaded shadow maps, and the `shadowAt` include.
@@ -13,7 +13,7 @@ Claimed #156 and opened the draft pull request. Its dependencies are not on `mai
 local mirror of the #151 contract inside `packages/render/src/shadows/`, and the pull
 request stays a draft.
 
-## Completed implementation (`light` + helper `shadow-cascades`, `hydrogen-l-tf-xhigh`)
+## Completed implementation (`light` + helper `shadow-cascades`)
 
 1. **Contract swap (`ae35d65`):** Switched onto landed `@arcward/core` contracts (`#151`), removed the temporary local mirror, and wired cascade shadows, cascade blending, and cloud shadow modulation.
 2. **Height-field terrain shadows (`heightfield-math.ts`, `heightfield-blit.wgsl`, `heightfield-march.wgsl`, `heightfield.ts`, `function-source.ts`, `terrain-source.ts`, `5ef2180`):**
@@ -49,7 +49,7 @@ request stays a draft.
 - Added `TerrainTileSourceAdapter` (`packages/render/src/shadows/terrain-source.ts`) + `HeightfieldPart.terrainSource` (`heightfield.ts`), and wired `ShadowsPass.encode(ctx)` (`pass.ts`) to auto-attach `TerrainPass.terrainTileSource` from `HifiFrameContext.passes` when no explicit source is set.
 - Retains `needs-gpu-check` for the post-wiring `ref-first-light` / `great-forest-walk` measurement once lit passes bind `shadowAtWgsl` and `ContactShadowPass`.
 
-## Round-2 review fixes (`light`, `hydrogen-l-tf-xhigh`)
+## Round-2 review fixes (`light`)
 
 - Merged green `origin/main` (`683b79f`, post-`#482`) and resolved all 5 Copilot threads:
   1. **Tile-layer eviction snapshot (`heightfield.ts`):** Submit `#blitPass` immediately on its own command buffer in `#startJob` (at order 50) before `TerrainPass` runs streaming/evictions later in the frame (`order 150/200`) and executes `queue.writeTexture` ahead of the frame command buffer. Added WebGPU regression in `heightfield.browser.test.ts`.

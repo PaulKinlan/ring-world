@@ -1,6 +1,6 @@
 # 2026-12-10 — `#736` Apple Metal 3 `shader-f16` expansion for `packages/render/src/models/`
 
-- **Tool / Model:** `worldgen-terrain` (`[antigravity gemini-4-neon-high]`)
+- **Tool:** `worldgen-terrain` (`[antigravity]`)
 - **Issue:** `Refs #736`
 - **Branch:** `antigravity/perf-736-models-metal3-f16`
 

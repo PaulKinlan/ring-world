@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Web `world.ts` Shared-World Preservation & `keyboard-guards.ts` Hardening (Milestone `#135`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (swarm worker `contracts`)
+- **Tool:** `[antigravity]` (swarm worker `contracts`)
 - **Branch:** `antigravity/feat-web-keyboard-guards-world-hardening`
 - **Owned files touched:**
   - `apps/web/src/world.ts`

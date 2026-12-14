@@ -1,6 +1,6 @@
 # Fix `#703`: Render Digging & Shader-Debug Lifecycle, Probe Race, Atlas Span, and Non-Finite Guards
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`, swarm worker `contracts`)
+- **Agent / Model:** Antigravity (swarm worker `contracts`)
 - **Date:** 2026-12-08
 - **Issue:** `#703` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-703-render-digging-shader-debug`

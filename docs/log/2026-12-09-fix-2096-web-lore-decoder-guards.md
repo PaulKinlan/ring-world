@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2096: harden `apps/web/src/lore-decoder` hotkey, scan, render-bridge, and store guards
 
-Tool / model: `antigravity gemini-4-neon` (swarm worker `@waterfalls`)  
+Tool / model: `antigravity` (swarm worker `@waterfalls`)  
 Issue: `#2096`  
 Branch: `antigravity/fix-2096-web-lore-decoder-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Generative Ring-Seeded Ambient Music Layer (`packages/audio/src/music`, Choice A1(b))
 
-- **Author:** `[antigravity gemini-4-neon]` (swarm worker `m2-audio`)
+- **Author:** `[antigravity]` (swarm worker `m2-audio`)
 - **Branch:** `antigravity/feat-audio-generative-music`
 - **Design reference:** `docs/design/25-audio.md` (Choice `A1(b)`: rare earned-moment blooms + generative ring-seeded ambient layer that dissolves back into wind; `docs/design/30-accessibility.md` mono fold-down & WCAG captions).
 

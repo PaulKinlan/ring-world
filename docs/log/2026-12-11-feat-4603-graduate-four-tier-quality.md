@@ -1,6 +1,6 @@
 # 2026-12-11 — `#4603` Step 3: Graduate `four-tier-quality` to default-on
 
-**Tool / model:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+**Tool:** `[antigravity]` (`worldgen-terrain`)
 **Issue:** `#4603` (`Closes #4603`, Paul's accepted decision `#4778` — `docs/decisions/2026-12-10-four-tier-quality-and-smart-default.md`)
 **Branch:** `antigravity/feat-4603-graduate-four-tier-quality`
 

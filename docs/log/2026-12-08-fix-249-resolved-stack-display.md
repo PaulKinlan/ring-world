@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #249: surface `errors.resolved_stack` in `/_/dev/recent`, `/admin`, and `pnpm logs`
 
-- **Author:** Antigravity (Gemini 4 Neon High)
+- **Author:** Antigravity
 - **Issue:** #249 (`collector/logs: dev-recent, /admin UI, and pnpm logs formatters do not display errors.resolved_stack (#37)`)
 
 ## What changed

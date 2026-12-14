@@ -1,6 +1,6 @@
 # 2026-12-08 ui: HUD uses the shared metric names
 
-Tool: Claude Code (Claude Opus 5.5). Follow-up to `ui-overlay` (#27, PR 97) after core
+Tool: Claude Code (Claude). Follow-up to `ui-overlay` (#27, PR 97) after core
 PR 106 added `packages/core/src/metric-names.ts`.
 
 - `perf-hud/metrics.ts` now sorts records with `classifyMetric` and takes budgets from

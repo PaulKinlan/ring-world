@@ -1,6 +1,6 @@
 # Fix `#838`: Guard `drainDirtyChunks`, Align `applyDigAtView` Reach, and Harden Atlas Validation
 
-- **Tool / Model:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Tool:** Antigravity
 - **Issue:** `#838` (`found`, `bug`, `size-S`)
 - **Branch:** `antigravity/fix-838-digging-atlas-guards` (from `origin/main@42b4dc9`)
 

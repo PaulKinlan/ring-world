@@ -1,6 +1,6 @@
 # 2026-12-08 audio-skeleton
 
-Tool: Claude Code (Claude Opus 5.5). Task: `docs/tasks/audio-skeleton.md`, issue #21,
+Tool: Claude Code (Claude). Task: `docs/tasks/audio-skeleton.md`, issue #21,
 pull request #99.
 
 ## What I did

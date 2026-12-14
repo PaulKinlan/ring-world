@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase 2 Apple Metal 3 Optimization: `TransitRidePass` (`#736`, `#2280`)
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+**Agent:** `[antigravity]` (`worldgen-terrain`)
 **Branch:** `antigravity/perf-736-render-transit-ride-phase2-metal3`
 
 ## Scope

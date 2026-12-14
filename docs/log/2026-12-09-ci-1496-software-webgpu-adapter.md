@@ -1,7 +1,7 @@
 # Log: `ci-1496-software-webgpu-adapter` (`#1496`)
 
 - **Date:** `2026-12-09`
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Issue:** `#1496` (`enhancement`, `size-S`)
 - **Branch:** `antigravity/ci-1496-software-webgpu-adapter`
 

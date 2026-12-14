@@ -1,6 +1,6 @@
 # 2026-12-08 ui-overlay
 
-Tool: Claude Code (Claude Opus 5.5). Task `ui-overlay`, issue #27, PR #97.
+Tool: Claude Code (Claude). Task `ui-overlay`, issue #27, PR #97.
 
 ## What I did
 

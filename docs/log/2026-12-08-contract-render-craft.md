@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 (`contract-render-craft`)
 
-**Tool / Model:** `antigravity` / `hydrogen-l-tf-xhigh`  
+**Tool:** `antigravity` / previous model  
 **Task:** Strictly additive `packages/core` contract PR unblocking `render-craft` (`#331`, wave 13)  
 **Branch:** `antigravity/contract-render-craft`
 

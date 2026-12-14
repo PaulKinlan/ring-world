@@ -1,6 +1,6 @@
 # 2026-12-09 — `#1347`: `render-inscriptions` (Wave M4-D `?flags=lore-decoder`)
 
-- **Tool / model:** `[antigravity gemini-flash]` (`@render-post`)
+- **Tool:** `[antigravity]` (`@render-post`)
 - **Issue:** `#1347` (`Closes #1347`) — procedural GPU builders' glyph-inscription OBB decal pass (`?flags=lore-decoder`)
 - **Branch:** `antigravity/feat-1347-render-inscriptions`
 - **Task spec:** [`docs/tasks/render-inscriptions.md`](../tasks/render-inscriptions.md)

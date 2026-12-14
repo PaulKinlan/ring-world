@@ -1,6 +1,6 @@
 # 2026-12-08: agent readiness review
 
-Tool: Claude (Fable 5.2), asked by Paul for an independent second opinion on whether
+Tool: Claude, asked by Paul for an independent second opinion on whether
 other agents can pick up work quickly and independently, and what will go wrong.
 
 ## What I did

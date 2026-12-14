@@ -1,6 +1,6 @@
 # 2026-12-08: fix #930 (`@arcward/audio` negative seqlock wraparound, SVF NaN/Nyquist guard, `readMotion` height, teardown cleanup)
 
-- **Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity
 - **Issue:** `#930` (filed while auditing `@arcward/audio` outside `soundscape/` and `@arcward/detmath`)
 - **Files:**
   - `packages/audio/src/ambience/worklet.ts`

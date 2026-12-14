@@ -1,6 +1,6 @@
 # 2026-12-10: Modern CSS HUD & A11y progressive upgrades (`#4799` Slice 1)
 
-Tool: Antigravity (`gemini-flash`). Refs `#4799` (`docs/design/38-chrome-capabilities.md`).
+Tool: Antigravity. Refs `#4799` (`docs/design/38-chrome-capabilities.md`).
 
 ## Scope & changes
 

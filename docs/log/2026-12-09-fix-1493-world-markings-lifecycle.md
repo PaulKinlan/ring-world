@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix WorldMarkingsPass shadow flush, prepassRan stale normalRoughness, view cleanup, and WGSL texture dim guards (#1493)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Issue:** #1493
 - **Branch:** `antigravity/fix-1493-world-markings-lifecycle`
 

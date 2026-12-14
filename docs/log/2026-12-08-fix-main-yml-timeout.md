@@ -1,6 +1,6 @@
 # 2026-12-08 — Bump `main.yml` job timeout from 15 to 20 minutes (`#755`)
 
-- **Agent:** Antigravity (`light` / `hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity (`light` / previous model)
 - **Branch:** `antigravity/fix-main-yml-timeout`
 - **Issue:** Closes `#755`
 

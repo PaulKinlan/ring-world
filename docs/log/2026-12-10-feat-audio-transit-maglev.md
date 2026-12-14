@@ -1,6 +1,6 @@
 # 2026-12-10 — 25th Procedural AudioWorklet `maglev-transit` (`packages/audio/src/maglev-transit/`, `arcward-transit-maglev`)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-audio-transit-maglev`
 
 ## What changed

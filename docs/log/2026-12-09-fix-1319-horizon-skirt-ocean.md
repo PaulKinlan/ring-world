@@ -1,7 +1,7 @@
 # Log: fix(#1319) PR 2/2 — Calibrate HorizonSkirtPass ocean Fresnel sky reflection
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Agent:** `[antigravity]` (`contracts`)
 - **Issue:** `Closes #1319` (PR 2/2 — `HorizonSkirtPass` WGSL; complements PR 1/2 #1408 on `TerrainPass`)
 - **Branch:** `antigravity/fix-1319-horizon-skirt-ocean`
 

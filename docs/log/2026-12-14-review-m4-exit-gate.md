@@ -1,6 +1,6 @@
 # M4 Shared Worlds exit gate · 2026-12-14
 
-Fleet GPT-6.3 Astra · [#5910](https://github.com/PaulKinlan/ring-world/issues/5910)
+Fleet · [#5910](https://github.com/PaulKinlan/ring-world/issues/5910)
 
 Started the evidence review from `0c8646804` while the entry control (#6184) wraps up.
 Merged main including #6184 and wrote the [gate](../reviews/2026-12-13-m4-shared-worlds-exit-gate.md).

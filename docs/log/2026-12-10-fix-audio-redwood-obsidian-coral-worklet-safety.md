@@ -1,6 +1,6 @@
 # 2026-12-10 — `@arcward/audio` `redwood-canopy`, `obsidian-steppe` & `coral-lagoon` Worklet Host & Zero-Alloc Processor Hardening (Completing 100% Coverage Across All 33 AudioWorklets!)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/fix-audio-redwood-obsidian-coral-worklet-safety`
 - **Scope (`10` files, `9 M` + `1 A`):**
   - `packages/audio/src/redwood-canopy/{start.ts,worklet.ts,redwood-canopy.test.ts}`

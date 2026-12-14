@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix audio stings createContext retries/throws, connect() cleanup, unknown trigger kind & muted partial reset (#1718)
 
-**Tool / model:** Antigravity (`gemini-4-neon`), worker `@water-border`
+**Tool:** Antigravity, worker `@water-border`
 **Issue:** #1718
 **Branch:** `antigravity/fix-1718-audio-stings-guards`
 

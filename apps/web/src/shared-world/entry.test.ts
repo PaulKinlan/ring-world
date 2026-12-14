@@ -252,6 +252,7 @@ function makeFakeApp(opts: {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -504,5 +505,52 @@ describe('web shared-world entry (#5909)', () => {
     expect(SHARED_WORLD_ENTRY_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-sw-entry');
     expect(SHARED_WORLD_ENTRY_CSS).toContain('@media (forced-colors: active)');
     expect(SHARED_WORLD_ENTRY_CSS).not.toContain('!important');
+  });
+
+  it('preserves Vite BASE_URL prefix across mode-switch URLs, coordinates, and shared pill state (#6210)', () => {
+    vi.stubEnv('BASE_URL', '/ring-world/');
+
+    const soloApp = makeFakeApp({
+      ring: 'amber-hollow',
+      shared: false,
+      ts0: 2,
+      s: 4,
+      u: 8,
+      t: 0.35,
+    });
+    const toShared = buildSharedWorldSwitchUrl({
+      app: soloApp,
+      targetMode: 'shared',
+      search: '?q=high&terrainVersion=2',
+    });
+    expect(toShared).toMatch(/^\/ring-world\/w\/amber-hollow\//);
+    expect(toShared).toContain('q=high');
+    expect(toShared).toContain('terrainVersion=2');
+
+    const { doc, body } = makeStubDoc();
+    const navigated: string[] = [];
+    const sharedApp = makeFakeApp({ ring: 'amber-hollow', shared: false, t: 0.35 });
+    const ctrl = attachSharedWorldEntry(sharedApp, {
+      doc,
+      pathname: '/ring-world/w/amber-hollow',
+      navigate: (u) => navigated.push(u),
+    });
+    expect(ctrl.sharedMode).toBe(true);
+    const pill = body.querySelectorAll('.aw-sw-entry__pill')[0];
+    expect(pill?.textContent).toBe('Back to solo');
+    pill?.click();
+    expect(navigated[0]).toMatch(/^\/ring-world\/r\/amber-hollow\//);
+    ctrl.stop();
+
+    const wrongPrefixApp = makeFakeApp({ ring: 'amber-hollow', shared: false });
+    const wrongDoc = makeStubDoc();
+    const wrongCtrl = attachSharedWorldEntry(wrongPrefixApp, {
+      doc: wrongDoc.doc,
+      pathname: '/ring-world-2/w/amber-hollow',
+    });
+    expect(wrongCtrl.sharedMode).toBe(false);
+    wrongCtrl.stop();
+
+    vi.unstubAllEnvs();
   });
 });

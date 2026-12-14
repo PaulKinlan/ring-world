@@ -1,6 +1,6 @@
 # 2026-12-09 — fix(ui/artifacts,cairns,field-journal,world-markings): WCAG prefers-reduced-motion, forced-colors, and composer button CSS specificity (`#1407`)
 
-- **Tool / model:** `antigravity gemini-4-neon`
+- **Tool:** `antigravity`
 - **Issue:** `#1407`
 - **Branch:** `antigravity/fix-1407-ui-a11y-specificity`
 

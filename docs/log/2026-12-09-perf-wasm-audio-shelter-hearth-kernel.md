@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09: `@arcward/audio` `shelter-hearth` WAT/WASM Kernel (`#9850` Step 2)
 
-Tool / model: `antigravity` (`gemini-flash`, `worldgen-terrain` swarm worker)
+Tool / model: `antigravity` (`worldgen-terrain` swarm worker)
 Branch: `antigravity/perf-wasm-audio-shelter-hearth-kernel`
 
 ## What Was Done

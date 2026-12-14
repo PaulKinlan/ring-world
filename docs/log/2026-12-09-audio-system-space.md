@@ -1,7 +1,7 @@
 # Log: `audio-system-space` (`#1441`)
 
 - **Date:** `2026-12-09`
-- **Tool / Model:** `[antigravity gemini-flash]` (`worldgen-terrain`)
+- **Tool:** `[antigravity]` (`worldgen-terrain`)
 - **Task Spec:** `docs/tasks/audio-system-space.md` (Wave 24, M6-A/B, `?flags=system-space`)
 - **Issue:** `#1441`
 

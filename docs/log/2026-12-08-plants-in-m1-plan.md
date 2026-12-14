@@ -1,6 +1,6 @@
 # 2026-12-08: trees and ground cover added to the M1 plan
 
-Tool: Claude (Fable 5.2), the build-planning thread.
+Tool: Claude, the build-planning thread.
 
 Paul decided in the flora and fauna thread that trees and ground cover go into the
 first walkable prototype as scale markers (decision

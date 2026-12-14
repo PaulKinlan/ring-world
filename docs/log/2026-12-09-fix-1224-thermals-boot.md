@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix `?flags=ring-thermals` variometer `artificialRepairs`, `EYE_HEIGHT_M`, seabed AGL, and 10 Hz ground cache (`Closes #1224`)
 
-- **Agent:** `[antigravity gemini-4-neon-xhigh]` (swarm worker `light`)
+- **Agent:** `[antigravity]` (swarm worker `light`)
 - **Issue:** `Closes #1224`, `Refs #173`
 - **Branch:** `antigravity/fix-1224-thermals-boot`
 

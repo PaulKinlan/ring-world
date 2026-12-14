@@ -1,6 +1,6 @@
 # 2026-12-09 render-model-weathering (#1103)
 
-Tool: Claude Code (Opus 5.5), project thread "Add weathering to models".
+Tool: Claude Code, project thread "Add weathering to models".
 
 ## What I did
 

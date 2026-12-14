@@ -1,6 +1,6 @@
 # 2026-12-09 — `ui-script-decoder` (Wave M4-D, #1297)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch / PR:** `antigravity/feat-ui-script-decoder`
 - **Issue:** Closes #1297 (Refs #1266 `worldgen-lore`)
 - **Task spec:** `docs/tasks/ui-script-decoder.md`

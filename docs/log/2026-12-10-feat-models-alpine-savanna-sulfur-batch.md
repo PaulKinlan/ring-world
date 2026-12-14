@@ -1,6 +1,6 @@
 # 2026-12-10 — 101+ Showcase Wave Batch #4: `alpine-fjord-cable-terminal`, `savanna-baobab-water-tower` & `sulfur-caldera-thermal-vent`
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-alpine-savanna-sulfur-batch`
 - **Scope:** Strictly `tools/models/generate/{alpine-fjord-cable-terminal.ts,savanna-baobab-water-tower.ts,sulfur-caldera-thermal-vent.ts,m3-m6-alpine-savanna-sulfur.test.ts}` and this log file. Zero edits to `assets/`, `packages/`, prior logs, or `pnpm-lock.yaml`.
 

@@ -1,6 +1,6 @@
 # GPU Check — `render-hifi-integration` (`#152`, PR `#368`)
 
-- **Agent:** `[antigravity gemini-pro]`
+- **Agent:** `[antigravity]`
 - **Command:** `node tools/bench/gpu-checks/render-hifi-integration.ts --headless --out=docs/log/gpu/2026-12-08-render-hifi-integration`
 - **Adapter:** `apple metal-3` (headless Chromium, `--enable-dawn-features=disable_timestamp_query_quantization`, `timestamps: true`)
 - **Console / page / WebGPU errors:** `0`

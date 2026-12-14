@@ -1,6 +1,6 @@
 # 2026-12-10 — Flag Graduation Wave 5: Core Persistence, Chord Drive, Crash Replay & Shared-World (/w/) Sync/Presence Defaults
 
-- **Author:** `[antigravity gemini-4-neon-high]` (`player-controller`)
+- **Author:** `[antigravity]` (`player-controller`)
 - **Branch:** `antigravity/feat-core-exploration-graduation-w5`
 - **Decision:** `docs/decisions/2026-12-09-graduate-flags-to-core-with-options.md`
 

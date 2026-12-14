@@ -1,6 +1,6 @@
 # 2026-12-10 — Wire Live M6 `builders-gate` AudioWorklet into `?flags=audio-director` (`12th` live worklet)
 
-**Agent / Model:** `m2-audio` (`[antigravity gemini-4-neon]`)
+**Agent / Model:** `m2-audio` (`[antigravity]`)
 **Branch:** `antigravity/feat-web-audio-director-builders-gate`
 
 ## What changed

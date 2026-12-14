@@ -1,6 +1,6 @@
 # 2026-12-09 — `main-red` fix: pin 4 core M1 reference scenes to `flags: ['no-render-hifi']`
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-main-red-m1-ref-views`
 **Refs:** `#1080` (`Main` run `48233946217`)
 

@@ -1,7 +1,7 @@
 # Session Log — World Lab: Geometry & Generator Switcher (`?flags=world-lab`, #2219)
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-world-lab-switcher`
 
 ## What changed

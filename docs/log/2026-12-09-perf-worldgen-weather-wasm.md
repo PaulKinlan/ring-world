@@ -1,6 +1,6 @@
 # 2026-12-09 — `perf-worldgen-weather-wasm` (`#1388`)
 
-**Tool / Model:** `[antigravity gemini-flash]`  
+**Tool:** `[antigravity]`  
 **Issue:** `#1388` (`[perf] WAT/WASM band kernel for worldgen sampleWeatherBand(1024x32)`)  
 
 ## What Was Built

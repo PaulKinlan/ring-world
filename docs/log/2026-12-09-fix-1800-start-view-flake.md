@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix Flaky `start-view.test.ts:211` `setInterval(0)` Race (`#1800`)
 
-**Tool / Model:** `antigravity` (`gemini-flash`)
+**Tool:** `antigravity`
 **Branch:** `antigravity/fix-1800-start-view-flake`
 **Issues:** Closes #1800
 

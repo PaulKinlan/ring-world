@@ -1,6 +1,6 @@
 # Eliminate per-frame allocations, add GPU OOM rollback, non-finite guards, and post-destroy safety across terrain, groundcover, clouds, prepass, and craft (#977)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Date:** 2026-12-08
 - **Issue:** #977
 - **Branch:** `antigravity/fix-977-render-passes-audit`

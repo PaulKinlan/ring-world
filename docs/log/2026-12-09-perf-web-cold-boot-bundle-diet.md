@@ -1,6 +1,6 @@
 # 2026-12-09 — Cold-Boot Bundle Diet (`apps/web` bare `/` eager preload `-83.1%` raw / `-81.9%` gzip)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/perf-web-cold-boot-bundle-diet`
 - **Track:** Concept Sweep Lens 3 #3 (cold-boot startup & main-thread JS diet)
 

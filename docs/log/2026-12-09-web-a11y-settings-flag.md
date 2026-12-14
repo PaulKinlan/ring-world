@@ -1,6 +1,6 @@
 # 2026-12-09 — `web-a11y-settings-flag` (Wave M2/M3, #1364)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch / PR:** `antigravity/feat-web-a11y-settings-flag` (`Closes #1364`, `Refs #1335`)
 - **Task spec:** `docs/tasks/web-a11y-settings-flag.md`
 

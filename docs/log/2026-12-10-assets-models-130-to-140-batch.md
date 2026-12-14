@@ -1,6 +1,6 @@
 # 2026-12-10: Atomic 130 -> 140 Live Committed Runtime 3D GLBs Publish (`131+` Showcase Wave)
 
-**Author:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Author:** `[antigravity]` (`scale-specs`)
 
 ## What was published
 

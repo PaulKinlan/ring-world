@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #675 (`packages/render` trees & groundcover lifecycle and input guards)
 
-**Tool / model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #675 (`found`, `bug`, `size-S`)  
 **Branch:** `antigravity/fix-675-render-trees-groundcover-guards`
 

@@ -1,6 +1,6 @@
 # Log: M3 Overview 26-Generator Curated Profiles, Option B Dry Glass-Bay Inland Water & WASM Alias Hardening
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-worldgen-overview-26gen`
 

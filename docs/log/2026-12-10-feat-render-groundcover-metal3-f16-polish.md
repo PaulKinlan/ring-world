@@ -1,6 +1,6 @@
 # 2026-12-10 — Core GroundCover Render Pipeline Polish (`packages/render/src/groundcover/**`)
 
-**Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`  
+**Tool:** Antigravity, swarm worker `bank-lip`  
 **Branch:** `antigravity/feat-render-groundcover-polish`
 
 ## What I Did

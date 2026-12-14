@@ -1,6 +1,6 @@
 # 2026-12-09 — Multiplayer Phase-1/3 Sim Prerequisite: Author Attribution, Op-Log & Rollback-by-Author for `sim/digging` and `sim/building`
 
-- **Author:** `[antigravity gemini-4-neon]` (swarm worker `m2-audio`, implementing handoff spec `#2844`/`#2851`)
+- **Author:** `[antigravity]` (swarm worker `m2-audio`, implementing handoff spec `#2844`/`#2851`)
 - **Branch:** `antigravity/feat-sim-dig-build-oplog-author`
 - **Design reference:** `docs/design/22-multiplayer.md` (every op records author from v1; one-action moderator rollback-by-author; human & AI-agent attribution).
 

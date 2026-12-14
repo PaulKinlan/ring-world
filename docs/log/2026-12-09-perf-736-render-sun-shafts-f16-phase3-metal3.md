@@ -1,6 +1,6 @@
 # 2026-12-09 — SunShaftsPass Metal 3 Phase-3 Optimization (`Refs #736, #2280`)
 
-- **Agent / Model:** Antigravity (`render-taa`, `auto` / `Gemini Pro Next`)
+- **Agent / Model:** Antigravity (`render-taa`, `auto` / previous model)
 - **Branch:** `antigravity/perf-736-render-sun-shafts-f16-phase3-metal3`
 - **Owned files modified:**
   - `packages/render/src/sun-shafts/sun-shafts.wgsl`

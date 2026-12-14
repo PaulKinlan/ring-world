@@ -1,6 +1,6 @@
 # 2026-12-10 — M5 Gear-Survival Cross-Bridge Sync & O'Neill Option B Beacon Guard (`?flags=gear`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`markings-ui`)
+- **Agent:** `[antigravity]` (`markings-ui`)
 - **Branch:** `antigravity/feat-m5-gear-survival-bridge`
 
 ## Summary

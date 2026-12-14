@@ -1,6 +1,6 @@
 # Log: Apple Metal 3 `shadow-sample.wgsl` & Volumetric Cloud March `shader-f16` (`Refs #736`)
 
-- **Tool / Agent:** `[antigravity gemini-4-neon-high]` (`light`)
+- **Tool / Agent:** `[antigravity]` (`light`)
 - **Date:** `2026-12-10`
 - **Branch:** `antigravity/perf-736-shadow-sample-and-clouds-f16`
 - **Scope (`7` files, strict `packages/render/src/{shadows,clouds}/` + log):**

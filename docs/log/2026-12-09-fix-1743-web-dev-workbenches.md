@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1743-web-dev-workbenches` (`Closes #1743`)
 
-- **Tool / Model:** Antigravity `gemini-flash` (`[antigravity gemini-flash]`)
+- **Tool:** Antigravity previous model (`[antigravity]`)
 - **Branch / Issue:** `antigravity/fix-web-dev-workbenches` (`Closes #1743`)
 
 ## Summary

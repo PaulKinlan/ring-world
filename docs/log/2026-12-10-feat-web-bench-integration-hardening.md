@@ -1,6 +1,6 @@
 # 2026-12-10 — Web Bench & Core Integration APIs Hardening (PR #153)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `testkit-fix`)
+- **Tool:** `antigravity` (swarm worker `testkit-fix`)
 - **Branch:** `antigravity/feat-web-bench-integration-hardening`
 - **Scope:** `apps/web/src/bench/{collect,scenes,settle,bench.test,settle.test}.ts`, `apps/web/src/integration/{detmath-seed,explore-api,quality-api,touch-api,detmath-seed.test,explore-api.test}.ts`
 

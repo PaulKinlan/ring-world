@@ -1,6 +1,6 @@
 # 2026-12-09 — `worldgen/life/placement` degenerate-ring, cover/clump & WASM bounds guards (#1897)
 
-**Agent:** Antigravity (Gemini 4 Neon)  
+**Agent:** Antigravity  
 **Branch:** `antigravity/fix-1897-worldgen-life-placement-guards`  
 **Issue:** #1897
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — Reflections Render Pipeline Polish (`packages/render/src/reflections/**`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Tool:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-reflections-polish`
 - **Scope:** Strictly `packages/render/src/reflections/**` + this session log. Zero edits to `packages/core`, `packages/render/src/index.ts`, other render passes, prior logs, or `pnpm-lock.yaml`.
 

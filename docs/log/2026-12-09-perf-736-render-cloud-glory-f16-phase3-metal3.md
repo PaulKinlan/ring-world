@@ -1,6 +1,6 @@
 # 2026-12-09 — Phase 3 Metal 3 GPU Optimization: `CloudGloryPass` (`?flags=cloud-glory`)
 
-- **Tool / Model:** `[antigravity gemini-pro]` (`render-taa` swarm worker)
+- **Tool:** `[antigravity]` (`render-taa` swarm worker)
 - **Refs:** `#736`, `#2280`
 - **Branch:** `antigravity/perf-736-render-cloud-glory-f16-phase3-metal3`
 

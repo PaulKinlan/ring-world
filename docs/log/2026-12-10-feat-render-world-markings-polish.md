@@ -1,6 +1,6 @@
 # 2026-12-10 — M4 Shared Worlds Wayfinder Markings Render Polish (`?flags=world-markings`)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Branch:** `antigravity/feat-render-world-markings-polish`
 - **Scope:** Strictly inside `packages/render/src/world-markings/**` + this log file (zero edits to `packages/core`, `packages/sim`, `apps/`, or `pnpm-lock.yaml`).
 

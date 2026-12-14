@@ -1,6 +1,6 @@
 # 2026-12-11: WebXR feasibility study
 
-Tool: Claude Code (Fable 5.2), thread "Assess WebXR support feasibility".
+Tool: Claude Code, thread "Assess WebXR support feasibility".
 
 ## Why
 

@@ -1,6 +1,6 @@
 # 2026-12-10 — M2/M3/M6 Waterfalls, Rapids & Rim Cascades Render Pass Polish (`packages/render/src/waterfalls/**`)
 
-- **Agent:** Antigravity (`gemini-4-neon`), `bank-lip`
+- **Agent:** Antigravity, `bank-lip`
 - **Branch:** `antigravity/feat-render-waterfalls-polish`
 
 ## What changed

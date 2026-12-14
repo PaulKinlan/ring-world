@@ -1,6 +1,6 @@
 # 2026-12-10: Harden `tools/models/src/**` Runtime Model Pipeline (GLB, Masks, Octahedral, LOD Simplifier, Manifest & CLI)
 
-**Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+**Agent:** `[antigravity]` (`scale-specs`)
 
 ## What Was Done
 

@@ -1,6 +1,6 @@
 # 2026-12-09 render-model-pass (#1102)
 
-Tool: Claude Code (Opus 5.5), project thread "Build the model render pass". Raw WebGPU only
+Tool: Claude Code, project thread "Build the model render pass". Raw WebGPU only
 (Paul's hard requirement, 2026-12-09): no engine, no new dependency.
 
 ## What I did

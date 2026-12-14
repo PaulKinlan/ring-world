@@ -1,6 +1,6 @@
 # Log: `worldgen-workbench-index` — Standalone Worldgen Workbench Gallery (`#1521`)
 
-- **Tool / Model:** `[antigravity gemini-flash]` (`ui-craft`)
+- **Tool:** `[antigravity]` (`ui-craft`)
 - **Date:** 2026-12-09
 - **Branch:** `antigravity/feat-worldgen-workbench-index`
 - **Issue:** `#1521`

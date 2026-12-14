@@ -1,6 +1,6 @@
 # 2026-12-09 perf-736: GroundCoverPass on Apple Metal 3
 
-Tool: Antigravity (`worldgen-terrain`, Gemini Flash Next, then Claude Opus 5.5 after a low-quota switch).
+Tool: Antigravity (`worldgen-terrain`, previous model, then Claude after a low-quota switch).
 Branch: `antigravity/perf-736-groundcover-metal3`. Refs #736.
 
 ## What changed

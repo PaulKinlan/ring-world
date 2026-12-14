@@ -1,6 +1,6 @@
 # 2026-12-11: worldgen-telescope-patch (#4930, idea G4, design 54)
 
-Tool: Claude Code (Fable 5.2), project thread "Build the arch telescope".
+Tool: Claude Code, project thread "Build the arch telescope".
 
 ## What was built
 

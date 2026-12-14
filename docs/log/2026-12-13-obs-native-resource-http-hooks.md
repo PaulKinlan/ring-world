@@ -1,6 +1,6 @@
 # 2026-12-13 — `obs-native-resource-http-hooks` (#5506)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/feat-5506-obs-resource-http-hooks`
 - **Issue:** `#5506` (`docs/tasks/obs-native-resource-http-hooks.md`)
 - **PR:** `#5763` (`Closes #5506`)

@@ -1,6 +1,6 @@
 # 2026-12-11: render-signal-fires (#4925)
 
-Tool: Claude Code (Fable 5.2), thread "Build signal fires on the arch".
+Tool: Claude Code, thread "Build signal fires on the arch".
 
 ## What changed
 

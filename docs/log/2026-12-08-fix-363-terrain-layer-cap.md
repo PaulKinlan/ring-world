@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix `#363`: bound terrain tile selection to `TerrainCache.capacity`
 
-- **Tool / model:** Antigravity (`gemini-pro`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Issue:** `#363` (`bug(render/terrain): high quality horizontal view exceeds default 256 maxTextureArrayLayers (missingDraws > 0)`)
 - **Branch:** `antigravity/fix-363-terrain-layer-cap` (branched from `origin/main` `6b4c696`)
 

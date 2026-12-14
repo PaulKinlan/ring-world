@@ -2,7 +2,7 @@
 
 - **Issue:** `#5976`
 - **Branch:** `antigravity/fix-5976-first-lap-stale-tab`
-- **Owner / tool:** `[antigravity gemini-flash]`
+- **Owner / tool:** `[antigravity]`
 
 ## What changed
 

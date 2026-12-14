@@ -1,6 +1,6 @@
 # Fix `CaveReverb` low-sample-rate infinite loop, `TptSvf` `NaN` poisoning, and `audio-soundscape` `onRingChange` reset (#940)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+- **Tool:** Antigravity (worker `testkit-fix`)
 - **Date:** 2026-12-08
 - **Issue:** #940
 - **Branch:** `antigravity/fix-940-soundscape-dsp-lifecycle`

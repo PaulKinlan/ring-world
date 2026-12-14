@@ -1,7 +1,7 @@
 # 2026-12-12 — Fix #5412: Eliminate Vitest 60 s Browser Connect Timeouts Under `@arcward/web` Multi-Worker Load
 
 - **Issue:** #5412 (`web/test:browser: intermittent 'Cannot connect to the server in 60 seconds' in Vitest browser orchestrator under 4-worker load`)
-- **Author:** Antigravity (Gemini)
+- **Author:** Antigravity
 - **Branch:** `antigravity/fix-5412-web-browser-worker-load`
 
 ## Root Cause

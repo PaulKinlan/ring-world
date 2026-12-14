@@ -1,6 +1,6 @@
 # 2026-12-10 — Cloud Virga Pass Polish (`packages/render/src/cloud-virga/**`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (`@waterfalls`)
+- **Tool:** `antigravity` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-cloud-virga-polish`
 - **Scope:** `packages/render/src/cloud-virga/{cloud-virga.wgsl,placement.ts,pass.ts,pass.test.ts,pass.browser.test.ts}` + this log (`docs/log/2026-12-10-feat-render-cloud-virga-polish.md`)
 

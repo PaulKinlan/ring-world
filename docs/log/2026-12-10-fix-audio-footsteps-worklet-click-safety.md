@@ -1,7 +1,7 @@
 # Log: Core `@arcward/audio` Footsteps Worklet, Click-Free `setVolume` & Cadence Hardening
 
 - **Date:** 2026-12-10
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+- **Agent:** `[antigravity]` (`m2-audio`)
 - **Branch:** `antigravity/fix-audio-footsteps-worklet-click-safety`
 - **Scope:** `packages/audio/src/footsteps/{start.ts,worklet.ts,types.ts,footsteps.test.ts}`, `docs/log/2026-12-10-fix-audio-footsteps-worklet-click-safety.md`
 

@@ -1,6 +1,6 @@
 # M2/M6 Atmospheric-to-Orbital Craft Flight Envelope & O'Neill Safe Landing Sim v2 (`packages/sim/src/craft/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m2-m6-sim-craft-envelope-v2`
 - **Refs:** `#331`, `#2219`, `#1411` (M2/M6 Sim Craft Envelope v2 `#4849`)

@@ -1,4 +1,4 @@
-# 2026-12-08 admin-dashboard (Claude Code, Opus 5.5)
+# 2026-12-08 admin-dashboard (Claude Code)
 
 Task `admin-dashboard` (#125), thread "Build an admin dashboard for game data".
 

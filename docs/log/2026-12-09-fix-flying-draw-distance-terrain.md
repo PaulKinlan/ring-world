@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix Flying Draw Distance: Far-Forest Canopy Continuity, Altitude-Adaptive Terrain LOD & Shallow-Bay Clearance
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Tool:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/fix-flying-draw-distance-terrain`
 - **Track:** Flying Draw Distance Strike Team — Track B (`packages/render/src/terrain/**` + `packages/render/src/horizon-skirt/**`, triggered by Paul's live flying playtest feedback `#2983`/`#2987`)
 

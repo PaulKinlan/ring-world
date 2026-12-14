@@ -1,6 +1,6 @@
 # 2026-12-11 — `web-world-screen-atlas` (`#4899`)
 
-**Agent:** `[antigravity gemini]` (`render-sky`)
+**Agent:** `[antigravity]` (`render-sky`)
 **Task:** `docs/tasks/web-world-screen-atlas.md` (`#4899` — W4: The hand-held atlas as the first screen in the world) behind `?flags=world-screens`
 **Status:** Ready for review & merge (`PR #5181`, `Closes #4899`; upstream `#4898` `PR #5177` merged onto `main` at `d7f389afe`; live Metal-3 Chrome 159 in-world & fallback screenshots verified with `0` console/page errors).
 

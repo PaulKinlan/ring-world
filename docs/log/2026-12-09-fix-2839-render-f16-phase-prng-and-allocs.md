@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #2839: Render `f16` Phase Precision, `wingtip-trails` PRNG Spread & Zero-Alloc / Rule-9 Compliance
 
-- **Agent:** `[antigravity hydrogen-l-tf-high]` (`render-terrain`)
+- **Agent:** `[antigravity]` (`render-terrain`)
 - **Branch:** `antigravity/fix-2839-render-f16-phase-prng-and-allocs`
 - **Issue:** `Closes #2839`
 

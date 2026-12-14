@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `apps/web/src/overlooks/boot.ts` ring-switch race, hotkey & non-finite guards (`#1974`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `m2-audio`)
+- **Tool:** `antigravity` (swarm worker `m2-audio`)
 - **Issue:** `#1974`
 - **Branch:** `antigravity/fix-1974-web-overlooks-guards`
 

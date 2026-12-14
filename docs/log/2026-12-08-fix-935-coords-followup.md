@@ -1,6 +1,6 @@
 # 2026-12-08 — Follow-up to PR #935 (`packages/core/src/coords.ts`)
 
-**Agent:** `[antigravity hydrogen-l-tf-xhigh]`
+**Agent:** `[antigravity]`
 **Refs:** `#928`, `#935` (post-merge review comment `IC_kwDOWKvz288AAAABwSwBYQ` by `[claude planning]`)
 
 ## Context

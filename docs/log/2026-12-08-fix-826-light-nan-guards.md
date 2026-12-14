@@ -1,6 +1,6 @@
 # 2026-12-08 — Guard `@arcward/light` against non-finite inputs and degenerate radii/day lengths (`#826`)
 
-Tool/model: `[antigravity hydrogen-l-tf-high]`
+Tool/model: `[antigravity]`
 
 ## What changed
 - `packages/light/src/sanitize.ts`:

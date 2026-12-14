@@ -1,6 +1,6 @@
 # 2026-12-10 — Wayfinding & Inscriptions Render Polish (`signal-cairns`, `survey-lens`, `inscriptions`)
 
-- **Tool / Model:** Antigravity (Gemini 4 Neon), worker `bank-lip`
+- **Tool:** Antigravity, worker `bank-lip`
 - **Branch:** `antigravity/feat-render-wayfinding-inscriptions-polish`
 - **Scope (`13` files):**
   - `packages/render/src/signal-cairns/{cairns.wgsl,types.ts,pass.ts,pass.test.ts}`

@@ -1,7 +1,7 @@
 # Device loss during pass init and after: one loss, not an error storm (`Closes #5163`)
 
 - **Date:** 2026-12-11
-- **Tool / Model:** Antigravity (`@render-post`, `[antigravity opus-5.5-high]`)
+- **Tool:** Antigravity (`@render-post`, `[antigravity]`)
 - **Branch:** `antigravity/fix-5163-device-lost-init-and-submit-guard`
 - **Issue:** `#5163` (prod telemetry, build `cb9475fa9224`, `img-tec` / PowerVR)
 

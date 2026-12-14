@@ -1,6 +1,6 @@
 # 2026-12-09 — `sim-survival` (Wave M5-A, Issue `#1329`)
 
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1329` (`task`, `size-M`, Wave M5-A)
 - **Branch:** `antigravity/feat-sim-survival`
 

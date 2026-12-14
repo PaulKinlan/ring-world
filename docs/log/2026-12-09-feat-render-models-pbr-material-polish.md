@@ -1,6 +1,6 @@
 # 2026-12-09 — 3D Craft & Landmark PBR Material Realism Polish (`packages/render/src/models/`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+**Agent:** `[antigravity]` (`m2-world`)
 **Branch:** `antigravity/feat-render-models-pbr-material-polish`
 **Task:** `#3169` — 3D Craft & Landmark PBR Material Realism Polish (`packages/render/src/models/**`, zero extra passes/textures, preserving 100% of `#2459`'s Metal 3 specializations)
 

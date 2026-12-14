@@ -1,6 +1,6 @@
 # Session Log — 2026-12-08 — fix-900-sim-capsule-worker-guards
 
-- **Agent / Model:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Agent / Model:** `[antigravity]`
 - **Issue:** `#900` (`bug(sim): guard capsule/player/water non-positive circumference and non-finite ground/normal returns, and prevent post-stop timer re-arm in worker pump()`)
 - **Branch:** `antigravity/fix-900-sim-capsule-worker-guards` (branched from `origin/main@e1cb8eb`)
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — `fix-1573-sim-system-space-guards` (`sim/system-space` gate proximity fix, cross-ring/flag-disable teardown & non-finite orbit guards)
 
-**Tool / Model:** Antigravity (Gemini 4 Neon)  
+**Tool:** Antigravity  
 **Issue:** #1573  
 **Branch:** `antigravity/fix-1573-sim-system-space-guards`
 

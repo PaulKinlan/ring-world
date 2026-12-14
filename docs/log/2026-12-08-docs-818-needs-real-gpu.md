@@ -1,6 +1,6 @@
 # 2026-12-08 — Docs fix: add `## Needs a real GPU` to `sky-living-artefact-signals.md` (`Closes #818`)
 
-- **Tool / model:** Antigravity (`hydrogen-l-tf-xhigh` / `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/docs-818-needs-real-gpu`
 - **Issue:** `#818` (`docs(tasks): add '## Needs a real GPU' section to sky-living-artefact-signals.md for pnpm bench --gpu-check`)
 

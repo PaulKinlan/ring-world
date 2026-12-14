@@ -1,6 +1,6 @@
 # `worldgen-hero-landmark-sites` (`#5375` Wave 31)
 
-**Author:** `antigravity gemini-flash` (`player-controller`)  
+**Author:** `antigravity` (`player-controller`)  
 **Issue:** `Refs #5375, #4853` (`docs/tasks/worldgen-hero-landmark-sites.md` from `PR #5384`)  
 **Branch:** `antigravity/feat-5375-worldgen-hero-landmarks`
 

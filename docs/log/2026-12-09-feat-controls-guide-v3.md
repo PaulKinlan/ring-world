@@ -1,6 +1,6 @@
 # 2026-12-09 — Controls Guide v3 (`?flags=controls-guide`): Complete Wave 600 Hotkey Reference, Input-Device Filter & 1-Click Markdown Cheat Sheet
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+**Tool:** `[antigravity]` (`testkit-fix`)
 **Branch:** `antigravity/feat-controls-guide-v3`
 
 ## What Changed

@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `packages/audio/src/survival/` worklet lifecycle & DSP guards (`#2023`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `m2-audio`)
+- **Tool:** `antigravity` (swarm worker `m2-audio`)
 - **Issue:** `#2023`
 - **Branch:** `antigravity/fix-2023-audio-survival-guards`
 

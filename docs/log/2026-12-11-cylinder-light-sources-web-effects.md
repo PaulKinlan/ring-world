@@ -1,6 +1,6 @@
 # 2026-12-11. Cylinder light sources in the main-thread effect models
 
-**Tool:** Claude (Opus 5.5)
+**Tool:** Claude
 **Branch:** `claude/cylinder-light-sources-feature` (task `cylinder-light-sources-shader`)
 
 Follows `2026-12-11-cylinder-light-sources-remaining-passes.md`. With `?flags=cylinder-light-sources` every render pass already followed a closed cylinder's `RingSpec.lightSources`; four apps/web features still computed their state on the main thread from the ring's scheme and sent it to a render pass through a bridge (`render-bridge.ts`), so a cylinder at its sources' night could still show sunbeams or skylight columns when the scheme's clock said noon. The four model and boot files belong to other tasks' `owns` lists; the change in each is only the light selection and its flag argument, and the task file's `owns` now lists them with that note.

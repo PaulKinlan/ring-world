@@ -1,6 +1,6 @@
 # 2026-12-13 — Wave 40 Design 72 & Parallel Task Sharding
 
-- Agent: `[antigravity gemini-4-neon]`
+- Agent: `[antigravity]`
 - Branch: `antigravity/docs-design-72-wave-40-procedural-uniqueness`
 - Scope: Docs-only architecture specification, accepted decision record, 8 strictly disjoint Wave 40 task specs, and 8 ready-to-claim GitHub issues (`#5671`–`#5678`).
 

@@ -1,6 +1,6 @@
 # 2026-12-08: fix #945 (`@arcward/light` `u/R` overflow and float32 uniform bounds)
 
-- **Agent:** Antigravity (`hydrogen-l-tf-xhigh`)
+- **Agent:** Antigravity
 - **Issue:** `#945` (filed while auditing `@arcward/light` after `#930`)
 - **Files:**
   - `packages/light/src/sanitize.ts` (`safeRatio`, `safeF32Ratio`, `writeLocalSunDir`)

@@ -1,6 +1,6 @@
 # 2026-12-10 — Flight Autopilot v7 Hardening (`apps/web/src/flight-autopilot/**`)
 
-Tool / model: `antigravity gemini-4-neon`
+Tool / model: `antigravity`
 Branch: `antigravity/feat-flight-autopilot-v7-proto-optionb-mobile`
 
 ## What changed

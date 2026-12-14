@@ -1,6 +1,6 @@
 # 2026-12-09 — Spatial Audio Compass & Airborne Variometer Cue (`?flags=audio-compass`)
 
-**Agent:** `[antigravity gemini-4-neon]` (`m2-audio`)
+**Agent:** `[antigravity]` (`m2-audio`)
 **Branch:** `antigravity/feat-web-audio-compass`
 
 ## What was built

@@ -1,7 +1,7 @@
 # Session Log: `?flags=survival` AudioWorklet & WCAG caption bridge
 
 - **Date:** 2026-12-09
-- **Tool / model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Issue:** Closes `#1819` (`Refs #1679`, `#1698`, `#1379`)
 - **Branch:** `antigravity/feat-web-survival-audio` (from `origin/main@e9076816`)
 

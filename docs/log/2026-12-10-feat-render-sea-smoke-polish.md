@@ -1,6 +1,6 @@
 # 2026-12-10 — Sea Smoke Pass Polish (`?flags=sea-smoke`, Milestone `#130`)
 
-**Tool / Model:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+**Tool:** `[antigravity]` (`@waterfalls`)
 **Branch:** `antigravity/feat-render-sea-smoke-polish`
 **Owned scope:** `packages/render/src/sea-smoke/**` + this log file.
 

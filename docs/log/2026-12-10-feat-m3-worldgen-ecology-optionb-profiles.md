@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Ecology O'Neill Option B (`3L+3W`) Glass-Bay Grounding & 24+ Generator Profiles
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-m3-worldgen-ecology-optionb-profiles`
 - **Scope:** `packages/worldgen/src/ecology/{profiles.ts,profiles.test.ts,grid.ts,migration.ts,index.ts,public.ts}` + `docs/log/2026-12-10-feat-m3-worldgen-ecology-optionb-profiles.md` (zero edits to `packages/core`, `packages/worldgen/src/index.ts`, `generators/`, `climate/`, `caves/`, `weather/`, `models/`, or `pnpm-lock.yaml`).
 

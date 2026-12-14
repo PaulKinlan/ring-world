@@ -1,6 +1,6 @@
 # Session log: speed up disjoint `@arcward/web` browser suites (`2026-12-09`)
 
-- **Tool / Model:** `[antigravity gemini-flash]`
+- **Tool:** `[antigravity]`
 - **Branch:** `antigravity/perf-web-browser-tests-speedup`
 - **Issue / Refs:** `Refs #2059, #2075`
 

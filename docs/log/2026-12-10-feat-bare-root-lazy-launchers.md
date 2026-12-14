@@ -1,6 +1,6 @@
 # 2026-12-10 — Bare-`/` Lazy Launchers for Autopilot, Flying Craft, Dig, Draw & Build (Items #3, #6 & #7)
 
-**Tool / model:** Antigravity (`gemini-4-neon`, worker `testkit-fix`)
+**Tool:** Antigravity (worker `testkit-fix`)
 **Branch:** `antigravity/feat-bare-root-lazy-launchers`
 **Owned files:** `apps/web/src/skeleton/{bare-launchers.ts,bare-launchers.test.ts,bare-launchers.browser.test.ts,wire.ts}`, `apps/web/src/tool-dock/{boot.ts,boot.test.ts}`, `docs/log/2026-12-10-feat-bare-root-lazy-launchers.md`
 

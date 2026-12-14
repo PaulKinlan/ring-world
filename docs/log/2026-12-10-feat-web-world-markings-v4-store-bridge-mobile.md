@@ -1,6 +1,6 @@
 # 2026-12-10 — Web World Markings v4: Store Race/Cap, MessagePort Sanitization & Mobile Yield Fix (`apps/web/src/world-markings/**`)
 
-- **Author:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Author:** `[antigravity]` (swarm worker `markings-ui`)
 - **Branch:** `antigravity/feat-web-world-markings-v4-store-bridge-mobile`
 - **Scope (`9` files):** `apps/web/src/world-markings/{store.ts,render-bridge.ts,wayfinding.ts,boot.ts,store.test.ts,render-bridge.test.ts,wayfinding.test.ts,wayfinding.browser.test.ts}` + this session log. Zero edits to `packages/core`, `packages/sim/`, `packages/render/`, `packages/ui/`, `apps/web/src/flags/`, prior logs, or `pnpm-lock.yaml`.
 

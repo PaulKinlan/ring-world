@@ -1,6 +1,6 @@
 # render-waterfalls: waterfalls, rapids and the rim cascades (#325)
 
-Tool and model: Antigravity (`[antigravity claude-fable-5.2-high]` staged; `[antigravity]` finalized after `PR #404` merged).
+Tool and model: Antigravity (`[antigravity]` staged; `[antigravity]` finalized after `PR #404` merged).
 Branch: `antigravity/render-waterfalls-325` (`PR #412`, ready for review, `needs-gpu-check`). Task file: `docs/tasks/render-waterfalls.md`.
 
 ## Status

@@ -1,6 +1,6 @@
 # Session Log: 2026-12-10 — Dedicated Multiplayer `net` Web Worker + Packed Avatar Feed
 
-- **Agent:** `[antigravity gemini-4-neon]` (`bank-lip`)
+- **Agent:** `[antigravity]` (`bank-lip`)
 - **Branch:** `antigravity/perf-multiplayer-net-worker`
 - **Scope:** Strictly `apps/web/src/workers/net.ts` (new), `apps/web/src/live-presence/**`, `apps/web/src/avatars/**`, `apps/web/src/shared-world/client.ts`, `apps/web/src/shared-edits/client.ts`, and tests. Zero edits to `apps/web/src/main.ts`, `sw.ts`, `audio/`, `workers/render-bridges.ts`, `packages/core`, or `wrangler.jsonc`.
 

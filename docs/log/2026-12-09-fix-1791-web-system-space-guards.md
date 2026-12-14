@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1791 (`apps/web/src/system-space/` dialog poll fight, pre-launch mode leak, ring-switch clear/port reset & non-finite guards)
 
-**Tool / model:** `[antigravity gemini-4-neon]`
+**Tool:** `[antigravity]`
 **Issue:** `#1791`
 **Branch:** `antigravity/fix-1791-web-system-space-guards`
 

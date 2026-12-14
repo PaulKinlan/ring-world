@@ -1,6 +1,6 @@
 # 2026-12-08 fix-228-survey-flag-dup-ui
 
-Tool: Antigravity (Gemini 4 Neon). Issue #228 (`found`, `size-S`, `bug`), branch
+Tool: Antigravity. Issue #228 (`found`, `size-S`, `bug`), branch
 `antigravity/fix-228-survey-flag-dup-ui`.
 
 ## What I did

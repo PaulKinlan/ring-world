@@ -1,6 +1,6 @@
 # 2026-12-11: flight stick and throttle profile (task input-flight-stick, #4910)
 
-Claude Code (Fable 5.2), thread "Build MIDI and flight stick support". Idea W7, design 47.
+Claude Code, thread "Build MIDI and flight stick support". Idea W7, design 47.
 Pull request #5076.
 
 ## Why a stick did nothing before

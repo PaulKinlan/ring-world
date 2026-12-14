@@ -1,6 +1,6 @@
 # 2026-12-09 — Daytime Lowland Meadow & Cloud-Forest Fluttering Butterfly Swarms (`?flags=meadow-butterflies`)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-world`)
+- **Agent:** `[antigravity]` (`m2-world`)
 - **Branch:** `antigravity/feat-render-meadow-butterflies`
 - **Pass order:** `383` (`PASS_ORDER.clouds + 73`, strictly after `galactic-rift` `382` and well before `post` `400`)
 

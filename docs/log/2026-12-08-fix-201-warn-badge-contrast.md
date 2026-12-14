@@ -1,6 +1,6 @@
 # Fix perf-hud WARN badge contrast over bright sky (#201)
 
-- **Tool / model:** Antigravity (`gemini-4-neon-high`)
+- **Tool:** Antigravity
 - **Date:** 2026-12-08
 - **Issue:** #201
 - **Branch:** `antigravity/fix-201-warn-badge-contrast`

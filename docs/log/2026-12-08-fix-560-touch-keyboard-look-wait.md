@@ -1,6 +1,6 @@
 # 2026-12-08: Replace fixed 120 ms sleep in touch.browser.test.ts keyboard-look test (#560)
 
-- **Agent:** `[antigravity render-terrain hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity render-terrain]`
 - **Issue:** `#560`
 - **Branch:** `antigravity/fix-560-touch-keyboard-look-wait`
 

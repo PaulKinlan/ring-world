@@ -1,6 +1,6 @@
 # 2026-12-13 — Fix `#5717`: Respect `?flags=no-season-look` During `year-scrub` Dial Preview
 
-- **Tool / Model:** `[antigravity gemini-4-neon-high]`
+- **Tool:** `[antigravity]`
 - **Issue:** `#5717` (`year-scrub ignores ?flags=no-season-look during winter dial preview`)
 - **Branch:** `antigravity/fix-5717-year-scrub-respect-no-season-look`
 

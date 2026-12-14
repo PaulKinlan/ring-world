@@ -1,6 +1,6 @@
 # 2026-12-09 — WebMCP v6 (`?flags=webmcp`): 16th In-Browser Agent Tool `arcward_plan_scenic_circuit`
 
-**Agent:** `[antigravity gemini-4-neon]` (`contracts` worker)
+**Agent:** `[antigravity]` (`contracts` worker)
 **Branch:** `antigravity/feat-webmcp-v6-scenic-circuit`
 **Owned scope:** `apps/web/src/webmcp/{scenic-circuit,types,tools,webmcp.test,webmcp.browser.test}.ts`, `docs/log/2026-12-09-feat-webmcp-v6-scenic-circuit.md`
 

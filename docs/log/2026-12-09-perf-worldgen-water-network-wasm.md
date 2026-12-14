@@ -1,6 +1,6 @@
 # 2026-12-09 — `3,322 B` zero-import WAT/WASM `flood-kernel` for `water/network` (`#736`)
 
-- **Tool & model:** `[antigravity hydrogen-l-tf-high]`
+- **Tool & model:** `[antigravity]`
 - **Branch:** `antigravity/perf-worldgen-water-network-wasm` (from `origin/main` at `05771e27`)
 - **Ref:** `Refs #736`
 - **Audit & target rationale (`#5702`):**

@@ -1,6 +1,6 @@
 # 2026-12-10 — Harden Collector Presence DOs, Shared Edits, MCP & Sourcemaps (#122)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Agent:** `[antigravity]` (`m2-craft`)
 - **Branch:** `antigravity/feat-collector-presence-edits-mcp-sourcemaps-hardening`
 
 ## Summary

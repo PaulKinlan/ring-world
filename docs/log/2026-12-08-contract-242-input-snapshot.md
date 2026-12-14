@@ -1,6 +1,6 @@
 # 2026-12-08: discrete press counters in InputSnapshot (contract half of #242)
 
-Agent: Antigravity (`gemini-4-neon`). Strictly additive `@arcward/core` contract change for #242.
+Agent: Antigravity. Strictly additive `@arcward/core` contract change for #242.
 
 ## What changed
 

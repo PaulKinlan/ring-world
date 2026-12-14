@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1806: `render/inscriptions` WGSL shift/smoothstep guards, zero-alloc finite basis packing, prototype-key safety, and isolated cleanup
 
-**Tool / model:** `[antigravity gemini-4-neon]` (`@terrain-fix`)
+**Tool:** `[antigravity]` (`@terrain-fix`)
 **Branch:** `antigravity/fix-1806-inscriptions-guards`
 **Issue:** `#1806`
 

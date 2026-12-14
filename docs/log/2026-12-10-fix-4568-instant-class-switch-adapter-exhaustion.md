@@ -1,6 +1,6 @@
 # 2026-12-10 — Fix `#4568` (`instant-class-switch.browser.test.ts` WebGPU adapter exhaustion in full `@arcward/web` browser suite)
 
-**Tool / Model:** Antigravity (`hydrogen-l-tf-high`)
+**Tool:** Antigravity
 **Branch:** `antigravity/fix-4568-instant-class-switch-adapter-exhaustion`
 **Issue:** `#4568` (`Closes #4568`)
 

@@ -1,7 +1,7 @@
 # Client-Side Shared-Edits & World Sync Hardening (`?flags=shared-edits`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-web-shared-edits-hardening`
 - **Scope:** `apps/web/src/shared-edits/{types.ts,client.ts,boot.ts,shared-edits.test.ts,shared-edits.browser.test.ts}`
 

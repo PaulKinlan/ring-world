@@ -1,6 +1,6 @@
 # 2026-12-10 — Core Ground Cover & Rocks F16 Overflow, Defaulted Option B & Tracked Pipeline Polish (`packages/render/src/groundcover/**`)
 
-- **Agent / Model:** Antigravity (`gemini-4-neon`), swarm worker `bank-lip`
+- **Agent / Model:** Antigravity, swarm worker `bank-lip`
 - **Branch:** `antigravity/feat-render-groundcover-polish`
 - **Scope:** Strictly `packages/render/src/groundcover/{groundcover.wgsl,rock.wgsl,cell.ts,pass.ts,cell.test.ts,pass.test.ts,pass.browser.test.ts}` + this session log (zero edits to `packages/core`, `packages/render/src/index.ts`, any other pass, prior logs, or `pnpm-lock.yaml`).
 

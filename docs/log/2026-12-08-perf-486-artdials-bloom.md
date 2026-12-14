@@ -1,6 +1,6 @@
 # 2026-12-08 — perf(render/frame): forward CPU artDials onto HifiFrameContext (#486)
 
-- **Tool / model:** `[antigravity gemini-4-neon]`
+- **Tool:** `[antigravity]`
 - **Issue:** #486 (`found`, `size-S`)
 - **Branch:** `antigravity/perf-486-artdials-bloom`
 

@@ -1,7 +1,7 @@
 # 2026-12-11 — Fix `live-presence/net-worker.browser.test.ts` SAB Slot-ID & Cross-Channel Status Flake (`Closes #4986, Closes #4987`)
 
 - **Date:** 2026-12-11
-- **Tool / Model:** Antigravity (`gemini-flash`, swarm role `player-controller`)
+- **Tool:** Antigravity (swarm role `player-controller`)
 - **Issues:** `Closes #4986`, `Closes #4987`
 - **Branch:** `antigravity/fix-4986-net-worker-flake` (off `origin/main` `7d5d5f064`)
 

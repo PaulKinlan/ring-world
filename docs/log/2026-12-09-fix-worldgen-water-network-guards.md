@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/worldgen` `water/network` packing, features, lakes, crossings & preview guards
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/fix-worldgen-water-network-guards`
 
 ## What changed

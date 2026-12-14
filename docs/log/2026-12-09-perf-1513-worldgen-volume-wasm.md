@@ -1,6 +1,6 @@
 # Session Log: perf(worldgen/volume,wasm) — #1513
 
-- **Tool / Model:** `antigravity gemini-flash` (`render-taa` swarm worker)
+- **Tool:** `antigravity` (`render-taa` swarm worker)
 - **Issue:** `#1513` (`perf-worldgen-volume-raycast-wasm`)
 - **Branch:** `antigravity/perf-1513-worldgen-volume-wasm` (merged `origin/main@545a3765`)
 - **Completed:** `2026-12-09T07:12Z`

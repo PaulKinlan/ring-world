@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden `@arcward/collector` reports rate-limiting, `scrubFreeText`, `RateLimiter`, and world-link methods (`#1167`)
 
-- **Tool / model:** `[antigravity gemini-4-neon]` (`markings-ui` swarm worker)
+- **Tool:** `[antigravity]` (`markings-ui` swarm worker)
 - **Branch:** `antigravity/fix-collector-hardening`
 - **Issue:** `Closes #1167`
 

@@ -1,6 +1,6 @@
 # Session Log — 2026-12-09 — Fix #2079: `@arcward/audio` Craft Audio Guards (`Refs #331`)
 
-- **Agent / Model:** `m2-craft` (`antigravity gemini-4-neon`)
+- **Agent / Model:** `m2-craft` (`antigravity`)
 - **Issue:** `#2079` (`Refs #331`)
 - **Branch:** `antigravity/fix-2079-audio-craft-guards`
 - **Scope:** Strictly `packages/audio/src/craft/{types.ts,voice.ts,player.ts,craft.test.ts}` + this session log.

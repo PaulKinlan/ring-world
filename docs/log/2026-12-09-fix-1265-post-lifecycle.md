@@ -1,6 +1,6 @@
 # 2026-12-09 — Guard PostPass compute/render passes, release swapchain view refs, and defer bloom mip retirement (#1265)
 
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Issue:** `#1265`
 - **Branch:** `antigravity/fix-1265-post-lifecycle`
 

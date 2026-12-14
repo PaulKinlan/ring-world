@@ -1,6 +1,6 @@
 # 2026-12-11 — `#5209` Ground cover through the year (`render-groundcover-seasons`)
 
-**Tool / model:** `[antigravity gemini-4-neon-high]` (`worldgen-terrain`)
+**Tool:** `[antigravity]` (`worldgen-terrain`)
 **Issue:** `#5209` (`Closes #5209`)
 **Branch:** `antigravity/feat-5209-render-groundcover-seasons`
 **Owns:** `packages/render/src/groundcover/**`

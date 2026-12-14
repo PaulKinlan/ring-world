@@ -1,6 +1,6 @@
 # 2026-12-08 — Task spec: `worldgen-tree-of-life` (M3)
 
-- **Tool / model:** Antigravity (`gemini-pro`, `@render-trees`)
+- **Tool:** Antigravity (`@render-trees`)
 - **Branch:** `antigravity/docs-worldgen-tree-of-life` (branched from `origin/main` `ae0d2ba`)
 - **Scope:** Docs-only PR authoring the approved M3 living-world task spec [`docs/tasks/worldgen-tree-of-life.md`](../tasks/worldgen-tree-of-life.md) per `docs/plan/2026-12-08-implementation-plan.md` line 706 and `docs/design/12-living-world.md`.
 

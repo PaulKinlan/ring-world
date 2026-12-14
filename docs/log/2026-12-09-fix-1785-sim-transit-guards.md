@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix sim/transit non-finite coords, degenerate ring switches, gravityG/duration overflow & ID validation (#1785)
 
-**Tool / model:** Antigravity (`gemini-4-neon`), worker `@water-border`
+**Tool:** Antigravity, worker `@water-border`
 **Issue:** #1785
 **Branch:** `antigravity/fix-1785-sim-transit-guards`
 

@@ -1,6 +1,6 @@
 # 2026-12-09 — Align Newly Published 3D Flycycle (+z Nose) Straight Ahead in Chase View
 
-- **Agent:** `[antigravity gemini-4-neon]` (`visual-qa`)
+- **Agent:** `[antigravity]` (`visual-qa`)
 - **Branch:** `antigravity/fix-flycycle-yaw-alignment`
 - **Scope:** `apps/web/src/models/{packer.ts,packer.test.ts}`, `docs/log/2026-12-09-fix-flycycle-yaw-alignment.md`
 

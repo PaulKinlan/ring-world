@@ -1,6 +1,6 @@
 # 2026-12-09 — World Lab v5: All 11 Pluggable World Generators, 9 One-Click Showcase Cards & "Randomize Seed" Roller
 
-- **Author:** `[antigravity gemini-4-neon]` (`testkit-fix`)
+- **Author:** `[antigravity]` (`testkit-fix`)
 - **Branch:** `antigravity/feat-world-lab-v5`
 - **Scope:** Strictly inside `packages/ui/src/panels/world-lab/{types,panel,panel.test,panel.browser.test}.ts` + this log file. Zero edits to `packages/ui/src/index.ts`, `packages/ui/src/panels/world-lab/public.ts`, `apps/web/`, `packages/core`, or `pnpm-lock.yaml`. Cold-boot bundle-diet unchanged.
 

@@ -1,6 +1,6 @@
 # 2026-12-08 — Survey Readout Pocket Theodolite (`#211`)
 
-- **Agent:** `antigravity gemini-pro` (`@render-trees`)
+- **Agent:** `antigravity` (`@render-trees`)
 - **Issue:** `#211` (`Idea: Survey Readout Upgrade — Bearing/Elevation, Scale Equivalencies, Copy Coordinates & Pin History`)
 - **Branch:** `antigravity/feat-211-survey-readout`
 

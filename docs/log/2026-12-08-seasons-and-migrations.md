@@ -1,4 +1,4 @@
-# 2026-12-08: seasons and migrations (Claude, Opus 5.5)
+# 2026-12-08: seasons and migrations (Claude)
 
 - Paul chose "seasons and migrations" for what the living ring shows players; species
   change in numbers only, no evolution. Recorded a decision and updated the ecology

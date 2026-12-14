@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1177: Micro-life altitude fade & crisp billboard sizing
 
-- **Agent:** `antigravity gemini-4-neon` (`testkit-fix`)
+- **Agent:** `antigravity` (`testkit-fix`)
 - **Issue:** `#1177`
 - **Branch:** `antigravity/fix-1177-micro-life-altitude`
 

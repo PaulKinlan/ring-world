@@ -1,6 +1,6 @@
 # 2026-12-09 — Fix #1670: `BuildingPass` re-init `#paramsData` cache reset, `setDrawDistance(NaN)` guard, sync pipeline fallback, and WGSL `pow(0)` / `smoothstep` UB
 
-- **Agent:** `[antigravity gemini-4-neon]`
+- **Agent:** `[antigravity]`
 - **Issue:** `#1670`
 - **Branch:** `antigravity/fix-1670-building-reinit-wgsl`
 - **Owned files:**

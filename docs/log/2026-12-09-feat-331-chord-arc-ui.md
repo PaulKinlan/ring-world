@@ -1,6 +1,6 @@
 # 2026-12-09: Dormant Sub-Orbital Chord Drive HUD Panel (`packages/ui/src/panels/chord-arc`, Refs #331)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon-xhigh`)
+- **Tool:** Antigravity
 - **Task:** `docs/tasks/sim-suborbital-chord-drive.md` (Wave 16, `Refs #331`, UI slice strictly behind `?flags=chord-drive`, OFF by default)
 - **Branch:** `antigravity/feat-331-chord-arc-ui`
 

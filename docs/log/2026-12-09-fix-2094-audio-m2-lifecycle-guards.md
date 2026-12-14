@@ -1,6 +1,6 @@
 # 2026-12-09 — Harden M2 `@arcward/audio` pre-boot flush, caption callbacks & cue clocks (`#2094`)
 
-- **Tool / Model:** `antigravity gemini-4-neon` (swarm worker `m2-audio`)
+- **Tool:** `antigravity` (swarm worker `m2-audio`)
 - **Issue:** `#2094`
 - **Branch:** `antigravity/fix-2094-audio-m2-lifecycle-guards`
 

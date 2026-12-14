@@ -1,6 +1,6 @@
 # 2026-12-08 — Issue #736 (Item 4): Suppress legacy M1 sky & atmosphere when `atmo-hifi` is active
 
-- **Author:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Author:** `[antigravity]`
 - **Branch:** `antigravity/opt-736-atmo-hifi-skip-m1-atmosphere`
 - **Issue:** `Refs #736` (Item 4: eliminate legacy M1 `atmosphere` + `sky` double-execution under `?flags=atmo-hifi`)
 

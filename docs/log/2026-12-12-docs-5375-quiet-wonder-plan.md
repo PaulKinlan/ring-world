@@ -1,6 +1,6 @@
 # Track A: Quiet Wonder & Discovery Loop Plan (`#5375`)
 
-**Author:** `antigravity gemini-flash` (`player-controller`)  
+**Author:** `antigravity` (`player-controller`)  
 **Issue:** `#5375` (`Refs #4853, #5374`)  
 **Branch:** `antigravity/docs-5375-quiet-wonder-plan`  
 

@@ -1,6 +1,6 @@
 # 2026-12-13 launch-generator-freeze-prep (#5900)
 
-Tool: Claude Code, Claude Opus 5.5 (project thread "Prepare the generator freeze").
+Tool: Claude Code (project thread "Prepare the generator freeze").
 Task spec: `docs/tasks/launch-generator-freeze-prep.md` (lands with PR #5895). PR #5916.
 
 ## What I did

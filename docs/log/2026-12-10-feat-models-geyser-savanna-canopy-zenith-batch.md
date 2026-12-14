@@ -1,6 +1,6 @@
 # 2026-12-10 — 121+ Showcase Wave Batch #3: Geyser Basin Steam Condenser, Savanna Acacia Lookout Mast, Cloud Canopy Aerostat Mooring & Zenith Arch Chronometer Dome
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-geyser-savanna-canopy-zenith-batch`
 - **Scope:** Strictly `tools/models/generate/**` + this session log (zero `assets/`, `packages/`, or `pnpm-lock.yaml` edits). Completes the 10-model `120 -> 130` Showcase Wave generator cohort.
 

@@ -1,7 +1,7 @@
 # Session log — `?flags=cloud-virga`: Distant Rain-Curtain Virga & Sunlit Cloudburst Squall Shafts
 
 - **Date:** 2026-12-09
-- **Agent:** `[antigravity gemini-4-neon]` (`@waterfalls`)
+- **Agent:** `[antigravity]` (`@waterfalls`)
 - **Branch:** `antigravity/feat-render-cloud-virga`
 - **Scope:** 6 brand-new files strictly inside `packages/render/src/cloud-virga/**` + this log file (zero edits to `packages/core`, `clouds/`, `weather/`, `sun-shafts/`, `valley-mist/`, `wind-ribbons/`, `rim-aurora/`, `trees/`, `groundcover/`, `water/`, or `pnpm-lock.yaml`).
 

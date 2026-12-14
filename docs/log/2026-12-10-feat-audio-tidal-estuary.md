@@ -1,6 +1,6 @@
 # 2026-12-10 — M3 Coastal Wetlands & Tidal Estuary Procedural AudioWorklet (`tidal-estuary`, 30th Worklet)
 
-- **Agent:** `m2-audio` (`[antigravity gemini-4-neon]`)
+- **Agent:** `m2-audio` (`[antigravity]`)
 - **Branch:** `antigravity/feat-audio-tidal-estuary`
 - **Scope:** Strictly `packages/audio/src/tidal-estuary/**`, `packages/audio/src/index.ts` (regenerated via `exports-cli.ts`), `packages/audio/src/worklets.test.ts` (`30/30` worklets), `packages/audio/src/workbench.test.ts`, and this log file.
 

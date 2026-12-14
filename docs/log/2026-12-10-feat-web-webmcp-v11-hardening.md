@@ -1,7 +1,7 @@
 # WebMCP v11 Option A Gate, Finite Navigation Bounds, Hosted Health & Multi-Flag Hardening (`apps/web/src/webmcp/**`)
 
 - **Date:** 2026-12-10
-- **Author:** `[antigravity gemini-4-neon]` (`contracts`)
+- **Author:** `[antigravity]` (`contracts`)
 - **Branch:** `antigravity/feat-web-webmcp-v11-hardening`
 - **Scope:** `apps/web/src/webmcp/{habitat.ts,navigation-v4.ts,capabilities.ts,webmcp.test.ts}`
 

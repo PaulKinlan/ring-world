@@ -1,6 +1,6 @@
 # 2026-12-09 — Core `shadows/` Post-Polish Apple Metal 3 Profiling & Guard Hardening (`#736`, `#2280`)
 
-- **Tool / Model:** Antigravity (`light`, `hydrogen-l-tf-high`)
+- **Tool:** Antigravity (`light`)
 - **Branch:** `antigravity/perf-736-render-shadows-postpolish-metal3`
 - **Issue Refs:** `Refs #736, #2280`
 - **Scope (`owns`):** `packages/render/src/shadows/{contact.wgsl,contact.ts,contact-pass.ts,pass.ts,heightfield.ts,cascade-part.ts,producers.test.ts,lifecycle.test.ts}` and this log (`0` edits to `heightfield-march.wgsl`, `heightfield-blit.wgsl`, `shadow-sample.wgsl`, `packages/core`, or `pnpm-lock.yaml`).

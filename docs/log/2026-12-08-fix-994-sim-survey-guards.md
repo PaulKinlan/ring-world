@@ -1,6 +1,6 @@
 # 2026-12-08 — Issue #994 (`packages/sim/src/survey/{arch,survey}.ts`)
 
-**Agent:** `[antigravity hydrogen-l-tf-xhigh]`
+**Agent:** `[antigravity]`
 **Closes:** `#994`
 
 ## Problem

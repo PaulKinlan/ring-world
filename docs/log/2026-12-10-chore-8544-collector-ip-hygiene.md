@@ -1,7 +1,7 @@
 # Log: #8544 IP-Hygiene Cleanup Across `apps/collector/src/`
 
 - **Date:** 2026-12-10
-- **Agent:** Antigravity (`gemini-flash`, swarm worker `render-sky`)
+- **Agent:** Antigravity (swarm worker `render-sky`)
 - **Branch:** `antigravity/chore-8544-collector-ip-hygiene`
 - **Issue:** Refs `#8544` (collector slice; 100% disjoint from `PR #4788` `apps/web/src/` cleanup)
 

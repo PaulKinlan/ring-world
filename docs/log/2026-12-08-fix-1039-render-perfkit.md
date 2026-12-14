@@ -1,6 +1,6 @@
 # 2026-12-08 — Migrate `@render-sky` timing budget assertions to `measureBudget` (`Refs #1039`)
 
-- **Agent:** `[antigravity hydrogen-l-tf-xhigh]`
+- **Agent:** `[antigravity]`
 - **Branch:** `antigravity/fix-1039-render-perfkit`
 - **Issue:** `Refs #1039` (`@render-sky` slice of `packages/render/src/`)
 

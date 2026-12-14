@@ -1,6 +1,6 @@
 # M5 Modular Shelter Thermal Enclosure, Stability & Weathering Sim v2 (`packages/sim/src/building/**`)
 
-- **Tool / Model:** `[antigravity gemini-4-neon]` (`m2-craft`)
+- **Tool:** `[antigravity]` (`m2-craft`)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-m5-sim-building-v2`
 - **Refs:** `#1370`, `#331`, `#2219` (M5 Building Sim v2 `#4710`)

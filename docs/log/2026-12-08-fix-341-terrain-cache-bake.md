@@ -1,6 +1,6 @@
 # 2026-12-08 — Fix #341 (Part 2): Terrain CPU frame time (`small-ring-arch` < 3.0 ms budget)
 
-- **Tool / Model:** Antigravity (`gemini-4-neon`)
+- **Tool:** Antigravity
 - **Issue:** `#341` (`perf(render): post-#299 render.frame CPU (3.48 ms on small-ring-arch) and gpu.sky (1.58 ms on orbital-sunset-pan) exceed budgets`)
 - **Branch:** `antigravity/fix-341-terrain-cache-bake` (follows Part 1 `gpu.sky` PR #439 `e6466a68`)
 

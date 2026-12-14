@@ -1,6 +1,6 @@
 # 2026-12-11 — `apps/web` browser tests time out at random in the full check (#5131)
 
-- **Tool / model:** Antigravity (`worldgen-terrain`, Claude Opus 5.5 High)
+- **Tool:** Antigravity (`worldgen-terrain`, Claude)
 - **Issue:** `#5131` (`found`, size M). Branch `antigravity/fix-5131-web-browser-test-timeouts`.
 - **Kept clear of:** `PR #5166` (`dev/serve.test.ts`, `starship-hangar.browser.test.ts`).
 

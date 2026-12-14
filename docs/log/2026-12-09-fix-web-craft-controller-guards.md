@@ -1,6 +1,6 @@
 # Session log — fix-web-craft-controller-guards
 
-**Agent:** `[antigravity hydrogen-l-tf-high]` (`worldgen-terrain`)
+**Agent:** `[antigravity]` (`worldgen-terrain`)
 **Branch:** `antigravity/fix-web-craft-controller-guards` (Refs `#1644, #331`)
 **Scope:** `apps/web/src/craft/{bridge,controller,craft.test}.ts` (omitted `lookahead.{ts,test.ts}` per `#2245` and `audio.{ts,test.ts}` per `#1848`)
 

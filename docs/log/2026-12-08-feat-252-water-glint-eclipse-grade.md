@@ -1,6 +1,6 @@
 # 2026-12-08 — Water Mirror Glint, Wet Shoreline Banding & Eclipse Penumbra Temperature Grading (`#252`)
 
-- **Agent / Model:** Antigravity (`hydrogen-l-tf-high`, switched from `auto`)
+- **Agent / Model:** Antigravity (switched from `auto`)
 - **Branch:** `antigravity/feat-252-water-glint-eclipse-grade`
 - **Issue:** `#252`
 

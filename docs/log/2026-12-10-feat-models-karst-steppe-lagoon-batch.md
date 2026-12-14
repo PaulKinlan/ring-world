@@ -1,6 +1,6 @@
 # 2026-12-10 — 121+ Showcase Wave Batch #2: Karst Limestone Echo Spire, Steppe Windbreak Caravan Beacon & Coral Lagoon Kelp Harvester
 
-- **Agent:** `[antigravity gemini-4-neon]` (`scale-specs`)
+- **Agent:** `[antigravity]` (`scale-specs`)
 - **Branch:** `antigravity/feat-models-karst-steppe-lagoon-batch`
 - **Scope:** Strictly `tools/models/generate/**` + this session log (zero `assets/`, `packages/`, or `pnpm-lock.yaml` edits). Advances the `121 -> 130` Showcase Wave generator cohort (`6/10` built).
 

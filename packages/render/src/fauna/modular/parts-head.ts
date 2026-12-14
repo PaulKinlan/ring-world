@@ -79,10 +79,11 @@ export function buildHeadAndSensors(
       ],
       {
         part: 0,
-        sides: Math.max(4, Math.floor(lod.headSegU * 0.6)),
-        subdiv: 1,
+        sides: Math.max(5, Math.floor(lod.headSegU * 0.6)),
+        subdiv: lod.lod === 0 ? 2 : 1,
         capStart: 'flat',
-        capEnd: 'flat',
+        capEnd: lod.lod === 0 ? 'dome' : 'flat',
+        domeRings: 1,
         mat: MAT.horn,
       },
     );
@@ -110,8 +111,8 @@ export function buildHeadAndSensors(
       ],
       {
         part: 0,
-        sides: Math.max(5, Math.floor(lod.headSegU * 0.7)),
-        subdiv: 1,
+        sides: Math.max(6, Math.floor(lod.headSegU * 0.7)),
+        subdiv: lod.lod === 0 ? 2 : 1,
         capStart: 'flat',
         capEnd: lod.lod === 0 ? 'dome' : 'flat',
         domeRings: 1,
@@ -133,6 +134,8 @@ export function buildHeadAndSensors(
         tipScaleX: 0.55,
         tipScaleY: 0.25,
         uCenter: 0.07,
+        sides: lod.lod === 0 ? 6 : 4,
+        stacks: lod.lod === 0 ? 2 : 1,
       },
     );
   } else if (headProfile.skullShape === 'sensor-pod') {
@@ -154,8 +157,8 @@ export function buildHeadAndSensors(
         [rx * 0.16, ry * 0.24, rz * 0.22],
         {
           part: 0,
-          segU: 6,
-          segV: 3,
+          segU: lod.lod === 0 ? 8 : 5,
+          segV: lod.lod === 0 ? 4 : 3,
           tone: 1.0,
           mat: MAT.emissive,
           ao: 1,
@@ -212,8 +215,8 @@ export function buildHeadAndSensors(
       [rx * 0.18, ry * 0.2, rz * 0.16],
       {
         part: 0,
-        segU: 6,
-        segV: 3,
+        segU: 8,
+        segV: 4,
         tone: 1.0,
         mat: MAT.emissive,
         ao: 1,
@@ -262,6 +265,8 @@ function emitHeadCrest(
           tipScaleX: 0.65,
           tipScaleY: 0.3,
           uCenter: 0.1,
+          sides: lod.lod === 0 ? 6 : 4,
+          stacks: lod.lod === 0 && lod.tailSubdiv >= 3 ? 2 : 1,
         },
       );
     }
@@ -277,10 +282,13 @@ function emitHeadCrest(
       tipScaleX: 0.45,
       tipScaleY: 0.2,
       uCenter: 0.08,
+      sides: lod.lod === 0 ? 8 : 4,
+      stacks: lod.lod === 0 ? 3 : 1,
     });
   } else if (crestKind === 'horn-pair' || crestKind === 'antler') {
     const hornLen = clamp(rx * (1.1 + 0.85 * sc), 0.06, 0.26);
     const rBase = clamp(ry * 0.22, 0.008, 0.025);
+    const rich = lod.lod === 0 && lod.tailSubdiv >= 3;
     for (const side of [-1, 1] as const) {
       const base: Vec3 = [cx - rx * 0.12, side * ry * 0.58, cz + rz * 0.72];
       const mid: Vec3 = [
@@ -302,10 +310,11 @@ function emitHeadCrest(
         ],
         {
           part: 0,
-          sides: lod.lod === 0 ? 5 : 4,
-          subdiv: 1,
+          sides: lod.lod === 0 ? (rich ? 8 : 6) : 4,
+          subdiv: lod.lod === 0 ? 2 : 1,
           capStart: 'flat',
-          capEnd: 'flat',
+          capEnd: lod.lod === 0 ? 'dome' : 'flat',
+          domeRings: 1,
           mat: MAT.horn,
         },
       );
@@ -323,6 +332,8 @@ function emitHeadCrest(
             tipScaleX: 0.3,
             tipScaleY: 0.3,
             uCenter: 0.05,
+            sides: 6,
+            stacks: 1,
           },
         );
       }
@@ -353,13 +364,21 @@ function emitHeadCrest(
           },
           { pos: tip, rx: 0.004, ry: 0.004, tone: 0.88, u: 0.01 },
         ],
-        { part: 0, sides: 4, subdiv: 1, capStart: 'flat', capEnd: 'flat', mat: MAT.crest },
+        {
+          part: 0,
+          sides: lod.lod === 0 ? 6 : 4,
+          subdiv: lod.lod === 0 ? 2 : 1,
+          capStart: 'flat',
+          capEnd: lod.lod === 0 ? 'dome' : 'flat',
+          domeRings: 1,
+          mat: MAT.crest,
+        },
       );
       if (biolum && lod.lod === 0) {
         addEllipsoid(b, tip, [0.012, 0.012, 0.012], {
           part: 0,
-          segU: 6,
-          segV: 3,
+          segU: 8,
+          segV: 4,
           tone: 1.0,
           mat: MAT.emissive,
           ao: 1,
