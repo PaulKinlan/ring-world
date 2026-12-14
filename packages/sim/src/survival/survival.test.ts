@@ -66,10 +66,10 @@ describe('sim/survival (#1329)', () => {
     expect(getSurvivalState(exploreWorld).active).toBe(true);
   });
 
-  it('paces needs calmly (~1 meal + ~3.5 drinks per ring day) and supports drinking, eating, and shelter warmth', () => {
+  it('paces needs on play time (~25 min water, ~75 min food) and supports drinking, eating, and shelter warmth', () => {
     const state = createSurvivalState(true);
-    // Simulate 6 in-game hours (21,600 s) in temperate full sun with mild 60 s steps.
-    for (let i = 0; i < 360; i++) {
+    // Simulate 15 minutes (900 s) in temperate full sun with mild 60 s steps.
+    for (let i = 0; i < 15; i++) {
       stepSurvivalState(
         state,
         {
@@ -94,11 +94,12 @@ describe('sim/survival (#1329)', () => {
         DEFAULT_SURVIVAL_TUNING,
       );
     }
-    // After 6 h (25% of ring day), nutrition lost ~25% and hydration lost ~87.5% -> gentle expedition pace.
-    expect(state.nutrition).toBeCloseTo(75, 0);
-    expect(state.hydration).toBeCloseTo(12.5, 0);
+    // After 15 min: nutrition = 80% (75 min pool), hydration = 40% (25 min pool), cue = 'half'.
+    expect(state.nutrition).toBeCloseTo(80, 1);
+    expect(state.hydration).toBeCloseTo(40, 1);
+    expect(state.cue.hydration).toBe('half');
     expect(state.health).toBe(100);
-    expect(state.hazards.dehydrated).toBe(true);
+    expect(state.hazards.dehydrated).toBe(false);
 
     // Freshwater drink and native meal actions replenish stats cleanly on a live World.
     const spec = makeRing();
