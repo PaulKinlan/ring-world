@@ -16,6 +16,19 @@ import {
 } from './ring-guards.ts';
 
 describe('apps/web/src/echo-stones/ancient-seed', () => {
+  it('places the same stones for generator labels 1-dev and 1, and new ones for 2 (#6022)', () => {
+    const { spec } = ringSpecFromName('amber-reach');
+    const pos = { ts0: 2, s: 64, u: 12, h: 4 };
+    const dev = seedAncientEchoStones(ringContext({ ...spec, gen: '1-dev' }), pos);
+    const release = seedAncientEchoStones(ringContext({ ...spec, gen: '1' }), pos);
+    const nextMajor = seedAncientEchoStones(ringContext({ ...spec, gen: '2' }), pos);
+    expect(dev.length).toBeGreaterThanOrEqual(2);
+    // Launch keeps today's worlds: the release label must not move or rewrite a single stone.
+    expect(release).toEqual(dev);
+    // A new generator lineage is allowed to (and does) seed different stones.
+    expect(nextMajor).not.toEqual(dev);
+  });
+
   it('deterministically seeds 2-4 dry ancient Builder Echo-Stones with valid Tier 1 phrases', () => {
     const { spec } = ringSpecFromName('amber-reach');
     const ctxA = ringContext(spec);

@@ -223,10 +223,10 @@ describe('sim/gear (#1422)', () => {
     expect(hud.activeBeaconId).toBeNull();
     expect(hud.repairedTransitCount).toBe(1);
     expect(hud.repairedLightMask).toBe(0);
-    // Dangling activeBeaconId cleared stale shelter position (ts0=5) in sim-survival so respawn stays at ts0=50.
+    // Dangling activeBeaconId cleared stale shelter position (ts0=5); without a camp/beacon, wake returns to arrival point (ts0=10), never in-place at ts0=50 (#5965).
     teleport(world, { ts0: 50, s: 20, u: 0, h: 10 }, [0, 0]);
     expect(respawnAtShelter(world)).toBe(true);
-    expect(world.view.pos.ts0).toBe(50);
+    expect(world.view.pos.ts0).toBe(10);
   });
 
   it('deploys shelter respawn beacons, repairs transit + light relays, and roundtrips snapshots', () => {

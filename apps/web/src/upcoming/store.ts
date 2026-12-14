@@ -93,6 +93,57 @@ export function loadWatched(
   }
 }
 
+export type UpcomingViewMode = 'calendar' | 'compact';
+
+export interface UpcomingViewPrefs {
+  readonly view: UpcomingViewMode;
+  readonly calendarEnabled: boolean;
+  readonly placeFilter: string;
+}
+
+export const DEFAULT_UPCOMING_PREFS: UpcomingViewPrefs = {
+  view: 'calendar',
+  calendarEnabled: true,
+  placeFilter: 'all',
+};
+
+/** Loads UI view preference (`arcward.upcoming.watch.v1:prefs:v1`), defaulting cleanly. */
+export function loadUpcomingPrefs(
+  storage: StorageLike | null = defaultStorage(),
+): UpcomingViewPrefs {
+  if (!storage) return DEFAULT_UPCOMING_PREFS;
+  try {
+    const raw = storage.getItem(`${UPCOMING_WATCH_PREFIX}prefs:v1`);
+    if (!raw || raw.length > 1024) return DEFAULT_UPCOMING_PREFS;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return DEFAULT_UPCOMING_PREFS;
+    const calendarEnabled = parsed.calendarEnabled !== false;
+    const view: UpcomingViewMode =
+      !calendarEnabled || parsed.view === 'compact' ? 'compact' : 'calendar';
+    const placeFilter =
+      typeof parsed.placeFilter === 'string' && parsed.placeFilter.length > 0
+        ? parsed.placeFilter.slice(0, 96)
+        : 'all';
+    return { view, calendarEnabled, placeFilter };
+  } catch {
+    return DEFAULT_UPCOMING_PREFS;
+  }
+}
+
+/** Saves UI view preference ONLY on explicit toggle. False if storage refuses. */
+export function saveUpcomingPrefs(
+  prefs: UpcomingViewPrefs,
+  storage: StorageLike | null = defaultStorage(),
+): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(`${UPCOMING_WATCH_PREFIX}prefs:v1`, JSON.stringify(prefs));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Saves the list (at most eight). False when storage refused. */
 export function saveWatched(
   ringKey: string,
