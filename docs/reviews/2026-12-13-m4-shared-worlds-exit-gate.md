@@ -1,9 +1,10 @@
 # M4 “Shared Worlds” — exit gate
 
 **Open · 14 December 2026 · [#5910](https://github.com/PaulKinlan/ring-world/issues/5910).**
-Two browsers can exchange poses and read back edits. That does **not** show that a player can
-watch a friend build or dig. The game controls still need a connection to shared edits
-([#6195](https://github.com/PaulKinlan/ring-world/issues/6195)). Paul’s two-device trial is pending.
+The production presence check now passes. The [building and digging controls](../log/2026-12-14-fix-6195-shared-edits-player-tools.md)
+now send and apply shared edits on `/w/`. **Paul’s two-device trial is pending:** check that each
+player actually sees the other move, build and dig. [Dig delivery](https://github.com/PaulKinlan/ring-world/issues/6197)
+has exceeded the one-second target.
 See the [gap audit](2026-12-13-m4-shared-worlds-gap-audit.md) and [plan §4](../plan/2026-12-09-future-milestones.md).
 
 ## Paul’s two-device trial
@@ -37,7 +38,8 @@ preview for test edits and moderation. Check **what the other screen shows**, no
 | Check | Result and limits |
 | --- | --- |
 | [Entry](../log/2026-12-14-m4-5909-web-shared-world-entry.md) and [visibility](../log/2026-12-14-web-presence-default-visibility.md) | Solo remains the default. Two fresh preview clients joined shard 254/0 and received **6 and 5** pose frames by 3.5 s without pressing Go Public. Not an avatar rendering check. |
-| [Production smoke, 14 Dec](../log/2026-12-14-review-m4-exit-gate.md) | **Failed** (exit 1). Both saw two humans on shard 254/0, each sent and received five valid poses, and neither wrote content. The tool could not read visibility and clicked both toggles. `poseFramesBothWays` requires confirmed public state: [#6198](https://github.com/PaulKinlan/ring-world/issues/6198). |
+| [Production recheck, 14 Dec 19:21 UTC](../log/2026-12-14-review-m4-exit-gate-refresh.md) | **Passed** in **7,174 ms** after the [visibility fix](../log/2026-12-14-fix-6198-two-player-smoke-visibility.md). Both stayed public without a click and counted two humans on shard 254/0. Poses sent/received: A **8/9**, B **9/6**. Read-only; no edit or rendering check. |
+| [Before the fix, 14 Dec](../log/2026-12-14-review-m4-exit-gate.md) | **Failed** (exit 1). Both saw two humans on shard 254/0, each sent and received five valid poses, and neither wrote content. The tool could not read visibility and clicked both toggles. `poseFramesBothWays` requires confirmed public state: [#6198](https://github.com/PaulKinlan/ring-world/issues/6198). |
 | [Earlier smoke, 13 Dec](../log/2026-12-13-feat-5904-tools-two-player-smoke.md) | Production read-only passed then; local write mode **passed** (7,647 ms). B read A’s cairn and dig over HTTP; the cairn was removed. These runs used Go Public and bypassed the build and dig controls. |
 | [Live refresh](../log/2026-12-14-web-shared-world-live-refresh.md) · target ≤1 s from POST start | Preview marking applied in **605 ms**. Cross-border digs reached the remote client in **1,160 / 1,007 / 981 / 984 ms**, before rendering. Two misses: [#6197](https://github.com/PaulKinlan/ring-world/issues/6197). |
 | [Shared bundle](../log/2026-12-14-m4-5907-web-shared-worlds-bundle.md) | Initial HTML and preloads **109,203 / 115,000 B** gzip (+921 B). |
@@ -57,7 +59,10 @@ and author before choosing **Roll back this author**. Unlike **Remove this**, th
 author across worlds. Check a fresh client no longer sees A’s work and still sees B’s independent
 work. Use disposable authors only. See the [moderation runbook](../ops/moderation.md).
 
-**Before closing #5910:** rerun the smoke after #6198 and record Paul’s actual observations for each step, including visible lag,
+Do not count [**Hide History**](../log/2026-12-14-fix-6205-shared-edits-drawer-undo.md) as rollback:
+it only hides rows on that device. **Cancel Pending** only cancels edits still queued for sync.
+
+**Before closing #5910:** record Paul’s actual observations for each step, including visible lag,
 visual defects and the moderation result. If the trial passes, link Paul’s accepted decision in
 [`docs/decisions/`](../decisions/). Otherwise link a reproducible follow-up for each failure and
 keep M4 open for a retest. Publishing this checklist is not acceptance.
