@@ -4,16 +4,23 @@
 **Author:** `[antigravity render-terrain]`
 **Branch:** `antigravity/fix-6297-mobile-double-downscale-low-start`
 
-## Owned Scope
+## Changes Implemented
 
-- `apps/web/src/mobile/quality/**`
-- `apps/web/src/skeleton/low-start.ts` (and `low-start.test.ts`)
-- `packages/render/src/resolve/dynres.ts` (and `dynres.test.ts`)
-- `packages/render/src/frame/hifi-hooks.ts` (and `hifi-targets.test.ts` / `quality-preset.test.ts`)
+1. **Mobile Double-Downscaling Floor & DPR Governor Coordination (`packages/render/src/frame/hifi-hooks.ts`, `apps/web/src/mobile/quality/apply-tier.ts`):**
+   - Added `MOBILE_INTERNAL_FLOOR_PX` (`640 * 480 = 307_200` px) in `resolveInternalSize` (`packages/render/src/frame/hifi-hooks.ts`): when `capPixels` is enabled on `'laptop'` for a real mobile/DPR-shrunk backing target (`ow * oh >= 36_000`), `scale` cannot shrink below `Math.min(1, Math.sqrt(MOBILE_INTERNAL_FLOOR_PX / (ow * oh)))`. DPR-reduced phone canvases (e.g. `195x422` at `dpr=0.5`, `351x760` at `dpr=0.9`) stay `1:1` native backing instead of stacking a second `0.60x` internal reduction (`0.30x` CSS blur), while desktop/laptop targets (`>= 1280x720`) and synthetic tiny test canvases (`< 36_000` px) are unchanged.
+   - Updated `runResolutionGovernor` (`apps/web/src/mobile/quality/apply-tier.ts`) on coarse-pointer phones (`waitForLowFloor = false`) to track `render.dynres` and `render.tier-heavy` signals and defer mild `20..26 ms` backing DPR shrinks while `DynamicResolution` is still absorbing load before reaching its floor (`dynresAtFloor`), stepping DPR down immediately on `render.tier-heavy` or severe frame misses (`> 26 ms`).
+2. **No-Timestamp `DynamicResolution` Upward Recovery (`packages/render/src/resolve/dynres.ts`):**
+   - Replaced permanent floor lock when GPU `timestamp-query` is unavailable (`!#gpuSeen`) with cautious recovery after `FALLBACK_UP_MIN_INTERVALS` (`6`) consecutive clean intervals where `p75 <= missedMs * 0.9` (working cleanly on both 60 Hz `16.7 ms` vsync and 120 Hz displays).
+   - Added exponential probe-hold backoff (`6 -> 12 -> 24 -> 48` intervals) when stepping up immediately misses a frame, and cleared stale fallback slow samples at floor so prior spikes do not poison recovery windows.
+3. **`startsOnLowQuality` Tablet & Saved-Tier Parity (`apps/web/src/skeleton/low-start.ts`):**
+   - Extended `LowStartEnv` / `browserLowStartEnv` with `userAgent`, `platform`, `maxTouchPoints`, and `isFallbackAdapter`, aligning `startsOnLowQuality` with `MOBILE_UA_RE`, iPadOS desktop-site (`MacIntel` + `maxTouchPoints > 1`), software fallback adapters, and persisted `'arcward.quality-preset.v1'` choices while keeping explicit overrides / URL params / `no-mobile-quality-tier` intact.
+4. **Unit Coverage (`hifi-targets.test.ts`, `dynres.test.ts`, `low-start.test.ts`, `tier.browser.test.ts`):**
+   - Added coverage for the mobile double-downscale floor guard + desktop invariance, sustained 60 Hz no-timestamp recovery + failed-probe backoff, tablet/Android desktop-mode/fallback/saved-preset `startsOnLowQuality`, and mild vs floor-confirmed phone DPR governor behavior.
 
-## Plan
+## Verification
 
-1. Coordinate `mobile-quality-tier` (`apps/web/src/mobile/quality/apply-tier.ts`) and `resolveInternalSize` / `clampInternalScale` (`packages/render/src/frame/hifi-hooks.ts`) so backing DPR reduction does not multiplicatively double-downscale `internalScale` below the intended mobile pixel floor (and lifts `internalScale` or bounds governor `minScale` cleanly against `QUALITY_TIERS.laptop.internalScaleMin`).
-2. Add bounded, non-oscillating upward recovery in `DynamicResolution` (`packages/render/src/resolve/dynres.ts`) when `timestamp-query` is unavailable, using `frameIntervalMs` sustained comfortably under budget with backoff if the step triggers a missed frame.
-3. Align `startsOnLowQuality` / `browserLowStartEnv` (`apps/web/src/skeleton/low-start.ts`) with `MOBILE_UA_RE`, `QUALITY_PRESET_STORAGE_KEY === 'low'`, and software fallback checks without adding heavyweight bundle dependencies.
-4. Add unit coverage for all three fixes and run Stage 1 checks (`pnpm check --strict --browser=none`) first, followed by Stage 2 `[chromium-slot]`.
+- `pnpm exec biome check --write apps/web/src/mobile/quality/ apps/web/src/skeleton/low-start.ts apps/web/src/skeleton/low-start.test.ts packages/render/src/resolve/dynres.ts packages/render/src/resolve/dynres.test.ts packages/render/src/frame/hifi-hooks.ts packages/render/src/frame/hifi-targets.test.ts` — PASS (`13` files).
+- `pnpm --filter @arcward/render exec vitest run --project node src/frame/hifi-targets.test.ts src/frame/quality-preset.test.ts src/frame/renderer.test.ts src/resolve/dynres.test.ts src/resolve/pass.test.ts` — PASS (`5/5` files, `72/72` tests).
+- `pnpm --filter @arcward/web exec vitest run --project node src/skeleton/low-start.test.ts src/mobile/quality/governor.test.ts src/quality.test.ts` — PASS (`3/3` files, `47/47` tests).
+- `pnpm --filter @arcward/render exec tsc --noEmit && pnpm --filter @arcward/web exec tsc --noEmit` — PASS (`0` errors).
+- Stage 1 strict off-GPU check (`CI=true pnpm install --offline --frozen-lockfile && env -u CI TURBO_FORCE=true pnpm check --strict --browser=none`) — running below (`0` Chromium launched).

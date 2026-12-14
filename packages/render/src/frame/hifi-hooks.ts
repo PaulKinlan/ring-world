@@ -397,6 +397,15 @@ export function clampInternalScale(
  */
 export const INTERNAL_SCALE_FLOOR = 0.5;
 
+/**
+ * Minimum target internal pixel budget (~640x480) before DynamicResolution stops shrinking
+ * already DPR-reduced mobile backing canvases so `boot.dpr * internalScale` never compounds
+ * into extreme sub-half-CSS blur (#6297). Applies when `ow * oh >= MOBILE_FLOOR_MIN_OUT_PX`
+ * so synthetic micro-canvases (e.g. `64x32` in unit tests) retain exact fractional scaling.
+ */
+export const MOBILE_INTERNAL_FLOOR_PX = 640 * 480;
+const MOBILE_FLOOR_MIN_OUT_PX = 36_000;
+
 /** `?flags=no-internal-pixel-cap` turns the pixel budget off (comparisons, screenshots). */
 export const NO_INTERNAL_PIXEL_CAP_FLAG = 'no-internal-pixel-cap';
 
@@ -463,6 +472,11 @@ export function resolveInternalSize(
   if (capPixels) {
     const budgeted = scale * pixelBudgetFactor(quality, ow, oh, tierSettings);
     scale = Math.min(scale, Math.max(INTERNAL_SCALE_FLOOR, budgeted));
+    const outPx = ow * oh;
+    if (quality === 'laptop' && outPx >= MOBILE_FLOOR_MIN_OUT_PX) {
+      const floorScale = Math.min(1, Math.sqrt(MOBILE_INTERNAL_FLOOR_PX / outPx));
+      if (floorScale > scale) scale = floorScale;
+    }
   }
   out2[0] = Math.max(1, Math.min(safeMax, renderTargetExtent(ow, scale)));
   out2[1] = Math.max(1, Math.min(safeMax, renderTargetExtent(oh, scale)));

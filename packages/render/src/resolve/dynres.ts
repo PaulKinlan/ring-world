@@ -19,8 +19,9 @@
 //     step up back, because that takes nearly all of them.
 //
 // Where there is no `timestamp-query` no GPU time ever arrives. Then it falls back to
-// frame intervals, and only ever steps down: a missed frame can be seen from the
-// interval, but spare GPU time cannot, and probing upwards would oscillate.
+// frame intervals: a missed frame steps down immediately, while sustained clean intervals
+// comfortably under `missedFrameMs` recover cautiously with exponential backoff if a probe
+// misses (`#6297`), preventing permanent mobile floor lock.
 //
 // Nothing here allocates after construction.
 
@@ -97,6 +98,12 @@ const DOWN_PERCENTILE = 0.4;
 const UP_PERCENTILE = 0.75;
 /** A frame interval longer than this is a pause (hidden tab, breakpoint), not a slow frame. */
 const PAUSE_MS = 250;
+/** Sustained clean intervals required before stepping up when GPU timestamps are absent (~3 s at 60 Hz). */
+const FALLBACK_UP_MIN_INTERVALS = 6;
+/** Maximum exponential hold intervals after repeated failed no-timestamp upward probes (~24 s at 60 Hz). */
+const FALLBACK_UP_MAX_INTERVALS = 48;
+/** Fallback p75 frame interval headroom multiplier (`18.75 ms` for default `20.84 ms` missedMs, safe on 60/120 Hz). */
+const FALLBACK_UP_HEADROOM = 0.9;
 
 export class DynamicResolution {
   readonly min: number;
@@ -127,6 +134,9 @@ export class DynamicResolution {
   #lastStat = 0;
   #floorOverStreak = 0;
   #floorNotified = false;
+  #fallbackCleanIntervals = 0;
+  #fallbackHoldIntervals = FALLBACK_UP_MIN_INTERVALS;
+  #fallbackProbing = false;
 
   constructor(o: DynResOptions) {
     if (!Number.isFinite(o.min) || !Number.isFinite(o.max) || !(o.min > 0) || !(o.max >= o.min)) {
@@ -226,6 +236,8 @@ export class DynamicResolution {
     if (!this.#gpuSeen) {
       // Frame intervals gathered so far are a different quantity: start again.
       this.#gpuSeen = true;
+      this.#fallbackCleanIntervals = 0;
+      this.#fallbackProbing = false;
       this.#clear();
     }
     if (this.#sinceStep < this.#settle) return;
@@ -270,10 +282,31 @@ export class DynamicResolution {
         }
       }
     } else if (typical > this.#missedMs) {
+      if (this.#fallbackProbing) {
+        this.#fallbackHoldIntervals = Math.min(
+          FALLBACK_UP_MAX_INTERVALS,
+          this.#fallbackHoldIntervals * 2,
+        );
+      }
+      this.#fallbackProbing = false;
+      this.#fallbackCleanIntervals = 0;
       this.#handleOverBudget(typical);
     } else {
       this.#floorOverStreak = 0;
       this.#floorNotified = false;
+      this.#fallbackProbing = false;
+      this.#sinceStep = 0;
+      this.#clear();
+      if (this.#index < this.#top && high <= this.#missedMs * FALLBACK_UP_HEADROOM) {
+        this.#fallbackCleanIntervals++;
+        if (this.#fallbackCleanIntervals >= this.#fallbackHoldIntervals) {
+          this.#fallbackCleanIntervals = 0;
+          this.#fallbackProbing = true;
+          this.#stepTo(this.#index + 1, typical);
+        }
+      } else {
+        this.#fallbackCleanIntervals = 0;
+      }
     }
     return this.scale;
   }
@@ -284,6 +317,9 @@ export class DynamicResolution {
     this.#sinceStep = 0;
     this.#floorOverStreak = 0;
     this.#floorNotified = false;
+    this.#fallbackCleanIntervals = 0;
+    this.#fallbackHoldIntervals = FALLBACK_UP_MIN_INTERVALS;
+    this.#fallbackProbing = false;
     this.#clear();
   }
 
@@ -315,8 +351,10 @@ export class DynamicResolution {
       this.#stepTo(this.#index - 1, statMs);
       return;
     }
-    // Wait a full `intervalFrames` before the next floor decision so streak counts spaced intervals (~0.5 s each).
+    // Wait a full `intervalFrames` before the next floor decision and clear stale slow samples
+    // so subsequent clean recovery windows are not poisoned by old spike samples (#6297).
     this.#sinceStep = 0;
+    if (!this.#gpuSeen) this.#clear();
     this.#floorOverStreak++;
     if (!this.#floorNotified && this.#floorOverStreak >= this.#floorStreakToNotify) {
       this.#floorNotified = true;
